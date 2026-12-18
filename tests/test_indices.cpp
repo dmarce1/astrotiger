@@ -8,7 +8,6 @@
 
 #include "box.hpp"
 #include "matrix.hpp"
-#include "multi_index.hpp"
 #include "tri_index.hpp"
 #include "util.hpp"
 
@@ -60,39 +59,37 @@ TEST(TriIndex, ComponentChangesKeepDegreeAndRankConsistent) {
     EXPECT_EQ(out.str(), "2:(1, 1)");
 }
 
-TEST(MultiIndex, InteriorIteratorUsesExteriorRowStrides) {
-    constexpr LiteralBox<2, int> kOuter{{-2, 4}, {2, 9}};
-    constexpr LiteralBox<2, int> kInner{{-1, 5}, {1, 8}};
-    using Index = MultiIndex<kOuter, kInner>;
-    constexpr auto kMap = createMultiIndexMap<kOuter, kInner>();
-    static_assert(kMap.size() == 6);
-    EXPECT_EQ(Index::strides(), (std::array<int, 2>{5, 1}));
-    std::array<int, 6> const expected{6, 7, 8, 11, 12, 13};
-    for (size_t i = 0; i < kMap.size(); ++i) {
-        EXPECT_EQ(int(kMap[i]), expected[i]);
-    }
+TEST(Box, InteriorTraversalUsesExteriorRowStrides) {
+    constexpr Box<2, int> kOuter{{-2, 4}, {2, 9}};
+    constexpr Box<2, int> kInner{{-1, 5}, {1, 8}};
+    static_assert(kOuter.strides() == std::array{5, 1});
+    std::array<int, kInner.volume()> offsets;
+    auto next = offsets.begin();
+    forEach(kInner, [&](auto const& i) { *next++ = kOuter.flatten(i); });
+    EXPECT_EQ(offsets, (std::array{6, 7, 8, 11, 12, 13}));
 }
 
-TEST(MultiIndex, EmptyAxisProducesAnEmptyBox) {
-    constexpr LiteralBox<2, int> kBox{{0, 3}, {2, 3}};
-    using Index = MultiIndex<kBox>;
-    EXPECT_EQ(Index::count(), 0);
-    EXPECT_EQ(Index::begin(), Index::end());
+TEST(Box, EmptyAxisLeavesDestinationUntouched) {
+    constexpr Box<2, int> kBox{{0, 3}, {2, 3}};
+    static_assert(kBox.volume() == 0);
+    int value = 42;
+    kBox.copyWithReversedAxes(&value, &value, &value);
+    EXPECT_EQ(value, 42);
 }
 
-TEST(MultiIndex, ReverseRectangularDataWithOffsetOrigins) {
-    constexpr LiteralBox<2, int> kBox{{-3, 4}, {-1, 7}};
+TEST(Box, ReverseRectangularDataWithOffsetOrigins) {
+    constexpr Box<2, int> kBox{{-3, 4}, {-1, 7}};
     std::array<int, 6> const input{0, 1, 2, 3, 4, 5};
     std::array<int, 6> output{};
-    reverseMultiIndexData<kBox>(input.begin(), input.end(), output.begin());
+    kBox.copyWithReversedAxes(input.begin(), input.end(), output.begin());
     EXPECT_EQ(output, (std::array<int, 6>{0, 3, 1, 4, 2, 5}));
 }
 
-TEST(MultiIndex, ReverseCubicDataExchangesFirstAndLastAxes) {
-    constexpr LiteralBox<3, int> kBox{{0, 0, 0}, {2, 2, 2}};
+TEST(Box, ReverseCubicDataExchangesFirstAndLastAxes) {
+    constexpr Box<3, int> kBox{{0, 0, 0}, {2, 2, 2}};
     std::array<int, 8> const input{0, 1, 2, 3, 4, 5, 6, 7};
     std::array<int, 8> output{};
-    reverseMultiIndexData<kBox>(input.begin(), input.end(), output.begin());
+    kBox.copyWithReversedAxes(input.begin(), input.end(), output.begin());
     EXPECT_EQ(output, (std::array<int, 8>{0, 4, 2, 6, 1, 5, 3, 7}));
 }
 

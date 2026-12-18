@@ -72,7 +72,6 @@ set(astrotiger_header
    include/hyper_subgrid.hpp
    include/indent.hpp
    include/matrix.hpp
-   include/multi_index.hpp
    include/octogrid.hpp
    include/options.hpp
    include/radiation.hpp

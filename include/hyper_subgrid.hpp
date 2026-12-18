@@ -20,7 +20,6 @@
 #include "face.hpp"
 #include "hdf5.hpp"
 #include "matrix.hpp"
-#include "multi_index.hpp"
 
 template <typename Type>
 inline constexpr Type minmod(Type const& a, Type const& b) {

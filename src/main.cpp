@@ -10,7 +10,6 @@
 #include "dg_transforms.hpp"
 #include "euler_state.hpp"
 #include "hyper_subgrid.hpp"
-#include "multi_index.hpp"
 #include "octogrid.hpp"
 #include "options.hpp"
 #include "real.hpp"

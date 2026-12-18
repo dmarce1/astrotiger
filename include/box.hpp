@@ -4,12 +4,14 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cassert>
 #include <compare>
 #include <concepts>
 #include <cstddef>
 #if __has_include(<experimental/simd>)
 #include <experimental/simd>
 #endif
+#include <iterator>
 #include <numeric>
 #include <ostream>
 #include <stdexcept>
@@ -80,12 +82,35 @@ struct Box {
         }
         return result;
     }
+    constexpr Point strides() const {
+        Point result;
+        T stride = 1;
+        for (int d = D - 1; d >= 0; --d) {
+            result[d] = stride;
+            stride *= span(d);
+        }
+        return result;
+    }
     constexpr T flatten(Point const& index) const {
         T offset = 0;
         for (int d = 0; d < D; ++d) {
             offset = offset * span(d) + (index[d] - lower_[d]);
         }
         return offset;
+    }
+    // Copy row-major data into a separate buffer with the first axis varying fastest.
+    template <typename InputIt, typename OutputIt>
+    constexpr void copyWithReversedAxes(
+        InputIt first, [[maybe_unused]] InputIt last, OutputIt output) const {
+        assert(std::distance(first, last) == volume());
+        auto const extents = span();
+        forEach(*this, [&](Point const& index) {
+            T offset = 0;
+            for (int d = D - 1; d >= 0; --d) {
+                offset = offset * extents[d] + (index[d] - lower_[d]);
+            }
+            output[offset] = *first++;
+        });
     }
     template <typename U = T>
     constexpr bool contains(std::array<U, D> const& point) const {

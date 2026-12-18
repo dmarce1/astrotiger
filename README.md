@@ -25,7 +25,7 @@ on the test executables. CTest turns off APEX profiling during tests.
 ## Box traversal
 
 `box.hpp` adapts [astrolib's Box](https://github.com/dmarce1/astrolib/blob/83ba31c46c63c754df45bac99ab05184bcbbadcc/math/Box.hpp)
-to the row-major indexing used by `MultiIndex`. For `Box<D, T>`, the coordinate
+for row-major storage. For `Box<D, T>`, the coordinate
 type defaults to `std::ptrdiff_t`. Each axis includes `lowerBound(d)` and
 excludes `upperBound(d)`. Use `span(d)` for one extent, `span()` for all extents,
 `volume()` for the product and `contains(point)` for membership. A zero or
@@ -34,8 +34,8 @@ negative extent gives an empty box. A zero-dimensional box contains one point.
 ```cpp
 constexpr Box<2> kCells{{-1, 3}, {2, 18}};
 constexpr LiteralBox<2> kBounds = kCells;
-using Index = MultiIndex<kBounds>;
-static_assert(Index::count() == 45);
+static_assert(Box(kBounds).volume() == 45);
+static_assert(kCells.strides() == Box<2>::Point{15, 1});
 
 std::array<double, kCells.volume()> data{};
 forEach(kCells, [&](auto const& i) { data[kCells.flatten(i)] = 1.0; });
@@ -52,8 +52,12 @@ forEachSimd<double>(kCells, [&]<typename V>(auto const& i) {
 ```
 
 `LiteralBox` is a public aggregate with `lower` and `upper` arrays for non-type
-template arguments. It converts to and from `Box` at compile time. For a
-sub-box with the parent strides, use `MultiIndex<outerBounds, innerBounds>`.
+template arguments. It converts to and from `Box` at compile time. To visit a sub-box
+using its parent’s strides, call `forEach(inner, ...)` and use `outer.flatten(i)`
+inside the callback. `box.copyWithReversedAxes(first, last, output)` copies the
+row-major input to a separate buffer with the first axis varying fastest.
+HDF5 output uses this ordering for cell data. Total-degree DG modes use
+`TriIndex<order, dimensions>` and include powers whose sum is below `order`.
 
 `forEach` varies the last axis fastest. `revForEach` visits the points in reverse.
 `forEach(a, b, body)` pairs corresponding points of equal-shaped boxes.

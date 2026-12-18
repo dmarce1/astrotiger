@@ -13,7 +13,6 @@
 #include <gtest/gtest.h>
 
 #include "box.hpp"
-#include "multi_index.hpp"
 
 namespace {
 
@@ -34,14 +33,10 @@ TEST(Box, HalfOpenBoundsAndRowMajorOffsets) {
     static_assert(std::is_convertible_v<LiteralBox<2>, Box<2>>);
     static_assert(Box(kOuterBounds) == kBox);
     static_assert(kInnerBounds.lower[0] == -1 && kInnerBounds.upper[1] == 8);
-    constexpr auto kMap = createMultiIndexMap<kOuterBounds, kInnerBounds>();
-    static_assert(kMap.size() == 6 && kMap[0] == 6 && kMap[5] == 13);
-    static_assert(sizeof(kMap[0]) == sizeof(Box<2>::Point));
-    auto index = MultiIndex<kOuterBounds, kInnerBounds>::begin();
-    for (auto const& expected : kMap) {
-        EXPECT_EQ(index++, expected);
-    }
-    EXPECT_EQ(index, (MultiIndex<kOuterBounds, kInnerBounds>::end()));
+    constexpr auto volume = []<LiteralBox bounds>() { return Box(bounds).volume(); };
+    static_assert(volume.operator()<kOuterBounds>() == 20);
+    static_assert(volume.operator()<kInnerBounds>() == 6);
+    EXPECT_EQ(kBox.strides(), (Box<2>::Point{5, 1}));
 }
 
 TEST(Box, SplitAndIntersectionUseHalfOpenFaces) {
@@ -107,11 +102,11 @@ TEST(Box, EmptyAxesAndPoint) {
     EXPECT_EQ(visits, 0);
     constexpr Box<0> kPoint{};
     static_assert(kPoint.volume() == 1 && !kPoint.empty());
-    constexpr LiteralBox<0> kBounds = kPoint;
-    using Index = MultiIndex<kBounds>;
-    auto point = Index::begin();
-    EXPECT_NE(point, Index::end());
-    EXPECT_EQ(++point, Index::end());
+    static_assert(kPoint.strides().empty() && kPoint.flatten({}) == 0);
+    int const input = 42;
+    int output = 0;
+    kPoint.copyWithReversedAxes(&input, &input + 1, &output);
+    EXPECT_EQ(output, input);
     forEach(kPoint, [&](auto const&) { ++visits; });
     revForEach(kPoint, [&](auto const&) { ++visits; });
     forEachSimd<8>(kPoint, [&]<int width>(auto const&) { visits += width; });
