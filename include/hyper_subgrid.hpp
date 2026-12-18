@@ -1,11 +1,15 @@
 // Advance a DG block with periodic boundaries, limiting and explicit Runge–Kutta stages.
 #pragma once
+#include <array>
 #include <bitset>
+#include <cstddef>
+#include <experimental/simd>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <numeric>
 #include <stack>
+#include <tuple>
 #include <valarray>
 
 #include <hpx/future.hpp>
@@ -141,19 +145,78 @@ private:
     static constexpr int kSinglePaddedVolume = kInteriorVolume + kBoundaryVolume;
     static constexpr int kDoublePaddedVolume = kInteriorVolume + 2 * kBoundaryVolume;
     static constexpr RungeKutta kButcherTable{};
-    static constexpr auto kVolumeAnalyze =
-        dgAnalyze<std::valarray<Type>, kDimensionCount, kModeCount>;
-    static constexpr auto kVolumeSynthesize =
-        dgSynthesize<std::valarray<Type>, kDimensionCount, kModeCount>;
-    static constexpr auto kVolumeAnalyzeDerivative =
-        dgAnalyzeDerivative<std::valarray<Type>, kDimensionCount, kModeCount>;
-    static constexpr auto kSurfaceAnalyze =
-        dgAnalyze<std::valarray<Type>, kDimensionCount - 1, kModeCount>;
-    static constexpr auto kSurfaceSynthesize =
-        dgSynthesize<std::valarray<Type>, kDimensionCount - 1, kModeCount>;
-    static constexpr auto kSurfaceTrace = dgTrace<std::valarray<Type>, kDimensionCount, kModeCount>;
-    static constexpr auto kSurfaceTraceInverse =
-        dgTraceInverse<std::valarray<Type>, kDimensionCount, kModeCount>;
+    // Only the solver knows the cell storage layout. DG kernels see one pack or scalar.
+    template <size_t inputSize>
+    static auto transformCells(std::array<std::valarray<Type>, inputSize> const& input,
+        auto transform) {
+        using Pack = std::experimental::native_simd<Type>;
+        constexpr auto kAlignment = std::experimental::element_aligned;
+        std::array<Pack, inputSize> values;
+        constexpr size_t kOutputSize = std::tuple_size_v<decltype(transform(values))>;
+        size_t const count = input[0].size();
+        std::array<std::valarray<Type>, kOutputSize> output;
+        for (auto& row : output) {
+            row.resize(count);
+        }
+        size_t cell = 0;
+        for (; cell + Pack::size() <= count; cell += Pack::size()) {
+            for (size_t i = 0; i < inputSize; ++i) {
+                values[i].copy_from(&input[i][cell], kAlignment);
+            }
+            auto const result = transform(values);
+            for (size_t i = 0; i < kOutputSize; ++i) {
+                result[i].copy_to(&output[i][cell], kAlignment);
+            }
+        }
+        for (; cell < count; ++cell) {
+            std::array<Type, inputSize> tail;
+            for (size_t i = 0; i < inputSize; ++i) {
+                tail[i] = input[i][cell];
+            }
+            auto const result = transform(tail);
+            for (size_t i = 0; i < kOutputSize; ++i) {
+                output[i][cell] = result[i];
+            }
+        }
+        return output;
+    }
+
+    static auto volumeAnalyze(auto const& input) {
+        return transformCells(input, []<typename T>(std::array<T, kNodeVolume> const& x) {
+            return dgAnalyze<T, kDimensionCount, kModeCount>(x);
+        });
+    }
+
+    static auto volumeSynthesize(auto const& input) {
+        return transformCells(input, []<typename T>(std::array<T, kModeVolume> const& x) {
+            return dgSynthesize<T, kDimensionCount, kModeCount>(x);
+        });
+    }
+
+    static auto volumeAnalyzeDerivative(int dim, auto const& input) {
+        return transformCells(input, [dim]<typename T>(std::array<T, kNodeVolume> const& x) {
+            return dgAnalyzeDerivative<T, kDimensionCount, kModeCount>(dim, x);
+        });
+    }
+
+    static auto surfaceAnalyze(auto const& input) {
+        return transformCells(input, []<typename T>(std::array<T, kNodeSurface> const& x) {
+            return dgAnalyze<T, kDimensionCount - 1, kModeCount>(x);
+        });
+    }
+
+    static auto surfaceValues(int face, auto const& input) {
+        return transformCells(input, [face]<typename T>(std::array<T, kModeVolume> const& x) {
+            auto const trace = dgTrace<T, kDimensionCount, kModeCount>(face, x);
+            return dgSynthesize<T, kDimensionCount - 1, kModeCount>(trace);
+        });
+    }
+
+    static auto surfaceTraceInverse(int face, auto const& input) {
+        return transformCells(input, [face]<typename T>(std::array<T, kModeSurface> const& x) {
+            return dgTraceInverse<T, kDimensionCount, kModeCount>(face, x);
+        });
+    }
 
     using Subgrid = State<std::array<std::valarray<Type>, kModeVolume>>;
     using BndHandle = std::function<hpx::future<Subgrid>()>;
@@ -365,7 +428,7 @@ public:
             }
         }
         for (int field = 0; field < kFieldCount; field++) {
-            np1State_[field] = kVolumeAnalyze(nodalValues[field]);
+            np1State_[field] = volumeAnalyze(nodalValues[field]);
         }
     }
     void output(char const* filenameBase, int timeStepNumber, Type const& time) {
@@ -402,7 +465,7 @@ public:
         nState_ = np1State_;
         maximumEigenvalue.fill(Type(0));
         for (int field = 0; field < kFieldCount; field++) {
-            auto const tmp = kVolumeSynthesize(np1State_[field]);
+            auto const tmp = volumeSynthesize(np1State_[field]);
             for (int node = 0; node < kNodeVolume; node++) {
                 stateAtNodes[node][field] = tmp[node];
             }
@@ -559,7 +622,7 @@ public:
                     for (int mode = 0; mode < kModeVolume; mode++) {
                         modes[mode] = np1State_[field][mode];
                     }
-                    surfaceNodes = kSurfaceSynthesize(kSurfaceTrace(face, modes));
+                    surfaceNodes = surfaceValues(face, modes);
                     for (int node = 0; node < kNodeSurface; node++) {
                         surfaceState[node][field] = surfaceNodes[node];
                     }
@@ -573,7 +636,7 @@ public:
                 for (int mode = 0; mode < kModeVolume; mode++) {
                     modes[mode] = np1State_[field][mode];
                 }
-                volumeNodes = kVolumeSynthesize(modes);
+                volumeNodes = volumeSynthesize(modes);
                 for (int node = 0; node < kNodeVolume; node++) {
                     volumeState[node][field] = volumeNodes[node];
                 }
@@ -666,8 +729,8 @@ public:
                 lModes = createSinglePaddedSubgrid(FaceType(dim, -1));
                 rModes = createSinglePaddedSubgrid(FaceType(dim, +1));
                 for (int field = 0; field < kFieldCount; field++) {
-                    left = kSurfaceSynthesize(kSurfaceTrace(FaceType(dim, +1), lModes[field]));
-                    right = kSurfaceSynthesize(kSurfaceTrace(FaceType(dim, -1), rModes[field]));
+                    left = surfaceValues(FaceType(dim, +1), lModes[field]);
+                    right = surfaceValues(FaceType(dim, -1), rModes[field]);
                     for (int node = 0; node < kNodeSurface; node++) {
                         lState[node][field] = left[node];
                         rState[node][field] = right[node];
@@ -680,15 +743,15 @@ public:
                     }
                 }
                 for (int field = 0; field < kFieldCount; field++) {
-                    modalFlux = kSurfaceAnalyze(nodalFlux[field]);
+                    modalFlux = surfaceAnalyze(nodalFlux[field]);
                     for (int mode = 0; mode < kModeSurface; mode++) {
                         pModalFaceFlux[mode] =
                             std::valarray<Type>(modalFlux[mode][fluxPlusSlice(dim)]);
                         mModalFaceFlux[mode] =
                             std::valarray<Type>(modalFlux[mode][fluxMinusSlice(dim)]);
                     }
-                    pModalVolumeFlux = kSurfaceTraceInverse(FaceType(dim, +1), pModalFaceFlux);
-                    mModalVolumeFlux = kSurfaceTraceInverse(FaceType(dim, -1), mModalFaceFlux);
+                    pModalVolumeFlux = surfaceTraceInverse(FaceType(dim, +1), pModalFaceFlux);
+                    mModalVolumeFlux = surfaceTraceInverse(FaceType(dim, -1), mModalFaceFlux);
                     for (int mode = 0; mode < kModeVolume; mode++) {
                         stageState[field][mode] -=
                             lambda * (pModalVolumeFlux[mode] - mModalVolumeFlux[mode]);
@@ -702,7 +765,7 @@ public:
                     for (int mode = 0; mode < kModeVolume; mode++) {
                         volumeModes[mode] = np1State_[field][mode];
                     }
-                    volumeNodes = kVolumeSynthesize(volumeModes);
+                    volumeNodes = volumeSynthesize(volumeModes);
                     for (int node = 0; node < kNodeVolume; node++) {
                         volumeState[node][field] = std::move(volumeNodes[node]);
                     }
@@ -716,7 +779,7 @@ public:
                 for (int field = 0; field < kFieldCount; field++) {
                     int const loModeVolume =
                         binco(kModeCount + kDimensionCount - 2, kDimensionCount);
-                    source = kVolumeAnalyzeDerivative(dim, volumeFlux[field]);
+                    source = volumeAnalyzeDerivative(dim, volumeFlux[field]);
                     for (int loMode = 0; loMode < loModeVolume; loMode++) {
                         auto modeIndices =
                             flatToTriangular<kDimensionCount, kModeCount - 1>(loMode);

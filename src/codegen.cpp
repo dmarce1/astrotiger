@@ -707,14 +707,19 @@ std::string tag(int D, int O) {
     return std::string("Dim") + std::to_string(D) + "Order" + std::to_string(O);
 }
 
-std::string fmaDeclarations() {
-    return indent + "using std::fma;\n" + (indent + "using math::fma;\n");
+// Overwrite (a, b) with (a-b, a+b) without a temporary.
+std::string differenceAndSum(std::string const& a, std::string const& b) {
+    std::string code = indent + a + " = " + a + " - " + b + ";\n";
+    code += indent + b + " = fma(U(2), " + b + ", " + a + ");\n";
+    return code;
 }
 
-std::string analysisProduct(std::vector<std::string>& outputs, Matrix const& A,
-    std::vector<std::string> const& inputs, int order, bool firstStage) {
-    // The constant test (linear for a weak derivative) touches every node on its line.
-    // Higher test modes on that line have the same first column after total-degree packing.
+enum class ParityStage { analyzeInput, analyzeBuffer, synthesize };
+
+std::string parityProduct(std::vector<std::string>& outputs, Matrix const& A,
+    std::vector<std::string> const& inputs, int order, ParityStage stage) {
+    // Rows on a line share their first nonzero column after total-degree packing.
+    // This is the first Gauss node in analysis and the constant mode in synthesis.
     std::map<size_t, std::vector<size_t>> lines;
     for (size_t row = 0; row < A.size(); ++row) {
         auto const first = std::find_if(A[row].begin(), A[row].end(),
@@ -729,38 +734,54 @@ std::string analysisProduct(std::vector<std::string>& outputs, Matrix const& A,
 
     std::string code;
     for (auto const& [first, rows] : lines) {
-        std::vector<size_t> nodes;
+        std::vector<size_t> columns;
         for (size_t i = first; i < inputs.size(); ++i) {
             if (std::abs(A[rows.front()][i]) >= kTiny) {
-                nodes.push_back(i);
+                columns.push_back(i);
             }
         }
-        assert(int(nodes.size()) == order);
+        assert(int(stage == ParityStage::synthesize ? rows.size() : columns.size()) == order);
         std::vector<std::string> x, y;
-        for (auto i : nodes) {
+        for (auto i : columns) {
             x.push_back(inputs[i]);
         }
-        auto weights = createMatrix(rows.size(), order);
+        auto weights = createMatrix(rows.size(), columns.size());
         for (size_t r = 0; r < rows.size(); ++r) {
             y.push_back(outputs[rows[r]]);
-            for (int i = 0; i < order; ++i) {
-                weights[r][i] = A[rows[r]][nodes[i]];
+            for (size_t i = 0; i < columns.size(); ++i) {
+                weights[r][i] = A[rows[r]][columns[i]];
             }
         }
 
-        // A line with at most two modes uses each parity only once.
-        if (rows.size() > 2) {
+        std::string combine;
+        if (stage == ParityStage::synthesize) {
+            // The two output slots hold the even and odd contributions to a node pair.
+            for (int i = 0; x.size() > 1 && i < order / 2; ++i) {
+                int const j = order - 1 - i;
+                for (size_t k = 0; k < x.size(); ++k) {
+                    weights[k % 2 == 0 ? j : i][k] = 0;
+                }
+                if (x.size() <= 3) {
+                    // Fuse the only odd term into E+O, then recover E-O in place.
+                    auto const c = getConstant(weights[j][1]);
+                    combine += indent + y[j] + " = fma(" + c + ", " + x[1] + ", " + y[i] + ");\n";
+                    combine += indent + y[i] + " = fma(U(2), " + y[i] + ", -" + y[j] + ");\n";
+                    y[j].clear();
+                } else {
+                    combine += differenceAndSum(y[i], y[j]);
+                }
+            }
+        } else if (rows.size() > 1) {
+            bool const firstStage = stage == ParityStage::analyzeInput;
             for (int i = 0; i < order / 2; ++i) {
                 int const j = order - 1 - i;
                 auto const even = firstStage ? "parity[" + std::to_string(i) + "]" : x[i];
                 auto const odd = firstStage ? "parity[" + std::to_string(j) + "]" : x[j];
                 if (firstStage) {
-                    code += indent + even + " = " + x[i] + " + " + x[j] + ";\n";
                     code += indent + odd + " = " + x[j] + " - " + x[i] + ";\n";
+                    code += indent + even + " = fma(U(2), " + x[i] + ", " + odd + ");\n";
                 } else {
-                    // In place: (l, r) -> (l, r-l) -> (2*l+(r-l), r-l).
-                    code += indent + odd + " = " + odd + " - " + even + ";\n";
-                    code += indent + even + " = fma(U(2), " + even + ", " + odd + ");\n";
+                    code += differenceAndSum(odd, even);
                 }
                 x[i] = even;
                 x[j] = odd;
@@ -772,6 +793,7 @@ std::string analysisProduct(std::vector<std::string>& outputs, Matrix const& A,
             }
         }
         code += matrixVectorProduct(y, weights, x);
+        code += combine;
     }
     return code;
 }
@@ -796,7 +818,7 @@ std::string generateAnalyze(int dimCount, int modeCount, int derivDim = -1) {
     int inCount = nodeCount3d;
     int outCount = modeCount3d;
     factors.clear();
-    hppCode += "template <typename T>\n";
+    hppCode += "template <typename T>\n[[gnu::flatten]]\n";
     outputs = generateVariableNames("input", inCount);
     hppCode += "std::array<T, kTriangleSize<" + std::to_string(dimCount) + ", " +
         std::to_string(modeCount - int(derivDim >= 0)) + ">> ";
@@ -820,13 +842,13 @@ std::string generateAnalyze(int dimCount, int modeCount, int derivDim = -1) {
         arraySizes.push_back(sz);
     }
     indent++;
-    hppCode += fmaDeclarations();
+    hppCode += indent + "using std::fma;\n";
     if (!((modeCount == 1) &&
             ((derivDim + 1 == dimCount) || ((dimCount == 1) && (derivDim < 0))))) {
         hppCode += indent + "using U = typename ElementType<T>::type;\n";
     }
     // The last axis is transformed first. Differentiating it removes the constant row.
-    bool const reuseParity = modeCount - int(derivDim == dimCount - 1) > 2;
+    bool const reuseParity = modeCount - int(derivDim == dimCount - 1) > 1;
     int bufferOffset = 0;
     for (int dim = 0; dim < dimCount; dim++) {
         auto const& A = factors[dim];
@@ -841,7 +863,8 @@ std::string generateAnalyze(int dimCount, int modeCount, int derivDim = -1) {
         } else {
             outputs = generateVariableNames("output", outCount);
         }
-        deferredCode += reuseParity ? analysisProduct(outputs, A, inputs, modeCount, dim == 0)
+        auto const stage = dim == 0 ? ParityStage::analyzeInput : ParityStage::analyzeBuffer;
+        deferredCode += reuseParity ? parityProduct(outputs, A, inputs, modeCount, stage)
                                     : matrixVectorProduct(outputs, A, inputs);
     }
 
@@ -851,16 +874,6 @@ std::string generateAnalyze(int dimCount, int modeCount, int derivDim = -1) {
     }
     int const bufferSize = elementCount(deferredCode, "buffer");
     int const outputSize = elementCount(deferredCode, "output");
-    if (reuseParity) {
-        hppCode += "#if __has_include(<experimental/simd>)\n";
-        hppCode += indent + "if constexpr (std::is_same_v<T, std::valarray<double>> || "
-                            "std::is_same_v<T, std::valarray<float>>) {\n";
-        // Keep SIMD FMA helpers inline even in the largest generated kernels.
-        hppCode += indent + "    return dg_detail::analyzeBatch<" + std::to_string(outputSize) +
-            ">(input, [] [[gnu::flatten]] (auto const& x) { return " + functionName + "(x); });\n";
-        hppCode += indent + "}\n";
-        hppCode += "#endif\n";
-    }
     hppCode += getConstant.getCode();
     getConstant.reset();
     if (bufferSize) {
@@ -868,7 +881,7 @@ std::string generateAnalyze(int dimCount, int modeCount, int derivDim = -1) {
     }
     hppCode += indent + genArray("T", outputSize) + " output;\n";
     if (reuseParity) {
-        if (dimCount > 1) {
+        if (dimCount > 1 && outputSize >= modeCount) {
             hppCode += indent + "auto& parity = output;\n";
         } else {
             hppCode += indent + genArray("T", modeCount) + " parity;\n";
@@ -901,7 +914,7 @@ std::string generateSynthesize(int dimensionCount, int modeCount) {
     int inCount = modeCount3d;
     factors.clear();
     functionName = "dgSynthesize" + functionTag;
-    hppCode += "template <typename T>\n";
+    hppCode += "template <typename T>\n[[gnu::flatten]]\n";
     outputs = generateVariableNames("input", inCount);
     hppCode += "std::array<T, kSquareSize<" + std::to_string(dimensionCount) + ", " +
         std::to_string(modeCount) + ">> ";
@@ -910,7 +923,7 @@ std::string generateSynthesize(int dimensionCount, int modeCount) {
         std::to_string(modeCount) + ">> const& input) {\n";
     std::string deferredCode;
     indent++;
-    hppCode += fmaDeclarations();
+    hppCode += indent + "using std::fma;\n";
     std::vector<int> arraySizes;
     arraySizes = std::vector<int>(1, inCount);
     factors.clear();
@@ -952,7 +965,9 @@ std::string generateSynthesize(int dimensionCount, int modeCount) {
             outputs = generateVariableNames("output", outCount);
             hppCode += indent + genArray("T", A.size()) + " output;\n";
         }
-        deferredCode += matrixVectorProduct(outputs, A, inputs);
+        deferredCode += modeCount > 1
+            ? parityProduct(outputs, A, inputs, modeCount, ParityStage::synthesize)
+            : matrixVectorProduct(outputs, A, inputs);
     }
     hppCode += std::string(getConstant.getCode());
     getConstant.reset();
@@ -992,7 +1007,7 @@ std::string generateGaussLobattoSynthesize(int dimensionCount, int modeCount) {
         std::to_string(modeCount) + ">> const& input) {\n";
     std::string deferredCode;
     indent++;
-    hppCode += fmaDeclarations();
+    hppCode += indent + "using std::fma;\n";
     std::vector<int> arraySizes;
     arraySizes = std::vector<int>(1, inCount);
     factors.clear();
@@ -1055,7 +1070,7 @@ std::string genMassMatrix(int dimensionCount, int modeCount) {
     code1 += "dgMassInverse" + tag(dimensionCount, modeCount);
     code1 += "(" + arrayType + " const& input) {\n";
     indent++;
-    code1 += fmaDeclarations();
+    code1 += indent + "using std::fma;\n";
     code1 += indent + "using U = typename ElementType<T>::type;\n";
     code2 += indent + arrayType + " output;\n";
     auto A = massMatrix(dimensionCount, modeCount, true);
@@ -1081,7 +1096,7 @@ std::string genStiffnessMatrix(int dimensionCount, int modeCount) {
     code1 += "dgStiffness" + tag(dimensionCount, modeCount);
     code1 += "(int dimension, " + arrayType + " const& input) {\n";
     indent++;
-    code1 += fmaDeclarations();
+    code1 += indent + "using std::fma;\n";
     code1 += indent + "using U = typename ElementType<T>::type;\n";
     code2 += indent + arrayType + " output;\n";
     if (dimensionCount > 1) {
@@ -1140,7 +1155,7 @@ std::string genTrace(int dimensionCount, int modeCount, bool inverse) {
     code1 += tag(dimensionCount, modeCount);
     code1 += "(int face, " + arrayType2 + " const& input) {\n";
     indent++;
-    code1 += fmaDeclarations();
+    code1 += indent + "using std::fma;\n";
     code2 += indent + arrayType1 + " output;\n";
     code2 += std::string(indent);
     for (int face = 0; face < 2 * dimensionCount; face++) {
@@ -1196,7 +1211,6 @@ int main(int argc, char* argv[]) {
     hppCode += "#pragma once\n";
     hppCode += "\n";
     hppCode += "#include <array>\n#include <cmath>\n\n";
-    hppCode += "#include \"dg_batch.hpp\"\n";
     hppCode += "#include \"tri_index.hpp\"\n\n";
     hppCode += "enum class Quadrature : int {\n";
     hppCode += "    gaussLegendre, gaussLobatto\n";
@@ -1273,7 +1287,7 @@ int main(int argc, char* argv[]) {
                 "(int dim, std::array<T, kSquareSize<dimensions, order>> const& input) {\n";
         }
         indent++;
-        hppCode += fmaDeclarations();
+        hppCode += indent + "using std::fma;\n";
         if (iter == 0 || iter == 1) {
             // A one-dimensional element has one scalar on each point face.
             hppCode += indent + "if constexpr (dimensions == 0) { return input; }\n";

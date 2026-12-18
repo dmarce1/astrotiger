@@ -24,49 +24,6 @@ using std::abs;
 using std::copysign;
 using std::max;
 using std::min;
-
-// Hold the arrays by reference and the short-lived expression nodes by value.
-template <typename T, typename X, typename Y>
-struct ValarrayFma {
-    using value_type = T;
-    template <typename V>
-    using Operand = std::conditional_t<std::same_as<V, std::valarray<T>>, V const&, V>;
-
-    T a;
-    Operand<X> x;
-    Operand<Y> y;
-
-    size_t size() const {
-        return x.size();
-    }
-    T operator[](size_t i) const {
-        using std::fma;
-        return fma(a, x[i], y[i]);
-    }
-};
-
-template <typename V, typename T>
-concept ValarrayOperand = std::convertible_to<V const&, std::valarray<T>> &&
-    requires(V const& v, size_t i) {
-        v.size();
-        v[i];
-    };
-
-template <typename T, ValarrayOperand<T> X, ValarrayOperand<T> Y>
-auto fma(T const& a, X const& x, Y const& y) {
-    using Expression = ValarrayFma<T, X, Y>;
-#ifdef __GLIBCXX__
-    // Let libstdc++ evaluate the entire expression during valarray assignment.
-    return std::_Expr<Expression, T>(Expression{a, x, y});
-#else
-    Expression const expression{a, x, y};
-    std::valarray<T> result(expression.size());
-    for (size_t i = 0; i < result.size(); ++i) {
-        result[i] = expression[i];
-    }
-    return result;
-#endif
-}
 }    // namespace math
 
 void enableFPE();

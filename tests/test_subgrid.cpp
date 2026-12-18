@@ -1,7 +1,6 @@
 // Exercise the production DG step with HPX periodic boundary exchanges.
 #include <array>
 #include <cmath>
-#include <valarray>
 
 #include <gtest/gtest.h>
 #include <hpx/hpx_init.hpp>

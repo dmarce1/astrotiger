@@ -27,8 +27,10 @@ on the test executables. CTest turns off APEX profiling during tests.
 The generated header `dg_transforms.hpp` provides five operators for dimensions
 `D = 1…3` and orders `N = 1…4`. The modal basis consists of products of Legendre
 polynomials with total degree less than `N`. Each operator takes a `std::array`
-and returns a `std::array`. Choose `T = double` for one cell or
-`T = std::valarray<double>` for a batch of cells.
+and returns a `std::array`. Choose `float` or `double` for one cell, or
+`std::experimental::native_simd<float>` or `std::experimental::native_simd<double>`
+for one cell per SIMD lane. The solver loads and stores packs at the subgrid
+boundary and uses scalar kernels for any remaining cells.
 
 | Call | Input | Output |
 | --- | --- | --- |
@@ -48,35 +50,44 @@ The weak derivative acts on the test function. Its compact result has
 for entry `j`, take `flatToTriangular<D,N-1>(j)` and increment the power on
 `axis`. Use `triangularToFlat<D,N>` for the corresponding volume index.
 
-Analysis and weak derivatives pair the Gauss nodes at `-x` and `+x` along
-one axis at a time. When several modes share a sum or difference, the generated
-code computes it once. The first pass preserves the input. Later passes update
-the work buffer in place with `r = r - l` followed by `l = fma(2, l, r)`.
-The reconstructed sum can round differently from a direct addition.
-With `<experimental/simd>`, these kernels process batches of float or double
-cells in SIMD packs to avoid allocating a full array for each intermediate.
+Analysis and weak derivatives pair Gauss nodes at `-x` and `+x` along each
+axis. When a line needs both parities, the first pass reads the original input
+and computes the difference `r - l` and the sum `fma(2, l, r - l)`. Later
+passes overwrite the two work slots in place.
+
+Synthesis splits the modes by degree along the active axis. For four modes
+the paired output slots hold the even and odd contributions `E` and `O`.
+The kernel computes `E - O` and then `fma(2, O, E - O)` in place. With just
+one odd term, the kernel fuses that term into `E + O` and recovers its partner
+with `fma(2, E, -(E + O))`. The reconstructed result can round differently
+from a direct sum or difference. Center nodes use only even modes.
 
 ## DG benchmark
 
 ```sh
 cmake --build build --target dg_benchmark
-./build/dg_benchmark             # 2D, order 3, 4096 cells per valarray
-./build/dg_benchmark 3 4 0       # 3D, order 4, scalar double
-./build/dg_benchmark 2 3 256     # 2D, order 3, 256 cells per valarray
+./build/dg_benchmark                    # 2D, order 3, all four types
+./build/dg_benchmark 3 4 double         # one cell per call
+./build/dg_benchmark 3 4 simd_float     # one native SIMD pack per call
 ```
 
-Use a Release build. The optional arguments are dimension, order and batch size.
-The benchmark uses HPX's allocator target when available. It initializes the
-inputs once, doubles the iteration count until a warmup takes at least 5 ms,
-then reports the median of seven samples in CSV. Times include creation and
-destruction of returned arrays and temporary storage. The index column gives
+Use a Release build. The arguments are dimension, order and type. The type
+can be `float`, `double`, `simd_float`, `simd_double`, or `all` (default).
+The benchmark initializes inputs once, doubles the iteration count until a
+warmup takes at least 5 ms, then reports the median of seven samples in CSV.
+The `lanes` column gives the number of cells per call. Timings cover the DG
+kernel and its result, excluding subgrid packing. The index column gives
 the axis or face, or `-1` when neither applies. Order 1 skips the empty derivative.
 
-To compare AVX2 and AVX-512 on a machine supporting both, use a separate
-GCC build for the AVX2 run. The default build uses `-march=native`.
+On a machine supporting both instruction sets, use separate GCC builds to
+compare AVX2 and AVX-512. The default `-march=native` can prefer narrower
+instructions even when AVX-512 is available.
 
 ```sh
 cmake -S . -B build_avx2 -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-mno-avx512f
 cmake --build build_avx2 --target dg_benchmark
-./build_avx2/dg_benchmark 3 4 4096
+./build_avx2/dg_benchmark 3 4 simd_double
+cmake -S . -B build_avx512 -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-mprefer-vector-width=512
+cmake --build build_avx512 --target dg_benchmark
+./build_avx512/dg_benchmark 3 4 simd_double
 ```

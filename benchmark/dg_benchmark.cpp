@@ -4,34 +4,44 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
+#include <experimental/simd>
 #include <string_view>
 #include <system_error>
-#include <type_traits>
-#include <valarray>
 
 #include "dg_transforms.hpp"
 
 namespace {
 
+namespace simd = std::experimental;
+
+template <typename T>
+constexpr size_t laneCount() {
+    if constexpr (simd::is_simd_v<T>) {
+        return T::size();
+    } else {
+        return 1;
+    }
+}
+
 template <typename T, size_t count>
-auto makeInput(size_t batch) {
+auto makeInput() {
     std::array<T, count> input;
     for (size_t i = 0; i < count; ++i) {
-        if constexpr (std::is_same_v<T, double>) {
-            input[i] = (double(i) + 0.5) / count;
+        if constexpr (simd::is_simd_v<T>) {
+            using Scalar = typename T::value_type;
+            input[i] = T([i](auto lane) {
+                return Scalar((i + (double(lane) + 0.5) / T::size()) / count);
+            });
         } else {
-            input[i].resize(batch);
-            for (size_t j = 0; j < batch; ++j) {
-                input[i][j] = (double(i) + double(j % 17) / 17 + 0.5) / count;
-            }
+            input[i] = T((i + 0.5) / count);
         }
     }
     return input;
 }
 
 template <int dimensions, int order, typename T>
-void run(size_t batch) {
-    auto const measure = [batch](char const* name, int index, auto const& input, auto transform) {
+void run(char const* type) {
+    auto const measure = [type](char const* name, int index, auto const& input, auto transform) {
         auto const sample = [&](size_t iterations) {
             auto const start = std::chrono::steady_clock::now();
             for (size_t i = 0; i < iterations; ++i) {
@@ -52,14 +62,14 @@ void run(size_t batch) {
         }
         std::sort(times.begin(), times.end());
         double const median = times[times.size() / 2];
-        size_t const cells = batch ? batch : 1;
+        constexpr size_t kLanes = laneCount<T>();
         std::printf("%d,%d,%s,%zu,%s,%d,%zu,%.3f,%.3f\n", dimensions, order,
-            batch ? "valarray" : "scalar", cells, name, index, iterations, median, median / cells);
+            type, kLanes, name, index, iterations, median, median / kLanes);
     };
 
-    auto const nodes = makeInput<T, kSquareSize<dimensions, order>>(batch);
-    auto const modes = makeInput<T, kTriangleSize<dimensions, order>>(batch);
-    auto const surface = makeInput<T, kTriangleSize<dimensions - 1, order>>(batch);
+    auto const nodes = makeInput<T, kSquareSize<dimensions, order>>();
+    auto const modes = makeInput<T, kTriangleSize<dimensions, order>>();
+    auto const surface = makeInput<T, kTriangleSize<dimensions - 1, order>>();
     measure("dgAnalyze", -1, nodes, dgAnalyze<T, dimensions, order>);
     measure("dgSynthesize", -1, modes, dgSynthesize<T, dimensions, order>);
     if constexpr (order > 1) {
@@ -79,46 +89,53 @@ void run(size_t batch) {
 }
 
 template <int dimensions, int order>
-void benchmark(size_t batch) {
-    if (batch) {
-        run<dimensions, order, std::valarray<double>>(batch);
-    } else {
-        run<dimensions, order, double>(batch);
+void benchmark(std::string_view type) {
+    if (type == "all" || type == "float") {
+        run<dimensions, order, float>("float");
+    }
+    if (type == "all" || type == "double") {
+        run<dimensions, order, double>("double");
+    }
+    if (type == "all" || type == "simd_float") {
+        run<dimensions, order, simd::native_simd<float>>("simd_float");
+    }
+    if (type == "all" || type == "simd_double") {
+        run<dimensions, order, simd::native_simd<double>>("simd_double");
     }
 }
 
 }    // namespace
 
 int main(int argc, char** argv) {
-    constexpr char kUsage[] = "Usage: dg_benchmark [dimensions=2 [order=3 [batch=4096]]]\n"
-                              "Use dimensions 1-3, order 1-4 and batch 0 for scalar double.\n";
+    constexpr char kUsage[] =
+        "Usage: dg_benchmark [dimensions=2 [order=3 [type=all]]]\n"
+        "Use dimensions 1-3, order 1-4 and type float, double, simd_float, simd_double or all.\n";
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
         std::fputs(kUsage, stdout);
         return 0;
     }
-    std::array<size_t, 3> args{2, 3, 4096};
-    for (int i = 1; i < argc; ++i) {
+    std::array<size_t, 2> args{2, 3};
+    for (int i = 1; i < argc && i <= 2; ++i) {
         std::string_view const arg(argv[i]);
-        if (i > 3 || arg.empty()) {
-            std::fputs(kUsage, stderr);
-            return 1;
-        }
         auto const [end, error] = std::from_chars(arg.begin(), arg.end(), args[i - 1]);
         if (error != std::errc{} || end != arg.end()) {
             std::fputs(kUsage, stderr);
             return 1;
         }
     }
-    auto const [dimensions, order, batch] = args;
-    if (dimensions < 1 || dimensions > 3 || order < 1 || order > 4) {
+    auto const [dimensions, order] = args;
+    std::string_view const type = argc >= 4 ? argv[3] : "all";
+    if (argc > 4 || dimensions < 1 || dimensions > 3 || order < 1 || order > 4 ||
+        (type != "all" && type != "float" && type != "double" && type != "simd_float" &&
+            type != "simd_double")) {
         std::fputs(kUsage, stderr);
         return 1;
     }
-    constexpr void (*kRuns[3][4])(size_t) = {
+    constexpr void (*kRuns[3][4])(std::string_view) = {
         {benchmark<1, 1>, benchmark<1, 2>, benchmark<1, 3>, benchmark<1, 4>},
         {benchmark<2, 1>, benchmark<2, 2>, benchmark<2, 3>, benchmark<2, 4>},
         {benchmark<3, 1>, benchmark<3, 2>, benchmark<3, 3>, benchmark<3, 4>}};
     std::puts(
-        "dimensions,order,type,cells,operator,axis_or_face,iterations,ns_per_call,ns_per_cell");
-    kRuns[dimensions - 1][order - 1](batch);
+        "dimensions,order,type,lanes,operator,axis_or_face,iterations,ns_per_call,ns_per_cell");
+    kRuns[dimensions - 1][order - 1](type);
 }
