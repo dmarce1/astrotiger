@@ -7,6 +7,7 @@
 #include <experimental/simd>
 #include <string_view>
 #include <system_error>
+#include <type_traits>
 
 #include "dg_transforms.hpp"
 
@@ -40,18 +41,38 @@ auto makeInput() {
 }
 
 template <int dimensions, int order, typename T>
-void run(char const* type) {
-    auto const measure = [type](char const* name, int index, auto const& input, auto transform) {
+void run(char const* type, bool inPlace) {
+    auto const measure = [type]<typename Input>(
+                             char const* name, int index, Input const& input, auto transform) {
+        constexpr size_t kBatch = 8;
         auto const sample = [&](size_t iterations) {
-            auto const start = std::chrono::steady_clock::now();
-            for (size_t i = 0; i < iterations; ++i) {
-                auto const output = transform(input);
-                // Keep all stores observable and prevent reuse across iterations.
-                asm volatile("" : : "g"(&input), "g"(&output) : "memory");
+            using Clock = std::chrono::steady_clock;
+            if constexpr (std::is_reference_v<std::invoke_result_t<decltype(transform), Input&>>) {
+                // Give each destructive call fresh data. Exclude the refill from the timer.
+                std::array<Input, kBatch> data;
+                Clock::duration elapsed{};
+                for (size_t i = 0; i < iterations; i += kBatch) {
+                    data.fill(input);
+                    asm volatile("" : : "g"(&data) : "memory");
+                    auto const start = Clock::now();
+                    for (auto& item : data) {
+                        transform(item);
+                    }
+                    asm volatile("" : : "g"(&data) : "memory");
+                    elapsed += Clock::now() - start;
+                }
+                return elapsed;
+            } else {
+                auto const start = Clock::now();
+                for (size_t i = 0; i < iterations; ++i) {
+                    auto const output = transform(input);
+                    // Keep all stores observable and prevent reuse across iterations.
+                    asm volatile("" : : "g"(&input), "g"(&output) : "memory");
+                }
+                return Clock::now() - start;
             }
-            return std::chrono::steady_clock::now() - start;
         };
-        size_t iterations = 1;
+        size_t iterations = kBatch;
         while (sample(iterations) < std::chrono::milliseconds(5)) {
             iterations *= 2;
         }
@@ -69,6 +90,26 @@ void run(char const* type) {
 
     auto const nodes = makeInput<T, kSquareSize<dimensions, order>>();
     auto const modes = makeInput<T, kTriangleSize<dimensions, order>>();
+    if (inPlace) {
+        measure("dgAnalyzeInPlace", -1, nodes, dgAnalyzeInPlace<T, dimensions, order>);
+        measure("dgSynthesizeInPlace", -1, nodes, dgSynthesizeInPlace<T, dimensions, order>);
+        if constexpr (order > 1) {
+            for (int axis = 0; axis < dimensions; ++axis) {
+                measure("dgAnalyzeDerivativeInPlace", axis, nodes, [axis](auto& data) -> auto& {
+                    return dgAnalyzeDerivativeInPlace<T, dimensions, order>(axis, data);
+                });
+            }
+        }
+        for (int face = 0; face < 2 * dimensions; ++face) {
+            measure("dgTraceInPlace", face, modes, [face](auto& data) -> auto& {
+                return dgTraceInPlace<T, dimensions, order>(face, data);
+            });
+            measure("dgTraceInverseInPlace", face, modes, [face](auto& data) -> auto& {
+                return dgTraceInverseInPlace<T, dimensions, order>(face, data);
+            });
+        }
+        return;
+    }
     auto const surface = makeInput<T, kTriangleSize<dimensions - 1, order>>();
     measure("dgAnalyze", -1, nodes, dgAnalyze<T, dimensions, order>);
     measure("dgSynthesize", -1, modes, dgSynthesize<T, dimensions, order>);
@@ -89,18 +130,18 @@ void run(char const* type) {
 }
 
 template <int dimensions, int order>
-void benchmark(std::string_view type) {
+void benchmark(std::string_view type, bool inPlace) {
     if (type == "all" || type == "float") {
-        run<dimensions, order, float>("float");
+        run<dimensions, order, float>("float", inPlace);
     }
     if (type == "all" || type == "double") {
-        run<dimensions, order, double>("double");
+        run<dimensions, order, double>("double", inPlace);
     }
     if (type == "all" || type == "simd_float") {
-        run<dimensions, order, simd::native_simd<float>>("simd_float");
+        run<dimensions, order, simd::native_simd<float>>("simd_float", inPlace);
     }
     if (type == "all" || type == "simd_double") {
-        run<dimensions, order, simd::native_simd<double>>("simd_double");
+        run<dimensions, order, simd::native_simd<double>>("simd_double", inPlace);
     }
 }
 
@@ -108,7 +149,7 @@ void benchmark(std::string_view type) {
 
 int main(int argc, char** argv) {
     constexpr char kUsage[] =
-        "Usage: dg_benchmark [dimensions=2 [order=3 [type=all]]]\n"
+        "Usage: dg_benchmark [dimensions=2 [order=3 [type=all [in_place]]]]\n"
         "Use dimensions 1-3, order 1-4 and type float, double, simd_float, simd_double or all.\n";
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
         std::fputs(kUsage, stdout);
@@ -125,17 +166,18 @@ int main(int argc, char** argv) {
     }
     auto const [dimensions, order] = args;
     std::string_view const type = argc >= 4 ? argv[3] : "all";
-    if (argc > 4 || dimensions < 1 || dimensions > 3 || order < 1 || order > 4 ||
+    bool const inPlace = argc == 5 && std::string_view(argv[4]) == "in_place";
+    if ((argc > 4 && !inPlace) || dimensions < 1 || dimensions > 3 || order < 1 || order > 4 ||
         (type != "all" && type != "float" && type != "double" && type != "simd_float" &&
             type != "simd_double")) {
         std::fputs(kUsage, stderr);
         return 1;
     }
-    constexpr void (*kRuns[3][4])(std::string_view) = {
+    constexpr void (*kRuns[3][4])(std::string_view, bool) = {
         {benchmark<1, 1>, benchmark<1, 2>, benchmark<1, 3>, benchmark<1, 4>},
         {benchmark<2, 1>, benchmark<2, 2>, benchmark<2, 3>, benchmark<2, 4>},
         {benchmark<3, 1>, benchmark<3, 2>, benchmark<3, 3>, benchmark<3, 4>}};
     std::puts(
         "dimensions,order,type,lanes,operator,axis_or_face,iterations,ns_per_call,ns_per_cell");
-    kRuns[dimensions - 1][order - 1](type);
+    kRuns[dimensions - 1][order - 1](type, inPlace);
 }

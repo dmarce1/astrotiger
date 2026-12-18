@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <experimental/simd>
+#include <limits>
 #include <numeric>
 #include <string>
 #include <vector>
@@ -263,6 +264,73 @@ void compareOperators() {
 TYPED_TEST(Dg, SimdLanesMatchScalarOperators) {
     compareOperators<float, TypeParam::kDim, TypeParam::kOrder>();
     compareOperators<double, TypeParam::kDim, TypeParam::kOrder>();
+}
+
+template <typename T, int dim, int order>
+void checkInPlace() {
+    using Scalar = typename ElementType<T>::type;
+    constexpr size_t kNodes = kSquareSize<dim, order>;
+    constexpr size_t kModes = kTriangleSize<dim, order>;
+    constexpr size_t kFace = kTriangleSize<dim - 1, order>;
+    auto const check = [](auto const& actual, auto const& expected) {
+        ASSERT_GE(actual.size(), expected.size());
+        for (size_t i = 0; i < expected.size(); ++i) {
+            if constexpr (std::experimental::is_simd_v<T>) {
+                EXPECT_TRUE(std::experimental::all_of(actual[i] == expected[i])) << "index " << i;
+            } else {
+                EXPECT_EQ(actual[i], expected[i]) << "index " << i;
+            }
+        }
+    };
+    std::array<T, kModes> modes;
+    for (size_t i = 0; i < kModes; ++i) {
+        modes[i] = T(Scalar(std::sin(i + 1)));
+    }
+    T const poison(std::numeric_limits<Scalar>::quiet_NaN());
+    std::array<T, kNodes> data;
+    data.fill(poison);
+    std::copy(modes.begin(), modes.end(), data.begin());
+    auto& expanded = dgSynthesizeInPlace<T, dim, order>(data);
+    EXPECT_EQ(&expanded, &data);
+    auto const nodes = dgSynthesize<T, dim, order>(modes);
+    check(data, nodes);
+    auto& result = dgAnalyzeInPlace<T, dim, order>(data);
+    EXPECT_EQ(&result, &data);
+    check(result, dgAnalyze<T, dim, order>(nodes));
+    for (int d = 0; d < dim; ++d) {
+        data = nodes;
+        auto& weak = dgAnalyzeDerivativeInPlace<T, dim, order>(d, data);
+        EXPECT_EQ(&weak, &data);
+        check(weak, dgAnalyzeDerivative<T, dim, order>(d, nodes));
+    }
+    for (int face = 0; face < 2 * dim; ++face) {
+        auto volume = modes;
+        auto& trace = dgTraceInPlace<T, dim, order>(face, volume);
+        EXPECT_EQ(&trace, &volume);
+        auto const boundary = dgTrace<T, dim, order>(face, modes);
+        check(trace, boundary);
+        std::fill(volume.begin() + kFace, volume.end(), poison);
+        auto& lift = dgTraceInverseInPlace<T, dim, order>(face, volume);
+        EXPECT_EQ(&lift, &volume);
+        check(volume, dgTraceInverse<T, dim, order>(face, boundary));
+    }
+}
+
+TYPED_TEST(Dg, InPlaceOperatorsReuseTheInputPrefix) {
+    checkInPlace<float, TypeParam::kDim, TypeParam::kOrder>();
+    checkInPlace<double, TypeParam::kDim, TypeParam::kOrder>();
+    checkInPlace<std::experimental::native_simd<float>, TypeParam::kDim, TypeParam::kOrder>();
+    checkInPlace<std::experimental::native_simd<double>, TypeParam::kDim, TypeParam::kOrder>();
+}
+
+TEST(DgInPlace, PointFace) {
+    std::array<double, 1> data{3.25};
+    auto& expanded = dgSynthesizeInPlace<double, 0, 4>(data);
+    EXPECT_EQ(&expanded, &data);
+    auto& result = dgAnalyzeInPlace<double, 0, 4>(data);
+    ASSERT_EQ(result.size(), 1);
+    EXPECT_EQ(&result, &data);
+    EXPECT_EQ(result[0], 3.25);
 }
 
 TYPED_TEST(Dg, WeakDerivativeInEachDirection) {

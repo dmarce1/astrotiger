@@ -40,12 +40,19 @@ inline std::array<V, count> load(std::array<std::valarray<T>, count> const& rows
     return values;
 }
 
-template <typename V, typename T, size_t count>
-inline void store(
-    std::array<std::valarray<T>, count>& rows, size_t i, std::array<V, count> const& values) {
+template <typename V, typename T, size_t count, size_t capacity>
+    requires(capacity >= count)
+inline void storePrefix(
+    std::array<std::valarray<T>, count>& rows, size_t i, std::array<V, capacity> const& values) {
     for (size_t row = 0; row < count; ++row) {
         store(rows[row], i, values[row]);
     }
+}
+
+template <typename V, typename T, size_t count>
+inline void store(
+    std::array<std::valarray<T>, count>& rows, size_t i, std::array<V, count> const& values) {
+    storePrefix(rows, i, values);
 }
 
 }    // namespace cell_simd

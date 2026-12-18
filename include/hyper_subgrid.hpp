@@ -214,9 +214,9 @@ public:
         for (int field = 0; field < kFieldCount; ++field) {
             forEachSimd<Type>(kInterior, [&]<typename V>(auto const& point) {
                 size_t const i = kInterior.flatten(point);
-                auto const nodes = cell_simd::load<V>(nodalValues[field], i);
-                cell_simd::store(
-                    np1State_[field], i, dgAnalyze<V, kDimensionCount, kModeCount>(nodes));
+                auto nodes = cell_simd::load<V>(nodalValues[field], i);
+                cell_simd::storePrefix(
+                    np1State_[field], i, dgAnalyzeInPlace<V, kDimensionCount, kModeCount>(nodes));
             });
         }
     }
@@ -251,11 +251,12 @@ public:
         std::array<Type, kDimensionCount> maximum{};
         forEachSimd<Type>(kInterior, [&]<typename V>(auto const& point) {
             size_t const i = kInterior.flatten(point);
-            auto const nodes = volumeNodes(loadModes<V>(np1State_, i));
+            auto const nodes = volumeNodes<V>(readModes<V>(np1State_, i));
+#pragma GCC unroll 3
             for (int dim = 0; dim < kDimensionCount; ++dim) {
                 V speed(kZero);
-                for (auto const& state : nodes) {
-                    for (auto const& lambda : state.eigenvalues(dim)) {
+                for (int node = 0; node < kNodeVolume; ++node) {
+                    for (auto const& lambda : nodeState(nodes, node).eigenvalues(dim)) {
                         speed = max(speed, abs(lambda));
                     }
                 }
@@ -294,37 +295,39 @@ private:
     using Modes = State<std::array<V, kModeVolume>>;
 
     template <typename V>
-    static Modes<V> loadModes(Subgrid const& grid, size_t i) {
-        Modes<V> modes;
+    static auto readModes(Subgrid const& grid, size_t i) {
+        return [&grid, i](int field) { return cell_simd::load<V>(grid[field], i); };
+    }
+
+    template <typename V, size_t count>
+    static State<V> nodeState(
+        std::array<std::array<V, count>, kFieldCount> const& nodes, int node) {
+        State<V> state;
         for (int field = 0; field < kFieldCount; ++field) {
-            modes[field] = cell_simd::load<V>(grid[field], i);
+            state[field] = nodes[field][node];
         }
-        return modes;
+        return state;
     }
 
     template <typename V>
-    static auto volumeNodes(Modes<V> const& modes) {
-        std::array<State<V>, kNodeVolume> states;
+    static auto volumeNodes(auto const& read) {
+        std::array<std::array<V, kNodeVolume>, kFieldCount> nodes;
         for (int field = 0; field < kFieldCount; ++field) {
-            auto const values = dgSynthesize<V, kDimensionCount, kModeCount>(modes[field]);
-            for (int node = 0; node < kNodeVolume; ++node) {
-                states[node][field] = values[node];
-            }
+            auto const& modes = read(field);
+            std::copy(modes.begin(), modes.end(), nodes[field].begin());
+            dgSynthesizeInPlace<V, kDimensionCount, kModeCount>(nodes[field]);
         }
-        return states;
+        return nodes;
     }
 
     template <typename V>
-    static auto faceNodes(Modes<V> const& modes, FaceType face) {
-        std::array<State<V>, kNodeSurface> states;
+    static auto faceNodes(auto const& read, FaceType face) {
+        std::array<std::array<V, kNodeSurface>, kFieldCount> nodes;
         for (int field = 0; field < kFieldCount; ++field) {
-            auto const trace = dgTrace<V, kDimensionCount, kModeCount>(face, modes[field]);
-            auto const values = dgSynthesize<V, kDimensionCount - 1, kModeCount>(trace);
-            for (int node = 0; node < kNodeSurface; ++node) {
-                states[node][field] = values[node];
-            }
+            DgKernels<V, kDimensionCount, kModeCount>::trace(face, read(field), nodes[field]);
+            dgSynthesizeInPlace<V, kDimensionCount - 1, kModeCount>(nodes[field]);
         }
-        return states;
+        return nodes;
     }
 
     void combineStages(int count, auto weight) {
@@ -362,9 +365,10 @@ private:
             }
             forEachSimd<Type>(kInterior, [&]<typename V>(auto const& point) {
                 size_t const i = kInterior.flatten(point);
-                auto modes = loadModes<V>(np1State_, i);
+                Modes<V> modes;
                 State<V> mean;
                 for (int field = 0; field < kFieldCount; ++field) {
+                    modes[field] = cell_simd::load<V>(np1State_[field], i);
                     mean[field] = modes[field][0];
                     for (int mode = 1; mode < kModeVolume; ++mode) {
                         modes[field][mode] *= cell_simd::load<V>(alpha[field][mode], i) /
@@ -373,14 +377,16 @@ private:
                 }
                 V theta(kOne);
                 auto const constrain = [&](auto const& nodes) {
-                    for (auto const& state : nodes) {
-                        theta = min(theta, findPositivityPreservingTheta(mean, state));
+                    for (size_t node = 0; node < nodes[0].size(); ++node) {
+                        theta =
+                            min(theta, findPositivityPreservingTheta(mean, nodeState(nodes, node)));
                     }
                 };
+                auto const read = [&](int field) -> auto const& { return modes[field]; };
                 for (FaceType face = FaceType::begin(); face != FaceType::end(); ++face) {
-                    constrain(faceNodes(modes, face));
+                    constrain(faceNodes<V>(read, face));
                 }
-                constrain(volumeNodes(modes));
+                constrain(volumeNodes<V>(read));
                 for (int field = 0; field < kFieldCount; ++field) {
                     for (int mode = 1; mode < kModeVolume; ++mode) {
                         cell_simd::store(np1State_[field][mode], i, modes[field][mode] * theta);
@@ -440,19 +446,20 @@ private:
         forEachSimd<Type>(faces, [&]<typename V>(auto const& point) {
             size_t const i = faces.flatten(point);
             size_t const rightCell = layout.flatten(point);
-            auto const left =
-                faceNodes(loadModes<V>(padded, rightCell - stride), FaceType(dim, +1));
-            auto const right = faceNodes(loadModes<V>(padded, rightCell), FaceType(dim, -1));
-            State<std::array<V, kNodeSurface>> nodal;
+            auto left = faceNodes<V>(readModes<V>(padded, rightCell - stride), FaceType(dim, +1));
+            auto const right = faceNodes<V>(readModes<V>(padded, rightCell), FaceType(dim, -1));
+            // The Riemann solve consumes each left state before its flux replaces it.
             for (int node = 0; node < kNodeSurface; ++node) {
-                auto const f = solveRiemannProblem(left[node], right[node], dim);
+                auto const f =
+                    solveRiemannProblem(nodeState(left, node), nodeState(right, node), dim);
                 for (int field = 0; field < kFieldCount; ++field) {
-                    nodal[field][node] = f[field];
+                    left[field][node] = f[field];
                 }
             }
             for (int field = 0; field < kFieldCount; ++field) {
-                auto const modal = dgAnalyze<V, kDimensionCount - 1, kModeCount>(nodal[field]);
-                cell_simd::store(flux[field], i, modal);
+                auto const& modal =
+                    dgAnalyzeInPlace<V, kDimensionCount - 1, kModeCount>(left[field]);
+                cell_simd::storePrefix(flux[field], i, modal);
             }
         });
     }
@@ -494,18 +501,20 @@ public:
         if constexpr (kModeCount > 1) {
             forEachSimd<Type>(kInterior, [&]<typename V>(auto const& point) {
                 size_t const i = kInterior.flatten(point);
-                auto const nodes = volumeNodes(loadModes<V>(np1State_, i));
+                auto const nodes = volumeNodes<V>(readModes<V>(np1State_, i));
+#pragma GCC unroll 3
                 for (int dim = 0; dim < kDimensionCount; ++dim) {
                     State<std::array<V, kNodeVolume>> flux;
                     for (int node = 0; node < kNodeVolume; ++node) {
-                        auto const f = nodes[node].flux(dim);
+                        auto const f = nodeState(nodes, node).flux(dim);
                         for (int field = 0; field < kFieldCount; ++field) {
                             flux[field][node] = f[field];
                         }
                     }
                     for (int field = 0; field < kFieldCount; ++field) {
-                        auto const delta =
-                            dgAnalyzeDerivative<V, kDimensionCount, kModeCount>(dim, flux[field]);
+                        auto const& delta =
+                            dgAnalyzeDerivativeInPlace<V, kDimensionCount, kModeCount>(
+                                dim, flux[field]);
                         for (int low = 0; low < kLowerModes; ++low) {
                             auto& dest = stageState[field][ModeTable::pairs[dim][low].high];
                             cell_simd::store(
