@@ -15,7 +15,17 @@ set(CXX_FLAGS  ${ALL_FLAGS} -march=native)
 # DEPENDENCIES
 # ------------------------------------------------------------------------------
 find_package(HDF5 REQUIRED COMPONENTS C CXX)
-find_package(HPX  REQUIRED)
+# CUDA-enabled HPX packages enable the CUDA language during discovery.
+list(APPEND CMAKE_SYSTEM_PROGRAM_PATH "/usr/local/cuda/bin")
+if(NOT DEFINED CMAKE_CUDA_STANDARD)
+  set(CMAKE_CUDA_STANDARD 20)
+endif()
+find_package(HPX CONFIG REQUIRED PATHS "$ENV{HOME}/local/hpx/${CMAKE_BUILD_TYPE}")
+find_library(ASTROTIGER_STACKTRACE_LIBRARY
+  NAMES stdc++exp stdc++_libbacktrace
+  HINTS ${CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES}
+  REQUIRED
+)
 
 # ------------------------------------------------------------------------------
 # GOOGLE TEST SETUP
@@ -79,7 +89,7 @@ set(astrotiger_header
 # ------------------------------------------------------------------------------
 # CODEGEN
 # ------------------------------------------------------------------------------
-add_executable(codegen
+add_executable(dg_codegen
   src/codegen.cpp
   src/util.cpp
   include/definitions.hpp
@@ -87,21 +97,23 @@ add_executable(codegen
   include/util.hpp
 )
 
-target_include_directories(codegen PRIVATE
+set_target_properties(dg_codegen PROPERTIES OUTPUT_NAME codegen)
+
+target_include_directories(dg_codegen PRIVATE
   ${PROJECT_SOURCE_DIR}/include
 )
 
-target_link_libraries(codegen PUBLIC
-  stdc++_libbacktrace
+target_link_libraries(dg_codegen PUBLIC
+  ${ASTROTIGER_STACKTRACE_LIBRARY}
 )
 
-target_compile_options(codegen PUBLIC
+target_compile_options(dg_codegen PUBLIC
   $<$<CONFIG:Debug>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -march=native -O0 -g -fno-omit-frame-pointer>>
   $<$<CONFIG:Release>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -march=native -O2>>
   $<$<CONFIG:Profile>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -g -pg -march=native -O2 -DNDEBUG>>
 )
 
-target_link_options(codegen PUBLIC
+target_link_options(dg_codegen PUBLIC
   $<$<CONFIG:Debug>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -march=native -rdynamic>>
   $<$<CONFIG:Release>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -march=native>>
   $<$<CONFIG:Profile>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -pg -march=native>>
@@ -117,8 +129,8 @@ set(GENERATED_DG_TRANSFORMS "${GENERATED_SOURCE_DIR}/dg_transforms.hpp")
 add_custom_command(
   OUTPUT  "${GENERATED_DG_TRANSFORMS}"
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${GENERATED_SOURCE_DIR}"
-  COMMAND codegen --output-dir "${GENERATED_SOURCE_DIR}"
-  DEPENDS codegen
+  COMMAND dg_codegen --output-dir "${GENERATED_SOURCE_DIR}"
+  DEPENDS dg_codegen
   COMMENT "Running codegen → ${GENERATED_SOURCE_DIR}"
   VERBATIM
 )
@@ -134,7 +146,7 @@ add_hpx_executable(
   astrotiger
   DEPENDENCIES
     HDF5::HDF5
-    stdc++_libbacktrace
+    ${ASTROTIGER_STACKTRACE_LIBRARY}
   SOURCES
     ${astrotiger_src}
   HEADERS
@@ -171,7 +183,7 @@ if(BUILD_TESTING)
     src/radiation.cpp
     src/constants.cpp
   )
-  target_link_libraries(astrotiger_tests PRIVATE HPX::hpx HDF5::HDF5 stdc++_libbacktrace)
+  target_link_libraries(astrotiger_tests PRIVATE HPX::hpx HDF5::HDF5 ${ASTROTIGER_STACKTRACE_LIBRARY})
   foreach(target dg_tests astrotiger_tests)
     add_dependencies(${target} generate_code)
     target_include_directories(${target} PRIVATE include ${GENERATED_SOURCE_DIR})
