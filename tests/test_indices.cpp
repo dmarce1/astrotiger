@@ -1,6 +1,7 @@
 // Check modal indexing, tensor strides, permutations and arithmetic.
 #include <algorithm>
 #include <array>
+#include <experimental/simd>
 #include <sstream>
 #include <valarray>
 
@@ -8,6 +9,7 @@
 
 #include "matrix.hpp"
 #include "multi_index.hpp"
+#include "simd.hpp"
 #include "tri_index.hpp"
 #include "util.hpp"
 
@@ -108,17 +110,26 @@ TEST(Util, InsertAtBothEndsAndInTheMiddle) {
     EXPECT_EQ(insert<3>(2, 1, kInput), (std::array<int, 3>{1, 2, 3}));
 }
 
-TEST(Util, ScalarMinAndMaxActElementwiseInBothOrders) {
-    std::valarray<double> const v{-2.0, 1.0, 4.0};
-    auto const lower = ::min(v, 1.0);
-    auto const upper = ::max(v, 1.0);
-    auto const lowerReversed = ::min(1.0, v);
-    auto const upperReversed = ::max(1.0, v);
-    for (size_t i = 0; i < v.size(); ++i) {
-        EXPECT_DOUBLE_EQ(lower[i], std::min(v[i], 1.0));
-        EXPECT_DOUBLE_EQ(upper[i], std::max(v[i], 1.0));
-        EXPECT_DOUBLE_EQ(lowerReversed[i], lower[i]);
-        EXPECT_DOUBLE_EQ(upperReversed[i], upper[i]);
+TEST(Util, PackLoadsAndStoresRespectRowBounds) {
+    constexpr size_t kWidth = std::experimental::native_simd<double>::size();
+    for (size_t count = 0; count <= 2 * kWidth + 1; ++count) {
+        std::valarray<double> input(count + 2);
+        std::valarray<double> output(-1.0, count + 2);
+        for (size_t i = 0; i < count; ++i) {
+            input[i + 1] = double(i) - 2;
+        }
+        size_t packs = 0;
+        cell_simd::forEach<double>(count, [&]<typename V>(size_t i) {
+            auto const x = cell_simd::load<V>(input, i + 1);
+            cell_simd::store(output, i + 1, max(V(0), min(V(1), x)));
+            packs += V::size() == kWidth;
+        });
+        EXPECT_EQ(packs, count / kWidth);
+        EXPECT_EQ(output[0], -1);
+        EXPECT_EQ(output[count + 1], -1);
+        for (size_t i = 1; i <= count; ++i) {
+            EXPECT_EQ(output[i], std::clamp(input[i], 0.0, 1.0));
+        }
     }
 }
 

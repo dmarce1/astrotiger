@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <experimental/simd>
 #include <numeric>
 #include <string>
 #include <valarray>
@@ -39,13 +40,22 @@ TEST(DgFma, SynthesisUsesAdlAndRoundsOnce) {
     EXPECT_EQ(batch[1][1], -expected);
 }
 
-TEST(DgFma, NestedValarrayExpressionsRoundOnce) {
-    std::valarray<double> const x{1.0 - 0x1p-27, 1.0 + 0x1p-27};
-    std::valarray<double> const y{1.0, 2.0};
-    auto const expression = math::fma(1.0 + 0x1p-27, x + (y - y), math::fma(-2.0, y, y));
-    std::valarray<double> const result = expression;
-    EXPECT_EQ(result[0], -0x1p-54);
-    EXPECT_EQ(result[1], std::fma(1.0 + 0x1p-27, x[1], -2.0));
+TEST(DgFma, NestedPackExpressionsRoundOnce) {
+    constexpr size_t kCells = std::experimental::native_simd<double>::size() + 1;
+    std::array<std::valarray<double>, 2> input;
+    input[0].resize(kCells, 1.0 - 0x1p-27);
+    input[1].resize(kCells, 1.0);
+    input[0][1] = 1.0 + 0x1p-27;
+    input[1][1] = 2.0;
+    auto const result = dg_detail::transformBatch<1>(input, [](auto const& values) {
+        using std::fma;
+        auto const& [x, y] = values;
+        return std::array{fma(1.0 + 0x1p-27, x + (y - y), fma(-2.0, y, y))};
+    });
+    ASSERT_EQ(result[0].size(), kCells);
+    for (size_t i = 0; i < kCells; ++i) {
+        EXPECT_EQ(result[0][i], std::fma(1.0 + 0x1p-27, input[0][i], -input[1][i]));
+    }
 }
 
 struct Point {
@@ -214,7 +224,7 @@ TYPED_TEST(Dg, BatchedSynthesisOfMixedModes) {
         }
     }
     for (size_t m = 0; m < input.size(); ++m) {
-        EXPECT_TRUE((input[m] == original[m]).min());
+        EXPECT_TRUE(std::ranges::equal(input[m], original[m]));
     }
 }
 
@@ -273,7 +283,7 @@ TYPED_TEST(Dg, BatchedParityAndWeakDerivatives) {
             referenceModes<kDim, kOrder - 1>(), d);
     }
     for (size_t i = 0; i < input.size(); ++i) {
-        EXPECT_TRUE((input[i] == original[i]).min());
+        EXPECT_TRUE(std::ranges::equal(input[i], original[i]));
     }
 }
 
@@ -322,6 +332,38 @@ TYPED_TEST(Dg, TracesAndMassWeightedLiftsOnAllFaces) {
                 auto const lift = dgTraceInverse<double, kDim, kOrder>(face, boundary);
                 EXPECT_NEAR(lift[m], (n + 0.5) * expected, kTolerance)
                     << "face " << face << " volume mode " << m << " boundary mode " << j;
+            }
+        }
+    }
+}
+
+TYPED_TEST(Dg, BatchedFloatTracesAndLifts) {
+    constexpr int kDim = TypeParam::kDim;
+    constexpr int kOrder = TypeParam::kOrder;
+    constexpr size_t kCells = 2 * std::experimental::native_simd<float>::size() + 1;
+    using Batch = std::valarray<float>;
+    std::array<Batch, kTriangleSize<kDim, kOrder>> modes;
+    for (size_t m = 0; m < modes.size(); ++m) {
+        modes[m].resize(kCells);
+        for (size_t cell = 0; cell < kCells; ++cell) {
+            modes[m][cell] = std::sin(float((m + 1) * (cell + 1)));
+        }
+    }
+    for (int face = 0; face < 2 * kDim; ++face) {
+        auto const trace = dgTrace<Batch, kDim, kOrder>(face, modes);
+        auto const lift = dgTraceInverse<Batch, kDim, kOrder>(face, trace);
+        for (size_t cell = 0; cell < kCells; ++cell) {
+            std::array<float, kTriangleSize<kDim, kOrder>> input;
+            for (size_t m = 0; m < modes.size(); ++m) {
+                input[m] = modes[m][cell];
+            }
+            auto const expectedTrace = dgTrace<float, kDim, kOrder>(face, input);
+            auto const expectedLift = dgTraceInverse<float, kDim, kOrder>(face, expectedTrace);
+            for (size_t m = 0; m < trace.size(); ++m) {
+                EXPECT_EQ(trace[m][cell], expectedTrace[m]);
+            }
+            for (size_t m = 0; m < lift.size(); ++m) {
+                EXPECT_EQ(lift[m][cell], expectedLift[m]);
             }
         }
     }

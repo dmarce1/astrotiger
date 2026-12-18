@@ -707,19 +707,27 @@ std::string tag(int D, int O) {
     return std::string("Dim") + std::to_string(D) + "Order" + std::to_string(O);
 }
 
-std::string fmaDeclarations() {
-    return indent + "using std::fma;\n" + (indent + "using math::fma;\n");
+std::string beginKernel(std::string const& functionName, int outputSize, bool face = false) {
+    indent++;
+    std::string code = indent + "if constexpr (cell_simd::isStorage<T>) {\n";
+    indent++;
+    // Keep SIMD FMA helpers inline even in the largest generated kernels.
+    code += indent + "return dg_detail::transformBatch<" + std::to_string(outputSize) + ">(input,\n";
+    code += indent + "    [" + (face ? "face" : "") + "] [[gnu::flatten]] (auto const& x) { return " +
+        functionName + "(" + (face ? "face, " : "") + "x); });\n";
+    indent--;
+    code += indent + "} else {\n";
+    indent++;
+    code += indent + "using std::fma;\n";
+    return code;
 }
 
-std::string batchDispatch(std::string const& functionName, int outputSize) {
-    std::string code = "#if __has_include(<experimental/simd>)\n";
-    code += indent + "if constexpr (std::is_same_v<T, std::valarray<double>> || "
-                     "std::is_same_v<T, std::valarray<float>>) {\n";
-    // Keep SIMD FMA helpers inline even in the largest generated kernels.
-    code += indent + "    return dg_detail::transformBatch<" + std::to_string(outputSize) +
-        ">(input, [] [[gnu::flatten]] (auto const& x) { return " + functionName + "(x); });\n";
+std::string endKernel() {
+    std::string code = indent + "return output;\n";
+    indent--;
     code += indent + "}\n";
-    code += "#endif\n";
+    indent--;
+    code += indent + "}\n\n";
     return code;
 }
 
@@ -860,8 +868,8 @@ std::string generateAnalyze(int dimCount, int modeCount, int derivDim = -1) {
         auto const sz = factors[dim].size();
         arraySizes.push_back(sz);
     }
-    indent++;
-    hppCode += fmaDeclarations();
+    int const outputSize = binco(modeCount + dimCount - 1 - int(derivDim >= 0), dimCount);
+    hppCode += beginKernel(functionName, outputSize);
     if (!((modeCount == 1) &&
             ((derivDim + 1 == dimCount) || ((dimCount == 1) && (derivDim < 0))))) {
         hppCode += indent + "using U = typename ElementType<T>::type;\n";
@@ -892,10 +900,7 @@ std::string generateAnalyze(int dimCount, int modeCount, int derivDim = -1) {
         deferredCode = renumberArrayIndices(deferredCode, "output");
     }
     int const bufferSize = elementCount(deferredCode, "buffer");
-    int const outputSize = elementCount(deferredCode, "output");
-    if (reuseParity) {
-        hppCode += batchDispatch(functionName, outputSize);
-    }
+    assert(outputSize == elementCount(deferredCode, "output"));
     hppCode += getConstant.getCode();
     getConstant.reset();
     if (bufferSize) {
@@ -911,9 +916,7 @@ std::string generateAnalyze(int dimCount, int modeCount, int derivDim = -1) {
     }
     hppCode += deferredCode;
     deferredCode.clear();
-    hppCode += indent + "return output;\n";
-    indent--;
-    hppCode += indent + "}\n\n";
+    hppCode += endKernel();
     return hppCode;
 }
 
@@ -944,8 +947,7 @@ std::string generateSynthesize(int dimensionCount, int modeCount) {
     hppCode += "(std::array<T, kTriangleSize<" + std::to_string(dimensionCount) + ", " +
         std::to_string(modeCount) + ">> const& input) {\n";
     std::string deferredCode;
-    indent++;
-    hppCode += fmaDeclarations();
+    hppCode += beginKernel(functionName, outCount);
     std::vector<int> arraySizes;
     arraySizes = std::vector<int>(1, inCount);
     factors.clear();
@@ -967,9 +969,6 @@ std::string generateSynthesize(int dimensionCount, int modeCount) {
     }
     if (modeCount > 1) {
         hppCode += indent + "using U = typename ElementType<T>::type;\n";
-    }
-    if (modeCount > 2) {
-        hppCode += batchDispatch(functionName, outCount);
     }
     if (dimensionCount > 1) {
         hppCode += indent + genArray("T", bufferSize) + " buffer;\n";
@@ -998,9 +997,7 @@ std::string generateSynthesize(int dimensionCount, int modeCount) {
     getConstant.reset();
     hppCode += deferredCode;
     deferredCode.clear();
-    hppCode += indent + "return output;\n";
-    indent--;
-    hppCode += indent + "}\n\n";
+    hppCode += endKernel();
     return hppCode;
 }
 
@@ -1032,7 +1029,7 @@ std::string generateGaussLobattoSynthesize(int dimensionCount, int modeCount) {
         std::to_string(modeCount) + ">> const& input) {\n";
     std::string deferredCode;
     indent++;
-    hppCode += fmaDeclarations();
+    hppCode += indent + "using std::fma;\n";
     std::vector<int> arraySizes;
     arraySizes = std::vector<int>(1, inCount);
     factors.clear();
@@ -1095,7 +1092,7 @@ std::string genMassMatrix(int dimensionCount, int modeCount) {
     code1 += "dgMassInverse" + tag(dimensionCount, modeCount);
     code1 += "(" + arrayType + " const& input) {\n";
     indent++;
-    code1 += fmaDeclarations();
+    code1 += indent + "using std::fma;\n";
     code1 += indent + "using U = typename ElementType<T>::type;\n";
     code2 += indent + arrayType + " output;\n";
     auto A = massMatrix(dimensionCount, modeCount, true);
@@ -1121,7 +1118,7 @@ std::string genStiffnessMatrix(int dimensionCount, int modeCount) {
     code1 += "dgStiffness" + tag(dimensionCount, modeCount);
     code1 += "(int dimension, " + arrayType + " const& input) {\n";
     indent++;
-    code1 += fmaDeclarations();
+    code1 += indent + "using std::fma;\n";
     code1 += indent + "using U = typename ElementType<T>::type;\n";
     code2 += indent + arrayType + " output;\n";
     if (dimensionCount > 1) {
@@ -1176,11 +1173,10 @@ std::string genTrace(int dimensionCount, int modeCount, bool inverse) {
     auto inputs = generateVariableNames("input", size1);
     auto outputs = generateVariableNames("output", size2);
     code1 += indent + arrayType1 + " ";
-    code1 += "dgTrace" + std::string(inverse ? "Inverse" : "");
-    code1 += tag(dimensionCount, modeCount);
-    code1 += "(int face, " + arrayType2 + " const& input) {\n";
-    indent++;
-    code1 += fmaDeclarations();
+    auto const functionName =
+        std::string(inverse ? "dgTraceInverse" : "dgTrace") + tag(dimensionCount, modeCount);
+    code1 += functionName + "(int face, " + arrayType2 + " const& input) {\n";
+    code1 += beginKernel(functionName, size2, true);
     code2 += indent + arrayType1 + " output;\n";
     code2 += std::string(indent);
     for (int face = 0; face < 2 * dimensionCount; face++) {
@@ -1217,9 +1213,7 @@ std::string genTrace(int dimensionCount, int modeCount, bool inverse) {
     }
     hppCode += code1 + std::string(getConstant.getCode()) + code2;
     getConstant.reset();
-    hppCode += indent + "return output;\n";
-    indent--;
-    hppCode += "}\n";
+    hppCode += endKernel();
     return hppCode;
 }
 
@@ -1313,7 +1307,6 @@ int main(int argc, char* argv[]) {
                 "(int dim, std::array<T, kSquareSize<dimensions, order>> const& input) {\n";
         }
         indent++;
-        hppCode += fmaDeclarations();
         if (iter == 0 || iter == 1) {
             // A one-dimensional element has one scalar on each point face.
             hppCode += indent + "if constexpr (dimensions == 0) { return input; }\n";

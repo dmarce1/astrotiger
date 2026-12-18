@@ -1,7 +1,7 @@
 // Exercise the production DG step with HPX periodic boundary exchanges.
 #include <array>
 #include <cmath>
-#include <valarray>
+#include <cstddef>
 
 #include <gtest/gtest.h>
 #include <hpx/hpx_init.hpp>
@@ -84,6 +84,46 @@ void checkConservation() {
     }
 }
 
+// Translating a periodic problem moves the same data between full packs, row
+// tails and ghost layers. Check all modes after limiting and flux updates.
+void checkShiftedStep() {
+    constexpr int kSide = 11;
+    using Mesh = HyperSubgrid<double, 2, kSide, 3, RungeKutta<double, 3>::type, EulerStateHLLC>;
+    auto const step = [](int offset) {
+        Mesh grid;
+        grid.initialize([offset](auto const& x) {
+            int const i = (int(x[0] * kSide) + offset) % kSide;
+            int const j = (int(x[1] * kSide) + offset) % kSide;
+            EulerStateHLLC<double, 2> state;
+            state.setDensity(1.0 + 0.02 * ((3 * i + j) % 7));
+            state.setMomentum({0.03 * (j - 4), 0.02 * (i - 3)});
+            state.setEnergy(2.0 + 0.01 * ((i + 2 * j) % 5));
+            return state;
+        });
+        grid.applyLimiter();
+        auto const dt = grid.beginStep();
+        for (int stage = 0; stage < Mesh::RungeKutta::stageCount(); ++stage) {
+            grid.subStep(dt, stage);
+        }
+        grid.endStep();
+        return grid.createSinglePaddedSubgrid(Face<2>(0, +1));
+    };
+    auto const reference = step(0);
+    auto const shifted = step(1);
+    for (size_t field = 0; field < reference.size(); ++field) {
+        for (size_t mode = 0; mode < reference[field].size(); ++mode) {
+            for (int i = 0; i < kSide; ++i) {
+                for (int j = 0; j < kSide; ++j) {
+                    int const source = (i + 1) % kSide * kSide + (j + 1) % kSide;
+                    EXPECT_NEAR(
+                        shifted[field][mode][i * kSide + j], reference[field][mode][source], 2e-13)
+                        << "field " << field << " mode " << mode << " cell " << i << ',' << j;
+                }
+            }
+        }
+    }
+}
+
 TEST(Subgrid, PeriodicRungeKuttaStepsPreserveUniformFlowAndConserveSodTotals) {
     char name[] = "subgrid_test";
     char* argv[] = {name, nullptr};
@@ -93,6 +133,7 @@ TEST(Subgrid, PeriodicRungeKuttaStepsPreserveUniformFlowAndConserveSodTotals) {
         checkUniformStep<1, 2>();
         checkUniformStep<2, 3>();
         checkConservation();
+        checkShiftedStep();
         return hpx::local::finalize();
     };
     EXPECT_EQ(hpx::init(run, 1, argv, params), 0);

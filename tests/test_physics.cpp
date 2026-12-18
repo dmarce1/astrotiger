@@ -1,6 +1,10 @@
 // Regression tests for Euler, radiation transport and the Sod reference solution.
 #include <array>
+#include <cfenv>
 #include <cmath>
+#include <cstddef>
+#include <experimental/simd>
+#include <limits>
 #include <tuple>
 #include <valarray>
 
@@ -102,20 +106,100 @@ TEST(Euler, PressureLimiterChoosesPositiveRoot) {
 }
 
 TEST(Euler, LimiterTreatsLanesIndependently) {
-    using Lane = std::valarray<double>;
-    EulerState<Lane, 1> mean(Lane(0.0, 4));
-    mean.setDensity(Lane(1.0, 4));
-    mean.setEnergy(Lane(1.0, 4));
+    using Storage = std::valarray<double>;
+    constexpr size_t kCount = 2 * std::experimental::native_simd<double>::size() + 1;
+    EulerState<Storage, 1> mean(Storage(0.0, kCount));
+    mean.setDensity(Storage(1.0, kCount));
+    mean.setEnergy(Storage(1.0, kCount));
     auto node = mean;
-    node.setDensity({1.0, 1.0, 1.0, -1.0});
-    node.setMomentum(0, {0.0, 2.0, 0.0, 0.0});
-    node.setEnergy({1.0, 1.0, -1.0, 1.0});
+    for (size_t i = 0; i < kCount; ++i) {
+        node[0][i] = i % 4 == 1 ? 2.0 : 0.0;
+        node[1][i] = i % 4 == 3 ? -1.0 : 1.0;
+        node[2][i] = i % 4 == 2 ? -1.0 : 1.0;
+    }
+    std::feclearexcept(FE_DIVBYZERO | FE_INVALID);
     auto const theta = findPositivityPreservingTheta(mean, node);
-    ASSERT_EQ(theta.size(), 4u);
-    EXPECT_EQ(theta[0], 1.0);
-    EXPECT_DOUBLE_EQ(theta[1], std::sqrt(0.5));
-    EXPECT_DOUBLE_EQ(theta[2], 0.5);
-    EXPECT_DOUBLE_EQ(theta[3], (1.0 - 1e-13) / 2.0);
+    EXPECT_EQ(std::fetestexcept(FE_DIVBYZERO | FE_INVALID), 0);
+    ASSERT_EQ(theta.size(), kCount);
+    std::array<double, 4> const expected{1.0, std::sqrt(0.5), 0.5, (1.0 - 1e-13) / 2.0};
+    for (size_t i = 0; i < kCount; ++i) {
+        EXPECT_DOUBLE_EQ(theta[i], expected[i % 4]);
+    }
+}
+
+template <typename T, RiemannSolver solver>
+void checkEulerBatch() {
+    using State = EulerState<T, 2, solver>;
+    using Batch = EulerState<std::valarray<T>, 2, solver>;
+    constexpr size_t kCount = 2 * std::experimental::native_simd<T>::size() + 1;
+    auto const makeState = [](size_t i, bool left) {
+        constexpr std::array<T, 4> kSpeeds{-3, 0.25, 3, -0.25};
+        T const u = kSpeeds[i % kSpeeds.size()];
+        T const v = left ? T(-0.125) : T(0.25);
+        T const rho = left ? T(1.25) : T(0.875);
+        State state;
+        state.setDensity(rho);
+        if (i == 0) {
+            state.setMomentum({T(-0.0), T(0.0)});
+            state.setEnergy(T(1.5));
+            return state;
+        }
+        state.setMomentum({rho * u, rho * v});
+        state.setEnergy((left ? T(1.5) : T(1.25)) + T(0.5) * rho * (u * u + v * v));
+        return state;
+    };
+    Batch left{std::valarray<T>(kCount)};
+    Batch right{std::valarray<T>(kCount)};
+    for (size_t i = 0; i < kCount; ++i) {
+        auto const l = makeState(i, true);
+        auto const r = makeState(i, false);
+        for (int field = 0; field < State::fieldCount(); ++field) {
+            left[field][i] = l[field];
+            right[field][i] = r[field];
+        }
+    }
+    EXPECT_TRUE(left.sanityCheck());
+    auto const check = [](T actual, T expected) {
+        EXPECT_NEAR(
+            actual, expected, 64 * std::numeric_limits<T>::epsilon() * (T(1) + std::abs(expected)));
+    };
+    for (int dim = 0; dim < 2; ++dim) {
+        auto const numerical = solveRiemannProblem(left, right, dim);
+        if constexpr (solver == RiemannSolver::hllc) {
+            EXPECT_EQ(numerical.getDensity()[0], T(0));
+            EXPECT_EQ(numerical.getEnergy()[0], T(0));
+            check(numerical.getMomentum(dim)[0], T(1));
+        }
+        auto const physical = left.flux(dim);
+        auto const speeds = left.eigenvalues(dim);
+        auto const system = left.eigenSystem(dim);
+        for (size_t i = 0; i < kCount; ++i) {
+            auto const l = makeState(i, true);
+            auto const r = makeState(i, false);
+            auto const reference = solveRiemannProblem(l, r, dim);
+            auto const flux = l.flux(dim);
+            auto const eigenvalues = l.eigenvalues(dim);
+            auto const eigensystem = l.eigenSystem(dim);
+            for (int f = 0; f < State::fieldCount(); ++f) {
+                check(numerical[f][i], reference[f]);
+                check(physical[f][i], flux[f]);
+                check(speeds[f][i], eigenvalues[f]);
+                check(system.first[f][i], eigensystem.first[f]);
+                for (int c = 0; c < State::fieldCount(); ++c) {
+                    check(system.second(f, c)[i], eigensystem.second(f, c));
+                }
+            }
+        }
+    }
+    left[2][kCount - 1] = T(-1);
+    EXPECT_FALSE(left.sanityCheck());
+}
+
+TEST(Euler, MixedSubsonicAndSupersonicBatchesMatchScalarIncludingTail) {
+    checkEulerBatch<double, RiemannSolver::llf>();
+    checkEulerBatch<double, RiemannSolver::hll>();
+    checkEulerBatch<double, RiemannSolver::hllc>();
+    checkEulerBatch<float, RiemannSolver::hllc>();
 }
 
 template <int dimensions>

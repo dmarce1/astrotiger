@@ -80,6 +80,7 @@ set(astrotiger_header
    include/range.hpp
    include/real.hpp
    include/runge_kutta.hpp
+   include/simd.hpp
    include/sod_shock_tube.hpp
    include/symbolic.hpp
    include/tri_index.hpp
@@ -148,6 +149,12 @@ if(TARGET hpx_dependencies_allocator)
   target_link_libraries(dg_benchmark PRIVATE hpx_dependencies_allocator)
 endif()
 
+add_executable(subgrid_benchmark EXCLUDE_FROM_ALL benchmark/subgrid_benchmark.cpp src/util.cpp)
+add_dependencies(subgrid_benchmark generate_code)
+target_include_directories(subgrid_benchmark PRIVATE include ${GENERATED_SOURCE_DIR})
+target_compile_options(subgrid_benchmark PRIVATE ${CXX_FLAGS})
+target_link_libraries(subgrid_benchmark PRIVATE HPX::hpx HDF5::HDF5 ${ASTROTIGER_STACKTRACE_LIBRARY})
+
 # ------------------------------------------------------------------------------
 # ASTROTIGER EXECUTABLE
 # ------------------------------------------------------------------------------
@@ -197,7 +204,7 @@ if(BUILD_TESTING)
     add_dependencies(${target} generate_code)
     target_include_directories(${target} PRIVATE include ${GENERATED_SOURCE_DIR})
     target_link_libraries(${target} PRIVATE GTest::gtest_main)
-    target_compile_options(${target} PRIVATE
+    target_compile_options(${target} PRIVATE -march=native
       $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
     target_link_options(${target} PRIVATE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
     gtest_discover_tests(${target} PROPERTIES ENVIRONMENT "APEX_DISABLE=1")

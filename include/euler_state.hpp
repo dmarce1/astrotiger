@@ -3,11 +3,14 @@
 
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <experimental/simd>
 #include <string>
 #include <vector>
 
 #include "container_arithmetic.hpp"
 #include "matrix.hpp"
+#include "simd.hpp"
 #include "util.hpp"
 
 enum class RiemannSolver : int {
@@ -49,7 +52,10 @@ struct EulerState : public std::array<T, 2 + dimensions> {
     EulerState(T const& other) {
         this->fill(other);
     }
-    std::array<T, kFields> eigenvalues(int dim) const {
+    std::array<T, kFields> eigenvalues(int dim) const
+        requires(!cell_simd::isStorage<T>)
+    {
+        using std::sqrt;
         std::array<T, kFields> lambda;
         T const irho = kOne / getDensity();
         T const v = (*this)[dim] * irho;
@@ -65,16 +71,13 @@ struct EulerState : public std::array<T, 2 + dimensions> {
         lambda[dimensions + 1] += a;
         return lambda;
     }
-    EigensysType eigenSystem(int dim) const {
+    EigensysType eigenSystem(int dim) const
+        requires(!cell_simd::isStorage<T>)
+    {
+        using std::sqrt;
         EigensysType rc;
         auto& eigenvalues = rc.first;
         auto& eigenvectors = rc.second;
-        for (int r = 0; r < kFields; r++) {
-            eigenvalues[r] = allocateLike((*this)[0]);
-            for (int c = 0; c < kFields; c++) {
-                eigenvectors(r, c) = allocateLike((*this)[0]);
-            }
-        }
         T const irho = kOne / getDensity();
         std::array<T, dimensions> u;
         for (int d2 = 0; d2 < dimensions; d2++) {
@@ -122,7 +125,9 @@ struct EulerState : public std::array<T, 2 + dimensions> {
         }
         return rc;
     }
-    EulerState flux(int d1) const {
+    EulerState flux(int d1) const
+        requires(!cell_simd::isStorage<T>)
+    {
         EulerState F;
         T const irho = kOne / getDensity();
         std::array<T, dimensions> v;
@@ -144,8 +149,15 @@ struct EulerState : public std::array<T, 2 + dimensions> {
         F[d1] += p;
         return F;
     }
-    friend EulerState solveRiemannProblem(EulerState const& uL, EulerState const& uR, int dim) {
-        using namespace math;
+    friend EulerState solveRiemannProblem(EulerState const& uL, EulerState const& uR, int dim)
+        requires(!cell_simd::isStorage<T>)
+    {
+        using std::abs;
+        using std::max;
+        using std::min;
+        using std::signbit;
+        using std::sqrt;
+        using std::experimental::where;
         EulerState F;
         T const irhoR = kOne / uR.getDensity();
         T const irhoL = kOne / uL.getDensity();
@@ -172,20 +184,19 @@ struct EulerState : public std::array<T, 2 + dimensions> {
                 F[fi] = (fL[fi] + fR[fi] - sStar * (uR[fi] - uL[fi])) * kHalf;
             }
         } else if constexpr (riemannSolver == RiemannSolver::hll) {
-            T const sL = min(kZero, min(T(vL - aL), T(vR - aR)));
-            T const sR = max(kZero, max(T(vL + aL), T(vR + aR)));
+            T const sL = min(T(kZero), min(vL - aL, vR - aR));
+            T const sR = max(T(kZero), max(vL + aL, vR + aR));
             T const w = EleType(1) / (sR - sL);
             for (int fi = 0; fi < kFields; fi++) {
                 F[fi] = w * (sR * fL[fi] - sL * fR[fi] + sL * sR * (uR[fi] - uL[fi]));
             }
         } else {
-            EulerState fStar, uK, fK;
-            T const pStar = max(kZero,
-                T(kHalf *
+            T const pStar = max(T(kZero),
+                kHalf *
                     (pR + pL -
-                        kQuarter * (vR - vL) * (aR + aL) * (uR.getDensity() + uL.getDensity()))));
-            T const qL = sqrt(kOne + kGammaPlusOneOverTwoGamma * max(kZero, T(pStar / pL - kOne)));
-            T const qR = sqrt(kOne + kGammaPlusOneOverTwoGamma * max(kZero, T(pStar / pR - kOne)));
+                        kQuarter * (vR - vL) * (aR + aL) * (uR.getDensity() + uL.getDensity())));
+            T const qL = sqrt(kOne + kGammaPlusOneOverTwoGamma * max(T(kZero), pStar / pL - kOne));
+            T const qR = sqrt(kOne + kGammaPlusOneOverTwoGamma * max(T(kZero), pStar / pR - kOne));
             T const sL = vL - qL * aL;
             T const sR = vR + qR * aR;
             T const num =
@@ -195,85 +206,144 @@ struct EulerState : public std::array<T, 2 + dimensions> {
             T const pLR = kHalf *
                 (pR + pL + uL.getDensity() * (sL - vL) * (sStar - vL) +
                     uR.getDensity() * (sR - vR) * (sStar - vR));
-            T const wL = kHalf + copysign(kHalf, sStar);
-            T const wR = kHalf - copysign(kHalf, sStar);
-            T const sK = wL * sL + wR * sR;
-            for (int fi = 0; fi < kFields; fi++) {
-                uK[fi] = wL * uL[fi] + wR * uR[fi];
-                fK[fi] = wL * fL[fi] + wR * fR[fi];
-            }
-            T const iden = kOne / (sK - sStar);
-            for (int fi = 0; fi < kFields; fi++) {
-                fStar[fi] = sStar * (sK * uK[fi] - fK[fi]) * iden;
-            }
+            auto const useRight = signbit(sStar);
+            T sK = sL;
+            where(useRight, sK) = sR;
+            auto const useStar = useRight != signbit(sK);
+            T denominator = sK - sStar;
+            where(!useStar, denominator) = kOne;
+            T const iden = kOne / denominator;
             T const tmp = sK * pLR * iden;
-            fStar[dim] += tmp;
-            fStar.back() += sStar * tmp;
-            T const sStarK = sStar * sK;
-            T const wD = (kHalf - copysign(kHalf, T(kHalf * sStar * sK)));
             for (int fi = 0; fi < kFields; fi++) {
-                F[fi] = wD * fStar[fi] + (kOne - wD) * fK[fi];
+                T uK = uL[fi];
+                where(useRight, uK) = uR[fi];
+                F[fi] = fL[fi];
+                where(useRight, F[fi]) = fR[fi];
+                T star = sStar * (sK * uK - F[fi]) * iden;
+                if (fi == dim) {
+                    star += tmp;
+                } else if (fi == dimensions + 1) {
+                    star += sStar * tmp;
+                }
+                where(useStar, F[fi]) = star;
             }
         }
         return F;
     }
-    bool sanityCheck() const {
-        auto const valid = [&](auto const& at) {
-            EleType const rho = at(getDensity());
-            EleType internal = rho * at(getEnergy());
-            for (int d = 0; d < dimensions; ++d) {
-                internal -= kHalf * sqr(at((*this)[d]));
-            }
-            return rho > kZero && internal > kZero;
-        };
-        if constexpr (HasSize<T>) {
-            for (size_t i = 0; i < getDensity().size(); ++i) {
-                if (!valid([i](T const& v) { return v[i]; })) {
-                    return false;
+    bool sanityCheck() const
+        requires(!cell_simd::isStorage<T>)
+    {
+        T internal = getDensity() * getEnergy();
+        for (int d = 0; d < dimensions; ++d) {
+            internal -= kHalf * sqr((*this)[d]);
+        }
+        return std::experimental::all_of(getDensity() > kZero && internal > kZero);
+    }
+    friend T findPositivityPreservingTheta(EulerState const& u0, EulerState const& uh)
+        requires(!cell_simd::isStorage<T>)
+    {
+        using std::max;
+        using std::sqrt;
+        using std::experimental::any_of;
+        using std::experimental::where;
+        constexpr EleType kEpsRho = EleType(1e-13);
+        T const rho = u0.getDensity();
+        T const drho = uh.getDensity() - rho;
+        T const energy = u0.getEnergy();
+        T const de = uh.getEnergy() - energy;
+        T theta(kOne);
+        auto const limitDensity = drho < kZero && rho + drho < kEpsRho;
+        if (any_of(limitDensity)) {
+            T denominator(kOne);
+            where(limitDensity, denominator) = drho;
+            where(limitDensity, theta) = max(T(kZero), (kEpsRho - rho) / denominator);
+        }
+        // Positive pressure requires rho * E - |S|^2 / 2 >= 0 along the segment.
+        T a = de * drho;
+        T b = energy * drho + de * rho;
+        T c = energy * rho;
+        for (int d = 0; d < dimensions; ++d) {
+            T const delta = uh[d] - u0[d];
+            a -= kHalf * sqr(delta);
+            b -= u0[d] * delta;
+            c -= kHalf * sqr(u0[d]);
+        }
+        auto const limitPressure = !((a * theta + b) * theta + c >= kZero);
+        if (any_of(limitPressure)) {
+            T const disc = sqrt(max(T(kZero), b * b - kFour * a * c));
+            // Select the stable root before dividing, including the linear case a == 0.
+            T numerator = -(disc + b);
+            T denominator = kTwo * a;
+            where(b < kZero, numerator) = kTwo * c;
+            where(b < kZero, denominator) = disc - b;
+            where(!limitPressure, denominator) = kOne;
+            where(limitPressure, theta) = numerator / denominator;
+        }
+        return theta;
+    }
+
+    template <typename V>
+    EulerState<V, dimensions, riemannSolver> loadPack(size_t i) const
+        requires cell_simd::isStorage<T>
+    {
+        return cell_simd::load<V>(*this, i);
+    }
+    BaseType eigenvalues(int dim) const
+        requires cell_simd::isStorage<T>
+    {
+        return mapFields<BaseType>([dim](auto const& u) { return u.eigenvalues(dim); });
+    }
+    EigensysType eigenSystem(int dim) const
+        requires cell_simd::isStorage<T>
+    {
+        EigensysType result;
+        size_t const count = getDensity().size();
+        for (auto& row : result.first) {
+            row.resize(count);
+        }
+        for (auto& row : result.second) {
+            row.resize(count);
+        }
+        cell_simd::forEach<EleType>(count, [&]<typename V>(size_t i) {
+            auto const system = loadPack<V>(i).eigenSystem(dim);
+            cell_simd::store(result.first, i, system.first);
+            for (int r = 0; r < kFields; ++r) {
+                for (int c = 0; c < kFields; ++c) {
+                    cell_simd::store(result.second(r, c), i, system.second(r, c));
                 }
             }
-            return true;
-        } else {
-            return valid([](T v) { return v; });
-        }
+        });
+        return result;
     }
-    friend T findPositivityPreservingTheta(EulerState const& u0, EulerState const& uh) {
-        auto const limit = [&](auto const& at) {
-            using std::max;
-            using std::sqrt;
-            constexpr EleType kEpsRho = EleType(1e-13);
-            EleType const rho = at(u0.getDensity());
-            EleType const drho = at(uh.getDensity()) - rho;
-            EleType const energy = at(u0.getEnergy());
-            EleType const de = at(uh.getEnergy()) - energy;
-            EleType const theta =
-                drho < kZero && rho + drho < kEpsRho ? max(kZero, (kEpsRho - rho) / drho) : kOne;
-            // Positive pressure requires rho * E - |S|^2 / 2 >= 0 along the segment.
-            EleType a = de * drho;
-            EleType b = energy * drho + de * rho;
-            EleType c = energy * rho;
-            for (int d = 0; d < dimensions; ++d) {
-                EleType const momentum = at(u0[d]);
-                EleType const delta = at(uh[d]) - momentum;
-                a -= kHalf * sqr(delta);
-                b -= momentum * delta;
-                c -= kHalf * sqr(momentum);
-            }
-            if ((a * theta + b) * theta + c >= kZero) {
-                return theta;
-            }
-            EleType const disc = sqrt(max(kZero, b * b - kFour * a * c));
-            return b < kZero ? kTwo * c / (disc - b) : -(disc + b) / (kTwo * a);
-        };
-        if constexpr (HasSize<T>) {
-            T theta(u0.getDensity().size());
-            for (size_t i = 0; i < theta.size(); ++i) {
-                theta[i] = limit([i](T const& v) { return v[i]; });
-            }
-            return theta;
-        } else {
-            return limit([](T v) { return v; });
-        }
+    EulerState flux(int dim) const
+        requires cell_simd::isStorage<T>
+    {
+        return mapFields<EulerState>([dim](auto const& u) { return u.flux(dim); });
+    }
+    friend EulerState solveRiemannProblem(EulerState const& uL, EulerState const& uR, int dim)
+        requires cell_simd::isStorage<T>
+    {
+        return uL.template mapFields<EulerState>(
+            [dim](auto const& l, auto const& r) { return solveRiemannProblem(l, r, dim); }, uR);
+    }
+    bool sanityCheck() const
+        requires cell_simd::isStorage<T>
+    {
+        bool valid = true;
+        cell_simd::forEach<EleType>(getDensity().size(),
+            [&]<typename V>(size_t i) { valid = valid && loadPack<V>(i).sanityCheck(); });
+        return valid;
+    }
+    friend T findPositivityPreservingTheta(EulerState const& u0, EulerState const& uh)
+        requires cell_simd::isStorage<T>
+    {
+        T theta(u0.getDensity().size());
+        cell_simd::forEach<EleType>(theta.size(), [&]<typename V>(size_t i) {
+            cell_simd::store(theta, i,
+                findPositivityPreservingTheta(
+                    u0.template loadPack<V>(i), uh.template loadPack<V>(i)));
+        });
+        return theta;
     }
     T const& getDensity() const {
         return (*this)[dimensions];
@@ -314,11 +384,28 @@ struct EulerState : public std::array<T, 2 + dimensions> {
         }();
         return fieldNames;
     }
+
+private:
+    template <typename Result, typename... Others>
+    Result mapFields(auto operation, Others const&... others) const
+        requires cell_simd::isStorage<T>
+    {
+        Result result;
+        size_t const count = getDensity().size();
+        for (auto& row : result) {
+            row.resize(count);
+        }
+        cell_simd::forEach<EleType>(count, [&]<typename V>(size_t i) {
+            cell_simd::store(
+                result, i, operation(loadPack<V>(i), others.template loadPack<V>(i)...));
+        });
+        return result;
+    }
 };
 
 template <typename T, int dimensions, RiemannSolver solver>
 struct CanDoArithmetic<EulerState<T, dimensions, solver>> {
-    static constexpr bool value = true;
+    static constexpr bool value = !cell_simd::isStorage<T>;
 };
 
 template <typename T, int dimensions>
