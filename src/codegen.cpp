@@ -1,6 +1,7 @@
 // Generate Legendre volume, derivative, trace and lift operators.
 #include <algorithm>
 #include <cassert>
+#include <charconv>
 #include <functional>
 #include <iomanip>
 #include <iostream>
@@ -8,7 +9,9 @@
 #include <numbers>
 #include <numeric>
 #include <sstream>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -40,46 +43,46 @@ constexpr auto kTiny = 4 * std::numeric_limits<Real>::epsilon();
 static Indent indent{};
 
 struct Constants {
-    Constants(std::string const& name = "C")
-      : name_(name) {
-        setType("T");
+    std::string operator()(Real const constant) {
+        // Use a temporary index until all coefficients in this kernel are known.
+        auto const it = indexes_.try_emplace(constant, indexes_.size()).first;
+        return "@" + std::to_string(it->second);
     }
-    std::string operator()(Real constant) {
-        auto iterator = indexes_.find(constant);
-        if (iterator == indexes_.end()) {
-            indexes_.insert(std::make_pair(constant, nextIndex_++));
-            iterator = indexes_.find(constant);
-            values_.push_back(constant);
-        }
-        return name_ + std::to_string(iterator->second);
-    }
-    std::string getCode() const {
+    std::string emit(std::string_view body) {
         std::ostringstream code;
-        std::ostringstream line;
-        for (size_t i = 0; i < values_.size(); i++) {
-            code << indent + "static U const " + name_ + std::to_string(i) + " = ";
-            code << "U(" << std::setprecision(15) << std::scientific << values_[i] << ");\n";
+        code << std::setprecision(15) << std::scientific;
+        std::vector<size_t> ranks(indexes_.size());
+        size_t rank = 0;
+        for (auto const& [value, index] : indexes_) {
+            ranks[index] = ++rank;
+            code << indent + "constexpr U k" << rank << " = U(" << value << ");\n";
+        }
+        indexes_.clear();
+        while (!body.empty()) {
+            auto const pos = body.find('@');
+            code << body.substr(0, pos);
+            if (pos == std::string_view::npos) {
+                break;
+            }
+            size_t index;
+            auto const [end, error] =
+                std::from_chars(body.data() + pos + 1, body.data() + body.size(), index);
+            if (error != std::errc{}) {
+                throw std::logic_error("Invalid DG coefficient reference");
+            }
+            code << 'k' << ranks.at(index);
+            body.remove_prefix(end - body.data());
         }
         return code.str();
-    }
-    void reset() {
-        *this = Constants{};
-    }
-    void setType(std::string type) {
-        type_ = type;
     }
 
 private:
     struct LessThan {
-        bool operator()(Real a, Real b) const {
+        bool operator()(Real const a, Real const b) const {
             return b - a > kTiny;
         }
     };
-    std::map<Real, int, LessThan> indexes_;
-    std::vector<Real> values_;
-    std::string type_;
-    std::string name_ = "C";
-    int nextIndex_ = 0;
+    std::map<Real, size_t, LessThan> indexes_;
 };
 
 static Constants getConstant;
@@ -806,7 +809,17 @@ std::string emitLines(std::vector<TransformLine> lines) {
         indent++;
         for (size_t i = 0; i < line.inputs.size(); ++i) {
             auto const& src = line.inputs[i];
-            code += indent + "T x" + std::to_string(i) + (src.empty() ? "" : " = " + src) + ";\n";
+            auto const assignment = "x" + std::to_string(i) + " = ";
+            auto const first = line.arithmetic.find(assignment);
+            if (src.empty()) {
+                // A pruned mode has no input. Declare it at its first write.
+                assert(first != std::string::npos);
+                auto const last = line.arithmetic.rfind(assignment);
+                line.arithmetic.insert(first, first == last ? "T const " : "T ");
+            } else {
+                code += indent + (first == std::string::npos ? "T const " : "T ") +
+                    assignment + src + ";\n";
+            }
         }
         code += line.arithmetic;
         for (size_t i = 0; i < line.outputs.size(); ++i) {
@@ -879,7 +892,7 @@ std::string generateTransform(int dimensions, int order, bool synthesize, int de
                         "; ++plane) {\n";
                     indent++;
                 }
-                body += indent + "auto* row = data.data() + plane * " +
+                body += indent + "auto* const row = data.data() + plane * " +
                     std::to_string(order * order) + ";\n";
             }
             std::vector<TransformLine> lines;
@@ -974,8 +987,7 @@ std::string generateTransform(int dimensions, int order, bool synthesize, int de
             }
         }
     }
-    code += getConstant.getCode() + body;
-    getConstant.reset();
+    code += getConstant.emit(body);
     indent--;
     code += indent + "}\n";
     return code;
@@ -1050,10 +1062,7 @@ std::string generateGaussLobattoSynthesize(int dimensionCount, int modeCount) {
         //		std::cout << functionTag << "\n";
         deferredCode += matrixVectorProduct(outputs, A, inputs);
     }
-    hppCode += std::string(getConstant.getCode());
-    getConstant.reset();
-    hppCode += deferredCode;
-    deferredCode.clear();
+    hppCode += getConstant.emit(deferredCode);
     hppCode += indent + "return output;\n";
     indent--;
     hppCode += indent + "}\n\n";
@@ -1077,8 +1086,7 @@ std::string genMassMatrix(int dimensionCount, int modeCount) {
     code2 += indent + arrayType + " output;\n";
     auto A = massMatrix(dimensionCount, modeCount, true);
     code2 += matrixVectorProduct(outputs, A, inputs);
-    hppCode += code1 + std::string(getConstant.getCode()) + code2;
-    getConstant.reset();
+    hppCode += code1 + getConstant.emit(code2);
     hppCode += indent + "return output;\n";
     indent--;
     hppCode += "}\n";
@@ -1096,7 +1104,7 @@ std::string genStiffnessMatrix(int dimensionCount, int modeCount) {
     auto outputs = generateVariableNames("output", size);
     code1 += indent + arrayType + " ";
     code1 += "dgStiffness" + tag(dimensionCount, modeCount);
-    code1 += "(int dimension, " + arrayType + " const& input) {\n";
+    code1 += "(int const dimension, " + arrayType + " const& input) {\n";
     indent++;
     code1 += indent + "using std::fma;\n";
     code1 += indent + "using U = typename ElementType<T>::type;\n";
@@ -1128,9 +1136,7 @@ std::string genStiffnessMatrix(int dimensionCount, int modeCount) {
             }
         }
     }
-    hppCode += code1 + std::string(getConstant.getCode()) + code2;
-
-    getConstant.reset();
+    hppCode += code1 + getConstant.emit(code2);
     hppCode += indent + "return output;\n";
     indent--;
     hppCode += "}\n";
@@ -1143,7 +1149,7 @@ std::string genTrace(int dimensions, int order, bool inverse) {
     auto outputs = generateVariableNames("output", inverse ? volume : surface);
     std::string const name = inverse ? "traceInverse" : "trace";
     std::string code =
-        indent + "static void " + name + "(int face, auto const& input, auto& output) {\n";
+        indent + "static void " + name + "(int const face, auto const& input, auto& output) {\n";
     indent++;
     if (inverse) {
         code += indent + "using U = typename ElementType<T>::type;\n";
@@ -1168,8 +1174,7 @@ std::string genTrace(int dimensions, int order, bool inverse) {
         body += indent + "break;\n";
         indent--;
     }
-    code += getConstant.getCode() + body;
-    getConstant.reset();
+    code += getConstant.emit(body);
     code += indent + "}\n";
     indent--;
     code += indent + "}\n";
@@ -1187,7 +1192,7 @@ std::string generateKernels(int dimensions, int order) {
     for (int axis = 0; axis < dimensions; ++axis) {
         code += generateTransform(dimensions, order, false, axis);
     }
-    code += indent + "static void derivative(int axis, Nodes& data) {\n";
+    code += indent + "static void derivative(int const axis, Nodes& data) {\n";
     indent++;
     code += indent + "switch (axis) {\n";
     for (int axis = 0; axis < dimensions; ++axis) {
@@ -1261,7 +1266,7 @@ auto& dgAnalyzeInPlace(std::array<T, kSquareSize<dimensions, order>>& data) {
 }
 
 template <typename T, int dimensions, int order>
-auto& dgAnalyzeDerivativeInPlace(int axis, std::array<T, kSquareSize<dimensions, order>>& data) {
+auto& dgAnalyzeDerivativeInPlace(int const axis, std::array<T, kSquareSize<dimensions, order>>& data) {
     DgKernels<T, dimensions, order>::derivative(axis, data);
     return data;
 }
@@ -1275,13 +1280,13 @@ auto& dgSynthesizeInPlace(std::array<T, kSquareSize<dimensions, order>>& data) {
 }
 
 template <typename T, int dimensions, int order>
-auto& dgTraceInPlace(int face, std::array<T, kTriangleSize<dimensions, order>>& data) {
+auto& dgTraceInPlace(int const face, std::array<T, kTriangleSize<dimensions, order>>& data) {
     DgKernels<T, dimensions, order>::trace(face, data, data);
     return data;
 }
 
 template <typename T, int dimensions, int order>
-auto& dgTraceInverseInPlace(int face, std::array<T, kTriangleSize<dimensions, order>>& data) {
+auto& dgTraceInverseInPlace(int const face, std::array<T, kTriangleSize<dimensions, order>>& data) {
     DgKernels<T, dimensions, order>::traceInverse(face, data, data);
     return data;
 }
@@ -1300,7 +1305,7 @@ auto dgAnalyze(std::array<T, kSquareSize<dimensions, order>> const& input) {
 }
 
 template <typename T, int dimensions, int order>
-auto dgAnalyzeDerivative(int axis, std::array<T, kSquareSize<dimensions, order>> const& input) {
+auto dgAnalyzeDerivative(int const axis, std::array<T, kSquareSize<dimensions, order>> const& input) {
     std::array<T, kTriangleSize<dimensions, order - 1>> output;
     if constexpr (order > 1) {
         auto data = input;
@@ -1319,14 +1324,14 @@ auto dgSynthesize(std::array<T, kTriangleSize<dimensions, order>> const& input) 
 }
 
 template <typename T, int dimensions, int order>
-auto dgTrace(int face, std::array<T, kTriangleSize<dimensions, order>> const& input) {
+auto dgTrace(int const face, std::array<T, kTriangleSize<dimensions, order>> const& input) {
     std::array<T, kTriangleSize<dimensions - 1, order>> output;
     DgKernels<T, dimensions, order>::trace(face, input, output);
     return output;
 }
 
 template <typename T, int dimensions, int order>
-auto dgTraceInverse(int face, std::array<T, kTriangleSize<dimensions - 1, order>> const& input) {
+auto dgTraceInverse(int const face, std::array<T, kTriangleSize<dimensions - 1, order>> const& input) {
     std::array<T, kTriangleSize<dimensions, order>> output;
     DgKernels<T, dimensions, order>::traceInverse(face, input, output);
     return output;
@@ -1334,7 +1339,7 @@ auto dgTraceInverse(int face, std::array<T, kTriangleSize<dimensions - 1, order>
 
 )";
     hppCode += indent + "template <typename T, int dimensions, int order>\n";
-    hppCode += "std::array<T, dimensions> getQuadraturePoint(int flatIndex) {\n";
+    hppCode += "std::array<T, dimensions> getQuadraturePoint(int const flatIndex) {\n";
     indent++;
     for (int dim = 1; dim <= 3; dim++) {
         if (dim == 1) {
@@ -1415,6 +1420,5 @@ auto dgTraceInverse(int face, std::array<T, kTriangleSize<dimensions - 1, order>
     hppCode += "\n";
 
     toFile(hppCode, outputDir / "dg_transforms.hpp");
-    getConstant.reset();
     return 0;
 }
