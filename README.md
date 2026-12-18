@@ -22,6 +22,22 @@ source checkout. Use `-DBUILD_TESTING=OFF` to skip the test dependency or
 `-DCMAKE_BUILD_TYPE=Debug` for AddressSanitizer and UndefinedBehaviorSanitizer
 on the test executables. CTest turns off APEX profiling during tests.
 
+## Euler interface flux
+
+The Sod driver and subgrid benchmark use `EulerStateHLLC` with the
+[Einfeldt bounds (equations 24–25)](https://www.clawpack.org/riemann_book/html/Euler_approximate.html#HLLE-Solver).
+For the normal velocity `u` and sound speed `a`, the bounds are
+`min(uL - aL, uRoe - aRoe)` and `max(uR + aR, uRoe + aRoe)`.
+The Roe sound speed includes the velocity jump in every direction.
+
+If both waves move to the same side, the solver returns the upwind physical
+flux. Otherwise, it uses HLLE with those same bounds when the contact is
+degenerate, lies outside the open wave interval, or has a nonpositive or
+nonfinite HLLC pressure estimate. This estimate is the auxiliary pressure
+in the flux. It can be negative even when the conserved state has positive
+internal energy. Each SIMD lane makes its own choice. The fallback assumes
+physical input states and the DG positivity limiter still applies.
+
 ## Box traversal
 
 `box.hpp` adapts [astrolib's Box](https://github.com/dmarce1/astrolib/blob/83ba31c46c63c754df45bac99ab05184bcbbadcc/math/Box.hpp)

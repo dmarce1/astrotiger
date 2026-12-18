@@ -31,12 +31,10 @@ struct EulerState : public std::array<T, 2 + dimensions> {
     static constexpr EleType kThree = EleType(3);
     static constexpr EleType kFour = EleType(4);
     static constexpr EleType kFive = EleType(5);
-    static constexpr EleType kQuarter = kOne / kFour;
     static constexpr EleType kThird = kOne / kThree;
     static constexpr EleType kHalf = kOne / kTwo;
     static constexpr EleType kGamma = kFive * kThird;
     static constexpr EleType kGammaMinusOne = kGamma - kOne;
-    static constexpr EleType kGammaPlusOneOverTwoGamma = (kGamma + kOne) / (kTwo * kGamma);
     static constexpr EleType kInverseGammaMinusOne = kOne / kGammaMinusOne;
     using BaseType = std::array<T, kFields>;
     using value_type = T;
@@ -154,6 +152,7 @@ struct EulerState : public std::array<T, 2 + dimensions> {
         requires(!cell_simd::isStorage<T>)
     {
         using std::abs;
+        using std::isfinite;
         using std::max;
         using std::min;
         using std::signbit;
@@ -175,8 +174,10 @@ struct EulerState : public std::array<T, 2 + dimensions> {
         T const eiL = uL.getEnergy() - ekL;
         T const pR = kGammaMinusOne * eiR;
         T const pL = kGammaMinusOne * eiL;
-        T const aR = sqrt(kGamma * pR * irhoR);
-        T const aL = sqrt(kGamma * pL * irhoL);
+        T const a2R = kGamma * pR * irhoR;
+        T const a2L = kGamma * pL * irhoL;
+        T const aR = sqrt(a2R);
+        T const aL = sqrt(a2L);
         EulerState const fL = uL.flux(dim);
         EulerState const fR = uR.flux(dim);
         if constexpr (riemannSolver == RiemannSolver::llf) {
@@ -192,41 +193,72 @@ struct EulerState : public std::array<T, 2 + dimensions> {
                 F[fi] = w * (sR * fL[fi] - sL * fR[fi] + sL * sR * (uR[fi] - uL[fi]));
             }
         } else {
-            T const pStar = max(T(kZero),
-                kHalf *
-                    (pR + pL -
-                        kQuarter * (vR - vL) * (aR + aL) * (uR.getDensity() + uL.getDensity())));
-            T const qL = sqrt(kOne + kGammaPlusOneOverTwoGamma * max(T(kZero), pStar / pL - kOne));
-            T const qR = sqrt(kOne + kGammaPlusOneOverTwoGamma * max(T(kZero), pStar / pR - kOne));
-            T const sL = vL - qL * aL;
-            T const sR = vR + qR * aR;
-            T const num =
-                pR - pL + vL * uL.getDensity() * (sL - vL) - vR * uR.getDensity() * (sR - vR);
-            T const den = uL.getDensity() * (sL - vL) - uR.getDensity() * (sR - vR);
-            T const sStar = num / den;
-            T const pLR = kHalf *
-                (pR + pL + uL.getDensity() * (sL - vL) * (sStar - vL) +
-                    uR.getDensity() * (sR - vR) * (sStar - vR));
-            auto const useRight = signbit(sStar);
+            T const rootL = sqrt(uL.getDensity());
+            T const rootR = sqrt(uR.getDensity());
+            T const invSum = kOne / (rootL + rootR);
+            T const wL = rootL * invSum;
+            T const wR = rootR * invSum;
+            T const vRoe = wL * vL + wR * vR;
+            // Evaluate the Roe sound speed without subtracting the bulk kinetic energy.
+            T jump2(kZero);
+            for (int d = 0; d < dimensions; ++d) {
+                jump2 += sqr(irhoR * uR[d] - irhoL * uL[d]);
+            }
+            T const aRoe = sqrt(wL * a2L + wR * a2R + kHalf * kGammaMinusOne * wL * wR * jump2);
+            T const sL = min(vL - aL, vRoe - aRoe);
+            T const sR = max(vR + aR, vRoe + aRoe);
+
+            T const qL = uL.getDensity() * (sL - vL);
+            T const qR = uR.getDensity() * (sR - vR);
+            auto const inside = sL < kZero && sR > kZero;
+            auto const contact = inside && qL < kZero && qR > kZero;
+            T den = qL - qR;
+            where(!contact, den) = kOne;
+            T sStar = (pR - pL + qL * vL - qR * vR) / den;
+            where(!contact, sStar) = kZero;
+            T const pLR = kHalf * (pR + pL + qL * (sStar - vL) + qR * (sStar - vR));
+            auto const useStar =
+                contact && sL < sStar && sStar < sR && pLR > kZero && isfinite(pLR);
+            auto const useRight = sR <= kZero || signbit(sStar);
             T sK = sL;
             where(useRight, sK) = sR;
-            auto const useStar = useRight != signbit(sK);
             T denominator = sK - sStar;
             where(!useStar, denominator) = kOne;
-            T const iden = kOne / denominator;
-            T const tmp = sK * pLR * iden;
+            // Normalize the speeds before multiplying by energy or pressure.
+            T iden = kOne / denominator;
+            where(!useStar, iden) = kZero;
+            T const waveWeight = sK * iden;
+            T const fluxWeight = sStar * iden;
+            T const stateWeight = sStar * waveWeight;
+            T const pressureFlux = waveWeight * pLR;
             for (int fi = 0; fi < kFields; fi++) {
                 T uK = uL[fi];
                 where(useRight, uK) = uR[fi];
                 F[fi] = fL[fi];
                 where(useRight, F[fi]) = fR[fi];
-                T star = sStar * (sK * uK - F[fi]) * iden;
+                T star = stateWeight * uK - fluxWeight * F[fi];
                 if (fi == dim) {
-                    star += tmp;
+                    star += pressureFlux;
                 } else if (fi == dimensions + 1) {
-                    star += sStar * tmp;
+                    star += sStar * pressureFlux;
                 }
                 where(useStar, F[fi]) = star;
+            }
+
+            // HLLE uses the same Einfeldt bounds, independently on each failed face.
+            auto const fallback = inside && !useStar;
+            if (std::experimental::any_of(fallback)) {
+                T lower(kZero), upper(kOne);
+                where(fallback, lower) = sL;
+                where(fallback, upper) = sR;
+                T const invWidth = kOne / (upper - lower);
+                T const leftWeight = upper * invWidth;
+                T const rightWeight = -lower * invWidth;
+                T const jumpWeight = lower * leftWeight;
+                for (int fi = 0; fi < kFields; ++fi) {
+                    where(fallback, F[fi]) = leftWeight * fL[fi] + rightWeight * fR[fi] +
+                        jumpWeight * (uR[fi] - uL[fi]);
+                }
             }
         }
         return F;

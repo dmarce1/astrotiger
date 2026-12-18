@@ -93,6 +93,73 @@ TEST(Euler, HllcPreservesStationaryContact) {
     EXPECT_DOUBLE_EQ(flux.getMomentum(0), 1.0);
 }
 
+TEST(Euler, HllcUsesEinfeldtBoundsForSod) {
+    EulerStateHLLC<double, 1> left(0.0);
+    left.setDensity(1.0);
+    left.setEnergy(1.5);
+    auto right = left;
+    right.setDensity(0.125);
+    right.setEnergy(0.15);
+
+    // At rest the left bound is local and the right bound is the Roe sound speed.
+    double const sL = -std::sqrt(5.0 / 3.0);
+    double const weight = std::sqrt(0.125);
+    double const sR = std::sqrt((5.0 + 4.0 * weight) / (3.0 * (1.0 + weight)));
+    double const contact = -0.9 / (sL - 0.125 * sR);
+    double const pressure = 1.0 + sL * contact;
+    double const mass = sL * contact / (sL - contact);
+    auto const flux = solveRiemannProblem(left, right, 0);
+    EXPECT_NEAR(flux.getDensity(), mass, 1e-14);
+    EXPECT_NEAR(flux.getMomentum(0), pressure + contact * mass, 1e-14);
+    EXPECT_NEAR(flux.getEnergy(), (1.5 + pressure) * mass, 1e-14);
+
+    auto const mirror = solveRiemannProblem(right, left, 0);
+    EXPECT_NEAR(mirror.getDensity(), -mass, 1e-14);
+    EXPECT_NEAR(mirror.getMomentum(0), flux.getMomentum(0), 1e-14);
+    EXPECT_NEAR(mirror.getEnergy(), -flux.getEnergy(), 1e-14);
+}
+
+template <typename T>
+void checkHlleFallback(T scale) {
+    using Storage = std::valarray<T>;
+    constexpr size_t kCount = std::experimental::native_simd<T>::size() + 1;
+    EulerStateHLLC<Storage, 2> left(Storage(T(0), kCount));
+    left.setDensity(Storage(T(2), kCount));
+    left.setEnergy(Storage(T(1.5), kCount));
+    auto right = left;
+    right.setDensity(Storage(T(0.5), kCount));
+    // Alternate a strong expansion with a stationary contact, ending on a scalar expansion.
+    for (size_t i = 0; i < kCount; i += 2) {
+        left[1][i] = -scale;
+        right[1][i] = scale;
+        right[0][i] = 8 * scale;
+        left[2][i] = right[2][i] = 1;
+        left[3][i] = 2 * scale * scale;
+        right[3][i] = 34 * scale * scale;
+    }
+    std::feclearexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW);
+    auto const flux = solveRiemannProblem(left, right, 1);
+    EXPECT_EQ(std::fetestexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW), 0);
+
+    // In units of scale the Roe bounds are ±sqrt(22/3). Only HLLE transports shear here.
+    T const speed = std::sqrt(T(22) / T(3));
+    T const tol = 64 * std::numeric_limits<T>::epsilon();
+    for (size_t i = 0; i < kCount; ++i) {
+        T const delta = i % 2 == 0 ? T(1) - speed : T(0);
+        T const v = i % 2 == 0 ? scale : T(1);
+        EXPECT_NEAR(flux.getDensity()[i] / v, 0, tol);
+        EXPECT_NEAR(flux.getMomentum(0)[i] / (v * v), 4 * delta, 4 * tol);
+        EXPECT_NEAR(flux.getMomentum(1)[i] / (v * v), 1 + delta, tol);
+        EXPECT_NEAR(flux.getEnergy()[i] / (v * v * v), 16 * delta, 16 * tol);
+    }
+}
+
+TEST(Euler, HllcFallsBackToHllePerFaceIncludingTail) {
+    checkHlleFallback(1.0);
+    checkHlleFallback(1.0f);
+    checkHlleFallback(0x1p32f);    // The unnormalized HLLE numerator would overflow.
+}
+
 TEST(Euler, SymmetricCollisionHasNoMassOrEnergyFlux) {
     using Storage = std::valarray<double>;
     constexpr size_t kCount = std::experimental::native_simd<double>::size() + 1;
