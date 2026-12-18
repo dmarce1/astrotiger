@@ -115,17 +115,59 @@ volume index `high` of `p + e_axis` and the limiter factor
 `slopeFactor = 1 / (2 * p[axis] + 1)`. The table’s `directionCount[high]`
 counts the nonzero powers of that volume mode for the limiter average.
 
-Analysis and weak derivatives pair Gauss nodes at `-x` and `+x` along each
-axis. When a line needs both parities, the first pass reads the original input
-and computes the difference `r - l` and the sum `fma(2, l, r - l)`. Later
-passes overwrite the two work slots in place.
+The five `InPlace` calls take a mutable `std::array` and return a reference to
+that same array. Bind the result with `auto&` or `auto const&` to avoid copying
+the whole array. The compact representation starts at index zero and uses
+the same graded order as the value-returning calls.
 
-Synthesis splits the modes by degree along the active axis. For four modes
-the paired output slots hold the even and odd contributions `E` and `O`.
-The kernel computes `E - O` and then `fma(2, O, E - O)` in place. With just
-one odd term, the kernel fuses that term into `E + O` and recovers its partner
-with `fma(2, E, -(E + O))`. The reconstructed result can round differently
-from a direct sum or difference. Center nodes use only even modes.
+| Call | Array length | Result |
+| --- | --- | --- |
+| `dgAnalyzeInPlace<T,D,N>(data)` | `kSquareSize<D,N>` | First `kTriangleSize<D,N>` volume modes |
+| `dgAnalyzeDerivativeInPlace<T,D,N>(axis, data)` | `kSquareSize<D,N>` | First `kTriangleSize<D,N-1>` lower modes, none at order 1 |
+| `dgSynthesizeInPlace<T,D,N>(data)` | `kSquareSize<D,N>` | All entries become nodal values |
+| `dgTraceInPlace<T,D,N>(face, data)` | `kTriangleSize<D,N>` | First `kTriangleSize<D-1,N>` face modes |
+| `dgTraceInverseInPlace<T,D,N>(face, data)` | `kTriangleSize<D,N>` | All entries become volume modes |
+
+After a contraction only the indicated prefix contains results. The array
+size stays the same. Before expansion only the input prefix needs initialization.
+For example, this projects the nodal data onto the total-degree basis and
+evaluates the projection on the original grid.
+
+```cpp
+std::array<double, kSquareSize<3, 4>> data{};
+data[0] = 1.0;
+auto const& modes = dgAnalyzeInPlace<double, 3, 4>(data);  // First 20 of 64 entries
+double const mean = modes[0];
+dgSynthesizeInPlace<double, 3, 4>(data);  // Overwrites the modes
+```
+
+The generator places even modes at the low end of each line and odd modes
+at the high end. Analysis folds each reflected Gauss pair using `r - l`
+and `fma(2, l, r - l)`. Each parity block has at most two rows. Saving one
+result until the second dot product finishes preserves the FMA order without
+factoring the block. Synthesis combines the even and odd contributions
+from the center out so a single odd mode survives to its last use. With one
+odd term the kernel fuses it into `E + O` and recovers the other node with
+`fma(2, E, -(E + O))`. This reconstruction can round differently from a
+direct difference.
+
+The volume kernels read one line before overwriting it, as in
+[Kronbichler and Kormann, §3.1](https://arxiv.org/pdf/1711.03590#page=11).
+In 3D the two inner passes run together on each plane up through order 3.
+Order-3 analysis and weak derivatives process the two outer planes before
+the center. Three intermediate values per plane stay in local variables
+because their slots lie outside the retained modes. A compiler barrier on
+the array limits how many results GCC keeps live across planes.
+
+At order 4 each inner pass gets its own loop so the compiler can reuse
+weights across planes. During order-4 synthesis in 3D, modes constant along the first
+axis are stored once in the last plane and consumed there last.
+
+The first axis reads or writes graded order directly. The generator orders
+the lines to avoid overwriting unread inputs and saves individual values
+to break cycles. Trace writes in ascending mode order and lift in descending
+order. The value-returning analysis and derivative calls still need a
+node-sized workspace to preserve their inputs.
 
 ## SIMD in the Euler solver
 
@@ -145,10 +187,14 @@ addressable in the box padded by one ghost layer on each side of that axis.
 The initial-condition callback still receives one position at a time.
 
 The solver computes nodal values, characteristic slopes, positivity limits,
-Euler fluxes and DG contributions within each pack. It keeps a single modal
-flux per interface for both neighboring cells. A Runge–Kutta increment
-buffer holds the directional limiter sums until the flux update overwrites
-them. HLLC uses the same sign-bit decisions for scalars and packs, including
+Euler fluxes and DG contributions within each pack. Outside the limiter,
+it loads modal data one field at a time. Traces go directly into the face
+node array, where synthesis expands them in place. The Riemann flux
+overwrites each consumed left face state. Analysis then projects those
+fluxes in place. Both neighboring cells share the resulting modal flux.
+The volume flux array doubles as the weak derivative workspace. A Runge–Kutta
+increment buffer holds the directional limiter sums until the flux update
+overwrites them. HLLC uses the same sign-bit decisions for scalars and packs, including
 a contact speed of negative zero.
 
 ## Full-step benchmark
@@ -172,6 +218,7 @@ cmake --build build --target dg_benchmark
 ./build/dg_benchmark                    # 2D, order 3, all four types
 ./build/dg_benchmark 3 4 double         # one cell per call
 ./build/dg_benchmark 3 4 simd_float     # one native SIMD pack per call
+./build/dg_benchmark 3 4 simd_double in_place
 ```
 
 Use a Release build. The arguments are dimension, order and type. The type
@@ -181,6 +228,12 @@ warmup takes at least 5 ms, then reports the median of seven samples in CSV.
 The `lanes` column gives the number of cells per call. Timings cover the DG
 kernel and its result, excluding subgrid packing. The index column gives
 the axis or face, or `-1` when neither applies. Order 1 skips the empty derivative.
+
+Append `in_place` to time the reference-returning operators. The benchmark
+refills eight independent arrays outside each timed batch. The reported
+time includes one pair of clock reads per eight calls, which can be
+significant for small orders. The default measures value-returning operators
+with a single input reused across calls.
 
 On a machine supporting both instruction sets, use separate GCC builds to
 compare AVX2 and AVX-512. The default `-march=native` can prefer narrower
