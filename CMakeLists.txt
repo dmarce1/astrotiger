@@ -65,6 +65,7 @@ set(astrotiger_header
    include/constants.hpp
    include/container_arithmetic.hpp
    include/definitions.hpp
+   include/dg_batch.hpp
    include/euler_state.hpp
    include/face.hpp
    include/hdf5.hpp

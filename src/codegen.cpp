@@ -1,5 +1,6 @@
 // Generate Legendre volume, derivative, trace and lift operators.
 #include <algorithm>
+#include <cassert>
 #include <functional>
 #include <iomanip>
 #include <iostream>
@@ -710,6 +711,71 @@ std::string fmaDeclarations() {
     return indent + "using std::fma;\n" + (indent + "using math::fma;\n");
 }
 
+std::string analysisProduct(std::vector<std::string>& outputs, Matrix const& A,
+    std::vector<std::string> const& inputs, int order, bool firstStage) {
+    // The constant test (linear for a weak derivative) touches every node on its line.
+    // Higher test modes on that line have the same first column after total-degree packing.
+    std::map<size_t, std::vector<size_t>> lines;
+    for (size_t row = 0; row < A.size(); ++row) {
+        auto const first = std::find_if(A[row].begin(), A[row].end(),
+            [](Real value) { return std::abs(value) >= kTiny; });
+        size_t const column = first - A[row].begin();
+        if (first == A[row].end() || inputs[column].empty()) {
+            outputs[row].clear();
+        } else {
+            lines[column].push_back(row);
+        }
+    }
+
+    std::string code;
+    for (auto const& [first, rows] : lines) {
+        std::vector<size_t> nodes;
+        for (size_t i = first; i < inputs.size(); ++i) {
+            if (std::abs(A[rows.front()][i]) >= kTiny) {
+                nodes.push_back(i);
+            }
+        }
+        assert(int(nodes.size()) == order);
+        std::vector<std::string> x, y;
+        for (auto i : nodes) {
+            x.push_back(inputs[i]);
+        }
+        auto weights = createMatrix(rows.size(), order);
+        for (size_t r = 0; r < rows.size(); ++r) {
+            y.push_back(outputs[rows[r]]);
+            for (int i = 0; i < order; ++i) {
+                weights[r][i] = A[rows[r]][nodes[i]];
+            }
+        }
+
+        // A line with at most two modes uses each parity only once.
+        if (rows.size() > 2) {
+            for (int i = 0; i < order / 2; ++i) {
+                int const j = order - 1 - i;
+                auto const even = firstStage ? "parity[" + std::to_string(i) + "]" : x[i];
+                auto const odd = firstStage ? "parity[" + std::to_string(j) + "]" : x[j];
+                if (firstStage) {
+                    code += indent + even + " = " + x[i] + " + " + x[j] + ";\n";
+                    code += indent + odd + " = " + x[j] + " - " + x[i] + ";\n";
+                } else {
+                    // In place: (l, r) -> (l, r-l) -> (2*l+(r-l), r-l).
+                    code += indent + odd + " = " + odd + " - " + even + ";\n";
+                    code += indent + even + " = fma(U(2), " + even + ", " + odd + ");\n";
+                }
+                x[i] = even;
+                x[j] = odd;
+                for (size_t r = 0; r < rows.size(); ++r) {
+                    // The first active row is even, including the derivative of P1.
+                    weights[r][i] = weights[r][j];
+                    weights[r][r % 2 == 0 ? j : i] = 0;
+                }
+            }
+        }
+        code += matrixVectorProduct(y, weights, x);
+    }
+    return code;
+}
+
 std::string generateAnalyze(int dimCount, int modeCount, int derivDim = -1) {
     std::string hppCode;
     int nodeCount = modeCount;
@@ -759,8 +825,9 @@ std::string generateAnalyze(int dimCount, int modeCount, int derivDim = -1) {
             ((derivDim + 1 == dimCount) || ((dimCount == 1) && (derivDim < 0))))) {
         hppCode += indent + "using U = typename ElementType<T>::type;\n";
     }
-    int bufferOffset;
-    bufferOffset = 0;
+    // The last axis is transformed first. Differentiating it removes the constant row.
+    bool const reuseParity = modeCount - int(derivDim == dimCount - 1) > 2;
+    int bufferOffset = 0;
     for (int dim = 0; dim < dimCount; dim++) {
         auto const& A = factors[dim];
         inputs = std::move(outputs);
@@ -774,23 +841,39 @@ std::string generateAnalyze(int dimCount, int modeCount, int derivDim = -1) {
         } else {
             outputs = generateVariableNames("output", outCount);
         }
-        //	indent--;
-        deferredCode += matrixVectorProduct(outputs, A, inputs);
-        //	indent++;
+        deferredCode += reuseParity ? analysisProduct(outputs, A, inputs, modeCount, dim == 0)
+                                    : matrixVectorProduct(outputs, A, inputs);
     }
 
-    hppCode += std::string(getConstant.getCode());
-    getConstant.reset();
     if (derivDim >= 0) {
         deferredCode = renumberArrayIndices(deferredCode, "buffer");
         deferredCode = renumberArrayIndices(deferredCode, "output");
     }
     int const bufferSize = elementCount(deferredCode, "buffer");
     int const outputSize = elementCount(deferredCode, "output");
+    if (reuseParity) {
+        hppCode += "#if __has_include(<experimental/simd>)\n";
+        hppCode += indent + "if constexpr (std::is_same_v<T, std::valarray<double>> || "
+                            "std::is_same_v<T, std::valarray<float>>) {\n";
+        // Keep SIMD FMA helpers inline even in the largest generated kernels.
+        hppCode += indent + "    return dg_detail::analyzeBatch<" + std::to_string(outputSize) +
+            ">(input, [] [[gnu::flatten]] (auto const& x) { return " + functionName + "(x); });\n";
+        hppCode += indent + "}\n";
+        hppCode += "#endif\n";
+    }
+    hppCode += getConstant.getCode();
+    getConstant.reset();
     if (bufferSize) {
         hppCode += indent + genArray("T", bufferSize) + " buffer;\n";
     }
     hppCode += indent + genArray("T", outputSize) + " output;\n";
+    if (reuseParity) {
+        if (dimCount > 1) {
+            hppCode += indent + "auto& parity = output;\n";
+        } else {
+            hppCode += indent + genArray("T", modeCount) + " parity;\n";
+        }
+    }
     hppCode += deferredCode;
     deferredCode.clear();
     hppCode += indent + "return output;\n";
@@ -1113,6 +1196,7 @@ int main(int argc, char* argv[]) {
     hppCode += "#pragma once\n";
     hppCode += "\n";
     hppCode += "#include <array>\n#include <cmath>\n\n";
+    hppCode += "#include \"dg_batch.hpp\"\n";
     hppCode += "#include \"tri_index.hpp\"\n\n";
     hppCode += "enum class Quadrature : int {\n";
     hppCode += "    gaussLegendre, gaussLobatto\n";

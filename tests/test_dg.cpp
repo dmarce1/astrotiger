@@ -202,6 +202,50 @@ TYPED_TEST(Dg, ProjectionOfEveryNode) {
     }
 }
 
+TYPED_TEST(Dg, BatchedParityAndWeakDerivatives) {
+    constexpr int kDim = TypeParam::kDim;
+    constexpr int kOrder = TypeParam::kOrder;
+    using Batch = std::valarray<double>;
+    std::array<Batch, kSquareSize<kDim, kOrder>> input;
+    // Exercise complete SIMD packs and the tail with even, odd and mixed data.
+    constexpr size_t kCells = 11;
+    for (size_t i = 0; i < input.size(); ++i) {
+        auto const point = TestFixture::point(i);
+        input[i].resize(kCells);
+        for (size_t cell = 0; cell < kCells; ++cell) {
+            double const x = point[cell % kDim].x;
+            input[i][cell] = cell == 0 ? x * x : cell == 1 ? x : std::sin((cell + 1) * (i + 1));
+        }
+    }
+    auto const original = input;
+    auto const check = [&](auto const& result, auto const& modes, int axis) {
+        ASSERT_EQ(result.size(), modes.size());
+        for (size_t m = 0; m < result.size(); ++m) {
+            auto powers = modes[m];
+            if (axis >= 0) {
+                ++powers[axis];
+            }
+            ASSERT_EQ(result[m].size(), kCells);
+            for (size_t cell = 0; cell < kCells; ++cell) {
+                double expected = 0;
+                for (size_t i = 0; i < input.size(); ++i) {
+                    expected += original[i][cell] * TestFixture::basis(i, powers, true, axis);
+                }
+                EXPECT_NEAR(result[m][cell], expected, kTolerance)
+                    << "axis " << axis << " mode " << m << " cell " << cell;
+            }
+        }
+    };
+    check(dgAnalyze<Batch, kDim, kOrder>(input), referenceModes<kDim, kOrder>(), -1);
+    for (int d = 0; d < kDim; ++d) {
+        check(dgAnalyzeDerivative<Batch, kDim, kOrder>(d, input),
+            referenceModes<kDim, kOrder - 1>(), d);
+    }
+    for (size_t i = 0; i < input.size(); ++i) {
+        EXPECT_TRUE((input[i] == original[i]).min());
+    }
+}
+
 TYPED_TEST(Dg, WeakDerivativeInEachDirection) {
     constexpr int kDim = TypeParam::kDim;
     constexpr int kOrder = TypeParam::kOrder;

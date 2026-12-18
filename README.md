@@ -48,6 +48,14 @@ The weak derivative acts on the test function. Its compact result has
 for entry `j`, take `flatToTriangular<D,N-1>(j)` and increment the power on
 `axis`. Use `triangularToFlat<D,N>` for the corresponding volume index.
 
+Analysis and weak derivatives pair the Gauss nodes at `-x` and `+x` along
+one axis at a time. When several modes share a sum or difference, the generated
+code computes it once. The first pass preserves the input. Later passes update
+the work buffer in place with `r = r - l` followed by `l = fma(2, l, r)`.
+The reconstructed sum can round differently from a direct addition.
+With `<experimental/simd>`, these kernels process batches of float or double
+cells in SIMD packs to avoid allocating a full array for each intermediate.
+
 ## DG benchmark
 
 ```sh
@@ -63,3 +71,12 @@ inputs once, doubles the iteration count until a warmup takes at least 5 ms,
 then reports the median of seven samples in CSV. Times include creation and
 destruction of returned arrays and temporary storage. The index column gives
 the axis or face, or `-1` when neither applies. Order 1 skips the empty derivative.
+
+To compare AVX2 and AVX-512 on a machine supporting both, use a separate
+GCC build for the AVX2 run. The default build uses `-march=native`.
+
+```sh
+cmake -S . -B build_avx2 -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-mno-avx512f
+cmake --build build_avx2 --target dg_benchmark
+./build_avx2/dg_benchmark 3 4 4096
+```
