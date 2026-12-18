@@ -27,8 +27,8 @@ using OctogridType = hpx::components::component<OctogridServerType>;
 HPX_REGISTER_COMPONENT_MODULE();
 HPX_REGISTER_COMPONENT (OctogridType);
 
-using GetFaceChildrenAction = typename OctogridServerType::refineAction;
-using RefineAction = typename OctogridServerType::getFaceChildrenAction;
+using GetFaceChildrenAction = typename OctogridServerType::getFaceChildrenAction;
+using RefineAction = typename OctogridServerType::refineAction;
 using SetAction = typename OctogridServerType::setAction;
 
 HPX_REGISTER_ACTION(GetFaceChildrenAction, getFaceChildrenAction);
@@ -38,7 +38,9 @@ HPX_REGISTER_ACTION(SetAction, setAction);
 int hpx_main(int argc, char *argv[]) {
 	printf("\nStarting\n");
 	enableFPE();
-	processOptions(argc, argv);
+	if (!processOptions(argc, argv)) {
+		return hpx::local::finalize();
+	}
 	printf("\nPrologue complete\n");
 	RK const rk;
 	SubgridType grid;
@@ -50,10 +52,9 @@ int hpx_main(int argc, char *argv[]) {
 	T dt;
 	int iter = 0;
 	while (t < tmax) {
-		grid.output("X", iter, t);
 		std::cout << "i = " << std::to_string(iter);
 		std::cout << "  t = " << std::to_string(t);
-		dt = grid.beginStep();
+		dt = std::min(grid.beginStep(), tmax - t);
 		std::cout << "  dt = " << dt << std::endl;
 		for (int s = 0; s < rk.stageCount(); s++) {
 			grid.subStep(dt, s);
@@ -61,6 +62,7 @@ int hpx_main(int argc, char *argv[]) {
 		grid.endStep();
 		iter++;
 		t += dt;
+		grid.output("X", iter, t);
 	}
 	printf("\nStopping\n");
 	return hpx::local::finalize();

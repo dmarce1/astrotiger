@@ -14,7 +14,6 @@ struct SodSolver {
 			return x < 0.0 ? std::tie(rhoL_, uL_, pL_) : std::tie(rhoR_, uR_, pR_);
 		}
 		double const xi = x / t;
-		double rhoLStar { }, uLStar { }, pLStar { };
 		if (isLeftRarefaction_) {
 			auto const aL = soundSpeed(rhoL_, pL_);
 			double const aStarL = aL * std::pow(pStar_ / pL_, (gamma_ - 1.0) / (2.0 * gamma_));
@@ -23,11 +22,7 @@ struct SodSolver {
 			if (xi <= sHead) {
 				return std::tie(rhoL_, uL_, pL_);
 			}
-			if (xi >= sTail) {
-				rhoLStar = rhoStarL_;
-				uLStar = uStar_;
-				pLStar = pStar_;
-			} else {
+			if (xi < sTail) {
 				double const u = 2.0 / (gamma_ + 1.0) * (aL + 0.5 * (gamma_ - 1.0) * uL_ + xi);
 				double const a = u - xi;
 				double const rho = rhoL_ * std::pow(a / aL, 2.0 / (gamma_ - 1.0));
@@ -35,15 +30,11 @@ struct SodSolver {
 				return std::tie(rho, u, p);
 			}
 		} else {
-			double const sL = shockSpeed(rhoL_, pL_);
+			double const sL = uL_ - shockSpeed(rhoL_, pL_);
 			if (xi <= sL) {
 				return std::tie(rhoL_, uL_, pL_);
 			}
-			rhoLStar = rhoStarL_;
-			uLStar = uStar_;
-			pLStar = pStar_;
 		}
-		double rhoRStar { }, uRStar { }, pRStar { };
 		if (isRightRarefaction_) {
 			auto const aR = soundSpeed(rhoR_, pR_);
 			double const aStarR = aR * std::pow(pStar_ / pR_, (gamma_ - 1.0) / (2.0 * gamma_));
@@ -52,11 +43,7 @@ struct SodSolver {
 			if (xi >= sHead) {
 				return std::tie(rhoR_, uR_, pR_);
 			}
-			if (xi <= sTail) {
-				rhoRStar = rhoStarR_;
-				uRStar = uStar_;
-				pRStar = pStar_;
-			} else {
+			if (xi > sTail) {
 				double const u = 2.0 / (gamma_ + 1.0) * (-aR + 0.5 * (gamma_ - 1.0) * uR_ + xi);
 				double const a = -u + xi;
 				double const rho = rhoR_ * std::pow(a / aR, 2.0 / (gamma_ - 1.0));
@@ -64,15 +51,12 @@ struct SodSolver {
 				return std::tie(rho, u, p);
 			}
 		} else {
-			double const sR = shockSpeed(rhoR_, pR_);
+			double const sR = uR_ + shockSpeed(rhoR_, pR_);
 			if (xi >= sR) {
 				return std::tie(rhoR_, uR_, pR_);
 			}
-			rhoRStar = rhoStarR_;
-			uRStar = uStar_;
-			pRStar = pStar_;
 		}
-		return std::tie(rhoStarR_, uStar_, pStar_);
+		return std::tie(xi < uStar_ ? rhoStarL_ : rhoStarR_, uStar_, pStar_);
 	}
 
 private:
@@ -82,7 +66,7 @@ private:
 	double shockSpeed(double rho, double p) const {
 		double const factor = (pStar_ / p - 1.0);
 		double const a = soundSpeed(rho, p);
-		return (p == pL_ ? uL_ : uR_) - a * std::sqrt(0.5 * (gamma_ + 1.0) / gamma_ * factor + 1.0);
+		return a * std::sqrt(0.5 * (gamma_ + 1.0) / gamma_ * factor + 1.0);
 	}
 	void computeStarRegion() {
 		auto const aL = soundSpeed(rhoL_, pL_);
@@ -134,7 +118,7 @@ private:
 		} else {
 			double const exponent = (gamma_ - 1.0) / (2.0 * gamma_);
 			f = 2.0 * a0 / (gamma_ - 1.0) * (std::pow(p / p0, exponent) - 1.0);
-			dfdp = (1.0 / (rho * a0)) * std::pow(p / p0, -exponent);
+			dfdp = (1.0 / (rho * a0)) * std::pow(p / p0, exponent - 1.0);
 		}
 	}
 	double fSideValue(double p, double rho, double p0, double a0) const {

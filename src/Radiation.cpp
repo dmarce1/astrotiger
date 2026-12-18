@@ -1,9 +1,6 @@
-#include "HyperSubgrid.hpp"
+#include "Radiation.hpp"
 #include "RadiationState.hpp"
 #include "Constants.hpp"
-#include "EulerState.hpp"
-#include "Real.hpp"
-#include "RungeKutta.hpp"
 #include <array>
 #include <iostream>
 using T = double;
@@ -11,22 +8,13 @@ using T = double;
 
 constexpr int NDIM = 3;
 
-auto const cons = getCodeConstants();
-
-template<typename T, int D>
-struct CanDoArithmetic<RadiationState<T, D>> {
-	static constexpr bool value = true;
-};
 
 template<typename T, int D>
 RadiationState<T, D> initRadiationFront(std::array<T, D> x) {
 	/*********************************************************/
-	RadiationState<T, D> u;
+	RadiationState<T, D> u(T(0));
 	T Tr = T(5000.0);
-	T Er = T(cons.aR) * sqr(sqr(Tr));
-	u.setFlux(0, T(0));
-	u.setFlux(1, T(0));
-	u.setFlux(2, T(0));
+	T Er = T(getCodeConstants().aR) * sqr(sqr(Tr));
 	u.setEnergy(Er);
 	if (T(0.75) > x[0] && x[0] > T(0.25)) {
 		u.setFlux(0, Er * T(0.9));
@@ -310,18 +298,25 @@ SquareMatrix<T, 3> crossProductMatrix(std::array<T, 3> const &a) {
 
 template<int D>
 SquareMatrix<T, D> rotateToPlane(std::array<T, D> const &a, std::array<T, D> const &b) {
-	auto const u = normalize(crossProduct(a, b));
-	std::array n = { T(0), T(0), T(1) };
-	auto const v = crossProduct(u, n);
-	T const s = norm(v);
-	T const c = dot(u, n);
-	auto const vx = crossProductMatrix(v);
-	auto const R = SquareMatrix<T, D>::identity() + vx + (vx * vx) * ((1 - c) / (s * s));
-	return R;
+	auto normal = crossProduct(a, b);
+	if (dot(normal, normal) == T(0)) {
+		// Collinear vectors leave the plane free. Pick a perpendicular to the longer one.
+		auto const &v = dot(a, a) > dot(b, b) ? a : b;
+		if (v[2] == T(0)) {
+			return SquareMatrix<T, D>::identity();
+		}
+		normal = {v[2], T(0), -v[0]};
+	}
+	normal = normalize(normal);
+	// Either orientation maps the plane to xy. Choose the one avoiding a half-turn.
+	std::array n = { T(0), T(0), std::copysign(T(1), normal[2]) };
+	auto const vx = crossProductMatrix(crossProduct(normal, n));
+	return SquareMatrix<T, D>::identity() + vx + (vx * vx) / (T(1) + dot(normal, n));
 }
 
 struct ImplicitEqs {
-	ImplicitEqs(T Er0_, T F0_x_, T F0_y_, T Eg0_, T Beta0_x_, T Beta0_y_, T rho_, T mu_, T kappa_, T chi_, T gamma_, T dt_) {
+	Constants const& cons;
+	ImplicitEqs(Constants const& constants, T Er0_, T F0_x_, T F0_y_, T Eg0_, T Beta0_x_, T Beta0_y_, T rho_, T mu_, T kappa_, T chi_, T gamma_, T dt_) : cons(constants) {
 		Er0 = Er0_;
 		F0_x = F0_x_;
 		F0_y = F0_y_;
@@ -522,106 +517,63 @@ struct ImplicitEqs {
 };
 
 int solveImplicitRadiation(std::array<T, NDIM + 1> &uR, std::array<T, NDIM + 1> &uG, T rho, T mu, T kappa, T chi, T gamma, T dt) {
-	std::array<T, NDIM> X;
+	auto const cons = getCodeConstants();
+	std::array<T, NDIM> X{};
 	std::array<T, NDIM> Fr;
 	std::array<T, NDIM> Beta;
-	T betaNorm = T(1) / (rho * cons.c);
-	T Ek1 = T(0);
-	for (int d = 0; d < NDIM; d++) {
-		X[d] = T(0);
+	T const betaNorm = T(1) / (rho * cons.c);
+	for (int d = 0; d < NDIM; ++d) {
 		Fr[d] = uR[d];
 		Beta[d] = uG[d] * betaNorm;
-		Ek1 += sqr(uG[d]) / rho / T(2);
 	}
-	X[NDIM] = T(0);
-	T Er = uR[NDIM];
-	T Eg = uG[NDIM];
-	T Ei = Eg - Ek1;
+	T const Er = uR[NDIM];
+	T const Eg = uG[NDIM];
 	auto const Rot = rotateToPlane<NDIM>(Fr, Beta);
 	Fr = Rot * Fr;
 	Beta = Rot * Beta;
-	T Ek = T(0);
-	for (int d = 0; d < NDIM; d++) {
-		X[d] = T(0);
-		Fr[d] = uR[d];
-		Beta[d] = uG[d] * betaNorm;
-		Ek += sqr(Beta[d] / betaNorm) * T(0.5) / rho;
-	}
-	Eg = Ei + Ek;
-	T err = 1;
-	int n = 0;
-	ImplicitEqs const eqs(Er, Fr[0], Fr[1], Eg, Beta[0], Beta[1], rho, mu, kappa, chi, gamma, dt);
+	ImplicitEqs const eqs(cons, Er, Fr[0], Fr[1], Eg, Beta[0], Beta[1], rho, mu, kappa, chi, gamma, dt);
 	auto dH = eqs.residual(X);
-	auto J = eqs.jacobian(X);
-	auto Jinv = matrixInverse(J);
-	auto RR = dot(dH, dH);
-	auto R0 = dot(dH, dH);
-	T R, f;
-	do {
-		T alpha = T(1);
-		auto const X0 = X;
-		while (1) {
-			bool flag = false;
-			X = X0 - alpha * Jinv * dH;
-			if ((Er + X[2]) > T(0)) {
-				f = sqrt(sqr(Fr[0] + X[0]) + sqr(Fr[1] + X[1])) / (Er + X[2]);
-				if (f < T(1)) {
-					auto const dH1 = eqs.residual(X);
-					R = dot(dH1, dH1);
-					err = sqrt(R / RR);
-					if (R < (T(1) - (1e-3) * alpha) * R0) {
-						printf("%i    %e %e %e %e\n", n, err, alpha, R, R0);
-						R0 = R;
-						flag = true;
-					}
+	T const initial = dot(dH, dH);
+	T residual = initial;
+	int n = 0;
+	while (residual > T(1e-4) * initial) {
+		if (++n > 100) {
+			THROW("Implicit radiation solver failed to converge");
+		}
+		auto const step = matrixInverse(eqs.jacobian(X)) * dH;
+		T alpha = 1;
+		while (true) {
+			auto const trial = X - alpha * step;
+			if (trial == X || alpha < std::numeric_limits<T>::epsilon()) {
+				THROW("Implicit radiation line search stalled");
+			}
+			T const energy = Er + trial[2];
+			if (energy > T(0) && std::hypot(Fr[0] + trial[0], Fr[1] + trial[1]) <= energy) {
+				auto const next = eqs.residual(trial);
+				T const value = dot(next, next);
+				if (value < (T(1) - T(1e-3) * alpha) * residual) {
+					X = trial;
+					dH = next;
+					residual = value;
+					break;
 				}
 			}
-			alpha *= T(1) / T(2);
-			if (flag) {
-				J = eqs.jacobian(X);
-				Jinv = matrixInverse(J);
-				dH = eqs.residual(X);
-				break;
-			}
+			alpha *= T(0.5);
 		}
-		++n;
-		if (n > 100) {
-			T Ek = (Beta[0] * Beta[0] + Beta[1] * Beta[1]) * (0.5 * rho * cons.c * cons.c);
-			T Ek1 = (0.5 * rho * cons.c * cons.c) * (sqr(Beta[0] - X[0] / (rho * cons.c * cons.c)) + sqr(Beta[1] - X[1] / (rho * cons.c * cons.c)));
-			Jinv = matrixInverse(eqs.jacobian(X));
-			dH = eqs.residual(X);
-			auto dX = Jinv * dH;
-			printf("X  = %e %e %e\n", X[0], X[1], X[2]);
-			printf("dX = %e %e %e\n", dX[0], dX[1], dX[2]);
-			printf("Er    = %e -> %e\n", Er, Er + X[2]);
-			printf("Fx    = %e -> %e\n", Fr[0], Fr[0] + X[0]);
-			printf("Fy    = %e -> %e\n", Fr[1], Fr[1] + X[0]);
-			printf("Eg    = %e -> %e\n", Eg, Eg - X[2]);
-			printf("Ek    = %e -> %e\n", Ek, Ek1);
-			printf("Betax = %e -> %e\n", Beta[0], Beta[0] - X[0] / (rho * cons.c * cons.c));
-			printf("Betay = %e -> %e\n", Beta[1], Beta[1] - X[1] / (rho * cons.c * cons.c));
-			THROW("Solver failed to converge.");
-		}
-	} while (err > 1e-2);
-	auto const RotInv = matrixInverse(Rot);
-	Fr[0] += X[0];
-	Fr[1] += X[1];
-	Fr[2] = T(0);
-	Beta[0] -= X[0] / (rho * cons.c * cons.c);
-	Beta[1] -= X[1] / (rho * cons.c * cons.c);
-	Beta[2] = T(0);
-	Fr = RotInv * Fr;
-	Beta = RotInv * Beta;
-	for (int d = 0; d < NDIM; d++) {
-		uR[d] = Fr[d];
-		uG[d] = Beta[d] * rho * cons.c;
 	}
-	uR[NDIM] = Er + X[2];
-	uG[NDIM] = Eg - X[2];
+	// Rotate only the increment, keeping the equal and opposite exchange in the lab frame.
+	auto const delta = matrixTranspose(Rot) * std::array<T, NDIM>{X[0], X[1], 0};
+	for (int d = 0; d < NDIM; ++d) {
+		uR[d] += delta[d];
+		uG[d] -= delta[d] / cons.c;
+	}
+	uR[NDIM] += X[2];
+	uG[NDIM] -= X[2];
 	return n;
 }
 
 void testRadiation() {
+	auto const cons = getCodeConstants();
 //	constexpr int D = 3;
 //	constexpr int N = 32;
 //	using T = Real;

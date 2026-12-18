@@ -1,8 +1,11 @@
 #pragma once
 
+#include <cassert>
+#include <iterator>
+#include <ostream>
+
 #include "ContainerArithmetic.hpp"
 #include "Range.hpp"
-#include <cassert>
 
 template<auto firstArgument, auto secondArgument = firstArgument>
 struct MultiIndex {
@@ -57,15 +60,15 @@ struct MultiIndex {
 	static constexpr std::array<int, dimensionCount> strides() {
 		std::array<int, dimensionCount> strides;
 		int stride = 1;
-		for( int dimensionIndex = 0; dimensionIndex < dimensionCount; dimensionIndex++) {
+		for (int dimensionIndex = dimensionCount - 1; dimensionIndex >= 0; --dimensionIndex) {
 			strides[dimensionIndex] = stride;
 			stride *= exteriorRange.end[dimensionIndex] - exteriorRange.begin[dimensionIndex];
 		}
 		return strides;
 	}
-	constexpr MultiIndex operator++(int) const {
+	constexpr MultiIndex operator++(int) {
 		auto const rc = *this;
-		const_cast<MultiIndex*>(this)->operator++();
+		++*this;
 		return rc;
 	}
 	constexpr operator int() const {
@@ -90,7 +93,7 @@ struct MultiIndex {
 		return indexValues_;
 	}
 	static constexpr auto begin() {
-		return MultiIndex(interiorRange.begin);
+		return MultiIndex(count() ? interiorRange.begin : interiorRange.end);
 	}
 	static constexpr auto end() {
 		return MultiIndex(interiorRange.end);
@@ -122,9 +125,9 @@ struct CanDoArithmetic<MultiIndex<outerRange, innerRange>> {
 };
 
 template<auto outerRange, auto innerRange = outerRange>
-auto createMultiIndexMap() {
-	constexpr int N = rangeVolume(innerRange);
+constexpr auto createMultiIndexMap() {
 	using index_type = MultiIndex<outerRange, innerRange>;
+	constexpr int N = index_type::count();
 	std::array<index_type, N> map;
 	index_type I = index_type::begin();
 	for (int i = 0; i < N; i++) {
@@ -140,16 +143,13 @@ void reverseMultiIndexData(InputIt srcBegin, InputIt srcEnd, OutputIt dstBegin) 
 	static constexpr int D = index_type::dimensionCount;
 	static constexpr int N = index_type::count();
 	assert(std::distance(srcBegin, srcEnd) == N);
-	auto const indexMap = createMultiIndexMap<outerRange>();
-	for (int linear = 0; linear < N; ++linear) {
-		auto const &value = *(srcBegin + linear);
-		index_type idx = indexMap[linear];
-		std::array<int, D> rev { };
-		for (int d = 0; d < D; ++d) {
-			rev[d] = idx[D - 1 - d];
+	constexpr auto span = rangeSpan(index_type::exteriorRange);
+	auto idx = index_type::begin();
+	for (int linear = 0; linear < N; ++linear, ++idx) {
+		int reversed = 0;
+		for (int d = D - 1; d >= 0; --d) {
+			reversed = reversed * span[d] + idx[d] - index_type::exteriorRange.begin[d];
 		}
-		index_type revIdx {
-				rev };
-		*(dstBegin + static_cast<int>(revIdx)) = value;
+		*(dstBegin + reversed) = *(srcBegin + linear);
 	}
 }

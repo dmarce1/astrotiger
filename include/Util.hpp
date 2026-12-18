@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <concepts>
@@ -37,9 +38,9 @@ inline constexpr auto repeat(T const &value) {
 template<int N, typename T>
 inline constexpr auto insert(T const &value, int i, std::array<T, N - 1> const &A0) {
 	std::array<T, N> A1;
-	std::copy(A0.begin(), &A0[i], A1.begin());
+	std::copy_n(A0.begin(), i, A1.begin());
 	A1[i] = value;
-	std::copy(&A0[i], A0.end(), &A1[i + 1]);
+	std::copy(A0.begin() + i, A0.end(), A1.begin() + (i + 1));
 	return A1;
 }
 
@@ -82,7 +83,7 @@ inline constexpr T factorial(int n) {
 	if (n <= 1) {
 		return one;
 	} else {
-		return T(n) * nFactorial < T > (n - 1);
+		return T(n) * factorial<T>(n - 1);
 	}
 }
 
@@ -172,14 +173,14 @@ std::valarray<T> max(std::valarray<T> x, std::valarray<T> const &y) {
 template<typename T>
 std::valarray<T> max(std::valarray<T> x, T const &y) {
 	std::valarray<bool> const mask = y > x;
-	x[mask] = std::valarray<T>(y, x.size())[mask];
+	x[mask] = y;
 	return x;
 }
 
 template<typename T>
 std::valarray<T> max(T const &x, std::valarray<T> y) {
 	std::valarray<bool> const mask = y < x;
-	y[mask] = std::valarray<T>(x, y.size())[mask];
+	y[mask] = x;
 	return y;
 }
 
@@ -193,14 +194,14 @@ std::valarray<T> min(std::valarray<T> x, std::valarray<T> const &y) {
 template<typename T>
 std::valarray<T> min(std::valarray<T> x, T const &y) {
 	std::valarray<bool> const mask = y < x;
-	x[mask] = std::valarray<T>(y, x.size())[mask];
+	x[mask] = y;
 	return x;
 }
 
 template<typename T>
 std::valarray<T> min(T const &x, std::valarray<T> y) {
 	std::valarray<bool> const mask = y > x;
-	y[mask] = std::valarray<T>(x, y.size())[mask];
+	y[mask] = x;
 	return y;
 }
 

@@ -16,7 +16,7 @@ struct RadiationState: public std::array<T, 1 + D> {
 	static constexpr int fx_i = 0;
 	static constexpr int fy_i = 1;
 	static constexpr int fz_i = 2;
-	static constexpr int er_i = 3;
+	static constexpr int er_i = D;
 	static constexpr int NF = 1 + D;
 	using base_type = std::array<T, NF>;
 	using value_type = T;
@@ -56,7 +56,7 @@ struct RadiationState: public std::array<T, 1 + D> {
 		auto const cons = getCodeConstants();
 		using std::sqrt;
 		auto const &U = *this;
-		T const F = sqrt(sqr(U[fx_i]) + sqr(U[fy_i]) + sqr(U[fz_i]));
+		T const F = sqrt(fluxSquared());
 		T const f = F / U[er_i];
 		if ((1 > f) && (f > 0)) {
 			T const Finv = T(1) / F;
@@ -68,7 +68,7 @@ struct RadiationState: public std::array<T, 1 + D> {
 			lambda.front() = lambda1 + lambda2;
 			lambda.back() = lambda1 - lambda2;
 			for (int i = 1; i < NF - 1; i++) {
-				lambda[i] = T(cons.c) * (T(2.0) - sqrt4m3f2) * mu / f;
+				lambda[i] = T(cons.c) * T(3) * f * mu / (T(2) + sqrt4m3f2);
 			}
 		} else if (f == 1) {
 			T const Finv = T(1) / F;
@@ -98,21 +98,38 @@ struct RadiationState: public std::array<T, 1 + D> {
 		auto &R = rc.second;
 		std::fill(R.begin(), R.end(), T(0));
 		lambda = eigenvalues(d);
-		R(0, 0) = lambda.front();
+		R(d, 0) = lambda.front();
 		R(D, 0) = T(1);
-		R(0, D) = lambda.back();
+		R(d, D) = lambda.back();
 		R(D, D) = T(1);
-		R(1, 1) = T(1);
-		R(2, 2) = T(1);
-		for (int n = 0; n <= D; n++) {
-			std::swap(R(d, n), R(0, n));
+		if constexpr (D > 1) {
+			using std::sqrt;
+			T const invE = T(1) / getEnergy();
+			T const s = sqrt(T(4) - T(3) * fluxSquared() * invE * invE);
+			T const invH = T(3) * invE / (T(2) + s);
+			T const beta = getFlux(d) * invH;
+			T const normal = T(1) - sqr(beta);
+			T const transverse = (T(4) - s) / T(3) - beta * getFlux(d) * invE;
+			for (int i = 1; i < D; ++i) {
+				int const j = i == d ? 0 : i;
+				R(j, i) = T(1);
+				if (getFlux(j) == T(0) || normal <= T(0) || transverse <= T(0)) {
+					continue;
+				}
+				// Differentiate P_jd = F_j beta_d + p delta_jd. The transverse modes have dp = 0.
+				T const betaJ = getFlux(j) * invH;
+				R(j, 0) = betaJ * (T(1) - beta * lambda.front()) / normal;
+				R(j, D) = betaJ * (T(1) - beta * lambda.back()) / normal;
+				R(D, i) = getFlux(j) * invE / transverse;
+				R(d, i) = beta * R(D, i);
+			}
 		}
 		return rc;
 	}
 	RadiationState flux(int d1) const noexcept {
 		auto const &U = *this;
 		RadiationState flux;
-		T const F2 = sqr(U[fx_i]) + sqr(U[fy_i]) + sqr(U[fz_i]);
+		T const F2 = fluxSquared();
 		T const F = sqrt(F2);
 		if (F) {
 			T const F2inv = T(1) / F2;
@@ -132,51 +149,34 @@ struct RadiationState: public std::array<T, 1 + D> {
 		return flux;
 	}
 	bool sanityCheck() const {
-		auto const &U = *this;
-		T const F = sqrt(sqr(U[fx_i]) + sqr(U[fy_i]) + sqr(U[fz_i]));
-		T const f = F / U[er_i];
-		if (f > T(1)) {
-			printf("f = %e is gt 1 (%e, %e)\n", f, F, U[er_i]);
-			return false;
-		}
-		return true;
+		return getEnergy() > T(0) && fluxSquared() <= sqr(getEnergy());
 	}
-	friend T findPositivityPreservingTheta(const RadiationState &uBar, const RadiationState &uNode) {
+	friend T findPositivityPreservingTheta(RadiationState const &uBar, RadiationState const &uNode) {
 		using std::max;
-		T constexpr almostOne = T(1.0 - cbrt(std::numeric_limits<double>::epsilon()));
-		T const fx0 = uBar[fx_i];
-		T const fy0 = uBar[fy_i];
-		T const fz0 = uBar[fz_i];
-		T const er0 = uBar[er_i];
-		T const fx = uNode[fx_i];
-		T const fy = uNode[fy_i];
-		T const fz = uNode[fz_i];
-		T const er = uNode[er_i];
-		T theta = T(1);
-		if (sqrt(sqr(fx) + sqr(fy) + sqr(fz)) > er) {
-			T const num1 = fx0 * (-fx + fx0) + fy0 * (-fy + fy0) - fz * fz0 + sqr(fz0) + (er - er0) * er0;
-			T const num2 =
-					sqrt(
-							-sqr(fy0) * sqr(fz) + T(2.0) * fy * fy0 * fz * fz0 - sqr(fy) * sqr(fz0) + sqr(fy0) * sqr(er) + sqr(fz0) * sqr(er) - sqr(fx0) * (sqr(fy) + sqr(
-									fz) - sqr(er)) - T(2.0) * (fy * fy0 + fz * fz0) * er * er0 + (sqr(fy) + sqr(fz)) * sqr(er0) + T(2.0) * fx * fx0 * (fy * fy0 + fz * fz0 - er * er0) - sqr(
-									fx) * (sqr(fy0) + sqr(fz0) - sqr(er0)));
-			T const den_inv = T(1) / (sqr(fx - fx0) + sqr(fy - fy0) + (fz - fz0 + er - er0) * (fz - fz0 - er + er0));
-			T const thetaP = (num1 + num2) * den_inv;
-			T const thetaM = (num1 - num2) * den_inv;
-			bool const validP = (T(1) > thetaP) && (thetaP >= T(0));
-			bool const validM = (T(1) > thetaM) && (thetaM >= T(0));
-			if (validP) {
-				if (validM) {
-					theta = (thetaP > thetaM) ? thetaP : thetaM;
-				} else {
-					theta = thetaP;
-				}
-			} else {
-				theta = thetaM;
-			}
-			theta *= almostOne;
+		using std::min;
+		using std::sqrt;
+		if (uNode.sanityCheck()) {
+			return T(1);
 		}
-		return theta;
+		T const e0 = uBar.getEnergy();
+		T const de = uNode.getEnergy() - e0;
+		T a = de * de;
+		T b = e0 * de;
+		T const c = e0 * e0 - uBar.fluxSquared();
+		for (int d = 0; d < D; ++d) {
+			T const df = uNode[d] - uBar[d];
+			a -= df * df;
+			b -= df * uBar[d];
+		}
+		T theta = uNode.getEnergy() <= T(0) ? -e0 / de : T(1);
+		T const disc = sqrt(max(T(0), b * b - a * c));
+		if (b < T(0)) {
+			theta = min(theta, c / (disc - b));
+		} else if (a < T(0)) {
+			theta = min(theta, -(disc + b) / a);
+		}
+		T const almostOne = T(1.0 - std::cbrt(std::numeric_limits<double>::epsilon()));
+		return almostOne * theta;
 	}
 	friend RadiationState solveRiemannProblem(const RadiationState &uL, const RadiationState &uR, int dim) noexcept {
 		RadiationState fR, fL;
@@ -191,6 +191,9 @@ struct RadiationState: public std::array<T, 1 + D> {
 			sR = std::max(sR, lambdaL[l]);
 			sL = std::min(sL, lambdaR[l]);
 			sL = std::min(sL, lambdaL[l]);
+		}
+		if (sR == sL) {
+			return fL;
 		}
 		return (sR * fL - sL * fR + sR * sL * (uR - uL)) / (sR - sL);
 	}
@@ -218,7 +221,19 @@ struct RadiationState: public std::array<T, 1 + D> {
 		}();
 		return fieldNames;
 	}
+private:
+	T fluxSquared() const {
+		T sum = T(0);
+		for (int d = 0; d < D; ++d) {
+			sum += sqr((*this)[d]);
+		}
+		return sum;
+	}
 };
 
+template<typename T, int D>
+struct CanDoArithmetic<RadiationState<T, D>> {
+	static constexpr bool value = true;
+};
 
 #endif /* INCLUDE_RADIATIONSTATE_HPP_ */

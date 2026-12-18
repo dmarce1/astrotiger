@@ -31,7 +31,7 @@ const Options& getOptions() {
 
 bool processOptions(int argc, char *argv[]) {
 	namespace po = hpx::program_options;
-	Options opts;
+	Options opts{};
 	bool success;
 	po::options_description commandOptions("options");
 	commandOptions.add_options()                                                                                                                           //
@@ -50,7 +50,7 @@ bool processOptions(int argc, char *argv[]) {
 	po::notify(variableMap);
 	if (variableMap.count("help")) {
 		std::cout << commandOptions << "\n";
-		success = false;
+		return false;
 	} else {
 		if (!opts.configFile.empty()) {
 			std::ifstream configFile { variableMap["configFile"].as<std::string>() };

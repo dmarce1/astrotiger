@@ -1,8 +1,9 @@
 #pragma once
 
-#include "Util.hpp"
-
 #include <numeric>
+#include <ostream>
+
+#include "Util.hpp"
 
 template<int O, int D>
 struct TriIndex {
@@ -12,59 +13,47 @@ struct TriIndex {
 	constexpr TriIndex& operator=(TriIndex const&) = default;
 	constexpr TriIndex& operator=(TriIndex&&) = default;
 	constexpr TriIndex(std::array<int, D> const &I) :
-			I_(I), deg_(std::accumulate(I_.begin(), I_.end(), 0)) {
+			I_(I) {
 	}
 	constexpr TriIndex& operator++() {
-		while (true) {
-			for (int i = 1; i < D; i++) {
-				if (I_[i] > 0) {
-					I_[i]--;
-					int sum = 1;
-					for (int j = i - 1; j >= 0; j--) {
-						sum += I_[j];
-						I_[j] = 0;
-					}
-					I_[i - 1] = sum;
-					return *this;
-				}
-			}
-			deg_++;
-			if (deg_ == O) {
-				*this = end();
+		for (int d = D - 1; d > 0; --d) {
+			if (I_[d] > 0) {
+				++I_[d - 1];
+				int const remaining = I_[d] - 1;
+				I_[d] = 0;
+				I_.back() = remaining;
 				return *this;
 			}
-			I_.fill(0);
-			I_.back() = deg_;
-			return *this;
 		}
+		*this = begin(I_[0] + 1);
+		return *this;
 	}
-	constexpr TriIndex operator++(int) const {
+	constexpr TriIndex operator++(int) {
 		auto const rc = *this;
-		const_cast<TriIndex*>(this)->operator++();
+		++*this;
 		return rc;
 	}
-	constexpr TriIndex inc(int d) {
+	constexpr TriIndex inc(int d) const {
 		TriIndex rc = *this;
 		rc.I_[d]++;
-		rc.deg_++;
 		return rc;
 	}
-	constexpr TriIndex dec(int d) {
+	constexpr TriIndex dec(int d) const {
 		TriIndex rc = *this;
 		rc.I_[d]--;
-		rc.deg_--;
 		return rc;
 	}
 	constexpr operator int() const {
-		int i = 0, j = 0;
-		for (int d = 0; d < D; d++) {
-			j += I_[d];
-			i += binco(j + d, d + 1);
+		int remaining = degree();
+		int i = binco(remaining + D, D) - 1;
+		for (int d = 1; d < D; ++d) {
+			remaining -= I_[d - 1];
+			i -= binco(remaining + D - d - 1, D - d);
 		}
 		return i;
 	}
 	constexpr int degree() const {
-		return deg_;
+		return std::accumulate(I_.begin(), I_.end(), 0);
 	}
 	constexpr bool operator==(TriIndex const &other) const {
 		return I_ == other.I_;
@@ -77,22 +66,18 @@ struct TriIndex {
 	}
 	static constexpr auto begin(int deg) {
 		TriIndex I;
-		I.deg_ = deg;
 		I.I_.fill(0);
 		I.I_.back() = deg;
 		return I;
 	}
 	static constexpr auto end(int deg) {
-		if (deg + 1 == O) {
-			return end();
-		}
 		return begin(deg + 1);
 	}
 	static constexpr auto begin() {
 		return TriIndex(repeat<D>(0));
 	}
 	static constexpr auto end() {
-		return TriIndex(repeat<D>(O));
+		return begin(O);
 	}
 	static constexpr int count() {
 		return binco(O + D - 1, D);
@@ -101,38 +86,24 @@ struct TriIndex {
 		return D;
 	}
 private:
-	std::array<int, D> I_;
-	int deg_;
+	std::array<int, D> I_{};
 };
 
 template<int D, int O, int Deg = -1>
 static constexpr auto createTriIndexMap() {
-	using index_type = TriIndex<D, O>;
-	if constexpr (Deg < 0) {
-		std::array<index_type, index_type::size()> map;
-		index_type I = index_type::begin();
-		for (int i = 0; i < index_type::size(); i++) {
-			map[i] = I;
-			I++;
-		}
-	}
-	if constexpr (Deg == 0) {
-		std::array<index_type, 1> map;
-		map[0].fill(0);
-		return map;
-	}
-	constexpr int size = index_type::size() - TriIndex<D, O - 1>::size();
+	static_assert(Deg < O);
+	using index_type = TriIndex<O, D>;
+	constexpr int size = Deg < 0 ? index_type::count() : binco(Deg + D - 1, D - 1);
 	std::array<index_type, size> map;
-	index_type I = index_type::begin(Deg);
-	for (int i = 0; i < size; i++) {
-		map[i] = I;
-		I++;
+	auto I = Deg < 0 ? index_type::begin() : index_type::begin(Deg);
+	for (auto &entry : map) {
+		entry = I++;
 	}
 	return map;
 }
 
-template<int D, int O>
-std::ostream& operator<<(std::ostream &os, TriIndex<D, O> const &I) {
+template<int O, int D>
+std::ostream& operator<<(std::ostream &os, TriIndex<O, D> const &I) {
 	os << std::to_string(I.degree());
 	os << ":(";
 	for (int i = 0; i < D; i++) {

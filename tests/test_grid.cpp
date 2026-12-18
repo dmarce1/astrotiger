@@ -1,0 +1,160 @@
+#include <array>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <valarray>
+#include <vector>
+
+#include <H5Cpp.h>
+#include <gtest/gtest.h>
+#include <unistd.h>
+
+#include "Face.hpp"
+#include "Hdf5.hpp"
+#include "Octogrid.hpp"
+
+namespace {
+
+template<int D>
+void checkFaceChildren() {
+    for (auto face = Face<D>::begin(); face != Face<D>::end(); ++face) {
+        for (auto child = Child<D - 1>::begin(); child != Child<D - 1>::end(); ++child) {
+            Child<D> const volumeChild(child, face);
+            EXPECT_TRUE(volumeChild.onFace(face));
+            EXPECT_FALSE(volumeChild.onFace(face.flip()));
+            EXPECT_TRUE(volumeChild.flip(face.dimension()).onFace(face.flip()));
+            int tangential = 0;
+            for (int d = 0; d < D; ++d) {
+                if (d != face.dimension()) {
+                    EXPECT_EQ(volumeChild.direction(d), child.direction(tangential));
+                    ++tangential;
+                }
+            }
+        }
+    }
+}
+
+TEST(Grid, FaceChildrenRetainTangentialCoordinates) {
+    checkFaceChildren<1>();
+    checkFaceChildren<2>();
+    checkFaceChildren<3>();
+}
+
+TEST(Grid, RootIsOnBothBoundariesOfEveryAxis) {
+    AmrLocationId<3> const root;
+    EXPECT_EQ(root.level(), 0u);
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_EQ(root[d], 0u);
+        EXPECT_TRUE(root.isOuterBound(Face<3>(d, -1)));
+        EXPECT_TRUE(root.isOuterBound(Face<3>(d, +1)));
+    }
+}
+
+TEST(Grid, ChildrenAppendOneBitPerAxisAtEachLevel) {
+    AmrLocationId<3> const root;
+    for (int first = 0; first < 8; ++first) {
+        auto const parent = root.getChild(Child<3>(first));
+        EXPECT_EQ(parent.level(), 1u);
+        for (int second = 0; second < 8; ++second) {
+            auto const cell = parent.getChild(Child<3>(second));
+            EXPECT_EQ(cell.level(), 2u);
+            for (int d = 0; d < 3; ++d) {
+                unsigned const expected = 2 * ((first >> d) & 1) + ((second >> d) & 1);
+                EXPECT_EQ(cell[d], expected);
+                EXPECT_EQ(cell.isOuterBound(Face<3>(d, -1)), expected == 0);
+                EXPECT_EQ(cell.isOuterBound(Face<3>(d, +1)), expected == 3);
+            }
+        }
+    }
+}
+
+template<typename T>
+using SingleField = std::array<T, 1>;
+
+struct GridFiles {
+    std::string const name = (std::filesystem::path(testing::TempDir()) / ("astrotiger_grid_" + std::to_string(getpid()) + ".h5")).string();
+    ~GridFiles() {
+        std::error_code ec;
+        std::filesystem::remove(name, ec);
+        std::filesystem::remove(name + ".xmf", ec);
+    }
+};
+
+template<typename T, int D>
+void checkGridOutput() {
+    constexpr int n = 2;
+    constexpr int modes = D + 1;
+    constexpr int cells = ipow(n, D);
+    constexpr T h = T(0x1p-24);
+    SingleField<std::array<std::valarray<T>, modes>> data;
+    for (int m = 0; m < modes; ++m) {
+        data[0][m].resize(cells);
+        for (int i = 0; i < cells; ++i) {
+            data[0][m][i] = T(100 * m + i);
+        }
+    }
+
+    GridFiles const files;
+    writeHdf5<T, D, n, 2, SingleField>(files.name, h, data, {"rho"});
+    H5::H5File const output(files.name, H5F_ACC_RDONLY);
+    auto const checkDataset = [&](std::string const &name, int width, auto expected) {
+        SCOPED_TRACE(name);
+        auto const dataset = output.openDataSet(name);
+        auto const space = dataset.getSpace();
+        ASSERT_EQ(space.getSimpleExtentNdims(), D);
+        std::array<hsize_t, D> dims;
+        space.getSimpleExtentDims(dims.data());
+        for (auto const extent : dims) {
+            ASSERT_EQ(extent, width);
+        }
+        EXPECT_EQ(dataset.getTypeClass(), H5T_FLOAT);
+        EXPECT_EQ(dataset.getDataType().getSize(), sizeof(T));
+        std::vector<double> values(ipow(width, D));
+        dataset.read(values.data(), H5::PredType::NATIVE_DOUBLE);
+        for (int i = 0; i < int(values.size()); ++i) {
+            EXPECT_EQ(values[i], expected(i)) << "offset " << i;
+        }
+    };
+    for (int d = 0; d < D; ++d) {
+        checkDataset(std::string(1, 'x' + d), n + 1, [=](int i) {
+            return ((i / ipow(n + 1, d)) % (n + 1)) * h;
+        });
+    }
+    for (int m = 0; m < modes; ++m) {
+        checkDataset("rho_" + std::to_string(m), n, [=](int i) {
+            int source = 0;
+            for (int d = 0; d < D; ++d) {
+                source = n * source + i % n;
+                i /= n;
+            }
+            return 100 * m + source;
+        });
+    }
+
+    std::ifstream metadata(files.name + ".xmf");
+    std::string line;
+    int rows = 0;
+    while (std::getline(metadata, line)) {
+        if (line.find("Format=\"XML\"") != std::string::npos) {
+            std::istringstream values(line.substr(line.find('>') + 1));
+            for (int d = 0; d < D; ++d) {
+                T value;
+                ASSERT_TRUE(values >> value);
+                EXPECT_EQ(value, rows == 0 ? T(0) : h);
+            }
+            ++rows;
+        }
+    }
+    EXPECT_EQ(rows, 2);
+}
+
+TEST(GridOutput, FloatNodesAndCellModesInTwoDimensions) {
+    checkGridOutput<float, 2>();
+}
+
+TEST(GridOutput, DoubleNodesAndCellModesInThreeDimensions) {
+    checkGridOutput<double, 3>();
+}
+
+} // namespace

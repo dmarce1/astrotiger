@@ -77,14 +77,9 @@ struct Child {
 			child_(bits) {
 	}
 	Child(Child<D - 1> child, Face<D> face) {
-		child_ = zero;
-		for (int8_t dim = 0; dim < D; dim++) {
-			if (dim != face.dimension()) {
-				child_ &= (child.child_ & (one << dim)) << int8_t(dim > face.dimension());
-			} else {
-				child_ &= int8_t(face.direction() > zero) << dim;
-			}
-		}
+		int const dim = face.dimension();
+		int const lowerMask = (one << dim) - one;
+		child_ = (child.child_ & lowerMask) | ((face.direction() > zero) << dim) | ((child.child_ & ~lowerMask) << 1);
 	}
 	Child flip(int8_t dim = -1) const {
 		Child c;

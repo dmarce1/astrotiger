@@ -8,11 +8,6 @@
 #include <vector>
 #include <string>
 
-#define EULERS_CONSTRUCTION : \
-	S  (*std::launder(reinterpret_cast<std::array<T, D>*>(base_type::data()))), \
-	rho(*std::launder(reinterpret_cast<T*>(base_type::data() + D))), \
-	eg (*std::launder(reinterpret_cast<T*>(base_type::data() + 1 + D)))
-
 enum class RiemannSolver : int {
 	LLF, HLL, HLLC
 };
@@ -44,43 +39,25 @@ struct EulerState: public std::array<T, 2 + D> {
 	static constexpr int fieldCount() noexcept {
 		return NF;
 	}
-	EulerState() EULERS_CONSTRUCTION {
+	EulerState() = default;
+	EulerState(base_type const &other) : base_type(other) {
 	}
-	EulerState(base_type const &other) EULERS_CONSTRUCTION {
-		((base_type&)(*this)).operator=(other);
-	}
-	EulerState(EulerState const &other) EULERS_CONSTRUCTION {
-		*this = other;
-	}
-	EulerState(T const &other) EULERS_CONSTRUCTION {
-		for( auto& u : *this) {
-			u = other;
-		}
-	}
-	EulerState(EulerState &&other) EULERS_CONSTRUCTION {
-		*this = std::move(other);
-	}
-	EulerState& operator=(EulerState const &other) {
-		static_cast<base_type&>(*this) = static_cast<base_type const&>(other);
-		return *this;
-	}
-	EulerState& operator=(EulerState &&other) {
-		static_cast<base_type&>(*this) = std::move(static_cast<base_type&&>(other));
-		return *this;
+	EulerState(T const &other) {
+		this->fill(other);
 	}
 	std::array<T, NF> eigenvalues(int dim) const {
 		std::array<T, NF> lambda;
-		T const irho = one / rho;
-		T const v = S[dim] * irho;
-		T ek = half * irho * S[0] * S[0];
+		T const irho = one / getDensity();
+		T const v = (*this)[dim] * irho;
+		T ek = half * irho * (*this)[0] * (*this)[0];
 		for(int d2 = 1; d2 < D; d2++) {
-			ek += half * irho* S[d2] * S[d2];
+			ek += half * irho* (*this)[d2] * (*this)[d2];
 		}
-		T const ei = eg - ek;
+		T const ei = getEnergy() - ek;
 		T const p = gamm1 * ei;
 		T const a = sqrt(gamma * p * irho);
 		std::fill(lambda.begin(), lambda.end(), v);
-		lambda[dim] -= a;
+		lambda[D - 1] -= a;
 		lambda[D + 1] += a;
 		return lambda;
 
@@ -95,10 +72,10 @@ struct EulerState: public std::array<T, 2 + D> {
 				eigenvectors(r, c) = allocateLike((*this)[0]);
 			}
 		}
-		T const irho = one / rho;
+		T const irho = one / getDensity();
 		std::array<T, D> u;
 		for(int d2 = 0; d2 < D; d2++) {
-			u[d2] = S[d2] * irho;
+			u[d2] = (*this)[d2] * irho;
 		}
 		if(dim != D - 1) {
 			std::swap(u[dim], u[D - 1]);
@@ -107,10 +84,10 @@ struct EulerState: public std::array<T, 2 + D> {
 		for(int d2 = 1; d2 < D; d2++) {
 			ek += half * u[d2] * u[d2];
 		}
-		T const ei = eg * irho - ek;
-		T const p = gamm1 * rho * ei;
+		T const ei = getEnergy() * irho - ek;
+		T const p = gamm1 * getDensity() * ei;
 		T const a = sqrt(gamma * p * irho);
-		T const h = (p + eg) * irho;
+		T const h = (p + getEnergy()) * irho;
 		T const v = u[D - 1];
 		std::fill(eigenvalues.begin(), eigenvalues.end(), v);
 		eigenvalues[D - 1] -= a;
@@ -144,42 +121,42 @@ struct EulerState: public std::array<T, 2 + D> {
 	}
 	EulerState flux(int d1) const {
 		EulerState F;
-		T const irho = one / rho;
+		T const irho = one / getDensity();
 		std::array<T, D> v;
 		for(int d2 = 0; d2 < D; d2++) {
-			v[d2] = S[d2] * irho;
+			v[d2] = (*this)[d2] * irho;
 		}
-		T ek = half * v[0] * S[0];
+		T ek = half * v[0] * (*this)[0];
 		for(int d2 = 1; d2 < D; d2++) {
-			ek += half * v[d2] * S[d2];
+			ek += half * v[d2] * (*this)[d2];
 		}
-		T const ei = eg - ek;
+		T const ei = getEnergy() - ek;
 		T const p = gamm1 * ei;
 		T const u = v[d1];
-		F.rho = S[d1];
-		F.eg = u * (eg + p);
+		F[D] = (*this)[d1];
+		F[D + 1] = u * (getEnergy() + p);
 		for(int d2 = 0; d2 < D; d2++) {
-			F.S[d2] = u * S[d2];
+			F[d2] = u * (*this)[d2];
 		}
-		F.S[d1] += p;
+		F[d1] += p;
 		return F;
 	}
 	friend EulerState solveRiemannProblem(const EulerState &uL, const EulerState &uR, int dim) {
 		using namespace Math;
 		EulerState F;
-		T const irhoR = one / uR.rho;
-		T const irhoL = one / uL.rho;
-		T const vR = irhoR * uR.S[dim];
-		T const vL = irhoL * uL.S[dim];
+		T const irhoR = one / uR.getDensity();
+		T const irhoL = one / uL.getDensity();
+		T const vR = irhoR * uR[dim];
+		T const vL = irhoL * uL[dim];
 		T ekR, ekL;
-		ekR = half * irhoR * uR.S[0] * uR.S[0];
-		ekL = half * irhoL * uL.S[0] * uL.S[0];
+		ekR = half * irhoR * uR[0] * uR[0];
+		ekL = half * irhoL * uL[0] * uL[0];
 		for(int d2 = 1; d2 < D; d2++) {
-			ekR += half * irhoR * uR.S[d2] * uR.S[d2];
-			ekL += half * irhoL * uL.S[d2] * uL.S[d2];
+			ekR += half * irhoR * uR[d2] * uR[d2];
+			ekL += half * irhoL * uL[d2] * uL[d2];
 		}
-		T const eiR = uR.eg - ekR;
-		T const eiL = uL.eg - ekL;
+		T const eiR = uR.getEnergy() - ekR;
+		T const eiL = uL.getEnergy() - ekL;
 		T const pR = gamm1 * eiR;
 		T const pL = gamm1 * eiL;
 		T const aR = sqrt(gamma * pR * irhoR);
@@ -200,15 +177,15 @@ struct EulerState: public std::array<T, 2 + D> {
 			}
 		} else/*if constexpr(riemannSolver == RiemannSolver::HLLC)*/{
 			EulerState fStar, uK, fK;
-			T const pStar = max(zero, T(half * (pR + pL - quarter * (vR - vL) * (aR + aL) * (uR.rho + uL.rho))));
+			T const pStar = max(zero, T(half * (pR + pL - quarter * (vR - vL) * (aR + aL) * (uR.getDensity() + uL.getDensity()))));
 			T const qL = sqrt(one + gamp1o2gam * max(zero, T(pStar / pL - one)));
 			T const qR = sqrt(one + gamp1o2gam * max(zero, T(pStar / pR - one)));
 			T const sL = vL - qL * aL;
 			T const sR = vR + qR * aR;
-			T const num = pR - pL + vL * uL.rho * (sL - vL) - vR * uR.rho * (sR - vR);
-			T const den = uL.rho * (sL - vL) - uR.rho * (sR - vR);
+			T const num = pR - pL + vL * uL.getDensity() * (sL - vL) - vR * uR.getDensity() * (sR - vR);
+			T const den = uL.getDensity() * (sL - vL) - uR.getDensity() * (sR - vR);
 			T const sStar = num / den;
-			T const pLR = half * (pR + pL + uL.rho * (sL - vL) * (sStar - vL) + uR.rho * (sR - vR) * (sStar - vR));
+			T const pLR = half * (pR + pL + uL.getDensity() * (sL - vL) * (sStar - vL) + uR.getDensity() * (sR - vR) * (sStar - vR));
 			T const wL = half + copysign(half, sStar);
 			T const wR = half - copysign(half, sStar);
 			T const sK = wL * sL + wR * sR;
@@ -232,66 +209,87 @@ struct EulerState: public std::array<T, 2 + D> {
 		return F;
 	}
 	bool sanityCheck() const {
-		return true;
+		auto const valid = [&](auto const& at) {
+			EleType const rho = at(getDensity());
+			EleType internal = rho * at(getEnergy());
+			for (int d = 0; d < D; ++d) {
+				internal -= half * sqr(at((*this)[d]));
+			}
+			return rho > zero && internal > zero;
+		};
+		if constexpr (HasSize<T>) {
+			for (size_t i = 0; i < getDensity().size(); ++i) {
+				if (!valid([i](T const& v) { return v[i]; })) {
+					return false;
+				}
+			}
+			return true;
+		} else {
+			return valid([](T v) { return v; });
+		}
 	}
 	friend T findPositivityPreservingTheta(EulerState const &u0, EulerState const &uh) {
-		using EleType = typename ElementType<T>::type;
-		constexpr EleType epsRho = EleType(1e-13);
-		constexpr EleType tiny = EleType(sqrt(std::numeric_limits<EleType>::min()));
-		auto const s0 = u0.S;
-		auto const s1 = uh.S;
-		auto const dS = s1 - s0;
-		T const rho0 = u0.rho;
-		T const rho1 = uh.rho;
-		T const dRho = rho1 - rho0;
-		T const E0 = u0.eg;
-		T const E1 = uh.eg;
-		auto const dE = E1 - E0;
-		auto const maskRho = dRho < zero;
-		T thetaRho = safeDiv(T(epsRho - rho0), dRho);
-		thetaRho[!maskRho] = one;
-		T const a = dE * dRho - half * dot(dS, dS);
-		T const b = E0 * dRho + dE * rho0 - dot(s0, dS);
-		T const c = E0 * rho0 - half * dot(s0, s0);
-		T const g1 = a + b + c;
-		auto const needP = (g1 < zero);
-		auto const skipP = !needP;
-		T disc = b * b - four * a * c;
-		disc[skipP || (disc < zero)] = zero;
-		T const sqrtDisc = sqrt(disc);
-		T const thetaLin = -safeDiv(c, b);
-		T const denom = -b - copysign(sqrtDisc, b);
-		T const thetaQuad = two * safeDiv(c, denom);
-		T thetaP = thetaQuad;
-		auto const linFlag = (abs(a) < tiny) && needP;
-		thetaP[linFlag] = thetaLin[linFlag];
-		thetaP[skipP] = one;
-		T const theta = clamp(zero, T(min(thetaRho, thetaP)), one);
-		return theta;
+		auto const limit = [&](auto const& at) {
+			using std::max;
+			using std::sqrt;
+			constexpr EleType epsRho = EleType(1e-13);
+			EleType const rho = at(u0.getDensity());
+			EleType const drho = at(uh.getDensity()) - rho;
+			EleType const energy = at(u0.getEnergy());
+			EleType const de = at(uh.getEnergy()) - energy;
+			EleType const theta = drho < zero && rho + drho < epsRho ? max(zero, (epsRho - rho) / drho) : one;
+			// Positive pressure requires rho * E - |S|^2 / 2 >= 0 along the segment.
+			EleType a = de * drho;
+			EleType b = energy * drho + de * rho;
+			EleType c = energy * rho;
+			for (int d = 0; d < D; ++d) {
+				EleType const momentum = at(u0[d]);
+				EleType const delta = at(uh[d]) - momentum;
+				a -= half * sqr(delta);
+				b -= momentum * delta;
+				c -= half * sqr(momentum);
+			}
+			if ((a * theta + b) * theta + c >= zero) {
+				return theta;
+			}
+			EleType const disc = sqrt(max(zero, b * b - four * a * c));
+			return b < zero ? two * c / (disc - b) : -(disc + b) / (two * a);
+		};
+		if constexpr (HasSize<T>) {
+			T theta(u0.getDensity().size());
+			for (size_t i = 0; i < theta.size(); ++i) {
+				theta[i] = limit([i](T const& v) { return v[i]; });
+			}
+			return theta;
+		} else {
+			return limit([](T v) { return v; });
+		}
 	}
 	T const& getDensity() const {
-		return rho;
+		return (*this)[D];
 	}
 	T const& getEnergy() const {
-		return eg;
+		return (*this)[D + 1];
 	}
-	std::array<T, D> const& getMomentum() const {
-		return S;
+	std::array<T, D> getMomentum() const {
+		std::array<T, D> result;
+		std::copy_n(this->begin(), D, result.begin());
+		return result;
 	}
 	T const& getMomentum(int d) const {
-		return S[d];
+		return (*this)[d];
 	}
 	void setDensity(T const& value) {
-		rho = value;
+		(*this)[D] = value;
 	}
 	void setEnergy(T const& value) {
-		eg = value;
+		(*this)[D + 1] = value;
 	}
 	void setMomentum(std::array<T, D> const& value) {
-		S = value;
+		std::copy(value.begin(), value.end(), this->begin());
 	}
 	void setMomentum(int d, T const& value) {
-		S[d] = value;
+		(*this)[d] = value;
 	}
 	static std::vector<std::string> getFieldNames() {
 		static std::vector<std::string> const fieldNames = []() {
@@ -306,14 +304,10 @@ struct EulerState: public std::array<T, 2 + D> {
 		}();
 		return fieldNames;
 	}
-private:
-	std::array<T, D>& S;
-	T& rho;
-	T& eg;
 };
 
-template<typename T, int D>
-struct CanDoArithmetic<EulerState<T, D>> {
+template<typename T, int D, RiemannSolver solver>
+struct CanDoArithmetic<EulerState<T, D, solver>> {
 	static constexpr bool value = true;
 };
 

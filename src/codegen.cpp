@@ -703,25 +703,9 @@ Matrix stiffnessMatrix(int dimensionCount, int modeCount, int derivDimension) {
 
 Matrix massMatrix(int dimensionCount, int N, bool inverse) {
 	auto M = createMatrix(N);
-	auto const rules = gaussQuadrature(N + 3, Quadrature::gaussLegendre);
-	for (int n = 0; n < N; n++) {
-		for (int m = 0; m < N; m++) {
-			M[n][m] = Real(0);
-			for (auto const &rule : rules) {
-				Real const x = rule.position;
-				Real const w = rule.weight;
-				M[n][m] += w * legendreP(n, x) * legendreP(m, x);
-			}
-		}
-	}
-	if (inverse) {
-		for (size_t m = 0; m < M.size(); m++) {
-			for (auto &value : M[m]) {
-				if (std::abs(value) > tiny) {
-					value = Real(1) / value;
-				}
-			}
-		}
+	// Legendre orthogonality gives a diagonal mass matrix exactly.
+	for (int n = 0; n < N; ++n) {
+		M[n][n] = inverse ? Real(2 * n + 1) / 2 : Real(2) / (2 * n + 1);
 	}
 	auto M3d = M;
 	for (int dimension = dimensionCount - 2; dimension >= 0; dimension--) {
@@ -796,7 +780,6 @@ std::string generateAnalyze(int dimCount, int modeCount, int derivDim = -1) {
 		deferredCode += matrixVectorProduct(outputs, A, inputs);
 		//	indent++;
 	}
-	auto const mInv = massMatrix(dimCount, modeCount, true);
 
 	hppCode += std::string(getConstant.getCode());
 	getConstant.reset();
@@ -1102,11 +1085,18 @@ std::string genTrace(int dimensionCount, int modeCount, bool inverse) {
 	return hppCode;
 }
 
-int main(int, char*[]) {
+int main(int argc, char* argv[]) {
+	std::filesystem::path outputDir = "generated_source";
+	if (argc == 3 && std::string(argv[1]) == "--output-dir") {
+		outputDir = argv[2];
+	} else if (argc != 1) {
+		std::cerr << "usage: codegen [--output-dir path]\n";
+		return 1;
+	}
 	std::string hppCode;
 	hppCode += "#pragma once\n";
 	hppCode += "\n";
-	hppCode += "#include \"Util.hpp\"\n";
+	hppCode += "#include \"TriIndex.hpp\"\n";
 	hppCode += "#include <array>\n";
 	hppCode += "#include <cmath>\n";
 	hppCode += "\n";
@@ -1177,6 +1167,10 @@ int main(int, char*[]) {
 			hppCode += "auto " + fname + "(int dim, std::array<T, squareSize<D, O>> const& input) {\n";
 		}
 		indent++;
+		if (iter == 0 || iter == 1) {
+			// A one-dimensional element has one scalar on each point face.
+			hppCode += indent + "if constexpr (D == 0) { return input; }\n";
+		}
 		for (int dim = 1; dim <= 3; dim++) {
 			if (dim == 1) {
 				hppCode += std::string(indent);
@@ -1308,103 +1302,23 @@ int main(int, char*[]) {
 	hppCode += indent + "}\n";
 	hppCode += "\n";
 
-	hppCode += indent + "template<int D, int O>\n";
-	hppCode += "std::array<int, D> flatToTriangular(int flatIndex) {\n";
-	indent++;
-	for (int dim = 1; dim <= 3; dim++) {
-		if (dim == 1) {
-			hppCode += std::string(indent);
-		}
-		hppCode += "if constexpr(D == " + std::to_string(dim) + ") {\n";
-		indent++;
-		for (int order = 1; order <= 4; order++) {
-			if (order == 1) {
-				hppCode += std::string(indent);
-			}
-			hppCode += "if constexpr(O == " + std::to_string(order) + ") {\n";
-			indent++;
-			bool first = true;
-			hppCode += indent + "constexpr std::array<std::array<int, D>, triangleSize<D, O>> map{{\n";
-			indent++;
-			hppCode += std::string(indent);
-			int cnt = 0;
-			for (int targetDeg = 0; targetDeg < order; targetDeg++) {
-				for (int i = 0; i < ipow(order, dim); i++) {
-					int deg = 0;
-					int k = i;
-					std::vector<int> indices(dim);
-					for (int j = 0; j < dim; j++) {
-						indices[dim - j - 1] = k % order;
-						deg += k % order;
-						k /= order;
-					}
-					if (deg == targetDeg) {
-						if (first) {
-							first = false;
-						} else {
-							hppCode += ", ";
-						}
-						if (cnt == 4) {
-							hppCode += "\n" + std::string(indent);
-							cnt = 0;
-						}
-						hppCode += "{";
-						for (int d = 0; d < dim; d++) {
-							hppCode += std::to_string(indices[d]);
-							if (d + 1 < dim) {
-								hppCode += ", ";
-							}
-						}
-						hppCode += "}";
-						cnt++;
-					}
-				}
-			}
-			indent--;
-			hppCode += "\n" + std::string(indent) + "}};\n";
-			hppCode += indent + "return map[flatIndex];\n";
-			indent--;
-			hppCode += indent + "}";
-			if (order < 4) {
-				hppCode += " else ";
-			} else {
-				hppCode += "\n";
-			}
-		}
-		indent--;
-		hppCode += indent + "}";
-		if (dim < 3) {
-			hppCode += " else ";
-		} else {
-			hppCode += "\n";
-		}
-	}
-	indent--;
-	hppCode += indent + "}\n";
-	hppCode += "\n";
-	hppCode += "template<int D, int O>\n"
-			"int triangularToFlat(std::array<int, D> ti) {\n"
-			"\tstd::array<int, D> num, den;\n"
-			"\tfor (int d = D - 1; d > 0; d--) {\n"
-			"\t\tti[d - 1] += ti[d];\n"
-			"\t}\n"
-			"\tnum = ti;\n"
-			"\tden.fill(1);\n"
-			"\tfor (int d1 = 1; d1 < D; d1++) {\n"
-			"\t\tfor (int d2 = 0; d2 < D - d1; d2++) {\n"
-			"\t\t\tnum[d2] *= ti[d2] + d1;\n"
-			"\t\t\tden[d2] *= d1 + 1;\n"
-			"\t\t}\n"
-			"\t}\n"
-			"\tint flat = 0;\n"
-			"\tfor (int d = 0; d < D; d++) {\n"
-			"\t\tflat += num[d] / den[d];\n"
-			"\t}\n"
-			"\treturn flat;\n"
-			"}\n"
-			"";
+	hppCode += R"(
+template<int D, int O>
+constexpr std::array<int, D> flatToTriangular(int flatIndex) {
+    constexpr auto kModes = createTriIndexMap<D, O>();
+    std::array<int, D> result{};
+    for (int d = 0; d < D; ++d) {
+        result[d] = kModes[flatIndex][d];
+    }
+    return result;
+}
 
-	toFile(hppCode, "./generated_source/dgTransforms.hpp");
+template<int D, int O>
+constexpr int triangularToFlat(std::array<int, D> const& powers) {
+    return TriIndex<O, D>(powers);
+}
+)";
+	toFile(hppCode, outputDir / "dgTransforms.hpp");
 	getConstant.reset();
 	return 0;
 }

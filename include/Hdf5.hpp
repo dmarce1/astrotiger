@@ -3,69 +3,49 @@
 #ifndef WRITE_DG_HDF5_HPP
 #define WRITE_DG_HDF5_HPP
 
-#include <string>
-#include <vector>
 #include <array>
 #include <cstddef>
 #include <fstream>
+#include <iomanip>
+#include <limits>
+#include <sstream>
 #include <stdexcept>
-#include <type_traits>
+#include <string>
+#include <valarray>
+#include <vector>
 
 #include <H5Cpp.h>
-#include <MultiIndex.hpp>
-#include <TriIndex.hpp>
 
 #include "Matrix.hpp"
+#include "MultiIndex.hpp"
+#include "TriIndex.hpp"
 #include "Util.hpp"
-#include <valarray>
 
 template<typename T, int D, int N, int P, template<typename> typename S>
 void writeHdf5(std::string filename, T const &h, S<std::array<std::valarray<T>, binco(D + P - 1, D)>> const &fieldData,
 		std::vector<std::string> const &fieldNames) {
 	constexpr Range<int, D> Box { repeat<D>(0), repeat<D>(N) };
-	using hindex_t = MultiIndex<Box>;
-	hid_t file_id;
-	file_id = H5Fcreate(filename.c_str(), H5F_ACC_TRUNC, H5P_DEFAULT, H5P_DEFAULT);
-	constexpr int M = N + 1;
-	std::array<double*, D> coordArrays;
+	using NodeIndex = MultiIndex<N + 1, D>;
+	hid_t const file_id = H5Fcreate(filename.c_str(), H5F_ACC_TRUNC, H5P_DEFAULT, H5P_DEFAULT);
 	std::array<hsize_t, D> dims;
-	int N3;
-	for (int d = 0; d < D; d++) {
-		dims[d] = M;
-	}
-	N3 = 1;
-	for (int d = 0; d < D; d++) {
-		N3 *= dims[d];
-	}
-	for (int d = 0; d < D; d++) {
-		coordArrays[d] = (double*) malloc(N3 * sizeof(T));
-		for (auto I = hindex_t::begin(); I != hindex_t::end(); I++) {
-			coordArrays[d][I] = I[d] * h;
-		}
-	}
-	std::string coordNames[D];
-	for (int d = 0; d < D; d++) {
-		coordNames[d] = std::string(1, 'x' + d);
-	}
+	dims.fill(N + 1);
+	std::vector<T> buffer(NodeIndex::count());
 	hid_t dataset_id, dataspace_id;
 	auto const H5T_data_type = (sizeof(T) == sizeof(double)) ? H5T_NATIVE_DOUBLE : H5T_NATIVE_FLOAT;
 	for (int d = 0; d < D; ++d) {
+		for (auto I = NodeIndex::begin(); I != NodeIndex::end(); ++I) {
+			buffer[I] = I[D - 1 - d] * h;
+		}
+		std::string const name(1, 'x' + d);
 		dataspace_id = H5Screate_simple(D, dims.data(), NULL);
-		dataset_id = H5Dcreate(file_id, coordNames[d].c_str(), H5T_data_type, dataspace_id, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
-		H5Dwrite(dataset_id, H5T_data_type, H5S_ALL, H5S_ALL, H5P_DEFAULT, coordArrays[d]);
+		dataset_id = H5Dcreate(file_id, name.c_str(), H5T_data_type, dataspace_id, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+		H5Dwrite(dataset_id, H5T_data_type, H5S_ALL, H5S_ALL, H5P_DEFAULT, buffer.data());
 		H5Dclose(dataset_id);
 		H5Sclose(dataspace_id);
 	}
-	for (int d = 0; d < D; d++) {
-		dims[d]--;
-	}
-	N3 = 1;
-	for (int d = 0; d < D; d++) {
-		N3 *= dims[d];
-	}
+	dims.fill(N);
 	using index_type = TriIndex<P, D>;
 	int const nf = fieldNames.size();
-	std::vector<T> buffer(N3);
 	for (int fi = 0; fi < nf; fi++) {
 		for (index_type Q = index_type::begin(); Q != index_type::end(); Q++) {
 			std::string const name = fieldNames[fi] + "_" + std::to_string(Q);
@@ -78,9 +58,6 @@ void writeHdf5(std::string filename, T const &h, S<std::array<std::valarray<T>, 
 			H5Sclose(dataspace_id);
 		}
 
-	}
-	for (int d = 0; d < D; d++) {
-		free(coordArrays[d]);
 	}
 	H5Fclose(file_id);
 	std::string xFilename = filename + ".xmf";
@@ -111,9 +88,11 @@ void writeHdf5(std::string filename, T const &h, S<std::array<std::valarray<T>, 
 	xmfFile << "    <Geometry GeometryType=\"" << geometry << "\">" << std::endl;
 	std::string minStr;
 	std::string maxStr;
+	std::ostringstream spacing;
+	spacing << std::setprecision(std::numeric_limits<T>::max_digits10) << h;
 	for (int d = 0; d < D; d++) {
 		minStr += std::to_string(0) + " ";
-		maxStr += std::to_string(h) + " ";
+		maxStr += spacing.str() + " ";
 	}
 	minStr.pop_back();
 	maxStr.pop_back();

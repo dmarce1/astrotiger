@@ -1,9 +1,17 @@
-#include "HyperSubgrid.hpp"
+#pragma once
 
+#include <array>
+#include <bit>
+#include <climits>
+#include <cstdint>
+#include <memory>
+#include <utility>
+#include <vector>
+
+#include <hpx/future.hpp>
 #include <hpx/include/components.hpp>
 
-#include <bit>
-#include <memory>
+#include "Face.hpp"
 
 template<typename T>
 int mostSignificantBit(T value) {
@@ -33,14 +41,14 @@ struct AmrLocationId {
 	}
 	Integer level() const {
 		int const msb = mostSignificantBit(bits_);
-		return (msb - one) / dimCount;
+		return msb / dimCount;
 	}
 	Integer operator[](Integer dim) const {
-		Integer bits = bits_ >> dim;
 		Integer loc = zero;
-		while (bits) {
-			loc |= bits & one;
-			bits >>= dimCount;
+		for (Integer bits = bits_, bit = one; bits > one; bits >>= dimCount, bit <<= 1) {
+			if ((bits >> dim) & one) {
+				loc |= bit;
+			}
 		}
 		return loc;
 	}
@@ -65,7 +73,7 @@ enum class BoundaryType : int {
 template<typename Subgrid>
 struct OctogridServer: public hpx::components::component_base<OctogridServer<Subgrid>> {
 	template<typename T>
-	using State = typename Subgrid::State<T>;
+	using State = typename Subgrid::template State<T>;
 	using Type = typename Subgrid::Type;
 	using RungeKutta = typename Subgrid::RungeKutta;
 	static constexpr int dimensionCount = Subgrid::dimensionCount;
@@ -163,17 +171,17 @@ void OctogridServer<Subgrid>::refine() {
 	std::vector<hpx::future<void>> childFutures;
 	childFutures.reserve(childCount);
 	siblingFutures.reserve(siblingCount);
-	for (FaceType face = FaceType::begin(); face != FaceType::end(); face++) {
-		if (boundaryType[face] == BoundaryType::domainDecomposition) {
-			siblingFutures.push_back(siblings_[face].getFaceChildren(face));
-		}
-	}
 	for (ChildType child = ChildType::begin(); child != ChildType::end(); child++) {
 		children_[child] = hpx::new_ < OctogridServer > (hpx::find_here());
 	}
+	for (FaceType face = FaceType::begin(); face != FaceType::end(); face++) {
+		if (boundaryType[face] == BoundaryType::domainDecomposition) {
+			siblingFutures.push_back(siblings_[face].getFaceChildren(face.flip()));
+		}
+	}
 	for (ChildType child = ChildType::begin(); child != ChildType::end(); child++) {
 		for (int dim = 0; dim < dimensionCount; dim++) {
-			siblingsOfChildren[child][dim] = children_[child.flip(dim)];
+			siblingsOfChildren[child][FaceType(dim, -child.direction(dim))] = children_[child.flip(dim)];
 		}
 	}
 	for (FaceType face = FaceType::count() - 1; face >= 0; face--) {

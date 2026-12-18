@@ -187,7 +187,7 @@ struct Matrix {
 		return !(*this == A);
 	}
 
-	static constexpr std::enable_if_t<RowCount == ColumnCount, Matrix> identity() {
+	static constexpr Matrix identity() requires (RowCount == ColumnCount) {
 		Matrix I;
 		for (int n = 0; n < RowCount; n++) {
 			for (int m = 0; m < ColumnCount; m++) {
@@ -682,12 +682,10 @@ template<typename Type, int P, int Q, int M, int N>
 Matrix<Type, P * M, Q * N> matrixKroneckerProduct(Matrix<Type, P, Q> const &A, Matrix<Type, M, N> const &B) {
 	Matrix<Type, P * M, Q * N> C;
 	for (int p = 0; p < P; p++) {
-		int pQ = Q * p;
 		for (int q = 0; q < Q; q++) {
 			for (int m = 0; m < M; m++) {
-				int mN = N * m;
 				for (int n = 0; n < N; n++) {
-					C(pQ + q, mN + n) = A(p, q) * B(n, m);
+					C(p * M + m, q * N + n) = A(p, q) * B(m, n);
 				}
 			}
 		}

@@ -80,7 +80,7 @@ struct LimiterWorkspace {
 	State<std::valarray<Type>> hiState;
 	State<std::valarray<Type>> meanState;
 	State<std::valarray<Type>> slopeState;
-	std::array<std::bitset<modeCount>, dimensionCount> wasLimited;
+	std::array<std::bitset<modeVolume>, dimensionCount> wasLimited;
 	std::valarray<Type> theta;
 	std::valarray<Type> &thisAlpha;
 	std::array<std::valarray<Type>, nodeSurface> surfaceNodes;
@@ -88,7 +88,6 @@ struct LimiterWorkspace {
 	std::array<State<std::valarray<Type>>, nodeSurface> surfaceState;
 	std::array<State<std::valarray<Type>>, nodeVolume> volumeState;
 	std::array<std::valarray<Type>, modeVolume> modes;
-	State<std::valarray<Type>> invState;
 };
 
 template<typename Type, int dimensionCount, int interiorWidth, int modeCount, template<typename > typename State>
@@ -252,7 +251,7 @@ public:
 				auto const start = i * interiorStrides()[dim];
 				auto sizes = interiorSizes();
 				sizes[dim] = 1;
-				Type const x = (Type(i) + half) * half * cellWidth;
+				Type const x = (Type(i) + half) * cellWidth;
 				std::gslice slice(start, sizes, interiorStrides());
 				position[dim][slice] = x;
 			}
@@ -336,7 +335,7 @@ public:
 	void output(const char *filenameBase, int timeStepNumber, Type const &time) {
 		std::string filename = std::string(filenameBase) + "." + std::to_string(timeStepNumber) + ".h5";
 		writeHdf5<Type, dimensionCount, interiorWidth, modeCount, State>(filename, cellWidth, np1State, State<Type>::getFieldNames());
-		writeList("X.visit", "!NBLOCKS 1\n", filename + ".xmf");
+		writeList(std::string(filenameBase) + ".visit", "!NBLOCKS 1\n", filename + ".xmf");
 	}
 	BndHandle getBoundaryHandle(FaceType face) const {
 		return BndHandle([this, face]() {
@@ -426,7 +425,6 @@ public:
 			auto &volumeState = workspace->volumeState;
 			auto &modes = workspace->modes;
 			auto &thisAlpha = workspace->thisAlpha;
-			auto &invState = workspace->invState;
 			for (int field = 0; field < fieldCount; field++) {
 				meanState[field] = np1State[field][0];
 			}
@@ -442,7 +440,6 @@ public:
 				}
 			}
 			for (int polynomialDegree = modeCount - 1; polynomialDegree > 0; polynomialDegree--) {
-				constexpr auto tiny = Type(std::numeric_limits<double>::min());
 				int const begin = binco(polynomialDegree + dimensionCount - 1, dimensionCount);
 				int const end = binco(polynomialDegree + dimensionCount, dimensionCount);
 				for (int hiMode = begin; hiMode < end; hiMode++) {
@@ -469,9 +466,6 @@ public:
 							std::valarray<Type> const stateMinus = loState[field][intMinusSlice];
 							slopeState[field] = minmod(std::valarray<Type>(statePlus - stateCentral), std::valarray<Type>(stateCentral - stateMinus));
 						}
-						for (int field = 0; field < fieldCount; field++) {
-							invState[field] = Type(1) / (hiState[field] + tiny);
-						}
 						slopeState = leftEigenvectors[dim] * slopeState;
 						hiState = leftEigenvectors[dim] * hiState;
 						auto const cLimit = Type(1) / Type(2 * loModeIndices[dim] + 1);
@@ -481,8 +475,10 @@ public:
 						hiState = rightEigenvectors[dim] * hiState;
 						for (int field = 0; field < fieldCount; field++) {
 							auto &ref = alpha[field][hiMode][dim];
-							ref = max(ref,
-									std::valarray<Type>(max(std::valarray<Type>(zero, interiorVolume), std::valarray<Type>(hiState[field] * invState[field]))));
+							auto const &original = np1State[field][hiMode];
+							for (int cell = 0; cell < interiorVolume; ++cell) {
+								ref[cell] = original[cell] == zero ? zero : std::max(zero, hiState[field][cell] / original[cell]);
+							}
 						}
 						wasLimited[dim][hiMode] = true;
 					}
@@ -578,7 +574,7 @@ public:
 		Subgrid lModes;
 		Subgrid rModes;
 	};
-	Subgrid computeTimeDerivative(Type timeStepSize, Subgrid &stageState) {
+	void computeTimeDerivative(Type timeStepSize, Subgrid &stageState) {
 		auto workspace = FluxWorkspace::getWorkspace();
 		auto &pModalFaceFlux = workspace->pModalFaceFlux;
 		auto &mModalFaceFlux = workspace->mModalFaceFlux;
@@ -631,7 +627,7 @@ public:
 				}
 			}
 		}
-		{
+		if constexpr (modeCount > 1) {
 			for (int dim = 0; dim < dimensionCount; dim++) {
 				for (int field = 0; field < fieldCount; field++) {
 					for (int mode = 0; mode < modeVolume; mode++) {
@@ -661,7 +657,6 @@ public:
 			}
 		}
 		FluxWorkspace::recycleWorkspace(std::move(workspace));
-		return stageState;
 	}
 };
 

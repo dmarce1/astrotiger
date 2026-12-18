@@ -1,13 +1,15 @@
 cmake_minimum_required(VERSION 3.18)
 
-project(astrotiger CXX CUDA)
+project(astrotiger LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # ------------------------------------------------------------------------------
 # FLAGS
 # ------------------------------------------------------------------------------
 set(ALL_FLAGS -std=c++23 -Wall -Wno-comma-subscript -I${PROJECT_SOURCE_DIR}/include)
 set(CXX_FLAGS  ${ALL_FLAGS} -march=native)
-set(CUDA_FLAGS ${ALL_FLAGS} -Xcompiler -march=native)
 
 # ------------------------------------------------------------------------------
 # DEPENDENCIES
@@ -18,16 +20,25 @@ find_package(HPX  REQUIRED)
 # ------------------------------------------------------------------------------
 # GOOGLE TEST SETUP
 # ------------------------------------------------------------------------------
-#include(FetchContent)
-#FetchContent_Declare(
-#  googletest
-#  URL https://github.com/google/googletest/archive/refs/tags/v1.14.0.zip
-#)
-#set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
-#FetchContent_MakeAvailable(googletest)
-
-#enable_testing()
-#include(GoogleTest)
+include(CTest)
+if(BUILD_TESTING)
+  find_package(GTest 1.11 CONFIG QUIET)
+  if(NOT GTest_FOUND)
+    if(POLICY CMP0135)
+      cmake_policy(SET CMP0135 NEW)
+    endif()
+    include(FetchContent)
+    FetchContent_Declare(
+      googletest
+      URL https://github.com/google/googletest/archive/refs/tags/v1.15.2.zip
+      URL_HASH SHA256=f179ec217f9b3b3f3c6e8b02d3e7eda997b49e4ce26d6b235c9053bec9c0bf9f
+    )
+    set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+    set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(googletest)
+  endif()
+  include(GoogleTest)
+endif()
 
 # ------------------------------------------------------------------------------
 # SOURCES
@@ -38,7 +49,6 @@ set(astrotiger_src
   src/Options.cpp
   src/Util.cpp
   src/Radiation.cpp
-  src/SodShockTube.cpp
 )
 
 set(astrotiger_header
@@ -54,10 +64,12 @@ set(astrotiger_header
    include/MultiIndex.hpp
    include/Octogrid.hpp
    include/Options.hpp
+   include/Radiation.hpp
    include/RadiationState.hpp
    include/Range.hpp
    include/Real.hpp
    include/RungeKutta.hpp
+   include/SodShockTube.hpp
    include/Symbolic.hpp
    include/TriIndex.hpp
    include/Util.hpp
@@ -104,13 +116,8 @@ set(GENERATED_DG_TRANSFORMS "${GENERATED_SOURCE_DIR}/dgTransforms.hpp")
 
 add_custom_command(
   OUTPUT  "${GENERATED_DG_TRANSFORMS}"
-          "${GENERATED_SOURCE_DIR}/.codegen.stamp"
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${GENERATED_SOURCE_DIR}"
   COMMAND codegen --output-dir "${GENERATED_SOURCE_DIR}"
-  COMMAND "${CMAKE_COMMAND}" -E compare_files
-          "${GENERATED_DG_TRANSFORMS}" "${GENERATED_DG_TRANSFORMS}"
-  COMMAND "${CMAKE_COMMAND}" -E touch
-          "${GENERATED_SOURCE_DIR}/.codegen.stamp"
   DEPENDS codegen
   COMMENT "Running codegen → ${GENERATED_SOURCE_DIR}"
   VERBATIM
@@ -118,11 +125,6 @@ add_custom_command(
 
 add_custom_target(generate_code
   DEPENDS "${GENERATED_DG_TRANSFORMS}"
-)
-
-file(GLOB_RECURSE GENERATED_SOURCES
-  CONFIGURE_DEPENDS
-  "${GENERATED_SOURCE_DIR}/*.cpp"
 )
 
 # ------------------------------------------------------------------------------
@@ -135,7 +137,6 @@ add_hpx_executable(
     stdc++_libbacktrace
   SOURCES
     ${astrotiger_src}
-    ${GENERATED_SOURCES}
   HEADERS
     ${astrotiger_header}
 )
@@ -148,19 +149,36 @@ target_include_directories(astrotiger
     ${GENERATED_SOURCE_DIR}
 )
 
-set_property(TARGET astrotiger PROPERTY CUDA_ARCHITECTURES native)
-set_property(TARGET astrotiger PROPERTY CUDA_SEPARABLE_COMPILATION ON)
 
 target_compile_options(astrotiger PUBLIC
-  $<$<CONFIG:Release>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -O3 -fopt-info-vec-optimized >>
+  $<$<CONFIG:Release>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -O3>>
   $<$<CONFIG:Debug>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -O0 -g -fno-omit-frame-pointer -fsanitize=address>>
   $<$<CONFIG:Profile>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -g -pg -O2 -DNDEBUG>>
-  $<$<CONFIG:Debug>:$<$<COMPILE_LANGUAGE:CUDA>:${CUDA_FLAGS} -G>>
-  $<$<CONFIG:Release>:$<$<COMPILE_LANGUAGE:CUDA>:${CUDA_FLAGS} --use_fast_math -DNDEBUG Xcompiler=-Ofast>>
-  $<$<CONFIG:Profile>:$<$<COMPILE_LANGUAGE:CUDA>:${CUDA_FLAGS} -Xcompiler=-g -pg -DNDEBUG>>
 )
 
 target_link_options(astrotiger PUBLIC
   $<$<CONFIG:Debug>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -rdynamic -fsanitize=address>>
 )
 
+
+if(BUILD_TESTING)
+  add_executable(dg_tests tests/test_dg.cpp)
+  add_executable(astrotiger_tests
+    tests/test_indices.cpp
+    tests/test_grid.cpp
+    tests/test_subgrid.cpp
+    tests/test_physics.cpp
+    src/Radiation.cpp
+    src/Constants.cpp
+  )
+  target_link_libraries(astrotiger_tests PRIVATE HPX::hpx HDF5::HDF5 stdc++_libbacktrace)
+  foreach(target dg_tests astrotiger_tests)
+    add_dependencies(${target} generate_code)
+    target_include_directories(${target} PRIVATE include ${GENERATED_SOURCE_DIR})
+    target_link_libraries(${target} PRIVATE GTest::gtest_main)
+    target_compile_options(${target} PRIVATE
+      $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+    target_link_options(${target} PRIVATE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
+    gtest_discover_tests(${target} PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  endforeach()
+endif()
