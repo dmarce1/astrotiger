@@ -29,8 +29,7 @@ The generated header `dg_transforms.hpp` provides five operators for dimensions
 polynomials with total degree less than `N`. Each operator takes a `std::array`
 and returns a `std::array`. Choose `float` or `double` for one cell, or
 `std::experimental::native_simd<float>` or `std::experimental::native_simd<double>`
-for one cell per SIMD lane. The solver loads and stores packs at the subgrid
-boundary and uses scalar kernels for any remaining cells.
+for one cell per SIMD lane.
 
 | Call | Input | Output |
 | --- | --- | --- |
@@ -61,6 +60,36 @@ The kernel computes `E - O` and then `fma(2, O, E - O)` in place. With just
 one odd term, the kernel fuses that term into `E + O` and recovers its partner
 with `fma(2, E, -(E + O))`. The reconstructed result can round differently
 from a direct sum or difference. Center nodes use only even modes.
+
+## SIMD in the Euler solver
+
+Each field and mode has a contiguous `std::valarray` of cells. The subgrid
+uses these arrays for storage and `std::gslice` transfers. Each SIMD lane
+processes one cell or face, as in [Kronbichler and Kormann, pp. 9–10](https://arxiv.org/pdf/1711.03590#page=9).
+`cell_simd::forEach` runs the same kernel with a one-lane SIMD type for any
+remainder. Stencils stop at slab boundaries so a load cannot cross a ghost
+layer. The initial-condition callback still receives one position at a time.
+
+The solver computes nodal values, characteristic slopes, positivity limits,
+Euler fluxes and DG contributions within each pack. It keeps a single modal
+flux per interface for both neighboring cells. A Runge–Kutta increment
+buffer holds the directional limiter sums until the flux update overwrites
+them. HLLC uses the same sign-bit decisions for scalars and packs, including
+a contact speed of negative zero.
+
+## Full-step benchmark
+
+```sh
+cmake --build build --target subgrid_benchmark
+APEX_DISABLE=1 ./build/subgrid_benchmark --hpx:threads=1 --dump=step.bin
+```
+
+Use a Release build. The benchmark resets a periodic 64×64, order-3 HLLC Sod
+problem before each sample. It reports the median of seven timed steps after
+one warmup. Each step includes the CFL reduction, all three Runge–Kutta
+stages, boundary exchanges and limiting. Initialization, the initial limiter
+and file output are outside the timer. The optional `--dump` writes the final
+interior state as native doubles in field, mode, cell order (4 × 6 × 4096).
 
 ## DG benchmark
 
