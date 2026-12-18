@@ -27,15 +27,8 @@ TEST(Box, HalfOpenBoundsAndRowMajorOffsets) {
     static_assert(!kBox.contains(std::array<double, 2>{1.5, 9.0}));
     constexpr Box<2> kInner{{-1, 5}, {1, 8}};
     static_assert(kBox.contains(kInner) && kBox.contains(kBox));
-    constexpr LiteralBox<2> kOuterBounds = kBox;
-    constexpr LiteralBox<2> kInnerBounds = kInner;
-    static_assert(std::is_aggregate_v<LiteralBox<2>>);
-    static_assert(std::is_convertible_v<LiteralBox<2>, Box<2>>);
-    static_assert(Box(kOuterBounds) == kBox);
-    static_assert(kInnerBounds.lower[0] == -1 && kInnerBounds.upper[1] == 8);
-    constexpr auto volume = []<LiteralBox bounds>() { return Box(bounds).volume(); };
-    static_assert(volume.operator()<kOuterBounds>() == 20);
-    static_assert(volume.operator()<kInnerBounds>() == 6);
+    static_assert(kInner.lowerBound(0) == -1 && kInner.upperBound(1) == 8);
+    static_assert(kInner.volume() == 6);
     EXPECT_EQ(kBox.strides(), (Box<2>::Point{5, 1}));
 }
 

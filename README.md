@@ -33,8 +33,7 @@ negative extent gives an empty box. A zero-dimensional box contains one point.
 
 ```cpp
 constexpr Box<2> kCells{{-1, 3}, {2, 18}};
-constexpr LiteralBox<2> kBounds = kCells;
-static_assert(Box(kBounds).volume() == 45);
+static_assert(kCells.volume() == 45);
 static_assert(kCells.strides() == Box<2>::Point{15, 1});
 
 std::array<double, kCells.volume()> data{};
@@ -51,11 +50,10 @@ forEachSimd<double>(kCells, [&]<typename V>(auto const& i) {
 });
 ```
 
-`LiteralBox` is a public aggregate with `lower` and `upper` arrays for non-type
-template arguments. It converts to and from `Box` at compile time. To visit a sub-box
-using its parent’s strides, call `forEach(inner, ...)` and use `outer.flatten(i)`
-inside the callback. `box.copyWithReversedAxes(first, last, output)` copies the
-row-major input to a separate buffer with the first axis varying fastest.
+To visit a sub-box using its parent’s strides, call `forEach(inner, ...)`
+and use `outer.flatten(i)` inside the callback.
+`box.copyWithReversedAxes(first, last, output)` copies the row-major input to a
+separate buffer with the first axis varying fastest.
 HDF5 output uses this ordering for cell data. Both HDF5 and XMF label the
 modes of each field by consecutive integers starting at zero.
 

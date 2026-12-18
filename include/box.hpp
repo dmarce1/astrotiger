@@ -18,13 +18,6 @@
 #include <utility>
 #include <vector>
 
-// Public representation for non-type template arguments. Box owns all operations.
-template <int D, typename T = std::ptrdiff_t>
-struct LiteralBox {
-    std::array<T, D> lower;
-    std::array<T, D> upper;
-};
-
 template <int D, typename T = std::ptrdiff_t>
 struct Box {
     static constexpr int kDimensionCount = D;
@@ -34,11 +27,6 @@ struct Box {
     constexpr Box(Point lower, Point upper)
       : lower_(lower)
       , upper_(upper) {}
-    constexpr Box(std::same_as<LiteralBox<D, T>> auto const& bounds)
-      : Box(bounds.lower, bounds.upper) {}
-    constexpr operator LiteralBox<D, T>() const {
-        return {lower_, upper_};
-    }
     constexpr explicit Box(Point upper)
       : upper_(upper) {}
     constexpr Box(T lower, T upper) {
@@ -338,9 +326,6 @@ private:
     Point lower_{};
     Point upper_{};
 };
-
-template <int D, typename T>
-Box(LiteralBox<D, T> const&) -> Box<D, T>;
 
 namespace box_detail {
 
