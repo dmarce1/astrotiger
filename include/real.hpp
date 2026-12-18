@@ -125,6 +125,12 @@ struct Real {
         a.value = std::fabs(a.value);
         return a;
     }
+    friend inline constexpr Real fma(Real a, Real b, Real c) {
+        debugCheck(a);
+        debugCheck(b);
+        debugCheck(c);
+        return Real(std::fma(a.value, b.value, c.value));
+    }
     friend inline constexpr Real copysign(Real a, Real b) {
         debugCheck(a);
         debugCheck(b);

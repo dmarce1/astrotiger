@@ -139,6 +139,14 @@ add_custom_target(generate_code
   DEPENDS "${GENERATED_DG_TRANSFORMS}"
 )
 
+add_executable(dg_benchmark EXCLUDE_FROM_ALL benchmark/dg_benchmark.cpp)
+add_dependencies(dg_benchmark generate_code)
+target_include_directories(dg_benchmark PRIVATE include ${GENERATED_SOURCE_DIR})
+target_compile_options(dg_benchmark PRIVATE ${CXX_FLAGS})
+if(TARGET hpx_dependencies_allocator)
+  target_link_libraries(dg_benchmark PRIVATE hpx_dependencies_allocator)
+endif()
+
 # ------------------------------------------------------------------------------
 # ASTROTIGER EXECUTABLE
 # ------------------------------------------------------------------------------

@@ -425,81 +425,58 @@ std::string matrixVectorProduct(
                 }
             }
         };
-        std::map<Real, std::vector<std::pair<signed char, std::string>>, Less> terms;
-        std::set<Real, Less> coefficients;
+        std::map<Real, std::vector<std::pair<int, size_t>>, Less> terms;
         for (size_t m = 0; m < M; m++) {
-            if (x[m] != "") {
-                Real const C = A[n][m];
-                if (std::abs(C) < kTiny) {
-                    continue;
-                }
-                if (C > Real(0)) {
-                    terms[std::abs(C)].push_back({+1, x[m]});
-                } else {
-                    terms[std::abs(C)].push_back({-1, x[m]});
-                }
-                coefficients.insert(std::abs(C));
+            Real const coefficient = A[n][m];
+            Real const magnitude = std::abs(coefficient);
+            if (!x[m].empty() && magnitude >= kTiny) {
+                Real const key = std::abs(magnitude - 1) < 4 * kTiny ? 1 : magnitude;
+                terms[key].emplace_back(coefficient > 0 ? 1 : -1, m);
             }
         }
-        if (coefficients.size()) {
-            //			code += std::string(indent);
-            code += indent + v[n] + " = ";
-            bool first1 = true;
-            for (auto it = coefficients.begin(); it != coefficients.end(); it++) {
-                Real const C = *it;
-                auto const& theseTerms = terms[C];
-                if (first1) {
-                    first1 = false;
-                } else {
-                    code += " + ";
+        if (terms.empty()) {
+            v[n].clear();
+            continue;
+        }
+
+        // Start with a unit coefficient, or a short product independent of the longer sums.
+        auto const seedCost = [](auto const& term) {
+            return term.first == 1 ? size_t(0) : term.second.size();
+        };
+        auto const seed = std::ranges::min_element(terms, {}, seedCost);
+        std::string result;
+        auto const accumulate = [&](auto const& term) {
+            auto const& [coefficient, group] = term;
+            bool const unit = coefficient == 1;
+            std::string factor = unit ? "" : getConstant(coefficient);
+            std::string operand;
+            for (auto const& [sign, index] : group) {
+                if (!operand.empty()) {
+                    operand += sign > 0 ? " + " : " - ";
+                } else if (sign < 0) {
+                    if (!unit && group.size() == 1) {
+                        factor = "-" + factor;
+                    } else {
+                        operand += "-";
+                    }
                 }
-                bool const isOne = std::abs(C - Real(1)) < 4 * kTiny;
-                if (theseTerms.size() > 1) {
-                    if (!isOne) {
-                        code += getConstant(C) + " * (";
-                    }
-                    bool first2 = true;
-                    for (auto const& term : terms[C]) {
-                        auto const s = term.first;
-                        auto const v = term.second;
-                        if (first2) {
-                            if (s < Real(0)) {
-                                code += "-";
-                            }
-                            first2 = false;
-                        } else {
-                            code += (s > 0) ? std::string(" + ") : std::string(" - ");
-                        }
-                        code += v;
-                    }
-                    if (!isOne) {
-                        code += ")";
-                    }
-                } else {
-                    auto const s = theseTerms[0].first;
-                    auto const v = theseTerms[0].second;
-                    if (s < Real(0)) {
-                        code += "-";
-                    }
-                    if (!isOne) {
-                        code += getConstant(C) + " * ";
-                    }
-                    code += v;
-                }
+                operand += x[index];
             }
-            code += ";\n";
-        } else {
-            v[n] = "";
-            //			code += "allocateLike(input[0]);\n";
-            //			code += indent + v[n] + " = U(0);\n";
+            if (unit) {
+                result = operand;
+            } else if (result.empty()) {
+                result = factor + " * " + (group.size() == 1 ? operand : "(" + operand + ")");
+            } else {
+                result = "fma(" + factor + ", " + operand + ", " + result + ")";
+            }
+        };
+        accumulate(*seed);
+        for (auto it = terms.begin(); it != terms.end(); ++it) {
+            if (it != seed) {
+                accumulate(*it);
+            }
         }
-        //	std::cerr << "\n";
-        std::string const str = "+ -";
-        size_t i = code.find(str);
-        while (i != std::string::npos) {
-            code.replace(i, str.size(), "- ");
-            i = code.find(str, i);
-        }
+        code += indent + v[n] + " = " + result + ";\n";
     }
     return code;
 }
@@ -729,6 +706,10 @@ std::string tag(int D, int O) {
     return std::string("Dim") + std::to_string(D) + "Order" + std::to_string(O);
 }
 
+std::string fmaDeclarations() {
+    return indent + "using std::fma;\n" + (indent + "using math::fma;\n");
+}
+
 std::string generateAnalyze(int dimCount, int modeCount, int derivDim = -1) {
     std::string hppCode;
     int nodeCount = modeCount;
@@ -773,6 +754,7 @@ std::string generateAnalyze(int dimCount, int modeCount, int derivDim = -1) {
         arraySizes.push_back(sz);
     }
     indent++;
+    hppCode += fmaDeclarations();
     if (!((modeCount == 1) &&
             ((derivDim + 1 == dimCount) || ((dimCount == 1) && (derivDim < 0))))) {
         hppCode += indent + "using U = typename ElementType<T>::type;\n";
@@ -845,6 +827,7 @@ std::string generateSynthesize(int dimensionCount, int modeCount) {
         std::to_string(modeCount) + ">> const& input) {\n";
     std::string deferredCode;
     indent++;
+    hppCode += fmaDeclarations();
     std::vector<int> arraySizes;
     arraySizes = std::vector<int>(1, inCount);
     factors.clear();
@@ -867,7 +850,9 @@ std::string generateSynthesize(int dimensionCount, int modeCount) {
     if (modeCount > 1) {
         hppCode += indent + "using U = typename ElementType<T>::type;\n";
     }
-    hppCode += indent + genArray("T", bufferSize) + " buffer;\n";
+    if (dimensionCount > 1) {
+        hppCode += indent + genArray("T", bufferSize) + " buffer;\n";
+    }
     int bufferOffset;
     bufferOffset = 0;
     for (int transformDimension = 0; transformDimension < dimensionCount; transformDimension++) {
@@ -924,6 +909,7 @@ std::string generateGaussLobattoSynthesize(int dimensionCount, int modeCount) {
         std::to_string(modeCount) + ">> const& input) {\n";
     std::string deferredCode;
     indent++;
+    hppCode += fmaDeclarations();
     std::vector<int> arraySizes;
     arraySizes = std::vector<int>(1, inCount);
     factors.clear();
@@ -986,6 +972,7 @@ std::string genMassMatrix(int dimensionCount, int modeCount) {
     code1 += "dgMassInverse" + tag(dimensionCount, modeCount);
     code1 += "(" + arrayType + " const& input) {\n";
     indent++;
+    code1 += fmaDeclarations();
     code1 += indent + "using U = typename ElementType<T>::type;\n";
     code2 += indent + arrayType + " output;\n";
     auto A = massMatrix(dimensionCount, modeCount, true);
@@ -1011,6 +998,7 @@ std::string genStiffnessMatrix(int dimensionCount, int modeCount) {
     code1 += "dgStiffness" + tag(dimensionCount, modeCount);
     code1 += "(int dimension, " + arrayType + " const& input) {\n";
     indent++;
+    code1 += fmaDeclarations();
     code1 += indent + "using U = typename ElementType<T>::type;\n";
     code2 += indent + arrayType + " output;\n";
     if (dimensionCount > 1) {
@@ -1069,6 +1057,7 @@ std::string genTrace(int dimensionCount, int modeCount, bool inverse) {
     code1 += tag(dimensionCount, modeCount);
     code1 += "(int face, " + arrayType2 + " const& input) {\n";
     indent++;
+    code1 += fmaDeclarations();
     code2 += indent + arrayType1 + " output;\n";
     code2 += std::string(indent);
     for (int face = 0; face < 2 * dimensionCount; face++) {
@@ -1200,6 +1189,7 @@ int main(int argc, char* argv[]) {
                 "(int dim, std::array<T, kSquareSize<dimensions, order>> const& input) {\n";
         }
         indent++;
+        hppCode += fmaDeclarations();
         if (iter == 0 || iter == 1) {
             // A one-dimensional element has one scalar on each point face.
             hppCode += indent + "if constexpr (dimensions == 0) { return input; }\n";

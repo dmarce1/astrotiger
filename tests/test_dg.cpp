@@ -4,6 +4,7 @@
 #include <cmath>
 #include <numeric>
 #include <string>
+#include <valarray>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -13,6 +14,39 @@
 namespace {
 
 constexpr double kTolerance = 3e-13;
+
+struct AdlNumber {
+    using value_type = double;
+    double value;
+
+    friend AdlNumber fma(double a, AdlNumber x, AdlNumber y) {
+        return {std::fma(a, x.value, y.value)};
+    }
+};
+
+TEST(DgFma, SynthesisUsesAdlAndRoundsOnce) {
+    double const c = dgSynthesize<double, 1, 2>({0.0, 1.0})[1];
+    double const x = std::nextafter(1.0, 2.0);
+    double const y = -std::nextafter(c, 1.0);
+    double const expected = std::fma(c, x, y);
+    ASSERT_NE(expected, 0.0);
+    auto const scalar = dgSynthesize<double, 1, 2>({y, x});
+    auto const custom = dgSynthesize<AdlNumber, 1, 2>({AdlNumber{y}, AdlNumber{x}});
+    auto const batch = dgSynthesize<std::valarray<double>, 1, 2>({{{y, -y}, {x, -x}}});
+    EXPECT_EQ(scalar[1], expected);
+    EXPECT_EQ(custom[1].value, expected);
+    EXPECT_EQ(batch[1][0], expected);
+    EXPECT_EQ(batch[1][1], -expected);
+}
+
+TEST(DgFma, NestedValarrayExpressionsRoundOnce) {
+    std::valarray<double> const x{1.0 - 0x1p-27, 1.0 + 0x1p-27};
+    std::valarray<double> const y{1.0, 2.0};
+    auto const expression = math::fma(1.0 + 0x1p-27, x + (y - y), math::fma(-2.0, y, y));
+    std::valarray<double> const result = expression;
+    EXPECT_EQ(result[0], -0x1p-54);
+    EXPECT_EQ(result[1], std::fma(1.0 + 0x1p-27, x[1], -2.0));
+}
 
 struct Point {
     double x;
