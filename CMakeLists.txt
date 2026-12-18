@@ -191,7 +191,11 @@ target_link_options(astrotiger PUBLIC
 
 
 if(BUILD_TESTING)
-  add_executable(dg_tests tests/test_dg.cpp)
+  add_executable(dg_tests
+    tests/test_dg.cpp
+    tests/test_dg_basis.cpp
+    tests/test_dg_lobatto.cpp
+  )
   target_compile_options(dg_tests PRIVATE -march=native -ffp-contract=off)
   add_executable(astrotiger_tests
     tests/test_box.cpp

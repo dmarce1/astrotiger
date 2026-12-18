@@ -243,8 +243,9 @@ Real legendreP(int n, Real x, int m = 0) {
         return std::sqrt(Real(1) / ipow(Real(1) - x * x, m)) * std::assoc_legendre(n, m, x);
     } else {
         Real value = Real(1);
-        for (int k = 1; k < m; k++) {
-            value *= Real(n + k) / Real(2 * k * (n - k));
+        // At +1 the mth derivative is (n+m)! / ((n-m)! 2^m m!).
+        for (int k = 1; k <= m; ++k) {
+            value *= Real((n + k) * (n + 1 - k)) / Real(2 * k);
         }
         return Real((x < Real(0)) ? nonepow(n + m) : +1) * value;
     }
@@ -273,27 +274,26 @@ std::vector<QuadraturePoint> gaussQuadrature(int nodeCount, Quadrature quadratur
         break;
     }
     case Quadrature::gaussLobatto: {
-        Real const baseWeight = Real(2) / Real(nodeCount * (nodeCount - 1));
-        QuadraturePoint edgePoint = {-Real(1), baseWeight};
-        results.push_back(edgePoint);
-        for (int pointIndex = 1; pointIndex < nodeCount - 1; pointIndex++) {
-            QuadraturePoint point;
-            Real theta, rootEquationDerivative, rootEquation;
-            Real newTheta = kPi * (Real(1) - Real(2 * pointIndex + 1) / Real(2) / Real(nodeCount));
-            do {
-                theta = newTheta;
-                point.position = std::cos(theta);
-                rootEquation = legendreP(nodeCount - 1, point.position, 1);
-                rootEquationDerivative =
-                    legendreP(nodeCount - 1, point.position, 2) * std::sin(theta);
-                newTheta = theta + rootEquation / rootEquationDerivative;
-            } while (Real(newTheta) != std::nextafter(Real(theta), Real(newTheta)));
-            point.weight = baseWeight / sqr(legendreP(nodeCount - 1, point.position));
-            results.push_back(point);
+        // The supported rules have at most one pair of interior nonzero roots of P'_(n-1).
+        Real const edge = Real(2) / (nodeCount * (nodeCount - 1));
+        switch (nodeCount) {
+        case 2:
+            return {{-1, edge}, {1, edge}};
+        case 3:
+            return {{-1, edge}, {0, Real(4) / 3}, {1, edge}};
+        case 4: {
+            Real const x = std::sqrt(Real(1) / 5);
+            Real const w = Real(5) / 6;
+            return {{-1, edge}, {-x, w}, {x, w}, {1, edge}};
         }
-        edgePoint.position = -edgePoint.position;
-        results.push_back(edgePoint);
-        break;
+        case 5: {
+            Real const x = std::sqrt(Real(3) / 7);
+            Real const w = Real(49) / 90;
+            return {{-1, edge}, {-x, w}, {0, Real(32) / 45}, {x, w}, {1, edge}};
+        }
+        default:
+            throw std::invalid_argument("Unsupported Lobatto node count");
+        }
     }
     }
     return results;
@@ -405,7 +405,9 @@ std::string matrixVectorProduct(
                 accumulate(*it);
             }
         }
-        code += indent + v[n] + " = " + result + ";\n";
+        if (result != v[n]) {
+            code += indent + v[n] + " = " + result + ";\n";
+        }
     }
     return code;
 }
@@ -561,41 +563,6 @@ Matrix permutationToMatrix(std::vector<int> const& permutation) {
     return P;
 }
 
-template <Quadrature quadratureType = Quadrature::gaussLegendre>
-Matrix transformMatrix(int dimensionCount, int modeCount, TransformDirection transformDirection,
-    int transformDimension, int derivDimension = -1) {
-    auto A = identityMatrix(1);
-    Matrix B;
-    std::vector<int> sizes;
-    for (int thisDimension = dimensionCount - 1; thisDimension >= 0; thisDimension--) {
-        int const nodeCount = modeCount + int(quadratureType == Quadrature::gaussLobatto);
-        if (thisDimension < transformDimension) {
-            A = kroneckerProduct(identityMatrix(nodeCount), A);
-        } else if (thisDimension > transformDimension) {
-            A = kroneckerProduct(identityMatrix(modeCount), A);
-        } else /*if( thisDimension == transformDimension*/ {
-            auto const transform = transformMatrix1D(transformDirection, modeCount, nodeCount,
-                quadratureType, derivDimension == transformDimension);
-            A = kroneckerProduct(transform, A);
-        }
-    }
-    int const columnCount = A[0].size();
-    int const rowCount = A.size();
-    if (transformDirection == TransformDirection::forward) {
-        auto const P1 =
-            permutationMatrix(columnCount, modeCount, dimensionCount - transformDimension - 1);
-        auto const P2 = permutationMatrix(rowCount, modeCount, dimensionCount - transformDimension);
-        A = matrixMultiply(P2, matrixMultiply(A, matrixTranspose(P1)));
-    } else {
-        auto const P1 =
-            permutationMatrix(columnCount, modeCount, dimensionCount - transformDimension);
-        auto const P2 =
-            permutationMatrix(rowCount, modeCount, dimensionCount - transformDimension - 1);
-        A = matrixMultiply(P2, matrixMultiply(A, matrixTranspose(P1)));
-    }
-    return A;
-}
-
 std::vector<std::string> generateVariableNames(std::string const& name, int count, int offset = 0) {
     std::vector<std::string> names(count);
     for (int nameIndex = 0; nameIndex < count; nameIndex++) {
@@ -659,8 +626,80 @@ std::string tag(int D, int O) {
     return std::string("Dim") + std::to_string(D) + "Order" + std::to_string(O);
 }
 
-// Overwrite (a, b) with (a-b, a+b) without a temporary.
-std::string differenceAndSum(std::string const& a, std::string const& b) {
+// Bernstein coefficients of P_k(2t-1), elevated from degree k to n.
+Matrix bernsteinMatrix(int const order) {
+    int const n = order - 1;
+    auto matrix = createMatrix(order);
+    for (int i = 0; i <= n; ++i) {
+        for (int k = 0; k <= n; ++k) {
+            int sum = 0;
+            for (int j = std::max(0, i + k - n); j <= std::min(i, k); ++j) {
+                sum += nonepow(k - j) * sqr(binco(k, j)) * binco(n - k, i - j);
+            }
+            matrix[i][k] = Real(sum) / binco(n, i);
+        }
+    }
+    return matrix;
+}
+
+// Columns contain the power coefficients of P_0 through P_(order-1).
+Matrix taylorMatrix(int const order) {
+    auto matrix = createMatrix(order);
+    matrix[0][0] = 1;
+    for (int k = 1; k < order; ++k) {
+        for (int i = k; i >= 0; i -= 2) {
+            Real const a = i > 0 ? matrix[i - 1][k - 1] : 0;
+            Real const b = k > 1 ? matrix[i][k - 2] : 0;
+            matrix[i][k] = ((2 * k - 1) * a - (k - 1) * b) / k;
+        }
+    }
+    return matrix;
+}
+
+std::string generateTaylor(int const dimensions, int const order, bool const inverse) {
+    auto const powers = modePowers(dimensions, order);
+    auto const matrix = inverse ? matrixInverse(taylorMatrix(order)) : taylorMatrix(order);
+    int const count = powers.size();
+    auto weights = createMatrix(count);
+    auto const inputs = generateVariableNames("data", count);
+    auto outputs = inputs;
+    // Each power only depends on modes of the same or higher degree. The
+    // graded ordering lets us write low degrees first without saving any input.
+    for (int i = 0; i < count; ++i) {
+        for (int j = i; j < count; ++j) {
+            Real value = 1;
+            for (int d = 0; d < dimensions; ++d) {
+                value *= matrix[powers[i][d]][powers[j][d]];
+            }
+            weights[i][j] = value;
+        }
+    }
+    std::string const name = inverse ? "taylorToLegendre" : "legendreToTaylor";
+    std::string code = indent + "[[gnu::flatten]] static void " + name + "(Modes& data) {\n";
+    indent++;
+    if (order > 2) {
+        code += indent + "using std::fma;\n";
+        auto const body = matrixVectorProduct(outputs, weights, inputs);
+        code += getConstant.emit(body);
+    }
+    indent--;
+    code += indent + "}\n";
+    return code;
+}
+
+// Overwrite (a, b) with (a-b, a+b). For endpoints use the two signed
+// sums directly so a cancellation in one result cannot affect the other.
+std::string differenceAndSum(std::string const& a, std::string const& b, bool const direct) {
+    if (direct) {
+        std::string code = indent + "{\n";
+        indent++;
+        code += indent + "T const saved = " + a + " - " + b + ";\n";
+        code += indent + b + " = " + a + " + " + b + ";\n";
+        code += indent + a + " = saved;\n";
+        indent--;
+        code += indent + "}\n";
+        return code;
+    }
     std::string code = indent + a + " = " + a + " - " + b + ";\n";
     code += indent + b + " = fma(U(2), " + b + ", " + a + ");\n";
     return code;
@@ -694,13 +733,14 @@ std::string parityBlock(
     return code;
 }
 
-std::string analyzeLine(std::vector<std::string> const& line, Matrix weights, bool fold) {
+std::string analyzeLine(
+    std::vector<std::string> const& line, Matrix weights, bool const fold, bool const direct) {
     int const order = line.size();
     std::string code;
     if (fold) {
         for (int i = 0; i < order / 2; ++i) {
             int const j = order - 1 - i;
-            code += differenceAndSum(line[j], line[i]);
+            code += differenceAndSum(line[j], line[i], direct);
             for (size_t r = 0; r < weights.size(); ++r) {
                 weights[r][i] = weights[r][j];
                 weights[r][r % 2 == 0 ? j : i] = 0;
@@ -719,7 +759,8 @@ std::string analyzeLine(std::vector<std::string> const& line, Matrix weights, bo
     return code;
 }
 
-std::string synthesizeLine(std::vector<std::string> const& line, Matrix const& weights, int count) {
+std::string synthesizeLine(std::vector<std::string> const& line, Matrix const& weights,
+    int const count, bool const direct) {
     int const order = line.size();
     std::string code;
     if (count == 1) {
@@ -744,20 +785,23 @@ std::string synthesizeLine(std::vector<std::string> const& line, Matrix const& w
                 block.back().push_back(weights[row][m]);
             }
         }
-        if (x.size() == 1) {
-            // The constant term already occupies the first even slot.
-            if (y.size() == 2) {
-                code += indent + y[1] + " = " + x[0] + ";\n";
-            }
-        } else {
+        // Extra nodes have no corresponding input mode. Evaluate them first,
+        // while the even coefficients are still available (including the center).
+        if (y.size() > x.size()) {
+            std::vector<std::string> extra(y.begin() + x.size(), y.end());
+            code += matrixVectorProduct(extra, Matrix(block.begin() + x.size(), block.end()), x);
+            y.resize(x.size());
+            block.resize(x.size());
+        }
+        if (x.size() == 2) {
             code += parityBlock(y, block, x);
         }
     }
     // Work from the inside out so the last slot retains mode 1 until its last use.
     for (int i = order / 2 - 1; i >= 0; --i) {
         int const j = order - 1 - i;
-        if (count == 4) {
-            code += differenceAndSum(line[i], line[j]);
+        if (count == 4 || weights[j][1] == 1) {
+            code += differenceAndSum(line[i], line[j], direct);
         } else {
             auto const c = getConstant(weights[j][1]);
             code += indent + line[j] + " = fma(" + c + ", " + line.back() + ", " + line[i] + ");\n";
@@ -833,43 +877,56 @@ std::string emitLines(std::vector<TransformLine> lines) {
     return code;
 }
 
-std::string generateTransform(int dimensions, int order, bool synthesize, int derivative = -1) {
+enum class Grid { gaussLegendre, gaussLobatto, bernstein };
+
+std::string generateTransform(int const dimensions, int const order, Grid const grid,
+    bool const synthesize, int const derivative = -1) {
+    bool const bernstein = grid == Grid::bernstein;
+    bool const lobatto = grid == Grid::gaussLobatto;
+    int const width = order + int(lobatto);
     int const limit = order - int(derivative >= 0);
-    std::string const name = synthesize ? "synthesize" :
-        derivative < 0                  ? "analyze" :
-                                          "derivative" + std::to_string(derivative);
+    bool const direct = lobatto || bernstein;
+    std::string const name = bernstein ?
+        (synthesize ? "legendreToBernstein" : "bernsteinToLegendre") :
+        synthesize     ? "synthesize" :
+        derivative < 0 ? "analyze" :
+                         "derivative" + std::to_string(derivative);
     // GCC can leave a call to the SIMD helper for every FMA when a translation
     // unit instantiates many orders and element types.
-    std::string code =
-        indent + "[[gnu::flatten]] static void " + name + "(Nodes& data) {\n";
+    std::string code = indent + "[[gnu::flatten]] static void " + name + "(Nodes& data) {\n";
     indent++;
     std::string body;
-    if (order > 1) {
+    if (width > 1 && limit > 0) {
         code += indent + "using std::fma;\n";
-        code += indent + "using U = typename ElementType<T>::type;\n";
         std::map<std::vector<int>, int> graded;
         for (auto const& powers : modePowers(dimensions, limit)) {
             graded.emplace(powers, graded.size());
         }
         std::vector<std::string> x;
-        for (int i = 0; i < order; ++i) {
+        for (int i = 0; i < width; ++i) {
             x.push_back("x" + std::to_string(i));
         }
-        // Low orders fit both inner passes in registers. At order four, give
+        // Short lines fit both inner passes in registers. For wider lines give
         // each pass its own plane loop so it can reuse the weights across planes.
-        bool const splitPlanes = dimensions == 3 && order == 4;
-        bool const unrollPlanes = dimensions == 3 && order == 3 && !synthesize;
+        bool const splitPlanes = dimensions == 3 && width >= 4;
+        bool const unrollPlanes = dimensions == 3 && order == 3 && !lobatto && !synthesize;
         // Three z-pass results per plane occupy slots outside the retained
         // y-z triangle. The y pass consumes them and leaves those slots dead.
         std::map<int, std::string> transient;
         if (unrollPlanes) {
-            for (int y = 0; y < order; ++y) {
+            for (int y = 0; y < width; ++y) {
                 for (int z = limit - y; z < limit; ++z) {
-                    int const i = modeSlot(y, order) * order + modeSlot(z, order);
+                    int const i = modeSlot(y, width) * width + modeSlot(z, width);
                     transient.emplace(i, "t" + std::to_string(i));
                 }
             }
         }
+        auto const direction =
+            synthesize ? TransformDirection::backward : TransformDirection::forward;
+        auto const quadrature = lobatto ? Quadrature::gaussLobatto : Quadrature::gaussLegendre;
+        auto const transform = bernstein ?
+            (synthesize ? bernsteinMatrix(order) : matrixInverse(bernsteinMatrix(order))) :
+            transformMatrix1D(direction, order, width, quadrature);
         // At the active axis the prefix contains nodes and the suffix contains
         // modes. Each suffix defines a disjoint set of lines with the same weights.
         for (int pass = 0; pass < dimensions; ++pass) {
@@ -888,24 +945,25 @@ std::string generateTransform(int dimensions, int order, bool synthesize, int de
                         body += indent + "T " + name + ";\n";
                     }
                 } else {
-                    body += indent + "for (int plane = 0; plane < " + std::to_string(order) +
+                    body += indent + "for (int plane = 0; plane < " + std::to_string(width) +
                         "; ++plane) {\n";
                     indent++;
                 }
                 body += indent + "auto* const row = data.data() + plane * " +
-                    std::to_string(order * order) + ";\n";
+                    std::to_string(width * width) + ";\n";
             }
             std::vector<TransformLine> lines;
-            int const stride = ipow(order, suffix);
-            auto const matrix = transformMatrix1D(
-                synthesize ? TransformDirection::backward : TransformDirection::forward, order,
-                order, Quadrature::gaussLegendre, axis == derivative);
+            int const stride = ipow(width, suffix);
+            auto const differentiated = axis == derivative ?
+                transformMatrix1D(direction, order, width, quadrature, true) :
+                Matrix{};
+            auto const& matrix = axis == derivative ? differentiated : transform;
             for (auto const& powers : modePowers(suffix, limit)) {
                 int offset = 0;
                 int count = limit;
                 Real mass = 1;
                 for (int d = 0; d < suffix; ++d) {
-                    offset = offset * order + modeSlot(powers[d], order);
+                    offset = offset * width + modeSlot(powers[d], width);
                     count -= powers[d];
                     mass *= powers[d] + int(axis + 1 + d == derivative) + 0.5L;
                 }
@@ -915,7 +973,7 @@ std::string generateTransform(int dimensions, int order, bool synthesize, int de
                         // P0' is zero. Store the P(k+1)' row in the compact degree-k slot.
                         int const degree = k + int(axis == derivative);
                         weights.push_back(matrix[degree]);
-                        if (axis == 0) {
+                        if (axis == 0 && !bernstein) {
                             for (auto& value : weights.back()) {
                                 value *= (degree + 0.5L) * mass;
                             }
@@ -925,10 +983,10 @@ std::string generateTransform(int dimensions, int order, bool synthesize, int de
                 // Keep paired rounding when only the highest row was pruned
                 // in anticipation of a derivative on a subsequent pass.
                 bool const fold = count > 1 || (derivative >= 0 && derivative < axis);
-                for (int prefix = 0; prefix < ipow(order, axis - int(tile)); ++prefix) {
-                    int const base = prefix * order * stride + offset;
-                    std::vector<std::string> nodes(order), modes(order);
-                    for (int i = 0; i < order; ++i) {
+                for (int prefix = 0; prefix < ipow(width, axis - int(tile)); ++prefix) {
+                    int const base = prefix * width * stride + offset;
+                    std::vector<std::string> nodes(width), modes(width);
+                    for (int i = 0; i < width; ++i) {
                         int const index = base + i * stride;
                         nodes[i] = (tile ? "row[" : "data[") + std::to_string(index) + "]";
                         if (axis == 1 && transient.contains(index)) {
@@ -936,7 +994,7 @@ std::string generateTransform(int dimensions, int order, bool synthesize, int de
                         }
                     }
                     for (int k = 0; k < count; ++k) {
-                        int const i = modeSlot(k, order);
+                        int const i = modeSlot(k, width);
                         if (axis == 0) {
                             auto degree = powers;
                             degree.insert(degree.begin(), k);
@@ -946,7 +1004,7 @@ std::string generateTransform(int dimensions, int order, bool synthesize, int de
                         } else if (synthesize && splitPlanes && axis == 1 && k == count - 1) {
                             // This mode is constant along axis zero. Read the last plane's
                             // copy until the last iteration consumes it in place.
-                            modes[i] = slot((order - 1) * order * order + base + i * stride);
+                            modes[i] = slot((width - 1) * width * width + base + i * stride);
                         } else {
                             modes[i] = nodes[i];
                         }
@@ -957,8 +1015,8 @@ std::string generateTransform(int dimensions, int order, bool synthesize, int de
                         continue;
                     }
                     indent++;
-                    auto arithmetic = synthesize ? synthesizeLine(x, matrix, count) :
-                                                   analyzeLine(x, weights, fold);
+                    auto arithmetic = synthesize ? synthesizeLine(x, matrix, count, direct) :
+                                                   analyzeLine(x, weights, fold, direct);
                     indent--;
                     if (synthesize) {
                         nodes.swap(modes);
@@ -991,82 +1049,6 @@ std::string generateTransform(int dimensions, int order, bool synthesize, int de
     indent--;
     code += indent + "}\n";
     return code;
-}
-
-std::string generateGaussLobattoSynthesize(int dimensionCount, int modeCount) {
-    std::string hppCode;
-    int nodeCount = modeCount + 1;
-    int const nodeCount3d = ipow(nodeCount, dimensionCount);
-    int const modeCount3d = binco(modeCount + dimensionCount - 1, dimensionCount);
-    std::vector<Matrix> factors;
-    std::vector<std::string> inputs, outputs;
-    auto const genArray = [](std::string typeName, int count) {
-        return std::string("std::array<") + typeName + ", " + std::to_string(count) + ">";
-    };
-    hppCode += "\n";
-    inputs = decltype(inputs)();
-    outputs = decltype(outputs)();
-    std::string functionTag = tag(dimensionCount, modeCount);
-    std::string functionName = "dgAnalyze" + functionTag;
-    int inCount = modeCount3d;
-    int outCount = nodeCount3d;
-    factors.clear();
-    functionName = "dgSynthesizeGaussLobatto" + functionTag;
-    hppCode += "template <typename T>\n";
-    outputs = generateVariableNames("input", inCount);
-    hppCode += "std::array<T, kSquareSize<" + std::to_string(dimensionCount) + ", " +
-        std::to_string(nodeCount) + ">> ";
-    hppCode += functionName;
-    hppCode += "(std::array<T, kTriangleSize<" + std::to_string(dimensionCount) + ", " +
-        std::to_string(modeCount) + ">> const& input) {\n";
-    std::string deferredCode;
-    indent++;
-    hppCode += indent + "using std::fma;\n";
-    std::vector<int> arraySizes;
-    arraySizes = std::vector<int>(1, inCount);
-    factors.clear();
-    for (int transformDimension = 0; transformDimension < dimensionCount; transformDimension++) {
-        factors.push_back(transformMatrix<Quadrature::gaussLobatto>(
-            dimensionCount, modeCount, TransformDirection::backward, transformDimension));
-    }
-    for (int transformDimension = 0; transformDimension < dimensionCount; transformDimension++) {
-        auto const sz = factors[transformDimension].size();
-        arraySizes.push_back(sz);
-    }
-    int bufferSize, currentSize;
-    bufferSize = *(std::max_element(arraySizes.begin() + 1, arraySizes.end() - 1));
-    currentSize = arraySizes[0] + arraySizes[1];
-    for (int i = 0; i < dimensionCount - 2; i++) {
-        currentSize -= arraySizes[i];
-        currentSize += arraySizes[i + 2];
-        bufferSize = std::max(bufferSize, currentSize);
-    }
-    hppCode += indent + "using U = typename ElementType<T>::type;\n";
-    hppCode += indent + genArray("T", bufferSize) + " buffer;\n";
-    int bufferOffset;
-    bufferOffset = 0;
-    for (int transformDimension = 0; transformDimension < dimensionCount; transformDimension++) {
-        auto const& A = factors[transformDimension];
-        inputs = std::move(outputs);
-        if (transformDimension != (dimensionCount - 1)) {
-            outputs = generateVariableNames("buffer", A.size(), bufferOffset);
-            if (bufferOffset == 0) {
-                bufferOffset = A.size();
-            } else {
-                bufferOffset = 0;
-            }
-        } else {
-            outputs = generateVariableNames("output", outCount);
-            hppCode += indent + genArray("T", A.size()) + " output;\n";
-        }
-        //		std::cout << functionTag << "\n";
-        deferredCode += matrixVectorProduct(outputs, A, inputs);
-    }
-    hppCode += getConstant.emit(deferredCode);
-    hppCode += indent + "return output;\n";
-    indent--;
-    hppCode += indent + "}\n\n";
-    return hppCode;
 }
 
 std::string genMassMatrix(int dimensionCount, int modeCount) {
@@ -1152,7 +1134,6 @@ std::string genTrace(int dimensions, int order, bool inverse) {
         indent + "static void " + name + "(int const face, auto const& input, auto& output) {\n";
     indent++;
     if (inverse) {
-        code += indent + "using U = typename ElementType<T>::type;\n";
         std::reverse(outputs.begin(), outputs.end());
     }
     std::string body = indent + "switch (face) {\n";
@@ -1181,16 +1162,19 @@ std::string genTrace(int dimensions, int order, bool inverse) {
     return code;
 }
 
-std::string generateKernels(int dimensions, int order) {
+std::string generateKernels(int const dimensions, int const order, Grid const grid) {
+    bool const lobatto = grid == Grid::gaussLobatto;
+    std::string const rule = lobatto ? "gaussLobatto" : "gaussLegendre";
     std::string code = "template <typename T>\nstruct DgKernels<T, " + std::to_string(dimensions) +
-        ", " + std::to_string(order) + "> {\n";
+        ", " + std::to_string(order) + ", Quadrature::" + rule + "> {\n";
     indent++;
-    code +=
-        indent + "using Nodes = std::array<T, " + std::to_string(ipow(order, dimensions)) + ">;\n";
-    code += generateTransform(dimensions, order, false);
-    code += generateTransform(dimensions, order, true);
+    code += indent + "using U = typename ElementType<T>::type;\n";
+    int const nodes = ipow(order + int(lobatto), dimensions);
+    code += indent + "using Nodes = std::array<T, " + std::to_string(nodes) + ">;\n";
+    code += generateTransform(dimensions, order, grid, false);
+    code += generateTransform(dimensions, order, grid, true);
     for (int axis = 0; axis < dimensions; ++axis) {
-        code += generateTransform(dimensions, order, false, axis);
+        code += generateTransform(dimensions, order, grid, false, axis);
     }
     code += indent + "static void derivative(int const axis, Nodes& data) {\n";
     indent++;
@@ -1203,8 +1187,16 @@ std::string generateKernels(int dimensions, int order) {
     code += indent + "}\n";
     indent--;
     code += indent + "}\n";
-    code += genTrace(dimensions, order, false);
-    code += genTrace(dimensions, order, true);
+    if (!lobatto) {
+        code += genTrace(dimensions, order, false);
+        code += genTrace(dimensions, order, true);
+        code += generateTransform(dimensions, order, Grid::bernstein, true);
+        code += generateTransform(dimensions, order, Grid::bernstein, false);
+        int const modes = binco(order + dimensions - 1, dimensions);
+        code += indent + "using Modes = std::array<T, " + std::to_string(modes) + ">;\n";
+        code += generateTaylor(dimensions, order, false);
+        code += generateTaylor(dimensions, order, true);
+    }
     indent--;
     return code + "};\n\n";
 }
@@ -1244,37 +1236,50 @@ struct DgModePair {
 template <typename T, int dimensions, int order>
 struct DgModeTable;
 
-template <typename T, int dimensions, int order>
+template <int dimensions, int order, Quadrature rule = Quadrature::gaussLegendre>
+constexpr int kNodeSize = ipow(order + int(rule == Quadrature::gaussLobatto), dimensions);
+
+template <typename T, int dimensions, int order, Quadrature rule = Quadrature::gaussLegendre>
 struct DgKernels;
 
+// Insert the fixed normal coordinate among the tangential base-(order+1) digits.
+template <int dimensions, int order>
+constexpr int dgLobattoFaceIndex(int const face, int const point) {
+    constexpr int kWidth = order + 1;
+    int const stride = ipow(kWidth, dimensions - 1 - face / 2);
+    return (point / stride * kWidth + (face % 2) * order) * stride + point % stride;
+}
+
 )";
-    // The generated parity products support up to two rows per block.
+    // The in-place parity products support two modes of each parity.
     int const maxOrder = 4;
     for (int dim = 1; dim <= 3; ++dim) {
         for (int order = 1; order <= maxOrder; ++order) {
             hppCode += generateModeTable(dim, order);
-            hppCode += generateKernels(dim, order);
+            hppCode += generateKernels(dim, order, Grid::gaussLegendre);
+            hppCode += generateKernels(dim, order, Grid::gaussLobatto);
         }
     }
     hppCode += R"(
-template <typename T, int dimensions, int order>
-auto& dgAnalyzeInPlace(std::array<T, kSquareSize<dimensions, order>>& data) {
+template <typename T, int dimensions, int order, Quadrature rule = Quadrature::gaussLegendre>
+auto& dgAnalyzeInPlace(std::array<T, kNodeSize<dimensions, order, rule>>& data) {
     if constexpr (dimensions > 0) {
-        DgKernels<T, dimensions, order>::analyze(data);
+        DgKernels<T, dimensions, order, rule>::analyze(data);
     }
     return data;
 }
 
-template <typename T, int dimensions, int order>
-auto& dgAnalyzeDerivativeInPlace(int const axis, std::array<T, kSquareSize<dimensions, order>>& data) {
-    DgKernels<T, dimensions, order>::derivative(axis, data);
+template <typename T, int dimensions, int order, Quadrature rule = Quadrature::gaussLegendre>
+auto& dgAnalyzeDerivativeInPlace(
+    int const axis, std::array<T, kNodeSize<dimensions, order, rule>>& data) {
+    DgKernels<T, dimensions, order, rule>::derivative(axis, data);
     return data;
 }
 
-template <typename T, int dimensions, int order>
-auto& dgSynthesizeInPlace(std::array<T, kSquareSize<dimensions, order>>& data) {
+template <typename T, int dimensions, int order, Quadrature rule = Quadrature::gaussLegendre>
+auto& dgSynthesizeInPlace(std::array<T, kNodeSize<dimensions, order, rule>>& data) {
     if constexpr (dimensions > 0) {
-        DgKernels<T, dimensions, order>::synthesize(data);
+        DgKernels<T, dimensions, order, rule>::synthesize(data);
     }
     return data;
 }
@@ -1291,35 +1296,36 @@ auto& dgTraceInverseInPlace(int const face, std::array<T, kTriangleSize<dimensio
     return data;
 }
 
-template <typename T, int dimensions, int order>
-auto dgAnalyze(std::array<T, kSquareSize<dimensions, order>> const& input) {
+template <typename T, int dimensions, int order, Quadrature rule = Quadrature::gaussLegendre>
+auto dgAnalyze(std::array<T, kNodeSize<dimensions, order, rule>> const& input) {
     if constexpr (dimensions == 0) {
         return input;
     } else {
         auto data = input;
-        dgAnalyzeInPlace<T, dimensions, order>(data);
+        dgAnalyzeInPlace<T, dimensions, order, rule>(data);
         std::array<T, kTriangleSize<dimensions, order>> output;
         std::copy_n(data.begin(), output.size(), output.begin());
         return output;
     }
 }
 
-template <typename T, int dimensions, int order>
-auto dgAnalyzeDerivative(int const axis, std::array<T, kSquareSize<dimensions, order>> const& input) {
+template <typename T, int dimensions, int order, Quadrature rule = Quadrature::gaussLegendre>
+auto dgAnalyzeDerivative(
+    int const axis, std::array<T, kNodeSize<dimensions, order, rule>> const& input) {
     std::array<T, kTriangleSize<dimensions, order - 1>> output;
     if constexpr (order > 1) {
         auto data = input;
-        dgAnalyzeDerivativeInPlace<T, dimensions, order>(axis, data);
+        dgAnalyzeDerivativeInPlace<T, dimensions, order, rule>(axis, data);
         std::copy_n(data.begin(), output.size(), output.begin());
     }
     return output;
 }
 
-template <typename T, int dimensions, int order>
+template <typename T, int dimensions, int order, Quadrature rule = Quadrature::gaussLegendre>
 auto dgSynthesize(std::array<T, kTriangleSize<dimensions, order>> const& input) {
-    std::array<T, kSquareSize<dimensions, order>> output;
+    std::array<T, kNodeSize<dimensions, order, rule>> output;
     std::copy(input.begin(), input.end(), output.begin());
-    dgSynthesizeInPlace<T, dimensions, order>(output);
+    dgSynthesizeInPlace<T, dimensions, order, rule>(output);
     return output;
 }
 
@@ -1331,94 +1337,107 @@ auto dgTrace(int const face, std::array<T, kTriangleSize<dimensions, order>> con
 }
 
 template <typename T, int dimensions, int order>
-auto dgTraceInverse(int const face, std::array<T, kTriangleSize<dimensions - 1, order>> const& input) {
+auto dgTraceInverse(
+    int const face, std::array<T, kTriangleSize<dimensions - 1, order>> const& input) {
     std::array<T, kTriangleSize<dimensions, order>> output;
     DgKernels<T, dimensions, order>::traceInverse(face, input, output);
     return output;
 }
 
+template <typename T, int dimensions, int order>
+auto& dgLegendreToBernsteinInPlace(std::array<T, kSquareSize<dimensions, order>>& data) {
+    if constexpr (dimensions > 0) {
+        DgKernels<T, dimensions, order>::legendreToBernstein(data);
+    }
+    return data;
+}
+
+template <typename T, int dimensions, int order>
+auto& dgBernsteinToLegendreInPlace(std::array<T, kSquareSize<dimensions, order>>& data) {
+    if constexpr (dimensions > 0) {
+        DgKernels<T, dimensions, order>::bernsteinToLegendre(data);
+    }
+    return data;
+}
+
+template <typename T, int dimensions, int order>
+auto& dgLegendreToTaylorInPlace(std::array<T, kTriangleSize<dimensions, order>>& data) {
+    if constexpr (dimensions > 0) {
+        DgKernels<T, dimensions, order>::legendreToTaylor(data);
+    }
+    return data;
+}
+
+template <typename T, int dimensions, int order>
+auto& dgTaylorToLegendreInPlace(std::array<T, kTriangleSize<dimensions, order>>& data) {
+    if constexpr (dimensions > 0) {
+        DgKernels<T, dimensions, order>::taylorToLegendre(data);
+    }
+    return data;
+}
+
+template <typename T, int dimensions, int order>
+auto dgLegendreToBernstein(std::array<T, kTriangleSize<dimensions, order>> const& input) {
+    std::array<T, kSquareSize<dimensions, order>> output;
+    std::copy(input.begin(), input.end(), output.begin());
+    dgLegendreToBernsteinInPlace<T, dimensions, order>(output);
+    return output;
+}
+
+template <typename T, int dimensions, int order>
+auto dgBernsteinToLegendre(std::array<T, kSquareSize<dimensions, order>> const& input) {
+    auto data = input;
+    dgBernsteinToLegendreInPlace<T, dimensions, order>(data);
+    std::array<T, kTriangleSize<dimensions, order>> output;
+    std::copy_n(data.begin(), output.size(), output.begin());
+    return output;
+}
+
+template <typename T, int dimensions, int order>
+auto dgLegendreToTaylor(std::array<T, kTriangleSize<dimensions, order>> const& input) {
+    auto output = input;
+    dgLegendreToTaylorInPlace<T, dimensions, order>(output);
+    return output;
+}
+
+template <typename T, int dimensions, int order>
+auto dgTaylorToLegendre(std::array<T, kTriangleSize<dimensions, order>> const& input) {
+    auto output = input;
+    dgTaylorToLegendreInPlace<T, dimensions, order>(output);
+    return output;
+}
+
+template <typename T, int dimensions, int order, Quadrature rule = Quadrature::gaussLegendre>
+constexpr std::array<T, dimensions> getQuadraturePoint(int flatIndex) {
+    static_assert(order >= 1 && order <= 4);
+    constexpr int kWidth = order + int(rule == Quadrature::gaussLobatto);
+    constexpr auto kPoints = [] {
 )";
-    hppCode += indent + "template <typename T, int dimensions, int order>\n";
-    hppCode += "std::array<T, dimensions> getQuadraturePoint(int const flatIndex) {\n";
-    indent++;
-    for (int dim = 1; dim <= 3; dim++) {
-        if (dim == 1) {
-            hppCode += std::string(indent);
-        }
-        hppCode += "if constexpr (dimensions == " + std::to_string(dim) + ") {\n";
-        indent++;
-        for (int order = 1; order <= 4; order++) {
-            if (order == 1) {
-                hppCode += std::string(indent);
+    for (auto const rule : {Quadrature::gaussLegendre, Quadrature::gaussLobatto}) {
+        bool const lobatto = rule == Quadrature::gaussLobatto;
+        std::string const name = lobatto ? "gaussLobatto" : "gaussLegendre";
+        for (int order = 1; order <= maxOrder; ++order) {
+            auto const points = gaussQuadrature(order + int(lobatto), rule);
+            std::ostringstream line;
+            line << "        if constexpr (rule == Quadrature::" << name << " && order == "
+                 << order << ") {\n            return std::array<T, kWidth>{";
+            for (size_t i = 0; i < points.size(); ++i) {
+                Real const x = points[i].position;
+                line << (i ? ", " : "") << "T(" << std::scientific << std::setprecision(17)
+                     << (std::abs(x) < kTiny ? Real(0) : x) << ")";
             }
-            auto Q = gaussQuadrature(order, Quadrature::gaussLegendre);
-            hppCode += "if constexpr (order == " + std::to_string(order) + ") {\n";
-            indent++;
-            bool first = true;
-            hppCode += indent +
-                "constexpr std::array<std::array<T, dimensions>, kSquareSize<dimensions, order>> "
-                "kPoints{{\n";
-            indent++;
-            hppCode += std::string(indent);
-            int cnt = 0;
-            for (int iii = 0; iii < ipow(order, dim); iii++) {
-                std::vector<int> I;
-                int k = iii;
-                for (int d = 0; d < dim; d++) {
-                    I.push_back(k % order);
-                    k /= order;
-                }
-                std::reverse(I.begin(), I.end());
-                if (first) {
-                    first = false;
-                } else {
-                    hppCode += ", ";
-                }
-                if (cnt == 1) {
-                    hppCode += "\n" + std::string(indent);
-                    cnt = 0;
-                }
-                hppCode += "{";
-                for (int d = 0; d < dim; d++) {
-                    char* ptr;
-                    if (std::abs(Q[I[d]].position) < 1e-14) {
-                        Q[I[d]].position = 0.0L;
-                    }
-                    if (asprintf(&ptr, "T(%24.17Le)", Real(Q[I[d]].position)) == 0) {
-                        assert(false);
-                    }
-                    hppCode += ptr;
-                    free(ptr);
-                    if (d + 1 < dim) {
-                        hppCode += ", ";
-                    }
-                }
-                hppCode += "}";
-                cnt++;
-            }
-            indent--;
-            hppCode += "\n" + std::string(indent) + "}};\n";
-            hppCode += indent + "return kPoints[flatIndex];\n";
-            indent--;
-            hppCode += indent + "}";
-            if (order < 4) {
-                hppCode += " else ";
-            } else {
-                hppCode += "\n";
-            }
-        }
-        indent--;
-        hppCode += indent + "}";
-        if (dim < 3) {
-            hppCode += " else ";
-        } else {
-            hppCode += "\n";
+            hppCode += line.str() + "};\n        }\n";
         }
     }
-    indent--;
-    hppCode += indent + "}\n";
-    hppCode += "\n";
-
+    hppCode += R"(    }();
+    std::array<T, dimensions> result;
+    for (int d = dimensions - 1; d >= 0; --d) {
+        result[d] = kPoints[flatIndex % kWidth];
+        flatIndex /= kWidth;
+    }
+    return result;
+}
+)";
     toFile(hppCode, outputDir / "dg_transforms.hpp");
     return 0;
 }

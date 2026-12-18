@@ -7,14 +7,15 @@ the directory containing `HPXConfig.cmake` if HPX is outside the CMake search pa
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
-ctest --test-dir build -R '^Dg/' --output-on-failure
+ctest --test-dir build -R '^Dg' --output-on-failure
 ```
 
 The build generates the DG kernels in the build tree. The tests check orders 1–4
 in one, two and three dimensions using independent Legendre polynomials and
-Gauss nodes, including mixed modes, weak derivatives, face traces, lifts and
-constant flux cancellation. The subgrid tests also exercise HPX boundary
-exchanges, limiting and Runge–Kutta stepping.
+Gauss nodes, including mixed modes, weak derivatives, face traces, lifts,
+constant flux cancellation, basis conversions and Lobatto face indexing.
+The subgrid tests also exercise HPX boundary exchanges, limiting and
+Runge–Kutta stepping.
 
 CTest uses an installed GoogleTest package or downloads the pinned release.
 For an offline build, set `FETCHCONTENT_SOURCE_DIR_GOOGLETEST` to a GoogleTest
@@ -87,10 +88,10 @@ auto-vectorize both the scalar loop and the scalar cleanup in the comparison.
 
 ## DG operators
 
-The generated header `dg_transforms.hpp` provides five operators for dimensions
+The generated header `dg_transforms.hpp` provides operators for dimensions
 `D = 1…3` and orders `N = 1…4`. The modal basis consists of products of Legendre
-polynomials with total degree less than `N`. Each operator takes a `std::array`
-and returns a `std::array`. Choose `float` or `double` for one cell, or
+polynomials with total degree less than `N`. Inputs and outputs use
+`std::array`. Choose `float` or `double` for one cell, or
 `std::experimental::native_simd<float>` or `std::experimental::native_simd<double>`
 for one cell per SIMD lane.
 
@@ -115,7 +116,7 @@ volume index `high` of `p + e_axis` and the limiter factor
 `slopeFactor = 1 / (2 * p[axis] + 1)`. The table’s `directionCount[high]`
 counts the nonzero powers of that volume mode for the limiter average.
 
-The five `InPlace` calls take a mutable `std::array` and return a reference to
+The `InPlace` calls take a mutable `std::array` and return a reference to
 that same array. Bind the result with `auto&` or `auto const&` to avoid copying
 the whole array. The compact representation starts at index zero and uses
 the same graded order as the value-returning calls.
@@ -141,8 +142,8 @@ double const mean = modes[0];
 dgSynthesizeInPlace<double, 3, 4>(data);  // Overwrites the modes
 ```
 
-The generator places even modes at the low end of each line and odd modes
-at the high end. Analysis folds each reflected Gauss pair using `r - l`
+For Gauss–Legendre, the generator places even modes at the low end of each
+line and odd modes at the high end. Analysis folds each reflected Gauss pair using `r - l`
 and `fma(2, l, r - l)`. Each parity block has at most two rows. Saving one
 result until the second dot product finishes preserves the FMA order without
 factoring the block. Synthesis combines the even and odd contributions
@@ -168,6 +169,65 @@ the lines to avoid overwriting unread inputs and saves individual values
 to break cycles. Trace writes in ascending mode order and lift in descending
 order. The value-returning analysis and derivative calls still need a
 node-sized workspace to preserve their inputs.
+
+### Basis changes
+
+| Call | Input | Output |
+| --- | --- | --- |
+| `dgLegendreToBernstein<T,D,N>(modes)` | Volume modes | Tensor Bernstein control net |
+| `dgBernsteinToLegendre<T,D,N>(net)` | Tensor Bernstein control net | Volume modes |
+| `dgLegendreToTaylor<T,D,N>(modes)` | Volume modes | Taylor coefficients |
+| `dgTaylorToLegendre<T,D,N>(coefficients)` | Taylor coefficients | Volume modes |
+
+Append `InPlace` to the function name to transform the same array and return it
+by reference. Both in-place Bernstein directions use `kSquareSize<D,N>` slots.
+The Legendre coefficients occupy the first `kTriangleSize<D,N>` slots.
+Taylor uses only `kTriangleSize<D,N>` slots in both directions.
+
+The Bernstein basis uses degree `N-1` in each coordinate, with
+`t = (x + 1) / 2` on the reference cell. Control points run in tensor order,
+last axis fastest. A Legendre polynomial round-trips through this net. For
+an arbitrary net, the inverse returns the L² projection onto total degree
+less than `N`. In 3D at order 4 this retains 20 of the 64 tensor modes.
+Codegen forms the [Legendre–Bernstein matrices](https://doi.org/10.1016/S0377-0427(00)00376-9)
+once per generated transform and uses [reflection symmetry](https://doi.org/10.1016/j.amc.2007.09.050)
+to split each line into even and odd parts.
+
+Taylor uses the same graded indices as Legendre. The coefficient of
+`x^α` is the derivative at the reference-cell center divided by `α!`.
+Codegen expands the [Legendre recurrence](https://dlmf.nist.gov/18.9#i)
+and emits just the nonzero terms. Lower degrees consume higher ones
+before overwriting them. At orders 1 and 2 the conversion is the identity.
+
+### Gauss–Lobatto volume and faces
+
+Pass `Quadrature::gaussLobatto` as a fourth template argument to
+`dgAnalyze`, `dgSynthesize`, `dgAnalyzeDerivative`, their in-place forms,
+or `getQuadraturePoint`. The default remains `Quadrature::gaussLegendre`.
+For either rule, `kNodeSize<D,N,rule>` gives the nodal buffer length.
+Gauss–Legendre has `N` nodes per axis. Gauss–Lobatto has `N+1`, including
+both endpoints, giving the same [degree of exactness](https://ifm.mathematik.uni-wuerzburg.de/~klingen/ewExternalFiles/Schaal_et_al_2015.pdf#page=21)
+of `2*N-1`. The modal and weak derivative prefixes keep their original sizes.
+
+One synthesis fills the cell and all faces. Use
+`dgLobattoFaceIndex<D,N>(face, j)` to read the `j`th tangential point directly
+in that array. Tangential axes keep their original order. Edges and corners
+share storage across faces. For 3D order 4, the 125 volume entries already
+include all six sets of 25 face values.
+
+```cpp
+constexpr auto kRule = Quadrature::gaussLobatto;
+std::array<double, kNodeSize<3, 4, kRule>> data{};
+data[0] = 1.0;  // Set the constant Legendre coefficient.
+auto const& nodes = dgSynthesizeInPlace<double, 3, 4, kRule>(data);
+double const plusX = nodes[dgLobattoFaceIndex<3, 4>(1, 12)];
+```
+
+Read face values before reusing the array for analysis. The generator
+uses signed sums for the endpoint factors `P_k(±1)`. On the five-node rule
+it evaluates the center node before overwriting its even inputs. In 3D the two
+inner passes use separate loops at widths four and five, reusing weights
+across planes. Modal trace and lift are independent of quadrature.
 
 ## SIMD in the Euler solver
 
@@ -234,6 +294,41 @@ refills eight independent arrays outside each timed batch. The reported
 time includes one pair of clock reads per eight calls, which can be
 significant for small orders. The default measures value-returning operators
 with a single input reused across calls.
+
+Append `new` to run the Bernstein, Taylor and Gauss–Lobatto operators.
+The [reference timings](benchmark/results/dg_transforms_3900x.csv) cover
+all dimensions, orders, types, derivative axes and both calling conventions.
+The value-only `dgSynthesizeLobattoSeparateFaces` comparison computes the
+volume and also materializes every face using trace and lower-dimensional
+synthesis. Compare it with `dgSynthesizeLobatto`, which computes the same
+points once and leaves them in the volume array. Neither timing includes
+a subsequent flux calculation.
+
+The 2026-12-18 run used one AMD Ryzen 9 3900X core (logical CPU 11),
+GCC 15.2, Release `-O3 -DNDEBUG -march=native`, and AVX2. The table gives
+median **ns per cell** in 3D with four double-precision cells per pack.
+The first six time columns use the in-place calls. The final two use the
+value-returning calls to compare a single Lobatto synthesis with a volume
+synthesis plus six separate face evaluations. Timing and call overhead
+dominate the identity transforms at low orders.
+
+| Order | Legendre → Bernstein | Bernstein → Legendre | Legendre → Taylor | Taylor → Legendre | Lobatto analysis | Lobatto synthesis | Single call | Separate faces |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.737 | 0.733 | 0.727 | 0.740 | 1.266 | 1.262 | 0.503 | 2.765 |
+| 2 | 1.540 | 1.987 | 0.927 | 0.924 | 3.653 | 2.563 | 2.577 | 9.104 |
+| 3 | 4.377 | 4.606 | 1.611 | 1.242 | 9.395 | 9.161 | 9.836 | 42.325 |
+| 4 | 12.111 | 12.555 | 2.012 | 1.979 | 20.349 | 20.033 | 20.056 | 70.672 |
+
+Reproduce the sweep on a single CPU by adjusting the CPU number as needed.
+
+```sh
+for d in 1 2 3; do
+    for n in 1 2 3 4; do
+        taskset -c 11 ./build/dg_benchmark "$d" "$n" all new
+        taskset -c 11 ./build/dg_benchmark "$d" "$n" all in_place new
+    done
+done | awk 'NR == 1 || !/^dimensions,/' > dg_transforms.csv
+```
 
 On a machine supporting both instruction sets, use separate GCC builds to
 compare AVX2 and AVX-512. The default `-march=native` can prefer narrower
