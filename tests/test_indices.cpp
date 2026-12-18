@@ -1,8 +1,9 @@
 // Check modal indexing, tensor strides, permutations and arithmetic.
-#include <algorithm>
 #include <array>
+#include <cstddef>
 #include <experimental/simd>
 #include <sstream>
+#include <type_traits>
 #include <valarray>
 
 #include <gtest/gtest.h>
@@ -110,23 +111,38 @@ TEST(Util, InsertAtBothEndsAndInTheMiddle) {
 
 TEST(Util, PackLoadsAndStoresRespectRowBounds) {
     constexpr size_t kWidth = std::experimental::native_simd<double>::size();
-    for (size_t count = 0; count <= 2 * kWidth + 1; ++count) {
-        std::valarray<double> input(count + 2);
-        std::valarray<double> output(-1.0, count + 2);
-        for (size_t i = 0; i < count; ++i) {
-            input[i + 1] = double(i) - 2;
+    constexpr size_t kRows = 3;
+    for (size_t count = 0; count < 3 * kWidth; ++count) {
+        Box<2, size_t> const interior{{0, 1}, {kRows, count + 1}};
+        auto const padded = interior.pad(1, 1);
+        std::valarray<double> input(padded.volume());
+        std::valarray<double> output(-1.0, padded.volume());
+        for (size_t i = 0; i < input.size(); ++i) {
+            input[i] = double(i);
         }
+        size_t visited = 0;
         size_t packs = 0;
-        cell_simd::forEach<double>(count, [&]<typename V>(size_t i) {
-            auto const x = cell_simd::load<V>(input, i + 1);
-            cell_simd::store(output, i + 1, max(V(0), min(V(1), x)));
-            packs += V::size() == kWidth;
+        forEachSimd<double>(interior, [&]<typename V>(auto const& index) {
+            size_t width = 1;
+            if constexpr (!std::is_same_v<V, double>) {
+                static_assert(V::size() > 1);
+                width = V::size();
+            }
+            ASSERT_TRUE(interior.contains(index));
+            ASSERT_LE(index[1] + width, interior.upperBound(1));
+            size_t const i = padded.flatten(index);
+            auto const x = cell_simd::load<V>(input, i);
+            cell_simd::store(output, i, x * 2.0 + 1.0);
+            visited += width;
+            packs += width == kWidth;
         });
-        EXPECT_EQ(packs, count / kWidth);
-        EXPECT_EQ(output[0], -1);
-        EXPECT_EQ(output[count + 1], -1);
-        for (size_t i = 1; i <= count; ++i) {
-            EXPECT_EQ(output[i], std::clamp(input[i], 0.0, 1.0));
+        EXPECT_EQ(visited, kRows * count);
+        EXPECT_EQ(packs, kRows * (count / kWidth));
+        for (size_t i = 0; i < output.size(); ++i) {
+            size_t const column = i % (count + 2);
+            bool const guard = column == 0 || column == count + 1;
+            EXPECT_EQ(output[i], guard ? -1.0 : 2.0 * double(i) + 1.0)
+                << "row length " << count << ", offset " << i;
         }
     }
 }

@@ -113,11 +113,19 @@ from a direct sum or difference. Center nodes use only even modes.
 ## SIMD in the Euler solver
 
 Each field and mode has a contiguous `std::valarray` of cells. The subgrid
-uses these arrays for storage and `std::gslice` transfers. Each SIMD lane
-processes one cell or face, as in [Kronbichler and Kormann, pp. 9–10](https://arxiv.org/pdf/1711.03590#page=9).
-`cell_simd::forEach` runs the same kernel with a one-lane SIMD type for any
-remainder. Stencils stop at slab boundaries so a load cannot cross a ghost
-layer. The initial-condition callback still receives one position at a time.
+uses `std::gslice` for ghost layers and coordinate planes. It copies the
+interior into each padded grid in contiguous blocks, using the padded
+axis and its stride to determine the block length and spacing.
+
+Each SIMD lane processes one cell or face, as in
+[Kronbichler and Kormann, pp. 9–10](https://arxiv.org/pdf/1711.03590#page=9).
+The solver calls `forEachSimd` on the interior box and each axis’s interface
+box. It restarts at native width on each row, using smaller packs and a
+plain scalar for any remaining single cell. For a width of 63 and an
+eight-lane native type, the row ends with packs of 4 and 2 and one scalar.
+Face `i` separates cells `i - e_d` and `i` along axis `d`. Both cells are
+addressable in the box padded by one ghost layer on each side of that axis.
+The initial-condition callback still receives one position at a time.
 
 The solver computes nodal values, characteristic slopes, positivity limits,
 Euler fluxes and DG contributions within each pack. It keeps a single modal

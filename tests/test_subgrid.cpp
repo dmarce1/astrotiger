@@ -58,6 +58,40 @@ void checkUniformStep() {
     }
 }
 
+void checkPeriodicPadding() {
+    Grid<3, 2> grid;
+    grid.initialize([](auto const& x) {
+        EulerStateHLLC<double, 3> state(0.0);
+        state.setDensity(
+            1 + 100 * int(x[0] * kWidth) + 10 * int(x[1] * kWidth) + int(x[2] * kWidth));
+        state.setEnergy(2.0);
+        return state;
+    });
+    for (int axis = 0; axis < 3; ++axis) {
+        // Check the storage order independently of Box::flatten and the slice descriptors.
+        auto const check = [axis](auto const& padded, int low, int high) {
+            std::array<int, 3> begin{}, end{kWidth, kWidth, kWidth};
+            begin[axis] -= low;
+            end[axis] += high;
+            auto const& density = padded[3][0];
+            ASSERT_EQ(density.size(), (kWidth + low + high) * kWidth * kWidth);
+            auto const wrap = [](int i) { return (i + kWidth) % kWidth; };
+            size_t cell = 0;
+            for (int i = begin[0]; i < end[0]; ++i) {
+                for (int j = begin[1]; j < end[1]; ++j) {
+                    for (int k = begin[2]; k < end[2]; ++k) {
+                        double const expected = 1 + 100 * wrap(i) + 10 * wrap(j) + wrap(k);
+                        EXPECT_NEAR(density[cell++], expected, 1e-12);
+                    }
+                }
+            }
+        };
+        check(grid.createSinglePaddedSubgrid(Face<3>(axis, -1)), 1, 0);
+        check(grid.createSinglePaddedSubgrid(Face<3>(axis, +1)), 0, 1);
+        check(grid.createDoublePaddedSubgrid(axis), 1, 1);
+    }
+}
+
 void checkConservation() {
     using Mesh = Grid<2, 3>;
     Mesh grid;
@@ -137,6 +171,7 @@ TEST(Subgrid, PeriodicRungeKuttaStepsPreserveUniformFlowAndConserveSodTotals) {
         checkUniformStep<2, 3>();
         checkUniformStep<2, 2, float>();
         checkUniformStep<3, 2>();
+        checkPeriodicPadding();
         checkConservation();
         checkShiftedStep();
         return hpx::local::finalize();

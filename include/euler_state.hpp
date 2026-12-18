@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "box.hpp"
 #include "container_arithmetic.hpp"
 #include "matrix.hpp"
 #include "simd.hpp"
@@ -308,7 +309,8 @@ struct EulerState : public std::array<T, 2 + dimensions> {
         for (auto& row : result.second) {
             row.resize(count);
         }
-        cell_simd::forEach<EleType>(count, [&]<typename V>(size_t i) {
+        forEachSimd<EleType>(Box<1, size_t>(count), [&]<typename V>(auto const& point) {
+            size_t const i = point[0];
             auto const system = loadPack<V>(i).eigenSystem(dim);
             cell_simd::store(result.first, i, system.first);
             for (int r = 0; r < kFields; ++r) {
@@ -334,15 +336,18 @@ struct EulerState : public std::array<T, 2 + dimensions> {
         requires cell_simd::isStorage<T>
     {
         bool valid = true;
-        cell_simd::forEach<EleType>(getDensity().size(),
-            [&]<typename V>(size_t i) { valid = valid && loadPack<V>(i).sanityCheck(); });
+        forEachSimd<EleType>(
+            Box<1, size_t>(getDensity().size()), [&]<typename V>(auto const& point) {
+                valid = valid && loadPack<V>(point[0]).sanityCheck();
+            });
         return valid;
     }
     friend T findPositivityPreservingTheta(EulerState const& u0, EulerState const& uh)
         requires cell_simd::isStorage<T>
     {
         T theta(u0.getDensity().size());
-        cell_simd::forEach<EleType>(theta.size(), [&]<typename V>(size_t i) {
+        forEachSimd<EleType>(Box<1, size_t>(theta.size()), [&]<typename V>(auto const& point) {
+            size_t const i = point[0];
             cell_simd::store(theta, i,
                 findPositivityPreservingTheta(
                     u0.template loadPack<V>(i), uh.template loadPack<V>(i)));
@@ -399,7 +404,8 @@ private:
         for (auto& row : result) {
             row.resize(count);
         }
-        cell_simd::forEach<EleType>(count, [&]<typename V>(size_t i) {
+        forEachSimd<EleType>(Box<1, size_t>(count), [&]<typename V>(auto const& point) {
+            size_t const i = point[0];
             cell_simd::store(
                 result, i, operation(loadPack<V>(i), others.template loadPack<V>(i)...));
         });
