@@ -53,8 +53,15 @@ one axis at a time. When several modes share a sum or difference, the generated
 code computes it once. The first pass preserves the input. Later passes update
 the work buffer in place with `r = r - l` followed by `l = fma(2, l, r)`.
 The reconstructed sum can round differently from a direct addition.
-With `<experimental/simd>`, these kernels process batches of float or double
-cells in SIMD packs to avoid allocating a full array for each intermediate.
+
+Synthesis splits the modal coefficients by degree along each axis. For four
+modes the two output slots at `-x` and `+x` hold the even and odd contributions
+`E` and `O`. The kernel forms `E - O` and then `fma(2, O, E - O)` in place.
+For three modes it computes `E` once and fuses the linear term into both
+outputs with opposite signs. A center node needs only the even contribution.
+
+With `<experimental/simd>`, the parity kernels process batches of float or
+double cells in SIMD packs to avoid a full array for each intermediate.
 
 ## DG benchmark
 
@@ -72,11 +79,15 @@ then reports the median of seven samples in CSV. Times include creation and
 destruction of returned arrays and temporary storage. The index column gives
 the axis or face, or `-1` when neither applies. Order 1 skips the empty derivative.
 
-To compare AVX2 and AVX-512 on a machine supporting both, use a separate
-GCC build for the AVX2 run. The default build uses `-march=native`.
+On a machine supporting both instruction sets, use separate GCC builds to
+compare AVX2 and AVX-512. The default `-march=native` can prefer narrower
+instructions even when AVX-512 is available.
 
 ```sh
 cmake -S . -B build_avx2 -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-mno-avx512f
 cmake --build build_avx2 --target dg_benchmark
 ./build_avx2/dg_benchmark 3 4 4096
+cmake -S . -B build_avx512 -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-mprefer-vector-width=512
+cmake --build build_avx512 --target dg_benchmark
+./build_avx512/dg_benchmark 3 4 4096
 ```

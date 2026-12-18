@@ -187,6 +187,37 @@ TYPED_TEST(Dg, SynthesisOfEveryMode) {
     }
 }
 
+TYPED_TEST(Dg, BatchedSynthesisOfMixedModes) {
+    constexpr int kDim = TypeParam::kDim;
+    constexpr int kOrder = TypeParam::kOrder;
+    constexpr size_t kCells = 11;
+    using Batch = std::valarray<double>;
+    auto const modes = referenceModes<kDim, kOrder>();
+    std::array<Batch, kTriangleSize<kDim, kOrder>> input;
+    for (size_t m = 0; m < input.size(); ++m) {
+        input[m].resize(kCells);
+        for (size_t cell = 0; cell < kCells; ++cell) {
+            input[m][cell] = std::cos((m + 1) * (cell + 1));
+        }
+    }
+    auto const original = input;
+    auto const output = dgSynthesize<Batch, kDim, kOrder>(input);
+    for (size_t i = 0; i < output.size(); ++i) {
+        ASSERT_EQ(output[i].size(), kCells);
+        for (size_t cell = 0; cell < kCells; ++cell) {
+            double expected = 0;
+            for (size_t m = 0; m < modes.size(); ++m) {
+                expected += original[m][cell] * TestFixture::basis(i, modes[m], false);
+            }
+            EXPECT_NEAR(output[i][cell], expected, kTolerance)
+                << "node " << i << " cell " << cell;
+        }
+    }
+    for (size_t m = 0; m < input.size(); ++m) {
+        EXPECT_TRUE((input[m] == original[m]).min());
+    }
+}
+
 TYPED_TEST(Dg, ProjectionOfEveryNode) {
     constexpr int kDim = TypeParam::kDim;
     constexpr int kOrder = TypeParam::kOrder;

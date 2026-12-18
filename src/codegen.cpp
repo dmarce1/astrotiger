@@ -711,10 +711,31 @@ std::string fmaDeclarations() {
     return indent + "using std::fma;\n" + (indent + "using math::fma;\n");
 }
 
-std::string analysisProduct(std::vector<std::string>& outputs, Matrix const& A,
-    std::vector<std::string> const& inputs, int order, bool firstStage) {
-    // The constant test (linear for a weak derivative) touches every node on its line.
-    // Higher test modes on that line have the same first column after total-degree packing.
+std::string batchDispatch(std::string const& functionName, int outputSize) {
+    std::string code = "#if __has_include(<experimental/simd>)\n";
+    code += indent + "if constexpr (std::is_same_v<T, std::valarray<double>> || "
+                     "std::is_same_v<T, std::valarray<float>>) {\n";
+    // Keep SIMD FMA helpers inline even in the largest generated kernels.
+    code += indent + "    return dg_detail::transformBatch<" + std::to_string(outputSize) +
+        ">(input, [] [[gnu::flatten]] (auto const& x) { return " + functionName + "(x); });\n";
+    code += indent + "}\n";
+    code += "#endif\n";
+    return code;
+}
+
+// Overwrite (a, b) with (a-b, a+b) without a temporary.
+std::string differenceAndSum(std::string const& a, std::string const& b) {
+    std::string code = indent + a + " = " + a + " - " + b + ";\n";
+    code += indent + b + " = fma(U(2), " + b + ", " + a + ");\n";
+    return code;
+}
+
+enum class ParityStage { analyzeInput, analyzeBuffer, synthesize };
+
+std::string parityProduct(std::vector<std::string>& outputs, Matrix const& A,
+    std::vector<std::string> const& inputs, int order, ParityStage stage) {
+    // Rows on a line share their first nonzero column after total-degree packing.
+    // This is the first Gauss node in analysis and the constant mode in synthesis.
     std::map<size_t, std::vector<size_t>> lines;
     for (size_t row = 0; row < A.size(); ++row) {
         auto const first = std::find_if(A[row].begin(), A[row].end(),
@@ -729,27 +750,48 @@ std::string analysisProduct(std::vector<std::string>& outputs, Matrix const& A,
 
     std::string code;
     for (auto const& [first, rows] : lines) {
-        std::vector<size_t> nodes;
+        std::vector<size_t> columns;
         for (size_t i = first; i < inputs.size(); ++i) {
             if (std::abs(A[rows.front()][i]) >= kTiny) {
-                nodes.push_back(i);
+                columns.push_back(i);
             }
         }
-        assert(int(nodes.size()) == order);
+        assert(int(stage == ParityStage::synthesize ? rows.size() : columns.size()) == order);
         std::vector<std::string> x, y;
-        for (auto i : nodes) {
+        for (auto i : columns) {
             x.push_back(inputs[i]);
         }
-        auto weights = createMatrix(rows.size(), order);
+        auto weights = createMatrix(rows.size(), columns.size());
         for (size_t r = 0; r < rows.size(); ++r) {
             y.push_back(outputs[rows[r]]);
-            for (int i = 0; i < order; ++i) {
-                weights[r][i] = A[rows[r]][nodes[i]];
+            for (size_t i = 0; i < columns.size(); ++i) {
+                weights[r][i] = A[rows[r]][columns[i]];
             }
         }
 
-        // A line with at most two modes uses each parity only once.
-        if (rows.size() > 2) {
+        std::string combine;
+        if (stage == ParityStage::synthesize) {
+            // Keep copies and single FMAs on short lines. Otherwise store the even
+            // and odd contributions in the slots for -x and +x, respectively.
+            if (x.size() > 2) {
+                for (int i = 0; i < order / 2; ++i) {
+                    int const j = order - 1 - i;
+                    for (size_t k = 0; k < x.size(); ++k) {
+                        weights[k % 2 == 0 ? j : i][k] = 0;
+                    }
+                    if (x.size() == 3) {
+                        // A single odd term can be fused directly into both results.
+                        auto const c = getConstant(weights[j][1]);
+                        combine += indent + y[j] + " = fma(" + c + ", " + x[1] + ", " + y[i] + ");\n";
+                        combine += indent + y[i] + " = fma(-" + c + ", " + x[1] + ", " + y[i] + ");\n";
+                        y[j].clear();
+                    } else {
+                        combine += differenceAndSum(y[i], y[j]);
+                    }
+                }
+            }
+        } else if (rows.size() > 2) {
+            bool const firstStage = stage == ParityStage::analyzeInput;
             for (int i = 0; i < order / 2; ++i) {
                 int const j = order - 1 - i;
                 auto const even = firstStage ? "parity[" + std::to_string(i) + "]" : x[i];
@@ -758,9 +800,7 @@ std::string analysisProduct(std::vector<std::string>& outputs, Matrix const& A,
                     code += indent + even + " = " + x[i] + " + " + x[j] + ";\n";
                     code += indent + odd + " = " + x[j] + " - " + x[i] + ";\n";
                 } else {
-                    // In place: (l, r) -> (l, r-l) -> (2*l+(r-l), r-l).
-                    code += indent + odd + " = " + odd + " - " + even + ";\n";
-                    code += indent + even + " = fma(U(2), " + even + ", " + odd + ");\n";
+                    code += differenceAndSum(odd, even);
                 }
                 x[i] = even;
                 x[j] = odd;
@@ -772,6 +812,7 @@ std::string analysisProduct(std::vector<std::string>& outputs, Matrix const& A,
             }
         }
         code += matrixVectorProduct(y, weights, x);
+        code += combine;
     }
     return code;
 }
@@ -841,7 +882,8 @@ std::string generateAnalyze(int dimCount, int modeCount, int derivDim = -1) {
         } else {
             outputs = generateVariableNames("output", outCount);
         }
-        deferredCode += reuseParity ? analysisProduct(outputs, A, inputs, modeCount, dim == 0)
+        auto const stage = dim == 0 ? ParityStage::analyzeInput : ParityStage::analyzeBuffer;
+        deferredCode += reuseParity ? parityProduct(outputs, A, inputs, modeCount, stage)
                                     : matrixVectorProduct(outputs, A, inputs);
     }
 
@@ -852,14 +894,7 @@ std::string generateAnalyze(int dimCount, int modeCount, int derivDim = -1) {
     int const bufferSize = elementCount(deferredCode, "buffer");
     int const outputSize = elementCount(deferredCode, "output");
     if (reuseParity) {
-        hppCode += "#if __has_include(<experimental/simd>)\n";
-        hppCode += indent + "if constexpr (std::is_same_v<T, std::valarray<double>> || "
-                            "std::is_same_v<T, std::valarray<float>>) {\n";
-        // Keep SIMD FMA helpers inline even in the largest generated kernels.
-        hppCode += indent + "    return dg_detail::analyzeBatch<" + std::to_string(outputSize) +
-            ">(input, [] [[gnu::flatten]] (auto const& x) { return " + functionName + "(x); });\n";
-        hppCode += indent + "}\n";
-        hppCode += "#endif\n";
+        hppCode += batchDispatch(functionName, outputSize);
     }
     hppCode += getConstant.getCode();
     getConstant.reset();
@@ -933,6 +968,9 @@ std::string generateSynthesize(int dimensionCount, int modeCount) {
     if (modeCount > 1) {
         hppCode += indent + "using U = typename ElementType<T>::type;\n";
     }
+    if (modeCount > 2) {
+        hppCode += batchDispatch(functionName, outCount);
+    }
     if (dimensionCount > 1) {
         hppCode += indent + genArray("T", bufferSize) + " buffer;\n";
     }
@@ -952,7 +990,9 @@ std::string generateSynthesize(int dimensionCount, int modeCount) {
             outputs = generateVariableNames("output", outCount);
             hppCode += indent + genArray("T", A.size()) + " output;\n";
         }
-        deferredCode += matrixVectorProduct(outputs, A, inputs);
+        deferredCode += modeCount > 2
+            ? parityProduct(outputs, A, inputs, modeCount, ParityStage::synthesize)
+            : matrixVectorProduct(outputs, A, inputs);
     }
     hppCode += std::string(getConstant.getCode());
     getConstant.reset();
