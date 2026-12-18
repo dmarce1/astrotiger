@@ -45,34 +45,34 @@ endif()
 # ------------------------------------------------------------------------------
 set(astrotiger_src
   src/main.cpp
-  src/Constants.cpp
-  src/Options.cpp
-  src/Util.cpp
-  src/Radiation.cpp
+  src/constants.cpp
+  src/options.cpp
+  src/util.cpp
+  src/radiation.cpp
 )
 
 set(astrotiger_header
-   include/Constants.hpp
-   include/ContainerArithmetic.hpp
-   include/Definitions.hpp
-   include/EulerState.hpp
-   include/Face.hpp
-   include/Hdf5.hpp
-   include/HyperSubgrid.hpp
-   include/Indent.hpp
-   include/Matrix.hpp
-   include/MultiIndex.hpp
-   include/Octogrid.hpp
-   include/Options.hpp
-   include/Radiation.hpp
-   include/RadiationState.hpp
-   include/Range.hpp
-   include/Real.hpp
-   include/RungeKutta.hpp
-   include/SodShockTube.hpp
-   include/Symbolic.hpp
-   include/TriIndex.hpp
-   include/Util.hpp
+   include/constants.hpp
+   include/container_arithmetic.hpp
+   include/definitions.hpp
+   include/euler_state.hpp
+   include/face.hpp
+   include/hdf5.hpp
+   include/hyper_subgrid.hpp
+   include/indent.hpp
+   include/matrix.hpp
+   include/multi_index.hpp
+   include/octogrid.hpp
+   include/options.hpp
+   include/radiation.hpp
+   include/radiation_state.hpp
+   include/range.hpp
+   include/real.hpp
+   include/runge_kutta.hpp
+   include/sod_shock_tube.hpp
+   include/symbolic.hpp
+   include/tri_index.hpp
+   include/util.hpp
 )
 
 
@@ -81,10 +81,10 @@ set(astrotiger_header
 # ------------------------------------------------------------------------------
 add_executable(codegen
   src/codegen.cpp
-  src/Util.cpp
-  include/Definitions.hpp
-  include/Indent.hpp
-  include/Util.hpp
+  src/util.cpp
+  include/definitions.hpp
+  include/indent.hpp
+  include/util.hpp
 )
 
 target_include_directories(codegen PRIVATE
@@ -112,7 +112,7 @@ target_link_options(codegen PUBLIC
 # ------------------------------------------------------------------------------
 set(GENERATED_SOURCE_DIR ${CMAKE_BINARY_DIR}/generated_source)
 file(MAKE_DIRECTORY ${GENERATED_SOURCE_DIR})
-set(GENERATED_DG_TRANSFORMS "${GENERATED_SOURCE_DIR}/dgTransforms.hpp")
+set(GENERATED_DG_TRANSFORMS "${GENERATED_SOURCE_DIR}/dg_transforms.hpp")
 
 add_custom_command(
   OUTPUT  "${GENERATED_DG_TRANSFORMS}"
@@ -168,8 +168,8 @@ if(BUILD_TESTING)
     tests/test_grid.cpp
     tests/test_subgrid.cpp
     tests/test_physics.cpp
-    src/Radiation.cpp
-    src/Constants.cpp
+    src/radiation.cpp
+    src/constants.cpp
   )
   target_link_libraries(astrotiger_tests PRIVATE HPX::hpx HDF5::HDF5 stdc++_libbacktrace)
   foreach(target dg_tests astrotiger_tests)

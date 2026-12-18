@@ -8,7 +8,7 @@
 
 #include <gtest/gtest.h>
 
-#include "dgTransforms.hpp"
+#include "dg_transforms.hpp"
 
 namespace {
 
@@ -33,7 +33,7 @@ Point gaussPoint(int order, int i) {
     }
     double const outer = i == 0 || i == 3 ? 1.0 : -1.0;
     return {sign * std::sqrt((3 + outer * 2 * std::sqrt(1.2)) / 7),
-            (18 - outer * std::sqrt(30.0)) / 36};
+        (18 - outer * std::sqrt(30.0)) / 36};
 }
 
 double legendre(int degree, double x, bool derivative) {
@@ -45,7 +45,7 @@ double legendre(int degree, double x, bool derivative) {
 
 // Enumerate weak compositions in increasing degree and lexicographic order.
 // No production mode or tensor index conversions enter the reference.
-template<int dimensions, int order>
+template <int dimensions, int order>
 auto referenceModes() {
     std::vector<std::array<int, dimensions>> modes;
     std::array<int, dimensions> powers{};
@@ -67,20 +67,20 @@ auto referenceModes() {
     return modes;
 }
 
-template<int dimensions, int order>
+template <int dimensions, int order>
 struct Shape {
     static constexpr int kDim = dimensions;
     static constexpr int kOrder = order;
 };
 
-template<typename Config>
+template <typename Config>
 class Dg : public testing::Test {
 public:
     static constexpr int kDim = Config::kDim;
     static constexpr int kOrder = Config::kOrder;
-    using Nodes = std::array<double, squareSize<kDim, kOrder>>;
-    using Modes = std::array<double, triangleSize<kDim, kOrder>>;
-    using FaceModes = std::array<double, triangleSize<kDim - 1, kOrder>>;
+    using Nodes = std::array<double, kSquareSize<kDim, kOrder>>;
+    using Modes = std::array<double, kTriangleSize<kDim, kOrder>>;
+    using FaceModes = std::array<double, kTriangleSize<kDim - 1, kOrder>>;
     using Powers = std::array<int, kDim>;
 
     static auto point(int node) {
@@ -106,22 +106,21 @@ public:
 };
 
 struct ShapeName {
-    template<typename Config>
+    template <typename Config>
     static std::string GetName(int) {
         return "D" + std::to_string(Config::kDim) + "Order" + std::to_string(Config::kOrder);
     }
 };
 
-using Shapes = testing::Types<Shape<1, 1>, Shape<1, 2>, Shape<1, 3>, Shape<1, 4>,
-                              Shape<2, 1>, Shape<2, 2>, Shape<2, 3>, Shape<2, 4>,
-                              Shape<3, 1>, Shape<3, 2>, Shape<3, 3>, Shape<3, 4>>;
+using Shapes = testing::Types<Shape<1, 1>, Shape<1, 2>, Shape<1, 3>, Shape<1, 4>, Shape<2, 1>,
+    Shape<2, 2>, Shape<2, 3>, Shape<2, 4>, Shape<3, 1>, Shape<3, 2>, Shape<3, 3>, Shape<3, 4>>;
 TYPED_TEST_SUITE(Dg, Shapes, ShapeName);
 
 TYPED_TEST(Dg, ModeEnumeration) {
     constexpr int kDim = TypeParam::kDim;
     constexpr int kOrder = TypeParam::kOrder;
     auto const modes = referenceModes<kDim, kOrder>();
-    ASSERT_EQ(modes.size(), (triangleSize<kDim, kOrder>));
+    ASSERT_EQ(modes.size(), (kTriangleSize<kDim, kOrder>) );
     for (size_t m = 0; m < modes.size(); ++m) {
         EXPECT_EQ((flatToTriangular<kDim, kOrder>(m)), modes[m]);
         EXPECT_EQ((triangularToFlat<kDim, kOrder>(modes[m])), m);
@@ -131,7 +130,7 @@ TYPED_TEST(Dg, ModeEnumeration) {
 TYPED_TEST(Dg, QuadratureCoordinates) {
     constexpr int kDim = TypeParam::kDim;
     constexpr int kOrder = TypeParam::kOrder;
-    for (int i = 0; i < squareSize<kDim, kOrder>; ++i) {
+    for (int i = 0; i < kSquareSize<kDim, kOrder>; ++i) {
         auto const actual = getQuadraturePoint<double, kDim, kOrder>(i);
         for (int d = 0; d < kDim; ++d) {
             EXPECT_NEAR(actual[d], TestFixture::point(i)[d].x, kTolerance);
@@ -158,7 +157,7 @@ TYPED_TEST(Dg, ProjectionOfEveryNode) {
     constexpr int kDim = TypeParam::kDim;
     constexpr int kOrder = TypeParam::kOrder;
     auto const modes = referenceModes<kDim, kOrder>();
-    for (int i = 0; i < squareSize<kDim, kOrder>; ++i) {
+    for (int i = 0; i < kSquareSize<kDim, kOrder>; ++i) {
         typename TestFixture::Nodes input{};
         input[i] = 1;
         auto const output = dgAnalyze<double, kDim, kOrder>(input);
@@ -174,7 +173,7 @@ TYPED_TEST(Dg, WeakDerivativeInEachDirection) {
     constexpr int kOrder = TypeParam::kOrder;
     auto const lower = referenceModes<kDim, kOrder - 1>();
     for (int d = 0; d < kDim; ++d) {
-        for (int i = 0; i < squareSize<kDim, kOrder>; ++i) {
+        for (int i = 0; i < kSquareSize<kDim, kOrder>; ++i) {
             typename TestFixture::Nodes input{};
             input[i] = 1;
             auto const output = dgAnalyzeDerivative<double, kDim, kOrder>(d, input);
@@ -202,9 +201,11 @@ TYPED_TEST(Dg, TracesAndMassWeightedLiftsOnAllFaces) {
             auto const trace = dgTrace<double, kDim, kOrder>(face, volume);
             int const n = modes[m][normal];
             auto tangential = modes[m];
-            std::rotate(tangential.begin() + normal, tangential.begin() + normal + 1, tangential.end());
+            std::rotate(
+                tangential.begin() + normal, tangential.begin() + normal + 1, tangential.end());
             for (size_t j = 0; j < surface.size(); ++j) {
-                bool const match = std::equal(surface[j].begin(), surface[j].end(), tangential.begin());
+                bool const match =
+                    std::equal(surface[j].begin(), surface[j].end(), tangential.begin());
                 double const expected = match ? legendre(n, face % 2 ? 1 : -1, false) : 0;
                 EXPECT_NEAR(trace[j], expected, kTolerance);
                 typename TestFixture::FaceModes boundary{};
@@ -240,9 +241,10 @@ TYPED_TEST(Dg, ConstantFluxHasZeroResidual) {
             }
         }
         for (size_t m = 0; m < volume.size(); ++m) {
-            EXPECT_NEAR(volume[m], upper[m] - lower[m], kTolerance) << "axis " << d << " mode " << m;
+            EXPECT_NEAR(volume[m], upper[m] - lower[m], kTolerance)
+                << "axis " << d << " mode " << m;
         }
     }
 }
 
-} // namespace
+}    // namespace

@@ -6,15 +6,16 @@
 #include <gtest/gtest.h>
 #include <hpx/hpx_init.hpp>
 
-#include "HyperSubgrid.hpp"
-#include "RungeKutta.hpp"
+#include "hyper_subgrid.hpp"
+#include "runge_kutta.hpp"
 
 namespace {
 
 constexpr int kWidth = 4;
 
-template<int dimensions, int order>
-using Grid = HyperSubgrid<double, dimensions, kWidth, order, typename RungeKutta<double, order>::type, EulerStateHLLC>;
+template <int dimensions, int order>
+using Grid = HyperSubgrid<double, dimensions, kWidth, order,
+    typename RungeKutta<double, order>::type, EulerStateHLLC>;
 
 TEST(Subgrid, CellCentersSpanTheDomain) {
     Grid<2, 1> grid;
@@ -28,7 +29,7 @@ TEST(Subgrid, CellCentersSpanTheDomain) {
     EXPECT_EQ(count, kWidth * kWidth);
 }
 
-template<int dimensions, int order>
+template <int dimensions, int order>
 void checkUniformStep() {
     using Mesh = Grid<dimensions, order>;
     Mesh grid;
@@ -48,7 +49,8 @@ void checkUniformStep() {
     for (int field = 0; field < state.fieldCount(); ++field) {
         for (size_t m = 0; m < padded[field].size(); ++m) {
             for (double value : padded[field][m]) {
-                EXPECT_NEAR(value, m ? 0.0 : state[field], 2e-13) << "field " << field << " mode " << m;
+                EXPECT_NEAR(value, m ? 0.0 : state[field], 2e-13)
+                    << "field " << field << " mode " << m;
             }
         }
     }
@@ -96,4 +98,4 @@ TEST(Subgrid, PeriodicRungeKuttaStepsPreserveUniformFlowAndConserveSodTotals) {
     EXPECT_EQ(hpx::init(run, 1, argv, params), 0);
 }
 
-} // namespace
+}    // namespace

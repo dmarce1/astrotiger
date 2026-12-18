@@ -1,3 +1,4 @@
+// Check refinement coordinates and serialized HDF5 mesh data.
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -10,22 +11,23 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
-#include "Face.hpp"
-#include "Hdf5.hpp"
-#include "Octogrid.hpp"
+#include "face.hpp"
+#include "hdf5.hpp"
+#include "octogrid.hpp"
 
 namespace {
 
-template<int D>
+template <int dimensions>
 void checkFaceChildren() {
-    for (auto face = Face<D>::begin(); face != Face<D>::end(); ++face) {
-        for (auto child = Child<D - 1>::begin(); child != Child<D - 1>::end(); ++child) {
-            Child<D> const volumeChild(child, face);
+    for (auto face = Face<dimensions>::begin(); face != Face<dimensions>::end(); ++face) {
+        for (auto child = Child<dimensions - 1>::begin(); child != Child<dimensions - 1>::end();
+            ++child) {
+            Child<dimensions> const volumeChild(child, face);
             EXPECT_TRUE(volumeChild.onFace(face));
             EXPECT_FALSE(volumeChild.onFace(face.flip()));
             EXPECT_TRUE(volumeChild.flip(face.dimension()).onFace(face.flip()));
             int tangential = 0;
-            for (int d = 0; d < D; ++d) {
+            for (int d = 0; d < dimensions; ++d) {
                 if (d != face.dimension()) {
                     EXPECT_EQ(volumeChild.direction(d), child.direction(tangential));
                     ++tangential;
@@ -69,11 +71,13 @@ TEST(Grid, ChildrenAppendOneBitPerAxisAtEachLevel) {
     }
 }
 
-template<typename T>
+template <typename T>
 using SingleField = std::array<T, 1>;
 
 struct GridFiles {
-    std::string const name = (std::filesystem::path(testing::TempDir()) / ("astrotiger_grid_" + std::to_string(getpid()) + ".h5")).string();
+    std::string const name = (std::filesystem::path(testing::TempDir()) /
+        ("astrotiger_grid_" + std::to_string(getpid()) + ".h5"))
+                                 .string();
     ~GridFiles() {
         std::error_code ec;
         std::filesystem::remove(name, ec);
@@ -81,52 +85,51 @@ struct GridFiles {
     }
 };
 
-template<typename T, int D>
+template <typename T, int dimensions>
 void checkGridOutput() {
-    constexpr int n = 2;
-    constexpr int modes = D + 1;
-    constexpr int cells = ipow(n, D);
-    constexpr T h = T(0x1p-24);
-    SingleField<std::array<std::valarray<T>, modes>> data;
-    for (int m = 0; m < modes; ++m) {
-        data[0][m].resize(cells);
-        for (int i = 0; i < cells; ++i) {
+    constexpr int kN = 2;
+    constexpr int kModes = dimensions + 1;
+    constexpr int kCells = ipow(kN, dimensions);
+    constexpr T kH = T(0x1p-24);
+    SingleField<std::array<std::valarray<T>, kModes>> data;
+    for (int m = 0; m < kModes; ++m) {
+        data[0][m].resize(kCells);
+        for (int i = 0; i < kCells; ++i) {
             data[0][m][i] = T(100 * m + i);
         }
     }
 
     GridFiles const files;
-    writeHdf5<T, D, n, 2, SingleField>(files.name, h, data, {"rho"});
+    writeHdf5<T, dimensions, kN, 2, SingleField>(files.name, kH, data, {"rho"});
     H5::H5File const output(files.name, H5F_ACC_RDONLY);
-    auto const checkDataset = [&](std::string const &name, int width, auto expected) {
+    auto const checkDataset = [&](std::string const& name, int width, auto expected) {
         SCOPED_TRACE(name);
         auto const dataset = output.openDataSet(name);
         auto const space = dataset.getSpace();
-        ASSERT_EQ(space.getSimpleExtentNdims(), D);
-        std::array<hsize_t, D> dims;
+        ASSERT_EQ(space.getSimpleExtentNdims(), dimensions);
+        std::array<hsize_t, dimensions> dims;
         space.getSimpleExtentDims(dims.data());
         for (auto const extent : dims) {
             ASSERT_EQ(extent, width);
         }
         EXPECT_EQ(dataset.getTypeClass(), H5T_FLOAT);
         EXPECT_EQ(dataset.getDataType().getSize(), sizeof(T));
-        std::vector<double> values(ipow(width, D));
+        std::vector<double> values(ipow(width, dimensions));
         dataset.read(values.data(), H5::PredType::NATIVE_DOUBLE);
         for (int i = 0; i < int(values.size()); ++i) {
             EXPECT_EQ(values[i], expected(i)) << "offset " << i;
         }
     };
-    for (int d = 0; d < D; ++d) {
-        checkDataset(std::string(1, 'x' + d), n + 1, [=](int i) {
-            return ((i / ipow(n + 1, d)) % (n + 1)) * h;
-        });
+    for (int d = 0; d < dimensions; ++d) {
+        checkDataset(std::string(1, 'x' + d), kN + 1,
+            [=](int i) { return ((i / ipow(kN + 1, d)) % (kN + 1)) * kH; });
     }
-    for (int m = 0; m < modes; ++m) {
-        checkDataset("rho_" + std::to_string(m), n, [=](int i) {
+    for (int m = 0; m < kModes; ++m) {
+        checkDataset("rho_" + std::to_string(m), kN, [=](int i) {
             int source = 0;
-            for (int d = 0; d < D; ++d) {
-                source = n * source + i % n;
-                i /= n;
+            for (int d = 0; d < dimensions; ++d) {
+                source = kN * source + i % kN;
+                i /= kN;
             }
             return 100 * m + source;
         });
@@ -138,10 +141,10 @@ void checkGridOutput() {
     while (std::getline(metadata, line)) {
         if (line.find("Format=\"XML\"") != std::string::npos) {
             std::istringstream values(line.substr(line.find('>') + 1));
-            for (int d = 0; d < D; ++d) {
+            for (int d = 0; d < dimensions; ++d) {
                 T value;
                 ASSERT_TRUE(values >> value);
-                EXPECT_EQ(value, rows == 0 ? T(0) : h);
+                EXPECT_EQ(value, rows == 0 ? T(0) : kH);
             }
             ++rows;
         }
@@ -157,4 +160,4 @@ TEST(GridOutput, DoubleNodesAndCellModesInThreeDimensions) {
     checkGridOutput<double, 3>();
 }
 
-} // namespace
+}    // namespace

@@ -1,0 +1,892 @@
+// Fixed-size matrix arithmetic, factorizations and linear solves.
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cmath>
+#include <cstddef>
+#include <iomanip>
+#include <iostream>
+#include <stacktrace>
+#include <string>
+#include <type_traits>
+
+#include "container_arithmetic.hpp"
+
+template <typename Type, int rows, int columns>
+struct Matrix;
+
+template <typename Type, int matrixSize>
+using SquareMatrix = Matrix<Type, matrixSize, matrixSize>;
+
+template <typename Type, int matrixSize>
+struct DiagonalMatrix;
+
+template <typename T>
+struct IsMatrix {
+    static constexpr bool value = false;
+};
+
+template <typename T, int rows, int columns>
+struct IsMatrix<Matrix<T, rows, columns>> {
+    static constexpr bool value = true;
+};
+
+template <typename T, int extent>
+struct IsMatrix<SquareMatrix<T, extent>> {
+    static constexpr bool value = true;
+};
+
+template <typename T, int extent>
+struct IsMatrix<DiagonalMatrix<T, extent>> {
+    static constexpr bool value = true;
+};
+
+template <typename T>
+struct IsSquareMatrix {
+    static constexpr bool value = false;
+};
+
+template <typename T, int extent>
+struct IsSquareMatrix<SquareMatrix<T, extent>> {
+    static constexpr bool value = true;
+};
+
+template <typename Type, int rows, int columns>
+struct Matrix {
+    static constexpr size_t size() {
+        return columns * rows;
+    }
+    static constexpr size_t rowCount() {
+        return rows;
+    }
+    static constexpr size_t columnCount() {
+        return columns;
+    }
+
+    constexpr Matrix() {}
+
+    constexpr Matrix(std::array<std::array<Type, columns>, rows> const& initList)
+      : values_{} {
+        for (int n = 0; n < rows; n++) {
+            for (int m = 0; m < columns; m++) {
+                (*this)(n, m) = initList[n][m];
+            }
+        }
+    }
+
+    constexpr Matrix(std::initializer_list<Type> initList) {
+        int i = 0;
+        for (auto const& v : initList) {
+            values_[i++] = v;
+        }
+    }
+
+    constexpr Matrix(std::initializer_list<std::initializer_list<Type>> init) {
+        int i = 0;
+        for (auto const& row : init) {
+            for (auto const& val : row) {
+                values_[i++] = val;
+            }
+        }
+    }
+
+    constexpr Matrix(Type const& init)
+      : values_{} {
+        for (size_t i = 0; i < size(); i++) {
+            values_[i] = init;
+        }
+    }
+
+    constexpr Matrix(Matrix const& other)
+      : values_(other.values_) {}
+    constexpr Matrix(Matrix&& other)
+      : values_(std::move(other.values_)) {}
+
+    constexpr Matrix& operator=(Matrix const& other) {
+        values_ = other.values_;
+        return *this;
+    }
+    constexpr Matrix& operator=(Matrix&& other) {
+        values_ = std::move(other.values_);
+        return *this;
+    }
+
+    constexpr Type& operator()(int n, int m) {
+        return values_[n * columns + m];
+    }
+    constexpr Type const& operator()(int n, int m) const {
+        return values_[n * columns + m];
+    }
+
+    constexpr Matrix& operator+=(Matrix const& A) {
+        *this = *this + A;
+        return *this;
+    }
+    constexpr Matrix& operator-=(Matrix const& A) {
+        *this = *this - A;
+        return *this;
+    }
+    constexpr Matrix& operator*=(Type const& a) {
+        *this = *this * a;
+        return *this;
+    }
+    constexpr Matrix& operator/=(Type const& a) {
+        *this = *this / a;
+        return *this;
+    }
+
+    constexpr Matrix operator*(Type const& a) const {
+        Matrix B;
+        for (size_t k = 0; k < size(); k++) {
+            B.values_[k] = a * values_[k];
+        }
+        return B;
+    }
+
+    constexpr Matrix operator/(Type const& a) const {
+        Matrix B;
+        for (size_t k = 0; k < size(); k++) {
+            B.values_[k] = values_[k] / a;
+        }
+        return B;
+    }
+
+    constexpr Matrix operator+() const {
+        return *this;
+    }
+    constexpr Matrix operator-() const {
+        Matrix B;
+        for (size_t k = 0; k < size(); k++) {
+            B.values_[k] = -values_[k];
+        }
+        return B;
+    }
+
+    constexpr Matrix operator+(Matrix const& A) const {
+        Matrix B;
+        for (size_t k = 0; k < size(); k++) {
+            B.values_[k] = values_[k] + A.values_[k];
+        }
+        return B;
+    }
+
+    constexpr Matrix operator-(Matrix const& A) const {
+        Matrix B;
+        for (size_t k = 0; k < size(); k++) {
+            B.values_[k] = values_[k] - A.values_[k];
+        }
+        return B;
+    }
+
+    constexpr bool operator==(Matrix const& A) const {
+        return values_ == A.values_;
+    }
+    constexpr bool operator!=(Matrix const& A) const {
+        return !(*this == A);
+    }
+
+    static constexpr Matrix identity()
+        requires(rows == columns)
+    {
+        Matrix I;
+        for (int n = 0; n < rows; n++) {
+            for (int m = 0; m < columns; m++) {
+                I(n, m) = Type(n == m);
+            }
+        }
+        return I;
+    }
+
+    static constexpr Matrix zero() {
+        Matrix Z;
+        std::fill(Z.begin(), Z.end(), Type(0));
+        return Z;
+    }
+
+    friend Matrix operator*(Type const& a, Matrix const& B) {
+        return B * a;
+    }
+
+    constexpr auto begin() {
+        return values_.begin();
+    }
+    constexpr auto end() {
+        return values_.end();
+    }
+    constexpr auto begin() const {
+        return values_.begin();
+    }
+    constexpr auto end() const {
+        return values_.end();
+    }
+
+private:
+    std::array<Type, size()> values_;    // Matrix entries in row-major order.
+};
+
+template <typename Type, int rows>
+struct Matrix<Type, rows, 1> {
+    static constexpr size_t size() {
+        return rows;
+    }
+    static constexpr size_t rowCount() {
+        return rows;
+    }
+    static constexpr size_t columnCount() {
+        return 1;
+    }
+
+    constexpr Matrix()
+      : values_{} {}
+    constexpr Matrix(Type const& init)
+      : values_{} {
+        std::fill(begin(), end(), init);
+    }
+    constexpr Matrix(std::initializer_list<Type> initList)
+      : values_{} {
+        std::copy(initList.begin(), initList.end(), begin());
+    }
+    constexpr Matrix(Matrix const& other)
+      : values_(other.values_) {}
+    constexpr Matrix(Matrix&& other)
+      : values_(std::move(other.values_)) {}
+
+    constexpr Matrix& operator=(Matrix const& other) {
+        values_ = other.values_;
+        return *this;
+    }
+    constexpr Matrix& operator=(Matrix&& other) {
+        values_ = std::move(other.values_);
+        return *this;
+    }
+
+    constexpr Type& operator()(int n, int m) {
+        assert(m == 0);
+        return (*this)(n);
+    }
+    constexpr Type const& operator()(int n, int m) const {
+        assert(m == 0);
+        return (*this)(n);
+    }
+
+    constexpr Type& operator()(int n) {
+        return values_[n];
+    }
+    constexpr Type const& operator()(int n) const {
+        return values_[n];
+    }
+
+    constexpr Matrix& operator+=(Matrix const& A) {
+        return *this = *this + A;
+    }
+    constexpr Matrix& operator-=(Matrix const& A) {
+        return *this = *this - A;
+    }
+    constexpr Matrix& operator*=(Type const& a) {
+        return *this = *this * a;
+    }
+    constexpr Matrix& operator/=(Type const& a) {
+        return *this = *this / a;
+    }
+
+    constexpr Matrix operator*(Type const& a) const {
+        Matrix B;
+        for (size_t k = 0; k < size(); k++) {
+            B.values_[k] = a * values_[k];
+        }
+        return B;
+    }
+    constexpr Matrix operator/(Type const& a) const {
+        Matrix B;
+        typename ElementType<Type>::type const one(1);
+        Type const aInv = one / a;
+        for (size_t k = 0; k < size(); k++) {
+            B.values_[k] = aInv * values_[k];
+        }
+        return B;
+    }
+
+    constexpr Matrix operator+() const {
+        return *this;
+    }
+    constexpr Matrix operator-() const {
+        Matrix B;
+        for (size_t k = 0; k < size(); k++) {
+            B.values_[k] = -values_[k];
+        }
+        return B;
+    }
+    constexpr Matrix operator+(Matrix const& A) const {
+        Matrix B;
+        for (size_t k = 0; k < size(); k++) {
+            B.values_[k] = values_[k] + A.values_[k];
+        }
+        return B;
+    }
+    constexpr Matrix operator-(Matrix const& A) const {
+        Matrix B;
+        for (size_t k = 0; k < size(); k++) {
+            B.values_[k] = values_[k] - A.values_[k];
+        }
+        return B;
+    }
+
+    constexpr bool operator==(Matrix const& A) const {
+        return values_ == A.values_;
+    }
+    constexpr bool operator!=(Matrix const& A) const {
+        return !(*this == A);
+    }
+
+    static constexpr Matrix zero() {
+        Matrix Z;
+        std::fill(Z.begin(), Z.end(), Type(0));
+        return Z;
+    }
+
+    friend constexpr Matrix operator*(Type const& a, Matrix const& B) {
+        return B * a;
+    }
+
+    constexpr auto begin() {
+        return values_.begin();
+    }
+    constexpr auto end() {
+        return values_.end();
+    }
+    constexpr auto begin() const {
+        return values_.begin();
+    }
+    constexpr auto end() const {
+        return values_.end();
+    }
+
+    constexpr auto* data() {
+        return values_.data();
+    }
+    constexpr auto const* data() const {
+        return values_.data();
+    }
+
+private:
+    std::array<Type, size()> values_;    // The single column of this matrix.
+};
+
+template <typename Type>
+struct Matrix<Type, 1, 1> {
+    static constexpr size_t rowCount() {
+        return 1;
+    }
+    static constexpr size_t columnCount() {
+        return 1;
+    }
+
+    constexpr Matrix() = default;
+    constexpr Matrix(std::initializer_list<Type> const& init)
+      : value_(*init.begin()) {}
+    constexpr Matrix(Type const& v)
+      : value_(v) {}
+    constexpr Matrix(Matrix const& o)
+      : value_(o.value_) {}
+    constexpr Matrix(Matrix&& o)
+      : value_(std::move(o.value_)) {}
+
+    constexpr Matrix& operator=(Matrix const& o) {
+        value_ = o.value_;
+        return *this;
+    }
+    constexpr Matrix& operator=(Matrix&& o) {
+        value_ = std::move(o.value_);
+        return *this;
+    }
+
+    static constexpr size_t size() {
+        return 1;
+    }
+
+    constexpr Type& operator()(int, int) {
+        return value_;
+    }
+    constexpr Type const& operator()(int, int) const {
+        return value_;
+    }
+
+    constexpr Type& operator()(int) {
+        return value_;
+    }
+    constexpr Type const& operator()(int) const {
+        return value_;
+    }
+
+    constexpr operator Type() const {
+        return value_;
+    }
+    constexpr operator Type&() {
+        return value_;
+    }
+
+    constexpr Matrix& operator+=(Matrix const& A) {
+        return *this = *this + A;
+    }
+    constexpr Matrix& operator-=(Matrix const& A) {
+        return *this = *this - A;
+    }
+    constexpr Matrix& operator*=(Type const& a) {
+        return *this = *this * a;
+    }
+    constexpr Matrix& operator/=(Type const& a) {
+        return *this = *this / a;
+    }
+
+    constexpr Matrix operator*(Type const& a) const {
+        Matrix B;
+        B.value_ = a * value_;
+        return B;
+    }
+    constexpr Matrix operator/(Type const& a) const {
+        typename ElementType<Type>::type const one(1);
+        Matrix B;
+        B.value_ = (one / a) * value_;
+        return B;
+    }
+
+    constexpr Matrix operator+() const {
+        return *this;
+    }
+    constexpr Matrix operator-() const {
+        return Matrix(-value_);
+    }
+
+    constexpr Matrix operator+(Matrix const& A) const {
+        return Matrix(value_ + A.value_);
+    }
+    constexpr Matrix operator-(Matrix const& A) const {
+        return Matrix(value_ - A.value_);
+    }
+
+    constexpr bool operator==(Matrix const& A) const {
+        return value_ == A.value_;
+    }
+    constexpr bool operator!=(Matrix const& A) const {
+        return !(*this == A);
+    }
+
+    friend constexpr Matrix operator*(Type const& a, Matrix const& B) {
+        return B * a;
+    }
+
+    static constexpr Matrix identity() {
+        return Matrix(Type(1));
+    }
+    static constexpr Matrix zero() {
+        return Matrix(Type(0));
+    }
+
+private:
+    Type value_;    // The only entry of the scalar matrix.
+};
+
+template <typename T, int extent, int innerSize, int resultWidth>
+Matrix<T, extent, resultWidth> operator*(
+    Matrix<T, extent, innerSize> const& A, Matrix<T, innerSize, resultWidth> const& B) {
+    Matrix<T, extent, resultWidth> C;
+    for (int n = 0; n < extent; n++) {
+        for (int l = 0; l < resultWidth; l++) {
+            C(n, l) = A(n, 0) * B(0, l);
+            for (int m = 1; m < innerSize; m++) {
+                C(n, l) += A(n, m) * B(m, l);
+            }
+        }
+    }
+    return C;
+}
+
+template <typename Type, int matrixSize>
+SquareMatrix<Type, matrixSize> operator*=(
+    SquareMatrix<Type, matrixSize>& A, SquareMatrix<Type, matrixSize> const& C) {
+    SquareMatrix<Type, matrixSize> B = A;
+    for (int i = 0; i < matrixSize; i++) {
+        for (int j = 0; j < matrixSize; j++) {
+            A(i, j) = B(i, 0) * C(0, j);
+            for (int k = 1; k < matrixSize; k++) {
+                A(i, j) += B(i, k) * C(k, j);
+            }
+        }
+    }
+    return A;
+}
+
+template <typename Type, int rows, int columns>
+auto matrixRow(Matrix<Type, rows, columns> const& A, int r) {
+    Matrix<Type, 1, columns> row;
+    for (int c = 0; c < columns; c++) {
+        row(0, c) = A(r, c);
+    }
+    return row;
+}
+
+template <typename Type, int rows, int columns>
+Matrix<Type, rows, 1> matrixColumn(Matrix<Type, rows, columns> const& A, int c) {
+    Matrix<Type, rows, 1> col;
+    for (int r = 0; r < rows; r++) {
+        col(r, 0) = A(r, c);
+    }
+    return col;
+}
+
+template <typename T, int extent>
+T matrixInverseAndDeterminant(SquareMatrix<T, extent>& A) {
+    constexpr T kZero(0), kOne(1);
+    T det = kOne;
+    auto D = SquareMatrix<T, extent>::identity();
+    for (int i = 0; i < extent; ++i) {
+        T pivot = A(i, i);
+        if (pivot == kZero) {
+            int k = i;
+            do {
+                k++;
+                if (k >= extent) {
+                    std::abort();
+                }
+                pivot = A(k, i);
+            } while (pivot == kZero);
+            bool singular = true;
+            for (int j = 0; j < extent; ++j) {
+                if (A(i, j) != kZero) {
+                    singular = false;
+                }
+                std::swap(A(i, j), A(k, j));
+                std::swap(D(i, j), D(k, j));
+            }
+            det = -det;
+            if (singular) {
+                return kZero;
+            }
+        }
+        T invP = kOne / pivot;
+        for (int j = 0; j < extent; ++j) {
+            A(i, j) *= invP;
+            D(i, j) *= invP;
+        }
+        det *= pivot;
+        for (int r = 0; r < extent; ++r) {
+            if (r == i) {
+                continue;
+            }
+            T f = A(r, i);
+            for (int j = 0; j < extent; ++j) {
+                A(r, j) -= f * A(i, j);
+                D(r, j) -= f * D(i, j);
+            }
+        }
+    }
+    A = D;
+    return det;
+}
+
+template <typename Type, int matrixSize>
+Type matrixTrace(SquareMatrix<Type, matrixSize> const& A) {
+    Type sum = A(0, 0);
+    for (int i = 1; i < matrixSize; i++) {
+        sum += A(i, i);
+    }
+    return sum;
+}
+
+template <typename Type, int rows, int columns>
+constexpr Matrix<Type, columns, rows> matrixTranspose(Matrix<Type, rows, columns> const& B) {
+    Matrix<Type, columns, rows> A;
+    for (int r = 0; r < rows; r++) {
+        for (int c = 0; c < columns; c++) {
+            A(c, r) = B(r, c);
+        }
+    }
+    return A;
+}
+
+template <typename Type, int matrixSize>
+constexpr SquareMatrix<Type, matrixSize - 1> subMatrix(
+    SquareMatrix<Type, matrixSize> const& A, int row, int col) {
+    SquareMatrix<Type, matrixSize - 1> M;
+    for (int r = 0; r < row; r++) {
+        for (int c = 0; c < col; c++) {
+            M(r, c) = A(r, c);
+        }
+        for (int c = col; c < matrixSize - 1; c++) {
+            M(r, c) = A(r, c + 1);
+        }
+    }
+    for (int r = row; r < matrixSize - 1; r++) {
+        for (int c = 0; c < col; c++) {
+            M(r, c) = A(r + 1, c);
+        }
+        for (int c = col; c < matrixSize - 1; c++) {
+            M(r, c) = A(r + 1, c + 1);
+        }
+    }
+    return M;
+}
+
+template <typename T, int extent>
+constexpr T matrixDeterminant(SquareMatrix<T, extent> const& A);
+
+template <typename T, int extent>
+constexpr T matrixCofactor(SquareMatrix<T, extent> const& A, int r, int c) {
+    if constexpr (extent > 1) {
+        if ((r + c) % 2 == 0) {
+            return matrixDeterminant(subMatrix(A, r, c));
+        } else {
+            return -matrixDeterminant(subMatrix(A, r, c));
+        }
+    } else {
+        return A(0, 0);
+    }
+}
+
+template <typename T, int extent>
+constexpr SquareMatrix<T, extent> matrixCofactor(SquareMatrix<T, extent> const& A) {
+    SquareMatrix<T, extent> C;
+    for (int r = 0; r < extent; r++) {
+        for (int c = 0; c < extent; c++) {
+            C(r, c) = matrixCofactor(A, r, c);
+        }
+    }
+    return C;
+}
+
+template <typename T, int extent>
+constexpr T matrixDeterminant(SquareMatrix<T, extent> const& A) {
+    if constexpr (extent > 1) {
+        T sum = A(0, 0) * matrixCofactor(A, 0, 0);
+        for (int c = 1; c < extent; c++) {
+            T cof = matrixCofactor(A, 0, c);
+            T const tmp = A(0, c) * cof;
+            sum += tmp;
+        }
+        return sum;
+    } else {
+        return A(0, 0);
+    }
+}
+
+template <typename T, int extent>
+constexpr SquareMatrix<T, extent> matrixAdjoint(SquareMatrix<T, extent> const& A) {
+    return matrixTranspose(matrixCofactor(A));
+}
+
+template <typename T, int extent>
+constexpr auto matrixInverse(SquareMatrix<T, extent> const& A) {
+    T const det = matrixDeterminant(A);
+    auto const adj = matrixAdjoint(A);
+    return adj / det;
+}
+
+template <typename Type, int blockRows, int blockColumns, int innerSize, int extent>
+Matrix<Type, blockRows * innerSize, blockColumns * extent> matrixKroneckerProduct(
+    Matrix<Type, blockRows, blockColumns> const& A, Matrix<Type, innerSize, extent> const& B) {
+    Matrix<Type, blockRows * innerSize, blockColumns * extent> C;
+    for (int p = 0; p < blockRows; p++) {
+        for (int q = 0; q < blockColumns; q++) {
+            for (int m = 0; m < innerSize; m++) {
+                for (int n = 0; n < extent; n++) {
+                    C(p * innerSize + m, q * extent + n) = A(p, q) * B(m, n);
+                }
+            }
+        }
+    }
+    return C;
+}
+
+template <typename T, int extent>
+void matrixQRDecomposition(
+    SquareMatrix<T, extent> const& A, SquareMatrix<T, extent>& Q, SquareMatrix<T, extent>& R) {
+    T one = T(1);
+    R = A;
+    Q = SquareMatrix<T, extent>::identity();
+    for (int j = 0; j < extent; j++) {
+        for (int i = j + 1; i < extent; i++) {
+            SquareMatrix<T, extent> G = SquareMatrix<T, extent>::identity();
+            T x = R(j, j), y = R(i, j);
+            T inv = one / std::sqrt(x * x + y * y);
+            T c = x * inv, s = -y * inv;
+            G(j, j) = G(i, i) = c;
+            G(i, j) = s;
+            G(j, i) = -s;
+            R = G * R;
+            Q = G * Q;
+        }
+    }
+    Q = matrixTranspose(Q);
+}
+
+template <typename T, int extent>
+constexpr auto matrixLUDecompose(SquareMatrix<T, extent> A) {
+    for (int n = 0; n < extent - 1; n++) {
+        T inv = T(1) / A(n, n);
+        for (int k = n + 1; k < extent; k++) {
+            A(k, n) *= inv;
+        }
+        for (int j = n + 1; j < extent; j++) {
+            for (int k = n + 1; k < extent; k++) {
+                A(k, j) -= A(k, n) * A(n, j);
+            }
+        }
+    }
+    return A;
+}
+
+template <typename T, int extent, int innerSize>
+void matrixLUMultiply(SquareMatrix<T, extent> const& LU, Matrix<T, extent, innerSize>& X) {
+    for (int k = 0; k < extent; k++) {
+        for (int m = 0; m < innerSize; m++) {
+            X(k, m) *= LU(k, k);
+        }
+        for (int j = k + 1; j < extent; j++) {
+            for (int m = 0; m < innerSize; m++) {
+                X(k, m) += LU(k, j) * X(j, m);
+            }
+        }
+    }
+    for (int k = extent - 1; k > 0; k--) {
+        for (int j = 0; j < k; j++) {
+            for (int m = 0; m < innerSize; m++) {
+                X(k, m) += LU(k, j) * X(j, m);
+            }
+        }
+    }
+}
+
+template <typename T, int extent>
+void matrixLURecompose(SquareMatrix<T, extent>& A) {
+    for (int n = extent - 2; n >= 0; n--) {
+        for (int j = n + 1; j < extent; j++) {
+            for (int k = n + 1; k < extent; k++) {
+                A(k, j) += A(k, n) * A(n, j);
+            }
+        }
+        T a = A(n, n);
+        for (int k = n + 1; k < extent; k++) {
+            A(k, n) *= a;
+        }
+    }
+}
+
+template <typename T, int extent>
+struct DiagonalMatrix {
+    constexpr T operator()(int c, int r) const {
+        if (c == r) {
+            return diagonal_[r];
+        } else {
+            return T(0);
+        }
+    }
+    constexpr T& operator()(int c, int r) {
+        assert(c == r);
+        if (c != r) {
+            throw std::runtime_error("Attempt to assign to diagnal matrix off diagonal\n");
+        }
+        return diagonal_[r];
+    }
+
+private:
+    std::array<T, extent> diagonal_;    // Stored diagonal entries.
+};
+
+template <typename T, int extent>
+constexpr T matrixDeterminant(DiagonalMatrix<T, extent> const& A) {
+    T det = T(1);
+    for (int r = 0; r < extent; r++) {
+        det *= A(r, r);
+    }
+    return det;
+}
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+template <typename T, int extent>
+constexpr DiagonalMatrix<T, extent> matrixInverse(DiagonalMatrix<T, extent> const& A) {
+    DiagonalMatrix<T, extent> inverse;
+    for (int r = 0; r < extent; r++) {
+        inverse(r, r) = T(1) / A(r, r);
+    }
+    return inverse;
+}
+#pragma GCC diagnostic pop
+
+template <typename Type, int rows, int columns>
+std::string toString(Matrix<Type, rows, columns> const& M) {
+    auto formatEntry = [](Type const& value) {
+        std::ostringstream oss;
+        oss << std::scientific << std::setprecision(3) << value;
+        return oss.str();
+    };
+    int maxLen = 0;
+    for (int i = 0; i < rows; ++i) {
+        for (int j = 0; j < columns; ++j) {
+            std::string const entry = formatEntry(M(i, j));
+            maxLen = std::max(maxLen, static_cast<int>(entry.size()));
+        }
+    }
+    std::string line((columns * (maxLen + 3) + 1), '-');
+    line += "\n";
+    std::string out = line;
+    for (int i = 0; i < rows; ++i) {
+        for (int j = 0; j < columns; ++j) {
+            std::string cellStr = formatEntry(M(i, j));
+            // pad on the left to align
+            while (static_cast<int>(cellStr.size()) < maxLen) {
+                cellStr = " " + cellStr;
+            }
+            out += "| " + cellStr + " ";
+        }
+        out += "|\n" + line;
+    }
+
+    return out;
+}
+
+template <typename Type, int rows, int columns>
+std::string toMathematica(Matrix<Type, rows, columns> const& M) {
+    using std::to_string;
+    std::string out = "A =: {\n";
+    for (int i = 0; i < rows; i++) {
+        out += "\t{";
+        for (int j = 0; j < columns; j++) {
+            out += to_string(M(i, j));
+            if (j + 1 < columns) {
+                out += ",";
+            }
+        }
+        out += "}";
+        if (i + 1 < rows) {
+            out += ",";
+        }
+        out += "\n";
+    }
+    out += "}";
+    return out;
+}
+
+template <typename T, auto extent, int innerSize, typename Container>
+inline constexpr auto operator*(Matrix<T, extent, innerSize> const& A, Container const& B) {
+    Container C;
+    for (int n = 0; n < extent; n++) {
+        C[n] = A(n, 0) * B[0];
+        for (int m = 1; m < innerSize; m++) {
+            C[n] += A(n, m) * B[m];
+        }
+    }
+    return C;
+}
+
+template <typename T, auto extent, typename Container>
+inline constexpr auto operator*(DiagonalMatrix<T, extent> const& A, Container const& B) {
+    Container C;
+    for (int row = 0; row < extent; row++) {
+        int const& col = row;
+        C[row] = A(row, col) * B[col];
+    }
+    return C;
+}
