@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <fstream>
 #include <iomanip>
+#include <iterator>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
@@ -15,8 +16,8 @@
 
 #include <H5Cpp.h>
 
+#include "box.hpp"
 #include "matrix.hpp"
-#include "multi_index.hpp"
 #include "tri_index.hpp"
 #include "util.hpp"
 
@@ -24,18 +25,17 @@ template <typename T, int dimensions, int extent, int numModes, template <typena
 void writeHdf5(std::string filename, T const& h,
     S<std::array<std::valarray<T>, binco(dimensions + numModes - 1, dimensions)>> const& fieldData,
     std::vector<std::string> const& fieldNames) {
-    constexpr Range<int, dimensions> kBox{repeat<dimensions>(0), repeat<dimensions>(extent)};
-    using NodeIndex = MultiIndex<extent + 1, dimensions>;
+    constexpr Box<dimensions, int> kCells(extent);
+    constexpr Box<dimensions, int> kNodes(extent + 1);
     hid_t const file_id = H5Fcreate(filename.c_str(), H5F_ACC_TRUNC, H5P_DEFAULT, H5P_DEFAULT);
     std::array<hsize_t, dimensions> dims;
     dims.fill(extent + 1);
-    std::vector<T> buffer(NodeIndex::count());
+    std::vector<T> buffer(kNodes.volume());
     hid_t dataset_id, dataspace_id;
     auto const H5T_data_type = (sizeof(T) == sizeof(double)) ? H5T_NATIVE_DOUBLE : H5T_NATIVE_FLOAT;
     for (int d = 0; d < dimensions; ++d) {
-        for (auto I = NodeIndex::begin(); I != NodeIndex::end(); ++I) {
-            buffer[I] = I[dimensions - 1 - d] * h;
-        }
+        auto node = buffer.begin();
+        forEach(kNodes, [&](auto const& i) { *node++ = i[dimensions - 1 - d] * h; });
         std::string const name(1, 'x' + d);
         dataspace_id = H5Screate_simple(dimensions, dims.data(), NULL);
         dataset_id = H5Dcreate(file_id, name.c_str(), H5T_data_type, dataspace_id, H5P_DEFAULT,
@@ -54,7 +54,7 @@ void writeHdf5(std::string filename, T const& h,
             dataset_id = H5Dcreate(file_id, name.c_str(), H5T_data_type, dataspace_id, H5P_DEFAULT,
                 H5P_DEFAULT, H5P_DEFAULT);
             auto const& field = fieldData[fi][Q];
-            reverseMultiIndexData<kBox>(std::begin(field), std::end(field), buffer.data());
+            kCells.copyWithReversedAxes(std::begin(field), std::end(field), buffer.data());
             H5Dwrite(dataset_id, H5T_data_type, H5S_ALL, H5S_ALL, H5P_DEFAULT, buffer.data());
             H5Dclose(dataset_id);
             H5Sclose(dataspace_id);

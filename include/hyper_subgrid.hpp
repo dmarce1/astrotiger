@@ -18,7 +18,6 @@
 #include "face.hpp"
 #include "hdf5.hpp"
 #include "matrix.hpp"
-#include "multi_index.hpp"
 #include "simd.hpp"
 
 template <typename V>
