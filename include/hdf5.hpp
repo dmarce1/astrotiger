@@ -15,6 +15,7 @@
 
 #include <H5Cpp.h>
 
+#include "box.hpp"
 #include "matrix.hpp"
 #include "multi_index.hpp"
 #include "tri_index.hpp"
@@ -24,7 +25,7 @@ template <typename T, int dimensions, int extent, int numModes, template <typena
 void writeHdf5(std::string filename, T const& h,
     S<std::array<std::valarray<T>, binco(dimensions + numModes - 1, dimensions)>> const& fieldData,
     std::vector<std::string> const& fieldNames) {
-    constexpr Range<int, dimensions> kBox{repeat<dimensions>(0), repeat<dimensions>(extent)};
+    constexpr LiteralBox<dimensions, int> kBox = Box<dimensions, int>(extent);
     using NodeIndex = MultiIndex<extent + 1, dimensions>;
     hid_t const file_id = H5Fcreate(filename.c_str(), H5F_ACC_TRUNC, H5P_DEFAULT, H5P_DEFAULT);
     std::array<hsize_t, dimensions> dims;

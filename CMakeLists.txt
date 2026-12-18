@@ -62,6 +62,7 @@ set(astrotiger_src
 )
 
 set(astrotiger_header
+   include/box.hpp
    include/constants.hpp
    include/container_arithmetic.hpp
    include/definitions.hpp
@@ -76,7 +77,6 @@ set(astrotiger_header
    include/options.hpp
    include/radiation.hpp
    include/radiation_state.hpp
-   include/range.hpp
    include/real.hpp
    include/runge_kutta.hpp
    include/sod_shock_tube.hpp
@@ -139,6 +139,9 @@ add_custom_target(generate_code
   DEPENDS "${GENERATED_DG_TRANSFORMS}"
 )
 
+add_executable(box_benchmark EXCLUDE_FROM_ALL benchmark/box_benchmark.cpp)
+target_compile_options(box_benchmark PRIVATE ${CXX_FLAGS})
+
 add_executable(dg_benchmark EXCLUDE_FROM_ALL benchmark/dg_benchmark.cpp)
 add_dependencies(dg_benchmark generate_code)
 target_include_directories(dg_benchmark PRIVATE include ${GENERATED_SOURCE_DIR})
@@ -186,6 +189,7 @@ if(BUILD_TESTING)
   add_executable(dg_tests tests/test_dg.cpp)
   target_compile_options(dg_tests PRIVATE -march=native -ffp-contract=off)
   add_executable(astrotiger_tests
+    tests/test_box.cpp
     tests/test_indices.cpp
     tests/test_grid.cpp
     tests/test_subgrid.cpp

@@ -22,6 +22,51 @@ source checkout. Use `-DBUILD_TESTING=OFF` to skip the test dependency or
 `-DCMAKE_BUILD_TYPE=Debug` for AddressSanitizer and UndefinedBehaviorSanitizer
 on the test executables. CTest turns off APEX profiling during tests.
 
+## Box traversal
+
+`box.hpp` adapts [astrolib's Box](https://github.com/dmarce1/astrolib/blob/83ba31c46c63c754df45bac99ab05184bcbbadcc/math/Box.hpp)
+to the row-major indexing used by `MultiIndex`. For `Box<D, T>`, the coordinate
+type defaults to `std::ptrdiff_t`. Each axis includes `lowerBound(d)` and
+excludes `upperBound(d)`. Use `span(d)` for one extent, `span()` for all extents,
+`volume()` for the product and `contains(point)` for membership. A zero or
+negative extent gives an empty box. A zero-dimensional box contains one point.
+
+```cpp
+constexpr Box<2> kCells{{-1, 3}, {2, 18}};
+constexpr LiteralBox<2> kBounds = kCells;
+using Index = MultiIndex<kBounds>;
+static_assert(Index::count() == 45);
+
+std::array<double, kCells.volume()> data{};
+forEach(kCells, [&](auto const& i) { data[kCells.flatten(i)] = 1.0; });
+forEachSimd<double>(kCells, [&]<typename V>(auto const& i) {
+    auto* p = data.data() + kCells.flatten(i);
+    if constexpr (std::is_same_v<V, double>) {
+        *p *= 2.0;
+    } else {
+        constexpr auto kAlignment = std::experimental::element_aligned;
+        V const x(p, kAlignment);
+        (x * 2.0).copy_to(p, kAlignment);
+    }
+});
+```
+
+`LiteralBox` is a public aggregate with `lower` and `upper` arrays for non-type
+template arguments. It converts to and from `Box` at compile time. For a
+sub-box with the parent strides, use `MultiIndex<outerBounds, innerBounds>`.
+
+`forEach` varies the last axis fastest. `revForEach` visits the points in reverse.
+`forEach(a, b, body)` pairs corresponding points of equal-shaped boxes.
+`forEachSimd<8>` calls `body.template operator()<width>(i)` with the first
+coordinate of each pack. Each 15-cell row above uses widths 8, 4, 2 and 1.
+With `<experimental/simd>`, `forEachSimd<double>` starts at the native width,
+selects narrower SIMD types for the remainder and uses `double` for one cell.
+
+Build `box_benchmark` with `cmake --build build --target box_benchmark` and run
+`./build/box_benchmark` in Release mode. It checks the output of each kernel
+and reports median time per cell over seven samples. The compiler can
+auto-vectorize both the scalar loop and the scalar cleanup in the comparison.
+
 ## DG operators
 
 The generated header `dg_transforms.hpp` provides five operators for dimensions

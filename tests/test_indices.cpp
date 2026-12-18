@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include "box.hpp"
 #include "matrix.hpp"
 #include "multi_index.hpp"
 #include "tri_index.hpp"
@@ -60,8 +61,8 @@ TEST(TriIndex, ComponentChangesKeepDegreeAndRankConsistent) {
 }
 
 TEST(MultiIndex, InteriorIteratorUsesExteriorRowStrides) {
-    constexpr Range<int, 2> kOuter{{-2, 4}, {2, 9}};
-    constexpr Range<int, 2> kInner{{-1, 5}, {1, 8}};
+    constexpr LiteralBox<2, int> kOuter{{-2, 4}, {2, 9}};
+    constexpr LiteralBox<2, int> kInner{{-1, 5}, {1, 8}};
     using Index = MultiIndex<kOuter, kInner>;
     constexpr auto kMap = createMultiIndexMap<kOuter, kInner>();
     static_assert(kMap.size() == 6);
@@ -72,15 +73,15 @@ TEST(MultiIndex, InteriorIteratorUsesExteriorRowStrides) {
     }
 }
 
-TEST(MultiIndex, EmptyAxisProducesAnEmptyRange) {
-    constexpr Range<int, 2> kBox{{0, 3}, {2, 3}};
+TEST(MultiIndex, EmptyAxisProducesAnEmptyBox) {
+    constexpr LiteralBox<2, int> kBox{{0, 3}, {2, 3}};
     using Index = MultiIndex<kBox>;
     EXPECT_EQ(Index::count(), 0);
     EXPECT_EQ(Index::begin(), Index::end());
 }
 
 TEST(MultiIndex, ReverseRectangularDataWithOffsetOrigins) {
-    constexpr Range<int, 2> kBox{{-3, 4}, {-1, 7}};
+    constexpr LiteralBox<2, int> kBox{{-3, 4}, {-1, 7}};
     std::array<int, 6> const input{0, 1, 2, 3, 4, 5};
     std::array<int, 6> output{};
     reverseMultiIndexData<kBox>(input.begin(), input.end(), output.begin());
@@ -88,7 +89,7 @@ TEST(MultiIndex, ReverseRectangularDataWithOffsetOrigins) {
 }
 
 TEST(MultiIndex, ReverseCubicDataExchangesFirstAndLastAxes) {
-    constexpr Range<int, 3> kBox{{0, 0, 0}, {2, 2, 2}};
+    constexpr LiteralBox<3, int> kBox{{0, 0, 0}, {2, 2, 2}};
     std::array<int, 8> const input{0, 1, 2, 3, 4, 5, 6, 7};
     std::array<int, 8> output{};
     reverseMultiIndexData<kBox>(input.begin(), input.end(), output.begin());

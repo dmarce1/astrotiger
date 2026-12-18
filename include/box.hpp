@@ -1,0 +1,425 @@
+// Half-open boxes and row-major traversal, adapted from dmarce1/astrolib math/Box.hpp.
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <compare>
+#include <concepts>
+#include <cstddef>
+#if __has_include(<experimental/simd>)
+#include <experimental/simd>
+#endif
+#include <numeric>
+#include <ostream>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+// Public representation for non-type template arguments. Box owns all operations.
+template <int D, typename T = std::ptrdiff_t>
+struct LiteralBox {
+    std::array<T, D> lower;
+    std::array<T, D> upper;
+};
+
+template <int D, typename T = std::ptrdiff_t>
+struct Box {
+    static constexpr int kDimensionCount = D;
+    using Point = std::array<T, D>;
+
+    constexpr Box() = default;
+    constexpr Box(Point lower, Point upper)
+      : lower_(lower)
+      , upper_(upper) {}
+    constexpr Box(std::same_as<LiteralBox<D, T>> auto const& bounds)
+      : Box(bounds.lower, bounds.upper) {}
+    constexpr operator LiteralBox<D, T>() const {
+        return {lower_, upper_};
+    }
+    constexpr explicit Box(Point upper)
+      : upper_(upper) {}
+    constexpr Box(T lower, T upper) {
+        lower_.fill(lower);
+        upper_.fill(upper);
+    }
+    constexpr explicit Box(T upper)
+      : Box(T{}, upper) {}
+
+    constexpr auto operator<=>(Box const&) const = default;
+
+    constexpr T lowerBound(size_t d) const {
+        return lower_[d];
+    }
+    constexpr T upperBound(size_t d) const {
+        return upper_[d];
+    }
+
+    constexpr T span(int d) const {
+        return lower_[d] < upper_[d] ? upper_[d] - lower_[d] : T{};
+    }
+    constexpr Point span() const {
+        Point result;
+        for (int d = 0; d < D; ++d) {
+            result[d] = span(d);
+        }
+        return result;
+    }
+    constexpr bool empty() const {
+        for (int d = 0; d < D; ++d) {
+            if (lower_[d] >= upper_[d]) {
+                return true;
+            }
+        }
+        return false;
+    }
+    constexpr T volume() const {
+        T result = 1;
+        for (int d = 0; d < D; ++d) {
+            result *= span(d);
+        }
+        return result;
+    }
+    constexpr T flatten(Point const& index) const {
+        T offset = 0;
+        for (int d = 0; d < D; ++d) {
+            offset = offset * span(d) + (index[d] - lower_[d]);
+        }
+        return offset;
+    }
+    template <typename U = T>
+    constexpr bool contains(std::array<U, D> const& point) const {
+        for (int d = 0; d < D; ++d) {
+            if (less(point[d], lower_[d]) || !less(point[d], upper_[d])) {
+                return false;
+            }
+        }
+        return true;
+    }
+    template <typename U>
+    constexpr bool contains(Box<D, U> const& other) const {
+        for (int d = 0; d < D; ++d) {
+            if (less(other.lower_[d], lower_[d]) || less(upper_[d], other.upper_[d])) {
+                return false;
+            }
+        }
+        return true;
+    }
+    friend constexpr Box intersection(Box a, Box const& b) {
+        for (int d = 0; d < D; ++d) {
+            a.lower_[d] = std::max(a.lower_[d], b.lower_[d]);
+            a.upper_[d] = std::min(a.upper_[d], b.upper_[d]);
+        }
+        return a;
+    }
+    constexpr bool intersects(Box const& other) const {
+        return !intersection(*this, other).empty();
+    }
+    friend constexpr Box bounding(Box a, Box const& b) {
+        if (a.empty()) {
+            return b;
+        }
+        if (b.empty()) {
+            return a;
+        }
+        for (int d = 0; d < D; ++d) {
+            a.lower_[d] = std::min(a.lower_[d], b.lower_[d]);
+            a.upper_[d] = std::max(a.upper_[d], b.upper_[d]);
+        }
+        return a;
+    }
+    constexpr Point center() const {
+        Point result;
+        for (int d = 0; d < D; ++d) {
+            result[d] = std::midpoint(lower_[d], upper_[d]);
+        }
+        return result;
+    }
+    constexpr int longestDimension() const
+        requires(D > 0)
+    {
+        int longest = 0;
+        for (int d = 1; d < D; ++d) {
+            if (span(d) > span(longest)) {
+                longest = d;
+            }
+        }
+        return longest;
+    }
+    constexpr auto split(int d, T position) const {
+        Box left = *this;
+        Box right = *this;
+        left.upper_[d] = right.lower_[d] = position;
+        return std::pair{left, right};
+    }
+    constexpr auto split(int d) const {
+        return split(d, std::midpoint(lower_[d], upper_[d]));
+    }
+
+    constexpr Box pad(int d, std::pair<T, T> amount) const {
+        Box result = *this;
+        result.lower_[d] -= amount.first;
+        result.upper_[d] += amount.second;
+        return result;
+    }
+    constexpr Box pad(int d, T amount) const {
+        return pad(d, {amount, amount});
+    }
+    constexpr Box pad(std::pair<T, T> amount) const {
+        Box result = *this;
+        for (int d = 0; d < D; ++d) {
+            result.lower_[d] -= amount.first;
+            result.upper_[d] += amount.second;
+        }
+        return result;
+    }
+    constexpr Box pad(T amount) const {
+        return pad({amount, amount});
+    }
+    constexpr Box shrink(std::pair<T, T> amount) const {
+        return pad({-amount.first, -amount.second});
+    }
+    constexpr Box shrink(T amount) const {
+        return pad(-amount);
+    }
+    constexpr Box shrink(int d, std::pair<T, T> amount) const {
+        return pad(d, {-amount.first, -amount.second});
+    }
+    constexpr Box shift(int d, T amount) const {
+        Box result = *this;
+        result.lower_[d] += amount;
+        result.upper_[d] += amount;
+        return result;
+    }
+    constexpr Box shift(Point const& amount) const {
+        Box result = *this;
+        for (int d = 0; d < D; ++d) {
+            result.lower_[d] += amount[d];
+            result.upper_[d] += amount[d];
+        }
+        return result;
+    }
+    constexpr Box transpose(int a, int b) const {
+        Box result = *this;
+        std::swap(result.lower_[a], result.lower_[b]);
+        std::swap(result.upper_[a], result.upper_[b]);
+        return result;
+    }
+    constexpr Box slice(int d, T position) const {
+        Box result = *this;
+        result.lower_[d] = position;
+        result.upper_[d] = position + 1;
+        return result;
+    }
+
+    // Replace one dimension by the axes of a sub-box, or remove it with a point.
+    template <int N>
+    constexpr auto prolong(int d, Box<N, T> const& sub) const
+        requires(D > 0)
+    {
+        Box<D - 1 + N, T> result;
+        for (int i = 0; i < d; ++i) {
+            result.lower_[i] = lower_[i];
+            result.upper_[i] = upper_[i];
+        }
+        for (int i = 0; i < N; ++i) {
+            result.lower_[d + i] = sub.lower_[i];
+            result.upper_[d + i] = sub.upper_[i];
+        }
+        for (int i = d + 1; i < D; ++i) {
+            result.lower_[i + N - 1] = lower_[i];
+            result.upper_[i + N - 1] = upper_[i];
+        }
+        return result;
+    }
+    constexpr auto slice(int d) const
+        requires(D > 0)
+    {
+        return prolong(d, Box<0, T>{});
+    }
+    template <int N>
+    constexpr auto collapse(int first) const
+        requires(N > 0 && N <= D)
+    {
+        Box<D - N + 1, T> result;
+        for (int i = 0; i < first; ++i) {
+            result.lower_[i] = lower_[i];
+            result.upper_[i] = upper_[i];
+        }
+        result.upper_[first] = 1;
+        for (int i = first; i < first + N; ++i) {
+            result.upper_[first] *= span(i);
+        }
+        for (int i = first + N; i < D; ++i) {
+            result.lower_[i - N + 1] = lower_[i];
+            result.upper_[i - N + 1] = upper_[i];
+        }
+        return result;
+    }
+    template <int width>
+    constexpr Box packCompress(int d) const {
+        static_assert(width > 0);
+        Box result = *this;
+        result.lower_[d] = 0;
+        result.upper_[d] = span(d) / width + (span(d) % width != 0);
+        return result;
+    }
+
+    std::vector<Box> decompose(size_t count) const
+        requires(D > 0)
+    {
+        if (count == 0) {
+            throw std::invalid_argument("decompose requires at least one box");
+        }
+        std::vector<Box> result;
+        result.reserve(count);
+        auto const divide = [&](auto const& self, Box const& box, size_t n) -> void {
+            if (n == 1) {
+                result.push_back(box);
+            } else {
+                auto const [left, right] = box.split(box.longestDimension());
+                self(self, left, n / 2);
+                self(self, right, n - n / 2);
+            }
+        };
+        divide(divide, *this, count);
+        return result;
+    }
+    void serialize(auto& archive, unsigned) {
+        archive & lower_;
+        archive & upper_;
+    }
+    friend std::ostream& operator<<(std::ostream& out, Box const& box) {
+        out << "Box<" << D << ">{ ";
+        for (int d = 0; d < D; ++d) {
+            out << (d ? ", " : "") << '[' << box.lower_[d] << ',' << box.upper_[d] << ')';
+        }
+        return out << " }";
+    }
+
+private:
+    template <int, typename>
+    friend struct Box;
+
+    template <typename A, typename B>
+    static constexpr bool less(A a, B b) {
+        if constexpr (std::integral<A> && std::integral<B>) {
+            return std::cmp_less(+a, +b);
+        } else {
+            return a < b;
+        }
+    }
+
+    Point lower_{};
+    Point upper_{};
+};
+
+template <int D, typename T>
+Box(LiteralBox<D, T> const&) -> Box<D, T>;
+
+namespace box_detail {
+
+// Stop one axis early for SIMD so every contiguous row has its own remainder.
+template <int axes, bool reverse, int axis = 0, int D, typename T, typename F>
+constexpr void visit(Box<D, T> const& box, typename Box<D, T>::Point& index, F& body) {
+    if constexpr (axis == axes) {
+        if constexpr (axes == D) {
+            body(std::as_const(index));
+        } else {
+            body(index);
+        }
+    } else {
+        auto& i = index[axis];
+        if constexpr (reverse) {
+            for (i = box.upperBound(axis); i > box.lowerBound(axis);) {
+                --i;
+                visit<axes, reverse, axis + 1>(box, index, body);
+            }
+        } else {
+            for (i = box.lowerBound(axis); i < box.upperBound(axis); ++i) {
+                visit<axes, reverse, axis + 1>(box, index, body);
+            }
+        }
+    }
+}
+
+template <int width, typename Point, typename T, typename F>
+constexpr void tail(Point& index, T remaining, F& body) {
+    if constexpr (width > 0) {
+        if (remaining & width) {
+            body.template operator()<width>(std::as_const(index));
+            index.back() += width;
+        }
+        tail<width / 2>(index, remaining, body);
+    }
+}
+
+}    // namespace box_detail
+
+template <int D, std::integral T, typename F>
+constexpr void forEach(Box<D, T> const& box, F&& body) {
+    if (!box.empty()) {
+        typename Box<D, T>::Point index{};
+        box_detail::visit<D, false>(box, index, body);
+    }
+}
+
+template <int D, std::integral T, typename F>
+constexpr void revForEach(Box<D, T> const& box, F&& body) {
+    if (!box.empty()) {
+        typename Box<D, T>::Point index{};
+        box_detail::visit<D, true>(box, index, body);
+    }
+}
+
+template <int D, std::integral T, typename F>
+constexpr void forEach(Box<D, T> const& a, Box<D, T> const& b, F&& body) {
+    if (a.span() != b.span()) {
+        throw std::invalid_argument("forEach requires matching box shapes");
+    }
+    forEach(a, [&](auto const& index) {
+        typename Box<D, T>::Point other;
+        for (int d = 0; d < D; ++d) {
+            other[d] = b.lowerBound(d) + (index[d] - a.lowerBound(d));
+        }
+        body(index, other);
+    });
+}
+
+// Call body.operator()<width>(firstLane) in decreasing powers of two per row.
+template <int maxWidth, int D, std::integral T, typename F>
+constexpr void forEachSimd(Box<D, T> const& box, F&& body) {
+    static_assert(maxWidth > 0 && std::has_single_bit(unsigned(maxWidth)));
+    if constexpr (D == 0) {
+        body.template operator()<1>(typename Box<D, T>::Point{});
+    } else if (!box.empty()) {
+        auto const length = box.span(D - 1);
+        auto const remainder = length % maxWidth;
+        auto const stop = box.upperBound(D - 1) - remainder;
+        auto const row = [&](auto& index) {
+            auto& i = index.back();
+            for (i = box.lowerBound(D - 1); i < stop; i += maxWidth) {
+                body.template operator()<maxWidth>(std::as_const(index));
+            }
+            box_detail::tail<maxWidth / 2>(index, remainder, body);
+        };
+        typename Box<D, T>::Point index{};
+        box_detail::visit<D - 1, false>(box, index, row);
+    }
+}
+
+#if __has_include(<experimental/simd>)
+// The type-based overload selects a native pack, narrower packs and finally a scalar.
+template <typename Scalar, int D, std::integral T, typename F>
+constexpr void forEachSimd(Box<D, T> const& box, F&& body) {
+    using Native = std::experimental::native_simd<Scalar>;
+    forEachSimd<Native::size()>(box, [&]<int width>(auto const& index) {
+        if constexpr (width == 1) {
+            body.template operator()<Scalar>(index);
+        } else {
+            using Pack = std::experimental::resize_simd_t<width, Native>;
+            body.template operator()<Pack>(index);
+        }
+    });
+}
+#endif

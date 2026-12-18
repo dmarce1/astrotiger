@@ -1,66 +1,60 @@
-// Iterate multidimensional ranges and convert coordinates to row-major offsets.
+// Iterate multidimensional boxes and convert coordinates to row-major offsets.
 #pragma once
 
+#include <array>
 #include <cassert>
+#include <cstddef>
 #include <iterator>
 #include <ostream>
+#include <type_traits>
 
+#include "box.hpp"
 #include "container_arithmetic.hpp"
-#include "range.hpp"
 
 template <auto firstArgument, auto secondArgument = firstArgument>
 struct MultiIndex {
-    static constexpr auto initializeDimensionCount() {
-        if constexpr (std::is_integral<decltype(firstArgument)>::value) {
-            return secondArgument;
+    // Accept either MultiIndex<extent, dimensions> or a pair of LiteralBox bounds.
+    static constexpr auto kExteriorBox = [] {
+        if constexpr (std::is_integral_v<decltype(firstArgument)>) {
+            return Box<secondArgument, int>(firstArgument);
         } else {
-            return firstArgument.kDimensionCount;
+            return Box(firstArgument);
         }
-    }
-    static constexpr int kDimensionCount = initializeDimensionCount();
-    static constexpr auto initializeInteriorRange() {
-        if constexpr (std::is_integral<decltype(firstArgument)>::value) {
-            return Range<int, kDimensionCount>{
-                repeat<kDimensionCount>(0), repeat<kDimensionCount>(firstArgument)};
+    }();
+    static constexpr auto kInteriorBox = [] {
+        if constexpr (std::is_integral_v<decltype(firstArgument)>) {
+            return kExteriorBox;
         } else {
-            return secondArgument;
+            return Box(secondArgument);
         }
-    }
-    static constexpr auto initializeExteriorRange() {
-        if constexpr (std::is_integral<decltype(firstArgument)>::value) {
-            return Range<int, kDimensionCount>{
-                repeat<kDimensionCount>(0), repeat<kDimensionCount>(firstArgument)};
-        } else {
-            return firstArgument;
-        }
-    }
-    static constexpr Range<int, kDimensionCount> kInteriorRange = initializeInteriorRange();
-    static constexpr Range<int, kDimensionCount> kExteriorRange = initializeExteriorRange();
+    }();
+    static constexpr int kDimensionCount = kExteriorBox.kDimensionCount;
+    using Point = typename decltype(kExteriorBox)::Point;
+    using Coordinate = typename Point::value_type;
+
     MultiIndex() = default;
     MultiIndex(MultiIndex const&) = default;
     MultiIndex(MultiIndex&&) = default;
     MultiIndex& operator=(MultiIndex const&) = default;
     MultiIndex& operator=(MultiIndex&&) = default;
-    constexpr MultiIndex(std::array<int, kDimensionCount> const& other)
+    constexpr MultiIndex(Point const& other)
       : indexValues_(other) {}
     constexpr MultiIndex& operator++() {
-        int dim = kDimensionCount - 1;
-        while (++indexValues_[dim] == kInteriorRange.end[dim]) {
-            if (dim == 0) {
-                indexValues_ = kInteriorRange.end;
+        for (int dim = kDimensionCount - 1; dim >= 0; --dim) {
+            if (++indexValues_[dim] != kInteriorBox.upperBound(dim)) {
                 return *this;
             }
-            indexValues_[dim] = kInteriorRange.begin[dim];
-            dim--;
+            indexValues_[dim] = kInteriorBox.lowerBound(dim);
         }
+        *this = end();
         return *this;
     }
-    static constexpr std::array<int, kDimensionCount> strides() {
-        std::array<int, kDimensionCount> strides;
-        int stride = 1;
+    static constexpr Point strides() {
+        Point strides;
+        Coordinate stride = 1;
         for (int dimensionIndex = kDimensionCount - 1; dimensionIndex >= 0; --dimensionIndex) {
             strides[dimensionIndex] = stride;
-            stride *= kExteriorRange.end[dimensionIndex] - kExteriorRange.begin[dimensionIndex];
+            stride *= kExteriorBox.span(dimensionIndex);
         }
         return strides;
     }
@@ -69,35 +63,44 @@ struct MultiIndex {
         ++*this;
         return rc;
     }
-    constexpr operator int() const {
-        if constexpr (kDimensionCount) {
-            static constexpr auto kSpan = rangeSpan(kExteriorRange);
-            int i = indexValues_[0] - kExteriorRange.begin[0];
-            for (int d = 1; d < kDimensionCount; d++) {
-                i = i * kSpan[d] + indexValues_[d] - kExteriorRange.begin[d];
-            }
-            return i;
-        } else {
-            return 0;
+    constexpr operator Coordinate() const {
+        if constexpr (kDimensionCount == 0) {
+            return atEnd_;
         }
+        return kExteriorBox.flatten(indexValues_);
     }
-    constexpr int operator[](int i) const {
+    constexpr Coordinate operator[](int i) const {
         return indexValues_[i];
     }
-    constexpr int& operator[](int i) {
+    constexpr Coordinate& operator[](int i) {
         return indexValues_[i];
     }
-    constexpr operator std::array<int, kDimensionCount>() const {
+    constexpr operator Point() const {
         return indexValues_;
     }
     static constexpr auto begin() {
-        return MultiIndex(count() ? kInteriorRange.begin : kInteriorRange.end);
+        if constexpr (kInteriorBox.empty()) {
+            return end();
+        }
+        Point index;
+        for (int d = 0; d < kDimensionCount; ++d) {
+            index[d] = kInteriorBox.lowerBound(d);
+        }
+        return MultiIndex(index);
     }
     static constexpr auto end() {
-        return MultiIndex(kInteriorRange.end);
+        Point index;
+        for (int d = 0; d < kDimensionCount; ++d) {
+            index[d] = kInteriorBox.upperBound(d);
+        }
+        MultiIndex result(index);
+        if constexpr (kDimensionCount == 0) {
+            result.atEnd_ = true;
+        }
+        return result;
     }
-    static constexpr int count() {
-        return rangeVolume(kInteriorRange);
+    static constexpr Coordinate count() {
+        return kInteriorBox.volume();
     }
     static constexpr int size() {
         return kDimensionCount;
@@ -105,7 +108,7 @@ struct MultiIndex {
     friend std::ostream& operator<<(std::ostream& os, MultiIndex const& I) {
         os << "(";
         for (int d = 0; d < kDimensionCount; d++) {
-            os << std::to_string(I.indexValues_[d]);
+            os << I.indexValues_[d];
             if (d + 1 < kDimensionCount) {
                 os << ", ";
             }
@@ -115,40 +118,39 @@ struct MultiIndex {
     }
 
 private:
-    std::array<int, kDimensionCount> indexValues_;    // Coordinates in the exterior index range.
+    Point indexValues_;    // Coordinates in the exterior box.
+    // A point has no axis on which to store the one-past-end coordinate.
+    struct NoFlag {};
+    [[no_unique_address]] std::conditional_t<kDimensionCount == 0, bool, NoFlag> atEnd_{};
 };
 
-template <auto outerRange, auto innerRange>
-struct CanDoArithmetic<MultiIndex<outerRange, innerRange>> {
+template <auto outerBox, auto innerBox>
+struct CanDoArithmetic<MultiIndex<outerBox, innerBox>> {
     static constexpr bool value = true;
 };
 
-template <auto outerRange, auto innerRange = outerRange>
+template <auto outerBox, auto innerBox = outerBox>
 constexpr auto createMultiIndexMap() {
-    using IndexType = MultiIndex<outerRange, innerRange>;
-    constexpr int kCount = IndexType::count();
+    using IndexType = MultiIndex<outerBox, innerBox>;
+    constexpr auto kCount = IndexType::count();
     std::array<IndexType, kCount> map;
-    IndexType I = IndexType::begin();
-    for (int i = 0; i < kCount; i++) {
-        map[i] = I;
-        I++;
-    }
+    size_t i = 0;
+    forEach(IndexType::kInteriorBox, [&](auto const& index) { map[i++] = IndexType(index); });
     return map;
 }
 
-template <auto outerRange, typename InputIt, typename OutputIt>
-void reverseMultiIndexData(InputIt srcBegin, InputIt srcEnd, OutputIt dstBegin) {
-    using IndexType = MultiIndex<outerRange>;
+template <auto outerBox, typename InputIt, typename OutputIt>
+void reverseMultiIndexData(InputIt srcBegin, [[maybe_unused]] InputIt srcEnd, OutputIt dstBegin) {
+    using IndexType = MultiIndex<outerBox>;
     static constexpr int kDimensions = IndexType::kDimensionCount;
-    static constexpr int kCount = IndexType::count();
-    assert(std::distance(srcBegin, srcEnd) == kCount);
-    constexpr auto kSpan = rangeSpan(IndexType::kExteriorRange);
-    auto idx = IndexType::begin();
-    for (int linear = 0; linear < kCount; ++linear, ++idx) {
-        int reversed = 0;
+    assert(std::distance(srcBegin, srcEnd) == IndexType::count());
+    using Coordinate = typename IndexType::Coordinate;
+    constexpr auto kSpan = IndexType::kExteriorBox.span();
+    forEach(IndexType::kExteriorBox, [&](auto const& index) {
+        Coordinate reversed = 0;
         for (int d = kDimensions - 1; d >= 0; --d) {
-            reversed = reversed * kSpan[d] + idx[d] - IndexType::kExteriorRange.begin[d];
+            reversed = reversed * kSpan[d] + (index[d] - IndexType::kExteriorBox.lowerBound(d));
         }
-        *(dstBegin + reversed) = *(srcBegin + linear);
-    }
+        *(dstBegin + reversed) = *srcBegin++;
+    });
 }
