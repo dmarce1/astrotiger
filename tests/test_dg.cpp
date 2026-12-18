@@ -141,15 +141,36 @@ using Shapes = testing::Types<Shape<1, 1>, Shape<1, 2>, Shape<1, 3>, Shape<1, 4>
     Shape<2, 2>, Shape<2, 3>, Shape<2, 4>, Shape<3, 1>, Shape<3, 2>, Shape<3, 3>, Shape<3, 4>>;
 TYPED_TEST_SUITE(Dg, Shapes, ShapeName);
 
-TYPED_TEST(Dg, ModeEnumeration) {
-    constexpr int kDim = TypeParam::kDim;
-    constexpr int kOrder = TypeParam::kOrder;
-    auto const modes = referenceModes<kDim, kOrder>();
-    ASSERT_EQ(modes.size(), (kTriangleSize<kDim, kOrder>) );
+template <typename T, int dimensions, int order>
+void checkModeTable() {
+    using Table = DgModeTable<T, dimensions, order>;
+    auto const modes = referenceModes<dimensions, order>();
+    auto const lower = referenceModes<dimensions, order - 1>();
+    ASSERT_EQ(modes.size(), (kTriangleSize<dimensions, order>));
+    ASSERT_EQ(Table::directionCount.size(), modes.size());
     for (size_t m = 0; m < modes.size(); ++m) {
-        EXPECT_EQ((flatToTriangular<kDim, kOrder>(m)), modes[m]);
-        EXPECT_EQ((triangularToFlat<kDim, kOrder>(modes[m])), m);
+        int const directions = std::count_if(
+            modes[m].begin(), modes[m].end(), [](int power) { return power > 0; });
+        EXPECT_EQ(Table::directionCount[m], directions) << "mode " << m;
     }
+    ASSERT_EQ(Table::pairs.size(), dimensions);
+    for (int d = 0; d < dimensions; ++d) {
+        ASSERT_EQ(Table::pairs[d].size(), lower.size());
+        for (size_t j = 0; j < lower.size(); ++j) {
+            auto const [high, factor] = Table::pairs[d][j];
+            auto expected = lower[j];
+            ++expected[d];
+            ASSERT_GE(high, 0);
+            ASSERT_LT(size_t(high), modes.size());
+            EXPECT_EQ(modes[high], expected) << "axis " << d << " low mode " << j;
+            EXPECT_EQ(factor, T(1) / T(2 * lower[j][d] + 1));
+        }
+    }
+}
+
+TYPED_TEST(Dg, GeneratedModePairsAndDirectionCounts) {
+    checkModeTable<float, TypeParam::kDim, TypeParam::kOrder>();
+    checkModeTable<double, TypeParam::kDim, TypeParam::kOrder>();
 }
 
 TYPED_TEST(Dg, QuadratureCoordinates) {
@@ -308,9 +329,7 @@ TYPED_TEST(Dg, ConstantFluxHasZeroResidual) {
         typename TestFixture::Modes volume{};
         if constexpr (kOrder > 1) {
             for (size_t j = 0; j < weak.size(); ++j) {
-                auto powers = flatToTriangular<kDim, kOrder - 1>(j);
-                ++powers[d];
-                int const m = triangularToFlat<kDim, kOrder>(powers);
+                int const m = DgModeTable<double, kDim, kOrder>::pairs[d][j].high;
                 ASSERT_GE(m, 0);
                 ASSERT_LT(m, volume.size());
                 volume[m] += weak[j];

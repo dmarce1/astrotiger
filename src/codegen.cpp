@@ -482,14 +482,14 @@ std::string matrixVectorProduct(
     return code;
 }
 
-Matrix permutationMatrix(int N, int modeCount, int triIndexCount) {
+Matrix permutationMatrix(int N, int modeCount, int modeDimensions) {
     std::vector<int> ones(N, -1);
     int M = 0;
     for (int targetDeg = 0; targetDeg < modeCount; targetDeg++) {
         for (int i = 0; i < N; i++) {
             int deg = 0;
             int k = i;
-            for (int j = 0; j < triIndexCount; j++) {
+            for (int j = 0; j < modeDimensions; j++) {
                 deg += k % modeCount;
                 k /= modeCount;
             }
@@ -507,43 +507,67 @@ Matrix permutationMatrix(int N, int modeCount, int triIndexCount) {
     return P;
 }
 
-Matrix traceMatrix(int D, int modeCount, int traceFace, bool inverse = false) {
-    int const traceDim = traceFace >> 1;
-    int const traceSign = 2 * (traceFace & 1) - 1;
-    std::vector<std::vector<int>> from, to;
-    size_t bigSize = binco(modeCount + D - 1, D);
-    size_t smallSize = binco(modeCount + D - 2, D - 1);
-    for (int targetDeg = 0; targetDeg < modeCount; targetDeg++) {
-        for (int i = 0; i < ipow(modeCount, D); i++) {
-            int deg = 0;
+// Enumerate volume and face powers in the order used by permutationMatrix.
+std::vector<std::vector<int>> modePowers(int dimensions, int order) {
+    std::vector<std::vector<int>> modes;
+    modes.reserve(binco(order + dimensions - 1, dimensions));
+    std::vector<int> powers(dimensions);
+    int const count = ipow(order, dimensions);
+    for (int degree = 0; degree < order; ++degree) {
+        for (int i = 0; i < count; ++i) {
+            int total = 0;
             int k = i;
-            std::vector<int> indices(D);
-            for (int j = 0; j < D; j++) {
-                indices[D - j - 1] = k % modeCount;
-                deg += k % modeCount;
-                k /= modeCount;
+            for (int d = dimensions - 1; d >= 0; --d) {
+                powers[d] = k % order;
+                total += powers[d];
+                k /= order;
             }
-            if (deg == targetDeg) {
-                from.push_back(indices);
-            }
-        }
-        for (int i = 0; i < ipow(modeCount, D - 1); i++) {
-            int deg = 0;
-            int k = i;
-            std::vector<int> indices(D - 1);
-            for (int j = 0; j < D - 1; j++) {
-                indices[D - j - 2] = k % modeCount;
-                deg += k % modeCount;
-                k /= modeCount;
-            }
-            if (deg == targetDeg) {
-                to.push_back(indices);
+            if (total == degree) {
+                modes.push_back(powers);
             }
         }
     }
-    // printf("%i %i\n", to.size(), smallSize);
-    assert(to.size() == smallSize);
-    assert(from.size() == bigSize);
+    return modes;
+}
+
+std::string generateModeTable(int dimensions, int order) {
+    auto const modes = modePowers(dimensions, order);
+    int const lowerModes = binco(order + dimensions - 2, dimensions);
+    std::vector<int> directions(modes.size());
+    std::ostringstream code;
+    code << "template <typename T>\nstruct DgModeTable<T, " << dimensions << ", " << order
+         << "> {\n    static constexpr std::array<std::array<DgModePair<T>, " << lowerModes
+         << ">, " << dimensions << "> pairs{{\n";
+    for (int d = 0; d < dimensions; ++d) {
+        code << "        {{";
+        // Subtracting e_d from modes with a positive d power preserves graded lexicographic order.
+        int low = 0;
+        for (size_t high = 0; high < modes.size(); ++high) {
+            int const power = modes[high][d];
+            if (power > 0) {
+                code << (low ? ", " : "") << "{" << high << ", T(1) / T(" << 2 * power - 1 << ")}";
+                ++directions[high];
+                ++low;
+            }
+        }
+        assert(low == lowerModes);
+        code << "}},\n";
+    }
+    code << "    }};\n    static constexpr std::array<int, " << modes.size() << "> directionCount{";
+    for (size_t m = 0; m < directions.size(); ++m) {
+        code << (m ? ", " : "") << directions[m];
+    }
+    code << "};\n};\n\n";
+    return code.str();
+}
+
+Matrix traceMatrix(int D, int modeCount, int traceFace, bool inverse = false) {
+    int const traceDim = traceFace >> 1;
+    int const traceSign = 2 * (traceFace & 1) - 1;
+    auto const from = modePowers(D, modeCount);
+    auto const to = modePowers(D - 1, modeCount);
+    size_t const bigSize = from.size();
+    size_t const smallSize = to.size();
     Matrix P = createMatrix(smallSize, bigSize);
     for (size_t n = 0; n < smallSize; n++) {
         for (size_t m = 0; m < bigSize; m++) {
@@ -1211,7 +1235,7 @@ int main(int argc, char* argv[]) {
     hppCode += "#pragma once\n";
     hppCode += "\n";
     hppCode += "#include <array>\n#include <cmath>\n\n";
-    hppCode += "#include \"tri_index.hpp\"\n\n";
+    hppCode += "#include \"util.hpp\"\n\n";
     hppCode += "enum class Quadrature : int {\n";
     hppCode += "    gaussLegendre, gaussLobatto\n";
     hppCode += "};\n";
@@ -1223,9 +1247,21 @@ int main(int argc, char* argv[]) {
     hppCode += indent + "template <int dimensions, int order>\n";
     hppCode += indent + "constexpr int kSquareSize = ipow(order, dimensions);\n";
     hppCode += indent + "\n";
+    hppCode += R"(
+template <typename T>
+struct DgModePair {
+    int high;
+    T slopeFactor;
+};
+
+template <typename T, int dimensions, int order>
+struct DgModeTable;
+
+)";
     int const maxOrder = 4;
     for (int dim = 1; dim <= 3; dim++) {
         for (int order = 1; order <= maxOrder; order++) {
+            hppCode += generateModeTable(dim, order);
             hppCode += generateAnalyze(dim, order);
             for (int derivDim = 0; derivDim < dim; derivDim++) {
                 hppCode += generateAnalyze(dim, order, derivDim);
@@ -1428,22 +1464,6 @@ int main(int argc, char* argv[]) {
     hppCode += indent + "}\n";
     hppCode += "\n";
 
-    hppCode += R"(
-template <int dimensions, int order>
-constexpr std::array<int, dimensions> flatToTriangular(int flatIndex) {
-    constexpr auto kModes = createTriIndexMap<dimensions, order>();
-    std::array<int, dimensions> result{};
-    for (int d = 0; d < dimensions; ++d) {
-        result[d] = kModes[flatIndex][d];
-    }
-    return result;
-}
-
-template <int dimensions, int order>
-constexpr int triangularToFlat(std::array<int, dimensions> const& powers) {
-    return TriIndex<order, dimensions>(powers);
-}
-)";
     toFile(hppCode, outputDir / "dg_transforms.hpp");
     getConstant.reset();
     return 0;

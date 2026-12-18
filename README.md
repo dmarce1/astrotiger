@@ -56,8 +56,8 @@ template arguments. It converts to and from `Box` at compile time. To visit a su
 using its parent’s strides, call `forEach(inner, ...)` and use `outer.flatten(i)`
 inside the callback. `box.copyWithReversedAxes(first, last, output)` copies the
 row-major input to a separate buffer with the first axis varying fastest.
-HDF5 output uses this ordering for cell data. Total-degree DG modes use
-`TriIndex<order, dimensions>` and include powers whose sum is below `order`.
+HDF5 output uses this ordering for cell data. Both HDF5 and XMF label the
+modes of each field by consecutive integers starting at zero.
 
 `forEach` varies the last axis fastest. `revForEach` visits the points in reverse.
 `forEach(a, b, body)` pairs corresponding points of equal-shaped boxes.
@@ -94,9 +94,12 @@ volume modes, and `kTriangleSize<D-1,N>` for face modes. Faces `2*axis` and
 accept `D = 0` as an identity for a point face.
 
 The weak derivative acts on the test function. Its compact result has
-`kTriangleSize<D,N-1>` entries and is empty at order 1. To recover the test mode
-for entry `j`, take `flatToTriangular<D,N-1>(j)` and increment the power on
-`axis`. Use `triangularToFlat<D,N>` for the corresponding volume index.
+`kTriangleSize<D,N-1>` entries and is empty at order 1. Codegen enumerates the
+powers in increasing total degree, breaking ties lexicographically. For a
+lower mode `j` with powers `p`, `DgModeTable<T,D,N>::pairs[axis][j]` gives the
+volume index `high` of `p + e_axis` and the limiter factor
+`slopeFactor = 1 / (2 * p[axis] + 1)`. The table’s `directionCount[high]`
+counts the nonzero powers of that volume mode for the limiter average.
 
 Analysis and weak derivatives pair Gauss nodes at `-x` and `+x` along each
 axis. When a line needs both parities, the first pass reads the original input

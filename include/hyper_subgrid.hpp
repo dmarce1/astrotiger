@@ -60,6 +60,7 @@ private:
     static constexpr int kSinglePaddedVolume = kInterior.pad(0, {0, 1}).volume();
     static constexpr RungeKutta kButcherTable{};
     static constexpr int kLowerModes = kTriangleSize<kDimensionCount, kModeCount - 1>;
+    using ModeTable = DgModeTable<Type, kDimensionCount, kModeCount>;
     using Subgrid = State<std::array<std::valarray<Type>, kModeVolume>>;
     using BndHandle = std::function<hpx::future<Subgrid>(int)>;
     using FaceType = Face<kDimensionCount>;
@@ -341,32 +342,6 @@ private:
         }
     }
 
-    // A derivative or a difference of mode p contributes to mode p + e_dim.
-    struct ModePair {
-        int high;
-        Type slopeFactor;
-    };
-    static constexpr auto kPairs = [] {
-        std::array<std::array<ModePair, kLowerModes>, kDimensionCount> pairs{};
-        constexpr auto kPowers = createTriIndexMap<kDimensionCount, kModeCount>();
-        for (int dim = 0; dim < kDimensionCount; ++dim) {
-            for (int low = 0; low < kLowerModes; ++low) {
-                auto const& p = kPowers[low];
-                pairs[dim][low] = {int(p.inc(dim)), kOne / Type(2 * p[dim] + 1)};
-            }
-        }
-        return pairs;
-    }();
-    static constexpr auto kDirectionCount = [] {
-        std::array<int, kModeVolume> count{};
-        for (auto const& axis : kPairs) {
-            for (auto const& pair : axis) {
-                ++count[pair.high];
-            }
-        }
-        return count;
-    }();
-
     void limit(Subgrid& alpha) {
         using std::min;
         if constexpr (kModeVolume > 1) {
@@ -392,8 +367,8 @@ private:
                 for (int field = 0; field < kFieldCount; ++field) {
                     mean[field] = modes[field][0];
                     for (int mode = 1; mode < kModeVolume; ++mode) {
-                        modes[field][mode] *=
-                            cell_simd::load<V>(alpha[field][mode], i) / Type(kDirectionCount[mode]);
+                        modes[field][mode] *= cell_simd::load<V>(alpha[field][mode], i) /
+                            Type(ModeTable::directionCount[mode]);
                     }
                 }
                 V theta(kOne);
@@ -427,7 +402,7 @@ private:
         auto const right = mean.eigenSystem(dim).second;
         auto const left = matrixInverse(right);
         for (int low = 0; low < kLowerModes; ++low) {
-            auto const [high, factor] = kPairs[dim][low];
+            auto const [high, factor] = ModeTable::pairs[dim][low];
             State<V> slope, original;
             for (int field = 0; field < kFieldCount; ++field) {
                 auto const& values = padded[field][low];
@@ -532,7 +507,7 @@ public:
                         auto const delta =
                             dgAnalyzeDerivative<V, kDimensionCount, kModeCount>(dim, flux[field]);
                         for (int low = 0; low < kLowerModes; ++low) {
-                            auto& dest = stageState[field][kPairs[dim][low].high];
+                            auto& dest = stageState[field][ModeTable::pairs[dim][low].high];
                             cell_simd::store(
                                 dest, i, cell_simd::load<V>(dest, i) + scale * delta[low]);
                         }

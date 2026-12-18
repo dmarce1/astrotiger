@@ -1,8 +1,7 @@
-// Check modal indexing, tensor strides, permutations and arithmetic.
+// Check tensor strides, permutations and arithmetic.
 #include <array>
 #include <cstddef>
 #include <experimental/simd>
-#include <sstream>
 #include <type_traits>
 #include <valarray>
 
@@ -11,56 +10,7 @@
 #include "box.hpp"
 #include "matrix.hpp"
 #include "simd.hpp"
-#include "tri_index.hpp"
 #include "util.hpp"
-
-TEST(TriIndex, EnumerationAndOffsetsFollowGradedLexicographicOrder) {
-    using Index = TriIndex<4, 3>;
-    auto index = Index::begin();
-    int offset = 0;
-    for (int degree = 0; degree < 4; ++degree) {
-        EXPECT_EQ(index, Index::begin(degree));
-        for (int x = 0; x <= degree; ++x) {
-            for (int y = 0; y <= degree - x; ++y) {
-                Index const expected({x, y, degree - x - y});
-                EXPECT_EQ(int(expected), offset++);
-                EXPECT_EQ(index++, expected);
-            }
-        }
-        EXPECT_EQ(index, Index::end(degree));
-    }
-    EXPECT_EQ(offset, Index::count());
-    EXPECT_EQ(index, Index::end());
-    EXPECT_EQ(int(index), offset);
-}
-
-TEST(TriIndex, DegreeMapsMatchTheFullMap) {
-    constexpr auto kAll = createTriIndexMap<3, 4>();
-    constexpr auto kConstant = createTriIndexMap<3, 4, 0>();
-    constexpr auto kQuadratic = createTriIndexMap<3, 4, 2>();
-    static_assert(kAll.size() == 20 && kConstant.size() == 1 && kQuadratic.size() == 6);
-    EXPECT_EQ(kConstant[0], kAll[0]);
-    for (size_t i = 0; i < kQuadratic.size(); ++i) {
-        EXPECT_EQ(kQuadratic[i], kAll[4 + i]);
-    }
-    EXPECT_EQ(kAll[6], (TriIndex<4, 3>({0, 2, 0})));
-    EXPECT_EQ(kAll[7], (TriIndex<4, 3>({1, 0, 1})));
-}
-
-TEST(TriIndex, ComponentChangesKeepDegreeAndRankConsistent) {
-    using Index = TriIndex<4, 2>;
-    auto i = Index::begin();
-    i[1] = 1;
-    EXPECT_EQ(i.degree(), 1);
-    EXPECT_EQ(int(i), 1);
-    auto const mixed = i.inc(0);
-    EXPECT_EQ(mixed.degree(), 2);
-    EXPECT_EQ(int(mixed), 4);
-    EXPECT_EQ(mixed.dec(0), i);
-    std::ostringstream out;
-    out << mixed;
-    EXPECT_EQ(out.str(), "2:(1, 1)");
-}
 
 TEST(Box, InteriorTraversalUsesExteriorRowStrides) {
     constexpr Box<2, int> kOuter{{-2, 4}, {2, 9}};

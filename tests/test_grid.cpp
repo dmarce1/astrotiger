@@ -85,10 +85,9 @@ struct GridFiles {
     }
 };
 
-template <typename T, int dimensions>
+template <typename T, int dimensions, int order, int kModes>
 void checkGridOutput() {
     constexpr int kN = 2;
-    constexpr int kModes = dimensions + 1;
     constexpr int kCells = ipow(kN, dimensions);
     constexpr T kH = T(0x1p-24);
     SingleField<std::array<std::valarray<T>, kModes>> data;
@@ -100,7 +99,7 @@ void checkGridOutput() {
     }
 
     GridFiles const files;
-    writeHdf5<T, dimensions, kN, 2, SingleField>(files.name, kH, data, {"rho"});
+    writeHdf5<T, dimensions, kN, order, SingleField>(files.name, kH, data, {"rho"});
     H5::H5File const output(files.name, H5F_ACC_RDONLY);
     auto const checkDataset = [&](std::string const& name, int width, auto expected) {
         SCOPED_TRACE(name);
@@ -138,7 +137,13 @@ void checkGridOutput() {
     std::ifstream metadata(files.name + ".xmf");
     std::string line;
     int rows = 0;
+    int attributes = 0;
     while (std::getline(metadata, line)) {
+        if (line.find(":/rho_") != std::string::npos) {
+            EXPECT_EQ(line.substr(line.find_first_not_of(" \t")),
+                files.name + ":/rho_" + std::to_string(attributes));
+            ++attributes;
+        }
         if (line.find("Format=\"XML\"") != std::string::npos) {
             std::istringstream values(line.substr(line.find('>') + 1));
             for (int d = 0; d < dimensions; ++d) {
@@ -150,14 +155,19 @@ void checkGridOutput() {
         }
     }
     EXPECT_EQ(rows, 2);
+    EXPECT_EQ(attributes, kModes);
 }
 
 TEST(GridOutput, FloatNodesAndCellModesInTwoDimensions) {
-    checkGridOutput<float, 2>();
+    checkGridOutput<float, 2, 2, 3>();
 }
 
 TEST(GridOutput, DoubleNodesAndCellModesInThreeDimensions) {
-    checkGridOutput<double, 3>();
+    checkGridOutput<double, 3, 2, 4>();
+}
+
+TEST(GridOutput, AllCubicModesHaveMatchingDatasetAndMetadataIndices) {
+    checkGridOutput<double, 3, 4, 20>();
 }
 
 }    // namespace

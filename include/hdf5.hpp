@@ -18,7 +18,6 @@
 
 #include "box.hpp"
 #include "matrix.hpp"
-#include "tri_index.hpp"
 #include "util.hpp"
 
 template <typename T, int dimensions, int extent, int numModes, template <typename> typename S>
@@ -45,15 +44,15 @@ void writeHdf5(std::string filename, T const& h,
         H5Sclose(dataspace_id);
     }
     dims.fill(extent);
-    using IndexType = TriIndex<numModes, dimensions>;
+    constexpr int kModeCount = binco(dimensions + numModes - 1, dimensions);
     int const nf = fieldNames.size();
     for (int fi = 0; fi < nf; fi++) {
-        for (IndexType Q = IndexType::begin(); Q != IndexType::end(); Q++) {
-            std::string const name = fieldNames[fi] + "_" + std::to_string(Q);
+        for (int mode = 0; mode < kModeCount; ++mode) {
+            std::string const name = fieldNames[fi] + "_" + std::to_string(mode);
             dataspace_id = H5Screate_simple(dimensions, dims.data(), NULL);
             dataset_id = H5Dcreate(file_id, name.c_str(), H5T_data_type, dataspace_id, H5P_DEFAULT,
                 H5P_DEFAULT, H5P_DEFAULT);
-            auto const& field = fieldData[fi][Q];
+            auto const& field = fieldData[fi][mode];
             kCells.copyWithReversedAxes(std::begin(field), std::end(field), buffer.data());
             H5Dwrite(dataset_id, H5T_data_type, H5S_ALL, H5S_ALL, H5P_DEFAULT, buffer.data());
             H5Dclose(dataset_id);
@@ -106,8 +105,8 @@ void writeHdf5(std::string filename, T const& h,
             << std::endl;
     xmfFile << "    </Geometry>" << std::endl;
     for (int fi = 0; fi < nf; fi++) {
-        for (IndexType Q = IndexType::begin(); Q != IndexType::end(); Q++) {
-            std::string const name = fieldNames[fi] + "_" + std::to_string(Q);
+        for (int mode = 0; mode < kModeCount; ++mode) {
+            std::string const name = fieldNames[fi] + "_" + std::to_string(mode);
             xmfFile << "   <Attribute Name=\"" << name
                     << "\" AttributeType=\"Scalar\" Center=\"Cell\">" << std::endl;
             xmfFile << "    <DataItem Dimensions=\"" << cDimensions << "\" NumberType=\""
