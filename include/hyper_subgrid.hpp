@@ -26,7 +26,7 @@ inline V minmod(V const& a, V const& b) {
     using std::abs;
     using std::copysign;
     using std::min;
-    V const half(0.5);
+    V const half(0.5f);
     return (copysign(half, a) + copysign(half, b)) * min(abs(a), abs(b));
 }
 
@@ -61,7 +61,7 @@ private:
     static constexpr RungeKutta kButcherTable{};
     static constexpr int kLowerModes = kTriangleSize<kDimensionCount, kModeCount - 1>;
     using Subgrid = State<std::array<std::valarray<Type>, kModeVolume>>;
-    using BndHandle = std::function<hpx::future<Subgrid>()>;
+    using BndHandle = std::function<hpx::future<Subgrid>(int)>;
     using FaceType = Face<kDimensionCount>;
 
     static std::valarray<size_t> const& interiorSizes() {
@@ -129,11 +129,11 @@ private:
         }();
         return a[dim];
     }
-    static Subgrid createSubgrid(size_t count) {
+    static Subgrid createSubgrid(size_t count, int modes = kModeVolume) {
         Subgrid grid;
         for (int field = 0; field < kFieldCount; field++) {
-            for (int mode = 0; mode < kModeVolume; mode++) {
-                grid[field][mode] = std::valarray<Type>(count);
+            for (int mode = 0; mode < modes; ++mode) {
+                grid[field][mode].resize(count);
             }
         }
         return grid;
@@ -172,7 +172,7 @@ public:
     }
     Subgrid createSinglePaddedSubgrid(FaceType face) {
         Subgrid gState = createSubgrid(kSinglePaddedVolume);
-        hpx::future<Subgrid> bndFuture = bndHandles_[face]();
+        hpx::future<Subgrid> bndFuture = bndHandles_[face](kModeVolume);
         size_t const dim = face.dimension();
         size_t const bndStart = (face.direction() > 0) ?
             (interiorSizes()[dim] * singlePaddedStrides(face)[dim]) :
@@ -196,9 +196,14 @@ public:
         return gState;
     }
     Subgrid createDoublePaddedSubgrid(int dim) {
-        Subgrid gState = createSubgrid(kDoublePaddedVolume);
-        hpx::future<Subgrid> bndFuture1 = bndHandles_[FaceType(dim, -1)]();
-        hpx::future<Subgrid> bndFuture2 = bndHandles_[FaceType(dim, +1)]();
+        return paddedModes(dim, kModeVolume);
+    }
+
+private:
+    Subgrid paddedModes(int dim, int modes) {
+        Subgrid gState = createSubgrid(kDoublePaddedVolume, modes);
+        hpx::future<Subgrid> bndFuture1 = bndHandles_[FaceType(dim, -1)](modes);
+        hpx::future<Subgrid> bndFuture2 = bndHandles_[FaceType(dim, +1)](modes);
         auto bndSizes = interiorSizes();
         bndSizes[dim] = 1;
         auto const intSlice =
@@ -208,27 +213,31 @@ public:
             std::gslice((interiorSizes()[dim] + 1) * doublePaddedStrides(dim)[dim], bndSizes,
                 doublePaddedStrides(dim));
         for (int field = 0; field < kFieldCount; field++) {
-            for (int mode = 0; mode < kModeVolume; mode++) {
+            for (int mode = 0; mode < modes; mode++) {
                 gState[field][mode][intSlice] = np1State_[field][mode];
             }
         }
         auto const bndState1 = bndFuture1.get();
         auto const bndState2 = bndFuture2.get();
         for (int field = 0; field < kFieldCount; field++) {
-            for (int mode = 0; mode < kModeVolume; mode++) {
+            for (int mode = 0; mode < modes; mode++) {
                 gState[field][mode][bndSlice1] = bndState1[field][mode];
                 gState[field][mode][bndSlice2] = bndState2[field][mode];
             }
         }
         return gState;
     }
+
+public:
     void initialize(
         std::function<State<Type>(std::array<Type, kDimensionCount> const&)> const& initialState) {
         Type const halfCellWidth = Type(0.5) * cellWidth_;
-        State<std::array<std::valarray<Type>, kNodeVolume>> nodalValues =
-            makeFilledArray<std::array<std::valarray<Type>, kNodeVolume>, kFieldCount>(
-                makeFilledArray<std::valarray<Type>, kNodeVolume>(
-                    std::valarray<Type>(kInteriorVolume)));
+        State<std::array<std::valarray<Type>, kNodeVolume>> nodalValues;
+        for (auto& field : nodalValues) {
+            for (auto& node : field) {
+                node.resize(kInteriorVolume);
+            }
+        }
         for (int node = 0; node < kNodeVolume; node++) {
             auto quadraturePoint = getQuadraturePoint<Type, kDimensionCount, kModeCount>(node);
             cell_simd::forEach<Type>(kInteriorVolume, [&]<typename V>(size_t i) {
@@ -264,9 +273,9 @@ public:
             filename, cellWidth_, np1State_, State<Type>::getFieldNames());
         writeList(std::string(filenameBase) + ".visit", "!NBLOCKS 1\n", filename + ".xmf");
     }
-    BndHandle getBoundaryHandle(FaceType face) const {
-        return BndHandle([this, face]() {
-            return hpx::async([this, face]() {
+    auto getBoundaryHandle(FaceType face) const {
+        return [this, face](int modes = kModeVolume) {
+            return hpx::async([this, face, modes]() {
                 auto const dim = face.dimension();
                 auto sizes = interiorSizes();
                 sizes[dim] = 1;
@@ -274,15 +283,15 @@ public:
                     size_t(0) :
                     ((interiorSizes()[dim] - 1) * interiorStrides()[dim]);
                 std::gslice slice(start, sizes, interiorStrides());
-                Subgrid bndState = createSubgrid(kBoundaryVolume);
+                Subgrid bndState = createSubgrid(kBoundaryVolume, modes);
                 for (int field = 0; field < kFieldCount; field++) {
-                    for (int mode = 0; mode < kModeVolume; mode++) {
+                    for (int mode = 0; mode < modes; mode++) {
                         bndState[field][mode] = np1State_[field][mode][slice];
                     }
                 }
                 return bndState;
             });
-        });
+        };
     }
     Type beginStep() {
         nState_ = np1State_;
@@ -409,7 +418,7 @@ private:
             }
             // Keep all neighbors unchanged until every direction has contributed.
             for (int dim = 0; dim < kDimensionCount; ++dim) {
-                auto const padded = createDoublePaddedSubgrid(dim);
+                auto const padded = paddedModes(dim, kLowerModes);
                 size_t const stride = interiorStrides()[dim];
                 size_t const length = kInteriorWidth * stride;
                 for (size_t row = 0; row < kInteriorVolume; row += length) {

@@ -93,6 +93,21 @@ TEST(Euler, HllcPreservesStationaryContact) {
     EXPECT_DOUBLE_EQ(flux.getMomentum(0), 1.0);
 }
 
+TEST(Euler, SymmetricCollisionHasNoMassOrEnergyFlux) {
+    using Storage = std::valarray<double>;
+    constexpr size_t kCount = std::experimental::native_simd<double>::size() + 1;
+    EulerStateHLLC<Storage, 1> left(Storage(1.0, kCount));
+    left.setEnergy(Storage(2.0, kCount));
+    auto right = left;
+    right.setMomentum(0, Storage(-1.0, kCount));
+    auto const flux = solveRiemannProblem(left, right, 0);
+    for (size_t i = 0; i < kCount; ++i) {
+        EXPECT_NEAR(flux.getDensity()[i], 0.0, 1e-14);
+        EXPECT_NEAR(flux.getEnergy()[i], 0.0, 1e-14);
+        EXPECT_GT(flux.getMomentum(0)[i], 2.0);
+    }
+}
+
 TEST(Euler, PressureLimiterChoosesPositiveRoot) {
     EulerState<double, 1> mean(0.0);
     mean.setDensity(1.0);
@@ -124,6 +139,23 @@ TEST(Euler, LimiterTreatsLanesIndependently) {
     std::array<double, 4> const expected{1.0, std::sqrt(0.5), 0.5, (1.0 - 1e-13) / 2.0};
     for (size_t i = 0; i < kCount; ++i) {
         EXPECT_DOUBLE_EQ(theta[i], expected[i % 4]);
+    }
+}
+
+TEST(Euler, InactivePressureLanesSkipDiscriminant) {
+    using V = std::experimental::native_simd<float>;
+    EulerState<V, 1> mean(V(0));
+    mean.setDensity(V(1));
+    mean.setEnergy(V(1));
+    auto node = mean;
+    node.setEnergy(V(1e20f));
+    node[2][0] = -1;
+    std::feclearexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW);
+    auto const theta = findPositivityPreservingTheta(mean, node);
+    EXPECT_EQ(std::fetestexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW), 0);
+    EXPECT_EQ(theta[0], 0.5f);
+    for (size_t i = 1; i < V::size(); ++i) {
+        EXPECT_EQ(theta[i], 1.0f);
     }
 }
 

@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <type_traits>
 
 #include <gtest/gtest.h>
 #include <hpx/hpx_init.hpp>
@@ -13,9 +14,9 @@ namespace {
 
 constexpr int kWidth = 4;
 
-template <int dimensions, int order>
-using Grid = HyperSubgrid<double, dimensions, kWidth, order,
-    typename RungeKutta<double, order>::type, EulerStateHLLC>;
+template <int dimensions, int order, typename T = double>
+using Grid =
+    HyperSubgrid<T, dimensions, kWidth, order, typename RungeKutta<T, order>::type, EulerStateHLLC>;
 
 TEST(Subgrid, CellCentersSpanTheDomain) {
     Grid<2, 1> grid;
@@ -29,11 +30,11 @@ TEST(Subgrid, CellCentersSpanTheDomain) {
     EXPECT_EQ(count, kWidth * kWidth);
 }
 
-template <int dimensions, int order>
+template <int dimensions, int order, typename T = double>
 void checkUniformStep() {
-    using Mesh = Grid<dimensions, order>;
+    using Mesh = Grid<dimensions, order, T>;
     Mesh grid;
-    EulerStateHLLC<double, dimensions> state(0.0);
+    EulerStateHLLC<T, dimensions> state(0.0);
     state.setDensity(1.0);
     state.setMomentum(0, 0.3);
     state.setEnergy(2.0);
@@ -49,7 +50,8 @@ void checkUniformStep() {
     for (int field = 0; field < state.fieldCount(); ++field) {
         for (size_t m = 0; m < padded[field].size(); ++m) {
             for (double value : padded[field][m]) {
-                EXPECT_NEAR(value, m ? 0.0 : state[field], 2e-13)
+                EXPECT_NEAR(
+                    value, m ? 0.0 : state[field], (std::is_same_v<T, float> ? 2e-6 : 2e-13))
                     << "field " << field << " mode " << m;
             }
         }
@@ -130,8 +132,11 @@ TEST(Subgrid, PeriodicRungeKuttaStepsPreserveUniformFlowAndConserveSodTotals) {
     hpx::init_params params;
     params.cfg = {"hpx.os_threads=2", "hpx.stacks.small_size=1048576"};
     auto const run = [](int, char**) {
+        checkUniformStep<1, 1>();
         checkUniformStep<1, 2>();
         checkUniformStep<2, 3>();
+        checkUniformStep<2, 2, float>();
+        checkUniformStep<3, 2>();
         checkConservation();
         checkShiftedStep();
         return hpx::local::finalize();

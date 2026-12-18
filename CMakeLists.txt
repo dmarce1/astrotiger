@@ -65,7 +65,6 @@ set(astrotiger_header
    include/constants.hpp
    include/container_arithmetic.hpp
    include/definitions.hpp
-   include/dg_batch.hpp
    include/euler_state.hpp
    include/face.hpp
    include/hdf5.hpp
@@ -145,8 +144,9 @@ add_executable(dg_benchmark EXCLUDE_FROM_ALL benchmark/dg_benchmark.cpp)
 add_dependencies(dg_benchmark generate_code)
 target_include_directories(dg_benchmark PRIVATE include ${GENERATED_SOURCE_DIR})
 target_compile_options(dg_benchmark PRIVATE ${CXX_FLAGS})
-if(TARGET hpx_dependencies_allocator)
-  target_link_libraries(dg_benchmark PRIVATE hpx_dependencies_allocator)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 15)
+  # All four types share this translation unit. GCC 13 otherwise outlines SIMD FMAs.
+  target_compile_options(dg_benchmark PRIVATE --param=inline-unit-growth=400)
 endif()
 
 add_executable(subgrid_benchmark EXCLUDE_FROM_ALL benchmark/subgrid_benchmark.cpp src/util.cpp)
@@ -191,6 +191,7 @@ target_link_options(astrotiger PUBLIC
 
 if(BUILD_TESTING)
   add_executable(dg_tests tests/test_dg.cpp)
+  target_compile_options(dg_tests PRIVATE -march=native -ffp-contract=off)
   add_executable(astrotiger_tests
     tests/test_indices.cpp
     tests/test_grid.cpp
@@ -199,12 +200,13 @@ if(BUILD_TESTING)
     src/radiation.cpp
     src/constants.cpp
   )
+  target_compile_options(astrotiger_tests PRIVATE -march=native)
   target_link_libraries(astrotiger_tests PRIVATE HPX::hpx HDF5::HDF5 ${ASTROTIGER_STACKTRACE_LIBRARY})
   foreach(target dg_tests astrotiger_tests)
     add_dependencies(${target} generate_code)
     target_include_directories(${target} PRIVATE include ${GENERATED_SOURCE_DIR})
     target_link_libraries(${target} PRIVATE GTest::gtest_main)
-    target_compile_options(${target} PRIVATE -march=native
+    target_compile_options(${target} PRIVATE
       $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
     target_link_options(${target} PRIVATE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
     gtest_discover_tests(${target} PROPERTIES ENVIRONMENT "APEX_DISABLE=1")

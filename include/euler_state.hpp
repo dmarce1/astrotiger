@@ -270,6 +270,10 @@ struct EulerState : public std::array<T, 2 + dimensions> {
         }
         auto const limitPressure = !((a * theta + b) * theta + c >= kZero);
         if (any_of(limitPressure)) {
+            // A valid lane can have a large b whose square would overflow.
+            where(!limitPressure, a) = kZero;
+            where(!limitPressure, b) = kZero;
+            where(!limitPressure, c) = kZero;
             T const disc = sqrt(max(T(kZero), b * b - kFour * a * c));
             // Select the stable root before dividing, including the linear case a == 0.
             T numerator = -(disc + b);
