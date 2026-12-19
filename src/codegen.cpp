@@ -1483,7 +1483,8 @@ std::string generateOrder(int const order, std::string& declarations) {
     getConstant.packedDeclarations.clear();
     getConstant.packedIndexes.clear();
     for (int dim = 1; dim <= 4; ++dim) {
-        for (bool const tensor : {false, true}) {
+        auto const emitDegree = [&](Degree const space) {
+            bool const tensor = space == Degree::tensor;
             std::string const shape = variant.type + ", " + std::to_string(dim) + ", " +
                 std::to_string(order);
             std::string const degree = tensor ? "Degree::tensor" : "Degree::total";
@@ -1529,7 +1530,9 @@ std::string generateOrder(int const order, std::string& declarations) {
                 emit("DgKernels<" + shape + ", Quadrature::" + rule + ", " + degree + ">",
                     lobatto, {"analyze", "synthesize", "derivative"});
             }
-        }
+        };
+        emitDegree(Degree::total);
+        // emitDegree(Degree::tensor);
     }
     if (!getConstant.packedDeclarations.empty()) {
         source.insert(constantsBegin, getConstant.packedDeclarations + "\n");

@@ -89,17 +89,17 @@ struct GridFiles {
     }
 };
 
-template <typename T, int dimensions, int order, Degree degree = Degree::total>
+template <typename T, int dimensions, int order>
 using Grid = HyperSubgrid<T, dimensions, 2, order, typename RungeKutta<T, order>::type,
-    EulerStateHLLC, degree>;
+    EulerStateHLLC>;
 
-template <typename T, int dimensions, int order, Degree degree = Degree::total>
+template <typename T, int dimensions, int order>
 void checkGridOutput() {
     constexpr int kType = std::is_same_v<T, float> ? DB_FLOAT : DB_DOUBLE;
     constexpr double kTime = 0.123456789012345;
     constexpr int kCells = ipow(2, dimensions);
     GridFiles files;
-    Grid<T, dimensions, order, degree> grid(4);
+    Grid<T, dimensions, order> grid(4);
     grid.initialize([](auto const& x) {
         EulerStateHLLC<T, dimensions> state(0.0);
         T value = 1;
@@ -169,7 +169,7 @@ void checkGridOutput() {
         for (int d = 1; d <= dimensions; ++d) {
             ASSERT_EQ(shape[d], 2u);
         }
-        std::array<double, kCells * kModeSize<dimensions, order, degree>> raw;
+        std::array<double, kCells * kModeSize<dimensions, order>> raw;
         rho.read(raw.data(), H5::PredType::NATIVE_DOUBLE);
         for (size_t m = 0; m < density.size(); ++m) {
             for (int i = 0; i < kCells; ++i) {
@@ -177,7 +177,7 @@ void checkGridOutput() {
             }
         }
     }
-    Grid<T, dimensions, order, degree> restored(4);
+    Grid<T, dimensions, order> restored(4);
     auto const step = restored.readCheckpoint(path);
     EXPECT_EQ(step.cycle, 7);
     EXPECT_EQ(step.time, kTime);
@@ -198,10 +198,6 @@ TEST(GridOutput, DoubleNodesAndCellModesInThreeDimensions) {
 
 TEST(GridOutput, AllCubicModesRoundTrip) {
     checkGridOutput<double, 3, 4>();
-}
-
-TEST(GridOutput, TensorModesRoundTrip) {
-    checkGridOutput<double, 2, 3, Degree::tensor>();
 }
 
 TEST(GridOutput, VisitIndexIsRelativeAndDropsReplayedFrames) {
@@ -228,13 +224,19 @@ TEST(GridOutput, RejectsIncompatibleCheckpointsWithoutChangingState) {
     grid.initialize(initSodShockTube<double, 2>);
     grid.writeCheckpoint(path, 2, 0.25);
     Grid<double, 2, 2> otherWidth(2);
-    Grid<double, 2, 2, Degree::tensor> tensor;
     Grid<float, 2, 2> single;
     EXPECT_THROW(otherWidth.readCheckpoint(path), std::runtime_error);
-    EXPECT_THROW(tensor.readCheckpoint(path), std::runtime_error);
     EXPECT_THROW(single.readCheckpoint(path), std::runtime_error);
     {
         H5::H5File file(path, H5F_ACC_RDWR);
+        int const invalidDegree = -1;
+        file.openAttribute("degree").write(H5::PredType::NATIVE_INT, &invalidDegree);
+    }
+    EXPECT_THROW(grid.readCheckpoint(path), std::runtime_error);
+    {
+        H5::H5File file(path, H5F_ACC_RDWR);
+        int const degree = int(Degree::total);
+        file.openAttribute("degree").write(H5::PredType::NATIVE_INT, &degree);
         int const oldRule = int(Quadrature::gaussLegendre);
         file.openAttribute("quadrature").write(H5::PredType::NATIVE_INT, &oldRule);
     }

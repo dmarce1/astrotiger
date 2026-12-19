@@ -45,30 +45,6 @@ struct DgKernels<float, 1, 1, Quadrature::gaussLobatto, Degree::total> {
 };
 
 template <>
-struct DgModalKernels<float, 1, 1, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<float, 1> const& input, std::span<float, 1> output);
-    static void lift(dg::Face const face, std::span<float const, 1> input, std::array<float, 1>& output);
-    static void legendre2Bernstein(std::span<float const, 1> input, std::array<float, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<float, 1> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<float, 1> const& input, std::array<float, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<float, 1> const& input, std::array<float, 1>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 1, 1, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<float, 1> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 1> input, std::array<float, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 1> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 1, 1, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<float, 2> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 1> input, std::array<float, 2>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 2> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<float, 2, 1, Degree::total> {
     static void trace(dg::Face const face, std::array<float, 1> const& input, std::span<float, 1> output);
     static void lift(dg::Face const face, std::span<float const, 1> input, std::array<float, 1>& output);
@@ -88,30 +64,6 @@ struct DgKernels<float, 2, 1, Quadrature::gaussLegendre, Degree::total> {
 
 template <>
 struct DgKernels<float, 2, 1, Quadrature::gaussLobatto, Degree::total> {
-    static void analyze(std::array<float, 4> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 1> input, std::array<float, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 4> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<float, 2, 1, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<float, 1> const& input, std::span<float, 1> output);
-    static void lift(dg::Face const face, std::span<float const, 1> input, std::array<float, 1>& output);
-    static void legendre2Bernstein(std::span<float const, 1> input, std::array<float, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<float, 1> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<float, 1> const& input, std::array<float, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<float, 1> const& input, std::array<float, 1>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 2, 1, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<float, 1> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 1> input, std::array<float, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 1> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 2, 1, Quadrature::gaussLobatto, Degree::tensor> {
     static void analyze(std::array<float, 4> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<float const, 1> input, std::array<float, 4>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<float, 4> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
@@ -143,30 +95,6 @@ struct DgKernels<float, 3, 1, Quadrature::gaussLobatto, Degree::total> {
 };
 
 template <>
-struct DgModalKernels<float, 3, 1, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<float, 1> const& input, std::span<float, 1> output);
-    static void lift(dg::Face const face, std::span<float const, 1> input, std::array<float, 1>& output);
-    static void legendre2Bernstein(std::span<float const, 1> input, std::array<float, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<float, 1> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<float, 1> const& input, std::array<float, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<float, 1> const& input, std::array<float, 1>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 3, 1, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<float, 1> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 1> input, std::array<float, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 1> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 3, 1, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<float, 8> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 1> input, std::array<float, 8>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 8> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<float, 4, 1, Degree::total> {
     static void trace(dg::Face const face, std::array<float, 1> const& input, std::span<float, 1> output);
     static void lift(dg::Face const face, std::span<float const, 1> input, std::array<float, 1>& output);
@@ -186,30 +114,6 @@ struct DgKernels<float, 4, 1, Quadrature::gaussLegendre, Degree::total> {
 
 template <>
 struct DgKernels<float, 4, 1, Quadrature::gaussLobatto, Degree::total> {
-    static void analyze(std::array<float, 16> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 1> input, std::array<float, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 16> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<float, 4, 1, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<float, 1> const& input, std::span<float, 1> output);
-    static void lift(dg::Face const face, std::span<float const, 1> input, std::array<float, 1>& output);
-    static void legendre2Bernstein(std::span<float const, 1> input, std::array<float, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<float, 1> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<float, 1> const& input, std::array<float, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<float, 1> const& input, std::array<float, 1>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 4, 1, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<float, 1> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 1> input, std::array<float, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 1> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 4, 1, Quadrature::gaussLobatto, Degree::tensor> {
     static void analyze(std::array<float, 16> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<float const, 1> input, std::array<float, 16>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<float, 16> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
@@ -244,30 +148,6 @@ struct DgKernels<float, 1, 2, Quadrature::gaussLobatto, Degree::total> {
 };
 
 template <>
-struct DgModalKernels<float, 1, 2, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<float, 2> const& input, std::span<float, 1> output);
-    static void lift(dg::Face const face, std::span<float const, 1> input, std::array<float, 2>& output);
-    static void legendre2Bernstein(std::span<float const, 2> input, std::array<float, 2>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<float, 2> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<float, 2> const& input, std::array<float, 2>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<float, 2> const& input, std::array<float, 2>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 1, 2, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<float, 2> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 2> input, std::array<float, 2>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 2> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 1, 2, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<float, 3> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 2> input, std::array<float, 3>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 3> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<float, 2, 2, Degree::total> {
     static void trace(dg::Face const face, std::array<float, 3> const& input, std::span<float, 2> output);
     static void lift(dg::Face const face, std::span<float const, 2> input, std::array<float, 3>& output);
@@ -292,30 +172,6 @@ template <>
 struct DgKernels<float, 2, 2, Quadrature::gaussLobatto, Degree::total> {
     static void analyze(std::array<float, 9> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<float const, 3> input, std::array<float, 9>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 9> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<float, 2, 2, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<float, 4> const& input, std::span<float, 2> output);
-    static void lift(dg::Face const face, std::span<float const, 2> input, std::array<float, 4>& output);
-    static void legendre2Bernstein(std::span<float const, 4> input, std::array<float, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<float, 4> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<float, 4> const& input, std::array<float, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<float, 4> const& input, std::array<float, 4>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 2, 2, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<float, 4> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 4> input, std::array<float, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 4> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 2, 2, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<float, 9> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 4> input, std::array<float, 9>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<float, 9> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
 };
 
@@ -348,30 +204,6 @@ struct DgKernels<float, 3, 2, Quadrature::gaussLobatto, Degree::total> {
 };
 
 template <>
-struct DgModalKernels<float, 3, 2, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<float, 8> const& input, std::span<float, 4> output);
-    static void lift(dg::Face const face, std::span<float const, 4> input, std::array<float, 8>& output);
-    static void legendre2Bernstein(std::span<float const, 8> input, std::array<float, 8>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<float, 8> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<float, 8> const& input, std::array<float, 8>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<float, 8> const& input, std::array<float, 8>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 3, 2, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<float, 8> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 8> input, std::array<float, 8>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 8> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 3, 2, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<float, 27> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 8> input, std::array<float, 27>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 27> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<float, 4, 2, Degree::total> {
     static void trace(dg::Face const face, std::array<float, 5> const& input, std::span<float, 4> output);
     static void lift(dg::Face const face, std::span<float const, 4> input, std::array<float, 5>& output);
@@ -400,30 +232,6 @@ struct DgKernels<float, 4, 2, Quadrature::gaussLobatto, Degree::total> {
 };
 
 template <>
-struct DgModalKernels<float, 4, 2, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<float, 16> const& input, std::span<float, 8> output);
-    static void lift(dg::Face const face, std::span<float const, 8> input, std::array<float, 16>& output);
-    static void legendre2Bernstein(std::span<float const, 16> input, std::array<float, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<float, 16> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<float, 16> const& input, std::array<float, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<float, 16> const& input, std::array<float, 16>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 4, 2, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<float, 16> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 16> input, std::array<float, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 16> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 4, 2, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<float, 81> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 16> input, std::array<float, 81>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 81> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<float, 1, 3, Degree::total> {
     static void trace(dg::Face const face, std::array<float, 3> const& input, std::span<float, 1> output);
     static void lift(dg::Face const face, std::span<float const, 1> input, std::array<float, 3>& output);
@@ -443,30 +251,6 @@ struct DgKernels<float, 1, 3, Quadrature::gaussLegendre, Degree::total> {
 
 template <>
 struct DgKernels<float, 1, 3, Quadrature::gaussLobatto, Degree::total> {
-    static void analyze(std::array<float, 4> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 3> input, std::array<float, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 4> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<float, 1, 3, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<float, 3> const& input, std::span<float, 1> output);
-    static void lift(dg::Face const face, std::span<float const, 1> input, std::array<float, 3>& output);
-    static void legendre2Bernstein(std::span<float const, 3> input, std::array<float, 3>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<float, 3> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<float, 3> const& input, std::array<float, 3>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<float, 3> const& input, std::array<float, 3>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 1, 3, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<float, 3> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 3> input, std::array<float, 3>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 3> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 1, 3, Quadrature::gaussLobatto, Degree::tensor> {
     static void analyze(std::array<float, 4> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<float const, 3> input, std::array<float, 4>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<float, 4> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
@@ -498,30 +282,6 @@ struct DgKernels<float, 2, 3, Quadrature::gaussLobatto, Degree::total> {
 };
 
 template <>
-struct DgModalKernels<float, 2, 3, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<float, 9> const& input, std::span<float, 3> output);
-    static void lift(dg::Face const face, std::span<float const, 3> input, std::array<float, 9>& output);
-    static void legendre2Bernstein(std::span<float const, 9> input, std::array<float, 9>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<float, 9> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<float, 9> const& input, std::array<float, 9>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<float, 9> const& input, std::array<float, 9>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 2, 3, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<float, 9> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 9> input, std::array<float, 9>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 9> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 2, 3, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<float, 16> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 9> input, std::array<float, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 16> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<float, 3, 3, Degree::total> {
     static void trace(dg::Face const face, std::array<float, 10> const& input, std::span<float, 6> output);
     static void lift(dg::Face const face, std::span<float const, 6> input, std::array<float, 10>& output);
@@ -543,30 +303,6 @@ template <>
 struct DgKernels<float, 3, 3, Quadrature::gaussLobatto, Degree::total> {
     static void analyze(std::array<float, 64> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<float const, 10> input, std::array<float, 64>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 64> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<float, 3, 3, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<float, 27> const& input, std::span<float, 9> output);
-    static void lift(dg::Face const face, std::span<float const, 9> input, std::array<float, 27>& output);
-    static void legendre2Bernstein(std::span<float const, 27> input, std::array<float, 27>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<float, 27> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<float, 27> const& input, std::array<float, 27>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<float, 27> const& input, std::array<float, 27>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 3, 3, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<float, 27> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 27> input, std::array<float, 27>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 27> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 3, 3, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<float, 64> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 27> input, std::array<float, 64>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<float, 64> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
 };
 
@@ -596,30 +332,6 @@ struct DgKernels<float, 4, 3, Quadrature::gaussLobatto, Degree::total> {
 };
 
 template <>
-struct DgModalKernels<float, 4, 3, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<float, 81> const& input, std::span<float, 27> output);
-    static void lift(dg::Face const face, std::span<float const, 27> input, std::array<float, 81>& output);
-    static void legendre2Bernstein(std::span<float const, 81> input, std::array<float, 81>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<float, 81> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<float, 81> const& input, std::array<float, 81>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<float, 81> const& input, std::array<float, 81>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 4, 3, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<float, 81> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 81> input, std::array<float, 81>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 81> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 4, 3, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<float, 256> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 81> input, std::array<float, 256>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 256> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<float, 1, 4, Degree::total> {
     static void trace(dg::Face const face, std::array<float, 4> const& input, std::span<float, 1> output);
     static void lift(dg::Face const face, std::span<float const, 1> input, std::array<float, 4>& output);
@@ -639,30 +351,6 @@ struct DgKernels<float, 1, 4, Quadrature::gaussLegendre, Degree::total> {
 
 template <>
 struct DgKernels<float, 1, 4, Quadrature::gaussLobatto, Degree::total> {
-    static void analyze(std::array<float, 5> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 4> input, std::array<float, 5>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 5> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<float, 1, 4, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<float, 4> const& input, std::span<float, 1> output);
-    static void lift(dg::Face const face, std::span<float const, 1> input, std::array<float, 4>& output);
-    static void legendre2Bernstein(std::span<float const, 4> input, std::array<float, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<float, 4> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<float, 4> const& input, std::array<float, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<float, 4> const& input, std::array<float, 4>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 1, 4, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<float, 4> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 4> input, std::array<float, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 4> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 1, 4, Quadrature::gaussLobatto, Degree::tensor> {
     static void analyze(std::array<float, 5> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<float const, 4> input, std::array<float, 5>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<float, 5> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
@@ -694,30 +382,6 @@ struct DgKernels<float, 2, 4, Quadrature::gaussLobatto, Degree::total> {
 };
 
 template <>
-struct DgModalKernels<float, 2, 4, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<float, 16> const& input, std::span<float, 4> output);
-    static void lift(dg::Face const face, std::span<float const, 4> input, std::array<float, 16>& output);
-    static void legendre2Bernstein(std::span<float const, 16> input, std::array<float, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<float, 16> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<float, 16> const& input, std::array<float, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<float, 16> const& input, std::array<float, 16>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 2, 4, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<float, 16> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 16> input, std::array<float, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 16> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 2, 4, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<float, 25> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 16> input, std::array<float, 25>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 25> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<float, 3, 4, Degree::total> {
     static void trace(dg::Face const face, std::array<float, 20> const& input, std::span<float, 10> output);
     static void lift(dg::Face const face, std::span<float const, 10> input, std::array<float, 20>& output);
@@ -739,30 +403,6 @@ template <>
 struct DgKernels<float, 3, 4, Quadrature::gaussLobatto, Degree::total> {
     static void analyze(std::array<float, 125> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<float const, 20> input, std::array<float, 125>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 125> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<float, 3, 4, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<float, 64> const& input, std::span<float, 16> output);
-    static void lift(dg::Face const face, std::span<float const, 16> input, std::array<float, 64>& output);
-    static void legendre2Bernstein(std::span<float const, 64> input, std::array<float, 64>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<float, 64> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<float, 64> const& input, std::array<float, 64>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<float, 64> const& input, std::array<float, 64>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 3, 4, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<float, 64> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 64> input, std::array<float, 64>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 64> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 3, 4, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<float, 125> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 64> input, std::array<float, 125>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<float, 125> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
 };
 
@@ -792,30 +432,6 @@ struct DgKernels<float, 4, 4, Quadrature::gaussLobatto, Degree::total> {
 };
 
 template <>
-struct DgModalKernels<float, 4, 4, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<float, 256> const& input, std::span<float, 64> output);
-    static void lift(dg::Face const face, std::span<float const, 64> input, std::array<float, 256>& output);
-    static void legendre2Bernstein(std::span<float const, 256> input, std::array<float, 256>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<float, 256> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<float, 256> const& input, std::array<float, 256>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<float, 256> const& input, std::array<float, 256>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 4, 4, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<float, 256> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 256> input, std::array<float, 256>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 256> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<float, 4, 4, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<float, 625> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<float const, 256> input, std::array<float, 625>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<float, 625> const& input, std::span<float> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<stdx::native_simd<float>, 1, 1, Degree::total> {
     static void trace(dg::Face const face, std::array<stdx::native_simd<float>, 1> const& input, std::span<stdx::native_simd<float>, 1> output);
     static void lift(dg::Face const face, std::span<stdx::native_simd<float> const, 1> input, std::array<stdx::native_simd<float>, 1>& output);
@@ -835,30 +451,6 @@ struct DgKernels<stdx::native_simd<float>, 1, 1, Quadrature::gaussLegendre, Degr
 
 template <>
 struct DgKernels<stdx::native_simd<float>, 1, 1, Quadrature::gaussLobatto, Degree::total> {
-    static void analyze(std::array<stdx::native_simd<float>, 2> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 1> input, std::array<stdx::native_simd<float>, 2>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 2> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<stdx::native_simd<float>, 1, 1, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<float>, 1> const& input, std::span<stdx::native_simd<float>, 1> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<float> const, 1> input, std::array<stdx::native_simd<float>, 1>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<float> const, 1> input, std::array<stdx::native_simd<float>, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<float>, 1> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<float>, 1> const& input, std::array<stdx::native_simd<float>, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<float>, 1> const& input, std::array<stdx::native_simd<float>, 1>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 1, 1, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 1> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 1> input, std::array<stdx::native_simd<float>, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 1> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 1, 1, Quadrature::gaussLobatto, Degree::tensor> {
     static void analyze(std::array<stdx::native_simd<float>, 2> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<stdx::native_simd<float> const, 1> input, std::array<stdx::native_simd<float>, 2>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 2> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
@@ -890,30 +482,6 @@ struct DgKernels<stdx::native_simd<float>, 2, 1, Quadrature::gaussLobatto, Degre
 };
 
 template <>
-struct DgModalKernels<stdx::native_simd<float>, 2, 1, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<float>, 1> const& input, std::span<stdx::native_simd<float>, 1> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<float> const, 1> input, std::array<stdx::native_simd<float>, 1>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<float> const, 1> input, std::array<stdx::native_simd<float>, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<float>, 1> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<float>, 1> const& input, std::array<stdx::native_simd<float>, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<float>, 1> const& input, std::array<stdx::native_simd<float>, 1>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 2, 1, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 1> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 1> input, std::array<stdx::native_simd<float>, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 1> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 2, 1, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 4> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 1> input, std::array<stdx::native_simd<float>, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 4> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<stdx::native_simd<float>, 3, 1, Degree::total> {
     static void trace(dg::Face const face, std::array<stdx::native_simd<float>, 1> const& input, std::span<stdx::native_simd<float>, 1> output);
     static void lift(dg::Face const face, std::span<stdx::native_simd<float> const, 1> input, std::array<stdx::native_simd<float>, 1>& output);
@@ -939,30 +507,6 @@ struct DgKernels<stdx::native_simd<float>, 3, 1, Quadrature::gaussLobatto, Degre
 };
 
 template <>
-struct DgModalKernels<stdx::native_simd<float>, 3, 1, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<float>, 1> const& input, std::span<stdx::native_simd<float>, 1> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<float> const, 1> input, std::array<stdx::native_simd<float>, 1>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<float> const, 1> input, std::array<stdx::native_simd<float>, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<float>, 1> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<float>, 1> const& input, std::array<stdx::native_simd<float>, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<float>, 1> const& input, std::array<stdx::native_simd<float>, 1>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 3, 1, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 1> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 1> input, std::array<stdx::native_simd<float>, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 1> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 3, 1, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 8> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 1> input, std::array<stdx::native_simd<float>, 8>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 8> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<stdx::native_simd<float>, 4, 1, Degree::total> {
     static void trace(dg::Face const face, std::array<stdx::native_simd<float>, 1> const& input, std::span<stdx::native_simd<float>, 1> output);
     static void lift(dg::Face const face, std::span<stdx::native_simd<float> const, 1> input, std::array<stdx::native_simd<float>, 1>& output);
@@ -982,30 +526,6 @@ struct DgKernels<stdx::native_simd<float>, 4, 1, Quadrature::gaussLegendre, Degr
 
 template <>
 struct DgKernels<stdx::native_simd<float>, 4, 1, Quadrature::gaussLobatto, Degree::total> {
-    static void analyze(std::array<stdx::native_simd<float>, 16> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 1> input, std::array<stdx::native_simd<float>, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 16> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<stdx::native_simd<float>, 4, 1, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<float>, 1> const& input, std::span<stdx::native_simd<float>, 1> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<float> const, 1> input, std::array<stdx::native_simd<float>, 1>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<float> const, 1> input, std::array<stdx::native_simd<float>, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<float>, 1> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<float>, 1> const& input, std::array<stdx::native_simd<float>, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<float>, 1> const& input, std::array<stdx::native_simd<float>, 1>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 4, 1, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 1> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 1> input, std::array<stdx::native_simd<float>, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 1> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 4, 1, Quadrature::gaussLobatto, Degree::tensor> {
     static void analyze(std::array<stdx::native_simd<float>, 16> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<stdx::native_simd<float> const, 1> input, std::array<stdx::native_simd<float>, 16>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 16> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
@@ -1040,30 +560,6 @@ struct DgKernels<stdx::native_simd<float>, 1, 2, Quadrature::gaussLobatto, Degre
 };
 
 template <>
-struct DgModalKernels<stdx::native_simd<float>, 1, 2, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<float>, 2> const& input, std::span<stdx::native_simd<float>, 1> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<float> const, 1> input, std::array<stdx::native_simd<float>, 2>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<float> const, 2> input, std::array<stdx::native_simd<float>, 2>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<float>, 2> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<float>, 2> const& input, std::array<stdx::native_simd<float>, 2>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<float>, 2> const& input, std::array<stdx::native_simd<float>, 2>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 1, 2, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 2> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 2> input, std::array<stdx::native_simd<float>, 2>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 2> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 1, 2, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 3> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 2> input, std::array<stdx::native_simd<float>, 3>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 3> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<stdx::native_simd<float>, 2, 2, Degree::total> {
     static void trace(dg::Face const face, std::array<stdx::native_simd<float>, 3> const& input, std::span<stdx::native_simd<float>, 2> output);
     static void lift(dg::Face const face, std::span<stdx::native_simd<float> const, 2> input, std::array<stdx::native_simd<float>, 3>& output);
@@ -1088,30 +584,6 @@ template <>
 struct DgKernels<stdx::native_simd<float>, 2, 2, Quadrature::gaussLobatto, Degree::total> {
     static void analyze(std::array<stdx::native_simd<float>, 9> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<stdx::native_simd<float> const, 3> input, std::array<stdx::native_simd<float>, 9>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 9> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<stdx::native_simd<float>, 2, 2, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<float>, 4> const& input, std::span<stdx::native_simd<float>, 2> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<float> const, 2> input, std::array<stdx::native_simd<float>, 4>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<float> const, 4> input, std::array<stdx::native_simd<float>, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<float>, 4> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<float>, 4> const& input, std::array<stdx::native_simd<float>, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<float>, 4> const& input, std::array<stdx::native_simd<float>, 4>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 2, 2, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 4> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 4> input, std::array<stdx::native_simd<float>, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 4> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 2, 2, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 9> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 4> input, std::array<stdx::native_simd<float>, 9>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 9> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
 };
 
@@ -1144,30 +616,6 @@ struct DgKernels<stdx::native_simd<float>, 3, 2, Quadrature::gaussLobatto, Degre
 };
 
 template <>
-struct DgModalKernels<stdx::native_simd<float>, 3, 2, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<float>, 8> const& input, std::span<stdx::native_simd<float>, 4> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<float> const, 4> input, std::array<stdx::native_simd<float>, 8>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<float> const, 8> input, std::array<stdx::native_simd<float>, 8>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<float>, 8> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<float>, 8> const& input, std::array<stdx::native_simd<float>, 8>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<float>, 8> const& input, std::array<stdx::native_simd<float>, 8>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 3, 2, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 8> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 8> input, std::array<stdx::native_simd<float>, 8>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 8> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 3, 2, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 27> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 8> input, std::array<stdx::native_simd<float>, 27>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 27> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<stdx::native_simd<float>, 4, 2, Degree::total> {
     static void trace(dg::Face const face, std::array<stdx::native_simd<float>, 5> const& input, std::span<stdx::native_simd<float>, 4> output);
     static void lift(dg::Face const face, std::span<stdx::native_simd<float> const, 4> input, std::array<stdx::native_simd<float>, 5>& output);
@@ -1196,30 +644,6 @@ struct DgKernels<stdx::native_simd<float>, 4, 2, Quadrature::gaussLobatto, Degre
 };
 
 template <>
-struct DgModalKernels<stdx::native_simd<float>, 4, 2, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<float>, 16> const& input, std::span<stdx::native_simd<float>, 8> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<float> const, 8> input, std::array<stdx::native_simd<float>, 16>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<float> const, 16> input, std::array<stdx::native_simd<float>, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<float>, 16> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<float>, 16> const& input, std::array<stdx::native_simd<float>, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<float>, 16> const& input, std::array<stdx::native_simd<float>, 16>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 4, 2, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 16> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 16> input, std::array<stdx::native_simd<float>, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 16> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 4, 2, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 81> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 16> input, std::array<stdx::native_simd<float>, 81>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 81> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<stdx::native_simd<float>, 1, 3, Degree::total> {
     static void trace(dg::Face const face, std::array<stdx::native_simd<float>, 3> const& input, std::span<stdx::native_simd<float>, 1> output);
     static void lift(dg::Face const face, std::span<stdx::native_simd<float> const, 1> input, std::array<stdx::native_simd<float>, 3>& output);
@@ -1239,30 +663,6 @@ struct DgKernels<stdx::native_simd<float>, 1, 3, Quadrature::gaussLegendre, Degr
 
 template <>
 struct DgKernels<stdx::native_simd<float>, 1, 3, Quadrature::gaussLobatto, Degree::total> {
-    static void analyze(std::array<stdx::native_simd<float>, 4> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 3> input, std::array<stdx::native_simd<float>, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 4> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<stdx::native_simd<float>, 1, 3, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<float>, 3> const& input, std::span<stdx::native_simd<float>, 1> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<float> const, 1> input, std::array<stdx::native_simd<float>, 3>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<float> const, 3> input, std::array<stdx::native_simd<float>, 3>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<float>, 3> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<float>, 3> const& input, std::array<stdx::native_simd<float>, 3>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<float>, 3> const& input, std::array<stdx::native_simd<float>, 3>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 1, 3, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 3> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 3> input, std::array<stdx::native_simd<float>, 3>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 3> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 1, 3, Quadrature::gaussLobatto, Degree::tensor> {
     static void analyze(std::array<stdx::native_simd<float>, 4> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<stdx::native_simd<float> const, 3> input, std::array<stdx::native_simd<float>, 4>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 4> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
@@ -1294,30 +694,6 @@ struct DgKernels<stdx::native_simd<float>, 2, 3, Quadrature::gaussLobatto, Degre
 };
 
 template <>
-struct DgModalKernels<stdx::native_simd<float>, 2, 3, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<float>, 9> const& input, std::span<stdx::native_simd<float>, 3> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<float> const, 3> input, std::array<stdx::native_simd<float>, 9>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<float> const, 9> input, std::array<stdx::native_simd<float>, 9>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<float>, 9> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<float>, 9> const& input, std::array<stdx::native_simd<float>, 9>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<float>, 9> const& input, std::array<stdx::native_simd<float>, 9>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 2, 3, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 9> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 9> input, std::array<stdx::native_simd<float>, 9>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 9> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 2, 3, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 16> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 9> input, std::array<stdx::native_simd<float>, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 16> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<stdx::native_simd<float>, 3, 3, Degree::total> {
     static void trace(dg::Face const face, std::array<stdx::native_simd<float>, 10> const& input, std::span<stdx::native_simd<float>, 6> output);
     static void lift(dg::Face const face, std::span<stdx::native_simd<float> const, 6> input, std::array<stdx::native_simd<float>, 10>& output);
@@ -1339,30 +715,6 @@ template <>
 struct DgKernels<stdx::native_simd<float>, 3, 3, Quadrature::gaussLobatto, Degree::total> {
     static void analyze(std::array<stdx::native_simd<float>, 64> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<stdx::native_simd<float> const, 10> input, std::array<stdx::native_simd<float>, 64>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 64> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<stdx::native_simd<float>, 3, 3, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<float>, 27> const& input, std::span<stdx::native_simd<float>, 9> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<float> const, 9> input, std::array<stdx::native_simd<float>, 27>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<float> const, 27> input, std::array<stdx::native_simd<float>, 27>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<float>, 27> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<float>, 27> const& input, std::array<stdx::native_simd<float>, 27>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<float>, 27> const& input, std::array<stdx::native_simd<float>, 27>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 3, 3, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 27> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 27> input, std::array<stdx::native_simd<float>, 27>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 27> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 3, 3, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 64> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 27> input, std::array<stdx::native_simd<float>, 64>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 64> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
 };
 
@@ -1392,30 +744,6 @@ struct DgKernels<stdx::native_simd<float>, 4, 3, Quadrature::gaussLobatto, Degre
 };
 
 template <>
-struct DgModalKernels<stdx::native_simd<float>, 4, 3, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<float>, 81> const& input, std::span<stdx::native_simd<float>, 27> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<float> const, 27> input, std::array<stdx::native_simd<float>, 81>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<float> const, 81> input, std::array<stdx::native_simd<float>, 81>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<float>, 81> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<float>, 81> const& input, std::array<stdx::native_simd<float>, 81>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<float>, 81> const& input, std::array<stdx::native_simd<float>, 81>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 4, 3, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 81> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 81> input, std::array<stdx::native_simd<float>, 81>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 81> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 4, 3, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 256> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 81> input, std::array<stdx::native_simd<float>, 256>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 256> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<stdx::native_simd<float>, 1, 4, Degree::total> {
     static void trace(dg::Face const face, std::array<stdx::native_simd<float>, 4> const& input, std::span<stdx::native_simd<float>, 1> output);
     static void lift(dg::Face const face, std::span<stdx::native_simd<float> const, 1> input, std::array<stdx::native_simd<float>, 4>& output);
@@ -1435,30 +763,6 @@ struct DgKernels<stdx::native_simd<float>, 1, 4, Quadrature::gaussLegendre, Degr
 
 template <>
 struct DgKernels<stdx::native_simd<float>, 1, 4, Quadrature::gaussLobatto, Degree::total> {
-    static void analyze(std::array<stdx::native_simd<float>, 5> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 4> input, std::array<stdx::native_simd<float>, 5>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 5> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<stdx::native_simd<float>, 1, 4, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<float>, 4> const& input, std::span<stdx::native_simd<float>, 1> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<float> const, 1> input, std::array<stdx::native_simd<float>, 4>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<float> const, 4> input, std::array<stdx::native_simd<float>, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<float>, 4> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<float>, 4> const& input, std::array<stdx::native_simd<float>, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<float>, 4> const& input, std::array<stdx::native_simd<float>, 4>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 1, 4, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 4> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 4> input, std::array<stdx::native_simd<float>, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 4> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 1, 4, Quadrature::gaussLobatto, Degree::tensor> {
     static void analyze(std::array<stdx::native_simd<float>, 5> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<stdx::native_simd<float> const, 4> input, std::array<stdx::native_simd<float>, 5>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 5> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
@@ -1490,30 +794,6 @@ struct DgKernels<stdx::native_simd<float>, 2, 4, Quadrature::gaussLobatto, Degre
 };
 
 template <>
-struct DgModalKernels<stdx::native_simd<float>, 2, 4, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<float>, 16> const& input, std::span<stdx::native_simd<float>, 4> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<float> const, 4> input, std::array<stdx::native_simd<float>, 16>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<float> const, 16> input, std::array<stdx::native_simd<float>, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<float>, 16> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<float>, 16> const& input, std::array<stdx::native_simd<float>, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<float>, 16> const& input, std::array<stdx::native_simd<float>, 16>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 2, 4, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 16> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 16> input, std::array<stdx::native_simd<float>, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 16> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 2, 4, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 25> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 16> input, std::array<stdx::native_simd<float>, 25>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 25> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<stdx::native_simd<float>, 3, 4, Degree::total> {
     static void trace(dg::Face const face, std::array<stdx::native_simd<float>, 20> const& input, std::span<stdx::native_simd<float>, 10> output);
     static void lift(dg::Face const face, std::span<stdx::native_simd<float> const, 10> input, std::array<stdx::native_simd<float>, 20>& output);
@@ -1535,30 +815,6 @@ template <>
 struct DgKernels<stdx::native_simd<float>, 3, 4, Quadrature::gaussLobatto, Degree::total> {
     static void analyze(std::array<stdx::native_simd<float>, 125> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<stdx::native_simd<float> const, 20> input, std::array<stdx::native_simd<float>, 125>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 125> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<stdx::native_simd<float>, 3, 4, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<float>, 64> const& input, std::span<stdx::native_simd<float>, 16> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<float> const, 16> input, std::array<stdx::native_simd<float>, 64>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<float> const, 64> input, std::array<stdx::native_simd<float>, 64>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<float>, 64> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<float>, 64> const& input, std::array<stdx::native_simd<float>, 64>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<float>, 64> const& input, std::array<stdx::native_simd<float>, 64>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 3, 4, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 64> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 64> input, std::array<stdx::native_simd<float>, 64>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 64> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 3, 4, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 125> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 64> input, std::array<stdx::native_simd<float>, 125>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 125> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
 };
 
@@ -1588,30 +844,6 @@ struct DgKernels<stdx::native_simd<float>, 4, 4, Quadrature::gaussLobatto, Degre
 };
 
 template <>
-struct DgModalKernels<stdx::native_simd<float>, 4, 4, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<float>, 256> const& input, std::span<stdx::native_simd<float>, 64> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<float> const, 64> input, std::array<stdx::native_simd<float>, 256>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<float> const, 256> input, std::array<stdx::native_simd<float>, 256>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<float>, 256> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<float>, 256> const& input, std::array<stdx::native_simd<float>, 256>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<float>, 256> const& input, std::array<stdx::native_simd<float>, 256>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 4, 4, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 256> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 256> input, std::array<stdx::native_simd<float>, 256>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 256> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<float>, 4, 4, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<float>, 625> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<float> const, 256> input, std::array<stdx::native_simd<float>, 625>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<float>, 625> const& input, std::span<stdx::native_simd<float>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<double, 1, 1, Degree::total> {
     static void trace(dg::Face const face, std::array<double, 1> const& input, std::span<double, 1> output);
     static void lift(dg::Face const face, std::span<double const, 1> input, std::array<double, 1>& output);
@@ -1631,30 +863,6 @@ struct DgKernels<double, 1, 1, Quadrature::gaussLegendre, Degree::total> {
 
 template <>
 struct DgKernels<double, 1, 1, Quadrature::gaussLobatto, Degree::total> {
-    static void analyze(std::array<double, 2> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 1> input, std::array<double, 2>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 2> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<double, 1, 1, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<double, 1> const& input, std::span<double, 1> output);
-    static void lift(dg::Face const face, std::span<double const, 1> input, std::array<double, 1>& output);
-    static void legendre2Bernstein(std::span<double const, 1> input, std::array<double, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<double, 1> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<double, 1> const& input, std::array<double, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<double, 1> const& input, std::array<double, 1>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 1, 1, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<double, 1> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 1> input, std::array<double, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 1> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 1, 1, Quadrature::gaussLobatto, Degree::tensor> {
     static void analyze(std::array<double, 2> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<double const, 1> input, std::array<double, 2>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<double, 2> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
@@ -1686,30 +894,6 @@ struct DgKernels<double, 2, 1, Quadrature::gaussLobatto, Degree::total> {
 };
 
 template <>
-struct DgModalKernels<double, 2, 1, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<double, 1> const& input, std::span<double, 1> output);
-    static void lift(dg::Face const face, std::span<double const, 1> input, std::array<double, 1>& output);
-    static void legendre2Bernstein(std::span<double const, 1> input, std::array<double, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<double, 1> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<double, 1> const& input, std::array<double, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<double, 1> const& input, std::array<double, 1>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 2, 1, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<double, 1> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 1> input, std::array<double, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 1> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 2, 1, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<double, 4> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 1> input, std::array<double, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 4> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<double, 3, 1, Degree::total> {
     static void trace(dg::Face const face, std::array<double, 1> const& input, std::span<double, 1> output);
     static void lift(dg::Face const face, std::span<double const, 1> input, std::array<double, 1>& output);
@@ -1735,30 +919,6 @@ struct DgKernels<double, 3, 1, Quadrature::gaussLobatto, Degree::total> {
 };
 
 template <>
-struct DgModalKernels<double, 3, 1, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<double, 1> const& input, std::span<double, 1> output);
-    static void lift(dg::Face const face, std::span<double const, 1> input, std::array<double, 1>& output);
-    static void legendre2Bernstein(std::span<double const, 1> input, std::array<double, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<double, 1> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<double, 1> const& input, std::array<double, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<double, 1> const& input, std::array<double, 1>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 3, 1, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<double, 1> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 1> input, std::array<double, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 1> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 3, 1, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<double, 8> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 1> input, std::array<double, 8>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 8> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<double, 4, 1, Degree::total> {
     static void trace(dg::Face const face, std::array<double, 1> const& input, std::span<double, 1> output);
     static void lift(dg::Face const face, std::span<double const, 1> input, std::array<double, 1>& output);
@@ -1778,30 +938,6 @@ struct DgKernels<double, 4, 1, Quadrature::gaussLegendre, Degree::total> {
 
 template <>
 struct DgKernels<double, 4, 1, Quadrature::gaussLobatto, Degree::total> {
-    static void analyze(std::array<double, 16> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 1> input, std::array<double, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 16> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<double, 4, 1, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<double, 1> const& input, std::span<double, 1> output);
-    static void lift(dg::Face const face, std::span<double const, 1> input, std::array<double, 1>& output);
-    static void legendre2Bernstein(std::span<double const, 1> input, std::array<double, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<double, 1> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<double, 1> const& input, std::array<double, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<double, 1> const& input, std::array<double, 1>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 4, 1, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<double, 1> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 1> input, std::array<double, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 1> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 4, 1, Quadrature::gaussLobatto, Degree::tensor> {
     static void analyze(std::array<double, 16> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<double const, 1> input, std::array<double, 16>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<double, 16> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
@@ -1836,30 +972,6 @@ struct DgKernels<double, 1, 2, Quadrature::gaussLobatto, Degree::total> {
 };
 
 template <>
-struct DgModalKernels<double, 1, 2, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<double, 2> const& input, std::span<double, 1> output);
-    static void lift(dg::Face const face, std::span<double const, 1> input, std::array<double, 2>& output);
-    static void legendre2Bernstein(std::span<double const, 2> input, std::array<double, 2>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<double, 2> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<double, 2> const& input, std::array<double, 2>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<double, 2> const& input, std::array<double, 2>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 1, 2, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<double, 2> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 2> input, std::array<double, 2>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 2> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 1, 2, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<double, 3> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 2> input, std::array<double, 3>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 3> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<double, 2, 2, Degree::total> {
     static void trace(dg::Face const face, std::array<double, 3> const& input, std::span<double, 2> output);
     static void lift(dg::Face const face, std::span<double const, 2> input, std::array<double, 3>& output);
@@ -1884,30 +996,6 @@ template <>
 struct DgKernels<double, 2, 2, Quadrature::gaussLobatto, Degree::total> {
     static void analyze(std::array<double, 9> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<double const, 3> input, std::array<double, 9>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 9> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<double, 2, 2, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<double, 4> const& input, std::span<double, 2> output);
-    static void lift(dg::Face const face, std::span<double const, 2> input, std::array<double, 4>& output);
-    static void legendre2Bernstein(std::span<double const, 4> input, std::array<double, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<double, 4> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<double, 4> const& input, std::array<double, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<double, 4> const& input, std::array<double, 4>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 2, 2, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<double, 4> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 4> input, std::array<double, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 4> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 2, 2, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<double, 9> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 4> input, std::array<double, 9>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<double, 9> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
 };
 
@@ -1940,30 +1028,6 @@ struct DgKernels<double, 3, 2, Quadrature::gaussLobatto, Degree::total> {
 };
 
 template <>
-struct DgModalKernels<double, 3, 2, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<double, 8> const& input, std::span<double, 4> output);
-    static void lift(dg::Face const face, std::span<double const, 4> input, std::array<double, 8>& output);
-    static void legendre2Bernstein(std::span<double const, 8> input, std::array<double, 8>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<double, 8> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<double, 8> const& input, std::array<double, 8>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<double, 8> const& input, std::array<double, 8>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 3, 2, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<double, 8> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 8> input, std::array<double, 8>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 8> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 3, 2, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<double, 27> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 8> input, std::array<double, 27>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 27> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<double, 4, 2, Degree::total> {
     static void trace(dg::Face const face, std::array<double, 5> const& input, std::span<double, 4> output);
     static void lift(dg::Face const face, std::span<double const, 4> input, std::array<double, 5>& output);
@@ -1992,30 +1056,6 @@ struct DgKernels<double, 4, 2, Quadrature::gaussLobatto, Degree::total> {
 };
 
 template <>
-struct DgModalKernels<double, 4, 2, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<double, 16> const& input, std::span<double, 8> output);
-    static void lift(dg::Face const face, std::span<double const, 8> input, std::array<double, 16>& output);
-    static void legendre2Bernstein(std::span<double const, 16> input, std::array<double, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<double, 16> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<double, 16> const& input, std::array<double, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<double, 16> const& input, std::array<double, 16>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 4, 2, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<double, 16> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 16> input, std::array<double, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 16> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 4, 2, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<double, 81> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 16> input, std::array<double, 81>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 81> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<double, 1, 3, Degree::total> {
     static void trace(dg::Face const face, std::array<double, 3> const& input, std::span<double, 1> output);
     static void lift(dg::Face const face, std::span<double const, 1> input, std::array<double, 3>& output);
@@ -2035,30 +1075,6 @@ struct DgKernels<double, 1, 3, Quadrature::gaussLegendre, Degree::total> {
 
 template <>
 struct DgKernels<double, 1, 3, Quadrature::gaussLobatto, Degree::total> {
-    static void analyze(std::array<double, 4> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 3> input, std::array<double, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 4> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<double, 1, 3, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<double, 3> const& input, std::span<double, 1> output);
-    static void lift(dg::Face const face, std::span<double const, 1> input, std::array<double, 3>& output);
-    static void legendre2Bernstein(std::span<double const, 3> input, std::array<double, 3>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<double, 3> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<double, 3> const& input, std::array<double, 3>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<double, 3> const& input, std::array<double, 3>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 1, 3, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<double, 3> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 3> input, std::array<double, 3>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 3> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 1, 3, Quadrature::gaussLobatto, Degree::tensor> {
     static void analyze(std::array<double, 4> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<double const, 3> input, std::array<double, 4>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<double, 4> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
@@ -2090,30 +1106,6 @@ struct DgKernels<double, 2, 3, Quadrature::gaussLobatto, Degree::total> {
 };
 
 template <>
-struct DgModalKernels<double, 2, 3, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<double, 9> const& input, std::span<double, 3> output);
-    static void lift(dg::Face const face, std::span<double const, 3> input, std::array<double, 9>& output);
-    static void legendre2Bernstein(std::span<double const, 9> input, std::array<double, 9>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<double, 9> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<double, 9> const& input, std::array<double, 9>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<double, 9> const& input, std::array<double, 9>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 2, 3, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<double, 9> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 9> input, std::array<double, 9>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 9> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 2, 3, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<double, 16> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 9> input, std::array<double, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 16> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<double, 3, 3, Degree::total> {
     static void trace(dg::Face const face, std::array<double, 10> const& input, std::span<double, 6> output);
     static void lift(dg::Face const face, std::span<double const, 6> input, std::array<double, 10>& output);
@@ -2135,30 +1127,6 @@ template <>
 struct DgKernels<double, 3, 3, Quadrature::gaussLobatto, Degree::total> {
     static void analyze(std::array<double, 64> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<double const, 10> input, std::array<double, 64>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 64> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<double, 3, 3, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<double, 27> const& input, std::span<double, 9> output);
-    static void lift(dg::Face const face, std::span<double const, 9> input, std::array<double, 27>& output);
-    static void legendre2Bernstein(std::span<double const, 27> input, std::array<double, 27>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<double, 27> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<double, 27> const& input, std::array<double, 27>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<double, 27> const& input, std::array<double, 27>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 3, 3, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<double, 27> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 27> input, std::array<double, 27>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 27> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 3, 3, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<double, 64> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 27> input, std::array<double, 64>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<double, 64> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
 };
 
@@ -2188,30 +1156,6 @@ struct DgKernels<double, 4, 3, Quadrature::gaussLobatto, Degree::total> {
 };
 
 template <>
-struct DgModalKernels<double, 4, 3, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<double, 81> const& input, std::span<double, 27> output);
-    static void lift(dg::Face const face, std::span<double const, 27> input, std::array<double, 81>& output);
-    static void legendre2Bernstein(std::span<double const, 81> input, std::array<double, 81>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<double, 81> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<double, 81> const& input, std::array<double, 81>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<double, 81> const& input, std::array<double, 81>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 4, 3, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<double, 81> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 81> input, std::array<double, 81>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 81> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 4, 3, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<double, 256> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 81> input, std::array<double, 256>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 256> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<double, 1, 4, Degree::total> {
     static void trace(dg::Face const face, std::array<double, 4> const& input, std::span<double, 1> output);
     static void lift(dg::Face const face, std::span<double const, 1> input, std::array<double, 4>& output);
@@ -2231,30 +1175,6 @@ struct DgKernels<double, 1, 4, Quadrature::gaussLegendre, Degree::total> {
 
 template <>
 struct DgKernels<double, 1, 4, Quadrature::gaussLobatto, Degree::total> {
-    static void analyze(std::array<double, 5> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 4> input, std::array<double, 5>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 5> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<double, 1, 4, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<double, 4> const& input, std::span<double, 1> output);
-    static void lift(dg::Face const face, std::span<double const, 1> input, std::array<double, 4>& output);
-    static void legendre2Bernstein(std::span<double const, 4> input, std::array<double, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<double, 4> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<double, 4> const& input, std::array<double, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<double, 4> const& input, std::array<double, 4>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 1, 4, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<double, 4> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 4> input, std::array<double, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 4> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 1, 4, Quadrature::gaussLobatto, Degree::tensor> {
     static void analyze(std::array<double, 5> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<double const, 4> input, std::array<double, 5>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<double, 5> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
@@ -2286,30 +1206,6 @@ struct DgKernels<double, 2, 4, Quadrature::gaussLobatto, Degree::total> {
 };
 
 template <>
-struct DgModalKernels<double, 2, 4, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<double, 16> const& input, std::span<double, 4> output);
-    static void lift(dg::Face const face, std::span<double const, 4> input, std::array<double, 16>& output);
-    static void legendre2Bernstein(std::span<double const, 16> input, std::array<double, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<double, 16> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<double, 16> const& input, std::array<double, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<double, 16> const& input, std::array<double, 16>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 2, 4, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<double, 16> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 16> input, std::array<double, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 16> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 2, 4, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<double, 25> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 16> input, std::array<double, 25>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 25> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<double, 3, 4, Degree::total> {
     static void trace(dg::Face const face, std::array<double, 20> const& input, std::span<double, 10> output);
     static void lift(dg::Face const face, std::span<double const, 10> input, std::array<double, 20>& output);
@@ -2331,30 +1227,6 @@ template <>
 struct DgKernels<double, 3, 4, Quadrature::gaussLobatto, Degree::total> {
     static void analyze(std::array<double, 125> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<double const, 20> input, std::array<double, 125>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 125> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<double, 3, 4, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<double, 64> const& input, std::span<double, 16> output);
-    static void lift(dg::Face const face, std::span<double const, 16> input, std::array<double, 64>& output);
-    static void legendre2Bernstein(std::span<double const, 64> input, std::array<double, 64>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<double, 64> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<double, 64> const& input, std::array<double, 64>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<double, 64> const& input, std::array<double, 64>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 3, 4, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<double, 64> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 64> input, std::array<double, 64>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 64> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 3, 4, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<double, 125> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 64> input, std::array<double, 125>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<double, 125> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
 };
 
@@ -2384,30 +1256,6 @@ struct DgKernels<double, 4, 4, Quadrature::gaussLobatto, Degree::total> {
 };
 
 template <>
-struct DgModalKernels<double, 4, 4, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<double, 256> const& input, std::span<double, 64> output);
-    static void lift(dg::Face const face, std::span<double const, 64> input, std::array<double, 256>& output);
-    static void legendre2Bernstein(std::span<double const, 256> input, std::array<double, 256>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<double, 256> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<double, 256> const& input, std::array<double, 256>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<double, 256> const& input, std::array<double, 256>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 4, 4, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<double, 256> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 256> input, std::array<double, 256>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 256> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<double, 4, 4, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<double, 625> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<double const, 256> input, std::array<double, 625>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<double, 625> const& input, std::span<double> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<stdx::native_simd<double>, 1, 1, Degree::total> {
     static void trace(dg::Face const face, std::array<stdx::native_simd<double>, 1> const& input, std::span<stdx::native_simd<double>, 1> output);
     static void lift(dg::Face const face, std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 1>& output);
@@ -2427,30 +1275,6 @@ struct DgKernels<stdx::native_simd<double>, 1, 1, Quadrature::gaussLegendre, Deg
 
 template <>
 struct DgKernels<stdx::native_simd<double>, 1, 1, Quadrature::gaussLobatto, Degree::total> {
-    static void analyze(std::array<stdx::native_simd<double>, 2> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 2>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 2> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<stdx::native_simd<double>, 1, 1, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<double>, 1> const& input, std::span<stdx::native_simd<double>, 1> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 1>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<double>, 1> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<double>, 1> const& input, std::array<stdx::native_simd<double>, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<double>, 1> const& input, std::array<stdx::native_simd<double>, 1>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 1, 1, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 1> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 1> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 1, 1, Quadrature::gaussLobatto, Degree::tensor> {
     static void analyze(std::array<stdx::native_simd<double>, 2> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 2>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 2> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
@@ -2482,30 +1306,6 @@ struct DgKernels<stdx::native_simd<double>, 2, 1, Quadrature::gaussLobatto, Degr
 };
 
 template <>
-struct DgModalKernels<stdx::native_simd<double>, 2, 1, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<double>, 1> const& input, std::span<stdx::native_simd<double>, 1> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 1>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<double>, 1> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<double>, 1> const& input, std::array<stdx::native_simd<double>, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<double>, 1> const& input, std::array<stdx::native_simd<double>, 1>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 2, 1, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 1> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 1> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 2, 1, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 4> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 4> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<stdx::native_simd<double>, 3, 1, Degree::total> {
     static void trace(dg::Face const face, std::array<stdx::native_simd<double>, 1> const& input, std::span<stdx::native_simd<double>, 1> output);
     static void lift(dg::Face const face, std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 1>& output);
@@ -2531,30 +1331,6 @@ struct DgKernels<stdx::native_simd<double>, 3, 1, Quadrature::gaussLobatto, Degr
 };
 
 template <>
-struct DgModalKernels<stdx::native_simd<double>, 3, 1, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<double>, 1> const& input, std::span<stdx::native_simd<double>, 1> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 1>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<double>, 1> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<double>, 1> const& input, std::array<stdx::native_simd<double>, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<double>, 1> const& input, std::array<stdx::native_simd<double>, 1>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 3, 1, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 1> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 1> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 3, 1, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 8> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 8>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 8> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<stdx::native_simd<double>, 4, 1, Degree::total> {
     static void trace(dg::Face const face, std::array<stdx::native_simd<double>, 1> const& input, std::span<stdx::native_simd<double>, 1> output);
     static void lift(dg::Face const face, std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 1>& output);
@@ -2574,30 +1350,6 @@ struct DgKernels<stdx::native_simd<double>, 4, 1, Quadrature::gaussLegendre, Deg
 
 template <>
 struct DgKernels<stdx::native_simd<double>, 4, 1, Quadrature::gaussLobatto, Degree::total> {
-    static void analyze(std::array<stdx::native_simd<double>, 16> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 16> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<stdx::native_simd<double>, 4, 1, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<double>, 1> const& input, std::span<stdx::native_simd<double>, 1> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 1>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<double>, 1> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<double>, 1> const& input, std::array<stdx::native_simd<double>, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<double>, 1> const& input, std::array<stdx::native_simd<double>, 1>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 4, 1, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 1> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 1>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 1> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 4, 1, Quadrature::gaussLobatto, Degree::tensor> {
     static void analyze(std::array<stdx::native_simd<double>, 16> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 16>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 16> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
@@ -2632,30 +1384,6 @@ struct DgKernels<stdx::native_simd<double>, 1, 2, Quadrature::gaussLobatto, Degr
 };
 
 template <>
-struct DgModalKernels<stdx::native_simd<double>, 1, 2, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<double>, 2> const& input, std::span<stdx::native_simd<double>, 1> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 2>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<double> const, 2> input, std::array<stdx::native_simd<double>, 2>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<double>, 2> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<double>, 2> const& input, std::array<stdx::native_simd<double>, 2>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<double>, 2> const& input, std::array<stdx::native_simd<double>, 2>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 1, 2, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 2> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 2> input, std::array<stdx::native_simd<double>, 2>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 2> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 1, 2, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 3> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 2> input, std::array<stdx::native_simd<double>, 3>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 3> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<stdx::native_simd<double>, 2, 2, Degree::total> {
     static void trace(dg::Face const face, std::array<stdx::native_simd<double>, 3> const& input, std::span<stdx::native_simd<double>, 2> output);
     static void lift(dg::Face const face, std::span<stdx::native_simd<double> const, 2> input, std::array<stdx::native_simd<double>, 3>& output);
@@ -2680,30 +1408,6 @@ template <>
 struct DgKernels<stdx::native_simd<double>, 2, 2, Quadrature::gaussLobatto, Degree::total> {
     static void analyze(std::array<stdx::native_simd<double>, 9> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<stdx::native_simd<double> const, 3> input, std::array<stdx::native_simd<double>, 9>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 9> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<stdx::native_simd<double>, 2, 2, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<double>, 4> const& input, std::span<stdx::native_simd<double>, 2> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<double> const, 2> input, std::array<stdx::native_simd<double>, 4>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<double> const, 4> input, std::array<stdx::native_simd<double>, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<double>, 4> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<double>, 4> const& input, std::array<stdx::native_simd<double>, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<double>, 4> const& input, std::array<stdx::native_simd<double>, 4>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 2, 2, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 4> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 4> input, std::array<stdx::native_simd<double>, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 4> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 2, 2, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 9> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 4> input, std::array<stdx::native_simd<double>, 9>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 9> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
 };
 
@@ -2736,30 +1440,6 @@ struct DgKernels<stdx::native_simd<double>, 3, 2, Quadrature::gaussLobatto, Degr
 };
 
 template <>
-struct DgModalKernels<stdx::native_simd<double>, 3, 2, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<double>, 8> const& input, std::span<stdx::native_simd<double>, 4> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<double> const, 4> input, std::array<stdx::native_simd<double>, 8>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<double> const, 8> input, std::array<stdx::native_simd<double>, 8>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<double>, 8> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<double>, 8> const& input, std::array<stdx::native_simd<double>, 8>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<double>, 8> const& input, std::array<stdx::native_simd<double>, 8>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 3, 2, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 8> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 8> input, std::array<stdx::native_simd<double>, 8>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 8> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 3, 2, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 27> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 8> input, std::array<stdx::native_simd<double>, 27>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 27> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<stdx::native_simd<double>, 4, 2, Degree::total> {
     static void trace(dg::Face const face, std::array<stdx::native_simd<double>, 5> const& input, std::span<stdx::native_simd<double>, 4> output);
     static void lift(dg::Face const face, std::span<stdx::native_simd<double> const, 4> input, std::array<stdx::native_simd<double>, 5>& output);
@@ -2788,30 +1468,6 @@ struct DgKernels<stdx::native_simd<double>, 4, 2, Quadrature::gaussLobatto, Degr
 };
 
 template <>
-struct DgModalKernels<stdx::native_simd<double>, 4, 2, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<double>, 16> const& input, std::span<stdx::native_simd<double>, 8> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<double> const, 8> input, std::array<stdx::native_simd<double>, 16>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<double> const, 16> input, std::array<stdx::native_simd<double>, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<double>, 16> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<double>, 16> const& input, std::array<stdx::native_simd<double>, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<double>, 16> const& input, std::array<stdx::native_simd<double>, 16>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 4, 2, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 16> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 16> input, std::array<stdx::native_simd<double>, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 16> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 4, 2, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 81> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 16> input, std::array<stdx::native_simd<double>, 81>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 81> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<stdx::native_simd<double>, 1, 3, Degree::total> {
     static void trace(dg::Face const face, std::array<stdx::native_simd<double>, 3> const& input, std::span<stdx::native_simd<double>, 1> output);
     static void lift(dg::Face const face, std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 3>& output);
@@ -2831,30 +1487,6 @@ struct DgKernels<stdx::native_simd<double>, 1, 3, Quadrature::gaussLegendre, Deg
 
 template <>
 struct DgKernels<stdx::native_simd<double>, 1, 3, Quadrature::gaussLobatto, Degree::total> {
-    static void analyze(std::array<stdx::native_simd<double>, 4> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 3> input, std::array<stdx::native_simd<double>, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 4> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<stdx::native_simd<double>, 1, 3, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<double>, 3> const& input, std::span<stdx::native_simd<double>, 1> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 3>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<double> const, 3> input, std::array<stdx::native_simd<double>, 3>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<double>, 3> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<double>, 3> const& input, std::array<stdx::native_simd<double>, 3>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<double>, 3> const& input, std::array<stdx::native_simd<double>, 3>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 1, 3, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 3> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 3> input, std::array<stdx::native_simd<double>, 3>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 3> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 1, 3, Quadrature::gaussLobatto, Degree::tensor> {
     static void analyze(std::array<stdx::native_simd<double>, 4> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<stdx::native_simd<double> const, 3> input, std::array<stdx::native_simd<double>, 4>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 4> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
@@ -2886,30 +1518,6 @@ struct DgKernels<stdx::native_simd<double>, 2, 3, Quadrature::gaussLobatto, Degr
 };
 
 template <>
-struct DgModalKernels<stdx::native_simd<double>, 2, 3, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<double>, 9> const& input, std::span<stdx::native_simd<double>, 3> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<double> const, 3> input, std::array<stdx::native_simd<double>, 9>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<double> const, 9> input, std::array<stdx::native_simd<double>, 9>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<double>, 9> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<double>, 9> const& input, std::array<stdx::native_simd<double>, 9>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<double>, 9> const& input, std::array<stdx::native_simd<double>, 9>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 2, 3, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 9> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 9> input, std::array<stdx::native_simd<double>, 9>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 9> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 2, 3, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 16> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 9> input, std::array<stdx::native_simd<double>, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 16> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<stdx::native_simd<double>, 3, 3, Degree::total> {
     static void trace(dg::Face const face, std::array<stdx::native_simd<double>, 10> const& input, std::span<stdx::native_simd<double>, 6> output);
     static void lift(dg::Face const face, std::span<stdx::native_simd<double> const, 6> input, std::array<stdx::native_simd<double>, 10>& output);
@@ -2931,30 +1539,6 @@ template <>
 struct DgKernels<stdx::native_simd<double>, 3, 3, Quadrature::gaussLobatto, Degree::total> {
     static void analyze(std::array<stdx::native_simd<double>, 64> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<stdx::native_simd<double> const, 10> input, std::array<stdx::native_simd<double>, 64>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 64> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<stdx::native_simd<double>, 3, 3, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<double>, 27> const& input, std::span<stdx::native_simd<double>, 9> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<double> const, 9> input, std::array<stdx::native_simd<double>, 27>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<double> const, 27> input, std::array<stdx::native_simd<double>, 27>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<double>, 27> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<double>, 27> const& input, std::array<stdx::native_simd<double>, 27>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<double>, 27> const& input, std::array<stdx::native_simd<double>, 27>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 3, 3, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 27> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 27> input, std::array<stdx::native_simd<double>, 27>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 27> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 3, 3, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 64> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 27> input, std::array<stdx::native_simd<double>, 64>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 64> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
 };
 
@@ -2984,30 +1568,6 @@ struct DgKernels<stdx::native_simd<double>, 4, 3, Quadrature::gaussLobatto, Degr
 };
 
 template <>
-struct DgModalKernels<stdx::native_simd<double>, 4, 3, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<double>, 81> const& input, std::span<stdx::native_simd<double>, 27> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<double> const, 27> input, std::array<stdx::native_simd<double>, 81>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<double> const, 81> input, std::array<stdx::native_simd<double>, 81>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<double>, 81> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<double>, 81> const& input, std::array<stdx::native_simd<double>, 81>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<double>, 81> const& input, std::array<stdx::native_simd<double>, 81>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 4, 3, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 81> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 81> input, std::array<stdx::native_simd<double>, 81>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 81> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 4, 3, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 256> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 81> input, std::array<stdx::native_simd<double>, 256>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 256> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<stdx::native_simd<double>, 1, 4, Degree::total> {
     static void trace(dg::Face const face, std::array<stdx::native_simd<double>, 4> const& input, std::span<stdx::native_simd<double>, 1> output);
     static void lift(dg::Face const face, std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 4>& output);
@@ -3027,30 +1587,6 @@ struct DgKernels<stdx::native_simd<double>, 1, 4, Quadrature::gaussLegendre, Deg
 
 template <>
 struct DgKernels<stdx::native_simd<double>, 1, 4, Quadrature::gaussLobatto, Degree::total> {
-    static void analyze(std::array<stdx::native_simd<double>, 5> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 4> input, std::array<stdx::native_simd<double>, 5>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 5> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<stdx::native_simd<double>, 1, 4, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<double>, 4> const& input, std::span<stdx::native_simd<double>, 1> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 4>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<double> const, 4> input, std::array<stdx::native_simd<double>, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<double>, 4> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<double>, 4> const& input, std::array<stdx::native_simd<double>, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<double>, 4> const& input, std::array<stdx::native_simd<double>, 4>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 1, 4, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 4> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 4> input, std::array<stdx::native_simd<double>, 4>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 4> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 1, 4, Quadrature::gaussLobatto, Degree::tensor> {
     static void analyze(std::array<stdx::native_simd<double>, 5> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<stdx::native_simd<double> const, 4> input, std::array<stdx::native_simd<double>, 5>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 5> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
@@ -3082,30 +1618,6 @@ struct DgKernels<stdx::native_simd<double>, 2, 4, Quadrature::gaussLobatto, Degr
 };
 
 template <>
-struct DgModalKernels<stdx::native_simd<double>, 2, 4, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<double>, 16> const& input, std::span<stdx::native_simd<double>, 4> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<double> const, 4> input, std::array<stdx::native_simd<double>, 16>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<double> const, 16> input, std::array<stdx::native_simd<double>, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<double>, 16> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<double>, 16> const& input, std::array<stdx::native_simd<double>, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<double>, 16> const& input, std::array<stdx::native_simd<double>, 16>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 2, 4, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 16> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 16> input, std::array<stdx::native_simd<double>, 16>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 16> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 2, 4, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 25> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 16> input, std::array<stdx::native_simd<double>, 25>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 25> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<stdx::native_simd<double>, 3, 4, Degree::total> {
     static void trace(dg::Face const face, std::array<stdx::native_simd<double>, 20> const& input, std::span<stdx::native_simd<double>, 10> output);
     static void lift(dg::Face const face, std::span<stdx::native_simd<double> const, 10> input, std::array<stdx::native_simd<double>, 20>& output);
@@ -3131,30 +1643,6 @@ struct DgKernels<stdx::native_simd<double>, 3, 4, Quadrature::gaussLobatto, Degr
 };
 
 template <>
-struct DgModalKernels<stdx::native_simd<double>, 3, 4, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<double>, 64> const& input, std::span<stdx::native_simd<double>, 16> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<double> const, 16> input, std::array<stdx::native_simd<double>, 64>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<double> const, 64> input, std::array<stdx::native_simd<double>, 64>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<double>, 64> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<double>, 64> const& input, std::array<stdx::native_simd<double>, 64>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<double>, 64> const& input, std::array<stdx::native_simd<double>, 64>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 3, 4, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 64> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 64> input, std::array<stdx::native_simd<double>, 64>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 64> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 3, 4, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 125> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 64> input, std::array<stdx::native_simd<double>, 125>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 125> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
 struct DgModalKernels<stdx::native_simd<double>, 4, 4, Degree::total> {
     static void trace(dg::Face const face, std::array<stdx::native_simd<double>, 35> const& input, std::span<stdx::native_simd<double>, 20> output);
     static void lift(dg::Face const face, std::span<stdx::native_simd<double> const, 20> input, std::array<stdx::native_simd<double>, 35>& output);
@@ -3176,29 +1664,5 @@ template <>
 struct DgKernels<stdx::native_simd<double>, 4, 4, Quadrature::gaussLobatto, Degree::total> {
     static void analyze(std::array<stdx::native_simd<double>, 625> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
     static void synthesize(std::span<stdx::native_simd<double> const, 35> input, std::array<stdx::native_simd<double>, 625>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 625> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgModalKernels<stdx::native_simd<double>, 4, 4, Degree::tensor> {
-    static void trace(dg::Face const face, std::array<stdx::native_simd<double>, 256> const& input, std::span<stdx::native_simd<double>, 64> output);
-    static void lift(dg::Face const face, std::span<stdx::native_simd<double> const, 64> input, std::array<stdx::native_simd<double>, 256>& output);
-    static void legendre2Bernstein(std::span<stdx::native_simd<double> const, 256> input, std::array<stdx::native_simd<double>, 256>& output, Placement const placement = Placement::outOfPlace);
-    static void bernstein2Legendre(std::array<stdx::native_simd<double>, 256> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void legendre2Taylor(std::array<stdx::native_simd<double>, 256> const& input, std::array<stdx::native_simd<double>, 256>& output, Placement const placement = Placement::outOfPlace);
-    static void taylor2Legendre(std::array<stdx::native_simd<double>, 256> const& input, std::array<stdx::native_simd<double>, 256>& output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 4, 4, Quadrature::gaussLegendre, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 256> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 256> input, std::array<stdx::native_simd<double>, 256>& output, Placement const placement = Placement::outOfPlace);
-    static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 256> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-};
-
-template <>
-struct DgKernels<stdx::native_simd<double>, 4, 4, Quadrature::gaussLobatto, Degree::tensor> {
-    static void analyze(std::array<stdx::native_simd<double>, 625> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
-    static void synthesize(std::span<stdx::native_simd<double> const, 256> input, std::array<stdx::native_simd<double>, 625>& output, Placement const placement = Placement::outOfPlace);
     static void derivative(dg::Axis const axis, std::array<stdx::native_simd<double>, 625> const& input, std::span<stdx::native_simd<double>> output, Placement const placement = Placement::outOfPlace);
 };

@@ -19,14 +19,11 @@ TYPED_TEST_SUITE(DgBasis, Shapes, ShapeName);
 // Check every column in both directions. Use analytic forward coefficients
 // and independent Gauss projections of each 1D basis function for the inverse.
 // This avoids evaluating large, alternating Taylor terms in four dimensions.
-template <typename Fixture, Degree target>
-void checkColumns(
-    auto const coefficient, auto const evaluate, auto const forward, auto const inverse) {
+template <typename Fixture, int kCount>
+void checkColumns(auto const& modes, auto const& indices, auto const coefficient,
+    auto const evaluate, auto const forward, auto const inverse) {
     constexpr int kDim = Fixture::kDim;
     constexpr int kOrder = Fixture::kOrder;
-    constexpr int kCount = kModeSize<kDim, kOrder, target>;
-    auto const modes = referenceModes<kDim, kOrder, Fixture::kDegree>();
-    auto const indices = referenceModes<kDim, kOrder, target>();
     ASSERT_EQ(indices.size(), kCount);
     for (size_t m = 0; m < modes.size(); ++m) {
         typename Fixture::Modes unit{};
@@ -66,7 +63,7 @@ void checkColumns(
     }
 }
 
-TYPED_TEST(DgBasis, TensorBernsteinControlPoints) {
+TYPED_TEST(DgBasis, BernsteinControlPoints) {
     constexpr int kDim = TypeParam::kDim;
     constexpr int kOrder = TypeParam::kOrder;
     constexpr Degree kDegree = TypeParam::kDegree;
@@ -88,7 +85,16 @@ TYPED_TEST(DgBasis, TensorBernsteinControlPoints) {
         return binco(kOrder - 1, j) * std::pow((1 + x) / 2, j) *
             std::pow((1 - x) / 2, kOrder - 1 - j);
     };
-    checkColumns<TestFixture, Degree::tensor>(control, bernstein,
+    constexpr int kNet = kSquareSize<kDim, kOrder>;
+    std::array<typename TestFixture::Powers, kNet> indices;
+    for (int j = 0; j < kNet; ++j) {
+        int index = j;
+        for (int d = kDim - 1; d >= 0; --d) {
+            indices[j][d] = index % kOrder;
+            index /= kOrder;
+        }
+    }
+    checkColumns<TestFixture, kNet>(referenceModes<kDim, kOrder>(), indices, control, bernstein,
         dgLegendre2Bernstein<double, kDim, kOrder, kDegree>,
         dgBernstein2Legendre<double, kDim, kOrder, kDegree>);
 }
@@ -113,7 +119,8 @@ TYPED_TEST(DgBasis, TaylorCoefficientsOnUnitCell) {
         return shifted[m][j];
     };
     auto const monomial = [](int const j, double const x) { return std::pow((1 + x) / 2, j); };
-    checkColumns<TestFixture, kDegree>(coefficient, monomial,
+    auto const modes = referenceModes<kDim, kOrder>();
+    checkColumns<TestFixture, kModeSize<kDim, kOrder>>(modes, modes, coefficient, monomial,
         dgLegendre2Taylor<double, kDim, kOrder, kDegree>,
         dgTaylor2Legendre<double, kDim, kOrder, kDegree>);
 }
@@ -171,9 +178,7 @@ template <typename Scalar, int dim, int order, Degree degree>
 void checkBasisLanes() {
     constexpr size_t kNet = kSquareSize<dim, order>;
     constexpr size_t kModes = kModeSize<dim, order, degree>;
-    if constexpr (degree == Degree::total) {
-        checkBernsteinMinimum<Scalar, dim, order>();
-    }
+    checkBernsteinMinimum<Scalar, dim, order>();
     compareLanes<Scalar, kModes>([]<typename T>(std::array<T, kModes> const& x) {
         return checkBuffer<kNet>(x, dgLegendre2Bernstein<T, dim, order, degree>,
             dgLegendre2Bernstein<T, dim, order, degree, Placement::inPlace>);

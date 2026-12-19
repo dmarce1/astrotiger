@@ -88,13 +88,7 @@ void run(char const* const type, bool const inPlace, bool const extended) {
 
     constexpr auto kLegendre = Quadrature::gaussLegendre;
     auto const nodes = makeInput<T, kSquareSize<dimensions, order>>();
-    auto const& modes = [&]() -> decltype(auto) {
-        if constexpr (degree == Degree::tensor) {
-            return (nodes);
-        } else {
-            return makeInput<T, kModeSize<dimensions, order, degree>>();
-        }
-    }();
+    auto const modes = makeInput<T, kModeSize<dimensions, order, degree>>();
     if (extended) {
         constexpr auto kLobatto = Quadrature::gaussLobatto;
         auto const lobatto = makeInput<T, kNodeSize<dimensions, order, kLobatto>>();
@@ -235,17 +229,15 @@ constexpr void (*kRuns[4][4])(std::string_view, bool, bool) = {
 
 int main(int const argc, char** const argv) {
     constexpr char kUsage[] =
-        "Usage: dg_benchmark [dimensions=2 [order=3 [type=all [in_place]]]] [new] [total|tensor]\n"
+        "Usage: dg_benchmark [dimensions=2 [order=3 [type=all [in_place]]]] [new] [total]\n"
         "Use dimensions 1-4, order 1-4 and type float, double, simd_float, simd_double or all.\n"
-        "Use new to benchmark the basis changes and Gauss-Lobatto kernels only.\n"
-        "The final argument selects total degree (default) or tensor degree.\n";
+        "Use new to benchmark the basis changes and Gauss-Lobatto kernels only.\n";
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
         std::fputs(kUsage, stdout);
         return 0;
     }
     std::string_view const last = argc > 1 ? argv[argc - 1] : "";
-    bool const tensor = last == "tensor";
-    int count = argc - int(tensor || last == "total");
+    int count = argc - int(last == "total");
     bool const extended = count > 1 && std::string_view(argv[count - 1]) == "new";
     count -= int(extended);
     std::array<size_t, 2> args{2, 3};
@@ -266,8 +258,7 @@ int main(int const argc, char** const argv) {
         std::fputs(kUsage, stderr);
         return 1;
     }
-    auto const& runs = tensor ? kRuns<Degree::tensor> : kRuns<Degree::total>;
     std::puts(
         "dimensions,order,type,lanes,operator,axis_or_face,iterations,ns_per_call,ns_per_cell");
-    runs[dimensions - 1][order - 1](type, inPlace, extended);
+    kRuns<Degree::total>[dimensions - 1][order - 1](type, inPlace, extended);
 }

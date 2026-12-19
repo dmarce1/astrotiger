@@ -54,7 +54,7 @@ TYPED_TEST(DgLobatto, CoordinatesAndEveryColumn) {
     constexpr int kDim = TypeParam::kDim;
     constexpr int kOrder = TypeParam::kOrder;
     constexpr Degree kDegree = TypeParam::kDegree;
-    auto const modes = referenceModes<kDim, kOrder, kDegree>();
+    auto const modes = referenceModes<kDim, kOrder>();
     auto const projection = [](auto const& rule, auto const& powers, int const derivative = -1) {
         double value = 1;
         for (int d = 0; d < kDim; ++d) {
@@ -78,8 +78,8 @@ TYPED_TEST(DgLobatto, CoordinatesAndEveryColumn) {
                 << "node " << i << " mode " << m;
         }
     }
+    auto const lower = referenceModes<kDim, kOrder - 1>();
     for (int d = 0; d < kDim; ++d) {
-        auto const lower = referenceModes<kDim, kOrder, kDegree>(d);
         for (int i = 0; i < TestFixture::kNodes; ++i) {
             auto const rule = TestFixture::point(i);
             typename TestFixture::Nodes values{};
@@ -188,8 +188,7 @@ TEST(DgLobattoQuadrature, ExactPolynomialMoments) {
 }
 
 TEST(DgLobattoInPlace, PointFace) {
-    checkPointFace<kLobatto, Degree::total>();
-    checkPointFace<kLobatto, Degree::tensor>();
+    checkPointFace<kLobatto>();
 }
 
 }    // namespace
