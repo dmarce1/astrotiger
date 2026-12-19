@@ -40,6 +40,10 @@ on the test executables. CTest turns off APEX profiling during tests.
 
 ## Time-dependent manufactured solution
 
+The recorded refinement and diffusion results used Gauss–Legendre transport.
+The solver now uses Gauss–Lobatto transport. Initial projection, manufactured
+forcing and local exchange still use interior Gauss–Legendre points.
+
 The [refinement results](benchmark/results/mms_convergence.csv) use the same
 periodic Fourier profile on 8³, 16³ and 32³ cells of the unit cube. FFTW3
 generates the space-time coefficients once from seed 519. The forcing uses
@@ -230,7 +234,7 @@ All four axes use the same DG operators in 4D.
 The Euler solver still supports up to three spatial dimensions.
 
 Two compile-time choices select the quadrature and the space of Legendre
-products. Existing calls default to `Quadrature::gaussLegendre` and
+products. Standalone DG transforms default to `Quadrature::gaussLegendre` and
 `Degree::total`. Analysis, synthesis and weak derivatives take both enums
 as `<T, D, N, rule, degree>`. Traces, lifts, basis changes and `DgModeTable`
 take `<T, D, N, degree>` because they are independent of quadrature.
@@ -437,7 +441,7 @@ and Taylor coefficients `[-1, 2]`. Only order 1 is an identity for Taylor.
 
 Pass `Quadrature::gaussLobatto` as a fourth template argument to
 `dgAnalyze`, `dgSynthesize`, `dgAnalyzeDerivative`, their in-place forms,
-or `getQuadraturePoint`. The default remains `Quadrature::gaussLegendre`.
+or `getQuadraturePoint`. These functions default to `Quadrature::gaussLegendre`.
 For either rule, `kNodeSize<D,N,rule>` gives the nodal buffer length.
 Gauss–Legendre has `N` nodes per axis. Gauss–Lobatto has `N+1`, including
 both endpoints, giving the same [degree of exactness](https://ifm.mathematik.uni-wuerzburg.de/~klingen/ewExternalFiles/Schaal_et_al_2015.pdf#page=21)
@@ -493,40 +497,38 @@ jumps through unchanged for those lanes. Other lanes in the same pack
 still use the characteristic transforms. In both systems, `lower()` and
 `upper()` give the two bounding speeds directly.
 
-## SIMD in the Euler solver
+## Quadrature and SIMD in the transport solver
 
-`HyperSubgrid` takes the same trailing `rule, degree` template arguments
-after the state template. Initialization, fluxes, the limiter and output use
-the selected layout. With tensor degree the limiter packs the lower modes
-for each axis in derivative order before exchanging ghost layers. With
-Lobatto quadrature the positivity check evaluates the volume once, including
-the faces. Interface fluxes still evaluate the two neighboring traces on
-demand, avoiding storage of a full nodal grid between passes.
+`HyperSubgrid` defaults to `Quadrature::gaussLobatto` and `Degree::total`.
+Pass `Quadrature::gaussLegendre` after the state template to select the
+interior rule for transport. Both choices project initial conditions at
+interior Gauss–Legendre points so that sampling a discontinuity on a cell
+face cannot bias the average. The scalar callback receives one position
+at a time.
 
-Each field and mode has a contiguous `std::valarray` of cells. The subgrid
-uses `std::gslice` for ghost layers and coordinate planes. It copies the
-interior into each padded grid in contiguous blocks, using the padded
-axis and its stride to determine the block length and spacing.
+With Lobatto quadrature, each derivative evaluation synthesizes the state
+once per cell. The CFL and positivity checks also include the endpoints.
+The Riemann solver reads the two [endpoint traces](https://www.sciencedirect.com/science/article/pii/S0021999120307270)
+from the neighboring volume grids using `dgLobattoFaceIndex`. It solves
+each periodic interface once per tangential point. Analysis projects the
+numerical flux into face modes and the two lifts apply it with opposite
+signs. Order one uses the cell means directly. Gauss–Legendre transport
+still forms traces and synthesizes their nodal values separately.
 
-Each SIMD lane processes one cell or face, as in
-[Kronbichler and Kormann, pp. 9–10](https://arxiv.org/pdf/1711.03590#page=9).
-The solver calls `forEachSimd` on the interior box and each axis’s interface
-box. It restarts at native width on each row. For a width of 63 and an
-eight-lane native type, the row uses seven native packs and seven scalars.
-Face `i` separates cells `i - e_d` and `i` along axis `d`. Both cells are
-addressable in the box padded by one ghost layer on each side of that axis.
-The initial-condition callback still receives one position at a time.
+The solver [interleaves cell and face work](https://arxiv.org/abs/1711.03590).
+Along the contiguous axis it keeps one row of face values. On each slower
+axis it retains the previous positive face for the next neighbor and the
+first negative face for periodic closure. In 3D, each orientation needs
+one plane and one row for the two slower axes. Volume nodes stay local
+to a SIMD pack. Each field and mode has a contiguous array of cells.
+`forEachSimd` restarts at native width on each row, with scalar cells
+for any remainder.
 
-The solver computes nodal values, characteristic slopes, positivity limits,
-Euler fluxes and DG contributions within each pack. Outside the limiter,
-it loads modal data one field at a time. Traces go directly into the face
-node array, where synthesis expands them in place. The Riemann flux
-overwrites each consumed left face state. Analysis then projects those
-fluxes in place. Both neighboring cells share the resulting modal flux.
-The volume flux array doubles as the weak derivative workspace. A Runge–Kutta
-increment buffer holds the directional limiter sums until the flux update
-overwrites them. HLLC uses the same sign-bit decisions for scalars and packs, including
-a contact speed of negative zero.
+The limiter packs the lower modes for each axis in derivative order before
+exchanging ghost layers. A Runge–Kutta increment buffer holds directional
+limiter sums until the flux update overwrites them. HLLC uses the same
+sign-bit decisions for scalars and packs, including a contact speed of
+negative zero.
 
 ## Full-step benchmark
 
@@ -541,6 +543,16 @@ one warmup. Each step includes the CFL reduction, all three Runge–Kutta
 stages, boundary exchanges and limiting. Initialization, the initial limiter
 and file output are outside the timer. The optional `--dump` writes the final
 interior state as native doubles in field, mode, cell order (4 × 6 × 4096).
+
+On MrCharlie (Xeon Gold 5118, GCC 13.3, Release), the median step times
+were 9.48 ms for the original Gauss–Legendre solver, 8.25 ms for Lobatto
+with separate face transforms, and 7.27 ms for Lobatto with face reuse.
+Each figure is the median of 12 runs of the benchmark above on CPU 21.
+Each of the six possible execution orders ran twice. All three used the
+same interior initialization. The largest absolute difference between
+the two Lobatto results was 2.56e-17 over 98,304 coefficients. These
+measurements apply to this periodic 2D problem on the four-field Euler
+solver at base commit `980dccf`.
 
 ## DG buffer aliasing benchmark
 
