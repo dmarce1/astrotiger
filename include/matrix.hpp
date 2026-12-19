@@ -609,21 +609,13 @@ constexpr Matrix<Type, columns, rows> matrixTranspose(Matrix<Type, rows, columns
 template <typename Type, int matrixSize>
 constexpr SquareMatrix<Type, matrixSize - 1> subMatrix(
     SquareMatrix<Type, matrixSize> const& A, int row, int col) {
+    assert(0 <= row && row < matrixSize);
+    assert(0 <= col && col < matrixSize);
     SquareMatrix<Type, matrixSize - 1> M;
-    for (int r = 0; r < row; r++) {
-        for (int c = 0; c < col; c++) {
-            M(r, c) = A(r, c);
-        }
-        for (int c = col; c < matrixSize - 1; c++) {
-            M(r, c) = A(r, c + 1);
-        }
-    }
-    for (int r = row; r < matrixSize - 1; r++) {
-        for (int c = 0; c < col; c++) {
-            M(r, c) = A(r + 1, c);
-        }
-        for (int c = col; c < matrixSize - 1; c++) {
-            M(r, c) = A(r + 1, c + 1);
+    for (int r = 0; r < matrixSize - 1; ++r) {
+        int const sourceRow = r + (r >= row);
+        for (int c = 0; c < matrixSize - 1; ++c) {
+            M(r, c) = A(sourceRow, c + (c >= col));
         }
     }
     return M;

@@ -97,6 +97,31 @@ TEST(Util, PackLoadsAndStoresRespectRowBounds) {
     }
 }
 
+TEST(Matrix, SimdMinorsOmitExactlyOneRowAndColumn) {
+    using V = std::experimental::native_simd<double>;
+    SquareMatrix<V, 5> a;
+    for (int r = 0; r < 5; ++r) {
+        for (int c = 0; c < 5; ++c) {
+            a(r, c) = V([=](auto lane) { return 25.0 * lane + 5 * r + c; });
+        }
+    }
+    for (int row = 0; row < 5; ++row) {
+        for (int col = 0; col < 5; ++col) {
+            auto const minor = subMatrix(a, row, col);
+            int i = 0;
+            for (int r = 0; r < 5; ++r) {
+                for (int c = 0; c < 5; ++c) {
+                    if (r != row && c != col) {
+                        EXPECT_TRUE(std::experimental::all_of(minor(i / 4, i % 4) == a(r, c)))
+                            << "omitted (" << row << ", " << col << "), entry " << i;
+                        ++i;
+                    }
+                }
+            }
+        }
+    }
+}
+
 TEST(Matrix, RectangularKroneckerProductUsesRowMajorBlocks) {
     Matrix<int, 2, 3> const a{1, 0, -2, 3, 4, 5};
     Matrix<int, 2, 3> const b{1, 2, 3, 4, 5, 6};
