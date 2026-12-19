@@ -1,6 +1,7 @@
 # astrotiger
 
-Build with GCC 13 or newer, CMake, HPX and HDF5 (C and C++). Set `HPX_DIR` to
+Build with GCC 13 or newer, CMake, HPX, HDF5 (C and C++) and Silo with its
+HDF5 driver (`libsilo-dev` on Debian/Ubuntu). Set `HPX_DIR` to
 the directory containing `HPXConfig.cmake` if HPX is outside the CMake search path.
 The manufactured solution study uses FFTW3 via pkg-config. Configure with
 `-DASTROTIGER_BUILD_MMS=OFF` to omit the study and its dependency.
@@ -38,7 +39,144 @@ source checkout. Use `-DBUILD_TESTING=OFF` to skip the test dependency or
 `-DCMAKE_BUILD_TYPE=Debug` for AddressSanitizer and UndefinedBehaviorSanitizer
 on the test executables. CTest turns off APEX profiling during tests.
 
+## Selecting a problem
+
+```sh
+./build/astrotiger --list-problems
+./build/astrotiger --problem=sedov
+./build/astrotiger --problem=kelvin_helmholtz --output-every=100
+./build/astrotiger --problem=gaussian_pulse --final-time=0.2
+./build/astrotiger --problem=mms --mode=coupled --order=3 --gridLength=16
+```
+
+The same options work in a file passed with `--configFile=run.ini`, one
+`key=value` per line. Command-line values take precedence. Problem names
+accept either underscores or hyphens. Omitting `--problem` runs Sod.
+`--final-time` overrides the end time. Use `--no-output` to skip solution
+files and checkpoints while retaining the printed diagnostics.
+
+| Problem | Grid | DG order | End time | Output |
+| --- | ---: | ---: | ---: | --- |
+| `sod` | 64² | 3 | 0.125 | Silo snapshots, prefix `X` |
+| `sedov` (also `blast`) | 64² | 3 | 0.1 | Silo snapshots |
+| `kelvin_helmholtz` | 64² | 3 | 1.5 | Silo snapshots |
+| `gresho` | 64² | 3 | 3 | Silo snapshots |
+| `radiation_front` | 256 | 1 | 0.15 | Final CSV profile |
+| `marshak` | 256 | 1 | 1 | Final CSV profile including material energy |
+| `gaussian_pulse` (also `gaussian`) | 256 | 3 | 0.2 | Final CSV profile with exact P1 cell averages |
+| `gaussian_pulse_m1` | 256 | 3 | 0.2 | Final CSV profile with P1 comparison |
+| `radiation_diffusion` | 16³ | 3 | 0.05 | Silo snapshots at cell optical depth 10⁴ |
+| `mms_hydro`, `mms_radiation`, `mms_coupled` | 16³ | 3 | 0.05 | Aggregate relative L2 error |
+
+The hydro runs write the initial and final state. Sod also writes every
+step by default. Set `--output-every=N` to change the step interval or
+use zero for endpoints only. Files use the canonical problem name except
+for the original Sod prefix. CSV columns `x,E,F` give cell centers and
+cell averages of radiation energy and flux. Each problem uses the unit
+interval in each direction and periodic boundaries except for Marshak.
+
+Only MMS accepts alternative grid widths (8, 16, 32) and orders (1–4).
+`--problem=mms` defaults to coupled and accepts `--mode=hydro`,
+`--mode=radiation` or `--mode=coupled`. The standalone `mms_convergence`
+and `radiation_diffusion` executables still run their full parameter sweeps.
+The [problem catalog](src/problems.cpp) contains the defaults and dispatches
+each request once, before the numerical loop.
+
+### Hydrodynamics
+
+All four problems use the HLLC Euler solver with γ = 5/3. Sod places the
+two jumps at x = 1/4 and 3/4. The cylindrical Sedov blast follows
+[Bauer §6.6.3](https://www.imprs-hd.mpg.de/66114/thesis_bauer.pdf#page=140).
+Four central cells share unit excess energy in a gas at rest with density
+1 and pressure 10⁻⁴. The end time keeps the shock away from the periodic
+edges. When the Euler limiter reaches the zero-pressure root, the code
+reduces the limited higher modes by a further factor of
+`1 - sqrt(machine epsilon)` to keep reconstructed traces inside the
+positive-pressure region. Cell averages are unchanged. See
+[Zhang & Shu on positivity-preserving DG](https://www.math.purdue.edu/~zhan1966/research/paper/euler.pdf).
+
+The [McNally et al. shear layers, equations 1–5](https://arxiv.org/pdf/1111.1764#page=3)
+have exponential transitions of width 0.025, pressure 2.5 and a transverse
+perturbation `vy = 0.01 sin(4πx)`. The [Gresho vortex, Springel §8.5](https://arxiv.org/pdf/0901.4107#page=42)
+is centered at (1/2, 1/2). Its azimuthal speed rises to 1 at radius 0.2
+and falls to zero at 0.4. The radial pressure gradient balances rotation.
+
+### Radiation profiles
+
+The streaming front evolves the original slab with the M1 closure and
+no source terms. Inside `1/4 < x < 3/4`, `E = aR (5000 K)^4` and
+`F = 0.9 E` in units with c = 1. Outside, the energy is 1000 times smaller
+and the flux vanishes.
+
+The Marshak wave uses [stationary material with equal radiation and material heat capacities](https://www.octotiger.org/campaigns/local-20261011/runs/l2/marshak/euler/marshak.html).
+Initially `E = e = 10^-12` and `F = 0`. The left boundary receives a
+half-isotropic bath of energy 4 (unit incident flux), and the right
+boundary receives the cold background. The outgoing hemisphere uses
+the interior M1 intensity, following [Kanno et al. §2.4](https://doi.org/10.1093/pasj/65.4.72).
+First-order HLL transport is followed by a local backward Euler update
+for `E_t = 100(e - E)`, `e_t = -E_t` and `F_t = -100 F`. The run checks
+the change in total energy against the time integral of the net boundary flux.
+
+Both Gaussian cases start from `E = 10^-4 + exp(-(x-0.5)^2/(2 × 0.05^2))`
+and zero flux with pure scattering χ = 5. The [P1 equations](https://www.fernuni-hagen.de/analysis/docs/bachelorarbeit_liemert.pdf#page=22)
+use `Pxx = E/3`, giving `E_tt + χ E_t = E_xx/3`. For a cosine mode of
+wavenumber k centered on the pulse, let `a = χ/2` and `ω² = k²/3 - a²`.
+The initial mode amplitude multiplies
+`exp(-at) [cos(ωt) + a sin(ωt)/ω]` for energy and
+`exp(-at) k sin(ωt)/(3ω)` for the corresponding sine mode of flux.
+The mean energy is constant. The [reference](src/gaussian_pulse.cpp)
+averages each mode over the cell with a sinc factor. The printed norms are
+absolute L2 differences of cell averages. For nonlinear M1 these differences
+also include the effect of changing closure. To handle the M1 fronts as
+they meet across the periodic boundary, the pulse driver applies
+[realizability-preserving scaling](https://www.sciencedirect.com/science/article/abs/pii/S0021999112001362).
+At each stage it checks the minima of the two quadratics `E ± F` over
+the cell and scales their higher modes together, preserving both averages.
+
+## Visualization and restart
+
+The Sod driver writes `X.<cycle>.silo` initially and after each completed step.
+Open `X.visit` in VisIt to follow the series. Each snapshot contains one
+rectilinear mesh, the cycle and double-precision simulation time, and one
+zone-centered scalar per DG mode. For example, `rho_0` is the cell mean and
+`rho_1` is the next density coefficient. Higher modes are coefficients of the
+local polynomial. The viewer displays each coefficient separately.
+
+All hydro runs write `<prefix>.<cycle>.chk.h5` every 100 steps and at completion
+by default. The prefix is `X` for Sod and the problem name for other runs.
+Use `--checkpoint-interval=0` to disable checkpoint writes. For example,
+run the following commands in a directory reserved for this simulation.
+
+```sh
+APEX_DISABLE=1 ./build/astrotiger --checkpoint-interval=25 --hpx:bind=none
+APEX_DISABLE=1 ./build/astrotiger --restart=X.25.chk.h5 --hpx:bind=none
+```
+
+For other hydro runs, repeat the original problem selection alongside the
+checkpoint path, for example `--problem=sedov --restart=sedov.100.chk.h5`.
+The file records the grid and fields but does not identify the initial condition.
+Restart resumes at the saved cycle and time without reinitializing or limiting
+the solution. It rewrites the snapshot at that cycle and replaces later entries
+in the corresponding `.visit` file. A fresh run starts a new series. Replaying
+a run can overwrite files with the same cycle numbers, so use a separate output
+directory to keep both runs.
+
+The custom HDF5 checkpoint stores a dataset per conserved field with shape
+`[mode, x, y, ...]`. Every mode uses the solver's native precision and cell
+order. Root attributes record the format version, field count, cell width,
+order, degree convention, quadrature rule, cycle and time. Restart requires
+matching metadata, field names, data types and dataset dimensions. Euler
+checkpoints from before the addition of `tau` lack this field and cannot
+be restarted with the dual-energy solver. Checkpoints made with Gauss–Legendre
+transport also fail the quadrature check. The next step recomputes the CFL
+timestep and Runge–Kutta work arrays.
+
 ## Time-dependent manufactured solution
+
+The recorded refinement and diffusion results used Gauss–Legendre transport.
+The solver now uses Gauss–Lobatto points for transport, manufactured forcing
+and nodal gas–radiation exchange. Initial projection uses interior
+Gauss–Legendre points.
 
 The [refinement results](benchmark/results/mms_convergence.csv) use the same
 periodic Fourier profile on 8³, 16³ and 32³ cells of the unit cube. FFTW3
@@ -57,7 +195,7 @@ transport and manufactured forcing, with implicit mixed-frame exchange.
 Order one uses [ARS(1,1,1), equation 2.3](https://arxiv.org/pdf/1210.4761#page=4).
 It advances transport and forcing from the old state, then applies
 `solveImplicitRadiation` to the updated cell means for the full timestep.
-Orders 2–4 solve each nonzero diagonal stage at the Gauss points with
+Orders 2–4 solve each nonzero diagonal stage at the Lobatto points with
 step `a_ii dt` and project the resulting exchange rate onto the DG modes.
 The fixed means are `kappa = 0.2` and `chi = 0.4`, with the molecular
 weight chosen to give equilibrium energy `(e/rho)^4` in code units.
@@ -73,7 +211,7 @@ with 53 for ARK4. Cell optical depth is at most 0.05 in this study, so it
 does not establish accuracy in the optically thick diffusion limit.
 
 Errors compare the reconstructed polynomial with the exact solution at
-five independent Gauss points per axis. The aggregate relative L2 norm
+five independent Gauss–Legendre points per axis after evolution. The aggregate relative L2 norm
 divides the Euclidean norm of all field errors by that of the exact fields,
 with both squared norms integrated over the cube. The table gives
 `log2(error16 / error32)` at time 0.05. The optional `--check` flag requires
@@ -86,13 +224,32 @@ each aggregate L2 rate to reach at least the requested order minus 0.5.
 | 3 | 2.887 | 2.999 | 2.938 |
 | 4 | 3.883 | 4.013 | 3.944 |
 
+## M1 interface flux
+
+Choose the solver at compile time with `RadiationState<T, dimensions, solver>`.
+The default is `RiemannSolver::hll`. As with Euler, pass the corresponding
+state template to `HyperSubgrid` to select a solver for all its faces.
+
+| State template | Solver |
+| --- | --- |
+| `RadiationStateLLF` | Local Lax–Friedrichs using the largest absolute M1 speed on either side |
+| `RadiationStateHLL` | HLL using the outer M1 waves |
+| `RadiationStateHLLC` | HLLC with a middle wave carrying transverse radiation flux |
+
+The HLLC flux follows [Melon Fuksman & Mignone (2019), §3.3, equations 43–55](https://arxiv.org/pdf/1903.10456#page=7).
+It matches radiation pressure and normal radiation velocity across the contact.
+The solver uses HLL for separating free-streaming beams, an indeterminate
+or out-of-bounds contact speed, or cell optical depth `tau > 1`. Each SIMD
+lane makes this choice independently.
+
 ## Optically thick radiation diffusion
 
-For cell optical depth `tau = chi * dx`, the M1 HLL solver multiplies the
+For cell optical depth `tau = chi * dx`, the M1 HLL and LLF solvers multiply the
 radiation energy jump by `1 / tau^2` when `tau > 1`. The DG pressure traces,
 signal speeds and jumps in the three flux components are unchanged. Pass
 the uniform depth to `grid.stageDerivative(dt, stage, tau)` or
-`grid.subStep(dt, stage, tau)`. Omitting it selects ordinary HLL.
+`grid.subStep(dt, stage, tau)`. Omitting it uses the selected solver with
+`tau = 0`.
 
 ```sh
 APEX_DISABLE=1 ./build/radiation_diffusion --hpx:bind=none > diffusion.csv
@@ -139,6 +296,10 @@ before adding kinetic energy, especially in cold, fast flows.
 state.setTau(state.entropyTracer(e));
 state.setEnergy(e + kinetic);
 ```
+
+At a contact with uniform pressure and velocity, `e` and `tau` are constant
+even if the density jumps. A volume average across that contact therefore
+recovers the same pressure from `tau` on either side and in the mixed cell.
 
 The fluxes are `tau * v` and `(eg + p) * v`. Write `r = eg - |m|²/(2 rho)`.
 The two existing switches control separate decisions.
@@ -218,9 +379,15 @@ Pass `&tau` after `dt` for dual-energy exchange. As in OctoTiger's radiation
 step, the input uses `tau^gamma` when the thermal residual is below
 `dualEnergyUpdateSwitch * eg`. On return, the tracer is reset from the
 updated thermal residual, using the solver's separately evolved heat when
-the residual falls below `dualEnergyPressureSwitch * eg`. The manufactured
-solution includes tracer forcing and exchange while retaining the original
-nine physical fields in its error norms.
+the residual falls below `dualEnergyPressureSwitch * eg`.
+
+The exchange holds density fixed. The implicit solve tracks thermal energy
+using `Δe = -ΔEr - ΔK`, where `K` is the gas kinetic energy density. This
+keeps momentum transfer from counting as heat. Higher-order IMEX stages
+evaluate `d(tau)/dt = e^(1/gamma - 1) * (S_E - v · S_m) / gamma` at the
+solved state, where `S_E` and `S_m` are the gas energy and momentum sources.
+The manufactured solution includes tracer forcing and exchange while
+retaining the original nine physical fields in its error norms.
 
 ## Euler interface flux
 
@@ -270,8 +437,8 @@ To visit a sub-box using its parent’s strides, call `forEach(inner, ...)`
 and use `outer.flatten(i)` inside the callback.
 `box.copyWithReversedAxes(first, last, output)` copies the row-major input to a
 separate buffer with the first axis varying fastest.
-HDF5 output uses this ordering for cell data. Both HDF5 and XMF label the
-modes of each field by consecutive integers starting at zero.
+Silo snapshots use `DB_COLMAJOR` to describe the solver's last-axis-fastest
+order. Neither visualization nor restart needs an axis reversal.
 
 `forEach` varies the last axis fastest. `revForEach` visits the points in reverse.
 `forEach(a, b, body)` pairs corresponding points of equal-shaped boxes.
@@ -298,7 +465,7 @@ All four axes use the same DG operators in 4D.
 The Euler solver still supports up to three spatial dimensions.
 
 Two compile-time choices select the quadrature and the space of Legendre
-products. Existing calls default to `Quadrature::gaussLegendre` and
+products. Standalone DG transforms default to `Quadrature::gaussLegendre` and
 `Degree::total`. Analysis, synthesis and weak derivatives take both enums
 as `<T, D, N, rule, degree>`. Traces, lifts, basis changes and `DgModeTable`
 take `<T, D, N, degree>` because they are independent of quadrature.
@@ -505,7 +672,7 @@ and Taylor coefficients `[-1, 2]`. Only order 1 is an identity for Taylor.
 
 Pass `Quadrature::gaussLobatto` as a fourth template argument to
 `dgAnalyze`, `dgSynthesize`, `dgAnalyzeDerivative`, their in-place forms,
-or `getQuadraturePoint`. The default remains `Quadrature::gaussLegendre`.
+or `getQuadraturePoint`. These functions default to `Quadrature::gaussLegendre`.
 For either rule, `kNodeSize<D,N,rule>` gives the nodal buffer length.
 Gauss–Legendre has `N` nodes per axis. Gauss–Lobatto has `N+1`, including
 both endpoints, giving the same [degree of exactness](https://ifm.mathematik.uni-wuerzburg.de/~klingen/ewExternalFiles/Schaal_et_al_2015.pdf#page=21)
@@ -563,40 +730,37 @@ jumps through unchanged for those lanes. Other lanes in the same pack
 still use the characteristic transforms. In both systems, `lower()` and
 `upper()` give the two bounding speeds directly.
 
-## SIMD in the Euler solver
+## Quadrature and SIMD in the transport solver
 
-`HyperSubgrid` takes the same trailing `rule, degree` template arguments
-after the state template. Initialization, fluxes, the limiter and output use
-the selected layout. With tensor degree the limiter packs the lower modes
-for each axis in derivative order before exchanging ghost layers. The
-hydro positivity bound is independent of the volume and face quadrature.
-Interface fluxes evaluate the two neighboring traces on
-demand, avoiding storage of a full nodal grid between passes.
+`HyperSubgrid` uses Gauss–Lobatto quadrature for both hydrodynamics and
+radiation. Its optional template argument after the state selects the
+degree convention, which defaults to `Degree::total`. Initial conditions
+are projected at interior Gauss–Legendre points so that sampling a
+discontinuity on a cell face cannot bias the average. The scalar callback
+receives one position at a time.
 
-Each field and mode has a contiguous `std::valarray` of cells. The subgrid
-uses `std::gslice` for ghost layers and coordinate planes. It copies the
-interior into each padded grid in contiguous blocks, using the padded
-axis and its stride to determine the block length and spacing.
+With Lobatto quadrature, each derivative evaluation synthesizes the state
+once per cell. The CFL and positivity checks also include the endpoints.
+The Riemann solver reads the two [endpoint traces](https://www.sciencedirect.com/science/article/pii/S0021999120307270)
+from the neighboring volume grids using `dgLobattoFaceIndex`. It solves
+each periodic interface once per tangential point. Analysis projects the
+numerical flux into face modes and the two lifts apply it with opposite
+signs. Order one uses the cell means directly.
 
-Each SIMD lane processes one cell or face, as in
-[Kronbichler and Kormann, pp. 9–10](https://arxiv.org/pdf/1711.03590#page=9).
-The solver calls `forEachSimd` on the interior box and each axis’s interface
-box. It restarts at native width on each row. For a width of 63 and an
-eight-lane native type, the row uses seven native packs and seven scalars.
-Face `i` separates cells `i - e_d` and `i` along axis `d`. Both cells are
-addressable in the box padded by one ghost layer on each side of that axis.
-The initial-condition callback still receives one position at a time.
+The solver [interleaves cell and face work](https://arxiv.org/abs/1711.03590).
+Along the contiguous axis it keeps one row of face values. On each slower
+axis it retains the previous positive face for the next neighbor and the
+first negative face for periodic closure. In 3D, each orientation needs
+one plane and one row for the two slower axes. Volume nodes stay local
+to a SIMD pack. Each field and mode has a contiguous array of cells.
+`forEachSimd` restarts at native width on each row, with scalar cells
+for any remainder.
 
-The solver computes nodal values, characteristic slopes, positivity limits,
-Euler fluxes and DG contributions within each pack. Outside the limiter,
-it loads modal data one field at a time. Traces go directly into the face
-node array, where synthesis expands them in place. The Riemann flux
-overwrites each consumed left face state. Analysis then projects those
-fluxes in place. Both neighboring cells share the resulting modal flux.
-The volume flux array doubles as the weak derivative workspace. A Runge–Kutta
-increment buffer holds the directional limiter sums until the flux update
-overwrites them. HLLC uses the same sign-bit decisions for scalars and packs, including
-a contact speed of negative zero.
+The limiter packs the lower modes for each axis in derivative order before
+exchanging ghost layers. A Runge–Kutta increment buffer holds directional
+limiter sums until the flux update overwrites them. HLLC uses the same
+sign-bit decisions for scalars and packs, including a contact speed of
+negative zero.
 
 ## Full-step benchmark
 
@@ -610,7 +774,17 @@ problem before each sample. It reports the median of seven timed steps after
 one warmup. Each step includes the CFL reduction, all three Runge–Kutta
 stages, boundary exchanges and limiting. Initialization, the initial limiter
 and file output are outside the timer. The optional `--dump` writes the final
-interior state as native doubles in field, mode, cell order (4 × 6 × 4096).
+interior state as native doubles in field, mode, cell order (5 × 6 × 4096).
+
+On MrCharlie (Xeon Gold 5118, GCC 13.3, Release), the median step times
+were 9.48 ms for the original Gauss–Legendre solver, 8.25 ms for Lobatto
+with separate face transforms, and 7.27 ms for Lobatto with face reuse.
+Each figure is the median of 12 runs of the benchmark above on CPU 21.
+Each of the six possible execution orders ran twice. All three used the
+same interior initialization. The largest absolute difference between
+the two Lobatto results was 2.56e-17 over 98,304 coefficients. These
+measurements apply to this periodic 2D problem on the four-field Euler
+solver at base commit `980dccf`.
 
 ## DG buffer aliasing benchmark
 

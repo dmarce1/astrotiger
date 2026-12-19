@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <experimental/simd>
 #include <functional>
+#include <limits>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -15,11 +16,12 @@
 #include <hpx/future.hpp>
 
 #include "box.hpp"
+#include "checkpoint.hpp"
 #include "container_arithmetic.hpp"
 #include "dg/dg_transforms.hpp"
 #include "euler_state.hpp"
 #include "face.hpp"
-#include "hdf5.hpp"
+#include "silo_output.hpp"
 #include "simd.hpp"
 
 template <typename V>
@@ -31,9 +33,11 @@ inline V minmod(V const& a, V const& b) {
     return (copysign(half, a) + copysign(half, b)) * min(abs(a), abs(b));
 }
 
+inline constexpr auto kSolverQuadrature = Quadrature::gaussLobatto;
+
 template <typename Scalar, int dimensionCount, int interiorWidth, int modeCount,
     typename Integrator, template <typename, int> typename StateTemplate,
-    Quadrature rule = Quadrature::gaussLegendre, Degree degree = Degree::total>
+    Degree degree = Degree::total>
 struct HyperSubgrid {
     using Type = Scalar;
     using RungeKutta = Integrator;
@@ -53,8 +57,10 @@ private:
     static constexpr int kRkStageCount = RungeKutta::stageCount();
     static constexpr int kModeVolume = kModeSize<kDimensionCount, kModeCount, degree>;
     static constexpr int kModeSurface = kModeSize<kDimensionCount - 1, kModeCount, degree>;
-    static constexpr int kNodeVolume = kNodeSize<kDimensionCount, kModeCount, rule>;
-    static constexpr int kNodeSurface = kNodeSize<kDimensionCount - 1, kModeCount, rule>;
+    static constexpr int kNodeVolume = kNodeSize<kDimensionCount, kModeCount, kSolverQuadrature>;
+    // Piecewise constants need just one flux evaluation per interface.
+    static constexpr int kNodeSurface =
+        kModeCount == 1 ? 1 : kNodeSize<kDimensionCount - 1, kModeCount, kSolverQuadrature>;
     using CellBox = Box<kDimensionCount, int>;
     static constexpr CellBox kInterior{kInteriorWidth};
     static constexpr int kInteriorVolume = kInterior.volume();
@@ -194,16 +200,19 @@ private:
 public:
     void initialize(
         std::function<State<Type>(std::array<Type, kDimensionCount> const&)> const& initialState) {
+        // Sample inside each cell so a discontinuity on a face cannot bias its mean.
+        constexpr auto kInitialRule = Quadrature::gaussLegendre;
+        constexpr int kInitialNodes = kNodeSize<kDimensionCount, kModeCount, kInitialRule>;
         Type const halfCellWidth = Type(0.5) * cellWidth_;
-        State<std::array<std::valarray<Type>, kNodeVolume>> nodalValues;
+        State<std::array<std::valarray<Type>, kInitialNodes>> nodalValues;
         for (auto& field : nodalValues) {
             for (auto& node : field) {
                 node.resize(kInteriorVolume);
             }
         }
-        for (int node = 0; node < kNodeVolume; node++) {
+        for (int node = 0; node < kInitialNodes; node++) {
             auto const quadraturePoint =
-                getQuadraturePoint<Type, kDimensionCount, kModeCount, rule>(node);
+                getQuadraturePoint<Type, kDimensionCount, kModeCount, kInitialRule>(node);
             forEachSimd<Type>(kInterior, [&]<typename V>(auto const& point) {
                 size_t const i = kInterior.flatten(point);
                 auto positions = cell_simd::load<V>(position_, i);
@@ -235,16 +244,24 @@ public:
                 size_t const i = kInterior.flatten(point);
                 auto nodes = cell_simd::load<V>(nodalValues[field], i);
                 cell_simd::storePrefix(np1State_[field], i,
-                    dgAnalyzeInPlace<V, kDimensionCount, kModeCount, rule, degree>(nodes));
+                    dgAnalyzeInPlace<V, kDimensionCount, kModeCount, kInitialRule, degree>(nodes));
             });
         }
     }
-    void output(char const* filenameBase, int timeStepNumber, Type const& time) {
-        std::string filename =
-            std::string(filenameBase) + "." + std::to_string(timeStepNumber) + ".h5";
-        writeHdf5<Type, kDimensionCount, kInteriorWidth, kModeCount, State, degree>(
-            filename, cellWidth_, np1State_, State<Type>::getFieldNames());
-        writeList(std::string(filenameBase) + ".visit", "!NBLOCKS 1\n", filename + ".xmf");
+    void output(std::string const& base, int cycle, double time, bool restart = false) const {
+        visualization::writeSilo<dimensionCount, interiorWidth>(
+            base, cycle, time, cellWidth_, np1State_, State<Type>::getFieldNames(), restart);
+    }
+    void writeCheckpoint(std::string const& filename, int cycle, double time) const {
+        checkpoint::transfer<true, dimensionCount, interiorWidth, modeCount, kSolverQuadrature,
+            degree>(filename, cellWidth_, np1State_, State<Type>::getFieldNames(), {cycle, time});
+    }
+    checkpoint::Step readCheckpoint(std::string const& filename) {
+        // Stage into the existing step buffer so a failed read leaves the solution intact.
+        auto const step = checkpoint::transfer<false, dimensionCount, interiorWidth, modeCount,
+            kSolverQuadrature, degree>(filename, cellWidth_, nState_, State<Type>::getFieldNames());
+        np1State_.swap(nState_);
+        return step;
     }
     // Public requests for m modes always return the first m volume modes.
     auto getBoundaryHandle(FaceType const face) const {
@@ -284,7 +301,8 @@ public:
 #pragma GCC unroll 3
             for (int dim = 0; dim < kDimensionCount; ++dim) {
                 V speed(kZero);
-                for (int node = 0; node < kNodeVolume; ++node) {
+                constexpr int kSpeedNodes = kModeCount == 1 ? 1 : kNodeVolume;
+                for (int node = 0; node < kSpeedNodes; ++node) {
                     auto const speeds = nodeState(nodes, node).eigenvalues(dim);
                     speed = max(speed, max(abs(speeds.lower()), abs(speeds.upper())));
                 }
@@ -389,19 +407,12 @@ private:
     static auto volumeNodes(auto const& read) {
         std::array<std::array<V, kNodeVolume>, kFieldCount> nodes;
         for (int field = 0; field < kFieldCount; ++field) {
-            DgKernels<V, kDimensionCount, kModeCount, rule, degree>::synthesize(
-                read(field), nodes[field]);
-        }
-        return nodes;
-    }
-
-    template <typename V>
-    static auto faceNodes(auto const& read, FaceType face) {
-        std::array<std::array<V, kNodeSurface>, kFieldCount> nodes;
-        for (int field = 0; field < kFieldCount; ++field) {
-            DgModalKernels<V, kDimensionCount, kModeCount, degree>::trace(
-                face, read(field), std::span(nodes[field]).template first<kModeSurface>());
-            dgSynthesizeInPlace<V, kDimensionCount - 1, kModeCount, rule, degree>(nodes[field]);
+            if constexpr (kModeCount == 1) {
+                nodes[field].fill(read(field)[0]);
+            } else {
+                DgKernels<V, kDimensionCount, kModeCount, kSolverQuadrature, degree>::synthesize(
+                    read(field), nodes[field]);
+            }
         }
         return nodes;
     }
@@ -483,7 +494,7 @@ private:
             if (!std::experimental::any_of(changed)) {
                 return;
             }
-            dgAnalyzeInPlace<V, kDimensionCount, kModeCount, rule, degree>(tau);
+            dgAnalyzeInPlace<V, kDimensionCount, kModeCount, kSolverQuadrature, degree>(tau);
             if constexpr (useLimiter && kModeVolume > 1) {
                 // Only tau changed. Limit the projected polynomial about its new mean.
                 V const theta = State<V>::positiveTheta(tau[0], bernsteinMinimum(tau));
@@ -538,19 +549,11 @@ private:
                     lower.setTau(bernsteinMinimum(modes.getTau()));
                     theta = findPositivityPreservingTheta(mean, lower);
                 } else {
-                    auto const constrain = [&](auto const& nodes) {
-                        for (size_t node = 0; node < nodes[0].size(); ++node) {
-                            theta =
-                                min(theta, findPositivityPreservingTheta(mean, nodeState(nodes, node)));
-                        }
-                    };
-                    auto const read = [&](int field) -> auto const& { return modes[field]; };
-                    if constexpr (rule == Quadrature::gaussLegendre) {
-                        for (FaceType face = FaceType::begin(); face != FaceType::end(); ++face) {
-                            constrain(faceNodes<V>(read, face));
-                        }
+                    auto const nodes =
+                        volumeNodes<V>([&](int field) -> auto const& { return modes[field]; });
+                    for (int node = 0; node < kNodeVolume; ++node) {
+                        theta = min(theta, findPositivityPreservingTheta(mean, nodeState(nodes, node)));
                     }
-                    constrain(volumeNodes<V>(read));
                 }
                 for (int field = 0; field < kFieldCount; ++field) {
                     for (int mode = 1; mode < kModeVolume; ++mode) {
@@ -599,95 +602,197 @@ private:
         }
     }
 
-    using FaceFlux = State<std::array<std::valarray<Type>, kModeSurface>>;
+    template <typename V>
+    using FaceValues = std::array<std::array<V, kNodeSurface>, kFieldCount>;
 
-    // Face i lies between cells i - e_dim and i. In the padded layout
-    // both of these cells exist even on the two exterior faces.
-    void surfaceFlux(int dim, CellBox const& faces, FaceFlux& flux, auto const&... faceData) {
-        auto const padded = createDoublePaddedSubgrid(dim);
-        auto const layout = kInterior.pad(dim, 1);
-        size_t const stride = layout.strides()[dim];
-        forEachSimd<Type>(faces, [&]<typename V>(auto const& point) {
-            size_t const i = faces.flatten(point);
-            size_t const rightCell = layout.flatten(point);
-            auto left = faceNodes<V>(readModes<V>(padded, rightCell - stride), FaceType(dim, +1));
-            auto const right = faceNodes<V>(readModes<V>(padded, rightCell), FaceType(dim, -1));
-            // The Riemann solve consumes each left state before its flux replaces it.
-            for (int node = 0; node < kNodeSurface; ++node) {
-                auto const f = solveRiemannProblem(
-                    nodeState(left, node), nodeState(right, node), dim, faceData...);
-                for (int field = 0; field < kFieldCount; ++field) {
-                    left[field][node] = f[field];
-                }
-            }
+    // Replace the left state with the modal flux shared by both neighbors.
+    template <typename V>
+    static void projectFlux(
+        FaceValues<V>& left, FaceValues<V> const& right, int dim, auto const&... faceData) {
+        for (int node = 0; node < kNodeSurface; ++node) {
+            auto const f = solveRiemannProblem(
+                nodeState(left, node), nodeState(right, node), dim, faceData...);
             for (int field = 0; field < kFieldCount; ++field) {
-                auto const& modal =
-                    dgAnalyzeInPlace<V, kDimensionCount - 1, kModeCount, rule, degree>(left[field]);
-                cell_simd::storePrefix(flux[field], i, modal);
-            }
-        });
-    }
-
-    void addSurfaceTerms(Type scale, Subgrid& stage, bool accumulate, auto const&... faceData) {
-        FaceFlux flux;
-        for (auto& field : flux) {
-            for (auto& mode : field) {
-                mode.resize(kSinglePaddedVolume);
+                left[field][node] = f[field];
             }
         }
-        for (int dim = 0; dim < kDimensionCount; ++dim) {
-            auto const faces = kInterior.pad(dim, {0, 1});
-            surfaceFlux(dim, faces, flux, faceData...);
-            size_t const stride = faces.strides()[dim];
-            forEachSimd<Type>(kInterior, [&]<typename V>(auto const& point) {
-                size_t const i = kInterior.flatten(point);
-                size_t const face = faces.flatten(point);
-                for (int field = 0; field < kFieldCount; ++field) {
-                    auto const plus = dgLift<V, kDimensionCount, kModeCount, degree>(
-                        FaceType(dim, +1), cell_simd::load<V>(flux[field], face + stride));
-                    auto const minus = dgLift<V, kDimensionCount, kModeCount, degree>(
-                        FaceType(dim, -1), cell_simd::load<V>(flux[field], face));
-                    for (int mode = 0; mode < kModeVolume; ++mode) {
-                        auto& dest = stage[field][mode];
-                        V const prior =
-                            accumulate || dim != 0 ? cell_simd::load<V>(dest, i) : V(kZero);
-                        cell_simd::store(dest, i, prior - scale * (plus[mode] - minus[mode]));
+        if constexpr (kModeCount > 1) {
+            for (auto& field : left) {
+                dgAnalyzeInPlace<V, kDimensionCount - 1, kModeCount, kSolverQuadrature, degree>(
+                    field);
+            }
+        }
+    }
+
+    template <typename V>
+    static void addFluxDifference(Type scale, auto& dest, size_t i, int dim,
+        std::array<V, kModeSurface> const& high, std::array<V, kModeSurface> const& low) {
+        auto const plus = dgLift<V, kDimensionCount, kModeCount, degree>(FaceType(dim, +1), high);
+        auto const minus = dgLift<V, kDimensionCount, kModeCount, degree>(FaceType(dim, -1), low);
+        for (int mode = 0; mode < kModeVolume; ++mode) {
+            V const prior = cell_simd::load<V>(dest[mode], i);
+            cell_simd::store(dest[mode], i, prior - scale * (plus[mode] - minus[mode]));
+        }
+    }
+
+    template <typename V>
+    static void volumeTerms(Type scale, Subgrid& stage, size_t i, bool accumulate,
+        std::array<std::array<V, kNodeVolume>, kFieldCount> const& nodes) {
+        std::array<std::array<V, kModeVolume>, kFieldCount> increment{};
+        if (accumulate) {
+            for (int field = 0; field < kFieldCount; ++field) {
+                increment[field] = cell_simd::load<V>(stage[field], i);
+            }
+        }
+        if constexpr (kModeCount > 1) {
+#pragma GCC unroll 3
+            for (int dim = 0; dim < kDimensionCount; ++dim) {
+                State<std::array<V, kNodeVolume>> flux;
+                for (int node = 0; node < kNodeVolume; ++node) {
+                    auto const f = nodeState(nodes, node).flux(dim);
+                    for (int field = 0; field < kFieldCount; ++field) {
+                        flux[field][node] = f[field];
                     }
                 }
-            });
+                for (int field = 0; field < kFieldCount; ++field) {
+                    auto const& delta = dgAnalyzeDerivativeInPlace<V, kDimensionCount, kModeCount,
+                        kSolverQuadrature, degree>(dim, flux[field]);
+                    for (int low = 0; low < kLowerModes; ++low) {
+                        increment[field][ModeTable::pairs[dim][low].high] += scale * delta[low];
+                    }
+                }
+            }
+        }
+        for (int field = 0; field < kFieldCount; ++field) {
+            cell_simd::store(stage[field], i, increment[field]);
+        }
+    }
+
+    // The last axis needs one row. On each slower axis keep the preceding
+    // positive face and the first negative face until the periodic wrap.
+    static constexpr int kLast = kDimensionCount - 1;
+    struct FaceStrip {
+        static constexpr int kSlots = [] {
+            int count = kInteriorWidth + 1;
+            for (int d = 0; d < kLast; ++d) {
+                count += kInterior.strides()[d];
+            }
+            return count;
+        }();
+        std::valarray<Type> data = std::valarray<Type>(kFieldCount * kNodeSurface * kSlots);
+
+        template <typename V, int count = kNodeSurface>
+        auto load(size_t index) const {
+            std::array<std::array<V, count>, kFieldCount> result;
+            for (int field = 0; field < kFieldCount; ++field) {
+                for (int q = 0; q < count; ++q) {
+                    result[field][q] =
+                        cell_simd::load<V>(data, index + (field * kNodeSurface + q) * kSlots);
+                }
+            }
+            return result;
+        }
+
+        template <int count = kNodeSurface, typename V>
+        void store(size_t index, FaceValues<V> const& face) {
+            for (int field = 0; field < kFieldCount; ++field) {
+                for (int q = 0; q < count; ++q) {
+                    cell_simd::store(
+                        data, index + (field * kNodeSurface + q) * kSlots, face[field][q]);
+                }
+            }
+        }
+    };
+
+    template <typename V>
+    static FaceValues<V> endpoints(
+        std::array<std::array<V, kNodeVolume>, kFieldCount> const& nodes, dg::Face face) {
+        FaceValues<V> result;
+        for (int j = 0; j < kNodeSurface; ++j) {
+            int const q = dgLobattoFaceIndex<kDimensionCount, kModeCount>(face, j);
+            for (int field = 0; field < kFieldCount; ++field) {
+                result[field][j] = nodes[field][q];
+            }
+        }
+        return result;
+    }
+
+    template <typename V>
+    static void addInterface(Type scale, Subgrid& stage, int dim, size_t leftCell, size_t rightCell,
+        FaceValues<V>& left, FaceValues<V> const& right, auto const&... faceData) {
+        projectFlux(left, right, dim, faceData...);
+        for (int field = 0; field < kFieldCount; ++field) {
+            auto const flux = std::span(left[field]).template first<kModeSurface>();
+            using Kernels = DgModalKernels<V, kDimensionCount, kModeCount, degree>;
+            std::array<V, kModeVolume> plus, minus;
+            Kernels::lift(FaceType(dim, +1), flux, plus);
+            Kernels::lift(FaceType(dim, -1), flux, minus);
+            for (int mode = 0; mode < kModeVolume; ++mode) {
+                auto& dest = stage[field][mode];
+                cell_simd::store(
+                    dest, leftCell, cell_simd::load<V>(dest, leftCell) - scale * plus[mode]);
+                cell_simd::store(
+                    dest, rightCell, cell_simd::load<V>(dest, rightCell) + scale * minus[mode]);
+            }
         }
     }
 
 public:
-    void computeTimeDerivative(Type timeStepSize, Subgrid& stageState, bool accumulate = true,
-        auto const&... faceData) {
+    void computeTimeDerivative(
+        Type timeStepSize, Subgrid& stage, bool accumulate = true, auto const&... faceData) {
         Type const scale = kTwo * timeStepSize / cellWidth_;
-        addSurfaceTerms(scale, stageState, accumulate, faceData...);
-        if constexpr (kModeCount > 1) {
-            forEachSimd<Type>(kInterior, [&]<typename V>(auto const& point) {
-                size_t const i = kInterior.flatten(point);
+        constexpr auto kStrides = kInterior.strides();
+        FaceStrip positive, negative;
+        constexpr Box<1, int> kRow(kInteriorWidth);
+        forEach(kInterior.slice(kLast, 0), [&](auto const& point) {
+            size_t const start = kInterior.flatten(point);
+            forEachSimd<Type>(kRow, [&]<typename V>(auto const& x) {
+                size_t const i = start + x[0];
                 auto const nodes = volumeNodes<V>(readModes<V>(np1State_, i));
-#pragma GCC unroll 3
-                for (int dim = 0; dim < kDimensionCount; ++dim) {
-                    State<std::array<V, kNodeVolume>> flux;
-                    for (int node = 0; node < kNodeVolume; ++node) {
-                        auto const f = nodeState(nodes, node).flux(dim);
-                        for (int field = 0; field < kFieldCount; ++field) {
-                            flux[field][node] = f[field];
-                        }
+                volumeTerms(scale, stage, i, accumulate, nodes);
+                positive.store(x[0], endpoints(nodes, dg::toFace(kLast, +1)));
+                negative.store(x[0], endpoints(nodes, dg::toFace(kLast, -1)));
+                size_t offset = kInteriorWidth + 1;
+                for (int dim = 0; dim < kLast; ++dim) {
+                    size_t const stride = kStrides[dim];
+                    size_t const slot = offset + i % stride;
+                    auto const low = endpoints(nodes, dg::toFace(dim, -1));
+                    if (point[dim] == 0) {
+                        negative.store(slot, low);
+                    } else {
+                        auto left = positive.template load<V>(slot);
+                        addInterface(scale, stage, dim, i - stride, i, left, low, faceData...);
                     }
-                    for (int field = 0; field < kFieldCount; ++field) {
-                        auto const& delta =
-                            dgAnalyzeDerivativeInPlace<V, kDimensionCount, kModeCount, rule, degree>(
-                                dim, flux[field]);
-                        for (int low = 0; low < kLowerModes; ++low) {
-                            auto& dest = stageState[field][ModeTable::pairs[dim][low].high];
-                            cell_simd::store(
-                                dest, i, cell_simd::load<V>(dest, i) + scale * delta[low]);
-                        }
+                    auto high = endpoints(nodes, dg::toFace(dim, +1));
+                    if (point[dim] == kInteriorWidth - 1) {
+                        size_t const first = i - (kInteriorWidth - 1) * stride;
+                        addInterface(scale, stage, dim, i, first, high,
+                            negative.template load<V>(slot), faceData...);
+                    } else {
+                        positive.store(slot, high);
                     }
+                    offset += stride;
                 }
             });
-        }
+            // Shift the right states by one across SIMD packs. Reuse their
+            // slots for the modal flux, including a copy at the periodic seam.
+            negative.store(kInteriorWidth, negative.template load<Type>(0));
+            forEachSimd<Type>(kRow, [&]<typename V>(auto const& x) {
+                size_t const j = x[0];
+                auto left = positive.template load<V>(j);
+                projectFlux(left, negative.template load<V>(j + 1), kLast, faceData...);
+                negative.template store<kModeSurface>(j + 1, left);
+            });
+            negative.template store<kModeSurface>(0, negative.template load<Type>(kInteriorWidth));
+            forEachSimd<Type>(kRow, [&]<typename V>(auto const& x) {
+                size_t const j = x[0];
+                auto const high = negative.template load<V, kModeSurface>(j + 1);
+                auto const low = negative.template load<V, kModeSurface>(j);
+                for (int field = 0; field < kFieldCount; ++field) {
+                    addFluxDifference(
+                        scale, stage[field], start + j, kLast, high[field], low[field]);
+                }
+            });
+        });
     }
 };

@@ -1,19 +1,22 @@
-// Check refinement coordinates and serialized HDF5 mesh data.
+// Check refinement coordinates, Silo snapshots and DG checkpoints.
 #include <array>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
-#include <sstream>
+#include <memory>
+#include <stdexcept>
 #include <string>
-#include <valarray>
-#include <vector>
+#include <type_traits>
 
 #include <H5Cpp.h>
 #include <gtest/gtest.h>
+#include <silo.h>
 #include <unistd.h>
 
 #include "face.hpp"
-#include "hdf5.hpp"
+#include "hyper_subgrid.hpp"
 #include "octogrid.hpp"
+#include "runge_kutta.hpp"
 
 namespace {
 
@@ -71,103 +74,182 @@ TEST(Grid, ChildrenAppendOneBitPerAxisAtEachLevel) {
     }
 }
 
-template <typename T>
-using SingleField = std::array<T, 1>;
-
 struct GridFiles {
-    std::string const name = (std::filesystem::path(testing::TempDir()) /
-        ("astrotiger_grid_" + std::to_string(getpid()) + ".h5"))
-                                 .string();
+    std::filesystem::path const directory =
+        std::filesystem::path(testing::TempDir()) / ("astrotiger_grid_" + std::to_string(getpid()));
+    std::string const base = (directory / "X").string();
+    GridFiles() {
+        if (!std::filesystem::create_directory(directory)) {
+            throw std::runtime_error("Cannot create " + directory.string());
+        }
+    }
     ~GridFiles() {
         std::error_code ec;
-        std::filesystem::remove(name, ec);
-        std::filesystem::remove(name + ".xmf", ec);
+        std::filesystem::remove_all(directory, ec);
     }
 };
 
-template <typename T, int dimensions, int order, int kModes>
+template <typename T, int dimensions, int order, Degree degree = Degree::total>
+using Grid = HyperSubgrid<T, dimensions, 2, order, typename RungeKutta<T, order>::type,
+    EulerStateHLLC, degree>;
+
+template <typename T, int dimensions, int order, Degree degree = Degree::total>
 void checkGridOutput() {
-    constexpr int kN = 2;
-    constexpr int kCells = ipow(kN, dimensions);
-    constexpr T kH = T(0x1p-24);
-    SingleField<std::array<std::valarray<T>, kModes>> data;
-    for (int m = 0; m < kModes; ++m) {
-        data[0][m].resize(kCells);
-        for (int i = 0; i < kCells; ++i) {
-            data[0][m][i] = T(100 * m + i);
+    constexpr int kType = std::is_same_v<T, float> ? DB_FLOAT : DB_DOUBLE;
+    constexpr double kTime = 0.123456789012345;
+    constexpr int kCells = ipow(2, dimensions);
+    GridFiles files;
+    Grid<T, dimensions, order, degree> grid(4);
+    grid.initialize([](auto const& x) {
+        EulerStateHLLC<T, dimensions> state(0.0);
+        T value = 1;
+        for (int d = 0; d < dimensions; ++d) {
+            value *= 1 + (d + 1) * x[d];
+            state.setMomentum(d, x[d]);
         }
-    }
-
-    GridFiles const files;
-    writeHdf5<T, dimensions, kN, order, SingleField>(files.name, kH, data, {"rho"});
-    H5::H5File const output(files.name, H5F_ACC_RDONLY);
-    auto const checkDataset = [&](std::string const& name, int width, auto expected) {
-        SCOPED_TRACE(name);
-        auto const dataset = output.openDataSet(name);
-        auto const space = dataset.getSpace();
-        ASSERT_EQ(space.getSimpleExtentNdims(), dimensions);
-        std::array<hsize_t, dimensions> dims;
-        space.getSimpleExtentDims(dims.data());
-        for (auto const extent : dims) {
-            ASSERT_EQ(extent, width);
-        }
-        EXPECT_EQ(dataset.getTypeClass(), H5T_FLOAT);
-        EXPECT_EQ(dataset.getDataType().getSize(), sizeof(T));
-        std::vector<double> values(ipow(width, dimensions));
-        dataset.read(values.data(), H5::PredType::NATIVE_DOUBLE);
-        for (int i = 0; i < int(values.size()); ++i) {
-            EXPECT_EQ(values[i], expected(i)) << "offset " << i;
-        }
-    };
+        state.setDensity(value);
+        state.setEnergy(value + 2);
+        state.setTau(state.entropyTracer(state.energyResidual(T(1) / value)));
+        return state;
+    });
+    grid.output(files.base, 7, kTime);
+    std::unique_ptr<DBfile, decltype(&DBClose)> file(
+        DBOpen((files.base + ".7.silo").c_str(), DB_HDF5, DB_READ), DBClose);
+    ASSERT_TRUE(file);
+    std::unique_ptr<DBquadmesh, decltype(&DBFreeQuadmesh)> mesh(
+        DBGetQuadmesh(file.get(), "mesh"), DBFreeQuadmesh);
+    ASSERT_TRUE(mesh);
+    EXPECT_EQ(mesh->cycle, 7);
+    EXPECT_EQ(mesh->dtime, kTime);
+    EXPECT_EQ(mesh->coordtype, DB_COLLINEAR);
+    EXPECT_EQ(mesh->major_order, DB_COLMAJOR);
+    ASSERT_EQ(mesh->datatype, kType);
+    ASSERT_EQ(mesh->ndims, dimensions);
     for (int d = 0; d < dimensions; ++d) {
-        checkDataset(std::string(1, 'x' + d), kN + 1,
-            [=](int i) { return ((i / ipow(kN + 1, d)) % (kN + 1)) * kH; });
+        ASSERT_EQ(mesh->dims[d], 3);
+        for (int i = 0; i < 3; ++i) {
+            EXPECT_EQ(static_cast<T const*>(mesh->coords[d])[i], T(2 * i));
+        }
     }
-    for (int m = 0; m < kModes; ++m) {
-        checkDataset("rho_" + std::to_string(m), kN, [=](int i) {
-            int source = 0;
-            for (int d = 0; d < dimensions; ++d) {
-                source = kN * source + i % kN;
-                i /= kN;
+    auto const names = EulerStateHLLC<T, dimensions>::getFieldNames();
+    auto const& fields = grid.state();
+    for (size_t f = 0; f < fields.size(); ++f) {
+        for (size_t m = 0; m < fields[f].size(); ++m) {
+            auto const name = names[f] + "_" + std::to_string(m);
+            SCOPED_TRACE(name);
+            std::unique_ptr<DBquadvar, decltype(&DBFreeQuadvar)> var(
+                DBGetQuadvar(file.get(), name.c_str()), DBFreeQuadvar);
+            ASSERT_TRUE(var);
+            EXPECT_EQ(var->centering, DB_ZONECENT);
+            EXPECT_EQ(var->major_order, DB_COLMAJOR);
+            EXPECT_EQ(var->cycle, 7);
+            EXPECT_EQ(var->dtime, kTime);
+            ASSERT_EQ(var->datatype, kType);
+            ASSERT_EQ(var->nels, kCells);
+            for (int i = 0; i < kCells; ++i) {
+                EXPECT_EQ(static_cast<T const*>(var->vals[0])[i], fields[f][m][i]);
             }
-            return 100 * m + source;
-        });
+        }
     }
 
-    std::ifstream metadata(files.name + ".xmf");
-    std::string line;
-    int rows = 0;
-    int attributes = 0;
-    while (std::getline(metadata, line)) {
-        if (line.find(":/rho_") != std::string::npos) {
-            EXPECT_EQ(line.substr(line.find_first_not_of(" \t")),
-                files.name + ":/rho_" + std::to_string(attributes));
-            ++attributes;
+    auto const path = files.base + ".chk.h5";
+    grid.writeCheckpoint(path, 7, kTime);
+    {
+        H5::H5File checkpoint(path, H5F_ACC_RDONLY);
+        int quadrature;
+        checkpoint.openAttribute("quadrature").read(H5::PredType::NATIVE_INT, &quadrature);
+        EXPECT_EQ(quadrature, int(Quadrature::gaussLobatto));
+        auto const rho = checkpoint.openDataSet("rho");
+        auto const space = rho.getSpace();
+        std::array<hsize_t, dimensions + 1> shape;
+        ASSERT_EQ(space.getSimpleExtentNdims(), dimensions + 1);
+        space.getSimpleExtentDims(shape.data());
+        auto const& density = fields.getDensity();
+        ASSERT_EQ(shape[0], density.size());
+        for (int d = 1; d <= dimensions; ++d) {
+            ASSERT_EQ(shape[d], 2u);
         }
-        if (line.find("Format=\"XML\"") != std::string::npos) {
-            std::istringstream values(line.substr(line.find('>') + 1));
-            for (int d = 0; d < dimensions; ++d) {
-                T value;
-                ASSERT_TRUE(values >> value);
-                EXPECT_EQ(value, rows == 0 ? T(0) : kH);
+        std::array<double, kCells * kModeSize<dimensions, order, degree>> raw;
+        rho.read(raw.data(), H5::PredType::NATIVE_DOUBLE);
+        for (size_t m = 0; m < density.size(); ++m) {
+            for (int i = 0; i < kCells; ++i) {
+                EXPECT_EQ(raw[m * kCells + i], density[m][i]);
             }
-            ++rows;
         }
     }
-    EXPECT_EQ(rows, 2);
-    EXPECT_EQ(attributes, kModes);
+    Grid<T, dimensions, order, degree> restored(4);
+    auto const step = restored.readCheckpoint(path);
+    EXPECT_EQ(step.cycle, 7);
+    EXPECT_EQ(step.time, kTime);
+    for (size_t f = 0; f < fields.size(); ++f) {
+        for (size_t m = 0; m < fields[f].size(); ++m) {
+            EXPECT_TRUE((restored.state()[f][m] == fields[f][m]).min());
+        }
+    }
 }
 
 TEST(GridOutput, FloatNodesAndCellModesInTwoDimensions) {
-    checkGridOutput<float, 2, 2, 3>();
+    checkGridOutput<float, 2, 2>();
 }
 
 TEST(GridOutput, DoubleNodesAndCellModesInThreeDimensions) {
-    checkGridOutput<double, 3, 2, 4>();
+    checkGridOutput<double, 3, 2>();
 }
 
-TEST(GridOutput, AllCubicModesHaveMatchingDatasetAndMetadataIndices) {
-    checkGridOutput<double, 3, 4, 20>();
+TEST(GridOutput, AllCubicModesRoundTrip) {
+    checkGridOutput<double, 3, 4>();
+}
+
+TEST(GridOutput, TensorModesRoundTrip) {
+    checkGridOutput<double, 2, 3, Degree::tensor>();
+}
+
+TEST(GridOutput, VisitIndexIsRelativeAndDropsReplayedFrames) {
+    GridFiles files;
+    Grid<double, 2, 1> grid;
+    grid.output(files.base, 0, 0);
+    std::ofstream(files.base + ".visit", std::ios::app) << "X.1.si";
+    grid.output(files.base, 1, 0.25, true);
+    grid.output(files.base, 2, 0.5);
+    grid.output(files.base, 1, 0.25, true);
+    std::ifstream index(files.base + ".visit");
+    std::string contents;
+    std::getline(index, contents, '\0');
+    EXPECT_EQ(contents, "!NBLOCKS 1\nX.0.silo\nX.1.silo\n");
+    EXPECT_FALSE(std::filesystem::exists(files.base + ".1.h5"));
+    EXPECT_FALSE(std::filesystem::exists(files.base + ".1.h5.xmf"));
+    EXPECT_THROW(grid.readCheckpoint(files.base + ".1.silo"), std::runtime_error);
+}
+
+TEST(GridOutput, RejectsIncompatibleCheckpointsWithoutChangingState) {
+    GridFiles files;
+    auto const path = files.base + ".chk.h5";
+    Grid<double, 2, 2> grid;
+    grid.initialize(initSodShockTube<double, 2>);
+    grid.writeCheckpoint(path, 2, 0.25);
+    Grid<double, 2, 2> otherWidth(2);
+    Grid<double, 2, 2, Degree::tensor> tensor;
+    Grid<float, 2, 2> single;
+    EXPECT_THROW(otherWidth.readCheckpoint(path), std::runtime_error);
+    EXPECT_THROW(tensor.readCheckpoint(path), std::runtime_error);
+    EXPECT_THROW(single.readCheckpoint(path), std::runtime_error);
+    {
+        H5::H5File file(path, H5F_ACC_RDWR);
+        int const oldRule = int(Quadrature::gaussLegendre);
+        file.openAttribute("quadrature").write(H5::PredType::NATIVE_INT, &oldRule);
+    }
+    EXPECT_THROW(grid.readCheckpoint(path), std::runtime_error);
+    {
+        H5::H5File file(path, H5F_ACC_RDWR);
+        int const rule = int(Quadrature::gaussLobatto);
+        file.openAttribute("quadrature").write(H5::PredType::NATIVE_INT, &rule);
+        file.unlink("eg");
+        hsize_t const shape[] = {3, 2, 3};
+        file.createDataSet("eg", H5::PredType::NATIVE_DOUBLE, H5::DataSpace(3, shape));
+    }
+    Grid<double, 2, 2> empty;
+    EXPECT_THROW(empty.readCheckpoint(path), std::runtime_error);
+    EXPECT_EQ(empty.state().getDensity()[0].max(), 0);
 }
 
 }    // namespace

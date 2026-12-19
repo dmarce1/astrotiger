@@ -1,4 +1,4 @@
-// Radiation moments, M1 characteristic speeds and HLL fluxes.
+// Radiation moments, M1 characteristic speeds and interface fluxes.
 /******************************************************************************
  Copyright (C) 2024  Dominic C. Marcello
 *******************************************************************************/
@@ -18,9 +18,10 @@
 
 #include "container_arithmetic.hpp"
 #include "eigenvalues.hpp"
+#include "riemann_solver.hpp"
 #include "util.hpp"
 
-template <typename T, int dimensions = 3>
+template <typename T, int dimensions = 3, RiemannSolver riemannSolver = RiemannSolver::hll>
 struct RadiationState : public std::array<T, 1 + dimensions> {
     static constexpr int kFluxIndex = 0;
     static constexpr int kFluxYIndex = 1;
@@ -189,25 +190,101 @@ struct RadiationState : public std::array<T, 1 + dimensions> {
         T const almostOne = T(1.0 - std::cbrt(std::numeric_limits<double>::epsilon()));
         return almostOne * theta;
     }
-    friend RadiationState solveRiemannProblem(RadiationState const& uL, RadiationState const& uR,
-        int const dim, T const& tau) noexcept {
+    friend RadiationState solveRiemannProblem(
+        RadiationState const& uL, RadiationState const& uR, int const dim, T const& tau) noexcept {
         using std::max;
         using std::min;
+        using std::sqrt;
+        using std::experimental::all_of;
+        using std::experimental::none_of;
         using std::experimental::where;
-        auto const fL = uL.flux(dim);
-        auto const fR = uR.flux(dim);
-        auto const lambdaL = uL.eigenvalues(dim);
-        auto const lambdaR = uR.eigenvalues(dim);
-        T sR = max(T(0), max(lambdaL.upper(), lambdaR.upper()));
-        T const sL = min(T(0), min(lambdaL.lower(), lambdaR.lower()));
-        // Equal bounds are both zero. Select fL in just those lanes.
-        where(sR == sL, sR) = T(1);
-        T const invWidth = T(1) / (sR - sL);
-        // Suppress excess HLL diffusion in thick cells without changing the pressure traces.
-        T const invTau = T(1) / max(T(1), tau);
-        auto jump = uR - uL;
-        jump[kEnergyIndex] *= invTau * invTau;
-        return (sR * fL - sL * fR + sR * sL * jump) * invWidth;
+        auto const left = uL.waveData(dim);
+        auto const right = uR.waveData(dim);
+        T const sL = min(T(0), min(left.speeds.lower(), right.speeds.lower()));
+        T const sR = max(T(0), max(left.speeds.upper(), right.speeds.upper()));
+        auto const twoWaveFlux = [&]() {
+            auto const fL = uL.flux(dim);
+            auto const fR = uR.flux(dim);
+            // Suppress excess diffusion in thick cells without changing the pressure traces.
+            T const invTau = T(1) / max(T(1), tau);
+            auto jump = uR - uL;
+            jump[kEnergyIndex] *= invTau * invTau;
+            if constexpr (riemannSolver == RiemannSolver::llf) {
+                return T(0.5f) * (fL + fR - max(-sL, sR) * jump);
+            } else {
+                // Equal bounds are both zero. Select fL in just those lanes.
+                T upper = sR;
+                where(sR == sL, upper) = T(1);
+                return (upper * fL - sL * fR + upper * sL * jump) * (T(1) / (upper - sL));
+            }
+        };
+        if constexpr (riemannSolver != RiemannSolver::hllc) {
+            return twoWaveFlux();
+        } else {
+            // Melon Fuksman & Mignone (2019), section 3.3. Separating beams have
+            // a vacuum between them and no uniquely determined contact speed.
+            T const betaL = left.beta[dim];
+            T const betaR = right.beta[dim];
+            auto const vacuum = left.g == T(0) && right.g == T(0) && betaL <= betaR;
+            auto const inside = sL < T(0) && sR > T(0) && tau <= T(1) && !vacuum;
+            if (none_of(inside)) {
+                return twoWaveFlux();
+            }
+
+            // Equations (53)-(54). Use F_n = (E + Pi) beta_n so both
+            // coefficients vanish exactly for a beam moving at the outer speed.
+            T const pL = left.pressure(uL.getEnergy());
+            T const pR = right.pressure(uR.getEnergy());
+            T const aL = (sL - betaL) * uL.getEnergy() - betaL * pL;
+            T const aR = (sR - betaR) * uR.getEnergy() - betaR * pR;
+            T const bL = (sL - betaL) * uL[dim] - pL;
+            T const bR = (sR - betaR) * uR[dim] - pR;
+
+            // Scale (52) by A_R - A_L before squaring. An outgoing beam can
+            // have arbitrarily large energy while contributing zero to this scale.
+            using Scalar = typename ElementType<T>::type;
+            T const scale = T(1) / max(aR - aL, T(std::numeric_limits<Scalar>::min()));
+            T const b = ((aR - aL) + (sL * bR - sR * bL)) * scale;
+            // Sum of nonnegative terms even for unequal, head-on beams.
+            T const disc = sqr(((aR + aL) - (sL * bR + sR * bL)) * scale) +
+                T(4) * ((sL * bL - aL) * scale) * ((aR - sR * bR) * scale);
+            // The rationalized minus root also covers a linear equation.
+            T den = b + sqrt(max(T(0), disc));
+            auto const valid = inside && disc >= T(0) && den > T(0);
+            where(!valid, den) = T(1);
+            T speed = T(2) * ((bR - bL) * scale) / den;
+            auto const useStar = valid && sL <= speed && speed <= sR;
+            where(!useStar, speed) = T(0);
+
+            // Only the sampled side of (50)-(51) is needed. On that side
+            // s and speed have opposite signs, so 1 - s * speed >= 1.
+            auto const fromRight = speed < T(0);
+            auto const select = [&](T l, T const& r) {
+                where(fromRight, l) = r;
+                return l;
+            };
+            T const s = select(sL, sR);
+            T const a = select(aL, aR);
+            T const pressure = (a * speed - select(bL, bR)) / (T(1) - s * speed);
+            T width = s - speed;
+            where(!useStar, width) = T(1);
+            T const ratio = speed / width;
+            T const normal = ratio * (a + s * pressure);
+            T const transverse = ratio * (s - select(betaL, betaR));
+            RadiationState result;
+            result.setEnergy(normal);
+            for (int d = 0; d < dimensions; ++d) {
+                result[d] =
+                    d == dim ? pressure + speed * normal : transverse * select(uL[d], uR[d]);
+            }
+            if (!all_of(useStar)) {
+                auto const fallback = twoWaveFlux();
+                for (int k = 0; k < kFields; ++k) {
+                    where(!useStar, result[k]) = fallback[k];
+                }
+            }
+            return result;
+        }
     }
     friend RadiationState solveRiemannProblem(
         RadiationState const& uL, RadiationState const& uR, int const dim) noexcept {
@@ -243,6 +320,11 @@ private:
         Speeds speeds;
         std::array<T, dimensions> beta;
         T g, transverse2, shift, halfWidth;
+
+        T pressure(T const& energy) const {
+            // E + Pi = 4 Pi / g in the radiation fluid, g = 1 - |beta|².
+            return g * energy / (T(4) - g);
+        }
     };
 
     WaveData waveData(int const dim) const {
@@ -284,9 +366,18 @@ private:
     }
 };
 
-template <typename T, int dimensions>
-struct CanDoArithmetic<RadiationState<T, dimensions>> {
+template <typename T, int dimensions, RiemannSolver solver>
+struct CanDoArithmetic<RadiationState<T, dimensions, solver>> {
     static constexpr bool value = true;
 };
+
+template <typename T, int dimensions = 3>
+using RadiationStateLLF = RadiationState<T, dimensions, RiemannSolver::llf>;
+
+template <typename T, int dimensions = 3>
+using RadiationStateHLL = RadiationState<T, dimensions, RiemannSolver::hll>;
+
+template <typename T, int dimensions = 3>
+using RadiationStateHLLC = RadiationState<T, dimensions, RiemannSolver::hllc>;
 
 #endif /* INCLUDE_RADIATIONSTATE_HPP_ */

@@ -9,17 +9,33 @@
 #ifndef INCLUDE_OPTIONS_HPP_
 #define INCLUDE_OPTIONS_HPP_
 
+#include <cstddef>
 #include <string>
 
 struct Options {
-    std::string configFile;                     // Optional input file path.
+    std::string problem;
+    std::string mode;
+    double finalTime;
+    int order;
+    int outputEvery;
+    bool noOutput;
+    bool listProblems;
+    std::string configFile;             // Optional input file path.
     double dualEnergyPressureSwitch = 0.001;    // Pressure recovery threshold.
     double dualEnergyUpdateSwitch = 0.1;        // Entropy synchronization threshold.
-    double fluidGamma;                          // Gas adiabatic index.
-    double gridScale;                           // Domain length in code units.
-    double totalMass;                           // Mass in code units.
-    int gridLength;                             // Cells along each axis.
-    size_t particleCount;                       // Requested number of particles.
+    double fluidGamma;                  // Gas adiabatic index.
+    double gridScale;                   // Domain length in code units.
+    double totalMass;                   // Mass in code units.
+    int gridLength;                     // Cells along each axis.
+    size_t particleCount;               // Requested number of particles.
+    std::string restart;                // HDF5 checkpoint to resume.
+    int checkpointInterval;             // Completed steps per checkpoint, or zero to disable.
+
+    void serialize(auto& ar, unsigned) {
+        ar & problem & mode & finalTime & order & outputEvery & noOutput & listProblems &
+            configFile & dualEnergyPressureSwitch & dualEnergyUpdateSwitch & fluidGamma &
+            gridScale & totalMass & gridLength & particleCount & restart & checkpointInterval;
+    }
 };
 
 // Header-only users (including the convergence driver) use the same defaults

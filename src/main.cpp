@@ -1,8 +1,8 @@
-// Run the periodic Sod problem with the HPX DG solver.
-#include <algorithm>
-#include <memory>
-#include <numeric>
-#include <type_traits>
+// Select a problem once, before entering the physics-specific timestep loop.
+#include <cstdio>
+#include <exception>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include <hpx/hpx_init.hpp>
@@ -12,13 +12,13 @@
 #include "hyper_subgrid.hpp"
 #include "octogrid.hpp"
 #include "options.hpp"
-#include "real.hpp"
+#include "problems.hpp"
 #include "runge_kutta.hpp"
+#include "util.hpp"
 
-void testRadiation();
-constexpr int kOrder = 3;
+constexpr int kOrder = problems::kHydro.order;
 constexpr int kDimensions = 2;
-constexpr int kWidth = 64;
+constexpr int kWidth = problems::kHydro.width;
 using T = double;
 using RK = RungeKutta<T, kOrder>::type;
 
@@ -38,29 +38,21 @@ HPX_REGISTER_ACTION(RefineAction, refineAction);
 HPX_REGISTER_ACTION(SetAction, setAction);
 
 int hpx_main(int argc, char* argv[]) {
-    printf("\nStarting\n");
-    enableFPE();
-    if (!processOptions(argc, argv)) {
-        return hpx::local::finalize();
+    try {
+        if (processOptions(argc, argv)) {
+            auto const& options = getOptions();
+            if (options.listProblems) {
+                problems::list();
+            } else {
+                enableFPE();
+                problems::run(options);
+            }
+        }
+    } catch (std::exception const& error) {
+        std::fprintf(stderr, "astrotiger: %s\n", error.what());
+        hpx::local::finalize();
+        return 1;
     }
-    printf("\nPrologue complete\n");
-    SubgridType grid;
-    grid.initialize(initSodShockTube<T, kDimensions>);
-    grid.applyLimiter();
-    grid.output("X", 0, Real(0.0));
-    T t = T(0);
-    T tmax = T(.125);
-    int iter = 0;
-    while (t < tmax) {
-        std::cout << "i = " << std::to_string(iter);
-        std::cout << "  t = " << std::to_string(t);
-        T const dt = grid.advanceHydro(t, tmax);
-        std::cout << "  dt = " << dt << std::endl;
-        iter++;
-        t += dt;
-        grid.output("X", iter, t);
-    }
-    printf("\nStopping\n");
     return hpx::local::finalize();
 }
 

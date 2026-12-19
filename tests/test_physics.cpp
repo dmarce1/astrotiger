@@ -642,6 +642,123 @@ TEST(Radiation, HllMatchesPhysicalFluxInPartialStreaming) {
     EXPECT_DOUBLE_EQ(flux.getEnergy(), -1.0);
 }
 
+TEST(Radiation, SolverSelectionAndLocalLaxFriedrichsSpeed) {
+    static_assert(std::is_same_v<RadiationState<double>, RadiationStateHLL<double>>);
+    static_assert(std::is_same_v<RadiationStateHLLC<double, 2>,
+        RadiationState<double, 2, RiemannSolver::hllc>>);
+    using State = RadiationStateLLF<double, 1>;
+    State const left({0.75, 1}), right({0.125, 2});
+    auto const flux = solveRiemannProblem(left, right, 0);
+    double const speed = left.eigenvalues(0).upper();
+    auto const expected = 0.5 * (left.flux(0) + right.flux(0) - speed * (right - left));
+    for (int k = 0; k < State::fieldCount(); ++k) {
+        EXPECT_NEAR(flux[k], expected[k], 1e-14);
+    }
+}
+
+TEST(Radiation, HllcResolvesMovingContactsInBothDirections) {
+    using State = RadiationStateHLLC<double, 3>;
+    // Equal pressure 14 and normal velocity +/- 1/3 with a transverse jump.
+    for (int n = 0; n < 3; ++n) {
+        int const t = (n + 1) % 3;
+        for (double const sign : {-1.0, 1.0}) {
+            State left(0.0), right(0.0);
+            left.setEnergy(58);
+            left[n] = sign * 24;
+            left[t] = 24;
+            right.setEnergy(49);
+            right[n] = sign * 21;
+            auto const flux = solveRiemannProblem(left, right, n, 1.0);
+            auto const expected = (sign > 0 ? left : right).flux(n);
+            for (int k = 0; k < State::fieldCount(); ++k) {
+                EXPECT_NEAR(flux[k], expected[k], 5e-14);
+            }
+        }
+    }
+}
+
+TEST(Radiation, HllcCollidingAndSeparatingBeams) {
+    using State = RadiationStateHLLC<double, 2>;
+    State const left({3, 4, 5}), right({-3, -4, 5});
+    // The colliding beams have a stationary middle wave and nonzero star pressure.
+    auto const collision = solveRiemannProblem(left, right, 0);
+    EXPECT_NEAR(collision[0], 3.6, 1e-14);
+    EXPECT_NEAR(collision[1], 0.0, 1e-14);
+    EXPECT_NEAR(collision.getEnergy(), 0.0, 1e-14);
+    auto const vacuum = solveRiemannProblem(right, left, 0);
+    for (double const value : vacuum) {
+        EXPECT_NEAR(value, 0.0, 1e-14);
+    }
+}
+
+TEST(Radiation, HllcOutgoingBeamDoesNotMaskWeakIncomingRadiation) {
+    using State = RadiationStateHLLC<double, 2>;
+    // A_L = B_L = 0. The right wave gives Pi* = 0 and speed -1/sqrt(3).
+    for (double const scale : {1.0, 0x1p30, 0x1p300}) {
+        State const left({-3 * scale, 4 * scale, 5 * scale});
+        State const right({0, 0, 1 / scale});
+        auto const flux = scale * solveRiemannProblem(left, right, 0);
+        EXPECT_NEAR(flux[0], 1.0 / 6, 1e-14);
+        EXPECT_NEAR(flux[1], 0.0, 1e-14);
+        EXPECT_NEAR(flux.getEnergy(), -0.5 / std::sqrt(3.0), 1e-14);
+    }
+}
+
+TEST(Radiation, HllcUsesDepthCorrectedHllInThickCells) {
+    using State = RadiationStateHLLC<double, 2>;
+    State const left({0, 8, 13}), right({0, 0, 9});
+    auto const thin = solveRiemannProblem(left, right, 0);
+    EXPECT_NEAR(thin[1], 0.0, 1e-14);
+    EXPECT_NEAR(thin.getEnergy(), 0.0, 1e-14);
+    auto const thick = solveRiemannProblem(left, right, 0, 4.0);
+    auto const hll = solveRiemannProblem(
+        RadiationStateHLL<double, 2>(left), RadiationStateHLL<double, 2>(right), 0, 4.0);
+    EXPECT_GT(hll[1], 1.0);
+    EXPECT_GT(hll.getEnergy(), 0.05);
+    for (int k = 0; k < State::fieldCount(); ++k) {
+        EXPECT_NEAR(thick[k], hll[k], 1e-14);
+    }
+}
+
+template <typename T>
+void checkPackedRadiationHllc() {
+    using V = std::experimental::native_simd<T>;
+    using State = RadiationStateHLLC<T, 3>;
+    // Mix the PLUTO Riemann test (64), tangent beams, thick cells, upwind
+    // faces, a separating pair, and a moving contact in the same packs.
+    std::array<State, 6> const left{State({0, T(0.5), 0, 1}), State({0, 1, 0, 1}),
+        State({0, 8, 0, 13}), State({1, 0, 0, 1}), State({-3, 0, 4, 5}), State({-24, 0, 24, 58})};
+    std::array<State, 6> const right{State({0, 0, 0, 1}), State({0, -1, 0, 1}), State({0, 0, 0, 9}),
+        State({3, 4, 0, 5}), State({3, 0, -4, 5}), State({-21, 0, 0, 49})};
+    std::array<T, 6> const tau{0, 0, 4, 0, 0, 1};
+    for (size_t i = 0; i < left.size(); i += V::size()) {
+        RadiationStateHLLC<V, 3> l, r;
+        for (int k = 0; k < State::fieldCount(); ++k) {
+            l[k] = V([&](auto lane) { return left[(i + lane) % left.size()][k]; });
+            r[k] = V([&](auto lane) { return right[(i + lane) % left.size()][k]; });
+        }
+        V const depth([&](auto lane) { return tau[(i + lane) % left.size()]; });
+        for (int n = 0; n < 3; ++n) {
+            std::feclearexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW);
+            auto const flux = solveRiemannProblem(l, r, n, depth);
+            EXPECT_EQ(std::fetestexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW), 0);
+            for (size_t lane = 0; lane < V::size(); ++lane) {
+                size_t const j = (i + lane) % left.size();
+                auto const scalar = solveRiemannProblem(left[j], right[j], n, tau[j]);
+                for (int k = 0; k < State::fieldCount(); ++k) {
+                    EXPECT_NEAR(flux[k][lane], scalar[k],
+                        64 * std::numeric_limits<T>::epsilon() * left[j].getEnergy());
+                }
+            }
+        }
+    }
+}
+
+TEST(Radiation, NativeHllcSelectsFallbackPerLane) {
+    checkPackedRadiationHllc<float>();
+    checkPackedRadiationHllc<double>();
+}
+
 TEST(Radiation, LinearAndQuadraticRealizabilityLimits) {
     RadiationState<double, 1> mean(0.0);
     mean.setEnergy(1.0);

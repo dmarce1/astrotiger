@@ -16,6 +16,11 @@ set(CXX_FLAGS  ${ALL_FLAGS} -march=native)
 # DEPENDENCIES
 # ------------------------------------------------------------------------------
 find_package(HDF5 REQUIRED COMPONENTS C CXX)
+find_path(SILO_INCLUDE_DIR silo.h REQUIRED)
+find_library(SILO_LIBRARY NAMES siloh5 silo REQUIRED)
+add_library(grid_io INTERFACE)
+target_include_directories(grid_io INTERFACE ${SILO_INCLUDE_DIR})
+target_link_libraries(grid_io INTERFACE HDF5::HDF5 ${SILO_LIBRARY})
 # CUDA-enabled HPX packages enable the CUDA language during discovery.
 list(APPEND CMAKE_SYSTEM_PROGRAM_PATH "/usr/local/cuda/bin")
 if(NOT DEFINED CMAKE_CUDA_STANDARD)
@@ -56,6 +61,10 @@ endif()
 # ------------------------------------------------------------------------------
 set(astrotiger_src
   src/main.cpp
+  src/problems.cpp
+  src/hydro_run.cpp
+  src/radiation_run.cpp
+  src/gaussian_pulse.cpp
   src/constants.cpp
   src/options.cpp
   src/util.cpp
@@ -66,6 +75,7 @@ set(astrotiger_src
 
 set(astrotiger_header
    include/box.hpp
+   include/checkpoint.hpp
    include/constants.hpp
    include/container_arithmetic.hpp
    include/definitions.hpp
@@ -76,7 +86,6 @@ set(astrotiger_header
    include/eigenvalues.hpp
    include/euler_state.hpp
    include/face.hpp
-   include/hdf5.hpp
    include/hyper_subgrid.hpp
    include/indent.hpp
    include/matrix.hpp
@@ -87,7 +96,9 @@ set(astrotiger_header
    include/radiation_state.hpp
    include/random.hpp
    include/real.hpp
+   include/riemann_solver.hpp
    include/runge_kutta.hpp
+   include/silo_output.hpp
    include/simd.hpp
    include/sod_shock_tube.hpp
    include/symbolic.hpp
@@ -193,11 +204,11 @@ target_compile_options(dg_constants_benchmark PRIVATE -ffp-contract=off -ffuncti
 
 add_executable(subgrid_benchmark EXCLUDE_FROM_ALL benchmark/subgrid_benchmark.cpp src/util.cpp)
 target_compile_options(subgrid_benchmark PRIVATE ${CXX_FLAGS})
-target_link_libraries(subgrid_benchmark PRIVATE dg_transforms HPX::hpx HDF5::HDF5 ${ASTROTIGER_STACKTRACE_LIBRARY})
+target_link_libraries(subgrid_benchmark PRIVATE dg_transforms HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
 
 add_executable(radiation_diffusion benchmark/radiation_diffusion.cpp)
 target_compile_options(radiation_diffusion PRIVATE ${CXX_FLAGS})
-target_link_libraries(radiation_diffusion PRIVATE dg_transforms HPX::hpx HDF5::HDF5 ${ASTROTIGER_STACKTRACE_LIBRARY})
+target_link_libraries(radiation_diffusion PRIVATE dg_transforms HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
 
 option(ASTROTIGER_BUILD_MMS "Build the periodic manufactured solution study" ON)
 if(ASTROTIGER_BUILD_MMS)
@@ -209,11 +220,11 @@ if(ASTROTIGER_BUILD_MMS)
   add_executable(mms_convergence benchmark/mms_convergence.cpp
     src/radiation.cpp src/random.cpp src/constants.cpp)
   target_link_libraries(mms_convergence PRIVATE mms_problem dg_transforms HPX::hpx
-    HDF5::HDF5 ${ASTROTIGER_STACKTRACE_LIBRARY})
+    grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
   foreach(order RANGE 1 4)
     add_library(mms_order_${order} OBJECT src/mms_run.cpp)
     target_compile_definitions(mms_order_${order} PRIVATE MMS_ORDER=${order})
-    target_link_libraries(mms_order_${order} PRIVATE dg_transforms HPX::hpx HDF5::HDF5)
+    target_link_libraries(mms_order_${order} PRIVATE dg_transforms HPX::hpx grid_io)
     target_link_libraries(mms_convergence PRIVATE mms_order_${order})
   endforeach()
 endif()
@@ -225,13 +236,21 @@ add_hpx_executable(
   astrotiger
   DEPENDENCIES
     dg_transforms
-    HDF5::HDF5
+    grid_io
     ${ASTROTIGER_STACKTRACE_LIBRARY}
   SOURCES
     ${astrotiger_src}
   HEADERS
     ${astrotiger_header}
 )
+
+if(ASTROTIGER_BUILD_MMS)
+  set_source_files_properties(src/problems.cpp PROPERTIES COMPILE_DEFINITIONS ASTROTIGER_BUILD_MMS)
+  target_link_libraries(astrotiger PRIVATE mms_problem)
+  foreach(order RANGE 1 4)
+    target_link_libraries(astrotiger PRIVATE mms_order_${order})
+  endforeach()
+endif()
 
 target_compile_options(astrotiger PUBLIC
   $<$<CONFIG:Release>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -O3>>
@@ -245,6 +264,36 @@ target_link_options(astrotiger PUBLIC
 
 
 if(BUILD_TESTING)
+  function(problem_test name)
+    add_test(NAME Problems.${name}
+      COMMAND astrotiger --hpx:threads=1 --hpx:bind=none --no-output ${ARGN})
+    set_tests_properties(Problems.${name} PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  endfunction()
+  problem_test(List --list-problems)
+  set_tests_properties(Problems.List PROPERTIES PASS_REGULAR_EXPRESSION "gaussian_pulse")
+  problem_test(Unknown --problem=nonexistent)
+  problem_test(InvalidTime --problem=sod --final-time=-1)
+  set_tests_properties(Problems.Unknown Problems.InvalidTime PROPERTIES WILL_FAIL TRUE)
+  problem_test(Default --final-time=0.001)
+  set_tests_properties(Problems.Default PROPERTIES PASS_REGULAR_EXPRESSION "problem=sod")
+  problem_test(Sedov --problem=sedov)
+  problem_test(KelvinHelmholtz --problem=kelvin-helmholtz --final-time=0.005)
+  problem_test(Gresho --problem=gresho --final-time=0.005)
+  problem_test(Front --problem=radiation-front)
+  problem_test(GaussianM1 --problem=gaussian_pulse_m1 --final-time=1)
+  problem_test(Diffusion --problem=radiation_diffusion)
+  if(ASTROTIGER_BUILD_MMS)
+    foreach(mode hydro radiation coupled)
+      problem_test(Mms_${mode} --problem=mms --mode=${mode} --order=2 --gridLength=8)
+    endforeach()
+  else()
+    problem_test(DisabledMms --problem=mms)
+    set_tests_properties(Problems.DisabledMms PROPERTIES WILL_FAIL TRUE)
+  endif()
+  add_test(NAME Problems.Profiles COMMAND ${CMAKE_COMMAND}
+    -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_profiles.cmake)
+  set_tests_properties(Problems.Profiles PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+
   add_test(NAME Radiation.ThickDiffusion
     COMMAND radiation_diffusion --quick --hpx:bind=none)
   set_tests_properties(Radiation.ThickDiffusion PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
@@ -258,6 +307,10 @@ if(BUILD_TESTING)
     tests/test_box.cpp
     tests/test_indices.cpp
     tests/test_grid.cpp
+    tests/test_hydro_problems.cpp
+    tests/test_gaussian_pulse.cpp
+    tests/test_radiation_problems.cpp
+    src/gaussian_pulse.cpp
     tests/test_subgrid.cpp
     tests/test_physics.cpp
     tests/test_opacities.cpp
@@ -266,7 +319,7 @@ if(BUILD_TESTING)
     src/random.cpp
     src/constants.cpp
   )
-  target_link_libraries(astrotiger_tests PRIVATE HPX::hpx HDF5::HDF5 ${ASTROTIGER_STACKTRACE_LIBRARY})
+  target_link_libraries(astrotiger_tests PRIVATE HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
   if(ASTROTIGER_BUILD_MMS)
     target_sources(astrotiger_tests PRIVATE tests/test_mms.cpp tests/test_imex.cpp)
     target_link_libraries(astrotiger_tests PRIVATE mms_problem)

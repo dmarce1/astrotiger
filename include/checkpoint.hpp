@@ -1,0 +1,123 @@
+// Restart a completed DG step without storing RK scratch space or mesh coordinates.
+#pragma once
+
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <filesystem>
+#include <iterator>
+#include <stdexcept>
+#include <string>
+#include <type_traits>
+#include <valarray>
+#include <vector>
+
+#include <H5Cpp.h>
+
+#include "dg/dg_layout.hpp"
+
+namespace checkpoint {
+
+struct Step {
+    int cycle;
+    double time;
+};
+
+template <typename T>
+H5::PredType const& dataType() {
+    static_assert(std::is_same_v<T, int> || std::is_same_v<T, float> || std::is_same_v<T, double>);
+    if constexpr (std::is_same_v<T, int>) {
+        return H5::PredType::NATIVE_INT;
+    } else if constexpr (std::is_same_v<T, float>) {
+        return H5::PredType::NATIVE_FLOAT;
+    } else {
+        return H5::PredType::NATIVE_DOUBLE;
+    }
+}
+
+template <bool writing, int dimensions, int width, int order, Quadrature rule, Degree degree,
+    typename T>
+Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::string> const& names,
+    Step step = {}) {
+    // Publish a checkpoint only after all datasets have closed successfully.
+    auto const path = writing ? filename + ".tmp" : filename;
+    try {
+        H5::H5File file(path, writing ? H5F_ACC_TRUNC : H5F_ACC_RDONLY);
+        auto const attribute = [&]<typename V>(char const* name, V value) {
+            auto const& type = dataType<V>();
+            if constexpr (writing) {
+                file.createAttribute(name, type, H5::DataSpace(H5S_SCALAR)).write(type, &value);
+            } else {
+                auto const attr = file.openAttribute(name);
+                if (attr.getSpace().getSimpleExtentType() != H5S_SCALAR ||
+                    attr.getDataType() != type) {
+                    throw std::runtime_error(
+                        "Invalid attribute " + std::string(name) + " in " + path);
+                }
+                attr.read(type, &value);
+            }
+            return value;
+        };
+        auto const require = [&](char const* name, auto expected) {
+            if (attribute(name, expected) != expected) {
+                throw std::runtime_error("Incompatible " + std::string(name) + " in " + path);
+            }
+        };
+        if constexpr (!writing) {
+            if (!file.attrExists("astrotiger_checkpoint_version")) {
+                throw std::runtime_error("Expected an AstroTiger checkpoint in " + path);
+            }
+        }
+        require("astrotiger_checkpoint_version", 1);
+        require("order", order);
+        require("quadrature", int(rule));
+        require("degree", int(degree));
+        require("cell_width", h);
+        require("fields", int(fields.size()));
+        step.cycle = attribute("cycle", step.cycle);
+        step.time = attribute("time", step.time);
+        if (step.cycle < 0 || !std::isfinite(step.time) || step.time < 0) {
+            throw std::runtime_error("Invalid checkpoint cycle or time in " + path);
+        }
+
+        // Each field has shape [mode, x, y, ...]. Each mode is already contiguous.
+        auto const& type = dataType<T>();
+        std::array<hsize_t, dimensions + 1> shape, count, offset{};
+        shape.fill(width);
+        shape[0] = kModeSize<dimensions, order, degree>;
+        count = shape;
+        count[0] = 1;
+        H5::DataSpace const memory(dimensions, shape.data() + 1);
+        H5::DataSpace const space(shape.size(), shape.data());
+        for (size_t field = 0; field < fields.size(); ++field) {
+            auto const& name = names.at(field);
+            auto const data =
+                writing ? file.createDataSet(name, type, space) : file.openDataSet(name);
+            if constexpr (!writing) {
+                if (H5Sextent_equal(data.getSpace().getId(), space.getId()) <= 0 ||
+                    data.getDataType() != type) {
+                    throw std::runtime_error("Incompatible field " + name + " in " + path);
+                }
+            }
+            for (size_t mode = 0; mode < shape[0]; ++mode) {
+                offset[0] = mode;
+                space.selectHyperslab(H5S_SELECT_SET, count.data(), offset.data());
+                auto* values = std::begin(fields[field][mode]);
+                if constexpr (writing) {
+                    data.write(values, type, memory, space);
+                } else {
+                    data.read(values, type, memory, space);
+                }
+            }
+        }
+        file.close();
+    } catch (H5::Exception const& error) {
+        throw std::runtime_error("Checkpoint " + path + ": " + error.getDetailMsg());
+    }
+    if constexpr (writing) {
+        std::filesystem::rename(path, filename);
+    }
+    return step;
+}
+
+}    // namespace checkpoint

@@ -27,7 +27,6 @@ using std::min;
 
 void enableFPE();
 void disableFPE();
-bool writeList(std::string const&, std::string const&, std::string const&);
 
 template <int extent, typename T>
 inline constexpr auto repeat(T const& value) {
