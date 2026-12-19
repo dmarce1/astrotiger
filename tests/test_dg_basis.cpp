@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -117,10 +118,62 @@ TYPED_TEST(DgBasis, TaylorCoefficientsOnUnitCell) {
         dgTaylor2Legendre<double, kDim, kOrder, kDegree>);
 }
 
+template <typename Scalar, int dim, int order>
+void checkBernsteinMinimum() {
+    constexpr size_t kModes = kModeSize<dim, order>;
+    compareLanes<Scalar, kModes>([]<typename T>(std::array<T, kModes> const& input) {
+        auto const check = [](auto const& modes) {
+            using std::min;
+            auto const net = dgLegendre2Bernstein<T, dim, order>(modes);
+            T expected = net.front();
+            for (size_t j = 1; j < net.size(); ++j) {
+                expected = min(expected, net[j]);
+            }
+            T const actual = dgBernsteinMinimum<T, dim, order>(modes);
+            EXPECT_TRUE(stdx::all_of(actual == expected));
+            return actual;
+        };
+        // Make each control point the unique minimum in turn. In each axis
+        // the controls differ from 6 (i - j)^2 / (order - 1) by a constant.
+        std::array<T, kModes> modes;
+        modes.fill(T(0));
+        modes[0] = T(64);
+        for (int target = 0; target < kSquareSize<dim, order>; ++target) {
+            SCOPED_TRACE(target);
+            if constexpr (order > 1) {
+                int index = target;
+                for (int d = dim - 1; d >= 0; --d) {
+                    auto const& pairs = DgModeTable<Scalar, dim, order>::pairs[d];
+                    int const linear = pairs[0].high;
+                    modes[linear] = T(3 * (order - 1) - 6 * (index % order));
+                    if constexpr (order > 2) {
+                        modes[pairs[linear].high] = T(order - 2);
+                    }
+                    index /= order;
+                }
+            }
+            check(modes);
+        }
+        // Include mixed modes and shift the minimum toward cancellation.
+        for (int exponent : {-64, 0, 64}) {
+            SCOPED_TRACE(exponent);
+            for (size_t m = 0; m < kModes; ++m) {
+                modes[m] = input[m] * std::ldexp(Scalar(1), exponent);
+            }
+            modes[0] -= check(modes);
+            check(modes);
+        }
+        return std::array{check(input)};
+    });
+}
+
 template <typename Scalar, int dim, int order, Degree degree>
 void checkBasisLanes() {
     constexpr size_t kNet = kSquareSize<dim, order>;
     constexpr size_t kModes = kModeSize<dim, order, degree>;
+    if constexpr (degree == Degree::total) {
+        checkBernsteinMinimum<Scalar, dim, order>();
+    }
     compareLanes<Scalar, kModes>([]<typename T>(std::array<T, kModes> const& x) {
         return checkBuffer<kNet>(x, dgLegendre2Bernstein<T, dim, order, degree>,
             dgLegendre2Bernstein<T, dim, order, degree, Placement::inPlace>);

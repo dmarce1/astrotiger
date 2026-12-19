@@ -156,6 +156,15 @@ auto& dgTaylor2LegendreInPlace(std::array<T, kModeSize<dimensions, order, degree
     return data;
 }
 
+template <typename T, int dimensions, int order>
+T dgBernsteinMinimum(std::span<T const, kModeSize<dimensions, order>> input) {
+    if constexpr (dimensions == 0) {
+        return input[0];
+    } else {
+        return DgModalKernels<T, dimensions, order, Degree::total>::bernsteinMinimum(input);
+    }
+}
+
 template <typename T, int dimensions, int order, Degree degree = Degree::total,
     Placement placement = Placement::outOfPlace>
 decltype(auto) dgLegendre2Bernstein(dg_detail::Input<placement, T,

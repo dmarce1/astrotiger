@@ -804,8 +804,8 @@ std::string analyzeLine(
     return code;
 }
 
-std::string synthesizeLine(std::vector<std::string> const& line, Matrix const& weights,
-    int const count, bool const direct) {
+std::string synthesizeParity(std::vector<std::string> const& line, Matrix const& weights,
+    int const count) {
     int const order = line.size();
     std::string code;
     assert(count > 1);
@@ -837,6 +837,13 @@ std::string synthesizeLine(std::vector<std::string> const& line, Matrix const& w
             code += parityBlock(y, block, x);
         }
     }
+    return code;
+}
+
+std::string synthesizeLine(std::vector<std::string> const& line, Matrix const& weights,
+    int const count, bool const direct) {
+    int const order = line.size();
+    auto code = synthesizeParity(line, weights, count);
     // Work from the inside out so the last slot retains mode 1 until its last use.
     for (int i = order / 2 - 1; i >= 0; --i) {
         int const j = order - 1 - i;
@@ -848,6 +855,81 @@ std::string synthesizeLine(std::vector<std::string> const& line, Matrix const& w
             code += indent + line[i] + " = fma(" + getConstant(2) + ", " + line[i] + ", -" + line[j] + ");\n";
         }
     }
+    return code;
+}
+
+// Walk a total-degree expansion one axis at a time. A constant line can
+// feed every child directly. At the last axis the smaller reflected control
+// is even - abs(odd), so no full tensor of controls is ever written.
+std::string generateBernsteinMinimum(int const dimensions, int const order) {
+    indent++;
+    std::string code = indent + "using std::abs;\n";
+    code += indent + "using std::fma;\n";
+    if (variant.type == variant.scalar) {
+        code += indent + "using std::min;\n";
+    } else {
+        // libstdc++ 13's SIMD min has different floating point attributes,
+        // preventing inlining of the surrounding FMAs on GCC.
+        code += indent + "auto const min = [](auto a, auto b) { stdx::where(b < a, a) = b; return a; };\n";
+    }
+    auto const matrix = bernsteinMatrix(order);
+    using Modes = std::map<std::vector<int>, std::string>;
+    Modes modes;
+    for (auto const& powers : modePowers(dimensions, order)) {
+        modes.emplace(powers, "input[" + std::to_string(modes.size()) + "]");
+    }
+    std::string body;
+    for (int axis = 0; axis < dimensions; ++axis) {
+        auto const id = std::to_string(axis);
+        auto const index = "i" + id;
+        Modes next;
+        for (auto const& suffix : modePowers(dimensions - axis - 1, order)) {
+            int const count = order - std::accumulate(suffix.begin(), suffix.end(), 0);
+            auto powers = suffix;
+            powers.insert(powers.begin(), 0);
+            if (count == 1) {
+                next.emplace(suffix, modes.at(powers));
+                continue;
+            }
+            auto const name = "a" + id + "_" + std::to_string(next.size());
+            body += indent + variant.type + " " + name + "[" + std::to_string(order) + "];\n";
+            auto const line = generateVariableNames(name, order, false);
+            for (int k = 0; k < count; ++k) {
+                powers.front() = k;
+                body += indent + line[modeSlot(k, order)] + " = " + modes.at(powers) + ";\n";
+            }
+            if (axis + 1 == dimensions) {
+                body += synthesizeParity(line, matrix, order);
+                auto const middle = order == 3 ? line[1] : line[1] + " - abs(" + line[2] + ")";
+                auto const result = "min(" + line[0] + " - abs(" + line.back() + "), " + middle + ")";
+                if (axis == 0) {
+                    body += indent + "return " + result + ";\n";
+                } else {
+                    body += indent + "minimum = min(minimum, " + result + ");\n";
+                }
+            } else {
+                body += synthesizeLine(line, matrix, count, true);
+                next.emplace(suffix, name + "[" + index + "]");
+            }
+        }
+        if (axis + 1 < dimensions) {
+            modes = std::move(next);
+            body += indent + "for (int " + index + " = 0; " + index + " < " +
+                std::to_string(order) + "; ++" + index + ") {\n";
+            indent++;
+        }
+    }
+    for (int axis = 1; axis < dimensions; ++axis) {
+        indent--;
+        body += indent + "}\n";
+    }
+    if (dimensions > 1) {
+        code += indent + variant.type + " minimum(std::numeric_limits<" +
+            variant.scalar + ">::infinity());\n";
+        body += indent + "return minimum;\n";
+    }
+    code += getConstant.emit(body);
+    indent--;
     return code;
 }
 
@@ -1414,6 +1496,22 @@ std::string generateOrder(int const order, std::string& declarations) {
                         source += lineKernel(order, lobatto, op);
                     }
                     auto const args = kernelArguments(op, dim, order, width, tensor);
+                    if (!tensor && op == "legendre2Bernstein") {
+                        auto const params = args.inputType + " input";
+                        declarations += "    static " + variant.type + " bernsteinMinimum(" + params + ")";
+                        if (order == 1) {
+                            declarations += " { return input[0]; }\n";
+                        } else if (order == 2) {
+                            // Independent affine slopes, in the same order as the full sweep.
+                            declarations += " {\n        using std::abs;\n        return input[0]";
+                            for (int d = dim; d > 0; --d) {
+                                declarations += " - abs(input[" + std::to_string(d) + "])";
+                            }
+                            declarations += ";\n    }\n";
+                        } else {
+                            declarations += ";\n";
+                        }
+                    }
                     bool const face = args.index == "face";
                     auto const params = args.parameters(false) + (face ? "" : ", Placement const placement");
                     declarations += "    static void " + op + "(" + params +
@@ -1440,12 +1538,42 @@ std::string generateOrder(int const order, std::string& declarations) {
     return source;
 }
 
+std::string generateMinimumFile() {
+    std::string source = banner + R"(#include <algorithm>
+#include <cmath>
+#include <experimental/simd>
+#include <limits>
+#include <span>
+
+#include "dg/dg_declarations.hpp"
+
+)";
+    size_t const constantsBegin = source.size();
+    getConstant.packedDeclarations.clear();
+    getConstant.packedIndexes.clear();
+    for (int order = 3; order <= kMaxOrder; ++order) {
+        for (int dim = 1; dim <= 4; ++dim) {
+            auto const args = kernelArguments("legendre2Bernstein", dim, order, order, false);
+            source += "[[gnu::flatten]] " + variant.type + " DgModalKernels<" + variant.type +
+                ", " + std::to_string(dim) + ", " + std::to_string(order) +
+                ", Degree::total>::bernsteinMinimum(\n    " + args.inputType + " input) {\n" +
+                generateBernsteinMinimum(dim, order) + "}\n\n";
+        }
+    }
+    if (!getConstant.packedDeclarations.empty()) {
+        source.insert(constantsBegin, getConstant.packedDeclarations + "\n");
+    }
+    source.pop_back();
+    return source;
+}
+
 void generateVariants(std::filesystem::path const& root, std::string const& scalar,
     bool const packed, std::string& declarations) {
     for (bool const simd : {false, true}) {
         std::string const type = simd ? "stdx::native_simd<" + scalar + ">" : scalar;
         std::string const name = simd ? "simd_" + scalar : scalar;
         variant = {scalar, type, packed && simd};
+        toFile(generateMinimumFile(), root / "src/dg" / ("dg_" + name + "_minimum.cpp"));
         for (int order = 1; order <= kMaxOrder; ++order) {
             auto const file = "dg_" + name + "_" + std::to_string(order) + ".cpp";
             toFile(generateOrder(order, declarations), root / "src/dg" / file);
@@ -1521,6 +1649,7 @@ constexpr std::array<T, dimensions> getQuadraturePoint(int flatIndex) {
     std::string declarations = banner + R"(#pragma once
 
 #include <array>
+#include <cmath>
 #include <experimental/simd>
 #include <span>
 

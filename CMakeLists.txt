@@ -152,6 +152,13 @@ add_custom_target(generate_code
 
 set(dg_sources)
 foreach(type float double simd_float simd_double)
+  set(minimum_source "${PROJECT_SOURCE_DIR}/src/dg/dg_${type}_minimum.cpp")
+  list(APPEND dg_sources "${minimum_source}")
+  if(type MATCHES "^simd_" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
+      AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+    # Keep native AVX-512 packs intact when lowering the minimum kernel's FMAs.
+    set_source_files_properties("${minimum_source}" PROPERTIES COMPILE_OPTIONS -mprefer-vector-width=512)
+  endif()
   foreach(order RANGE 1 4)
     list(APPEND dg_sources "${PROJECT_SOURCE_DIR}/src/dg/dg_${type}_${order}.cpp")
   endforeach()
@@ -197,6 +204,10 @@ target_compile_options(box_benchmark PRIVATE ${CXX_FLAGS})
 add_executable(dg_benchmark EXCLUDE_FROM_ALL benchmark/dg_benchmark.cpp)
 target_link_libraries(dg_benchmark PRIVATE dg_transforms)
 target_compile_options(dg_benchmark PRIVATE ${CXX_FLAGS})
+
+add_executable(bernstein_minimum_benchmark EXCLUDE_FROM_ALL benchmark/bernstein_minimum.cpp)
+target_link_libraries(bernstein_minimum_benchmark PRIVATE dg_transforms)
+target_compile_options(bernstein_minimum_benchmark PRIVATE -ffp-contract=off)
 
 add_executable(dg_constants_benchmark EXCLUDE_FROM_ALL benchmark/dg_constants.cpp)
 target_link_libraries(dg_constants_benchmark PRIVATE dg_transforms)
