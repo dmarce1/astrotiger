@@ -10,9 +10,22 @@ ctest --test-dir build --output-on-failure
 ctest --test-dir build -R '^Dg' --output-on-failure
 ```
 
-The build generates the DG kernels in the build tree. The tests check orders 1–4
-in one, two and three dimensions using independent Legendre polynomials and
-Gauss nodes, including mixed modes, weak derivatives, face traces, lifts,
+The solver, tests and benchmarks link the `dg_transforms` static library.
+Each source in `src/dg` implements one concrete type and order for all four
+dimensions. For example, `dg_simd_double_4.cpp` contains order-4 kernels for
+native SIMD doubles. The four types and four orders give 16 source files.
+The compiler selects each native SIMD width for the build target.
+After editing `src/codegen.cpp` or `src/dg/generate_tensor.hpp`, run
+`cmake --build build --target generate_code` to refresh the sources and
+the declarations and tables in `include/dg`, then rebuild.
+
+The generator rounds each coefficient and quadrature coordinate directly
+to its target scalar type. Scientific notation uses 8 digits after the
+decimal for `float` and 16 for `double`, giving 9 and 17 significant digits.
+
+The tests check total and tensor degree for orders 1–4 in one through four
+dimensions using independent Legendre polynomials and Gauss nodes, including
+mixed modes, weak derivatives, face traces, lifts,
 constant flux cancellation, basis conversions and Lobatto face indexing.
 The subgrid tests also exercise HPX boundary exchanges, limiting and
 Runge–Kutta stepping.
@@ -78,8 +91,8 @@ modes of each field by consecutive integers starting at zero.
 `forEach(a, b, body)` pairs corresponding points of equal-shaped boxes.
 `forEachSimd<8>` calls `body.template operator()<width>(i)` with the first
 coordinate of each pack. Each 15-cell row above uses widths 8, 4, 2 and 1.
-With `<experimental/simd>`, `forEachSimd<double>` starts at the native width,
-selects narrower SIMD types for the remainder and uses `double` for one cell.
+With `<experimental/simd>`, `forEachSimd<double>` visits complete native packs
+and uses `double` for each remaining cell in the row.
 
 Build `box_benchmark` with `cmake --build build --target box_benchmark` and run
 `./build/box_benchmark` in Release mode. It checks the output of each kernel
@@ -88,12 +101,68 @@ auto-vectorize both the scalar loop and the scalar cleanup in the comparison.
 
 ## DG operators
 
-The generated header `dg_transforms.hpp` provides operators for dimensions
-`D = 1…3` and orders `N = 1…4`. The modal basis consists of products of Legendre
-polynomials with total degree less than `N`. Inputs and outputs use
-`std::array`. Choose `float` or `double` for one cell, or
-`std::experimental::native_simd<float>` or `std::experimental::native_simd<double>`
-for one cell per SIMD lane.
+Include `dg/dg_transforms.hpp` and link `dg_transforms` for dimensions
+`D = 1…4` and orders `N = 1…4`. Inputs and outputs use `std::array`.
+The supported types are `float`, `double`, `stdx::native_simd<float>`
+and `stdx::native_simd<double>`. The declarations define
+`namespace stdx = std::experimental;`. The types match `forEachSimd<S>` for
+each scalar `S`. Each lane holds one cell. An AVX2 build processes eight
+floats or four doubles per pack.
+All four axes use the same DG operators in 4D.
+The Euler solver still supports up to three spatial dimensions.
+
+Two compile-time choices select the quadrature and the space of Legendre
+products. Existing calls default to `Quadrature::gaussLegendre` and
+`Degree::total`. Analysis, synthesis and weak derivatives take both enums
+as `<T, D, N, rule, degree>`. Traces, lifts, basis changes and `DgModeTable`
+take `<T, D, N, degree>` because they are independent of quadrature.
+The free functions return a new array by default. The `InPlace` variants
+reuse a writable array and return it by reference. Volume and basis
+transforms also accept `Placement::inPlace` as the last template argument.
+
+The compiled volume and basis kernels take a final function argument
+defaulting to `Placement::outOfPlace` for disjoint buffers. Pass
+`Placement::inPlace` when both arguments start at the same address and the
+output buffer has room for the full workspace. For example, 3D order-3
+Gauss analysis returns 10 modes in the total-degree space and needs 27
+slots when it reuses the input.
+
+```cpp
+using V = stdx::native_simd<double>;
+using Kernels = DgKernels<V, 3, 3>;
+std::array<V, kNodeSize<3, 3>> nodes{};
+std::array<V, kModeSize<3, 3>> modes;
+Kernels::analyze(nodes, modes);
+Kernels::analyze(nodes, nodes, Placement::inPlace);
+```
+
+The compiled `trace` and `lift` accept disjoint buffers or a shared prefix
+without a placement argument. A trace can write directly into the first
+face modes of a larger nodal buffer. A lift can read those modes from the
+start of its volume output. Offset overlaps are unsupported. The previous
+`dgTraceInverse` and `dgTraceInverseInPlace` names forward to the lift functions.
+
+| Degree | Retained powers | Storage order | Volume modes | Weak derivative entries per axis |
+| --- | --- | --- | ---: | ---: |
+| `Degree::total` | Sum of powers below `N` | Increasing total degree, then lexicographic | `binom(N+D-1,D)` | `binom(N+D-2,D)` |
+| `Degree::tensor` | Each power below `N` | Lexicographic, last axis fastest | `N^D` | `(N-1) N^(D-1)` |
+
+For example, at 4D order 4 the product `P₃(x) P₃(y) P₃(z) P₃(w)` is
+tensor mode 255. It is outside the 35-mode total-degree space.
+
+```cpp
+constexpr auto kRule = Quadrature::gaussLobatto;
+constexpr auto kDegree = Degree::tensor;
+std::array<double, kNodeSize<4, 4, kRule>> data{};
+data[255] = 1.0;
+dgSynthesizeInPlace<double, 4, 4, kRule, kDegree>(data);  // 625 nodes and all eight faces
+dgAnalyzeInPlace<double, 4, 4, kRule, kDegree>(data);     // First 256 entries
+std::array<double, kModeSize<4, 4, kDegree>> modes{};
+std::copy_n(data.begin(), modes.size(), modes.begin());
+auto const face = dgTrace<double, 4, 4, kDegree>(7, modes);  // 64 face modes
+```
+
+The default calls below use total degree and Gauss–Legendre nodes.
 
 | Call | Input | Output |
 | --- | --- | --- |
@@ -101,33 +170,51 @@ for one cell per SIMD lane.
 | `dgSynthesize<T,D,N>(modes)` | Volume modes | Values at the Gauss–Legendre nodes |
 | `dgAnalyzeDerivative<T,D,N>(axis, values)` | Nodal values | Mass-normalized weak derivative terms |
 | `dgTrace<T,D,N>(face, modes)` | Volume modes | Face modes |
-| `dgTraceInverse<T,D,N>(face, modes)` | Face modes | Volume lift, the mass-weighted adjoint of the trace |
+| `dgLift<T,D,N>(face, modes)` | Face modes | Volume lift, the mass-weighted adjoint of the trace |
 
-The array lengths are `kSquareSize<D,N>` for nodes, `kTriangleSize<D,N>` for
-volume modes, and `kTriangleSize<D-1,N>` for face modes. Faces `2*axis` and
-`2*axis+1` are the negative and positive sides. Analysis and synthesis also
-accept `D = 0` as an identity for a point face.
+Use `kNodeSize<D,N,rule>` for nodes, `kModeSize<D,N,degree>` for
+volume modes, and `kModeSize<D-1,N,degree>` for face modes. Analysis and
+synthesis accept `D = 0` as an identity for a point face.
+
+`dg::Axis` and `dg::Face` alias `std::int_fast8_t` and range from zero through
+`D-1` and `2*D-1`, respectively. `dg::Sign` aliases `std::int8_t`. The sign
+is −1 on face `2*axis` and +1 on face `2*axis+1`, matching the grid's
+`Face<D>` encoding.
+
+```cpp
+constexpr dg::Face face = dg::toFace(2, -1);
+static_assert(face == 4);
+static_assert(dg::face2axis(face) == 2);
+static_assert(dg::face2sign(face) == -1);
+```
 
 The weak derivative acts on the test function. Its compact result has
-`kTriangleSize<D,N-1>` entries and is empty at order 1. Codegen enumerates the
-powers in increasing total degree, breaking ties lexicographically. For a
-lower mode `j` with powers `p`, `DgModeTable<T,D,N>::pairs[axis][j]` gives the
-volume index `high` of `p + e_axis` and the limiter factor
-`slopeFactor = 1 / (2 * p[axis] + 1)`. The table’s `directionCount[high]`
-counts the nonzero powers of that volume mode for the limiter average.
+`kDerivativeSize<D,N,degree>` entries and is empty at order 1. The tensor
+result has extent `N-1` on the differentiated axis and `N` on every other
+axis. With `Table = DgModeTable<T,D,N,degree>`, entry `j` corresponds to
+the lower powers `p` at volume index `Table::lowIndex(axis,j)`.
+`Table::pairs[axis][j]` gives the volume index `high` of `p + e_axis` and
+the limiter factor `slopeFactor = 1 / (2 * p[axis] + 1)`.
+`Table::directionCount[high]` counts nonzero powers for the limiter average.
+
+For example, the order-2 tensor modes in 2D are `[1, y, x, xy]`.
+The x limiter compares `[x, xy]` against differences of `[1, y]` in
+neighboring cells. The y limiter compares `[y, xy]` against differences
+of `[1, x]`. The two sets of lower modes have equal length but different
+volume indices, so they cannot both be a prefix of one ordering.
 
 The `InPlace` calls take a mutable `std::array` and return a reference to
 that same array. Bind the result with `auto&` or `auto const&` to avoid copying
 the whole array. The compact representation starts at index zero and uses
-the same graded order as the value-returning calls.
+the same ordering as the value-returning calls.
 
 | Call | Array length | Result |
 | --- | --- | --- |
-| `dgAnalyzeInPlace<T,D,N>(data)` | `kSquareSize<D,N>` | First `kTriangleSize<D,N>` volume modes |
-| `dgAnalyzeDerivativeInPlace<T,D,N>(axis, data)` | `kSquareSize<D,N>` | First `kTriangleSize<D,N-1>` lower modes, none at order 1 |
-| `dgSynthesizeInPlace<T,D,N>(data)` | `kSquareSize<D,N>` | All entries become nodal values |
-| `dgTraceInPlace<T,D,N>(face, data)` | `kTriangleSize<D,N>` | First `kTriangleSize<D-1,N>` face modes |
-| `dgTraceInverseInPlace<T,D,N>(face, data)` | `kTriangleSize<D,N>` | All entries become volume modes |
+| `dgAnalyzeInPlace<T,D,N,rule,degree>(data)` | `kNodeSize<D,N,rule>` | First `kModeSize<D,N,degree>` volume modes |
+| `dgAnalyzeDerivativeInPlace<T,D,N,rule,degree>(axis, data)` | `kNodeSize<D,N,rule>` | First `kDerivativeSize<D,N,degree>` entries |
+| `dgSynthesizeInPlace<T,D,N,rule,degree>(data)` | `kNodeSize<D,N,rule>` | All entries become nodal values |
+| `dgTraceInPlace<T,D,N,degree>(face, data)` | `kModeSize<D,N,degree>` | First `kModeSize<D-1,N,degree>` face modes |
+| `dgLiftInPlace<T,D,N,degree>(face, data)` | `kModeSize<D,N,degree>` | All entries become volume modes |
 
 After a contraction only the indicated prefix contains results. The array
 size stays the same. Before expansion only the input prefix needs initialization.
@@ -142,6 +229,16 @@ double const mean = modes[0];
 dgSynthesizeInPlace<double, 3, 4>(data);  // Overwrites the modes
 ```
 
+### In-place scheduling
+
+The tensor sweeps emitted by `src/dg/generate_tensor.hpp` apply the generated 1D
+operators along one axis at a time. This is the
+[sum factorization used in hyper.deal](https://arxiv.org/pdf/2002.08110#page=6).
+Each line reads and writes the original buffer at a compile-time stride.
+Contractions traverse blocks forwards. Expansions traverse them backwards
+when the input and output share storage. Weak derivatives contract the
+normal axis first to reduce the work on every other axis.
+
 For Gauss–Legendre, the generator places even modes at the low end of each
 line and odd modes at the high end. Analysis folds each reflected Gauss pair using `r - l`
 and `fma(2, l, r - l)`. Each parity block has at most two rows. Saving one
@@ -154,7 +251,8 @@ direct difference.
 
 The volume kernels read one line before overwriting it, as in
 [Kronbichler and Kormann, §3.1](https://arxiv.org/pdf/1711.03590#page=11).
-In 3D the two inner passes run together on each plane up through order 3.
+The following schedules apply to total degree. In 3D the two inner passes
+run together on each plane up through order 3.
 Order-3 analysis and weak derivatives process the two outer planes before
 the center. Three intermediate values per plane stay in local variables
 because their slots lie outside the retained modes. A compiler barrier on
@@ -164,40 +262,58 @@ At order 4 each inner pass gets its own loop so the compiler can reuse
 weights across planes. During order-4 synthesis in 3D, modes constant along the first
 axis are stored once in the last plane and consumed there last.
 
+In 4D, the second pass of synthesis works on one 3D slice at a time.
+The last two passes work on 2D planes within the same buffer, sharing a
+loop for lines of up to three entries. Analysis runs in reverse order.
+This extends the [tensor contractions used in higher-dimensional DG](https://arxiv.org/abs/2002.08110)
+without a second nodal array. For 4D order 4, the buffer holds 256 Gauss
+values or Bernstein coefficients. The compact layouts use 35 volume modes,
+20 modes per face and 15 weak derivative entries per axis.
+
 The first axis reads or writes graded order directly. The generator orders
 the lines to avoid overwriting unread inputs and saves individual values
 to break cycles. Trace writes in ascending mode order and lift in descending
-order. The value-returning analysis and derivative calls still need a
-node-sized workspace to preserve their inputs.
+order. At 4D order 4, the generator keeps the eight-way face switch out of
+line so GCC can load the modes after selecting the face. This avoids spilling
+SIMD registers to the stack on AVX2. Out-of-place synthesis reads modes
+directly into the first pass and uses the output for subsequent passes.
+Out-of-place analysis and derivatives write the last pass directly into
+the compact result. For multiple axes, the intermediate buffer only needs
+space for the result of the first contraction. Tensor Gauss–Legendre
+transforms use the output itself for these intermediate values.
 
 ### Basis changes
 
 | Call | Input | Output |
 | --- | --- | --- |
-| `dgLegendreToBernstein<T,D,N>(modes)` | Volume modes | Tensor Bernstein control net |
-| `dgBernsteinToLegendre<T,D,N>(net)` | Tensor Bernstein control net | Volume modes |
-| `dgLegendreToTaylor<T,D,N>(modes)` | Volume modes | Taylor coefficients |
-| `dgTaylorToLegendre<T,D,N>(coefficients)` | Taylor coefficients | Volume modes |
+| `dgLegendre2Bernstein<T,D,N>(modes)` | Volume modes | Tensor Bernstein control net |
+| `dgBernstein2Legendre<T,D,N>(net)` | Tensor Bernstein control net | Volume modes |
+| `dgLegendre2Taylor<T,D,N>(modes)` | Volume modes | Taylor coefficients |
+| `dgTaylor2Legendre<T,D,N>(coefficients)` | Taylor coefficients | Volume modes |
 
 Append `InPlace` to the function name to transform the same array and return it
 by reference. Both in-place Bernstein directions use `kSquareSize<D,N>` slots.
-The Legendre coefficients occupy the first `kTriangleSize<D,N>` slots.
-Taylor uses only `kTriangleSize<D,N>` slots in both directions.
+The Legendre coefficients occupy the first `kModeSize<D,N,degree>` slots.
+Taylor uses `kModeSize<D,N,degree>` slots in both directions.
 
-The Bernstein basis uses degree `N-1` in each coordinate, with
-`t = (x + 1) / 2` on the reference cell. Control points run in tensor order,
-last axis fastest. A Legendre polynomial round-trips through this net. For
-an arbitrary net, the inverse returns the L² projection onto total degree
+Bernstein uses the reference interval `[-1, +1]` in each coordinate.
+For degree `n = N-1`, the basis is
+`B_i(x) = binom(n,i) ((1+x)/2)^i ((1-x)/2)^(n-i)`.
+Control points run in tensor order, last axis fastest. With `Degree::tensor`
+both conversions are square and an arbitrary net round-trips. With
+`Degree::total`, the inverse returns the L² projection onto total degree
 less than `N`. In 3D at order 4 this retains 20 of the 64 tensor modes.
 Codegen forms the [Legendre–Bernstein matrices](https://doi.org/10.1016/S0377-0427(00)00376-9)
 once per generated transform and uses [reflection symmetry](https://doi.org/10.1016/j.amc.2007.09.050)
 to split each line into even and odd parts.
 
-Taylor uses the same graded indices as Legendre. The coefficient of
-`x^α` is the derivative at the reference-cell center divided by `α!`.
-Codegen expands the [Legendre recurrence](https://dlmf.nist.gov/18.9#i)
-and emits just the nonzero terms. Lower degrees consume higher ones
-before overwriting them. At orders 1 and 2 the conversion is the identity.
+Taylor uses powers of `t = (x+1)/2` on `[0, 1]` in each coordinate, with the
+same modal ordering as Legendre. For a polynomial `p(x)`, the coefficient
+of `t^α` is `2^|α| (∂^α p)(−1,…,−1) / α!`. Codegen expands the
+[shifted Legendre polynomials](https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.sh_legendre.html)
+`P_k(2t−1)` and writes lower degrees before overwriting higher ones.
+At order 2 in 1D, the linear mode `x` has Bernstein coefficients `[-1, 1]`
+and Taylor coefficients `[-1, 2]`. Only order 1 is an identity for Taylor.
 
 ### Gauss–Lobatto volume and faces
 
@@ -213,7 +329,9 @@ One synthesis fills the cell and all faces. Use
 `dgLobattoFaceIndex<D,N>(face, j)` to read the `j`th tangential point directly
 in that array. Tangential axes keep their original order. Edges and corners
 share storage across faces. For 3D order 4, the 125 volume entries already
-include all six sets of 25 face values.
+include all six sets of 25 face values. In 4D at the same order, the 625
+volume entries include all eight faces of 125 points each. Faces 6 and 7
+are the negative and positive sides of axis 3.
 
 ```cpp
 constexpr auto kRule = Quadrature::gaussLobatto;
@@ -231,6 +349,14 @@ across planes. Modal trace and lift are independent of quadrature.
 
 ## SIMD in the Euler solver
 
+`HyperSubgrid` takes the same trailing `rule, degree` template arguments
+after the state template. Initialization, fluxes, the limiter and output use
+the selected layout. With tensor degree the limiter packs the lower modes
+for each axis in derivative order before exchanging ghost layers. With
+Lobatto quadrature the positivity check evaluates the volume once, including
+the faces. Interface fluxes still evaluate the two neighboring traces on
+demand, avoiding storage of a full nodal grid between passes.
+
 Each field and mode has a contiguous `std::valarray` of cells. The subgrid
 uses `std::gslice` for ghost layers and coordinate planes. It copies the
 interior into each padded grid in contiguous blocks, using the padded
@@ -239,9 +365,8 @@ axis and its stride to determine the block length and spacing.
 Each SIMD lane processes one cell or face, as in
 [Kronbichler and Kormann, pp. 9–10](https://arxiv.org/pdf/1711.03590#page=9).
 The solver calls `forEachSimd` on the interior box and each axis’s interface
-box. It restarts at native width on each row, using smaller packs and a
-plain scalar for any remaining single cell. For a width of 63 and an
-eight-lane native type, the row ends with packs of 4 and 2 and one scalar.
+box. It restarts at native width on each row. For a width of 63 and an
+eight-lane native type, the row uses seven native packs and seven scalars.
 Face `i` separates cells `i - e_d` and `i` along axis `d`. Both cells are
 addressable in the box padded by one ghost layer on each side of that axis.
 The initial-condition callback still receives one position at a time.
@@ -271,6 +396,82 @@ stages, boundary exchanges and limiting. Initialization, the initial limiter
 and file output are outside the timer. The optional `--dump` writes the final
 interior state as native doubles in field, mode, cell order (4 × 6 × 4096).
 
+## DG buffer aliasing benchmark
+
+The [3D order-3 total-degree comparison](benchmark/results/dg_face_restrict_3900x.csv)
+varied only [GCC's `__restrict__`](https://gcc.gnu.org/onlinedocs/gcc/Restricted-Pointers.html)
+on the separate-buffer trace and lift. Each entry below is the median of
+four trials on CPU 11 of a Ryzen 9 3900X with GCC 15.2, AVX2, `-O3` and
+`-ffp-contract=off`. Trial order alternated. Each trial sums the six
+per-face medians in nanoseconds, with seven samples per face.
+
+| Type | Trace | Trace restricted | Lift | Lift restricted |
+| --- | ---: | ---: | ---: | ---: |
+| `float` | 12.95 | 13.74 | 16.61 | 21.29 |
+| `double` | 11.71 | 18.87 | 16.61 | 21.64 |
+| Native SIMD float | 16.76 | 18.50 | 19.44 | 24.28 |
+| Native SIMD double | 16.73 | 18.57 | 20.13 | 25.22 |
+
+With restricted references GCC hoisted all ten SIMD double loads ahead
+of the trace's face switch. It hoisted only one in the unrestricted version
+and folded several loads into the arithmetic. Both face operators now
+use unrestricted arguments.
+
+A [separate comparison](benchmark/results/dg_internal_restrict_3900x.csv)
+varied restricted references inside the disjoint volume and basis paths.
+It timed the 254 kernels whose assembly changed, covering 338 cases with
+individual derivative axes. Each case used six paired runs across two link
+orders. For 3D order-3 total-degree scalar float, restricting the disjoint
+path reduced median Lobatto synthesis time from 45.25 to 35.36 ns and
+Legendre-to-Bernstein time from 13.51 to 10.70 ns. The generator limits the
+qualifier to internal disjoint sweeps for synthesis, Legendre-to-Bernstein
+and tensor Legendre-to-Taylor. These measurements are specific to this
+compiler, processor and workload.
+
+## DG coefficient benchmark
+
+On Sagan (Ryzen 9 3900X, GCC 15.2, AVX2), scalar `constexpr` coefficients
+gave the lowest median total time for each SIMD type. The alternative
+pre-broadcast each distinct coefficient once per source file into a
+file-scope `static` SIMD object qualified `const`. GCC 15.2's experimental
+SIMD broadcast constructor cannot be used in a constant expression.
+
+| SIMD type | Extra time with pre-broadcast coefficients |
+| --- | ---: |
+| `stdx::native_simd<float>` (8 lanes) | 33.5% |
+| `stdx::native_simd<double>` (4 lanes) | 12.4% |
+
+The [measurements by order](benchmark/results/dg_constants_3900x.csv) cover
+696 in-place cases per pack, including both degrees, both quadratures,
+every axis and face, and basis changes. Each case times batches of fresh
+inputs over five windows and reports the median per call. Refills are
+excluded. The total sums one call per case, so larger transforms contribute
+more. The table uses the median of eight paired packed-to-scalar time ratios
+on logical CPU 11. Run order alternated and object link order varied between
+pairs. The original study also included three narrower pack widths.
+All 3,480 output checksums matched. The order-1 results varied with
+link order and showed no consistent advantage for either representation.
+
+Build `dg_constants_benchmark` for the default kernels. To compare the two
+representations without replacing the repository sources, run the following
+from the project root with a Release build. Each executable writes per-case
+timings and checksums for both native packs.
+
+```sh
+cmake --build build --target dg_codegen dg_constants_benchmark
+dir=$(mktemp -d)
+for mode in scalar packed; do
+    option=
+    if [ "$mode" = packed ]; then option=--packed-constants; fi
+    ./build/codegen --output-dir "$dir/$mode" $option
+    g++ -std=c++23 -march=native -O3 -DNDEBUG -ffp-contract=off \
+        -ffunction-sections -fdata-sections -Wl,--gc-sections \
+        -I"$dir/$mode/include" -Iinclude benchmark/dg_constants.cpp \
+        "$dir/$mode"/src/dg/dg_simd_*.cpp -o "$dir/$mode/bench"
+    taskset -c 11 "$dir/$mode/bench" > "$dir/$mode.csv"
+done
+```
+
 ## DG benchmark
 
 ```sh
@@ -279,6 +480,8 @@ cmake --build build --target dg_benchmark
 ./build/dg_benchmark 3 4 double         # one cell per call
 ./build/dg_benchmark 3 4 simd_float     # one native SIMD pack per call
 ./build/dg_benchmark 3 4 simd_double in_place
+./build/dg_benchmark 4 4 simd_double in_place new
+./build/dg_benchmark 4 4 simd_double in_place new tensor
 ```
 
 Use a Release build. The arguments are dimension, order and type. The type
@@ -296,30 +499,85 @@ significant for small orders. The default measures value-returning operators
 with a single input reused across calls.
 
 Append `new` to run the Bernstein, Taylor and Gauss–Lobatto operators.
-The [reference timings](benchmark/results/dg_transforms_3900x.csv) cover
-all dimensions, orders, types, derivative axes and both calling conventions.
+The final optional argument selects `total` (default) or `tensor`.
+The [tensor timings](benchmark/results/dg_tensor_3900x.csv) cover every
+operator from 1D through 4D. For total degree, the
+[1D–3D timings](benchmark/results/dg_transforms_3900x.csv) cover the `new`
+operators. The [4D timings](benchmark/results/dg_4d_3900x.csv) also include
+Gauss–Legendre, trace and lift. All files cover all four orders, all four
+types, every derivative axis and both calling conventions.
 The value-only `dgSynthesizeLobattoSeparateFaces` comparison computes the
 volume and also materializes every face using trace and lower-dimensional
 synthesis. Compare it with `dgSynthesizeLobatto`, which computes the same
 points once and leaves them in the volume array. Neither timing includes
 a subsequent flux calculation.
 
-The 2026-12-18 run used one AMD Ryzen 9 3900X core (logical CPU 11),
-GCC 15.2, Release `-O3 -DNDEBUG -march=native`, and AVX2. The table gives
-median **ns per cell** in 3D with four double-precision cells per pack.
+The 2026-12-18 timings predate the move to compiled kernels.
+Those runs used one AMD Ryzen 9 3900X core (logical CPU 11),
+GCC 15.2, Release `-O3 -DNDEBUG -march=native`, and AVX2.
+
+### Total degree
+
+The table gives median **ns per cell** in 3D with four double-precision
+cells per pack.
 The first six time columns use the in-place calls. The final two use the
 value-returning calls to compare a single Lobatto synthesis with a volume
 synthesis plus six separate face evaluations. Timing and call overhead
-dominate the identity transforms at low orders.
+dominate the identity transforms at order 1.
 
 | Order | Legendre → Bernstein | Bernstein → Legendre | Legendre → Taylor | Taylor → Legendre | Lobatto analysis | Lobatto synthesis | Single call | Separate faces |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 0.737 | 0.733 | 0.727 | 0.740 | 1.266 | 1.262 | 0.503 | 2.765 |
-| 2 | 1.540 | 1.987 | 0.927 | 0.924 | 3.653 | 2.563 | 2.577 | 9.104 |
-| 3 | 4.377 | 4.606 | 1.611 | 1.242 | 9.395 | 9.161 | 9.836 | 42.325 |
-| 4 | 12.111 | 12.555 | 2.012 | 1.979 | 20.349 | 20.033 | 20.056 | 70.672 |
+| 1 | 0.737 | 0.733 | 0.724 | 0.729 | 1.266 | 1.262 | 0.503 | 2.765 |
+| 2 | 1.540 | 1.987 | 1.363 | 1.366 | 3.653 | 2.563 | 2.577 | 9.104 |
+| 3 | 4.377 | 4.606 | 1.857 | 1.739 | 9.395 | 9.161 | 9.836 | 42.325 |
+| 4 | 12.111 | 12.555 | 3.746 | 3.109 | 20.349 | 20.033 | 20.056 | 70.672 |
 
-Reproduce the sweep on a single CPU by adjusting the CPU number as needed.
+The 4D sweep used the same CPU, compiler and SIMD double type. Times are
+median **ns per cell**. The first four columns of timings use in-place
+operators. The last two compare value-returning Lobatto synthesis with and
+without separate evaluation of all eight faces.
+
+| Order | Gauss analysis | Gauss synthesis | Lobatto analysis | Lobatto synthesis | Single call | Separate faces |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.727 | 0.727 | 1.492 | 1.746 | 1.012 | 6.978 |
+| 2 | 3.340 | 3.253 | 8.558 | 6.086 | 6.435 | 30.942 |
+| 3 | 16.553 | 12.047 | 39.595 | 43.221 | 36.655 | 191.040 |
+| 4 | 53.691 | 59.742 | 103.649 | 118.185 | 99.402 | 460.541 |
+
+At order 4, in-place Lobatto synthesis writes eight different 625-entry
+arrays per timed batch. Together they occupy 156.25 KiB. The value-returning
+benchmark can reuse one output location, so its timings reflect a different
+cache workload. The 4D basis changes below all use the in-place benchmark.
+
+| Order | Legendre → Bernstein | Bernstein → Legendre | Legendre → Taylor | Taylor → Legendre |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.735 | 0.736 | 0.735 | 0.731 |
+| 2 | 2.144 | 3.114 | 1.418 | 1.418 |
+| 3 | 12.072 | 13.791 | 2.365 | 2.178 |
+| 4 | 58.160 | 52.935 | 9.157 | 5.531 |
+
+### Tensor degree
+
+These are median **ns per cell** with four double-precision cells per pack.
+The four in-place columns include the full tensor of modes. The last two
+columns use the value-returning Lobatto calls to compare a single synthesis
+with separate face evaluation. At 3D order 3 the tensor kernel processes 27
+modes, while the total-degree kernel processes 10.
+
+| D | Order | Modes | Gauss analysis | Gauss synthesis | Lobatto analysis | Lobatto synthesis | Single call | Separate faces |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3 | 1 | 1 | 0.727 | 0.731 | 1.712 | 1.345 | 0.507 | 2.768 |
+| 3 | 2 | 8 | 3.615 | 3.166 | 4.938 | 4.970 | 4.638 | 23.503 |
+| 3 | 3 | 27 | 8.613 | 7.729 | 12.439 | 11.386 | 13.576 | 55.014 |
+| 3 | 4 | 64 | 20.517 | 17.324 | 27.549 | 24.838 | 30.139 | 101.531 |
+| 4 | 1 | 1 | 0.741 | 0.743 | 3.149 | 2.162 | 1.103 | 11.451 |
+| 4 | 2 | 16 | 6.819 | 6.462 | 12.757 | 14.568 | 14.588 | 80.159 |
+| 4 | 3 | 81 | 26.887 | 22.626 | 55.110 | 57.367 | 51.666 | 244.126 |
+| 4 | 4 | 256 | 99.162 | 97.591 | 174.022 | 154.426 | 175.545 | 727.734 |
+
+### Reproducing the timings
+
+Reproduce the sweeps on a single CPU by adjusting the CPU number as needed.
 
 ```sh
 for d in 1 2 3; do
@@ -328,6 +586,22 @@ for d in 1 2 3; do
         taskset -c 11 ./build/dg_benchmark "$d" "$n" all in_place new
     done
 done | awk 'NR == 1 || !/^dimensions,/' > dg_transforms.csv
+
+for n in 1 2 3 4; do
+    taskset -c 11 ./build/dg_benchmark 4 "$n" all
+    taskset -c 11 ./build/dg_benchmark 4 "$n" all in_place
+    taskset -c 11 ./build/dg_benchmark 4 "$n" all new
+    taskset -c 11 ./build/dg_benchmark 4 "$n" all in_place new
+done | awk 'NR == 1 || !/^dimensions,/' > dg_4d.csv
+
+for d in 1 2 3 4; do
+    for n in 1 2 3 4; do
+        taskset -c 11 ./build/dg_benchmark "$d" "$n" all tensor
+        taskset -c 11 ./build/dg_benchmark "$d" "$n" all in_place tensor
+        taskset -c 11 ./build/dg_benchmark "$d" "$n" all new tensor
+        taskset -c 11 ./build/dg_benchmark "$d" "$n" all in_place new tensor
+    done
+done | awk 'NR == 1 || !/^dimensions,/' > dg_tensor.csv
 ```
 
 On a machine supporting both instruction sets, use separate GCC builds to

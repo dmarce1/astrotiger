@@ -137,22 +137,24 @@ void checkNativePacks() {
     namespace simd = std::experimental;
     using Native = simd::native_simd<T>;
     constexpr int kWidth = Native::size();
-    for (int length = 1; length <= 2 * kWidth + 1; ++length) {
+    int points = 0;
+    forEachSimd<T>(Box<0>{}, [&]<typename V>(auto const&) {
+        static_assert(std::is_same_v<V, T>);
+        ++points;
+    });
+    EXPECT_EQ(points, 1);
+    for (int length = 0; length <= 2 * kWidth + 1; ++length) {
         Box<2, int> const box{{3, -2}, {6, length - 2}};
         std::vector<T> data(box.volume() + 2, -1);
         forEachSimd<T>(box, [&]<typename V>(auto const& index) {
-            auto const remaining = unsigned(box.upperBound(1) - index.back());
-            auto const width = std::bit_floor(std::min(unsigned(kWidth), remaining));
+            int const remaining = box.upperBound(1) - index.back();
             auto* p = data.data() + 1 + box.flatten(index);
             if constexpr (std::is_same_v<T, V>) {
-                EXPECT_EQ(width, 1u);
+                EXPECT_TRUE(kWidth == 1 || remaining < kWidth);
                 *p += T(2);
             } else {
-                static_assert(V::size() > 1);
-                EXPECT_EQ(width, V::size());
-                if constexpr (V::size() == kWidth) {
-                    static_assert(std::is_same_v<V, Native>);
-                }
+                static_assert(std::is_same_v<V, Native>);
+                ASSERT_GE(remaining, kWidth);
                 V const values(p, simd::element_aligned);
                 (values + T(2)).copy_to(p, simd::element_aligned);
             }

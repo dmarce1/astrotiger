@@ -17,12 +17,14 @@
 #include <H5Cpp.h>
 
 #include "box.hpp"
+#include "dg/dg_layout.hpp"
 #include "matrix.hpp"
 #include "util.hpp"
 
-template <typename T, int dimensions, int extent, int numModes, template <typename> typename S>
+template <typename T, int dimensions, int extent, int numModes, template <typename> typename S,
+    Degree degree = Degree::total>
 void writeHdf5(std::string filename, T const& h,
-    S<std::array<std::valarray<T>, binco(dimensions + numModes - 1, dimensions)>> const& fieldData,
+    S<std::array<std::valarray<T>, kModeSize<dimensions, numModes, degree>>> const& fieldData,
     std::vector<std::string> const& fieldNames) {
     constexpr Box<dimensions, int> kCells(extent);
     constexpr Box<dimensions, int> kNodes(extent + 1);
@@ -44,7 +46,7 @@ void writeHdf5(std::string filename, T const& h,
         H5Sclose(dataspace_id);
     }
     dims.fill(extent);
-    constexpr int kModeCount = binco(dimensions + numModes - 1, dimensions);
+    constexpr int kModeCount = kModeSize<dimensions, numModes, degree>;
     int const nf = fieldNames.size();
     for (int fi = 0; fi < nf; fi++) {
         for (int mode = 0; mode < kModeCount; ++mode) {

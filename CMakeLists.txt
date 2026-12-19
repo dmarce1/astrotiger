@@ -66,6 +66,10 @@ set(astrotiger_header
    include/constants.hpp
    include/container_arithmetic.hpp
    include/definitions.hpp
+   include/dg/dg_declarations.hpp
+   include/dg/dg_layout.hpp
+   include/dg/dg_tables.hpp
+   include/dg/dg_transforms.hpp
    include/euler_state.hpp
    include/face.hpp
    include/hdf5.hpp
@@ -88,8 +92,9 @@ set(astrotiger_header
 # ------------------------------------------------------------------------------
 # CODEGEN
 # ------------------------------------------------------------------------------
-add_executable(dg_codegen
+add_executable(dg_codegen EXCLUDE_FROM_ALL
   src/codegen.cpp
+  src/dg/generate_tensor.hpp
   src/util.cpp
   include/definitions.hpp
   include/indent.hpp
@@ -106,10 +111,10 @@ target_link_libraries(dg_codegen PUBLIC
   ${ASTROTIGER_STACKTRACE_LIBRARY}
 )
 
-target_compile_options(dg_codegen PUBLIC
-  $<$<CONFIG:Debug>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -march=native -O0 -g -fno-omit-frame-pointer>>
-  $<$<CONFIG:Release>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -march=native -O2>>
-  $<$<CONFIG:Profile>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -g -pg -march=native -O2 -DNDEBUG>>
+target_compile_options(dg_codegen PRIVATE ${CXX_FLAGS}
+  $<$<CONFIG:Debug>:-O0 -g -fno-omit-frame-pointer>
+  $<$<CONFIG:Release>:-O2>
+  $<$<CONFIG:Profile>:-g -pg -O2 -DNDEBUG>
 )
 
 target_link_options(dg_codegen PUBLIC
@@ -119,42 +124,70 @@ target_link_options(dg_codegen PUBLIC
 )
 
 # ------------------------------------------------------------------------------
-# GENERATED CODE
+# COMPILED DG TRANSFORMS
 # ------------------------------------------------------------------------------
-set(GENERATED_SOURCE_DIR ${CMAKE_BINARY_DIR}/generated_source)
-file(MAKE_DIRECTORY ${GENERATED_SOURCE_DIR})
-set(GENERATED_DG_TRANSFORMS "${GENERATED_SOURCE_DIR}/dg_transforms.hpp")
-
-add_custom_command(
-  OUTPUT  "${GENERATED_DG_TRANSFORMS}"
-  COMMAND "${CMAKE_COMMAND}" -E make_directory "${GENERATED_SOURCE_DIR}"
-  COMMAND dg_codegen --output-dir "${GENERATED_SOURCE_DIR}"
+add_custom_target(generate_code
+  COMMAND dg_codegen --output-dir "${PROJECT_SOURCE_DIR}"
   DEPENDS dg_codegen
-  COMMENT "Running codegen → ${GENERATED_SOURCE_DIR}"
+  COMMENT "Regenerating DG tables and kernels in include/dg and src/dg"
   VERBATIM
 )
 
-add_custom_target(generate_code
-  DEPENDS "${GENERATED_DG_TRANSFORMS}"
+set(dg_sources)
+foreach(type float double simd_float simd_double)
+  foreach(order RANGE 1 4)
+    list(APPEND dg_sources "${PROJECT_SOURCE_DIR}/src/dg/dg_${type}_${order}.cpp")
+  endforeach()
+endforeach()
+
+set(missing_sources)
+set(dg_headers
+  "${PROJECT_SOURCE_DIR}/include/dg/dg_declarations.hpp"
+  "${PROJECT_SOURCE_DIR}/include/dg/dg_tables.hpp")
+foreach(file IN LISTS dg_sources dg_headers)
+  if(NOT EXISTS "${file}")
+    list(APPEND missing_sources "${file}")
+  endif()
+endforeach()
+if(missing_sources)
+  add_custom_command(OUTPUT ${missing_sources}
+    COMMAND dg_codegen --output-dir "${PROJECT_SOURCE_DIR}"
+    DEPENDS dg_codegen
+    COMMENT "Generating DG variants for the native SIMD widths"
+    VERBATIM
+  )
+endif()
+
+add_library(dg_transforms STATIC ${dg_sources} ${dg_headers})
+target_include_directories(dg_transforms PUBLIC ${PROJECT_SOURCE_DIR}/include)
+target_compile_options(dg_transforms PUBLIC -march=native
+  PRIVATE -Wall -ffp-contract=off -ffunction-sections -fdata-sections
+  $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>
+  $<$<CONFIG:Profile>:-g -pg -O2 -DNDEBUG>)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 15)
+  # GCC 13 otherwise outlines SIMD FMAs in large translation units.
+  target_compile_options(dg_transforms PRIVATE --param=inline-unit-growth=400)
+endif()
+# Discard unused dimensions, operators and rules within each linked object.
+target_link_options(dg_transforms INTERFACE
+  $<$<PLATFORM_ID:Linux>:LINKER:--gc-sections>
+  $<$<CONFIG:Debug>:-fsanitize=address,undefined>
 )
 
 add_executable(box_benchmark EXCLUDE_FROM_ALL benchmark/box_benchmark.cpp)
 target_compile_options(box_benchmark PRIVATE ${CXX_FLAGS})
 
 add_executable(dg_benchmark EXCLUDE_FROM_ALL benchmark/dg_benchmark.cpp)
-add_dependencies(dg_benchmark generate_code)
-target_include_directories(dg_benchmark PRIVATE include ${GENERATED_SOURCE_DIR})
+target_link_libraries(dg_benchmark PRIVATE dg_transforms)
 target_compile_options(dg_benchmark PRIVATE ${CXX_FLAGS})
-if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 15)
-  # All four types share this translation unit. GCC 13 otherwise outlines SIMD FMAs.
-  target_compile_options(dg_benchmark PRIVATE --param=inline-unit-growth=400)
-endif()
+
+add_executable(dg_constants_benchmark EXCLUDE_FROM_ALL benchmark/dg_constants.cpp)
+target_link_libraries(dg_constants_benchmark PRIVATE dg_transforms)
+target_compile_options(dg_constants_benchmark PRIVATE -ffp-contract=off -ffunction-sections -fdata-sections)
 
 add_executable(subgrid_benchmark EXCLUDE_FROM_ALL benchmark/subgrid_benchmark.cpp src/util.cpp)
-add_dependencies(subgrid_benchmark generate_code)
-target_include_directories(subgrid_benchmark PRIVATE include ${GENERATED_SOURCE_DIR})
 target_compile_options(subgrid_benchmark PRIVATE ${CXX_FLAGS})
-target_link_libraries(subgrid_benchmark PRIVATE HPX::hpx HDF5::HDF5 ${ASTROTIGER_STACKTRACE_LIBRARY})
+target_link_libraries(subgrid_benchmark PRIVATE dg_transforms HPX::hpx HDF5::HDF5 ${ASTROTIGER_STACKTRACE_LIBRARY})
 
 # ------------------------------------------------------------------------------
 # ASTROTIGER EXECUTABLE
@@ -162,6 +195,7 @@ target_link_libraries(subgrid_benchmark PRIVATE HPX::hpx HDF5::HDF5 ${ASTROTIGER
 add_hpx_executable(
   astrotiger
   DEPENDENCIES
+    dg_transforms
     HDF5::HDF5
     ${ASTROTIGER_STACKTRACE_LIBRARY}
   SOURCES
@@ -169,15 +203,6 @@ add_hpx_executable(
   HEADERS
     ${astrotiger_header}
 )
-
-add_dependencies(astrotiger generate_code)
-
-target_include_directories(astrotiger
-  PUBLIC
-    ${PROJECT_SOURCE_DIR}/include
-    ${GENERATED_SOURCE_DIR}
-)
-
 
 target_compile_options(astrotiger PUBLIC
   $<$<CONFIG:Release>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -O3>>
@@ -196,7 +221,7 @@ if(BUILD_TESTING)
     tests/test_dg_basis.cpp
     tests/test_dg_lobatto.cpp
   )
-  target_compile_options(dg_tests PRIVATE -march=native -ffp-contract=off)
+  target_compile_options(dg_tests PRIVATE -ffp-contract=off)
   add_executable(astrotiger_tests
     tests/test_box.cpp
     tests/test_indices.cpp
@@ -206,12 +231,9 @@ if(BUILD_TESTING)
     src/radiation.cpp
     src/constants.cpp
   )
-  target_compile_options(astrotiger_tests PRIVATE -march=native)
   target_link_libraries(astrotiger_tests PRIVATE HPX::hpx HDF5::HDF5 ${ASTROTIGER_STACKTRACE_LIBRARY})
   foreach(target dg_tests astrotiger_tests)
-    add_dependencies(${target} generate_code)
-    target_include_directories(${target} PRIVATE include ${GENERATED_SOURCE_DIR})
-    target_link_libraries(${target} PRIVATE GTest::gtest_main)
+    target_link_libraries(${target} PRIVATE dg_transforms GTest::gtest_main)
     target_compile_options(${target} PRIVATE
       $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
     target_link_options(${target} PRIVATE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)

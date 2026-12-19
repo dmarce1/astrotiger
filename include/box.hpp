@@ -364,6 +364,31 @@ constexpr void tail(Point& index, T remaining, F& body) {
     }
 }
 
+template <int maxWidth, bool scalarTail, int D, std::integral T, typename F>
+constexpr void visitPacks(Box<D, T> const& box, F&& body) {
+    if constexpr (D == 0) {
+        body.template operator()<1>(typename Box<D, T>::Point{});
+    } else if (!box.empty()) {
+        auto const remainder = box.span(D - 1) % maxWidth;
+        auto const stop = box.upperBound(D - 1) - remainder;
+        auto const row = [&](auto& index) {
+            auto& i = index.back();
+            for (i = box.lowerBound(D - 1); i < stop; i += maxWidth) {
+                body.template operator()<maxWidth>(std::as_const(index));
+            }
+            if constexpr (scalarTail) {
+                for (; i < box.upperBound(D - 1); ++i) {
+                    body.template operator()<1>(std::as_const(index));
+                }
+            } else {
+                tail<maxWidth / 2>(index, remainder, body);
+            }
+        };
+        typename Box<D, T>::Point index{};
+        visit<D - 1, false>(box, index, row);
+    }
+}
+
 }    // namespace box_detail
 
 template <int D, std::integral T, typename F>
@@ -400,35 +425,20 @@ constexpr void forEach(Box<D, T> const& a, Box<D, T> const& b, F&& body) {
 template <int maxWidth, int D, std::integral T, typename F>
 constexpr void forEachSimd(Box<D, T> const& box, F&& body) {
     static_assert(maxWidth > 0 && std::has_single_bit(unsigned(maxWidth)));
-    if constexpr (D == 0) {
-        body.template operator()<1>(typename Box<D, T>::Point{});
-    } else if (!box.empty()) {
-        auto const length = box.span(D - 1);
-        auto const remainder = length % maxWidth;
-        auto const stop = box.upperBound(D - 1) - remainder;
-        auto const row = [&](auto& index) {
-            auto& i = index.back();
-            for (i = box.lowerBound(D - 1); i < stop; i += maxWidth) {
-                body.template operator()<maxWidth>(std::as_const(index));
-            }
-            box_detail::tail<maxWidth / 2>(index, remainder, body);
-        };
-        typename Box<D, T>::Point index{};
-        box_detail::visit<D - 1, false>(box, index, row);
-    }
+    box_detail::visitPacks<maxWidth, false>(box, body);
 }
 
 #if __has_include(<experimental/simd>)
-// The type-based overload selects a native pack, narrower packs and finally a scalar.
+// Visit full native packs followed by scalar cells at the end of each row.
 template <typename Scalar, int D, std::integral T, typename F>
 constexpr void forEachSimd(Box<D, T> const& box, F&& body) {
-    using Native = std::experimental::native_simd<Scalar>;
-    forEachSimd<Native::size()>(box, [&]<int width>(auto const& index) {
+    namespace stdx = std::experimental;
+    using Native = stdx::native_simd<Scalar>;
+    box_detail::visitPacks<Native::size(), true>(box, [&]<int width>(auto const& index) {
         if constexpr (width == 1) {
             body.template operator()<Scalar>(index);
         } else {
-            using Pack = std::experimental::resize_simd_t<width, Native>;
-            body.template operator()<Pack>(index);
+            body.template operator()<Native>(index);
         }
     });
 }

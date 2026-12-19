@@ -6,7 +6,7 @@
 #include <gtest/gtest.h>
 
 #include "dg_reference.hpp"
-#include "dg_transforms.hpp"
+#include "dg/dg_transforms.hpp"
 
 namespace {
 
@@ -32,10 +32,11 @@ class DgLobatto : public testing::Test {
 public:
     static constexpr int kDim = Config::kDim;
     static constexpr int kOrder = Config::kOrder;
+    static constexpr Degree kDegree = Config::kDegree;
     static constexpr int kNodes = ipow(kOrder + 1, kDim);
     static_assert(kNodes == kNodeSize<kDim, kOrder, kLobatto>);
     using Nodes = std::array<double, kNodes>;
-    using Modes = std::array<double, kTriangleSize<kDim, kOrder>>;
+    using Modes = std::array<double, kModeSize<kDim, kOrder, kDegree>>;
 
     static auto point(int node) {
         std::array<Point, kDim> rule;
@@ -52,35 +53,42 @@ TYPED_TEST_SUITE(DgLobatto, Shapes, ShapeName);
 TYPED_TEST(DgLobatto, CoordinatesAndEveryColumn) {
     constexpr int kDim = TypeParam::kDim;
     constexpr int kOrder = TypeParam::kOrder;
-    auto const modes = referenceModes<kDim, kOrder>();
-    auto const lower = referenceModes<kDim, kOrder - 1>();
+    constexpr Degree kDegree = TypeParam::kDegree;
+    auto const modes = referenceModes<kDim, kOrder, kDegree>();
+    auto const projection = [](auto const& rule, auto const& powers, int const derivative = -1) {
+        double value = 1;
+        for (int d = 0; d < kDim; ++d) {
+            int const n = powers[d] + int(d == derivative);
+            value *= (n + 0.5) * rule[d].weight * legendre(n, rule[d].x, d == derivative);
+        }
+        return value;
+    };
     for (int i = 0; i < TestFixture::kNodes; ++i) {
         auto const rule = TestFixture::point(i);
         auto const coordinates = getQuadraturePoint<double, kDim, kOrder, kLobatto>(i);
         for (int d = 0; d < kDim; ++d) {
             EXPECT_NEAR(coordinates[d], rule[d].x, kTolerance);
         }
-        auto const projection = [&](auto const& powers, int const derivative = -1) {
-            double value = 1;
-            for (int d = 0; d < kDim; ++d) {
-                int const n = powers[d] + int(d == derivative);
-                value *= (n + 0.5) * rule[d].weight * legendre(n, rule[d].x, d == derivative);
-            }
-            return value;
-        };
         typename TestFixture::Nodes values{};
         values[i] = 1;
-        auto const projected = dgAnalyze<double, kDim, kOrder, kLobatto>(values);
+        auto const projected = dgAnalyze<double, kDim, kOrder, kLobatto, kDegree>(values);
         ASSERT_EQ(projected.size(), modes.size());
         for (size_t m = 0; m < modes.size(); ++m) {
-            EXPECT_NEAR(projected[m], projection(modes[m]), kTolerance)
+            EXPECT_NEAR(projected[m], projection(rule, modes[m]), kTolerance)
                 << "node " << i << " mode " << m;
         }
-        for (int d = 0; d < kDim; ++d) {
-            auto const weak = dgAnalyzeDerivative<double, kDim, kOrder, kLobatto>(d, values);
+    }
+    for (int d = 0; d < kDim; ++d) {
+        auto const lower = referenceModes<kDim, kOrder, kDegree>(d);
+        for (int i = 0; i < TestFixture::kNodes; ++i) {
+            auto const rule = TestFixture::point(i);
+            typename TestFixture::Nodes values{};
+            values[i] = 1;
+            auto const weak =
+                dgAnalyzeDerivative<double, kDim, kOrder, kLobatto, kDegree>(d, values);
             ASSERT_EQ(weak.size(), lower.size());
             for (size_t m = 0; m < lower.size(); ++m) {
-                EXPECT_NEAR(weak[m], projection(lower[m], d), kTolerance)
+                EXPECT_NEAR(weak[m], projection(rule, lower[m], d), kTolerance)
                     << "axis " << d << " node " << i << " mode " << m;
             }
         }
@@ -88,7 +96,7 @@ TYPED_TEST(DgLobatto, CoordinatesAndEveryColumn) {
     for (size_t m = 0; m < modes.size(); ++m) {
         typename TestFixture::Modes input{};
         input[m] = 1;
-        auto const volume = dgSynthesize<double, kDim, kOrder, kLobatto>(input);
+        auto const volume = dgSynthesize<double, kDim, kOrder, kLobatto, kDegree>(input);
         for (int i = 0; i < TestFixture::kNodes; ++i) {
             auto const rule = TestFixture::point(i);
             double value = 1;
@@ -103,14 +111,15 @@ TYPED_TEST(DgLobatto, CoordinatesAndEveryColumn) {
 TYPED_TEST(DgLobatto, VolumeContainsAllFaceValuesInTangentialOrder) {
     constexpr int kDim = TypeParam::kDim;
     constexpr int kOrder = TypeParam::kOrder;
+    constexpr Degree kDegree = TypeParam::kDegree;
     typename TestFixture::Modes input;
     for (size_t m = 0; m < input.size(); ++m) {
         input[m] = std::sin(m + 1);
     }
-    auto const volume = dgSynthesize<double, kDim, kOrder, kLobatto>(input);
+    auto const volume = dgSynthesize<double, kDim, kOrder, kLobatto, kDegree>(input);
     for (int face = 0; face < 2 * kDim; ++face) {
-        auto const trace = dgTrace<double, kDim, kOrder>(face, input);
-        auto const expected = dgSynthesize<double, kDim - 1, kOrder, kLobatto>(trace);
+        auto const trace = dgTrace<double, kDim, kOrder, kDegree>(face, input);
+        auto const expected = dgSynthesize<double, kDim - 1, kOrder, kLobatto, kDegree>(trace);
         size_t j = 0;
         for (int i = 0; i < TestFixture::kNodes; ++i) {
             if (TestFixture::point(i)[face / 2].x == (face % 2 ? 1 : -1)) {
@@ -125,33 +134,35 @@ TYPED_TEST(DgLobatto, VolumeContainsAllFaceValuesInTangentialOrder) {
     }
 }
 
-template <typename Scalar, int dim, int order>
+template <typename Scalar, int dim, int order, Degree degree>
 void checkLobattoLanes() {
     constexpr size_t kNodes = kNodeSize<dim, order, kLobatto>;
-    constexpr size_t kModes = kTriangleSize<dim, order>;
+    constexpr size_t kModes = kModeSize<dim, order, degree>;
     compareLanes<Scalar, kModes>([]<typename T>(std::array<T, kModes> const& input) {
-        return checkBuffer<kNodes>(input, dgSynthesize<T, dim, order, kLobatto>,
-            dgSynthesizeInPlace<T, dim, order, kLobatto>);
+        return checkBuffer<kNodes>(input, dgSynthesize<T, dim, order, kLobatto, degree>,
+            dgSynthesizeInPlace<T, dim, order, kLobatto, degree>);
     });
     compareLanes<Scalar, kNodes>([]<typename T>(std::array<T, kNodes> const& input) {
-        return checkBuffer<kNodes>(
-            input, dgAnalyze<T, dim, order, kLobatto>, dgAnalyzeInPlace<T, dim, order, kLobatto>);
+        return checkBuffer<kNodes>(input, dgAnalyze<T, dim, order, kLobatto, degree>,
+            dgAnalyzeInPlace<T, dim, order, kLobatto, degree>);
     });
     for (int d = 0; d < dim; ++d) {
         compareLanes<Scalar, kNodes>([d]<typename T>(std::array<T, kNodes> const& input) {
             return checkBuffer<kNodes>(
                 input,
-                [d](auto const& x) { return dgAnalyzeDerivative<T, dim, order, kLobatto>(d, x); },
+                [d](auto const& x) {
+                    return dgAnalyzeDerivative<T, dim, order, kLobatto, degree>(d, x);
+                },
                 [d](auto& x) -> auto& {
-                    return dgAnalyzeDerivativeInPlace<T, dim, order, kLobatto>(d, x);
+                    return dgAnalyzeDerivativeInPlace<T, dim, order, kLobatto, degree>(d, x);
                 });
         });
     }
 }
 
 TYPED_TEST(DgLobatto, ScalarAndPackedInPlaceResults) {
-    checkLobattoLanes<float, TypeParam::kDim, TypeParam::kOrder>();
-    checkLobattoLanes<double, TypeParam::kDim, TypeParam::kOrder>();
+    checkLobattoLanes<float, TypeParam::kDim, TypeParam::kOrder, TypeParam::kDegree>();
+    checkLobattoLanes<double, TypeParam::kDim, TypeParam::kOrder, TypeParam::kDegree>();
 }
 
 template <int order>
@@ -177,12 +188,8 @@ TEST(DgLobattoQuadrature, ExactPolynomialMoments) {
 }
 
 TEST(DgLobattoInPlace, PointFace) {
-    std::array<double, 1> data{3.25};
-    auto& expanded = dgSynthesizeInPlace<double, 0, 4, kLobatto>(data);
-    EXPECT_EQ(&expanded, &data);
-    auto& result = dgAnalyzeInPlace<double, 0, 4, kLobatto>(data);
-    EXPECT_EQ(&result, &data);
-    EXPECT_EQ(result[0], 3.25);
+    checkPointFace<kLobatto, Degree::total>();
+    checkPointFace<kLobatto, Degree::tensor>();
 }
 
 }    // namespace

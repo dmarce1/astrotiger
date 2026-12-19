@@ -14,9 +14,10 @@ namespace {
 
 constexpr int kWidth = 4;
 
-template <int dimensions, int order, typename T = double>
-using Grid =
-    HyperSubgrid<T, dimensions, kWidth, order, typename RungeKutta<T, order>::type, EulerStateHLLC>;
+template <int dimensions, int order, typename T = double,
+    Quadrature rule = Quadrature::gaussLegendre, Degree degree = Degree::total>
+using Grid = HyperSubgrid<T, dimensions, kWidth, order, typename RungeKutta<T, order>::type,
+    EulerStateHLLC, rule, degree>;
 
 TEST(Subgrid, CellCentersSpanTheDomain) {
     Grid<2, 1> grid;
@@ -30,9 +31,10 @@ TEST(Subgrid, CellCentersSpanTheDomain) {
     EXPECT_EQ(count, kWidth * kWidth);
 }
 
-template <int dimensions, int order, typename T = double>
+template <int dimensions, int order, typename T = double,
+    Quadrature rule = Quadrature::gaussLegendre, Degree degree = Degree::total>
 void checkUniformStep() {
-    using Mesh = Grid<dimensions, order, T>;
+    using Mesh = Grid<dimensions, order, T, rule, degree>;
     Mesh grid;
     EulerStateHLLC<T, dimensions> state(0.0);
     state.setDensity(1.0);
@@ -54,6 +56,39 @@ void checkUniformStep() {
                     value, m ? 0.0 : state[field], (std::is_same_v<T, float> ? 2e-6 : 2e-13))
                     << "field " << field << " mode " << m;
             }
+        }
+    }
+}
+
+template <Quadrature rule>
+void checkTensorLimiter() {
+    Grid<2, 2, double, rule, Degree::tensor> grid;
+    grid.initialize([](auto const& x) {
+        EulerStateHLLC<double, 2> state(0.0);
+        state.setDensity(1 + x[0] * (1 + x[1]));
+        state.setEnergy(2.0);
+        return state;
+    });
+
+    // Public prefix requests return the y mode in slot 1. The y limiter
+    // needs the x mode (slot 2) there instead, including in the ghost layer.
+    constexpr double kHalfWidth = 0.5 / kWidth;
+    auto const edge = grid.getBoundaryHandle(Face<2>(1, -1))(2).get();
+    ASSERT_EQ(edge.getDensity().size(), 4u);
+    for (int i = 0; i < kWidth; ++i) {
+        EXPECT_NEAR(edge.getDensity()[1][i], (i + 0.5) / kWidth * kHalfWidth, 2e-13);
+    }
+
+    grid.applyLimiter();
+    auto const cells = grid.createSinglePaddedSubgrid(Face<2>(0, +1));
+    for (int i = 0; i < kWidth; ++i) {
+        for (int j = 0; j < kWidth; ++j) {
+            // The mixed coefficient is h^2 for cell half-width h. Each
+            // direction crossing the periodic jump drops its half of it.
+            int const directions = int(i > 0 && i + 1 < kWidth) + int(j > 0 && j + 1 < kWidth);
+            EXPECT_NEAR(cells.getDensity()[3][i * kWidth + j],
+                0.5 * directions * kHalfWidth * kHalfWidth, 2e-13)
+                << "cell " << i << ',' << j;
         }
     }
 }
@@ -171,6 +206,10 @@ TEST(Subgrid, PeriodicRungeKuttaStepsPreserveUniformFlowAndConserveSodTotals) {
         checkUniformStep<2, 3>();
         checkUniformStep<2, 2, float>();
         checkUniformStep<3, 2>();
+        checkUniformStep<2, 2, double, Quadrature::gaussLobatto>();
+        checkUniformStep<2, 2, double, Quadrature::gaussLobatto, Degree::tensor>();
+        checkTensorLimiter<Quadrature::gaussLegendre>();
+        checkTensorLimiter<Quadrature::gaussLobatto>();
         checkPeriodicPadding();
         checkConservation();
         checkShiftedStep();

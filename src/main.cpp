@@ -7,7 +7,7 @@
 
 #include <hpx/hpx_init.hpp>
 
-#include "dg_transforms.hpp"
+#include "dg/dg_transforms.hpp"
 #include "euler_state.hpp"
 #include "hyper_subgrid.hpp"
 #include "octogrid.hpp"

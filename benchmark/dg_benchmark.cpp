@@ -9,15 +9,13 @@
 #include <system_error>
 #include <type_traits>
 
-#include "dg_transforms.hpp"
+#include "dg/dg_transforms.hpp"
 
 namespace {
 
-namespace simd = std::experimental;
-
 template <typename T>
 constexpr size_t laneCount() {
-    if constexpr (simd::is_simd_v<T>) {
+    if constexpr (stdx::is_simd_v<T>) {
         return T::size();
     } else {
         return 1;
@@ -28,7 +26,7 @@ template <typename T, size_t count>
 auto makeInput() {
     std::array<T, count> input;
     for (size_t i = 0; i < count; ++i) {
-        if constexpr (simd::is_simd_v<T>) {
+        if constexpr (stdx::is_simd_v<T>) {
             using Scalar = typename T::value_type;
             input[i] = T([i](auto lane) {
                 return Scalar((i + (double(lane) + 0.5) / T::size()) / count);
@@ -40,7 +38,7 @@ auto makeInput() {
     return input;
 }
 
-template <int dimensions, int order, typename T>
+template <int dimensions, int order, Degree degree, typename T>
 void run(char const* const type, bool const inPlace, bool const extended) {
     auto const measure = [type]<typename Input>(
                              char const* name, int index, Input const& input, auto transform) {
@@ -88,49 +86,58 @@ void run(char const* const type, bool const inPlace, bool const extended) {
             type, kLanes, name, index, iterations, median, median / kLanes);
     };
 
+    constexpr auto kLegendre = Quadrature::gaussLegendre;
     auto const nodes = makeInput<T, kSquareSize<dimensions, order>>();
-    auto const modes = makeInput<T, kTriangleSize<dimensions, order>>();
+    auto const& modes = [&]() -> decltype(auto) {
+        if constexpr (degree == Degree::tensor) {
+            return (nodes);
+        } else {
+            return makeInput<T, kModeSize<dimensions, order, degree>>();
+        }
+    }();
     if (extended) {
         constexpr auto kLobatto = Quadrature::gaussLobatto;
         auto const lobatto = makeInput<T, kNodeSize<dimensions, order, kLobatto>>();
         if (inPlace) {
-            measure("dgLegendreToBernsteinInPlace", -1, nodes,
-                dgLegendreToBernsteinInPlace<T, dimensions, order>);
-            measure("dgBernsteinToLegendreInPlace", -1, nodes,
-                dgBernsteinToLegendreInPlace<T, dimensions, order>);
-            measure("dgLegendreToTaylorInPlace", -1, modes,
-                dgLegendreToTaylorInPlace<T, dimensions, order>);
-            measure("dgTaylorToLegendreInPlace", -1, modes,
-                dgTaylorToLegendreInPlace<T, dimensions, order>);
+            measure("dgLegendre2BernsteinInPlace", -1, nodes,
+                dgLegendre2BernsteinInPlace<T, dimensions, order, degree>);
+            measure("dgBernstein2LegendreInPlace", -1, nodes,
+                dgBernstein2LegendreInPlace<T, dimensions, order, degree>);
+            measure("dgLegendre2TaylorInPlace", -1, modes,
+                dgLegendre2TaylorInPlace<T, dimensions, order, degree>);
+            measure("dgTaylor2LegendreInPlace", -1, modes,
+                dgTaylor2LegendreInPlace<T, dimensions, order, degree>);
             measure("dgAnalyzeLobattoInPlace", -1, lobatto,
-                dgAnalyzeInPlace<T, dimensions, order, kLobatto>);
+                dgAnalyzeInPlace<T, dimensions, order, kLobatto, degree>);
             measure("dgSynthesizeLobattoInPlace", -1, lobatto,
-                dgSynthesizeInPlace<T, dimensions, order, kLobatto>);
+                dgSynthesizeInPlace<T, dimensions, order, kLobatto, degree>);
             if constexpr (order > 1) {
                 for (int axis = 0; axis < dimensions; ++axis) {
                     measure("dgAnalyzeDerivativeLobattoInPlace", axis, lobatto,
                         [axis](auto& data) -> auto& {
-                            return dgAnalyzeDerivativeInPlace<T, dimensions, order, kLobatto>(
-                                axis, data);
+                            return dgAnalyzeDerivativeInPlace<T, dimensions, order, kLobatto,
+                                degree>(axis, data);
                         });
                 }
             }
             return;
         }
 
-        measure("dgLegendreToBernstein", -1, modes, dgLegendreToBernstein<T, dimensions, order>);
-        measure("dgBernsteinToLegendre", -1, nodes, dgBernsteinToLegendre<T, dimensions, order>);
-        measure("dgLegendreToTaylor", -1, modes, dgLegendreToTaylor<T, dimensions, order>);
-        measure("dgTaylorToLegendre", -1, modes, dgTaylorToLegendre<T, dimensions, order>);
-        measure("dgAnalyzeLobatto", -1, lobatto, dgAnalyze<T, dimensions, order, kLobatto>);
+        measure("dgLegendre2Bernstein", -1, modes,
+            dgLegendre2Bernstein<T, dimensions, order, degree>);
+        measure("dgBernstein2Legendre", -1, nodes,
+            dgBernstein2Legendre<T, dimensions, order, degree>);
+        measure("dgLegendre2Taylor", -1, modes, dgLegendre2Taylor<T, dimensions, order, degree>);
+        measure("dgTaylor2Legendre", -1, modes, dgTaylor2Legendre<T, dimensions, order, degree>);
+        measure("dgAnalyzeLobatto", -1, lobatto, dgAnalyze<T, dimensions, order, kLobatto, degree>);
         auto const synthesize = [](auto const& input) {
-            return dgSynthesize<T, dimensions, order, kLobatto>(input);
+            return dgSynthesize<T, dimensions, order, kLobatto, degree>(input);
         };
         measure("dgSynthesizeLobatto", -1, modes, synthesize);
         if constexpr (order > 1) {
             for (int axis = 0; axis < dimensions; ++axis) {
                 measure("dgAnalyzeDerivativeLobatto", axis, lobatto, [axis](auto const& input) {
-                    return dgAnalyzeDerivative<T, dimensions, order, kLobatto>(axis, input);
+                    return dgAnalyzeDerivative<T, dimensions, order, kLobatto, degree>(axis, input);
                 });
             }
         }
@@ -145,8 +152,9 @@ void run(char const* const type, bool const inPlace, bool const extended) {
             Result result;
             result.volume = synthesize(input);
             for (int face = 0; face < 2 * dimensions; ++face) {
-                auto const trace = dgTrace<T, dimensions, order>(face, input);
-                result.faces[face] = dgSynthesize<T, dimensions - 1, order, kLobatto>(trace);
+                auto const trace = dgTrace<T, dimensions, order, degree>(face, input);
+                result.faces[face] =
+                    dgSynthesize<T, dimensions - 1, order, kLobatto, degree>(trace);
             }
             return result;
         });
@@ -154,73 +162,92 @@ void run(char const* const type, bool const inPlace, bool const extended) {
     }
 
     if (inPlace) {
-        measure("dgAnalyzeInPlace", -1, nodes, dgAnalyzeInPlace<T, dimensions, order>);
-        measure("dgSynthesizeInPlace", -1, nodes, dgSynthesizeInPlace<T, dimensions, order>);
+        measure("dgAnalyzeInPlace", -1, nodes,
+            dgAnalyzeInPlace<T, dimensions, order, kLegendre, degree>);
+        measure("dgSynthesizeInPlace", -1, nodes,
+            dgSynthesizeInPlace<T, dimensions, order, kLegendre, degree>);
         if constexpr (order > 1) {
             for (int axis = 0; axis < dimensions; ++axis) {
                 measure("dgAnalyzeDerivativeInPlace", axis, nodes, [axis](auto& data) -> auto& {
-                    return dgAnalyzeDerivativeInPlace<T, dimensions, order>(axis, data);
+                    return dgAnalyzeDerivativeInPlace<T, dimensions, order, kLegendre, degree>(
+                        axis, data);
                 });
             }
         }
         for (int face = 0; face < 2 * dimensions; ++face) {
             measure("dgTraceInPlace", face, modes, [face](auto& data) -> auto& {
-                return dgTraceInPlace<T, dimensions, order>(face, data);
+                return dgTraceInPlace<T, dimensions, order, degree>(face, data);
             });
-            measure("dgTraceInverseInPlace", face, modes, [face](auto& data) -> auto& {
-                return dgTraceInverseInPlace<T, dimensions, order>(face, data);
+            measure("dgLiftInPlace", face, modes, [face](auto& data) -> auto& {
+                return dgLiftInPlace<T, dimensions, order, degree>(face, data);
             });
         }
         return;
     }
-    auto const surface = makeInput<T, kTriangleSize<dimensions - 1, order>>();
-    measure("dgAnalyze", -1, nodes, dgAnalyze<T, dimensions, order>);
-    measure("dgSynthesize", -1, modes, dgSynthesize<T, dimensions, order>);
+    auto const surface = makeInput<T, kModeSize<dimensions - 1, order, degree>>();
+    measure("dgAnalyze", -1, nodes, dgAnalyze<T, dimensions, order, kLegendre, degree>);
+    measure("dgSynthesize", -1, modes, dgSynthesize<T, dimensions, order, kLegendre, degree>);
     if constexpr (order > 1) {
         for (int axis = 0; axis < dimensions; ++axis) {
             measure("dgAnalyzeDerivative", axis, nodes, [axis](auto const& input) {
-                return dgAnalyzeDerivative<T, dimensions, order>(axis, input);
+                return dgAnalyzeDerivative<T, dimensions, order, kLegendre, degree>(axis, input);
             });
         }
     }
     for (int face = 0; face < 2 * dimensions; ++face) {
-        measure("dgTrace", face, modes,
-            [face](auto const& input) { return dgTrace<T, dimensions, order>(face, input); });
-        measure("dgTraceInverse", face, surface, [face](auto const& input) {
-            return dgTraceInverse<T, dimensions, order>(face, input);
+        measure("dgTrace", face, modes, [face](auto const& input) {
+            return dgTrace<T, dimensions, order, degree>(face, input);
+        });
+        measure("dgLift", face, surface, [face](auto const& input) {
+            return dgLift<T, dimensions, order, degree>(face, input);
         });
     }
 }
 
-template <int dimensions, int order>
+template <int dimensions, int order, Degree degree>
 void benchmark(std::string_view const type, bool const inPlace, bool const extended) {
     if (type == "all" || type == "float") {
-        run<dimensions, order, float>("float", inPlace, extended);
+        run<dimensions, order, degree, float>("float", inPlace, extended);
     }
     if (type == "all" || type == "double") {
-        run<dimensions, order, double>("double", inPlace, extended);
+        run<dimensions, order, degree, double>("double", inPlace, extended);
     }
     if (type == "all" || type == "simd_float") {
-        run<dimensions, order, simd::native_simd<float>>("simd_float", inPlace, extended);
+        run<dimensions, order, degree, stdx::native_simd<float>>("simd_float", inPlace, extended);
     }
     if (type == "all" || type == "simd_double") {
-        run<dimensions, order, simd::native_simd<double>>("simd_double", inPlace, extended);
+        run<dimensions, order, degree, stdx::native_simd<double>>("simd_double", inPlace, extended);
     }
 }
+
+template <Degree degree>
+constexpr void (*kRuns[4][4])(std::string_view, bool, bool) = {
+    {benchmark<1, 1, degree>, benchmark<1, 2, degree>, benchmark<1, 3, degree>,
+        benchmark<1, 4, degree>},
+    {benchmark<2, 1, degree>, benchmark<2, 2, degree>, benchmark<2, 3, degree>,
+        benchmark<2, 4, degree>},
+    {benchmark<3, 1, degree>, benchmark<3, 2, degree>, benchmark<3, 3, degree>,
+        benchmark<3, 4, degree>},
+    {benchmark<4, 1, degree>, benchmark<4, 2, degree>, benchmark<4, 3, degree>,
+        benchmark<4, 4, degree>}};
 
 }    // namespace
 
 int main(int const argc, char** const argv) {
     constexpr char kUsage[] =
-        "Usage: dg_benchmark [dimensions=2 [order=3 [type=all [in_place]]]] [new]\n"
-        "Use dimensions 1-3, order 1-4 and type float, double, simd_float, simd_double or all.\n"
-        "Append new to benchmark the basis changes and Gauss-Lobatto kernels only.\n";
+        "Usage: dg_benchmark [dimensions=2 [order=3 [type=all [in_place]]]] [new] [total|tensor]\n"
+        "Use dimensions 1-4, order 1-4 and type float, double, simd_float, simd_double or all.\n"
+        "Use new to benchmark the basis changes and Gauss-Lobatto kernels only.\n"
+        "The final argument selects total degree (default) or tensor degree.\n";
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
         std::fputs(kUsage, stdout);
         return 0;
     }
-    bool const extended = argc > 1 && std::string_view(argv[argc - 1]) == "new";
-    int const count = argc - int(extended);
+    std::string_view const last = argc > 1 ? argv[argc - 1] : "";
+    bool const tensor = last == "tensor";
+    int count = argc - int(tensor || last == "total");
+    bool const extended = count > 1 && std::string_view(argv[count - 1]) == "new";
+    count -= int(extended);
     std::array<size_t, 2> args{2, 3};
     for (int i = 1; i < count && i <= 2; ++i) {
         std::string_view const arg(argv[i]);
@@ -233,17 +260,14 @@ int main(int const argc, char** const argv) {
     auto const [dimensions, order] = args;
     std::string_view const type = count >= 4 ? argv[3] : "all";
     bool const inPlace = count == 5 && std::string_view(argv[4]) == "in_place";
-    if ((count > 4 && !inPlace) || dimensions < 1 || dimensions > 3 || order < 1 || order > 4 ||
+    if ((count > 4 && !inPlace) || dimensions < 1 || dimensions > 4 || order < 1 || order > 4 ||
         (type != "all" && type != "float" && type != "double" && type != "simd_float" &&
             type != "simd_double")) {
         std::fputs(kUsage, stderr);
         return 1;
     }
-    constexpr void (*kRuns[3][4])(std::string_view, bool, bool) = {
-        {benchmark<1, 1>, benchmark<1, 2>, benchmark<1, 3>, benchmark<1, 4>},
-        {benchmark<2, 1>, benchmark<2, 2>, benchmark<2, 3>, benchmark<2, 4>},
-        {benchmark<3, 1>, benchmark<3, 2>, benchmark<3, 3>, benchmark<3, 4>}};
+    auto const& runs = tensor ? kRuns<Degree::tensor> : kRuns<Degree::total>;
     std::puts(
         "dimensions,order,type,lanes,operator,axis_or_face,iterations,ns_per_call,ns_per_cell");
-    kRuns[dimensions - 1][order - 1](type, inPlace, extended);
+    runs[dimensions - 1][order - 1](type, inPlace, extended);
 }
