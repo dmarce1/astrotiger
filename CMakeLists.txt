@@ -61,6 +61,10 @@ endif()
 # ------------------------------------------------------------------------------
 set(astrotiger_src
   src/main.cpp
+  src/problems.cpp
+  src/hydro_run.cpp
+  src/radiation_run.cpp
+  src/gaussian_pulse.cpp
   src/constants.cpp
   src/options.cpp
   src/util.cpp
@@ -240,6 +244,14 @@ add_hpx_executable(
     ${astrotiger_header}
 )
 
+if(ASTROTIGER_BUILD_MMS)
+  set_source_files_properties(src/problems.cpp PROPERTIES COMPILE_DEFINITIONS ASTROTIGER_BUILD_MMS)
+  target_link_libraries(astrotiger PRIVATE mms_problem)
+  foreach(order RANGE 1 4)
+    target_link_libraries(astrotiger PRIVATE mms_order_${order})
+  endforeach()
+endif()
+
 target_compile_options(astrotiger PUBLIC
   $<$<CONFIG:Release>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -O3>>
   $<$<CONFIG:Debug>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -O0 -g -fno-omit-frame-pointer -fsanitize=address>>
@@ -252,6 +264,36 @@ target_link_options(astrotiger PUBLIC
 
 
 if(BUILD_TESTING)
+  function(problem_test name)
+    add_test(NAME Problems.${name}
+      COMMAND astrotiger --hpx:threads=1 --hpx:bind=none --no-output ${ARGN})
+    set_tests_properties(Problems.${name} PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  endfunction()
+  problem_test(List --list-problems)
+  set_tests_properties(Problems.List PROPERTIES PASS_REGULAR_EXPRESSION "gaussian_pulse")
+  problem_test(Unknown --problem=nonexistent)
+  problem_test(InvalidTime --problem=sod --final-time=-1)
+  set_tests_properties(Problems.Unknown Problems.InvalidTime PROPERTIES WILL_FAIL TRUE)
+  problem_test(Default --final-time=0.001)
+  set_tests_properties(Problems.Default PROPERTIES PASS_REGULAR_EXPRESSION "problem=sod")
+  problem_test(Sedov --problem=sedov)
+  problem_test(KelvinHelmholtz --problem=kelvin-helmholtz --final-time=0.005)
+  problem_test(Gresho --problem=gresho --final-time=0.005)
+  problem_test(Front --problem=radiation-front)
+  problem_test(GaussianM1 --problem=gaussian_pulse_m1 --final-time=1)
+  problem_test(Diffusion --problem=radiation_diffusion)
+  if(ASTROTIGER_BUILD_MMS)
+    foreach(mode hydro radiation coupled)
+      problem_test(Mms_${mode} --problem=mms --mode=${mode} --order=2 --gridLength=8)
+    endforeach()
+  else()
+    problem_test(DisabledMms --problem=mms)
+    set_tests_properties(Problems.DisabledMms PROPERTIES WILL_FAIL TRUE)
+  endif()
+  add_test(NAME Problems.Profiles COMMAND ${CMAKE_COMMAND}
+    -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_profiles.cmake)
+  set_tests_properties(Problems.Profiles PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+
   add_test(NAME Radiation.ThickDiffusion
     COMMAND radiation_diffusion --quick --hpx:bind=none)
   set_tests_properties(Radiation.ThickDiffusion PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
@@ -265,6 +307,10 @@ if(BUILD_TESTING)
     tests/test_box.cpp
     tests/test_indices.cpp
     tests/test_grid.cpp
+    tests/test_hydro_problems.cpp
+    tests/test_gaussian_pulse.cpp
+    tests/test_radiation_problems.cpp
+    src/gaussian_pulse.cpp
     tests/test_subgrid.cpp
     tests/test_physics.cpp
     tests/test_opacities.cpp

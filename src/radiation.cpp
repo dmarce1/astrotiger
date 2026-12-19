@@ -290,53 +290,8 @@ int solveImplicitRadiation(std::array<T, kDimensions + 1>& uR, std::array<T, kDi
     return n;
 }
 
-template <typename T, int dimensions>
-RadiationState<T, dimensions> initRadiationFront(std::array<T, dimensions> x) {
-    /*********************************************************/
-    RadiationState<T, dimensions> u(T(0));
-    T Tr = T(5000.0);
-    T Er = T(getCodeConstants().aR) * sqr(sqr(Tr));
-    u.setEnergy(Er);
-    if (T(0.75) > x[0] && x[0] > T(0.25)) {
-        u.setFlux(0, Er * T(0.9));
-    } else {
-        u.setEnergy(Er / T(1000));
-    }
-    return u;
-}
-
 void testRadiation() {
     auto const cons = getCodeConstants();
-    //	constexpr int D = 3;
-    //	constexpr int N = 32;
-    //	using T = Real;
-    //	using RK = typename RungeKutta<T, P>::type;
-    //	using S = RadiationState<T>;
-    //	HyperGrid<S, N, P, RK> grid;
-    //	std::cout << cons;
-    //	std::cout << physicalUnits;
-    //	grid.initialize(initRadiationFront<T, D>);
-    //	grid.enforceBoundaryConditions();
-    //	T t = T(0);
-    //	T tmax = T(.15);
-    //	T dt;
-    //	RK const rk;
-    //	int iter = 0;
-    //	while (t < tmax) {
-    //		grid.output("X", iter, t);
-    //		std::cout << "i = " << std::to_string(iter);
-    //		std::cout << "  t = " << std::to_string(t);
-    //		dt = grid.beginStep();
-    //		std::cout << "  dt = " << dt << std::endl;
-    //		for (int s = 0; s < rk.stageCount(); s++) {
-    //			grid.subStep(dt, s);
-    //			grid.enforceBoundaryConditions();
-    //		}
-    //		grid.endStep();
-    //		grid.enforceBoundaryConditions();
-    //		iter++;
-    //		t += dt;
-    //	}
     std::cout << getUnits() << "\n";
     std::cout << getCodeConstants() << "\n";
     int ntrial = 100000;

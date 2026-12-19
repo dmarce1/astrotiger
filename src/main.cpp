@@ -1,12 +1,8 @@
-// Run the periodic Sod problem with the HPX DG solver.
-#include <algorithm>
-#include <cstdlib>
+// Select a problem once, before entering the physics-specific timestep loop.
+#include <cstdio>
 #include <exception>
-#include <iostream>
-#include <memory>
-#include <numeric>
 #include <string>
-#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <hpx/hpx_init.hpp>
@@ -16,12 +12,13 @@
 #include "hyper_subgrid.hpp"
 #include "octogrid.hpp"
 #include "options.hpp"
+#include "problems.hpp"
 #include "runge_kutta.hpp"
+#include "util.hpp"
 
-void testRadiation();
-constexpr int kOrder = 3;
+constexpr int kOrder = problems::kHydro.order;
 constexpr int kDimensions = 2;
-constexpr int kWidth = 64;
+constexpr int kWidth = problems::kHydro.width;
 using T = double;
 using RK = RungeKutta<T, kOrder>::type;
 
@@ -40,52 +37,23 @@ HPX_REGISTER_ACTION(GetFaceChildrenAction, getFaceChildrenAction);
 HPX_REGISTER_ACTION(RefineAction, refineAction);
 HPX_REGISTER_ACTION(SetAction, setAction);
 
-int hpx_main(int argc, char* argv[]) try {
-    printf("\nStarting\n");
-    enableFPE();
-    if (!processOptions(argc, argv)) {
-        return hpx::local::finalize();
-    }
-    printf("\nPrologue complete\n");
-    RK const rk;
-    auto const& options = getOptions();
-    SubgridType grid;
-    T t = T(0);
-    T tmax = T(.125);
-    T dt;
-    int iter = 0;
-    if (options.restart.empty()) {
-        grid.initialize(initSodShockTube<T, kDimensions>);
-        grid.applyLimiter();
-    } else {
-        auto const step = grid.readCheckpoint(options.restart);
-        t = step.time;
-        iter = step.cycle;
-    }
-    grid.output("X", iter, t, !options.restart.empty());
-    while (t < tmax) {
-        std::cout << "i = " << std::to_string(iter);
-        std::cout << "  t = " << std::to_string(t);
-        dt = std::min(grid.beginStep(), tmax - t);
-        std::cout << "  dt = " << dt << std::endl;
-        for (int s = 0; s < rk.stageCount(); s++) {
-            grid.subStep(dt, s);
+int hpx_main(int argc, char* argv[]) {
+    try {
+        if (processOptions(argc, argv)) {
+            auto const& options = getOptions();
+            if (options.listProblems) {
+                problems::list();
+            } else {
+                enableFPE();
+                problems::run(options);
+            }
         }
-        grid.endStep();
-        iter++;
-        t += dt;
-        if (options.checkpointInterval > 0 &&
-            (iter % options.checkpointInterval == 0 || t >= tmax)) {
-            grid.writeCheckpoint("X." + std::to_string(iter) + ".chk.h5", iter, t);
-        }
-        grid.output("X", iter, t);
+    } catch (std::exception const& error) {
+        std::fprintf(stderr, "astrotiger: %s\n", error.what());
+        hpx::local::finalize();
+        return 1;
     }
-    printf("\nStopping\n");
     return hpx::local::finalize();
-} catch (std::exception const& error) {
-    std::cerr << "AstroTiger: " << error.what() << '\n';
-    hpx::local::finalize();
-    return EXIT_FAILURE;
 }
 
 int main(int argc, char* argv[]) {

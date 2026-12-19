@@ -1,72 +1,22 @@
 // Optically thick M1 diffusion in a stationary, purely scattering medium.
-#include <array>
 #include <cmath>
 #include <cstdio>
 #include <numbers>
-#include <valarray>
 
 #include <hpx/hpx_init.hpp>
 
 #include "hyper_subgrid.hpp"
 #include "imex_runge_kutta.hpp"
 #include "radiation_state.hpp"
+#include "scattering.hpp"
 
 namespace {
 
-constexpr double kWave = 2 * std::numbers::pi;
-constexpr double kAmplitude = 0.1;
+using problems::diffusion::kWave;
 constexpr int kSteps = 4;
 
 template <int order, int width>
 using Grid = HyperSubgrid<double, 3, width, order, ImexTransport<order>, RadiationState>;
-
-// The same IMEX stages as in the coupled MMS. With stationary scatterers,
-// S_E = 0 and S_F = -chi F, so each modal implicit solve is a division.
-template <int order>
-struct Scattering {
-    using RK = ImexTransport<order>;
-    using Row = std::array<std::valarray<double>, kModeSize<3, order>>;
-    std::array<std::array<Row, 3>, RK::stageCount() - 1> source;
-
-    void advance(auto& grid, double const dt, double const chi, double const faceDepth) {
-        double const z = chi * dt;
-        grid.beginStep();
-        if constexpr (order == 1) {
-            grid.stageDerivative(dt, 0, faceDepth);
-            auto& u = grid.template endStep<false>();
-            double const scale = 1 / (1 + z);
-            for (int d = 0; d < 3; ++d) {
-                u[d][0] *= scale;
-            }
-            return;
-        }
-        for (int s = 0; s < RK::stageCount(); ++s) {
-            auto& u = grid.prepareStage(s);
-            double const scale = 1 / (1 + z * RK::implicitA(s, s));
-            for (int d = 0; d < 3; ++d) {
-                for (int m = 0; m < kModeSize<3, order>; ++m) {
-                    auto& flux = u[d][m];
-                    for (int j = 0; j < s; ++j) {
-                        flux += (RK::implicitA(s, j) - RK::a(s, j)) * source[j][d][m];
-                    }
-                    flux *= scale;
-                }
-            }
-            auto& delta = grid.stageDerivative(dt, s, faceDepth);
-            for (int d = 0; d < 3; ++d) {
-                for (int m = 0; m < kModeSize<3, order>; ++m) {
-                    if (s + 1 < RK::stageCount()) {
-                        source[s][d][m] = -z * u[d][m];
-                        delta[d][m] += source[s][d][m];
-                    } else {
-                        delta[d][m] -= z * u[d][m];
-                    }
-                }
-            }
-        }
-        grid.template endStep<false>();
-    }
-};
 
 struct Mode {
     double energy, flux;
@@ -96,13 +46,9 @@ Ratios run(double const tau, bool const attenuate) {
     double const chi = width * tau;
     double const dt = 0.8 / (std::numbers::sqrt3 * width * (2 * order - 1));
     Grid<order, width> grid;
-    grid.initialize([chi](auto const& x) {
-        double const phase = kWave * (x[0] + x[1] + x[2]);
-        double const f = kWave * kAmplitude * std::sin(phase) / (3 * chi);
-        return RadiationState<double, 3>({f, f, f, 1 + kAmplitude * std::cos(phase)});
-    });
+    problems::diffusion::initialize(grid, chi);
 
-    Scattering<order> scattering;
+    problems::Scattering<order, 3> scattering;
     auto const advance = [&](int const steps) {
         for (int step = 0; step < steps; ++step) {
             scattering.advance(grid, dt, chi, attenuate ? tau : 0);

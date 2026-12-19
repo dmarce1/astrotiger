@@ -39,6 +39,100 @@ source checkout. Use `-DBUILD_TESTING=OFF` to skip the test dependency or
 `-DCMAKE_BUILD_TYPE=Debug` for AddressSanitizer and UndefinedBehaviorSanitizer
 on the test executables. CTest turns off APEX profiling during tests.
 
+## Selecting a problem
+
+```sh
+./build/astrotiger --list-problems
+./build/astrotiger --problem=sedov
+./build/astrotiger --problem=kelvin_helmholtz --output-every=100
+./build/astrotiger --problem=gaussian_pulse --final-time=0.2
+./build/astrotiger --problem=mms --mode=coupled --order=3 --gridLength=16
+```
+
+The same options work in a file passed with `--configFile=run.ini`, one
+`key=value` per line. Command-line values take precedence. Problem names
+accept either underscores or hyphens. Omitting `--problem` runs Sod.
+`--final-time` overrides the end time. Use `--no-output` to skip solution
+files and checkpoints while retaining the printed diagnostics.
+
+| Problem | Grid | DG order | End time | Output |
+| --- | ---: | ---: | ---: | --- |
+| `sod` | 64² | 3 | 0.125 | Silo snapshots, prefix `X` |
+| `sedov` (also `blast`) | 64² | 3 | 0.1 | Silo snapshots |
+| `kelvin_helmholtz` | 64² | 3 | 1.5 | Silo snapshots |
+| `gresho` | 64² | 3 | 3 | Silo snapshots |
+| `radiation_front` | 256 | 1 | 0.15 | Final CSV profile |
+| `marshak` | 256 | 1 | 1 | Final CSV profile including material energy |
+| `gaussian_pulse` (also `gaussian`) | 256 | 3 | 0.2 | Final CSV profile with exact P1 cell averages |
+| `gaussian_pulse_m1` | 256 | 3 | 0.2 | Final CSV profile with P1 comparison |
+| `radiation_diffusion` | 16³ | 3 | 0.05 | Silo snapshots at cell optical depth 10⁴ |
+| `mms_hydro`, `mms_radiation`, `mms_coupled` | 16³ | 3 | 0.05 | Aggregate relative L2 error |
+
+The hydro runs write the initial and final state. Sod also writes every
+step by default. Set `--output-every=N` to change the step interval or
+use zero for endpoints only. Files use the canonical problem name except
+for the original Sod prefix. CSV columns `x,E,F` give cell centers and
+cell averages of radiation energy and flux. Each problem uses the unit
+interval in each direction and periodic boundaries except for Marshak.
+
+Only MMS accepts alternative grid widths (8, 16, 32) and orders (1–4).
+`--problem=mms` defaults to coupled and accepts `--mode=hydro`,
+`--mode=radiation` or `--mode=coupled`. The standalone `mms_convergence`
+and `radiation_diffusion` executables still run their full parameter sweeps.
+The [problem catalog](src/problems.cpp) contains the defaults and dispatches
+each request once, before the numerical loop.
+
+### Hydrodynamics
+
+All four problems use the HLLC Euler solver with γ = 5/3. Sod places the
+two jumps at x = 1/4 and 3/4. The cylindrical Sedov blast follows
+[Bauer §6.6.3](https://www.imprs-hd.mpg.de/66114/thesis_bauer.pdf#page=140).
+Four central cells share unit excess energy in a gas at rest with density
+1 and pressure 10⁻⁴. The end time keeps the shock away from the periodic
+edges. When the Euler limiter reaches the zero-pressure root, the code
+reduces the limited higher modes by a further factor of
+`1 - sqrt(machine epsilon)` to keep reconstructed traces inside the
+positive-pressure region. Cell averages are unchanged. See
+[Zhang & Shu on positivity-preserving DG](https://www.math.purdue.edu/~zhan1966/research/paper/euler.pdf).
+
+The [McNally et al. shear layers, equations 1–5](https://arxiv.org/pdf/1111.1764#page=3)
+have exponential transitions of width 0.025, pressure 2.5 and a transverse
+perturbation `vy = 0.01 sin(4πx)`. The [Gresho vortex, Springel §8.5](https://arxiv.org/pdf/0901.4107#page=42)
+is centered at (1/2, 1/2). Its azimuthal speed rises to 1 at radius 0.2
+and falls to zero at 0.4. The radial pressure gradient balances rotation.
+
+### Radiation profiles
+
+The streaming front evolves the original slab with the M1 closure and
+no source terms. Inside `1/4 < x < 3/4`, `E = aR (5000 K)^4` and
+`F = 0.9 E` in units with c = 1. Outside, the energy is 1000 times smaller
+and the flux vanishes.
+
+The Marshak wave uses [stationary material with equal radiation and material heat capacities](https://www.octotiger.org/campaigns/local-20261011/runs/l2/marshak/euler/marshak.html).
+Initially `E = e = 10^-12` and `F = 0`. The left boundary receives a
+half-isotropic bath of energy 4 (unit incident flux), and the right
+boundary receives the cold background. The outgoing hemisphere uses
+the interior M1 intensity, following [Kanno et al. §2.4](https://doi.org/10.1093/pasj/65.4.72).
+First-order HLL transport is followed by a local backward Euler update
+for `E_t = 100(e - E)`, `e_t = -E_t` and `F_t = -100 F`. The run checks
+the change in total energy against the time integral of the net boundary flux.
+
+Both Gaussian cases start from `E = 10^-4 + exp(-(x-0.5)^2/(2 × 0.05^2))`
+and zero flux with pure scattering χ = 5. The [P1 equations](https://www.fernuni-hagen.de/analysis/docs/bachelorarbeit_liemert.pdf#page=22)
+use `Pxx = E/3`, giving `E_tt + χ E_t = E_xx/3`. For a cosine mode of
+wavenumber k centered on the pulse, let `a = χ/2` and `ω² = k²/3 - a²`.
+The initial mode amplitude multiplies
+`exp(-at) [cos(ωt) + a sin(ωt)/ω]` for energy and
+`exp(-at) k sin(ωt)/(3ω)` for the corresponding sine mode of flux.
+The mean energy is constant. The [reference](src/gaussian_pulse.cpp)
+averages each mode over the cell with a sinc factor. The printed norms are
+absolute L2 differences of cell averages. For nonlinear M1 these differences
+also include the effect of changing closure. To handle the M1 fronts as
+they meet across the periodic boundary, the pulse driver applies
+[realizability-preserving scaling](https://www.sciencedirect.com/science/article/abs/pii/S0021999112001362).
+At each stage it checks the minima of the two quadratics `E ± F` over
+the cell and scales their higher modes together, preserving both averages.
+
 ## Visualization and restart
 
 The Sod driver writes `X.<cycle>.silo` initially and after each completed step.
@@ -48,8 +142,9 @@ zone-centered scalar per DG mode. For example, `rho_0` is the cell mean and
 `rho_1` is the next density coefficient. Higher modes are coefficients of the
 local polynomial. The viewer displays each coefficient separately.
 
-By default the driver writes `X.<cycle>.chk.h5` every 100 steps and on the last
-step. Use `--checkpoint-interval=0` to disable checkpoint writes. For example,
+All hydro runs write `<prefix>.<cycle>.chk.h5` every 100 steps and at completion
+by default. The prefix is `X` for Sod and the problem name for other runs.
+Use `--checkpoint-interval=0` to disable checkpoint writes. For example,
 run the following commands in a directory reserved for this simulation.
 
 ```sh
@@ -57,11 +152,14 @@ APEX_DISABLE=1 ./build/astrotiger --checkpoint-interval=25 --hpx:bind=none
 APEX_DISABLE=1 ./build/astrotiger --restart=X.25.chk.h5 --hpx:bind=none
 ```
 
+For other hydro runs, repeat the original problem selection alongside the
+checkpoint path, for example `--problem=sedov --restart=sedov.100.chk.h5`.
+The file records the grid and fields but does not identify the initial condition.
 Restart resumes at the saved cycle and time without reinitializing or limiting
 the solution. It rewrites the snapshot at that cycle and replaces later entries
-in `X.visit`. A fresh run starts a new series. Replaying a run can overwrite
-files with the same cycle numbers, so use a separate output directory to keep
-both runs.
+in the corresponding `.visit` file. A fresh run starts a new series. Replaying
+a run can overwrite files with the same cycle numbers, so use a separate output
+directory to keep both runs.
 
 The custom HDF5 checkpoint stores a dataset per conserved field with shape
 `[mode, x, y, ...]`. Every mode uses the solver's native precision and cell

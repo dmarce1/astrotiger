@@ -7,19 +7,13 @@
  */
 
 #include <fstream>
+#include <iostream>
 #include <stdexcept>
 
 #include <hpx/hpx.hpp>
 
 #include "options.hpp"
 
-#define SHOW(opt) show(#opt, opts.opt)
-
-// static void show(const char*, bool);
-static void show(char const*, int);
-static void show(char const*, size_t);
-static void show(char const*, double);
-static void show(char const*, std::string);
 static void setOptions(Options const& opts);
 Options const& getOptions();
 
@@ -34,9 +28,16 @@ Options const& getOptions() {
 bool processOptions(int argc, char* argv[]) {
     namespace po = hpx::program_options;
     Options opts{};
-    bool success;
     po::options_description commandOptions("options");
     commandOptions.add_options()    //
+        ("problem", po::value<std::string>(&opts.problem)->default_value("sod"),
+            "initial data and evolution (see --list-problems)")
+        ("list-problems", po::bool_switch(&opts.listProblems), "list the available problems and exit")
+        ("mode", po::value<std::string>(&opts.mode), "MMS mode (hydro, radiation, coupled)")
+        ("final-time", po::value<double>(&opts.finalTime), "positive end time (problem default if omitted)")
+        ("order", po::value<int>(&opts.order), "DG order (MMS supports 1-4)")
+        ("no-output", po::bool_switch(&opts.noOutput), "skip solution files")
+        ("output-every", po::value<int>(&opts.outputEvery), "hydro steps between snapshots (0 for endpoints only)")
         ("configFile", po::value<std::string>(&(opts.configFile))->default_value(""),
             "configuration file")    //
         ("dualEnergyPressureSwitch",
@@ -51,53 +52,42 @@ bool processOptions(int argc, char* argv[]) {
             "scale of simulation domain (default 1.0)")    //
         ("totalMass", po::value<double>(&(opts.totalMass))->default_value(1.0e-3),
             "total mass in domain (default 0.001)")    //
-        ("gridLength", po::value<int>(&(opts.gridLength))->default_value(64),
-            "length of grid edge in cells (default 64)")    //
+        ("gridLength", po::value<int>(&opts.gridLength),
+            "cells per axis (problem default if omitted)")    //
         ("particleCount", po::value<size_t>(&(opts.particleCount))->default_value(10000),
             "number of particles (default 2000)")    //
-        ("restart", po::value<std::string>(&opts.restart), "resume from an HDF5 checkpoint")
+        ("restart", po::value<std::string>(&opts.restart), "resume hydro from an HDF5 checkpoint")
         ("checkpoint-interval", po::value<int>(&opts.checkpointInterval)->default_value(100),
-            "write HDF5 every N steps and at completion (0 disables checkpoints)")
+            "checkpoint hydro every N steps and at completion (0 disables checkpoints)")
         ("help", "produce help message");
-    printf("Processing options\n");
     po::variables_map variableMap;
     po::store(po::parse_command_line(argc, argv, commandOptions), variableMap);
     po::notify(variableMap);
     if (variableMap.count("help")) {
         std::cout << commandOptions << "\n";
         return false;
-    } else {
-        if (!opts.configFile.empty()) {
-            std::ifstream configFile{variableMap["configFile"].as<std::string>()};
-            if (configFile) {
-                po::store(po::parse_config_file(configFile, commandOptions), variableMap);
-                success = true;
-            } else {
-                printf("Configuration file %s not found!\n", opts.configFile.c_str());
-                return false;
-            }
-        } else {
-            success = true;
-        }
     }
-    if (success) {
+    if (!opts.configFile.empty()) {
+        std::ifstream configFile{opts.configFile};
+        if (!configFile) {
+            throw std::invalid_argument("Cannot open configuration file " + opts.configFile);
+        }
+        po::store(po::parse_config_file(configFile, commandOptions), variableMap);
         po::notify(variableMap);
     }
     if (opts.checkpointInterval < 0) {
         throw std::invalid_argument("--checkpoint-interval must be nonnegative");
     }
-    SHOW(configFile);
-    SHOW(dualEnergyPressureSwitch);
-    SHOW(dualEnergyUpdateSwitch);
-    SHOW(fluidGamma);
-    SHOW(gridScale);
-    SHOW(totalMass);
-    SHOW(gridLength);
-    SHOW(particleCount);
-    SHOW(restart);
-    SHOW(checkpointInterval);
+    if ((variableMap.count("final-time") && !(opts.finalTime > 0)) ||
+        (variableMap.count("gridLength") && opts.gridLength <= 0) ||
+        (variableMap.count("order") && opts.order <= 0) || opts.outputEvery < 0) {
+        throw std::invalid_argument("Expected positive time, width and order and nonnegative output interval");
+    }
+    if (!variableMap.count("output-every") && opts.problem == "sod") {
+        opts.outputEvery = 1;
+    }
     setOptions(opts);
-    return success;
+    return true;
 }
 
 void setOptions(Options const& opts) {
@@ -111,24 +101,4 @@ void setOptions(Options const& opts) {
         hpx::wait_all(futs.begin(), futs.end());
     }
     globalOptions = opts;
-}
-
-// static void show(const char *name, bool opt) {
-//	printf("%-20s: %c\n", name, opt ? 'T' : 'F');
-// }
-
-static void show(char const* name, int opt) {
-    printf("%-20s: %i\n", name, opt);
-}
-
-static void show(char const* name, size_t opt) {
-    printf("%-20s: %li\n", name, opt);
-}
-
-static void show(char const* name, double opt) {
-    printf("%-20s: %e\n", name, opt);
-}
-
-static void show(char const* name, std::string opt) {
-    printf("%-20s: %s\n", name, opt.c_str());
 }
