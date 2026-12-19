@@ -109,6 +109,7 @@ void checkGridOutput() {
         }
         state.setDensity(value);
         state.setEnergy(value + 2);
+        state.setTau(state.entropyTracer(state.energyResidual(T(1) / value)));
         return state;
     });
     grid.output(files.base, 7, kTime);

@@ -21,8 +21,8 @@ struct Options {
     bool noOutput;
     bool listProblems;
     std::string configFile;             // Optional input file path.
-    double dualEnergyPressureSwitch;    // Pressure recovery threshold.
-    double dualEnergyUpdateSwitch;      // Internal energy update threshold.
+    double dualEnergyPressureSwitch = 0.001;    // Pressure recovery threshold.
+    double dualEnergyUpdateSwitch = 0.1;        // Entropy synchronization threshold.
     double fluidGamma;                  // Gas adiabatic index.
     double gridScale;                   // Domain length in code units.
     double totalMass;                   // Mass in code units.
@@ -38,7 +38,14 @@ struct Options {
     }
 };
 
-Options const& getOptions();
+// Header-only users (including the convergence driver) use the same defaults
+// as HPX localities before processOptions distributes the parsed settings.
+inline Options globalOptions{};
+
+inline Options const& getOptions() {
+    return globalOptions;
+}
+
 bool processOptions(int, char*[]);
 
 #endif /* INCLUDE_OPTIONS_HPP_ */

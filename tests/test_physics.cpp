@@ -65,9 +65,9 @@ TEST(Euler, WaveSpeedsFollowEigenvectorColumnOrder) {
         }
         EXPECT_DOUBLE_EQ(speeds.front(), velocity - std::sqrt(5.0 / 3.0));
         EXPECT_DOUBLE_EQ(speeds.back(), velocity + std::sqrt(5.0 / 3.0));
-        for (int k = 1; k <= 3; ++k) {
+        for (int k = 1; k < state.fieldCount() - 1; ++k) {
             EXPECT_DOUBLE_EQ(speeds[k], velocity);
-            std::array<double, 5> wave{};
+            decltype(state)::BaseType wave{};
             wave[k] = 1.0;
             auto const jump = system.char2con(wave);
             EXPECT_DOUBLE_EQ(jump.getDensity(), k == 3 ? 1.0 : 0.0);
@@ -96,6 +96,55 @@ TEST(Euler, RiemannSolversReproduceUniformFlux) {
     checkUniformFlux<RiemannSolver::hllc>();
 }
 
+TEST(Euler, PressureAndUpdateSwitchesAreIndependent) {
+    using Gas = EulerState<double, 1>;
+    Gas const gas({2.0, 1.0, 4.0, 1.0});
+    EXPECT_DOUBLE_EQ(gas.getPressure(), 2 * Gas::kGammaMinusOne);
+    EXPECT_NEAR(gas.synchronizedTau(4.0), std::pow(2.0, 0.6), 1e-15);
+    EXPECT_EQ(gas.synchronizedTau(20.0), 1.0);
+
+    auto const saved = getOptions();
+    globalOptions.dualEnergyPressureSwitch = 0.5;
+    EXPECT_EQ(gas.getPressure(), Gas::kGammaMinusOne);
+    EXPECT_NEAR(gas.synchronizedTau(4.0), std::pow(2.0, 0.6), 1e-15);
+    globalOptions.dualEnergyUpdateSwitch = 0.5;
+    EXPECT_EQ(gas.synchronizedTau(4.0), 1.0);
+    globalOptions = saved;
+}
+
+TEST(Euler, UnresolvedThermalEnergyUsesTracerButTransportsConservedEnergy) {
+    using Gas = EulerStateHLLC<double, 2>;
+    Gas const gas({64.0, 1.0, 1.0, 2048.0, 2.0});
+    double const pressure = (2.0 / 3) * std::pow(2.0, 5.0 / 3);
+    EXPECT_TRUE(gas.sanityCheck());
+    EXPECT_NEAR(gas.getPressure(), pressure, 1e-14);
+    EXPECT_NEAR(gas.eigenvalues(1).upper(), 1 + std::sqrt(5 * pressure / 3), 1e-14);
+    auto const flux = solveRiemannProblem(gas, gas, 1);
+    EXPECT_NEAR(flux.getMomentum(1), 1 + pressure, 1e-14);
+    EXPECT_NEAR(flux.getEnergy(), 2048 + pressure, 1e-12);
+    EXPECT_NEAR(flux.getTau(), 2, 1e-14);
+    EXPECT_EQ(gas.synchronizedTau(2048.0), gas.getTau());
+    auto node = gas;
+    node.setTau(-1.0);
+    EXPECT_FALSE(node.sanityCheck());
+    double const theta = findPositivityPreservingTheta(gas, node);
+    EXPECT_GT(theta, 0.66);
+    EXPECT_GT(gas.getTau() + theta * (node.getTau() - gas.getTau()), 0.0);
+}
+
+TEST(Euler, ColdLimiterIgnoresCancellationInEnergyResidual) {
+    using Gas = EulerState<double, 1>;
+    Gas mean({64.0, 1.0, 2048.0 + 1e-8, 0.0});
+    EXPECT_FALSE(mean.sanityCheck());
+    mean.setTau(1.0);
+    auto node = mean;
+    node.setMomentum(0, 64.0 + 1e-8);
+    EXPECT_TRUE(mean.sanityCheck());
+    EXPECT_EQ(findPositivityPreservingTheta(mean, node), 1.0);
+    node.setEnergy(-mean.getEnergy());
+    EXPECT_LT(findPositivityPreservingTheta(mean, node), 0.5);
+}
+
 TEST(Euler, HllcPreservesStationaryContact) {
     EulerStateHLLC<double, 1> left(0.0);
     left.setDensity(2.0);
@@ -112,9 +161,11 @@ TEST(Euler, HllcUsesEinfeldtBoundsForSod) {
     EulerStateHLLC<double, 1> left(0.0);
     left.setDensity(1.0);
     left.setEnergy(1.5);
+    left.setTau(1.25);
     auto right = left;
     right.setDensity(0.125);
     right.setEnergy(0.15);
+    right.setTau(0.25);
 
     // At rest the left bound is local and the right bound is the Roe sound speed.
     double const sL = -std::sqrt(5.0 / 3.0);
@@ -125,11 +176,13 @@ TEST(Euler, HllcUsesEinfeldtBoundsForSod) {
     double const mass = sL * contact / (sL - contact);
     auto const flux = solveRiemannProblem(left, right, 0);
     EXPECT_NEAR(flux.getDensity(), mass, 1e-14);
+    EXPECT_NEAR(flux.getTau(), 1.25 * mass, 1e-14);
     EXPECT_NEAR(flux.getMomentum(0), pressure + contact * mass, 1e-14);
     EXPECT_NEAR(flux.getEnergy(), (1.5 + pressure) * mass, 1e-14);
 
     auto const mirror = solveRiemannProblem(right, left, 0);
     EXPECT_NEAR(mirror.getDensity(), -mass, 1e-14);
+    EXPECT_NEAR(mirror.getTau(), -1.25 * mass, 1e-14);
     EXPECT_NEAR(mirror.getMomentum(0), flux.getMomentum(0), 1e-14);
     EXPECT_NEAR(mirror.getEnergy(), -flux.getEnergy(), 1e-14);
 }
@@ -168,7 +221,7 @@ void checkHlleFallback(T scale) {
         }
         return state;
     };
-    auto flux = repeat<4>(std::valarray<T>(kCount));
+    auto flux = repeat<EulerStateHLLC<T, 2>::fieldCount()>(std::valarray<T>(kCount));
     std::feclearexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW);
     forEachEulerPair<T, 2, RiemannSolver::hllc>(
         kCount, makeState, [&](size_t i, auto const& left, auto const& right) {
@@ -277,13 +330,15 @@ void checkEulerBatch() {
         T const rho = left ? T(1.25) : T(0.875);
         State state;
         state.setDensity(rho);
+        state.setTau(left ? T(1.5) : T(0.75));
         if (i == 0) {
             state.setMomentum({T(-0.0), T(0.0)});
             state.setEnergy(T(1.5));
             return state;
         }
         state.setMomentum({rho * u, rho * v});
-        state.setEnergy((left ? T(1.5) : T(1.25)) + T(0.5) * rho * (u * u + v * v));
+        T const internal = i % 3 == 1 ? T(0) : (left ? T(1.5) : T(1.25));
+        state.setEnergy(internal + T(0.5) * rho * (u * u + v * v));
         return state;
     };
     auto const check = [](T actual, T expected) {
@@ -371,12 +426,13 @@ TEST(Characteristics, ReadOnlySpeedsStoreOnlyWaveFamilies) {
     static_assert(!std::is_assignable_v<decltype(std::declval<Gas&>()[0]), double>);
     constexpr Gas gas{-2, 1, 4};
     constexpr Radiation radiation{-0.5, 0.25, 0.75};
-    static_assert(gas.size() == 5 && radiation.size() == 4);
+    static_assert(gas.size() == 6 && radiation.size() == 4);
     EXPECT_EQ(gas[0], -2);
     EXPECT_EQ(gas[1], 1);
     EXPECT_EQ(gas[2], 1);
     EXPECT_EQ(gas[3], 1);
-    EXPECT_EQ(gas[4], 4);
+    EXPECT_EQ(gas[4], 1);
+    EXPECT_EQ(gas[5], 4);
     EXPECT_EQ(radiation[0], -0.5);
     EXPECT_EQ(radiation[1], 0.25);
     EXPECT_EQ(radiation[2], 0.25);
@@ -420,9 +476,14 @@ void checkEulerEigenvectors() {
     EulerState<double, dimensions> state;
     state.setDensity(1.25);
     state.setEnergy(4.0);
+    state.setTau(1.75);
     for (int d = 0; d < dimensions; ++d) {
         state.setMomentum(d, 0.75 - d);
     }
+    checkEigenvectors(state);
+    // Exercise the other pressure derivative away from the switching surface.
+    state.setEnergy(0.0);
+    state.setEnergy(-state.energyResidual(1.0 / state.getDensity()) - 0.05);
     checkEigenvectors(state);
 }
 

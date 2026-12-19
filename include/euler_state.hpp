@@ -6,19 +6,21 @@
 #include <cmath>
 #include <cstddef>
 #include <experimental/simd>
+#include <limits>
 #include <string>
 #include <vector>
 
 #include "container_arithmetic.hpp"
 #include "eigenvalues.hpp"
+#include "options.hpp"
 #include "riemann_solver.hpp"
 #include "util.hpp"
 
 template <typename T, int dimensions, RiemannSolver riemannSolver = RiemannSolver::llf>
-struct EulerState : public std::array<T, 2 + dimensions> {
+struct EulerState : public std::array<T, 3 + dimensions> {
     static_assert(dimensions <= 3);
     using EleType = typename ElementType<T>::type;
-    static constexpr int kFields = 2 + dimensions;
+    static constexpr int kFields = 3 + dimensions;
     static constexpr EleType kZero = EleType(0);
     static constexpr EleType kOne = EleType(1);
     static constexpr EleType kTwo = EleType(2);
@@ -39,17 +41,72 @@ struct EulerState : public std::array<T, 2 + dimensions> {
     static constexpr int fieldCount() noexcept {
         return kFields;
     }
-    EulerState() = default;
+    EulerState()
+      : BaseType{} {}
     EulerState(BaseType const& other)
       : BaseType(other) {}
     EulerState(T const& other) {
         this->fill(other);
     }
-    // Minus acoustic, D-1 shear waves, contact, plus acoustic.
+    // The residual can be unresolved even when the advected entropy is accurate.
+    T energyResidual(T const& irho) const {
+        T kinetic(kZero);
+        for (int d = 0; d < dimensions; ++d) {
+            kinetic += kHalf * irho * (*this)[d] * (*this)[d];
+        }
+        return getEnergy() - kinetic;
+    }
+
+    auto useTau(T const& residual) const {
+        return residual <= EleType(getOptions().dualEnergyPressureSwitch) * getEnergy();
+    }
+
+    T recoverInternalEnergy(T residual) const {
+        using std::pow;
+        using std::experimental::where;
+        auto const fallback = useTau(residual);
+        if (std::experimental::any_of(fallback)) {
+            T tau(kOne);
+            where(fallback, tau) = getTau();
+            where(fallback, residual) = pow(tau, kGamma);
+        }
+        return residual;
+    }
+
+    T getPressure(T const& irho) const {
+        return kGammaMinusOne * recoverInternalEnergy(energyResidual(irho));
+    }
+
+    T getPressure() const {
+        return getPressure(kOne / getDensity());
+    }
+
+    static T entropyTracer(T const& internal) {
+        using std::pow;
+        return pow(internal, kOne / kGamma);
+    }
+
+    T synchronizedTau(T const& neighborhoodEnergy) const {
+        using std::max;
+        using std::experimental::where;
+        T const residual = energyResidual(kOne / getDensity());
+        auto const update = residual >
+            EleType(getOptions().dualEnergyUpdateSwitch) * max(neighborhoodEnergy, getEnergy());
+        T tau = getTau();
+        if (std::experimental::any_of(update)) {
+            T internal(kOne);
+            where(update, internal) = residual;
+            where(update, tau) = entropyTracer(internal);
+        }
+        return tau;
+    }
+
+    // Minus acoustic, D-1 shear waves, contact, entropy or energy, plus acoustic.
     struct EigensysType {
         Speeds speeds;
         std::array<T, dimensions> velocity;
-        T kinetic, sound, invSound, thermal, invThermal;
+        T kinetic, sound, invSound, enthalpy, specificTau, invAcoustic;
+        decltype(T{} <= kZero) fallback;
         int axis;
 
         BaseType con2char(BaseType const& jump) const {
@@ -61,7 +118,14 @@ struct EulerState : public std::array<T, 2 + dimensions> {
                 internal -= velocity[d] * waves[d + 1];
             }
             T const difference = waves[axis + 1] * invSound;
-            T const sum = internal * invThermal;
+            // The pressure-independent variable supplies the extra advected wave.
+            using std::experimental::where;
+            T const tau = jump.back();
+            T acoustic = internal;
+            where(fallback, acoustic) = tau;
+            T const sum = acoustic * invAcoustic;
+            waves[dimensions + 1] = tau - specificTau * sum;
+            where(fallback, waves[dimensions + 1]) = internal - enthalpy * sum;
             waves[axis + 1] = waves[dimensions];
             waves.front() = kHalf * (sum - difference);
             waves[dimensions] = density - sum;
@@ -74,7 +138,12 @@ struct EulerState : public std::array<T, 2 + dimensions> {
             T const density = waves[dimensions] + sum;
             EulerState jump;
             jump.setDensity(density);
-            T energy = kinetic * density + thermal * sum;
+            using std::experimental::where;
+            T energy = kinetic * density + enthalpy * sum;
+            T tau = specificTau * sum;
+            where(fallback, energy) += waves[dimensions + 1];
+            where(!fallback, tau) += waves[dimensions + 1];
+            jump.setTau(tau);
             for (int d = 0; d < dimensions; ++d) {
                 T const residual = d == axis ? sound * (waves.back() - waves.front()) :
                     waves[1 + (d == dimensions - 1 ? axis : d)];
@@ -90,11 +159,7 @@ struct EulerState : public std::array<T, 2 + dimensions> {
         using std::sqrt;
         T const irho = kOne / getDensity();
         T const v = getMomentum(dim) * irho;
-        T ek = kHalf * irho * (*this)[0] * (*this)[0];
-        for (int d = 1; d < dimensions; ++d) {
-            ek += kHalf * irho * (*this)[d] * (*this)[d];
-        }
-        T const p = kGammaMinusOne * (getEnergy() - ek);
+        T const p = getPressure(irho);
         T const a = sqrt(kGamma * p * irho);
         return {v - a, v, v + a};
     }
@@ -108,36 +173,40 @@ struct EulerState : public std::array<T, 2 + dimensions> {
             velocity[d] = getMomentum(d) * irho;
             kinetic += kHalf * sqr(velocity[d]);
         }
-        // Thermal enthalpy is h - |v|²/2 = a²/(gamma - 1).
-        T const thermal = kGamma * (getEnergy() * irho - kinetic);
-        T const sound = sqrt(kGammaMinusOne * thermal);
+        T const residual = energyResidual(irho);
+        T const p = kGammaMinusOne * recoverInternalEnergy(residual);
+        T const sound = sqrt(kGamma * p * irho);
+        // The energy flux always carries E + p, even on a tau-pressure lane.
+        T const enthalpy = (residual + p) * irho;
+        T const specificTau = getTau() * irho;
+        auto const fallback = useTau(residual);
+        T acoustic = enthalpy;
+        std::experimental::where(fallback, acoustic) = specificTau;
         T const v = velocity[dim];
-        return {{v - sound, v, v + sound}, velocity, kinetic, sound, kOne / sound, thermal,
-            kOne / thermal, dim};
+        return {{v - sound, v, v + sound}, velocity, kinetic, sound, kOne / sound, enthalpy,
+            specificTau, kOne / acoustic, fallback, dim};
     }
 
     EulerState flux(int d1) const {
-        EulerState F;
         T const irho = kOne / getDensity();
-        std::array<T, dimensions> v;
-        for (int d2 = 0; d2 < dimensions; d2++) {
-            v[d2] = (*this)[d2] * irho;
-        }
-        T ek = kHalf * v[0] * (*this)[0];
-        for (int d2 = 1; d2 < dimensions; d2++) {
-            ek += kHalf * v[d2] * (*this)[d2];
-        }
-        T const ei = getEnergy() - ek;
-        T const p = kGammaMinusOne * ei;
-        T const u = v[d1];
+        T const p = getPressure(irho);
+        return flux(d1, getMomentum(d1) * irho, p);
+    }
+
+private:
+    EulerState flux(int d1, T const& u, T const& p) const {
+        EulerState F;
         F[dimensions] = (*this)[d1];
         F[dimensions + 1] = u * (getEnergy() + p);
+        F.setTau(u * getTau());
         for (int d2 = 0; d2 < dimensions; d2++) {
             F[d2] = u * (*this)[d2];
         }
         F[d1] += p;
         return F;
     }
+
+public:
     friend EulerState solveRiemannProblem(EulerState const& uL, EulerState const& uR, int dim) {
         using std::abs;
         using std::isfinite;
@@ -151,23 +220,14 @@ struct EulerState : public std::array<T, 2 + dimensions> {
         T const irhoL = kOne / uL.getDensity();
         T const vR = irhoR * uR[dim];
         T const vL = irhoL * uL[dim];
-        T ekR, ekL;
-        ekR = kHalf * irhoR * uR[0] * uR[0];
-        ekL = kHalf * irhoL * uL[0] * uL[0];
-        for (int d2 = 1; d2 < dimensions; d2++) {
-            ekR += kHalf * irhoR * uR[d2] * uR[d2];
-            ekL += kHalf * irhoL * uL[d2] * uL[d2];
-        }
-        T const eiR = uR.getEnergy() - ekR;
-        T const eiL = uL.getEnergy() - ekL;
-        T const pR = kGammaMinusOne * eiR;
-        T const pL = kGammaMinusOne * eiL;
+        T const pR = uR.getPressure(irhoR);
+        T const pL = uL.getPressure(irhoL);
         T const a2R = kGamma * pR * irhoR;
         T const a2L = kGamma * pL * irhoL;
         T const aR = sqrt(a2R);
         T const aL = sqrt(a2L);
-        EulerState const fL = uL.flux(dim);
-        EulerState const fR = uR.flux(dim);
+        EulerState const fL = uL.flux(dim, vL, pL);
+        EulerState const fR = uR.flux(dim, vR, pR);
         if constexpr (riemannSolver == RiemannSolver::llf) {
             T const sStar = max(aL + abs(vL), aR + abs(vR));
             for (int fi = 0; fi < kFields; fi++) {
@@ -252,14 +312,31 @@ struct EulerState : public std::array<T, 2 + dimensions> {
         return F;
     }
     bool sanityCheck() const {
-        T internal = getDensity() * getEnergy();
+        T const total = getDensity() * getEnergy();
+        T internal = total;
         for (int d = 0; d < dimensions; ++d) {
             internal -= kHalf * sqr((*this)[d]);
         }
-        return std::experimental::all_of(getDensity() > kZero && internal > kZero);
+        auto const resolved = internal > EleType(getOptions().dualEnergyPressureSwitch) * total;
+        return std::experimental::all_of(getDensity() > kZero && getEnergy() > kZero &&
+            getTau() >= kZero && (resolved || getTau() > kZero));
+    }
+
+    static T positiveTheta(T const& mean, T const& node) {
+        using std::experimental::where;
+        auto const limit = mean > kZero && node <= kZero;
+        T theta(kOne);
+        if (std::experimental::any_of(limit)) {
+            T denominator(kOne);
+            where(limit, denominator) = mean - node;
+            where(limit, theta) =
+                (kOne - std::sqrt(std::numeric_limits<EleType>::epsilon())) * mean / denominator;
+        }
+        return theta;
     }
     friend T findPositivityPreservingTheta(EulerState const& u0, EulerState const& uh) {
         using std::max;
+        using std::min;
         using std::sqrt;
         using std::experimental::any_of;
         using std::experimental::where;
@@ -275,7 +352,9 @@ struct EulerState : public std::array<T, 2 + dimensions> {
             where(limitDensity, denominator) = drho;
             where(limitDensity, theta) = max(T(kZero), (kEpsRho - rho) / denominator);
         }
-        // Positive pressure requires rho * E - |S|^2 / 2 >= 0 along the segment.
+        theta = min(theta, positiveTheta(u0.getTau(), uh.getTau()));
+        // A cancellation-dominated residual cannot bound the pressure slope.
+        // In cold cells constrain total energy and tau independently instead.
         T a = de * drho;
         T b = energy * drho + de * rho;
         T c = energy * rho;
@@ -285,7 +364,11 @@ struct EulerState : public std::array<T, 2 + dimensions> {
             b -= u0[d] * delta;
             c -= kHalf * sqr(u0[d]);
         }
-        auto const limitPressure = !((a * theta + b) * theta + c >= kZero);
+        auto const cold = c <= EleType(getOptions().dualEnergyPressureSwitch) * energy * rho;
+        if (any_of(cold)) {
+            where(cold, theta) = min(theta, positiveTheta(energy, uh.getEnergy()));
+        }
+        auto const limitPressure = !cold && !((a * theta + b) * theta + c >= kZero);
         if (any_of(limitPressure)) {
             // A valid lane can have a large b whose square would overflow.
             where(!limitPressure, a) = kZero;
@@ -309,6 +392,12 @@ struct EulerState : public std::array<T, 2 + dimensions> {
     T const& getEnergy() const {
         return (*this)[dimensions + 1];
     }
+    T const& getTau() const {
+        return this->back();
+    }
+    T& getTau() {
+        return this->back();
+    }
     std::array<T, dimensions> getMomentum() const {
         std::array<T, dimensions> result;
         std::copy_n(this->begin(), dimensions, result.begin());
@@ -322,6 +411,9 @@ struct EulerState : public std::array<T, 2 + dimensions> {
     }
     void setEnergy(T const& value) {
         (*this)[dimensions + 1] = value;
+    }
+    void setTau(T const& value) {
+        this->back() = value;
     }
     void setMomentum(std::array<T, dimensions> const& value) {
         std::copy(value.begin(), value.end(), this->begin());
@@ -338,6 +430,7 @@ struct EulerState : public std::array<T, 2 + dimensions> {
             }
             names.push_back("rho");
             names.push_back("eg");
+            names.push_back("tau");
             return names;
         }();
         return fieldNames;
@@ -370,10 +463,12 @@ EulerState<T, dimensions> initSodShockTube(std::array<T, dimensions> x) {
     if (r < 0.25 || 0.75 < r) {
         u.setDensity(kRhoL);
         u.setEnergy(kEL);
+        u.setTau(u.entropyTracer(kC0 * kPL));
         u.setMomentum(0, kVL * kRhoL);
     } else {
         u.setDensity(kRhoR);
         u.setEnergy(kER);
+        u.setTau(u.entropyTracer(kC0 * kPR));
         u.setMomentum(0, kVR * kRhoR);
     }
     return u;

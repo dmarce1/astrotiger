@@ -1,10 +1,73 @@
 #include <array>
+#include <cfenv>
+#include <cmath>
+#include <experimental/simd>
+#include <limits>
 
 #include <gtest/gtest.h>
 
 #include "imex_runge_kutta.hpp"
+#include "mms_problem.hpp"
 
 namespace {
+
+TEST(ImexExchange, ExchangeKeepsUnresolvedHeatSeparateFromTotalEnergy) {
+    mms::Fields const initial{0.25, 0, 0, 1, 0.03125, 0, 0, 0, 1e-4};
+    auto u = initial;
+    double const thermal = 1e-5;
+    double tau = std::pow(thermal, 1 / mms::kGamma);
+    mms::ImplicitExchange const solve;
+    solve(u, 0.01, &tau);
+    EXPECT_DOUBLE_EQ(u[4] + u[8], initial[4] + initial[8]);
+    EXPECT_DOUBLE_EQ(u[0] + u[5], initial[0] + initial[5]);
+    double const work = 0.5 * (u[0] - initial[0]) * (u[0] + initial[0]);
+    double const heated = thermal + (initial[8] - u[8]) - work;
+    EXPECT_GT(heated, thermal);
+    EXPECT_NEAR(std::pow(tau, mms::kGamma), heated, 1e-16);
+}
+
+TEST(ImexExchange, RadiationUsesUpdateSwitchOnInputAndPressureSwitchOnOutput) {
+    // The raw thermal fraction lies between the two switches throughout this step.
+    mms::Fields u{0.25, 0, 0, 1, 0.03225, 0, 0, 0, 0.5};
+    double tau = 1;
+    auto reference = u;
+    reference[4] = 1.03125;
+    double tauRate;
+    auto const source = mms::exchange(u, &tau, &tauRate);
+    EXPECT_EQ(source, mms::exchange(reference));
+    EXPECT_NEAR(tauRate, (source[4] - 0.25 * source[0]) / mms::kGamma, 1e-15);
+    mms::ImplicitExchange const solve;
+    double stageTauRate;
+    auto const stageRate = solve.stageRate(u, 1e-4, tau, stageTauRate);
+    solve(reference, 1e-4);
+    double exactTauRate;
+    auto const exactRate = mms::exchange<double>(reference, nullptr, &exactTauRate);
+    EXPECT_NEAR(stageRate[4], exactRate[4], 1e-14);
+    EXPECT_NEAR(stageTauRate, exactTauRate, 1e-14);
+    solve(u, 1e-4, &tau);
+    EXPECT_NEAR(u[8], reference[8], 1e-14);
+    EXPECT_NEAR(u[0], reference[0], 1e-14);
+    EXPECT_NEAR(std::pow(tau, mms::kGamma), u[4] - 0.5 * sqr(u[0]), 1e-16);
+}
+
+TEST(ImexExchange, ExchangeSelectsThermalEnergyIndependentlyInEachLane) {
+    using V = std::experimental::native_simd<double>;
+    std::array<V, 9> u{};
+    u[0] = 0.25;
+    u[3] = 1;
+    u[4] = V([](auto lane) { return lane % 2 ? 1.03125 : 0.03125; });
+    u[8] = 0.5;
+    V const tau([](auto lane) { return lane % 2 ? std::numeric_limits<double>::max() : 1.0; });
+    V tauRate;
+    std::feclearexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW);
+    auto const source = mms::exchange(u, &tau, &tauRate);
+    EXPECT_EQ(std::fetestexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW), 0);
+    auto const exact = mms::exchange(mms::Fields{0.25, 0, 0, 1, 1.03125, 0, 0, 0, 0.5});
+    for (size_t lane = 0; lane < V::size(); ++lane) {
+        EXPECT_NEAR(source[4][lane], exact[4], 1e-15);
+        EXPECT_NEAR(tauRate[lane], (exact[4] - 0.25 * exact[0]) / mms::kGamma, 1e-15);
+    }
+}
 
 TEST(ImexRungeKutta, Ars111AdvancesTransportBeforeImplicitDrag) {
     using RK = ImexRungeKutta<1>;

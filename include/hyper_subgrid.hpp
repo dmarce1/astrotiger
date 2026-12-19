@@ -334,6 +334,9 @@ public:
         if constexpr (useLimiter) {
             limit(stageStates_.back());
         }
+        if constexpr (requires { np1State_.getTau(); }) {
+            synchronizeTau<useLimiter>(stageStates_.back());
+        }
         return np1State_;
     }
     void applyLimiter() {
@@ -396,6 +399,60 @@ private:
                 });
             }
         }
+    }
+
+    // A three-point maximum along each periodic axis includes all 3^D neighbors.
+    // The last stage is spent, so its mean rows can hold the intermediate maxima.
+    template <bool useLimiter>
+    void synchronizeTau(Subgrid& scratch) {
+        auto const* energy = &np1State_.getEnergy()[0];
+        for (int d = 0; d < kDimensionCount; ++d) {
+            auto& maximum = scratch[d % 2][0];
+            int const stride = kInterior.strides()[d];
+            int const span = kInteriorWidth * stride;
+            for (int i = 0; i < kInteriorVolume; ++i) {
+                int const offset = i % span;
+                int const lo = i - stride + (offset < stride ? span : 0);
+                int const hi = i + stride - (offset >= span - stride ? span : 0);
+                maximum[i] = std::max((*energy)[i], std::max((*energy)[lo], (*energy)[hi]));
+            }
+            energy = &maximum;
+        }
+        forEachSimd<Type>(kInterior, [&]<typename V>(auto const& point) {
+            using std::abs;
+            using std::experimental::where;
+            size_t const i = kInterior.flatten(point);
+            auto const maximum = cell_simd::load<V>(*energy, i);
+            auto nodes = volumeNodes<V>(readModes<V>(np1State_, i));
+            auto& tau = nodes.back();
+            decltype(maximum != maximum) changed(false);
+            for (int q = 0; q < kNodeVolume; ++q) {
+                V const updated = nodeState(nodes, q).synchronizedTau(maximum);
+                changed = changed || updated != tau[q];
+                tau[q] = updated;
+            }
+            if (!std::experimental::any_of(changed)) {
+                return;
+            }
+            dgAnalyzeInPlace<V, kDimensionCount, kModeCount, rule, degree>(tau);
+            if constexpr (useLimiter && kModeVolume > 1) {
+                // Projection can overshoot between positive samples. Each Legendre
+                // product is bounded by one, so only the tracer modes need rescaling.
+                V amplitude(kZero);
+                for (int m = 1; m < kModeVolume; ++m) {
+                    amplitude += abs(tau[m]);
+                }
+                V const theta = State<V>::positiveTheta(tau[0], tau[0] - amplitude);
+                for (int m = 1; m < kModeVolume; ++m) {
+                    tau[m] *= theta;
+                }
+            }
+            for (int m = 0; m < kModeVolume; ++m) {
+                auto& row = np1State_.getTau()[m];
+                where(!changed, tau[m]) = cell_simd::load<V>(row, i);
+                cell_simd::store(row, i, tau[m]);
+            }
+        });
     }
 
     void limit(Subgrid& alpha) {

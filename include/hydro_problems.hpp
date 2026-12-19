@@ -15,7 +15,9 @@ inline EulerState<double, 2> hydroState(double rho, double vx, double vy, double
     EulerState<double, 2> state;
     state.setDensity(rho);
     state.setMomentum({rho * vx, rho * vy});
-    state.setEnergy(pressure * state.kInverseGammaMinusOne + 0.5 * rho * (vx * vx + vy * vy));
+    double const thermal = pressure * state.kInverseGammaMinusOne;
+    state.setTau(state.entropyTracer(thermal));
+    state.setEnergy(thermal + 0.5 * rho * (vx * vx + vy * vy));
     return state;
 }
 
@@ -25,6 +27,7 @@ inline EulerState<double, 2> sedov(std::array<double, 2> const& x, int width) {
     // The four central cells each receive one quarter of the unit explosion energy.
     if (std::max(std::abs(x[0] - 0.5), std::abs(x[1] - 0.5)) * width < 1.0) {
         state.setEnergy(state.getEnergy() + 0.25 * width * width);
+        state.setTau(state.entropyTracer(state.getEnergy()));
     }
     return state;
 }

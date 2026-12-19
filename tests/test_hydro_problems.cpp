@@ -12,6 +12,19 @@ double pressure(EulerState<double, 2> const& state) {
     return (state.getEnergy() - 0.5 * (mx * mx + my * my) / state.getDensity()) * (2.0 / 3.0);
 }
 
+TEST(HydroProblems, MixingColdMovingContactPreservesPressure) {
+    // The kinetic energy is large enough that the thermal contribution rounds away.
+    auto const left = problems::hydroState(1.0, 0x1p28, 0.0, 1.0);
+    auto const right = problems::hydroState(8.0, 0x1p28, 0.0, 1.0);
+    auto mixed = left;
+    for (int f = 0; f < mixed.fieldCount(); ++f) {
+        mixed[f] = 0.5 * (left[f] + right[f]);
+    }
+    EXPECT_EQ(mixed.getDensity(), 4.5);
+    EXPECT_TRUE(mixed.useTau(mixed.energyResidual(1.0 / mixed.getDensity())));
+    EXPECT_DOUBLE_EQ(mixed.getPressure(), 1.0);
+}
+
 TEST(HydroProblems, SedovInjectsUnitEnergyIntoFourCentralCells) {
     for (int const width : {8, 64}) {
         double excess = 0.0;
@@ -20,6 +33,8 @@ TEST(HydroProblems, SedovInjectsUnitEnergyIntoFourCentralCells) {
                 auto const state = problems::sedov({(i + 0.5) / width, (j + 0.5) / width}, width);
                 EXPECT_EQ(state.getDensity(), 1.0);
                 EXPECT_EQ(state.getMomentum(), (std::array<double, 2>{0.0, 0.0}));
+                EXPECT_NEAR(std::pow(state.getTau(), state.kGamma), state.getEnergy(),
+                    2e-15 * state.getEnergy());
                 double const energy = (state.getEnergy() - 1.5e-4) / (width * width);
                 bool const central = (i == width / 2 - 1 || i == width / 2) &&
                     (j == width / 2 - 1 || j == width / 2);

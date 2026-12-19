@@ -7,19 +7,30 @@
 
 namespace mms {
 
-constexpr double kGamma = 5.0 / 3;
-
 ImplicitExchange::ImplicitExchange() {
     auto const cons = getCodeConstants();
     // Match the MMS equilibrium energy (e/rho)^4 in the solver's code units.
     mu_ = std::sqrt(std::sqrt(kEmission / cons.aR)) * cons.kB / ((kGamma - 1) * cons.amu);
 }
 
-void ImplicitExchange::operator()(Fields& u, double const dt) const {
+void ImplicitExchange::operator()(Fields& u, double const dt, double* tau) const {
     std::array<double, 4> uR{u[5], u[6], u[7], u[8]};
     std::array<double, 4> uG{u[0], u[1], u[2], u[4]};
-    solveImplicitRadiation(uR, uG, u[3], mu_, kKappa, kChi, kGamma, dt);
+    solveImplicitRadiation(uR, uG, u[3], mu_, kKappa, kChi, kGamma, dt, tau);
     u = {uG[0], uG[1], uG[2], u[3], uG[3], uR[0], uR[1], uR[2], uR[3]};
+}
+
+Fields ImplicitExchange::stageRate(
+    Fields const& u, double const dt, double const tau, double& tauRate) const {
+    if (dt == 0) {
+        return exchange(u, &tau, &tauRate);
+    }
+    std::array<double, 4> rad{u[5], u[6], u[7], u[8]};
+    std::array<double, 4> gas{u[0], u[1], u[2], u[4]};
+    double thermal;
+    solveImplicitRadiationStage(rad, gas, u[3], mu_, {kKappa, kChi, 0}, kGamma, dt, &tau, thermal);
+    Fields const stage{gas[0], gas[1], gas[2], u[3], gas[3], rad[0], rad[1], rad[2], rad[3]};
+    return radiationExchange(stage, kKappa, kChi, kEmission, &thermal, &tauRate, kGamma);
 }
 
 Fields conserved(Sample const& sample) {
@@ -28,7 +39,7 @@ Fields conserved(Sample const& sample) {
     return {u[0] * u[1], u[0] * u[2], u[0] * u[3], u[0], u[4] + kinetic, u[5], u[6], u[7], u[8]};
 }
 
-Fields forcing(Sample const& sample, bool const coupled) {
+Fields forcing(Sample const& sample, bool const coupled, double* tauSource) {
     auto const& u = sample.value;
     auto const& d = sample.derivative;
     auto const material = [&](int const field) {
@@ -39,7 +50,8 @@ Fields forcing(Sample const& sample, bool const coupled) {
     double const divV = d[1][1] + d[2][2] + d[3][3];
     Fields result;
     result[3] = material(0) + u[0] * divV;
-    result[4] = material(4) + (5.0 / 3.0) * u[4] * divV;
+    double thermal = material(4) + kGamma * u[4] * divV;
+    result[4] = thermal;
     for (int i = 0; i < 3; ++i) {
         double const v = u[1 + i];
         result[i] = v * result[3] + u[0] * material(1 + i) + (2.0 / 3.0) * d[1 + i][4];
@@ -85,9 +97,14 @@ Fields forcing(Sample const& sample, bool const coupled) {
             double const force = drag * u[5 + i] + advect * u[1 + i];
             result[i] -= force;
             result[5 + i] += force;
+            thermal += u[1 + i] * force;
         }
         result[4] -= power;
         result[8] += power;
+        thermal -= power;
+    }
+    if (tauSource) {
+        *tauSource = std::pow(u[4], 1 / kGamma - 1) * thermal / kGamma;
     }
     return result;
 }
