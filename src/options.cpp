@@ -7,6 +7,7 @@
  */
 
 #include <fstream>
+#include <stdexcept>
 
 #include <hpx/hpx.hpp>
 
@@ -54,6 +55,9 @@ bool processOptions(int argc, char* argv[]) {
             "length of grid edge in cells (default 64)")    //
         ("particleCount", po::value<size_t>(&(opts.particleCount))->default_value(10000),
             "number of particles (default 2000)")    //
+        ("restart", po::value<std::string>(&opts.restart), "resume from an HDF5 checkpoint")
+        ("checkpoint-interval", po::value<int>(&opts.checkpointInterval)->default_value(100),
+            "write HDF5 every N steps and at completion (0 disables checkpoints)")
         ("help", "produce help message");
     printf("Processing options\n");
     po::variables_map variableMap;
@@ -79,6 +83,9 @@ bool processOptions(int argc, char* argv[]) {
     if (success) {
         po::notify(variableMap);
     }
+    if (opts.checkpointInterval < 0) {
+        throw std::invalid_argument("--checkpoint-interval must be nonnegative");
+    }
     SHOW(configFile);
     SHOW(dualEnergyPressureSwitch);
     SHOW(dualEnergyUpdateSwitch);
@@ -87,6 +94,8 @@ bool processOptions(int argc, char* argv[]) {
     SHOW(totalMass);
     SHOW(gridLength);
     SHOW(particleCount);
+    SHOW(restart);
+    SHOW(checkpointInterval);
     setOptions(opts);
     return success;
 }

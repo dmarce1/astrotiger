@@ -1,6 +1,7 @@
 # astrotiger
 
-Build with GCC 13 or newer, CMake, HPX and HDF5 (C and C++). Set `HPX_DIR` to
+Build with GCC 13 or newer, CMake, HPX, HDF5 (C and C++) and Silo with its
+HDF5 driver (`libsilo-dev` on Debian/Ubuntu). Set `HPX_DIR` to
 the directory containing `HPXConfig.cmake` if HPX is outside the CMake search path.
 The manufactured solution study uses FFTW3 via pkg-config. Configure with
 `-DASTROTIGER_BUILD_MMS=OFF` to omit the study and its dependency.
@@ -37,6 +38,37 @@ For an offline build, set `FETCHCONTENT_SOURCE_DIR_GOOGLETEST` to a GoogleTest
 source checkout. Use `-DBUILD_TESTING=OFF` to skip the test dependency or
 `-DCMAKE_BUILD_TYPE=Debug` for AddressSanitizer and UndefinedBehaviorSanitizer
 on the test executables. CTest turns off APEX profiling during tests.
+
+## Visualization and restart
+
+The Sod driver writes `X.<cycle>.silo` initially and after each completed step.
+Open `X.visit` in VisIt to follow the series. Each snapshot contains one
+rectilinear mesh, the cycle and double-precision simulation time, and one
+zone-centered scalar per DG mode. For example, `rho_0` is the cell mean and
+`rho_1` is the next density coefficient. Higher modes are coefficients of the
+local polynomial. The viewer displays each coefficient separately.
+
+By default the driver writes `X.<cycle>.chk.h5` every 100 steps and on the last
+step. Use `--checkpoint-interval=0` to disable checkpoint writes. For example,
+run the following commands in a directory reserved for this simulation.
+
+```sh
+APEX_DISABLE=1 ./build/astrotiger --checkpoint-interval=25 --hpx:bind=none
+APEX_DISABLE=1 ./build/astrotiger --restart=X.25.chk.h5 --hpx:bind=none
+```
+
+Restart resumes at the saved cycle and time without reinitializing or limiting
+the solution. It rewrites the snapshot at that cycle and replaces later entries
+in `X.visit`. A fresh run starts a new series. Replaying a run can overwrite
+files with the same cycle numbers, so use a separate output directory to keep
+both runs.
+
+The custom HDF5 checkpoint stores a dataset per conserved field with shape
+`[mode, x, y, ...]`. Every mode uses the solver's native precision and cell
+order. Root attributes record the format version, field count, cell width,
+order, degree convention, quadrature rule, cycle and time. Restart requires
+matching metadata, field names, data types and dataset dimensions. The next
+step recomputes the CFL timestep and Runge–Kutta work arrays.
 
 ## Time-dependent manufactured solution
 
@@ -202,8 +234,8 @@ To visit a sub-box using its parent’s strides, call `forEach(inner, ...)`
 and use `outer.flatten(i)` inside the callback.
 `box.copyWithReversedAxes(first, last, output)` copies the row-major input to a
 separate buffer with the first axis varying fastest.
-HDF5 output uses this ordering for cell data. Both HDF5 and XMF label the
-modes of each field by consecutive integers starting at zero.
+Silo snapshots use `DB_COLMAJOR` to describe the solver's last-axis-fastest
+order. Neither visualization nor restart needs an axis reversal.
 
 `forEach` varies the last axis fastest. `revForEach` visits the points in reverse.
 `forEach(a, b, body)` pairs corresponding points of equal-shaped boxes.

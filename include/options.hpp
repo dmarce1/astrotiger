@@ -20,6 +20,8 @@ struct Options {
     double totalMass;                   // Mass in code units.
     int gridLength;                     // Cells along each axis.
     size_t particleCount;               // Requested number of particles.
+    std::string restart;                // HDF5 checkpoint to resume.
+    int checkpointInterval;             // Completed steps per checkpoint, or zero to disable.
 };
 
 Options const& getOptions();

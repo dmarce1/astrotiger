@@ -16,6 +16,11 @@ set(CXX_FLAGS  ${ALL_FLAGS} -march=native)
 # DEPENDENCIES
 # ------------------------------------------------------------------------------
 find_package(HDF5 REQUIRED COMPONENTS C CXX)
+find_path(SILO_INCLUDE_DIR silo.h REQUIRED)
+find_library(SILO_LIBRARY NAMES siloh5 silo REQUIRED)
+add_library(grid_io INTERFACE)
+target_include_directories(grid_io INTERFACE ${SILO_INCLUDE_DIR})
+target_link_libraries(grid_io INTERFACE HDF5::HDF5 ${SILO_LIBRARY})
 # CUDA-enabled HPX packages enable the CUDA language during discovery.
 list(APPEND CMAKE_SYSTEM_PROGRAM_PATH "/usr/local/cuda/bin")
 if(NOT DEFINED CMAKE_CUDA_STANDARD)
@@ -66,6 +71,7 @@ set(astrotiger_src
 
 set(astrotiger_header
    include/box.hpp
+   include/checkpoint.hpp
    include/constants.hpp
    include/container_arithmetic.hpp
    include/definitions.hpp
@@ -76,7 +82,6 @@ set(astrotiger_header
    include/eigenvalues.hpp
    include/euler_state.hpp
    include/face.hpp
-   include/hdf5.hpp
    include/hyper_subgrid.hpp
    include/indent.hpp
    include/matrix.hpp
@@ -88,6 +93,7 @@ set(astrotiger_header
    include/random.hpp
    include/real.hpp
    include/runge_kutta.hpp
+   include/silo_output.hpp
    include/simd.hpp
    include/sod_shock_tube.hpp
    include/symbolic.hpp
@@ -193,11 +199,11 @@ target_compile_options(dg_constants_benchmark PRIVATE -ffp-contract=off -ffuncti
 
 add_executable(subgrid_benchmark EXCLUDE_FROM_ALL benchmark/subgrid_benchmark.cpp src/util.cpp)
 target_compile_options(subgrid_benchmark PRIVATE ${CXX_FLAGS})
-target_link_libraries(subgrid_benchmark PRIVATE dg_transforms HPX::hpx HDF5::HDF5 ${ASTROTIGER_STACKTRACE_LIBRARY})
+target_link_libraries(subgrid_benchmark PRIVATE dg_transforms HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
 
 add_executable(radiation_diffusion benchmark/radiation_diffusion.cpp)
 target_compile_options(radiation_diffusion PRIVATE ${CXX_FLAGS})
-target_link_libraries(radiation_diffusion PRIVATE dg_transforms HPX::hpx HDF5::HDF5 ${ASTROTIGER_STACKTRACE_LIBRARY})
+target_link_libraries(radiation_diffusion PRIVATE dg_transforms HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
 
 option(ASTROTIGER_BUILD_MMS "Build the periodic manufactured solution study" ON)
 if(ASTROTIGER_BUILD_MMS)
@@ -209,11 +215,11 @@ if(ASTROTIGER_BUILD_MMS)
   add_executable(mms_convergence benchmark/mms_convergence.cpp
     src/radiation.cpp src/random.cpp src/constants.cpp)
   target_link_libraries(mms_convergence PRIVATE mms_problem dg_transforms HPX::hpx
-    HDF5::HDF5 ${ASTROTIGER_STACKTRACE_LIBRARY})
+    grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
   foreach(order RANGE 1 4)
     add_library(mms_order_${order} OBJECT src/mms_run.cpp)
     target_compile_definitions(mms_order_${order} PRIVATE MMS_ORDER=${order})
-    target_link_libraries(mms_order_${order} PRIVATE dg_transforms HPX::hpx HDF5::HDF5)
+    target_link_libraries(mms_order_${order} PRIVATE dg_transforms HPX::hpx grid_io)
     target_link_libraries(mms_convergence PRIVATE mms_order_${order})
   endforeach()
 endif()
@@ -225,7 +231,7 @@ add_hpx_executable(
   astrotiger
   DEPENDENCIES
     dg_transforms
-    HDF5::HDF5
+    grid_io
     ${ASTROTIGER_STACKTRACE_LIBRARY}
   SOURCES
     ${astrotiger_src}
@@ -266,7 +272,7 @@ if(BUILD_TESTING)
     src/random.cpp
     src/constants.cpp
   )
-  target_link_libraries(astrotiger_tests PRIVATE HPX::hpx HDF5::HDF5 ${ASTROTIGER_STACKTRACE_LIBRARY})
+  target_link_libraries(astrotiger_tests PRIVATE HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
   if(ASTROTIGER_BUILD_MMS)
     target_sources(astrotiger_tests PRIVATE tests/test_mms.cpp tests/test_imex.cpp)
     target_link_libraries(astrotiger_tests PRIVATE mms_problem)

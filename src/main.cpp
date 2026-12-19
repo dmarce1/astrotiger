@@ -1,7 +1,11 @@
 // Run the periodic Sod problem with the HPX DG solver.
 #include <algorithm>
+#include <cstdlib>
+#include <exception>
+#include <iostream>
 #include <memory>
 #include <numeric>
+#include <string>
 #include <type_traits>
 #include <vector>
 
@@ -12,7 +16,6 @@
 #include "hyper_subgrid.hpp"
 #include "octogrid.hpp"
 #include "options.hpp"
-#include "real.hpp"
 #include "runge_kutta.hpp"
 
 void testRadiation();
@@ -37,7 +40,7 @@ HPX_REGISTER_ACTION(GetFaceChildrenAction, getFaceChildrenAction);
 HPX_REGISTER_ACTION(RefineAction, refineAction);
 HPX_REGISTER_ACTION(SetAction, setAction);
 
-int hpx_main(int argc, char* argv[]) {
+int hpx_main(int argc, char* argv[]) try {
     printf("\nStarting\n");
     enableFPE();
     if (!processOptions(argc, argv)) {
@@ -45,14 +48,21 @@ int hpx_main(int argc, char* argv[]) {
     }
     printf("\nPrologue complete\n");
     RK const rk;
+    auto const& options = getOptions();
     SubgridType grid;
-    grid.initialize(initSodShockTube<T, kDimensions>);
-    grid.applyLimiter();
-    grid.output("X", 0, Real(0.0));
     T t = T(0);
     T tmax = T(.125);
     T dt;
     int iter = 0;
+    if (options.restart.empty()) {
+        grid.initialize(initSodShockTube<T, kDimensions>);
+        grid.applyLimiter();
+    } else {
+        auto const step = grid.readCheckpoint(options.restart);
+        t = step.time;
+        iter = step.cycle;
+    }
+    grid.output("X", iter, t, !options.restart.empty());
     while (t < tmax) {
         std::cout << "i = " << std::to_string(iter);
         std::cout << "  t = " << std::to_string(t);
@@ -64,10 +74,18 @@ int hpx_main(int argc, char* argv[]) {
         grid.endStep();
         iter++;
         t += dt;
+        if (options.checkpointInterval > 0 &&
+            (iter % options.checkpointInterval == 0 || t >= tmax)) {
+            grid.writeCheckpoint("X." + std::to_string(iter) + ".chk.h5", iter, t);
+        }
         grid.output("X", iter, t);
     }
     printf("\nStopping\n");
     return hpx::local::finalize();
+} catch (std::exception const& error) {
+    std::cerr << "AstroTiger: " << error.what() << '\n';
+    hpx::local::finalize();
+    return EXIT_FAILURE;
 }
 
 int main(int argc, char* argv[]) {

@@ -14,11 +14,12 @@
 #include <hpx/future.hpp>
 
 #include "box.hpp"
+#include "checkpoint.hpp"
 #include "container_arithmetic.hpp"
 #include "dg/dg_transforms.hpp"
 #include "euler_state.hpp"
 #include "face.hpp"
-#include "hdf5.hpp"
+#include "silo_output.hpp"
 #include "simd.hpp"
 
 template <typename V>
@@ -233,12 +234,20 @@ public:
             });
         }
     }
-    void output(char const* filenameBase, int timeStepNumber, Type const& time) {
-        std::string filename =
-            std::string(filenameBase) + "." + std::to_string(timeStepNumber) + ".h5";
-        writeHdf5<Type, kDimensionCount, kInteriorWidth, kModeCount, State, degree>(
-            filename, cellWidth_, np1State_, State<Type>::getFieldNames());
-        writeList(std::string(filenameBase) + ".visit", "!NBLOCKS 1\n", filename + ".xmf");
+    void output(std::string const& base, int cycle, double time, bool restart = false) const {
+        visualization::writeSilo<dimensionCount, interiorWidth>(
+            base, cycle, time, cellWidth_, np1State_, State<Type>::getFieldNames(), restart);
+    }
+    void writeCheckpoint(std::string const& filename, int cycle, double time) const {
+        checkpoint::transfer<true, dimensionCount, interiorWidth, modeCount, rule, degree>(
+            filename, cellWidth_, np1State_, State<Type>::getFieldNames(), {cycle, time});
+    }
+    checkpoint::Step readCheckpoint(std::string const& filename) {
+        // Stage into the existing step buffer so a failed read leaves the solution intact.
+        auto const step = checkpoint::transfer<false, dimensionCount, interiorWidth, modeCount,
+            rule, degree>(filename, cellWidth_, nState_, State<Type>::getFieldNames());
+        np1State_.swap(nState_);
+        return step;
     }
     // Public requests for m modes always return the first m volume modes.
     auto getBoundaryHandle(FaceType const face) const {
