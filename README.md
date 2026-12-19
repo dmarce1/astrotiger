@@ -86,13 +86,32 @@ each aggregate L2 rate to reach at least the requested order minus 0.5.
 | 3 | 2.887 | 2.999 | 2.938 |
 | 4 | 3.883 | 4.013 | 3.944 |
 
+## M1 interface flux
+
+Choose the solver at compile time with `RadiationState<T, dimensions, solver>`.
+The default is `RiemannSolver::hll`. As with Euler, pass the corresponding
+state template to `HyperSubgrid` to select a solver for all its faces.
+
+| State template | Solver |
+| --- | --- |
+| `RadiationStateLLF` | Local Lax–Friedrichs using the largest absolute M1 speed on either side |
+| `RadiationStateHLL` | HLL using the outer M1 waves |
+| `RadiationStateHLLC` | HLLC with a middle wave carrying transverse radiation flux |
+
+The HLLC flux follows [Melon Fuksman & Mignone (2019), §3.3, equations 43–55](https://arxiv.org/pdf/1903.10456#page=7).
+It matches radiation pressure and normal radiation velocity across the contact.
+The solver uses HLL for separating free-streaming beams, an indeterminate
+or out-of-bounds contact speed, or cell optical depth `tau > 1`. Each SIMD
+lane makes this choice independently.
+
 ## Optically thick radiation diffusion
 
-For cell optical depth `tau = chi * dx`, the M1 HLL solver multiplies the
+For cell optical depth `tau = chi * dx`, the M1 HLL and LLF solvers multiply the
 radiation energy jump by `1 / tau^2` when `tau > 1`. The DG pressure traces,
 signal speeds and jumps in the three flux components are unchanged. Pass
 the uniform depth to `grid.stageDerivative(dt, stage, tau)` or
-`grid.subStep(dt, stage, tau)`. Omitting it selects ordinary HLL.
+`grid.subStep(dt, stage, tau)`. Omitting it uses the selected solver with
+`tau = 0`.
 
 ```sh
 APEX_DISABLE=1 ./build/radiation_diffusion --hpx:bind=none > diffusion.csv

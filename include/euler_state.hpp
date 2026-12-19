@@ -11,13 +11,8 @@
 
 #include "container_arithmetic.hpp"
 #include "eigenvalues.hpp"
+#include "riemann_solver.hpp"
 #include "util.hpp"
-
-enum class RiemannSolver : int {
-    llf,    // Local Lax–Friedrichs flux.
-    hll,    // Two-wave Harten–Lax–van Leer flux.
-    hllc    // HLL with a resolved contact wave.
-};
 
 template <typename T, int dimensions, RiemannSolver riemannSolver = RiemannSolver::llf>
 struct EulerState : public std::array<T, 2 + dimensions> {
