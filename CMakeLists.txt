@@ -81,6 +81,8 @@ set(astrotiger_header
    include/definitions.hpp
    include/dg/dg_declarations.hpp
    include/dg/dg_layout.hpp
+   include/dg/dg_m1.hpp
+   include/dg/dg_m1_kernels.hpp
    include/dg/dg_tables.hpp
    include/dg/dg_transforms.hpp
    include/eigenvalues.hpp
@@ -167,6 +169,7 @@ endforeach()
 set(missing_sources)
 set(dg_headers
   "${PROJECT_SOURCE_DIR}/include/dg/dg_declarations.hpp"
+  "${PROJECT_SOURCE_DIR}/include/dg/dg_m1_kernels.hpp"
   "${PROJECT_SOURCE_DIR}/include/dg/dg_tables.hpp")
 foreach(file IN LISTS dg_sources dg_headers)
   if(NOT EXISTS "${file}")
@@ -208,6 +211,11 @@ target_compile_options(dg_benchmark PRIVATE ${CXX_FLAGS})
 add_executable(bernstein_minimum_benchmark EXCLUDE_FROM_ALL benchmark/bernstein_minimum.cpp)
 target_link_libraries(bernstein_minimum_benchmark PRIVATE dg_transforms)
 target_compile_options(bernstein_minimum_benchmark PRIVATE -ffp-contract=off)
+
+add_executable(m1_theta_benchmark EXCLUDE_FROM_ALL benchmark/m1_theta.cpp)
+target_include_directories(m1_theta_benchmark PRIVATE tests)
+target_link_libraries(m1_theta_benchmark PRIVATE dg_transforms)
+target_compile_options(m1_theta_benchmark PRIVATE -ffp-contract=off)
 
 add_executable(dg_constants_benchmark EXCLUDE_FROM_ALL benchmark/dg_constants.cpp)
 target_link_libraries(dg_constants_benchmark PRIVATE dg_transforms)
@@ -312,6 +320,7 @@ if(BUILD_TESTING)
     tests/test_dg.cpp
     tests/test_dg_basis.cpp
     tests/test_dg_lobatto.cpp
+    tests/test_dg_m1.cpp
   )
   target_compile_options(dg_tests PRIVATE -ffp-contract=off)
   add_executable(astrotiger_tests

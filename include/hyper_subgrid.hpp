@@ -18,6 +18,7 @@
 #include "box.hpp"
 #include "checkpoint.hpp"
 #include "container_arithmetic.hpp"
+#include "dg/dg_m1.hpp"
 #include "dg/dg_transforms.hpp"
 #include "euler_state.hpp"
 #include "face.hpp"
@@ -502,13 +503,28 @@ private:
         forEachSimd<Type>(kInterior, [&]<typename V>(auto const &point) {
             using std::experimental::all_of;
             using std::experimental::where;
-            using std::min;
             size_t const i = kInterior.flatten(point);
             auto const mean = radiationMean<V>(grid, i);
             if constexpr (kModeVolume > 1) {
-                constexpr int count = kSquareSize<kDimensionCount, kModeCount>;
-                std::array<std::array<V, count>, kFieldCount> net;
-                V theta(kOne);
+                auto const read = [&](int f, int m) {
+                    return m == 0 ? mean[f] : cell_simd::load<V>(grid[f][m], i);
+                };
+                auto const bound = dgM1MinimumTheta<V, kDimensionCount, kModeCount, degree>(read);
+                if (bound.interior) {
+                    return;
+                }
+                // Near a beam the two transforms can round in different directions.
+                // Recheck the scaled controls and transport nodes. Keep the mean
+                // in any lane that still fails either check.
+                V theta = bound.theta;
+                if (!all_of(theta == V(kOne))) {
+                    V const factor = theta;
+                    dg_detail::m1Controls<V, kDimensionCount, kModeCount, degree>(
+                        [&](int f, int m) { return m == 0 ? mean[f] : factor * read(f, m); },
+                        [&](auto const &control) {
+                            where(!control.realizable(), theta) = V(kZero);
+                        });
+                }
                 auto const scaled = [&](int field) {
                     auto modes = cell_simd::load<V>(grid[field], i);
                     for (int m = 1; m < kModeVolume; ++m) {
@@ -516,34 +532,6 @@ private:
                     }
                     return modes;
                 };
-                auto const transform = [&]() {
-                    for (int f = 0; f < kFieldCount; ++f) {
-                        DgModalKernels<V, kDimensionCount, kModeCount, degree>::legendre2Bernstein(
-                            scaled(f), net[f]);
-                    }
-                };
-                transform();
-                V const margin = std::sqrt(std::numeric_limits<Type>::epsilon()) * mean.getEnergy();
-                bool interior = true;
-                for (int j = 0; j < count; ++j) {
-                    auto const control = nodeState(net, j);
-                    if (!all_of(control.realizable(margin))) {
-                        interior = false;
-                        theta = min(theta, findPositivityPreservingTheta(mean, control));
-                    }
-                }
-                if (interior) {
-                    return;
-                }
-                // Near a beam the two transforms can round in different directions.
-                // Check the actual transport nodes too. Keep the mean in any lane
-                // where rescaling left an inadmissible control or trace.
-                if (!all_of(theta == V(kOne))) {
-                    transform();
-                    for (int j = 0; j < count; ++j) {
-                        where(!nodeState(net, j).realizable(), theta) = V(kZero);
-                    }
-                }
                 auto const nodes = volumeNodes<V>(scaled);
                 for (int q = 0; q < kNodeVolume; ++q) {
                     where(!nodeState(nodes, q).realizable(), theta) = V(kZero);

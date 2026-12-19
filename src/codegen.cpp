@@ -1538,6 +1538,150 @@ std::string generateOrder(int const order, std::string& declarations) {
     return source;
 }
 
+// Produce whole moment vectors in lockstep. Only the final axis consumes
+// the reflected controls directly. The earlier axes still need both signs.
+std::string generateM1Line(int order, int count, bool last) {
+    auto const width = std::to_string(order);
+    auto const matrix = bernsteinMatrix(order);
+    std::string code = "    template <typename Moment>\n    [[gnu::always_inline]] static ";
+    code += last ? "void finish(auto const &emit, " : "auto expand(";
+    for (int k = 0; k < count; ++k) {
+        code += (k ? ", " : "") + std::string("Moment const &x") + std::to_string(k);
+    }
+    code += ") {\n";
+    if (!last || order > 2) {
+        code += "        using T = typename Moment::value_type;\n";
+    }
+    code += "        std::array<Moment, " + width + "> line;\n";
+    indent++;
+    indent++;
+    std::vector<std::string> line;
+    for (int k = 0; k < order; ++k) {
+        line.push_back("line[" + std::to_string(k) + "][f]");
+    }
+    std::string body = indent + "for (size_t f = 0; f < x0.size(); ++f) {\n";
+    indent++;
+    for (int k = 0; k < count; ++k) {
+        body += indent + line[modeSlot(k, order)] + " = x" + std::to_string(k) + "[f];\n";
+    }
+    body += last ? synthesizeParity(line, matrix, count) : synthesizeLine(line, matrix, count, true);
+    indent--;
+    body += indent + "}\n";
+    if (body.find('@') != std::string::npos) {
+        code += indent + "using Scalar = typename ElementType<T>::type;\n";
+        code += indent + "using std::fma;\n";
+    }
+    code += getConstant.emit(body);
+    if (last) {
+        for (int i = 0; i < order / 2; ++i) {
+            auto const even = "line[" + std::to_string(i) + "]";
+            auto const odd = "line[" + std::to_string(order - i - 1) + "]";
+            for (auto const sign : {" - ", " + "}) {
+                code += indent + "{\n";
+                indent++;
+                code += indent + "Moment control;\n";
+                code += indent + "for (size_t f = 0; f < x0.size(); ++f) {\n";
+                code += indent + "    control[f] = " + even + "[f]" + sign + odd + "[f];\n";
+                code += indent + "}\n";
+                code += indent + "emit(control);\n";
+                indent--;
+                code += indent + "}\n";
+            }
+        }
+        if (order % 2) {
+            code += indent + "emit(line[" + std::to_string(order / 2) + "]);\n";
+        }
+    } else {
+        code += indent + "return line;\n";
+    }
+    indent--;
+    indent--;
+    return code + "    }\n\n";
+}
+
+// Total-degree modes shrink to a graded suffix after each axis. Broadcast
+// constant lines without duplicating their storage or reloading the input.
+std::string generateM1Total(int dimensions, int order) {
+    std::string code = "    static void total(std::integral_constant<int, " +
+        std::to_string(dimensions) + ">, auto const &read, auto const &emit) {\n";
+    using Modes = std::map<std::vector<int>, std::string>;
+    Modes modes;
+    for (auto const &powers : modePowers(dimensions, order)) {
+        modes.emplace(powers, "read(" + std::to_string(modes.size()) + ")");
+    }
+    indent++;
+    indent++;
+    for (int axis = 0; axis < dimensions; ++axis) {
+        int const remaining = dimensions - axis - 1;
+        auto const id = std::to_string(axis);
+        Modes next;
+        for (auto const &suffix : modePowers(remaining, order)) {
+            int const count = order - std::accumulate(suffix.begin(), suffix.end(), 0);
+            auto powers = suffix;
+            powers.insert(powers.begin(), 0);
+            auto const name = "a" + id + "_" + std::to_string(next.size());
+            if (count == 1) {
+                if (axis == 0) {
+                    code += indent + "auto const " + name + " = " + modes.at(powers) + ";\n";
+                }
+                next.emplace(suffix, axis == 0 ? name : modes.at(powers));
+                continue;
+            }
+            code += indent + (remaining ? "auto const " + name + " = expand(" : "finish(emit, ");
+            for (int k = 0; k < count; ++k) {
+                powers.front() = k;
+                code += (k ? ", " : "") + modes.at(powers);
+            }
+            code += ");\n";
+            next.emplace(suffix, name + "[i" + id + "]");
+        }
+        if (remaining) {
+            modes = std::move(next);
+            code += indent + "for (int i" + id + " = 0; i" + id + " < " +
+                std::to_string(order) + "; ++i" + id + ") {\n";
+            indent++;
+        }
+    }
+    for (int i = 1; i < dimensions; ++i) {
+        indent--;
+        code += indent + "}\n";
+    }
+    indent--;
+    indent--;
+    return code + "    }\n";
+}
+
+std::string generateM1Kernels() {
+    variant = {"Scalar", "T", false};
+    std::string code = banner + R"(#pragma once
+
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <type_traits>
+
+#include "container_arithmetic.hpp"
+
+namespace dg_detail {
+
+template <int order>
+struct M1Bernstein;
+
+)";
+    for (int n = 2; n <= kMaxOrder; ++n) {
+        code += "template <>\nstruct M1Bernstein<" + std::to_string(n) + "> {\n";
+        for (int count = 2; count <= n; ++count) {
+            code += generateM1Line(n, count, false);
+        }
+        code += generateM1Line(n, n, true);
+        for (int d = 1; d <= 4; ++d) {
+            code += generateM1Total(d, n);
+        }
+        code += "};\n\n";
+    }
+    return code + "}    // namespace dg_detail\n";
+}
+
 std::string generateMinimumFile() {
     std::string source = banner + R"(#include <algorithm>
 #include <cmath>
@@ -1667,6 +1811,7 @@ template <typename T, int dimensions, int order, Quadrature rule = Quadrature::g
 struct DgKernels;
 
 )";
+    toFile(generateM1Kernels(), outputDir / "include/dg/dg_m1_kernels.hpp");
     generateVariants(outputDir, "float", packed, declarations);
     generateVariants(outputDir, "double", packed, declarations);
     declarations.pop_back();
