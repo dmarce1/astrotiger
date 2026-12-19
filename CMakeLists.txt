@@ -92,6 +92,7 @@ set(astrotiger_header
    include/radiation_state.hpp
    include/random.hpp
    include/real.hpp
+   include/riemann_solver.hpp
    include/runge_kutta.hpp
    include/silo_output.hpp
    include/simd.hpp

@@ -8,6 +8,7 @@
 #include <hpx/hpx_init.hpp>
 
 #include "hyper_subgrid.hpp"
+#include "radiation_state.hpp"
 #include "runge_kutta.hpp"
 
 namespace {
@@ -155,6 +156,22 @@ void checkConservation() {
     }
 }
 
+void checkStationaryRadiationContact() {
+    using Mesh = HyperSubgrid<double, 2, kWidth, 1, Rk1Stage1<double>, RadiationStateHLLC>;
+    using State = Mesh::State<double>;
+    Mesh grid;
+    // Both traces have zero normal velocity and radiation pressure 3.
+    grid.initialize(
+        [](auto const& x) { return x[0] < 0.5 ? State({0, 8, 13}) : State({0, 0, 9}); });
+    auto const dt = grid.beginStep();
+    auto const& increment = grid.subStep(dt, 0, 0.5);
+    for (auto const& field : increment) {
+        for (double value : field[0]) {
+            EXPECT_NEAR(value, 0.0, 1e-13);
+        }
+    }
+}
+
 // Translating a periodic problem moves the same data between full packs, row
 // tails and ghost layers. Check all modes after limiting and flux updates.
 void checkShiftedStep() {
@@ -212,6 +229,7 @@ TEST(Subgrid, PeriodicRungeKuttaStepsPreserveUniformFlowAndConserveSodTotals) {
         checkTensorLimiter<Quadrature::gaussLobatto>();
         checkPeriodicPadding();
         checkConservation();
+        checkStationaryRadiationContact();
         checkShiftedStep();
         return hpx::local::finalize();
     };
