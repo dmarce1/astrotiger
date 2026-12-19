@@ -44,15 +44,17 @@ TEST(Mms, PeriodicProfileHasAnalyticSpaceTimeDerivatives) {
 }
 
 // In the time direction the conserved state itself is the flux.
-mms::Fields spaceTimeFlux(mms::Sample const& sample, int const d) {
+mms::Fields spaceTimeFlux(mms::Sample const& sample, int const d, double& tauFlux) {
     auto const u = mms::conserved(sample);
+    tauFlux = std::pow(sample.value[4], 1 / mms::kGamma);
     if (d == 0) {
         return u;
     }
-    EulerState<double, 3> const gas({u[0], u[1], u[2], u[3], u[4]});
+    EulerState<double, 3> const gas({u[0], u[1], u[2], u[3], u[4], tauFlux});
     RadiationState<double, 3> const radiation({u[5], u[6], u[7], u[8]});
     auto const g = gas.flux(d - 1);
     auto const r = radiation.flux(d - 1);
+    tauFlux = g.getTau();
     return {g[0], g[1], g[2], g[3], g[4], r[0], r[1], r[2], r[3]};
 }
 
@@ -62,17 +64,24 @@ TEST(Mms, ForcingMatchesEulerAndM1FluxDifferencesWithAndWithoutExchange) {
              Point{0.64, 0.75, 0.51, 0.09}}) {
         SCOPED_TRACE(point[0]);
         mms::Fields residual{};
+        double tauResidual = 0;
         for (int d = 0; d < 4; ++d) {
-            auto const plus = spaceTimeFlux(sampleAt(profile, point, d, kStep), d);
-            auto const minus = spaceTimeFlux(sampleAt(profile, point, d, -kStep), d);
+            double tauPlus, tauMinus;
+            auto const plus = spaceTimeFlux(sampleAt(profile, point, d, kStep), d, tauPlus);
+            auto const minus = spaceTimeFlux(sampleAt(profile, point, d, -kStep), d, tauMinus);
+            tauResidual += (tauPlus - tauMinus) / (2 * kStep);
             for (size_t f = 0; f < residual.size(); ++f) {
                 residual[f] += (plus[f] - minus[f]) / (2 * kStep);
             }
         }
         auto const sample = sampleAt(profile, point, 0, 0);
-        auto const forcing = mms::forcing(sample, false);
-        auto const coupled = mms::forcing(sample, true);
-        auto const source = mms::exchange(mms::conserved(sample));
+        double tauForcing, tauCoupled, tauRate;
+        double const tau = std::pow(sample.value[4], 1 / mms::kGamma);
+        auto const forcing = mms::forcing(sample, false, &tauForcing);
+        auto const coupled = mms::forcing(sample, true, &tauCoupled);
+        auto const source = mms::exchange(mms::conserved(sample), &tau, &tauRate);
+        EXPECT_NEAR(tauForcing, tauResidual, 2e-9);
+        EXPECT_NEAR(tauCoupled + tauRate, tauForcing, 1e-14);
         for (size_t f = 0; f < residual.size(); ++f) {
             SCOPED_TRACE(f);
             EXPECT_NEAR(forcing[f], residual[f], 2e-9);

@@ -127,6 +127,38 @@ factor `sin(q)/q` for `q = 2 pi / 16`. The later decay ratio approaches
 its square, 0.949641, because both the gradient and divergence use that
 difference.
 
+## Dual energy
+
+Following [Marcello et al. (2021), equations 9–13](https://arxiv.org/pdf/2101.08226#page=3),
+Euler states store the entropy tracer `tau = e^(1/gamma)` after total gas
+energy `eg`. Here `e` is thermal energy per unit volume and the Euler solver
+uses `gamma = 5/3`. Initialize the tracer from the known thermal energy
+before adding kinetic energy, especially in cold, fast flows.
+
+```cpp
+state.setTau(state.entropyTracer(e));
+state.setEnergy(e + kinetic);
+```
+
+The fluxes are `tau * v` and `(eg + p) * v`. Write `r = eg - |m|²/(2 rho)`.
+The two existing switches control separate decisions.
+
+* `--dualEnergyPressureSwitch=0.001` selects `p = (gamma - 1) tau^gamma`
+  when `r <= dualEnergyPressureSwitch * eg`. Otherwise the pressure is
+  `(gamma - 1) r`. Fluxes, signal speeds and characteristic limiting use
+  this same choice independently at each state.
+* `--dualEnergyUpdateSwitch=0.1` replaces the advected tracer with
+  `r^(1/gamma)` where `r > dualEnergyUpdateSwitch * Emax` at the end of
+  the full Runge–Kutta step. The DG solver uses the maximum of the local
+  nodal energy and the cell means in the periodic `3^D` neighborhood,
+  including the center, edges and corners. It projects the resulting nodal
+  tracer onto the DG basis. This step leaves all gas energy modes intact.
+
+With limiting enabled, the limiter checks tracer positivity at the same
+points as density. After projection, it bounds the sum of the absolute
+higher tracer coefficients by the mean since each Legendre product has
+magnitude at most one. Output includes the tracer modes `tau_0`, `tau_1`, etc.
+
 ## Implicit gas–radiation exchange
 
 `solveImplicitRadiation` takes `uR = (F/c, Er)` and `uG = (rho v, Eg)`.
@@ -153,6 +185,14 @@ scattering coefficient are inverse code lengths. The other choices are
 `shockOpacities(rho)`, `sphereOpacities(rho, absorptionFraction)`,
 `kGaussianOpacities` and `kMarshakOpacities`. The Marshak benchmark
 prescribes stationary matter and linear emission.
+
+Pass `&tau` after `dt` for dual-energy exchange. As in OctoTiger's radiation
+step, the input uses `tau^gamma` when the thermal residual is below
+`dualEnergyUpdateSwitch * eg`. On return, the tracer is reset from the
+updated thermal residual, using the solver's separately evolved heat when
+the residual falls below `dualEnergyPressureSwitch * eg`. The manufactured
+solution includes tracer forcing and exchange while retaining the original
+nine physical fields in its error norms.
 
 ## Euler interface flux
 
@@ -479,9 +519,11 @@ auto const reconstructed = system.char2con(waves);
 
 `system.speeds[i]` and `mean.eigenvalues(axis)[i]` give the speed of
 `waves[i]` in nondecreasing order. Euler starts with the minus acoustic
-wave, followed by the `D-1` shear waves, the contact wave and the plus
-acoustic wave. Shear and contact share the normal velocity, so only three
-speeds are stored. The direct projection
+wave, followed by the `D-1` shear waves, the contact wave, an extra
+advected wave and the plus acoustic wave. All interior waves share the
+normal velocity, so only three speeds are stored. The extra wave carries
+the independent tracer jump when pressure comes from total energy and
+the independent energy jump when pressure comes from the tracer. The direct projection
 uses the [ideal-gas jump decomposition in Gkeyll, equation 4](https://gkeyll.readthedocs.io/en/latest/dev/euler-eigensystem.html)
 with AstroTiger's momentum-first ordering.
 

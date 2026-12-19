@@ -11,6 +11,7 @@
 #include "constants.hpp"
 #include "container_arithmetic.hpp"
 #include "radiation.hpp"
+#include "radiation_exchange.hpp"
 #include "radiation_state.hpp"
 #include "random.hpp"
 
@@ -234,12 +235,27 @@ bool causal(T const Er, Vector const& F) {
 }    // namespace
 
 int solveImplicitRadiation(std::array<T, kDimensions + 1>& uR, std::array<T, kDimensions + 1>& uG,
-    T const rho, T const mu, T const kappa, T const chi, T const gamma, T const dt) {
-    return solveImplicitRadiation(uR, uG, rho, mu, Opacities{kappa, chi, 0}, gamma, dt);
+    T const rho, T const mu, T const kappa, T const chi, T const gamma, T const dt, T* tau) {
+    return solveImplicitRadiation(uR, uG, rho, mu, Opacities{kappa, chi, 0}, gamma, dt, tau);
 }
 
 int solveImplicitRadiation(std::array<T, kDimensions + 1>& uR, std::array<T, kDimensions + 1>& uG,
-    T const rho, T const mu, Opacities const opacity, T const gamma, T const dt) {
+    T const rho, T const mu, Opacities const opacity, T const gamma, T const dt, T* tau) {
+    T thermal;
+    int const n = solveImplicitRadiationStage(uR, uG, rho, mu, opacity, gamma, dt, tau, thermal);
+    if (tau && dt != 0 && (opacity.kappa != 0 || opacity.chi != 0)) {
+        T const kinetic = 0.5 / rho * (sqr(uG[0]) + sqr(uG[1]) + sqr(uG[2]));
+        T const residual = uG[kDimensions] - kinetic;
+        if (residual >= getOptions().dualEnergyPressureSwitch * uG[kDimensions]) {
+            thermal = residual;
+        }
+        *tau = std::pow(std::max(thermal, 0.0), 1 / gamma);
+    }
+    return n;
+}
+
+int solveImplicitRadiationStage(std::array<T, 4>& uR, std::array<T, 4>& uG, T const rho,
+    T const mu, Opacities const opacity, T const gamma, T const dt, T const* tau, T& thermal) {
     if (!(rho > 0 && mu > 0 && gamma > 1 && dt >= 0 && opacity.kappa >= 0 &&
             opacity.chi >= opacity.scattering && opacity.scattering >= 0)) {
         THROW("Invalid implicit radiation parameters");
@@ -254,7 +270,8 @@ int solveImplicitRadiation(std::array<T, kDimensions + 1>& uR, std::array<T, kDi
         eqs.beta0[d] = uG[d] / (rho * cons.c);
     }
     T const beta2 = dot(eqs.beta0, eqs.beta0);
-    eqs.eps0 = (uG[kDimensions] - 0.5 * rhoC2 * beta2) / rhoC2;
+    thermal = radiationThermalEnergy(uG[kDimensions], 0.5 * rhoC2 * beta2, tau, gamma);
+    eqs.eps0 = thermal / rhoC2;
     if (!(eqs.er0 > 0 && eqs.eps0 > 0 && beta2 < 1 && causal(eqs.er0, eqs.f0))) {
         THROW("Invalid initial implicit radiation state");
     }
@@ -285,7 +302,8 @@ int solveImplicitRadiation(std::array<T, kDimensions + 1>& uR, std::array<T, kDi
         uR[d] = F;
     }
     T const Er = y.Er * rhoC2;
-    uG[kDimensions] = opacity.marshak ? y.eps * rhoC2 : uG[kDimensions] - (Er - uR[kDimensions]);
+    thermal = y.eps * rhoC2;
+    uG[kDimensions] = opacity.marshak ? thermal : uG[kDimensions] - (Er - uR[kDimensions]);
     uR[kDimensions] = Er;
     return n;
 }

@@ -6,6 +6,7 @@
  *      Author: dmarce1
  */
 
+#include <cmath>
 #include <fstream>
 
 #include <hpx/hpx.hpp>
@@ -20,15 +21,8 @@ static void show(char const*, size_t);
 static void show(char const*, double);
 static void show(char const*, std::string);
 static void setOptions(Options const& opts);
-Options const& getOptions();
-
-static Options globalOptions;
 
 HPX_PLAIN_ACTION(setOptions);
-
-Options const& getOptions() {
-    return globalOptions;
-}
 
 bool processOptions(int argc, char* argv[]) {
     namespace po = hpx::program_options;
@@ -39,11 +33,13 @@ bool processOptions(int argc, char* argv[]) {
         ("configFile", po::value<std::string>(&(opts.configFile))->default_value(""),
             "configuration file")    //
         ("dualEnergyPressureSwitch",
-            po::value<double>(&(opts.dualEnergyPressureSwitch))->default_value(0.001),
-            "dual energy pressure switch (default 0.001)")    //
+            po::value<double>(&opts.dualEnergyPressureSwitch)
+                ->default_value(opts.dualEnergyPressureSwitch),
+            "recover pressure from tau at or below this thermal energy fraction")    //
         ("dualEnergyUpdateSwitch",
-            po::value<double>(&(opts.dualEnergyUpdateSwitch))->default_value(0.1),
-            "dual energy update switch (default 0.1)")    //
+            po::value<double>(&opts.dualEnergyUpdateSwitch)
+                ->default_value(opts.dualEnergyUpdateSwitch),
+            "refresh tau above this fraction of the neighborhood maximum energy")    //
         ("fluidGamma", po::value<double>(&(opts.fluidGamma))->default_value(5.0 / 3.0),
             "fluid gamma (default 5.0 / 3.0)")    //
         ("gridScale", po::value<double>(&(opts.gridScale))->default_value(1.0),
@@ -78,6 +74,12 @@ bool processOptions(int argc, char* argv[]) {
     }
     if (success) {
         po::notify(variableMap);
+    }
+    if (!(opts.dualEnergyPressureSwitch >= 0 && opts.dualEnergyUpdateSwitch >= 0 &&
+            std::isfinite(opts.dualEnergyPressureSwitch) &&
+            std::isfinite(opts.dualEnergyUpdateSwitch))) {
+        std::cerr << "Dual energy switches must be finite and nonnegative.\n";
+        return false;
     }
     SHOW(configFile);
     SHOW(dualEnergyPressureSwitch);

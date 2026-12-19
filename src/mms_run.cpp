@@ -25,11 +25,11 @@ struct Sources {
     using Row = std::array<std::valarray<double>, kModeSize<3, order>>;
     std::array<Row const*, 9> state{};
     std::array<Row*, 9> increment{};
+    Row* tauIncrement = nullptr;
 
     using RK = ImexRungeKutta<order>;
-    // Store just the four radiation increments. Gas receives the opposite
-    // impulse and work, and exchange leaves the mass unchanged.
-    std::vector<std::array<Row, 4>> radiation;
+    // Gas receives opposite impulse and work. Only the tracer needs a separate rate.
+    std::vector<std::array<Row, 5>> exchangeIncrements;
     ImplicitExchange const implicitExchange;
 
     struct Phase {
@@ -44,8 +44,8 @@ struct Sources {
     Sources(int const width, Mode const mode)
       : width(width) {
         if (mode == Mode::coupled && order > 1) {
-            radiation.resize(RK::stageCount());
-            for (auto& stage : radiation) {
+            exchangeIncrements.resize(RK::stageCount());
+            for (auto& stage : exchangeIncrements) {
                 for (auto& field : stage) {
                     for (auto& row : field) {
                         row.resize(width * width * width);
@@ -63,7 +63,12 @@ struct Sources {
     }
 
     void bind(int const offset, auto const& values, auto& rhs) {
-        for (int f = 0; f < values.fieldCount(); ++f) {
+        // Keep the original physical-field norms independent of the auxiliary tracer.
+        constexpr bool hasTau = requires { rhs.getTau(); };
+        if constexpr (hasTau) {
+            tauIncrement = &rhs.getTau();
+        }
+        for (int f = 0; f < values.fieldCount() - int(hasTau); ++f) {
             state[offset + f] = &values[f];
             increment[offset + f] = &rhs[f];
         }
@@ -77,7 +82,7 @@ struct Sources {
             for (int f = 0; f < 9; ++f) {
                 u[f] = (f < 5 ? gas[f] : rad[f - 5])[0][cell];
             }
-            implicitExchange(u, dt);
+            implicitExchange(u, dt, &gas.getTau()[0][cell]);
             for (int f = 0; f < 9; ++f) {
                 (f < 5 ? gas[f] : rad[f - 5])[0][cell] = u[f];
             }
@@ -88,10 +93,13 @@ struct Sources {
         if (weight != 0) {
             for (int f = 0; f < 4; ++f) {
                 for (int m = 0; m < kModeSize<3, order>; ++m) {
-                    auto const correction = weight * radiation[stage][f][m];
+                    auto const correction = weight * exchangeIncrements[stage][f][m];
                     rad[f][m] += correction;
                     gas[f == 3 ? 4 : f][m] -= correction;
                 }
+            }
+            for (int m = 0; m < kModeSize<3, order>; ++m) {
+                gas.getTau()[m] += weight * exchangeIncrements[stage][4][m];
             }
         }
     }
@@ -104,29 +112,30 @@ struct Sources {
         for (int j = 0; j < stage; ++j) {
             applyExchange(gas, rad, j, RK::implicitA(stage, j) - RK::a(stage, j));
         }
-        auto& rhs = radiation[stage];
+        auto& rhs = exchangeIncrements[stage];
         hpx::experimental::for_loop(hpx::execution::par, 0, width * width * width, [&](int cell) {
             std::array<std::array<double, kNodes>, 9> nodes;
             for (int f = 0; f < 9; ++f) {
                 auto const& row = f < 5 ? gas[f] : rad[f - 5];
                 nodes[f] = dgSynthesize<double, 3, order>(cell_simd::load<double>(row, cell));
             }
+            auto const tau =
+                dgSynthesize<double, 3, order>(cell_simd::load<double>(gas.getTau(), cell));
             for (int q = 0; q < kNodes; ++q) {
                 Fields u;
                 for (int f = 0; f < 9; ++f) {
                     u[f] = nodes[f][q];
                 }
-                if (diagonal != 0) {
-                    implicitExchange(u, diagonal * dt);
-                }
                 // Evaluate the rate at the solved state. Dividing a small
                 // difference by the diagonal step would amplify solver error.
-                auto const rate = exchange(u);
+                double tauRate;
+                auto const rate = implicitExchange.stageRate(u, diagonal * dt, tau[q], tauRate);
                 for (int f = 0; f < 4; ++f) {
                     nodes[f][q] = dt * rate[5 + f];
                 }
+                nodes[4][q] = dt * tauRate;
             }
-            for (int f = 0; f < 4; ++f) {
+            for (int f = 0; f < 5; ++f) {
                 auto const delta = dgAnalyze<double, 3, order>(nodes[f]);
                 cell_simd::store(rhs[f], cell, delta);
             }
@@ -142,6 +151,7 @@ struct Sources {
         Phase const t(time);
         hpx::experimental::for_loop(hpx::execution::par, 0, width * width * width, [&](int cell) {
             std::array<std::array<double, kNodes>, 9> nodes;
+            std::array<double, kNodes> tauSource;
             int const i = (cell / width / width) * order;
             int const j = (cell / width % width) * order;
             int const k = (cell % width) * order;
@@ -151,26 +161,36 @@ struct Sources {
                 auto const& z = phase[k + q % order];
                 auto const sample = profile.evaluate({t.cosine, x.cosine, y.cosine, z.cosine},
                     {t.sine, x.sine, y.sine, z.sine});
-                auto const source = forcing(sample, mode == Mode::coupled);
+                auto const source = forcing(sample, mode == Mode::coupled,
+                    tauIncrement ? &tauSource[q] : nullptr);
                 for (int f = first; f < end; ++f) {
                     nodes[f][q] = source[f];
                 }
             }
-            for (int f = first; f < end; ++f) {
-                auto const modes = dgAnalyze<double, 3, order>(nodes[f]);
+            auto const addSource = [&](Row& row, auto const& values) {
+                auto const modes = dgAnalyze<double, 3, order>(values);
                 for (int m = 0; m < kModeSize<3, order>; ++m) {
-                    (*increment[f])[m][cell] += dt * modes[m];
+                    row[m][cell] += dt * modes[m];
                 }
+            };
+            for (int f = first; f < end; ++f) {
+                addSource(*increment[f], nodes[f]);
+            }
+            if (tauIncrement) {
+                addSource(*tauIncrement, tauSource);
             }
         });
         // Orders 2-4 share final weights and can combine both increments.
         if (mode == Mode::coupled && order > 1) {
             for (int f = 0; f < 4; ++f) {
                 for (int m = 0; m < kModeSize<3, order>; ++m) {
-                    auto const& delta = radiation[stage][f][m];
+                    auto const& delta = exchangeIncrements[stage][f][m];
                     (*increment[5 + f])[m] += delta;
                     (*increment[f == 3 ? 4 : f])[m] -= delta;
                 }
+            }
+            for (int m = 0; m < kModeSize<3, order>; ++m) {
+                (*tauIncrement)[m] += exchangeIncrements[stage][4][m];
             }
         }
     }
@@ -186,8 +206,10 @@ Result evolve(Profile const& profile, Mode const mode, double const finalTime) {
     if (mode != Mode::radiation) {
         gas = std::make_unique<Gas>();
         gas->initialize([&](auto const& x) {
-            auto const u = conserved(profile(x, 0));
-            return EulerStateHLLC<double, 3>({u[0], u[1], u[2], u[3], u[4]});
+            auto const sample = profile(x, 0);
+            auto const u = conserved(sample);
+            using Euler = EulerStateHLLC<double, 3>;
+            return Euler({u[0], u[1], u[2], u[3], u[4], Euler::entropyTracer(sample.value[4])});
         });
     }
     if (mode != Mode::hydro) {

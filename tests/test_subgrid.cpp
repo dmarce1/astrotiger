@@ -40,6 +40,7 @@ void checkUniformStep() {
     state.setDensity(1.0);
     state.setMomentum(0, 0.3);
     state.setEnergy(2.0);
+    state.setTau(state.entropyTracer(state.energyResidual(T(1))));
     grid.initialize([&](auto const&) { return state; });
     auto const dt = grid.beginStep();
     ASSERT_GT(dt, 0);
@@ -127,6 +128,90 @@ void checkPeriodicPadding() {
     }
 }
 
+void checkColdAdvection() {
+    Grid<1, 1> grid;
+    grid.initialize([](auto const& x) {
+        // E == K throughout. All characteristics point to the right.
+        return EulerStateHLLC<double, 1>({64.0, 1.0, 2048.0, x[0] < 0.5 ? 1.0 : 2.0});
+    });
+    double const speed = 64 + std::sqrt(10.0 / 9 * std::pow(2.0, 5.0 / 3));
+    EXPECT_NEAR(grid.beginStep(), 0.25 / speed, 1e-16);
+    grid.subStep(0.125 / 64, 0);
+    auto const& result = grid.endStep();
+    std::array<double, kWidth> const expected{1.5, 1.0, 1.5, 2.0};
+    double energy = 0;
+    for (int i = 0; i < kWidth; ++i) {
+        EXPECT_NEAR(result.getTau()[0][i], expected[i], 1e-14);
+        energy += result.getEnergy()[0][i];
+    }
+    EXPECT_NEAR(energy, 8192, 2e-12);
+}
+
+void checkFastContact() {
+    // At this velocity the unit thermal energy rounds out of the total.
+    constexpr double speed = 0x1p28;
+    Grid<2, 3> grid;
+    grid.initialize([](auto const& x) {
+        double const rho = x[0] < 0.5 ? 1.0 : 0.5;
+        double const energy = 0.5 * rho * speed * speed + 1.0;
+        return EulerStateHLLC<double, 2>({rho * speed, 0, rho, energy, 1.0});
+    });
+    grid.applyLimiter();
+    for (int step = 0; step < 4; ++step) {
+        double const dt = 0.5 * grid.beginStep();
+        ASSERT_GT(dt, 0);
+        for (int stage = 0; stage < 3; ++stage) {
+            grid.subStep(dt, stage);
+        }
+        grid.endStep();
+    }
+    auto const& result = grid.state();
+    EXPECT_GT(result.getDensity()[0][2 * kWidth], 0.5);
+    for (size_t i = 0; i < kWidth * kWidth; ++i) {
+        EXPECT_NEAR(result.getTau()[0][i], 1.0, 2e-13);
+        EXPECT_NEAR(result.getEnergy()[0][i] / (0.5 * speed * speed),
+            result.getDensity()[0][i], 2e-13);
+    }
+}
+
+void checkEntropyNeighborhood() {
+    Grid<3, 1> grid;
+    grid.initialize([](auto const& x) {
+        bool const hot = x[0] < 0.25 && x[1] < 0.25 && x[2] < 0.25;
+        return EulerStateHLLC<double, 3>({0, 0, 0, 1, hot ? 10.0 : 1.0, 2.0});
+    });
+    grid.beginStep();
+    grid.subStep(0.0, 0);
+    EXPECT_EQ(grid.state().getTau()[0][0], 2.0);
+    auto const& result = grid.endStep();
+    for (int i = 0; i < 64; ++i) {
+        // The periodic corner at (3,3,3) must also see the hot origin.
+        bool const neighbor = i / 16 != 2 && i / 4 % 4 != 2 && i % 4 != 2;
+        double const expected = i == 0 ? std::pow(10.0, 0.6) : neighbor ? 2.0 : 1.0;
+        EXPECT_NEAR(result.getTau()[0][i], expected, 2e-15) << i;
+        EXPECT_EQ(result.getEnergy()[0][i], i == 0 ? 10.0 : 1.0);
+    }
+}
+
+void checkEntropyModes() {
+    Grid<1, 2> grid;
+    grid.initialize([](auto const& x) {
+        return EulerStateHLLC<double, 1>({0, 1, 1 + x[0], 3});
+    });
+    grid.beginStep();
+    for (int stage = 0; stage < 2; ++stage) {
+        grid.subStep<false>(0.0, stage);
+    }
+    auto const& result = grid.endStep<false>();
+    for (int i = 0; i < kWidth; ++i) {
+        auto const tau = dgSynthesize<double, 1, 2>(cell_simd::load<double>(result.getTau(), i));
+        for (int q = 0; q < 2; ++q) {
+            double const x = (i + 0.5 + 0.5 * getQuadraturePoint<double, 1, 2>(q)[0]) / kWidth;
+            EXPECT_NEAR(tau[q], std::pow(1 + x, 0.6), 2e-15);
+        }
+    }
+}
+
 void checkConservation() {
     using Mesh = Grid<2, 3>;
     Mesh grid;
@@ -134,7 +219,8 @@ void checkConservation() {
     grid.applyLimiter();
     auto const totals = [&grid]() {
         auto const cells = grid.createSinglePaddedSubgrid(Face<2>(0, +1));
-        std::array<double, EulerStateHLLC<double, 2>::fieldCount()> sum{};
+        // Shock heating resets the tracer. Mass, momentum and energy remain conservative.
+        std::array<double, EulerStateHLLC<double, 2>::fieldCount() - 1> sum{};
         for (size_t field = 0; field < sum.size(); ++field) {
             for (int i = 0; i < kWidth * kWidth; ++i) {
                 sum[field] += cells[field][0][i];
@@ -169,6 +255,7 @@ void checkShiftedStep() {
             state.setDensity(1.0 + 0.02 * ((3 * i + j) % 7));
             state.setMomentum({0.03 * (j - 4), 0.02 * (i - 3)});
             state.setEnergy(2.0 + 0.01 * ((i + 2 * j) % 5));
+            state.setTau(state.entropyTracer(state.energyResidual(1.0 / state.getDensity())));
             return state;
         });
         grid.applyLimiter();
@@ -211,6 +298,10 @@ TEST(Subgrid, PeriodicRungeKuttaStepsPreserveUniformFlowAndConserveSodTotals) {
         checkTensorLimiter<Quadrature::gaussLegendre>();
         checkTensorLimiter<Quadrature::gaussLobatto>();
         checkPeriodicPadding();
+        checkColdAdvection();
+        checkFastContact();
+        checkEntropyNeighborhood();
+        checkEntropyModes();
         checkConservation();
         checkShiftedStep();
         return hpx::local::finalize();
