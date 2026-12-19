@@ -1,7 +1,6 @@
 #include <array>
 #include <cmath>
 #include <numbers>
-#include <valarray>
 
 #include <gtest/gtest.h>
 
@@ -32,27 +31,6 @@ TEST(RadiationProblems, P1TransmitsEachIncomingCharacteristic) {
     auto const outgoing = solveRiemannProblem(leftward, rightward, 0, 0.0);
     EXPECT_NEAR(outgoing[0], 0, 1e-15);
     EXPECT_NEAR(outgoing[1], 0, 1e-15);
-}
-
-TEST(RadiationProblems, LimitPulseRescalesFaceAndInteriorExtremaOnly) {
-    RadiationState<std::array<std::valarray<double>, 3>, 1> u;
-    u[0][0] = {0.25, 0.25, 0.25};
-    u[1][0] = {1., 1., 1.};
-    u[0][1] = {1., 0., 0.1};
-    u[1][1] = {-1., 0., 0.};
-    u[0][2] = {0., 0., 0.};
-    u[1][2] = {0., 2., 0.};
-    problems::limitPulse(u);
-    EXPECT_LT(u[0][1][0], 0.375);
-    EXPECT_NEAR(u[0][1][0], 0.375, 1e-8);
-    EXPECT_EQ(u[1][1][0], -u[0][1][0]);
-    EXPECT_LT(u[1][2][1], 1.5);
-    EXPECT_NEAR(u[1][2][1], 1.5, 3e-8);
-    EXPECT_EQ(u[0][1][2], 0.1);
-    for (int i = 0; i < 3; ++i) {
-        EXPECT_EQ(u[0][0][i], 0.25);
-        EXPECT_EQ(u[1][0][i], 1.);
-    }
 }
 
 TEST(RadiationProblems, MarshakBoundaryIncludesOnlyIncomingBathAndOutgoingIntensity) {

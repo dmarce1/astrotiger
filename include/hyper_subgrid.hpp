@@ -48,6 +48,7 @@ struct HyperSubgrid {
     static constexpr int kModeCount = modeCount;
 
 private:
+    static constexpr bool kM1 = requires { requires State<Type>::kM1; };
     static constexpr Type kZero = Type(0);
     static constexpr Type kOne = Type(1);
     static constexpr Type kTwo = Type(2);
@@ -74,7 +75,8 @@ private:
 
     struct InvalidMean : std::runtime_error {
         InvalidMean()
-          : std::runtime_error("Hydro requires positive cell averages of density, energy and tau") {}
+          : std::runtime_error(kM1 ? "Unrealizable M1 cell average" :
+                                    "Hydro requires positive cell averages of density, energy and tau") {}
     };
 
     static std::gslice storageSlice(CellBox const& layout, CellBox const& region) {
@@ -247,6 +249,7 @@ public:
                     dgAnalyzeInPlace<V, kDimensionCount, kModeCount, kInitialRule, degree>(nodes));
             });
         }
+        enforceRealizability();
     }
     void output(std::string const& base, int cycle, double time, bool restart = false) const {
         visualization::writeSilo<dimensionCount, interiorWidth>(
@@ -260,6 +263,9 @@ public:
         // Stage into the existing step buffer so a failed read leaves the solution intact.
         auto const step = checkpoint::transfer<false, dimensionCount, interiorWidth, modeCount,
             kSolverQuadrature, degree>(filename, cellWidth_, nState_, State<Type>::getFieldNames());
+        if constexpr (kM1) {
+            limitRadiation(nState_);
+        }
         np1State_.swap(nState_);
         return step;
     }
@@ -330,6 +336,7 @@ public:
     }
     // Forward any uniform face data (e.g. optical depth) to the state's Riemann solver.
     Subgrid& stageDerivative(Type const& timeStepSize, int stageIndex, auto const&... faceData) {
+        enforceRealizability();
         computeTimeDerivative(timeStepSize, stageStates_[stageIndex], false, faceData...);
         return stageStates_[stageIndex];
     }
@@ -343,23 +350,49 @@ public:
         return stageDerivative(timeStepSize, stageIndex, faceData...);
     }
     template <bool useLimiter = true>
-    Subgrid& endStep() {
+    Subgrid& endStep(auto const&... finish) {
         combineStages(kRkStageCount, [](int j) { return kButcherTable.b(j); });
+        (finish(np1State_), ...);
         if constexpr (useLimiter) {
             limit(stageStates_.back());
         }
         if constexpr (requires { np1State_.getTau(); }) {
             synchronizeTau<useLimiter>(stageStates_.back());
         }
+        enforceRealizability();
         return np1State_;
     }
     void applyLimiter() {
         if constexpr (kModeVolume > 1) {
             auto scratch = createSubgrid(kInteriorVolume);
             limit(scratch);
+            enforceRealizability();
         } else {
             checkMeans();
         }
+    }
+
+    // M1 needs this even when smooth transport bypasses the slope limiter.
+    void enforceRealizability() {
+        if constexpr (kM1) {
+            limitRadiation(np1State_);
+        }
+    }
+
+    // beginStep() saved a common start state for every participating grid.
+    // A bad mean cannot be repaired by shrinking nonconstant modes.
+    Type advanceRadiation(Type time, Type dt, auto const &attempt, auto *...coupled) {
+        while (time + dt > time) {
+            try {
+                attempt(dt);
+                return dt;
+            } catch (InvalidMean const &) {
+                np1State_ = nState_;
+                (coupled->prepareStage(0), ...);
+                dt *= kHalf;
+            }
+        }
+        throw std::runtime_error("Radiation time step stalled");
     }
 
     // Stage zero rebuilds the state from the snapshot saved by beginStep().
@@ -444,22 +477,105 @@ private:
                     throw InvalidMean();
                 }
             });
+        } else if constexpr (kM1) {
+            forEachSimd<Type>(kInterior, [&]<typename V>(auto const &point) {
+                radiationMean<V>(np1State_, kInterior.flatten(point));
+            });
         }
     }
 
-    // The degree-(order - 1) tensor basis is nonnegative and sums to one.
-    // Only one scalar field's control net is needed at a time.
+    template <typename V>
+    static State<V> radiationMean(Subgrid const &grid, size_t i) {
+        State<V> mean;
+        for (int f = 0; f < kFieldCount; ++f) {
+            mean[f] = cell_simd::load<V>(grid[f][0], i);
+        }
+        if (!mean.sanityCheck()) {
+            throw InvalidMean();
+        }
+        return mean;
+    }
+
+    // The M1 cone is convex. Compare energy and the full flux vector at
+    // matching Bernstein indices, then use one factor for every field.
+    static void limitRadiation(Subgrid &grid) {
+        forEachSimd<Type>(kInterior, [&]<typename V>(auto const &point) {
+            using std::experimental::all_of;
+            using std::experimental::where;
+            using std::min;
+            size_t const i = kInterior.flatten(point);
+            auto const mean = radiationMean<V>(grid, i);
+            if constexpr (kModeVolume > 1) {
+                constexpr int count = kSquareSize<kDimensionCount, kModeCount>;
+                std::array<std::array<V, count>, kFieldCount> net;
+                V theta(kOne);
+                auto const scaled = [&](int field) {
+                    auto modes = cell_simd::load<V>(grid[field], i);
+                    for (int m = 1; m < kModeVolume; ++m) {
+                        modes[m] *= theta;
+                    }
+                    return modes;
+                };
+                auto const transform = [&]() {
+                    for (int f = 0; f < kFieldCount; ++f) {
+                        DgModalKernels<V, kDimensionCount, kModeCount, degree>::legendre2Bernstein(
+                            scaled(f), net[f]);
+                    }
+                };
+                transform();
+                V const margin = std::sqrt(std::numeric_limits<Type>::epsilon()) * mean.getEnergy();
+                bool interior = true;
+                for (int j = 0; j < count; ++j) {
+                    auto const control = nodeState(net, j);
+                    if (!all_of(control.realizable(margin))) {
+                        interior = false;
+                        theta = min(theta, findPositivityPreservingTheta(mean, control));
+                    }
+                }
+                if (interior) {
+                    return;
+                }
+                // Near a beam the two transforms can round in different directions.
+                // Check the actual transport nodes too. Keep the mean in any lane
+                // where rescaling left an inadmissible control or trace.
+                if (!all_of(theta == V(kOne))) {
+                    transform();
+                    for (int j = 0; j < count; ++j) {
+                        where(!nodeState(net, j).realizable(), theta) = V(kZero);
+                    }
+                }
+                auto const nodes = volumeNodes<V>(scaled);
+                for (int q = 0; q < kNodeVolume; ++q) {
+                    where(!nodeState(nodes, q).realizable(), theta) = V(kZero);
+                }
+                if (all_of(theta == V(kOne))) {
+                    return;
+                }
+                for (auto &field : grid) {
+                    for (int m = 1; m < kModeVolume; ++m) {
+                        cell_simd::store(field[m], i, theta * cell_simd::load<V>(field[m], i));
+                    }
+                }
+            }
+        });
+    }
+
+    // Only the tensor-degree fallback needs a full scalar control net.
     template <typename V, size_t count>
     static V bernsteinMinimum(std::array<V, count> const &modes) {
         using std::min;
-        std::array<V, kSquareSize<kDimensionCount, kModeCount>> net;
-        DgModalKernels<V, kDimensionCount, kModeCount, degree>::legendre2Bernstein(
-            std::span(modes).template first<kModeVolume>(), net);
-        V minimum = net[0];
-        for (size_t j = 1; j < net.size(); ++j) {
-            minimum = min(minimum, net[j]);
+        auto const input = std::span(modes).template first<kModeVolume>();
+        if constexpr (degree == Degree::total) {
+            return dgBernsteinMinimum<V, kDimensionCount, kModeCount>(input);
+        } else {
+            std::array<V, kSquareSize<kDimensionCount, kModeCount>> net;
+            DgModalKernels<V, kDimensionCount, kModeCount, degree>::legendre2Bernstein(input, net);
+            V minimum = net[0];
+            for (size_t j = 1; j < net.size(); ++j) {
+                minimum = min(minimum, net[j]);
+            }
+            return minimum;
         }
-        return minimum;
     }
 
     // A three-point maximum along each periodic axis includes all 3^D neighbors.
@@ -511,7 +627,6 @@ private:
     }
 
     void limit(Subgrid& alpha) {
-        using std::min;
         checkMeans();
         if constexpr (kModeVolume > 1) {
             for (auto& field : alpha) {
@@ -548,12 +663,6 @@ private:
                     lower.setEnergy(bernsteinMinimum(modes.getEnergy()));
                     lower.setTau(bernsteinMinimum(modes.getTau()));
                     theta = findPositivityPreservingTheta(mean, lower);
-                } else {
-                    auto const nodes =
-                        volumeNodes<V>([&](int field) -> auto const& { return modes[field]; });
-                    for (int node = 0; node < kNodeVolume; ++node) {
-                        theta = min(theta, findPositivityPreservingTheta(mean, nodeState(nodes, node)));
-                    }
                 }
                 for (int field = 0; field < kFieldCount; ++field) {
                     for (int mode = 1; mode < kModeVolume; ++mode) {

@@ -360,6 +360,134 @@ void checkConservation() {
     }
 }
 
+TEST(Subgrid, RadiationPreservesMeansAndLimitsJointBernsteinControls) {
+    using Grid = HyperSubgrid<double, 2, 9, 3, Rk3Stage3<double>, RadiationState>;
+    using State = Grid::State<double>;
+    Grid grid;
+    grid.initialize([](auto const &) { return State({0, 0, 1}); });
+    grid.beginStep();
+    auto &u = grid.prepareStage(0);
+    // Both flux components are individually bounded by E. Their joint norm
+    // at the central Bernstein control exceeds E, even for this smooth field.
+    for (int i : {0, 8}) {
+        u[0][3][i] = 0.4;
+        u[1][3][i] = 0.4;
+        u[2][3][i] = 0.05;
+    }
+    u[0][1][1] = 0.125;
+    u[1][0][2] = 1;
+    u[1][1][2] = u[2][1][2] = 0.25;
+    u[2][1][3] = -1;    // Vacuum at a face.
+    grid.enforceRealizability();
+    for (int i : {0, 8}) {
+        double const theta = u[0][3][i] / 0.4;
+        EXPECT_GT(theta, 0);
+        EXPECT_LT(theta, 1);
+        EXPECT_EQ(u[1][3][i], u[0][3][i]);
+        EXPECT_EQ(u[2][3][i], 0.05 * theta);
+    }
+    EXPECT_EQ(u[0][1][1], 0.125);
+    EXPECT_EQ(u[1][1][2], 0.25);
+    EXPECT_EQ(u[2][1][2], 0.25);
+    EXPECT_GT(u[2][1][3], -1);
+    for (int i = 0; i < 9; ++i) {
+        EXPECT_EQ(u[0][0][i], 0);
+        EXPECT_EQ(u[1][0][i], i == 2 ? 1 : 0);
+        EXPECT_EQ(u[2][0][i], 1);
+        std::array<std::array<double, 9>, 3> net;
+        for (int f = 0; f < 3; ++f) {
+            net[f] = dgLegendre2Bernstein<double, 2, 3>(cell_simd::load<double>(u[f], i));
+        }
+        for (int j = 0; j < 9; ++j) {
+            EXPECT_TRUE(State({net[0][j], net[1][j], net[2][j]}).sanityCheck());
+        }
+    }
+    u[1][0][8] = 1.01;
+    EXPECT_THROW(grid.enforceRealizability(), std::runtime_error);
+}
+
+TEST(Subgrid, StreamingRoundoffAtLobattoNodes) {
+    using State = RadiationState<double, 1>;
+    HyperSubgrid<double, 1, 9, 3, Rk1Stage1<double>, RadiationState> grid;
+    grid.initialize([](auto const &) { return State({1, 1}); });
+    grid.beginStep();
+    auto &u = grid.prepareStage(0);
+    for (int i : {0, 8}) {
+        // Identical rounded Bernstein controls, but the right interior
+        // Lobatto node has F one ulp above E before the check.
+        u[0][0][i] = u[1][0][i] = 1;
+        u[0][1][i] = 1.25 * std::numeric_limits<double>::epsilon();
+        u[1][1][i] = (17.0 / 32) * std::numeric_limits<double>::epsilon();
+        u[0][2][i] = u[1][2][i] = 0.375;
+    }
+    grid.enforceRealizability();
+    for (int i : {0, 8}) {
+        EXPECT_EQ(u[0][0][i], 1);
+        EXPECT_EQ(u[1][0][i], 1);
+        auto const flux = dgSynthesize<double, 1, 3, kSolverQuadrature>(
+            cell_simd::load<double>(u[0], i));
+        auto const energy = dgSynthesize<double, 1, 3, kSolverQuadrature>(
+            cell_simd::load<double>(u[1], i));
+        for (size_t q = 0; q < energy.size(); ++q) {
+            EXPECT_TRUE(State({flux[q], energy[q]}).sanityCheck());
+        }
+    }
+}
+
+TEST(Subgrid, RadiationRejectsInvalidInitialMeans) {
+    using Grid = HyperSubgrid<double, 1, 4, 1, Rk1Stage1<double>, RadiationState>;
+    Grid grid;
+    EXPECT_THROW(grid.initialize([](auto const &) { return Grid::State<double>({0, 0}); }),
+        std::runtime_error);
+    EXPECT_THROW(grid.initialize([](auto const &) { return Grid::State<double>({-2, 1}); }),
+        std::runtime_error);
+}
+
+void checkRadiationStages() {
+    using State = RadiationState<double, 1>;
+    HyperSubgrid<double, 1, kWidth, 3, Rk1Stage1<double>, RadiationState> grid;
+    grid.initialize([](auto const &) { return State({0.25, 1}); });
+    grid.beginStep();
+    auto &u = grid.prepareStage(0);
+    u[0][1][0] = 1;
+    u[1][1][0] = -1;
+    u[1][2][1] = 2;
+    u[0][1][2] = 0.1;
+    // The source-split path calls stageDerivative directly, bypassing minmod.
+    auto &increment = grid.stageDerivative(0, 0, 0.0);
+    EXPECT_LT(u[0][1][0], 0.375);
+    EXPECT_NEAR(u[0][1][0], 0.375, 3e-6);
+    EXPECT_EQ(u[1][1][0], -u[0][1][0]);
+    EXPECT_LT(u[1][2][1], 0.375);
+    EXPECT_NEAR(u[1][2][1], 0.375, 3e-6);
+    EXPECT_EQ(u[0][1][2], 0.1);
+    increment[0][1][1] = 2;
+    grid.endStep<false>();
+    EXPECT_NEAR(u[0][1][1], 0.75, 5e-6);
+    EXPECT_EQ(u[1][0][1], 1);
+
+    HyperSubgrid<double, 1, kWidth, 1, Rk1Stage1<double>, RadiationState> rad;
+    Grid<1, 1> gas;
+    rad.initialize([](auto const &) { return State({0, 1}); });
+    gas.initialize([](auto const &) { return EulerStateHLLC<double, 1>({0, 1, 1, 1}); });
+    gas.beginStep();
+    rad.beginStep();
+    int attempts = 0;
+    auto const step = [&](double dt) {
+        ++attempts;
+        EXPECT_EQ(gas.state()[0][0][0], 0);
+        EXPECT_EQ(rad.state()[0][0][0], 0);
+        gas.prepareStage(0)[0][0][0] = -2 * dt;
+        auto &delta = rad.stageDerivative(0, 0, 0.0);
+        delta[0][0][0] = 2 * dt;
+        rad.endStep<false>();
+    };
+    EXPECT_EQ(rad.advanceRadiation(0, 1, step, &gas), 0.5);
+    EXPECT_EQ(attempts, 2);
+    EXPECT_EQ(rad.state()[0][0][0], 1);
+    EXPECT_EQ(gas.state()[0][0][0], -1);
+}
+
 void checkStationaryRadiationContact() {
     using Mesh = HyperSubgrid<double, 2, kWidth, 1, Rk1Stage1<double>, RadiationStateHLLC>;
     using State = Mesh::State<double>;
@@ -442,6 +570,7 @@ TEST(Subgrid, PeriodicRungeKuttaStepsPreserveUniformFlowAndConserveSodTotals) {
         checkProjectedTracer();
         checkMeanRejection();
         checkConservation();
+        checkRadiationStages();
         checkStationaryRadiationContact();
         checkShiftedStep();
         return hpx::local::finalize();

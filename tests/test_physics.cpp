@@ -777,6 +777,51 @@ TEST(Radiation, LinearAndQuadraticRealizabilityLimits) {
     }
 }
 
+template <typename T>
+void checkRadiationLimiter() {
+    using V = std::experimental::native_simd<T>;
+    using State = RadiationState<T, 2>;
+    State const isotropic({0, 0, 1}), beam({1, 0, 1}), oblique({3, 4, 5});
+    // Valid and invalid controls, including a tangent, an outward jump,
+    // a crossing through the origin and a crossing through the opposite beam.
+    std::array<State, 8> const means{isotropic, oblique, beam, beam, beam, isotropic, isotropic,
+        isotropic};
+    std::array<State, 8> const nodes{beam, State({7, 1, 5}), State({2, 0, 1}),
+        State({-1, 0, -1}), State({-3, 0, 1}), State({0, 0, 0}), State({1, 0, 0}),
+        State({0, 1, -2})};
+    T const backoff = 1 - std::cbrt(std::numeric_limits<T>::epsilon());
+    std::array<T, 8> const expected{
+        1, 0, 0, backoff / 2, backoff / 2, backoff, backoff / 2, backoff / 4};
+    constexpr int kPower = std::numeric_limits<T>::max_exponent / 3;
+    for (int exponent : {-kPower, 0, kPower}) {
+        T const scale = std::ldexp(T(1), exponent);
+        for (size_t i = 0; i < nodes.size(); i += V::size()) {
+            RadiationState<V, 2> mean, node;
+            for (int k = 0; k < State::fieldCount(); ++k) {
+                mean[k] = V([&](auto lane) { return scale * means[(i + lane) % nodes.size()][k]; });
+                node[k] = V([&](auto lane) { return scale * nodes[(i + lane) % nodes.size()][k]; });
+            }
+            ASSERT_TRUE(mean.sanityCheck());
+            EXPECT_EQ(node.sanityCheck(), V::size() == 1 && i == 0);
+            std::feclearexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW);
+            auto const theta = findPositivityPreservingTheta(mean, node);
+            EXPECT_EQ(std::fetestexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW), 0);
+            EXPECT_TRUE((mean + theta * (node - mean)).sanityCheck());
+            for (size_t lane = 0; lane < V::size(); ++lane) {
+                size_t const j = (i + lane) % nodes.size();
+                T const scalar = findPositivityPreservingTheta(scale * means[j], scale * nodes[j]);
+                EXPECT_EQ(theta[lane], scalar) << j;
+                EXPECT_NEAR(scalar, expected[j], 4 * std::numeric_limits<T>::epsilon()) << j;
+            }
+        }
+    }
+}
+
+TEST(Radiation, LimiterTreatsStreamingAndInteriorLanesIndependently) {
+    checkRadiationLimiter<float>();
+    checkRadiationLimiter<double>();
+}
+
 TEST(ImplicitRadiation, ZeroResidualLeavesBothStatesUnchanged) {
     std::array<double, 4> radiation{0, 0, 0, 1};
     std::array<double, 4> gas{0, 0, 0, 0.01};
