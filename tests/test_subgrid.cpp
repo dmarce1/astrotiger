@@ -15,10 +15,9 @@ namespace {
 
 constexpr int kWidth = 4;
 
-template <int dimensions, int order, typename T = double,
-    Quadrature rule = Quadrature::gaussLegendre, Degree degree = Degree::total>
+template <int dimensions, int order, typename T = double, Degree degree = Degree::total>
 using Grid = HyperSubgrid<T, dimensions, kWidth, order, typename RungeKutta<T, order>::type,
-    EulerStateHLLC, rule, degree>;
+    EulerStateHLLC, degree>;
 
 TEST(Subgrid, CellCentersSpanTheDomain) {
     Grid<2, 1> grid;
@@ -32,10 +31,9 @@ TEST(Subgrid, CellCentersSpanTheDomain) {
     EXPECT_EQ(count, kWidth * kWidth);
 }
 
-template <int dimensions, int order, typename T = double,
-    Quadrature rule = Quadrature::gaussLegendre, Degree degree = Degree::total>
+template <int dimensions, int order, typename T = double, Degree degree = Degree::total>
 void checkUniformStep() {
-    using Mesh = Grid<dimensions, order, T, rule, degree>;
+    using Mesh = Grid<dimensions, order, T, degree>;
     Mesh grid;
     EulerStateHLLC<T, dimensions> state(0.0);
     state.setDensity(1.0);
@@ -62,9 +60,8 @@ void checkUniformStep() {
     }
 }
 
-template <Quadrature rule>
 void checkTensorLimiter() {
-    Grid<2, 2, double, rule, Degree::tensor> grid;
+    Grid<2, 2, double, Degree::tensor> grid;
     grid.initialize([](auto const& x) {
         EulerStateHLLC<double, 2> state(0.0);
         state.setDensity(1 + x[0] * (1 + x[1]));
@@ -205,11 +202,12 @@ void checkEntropyModes() {
     }
     auto const& result = grid.endStep<false>();
     for (int i = 0; i < kWidth; ++i) {
-        auto const tau = dgSynthesize<double, 1, 2>(cell_simd::load<double>(result.getTau(), i));
-        for (int q = 0; q < 2; ++q) {
-            double const x = (i + 0.5 + 0.5 * getQuadraturePoint<double, 1, 2>(q)[0]) / kWidth;
-            EXPECT_NEAR(tau[q], std::pow(1 + x, 0.6), 2e-15);
-        }
+        // Project the nonlinear tracer with the three Lobatto weights.
+        double const left = std::pow(1 + double(i) / kWidth, 0.6);
+        double const center = std::pow(1 + (i + 0.5) / kWidth, 0.6);
+        double const right = std::pow(1 + double(i + 1) / kWidth, 0.6);
+        EXPECT_NEAR(result.getTau()[0][i], (left + 4 * center + right) / 6, 2e-15);
+        EXPECT_NEAR(result.getTau()[1][i], (right - left) / 2, 2e-15);
     }
 }
 
@@ -310,10 +308,9 @@ TEST(Subgrid, PeriodicRungeKuttaStepsPreserveUniformFlowAndConserveSodTotals) {
         checkUniformStep<2, 3>();
         checkUniformStep<2, 2, float>();
         checkUniformStep<3, 2>();
-        checkUniformStep<2, 2, double, Quadrature::gaussLobatto>();
-        checkUniformStep<2, 2, double, Quadrature::gaussLobatto, Degree::tensor>();
-        checkTensorLimiter<Quadrature::gaussLegendre>();
-        checkTensorLimiter<Quadrature::gaussLobatto>();
+        checkUniformStep<2, 2>();
+        checkUniformStep<2, 2, double, Degree::tensor>();
+        checkTensorLimiter();
         checkPeriodicPadding();
         checkColdAdvection();
         checkFastContact();
@@ -325,6 +322,93 @@ TEST(Subgrid, PeriodicRungeKuttaStepsPreserveUniformFlowAndConserveSodTotals) {
         return hpx::local::finalize();
     };
     EXPECT_EQ(hpx::init(run, 1, argv, params), 0);
+}
+
+// Compare every residual mode with scalar, independently traced faces. A
+// nonlinear state distinguishes Lobatto fluxes from the interior Gauss rule.
+TEST(Subgrid, LobattoTransportMatchesSeparateFaceTransforms) {
+    constexpr int kSide = 9;
+    constexpr int kOrder = 2;
+    constexpr auto kRule = Quadrature::gaussLobatto;
+    constexpr Box<3, int> kCells(kSide);
+    constexpr double kDt = 0.5 / kSide;    // Unit reference-cell scale.
+    using State = EulerStateHLLC<double, 3>;
+    HyperSubgrid<double, 3, kSide, kOrder, RungeKutta<double, kOrder>::type, EulerStateHLLC> grid;
+    grid.initialize([](auto const& x) {
+        State u;
+        u.setDensity(1 + x[0] * x[2] + 0.3 * x[1]);
+        u.setMomentum({0.1 + x[1], 0.15 - x[2], x[0] * x[1]});
+        u.setEnergy(3.0 + x[0] + x[1] * x[2]);
+        u.setTau(u.entropyTracer(u.energyResidual(1.0 / u.getDensity())));
+        return u;
+    });
+    auto const& cells = grid.state();
+    auto& stage = grid.stageDerivative(kDt, 0);
+    grid.computeTimeDerivative(kDt, stage, true);
+
+    auto const trace = [&](size_t i, Face<3> face) {
+        std::array<State, kNodeSize<2, kOrder, kRule>> values;
+        for (int field = 0; field < State::fieldCount(); ++field) {
+            auto const modes =
+                dgTrace<double, 3, kOrder>(face, cell_simd::load<double>(cells[field], i));
+            auto const nodes = dgSynthesize<double, 2, kOrder, kRule>(modes);
+            for (size_t q = 0; q < nodes.size(); ++q) {
+                values[q][field] = nodes[q];
+            }
+        }
+        return values;
+    };
+    forEach(kCells, [&](auto const& point) {
+        size_t const i = kCells.flatten(point);
+        std::array<State, kNodeSize<3, kOrder, kRule>> volume;
+        for (int field = 0; field < State::fieldCount(); ++field) {
+            auto const nodes =
+                dgSynthesize<double, 3, kOrder, kRule>(cell_simd::load<double>(cells[field], i));
+            for (size_t q = 0; q < nodes.size(); ++q) {
+                volume[q][field] = nodes[q];
+            }
+        }
+        std::array<std::array<double, kModeSize<3, kOrder>>, State::fieldCount()> expected{};
+        for (int dim = 0; dim < 3; ++dim) {
+            for (int field = 0; field < State::fieldCount(); ++field) {
+                std::array<double, volume.size()> flux;
+                for (size_t q = 0; q < volume.size(); ++q) {
+                    flux[q] = volume[q].flux(dim)[field];
+                }
+                // At order two the only derivative in each direction is P'_1.
+                expected[field][3 - dim] +=
+                    dgAnalyzeDerivative<double, 3, kOrder, kRule>(dim, flux)[0];
+            }
+            for (int sign : {-1, 1}) {
+                auto neighbor = point;
+                neighbor[dim] = (point[dim] + sign + kSide) % kSide;
+                Face<3> const face(dim, sign);
+                auto const local = trace(i, face);
+                auto const other = trace(kCells.flatten(neighbor), face.flip());
+                std::array<std::array<double, local.size()>, State::fieldCount()> flux;
+                for (size_t q = 0; q < local.size(); ++q) {
+                    auto const f = sign > 0 ? solveRiemannProblem(local[q], other[q], dim) :
+                                              solveRiemannProblem(other[q], local[q], dim);
+                    for (int field = 0; field < State::fieldCount(); ++field) {
+                        flux[field][q] = f[field];
+                    }
+                }
+                for (int field = 0; field < State::fieldCount(); ++field) {
+                    auto const lifted = dgLift<double, 3, kOrder>(
+                        face, dgAnalyze<double, 2, kOrder, kRule>(flux[field]));
+                    for (size_t m = 0; m < lifted.size(); ++m) {
+                        expected[field][m] -= sign * lifted[m];
+                    }
+                }
+            }
+        }
+        for (int field = 0; field < State::fieldCount(); ++field) {
+            for (size_t m = 0; m < expected[field].size(); ++m) {
+                EXPECT_NEAR(stage[field][m][i], 2 * expected[field][m], 1e-13)
+                    << "cell " << i << " field " << field << " mode " << m;
+            }
+        }
+    });
 }
 
 }    // namespace

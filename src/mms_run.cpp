@@ -22,6 +22,8 @@ namespace {
 
 template <int order>
 struct Sources {
+    static constexpr int kPoints = kNodeSize<1, order, kSolverQuadrature>;
+    static constexpr int kNodes = kNodeSize<3, order, kSolverQuadrature>;
     using Row = std::array<std::valarray<double>, kModeSize<3, order>>;
     std::array<Row const*, 9> state{};
     std::array<Row*, 9> increment{};
@@ -53,10 +55,10 @@ struct Sources {
                 }
             }
         }
-        phase.reserve(width * order);
+        phase.reserve(width * kPoints);
         for (int i = 0; i < width; ++i) {
-            for (int q = 0; q < order; ++q) {
-                double const node = getQuadraturePoint<double, 1, order>(q)[0];
+            for (int q = 0; q < kPoints; ++q) {
+                double const node = getQuadraturePoint<double, 1, order, kSolverQuadrature>(q)[0];
                 phase.emplace_back((i + 0.5 * (1 + node)) / width);
             }
         }
@@ -105,7 +107,6 @@ struct Sources {
     }
 
     void solve(auto& gas, auto& rad, int const stage, double const dt) {
-        constexpr int kNodes = kNodeSize<3, order>;
         double const diagonal = RK::implicitA(stage, stage);
         // prepareStage used A_explicit for the combined increments. Replace
         // that weight on each earlier exchange by its implicit coefficient.
@@ -117,10 +118,11 @@ struct Sources {
             std::array<std::array<double, kNodes>, 9> nodes;
             for (int f = 0; f < 9; ++f) {
                 auto const& row = f < 5 ? gas[f] : rad[f - 5];
-                nodes[f] = dgSynthesize<double, 3, order>(cell_simd::load<double>(row, cell));
+                nodes[f] = dgSynthesize<double, 3, order, kSolverQuadrature>(
+                    cell_simd::load<double>(row, cell));
             }
-            auto const tau =
-                dgSynthesize<double, 3, order>(cell_simd::load<double>(gas.getTau(), cell));
+            auto const tau = dgSynthesize<double, 3, order, kSolverQuadrature>(
+                cell_simd::load<double>(gas.getTau(), cell));
             for (int q = 0; q < kNodes; ++q) {
                 Fields u;
                 for (int f = 0; f < 9; ++f) {
@@ -136,7 +138,7 @@ struct Sources {
                 nodes[4][q] = dt * tauRate;
             }
             for (int f = 0; f < 5; ++f) {
-                auto const delta = dgAnalyze<double, 3, order>(nodes[f]);
+                auto const delta = dgAnalyze<double, 3, order, kSolverQuadrature>(nodes[f]);
                 cell_simd::store(rhs[f], cell, delta);
             }
         });
@@ -145,20 +147,19 @@ struct Sources {
 
     void add(Profile const& profile, Mode const mode, int const stage, double const time,
         double const dt) const {
-        constexpr int kNodes = kNodeSize<3, order>;
         int const first = mode == Mode::radiation ? 5 : 0;
         int const end = mode == Mode::hydro ? 5 : 9;
         Phase const t(time);
         hpx::experimental::for_loop(hpx::execution::par, 0, width * width * width, [&](int cell) {
             std::array<std::array<double, kNodes>, 9> nodes;
             std::array<double, kNodes> tauSource;
-            int const i = (cell / width / width) * order;
-            int const j = (cell / width % width) * order;
-            int const k = (cell % width) * order;
+            int const i = (cell / width / width) * kPoints;
+            int const j = (cell / width % width) * kPoints;
+            int const k = (cell % width) * kPoints;
             for (int q = 0; q < kNodes; ++q) {
-                auto const& x = phase[i + q / order / order];
-                auto const& y = phase[j + q / order % order];
-                auto const& z = phase[k + q % order];
+                auto const& x = phase[i + q / kPoints / kPoints];
+                auto const& y = phase[j + q / kPoints % kPoints];
+                auto const& z = phase[k + q % kPoints];
                 auto const sample = profile.evaluate({t.cosine, x.cosine, y.cosine, z.cosine},
                     {t.sine, x.sine, y.sine, z.sine});
                 auto const source = forcing(sample, mode == Mode::coupled,
@@ -168,7 +169,7 @@ struct Sources {
                 }
             }
             auto const addSource = [&](Row& row, auto const& values) {
-                auto const modes = dgAnalyze<double, 3, order>(values);
+                auto const modes = dgAnalyze<double, 3, order, kSolverQuadrature>(values);
                 for (int m = 0; m < kModeSize<3, order>; ++m) {
                     row[m][cell] += dt * modes[m];
                 }

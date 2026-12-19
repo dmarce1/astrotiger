@@ -91,7 +91,7 @@ struct GridFiles {
 
 template <typename T, int dimensions, int order, Degree degree = Degree::total>
 using Grid = HyperSubgrid<T, dimensions, 2, order, typename RungeKutta<T, order>::type,
-    EulerStateHLLC, Quadrature::gaussLegendre, degree>;
+    EulerStateHLLC, degree>;
 
 template <typename T, int dimensions, int order, Degree degree = Degree::total>
 void checkGridOutput() {
@@ -156,6 +156,9 @@ void checkGridOutput() {
     grid.writeCheckpoint(path, 7, kTime);
     {
         H5::H5File checkpoint(path, H5F_ACC_RDONLY);
+        int quadrature;
+        checkpoint.openAttribute("quadrature").read(H5::PredType::NATIVE_INT, &quadrature);
+        EXPECT_EQ(quadrature, int(Quadrature::gaussLobatto));
         auto const rho = checkpoint.openDataSet("rho");
         auto const space = rho.getSpace();
         std::array<hsize_t, dimensions + 1> shape;
@@ -232,6 +235,14 @@ TEST(GridOutput, RejectsIncompatibleCheckpointsWithoutChangingState) {
     EXPECT_THROW(single.readCheckpoint(path), std::runtime_error);
     {
         H5::H5File file(path, H5F_ACC_RDWR);
+        int const oldRule = int(Quadrature::gaussLegendre);
+        file.openAttribute("quadrature").write(H5::PredType::NATIVE_INT, &oldRule);
+    }
+    EXPECT_THROW(grid.readCheckpoint(path), std::runtime_error);
+    {
+        H5::H5File file(path, H5F_ACC_RDWR);
+        int const rule = int(Quadrature::gaussLobatto);
+        file.openAttribute("quadrature").write(H5::PredType::NATIVE_INT, &rule);
         file.unlink("eg");
         hsize_t const shape[] = {3, 2, 3};
         file.createDataSet("eg", H5::PredType::NATIVE_DOUBLE, H5::DataSpace(3, shape));
