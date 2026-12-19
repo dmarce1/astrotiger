@@ -70,6 +70,7 @@ set(astrotiger_header
    include/dg/dg_layout.hpp
    include/dg/dg_tables.hpp
    include/dg/dg_transforms.hpp
+   include/eigenvalues.hpp
    include/euler_state.hpp
    include/face.hpp
    include/hdf5.hpp

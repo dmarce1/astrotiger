@@ -4,6 +4,7 @@
 #include <random>
 
 #include "constants.hpp"
+#include "matrix.hpp"
 #include "radiation.hpp"
 #include "radiation_state.hpp"
 

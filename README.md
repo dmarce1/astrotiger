@@ -347,6 +347,34 @@ it evaluates the center node before overwriting its even inputs. In 3D the two
 inner passes use separate loops at widths four and five, reusing weights
 across planes. Modal trace and lift are independent of quadrature.
 
+## Characteristic jumps
+
+For Euler and M1 radiation, build the eigensystem once from the cell mean
+for each axis. Both maps operate on jumps and reuse the coefficients held
+by the returned object. The limiter applies the maps to each mode in turn.
+
+```cpp
+auto const system = mean.eigenSystem(axis);
+auto waves = system.con2char(jump);
+auto const reconstructed = system.char2con(waves);
+```
+
+`system.speeds[i]` and `mean.eigenvalues(axis)[i]` give the speed of
+`waves[i]` in nondecreasing order. Euler starts with the minus acoustic
+wave, followed by the `D-1` shear waves, the contact wave and the plus
+acoustic wave. Shear and contact share the normal velocity, so only three
+speeds are stored. The direct projection
+uses the [ideal-gas jump decomposition in Gkeyll, equation 4](https://gkeyll.readthedocs.io/en/latest/dev/euler-eigensystem.html)
+with AstroTiger's momentum-first ordering.
+
+M1 stores the minus, transverse and plus speeds, omitting the transverse
+speed in 1D. The transverse modes share a speed. At exact free streaming
+the [M1 speeds coincide](https://www.math.sciences.univ-nantes.fr/~berthon/etudiants/these_dubois.pdf#page=26)
+and there is no invertible characteristic basis. Both maps pass conserved
+jumps through unchanged for those lanes. Other lanes in the same pack
+still use the characteristic transforms. In both systems, `lower()` and
+`upper()` give the two bounding speeds directly.
+
 ## SIMD in the Euler solver
 
 `HyperSubgrid` takes the same trailing `rule, degree` template arguments

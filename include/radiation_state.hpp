@@ -6,10 +6,19 @@
 #ifndef INCLUDE_RADIATIONSTATE_HPP_
 #define INCLUDE_RADIATIONSTATE_HPP_
 
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdlib>
+#include <experimental/simd>
+#include <limits>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "constants.hpp"
-#include "matrix.hpp"
+#include "container_arithmetic.hpp"
+#include "eigenvalues.hpp"
 
 template <typename T, int dimensions = 3>
 struct RadiationState : public std::array<T, 1 + dimensions> {
@@ -20,7 +29,7 @@ struct RadiationState : public std::array<T, 1 + dimensions> {
     static constexpr int kFields = 1 + dimensions;
     using BaseType = std::array<T, kFields>;
     using value_type = T;
-    using EigensysType = std::pair<std::array<T, kFields>, SquareMatrix<T, kFields>>;
+    using Speeds = Eigenvalues<T, kFields>;
     static constexpr int dimCount() noexcept {
         return dimensions;
     }
@@ -50,82 +59,91 @@ struct RadiationState : public std::array<T, 1 + dimensions> {
         static_cast<BaseType&>(*this) = std::move(static_cast<BaseType&&>(other));
         return *this;
     }
-    std::array<T, kFields> eigenvalues(int dim) const {
-        std::array<T, kFields> lambda{};
-        auto const cons = getCodeConstants();
-        using std::sqrt;
-        auto const& U = *this;
-        T const F = sqrt(fluxSquared());
-        T const f = F / U[kEnergyIndex];
-        if ((1 > f) && (f > 0)) {
-            T const finv = T(1) / F;
-            T const mu = U[dim] * finv;
-            T const sqrt4m3f2 = sqrt(T(4.0) - T(3.0) * sqr(f));
-            T const lambda1 = T(cons.c) * f * mu / sqrt4m3f2;
-            T const lambda2 = T(cons.c) *
-                sqrt((T(2.0) / T(3.0) * (T(4.0) - T(3.0) * sqr(f) - sqrt4m3f2)) +
-                    T(2.0) * (T(2.0) - sqr(f) - sqrt4m3f2) * sqr(mu)) /
-                sqrt4m3f2;
-            lambda.front() = lambda1 + lambda2;
-            lambda.back() = lambda1 - lambda2;
-            for (int i = 1; i < kFields - 1; i++) {
-                lambda[i] = T(cons.c) * T(3) * f * mu / (T(2) + sqrt4m3f2);
-            }
-        } else if (f == 1) {
-            T const finv = T(1) / F;
-            T const mu = U[dim] * finv;
-            lambda.front() = T(cons.c) * mu;
-            lambda.back() = T(cons.c) * mu;
-            for (int i = 1; i < kFields - 1; i++) {
-                lambda[i] = T(cons.c) * mu;
-            }
-        } else if (f == 0) {
-            lambda.front() = T(cons.c) * sqrt(T(1.0 / 3.0));
-            lambda.back() = -T(cons.c) * sqrt(T(1.0 / 3.0));
-            for (int i = 1; i < kFields - 1; i++) {
-                lambda[i] = T(0.0);
-            }
-        } else {
-            printf("\n%e\n", f - 1.0);
-            assert(false);
-            abort();
-        }
-        return lambda;
-    }
-    EigensysType eigenSystem(int d) const {
-        EigensysType rc;
-        auto& lambda = rc.first;
-        auto& R = rc.second;
-        std::fill(R.begin(), R.end(), T(0));
-        lambda = eigenvalues(d);
-        R(d, 0) = lambda.front();
-        R(dimensions, 0) = T(1);
-        R(d, dimensions) = lambda.back();
-        R(dimensions, dimensions) = T(1);
-        if constexpr (dimensions > 1) {
-            using std::sqrt;
-            T const invE = T(1) / getEnergy();
-            T const s = sqrt(T(4) - T(3) * fluxSquared() * invE * invE);
-            T const invH = T(3) * invE / (T(2) + s);
-            T const beta = getFlux(d) * invH;
-            T const normal = T(1) - sqr(beta);
-            T const transverse = (T(4) - s) / T(3) - beta * getFlux(d) * invE;
-            for (int i = 1; i < dimensions; ++i) {
-                int const j = i == d ? 0 : i;
-                R(j, i) = T(1);
-                if (getFlux(j) == T(0) || normal <= T(0) || transverse <= T(0)) {
-                    continue;
+    // Minus and plus waves have unit energy. The intervening transverse
+    // waves each have unit flux along their own tangential axis.
+    struct EigensysType {
+        Speeds speeds;
+        std::array<T, dimensions> beta;
+        T minusOffset, plusOffset, invWidth;
+        T normalFactor, transverse2, toEnergy, fromEnergy;
+        decltype(T(0) == T(0)) streaming;
+        int axis;
+
+        BaseType con2char(BaseType const& jump) const {
+            BaseType waves;
+            T const normal = jump[axis] - beta[axis] * jump[kEnergyIndex];
+            T energy = jump[kEnergyIndex];
+            if constexpr (dimensions > 1) {
+                // Eliminate the transverse energy contribution from the two outer waves.
+                T const scaled = energy - normalFactor * normal;
+                T dot(0);
+                for (int i = 1; i < dimensions; ++i) {
+                    int const d = i == axis ? 0 : i;
+                    dot += beta[d] * jump[d];
                 }
-                // Differentiate P_jd = F_j beta_d + p delta_jd. The transverse modes have dp = 0.
-                T const betaJ = getFlux(j) * invH;
-                R(j, 0) = betaJ * (T(1) - beta * lambda.front()) / normal;
-                R(j, dimensions) = betaJ * (T(1) - beta * lambda.back()) / normal;
-                R(dimensions, i) = getFlux(j) * invE / transverse;
-                R(d, i) = beta * R(dimensions, i);
+                T const transverse = fromEnergy * (dot - transverse2 * scaled);
+                energy -= transverse;
+                for (int i = 1; i < dimensions; ++i) {
+                    int const d = i == axis ? 0 : i;
+                    waves[i] = jump[d] - beta[d] * (scaled - transverse);
+                }
+            }
+            waves.back() = (normal - minusOffset * energy) * invWidth;
+            waves.front() = energy - waves.back();
+            useConservedAtBeam(waves, jump);
+            return waves;
+        }
+
+        RadiationState char2con(BaseType const& waves) const {
+            RadiationState jump;
+            T const normal = plusOffset * waves.back() + minusOffset * waves.front();
+            T energy = waves.front() + waves.back();
+            if constexpr (dimensions > 1) {
+                T const scaled = energy - normalFactor * normal;
+                T dot(0);
+                for (int i = 1; i < dimensions; ++i) {
+                    int const d = i == axis ? 0 : i;
+                    dot += beta[d] * waves[i];
+                    jump[d] = waves[i] + beta[d] * scaled;
+                }
+                energy += toEnergy * dot;
+            }
+            jump.setEnergy(energy);
+            jump.setFlux(axis, normal + beta[axis] * energy);
+            useConservedAtBeam(jump, waves);
+            return jump;
+        }
+
+    private:
+        // At exact free streaming the eigenbasis is singular. Limit those lanes
+        // in conserved variables, preserving arbitrary jumps in either direction.
+        void useConservedAtBeam(BaseType& output, BaseType const& input) const {
+            if (std::experimental::any_of(streaming)) {
+                for (int i = 0; i < kFields; ++i) {
+                    std::experimental::where(streaming, output[i]) = input[i];
+                }
             }
         }
-        return rc;
+    };
+
+    Speeds eigenvalues(int const dim) const {
+        return waveData(dim).speeds;
     }
+
+    EigensysType eigenSystem(int const dim) const {
+        using std::experimental::where;
+        auto const data = waveData(dim);
+        auto const streaming = data.g == T(0);
+        T g = data.g;
+        T width = T(2) * data.halfWidth;
+        where(streaming, g) = T(1);
+        where(streaming, width) = T(1);
+        T const normal = g + data.transverse2;
+        return {data.speeds, data.beta, data.shift - data.halfWidth, data.shift + data.halfWidth,
+            T(1) / width, data.beta[dim] / normal, data.transverse2,
+            T(2) / (normal + data.transverse2), T(2) / g, streaming, dim};
+    }
+
     RadiationState flux(int d1) const noexcept {
         auto const& U = *this;
         RadiationState flux;
@@ -185,16 +203,10 @@ struct RadiationState : public std::array<T, 1 + dimensions> {
         RadiationState fR, fL;
         fL = uL.flux(dim);
         fR = uR.flux(dim);
-        auto lambdaL = uL.eigenvalues(dim);
-        auto lambdaR = uR.eigenvalues(dim);
-        T sR = T(0);
-        T sL = T(0);
-        for (int l = 0; l < kFields; l++) {
-            sR = std::max(sR, lambdaR[l]);
-            sR = std::max(sR, lambdaL[l]);
-            sL = std::min(sL, lambdaR[l]);
-            sL = std::min(sL, lambdaL[l]);
-        }
+        auto const lambdaL = uL.eigenvalues(dim);
+        auto const lambdaR = uR.eigenvalues(dim);
+        T const sR = std::max(T(0), std::max(lambdaL.upper(), lambdaR.upper()));
+        T const sL = std::min(T(0), std::min(lambdaL.lower(), lambdaR.lower()));
         if (sR == sL) {
             return fL;
         }
@@ -226,6 +238,43 @@ struct RadiationState : public std::array<T, 1 + dimensions> {
     }
 
 private:
+    struct WaveData {
+        Speeds speeds;
+        std::array<T, dimensions> beta;
+        T g, transverse2, shift, halfWidth;
+    };
+
+    WaveData waveData(int const dim) const {
+        using std::sqrt;
+        T const f = sqrt(fluxSquared()) / getEnergy();
+        if (!std::experimental::all_of(f >= T(0) && f <= T(1))) {
+            std::abort();
+        }
+        // beta = 3 F / (E (2+s)). Rationalize g = 1 - |beta|² to retain
+        // the small wave separation as the reduced flux approaches unity.
+        T const gap = (T(1) - f) * (T(1) + f);
+        T const s = sqrt(T(1) + T(3) * gap);
+        T const invH = T(3) / ((T(2) + s) * getEnergy());
+        T const g = T(12) * gap / ((T(1) + s) * (T(2) + s));
+        std::array<T, dimensions> beta;
+        T transverse2(0);
+        for (int d = 0; d < dimensions; ++d) {
+            beta[d] = getFlux(d) * invH;
+            if (d != dim) {
+                transverse2 += sqr(beta[d]);
+            }
+        }
+        T const inv = T(1) / (T(2) + g);
+        using Scalar = typename ElementType<T>::type;
+        Scalar const c = Scalar(getCodeConstants().c);
+        T const center = c * T(2) * beta[dim] * inv;
+        T const halfWidth = c * (sqrt(g * (T(3) * g + T(2) * transverse2)) * inv);
+        // Compute center - beta_n before rounding the two nearly equal speeds.
+        T const shift = beta[dim] * ((c - Scalar(1)) - c * g * inv);
+        return {{center - halfWidth, c * beta[dim], center + halfWidth},
+            beta, g, transverse2, shift, halfWidth};
+    }
+
     T fluxSquared() const {
         T sum = T(0);
         for (int d = 0; d < dimensions; ++d) {

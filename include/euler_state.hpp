@@ -1,6 +1,7 @@
 // Conserved Euler states, characteristic decomposition and interface fluxes.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -8,10 +9,8 @@
 #include <string>
 #include <vector>
 
-#include "box.hpp"
 #include "container_arithmetic.hpp"
-#include "matrix.hpp"
-#include "simd.hpp"
+#include "eigenvalues.hpp"
 #include "util.hpp"
 
 enum class RiemannSolver : int {
@@ -38,7 +37,7 @@ struct EulerState : public std::array<T, 2 + dimensions> {
     static constexpr EleType kInverseGammaMinusOne = kOne / kGammaMinusOne;
     using BaseType = std::array<T, kFields>;
     using value_type = T;
-    using EigensysType = std::pair<std::array<T, kFields>, SquareMatrix<T, kFields>>;
+    using Speeds = Eigenvalues<T, kFields>;
     static int dimCount() noexcept {
         return dimensions;
     }
@@ -51,82 +50,78 @@ struct EulerState : public std::array<T, 2 + dimensions> {
     EulerState(T const& other) {
         this->fill(other);
     }
-    std::array<T, kFields> eigenvalues(int dim) const
-        requires(!cell_simd::isStorage<T>)
-    {
+    // Minus acoustic, D-1 shear waves, contact, plus acoustic.
+    struct EigensysType {
+        Speeds speeds;
+        std::array<T, dimensions> velocity;
+        T kinetic, sound, invSound, thermal, invThermal;
+        int axis;
+
+        BaseType con2char(BaseType const& jump) const {
+            BaseType waves;
+            T const density = jump[dimensions];
+            T internal = jump[dimensions + 1] - kinetic * density;
+            for (int d = 0; d < dimensions; ++d) {
+                waves[d + 1] = jump[d] - velocity[d] * density;
+                internal -= velocity[d] * waves[d + 1];
+            }
+            T const difference = waves[axis + 1] * invSound;
+            T const sum = internal * invThermal;
+            waves[axis + 1] = waves[dimensions];
+            waves.front() = kHalf * (sum - difference);
+            waves[dimensions] = density - sum;
+            waves.back() = kHalf * (sum + difference);
+            return waves;
+        }
+
+        EulerState char2con(BaseType const& waves) const {
+            T const sum = waves.front() + waves.back();
+            T const density = waves[dimensions] + sum;
+            EulerState jump;
+            jump.setDensity(density);
+            T energy = kinetic * density + thermal * sum;
+            for (int d = 0; d < dimensions; ++d) {
+                T const residual = d == axis ? sound * (waves.back() - waves.front()) :
+                    waves[1 + (d == dimensions - 1 ? axis : d)];
+                jump[d] = velocity[d] * density + residual;
+                energy += velocity[d] * residual;
+            }
+            jump.setEnergy(energy);
+            return jump;
+        }
+    };
+
+    Speeds eigenvalues(int const dim) const {
         using std::sqrt;
-        std::array<T, kFields> lambda;
         T const irho = kOne / getDensity();
-        T const v = (*this)[dim] * irho;
+        T const v = getMomentum(dim) * irho;
         T ek = kHalf * irho * (*this)[0] * (*this)[0];
-        for (int d2 = 1; d2 < dimensions; d2++) {
-            ek += kHalf * irho * (*this)[d2] * (*this)[d2];
+        for (int d = 1; d < dimensions; ++d) {
+            ek += kHalf * irho * (*this)[d] * (*this)[d];
         }
-        T const ei = getEnergy() - ek;
-        T const p = kGammaMinusOne * ei;
+        T const p = kGammaMinusOne * (getEnergy() - ek);
         T const a = sqrt(kGamma * p * irho);
-        std::fill(lambda.begin(), lambda.end(), v);
-        lambda[dimensions - 1] -= a;
-        lambda[dimensions + 1] += a;
-        return lambda;
+        return {v - a, v, v + a};
     }
-    EigensysType eigenSystem(int dim) const
-        requires(!cell_simd::isStorage<T>)
-    {
+
+    EigensysType eigenSystem(int const dim) const {
         using std::sqrt;
-        EigensysType rc;
-        auto& eigenvalues = rc.first;
-        auto& eigenvectors = rc.second;
         T const irho = kOne / getDensity();
-        std::array<T, dimensions> u;
-        for (int d2 = 0; d2 < dimensions; d2++) {
-            u[d2] = (*this)[d2] * irho;
+        std::array<T, dimensions> velocity;
+        T kinetic(kZero);
+        for (int d = 0; d < dimensions; ++d) {
+            velocity[d] = getMomentum(d) * irho;
+            kinetic += kHalf * sqr(velocity[d]);
         }
-        if (dim != dimensions - 1) {
-            std::swap(u[dim], u[dimensions - 1]);
-        }
-        T ek = kHalf * u[0] * u[0];
-        for (int d2 = 1; d2 < dimensions; d2++) {
-            ek += kHalf * u[d2] * u[d2];
-        }
-        T const ei = getEnergy() * irho - ek;
-        T const p = kGammaMinusOne * getDensity() * ei;
-        T const a = sqrt(kGamma * p * irho);
-        T const h = (p + getEnergy()) * irho;
-        T const v = u[dimensions - 1];
-        std::fill(eigenvalues.begin(), eigenvalues.end(), v);
-        eigenvalues[dimensions - 1] -= a;
-        eigenvalues[dimensions + 1] += a;
-        for (int r = 0; r < dimensions; r++) {
-            for (int c = 0; c < dimensions - 1; c++) {
-                eigenvectors(r, c) = (r == c) ? kOne : kZero;
-            }
-            eigenvectors(r, dimensions - 1) = u[r];
-            eigenvectors(r, dimensions) = u[r];
-            eigenvectors(r, dimensions + 1) = u[r];
-        }
-        for (int c = 0; c < dimensions - 1; c++) {
-            eigenvectors(dimensions, c) = kZero;
-            eigenvectors(dimensions + 1, c) = u[c];
-        }
-        for (int c = dimensions - 1; c <= dimensions + 1; c++) {
-            eigenvectors(dimensions, c) = kOne;
-        }
-        eigenvectors(dimensions - 1, dimensions - 1) -= a;
-        eigenvectors(dimensions - 1, dimensions + 1) += a;
-        eigenvectors(dimensions + 1, dimensions - 1) = h - a * v;
-        eigenvectors(dimensions + 1, dimensions) = ek;
-        eigenvectors(dimensions + 1, dimensions + 1) = h + a * v;
-        if (dim != dimensions - 1) {
-            for (int c = 0; c < kFields; c++) {
-                std::swap(eigenvectors(dimensions - 1, c), eigenvectors(dim, c));
-            }
-        }
-        return rc;
+        // Thermal enthalpy is h - |v|²/2 = a²/(gamma - 1).
+        T const thermal = kGamma * (getEnergy() * irho - kinetic);
+        T const sound = sqrt(kGammaMinusOne * thermal);
+        T const v = velocity[dim];
+        return {{v - sound, v, v + sound}, velocity, kinetic, sound, kOne / sound, thermal,
+            kOne / thermal, dim};
     }
-    EulerState flux(int d1) const
-        requires(!cell_simd::isStorage<T>)
-    {
+
+    EulerState flux(int d1) const {
         EulerState F;
         T const irho = kOne / getDensity();
         std::array<T, dimensions> v;
@@ -148,9 +143,7 @@ struct EulerState : public std::array<T, 2 + dimensions> {
         F[d1] += p;
         return F;
     }
-    friend EulerState solveRiemannProblem(EulerState const& uL, EulerState const& uR, int dim)
-        requires(!cell_simd::isStorage<T>)
-    {
+    friend EulerState solveRiemannProblem(EulerState const& uL, EulerState const& uR, int dim) {
         using std::abs;
         using std::isfinite;
         using std::max;
@@ -263,18 +256,14 @@ struct EulerState : public std::array<T, 2 + dimensions> {
         }
         return F;
     }
-    bool sanityCheck() const
-        requires(!cell_simd::isStorage<T>)
-    {
+    bool sanityCheck() const {
         T internal = getDensity() * getEnergy();
         for (int d = 0; d < dimensions; ++d) {
             internal -= kHalf * sqr((*this)[d]);
         }
         return std::experimental::all_of(getDensity() > kZero && internal > kZero);
     }
-    friend T findPositivityPreservingTheta(EulerState const& u0, EulerState const& uh)
-        requires(!cell_simd::isStorage<T>)
-    {
+    friend T findPositivityPreservingTheta(EulerState const& u0, EulerState const& uh) {
         using std::max;
         using std::sqrt;
         using std::experimental::any_of;
@@ -319,73 +308,6 @@ struct EulerState : public std::array<T, 2 + dimensions> {
         return theta;
     }
 
-    template <typename V>
-    EulerState<V, dimensions, riemannSolver> loadPack(size_t i) const
-        requires cell_simd::isStorage<T>
-    {
-        return cell_simd::load<V>(*this, i);
-    }
-    BaseType eigenvalues(int dim) const
-        requires cell_simd::isStorage<T>
-    {
-        return mapFields<BaseType>([dim](auto const& u) { return u.eigenvalues(dim); });
-    }
-    EigensysType eigenSystem(int dim) const
-        requires cell_simd::isStorage<T>
-    {
-        EigensysType result;
-        size_t const count = getDensity().size();
-        for (auto& row : result.first) {
-            row.resize(count);
-        }
-        for (auto& row : result.second) {
-            row.resize(count);
-        }
-        forEachSimd<EleType>(Box<1, size_t>(count), [&]<typename V>(auto const& point) {
-            size_t const i = point[0];
-            auto const system = loadPack<V>(i).eigenSystem(dim);
-            cell_simd::store(result.first, i, system.first);
-            for (int r = 0; r < kFields; ++r) {
-                for (int c = 0; c < kFields; ++c) {
-                    cell_simd::store(result.second(r, c), i, system.second(r, c));
-                }
-            }
-        });
-        return result;
-    }
-    EulerState flux(int dim) const
-        requires cell_simd::isStorage<T>
-    {
-        return mapFields<EulerState>([dim](auto const& u) { return u.flux(dim); });
-    }
-    friend EulerState solveRiemannProblem(EulerState const& uL, EulerState const& uR, int dim)
-        requires cell_simd::isStorage<T>
-    {
-        return uL.template mapFields<EulerState>(
-            [dim](auto const& l, auto const& r) { return solveRiemannProblem(l, r, dim); }, uR);
-    }
-    bool sanityCheck() const
-        requires cell_simd::isStorage<T>
-    {
-        bool valid = true;
-        forEachSimd<EleType>(
-            Box<1, size_t>(getDensity().size()), [&]<typename V>(auto const& point) {
-                valid = valid && loadPack<V>(point[0]).sanityCheck();
-            });
-        return valid;
-    }
-    friend T findPositivityPreservingTheta(EulerState const& u0, EulerState const& uh)
-        requires cell_simd::isStorage<T>
-    {
-        T theta(u0.getDensity().size());
-        forEachSimd<EleType>(Box<1, size_t>(theta.size()), [&]<typename V>(auto const& point) {
-            size_t const i = point[0];
-            cell_simd::store(theta, i,
-                findPositivityPreservingTheta(
-                    u0.template loadPack<V>(i), uh.template loadPack<V>(i)));
-        });
-        return theta;
-    }
     T const& getDensity() const {
         return (*this)[dimensions];
     }
@@ -425,29 +347,11 @@ struct EulerState : public std::array<T, 2 + dimensions> {
         }();
         return fieldNames;
     }
-
-private:
-    template <typename Result, typename... Others>
-    Result mapFields(auto operation, Others const&... others) const
-        requires cell_simd::isStorage<T>
-    {
-        Result result;
-        size_t const count = getDensity().size();
-        for (auto& row : result) {
-            row.resize(count);
-        }
-        forEachSimd<EleType>(Box<1, size_t>(count), [&]<typename V>(auto const& point) {
-            size_t const i = point[0];
-            cell_simd::store(
-                result, i, operation(loadPack<V>(i), others.template loadPack<V>(i)...));
-        });
-        return result;
-    }
 };
 
 template <typename T, int dimensions, RiemannSolver solver>
 struct CanDoArithmetic<EulerState<T, dimensions, solver>> {
-    static constexpr bool value = !cell_simd::isStorage<T>;
+    static constexpr bool value = true;
 };
 
 template <typename T, int dimensions>

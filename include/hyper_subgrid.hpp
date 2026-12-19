@@ -19,7 +19,6 @@
 #include "euler_state.hpp"
 #include "face.hpp"
 #include "hdf5.hpp"
-#include "matrix.hpp"
 #include "simd.hpp"
 
 template <typename V>
@@ -280,9 +279,8 @@ public:
             for (int dim = 0; dim < kDimensionCount; ++dim) {
                 V speed(kZero);
                 for (int node = 0; node < kNodeVolume; ++node) {
-                    for (auto const& lambda : nodeState(nodes, node).eigenvalues(dim)) {
-                        speed = max(speed, abs(lambda));
-                    }
+                    auto const speeds = nodeState(nodes, node).eigenvalues(dim);
+                    speed = max(speed, max(abs(speeds.lower()), abs(speeds.upper())));
                 }
                 if constexpr (std::experimental::is_simd_v<V>) {
                     maximum[dim] = std::max(maximum[dim], hmax(speed));
@@ -431,8 +429,7 @@ private:
         for (int field = 0; field < kFieldCount; ++field) {
             mean[field] = cell_simd::load<V>(np1State_[field][0], i);
         }
-        auto const right = mean.eigenSystem(dim).second;
-        auto const left = matrixInverse(right);
+        auto const system = mean.eigenSystem(dim);
         for (int low = 0; low < kLowerModes; ++low) {
             auto const [high, factor] = ModeTable::pairs[dim][low];
             State<V> slope, original;
@@ -443,12 +440,12 @@ private:
                     mid - cell_simd::load<V>(values, center - stride));
                 original[field] = cell_simd::load<V>(np1State_[field][high], i);
             }
-            slope = left * slope;
-            auto limited = left * original;
+            auto const bounds = system.con2char(slope);
+            auto waves = system.con2char(original);
             for (int field = 0; field < kFieldCount; ++field) {
-                limited[field] = minmod(limited[field], slope[field] * factor);
+                waves[field] = minmod(waves[field], bounds[field] * factor);
             }
-            limited = right * limited;
+            auto const limited = system.char2con(waves);
             for (int field = 0; field < kFieldCount; ++field) {
                 auto denominator = original[field];
                 auto const zero = denominator == kZero;

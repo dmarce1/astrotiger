@@ -7,12 +7,6 @@
 
 namespace cell_simd {
 
-template <typename T>
-inline constexpr bool isStorage = false;
-
-template <typename T>
-inline constexpr bool isStorage<std::valarray<T>> = true;
-
 template <typename V, typename T>
 inline V load(std::valarray<T> const& row, size_t i) {
     if constexpr (std::experimental::is_simd_v<V>) {
