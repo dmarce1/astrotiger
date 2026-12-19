@@ -7,34 +7,15 @@
 
 #include "dg/dg_declarations.hpp"
 
-static inline void legendreTraceLine(dg::Sign const sign, stdx::native_simd<double> const* input, stdx::native_simd<double>* output, int const stride) {
-    switch (sign) {
-    case -1:
-        output[0] = input[0] - input[1 * stride];
-        break;
-    default:
-        output[0] = input[0] + input[1 * stride];
-        break;
-    }
-}
-
 [[gnu::flatten]] void DgModalKernels<stdx::native_simd<double>, 1, 2, Degree::total>::trace(
     dg::Face const face, std::array<stdx::native_simd<double>, 2> const& input, std::span<stdx::native_simd<double>, 1> output) {
     assert(input.data() == output.data() || dg_detail::disjoint(input, output, output.size()));
-    legendreTraceLine(dg::face2sign(face), input.data(), output.data(), 1);
-}
-
-static inline void legendreLiftLine(dg::Sign const sign, stdx::native_simd<double> const* input, stdx::native_simd<double>* output, int const stride) {
-    constexpr double k1 = 5.0000000000000000e-01;
-    constexpr double k2 = 1.5000000000000000e+00;
-    switch (sign) {
+    switch (dg::face2sign(face)) {
     case -1:
-        output[1 * stride] = -k2 * input[0];
-        output[0] = k1 * input[0];
+        output[0] = input[0] - input[1];
         break;
     default:
-        output[1 * stride] = k2 * input[0];
-        output[0] = k1 * input[0];
+        output[0] = input[0] + input[1];
         break;
     }
 }
@@ -42,36 +23,45 @@ static inline void legendreLiftLine(dg::Sign const sign, stdx::native_simd<doubl
 [[gnu::flatten]] void DgModalKernels<stdx::native_simd<double>, 1, 2, Degree::total>::lift(
     dg::Face const face, std::span<stdx::native_simd<double> const, 1> input, std::array<stdx::native_simd<double>, 2>& output) {
     assert(input.data() == output.data() || dg_detail::disjoint(input, output, output.size()));
-    legendreLiftLine(dg::face2sign(face), input.data(), output.data(), 1);
-}
-
-static inline void legendre2BernsteinLine(stdx::native_simd<double> const* input, stdx::native_simd<double>* output, int const stride) {
-    using std::fma;
-    {
-        stdx::native_simd<double> tmp0 = input[0];
-        stdx::native_simd<double> tmp1 = input[1 * stride];
-        {
-            stdx::native_simd<double> const saved = tmp0 - tmp1;
-            tmp1 = tmp0 + tmp1;
-            tmp0 = saved;
-        }
-        output[0] = tmp0;
-        output[1 * stride] = tmp1;
+    constexpr double k1 = 5.0000000000000000e-01;
+    constexpr double k2 = 1.5000000000000000e+00;
+    switch (dg::face2sign(face)) {
+    case -1:
+        output[1] = -k2 * input[0];
+        output[0] = k1 * input[0];
+        break;
+    default:
+        output[1] = k2 * input[0];
+        output[0] = k1 * input[0];
+        break;
     }
 }
 
 [[gnu::flatten]] void DgModalKernels<stdx::native_simd<double>, 1, 2, Degree::total>::legendre2Bernstein(
     std::span<stdx::native_simd<double> const, 2> input, std::array<stdx::native_simd<double>, 2>& output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 2, 2));
-    legendre2BernsteinLine(input.data(), output.data(), 1);
+    using std::fma;
+    {
+        stdx::native_simd<double> tmp0 = input[0];
+        stdx::native_simd<double> tmp1 = input[1];
+        {
+            stdx::native_simd<double> const saved = tmp0 - tmp1;
+            tmp1 = tmp0 + tmp1;
+            tmp0 = saved;
+        }
+        output[0] = tmp0;
+        output[1] = tmp1;
+    }
 }
 
-static inline void bernstein2LegendreLine(stdx::native_simd<double> const* input, stdx::native_simd<double>* output, int const stride) {
+[[gnu::flatten]] void DgModalKernels<stdx::native_simd<double>, 1, 2, Degree::total>::bernstein2Legendre(
+    std::array<stdx::native_simd<double>, 2> const& input, std::span<stdx::native_simd<double>> output, Placement const placement) {
+    assert(dg_detail::validPlacement(placement, input, output, 2, 2));
     using std::fma;
     constexpr double k1 = 5.0000000000000000e-01;
     {
         stdx::native_simd<double> tmp0 = input[0];
-        stdx::native_simd<double> tmp1 = input[1 * stride];
+        stdx::native_simd<double> tmp1 = input[1];
         {
             stdx::native_simd<double> const saved = tmp1 - tmp0;
             tmp0 = tmp1 + tmp0;
@@ -80,111 +70,87 @@ static inline void bernstein2LegendreLine(stdx::native_simd<double> const* input
         tmp0 = k1 * tmp0;
         tmp1 = k1 * tmp1;
         output[0] = tmp0;
-        output[1 * stride] = tmp1;
+        output[1] = tmp1;
     }
-}
-
-[[gnu::flatten]] void DgModalKernels<stdx::native_simd<double>, 1, 2, Degree::total>::bernstein2Legendre(
-    std::array<stdx::native_simd<double>, 2> const& input, std::span<stdx::native_simd<double>> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 2, 2));
-    bernstein2LegendreLine(input.data(), output.data(), 1);
-}
-
-static inline void legendre2TaylorLine(stdx::native_simd<double> const* input, stdx::native_simd<double>* output, int const stride) {
-    using std::fma;
-    constexpr double k1 = 2.0000000000000000e+00;
-    output[0] = input[0] - input[1 * stride];
-    output[1 * stride] = k1 * input[1 * stride];
 }
 
 [[gnu::flatten]] void DgModalKernels<stdx::native_simd<double>, 1, 2, Degree::total>::legendre2Taylor(
     std::array<stdx::native_simd<double>, 2> const& input, std::array<stdx::native_simd<double>, 2>& output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 2, 2));
-    legendre2TaylorLine(input.data(), output.data(), 1);
-}
-
-static inline void taylor2LegendreLine(stdx::native_simd<double> const* input, stdx::native_simd<double>* output, int const stride) {
     using std::fma;
-    constexpr double k1 = 5.0000000000000000e-01;
-    output[0] = fma(k1, input[1 * stride], input[0]);
-    output[1 * stride] = k1 * input[1 * stride];
+    constexpr double k1 = 2.0000000000000000e+00;
+    output[0] = input[0] - input[1];
+    output[1] = k1 * input[1];
 }
 
 [[gnu::flatten]] void DgModalKernels<stdx::native_simd<double>, 1, 2, Degree::total>::taylor2Legendre(
     std::array<stdx::native_simd<double>, 2> const& input, std::array<stdx::native_simd<double>, 2>& output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 2, 2));
-    taylor2LegendreLine(input.data(), output.data(), 1);
+    using std::fma;
+    constexpr double k1 = 5.0000000000000000e-01;
+    output[0] = fma(k1, input[1], input[0]);
+    output[1] = k1 * input[1];
 }
 
-static inline void legendreAnalyzeLine(stdx::native_simd<double> const* input, stdx::native_simd<double>* output, int const stride) {
+[[gnu::flatten]] void DgKernels<stdx::native_simd<double>, 1, 2, Quadrature::gaussLegendre, Degree::total>::analyze(
+    std::array<stdx::native_simd<double>, 2> const& input, std::span<stdx::native_simd<double>> output, Placement const placement) {
+    assert(dg_detail::validPlacement(placement, input, output, 2, 2));
     using std::fma;
     constexpr double k1 = 5.0000000000000000e-01;
     constexpr double k2 = 8.6602540378443860e-01;
     constexpr double k3 = 2.0000000000000000e+00;
     {
         stdx::native_simd<double> tmp0 = input[0];
-        stdx::native_simd<double> tmp1 = input[1 * stride];
+        stdx::native_simd<double> tmp1 = input[1];
         tmp1 = tmp1 - tmp0;
         tmp0 = fma(k3, tmp0, tmp1);
         tmp0 = k1 * tmp0;
         tmp1 = k2 * tmp1;
         output[0] = tmp0;
-        output[1 * stride] = tmp1;
-    }
-}
-
-[[gnu::flatten]] void DgKernels<stdx::native_simd<double>, 1, 2, Quadrature::gaussLegendre, Degree::total>::analyze(
-    std::array<stdx::native_simd<double>, 2> const& input, std::span<stdx::native_simd<double>> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 2, 2));
-    legendreAnalyzeLine(input.data(), output.data(), 1);
-}
-
-static inline void legendreSynthesizeLine(stdx::native_simd<double> const* input, stdx::native_simd<double>* output, int const stride) {
-    using std::fma;
-    constexpr double k1 = 5.7735026918962573e-01;
-    constexpr double k2 = 2.0000000000000000e+00;
-    {
-        stdx::native_simd<double> tmp0 = input[0];
-        stdx::native_simd<double> tmp1 = input[1 * stride];
-        tmp1 = fma(k1, tmp1, tmp0);
-        tmp0 = fma(k2, tmp0, -tmp1);
-        output[0] = tmp0;
-        output[1 * stride] = tmp1;
+        output[1] = tmp1;
     }
 }
 
 [[gnu::flatten]] void DgKernels<stdx::native_simd<double>, 1, 2, Quadrature::gaussLegendre, Degree::total>::synthesize(
     std::span<stdx::native_simd<double> const, 2> input, std::array<stdx::native_simd<double>, 2>& output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 2, 2));
-    legendreSynthesizeLine(input.data(), output.data(), 1);
-}
-
-static inline void legendreDerivativeLine(stdx::native_simd<double> const* input, stdx::native_simd<double>* output, int const stride) {
     using std::fma;
-    constexpr double k1 = 1.5000000000000000e+00;
+    constexpr double k1 = 5.7735026918962573e-01;
+    constexpr double k2 = 2.0000000000000000e+00;
     {
         stdx::native_simd<double> tmp0 = input[0];
-        stdx::native_simd<double> const tmp1 = input[1 * stride];
-        tmp0 = k1 * (tmp0 + tmp1);
+        stdx::native_simd<double> tmp1 = input[1];
+        tmp1 = fma(k1, tmp1, tmp0);
+        tmp0 = fma(k2, tmp0, -tmp1);
         output[0] = tmp0;
+        output[1] = tmp1;
     }
 }
 
 [[gnu::flatten]] void DgKernels<stdx::native_simd<double>, 1, 2, Quadrature::gaussLegendre, Degree::total>::derivative(
     dg::Axis const axis, std::array<stdx::native_simd<double>, 2> const& input, std::span<stdx::native_simd<double>> output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 1, 2));
-    legendreDerivativeLine(input.data(), output.data(), 1);
+    using std::fma;
+    constexpr double k1 = 1.5000000000000000e+00;
+    {
+        stdx::native_simd<double> tmp0 = input[0];
+        stdx::native_simd<double> const tmp1 = input[1];
+        tmp0 = k1 * (tmp0 + tmp1);
+        output[0] = tmp0;
+    }
 }
 
-static inline void lobattoAnalyzeLine(stdx::native_simd<double> const* input, stdx::native_simd<double>* output, int const stride) {
+[[gnu::flatten]] void DgKernels<stdx::native_simd<double>, 1, 2, Quadrature::gaussLobatto, Degree::total>::analyze(
+    std::array<stdx::native_simd<double>, 3> const& input, std::span<stdx::native_simd<double>> output, Placement const placement) {
+    assert(dg_detail::validPlacement(placement, input, output, 2, 3));
     using std::fma;
     constexpr double k1 = 1.6666666666666666e-01;
     constexpr double k2 = 5.0000000000000000e-01;
     constexpr double k3 = 6.6666666666666663e-01;
     {
         stdx::native_simd<double> tmp0 = input[0];
-        stdx::native_simd<double> const tmp1 = input[1 * stride];
-        stdx::native_simd<double> tmp2 = input[2 * stride];
+        stdx::native_simd<double> const tmp1 = input[1];
+        stdx::native_simd<double> tmp2 = input[2];
         {
             stdx::native_simd<double> const saved = tmp2 - tmp0;
             tmp0 = tmp2 + tmp0;
@@ -193,21 +159,17 @@ static inline void lobattoAnalyzeLine(stdx::native_simd<double> const* input, st
         tmp0 = fma(k3, tmp1, k1 * tmp0);
         tmp2 = k2 * tmp2;
         output[0] = tmp0;
-        output[1 * stride] = tmp2;
+        output[1] = tmp2;
     }
 }
 
-[[gnu::flatten]] void DgKernels<stdx::native_simd<double>, 1, 2, Quadrature::gaussLobatto, Degree::total>::analyze(
-    std::array<stdx::native_simd<double>, 3> const& input, std::span<stdx::native_simd<double>> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 2, 3));
-    lobattoAnalyzeLine(input.data(), output.data(), 1);
-}
-
-static inline void lobattoSynthesizeLine(stdx::native_simd<double> const* input, stdx::native_simd<double>* output, int const stride) {
+[[gnu::flatten]] void DgKernels<stdx::native_simd<double>, 1, 2, Quadrature::gaussLobatto, Degree::total>::synthesize(
+    std::span<stdx::native_simd<double> const, 2> input, std::array<stdx::native_simd<double>, 3>& output, Placement const placement) {
+    assert(dg_detail::validPlacement(placement, input, output, 3, 3));
     using std::fma;
     {
         stdx::native_simd<double> tmp0 = input[0];
-        stdx::native_simd<double> tmp2 = input[1 * stride];
+        stdx::native_simd<double> tmp2 = input[1];
         stdx::native_simd<double> const tmp1 = tmp0;
         {
             stdx::native_simd<double> const saved = tmp0 - tmp2;
@@ -215,34 +177,24 @@ static inline void lobattoSynthesizeLine(stdx::native_simd<double> const* input,
             tmp0 = saved;
         }
         output[0] = tmp0;
-        output[1 * stride] = tmp1;
-        output[2 * stride] = tmp2;
-    }
-}
-
-[[gnu::flatten]] void DgKernels<stdx::native_simd<double>, 1, 2, Quadrature::gaussLobatto, Degree::total>::synthesize(
-    std::span<stdx::native_simd<double> const, 2> input, std::array<stdx::native_simd<double>, 3>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 3, 3));
-    lobattoSynthesizeLine(input.data(), output.data(), 1);
-}
-
-static inline void lobattoDerivativeLine(stdx::native_simd<double> const* input, stdx::native_simd<double>* output, int const stride) {
-    using std::fma;
-    constexpr double k1 = 5.0000000000000000e-01;
-    constexpr double k2 = 2.0000000000000000e+00;
-    {
-        stdx::native_simd<double> tmp0 = input[0];
-        stdx::native_simd<double> const tmp1 = input[1 * stride];
-        stdx::native_simd<double> const tmp2 = input[2 * stride];
-        tmp0 = fma(k1, tmp0 + tmp2, k2 * tmp1);
-        output[0] = tmp0;
+        output[1] = tmp1;
+        output[2] = tmp2;
     }
 }
 
 [[gnu::flatten]] void DgKernels<stdx::native_simd<double>, 1, 2, Quadrature::gaussLobatto, Degree::total>::derivative(
     dg::Axis const axis, std::array<stdx::native_simd<double>, 3> const& input, std::span<stdx::native_simd<double>> output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 1, 3));
-    lobattoDerivativeLine(input.data(), output.data(), 1);
+    using std::fma;
+    constexpr double k1 = 5.0000000000000000e-01;
+    constexpr double k2 = 2.0000000000000000e+00;
+    {
+        stdx::native_simd<double> tmp0 = input[0];
+        stdx::native_simd<double> const tmp1 = input[1];
+        stdx::native_simd<double> const tmp2 = input[2];
+        tmp0 = fma(k1, tmp0 + tmp2, k2 * tmp1);
+        output[0] = tmp0;
+    }
 }
 
 [[gnu::flatten]] void DgModalKernels<stdx::native_simd<double>, 2, 2, Degree::total>::trace(

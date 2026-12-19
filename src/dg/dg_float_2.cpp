@@ -6,34 +6,15 @@
 
 #include "dg/dg_declarations.hpp"
 
-static inline void legendreTraceLine(dg::Sign const sign, float const* input, float* output, int const stride) {
-    switch (sign) {
-    case -1:
-        output[0] = input[0] - input[1 * stride];
-        break;
-    default:
-        output[0] = input[0] + input[1 * stride];
-        break;
-    }
-}
-
 [[gnu::flatten]] void DgModalKernels<float, 1, 2, Degree::total>::trace(
     dg::Face const face, std::array<float, 2> const& input, std::span<float, 1> output) {
     assert(input.data() == output.data() || dg_detail::disjoint(input, output, output.size()));
-    legendreTraceLine(dg::face2sign(face), input.data(), output.data(), 1);
-}
-
-static inline void legendreLiftLine(dg::Sign const sign, float const* input, float* output, int const stride) {
-    constexpr float k1 = 5.00000000e-01f;
-    constexpr float k2 = 1.50000000e+00f;
-    switch (sign) {
+    switch (dg::face2sign(face)) {
     case -1:
-        output[1 * stride] = -k2 * input[0];
-        output[0] = k1 * input[0];
+        output[0] = input[0] - input[1];
         break;
     default:
-        output[1 * stride] = k2 * input[0];
-        output[0] = k1 * input[0];
+        output[0] = input[0] + input[1];
         break;
     }
 }
@@ -41,36 +22,45 @@ static inline void legendreLiftLine(dg::Sign const sign, float const* input, flo
 [[gnu::flatten]] void DgModalKernels<float, 1, 2, Degree::total>::lift(
     dg::Face const face, std::span<float const, 1> input, std::array<float, 2>& output) {
     assert(input.data() == output.data() || dg_detail::disjoint(input, output, output.size()));
-    legendreLiftLine(dg::face2sign(face), input.data(), output.data(), 1);
-}
-
-static inline void legendre2BernsteinLine(float const* input, float* output, int const stride) {
-    using std::fma;
-    {
-        float tmp0 = input[0];
-        float tmp1 = input[1 * stride];
-        {
-            float const saved = tmp0 - tmp1;
-            tmp1 = tmp0 + tmp1;
-            tmp0 = saved;
-        }
-        output[0] = tmp0;
-        output[1 * stride] = tmp1;
+    constexpr float k1 = 5.00000000e-01f;
+    constexpr float k2 = 1.50000000e+00f;
+    switch (dg::face2sign(face)) {
+    case -1:
+        output[1] = -k2 * input[0];
+        output[0] = k1 * input[0];
+        break;
+    default:
+        output[1] = k2 * input[0];
+        output[0] = k1 * input[0];
+        break;
     }
 }
 
 [[gnu::flatten]] void DgModalKernels<float, 1, 2, Degree::total>::legendre2Bernstein(
     std::span<float const, 2> input, std::array<float, 2>& output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 2, 2));
-    legendre2BernsteinLine(input.data(), output.data(), 1);
+    using std::fma;
+    {
+        float tmp0 = input[0];
+        float tmp1 = input[1];
+        {
+            float const saved = tmp0 - tmp1;
+            tmp1 = tmp0 + tmp1;
+            tmp0 = saved;
+        }
+        output[0] = tmp0;
+        output[1] = tmp1;
+    }
 }
 
-static inline void bernstein2LegendreLine(float const* input, float* output, int const stride) {
+[[gnu::flatten]] void DgModalKernels<float, 1, 2, Degree::total>::bernstein2Legendre(
+    std::array<float, 2> const& input, std::span<float> output, Placement const placement) {
+    assert(dg_detail::validPlacement(placement, input, output, 2, 2));
     using std::fma;
     constexpr float k1 = 5.00000000e-01f;
     {
         float tmp0 = input[0];
-        float tmp1 = input[1 * stride];
+        float tmp1 = input[1];
         {
             float const saved = tmp1 - tmp0;
             tmp0 = tmp1 + tmp0;
@@ -79,111 +69,87 @@ static inline void bernstein2LegendreLine(float const* input, float* output, int
         tmp0 = k1 * tmp0;
         tmp1 = k1 * tmp1;
         output[0] = tmp0;
-        output[1 * stride] = tmp1;
+        output[1] = tmp1;
     }
-}
-
-[[gnu::flatten]] void DgModalKernels<float, 1, 2, Degree::total>::bernstein2Legendre(
-    std::array<float, 2> const& input, std::span<float> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 2, 2));
-    bernstein2LegendreLine(input.data(), output.data(), 1);
-}
-
-static inline void legendre2TaylorLine(float const* input, float* output, int const stride) {
-    using std::fma;
-    constexpr float k1 = 2.00000000e+00f;
-    output[0] = input[0] - input[1 * stride];
-    output[1 * stride] = k1 * input[1 * stride];
 }
 
 [[gnu::flatten]] void DgModalKernels<float, 1, 2, Degree::total>::legendre2Taylor(
     std::array<float, 2> const& input, std::array<float, 2>& output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 2, 2));
-    legendre2TaylorLine(input.data(), output.data(), 1);
-}
-
-static inline void taylor2LegendreLine(float const* input, float* output, int const stride) {
     using std::fma;
-    constexpr float k1 = 5.00000000e-01f;
-    output[0] = fma(k1, input[1 * stride], input[0]);
-    output[1 * stride] = k1 * input[1 * stride];
+    constexpr float k1 = 2.00000000e+00f;
+    output[0] = input[0] - input[1];
+    output[1] = k1 * input[1];
 }
 
 [[gnu::flatten]] void DgModalKernels<float, 1, 2, Degree::total>::taylor2Legendre(
     std::array<float, 2> const& input, std::array<float, 2>& output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 2, 2));
-    taylor2LegendreLine(input.data(), output.data(), 1);
+    using std::fma;
+    constexpr float k1 = 5.00000000e-01f;
+    output[0] = fma(k1, input[1], input[0]);
+    output[1] = k1 * input[1];
 }
 
-static inline void legendreAnalyzeLine(float const* input, float* output, int const stride) {
+[[gnu::flatten]] void DgKernels<float, 1, 2, Quadrature::gaussLegendre, Degree::total>::analyze(
+    std::array<float, 2> const& input, std::span<float> output, Placement const placement) {
+    assert(dg_detail::validPlacement(placement, input, output, 2, 2));
     using std::fma;
     constexpr float k1 = 5.00000000e-01f;
     constexpr float k2 = 8.66025388e-01f;
     constexpr float k3 = 2.00000000e+00f;
     {
         float tmp0 = input[0];
-        float tmp1 = input[1 * stride];
+        float tmp1 = input[1];
         tmp1 = tmp1 - tmp0;
         tmp0 = fma(k3, tmp0, tmp1);
         tmp0 = k1 * tmp0;
         tmp1 = k2 * tmp1;
         output[0] = tmp0;
-        output[1 * stride] = tmp1;
-    }
-}
-
-[[gnu::flatten]] void DgKernels<float, 1, 2, Quadrature::gaussLegendre, Degree::total>::analyze(
-    std::array<float, 2> const& input, std::span<float> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 2, 2));
-    legendreAnalyzeLine(input.data(), output.data(), 1);
-}
-
-static inline void legendreSynthesizeLine(float const* input, float* output, int const stride) {
-    using std::fma;
-    constexpr float k1 = 5.77350259e-01f;
-    constexpr float k2 = 2.00000000e+00f;
-    {
-        float tmp0 = input[0];
-        float tmp1 = input[1 * stride];
-        tmp1 = fma(k1, tmp1, tmp0);
-        tmp0 = fma(k2, tmp0, -tmp1);
-        output[0] = tmp0;
-        output[1 * stride] = tmp1;
+        output[1] = tmp1;
     }
 }
 
 [[gnu::flatten]] void DgKernels<float, 1, 2, Quadrature::gaussLegendre, Degree::total>::synthesize(
     std::span<float const, 2> input, std::array<float, 2>& output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 2, 2));
-    legendreSynthesizeLine(input.data(), output.data(), 1);
-}
-
-static inline void legendreDerivativeLine(float const* input, float* output, int const stride) {
     using std::fma;
-    constexpr float k1 = 1.50000000e+00f;
+    constexpr float k1 = 5.77350259e-01f;
+    constexpr float k2 = 2.00000000e+00f;
     {
         float tmp0 = input[0];
-        float const tmp1 = input[1 * stride];
-        tmp0 = k1 * (tmp0 + tmp1);
+        float tmp1 = input[1];
+        tmp1 = fma(k1, tmp1, tmp0);
+        tmp0 = fma(k2, tmp0, -tmp1);
         output[0] = tmp0;
+        output[1] = tmp1;
     }
 }
 
 [[gnu::flatten]] void DgKernels<float, 1, 2, Quadrature::gaussLegendre, Degree::total>::derivative(
     dg::Axis const axis, std::array<float, 2> const& input, std::span<float> output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 1, 2));
-    legendreDerivativeLine(input.data(), output.data(), 1);
+    using std::fma;
+    constexpr float k1 = 1.50000000e+00f;
+    {
+        float tmp0 = input[0];
+        float const tmp1 = input[1];
+        tmp0 = k1 * (tmp0 + tmp1);
+        output[0] = tmp0;
+    }
 }
 
-static inline void lobattoAnalyzeLine(float const* input, float* output, int const stride) {
+[[gnu::flatten]] void DgKernels<float, 1, 2, Quadrature::gaussLobatto, Degree::total>::analyze(
+    std::array<float, 3> const& input, std::span<float> output, Placement const placement) {
+    assert(dg_detail::validPlacement(placement, input, output, 2, 3));
     using std::fma;
     constexpr float k1 = 1.66666672e-01f;
     constexpr float k2 = 5.00000000e-01f;
     constexpr float k3 = 6.66666687e-01f;
     {
         float tmp0 = input[0];
-        float const tmp1 = input[1 * stride];
-        float tmp2 = input[2 * stride];
+        float const tmp1 = input[1];
+        float tmp2 = input[2];
         {
             float const saved = tmp2 - tmp0;
             tmp0 = tmp2 + tmp0;
@@ -192,21 +158,17 @@ static inline void lobattoAnalyzeLine(float const* input, float* output, int con
         tmp0 = fma(k3, tmp1, k1 * tmp0);
         tmp2 = k2 * tmp2;
         output[0] = tmp0;
-        output[1 * stride] = tmp2;
+        output[1] = tmp2;
     }
 }
 
-[[gnu::flatten]] void DgKernels<float, 1, 2, Quadrature::gaussLobatto, Degree::total>::analyze(
-    std::array<float, 3> const& input, std::span<float> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 2, 3));
-    lobattoAnalyzeLine(input.data(), output.data(), 1);
-}
-
-static inline void lobattoSynthesizeLine(float const* input, float* output, int const stride) {
+[[gnu::flatten]] void DgKernels<float, 1, 2, Quadrature::gaussLobatto, Degree::total>::synthesize(
+    std::span<float const, 2> input, std::array<float, 3>& output, Placement const placement) {
+    assert(dg_detail::validPlacement(placement, input, output, 3, 3));
     using std::fma;
     {
         float tmp0 = input[0];
-        float tmp2 = input[1 * stride];
+        float tmp2 = input[1];
         float const tmp1 = tmp0;
         {
             float const saved = tmp0 - tmp2;
@@ -214,34 +176,24 @@ static inline void lobattoSynthesizeLine(float const* input, float* output, int 
             tmp0 = saved;
         }
         output[0] = tmp0;
-        output[1 * stride] = tmp1;
-        output[2 * stride] = tmp2;
-    }
-}
-
-[[gnu::flatten]] void DgKernels<float, 1, 2, Quadrature::gaussLobatto, Degree::total>::synthesize(
-    std::span<float const, 2> input, std::array<float, 3>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 3, 3));
-    lobattoSynthesizeLine(input.data(), output.data(), 1);
-}
-
-static inline void lobattoDerivativeLine(float const* input, float* output, int const stride) {
-    using std::fma;
-    constexpr float k1 = 5.00000000e-01f;
-    constexpr float k2 = 2.00000000e+00f;
-    {
-        float tmp0 = input[0];
-        float const tmp1 = input[1 * stride];
-        float const tmp2 = input[2 * stride];
-        tmp0 = fma(k1, tmp0 + tmp2, k2 * tmp1);
-        output[0] = tmp0;
+        output[1] = tmp1;
+        output[2] = tmp2;
     }
 }
 
 [[gnu::flatten]] void DgKernels<float, 1, 2, Quadrature::gaussLobatto, Degree::total>::derivative(
     dg::Axis const axis, std::array<float, 3> const& input, std::span<float> output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 1, 3));
-    lobattoDerivativeLine(input.data(), output.data(), 1);
+    using std::fma;
+    constexpr float k1 = 5.00000000e-01f;
+    constexpr float k2 = 2.00000000e+00f;
+    {
+        float tmp0 = input[0];
+        float const tmp1 = input[1];
+        float const tmp2 = input[2];
+        tmp0 = fma(k1, tmp0 + tmp2, k2 * tmp1);
+        output[0] = tmp0;
+    }
 }
 
 [[gnu::flatten]] void DgModalKernels<float, 2, 2, Degree::total>::trace(
