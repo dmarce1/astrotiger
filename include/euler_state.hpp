@@ -30,7 +30,6 @@ struct EulerState : public std::array<T, 3 + dimensions> {
     static constexpr EleType kOne = EleType(1);
     static constexpr EleType kTwo = EleType(2);
     static constexpr EleType kThree = EleType(3);
-    static constexpr EleType kFour = EleType(4);
     static constexpr EleType kFive = EleType(5);
     static constexpr EleType kThird = kOne / kThree;
     static constexpr EleType kHalf = kOne / kTwo;
@@ -317,78 +316,29 @@ public:
         return F;
     }
     bool sanityCheck() const {
-        T const total = getDensity() * getEnergy();
-        T internal = total;
-        for (int d = 0; d < dimensions; ++d) {
-            internal -= kHalf * sqr((*this)[d]);
-        }
-        auto const resolved = internal > EleType(getOptions().dualEnergyPressureSwitch) * total;
-        return std::experimental::all_of(getDensity() > kZero && getEnergy() > kZero &&
-            getTau() >= kZero && (resolved || getTau() > kZero));
+        return std::experimental::all_of(
+            getDensity() > kZero && getEnergy() > kZero && getTau() > kZero);
     }
 
-    static T positiveTheta(T const& mean, T const& node) {
+    // A positive tracer supplies pressure even when the thermal residual is unresolved.
+    static T positiveTheta(T const &mean, T const &minimum) {
         using std::experimental::where;
-        auto const limit = mean > kZero && node <= kZero;
+        T const margin = std::sqrt(std::numeric_limits<EleType>::epsilon()) * mean;
+        auto const limit = minimum < margin;
         T theta(kOne);
         if (std::experimental::any_of(limit)) {
             T denominator(kOne);
-            where(limit, denominator) = mean - node;
-            where(limit, theta) =
-                (kOne - std::sqrt(std::numeric_limits<EleType>::epsilon())) * mean / denominator;
+            where(limit, denominator) = mean - minimum;
+            where(limit, theta) = (mean - margin) / denominator;
         }
         return theta;
     }
-    friend T findPositivityPreservingTheta(EulerState const& u0, EulerState const& uh) {
-        using std::max;
+
+    friend T findPositivityPreservingTheta(EulerState const &mean, EulerState const &lower) {
         using std::min;
-        using std::sqrt;
-        using std::experimental::any_of;
-        using std::experimental::where;
-        constexpr EleType kEpsRho = EleType(1e-13);
-        T const rho = u0.getDensity();
-        T const drho = uh.getDensity() - rho;
-        T const energy = u0.getEnergy();
-        T const de = uh.getEnergy() - energy;
-        T theta(kOne);
-        auto const limitDensity = drho < kZero && rho + drho < kEpsRho;
-        if (any_of(limitDensity)) {
-            T denominator(kOne);
-            where(limitDensity, denominator) = drho;
-            where(limitDensity, theta) = max(T(kZero), (kEpsRho - rho) / denominator);
-        }
-        theta = min(theta, positiveTheta(u0.getTau(), uh.getTau()));
-        // A cancellation-dominated residual cannot bound the pressure slope.
-        // In cold cells constrain total energy and tau independently instead.
-        T a = de * drho;
-        T b = energy * drho + de * rho;
-        T c = energy * rho;
-        for (int d = 0; d < dimensions; ++d) {
-            T const delta = uh[d] - u0[d];
-            a -= kHalf * sqr(delta);
-            b -= u0[d] * delta;
-            c -= kHalf * sqr(u0[d]);
-        }
-        auto const cold = c <= EleType(getOptions().dualEnergyPressureSwitch) * energy * rho;
-        if (any_of(cold)) {
-            where(cold, theta) = min(theta, positiveTheta(energy, uh.getEnergy()));
-        }
-        auto const limitPressure = !cold && !((a * theta + b) * theta + c >= kZero);
-        if (any_of(limitPressure)) {
-            // A valid lane can have a large b whose square would overflow.
-            where(!limitPressure, a) = kZero;
-            where(!limitPressure, b) = kZero;
-            where(!limitPressure, c) = kZero;
-            T const disc = sqrt(max(T(kZero), b * b - kFour * a * c));
-            // Select the stable root before dividing, including the linear case a == 0.
-            T numerator = -(disc + b);
-            T denominator = kTwo * a;
-            where(b < kZero, numerator) = kTwo * c;
-            where(b < kZero, denominator) = disc - b;
-            where(!limitPressure, denominator) = kOne;
-            where(limitPressure, theta) = numerator / denominator;
-        }
-        return theta;
+        return min(positiveTheta(mean.getDensity(), lower.getDensity()),
+            min(positiveTheta(mean.getEnergy(), lower.getEnergy()),
+                positiveTheta(mean.getTau(), lower.getTau())));
     }
 
     T const& getDensity() const {

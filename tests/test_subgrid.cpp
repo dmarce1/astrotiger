@@ -2,6 +2,8 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
+#include <stdexcept>
 #include <type_traits>
 
 #include <gtest/gtest.h>
@@ -67,6 +69,7 @@ void checkTensorLimiter() {
     grid.initialize([](auto const& x) {
         EulerStateHLLC<double, 2> state(0.0);
         state.setDensity(1 + x[0] * (1 + x[1]));
+        state.setTau(1);
         state.setEnergy(2.0);
         return state;
     });
@@ -212,6 +215,121 @@ void checkEntropyModes() {
     }
 }
 
+template <Quadrature rule, Degree degree>
+void checkBernsteinLimiter() {
+    Grid<1, 3, double, rule, degree> grid;
+    grid.initialize([](auto const &) { return EulerStateHLLC<double, 1>({0, 1, 1, 1}); });
+    grid.beginStep();
+    auto &u = grid.prepareStage(0);
+    // q = 1 + 0.6 P1 + 1.96 P2 is positive at both sets of nodes and both
+    // endpoints, but q(-0.1) < 0. Its Bernstein coefficients are 2.36, -2.92, 3.56.
+    // Neighboring differences let characteristic minmod retain both modes.
+    auto &tau = u.getTau();
+    tau[0][0] = 0.25;
+    tau[0][2] = 2;
+    tau[1][0] = -6;
+    tau[1][1] = 0.6;
+    tau[1][2] = 7;
+    tau[2][1] = 1.96;
+    u[0][0][0] = -0.25;
+    u[0][0][2] = 0.25;
+    u[0][1][1] = 0.125;
+    double const mean = tau[0][1];
+    grid.applyLimiter();
+    double const margin = std::sqrt(std::numeric_limits<double>::epsilon());
+    double const theta = (mean - margin * mean) / 3.92;
+    EXPECT_EQ(tau[0][1], mean);
+    EXPECT_NEAR(tau[1][1], theta * 0.6, 1e-14);
+    EXPECT_NEAR(tau[2][1], theta * 1.96, 1e-14);
+    EXPECT_NEAR(u[0][1][1], theta * 0.125, 1e-14);
+    EXPECT_NEAR(mean - 2 * tau[2][1], margin * mean, 1e-14);
+    for (int cell = 0; cell < kWidth; ++cell) {
+        auto const controls = dgLegendre2Bernstein<double, 1, 3, degree>(
+            cell_simd::load<double>(tau, cell));
+        for (double value : controls) {
+            EXPECT_GT(value, 0);
+        }
+    }
+}
+
+void checkMixedBernsteinControl() {
+    using Mesh = Grid<2, 3, double, Quadrature::gaussLobatto, Degree::tensor>;
+    Mesh grid;
+    grid.initialize([](auto const &) { return EulerStateHLLC<double, 2>({0, 0, 1, 1, 1}); });
+    grid.beginStep();
+    for (int field : {2, 3}) {
+        auto &u = grid.prepareStage(0);
+        // 1 + P2(x) P2(y) is at least 1/2 but the control net reaches -1.
+        constexpr int center = kWidth + 1;
+        u[field][8][center] = 1;
+        for (int side : {-1, 1}) {
+            u[field][5][center + side * kWidth] = 4 * side;
+            u[field][7][center + side] = 4 * side;
+        }
+        double const mean = u[field][0][center];
+        grid.applyLimiter();
+        EXPECT_EQ(u[field][0][center], mean);
+        double const margin = std::sqrt(std::numeric_limits<double>::epsilon()) * mean;
+        EXPECT_NEAR(u[field][8][center], (mean - margin) / 2, 1e-14);
+        auto const controls = dgLegendre2Bernstein<double, 2, 3, Degree::tensor>(
+            cell_simd::load<double>(u[field], center));
+        for (double value : controls) {
+            EXPECT_GT(value, 0);
+        }
+    }
+}
+
+void checkProjectedTracer() {
+    Grid<1, 3> grid;
+    grid.initialize([](auto const &) { return EulerStateHLLC<double, 1>({0, 1, 1, 0.01}); });
+    grid.beginStep();
+    grid.subStep(0.0, 0);
+    grid.subStep(0.0, 1);
+    // Only the center node refreshes tau. Projecting (0.01, 1, 0.01)
+    // gives 1 - 1.65 x^2 with negative endpoints before rescaling.
+    auto &k = grid.subStep(0.0, 2);
+    k[0][0][0] = -3;
+    k[0][0][2] = 3;
+    k[0][1][1] = 1.5 * 1.78;
+    auto const &u = grid.endStep();
+    EXPECT_NEAR(u[0][1][1], 1.78, 1e-13);
+    EXPECT_NEAR(u.getEnergy()[0][1], 1, 1e-14);
+    EXPECT_NEAR(u.getTau()[0][1], 0.45, 1e-13);
+    auto const net = dgLegendre2Bernstein<double, 1, 3>(
+        cell_simd::load<double>(u.getTau(), 1));
+    for (double value : net) {
+        EXPECT_GT(value, 0);
+    }
+}
+
+struct LargeStep : Rk1Stage1<double> {
+    static constexpr double cfl() {
+        return 4;
+    }
+};
+
+void checkMeanRejection() {
+    Grid<1, 2> grid;
+    grid.initialize([](auto const &) { return EulerStateHLLC<double, 1>({0, 1, 1, 1}); });
+    grid.beginStep();
+    auto &increment = grid.subStep(0, 0);
+    increment[1][0][0] = -2;    // Density increment in 1D.
+    EXPECT_THROW(grid.subStep(0, 1), std::runtime_error);
+
+    HyperSubgrid<double, 1, kWidth, 1, LargeStep, EulerStateHLLC> fast;
+    fast.initialize([](auto const &x) {
+        return EulerStateHLLC<double, 1>({64, 1, 2048, x[0] < 0.5 ? 1.0 : 2.0});
+    });
+    double const dt = fast.advanceHydro(0, 1);
+    // The first attempt advects nearly four cells and makes one tracer mean
+    // negative. A single halving succeeds when starting from the saved means.
+    EXPECT_NEAR(dt, 0.5 / (64 + std::sqrt(10.0 / 9 * std::pow(2.0, 5.0 / 3))), 1e-16);
+    EXPECT_NEAR(fast.state().getTau()[0][2], 2 - 64 * kWidth * dt, 1e-14);
+    EXPECT_GT(fast.state().getTau()[0][2], 0);
+    fast.initialize([](auto const &) { return EulerStateHLLC<double, 1>({0, 1, 1, 0}); });
+    EXPECT_THROW(fast.applyLimiter(), std::runtime_error);
+}
+
 void checkConservation() {
     using Mesh = Grid<2, 3>;
     Mesh grid;
@@ -302,6 +420,11 @@ TEST(Subgrid, PeriodicRungeKuttaStepsPreserveUniformFlowAndConserveSodTotals) {
         checkFastContact();
         checkEntropyNeighborhood();
         checkEntropyModes();
+        checkBernsteinLimiter<Quadrature::gaussLegendre, Degree::total>();
+        checkBernsteinLimiter<Quadrature::gaussLobatto, Degree::tensor>();
+        checkMixedBernsteinControl();
+        checkProjectedTracer();
+        checkMeanRejection();
         checkConservation();
         checkShiftedStep();
         return hpx::local::finalize();

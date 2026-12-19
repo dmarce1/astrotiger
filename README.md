@@ -154,10 +154,38 @@ The two existing switches control separate decisions.
   including the center, edges and corners. It projects the resulting nodal
   tracer onto the DG basis. This step leaves all gas energy modes intact.
 
-With limiting enabled, the limiter checks tracer positivity at the same
-points as density. After projection, it bounds the sum of the absolute
-higher tracer coefficients by the mean since each Legendre product has
-magnitude at most one. Output includes the tracer modes `tau_0`, `tau_1`, etc.
+### Whole-cell hydro positivity
+
+The hydro limiter requires positive cell averages of density, total gas energy
+and the entropy tracer. These three conditions also suffice for positive
+recovered pressure at a point. The energy branch uses a positive residual
+and the tracer branch uses the positive quantity `tau^gamma`. Requiring
+`r > 0` everywhere would interfere with the tracer in cold, fast flow.
+
+After characteristic limiting, convert these three scalar polynomials to
+tensor Bernstein coefficients one field at a time. For DG order `N` the
+degree is `N-1` per axis for either modal layout, giving `N^D` controls in
+`D` dimensions. The basis is nonnegative and sums to one, so each polynomial
+is bounded below throughout the closed cell by its smallest coefficient
+([Titi & Garloff, §3.1, Eq. 5](https://www-home.htwg-konstanz.de/~garloff/reliable-computing-25-pp-024-037.pdf#page=3)).
+The bound is sufficient and can limit a polynomial that is already positive.
+
+For each field with mean `q0`, minimum control `b` and margin
+`delta = sqrt(machine epsilon) * q0`, use `theta = 1` when `b >= delta`
+and `theta = (q0 - delta) / (q0 - b)` otherwise. Multiply all nonconstant
+Legendre modes of every hydro field, including momentum, by the smallest
+of the three factors. This preserves the averages and moves each control
+toward its field mean by the same fraction
+([Zhang & Shu, §2](https://www.math.purdue.edu/~zhan1966/research/paper/euler.pdf#page=12)).
+After entropy synchronization, apply the Bernstein bound to the projected
+tracer alone, using its new mean. Output includes `tau_0`, `tau_1`, etc.
+
+The Sod driver calls `applyLimiter()` after initialization and
+`advanceHydro(time, finalTime)` for each step. The latter returns the
+accepted step size. An invalid initial mean is an error. If an RK stage
+or the final combination produces a nonpositive mean, restart from the
+saved state with half the time step. This also covers order 1. The smooth
+manufactured solution runs with limiting disabled.
 
 ## Implicit gas–radiation exchange
 
@@ -540,9 +568,9 @@ still use the characteristic transforms. In both systems, `lower()` and
 `HyperSubgrid` takes the same trailing `rule, degree` template arguments
 after the state template. Initialization, fluxes, the limiter and output use
 the selected layout. With tensor degree the limiter packs the lower modes
-for each axis in derivative order before exchanging ghost layers. With
-Lobatto quadrature the positivity check evaluates the volume once, including
-the faces. Interface fluxes still evaluate the two neighboring traces on
+for each axis in derivative order before exchanging ghost layers. The
+hydro positivity bound is independent of the volume and face quadrature.
+Interface fluxes evaluate the two neighboring traces on
 demand, avoiding storage of a full nodal grid between passes.
 
 Each field and mode has a contiguous `std::valarray` of cells. The subgrid

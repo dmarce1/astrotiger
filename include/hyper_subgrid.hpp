@@ -8,6 +8,7 @@
 #include <experimental/simd>
 #include <functional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <valarray>
 
@@ -64,6 +65,11 @@ private:
     using Subgrid = State<std::array<std::valarray<Type>, kModeVolume>>;
     using BndHandle = std::function<hpx::future<Subgrid>(int)>;
     using FaceType = Face<kDimensionCount>;
+
+    struct InvalidMean : std::runtime_error {
+        InvalidMean()
+          : std::runtime_error("Hydro requires positive cell averages of density, energy and tau") {}
+    };
 
     static std::gslice storageSlice(CellBox const& layout, CellBox const& region) {
         auto const strides = layout.strides();
@@ -333,7 +339,31 @@ public:
         if constexpr (kModeVolume > 1) {
             auto scratch = createSubgrid(kInteriorVolume);
             limit(scratch);
+        } else {
+            checkMeans();
         }
+    }
+
+    // Stage zero rebuilds the state from the snapshot saved by beginStep().
+    Type advanceHydro(Type time, Type finalTime) {
+        Type dt = std::min(beginStep(), finalTime - time);
+        while (time + dt > time) {
+            int stage = 0;
+            try {
+                for (; stage < kRkStageCount; ++stage) {
+                    subStep(dt, stage);
+                }
+                endStep();
+                return dt;
+            } catch (InvalidMean const &) {
+                if (stage == 0) {
+                    throw;
+                }
+                dt *= kHalf;
+            }
+        }
+        np1State_ = nState_;
+        throw std::runtime_error("Hydro time step stalled");
     }
 
 private:
@@ -391,6 +421,36 @@ private:
         }
     }
 
+    void checkMeans() const {
+        if constexpr (requires { np1State_.getTau(); }) {
+            forEachSimd<Type>(kInterior, [&]<typename V>(auto const &point) {
+                size_t const i = kInterior.flatten(point);
+                State<V> mean;
+                mean.setDensity(cell_simd::load<V>(np1State_.getDensity()[0], i));
+                mean.setEnergy(cell_simd::load<V>(np1State_.getEnergy()[0], i));
+                mean.setTau(cell_simd::load<V>(np1State_.getTau()[0], i));
+                if (!mean.sanityCheck()) {
+                    throw InvalidMean();
+                }
+            });
+        }
+    }
+
+    // The degree-(order - 1) tensor basis is nonnegative and sums to one.
+    // Only one scalar field's control net is needed at a time.
+    template <typename V, size_t count>
+    static V bernsteinMinimum(std::array<V, count> const &modes) {
+        using std::min;
+        std::array<V, kSquareSize<kDimensionCount, kModeCount>> net;
+        DgModalKernels<V, kDimensionCount, kModeCount, degree>::legendre2Bernstein(
+            std::span(modes).template first<kModeVolume>(), net);
+        V minimum = net[0];
+        for (size_t j = 1; j < net.size(); ++j) {
+            minimum = min(minimum, net[j]);
+        }
+        return minimum;
+    }
+
     // A three-point maximum along each periodic axis includes all 3^D neighbors.
     // The last stage is spent, so its mean rows can hold the intermediate maxima.
     template <bool useLimiter>
@@ -409,7 +469,6 @@ private:
             energy = &maximum;
         }
         forEachSimd<Type>(kInterior, [&]<typename V>(auto const& point) {
-            using std::abs;
             using std::experimental::where;
             size_t const i = kInterior.flatten(point);
             auto const maximum = cell_simd::load<V>(*energy, i);
@@ -426,13 +485,8 @@ private:
             }
             dgAnalyzeInPlace<V, kDimensionCount, kModeCount, rule, degree>(tau);
             if constexpr (useLimiter && kModeVolume > 1) {
-                // Projection can overshoot between positive samples. Each Legendre
-                // product is bounded by one, so only the tracer modes need rescaling.
-                V amplitude(kZero);
-                for (int m = 1; m < kModeVolume; ++m) {
-                    amplitude += abs(tau[m]);
-                }
-                V const theta = State<V>::positiveTheta(tau[0], tau[0] - amplitude);
+                // Only tau changed. Limit the projected polynomial about its new mean.
+                V const theta = State<V>::positiveTheta(tau[0], bernsteinMinimum(tau));
                 for (int m = 1; m < kModeVolume; ++m) {
                     tau[m] *= theta;
                 }
@@ -447,6 +501,7 @@ private:
 
     void limit(Subgrid& alpha) {
         using std::min;
+        checkMeans();
         if constexpr (kModeVolume > 1) {
             for (auto& field : alpha) {
                 for (int mode = 1; mode < kModeVolume; ++mode) {
@@ -476,19 +531,27 @@ private:
                     }
                 }
                 V theta(kOne);
-                auto const constrain = [&](auto const& nodes) {
-                    for (size_t node = 0; node < nodes[0].size(); ++node) {
-                        theta =
-                            min(theta, findPositivityPreservingTheta(mean, nodeState(nodes, node)));
+                if constexpr (requires { modes.getTau(); }) {
+                    State<V> lower;
+                    lower.setDensity(bernsteinMinimum(modes.getDensity()));
+                    lower.setEnergy(bernsteinMinimum(modes.getEnergy()));
+                    lower.setTau(bernsteinMinimum(modes.getTau()));
+                    theta = findPositivityPreservingTheta(mean, lower);
+                } else {
+                    auto const constrain = [&](auto const& nodes) {
+                        for (size_t node = 0; node < nodes[0].size(); ++node) {
+                            theta =
+                                min(theta, findPositivityPreservingTheta(mean, nodeState(nodes, node)));
+                        }
+                    };
+                    auto const read = [&](int field) -> auto const& { return modes[field]; };
+                    if constexpr (rule == Quadrature::gaussLegendre) {
+                        for (FaceType face = FaceType::begin(); face != FaceType::end(); ++face) {
+                            constrain(faceNodes<V>(read, face));
+                        }
                     }
-                };
-                auto const read = [&](int field) -> auto const& { return modes[field]; };
-                if constexpr (rule == Quadrature::gaussLegendre) {
-                    for (FaceType face = FaceType::begin(); face != FaceType::end(); ++face) {
-                        constrain(faceNodes<V>(read, face));
-                    }
+                    constrain(volumeNodes<V>(read));
                 }
-                constrain(volumeNodes<V>(read));
                 for (int field = 0; field < kFieldCount; ++field) {
                     for (int mode = 1; mode < kModeVolume; ++mode) {
                         cell_simd::store(np1State_[field][mode], i, modes[field][mode] * theta);

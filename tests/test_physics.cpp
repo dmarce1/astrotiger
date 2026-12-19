@@ -30,10 +30,13 @@ TEST(Euler, CopiesOwnMomentumAndRejectNonphysicalStates) {
     state.setDensity(1);
     state.setMomentum({1.0, -2.0});
     state.setEnergy(3);
+    state.setTau(1);
     auto copy = state;
     copy.setMomentum(0, 2.0);
     EXPECT_EQ(state.getMomentum(), (std::array<double, 2>{1.0, -2.0}));
     EXPECT_TRUE(state.sanityCheck());
+    EXPECT_TRUE(copy.sanityCheck());
+    copy.setTau(0);
     EXPECT_FALSE(copy.sanityCheck());
     state.setDensity(-1);
     EXPECT_FALSE(state.sanityCheck());
@@ -268,55 +271,56 @@ TEST(Euler, SymmetricCollisionHasNoMassOrEnergyFlux) {
         });
 }
 
-TEST(Euler, PressureLimiterChoosesPositiveRoot) {
-    EulerState<double, 1> mean(0.0);
-    mean.setDensity(1.0);
-    mean.setEnergy(1.0);
+TEST(Euler, TracerSuppliesPressureAcrossTheSwitch) {
+    EulerState<double, 1> const mean({0, 1, 1, 1});
     auto node = mean;
-    node.setMomentum(0, 2.0);
-    EXPECT_DOUBLE_EQ(findPositivityPreservingTheta(mean, node), std::sqrt(0.5));
-    node.setMomentum(0, 4.0);
-    node.setEnergy(3.0);
-    EXPECT_DOUBLE_EQ(findPositivityPreservingTheta(mean, node), 0.5);
+    node.setMomentum(0, 2);
+    EXPECT_EQ(findPositivityPreservingTheta(mean, node), 1);
+    EXPECT_LT(node.energyResidual(1), 0);
+    EXPECT_GT(node.getPressure(), 0);
+    node.setEnergy(-1);
+    node.setMomentum(0, 0);
+    double const theta = findPositivityPreservingTheta(mean, node);
+    EXPECT_LT(theta, 0.5);
+    EXPECT_TRUE((mean + theta * (node - mean)).sanityCheck());
+}
+
+template <typename T>
+void checkPositiveTheta() {
+    using Gas = EulerState<T, 1>;
+    constexpr size_t kCount = 4 * std::experimental::native_simd<T>::size() + 1;
+    T const margin = std::sqrt(std::numeric_limits<T>::epsilon());
+    auto const makeState = [=](size_t i, bool mean) {
+        Gas state(T(1));
+        if (!mean) {
+            switch (i % 4) {
+            case 0: state.setDensity(T(-1)); break;
+            case 1: state.setEnergy(T(0)); break;
+            case 2: state.setTau(margin / 2); break;
+            case 3: state.setEnergy(T(1e20)); break;
+            }
+        }
+        return state;
+    };
+    std::valarray<T> theta(kCount);
+    std::feclearexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW);
+    forEachEulerPair<T, 1, RiemannSolver::llf>(
+        kCount, makeState, [&](size_t i, auto const &mean, auto const &node) {
+            cell_simd::store(theta, i, findPositivityPreservingTheta(mean, node));
+        });
+    EXPECT_EQ(std::fetestexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW), 0);
+    std::array<T, 4> const expected{
+        (1 - margin) / 2, 1 - margin, (1 - margin) / (1 - margin / 2), 1};
+    for (size_t i = 0; i < kCount; ++i) {
+        EXPECT_EQ(theta[i], expected[i % 4]);
+        auto const mean = makeState(i, true);
+        EXPECT_TRUE((mean + theta[i] * (makeState(i, false) - mean)).sanityCheck());
+    }
 }
 
 TEST(Euler, LimiterTreatsLanesIndependently) {
-    constexpr size_t kCount = 2 * std::experimental::native_simd<double>::size() + 1;
-    auto const makeState = [](size_t i, bool mean) {
-        EulerState<double, 1> state;
-        state.setMomentum(0, !mean && i % 4 == 1 ? 2.0 : 0.0);
-        state.setDensity(!mean && i % 4 == 3 ? -1.0 : 1.0);
-        state.setEnergy(!mean && i % 4 == 2 ? -1.0 : 1.0);
-        return state;
-    };
-    std::valarray<double> theta(kCount);
-    std::feclearexcept(FE_DIVBYZERO | FE_INVALID);
-    forEachEulerPair<double, 1, RiemannSolver::llf>(
-        kCount, makeState, [&](size_t i, auto const& mean, auto const& node) {
-            cell_simd::store(theta, i, findPositivityPreservingTheta(mean, node));
-        });
-    EXPECT_EQ(std::fetestexcept(FE_DIVBYZERO | FE_INVALID), 0);
-    std::array<double, 4> const expected{1.0, std::sqrt(0.5), 0.5, (1.0 - 1e-13) / 2.0};
-    for (size_t i = 0; i < kCount; ++i) {
-        EXPECT_DOUBLE_EQ(theta[i], expected[i % 4]);
-    }
-}
-
-TEST(Euler, InactivePressureLanesSkipDiscriminant) {
-    using V = std::experimental::native_simd<float>;
-    EulerState<V, 1> mean(V(0));
-    mean.setDensity(V(1));
-    mean.setEnergy(V(1));
-    auto node = mean;
-    node.setEnergy(V(1e20f));
-    node[2][0] = -1;
-    std::feclearexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW);
-    auto const theta = findPositivityPreservingTheta(mean, node);
-    EXPECT_EQ(std::fetestexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW), 0);
-    EXPECT_EQ(theta[0], 0.5f);
-    for (size_t i = 1; i < V::size(); ++i) {
-        EXPECT_EQ(theta[i], 1.0f);
-    }
+    checkPositiveTheta<float>();
+    checkPositiveTheta<double>();
 }
 
 template <typename T, RiemannSolver solver>

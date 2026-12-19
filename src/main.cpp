@@ -44,24 +44,18 @@ int hpx_main(int argc, char* argv[]) {
         return hpx::local::finalize();
     }
     printf("\nPrologue complete\n");
-    RK const rk;
     SubgridType grid;
     grid.initialize(initSodShockTube<T, kDimensions>);
     grid.applyLimiter();
     grid.output("X", 0, Real(0.0));
     T t = T(0);
     T tmax = T(.125);
-    T dt;
     int iter = 0;
     while (t < tmax) {
         std::cout << "i = " << std::to_string(iter);
         std::cout << "  t = " << std::to_string(t);
-        dt = std::min(grid.beginStep(), tmax - t);
+        T const dt = grid.advanceHydro(t, tmax);
         std::cout << "  dt = " << dt << std::endl;
-        for (int s = 0; s < rk.stageCount(); s++) {
-            grid.subStep(dt, s);
-        }
-        grid.endStep();
         iter++;
         t += dt;
         grid.output("X", iter, t);
