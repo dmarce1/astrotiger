@@ -1,0 +1,189 @@
+#include <algorithm>
+#include <array>
+#include <cfenv>
+#include <cmath>
+#include <cstddef>
+#include <experimental/simd>
+#include <limits>
+
+#include <gtest/gtest.h>
+
+#include "euler_state.hpp"
+#include "mms_problem.hpp"
+#include "radiation_state.hpp"
+
+namespace {
+
+using Point = std::array<double, 4>;    // t, x, y, z
+constexpr double kStep = 1e-5;
+
+mms::Sample sampleAt(mms::Profile const& profile, Point point, int const d, double const shift) {
+    point[d] += shift;
+    return profile({point[1], point[2], point[3]}, point[0]);
+}
+
+TEST(Mms, PeriodicProfileHasAnalyticSpaceTimeDerivatives) {
+    mms::Profile const profile;
+    Point const point{0.13, 0.27, 0.45, 0.93};
+    auto const center = sampleAt(profile, point, 0, 0);
+    for (int d = 0; d < 4; ++d) {
+        SCOPED_TRACE(d);
+        auto const periodic = sampleAt(profile, point, d, 1);
+        auto const plus = sampleAt(profile, point, d, kStep);
+        auto const minus = sampleAt(profile, point, d, -kStep);
+        double variation = 0;
+        for (size_t f = 0; f < center.value.size(); ++f) {
+            SCOPED_TRACE(f);
+            EXPECT_NEAR(periodic.value[f], center.value[f], 1e-14);
+            double const slope = (plus.value[f] - minus.value[f]) / (2 * kStep);
+            EXPECT_NEAR(center.derivative[d][f], slope, 1e-9);
+            variation += std::abs(slope);
+        }
+        EXPECT_GT(variation, 1e-4);
+    }
+}
+
+// In the time direction the conserved state itself is the flux.
+mms::Fields spaceTimeFlux(mms::Sample const& sample, int const d) {
+    auto const u = mms::conserved(sample);
+    if (d == 0) {
+        return u;
+    }
+    EulerState<double, 3> const gas({u[0], u[1], u[2], u[3], u[4]});
+    RadiationState<double, 3> const radiation({u[5], u[6], u[7], u[8]});
+    auto const g = gas.flux(d - 1);
+    auto const r = radiation.flux(d - 1);
+    return {g[0], g[1], g[2], g[3], g[4], r[0], r[1], r[2], r[3]};
+}
+
+TEST(Mms, ForcingMatchesEulerAndM1FluxDifferencesWithAndWithoutExchange) {
+    mms::Profile const profile;
+    for (Point const point : {Point{0, 0, 0, 0}, Point{0.13, 0.27, 0.45, 0.93},
+             Point{0.64, 0.75, 0.51, 0.09}}) {
+        SCOPED_TRACE(point[0]);
+        mms::Fields residual{};
+        for (int d = 0; d < 4; ++d) {
+            auto const plus = spaceTimeFlux(sampleAt(profile, point, d, kStep), d);
+            auto const minus = spaceTimeFlux(sampleAt(profile, point, d, -kStep), d);
+            for (size_t f = 0; f < residual.size(); ++f) {
+                residual[f] += (plus[f] - minus[f]) / (2 * kStep);
+            }
+        }
+        auto const sample = sampleAt(profile, point, 0, 0);
+        auto const forcing = mms::forcing(sample, false);
+        auto const coupled = mms::forcing(sample, true);
+        auto const source = mms::exchange(mms::conserved(sample));
+        for (size_t f = 0; f < residual.size(); ++f) {
+            SCOPED_TRACE(f);
+            EXPECT_NEAR(forcing[f], residual[f], 2e-9);
+            EXPECT_NEAR(coupled[f] + source[f], forcing[f], 1e-14);
+        }
+    }
+}
+
+TEST(Mms, ImplicitStageSolvesTheManufacturedExchangeEquations) {
+    mms::Profile const profile;
+    mms::ImplicitExchange const solve;
+    auto const initial = mms::conserved(profile({0.27, 0.45, 0.93}, 0.13));
+    for (double const dt : {0.002, 0.25, 2.0}) {
+        auto stage = initial;
+        solve(stage, dt);
+        auto const rate = mms::exchange(stage);
+        EXPECT_EQ(stage[3], initial[3]);
+        EXPECT_NE(stage[8], initial[8]);
+        for (size_t f = 0; f < stage.size(); ++f) {
+            EXPECT_NEAR(stage[f] - initial[f], dt * rate[f], 2e-9);
+        }
+    }
+}
+
+TEST(Mms, StationaryGasAbsorbsRadiationAndConservesMomentumAndEnergy) {
+    mms::Fields const u{0, 0, 0, 1, 1, 0.25, -0.5, 0.125, 2};
+    auto const source = mms::exchange(u);
+    EXPECT_EQ(source[3], 0);
+    EXPECT_DOUBLE_EQ(source[4], mms::kKappa);
+    EXPECT_EQ(source[8], -source[4]);
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_DOUBLE_EQ(source[d], mms::kChi * u[5 + d]);
+        EXPECT_EQ(source[5 + d], -source[d]);
+    }
+}
+
+template <typename T>
+void checkPackedHll() {
+    using V = std::experimental::native_simd<T>;
+    using State = RadiationState<T, 3>;
+    // The first pair consists of opposing beams tangent to the x face.
+    std::array<State, 2> const left{State({0, 1, 0, 1}), State({0, 0, 0, 1})};
+    std::array<State, 2> const right{State({0, -1, 0, 1}), State({0.25, -0.5, 0.125, 2})};
+    T const tolerance = 64 * std::numeric_limits<T>::epsilon();
+    for (size_t first = 0; first < left.size(); first += V::size()) {
+        RadiationState<V, 3> l, r;
+        for (int f = 0; f < State::fieldCount(); ++f) {
+            l[f] = V([&](auto lane) { return left[(first + lane) % left.size()][f]; });
+            r[f] = V([&](auto lane) { return right[(first + lane) % right.size()][f]; });
+        }
+        for (int d = 0; d < 3; ++d) {
+            SCOPED_TRACE(d);
+            std::feclearexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW);
+            auto const packed = solveRiemannProblem(l, r, d);
+            EXPECT_EQ(std::fetestexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW), 0);
+            for (size_t lane = 0; lane < V::size(); ++lane) {
+                SCOPED_TRACE(lane);
+                size_t const i = (first + lane) % left.size();
+                auto const scalar = solveRiemannProblem(left[i], right[i], d);
+                for (int f = 0; f < State::fieldCount(); ++f) {
+                    EXPECT_NEAR(packed[f][lane], scalar[f], tolerance);
+                    if (i == 0 && d == 0) {
+                        EXPECT_EQ(packed[f][lane], T(0));
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(Radiation, NativeHllMatchesScalarIncludingZeroWidthLanes) {
+    checkPackedHll<float>();
+    checkPackedHll<double>();
+}
+
+template <typename T>
+void checkHllDepth(T const& tau) {
+    using Scalar = typename ElementType<T>::type;
+    using std::abs;
+    using std::max;
+    using std::experimental::all_of;
+    // Equal normal fluxes isolate the dissipative energy jump in the control.
+    RadiationState<T, 3> const l({T(0.125f), T(0.25f), T(-0.5f), T(1)});
+    RadiationState<T, 3> const r({T(-0.5f), T(0.25f), T(0.125f), T(2)});
+    auto const control = solveRiemannProblem(l, r, 1);
+    auto const limited = solveRiemannProblem(l, r, 1, tau);
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_TRUE(all_of(limited[d] == control[d]));
+    }
+    EXPECT_TRUE(all_of((tau > T(1)) || (limited.getEnergy() == control.getEnergy())));
+    T const flux = l.getFlux(1);
+    T const expected = flux + (control.getEnergy() - flux) / max(T(1), tau * tau);
+    T const tolerance(8 * std::numeric_limits<Scalar>::epsilon());
+    EXPECT_TRUE(all_of(abs(limited.getEnergy() - expected) <= tolerance));
+}
+
+template <typename T>
+void checkHllDepths() {
+    using V = std::experimental::native_simd<T>;
+    std::array<T, 6> const depths{0, 2, 1, 5, 0.5, 3};
+    for (T const tau : depths) {
+        checkHllDepth(tau);
+    }
+    for (size_t i = 0; i < depths.size(); i += V::size()) {
+        checkHllDepth(V([&](auto lane) { return depths[(i + lane) % depths.size()]; }));
+    }
+}
+
+TEST(Radiation, OpticalDepthOnlyScalesTheHllEnergyJumpAboveUnity) {
+    checkHllDepths<float>();
+    checkHllDepths<double>();
+}
+
+}    // namespace

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <experimental/simd>
 #include <limits>
+#include <stdexcept>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -13,8 +14,10 @@
 #include <gtest/gtest.h>
 
 #include "box.hpp"
+#include "constants.hpp"
 #include "euler_state.hpp"
 #include "radiation.hpp"
+#include "radiation_exchange.hpp"
 #include "radiation_state.hpp"
 #include "simd.hpp"
 #include "sod_shock_tube.hpp"
@@ -599,6 +602,60 @@ TEST(ImplicitRadiation, ZeroResidualLeavesBothStatesUnchanged) {
     EXPECT_EQ(solveImplicitRadiation(radiation, gas, 1, 1, 0, 1, 1.4, 0.1), 0);
     EXPECT_EQ(gas, previous);
     EXPECT_EQ(radiation, (std::array<double, 4>{0, 0, 0, 1}));
+}
+
+TEST(ImplicitRadiation, StiffEmissionSatisfiesTheScalarEnergyEquation) {
+    auto const cons = getCodeConstants();
+    double const gamma = 5.0 / 3;
+    for (double const rho : {1e-3, 1e-5, 1e-8}) {
+        std::array<double, 4> uR{0, 0, 0, 1}, uG{0, 0, 0, 1};
+        ASSERT_GT(solveImplicitRadiation(uR, uG, rho, 1, 1, 1, gamma, 1), 0);
+        double const temp = (gamma - 1) * cons.amu * uG[3] / (cons.kB * rho);
+        EXPECT_NEAR(uR[3] - 1 + uR[3] - cons.aR * std::pow(temp, 4), 0, 2e-9);
+        EXPECT_DOUBLE_EQ(uG[3] + uR[3], 2);
+        EXPECT_GT(uG[3], 0);
+    }
+}
+
+TEST(ImplicitRadiation, NearParallelFluxAndVelocitySatisfyAllFourEquations) {
+    auto const cons = getCodeConstants();
+    double const gamma = 5.0 / 3;
+    double const emission = cons.aR * std::pow((gamma - 1) * cons.amu / cons.kB, 4);
+    std::array<double, 4> uR{0.1, 0.3, 0.5, 1}, uG{0.010000000000000002, 0.03, 0.05, 0.2};
+    auto const initial = uR;
+    auto const total = uG + uR;
+    ASSERT_GT(solveImplicitRadiation(uR, uG, 1, 1, 0.1, 1, gamma, 0.5), 0);
+    std::array<double, 9> const state{uG[0], uG[1], uG[2], 1, uG[3], uR[0], uR[1], uR[2], uR[3]};
+    auto const source = radiationExchange(state, 0.1, 1, emission);
+    for (int d = 0; d < 4; ++d) {
+        EXPECT_NEAR(uR[d] - initial[d], 0.5 * source[5 + d], 2e-10);
+        EXPECT_NEAR(uG[d] + uR[d], total[d], 1e-15);
+    }
+}
+
+TEST(ImplicitRadiation, StreamingAbsorptionBoundsFluxMeanWithoutLosingScattering) {
+    std::array<double, 4> uR{1, 0, 0, 1}, uG{0, 0, 0, 1};
+    auto referenceR = uR, referenceG = uG;
+    solveImplicitRadiation(uR, uG, 100, 1, Opacities{10, 2, 1}, 1.4, 0.1);
+    solveImplicitRadiation(referenceR, referenceG, 100, 1, 10, 11, 1.4, 0.1);
+    EXPECT_LE(uR[0], uR[3]);
+    EXPECT_NEAR(uR[0], referenceR[0], 1e-14);
+    EXPECT_NEAR(uR[3], referenceR[3], 1e-14);
+}
+
+TEST(ImplicitRadiation, MarshakUsesLinearEmissionAndStationaryMaterial) {
+    std::array<double, 4> uR{0, 0, 0, 1}, uG{0, 0, 0, 0.25};
+    solveImplicitRadiation(uR, uG, 1, 1, kMarshakOpacities, 1.4, 0.01);
+    EXPECT_NEAR(uR[3], 0.75, 1e-14);
+    EXPECT_NEAR(uG[3], 0.5, 1e-14);
+}
+
+TEST(ImplicitRadiation, RejectsNegativeThermalEnergyWithoutChangingInputs) {
+    std::array<double, 4> uR{0, 0, 0, 1}, uG{0.5, 0, 0, 0.01};
+    auto const initialR = uR, initialG = uG;
+    EXPECT_THROW(solveImplicitRadiation(uR, uG, 1, 1, 1, 1, 1.4, 1), std::runtime_error);
+    EXPECT_EQ(uR, initialR);
+    EXPECT_EQ(uG, initialG);
 }
 
 TEST(ImplicitRadiation, RotationsPreserveExchangeInAllThreeDirections) {

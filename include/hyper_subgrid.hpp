@@ -295,15 +295,36 @@ public:
         }
         return cellWidth_ * kButcherTable.cfl() / (Type(2 * kModeCount - 1) * sum);
     }
-    void subStep(Type const& timeStepSize, int stageIndex) {
-        combineStages(stageIndex, [stageIndex](int j) { return kButcherTable.a(stageIndex, j); });
-        // This stage's increment is still free for the limiter's directional sums.
-        limit(stageStates_[stageIndex]);
-        computeTimeDerivative(timeStepSize, stageStates_[stageIndex], false);
+    Subgrid const& state() const {
+        return np1State_;
     }
-    void endStep() {
+    // A coupled integrator can solve its local source between forming the
+    // stage state and evaluating transport.
+    Subgrid& prepareStage(int stageIndex) {
+        combineStages(stageIndex, [stageIndex](int j) { return kButcherTable.a(stageIndex, j); });
+        return np1State_;
+    }
+    // Forward any uniform face data (e.g. optical depth) to the state's Riemann solver.
+    Subgrid& stageDerivative(Type const& timeStepSize, int stageIndex, auto const&... faceData) {
+        computeTimeDerivative(timeStepSize, stageStates_[stageIndex], false, faceData...);
+        return stageStates_[stageIndex];
+    }
+    template <bool useLimiter = true>
+    Subgrid& subStep(Type const& timeStepSize, int stageIndex, auto const&... faceData) {
+        prepareStage(stageIndex);
+        if constexpr (useLimiter) {
+            // This stage's increment is still free for the limiter's directional sums.
+            limit(stageStates_[stageIndex]);
+        }
+        return stageDerivative(timeStepSize, stageIndex, faceData...);
+    }
+    template <bool useLimiter = true>
+    Subgrid& endStep() {
         combineStages(kRkStageCount, [](int j) { return kButcherTable.b(j); });
-        limit(stageStates_.back());
+        if constexpr (useLimiter) {
+            limit(stageStates_.back());
+        }
+        return np1State_;
     }
     void applyLimiter() {
         if constexpr (kModeVolume > 1) {
@@ -462,7 +483,7 @@ private:
 
     // Face i lies between cells i - e_dim and i. In the padded layout
     // both of these cells exist even on the two exterior faces.
-    void surfaceFlux(int dim, CellBox const& faces, FaceFlux& flux) {
+    void surfaceFlux(int dim, CellBox const& faces, FaceFlux& flux, auto const&... faceData) {
         auto const padded = createDoublePaddedSubgrid(dim);
         auto const layout = kInterior.pad(dim, 1);
         size_t const stride = layout.strides()[dim];
@@ -473,8 +494,8 @@ private:
             auto const right = faceNodes<V>(readModes<V>(padded, rightCell), FaceType(dim, -1));
             // The Riemann solve consumes each left state before its flux replaces it.
             for (int node = 0; node < kNodeSurface; ++node) {
-                auto const f =
-                    solveRiemannProblem(nodeState(left, node), nodeState(right, node), dim);
+                auto const f = solveRiemannProblem(
+                    nodeState(left, node), nodeState(right, node), dim, faceData...);
                 for (int field = 0; field < kFieldCount; ++field) {
                     left[field][node] = f[field];
                 }
@@ -487,7 +508,7 @@ private:
         });
     }
 
-    void addSurfaceTerms(Type scale, Subgrid& stage, bool accumulate) {
+    void addSurfaceTerms(Type scale, Subgrid& stage, bool accumulate, auto const&... faceData) {
         FaceFlux flux;
         for (auto& field : flux) {
             for (auto& mode : field) {
@@ -496,7 +517,7 @@ private:
         }
         for (int dim = 0; dim < kDimensionCount; ++dim) {
             auto const faces = kInterior.pad(dim, {0, 1});
-            surfaceFlux(dim, faces, flux);
+            surfaceFlux(dim, faces, flux, faceData...);
             size_t const stride = faces.strides()[dim];
             forEachSimd<Type>(kInterior, [&]<typename V>(auto const& point) {
                 size_t const i = kInterior.flatten(point);
@@ -518,9 +539,10 @@ private:
     }
 
 public:
-    void computeTimeDerivative(Type timeStepSize, Subgrid& stageState, bool accumulate = true) {
+    void computeTimeDerivative(Type timeStepSize, Subgrid& stageState, bool accumulate = true,
+        auto const&... faceData) {
         Type const scale = kTwo * timeStepSize / cellWidth_;
-        addSurfaceTerms(scale, stageState, accumulate);
+        addSurfaceTerms(scale, stageState, accumulate, faceData...);
         if constexpr (kModeCount > 1) {
             forEachSimd<Type>(kInterior, [&]<typename V>(auto const& point) {
                 size_t const i = kInterior.flatten(point);

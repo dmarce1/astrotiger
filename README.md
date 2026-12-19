@@ -2,6 +2,8 @@
 
 Build with GCC 13 or newer, CMake, HPX and HDF5 (C and C++). Set `HPX_DIR` to
 the directory containing `HPXConfig.cmake` if HPX is outside the CMake search path.
+The manufactured solution study uses FFTW3 via pkg-config. Configure with
+`-DASTROTIGER_BUILD_MMS=OFF` to omit the study and its dependency.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -35,6 +37,122 @@ For an offline build, set `FETCHCONTENT_SOURCE_DIR_GOOGLETEST` to a GoogleTest
 source checkout. Use `-DBUILD_TESTING=OFF` to skip the test dependency or
 `-DCMAKE_BUILD_TYPE=Debug` for AddressSanitizer and UndefinedBehaviorSanitizer
 on the test executables. CTest turns off APEX profiling during tests.
+
+## Time-dependent manufactured solution
+
+The [refinement results](benchmark/results/mms_convergence.csv) use the same
+periodic Fourier profile on 8³, 16³ and 32³ cells of the unit cube. FFTW3
+generates the space-time coefficients once from seed 519. The forcing uses
+analytic derivatives evaluated at each Runge–Kutta stage. The smooth problem
+uses total-degree DG, matching time order, CFL factor 0.8 and no shock limiter.
+
+```sh
+APEX_DISABLE=1 ./build/mms_convergence --fields --check --hpx:bind=none > mms.csv
+```
+
+Use `--mode=hydro`, `--mode=radiation` or `--mode=coupled` and `--order=1`
+through `--order=4` to select cases. Hydro and radiation share a single
+timestep set by the tighter CFL bound. The coupled study uses explicit
+transport and manufactured forcing, with implicit mixed-frame exchange.
+Order one uses [ARS(1,1,1), equation 2.3](https://arxiv.org/pdf/1210.4761#page=4).
+It advances transport and forcing from the old state, then applies
+`solveImplicitRadiation` to the updated cell means for the full timestep.
+Orders 2–4 solve each nonzero diagonal stage at the Gauss points with
+step `a_ii dt` and project the resulting exchange rate onto the DG modes.
+The fixed means are `kappa = 0.2` and `chi = 0.4`, with the molecular
+weight chosen to give equilibrium energy `(e/rho)^4` in code units.
+
+Order two uses
+[Giraldo, Kelly and Constantinescu's ARK2, equation 3.10](https://web.cels.anl.gov/~emconsta/Repository/Papers/Giraldo_et_al_SISC_2013_Final.pdf#page=5).
+Orders three and four use [Kennedy and Carpenter's ARK3 and ARK4](https://ntrs.nasa.gov/citations/20010075154).
+The four pairs require 1, 2, 3 and 5 local solves per point per timestep.
+The [previous explicit results](benchmark/results/mms_coupled_explicit.csv)
+use the same profile and grids. The explicit fourth-order method has a
+larger stability coefficient and took 9 steps on the finest grid, compared
+with 53 for ARK4. Cell optical depth is at most 0.05 in this study, so it
+does not establish accuracy in the optically thick diffusion limit.
+
+Errors compare the reconstructed polynomial with the exact solution at
+five independent Gauss points per axis. The aggregate relative L2 norm
+divides the Euclidean norm of all field errors by that of the exact fields,
+with both squared norms integrated over the cube. The table gives
+`log2(error16 / error32)` at time 0.05. The optional `--check` flag requires
+each aggregate L2 rate to reach at least the requested order minus 0.5.
+
+| Order | Hydro | Radiation | Coupled |
+| ---: | ---: | ---: | ---: |
+| 1 | 0.987 | 0.986 | 0.986 |
+| 2 | 1.887 | 1.950 | 1.913 |
+| 3 | 2.887 | 2.999 | 2.938 |
+| 4 | 3.883 | 4.013 | 3.944 |
+
+## Optically thick radiation diffusion
+
+For cell optical depth `tau = chi * dx`, the M1 HLL solver multiplies the
+radiation energy jump by `1 / tau^2` when `tau > 1`. The DG pressure traces,
+signal speeds and jumps in the three flux components are unchanged. Pass
+the uniform depth to `grid.stageDerivative(dt, stage, tau)` or
+`grid.subStep(dt, stage, tau)`. Omitting it selects ordinary HLL.
+
+```sh
+APEX_DISABLE=1 ./build/radiation_diffusion --hpx:bind=none > diffusion.csv
+```
+
+The [diffusion study](benchmark/results/radiation_diffusion.csv) evolves
+`E = 1 + 0.1 cos(2 pi (x+y+z))` on a periodic unit cube with initial
+`F = -grad(E)/(3 chi)`. It uses the same total-degree DG transport and
+IMEX tables as the coupled MMS. Stationary scatterers give an exact modal
+implicit solve, `F /= 1 + a_ii chi dt`. The timestep stays fixed as optical
+depth increases at each order and resolution. Gas motion and absorption
+are absent.
+
+The table gives the measured decay rate of the cell-average energy mode
+over steps 5–8 divided by the diffusion prediction `(2 pi)^2 / chi`. All
+runs use 16³ cells except the last column. The HLL control retains the
+full energy jump at the same scattering rate.
+
+| Order | HLL at 10⁴ | Attenuated at 10² | Attenuated at 10⁴ | Attenuated at 10⁵ | Attenuated at 10⁴ on 32³ |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 8822.002 | 0.957928 | 0.949724 | 0.949649 | 0.987300 |
+| 2 | 206.585 | 0.988809 | 0.987873 | 0.987865 | 0.996835 |
+| 3 | 1.266125 | 1.000217 | 1.000303 | 1.000304 | 1.000019 |
+| 4 | 0.822029 | 1.000049 | 1.000040 | 1.000041 | 1.000003 |
+
+`--quick` checks the first-step decay, the decay over steps 5–8 and the
+stored flux amplitude against the diffusion law on 16³ cells at depths
+10² through 10⁵. The first-order flux update divides the transported
+flux by `1 + chi dt`. At depth 10⁴ the first-step ratio is 0.974584 and
+the stored flux ratio is 0.974489. Both approach the centered difference
+factor `sin(q)/q` for `q = 2 pi / 16`. The later decay ratio approaches
+its square, 0.949641, because both the gradient and divergence use that
+difference.
+
+## Implicit gas–radiation exchange
+
+`solveImplicitRadiation` takes `uR = (F/c, Er)` and `uG = (rho v, Eg)`.
+It advances one backward Euler step with frozen opacity means. The
+[OctoTiger M1 solver](https://github.com/STEllAR-GROUP/octotiger/blob/5a919c966e6a9e9f2bb7fa12b9386045d795858a/octotiger/radiation/source_solve.hpp)
+iterates momentum at each trial radiation energy and safeguards Newton
+steps with a bracket. The source limits the absorbing part of the flux
+mean for streaming radiation and retries with common absorption if needed.
+
+Pass `kappa, chi` directly for fixed coefficients, or use the
+[opacity models](include/opacities.hpp) adapted from
+[OctoTiger](https://github.com/STEllAR-GROUP/octotiger/blob/5a919c966e6a9e9f2bb7fa12b9386045d795858a/octotiger/radiation/opacities.hpp).
+
+```cpp
+auto const opacity = opacities(rho, e, mu, gamma, X, Z);
+solveImplicitRadiation(uR, uG, rho, mu, opacity, gamma, dt);
+```
+
+Here `e` is gas thermal energy density, `mu` is the molecular weight in
+atomic mass units, and `X` and `Z` are hydrogen and metal mass fractions.
+The stellar fit combines free-free and bound-free absorption with electron
+scattering. The returned Planck absorption, Rosseland extinction and
+scattering coefficient are inverse code lengths. The other choices are
+`shockOpacities(rho)`, `sphereOpacities(rho, absorptionFraction)`,
+`kGaussianOpacities` and `kMarshakOpacities`. The Marshak benchmark
+prescribes stationary matter and linear emission.
 
 ## Euler interface flux
 

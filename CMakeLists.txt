@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.18)
 
+option(CMAKE_EXPORT_COMPILE_COMMANDS "Generate the compilation database for C++ editors" ON)
 project(astrotiger LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
@@ -58,7 +59,9 @@ set(astrotiger_src
   src/constants.cpp
   src/options.cpp
   src/util.cpp
+  src/opacities.cpp
   src/radiation.cpp
+  src/random.cpp
 )
 
 set(astrotiger_header
@@ -78,9 +81,11 @@ set(astrotiger_header
    include/indent.hpp
    include/matrix.hpp
    include/octogrid.hpp
+   include/opacities.hpp
    include/options.hpp
    include/radiation.hpp
    include/radiation_state.hpp
+   include/random.hpp
    include/real.hpp
    include/runge_kutta.hpp
    include/simd.hpp
@@ -190,6 +195,29 @@ add_executable(subgrid_benchmark EXCLUDE_FROM_ALL benchmark/subgrid_benchmark.cp
 target_compile_options(subgrid_benchmark PRIVATE ${CXX_FLAGS})
 target_link_libraries(subgrid_benchmark PRIVATE dg_transforms HPX::hpx HDF5::HDF5 ${ASTROTIGER_STACKTRACE_LIBRARY})
 
+add_executable(radiation_diffusion benchmark/radiation_diffusion.cpp)
+target_compile_options(radiation_diffusion PRIVATE ${CXX_FLAGS})
+target_link_libraries(radiation_diffusion PRIVATE dg_transforms HPX::hpx HDF5::HDF5 ${ASTROTIGER_STACKTRACE_LIBRARY})
+
+option(ASTROTIGER_BUILD_MMS "Build the periodic manufactured solution study" ON)
+if(ASTROTIGER_BUILD_MMS)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(FFTW3 REQUIRED IMPORTED_TARGET fftw3)
+  add_library(mms_problem STATIC src/mms_profile.cpp src/mms_problem.cpp)
+  target_compile_options(mms_problem PRIVATE ${CXX_FLAGS})
+  target_link_libraries(mms_problem PRIVATE PkgConfig::FFTW3)
+  add_executable(mms_convergence benchmark/mms_convergence.cpp
+    src/radiation.cpp src/random.cpp src/constants.cpp)
+  target_link_libraries(mms_convergence PRIVATE mms_problem dg_transforms HPX::hpx
+    HDF5::HDF5 ${ASTROTIGER_STACKTRACE_LIBRARY})
+  foreach(order RANGE 1 4)
+    add_library(mms_order_${order} OBJECT src/mms_run.cpp)
+    target_compile_definitions(mms_order_${order} PRIVATE MMS_ORDER=${order})
+    target_link_libraries(mms_order_${order} PRIVATE dg_transforms HPX::hpx HDF5::HDF5)
+    target_link_libraries(mms_convergence PRIVATE mms_order_${order})
+  endforeach()
+endif()
+
 # ------------------------------------------------------------------------------
 # ASTROTIGER EXECUTABLE
 # ------------------------------------------------------------------------------
@@ -217,6 +245,9 @@ target_link_options(astrotiger PUBLIC
 
 
 if(BUILD_TESTING)
+  add_test(NAME Radiation.ThickDiffusion
+    COMMAND radiation_diffusion --quick --hpx:bind=none)
+  set_tests_properties(Radiation.ThickDiffusion PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   add_executable(dg_tests
     tests/test_dg.cpp
     tests/test_dg_basis.cpp
@@ -229,10 +260,23 @@ if(BUILD_TESTING)
     tests/test_grid.cpp
     tests/test_subgrid.cpp
     tests/test_physics.cpp
+    tests/test_opacities.cpp
+    src/opacities.cpp
     src/radiation.cpp
+    src/random.cpp
     src/constants.cpp
   )
   target_link_libraries(astrotiger_tests PRIVATE HPX::hpx HDF5::HDF5 ${ASTROTIGER_STACKTRACE_LIBRARY})
+  if(ASTROTIGER_BUILD_MMS)
+    target_sources(astrotiger_tests PRIVATE tests/test_mms.cpp tests/test_imex.cpp)
+    target_link_libraries(astrotiger_tests PRIVATE mms_problem)
+    add_test(NAME Mms.FirstOrderCoupledRefinement
+      COMMAND mms_convergence --mode=coupled --order=1 --max-width=16 --check --hpx:bind=none)
+    add_test(NAME Mms.SecondOrderRefinement
+      COMMAND mms_convergence --order=2 --max-width=16 --check --hpx:bind=none)
+    set_tests_properties(Mms.FirstOrderCoupledRefinement Mms.SecondOrderRefinement
+      PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  endif()
   foreach(target dg_tests astrotiger_tests)
     target_link_libraries(${target} PRIVATE dg_transforms GTest::gtest_main)
     target_compile_options(${target} PRIVATE

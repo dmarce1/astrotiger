@@ -1,0 +1,86 @@
+#include <cmath>
+
+#include <gtest/gtest.h>
+
+#include "constants.hpp"
+#include "opacities.hpp"
+
+namespace {
+
+class OpacityUnits : public testing::TestWithParam<double> {
+    double const originalLength = getUnits().code2cm();
+
+protected:
+    void SetUp() override {
+        setLengthScale(GetParam());
+    }
+
+    void TearDown() override {
+        setLengthScale(originalLength);
+    }
+
+    double volume() const {
+        return std::pow(GetParam(), 3);
+    }
+
+    double density(double const rhoCgs) const {
+        return rhoCgs * volume() / getUnits().code2g();
+    }
+};
+
+void checkOpacities(Opacities const& result, double const kappa, double const chi,
+    double const scattering, bool const marshak = false) {
+    EXPECT_NEAR(result.kappa, kappa, 1e-13 * kappa);
+    EXPECT_NEAR(result.chi, chi, 1e-13 * chi);
+    EXPECT_NEAR(result.scattering, scattering, 1e-13 * scattering);
+    EXPECT_EQ(result.marshak, marshak);
+}
+
+TEST_P(OpacityUnits, RadiationConstantGivesCgsBlackbodyEnergyDensity) {
+    double const temperature = 1e6;
+    double const energy = getCodeConstants().aR * std::pow(temperature / getUnits().code2K(), 4);
+    double const expected = getCgsConstants().aR * std::pow(temperature, 4);
+    EXPECT_NEAR(energy * getUnits().code2erg() / volume(), expected, 1e-13 * expected);
+}
+
+TEST_P(OpacityUnits, StellarMeansMatchCgsFits) {
+    auto const cgs = getCgsConstants();
+    double const rho = 0.01;
+    double const T = 1e6;
+    double const mu = 0.62;
+    double const gamma = 5.0 / 3.0;
+    double const X = 0.70;
+    double const Z = 0.02;
+    double const e = rho * cgs.kB * T / ((gamma - 1) * mu * cgs.amu);
+    auto const result = opacities(density(rho), e * volume() / getUnits().code2erg(), mu, gamma, X, Z);
+
+    // Reference mass opacities in cm²/g at the specified CGS temperature and density.
+    double const ffBf = 4e25 * (1 + X) * rho * std::pow(T, -3.5);
+    double const scattering = 0.2 * (1 + X) /
+        ((1 + 2.7e11 * rho / (T * T)) * (1 + std::pow(T / 4.5e8, 0.86)));
+    double const column = rho * GetParam();
+    checkOpacities(result, column * 30.262 * (Z + 0.0001) * ffBf,
+        column * ((Z + 0.001) * ffBf + scattering), column * scattering);
+}
+
+TEST_P(OpacityUnits, ShockAndSphereExtinctionScaleWithDensityAndLength) {
+    for (double const factor : {1.0, 0.25}) {
+        double const shock = factor * 3.115e-10 * GetParam();
+        checkOpacities(shockOpacities(density(factor * 7.78e-10)), shock, shock, 0);
+
+        double const rho = density(factor * 3e-11);
+        double const chi = factor * 1.19e-11 * GetParam();
+        checkOpacities(sphereOpacities(rho), 0, chi, chi);
+        checkOpacities(sphereOpacities(rho, kHeatingAbsorption), 1e-5 * chi, chi, (1 - 1e-5) * chi);
+        checkOpacities(sphereOpacities(rho, kCoolingAbsorption), 1e-7 * chi, chi, (1 - 1e-7) * chi);
+    }
+}
+
+TEST_P(OpacityUnits, MarshakAndGaussianUseFixedCodeOpacities) {
+    checkOpacities(kMarshakOpacities, 100, 100, 0, true);
+    checkOpacities(kGaussianOpacities, 0, 5, 5);
+}
+
+INSTANTIATE_TEST_SUITE_P(LengthScales, OpacityUnits, testing::Values(1.0, getCgsConstants().pc));
+
+}    // namespace

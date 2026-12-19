@@ -123,9 +123,9 @@ Constants getCodeConstants() {
     constants.kB = cgs.kB * units.erg2code() / units.k2code();
     constants.h = cgs.h * units.erg2code() / units.hz2code();
     constants.hbar = constants.h / (2.0 * constants.kPi);
-    constants.sigma = (sqr(constants.kPi) * ipow(constants.kB, 4)) /
-        (60.0 * ipow(constants.hbar, 3) * sqr(constants.c));
-    constants.aR = 4.0 * constants.sigma / constants.c;
+    // Forming kB^4 in code units underflows at parsec length scales.
+    constants.aR = cgs.aR * units.erg2code() * ipow(units.code2cm(), 3) * ipow(units.code2K(), 4);
+    constants.sigma = constants.aR * constants.c / 4.0;
     constants.msol = cgs.msol * units.g2code();
     constants.rsol = cgs.rsol * units.cm2code();
     constants.lsol = cgs.lsol * units.erg2code() / units.s2code();

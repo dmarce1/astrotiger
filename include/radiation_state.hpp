@@ -16,9 +16,9 @@
 #include <utility>
 #include <vector>
 
-#include "constants.hpp"
 #include "container_arithmetic.hpp"
 #include "eigenvalues.hpp"
+#include "util.hpp"
 
 template <typename T, int dimensions = 3>
 struct RadiationState : public std::array<T, 1 + dimensions> {
@@ -144,28 +144,19 @@ struct RadiationState : public std::array<T, 1 + dimensions> {
             T(2) / (normal + data.transverse2), T(2) / g, streaming, dim};
     }
 
-    RadiationState flux(int d1) const noexcept {
-        auto const& U = *this;
-        RadiationState flux;
-        T const F2 = fluxSquared();
-        T const F = sqrt(F2);
-        if (F) {
-            T const f2inv = T(1) / F2;
-            T const f = F / U[kEnergyIndex];
-            T const Xi = (T(5.0) - T(2.0) * sqrt(T(4.0) - T(3.0) * sqr(f))) / T(3.0);
-            T const cd = (T(1.0) - Xi) / T(2.0);
-            T const cs = (T(3.0) * Xi - T(1.0)) / T(2.0);
-            flux[kEnergyIndex] = U[kFluxIndex + d1];
-            for (int d2 = 0; d2 < dimensions; d2++) {
-                flux[kFluxIndex + d2] =
-                    cs * U[kFluxIndex + d1] * U[kFluxIndex + d2] * f2inv * U[kEnergyIndex];
-            }
-            flux[kFluxIndex + d1] += cd * U[kEnergyIndex];
-        } else {
-            flux.fill(T(0));
-            flux[kFluxIndex + d1] = T(1.0 / 3.0) * U[kEnergyIndex];
+    RadiationState flux(int const dim) const noexcept {
+        using std::sqrt;
+        T const energy = getEnergy();
+        T const s = sqrt(T(4) - T(3) * (fluxSquared() / sqr(energy)));
+        // Rationalizing 2 - s removes the singular direction vector at zero flux.
+        T const beta = T(3) * getFlux(dim) / ((T(2) + s) * energy);
+        RadiationState result;
+        result.setEnergy(getFlux(dim));
+        for (int d = 0; d < dimensions; ++d) {
+            result[d] = beta * getFlux(d);
         }
-        return flux;
+        result[dim] += (s - T(1)) * energy / T(3);
+        return result;
     }
     bool sanityCheck() const {
         return getEnergy() > T(0) && fluxSquared() <= sqr(getEnergy());
@@ -198,19 +189,29 @@ struct RadiationState : public std::array<T, 1 + dimensions> {
         T const almostOne = T(1.0 - std::cbrt(std::numeric_limits<double>::epsilon()));
         return almostOne * theta;
     }
-    friend RadiationState solveRiemannProblem(
-        RadiationState const& uL, RadiationState const& uR, int dim) noexcept {
-        RadiationState fR, fL;
-        fL = uL.flux(dim);
-        fR = uR.flux(dim);
+    friend RadiationState solveRiemannProblem(RadiationState const& uL, RadiationState const& uR,
+        int const dim, T const& tau) noexcept {
+        using std::max;
+        using std::min;
+        using std::experimental::where;
+        auto const fL = uL.flux(dim);
+        auto const fR = uR.flux(dim);
         auto const lambdaL = uL.eigenvalues(dim);
         auto const lambdaR = uR.eigenvalues(dim);
-        T const sR = std::max(T(0), std::max(lambdaL.upper(), lambdaR.upper()));
-        T const sL = std::min(T(0), std::min(lambdaL.lower(), lambdaR.lower()));
-        if (sR == sL) {
-            return fL;
-        }
-        return (sR * fL - sL * fR + sR * sL * (uR - uL)) / (sR - sL);
+        T sR = max(T(0), max(lambdaL.upper(), lambdaR.upper()));
+        T const sL = min(T(0), min(lambdaL.lower(), lambdaR.lower()));
+        // Equal bounds are both zero. Select fL in just those lanes.
+        where(sR == sL, sR) = T(1);
+        T const invWidth = T(1) / (sR - sL);
+        // Suppress excess HLL diffusion in thick cells without changing the pressure traces.
+        T const invTau = T(1) / max(T(1), tau);
+        auto jump = uR - uL;
+        jump[kEnergyIndex] *= invTau * invTau;
+        return (sR * fL - sL * fR + sR * sL * jump) * invWidth;
+    }
+    friend RadiationState solveRiemannProblem(
+        RadiationState const& uL, RadiationState const& uR, int const dim) noexcept {
+        return solveRiemannProblem(uL, uR, dim, T(0));
     }
     constexpr T const& getEnergy() const {
         return (*this)[dimensions];
@@ -265,13 +266,12 @@ private:
             }
         }
         T const inv = T(1) / (T(2) + g);
-        using Scalar = typename ElementType<T>::type;
-        Scalar const c = Scalar(getCodeConstants().c);
-        T const center = c * T(2) * beta[dim] * inv;
-        T const halfWidth = c * (sqrt(g * (T(3) * g + T(2) * transverse2)) * inv);
+        // One code time unit is the light-crossing time of one code length.
+        T const center = T(2) * beta[dim] * inv;
+        T const halfWidth = sqrt(g * (T(3) * g + T(2) * transverse2)) * inv;
         // Compute center - beta_n before rounding the two nearly equal speeds.
-        T const shift = beta[dim] * ((c - Scalar(1)) - c * g * inv);
-        return {{center - halfWidth, c * beta[dim], center + halfWidth},
+        T const shift = -beta[dim] * g * inv;
+        return {{center - halfWidth, beta[dim], center + halfWidth},
             beta, g, transverse2, shift, halfWidth};
     }
 
