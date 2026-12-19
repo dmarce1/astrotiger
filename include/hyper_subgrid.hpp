@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <experimental/simd>
 #include <functional>
+#include <limits>
 #include <span>
 #include <string>
 #include <valarray>
@@ -432,6 +433,12 @@ private:
                     }
                 }
                 constrain(volumeNodes<V>(read));
+                // The Euler pressure root lies on the admissible boundary. Leave
+                // room for roundoff when reconstructing the rescaled face traces.
+                if constexpr (requires { mean.getDensity(); }) {
+                    std::experimental::where(theta < V(kOne), theta) *=
+                        kOne - std::sqrt(std::numeric_limits<Type>::epsilon());
+                }
                 for (int field = 0; field < kFieldCount; ++field) {
                     for (int mode = 1; mode < kModeVolume; ++mode) {
                         cell_simd::store(np1State_[field][mode], i, modes[field][mode] * theta);

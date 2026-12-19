@@ -1,0 +1,31 @@
+# Exercise config files, CLI precedence, actual timestepping and on-disk profiles.
+set(dir "${CMAKE_CURRENT_BINARY_DIR}/test_profiles")
+file(MAKE_DIRECTORY "${dir}")
+file(WRITE "${dir}/run.ini" "problem=gaussian_pulse\nfinal-time=0.01\n")
+function(run_profile name header)
+  execute_process(COMMAND "${driver}" --hpx:threads=1 --hpx:bind=none ${ARGN}
+    WORKING_DIRECTORY "${dir}" OUTPUT_VARIABLE log RESULT_VARIABLE status)
+  if(NOT status EQUAL 0 OR NOT log MATCHES "problem=${name} ")
+    message(FATAL_ERROR "${name} failed (${status})\n${log}")
+  endif()
+  file(STRINGS "${dir}/${name}.csv" rows)
+  list(LENGTH rows count)
+  list(GET rows 0 fields)
+  if(NOT count EQUAL 257 OR NOT fields STREQUAL header)
+    message(FATAL_ERROR "Incorrect ${name} profile")
+  endif()
+  set(output "${log}" PARENT_SCOPE)
+endfunction()
+
+run_profile(gaussian_pulse "x,E,F,E_telegraph,F_telegraph" --configFile=run.ini --final-time=0.2)
+if(NOT output MATCHES "final_time=0.2 " OR
+   NOT output MATCHES "telegraph_l2_E=([0-9.e+-]+) telegraph_l2_F=([0-9.e+-]+)" OR
+   CMAKE_MATCH_1 GREATER 1e-7 OR CMAKE_MATCH_2 GREATER 1e-7)
+  message(FATAL_ERROR "P1 telegraph comparison failed\n${output}")
+endif()
+
+run_profile(marshak "x,E,F,material" --problem=marshak)
+if(NOT output MATCHES "material_left=([0-9.e+-]+) material_right=([0-9.e+-]+)" OR
+   CMAKE_MATCH_1 LESS 3 OR CMAKE_MATCH_1 GREATER 4 OR CMAKE_MATCH_2 GREATER 1e-10)
+  message(FATAL_ERROR "Marshak heating or cold boundary failed\n${output}")
+endif()

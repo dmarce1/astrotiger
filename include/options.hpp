@@ -9,9 +9,17 @@
 #ifndef INCLUDE_OPTIONS_HPP_
 #define INCLUDE_OPTIONS_HPP_
 
+#include <cstddef>
 #include <string>
 
 struct Options {
+    std::string problem;
+    std::string mode;
+    double finalTime;
+    int order;
+    int outputEvery;
+    bool noOutput;
+    bool listProblems;
     std::string configFile;             // Optional input file path.
     double dualEnergyPressureSwitch;    // Pressure recovery threshold.
     double dualEnergyUpdateSwitch;      // Internal energy update threshold.
@@ -20,6 +28,12 @@ struct Options {
     double totalMass;                   // Mass in code units.
     int gridLength;                     // Cells along each axis.
     size_t particleCount;               // Requested number of particles.
+
+    void serialize(auto& ar, unsigned) {
+        ar & problem & mode & finalTime & order & outputEvery & noOutput & listProblems &
+            configFile & dualEnergyPressureSwitch & dualEnergyUpdateSwitch & fluidGamma &
+            gridScale & totalMass & gridLength & particleCount;
+    }
 };
 
 Options const& getOptions();

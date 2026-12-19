@@ -1,0 +1,38 @@
+#pragma once
+
+#include <string_view>
+
+struct Options;
+
+namespace problems {
+
+// The catalog and the fixed-size grid instantiations share the same extents.
+struct Mesh {
+    int width;
+    int order;
+};
+
+inline constexpr Mesh kHydro{64, 3};
+inline constexpr Mesh kSlab{256, 1};
+inline constexpr Mesh kPulse{kSlab.width, 3};
+inline constexpr Mesh kDiffusion{16, 3};
+
+struct Run {
+    std::string_view name;
+    double finalTime;
+    int width;
+    int order;
+    bool output;
+    int outputEvery;
+};
+
+void list();
+void run(Options const& options);
+void runHydro(Run const& run);
+void runFront(Run const& run);
+void runMarshak(Run const& run);
+void runGaussian(Run const& run);
+void runGaussianM1(Run const& run);
+void runDiffusion(Run const& run);
+
+}    // namespace problems
