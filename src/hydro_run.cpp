@@ -48,14 +48,7 @@ void runHydro(Run const& run) {
         grid.output(base, step, time, !run.restart.empty());
     }
     while (time < run.finalTime) {
-        double const dt = std::min(grid.beginStep(), run.finalTime - time);
-        if (!(time + dt > time)) {
-            throw std::runtime_error("Hydro time step stalled");
-        }
-        for (int stage = 0; stage < RK::stageCount(); ++stage) {
-            grid.subStep(dt, stage);
-        }
-        grid.endStep();
+        double const dt = grid.advanceHydro(time, run.finalTime);
         time += dt;
         ++step;
         if (run.output) {

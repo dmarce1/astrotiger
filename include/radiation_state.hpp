@@ -23,6 +23,7 @@
 
 template <typename T, int dimensions = 3, RiemannSolver riemannSolver = RiemannSolver::hll>
 struct RadiationState : public std::array<T, 1 + dimensions> {
+    static constexpr bool kM1 = true;
     static constexpr int kFluxIndex = 0;
     static constexpr int kFluxYIndex = 1;
     static constexpr int kFluxZIndex = 2;
@@ -159,36 +160,63 @@ struct RadiationState : public std::array<T, 1 + dimensions> {
         result[dim] += (s - T(1)) * energy / T(3);
         return result;
     }
+    auto realizable(T const &margin = T(0)) const {
+        T const energy = getEnergy() - margin;
+        return energy > T(0) && fluxSquared() <= sqr(energy);
+    }
     bool sanityCheck() const {
-        return getEnergy() > T(0) && fluxSquared() <= sqr(getEnergy());
+        return std::experimental::all_of(realizable());
     }
     friend T findPositivityPreservingTheta(
         RadiationState const& uBar, RadiationState const& uNode) {
+        using Scalar = typename ElementType<T>::type;
+        using std::abs;
         using std::max;
         using std::min;
         using std::sqrt;
-        if (uNode.sanityCheck()) {
+        using std::experimental::any_of;
+        using std::experimental::where;
+        auto const valid = uNode.realizable();
+        if (std::experimental::all_of(valid)) {
             return T(1);
         }
+        // Intersect the segment with E(theta)^2 - |F(theta)|^2 = a theta^2 + 2 b theta + c.
         T const e0 = uBar.getEnergy();
         T const de = uNode.getEnergy() - e0;
         T a = de * de;
         T b = e0 * de;
-        T const c = e0 * e0 - uBar.fluxSquared();
+        T c = max(T(0), e0 * e0 - uBar.fluxSquared());
         for (int d = 0; d < dimensions; ++d) {
             T const df = uNode[d] - uBar[d];
             a -= df * df;
             b -= df * uBar[d];
         }
-        T theta = uNode.getEnergy() <= T(0) ? -e0 / de : T(1);
+        // The discriminant is fourth order in the moments. Normalize its coefficients.
+        T const scale = T(1) / max(T(std::numeric_limits<Scalar>::min()), max(c, max(abs(a), abs(b))));
+        a *= scale;
+        b *= scale;
+        c *= scale;
         T const disc = sqrt(max(T(0), b * b - a * c));
-        if (b < T(0)) {
-            theta = min(theta, c / (disc - b));
-        } else if (a < T(0)) {
-            theta = min(theta, -(disc + b) / a);
+        // Rationalize for b < 0, including a linear crossing. A tangent or
+        // outward perturbation of a streaming mean has its first root at zero.
+        T numerator = disc + b;
+        T denominator = -a;
+        where(b < T(0), numerator) = c;
+        where(b < T(0), denominator) = disc - b;
+        auto const crossing = denominator > numerator;
+        where(!crossing, denominator) = T(1);
+        T theta(1);
+        where(crossing, theta) = numerator / denominator;
+        // A beam directed through the origin can have a = b = c = 0.
+        auto const vacuum = uNode.getEnergy() <= T(0);
+        if (any_of(vacuum)) {
+            denominator = T(1);
+            where(vacuum, denominator) = -de;
+            where(vacuum, theta) = min(theta, e0 / denominator);
         }
-        T const almostOne = T(1.0 - std::cbrt(std::numeric_limits<double>::epsilon()));
-        return almostOne * theta;
+        theta *= Scalar(1) - std::cbrt(std::numeric_limits<Scalar>::epsilon());
+        where(valid, theta) = T(1);
+        return theta;
     }
     friend RadiationState solveRiemannProblem(
         RadiationState const& uL, RadiationState const& uR, int const dim, T const& tau) noexcept {

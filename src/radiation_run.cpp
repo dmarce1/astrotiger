@@ -7,7 +7,6 @@
 #include <numbers>
 #include <stdexcept>
 #include <string>
-#include <type_traits>
 
 #include "constants.hpp"
 #include "gaussian_pulse.hpp"
@@ -67,11 +66,7 @@ namespace {
         double const initial = u[1][0].sum();
         Scattering<order, 1> scattering;
         int const steps = advance(run.finalTime, 0.6 * dx / (2 * order - 1), [&](double dt) {
-            if constexpr (std::is_same_v<State<double, 1>, Moments>) {
-                scattering.advance(grid, dt, chi, chi * dx, limitPulse);
-            } else {
-                scattering.advance(grid, dt, chi, chi * dx);
-            }
+            scattering.advance(grid, dt, chi, chi * dx);
         });
         checkEnergy(u[1][0].sum(), initial);
         GaussianPulse const reference(run.finalTime, dx);
@@ -110,11 +105,9 @@ void runFront(Run const& run) {
     grid.initialize([hot](auto const& x) { return radiationFront(x[0], hot); });
     auto const& u = grid.state();
     double const initial = u[1][0].sum();
-    int const steps = advance(run.finalTime, 0.4 * dx, [&](double dt) {
-        grid.beginStep();
-        grid.stageDerivative(dt, 0);
-        grid.endStep<false>();
-    });
+    Scattering<1, 1> transport;
+    int const steps = advance(run.finalTime, 0.4 * dx,
+        [&](double dt) { transport.advance(grid, dt, 0, 0); });
     checkEnergy(u[1][0].sum(), initial);
     checkEnergy(u[0][0].sum(), 0.45 * width * hot);
     auto file = profile(run, "");
@@ -153,6 +146,9 @@ void runMarshak(Run const& run) {
                 u[f] += (dt / dx) * (left[f] - face[f]);
             }
             marshakExchange(u, material[i], dt);
+            if (!(u.sanityCheck() && material[i] > 0)) {
+                throw std::runtime_error("Invalid Marshak state");
+            }
             left = face;
         }
     });
@@ -161,9 +157,6 @@ void runMarshak(Run const& run) {
     double total = 0;
     for (int i = 0; i < width; ++i) {
         auto const& u = radiation[i];
-        if (!(u.sanityCheck() && material[i] > 0)) {
-            throw std::runtime_error("Invalid Marshak state");
-        }
         total += dx * (u[1] + material[i]);
         if (run.output) {
             file << (i + 0.5) * dx << ',' << u[1] << ',' << u[0] << ',' << material[i] << '\n';

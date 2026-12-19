@@ -19,17 +19,27 @@ struct Scattering {
     using Row = std::array<std::valarray<double>, kModeSize<dimensions, order>>;
     std::array<std::array<Row, dimensions>, RK::stageCount() - 1> source;
 
-    void advance(auto& grid, double const dt, double const chi, double const faceDepth,
-        auto const&... limit) {
+    void advance(auto &grid, double const dt, double const chi, double const faceDepth) {
+        double elapsed = 0;
+        while (elapsed < dt) {
+            grid.beginStep();
+            elapsed += grid.advanceRadiation(elapsed, dt - elapsed,
+                [&](double step) { update(grid, step, chi, faceDepth); });
+        }
+    }
+
+private:
+    void update(auto &grid, double const dt, double const chi, double const faceDepth) {
         double const z = chi * dt;
-        grid.beginStep();
         if constexpr (order == 1) {
             grid.stageDerivative(dt, 0, faceDepth);
-            auto& u = grid.template endStep<false>();
-            double const scale = 1 / (1 + z);
-            for (int d = 0; d < dimensions; ++d) {
-                u[d][0] *= scale;
-            }
+            // The split flux is physical only after diagonal damping.
+            grid.template endStep<false>([&](auto &u) {
+                double const scale = 1 / (1 + z);
+                for (int d = 0; d < dimensions; ++d) {
+                    u[d][0] *= scale;
+                }
+            });
             return;
         }
         for (int s = 0; s < RK::stageCount(); ++s) {
@@ -44,7 +54,6 @@ struct Scattering {
                     flux *= scale;
                 }
             }
-            (limit(u), ...);
             auto& delta = grid.stageDerivative(dt, s, faceDepth);
             for (int d = 0; d < dimensions; ++d) {
                 for (int m = 0; m < kModeSize<dimensions, order>; ++m) {
@@ -57,8 +66,7 @@ struct Scattering {
                 }
             }
         }
-        auto& next = grid.template endStep<false>();
-        (limit(next), ...);
+        grid.template endStep<false>();
     }
 };
 

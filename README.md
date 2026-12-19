@@ -14,9 +14,10 @@ ctest --test-dir build -R '^Dg' --output-on-failure
 ```
 
 The solver, tests and benchmarks link the `dg_transforms` static library.
-Each source in `src/dg` implements one concrete type and order for all four
-dimensions. For example, `dg_simd_double_4.cpp` contains order-4 kernels for
-native SIMD doubles. The four types and four orders give 16 source files.
+The 16 main transform sources in `src/dg` each implement one concrete type
+and order for all four dimensions. For example, `dg_simd_double_4.cpp`
+contains order-4 kernels for native SIMD doubles. Four additional
+`dg_*_minimum.cpp` files implement the high-order Bernstein minima.
 The compiler selects each native SIMD width for the build target.
 After editing `src/codegen.cpp` or `src/dg/generate_tensor.hpp`, run
 `cmake --build build --target generate_code` to refresh the sources and
@@ -89,11 +90,9 @@ two jumps at x = 1/4 and 3/4. The cylindrical Sedov blast follows
 [Bauer §6.6.3](https://www.imprs-hd.mpg.de/66114/thesis_bauer.pdf#page=140).
 Four central cells share unit excess energy in a gas at rest with density
 1 and pressure 10⁻⁴. The end time keeps the shock away from the periodic
-edges. When the Euler limiter reaches the zero-pressure root, the code
-reduces the limited higher modes by a further factor of
-`1 - sqrt(machine epsilon)` to keep reconstructed traces inside the
-positive-pressure region. Cell averages are unchanged. See
-[Zhang & Shu on positivity-preserving DG](https://www.math.purdue.edu/~zhan1966/research/paper/euler.pdf).
+edges. The [dual-energy limiter](#whole-cell-hydro-positivity) preserves
+cell averages and bounds density, total energy and entropy tracer throughout
+each cell.
 
 The [McNally et al. shear layers, equations 1–5](https://arxiv.org/pdf/1111.1764#page=3)
 have exponential transitions of width 0.025, pressure 2.5 and a transverse
@@ -127,11 +126,9 @@ The initial mode amplitude multiplies
 The mean energy is constant. The [reference](src/gaussian_pulse.cpp)
 averages each mode over the cell with a sinc factor. The printed norms are
 absolute L2 differences of cell averages. For nonlinear M1 these differences
-also include the effect of changing closure. To handle the M1 fronts as
-they meet across the periodic boundary, the pulse driver applies
-[realizability-preserving scaling](https://www.sciencedirect.com/science/article/abs/pii/S0021999112001362).
-At each stage it checks the minima of the two quadratics `E ± F` over
-the cell and scales their higher modes together, preserving both averages.
+also include the effect of changing closure. The M1 pulse uses the
+[whole-cell M1 limiter](#whole-cell-m1-realizability). The linear P1
+reference retains its original transport scheme.
 
 ## Visualization and restart
 
@@ -315,10 +312,67 @@ The two existing switches control separate decisions.
   including the center, edges and corners. It projects the resulting nodal
   tracer onto the DG basis. This step leaves all gas energy modes intact.
 
-With limiting enabled, the limiter checks tracer positivity at the same
-points as density. After projection, it bounds the sum of the absolute
-higher tracer coefficients by the mean since each Legendre product has
-magnitude at most one. Output includes the tracer modes `tau_0`, `tau_1`, etc.
+### Whole-cell hydro positivity
+
+The hydro limiter requires positive cell averages of density, total gas energy
+and the entropy tracer. These three conditions also suffice for positive
+recovered pressure at a point. The energy branch uses a positive residual
+and the tracer branch uses the positive quantity `tau^gamma`. Requiring
+`r > 0` everywhere would interfere with the tracer in cold, fast flow.
+
+After characteristic limiting, compute the [minimum Bernstein coefficient](#minimum-only-bernstein-kernels)
+of each of these three scalar polynomials. For DG order `N` the
+degree is `N-1` per axis for either modal layout, giving `N^D` controls in
+`D` dimensions. The basis is nonnegative and sums to one, so each polynomial
+is bounded below throughout the closed cell by its smallest coefficient
+([Titi & Garloff, §3.1, Eq. 5](https://www-home.htwg-konstanz.de/~garloff/reliable-computing-25-pp-024-037.pdf#page=3)).
+The bound is sufficient and can limit a polynomial that is already positive.
+
+For each field with mean `q0`, minimum control `b` and margin
+`delta = sqrt(machine epsilon) * q0`, use `theta = 1` when `b >= delta`
+and `theta = (q0 - delta) / (q0 - b)` otherwise. Multiply all nonconstant
+Legendre modes of every hydro field, including momentum, by the smallest
+of the three factors. This preserves the averages and moves each control
+toward its field mean by the same fraction
+([Zhang & Shu, §2](https://www.math.purdue.edu/~zhan1966/research/paper/euler.pdf#page=12)).
+After entropy synchronization, apply the Bernstein bound to the projected
+tracer alone, using its new mean. Output includes `tau_0`, `tau_1`, etc.
+
+The hydro driver calls `applyLimiter()` after initialization and
+`advanceHydro(time, finalTime)` for each step. The latter returns the
+accepted step size. An invalid initial mean is an error. If an RK stage
+or the final combination produces a nonpositive mean, restart from the
+saved state with half the time step. This also covers order 1. The smooth
+manufactured solution bypasses characteristic limiting and keeps the M1 checks.
+
+### Whole-cell M1 realizability
+
+In code units the M1 constraints are `E > 0` and `||F||₂ ≤ E`. For each
+Bernstein index, the limiter checks the vector made from the energy and
+all flux components **at that same index**. The [convex hull property,
+Eq. (3)](https://arxiv.org/pdf/1909.03328#page=3) then covers the entire
+element in exact arithmetic. In a slab this also bounds `E ± F`. Using
+control values can reduce a smooth extremum more than an exact quadratic
+minimum would.
+
+For each inadmissible control `U`, the limiter follows
+`mean + theta (U - mean)` to the positive sheet of the cone. It solves
+the [quadratic intersection, Eqs. (4.2)–(4.4)](https://arxiv.org/pdf/1706.10174#page=11),
+using `theta` as the fraction of the deviation retained. It backs off the
+intersection by a factor of `1 - cbrt(machine epsilon)`. The smallest factor
+in a cell scales all nonconstant energy and flux modes together. A valid
+streaming beam may attain equality. Near the boundary the limiter also
+checks the reconstructed Lobatto states and falls back to the cell mean
+if roundoff leaves an invalid state. SIMD lanes are independent.
+
+The checks run after projection of initial data or checkpoint loading,
+before each transport derivative and on completed updates. Coupled IMEX
+stages also check the inputs to local exchange. An invalid initial mean
+is an error. A failed DG M1 mean during an update restores the saved
+state, including the coupled gas when present, and halves the step.
+Scattering substeps cover the originally requested time interval.
+The separate first-order Marshak driver checks each cell after material
+exchange and reports invalid moments immediately.
 
 ## Implicit gas–radiation exchange
 
@@ -612,11 +666,12 @@ transforms use the output itself for these intermediate values.
 | Call | Input | Output |
 | --- | --- | --- |
 | `dgLegendre2Bernstein<T,D,N>(modes)` | Volume modes | Tensor Bernstein control net |
+| `dgBernsteinMinimum<T,D,N>(modes)` | Total-degree volume modes | One minimum per cell |
 | `dgBernstein2Legendre<T,D,N>(net)` | Tensor Bernstein control net | Volume modes |
 | `dgLegendre2Taylor<T,D,N>(modes)` | Volume modes | Taylor coefficients |
 | `dgTaylor2Legendre<T,D,N>(coefficients)` | Taylor coefficients | Volume modes |
 
-Append `InPlace` to the function name to transform the same array and return it
+For the basis conversions, append `InPlace` to transform the same array and return it
 by reference. Both in-place Bernstein directions use `kSquareSize<D,N>` slots.
 The Legendre coefficients occupy the first `kModeSize<D,N,degree>` slots.
 Taylor uses `kModeSize<D,N,degree>` slots in both directions.
@@ -639,6 +694,45 @@ of `t^α` is `2^|α| (∂^α p)(−1,…,−1) / α!`. Codegen expands the
 `P_k(2t−1)` and writes lower degrees before overwriting higher ones.
 At order 2 in 1D, the linear mode `x` has Bernstein coefficients `[-1, 1]`
 and Taylor coefficients `[-1, 2]`. Only order 1 is an identity for Taylor.
+
+### Minimum-only Bernstein kernels
+
+The total-degree polynomial has `binom(N+D-1,D)` modes. Every one of the
+`N^D` tensor Bernstein controls can be the unique minimum. The generated
+minimum kernels return one value per cell and never store the full net.
+Order 1 returns the input. At order 2 subtract the absolute value of each
+slope from the mean. For higher orders keep the target degree `N-1` on
+every axis, sharing constant lines and using the same FMAs as the full
+transform. By [Legendre reflection parity](https://doi.org/10.1016/j.amc.2007.09.050),
+the last sweep combines even and odd contributions as `e ± o`. Reduce
+each reflected pair directly to `e - abs(o)` and retain an unpaired
+center. Earlier sweeps need both signs because later transforms have
+signed coefficients.
+
+Each entry gives **final candidates / full controls** per scalar field.
+M1 checks the full set of vector controls. The order-1 DG limiter only
+checks the mean.
+
+| Order | 1D | 2D | 3D | 4D |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 |
+| 2 | 1 / 2 | 1 / 4 | 1 / 8 | 1 / 16 |
+| 3 | 2 / 3 | 6 / 9 | 18 / 27 | 54 / 81 |
+| 4 | 2 / 4 | 8 / 16 | 32 / 64 | 128 / 256 |
+
+The [MrCharlie results](benchmark/results/bernstein_minimum_mrcharlie.csv)
+compare a disjoint transform plus reduction with the minimum-only kernel
+on the same 32 input arrays. Each result is the median of 11 samples,
+alternating execution order after warmup. Times are nanoseconds per cell,
+including division by the SIMD lane count. The benchmark verifies equality
+before timing. It measures the kernels alone on one Xeon Gold 5118 core,
+GCC 13.3, Release, native instructions and explicit FMA. On x86-64 GCC
+the SIMD minimum sources prefer 512-bit vectors where available.
+
+```sh
+cmake --build build --target bernstein_minimum_benchmark
+taskset -c 19 ./build/bernstein_minimum_benchmark > bernstein_minimum.csv
+```
 
 ### Gauss–Lobatto volume and faces
 

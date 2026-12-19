@@ -106,13 +106,15 @@ struct Sources {
         }
     }
 
-    void solve(auto& gas, auto& rad, int const stage, double const dt) {
+    void solve(auto& gas, auto& radiation, int const stage, double const dt) {
+        auto &rad = radiation.prepareStage(stage);
         double const diagonal = RK::implicitA(stage, stage);
         // prepareStage used A_explicit for the combined increments. Replace
         // that weight on each earlier exchange by its implicit coefficient.
         for (int j = 0; j < stage; ++j) {
             applyExchange(gas, rad, j, RK::implicitA(stage, j) - RK::a(stage, j));
         }
+        radiation.enforceRealizability();
         auto& rhs = exchangeIncrements[stage];
         hpx::experimental::for_loop(hpx::execution::par, 0, width * width * width, [&](int cell) {
             std::array<std::array<double, kNodes>, 9> nodes;
@@ -234,31 +236,41 @@ Result evolve(Profile const& profile, Mode const mode, double const finalTime) {
         if (!(time + dt > time)) {
             throw std::runtime_error("MMS time step stalled");
         }
-        // Smooth data need no shock limiting. Both subsystems share the same stage.
-        for (int s = 0; s < RK::stageCount(); ++s) {
-            if constexpr (coupled) {
-                if constexpr (order > 1) {
-                    sources.solve(gas->prepareStage(s), rad->prepareStage(s), s, dt);
+        auto const update = [&](double const dt) {
+            // Smooth data need no shock limiting. Both subsystems share the same stage.
+            for (int s = 0; s < RK::stageCount(); ++s) {
+                if constexpr (coupled) {
+                    if constexpr (order > 1) {
+                        sources.solve(gas->prepareStage(s), *rad, s, dt);
+                    }
+                    sources.bind(0, gas->state(), gas->stageDerivative(dt, s));
+                    constexpr double tau = kChi / width;
+                    sources.bind(5, rad->state(), rad->stageDerivative(dt, s, tau));
+                } else if (gas) {
+                    sources.bind(0, gas->state(), gas->template subStep<false>(dt, s));
+                } else {
+                    sources.bind(5, rad->state(), rad->template subStep<false>(dt, s));
                 }
-                sources.bind(0, gas->state(), gas->stageDerivative(dt, s));
-                constexpr double tau = kChi / width;
-                sources.bind(5, rad->state(), rad->stageDerivative(dt, s, tau));
-            } else if (gas) {
-                sources.bind(0, gas->state(), gas->template subStep<false>(dt, s));
+                sources.add(profile, mode, s, time + RK::c(s) * dt, dt);
+            }
+            if constexpr (coupled && order == 1) {
+                sources.solveEuler(gas->template endStep<false>(), rad->template endStep<false>(), dt);
+                rad->enforceRealizability();
             } else {
-                sources.bind(5, rad->state(), rad->template subStep<false>(dt, s));
+                if (gas) {
+                    gas->template endStep<false>();
+                }
+                if (rad) {
+                    rad->template endStep<false>();
+                }
             }
-            sources.add(profile, mode, s, time + RK::c(s) * dt, dt);
-        }
-        if constexpr (coupled && order == 1) {
-            sources.solveEuler(gas->template endStep<false>(), rad->template endStep<false>(), dt);
+        };
+        if constexpr (coupled) {
+            dt = rad->advanceRadiation(time, dt, update, gas.get());
+        } else if (rad) {
+            dt = rad->advanceRadiation(time, dt, update);
         } else {
-            if (gas) {
-                gas->template endStep<false>();
-            }
-            if (rad) {
-                rad->template endStep<false>();
-            }
+            update(dt);
         }
         time += dt;
         ++steps;

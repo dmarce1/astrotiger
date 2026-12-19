@@ -3,11 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstddef>
-#include <limits>
 #include <numbers>
-#include <stdexcept>
-#include <valarray>
 
 #include "opacities.hpp"
 #include "radiation_state.hpp"
@@ -18,6 +14,7 @@ namespace problems {
 template <typename T, int dimensions>
 struct P1State : RadiationState<T, dimensions> {
     static_assert(dimensions == 1);
+    static constexpr bool kM1 = false;
     using RadiationState<T, dimensions>::RadiationState;
     static constexpr double speed = 1 / std::numbers::sqrt3;
 
@@ -33,33 +30,6 @@ struct P1State : RadiationState<T, dimensions> {
         return P1State({0.5 * pressure, 0.5 * flux});
     }
 };
-
-// In a slab, realizability reduces to E ± F >= 0. Minimize both quadratic
-// Legendre expansions over the whole cell, then shrink only higher modes.
-inline void limitPulse(RadiationState<std::array<std::valarray<double>, 3>, 1>& u) {
-    for (size_t i = 0; i < u[1][0].size(); ++i) {
-        double theta = 1;
-        for (double sign : {-1.0, 1.0}) {
-            double const mean = u[1][0][i] + sign * u[0][0][i];
-            double const a = std::abs(u[1][1][i] + sign * u[0][1][i]);
-            double const b = u[1][2][i] + sign * u[0][2][i];
-            if (!(mean > 0)) {
-                throw std::runtime_error("Unrealizable M1 pulse cell average");
-            }
-            double const minimum = a < 3 * b ? -0.5 * (b + a * (a / (3 * b))) : b - a;
-            if (minimum <= -mean) {
-                theta = std::min(theta,
-                    (1 - std::sqrt(std::numeric_limits<double>::epsilon())) * mean / -minimum);
-            }
-        }
-        if (theta < 1) {
-            for (auto& field : u) {
-                field[1][i] *= theta;
-                field[2][i] *= theta;
-            }
-        }
-    }
-}
 
 using Moments = RadiationState<double, 1>;
 
