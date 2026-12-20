@@ -229,8 +229,8 @@ TEST(GridOutput, RejectsIncompatibleCheckpointsWithoutChangingState) {
     EXPECT_THROW(single.readCheckpoint(path), std::runtime_error);
     {
         H5::H5File file(path, H5F_ACC_RDWR);
-        int const invalidDegree = -1;
-        file.openAttribute("degree").write(H5::PredType::NATIVE_INT, &invalidDegree);
+        int const legacyTensorDegree = 1;
+        file.openAttribute("degree").write(H5::PredType::NATIVE_INT, &legacyTensorDegree);
     }
     EXPECT_THROW(grid.readCheckpoint(path), std::runtime_error);
     {

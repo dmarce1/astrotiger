@@ -18,6 +18,7 @@
 #include "box.hpp"
 #include "checkpoint.hpp"
 #include "container_arithmetic.hpp"
+#include "dg/dg_m1.hpp"
 #include "dg/dg_transforms.hpp"
 #include "euler_state.hpp"
 #include "face.hpp"
@@ -91,17 +92,6 @@ private:
         return std::gslice(layout.flatten(start), sizes, steps);
     }
 
-    // The limiter omits the highest power along the padded axis only. Pack
-    // local and neighboring cells in the same compact derivative order.
-    static int paddedMode(int const dim, int const modes, int const mode) {
-        if constexpr (degree == Degree::tensor && kModeCount > 1) {
-            if (modes == kLowerModes) {
-                return ModeTable::lowIndex(dim, mode);
-            }
-        }
-        return mode;
-    }
-
     // Padding changes only one axis. Each run spanning that axis and all
     // faster axes is contiguous, so the interior needs no per-cell slice indices.
     void copyInterior(Subgrid& padded, CellBox const& layout, int const dim, int const modes) const {
@@ -111,8 +101,7 @@ private:
         size_t const start = layout.flatten({});
         for (int field = 0; field < kFieldCount; ++field) {
             for (int mode = 0; mode < modes; ++mode) {
-                int const source = paddedMode(dim, modes, mode);
-                auto const& input = np1State_[field][source];
+                auto const& input = np1State_[field][mode];
                 auto& output = padded[field][mode];
                 for (size_t i = 0, j = start; i < kInteriorVolume; i += length, j += pitch) {
                     std::copy_n(&input[i], length, &output[j]);
@@ -156,7 +145,7 @@ public:
             }
         }
         for (FaceType face = FaceType::begin(); face != FaceType::end(); face++) {
-            bndHandles_[face] = boundaryHandle<true>(face.flip());
+            bndHandles_[face] = getBoundaryHandle(face.flip());
         }
     }
     Subgrid createSinglePaddedSubgrid(FaceType face) {
@@ -271,12 +260,6 @@ public:
     }
     // Public requests for m modes always return the first m volume modes.
     auto getBoundaryHandle(FaceType const face) const {
-        return boundaryHandle<false>(face);
-    }
-
-private:
-    template <bool forPadding>
-    auto boundaryHandle(FaceType const face) const {
         return [this, face](int const modes = kModeVolume) {
             return hpx::async([this, face, modes]() {
                 auto const dim = face.dimension();
@@ -286,8 +269,7 @@ private:
                 Subgrid bndState = createSubgrid(edge.volume(), modes);
                 for (int field = 0; field < kFieldCount; field++) {
                     for (int mode = 0; mode < modes; mode++) {
-                        int const source = forPadding ? paddedMode(dim, modes, mode) : mode;
-                        bndState[field][mode] = np1State_[field][source][slice];
+                        bndState[field][mode] = np1State_[field][mode][slice];
                     }
                 }
                 return bndState;
@@ -295,7 +277,6 @@ private:
         };
     }
 
-public:
     Type beginStep() {
         using std::abs;
         using std::max;
@@ -502,13 +483,28 @@ private:
         forEachSimd<Type>(kInterior, [&]<typename V>(auto const &point) {
             using std::experimental::all_of;
             using std::experimental::where;
-            using std::min;
             size_t const i = kInterior.flatten(point);
             auto const mean = radiationMean<V>(grid, i);
             if constexpr (kModeVolume > 1) {
-                constexpr int count = kSquareSize<kDimensionCount, kModeCount>;
-                std::array<std::array<V, count>, kFieldCount> net;
-                V theta(kOne);
+                auto const read = [&](int f, int m) {
+                    return m == 0 ? mean[f] : cell_simd::load<V>(grid[f][m], i);
+                };
+                auto const bound = dgM1MinimumTheta<V, kDimensionCount, kModeCount>(read);
+                if (bound.interior) {
+                    return;
+                }
+                // Near a beam the two transforms can round in different directions.
+                // Recheck the scaled controls and transport nodes. Keep the mean
+                // in any lane that still fails either check.
+                V theta = bound.theta;
+                if (!all_of(theta == V(kOne))) {
+                    V const factor = theta;
+                    dg_detail::m1Controls<V, kDimensionCount, kModeCount>(
+                        [&](int f, int m) { return m == 0 ? mean[f] : factor * read(f, m); },
+                        [&](auto const &control) {
+                            where(!control.realizable(), theta) = V(kZero);
+                        });
+                }
                 auto const scaled = [&](int field) {
                     auto modes = cell_simd::load<V>(grid[field], i);
                     for (int m = 1; m < kModeVolume; ++m) {
@@ -516,34 +512,6 @@ private:
                     }
                     return modes;
                 };
-                auto const transform = [&]() {
-                    for (int f = 0; f < kFieldCount; ++f) {
-                        DgModalKernels<V, kDimensionCount, kModeCount, degree>::legendre2Bernstein(
-                            scaled(f), net[f]);
-                    }
-                };
-                transform();
-                V const margin = std::sqrt(std::numeric_limits<Type>::epsilon()) * mean.getEnergy();
-                bool interior = true;
-                for (int j = 0; j < count; ++j) {
-                    auto const control = nodeState(net, j);
-                    if (!all_of(control.realizable(margin))) {
-                        interior = false;
-                        theta = min(theta, findPositivityPreservingTheta(mean, control));
-                    }
-                }
-                if (interior) {
-                    return;
-                }
-                // Near a beam the two transforms can round in different directions.
-                // Check the actual transport nodes too. Keep the mean in any lane
-                // where rescaling left an inadmissible control or trace.
-                if (!all_of(theta == V(kOne))) {
-                    transform();
-                    for (int j = 0; j < count; ++j) {
-                        where(!nodeState(net, j).realizable(), theta) = V(kZero);
-                    }
-                }
                 auto const nodes = volumeNodes<V>(scaled);
                 for (int q = 0; q < kNodeVolume; ++q) {
                     where(!nodeState(nodes, q).realizable(), theta) = V(kZero);
@@ -560,22 +528,10 @@ private:
         });
     }
 
-    // Only the tensor-degree fallback needs a full scalar control net.
     template <typename V, size_t count>
     static V bernsteinMinimum(std::array<V, count> const &modes) {
-        using std::min;
         auto const input = std::span(modes).template first<kModeVolume>();
-        if constexpr (degree == Degree::total) {
-            return dgBernsteinMinimum<V, kDimensionCount, kModeCount>(input);
-        } else {
-            std::array<V, kSquareSize<kDimensionCount, kModeCount>> net;
-            DgModalKernels<V, kDimensionCount, kModeCount, degree>::legendre2Bernstein(input, net);
-            V minimum = net[0];
-            for (size_t j = 1; j < net.size(); ++j) {
-                minimum = min(minimum, net[j]);
-            }
-            return minimum;
-        }
+        return dgBernsteinMinimum<V, kDimensionCount, kModeCount>(input);
     }
 
     // A three-point maximum along each periodic axis includes all 3^D neighbors.

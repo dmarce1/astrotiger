@@ -18,10 +18,12 @@ The 16 main transform sources in `src/dg` each implement one concrete type
 and order for all four dimensions. For example, `dg_simd_double_4.cpp`
 contains order-4 kernels for native SIMD doubles. Four additional
 `dg_*_minimum.cpp` files implement the high-order Bernstein minima.
-The compiler selects each native SIMD width for the build target.
-After editing `src/codegen.cpp` or `src/dg/generate_tensor.hpp`, run
+The M1 limiter uses the generated line transforms and total-degree sweeps
+in `include/dg/dg_m1_kernels.hpp`. The compiler selects each native SIMD
+width for the build target.
+After editing `src/codegen.cpp`, run
 `cmake --build build --target generate_code` to refresh the sources and
-the declarations and tables in `include/dg`, then rebuild.
+the declarations, tables and M1 kernels in `include/dg`, then rebuild.
 
 The generator rounds each coefficient and quadrature coordinate directly
 to its target scalar type. Scientific notation uses 8 digits after the
@@ -336,7 +338,9 @@ of the three factors. This preserves the averages and moves each control
 toward its field mean by the same fraction
 ([Zhang & Shu, §2](https://www.math.purdue.edu/~zhan1966/research/paper/euler.pdf#page=12)).
 After entropy synchronization, apply the Bernstein bound to the projected
-tracer alone, using its new mean. Output includes `tau_0`, `tau_1`, etc.
+tracer alone, using its new mean. The hydro limiter computes these
+minima directly without storing a Bernstein control net. Output includes
+`tau_0`, `tau_1`, etc.
 
 The hydro driver calls `applyLimiter()` after initialization and
 `advanceHydro(time, finalTime)` for each step. The latter returns the
@@ -364,6 +368,10 @@ in a cell scales all nonconstant energy and flux modes together. A valid
 streaming beam may attain equality. Near the boundary the limiter also
 checks the reconstructed Lobatto states and falls back to the cell mean
 if roundoff leaves an invalid state. SIMD lanes are independent.
+
+The [M1 reduction](#minimum-theta-kernels-for-m1) streams each matched
+control directly into the test. After rescaling, it uses the same sweep to
+check the scaled controls without repeating the quadratic solve.
 
 The checks run after projection of initial data or checkpoint loading,
 before each transport derivative and on completed updates. Coupled IMEX
@@ -700,6 +708,50 @@ the SIMD minimum sources prefer 512-bit vectors where available.
 ```sh
 cmake --build build --target bernstein_minimum_benchmark
 taskset -c 19 ./build/bernstein_minimum_benchmark > bernstein_minimum.csv
+```
+
+### Minimum theta kernels for M1
+
+After validating the mean, call `dgM1MinimumTheta<T,D,N>(read)`
+with a field and mode accessor. The result contains one retained fraction
+per cell and an interior flag for the whole SIMD pack. The flag is true
+when all controls pass with the energy margin `sqrt(epsilon) * mean(E)`.
+Order 1 has only the validated mean and skips the transform.
+
+For higher orders, both reflected controls must be tested. The smaller
+energy can occur on the side with the smaller flux magnitude. The last
+axis forms one energy and flux vector at a time, immediately tests the
+[cone condition](#whole-cell-m1-realizability), and updates the minimum.
+All `N^D` controls contribute without storing a `(D+1) * N^D` output array.
+This combines the [basis transform and pointwise work](https://www.netlib.org/utk/people/JackDongarra/PAPERS/icl-utk-1304-2019.pdf#page=12).
+Total-degree sweeps share constant terms and use shorter lines where
+higher modes are absent.
+
+The [MrCharlie measurements](benchmark/results/m1_theta_mrcharlie.csv)
+compare the full-net reduction at `c6c33fc` with the generated version.
+Each measurement includes mean validation and the first reduction.
+Rescaling, rechecking and the time integrator are excluded. The benchmark
+requires exact agreement on the minimum and interior flag before timing.
+Each run alternates the methods over 11 samples of batches of 32 packs.
+The CSV gives the median of three runs' medians per method, in nanoseconds
+per cell, on CPU 21 of a Xeon Gold 5118 (GCC 13.3, Release, native SIMD,
+explicit FMA). Smooth inputs pass the margin test. In the limiting
+profile a large linear flux mode forces every cell to limit at orders 2–4.
+At order 1 both profiles exercise only the mean check.
+
+For 3D total-degree elements with eight double-precision lanes, the
+measurements in ns/cell were
+
+| Order | Controls | Smooth, full | Smooth, streamed | Limiting, full | Limiting, streamed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 0.53 | 0.55 | 0.53 | 0.56 |
+| 2 | 8 | 12.18 | 8.42 | 56.77 | 56.03 |
+| 3 | 27 | 69.44 | 46.53 | 152.85 | 155.39 |
+| 4 | 64 | 235.17 | 110.83 | 427.48 | 309.75 |
+
+```sh
+cmake --build build --target m1_theta_benchmark
+taskset -c 21 ./build/m1_theta_benchmark > m1_theta.csv
 ```
 
 ### Gauss–Lobatto volume and faces
