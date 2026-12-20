@@ -6,37 +6,15 @@
 
 #include "dg/dg_declarations.hpp"
 
-static inline void legendreTraceLine(dg::Sign const sign, double const* input, double* output, int const stride) {
-    switch (sign) {
-    case -1:
-        output[0] = input[0] - input[1 * stride] + input[2 * stride];
-        break;
-    default:
-        output[0] = input[0] + input[1 * stride] + input[2 * stride];
-        break;
-    }
-}
-
 [[gnu::flatten]] void DgModalKernels<double, 1, 3, Degree::total>::trace(
     dg::Face const face, std::array<double, 3> const& input, std::span<double, 1> output) {
     assert(input.data() == output.data() || dg_detail::disjoint(input, output, output.size()));
-    legendreTraceLine(dg::face2sign(face), input.data(), output.data(), 1);
-}
-
-static inline void legendreLiftLine(dg::Sign const sign, double const* input, double* output, int const stride) {
-    constexpr double k1 = 5.0000000000000000e-01;
-    constexpr double k2 = 1.5000000000000000e+00;
-    constexpr double k3 = 2.5000000000000000e+00;
-    switch (sign) {
+    switch (dg::face2sign(face)) {
     case -1:
-        output[2 * stride] = k3 * input[0];
-        output[1 * stride] = -k2 * input[0];
-        output[0] = k1 * input[0];
+        output[0] = input[0] - input[1] + input[2];
         break;
     default:
-        output[2 * stride] = k3 * input[0];
-        output[1 * stride] = k2 * input[0];
-        output[0] = k1 * input[0];
+        output[0] = input[0] + input[1] + input[2];
         break;
     }
 }
@@ -44,16 +22,32 @@ static inline void legendreLiftLine(dg::Sign const sign, double const* input, do
 [[gnu::flatten]] void DgModalKernels<double, 1, 3, Degree::total>::lift(
     dg::Face const face, std::span<double const, 1> input, std::array<double, 3>& output) {
     assert(input.data() == output.data() || dg_detail::disjoint(input, output, output.size()));
-    legendreLiftLine(dg::face2sign(face), input.data(), output.data(), 1);
+    constexpr double k1 = 5.0000000000000000e-01;
+    constexpr double k2 = 1.5000000000000000e+00;
+    constexpr double k3 = 2.5000000000000000e+00;
+    switch (dg::face2sign(face)) {
+    case -1:
+        output[2] = k3 * input[0];
+        output[1] = -k2 * input[0];
+        output[0] = k1 * input[0];
+        break;
+    default:
+        output[2] = k3 * input[0];
+        output[1] = k2 * input[0];
+        output[0] = k1 * input[0];
+        break;
+    }
 }
 
-static inline void legendre2BernsteinLine(double const* input, double* output, int const stride) {
+[[gnu::flatten]] void DgModalKernels<double, 1, 3, Degree::total>::legendre2Bernstein(
+    std::span<double const, 3> input, std::array<double, 3>& output, Placement const placement) {
+    assert(dg_detail::validPlacement(placement, input, output, 3, 3));
     using std::fma;
     constexpr double k1 = 2.0000000000000000e+00;
     {
         double tmp0 = input[0];
-        double tmp1 = input[2 * stride];
-        double tmp2 = input[1 * stride];
+        double tmp1 = input[2];
+        double tmp2 = input[1];
         {
             double const saved = tmp0 + tmp1;
             tmp1 = fma(-k1, tmp1, tmp0);
@@ -65,26 +59,22 @@ static inline void legendre2BernsteinLine(double const* input, double* output, i
             tmp0 = saved;
         }
         output[0] = tmp0;
-        output[1 * stride] = tmp1;
-        output[2 * stride] = tmp2;
+        output[1] = tmp1;
+        output[2] = tmp2;
     }
 }
 
-[[gnu::flatten]] void DgModalKernels<double, 1, 3, Degree::total>::legendre2Bernstein(
-    std::span<double const, 3> input, std::array<double, 3>& output, Placement const placement) {
+[[gnu::flatten]] void DgModalKernels<double, 1, 3, Degree::total>::bernstein2Legendre(
+    std::array<double, 3> const& input, std::span<double> output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 3, 3));
-    legendre2BernsteinLine(input.data(), output.data(), 1);
-}
-
-static inline void bernstein2LegendreLine(double const* input, double* output, int const stride) {
     using std::fma;
     constexpr double k1 = 1.6666666666666666e-01;
     constexpr double k2 = 3.3333333333333331e-01;
     constexpr double k3 = 5.0000000000000000e-01;
     {
         double tmp0 = input[0];
-        double tmp1 = input[1 * stride];
-        double tmp2 = input[2 * stride];
+        double tmp1 = input[1];
+        double tmp2 = input[2];
         {
             double const saved = tmp2 - tmp0;
             tmp0 = tmp2 + tmp0;
@@ -97,49 +87,37 @@ static inline void bernstein2LegendreLine(double const* input, double* output, i
         }
         tmp2 = k3 * tmp2;
         output[0] = tmp0;
-        output[2 * stride] = tmp1;
-        output[1 * stride] = tmp2;
+        output[2] = tmp1;
+        output[1] = tmp2;
     }
-}
-
-[[gnu::flatten]] void DgModalKernels<double, 1, 3, Degree::total>::bernstein2Legendre(
-    std::array<double, 3> const& input, std::span<double> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 3, 3));
-    bernstein2LegendreLine(input.data(), output.data(), 1);
-}
-
-static inline void legendre2TaylorLine(double const* input, double* output, int const stride) {
-    using std::fma;
-    constexpr double k1 = 2.0000000000000000e+00;
-    constexpr double k2 = 6.0000000000000000e+00;
-    output[0] = input[0] - input[1 * stride] + input[2 * stride];
-    output[1 * stride] = fma(-k2, input[2 * stride], k1 * input[1 * stride]);
-    output[2 * stride] = k2 * input[2 * stride];
 }
 
 [[gnu::flatten]] void DgModalKernels<double, 1, 3, Degree::total>::legendre2Taylor(
     std::array<double, 3> const& input, std::array<double, 3>& output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 3, 3));
-    legendre2TaylorLine(input.data(), output.data(), 1);
-}
-
-static inline void taylor2LegendreLine(double const* input, double* output, int const stride) {
     using std::fma;
-    constexpr double k1 = 1.6666666666666666e-01;
-    constexpr double k2 = 3.3333333333333331e-01;
-    constexpr double k3 = 5.0000000000000000e-01;
-    output[0] = fma(k3, input[1 * stride], fma(k2, input[2 * stride], input[0]));
-    output[1 * stride] = k3 * (input[1 * stride] + input[2 * stride]);
-    output[2 * stride] = k1 * input[2 * stride];
+    constexpr double k1 = 2.0000000000000000e+00;
+    constexpr double k2 = 6.0000000000000000e+00;
+    output[0] = input[0] - input[1] + input[2];
+    output[1] = fma(-k2, input[2], k1 * input[1]);
+    output[2] = k2 * input[2];
 }
 
 [[gnu::flatten]] void DgModalKernels<double, 1, 3, Degree::total>::taylor2Legendre(
     std::array<double, 3> const& input, std::array<double, 3>& output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 3, 3));
-    taylor2LegendreLine(input.data(), output.data(), 1);
+    using std::fma;
+    constexpr double k1 = 1.6666666666666666e-01;
+    constexpr double k2 = 3.3333333333333331e-01;
+    constexpr double k3 = 5.0000000000000000e-01;
+    output[0] = fma(k3, input[1], fma(k2, input[2], input[0]));
+    output[1] = k3 * (input[1] + input[2]);
+    output[2] = k1 * input[2];
 }
 
-static inline void legendreAnalyzeLine(double const* input, double* output, int const stride) {
+[[gnu::flatten]] void DgKernels<double, 1, 3, Quadrature::gaussLegendre, Degree::total>::analyze(
+    std::array<double, 3> const& input, std::span<double> output, Placement const placement) {
+    assert(dg_detail::validPlacement(placement, input, output, 3, 3));
     using std::fma;
     constexpr double k1 = 2.7777777777777779e-01;
     constexpr double k2 = 4.4444444444444442e-01;
@@ -149,8 +127,8 @@ static inline void legendreAnalyzeLine(double const* input, double* output, int 
     constexpr double k6 = 2.0000000000000000e+00;
     {
         double tmp0 = input[0];
-        double tmp1 = input[1 * stride];
-        double tmp2 = input[2 * stride];
+        double tmp1 = input[1];
+        double tmp2 = input[2];
         tmp2 = tmp2 - tmp0;
         tmp0 = fma(k6, tmp0, tmp2);
         {
@@ -160,18 +138,14 @@ static inline void legendreAnalyzeLine(double const* input, double* output, int 
         }
         tmp2 = k4 * tmp2;
         output[0] = tmp0;
-        output[2 * stride] = tmp1;
-        output[1 * stride] = tmp2;
+        output[2] = tmp1;
+        output[1] = tmp2;
     }
 }
 
-[[gnu::flatten]] void DgKernels<double, 1, 3, Quadrature::gaussLegendre, Degree::total>::analyze(
-    std::array<double, 3> const& input, std::span<double> output, Placement const placement) {
+[[gnu::flatten]] void DgKernels<double, 1, 3, Quadrature::gaussLegendre, Degree::total>::synthesize(
+    std::span<double const, 3> input, std::array<double, 3>& output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 3, 3));
-    legendreAnalyzeLine(input.data(), output.data(), 1);
-}
-
-static inline void legendreSynthesizeLine(double const* input, double* output, int const stride) {
     using std::fma;
     constexpr double k1 = 4.0000000000000002e-01;
     constexpr double k2 = 5.0000000000000000e-01;
@@ -179,8 +153,8 @@ static inline void legendreSynthesizeLine(double const* input, double* output, i
     constexpr double k4 = 2.0000000000000000e+00;
     {
         double tmp0 = input[0];
-        double tmp1 = input[2 * stride];
-        double tmp2 = input[1 * stride];
+        double tmp1 = input[2];
+        double tmp2 = input[1];
         {
             double const saved = fma(k1, tmp1, tmp0);
             tmp1 = fma(-k2, tmp1, tmp0);
@@ -189,18 +163,14 @@ static inline void legendreSynthesizeLine(double const* input, double* output, i
         tmp2 = fma(k3, tmp2, tmp0);
         tmp0 = fma(k4, tmp0, -tmp2);
         output[0] = tmp0;
-        output[1 * stride] = tmp1;
-        output[2 * stride] = tmp2;
+        output[1] = tmp1;
+        output[2] = tmp2;
     }
 }
 
-[[gnu::flatten]] void DgKernels<double, 1, 3, Quadrature::gaussLegendre, Degree::total>::synthesize(
-    std::span<double const, 3> input, std::array<double, 3>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 3, 3));
-    legendreSynthesizeLine(input.data(), output.data(), 1);
-}
-
-static inline void legendreDerivativeLine(double const* input, double* output, int const stride) {
+[[gnu::flatten]] void DgKernels<double, 1, 3, Quadrature::gaussLegendre, Degree::total>::derivative(
+    dg::Axis const axis, std::array<double, 3> const& input, std::span<double> output, Placement const placement) {
+    assert(dg_detail::validPlacement(placement, input, output, 2, 3));
     using std::fma;
     constexpr double k1 = 8.3333333333333337e-01;
     constexpr double k2 = 1.3333333333333333e+00;
@@ -208,24 +178,20 @@ static inline void legendreDerivativeLine(double const* input, double* output, i
     constexpr double k4 = 3.2274861218395139e+00;
     {
         double tmp0 = input[0];
-        double const tmp1 = input[1 * stride];
-        double tmp2 = input[2 * stride];
+        double const tmp1 = input[1];
+        double tmp2 = input[2];
         tmp2 = tmp2 - tmp0;
         tmp0 = fma(k3, tmp0, tmp2);
         tmp0 = fma(k2, tmp1, k1 * tmp0);
         tmp2 = k4 * tmp2;
         output[0] = tmp0;
-        output[1 * stride] = tmp2;
+        output[1] = tmp2;
     }
 }
 
-[[gnu::flatten]] void DgKernels<double, 1, 3, Quadrature::gaussLegendre, Degree::total>::derivative(
-    dg::Axis const axis, std::array<double, 3> const& input, std::span<double> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 2, 3));
-    legendreDerivativeLine(input.data(), output.data(), 1);
-}
-
-static inline void lobattoAnalyzeLine(double const* input, double* output, int const stride) {
+[[gnu::flatten]] void DgKernels<double, 1, 3, Quadrature::gaussLobatto, Degree::total>::analyze(
+    std::array<double, 4> const& input, std::span<double> output, Placement const placement) {
+    assert(dg_detail::validPlacement(placement, input, output, 3, 4));
     using std::fma;
     constexpr double k1 = 8.3333333333333329e-02;
     constexpr double k2 = 2.5000000000000000e-01;
@@ -233,9 +199,9 @@ static inline void lobattoAnalyzeLine(double const* input, double* output, int c
     constexpr double k4 = 5.5901699437494745e-01;
     {
         double tmp0 = input[0];
-        double tmp1 = input[1 * stride];
-        double tmp2 = input[2 * stride];
-        double tmp3 = input[3 * stride];
+        double tmp1 = input[1];
+        double tmp2 = input[2];
+        double tmp3 = input[3];
         {
             double const saved = tmp3 - tmp0;
             tmp0 = tmp3 + tmp0;
@@ -253,26 +219,22 @@ static inline void lobattoAnalyzeLine(double const* input, double* output, int c
         }
         tmp3 = fma(k4, tmp2, k2 * tmp3);
         output[0] = tmp0;
-        output[2 * stride] = tmp1;
-        output[1 * stride] = tmp3;
+        output[2] = tmp1;
+        output[1] = tmp3;
     }
 }
 
-[[gnu::flatten]] void DgKernels<double, 1, 3, Quadrature::gaussLobatto, Degree::total>::analyze(
-    std::array<double, 4> const& input, std::span<double> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 3, 4));
-    lobattoAnalyzeLine(input.data(), output.data(), 1);
-}
-
-static inline void lobattoSynthesizeLine(double const* input, double* output, int const stride) {
+[[gnu::flatten]] void DgKernels<double, 1, 3, Quadrature::gaussLobatto, Degree::total>::synthesize(
+    std::span<double const, 3> input, std::array<double, 4>& output, Placement const placement) {
+    assert(dg_detail::validPlacement(placement, input, output, 4, 4));
     using std::fma;
     constexpr double k1 = 2.0000000000000001e-01;
     constexpr double k2 = 4.4721359549995793e-01;
     constexpr double k3 = 2.0000000000000000e+00;
     {
         double tmp0 = input[0];
-        double tmp1 = input[2 * stride];
-        double tmp3 = input[1 * stride];
+        double tmp1 = input[2];
+        double tmp3 = input[1];
         {
             double const saved = tmp0 + tmp1;
             tmp1 = fma(-k1, tmp1, tmp0);
@@ -286,28 +248,24 @@ static inline void lobattoSynthesizeLine(double const* input, double* output, in
             tmp0 = saved;
         }
         output[0] = tmp0;
-        output[1 * stride] = tmp1;
-        output[2 * stride] = tmp2;
-        output[3 * stride] = tmp3;
+        output[1] = tmp1;
+        output[2] = tmp2;
+        output[3] = tmp3;
     }
 }
 
-[[gnu::flatten]] void DgKernels<double, 1, 3, Quadrature::gaussLobatto, Degree::total>::synthesize(
-    std::span<double const, 3> input, std::array<double, 4>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 4, 4));
-    lobattoSynthesizeLine(input.data(), output.data(), 1);
-}
-
-static inline void lobattoDerivativeLine(double const* input, double* output, int const stride) {
+[[gnu::flatten]] void DgKernels<double, 1, 3, Quadrature::gaussLobatto, Degree::total>::derivative(
+    dg::Axis const axis, std::array<double, 4> const& input, std::span<double> output, Placement const placement) {
+    assert(dg_detail::validPlacement(placement, input, output, 2, 4));
     using std::fma;
     constexpr double k1 = 2.5000000000000000e-01;
     constexpr double k2 = 1.2500000000000000e+00;
     constexpr double k3 = 2.7950849718747373e+00;
     {
         double tmp0 = input[0];
-        double tmp1 = input[1 * stride];
-        double tmp2 = input[2 * stride];
-        double tmp3 = input[3 * stride];
+        double tmp1 = input[1];
+        double tmp2 = input[2];
+        double tmp3 = input[3];
         {
             double const saved = tmp3 - tmp0;
             tmp0 = tmp3 + tmp0;
@@ -321,86 +279,8 @@ static inline void lobattoDerivativeLine(double const* input, double* output, in
         tmp0 = fma(k2, tmp1, k1 * tmp0);
         tmp3 = fma(k3, tmp2, k2 * tmp3);
         output[0] = tmp0;
-        output[1 * stride] = tmp3;
+        output[1] = tmp3;
     }
-}
-
-[[gnu::flatten]] void DgKernels<double, 1, 3, Quadrature::gaussLobatto, Degree::total>::derivative(
-    dg::Axis const axis, std::array<double, 4> const& input, std::span<double> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 2, 4));
-    lobattoDerivativeLine(input.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgModalKernels<double, 1, 3, Degree::tensor>::trace(
-    dg::Face const face, std::array<double, 3> const& input, std::span<double, 1> output) {
-    assert(input.data() == output.data() || dg_detail::disjoint(input, output, output.size()));
-    legendreTraceLine(dg::face2sign(face), input.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgModalKernels<double, 1, 3, Degree::tensor>::lift(
-    dg::Face const face, std::span<double const, 1> input, std::array<double, 3>& output) {
-    assert(input.data() == output.data() || dg_detail::disjoint(input, output, output.size()));
-    legendreLiftLine(dg::face2sign(face), input.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgModalKernels<double, 1, 3, Degree::tensor>::legendre2Bernstein(
-    std::span<double const, 3> input, std::array<double, 3>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 3, 3));
-    legendre2BernsteinLine(input.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgModalKernels<double, 1, 3, Degree::tensor>::bernstein2Legendre(
-    std::array<double, 3> const& input, std::span<double> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 3, 3));
-    bernstein2LegendreLine(input.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgModalKernels<double, 1, 3, Degree::tensor>::legendre2Taylor(
-    std::array<double, 3> const& input, std::array<double, 3>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 3, 3));
-    legendre2TaylorLine(input.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgModalKernels<double, 1, 3, Degree::tensor>::taylor2Legendre(
-    std::array<double, 3> const& input, std::array<double, 3>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 3, 3));
-    taylor2LegendreLine(input.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgKernels<double, 1, 3, Quadrature::gaussLegendre, Degree::tensor>::analyze(
-    std::array<double, 3> const& input, std::span<double> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 3, 3));
-    legendreAnalyzeLine(input.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgKernels<double, 1, 3, Quadrature::gaussLegendre, Degree::tensor>::synthesize(
-    std::span<double const, 3> input, std::array<double, 3>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 3, 3));
-    legendreSynthesizeLine(input.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgKernels<double, 1, 3, Quadrature::gaussLegendre, Degree::tensor>::derivative(
-    dg::Axis const axis, std::array<double, 3> const& input, std::span<double> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 2, 3));
-    legendreDerivativeLine(input.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgKernels<double, 1, 3, Quadrature::gaussLobatto, Degree::tensor>::analyze(
-    std::array<double, 4> const& input, std::span<double> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 3, 4));
-    lobattoAnalyzeLine(input.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgKernels<double, 1, 3, Quadrature::gaussLobatto, Degree::tensor>::synthesize(
-    std::span<double const, 3> input, std::array<double, 4>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 4, 4));
-    lobattoSynthesizeLine(input.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgKernels<double, 1, 3, Quadrature::gaussLobatto, Degree::tensor>::derivative(
-    dg::Axis const axis, std::array<double, 4> const& input, std::span<double> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 2, 4));
-    lobattoDerivativeLine(input.data(), output.data(), 1);
 }
 
 [[gnu::flatten]] void DgModalKernels<double, 2, 3, Degree::total>::trace(
@@ -2677,360 +2557,6 @@ static inline void lobattoDerivativeLine(double const* input, double* output, in
         }
         break;
     }
-    }
-}
-
-[[gnu::flatten]] void DgModalKernels<double, 2, 3, Degree::tensor>::trace(
-    dg::Face const face, std::array<double, 9> const& input, std::span<double, 3> output) {
-    assert(input.data() == output.data() || dg_detail::disjoint(input, output, output.size()));
-    switch (dg::face2axis(face)) {
-    case 0:
-        #pragma GCC unroll 1
-        for (int j = 0; j < 3; ++j) {
-            legendreTraceLine(dg::face2sign(face), input.data() + j, output.data() + j, 3);
-        }
-        break;
-    default:
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            legendreTraceLine(dg::face2sign(face), input.data() + block * 3, output.data() + block * 1, 1);
-        }
-        break;
-    }
-}
-
-[[gnu::flatten]] void DgModalKernels<double, 2, 3, Degree::tensor>::lift(
-    dg::Face const face, std::span<double const, 3> input, std::array<double, 9>& output) {
-    assert(input.data() == output.data() || dg_detail::disjoint(input, output, output.size()));
-    switch (dg::face2axis(face)) {
-    case 0:
-        #pragma GCC unroll 1
-        for (int j = 0; j < 3; ++j) {
-            legendreLiftLine(dg::face2sign(face), input.data() + j, output.data() + j, 3);
-        }
-        break;
-    default:
-        #pragma GCC unroll 1
-        for (int block = 2; block >= 0; --block) {
-            legendreLiftLine(dg::face2sign(face), input.data() + block * 1, output.data() + block * 3, 1);
-        }
-        break;
-    }
-}
-
-[[gnu::flatten]] void DgModalKernels<double, 2, 3, Degree::tensor>::legendre2Bernstein(
-    std::span<double const, 9> input, std::array<double, 9>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 9, 9));
-    if (placement == Placement::inPlace) {
-        std::array<double, 9>& data = output;
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            legendre2BernsteinLine(data.data() + block * 3, data.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 3; ++j) {
-            legendre2BernsteinLine(data.data() + j, data.data() + j, 3);
-        }
-        return;
-    }
-    [](std::span<double const, 9> input, std::array<double, 9>& __restrict__ output) {
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            legendre2BernsteinLine(input.data() + block * 3, output.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 3; ++j) {
-            legendre2BernsteinLine(output.data() + j, output.data() + j, 3);
-        }
-    }(input, output);
-}
-
-[[gnu::flatten]] void DgModalKernels<double, 2, 3, Degree::tensor>::bernstein2Legendre(
-    std::array<double, 9> const& input, std::span<double> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 9, 9));
-    if (placement == Placement::inPlace) {
-        std::span<double, 9> data = output.first<9>();
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            bernstein2LegendreLine(data.data() + block * 3, data.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 3; ++j) {
-            bernstein2LegendreLine(data.data() + j, data.data() + j, 3);
-        }
-        return;
-    }
-    #pragma GCC unroll 1
-    for (int block = 0; block < 3; ++block) {
-        bernstein2LegendreLine(input.data() + block * 3, output.data() + block * 3, 1);
-    }
-    #pragma GCC unroll 1
-    for (int j = 0; j < 3; ++j) {
-        bernstein2LegendreLine(output.data() + j, output.data() + j, 3);
-    }
-}
-
-[[gnu::flatten]] void DgModalKernels<double, 2, 3, Degree::tensor>::legendre2Taylor(
-    std::array<double, 9> const& input, std::array<double, 9>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 9, 9));
-    if (placement == Placement::inPlace) {
-        std::array<double, 9>& data = output;
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            legendre2TaylorLine(data.data() + block * 3, data.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 3; ++j) {
-            legendre2TaylorLine(data.data() + j, data.data() + j, 3);
-        }
-        return;
-    }
-    [](std::array<double, 9> const& __restrict__ input, std::array<double, 9>& __restrict__ output) {
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            legendre2TaylorLine(input.data() + block * 3, output.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 3; ++j) {
-            legendre2TaylorLine(output.data() + j, output.data() + j, 3);
-        }
-    }(input, output);
-}
-
-[[gnu::flatten]] void DgModalKernels<double, 2, 3, Degree::tensor>::taylor2Legendre(
-    std::array<double, 9> const& input, std::array<double, 9>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 9, 9));
-    if (placement == Placement::inPlace) {
-        std::array<double, 9>& data = output;
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            taylor2LegendreLine(data.data() + block * 3, data.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 3; ++j) {
-            taylor2LegendreLine(data.data() + j, data.data() + j, 3);
-        }
-        return;
-    }
-    #pragma GCC unroll 1
-    for (int block = 0; block < 3; ++block) {
-        taylor2LegendreLine(input.data() + block * 3, output.data() + block * 3, 1);
-    }
-    #pragma GCC unroll 1
-    for (int j = 0; j < 3; ++j) {
-        taylor2LegendreLine(output.data() + j, output.data() + j, 3);
-    }
-}
-
-[[gnu::flatten]] void DgKernels<double, 2, 3, Quadrature::gaussLegendre, Degree::tensor>::analyze(
-    std::array<double, 9> const& input, std::span<double> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 9, 9));
-    if (placement == Placement::inPlace) {
-        std::span<double, 9> data = output.first<9>();
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            legendreAnalyzeLine(data.data() + block * 3, data.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 3; ++j) {
-            legendreAnalyzeLine(data.data() + j, data.data() + j, 3);
-        }
-        return;
-    }
-    #pragma GCC unroll 1
-    for (int block = 0; block < 3; ++block) {
-        legendreAnalyzeLine(input.data() + block * 3, output.data() + block * 3, 1);
-    }
-    #pragma GCC unroll 1
-    for (int j = 0; j < 3; ++j) {
-        legendreAnalyzeLine(output.data() + j, output.data() + j, 3);
-    }
-}
-
-[[gnu::flatten]] void DgKernels<double, 2, 3, Quadrature::gaussLegendre, Degree::tensor>::synthesize(
-    std::span<double const, 9> input, std::array<double, 9>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 9, 9));
-    if (placement == Placement::inPlace) {
-        std::array<double, 9>& data = output;
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            legendreSynthesizeLine(data.data() + block * 3, data.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 3; ++j) {
-            legendreSynthesizeLine(data.data() + j, data.data() + j, 3);
-        }
-        return;
-    }
-    [](std::span<double const, 9> input, std::array<double, 9>& __restrict__ output) {
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            legendreSynthesizeLine(input.data() + block * 3, output.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 3; ++j) {
-            legendreSynthesizeLine(output.data() + j, output.data() + j, 3);
-        }
-    }(input, output);
-}
-
-[[gnu::flatten]] void DgKernels<double, 2, 3, Quadrature::gaussLegendre, Degree::tensor>::derivative(
-    dg::Axis const axis, std::array<double, 9> const& input, std::span<double> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 6, 9));
-    if (placement == Placement::inPlace) {
-        std::span<double, 9> data = output.first<9>();
-        switch (axis) {
-        case 0:
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                legendreDerivativeLine(data.data() + j, data.data() + j, 3);
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 2; ++block) {
-                legendreAnalyzeLine(data.data() + block * 3, data.data() + block * 3, 1);
-            }
-            break;
-        default:
-            #pragma GCC unroll 1
-            for (int block = 0; block < 3; ++block) {
-                legendreDerivativeLine(data.data() + block * 3, data.data() + block * 2, 1);
-            }
-            #pragma GCC unroll 1
-            for (int j = 0; j < 2; ++j) {
-                legendreAnalyzeLine(data.data() + j, data.data() + j, 2);
-            }
-            break;
-        }
-        return;
-    }
-    switch (axis) {
-    case 0:
-        #pragma GCC unroll 1
-        for (int j = 0; j < 3; ++j) {
-            legendreDerivativeLine(input.data() + j, output.data() + j, 3);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 2; ++block) {
-            legendreAnalyzeLine(output.data() + block * 3, output.data() + block * 3, 1);
-        }
-        break;
-    default:
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            legendreDerivativeLine(input.data() + block * 3, output.data() + block * 2, 1);
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 2; ++j) {
-            legendreAnalyzeLine(output.data() + j, output.data() + j, 2);
-        }
-        break;
-    }
-}
-
-[[gnu::flatten]] void DgKernels<double, 2, 3, Quadrature::gaussLobatto, Degree::tensor>::analyze(
-    std::array<double, 16> const& input, std::span<double> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 9, 16));
-    if (placement == Placement::inPlace) {
-        std::span<double, 16> data = output.first<16>();
-        #pragma GCC unroll 1
-        for (int block = 0; block < 4; ++block) {
-            lobattoAnalyzeLine(data.data() + block * 4, data.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 3; ++j) {
-            lobattoAnalyzeLine(data.data() + j, data.data() + j, 3);
-        }
-        return;
-    }
-    std::array<double, 12> data;
-    #pragma GCC unroll 1
-    for (int block = 0; block < 4; ++block) {
-        lobattoAnalyzeLine(input.data() + block * 4, data.data() + block * 3, 1);
-    }
-    #pragma GCC unroll 1
-    for (int j = 0; j < 3; ++j) {
-        lobattoAnalyzeLine(data.data() + j, output.data() + j, 3);
-    }
-}
-
-[[gnu::flatten]] void DgKernels<double, 2, 3, Quadrature::gaussLobatto, Degree::tensor>::synthesize(
-    std::span<double const, 9> input, std::array<double, 16>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 16, 16));
-    if (placement == Placement::inPlace) {
-        std::array<double, 16>& data = output;
-        #pragma GCC unroll 1
-        for (int block = 2; block >= 0; --block) {
-            lobattoSynthesizeLine(data.data() + block * 3, data.data() + block * 4, 1);
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 4; ++j) {
-            lobattoSynthesizeLine(data.data() + j, data.data() + j, 4);
-        }
-        return;
-    }
-    [](std::span<double const, 9> input, std::array<double, 16>& __restrict__ output) {
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            lobattoSynthesizeLine(input.data() + block * 3, output.data() + block * 4, 1);
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 4; ++j) {
-            lobattoSynthesizeLine(output.data() + j, output.data() + j, 4);
-        }
-    }(input, output);
-}
-
-[[gnu::flatten]] void DgKernels<double, 2, 3, Quadrature::gaussLobatto, Degree::tensor>::derivative(
-    dg::Axis const axis, std::array<double, 16> const& input, std::span<double> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 6, 16));
-    if (placement == Placement::inPlace) {
-        std::span<double, 16> data = output.first<16>();
-        switch (axis) {
-        case 0:
-            #pragma GCC unroll 1
-            for (int j = 0; j < 4; ++j) {
-                lobattoDerivativeLine(data.data() + j, data.data() + j, 4);
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 2; ++block) {
-                lobattoAnalyzeLine(data.data() + block * 4, data.data() + block * 3, 1);
-            }
-            break;
-        default:
-            #pragma GCC unroll 1
-            for (int block = 0; block < 4; ++block) {
-                lobattoDerivativeLine(data.data() + block * 4, data.data() + block * 2, 1);
-            }
-            #pragma GCC unroll 1
-            for (int j = 0; j < 2; ++j) {
-                lobattoAnalyzeLine(data.data() + j, data.data() + j, 2);
-            }
-            break;
-        }
-        return;
-    }
-    std::array<double, 8> data;
-    switch (axis) {
-    case 0:
-        #pragma GCC unroll 1
-        for (int j = 0; j < 4; ++j) {
-            lobattoDerivativeLine(input.data() + j, data.data() + j, 4);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 2; ++block) {
-            lobattoAnalyzeLine(data.data() + block * 4, output.data() + block * 3, 1);
-        }
-        break;
-    default:
-        #pragma GCC unroll 1
-        for (int block = 0; block < 4; ++block) {
-            lobattoDerivativeLine(input.data() + block * 4, data.data() + block * 2, 1);
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 2; ++j) {
-            lobattoAnalyzeLine(data.data() + j, output.data() + j, 2);
-        }
-        break;
     }
 }
 
@@ -7119,614 +6645,6 @@ static inline void lobattoDerivativeLine(double const* input, double* output, in
         }
         break;
     }
-    }
-}
-
-[[gnu::flatten]] void DgModalKernels<double, 3, 3, Degree::tensor>::trace(
-    dg::Face const face, std::array<double, 27> const& input, std::span<double, 9> output) {
-    assert(input.data() == output.data() || dg_detail::disjoint(input, output, output.size()));
-    switch (dg::face2axis(face)) {
-    case 0:
-        #pragma GCC unroll 1
-        for (int j = 0; j < 9; ++j) {
-            legendreTraceLine(dg::face2sign(face), input.data() + j, output.data() + j, 9);
-        }
-        break;
-    case 1:
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                legendreTraceLine(dg::face2sign(face), input.data() + block * 9 + j, output.data() + block * 3 + j, 3);
-            }
-        }
-        break;
-    default:
-        #pragma GCC unroll 1
-        for (int block = 0; block < 9; ++block) {
-            legendreTraceLine(dg::face2sign(face), input.data() + block * 3, output.data() + block * 1, 1);
-        }
-        break;
-    }
-}
-
-[[gnu::flatten]] void DgModalKernels<double, 3, 3, Degree::tensor>::lift(
-    dg::Face const face, std::span<double const, 9> input, std::array<double, 27>& output) {
-    assert(input.data() == output.data() || dg_detail::disjoint(input, output, output.size()));
-    switch (dg::face2axis(face)) {
-    case 0:
-        #pragma GCC unroll 1
-        for (int j = 0; j < 9; ++j) {
-            legendreLiftLine(dg::face2sign(face), input.data() + j, output.data() + j, 9);
-        }
-        break;
-    case 1:
-        #pragma GCC unroll 1
-        for (int block = 2; block >= 0; --block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                legendreLiftLine(dg::face2sign(face), input.data() + block * 3 + j, output.data() + block * 9 + j, 3);
-            }
-        }
-        break;
-    default:
-        #pragma GCC unroll 1
-        for (int block = 8; block >= 0; --block) {
-            legendreLiftLine(dg::face2sign(face), input.data() + block * 1, output.data() + block * 3, 1);
-        }
-        break;
-    }
-}
-
-[[gnu::flatten]] void DgModalKernels<double, 3, 3, Degree::tensor>::legendre2Bernstein(
-    std::span<double const, 27> input, std::array<double, 27>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 27, 27));
-    if (placement == Placement::inPlace) {
-        std::array<double, 27>& data = output;
-        #pragma GCC unroll 1
-        for (int block = 0; block < 9; ++block) {
-            legendre2BernsteinLine(data.data() + block * 3, data.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                legendre2BernsteinLine(data.data() + block * 9 + j, data.data() + block * 9 + j, 3);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 9; ++j) {
-            legendre2BernsteinLine(data.data() + j, data.data() + j, 9);
-        }
-        return;
-    }
-    [](std::span<double const, 27> input, std::array<double, 27>& __restrict__ output) {
-        #pragma GCC unroll 1
-        for (int block = 0; block < 9; ++block) {
-            legendre2BernsteinLine(input.data() + block * 3, output.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                legendre2BernsteinLine(output.data() + block * 9 + j, output.data() + block * 9 + j, 3);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 9; ++j) {
-            legendre2BernsteinLine(output.data() + j, output.data() + j, 9);
-        }
-    }(input, output);
-}
-
-[[gnu::flatten]] void DgModalKernels<double, 3, 3, Degree::tensor>::bernstein2Legendre(
-    std::array<double, 27> const& input, std::span<double> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 27, 27));
-    if (placement == Placement::inPlace) {
-        std::span<double, 27> data = output.first<27>();
-        #pragma GCC unroll 1
-        for (int block = 0; block < 9; ++block) {
-            bernstein2LegendreLine(data.data() + block * 3, data.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                bernstein2LegendreLine(data.data() + block * 9 + j, data.data() + block * 9 + j, 3);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 9; ++j) {
-            bernstein2LegendreLine(data.data() + j, data.data() + j, 9);
-        }
-        return;
-    }
-    #pragma GCC unroll 1
-    for (int block = 0; block < 9; ++block) {
-        bernstein2LegendreLine(input.data() + block * 3, output.data() + block * 3, 1);
-    }
-    #pragma GCC unroll 1
-    for (int block = 0; block < 3; ++block) {
-        #pragma GCC unroll 1
-        for (int j = 0; j < 3; ++j) {
-            bernstein2LegendreLine(output.data() + block * 9 + j, output.data() + block * 9 + j, 3);
-        }
-    }
-    #pragma GCC unroll 1
-    for (int j = 0; j < 9; ++j) {
-        bernstein2LegendreLine(output.data() + j, output.data() + j, 9);
-    }
-}
-
-[[gnu::flatten]] void DgModalKernels<double, 3, 3, Degree::tensor>::legendre2Taylor(
-    std::array<double, 27> const& input, std::array<double, 27>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 27, 27));
-    if (placement == Placement::inPlace) {
-        std::array<double, 27>& data = output;
-        #pragma GCC unroll 1
-        for (int block = 0; block < 9; ++block) {
-            legendre2TaylorLine(data.data() + block * 3, data.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                legendre2TaylorLine(data.data() + block * 9 + j, data.data() + block * 9 + j, 3);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 9; ++j) {
-            legendre2TaylorLine(data.data() + j, data.data() + j, 9);
-        }
-        return;
-    }
-    [](std::array<double, 27> const& __restrict__ input, std::array<double, 27>& __restrict__ output) {
-        #pragma GCC unroll 1
-        for (int block = 0; block < 9; ++block) {
-            legendre2TaylorLine(input.data() + block * 3, output.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                legendre2TaylorLine(output.data() + block * 9 + j, output.data() + block * 9 + j, 3);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 9; ++j) {
-            legendre2TaylorLine(output.data() + j, output.data() + j, 9);
-        }
-    }(input, output);
-}
-
-[[gnu::flatten]] void DgModalKernels<double, 3, 3, Degree::tensor>::taylor2Legendre(
-    std::array<double, 27> const& input, std::array<double, 27>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 27, 27));
-    if (placement == Placement::inPlace) {
-        std::array<double, 27>& data = output;
-        #pragma GCC unroll 1
-        for (int block = 0; block < 9; ++block) {
-            taylor2LegendreLine(data.data() + block * 3, data.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                taylor2LegendreLine(data.data() + block * 9 + j, data.data() + block * 9 + j, 3);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 9; ++j) {
-            taylor2LegendreLine(data.data() + j, data.data() + j, 9);
-        }
-        return;
-    }
-    #pragma GCC unroll 1
-    for (int block = 0; block < 9; ++block) {
-        taylor2LegendreLine(input.data() + block * 3, output.data() + block * 3, 1);
-    }
-    #pragma GCC unroll 1
-    for (int block = 0; block < 3; ++block) {
-        #pragma GCC unroll 1
-        for (int j = 0; j < 3; ++j) {
-            taylor2LegendreLine(output.data() + block * 9 + j, output.data() + block * 9 + j, 3);
-        }
-    }
-    #pragma GCC unroll 1
-    for (int j = 0; j < 9; ++j) {
-        taylor2LegendreLine(output.data() + j, output.data() + j, 9);
-    }
-}
-
-[[gnu::flatten]] void DgKernels<double, 3, 3, Quadrature::gaussLegendre, Degree::tensor>::analyze(
-    std::array<double, 27> const& input, std::span<double> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 27, 27));
-    if (placement == Placement::inPlace) {
-        std::span<double, 27> data = output.first<27>();
-        #pragma GCC unroll 1
-        for (int block = 0; block < 9; ++block) {
-            legendreAnalyzeLine(data.data() + block * 3, data.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                legendreAnalyzeLine(data.data() + block * 9 + j, data.data() + block * 9 + j, 3);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 9; ++j) {
-            legendreAnalyzeLine(data.data() + j, data.data() + j, 9);
-        }
-        return;
-    }
-    #pragma GCC unroll 1
-    for (int block = 0; block < 9; ++block) {
-        legendreAnalyzeLine(input.data() + block * 3, output.data() + block * 3, 1);
-    }
-    #pragma GCC unroll 1
-    for (int block = 0; block < 3; ++block) {
-        #pragma GCC unroll 1
-        for (int j = 0; j < 3; ++j) {
-            legendreAnalyzeLine(output.data() + block * 9 + j, output.data() + block * 9 + j, 3);
-        }
-    }
-    #pragma GCC unroll 1
-    for (int j = 0; j < 9; ++j) {
-        legendreAnalyzeLine(output.data() + j, output.data() + j, 9);
-    }
-}
-
-[[gnu::flatten]] void DgKernels<double, 3, 3, Quadrature::gaussLegendre, Degree::tensor>::synthesize(
-    std::span<double const, 27> input, std::array<double, 27>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 27, 27));
-    if (placement == Placement::inPlace) {
-        std::array<double, 27>& data = output;
-        #pragma GCC unroll 1
-        for (int block = 0; block < 9; ++block) {
-            legendreSynthesizeLine(data.data() + block * 3, data.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                legendreSynthesizeLine(data.data() + block * 9 + j, data.data() + block * 9 + j, 3);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 9; ++j) {
-            legendreSynthesizeLine(data.data() + j, data.data() + j, 9);
-        }
-        return;
-    }
-    [](std::span<double const, 27> input, std::array<double, 27>& __restrict__ output) {
-        #pragma GCC unroll 1
-        for (int block = 0; block < 9; ++block) {
-            legendreSynthesizeLine(input.data() + block * 3, output.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                legendreSynthesizeLine(output.data() + block * 9 + j, output.data() + block * 9 + j, 3);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 9; ++j) {
-            legendreSynthesizeLine(output.data() + j, output.data() + j, 9);
-        }
-    }(input, output);
-}
-
-[[gnu::flatten]] void DgKernels<double, 3, 3, Quadrature::gaussLegendre, Degree::tensor>::derivative(
-    dg::Axis const axis, std::array<double, 27> const& input, std::span<double> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 18, 27));
-    if (placement == Placement::inPlace) {
-        std::span<double, 27> data = output.first<27>();
-        switch (axis) {
-        case 0:
-            #pragma GCC unroll 1
-            for (int j = 0; j < 9; ++j) {
-                legendreDerivativeLine(data.data() + j, data.data() + j, 9);
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 6; ++block) {
-                legendreAnalyzeLine(data.data() + block * 3, data.data() + block * 3, 1);
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 2; ++block) {
-                #pragma GCC unroll 1
-                for (int j = 0; j < 3; ++j) {
-                    legendreAnalyzeLine(data.data() + block * 9 + j, data.data() + block * 9 + j, 3);
-                }
-            }
-            break;
-        case 1:
-            #pragma GCC unroll 1
-            for (int block = 0; block < 3; ++block) {
-                #pragma GCC unroll 1
-                for (int j = 0; j < 3; ++j) {
-                    legendreDerivativeLine(data.data() + block * 9 + j, data.data() + block * 6 + j, 3);
-                }
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 6; ++block) {
-                legendreAnalyzeLine(data.data() + block * 3, data.data() + block * 3, 1);
-            }
-            #pragma GCC unroll 1
-            for (int j = 0; j < 6; ++j) {
-                legendreAnalyzeLine(data.data() + j, data.data() + j, 6);
-            }
-            break;
-        default:
-            #pragma GCC unroll 1
-            for (int block = 0; block < 9; ++block) {
-                legendreDerivativeLine(data.data() + block * 3, data.data() + block * 2, 1);
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 3; ++block) {
-                #pragma GCC unroll 1
-                for (int j = 0; j < 2; ++j) {
-                    legendreAnalyzeLine(data.data() + block * 6 + j, data.data() + block * 6 + j, 2);
-                }
-            }
-            #pragma GCC unroll 1
-            for (int j = 0; j < 6; ++j) {
-                legendreAnalyzeLine(data.data() + j, data.data() + j, 6);
-            }
-            break;
-        }
-        return;
-    }
-    switch (axis) {
-    case 0:
-        #pragma GCC unroll 1
-        for (int j = 0; j < 9; ++j) {
-            legendreDerivativeLine(input.data() + j, output.data() + j, 9);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 6; ++block) {
-            legendreAnalyzeLine(output.data() + block * 3, output.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 2; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                legendreAnalyzeLine(output.data() + block * 9 + j, output.data() + block * 9 + j, 3);
-            }
-        }
-        break;
-    case 1:
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                legendreDerivativeLine(input.data() + block * 9 + j, output.data() + block * 6 + j, 3);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 6; ++block) {
-            legendreAnalyzeLine(output.data() + block * 3, output.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 6; ++j) {
-            legendreAnalyzeLine(output.data() + j, output.data() + j, 6);
-        }
-        break;
-    default:
-        #pragma GCC unroll 1
-        for (int block = 0; block < 9; ++block) {
-            legendreDerivativeLine(input.data() + block * 3, output.data() + block * 2, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 2; ++j) {
-                legendreAnalyzeLine(output.data() + block * 6 + j, output.data() + block * 6 + j, 2);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 6; ++j) {
-            legendreAnalyzeLine(output.data() + j, output.data() + j, 6);
-        }
-        break;
-    }
-}
-
-[[gnu::flatten]] void DgKernels<double, 3, 3, Quadrature::gaussLobatto, Degree::tensor>::analyze(
-    std::array<double, 64> const& input, std::span<double> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 27, 64));
-    if (placement == Placement::inPlace) {
-        std::span<double, 64> data = output.first<64>();
-        #pragma GCC unroll 1
-        for (int block = 0; block < 16; ++block) {
-            lobattoAnalyzeLine(data.data() + block * 4, data.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 4; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                lobattoAnalyzeLine(data.data() + block * 12 + j, data.data() + block * 9 + j, 3);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 9; ++j) {
-            lobattoAnalyzeLine(data.data() + j, data.data() + j, 9);
-        }
-        return;
-    }
-    std::array<double, 48> data;
-    #pragma GCC unroll 1
-    for (int block = 0; block < 16; ++block) {
-        lobattoAnalyzeLine(input.data() + block * 4, data.data() + block * 3, 1);
-    }
-    #pragma GCC unroll 1
-    for (int block = 0; block < 4; ++block) {
-        #pragma GCC unroll 1
-        for (int j = 0; j < 3; ++j) {
-            lobattoAnalyzeLine(data.data() + block * 12 + j, data.data() + block * 9 + j, 3);
-        }
-    }
-    #pragma GCC unroll 1
-    for (int j = 0; j < 9; ++j) {
-        lobattoAnalyzeLine(data.data() + j, output.data() + j, 9);
-    }
-}
-
-[[gnu::flatten]] void DgKernels<double, 3, 3, Quadrature::gaussLobatto, Degree::tensor>::synthesize(
-    std::span<double const, 27> input, std::array<double, 64>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 64, 64));
-    if (placement == Placement::inPlace) {
-        std::array<double, 64>& data = output;
-        #pragma GCC unroll 1
-        for (int block = 8; block >= 0; --block) {
-            lobattoSynthesizeLine(data.data() + block * 3, data.data() + block * 4, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 2; block >= 0; --block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 4; ++j) {
-                lobattoSynthesizeLine(data.data() + block * 12 + j, data.data() + block * 16 + j, 4);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 16; ++j) {
-            lobattoSynthesizeLine(data.data() + j, data.data() + j, 16);
-        }
-        return;
-    }
-    [](std::span<double const, 27> input, std::array<double, 64>& __restrict__ output) {
-        #pragma GCC unroll 1
-        for (int block = 0; block < 9; ++block) {
-            lobattoSynthesizeLine(input.data() + block * 3, output.data() + block * 4, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 2; block >= 0; --block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 4; ++j) {
-                lobattoSynthesizeLine(output.data() + block * 12 + j, output.data() + block * 16 + j, 4);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 16; ++j) {
-            lobattoSynthesizeLine(output.data() + j, output.data() + j, 16);
-        }
-    }(input, output);
-}
-
-[[gnu::flatten]] void DgKernels<double, 3, 3, Quadrature::gaussLobatto, Degree::tensor>::derivative(
-    dg::Axis const axis, std::array<double, 64> const& input, std::span<double> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 18, 64));
-    if (placement == Placement::inPlace) {
-        std::span<double, 64> data = output.first<64>();
-        switch (axis) {
-        case 0:
-            #pragma GCC unroll 1
-            for (int j = 0; j < 16; ++j) {
-                lobattoDerivativeLine(data.data() + j, data.data() + j, 16);
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 8; ++block) {
-                lobattoAnalyzeLine(data.data() + block * 4, data.data() + block * 3, 1);
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 2; ++block) {
-                #pragma GCC unroll 1
-                for (int j = 0; j < 3; ++j) {
-                    lobattoAnalyzeLine(data.data() + block * 12 + j, data.data() + block * 9 + j, 3);
-                }
-            }
-            break;
-        case 1:
-            #pragma GCC unroll 1
-            for (int block = 0; block < 4; ++block) {
-                #pragma GCC unroll 1
-                for (int j = 0; j < 4; ++j) {
-                    lobattoDerivativeLine(data.data() + block * 16 + j, data.data() + block * 8 + j, 4);
-                }
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 8; ++block) {
-                lobattoAnalyzeLine(data.data() + block * 4, data.data() + block * 3, 1);
-            }
-            #pragma GCC unroll 1
-            for (int j = 0; j < 6; ++j) {
-                lobattoAnalyzeLine(data.data() + j, data.data() + j, 6);
-            }
-            break;
-        default:
-            #pragma GCC unroll 1
-            for (int block = 0; block < 16; ++block) {
-                lobattoDerivativeLine(data.data() + block * 4, data.data() + block * 2, 1);
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 4; ++block) {
-                #pragma GCC unroll 1
-                for (int j = 0; j < 2; ++j) {
-                    lobattoAnalyzeLine(data.data() + block * 8 + j, data.data() + block * 6 + j, 2);
-                }
-            }
-            #pragma GCC unroll 1
-            for (int j = 0; j < 6; ++j) {
-                lobattoAnalyzeLine(data.data() + j, data.data() + j, 6);
-            }
-            break;
-        }
-        return;
-    }
-    std::array<double, 32> data;
-    switch (axis) {
-    case 0:
-        #pragma GCC unroll 1
-        for (int j = 0; j < 16; ++j) {
-            lobattoDerivativeLine(input.data() + j, data.data() + j, 16);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 8; ++block) {
-            lobattoAnalyzeLine(data.data() + block * 4, data.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 2; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                lobattoAnalyzeLine(data.data() + block * 12 + j, output.data() + block * 9 + j, 3);
-            }
-        }
-        break;
-    case 1:
-        #pragma GCC unroll 1
-        for (int block = 0; block < 4; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 4; ++j) {
-                lobattoDerivativeLine(input.data() + block * 16 + j, data.data() + block * 8 + j, 4);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 8; ++block) {
-            lobattoAnalyzeLine(data.data() + block * 4, data.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 6; ++j) {
-            lobattoAnalyzeLine(data.data() + j, output.data() + j, 6);
-        }
-        break;
-    default:
-        #pragma GCC unroll 1
-        for (int block = 0; block < 16; ++block) {
-            lobattoDerivativeLine(input.data() + block * 4, data.data() + block * 2, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 4; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 2; ++j) {
-                lobattoAnalyzeLine(data.data() + block * 8 + j, data.data() + block * 6 + j, 2);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 6; ++j) {
-            lobattoAnalyzeLine(data.data() + j, output.data() + j, 6);
-        }
-        break;
     }
 }
 
@@ -14239,923 +13157,5 @@ static inline void lobattoDerivativeLine(double const* input, double* output, in
         }
         break;
     }
-    }
-}
-
-[[gnu::flatten]] void DgModalKernels<double, 4, 3, Degree::tensor>::trace(
-    dg::Face const face, std::array<double, 81> const& input, std::span<double, 27> output) {
-    assert(input.data() == output.data() || dg_detail::disjoint(input, output, output.size()));
-    switch (dg::face2axis(face)) {
-    case 0:
-        #pragma GCC unroll 1
-        for (int j = 0; j < 27; ++j) {
-            legendreTraceLine(dg::face2sign(face), input.data() + j, output.data() + j, 27);
-        }
-        break;
-    case 1:
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 9; ++j) {
-                legendreTraceLine(dg::face2sign(face), input.data() + block * 27 + j, output.data() + block * 9 + j, 9);
-            }
-        }
-        break;
-    case 2:
-        #pragma GCC unroll 1
-        for (int block = 0; block < 9; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                legendreTraceLine(dg::face2sign(face), input.data() + block * 9 + j, output.data() + block * 3 + j, 3);
-            }
-        }
-        break;
-    default:
-        #pragma GCC unroll 1
-        for (int block = 0; block < 27; ++block) {
-            legendreTraceLine(dg::face2sign(face), input.data() + block * 3, output.data() + block * 1, 1);
-        }
-        break;
-    }
-}
-
-[[gnu::flatten]] void DgModalKernels<double, 4, 3, Degree::tensor>::lift(
-    dg::Face const face, std::span<double const, 27> input, std::array<double, 81>& output) {
-    assert(input.data() == output.data() || dg_detail::disjoint(input, output, output.size()));
-    switch (dg::face2axis(face)) {
-    case 0:
-        #pragma GCC unroll 1
-        for (int j = 0; j < 27; ++j) {
-            legendreLiftLine(dg::face2sign(face), input.data() + j, output.data() + j, 27);
-        }
-        break;
-    case 1:
-        #pragma GCC unroll 1
-        for (int block = 2; block >= 0; --block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 9; ++j) {
-                legendreLiftLine(dg::face2sign(face), input.data() + block * 9 + j, output.data() + block * 27 + j, 9);
-            }
-        }
-        break;
-    case 2:
-        #pragma GCC unroll 1
-        for (int block = 8; block >= 0; --block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                legendreLiftLine(dg::face2sign(face), input.data() + block * 3 + j, output.data() + block * 9 + j, 3);
-            }
-        }
-        break;
-    default:
-        #pragma GCC unroll 1
-        for (int block = 26; block >= 0; --block) {
-            legendreLiftLine(dg::face2sign(face), input.data() + block * 1, output.data() + block * 3, 1);
-        }
-        break;
-    }
-}
-
-[[gnu::flatten]] void DgModalKernels<double, 4, 3, Degree::tensor>::legendre2Bernstein(
-    std::span<double const, 81> input, std::array<double, 81>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 81, 81));
-    if (placement == Placement::inPlace) {
-        std::array<double, 81>& data = output;
-        #pragma GCC unroll 1
-        for (int block = 0; block < 27; ++block) {
-            legendre2BernsteinLine(data.data() + block * 3, data.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 9; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                legendre2BernsteinLine(data.data() + block * 9 + j, data.data() + block * 9 + j, 3);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 9; ++j) {
-                legendre2BernsteinLine(data.data() + block * 27 + j, data.data() + block * 27 + j, 9);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 27; ++j) {
-            legendre2BernsteinLine(data.data() + j, data.data() + j, 27);
-        }
-        return;
-    }
-    [](std::span<double const, 81> input, std::array<double, 81>& __restrict__ output) {
-        #pragma GCC unroll 1
-        for (int block = 0; block < 27; ++block) {
-            legendre2BernsteinLine(input.data() + block * 3, output.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 9; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                legendre2BernsteinLine(output.data() + block * 9 + j, output.data() + block * 9 + j, 3);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 9; ++j) {
-                legendre2BernsteinLine(output.data() + block * 27 + j, output.data() + block * 27 + j, 9);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 27; ++j) {
-            legendre2BernsteinLine(output.data() + j, output.data() + j, 27);
-        }
-    }(input, output);
-}
-
-[[gnu::flatten]] void DgModalKernels<double, 4, 3, Degree::tensor>::bernstein2Legendre(
-    std::array<double, 81> const& input, std::span<double> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 81, 81));
-    if (placement == Placement::inPlace) {
-        std::span<double, 81> data = output.first<81>();
-        #pragma GCC unroll 1
-        for (int block = 0; block < 27; ++block) {
-            bernstein2LegendreLine(data.data() + block * 3, data.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 9; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                bernstein2LegendreLine(data.data() + block * 9 + j, data.data() + block * 9 + j, 3);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 9; ++j) {
-                bernstein2LegendreLine(data.data() + block * 27 + j, data.data() + block * 27 + j, 9);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 27; ++j) {
-            bernstein2LegendreLine(data.data() + j, data.data() + j, 27);
-        }
-        return;
-    }
-    #pragma GCC unroll 1
-    for (int block = 0; block < 27; ++block) {
-        bernstein2LegendreLine(input.data() + block * 3, output.data() + block * 3, 1);
-    }
-    #pragma GCC unroll 1
-    for (int block = 0; block < 9; ++block) {
-        #pragma GCC unroll 1
-        for (int j = 0; j < 3; ++j) {
-            bernstein2LegendreLine(output.data() + block * 9 + j, output.data() + block * 9 + j, 3);
-        }
-    }
-    #pragma GCC unroll 1
-    for (int block = 0; block < 3; ++block) {
-        #pragma GCC unroll 1
-        for (int j = 0; j < 9; ++j) {
-            bernstein2LegendreLine(output.data() + block * 27 + j, output.data() + block * 27 + j, 9);
-        }
-    }
-    #pragma GCC unroll 1
-    for (int j = 0; j < 27; ++j) {
-        bernstein2LegendreLine(output.data() + j, output.data() + j, 27);
-    }
-}
-
-[[gnu::flatten]] void DgModalKernels<double, 4, 3, Degree::tensor>::legendre2Taylor(
-    std::array<double, 81> const& input, std::array<double, 81>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 81, 81));
-    if (placement == Placement::inPlace) {
-        std::array<double, 81>& data = output;
-        #pragma GCC unroll 1
-        for (int block = 0; block < 27; ++block) {
-            legendre2TaylorLine(data.data() + block * 3, data.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 9; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                legendre2TaylorLine(data.data() + block * 9 + j, data.data() + block * 9 + j, 3);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 9; ++j) {
-                legendre2TaylorLine(data.data() + block * 27 + j, data.data() + block * 27 + j, 9);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 27; ++j) {
-            legendre2TaylorLine(data.data() + j, data.data() + j, 27);
-        }
-        return;
-    }
-    [](std::array<double, 81> const& __restrict__ input, std::array<double, 81>& __restrict__ output) {
-        #pragma GCC unroll 1
-        for (int block = 0; block < 27; ++block) {
-            legendre2TaylorLine(input.data() + block * 3, output.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 9; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                legendre2TaylorLine(output.data() + block * 9 + j, output.data() + block * 9 + j, 3);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 9; ++j) {
-                legendre2TaylorLine(output.data() + block * 27 + j, output.data() + block * 27 + j, 9);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 27; ++j) {
-            legendre2TaylorLine(output.data() + j, output.data() + j, 27);
-        }
-    }(input, output);
-}
-
-[[gnu::flatten]] void DgModalKernels<double, 4, 3, Degree::tensor>::taylor2Legendre(
-    std::array<double, 81> const& input, std::array<double, 81>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 81, 81));
-    if (placement == Placement::inPlace) {
-        std::array<double, 81>& data = output;
-        #pragma GCC unroll 1
-        for (int block = 0; block < 27; ++block) {
-            taylor2LegendreLine(data.data() + block * 3, data.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 9; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                taylor2LegendreLine(data.data() + block * 9 + j, data.data() + block * 9 + j, 3);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 9; ++j) {
-                taylor2LegendreLine(data.data() + block * 27 + j, data.data() + block * 27 + j, 9);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 27; ++j) {
-            taylor2LegendreLine(data.data() + j, data.data() + j, 27);
-        }
-        return;
-    }
-    #pragma GCC unroll 1
-    for (int block = 0; block < 27; ++block) {
-        taylor2LegendreLine(input.data() + block * 3, output.data() + block * 3, 1);
-    }
-    #pragma GCC unroll 1
-    for (int block = 0; block < 9; ++block) {
-        #pragma GCC unroll 1
-        for (int j = 0; j < 3; ++j) {
-            taylor2LegendreLine(output.data() + block * 9 + j, output.data() + block * 9 + j, 3);
-        }
-    }
-    #pragma GCC unroll 1
-    for (int block = 0; block < 3; ++block) {
-        #pragma GCC unroll 1
-        for (int j = 0; j < 9; ++j) {
-            taylor2LegendreLine(output.data() + block * 27 + j, output.data() + block * 27 + j, 9);
-        }
-    }
-    #pragma GCC unroll 1
-    for (int j = 0; j < 27; ++j) {
-        taylor2LegendreLine(output.data() + j, output.data() + j, 27);
-    }
-}
-
-[[gnu::flatten]] void DgKernels<double, 4, 3, Quadrature::gaussLegendre, Degree::tensor>::analyze(
-    std::array<double, 81> const& input, std::span<double> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 81, 81));
-    if (placement == Placement::inPlace) {
-        std::span<double, 81> data = output.first<81>();
-        #pragma GCC unroll 1
-        for (int block = 0; block < 27; ++block) {
-            legendreAnalyzeLine(data.data() + block * 3, data.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 9; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                legendreAnalyzeLine(data.data() + block * 9 + j, data.data() + block * 9 + j, 3);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 9; ++j) {
-                legendreAnalyzeLine(data.data() + block * 27 + j, data.data() + block * 27 + j, 9);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 27; ++j) {
-            legendreAnalyzeLine(data.data() + j, data.data() + j, 27);
-        }
-        return;
-    }
-    #pragma GCC unroll 1
-    for (int block = 0; block < 27; ++block) {
-        legendreAnalyzeLine(input.data() + block * 3, output.data() + block * 3, 1);
-    }
-    #pragma GCC unroll 1
-    for (int block = 0; block < 9; ++block) {
-        #pragma GCC unroll 1
-        for (int j = 0; j < 3; ++j) {
-            legendreAnalyzeLine(output.data() + block * 9 + j, output.data() + block * 9 + j, 3);
-        }
-    }
-    #pragma GCC unroll 1
-    for (int block = 0; block < 3; ++block) {
-        #pragma GCC unroll 1
-        for (int j = 0; j < 9; ++j) {
-            legendreAnalyzeLine(output.data() + block * 27 + j, output.data() + block * 27 + j, 9);
-        }
-    }
-    #pragma GCC unroll 1
-    for (int j = 0; j < 27; ++j) {
-        legendreAnalyzeLine(output.data() + j, output.data() + j, 27);
-    }
-}
-
-[[gnu::flatten]] void DgKernels<double, 4, 3, Quadrature::gaussLegendre, Degree::tensor>::synthesize(
-    std::span<double const, 81> input, std::array<double, 81>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 81, 81));
-    if (placement == Placement::inPlace) {
-        std::array<double, 81>& data = output;
-        #pragma GCC unroll 1
-        for (int block = 0; block < 27; ++block) {
-            legendreSynthesizeLine(data.data() + block * 3, data.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 9; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                legendreSynthesizeLine(data.data() + block * 9 + j, data.data() + block * 9 + j, 3);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 9; ++j) {
-                legendreSynthesizeLine(data.data() + block * 27 + j, data.data() + block * 27 + j, 9);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 27; ++j) {
-            legendreSynthesizeLine(data.data() + j, data.data() + j, 27);
-        }
-        return;
-    }
-    [](std::span<double const, 81> input, std::array<double, 81>& __restrict__ output) {
-        #pragma GCC unroll 1
-        for (int block = 0; block < 27; ++block) {
-            legendreSynthesizeLine(input.data() + block * 3, output.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 9; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                legendreSynthesizeLine(output.data() + block * 9 + j, output.data() + block * 9 + j, 3);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 9; ++j) {
-                legendreSynthesizeLine(output.data() + block * 27 + j, output.data() + block * 27 + j, 9);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 27; ++j) {
-            legendreSynthesizeLine(output.data() + j, output.data() + j, 27);
-        }
-    }(input, output);
-}
-
-[[gnu::flatten]] void DgKernels<double, 4, 3, Quadrature::gaussLegendre, Degree::tensor>::derivative(
-    dg::Axis const axis, std::array<double, 81> const& input, std::span<double> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 54, 81));
-    if (placement == Placement::inPlace) {
-        std::span<double, 81> data = output.first<81>();
-        switch (axis) {
-        case 0:
-            #pragma GCC unroll 1
-            for (int j = 0; j < 27; ++j) {
-                legendreDerivativeLine(data.data() + j, data.data() + j, 27);
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 18; ++block) {
-                legendreAnalyzeLine(data.data() + block * 3, data.data() + block * 3, 1);
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 6; ++block) {
-                #pragma GCC unroll 1
-                for (int j = 0; j < 3; ++j) {
-                    legendreAnalyzeLine(data.data() + block * 9 + j, data.data() + block * 9 + j, 3);
-                }
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 2; ++block) {
-                #pragma GCC unroll 1
-                for (int j = 0; j < 9; ++j) {
-                    legendreAnalyzeLine(data.data() + block * 27 + j, data.data() + block * 27 + j, 9);
-                }
-            }
-            break;
-        case 1:
-            #pragma GCC unroll 1
-            for (int block = 0; block < 3; ++block) {
-                #pragma GCC unroll 1
-                for (int j = 0; j < 9; ++j) {
-                    legendreDerivativeLine(data.data() + block * 27 + j, data.data() + block * 18 + j, 9);
-                }
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 18; ++block) {
-                legendreAnalyzeLine(data.data() + block * 3, data.data() + block * 3, 1);
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 6; ++block) {
-                #pragma GCC unroll 1
-                for (int j = 0; j < 3; ++j) {
-                    legendreAnalyzeLine(data.data() + block * 9 + j, data.data() + block * 9 + j, 3);
-                }
-            }
-            #pragma GCC unroll 1
-            for (int j = 0; j < 18; ++j) {
-                legendreAnalyzeLine(data.data() + j, data.data() + j, 18);
-            }
-            break;
-        case 2:
-            #pragma GCC unroll 1
-            for (int block = 0; block < 9; ++block) {
-                #pragma GCC unroll 1
-                for (int j = 0; j < 3; ++j) {
-                    legendreDerivativeLine(data.data() + block * 9 + j, data.data() + block * 6 + j, 3);
-                }
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 18; ++block) {
-                legendreAnalyzeLine(data.data() + block * 3, data.data() + block * 3, 1);
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 3; ++block) {
-                #pragma GCC unroll 1
-                for (int j = 0; j < 6; ++j) {
-                    legendreAnalyzeLine(data.data() + block * 18 + j, data.data() + block * 18 + j, 6);
-                }
-            }
-            #pragma GCC unroll 1
-            for (int j = 0; j < 18; ++j) {
-                legendreAnalyzeLine(data.data() + j, data.data() + j, 18);
-            }
-            break;
-        default:
-            #pragma GCC unroll 1
-            for (int block = 0; block < 27; ++block) {
-                legendreDerivativeLine(data.data() + block * 3, data.data() + block * 2, 1);
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 9; ++block) {
-                #pragma GCC unroll 1
-                for (int j = 0; j < 2; ++j) {
-                    legendreAnalyzeLine(data.data() + block * 6 + j, data.data() + block * 6 + j, 2);
-                }
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 3; ++block) {
-                #pragma GCC unroll 1
-                for (int j = 0; j < 6; ++j) {
-                    legendreAnalyzeLine(data.data() + block * 18 + j, data.data() + block * 18 + j, 6);
-                }
-            }
-            #pragma GCC unroll 1
-            for (int j = 0; j < 18; ++j) {
-                legendreAnalyzeLine(data.data() + j, data.data() + j, 18);
-            }
-            break;
-        }
-        return;
-    }
-    switch (axis) {
-    case 0:
-        #pragma GCC unroll 1
-        for (int j = 0; j < 27; ++j) {
-            legendreDerivativeLine(input.data() + j, output.data() + j, 27);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 18; ++block) {
-            legendreAnalyzeLine(output.data() + block * 3, output.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 6; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                legendreAnalyzeLine(output.data() + block * 9 + j, output.data() + block * 9 + j, 3);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 2; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 9; ++j) {
-                legendreAnalyzeLine(output.data() + block * 27 + j, output.data() + block * 27 + j, 9);
-            }
-        }
-        break;
-    case 1:
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 9; ++j) {
-                legendreDerivativeLine(input.data() + block * 27 + j, output.data() + block * 18 + j, 9);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 18; ++block) {
-            legendreAnalyzeLine(output.data() + block * 3, output.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 6; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                legendreAnalyzeLine(output.data() + block * 9 + j, output.data() + block * 9 + j, 3);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 18; ++j) {
-            legendreAnalyzeLine(output.data() + j, output.data() + j, 18);
-        }
-        break;
-    case 2:
-        #pragma GCC unroll 1
-        for (int block = 0; block < 9; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                legendreDerivativeLine(input.data() + block * 9 + j, output.data() + block * 6 + j, 3);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 18; ++block) {
-            legendreAnalyzeLine(output.data() + block * 3, output.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 6; ++j) {
-                legendreAnalyzeLine(output.data() + block * 18 + j, output.data() + block * 18 + j, 6);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 18; ++j) {
-            legendreAnalyzeLine(output.data() + j, output.data() + j, 18);
-        }
-        break;
-    default:
-        #pragma GCC unroll 1
-        for (int block = 0; block < 27; ++block) {
-            legendreDerivativeLine(input.data() + block * 3, output.data() + block * 2, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 9; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 2; ++j) {
-                legendreAnalyzeLine(output.data() + block * 6 + j, output.data() + block * 6 + j, 2);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 3; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 6; ++j) {
-                legendreAnalyzeLine(output.data() + block * 18 + j, output.data() + block * 18 + j, 6);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 18; ++j) {
-            legendreAnalyzeLine(output.data() + j, output.data() + j, 18);
-        }
-        break;
-    }
-}
-
-[[gnu::flatten]] void DgKernels<double, 4, 3, Quadrature::gaussLobatto, Degree::tensor>::analyze(
-    std::array<double, 256> const& input, std::span<double> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 81, 256));
-    if (placement == Placement::inPlace) {
-        std::span<double, 256> data = output.first<256>();
-        #pragma GCC unroll 1
-        for (int block = 0; block < 64; ++block) {
-            lobattoAnalyzeLine(data.data() + block * 4, data.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 16; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                lobattoAnalyzeLine(data.data() + block * 12 + j, data.data() + block * 9 + j, 3);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 4; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 9; ++j) {
-                lobattoAnalyzeLine(data.data() + block * 36 + j, data.data() + block * 27 + j, 9);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 27; ++j) {
-            lobattoAnalyzeLine(data.data() + j, data.data() + j, 27);
-        }
-        return;
-    }
-    std::array<double, 192> data;
-    #pragma GCC unroll 1
-    for (int block = 0; block < 64; ++block) {
-        lobattoAnalyzeLine(input.data() + block * 4, data.data() + block * 3, 1);
-    }
-    #pragma GCC unroll 1
-    for (int block = 0; block < 16; ++block) {
-        #pragma GCC unroll 1
-        for (int j = 0; j < 3; ++j) {
-            lobattoAnalyzeLine(data.data() + block * 12 + j, data.data() + block * 9 + j, 3);
-        }
-    }
-    #pragma GCC unroll 1
-    for (int block = 0; block < 4; ++block) {
-        #pragma GCC unroll 1
-        for (int j = 0; j < 9; ++j) {
-            lobattoAnalyzeLine(data.data() + block * 36 + j, data.data() + block * 27 + j, 9);
-        }
-    }
-    #pragma GCC unroll 1
-    for (int j = 0; j < 27; ++j) {
-        lobattoAnalyzeLine(data.data() + j, output.data() + j, 27);
-    }
-}
-
-[[gnu::flatten]] void DgKernels<double, 4, 3, Quadrature::gaussLobatto, Degree::tensor>::synthesize(
-    std::span<double const, 81> input, std::array<double, 256>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 256, 256));
-    if (placement == Placement::inPlace) {
-        std::array<double, 256>& data = output;
-        #pragma GCC unroll 1
-        for (int block = 26; block >= 0; --block) {
-            lobattoSynthesizeLine(data.data() + block * 3, data.data() + block * 4, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 8; block >= 0; --block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 4; ++j) {
-                lobattoSynthesizeLine(data.data() + block * 12 + j, data.data() + block * 16 + j, 4);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int block = 2; block >= 0; --block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 16; ++j) {
-                lobattoSynthesizeLine(data.data() + block * 48 + j, data.data() + block * 64 + j, 16);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 64; ++j) {
-            lobattoSynthesizeLine(data.data() + j, data.data() + j, 64);
-        }
-        return;
-    }
-    [](std::span<double const, 81> input, std::array<double, 256>& __restrict__ output) {
-        #pragma GCC unroll 1
-        for (int block = 0; block < 27; ++block) {
-            lobattoSynthesizeLine(input.data() + block * 3, output.data() + block * 4, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 8; block >= 0; --block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 4; ++j) {
-                lobattoSynthesizeLine(output.data() + block * 12 + j, output.data() + block * 16 + j, 4);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int block = 2; block >= 0; --block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 16; ++j) {
-                lobattoSynthesizeLine(output.data() + block * 48 + j, output.data() + block * 64 + j, 16);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 64; ++j) {
-            lobattoSynthesizeLine(output.data() + j, output.data() + j, 64);
-        }
-    }(input, output);
-}
-
-[[gnu::flatten]] void DgKernels<double, 4, 3, Quadrature::gaussLobatto, Degree::tensor>::derivative(
-    dg::Axis const axis, std::array<double, 256> const& input, std::span<double> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 54, 256));
-    if (placement == Placement::inPlace) {
-        std::span<double, 256> data = output.first<256>();
-        switch (axis) {
-        case 0:
-            #pragma GCC unroll 1
-            for (int j = 0; j < 64; ++j) {
-                lobattoDerivativeLine(data.data() + j, data.data() + j, 64);
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 32; ++block) {
-                lobattoAnalyzeLine(data.data() + block * 4, data.data() + block * 3, 1);
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 8; ++block) {
-                #pragma GCC unroll 1
-                for (int j = 0; j < 3; ++j) {
-                    lobattoAnalyzeLine(data.data() + block * 12 + j, data.data() + block * 9 + j, 3);
-                }
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 2; ++block) {
-                #pragma GCC unroll 1
-                for (int j = 0; j < 9; ++j) {
-                    lobattoAnalyzeLine(data.data() + block * 36 + j, data.data() + block * 27 + j, 9);
-                }
-            }
-            break;
-        case 1:
-            #pragma GCC unroll 1
-            for (int block = 0; block < 4; ++block) {
-                #pragma GCC unroll 1
-                for (int j = 0; j < 16; ++j) {
-                    lobattoDerivativeLine(data.data() + block * 64 + j, data.data() + block * 32 + j, 16);
-                }
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 32; ++block) {
-                lobattoAnalyzeLine(data.data() + block * 4, data.data() + block * 3, 1);
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 8; ++block) {
-                #pragma GCC unroll 1
-                for (int j = 0; j < 3; ++j) {
-                    lobattoAnalyzeLine(data.data() + block * 12 + j, data.data() + block * 9 + j, 3);
-                }
-            }
-            #pragma GCC unroll 1
-            for (int j = 0; j < 18; ++j) {
-                lobattoAnalyzeLine(data.data() + j, data.data() + j, 18);
-            }
-            break;
-        case 2:
-            #pragma GCC unroll 1
-            for (int block = 0; block < 16; ++block) {
-                #pragma GCC unroll 1
-                for (int j = 0; j < 4; ++j) {
-                    lobattoDerivativeLine(data.data() + block * 16 + j, data.data() + block * 8 + j, 4);
-                }
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 32; ++block) {
-                lobattoAnalyzeLine(data.data() + block * 4, data.data() + block * 3, 1);
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 4; ++block) {
-                #pragma GCC unroll 1
-                for (int j = 0; j < 6; ++j) {
-                    lobattoAnalyzeLine(data.data() + block * 24 + j, data.data() + block * 18 + j, 6);
-                }
-            }
-            #pragma GCC unroll 1
-            for (int j = 0; j < 18; ++j) {
-                lobattoAnalyzeLine(data.data() + j, data.data() + j, 18);
-            }
-            break;
-        default:
-            #pragma GCC unroll 1
-            for (int block = 0; block < 64; ++block) {
-                lobattoDerivativeLine(data.data() + block * 4, data.data() + block * 2, 1);
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 16; ++block) {
-                #pragma GCC unroll 1
-                for (int j = 0; j < 2; ++j) {
-                    lobattoAnalyzeLine(data.data() + block * 8 + j, data.data() + block * 6 + j, 2);
-                }
-            }
-            #pragma GCC unroll 1
-            for (int block = 0; block < 4; ++block) {
-                #pragma GCC unroll 1
-                for (int j = 0; j < 6; ++j) {
-                    lobattoAnalyzeLine(data.data() + block * 24 + j, data.data() + block * 18 + j, 6);
-                }
-            }
-            #pragma GCC unroll 1
-            for (int j = 0; j < 18; ++j) {
-                lobattoAnalyzeLine(data.data() + j, data.data() + j, 18);
-            }
-            break;
-        }
-        return;
-    }
-    std::array<double, 128> data;
-    switch (axis) {
-    case 0:
-        #pragma GCC unroll 1
-        for (int j = 0; j < 64; ++j) {
-            lobattoDerivativeLine(input.data() + j, data.data() + j, 64);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 32; ++block) {
-            lobattoAnalyzeLine(data.data() + block * 4, data.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 8; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                lobattoAnalyzeLine(data.data() + block * 12 + j, data.data() + block * 9 + j, 3);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 2; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 9; ++j) {
-                lobattoAnalyzeLine(data.data() + block * 36 + j, output.data() + block * 27 + j, 9);
-            }
-        }
-        break;
-    case 1:
-        #pragma GCC unroll 1
-        for (int block = 0; block < 4; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 16; ++j) {
-                lobattoDerivativeLine(input.data() + block * 64 + j, data.data() + block * 32 + j, 16);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 32; ++block) {
-            lobattoAnalyzeLine(data.data() + block * 4, data.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 8; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 3; ++j) {
-                lobattoAnalyzeLine(data.data() + block * 12 + j, data.data() + block * 9 + j, 3);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 18; ++j) {
-            lobattoAnalyzeLine(data.data() + j, output.data() + j, 18);
-        }
-        break;
-    case 2:
-        #pragma GCC unroll 1
-        for (int block = 0; block < 16; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 4; ++j) {
-                lobattoDerivativeLine(input.data() + block * 16 + j, data.data() + block * 8 + j, 4);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 32; ++block) {
-            lobattoAnalyzeLine(data.data() + block * 4, data.data() + block * 3, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 4; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 6; ++j) {
-                lobattoAnalyzeLine(data.data() + block * 24 + j, data.data() + block * 18 + j, 6);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 18; ++j) {
-            lobattoAnalyzeLine(data.data() + j, output.data() + j, 18);
-        }
-        break;
-    default:
-        #pragma GCC unroll 1
-        for (int block = 0; block < 64; ++block) {
-            lobattoDerivativeLine(input.data() + block * 4, data.data() + block * 2, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 16; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 2; ++j) {
-                lobattoAnalyzeLine(data.data() + block * 8 + j, data.data() + block * 6 + j, 2);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 4; ++block) {
-            #pragma GCC unroll 1
-            for (int j = 0; j < 6; ++j) {
-                lobattoAnalyzeLine(data.data() + block * 24 + j, data.data() + block * 18 + j, 6);
-            }
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 18; ++j) {
-            lobattoAnalyzeLine(data.data() + j, output.data() + j, 18);
-        }
-        break;
     }
 }

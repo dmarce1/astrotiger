@@ -6,31 +6,15 @@
 
 #include "dg/dg_declarations.hpp"
 
-static inline void legendreTraceLine(dg::Sign const sign, float const* input, float* output, int const stride) {
-    switch (sign) {
-    case -1:
-        output[0] = input[0];
-        break;
-    default:
-        output[0] = input[0];
-        break;
-    }
-}
-
 [[gnu::flatten]] void DgModalKernels<float, 1, 1, Degree::total>::trace(
     dg::Face const face, std::array<float, 1> const& input, std::span<float, 1> output) {
     assert(input.data() == output.data() || dg_detail::disjoint(input, output, output.size()));
-    legendreTraceLine(dg::face2sign(face), input.data(), output.data(), 1);
-}
-
-static inline void legendreLiftLine(dg::Sign const sign, float const* input, float* output, int const stride) {
-    constexpr float k1 = 5.00000000e-01f;
-    switch (sign) {
+    switch (dg::face2sign(face)) {
     case -1:
-        output[0] = k1 * input[0];
+        output[0] = input[0];
         break;
     default:
-        output[0] = k1 * input[0];
+        output[0] = input[0];
         break;
     }
 }
@@ -38,189 +22,85 @@ static inline void legendreLiftLine(dg::Sign const sign, float const* input, flo
 [[gnu::flatten]] void DgModalKernels<float, 1, 1, Degree::total>::lift(
     dg::Face const face, std::span<float const, 1> input, std::array<float, 1>& output) {
     assert(input.data() == output.data() || dg_detail::disjoint(input, output, output.size()));
-    legendreLiftLine(dg::face2sign(face), input.data(), output.data(), 1);
-}
-
-static inline void legendre2BernsteinLine(float const* input, float* output, int const stride) {
-    output[0] = input[0];
+    constexpr float k1 = 5.00000000e-01f;
+    switch (dg::face2sign(face)) {
+    case -1:
+        output[0] = k1 * input[0];
+        break;
+    default:
+        output[0] = k1 * input[0];
+        break;
+    }
 }
 
 [[gnu::flatten]] void DgModalKernels<float, 1, 1, Degree::total>::legendre2Bernstein(
     std::span<float const, 1> input, std::array<float, 1>& output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    legendre2BernsteinLine(input.data(), output.data(), 1);
-}
-
-static inline void bernstein2LegendreLine(float const* input, float* output, int const stride) {
     output[0] = input[0];
 }
 
 [[gnu::flatten]] void DgModalKernels<float, 1, 1, Degree::total>::bernstein2Legendre(
     std::array<float, 1> const& input, std::span<float> output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    bernstein2LegendreLine(input.data(), output.data(), 1);
-}
-
-static inline void legendre2TaylorLine(float const* input, float* output, int const stride) {
     output[0] = input[0];
 }
 
 [[gnu::flatten]] void DgModalKernels<float, 1, 1, Degree::total>::legendre2Taylor(
     std::array<float, 1> const& input, std::array<float, 1>& output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    legendre2TaylorLine(input.data(), output.data(), 1);
-}
-
-static inline void taylor2LegendreLine(float const* input, float* output, int const stride) {
     output[0] = input[0];
 }
 
 [[gnu::flatten]] void DgModalKernels<float, 1, 1, Degree::total>::taylor2Legendre(
     std::array<float, 1> const& input, std::array<float, 1>& output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    taylor2LegendreLine(input.data(), output.data(), 1);
-}
-
-static inline void legendreAnalyzeLine(float const* input, float* output, int const stride) {
     output[0] = input[0];
 }
 
 [[gnu::flatten]] void DgKernels<float, 1, 1, Quadrature::gaussLegendre, Degree::total>::analyze(
     std::array<float, 1> const& input, std::span<float> output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    legendreAnalyzeLine(input.data(), output.data(), 1);
-}
-
-static inline void legendreSynthesizeLine(float const* input, float* output, int const stride) {
     output[0] = input[0];
 }
 
 [[gnu::flatten]] void DgKernels<float, 1, 1, Quadrature::gaussLegendre, Degree::total>::synthesize(
     std::span<float const, 1> input, std::array<float, 1>& output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    legendreSynthesizeLine(input.data(), output.data(), 1);
-}
-
-static inline void legendreDerivativeLine(float const* input, float* output, int const stride) {
+    output[0] = input[0];
 }
 
 [[gnu::flatten]] void DgKernels<float, 1, 1, Quadrature::gaussLegendre, Degree::total>::derivative(
     dg::Axis const axis, std::array<float, 1> const& input, std::span<float> output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 0, 1));
-    legendreDerivativeLine(input.data(), output.data(), 1);
-}
-
-static inline void lobattoAnalyzeLine(float const* input, float* output, int const stride) {
-    using std::fma;
-    constexpr float k1 = 5.00000000e-01f;
-    {
-        float tmp0 = input[0];
-        float const tmp1 = input[1 * stride];
-        tmp0 = k1 * (tmp0 + tmp1);
-        output[0] = tmp0;
-    }
 }
 
 [[gnu::flatten]] void DgKernels<float, 1, 1, Quadrature::gaussLobatto, Degree::total>::analyze(
     std::array<float, 2> const& input, std::span<float> output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 1, 2));
-    lobattoAnalyzeLine(input.data(), output.data(), 1);
-}
-
-static inline void lobattoSynthesizeLine(float const* input, float* output, int const stride) {
     using std::fma;
+    constexpr float k1 = 5.00000000e-01f;
     {
-        float const tmp0 = input[0];
+        float tmp0 = input[0];
+        float const tmp1 = input[1];
+        tmp0 = k1 * (tmp0 + tmp1);
         output[0] = tmp0;
-        output[1 * stride] = tmp0;
     }
 }
 
 [[gnu::flatten]] void DgKernels<float, 1, 1, Quadrature::gaussLobatto, Degree::total>::synthesize(
     std::span<float const, 1> input, std::array<float, 2>& output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 2, 2));
-    lobattoSynthesizeLine(input.data(), output.data(), 1);
-}
-
-static inline void lobattoDerivativeLine(float const* input, float* output, int const stride) {
+    using std::fma;
+    {
+        float const tmp0 = input[0];
+        output[0] = tmp0;
+        output[1] = tmp0;
+    }
 }
 
 [[gnu::flatten]] void DgKernels<float, 1, 1, Quadrature::gaussLobatto, Degree::total>::derivative(
     dg::Axis const axis, std::array<float, 2> const& input, std::span<float> output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 0, 2));
-    lobattoDerivativeLine(input.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgModalKernels<float, 1, 1, Degree::tensor>::trace(
-    dg::Face const face, std::array<float, 1> const& input, std::span<float, 1> output) {
-    assert(input.data() == output.data() || dg_detail::disjoint(input, output, output.size()));
-    legendreTraceLine(dg::face2sign(face), input.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgModalKernels<float, 1, 1, Degree::tensor>::lift(
-    dg::Face const face, std::span<float const, 1> input, std::array<float, 1>& output) {
-    assert(input.data() == output.data() || dg_detail::disjoint(input, output, output.size()));
-    legendreLiftLine(dg::face2sign(face), input.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgModalKernels<float, 1, 1, Degree::tensor>::legendre2Bernstein(
-    std::span<float const, 1> input, std::array<float, 1>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    legendre2BernsteinLine(input.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgModalKernels<float, 1, 1, Degree::tensor>::bernstein2Legendre(
-    std::array<float, 1> const& input, std::span<float> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    bernstein2LegendreLine(input.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgModalKernels<float, 1, 1, Degree::tensor>::legendre2Taylor(
-    std::array<float, 1> const& input, std::array<float, 1>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    legendre2TaylorLine(input.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgModalKernels<float, 1, 1, Degree::tensor>::taylor2Legendre(
-    std::array<float, 1> const& input, std::array<float, 1>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    taylor2LegendreLine(input.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgKernels<float, 1, 1, Quadrature::gaussLegendre, Degree::tensor>::analyze(
-    std::array<float, 1> const& input, std::span<float> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    legendreAnalyzeLine(input.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgKernels<float, 1, 1, Quadrature::gaussLegendre, Degree::tensor>::synthesize(
-    std::span<float const, 1> input, std::array<float, 1>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    legendreSynthesizeLine(input.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgKernels<float, 1, 1, Quadrature::gaussLegendre, Degree::tensor>::derivative(
-    dg::Axis const axis, std::array<float, 1> const& input, std::span<float> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 0, 1));
-    legendreDerivativeLine(input.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgKernels<float, 1, 1, Quadrature::gaussLobatto, Degree::tensor>::analyze(
-    std::array<float, 2> const& input, std::span<float> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 2));
-    lobattoAnalyzeLine(input.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgKernels<float, 1, 1, Quadrature::gaussLobatto, Degree::tensor>::synthesize(
-    std::span<float const, 1> input, std::array<float, 2>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 2, 2));
-    lobattoSynthesizeLine(input.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgKernels<float, 1, 1, Quadrature::gaussLobatto, Degree::tensor>::derivative(
-    dg::Axis const axis, std::array<float, 2> const& input, std::span<float> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 0, 2));
-    lobattoDerivativeLine(input.data(), output.data(), 1);
 }
 
 [[gnu::flatten]] void DgModalKernels<float, 2, 1, Degree::total>::trace(
@@ -377,125 +257,6 @@ static inline void lobattoDerivativeLine(float const* input, float* output, int 
 }
 
 [[gnu::flatten]] void DgKernels<float, 2, 1, Quadrature::gaussLobatto, Degree::total>::derivative(
-    dg::Axis const axis, std::array<float, 4> const& input, std::span<float> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 0, 4));
-}
-
-[[gnu::flatten]] void DgModalKernels<float, 2, 1, Degree::tensor>::trace(
-    dg::Face const face, std::array<float, 1> const& input, std::span<float, 1> output) {
-    assert(input.data() == output.data() || dg_detail::disjoint(input, output, output.size()));
-    switch (dg::face2axis(face)) {
-    case 0:
-        legendreTraceLine(dg::face2sign(face), input.data(), output.data(), 1);
-        break;
-    default:
-        legendreTraceLine(dg::face2sign(face), input.data(), output.data(), 1);
-        break;
-    }
-}
-
-[[gnu::flatten]] void DgModalKernels<float, 2, 1, Degree::tensor>::lift(
-    dg::Face const face, std::span<float const, 1> input, std::array<float, 1>& output) {
-    assert(input.data() == output.data() || dg_detail::disjoint(input, output, output.size()));
-    switch (dg::face2axis(face)) {
-    case 0:
-        legendreLiftLine(dg::face2sign(face), input.data(), output.data(), 1);
-        break;
-    default:
-        legendreLiftLine(dg::face2sign(face), input.data(), output.data(), 1);
-        break;
-    }
-}
-
-[[gnu::flatten]] void DgModalKernels<float, 2, 1, Degree::tensor>::legendre2Bernstein(
-    std::span<float const, 1> input, std::array<float, 1>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    legendre2BernsteinLine(input.data(), output.data(), 1);
-    legendre2BernsteinLine(output.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgModalKernels<float, 2, 1, Degree::tensor>::bernstein2Legendre(
-    std::array<float, 1> const& input, std::span<float> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    bernstein2LegendreLine(input.data(), output.data(), 1);
-    bernstein2LegendreLine(output.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgModalKernels<float, 2, 1, Degree::tensor>::legendre2Taylor(
-    std::array<float, 1> const& input, std::array<float, 1>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    legendre2TaylorLine(input.data(), output.data(), 1);
-    legendre2TaylorLine(output.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgModalKernels<float, 2, 1, Degree::tensor>::taylor2Legendre(
-    std::array<float, 1> const& input, std::array<float, 1>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    taylor2LegendreLine(input.data(), output.data(), 1);
-    taylor2LegendreLine(output.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgKernels<float, 2, 1, Quadrature::gaussLegendre, Degree::tensor>::analyze(
-    std::array<float, 1> const& input, std::span<float> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    legendreAnalyzeLine(input.data(), output.data(), 1);
-    legendreAnalyzeLine(output.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgKernels<float, 2, 1, Quadrature::gaussLegendre, Degree::tensor>::synthesize(
-    std::span<float const, 1> input, std::array<float, 1>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    legendreSynthesizeLine(input.data(), output.data(), 1);
-    legendreSynthesizeLine(output.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgKernels<float, 2, 1, Quadrature::gaussLegendre, Degree::tensor>::derivative(
-    dg::Axis const axis, std::array<float, 1> const& input, std::span<float> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 0, 1));
-}
-
-[[gnu::flatten]] void DgKernels<float, 2, 1, Quadrature::gaussLobatto, Degree::tensor>::analyze(
-    std::array<float, 4> const& input, std::span<float> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 4));
-    if (placement == Placement::inPlace) {
-        std::span<float, 4> data = output.first<4>();
-        #pragma GCC unroll 1
-        for (int block = 0; block < 2; ++block) {
-            lobattoAnalyzeLine(data.data() + block * 2, data.data() + block * 1, 1);
-        }
-        lobattoAnalyzeLine(data.data(), data.data(), 1);
-        return;
-    }
-    std::array<float, 2> data;
-    #pragma GCC unroll 1
-    for (int block = 0; block < 2; ++block) {
-        lobattoAnalyzeLine(input.data() + block * 2, data.data() + block * 1, 1);
-    }
-    lobattoAnalyzeLine(data.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgKernels<float, 2, 1, Quadrature::gaussLobatto, Degree::tensor>::synthesize(
-    std::span<float const, 1> input, std::array<float, 4>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 4, 4));
-    if (placement == Placement::inPlace) {
-        std::array<float, 4>& data = output;
-        lobattoSynthesizeLine(data.data(), data.data(), 1);
-        #pragma GCC unroll 1
-        for (int j = 0; j < 2; ++j) {
-            lobattoSynthesizeLine(data.data() + j, data.data() + j, 2);
-        }
-        return;
-    }
-    [](std::span<float const, 1> input, std::array<float, 4>& __restrict__ output) {
-        lobattoSynthesizeLine(input.data(), output.data(), 1);
-        #pragma GCC unroll 1
-        for (int j = 0; j < 2; ++j) {
-            lobattoSynthesizeLine(output.data() + j, output.data() + j, 2);
-        }
-    }(input, output);
-}
-
-[[gnu::flatten]] void DgKernels<float, 2, 1, Quadrature::gaussLobatto, Degree::tensor>::derivative(
     dg::Axis const axis, std::array<float, 4> const& input, std::span<float> output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 0, 4));
 }
@@ -693,153 +454,6 @@ static inline void lobattoDerivativeLine(float const* input, float* output, int 
 }
 
 [[gnu::flatten]] void DgKernels<float, 3, 1, Quadrature::gaussLobatto, Degree::total>::derivative(
-    dg::Axis const axis, std::array<float, 8> const& input, std::span<float> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 0, 8));
-}
-
-[[gnu::flatten]] void DgModalKernels<float, 3, 1, Degree::tensor>::trace(
-    dg::Face const face, std::array<float, 1> const& input, std::span<float, 1> output) {
-    assert(input.data() == output.data() || dg_detail::disjoint(input, output, output.size()));
-    switch (dg::face2axis(face)) {
-    case 0:
-        legendreTraceLine(dg::face2sign(face), input.data(), output.data(), 1);
-        break;
-    case 1:
-        legendreTraceLine(dg::face2sign(face), input.data(), output.data(), 1);
-        break;
-    default:
-        legendreTraceLine(dg::face2sign(face), input.data(), output.data(), 1);
-        break;
-    }
-}
-
-[[gnu::flatten]] void DgModalKernels<float, 3, 1, Degree::tensor>::lift(
-    dg::Face const face, std::span<float const, 1> input, std::array<float, 1>& output) {
-    assert(input.data() == output.data() || dg_detail::disjoint(input, output, output.size()));
-    switch (dg::face2axis(face)) {
-    case 0:
-        legendreLiftLine(dg::face2sign(face), input.data(), output.data(), 1);
-        break;
-    case 1:
-        legendreLiftLine(dg::face2sign(face), input.data(), output.data(), 1);
-        break;
-    default:
-        legendreLiftLine(dg::face2sign(face), input.data(), output.data(), 1);
-        break;
-    }
-}
-
-[[gnu::flatten]] void DgModalKernels<float, 3, 1, Degree::tensor>::legendre2Bernstein(
-    std::span<float const, 1> input, std::array<float, 1>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    legendre2BernsteinLine(input.data(), output.data(), 1);
-    legendre2BernsteinLine(output.data(), output.data(), 1);
-    legendre2BernsteinLine(output.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgModalKernels<float, 3, 1, Degree::tensor>::bernstein2Legendre(
-    std::array<float, 1> const& input, std::span<float> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    bernstein2LegendreLine(input.data(), output.data(), 1);
-    bernstein2LegendreLine(output.data(), output.data(), 1);
-    bernstein2LegendreLine(output.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgModalKernels<float, 3, 1, Degree::tensor>::legendre2Taylor(
-    std::array<float, 1> const& input, std::array<float, 1>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    legendre2TaylorLine(input.data(), output.data(), 1);
-    legendre2TaylorLine(output.data(), output.data(), 1);
-    legendre2TaylorLine(output.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgModalKernels<float, 3, 1, Degree::tensor>::taylor2Legendre(
-    std::array<float, 1> const& input, std::array<float, 1>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    taylor2LegendreLine(input.data(), output.data(), 1);
-    taylor2LegendreLine(output.data(), output.data(), 1);
-    taylor2LegendreLine(output.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgKernels<float, 3, 1, Quadrature::gaussLegendre, Degree::tensor>::analyze(
-    std::array<float, 1> const& input, std::span<float> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    legendreAnalyzeLine(input.data(), output.data(), 1);
-    legendreAnalyzeLine(output.data(), output.data(), 1);
-    legendreAnalyzeLine(output.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgKernels<float, 3, 1, Quadrature::gaussLegendre, Degree::tensor>::synthesize(
-    std::span<float const, 1> input, std::array<float, 1>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    legendreSynthesizeLine(input.data(), output.data(), 1);
-    legendreSynthesizeLine(output.data(), output.data(), 1);
-    legendreSynthesizeLine(output.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgKernels<float, 3, 1, Quadrature::gaussLegendre, Degree::tensor>::derivative(
-    dg::Axis const axis, std::array<float, 1> const& input, std::span<float> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 0, 1));
-}
-
-[[gnu::flatten]] void DgKernels<float, 3, 1, Quadrature::gaussLobatto, Degree::tensor>::analyze(
-    std::array<float, 8> const& input, std::span<float> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 8));
-    if (placement == Placement::inPlace) {
-        std::span<float, 8> data = output.first<8>();
-        #pragma GCC unroll 1
-        for (int block = 0; block < 4; ++block) {
-            lobattoAnalyzeLine(data.data() + block * 2, data.data() + block * 1, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 2; ++block) {
-            lobattoAnalyzeLine(data.data() + block * 2, data.data() + block * 1, 1);
-        }
-        lobattoAnalyzeLine(data.data(), data.data(), 1);
-        return;
-    }
-    std::array<float, 4> data;
-    #pragma GCC unroll 1
-    for (int block = 0; block < 4; ++block) {
-        lobattoAnalyzeLine(input.data() + block * 2, data.data() + block * 1, 1);
-    }
-    #pragma GCC unroll 1
-    for (int block = 0; block < 2; ++block) {
-        lobattoAnalyzeLine(data.data() + block * 2, data.data() + block * 1, 1);
-    }
-    lobattoAnalyzeLine(data.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgKernels<float, 3, 1, Quadrature::gaussLobatto, Degree::tensor>::synthesize(
-    std::span<float const, 1> input, std::array<float, 8>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 8, 8));
-    if (placement == Placement::inPlace) {
-        std::array<float, 8>& data = output;
-        lobattoSynthesizeLine(data.data(), data.data(), 1);
-        #pragma GCC unroll 1
-        for (int j = 0; j < 2; ++j) {
-            lobattoSynthesizeLine(data.data() + j, data.data() + j, 2);
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 4; ++j) {
-            lobattoSynthesizeLine(data.data() + j, data.data() + j, 4);
-        }
-        return;
-    }
-    [](std::span<float const, 1> input, std::array<float, 8>& __restrict__ output) {
-        lobattoSynthesizeLine(input.data(), output.data(), 1);
-        #pragma GCC unroll 1
-        for (int j = 0; j < 2; ++j) {
-            lobattoSynthesizeLine(output.data() + j, output.data() + j, 2);
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 4; ++j) {
-            lobattoSynthesizeLine(output.data() + j, output.data() + j, 4);
-        }
-    }(input, output);
-}
-
-[[gnu::flatten]] void DgKernels<float, 3, 1, Quadrature::gaussLobatto, Degree::tensor>::derivative(
     dg::Axis const axis, std::array<float, 8> const& input, std::span<float> output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 0, 8));
 }
@@ -1079,181 +693,6 @@ static inline void lobattoDerivativeLine(float const* input, float* output, int 
 }
 
 [[gnu::flatten]] void DgKernels<float, 4, 1, Quadrature::gaussLobatto, Degree::total>::derivative(
-    dg::Axis const axis, std::array<float, 16> const& input, std::span<float> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 0, 16));
-}
-
-[[gnu::flatten]] void DgModalKernels<float, 4, 1, Degree::tensor>::trace(
-    dg::Face const face, std::array<float, 1> const& input, std::span<float, 1> output) {
-    assert(input.data() == output.data() || dg_detail::disjoint(input, output, output.size()));
-    switch (dg::face2axis(face)) {
-    case 0:
-        legendreTraceLine(dg::face2sign(face), input.data(), output.data(), 1);
-        break;
-    case 1:
-        legendreTraceLine(dg::face2sign(face), input.data(), output.data(), 1);
-        break;
-    case 2:
-        legendreTraceLine(dg::face2sign(face), input.data(), output.data(), 1);
-        break;
-    default:
-        legendreTraceLine(dg::face2sign(face), input.data(), output.data(), 1);
-        break;
-    }
-}
-
-[[gnu::flatten]] void DgModalKernels<float, 4, 1, Degree::tensor>::lift(
-    dg::Face const face, std::span<float const, 1> input, std::array<float, 1>& output) {
-    assert(input.data() == output.data() || dg_detail::disjoint(input, output, output.size()));
-    switch (dg::face2axis(face)) {
-    case 0:
-        legendreLiftLine(dg::face2sign(face), input.data(), output.data(), 1);
-        break;
-    case 1:
-        legendreLiftLine(dg::face2sign(face), input.data(), output.data(), 1);
-        break;
-    case 2:
-        legendreLiftLine(dg::face2sign(face), input.data(), output.data(), 1);
-        break;
-    default:
-        legendreLiftLine(dg::face2sign(face), input.data(), output.data(), 1);
-        break;
-    }
-}
-
-[[gnu::flatten]] void DgModalKernels<float, 4, 1, Degree::tensor>::legendre2Bernstein(
-    std::span<float const, 1> input, std::array<float, 1>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    legendre2BernsteinLine(input.data(), output.data(), 1);
-    legendre2BernsteinLine(output.data(), output.data(), 1);
-    legendre2BernsteinLine(output.data(), output.data(), 1);
-    legendre2BernsteinLine(output.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgModalKernels<float, 4, 1, Degree::tensor>::bernstein2Legendre(
-    std::array<float, 1> const& input, std::span<float> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    bernstein2LegendreLine(input.data(), output.data(), 1);
-    bernstein2LegendreLine(output.data(), output.data(), 1);
-    bernstein2LegendreLine(output.data(), output.data(), 1);
-    bernstein2LegendreLine(output.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgModalKernels<float, 4, 1, Degree::tensor>::legendre2Taylor(
-    std::array<float, 1> const& input, std::array<float, 1>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    legendre2TaylorLine(input.data(), output.data(), 1);
-    legendre2TaylorLine(output.data(), output.data(), 1);
-    legendre2TaylorLine(output.data(), output.data(), 1);
-    legendre2TaylorLine(output.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgModalKernels<float, 4, 1, Degree::tensor>::taylor2Legendre(
-    std::array<float, 1> const& input, std::array<float, 1>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    taylor2LegendreLine(input.data(), output.data(), 1);
-    taylor2LegendreLine(output.data(), output.data(), 1);
-    taylor2LegendreLine(output.data(), output.data(), 1);
-    taylor2LegendreLine(output.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgKernels<float, 4, 1, Quadrature::gaussLegendre, Degree::tensor>::analyze(
-    std::array<float, 1> const& input, std::span<float> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    legendreAnalyzeLine(input.data(), output.data(), 1);
-    legendreAnalyzeLine(output.data(), output.data(), 1);
-    legendreAnalyzeLine(output.data(), output.data(), 1);
-    legendreAnalyzeLine(output.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgKernels<float, 4, 1, Quadrature::gaussLegendre, Degree::tensor>::synthesize(
-    std::span<float const, 1> input, std::array<float, 1>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 1));
-    legendreSynthesizeLine(input.data(), output.data(), 1);
-    legendreSynthesizeLine(output.data(), output.data(), 1);
-    legendreSynthesizeLine(output.data(), output.data(), 1);
-    legendreSynthesizeLine(output.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgKernels<float, 4, 1, Quadrature::gaussLegendre, Degree::tensor>::derivative(
-    dg::Axis const axis, std::array<float, 1> const& input, std::span<float> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 0, 1));
-}
-
-[[gnu::flatten]] void DgKernels<float, 4, 1, Quadrature::gaussLobatto, Degree::tensor>::analyze(
-    std::array<float, 16> const& input, std::span<float> output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 1, 16));
-    if (placement == Placement::inPlace) {
-        std::span<float, 16> data = output.first<16>();
-        #pragma GCC unroll 1
-        for (int block = 0; block < 8; ++block) {
-            lobattoAnalyzeLine(data.data() + block * 2, data.data() + block * 1, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 4; ++block) {
-            lobattoAnalyzeLine(data.data() + block * 2, data.data() + block * 1, 1);
-        }
-        #pragma GCC unroll 1
-        for (int block = 0; block < 2; ++block) {
-            lobattoAnalyzeLine(data.data() + block * 2, data.data() + block * 1, 1);
-        }
-        lobattoAnalyzeLine(data.data(), data.data(), 1);
-        return;
-    }
-    std::array<float, 8> data;
-    #pragma GCC unroll 1
-    for (int block = 0; block < 8; ++block) {
-        lobattoAnalyzeLine(input.data() + block * 2, data.data() + block * 1, 1);
-    }
-    #pragma GCC unroll 1
-    for (int block = 0; block < 4; ++block) {
-        lobattoAnalyzeLine(data.data() + block * 2, data.data() + block * 1, 1);
-    }
-    #pragma GCC unroll 1
-    for (int block = 0; block < 2; ++block) {
-        lobattoAnalyzeLine(data.data() + block * 2, data.data() + block * 1, 1);
-    }
-    lobattoAnalyzeLine(data.data(), output.data(), 1);
-}
-
-[[gnu::flatten]] void DgKernels<float, 4, 1, Quadrature::gaussLobatto, Degree::tensor>::synthesize(
-    std::span<float const, 1> input, std::array<float, 16>& output, Placement const placement) {
-    assert(dg_detail::validPlacement(placement, input, output, 16, 16));
-    if (placement == Placement::inPlace) {
-        std::array<float, 16>& data = output;
-        lobattoSynthesizeLine(data.data(), data.data(), 1);
-        #pragma GCC unroll 1
-        for (int j = 0; j < 2; ++j) {
-            lobattoSynthesizeLine(data.data() + j, data.data() + j, 2);
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 4; ++j) {
-            lobattoSynthesizeLine(data.data() + j, data.data() + j, 4);
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 8; ++j) {
-            lobattoSynthesizeLine(data.data() + j, data.data() + j, 8);
-        }
-        return;
-    }
-    [](std::span<float const, 1> input, std::array<float, 16>& __restrict__ output) {
-        lobattoSynthesizeLine(input.data(), output.data(), 1);
-        #pragma GCC unroll 1
-        for (int j = 0; j < 2; ++j) {
-            lobattoSynthesizeLine(output.data() + j, output.data() + j, 2);
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 4; ++j) {
-            lobattoSynthesizeLine(output.data() + j, output.data() + j, 4);
-        }
-        #pragma GCC unroll 1
-        for (int j = 0; j < 8; ++j) {
-            lobattoSynthesizeLine(output.data() + j, output.data() + j, 8);
-        }
-    }(input, output);
-}
-
-[[gnu::flatten]] void DgKernels<float, 4, 1, Quadrature::gaussLobatto, Degree::tensor>::derivative(
     dg::Axis const axis, std::array<float, 16> const& input, std::span<float> output, Placement const placement) {
     assert(dg_detail::validPlacement(placement, input, output, 0, 16));
 }

@@ -11,7 +11,7 @@
 #include "radiation_state.hpp"
 
 // First pass of the full-net M1 limiter at c6c33fc. The caller checks the mean.
-template <typename T, int dimensions, int order, Degree degree = Degree::total>
+template <typename T, int dimensions, int order>
 DgM1Limit<T> dgM1Reference(auto const &read) {
     if constexpr (order == 1) {
         return {T(1), true};
@@ -23,12 +23,12 @@ DgM1Limit<T> dgM1Reference(auto const &read) {
         std::array<std::array<T, count>, dimensions + 1> net;
         State mean;
         for (int f = 0; f <= dimensions; ++f) {
-            std::array<T, kModeSize<dimensions, order, degree>> modes;
+            std::array<T, kModeSize<dimensions, order>> modes;
             for (int m = 0; m < int(modes.size()); ++m) {
                 modes[m] = read(f, m);
             }
             mean[f] = modes[0];
-            DgModalKernels<T, dimensions, order, degree>::legendre2Bernstein(modes, net[f]);
+            DgModalKernels<T, dimensions, order, Degree::total>::legendre2Bernstein(modes, net[f]);
         }
         T const margin = std::sqrt(std::numeric_limits<Scalar>::epsilon()) * mean.getEnergy();
         DgM1Limit<T> result{T(1), true};

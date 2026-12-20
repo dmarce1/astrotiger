@@ -2,7 +2,6 @@
 #include <algorithm>
 #include <cassert>
 #include <charconv>
-#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <functional>
@@ -22,7 +21,6 @@
 
 #include "definitions.hpp"
 #include "dg/dg_layout.hpp"
-#include "dg/generate_tensor.hpp"
 #include "indent.hpp"
 #include "util.hpp"
 
@@ -608,15 +606,15 @@ Matrix permutationToMatrix(std::vector<int> const& permutation) {
     return P;
 }
 
-std::string slot(int const i, std::string const& buffer = "data", bool const strided = false) {
-    return buffer + "[" + std::to_string(i) + (strided && i ? " * stride]" : "]");
+std::string slot(int const i, std::string const& buffer = "data") {
+    return buffer + "[" + std::to_string(i) + "]";
 }
 
 std::vector<std::string> generateVariableNames(
-    std::string const& name, int count, bool const strided = false) {
+    std::string const& name, int count) {
     std::vector<std::string> names(count);
     for (int nameIndex = 0; nameIndex < count; nameIndex++) {
-        names[nameIndex] = slot(nameIndex, name, strided);
+        names[nameIndex] = slot(nameIndex, name);
     }
     return names;
 }
@@ -703,15 +701,16 @@ Matrix taylorMatrix(int const order) {
     return matrix;
 }
 
+enum class BufferLayout { shared, separate };
+
 std::string generateTaylor(
-    int const dimensions, int const order, bool const inverse, bool const separate) {
+    int const dimensions, int const order, bool const inverse) {
     auto const powers = modePowers(dimensions, order);
     auto const matrix = inverse ? matrixInverse(taylorMatrix(order)) : taylorMatrix(order);
     int const count = powers.size();
     auto weights = createMatrix(count);
-    bool const line = dimensions == 1;
-    auto const inputs = generateVariableNames(separate ? "input" : "data", count, line);
-    auto outputs = generateVariableNames(separate ? "output" : "data", count, line);
+    auto const inputs = generateVariableNames("input", count);
+    auto outputs = generateVariableNames("output", count);
     // Each power only depends on modes of the same or higher degree. The
     // graded ordering lets us write low degrees first without saving any input.
     for (int i = 0; i < count; ++i) {
@@ -729,7 +728,7 @@ std::string generateTaylor(
         code += indent + "using std::fma;\n";
         auto const body = matrixVectorProduct(outputs, weights, inputs);
         code += getConstant.emit(body);
-    } else if (separate) {
+    } else {
         code += indent + "output[0] = input[0];\n";
     }
     indent--;
@@ -893,7 +892,7 @@ std::string generateBernsteinMinimum(int const dimensions, int const order) {
             }
             auto const name = "a" + id + "_" + std::to_string(next.size());
             body += indent + variant.type + " " + name + "[" + std::to_string(order) + "];\n";
-            auto const line = generateVariableNames(name, order, false);
+            auto const line = generateVariableNames(name, order);
             for (int k = 0; k < count; ++k) {
                 powers.front() = k;
                 body += indent + line[modeSlot(k, order)] + " = " + modes.at(powers) + ";\n";
@@ -1007,7 +1006,8 @@ std::string emitLines(std::vector<TransformLine> lines) {
 enum class Grid { gaussLegendre, gaussLobatto, bernstein };
 
 std::string generateTransform(int const dimensions, int const order, Grid const grid,
-    bool const synthesize, bool const separate, int const derivative = -1) {
+    bool const synthesize, BufferLayout const layout, int const derivative = -1) {
+    bool const separate = layout != BufferLayout::shared;
     bool const bernstein = grid == Grid::bernstein;
     bool const lobatto = grid == Grid::gaussLobatto;
     int const width = order + int(lobatto);
@@ -1136,7 +1136,7 @@ std::string generateTransform(int const dimensions, int const order, Grid const 
                     std::vector<std::string> nodes(width), modes(width);
                     for (int i = 0; i < width; ++i) {
                         int const index = base + i * stride;
-                        nodes[i] = slot(index, nodeBuffer, dimensions == 1);
+                        nodes[i] = slot(index, nodeBuffer);
                         if (axis == 1 && transient.contains(index)) {
                             nodes[i] = transient.at(index);
                         }
@@ -1146,7 +1146,7 @@ std::string generateTransform(int const dimensions, int const order, Grid const 
                         if (axis == 0) {
                             auto degree = powers;
                             degree.insert(degree.begin(), k);
-                            modes[i] = slot(graded.at(degree), modeBuffer, dimensions == 1);
+                            modes[i] = slot(graded.at(degree), modeBuffer);
                         } else if (readInput) {
                             int const index = prefix * lastWidth + modeSlot(k, lastWidth);
                             modes[i] = transient.contains(index) ? transient.at(index) : slot(index, row);
@@ -1287,16 +1287,15 @@ std::string genStiffnessMatrix(int dimensionCount, int modeCount) {
 std::string genTrace(int dimensions, int order, bool lift) {
     int const volume = binco(order + dimensions - 1, dimensions);
     int const surface = binco(order + dimensions - 2, dimensions - 1);
-    auto const inputs = generateVariableNames(
-        "input", lift ? surface : volume, dimensions == 1);
-    auto outputs = generateVariableNames(
-        "output", lift ? volume : surface, dimensions == 1);
+    auto const inputs = generateVariableNames("input", lift ? surface : volume);
+    auto outputs = generateVariableNames("output", lift ? volume : surface);
     std::string code;
     indent++;
     if (lift) {
         std::reverse(outputs.begin(), outputs.end());
     }
-    std::string body = indent + (dimensions == 1 ? "switch (sign) {\n" : "switch (face) {\n");
+    auto const selector = dimensions == 1 ? "dg::face2sign(face)" : "face";
+    std::string body = indent + "switch (" + selector + ") {\n";
     for (dg::Face face = 0; face < 2 * dimensions; ++face) {
         int const label = dimensions == 1 ? dg::face2sign(face) : face;
         body += indent +
@@ -1326,14 +1325,14 @@ constexpr int kMaxOrder = 4;
 std::string const banner = "// Generated by src/codegen.cpp.\n";
 
 std::string totalBody(int const dim, int const order, bool const lobatto, std::string const& op,
-    bool const separate) {
+    BufferLayout const layout) {
     Grid const grid = lobatto ? Grid::gaussLobatto : Grid::gaussLegendre;
     if (op == "analyze" || op == "synthesize") {
-        return generateTransform(dim, order, grid, op == "synthesize", separate);
+        return generateTransform(dim, order, grid, op == "synthesize", layout);
     }
     if (op == "derivative") {
         if (dim == 1) {
-            return generateTransform(dim, order, grid, false, separate, 0);
+            return generateTransform(dim, order, grid, false, layout, 0);
         }
         if (order == 1) {
             return {};
@@ -1342,7 +1341,7 @@ std::string totalBody(int const dim, int const order, bool const lobatto, std::s
         indent++;
         for (int axis = 0; axis < dim; ++axis) {
             body += indent + (axis + 1 == dim ? "default" : "case " + std::to_string(axis)) + ": {\n";
-            body += generateTransform(dim, order, grid, false, separate, axis);
+            body += generateTransform(dim, order, grid, false, layout, axis);
             body += indent + "    break;\n";
             body += indent + "}\n";
         }
@@ -1353,18 +1352,9 @@ std::string totalBody(int const dim, int const order, bool const lobatto, std::s
         return genTrace(dim, order, op == "lift");
     }
     if (op == "legendre2Bernstein" || op == "bernstein2Legendre") {
-        return generateTransform(dim, order, Grid::bernstein, op == "legendre2Bernstein", separate);
+        return generateTransform(dim, order, Grid::bernstein, op == "legendre2Bernstein", layout);
     }
-    return generateTaylor(dim, order, op == "taylor2Legendre", separate);
-}
-
-// Each order shares its concrete strided 1D routines with the tensor sweeps.
-std::string lineKernel(int const order, bool const lobatto, std::string const& op) {
-    auto const& type = variant.type;
-    std::string const sign = (op == "trace" || op == "lift") ? "dg::Sign const sign, " : "";
-    return "static inline void " + lineName(op, lobatto) + "(" + sign + type +
-        " const* input, " + type + "* output, int const stride) {\n" +
-        totalBody(1, order, lobatto, op, true) + "}\n\n";
+    return generateTaylor(dim, order, op == "taylor2Legendre");
 }
 
 struct KernelArguments {
@@ -1385,12 +1375,12 @@ struct KernelArguments {
 };
 
 KernelArguments kernelArguments(std::string const& op, int const dim, int const order,
-    int const width, bool const tensor) {
+    int const width) {
     auto const array = [](int const n) {
         return "std::array<" + variant.type + ", " + std::to_string(n) + ">";
     };
     auto const modes = [&](int const d) {
-        return tensor ? ipow(order, d) : binco(order + d - 1, d);
+        return binco(order + d - 1, d);
     };
     int const volume = modes(dim);
     int const nodes = ipow(width, dim);
@@ -1410,22 +1400,16 @@ KernelArguments kernelArguments(std::string const& op, int const dim, int const 
         return {"", array(volume) + " const&", array(volume) + "&", volume, volume};
     }
     // Contractions write a compact result, but in-place sweeps need the entire input buffer.
-    int const result = op != "derivative" ? volume :
-        tensor ? (order - 1) * ipow(order, dim - 1) : binco(order + dim - 2, dim);
+    int const result = op != "derivative" ? volume : binco(order + dim - 2, dim);
     return {op == "derivative" ? "axis" : "", array(nodes) + " const&",
         "std::span<" + variant.type + ">", result, nodes};
 }
 
-std::string kernelBody(int const dim, int const order, int const width, bool const tensor,
+std::string kernelBody(int const dim, int const order, int const width,
     std::string const& op, KernelArguments const& args) {
     auto const body = [&](bool const separate) {
-        if (dim == 1) {
-            std::string const sign = args.index == "face" ? "dg::face2sign(face), " : "";
-            return "    " + lineName(op, width != order) + "(" + sign +
-                "input.data(), output.data(), 1);\n";
-        }
-        return tensor ? tensorBody(dim, order, width, op, separate, variant.type) :
-                        totalBody(dim, order, width != order, op, separate);
+        return totalBody(dim, order, width != order, op,
+            separate ? BufferLayout::separate : BufferLayout::shared);
     };
     // Traces contract forwards and lifts expand backwards for either buffer layout.
     if (args.index == "face") {
@@ -1435,7 +1419,7 @@ std::string kernelBody(int const dim, int const order, int const width, bool con
     std::string code = "    assert(dg_detail::validPlacement(placement, input, output, " +
         std::to_string(args.resultSize) + ", " + std::to_string(args.capacity) + "));\n";
     if (dim == 1 || width == 1 || args.resultSize == 0 ||
-        (!tensor && (op == "legendre2Taylor" || op == "taylor2Legendre"))) {
+        op == "legendre2Taylor" || op == "taylor2Legendre") {
         return code + body(true);
     }
     auto const nested = [](std::string const& text) {
@@ -1457,7 +1441,7 @@ std::string kernelBody(int const dim, int const order, int const width, bool con
     code += nested(body(false));
     code += "        return;\n    }\n";
     // Only these disjoint sweeps had consistent gains from restricted references.
-    if (op != "synthesize" && op != "legendre2Bernstein" && op != "legendre2Taylor") {
+    if (op != "synthesize" && op != "legendre2Bernstein") {
         return code + body(true);
     }
     code += "    [](" + args.parameters(true) + ") {\n";
@@ -1483,52 +1467,46 @@ std::string generateOrder(int const order, std::string& declarations) {
     getConstant.packedDeclarations.clear();
     getConstant.packedIndexes.clear();
     for (int dim = 1; dim <= 4; ++dim) {
-        for (bool const tensor : {false, true}) {
-            std::string const shape = variant.type + ", " + std::to_string(dim) + ", " +
-                std::to_string(order);
-            std::string const degree = tensor ? "Degree::tensor" : "Degree::total";
-            auto const emit = [&](std::string const& name, bool const lobatto,
-                                  std::initializer_list<std::string> const operations) {
-                int const width = order + int(lobatto);
-                declarations += "template <>\nstruct " + name + " {\n";
-                for (auto const& op : operations) {
-                    if (dim == 1 && !tensor) {
-                        source += lineKernel(order, lobatto, op);
-                    }
-                    auto const args = kernelArguments(op, dim, order, width, tensor);
-                    if (!tensor && op == "legendre2Bernstein") {
-                        auto const params = args.inputType + " input";
-                        declarations += "    static " + variant.type + " bernsteinMinimum(" + params + ")";
-                        if (order == 1) {
-                            declarations += " { return input[0]; }\n";
-                        } else if (order == 2) {
-                            // Independent affine slopes, in the same order as the full sweep.
-                            declarations += " {\n        using std::abs;\n        return input[0]";
-                            for (int d = dim; d > 0; --d) {
-                                declarations += " - abs(input[" + std::to_string(d) + "])";
-                            }
-                            declarations += ";\n    }\n";
-                        } else {
-                            declarations += ";\n";
+        std::string const shape = variant.type + ", " + std::to_string(dim) + ", " +
+            std::to_string(order);
+        auto const emit = [&](std::string const& name, bool const lobatto,
+                              std::initializer_list<std::string> const operations) {
+            int const width = order + int(lobatto);
+            declarations += "template <>\nstruct " + name + " {\n";
+            for (auto const& op : operations) {
+                auto const args = kernelArguments(op, dim, order, width);
+                if (op == "legendre2Bernstein") {
+                    auto const params = args.inputType + " input";
+                    declarations += "    static " + variant.type + " bernsteinMinimum(" + params + ")";
+                    if (order == 1) {
+                        declarations += " { return input[0]; }\n";
+                    } else if (order == 2) {
+                        // Independent affine slopes, in the same order as the full sweep.
+                        declarations += " {\n        using std::abs;\n        return input[0]";
+                        for (int d = dim; d > 0; --d) {
+                            declarations += " - abs(input[" + std::to_string(d) + "])";
                         }
+                        declarations += ";\n    }\n";
+                    } else {
+                        declarations += ";\n";
                     }
-                    bool const face = args.index == "face";
-                    auto const params = args.parameters(false) + (face ? "" : ", Placement const placement");
-                    declarations += "    static void " + op + "(" + params +
-                        (face ? ");\n" : " = Placement::outOfPlace);\n");
-                    source += "[[gnu::flatten]] void " + name + "::" + op + "(\n    " +
-                        params + ") {\n" + kernelBody(dim, order, width, tensor, op, args) + "}\n\n";
                 }
-                declarations += "};\n\n";
-            };
-            emit("DgModalKernels<" + shape + ", " + degree + ">", false,
-                {"trace", "lift", "legendre2Bernstein",
-                    "bernstein2Legendre", "legendre2Taylor", "taylor2Legendre"});
-            for (bool const lobatto : {false, true}) {
-                std::string const rule = lobatto ? "gaussLobatto" : "gaussLegendre";
-                emit("DgKernels<" + shape + ", Quadrature::" + rule + ", " + degree + ">",
-                    lobatto, {"analyze", "synthesize", "derivative"});
+                bool const face = args.index == "face";
+                auto const params = args.parameters(false) + (face ? "" : ", Placement const placement");
+                declarations += "    static void " + op + "(" + params +
+                    (face ? ");\n" : " = Placement::outOfPlace);\n");
+                source += "[[gnu::flatten]] void " + name + "::" + op + "(\n    " +
+                    params + ") {\n" + kernelBody(dim, order, width, op, args) + "}\n\n";
             }
+            declarations += "};\n\n";
+        };
+        emit("DgModalKernels<" + shape + ", Degree::total>", false,
+            {"trace", "lift", "legendre2Bernstein",
+                "bernstein2Legendre", "legendre2Taylor", "taylor2Legendre"});
+        for (bool const lobatto : {false, true}) {
+            std::string const rule = lobatto ? "gaussLobatto" : "gaussLegendre";
+            emit("DgKernels<" + shape + ", Quadrature::" + rule + ", Degree::total>",
+                lobatto, {"analyze", "synthesize", "derivative"});
         }
     }
     if (!getConstant.packedDeclarations.empty()) {
@@ -1697,7 +1675,7 @@ std::string generateMinimumFile() {
     getConstant.packedIndexes.clear();
     for (int order = 3; order <= kMaxOrder; ++order) {
         for (int dim = 1; dim <= 4; ++dim) {
-            auto const args = kernelArguments("legendre2Bernstein", dim, order, order, false);
+            auto const args = kernelArguments("legendre2Bernstein", dim, order, order);
             source += "[[gnu::flatten]] " + variant.type + " DgModalKernels<" + variant.type +
                 ", " + std::to_string(dim) + ", " + std::to_string(order) +
                 ", Degree::total>::bernsteinMinimum(\n    " + args.inputType + " input) {\n" +

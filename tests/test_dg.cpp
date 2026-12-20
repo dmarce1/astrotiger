@@ -76,7 +76,7 @@ TYPED_TEST_SUITE(Dg, Shapes, ShapeName);
 template <typename T, int dimensions, int order, Degree degree>
 void checkModeTable() {
     using Table = DgModeTable<T, dimensions, order, degree>;
-    auto const modes = referenceModes<dimensions, order, degree>();
+    auto const modes = referenceModes<dimensions, order>();
     ASSERT_EQ(modes.size(), (kModeSize<dimensions, order, degree>));
     ASSERT_EQ(Table::directionCount.size(), modes.size());
     for (size_t m = 0; m < modes.size(); ++m) {
@@ -85,8 +85,8 @@ void checkModeTable() {
         EXPECT_EQ(Table::directionCount[m], directions) << "mode " << m;
     }
     ASSERT_EQ(Table::pairs.size(), dimensions);
+    auto const lower = referenceModes<dimensions, order - 1>();
     for (int d = 0; d < dimensions; ++d) {
-        auto const lower = referenceModes<dimensions, order, degree>(d);
         ASSERT_EQ(lower.size(), (kDerivativeSize<dimensions, order, degree>));
         ASSERT_EQ(Table::pairs[d].size(), lower.size());
         for (size_t j = 0; j < lower.size(); ++j) {
@@ -124,7 +124,7 @@ TYPED_TEST(Dg, SynthesisOfEveryMode) {
     constexpr int kDim = TypeParam::kDim;
     constexpr int kOrder = TypeParam::kOrder;
     constexpr Degree kDegree = TypeParam::kDegree;
-    auto const modes = referenceModes<kDim, kOrder, kDegree>();
+    auto const modes = referenceModes<kDim, kOrder>();
     for (size_t m = 0; m < modes.size(); ++m) {
         typename TestFixture::Modes input{};
         input[m] = 1;
@@ -140,7 +140,7 @@ TYPED_TEST(Dg, ProjectionOfEveryNode) {
     constexpr int kDim = TypeParam::kDim;
     constexpr int kOrder = TypeParam::kOrder;
     constexpr Degree kDegree = TypeParam::kDegree;
-    auto const modes = referenceModes<kDim, kOrder, kDegree>();
+    auto const modes = referenceModes<kDim, kOrder>();
     for (int i = 0; i < kSquareSize<kDim, kOrder>; ++i) {
         typename TestFixture::Nodes input{};
         input[i] = 1;
@@ -244,8 +244,7 @@ TYPED_TEST(Dg, InPlaceOperatorsReuseTheInputPrefix) {
 }
 
 TEST(DgInPlace, PointFace) {
-    checkPointFace<kGauss, Degree::total>();
-    checkPointFace<kGauss, Degree::tensor>();
+    checkPointFace<kGauss>();
 }
 
 TEST(DgPlacement, SeparateTracePreservesInputAndFaceBufferTail) {
@@ -326,8 +325,8 @@ TYPED_TEST(Dg, WeakDerivativeInEachDirection) {
     constexpr int kDim = TypeParam::kDim;
     constexpr int kOrder = TypeParam::kOrder;
     constexpr Degree kDegree = TypeParam::kDegree;
+    auto const lower = referenceModes<kDim, kOrder - 1>();
     for (int d = 0; d < kDim; ++d) {
-        auto const lower = referenceModes<kDim, kOrder, kDegree>(d);
         for (int i = 0; i < kSquareSize<kDim, kOrder>; ++i) {
             typename TestFixture::Nodes input{};
             input[i] = 1;
@@ -348,8 +347,8 @@ TYPED_TEST(Dg, TracesAndMassWeightedLiftsOnAllFaces) {
     constexpr int kDim = TypeParam::kDim;
     constexpr int kOrder = TypeParam::kOrder;
     constexpr Degree kDegree = TypeParam::kDegree;
-    auto const modes = referenceModes<kDim, kOrder, kDegree>();
-    auto const surface = referenceModes<kDim - 1, kOrder, kDegree>();
+    auto const modes = referenceModes<kDim, kOrder>();
+    auto const surface = referenceModes<kDim - 1, kOrder>();
     for (int face = 0; face < 2 * kDim; ++face) {
         int const normal = face / 2;
         auto const entry = [&](size_t const m, size_t const j) {

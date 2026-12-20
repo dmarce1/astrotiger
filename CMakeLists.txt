@@ -113,7 +113,6 @@ set(astrotiger_header
 # ------------------------------------------------------------------------------
 add_executable(dg_codegen EXCLUDE_FROM_ALL
   src/codegen.cpp
-  src/dg/generate_tensor.hpp
   src/util.cpp
   include/definitions.hpp
   include/indent.hpp
