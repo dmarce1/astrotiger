@@ -273,6 +273,54 @@ Absolute mass and energy changes were below 4e−16 across the table.
 In a separate two-level run to time 0.024, restart from cycle 10 matched
 cycle 28 of the uninterrupted run byte for byte in all fields and bounds.
 
+#### RK and ADER after integration on MrCharlie
+
+At `9f33f01`, the [RK](benchmark/results/amr_rk_merged_mrcharlie.csv) and
+[ADER](benchmark/results/amr_ader_merged_mrcharlie.csv) comparisons use the
+same adaptive Sod setup and measurement procedure as above. This first
+batch (`during_tests`) reports the median of three timed runs after warm-up
+on CPU 17. The machine was shared and this build and test suite used
+other cores during part of the batch. Compare the two stepping modes
+within each pair, since load varied between pairs.
+
+| Base → finest width | End time | RK synchronized | RK subcycled | ADER synchronized | ADER subcycled | Fewer cell updates |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 → 128 | 0.040 | 5.399 s | 5.843 s | 6.879 s | 6.374 s | 6.4% |
+| 64 → 256 | 0.012 | 4.601 s | 4.505 s | 6.310 s | 6.687 s | 15.9% |
+| 128 → 256 | 0.005 | 2.220 s | 1.818 s | 3.002 s | 2.428 s | 17.7% |
+| 128 → 512 | 0.005 | 12.368 s | 9.847 s | 13.744 s | 10.521 s | 21.7% |
+
+The 128 → 512 refinement stayed in place over this short run. Both
+integrators performed 46 synchronized steps or 12 subcycled coarse cycles
+with 48 fine steps. Wall time fell by 20.4% for RK and 23.5% for ADER.
+The density L¹ differences between the two schedules were 3.74e−6 for RK
+and 7.90e−6 for ADER. These measure agreement between the schedules.
+The largest absolute mass or energy change in the table was 3.04e−16.
+
+The second batch (`after_tests`) repeated the smallest and largest cases
+after the test suite finished. MrCharlie was still shared. Step counts,
+cell updates, layout changes, conservation and density differences matched
+the first batch. The 64 → 128 layout changed once. With only 6.4% fewer
+cell updates, RK spent more time on subcycling than it saved.
+
+| Base → finest width | Repeats | RK synchronized | RK subcycled | ADER synchronized | ADER subcycled |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 64 → 128 | 5 | 3.399 s | 3.653 s | 5.094 s | 4.736 s |
+| 128 → 512 | 3 | 10.300 s | 8.323 s | 12.958 s | 9.878 s |
+
+```sh
+APEX_DISABLE=1 taskset -c 17 ./build/amr_benchmark --hpx:threads=1 \
+  --hpx:use-process-mask --compare-subcycling --integrator=ader \
+  --gridLength=128 --amr-levels=2 --final-time=0.005 --repeats=3
+```
+
+All 449 Release tests passed. The 75 focused AddressSanitizer and
+UndefinedBehaviorSanitizer tests passed with leak detection disabled. In the
+64 → 256 ADER examples above, four layout changes left seven patches.
+Restarting from cycle 10 reproduced the final patch bounds and every modal
+coefficient byte for byte at cycle 114 synchronized and cycle 29 subcycled.
+All four combinations also completed Sedov from 32 → 64 through time 0.1.
+
 ### Radiation profiles
 
 The streaming front evolves the original slab with the M1 closure and
