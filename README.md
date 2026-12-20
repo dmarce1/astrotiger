@@ -125,9 +125,8 @@ APEX_DISABLE=1 ./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
 - `--regrid-interval` defaults to four completed steps. Zero freezes the
   initial layout. The runtime reports the final number of patches, active
   cells, finest occupied level and number of layout changes during the run.
-- The current implementation advances patches sequentially on one HPX
-  locality. It uses a common CFL step and retries all patches together.
-  Radiation and MMS continue to use their existing uniform drivers.
+- Patches advance sequentially on one HPX locality. Radiation and MMS
+  continue to use their existing uniform drivers.
 
 [Layout construction](include/amr_layout.hpp) groups tags into 4×4 cell
 tiles, expands by one tile in each direction with periodic wrap, and uses
@@ -147,7 +146,36 @@ At every stage the solver limits all patches from the same snapshot.
 Each fine subface gets one HLLC flux per quadrature point. The two cells
 apply opposite lifts of that flux with the coarse subface area included in
 the projection, following the [DG mortar construction, Fig. 1](https://arxiv.org/pdf/2008.10593#page=6).
-The shared flux and common time step enforce conservation at the interface.
+Both sides use the same flux integral to conserve the interface update.
+
+#### Temporal subcycling
+
+By default all patches take a common CFL step. Add `--amr-subcycle` to take
+two fine steps per parent step at each refinement. Only occupied levels
+count. For example, levels 0, 1 and 2 take 1, 2 and 4 steps per cycle.
+If just level 2 remains, each cycle takes one step. The CFL calculation
+samples the wave speeds at the start of a cycle and scales each patch's
+local time bound to the coarsest occupied level. The final cycle is shortened
+to reach the requested end time. A failed positivity check retries the entire
+cycle at half the step size, including the fine steps already taken.
+
+Regridding, output and checkpoints occur at synchronized cycle boundaries.
+The driver counts their intervals in cycles. For a two-level refinement,
+use `--regrid-interval=1` to check tags every four fine steps while all
+three levels are active. The reported `steps` includes the checkpoint cycle.
+`fine_steps` and `cell_updates` count accepted work since this invocation.
+
+For SSPRK(3,3), [Hoang et al., Eq. (3.3)](https://arxiv.org/pdf/1905.09705#page=8)
+predict the coarse state for each fine stage from the first two coarse
+increments. AstroTiger uses those weights for the limiter and the Riemann
+traces, and inverse stage scaling for the fine data needed by the coarse
+predictor. It limits predicted traces for positivity. Each mixed subface
+accumulates all modal fluxes from both fine steps with the RK weights.
+The coarse update replaces its provisional contributions with this integral
+before applying the final limiter. Only patches taking multiple steps need
+an extra rollback snapshot.
+
+#### Comparing solvers
 
 Build and run the single-worker Sod comparison with
 

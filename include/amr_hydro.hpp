@@ -13,6 +13,8 @@
 
 namespace amr {
 
+enum class TimeStepping { synchronized, subcycle };
+
 class Hydro {
 public:
     static constexpr int order = problems::kHydro.order;
@@ -49,23 +51,48 @@ public:
     void initialize(Initial const& initial);
     void regrid(Layout const& layout);
     bool adapt(double threshold);
-    double advance(double time, double finalTime);
+    // Return the elapsed time between synchronized states. Counts exclude retries.
+    double advance(
+        double time, double finalTime, TimeStepping stepping = TimeStepping::synchronized);
+    size_t lastCellUpdates() const {
+        return lastCellUpdates_;
+    }
+    int lastFineSteps() const {
+        return lastFineSteps_;
+    }
     std::array<double, 4> totals() const;
 
 private:
     using Modes = Grid::Modes<double>;
+    using FaceFlux = std::array<std::array<double, Grid::kModeSurface>, Grid::kFieldCount>;
+    struct Prediction {
+        double k0 = 0, k1 = 0;
+    };
+    struct Stage {
+        int index;
+        int firstLevel;
+        Prediction coarse(int level) const;
+        Prediction fine() const;
+    };
     Modes sample(int level, Point point, bool finalProjection) const;
-    Fields padded(int patch, int axis) const;
-    void limit(int stage, bool check = true);
-    void synchronizeTau(int patch);
-    void flux(Interface const& face, double dt, int stage);
-    void attempt(double dt);
+    auto predict(Cell cell, int field, Prediction weights) const;
+    Fields padded(int patch, int axis, Stage stage) const;
+    void limit(int scratch, Stage stage, bool check = true);
+    void synchronizeTau(int patch, Stage stage);
+    FaceFlux solve(Interface const& face, Prediction coarse, Prediction fine) const;
+    void lift(Interface const& face, int sign, FaceFlux const& flux, double dt, int stage);
+    void subcycleFlux(Interface const& face, FaceFlux& correction, double fineDt, Stage stage);
+    void attempt(double dt, int coarsest, int finest);
 
     int width_;
     int levels_;
     Layout layout_;
     std::vector<Grid> grids_;
     ExchangePlan exchange_;
+    std::vector<Fields> rollback_;
+    std::vector<FaceFlux> corrections_;
+    size_t lastCellUpdates_ = 0;
+    int lastFineSteps_ = 0;
 };
 
 }    // namespace amr

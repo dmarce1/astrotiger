@@ -72,16 +72,18 @@ TEST_F(AmrIO, RestoresPatchBoundsAndAllModalFields) {
 }
 
 TEST_F(AmrIO, RestartRebuildsInterfacesAndMatchesTheNextStep) {
-    mesh.initialize(initSodShockTube<double, 2>);
-    double const time = mesh.advance(0, 1);
-    amr::writeCheckpoint(mesh, filename, 1, time);
-    amr::Hydro restored(16, 1);
-    auto const step = amr::readCheckpoint(restored, filename);
-    EXPECT_EQ(mesh.advance(time, 1), restored.advance(step.time, 1));
-    for (size_t p = 0; p < mesh.size(); ++p) {
-        for (int f = 0; f < 5; ++f) {
-            for (int m = 0; m < kModeSize<2, amr::Hydro::order>; ++m) {
-                EXPECT_TRUE((mesh.state(p)[f][m] == restored.state(p)[f][m]).min());
+    for (auto method : {amr::TimeStepping::synchronized, amr::TimeStepping::subcycle}) {
+        mesh.initialize(initSodShockTube<double, 2>);
+        double const time = mesh.advance(0, 1, method);
+        amr::writeCheckpoint(mesh, filename, 1, time);
+        amr::Hydro restored(16, 1);
+        auto const step = amr::readCheckpoint(restored, filename);
+        EXPECT_EQ(mesh.advance(time, 1, method), restored.advance(step.time, 1, method));
+        for (size_t p = 0; p < mesh.size(); ++p) {
+            for (int f = 0; f < 5; ++f) {
+                for (int m = 0; m < kModeSize<2, amr::Hydro::order>; ++m) {
+                    EXPECT_TRUE((mesh.state(p)[f][m] == restored.state(p)[f][m]).min());
+                }
             }
         }
     }

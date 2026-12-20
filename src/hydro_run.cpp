@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -24,6 +25,8 @@ namespace {
         auto const& options = getOptions();
         int step = 0;
         int changes = 0;
+        size_t fineSteps = 0;
+        size_t updates = 0;
         double time = 0;
         if (!run.restart.empty()) {
             auto const saved = [&]() {
@@ -84,7 +87,11 @@ namespace {
         }
         while (time < run.finalTime) {
             if constexpr (adaptive) {
-                time += grid.advance(time, run.finalTime);
+                time += grid.advance(time, run.finalTime,
+                    options.amrSubcycle ? amr::TimeStepping::subcycle :
+                                          amr::TimeStepping::synchronized);
+                fineSteps += grid.lastFineSteps();
+                updates += grid.lastCellUpdates();
             } else {
                 time += grid.advanceHydro(time, run.finalTime);
             }
@@ -120,8 +127,10 @@ namespace {
             for (size_t p = 0; p < grid.size(); ++p) {
                 finest = std::max(finest, grid.region(p).level);
             }
-            std::printf("amr patches=%zu cells=%zu finest_level=%d layout_changes=%d\n",
-                grid.size(), grid.cells(), finest, changes);
+            std::printf("amr patches=%zu cells=%zu finest_level=%d layout_changes=%d "
+                        "stepping=%s fine_steps=%zu cell_updates=%zu\n",
+                grid.size(), grid.cells(), finest, changes,
+                options.amrSubcycle ? "subcycle" : "synchronized", fineSteps, updates);
         }
         std::printf("steps=%d mass=%.15g energy=%.15g\n", step, final[0], final[1]);
     }

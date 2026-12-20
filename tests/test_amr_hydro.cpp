@@ -17,6 +17,7 @@ namespace {
 using amr::Hydro;
 using amr::Point;
 using amr::Region;
+using amr::TimeStepping;
 
 // Both directions see unequal lengths, partial faces, SIMD tails and periodic seams.
 Hydro::Layout split() {
@@ -100,7 +101,61 @@ TEST(AmrHydro, ConstantStateSurvivesPeriodicMortarsAndDerefinement) {
     EXPECT_FALSE(mesh.adapt(0.1));
 }
 
-TEST(AmrHydro, EvolvingSmoothFlowConservesAcrossRelocatedPatches) {
+TEST(AmrHydro, SingleOccupiedLevelSubcyclingMatchesSynchronizedStages) {
+    for (int level : {0, 1, 2}) {
+        auto layout = split();
+        for (auto& patch : layout) {
+            patch.level = level;
+        }
+        Hydro sync(16 >> level, 3);
+        Hydro local(16 >> level, 3);
+        sync.reset(layout);
+        local.reset(layout);
+        sync.initialize(wave);
+        local.initialize(wave);
+        double const dt = sync.advance(0, 1, TimeStepping::synchronized);
+        EXPECT_EQ(local.advance(0, 1, TimeStepping::subcycle), dt);
+        EXPECT_EQ(local.lastFineSteps(), 1);
+        EXPECT_EQ(local.lastCellUpdates(), local.cells());
+        for (size_t p = 0; p < local.size(); ++p) {
+            for (int f = 0; f < 5; ++f) {
+                for (int m = 0; m < kModeSize<2, Hydro::order>; ++m) {
+                    EXPECT_TRUE((sync.state(p)[f][m] == local.state(p)[f][m]).min());
+                }
+            }
+        }
+    }
+}
+
+TEST(AmrHydro, SubcycledStepUsesOccupiedLevelsAndClipsAtEndTime) {
+    // Levels 1, 2, 3 have 32, 64, 256 cells. Levels 0 and 4 are empty.
+    Hydro mesh(4, 4);
+    mesh.reset({{1, {{0, 0}, {4, 8}}}, {2, {{8, 0}, {10, 16}}}, {3, {{20, 0}, {28, 32}}},
+        {2, {{14, 0}, {16, 16}}}});
+    auto const value = problems::hydroState(1.5, 0.25, -0.125, 1);
+    mesh.initialize([&](auto const&) { return value; });
+    double const fine = mesh.advance(0, 1, TimeStepping::synchronized);
+    ASSERT_GT(fine, 0);
+    EXPECT_EQ(mesh.lastFineSteps(), 1);
+    EXPECT_EQ(mesh.lastCellUpdates(), mesh.cells());
+    double const coarse = mesh.advance(fine, 1, TimeStepping::subcycle);
+    EXPECT_NEAR(coarse, 4 * fine, 5e-15);
+    EXPECT_EQ(mesh.lastFineSteps(), 4);
+    EXPECT_EQ(mesh.lastCellUpdates(), 32u + 2 * 64u + 4 * 256u);
+    double const t = fine + coarse;
+    double const end = t + 0.5 * fine;
+    EXPECT_EQ(mesh.advance(t, end, TimeStepping::subcycle), end - t);
+    for (size_t p = 0; p < mesh.size(); ++p) {
+        for (int f = 0; f < 5; ++f) {
+            for (int m = 0; m < kModeSize<2, Hydro::order>; ++m) {
+                double const exact = m == 0 ? value[f] : 0.0;
+                EXPECT_LT(std::abs(mesh.state(p)[f][m] - exact).max(), 5e-14);
+            }
+        }
+    }
+}
+
+void evolveRelocatedPatches(TimeStepping stepping) {
     Hydro mesh(32, 2);
     mesh.initialize(wave);
     auto const totals = mesh.totals();
@@ -109,12 +164,43 @@ TEST(AmrHydro, EvolvingSmoothFlowConservesAcrossRelocatedPatches) {
         mesh.regrid(amr::makeLayout(32, {{}, {tag}}));
         checkConservation(mesh, totals);
         for (int i = 0; i < 4; ++i) {
-            t += mesh.advance(t, 1);
+            t += mesh.advance(t, 1, stepping);
         }
         checkConservation(mesh, totals);
     }
     mesh.regrid({{0, Region<2>(32)}});
     checkConservation(mesh, totals);
+}
+
+TEST(AmrHydro, EvolvingSmoothFlowConservesAcrossRelocatedPatches) {
+    evolveRelocatedPatches(TimeStepping::synchronized);
+}
+
+TEST(AmrHydro, SubcyclingConservesAcrossRelocatedPeriodicPatches) {
+    evolveRelocatedPatches(TimeStepping::subcycle);
+}
+
+TEST(AmrHydro, SubcycledSodTransfersMassAcrossBothCoarseFineOrientations) {
+    // Place both discontinuities directly on the coarse-fine interfaces.
+    Hydro mesh(16, 1);
+    mesh.reset({{0, {{0, 0}, {4, 16}}}, {1, {{8, 0}, {24, 32}}}, {0, {{12, 0}, {16, 16}}}});
+    mesh.initialize(initSodShockTube<double, 2>);
+    auto const totals = mesh.totals();
+    double t = 0;
+    for (int step = 0; step < 4; ++step) {
+        t += mesh.advance(t, 1, TimeStepping::subcycle);
+        checkConservation(mesh, totals);
+    }
+    for (size_t p = 0; p < mesh.size(); ++p) {
+        EXPECT_GT(mesh.state(p).getDensity()[0].min(), 0);
+        EXPECT_GT(mesh.state(p).getEnergy()[0].min(), 0);
+        EXPECT_GT(mesh.state(p).getTau()[0].min(), 0);
+    }
+    for (Point x : {Point{8, 0}, Point{23, 0}}) {
+        EXPECT_GT(mesh.state(1).getDensity()[0][mesh.region(1).box.flatten(x)], 0.126);
+    }
+    EXPECT_LT(mesh.state(0).getDensity()[0].min(), 0.999);
+    EXPECT_LT(mesh.state(2).getDensity()[0].min(), 0.999);
 }
 
 TEST(AmrHydro, ShockTagsRefineAndCoarsenWhilePreservingMeanStates) {
@@ -167,7 +253,7 @@ TEST(AmrHydro, RepartitionAndProjectionPreserveAllRepresentableModes) {
 
 // A constant-pressure contact is advected obliquely across two mixed faces,
 // one of them periodic. Integrate the exact density over each active cell.
-double advectionError(int n) {
+double advectionError(int n, TimeStepping stepping) {
     Hydro mesh(n, 1);
     mesh.reset({{0, {{0, 0}, {n / 2, n}}}, {1, {{n, 0}, {2 * n, 2 * n}}}});
     constexpr double k = 2 * std::numbers::pi;
@@ -177,7 +263,7 @@ double advectionError(int n) {
     });
     double time = 0;
     while (time < end) {
-        time += mesh.advance(time, end);
+        time += mesh.advance(time, end, stepping);
     }
     double error = 0;
     for (size_t p = 0; p < mesh.size(); ++p) {
@@ -194,8 +280,14 @@ double advectionError(int n) {
 }
 
 TEST(AmrHydro, ObliqueContactConvergesAtMixedResolution) {
-    double const coarse = advectionError(16);
-    double const fine = advectionError(32);
+    double const coarse = advectionError(16, TimeStepping::synchronized);
+    double const fine = advectionError(32, TimeStepping::synchronized);
+    EXPECT_LT(fine, 0.5 * coarse);
+}
+
+TEST(AmrHydro, SubcycledObliqueContactConvergesAtMixedResolution) {
+    double const coarse = advectionError(16, TimeStepping::subcycle);
+    double const fine = advectionError(32, TimeStepping::subcycle);
     EXPECT_LT(fine, 0.5 * coarse);
 }
 

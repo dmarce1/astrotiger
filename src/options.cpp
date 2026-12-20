@@ -54,10 +54,12 @@ bool processOptions(int argc, char* argv[]) {
             "number of particles (default 2000)")    //
         ("amr-levels", po::value<int>(&opts.amrLevels),
             "maximum number of 2:1 refinements for periodic hydro (0 disables AMR)")
+        ("amr-subcycle", po::bool_switch(&opts.amrSubcycle),
+            "take two fine steps per coarse step (AMR hydro only)")
         ("amr-threshold", po::value<double>(&opts.amrThreshold),
             "relative density or total energy jump for refinement (default 0.08)")
         ("regrid-interval", po::value<int>(&opts.regridInterval),
-            "completed steps between regrids (default 4, 0 keeps the initial mesh)")
+            "completed synchronized cycles between regrids (default 4, 0 keeps the initial mesh)")
         ("restart", po::value<std::string>(&opts.restart), "resume hydro from an HDF5 checkpoint")
         ("checkpoint-interval", po::value<int>(&opts.checkpointInterval)->default_value(100),
             "checkpoint hydro every N steps and at completion (0 disables checkpoints)")
@@ -85,6 +87,9 @@ bool processOptions(int argc, char* argv[]) {
     if (opts.amrLevels < 0 || opts.regridInterval < 0 ||
         !(opts.amrThreshold > 0 && std::isfinite(opts.amrThreshold))) {
         throw std::invalid_argument("Expected nonnegative AMR levels and interval, positive threshold");
+    }
+    if (opts.amrSubcycle && !opts.amrLevels) {
+        throw std::invalid_argument("--amr-subcycle requires --amr-levels > 0");
     }
     if (opts.checkpointInterval < 0) {
         throw std::invalid_argument("--checkpoint-interval must be nonnegative");
