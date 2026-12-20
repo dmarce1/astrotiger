@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <cmath>
 
@@ -28,7 +29,7 @@ Fields conserved(Sample const& sample) {
     return {u[0] * u[1], u[0] * u[2], u[0] * u[3], u[0], u[4] + kinetic, u[5], u[6], u[7], u[8]};
 }
 
-Fields forcing(Sample const& sample, bool const coupled) {
+std::array<double, 5> hydroForcing(Sample const& sample) {
     auto const& u = sample.value;
     auto const& d = sample.derivative;
     auto const material = [&](int const field) {
@@ -37,7 +38,7 @@ Fields forcing(Sample const& sample, bool const coupled) {
 
     // Euler residual from the primitive material derivatives, with gamma = 5/3.
     double const divV = d[1][1] + d[2][2] + d[3][3];
-    Fields result;
+    std::array<double, 5> result;
     result[3] = material(0) + u[0] * divV;
     result[4] = material(4) + (5.0 / 3.0) * u[4] * divV;
     for (int i = 0; i < 3; ++i) {
@@ -45,6 +46,16 @@ Fields forcing(Sample const& sample, bool const coupled) {
         result[i] = v * result[3] + u[0] * material(1 + i) + (2.0 / 3.0) * d[1 + i][4];
         result[4] += v * (result[i] - 0.5 * v * result[3]);
     }
+
+    return result;
+}
+
+Fields forcing(Sample const& sample, bool const coupled) {
+    auto const& u = sample.value;
+    auto const& d = sample.derivative;
+    auto const gas = hydroForcing(sample);
+    Fields result;
+    std::copy(gas.begin(), gas.end(), result.begin());
 
     // Differentiate the M1 pressure P_ij = p delta_ij + F_i F_j / (E + p).
     double const energy = u[8];

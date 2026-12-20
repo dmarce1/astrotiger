@@ -14,6 +14,7 @@ inline constexpr double kChi = 0.4;
 inline constexpr double kEmission = 1.0;
 
 Fields conserved(Sample const& sample);
+std::array<double, 5> hydroForcing(Sample const& sample);
 Fields forcing(Sample const& sample, bool coupled);
 
 class ImplicitExchange {

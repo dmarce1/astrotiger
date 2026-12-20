@@ -7,6 +7,7 @@
 
 #include <hpx/hpx_init.hpp>
 
+#include "ader.hpp"
 #include "dg/dg_transforms.hpp"
 #include "euler_state.hpp"
 #include "hyper_subgrid.hpp"
@@ -37,15 +38,9 @@ HPX_REGISTER_ACTION(GetFaceChildrenAction, getFaceChildrenAction);
 HPX_REGISTER_ACTION(RefineAction, refineAction);
 HPX_REGISTER_ACTION(SetAction, setAction);
 
-int hpx_main(int argc, char* argv[]) {
-    printf("\nStarting\n");
-    enableFPE();
-    if (!processOptions(argc, argv)) {
-        return hpx::local::finalize();
-    }
-    printf("\nPrologue complete\n");
-    RK const rk;
-    SubgridType grid;
+template <typename Integrator>
+void runSod() {
+    HyperSubgrid<T, kDimensions, kWidth, kOrder, Integrator, EulerStateHLLC> grid;
     grid.initialize(initSodShockTube<T, kDimensions>);
     grid.applyLimiter();
     grid.output("X", 0, Real(0.0));
@@ -58,13 +53,31 @@ int hpx_main(int argc, char* argv[]) {
         std::cout << "  t = " << std::to_string(t);
         dt = std::min(grid.beginStep(), tmax - t);
         std::cout << "  dt = " << dt << std::endl;
-        for (int s = 0; s < rk.stageCount(); s++) {
-            grid.subStep(dt, s);
+        if constexpr (std::is_same_v<Integrator, Ader>) {
+            grid.aderStep(dt);
+        } else {
+            for (int s = 0; s < Integrator::stageCount(); ++s) {
+                grid.subStep(dt, s);
+            }
+            grid.endStep();
         }
-        grid.endStep();
         iter++;
         t += dt;
         grid.output("X", iter, t);
+    }
+}
+
+int hpx_main(int argc, char* argv[]) {
+    printf("\nStarting\n");
+    enableFPE();
+    if (!processOptions(argc, argv)) {
+        return hpx::local::finalize();
+    }
+    printf("\nPrologue complete\n");
+    if (getOptions().integrator == "ader") {
+        runSod<Ader>();
+    } else {
+        runSod<RK>();
     }
     printf("\nStopping\n");
     return hpx::local::finalize();

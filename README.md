@@ -29,8 +29,8 @@ The tests check total and tensor degree for orders 1–4 in one through four
 dimensions using independent Legendre polynomials and Gauss nodes, including
 mixed modes, weak derivatives, face traces, lifts,
 constant flux cancellation, basis conversions and Lobatto face indexing.
-The subgrid tests also exercise HPX boundary exchanges, limiting and
-Runge–Kutta stepping.
+The subgrid tests exercise HPX boundary exchanges and limiting with both
+Runge–Kutta and ADER stepping.
 
 CTest uses an installed GoogleTest package or downloads the pinned release.
 For an offline build, set `FETCHCONTENT_SOURCE_DIR_GOOGLETEST` to a GoogleTest
@@ -38,17 +38,156 @@ source checkout. Use `-DBUILD_TESTING=OFF` to skip the test dependency or
 `-DCMAKE_BUILD_TYPE=Debug` for AddressSanitizer and UndefinedBehaviorSanitizer
 on the test executables. CTest turns off APEX profiling during tests.
 
+## ADER-DG for Euler hydrodynamics
+
+The periodic Sod driver and the manufactured solution study accept
+`--integrator=ader`. The default is `--integrator=rk`. ADER selects hydro
+when the study mode is omitted and rejects radiation and coupled modes.
+
+```sh
+APEX_DISABLE=1 ./build/astrotiger --integrator=ader --hpx:use-process-mask
+APEX_DISABLE=1 ./build/mms_convergence --integrator=ader --mode=hydro --fields --check --hpx:use-process-mask > ader.csv
+```
+
+Use `Ader` as the integrator type of `HyperSubgrid` and call
+`grid.aderStep(dt)` once per step. For order `N`, `grid.beginStep()` returns
+a reference timestep of `dx / ((2N - 1) sum_d max |lambda_d|)` for ADER.
+Choose a [CFL factor](benchmark/hydro_comparison.md#timestep-selection)
+appropriate to the flow. Call `grid.applyLimiter()` after projection.
+The hydro study defaults to a factor of 0.8 and clips the last step to
+the time remaining.
+
+### Local space-time prediction
+
+[The predictor](include/ader.hpp) stores Legendre modes. Quadrature values
+are temporary and local to a SIMD pack. For 3D hydro the generated 4D
+kernels use coordinates `(time, x, y, z)` on the reference cube. At order
+four the default total-degree basis holds 35 space-time modes per field,
+evaluated at 625 Gauss–Lobatto points. Each space-time face has 20 modes
+and 125 such points. The 2D Sod run uses three axes including time.
+Both integrators initialize spatial modes by Gauss–Legendre projection.
+They use Gauss–Lobatto for evolution, including time in the ADER predictor.
+
+Let $\Pi$ denote quadrature projection onto the chosen space-time basis
+and $J$ the time integral from $-1$ to $\tau$ with the upwind DG initial
+condition. For homogeneous flow, start with $q^0=U^n$ and
+take $N-1$ Picard sweeps for degree $N-1$. With a prescribed source $S$,
+the initial guess also includes the projected source integral. Each sweep computes
+
+$$
+q^{k+1}=U^n+J\left[
+  \frac{\Delta t}{2}\Pi S
+  -\frac{\Delta t}{\Delta x}\sum_d
+    \partial_{\xi_d}\Pi F_d(q^k)
+\right].
+$$
+
+Each cell evaluates Euler fluxes at quadrature points, projects them,
+then differentiates the flux modes directly. No neighbor data enter this
+solve. For $j>0$, $J P_j=(P_{j+1}-P_{j-1})/(2j+1)$, and $J P_0=P_0+P_1$.
+When the next time mode is outside the space, replacing $P_{j+1}$ by
+$P_j$ preserves the endpoint at $+1$ and all moments through degree $j-1$.
+This implements the weak time equation without a dense matrix solve.
+The sweep count targets the discretization order and does not impose a
+nonlinear residual tolerance.
+
+### Conservative correction
+
+[The corrector](include/hyper_subgrid.hpp) combines the weak volume
+derivative with a single numerical flux per periodic interface. It
+evaluates both traces at the same space-time face nodes, solves the
+Riemann problem at each node, and projects the resulting flux. Keeping
+time degree zero integrates the flux over the step after multiplication
+by $\Delta t$. Both cells use that same flux with opposite signs. The
+limiter reuses the space-time storage after all faces have been updated.
+
+In the limited path, a bound using $|P_j|\leq 1$ first checks the predicted
+density and internal energy. If inconclusive, the solver checks volume
+nodes, including the faces at Lobatto endpoints. It scales troubled predictions
+toward the original cell mean before evaluating fluxes. The spatial limiter then
+acts on the corrected modes.
+This assumes admissible initial and updated means.
+
+The method follows the local Picard predictor and one-step corrector in
+[Dumbser et al., equations 5 and 11](https://www.mdpi.com/2075-1680/7/3/63).
+The predictor check adapts the quadrature-based scaling in
+[Felton et al., Algorithm 1](https://arxiv.org/pdf/1806.06756#page=17) to conserved
+Euler variables and the existing pressure constraint.
+
+### Hierarchical limiter
+
+The hydro study, periodic shock tube and source-free benchmark use the
+[spatial limiter](include/hyper_subgrid.hpp) after initial projection.
+RK limits the state used for each stage and the final combination.
+ADER checks positivity inside the predictor and limits the spatial
+polynomial after the conservative correction. Order one has no spatial
+moments to limit.
+
+For each cell and primitive component, start at the highest total degree.
+If **any** coefficient of degree $n$ changes, test **all** coefficients
+of degree $n-1$. For example, changing $xy$ at third order triggers both
+slope tests. An unchanged group stops descent for that component, including
+an entirely zero group. The comparison is exact, so even a small nonzero
+change triggers the next degree. The constant mode is always preserved.
+
+[Rossmanith, slide 16](https://faculty.sites.iastate.edu/rossmani/files/inline-files/lecture5.pdf#page=18)
+shows the quadratic grouping and five-input mixed minmod.
+[Gryngarten, Smith and Menon, Appendix A, Eqs. 54–55](https://msp.org/camcos/2012/7-2/camcos-v7-n2-p01-s.pdf#page=40)
+give the multidimensional bounds for tensor-product elements. The total-degree
+grouping at higher orders extends the quadratic rule.
+
+[Primitive jumps](include/euler_state.hpp) use one linearization at the
+central mean for all axes. For mean velocity $u$, the components are
+$\delta\rho$, $\rho\,\delta u=\delta m-u\,\delta\rho$ and
+$\delta p/(\gamma-1)=\delta E-u\cdot\delta m+|u|^2\delta\rho/2$.
+Positive component scales commute with minmod and maxmod. See
+[Kuzmin, equations 71–72](https://www.mathematik.tu-dortmund.de/lsiii/cms/papers/Kuzmin2013.pdf#page=21)
+for the velocity transform. All stencils read the original polynomials.
+
+For each axis $d$ with $k=\alpha_d>0$, take $a$ from mode $\alpha$ and $b$
+from $\alpha-e_d$. With neighbors $-$ and $+$ along that axis, form
+$L_d=(b-b_-)/(2k-1)$ and $R_d=(b_+-b)/(2k-1)$. Combine all axes
+in one minmod for the [ordinary moment bounds](https://www.sciencedirect.com/science/article/pii/0168927494900299)
+and another for the [Burbeau, Sagaut and Bruneau face bounds, Eqs. 14–24](https://congress2.cimne.com/eccomas/proceedings/eccomas2000/pdf/93.pdf#page=8).
+For $xy$, these are
+
+$$
+M=\operatorname{minmod}(a,L_x,R_x,L_y,R_y),\qquad
+F=\operatorname{minmod}(a,L_x-a_{x-},R_x-a_{x+},L_y-a_{y-},R_y-a_{y+}).
+$$
+
+The $x$ differences use neighboring $y$ modes and vice versa. For $xyz$
+each candidate has seven inputs from the central mode and the six
+neighbors, using $yz$, $xz$ and $xy$ as lower modes. Apply the BSB
+relaxation **once** by retaining the larger magnitude of $M$ and $F$
+with the original sign. Transform the change back to conserved variables.
+
+A final rescaling about the mean enforces positivity at Lobatto nodes.
+The [MrCharlie comparison](benchmark/hydro_comparison.md#total-degree-groups)
+shows that the grouped limiter can clip slopes in the smooth manufactured
+solution even though the off-center quadratic extrema tests pass.
+
 ## Time-dependent manufactured solution
 
-The [refinement results](benchmark/results/mms_convergence.csv) use the same
+The earlier [Gauss–Legendre results](benchmark/results/mms_convergence.csv) use the same
 periodic Fourier profile on 8³, 16³ and 32³ cells of the unit cube. FFTW3
 generates the space-time coefficients once from seed 519. The forcing uses
-analytic derivatives evaluated at each Runge–Kutta stage. The smooth problem
-uses total-degree DG, matching time order, CFL factor 0.8 and no shock limiter.
+analytic derivatives evaluated at each Runge–Kutta stage or at the
+space-time quadrature points for ADER. The study uses total-degree DG,
+matching time order and a default CFL factor of 0.8. Only the hydro
+study uses the new spatial limiter. The radiation and coupled studies
+retain their previous stage policies.
 
 ```sh
 APEX_DISABLE=1 ./build/mms_convergence --fields --check --hpx:bind=none > mms.csv
 ```
+
+Use `--filter=original` (default) or `--filter=wide` to choose the cosine taper.
+The wider filter allows two spatial cycles per axis with unchanged temporal
+bandwidth. It keeps the original phases on shared frequencies and matches
+each primitive field's mean and RMS fluctuation over a full space-time period.
+The [MrCharlie comparison](benchmark/hydro_comparison.md) reports errors
+for both filters, RK and ADER timings, peak memory and timestep checks.
 
 Use `--mode=hydro`, `--mode=radiation` or `--mode=coupled` and `--order=1`
 through `--order=4` to select cases. Hydro and radiation share a single
@@ -57,7 +196,7 @@ transport and manufactured forcing, with implicit mixed-frame exchange.
 Order one uses [ARS(1,1,1), equation 2.3](https://arxiv.org/pdf/1210.4761#page=4).
 It advances transport and forcing from the old state, then applies
 `solveImplicitRadiation` to the updated cell means for the full timestep.
-Orders 2–4 solve each nonzero diagonal stage at the Gauss points with
+Orders 2–4 solve each nonzero diagonal stage at the quadrature points with
 step `a_ii dt` and project the resulting exchange rate onto the DG modes.
 The fixed means are `kappa = 0.2` and `chi = 0.4`, with the molecular
 weight chosen to give equilibrium energy `(e/rho)^4` in code units.
@@ -75,8 +214,8 @@ does not establish accuracy in the optically thick diffusion limit.
 Errors compare the reconstructed polynomial with the exact solution at
 five independent Gauss points per axis. The aggregate relative L2 norm
 divides the Euclidean norm of all field errors by that of the exact fields,
-with both squared norms integrated over the cube. The table gives
-`log2(error16 / error32)` at time 0.05. The optional `--check` flag requires
+with both squared norms integrated over the cube. The two historical tables below give
+`log2(error16 / error32)` at time 0.05 with Gauss–Legendre evolution. The optional `--check` flag requires
 each aggregate L2 rate to reach at least the requested order minus 0.5.
 
 | Order | Hydro | Radiation | Coupled |
@@ -85,6 +224,18 @@ each aggregate L2 rate to reach at least the requested order minus 0.5.
 | 2 | 1.887 | 1.950 | 1.913 |
 | 3 | 2.887 | 2.999 | 2.938 |
 | 4 | 3.883 | 4.013 | 3.944 |
+
+The earlier [Gauss–Legendre hydro ADER results](benchmark/results/mms_hydro_ader.csv) use the same
+initial data, forcing, grids and error quadrature as the Runge–Kutta runs.
+The fourth-order Runge–Kutta step uses a ten-stage stability factor of six.
+ADER uses a factor of one at every order.
+
+| Order | ADER steps at 32³ | Relative L2 at 32³ | L2 rate from 16³ to 32³ |
+| ---: | ---: | ---: | ---: |
+| 1 | 8 | 1.4721e-3 | 0.991 |
+| 2 | 23 | 6.0216e-5 | 1.878 |
+| 3 | 38 | 1.4318e-6 | 2.879 |
+| 4 | 53 | 3.3499e-8 | 3.888 |
 
 ## Optically thick radiation diffusion
 
@@ -313,7 +464,7 @@ axis. With `Table = DgModeTable<T,D,N,degree>`, entry `j` corresponds to
 the lower powers `p` at volume index `Table::lowIndex(axis,j)`.
 `Table::pairs[axis][j]` gives the volume index `high` of `p + e_axis` and
 the limiter factor `slopeFactor = 1 / (2 * p[axis] + 1)`.
-`Table::directionCount[high]` counts nonzero powers for the limiter average.
+`Table::directionCount[high]` counts the axes that can constrain a moment.
 
 For example, the order-2 tensor modes in 2D are `[1, y, x, xy]`.
 The x limiter compares `[x, xy]` against differences of `[1, y]` in
@@ -469,7 +620,8 @@ across planes. Modal trace and lift are independent of quadrature.
 
 For Euler and M1 radiation, build the eigensystem once from the cell mean
 for each axis. Both maps operate on jumps and reuse the coefficients held
-by the returned object. The limiter applies the maps to each mode in turn.
+by the returned object. The M1 limiter applies these maps to each mode.
+Hydro uses the common primitive basis described above.
 
 ```cpp
 auto const system = mean.eigenSystem(axis);
@@ -495,11 +647,11 @@ still use the characteristic transforms. In both systems, `lower()` and
 
 ## SIMD in the Euler solver
 
-`HyperSubgrid` takes the same trailing `rule, degree` template arguments
-after the state template. Initialization, fluxes, the limiter and output use
-the selected layout. With tensor degree the limiter packs the lower modes
-for each axis in derivative order before exchanging ghost layers. With
-Lobatto quadrature the positivity check evaluates the volume once, including
+`HyperSubgrid` takes a trailing `degree` argument after the state template.
+Initialization uses Gauss–Legendre. The solver evaluates fluxes and applies
+the positivity test on Gauss–Lobatto nodes. The moment sweeps read both
+neighboring polynomials directly, wrapping indices at periodic seams. The
+positivity check evaluates the volume once, including
 the faces. Interface fluxes still evaluate the two neighboring traces on
 demand, avoiding storage of a full nodal grid between passes.
 
@@ -517,14 +669,14 @@ Face `i` separates cells `i - e_d` and `i` along axis `d`. Both cells are
 addressable in the box padded by one ghost layer on each side of that axis.
 The initial-condition callback still receives one position at a time.
 
-The solver computes nodal values, characteristic slopes, positivity limits,
+The solver computes nodal values, primitive jumps, positivity limits,
 Euler fluxes and DG contributions within each pack. Outside the limiter,
 it loads modal data one field at a time. Traces go directly into the face
 node array, where synthesis expands them in place. The Riemann flux
 overwrites each consumed left face state. Analysis then projects those
 fluxes in place. Both neighboring cells share the resulting modal flux.
 The volume flux array doubles as the weak derivative workspace. A Runge–Kutta
-increment buffer holds the directional limiter sums until the flux update
+increment buffer holds the conserved limiter corrections until the flux update
 overwrites them. HLLC uses the same sign-bit decisions for scalars and packs, including
 a contact speed of negative zero.
 

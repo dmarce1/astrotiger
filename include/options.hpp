@@ -13,6 +13,7 @@
 
 struct Options {
     std::string configFile;             // Optional input file path.
+    std::string integrator;             // Hydro time integration method.
     double dualEnergyPressureSwitch;    // Pressure recovery threshold.
     double dualEnergyUpdateSwitch;      // Internal energy update threshold.
     double fluidGamma;                  // Gas adiabatic index.

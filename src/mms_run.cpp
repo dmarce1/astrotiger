@@ -1,6 +1,7 @@
 // Periodic three-dimensional DG convergence study with time-dependent forcing.
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <memory>
 #include <numbers>
@@ -11,6 +12,7 @@
 
 #include <hpx/parallel/algorithms/for_loop.hpp>
 
+#include "ader.hpp"
 #include "hyper_subgrid.hpp"
 #include "imex_runge_kutta.hpp"
 #include "mms_study.hpp"
@@ -22,6 +24,8 @@ namespace {
 
 template <int order>
 struct Sources {
+    static constexpr int kPoints = kNodeSize<1, order, kSolverQuadrature>;
+    static constexpr int kNodes = kNodeSize<3, order, kSolverQuadrature>;
     using Row = std::array<std::valarray<double>, kModeSize<3, order>>;
     std::array<Row const*, 9> state{};
     std::array<Row*, 9> increment{};
@@ -34,6 +38,7 @@ struct Sources {
 
     struct Phase {
         double cosine, sine;
+        Phase() = default;
         explicit Phase(double const x)
           : cosine(std::cos(2 * std::numbers::pi * x))
           , sine(std::sin(2 * std::numbers::pi * x)) {}
@@ -53,10 +58,10 @@ struct Sources {
                 }
             }
         }
-        phase.reserve(width * order);
+        phase.reserve(width * kPoints);
         for (int i = 0; i < width; ++i) {
-            for (int q = 0; q < order; ++q) {
-                double const node = getQuadraturePoint<double, 1, order>(q)[0];
+            for (int q = 0; q < kPoints; ++q) {
+                double const node = getQuadraturePoint<double, 1, order, kSolverQuadrature>(q)[0];
                 phase.emplace_back((i + 0.5 * (1 + node)) / width);
             }
         }
@@ -97,7 +102,6 @@ struct Sources {
     }
 
     void solve(auto& gas, auto& rad, int const stage, double const dt) {
-        constexpr int kNodes = kNodeSize<3, order>;
         double const diagonal = RK::implicitA(stage, stage);
         // prepareStage used A_explicit for the combined increments. Replace
         // that weight on each earlier exchange by its implicit coefficient.
@@ -109,7 +113,7 @@ struct Sources {
             std::array<std::array<double, kNodes>, 9> nodes;
             for (int f = 0; f < 9; ++f) {
                 auto const& row = f < 5 ? gas[f] : rad[f - 5];
-                nodes[f] = dgSynthesize<double, 3, order>(cell_simd::load<double>(row, cell));
+                nodes[f] = dgSynthesize<double, 3, order, kSolverQuadrature>(cell_simd::load<double>(row, cell));
             }
             for (int q = 0; q < kNodes; ++q) {
                 Fields u;
@@ -127,37 +131,79 @@ struct Sources {
                 }
             }
             for (int f = 0; f < 4; ++f) {
-                auto const delta = dgAnalyze<double, 3, order>(nodes[f]);
+                auto const delta = dgAnalyze<double, 3, order, kSolverQuadrature>(nodes[f]);
                 cell_simd::store(rhs[f], cell, delta);
             }
         });
         applyExchange(gas, rad, stage, diagonal);
     }
 
+    void aderStep(auto& gas, Profile const& profile, double time, double dt) {
+        std::array<Phase, kPoints> times;
+        for (int q = 0; q < kPoints; ++q) {
+            double const tau = getQuadraturePoint<double, 1, order, kSolverQuadrature>(q)[0];
+            times[q] = Phase(time + 0.5 * dt * (1 + tau));
+        }
+        gas.aderStep(dt, [&](auto const& cell, auto& nodes) {
+            using V = std::remove_cvref_t<decltype(nodes[0][0])>;
+            auto const sampleLane = [&](int lane) {
+                for (int q = 0; q < kNodeSize<4, order, kSolverQuadrature>; ++q) {
+                    auto const& t = times[q / kNodes];
+                    auto const& x = phase[cell[0] * kPoints + q / (kPoints * kPoints) % kPoints];
+                    auto const& y = phase[cell[1] * kPoints + q / kPoints % kPoints];
+                    auto const& z = phase[(cell[2] + lane) * kPoints + q % kPoints];
+                    auto const sample = profile.evaluate({t.cosine, x.cosine, y.cosine, z.cosine},
+                        {t.sine, x.sine, y.sine, z.sine});
+                    auto const source = hydroForcing(sample);
+                    for (int f = 0; f < 5; ++f) {
+                        if constexpr (stdx::is_simd_v<V>) {
+                            nodes[f][q][lane] = source[f];
+                        } else {
+                            nodes[f][q] = source[f];
+                        }
+                    }
+                }
+            };
+            if constexpr (stdx::is_simd_v<V>) {
+                for (size_t lane = 0; lane < V::size(); ++lane) {
+                    sampleLane(lane);
+                }
+            } else {
+                sampleLane(0);
+            }
+        });
+    }
+
     void add(Profile const& profile, Mode const mode, int const stage, double const time,
         double const dt) const {
-        constexpr int kNodes = kNodeSize<3, order>;
         int const first = mode == Mode::radiation ? 5 : 0;
         int const end = mode == Mode::hydro ? 5 : 9;
         Phase const t(time);
         hpx::experimental::for_loop(hpx::execution::par, 0, width * width * width, [&](int cell) {
             std::array<std::array<double, kNodes>, 9> nodes;
-            int const i = (cell / width / width) * order;
-            int const j = (cell / width % width) * order;
-            int const k = (cell % width) * order;
+            int const i = (cell / width / width) * kPoints;
+            int const j = (cell / width % width) * kPoints;
+            int const k = (cell % width) * kPoints;
             for (int q = 0; q < kNodes; ++q) {
-                auto const& x = phase[i + q / order / order];
-                auto const& y = phase[j + q / order % order];
-                auto const& z = phase[k + q % order];
+                auto const& x = phase[i + q / kPoints / kPoints];
+                auto const& y = phase[j + q / kPoints % kPoints];
+                auto const& z = phase[k + q % kPoints];
                 auto const sample = profile.evaluate({t.cosine, x.cosine, y.cosine, z.cosine},
                     {t.sine, x.sine, y.sine, z.sine});
-                auto const source = forcing(sample, mode == Mode::coupled);
-                for (int f = first; f < end; ++f) {
-                    nodes[f][q] = source[f];
+                if (mode == Mode::hydro) {
+                    auto const source = hydroForcing(sample);
+                    for (int f = 0; f < 5; ++f) {
+                        nodes[f][q] = source[f];
+                    }
+                } else {
+                    auto const source = forcing(sample, mode == Mode::coupled);
+                    for (int f = first; f < end; ++f) {
+                        nodes[f][q] = source[f];
+                    }
                 }
             }
             for (int f = first; f < end; ++f) {
-                auto const modes = dgAnalyze<double, 3, order>(nodes[f]);
+                auto const modes = dgAnalyze<double, 3, order, kSolverQuadrature>(nodes[f]);
                 for (int m = 0; m < kModeSize<3, order>; ++m) {
                     (*increment[f])[m][cell] += dt * modes[m];
                 }
@@ -176,10 +222,10 @@ struct Sources {
     }
 };
 
-template <int order, int width, bool coupled>
-Result evolve(Profile const& profile, Mode const mode, double const finalTime) {
+template <int order, int width, bool coupled, bool useAder = false>
+Result evolve(Profile const& profile, Mode const mode, double const finalTime, double const cfl) {
     using RK = std::conditional_t<coupled, ImexTransport<order>, typename RungeKutta<double, order>::type>;
-    using Gas = HyperSubgrid<double, 3, width, order, RK, EulerStateHLLC>;
+    using Gas = HyperSubgrid<double, 3, width, order, std::conditional_t<useAder, Ader, RK>, EulerStateHLLC>;
     using Rad = HyperSubgrid<double, 3, width, order, RK, RadiationState>;
     std::unique_ptr<Gas> gas;
     std::unique_ptr<Rad> rad;
@@ -189,6 +235,9 @@ Result evolve(Profile const& profile, Mode const mode, double const finalTime) {
             auto const u = conserved(profile(x, 0));
             return EulerStateHLLC<double, 3>({u[0], u[1], u[2], u[3], u[4]});
         });
+    }
+    if (mode == Mode::hydro) {
+        gas->applyLimiter();
     }
     if (mode != Mode::hydro) {
         rad = std::make_unique<Rad>();
@@ -200,65 +249,83 @@ Result evolve(Profile const& profile, Mode const mode, double const finalTime) {
     Sources<order> sources(width, mode);
     int steps = 0;
     double time = 0;
+    auto const start = std::chrono::steady_clock::now();
     while (time < finalTime) {
         double dt = finalTime - time;
         if (gas) {
-            dt = std::min(dt, 0.8 * gas->beginStep());
+            dt = std::min(dt, cfl * gas->beginStep());
         }
         if (rad) {
-            dt = std::min(dt, 0.8 * rad->beginStep());
+            dt = std::min(dt, cfl * rad->beginStep());
         }
         if (!(time + dt > time)) {
             throw std::runtime_error("MMS time step stalled");
         }
-        // Smooth data need no shock limiting. Both subsystems share the same stage.
-        for (int s = 0; s < RK::stageCount(); ++s) {
-            if constexpr (coupled) {
-                if constexpr (order > 1) {
-                    sources.solve(gas->prepareStage(s), rad->prepareStage(s), s, dt);
-                }
-                sources.bind(0, gas->state(), gas->stageDerivative(dt, s));
-                constexpr double tau = kChi / width;
-                sources.bind(5, rad->state(), rad->stageDerivative(dt, s, tau));
-            } else if (gas) {
-                sources.bind(0, gas->state(), gas->template subStep<false>(dt, s));
-            } else {
-                sources.bind(5, rad->state(), rad->template subStep<false>(dt, s));
-            }
-            sources.add(profile, mode, s, time + RK::c(s) * dt, dt);
-        }
-        if constexpr (coupled && order == 1) {
-            sources.solveEuler(gas->template endStep<false>(), rad->template endStep<false>(), dt);
+        if constexpr (useAder) {
+            sources.aderStep(*gas, profile, time, dt);
         } else {
-            if (gas) {
-                gas->template endStep<false>();
+            for (int s = 0; s < RK::stageCount(); ++s) {
+                if constexpr (coupled) {
+                    if constexpr (order > 1) {
+                        sources.solve(gas->prepareStage(s), rad->prepareStage(s), s, dt);
+                    }
+                    sources.bind(0, gas->state(), gas->stageDerivative(dt, s));
+                    constexpr double tau = kChi / width;
+                    sources.bind(5, rad->state(), rad->stageDerivative(dt, s, tau));
+                } else if (gas) {
+                    sources.bind(0, gas->state(), gas->subStep(dt, s));
+                } else {
+                    sources.bind(5, rad->state(), rad->template subStep<false>(dt, s));
+                }
+                sources.add(profile, mode, s, time + RK::c(s) * dt, dt);
             }
-            if (rad) {
-                rad->template endStep<false>();
+            if constexpr (coupled && order == 1) {
+                sources.solveEuler(gas->template endStep<false>(), rad->template endStep<false>(), dt);
+            } else {
+                if (gas) {
+                    gas->template endStep<!coupled>();
+                }
+                if (rad) {
+                    rad->template endStep<false>();
+                }
             }
         }
         time += dt;
         ++steps;
     }
-    return {measure<order>(profile, time, width, sources.state), steps};
+    std::chrono::duration<double> const elapsed = std::chrono::steady_clock::now() - start;
+    if constexpr (useAder) {
+        for (int f = 0; f < 5; ++f) {
+            sources.state[f] = &gas->state()[f];
+        }
+    }
+    return {measure<order>(profile, time, width, sources.state), steps, elapsed.count()};
 }
 
 }    // namespace
 
 template <int order>
-Result run(Profile const& profile, Mode const mode, int const width, double const finalTime) {
+Result run(Profile const& profile, Mode const mode, int const width, double const finalTime,
+    Integrator const integrator, double const cfl) {
     auto const solve = [&]<int n>() {
-        return mode == Mode::coupled ? evolve<order, n, true>(profile, mode, finalTime)
-                                     : evolve<order, n, false>(profile, mode, finalTime);
+        if (integrator == Integrator::ader) {
+            if (mode != Mode::hydro) {
+                throw std::invalid_argument("ADER supports only --mode=hydro");
+            }
+            return evolve<order, n, false, true>(profile, mode, finalTime, cfl);
+        }
+        return mode == Mode::coupled ? evolve<order, n, true>(profile, mode, finalTime, cfl)
+                                     : evolve<order, n, false>(profile, mode, finalTime, cfl);
     };
     switch (width) {
     case 8: return solve.template operator()<8>();
     case 16: return solve.template operator()<16>();
     case 32: return solve.template operator()<32>();
+    case 64: return solve.template operator()<64>();
     default: throw std::invalid_argument("Unsupported MMS grid width");
     }
 }
 
-template Result run<MMS_ORDER>(Profile const&, Mode, int, double);
+template Result run<MMS_ORDER>(Profile const&, Mode, int, double, Integrator, double);
 
 }    // namespace mms

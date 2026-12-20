@@ -65,6 +65,7 @@ set(astrotiger_src
 )
 
 set(astrotiger_header
+   include/ader.hpp
    include/box.hpp
    include/constants.hpp
    include/container_arithmetic.hpp
@@ -210,6 +211,10 @@ if(ASTROTIGER_BUILD_MMS)
     src/radiation.cpp src/random.cpp src/constants.cpp)
   target_link_libraries(mms_convergence PRIVATE mms_problem dg_transforms HPX::hpx
     HDF5::HDF5 ${ASTROTIGER_STACKTRACE_LIBRARY})
+  add_executable(hydro_benchmark EXCLUDE_FROM_ALL benchmark/hydro_benchmark.cpp
+    src/radiation.cpp src/random.cpp src/constants.cpp)
+  target_link_libraries(hydro_benchmark PRIVATE mms_problem dg_transforms HPX::hpx
+    HDF5::HDF5 ${ASTROTIGER_STACKTRACE_LIBRARY})
   foreach(order RANGE 1 4)
     add_library(mms_order_${order} OBJECT src/mms_run.cpp)
     target_compile_definitions(mms_order_${order} PRIVATE MMS_ORDER=${order})
@@ -259,6 +264,7 @@ if(BUILD_TESTING)
     tests/test_indices.cpp
     tests/test_grid.cpp
     tests/test_subgrid.cpp
+    tests/test_ader.cpp
     tests/test_physics.cpp
     tests/test_opacities.cpp
     src/opacities.cpp
@@ -274,7 +280,13 @@ if(BUILD_TESTING)
       COMMAND mms_convergence --mode=coupled --order=1 --max-width=16 --check --hpx:bind=none)
     add_test(NAME Mms.SecondOrderRefinement
       COMMAND mms_convergence --order=2 --max-width=16 --check --hpx:bind=none)
+    add_test(NAME Mms.AderHydroRefinement
+      COMMAND mms_convergence --mode=hydro --integrator=ader --order=3 --max-width=16 --check --hpx:bind=none)
+    add_test(NAME Mms.WideHydroRefinement
+      COMMAND mms_convergence --mode=hydro --filter=wide --integrator=ader --order=2
+        --max-width=16 --check --hpx:use-process-mask)
     set_tests_properties(Mms.FirstOrderCoupledRefinement Mms.SecondOrderRefinement
+      Mms.AderHydroRefinement Mms.WideHydroRefinement
       PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   endif()
   foreach(target dg_tests astrotiger_tests)

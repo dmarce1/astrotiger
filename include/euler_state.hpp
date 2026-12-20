@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <experimental/simd>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -50,6 +51,51 @@ struct EulerState : public std::array<T, 2 + dimensions> {
     EulerState(T const& other) {
         this->fill(other);
     }
+    // Freeze the primitive Jacobian at the central mean for the whole stencil.
+    // Kuzmin, JCP 257 (2014), Eqs. (71)-(72) in the author manuscript,
+    // https://www.mathematik.tu-dortmund.de/lsiii/cms/papers/Kuzmin2013.pdf#page=21
+    // Store rho*dv and dp/(gamma-1). Both factors are positive and constant
+    // across all directions, so they commute with minmod and maxmod.
+    struct PrimitiveJumps {
+        std::array<T, dimensions> velocity;
+        T kinetic;
+
+        explicit PrimitiveJumps(EulerState const& mean)
+          : kinetic(kZero) {
+            T const inverse = kOne / mean.getDensity();
+            for (int d = 0; d < dimensions; ++d) {
+                velocity[d] = mean[d] * inverse;
+                kinetic += kHalf * sqr(velocity[d]);
+            }
+        }
+
+        EulerState decompose(EulerState const& du) const {
+            EulerState jump;
+            T const rho = du.getDensity();
+            T thermal = du.getEnergy() - kinetic * rho;
+            jump.setDensity(rho);
+            for (int d = 0; d < dimensions; ++d) {
+                jump[d] = du[d] - velocity[d] * rho;
+                thermal -= velocity[d] * jump[d];
+            }
+            jump.setEnergy(thermal);
+            return jump;
+        }
+
+        EulerState recompose(EulerState const& jump) const {
+            EulerState du;
+            T const rho = jump.getDensity();
+            T energy = jump.getEnergy() + kinetic * rho;
+            du.setDensity(rho);
+            for (int d = 0; d < dimensions; ++d) {
+                du[d] = jump[d] + velocity[d] * rho;
+                energy += velocity[d] * jump[d];
+            }
+            du.setEnergy(energy);
+            return du;
+        }
+    };
+
     // Minus acoustic, D-1 shear waves, contact, plus acoustic.
     struct EigensysType {
         Speeds speeds;
@@ -290,7 +336,9 @@ struct EulerState : public std::array<T, 2 + dimensions> {
             b -= u0[d] * delta;
             c -= kHalf * sqr(u0[d]);
         }
-        auto const limitPressure = !((a * theta + b) * theta + c >= kZero);
+        // At an exact pressure zero the root can be one. Signal that lane
+        // as limited so the caller also applies its interior safety margin.
+        auto const limitPressure = !((a * theta + b) * theta + c > kZero);
         if (any_of(limitPressure)) {
             // A valid lane can have a large b whose square would overflow.
             where(!limitPressure, a) = kZero;
@@ -303,7 +351,9 @@ struct EulerState : public std::array<T, 2 + dimensions> {
             where(b < kZero, numerator) = kTwo * c;
             where(b < kZero, denominator) = disc - b;
             where(!limitPressure, denominator) = kOne;
-            where(limitPressure, theta) = numerator / denominator;
+            using std::min;
+            where(limitPressure, theta) = min(numerator / denominator,
+                T(kOne - std::numeric_limits<EleType>::epsilon()));
         }
         return theta;
     }

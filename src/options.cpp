@@ -7,6 +7,7 @@
  */
 
 #include <fstream>
+#include <stdexcept>
 
 #include <hpx/hpx.hpp>
 
@@ -38,6 +39,8 @@ bool processOptions(int argc, char* argv[]) {
     commandOptions.add_options()    //
         ("configFile", po::value<std::string>(&(opts.configFile))->default_value(""),
             "configuration file")    //
+        ("integrator", po::value<std::string>(&opts.integrator)->default_value("rk"),
+            "hydro time integrator (rk or ader)")    //
         ("dualEnergyPressureSwitch",
             po::value<double>(&(opts.dualEnergyPressureSwitch))->default_value(0.001),
             "dual energy pressure switch (default 0.001)")    //
@@ -79,7 +82,11 @@ bool processOptions(int argc, char* argv[]) {
     if (success) {
         po::notify(variableMap);
     }
+    if (opts.integrator != "rk" && opts.integrator != "ader") {
+        throw std::invalid_argument("Expected --integrator=rk or --integrator=ader");
+    }
     SHOW(configFile);
+    SHOW(integrator);
     SHOW(dualEnergyPressureSwitch);
     SHOW(dualEnergyUpdateSwitch);
     SHOW(fluidGamma);
