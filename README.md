@@ -219,6 +219,37 @@ and ended with seven patches and 36,352 active cells. Restarting at step 100
 reproduced the complete patch table and all five final modal fields byte for
 byte across the subsequent regrid.
 
+#### RK subcycling on MrCharlie
+
+[Sod comparisons at 909e9c7](benchmark/results/amr_subcycle_rk_mrcharlie.csv)
+use the same CPU, compiler and single-worker affinity as above. Each pair
+starts on identical refined patches, warms up once and alternates run order
+for three timed repetitions. The comparison excludes initialization and
+I/O. Adaptive pairs check tags every four finest-level steps in both modes.
+Use `--fixed-layout` to omit regridding or `--amr-levels=1` to select a depth.
+
+```sh
+APEX_DISABLE=1 taskset -c 17 ./build/amr_benchmark --hpx:threads=1 \
+  --hpx:use-process-mask --compare-subcycling --gridLength=128 \
+  --final-time=0.005 --repeats=3
+```
+
+| Base → finest width | End time | Synchronized | Subcycled | Density L¹ difference |
+| --- | ---: | ---: | ---: | ---: |
+| 64 → 128 | 0.040 | 3.259 s | 3.383 s | 4.12e−6 |
+| 64 → 256 | 0.012 | 4.062 s | 3.991 s | 4.90e−6 |
+| 128 → 256 | 0.005 | 2.003 s | 1.795 s | 1.05e−6 |
+| 128 → 512 | 0.005 | 9.782 s | 7.150 s | 1.87e−6 |
+
+The 128 → 512 case saved 26.7% of the cell updates. On the smaller
+64 → 128 case, one layout change left less coarse work to skip, and
+subcycling was 3.8% slower. Density differences integrate the absolute
+difference of the two piecewise-constant cell means over their common
+partition. They include differences in CFL histories and final step sizes.
+Absolute mass and energy changes were below 4e−16 across the table.
+In a separate two-level run to time 0.024, restart from cycle 10 matched
+cycle 28 of the uninterrupted run byte for byte in all fields and bounds.
+
 ### Radiation profiles
 
 The streaming front evolves the original slab with the M1 closure and
