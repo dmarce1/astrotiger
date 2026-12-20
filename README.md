@@ -162,6 +162,35 @@ include time integration, tagging and remapping, excluding grid construction,
 initial projection, output and diagnostics. The density error compares cell
 averages on each active cell against the matching area of the 128² solution.
 
+#### MrCharlie measurements
+
+[Raw results](benchmark/results/amr_mrcharlie.csv) for commit `c0ca792`,
+GCC 13.3 Release, Xeon Gold 5118, one HPX worker pinned to CPU 17 with
+`taskset -c 17` and `--hpx:use-process-mask`. The SMT sibling was idle.
+The four timing columns report median elapsed seconds at each end time.
+The first two rows use five measured repeats and the last uses three.
+The static split uses 32×64, 32×24 and 32×40 patches.
+AMR starts at 64² with one refinement level, threshold 0.08 and interval 4.
+
+| End time | Uniform 64² | Static split 64² | Uniform 128² | AMR 64² → 128² | AMR speedup vs 128² | AMR density L1 difference vs 128² |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.012 | 0.129 | 0.129 | 1.538 | 0.751 | 2.05× | 1.03e−17 |
+| 0.040 | 0.489 | 0.489 | 5.543 | 2.996 | 1.85× | 8.32e−12 |
+| 0.125 | 1.608 | 1.612 | 17.606 | 12.446 | 1.41× | 9.74e−10 |
+
+The full Sod evolution used 4,188,160 AMR cell updates versus 4,882,432
+on the fine grid. The adaptive run reached all 16,384 cells by the end, so
+the peak active-cell count was the same. Its mass and energy changes were
+2.08e−16 and 3.36e−16. These measurements compare the two solver paths in
+the same executable. The reference is a numerical solution at the finest
+resolution. Differences in cell averages do not measure error against the
+exact Riemann solution.
+
+A separate 64² run with two refinement levels reached time 0.04 in 190 steps
+and ended with seven patches and 36,352 active cells. Restarting at step 100
+reproduced the complete patch table and all five final modal fields byte for
+byte across the subsequent regrid.
+
 ### Radiation profiles
 
 The streaming front evolves the original slab with the M1 closure and
