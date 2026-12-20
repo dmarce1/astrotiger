@@ -29,12 +29,16 @@ struct Options {
     int gridLength;                     // Cells along each axis.
     size_t particleCount;               // Requested number of particles.
     std::string restart;                // HDF5 checkpoint to resume.
+    int amrLevels = 0;
+    double amrThreshold = 0.08;
+    int regridInterval = 4;
     int checkpointInterval;             // Completed steps per checkpoint, or zero to disable.
 
     void serialize(auto& ar, unsigned) {
         ar & problem & mode & finalTime & order & outputEvery & noOutput & listProblems &
             configFile & dualEnergyPressureSwitch & dualEnergyUpdateSwitch & fluidGamma &
-            gridScale & totalMass & gridLength & particleCount & restart & checkpointInterval;
+            gridScale & totalMass & gridLength & particleCount & restart & checkpointInterval &
+            amrLevels & amrThreshold & regridInterval;
     }
 };
 

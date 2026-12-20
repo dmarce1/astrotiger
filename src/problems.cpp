@@ -102,7 +102,11 @@ void run(Options const& options) {
             request.width < 1) {
             throw std::invalid_argument("Invalid end time, order or grid width");
         }
-        if (!mms && (request.width != p.mesh.width || request.order != p.mesh.order)) {
+        bool const adaptive = options.amrLevels > 0;
+        if (adaptive && p.solve != runHydro) {
+            throw std::invalid_argument("--amr-levels requires a periodic hydro problem");
+        }
+        if (!mms && ((!adaptive && request.width != p.mesh.width) || request.order != p.mesh.order)) {
             throw std::invalid_argument(name + " requires gridLength=" +
                 std::to_string(p.mesh.width) + " and order=" + std::to_string(p.mesh.order));
         }

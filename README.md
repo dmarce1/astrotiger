@@ -76,7 +76,8 @@ for the original Sod prefix. CSV columns `x,E,F` give cell centers and
 cell averages of radiation energy and flux. Each problem uses the unit
 interval in each direction and periodic boundaries except for Marshak.
 
-Only MMS accepts alternative grid widths (8, 16, 32) and orders (1–4).
+MMS accepts grid widths 8, 16, 32 and orders 1–4. Adaptive hydro accepts
+a configurable base width at order 3.
 `--problem=mms` defaults to coupled and accepts `--mode=hydro`,
 `--mode=radiation` or `--mode=coupled`. The standalone `mms_convergence`
 and `radiation_diffusion` executables still run their full parameter sweeps.
@@ -99,6 +100,67 @@ have exponential transitions of width 0.025, pressure 2.5 and a transverse
 perturbation `vy = 0.01 sin(4πx)`. The [Gresho vortex, Springel §8.5](https://arxiv.org/pdf/0901.4107#page=42)
 is centered at (1/2, 1/2). Its azimuthal speed rises to 1 at radius 0.2
 and falls to zero at 0.4. The radial pressure gradient balances rotation.
+
+### Patch-based AMR
+
+Use `--amr-levels=N` for up to N factor-of-two refinements on the periodic
+2D hydro problems. The default of zero retains the original uniform solver.
+For example, the following Sod run starts at 64² and allows local resolution
+up to 256². Use a separate directory for each run to keep output series apart.
+
+```sh
+APEX_DISABLE=1 ./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+  --problem=sod --gridLength=64 --amr-levels=2 --amr-threshold=0.08 \
+  --regrid-interval=4 --output-every=0 --final-time=0.04
+```
+
+- The base width must be a positive multiple of four. The finest width must
+  be at most 32768 for the signed cell indices and padded array sizes.
+- The initial solution is projected on the base grid and then refined. This
+  preserves the deposited Sedov energy and its original physical footprint.
+- At each cell interface, take the larger of the relative density and total
+  energy jumps, with each jump divided by the larger adjacent mean.
+  A jump at least `--amr-threshold` (default 0.08) tags both sides. A jump
+  at least half this value retains existing refinement.
+- `--regrid-interval` defaults to four completed steps. Zero freezes the
+  initial layout. The runtime reports the final number of patches, active
+  cells, finest occupied level and number of layout changes during the run.
+- The current implementation advances patches sequentially on one HPX
+  locality. It uses a common CFL step and retries all patches together.
+  Radiation and MMS continue to use their existing uniform drivers.
+
+[Layout construction](include/amr_layout.hpp) groups tags into 4×4 cell
+tiles, expands by one tile in each direction with periodic wrap, and uses
+[Berger–Rigoutsos clustering](https://amrex-codes.github.io/amrex/docs_html/GridCreation.html)
+with a 70% target fill. Each coarser level includes the entire finer footprint
+and a buffer. Subtracting covered boxes leaves disjoint rectangular patches
+with 2:1 balance across faces and corners. Only active cells store conserved
+variables and Runge–Kutta stages. A fine box can cross coarse patch boundaries.
+
+[Modal transfers](include/amr_transfer.hpp) evaluate the parent Legendre
+polynomial on child coordinates and use its mass-weighted adjoint for
+conservative restriction, following
+[Schaal et al. §§4.2–4.4](https://arxiv.org/pdf/1506.06140#page=8).
+The [exchange plan](include/amr_exchange.hpp) maps limiter neighbors onto
+equal cell volumes and includes corner donors for the dual-energy maximum.
+At every stage the solver limits all patches from the same snapshot.
+Each fine subface gets one HLLC flux per quadrature point. The two cells
+apply opposite lifts of that flux with the coarse subface area included in
+the projection, following the [DG mortar construction, Fig. 1](https://arxiv.org/pdf/2008.10593#page=6).
+The shared flux and common time step enforce conservation at the interface.
+
+Build and run the single-worker Sod comparison with
+
+```sh
+cmake --build build --target amr_benchmark
+APEX_DISABLE=1 ./build/amr_benchmark --hpx:threads=1 --hpx:use-process-mask \
+  --repeats=5 --final-time=0.04
+```
+
+The benchmark rotates method order after a warm-up. The reported medians
+include time integration, tagging and remapping, excluding grid construction,
+initial projection, output and diagnostics. The density error compares cell
+averages on each active cell against the matching area of the 128² solution.
 
 ### Radiation profiles
 
@@ -133,11 +195,17 @@ reference retains its original transport scheme.
 ## Visualization and restart
 
 The Sod driver writes `X.<cycle>.silo` initially and after each completed step.
-Open `X.visit` in VisIt to follow the series. Each snapshot contains one
+Open `X.visit` in VisIt to follow the series. Each uniform snapshot contains one
 rectilinear mesh, the cycle and double-precision simulation time, and one
 zone-centered scalar per DG mode. For example, `rho_0` is the cell mean and
 `rho_1` is the next density coefficient. Higher modes are coefficients of the
 local polynomial. The viewer displays each coefficient separately.
+
+Adaptive snapshots contain a Silo multimesh with one rectilinear block per
+active patch. AMR checkpoints store all modal fields and level-local patch
+bounds. Restarts rebuild the exchange plan and require matching base width,
+maximum level, threshold, regrid interval and dual-energy switches. Uniform
+and adaptive checkpoints use separate formats.
 
 All hydro runs write `<prefix>.<cycle>.chk.h5` every 100 steps and at completion
 by default. The prefix is `X` for Sod and the problem name for other runs.

@@ -1,0 +1,98 @@
+#include <array>
+#include <cstddef>
+
+#include <gtest/gtest.h>
+
+#include "amr_transfer.hpp"
+#include "dg_reference.hpp"
+#include "face.hpp"
+
+namespace {
+
+template <typename Config>
+class AmrTransfer : public Dg<Config> {};
+
+using TransferShapes =
+    testing::Types<Shape<1, 1>, Shape<1, 2>, Shape<1, 3>, Shape<1, 4>, Shape<2, 1>, Shape<2, 2>,
+        Shape<2, 3>, Shape<2, 4>, Shape<3, 1>, Shape<3, 2>, Shape<3, 3>, Shape<3, 4>>;
+TYPED_TEST_SUITE(AmrTransfer, TransferShapes, ShapeName);
+
+TYPED_TEST(AmrTransfer, LegendrePolynomialsAndProjection) {
+    constexpr int D = TypeParam::kDim;
+    constexpr int N = TypeParam::kOrder;
+    auto const powers = referenceModes<D, N>();
+    for (size_t m = 0; m < powers.size(); ++m) {
+        SCOPED_TRACE(m);
+        typename TestFixture::Modes unit{}, recovered{};
+        unit[m] = 1;
+        for (int child = 0; child < (1 << D); ++child) {
+            SCOPED_TRACE(child);
+            auto const fine = amr::prolong<D, N>(unit, child);
+            auto const nodes = dgSynthesize<double, D, N>(fine);
+            auto const contribution = amr::restrictChild<D, N>(fine, child);
+            // Independently project a single fine basis mode onto the parent
+            // using Gauss quadrature on just this child's physical domain.
+            typename TestFixture::Modes expected{};
+            for (size_t q = 0; q < nodes.size(); ++q) {
+                auto const point = TestFixture::point(q);
+                double const value = TestFixture::basis(q, powers[m], false);
+                for (size_t j = 0; j < powers.size(); ++j) {
+                    double basis = 1;
+                    double weight = 1;
+                    for (int d = 0; d < D; ++d) {
+                        double const sign = (child & (1 << d)) ? 1 : -1;
+                        double const x = 0.5 * (point[d].x + sign);
+                        basis *= legendre(powers[j][d], x, false);
+                        weight *= 0.5 * point[d].weight * (powers[j][d] + 0.5);
+                    }
+                    if (j == m) {
+                        EXPECT_NEAR(nodes[q], basis, kTolerance) << "node " << q;
+                    }
+                    expected[j] += weight * value * basis;
+                }
+            }
+            auto const projected = amr::restrictChild<D, N>(unit, child);
+            for (size_t j = 0; j < powers.size(); ++j) {
+                EXPECT_NEAR(projected[j], expected[j], kTolerance) << "mode " << j;
+                recovered[j] += contribution[j];
+            }
+        }
+        EXPECT_EQ(recovered, unit);
+    }
+}
+
+TYPED_TEST(AmrTransfer, MortarTracesAndConservativeLifts) {
+    constexpr int D = TypeParam::kDim;
+    constexpr int N = TypeParam::kOrder;
+    typename TestFixture::Modes cell;
+    for (size_t j = 0; j < cell.size(); ++j) {
+        cell[j] = j + 1;
+    }
+    for (auto face = Face<D>::begin(); face != Face<D>::end(); ++face) {
+        SCOPED_TRACE(int(face));
+        auto const trace = dgTrace<double, D, N>(face, cell);
+        typename TestFixture::FaceModes coarseFlux{};
+        double fineIntegral = 0;
+        for (int subface = 0; subface < (1 << (D - 1)); ++subface) {
+            Child<D> const child(Child<D - 1>(subface), face);
+            auto const fine = amr::prolong<D, N>(cell, child);
+            auto flux = amr::prolong<D - 1, N>(trace, subface);
+            EXPECT_EQ(flux, (dgTrace<double, D, N>(face, fine)));
+            // Give each subface a distinct flux, discontinuous across the seam.
+            for (size_t j = 0; j < flux.size(); ++j) {
+                flux[j] += (subface + 1) * (j + 1);
+            }
+            auto const part = amr::restrictChild<D - 1, N>(flux, subface);
+            for (size_t j = 0; j < flux.size(); ++j) {
+                coarseFlux[j] += part[j];
+            }
+            // The DG lift is scaled by 2/h and integrated over volume h^D.
+            auto const lift = dgLift<double, D, N>(face.flip(), flux);
+            fineIntegral += 4.0 * lift[0] / (1 << D);
+        }
+        auto const lift = dgLift<double, D, N>(face, coarseFlux);
+        EXPECT_EQ(2 * lift[0], fineIntegral);
+    }
+}
+
+}    // namespace

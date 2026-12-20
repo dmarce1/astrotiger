@@ -1,0 +1,90 @@
+// Dyadic transfer of total-degree Legendre modes on cells and faces.
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <utility>
+
+#include "dg/dg_tables.hpp"
+
+namespace amr {
+namespace detail {
+
+    template <int D, int N, bool restrictToParent, typename T>
+    constexpr auto transfer(std::array<T, kModeSize<D, N>> modes, int const child) {
+        static_assert(D >= 0 && D <= 3 && N >= 1 && N <= 4);
+        assert(child >= 0 && child < (1 << D));
+        if constexpr (D > 0 && N > 1) {
+            // Sweep one axis at a time. Each line starts at a mode of degree zero
+            // in this axis. The generated derivative pairs give successive powers.
+            constexpr int kLower = kDerivativeSize<D, N>;
+            auto const line = [&]<int index>() {
+                constexpr int axis = index / kLower;
+                constexpr int base = index % kLower;
+                constexpr auto const& pairs = DgModeTable<double, D, N>::pairs[axis];
+                if constexpr (std::ranges::none_of(pairs, [](auto p) { return p.high == base; })) {
+                    constexpr int linear = pairs[base].high;
+                    T const sign((child & (1 << axis)) ? 1 : -1);
+                    auto& a = modes[base];
+                    auto& b = modes[linear];
+                    if constexpr (restrictToParent) {
+                        // Mass adjoint with diagonal Legendre weights 1/(2k+1).
+                        if constexpr (linear < kLower) {
+                            constexpr int quadratic = pairs[linear].high;
+                            auto& c = modes[quadratic];
+                            if constexpr (quadratic < kLower) {
+                                auto& d = modes[pairs[quadratic].high];
+                                d = (d + 7 * (b + sign * (c - a))) * 0.125f;
+                            }
+                            c = (c + 5 * sign * b) * 0.25f;
+                        }
+                        b = (b + 3 * sign * a) * 0.5f;
+                    } else {
+                        // Expand P_k((x + sign)/2) in P_j(x), k = 0,...,3.
+                        a += 0.5f * sign * b;
+                        b *= 0.5f;
+                        if constexpr (linear < kLower) {
+                            constexpr int quadratic = pairs[linear].high;
+                            auto& c = modes[quadratic];
+                            b += 0.75f * sign * c;
+                            c *= 0.25f;
+                            if constexpr (quadratic < kLower) {
+                                auto& d = modes[pairs[quadratic].high];
+                                d *= 0.125f;
+                                a -= sign * d;
+                                b += 3 * d;
+                                c += 5 * sign * d;
+                            }
+                        }
+                    }
+                }
+            };
+            [&]<int... i>(std::integer_sequence<int, i...>) {
+                (line.template operator()<i>(), ...);
+            }(std::make_integer_sequence<int, D * kLower>{});
+        }
+        if constexpr (restrictToParent && D > 0) {
+            for (auto& value : modes) {
+                value *= 1.0f / (1 << D);
+            }
+        }
+        return modes;
+    }
+
+}    // namespace detail
+
+// Child bit d selects the upper half of axis d when set.
+template <int D, int N, typename T>
+constexpr auto prolong(std::array<T, kModeSize<D, N>> const& parent, int const child) {
+    return detail::transfer<D, N, false>(parent, child);
+}
+
+// Sum these contributions over all children for the parent L2 projection.
+// The same 2^-D Jacobian weights the subfaces of a D-dimensional mortar.
+template <int D, int N, typename T>
+constexpr auto restrictChild(std::array<T, kModeSize<D, N>> const& childModes, int const child) {
+    return detail::transfer<D, N, true>(childModes, child);
+}
+
+}    // namespace amr

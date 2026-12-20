@@ -213,6 +213,13 @@ add_executable(dg_constants_benchmark EXCLUDE_FROM_ALL benchmark/dg_constants.cp
 target_link_libraries(dg_constants_benchmark PRIVATE dg_transforms)
 target_compile_options(dg_constants_benchmark PRIVATE -ffp-contract=off -ffunction-sections -fdata-sections)
 
+add_library(amr_hydro STATIC src/amr_hydro.cpp)
+target_link_libraries(amr_hydro PUBLIC dg_transforms HPX::hpx grid_io)
+target_compile_options(amr_hydro PRIVATE ${CXX_FLAGS}
+  $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+add_executable(amr_benchmark EXCLUDE_FROM_ALL benchmark/amr_benchmark.cpp src/util.cpp)
+target_link_libraries(amr_benchmark PRIVATE amr_hydro ${ASTROTIGER_STACKTRACE_LIBRARY})
+
 add_executable(subgrid_benchmark EXCLUDE_FROM_ALL benchmark/subgrid_benchmark.cpp src/util.cpp)
 target_compile_options(subgrid_benchmark PRIVATE ${CXX_FLAGS})
 target_link_libraries(subgrid_benchmark PRIVATE dg_transforms HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
@@ -246,6 +253,7 @@ endif()
 add_hpx_executable(
   astrotiger
   DEPENDENCIES
+    amr_hydro
     dg_transforms
     grid_io
     ${ASTROTIGER_STACKTRACE_LIBRARY}
@@ -287,6 +295,12 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.Unknown Problems.InvalidTime PROPERTIES WILL_FAIL TRUE)
   problem_test(Default --final-time=0.001)
   set_tests_properties(Problems.Default PROPERTIES PASS_REGULAR_EXPRESSION "problem=sod")
+  problem_test(AmrSod --problem=sod --amr-levels=1 --final-time=0.003 --regrid-interval=1)
+  set_tests_properties(Problems.AmrSod PROPERTIES PASS_REGULAR_EXPRESSION "finest_level=1")
+  problem_test(AmrBlast --problem=sedov --amr-levels=2 --gridLength=32 --final-time=0.0001)
+  problem_test(AmrUnsupported --problem=radiation-front --amr-levels=1)
+  problem_test(AmrBadWidth --problem=sod --amr-levels=1 --gridLength=33)
+  set_tests_properties(Problems.AmrUnsupported Problems.AmrBadWidth PROPERTIES WILL_FAIL TRUE)
   problem_test(Sedov --problem=sedov)
   problem_test(KelvinHelmholtz --problem=kelvin-helmholtz --final-time=0.005)
   problem_test(Gresho --problem=gresho --final-time=0.005)
@@ -309,12 +323,16 @@ if(BUILD_TESTING)
     COMMAND radiation_diffusion --quick --hpx:bind=none)
   set_tests_properties(Radiation.ThickDiffusion PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   add_executable(dg_tests
+    tests/test_amr_transfer.cpp
     tests/test_dg.cpp
     tests/test_dg_basis.cpp
     tests/test_dg_lobatto.cpp
   )
   target_compile_options(dg_tests PRIVATE -ffp-contract=off)
   add_executable(astrotiger_tests
+    tests/test_amr_hydro.cpp
+    tests/test_amr_io.cpp
+    tests/test_amr_layout.cpp
     tests/test_box.cpp
     tests/test_indices.cpp
     tests/test_grid.cpp
@@ -330,7 +348,7 @@ if(BUILD_TESTING)
     src/random.cpp
     src/constants.cpp
   )
-  target_link_libraries(astrotiger_tests PRIVATE HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
+  target_link_libraries(astrotiger_tests PRIVATE amr_hydro HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
   if(ASTROTIGER_BUILD_MMS)
     target_sources(astrotiger_tests PRIVATE tests/test_mms.cpp tests/test_imex.cpp)
     target_link_libraries(astrotiger_tests PRIVATE mms_problem)
