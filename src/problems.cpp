@@ -21,7 +21,10 @@ namespace {
         if (run.order > 4 || (run.width != 8 && run.width != 16 && run.width != 32)) {
             throw std::invalid_argument("MMS requires order 1-4 and gridLength 8, 16 or 32");
         }
-        auto const result = solvers[run.order - 1](mms::Profile{}, mode, run.width, run.finalTime);
+        auto const integrator =
+            run.integrator == "ader" ? mms::Integrator::ader : mms::Integrator::rk;
+        auto const result =
+            solvers[run.order - 1](mms::Profile{}, mode, run.width, run.finalTime, integrator, 0.8);
         double error = 0, reference = 0;
         for (int f = 0; f < 9; ++f) {
             error = std::hypot(error, result.norms.l2[f]);
@@ -74,7 +77,9 @@ void run(Options const& options) {
     std::string name = options.problem;
     std::replace(name.begin(), name.end(), '-', '_');
     if (name == "mms") {
-        name += "_" + (options.mode.empty() ? std::string("coupled") : options.mode);
+        name += "_";
+        name += options.mode.empty() ? (options.integrator == "ader" ? "hydro" : "coupled") :
+                                       options.mode;
     } else if (!options.mode.empty()) {
         throw std::invalid_argument("--mode requires --problem=mms");
     }
@@ -97,16 +102,20 @@ void run(Options const& options) {
         Run const request{p.name, options.finalTime ? options.finalTime : p.finalTime,
             options.gridLength ? options.gridLength : p.mesh.width,
             options.order ? options.order : p.mesh.order, !options.noOutput, options.outputEvery,
-            options.restart, options.checkpointInterval};
+            options.restart, options.checkpointInterval, options.integrator};
         if (!std::isfinite(request.finalTime) || request.finalTime <= 0 || request.order < 1 ||
             request.width < 1) {
             throw std::invalid_argument("Invalid end time, order or grid width");
+        }
+        if (options.integrator == "ader" && p.solve != runHydro && name != "mms_hydro") {
+            throw std::invalid_argument("--integrator=ader requires hydrodynamics");
         }
         bool const adaptive = options.amrLevels > 0;
         if (adaptive && p.solve != runHydro) {
             throw std::invalid_argument("--amr-levels requires a periodic hydro problem");
         }
-        if (!mms && ((!adaptive && request.width != p.mesh.width) || request.order != p.mesh.order)) {
+        if (!mms &&
+            ((!adaptive && request.width != p.mesh.width) || request.order != p.mesh.order)) {
             throw std::invalid_argument(name + " requires gridLength=" +
                 std::to_string(p.mesh.width) + " and order=" + std::to_string(p.mesh.order));
         }
@@ -116,8 +125,8 @@ void run(Options const& options) {
         if (p.solve != runHydro && request.outputEvery) {
             throw std::invalid_argument("--output-every is supported for hydro snapshots only");
         }
-        std::printf("problem=%s final_time=%.12g width=%d order=%d\n", p.name, request.finalTime,
-            request.width, request.order);
+        std::printf("problem=%s final_time=%.12g width=%d order=%d integrator=%s\n", p.name,
+            request.finalTime, request.width, request.order, options.integrator.c_str());
         p.solve(request);
         return;
     }

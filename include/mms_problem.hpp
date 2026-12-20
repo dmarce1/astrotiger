@@ -15,6 +15,7 @@ inline constexpr double kEmission = 1.0;
 inline constexpr double kGamma = 5.0 / 3;
 
 Fields conserved(Sample const& sample);
+std::array<double, 6> hydroForcing(Sample const& sample);    // mx, my, mz, rho, Eg, tau
 Fields forcing(Sample const& sample, bool coupled, double* tauSource = nullptr);
 
 class ImplicitExchange {

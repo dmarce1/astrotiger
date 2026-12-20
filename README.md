@@ -31,8 +31,8 @@ The tests check total-degree kernels for orders 1–4 in one through four
 dimensions using independent Legendre polynomials and Gauss nodes, including
 mixed modes, weak derivatives, face traces, lifts,
 constant flux cancellation, basis conversions and Lobatto face indexing.
-The subgrid tests also exercise HPX boundary exchanges, limiting and
-Runge–Kutta stepping.
+The subgrid tests exercise HPX boundary exchanges and limiting with both
+Runge–Kutta and ADER stepping.
 
 CTest uses an installed GoogleTest package or downloads the pinned release.
 For an offline build, set `FETCHCONTENT_SOURCE_DIR_GOOGLETEST` to a GoogleTest
@@ -86,7 +86,8 @@ each request once, before the numerical loop.
 
 ### Hydrodynamics
 
-All four problems use the HLLC Euler solver with γ = 5/3. Sod places the
+All four problems support both `--integrator=rk` (default) and
+`--integrator=ader`. They use the HLLC Euler solver with γ = 5/3. Sod places the
 two jumps at x = 1/4 and 3/4. The cylindrical Sedov blast follows
 [Bauer §6.6.3](https://www.imprs-hd.mpg.de/66114/thesis_bauer.pdf#page=140).
 Four central cells share unit excess energy in a gas at rest with density
@@ -134,7 +135,8 @@ tiles, expands by one tile in each direction with periodic wrap, and uses
 with a 70% target fill. Each coarser level includes the entire finer footprint
 and a buffer. Subtracting covered boxes leaves disjoint rectangular patches
 with 2:1 balance across faces and corners. Only active cells store conserved
-variables and Runge–Kutta stages. A fine box can cross coarse patch boundaries.
+variables and either Runge–Kutta stages or the ADER predictor. A fine box
+can cross coarse patch boundaries.
 
 [Modal transfers](include/amr_transfer.hpp) evaluate the parent Legendre
 polynomial on child coordinates and use its mass-weighted adjoint for
@@ -142,7 +144,7 @@ conservative restriction, following
 [Schaal et al. §§4.2–4.4](https://arxiv.org/pdf/1506.06140#page=8).
 The [exchange plan](include/amr_exchange.hpp) maps limiter neighbors onto
 equal cell volumes and includes corner donors for the dual-energy maximum.
-At every stage the solver limits all patches from the same snapshot.
+At each stage the solver limits the participating patches from the same snapshot.
 Each fine subface gets one HLLC flux per quadrature point. The two cells
 apply opposite lifts of that flux with the coarse subface area included in
 the projection, following the [DG mortar construction, Fig. 1](https://arxiv.org/pdf/2008.10593#page=6).
@@ -172,8 +174,29 @@ traces, and inverse stage scaling for the fine data needed by the coarse
 predictor. It limits predicted traces for positivity. Each mixed subface
 accumulates all modal fluxes from both fine steps with the RK weights.
 The coarse update replaces its provisional contributions with this integral
-before applying the final limiter. Only patches taking multiple steps need
-an extra rollback snapshot.
+before applying the final limiter. RK needs an extra rollback snapshot
+only for patches taking multiple steps.
+
+ADER follows the [space-time AMR approach of Zanotti, Fambri and Dumbser](https://arxiv.org/abs/1504.07458).
+A parent keeps its local prediction until both child steps finish.
+For synchronized stepping the [face projection](include/amr_transfer.hpp)
+bisects the tangential axis only. With subcycling it bisects time as well.
+At each space-time mortar the solver projects one HLLC flux, retains the
+time-average modes and adds the two opposite lifts to the pending solutions
+with the fine step duration. This directly sums both half-step contributions
+on the coarse side. The limiter and entropy update read the waiting
+parent's midpoint polynomial. ADER retains one original solution per patch
+for retry and reuses its prediction buffers after synchronization.
+
+The following commands compare the same spatial refinement settings.
+Both check tags every four fine steps while all three levels are active.
+
+```sh
+./build/astrotiger --problem=sod --integrator=ader --gridLength=64 --amr-levels=2 \
+  --regrid-interval=4 --final-time=0.024 --no-output
+./build/astrotiger --problem=sod --integrator=ader --gridLength=64 --amr-levels=2 \
+  --amr-subcycle --regrid-interval=1 --final-time=0.024 --no-output
+```
 
 #### Comparing solvers
 
@@ -322,7 +345,142 @@ matching metadata, field names, data types and dataset dimensions. Euler
 checkpoints from before the addition of `tau` lack this field and cannot
 be restarted with the dual-energy solver. Checkpoints made with Gauss–Legendre
 transport also fail the quadrature check. The next step recomputes the CFL
-timestep and Runge–Kutta work arrays.
+timestep and all integrator work arrays. Repeat the time integrator and
+subcycling flags on restart to reproduce the same evolution.
+
+## ADER-DG for Euler hydrodynamics
+
+The periodic hydro drivers and the manufactured solution study accept
+`--integrator=ader`. The default is `--integrator=rk`. ADER selects hydro
+when the study mode is omitted and rejects radiation and coupled modes.
+
+```sh
+APEX_DISABLE=1 ./build/astrotiger --integrator=ader --hpx:use-process-mask
+APEX_DISABLE=1 ./build/mms_convergence --integrator=ader --mode=hydro --fields --check --hpx:use-process-mask > ader.csv
+```
+
+Use `Ader` as the integrator type of `HyperSubgrid` and call
+`grid.aderStep(dt)` once per step. For order `N`, `grid.beginStep()` returns
+a reference timestep of `dx / ((2N - 1) sum_d max |lambda_d|)` for ADER.
+Choose a [CFL factor](benchmark/hydro_comparison.md#timestep-selection)
+appropriate to the flow. Call `grid.applyLimiter()` after projection.
+The hydro study defaults to a factor of 0.8 and clips the last step to
+the time remaining.
+
+### Local space-time prediction
+
+[The predictor](include/ader.hpp) stores Legendre modes. Quadrature values
+are temporary and local to a SIMD pack. For 3D hydro the generated 4D
+kernels use coordinates `(time, x, y, z)` on the reference cube. At order
+four the default total-degree basis holds 35 space-time modes per field,
+evaluated at 625 Gauss–Lobatto points. Each space-time face has 20 modes
+and 125 such points. The 2D Sod run uses three axes including time.
+Both integrators initialize spatial modes by Gauss–Legendre projection.
+They use Gauss–Lobatto for evolution, including time in the ADER predictor.
+
+Let $\Pi$ denote quadrature projection onto the chosen space-time basis
+and $J$ the time integral from $-1$ to $\tau$ with the upwind DG initial
+condition. For homogeneous flow, start with $q^0=U^n$ and
+take $N-1$ Picard sweeps for degree $N-1$. With a prescribed source $S$,
+the initial guess also includes the projected source integral. Each sweep computes
+
+$$
+q^{k+1}=U^n+J\left[
+  \frac{\Delta t}{2}\Pi S
+  -\frac{\Delta t}{\Delta x}\sum_d
+    \partial_{\xi_d}\Pi F_d(q^k)
+\right].
+$$
+
+Each cell evaluates Euler fluxes at quadrature points, projects them,
+then differentiates the flux modes directly. No neighbor data enter this
+solve. For $j>0$, $J P_j=(P_{j+1}-P_{j-1})/(2j+1)$, and $J P_0=P_0+P_1$.
+When the next time mode is outside the space, replacing $P_{j+1}$ by
+$P_j$ preserves the endpoint at $+1$ and all moments through degree $j-1$.
+This implements the weak time equation without a dense matrix solve.
+The sweep count targets the discretization order and does not impose a
+nonlinear residual tolerance.
+
+### Conservative correction
+
+[The corrector](include/hyper_subgrid.hpp) combines the weak volume
+derivative with a single numerical flux per periodic interface. It
+evaluates both traces at the same space-time face nodes, solves the
+Riemann problem at each node, and projects the resulting flux. Keeping
+time degree zero integrates the flux over the step after multiplication
+by $\Delta t$. Both cells use that same flux with opposite signs. The
+limiter reuses the space-time storage after all faces have been updated.
+
+A bound using $|P_j|\leq 1$ first checks predicted density, total energy
+and entropy tracer. If inconclusive, the solver checks the space-time
+Bernstein coefficients. This covers intermediate nodes on the fine side
+of an AMR interface. It scales troubled predictions toward the original
+cell mean before evaluating fluxes. The spatial limiter then acts on
+the corrected modes.
+
+The method follows the local Picard predictor and one-step corrector in
+[Dumbser et al., equations 5 and 11](https://www.mdpi.com/2075-1680/7/3/63).
+The predictor check adapts the quadrature-based scaling in
+[Felton et al., Algorithm 1](https://arxiv.org/pdf/1806.06756#page=17) to
+the dual-energy positivity conditions.
+
+### Hierarchical limiter
+
+The hydro study, periodic shock tube and source-free benchmark use the
+[spatial limiter](include/hyper_subgrid.hpp) after initial projection.
+RK limits the state used for each stage and the final combination.
+ADER checks positivity inside the predictor and limits the spatial
+polynomial after the conservative correction. Order one has no spatial
+moments to limit.
+
+For each cell and primitive component, start at the highest total degree.
+If **any** coefficient of degree $n$ changes beyond roundoff, test **all** coefficients
+of degree $n-1$. For example, changing $xy$ at third order triggers both
+slope tests. An unchanged group stops descent for that component, including
+an entirely zero group. The limiter applies the correction to the current
+mode, but descends only when its magnitude exceeds machine epsilon times
+the original mode magnitude. This prevents a one-ulp change on a previously
+limited bound from triggering a slope correction at a patch edge. The
+constant mode is always preserved.
+
+[Rossmanith, slide 16](https://faculty.sites.iastate.edu/rossmani/files/inline-files/lecture5.pdf#page=18)
+shows the quadratic grouping and five-input mixed minmod.
+[Gryngarten, Smith and Menon, Appendix A, Eqs. 54–55](https://msp.org/camcos/2012/7-2/camcos-v7-n2-p01-s.pdf#page=40)
+give the multidimensional bounds for tensor-product elements. The total-degree
+grouping at higher orders extends the quadratic rule.
+
+[Primitive jumps](include/euler_state.hpp) use one linearization at the
+central mean for all axes. For mean velocity $u$, the components are
+$\delta\rho$, $\rho\,\delta u=\delta m-u\,\delta\rho$ and
+$\delta(E-K)=\delta E-u\cdot\delta m+|u|^2\delta\rho/2$.
+The entropy tracer jump is an independent component, including when
+the pressure switch selects the tracer.
+Positive component scales commute with minmod and maxmod. See
+[Kuzmin, equations 71–72](https://www.mathematik.tu-dortmund.de/lsiii/cms/papers/Kuzmin2013.pdf#page=21)
+for the velocity transform. All stencils read the original polynomials.
+
+For each axis $d$ with $k=\alpha_d>0$, take $a$ from mode $\alpha$ and $b$
+from $\alpha-e_d$. With neighbors $-$ and $+$ along that axis, form
+$L_d=(b-b_-)/(2k-1)$ and $R_d=(b_+-b)/(2k-1)$. Combine all axes
+in one minmod for the [ordinary moment bounds](https://www.sciencedirect.com/science/article/pii/0168927494900299)
+and another for the [Burbeau, Sagaut and Bruneau face bounds, Eqs. 14–24](https://congress2.cimne.com/eccomas/proceedings/eccomas2000/pdf/93.pdf#page=8).
+For $xy$, these are
+
+$$
+M=\operatorname{minmod}(a,L_x,R_x,L_y,R_y),\qquad
+F=\operatorname{minmod}(a,L_x-a_{x-},R_x-a_{x+},L_y-a_{y-},R_y-a_{y+}).
+$$
+
+The $x$ differences use neighboring $y$ modes and vice versa. For $xyz$
+each candidate has seven inputs from the central mode and the six
+neighbors, using $yz$, $xz$ and $xy$ as lower modes. Apply the BSB
+relaxation **once** by retaining the larger magnitude of $M$ and $F$
+with the original sign. Transform the change back to conserved variables.
+
+A final rescaling about the mean enforces positivity throughout the cell.
+The [MrCharlie comparison](benchmark/hydro_comparison.md#total-degree-groups)
+shows that the grouped limiter can clip slopes in the smooth manufactured
+solution even though the off-center quadratic extrema tests pass.
 
 ## Time-dependent manufactured solution
 
@@ -334,12 +492,22 @@ Gauss–Legendre points.
 The [refinement results](benchmark/results/mms_convergence.csv) use the same
 periodic Fourier profile on 8³, 16³ and 32³ cells of the unit cube. FFTW3
 generates the space-time coefficients once from seed 519. The forcing uses
-analytic derivatives evaluated at each Runge–Kutta stage. The smooth problem
-uses total-degree DG, matching time order, CFL factor 0.8 and no shock limiter.
+analytic derivatives evaluated at each Runge–Kutta stage or at the
+space-time quadrature points for ADER. The study uses total-degree DG,
+matching time order and a default CFL factor of 0.8. Only the hydro
+study uses the new spatial limiter. The radiation and coupled studies
+retain their previous stage policies.
 
 ```sh
 APEX_DISABLE=1 ./build/mms_convergence --fields --check --hpx:bind=none > mms.csv
 ```
+
+Use `--filter=original` (default) or `--filter=wide` to choose the cosine taper.
+The wider filter allows two spatial cycles per axis with unchanged temporal
+bandwidth. It keeps the original phases on shared frequencies and matches
+each primitive field's mean and RMS fluctuation over a full space-time period.
+The [MrCharlie comparison](benchmark/hydro_comparison.md) reports errors
+for both filters, RK and ADER timings, peak memory and timestep checks.
 
 Use `--mode=hydro`, `--mode=radiation` or `--mode=coupled` and `--order=1`
 through `--order=4` to select cases. Hydro and radiation share a single
@@ -366,8 +534,8 @@ does not establish accuracy in the optically thick diffusion limit.
 Errors compare the reconstructed polynomial with the exact solution at
 five independent Gauss–Legendre points per axis after evolution. The aggregate relative L2 norm
 divides the Euclidean norm of all field errors by that of the exact fields,
-with both squared norms integrated over the cube. The table gives
-`log2(error16 / error32)` at time 0.05. The optional `--check` flag requires
+with both squared norms integrated over the cube. The two historical tables below give
+`log2(error16 / error32)` at time 0.05 with Gauss–Legendre evolution. The optional `--check` flag requires
 each aggregate L2 rate to reach at least the requested order minus 0.5.
 
 | Order | Hydro | Radiation | Coupled |
@@ -376,6 +544,18 @@ each aggregate L2 rate to reach at least the requested order minus 0.5.
 | 2 | 1.887 | 1.950 | 1.913 |
 | 3 | 2.887 | 2.999 | 2.938 |
 | 4 | 3.883 | 4.013 | 3.944 |
+
+The earlier [Gauss–Legendre hydro ADER results](benchmark/results/mms_hydro_ader.csv) use the same
+initial data, forcing, grids and error quadrature as the Runge–Kutta runs.
+The fourth-order Runge–Kutta step uses a ten-stage stability factor of six.
+ADER uses a factor of one at every order.
+
+| Order | ADER steps at 32³ | Relative L2 at 32³ | L2 rate from 16³ to 32³ |
+| ---: | ---: | ---: | ---: |
+| 1 | 8 | 1.4721e-3 | 0.991 |
+| 2 | 23 | 6.0216e-5 | 1.878 |
+| 3 | 38 | 1.4318e-6 | 2.879 |
+| 4 | 53 | 3.3499e-8 | 3.888 |
 
 ## M1 interface flux
 
@@ -459,11 +639,11 @@ The two existing switches control separate decisions.
 
 * `--dualEnergyPressureSwitch=0.001` selects `p = (gamma - 1) tau^gamma`
   when `r <= dualEnergyPressureSwitch * eg`. Otherwise the pressure is
-  `(gamma - 1) r`. Fluxes, signal speeds and characteristic limiting use
+  `(gamma - 1) r`. Fluxes and signal speeds use
   this same choice independently at each state.
 * `--dualEnergyUpdateSwitch=0.1` replaces the advected tracer with
   `r^(1/gamma)` where `r > dualEnergyUpdateSwitch * Emax` at the end of
-  the full Runge–Kutta step. The DG solver uses the maximum of the local
+  each accepted local step. The DG solver uses the maximum of the local
   nodal energy and the cell means in the periodic `3^D` neighborhood,
   including the center, edges and corners. It projects the resulting nodal
   tracer onto the DG basis. This step leaves all gas energy modes intact.
@@ -476,7 +656,7 @@ recovered pressure at a point. The energy branch uses a positive residual
 and the tracer branch uses the positive quantity `tau^gamma`. Requiring
 `r > 0` everywhere would interfere with the tracer in cold, fast flow.
 
-After characteristic limiting, compute the [minimum Bernstein coefficient](#minimum-only-bernstein-kernels)
+After moment limiting, compute the [minimum Bernstein coefficient](#minimum-only-bernstein-kernels)
 of each of these three scalar polynomials. For DG order `N` the
 Bernstein degree is `N-1` per axis, giving `N^D` controls in
 `D` dimensions. The basis is nonnegative and sums to one, so each polynomial
@@ -491,15 +671,21 @@ Legendre modes of every hydro field, including momentum, by the smallest
 of the three factors. This preserves the averages and moves each control
 toward its field mean by the same fraction
 ([Zhang & Shu, §2](https://www.math.purdue.edu/~zhan1966/research/paper/euler.pdf#page=12)).
+For a spatial density bound below its margin, set `theta = 0` to retain
+only the cell mean. Scaling density down to the margin while retaining
+finite momentum generated extreme velocities in the Sedov blast. This
+local fallback uses the flat expansion discussed by
+[Cernetic et al., §3.1](https://arxiv.org/pdf/2401.06841#page=5).
+Their §3.2 discusses the velocity problem. The Bernstein threshold here
+is specific to AstroTiger.
 After entropy synchronization, apply the Bernstein bound to the projected
 tracer alone, using its new mean. Output includes `tau_0`, `tau_1`, etc.
 
 The hydro driver calls `applyLimiter()` after initialization and
 `advanceHydro(time, finalTime)` for each step. The latter returns the
-accepted step size. An invalid initial mean is an error. If an RK stage
-or the final combination produces a nonpositive mean, restart from the
-saved state with half the time step. This also covers order 1. The smooth
-manufactured solution bypasses characteristic limiting and keeps the M1 checks.
+accepted step size. An invalid initial mean is an error. If an RK stage or a corrected
+solution produces a nonpositive mean, restart from the saved state with
+half the time step. This also covers order 1.
 
 ### Whole-cell M1 realizability
 
@@ -714,7 +900,7 @@ With `Table = DgModeTable<T,D,N,degree>`, entry `j` corresponds to
 the lower powers `p` at volume index `Table::lowIndex(axis,j)`.
 `Table::pairs[axis][j]` gives the volume index `high` of `p + e_axis` and
 the limiter factor `slopeFactor = 1 / (2 * p[axis] + 1)`.
-`Table::directionCount[high]` counts nonzero powers for the limiter average.
+`Table::directionCount[high]` counts the axes that can constrain a moment.
 
 The `InPlace` calls take a mutable `std::array` and return a reference to
 that same array. Bind the result with `auto&` or `auto const&` to avoid copying
@@ -894,7 +1080,8 @@ across planes. Modal trace and lift are independent of quadrature.
 
 For Euler and M1 radiation, build the eigensystem once from the cell mean
 for each axis. Both maps operate on jumps and reuse the coefficients held
-by the returned object. The limiter applies the maps to each mode in turn.
+by the returned object. The M1 limiter applies these maps to each mode.
+Hydro uses the common primitive basis described above.
 
 ```cpp
 auto const system = mean.eigenSystem(axis);
@@ -945,11 +1132,16 @@ to a SIMD pack. Each field and mode has a contiguous array of cells.
 `forEachSimd` restarts at native width on each row, with scalar cells
 for any remainder.
 
-The limiter packs the lower modes for each axis in derivative order before
-exchanging ghost layers. A Runge–Kutta increment buffer holds directional
-limiter sums until the flux update overwrites them. HLLC uses the same
-sign-bit decisions for scalars and packs, including a contact speed of
-negative zero.
+The solver computes nodal values, primitive jumps, positivity limits,
+Euler fluxes and DG contributions within each pack. Outside the limiter,
+it loads modal data one field at a time. Traces go directly into the face
+node array, where synthesis expands them in place. The Riemann flux
+overwrites each consumed left face state. Analysis then projects those
+fluxes in place. Both neighboring cells share the resulting modal flux.
+The volume flux array doubles as the weak derivative workspace. A Runge–Kutta
+increment buffer holds the conserved limiter corrections until the flux update
+overwrites them. HLLC uses the same sign-bit decisions for scalars and packs, including
+a contact speed of negative zero.
 
 ## Full-step benchmark
 

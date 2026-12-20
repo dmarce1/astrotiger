@@ -28,6 +28,7 @@ bool processOptions(int argc, char* argv[]) {
             "initial data and evolution (see --list-problems)")
         ("list-problems", po::bool_switch(&opts.listProblems), "list the available problems and exit")
         ("mode", po::value<std::string>(&opts.mode), "MMS mode (hydro, radiation, coupled)")
+        ("integrator", po::value<std::string>(&opts.integrator), "hydro time integrator (rk or ader)")
         ("final-time", po::value<double>(&opts.finalTime), "positive end time (problem default if omitted)")
         ("order", po::value<int>(&opts.order), "DG order (MMS supports 1-4)")
         ("no-output", po::bool_switch(&opts.noOutput), "skip solution files")
@@ -83,6 +84,9 @@ bool processOptions(int argc, char* argv[]) {
             std::isfinite(opts.dualEnergyPressureSwitch) &&
             std::isfinite(opts.dualEnergyUpdateSwitch))) {
         throw std::invalid_argument("Dual energy switches must be finite and nonnegative");
+    }
+    if (opts.integrator != "rk" && opts.integrator != "ader") {
+        throw std::invalid_argument("Expected --integrator=rk or --integrator=ader");
     }
     if (opts.amrLevels < 0 || opts.regridInterval < 0 ||
         !(opts.amrThreshold > 0 && std::isfinite(opts.amrThreshold))) {

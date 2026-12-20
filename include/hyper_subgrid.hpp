@@ -11,10 +11,12 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <valarray>
 
 #include <hpx/future.hpp>
 
+#include "ader.hpp"
 #include "box.hpp"
 #include "checkpoint.hpp"
 #include "container_arithmetic.hpp"
@@ -34,7 +36,8 @@ inline V minmod(V const& a, V const& b) {
 }
 
 namespace amr {
-class Hydro;
+template <typename>
+class HydroImpl;
 }
 
 // The uniform drivers keep their compile-time extents. Width zero selects a
@@ -49,13 +52,12 @@ struct SubgridShape<dimensions, 0> {
     Box<dimensions, int> interior;
 };
 
-inline constexpr auto kSolverQuadrature = Quadrature::gaussLobatto;
-
 template <typename Scalar, int dimensionCount, int interiorWidth, int modeCount,
     typename Integrator, template <typename, int> typename StateTemplate,
     Degree degree = Degree::total>
 struct HyperSubgrid : private SubgridShape<dimensionCount, interiorWidth> {
-    friend class amr::Hydro;
+    template <typename>
+    friend class amr::HydroImpl;
     using Type = Scalar;
     using RungeKutta = Integrator;
     template <typename T>
@@ -65,6 +67,9 @@ struct HyperSubgrid : private SubgridShape<dimensionCount, interiorWidth> {
     static constexpr int kModeCount = modeCount;
 
 private:
+    static constexpr bool kAder = std::is_same_v<Integrator, Ader>;
+    static constexpr bool kHydro = requires { typename State<Type>::PrimitiveJumps; };
+    static_assert(!kAder || kHydro, "ADER is available only for Euler hydrodynamics");
     static constexpr bool kM1 = requires { requires State<Type>::kM1; };
     static constexpr Type kZero = Type(0);
     static constexpr Type kOne = Type(1);
@@ -149,13 +154,25 @@ private:
     Type cellWidth_;      // Physical width of one cell.
     Subgrid np1State_;    // Current stage or completed step.
     Subgrid nState_;      // Cell modes at the beginning of the step.
-    std::array<Subgrid, kRkStageCount>
+    // An active ADER cell keeps one polynomial through the face corrector.
+    // Once the level completes, reuse the storage for limiter corrections.
+    using SpaceTime = State<std::array<std::valarray<Type>,
+        kModeSize<kDimensionCount + 1, kModeCount, degree>>>;
+    [[no_unique_address]] std::conditional_t<kAder, SpaceTime, std::array<Type, 0>> spaceTime_;
+    [[no_unique_address]] std::array<Subgrid, kRkStageCount>
         stageStates_;    // Time increments for each Runge–Kutta stage.
     [[no_unique_address]] std::array<BndHandle, interiorWidth ? kFaceCount : 0> bndHandles_;
 
     void allocate() {
         np1State_ = createSubgrid(interior.volume());
         nState_ = createSubgrid(interior.volume());
+        if constexpr (kAder) {
+            for (auto& field : spaceTime_) {
+                for (auto& mode : field) {
+                    mode.resize(interior.volume());
+                }
+            }
+        }
         for (auto& stage : stageStates_) {
             stage = createSubgrid(interior.volume());
         }
@@ -352,32 +369,81 @@ public:
     Subgrid const& state() const {
         return np1State_;
     }
+    // Each cell predicts independently, then the corrector integrates both
+    // sides of every internal face. A patch delegates its exterior to AMR.
+    template <bool useLimiter = true, typename Source = std::nullptr_t>
+    void aderPredict(Type dt, Source const& source = nullptr)
+        requires(kAder)
+    {
+        Type const scale = kTwo * dt / cellWidth_;
+        forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
+            using Local = ader::Predictor<V, kDimensionCount, kModeCount, degree, State>;
+            size_t const i = interior.flatten(point);
+            Modes<V> update;
+            for (int f = 0; f < kFieldCount; ++f) {
+                update[f] = cell_simd::load<V>(np1State_[f], i);
+            }
+            auto const q = [&] {
+                if constexpr (std::is_same_v<Source, std::nullptr_t>) {
+                    return Local::template predict<useLimiter>(update, dt, cellWidth_);
+                } else {
+                    return Local::template predict<useLimiter>(
+                        update, dt, cellWidth_, [&](auto& nodes) { source(point, nodes); });
+                }
+            }();
+            Local::addVolume(update, q, scale);
+            for (int f = 0; f < kFieldCount; ++f) {
+                cell_simd::store(spaceTime_[f], i, q[f]);
+                cell_simd::store(np1State_[f], i, update[f]);
+            }
+        });
+        for (int dim = 0; dim < kDimensionCount; ++dim) {
+            int const stride = interior.strides()[dim];
+            aderFaces(dim, interior.shrink(dim, {1, 0}), -stride, scale);
+            if constexpr (interiorWidth > 0) {
+                aderFaces(dim, interior.slice(dim, 0), (kInteriorWidth - 1) * stride, scale);
+            }
+        }
+    }
+    template <bool useLimiter = true, typename Source = std::nullptr_t>
+    Subgrid& aderStep(Type dt, Source const& source = nullptr)
+        requires(kAder && interiorWidth > 0)
+    {
+        aderPredict<useLimiter>(dt, source);
+        if constexpr (useLimiter) {
+            limit(spaceTime_);
+        }
+        synchronizeTau<useLimiter>(spaceTime_);
+        return np1State_;
+    }
     // A coupled integrator can solve its local source between forming the
     // stage state and evaluating transport.
-    Subgrid& prepareStage(int stageIndex) {
+    Subgrid& prepareStage(int stageIndex) requires(!kAder) {
         combineStages(stageIndex, [stageIndex](int j) { return kButcherTable.a(stageIndex, j); });
         return np1State_;
     }
     // Forward any uniform face data (e.g. optical depth) to the state's Riemann solver.
-    Subgrid& stageDerivative(Type const& timeStepSize, int stageIndex, auto const&... faceData) {
+    Subgrid& stageDerivative(Type const& timeStepSize, int stageIndex, auto const&... faceData)
+        requires(!kAder)
+    {
         enforceRealizability();
         computeTimeDerivative(timeStepSize, stageStates_[stageIndex], false, faceData...);
         return stageStates_[stageIndex];
     }
     template <bool useLimiter = true>
     Subgrid& subStep(Type const& timeStepSize, int stageIndex, auto const&... faceData)
-        requires(interiorWidth > 0)
+        requires(interiorWidth > 0 && !kAder)
     {
         prepareStage(stageIndex);
         if constexpr (useLimiter) {
-            // This stage's increment is still free for the limiter's directional sums.
+            // This stage's increment is still free for limiter corrections.
             limit(stageStates_[stageIndex]);
         }
         return stageDerivative(timeStepSize, stageIndex, faceData...);
     }
     template <bool useLimiter = true>
     Subgrid& endStep(auto const&... finish)
-        requires(interiorWidth > 0)
+        requires(interiorWidth > 0 && !kAder)
     {
         combineStages(kRkStageCount, [](int j) { return kButcherTable.b(j); });
         (finish(np1State_), ...);
@@ -394,8 +460,11 @@ public:
         requires(interiorWidth > 0)
     {
         if constexpr (kModeVolume > 1) {
-            auto scratch = createSubgrid(interior.volume());
-            limit(scratch);
+            if constexpr (kAder) {
+                limit(spaceTime_);
+            } else {
+                limit(stageStates_.back());
+            }
             enforceRealizability();
         } else {
             checkMeans();
@@ -427,21 +496,31 @@ public:
         throw std::runtime_error("Radiation time step stalled");
     }
 
-    // Stage zero rebuilds the state from the snapshot saved by beginStep().
+    // RK stage zero rebuilds the state from the snapshot. ADER accumulates
+    // into the solution in place, so restore it explicitly on rejection.
     Type advanceHydro(Type time, Type finalTime)
         requires(interiorWidth > 0)
     {
+        if constexpr (kAder) {
+            checkMeans();
+        }
         Type dt = std::min(beginStep(), finalTime - time);
         while (time + dt > time) {
             int stage = 0;
             try {
-                for (; stage < kRkStageCount; ++stage) {
-                    subStep(dt, stage);
+                if constexpr (kAder) {
+                    aderStep(dt);
+                } else {
+                    for (; stage < kRkStageCount; ++stage) {
+                        subStep(dt, stage);
+                    }
+                    endStep();
                 }
-                endStep();
                 return dt;
             } catch (InvalidMean const &) {
-                if (stage == 0) {
+                if constexpr (kAder) {
+                    np1State_ = nState_;
+                } else if (stage == 0) {
                     throw;
                 }
                 dt *= kHalf;
@@ -615,7 +694,7 @@ private:
     // A three-point maximum along each periodic axis includes all 3^D neighbors.
     // The last stage is spent, so its mean rows can hold the intermediate maxima.
     template <bool useLimiter>
-    void synchronizeTau(Subgrid& scratch) {
+    void synchronizeTau(auto& scratch) {
         auto const* energy = &np1State_.getEnergy()[0];
         for (int d = 0; d < kDimensionCount; ++d) {
             auto& maximum = scratch[d % 2][0];
@@ -665,17 +744,41 @@ private:
         });
     }
 
-    void limit(Subgrid& alpha) {
+    void limit(auto& alpha) {
         limiterSums(alpha, [&](int dim) { return paddedModes(dim, kLowerModes); });
         applySums(alpha);
     }
 
     // Across a patch hierarchy all directions must read the same stage snapshot.
-    void limiterSums(Subgrid& alpha, auto const& pad, bool check = true) {
+    void limiterSums(auto& alpha, auto const& pad, bool check = true) {
         if (check) {
             checkMeans();
         }
-        if constexpr (kModeVolume > 1) {
+        if constexpr (kModeVolume > 1 && kHydro) {
+            if constexpr (interiorWidth > 0) {
+                // The uniform grid can read directly from its periodic state.
+                // Exclude the last-axis endpoints from shifted SIMD loads.
+                auto const sweep = [&](CellBox const& cells) {
+                    forEachSimd<Type>(cells, [&]<typename V>(auto const& point) {
+                        limitHydro<V>(alpha, np1State_, interior, point);
+                    });
+                };
+                sweep(interior.slice(kLast, 0));
+                if constexpr (kInteriorWidth > 2) {
+                    sweep(interior.shrink(kLast, {1, 1}));
+                }
+                if constexpr (kInteriorWidth > 1) {
+                    sweep(interior.slice(kLast, kInteriorWidth - 1));
+                }
+            } else {
+                // Patch ghosts have already been transferred to this cell scale.
+                auto const padded = pad();
+                auto const layout = interior.pad(1);
+                forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
+                    limitHydro<V>(alpha, padded, layout, point);
+                });
+            }
+        } else if constexpr (kModeVolume > 1) {
             for (auto& field : alpha) {
                 for (int mode = 1; mode < kModeVolume; ++mode) {
                     field[mode] = kZero;
@@ -694,16 +797,149 @@ private:
         }
     }
 
+    // Every lower mode precedes its child in both DG layouts. Build one
+    // stencil per mode, then visit all modes of a given total degree together.
+    struct Bound {
+        int axis, low;
+        Type factor;
+    };
+    struct HydroMoment {
+        int high, power, count;
+        std::array<Bound, kDimensionCount> bounds;
+    };
+    static constexpr auto kHydroMoments = [] {
+        std::array<HydroMoment, kModeVolume> moments{};
+        for (int d = 0; d < kDimensionCount; ++d) {
+            for (int j = 0; j < kLowerModes; ++j) {
+                auto const [high, factor] = ModeTable::pairs[d][j];
+                auto& m = moments[high];
+                m.bounds[m.count++] = {d, ModeTable::lowIndex(d, j), factor};
+            }
+        }
+        for (int high = 1; high < kModeVolume; ++high) {
+            auto& m = moments[high];
+            m.high = high;
+            m.power = moments[m.bounds[0].low].power + 1;
+        }
+        std::sort(moments.begin(), moments.end(),
+            [](auto const& a, auto const& b) { return a.power > b.power; });
+        return moments;
+    }();
+
+    // Biswas, Devine & Flaherty, Appl. Numer. Math. 14 (1994), 255-283.
+    // Rossmanith, RMMC 2010, slide 16 (total-degree groups and mixed modes).
+    // https://faculty.sites.iastate.edu/rossmani/files/inline-files/lecture5.pdf#page=18
+    // Gryngarten, Smith & Menon (2012), Appendix A, Eqs. (54)-(55).
+    // https://msp.org/camcos/2012/7-2/camcos-v7-n2-p01-s.pdf#page=40
+    template <typename V>
+    void limitHydro(auto& corrections, Subgrid const& neighbors, CellBox const& layout,
+        typename CellBox::Point const& point) const {
+        using std::abs;
+        using std::copysign;
+        using std::max;
+        using std::experimental::where;
+        int const i = interior.flatten(point);
+        int const center = layout.flatten(point);
+        typename CellBox::Point left, right;
+        for (int d = 0; d < kDimensionCount; ++d) {
+            int const stride = layout.strides()[d];
+            left[d] = center - stride;
+            right[d] = center + stride;
+            if constexpr (interiorWidth > 0) {
+                if (point[d] == 0) {
+                    left[d] += kInteriorWidth * stride;
+                }
+                if (point[d] == kInteriorWidth - 1) {
+                    right[d] -= kInteriorWidth * stride;
+                }
+            }
+        }
+        State<V> mean;
+        for (int f = 0; f < kFieldCount; ++f) {
+            mean[f] = cell_simd::load<V>(np1State_[f][0], i);
+        }
+        typename State<V>::PrimitiveJumps const frame(mean);
+        using Mask = decltype(V{} == V{});
+        std::array<Mask, kFieldCount> active, changed;
+        active.fill(Mask(true));
+        changed.fill(Mask(false));
+        // The mean is the final entry and serves only as the end of degree one.
+        for (int n = 0; n < kModeVolume - 1; ++n) {
+            auto const& m = kHydroMoments[n];
+            State<V> original;
+            for (int f = 0; f < kFieldCount; ++f) {
+                original[f] = cell_simd::load<V>(np1State_[f][m.high], i);
+            }
+            auto const a = frame.decompose(original);
+            auto means = a;
+            auto faces = a;
+            // Fold all 1 + 2*count inputs in the same frozen primitive frame.
+            // Each bound reads the original polynomial, including the lower mode.
+            for (int j = 0; j < m.count; ++j) {
+                auto const [d, low, factor] = m.bounds[j];
+                State<V> dl, dr, fl, fr;
+                for (int f = 0; f < kFieldCount; ++f) {
+                    auto const& base = neighbors[f][low];
+                    auto const& high = neighbors[f][m.high];
+                    auto const mid = cell_simd::load<V>(np1State_[f][low], i);
+                    dl[f] = (mid - cell_simd::load<V>(base, left[d])) * factor;
+                    dr[f] = (cell_simd::load<V>(base, right[d]) - mid) * factor;
+                    // As in RKDGFMM without gravity, subtract the facing
+                    // neighbor moment on both sides after scaling by 1/(2k-1).
+                    fl[f] = dl[f] - cell_simd::load<V>(high, left[d]);
+                    fr[f] = dr[f] - cell_simd::load<V>(high, right[d]);
+                }
+                auto const l = frame.decompose(dl);
+                auto const r = frame.decompose(dr);
+                auto const lf = frame.decompose(fl);
+                auto const rf = frame.decompose(fr);
+                for (int f = 0; f < kFieldCount; ++f) {
+                    means[f] = minmod(means[f], minmod(l[f], r[f]));
+                    faces[f] = minmod(faces[f], minmod(lf[f], rf[f]));
+                }
+            }
+            // Apply the 1D face relaxation once to the two joint candidates.
+            // Burbeau, Sagaut & Bruneau, ECCOMAS 2000, Eqs. (14)-(24).
+            // https://congress2.cimne.com/eccomas/proceedings/eccomas2000/pdf/93.pdf#page=8
+            State<V> delta(kZero);
+            for (int f = 0; f < kFieldCount; ++f) {
+                V const kept = copysign(max(abs(means[f]), abs(faces[f])), a[f]);
+                where(active[f], delta[f]) = kept - a[f];
+                // A one-ulp difference on a previously limited bound should
+                // not trigger a new lower-degree sweep at patch boundaries.
+                changed[f] = changed[f] ||
+                    (abs(delta[f]) > std::numeric_limits<Type>::epsilon() * abs(a[f]));
+            }
+            // Store only the change. Untouched modes avoid a primitive round trip.
+            auto const change = frame.recompose(delta);
+            for (int f = 0; f < kFieldCount; ++f) {
+                cell_simd::store(corrections[f][m.high], i, change[f]);
+            }
+            if (m.power != kHydroMoments[n + 1].power) {
+                // Stop independently for each primitive component and cell.
+                for (int f = 0; f < kFieldCount; ++f) {
+                    active[f] = active[f] && changed[f];
+                }
+                changed.fill(Mask(false));
+            }
+        }
+    }
+
     template <typename V>
     static V positiveScale(State<V> const& mean, Modes<V> const& modes) {
         State<V> lower;
         lower.setDensity(bernsteinMinimum(modes.getDensity()));
         lower.setEnergy(bernsteinMinimum(modes.getEnergy()));
         lower.setTau(bernsteinMinimum(modes.getTau()));
-        return findPositivityPreservingTheta(mean, lower);
+        auto theta = findPositivityPreservingTheta(mean, lower);
+        // Scaling density to the roundoff margin with finite momentum
+        // creates enormous velocities. Keep only the mean in those cells.
+        Type const margin = std::sqrt(std::numeric_limits<Type>::epsilon());
+        std::experimental::where(lower.getDensity() < margin * mean.getDensity(), theta) = kZero;
+        return theta;
     }
 
-    void applySums(Subgrid const& alpha) {
+    void applySums(auto const& alpha) {
         if constexpr (kModeVolume > 1) {
             forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
                 size_t const i = interior.flatten(point);
@@ -713,8 +949,12 @@ private:
                     modes[field] = cell_simd::load<V>(np1State_[field], i);
                     mean[field] = modes[field][0];
                     for (int mode = 1; mode < kModeVolume; ++mode) {
-                        modes[field][mode] *= cell_simd::load<V>(alpha[field][mode], i) /
-                            Type(ModeTable::directionCount[mode]);
+                        auto const change = cell_simd::load<V>(alpha[field][mode], i);
+                        if constexpr (kHydro) {
+                            modes[field][mode] += change;
+                        } else {
+                            modes[field][mode] *= change / Type(ModeTable::directionCount[mode]);
+                        }
                     }
                 }
                 V theta(kOne);
@@ -766,6 +1006,63 @@ private:
                 cell_simd::store(sums, i, cell_simd::load<V>(sums, i) + ratio);
             }
         }
+    }
+
+    template <typename V>
+    auto aderTrace(size_t cell, dg::Face face) const {
+        std::array<std::array<V, kNodeVolume>, kFieldCount> nodes;
+        for (int f = 0; f < kFieldCount; ++f) {
+            DgModalKernels<V, kDimensionCount + 1, kModeCount, degree>::trace(face,
+                cell_simd::load<V>(spaceTime_[f], cell),
+                std::span(nodes[f]).template first<kModeVolume>());
+            dgSynthesizeInPlace<V, kDimensionCount, kModeCount, kSolverQuadrature, degree>(nodes[f]);
+        }
+        return nodes;
+    }
+
+    template <typename V>
+    static void projectAderFlux(std::array<std::array<V, kNodeVolume>, kFieldCount>& left,
+        std::array<std::array<V, kNodeVolume>, kFieldCount> const& right, int dim) {
+        for (int node = 0; node < kNodeVolume; ++node) {
+            auto const flux =
+                solveRiemannProblem(nodeState(left, node), nodeState(right, node), dim);
+            for (int f = 0; f < kFieldCount; ++f) {
+                left[f][node] = flux[f];
+            }
+        }
+        for (int f = 0; f < kFieldCount; ++f) {
+            dgAnalyzeInPlace<V, kDimensionCount, kModeCount, kSolverQuadrature, degree>(left[f]);
+        }
+    }
+
+    void aderFaces(int dim, CellBox const& faces, int leftOffset, Type scale) {
+        using FaceBasis = ader::Basis<kDimensionCount - 1, kModeCount, degree>;
+        forEachSimd<Type>(faces, [&]<typename V>(auto const& point) {
+            int const rightCell = interior.flatten(point);
+            int const leftCell = rightCell + leftOffset;
+            auto left = aderTrace<V>(leftCell, dg::toFace(dim + 1, +1));
+            auto const right = aderTrace<V>(rightCell, dg::toFace(dim + 1, -1));
+            projectAderFlux(left, right, dim);
+            for (int f = 0; f < kFieldCount; ++f) {
+                std::array<V, kModeSurface> average;
+                for (int m = 0; m < kModeSurface; ++m) {
+                    average[m] = left[f][FaceBasis::average[m]];
+                }
+                // Neighboring SIMD packs may overlap. Finish the left update
+                // before reading the right pack.
+                auto const apply = [&](int cell, dg::Sign sign) {
+                    auto const lift = dgLift<V, kDimensionCount, kModeCount, degree>(
+                        dg::toFace(dim, sign), average);
+                    for (int m = 0; m < kModeVolume; ++m) {
+                        auto& row = np1State_[f][m];
+                        cell_simd::store(
+                            row, cell, cell_simd::load<V>(row, cell) - (sign * scale) * lift[m]);
+                    }
+                };
+                apply(leftCell, +1);
+                apply(rightCell, -1);
+            }
+        });
     }
 
     template <typename V>

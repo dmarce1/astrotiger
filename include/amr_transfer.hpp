@@ -11,7 +11,7 @@
 namespace amr {
 namespace detail {
 
-    template <int D, int N, bool restrictToParent, typename T>
+    template <int D, int N, bool restrictToParent, int firstAxis = 0, typename T>
     constexpr auto transfer(std::array<T, kModeSize<D, N>> modes, int const child) {
         static_assert(D >= 0 && D <= 3 && N >= 1 && N <= 4);
         assert(child >= 0 && child < (1 << D));
@@ -20,7 +20,7 @@ namespace detail {
             // in this axis. The generated derivative pairs give successive powers.
             constexpr int kLower = kDerivativeSize<D, N>;
             auto const line = [&]<int index>() {
-                constexpr int axis = index / kLower;
+                constexpr int axis = firstAxis + index / kLower;
                 constexpr int base = index % kLower;
                 constexpr auto const& pairs = DgModeTable<double, D, N>::pairs[axis];
                 if constexpr (std::ranges::none_of(pairs, [](auto p) { return p.high == base; })) {
@@ -62,7 +62,7 @@ namespace detail {
             };
             [&]<int... i>(std::integer_sequence<int, i...>) {
                 (line.template operator()<i>(), ...);
-            }(std::make_integer_sequence<int, D * kLower>{});
+            }(std::make_integer_sequence<int, (D - firstAxis) * kLower>{});
         }
         if constexpr (restrictToParent && D > 0) {
             for (auto& value : modes) {
@@ -78,6 +78,12 @@ namespace detail {
 template <int D, int N, typename T>
 constexpr auto prolong(std::array<T, kModeSize<D, N>> const& parent, int const child) {
     return detail::transfer<D, N, false>(parent, child);
+}
+
+// A synchronized space-time face spans all of the time interval (axis 0).
+template <int N, typename T>
+constexpr auto prolongSpatial(std::array<T, kModeSize<2, N>> const& face, int half) {
+    return detail::transfer<2, N, false, 1>(face, half << 1);
 }
 
 // Sum these contributions over all children for the parent L2 projection.

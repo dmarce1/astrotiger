@@ -27,6 +27,7 @@ struct Run {
     int outputEvery;
     std::string const& restart;
     int checkpointInterval;
+    std::string_view integrator = "rk";
 };
 
 void list();

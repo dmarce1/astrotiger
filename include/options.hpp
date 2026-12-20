@@ -15,6 +15,7 @@
 struct Options {
     std::string problem;
     std::string mode;
+    std::string integrator = "rk";
     double finalTime;
     int order;
     int outputEvery;
@@ -36,7 +37,7 @@ struct Options {
     int checkpointInterval;             // Completed steps per checkpoint, or zero to disable.
 
     void serialize(auto& ar, unsigned) {
-        ar & problem & mode & finalTime & order & outputEvery & noOutput & listProblems &
+        ar & problem & mode & integrator & finalTime & order & outputEvery & noOutput & listProblems &
             configFile & dualEnergyPressureSwitch & dualEnergyUpdateSwitch & fluidGamma &
             gridScale & totalMass & gridLength & particleCount & restart & checkpointInterval &
             amrLevels & amrThreshold & regridInterval & amrSubcycle;

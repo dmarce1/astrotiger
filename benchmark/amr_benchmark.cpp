@@ -9,6 +9,7 @@
 #include <exception>
 #include <numeric>
 #include <stdexcept>
+#include <string>
 #include <valarray>
 #include <vector>
 
@@ -101,7 +102,7 @@ struct DensityPatch {
     Reference means;
 };
 
-double difference(amr::Hydro const& mesh, std::vector<DensityPatch> const& reference) {
+double difference(auto const& mesh, std::vector<DensityPatch> const& reference) {
     // Integrate |rho_sub - rho_sync| with each mean constant on its own cell.
     // Each pair of boxes intersects at the finer of their two resolutions.
     long double sum = 0;
@@ -136,9 +137,10 @@ struct Case {
     bool fixed;
 };
 
+template <typename Mesh = amr::Hydro>
 Sample patches(double finalTime, Reference const& uniform128, Case test, amr::TimeStepping method,
     std::vector<DensityPatch>* synchronized = nullptr) {
-    amr::Hydro mesh(test.width, test.levels);
+    Mesh mesh(test.width, test.levels);
     if (!test.levels) {
         mesh.reset({{0, {{0, 0}, {32, 64}}}, {0, {{32, 0}, {64, 24}}}, {0, {{32, 24}, {64, 64}}}});
     }
@@ -219,7 +221,15 @@ void runBenchmarks(hpx::program_options::variables_map const& options) {
     constexpr auto columns = "method,final_time,repeats,steps,final_cells,peak_cells,cell_updates,"
                              "layout_changes,median_s,ns_per_cell_update,mass_change,energy_change";
     using enum amr::TimeStepping;
+    auto const& integrator = options["integrator"].as<std::string>();
+    if (integrator != "rk" && integrator != "ader") {
+        throw std::invalid_argument("Expected --integrator=rk or --integrator=ader");
+    }
     if (options.count("compare-subcycling")) {
+        auto compare = &patches<amr::Hydro>;
+        if (integrator == "ader") {
+            compare = &patches<amr::AderHydro>;
+        }
         int const width = options.count("gridLength") ? options["gridLength"].as<int>() : 64;
         int const depth = options.count("amr-levels") ? options["amr-levels"].as<int>() : 0;
         if (options.count("amr-levels") && depth != 1 && depth != 2) {
@@ -235,13 +245,13 @@ void runBenchmarks(hpx::program_options::variables_map const& options) {
             benchmark(
                 repeats, finalTime, std::array{"synchronized", "subcycle"},
                 [&](size_t i) {
-                    return patches(
+                    return compare(
                         finalTime, {}, test, i == 0 ? synchronized : subcycle, &reference);
                 },
                 &test);
         }
     } else {
-        if (options.count("fixed-layout") || options.count("gridLength") ||
+        if (integrator == "ader" || options.count("fixed-layout") || options.count("gridLength") ||
             options.count("amr-levels")) {
             throw std::invalid_argument("AMR benchmark options require --compare-subcycling");
         }
@@ -277,6 +287,8 @@ int main(int argc, char* argv[]) {
         "repeats", value<int>()->default_value(5), "Measured passes after one warm-up")(
         "final-time", value<double>()->default_value(0.012), "Common physical end time")(
         "compare-subcycling", "Compare synchronized and 2:1 subcycled AMR at matched depths")(
+        "integrator", value<std::string>()->default_value("rk"),
+        "rk or ader (ader requires --compare-subcycling)")(
         "fixed-layout", "Freeze the initial refinement in the subcycling comparison")("gridLength",
         value<int>(), "Base width in the subcycling comparison (default 64)")("amr-levels",
         value<int>(), "Refinement depth in the subcycling comparison (default both 1 and 2)");

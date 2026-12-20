@@ -14,6 +14,7 @@
 
 namespace {
 
+using amr::AderHydro;
 using amr::Hydro;
 using amr::Point;
 using amr::Region;
@@ -31,23 +32,25 @@ auto wave(std::array<double, 2> const& x) {
         -0.3 + 0.1 * std::sin(a), 1 + 0.15 * std::cos(a - b));
 }
 
-void checkConservation(Hydro const& mesh, std::array<double, 4> const& initial) {
+void checkConservation(auto const& mesh, std::array<double, 4> const& initial) {
     auto const final = mesh.totals();
     for (int f = 0; f < 4; ++f) {
         EXPECT_NEAR(final[f], initial[f], 3e-13) << "field " << f;
     }
 }
 
-TEST(AmrHydro, RectanglesMatchUniformDgWithLimiterAndDualEnergy) {
+template <typename Mesh>
+void checkUniformParity() {
     char name[] = "amr_test";
     char* argv[] = {name, nullptr};
     hpx::init_params params;
     params.cfg = {"hpx.os_threads=1", "hpx.stacks.small_size=1048576"};
     auto const run = [](int, char**) {
-        HyperSubgrid<double, 2, 16, Hydro::order, Hydro::RK, EulerStateHLLC> reference;
+        using Integrator = typename Mesh::Grid::RungeKutta;
+        HyperSubgrid<double, 2, 16, Mesh::order, Integrator, EulerStateHLLC> reference;
         reference.initialize(wave);
         reference.applyLimiter();
-        Hydro mesh(16, 0);
+        Mesh mesh(16, 0);
         mesh.reset(split());
         mesh.initialize(wave);
         double time = 0;
@@ -63,7 +66,7 @@ TEST(AmrHydro, RectanglesMatchUniformDgWithLimiterAndDualEnergy) {
                 auto const i = box.flatten(x);
                 auto const j = Region<2>(16).flatten(x);
                 for (int f = 0; f < 5; ++f) {
-                    for (int m = 0; m < kModeSize<2, Hydro::order>; ++m) {
+                    for (int m = 0; m < kModeSize<2, Mesh::order>; ++m) {
                         double const delta = mesh.state(p)[f][m][i] - reference.state()[f][m][j];
                         EXPECT_TRUE(std::isfinite(delta));
                         error = std::max(error, std::abs(delta));
@@ -75,6 +78,14 @@ TEST(AmrHydro, RectanglesMatchUniformDgWithLimiterAndDualEnergy) {
         return hpx::local::finalize();
     };
     EXPECT_EQ(hpx::init(run, 1, argv, params), 0);
+}
+
+TEST(AmrHydro, RectanglesMatchUniformDgWithLimiterAndDualEnergy) {
+    checkUniformParity<Hydro>();
+}
+
+TEST(AmrHydro, AderRectanglesMatchUniformDgWithLimiterAndDualEnergy) {
+    checkUniformParity<AderHydro>();
 }
 
 TEST(AmrHydro, ConstantStateSurvivesPeriodicMortarsAndDerefinement) {
@@ -127,9 +138,10 @@ TEST(AmrHydro, SingleOccupiedLevelSubcyclingMatchesSynchronizedStages) {
     }
 }
 
-TEST(AmrHydro, SubcycledStepUsesOccupiedLevelsAndClipsAtEndTime) {
+template <typename Mesh>
+void checkSubcycleClocks() {
     // Levels 1, 2, 3 have 32, 64, 256 cells. Levels 0 and 4 are empty.
-    Hydro mesh(4, 4);
+    Mesh mesh(4, 4);
     mesh.reset({{1, {{0, 0}, {4, 8}}}, {2, {{8, 0}, {10, 16}}}, {3, {{20, 0}, {28, 32}}},
         {2, {{14, 0}, {16, 16}}}});
     auto const value = problems::hydroState(1.5, 0.25, -0.125, 1);
@@ -147,7 +159,7 @@ TEST(AmrHydro, SubcycledStepUsesOccupiedLevelsAndClipsAtEndTime) {
     EXPECT_EQ(mesh.advance(t, end, TimeStepping::subcycle), end - t);
     for (size_t p = 0; p < mesh.size(); ++p) {
         for (int f = 0; f < 5; ++f) {
-            for (int m = 0; m < kModeSize<2, Hydro::order>; ++m) {
+            for (int m = 0; m < kModeSize<2, Mesh::order>; ++m) {
                 double const exact = m == 0 ? value[f] : 0.0;
                 EXPECT_LT(std::abs(mesh.state(p)[f][m] - exact).max(), 5e-14);
             }
@@ -155,8 +167,17 @@ TEST(AmrHydro, SubcycledStepUsesOccupiedLevelsAndClipsAtEndTime) {
     }
 }
 
+TEST(AmrHydro, SubcycledStepUsesOccupiedLevelsAndClipsAtEndTime) {
+    checkSubcycleClocks<Hydro>();
+}
+
+TEST(AmrHydro, AderSubcycledStepUsesOccupiedLevelsAndClipsAtEndTime) {
+    checkSubcycleClocks<AderHydro>();
+}
+
+template <typename Mesh>
 void evolveRelocatedPatches(TimeStepping stepping) {
-    Hydro mesh(32, 2);
+    Mesh mesh(32, 2);
     mesh.initialize(wave);
     auto const totals = mesh.totals();
     double t = 0;
@@ -173,22 +194,32 @@ void evolveRelocatedPatches(TimeStepping stepping) {
 }
 
 TEST(AmrHydro, EvolvingSmoothFlowConservesAcrossRelocatedPatches) {
-    evolveRelocatedPatches(TimeStepping::synchronized);
+    evolveRelocatedPatches<Hydro>(TimeStepping::synchronized);
 }
 
 TEST(AmrHydro, SubcyclingConservesAcrossRelocatedPeriodicPatches) {
-    evolveRelocatedPatches(TimeStepping::subcycle);
+    evolveRelocatedPatches<Hydro>(TimeStepping::subcycle);
 }
 
-TEST(AmrHydro, SubcycledSodTransfersMassAcrossBothCoarseFineOrientations) {
+TEST(AmrHydro, AderConservesAcrossRelocatedPeriodicPatches) {
+    evolveRelocatedPatches<AderHydro>(TimeStepping::synchronized);
+}
+
+TEST(AmrHydro, AderSubcyclingConservesAcrossRelocatedPeriodicPatches) {
+    evolveRelocatedPatches<AderHydro>(TimeStepping::subcycle);
+}
+
+template <typename Mesh>
+void checkSodInterfaces(TimeStepping stepping) {
     // Place both discontinuities directly on the coarse-fine interfaces.
-    Hydro mesh(16, 1);
+    Mesh mesh(16, 1);
     mesh.reset({{0, {{0, 0}, {4, 16}}}, {1, {{8, 0}, {24, 32}}}, {0, {{12, 0}, {16, 16}}}});
     mesh.initialize(initSodShockTube<double, 2>);
     auto const totals = mesh.totals();
     double t = 0;
     for (int step = 0; step < 4; ++step) {
-        t += mesh.advance(t, 1, TimeStepping::subcycle);
+        t += mesh.advance(t, 1, stepping);
+        EXPECT_EQ(mesh.lastFineSteps(), stepping == TimeStepping::subcycle ? 2 : 1);
         checkConservation(mesh, totals);
     }
     for (size_t p = 0; p < mesh.size(); ++p) {
@@ -201,6 +232,18 @@ TEST(AmrHydro, SubcycledSodTransfersMassAcrossBothCoarseFineOrientations) {
     }
     EXPECT_LT(mesh.state(0).getDensity()[0].min(), 0.999);
     EXPECT_LT(mesh.state(2).getDensity()[0].min(), 0.999);
+}
+
+TEST(AmrHydro, SubcycledSodTransfersMassAcrossBothCoarseFineOrientations) {
+    checkSodInterfaces<Hydro>(TimeStepping::subcycle);
+}
+
+TEST(AmrHydro, AderSodTransfersMassAcrossBothCoarseFineOrientations) {
+    checkSodInterfaces<AderHydro>(TimeStepping::synchronized);
+}
+
+TEST(AmrHydro, AderSubcycledSodTransfersMassAcrossBothCoarseFineOrientations) {
+    checkSodInterfaces<AderHydro>(TimeStepping::subcycle);
 }
 
 TEST(AmrHydro, ShockTagsRefineAndCoarsenWhilePreservingMeanStates) {
@@ -253,8 +296,9 @@ TEST(AmrHydro, RepartitionAndProjectionPreserveAllRepresentableModes) {
 
 // A constant-pressure contact is advected obliquely across two mixed faces,
 // one of them periodic. Integrate the exact density over each active cell.
+template <typename Mesh>
 double advectionError(int n, TimeStepping stepping) {
-    Hydro mesh(n, 1);
+    Mesh mesh(n, 1);
     mesh.reset({{0, {{0, 0}, {n / 2, n}}}, {1, {{n, 0}, {2 * n, 2 * n}}}});
     constexpr double k = 2 * std::numbers::pi;
     constexpr double end = 0.02;
@@ -279,16 +323,27 @@ double advectionError(int n, TimeStepping stepping) {
     return error;
 }
 
-TEST(AmrHydro, ObliqueContactConvergesAtMixedResolution) {
-    double const coarse = advectionError(16, TimeStepping::synchronized);
-    double const fine = advectionError(32, TimeStepping::synchronized);
+template <typename Mesh>
+void checkObliqueContact(TimeStepping stepping) {
+    double const coarse = advectionError<Mesh>(16, stepping);
+    double const fine = advectionError<Mesh>(32, stepping);
     EXPECT_LT(fine, 0.5 * coarse);
 }
 
+TEST(AmrHydro, ObliqueContactConvergesAtMixedResolution) {
+    checkObliqueContact<Hydro>(TimeStepping::synchronized);
+}
+
 TEST(AmrHydro, SubcycledObliqueContactConvergesAtMixedResolution) {
-    double const coarse = advectionError(16, TimeStepping::subcycle);
-    double const fine = advectionError(32, TimeStepping::subcycle);
-    EXPECT_LT(fine, 0.5 * coarse);
+    checkObliqueContact<Hydro>(TimeStepping::subcycle);
+}
+
+TEST(AmrHydro, AderObliqueContactConvergesAtMixedResolution) {
+    checkObliqueContact<AderHydro>(TimeStepping::synchronized);
+}
+
+TEST(AmrHydro, AderSubcycledObliqueContactConvergesAtMixedResolution) {
+    checkObliqueContact<AderHydro>(TimeStepping::subcycle);
 }
 
 TEST(AmrHydro, InvalidConfigurationAndLayoutDoNotCorruptState) {

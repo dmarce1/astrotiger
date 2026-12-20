@@ -5,8 +5,8 @@
 #include <cstdio>
 #include <stdexcept>
 #include <string>
-#include <type_traits>
 
+#include "ader.hpp"
 #include "amr_hydro.hpp"
 #include "amr_io.hpp"
 #include "euler_state.hpp"
@@ -21,7 +21,7 @@ namespace {
 
     template <typename Grid>
     void evolve(Grid& grid, Run const& run) {
-        constexpr bool adaptive = std::is_same_v<Grid, amr::Hydro>;
+        constexpr bool adaptive = requires { grid.maxLevel(); };
         auto const& options = getOptions();
         int step = 0;
         int changes = 0;
@@ -138,13 +138,19 @@ namespace {
 }    // namespace
 
 void runHydro(Run const& run) {
-    if (getOptions().amrLevels > 0) {
-        amr::Hydro grid(run.width, getOptions().amrLevels);
-        evolve(grid, run);
+    auto const integrate = [&]<typename Integrator>() {
+        if (getOptions().amrLevels > 0) {
+            amr::HydroImpl<Integrator> grid(run.width, getOptions().amrLevels);
+            evolve(grid, run);
+        } else {
+            HyperSubgrid<double, 2, kHydro.width, kHydro.order, Integrator, EulerStateHLLC> grid;
+            evolve(grid, run);
+        }
+    };
+    if (run.integrator == "ader") {
+        integrate.operator()<Ader>();
     } else {
-        using RK = RungeKutta<double, kHydro.order>::type;
-        HyperSubgrid<double, 2, kHydro.width, kHydro.order, RK, EulerStateHLLC> grid;
-        evolve(grid, run);
+        integrate.operator()<amr::Hydro::RK>();
     }
 }
 

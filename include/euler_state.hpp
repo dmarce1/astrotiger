@@ -100,6 +100,53 @@ struct EulerState : public std::array<T, 3 + dimensions> {
         return tau;
     }
 
+    // Freeze the primitive Jacobian at the central mean for the whole stencil.
+    // Kuzmin, JCP 257 (2014), Eqs. (71)-(72) in the author manuscript,
+    // https://www.mathematik.tu-dortmund.de/lsiii/cms/papers/Kuzmin2013.pdf#page=21
+    // Limit rho*dv, the energy residual and tau independently. The residual
+    // jump remains d(E - K) even when tau supplies the pressure.
+    struct PrimitiveJumps {
+        std::array<T, dimensions> velocity;
+        T kinetic;
+
+        explicit PrimitiveJumps(EulerState const& mean)
+          : kinetic(kZero) {
+            T const inverse = kOne / mean.getDensity();
+            for (int d = 0; d < dimensions; ++d) {
+                velocity[d] = mean[d] * inverse;
+                kinetic += kHalf * sqr(velocity[d]);
+            }
+        }
+
+        EulerState decompose(EulerState const& du) const {
+            EulerState jump;
+            T const rho = du.getDensity();
+            T thermal = du.getEnergy() - kinetic * rho;
+            jump.setDensity(rho);
+            for (int d = 0; d < dimensions; ++d) {
+                jump[d] = du[d] - velocity[d] * rho;
+                thermal -= velocity[d] * jump[d];
+            }
+            jump.setEnergy(thermal);
+            jump.setTau(du.getTau());
+            return jump;
+        }
+
+        EulerState recompose(EulerState const& jump) const {
+            EulerState du;
+            T const rho = jump.getDensity();
+            T energy = jump.getEnergy() + kinetic * rho;
+            du.setDensity(rho);
+            for (int d = 0; d < dimensions; ++d) {
+                du[d] = jump[d] + velocity[d] * rho;
+                energy += velocity[d] * jump[d];
+            }
+            du.setEnergy(energy);
+            du.setTau(jump.getTau());
+            return du;
+        }
+    };
+
     // Minus acoustic, D-1 shear waves, contact, entropy or energy, plus acoustic.
     struct EigensysType {
         Speeds speeds;

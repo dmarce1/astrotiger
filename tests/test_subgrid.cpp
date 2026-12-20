@@ -62,6 +62,245 @@ void checkUniformStep() {
     }
 }
 
+template <int order, typename Method>
+void checkSmoothExtremum() {
+    constexpr int width = 16;
+    constexpr double h = 1.0 / width;
+    // The first cell straddles the maximum. Its mean exceeds both neighbors,
+    // but the two facing linear traces both support the exact nonzero slope.
+    HyperSubgrid<double, 1, width, order, Method, EulerStateHLLC> grid;
+    for (double const sign : {-1., 1.}) {
+        grid.initialize([=](auto const& x) {
+            double const r = std::remainder(x[0] - 0.75 * h, 1.);
+            EulerStateHLLC<double, 1> state(0.0);
+            state.setDensity(1.0 + sign * r * r);
+            state.setEnergy(2.0);
+            state.setTau(state.entropyTracer(2.0));
+            return state;
+        });
+        auto const& rho = grid.state().getDensity();
+        double const mean = rho[0][0];
+        ASSERT_LT((mean - rho[0][width - 1]) * (rho[0][1] - mean), 0.);
+        grid.applyLimiter();
+        EXPECT_EQ(rho[0][0], mean);
+        EXPECT_NEAR(rho[1][0], -sign * h * h / 4, 2e-14);
+        if constexpr (order >= 3) {
+            EXPECT_NEAR(rho[2][0], sign * h * h / 6, 2e-14);
+        }
+    }
+}
+
+void checkMomentHierarchy() {
+    // Equal means and positive slopes preclude a nonzero slope under both
+    // minmods. A supported quadratic must stop the sweep before that test.
+    constexpr int width = 16;
+    HyperSubgrid<double, 1, width, 3, Ader, EulerStateHLLC> grid;
+    grid.initialize([](auto const& x) {
+        int const i = int(width * x[0]);
+        double const xi = 2 * (width * x[0] - i) - 1;
+        double const slope = i == 1 ? .04 : i == 3 ? .16 : .1;
+        double const quadratic = i == 2 || i == 1 ? .01 : 0;
+        EulerStateHLLC<double, 1> state(0.0);
+        state.setDensity(1 + slope * xi + quadratic * (1.5 * xi * xi - .5));
+        state.setEnergy(2.);
+        state.setTau(state.entropyTracer(2.));
+        return state;
+    });
+    auto const& rho = grid.state().getDensity();
+    auto const means = rho[0];
+    double const untouched = rho[1][2];
+    grid.applyLimiter();
+    for (int i = 0; i < width; ++i) {
+        EXPECT_EQ(rho[0][i], means[i]);
+    }
+    EXPECT_NEAR(rho[2][2], .01, 2e-14);
+    EXPECT_EQ(rho[1][2], untouched);
+    // The unsupported quadratic in the same SIMD pack must trigger descent.
+    EXPECT_NEAR(rho[2][1], 0., 2e-14);
+    EXPECT_NEAR(rho[1][1], 0., 2e-14);
+}
+
+void checkTotalDegreeGroups() {
+    // The x and y slopes have no support from the means. Both pure quadratics
+    // do have support, so only a change in xy can trigger either slope test.
+    constexpr int width = 16;
+    constexpr int center = 4 * width + 4;
+    constexpr int y = 1, x = 2, yy = 3, xy = 4, xx = 5;
+    constexpr double h = 1. / 64;
+    HyperSubgrid<double, 2, width, 3, Rk3Stage3<double>, EulerStateHLLC> grid;
+    auto& u = grid.prepareStage(0);
+    auto& rho = u[2];
+    u[3][0] = 3.;
+    u.getTau()[0] = EulerStateHLLC<double, 2>::entropyTracer(3.);
+    rho[0] = 2.;
+    auto const set = [&](int i, double cross, bool horizontal, bool vertical) {
+        rho[x][i] = rho[y][i] = 8 * h;
+        rho[xx][i] = rho[yy][i] = h;
+        rho[xy][i] = cross;
+        for (int s : {-1, 1}) {
+            rho[x][i + s * width] = rho[y][i + s] = (8 + 4 * s) * h;
+            rho[y][i + s * width] = (8 + (horizontal ? 2 * s : 0)) * h;
+            rho[x][i + s] = (8 + (vertical ? 2 * s : 0)) * h;
+            rho[xy][i + s * width] = (horizontal ? 2 : -2) * h;
+            rho[xy][i + s] = (vertical ? 2 : -2) * h;
+        }
+    };
+    // Ordinary differences support xy only along x, faces only along y.
+    // Taking maxmod separately on each axis would incorrectly keep xy.
+    set(center, 2 * h, true, false);
+    set(center + 3, 2 * h, true, true);
+    set(center + 6, 2 * h, false, false);
+    set(center + 9, 0., false, false);
+    // An unchanged quadratic group stops descent even when entirely zero.
+    // Give an adjacent cell a tiny supported quadratic and the same slope.
+    constexpr int zero = center + 4 * width;
+    constexpr int tiny = zero + 1;
+    rho[x][zero] = rho[x][tiny] = 8 * h;
+    rho[xx][tiny] = 1.e-300;
+    rho[x][tiny - width] = 4 * h;
+    rho[x][tiny + width] = 12 * h;
+    // A second primitive field in the troubled cell has supported curvature.
+    u[3][x][center] = 8 * h;
+    u[3][xx][center] = h;
+    u[3][x][center - width] = 4 * h;
+    u[3][x][center + width] = 12 * h;
+    grid.applyLimiter();
+    for (int i : {center, center + 3, center + 6, center + 9}) {
+        EXPECT_EQ(rho[0][i], 2.);
+        EXPECT_EQ(rho[xx][i], h);
+        EXPECT_EQ(rho[yy][i], h);
+        EXPECT_EQ(rho[xy][i], i == center || i == center + 9 ? 0. : 2 * h);
+        EXPECT_EQ(rho[x][i], i == center ? 0. : 8 * h);
+        EXPECT_EQ(rho[y][i], i == center ? 0. : 8 * h);
+    }
+    EXPECT_EQ(u[3][x][center], 8 * h);
+    EXPECT_EQ(rho[xx][zero], 0.);
+    EXPECT_EQ(rho[xx][tiny], 1.e-300);
+    EXPECT_EQ(rho[x][zero], 8 * h);
+    EXPECT_EQ(rho[x][tiny], 8 * h);
+}
+
+void checkThreeAxisMinmod() {
+    constexpr int center = kWidth * kWidth + kWidth + 1;
+    constexpr int x = 3, xx = 9, xyz = 15, xxx = 19;
+    constexpr int lower[] = {5, 7, 8};    // yz, xz, xy
+    constexpr int stride[] = {kWidth * kWidth, kWidth, 1};
+    constexpr double h = 1. / 64;
+    // Each of the six one-sided differences must be able to set the bound.
+    // The last case supports xyz on every side.
+    for (int side = 0; side <= 6; ++side) {
+        Grid<3, 4> grid;
+        auto& u = grid.prepareStage(0);
+        auto& rho = u[3];
+        rho[0] = 2.;
+        u[4][0] = 3.;
+        u.getTau()[0] = EulerStateHLLC<double, 3>::entropyTracer(3.);
+        // xxx is supported. A reduction of xyz should still cause the
+        // unsupported xx and then x to be tested in the next two groups.
+        rho[x][center] = 4 * h;
+        rho[xx][center] = h;
+        rho[xx][center - stride[0]] = -9 * h;
+        rho[xx][center + stride[0]] = 11 * h;
+        rho[xxx][center] = h;
+        rho[xyz][center] = 6 * h;
+        for (int j = 0; j < 6; ++j) {
+            int const d = j / 2;
+            int const s = j % 2 == 0 ? -1 : 1;
+            rho[lower[d]][center + s * stride[d]] = s * (side == j ? 2 : 6) * h;
+        }
+        grid.applyLimiter();
+        EXPECT_EQ(rho[xyz][center], side < 6 ? 2 * h : 6 * h) << "side " << side;
+        EXPECT_EQ(rho[xxx][center], h);
+        EXPECT_EQ(rho[xx][center], side < 6 ? 0. : h);
+        EXPECT_EQ(rho[x][center], side < 6 ? 0. : 4 * h);
+    }
+}
+
+TEST(Subgrid, PrimitiveJumpsKeepEnergyIndependentWhenTauSuppliesPressure) {
+    using State = EulerStateHLLC<double, 2>;
+    State const mean({8., -4., 2., 20., 3.});
+    ASSERT_TRUE(mean.useTau(mean.energyResidual(0.5)));
+    State::PrimitiveJumps const frame(mean);
+    State const du({4.5, -1.75, 1., 11.75, -0.5});
+    auto const jump = frame.decompose(du);
+    EXPECT_EQ(jump[0], 0.5);
+    EXPECT_EQ(jump[1], 0.25);
+    EXPECT_EQ(jump.getDensity(), 1.);
+    EXPECT_EQ(jump.getEnergy(), 0.25);
+    EXPECT_EQ(jump.getTau(), -0.5);
+    auto const recovered = frame.recompose(jump);
+    for (int f = 0; f < State::fieldCount(); ++f) {
+        EXPECT_EQ(recovered[f], du[f]);
+    }
+}
+
+void checkMixedPrimitiveJumps() {
+    // Constant means, velocity (1/2, -1/4). Supply the x and y stencils
+    // independently for density, scaled velocity, thermal energy and tau.
+    Grid<2, 3> grid;
+    grid.initialize([](auto const& x) {
+        int const i = int(x[0] * kWidth);
+        int const j = int(x[1] * kWidth);
+        double const a = 2 * (x[0] * kWidth - i) - 1;
+        double const b = 2 * (x[1] * kWidth - j) - 1;
+        double const xy = 0.01 * a * b;
+        double const dx = 0.02 * (i - 1) * b;
+        double const dy = 0.02 * (j - 1) * a;
+        double const rho = 2 + xy + dx;
+        double const vx = xy + dx + dy;
+        double const vy = xy + dy;
+        double const thermal = 3 + xy + dx + dy;
+        EulerStateHLLC<double, 2> state;
+        state.setDensity(rho);
+        state.setMomentum({0.5 * rho + vx, -0.25 * rho + vy});
+        state.setEnergy(thermal + 0.15625 * rho + 0.5 * vx - 0.25 * vy);
+        state.setTau(2 + 2 * xy + dx);
+        return state;
+    });
+    grid.applyLimiter();
+    auto const& u = grid.state();
+    constexpr int cell = kWidth + 1;
+    // Only the x velocity and thermal energy have support on both axes.
+    constexpr int xy = 4;
+    EXPECT_NEAR(u.getDensity()[xy][cell], 0., 2e-14);
+    EXPECT_NEAR(u[0][xy][cell], 0.01, 2e-14);
+    EXPECT_NEAR(u[1][xy][cell], 0., 2e-14);
+    EXPECT_NEAR(u.getEnergy()[xy][cell], 0.015, 2e-14);
+    EXPECT_NEAR(u.getTau()[xy][cell], 0., 2e-14);
+}
+
+void checkMixedModeAtPeriodicJump() {
+    Grid<2, 3> grid;
+    grid.initialize([](auto const& x) {
+        EulerStateHLLC<double, 2> state(0.0);
+        state.setDensity(1 + x[0] * (1 + x[1]));
+        state.setEnergy(2.0);
+        state.setTau(state.entropyTracer(2.0));
+        return state;
+    });
+
+    // Public prefix requests return the y mode in slot 1 even though the
+    // y limiter uses the x mode (slot 2) to bound the mixed coefficient.
+    constexpr double kHalfWidth = 0.5 / kWidth;
+    auto const edge = grid.getBoundaryHandle(Face<2>(1, -1))(2).get();
+    ASSERT_EQ(edge.getDensity().size(), 6u);
+    for (int i = 0; i < kWidth; ++i) {
+        EXPECT_NEAR(edge.getDensity()[1][i], (i + 0.5) / kWidth * kHalfWidth, 2e-13);
+    }
+
+    grid.applyLimiter();
+    auto const cells = grid.createSinglePaddedSubgrid(Face<2>(0, +1));
+    for (int i = 0; i < kWidth; ++i) {
+        for (int j = 0; j < kWidth; ++j) {
+            // Either axis can rule out the whole mixed mode at a periodic jump.
+            bool const smooth = i > 0 && i + 1 < kWidth && j > 0 && j + 1 < kWidth;
+            EXPECT_NEAR(cells.getDensity()[4][i * kWidth + j],
+                smooth ? kHalfWidth * kHalfWidth : 0., 2e-13)
+                << "cell " << i << ',' << j;
+        }
+    }
+}
+
 void checkPeriodicPadding() {
     Grid<3, 2> grid;
     grid.initialize([](auto const& x) {
@@ -69,6 +308,7 @@ void checkPeriodicPadding() {
         state.setDensity(
             1 + 100 * int(x[0] * kWidth) + 10 * int(x[1] * kWidth) + int(x[2] * kWidth));
         state.setEnergy(2.0);
+        state.setTau(state.entropyTracer(2.0));
         return state;
     });
     for (int axis = 0; axis < 3; ++axis) {
@@ -93,6 +333,40 @@ void checkPeriodicPadding() {
         check(grid.createSinglePaddedSubgrid(Face<3>(axis, -1)), 1, 0);
         check(grid.createSinglePaddedSubgrid(Face<3>(axis, +1)), 0, 1);
         check(grid.createDoublePaddedSubgrid(axis), 1, 1);
+    }
+}
+
+void checkObliqueShock() {
+    // An offset shock cuts the cells and stresses the positivity limiter.
+    // Check reconstructed states, since testing the mean alone misses this.
+    constexpr int width = 16;
+    HyperSubgrid<double, 2, width, 3, Ader, EulerStateHLLC> grid;
+    grid.initialize([](auto const& x) {
+        double const phase = x[0] + x[1] - 0.27 / width;
+        return initSodShockTube<double, 2>({phase - std::floor(phase), 0.});
+    });
+    grid.applyLimiter();
+    for (int step = 0; step < 3; ++step) {
+        if (step) {
+            grid.aderStep(0.8 * grid.beginStep());
+        }
+        for (int i = 0; i < width * width; ++i) {
+            using State = EulerStateHLLC<double, 2>;
+            constexpr int count = kNodeSize<2, 3, kSolverQuadrature>;
+            std::array<std::array<double, count>, State::fieldCount()> nodes;
+            for (int f = 0; f < State::fieldCount(); ++f) {
+                nodes[f] = dgSynthesize<double, 2, 3, kSolverQuadrature>(
+                    cell_simd::load<double>(grid.state()[f], i));
+            }
+            for (int j = 0; j < count; ++j) {
+                State u;
+                for (int f = 0; f < State::fieldCount(); ++f) {
+                    u[f] = nodes[f][j];
+                }
+                ASSERT_TRUE(u.sanityCheck()) << "step " << step << " cell " << i << " node " << j;
+                ASSERT_GT(u.getPressure(), 0.);
+            }
+        }
     }
 }
 
@@ -188,7 +462,7 @@ void checkBernsteinLimiter() {
     auto &u = grid.prepareStage(0);
     // q = 1 + 0.6 P1 + 1.96 P2 is positive at both sets of nodes and both
     // endpoints, but q(-0.1) < 0. Its Bernstein coefficients are 2.36, -2.92, 3.56.
-    // Neighboring differences let characteristic minmod retain both modes.
+    // Neighboring differences let the moment limiter retain both modes.
     auto &tau = u.getTau();
     tau[0][0] = 0.25;
     tau[0][2] = 2;
@@ -214,6 +488,31 @@ void checkBernsteinLimiter() {
             EXPECT_GT(value, 0);
         }
     }
+}
+
+void checkDensityFallback() {
+    Grid<1, 3> grid;
+    grid.initialize([](auto const &) { return EulerStateHLLC<double, 1>({0.25, 1, 2, 1}); });
+    grid.beginStep();
+    auto& u = grid.prepareStage(0);
+    auto& density = u[1];
+    auto& energy = u[2];
+    for (int f = 0; f < 4; ++f) {
+        u[f][2] = 0.0;
+    }
+    // Zero quadratic modes stop the hierarchy. The unsupported density
+    // slope crosses zero with nonzero momentum and must fall back locally.
+    density[1][1] = 1.5;
+    energy[1][1] = 0.25;
+    density[1][2] = 0.125;
+    grid.applyLimiter();
+    EXPECT_EQ(u[0][0][1], 0.25);
+    EXPECT_EQ(u.getDensity()[0][1], 1.0);
+    EXPECT_EQ(u.getEnergy()[0][1], 2.0);
+    EXPECT_EQ(u.getTau()[0][1], 1.0);
+    EXPECT_EQ(u.getDensity()[1][1], 0.0);
+    EXPECT_EQ(u.getEnergy()[1][1], 0.0);
+    EXPECT_EQ(u.getDensity()[1][2], 0.125);
 }
 
 void checkProjectedTracer() {
@@ -495,12 +794,22 @@ TEST(Subgrid, PeriodicRungeKuttaStepsPreserveUniformFlowAndConserveSodTotals) {
         checkUniformStep<2, 2, float>();
         checkUniformStep<3, 2>();
         checkUniformStep<2, 2>();
+        checkSmoothExtremum<2, Rk2Stage2<double>>();
+        checkSmoothExtremum<3, Ader>();
+        checkSmoothExtremum<4, Rk10Stage4<double>>();
+        checkMomentHierarchy();
+        checkTotalDegreeGroups();
+        checkThreeAxisMinmod();
+        checkMixedPrimitiveJumps();
+        checkMixedModeAtPeriodicJump();
         checkPeriodicPadding();
+        checkObliqueShock();
         checkColdAdvection();
         checkFastContact();
         checkEntropyNeighborhood();
         checkEntropyModes();
         checkBernsteinLimiter();
+        checkDensityFallback();
         checkProjectedTracer();
         checkMeanRejection();
         checkConservation();

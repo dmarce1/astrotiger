@@ -4,8 +4,10 @@
 #include <array>
 #include <cstddef>
 #include <functional>
+#include <type_traits>
 #include <vector>
 
+#include "ader.hpp"
 #include "amr_exchange.hpp"
 #include "hyper_subgrid.hpp"
 #include "problems.hpp"
@@ -15,16 +17,18 @@ namespace amr {
 
 enum class TimeStepping { synchronized, subcycle };
 
-class Hydro {
+template <typename Integrator>
+class HydroImpl {
 public:
     static constexpr int order = problems::kHydro.order;
     using RK = RungeKutta<double, order>::type;
-    using Grid = HyperSubgrid<double, 2, 0, order, RK, EulerStateHLLC>;
+    using Grid = HyperSubgrid<double, 2, 0, order, Integrator, EulerStateHLLC>;
     using Fields = Grid::Subgrid;
-    using Initial = std::function<Grid::State<double>(std::array<double, 2> const&)>;
+    using Initial =
+        std::function<typename Grid::template State<double>(std::array<double, 2> const&)>;
     using Layout = std::vector<PatchBox<2>>;
 
-    Hydro(int width, int levels);
+    HydroImpl(int width, int levels);
     int baseWidth() const {
         return width_;
     }
@@ -63,7 +67,8 @@ public:
     std::array<double, 4> totals() const;
 
 private:
-    using Modes = Grid::Modes<double>;
+    static constexpr bool kAder = std::is_same_v<Integrator, Ader>;
+    using Modes = typename Grid::template Modes<double>;
     using FaceFlux = std::array<std::array<double, Grid::kModeSurface>, Grid::kFieldCount>;
     struct Prediction {
         double k0 = 0, k1 = 0;
@@ -76,12 +81,17 @@ private:
     };
     Modes sample(int level, Point point, bool finalProjection) const;
     auto predict(Cell cell, int field, Prediction weights) const;
-    Fields padded(int patch, int axis, Stage stage) const;
+    Fields padded(int patch, Stage stage) const;
+    auto& limiterStorage(int patch, int stage);
     void limit(int scratch, Stage stage, bool check = true);
     void synchronizeTau(int patch, Stage stage);
-    FaceFlux solve(Interface const& face, Prediction coarse, Prediction fine) const;
+    FaceFlux solve(Interface const& face, Prediction coarse, Prediction fine) const
+        requires(!kAder);
+    FaceFlux aderFlux(Interface const& face, int timeHalf) const
+        requires(kAder);
     void lift(Interface const& face, int sign, FaceFlux const& flux, double dt, int stage);
-    void subcycleFlux(Interface const& face, FaceFlux& correction, double fineDt, Stage stage);
+    void subcycleFlux(Interface const& face, FaceFlux& correction, double fineDt, Stage stage)
+        requires(!kAder);
     void attempt(double dt, int coarsest, int finest);
 
     int width_;
@@ -94,5 +104,8 @@ private:
     size_t lastCellUpdates_ = 0;
     int lastFineSteps_ = 0;
 };
+
+using Hydro = HydroImpl<RungeKutta<double, problems::kHydro.order>::type>;
+using AderHydro = HydroImpl<Ader>;
 
 }    // namespace amr

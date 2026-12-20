@@ -59,21 +59,41 @@ Errors relative(mms::Norms const& norms, size_t const first, size_t const end) {
 
 void study(hpx::program_options::variables_map const& options) {
     int const order = options["order"].as<int>();
-    auto const& mode = options["mode"].as<std::string>();
+    auto const& method = options["integrator"].as<std::string>();
+    if (method != "rk" && method != "ader") {
+        throw std::invalid_argument("Expected --integrator=rk or --integrator=ader");
+    }
+    auto const integrator = method == "ader" ? mms::Integrator::ader : mms::Integrator::rk;
+    auto mode = options["mode"].as<std::string>();
+    if (integrator == mms::Integrator::ader) {
+        if (options["mode"].defaulted()) {
+            mode = "hydro";
+        } else if (mode != "hydro") {
+            throw std::invalid_argument("ADER supports only --mode=hydro");
+        }
+    }
+    int const minWidth = options["min-width"].as<int>();
+    double const cfl = options["cfl"].as<double>();
     int const maxWidth = options["max-width"].as<int>();
     double const time = options["final-time"].as<double>();
     bool const fields = options.count("fields") != 0;
     bool const check = options.count("check") != 0;
-    if (order < 0 || order > 4 || (maxWidth != 8 && maxWidth != 16 && maxWidth != 32) ||
-        !std::isfinite(time) || time <= 0) {
+    auto const validWidth = [](int n) { return n == 8 || n == 16 || n == 32 || n == 64; };
+    if (order < 0 || order > 4 || !validWidth(minWidth) || !validWidth(maxWidth) ||
+        minWidth > maxWidth || !std::isfinite(time) || time <= 0 || !(cfl > 0 && cfl <= 1)) {
         throw std::invalid_argument(
-            "Expected order 0-4, max-width 8, 16 or 32, and positive final-time");
+            "Expected order 0-4, widths 8, 16, 32 or 64 in ascending order, "
+            "positive final-time and 0 < cfl <= 1");
     }
     if (mode != "all" && mode != "hydro" && mode != "radiation" && mode != "coupled") {
         throw std::invalid_argument("Expected mode all, hydro, radiation or coupled");
     }
 
-    mms::Profile const profile;
+    auto const& filter = options["filter"].as<std::string>();
+    if (filter != "original" && filter != "wide") {
+        throw std::invalid_argument("Expected --filter=original or --filter=wide");
+    }
+    mms::Profile const profile(filter == "wide" ? mms::Filter::wide : mms::Filter::original);
     std::puts("mode,order,width,time,steps,field,relative_l1,relative_l2,relative_linf,"
               "rate_l1,rate_l2,rate_linf");
     for (auto const& [physics, name, first, end] : kModes) {
@@ -85,8 +105,12 @@ void study(hpx::program_options::variables_map const& options) {
                 continue;
             }
             std::array<Errors, kFields.size() + 1> previous{};
-            for (int width = 8; width <= maxWidth; width *= 2) {
-                auto const result = kRuns[p - 1](profile, physics, width, time);
+            for (int width = minWidth; width <= maxWidth; width *= 2) {
+                auto const result = kRuns[p - 1](profile, physics, width, time, integrator, cfl);
+                if (options.count("timing")) {
+                    std::fprintf(stderr, "%s,%s,%d,%d,%.17g,%.17g,%d,%.9f\n", name, method.c_str(),
+                        p, width, time, cfl, result.steps, result.evolutionSeconds);
+                }
                 auto const report = [&](size_t const row, char const* label, Errors const error) {
                     std::printf("%s,%d,%d,%.17g,%d,%s,%.17g,%.17g,%.17g", name, p, width, time,
                         result.steps, label, error[0], error[1], error[2]);
@@ -101,7 +125,7 @@ void study(hpx::program_options::variables_map const& options) {
                     previous[row] = error;
                 };
                 auto const error = relative(result.norms, first, end);
-                if (check && width > 8 && error[1] * std::exp2(p - 0.5) > previous.back()[1]) {
+                if (check && width > minWidth && error[1] * std::exp2(p - 0.5) > previous.back()[1]) {
                     throw std::runtime_error(std::string(name) + " L2 rate below " +
                         std::to_string(p - 0.5) + " at width " + std::to_string(width));
                 }
@@ -135,8 +159,13 @@ int main(int argc, char* argv[]) {
     options_description options("MMS convergence");
     options.add_options()
         ("order", value<int>()->default_value(0), "DG order 1-4, or 0 for all")
+        ("integrator", value<std::string>()->default_value("rk"), "rk or ader (hydro only)")
+        ("filter", value<std::string>()->default_value("original"), "Spatial cosine filter (original or wide)")
         ("mode", value<std::string>()->default_value("all"), "all, hydro, radiation or coupled")
-        ("max-width", value<int>()->default_value(32), "Finest grid width (8, 16 or 32)")
+        ("min-width", value<int>()->default_value(8), "Coarsest grid width (8, 16, 32 or 64)")
+        ("max-width", value<int>()->default_value(32), "Finest grid width (8, 16, 32 or 64)")
+        ("cfl", value<double>()->default_value(0.8), "Fraction of the integrator step bound")
+        ("timing", "Write mode,integrator,order,width,time,cfl,steps,evolution_seconds to stderr")
         ("final-time", value<double>()->default_value(0.05), "End time")
         ("check", "Require an aggregate L2 convergence rate of at least order minus 0.5")
         ("fields", "Also print one row per active conserved field");

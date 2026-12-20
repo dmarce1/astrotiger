@@ -18,6 +18,11 @@
 
 namespace {
 
+// The right half has two leaf patches at twice the resolution.
+amr::Hydro::Layout split() {
+    return {{0, {{0, 0}, {8, 16}}}, {1, {{16, 0}, {32, 12}}}, {1, {{16, 12}, {32, 32}}}};
+}
+
 struct AmrIO : testing::Test {
     std::filesystem::path const directory = std::filesystem::path(testing::TempDir()) /
         ("astrotiger_amr_io_" + std::to_string(getpid()));
@@ -27,8 +32,7 @@ struct AmrIO : testing::Test {
 
     void SetUp() override {
         ASSERT_TRUE(std::filesystem::create_directory(directory));
-        // The right half has two leaf patches at twice the resolution.
-        mesh.reset({{0, {{0, 0}, {8, 16}}}, {1, {{16, 0}, {32, 12}}}, {1, {{16, 12}, {32, 32}}}});
+        mesh.reset(split());
         for (size_t p = 0; p < mesh.size(); ++p) {
             auto& fields = mesh.state(p);
             for (size_t f = 0; f < fields.size(); ++f) {
@@ -71,22 +75,37 @@ TEST_F(AmrIO, RestoresPatchBoundsAndAllModalFields) {
     }
 }
 
-TEST_F(AmrIO, RestartRebuildsInterfacesAndMatchesTheNextStep) {
+template <typename Mesh>
+void checkRestart(Mesh& mesh, std::string const& filename) {
     for (auto method : {amr::TimeStepping::synchronized, amr::TimeStepping::subcycle}) {
         mesh.initialize(initSodShockTube<double, 2>);
         double const time = mesh.advance(0, 1, method);
         amr::writeCheckpoint(mesh, filename, 1, time);
-        amr::Hydro restored(16, 1);
+        Mesh restored(mesh.baseWidth(), mesh.maxLevel());
         auto const step = amr::readCheckpoint(restored, filename);
+        ASSERT_EQ(step.time, time);
+        ASSERT_EQ(restored.size(), mesh.size());
         EXPECT_EQ(mesh.advance(time, 1, method), restored.advance(step.time, 1, method));
+        EXPECT_EQ(restored.lastFineSteps(), method == amr::TimeStepping::subcycle ? 2 : 1);
+        EXPECT_EQ(mesh.lastCellUpdates(), restored.lastCellUpdates());
         for (size_t p = 0; p < mesh.size(); ++p) {
             for (int f = 0; f < 5; ++f) {
-                for (int m = 0; m < kModeSize<2, amr::Hydro::order>; ++m) {
+                for (int m = 0; m < kModeSize<2, Mesh::order>; ++m) {
                     EXPECT_TRUE((mesh.state(p)[f][m] == restored.state(p)[f][m]).min());
                 }
             }
         }
     }
+}
+
+TEST_F(AmrIO, RestartRebuildsInterfacesAndMatchesTheNextStep) {
+    checkRestart(mesh, filename);
+}
+
+TEST_F(AmrIO, AderRestartMatchesTheNextStepForBothTimeSteppingModes) {
+    amr::AderHydro aderMesh(16, 1);
+    aderMesh.reset(split());
+    checkRestart(aderMesh, filename);
 }
 
 TEST_F(AmrIO, RejectsIncompatibleConfigurationAndIncompleteFieldsBeforeReset) {
