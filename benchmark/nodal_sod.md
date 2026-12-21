@@ -2,6 +2,8 @@
 
 On the periodic 45° Sod problem, **the sensor gave the smallest errors on the 32² and 64² grids**. It also preserved the unlimited scheme’s accuracy on a smooth contact. Both limiting variants kept the nodes admissible in these runs. Both allowed pressure to dip below the exact minimum of 0.1.
 
+See the [matched modal DG comparison](nodal_comparison.md) for equal meshes, comparable solution sizes and similar wall times.
+
 ## Run the experiment
 
 Configure a Release build with the [project dependencies](../README.md). Build the two standalone targets.

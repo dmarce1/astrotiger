@@ -367,3 +367,8 @@ if(BUILD_TESTING)
   target_link_libraries(nodal_tests PRIVATE GTest::gtest_main)
   gtest_discover_tests(nodal_tests DISCOVERY_MODE PRE_TEST)
 endif()
+
+add_executable(nodal_comparison EXCLUDE_FROM_ALL benchmark/nodal_comparison.cpp)
+target_compile_options(nodal_comparison PRIVATE ${CXX_FLAGS})
+target_link_libraries(nodal_comparison PRIVATE dg_transforms HPX::hpx grid_io
+  ${ASTROTIGER_STACKTRACE_LIBRARY})
