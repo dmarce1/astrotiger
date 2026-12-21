@@ -357,3 +357,13 @@ if(BUILD_TESTING)
     gtest_discover_tests(${target} PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   endforeach()
 endif()
+
+# Standalone collocated hydro experiment. No modal transform library required.
+add_executable(nodal_sod EXCLUDE_FROM_ALL benchmark/nodal_sod.cpp)
+target_include_directories(nodal_sod PRIVATE include)
+if(BUILD_TESTING)
+  add_executable(nodal_tests tests/test_nodal_hydro.cpp)
+  target_include_directories(nodal_tests PRIVATE include)
+  target_link_libraries(nodal_tests PRIVATE GTest::gtest_main)
+  gtest_discover_tests(nodal_tests DISCOVERY_MODE PRE_TEST)
+endif()

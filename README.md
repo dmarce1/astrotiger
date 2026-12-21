@@ -1080,3 +1080,10 @@ cmake -S . -B build_avx512 -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-mprefer
 cmake --build build_avx512 --target dg_benchmark
 ./build_avx512/dg_benchmark 3 4 simd_double
 ```
+
+## Experimental nodal hydro
+
+The standalone [subcell flux limiting experiment](benchmark/nodal_sod.md)
+compares collocated Lobatto DG, finite volume and two local blends on periodic
+Sod tubes. Build `nodal_sod` and `nodal_tests` separately. The normal
+`astrotiger` executable retains its existing limiter.

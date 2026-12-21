@@ -1,0 +1,217 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <numbers>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+
+#include <gtest/gtest.h>
+
+#include "dg/dg_transforms.hpp"
+#include "nodal_hydro.hpp"
+#include "sod_shock_tube.hpp"
+
+namespace {
+
+using State = EulerState<double, 1>;
+
+State gas(double rho, double v = 0, double p = 1) {
+    State u;
+    u.setDensity(rho);
+    u.setMomentum(0, rho * v);
+    double const internal = State::kInverseGammaMinusOne * p;
+    u.setEnergy(internal + 0.5 * rho * v * v);
+    u.setTau(State::entropyTracer(internal));
+    return u;
+}
+
+TEST(NodalHydro, SharedLowFluxMatchesEulerRiemannSolver) {
+    auto const left = gas(1, 0.2);
+    auto const right = gas(0.25, -0.3, 0.1);
+    double const speed = std::max(left.eigenvalues(0).upper(), -right.eigenvalues(0).lower());
+    auto const edge = nodal::detail::interface(left, right, left.flux(0), right.flux(0), speed);
+    auto const expected = solveRiemannProblem(left, right, 0);
+    for (int f = 0; f < State::kFields; ++f) {
+        EXPECT_NEAR(edge.flux[f], expected[f], 1.e-14);
+        EXPECT_NEAR(edge.flux[f], left.flux(0)[f] + speed * (left[f] - edge.bar[f]), 1.e-14);
+        EXPECT_NEAR(edge.flux[f], right.flux(0)[f] + speed * (edge.bar[f] - right[f]), 1.e-14);
+    }
+}
+
+template <int N>
+void checkDivergence() {
+    using DG = nodal::detail::Line<N>;
+    for (int degree = 0; degree < N; ++degree) {
+        std::array<State, N> flux;
+        for (int i = 0; i < N; ++i) {
+            flux[i].setDensity(ipow(DG::nodes[i], degree));
+        }
+        auto const high = nodal::detail::dgFluxes<1, N>(flux);
+        for (int i = 0; i < N; ++i) {
+            auto const &left = i ? high[i - 1] : flux.front();
+            auto const &right = i + 1 < N ? high[i] : flux.back();
+            double const expected = degree ? degree * ipow(DG::nodes[i], degree - 1) : 0;
+            EXPECT_NEAR((right - left).getDensity() / DG::weights[i], expected, 2.e-13);
+        }
+    }
+}
+
+TEST(NodalHydro, RecoversStrongDerivativeAtEveryNode) {
+    checkDivergence<2>();
+    checkDivergence<3>();
+    checkDivergence<4>();
+}
+
+TEST(NodalHydro, BothSidesConstrainFlux) {
+    auto const bar = gas(1);
+    State d;
+    d.setDensity(0.4);
+    EXPECT_NEAR(nodal::detail::fraction(bar, d, 0.9, 1.5, 0.95, 1.1), 0.25, 1.e-14);
+    EXPECT_NEAR(nodal::detail::fraction(bar, -d, 1.5, 0.9, 1.1, 0.95), 0.25, 1.e-14);
+    EXPECT_EQ(nodal::detail::fraction(bar, d, 1, 1.5, 1, 1.1), 0);
+    EXPECT_EQ(nodal::detail::fraction(bar, d, 0.5, 1.5, 1, 1), 1);
+}
+
+TEST(NodalHydro, NonlinearPressureAndTracerBounds) {
+    auto const bar = gas(1, -0.2);
+    for (int field : {0, 2, 3}) {
+        State d;
+        d[field] = 4;
+        double const theta = nodal::detail::fraction(bar, d, 1, 1, 1, 1);
+        EXPECT_GT(theta, 0);
+        EXPECT_LT(theta, 1);
+        for (double const sign : {-1.0, 1.0}) {
+            auto const u = bar + (sign * theta) * d;
+            EXPECT_GT(u.energyResidual(1 / u.getDensity()), 0);
+            EXPECT_GT(u.getTau(), 0);
+        }
+    }
+}
+
+TEST(NodalHydro, MovingFreeStreamIsStationary) {
+    for (auto const method :
+        {nodal::Method::dg, nodal::Method::fv, nodal::Method::limited, nodal::Method::sensor}) {
+        nodal::Hydro<3, 4> grid(2, method);
+        auto u = initSodShockTube<double, 3>({0});
+        u.setMomentum({0.3, -0.2, 0.1});
+        grid.initialize([&](auto const &, size_t) { return u; });
+        grid.advance(0.01);
+        for (auto const &v : grid.state()) {
+            EXPECT_EQ(v, u);
+        }
+    }
+}
+
+TEST(NodalHydro, ThreeDimensionalPeriodicConservation) {
+    nodal::Hydro<3, 3> grid(3);
+    grid.initialize([](auto const &, size_t i) {
+        auto u = initSodShockTube<double, 3>({i % 7 < 3 ? 0.0 : 0.5});
+        u.setMomentum({0.01 * (i % 4), -0.03, 0.02 * (i % 3)});
+        return u;
+    });
+    auto const before = grid.integral();
+    for (int i = 0; i < 4; ++i) {
+        grid.advance(0.01);
+    }
+    auto const after = grid.integral();
+    for (size_t f = 0; f < after.size(); ++f) {
+        EXPECT_NEAR(before[f], after[f], 4.e-14);
+    }
+    auto const &stats = grid.statistics();
+    EXPECT_GT(stats.limited, 0u);
+    EXPECT_LT(stats.limited, stats.interfaces);
+    EXPECT_GT(stats.fvWeight, 0);
+    EXPECT_LT(stats.fvWeight, stats.limited);
+}
+
+template <int N>
+double sod(nodal::Method method) {
+    nodal::Hydro<1, N> grid(32, method);
+    grid.initialize(
+        [](auto const &, size_t i) { return initSodShockTube<double, 1>({(i / N + 0.5) / 32}); });
+    double time = 0;
+    while (time < 0.06) {
+        time += grid.advance(0.06 - time);
+    }
+    EXPECT_NEAR(grid.integral().getDensity(), 0.5625, 2.e-14);
+    SodSolver const exact(1, 0, 1, 0.125, 0, 0.1, State::kGamma);
+    double error = 0;
+    grid.visit([&](size_t i, auto const &x, double w) {
+        auto const [rho, v, p] = exact(std::min(x[0], 1 - x[0]) - 0.25, time);
+        auto const &u = grid.state()[i];
+        EXPECT_GT(u.getPressure(), 0);
+        error += w * std::abs(u.getDensity() - rho);
+    });
+    return error;
+}
+
+TEST(NodalHydro, OrderOneIsFiniteVolume) {
+    EXPECT_EQ(sod<1>(nodal::Method::limited), sod<1>(nodal::Method::fv));
+}
+
+TEST(NodalHydro, SodImprovesOverSubcellFiniteVolume) {
+    EXPECT_LT(sod<4>(nodal::Method::limited), 0.7 * sod<4>(nodal::Method::fv));
+}
+
+double wave(int cells, nodal::Method method) {
+    nodal::Hydro<1, 4> grid(cells, method);
+    auto const rho = [](double x) { return 1 + 0.2 * std::sin(2 * std::numbers::pi * x); };
+    grid.initialize([&](auto const &x, size_t) { return gas(rho(x[0]), 1); });
+    double t = 0;
+    while (t < 0.1) {
+        t += grid.advance(0.1 - t);
+    }
+    double error = 0;
+    grid.visit([&](size_t i, auto const &x, double w) {
+        error += w * std::abs(grid.state()[i].getDensity() - rho(x[0] - t));
+    });
+    return error;
+}
+
+TEST(NodalHydro, SmoothContactRefinement) {
+    auto const measure = [&](nodal::Method method, std::string const &label) {
+        double const coarse = wave(16, method);
+        double const fine = wave(32, method);
+        std::ostringstream values;
+        values << coarse << " " << fine;
+        RecordProperty(label, values.str());
+        EXPECT_LT(fine, coarse / (method == nodal::Method::limited ? 1.8 : 8));
+        return fine;
+    };
+    double const dg = measure(nodal::Method::dg, "dg");
+    double const sensor = measure(nodal::Method::sensor, "sensor");
+    double const strict = measure(nodal::Method::limited, "limited");
+    EXPECT_NEAR(sensor, dg, 1.e-12);
+    EXPECT_LT(sensor, strict);
+}
+
+TEST(NodalHydro, SensorStillLimitsShocks) {
+    nodal::Hydro<1, 4> grid(8, nodal::Method::sensor);
+    grid.initialize(
+        [](auto const &, size_t i) { return initSodShockTube<double, 1>({(i / 4 + 0.5) / 8}); });
+    grid.advance(0.01);
+    EXPECT_GT(grid.statistics().limited, 0u);
+    EXPECT_LT(grid.statistics().limited, grid.statistics().interfaces);
+}
+
+TEST(NodalHydro, SmoothLinesStillEnforcePositivity) {
+    auto const bar = gas(1);
+    State d;
+    d.setDensity(2);
+    d.setEnergy(-2);
+    double const theta = nodal::detail::fraction(bar, d, 1, 1, 1, 1, false);
+    EXPECT_GT(theta, 0);
+    EXPECT_LT(theta, 0.5);
+}
+
+TEST(NodalHydro, RejectsInvalidDataAndStep) {
+    using Solver = nodal::Hydro<1, 2>;
+    EXPECT_THROW(Solver(0), std::invalid_argument);
+    Solver grid(1);
+    EXPECT_THROW(grid.initialize([](auto const &, size_t) { return State{}; }), std::domain_error);
+    EXPECT_THROW(grid.advance(0.01, 1.1), std::invalid_argument);
+}
+
+}    // namespace
