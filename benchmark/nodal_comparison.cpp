@@ -142,7 +142,7 @@ struct Case {
 
 template <int W, int N, typename RK = typename RungeKutta<double, N>::type,
     template <typename, int> typename Flux = EulerStateHLLC>
-void modal(std::string_view name) {
+void runModal(std::string_view name, double cfl = 0, double firstCfl = 0) {
     static_assert(W % 4 == 0 && (N == 3 || N == 4));
     HyperSubgrid<double, 2, W, N, RK, Flux> grid;
     // For these meshes every cut is xi+eta=0. Integrate the step exactly
@@ -164,7 +164,21 @@ void modal(std::string_view name) {
     }
     grid.applyLimiter();
     Case{name, W, kModeSize<2, N>, RK::stageCount()}.run(
-        [&](double t) { return grid.advanceHydro(t, finalTime); },
+        [&](double t) {
+            if (cfl == 0) {
+                return grid.advanceHydro(t, finalTime);
+            }
+            // For matched-CFL experiments, rescale the production timestep
+            // using the modal solver's own speeds. A failed step ends the run.
+            double const target = t == 0 ? firstCfl : cfl;
+            double const dt =
+                std::min(finalTime - t, grid.beginStep() * (target * (2 * N - 1) / RK::cfl()));
+            for (int stage = 0; stage < RK::stageCount(); ++stage) {
+                grid.subStep(dt, stage);
+            }
+            grid.endStep();
+            return dt;
+        },
         [&](int k) {
             Polynomial poly{};
             int m = 0;
@@ -177,6 +191,12 @@ void modal(std::string_view name) {
             }
             return poly;
         });
+}
+
+template <int W, int N, typename RK = typename RungeKutta<double, N>::type,
+    template <typename, int> typename Flux = EulerStateHLLC>
+void modal(std::string_view name) {
+    runModal<W, N, RK, Flux>(name);
 }
 
 template <int N>
@@ -221,6 +241,13 @@ void vectorized(std::string_view name) {
     runNodal<4>(name, grid, 1.0 / 7, firstCfl, grid.stageCount());
 }
 
+// The benchmark specifies full-step CFLs. SimdHydro takes the forward Euler CFL.
+void nodalRk10(std::string_view name, double cfl, double firstCfl) {
+    nodal::SimdHydro<2, 4> grid(width, RiemannSolver::hllc, nodal::Integrator::ssprk104);
+    constexpr double ssp = Rk10Stage4<double>::cfl();
+    runNodal<4>(name, grid, cfl / ssp, firstCfl / ssp, grid.stageCount());
+}
+
 int run(hpx::program_options::variables_map &options) {
     using Method = nodal::Method;
     using RK = nodal::Integrator;
@@ -250,10 +277,19 @@ int run(hpx::program_options::variables_map &options) {
         Entry{"fct_simd_llf_rk10", vectorized<RiemannSolver::llf, RK::ssprk104>},
         Entry{"fct_simd_hllc_rk10", vectorized<RiemannSolver::hllc, RK::ssprk104>},
         Entry{"fct_simd_llf_ader", vectorized<RiemannSolver::llf, RK::ader>},
-        Entry{"fct_simd_hllc_ader", vectorized<RiemannSolver::hllc, RK::ader>}};
+        Entry{"fct_simd_hllc_ader", vectorized<RiemannSolver::hllc, RK::ader>},
+        Entry{"rk10_fixed", [](std::string_view n) { nodalRk10(n, 0.8269128, 0.8269128); }},
+        Entry{"rk10_unity", [](std::string_view n) { nodalRk10(n, 1.0, 3.0 / 7); }},
+        Entry{"rk10_120", [](std::string_view n) { nodalRk10(n, 1.20, 3.0 / 7); }},
+        Entry{"rk10_130", [](std::string_view n) { nodalRk10(n, 1.30, 3.0 / 7); }},
+        Entry{"rk10_boundary", [](std::string_view n) { nodalRk10(n, 1.400917, 3.0 / 7); }},
+        Entry{"rk10_high", [](std::string_view n) { nodalRk10(n, 1.5182, 0.553); }},
+        Entry{"rk10_modal_120", [](std::string_view n) { runModal<64, 4>(n, 1.20, 3.0 / 7); }},
+        Entry{"rk10_modal_130", [](std::string_view n) { runModal<64, 4>(n, 1.30, 3.0 / 7); }},
+        Entry{"rk10_modal_high", [](std::string_view n) { runModal<64, 4>(n, 1.5182, 0.553); }}};
     int const repeats = options["repeats"].as<int>();
     auto const selected = options["case"].as<std::string>();
-    if (selected == "simd" || selected == "hllc" || selected == "ader" ||
+    if (selected == "rk10_cfl" || selected == "simd" || selected == "hllc" || selected == "ader" ||
         selected.starts_with("fct_simd_")) {
         std::cerr << "Native double lanes = " << std::experimental::native_simd<double>::size()
                   << '\n';
@@ -277,7 +313,16 @@ int run(hpx::program_options::variables_map &options) {
             name == "fct_simd_1_7";
         bool const simd = name.starts_with("fct_simd_");
         bool const comparison = simd || (matched && name.starts_with("modal_"));
-        if ((selected == "ader" && comparison) ||
+        // Keep the experimental timestep schedules out of the normal suites.
+        if (name.starts_with("rk10_")) {
+            if (selected == "rk10_cfl" || selected == name) {
+                active[count++] = entry;
+            }
+            continue;
+        }
+        bool const rkControl =
+            name == "modal_p2" || name == "modal_p3" || name == "fct_simd_hllc_rk10";
+        if ((selected == "rk10_cfl" && rkControl) || (selected == "ader" && comparison) ||
             (selected == "hllc" && comparison && !name.ends_with("_ader")) ||
             (selected == "simd" && matched) || selected == "all" || selected == name ||
             (selected == "refined" && refined) ||
@@ -291,9 +336,11 @@ int run(hpx::program_options::variables_map &options) {
     if (!count || repeats < 1) {
         throw std::invalid_argument("Unknown case or nonpositive repeat count");
     }
+    // A stride coprime to the case count cycles through every position.
+    size_t const stride = count == 12 ? 5 : (count == 8 || count == 10 ? 3 : 1);
     for (int pass = 0; pass < repeats; ++pass) {
         for (size_t i = 0; i < count; ++i) {
-            auto const &entry = active[(i + (count == 8 || count == 10 ? 3 : 1) * pass) % count];
+            auto const &entry = active[(i + stride * pass) % count];
             entry.execute(entry.name);
         }
     }
@@ -306,7 +353,7 @@ int main(int argc, char **argv) {
     namespace po = hpx::program_options;
     po::options_description args("Tilted Sod comparison");
     args.add_options()("case", po::value<std::string>()->default_value("all"),
-        "Method, base, refined, budget, flux, boundary, simd, hllc, ader or all")(
+        "Method, base, refined, budget, flux, boundary, simd, hllc, ader, rk10_cfl or all")(
         "repeats", po::value<int>()->default_value(1), "Interleaved passes");
     hpx::init_params params;
     params.cfg = {"hpx.os_threads=1", "hpx.stacks.small_size=2097152"};
