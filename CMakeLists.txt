@@ -373,7 +373,9 @@ if(BUILD_TESTING)
   gtest_discover_tests(nodal_tests DISCOVERY_MODE PRE_TEST)
 endif()
 
-add_executable(nodal_comparison EXCLUDE_FROM_ALL benchmark/nodal_comparison.cpp)
-target_compile_options(nodal_comparison PRIVATE ${CXX_FLAGS})
-target_link_libraries(nodal_comparison PRIVATE dg_transforms HPX::hpx grid_io
-  ${ASTROTIGER_STACKTRACE_LIBRARY})
+foreach(target nodal_comparison modal_cfl)
+  add_executable(${target} EXCLUDE_FROM_ALL benchmark/${target}.cpp)
+  target_compile_options(${target} PRIVATE ${CXX_FLAGS})
+  target_link_libraries(${target} PRIVATE dg_transforms HPX::hpx grid_io
+    ${ASTROTIGER_STACKTRACE_LIBRARY})
+endforeach()

@@ -11,6 +11,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <valarray>
 
 #include <hpx/future.hpp>
@@ -38,7 +39,7 @@ inline constexpr auto kSolverQuadrature = Quadrature::gaussLobatto;
 
 template <typename Scalar, int dimensionCount, int interiorWidth, int modeCount,
     typename Integrator, template <typename, int> typename StateTemplate,
-    Degree degree = Degree::total>
+    Degree degree = Degree::total, typename PressureLimiter = void>
 struct HyperSubgrid {
     using Type = Scalar;
     using RungeKutta = Integrator;
@@ -457,6 +458,12 @@ private:
                 if (!mean.sanityCheck()) {
                     throw InvalidMean();
                 }
+                if constexpr (!std::is_void_v<PressureLimiter>) {
+                    for (int d = 0; d < kDimensionCount; ++d) {
+                        mean[d] = cell_simd::load<V>(np1State_[d][0], i);
+                    }
+                    PressureLimiter::checkMean(mean);
+                }
             });
         } else if constexpr (kM1) {
             forEachSimd<Type>(kInterior, [&]<typename V>(auto const &point) {
@@ -619,6 +626,9 @@ private:
                     lower.setEnergy(bernsteinMinimum(modes.getEnergy()));
                     lower.setTau(bernsteinMinimum(modes.getTau()));
                     theta = findPositivityPreservingTheta(mean, lower);
+                    if constexpr (!std::is_void_v<PressureLimiter>) {
+                        theta = PressureLimiter::limit(mean, modes, theta);
+                    }
                 }
                 for (int field = 0; field < kFieldCount; ++field) {
                     for (int mode = 1; mode < kModeVolume; ++mode) {

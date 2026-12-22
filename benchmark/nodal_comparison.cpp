@@ -15,6 +15,7 @@
 #include <hpx/hpx_init.hpp>
 
 #include "hyper_subgrid.hpp"
+#include "modal_sod.hpp"
 #include "nodal_simd.hpp"
 #include "nodal_sod.hpp"
 #include "problems.hpp"
@@ -25,19 +26,12 @@ namespace {
 
 using State = EulerState<double, 2>;
 using Polynomial = std::array<State, 16>;    // tensor Legendre coefficients, y fastest
-constexpr double finalTime = 0.06;
+using tilted_sod::finalTime;
+using tilted_sod::high;
+using tilted_sod::low;
+using tilted_sod::mean;
 constexpr int width = 64;
 static_assert(problems::kHydro.width == width && problems::kHydro.order == 3);
-auto const high = initSodShockTube<double, 2>({0.0});
-auto const low = initSodShockTube<double, 2>({0.5});
-
-State mean(int phase, int cells) {
-    if (phase == cells / 4 || phase == 3 * cells / 4) {
-        return 0.5 * (high + low);
-    }
-    return phase > cells / 4 && phase < 3 * cells / 4 ? low : high;
-}
-
 struct Errors {
     long double density = 0;
     long double pressure = 0;
@@ -141,43 +135,16 @@ struct Case {
 };
 
 template <int W, int N, typename RK = typename RungeKutta<double, N>::type,
-    template <typename, int> typename Flux = EulerStateHLLC>
+    template <typename, int> typename Flux = EulerStateHLLC, typename PressureLimiter = void>
 void runModal(std::string_view name, double cfl = 0, double firstCfl = 0) {
-    static_assert(W % 4 == 0 && (N == 3 || N == 4));
-    HyperSubgrid<double, 2, W, N, RK, Flux> grid;
-    // For these meshes every cut is xi+eta=0. Integrate the step exactly
-    // in the total-degree Legendre basis before applying the normal limiter.
-    auto &u = grid.prepareStage(0);
-    for (int k = 0; k < W * W; ++k) {
-        int const phase = (k / W + k % W + 1) % W;
-        State const avg = mean(phase, W);
-        State const slope = phase == W / 4 ? 0.5 * (low - high) :
-            phase == 3 * W / 4             ? 0.5 * (high - low) :
-                                             State{};
-        for (int f = 0; f < State::kFields; ++f) {
-            u[f][0][k] = avg[f];
-            u[f][1][k] = u[f][2][k] = slope[f];
-            if constexpr (N == 4) {
-                u[f][7][k] = u[f][8][k] = -slope[f];
-            }
-        }
-    }
-    grid.applyLimiter();
+    HyperSubgrid<double, 2, W, N, RK, Flux, Degree::total, PressureLimiter> grid;
+    tilted_sod::initialize(grid);
     Case{name, W, kModeSize<2, N>, RK::stageCount()}.run(
         [&](double t) {
             if (cfl == 0) {
                 return grid.advanceHydro(t, finalTime);
             }
-            // For matched-CFL experiments, rescale the production timestep
-            // using the modal solver's own speeds. A failed step ends the run.
-            double const target = t == 0 ? firstCfl : cfl;
-            double const dt =
-                std::min(finalTime - t, grid.beginStep() * (target * (2 * N - 1) / RK::cfl()));
-            for (int stage = 0; stage < RK::stageCount(); ++stage) {
-                grid.subStep(dt, stage);
-            }
-            grid.endStep();
-            return dt;
+            return tilted_sod::step(grid, t, t == 0 ? firstCfl : cfl, [] {});
         },
         [&](int k) {
             Polynomial poly{};
@@ -191,6 +158,11 @@ void runModal(std::string_view name, double cfl = 0, double firstCfl = 0) {
             }
             return poly;
         });
+}
+
+void strictModal(std::string_view name, double cfl, double firstCfl = 0) {
+    runModal<64, 4, Rk10Stage4<double>, EulerStateHLLC, tilted_sod::PressureLimiter>(
+        name, cfl, firstCfl > 0 ? firstCfl : cfl);
 }
 
 template <int W, int N, typename RK = typename RungeKutta<double, N>::type,
@@ -286,11 +258,22 @@ int run(hpx::program_options::variables_map &options) {
         Entry{"rk10_high", [](std::string_view n) { nodalRk10(n, 1.5182, 0.553); }},
         Entry{"rk10_modal_120", [](std::string_view n) { runModal<64, 4>(n, 1.20, 3.0 / 7); }},
         Entry{"rk10_modal_130", [](std::string_view n) { runModal<64, 4>(n, 1.30, 3.0 / 7); }},
-        Entry{"rk10_modal_high", [](std::string_view n) { runModal<64, 4>(n, 1.5182, 0.553); }}};
+        Entry{"rk10_modal_high", [](std::string_view n) { runModal<64, 4>(n, 1.5182, 0.553); }},
+        Entry{"mc_native_260", [](std::string_view n) { runModal<64, 4>(n, 2.6, 2.6); }},
+        Entry{"mc_native_edge", [](std::string_view n) { runModal<64, 4>(n, 3.258017, 3.258017); }},
+        Entry{"mc_native_fixed", [](std::string_view n) { runModal<64, 4>(n, 6.15728, 6.15728); }},
+        Entry{"mc_guard_control", [](std::string_view n) { strictModal(n, 0.8269128); }},
+        Entry{"mc_guard_120", [](std::string_view n) { strictModal(n, 1.2, 3.0 / 7); }},
+        Entry{"mc_guard_high", [](std::string_view n) { strictModal(n, 1.5182, 0.553); }},
+        Entry{"mc_guard_260", [](std::string_view n) { strictModal(n, 2.6); }},
+        Entry{"mc_guard_320", [](std::string_view n) { strictModal(n, 3.2); }},
+        Entry{"mc_guard_fixed", [](std::string_view n) { strictModal(n, 6.143711); }},
+        Entry{"mc_guard_start", [](std::string_view n) { strictModal(n, 8.3241, 3.0 / 7); }},
+        Entry{"mc_guard_peak", [](std::string_view n) { strictModal(n, 32, 4.75986); }}};
     int const repeats = options["repeats"].as<int>();
     auto const selected = options["case"].as<std::string>();
-    if (selected == "rk10_cfl" || selected == "simd" || selected == "hllc" || selected == "ader" ||
-        selected.starts_with("fct_simd_")) {
+    if (selected == "modal_cfl" || selected == "rk10_cfl" || selected == "simd" ||
+        selected == "hllc" || selected == "ader" || selected.starts_with("fct_simd_")) {
         std::cerr << "Native double lanes = " << std::experimental::native_simd<double>::size()
                   << '\n';
     }
@@ -314,6 +297,15 @@ int run(hpx::program_options::variables_map &options) {
         bool const simd = name.starts_with("fct_simd_");
         bool const comparison = simd || (matched && name.starts_with("modal_"));
         // Keep the experimental timestep schedules out of the normal suites.
+        if (name.starts_with("mc_") || selected == "modal_cfl") {
+            if (selected == name ||
+                (selected == "modal_cfl" &&
+                    (name.starts_with("mc_") || name == "modal_p3" || name == "rk10_fixed" ||
+                        name == "rk10_120" || name == "rk10_high" || name == "rk10_modal_120"))) {
+                active[count++] = entry;
+            }
+            continue;
+        }
         if (name.starts_with("rk10_")) {
             if (selected == "rk10_cfl" || selected == name) {
                 active[count++] = entry;
@@ -337,7 +329,7 @@ int run(hpx::program_options::variables_map &options) {
         throw std::invalid_argument("Unknown case or nonpositive repeat count");
     }
     // A stride coprime to the case count cycles through every position.
-    size_t const stride = count == 12 ? 5 : (count == 8 || count == 10 ? 3 : 1);
+    size_t const stride = (count == 12 || count == 16) ? 5 : (count == 8 || count == 10 ? 3 : 1);
     for (int pass = 0; pass < repeats; ++pass) {
         for (size_t i = 0; i < count; ++i) {
             auto const &entry = active[(i + stride * pass) % count];
@@ -353,8 +345,8 @@ int main(int argc, char **argv) {
     namespace po = hpx::program_options;
     po::options_description args("Tilted Sod comparison");
     args.add_options()("case", po::value<std::string>()->default_value("all"),
-        "Method, base, refined, budget, flux, boundary, simd, hllc, ader, rk10_cfl or all")(
-        "repeats", po::value<int>()->default_value(1), "Interleaved passes");
+        "Method, base, refined, budget, flux, boundary, simd, hllc, ader, rk10_cfl, modal_cfl or "
+        "all")("repeats", po::value<int>()->default_value(1), "Interleaved passes");
     hpx::init_params params;
     params.cfg = {"hpx.os_threads=1", "hpx.stacks.small_size=2097152"};
     params.desc_cmdline = args;
