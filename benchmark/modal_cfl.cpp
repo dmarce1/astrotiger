@@ -95,10 +95,10 @@ struct Diagnostics {
     }
 };
 
-template <typename Limiter>
+template <typename Limiter, int W = 64>
 void trial(double target, double first) {
     using Grid =
-        HyperSubgrid<double, 2, 64, 4, Rk10Stage4<double>, EulerStateHLLC, Degree::total, Limiter>;
+        HyperSubgrid<double, 2, W, 4, Rk10Stage4<double>, EulerStateHLLC, Degree::total, Limiter>;
     double peak = 0;
     Grid grid;
     Diagnostics minima;
@@ -154,7 +154,16 @@ void trial(double target, double first) {
     std::cout << std::endl;
 }
 
-int run(hpx::program_options::variables_map &) {
+template <int... Widths>
+void boundedTrial(int width, double target, double first) {
+    if (!((width == Widths && (trial<tilted_sod::PressureLimiter, Widths>(target, first), true)) ||
+            ...)) {
+        throw std::invalid_argument("Unsupported bounded modal width");
+    }
+}
+
+int run(hpx::program_options::variables_map &options) {
+    int const width = options["modal-width"].as<int>();
     std::cout
         << std::setprecision(17)
         << "strict,status,cfl,first_cfl,steps,time,failed_stage,mean_rho,mean_p,mean_tau,mean_"
@@ -170,11 +179,12 @@ int run(hpx::program_options::variables_map &) {
         }
         std::cout << strict << ',';
         if (strict == 1) {
-            trial<tilted_sod::PressureLimiter>(target, first);
-        } else if (strict == 0) {
+            boundedTrial<64, 96, 112, 120, 124, 128, 132, 136, 140, 144, 148, 152, 156, 160>(
+                width, target, first);
+        } else if (strict == 0 && width == 64) {
             trial<void>(target, first);
         } else {
-            throw std::invalid_argument("Expected 0 (native) or 1 (pressure bound)");
+            throw std::invalid_argument("Expected 0 (native at width 64) or 1 (pressure bound)");
         }
     }
     return hpx::local::finalize();
@@ -183,7 +193,12 @@ int run(hpx::program_options::variables_map &) {
 }    // namespace
 
 int main(int argc, char **argv) {
+    namespace po = hpx::program_options;
+    po::options_description args("Modal positivity check");
+    args.add_options()("modal-width", po::value<int>()->default_value(64),
+        "Mesh width for pressure-bounded trials");
     hpx::init_params params;
+    params.desc_cmdline = args;
     params.cfg = {"hpx.os_threads=1", "hpx.stacks.small_size=2097152"};
     return hpx::init(run, argc, argv, params);
 }
