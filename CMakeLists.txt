@@ -365,6 +365,9 @@ if(BUILD_TESTING)
   add_executable(nodal_tests tests/test_nodal_hydro.cpp)
   target_include_directories(nodal_tests PRIVATE include)
   target_link_libraries(nodal_tests PRIVATE GTest::gtest_main)
+  # Compare scalar and vector arithmetic without compiler-dependent fusion.
+  target_compile_options(nodal_tests PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-ffp-contract=off>)
   gtest_discover_tests(nodal_tests DISCOVERY_MODE PRE_TEST)
 endif()
 

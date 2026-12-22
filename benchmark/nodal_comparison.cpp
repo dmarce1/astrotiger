@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <experimental/simd>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -14,6 +15,7 @@
 #include <hpx/hpx_init.hpp>
 
 #include "hyper_subgrid.hpp"
+#include "nodal_simd.hpp"
 #include "nodal_sod.hpp"
 #include "problems.hpp"
 #include "runge_kutta.hpp"
@@ -178,10 +180,8 @@ void modal(std::string_view name) {
 }
 
 template <int N>
-void collocated(
-    std::string_view name, nodal::Method method, double cfl = 0.8, double firstCfl = 0) {
+void runNodal(std::string_view name, auto &grid, double cfl, double firstCfl) {
     using DG = DgNodal<double, 2, N, Quadrature::gaussLobatto>;
-    nodal::Hydro<2, N> grid(width, method);
     grid.initialize([](auto const &, size_t i) {
         return high + nodal::lowFraction<2, N>(i, width) * (low - high);
     });
@@ -206,6 +206,18 @@ void collocated(
         });
 }
 
+template <int N>
+void collocated(
+    std::string_view name, nodal::Method method, double cfl = 0.8, double firstCfl = 0) {
+    nodal::Hydro<2, N> grid(width, method);
+    runNodal<N>(name, grid, cfl, firstCfl);
+}
+
+void vectorized(std::string_view name) {
+    nodal::SimdHydro<2, 4> grid(width);
+    runNodal<4>(name, grid, 1.0 / 7, 0);
+}
+
 int run(hpx::program_options::variables_map &options) {
     using Method = nodal::Method;
     using Runner = void (*)(std::string_view);
@@ -227,10 +239,15 @@ int run(hpx::program_options::variables_map &options) {
         Entry{"fct_014_019", [](std::string_view n) { collocated<4>(n, Method::fct, 0.19, 0.14); }},
         Entry{"modal_p3_96", modal<96, 4>},
         Entry{"fct_0160616", [](std::string_view n) { collocated<4>(n, Method::fct, 0.160616); }},
-        Entry{"fct_014_0196",
-            [](std::string_view n) { collocated<4>(n, Method::fct, 0.196, 0.14); }}};
+        Entry{
+            "fct_014_0196", [](std::string_view n) { collocated<4>(n, Method::fct, 0.196, 0.14); }},
+        Entry{"fct_simd_1_7", vectorized}};
     int const repeats = options["repeats"].as<int>();
     auto const selected = options["case"].as<std::string>();
+    if (selected == "simd" || selected == "fct_simd_1_7") {
+        std::cerr << "Native double lanes = " << std::experimental::native_simd<double>::size()
+                  << '\n';
+    }
     std::cout << "method,cells,dofs_per_field_per_cell,steps,stages,seconds,max_drift,"
                  "lgl_rho_L1,lgl_p_L1,lgl_min_rho,lgl_min_p,lgl_fallback,"
                  "gauss_rho_L1,gauss_p_L1,gauss_min_rho,gauss_min_p,gauss_fallback\n";
@@ -245,10 +262,14 @@ int run(hpx::program_options::variables_map &options) {
         bool const fct = name.starts_with("fct_") && !boundary;
         bool const control = name == "modal_p2" || name == "modal_p3" ||
             name == "modal_p3_llf_rk3" || name == "nodal_q3_sensor";
-        if (selected == "all" || selected == name || (selected == "refined" && refined) ||
+        bool const matched = name == "modal_p2" || name == "modal_p3" ||
+            name == "modal_p3_llf_rk3" || name == "modal_p3_96" || name == "fct_1_7" ||
+            name == "fct_simd_1_7";
+        if ((selected == "simd" && matched) || selected == "all" || selected == name ||
+            (selected == "refined" && refined) ||
             (selected == "base" && !refined && !intermediate && !fct && !boundary) ||
             (selected == "boundary" && (boundary || name == "fct_1_7")) ||
-            (selected == "flux" && (control || fct)) ||
+            (selected == "flux" && (control || fct) && name != "fct_simd_1_7") ||
             (selected == "budget" && (intermediate || name == "nodal_q3_sensor"))) {
             active[count++] = entry;
         }
@@ -271,7 +292,7 @@ int main(int argc, char **argv) {
     namespace po = hpx::program_options;
     po::options_description args("Tilted Sod comparison");
     args.add_options()("case", po::value<std::string>()->default_value("all"),
-        "Method, base, refined, budget, flux, boundary or all")(
+        "Method, base, refined, budget, flux, boundary, simd or all")(
         "repeats", po::value<int>()->default_value(1), "Interleaved passes");
     hpx::init_params params;
     params.cfg = {"hpx.os_threads=1", "hpx.stacks.small_size=2097152"};

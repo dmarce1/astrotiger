@@ -11,6 +11,7 @@
 
 #include "dg/dg_transforms.hpp"
 #include "nodal_hydro.hpp"
+#include "nodal_simd.hpp"
 #include "sod_shock_tube.hpp"
 
 namespace {
@@ -298,6 +299,84 @@ TEST(NodalHydro, RejectsInvalidDataAndStep) {
     Solver grid(1);
     EXPECT_THROW(grid.initialize([](auto const &, size_t) { return State{}; }), std::domain_error);
     EXPECT_THROW(grid.advance(0.01, 1.1), std::invalid_argument);
+}
+
+template <int D, int N>
+void checkSimdFct(int cells) {
+    nodal::Hydro<D, N> scalar(cells, nodal::Method::fct);
+    nodal::SimdHydro<D, N> packed(cells);
+    auto const initial = [](auto const &x, size_t i) {
+        auto u = initSodShockTube<double, D>({(i * 13 % 29) < 17 ? 0.0 : 0.5});
+        u.setDensity(u.getDensity() + 0.001 * (i % 11));
+        for (int a = 0; a < D; ++a) {
+            u.setMomentum(a, u.getDensity() * (0.08 * x[a] - 0.03 * a));
+        }
+        return u;
+    };
+    scalar.initialize(initial);
+    packed.initialize(initial);
+    auto const before = scalar.integral();
+    for (int step = 0; step < 3; ++step) {
+        double const dt = scalar.advance(1, 0.06);
+        ASSERT_NEAR(packed.advance(1, 0.06), dt, 1.e-14);
+        for (size_t i = 0; i < scalar.state().size(); ++i) {
+            auto const u = packed.state()[i];
+            for (int f = 0; f < D + 3; ++f) {
+                ASSERT_NEAR(u[f], scalar.state()[i][f], 2.e-12) << step << " " << i << " " << f;
+            }
+        }
+    }
+    auto const after = packed.integral();
+    for (int f = 0; f < D + 3; ++f) {
+        EXPECT_NEAR(after[f], before[f], 4.e-14);
+    }
+    auto const &stats = packed.statistics();
+    EXPECT_EQ(stats.interfaces, scalar.statistics().interfaces);
+    EXPECT_GT(stats.limited, 0u);
+    EXPECT_LT(stats.limited, stats.interfaces);
+    EXPECT_NEAR(stats.minPressure, scalar.statistics().minPressure, 2.e-12);
+    EXPECT_NEAR(stats.minPredictorPressure, scalar.statistics().minPredictorPressure, 2.e-12);
+}
+
+TEST(NodalHydro, SimdFctMatchesScalarAcrossPeriodicFacesAndTails) {
+    checkSimdFct<1, 3>(17);
+    checkSimdFct<2, 4>(16);
+    checkSimdFct<2, 4>(9);
+    checkSimdFct<3, 2>(9);
+}
+
+TEST(NodalHydro, SimdFctRescalesOnlyTheAffectedElements) {
+    nodal::Hydro<2, 4> scalar(8, nodal::Method::fct);
+    nodal::SimdHydro<2, 4> packed(8);
+    auto const initial = [](auto const &, size_t i) {
+        auto u = initSodShockTube<double, 2>({0});
+        u.setMomentum(1, 0.5);
+        u.setTau(i == 34 ? 100 : 1 + 0.01 * (i % 7));
+        return u;
+    };
+    scalar.initialize(initial);
+    packed.initialize(initial);
+    scalar.advance(1, 0.06);
+    packed.advance(1, 0.06);
+    ASSERT_GT(scalar.statistics().rescales, 0u);
+    EXPECT_EQ(packed.statistics().rescales, scalar.statistics().rescales);
+    for (size_t i = 0; i < scalar.state().size(); ++i) {
+        EXPECT_NEAR(packed.state()[i].getTau(), scalar.state()[i].getTau(), 2.e-12);
+    }
+}
+
+TEST(NodalHydro, SimdFctRejectsOneBadLaneWithoutCommitting) {
+    nodal::SimdHydro<2, 4> grid(9);
+    auto const initial = [](auto const &, size_t i) {
+        return initSodShockTube<double, 2>({i == 31 ? 0.0 : 0.5});
+    };
+    grid.initialize(initial);
+    EXPECT_THROW(grid.advance(1, 1), std::domain_error);
+    EXPECT_EQ(grid.statistics().interfaces, 0u);
+    for (size_t i = 0; i < 36 * 36; ++i) {
+        EXPECT_EQ(grid.state()[i], initial(std::array<double, 2>{}, i));
+    }
+    EXPECT_GT(grid.advance(1, 0.06), 0);
 }
 
 }    // namespace

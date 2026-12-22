@@ -2,6 +2,8 @@
 
 **For this problem, C = 1/7 is a good operating point.** It matched the cubic modal LLF timestep to within two steps, cut the previous nodal sensor's wall time by a factor of 2.68, and reduced its density and pressure L1 errors by 10.5% and 9.8%. The low-order pressure margin shrinks rapidly near the largest successful fixed C.
 
+See the [SIMD follow-up](nodal_simd.md) for the vectorized solver, numerical parity checks and updated 1/7 timings. The original results below use scalar FCT.
+
 ## How far the timestep reached
 
 Here C = Δt Σₐ maxᵢ(|vᵢ,ₐ| + cᵢ) / h, computed from the state at the beginning of each SSPRK3 step. Only the final step is shortened to hit t = 0.06. The earlier [sensor](nodal_sod.md) uses 0.8 of a different bound, corresponding to roughly C = 1/30 for cubic LGL elements. The cubic modal LLF control uses C = 1/7. A fixed C still permits Δt to vary with wave speed.

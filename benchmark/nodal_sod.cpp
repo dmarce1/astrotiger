@@ -12,6 +12,7 @@
 #include <string_view>
 #include <system_error>
 
+#include "nodal_simd.hpp"
 #include "nodal_sod.hpp"
 #include "sod_shock_tube.hpp"
 
@@ -28,12 +29,10 @@ T number(std::string_view arg) {
     return value;
 }
 
-template <int D, int N>
-void run(int cells, nodal::Method method, std::string_view name, double finalTime, double cfl,
-    double firstCfl) {
-    using Solver = nodal::Hydro<D, N>;
+template <int D, int N, typename Solver>
+void run(
+    Solver &grid, int cells, std::string_view name, double finalTime, double cfl, double firstCfl) {
     using State = typename Solver::State;
-    Solver grid(cells, method);
     auto const left = initSodShockTube<double, D>({0.0});
     auto const right = initSodShockTube<double, D>({0.5});
     grid.initialize([&](auto const &, size_t i) {
@@ -86,7 +85,7 @@ void run(int cells, nodal::Method method, std::string_view name, double finalTim
               << time << ',' << cfl << ',' << steps << ',' << seconds << ',' << densityError << ','
               << pressureError << ',' << minDensity << ',' << minPressure << ',' << drift << ','
               << stats.interfaces << ',' << stats.limited << ',' << blend;
-    if (method == nodal::Method::fct) {
+    if (name == "fct" || name == "fct_simd") {
         std::cout << ',' << stats.minDensity << ',' << stats.minPressure << ',' << stats.minTau
                   << ',' << stats.rescales << ',' << stats.minPredictorPressure;
     } else {
@@ -103,13 +102,14 @@ int main(int argc, char **argv) try {
     std::string_view const name = argc > 3 ? argv[3] : "limited";
     int const dimensions = argc > 4 ? number<int>(argv[4]) : 2;
     double const time = argc > 5 ? number<double>(argv[5]) : 0.06;
-    double const cfl = argc > 6 ? number<double>(argv[6]) :
-        name == "fct"           ? 0.5 / (2.0 * nodes - 1) :
-                                  0.8;
+    double const cfl = argc > 6               ? number<double>(argv[6]) :
+        (name == "fct" || name == "fct_simd") ? 0.5 / (2.0 * nodes - 1) :
+                                                0.8;
     double const firstCfl = argc > 7 ? number<double>(argv[7]) : cfl;
     if (argc > 8 || !(firstCfl > 0 && firstCfl <= 1) || nodes < 1 || nodes > 4 || dimensions < 1 ||
         dimensions > 2 || cells < 1 || !(time > 0 && time <= 0.08) || !(cfl > 0 && cfl <= 1) ||
-        (name != "limited" && name != "sensor" && name != "dg" && name != "fv" && name != "fct")) {
+        (name != "limited" && name != "sensor" && name != "dg" && name != "fv" && name != "fct" &&
+            name != "fct_simd")) {
         throw std::invalid_argument("Invalid parameters");
     }
     auto const method = name == "limited" ? nodal::Method::limited :
@@ -117,11 +117,20 @@ int main(int argc, char **argv) try {
         name == "fct"                     ? nodal::Method::fct :
         name == "fv"                      ? nodal::Method::fv :
                                             nodal::Method::dg;
+    auto const solve = [&]<int D, int N>() {
+        if (name == "fct_simd") {
+            nodal::SimdHydro<D, N> grid(cells);
+            run<D, N>(grid, cells, name, time, cfl, firstCfl);
+        } else {
+            nodal::Hydro<D, N> grid(cells, method);
+            run<D, N>(grid, cells, name, time, cfl, firstCfl);
+        }
+    };
     auto const dispatch = [&]<int N>() {
         if (dimensions == 1) {
-            run<1, N>(cells, method, name, time, cfl, firstCfl);
+            solve.template operator()<1, N>();
         } else {
-            run<2, N>(cells, method, name, time, cfl, firstCfl);
+            solve.template operator()<2, N>();
         }
     };
     switch (nodes) {
@@ -142,7 +151,7 @@ int main(int argc, char **argv) try {
 } catch (std::invalid_argument const &error) {
     std::cerr << error.what()
               << "\nUsage: nodal_sod [nodes 1-4] [elements/axis] "
-                 "[limited|sensor|fv|dg|fct] [dimensions 1-2] [time (0,0.08]] [CFL (0,1]] "
+                 "[limited|sensor|fv|dg|fct|fct_simd] [dimensions 1-2] [time (0,0.08]] [CFL (0,1]] "
                  "[first CFL (0,1]]\nFCT uses element CFL. Other methods use a subcell fraction.\n";
     return 1;
 } catch (std::exception const &error) {
