@@ -29,7 +29,7 @@ These thresholds are empirical for the specified mesh, initialization, solver an
 
 The [comparison driver](nodal_comparison.cpp) uses the same periodic 45° Sod tube, initial subcell fractions, analytic solution, quadrature and [production modal implementation](nodal_comparison.md) as before. Here γ = 5/3, the velocity is initially zero, and the low (ρ,p) = (0.125,0.1) state occupies 0.25 < (x+y) mod 1 < 0.75, with (1,1) elsewhere. Every initial element mean is checked. The reported errors are quadrature-weighted absolute errors on a common 4 × 4 Lobatto grid per element. Min p in these tables is the minimum there at the **final** time.
 
-Each batch has three interleaved passes, with evolution timed separately from setup and diagnostics. Both solvers used a single HPX worker pinned to MrCharlie CPU 5 on a Xeon Gold 5118, leaving its SMT sibling idle. See the [36 measurements in execution order](results/nodal_fct_comparison_mrcharlie.csv). Arrows mean one step at the first CFL and all remaining steps at the second.
+Each batch has three interleaved passes, with evolution timed separately from setup and diagnostics. Both solvers used a single HPX worker on MrCharlie, a Xeon Gold 5118. See the [36 measurements in execution order](results/nodal_fct_comparison_mrcharlie.csv). Arrows mean one step at the first CFL and all remaining steps at the second.
 
 ### Equal meshes
 
@@ -71,6 +71,8 @@ The [implementation](../include/nodal_hydro.hpp) follows the predictor and flux 
 
 ## Reproduction
 
+The original command requested CPU 5 via `taskset`, but the HPX worker placement was unverified. A [later comparison](nodal_ader.md) showed that `--hpx:bind=none` could put that worker on CPU 0. The commands below now use the process mask and print the binding.
+
 The comparison and sweep used locally built GCC 13 C++23 binaries with `-O3 -DNDEBUG -march=skylake-avx512` and the [same target HPX configuration](nodal_comparison.md#reproduction). The standalone sweep was statically linked. Build on the development host targeting the execution CPU. Run the tests and benchmarks on MrCharlie.
 
 ```sh
@@ -82,8 +84,8 @@ export APEX_DISABLE=1
 taskset -c 5 ./nodal_tests
 taskset -c 5 ./nodal_sod 4 64 fct 2 0.06 0.14285714285714285
 taskset -c 5 ./nodal_sod 4 64 fct 2 0.06 0.19 0.14
-taskset -c 5 ./nodal_comparison --case=flux --repeats=3 --hpx:threads=1 --hpx:bind=none
-taskset -c 5 ./nodal_comparison --case=boundary --repeats=3 --hpx:threads=1 --hpx:bind=none
+taskset -c 5 ./nodal_comparison --case=flux --repeats=3 --hpx:threads=1 --hpx:use-process-mask --hpx:print-bind
+taskset -c 5 ./nodal_comparison --case=boundary --repeats=3 --hpx:threads=1 --hpx:use-process-mask --hpx:print-bind
 ```
 
 The second batch adds the 96² registration and the two upper-limit cases to the same numerical code. The [17 tests](../tests/test_nodal_hydro.cpp) passed on MrCharlie in GCC 13 Release, GCC 13 ASan/UBSan and the project CMake GCC 15 Release build. GCC 15 spot checks reproduced the pass at 0.160616, failure at 0.160617, and with first C = 0.14 the passes at 0.19 and 0.196 and tracer failure at 0.1935. Small differences in errors appeared across builds, including density L1 of 0.005855 at 1/7 with GCC 15. The reported comparisons consistently use GCC 13.

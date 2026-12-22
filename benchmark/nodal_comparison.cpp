@@ -180,12 +180,12 @@ void modal(std::string_view name) {
 }
 
 template <int N>
-void runNodal(std::string_view name, auto &grid, double cfl, double firstCfl) {
+void runNodal(std::string_view name, auto &grid, double cfl, double firstCfl, int stages = 3) {
     using DG = DgNodal<double, 2, N, Quadrature::gaussLobatto>;
     grid.initialize([](auto const &, size_t i) {
         return high + nodal::lowFraction<2, N>(i, width) * (low - high);
     });
-    Case{name, width, N * N, 3}.run(
+    Case{name, width, N * N, stages}.run(
         [&](double t) {
             return grid.advance(finalTime - t, t == 0 && firstCfl > 0 ? firstCfl : cfl);
         },
@@ -213,13 +213,17 @@ void collocated(
     runNodal<N>(name, grid, cfl, firstCfl);
 }
 
+template <RiemannSolver flux, nodal::Integrator rk>
 void vectorized(std::string_view name) {
-    nodal::SimdHydro<2, 4> grid(width);
-    runNodal<4>(name, grid, 1.0 / 7, 0);
+    nodal::SimdHydro<2, 4> grid(width, flux, rk);
+    // The initial discontinuity fails the predictor at 6/7 for both RK10 fluxes.
+    double const firstCfl = rk == nodal::Integrator::ssprk104 ? 1.0 / 14 : 1.0 / 7;
+    runNodal<4>(name, grid, 1.0 / 7, firstCfl, grid.stageCount());
 }
 
 int run(hpx::program_options::variables_map &options) {
     using Method = nodal::Method;
+    using RK = nodal::Integrator;
     using Runner = void (*)(std::string_view);
     struct Entry {
         std::string_view name;
@@ -241,10 +245,16 @@ int run(hpx::program_options::variables_map &options) {
         Entry{"fct_0160616", [](std::string_view n) { collocated<4>(n, Method::fct, 0.160616); }},
         Entry{
             "fct_014_0196", [](std::string_view n) { collocated<4>(n, Method::fct, 0.196, 0.14); }},
-        Entry{"fct_simd_1_7", vectorized}};
+        Entry{"fct_simd_1_7", vectorized<RiemannSolver::llf, RK::ssprk3>},
+        Entry{"fct_simd_hllc_rk3", vectorized<RiemannSolver::hllc, RK::ssprk3>},
+        Entry{"fct_simd_llf_rk10", vectorized<RiemannSolver::llf, RK::ssprk104>},
+        Entry{"fct_simd_hllc_rk10", vectorized<RiemannSolver::hllc, RK::ssprk104>},
+        Entry{"fct_simd_llf_ader", vectorized<RiemannSolver::llf, RK::ader>},
+        Entry{"fct_simd_hllc_ader", vectorized<RiemannSolver::hllc, RK::ader>}};
     int const repeats = options["repeats"].as<int>();
     auto const selected = options["case"].as<std::string>();
-    if (selected == "simd" || selected == "fct_simd_1_7") {
+    if (selected == "simd" || selected == "hllc" || selected == "ader" ||
+        selected.starts_with("fct_simd_")) {
         std::cerr << "Native double lanes = " << std::experimental::native_simd<double>::size()
                   << '\n';
     }
@@ -265,11 +275,15 @@ int run(hpx::program_options::variables_map &options) {
         bool const matched = name == "modal_p2" || name == "modal_p3" ||
             name == "modal_p3_llf_rk3" || name == "modal_p3_96" || name == "fct_1_7" ||
             name == "fct_simd_1_7";
-        if ((selected == "simd" && matched) || selected == "all" || selected == name ||
+        bool const simd = name.starts_with("fct_simd_");
+        bool const comparison = simd || (matched && name.starts_with("modal_"));
+        if ((selected == "ader" && comparison) ||
+            (selected == "hllc" && comparison && !name.ends_with("_ader")) ||
+            (selected == "simd" && matched) || selected == "all" || selected == name ||
             (selected == "refined" && refined) ||
             (selected == "base" && !refined && !intermediate && !fct && !boundary) ||
             (selected == "boundary" && (boundary || name == "fct_1_7")) ||
-            (selected == "flux" && (control || fct) && name != "fct_simd_1_7") ||
+            (selected == "flux" && (control || fct) && !simd) ||
             (selected == "budget" && (intermediate || name == "nodal_q3_sensor"))) {
             active[count++] = entry;
         }
@@ -279,7 +293,7 @@ int run(hpx::program_options::variables_map &options) {
     }
     for (int pass = 0; pass < repeats; ++pass) {
         for (size_t i = 0; i < count; ++i) {
-            auto const &entry = active[(i + (count == 8 ? 3 : 1) * pass) % count];
+            auto const &entry = active[(i + (count == 8 || count == 10 ? 3 : 1) * pass) % count];
             entry.execute(entry.name);
         }
     }
@@ -292,7 +306,7 @@ int main(int argc, char **argv) {
     namespace po = hpx::program_options;
     po::options_description args("Tilted Sod comparison");
     args.add_options()("case", po::value<std::string>()->default_value("all"),
-        "Method, base, refined, budget, flux, boundary, simd or all")(
+        "Method, base, refined, budget, flux, boundary, simd, hllc, ader or all")(
         "repeats", po::value<int>()->default_value(1), "Interleaved passes");
     hpx::init_params params;
     params.cfg = {"hpx.os_threads=1", "hpx.stacks.small_size=2097152"};

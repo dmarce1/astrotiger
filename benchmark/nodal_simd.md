@@ -35,7 +35,9 @@ The [20 tests](../tests/test_nodal_hydro.cpp) passed on MrCharlie in GCC 15 Rele
 
 ## Reproduction
 
-Sagan compiled the comparison with GCC 13, C++23, `-O3 -DNDEBUG -march=skylake-avx512 -mprefer-vector-width=512` using the [same MrCharlie HPX and DG dependencies](nodal_comparison.md#reproduction) as the previous comparison. The operator snapshot was unchanged. MrCharlie ran a single HPX worker on CPU 5 of a Xeon Gold 5118, with sibling 29 left idle. The comparison executable reported eight native double lanes. Build for the execution CPU, since the normal project build uses `-march=native` for the comparison.
+The original command requested CPU 5 via `taskset`, but the HPX worker placement was unverified. A [later comparison](nodal_ader.md) showed that `--hpx:bind=none` could put that worker on CPU 0. The commands below now use the process mask and print the binding.
+
+Sagan compiled the comparison with GCC 13, C++23, `-O3 -DNDEBUG -march=skylake-avx512 -mprefer-vector-width=512` using the [same MrCharlie HPX and DG dependencies](nodal_comparison.md#reproduction) as the previous comparison. The operator snapshot was unchanged. MrCharlie ran a single HPX worker on a Xeon Gold 5118. The comparison executable reported eight native double lanes. Build for the execution CPU, since the normal project build uses `-march=native` for the comparison.
 
 ```sh
 cmake --build build --target nodal_tests nodal_sod nodal_comparison
@@ -47,5 +49,5 @@ Run the resulting binaries on MrCharlie. The standalone driver uses `fct_simd` f
 export APEX_DISABLE=1
 taskset -c 5 ./nodal_tests
 taskset -c 5 ./nodal_sod 4 64 fct_simd 2 0.06 0.14285714285714285
-taskset -c 5 ./nodal_comparison --case=simd --repeats=6 --hpx:threads=1 --hpx:bind=none
+taskset -c 5 ./nodal_comparison --case=simd --repeats=6 --hpx:threads=1 --hpx:use-process-mask --hpx:print-bind
 ```

@@ -1,0 +1,144 @@
+// Local space-time predictor for the LGL nodal DG solver.
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <experimental/simd>
+#include <limits>
+
+#include "nodal_hydro.hpp"
+
+namespace nodal::detail {
+
+template <int D, int N>
+struct AderPredictor {
+    template <typename V>
+    using Element = std::array<State<D, V>, ipow(N, D)>;
+
+    using Time = DgNodal<double, 1, N, Quadrature::gaussLegendre>;
+    static constexpr auto weights = [] {
+        auto w = Time::weights;
+        for (double &v : w) {
+            v *= 0.5;
+        }
+        return w;
+    }();
+
+private:
+    // Weak time solve on [-1,1], Dumbser et al., arXiv:1406.7416, Eq. (14).
+    // The mappings of time and space leave a common factor dt/h.
+    static constexpr auto integral = [] {
+        using A = dg_detail::NodalMatrices<N, Quadrature::gaussLegendre>;
+        auto matrix = dg_detail::multiply(A::liftRight, A::right);
+        for (int i = 0; i < N; ++i) {
+            for (int j = 0; j < N; ++j) {
+                matrix[i][j] -= A::weak[i][j];
+            }
+        }
+        return dg_detail::inverse(matrix);
+    }();
+
+    template <typename V>
+    static Element<V> divergence(Element<V> const &u) {
+        Element<V> result{};
+        FluxCorrection<D, N>::forEachLine([&](int axis, int start, int stride) {
+            std::array<State<D, V>, N> flux;
+            for (int k = 0; k < N; ++k) {
+                flux[k] = u[start + k * stride].flux(axis);
+            }
+            for (int f = 0; f < State<D, V>::kFields; ++f) {
+                std::array<V, N> values;
+                for (int k = 0; k < N; ++k) {
+                    values[k] = flux[k][f] - flux[0][f];
+                }
+                auto const derivative = Line<N, V>::strongDerivative(0, values);
+                for (int k = 0; k < N; ++k) {
+                    result[start + k * stride][f] += derivative[k];
+                }
+            }
+        });
+        return result;
+    }
+
+public:
+    template <typename V>
+    static auto predict(Element<V> const &initial, double dtOverH, size_t &fallbacks)
+        -> std::array<Element<V>, N> {
+        std::array<Element<V>, N> q;
+        auto const uniform = [&] {
+            for (size_t i = 1; i < initial.size(); ++i) {
+                for (int f = 0; f < State<D, V>::kFields; ++f) {
+                    if (!sx::all_of(initial[i][f] == initial[0][f])) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        };
+        if (N == 1 || uniform()) {
+            q.fill(initial);
+            return q;
+        }
+
+        decltype(V{} > 0.0) failed(false);
+        for (int sweep = 1; sweep < N; ++sweep) {
+            if (sweep == 1) {
+                // Sweep one starts constant in time. Integrate its divergence exactly.
+                auto const first = divergence<V>(initial);
+                for (int t = 0; t < N; ++t) {
+                    double const scale = dtOverH * (1 + Time::nodes[t]);
+                    for (size_t i = 0; i < initial.size(); ++i) {
+                        q[t][i] = initial[i] - scale * first[i];
+                    }
+                }
+            } else {
+                // Reuse each time slice for its divergence. The time solve
+                // then needs only a single column of scratch per field.
+                for (auto &slice : q) {
+                    slice = divergence<V>(slice);
+                }
+                for (size_t i = 0; i < initial.size(); ++i) {
+                    for (int f = 0; f < State<D, V>::kFields; ++f) {
+                        std::array<V, N> column;
+                        for (int t = 0; t < N; ++t) {
+                            column[t] = q[t][i][f];
+                        }
+                        for (int t = 0; t < N; ++t) {
+                            auto const &row = dg_detail::coefficients<double, integral>[t];
+                            q[t][i][f] =
+                                initial[i][f] - dtOverH * dg_detail::dot(row, column.data());
+                        }
+                    }
+                }
+            }
+
+            // A failed lane keeps its original spatial polynomial at every
+            // time node, including in all subsequent flux evaluations.
+            for (auto const &slice : q) {
+                for (auto const &u : slice) {
+                    double constexpr max = std::numeric_limits<double>::max();
+                    auto const valid = u.getDensity() > 0 && u.getDensity() <= max &&
+                        u.getTau() > 0 && u.getTau() <= max && u.getEnergy() <= max;
+                    V const irho = 1.0 / select(valid, u.getDensity(), V(1));
+                    failed |= !(valid && u.energyResidual(irho) > 0);
+                }
+            }
+            if (sx::any_of(failed)) {
+                for (auto &slice : q) {
+                    for (size_t i = 0; i < initial.size(); ++i) {
+                        for (int f = 0; f < State<D, V>::kFields; ++f) {
+                            sx::where(failed, slice[i][f]) = initial[i][f];
+                        }
+                    }
+                }
+                if (sx::all_of(failed)) {
+                    break;
+                }
+            }
+        }
+        fallbacks += sx::popcount(failed);
+        return q;
+    }
+};
+
+}    // namespace nodal::detail

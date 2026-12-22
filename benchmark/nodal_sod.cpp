@@ -80,18 +80,18 @@ void run(
     std::cout << "dimensions,nodes,cells,method,time,cfl,steps,seconds,rho_L1,p_L1,min_rho,min_p,"
                  "max_drift,internal_faces,limited_faces,mean_fv_weight,"
                  "stage_min_rho,stage_min_raw_p,stage_min_tau,element_rescales,min_predictor_raw_p,"
-                 "first_cfl\n"
+                 "first_cfl,predictor_fallbacks\n"
               << std::setprecision(10) << D << ',' << N << ',' << cells << ',' << name << ','
               << time << ',' << cfl << ',' << steps << ',' << seconds << ',' << densityError << ','
               << pressureError << ',' << minDensity << ',' << minPressure << ',' << drift << ','
               << stats.interfaces << ',' << stats.limited << ',' << blend;
-    if (name == "fct" || name == "fct_simd") {
+    if (name.starts_with("fct")) {
         std::cout << ',' << stats.minDensity << ',' << stats.minPressure << ',' << stats.minTau
                   << ',' << stats.rescales << ',' << stats.minPredictorPressure;
     } else {
         std::cout << ",,,,,";
     }
-    std::cout << ',' << firstCfl << '\n';
+    std::cout << ',' << firstCfl << ',' << stats.predictorFallbacks << '\n';
 }
 
 }    // namespace
@@ -102,14 +102,16 @@ int main(int argc, char **argv) try {
     std::string_view const name = argc > 3 ? argv[3] : "limited";
     int const dimensions = argc > 4 ? number<int>(argv[4]) : 2;
     double const time = argc > 5 ? number<double>(argv[5]) : 0.06;
-    double const cfl = argc > 6               ? number<double>(argv[6]) :
-        (name == "fct" || name == "fct_simd") ? 0.5 / (2.0 * nodes - 1) :
-                                                0.8;
+    double const cfl = argc > 6 ? number<double>(argv[6]) :
+        name.starts_with("fct") ? 0.5 / (2.0 * nodes - 1) :
+                                  0.8;
     double const firstCfl = argc > 7 ? number<double>(argv[7]) : cfl;
+    bool const simd = name == "fct_simd" || name == "fct_simd_hllc" || name == "fct_simd_rk10" ||
+        name == "fct_simd_hllc_rk10" || name == "fct_simd_ader" || name == "fct_simd_hllc_ader";
     if (argc > 8 || !(firstCfl > 0 && firstCfl <= 1) || nodes < 1 || nodes > 4 || dimensions < 1 ||
         dimensions > 2 || cells < 1 || !(time > 0 && time <= 0.08) || !(cfl > 0 && cfl <= 1) ||
         (name != "limited" && name != "sensor" && name != "dg" && name != "fv" && name != "fct" &&
-            name != "fct_simd")) {
+            !simd)) {
         throw std::invalid_argument("Invalid parameters");
     }
     auto const method = name == "limited" ? nodal::Method::limited :
@@ -118,8 +120,12 @@ int main(int argc, char **argv) try {
         name == "fv"                      ? nodal::Method::fv :
                                             nodal::Method::dg;
     auto const solve = [&]<int D, int N>() {
-        if (name == "fct_simd") {
-            nodal::SimdHydro<D, N> grid(cells);
+        if (simd) {
+            auto const flux = name.contains("hllc") ? RiemannSolver::hllc : RiemannSolver::llf;
+            auto const rk = name.ends_with("ader") ? nodal::Integrator::ader :
+                name.ends_with("rk10")             ? nodal::Integrator::ssprk104 :
+                                                     nodal::Integrator::ssprk3;
+            nodal::SimdHydro<D, N> grid(cells, flux, rk);
             run<D, N>(grid, cells, name, time, cfl, firstCfl);
         } else {
             nodal::Hydro<D, N> grid(cells, method);
@@ -151,8 +157,10 @@ int main(int argc, char **argv) try {
 } catch (std::invalid_argument const &error) {
     std::cerr << error.what()
               << "\nUsage: nodal_sod [nodes 1-4] [elements/axis] "
-                 "[limited|sensor|fv|dg|fct|fct_simd] [dimensions 1-2] [time (0,0.08]] [CFL (0,1]] "
-                 "[first CFL (0,1]]\nFCT uses element CFL. Other methods use a subcell fraction.\n";
+                 "[limited|sensor|fv|dg|fct|fct_simd[_hllc][_rk10|_ader]] [dimensions 1-2] [time "
+                 "(0,0.08]] [CFL (0,1]] "
+                 "[first CFL (0,1]]\nFCT uses forward Euler element CFL (full step 6x for rk10). "
+                 "Other methods use a subcell fraction.\n";
     return 1;
 } catch (std::exception const &error) {
     std::cerr << error.what() << '\n';

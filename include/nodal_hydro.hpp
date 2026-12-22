@@ -8,6 +8,7 @@
 #include <experimental/simd>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -24,6 +25,7 @@ struct Statistics {
     size_t limited = 0;
     double fvWeight = 0;
     size_t rescales = 0;
+    size_t predictorFallbacks = 0;
     double minPredictorPressure = std::numeric_limits<double>::infinity();
     double minDensity = std::numeric_limits<double>::infinity();
     double minPressure = std::numeric_limits<double>::infinity();
@@ -33,6 +35,7 @@ struct Statistics {
         limited += trial.limited;
         fvWeight += trial.fvWeight;
         rescales += trial.rescales;
+        predictorFallbacks += trial.predictorFallbacks;
         minPredictorPressure = std::min(minPredictorPressure, trial.minPredictorPressure);
         minDensity = std::min(minDensity, trial.minDensity);
         minPressure = std::min(minPressure, trial.minPressure);
@@ -245,10 +248,10 @@ namespace detail {
 
         // Only the N^D nodes in this element exchange antidiffusive flux.
         // Recompute internal LLF fluxes to avoid a grid-sized flux buffer.
-        template <typename V>
+        template <typename V, typename TimeFlux = std::nullptr_t>
         static V apply(auto const &input, auto const &predicted, auto const &bounds,
             std::array<double, N> const &scale, std::array<State<D, V>, kNodes> &delta,
-            Statistics &trial) {
+            Statistics &trial, TimeFlux timeFlux = nullptr) {
             using std::max;
             using std::min;
             using Gas = State<D, V>;
@@ -286,7 +289,19 @@ namespace detail {
                     auto const waves = node(k).eigenvalues(axis);
                     speed[k] = max(-waves.lower(), waves.upper());
                 }
-                auto const high = detail::dgFluxes<D, N>(physical);
+                auto const high = [&] {
+                    if constexpr (std::is_same_v<TimeFlux, std::nullptr_t>) {
+                        return detail::dgFluxes<D, N>(physical);
+                    } else {
+                        // ADER changes only the target flux. Antidiffusion is
+                        // measured against the original low-order predictor.
+                        std::array<Gas, N> average;
+                        for (int k = 0; k < N; ++k) {
+                            average[k] = timeFlux(start + k * step, axis);
+                        }
+                        return detail::dgFluxes<D, N>(average);
+                    }
+                }();
                 for (int k = 0; k < N - 1; ++k) {
                     int const i = start + k * step;
                     auto const low = 0.5 *
@@ -343,18 +358,19 @@ namespace detail {
     };
 
     template <int D, typename V>
-    V checkPredictor(State<D, V> const &low, double beta) {
+    V checkPredictor(State<D, V> const &low, int stage) {
         if (!sx::all_of(low.getDensity() > 0)) {
-            throw std::domain_error("Nonpositive LLF predictor density");
+            throw std::domain_error(
+                "Nonpositive predictor density in stage " + std::to_string(stage));
         }
         if (!sx::all_of(low.getTau() > 0)) {
-            throw std::domain_error("Nonpositive LLF predictor tracer");
+            throw std::domain_error(
+                "Nonpositive predictor tracer in stage " + std::to_string(stage));
         }
         V const pressure = State<D, V>::kGammaMinusOne * low.energyResidual(1 / low.getDensity());
         if (!sx::all_of(pressure > 0)) {
-            throw std::domain_error(beta == 1 ? "Nonpositive LLF pressure in stage 1" :
-                    beta == 0.25              ? "Nonpositive LLF pressure in stage 2" :
-                                                "Nonpositive LLF pressure in stage 3");
+            throw std::domain_error(
+                "Nonpositive predictor pressure in stage " + std::to_string(stage));
         }
         return pressure;
     }
@@ -530,7 +546,9 @@ private:
     double advanceFct(double remaining, double courant) {
         Statistics trial;
         double dt = remaining;
+        int stage = 0;
         for (double const beta : {1.0, 0.25, 2.0 / 3.0}) {
+            ++stage;
             auto const &input = beta == 1 ? state_ : stage_;
             double const speeds = residual<true>(input, trial);
             if (beta == 1) {
@@ -543,7 +561,7 @@ private:
                 auto &low = rhs_[i];
                 low = input[i] + dt * low;
                 trial.minPredictorPressure =
-                    std::min(trial.minPredictorPressure, detail::checkPredictor(low, beta));
+                    std::min(trial.minPredictorPressure, detail::checkPredictor(low, stage));
             }
             correct(input, dt, beta, trial);
         }

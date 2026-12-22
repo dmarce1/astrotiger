@@ -58,7 +58,9 @@ The 128² P₃ run was 11% faster by median time in the follow-up. It had 3.0% l
 
 ## Reproduction
 
-The [raw measurements](results/nodal_comparison_mrcharlie.csv) retain batch and execution order. Sagan compiled the binaries using GCC 13, C++23, `-O3 -DNDEBUG -march=skylake-avx512` and MrCharlie’s HPX 2.0 headers and libraries. The DG translation units used `-ffp-contract=off` and the project’s GCC 13 inlining setting. We ran one HPX worker on MrCharlie, a Xeon Gold 5118, pinned to CPU 5 with its SMT sibling reserved idle. No output or diagnostics are included in the evolution timer. The same executable runs both algorithms within a batch.
+The original command requested CPU 5 via `taskset`, but the HPX worker placement was unverified. A [later comparison](nodal_ader.md) showed that `--hpx:bind=none` could put that worker on CPU 0. The commands below now use the process mask and print the binding.
+
+The [raw measurements](results/nodal_comparison_mrcharlie.csv) retain batch and execution order. Sagan compiled the binaries using GCC 13, C++23, `-O3 -DNDEBUG -march=skylake-avx512` and MrCharlie’s HPX 2.0 headers and libraries. The DG translation units used `-ffp-contract=off` and the project’s GCC 13 inlining setting. We ran one HPX worker on MrCharlie, a Xeon Gold 5118. No output or diagnostics are included in the evolution timer. The same executable runs both algorithms within a batch.
 
 The target below uses the project's normal host toolchain. For cross-machine builds, target the execution CPU consistently in all translation units and link against its HPX installation. Standard project CMake flags include `-march=native`.
 
@@ -70,8 +72,8 @@ On the test machine, run each batch from the binary directory.
 
 ```sh
 export APEX_DISABLE=1
-taskset -c 5 ./nodal_comparison --hpx:threads=1 --hpx:bind=none --case=base --repeats=3
-taskset -c 5 ./nodal_comparison --hpx:threads=1 --hpx:bind=none --case=refined --repeats=3
+taskset -c 5 ./nodal_comparison --hpx:threads=1 --hpx:use-process-mask --hpx:print-bind --case=base --repeats=3
+taskset -c 5 ./nodal_comparison --hpx:threads=1 --hpx:use-process-mask --hpx:print-bind --case=refined --repeats=3
 ```
 
 The follow-up batch uses separate invocations of the same driver. Pass each method name from the paired batch of the CSV in the recorded order via `--case=NAME` with the same affinity and HPX flags. Omitting `--case` runs all configurations, including the later `flux` and `boundary` batches. The earlier batches were built before the additional widths were registered. The numerical routines are identical.

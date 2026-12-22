@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <experimental/simd>
 #include <numbers>
 #include <sstream>
 #include <stdexcept>
@@ -10,8 +11,10 @@
 #include <gtest/gtest.h>
 
 #include "dg/dg_transforms.hpp"
+#include "nodal_ader.hpp"
 #include "nodal_hydro.hpp"
 #include "nodal_simd.hpp"
+#include "runge_kutta.hpp"
 #include "sod_shock_tube.hpp"
 
 namespace {
@@ -377,6 +380,183 @@ TEST(NodalHydro, SimdFctRejectsOneBadLaneWithoutCommitting) {
         EXPECT_EQ(grid.state()[i], initial(std::array<double, 2>{}, i));
     }
     EXPECT_GT(grid.advance(1, 0.06), 0);
+}
+
+TEST(NodalHydro, SimdHllcMatchesModalRk10Tableau) {
+    // At one node per element FCT reduces to the periodic finite-volume operator.
+    using RK = Rk10Stage4<double>;
+    constexpr int cells = 9;
+    using Row = std::array<EulerStateHLLC<double, 1>, cells>;
+    nodal::SimdHydro<1, 1> grid(cells, RiemannSolver::hllc, nodal::Integrator::ssprk104);
+    Row initial;
+    double speed = 0;
+    grid.initialize([&](auto const &x, size_t i) {
+        double const a = 2 * std::numbers::pi * x[0];
+        double const v = 0.2 * std::sin(a);
+        auto const u = gas(1 + 0.1 * std::cos(a), v, 1 - 0.1 * std::sin(2 * a));
+        initial[i] = u;
+        speed = std::max(
+            speed, std::abs(v) + std::sqrt(State::kGamma * u.getPressure() / u.getDensity()));
+        return u;
+    });
+    double const dt = RK::cfl() / (7 * cells * speed);
+    ASSERT_NEAR(grid.advance(1, 1.0 / 7), dt, 1.e-15);
+    std::array<Row, RK::stageCount()> delta;
+    Row expected = initial;
+    for (int s = 0; s < RK::stageCount(); ++s) {
+        Row stage = initial;
+        for (int j = 0; j < s; ++j) {
+            for (int i = 0; i < cells; ++i) {
+                stage[i] += RK::a(s, j) * delta[j][i];
+            }
+        }
+        auto left = solveRiemannProblem(stage.back(), stage.front(), 0);
+        for (int i = 0; i < cells; ++i) {
+            auto const right = solveRiemannProblem(stage[i], stage[(i + 1) % cells], 0);
+            delta[s][i] = (dt * cells) * (left - right);
+            expected[i] += RK::b(s) * delta[s][i];
+            left = right;
+        }
+    }
+    for (int i = 0; i < cells; ++i) {
+        for (int f = 0; f < State::kFields; ++f) {
+            EXPECT_NEAR(grid.state()[i][f], expected[i][f], 2.e-14) << i << " " << f;
+        }
+    }
+}
+
+TEST(NodalHydro, SimdHllcPreservesStationaryElementContacts) {
+    for (auto const rk : {nodal::Integrator::ssprk3, nodal::Integrator::ssprk104}) {
+        nodal::SimdHydro<2, 4> grid(9, RiemannSolver::hllc, rk);
+        auto const initial = [](auto const &, size_t i) {
+            constexpr size_t width = 9 * 4;
+            auto u = initSodShockTube<double, 2>({0});
+            u.setDensity((i / width / 4 + i % width / 4) % 2 ? 0.25 : 1.0);
+            return u;
+        };
+        grid.initialize(initial);
+        EXPECT_EQ(grid.advance(0.0005, 1.0 / 7), 0.0005);
+        for (size_t i = 0; i < grid.state().size(); ++i) {
+            EXPECT_NEAR(grid.state()[i].getDensity(),
+                initial(std::array<double, 2>{}, i).getDensity(), 1.e-14);
+        }
+    }
+}
+
+TEST(NodalHydro, SimdRk10RejectsThenConservesPositiveShock) {
+    for (auto const flux : {RiemannSolver::llf, RiemannSolver::hllc}) {
+        nodal::SimdHydro<2, 4> grid(9, flux, nodal::Integrator::ssprk104);
+        auto const initial = [](auto const &, size_t i) {
+            constexpr size_t width = 9 * 4;
+            return initSodShockTube<double, 2>(
+                {(i / width + i % width) % width < width / 2 ? 0.0 : 0.5});
+        };
+        grid.initialize(initial);
+        auto const before = grid.integral();
+        EXPECT_THROW(grid.advance(1, 1), std::domain_error);
+        EXPECT_EQ(grid.statistics().interfaces, 0u);
+        for (size_t i = 0; i < grid.state().size(); ++i) {
+            EXPECT_EQ(grid.state()[i], initial(std::array<double, 2>{}, i));
+        }
+        for (int i = 0; i < 2; ++i) {
+            ASSERT_GT(grid.advance(1, 0.05), 0);
+        }
+        auto const after = grid.integral();
+        for (size_t f = 0; f < after.size(); ++f) {
+            EXPECT_NEAR(after[f], before[f], 4.e-14);
+        }
+        auto const &stats = grid.statistics();
+        EXPECT_EQ(stats.interfaces, 2u * Rk10Stage4<double>::stageCount() * 9 * 9 * (2 * 4 * 3));
+        EXPECT_GT(stats.limited, 0u);
+        EXPECT_GT(stats.minPredictorPressure, 0);
+        EXPECT_GT(stats.minDensity, 0);
+        EXPECT_GT(stats.minPressure, 0);
+        EXPECT_GT(stats.minTau, 0);
+    }
+}
+
+TEST(NodalHydro, AderPredictsCubicContactAndFallsBackOnlyInFailedLane) {
+    using Predictor = nodal::detail::AderPredictor<1, 4>;
+    using V = std::experimental::fixed_size_simd<double, 2>;
+    auto const rho = [](double x) { return 1 + 0.2 * x * x * x; };
+    auto const x = [](int i) { return 0.5 * (1 + nodal::detail::Line<4>::nodes[i]); };
+    Predictor::Element<V> initial;
+    for (int i = 0; i < 4; ++i) {
+        auto const cubic = gas(rho(x(i)), 1);
+        // The linear extrapolation becomes negative at the left end of the element.
+        auto const steep = gas(0.01 + 2 * x(i), 1);
+        for (int f = 0; f < State::kFields; ++f) {
+            initial[i][f][0] = cubic[f];
+            initial[i][f][1] = steep[f];
+        }
+    }
+    size_t fallbacks = 0;
+    constexpr double dtOverH = 0.1;
+    auto const q = Predictor::predict<V>(initial, dtOverH, fallbacks);
+    EXPECT_EQ(fallbacks, 1u);
+    for (int i = 0; i < 4; ++i) {
+        double mean = 0;
+        for (int t = 0; t < 4; ++t) {
+            double const shift = 0.5 * dtOverH * (1 + Predictor::Time::nodes[t]);
+            EXPECT_NEAR(q[t][i].getDensity()[0], rho(x(i) - shift), 2.e-14);
+            mean += Predictor::weights[t] * q[t][i].getDensity()[0];
+            for (int f = 0; f < State::kFields; ++f) {
+                EXPECT_EQ(q[t][i][f][1], double(initial[i][f][1]));
+            }
+        }
+        auto const primitive = [](double y) { return y + 0.05 * y * y * y * y; };
+        EXPECT_NEAR(mean, (primitive(x(i)) - primitive(x(i) - dtOverH)) / dtOverH, 2.e-14);
+    }
+}
+
+TEST(NodalHydro, SimdAderAdvectsSmoothContact) {
+    auto const error = [](int cells) {
+        nodal::SimdHydro<1, 4> grid(cells, RiemannSolver::hllc, nodal::Integrator::ader);
+        auto const rho = [](double x) { return 1 + 0.2 * std::sin(2 * std::numbers::pi * x); };
+        grid.initialize([&](auto const &x, size_t) { return gas(rho(x[0]), 1); });
+        double t = 0;
+        while (t < 0.1) {
+            t += grid.advance(0.1 - t, 1.0 / 7);
+        }
+        double l1 = 0;
+        grid.visit([&](size_t i, auto const &x, double w) {
+            l1 += w * std::abs(grid.state()[i].getDensity() - rho(x[0] - t));
+        });
+        return l1;
+    };
+    double const coarse = error(16), medium = error(32), fine = error(64);
+    std::ostringstream values;
+    values << coarse << " " << medium << " " << fine;
+    RecordProperty("ader_contact_l1", values.str());
+    EXPECT_LT(medium, coarse / 8);
+    EXPECT_LT(fine, medium / 8);
+}
+
+TEST(NodalHydro, SimdAderConservesPositiveTiltedShockAcrossTail) {
+    constexpr int cells = 9;
+    nodal::SimdHydro<2, 4> grid(cells, RiemannSolver::hllc, nodal::Integrator::ader);
+    grid.initialize([](auto const &, size_t i) {
+        constexpr size_t width = 4 * cells;
+        return initSodShockTube<double, 2>(
+            {(i / width + i % width) % width < width / 2 ? 0.0 : 0.5});
+    });
+    auto const before = grid.integral();
+    constexpr double cfl = 0.04;
+    EXPECT_NEAR(grid.advance(1, cfl), cfl / (2 * cells * std::sqrt(State::kGamma)), 1.e-15);
+    for (int step = 1; step < 4; ++step) {
+        ASSERT_GT(grid.advance(1, cfl), 0);
+    }
+    auto const after = grid.integral();
+    for (size_t f = 0; f < after.size(); ++f) {
+        EXPECT_NEAR(after[f], before[f], 4.e-14);
+    }
+    EXPECT_GT(grid.statistics().limited, 0u);
+    for (size_t i = 0; i < grid.state().size(); ++i) {
+        auto const u = grid.state()[i];
+        ASSERT_GT(u.getDensity(), 0);
+        ASSERT_GT(u.energyResidual(1 / u.getDensity()), 0);
+        ASSERT_GT(u.getTau(), 0);
+    }
 }
 
 }    // namespace
