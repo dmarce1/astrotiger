@@ -2,6 +2,8 @@
 
 The [comparison driver](nodal_comparison.cpp) runs the modal solver from `main` at `dcbde74` and the [nodal experiment](nodal_sod.md) at `a04d9f2` with its `8c27a6a` operator snapshot. The modal implementation is unchanged. Both methods evolve the periodic 45° tube to t = 0.06, with γ = 5/3, high state (ρ, p) = (1, 1), low state (0.125, 0.1) and zero initial velocity. The low state occupies 0.25 < (x + y) mod 1 < 0.75.
 
+A [follow-up comparison](nodal_fct.md) includes a posteriori flux correction, an element CFL sweep and new timings of the original controls.
+
 ## Equal meshes
 
 All entries use 64 × 64 elements. Errors are weighted discrete L1 norms against the exact solution at the same 4 × 4 Lobatto points per element as the original nodal benchmark. Pressure minima are over that same set at the final time. Times are the medians of three interleaved measurements of the full evolution, excluding setup, initialization, initial limiting and final diagnostics.
@@ -72,4 +74,4 @@ taskset -c 5 ./nodal_comparison --hpx:threads=1 --hpx:bind=none --case=base --re
 taskset -c 5 ./nodal_comparison --hpx:threads=1 --hpx:bind=none --case=refined --repeats=3
 ```
 
-The follow-up batch uses separate invocations of the same driver. Pass each method name from the paired batch of the CSV in the recorded order via `--case=NAME` with the same affinity and HPX flags. Omitting `--case` runs all configurations. The earlier batches were built before the additional widths were registered. The numerical routines are identical.
+The follow-up batch uses separate invocations of the same driver. Pass each method name from the paired batch of the CSV in the recorded order via `--case=NAME` with the same affinity and HPX flags. Omitting `--case` runs all configurations, including the later `flux` and `boundary` batches. The earlier batches were built before the additional widths were registered. The numerical routines are identical.

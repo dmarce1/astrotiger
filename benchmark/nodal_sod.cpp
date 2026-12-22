@@ -29,7 +29,8 @@ T number(std::string_view arg) {
 }
 
 template <int D, int N>
-void run(int cells, nodal::Method method, std::string_view name, double finalTime, double cfl) {
+void run(int cells, nodal::Method method, std::string_view name, double finalTime, double cfl,
+    double firstCfl) {
     using Solver = nodal::Hydro<D, N>;
     using State = typename Solver::State;
     Solver grid(cells, method);
@@ -44,7 +45,7 @@ void run(int cells, nodal::Method method, std::string_view name, double finalTim
     auto const start = std::chrono::steady_clock::now();
     try {
         while (time < finalTime) {
-            time += grid.advance(finalTime - time, cfl);
+            time += grid.advance(finalTime - time, steps == 0 ? firstCfl : cfl);
             ++steps;
         }
     } catch (std::exception const &) {
@@ -78,11 +79,20 @@ void run(int cells, nodal::Method method, std::string_view name, double finalTim
     auto const &stats = grid.statistics();
     double const blend = stats.interfaces ? stats.fvWeight / stats.interfaces : 0;
     std::cout << "dimensions,nodes,cells,method,time,cfl,steps,seconds,rho_L1,p_L1,min_rho,min_p,"
-                 "max_drift,internal_faces,limited_faces,mean_fv_weight\n"
+                 "max_drift,internal_faces,limited_faces,mean_fv_weight,"
+                 "stage_min_rho,stage_min_raw_p,stage_min_tau,element_rescales,min_predictor_raw_p,"
+                 "first_cfl\n"
               << std::setprecision(10) << D << ',' << N << ',' << cells << ',' << name << ','
               << time << ',' << cfl << ',' << steps << ',' << seconds << ',' << densityError << ','
               << pressureError << ',' << minDensity << ',' << minPressure << ',' << drift << ','
-              << stats.interfaces << ',' << stats.limited << ',' << blend << '\n';
+              << stats.interfaces << ',' << stats.limited << ',' << blend;
+    if (method == nodal::Method::fct) {
+        std::cout << ',' << stats.minDensity << ',' << stats.minPressure << ',' << stats.minTau
+                  << ',' << stats.rescales << ',' << stats.minPredictorPressure;
+    } else {
+        std::cout << ",,,,,";
+    }
+    std::cout << ',' << firstCfl << '\n';
 }
 
 }    // namespace
@@ -93,21 +103,25 @@ int main(int argc, char **argv) try {
     std::string_view const name = argc > 3 ? argv[3] : "limited";
     int const dimensions = argc > 4 ? number<int>(argv[4]) : 2;
     double const time = argc > 5 ? number<double>(argv[5]) : 0.06;
-    double const cfl = argc > 6 ? number<double>(argv[6]) : 0.8;
-    if (argc > 7 || nodes < 1 || nodes > 4 || dimensions < 1 || dimensions > 2 || cells < 1 ||
-        !(time > 0 && time <= 0.08) || !(cfl > 0 && cfl <= 1) ||
-        (name != "limited" && name != "sensor" && name != "dg" && name != "fv")) {
+    double const cfl = argc > 6 ? number<double>(argv[6]) :
+        name == "fct"           ? 0.5 / (2.0 * nodes - 1) :
+                                  0.8;
+    double const firstCfl = argc > 7 ? number<double>(argv[7]) : cfl;
+    if (argc > 8 || !(firstCfl > 0 && firstCfl <= 1) || nodes < 1 || nodes > 4 || dimensions < 1 ||
+        dimensions > 2 || cells < 1 || !(time > 0 && time <= 0.08) || !(cfl > 0 && cfl <= 1) ||
+        (name != "limited" && name != "sensor" && name != "dg" && name != "fv" && name != "fct")) {
         throw std::invalid_argument("Invalid parameters");
     }
     auto const method = name == "limited" ? nodal::Method::limited :
         name == "sensor"                  ? nodal::Method::sensor :
+        name == "fct"                     ? nodal::Method::fct :
         name == "fv"                      ? nodal::Method::fv :
                                             nodal::Method::dg;
     auto const dispatch = [&]<int N>() {
         if (dimensions == 1) {
-            run<1, N>(cells, method, name, time, cfl);
+            run<1, N>(cells, method, name, time, cfl, firstCfl);
         } else {
-            run<2, N>(cells, method, name, time, cfl);
+            run<2, N>(cells, method, name, time, cfl, firstCfl);
         }
     };
     switch (nodes) {
@@ -128,7 +142,8 @@ int main(int argc, char **argv) try {
 } catch (std::invalid_argument const &error) {
     std::cerr << error.what()
               << "\nUsage: nodal_sod [nodes 1-4] [elements/axis] "
-                 "[limited|sensor|fv|dg] [dimensions 1-2] [time (0,0.08]] [CFL (0,1]]\n";
+                 "[limited|sensor|fv|dg|fct] [dimensions 1-2] [time (0,0.08]] [CFL (0,1]] "
+                 "[first CFL (0,1]]\nFCT uses element CFL. Other methods use a subcell fraction.\n";
     return 1;
 } catch (std::exception const &error) {
     std::cerr << error.what() << '\n';

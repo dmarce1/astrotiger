@@ -91,13 +91,13 @@ TEST(NodalHydro, NonlinearPressureAndTracerBounds) {
 }
 
 TEST(NodalHydro, MovingFreeStreamIsStationary) {
-    for (auto const method :
-        {nodal::Method::dg, nodal::Method::fv, nodal::Method::limited, nodal::Method::sensor}) {
+    for (auto const method : {nodal::Method::dg, nodal::Method::fv, nodal::Method::limited,
+             nodal::Method::sensor, nodal::Method::fct}) {
         nodal::Hydro<3, 4> grid(2, method);
         auto u = initSodShockTube<double, 3>({0});
         u.setMomentum({0.3, -0.2, 0.1});
         grid.initialize([&](auto const &, size_t) { return u; });
-        grid.advance(0.01);
+        grid.advance(0.01, method == nodal::Method::fct ? 0.06 : 0.8);
         for (auto const &v : grid.state()) {
             EXPECT_EQ(v, u);
         }
@@ -151,6 +151,90 @@ TEST(NodalHydro, OrderOneIsFiniteVolume) {
     EXPECT_EQ(sod<1>(nodal::Method::limited), sod<1>(nodal::Method::fv));
 }
 
+TEST(NodalHydro, FctDensityBoundsIncludeAllIncidentCorrections) {
+    nodal::detail::DensityBudget budget;
+    budget.add(0.25, false);
+    budget.add(-0.125, false);
+    budget.add(0.25, true);
+    budget.add(-0.375, true);
+    EXPECT_TRUE(budget.troubled);
+    budget.limit(1, 0.875, 1.25);
+    EXPECT_EQ(budget.plus, 0.5);
+    EXPECT_EQ(budget.minus, 0.25);
+}
+
+TEST(NodalHydro, FctRescalesTowardLowStateForPressureAndTracer) {
+    auto const low = gas(1);
+    for (int const field : {0, 1, 2, 3}) {
+        State delta;
+        delta[field] = -4;
+        double const factor = nodal::detail::positivityFactor(low, delta, 1);
+        ASSERT_GT(factor, 0);
+        ASSERT_LT(factor, 1);
+        State const corrected = low + factor * delta;
+        EXPECT_GE(corrected.getDensity(), 0.1);
+        EXPECT_GE(corrected.getTau(), 0.1 * low.getTau());
+        EXPECT_GE(corrected.energyResidual(1 / corrected.getDensity()), 0.1 * low.getEnergy());
+        EXPECT_EQ(nodal::detail::positivityFactor(low, delta, factor), factor);
+    }
+}
+
+TEST(NodalHydro, FctOrderOneHasNoInternalCorrection) {
+    nodal::Hydro<1, 1> fv(8, nodal::Method::fv), fct(8, nodal::Method::fct);
+    auto const initial = [](auto const &x, size_t) { return initSodShockTube<double, 1>(x); };
+    fv.initialize(initial);
+    fct.initialize(initial);
+    ASSERT_EQ(fv.advance(0.001), fct.advance(0.001, 0.06));
+    for (size_t i = 0; i < fv.state().size(); ++i) {
+        for (int f = 0; f < State::kFields; ++f) {
+            EXPECT_NEAR(fv.state()[i][f], fct.state()[i][f], 1.e-14);
+        }
+    }
+    EXPECT_EQ(fct.statistics().interfaces, 0u);
+}
+
+TEST(NodalHydro, FctRejectsInvalidPredictorWithoutChangingAcceptedState) {
+    nodal::Hydro<1, 4> grid(2, nodal::Method::fct);
+    grid.initialize([](auto const &, size_t i) { return i < 4 ? gas(1) : gas(0.125, 0, 0.1); });
+    auto const before = grid.state();
+    EXPECT_THROW(grid.advance(1, 1), std::domain_error);
+    EXPECT_EQ(grid.state(), before);
+    EXPECT_EQ(grid.statistics().interfaces, 0u);
+    EXPECT_NEAR(grid.advance(1, 0.06), 0.06 * 0.5 / std::sqrt(State::kGamma), 1.e-15);
+}
+
+template <int N>
+void checkFctShock() {
+    nodal::Hydro<2, N> grid(8, nodal::Method::fct);
+    grid.initialize([](auto const &, size_t i) {
+        size_t const phase = (i / (8 * N) + i % (8 * N)) % (8 * N);
+        return initSodShockTube<double, 2>({phase < 4 * N ? 0.0 : 0.5});
+    });
+    auto const before = grid.integral();
+    for (int step = 0; step < 8; ++step) {
+        grid.advance(0.01, 0.06);
+        for (auto const &u : grid.state()) {
+            ASSERT_GT(u.getDensity(), 0);
+            EXPECT_GT(u.getTau(), 0);
+            EXPECT_GT(u.energyResidual(1 / u.getDensity()), 0);
+        }
+    }
+    auto const after = grid.integral();
+    for (size_t f = 0; f < after.size(); ++f) {
+        EXPECT_NEAR(before[f], after[f], 4.e-14);
+    }
+    if constexpr (N == 4) {
+        EXPECT_GT(grid.statistics().limited, 0u);
+        EXPECT_LT(grid.statistics().limited, grid.statistics().interfaces);
+    }
+}
+
+TEST(NodalHydro, FctShockIsConservativeAndPositive) {
+    checkFctShock<2>();
+    checkFctShock<3>();
+    checkFctShock<4>();
+}
+
 TEST(NodalHydro, SodImprovesOverSubcellFiniteVolume) {
     EXPECT_LT(sod<4>(nodal::Method::limited), 0.7 * sod<4>(nodal::Method::fv));
 }
@@ -161,7 +245,7 @@ double wave(int cells, nodal::Method method) {
     grid.initialize([&](auto const &x, size_t) { return gas(rho(x[0]), 1); });
     double t = 0;
     while (t < 0.1) {
-        t += grid.advance(0.1 - t);
+        t += grid.advance(0.1 - t, method == nodal::Method::fct ? 0.06 : 0.8);
     }
     double error = 0;
     grid.visit([&](size_t i, auto const &x, double w) {
@@ -182,9 +266,11 @@ TEST(NodalHydro, SmoothContactRefinement) {
     };
     double const dg = measure(nodal::Method::dg, "dg");
     double const sensor = measure(nodal::Method::sensor, "sensor");
+    double const fct = measure(nodal::Method::fct, "fct");
     double const strict = measure(nodal::Method::limited, "limited");
     EXPECT_NEAR(sensor, dg, 1.e-12);
     EXPECT_LT(sensor, strict);
+    EXPECT_LT(fct, strict);
 }
 
 TEST(NodalHydro, SensorStillLimitsShocks) {

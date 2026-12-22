@@ -1,6 +1,8 @@
 # Nodal hydro with subcell flux limiting
 
-On the periodic 45° Sod problem, **the sensor gave the smallest errors on the 32² and 64² grids**. It also preserved the unlimited scheme’s accuracy on a smooth contact. Both limiting variants kept the nodes admissible in these runs. Both allowed pressure to dip below the exact minimum of 0.1.
+The [a posteriori flux correction experiment](nodal_fct.md) improves the 64² sensor result and tests the element CFL limit on MrCharlie.
+
+Among the original methods below, **the sensor gave the smallest errors on the 32² and 64² grids**. It also preserved the unlimited scheme’s accuracy on a smooth contact. Both limiting variants kept the nodes admissible in these runs. Both allowed pressure to dip below the exact minimum of 0.1.
 
 See the [matched modal DG comparison](nodal_comparison.md) for equal meshes, comparable solution sizes and similar wall times.
 
@@ -23,7 +25,7 @@ On the test machine, run the binaries from the build directory.
 ./nodal_sod 4 32 dg 2 0.06 0.8
 ```
 
-Arguments in order are nodes per axis per element (1–4), elements per axis, method, dimension (1 or 2), final time (0 < t ≤ 0.08) and CFL factor (0 < CFL ≤ 1). Defaults are `4 32 limited 2 0.06 0.8`. The last command above reproduces the unlimited DG failure on the tested build. A failed stage leaves the accepted solution intact and returns an error.
+Arguments in order are nodes per axis per element (1–4), elements per axis, method, dimension (1 or 2), final time (0 < t ≤ 0.08) and CFL factor (0 < CFL ≤ 1). Defaults are `4 32 limited 2 0.06 0.8`. The last command above reproduces the unlimited DG failure on the tested build. A failed stage leaves the accepted solution intact and returns an error. An optional final argument overrides the CFL for the first step only. For `fct`, both CFL arguments are element Courant numbers, with default 0.5/(2N−1). The other methods use fractions of the subcell bound.
 
 ## What changes at an interface
 
@@ -43,12 +45,13 @@ Here λ is the maximum of |vₙ| + c on the two sides. Both adjacent nodes use t
 | `dg` | One everywhere inside the element. |
 | `limited` | Apply local density bounds and positivity constraints at each internal face. |
 | `sensor` | Apply local density bounds only on flagged lines. Retain positivity constraints at every internal face. |
+| `fct` | Limit flux corrections after predicting the full LLF update. See [algorithm and CFL](nodal_fct.md). |
 
-Use the two corrected LLF intermediate states B ∓ θ d, where B = (Uᴸ + Uᴿ − (Fᴿ − Fᴸ)/λ)/2 and d = (H − G)/λ. Each node's local density range spans its own density and the densities of its two incident LLF intermediate states in that direction. One θ satisfies both sides and all fields. It also protects density, the advected entropy tracer and ρE − |m|²/2 using a linear sufficient bound for the quadratic pressure constraint. This adapts [Rueda-Ramírez et al., §§2.1–2.2, Eqs. 5–13, 31–35, 40](https://arxiv.org/html/2303.00374v1#S2) with a common factor. It omits their sequential velocity and specific energy limiting and entropy correction. No entropy stability or between-node positivity guarantee is implied.
+The `limited` and `sensor` methods use the two corrected LLF intermediate states B ∓ θ d, where B = (Uᴸ + Uᴿ − (Fᴿ − Fᴸ)/λ)/2 and d = (H − G)/λ. Each node's local density range spans its own density and the densities of its two incident LLF intermediate states in that direction. One θ satisfies both sides and all fields. It also protects density, the advected entropy tracer and ρE − |m|²/2 using a linear sufficient bound for the quadratic pressure constraint. This adapts [Rueda-Ramírez et al., §§2.1–2.2, Eqs. 5–13, 31–35, 40](https://arxiv.org/html/2303.00374v1#S2) with a common factor. It omits their sequential velocity and specific energy limiting and entropy correction. No entropy stability or between-node positivity guarantee is implied.
 
 The optional sensor compares the two highest nonconstant density modes with the cumulative modal energy through each mode. A ratio above 0.5 × 10^(−1.8 N^0.25) activates local bounds on the line. It uses only the linear mode for N = 2. This is a binary, directional use of [Eqs. 19 and 21 in the 2022 paper](https://arxiv.org/abs/2202.00576). The final blend still varies by interface. The strict method needs no modal transform.
 
-Time integration uses SSPRK(3,3) for every N. For each direction take the maximum over nodes of 2(λ₋ + λ₊)/(h wᵢ). Sum these maxima over directions. The first stage sets Δt to the CFL factor divided by that sum, capped by the remaining time. If Δt times the recomputed sum exceeds one at a later stage, restart with a smaller step. The experiment transports the Euler entropy tracer conservatively without resynchronizing it and requires positive resolved thermal energy. It does not replace the production hydro, radiation or restart paths.
+Time integration uses SSPRK(3,3) for every N. For the four original methods, take the maximum in each direction over nodes of 2(λ₋ + λ₊)/(h wᵢ). Sum these maxima over directions. The first stage sets Δt to the CFL factor divided by that sum, capped by the remaining time. If Δt times the recomputed sum exceeds one at a later stage, restart with a smaller step. The experiment transports the Euler entropy tracer conservatively without resynchronizing it and requires positive resolved thermal energy. It does not replace the production hydro, radiation or restart paths.
 
 ## MrCharlie measurements
 

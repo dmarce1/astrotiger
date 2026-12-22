@@ -178,13 +178,17 @@ void modal(std::string_view name) {
 }
 
 template <int N>
-void collocated(std::string_view name, nodal::Method method) {
+void collocated(
+    std::string_view name, nodal::Method method, double cfl = 0.8, double firstCfl = 0) {
     using DG = DgNodal<double, 2, N, Quadrature::gaussLobatto>;
     nodal::Hydro<2, N> grid(width, method);
     grid.initialize([](auto const &, size_t i) {
         return high + nodal::lowFraction<2, N>(i, width) * (low - high);
     });
-    Case{name, width, N * N, 3}.run([&](double t) { return grid.advance(finalTime - t, 0.8); },
+    Case{name, width, N * N, 3}.run(
+        [&](double t) {
+            return grid.advance(finalTime - t, t == 0 && firstCfl > 0 ? firstCfl : cfl);
+        },
         [&](int k) {
             Polynomial poly{};
             for (int f = 0; f < State::kFields; ++f) {
@@ -216,7 +220,15 @@ int run(hpx::program_options::variables_map &options) {
         Entry{"nodal_q3_sensor", [](std::string_view n) { collocated<4>(n, Method::sensor); }},
         Entry{"modal_p2_104", modal<104, 3>}, Entry{"modal_p3_80", modal<80, 4>},
         Entry{"modal_p2_136", modal<136, 3>}, Entry{"modal_p3_128", modal<128, 4>},
-        Entry{"modal_p2_120", modal<120, 3>}, Entry{"modal_p3_120", modal<120, 4>}};
+        Entry{"modal_p2_120", modal<120, 3>}, Entry{"modal_p3_120", modal<120, 4>},
+        Entry{"fct_010", [](std::string_view n) { collocated<4>(n, Method::fct, 0.10); }},
+        Entry{"fct_1_7", [](std::string_view n) { collocated<4>(n, Method::fct, 1.0 / 7); }},
+        Entry{"fct_016", [](std::string_view n) { collocated<4>(n, Method::fct, 0.16); }},
+        Entry{"fct_014_019", [](std::string_view n) { collocated<4>(n, Method::fct, 0.19, 0.14); }},
+        Entry{"modal_p3_96", modal<96, 4>},
+        Entry{"fct_0160616", [](std::string_view n) { collocated<4>(n, Method::fct, 0.160616); }},
+        Entry{"fct_014_0196",
+            [](std::string_view n) { collocated<4>(n, Method::fct, 0.196, 0.14); }}};
     int const repeats = options["repeats"].as<int>();
     auto const selected = options["case"].as<std::string>();
     std::cout << "method,cells,dofs_per_field_per_cell,steps,stages,seconds,max_drift,"
@@ -228,8 +240,15 @@ int run(hpx::program_options::variables_map &options) {
         auto const name = entry.name;
         bool const refined = name == "modal_p2_136" || name == "modal_p3_128";
         bool const intermediate = name == "modal_p2_120" || name == "modal_p3_120";
+        bool const boundary =
+            name == "modal_p3_96" || name == "fct_0160616" || name == "fct_014_0196";
+        bool const fct = name.starts_with("fct_") && !boundary;
+        bool const control = name == "modal_p2" || name == "modal_p3" ||
+            name == "modal_p3_llf_rk3" || name == "nodal_q3_sensor";
         if (selected == "all" || selected == name || (selected == "refined" && refined) ||
-            (selected == "base" && !refined && !intermediate) ||
+            (selected == "base" && !refined && !intermediate && !fct && !boundary) ||
+            (selected == "boundary" && (boundary || name == "fct_1_7")) ||
+            (selected == "flux" && (control || fct)) ||
             (selected == "budget" && (intermediate || name == "nodal_q3_sensor"))) {
             active[count++] = entry;
         }
@@ -252,7 +271,7 @@ int main(int argc, char **argv) {
     namespace po = hpx::program_options;
     po::options_description args("Tilted Sod comparison");
     args.add_options()("case", po::value<std::string>()->default_value("all"),
-        "Method, base, refined, budget or all")(
+        "Method, base, refined, budget, flux, boundary or all")(
         "repeats", po::value<int>()->default_value(1), "Interleaved passes");
     hpx::init_params params;
     params.cfg = {"hpx.os_threads=1", "hpx.stacks.small_size=2097152"};

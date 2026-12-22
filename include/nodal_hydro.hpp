@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -13,12 +14,17 @@
 
 namespace nodal {
 
-enum class Method { limited, sensor, dg, fv };
+enum class Method { limited, sensor, dg, fv, fct };
 
 struct Statistics {
     size_t interfaces = 0;
     size_t limited = 0;
     double fvWeight = 0;
+    size_t rescales = 0;
+    double minPredictorPressure = std::numeric_limits<double>::infinity();
+    double minDensity = std::numeric_limits<double>::infinity();
+    double minPressure = std::numeric_limits<double>::infinity();
+    double minTau = std::numeric_limits<double>::infinity();
 };
 
 namespace detail {
@@ -128,6 +134,49 @@ namespace detail {
         return result;
     }
 
+    // At a troubled node constrain positive and negative antidiffusive
+    // increments separately, using the unmodified LLF predictor throughout.
+    struct DensityBudget {
+        double plus = 0, minus = 0;
+        bool troubled = false;
+
+        void add(double amount, bool local) {
+            plus += std::max(0.0, amount);
+            minus += std::min(0.0, amount);
+            troubled |= local;
+        }
+
+        void limit(double rho, double lower, double upper) {
+            plus = plus > upper - rho ? (upper - rho) / plus : 1;
+            minus = minus < lower - rho ? (lower - rho) / minus : 1;
+        }
+    };
+
+    // The admissible set is convex. Scaling all internal flux corrections
+    // together preserves the element mean and the linear density bounds.
+    template <int D>
+    double positivityFactor(State<D> const &low, State<D> const &delta, double factor) {
+        double const floor = 0.1 * low.energyResidual(1 / low.getDensity());
+        auto const admissible = [&](double theta) {
+            State<D> const u = low + theta * delta;
+            return u.getDensity() >= 0.1 * low.getDensity() && u.getTau() >= 0.1 * low.getTau() &&
+                u.energyResidual(1 / u.getDensity()) >= floor;
+        };
+        if (admissible(factor)) {
+            return factor;
+        }
+        double lo = 0;
+        for (int k = 0; k < 24; ++k) {
+            double const mid = 0.5 * (lo + factor);
+            if (admissible(mid)) {
+                lo = mid;
+            } else {
+                factor = mid;
+            }
+        }
+        return lo;
+    }
+
 }    // namespace detail
 
 // Each axis stores adjacent elements in order, retaining both copies of a
@@ -191,10 +240,18 @@ public:
         return sum;
     }
 
-    // SSPRK(3,3). Recheck the forward Euler bound before each stage.
-    double advance(double remaining, double cfl = 0.8) {
+    double advance(double remaining) {
+        return advance(remaining, method_ == Method::fct ? 0.5 / (2 * N - 1) : 0.8);
+    }
+
+    // FCT uses the element Courant number dt * sum(max speed) / h.
+    // The other methods use a fraction of the subcell convexity bound.
+    double advance(double remaining, double cfl) {
         if (!(remaining > 0 && cfl > 0 && cfl <= 1)) {
             throw std::invalid_argument("Expected positive time remaining and 0 < CFL <= 1");
+        }
+        if (method_ == Method::fct) {
+            return advanceFct(remaining, cfl);
         }
         double dt = remaining;
         for (;;) {
@@ -268,7 +325,196 @@ private:
         }
     }
 
+    // The LLF forward Euler update supplies both the baseline and the stencil
+    // for the density bounds. No corrections cross an element boundary.
+    double advanceFct(double remaining, double courant) {
+        Statistics trial;
+        double dt = remaining;
+        for (double const beta : {1.0, 0.25, 2.0 / 3.0}) {
+            auto const &input = beta == 1 ? state_ : stage_;
+            double const speeds = residual<true>(input, trial);
+            if (beta == 1) {
+                dt = std::min(dt, courant * h() / speeds);
+                if (!(dt > 0)) {
+                    throw std::runtime_error("FCT step underflow");
+                }
+            }
+            for (size_t i = 0; i < input.size(); ++i) {
+                auto &low = rhs_[i];
+                low = input[i] + dt * low;
+                if (!(low.getDensity() > 0)) {
+                    throw std::domain_error("Nonpositive LLF predictor density");
+                }
+                if (!(low.getTau() > 0)) {
+                    throw std::domain_error("Nonpositive LLF predictor tracer");
+                }
+                double const pressure =
+                    State::kGammaMinusOne * low.energyResidual(1 / low.getDensity());
+                if (!(pressure > 0)) {
+                    throw std::domain_error(beta == 1 ? "Nonpositive LLF pressure in stage 1" :
+                            beta == 0.25              ? "Nonpositive LLF pressure in stage 2" :
+                                                        "Nonpositive LLF pressure in stage 3");
+                }
+                trial.minPredictorPressure = std::min(trial.minPredictorPressure, pressure);
+            }
+            correct(input, dt, beta, trial);
+        }
+        state_.swap(stage_);
+        statistics_.interfaces += trial.interfaces;
+        statistics_.limited += trial.limited;
+        statistics_.fvWeight += trial.fvWeight;
+        statistics_.rescales += trial.rescales;
+        statistics_.minPredictorPressure =
+            std::min(statistics_.minPredictorPressure, trial.minPredictorPressure);
+        statistics_.minDensity = std::min(statistics_.minDensity, trial.minDensity);
+        statistics_.minPressure = std::min(statistics_.minPressure, trial.minPressure);
+        statistics_.minTau = std::min(statistics_.minTau, trial.minTau);
+        return dt;
+    }
+
+    static constexpr int kNodes = ipow(N, D);
+    static constexpr int kInternalFaces = D * (kNodes / N) * (N - 1);
+
+    static void forEachLine(auto &&visitLine) {
+        int step = 1;
+        for (int axis = D - 1; axis >= 0; --axis, step *= N) {
+            for (int line = 0; line < kNodes / N; ++line) {
+                int const start = line / step * step * N + line % step;
+                visitLine(axis, start, step);
+            }
+        }
+    }
+
+    // Only the N^D nodes in this element exchange antidiffusive flux.
+    // Recompute internal LLF fluxes to avoid a grid-sized flux buffer.
+    double correctElement(Grid const &input, auto const &at, std::array<double, N> const &scale,
+        std::array<State, kNodes> &delta, Statistics &trial) const {
+        trial.interfaces += kInternalFaces;
+        bool uniform = true;
+        for (int i = 1; i < kNodes; ++i) {
+            if (input[at(i)] != input[at(0)]) {
+                uniform = false;
+                break;
+            }
+        }
+        if (uniform) {
+            return 1;
+        }
+        std::array<detail::DensityBudget, kNodes> budget{};
+        std::array<State, kInternalFaces> flux;
+        int edge = 0;
+        forEachLine([&](int axis, int start, int step) {
+            auto const node = [&](int i) -> State const & { return input[at(start + i * step)]; };
+            bool const local = detail::troubled<N>(node);
+            std::array<State, N> physical;
+            std::array<double, N> speed;
+            for (int k = 0; k < N; ++k) {
+                physical[k] = node(k).flux(axis);
+                auto const waves = node(k).eigenvalues(axis);
+                speed[k] = std::max(-waves.lower(), waves.upper());
+            }
+            auto const high = detail::dgFluxes<D, N>(physical);
+            for (int k = 0; k < N - 1; ++k) {
+                int const i = start + k * step;
+                auto const low = detail::interface(node(k), node(k + 1), physical[k],
+                    physical[k + 1], std::max(speed[k], speed[k + 1]));
+                auto &difference = flux[edge++];
+                difference = high[k] - low.flux;
+                budget[i].add(-scale[k] * difference.getDensity(), local);
+                budget[i + step].add(scale[k + 1] * difference.getDensity(), local);
+            }
+        });
+        for (int i = 0; i < kNodes; ++i) {
+            auto &b = budget[i];
+            if (!b.troubled) {
+                b.plus = b.minus = 1;
+                continue;
+            }
+            size_t const j = at(i);
+            double const rho = rhs_[j].getDensity();
+            double lower = rho, upper = rho;
+            size_t stride = 1;
+            for (int d = 0; d < D; ++d, stride *= width_) {
+                size_t const x = j / stride % width_;
+                size_t const left = x ? j - stride : j + (width_ - 1) * stride;
+                size_t const right = x + 1 < width_ ? j + stride : j - (width_ - 1) * stride;
+                for (size_t const k : {left, right}) {
+                    lower = std::min(lower, rhs_[k].getDensity());
+                    upper = std::max(upper, rhs_[k].getDensity());
+                }
+            }
+            b.limit(rho, lower, upper);
+        }
+        edge = 0;
+        size_t limited = 0;
+        double retained = 0;
+        forEachLine([&](int, int start, int step) {
+            for (int k = 0; k < N - 1; ++k) {
+                int const i = start + k * step;
+                auto const &f = flux[edge++];
+                auto const &a = budget[i];
+                auto const &b = budget[i + step];
+                double const theta = f.getDensity() > 0 ? std::min(a.minus, b.plus) :
+                    f.getDensity() < 0                  ? std::min(a.plus, b.minus) :
+                                                          1;
+                delta[i] -= (theta * scale[k]) * f;
+                delta[i + step] += (theta * scale[k + 1]) * f;
+                limited += theta < 1;
+                retained += theta;
+            }
+        });
+        double factor = 1;
+        for (int i = 0; i < kNodes; ++i) {
+            factor = detail::positivityFactor(rhs_[at(i)], delta[i], factor);
+        }
+        trial.limited += factor < 1 ? kInternalFaces : limited;
+        trial.fvWeight += kInternalFaces - factor * retained;
+        trial.rescales += factor < 1;
+        return factor;
+    }
+
+    void correct(Grid const &input, double dt, double beta, Statistics &trial) {
+        std::array<double, N> scale;
+        for (int k = 0; k < N; ++k) {
+            scale[k] = 2 * dt / (h() * DG::weights[k]);
+        }
+        std::array<size_t, kNodes> offsets{};
+        for (int i = 0; i < kNodes; ++i) {
+            size_t stride = 1;
+            int index = i;
+            for (int d = 0; d < D; ++d) {
+                offsets[i] += (index % N) * stride;
+                stride *= width_;
+                index /= N;
+            }
+        }
+        for (size_t cell = 0; cell < input.size() / kNodes; ++cell) {
+            size_t base = 0, stride = N, index = cell;
+            for (int d = 0; d < D; ++d) {
+                base += index % (width_ / N) * stride;
+                index /= width_ / N;
+                stride *= width_;
+            }
+            auto const at = [&](int i) { return base + offsets[i]; };
+            std::array<State, kNodes> delta{};
+            double const factor = correctElement(input, at, scale, delta, trial);
+            for (int i = 0; i < kNodes; ++i) {
+                size_t const j = at(i);
+                State const fe = rhs_[j] + factor * delta[i];
+                checkState(fe);
+                auto &result = stage_[j];
+                result = beta == 1 ? fe : state_[j] + beta * (fe - state_[j]);
+                checkState(result);
+                trial.minDensity = std::min(trial.minDensity, result.getDensity());
+                trial.minTau = std::min(trial.minTau, result.getTau());
+                trial.minPressure = std::min(trial.minPressure,
+                    State::kGammaMinusOne * result.energyResidual(1 / result.getDensity()));
+            }
+        }
+    }
+
     // Sum of directional maximum rates bounds the unsplit multidimensional update.
+    template <bool predict = false>
     double residual(Grid const &u, Statistics &stats) {
         double rate = 0;
         size_t stride = 1;
@@ -276,7 +522,8 @@ private:
             double maximum = 0;
             for (size_t base = 0; base < u.size(); base += stride * width_) {
                 for (size_t offset = 0; offset < stride; ++offset) {
-                    maximum = std::max(maximum, sweep(u, base + offset, stride, axis, stats));
+                    maximum =
+                        std::max(maximum, sweep<predict>(u, base + offset, stride, axis, stats));
                 }
             }
             rate += maximum;
@@ -284,6 +531,7 @@ private:
         return rate;
     }
 
+    template <bool predict>
     double sweep(Grid const &u, size_t start, size_t stride, int axis, Statistics &stats) {
         auto const speed = [axis](State const &s) {
             auto const waves = s.eigenvalues(axis);
@@ -320,7 +568,7 @@ private:
                     node(N - 1), node(N), flux[N - 1], firstFlux, std::max(priorSpeed, firstSpeed));
             }
             left = edges[N];
-            if constexpr (N > 1) {
+            if constexpr (N > 1 && !predict) {
                 stats.interfaces += N - 1;
                 if (method_ == Method::fv) {
                     stats.fvWeight += N - 1;
@@ -347,7 +595,11 @@ private:
             }
             for (int i = 0; i < N; ++i) {
                 double const scale = 2 / (h() * DG::weights[i]);
-                rate = std::max(rate, scale * (edges[i].speed + edges[i + 1].speed));
+                if constexpr (predict) {
+                    rate = std::max(rate, edges[i].speed);
+                } else {
+                    rate = std::max(rate, scale * (edges[i].speed + edges[i + 1].speed));
+                }
                 auto &out = rhs_[base + i * stride];
                 State const update = scale * (edges[i].flux - edges[i + 1].flux);
                 if (axis == D - 1) {
