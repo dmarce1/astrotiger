@@ -22,14 +22,14 @@ enum class Integrator { ssprk3, ssprk104, ader };
 
 // Storage order is [element row][local node][field][element in row].
 // Neighbors off the end of a periodic row need one wrapped lane.
-template <int D, int N>
+template <int D, int N, RiemannSolver internal = RiemannSolver::llf>
 class SimdHydro : private detail::Mesh<D, N> {
     static_assert(D >= 1 && D <= 3 && N >= 1 && N <= 4);
     using Mesh = detail::Mesh<D, N>;
     using Mesh::h;
     using Mesh::width_;
     using Ader = detail::AderPredictor<D, N>;
-    using Correction = detail::FluxCorrection<D, N>;
+    using Correction = detail::FluxCorrection<D, N, internal>;
     using Grid = std::valarray<double>;
     static constexpr int nodes = Correction::kNodes;
     static constexpr int fields = D + 3;
@@ -302,7 +302,6 @@ private:
     }
 
     // The FV predictor and DG update share their element boundary flux.
-    // Internal subcell fluxes stay LLF, as in FluxCorrection::apply.
     template <typename V>
     Gas<V> surfaceFlux(Gas<V> const &left, Gas<V> const &right, int axis) const {
         if (surface_ == RiemannSolver::hllc) {
@@ -341,7 +340,7 @@ private:
             for (int k = 0; k < N; ++k) {
                 int const i = start + k * stride;
                 Gas<V> const right =
-                    i == end ? face(1) : solveRiemannProblem(u[i], u[i + stride], axis);
+                    i == end ? face(1) : Correction::lowFlux(u[i], u[i + stride], axis);
                 rate[i] += (2 / (h() * DG::weights[k])) * (left - right);
                 left = right;
             }
