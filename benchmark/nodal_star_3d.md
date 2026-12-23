@@ -4,6 +4,8 @@
 
 **Both fluxes held the discrete star for the first two dynamical times on all three grids. LLF had less late drift on the longest run.** On 8³ elements the largest density change through 100 dynamical times was 1.09 × 10⁻¹¹ with internal LLF and 6.48 × 10⁻⁹ with internal HLLC. Neither solver put mass onto an initially empty node in the equilibrium runs. I would keep LLF as the default for a stationary star. The moving-surface tests exposed positivity problems with both fluxes.
 
+**Follow-up.** The [conservative energy repair](nodal_positive_gravity.md) addresses the moving-surface failures below. Use the final argument `original` to reproduce this earlier comparison.
+
 ## How well the star held
 
 The star starts at rest. I solved the discrete hydrostatic relation ρ = [max(0, 1 + Φ<sub>center</sub> − Φ)]<sup>3/2</sup> by iterating with the same isolated gravity solver used during evolution. This enforces the appropriate inequality on empty nodes too. No stored profile or fixed stellar mask enters the update.
@@ -82,8 +84,8 @@ I built the benchmark on Sagan against AstroTiger `nodal_subcell_hllc` at `49c68
 ```sh
 g++-13 -std=c++23 -O3 -DNDEBUG -march=x86-64-v3 -ffp-contract=off \
     -Iinclude benchmark/nodal_star_3d.cpp -lfftw3 -o star3d
-./star3d LLF 8 discrete wb 100 0.48
-./star3d HLLC 8 discrete wb 100 0.48
+./star3d LLF 8 discrete wb 100 0.48 original
+./star3d HLLC 8 discrete wb 100 0.48 original
 ```
 
 [Grosheintz-Laval and Käppeli](https://arxiv.org/abs/1807.04074) reconstruct local hydrostatic profiles. [Chen and Ribot](https://www.lestudium-ias.com/system/files/guoxianchen_lestudiumjournal_2019.pdf) extend hydrostatic reconstruction to vacuum fronts. [Clawpack’s Euler chapter](https://www.clawpack.org/riemann_book/html/Euler.html) describes simple waves and vacuum. [FLUPS, §2](https://arxiv.org/pdf/2006.09300#page=5) explains the domain-doubling convolution. [Zhang, Xing and Endeve](https://arxiv.org/abs/2205.04448) treat hydrostatic balance and energy for spherical Euler–Poisson DG. I found no previous controlled comparison of these two internal fluxes with this limiter and a Cartesian stellar surface.

@@ -295,7 +295,142 @@ void check(U const &u, char const *where) {
         return;
     throw std::domain_error(where);
 }
+// The potential is fixed for this stage. Only gas energy may change.
+// A passing element keeps the original update bit for bit.
+struct InsufficientHeat : std::domain_error {
+    InsufficientHeat()
+      : std::domain_error("insufficient element thermal energy") {}
+};
+enum class EnergyPolicy { original, quadratic, positive };
+struct EnergyAudit {
+    long long blocks = 0, deficits = 0, nonpositive = 0;
+    long double moved = 0, imbalance = 0;
+    double minThermal = std::numeric_limits<double>::infinity();
+    double minFraction = 1, maxDeficitDensity = 0;
+};
+struct WorkBudget {
+    std::array<double, N> floor;
+    bool needed = false;
+    // For the predictor the work from potential-energy transport is already
+    // included in u. Use the advected tracer only to size a missing reserve.
+    void propose(U &u, int j, double c, EnergyAudit &audit, bool predictor = false) {
+        if (!std::isfinite(c))
+            throw std::domain_error("invalid work correction");
+        if (!u[rho]) {
+            if (u != U{})
+                throw std::domain_error("nonempty vacuum");
+            floor[j] = 0;
+            u[E] = c;
+            needed |= c != 0;
+            return;
+        }
+        if (!(u[rho] > 0 && u[tau] > 0 && std::isfinite(u[E]) && std::isfinite(u[rho]) &&
+                std::isfinite(u[tau])))
+            throw std::domain_error("invalid work input");
+        double const before = u.energyResidual(1 / u[rho]);
+        if (!std::isfinite(before) || (!predictor && !(before > 0)))
+            throw std::domain_error("invalid energy before correction");
+        double const kinetic = u[E] - before;
+        // Match the 10% heat reserve of the DG limiter. Guard cancellation
+        // without changing a valid, exceptionally cold state when c is zero.
+        double const heat = before > 0 ? before : std::pow(u[tau], gammaGas);
+        floor[j] =
+            kinetic + std::max(0.1 * heat, 16 * std::numeric_limits<double>::epsilon() * kinetic);
+        if (before > 0)
+            floor[j] = std::min(floor[j], u[E]);
+        if (!predictor)
+            u[E] += c;
+        if (!std::isfinite(u[E]) || !std::isfinite(floor[j]))
+            throw std::domain_error("invalid energy target");
+        if (u[E] < floor[j] || !(before > 0)) {
+            needed = true;
+            ++audit.deficits;
+            audit.maxDeficitDensity = std::max(audit.maxDeficitDensity, u[rho]);
+            audit.nonpositive += u.energyResidual(1 / u[rho]) <= 0;
+        }
+    }
+    void finish(Mesh const &m, Gas &gas, int base, EnergyAudit &audit) const {
+        if (needed) {
+            ++audit.blocks;
+            long double need = 0, room = 0, mass = 0;
+            for (int j = 0; j < N; ++j) {
+                auto const &u = gas[base + j];
+                long double const w = m.geo[base + j].w;
+                long double const available = w * (static_cast<long double>(u[E]) - floor[j]);
+                if (!u[rho] || available < 0)
+                    need -= available;
+                else
+                    room += available;
+                mass += w * u[rho];
+            }
+            if (need > room || (need < 0 && !mass))
+                throw InsufficientHeat{};
+            long double balance = 0, received = 0;
+            for (int j = 0; j < N; ++j) {
+                auto &u = gas[base + j];
+                double const start = u[E];
+                if (!u[rho])
+                    u[E] = 0;
+                else {
+                    long double const margin =
+                        std::max(0.L, static_cast<long double>(start) - floor[j]);
+                    long double const cost = need < 0 ? need * u[rho] / mass :
+                        room                          ? need * margin / room :
+                                                        0;
+                    u[E] = std::max(floor[j], double(std::max(floor[j], start) - cost));
+                }
+                long double const change =
+                    (static_cast<long double>(u[E]) - start) * m.geo[base + j].w;
+                balance += change;
+                received += std::max(change, 0.L);
+            }
+            // If proportional debits round away, apply the remaining debit
+            // where the rounded result leaves the smallest mismatch. Bound
+            // any relative increase to avoid heating a trace of gas.
+            if (balance != 0) {
+                int best = -1;
+                long double error = std::abs(balance), change = 0;
+                double value = 0;
+                for (int j = 0; j < N; ++j) {
+                    auto const &u = gas[base + j];
+                    if (!u[rho])
+                        continue;
+                    long double const w = m.geo[base + j].w;
+                    double const trial = double(u[E] - balance / w);
+                    if (trial < floor[j] || trial > 1.1 * u[E])
+                        continue;
+                    long double const delta = (static_cast<long double>(trial) - u[E]) * w;
+                    if (std::abs(balance + delta) < error) {
+                        error = std::abs(balance + delta);
+                        best = j;
+                        value = trial;
+                        change = delta;
+                    }
+                }
+                if (best >= 0) {
+                    gas[base + best][E] = value;
+                    balance += change;
+                    received += std::max(change, 0.L);
+                }
+            }
+            audit.moved += received;
+            audit.imbalance += std::abs(balance);
+        }
+        for (int j = 0; j < N; ++j) {
+            auto const &u = gas[base + j];
+            check(u, "limited work");
+            if (!u[rho])
+                continue;
+            double const thermal = u.energyResidual(1 / u[rho]);
+            audit.minThermal = std::min(audit.minThermal, thermal);
+            audit.minFraction = std::min(audit.minFraction, thermal / u[E]);
+        }
+    }
+};
+
 struct Stats {
+    EnergyAudit work, mixing, transport;
+    long long shortfalls = 0;
     long long stages = 0, retries = 0, limited = 0, cuts = 0, interior = 0, surface = 0, active = 0;
 };
 struct Patch {
@@ -305,6 +440,7 @@ struct Patch {
 struct Run {
     Mesh &m;
     bool hllc, balanced, allFV;
+    EnergyPolicy policy = EnergyPolicy::positive;
     std::array<double, 4> invWidth;
     std::vector<Patch> patches;
     Values predicted;
@@ -436,10 +572,16 @@ struct Run {
                 left = next;
             }
         });
+        WorkBudget budget;
         for (int i = base; i < base + N; ++i) {
-            check(out.u[i], "predictor");
+            if (policy == EnergyPolicy::positive)
+                budget.propose(out.u[i], i - base, 0, stats.transport, true);
+            else
+                check(out.u[i], "predictor");
             predicted[i] = out.u[i][rho];
         }
+        if (policy == EnergyPolicy::positive)
+            budget.finish(m, out.u, base, stats.transport);
     }
     // All directions share one set of signed face budgets and one element factor.
     void correct(State const &s, State &out, Patch const &patch, double dt) {
@@ -510,22 +652,45 @@ struct Run {
         for (auto const &p : patches)
             correct(s, out, p, dt);
         m.field(out);
-        for (int i = 0; i < m.n; ++i) {
-            auto &u = out.u[i];
-            u[E] -= 0.5 * (u[rho] - s.u[i][rho]) * (out.phi[i] - s.phi[i]);
-            check(u, "gravity work");
+        for (int base = 0; base < m.n; base += N) {
+            WorkBudget budget;
+            for (int j = 0; j < N; ++j) {
+                int const i = base + j;
+                auto &u = out.u[i];
+                double const c = -0.5 * (u[rho] - s.u[i][rho]) * (out.phi[i] - s.phi[i]);
+                if (policy != EnergyPolicy::original)
+                    budget.propose(u, j, c, stats.work);
+                else {
+                    u[E] += c;
+                    check(u, "gravity work");
+                }
+            }
+            if (policy != EnergyPolicy::original)
+                budget.finish(m, out.u, base, stats.work);
         }
     }
     void mix(State const &a, State const &b, double t, State &out) {
-        for (int i = 0; i < m.n; ++i) {
-            U const du = b.u[i] - a.u[i];
-            double const dp = b.phi[i] - a.phi[i];
-            out.u[i] = a.u[i] + t * du;
-            out.u[i][E] += 0.5 * t * (1 - t) * du[rho] * dp;
-            out.phi[i] = a.phi[i] + t * dp;
-            for (int d = 0; d < 3; ++d)
-                out.g[i][d] = a.g[i][d] + t * (b.g[i][d] - a.g[i][d]);
-            check(out.u[i], "RK mix");
+        for (int base = 0; base < m.n; base += N) {
+            WorkBudget budget;
+            for (int j = 0; j < N; ++j) {
+                int const i = base + j;
+                // out may alias b at the fifth Euler stage.
+                U const du = b.u[i] - a.u[i];
+                double const dp = b.phi[i] - a.phi[i];
+                out.u[i] = a.u[i] + t * du;
+                double const c = 0.5 * t * (1 - t) * du[rho] * dp;
+                if (policy != EnergyPolicy::original)
+                    budget.propose(out.u[i], j, c, stats.mixing);
+                else {
+                    out.u[i][E] += c;
+                    check(out.u[i], "RK mix");
+                }
+                out.phi[i] = a.phi[i] + t * dp;
+                for (int d = 0; d < 3; ++d)
+                    out.g[i][d] = a.g[i][d] + t * (b.g[i][d] - a.g[i][d]);
+            }
+            if (policy != EnergyPolicy::original)
+                budget.finish(m, out.u, base, stats.mixing);
         }
     }
     void advance(State &s, double dt, State &a, State &b, State &anchor, int level = 0) {
@@ -542,11 +707,12 @@ struct Run {
             }
             mix(anchor, a, 0.6, b);
             std::swap(s, b);
-        } catch (std::domain_error const &) {
+        } catch (std::domain_error const &error) {
             if (level >= 8)
                 throw;
             stats = saved;
             ++stats.retries;
+            stats.shortfalls += dynamic_cast<InsufficientHeat const *>(&error) != nullptr;
             advance(s, 0.5 * dt, a, b, anchor, level + 1);
             advance(s, 0.5 * dt, a, b, anchor, level + 1);
         }
@@ -626,9 +792,9 @@ struct Metrics {
 };
 }    // namespace
 int main(int argc, char **argv) try {
-    if (argc != 7)
-        throw std::invalid_argument(
-            "Expected LLF|HLLC elements discrete|continuum|kick|boost wb|raw|fv dyn_times CFL");
+    if (argc != 7 && argc != 8)
+        throw std::invalid_argument("Expected LLF|HLLC elements discrete|continuum|kick|boost "
+                                    "wb|raw|fv dyn_times CFL [positive|quadratic|original]");
     std::string const flux = argv[1], initial = argv[3], mode = argv[4];
     int const M = std::stoi(argv[2]);
     double const duration = std::stod(argv[5]), cfl = std::stod(argv[6]);
@@ -640,6 +806,9 @@ int main(int argc, char **argv) try {
         throw std::invalid_argument("Invalid arguments");
     // Use raw thermal pressure consistently in both the lift and the Riemann solver.
     globalOptions.dualEnergyPressureSwitch = 0;
+    std::string const policy = argc == 8 ? argv[7] : "positive";
+    if (policy != "positive" && policy != "original" && policy != "quadratic")
+        throw std::invalid_argument("Invalid work policy");
     Mesh m(M);
     LaneEmden le;
     State s(m.n), a(m.n), b(m.n), anchor(m.n);
@@ -665,6 +834,9 @@ int main(int argc, char **argv) try {
     double const dt = tdyn / count;
     int const steps = int(std::ceil(duration * count));
     Run run(m, flux == "HLLC", mode != "raw", mode == "fv");
+    run.policy = policy == "positive" ? EnergyPolicy::positive :
+        policy == "quadratic"         ? EnergyPolicy::quadratic :
+                                        EnergyPolicy::original;
     std::cout << std::scientific << std::setprecision(12)
               << "flux,M,initial,mode,duration,cfl,step,t_dyn,tdyn,dt,initial_mass,initial_edge,"
                  "initial_wet,initial_gap,edge,wet";
@@ -672,8 +844,13 @@ int main(int argc, char **argv) try {
         for (auto name : {"drho", "dp", "v", "mach", "center", "dm", "de", "dphi", "ext_mass",
                  "drms", "ke", "com", "mom", "v_all", "edge_shift", "drho_l1"})
             std::cout << ',' << prefix << name;
-    std::cout
-        << ",stages,retries,interior,surface,active,limited,rescales,com_x,dx_exact,signed_drms\n";
+    std::cout << ",stages,retries,interior,surface,active,limited,rescales,com_x,dx_exact,signed_"
+                 "drms,policy";
+    for (auto prefix : {"work_", "mix_", "transport_"})
+        for (auto name : {"blocks", "deficits", "nonpositive", "moved", "imbalance", "min_thermal",
+                 "min_fraction", "max_deficit_density"})
+            std::cout << ',' << prefix << name;
+    std::cout << ",shortfalls\n";
     Metrics peak;
     for (int step = 1; step <= steps; ++step) {
         try {
@@ -701,7 +878,18 @@ int main(int argc, char **argv) try {
                   << t.com[0] / t.mass - init.com[0] / init.mass << ','
                   << (initial == "boost" ? vmax * tdyn * std::min(duration, double(step) / count) :
                                            0.)
-                  << ',' << std::sqrt((t.r2 / t.mass) / (init.r2 / init.mass)) - 1 << '\n';
+                  << ',' << std::sqrt((t.r2 / t.mass) / (init.r2 / init.mass)) - 1 << ',' << policy;
+        for (auto const *q : {&z.work, &z.mixing, &z.transport}) {
+            std::cout << ',' << q->blocks << ',' << q->deficits << ',' << q->nonpositive << ','
+                      << q->moved / std::abs(init.etot) << ',' << q->imbalance / std::abs(init.etot)
+                      << ',';
+            if (std::isfinite(q->minThermal))
+                std::cout << q->minThermal << ',' << q->minFraction;
+            else
+                std::cout << ',';
+            std::cout << ',' << q->maxDeficitDensity;
+        }
+        std::cout << ',' << z.shortfalls << '\n';
     }
     return 0;
 } catch (std::exception const &e) {
