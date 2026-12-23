@@ -361,6 +361,8 @@ endif()
 # Standalone collocated hydro experiment. No modal transform library required.
 add_executable(nodal_sod EXCLUDE_FROM_ALL benchmark/nodal_sod.cpp)
 target_include_directories(nodal_sod PRIVATE include)
+add_executable(nodal_bounds EXCLUDE_FROM_ALL benchmark/nodal_bounds.cpp)
+target_include_directories(nodal_bounds PRIVATE include)
 add_executable(nodal_ader_samples EXCLUDE_FROM_ALL benchmark/nodal_ader_samples.cpp)
 target_include_directories(nodal_ader_samples PRIVATE include)
 if(BUILD_TESTING)

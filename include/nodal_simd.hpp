@@ -22,14 +22,14 @@ enum class Integrator { ssprk3, ssprk104, ader };
 
 // Storage order is [element row][local node][field][element in row].
 // Neighbors off the end of a periodic row need one wrapped lane.
-template <int D, int N>
+template <int D, int N, DensityBounds policy = DensityBounds::sensor>
 class SimdHydro : private detail::Mesh<D, N> {
     static_assert(D >= 1 && D <= 3 && N >= 1 && N <= 4);
     using Mesh = detail::Mesh<D, N>;
     using Mesh::h;
     using Mesh::width_;
     using Ader = detail::AderPredictor<D, N>;
-    using Correction = detail::FluxCorrection<D, N>;
+    using Correction = detail::FluxCorrection<D, N, policy>;
     using Grid = std::valarray<double>;
     static constexpr int nodes = Correction::kNodes;
     static constexpr int fields = D + 3;
@@ -391,7 +391,8 @@ private:
             }
         }();
         V const factor = Correction::apply([&](int i) -> Gas<V> const & { return u[i]; },
-            [&](int i) -> Gas<V> const & { return low[i]; }, bounds, scale, delta, trial, timeFlux);
+            [&](int i) -> Gas<V> const & { return low[i]; }, bounds, scale, delta, trial,
+            this->relativeCap_, timeFlux);
         using std::min;
         V minP(trial.minPressure), minRho(trial.minDensity), minTau(trial.minTau);
         for (int i = 0; i < nodes; ++i) {

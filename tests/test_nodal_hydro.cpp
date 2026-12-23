@@ -167,6 +167,61 @@ TEST(NodalHydro, FctDensityBoundsIncludeAllIncidentCorrections) {
     EXPECT_EQ(budget.minus, 0.25);
 }
 
+template <nodal::DensityBounds policy>
+void checkAllowance() {
+    auto const curvatureAllowance = nodal::detail::curvatureAllowance<policy, double>;
+    constexpr auto x = nodal::detail::Line<4>::nodes;
+    EXPECT_EQ(curvatureAllowance(1., 1., 1., 1.), 0.);
+    EXPECT_NEAR(curvatureAllowance(2 + x[0], 2 + x[1], 2 + x[2], 2 + x[3]), 0., 1.e-15);
+    EXPECT_EQ(curvatureAllowance(1., 1., 0.125, 0.125), 0.);
+    EXPECT_EQ(curvatureAllowance(1., 0.125, 0.125, 0.125), 0.);
+    double const residual = (x[1] - x[0]) * (x[2] - x[1]);
+    EXPECT_NEAR(curvatureAllowance(2., 1.2, 1.2, 2.), residual, 1.e-15);
+    EXPECT_NEAR(curvatureAllowance(1., 1.8, 1.8, 1.), residual, 1.e-15);
+}
+
+TEST(NodalHydro, CurvatureAllowanceRequiresConsistentCurvature) {
+    using nodal::DensityBounds;
+    checkAllowance<DensityBounds::curvature>();
+    checkAllowance<DensityBounds::cubic>();
+    // Both interior triples see positive curvature for x^3 on [0,1],
+    // but the minimum curvature over the entire element is zero.
+    constexpr auto x = nodal::detail::Line<4>::nodes;
+    double const b = std::pow((1 + x[1]) / 2, 3);
+    double const c = std::pow((1 + x[2]) / 2, 3);
+    EXPECT_GT(nodal::detail::curvatureAllowance<DensityBounds::curvature>(0., b, c, 1.), 0.);
+    EXPECT_NEAR(nodal::detail::curvatureAllowance<DensityBounds::cubic>(0., b, c, 1.), 0., 1.e-15);
+}
+
+TEST(NodalHydro, SensorFreeBoundsAdvectSmoothContactAtFourthOrder) {
+    auto const error = []<nodal::DensityBounds policy>(int cells) {
+        nodal::SimdHydro<1, 4, policy> grid(
+            cells, RiemannSolver::hllc, nodal::Integrator::ssprk104);
+        auto const rho = [](double x) { return 1 + 0.2 * std::sin(2 * std::numbers::pi * x); };
+        grid.initialize([&](auto const &x, size_t) { return gas(rho(x[0]), 1); });
+        for (int step = 0; step < 4 * cells; ++step) {
+            EXPECT_DOUBLE_EQ(grid.advance(0.25 / cells, 1.2 / 6), 0.25 / cells);
+        }
+        double l1 = 0;
+        grid.visit([&](size_t i, auto const &x, double w) {
+            l1 += w * std::abs(grid.state()[i].getDensity() - rho(x[0]));
+        });
+        return l1;
+    };
+    using nodal::DensityBounds;
+    auto const check = [&]<DensityBounds policy>() {
+        double const e16 = error.template operator()<policy>(16);
+        double const e32 = error.template operator()<policy>(32);
+        double const e64 = error.template operator()<policy>(64);
+        EXPECT_LT(e32, e16 / 14);
+        EXPECT_LT(e64, e32 / 14);
+        EXPECT_LT(e64, 1.e-8);
+    };
+    check.template operator()<DensityBounds::relaxed>();
+    check.template operator()<DensityBounds::curvature>();
+    check.template operator()<DensityBounds::cubic>();
+}
+
 TEST(NodalHydro, FctRescalesTowardLowStateForPressureAndTracer) {
     auto const low = gas(1);
     for (int const field : {0, 1, 2, 3}) {
@@ -304,10 +359,10 @@ TEST(NodalHydro, RejectsInvalidDataAndStep) {
     EXPECT_THROW(grid.advance(0.01, 1.1), std::invalid_argument);
 }
 
-template <int D, int N>
+template <int D, int N, nodal::DensityBounds policy = nodal::DensityBounds::sensor>
 void checkSimdFct(int cells) {
-    nodal::Hydro<D, N> scalar(cells, nodal::Method::fct);
-    nodal::SimdHydro<D, N> packed(cells);
+    nodal::Hydro<D, N, policy> scalar(cells, nodal::Method::fct);
+    nodal::SimdHydro<D, N, policy> packed(cells);
     auto const initial = [](auto const &x, size_t i) {
         auto u = initSodShockTube<double, D>({(i * 13 % 29) < 17 ? 0.0 : 0.5});
         u.setDensity(u.getDensity() + 0.001 * (i % 11));
@@ -346,6 +401,10 @@ TEST(NodalHydro, SimdFctMatchesScalarAcrossPeriodicFacesAndTails) {
     checkSimdFct<2, 4>(16);
     checkSimdFct<2, 4>(9);
     checkSimdFct<3, 2>(9);
+    checkSimdFct<2, 4, nodal::DensityBounds::strict>(9);
+    checkSimdFct<2, 4, nodal::DensityBounds::relaxed>(9);
+    checkSimdFct<2, 4, nodal::DensityBounds::curvature>(9);
+    checkSimdFct<2, 4, nodal::DensityBounds::cubic>(9);
 }
 
 TEST(NodalHydro, SimdFctRescalesOnlyTheAffectedElements) {

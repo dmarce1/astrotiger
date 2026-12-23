@@ -20,6 +20,9 @@ namespace nodal {
 
 enum class Method { limited, sensor, dg, fv, fct };
 
+// Only relaxed and curvature use the mesh-dependent cap.
+enum class DensityBounds { sensor, strict, relaxed, curvature, cubic };
+
 struct Statistics {
     size_t interfaces = 0;
     size_t limited = 0;
@@ -178,7 +181,28 @@ namespace detail {
         return result;
     }
 
-    // At a troubled node constrain positive and negative antidiffusive
+    // For each overlapping triple of a cubic LGL line, subtract the middle
+    // value from the linear interpolant of its two neighbors. Keep only
+    // curvature shared by both triples, using the magnitude of their minmod.
+    template <DensityBounds policy, typename V>
+    V curvatureAllowance(V a, V b, V c, V d) {
+        using std::max;
+        using std::min;
+        constexpr auto x = Line<4>::nodes;
+        constexpr double t = (x[1] - x[0]) / (x[2] - x[0]);
+        V const left = (1 - t) * (a - b) + t * (c - b);
+        V const right = (1 - t) * (d - c) + t * (b - c);
+        auto const common = [](V l, V r) { return max(V(0), min(l, r)) + max(V(0), min(-l, -r)); };
+        if constexpr (policy == DensityBounds::cubic) {
+            // The residuals sample a common multiple of the cubic's second
+            // derivative at 1/3 and 2/3. Extrapolate it to both endpoints.
+            return common(2 * left - right, 2 * right - left);
+        } else {
+            return common(left, right);
+        }
+    }
+
+    // At a constrained node limit positive and negative antidiffusive
     // increments separately, using the unmodified LLF predictor throughout.
     template <typename V = double>
     struct DensityBudget {
@@ -231,8 +255,11 @@ namespace detail {
         return lo;
     }
 
-    template <int D, int N>
+    template <int D, int N, DensityBounds policy = DensityBounds::sensor>
     struct FluxCorrection {
+        static constexpr bool useCurvature =
+            policy == DensityBounds::curvature || policy == DensityBounds::cubic;
+        static_assert(!useCurvature || N == 4);
         static constexpr int kNodes = ipow(N, D);
         static constexpr int kInternalFaces = D * (kNodes / N) * (N - 1);
 
@@ -251,7 +278,7 @@ namespace detail {
         template <typename V, typename TimeFlux = std::nullptr_t>
         static V apply(auto const &input, auto const &predicted, auto const &bounds,
             std::array<double, N> const &scale, std::array<State<D, V>, kNodes> &delta,
-            Statistics &trial, TimeFlux timeFlux = nullptr) {
+            Statistics &trial, double relativeCap, TimeFlux timeFlux = nullptr) {
             using std::max;
             using std::min;
             using Gas = State<D, V>;
@@ -277,11 +304,21 @@ namespace detail {
                 return V(1);
             }
             std::array<DensityBudget<V>, kNodes> budget{};
+            std::array<V, useCurvature ? kNodes : 0> allowance{};
             std::array<Gas, kInternalFaces> flux;
             int edge = 0;
             forEachLine([&](int axis, int start, int step) {
                 auto const node = [&](int i) -> Gas const & { return input(start + i * step); };
-                auto const local = detail::troubled<N>(node);
+                typename DensityBudget<V>::Mask local(true);
+                if constexpr (policy == DensityBounds::sensor) {
+                    local = detail::troubled<N>(node);
+                } else if constexpr (useCurvature) {
+                    V const room = curvatureAllowance<policy>(node(0).getDensity(),
+                        node(1).getDensity(), node(2).getDensity(), node(3).getDensity());
+                    for (int k = 0; k < N; ++k) {
+                        allowance[start + k * step] += room;
+                    }
+                }
                 std::array<Gas, N> physical;
                 std::array<V, N> speed;
                 for (int k = 0; k < N; ++k) {
@@ -321,7 +358,16 @@ namespace detail {
                 }
                 V const rho = predicted(i).getDensity();
                 auto const [lower, upper] = bounds(i, rho);
-                b.limit(rho, lower, upper);
+                if constexpr (policy == DensityBounds::curvature) {
+                    b.limit(rho, lower - min(allowance[i], relativeCap * lower),
+                        upper + min(allowance[i], relativeCap * upper));
+                } else if constexpr (policy == DensityBounds::cubic) {
+                    b.limit(rho, lower - allowance[i], upper + allowance[i]);
+                } else if constexpr (policy == DensityBounds::relaxed) {
+                    b.limit(rho, lower * (1 - relativeCap), upper * (1 + relativeCap));
+                } else {
+                    b.limit(rho, lower, upper);
+                }
             }
             edge = 0;
             V limited(0), retained(0);
@@ -381,8 +427,13 @@ namespace detail {
         using State = detail::State<D>;
         size_t width_;
 
+        // Mesh-scale cap inspired by Guermond, Popov & Tomas (2019), §7.6.
+        // Normalize the element width by the length of the domain.
+        double relativeCap_;
+
         explicit Mesh(int cells)
-          : width_(checkedWidth(cells)) {}
+          : width_(checkedWidth(cells))
+          , relativeCap_(h() * std::sqrt(h())) {}
 
         double h() const {
             return double(N) / width_;
@@ -436,7 +487,7 @@ namespace detail {
 
 // Each axis stores adjacent elements in order, retaining both copies of a
 // Lobatto endpoint. The last axis varies fastest. The domain is [0,1]^D.
-template <int D, int N>
+template <int D, int N, DensityBounds policy = DensityBounds::sensor>
 class Hydro : private detail::Mesh<D, N> {
     using Mesh = detail::Mesh<D, N>;
     using Mesh::h;
@@ -570,7 +621,7 @@ private:
         return dt;
     }
 
-    using Correction = detail::FluxCorrection<D, N>;
+    using Correction = detail::FluxCorrection<D, N, policy>;
     static constexpr int kNodes = Correction::kNodes;
 
     void correct(Grid const &input, double dt, double beta, Statistics &trial) {
@@ -612,9 +663,10 @@ private:
                 }
                 return std::pair{lower, upper};
             };
-            double const factor = Correction::apply(
-                [&](int i) -> State const & { return input[at(i)]; },
-                [&](int i) -> State const & { return rhs_[at(i)]; }, bounds, scale, delta, trial);
+            double const factor =
+                Correction::apply([&](int i) -> State const & { return input[at(i)]; },
+                    [&](int i) -> State const & { return rhs_[at(i)]; }, bounds, scale, delta,
+                    trial, this->relativeCap_);
             for (int i = 0; i < kNodes; ++i) {
                 size_t const j = at(i);
                 State const fe = rhs_[j] + factor * delta[i];
