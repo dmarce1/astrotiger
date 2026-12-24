@@ -160,6 +160,31 @@ TEST(Euler, HllcPreservesStationaryContact) {
     EXPECT_DOUBLE_EQ(flux.getMomentum(0), 1.0);
 }
 
+TEST(Euler, HllcResolvesDiluteStarPressureAndNegativeStarFallback) {
+    using Gas = EulerStateHLLC<double, 1>;
+    // Unit sound speeds. In the dilute limit S_L = -1, S_R = v + 1,
+    // S_* = v - 0.6 and p_* / delta = 1.2 - v.
+    constexpr double delta = 1.e-24;
+    for (double sign : {1., -1.}) {
+        Gas const thin({0., delta, .9 * delta, delta});
+        for (double v : {1., 5.}) {
+            Gas const dense({sign * v, 1., .9 + .5 * v * v, 1.});
+            auto const f = sign > 0 ? solveRiemannProblem(thin, dense, 0) :
+                                      solveRiemannProblem(dense, thin, 0);
+            if (v == 1.) {
+                EXPECT_NEAR(sign * f.getDensity() / delta, 2. / 7., 1.e-11);
+                EXPECT_NEAR(f.getMomentum(0) / delta, 11. / 35., 1.e-11);
+                EXPECT_NEAR(sign * f.getEnergy() / delta, 11. / 35., 1.e-11);
+            } else {
+                // Negative star pressure must still select HLLE.
+                EXPECT_NEAR(sign * f.getDensity(), -1. / 7., 1.e-11);
+                EXPECT_NEAR(f.getMomentum(0), -4.4 / 7., 1.e-11);
+                EXPECT_NEAR(sign * f.getEnergy(), -10.4 / 7., 1.e-11);
+            }
+        }
+    }
+}
+
 TEST(Euler, HllcUsesEinfeldtBoundsForSod) {
     EulerStateHLLC<double, 1> left(0.0);
     left.setDensity(1.0);
