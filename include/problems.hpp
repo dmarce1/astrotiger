@@ -31,6 +31,7 @@ struct Run {
 
 void list();
 void run(Options const& options);
+void runGravity(Options const& options);
 void runHydro(Run const& run);
 void runFront(Run const& run);
 void runMarshak(Run const& run);
