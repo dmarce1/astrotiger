@@ -130,7 +130,7 @@ struct Error {
                 diff[d] = u[d] - target * v[d];
             momentum += w * std::sqrt(norm2(diff));
             if (u[rho]) {
-                heat = std::min(heat, u.energyResidual(1 / u[rho]));
+                heat = std::min(heat, internalEnergy(u));
                 for (int d = 0; d < 3; ++d)
                     diff[d] = u[d] / u[rho] - v[d];
                 velocity += w * u[rho] * norm2(diff);
@@ -196,7 +196,10 @@ int main(int argc, char **argv) try {
            "com_error,mass_error,energy_error,P_error,L_error,peak_mass,peak_energy,peak_P,peak_L,"
            "min_heat,stages,fallbacks,splits,shortfalls,interior,surface,active,limited,cuts,wet,"
            "escaped_mass,escaped_energy,initial,change_l1,shell_change,tracer_l1,tracer_signal,"
-           "tracer_shell,drift_l1\n";
+           "tracer_shell,drift_l1,redistributions,redistributed,"
+           "speed_limited,returned_energy,max_limited_specific,neighbor_transfers,"
+           "face_returns,face_energy,rounding_energy,saturated,residual_heat,"
+           "max_reserve_courant,max_reserve_specific\n";
     Metrics peak;
     for (int k = 0; k <= steps; ++k) {
         if (k)
@@ -230,7 +233,11 @@ int main(int argc, char **argv) try {
             s.escapedMass / init.mass, s.escapedEnergy / std::abs(init.etot), initial,
             e.change / profile.mass, e.shellChange / profile.mass, dye ? e.tracer / e.tracer0 : 0.L,
             dye ? e.tracerSignal / e.tracer0 : 0.L, dye ? e.tracerBand / e.tracer0 : 0.L,
-            e.drift / profile.mass);
+            e.drift / profile.mass, z.redistributions, z.redistributed / profile.mass,
+            z.limitedSpeeds, z.returnedEnergy / std::abs(init.etot), z.peakLimitedSpecific,
+            z.neighborTransfers, z.faceReturns, z.faceEnergy / std::abs(init.etot),
+            z.roundingEnergy / std::abs(init.etot), z.saturated, z.residualHeat / std::abs(init.etot),
+            z.maxReserveCourant, z.maxReserveSpecific);
         std::cout << std::endl;
     }
     return 0;

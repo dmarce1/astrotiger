@@ -35,8 +35,16 @@ double norm2(auto const &a) {
 double power32(double y) {
     return y * std::sqrt(y);
 }
+// A subnormal density can have a finite velocity but no representable
+// reciprocal. Preserve the normal arithmetic for all other states.
+double internalEnergy(U const &u) {
+    if (u[rho] >= std::numeric_limits<double>::min())
+        return u.energyResidual(1 / u[rho]);
+    U const q = 0x1p64 * u;
+    return 0x1p-64 * q.energyResidual(1 / q[rho]);
+}
 double pressure(U const &u) {
-    return u[rho] > 0 ? gm * u.energyResidual(1 / u[rho]) : 0;
+    return u[rho] > 0 ? gm * internalEnergy(u) : 0;
 }
 double waves(U const &u, int a) {
     return u[rho] > 0 ? std::abs(u[a] / u[rho]) + std::sqrt(gammaGas * pressure(u) / u[rho]) : 0;
@@ -143,6 +151,8 @@ struct RotationFit {
     }
 };
 struct State {
+    // The rotating frame must follow the RK stage, including a retried half step.
+    double time = 0.;
     // Integrated physical impulse leaving the box. Mix with the gas in RK.
     Impulse escaped{}, escapedL{};
     long double escapedMass = 0, escapedEnergy = 0;
@@ -478,7 +488,7 @@ double defect(State const &s, Mesh const &m, V const &omega = {}) {
     double result = 0;
     for (int i = 0; i < m.n; ++i) {
         auto const &u = s.u[i];
-        double const h = u[rho] ? gammaGas * u.energyResidual(1 / u[rho]) / u[rho] : 0;
+        double const h = u[rho] ? gammaGas * internalEnergy(u) / u[rho] : 0;
         result = std::max(result, std::abs(h - std::max(0., equilibriumH(s, m, i, omega))));
     }
     return result;
@@ -521,7 +531,7 @@ U lift(U const &u, double rise) {
     if (z <= 0)
         return {};
     U v = u;
-    v[E] -= (1 - z) * u.energyResidual(1 / u[rho]);
+    v[E] -= (1 - z) * internalEnergy(u);
     v *= power32(z);
     return v;
 }
@@ -537,13 +547,17 @@ U fan(U const &u, int a, int sign) {
     v[a] = sign * sonic * u[rho];
     // Form velocity before squaring. A vacuum fan can carry resolved
     // kinetic energy even when the squared momentum underflows.
-    v[E] = u.energyResidual(1 / u[rho]) * q * q;
+    v[E] = internalEnergy(u) * q * q;
     for (int d = 0; d < 3; ++d)
         v[E] += 0.5 * (v[d] / v[rho]) * v[d];
-    v *= q * q * q;
+    // Scale after the flux if the fan would lose a representable reciprocal.
+    double const factor = q * q * q;
+    if (v[rho] * factor < std::numeric_limits<double>::min())
+        return factor * v.flux(a);
+    v *= factor;
     return v.flux(a);
 }
-U riemann(U const &l, U const &r, int a, bool hllc) {
+U solveFace(U const &l, U const &r, int a, bool hllc) {
     if (!l[rho] && !r[rho])
         return {};
     if (l[rho] && r[rho])
@@ -551,6 +565,15 @@ U riemann(U const &l, U const &r, int a, bool hllc) {
     U const &u = l[rho] ? l : r;
     int const sign = l[rho] ? 1 : -1;
     return hllc ? fan(u, a, sign) : 0.5 * (u.flux(a) + (sign * waves(u, a)) * u);
+}
+U riemann(U const &l, U const &r, int a, bool hllc) {
+    // Lifting can make a positive trace too small for 1/rho. Both
+    // ideal-gas fluxes are homogeneous. Normalize by an exact power of
+    // two and undo it on the flux, retaining the dilute state.
+    auto const tiny = [](double r) { return r > 0 && r < std::numeric_limits<double>::min(); };
+    if (tiny(l[rho]) || tiny(r[rho]))
+        return 0x1p-64 * solveFace(0x1p64 * l, 0x1p64 * r, a, hllc);
+    return solveFace(l, r, a, hllc);
 }
 U scatter(U f, double phi) {
     f[E] -= phi * f[rho];
@@ -561,7 +584,7 @@ void check(U const &u, char const *where) {
         if (u == U{})
             return;
     } else if (u[rho] > 0 && u[tau] > 0 && std::isfinite(u[E]) && std::isfinite(u[rho]) &&
-        std::isfinite(u[tau]) && u.energyResidual(1 / u[rho]) > 0)
+        std::isfinite(u[tau]) && internalEnergy(u) > 0)
         return;
     throw std::domain_error(where);
 }
@@ -614,7 +637,7 @@ struct HeatExchange {
             // For surplus from a dry element, cap heating to 10% of current heat.
             auto slack = [&](U const &u, double lower) -> long double {
                 return debt > 0 ? static_cast<long double>(u[E]) - lower :
-                                  0.1L * u.energyResidual(1 / u[rho]);
+                                  0.1L * internalEnergy(u);
             };
             long double room = 0;
             visit([&](U const &u, double lower, long double w) { room += w * slack(u, lower); });
@@ -624,7 +647,7 @@ struct HeatExchange {
             long double residual = debt;
             auto record = [&](U const &u) {
                 check(u, "neighbor heat exchange");
-                double const heat = u.energyResidual(1 / u[rho]);
+                double const heat = internalEnergy(u);
                 audit.minThermal = std::min(audit.minThermal, heat);
                 audit.minFraction = std::min(audit.minFraction, heat / u[E]);
             };
@@ -642,7 +665,7 @@ struct HeatExchange {
             if (residual != 0)
                 visit([&](U &u, double lower, long double w) {
                     double const trial = double(u[E] - residual / w);
-                    if (trial < lower || trial > u[E] + 0.1 * u.energyResidual(1 / u[rho]))
+                    if (trial < lower || trial > u[E] + 0.1 * internalEnergy(u))
                         return;
                     long double const delta = w * (static_cast<long double>(trial) - u[E]);
                     if (std::abs(residual + delta) < error) {
@@ -689,15 +712,26 @@ struct WorkBudget {
         if (!(u[rho] > 0 && u[tau] > 0 && std::isfinite(u[E]) && std::isfinite(u[rho]) &&
                 std::isfinite(u[tau])))
             throw std::domain_error("invalid work input");
-        double const before = u.energyResidual(1 / u[rho]);
-        if (!std::isfinite(before) || (!predictor && !(before > 0)))
+        double const before = internalEnergy(u);
+        if (!std::isfinite(before))
             throw std::domain_error("invalid energy before correction");
-        double const kinetic = u[E] - before;
+        // Recover kinetic energy independently when the transported heat is
+        // negative. Subtracting a large deficit can cancel the entire kinetic term.
+        double kinetic = u[E] - before;
+        if (!(before > 0)) {
+            U q = u;
+            q[E] = 0;
+            kinetic = -internalEnergy(q);
+        }
         // Match the 10% heat reserve of the DG limiter. Guard cancellation
         // without changing a valid, exceptionally cold state when c is zero.
         double const heat = before > 0 ? before : std::pow(u[tau], gammaGas);
         floor[j] =
             kinetic + std::max(0.1 * heat, 16 * std::numeric_limits<double>::epsilon() * kinetic);
+        // A convex RK mix can lose its last thermal bit. Pay the smallest
+        // representable reserve from the same conservative budget.
+        if (floor[j] == kinetic)
+            floor[j] = std::nextafter(kinetic, std::numeric_limits<double>::infinity());
         if (before > 0)
             floor[j] = std::min(floor[j], u[E]);
         if (!predictor)
@@ -708,7 +742,7 @@ struct WorkBudget {
             needed = true;
             ++audit.deficits;
             audit.maxDeficitDensity = std::max(audit.maxDeficitDensity, u[rho]);
-            audit.nonpositive += u.energyResidual(1 / u[rho]) <= 0;
+            audit.nonpositive += internalEnergy(u) <= 0;
         }
     }
     void finish(Mesh const &m, Gas &gas, int base, EnergyAudit &audit,
@@ -793,7 +827,7 @@ struct WorkBudget {
             check(u, "limited work");
             if (!u[rho])
                 continue;
-            double const thermal = u.energyResidual(1 / u[rho]);
+            double const thermal = internalEnergy(u);
             audit.minThermal = std::min(audit.minThermal, thermal);
             audit.minFraction = std::min(audit.minFraction, thermal / u[E]);
         }
@@ -821,7 +855,14 @@ struct Stats {
     TransportAudit flux;
     MomentumAudit momentum;
     EnergyAudit work, mixing, transport;
-    long long shortfalls = 0, fallbacks = 0;
+    long long shortfalls = 0, fallbacks = 0, redistributions = 0;
+    long double redistributed = 0;
+    long long limitedSpeeds = 0, neighborTransfers = 0;
+    long double returnedEnergy = 0, faceEnergy = 0, roundingEnergy = 0;
+    long long faceReturns = 0, saturated = 0;
+    long double residualHeat = 0;
+    double maxReserveCourant = 0, maxReserveSpecific = 0;
+    double peakLimitedSpecific = 0;
     long long stages = 0, retries = 0, limited = 0, cuts = 0, interior = 0, surface = 0, active = 0;
 };
 struct Patch {
@@ -837,6 +878,49 @@ void limitOutflow(U &flux, double outgoing) {
         flux *= std::max(0., excess / flux[rho]);
     }
 }
+// Galilean transform of a state or of the flux relative to a moving face.
+U shiftNormal(U q, int axis, double speed) {
+    q[E] += speed * (q[axis] + .5 * speed * q[rho]);
+    q[axis] += speed * q[rho];
+    return q;
+}
+
+// Nodal DG volume flux for uniform advection, divided by the drift speed.
+// Only its mass component is needed. The donor supplies the other fields.
+std::array<double, 3> advectiveDensity(Gas const &u, int first, int step) {
+    std::array<double, 4> values;
+    for (int j = 0; j < 4; ++j)
+        values[j] = u[first + j * step][rho] - u[first][rho];
+    auto const derivative = Line::strongDerivative(0, values);
+    std::array<double, 3> result;
+    double current = u[first][rho];
+    for (int j = 0; j < 3; ++j) {
+        current += Line::weights[j] * derivative[j];
+        result[j] = current;
+    }
+    return result;
+}
+
+// A positive upwind packet on a *fixed* Cartesian subcell. The three faces
+// are at cumulative LGL weights, not at the neighboring LGL nodes.
+U driftPacket(U const &l, U const &r, double target, int j, double speed, double rise) {
+    auto const &up = speed > 0 ? l : r;
+    if (!up[rho])
+        return {};
+    double const face = j == 0 ? 1. / 12 : j == 1 ? .5 : 11. / 12;
+    double const t = (2 * face - 1 - Line::nodes[j]) / (Line::nodes[j + 1] - Line::nodes[j]);
+    double const cost = speed > 0 ? t * rise : -(1 - t) * rise;
+    double const density = std::clamp(target, std::min(l[rho], r[rho]), std::max(l[rho], r[rho]));
+    double const mass = std::min(density, lift(up, cost)[rho]);
+    return (speed * (mass / up[rho])) * up;
+}
+
+struct FieldView {
+    Gas const &u;
+    Values const &phi;
+    std::vector<V> const &g;
+};
+
 struct Run {
     Mesh &m;
     bool hllc, balanced, allFV;
@@ -846,20 +930,93 @@ struct Run {
     State const *reference = nullptr;
     V spin{};
     std::vector<unsigned char> modelSurface;
-    // Every trace always uses the live gas. Only stencil membership
-    // for the fixed model can be decided before time integration.
+    V drift{};
+    bool fitted = false;
+    Gas moving;
+    Impulse modelMomentum{};
+
+    V arm(int i, double t) const {
+        V x = m.geo[i].x;
+        for (int d = 0; d < 3; ++d)
+            x[d] -= t * drift[d];
+        return x;
+    }
+
     void setReference(State const &model, V const &omega) {
         reference = &model;
         spin = omega;
+        fitted = false;
+        drift = {};
+        moving.clear();
+        classify(model.u);
+    }
+    void classify(Gas const &gas) {
         modelSurface.resize(m.cells);
         for (int b = 0; b < m.cells; ++b) {
             double lo = std::numeric_limits<double>::max(), hi = 0;
             for (int i = b * N; i < (b + 1) * N; ++i) {
-                lo = std::min(lo, model.u[i][rho]);
-                hi = std::max(hi, model.u[i][rho]);
+                lo = std::min(lo, gas[i][rho]);
+                hi = std::max(hi, gas[i][rho]);
             }
             modelSurface[b] = lo <= .02 * hi;
         }
+    }
+    // The star starts centered on the origin. Rigid rotation vanishes there.
+    // Average all eight coincident traces once. No prescribed boost or density
+    // profile is needed, and a stationary model never seeds diffuse gas.
+    void fitTranslation(State const &s) {
+        fitted = true;
+        Impulse momentum{};
+        long double mass = 0;
+        for (int corner = 0; corner < 8; ++corner) {
+            int i = m.center;
+            for (int a = 0; a < 3; ++a)
+                if (corner & (1 << a))
+                    i += 3 * stride[a] - N * m.step[a];
+            auto const &u = s.u[i];
+            mass += u[rho];
+            for (int a = 0; a < 3; ++a)
+                momentum[a] += u[a];
+        }
+        if (!mass || !reference->u[m.center][rho])
+            return;
+        for (int a = 0; a < 3; ++a)
+            drift[a] = double(momentum[a] / mass);
+        if (drift != V{})
+            moving.resize(m.n);
+    }
+
+    // Reconstruct the rotating background at the stage center. Only the
+    // Bernoulli level and the isentrope come from the recovered SCF model.
+    // Use the live potential and gradient without a second Poisson solve.
+    void track(State const &s) {
+        if (!fitted)
+            fitTranslation(s);
+        if (moving.empty())
+            return;
+        auto const &c = reference->u[m.center];
+        double const h0 = gammaGas * pressure(c) / (gm * c[rho]);
+        double const level = h0 + reference->phi[m.center];
+        double const ratio = c[tau] / c[rho];
+        modelMomentum = {};
+        for (int i = 0; i < m.n; ++i) {
+            auto const v = cross(spin, arm(i, s.time));
+            double const h = std::max(0., level - s.phi[i] + .5 * norm2(v));
+            double const density = c[rho] * power32(h / h0);
+            auto &u = moving[i];
+            u[rho] = density;
+            u[tau] = ratio * density;
+            for (int d = 0; d < 3; ++d) {
+                u[d] = density * v[d];
+                if (density) {
+                    if (std::abs(m.geo[i].x[d]) >= length / 2)
+                        throw std::domain_error("moving model touches the box boundary");
+                    modelMomentum[d] += m.geo[i].w * u[d];
+                }
+            }
+            u[E] = density * (h / gammaGas + .5 * norm2(v));
+        }
+        classify(moving);
     }
     Transport transport = Transport::original;
     std::vector<Surface> surface;
@@ -879,7 +1036,7 @@ struct Run {
         patches.reserve(m.cells / 10);
     }
     // A single local hydrostatic profile and cap per fully gas-filled element.
-    void background(State const &s, int base, std::array<U, N> &e) const {
+    void background(FieldView const &s, int base, std::array<U, N> &e) const {
         int a = base;
         for (int i = base + 1; i < base + N; i++)
             if (s.phi[i] > s.phi[a])
@@ -904,6 +1061,101 @@ struct Run {
         for (auto &v : e)
             v *= scale;
     }
+    // Allow for the smallest single RK weight (0.1) and rounding in the
+    // mix with vacuum. Subnormal mixtures still use the scaled Riemann solve.
+    static constexpr double mixDensity = (10 / std::numeric_limits<double>::max()) *
+        (1 + 8 * std::numeric_limits<double>::epsilon());
+    // Roll an inadmissible FV node back locally. The node with the largest
+    // quadrature mass in the same element takes its signed increment. Move
+    // E + Phi_old rho and include the displacement in the first-moment ledger.
+    // Heat, force and torque are settled later against the actual update.
+    void redistribute(State const &s, State &out, int base, int i, V &miss) {
+        auto &bad = out.u[i];
+        U const delta = bad - s.u[i];
+        int best = -1;
+        double mass = 0;
+        for (int k = base; k < base + N; ++k) {
+            auto const &v = out.u[k];
+            double const weight = m.geo[k].w * v[rho];
+            if (k != i && weight > mass && v[tau] > 0) {
+                mass = weight;
+                best = k;
+            }
+        }
+        if (best >= 0) {
+            U packet = (m.geo[i].w / m.geo[best].w) * delta;
+            packet[E] += packet[rho] * (s.phi[i] - s.phi[best]);
+            auto &v = out.u[best];
+            // Test the actual rounded sums. Any heat debt is settled below.
+            if (v[rho] + packet[rho] >= mixDensity && v[tau] + packet[tau] > 0) {
+                v += packet;
+                bad = s.u[i];
+                double const amount = m.geo[i].w * delta[rho];
+                for (int d = 0; d < 3; ++d)
+                    miss[d] -= amount * (m.geo[best].x[d] - m.geo[i].x[d]);
+                ++stats.redistributions;
+                stats.redistributed += std::abs(amount);
+                return;
+            }
+        }
+        // An energy-only deficit can use the conservative heat budget.
+        if (bad[rho] >= mixDensity && bad[tau] > 0 && std::isfinite(pressure(bad)))
+            return;
+        // Without a local receiver, move the entire signed predictor and
+        // empty this node. Wait for all adjacent predictors before merging.
+        pending.push_back({i, bad});
+        bad = {};
+    }
+    struct Remainder {
+        int i;
+        U packet;
+    };
+    std::vector<Remainder> pending;
+    // All local thermal budgets have settled. Only accept a complete
+    // transfer if its recipient remains admissible. No new heat credit.
+    void settleRemainders(State const &s, State &out, TransportBudget &sum) {
+        for (auto const &[i, packet] : pending) {
+            int best = -1;
+            double mass = 0;
+            U merged{};
+            for (int d = 0; d < 3; ++d)
+                for (int sign : {-1, 1}) {
+                    int const b = m.neighbor(i / N, d, sign);
+                    if (b < 0)
+                        continue;
+                    for (int k = N * b; k < N * (b + 1); ++k) {
+                        double const weight = m.geo[k].w * out.u[k][rho];
+                        if (weight <= mass)
+                            continue;
+                        U p = (m.geo[i].w / m.geo[k].w) * packet;
+                        p[E] += p[rho] * (s.phi[i] - s.phi[k]);
+                        p += out.u[k];
+                        if (p[rho] >= mixDensity && p[tau] > 0 && pressure(p) > 0) {
+                            best = k;
+                            mass = weight;
+                            merged = p;
+                        }
+                    }
+                }
+            if (best < 0)
+                throw InvalidPredictor{};
+            check(merged, "FV neighbor transfer");
+            out.u[best] = merged;
+            predicted[best] = merged[rho];
+            double const amount = m.geo[i].w * packet[rho];
+            for (int d = 0; d < 3; ++d) {
+                double const diff = amount * (m.geo[best].x[d] - m.geo[i].x[d]);
+                sum.missing[d] -= diff;
+                sum.fv[d] -= diff;
+            }
+            ++stats.redistributions;
+            stats.redistributed += std::abs(amount);
+            ++stats.neighborTransfers;
+            double const heat = internalEnergy(merged);
+            stats.transport.minThermal = std::min(stats.transport.minThermal, heat);
+            stats.transport.minFraction = std::min(stats.transport.minFraction, heat / merged[E]);
+        }
+    }
     // In dry and near-surface elements use FV with hydrostatic pressure
     // corrections on each side. The live state chooses the treatment every stage.
     void predictor(State const &s, State &out, int b, double dt, Impulse &boundary, Impulse &torque,
@@ -914,13 +1166,15 @@ struct Run {
             lo = std::min(lo, s.u[i][rho]);
             hi = std::max(hi, s.u[i][rho]);
         }
+        auto const &source = reference && moving.empty() ? *reference : s;
+        FieldView const model{moving.empty() ? source.u : moving, source.phi, source.g};
+        FieldView const live{s.u, s.phi, s.g};
         bool const dg = !allFV && lo > .02 * hi && !(reference && modelSurface[b]);
         V miss{};
         if (transport != Transport::original && (hi || reference))
             for (int i = base; i < base + N; ++i)
                 for (int a = 0; a < 3; ++a)
-                    miss[a] +=
-                        dt * m.geo[i].w * (s.u[i][a] - (reference ? reference->u[i][a] : 0.));
+                    miss[a] += dt * m.geo[i].w * (s.u[i][a] - (reference ? model.u[i][a] : 0.));
         if (dg) {
             ++stats.interior;
             patches.emplace_back().base = base;
@@ -928,9 +1182,9 @@ struct Run {
             ++stats.surface;
         std::array<U, N> equilibrium{}, rotating{};
         if (dg && balanced) {
-            background(s, base, equilibrium);
+            background(live, base, equilibrium);
             if (reference)
-                background(*reference, base, rotating);
+                background(model, base, rotating);
         }
         int edge = 0;
         auto const &livePhi = s.phi;
@@ -944,7 +1198,7 @@ struct Run {
             // For a known rotating equilibrium subtract the reference
             // conservative flux (including Phi F_rho) before limiting.
             // Both scatter operations must use the LIVE nodal potential.
-            auto line = [&](State const &state, std::array<U, N> const &e, bool subtract) {
+            auto line = [&](FieldView const &state, std::array<U, N> const &e, bool subtract) {
                 auto const referenceP = [&](int i) {
                     if (!balanced)
                         return 0.;
@@ -970,11 +1224,11 @@ struct Run {
                     U f = riemann(v, w, a, true);
                     if (!subtract && reference && surfacePenalty && cell >= 0 && modelSurface[b] &&
                         modelSurface[cell]) {
-                        auto const &q = reference->u[left];
+                        auto const &q = model.u[left];
                         if (q[rho]) {
                             double const speed = std::sqrt(norm2(q)) / q[rho] +
                                 std::sqrt(gammaGas * pressure(q) / q[rho]);
-                            f += (.5 * speed) * ((v - q) - (w - reference->u[right]));
+                            f += (.5 * speed) * ((v - q) - (w - model.u[right]));
                         }
                     }
                     return f;
@@ -1008,6 +1262,10 @@ struct Run {
                     high = nodal::detail::dgFluxes<3, 4>(gflux);
                     ph = nodal::detail::dgFluxes<3, 4>(pot);
                 }
+                double const bulk = subtract || dg ? 0. : drift[a];
+                std::array<double, 3> target{};
+                if (bulk)
+                    target = advectiveDensity(state.u, first, step);
                 for (int j = 0; j < 4; ++j) {
                     int const i = first + j * step, k = i + step;
                     U right, next;
@@ -1050,16 +1308,25 @@ struct Run {
                         // h_wet - (Psi_dry - Psi_wet) = C - Psi_dry <= 0.
                         // The physical pressure source and energy flux still
                         // use the original gravitational potential.
-                        if (reference && effectiveLift &&
-                            bool(reference->u[i][rho]) != bool(reference->u[k][rho])) {
-                            double const rise = (state.phi[k] - state.phi[i]) -
+                        bool const edgeLift = reference && effectiveLift &&
+                            bool(model.u[i][rho]) != bool(model.u[k][rho]);
+                        double const rise = edgeLift || bulk ? (state.phi[k] - state.phi[i]) -
                                 .5 *
-                                    (norm2(cross(spin, m.geo[k].x)) -
-                                        norm2(cross(spin, m.geo[i].x)));
-                            right =
-                                riemann(lift(state.u[i], rise), lift(state.u[k], -rise), a, hllc);
+                                    (norm2(cross(spin, arm(k, s.time))) -
+                                        norm2(cross(spin, arm(i, s.time)))) :
+                                                               0.;
+                        auto const l = edgeLift ? lift(state.u[i], rise) : u;
+                        auto const r = edgeLift ? lift(state.u[k], -rise) : v;
+                        if (bulk) {
+                            // Solve relative to the moving core, transform back,
+                            // then restore swept gas once. The combined mass flux
+                            // below enters both work and the first moment.
+                            auto const f = riemann(
+                                shiftNormal(l, a, -bulk), shiftNormal(r, a, -bulk), a, hllc);
+                            right = shiftNormal(f, a, bulk) +
+                                driftPacket(state.u[i], state.u[k], target[j], j, bulk, rise);
                         } else
-                            right = riemann(u, v, a, hllc);
+                            right = riemann(l, r, a, hllc);
                         if (subtract && (!state.u[i][rho] || !state.u[k][rho])) {
                             refOut[j] = right[rho];
                             right = U{};
@@ -1070,7 +1337,7 @@ struct Run {
                         // opposite fluxes and vanishes at the vacuum edge.
                         // Include this mass flux in both work and transport.
                         if (!subtract && reference) {
-                            auto const &l0 = reference->u[i], &r0 = reference->u[k];
+                            auto const &l0 = model.u[i], &r0 = model.u[k];
                             if (l0[rho] && r0[rho]) {
                                 double const speed = std::max(waves(l0, a), waves(r0, a));
                                 double const factor = 2 * speed / (l0[rho] + r0[rho]);
@@ -1105,11 +1372,18 @@ struct Run {
                 }
             };
             if (reference)
-                line(*reference, rotating, true);
-            line(s, equilibrium, false);
+                line(model, rotating, true);
+            line(live, equilibrium, false);
             if (dg)
                 edge += 3;
         });
+        if (!dg && !moving.empty() && policy == EnergyPolicy::positive) {
+            for (int i = base; i < base + N; ++i) {
+                auto const &u = out.u[i];
+                if (!(u[rho] >= mixDensity && u[tau] > 0 && pressure(u) > 0) && u != U{})
+                    redistribute(s, out, base, i, miss);
+            }
+        }
         WorkBudget budget;
         for (int i = base; i < base + N; ++i) {
             if (policy == EnergyPolicy::positive)
@@ -1120,7 +1394,7 @@ struct Run {
         }
         if (policy == EnergyPolicy::positive)
             budget.finish(m, out.u, base, stats.transport, HeatPhase::predictor, &exchange);
-        if (transport != Transport::original && (hi || reference)) {
+        if (transport != Transport::original && (hi || reference || !moving.empty())) {
             if (dg)
                 for (int a = 0; a < 3; ++a)
                     sum.dg[a] += miss[a];
@@ -1205,7 +1479,7 @@ struct Run {
         auto const &v = out.u[k];
         if (!u[rho] || !v[rho])
             return 0;
-        double const heat = u.energyResidual(1 / u[rho]);
+        double const heat = internalEnergy(u);
         double const rise = std::max(0., s.phi[k] - s.phi[i]);
         // At most one outgoing link per axis. Reserve 10% of the donor
         // even if all three directions exhaust their allowances.
@@ -1311,25 +1585,109 @@ struct Run {
                 u += change[j];
                 check(u, "FV moment transfer");
                 if (u[rho])
-                    audit.minHeat = std::min(audit.minHeat, u.energyResidual(1 / u[rho]));
+                    audit.minHeat = std::min(audit.minHeat, internalEnergy(u));
             }
         }
     }
-    // Remove net internal impulse and optionally torque. The linear
-    // and rotational parts decouple at the center of the heat weights.
-    // Only momentum changes. Infeasible corrections reject the stage.
-    void project(State const &s, State &out, Impulse defect, Impulse torque = {}) {
+    // Write e = E/rho. Cauchy-Schwarz gives (sum |v_d| + 3c)^2
+    // <= (6 + 9 gamma (gamma-1)) e = 16 e for this gas. Use the
+    // narrowest LGL subcell in each direction and the Euler stage dt.
+    double specificEnergyLimit(double dt) const {
+        double const lambda = dt * invWidth[0];
+        constexpr double courant = .9;
+        return (courant * courant) / (16 * lambda * lambda);
+    }
+
+    struct Reservoir {
+        long double room = 0, deposit = 0, mass = 0, extra = 0;
+    };
+    std::vector<Reservoir> reservoirs;
+    // Every element reserves its own capacity first. Transfer any remainder
+    // once to adjacent elements, never forwarding heat from a neighbor.
+    void settleHeat(double reserve) {
+        for (int b = 0; b < m.cells; ++b) {
+            auto &r = reservoirs[b];
+            if (r.deposit <= r.room)
+                continue;
+            long double const need = r.deposit - r.room;
+            std::array<int, 6> targets;
+            int count = 0;
+            long double available = 0, neighborMass = 0;
+            for (int d = 0; d < 3; ++d)
+                for (int sign : {-1, 1}) {
+                    int const k = m.neighbor(b, d, sign);
+                    if (k >= 0 && reservoirs[k].mass > 0) {
+                        targets[count++] = k;
+                        neighborMass += reservoirs[k].mass;
+                        available += std::max(0.L, reservoirs[k].room - reservoirs[k].deposit);
+                    }
+                }
+            // Use only headroom left after every element has paid itself.
+            // If the first tier fills, split the rest by wet mass over the
+            // source and its faces. This spends a separate, strictly bounded
+            // reserve, shared by all requests touching each recipient.
+            long double const tx = std::min(need, available);
+            long double const fraction = tx ? tx / available : 0;
+            long double const rest = need - tx;
+            long double const extra = rest / (r.mass + neighborMass);
+            if (rest > 0) {
+                ++stats.saturated;
+                stats.residualHeat += rest;
+                r.extra += extra;
+                if (r.extra > reserve)
+                    throw std::domain_error("Courant capacity");
+            }
+            for (int j = 0; j < count; ++j) {
+                auto &v = reservoirs[targets[j]];
+                if (v.room > v.deposit)
+                    v.deposit = std::min(v.room, v.deposit + fraction * (v.room - v.deposit));
+                v.extra += extra;
+                if (v.extra > reserve)
+                    throw std::domain_error("Courant capacity");
+            }
+            r.deposit = r.room;
+            stats.faceEnergy += tx + extra * neighborMass;
+            if (count)
+                ++stats.faceReturns;
+        }
+    }
+
+    void project(State const &s, State &out, Impulse defect, Impulse torque = {}, double dt = 0.) {
+        bool const limit = dt > 0 && !moving.empty() && policy == EnergyPolicy::positive;
+        double const ceiling = limit ? specificEnergyLimit(dt) : 0.;
+        // Leave 10% of the specific-energy ceiling for saturated patches.
+        double const bound = .9 * ceiling;
+        if (limit) {
+            reservoirs.resize(m.cells);
+            std::fill(reservoirs.begin(), reservoirs.end(), Reservoir{});
+        }
         RotationFit fit;
         auto &audit = stats.momentum;
         long double capacity = 0;
         // The density limiter has finished using this workspace.
         auto &slack = predicted;
         for (int i = 0; i < m.n; ++i) {
-            auto const &u = out.u[i];
+            auto &u = out.u[i];
             auto const &v = s.u[i];
             if (!u[rho] && !v[rho])
                 continue;
             long double const w = m.geo[i].w;
+            if (limit && u[rho]) {
+                reservoirs[i / N].mass += w * u[rho];
+                double const cap = bound * u[rho];
+                if (u[E] > cap) {
+                    // At fixed density scaling (m,E) by f < 1 scales
+                    // kinetic energy by f^2. The resulting heat is positive.
+                    ++stats.limitedSpeeds;
+                    stats.peakLimitedSpecific = std::max(stats.peakLimitedSpecific, u[E] / u[rho]);
+                    reservoirs[i / N].deposit += w * (static_cast<long double>(u[E]) - cap);
+                    double const f = cap / u[E];
+                    for (int d = 0; d < 3; ++d)
+                        u[d] *= f;
+                    u[E] = cap;
+                } else
+                    reservoirs[i / N].room += w * (static_cast<long double>(cap) - u[E]);
+            }
             Impulse change{};
             for (int d = 0; d < 3; ++d) {
                 change[d] = w * (static_cast<long double>(u[d]) - v[d]);
@@ -1341,11 +1699,16 @@ struct Run {
                 continue;
             // A ball of radius 0.9 I / sqrt(2 E / rho) around m is contained
             // in |m'|^2 <= 2 rho (E - 0.1 I). Cold nodes get less impulse.
-            double const internal = u.energyResidual(1 / u[rho]);
+            double const internal = internalEnergy(u);
             slack[i] = 0.9 * internal * std::sqrt(0.5 * u[rho] / u[E]);
             capacity += w * slack[i];
             if (conserveAngular)
                 fit.add(m.geo[i].x, w * slack[i]);
+        }
+        if (limit) {
+            for (auto const &r : reservoirs)
+                stats.returnedEnergy += r.deposit;
+            settleHeat(ceiling - bound);
         }
         long double const size = magnitude(defect);
         if (!(size <= capacity && std::isfinite(capacity)))
@@ -1354,6 +1717,10 @@ struct Run {
         if (conserveAngular)
             audit.peakTorque = std::max(audit.peakTorque, magnitude(torque));
         if (capacity == 0) {
+            if (limit)
+                for (auto const &r : reservoirs)
+                    if (r.deposit || r.extra)
+                        throw std::domain_error("Courant capacity");
             if (conserveAngular && magnitude(torque) != 0)
                 throw std::domain_error("no angular capacity");
             return;
@@ -1367,10 +1734,27 @@ struct Run {
         }
         for (int d = 0; d < 3; ++d)
             direction[d] = double(-defect[d] / capacity);
+        double heatFraction = 0, extra = 0;
+        long double residual = 0;
         for (int i = 0; i < m.n; ++i) {
+            if (limit && i % N == 0) {
+                stats.roundingEnergy += std::abs(residual);
+                auto const &r = reservoirs[i / N];
+                residual = r.deposit + r.extra * r.mass;
+                heatFraction = r.deposit ? double(r.deposit / r.room) : 0.;
+                extra = double(r.extra);
+            }
             auto &u = out.u[i];
             if (!u[rho])
                 continue;
+            // The impulse budget used the pre-deposit thermal reserve.
+            if (heatFraction || extra) {
+                double const old = u[E], cap = bound * u[rho];
+                u[E] = std::min(cap, old + heatFraction * (cap - old)) + extra * u[rho];
+                if (extra && u[E] > ceiling * u[rho])
+                    throw std::domain_error("Courant capacity");
+                residual -= m.geo[i].w * (static_cast<long double>(u[E]) - old);
+            }
             V correction = direction;
             if (conserveAngular) {
                 V arm{};
@@ -1386,16 +1770,25 @@ struct Run {
             }
             for (int d = 0; d < 3; ++d)
                 u[d] += slack[i] * correction[d];
-            double const heat = u.energyResidual(1 / u[rho]);
+            double const heat = internalEnergy(u);
             if (!(heat > 0))
                 throw std::domain_error("momentum projection");
+            if (extra) {
+                stats.maxReserveSpecific = std::max(stats.maxReserveSpecific, u[E] / u[rho]);
+                double const speed = dt * invWidth[0] *
+                    ((std::abs(u[0]) + std::abs(u[1]) + std::abs(u[2])) / u[rho] +
+                        3 * std::sqrt(gammaGas * gm * heat / u[rho]));
+                stats.maxReserveCourant = std::max(stats.maxReserveCourant, speed);
+            }
             audit.minThermal = std::min(audit.minThermal, heat);
             audit.minFraction = std::min(audit.minFraction, heat / u[E]);
         }
+        stats.roundingEnergy += std::abs(residual);
     }
     void fe(State const &s, State &out, double dt) {
         if (!reference)
             return stage(s, out, dt);
+        track(s);
         auto const saved = stats;
         try {
             stage(s, out, dt);
@@ -1419,9 +1812,16 @@ struct Run {
     }
     void stage(State const &s, State &out, double dt) {
         ++stats.stages;
+        out.time = s.time + dt;
         patches.clear();
         surface.clear();
+        pending.clear();
         TransportBudget sum;
+        // The offset rotating profile on this grid can have nonzero net
+        // momentum. The centroid must follow the full physical momentum.
+        if (reference && !moving.empty())
+            for (int d = 0; d < 3; ++d)
+                sum.dg[d] = dt * modelMomentum[d];
         out.u = s.u;
         out.escapedMass = s.escapedMass;
         out.escapedEnergy = s.escapedEnergy;
@@ -1432,6 +1832,7 @@ struct Run {
         for (int b = 0; b < m.cells; ++b)
             predictor(s, out, b, dt, boundary, torque, sum, predictorHeat);
         predictorHeat.settle(m, out.u, stats.transport, HeatPhase::predictor);
+        settleRemainders(s, out, sum);
         for (auto &q : surface)
             collect(s, out, q, sum);
         for (auto const &p : patches)
@@ -1466,9 +1867,10 @@ struct Run {
             out.escapedL[d] = s.escapedL[d] + torque[d];
         }
         if (conserveMomentum)
-            project(s, out, boundary, torque);
+            project(s, out, boundary, torque, dt);
     }
     void mix(State const &a, State const &b, double t, State &out) {
+        out.time = a.time + t * (b.time - a.time);
         out.escapedMass = a.escapedMass + t * (b.escapedMass - a.escapedMass);
         out.escapedEnergy = a.escapedEnergy + t * (b.escapedEnergy - a.escapedEnergy);
         HeatExchange exchange(neighborHeat ? &predicted : nullptr);
@@ -1728,7 +2130,7 @@ int main(int argc, char **argv) try {
                 continue;
             if (initial == "pulse" || initial == "tiny") {
                 double const amplitude = initial == "tiny" ? 1.e-9 : .02;
-                double const thermal = u.energyResidual(1 / u[rho]);
+                double const thermal = internalEnergy(u);
                 for (int d = 0; d < 3; ++d)
                     u[d] += amplitude * m.geo[i].x[d] * u[rho] / le.surface;
                 u[E] = thermal + .5 * norm2(u) / u[rho];
@@ -1737,7 +2139,7 @@ int main(int argc, char **argv) try {
                 V const &x = m.geo[i].x;
                 double const factor =
                     1 + .04 * (x[0] * x[0] - x[1] * x[1]) / (le.surface * le.surface);
-                double const heat = u.energyResidual(1 / u[rho]);
+                double const heat = internalEnergy(u);
                 u *= factor;
                 u[E] = heat * std::pow(factor, gammaGas) + .5 * norm2(u) / u[rho];
             }
