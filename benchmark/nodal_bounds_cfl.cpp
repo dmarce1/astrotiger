@@ -6,11 +6,13 @@
 #include <cstddef>
 #include <iomanip>
 #include <iostream>
+#include <ratio>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
 
+#include "hllc_adc.hpp"
 #include "nodal_samples.hpp"
 #include "nodal_sod.hpp"
 
@@ -20,10 +22,10 @@ using nodal::DensityBounds;
 using nodal::Integrator;
 using namespace nodal::samples;
 
-template <DensityBounds policy>
+template <DensityBounds policy, typename ShockControl = TransverseShocks<2>>
 void run(double first, double target, Integrator integrator, int fvSubsteps, bool sample,
     nodal::AderCorrection correction, int elements, bool dense) {
-    nodal::SimdHydro<2, n, policy> grid(
+    nodal::SimdHydro<2, n, policy, RiemannSolver::llf, ShockControl> grid(
         elements, RiemannSolver::hllc, integrator, fvSubsteps, correction);
     // advance() consumes an Euler substep CFL for RK10 and a full step CFL for ADER.
     double const divisor = integrator == Integrator::ader ? 1 : 6;
@@ -121,7 +123,7 @@ int main(int argc, char **argv) try {
     }
     if (args < 4 || args > 6) {
         throw std::invalid_argument(
-            "Expected sensor|cubic first_full_cfl full_cfl "
+            "Expected sensor|cubic|cubic_adc|cubic_adc_wide first_full_cfl full_cfl "
             "[ader|ader_each|rk10] [fv_substeps] [--cells=N] [sample|sample24]");
     }
     std::string_view const method = args >= 5 ? argv[4] : "rk10";
@@ -163,6 +165,12 @@ int main(int argc, char **argv) try {
             first, target, integrator, fvSubsteps, sample, correction, elements, dense);
     } else if (name == "cubic") {
         run<DensityBounds::cubic>(
+            first, target, integrator, fvSubsteps, sample, correction, elements, dense);
+    } else if (name == "cubic_adc") {
+        run<DensityBounds::cubic, HllcAdc<>>(
+            first, target, integrator, fvSubsteps, sample, correction, elements, dense);
+    } else if (name == "cubic_adc_wide") {
+        run<DensityBounds::cubic, HllcAdc<double, std::ratio<1, 4>, true>>(
             first, target, integrator, fvSubsteps, sample, correction, elements, dense);
     } else {
         throw std::invalid_argument("Unknown density rule");

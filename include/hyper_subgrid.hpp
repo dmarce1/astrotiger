@@ -40,7 +40,8 @@ inline constexpr auto kSolverQuadrature = Quadrature::gaussLobatto;
 
 template <typename Scalar, int dimensionCount, int interiorWidth, int modeCount,
     typename Integrator, template <typename, int> typename StateTemplate,
-    Degree degree = Degree::total, typename PressureLimiter = void>
+    Degree degree = Degree::total, typename PressureLimiter = void,
+    typename ShockControl = TransverseShocks<dimensionCount>>
 struct HyperSubgrid {
     using Type = Scalar;
     using RungeKutta = Integrator;
@@ -704,8 +705,7 @@ private:
     using FaceValues = std::array<std::array<V, kNodeSurface>, kFieldCount>;
 
     // Use the unused stage mean row for pressure unless adding to a live residual.
-    void detectShocks(TransverseShocks<kDimensionCount>& shocks, Subgrid& stage,
-        bool accumulate) const {
+    void detectShocks(ShockControl &shocks, Subgrid &stage, bool accumulate) const {
         std::valarray<Type> scratch(accumulate ? kInteriorVolume : 0);
         auto& pressure = accumulate ? scratch : stage[0][0];
         forEachSimd<Type>(kInterior, [&]<typename V>(auto const& point) {
@@ -723,7 +723,7 @@ private:
 
     template <typename V>
     static void projectInterface(FaceValues<V>& left, FaceValues<V> const& right, int dim,
-        TransverseShocks<kDimensionCount> const& shocks, size_t leftCell, auto const&... faceData) {
+        ShockControl const &shocks, size_t leftCell, auto const&... faceData) {
         if constexpr (kShockControl) {
             projectFlux(left, right, dim, shocks.template face<V>(leftCell, dim));
         } else {
@@ -846,7 +846,7 @@ private:
     template <typename V>
     static void addInterface(Type scale, Subgrid& stage, int dim, size_t leftCell, size_t rightCell,
         FaceValues<V>& left, FaceValues<V> const& right,
-        TransverseShocks<kDimensionCount> const& shocks, auto const&... faceData) {
+        ShockControl const &shocks, auto const&... faceData) {
         projectInterface(left, right, dim, shocks, leftCell, faceData...);
         for (int field = 0; field < kFieldCount; ++field) {
             auto const flux = std::span(left[field]).template first<kModeSurface>();
@@ -869,7 +869,7 @@ public:
         Type timeStepSize, Subgrid& stage, bool accumulate = true, auto const&... faceData) {
         Type const scale = kTwo * timeStepSize / cellWidth_;
         constexpr auto kStrides = kInterior.strides();
-        TransverseShocks<kDimensionCount> shocks;
+        ShockControl shocks;
         if constexpr (kShockControl) {
             detectShocks(shocks, stage, accumulate);
         }

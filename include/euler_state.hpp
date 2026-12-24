@@ -8,10 +8,12 @@
 #include <experimental/simd>
 #include <limits>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "container_arithmetic.hpp"
 #include "eigenvalues.hpp"
+#include "hllc_adc.hpp"
 #include "options.hpp"
 #include "riemann_solver.hpp"
 #include "transverse_shocks.hpp"
@@ -269,14 +271,23 @@ public:
             T const aRoe = sqrt(wL * a2L + wR * a2R + kHalf * kGammaMinusOne * wL * wR * jump2);
             T sL = min(vL - aL, vRoe - aRoe);
             T sR = max(vR + aR, vRoe + aRoe);
-            decltype(vL > vR) shock(transverseShock);
-            if constexpr (dimensions > 1) {
+            constexpr bool widen = std::is_same_v<Mask, AdcWeight<T, true>>;
+            constexpr bool adc = widen || std::is_same_v<Mask, AdcWeight<T>>;
+            decltype(vL > vR) shock(false);
+            if constexpr (adc) {
+                static_assert(dimensions == 2);
+            } else {
+                shock = decltype(shock)(transverseShock);
+            }
+            if constexpr (dimensions > 1 && (!adc || widen)) {
                 // A stationary shock can have a vanishing Roe wave speed.
                 // Include both acoustic cones across the compression itself.
                 auto const normal = vL > vR && strongPressureJump(pL, pR);
                 where(normal, sL) = min(sL, vR - aR);
                 where(normal, sR) = max(sR, vL + aL);
-                shock = shock || normal;
+                if constexpr (!adc) {
+                    shock = shock || normal;
+                }
             }
 
             T const qL = uL.getDensity() * (sL - vL);
@@ -322,17 +333,30 @@ public:
 
             // Reuse the outer bounds for both shock stabilization and invalid stars.
             auto const fallback = inside && !useStar;
-            if (std::experimental::any_of(fallback)) {
+            auto twoWave = fallback;
+            if constexpr (adc) {
+                twoWave = twoWave || (useStar && transverseShock.omega < kOne);
+            }
+            if (std::experimental::any_of(twoWave)) {
                 T lower(kZero), upper(kOne);
-                where(fallback, lower) = sL;
-                where(fallback, upper) = sR;
+                where(twoWave, lower) = sL;
+                where(twoWave, upper) = sR;
                 T const invWidth = kOne / (upper - lower);
                 T const leftWeight = upper * invWidth;
                 T const rightWeight = -lower * invWidth;
                 T const jumpWeight = lower * leftWeight;
                 for (int fi = 0; fi < kFields; ++fi) {
-                    where(fallback, F[fi]) = leftWeight * fL[fi] + rightWeight * fR[fi] +
+                    T const hlle = leftWeight * fL[fi] + rightWeight * fR[fi] +
                         jumpWeight * (uR[fi] - uL[fi]);
+                    where(fallback, F[fi]) = hlle;
+                    if constexpr (adc) {
+                        // For a y face the controlled entries are rho*v and
+                        // rho*u*v (the x momentum carried through that face).
+                        if (fi == dimensions || fi == 1 - dim) {
+                            where(twoWave && useStar, F[fi]) =
+                                hlle + transverseShock.omega * (F[fi] - hlle);
+                        }
+                    }
                 }
             }
         }
