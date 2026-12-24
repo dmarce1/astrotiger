@@ -17,6 +17,7 @@ struct Options {
     std::string mode;
     double finalTime;
     int order;
+    int multipoleDegree = 4;
     int outputEvery;
     bool noOutput;
     bool listProblems;
@@ -32,7 +33,7 @@ struct Options {
     int checkpointInterval;             // Completed steps per checkpoint, or zero to disable.
 
     void serialize(auto& ar, unsigned) {
-        ar & problem & mode & finalTime & order & outputEvery & noOutput & listProblems &
+        ar & problem & mode & finalTime & order & multipoleDegree & outputEvery & noOutput & listProblems &
             configFile & dualEnergyPressureSwitch & dualEnergyUpdateSwitch & fluidGamma &
             gridScale & totalMass & gridLength & particleCount & restart & checkpointInterval;
     }

@@ -63,6 +63,7 @@ set(astrotiger_src
   src/main.cpp
   src/problems.cpp
   src/hydro_run.cpp
+  src/gravity_run.cpp
   src/radiation_run.cpp
   src/gaussian_pulse.cpp
   src/constants.cpp
@@ -229,9 +230,27 @@ target_compile_options(radiation_diffusion PRIVATE ${CXX_FLAGS})
 target_link_libraries(radiation_diffusion PRIVATE dg_transforms HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
 
 option(ASTROTIGER_BUILD_MMS "Build the periodic manufactured solution study" ON)
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+  pkg_check_modules(FFTW3 QUIET IMPORTED_TARGET fftw3)
+endif()
+option(ASTROTIGER_JAMES "Enable James isolated gravity boundaries with FFTW3" ${FFTW3_FOUND})
+if((ASTROTIGER_BUILD_MMS OR ASTROTIGER_JAMES) AND NOT TARGET PkgConfig::FFTW3)
+  message(FATAL_ERROR "MMS and James gravity require FFTW3 via pkg-config. Disable both for a build without FFTW3.")
+endif()
+
+add_library(gravity STATIC src/gravity.cpp src/gravity_multipole.cpp)
+target_include_directories(gravity PUBLIC ${PROJECT_SOURCE_DIR}/include)
+target_compile_options(gravity PRIVATE ${CXX_FLAGS}
+  $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+target_link_options(gravity INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
+if(ASTROTIGER_JAMES)
+  target_sources(gravity PRIVATE src/gravity_james.cpp)
+  target_compile_definitions(gravity PUBLIC ASTROTIGER_JAMES)
+  target_link_libraries(gravity PRIVATE PkgConfig::FFTW3)
+endif()
+
 if(ASTROTIGER_BUILD_MMS)
-  find_package(PkgConfig REQUIRED)
-  pkg_check_modules(FFTW3 REQUIRED IMPORTED_TARGET fftw3)
   add_library(mms_problem STATIC src/mms_profile.cpp src/mms_problem.cpp)
   target_compile_options(mms_problem PRIVATE ${CXX_FLAGS})
   target_link_libraries(mms_problem PRIVATE PkgConfig::FFTW3)
@@ -254,6 +273,7 @@ add_hpx_executable(
   astrotiger
   DEPENDENCIES
     dg_transforms
+    gravity
     grid_io
     ${ASTROTIGER_STACKTRACE_LIBRARY}
   SOURCES
@@ -294,6 +314,12 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.Unknown Problems.InvalidTime PROPERTIES WILL_FAIL TRUE)
   problem_test(Default --final-time=0.001)
   set_tests_properties(Problems.Default PROPERTIES PASS_REGULAR_EXPRESSION "problem=sod")
+  problem_test(Gravity --problem=gravity --gridLength=16)
+  problem_test(GravityPeriodic --problem=gravity --mode=periodic --order=4 --gridLength=16)
+  if(ASTROTIGER_JAMES)
+    problem_test(GravityJames --problem=gravity --mode=james --order=4 --gridLength=16)
+    set_tests_properties(Problems.GravityJames PROPERTIES PASS_REGULAR_EXPRESSION "screening_cycles=[1-9]")
+  endif()
   problem_test(Sedov --problem=sedov)
   problem_test(KelvinHelmholtz --problem=kelvin-helmholtz --final-time=0.005)
   problem_test(Gresho --problem=gresho --final-time=0.005)
@@ -315,6 +341,11 @@ if(BUILD_TESTING)
   add_test(NAME Radiation.ThickDiffusion
     COMMAND radiation_diffusion --quick --hpx:bind=none)
   set_tests_properties(Radiation.ThickDiffusion PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  add_executable(gravity_tests tests/test_gravity.cpp)
+  target_link_libraries(gravity_tests PRIVATE gravity GTest::gtest_main)
+  target_compile_options(gravity_tests PRIVATE
+    $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+  gtest_discover_tests(gravity_tests)
   add_executable(dg_tests
     tests/test_dg.cpp
     tests/test_dg_basis.cpp
@@ -338,7 +369,7 @@ if(BUILD_TESTING)
     src/random.cpp
     src/constants.cpp
   )
-  target_link_libraries(astrotiger_tests PRIVATE HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
+  target_link_libraries(astrotiger_tests PRIVATE gravity HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
   if(ASTROTIGER_BUILD_MMS)
     target_sources(astrotiger_tests PRIVATE tests/test_mms.cpp tests/test_imex.cpp)
     target_link_libraries(astrotiger_tests PRIVATE mms_problem)

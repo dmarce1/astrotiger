@@ -27,9 +27,10 @@ bool processOptions(int argc, char* argv[]) {
         ("problem", po::value<std::string>(&opts.problem)->default_value("sod"),
             "initial data and evolution (see --list-problems)")
         ("list-problems", po::bool_switch(&opts.listProblems), "list the available problems and exit")
-        ("mode", po::value<std::string>(&opts.mode), "MMS mode (hydro, radiation, coupled)")
+        ("mode", po::value<std::string>(&opts.mode), "MMS (hydro, radiation, coupled) or gravity (multipole, james, periodic)")
         ("final-time", po::value<double>(&opts.finalTime), "positive end time (problem default if omitted)")
-        ("order", po::value<int>(&opts.order), "DG order (MMS supports 1-4)")
+        ("order", po::value<int>(&opts.order), "DG order (MMS supports 1-4) or gravity stencil order (2 or 4)")
+        ("multipole-degree", po::value<int>(&opts.multipoleDegree), "maximum gravity harmonic degree (0-16, default 4)")
         ("no-output", po::bool_switch(&opts.noOutput), "skip solution files")
         ("output-every", po::value<int>(&opts.outputEvery), "hydro steps between snapshots (0 for endpoints only)")
         ("configFile", po::value<std::string>(&(opts.configFile))->default_value(""),

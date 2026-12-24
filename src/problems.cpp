@@ -64,6 +64,7 @@ namespace {
 
 void list() {
     std::puts("problem              t_end   width  order  description");
+    std::puts("gravity              static     32      2  3-D Poisson gravity");
     for (auto const& p : catalog) {
         std::printf("%-20s %-7g %5d %6d  %s\n", p.name, p.finalTime, p.mesh.width, p.mesh.order,
             p.description);
@@ -73,10 +74,14 @@ void list() {
 void run(Options const& options) {
     std::string name = options.problem;
     std::replace(name.begin(), name.end(), '-', '_');
+    if (name == "gravity") {
+        runGravity(options);
+        return;
+    }
     if (name == "mms") {
         name += "_" + (options.mode.empty() ? std::string("coupled") : options.mode);
     } else if (!options.mode.empty()) {
-        throw std::invalid_argument("--mode requires --problem=mms");
+        throw std::invalid_argument("--mode requires --problem=mms or --problem=gravity");
     }
     if (name == "blast") {
         name = "sedov";
