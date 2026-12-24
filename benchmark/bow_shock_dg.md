@@ -4,6 +4,8 @@ Shock control suppressed grid-aligned density ridges on all four meshes. On 61³
 
 ![Cell-mean density near r = 1.12 R on four meshes](results/bow_shock_dg_angles.png)
 
+The [49³ follow-up](bow_shock_symmetry.md) traces the asymmetry to corner ordering in this benchmark's limiter and amplification at the normal HLLC pressure threshold. The results below retain the original limiter.
+
 ## Results at 16 flow times
 
 Each pair gives original HLLC first and HLLC with shock control second. The mesh, initial perturbations, flow time, timestep and diagnostics match the [first-order finite-volume experiment](bow_shock.md). Within a DG pair only the AstroTiger flux revision changes.

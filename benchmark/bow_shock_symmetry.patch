@@ -1,0 +1,158 @@
+--- a/benchmark/bow_shock_dg.cpp
++++ b/benchmark/bow_shock_dg.cpp
+@@ -4,0 +5 @@
++#include <cstdlib>
+@@ -12,0 +14 @@
++#include <type_traits>
+@@ -64,0 +67,6 @@
++// Diagnostic controls for the 49^3 replay only.
++bool const independent = std::getenv("INDEPENDENT") != nullptr;
++bool const reverseOrder = std::getenv("REVERSE") != nullptr;
++double const width = std::getenv("WIDTH") ? std::stod(std::getenv("WIDTH")) : 0;
++bool const logFaces = std::getenv("TRACE") != nullptr;
++
+@@ -79 +87 @@
+-    Gas flux(Gas l, Gas r, bool transverse, bool wall) const {
++    Gas flux(Gas l, Gas r, bool transverse, bool wall, bool radial) const {
+@@ -90,0 +99,14 @@
++        // Blend the two complete fluxes only for radial compressions
++        // near the ratio cutoff. Keep the transverse argument unchanged.
++        if (width > 0 && radial) {
++            V const il = 1 / l[3], ir = 1 / r[3], pl = l.getPressure(il), pr = r.getPressure(ir);
++            V const ratio = sx::max(pl, pr) / sx::min(pl, pr);
++            auto const near = (sx::abs(ratio - 2) < width) && (l[0] * il > r[0] * ir);
++            if (sx::any_of(near)) {
++                auto const f0 = solveRiemannProblem(l, r, 0, transverse, -1);
++                auto const f1 = solveRiemannProblem(l, r, 0, transverse, 1);
++                V const t = 0.5 + (ratio - 2) / (2 * width);
++                for (int j = 0; j < 6; ++j)
++                    sx::where(near, f[j]) = f0[j] + t * (f1[j] - f0[j]);
++            }
++        }
+@@ -99,0 +122,56 @@
++// Index faces by the cell on their positive side. Reversing the first
++// or second Gauss coordinate swaps lane bit 1 or 0, respectively.
++struct Observation {
++    double ratio, compression, mass;
++    bool normal, transverse;
++};
++using Obs = std::array<Observation, 4>;
++static Obs samples[3][21][21][12];
++
++static void observe(int d, int i, int j, int k, Gas l, Gas r, Gas const& flux, bool transverse,
++    Rotation const& rot) {
++    rot.apply(l);
++    rot.apply(r);
++    V const il = 1 / l[3], ir = 1 / r[3], pl = l.getPressure(il), pr = r.getPressure(ir);
++    V const vl = l[0] * il, vr = r[0] * ir;
++    auto const mask = strongPressureJump(pl, pr) && (vl > vr);
++    for (int q = 0; q < 4; ++q)
++        samples[d][i][j][k][q] = {std::max(pl[q], pr[q]) / std::min(pl[q], pr[q]), vl[q] - vr[q],
++            flux[3][q], mask[q], transverse};
++}
++
++static void reflect(int step, bool last) {
++    for (int d = 0; d < 3; ++d)
++        for (int axis = 0; axis < 2; ++axis) {
++            int const perm = axis == d ? 0 : (axis == (d + 1) % 3 ? 2 : 1);
++            double maxFlux = 0;
++            int disagreeN = 0, disagreeT = 0;
++            for (int i = -8; i <= 8; ++i)
++                for (int j = -8; j <= 8; ++j) {
++                    int const m = axis == 0 ? (d == 0) - i : i, n = axis == 1 ? (d == 1) - j : j;
++                    if ((axis == 0 ? i : j) > 0)
++                        continue;
++                    for (int k = 3; k <= 11; ++k)
++                        for (int q = 0; q < 4; ++q) {
++                            auto const& a = samples[d][i + 10][j + 10][k][q];
++                            auto const& b = samples[d][m + 10][n + 10][k][q ^ perm];
++                            double const df = std::abs(a.mass - (d == axis ? -1 : 1) * b.mass);
++                            maxFlux = std::max(maxFlux, df);
++                            if (a.normal != b.normal || a.transverse != b.transverse) {
++                                disagreeN += a.normal != b.normal;
++                                disagreeT += a.transverse != b.transverse;
++                                if (df > 1.e-9)
++                                    std::cout << step << ',' << last << ',' << d << ',' << axis
++                                              << ',' << i << ',' << j << ',' << k << ',' << q << ','
++                                              << a.ratio << ',' << b.ratio << ',' << a.compression
++                                              << ',' << b.compression << ',' << a.normal << ','
++                                              << b.normal << ',' << a.transverse << ','
++                                              << b.transverse << ',' << df << '\n';
++                            }
++                        }
++                }
++            std::cerr << step << ',' << last << ',' << d << ',' << axis << ',' << disagreeN << ','
++                      << disagreeT << ',' << maxFlux << '\n';
++        }
++}
++
+@@ -219 +297,2 @@
+-            for (int q = 0; q < 4; ++q)
++            for (int lane = 0; lane < 4; ++lane) {
++                int const q = reverseOrder ? 3 - lane : lane;
+@@ -224 +303 @@
+-                    double low = 0, high = theta;
++                    double low = 0, high = independent ? 1.0 : theta;
+@@ -232 +311 @@
+-                    theta = low;
++                    theta = independent ? std::min(low, theta) : low;
+@@ -233,0 +313 @@
++            }
+@@ -323 +403,4 @@
+-        Gas const flux = rot.flux(left, right, transverse, !test && d == 2 && pos == 0);
++        Gas const flux = rot.flux(left, right, transverse, !test && d == 2 && pos == 0, d == 2);
++        if (logFaces && k >= 3 && k <= 11 && row / w >= 15 && row / w <= 35 && row % w >= 15 &&
++            row % w <= 35)
++            observe(d, row / w - 15, row % w - 15, k, left, right, flux, transverse, rot);
+@@ -529,2 +612,28 @@
+-        report(0, trace);
+-        for (int step = 0; step < steps; ++step) {
++        if (n != 49 || test || noise < 0 || dt != 1. / 196)
++            throw std::runtime_error("diagnostic requires the 49 cubed sphere with rate 4");
++        // Scratch snapshots are specific to this executable and experiment.
++        static_assert(std::is_trivially_copyable_v<Poly>);
++        int step = 0;
++        auto transfer = [&](auto operation) {
++            operation(&step, sizeof(step));
++            operation(&exchange, sizeof(exchange));
++            operation(&minFraction, sizeof(minFraction));
++            operation(&rescaled, sizeof(rescaled));
++            operation(u.data(), u.size() * sizeof(Poly));
++        };
++        if (char const* path = std::getenv("SNAP")) {
++            std::ifstream snap(path, std::ios::binary);
++            snap.exceptions(std::ios::badbit | std::ios::failbit);
++            transfer(
++                [&](void* data, std::size_t bytes) { snap.read(static_cast<char*>(data), bytes); });
++        }
++        std::cout << std::setprecision(16);
++        report(step * dt, trace);
++        for (; step < steps; ++step) {
++            if ((step == 140 || step == 1519) && std::getenv("SAVE")) {
++                std::ofstream snap(prefix + std::to_string(step) + ".snap", std::ios::binary);
++                snap.exceptions(std::ios::badbit | std::ios::failbit);
++                transfer([&](void const* data, std::size_t bytes) {
++                    snap.write(static_cast<char const*>(data), bytes);
++                });
++            }
+@@ -531,0 +641,2 @@
++            if (logFaces)
++                reflect(step, false);
+@@ -533,2 +644,3 @@
+-            if ((step + 1) % int(std::lround(0.25 / dt)) == 0 || step + 1 == steps)
+-                report((step + 1) * dt, trace);
++            if (logFaces)
++                reflect(step, true);
++            report((step + 1) * dt, trace);
+--- a/include/euler_state.hpp
++++ b/include/euler_state.hpp
+@@ -212 +212 @@
+-        Mask const& transverseShock = false) {
++        Mask const& transverseShock = false, int normalOverride = 0) {
+@@ -264 +264,5 @@
+-                auto const normal = vL > vR && strongPressureJump(pL, pR);
++                auto normal = vL > vR && strongPressureJump(pL, pR);
++                if (normalOverride < 0)
++                    normal = decltype(normal)(false);
++                if (normalOverride > 0)
++                    normal = (vL > vR);
