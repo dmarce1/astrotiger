@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <iterator>
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
@@ -9,6 +10,7 @@
 #include <gtest/gtest.h>
 #include <hpx/hpx_init.hpp>
 
+#include "gravity.hpp"
 #include "hyper_subgrid.hpp"
 #include "radiation_state.hpp"
 #include "runge_kutta.hpp"
@@ -20,6 +22,22 @@ constexpr int kWidth = 4;
 template <int dimensions, int order, typename T = double>
 using Grid = HyperSubgrid<T, dimensions, kWidth, order, typename RungeKutta<T, order>::type,
     EulerStateHLLC>;
+
+TEST(Subgrid, GravityUsesContiguousDensityMeans) {
+    Grid<3, 2> grid;
+    grid.initialize([](auto const& x) {
+        EulerStateHLLC<double, 3> gas(1.0);
+        gas.setDensity(1 + x[1]);
+        return gas;
+    });
+    auto const& rho = grid.state().getDensity()[0];
+    gravity::Solver solver(kWidth, 1, {.boundary = gravity::Boundary::periodic, .order = 4});
+    solver.solve({std::begin(rho), rho.size()});
+    auto const g = solver.acceleration(0, 1, 2);
+    EXPECT_NEAR(g[0], 0, 1e-11);
+    EXPECT_GT(g[1], 0);
+    EXPECT_NEAR(g[2], 0, 1e-11);
+}
 
 TEST(Subgrid, CellCentersSpanTheDomain) {
     Grid<2, 1> grid;

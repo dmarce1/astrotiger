@@ -3,8 +3,9 @@
 Build with GCC 13 or newer, CMake, HPX, HDF5 (C and C++) and Silo with its
 HDF5 driver (`libsilo-dev` on Debian/Ubuntu). Set `HPX_DIR` to
 the directory containing `HPXConfig.cmake` if HPX is outside the CMake search path.
-The manufactured solution study uses FFTW3 via pkg-config. Configure with
-`-DASTROTIGER_BUILD_MMS=OFF` to omit the study and its dependency.
+The manufactured solution study and James gravity boundaries use FFTW3
+via pkg-config. James is enabled by default when FFTW3 is found. Configure
+with `-DASTROTIGER_BUILD_MMS=OFF -DASTROTIGER_JAMES=OFF` to omit both.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -58,8 +59,9 @@ accept either underscores or hyphens. Omitting `--problem` runs Sod.
 `--final-time` overrides the end time. Use `--no-output` to skip solution
 files and checkpoints while retaining the printed diagnostics.
 
-| Problem | Grid | DG order | End time | Output |
+| Problem | Grid | Order | End time | Output |
 | --- | ---: | ---: | ---: | --- |
+| `gravity` | 32³ | 2 (stencil) | Static | Potential and acceleration CSV |
 | `sod` | 64² | 3 | 0.125 | Silo snapshots, prefix `X` |
 | `sedov` (also `blast`) | 64² | 3 | 0.1 | Silo snapshots |
 | `kelvin_helmholtz` | 64² | 3 | 1.5 | Silo snapshots |
@@ -75,15 +77,117 @@ The hydro runs write the initial and final state. Sod also writes every
 step by default. Set `--output-every=N` to change the step interval or
 use zero for endpoints only. Files use the canonical problem name except
 for the original Sod prefix. CSV columns `x,E,F` give cell centers and
-cell averages of radiation energy and flux. Each problem uses the unit
-interval in each direction and periodic boundaries except for Marshak.
+cell averages of radiation energy and flux. The time-dependent problems
+use the unit interval in each direction and periodic boundaries except for Marshak.
 
-Only MMS accepts alternative grid widths (8, 16, 32) and orders (1–4).
+Among the time-dependent problems, only MMS accepts alternative grid
+widths (8, 16, 32) and orders (1–4).
 `--problem=mms` defaults to coupled and accepts `--mode=hydro`,
 `--mode=radiation` or `--mode=coupled`. The standalone `mms_convergence`
 and `radiation_diffusion` executables still run their full parameter sweeps.
 The [problem catalog](src/problems.cpp) contains the defaults and dispatches
 each request once, before the numerical loop.
+
+### Newtonian gravity
+
+`--problem=gravity` solves a static 3-D problem on a uniform cube. The default
+uses isolated multipole boundaries and a second-order stencil. The two
+isolated methods use the same interior solver. Each accepts `--order=2` or
+`--order=4` independently of the harmonic degree.
+
+```sh
+./build/astrotiger --problem=gravity --mode=multipole --multipole-degree=8 --order=4 --gridLength=64
+./build/astrotiger --problem=gravity --mode=james --order=4 --gridLength=64
+./build/astrotiger --problem=gravity --mode=periodic --order=2 --gridLength=64
+```
+
+The driver uses `--gridScale` for box length and `--totalMass` for the mass
+in code units. Choose a power of two for `--gridLength` (at least 4).
+Both isolated cases use a smooth, compact spherical density proportional
+to `(1 - r²/R²)^6` inside R = 3L/8. The periodic example uses an oblique
+cosine wave on a uniform background. Each prints the multigrid residuals
+and relative L2 errors in potential and acceleration against the analytic
+solution over the **whole cube**. `--no-output` skips the cell-centered
+`gravity_<mode>.csv` with columns `x,y,z,rho,phi,gx,gy,gz`.
+
+To use the [gravity library](include/gravity.hpp) with a 3-D
+`HyperSubgrid`, construct a solver once per mesh. The density means are
+contiguous in `Box<3>` order, with the last axis varying fastest.
+
+```cpp
+gravity::Solver solver(width, length, {.boundary = gravity::Boundary::james,
+    .order = 4, .gravitationalConstant = getCodeConstants().g});
+auto const& rho = grid.state().getDensity()[0];
+auto const result = solver.solve({std::begin(rho), rho.size()});
+double const phi = solver.potential(i, j, k);
+auto const g = solver.acceleration(i, j, k);
+```
+
+The solver computes ∇²Φ = 4πGρ and **g** = −∇Φ. It uses a cell-centered
+seven-point or 13-point Laplacian and a centered gradient of matching
+order. In each direction the fourth-order numerator has coefficients
+`[-1, 16, -30, 16, -1]` with divisor `12h²`. Smooth point samples give
+point values. With DG means the fields represent cell averages. Higher
+DG modes and hydrodynamic time stepping are outside this solve.
+
+Each V-cycle uses two pre- and two post-smoothing sweeps of multicolor
+Gauss-Seidel, volume-average restriction of the defect and trilinear
+prolongation of the error. Coarse corrections use the seven-point
+operator. The stopping test uses the **requested fine stencil**. Each
+solve stops when the L2 residual relative to the source reaches
+`Options::tolerance` (default 1e-10) and throws on failure within
+`Options::maxCycles` (default 50). A zero source returns zero immediately.
+The hierarchy holds potential and source per level. Restriction computes
+the residual without a separate volume. Acceleration is evaluated on demand.
+
+- **Periodic** subtracts the mean density and fixes the mean potential to zero.
+- **Multipole** computes real spherical moments about the box center
+  through `Options::degree` (0–16, default 4), then evaluates the
+  exterior expansion at every face ghost center. It takes one Poisson
+  solve. The expansion requires all sources to be closer to the origin
+  than the evaluation point. `result.outsideExpansion` warns of a violation.
+  Use James for extended or near-boundary mass. At fixed degree,
+  multipole truncation can limit accuracy independently of the MG residual.
+- **James** first grounds all face ghosts, solves for Ψ, constructs the
+  screening correction on the faces, then solves again with the corrected
+  boundary. For A = −h²∇² the source for the boundary convolution is
+  −AΨ on exterior cells. At second order it is the nearest interior Ψ₁.
+  At fourth order the two layers carry (16Ψ₁ − Ψ₂)/12 and −Ψ₁/12.
+  The discrete Green’s function matches the stencil including its finite
+  self-term. `result.screening` and `result.final` report the two solves.
+
+The James implementation integrates the separable heat kernel of the
+infinite lattice. Parallel faces use zero-padded 2-D transforms.
+Perpendicular faces contract along one axis, convolve along their shared
+axis with a 1-D transform, and spread onto the target face. The extra
+boundary storage scales as O(N²), with O(N² log N) work per application
+for the dyadic quadrature. FFTW plans and kernel tables are reused.
+Construct and destroy James solvers serially because FFTW planning uses
+[global state](https://www.fftw.org/fftw3_doc/Thread-safety.html).
+
+The [gravity tests](tests/test_gravity.cpp) compare multipoles to a Legendre
+sum, James to independent infinite-lattice integrals, and both isolated
+methods to an off-center Gaussian. To reproduce the measured orders below,
+run the gravity driver at widths 32 and 64 with `--no-output` and compute
+log₂(error₃₂/error₆₄) from its relative L2 errors. The isolated driver uses
+the centered sphere and the default degree 4.
+
+| Boundary | Stencil order | Potential order | Acceleration order |
+| --- | ---: | ---: | ---: |
+| Multipole | 2 | 2.01 | 2.00 |
+| James | 2 | 2.01 | 2.00 |
+| Periodic | 2 | 2.00 | 2.00 |
+| Multipole | 4 | 3.98 | 3.96 |
+| James | 4 | 3.97 | 3.96 |
+| Periodic | 4 | 4.00 | 3.99 |
+
+The multigrid and moment approach follows
+[Tomida & Stone (2023), §2 and Appendix A](https://arxiv.org/abs/2302.13903).
+The screening construction follows
+[James (1977)](https://doi.org/10.1016/0021-9991(77)90013-4) and
+[Moon, Kim & Ostriker (2019), §4](https://arxiv.org/abs/1902.08369).
+For the lattice Green’s function integral see
+[Gabbard & van Rees (2024), §3](https://arxiv.org/abs/2309.13503).
 
 ### Hydrodynamics
 
