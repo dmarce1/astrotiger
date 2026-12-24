@@ -636,6 +636,39 @@ TEST(NodalHydro, SubcycledAderConservesPositiveTiltedShockAcrossTail) {
     }
 }
 
+TEST(NodalHydro, PairedAderMatchesPeriodicCopiesAcrossScratchRows) {
+    using Grid = nodal::SimdHydro<2, 4, nodal::DensityBounds::cubic>;
+    // The small domain fits entirely in scratch. Three copies in each
+    // direction force reuse across the periodic seam and across SIMD packs.
+    constexpr int cells = 7, copies = 3;
+    constexpr size_t width = 4 * cells, tiledWidth = copies * width;
+    auto const local = [](size_t i) {
+        return (i / tiledWidth % width) * width + i % width;
+    };
+    auto const initial = [](size_t i) {
+        size_t const phase = (2 * (i / width) + i % width) % width;
+        return initSodShockTube<double, 2>({phase < width / 2 ? 0.0 : 0.5});
+    };
+    for (auto const flux : {RiemannSolver::llf, RiemannSolver::hllc}) {
+        Grid small(cells, flux, nodal::Integrator::ader, 2, nodal::AderCorrection::substep);
+        Grid tiled(copies * cells, flux, nodal::Integrator::ader, 2, nodal::AderCorrection::substep);
+        small.initialize([&](auto const &, size_t i) { return initial(i); });
+        tiled.initialize([&](auto const &, size_t i) { return initial(local(i)); });
+        for (int step = 0; step < 5; ++step) {
+            double const dt = small.advance(1, 0.06);
+            EXPECT_NEAR(dt, copies * tiled.advance(1, 0.06), 1.e-14);
+            for (size_t i = 0; i < tiled.state().size(); ++i) {
+                auto const a = small.state()[local(i)];
+                auto const b = tiled.state()[i];
+                for (int f = 0; f < Grid::State::kFields; ++f) {
+                    ASSERT_NEAR(a[f], b[f], 2.e-12) << step << " " << i << " " << f;
+                }
+            }
+        }
+        EXPECT_GT(tiled.statistics().limited, 0u);
+    }
+}
+
 TEST(NodalHydro, SubcycledReferenceCancelsWhenCorrectionIsUnlimited) {
     using Grid = nodal::SimdHydro<1, 4>;
     // Each element is initially constant. A face discontinuity changes
