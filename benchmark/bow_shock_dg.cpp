@@ -1,0 +1,586 @@
+// Modal P1 DG on a spherical forebody. SIMD lanes are Gauss points.
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <experimental/simd>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <numbers>
+#include <random>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "euler_state.hpp"
+
+namespace {
+namespace sx = std::experimental;
+using V = sx::fixed_size_simd<double, 4>;
+using State = EulerStateHLLC<double, 3>;
+using Gas = EulerStateHLLC<V, 3>;
+using Vec = std::array<double, 3>;
+using Pack = std::array<V, 3>;
+using Poly = std::array<State, 4>;    // mean, angular slopes, radial slope
+constexpr double gauss = 0.57735026918962576451;
+constexpr double pin = 0.0015, extent = 1.25, angle = std::numbers::pi / 3;
+V const a([](auto l) { return l < 2 ? -gauss : gauss; });
+V const b([](auto l) { return l % 2 ? gauss : -gauss; });
+
+template <class T>
+T dot3(std::array<T, 3> const& x, std::array<T, 3> const& y) {
+    return x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+}
+template <class T>
+std::array<T, 3> cross3(std::array<T, 3> const& x, std::array<T, 3> const& y) {
+    return {x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]};
+}
+Vec unit(Vec const& v) {
+    return (1 / std::sqrt(dot3(v, v))) * v;
+}
+Pack pack(Vec const& v) {
+    return {V(v[0]), V(v[1]), V(v[2])};
+}
+double sum(V const& x) {
+    return sx::reduce(x);
+}
+State incoming(double rho) {
+    State u;
+    u[0] = -rho;
+    u[3] = rho;
+    u[4] = 0.5 * rho + pin * State::kInverseGammaMinusOne;
+    u[5] = State::entropyTracer(pin * State::kInverseGammaMinusOne);
+    return u;
+}
+Gas exact(Pack const& x, double t, double amplitude) {
+    Gas u;
+    V const rho = 1 + amplitude * sx::sin(2 * std::numbers::pi * (x[0] + t));
+    u[0] = -rho;
+    u[3] = rho;
+    u[4] = 0.5 * rho + pin * State::kInverseGammaMinusOne;
+    u[5] = State::entropyTracer(pin * State::kInverseGammaMinusOne);
+    return u;
+}
+
+struct Rotation {
+    Pack h;
+    V area;
+    void set(Pack const& s) {
+        area = sx::sqrt(dot3(s, s));
+        h = (1 / area) * s;
+        h[0] += 1;
+        h = (1 / sx::sqrt(dot3(h, h))) * h;
+    }
+    void apply(Gas& u) const {
+        V const t = 2 * (h[0] * u[0] + h[1] * u[1] + h[2] * u[2]);
+        for (int d = 0; d < 3; ++d)
+            u[d] = t * h[d] - u[d];
+    }
+    Gas flux(Gas l, Gas r, bool transverse, bool wall) const {
+        apply(r);
+        if (wall) {
+            l = r;
+            l[0] = -r[0];
+        } else
+            apply(l);
+#ifdef ORIGINAL_HLLC
+        (void) transverse;
+        Gas f = solveRiemannProblem(l, r, 0);
+#else
+        Gas f = solveRiemannProblem(l, r, 0, transverse);
+#endif
+        if (wall)
+            for (int f0 = 1; f0 < 6; ++f0)
+                f[f0] = 0;
+        apply(f);
+        return f;
+    }
+};
+
+// X = r q(xi,eta), q bilinear. Angular metric factors only depend on
+// the column. Each of the two side normals is constant on its face.
+struct Column {
+    Pack q, metric[3], edge[2];
+    Rotation lo[3];
+    Vec normal;
+    double integral, mu, nu, aa, ab, bb;
+    void init(Vec x00, Vec x10, Vec x01, Vec x11) {
+        Pack const q0 = pack(x00), da = pack(0.5 * (x10 - x00)), db = pack(0.5 * (x01 - x00));
+        Pack const dab = pack(0.25 * (x11 - x10 - x01 + x00));
+        auto map = [&](V s, V t) {
+            return q0 + (1 + s) * da + (1 + t) * db + ((1 + s) * (1 + t)) * dab;
+        };
+        q = map(a, b);
+        edge[0] = map(V(-1), a);
+        edge[1] = map(b, V(-1));
+        Pack const qa = da + (1 + b) * dab, qb = db + (1 + a) * dab;
+        metric[0] = cross3(qb, q);
+        metric[1] = cross3(q, qa);
+        metric[2] = cross3(qa, qb);
+        lo[0].set(cross3(db, q0));
+        lo[1].set(cross3(q0, da));
+        lo[2].set(metric[2]);
+        for (int d = 0; d < 3; ++d)
+            normal[d] = sum(metric[2][d]);
+        normal = unit(normal);
+        V const jac = dot3(q, metric[2]);
+        if (!(sx::hmin(jac) > 0))
+            throw std::runtime_error("invalid Jacobian");
+        integral = sum(jac);
+        mu = sum(a * jac) / integral;
+        nu = sum(b * jac) / integral;
+        double const xx = 1. / 3 - mu * mu, yy = 1. / 3 - nu * nu,
+                     xy = sum(a * b * jac) / integral - mu * nu;
+        double const idet = 1 / (xx * yy - xy * xy);
+        aa = yy * idet;
+        ab = -xy * idet;
+        bb = xx * idet;
+    }
+};
+struct Layer {
+    double r, h, mu, inv, integral;
+    void init(double radius, double half) {
+        r = radius;
+        h = half;
+        double const m = r * r + h * h / 3;
+        integral = 2 * h * m;
+        mu = 2 * r * h / (3 * m);
+        inv = 1 / ((r * r / 3 + h * h / 5) / m - mu * mu);
+    }
+};
+
+inline Gas evaluate(Poly const& u, Column const& c, Layer const& l, Pack const& p) {
+    Gas v;
+    V const x = p[0] - c.mu, y = p[1] - c.nu, z = p[2] - l.mu;
+    for (int f = 0; f < 6; ++f)
+        v[f] = u[0][f] + x * u[1][f] + y * u[2][f] + z * u[3][f];
+    return v;
+}
+// Subtract the Jacobian-weighted mean from the three raw moment
+// integrals. The centered angular mass block and radial variance
+// decouple because J = h r^2 q dot (q_xi cross q_eta).
+inline void inverse(Poly& m, Column const& c, Layer const& l) {
+    double const w = 1 / (c.integral * l.integral);
+    for (int f = 0; f < 6; ++f) {
+        double const x = m[1][f] - c.mu * m[0][f], y = m[2][f] - c.nu * m[0][f];
+        m[1][f] = w * (c.aa * x + c.ab * y);
+        m[2][f] = w * (c.ab * x + c.bb * y);
+        m[3][f] = w * l.inv * (m[3][f] - l.mu * m[0][f]);
+        m[0][f] *= w;
+    }
+}
+inline void volume(Poly& m, Poly const& u, Column const& c, Layer const& l) {
+    m = {};
+    for (double z : {-gauss, gauss}) {
+        double const r = l.r + l.h * z;
+        Gas const g = evaluate(u, c, l, {a, b, V(z)});
+        V const irho = 1 / g[3], p = g.getPressure(irho);
+        for (int d = 0; d < 3; ++d) {
+            Pack const& s = c.metric[d];
+            V const w(d == 2 ? r * r : r * l.h);
+            V const speed = w * irho * (g[0] * s[0] + g[1] * s[1] + g[2] * s[2]);
+            for (int f = 0; f < 3; ++f)
+                m[d + 1][f] += sum(speed * g[f] + (w * p) * s[f]);
+            m[d + 1][3] += sum(speed * g[3]);
+            m[d + 1][4] += sum(speed * (g[4] + p));
+            m[d + 1][5] += sum(speed * g[5]);
+        }
+    }
+}
+// Bound the three directional half-cell variations with two one-sided
+// mean differences, then rescale all slopes together for admissibility.
+inline double minmod(double x, double dl, double dr) {
+    if (x > 0)
+        return std::max(0., std::min(x, 0.5 * std::min(dl, dr)));
+    return std::min(0., std::max(x, 0.5 * std::max(dl, dr)));
+}
+inline bool admissible(State const& u) {
+    return u[3] > 0 && u[5] > 0 && u[4] > 0 &&
+        u.energyResidual(1 / u[3]) > getOptions().dualEnergyPressureSwitch * u[4];
+}
+inline int limit(
+    Poly& u, Column const& c, Layer const& l, std::array<int, 3> const& s, bool skipMinmod) {
+    if (!skipMinmod)
+        for (int d = 0; d < 3; ++d) {
+            auto const &lo = (&u)[-s[d]][0], &hi = (&u)[s[d]][0];
+            for (int f = 0; f < 6; ++f) {
+                auto& v = u[d + 1][f];
+                v = minmod(v, u[0][f] - lo[f], hi[f] - u[0][f]);
+            }
+        }
+    // Convex admissible set and affine polynomials: eight corners suffice.
+    double theta = 1;
+    for (int side : {-1, 1}) {
+        Gas const v = evaluate(u, c, l, {a / gauss, b / gauss, V(side)});
+        V const m2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+        auto const ok = v[3] > 0 && v[5] > 0 && v[4] > 0 &&
+            2 * (1 - getOptions().dualEnergyPressureSwitch) * v[4] * v[3] > m2;
+        if (!sx::all_of(ok))
+            for (int q = 0; q < 4; ++q)
+                if (!ok[q]) {
+                    State diff;
+                    for (int f = 0; f < 6; ++f)
+                        diff[f] = v[f][q] - u[0][f];
+                    // Use the same bisection interval for every corner. Reusing theta
+                    // as the upper bound makes the result depend on the lane order.
+                    double low = 0, high = 1;
+                    for (int j = 0; j < 16; ++j) {
+                        double const t = 0.5 * (low + high);
+                        if (admissible(u[0] + t * diff))
+                            low = t;
+                        else
+                            high = t;
+                    }
+                    theta = std::min(theta, low);
+                }
+    }
+    if (theta < 1)
+        for (int d = 1; d < 4; ++d)
+            u[d] = theta * u[d];
+    return theta < 1;
+}
+
+// Reflect a tracer profile with two failing corners. The strict bounds on
+// the common slope scale are 1/2 and 2/3, encountered in opposite orders.
+void checkCorners() {
+    for (double sign : {-1., 1.}) {
+        Poly u{};
+        u[0][3] = u[0][4] = u[0][5] = 1;
+        u[1][5] = sign * 0.25;
+        u[2][5] = 0.75;
+        u[3][5] = 1;
+        auto const original = u;
+        limit(u, Column{}, Layer{}, {}, true);
+        // The largest admissible point on the 16-step bisection grid.
+        constexpr double scale = 32767. / 65536;
+        for (int m = 0; m < 4; ++m)
+            if (u[m] != (m == 0 ? 1. : scale) * original[m])
+                throw std::runtime_error("incorrect reflected corner bound");
+    }
+}
+
+using Grid = std::vector<Poly>;
+class Solver {
+    int n, w;
+    std::array<int, 3> stride;
+    double dr, dt, noise;
+    bool test, unlimited;
+    std::vector<Column> col;
+    std::vector<Layer> layer;
+    Grid u, stage, rhs;
+    State initial, exchange;
+    double minFraction = 1;
+    long long rescaled = 0;
+#ifndef ORIGINAL_HLLC
+    TransverseShocks<3> shocks;
+    std::vector<double> pressure;
+    void detect(Grid const& in) {
+        for (int i = 1; i <= n; ++i)
+            for (int j = 1; j <= n; ++j)
+                for (int k = 1; k <= n; ++k) {
+                    int const x = (i * w + j) * w + k;
+                    pressure[x] = in[x][0].getPressure();
+                }
+        for (int d = 0; d < 3; ++d)
+            for (int i = 1; i <= n; ++i)
+                for (int j = 1; j <= n; ++j) {
+                    int const x = i * stride[(d + 1) % 3] + j * stride[(d + 2) % 3], s = stride[d];
+                    pressure[x] = pressure[x + s];
+                    pressure[x + (n + 1) * s] = pressure[x + n * s];
+                }
+        shocks.detect(w, u.size(), pressure, [&](size_t x, int d) {
+            State const& g = in[x][0];
+            // Copied pressures can jump between two halo cells. Their unused
+            // zero means must never enter the velocity division.
+            if (g[3] == 0)
+                return 0.;
+            auto const& r = col[x / w].normal;
+            if (d == 2)
+                return dot3(g.getMomentum(), r) / g[3];
+            return (r[0] * g[d + 1] - r[d + 1] * g[0]) / (std::hypot(r[0], r[d + 1]) * g[3]);
+        });
+    }
+#endif
+    // Apply a single quadrature rule to both sides, testing with the
+    // unshifted basis. Centering is handled in the inverse mass operation.
+    template <int d>
+    inline void face(Grid const& in, int row, int k, int pos, double t, State& boundary) {
+        constexpr int e = (d + 1) % 3, f = (d + 2) % 3;
+        auto const& c = col[row];
+        auto const& l = layer[k];
+        int const x = row * w + k, y = x - stride[d];
+        Pack xi;
+        xi[e] = a;
+        xi[f] = b;
+        xi[d] = 1;
+        Gas left, right;
+        if (pos > 0)
+            left = evaluate(in[y], col[y / w], layer[d == 2 ? k - 1 : k], xi);
+        xi[d] = -1;
+        if (pos < n)
+            right = evaluate(in[x], c, l, xi);
+        auto const& rot = c.lo[d];
+        V const r = d == 2 ? V(l.r - l.h) : l.r + l.h * xi[2];
+        V const scale = rot.area * (d == 2 ? r * r : l.h * r);
+        bool transverse = false;
+        if (pos == 0 || pos == n) {
+            if (test) {
+                Gas const exterior = exact(d == 2 ? r * c.q : r * c.edge[d], t, noise);
+                if (pos == 0)
+                    left = exterior;
+                else
+                    right = exterior;
+            } else if (pos == 0)
+                left = right;
+            else if (d == 2)
+                right = exact(c.q, 0, 0);
+            else
+                right = left;
+        }
+#ifndef ORIGINAL_HLLC
+        else
+            transverse = shocks.face<double>(y, d);
+#endif
+        Gas const flux = rot.flux(left, right, transverse, !test && d == 2 && pos == 0);
+        for (int j = 0; j < 6; ++j) {
+            V const z = scale * flux[j];
+            double const value = sum(z), p = sum(a * z), q = sum(b * z);
+            if (pos > 0) {
+                auto& m = rhs[y];
+                m[0][j] -= value;
+                m[d + 1][j] -= value;
+                m[e + 1][j] -= p;
+                m[f + 1][j] -= q;
+            } else
+                boundary[j] += value;
+            if (pos < n) {
+                auto& m = rhs[x];
+                m[0][j] += value;
+                m[d + 1][j] -= value;
+                m[e + 1][j] += p;
+                m[f + 1][j] += q;
+            } else
+                boundary[j] -= value;
+        }
+    }
+    template <int d>
+    void sweep(Grid const& in, double t, State& boundary) {
+// Each worker owns complete, disjoint lines.
+#pragma omp for schedule(static)
+        for (int j = 1; j <= n; ++j)
+            for (int i = 1; i <= n + (d != 2); ++i) {
+                int const row = d == 0 ? i * w + j : j * w + i;
+                for (int k = 1; k <= n + (d == 2); ++k)
+                    face<d>(in, row, k, d == 2 ? k - 1 : i - 1, t, boundary);
+            }
+    }
+    void advance(Grid const& in, Grid& out, double t, bool last) {
+#ifndef ORIGINAL_HLLC
+        detect(in);
+#endif
+        double fraction = 1;
+        int count = 0, bad = 0;
+#pragma omp parallel reduction(min : fraction) reduction(+ : count, bad)
+        {
+            State boundary;
+#pragma omp for schedule(static)
+            for (int i = 1; i <= n; ++i)
+                for (int j = 1; j <= n; ++j) {
+                    int const row = i * w + j;
+                    for (int k = 1; k <= n; ++k) {
+                        int const x = row * w + k;
+                        volume(rhs[x], in[x], col[row], layer[k]);
+                    }
+                }
+            sweep<0>(in, t, boundary);
+            sweep<1>(in, t, boundary);
+            sweep<2>(in, t, boundary);
+#pragma omp critical
+            exchange += (0.5 * dt) * boundary;
+#pragma omp for schedule(static)
+            for (int i = 1; i <= n; ++i)
+                for (int j = 1; j <= n; ++j) {
+                    int const row = i * w + j;
+                    for (int k = 1; k <= n; ++k) {
+                        int const x = row * w + k;
+                        inverse(rhs[x], col[row], layer[k]);
+                        for (int m = 0; m < 4; ++m)
+                            for (int f = 0; f < 6; ++f) {
+                                double const pred = in[x][m][f] + dt * rhs[x][m][f];
+                                out[x][m][f] = last ? 0.5 * (u[x][m][f] + pred) : pred;
+                            }
+                        auto const& g = out[x][0];
+                        if (!admissible(g))
+                            ++bad;
+                        fraction = std::min(fraction, g.energyResidual(1 / g[3]) / g[4]);
+                    }
+                }
+#pragma omp for schedule(static)
+            for (int i = 1; i <= n; ++i)
+                for (int j = 1; j <= n; ++j) {
+                    int const row = i * w + j;
+                    for (int k = 1; k <= n; ++k) {
+                        int const x = row * w + k;
+                        std::array<int, 3> const s{i == 1 || i == n ? 0 : w * w,
+                            j == 1 || j == n ? 0 : w, k == 1 || k == n ? 0 : 1};
+                        count += limit(out[x], col[row], layer[k], s, unlimited);
+                    }
+                }
+        }
+        if (bad)
+            throw std::runtime_error("inadmissible mean, t=" + std::to_string(t));
+        minFraction = std::min(minFraction, fraction);
+        rescaled += count;
+    }
+    template <class F>
+    void each(F f) const {
+        for (int i = 1; i <= n; ++i)
+            for (int j = 1; j <= n; ++j)
+                for (int k = 1; k <= n; ++k)
+                    f((i * w + j) * w + k, col[i * w + j], layer[k]);
+    }
+    State total() const {
+        State s;
+        each([&](int x, Column const& c, Layer const& l) {
+            s += (c.integral * l.integral) * u[x][0];
+        });
+        return s;
+    }
+    void report(double t, std::ostream& out) const {
+        int const axis = (w + 1) * (w / 2) * w;
+        State const balance = total() - initial - exchange;
+        double const target = 0.5 * (pin + 0.749625);
+        double stand = 0, err = 0, norm = 0, variation = 0;
+        for (int k = 1; k < n; ++k) {
+            double const p = u[axis + k][0].getPressure(), q = u[axis + k + 1][0].getPressure();
+            if (p >= target && q < target)
+                stand = dr * (k - 0.5 + (p - target) / (p - q));
+        }
+        each([&](int x, Column const& c, Layer const& l) {
+            if (c.normal[0] < std::cos(std::numbers::pi / 12) || l.r > 1.35)
+                return;
+            int const i = x / (w * w), j = x / w % w;
+            double const r = u[x][0][3], p = r - u[x + (n + 1 - 2 * i) * w * w][0][3],
+                         q = r - u[x + (n + 1 - 2 * j) * w][0][3];
+            err += p * p + q * q;
+            norm += 2 * r * r;
+            for (int d = 1; d <= 3; ++d)
+                variation += u[x][d][3] * u[x][d][3];
+        });
+        out << t << ',' << stand << ',' << u[axis + 1][0].getPressure() << ','
+            << std::sqrt(err / norm) << ',' << balance[3] / initial[3] << ','
+            << balance[4] / initial[4] << ',' << minFraction << ','
+            << std::sqrt(2 * variation / norm) << ',' << rescaled << std::endl;
+    }
+    void verify(double t) const {
+        double err = 0, vol = 0, worst = 0;
+        each([&](int x, Column const& c, Layer const& l) {
+            for (double z : {-gauss, gauss}) {
+                double const r = l.r + l.h * z;
+                Gas const v = evaluate(u[x], c, l, {a, b, V(z)}), ref = exact(r * c.q, t, noise);
+                V const weights = (l.h * r * r) * dot3(c.q, c.metric[2]);
+                err += sum(weights * sx::abs(v[3] - ref[3]));
+                vol += sum(weights);
+                for (int f = 0; f < 6; ++f)
+                    worst = std::max(worst, sx::hmax(sx::abs(v[f] - ref[f])));
+            }
+        });
+        std::cout << "n=" << n << " t=" << t << " density_L1=" << err / vol << " Linf=" << worst
+                  << std::endl;
+    }
+
+public:
+    Solver(int size, int rate, double amplitude, bool smooth, bool raw)
+      : n(size)
+      , w(n + 2)
+      , stride{w * w, w, 1}
+      , dr(extent / n)
+      , dt(1. / (rate * n))
+      , noise(amplitude)
+      , test(smooth)
+      , unlimited(raw)
+      , col(w * w)
+      , layer(w)
+      , u(w * w * w)
+      , stage(u.size())
+      , rhs(u.size()) {
+#ifndef ORIGINAL_HLLC
+        pressure.resize(u.size(), pin);
+#endif
+        auto const vertex = [&](int i, int j) {
+            auto t = [&](int k) { return std::tan(angle * ((2. * k - n) / n)); };
+            return unit({1, t(i), t(j)});
+        };
+        for (int i = 0; i < w; ++i)
+            for (int j = 0; j < w; ++j) {
+                int const y = std::max(i - 1, 0), z = std::max(j - 1, 0);
+                col[i * w + j].init(
+                    vertex(y, z), vertex(y + 1, z), vertex(y, z + 1), vertex(y + 1, z + 1));
+            }
+        for (int k = 0; k < w; ++k)
+            layer[k].init(1 + (k - 0.5) * dr, dr / 2);
+        std::mt19937 rng(12345);
+        each([&](int x, Column const& c, Layer const& l) {
+            if (test) {
+                for (double z : {-gauss, gauss}) {
+                    double const r = l.r + z * l.h;
+                    Gas const v = exact(r * c.q, 0, noise);
+                    V const weights = (l.h * r * r) * dot3(c.q, c.metric[2]);
+                    for (int f = 0; f < 6; ++f) {
+                        V const p = weights * v[f];
+                        u[x][0][f] += sum(p);
+                        u[x][1][f] += sum(a * p);
+                        u[x][2][f] += sum(b * p);
+                        u[x][3][f] += z * sum(p);
+                    }
+                }
+                inverse(u[x], c, l);
+            } else
+                u[x][0] = incoming(1 + noise * (2. * rng() / rng.max() - 1));
+        });
+        initial = total();
+    }
+    void run(double duration, std::string const& prefix) {
+        int const steps = std::lround(duration / dt);
+        std::ofstream trace(prefix + ".csv");
+        trace.exceptions(std::ios::badbit | std::ios::failbit);
+        trace << "time,standoff,nose_p,mirror_rms,mass_error,energy_error,min_thermal_fraction,"
+                 "slope_rms,rescaled\n"
+              << std::setprecision(15);
+        report(0, trace);
+        for (int step = 0; step < steps; ++step) {
+            advance(u, stage, step * dt, false);
+            advance(stage, u, (step + 1) * dt, true);
+            if ((step + 1) % int(std::lround(0.25 / dt)) == 0 || step + 1 == steps)
+                report((step + 1) * dt, trace);
+        }
+        if (test) {
+            verify(steps * dt);
+            return;
+        }
+        std::ofstream out(prefix + ".bin", std::ios::binary);
+        out.exceptions(std::ios::badbit | std::ios::failbit);
+        each([&](int x, Column const&, Layer const&) {
+            out.write(reinterpret_cast<char const*>(u[x][0].data()), 6 * sizeof(double));
+        });
+    }
+};
+}    // namespace
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--check-corners") {
+        checkCorners();
+        return 0;
+    }
+    if (argc < 6 || argc > 7) {
+        std::cerr << "Usage: dg N flow_times amplitude prefix steps_per_N [wave|limited]\n"
+                     "       dg --check-corners\n";
+        return 1;
+    }
+    int const n = std::stoi(argv[1]), rate = std::stoi(argv[5]);
+    double const duration = std::stod(argv[2]);
+    std::string const mode = argc == 7 ? argv[6] : "bow";
+    if (n < 9 || n % 2 == 0 || n > 511 || rate < 4 || rate % 4 || !(duration > 0) ||
+        (mode != "wave" && mode != "limited" && mode != "bow"))
+        return 1;
+    Solver(n, rate, std::stod(argv[3]), mode != "bow", mode == "wave").run(duration, argv[4]);
+}
