@@ -1046,6 +1046,216 @@ quadrature. With `new tensor`, the benchmark also times both collocation
 rules, including the projected weak derivative on each axis.
 The final optional argument selects `total` (default) or `tensor`.
 
+### Direct mode indexing for DG faces on MrCharlie, 2026-12-24
+
+All six degree-zero tensor traces and both degree-one targets took less
+time in each of the 12 [paired runs](benchmark/results/dg_face_index_targets_mrcharlie.csv).
+The table gives median ns per cell with separate output. Percentages
+compare the revised templates to the preceding trace dispatch build.
+
+| Layout | Degree | Operator | Earlier | Starting | Revised | Change |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| Tensor | 0 | Trace, each face 0–5 | 0.0840–0.0870 | 0.1220 | 0.0410 | −66.39% |
+| Total | 1 | Trace, face 5 | 0.1460 | 0.2570 | 0.1460 | −43.19% |
+| Tensor | 1 | Lift, face 5 | 0.3470 | 0.4330 | 0.3470 | −19.86% |
+
+The paired runs used `575cfe1` (`before_regression`), the trace dispatch
+version described below (`original`) and the revised kernels (`tuned`).
+Each of the six execution orders ran twice. All six degree-one tensor
+lifts improved, reaching 0.3470 ns per cell on every face. Degree-one
+total trace on face 4 also improved, from 0.2570 to 0.1620.
+
+Some earlier trace gains reversed in the same paired measurements.
+
+| Layout | Degree | Trace face | Starting | Revised | Change |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Total | 0 | Each of 0–5 | 0.0410 | 0.0810 | +97.56% |
+| Tensor | 1 | 5 | 0.2490 | 0.4460 | +79.12% |
+| Tensor | 2 | 5 | 0.7800 | 0.9530 | +22.18% |
+
+Both templates dispatch directly on the original face number and call
+`ModeLines::index<axis>(j, k)` to map face entry `j` and normal power `k`
+to a volume mode. This removes the separate first-mode calculation and
+pointer arithmetic. Trace reads forward and lift reads backward, preserving
+in-place operation. The change adds no buffers or degree specializations.
+
+The normal-direction evaluation follows
+[Kronbichler and Kormann, Eq. 7 and §3.3](https://arxiv.org/pdf/1711.03590).
+At degree zero, the timed tensor trace loop in both executables still
+contains one SIMD load, one SIMD store and loop control. The loop addresses
+differ. These short timings can depend on [code alignment](https://devblogs.microsoft.com/dotnet/loop-alignment-in-net-6/)
+and may change with the compiler or surrounding code.
+
+#### Generated and previous kernels
+
+The revised templates beat the generated kernels at `dcbde74` in all
+200 comparable cases, including all 96 trace and lift faces. Degree-three
+in-place lift on face 5 had the smallest lead at 3.84% (1.2260 vs
+1.2750 ns per cell).
+
+| Degree | [Separate wins](benchmark/results/dg_face_index_separate_mrcharlie.csv) | [In-place wins](benchmark/results/dg_face_index_in_place_mrcharlie.csv) | Total |
+| ---: | ---: | ---: | ---: |
+| 0 | 21/21 | 20/20 | 41/41 |
+| 1 | 27/27 | 26/26 | 53/53 |
+| 2 | 27/27 | 26/26 | 53/53 |
+| 3 | 27/27 | 26/26 | 53/53 |
+
+Compared with the starting templates, 70 of those 200 medians improved,
+52 tied and 78 took longer. The 15 increases above 5% are grouped below.
+Timings are in ns per cell.
+
+| Placement | Degree | Operator | Generated | Starting | Revised | Change |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| Separate | 0 | Gauss analysis and synthesis | 0.4050–0.4460 | 0.2030 | 0.2430 | +19.70% |
+| Separate | 0 | Legendre ↔ Bernstein, Legendre ↔ Taylor | 0.4050–0.4460 | 0.2030 | 0.2430 | +19.70% |
+| Separate | 0 | Trace, each face 0–5 | 0.2430 | 0.0410 | 0.0810 | +97.56% |
+| Separate | 1 | Trace, face 3 | 0.3240 | 0.1460 | 0.1625 | +11.30% |
+| Separate | 3 | Trace, face 5 | 0.8730 | 0.6740 | 0.7800 | +15.73% |
+| In place | 2 | Trace, face 0 | 0.7625 | 0.5735 | 0.7105 | +23.89% |
+
+The [624 medians](benchmark/results/dg_face_index_medians_mrcharlie.csv)
+also cover 16 total-degree subcell cases and
+[408 tensor cases](benchmark/results/dg_face_index_tensor_mrcharlie.csv)
+without generated counterparts. Of the tensor medians, 185 improved,
+35 tied and 188 took longer, with 38 increases above 5%. The largest
+absolute increase was degree-three separate lift on face 2, from
+2.7760 to 5.2435 ns per cell (+88.89%). Each of its four runs was
+slower. The largest percentage increase was degree-zero separate Gauss
+weak differentiation on all three axes, from 0.0430 to 0.1220 ns per
+cell (+183.72%). The tensor sweep measured degree-one lift on face 5
+at 0.3475 ns per cell, within 0.0005 of the 12-run paired result.
+
+#### Verification
+
+The unmodified 3D benchmark ran on CPU 17 of MrCharlie's Xeon Gold 5118
+with GCC 13.3, Release, `-march=native -ffp-contract=off` and eight-lane
+SIMD double. Each pass reported the median of seven samples. Total-degree
+cases ran 12 times per build, twice in each of six execution orders.
+The tensor sweep ran both templates four times, twice in each order.
+Computation of medians and ties used the recorded decimal values.
+The timing monitor detected no overlapping builds. All three reference
+executables matched their previous checksums, and rebuilding the final
+benchmark reproduced the screened executable byte for byte.
+
+Both Sagan and MrCharlie passed 828 Release tests and 525 DG, basis
+and Lobatto tests under ASan and UBSan. On MrCharlie all 1,985,904
+SIMD float and double values matched the starting build byte for byte
+across dimensions and orders 1–4, both layouts and both placements.
+All 1,392 coefficient checksums agreed.
+
+The [64 × 64 order-3 Sod step](benchmark/results/dg_face_index_step_mrcharlie.csv)
+ran 60 times per build with one HPX worker. Medians were 10.5115 ms
+generated, 9.3711 ms starting and 9.4038 ms revised. This was 0.35%
+slower than the starting templates and 10.54% faster than generated
+code. All 122,880 coefficients matched the starting templates byte for
+byte. The largest absolute difference from generated code was 2.27e-16.
+
+### Face trace dispatch on MrCharlie, 2026-12-24
+
+The separate-output total-degree trace at degree zero and the
+degree-one tensor trace on face 5 regained their earlier medians.
+All seven comparisons improved in every one of the 12 paired runs.
+The additional degree-zero tensor check showed a slowdown on all six
+faces.
+
+| Layout | Degree | Trace face | Earlier | Starting | Revised | Change vs starting |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| Total | 0 | Each of 0–5 | 0.0410 | 0.0810 | 0.0410 | −49.38% |
+| Tensor | 1 | 5 | 0.2490 | 0.4460 | 0.2490 | −44.17% |
+| Tensor | 0 | 0, 1, 4 | 0.0410 | 0.0840 | 0.1220 | +45.24% |
+| Tensor | 0 | 3 | 0.0410 | 0.0845 | 0.1220 | +44.38% |
+| Tensor | 0 | 2, 5 | 0.0410 | 0.0850 | 0.1220 | +43.53% |
+
+Times are medians in ns per cell. The
+[paired runs](benchmark/results/dg_trace_dispatch_targets_mrcharlie.csv)
+use `ca3af4c` as the earlier build (`before_regression`), `575cfe1` as
+the starting build (`original`) and the revised templates (`tuned`).
+Each build ran twice in each of the six execution orders.
+
+The trace kernel now dispatches faces in descending order. It maps the
+selected index back to the original face at compile time, keeping the
+axis and sign unchanged. Trace and lift share `firstMode<axis>`, which
+computes the start of a full line by stride and looks up the first
+compact mode in the graded table. Mode traversal, accumulation order
+and in-place storage are unchanged. All degrees use the same templates.
+
+The line evaluation follows the normal-direction interpolation in
+[Kronbichler and Kormann, Eq. 7](https://arxiv.org/pdf/1711.03590#page=5).
+The dispatch order is an empirical choice for this executable. At degree
+zero, GCC emits a vector load and store in the measured trace loop for
+both the starting and revised total-degree kernels. The code layout
+differs. [Loop alignment](https://devblogs.microsoft.com/dotnet/loop-alignment-in-net-6/)
+can affect these short timings, so the measured gains may change with a
+different compiler or surrounding code.
+
+#### Generated and previous kernels
+
+All 200 medians were faster than generated code at `dcbde74`, including
+all 96 individual trace and lift faces. The smallest lead was 3.11%
+for degree-two in-place trace on face 4 (0.7170 vs 0.7400 ns per cell).
+
+| Degree | [Separate wins](benchmark/results/dg_trace_dispatch_separate_mrcharlie.csv) | [In-place wins](benchmark/results/dg_trace_dispatch_in_place_mrcharlie.csv) | Total |
+| ---: | ---: | ---: | ---: |
+| 0 | 21/21 | 20/20 | 41/41 |
+| 1 | 27/27 | 26/26 | 53/53 |
+| 2 | 27/27 | 26/26 | 53/53 |
+| 3 | 27/27 | 26/26 | 53/53 |
+
+Of the same 200 comparisons against the starting templates, 69
+improved, 41 tied and 90 took longer. The ten increases
+above 5% are shown below, with timings in ns per cell.
+
+| Placement | Degree | Operator | Generated | Starting | Revised | Change |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| Separate | 0 | Lift, each of faces 1 and 2 | 0.2030 | 0.0810 | 0.0860 | +6.17% |
+| Separate | 1 | Trace, face 4 | 0.3240 | 0.1620 | 0.2570 | +58.64% |
+| Separate | 1 | Trace, face 5 | 0.3240 | 0.1460 | 0.2570 | +76.03% |
+| Separate | 1 | Gauss synthesis | 3.5890 | 0.6520 | 0.7490 | +14.88% |
+| Separate | 1 | Bernstein to Legendre | 1.5600 | 1.2580 | 1.3765 | +9.42% |
+| Separate | 2 | Trace, face 4 | 0.6150 | 0.3610 | 0.3900 | +8.03% |
+| In place | 2 | Trace, face 3 | 0.7680 | 0.5905 | 0.6360 | +7.71% |
+| In place | 2 | Trace, face 4 | 0.7400 | 0.5845 | 0.7170 | +22.67% |
+| In place | 2 | Trace, face 5 | 0.6990 | 0.5790 | 0.6660 | +15.03% |
+
+The [624 medians](benchmark/results/dg_trace_dispatch_medians_mrcharlie.csv)
+also cover 16 total-degree subcell cases and
+[408 tensor cases](benchmark/results/dg_trace_dispatch_tensor_mrcharlie.csv)
+without generated counterparts. In the tensor sweep, 206 improved, 19
+tied and 183 took longer than the starting templates. Degree-one tensor
+trace on face 5 decreased from 0.4465 to 0.2495 ns per cell in that
+independent four-pass comparison.
+
+The previous pass improved three faces. In the 12-run paired check,
+degree-one total trace on face 0 held at 0.1460 ns per cell and degree-two
+tensor trace on face 5 held at 0.7800. Degree-one tensor lift on face 5
+rose from 0.3470 to 0.4330 (+24.78%), still below 0.6500 in the earlier
+build. The largest absolute increase in the tensor sweep was degree-three
+separate-face Lobatto synthesis, from 125.2035 to 128.0660 (+2.29%).
+
+#### Verification
+
+The unchanged 3D benchmark ran on CPU 17 of MrCharlie's Xeon Gold 5118
+using GCC 13.3, Release, `-march=native -ffp-contract=off` and native
+eight-lane SIMD double. Each pass reported the median of seven samples.
+Every total-degree case ran 12 times per build. The four tensor passes
+ran the two templates twice in each ordering. The generated, starting
+and earlier DG executables matched their previous checksums.
+An unrelated build overlapped five groups in the first tensor pass.
+The timing script discarded and repeated each affected group in full.
+
+Both machines passed 828 Release tests and 525 DG, basis and Lobatto
+tests under ASan and UBSan. On MrCharlie, 1,985,904 SIMD float and
+double values matched the starting build byte for byte across dimensions
+and orders 1–4, both layouts and both placements. All 1,392 coefficient
+checksums agreed.
+
+The [64 × 64 order-3 Sod step](benchmark/results/dg_trace_dispatch_step_mrcharlie.csv)
+ran 60 times per build using one HPX worker. Medians were 10.5281 ms
+generated, 9.4058 ms starting and 9.3872 ms revised (−0.20% vs starting).
+All 122,880 coefficients matched the starting templates byte for byte.
+The maximum absolute difference from the generated results was
+approximately 2.27e-16.
+
 ### Three face kernels on MrCharlie, 2026-12-24
 
 All three separate-output targets took less time in every one of 12
