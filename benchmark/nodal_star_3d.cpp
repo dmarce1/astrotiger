@@ -7,6 +7,7 @@
 #include <iostream>
 #include <limits>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -144,6 +145,11 @@ struct RotationFit {
 struct State {
     // Integrated physical impulse leaving the box. Mix with the gas in RK.
     Impulse escaped{}, escapedL{};
+    long double escapedMass = 0, escapedEnergy = 0;
+    void escape(U const &flux, double potential, double areaTime) {
+        escapedMass += areaTime * flux[rho];
+        escapedEnergy += areaTime * (flux[E] + potential * flux[rho]);
+    }
     Gas u;
     Values phi;
     std::vector<V> g;
@@ -244,6 +250,7 @@ struct Mesh {
         fftw_destroy_plan(inverse);
         fftw_free(freq);
     }
+    template <bool force = true>
     void field(State &s) {
         std::fill(data.begin(), data.end(), 0.);
         for (int i = 0; i < n; ++i) {
@@ -269,6 +276,8 @@ struct Mesh {
                     continue;
                 int const id = geo[i].base + shift[d];
                 phi += w * data[id];
+                if constexpr (!force)
+                    continue;
                 int stepGrid = P * P;
                 for (int a = 0; a < 3; ++a) {
                     int const prev = (id / stepGrid) % P ? id - stepGrid : id + stepGrid * (P - 1);
@@ -277,8 +286,9 @@ struct Mesh {
                 }
             }
             s.phi[i] = phi;
-            for (int a = 0; a < 3; ++a)
-                s.g[i][a] = g[a] / (2 * dx);
+            if constexpr (force)
+                for (int a = 0; a < 3; ++a)
+                    s.g[i][a] = g[a] / (2 * dx);
         }
     }
     int neighbor(int b, int a, int sign) const {
@@ -286,6 +296,164 @@ struct Mesh {
         return j < 0 || j >= M ? -1 : b + sign * step[a];
     }
 };
+// An isolated, centered, uniformly rotating polytrope. Only these five
+// volume integrals enter the reconstruction. No field or point values
+// from the live solution survive this reduction.
+struct StarIntegrals {
+    long double mass = 0, tracer = 0;
+    Impulse angular{};
+    StarIntegrals(Mesh const &m, Gas const &gas) {
+        for (int i = 0; i < m.n; ++i) {
+            auto const &u = gas[i];
+            if (!u[rho])
+                continue;
+            long double const w = m.geo[i].w;
+            mass += w * u[rho];
+            tracer += w * u[tau];
+            addMoment(angular, m.geo[i].x, Impulse{w * u[0], w * u[1], w * u[2]});
+        }
+    }
+};
+struct Recovery {
+    V spin{};
+    double coefficient = 0, bernoulli = 0, residual = 0, dm = 0, dL = 0, fluxRoundoff = 0;
+    int iterations = 0;
+    U tolerance{};
+    double fieldTolerance = 0;
+};
+Recovery recover(Mesh &m, StarIntegrals const &target, State &model) {
+    if (!(target.mass > 0 && target.tracer > 0))
+        throw std::domain_error("empty or invalid SCF constraints");
+    Recovery fit;
+    double const mean = double(target.tracer / target.mass);
+    double const A = gammaGas * std::pow(mean, gammaGas);
+    fit.coefficient = A;
+    // Cold start from a compact spherical polynomial on the box, even
+    // for a perturbed or oblique star. This seed carries no spin data.
+    long double seed = 0;
+    for (int i = 0; i < m.n; ++i) {
+        double const z = std::max(0., 1 - 4 * norm2(m.geo[i].x) / (length * length));
+        auto &u = model.u[i];
+        u = U{};
+        u[rho] = (z * z) * (z * z);
+        seed += m.geo[i].w * u[rho];
+    }
+    for (auto &u : model.u)
+        u[rho] *= double(target.mass / seed);
+    double level = 0;
+    for (int step = 1; step <= 160; ++step) {
+        m.field<false>(model);
+        // Full inertia about the box center, including the off-diagonal
+        // terms for a tilted axis. Solve J Omega = L at fixed total L.
+        RotationFit::Tensor j{};
+        for (int i = 0; i < m.n; ++i) {
+            double const density = model.u[i][rho];
+            if (!density)
+                continue;
+            V const &x = m.geo[i].x;
+            long double const mass = m.geo[i].w * density;
+            for (int d = 0; d < 3; ++d) {
+                int const b = (d + 1) % 3, c = (d + 2) % 3;
+                j[d][d] += mass * (x[b] * x[b] + x[c] * x[c]);
+                j[b][c] -= mass * x[b] * x[c];
+                j[c][b] = j[b][c];
+            }
+        }
+        auto const omega = RotationFit::solve(j, target.angular, magnitude(target.angular), 0);
+        for (int a = 0; a < 3; ++a)
+            fit.spin[a] = double(omega[a]);
+        // Enforce point symmetry of the isolated model, never of the
+        // gas. Opposite nodes have equal weights on this centered mesh.
+        double upper = -std::numeric_limits<double>::infinity();
+        for (int i = 0; i < m.n / 2; ++i) {
+            int const k = m.n - 1 - i;
+            double const psi =
+                .5 * (model.phi[i] + model.phi[k] - norm2(cross(fit.spin, m.geo[i].x)));
+            model.u[i][E] = psi;
+            upper = std::max(upper, psi);
+        }
+        // The mass is monotone and convex in the Bernoulli constant.
+        // Newton from the previous level, with a guaranteed upper restart.
+        upper += A * std::pow(double(target.mass) / (length * length * length), gm);
+        if (step == 1)
+            level = upper;
+        for (int iter = 0;; ++iter) {
+            if (iter == 32)
+                throw std::domain_error("SCF mass iteration failed");
+            long double mass = 0, derivative = 0;
+            for (int i = 0; i < m.n / 2; ++i) {
+                double const z = (level - model.u[i][E]) / A;
+                if (z <= 0)
+                    continue;
+                double const w = 2 * m.geo[i].w * std::sqrt(z);
+                mass += w * z;
+                derivative += w;
+            }
+            if (std::abs(mass - target.mass) <= 4.e-15L * target.mass)
+                break;
+            level = derivative > 0 ?
+                std::min(upper, level + double((target.mass - mass) * gm * A / derivative)) :
+                upper;
+        }
+        double delta = 0, peak = 0;
+        for (int i = 0; i < m.n / 2; ++i) {
+            auto &u = model.u[i];
+            double const h = std::max(0., level - u[E]);
+            double const density = power32(h / A);
+            delta = std::max(delta, std::abs(density - u[rho]));
+            peak = std::max(peak, density);
+            u[rho] = density;
+            u[E] = density * h / gammaGas;
+            u[tau] = mean * density;
+            model.u[m.n - 1 - i] = u;
+        }
+        if (!(peak > 0 && std::isfinite(peak)))
+            throw std::domain_error("invalid fitted stellar density");
+        if (delta > 3.e-15 * peak)
+            continue;
+        fit.iterations = step;
+        fit.bernoulli = level;
+        // The cold-start solve and the live field have independent
+        // roundoff. Scale the dry-front cancellation test as a mass flux.
+        fit.fluxRoundoff =
+            128 * std::numeric_limits<double>::epsilon() * peak * std::sqrt(A * std::pow(peak, gm));
+        double const h0 = A * std::pow(peak, gm);
+        double const eps = 128 * std::numeric_limits<double>::epsilon();
+        for (int d = 0; d < 3; ++d)
+            fit.tolerance[d] = fit.fluxRoundoff;
+        fit.tolerance[rho] = eps * peak;
+        fit.tolerance[E] = eps * peak * h0;
+        fit.tolerance[tau] = eps * peak * mean;
+        fit.fieldTolerance = eps * h0;
+        m.field(model);
+        for (int i = 0; i < m.n; ++i) {
+            auto &u = model.u[i];
+            auto const &x = m.geo[i].x;
+            auto const v = cross(fit.spin, x);
+            double const h = u[rho] ? gammaGas * u[E] / u[rho] : 0.;
+            fit.residual = std::max(
+                fit.residual, std::abs(h - std::max(0., level - model.phi[i] + .5 * norm2(v))));
+            if (!u[rho])
+                continue;
+            for (int d = 0; d < 3; ++d) {
+                if (std::abs(x[d]) >= length / 2)
+                    throw std::domain_error("recovered star touches the box boundary");
+                u[d] = v[d] * u[rho];
+            }
+            u[E] += .5 * norm2(v) * u[rho];
+        }
+        StarIntegrals const check(m, model.u);
+        fit.dm = double(std::abs(check.mass / target.mass - 1));
+        Impulse diff{};
+        for (int a = 0; a < 3; ++a)
+            diff[a] = check.angular[a] - target.angular[a];
+        fit.dL = double(magnitude(diff));
+        return fit;
+    }
+    throw std::domain_error(
+        "SCF did not converge for the measured mass, tracer and angular momentum");
+}
+
 // Lane-Emden n=3/2 integrated independently, interpolated from a fine table.
 struct LaneEmden {
     Values y{1.};
@@ -510,6 +678,10 @@ struct HeatExchange {
         }
     }
 };
+struct InvalidPredictor : std::domain_error {
+    InvalidPredictor()
+      : std::domain_error("inadmissible predictor mass or tracer") {}
+};
 struct WorkBudget {
     std::array<double, N> floor;
     bool needed = false;
@@ -526,6 +698,8 @@ struct WorkBudget {
             needed |= c != 0;
             return;
         }
+        if (predictor && (u[rho] <= 0 || u[tau] <= 0))
+            throw InvalidPredictor{};
         if (!(u[rho] > 0 && u[tau] > 0 && std::isfinite(u[E]) && std::isfinite(u[rho]) &&
                 std::isfinite(u[tau])))
             throw std::domain_error("invalid work input");
@@ -661,18 +835,58 @@ struct Stats {
     TransportAudit flux;
     MomentumAudit momentum;
     EnergyAudit work, mixing, transport;
-    long long shortfalls = 0;
+    long long shortfalls = 0, fallbacks = 0, matched = 0;
     long long stages = 0, retries = 0, limited = 0, cuts = 0, interior = 0, surface = 0, active = 0;
 };
 struct Patch {
     int base;
     std::array<U, HLLC::kInternalFaces> anti;
 };
+// A dry node cannot pay a negative incoming residual. Cancel the
+// common outward mass flux using one factor on the full live flux.
+// This keeps one conservative gas packet for both sides of the face.
+void limitOutflow(U &flux, double outgoing, double roundoff) {
+    if ((outgoing > 0 && flux[rho] > 0) || (outgoing < 0 && flux[rho] < 0)) {
+        double const excess = flux[rho] - outgoing;
+        // A roundoff-sized wetting would spuriously switch the next
+        // Riemann problem from one-sided vacuum to two-sided gas.
+        flux *= std::abs(excess) <= roundoff ? 0. : std::max(0., excess / flux[rho]);
+    }
+}
 struct Run {
     Mesh &m;
     bool hllc, balanced, allFV;
     bool conserveMomentum = false, neighborHeat = false, conserveAngular = false;
     State const *reference = nullptr;
+    Recovery const *recovery = nullptr;
+    bool resolveRoundoff = true;
+    std::vector<unsigned char> matched;
+    // Form perturbations to the accuracy of the independent field solve.
+    // Evaluate a zero perturbation with the model on BOTH sides of
+    // the subtraction. Do not overwrite the conserved data. A difference
+    // in support or any resolved gas or gravity component keeps the
+    // entire element live, including all its interface traces.
+    bool indistinguishable(State const &s, int b) const {
+        for (int i = b * N; i < (b + 1) * N; ++i) {
+            auto const &u = s.u[i], &v = reference->u[i];
+            if (!u[rho] && !v[rho])
+                continue;
+            if (!u[rho] || !v[rho])
+                return false;
+            for (int k = 0; k < 6; ++k)
+                if (std::abs(u[k] - v[k]) > recovery->tolerance[k])
+                    return false;
+            if (std::abs(s.phi[i] - reference->phi[i]) > recovery->fieldTolerance)
+                return false;
+            for (int d = 0; d < 3; ++d)
+                if (m.h * std::abs(s.g[i][d] - reference->g[i][d]) > recovery->fieldTolerance)
+                    return false;
+        }
+        return true;
+    }
+    State const &sample(State const &s, int b) const {
+        return reference && recovery && resolveRoundoff && matched[b] ? *reference : s;
+    }
     Transport transport = Transport::original;
     std::vector<Surface> surface;
     EnergyPolicy policy = EnergyPolicy::positive;
@@ -718,8 +932,9 @@ struct Run {
     }
     // In dry and near-surface elements use FV with hydrostatic pressure
     // corrections on each side. The live state chooses the treatment every stage.
-    void predictor(State const &s, State &out, int b, double dt, Impulse &boundary, Impulse &torque,
-        TransportBudget &sum, HeatExchange &exchange) {
+    void predictor(State const &live, State &out, int b, double dt, Impulse &boundary,
+        Impulse &torque, TransportBudget &sum, HeatExchange &exchange) {
+        auto const &s = sample(live, b);
         int const base = N * b;
         double lo = std::numeric_limits<double>::max(), hi = 0;
         for (int i = base; i < base + N; ++i) {
@@ -753,13 +968,13 @@ struct Run {
                 background(*reference, base, rotating);
         }
         int edge = 0;
-        auto const &livePhi = s.phi;
+        auto const &livePhi = live.phi;
         HLLC::forEachLine([&](int a, int start, int step) {
             int const first = base + start, end = first + 3 * step;
             int const minus = m.neighbor(b, a, -1), plus = m.neighbor(b, a, 1);
             U const outside{};
             std::array<U, 4> refRate{};
-            std::array<double, 3> refMass{};
+            std::array<double, 3> refMass{}, refOut{};
             bool nonzero = false;
             // For a known rotating equilibrium subtract the reference
             // conservative flux (including Phi F_rho) before limiting.
@@ -770,8 +985,13 @@ struct Run {
                         return 0.;
                     return dg ? gm * e[i - base][E] : pressure(state.u[i]);
                 };
-                U const &l = minus < 0 ? outside : state.u[N * minus + start + 3 * step];
-                U const &r = plus < 0 ? outside : state.u[N * plus + start];
+                auto neighbor = [&](int cell, int off) -> U const & {
+                    if (cell < 0)
+                        return outside;
+                    return (subtract ? state : sample(live, cell)).u[N * cell + off];
+                };
+                U const &l = neighbor(minus, start + 3 * step);
+                U const &r = neighbor(plus, start);
                 if (!dg && !l[rho] && !r[rho] &&
                     ((!reference && !hi) ||
                         !(state.u[first][rho] || state.u[first + step][rho] ||
@@ -780,6 +1000,15 @@ struct Run {
                     return;
                 if (subtract)
                     nonzero = true;
+                // Either side can independently resolve a perturbation.
+                // Use the same potential for both copies of a shared
+                // energy flux, including a matched/unmatched interface.
+                auto facePotential = [&](int cell, int i) {
+                    if (!subtract && reference && recovery && resolveRoundoff && cell >= 0 &&
+                        (matched[b] || matched[cell]))
+                        return reference->phi[i];
+                    return state.phi[i];
+                };
                 U left = riemann(l, state.u[first], a, true);
                 // Count the actual open-boundary flux before subtracting hydrostatic
                 // pressure. The normal sets the sign of all three components.
@@ -791,9 +1020,10 @@ struct Run {
                         boundary[d] += impulse[d];
                     }
                     addMoment(torque, m.geo[first].x, impulse);
+                    out.escape(left, state.phi[first], -dt * area);
                 }
                 left[a] -= referenceP(first);
-                left[E] += state.phi[first] * left[rho];
+                left[E] += facePotential(minus, first) * left[rho];
                 std::array<U, 4> flux{}, pot{}, gflux{};
                 std::array<U, 3> high{}, ph{};
                 if (dg) {
@@ -821,9 +1051,10 @@ struct Run {
                                 boundary[d] += impulse[d];
                             }
                             addMoment(torque, m.geo[end].x, impulse);
+                            out.escape(right, state.phi[end], dt * area);
                         }
                         right[a] -= referenceP(end);
-                        right[E] += state.phi[end] * right[rho];
+                        right[E] += facePotential(plus, end) * right[rho];
                     } else if (dg) {
                         auto const &u = state.u[i], &v = state.u[k], &eu = e[i - base],
                                    &ev = e[k - base];
@@ -845,6 +1076,24 @@ struct Run {
                         U const u = balanced ? lift(state.u[i], phi - state.phi[i]) : state.u[i];
                         U const v = balanced ? lift(state.u[k], phi - state.phi[k]) : state.u[k];
                         right = riemann(u, v, a, hllc);
+                        if (subtract && (!state.u[i][rho] || !state.u[k][rho])) {
+                            refOut[j] = right[rho];
+                            right = U{};
+                        } else if (!subtract && refOut[j] != 0)
+                            limitOutflow(right, refOut[j], recovery ? recovery->fluxRoundoff : 0.);
+                        // Diffuse the specific perturbation at internal FV
+                        // interfaces. The harmonic density gives equal and
+                        // opposite fluxes and vanishes at the vacuum edge.
+                        // Include this mass flux in both work and transport.
+                        if (!subtract && reference) {
+                            auto const &l0 = reference->u[i], &r0 = reference->u[k];
+                            if (l0[rho] && r0[rho]) {
+                                double const speed = std::max(waves(l0, a), waves(r0, a));
+                                double const factor = 2 * speed / (l0[rho] + r0[rho]);
+                                right += factor *
+                                    (r0[rho] * (state.u[i] - l0) - l0[rho] * (state.u[k] - r0));
+                            }
+                        }
                         right[E] += phi * right[rho];
                         next = right;
                         if (balanced) {
@@ -1161,11 +1410,44 @@ struct Run {
         }
     }
     void fe(State const &s, State &out, double dt) {
+        if (!reference)
+            return stage(s, out, dt);
+        auto const saved = stats;
+        if (recovery && resolveRoundoff) {
+            matched.resize(m.cells);
+            for (int b = 0; b < m.cells; ++b) {
+                matched[b] = indistinguishable(s, b);
+                stats.matched += matched[b];
+            }
+        }
+        try {
+            stage(s, out, dt);
+        } catch (InvalidPredictor const &) {
+            // A rotating residual can drain a node which is still wet
+            // in the model. Restart from the unchanged stage input.
+            // Withdraw the subtraction on the whole mesh so every face
+            // has a single flux, with a consistent gravitational work term.
+            stats = saved;
+            ++stats.fallbacks;
+            auto const *model = reference;
+            reference = nullptr;
+            try {
+                stage(s, out, dt);
+            } catch (...) {
+                reference = model;
+                throw;
+            }
+            reference = model;
+        }
+    }
+    void stage(State const &s, State &out, double dt) {
         ++stats.stages;
         patches.clear();
         surface.clear();
         TransportBudget sum;
         out.u = s.u;
+        out.escapedMass = s.escapedMass;
+        out.escapedEnergy = s.escapedEnergy;
         Impulse boundary{}, torque{};
         // The destination potential is scratch until field(out). Resolve heat
         // debts before measuring FV donor capacity or limiting DG fluxes.
@@ -1210,6 +1492,8 @@ struct Run {
             project(s, out, boundary, torque);
     }
     void mix(State const &a, State const &b, double t, State &out) {
+        out.escapedMass = a.escapedMass + t * (b.escapedMass - a.escapedMass);
+        out.escapedEnergy = a.escapedEnergy + t * (b.escapedEnergy - a.escapedEnergy);
         HeatExchange exchange(neighborHeat ? &predicted : nullptr);
         for (int d = 0; d < 3; ++d) {
             out.escaped[d] = a.escaped[d] + t * (b.escaped[d] - a.escaped[d]);
@@ -1301,6 +1585,7 @@ struct Totals {
     }
 };
 struct Metrics {
+    long double massBalance = 0, energyBalance = 0;
     long double balance = 0, escaped = 0, angular = 0, angularOut = 0;
     double drho = 0, dp = 0, v = 0, mach = 0, center = 0, dm = 0, de = 0, dphi = 0, external = 0,
            drms = 0, ke = 0, com = 0, mom = 0, vAll = 0, edgeShift = 0, changeL1 = 0;
@@ -1326,6 +1611,10 @@ struct Metrics {
         changeL1 = std::max(changeL1, double(l1 / init.mass));
         edgeShift = std::max(edgeShift, std::abs(now.edge - init.edge));
         center = std::max(center, std::abs(s.u[m.center][rho] - ref.u[m.center][rho]));
+        massBalance = std::max(massBalance,
+            std::abs((now.mass - init.mass + s.escapedMass - ref.escapedMass) / init.mass));
+        energyBalance = std::max(energyBalance,
+            std::abs((now.etot - init.etot + s.escapedEnergy - ref.escapedEnergy) / init.etot));
         dm = std::max(dm, double(std::abs(now.mass / init.mass - 1)));
         de = std::max(de, double(std::abs(now.etot / init.etot - 1)));
         external = std::max(external, double(now.external / init.mass));
@@ -1400,13 +1689,14 @@ struct TranslationError {
 int main(int argc, char **argv) try {
     if (argc < 7 || argc > 11)
         throw std::invalid_argument(
-            "Expected LLF|HLLC elements discrete|continuum|kick|boost|spin|pulse|tilt "
-            "wb|spinwb|raw|fv dyn_times CFL [neighbor|positive|quadratic|original] "
+            "Expected LLF|HLLC elements discrete|continuum|kick|boost|spin|pulse|tilt|bar|tiny "
+            "wb|spinwb|auto|unfiltered|raw|fv dyn_times CFL [neighbor|positive|quadratic|original] "
             "[angular|momentum|unprojected] [directed|local|pooled|original] [omega]");
     std::string const flux = argv[1], initial = argv[3], mode = argv[4];
     int const M = std::stoi(argv[2]);
     double const duration = std::stod(argv[5]), cfl = std::stod(argv[6]);
-    bool const rotating = initial == "spin" || initial == "pulse" || initial == "tilt";
+    bool const rotating = initial == "spin" || initial == "pulse" || initial == "tilt" ||
+        initial == "bar" || initial == "tiny";
     double const frequency = argc == 11 ? std::stod(argv[10]) : .09;
     V const omega = !rotating ? V{} :
         initial == "tilt"     ? V{frequency / 3, 2 * frequency / 3, 2 * frequency / 3} :
@@ -1416,7 +1706,8 @@ int main(int argc, char **argv) try {
         (initial != "discrete" && initial != "continuum" && initial != "kick" &&
             initial != "boost" && !rotating) ||
         (argc == 11 && !rotating) || !std::isfinite(frequency) ||
-        (mode != "wb" && mode != "raw" && mode != "fv" && !(mode == "spinwb" && rotating)))
+        (mode != "wb" && mode != "auto" && mode != "unfiltered" && mode != "raw" && mode != "fv" &&
+            !(mode == "spinwb" && rotating)))
         throw std::invalid_argument("Invalid arguments");
     // Use raw thermal pressure consistently in both the lift and the Riemann solver.
     globalOptions.dualEnergyPressureSwitch = 0;
@@ -1449,21 +1740,48 @@ int main(int argc, char **argv) try {
                 u[0] = vmax * u[rho];
             u[E] += 0.5 * norm2(u) / u[rho];
         }
-    State const start = s;
-    // Keep the unperturbed equilibrium as the optional flux reference.
+    // Only the supplied-profile control gets the unperturbed star.
+    std::optional<State> model;
+    if (mode == "spinwb")
+        model.emplace(s);
     if (rotating)
         for (int i = 0; i < m.n; ++i) {
             auto &u = s.u[i];
             if (!u[rho])
                 continue;
-            if (initial == "pulse") {
+            if (initial == "pulse" || initial == "tiny") {
+                double const amplitude = initial == "tiny" ? 1.e-9 : .02;
                 double const thermal = u.energyResidual(1 / u[rho]);
                 for (int d = 0; d < 3; ++d)
-                    u[d] += .02 * m.geo[i].x[d] * u[rho] / le.surface;
+                    u[d] += amplitude * m.geo[i].x[d] * u[rho] / le.surface;
                 u[E] = thermal + .5 * norm2(u) / u[rho];
+            }
+            if (initial == "bar") {
+                V const &x = m.geo[i].x;
+                double const factor =
+                    1 + .04 * (x[0] * x[0] - x[1] * x[1]) / (le.surface * le.surface);
+                double const heat = u.energyResidual(1 / u[rho]);
+                u *= factor;
+                u[E] = heat * std::pow(factor, gammaGas) + .5 * norm2(u) / u[rho];
             }
             vmax = std::max(vmax, std::sqrt(norm2(u)) / u[rho]);
         }
+    if (initial == "bar")
+        m.field(s);
+    bool const automatic = mode == "auto" || mode == "unfiltered";
+    Recovery fit;
+    double fitDensity = 0, fitMomentum = 0;
+    if (automatic) {
+        fit = recover(m, StarIntegrals(m, s.u), model.emplace(m.n));
+        for (int i = 0; i < m.n; ++i) {
+            auto const &u = s.u[i], &e = model->u[i];
+            fitDensity = std::max(fitDensity, std::abs(u[rho] - e[rho]));
+            for (int d = 0; d < 3; ++d)
+                fitMomentum = std::max(fitMomentum, std::abs(u[d] - e[d]));
+        }
+    }
+    // Store the actual initial state for diagnostics only.
+    State const start = s;
     Totals const init(m, s, start);
     double const tdyn = std::sqrt(std::pow(le.surface, 3) / (G * double(init.mass)));
     int const count = int(std::ceil(tdyn * 3 * (std::sqrt(gm) + vmax) / (m.h * cfl)));
@@ -1476,8 +1794,11 @@ int main(int argc, char **argv) try {
                                               Transport::original;
     run.conserveMomentum = momentum != "unprojected";
     run.conserveAngular = momentum == "angular";
-    if (mode == "spinwb")
-        run.reference = &start;
+    if (model)
+        run.reference = &*model;
+    if (automatic)
+        run.recovery = &fit;
+    run.resolveRoundoff = mode != "unfiltered";
     run.neighborHeat = policy == "neighbor";
     run.policy = run.neighborHeat || policy == "positive" ? EnergyPolicy::positive :
         policy == "quadratic"                             ? EnergyPolicy::quadratic :
@@ -1504,7 +1825,11 @@ int main(int argc, char **argv) try {
            "mix_exchanges,mix_shared,mix_unmatched,transport_exchanges,transport_shared,transport_"
            "unmatched,"
            "omega_x,omega_y,omega_z,L0_x,L0_y,L0_z,dL_x,dL_y,dL_z,outL_x,outL_y,outL_z,"
-           "peak_dL,now_dL,peak_outL,peak_stage_torque,spin_rms,initial_kinetic,initial_binding\n";
+           "peak_dL,now_dL,peak_outL,peak_stage_torque,spin_rms,initial_kinetic,initial_binding,"
+           "fit_steps,fit_A,fit_C,fit_x,fit_y,fit_z,fit_residual,fit_dm,fit_dL,fit_drho,fit_dmomt,"
+           "fit_flux_tol,"
+           "bar_c,bar_s,fallbacks,matched,out_mass,out_energy,peak_mass_balance,now_mass_balance,"
+           "peak_energy_balance,now_energy_balance\n";
     Metrics peak;
     for (int step = 1; step <= steps; ++step) {
         try {
@@ -1584,13 +1909,15 @@ int main(int argc, char **argv) try {
             std::cout << ',' << t.angular[d] - init.angular[d];
         for (auto x : s.escapedL)
             std::cout << ',' << x;
-        long double error = 0, binding = 0;
+        long double error = 0, binding = 0, cosine = 0, sine = 0;
         for (int i = 0; i < m.n; ++i) {
             auto const &u = s.u[i];
             auto const &p = m.geo[i];
             binding += .5L * p.w * start.u[i][rho] * start.phi[i];
             if (!u[rho])
                 continue;
+            cosine += p.w * u[rho] * (p.x[0] * p.x[0] - p.x[1] * p.x[1]);
+            sine += 2 * p.w * u[rho] * p.x[0] * p.x[1];
             auto dv = cross(omega, p.x);
             for (int d = 0; d < 3; ++d)
                 dv[d] -= u[d] / u[rho];
@@ -1598,7 +1925,19 @@ int main(int argc, char **argv) try {
         }
         std::cout << ',' << peak.angular << ',' << now.angular << ',' << peak.angularOut << ','
                   << q.peakTorque << ',' << std::sqrt(error / t.mass) << ',' << init.ke << ','
-                  << binding << '\n';
+                  << binding;
+        if (model && automatic)
+            std::cout << ',' << fit.iterations << ',' << fit.coefficient << ',' << fit.bernoulli
+                      << ',' << fit.spin[0] << ',' << fit.spin[1] << ',' << fit.spin[2] << ','
+                      << fit.residual << ',' << fit.dm << ',' << fit.dL << ',' << fitDensity << ','
+                      << fitMomentum << ',' << fit.fluxRoundoff;
+        else
+            std::cout << ",,,,,,,,,,,,";
+        std::cout << ',' << cosine / init.r2 << ',' << sine / init.r2 << ',' << z.fallbacks << ','
+                  << z.matched << ',' << s.escapedMass / init.mass << ','
+                  << s.escapedEnergy / std::abs(init.etot) << ',' << peak.massBalance << ','
+                  << now.massBalance << ',' << peak.energyBalance << ',' << now.energyBalance
+                  << '\n';
     }
     return 0;
 } catch (std::exception const &e) {
