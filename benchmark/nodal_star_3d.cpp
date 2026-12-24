@@ -438,7 +438,21 @@ struct MomentumAudit {
     long double peakDefect = 0, peakUsage = 0;
     double minThermal = std::numeric_limits<double>::infinity(), minFraction = 1;
 };
+enum class Transport { original, local, pooled, directed };
+struct TransportBudget {
+    Impulse fv{}, dg{}, missing{}, right{}, left{}, wantRight{}, wantLeft{};
+};
+struct TransportAudit {
+    Impulse before{}, dg{}, remaining{}, sent{};
+    long double exchanged = 0;
+    double peakShare = 0, minHeat = std::numeric_limits<double>::infinity();
+};
+struct Surface {
+    V local{}, right{}, left{};
+    int base;
+};
 struct Stats {
+    TransportAudit flux;
     MomentumAudit momentum;
     EnergyAudit work, mixing, transport;
     long long shortfalls = 0;
@@ -452,6 +466,8 @@ struct Run {
     Mesh &m;
     bool hllc, balanced, allFV;
     bool conserveMomentum = false;
+    Transport transport = Transport::original;
+    std::vector<Surface> surface;
     EnergyPolicy policy = EnergyPolicy::positive;
     std::array<double, 4> invWidth;
     std::vector<Patch> patches;
@@ -495,7 +511,8 @@ struct Run {
     }
     // In dry and near-surface elements use FV with hydrostatic pressure
     // corrections on each side. The live state chooses the treatment every stage.
-    void predictor(State const &s, State &out, int b, double dt, Impulse &boundary) {
+    void predictor(
+        State const &s, State &out, int b, double dt, Impulse &boundary, TransportBudget &sum) {
         int const base = N * b;
         double lo = std::numeric_limits<double>::max(), hi = 0;
         for (int i = base; i < base + N; ++i) {
@@ -503,6 +520,11 @@ struct Run {
             hi = std::max(hi, s.u[i][rho]);
         }
         bool const dg = !allFV && lo > 0.02 * hi;
+        V miss{};
+        if (transport != Transport::original && hi)
+            for (int i = base; i < base + N; ++i)
+                for (int a = 0; a < 3; ++a)
+                    miss[a] += dt * m.geo[i].w * s.u[i][a];
         if (dg) {
             ++stats.interior;
             patches.emplace_back().base = base;
@@ -589,6 +611,11 @@ struct Run {
                         next[a] -= pressure(v);
                     }
                 }
+                // Duplicated endpoint traces have zero separation. Only
+                // internal subcell fluxes contribute to the volume moment.
+                if (transport != Transport::original && j < 3)
+                    miss[a] -= dt * m.geo[i].w * invWidth[j] * (m.geo[k].x[a] - m.geo[i].x[a]) *
+                        right[rho];
                 U rate = invWidth[j] * scatter(left - right, s.phi[i]);
                 if (dg || !balanced)
                     rate[a] += (s.u[i][rho] - e[i - base][rho]) * s.g[i][a];
@@ -606,9 +633,16 @@ struct Run {
         }
         if (policy == EnergyPolicy::positive)
             budget.finish(m, out.u, base, stats.transport);
+        if (transport != Transport::original && hi) {
+            if (dg)
+                for (int a = 0; a < 3; ++a)
+                    sum.dg[a] += miss[a];
+            else
+                collect(s, out, base, miss, sum);
+        }
     }
     // All directions share one set of signed face budgets and one element factor.
-    void correct(State const &s, State &out, Patch const &patch, double dt) {
+    void correct(State const &s, State &out, Patch const &patch, double dt, TransportBudget &sum) {
         std::array<nodal::detail::DensityBudget<double>, N> budget{};
         std::array<U, N> delta{};
         int const base = patch.base;
@@ -664,8 +698,126 @@ struct Run {
         for (int j = 0; j < N; ++j)
             lambda = nodal::detail::positivityFactor<3, double>(out.u[base + j], delta[j], lambda);
         stats.cuts += lambda < 1;
+        if (transport != Transport::original)
+            for (int j = 0; j < N; ++j)
+                for (int a = 0; a < 3; ++a)
+                    sum.dg[a] -= lambda * m.geo[base + j].w * m.geo[base + j].x[a] * delta[j][rho];
         for (int j = 0; j < N; ++j)
             out.u[base + j] += lambda * delta[j];
+    }
+    // Exchange gas only between wet neighbors in the FV surface elements.
+    // Use the same face potential as in the hydrostatic flux. The donor
+    // pays for a potential rise and the recipient keeps any released heat.
+    double allowance(State const &s, State const &out, int i, int k) const {
+        auto const &u = out.u[i];
+        auto const &v = out.u[k];
+        if (!u[rho] || !v[rho])
+            return 0;
+        double const heat = u.energyResidual(1 / u[rho]);
+        double const rise = std::max(0., s.phi[k] - s.phi[i]);
+        // At most one outgoing link per axis. Reserve 10% of the donor
+        // even if all three directions exhaust their allowances.
+        return 0.3 * std::min(m.geo[i].w * u[rho], m.geo[k].w * v[rho]) *
+            (heat / (heat + u[rho] * rise));
+    }
+    void collect(State const &s, State const &out, int base, V const &miss, TransportBudget &sum) {
+        auto &q = surface.emplace_back();
+        q.base = base;
+        HLLC::forEachLine([&](int a, int start, int step) {
+            for (int j = 0; j < 3; ++j) {
+                int const i = base + start + step * j, k = i + step;
+                double const gap = m.geo[k].x[a] - m.geo[i].x[a];
+                q.right[a] += gap * allowance(s, out, i, k);
+                q.left[a] += gap * allowance(s, out, k, i);
+            }
+        });
+        for (int a = 0; a < 3; ++a) {
+            // Limit local preferences in very dilute cells. The pooled
+            // remainder still has access to the full admissible interval.
+            constexpr double preference = 0.04;
+            q.local[a] = transport == Transport::pooled ?
+                0. :
+                std::clamp(miss[a], -preference * q.left[a], preference * q.right[a]);
+            if (transport == Transport::directed) {
+                sum.wantRight[a] += std::max(q.local[a], 0.);
+                sum.wantLeft[a] += std::max(-q.local[a], 0.);
+            }
+            sum.missing[a] += miss[a] - q.local[a];
+            sum.right[a] += q.right[a] - q.local[a];
+            sum.left[a] += q.left[a] + q.local[a];
+            sum.fv[a] += miss[a];
+        }
+    }
+    void transportMass(State const &s, State &out, TransportBudget const &sum) {
+        V share{}, preferred{};
+        // The directed scheme uses only edges aligned with the net
+        // transport defect. It cannot create canceling currents in an
+        // expanding or stationary star whose net defect vanishes.
+        auto &audit = stats.flux;
+        for (int a = 0; a < 3; ++a) {
+            long double rem = sum.missing[a];
+            long double room = rem > 0 ? sum.right[a] : sum.left[a];
+            if (transport == Transport::directed) {
+                long double const net = sum.fv[a] + sum.dg[a];
+                long double const wanted = net > 0 ? sum.wantRight[a] : sum.wantLeft[a];
+                long double const used = std::min(wanted, std::abs(net));
+                preferred[a] = wanted ? std::copysign(double(used / wanted), double(net)) : 0.;
+                rem = std::copysign(std::abs(net) - used, net);
+                // sum.right and sum.left already account for all signed
+                // preferences. Remove the opposite sign from the budget.
+                room = net > 0 ? sum.right[a] - sum.wantLeft[a] : sum.left[a] - sum.wantRight[a];
+            }
+            if (std::abs(rem) > room)
+                throw std::domain_error("insufficient FV moment capacity");
+            share[a] = rem ? double(rem / room) : 0;
+            audit.peakShare = std::max(audit.peakShare, std::abs(share[a]));
+            audit.remaining[a] += 0.6L * rem;
+            audit.before[a] += 0.6L * sum.fv[a];
+            audit.dg[a] += 0.6L * sum.dg[a];
+        }
+        for (auto const &q : surface) {
+            int const base = q.base;
+            std::array<U, N> change{};
+            V factor{};
+            for (int a = 0; a < 3; ++a) {
+                double const b = share[a];
+                double const first = transport != Transport::directed ? q.local[a] :
+                    preferred[a] * q.local[a] > 0 ? std::abs(preferred[a]) * q.local[a] :
+                                                    0.;
+                double const target = first + b * (b > 0 ? q.right[a] - first : q.left[a] + first);
+                double const available = target > 0 ? q.right[a] : q.left[a];
+                factor[a] = available ? std::clamp(target / available, -1., 1.) : 0.;
+            }
+            HLLC::forEachLine([&](int a, int start, int step) {
+                if (!factor[a])
+                    return;
+                for (int j = 0; j < 3; ++j) {
+                    int i = base + start + j * step, k = i + step;
+                    if (factor[a] < 0)
+                        std::swap(i, k);
+                    auto const &u = out.u[i];
+                    double const amount = std::abs(factor[a]) * allowance(s, out, i, k);
+                    if (!amount)
+                        continue;
+                    U const packet = (amount / u[rho]) * u;
+                    U cost = packet, credit = packet;
+                    double const rise = s.phi[k] - s.phi[i];
+                    cost[E] += amount * std::max(0., rise);
+                    credit[E] += amount * std::max(0., -rise);
+                    change[i - base] -= (1 / m.geo[i].w) * cost;
+                    change[k - base] += (1 / m.geo[k].w) * credit;
+                    audit.sent[a] += 0.6L * amount * (m.geo[k].x[a] - m.geo[i].x[a]);
+                    audit.exchanged += 0.6L * amount;
+                }
+            });
+            for (int j = 0; j < N; ++j) {
+                auto &u = out.u[base + j];
+                u += change[j];
+                check(u, "FV moment transfer");
+                if (u[rho])
+                    audit.minHeat = std::min(audit.minHeat, u.energyResidual(1 / u[rho]));
+            }
+        }
     }
     // Correct only the net internal impulse. No assumption about a star,
     // its velocity, or the direction of the motion enters this projection.
@@ -716,12 +868,19 @@ struct Run {
     void fe(State const &s, State &out, double dt) {
         ++stats.stages;
         patches.clear();
+        surface.clear();
+        TransportBudget sum;
         out.u = s.u;
         Impulse boundary{};
         for (int b = 0; b < m.cells; ++b)
-            predictor(s, out, b, dt, boundary);
+            predictor(s, out, b, dt, boundary, sum);
         for (auto const &p : patches)
-            correct(s, out, p, dt);
+            correct(s, out, p, dt, sum);
+        if (transport != Transport::original) {
+            for (int a = 0; a < 3; ++a)
+                sum.missing[a] += sum.dg[a];
+            transportMass(s, out, sum);
+        }
         m.field(out);
         for (int base = 0; base < m.n; base += N) {
             WorkBudget budget;
@@ -872,12 +1031,55 @@ struct Metrics {
             std::cout << ',' << z;
     }
 };
+// Interpolate initial potential rather than density across the free surface.
+// The comparison profile is diagnostic only. It never enters the update.
+struct TranslationError {
+    long double comoving = 0, referenceMass = 0, velocity2 = 0;
+    TranslationError(Mesh const &m, State const &start, State const &s, double dx, double speed) {
+        // Translation is in x. The four basis weights repeat in every element.
+        std::array<int, 4> shift{};
+        std::array<std::array<double, 4>, 4> coefficients{};
+        for (int j = 0; j < 4; ++j) {
+            double const f = .5 * (1 + Line::nodes[j]) - dx / m.h;
+            shift[j] = int(std::floor(f));
+            double const y = 2 * (f - shift[j]) - 1;
+            for (int k = 0; k < 4; ++k) {
+                double z = 1;
+                for (int l = 0; l < 4; ++l)
+                    if (k != l)
+                        z *= (y - Line::nodes[l]) / (Line::nodes[k] - Line::nodes[l]);
+                coefficients[j][k] = z;
+            }
+        }
+        for (int i = 0; i < m.n; ++i) {
+            int const j = i / stride[0] % 4, b = (i / N) / m.step[0] + shift[j];
+            auto const &u = s.u[i];
+            if (!(u[rho] || start.u[i][rho]) && (b < 0 || b >= m.M))
+                continue;
+            double target = 0;
+            if (b >= 0 && b < m.M) {
+                int const base = i - j * stride[0] + shift[j] * m.step[0] * N;
+                double phi = 0;
+                for (int k = 0; k < 4; ++k)
+                    phi += coefficients[j][k] * start.phi[base + k * stride[0]];
+                target = power32(std::max(0., 1 + start.phi[m.center] - phi));
+            }
+            double const w = m.geo[i].w;
+            comoving += w * std::abs(u[rho] - target);
+            referenceMass += w * target;
+            if (u[rho]) {
+                V dv{u[0] / u[rho] - speed, u[1] / u[rho], u[2] / u[rho]};
+                velocity2 += w * u[rho] * norm2(dv);
+            }
+        }
+    }
+};
 }    // namespace
 int main(int argc, char **argv) try {
-    if (argc < 7 || argc > 9)
-        throw std::invalid_argument(
-            "Expected LLF|HLLC elements discrete|continuum|kick|boost "
-            "wb|raw|fv dyn_times CFL [positive|quadratic|original] [momentum|unprojected]");
+    if (argc < 7 || argc > 10)
+        throw std::invalid_argument("Expected LLF|HLLC elements discrete|continuum|kick|boost "
+                                    "wb|raw|fv dyn_times CFL [positive|quadratic|original] "
+                                    "[momentum|unprojected] [directed|local|pooled|original]");
     std::string const flux = argv[1], initial = argv[3], mode = argv[4];
     int const M = std::stoi(argv[2]);
     double const duration = std::stod(argv[5]), cfl = std::stod(argv[6]);
@@ -892,9 +1094,13 @@ int main(int argc, char **argv) try {
     std::string const policy = argc >= 8 ? argv[7] : "positive";
     if (policy != "positive" && policy != "original" && policy != "quadratic")
         throw std::invalid_argument("Invalid work policy");
-    std::string const momentum = argc == 9 ? argv[8] : "unprojected";
+    std::string const momentum = argc >= 9 ? argv[8] : "unprojected";
     if (momentum != "momentum" && momentum != "unprojected")
         throw std::invalid_argument("Invalid momentum policy");
+    std::string const transport = argc == 10 ? argv[9] : "original";
+    if (transport != "original" && transport != "local" && transport != "pooled" &&
+        transport != "directed")
+        throw std::invalid_argument("Invalid transport");
     Mesh m(M);
     LaneEmden le;
     State s(m.n), a(m.n), b(m.n), anchor(m.n);
@@ -920,6 +1126,10 @@ int main(int argc, char **argv) try {
     double const dt = tdyn / count;
     int const steps = int(std::ceil(duration * count));
     Run run(m, flux == "HLLC", mode != "raw", mode == "fv");
+    run.transport = transport == "directed" ? Transport::directed :
+        transport == "local"                ? Transport::local :
+        transport == "pooled"               ? Transport::pooled :
+                                              Transport::original;
     run.conserveMomentum = momentum == "momentum";
     run.policy = policy == "positive" ? EnergyPolicy::positive :
         policy == "quadratic"         ? EnergyPolicy::quadratic :
@@ -939,7 +1149,8 @@ int main(int argc, char **argv) try {
             std::cout << ',' << prefix << name;
     std::cout << ",shortfalls,momentum,peak_balance,peak_escaped,now_balance,now_escaped,"
                  "peak_stage_defect,peak_usage,project_min_thermal,project_min_fraction,dpx,dpy,"
-                 "dpz,out_x,out_y,out_z\n";
+                 "dpz,out_x,out_y,out_z,scheme,fv_gap,dg_gap,remaining,delivered,usage,moved_mass,"
+                 "transfer_min_heat,lag,lag_relative,comoving_l1,reference_dm,velocity_rms\n";
     Metrics peak;
     for (int step = 1; step <= steps; ++step) {
         try {
@@ -990,6 +1201,22 @@ int main(int argc, char **argv) try {
             std::cout << ',' << (t.p[d] - init.p[d]) / init.mass;
         for (auto x : s.escaped)
             std::cout << ',' << x / init.mass;
+        auto const &f = z.flux;
+        std::cout << ',' << transport << ',' << f.before[0] / init.mass << ','
+                  << f.dg[0] / init.mass << ',' << f.remaining[0] / init.mass << ','
+                  << f.sent[0] / init.mass << ',' << f.peakShare << ',' << f.exchanged / init.mass
+                  << ',';
+        if (std::isfinite(f.minHeat))
+            std::cout << f.minHeat;
+        if (initial == "boost") {
+            double const target = vmax * tdyn * std::min(duration, double(step) / count);
+            long double const lag = target - (t.com[0] / t.mass - init.com[0] / init.mass);
+            TranslationError const error(m, start, s, target, vmax);
+            std::cout << ',' << lag << ',' << lag / target << ',' << error.comoving / init.mass
+                      << ',' << error.referenceMass / init.mass - 1 << ','
+                      << std::sqrt(error.velocity2 / t.mass);
+        } else
+            std::cout << ",,,,,";
         std::cout << '\n';
     }
     return 0;
