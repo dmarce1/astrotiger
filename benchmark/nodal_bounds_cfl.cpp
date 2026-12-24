@@ -19,8 +19,8 @@ using nodal::Integrator;
 using namespace nodal::samples;
 
 template <DensityBounds policy>
-void run(double first, double target, Integrator integrator, bool sample) {
-    nodal::SimdHydro<2, n, policy> grid(cells, RiemannSolver::hllc, integrator);
+void run(double first, double target, Integrator integrator, int fvSubsteps, bool sample) {
+    nodal::SimdHydro<2, n, policy> grid(cells, RiemannSolver::hllc, integrator, fvSubsteps);
     // advance() consumes an Euler substep CFL for RK10 and a full step CFL for ADER.
     double const divisor = integrator == Integrator::ader ? 1 : 6;
     auto const hi = initSodShockTube<double, 2>({0.0});
@@ -96,14 +96,15 @@ void run(double first, double target, Integrator integrator, bool sample) {
 int main(int argc, char **argv) try {
     bool const sample = argc >= 5 && std::string_view(argv[argc - 1]) == "sample";
     int const args = argc - int(sample);
-    if (args != 4 && args != 5) {
+    if (args < 4 || args > 6) {
         throw std::invalid_argument(
-            "Expected sensor|cubic first_full_cfl full_cfl [ader|rk10] [sample]");
+            "Expected sensor|cubic first_full_cfl full_cfl [ader|rk10] [fv_substeps] [sample]");
     }
-    std::string_view const method = args == 5 ? argv[4] : "rk10";
+    std::string_view const method = args >= 5 ? argv[4] : "rk10";
     if (method != "ader" && method != "rk10") {
         throw std::invalid_argument("Expected ader or rk10");
     }
+    int const fvSubsteps = args == 6 ? std::stoi(argv[5]) : 1;
     auto const integrator = method == "ader" ? Integrator::ader : Integrator::ssprk104;
     double const limit = method == "ader" ? 1 : 6;
     std::string_view const name(argv[1]);
@@ -111,21 +112,21 @@ int main(int argc, char **argv) try {
     if (!(first > 0 && first <= limit && target > 0 && target <= limit)) {
         throw std::invalid_argument("Full CFL outside the integrator range");
     }
-    std::cout
-        << "integrator,bounds,first_cfl,cfl,status,steps,time,seconds,rho_L1,p_L1,final_min_rho,"
-           "final_min_p,min_fv_p,stage_min_rho,stage_min_p,stage_min_tau,rescales,"
-           "limited_fraction,fv_fraction,max_drift,predictor_fallbacks";
+    std::cout << "integrator,bounds,fv_substeps,first_cfl,cfl,status,steps,time,seconds,rho_L1,p_"
+                 "L1,final_min_rho,"
+                 "final_min_p,min_fv_p,stage_min_rho,stage_min_p,stage_min_tau,rescales,"
+                 "limited_fraction,fv_fraction,max_drift,predictor_fallbacks";
     if (sample) {
         std::cout << ",gauss_rho_L1,gauss_p_L1,gauss_min_rho,gauss_min_p,gauss_min_tau,"
                      "gauss_final_p,gauss_first_failure";
     }
     std::cout << '\n'
-              << std::setprecision(17) << method << ',' << name << ',' << first << ',' << target
-              << ',';
+              << std::setprecision(17) << method << ',' << name << ',' << fvSubsteps << ',' << first
+              << ',' << target << ',';
     if (name == "sensor") {
-        run<DensityBounds::sensor>(first, target, integrator, sample);
+        run<DensityBounds::sensor>(first, target, integrator, fvSubsteps, sample);
     } else if (name == "cubic") {
-        run<DensityBounds::cubic>(first, target, integrator, sample);
+        run<DensityBounds::cubic>(first, target, integrator, fvSubsteps, sample);
     } else {
         throw std::invalid_argument("Unknown density rule");
     }

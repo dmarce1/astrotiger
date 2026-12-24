@@ -275,7 +275,7 @@ namespace detail {
 
         // Only the N^D nodes in this element exchange antidiffusive flux.
         // Recompute internal LLF fluxes to avoid a grid-sized flux buffer.
-        template <typename V, typename TimeFlux = std::nullptr_t>
+        template <bool storedDifferences = false, typename V, typename TimeFlux = std::nullptr_t>
         static V apply(auto const &input, auto const &predicted, auto const &bounds,
             std::array<double, N> const &scale, std::array<State<D, V>, kNodes> &delta,
             Statistics &trial, double relativeCap, TimeFlux timeFlux = nullptr) {
@@ -297,7 +297,8 @@ namespace detail {
                 return true;
             };
             int first = 1;
-            while (first < kNodes && constant(first)) {
+            // Boundary fluxes can change an initially constant element after one FV substep.
+            while (!storedDifferences && first < kNodes && constant(first)) {
                 ++first;
             }
             if (first == kNodes) {
@@ -319,33 +320,40 @@ namespace detail {
                         allowance[start + k * step] += room;
                     }
                 }
-                std::array<Gas, N> physical;
-                std::array<V, N> speed;
-                for (int k = 0; k < N; ++k) {
-                    physical[k] = node(k).flux(axis);
-                    auto const waves = node(k).eigenvalues(axis);
-                    speed[k] = max(-waves.lower(), waves.upper());
-                }
-                auto const high = [&] {
-                    if constexpr (std::is_same_v<TimeFlux, std::nullptr_t>) {
-                        return detail::dgFluxes<D, N>(physical);
-                    } else {
-                        // ADER changes only the target flux. Antidiffusion is
-                        // measured against the original low-order predictor.
-                        std::array<Gas, N> average;
-                        for (int k = 0; k < N; ++k) {
-                            average[k] = timeFlux(start + k * step, axis);
-                        }
-                        return detail::dgFluxes<D, N>(average);
+                if constexpr (!storedDifferences) {
+                    std::array<Gas, N> physical;
+                    std::array<V, N> speed;
+                    for (int k = 0; k < N; ++k) {
+                        physical[k] = node(k).flux(axis);
+                        auto const waves = node(k).eigenvalues(axis);
+                        speed[k] = max(-waves.lower(), waves.upper());
                     }
-                }();
+                    auto const high = [&] {
+                        if constexpr (std::is_same_v<TimeFlux, std::nullptr_t>) {
+                            return detail::dgFluxes<D, N>(physical);
+                        } else {
+                            // ADER changes only the target flux. Antidiffusion is
+                            // measured against the original low-order predictor.
+                            std::array<Gas, N> average;
+                            for (int k = 0; k < N; ++k) {
+                                average[k] = timeFlux(start + k * step, axis);
+                            }
+                            return detail::dgFluxes<D, N>(average);
+                        }
+                    }();
+                    for (int k = 0; k < N - 1; ++k) {
+                        auto const low = 0.5 *
+                            (physical[k] + physical[k + 1] -
+                                max(speed[k], speed[k + 1]) * (node(k + 1) - node(k)));
+                        flux[edge + k] = high[k] - low;
+                    }
+                }
                 for (int k = 0; k < N - 1; ++k) {
                     int const i = start + k * step;
-                    auto const low = 0.5 *
-                        (physical[k] + physical[k + 1] -
-                            max(speed[k], speed[k + 1]) * (node(k + 1) - node(k)));
-                    auto &difference = flux[edge++];
-                    difference = high[k] - low;
+                    if constexpr (storedDifferences) {
+                        flux[edge] = timeFlux(edge);
+                    }
+                    auto const &difference = flux[edge++];
                     budget[i].add(-scale[k] * difference.getDensity(), local);
                     budget[i + step].add(scale[k + 1] * difference.getDensity(), local);
                 }

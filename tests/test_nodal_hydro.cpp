@@ -592,9 +592,10 @@ TEST(NodalHydro, SimdAderAdvectsSmoothContact) {
 }
 
 template <nodal::DensityBounds policy>
-void checkAderShock() {
+void checkAderShock(int substeps = 1) {
     constexpr int cells = 9;
-    nodal::SimdHydro<2, 4, policy> grid(cells, RiemannSolver::hllc, nodal::Integrator::ader);
+    nodal::SimdHydro<2, 4, policy> grid(
+        cells, RiemannSolver::hllc, nodal::Integrator::ader, substeps);
     grid.initialize([](auto const &, size_t i) {
         constexpr size_t width = 4 * cells;
         return initSodShockTube<double, 2>(
@@ -625,6 +626,82 @@ TEST(NodalHydro, SimdAderConservesPositiveTiltedShockAcrossTail) {
 
 TEST(NodalHydro, SimdAderCubicConservesPositiveTiltedShockAcrossTail) {
     checkAderShock<nodal::DensityBounds::cubic>();
+}
+
+TEST(NodalHydro, SubcycledAderConservesPositiveTiltedShockAcrossTail) {
+    for (int m : {2, 3, 8}) {
+        checkAderShock<nodal::DensityBounds::cubic>(m);
+    }
+}
+
+TEST(NodalHydro, SubcycledReferenceCancelsWhenCorrectionIsUnlimited) {
+    using Grid = nodal::SimdHydro<1, 4>;
+    // Each element is initially constant. A face discontinuity changes
+    // internal LLF fluxes on substep two even in a constant element.
+    auto const initial = [](auto const &, size_t i) { return gas(i / 4 < 5 ? 1.0 : 0.9, 0.6); };
+    Grid single(9, RiemannSolver::hllc, nodal::Integrator::ader);
+    single.initialize(initial);
+    double const dt = single.advance(1, 0.08);
+    for (int m : {2, 3, 8}) {
+        Grid grid(9, RiemannSolver::hllc, nodal::Integrator::ader, m);
+        grid.initialize(initial);
+        EXPECT_DOUBLE_EQ(grid.advance(1, 0.08), dt);
+        EXPECT_EQ(grid.statistics().limited, 0u);
+        EXPECT_EQ(grid.statistics().interfaces, 9u * 3);
+        for (size_t i = 0; i < grid.state().size(); ++i) {
+            for (int f = 0; f < State::kFields; ++f) {
+                EXPECT_NEAR(grid.state()[i][f], single.state()[i][f], 5.e-14);
+            }
+        }
+    }
+}
+
+TEST(NodalHydro, SubcycledReferencePreservesSmoothAderTimeAverage) {
+    using Grid = nodal::SimdHydro<1, 4, nodal::DensityBounds::cubic>;
+    auto const initial = [](auto const &x, size_t) {
+        return gas(1 + 0.1 * std::sin(2 * std::numbers::pi * x[0]), 1);
+    };
+    Grid single(32, RiemannSolver::hllc, nodal::Integrator::ader);
+    Grid split(32, RiemannSolver::hllc, nodal::Integrator::ader, 3);
+    single.initialize(initial);
+    split.initialize(initial);
+    for (int n = 0; n < 4; ++n) {
+        double const dt = single.advance(1, 0.12);
+        EXPECT_NEAR(split.advance(dt, 0.12), dt, 1.e-15);
+    }
+    EXPECT_EQ(single.statistics().limited, 0u);
+    EXPECT_EQ(split.statistics().limited, 0u);
+    for (size_t i = 0; i < single.state().size(); ++i) {
+        for (int f = 0; f < State::kFields; ++f) {
+            EXPECT_NEAR(single.state()[i][f], split.state()[i][f], 1.e-13);
+        }
+    }
+}
+
+TEST(NodalHydro, SubcycledAderRejectsInvalidReferenceAtomically) {
+    using Grid = nodal::SimdHydro<1, 4, nodal::DensityBounds::cubic>;
+    EXPECT_THROW(Grid(9, RiemannSolver::hllc, nodal::Integrator::ader, 0), std::invalid_argument);
+    EXPECT_THROW(
+        Grid(9, RiemannSolver::hllc, nodal::Integrator::ssprk104, 2), std::invalid_argument);
+    Grid grid(9, RiemannSolver::hllc, nodal::Integrator::ader, 12);
+    auto const initial = [](auto const &, size_t i) {
+        return gas(i / 4 < 5 ? 1.0 : 0.125, 0, i / 4 < 5 ? 1.0 : 0.1);
+    };
+    grid.initialize(initial);
+    try {
+        grid.advance(1, 1);
+        FAIL() << "Expected an invalid FV reference";
+    } catch (std::domain_error const &e) {
+        std::string const message(e.what());
+        EXPECT_TRUE(message.starts_with("Nonpositive predictor")) << message;
+        EXPECT_FALSE(message.ends_with("stage 1")) << message;
+    }
+    EXPECT_EQ(grid.statistics().interfaces, 0u);
+    EXPECT_EQ(grid.statistics().predictorFallbacks, 0u);
+    for (size_t i = 0; i < grid.state().size(); ++i) {
+        EXPECT_EQ(grid.state()[i], initial(std::array<double, 1>{}, i));
+    }
+    EXPECT_GT(grid.advance(1, 0.05), 0);
 }
 
 }    // namespace

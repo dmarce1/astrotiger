@@ -45,16 +45,21 @@ public:
     using Mesh::visit;
 
     explicit SimdHydro(int cells, RiemannSolver surface = RiemannSolver::llf,
-        Integrator integrator = Integrator::ssprk3)
+        Integrator integrator = Integrator::ssprk3, int fvSubsteps = 1)
       : Mesh(cells)
       , cells_(cells)
       , box_(cells_)
       , surface_(surface)
       , integrator_(integrator)
+      , fvSubsteps_(fvSubsteps)
       , state_(ipow(width_, D) * fields)
       , stage_(state_.size())
       , predicted_(state_.size())
       , anchor_(integrator == Integrator::ssprk104 ? state_.size() : 0) {
+        if (fvSubsteps < 1 ||
+            (fvSubsteps > 1 && (integrator != Integrator::ader || N < 2 || D > N))) {
+            throw std::invalid_argument("FV subcycling requires ADER with N >= max(2,D)");
+        }
         if (integrator == Integrator::ader) {
             for (auto &slice : time_) {
                 slice.resize(state_.size());
@@ -137,7 +142,11 @@ public:
                     }
                 }
             });
-            update<true>(state_, substep, scale, 1, trial);
+            if (fvSubsteps_ == 1) {
+                update<true>(state_, substep, scale, 1, trial);
+            } else if constexpr (N >= 2 && D <= N) {
+                subcycle(dt, scale, trial);
+            }
         } else {
             for (int stage = 1; stage <= stageCount(); ++stage) {
                 update<false>(stage == 1 ? state_ : stage_, substep, scale, stage, trial);
@@ -166,6 +175,7 @@ private:
     Box<D, size_t> box_;
     RiemannSolver surface_;
     Integrator integrator_;
+    int fvSubsteps_;
     Grid state_, stage_, predicted_, anchor_;
     // Reuse stage_ for the first time slice. Once the FV predictor is
     // frozen the DG volume correction consumes only its own time slices.
@@ -356,7 +366,106 @@ private:
         trial.minPredictorPressure = detail::minimum(minP);
     }
 
-    template <typename V, bool ader>
+    // Use predicted_ for each element's positive-side surface fluxes. After
+    // this pass all temporal volume data can be consumed element by element.
+    void subcycle(double dt, std::array<double, N> const &scale, Statistics &trial) {
+        static_assert(D * nodes / N <= nodes);
+        static_assert(Correction::kInternalFaces <= (N - 1) * nodes);
+        forEachSimd<double>(box_, [&]<typename V>(auto const &point) {
+            auto const p = position(point);
+            int face = 0;
+            Correction::forEachLine([&](int axis, int start, int stride) {
+                int const end = start + (N - 1) * stride;
+                auto const average = timeAverage<V>([&](Grid const &slice) {
+                    Gas<V> neighbor;
+                    for (int f = 0; f < fields; ++f) {
+                        neighbor[f] = adjacent<V>(slice, p, axis, 1, start, f);
+                    }
+                    return surfaceFlux(
+                        read<V>(slice, p.base + end * fields * cells_), neighbor, axis);
+                });
+                write(predicted_, p.base + face++ * fields * cells_, average);
+            });
+        });
+        forEachSimd<double>(box_,
+            [&]<typename V>(auto const &point) { evolveReference<V>(position(point), dt, trial); });
+        // stage_ now holds the final FV states. Keep them frozen for all bounds.
+        predicted_.swap(stage_);
+        forEachSimd<double>(box_, [&]<typename V>(auto const &point) {
+            correct<V, true, true>(state_, position(point), scale, 1, trial);
+        });
+    }
+
+    template <typename V>
+    void evolveReference(Position const &p, double dt, Statistics &trial) {
+        constexpr int faces = D * nodes / N;
+        constexpr int edges = Correction::kInternalFaces;
+        std::array<Gas<V>, faces> left, right;
+        int face = 0;
+        Correction::forEachLine([&](int axis, int, int) {
+            for (int f = 0; f < fields; ++f) {
+                left[face][f] = adjacent<V>(predicted_, p, axis, -1, face, f);
+            }
+            right[face] = read<V>(predicted_, p.base + face * fields * cells_);
+            ++face;
+        });
+        auto low = loadElement<V>(state_, p.base);
+        std::array<Gas<V>, edges> sums{};
+        double const fraction = 1.0 / fvSubsteps_;
+        V minP(trial.minPredictorPressure);
+        using std::min;
+        for (int sub = 0; sub < fvSubsteps_; ++sub) {
+            Element<V> rate{};
+            face = 0;
+            int edge = 0;
+            Correction::forEachLine([&](int axis, int start, int stride) {
+                auto flux = left[face];
+                for (int k = 0; k < N; ++k) {
+                    int const i = start + k * stride;
+                    auto const next = k + 1 == N ?
+                        right[face] :
+                        solveRiemannProblem(low[i], low[i + stride], axis);
+                    if (k + 1 < N) {
+                        sums[edge++] += next;
+                    }
+                    rate[i] += (2 / (h() * DG::weights[k])) * (flux - next);
+                    flux = next;
+                }
+                ++face;
+            });
+            for (int i = 0; i < nodes; ++i) {
+                low[i] += (dt * fraction) * rate[i];
+                minP = min(minP, detail::checkPredictor(low[i], sub + 1));
+            }
+        }
+        trial.minPredictorPressure = detail::minimum(minP);
+
+        // FCT must subtract the very same time-averaged internal flux used
+        // by the reference. Compute every difference before recycling q.
+        int edge = 0;
+        Correction::forEachLine([&](int axis, int start, int stride) {
+            std::array<Gas<V>, N> physical;
+            for (int k = 0; k < N; ++k) {
+                physical[k] = timeAverage<V>([&](Grid const &slice) {
+                    return read<V>(slice, p.base + (start + k * stride) * fields * cells_)
+                        .flux(axis);
+                });
+            }
+            auto const high = detail::dgFluxes<D, N>(physical);
+            for (int k = 0; k < N - 1; ++k) {
+                sums[edge] = high[k] - fraction * sums[edge];
+                ++edge;
+            }
+        });
+        for (int i = 0; i < edges; ++i) {
+            write(time_[i / nodes], p.base + (i % nodes) * fields * cells_, sums[i]);
+        }
+        for (int i = 0; i < nodes; ++i) {
+            write(stage_, p.base + i * fields * cells_, low[i]);
+        }
+    }
+
+    template <typename V, bool ader, bool storedDifferences = false>
     void correct(Grid const &input, Position const &p, std::array<double, N> const &scale,
         int stage, Statistics &trial) {
         auto const u = loadElement<V>(input, p.base);
@@ -380,7 +489,11 @@ private:
         };
         Element<V> delta{};
         auto const timeFlux = [&] {
-            if constexpr (ader) {
+            if constexpr (storedDifferences) {
+                return [&](int edge) {
+                    return read<V>(time_[edge / nodes], p.base + (edge % nodes) * fields * cells_);
+                };
+            } else if constexpr (ader) {
                 return [&](int i, int axis) {
                     return timeAverage<V>([&](Grid const &slice) {
                         return read<V>(slice, p.base + i * fields * cells_).flux(axis);
@@ -390,7 +503,8 @@ private:
                 return nullptr;
             }
         }();
-        V const factor = Correction::apply([&](int i) -> Gas<V> const & { return u[i]; },
+        V const factor = Correction::template apply<storedDifferences>(
+            [&](int i) -> Gas<V> const & { return u[i]; },
             [&](int i) -> Gas<V> const & { return low[i]; }, bounds, scale, delta, trial,
             this->relativeCap_, timeFlux);
         using std::min;
