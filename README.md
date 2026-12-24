@@ -535,6 +535,51 @@ in the flux. It can be negative even when the conserved state has positive
 internal energy. Each SIMD lane makes its own choice. The fallback assumes
 physical input states and the DG positivity limiter still applies.
 
+### Carbuncle control
+
+For multidimensional Euler HLLC, a strong compression has `uL > uR` and
+`max(pL,pR) > 2 min(pL,pR)` in the direction being checked. The factor of
+two is a local choice. Both tests use the usual dual-energy pressure.
+
+* Across a strong compression in the **face states**, widen the Einfeldt
+  bounds to include `uR - aR` on the left and `uL + aL` on the right.
+  Use the two-wave flux between these bounds. This adds diffusion across a
+  stationary grid-aligned shock where a Roe speed can vanish.
+* Along the shock front, even a pressure-balanced interface can carry
+  growing density and shear errors. Check the four transverse neighbor
+  pairs touching the face in 2D, or eight in 3D. If any pair of **element
+  means** has a strong compression, use HLLE on that face too. A pure
+  transverse trigger keeps the original Einfeldt bounds.
+
+The modal and SIMD nodal solvers use one shared decision per element face
+for the transverse test. They rebuild the flags at each Runge–Kutta stage
+or once per ADER step. The normal test uses each Riemann pair separately.
+The switch applies to every flux component, including the entropy tracer.
+The 1D solver is unchanged, so a strong shock extruded into 2D or 3D can
+be broader than its 1D counterpart. Away from shocks HLLC still resolves
+stationary contacts and shear.
+
+This hybrid draws on [Kim et al.](https://www.sciencedirect.com/science/article/abs/pii/S0021999109003842)
+for switching the transverse flux, [Simon and Mandal, Fig. 12 and Eqs. 49–50](https://arxiv.org/pdf/1803.04954#page=21)
+for the pressure stencil and [work on signal speeds and shock structure](https://www.sciencedirect.com/science/article/pii/S0021999120304022)
+for the normal bounds. It uses a binary switch instead of the continuous,
+component-selective HLLC-ADC weighting.
+
+`Subgrid.HllcDampsPerturbationsAlongStrongShocks` evolves a stationary
+Mach 7 or 20 shock with a density perturbation of ±10⁻⁷ in alternating
+rows of the first downstream column. The 12 × 12 first-order test holds
+the two end columns fixed, wraps transversely and checks both orientations
+after 1,200 steps at Δt/Δx = 0.2.
+
+A separate moving-shock check used the [Athena++ Quirk initial states and entropy diagnostic](https://github.com/PrincetonUniversity/athena/blob/5756e631ad52016aa6b8a27995c7cd955963a145/src/pgen/quirk.cpp).
+The AstroTiger run used 128 × 128 piecewise-constant cells, forward Euler,
+0.4 times the multidimensional CFL step, outflow end columns and periodic
+transverse boundaries. At t = 0.4 the absolute difference in `p/ρ^γ` between
+the first two rows at the original shock column fell from 0.525 on
+`96fb0d2` to 7.63 × 10⁻⁷ with the switch, for either axis. These checks
+cover planar shocks. They do not establish stability for every shock
+geometry or order of reconstruction.
+
 ## Box traversal
 
 `box.hpp` adapts [astrolib's Box](https://github.com/dmarce1/astrolib/blob/83ba31c46c63c754df45bac99ab05184bcbbadcc/math/Box.hpp)

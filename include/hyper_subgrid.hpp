@@ -25,6 +25,7 @@
 #include "face.hpp"
 #include "silo_output.hpp"
 #include "simd.hpp"
+#include "transverse_shocks.hpp"
 
 template <typename V>
 inline V minmod(V const& a, V const& b) {
@@ -51,6 +52,8 @@ struct HyperSubgrid {
 
 private:
     static constexpr bool kM1 = requires { requires State<Type>::kM1; };
+    static constexpr bool kShockControl = kDimensionCount > 1 &&
+        std::is_same_v<State<Type>, EulerStateHLLC<Type, kDimensionCount>>;
     static constexpr Type kZero = Type(0);
     static constexpr Type kOne = Type(1);
     static constexpr Type kTwo = Type(2);
@@ -700,6 +703,34 @@ private:
     template <typename V>
     using FaceValues = std::array<std::array<V, kNodeSurface>, kFieldCount>;
 
+    // Use the unused stage mean row for pressure unless adding to a live residual.
+    void detectShocks(TransverseShocks<kDimensionCount>& shocks, Subgrid& stage,
+        bool accumulate) const {
+        std::valarray<Type> scratch(accumulate ? kInteriorVolume : 0);
+        auto& pressure = accumulate ? scratch : stage[0][0];
+        forEachSimd<Type>(kInterior, [&]<typename V>(auto const& point) {
+            size_t const i = kInterior.flatten(point);
+            State<V> mean;
+            for (int f = 0; f < kFieldCount; ++f) {
+                mean[f] = cell_simd::load<V>(np1State_[f][0], i);
+            }
+            cell_simd::store(pressure, i, mean.getPressure());
+        });
+        shocks.detect(kInteriorWidth, kInteriorVolume, pressure, [&](size_t i, int d) {
+            return np1State_[d][0][i] / np1State_.getDensity()[0][i];
+        });
+    }
+
+    template <typename V>
+    static void projectInterface(FaceValues<V>& left, FaceValues<V> const& right, int dim,
+        TransverseShocks<kDimensionCount> const& shocks, size_t leftCell, auto const&... faceData) {
+        if constexpr (kShockControl) {
+            projectFlux(left, right, dim, shocks.template face<V>(leftCell, dim));
+        } else {
+            projectFlux(left, right, dim, faceData...);
+        }
+    }
+
     // Replace the left state with the modal flux shared by both neighbors.
     template <typename V>
     static void projectFlux(
@@ -814,8 +845,9 @@ private:
 
     template <typename V>
     static void addInterface(Type scale, Subgrid& stage, int dim, size_t leftCell, size_t rightCell,
-        FaceValues<V>& left, FaceValues<V> const& right, auto const&... faceData) {
-        projectFlux(left, right, dim, faceData...);
+        FaceValues<V>& left, FaceValues<V> const& right,
+        TransverseShocks<kDimensionCount> const& shocks, auto const&... faceData) {
+        projectInterface(left, right, dim, shocks, leftCell, faceData...);
         for (int field = 0; field < kFieldCount; ++field) {
             auto const flux = std::span(left[field]).template first<kModeSurface>();
             using Kernels = DgModalKernels<V, kDimensionCount, kModeCount, degree>;
@@ -837,6 +869,10 @@ public:
         Type timeStepSize, Subgrid& stage, bool accumulate = true, auto const&... faceData) {
         Type const scale = kTwo * timeStepSize / cellWidth_;
         constexpr auto kStrides = kInterior.strides();
+        TransverseShocks<kDimensionCount> shocks;
+        if constexpr (kShockControl) {
+            detectShocks(shocks, stage, accumulate);
+        }
         FaceStrip positive, negative;
         constexpr Box<1, int> kRow(kInteriorWidth);
         forEach(kInterior.slice(kLast, 0), [&](auto const& point) {
@@ -856,13 +892,13 @@ public:
                         negative.store(slot, low);
                     } else {
                         auto left = positive.template load<V>(slot);
-                        addInterface(scale, stage, dim, i - stride, i, left, low, faceData...);
+                        addInterface(scale, stage, dim, i - stride, i, left, low, shocks, faceData...);
                     }
                     auto high = endpoints(nodes, dg::toFace(dim, +1));
                     if (point[dim] == kInteriorWidth - 1) {
                         size_t const first = i - (kInteriorWidth - 1) * stride;
                         addInterface(scale, stage, dim, i, first, high,
-                            negative.template load<V>(slot), faceData...);
+                            negative.template load<V>(slot), shocks, faceData...);
                     } else {
                         positive.store(slot, high);
                     }
@@ -875,7 +911,8 @@ public:
             forEachSimd<Type>(kRow, [&]<typename V>(auto const& x) {
                 size_t const j = x[0];
                 auto left = positive.template load<V>(j);
-                projectFlux(left, negative.template load<V>(j + 1), kLast, faceData...);
+                projectInterface(left, negative.template load<V>(j + 1), kLast, shocks, start + j,
+                    faceData...);
                 negative.template store<kModeSurface>(j + 1, left);
             });
             negative.template store<kModeSurface>(0, negative.template load<Type>(kInteriorWidth));

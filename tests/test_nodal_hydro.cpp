@@ -502,6 +502,56 @@ TEST(NodalHydro, SimdHllcPreservesStationaryElementContacts) {
     }
 }
 
+TEST(NodalHydro, HllcDiffusesTransverseContactOnlyAtCompression) {
+    constexpr size_t cells = 9;
+    constexpr size_t width = 2 * cells;
+    using Grid = nodal::SimdHydro<2, 2>;
+    using RK = nodal::Integrator;
+    using Correction = nodal::AderCorrection;
+    for (int axis : {0, 1}) {
+        auto const run = [&](RK rk, int steps, Correction correction) {
+            Grid grid(cells, RiemannSolver::hllc, rk, steps, correction);
+            grid.initialize([axis](auto const &, size_t i) {
+                std::array<size_t, 2> const cell{i / width / 2, i % width / 2};
+                // Both the shock and the transverse contact cross periodic seams.
+                bool const hot = cell[axis] < 4;
+                double const rho = cell[1 - axis] == cells - 1 ? 0.5 : 1;
+                double const v = hot ? -1 : 0;
+                double const internal = (hot ? 4 : 1) * Grid::State::kInverseGammaMinusOne;
+                Grid::State u;
+                u.setDensity(rho);
+                u.setMomentum(axis, rho * v);
+                u.setEnergy(internal + 0.5 * rho * v * v);
+                u.setTau(Grid::State::entropyTracer(internal));
+                return u;
+            });
+            auto const before = grid.integral();
+            constexpr double dt = 1e-6;
+            ASSERT_EQ(grid.advance(dt), dt);
+            auto const after = grid.integral();
+            for (size_t f = 0; f < after.size(); ++f) {
+                EXPECT_NEAR(after[f], before[f], 2e-14);
+            }
+            auto const mean = [&](size_t i, size_t j) {
+                size_t const base = axis == 0 ? 2 * (i * width + j) : 2 * (j * width + i);
+                double sum = 0;
+                for (size_t offset : {size_t(0), size_t(1), width, width + 1}) {
+                    sum += grid.state()[base + offset].getDensity();
+                }
+                return 0.25 * sum;
+            };
+            // Identical normal fluxes at j=0 and j=2. Only j=0 can lose
+            // mass by transverse diffusion. Far from the shock it must not.
+            EXPECT_LT(mean(8, 0) - mean(8, 2), -0.1 * dt * cells);
+            EXPECT_NEAR(mean(6, 0), mean(6, 2), 1e-12);
+        };
+        run(RK::ssprk3, 1, Correction::fullStep);
+        run(RK::ader, 1, Correction::fullStep);
+        run(RK::ader, 2, Correction::fullStep);
+        run(RK::ader, 2, Correction::substep);
+    }
+}
+
 namespace {
 void checkStationarySubcellContacts(auto &grid) {
     auto const initial = [](auto const &, size_t i) {

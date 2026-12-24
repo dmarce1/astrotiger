@@ -15,6 +15,7 @@
 #include "nodal_hydro.hpp"
 #include "runge_kutta.hpp"
 #include "simd.hpp"
+#include "transverse_shocks.hpp"
 
 namespace nodal {
 
@@ -143,6 +144,7 @@ public:
             scale[i] = 2 * substep / (h() * DG::weights[i]);
         }
         if (integrator_ == Integrator::ader) {
+            detectShocks(state_);
             forEachSimd<double>(box_, [&]<typename V>(auto const &point) {
                 size_t const base = position(point).base;
                 auto const q = Ader::template predict<V>(
@@ -175,7 +177,9 @@ public:
             }
         } else {
             for (int stage = 1; stage <= stageCount(); ++stage) {
-                update<false>(stage == 1 ? state_ : stage_, substep, scale, stage, trial);
+                auto const &input = stage == 1 ? state_ : stage_;
+                detectShocks(input);
+                update<false>(input, substep, scale, stage, trial);
             }
         }
         state_.swap(stage_);
@@ -204,6 +208,7 @@ private:
     int fvSubsteps_;
     bool interval_;
     Grid state_, stage_, predicted_, anchor_;
+    TransverseShocks<D> shocks_;
     // Each positive face has N time samples per transverse node. Storage
     // depends on dimension and order only, independent of the substep count.
     std::array<Grid, D> surfaces_;
@@ -224,6 +229,7 @@ private:
     }
 
     struct Position {
+        size_t cell;
         size_t base;
         size_t x;
         std::array<size_t, D> left, right;
@@ -231,8 +237,9 @@ private:
 
     Position position(typename Box<D, size_t>::Point const &point) const {
         Position p;
+        p.cell = box_.flatten(point);
         p.x = point.back();
-        p.base = (box_.flatten(point) - p.x) * (nodes * fields) + p.x;
+        p.base = (p.cell - p.x) * (nodes * fields) + p.x;
         size_t stride = 1;
         for (int d = D - 1; d >= 0; --d) {
             p.left[d] = point[d] ? p.base - stride : p.base + (cells_ - 1) * stride;
@@ -342,12 +349,60 @@ private:
         return result;
     }
 
+    // Use the pressure of the Lobatto-weighted mean, as in the modal solver.
+    // Recycle the predictor storage before its first write. All time samples
+    // of one ADER step must see the same flags on both sides of a face.
+    void detectShocks(Grid const &input) {
+        if (D == 1 || surface_ != RiemannSolver::hllc) {
+            return;
+        }
+        static constexpr auto weights = [] {
+            std::array<double, nodes> w{};
+            for (int i = 0; i < nodes; ++i) {
+                w[i] = 1;
+                int index = i;
+                for (int d = 0; d < D; ++d) {
+                    w[i] *= 0.5 * DG::weights[index % N];
+                    index /= N;
+                }
+            }
+            return w;
+        }();
+        size_t const count = box_.volume();
+        forEachSimd<double>(box_, [&]<typename V>(auto const &point) {
+            auto const p = position(point);
+            Gas<V> mean;
+            for (int i = 0; i < nodes; ++i) {
+                mean += weights[i] * read<V>(input, p.base + i * fields * cells_);
+            }
+            V const irho = 1.0 / mean.getDensity();
+            cell_simd::store(predicted_, p.cell, mean.getPressure(irho));
+            for (int d = 0; d < D; ++d) {
+                cell_simd::store(predicted_, (d + 1) * count + p.cell, mean[d] * irho);
+            }
+        });
+        shocks_.detect(cells_, count, predicted_,
+            [&](size_t i, int d) { return predicted_[(d + 1) * count + i]; });
+    }
+
+    template <typename V>
+    auto faceShocks(Position const &p, int side) const {
+        std::array<decltype(V{} < V{}), D> mask{};
+        if constexpr (D > 1) {
+            for (int d = 0; d < D; ++d) {
+                mask[d] = shocks_.template face<V>(p.cell, d, side);
+            }
+        }
+        return mask;
+    }
+
     // The FV predictor and DG update share their element boundary flux.
     template <typename V>
-    Gas<V> surfaceFlux(Gas<V> const &left, Gas<V> const &right, int axis) const {
+    Gas<V> surfaceFlux(Gas<V> const &left, Gas<V> const &right, int axis,
+        decltype(V{} < V{}) const &shock) const {
         if (surface_ == RiemannSolver::hllc) {
             using Face = EulerStateHLLC<V, D>;
-            return solveRiemannProblem(Face(left), Face(right), axis);
+            return solveRiemannProblem(Face(left), Face(right), axis, shock);
         }
         return solveRiemannProblem(left, right, axis);
     }
@@ -357,6 +412,7 @@ private:
     void cacheSurfaces() {
         forEachSimd<double>(box_, [&]<typename V>(auto const &point) {
             auto const p = position(point);
+            auto const shocks = faceShocks<V>(p, 1);
             Correction::forEachLine([&](int axis, int start, int stride) {
                 int const end = start + (N - 1) * stride;
                 for (int t = 0; t < N; ++t) {
@@ -367,7 +423,7 @@ private:
                     }
                     auto const left = read<V>(q, p.base + end * fields * cells_);
                     write(surfaces_[axis], p.base + (start + t * stride) * fields * cells_,
-                        surfaceFlux(left, right, axis));
+                        surfaceFlux(left, right, axis, shocks[axis]));
                 }
             });
         });
@@ -386,6 +442,8 @@ private:
     template <typename V, bool ader, bool interval>
     void predict(Grid const &input, Position const &p, double dt, int stage, Statistics &trial) {
         auto const u = loadElement<V>(input, p.base);
+        auto const minus = faceShocks<V>(p, -1);
+        auto const plus = faceShocks<V>(p, 1);
         Element<V> rate{};
         Correction::forEachLine([&](int axis, int start, int stride) {
             int const end = start + (N - 1) * stride;
@@ -399,8 +457,8 @@ private:
                     }
                     auto const local =
                         ader ? read<V>(grid, p.base + here * fields * cells_) : u[here];
-                    return side < 0 ? surfaceFlux(neighbor, local, axis) :
-                                      surfaceFlux(local, neighbor, axis);
+                    return side < 0 ? surfaceFlux(neighbor, local, axis, minus[axis]) :
+                                      surfaceFlux(local, neighbor, axis, plus[axis]);
                 };
                 if constexpr (interval) {
                     return intervalAverage<V>([&](int t) {
@@ -446,6 +504,7 @@ private:
         static_assert(Correction::kInternalFaces <= (N - 1) * nodes);
         forEachSimd<double>(box_, [&]<typename V>(auto const &point) {
             auto const p = position(point);
+            auto const shocks = faceShocks<V>(p, 1);
             int face = 0;
             Correction::forEachLine([&](int axis, int start, int stride) {
                 int const end = start + (N - 1) * stride;
@@ -454,8 +513,8 @@ private:
                     for (int f = 0; f < fields; ++f) {
                         neighbor[f] = adjacent<V>(slice, p, axis, 1, start, f);
                     }
-                    return surfaceFlux(
-                        read<V>(slice, p.base + end * fields * cells_), neighbor, axis);
+                    return surfaceFlux(read<V>(slice, p.base + end * fields * cells_),
+                        neighbor, axis, shocks[axis]);
                 });
                 write(predicted_, p.base + face++ * fields * cells_, average);
             });

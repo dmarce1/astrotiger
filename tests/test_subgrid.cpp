@@ -51,6 +51,59 @@ TEST(Subgrid, CellCentersSpanTheDomain) {
     EXPECT_EQ(count, kWidth * kWidth);
 }
 
+// Stationary normal shock adapted from Simon & Mandal (2018), section 5.
+// An even number of rows supports the undiluted odd-even mode.
+TEST(Subgrid, HllcDampsPerturbationsAlongStrongShocks) {
+    constexpr int width = 12;
+    using Gas = EulerStateHLLC<double, 2>;
+    constexpr double gamma = Gas::kGamma;
+    for (double const mach : {7.0, 20.0}) {
+        double const p0 = 1 / (gamma * mach * mach);
+        double const downstreamSpeed = (gamma - 1 + 2 / (mach * mach)) / (gamma + 1);
+        for (int axis : {0, 1}) {
+            SCOPED_TRACE(testing::Message() << "Mach " << mach << ", axis " << axis);
+            HyperSubgrid<double, 2, width, 1, Rk1Stage1<double>, EulerStateHLLC> grid;
+            grid.initialize([&](auto const& x) {
+                int const i = int(width * x[axis]);
+                int const j = int(width * x[1 - axis]);
+                double const v = i < width / 2 ? 1.0 : downstreamSpeed;
+                double const internal = (p0 + (1 - v)) * Gas::kInverseGammaMinusOne;
+                double const perturbation = i == width / 2 ? (j % 2 ? 1e-7 : -1e-7) : 0;
+                double const rho = 1 / v + perturbation;
+                Gas u;
+                u.setDensity(rho);
+                u.setMomentum(axis, rho * v);
+                u.setEnergy(internal + 0.5 * rho * v * v);
+                u.setTau(Gas::entropyTracer(internal));
+                return u;
+            });
+            auto const index = [axis](int i, int j) {
+                return axis == 0 ? i * width + j : j * width + i;
+            };
+            for (int step = 0; step < 1200; ++step) {
+                grid.beginStep();
+                auto& delta = grid.subStep(0.2 / width, 0);
+                // Freeze the end columns as inflow/outflow ghost states.
+                // The transverse direction retains the production periodic seam.
+                for (auto& field : delta) {
+                    for (int j = 0; j < width; ++j) {
+                        field[0][index(0, j)] = field[0][index(width - 1, j)] = 0;
+                    }
+                }
+                grid.endStep();
+            }
+            auto const& rho = grid.state().getDensity()[0];
+            EXPECT_LT(rho[index(2, 0)], 1.1);
+            EXPECT_GT(rho[index(width - 3, 0)], 3.0);
+            for (int i = 1; i < width - 1; ++i) {
+                for (int j = 1; j < width; ++j) {
+                    ASSERT_NEAR(rho[index(i, j)], rho[index(i, 0)], 1e-9);
+                }
+            }
+        }
+    }
+}
+
 template <int dimensions, int order, typename T = double, Degree degree = Degree::total>
 void checkUniformStep() {
     using Mesh = Grid<dimensions, order, T, degree>;
