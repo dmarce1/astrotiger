@@ -302,17 +302,103 @@ void check(U const &u, char const *where) {
     throw std::domain_error(where);
 }
 // The potential is fixed for this stage. Only gas energy may change.
-// A passing element keeps the original update bit for bit.
+// The optional face exchange runs only on a locally infeasible budget.
+enum class HeatPhase { predictor, work, mixing };
 struct InsufficientHeat : std::domain_error {
-    InsufficientHeat()
-      : std::domain_error("insufficient element thermal energy") {}
+    HeatPhase phase;
+    explicit InsufficientHeat(HeatPhase p)
+      : std::domain_error("insufficient thermal energy")
+      , phase(p) {}
 };
 enum class EnergyPolicy { original, quadratic, positive };
 struct EnergyAudit {
     long long blocks = 0, deficits = 0, nonpositive = 0;
     long double moved = 0, imbalance = 0;
+    long long exchanges = 0, rejected = 0;
+    long double shared = 0, unmatched = 0;
     double minThermal = std::numeric_limits<double>::infinity();
     double minFraction = 1, maxDeficitDensity = 0;
+};
+// A stage that changes only energy can share heat with the six face
+// neighbors. Delay this until all candidate states and reserves exist,
+// including when the RK output aliases the second input.
+struct HeatExchange {
+    struct Request {
+        int base;
+        long double balance;
+    };
+    Values *reserve;
+    std::vector<Request> pending;
+    explicit HeatExchange(Values *scratch)
+      : reserve(scratch) {}
+
+    void settle(Mesh const &m, Gas &gas, EnergyAudit &audit, HeatPhase phase) const {
+        for (auto const &request : pending) {
+            long double const debt = request.balance;
+            auto visit = [&](auto f) {
+                for (int a = 0; a < 3; ++a)
+                    for (int sign : {-1, 1}) {
+                        int const b = m.neighbor(request.base / N, a, sign);
+                        if (b < 0)
+                            continue;
+                        for (int i = b * N; i < (b + 1) * N; ++i)
+                            if (gas[i][rho])
+                                f(gas[i], (*reserve)[i], m.geo[i].w);
+                    }
+            };
+            // Consume only slack left after local repairs and earlier requests.
+            // For surplus from a dry element, cap heating to 10% of current heat.
+            auto slack = [&](U const &u, double lower) -> long double {
+                return debt > 0 ? static_cast<long double>(u[E]) - lower :
+                                  0.1L * u.energyResidual(1 / u[rho]);
+            };
+            long double room = 0;
+            visit([&](U const &u, double lower, long double w) { room += w * slack(u, lower); });
+            if (!(room >= std::abs(debt)) || !std::isfinite(room))
+                throw InsufficientHeat{phase};
+            long double const fraction = debt / room;
+            long double residual = debt;
+            auto record = [&](U const &u) {
+                check(u, "neighbor heat exchange");
+                double const heat = u.energyResidual(1 / u[rho]);
+                audit.minThermal = std::min(audit.minThermal, heat);
+                audit.minFraction = std::min(audit.minFraction, heat / u[E]);
+            };
+            visit([&](U &u, double lower, long double w) {
+                double const old = u[E];
+                u[E] = std::max(lower, double(old - fraction * slack(u, lower)));
+                residual += w * (static_cast<long double>(u[E]) - old);
+                record(u);
+            });
+            // Roundoff in a dense donor may exceed the entire request.
+            // Try to settle the remainder on a single, better resolved node.
+            U *best = nullptr;
+            long double error = std::abs(residual), change = 0;
+            double value = 0;
+            if (residual != 0)
+                visit([&](U &u, double lower, long double w) {
+                    double const trial = double(u[E] - residual / w);
+                    if (trial < lower || trial > u[E] + 0.1 * u.energyResidual(1 / u[rho]))
+                        return;
+                    long double const delta = w * (static_cast<long double>(trial) - u[E]);
+                    if (std::abs(residual + delta) < error) {
+                        best = &u;
+                        value = trial;
+                        change = delta;
+                        error = std::abs(residual + delta);
+                    }
+                });
+            if (best) {
+                (*best)[E] = value;
+                residual += change;
+                record(*best);
+            }
+            ++audit.exchanges;
+            audit.shared += std::abs(debt);
+            audit.unmatched += std::abs(residual);
+            audit.imbalance += std::abs(residual);
+        }
+    }
 };
 struct WorkBudget {
     std::array<double, N> floor;
@@ -355,7 +441,11 @@ struct WorkBudget {
             audit.nonpositive += u.energyResidual(1 / u[rho]) <= 0;
         }
     }
-    void finish(Mesh const &m, Gas &gas, int base, EnergyAudit &audit) const {
+    void finish(Mesh const &m, Gas &gas, int base, EnergyAudit &audit,
+        HeatPhase phase = HeatPhase::predictor, HeatExchange *exchange = nullptr) const {
+        bool const share = exchange && exchange->reserve;
+        if (share)
+            std::copy(floor.begin(), floor.end(), exchange->reserve->begin() + base);
         if (needed) {
             ++audit.blocks;
             long double need = 0, room = 0, mass = 0;
@@ -369,13 +459,16 @@ struct WorkBudget {
                     room += available;
                 mass += w * u[rho];
             }
-            if (need > room || (need < 0 && !mass))
-                throw InsufficientHeat{};
+            bool const borrow = need > room || (need < 0 && !mass);
+            if (borrow && !share)
+                throw InsufficientHeat{phase};
             long double balance = 0, received = 0;
             for (int j = 0; j < N; ++j) {
                 auto &u = gas[base + j];
                 double const start = u[E];
-                if (!u[rho])
+                if (borrow)
+                    u[E] = floor[j];
+                else if (!u[rho])
                     u[E] = 0;
                 else {
                     long double const margin =
@@ -393,7 +486,7 @@ struct WorkBudget {
             // If proportional debits round away, apply the remaining debit
             // where the rounded result leaves the smallest mismatch. Bound
             // any relative increase to avoid heating a trace of gas.
-            if (balance != 0) {
+            if (balance != 0 && !borrow) {
                 int best = -1;
                 long double error = std::abs(balance), change = 0;
                 double value = 0;
@@ -420,7 +513,10 @@ struct WorkBudget {
                 }
             }
             audit.moved += received;
-            audit.imbalance += std::abs(balance);
+            if (borrow && balance != 0)
+                exchange->pending.push_back({base, balance});
+            else
+                audit.imbalance += std::abs(balance);
         }
         for (int j = 0; j < N; ++j) {
             auto const &u = gas[base + j];
@@ -465,7 +561,7 @@ struct Patch {
 struct Run {
     Mesh &m;
     bool hllc, balanced, allFV;
-    bool conserveMomentum = false;
+    bool conserveMomentum = false, neighborHeat = false;
     Transport transport = Transport::original;
     std::vector<Surface> surface;
     EnergyPolicy policy = EnergyPolicy::positive;
@@ -882,6 +978,8 @@ struct Run {
             transportMass(s, out, sum);
         }
         m.field(out);
+        // The density limiter is done. Reuse its scratch space for the reserves.
+        HeatExchange exchange(neighborHeat ? &predicted : nullptr);
         for (int base = 0; base < m.n; base += N) {
             WorkBudget budget;
             for (int j = 0; j < N; ++j) {
@@ -896,14 +994,16 @@ struct Run {
                 }
             }
             if (policy != EnergyPolicy::original)
-                budget.finish(m, out.u, base, stats.work);
+                budget.finish(m, out.u, base, stats.work, HeatPhase::work, &exchange);
         }
+        exchange.settle(m, out.u, stats.work, HeatPhase::work);
         for (int d = 0; d < 3; ++d)
             out.escaped[d] = s.escaped[d] + boundary[d];
         if (conserveMomentum)
             project(s, out, boundary);
     }
     void mix(State const &a, State const &b, double t, State &out) {
+        HeatExchange exchange(neighborHeat ? &predicted : nullptr);
         for (int d = 0; d < 3; ++d)
             out.escaped[d] = a.escaped[d] + t * (b.escaped[d] - a.escaped[d]);
         for (int base = 0; base < m.n; base += N) {
@@ -926,8 +1026,9 @@ struct Run {
                     out.g[i][d] = a.g[i][d] + t * (b.g[i][d] - a.g[i][d]);
             }
             if (policy != EnergyPolicy::original)
-                budget.finish(m, out.u, base, stats.mixing);
+                budget.finish(m, out.u, base, stats.mixing, HeatPhase::mixing, &exchange);
         }
+        exchange.settle(m, out.u, stats.mixing, HeatPhase::mixing);
     }
     void advance(State &s, double dt, State &a, State &b, State &anchor, int level = 0) {
         Stats const saved = stats;
@@ -948,7 +1049,13 @@ struct Run {
                 throw;
             stats = saved;
             ++stats.retries;
-            stats.shortfalls += dynamic_cast<InsufficientHeat const *>(&error) != nullptr;
+            if (auto const *e = dynamic_cast<InsufficientHeat const *>(&error)) {
+                ++stats.shortfalls;
+                auto &audit = e->phase == HeatPhase::mixing ? stats.mixing :
+                    e->phase == HeatPhase::work             ? stats.work :
+                                                              stats.transport;
+                ++audit.rejected;
+            }
             advance(s, 0.5 * dt, a, b, anchor, level + 1);
             advance(s, 0.5 * dt, a, b, anchor, level + 1);
         }
@@ -1077,9 +1184,10 @@ struct TranslationError {
 }    // namespace
 int main(int argc, char **argv) try {
     if (argc < 7 || argc > 10)
-        throw std::invalid_argument("Expected LLF|HLLC elements discrete|continuum|kick|boost "
-                                    "wb|raw|fv dyn_times CFL [positive|quadratic|original] "
-                                    "[momentum|unprojected] [directed|local|pooled|original]");
+        throw std::invalid_argument(
+            "Expected LLF|HLLC elements discrete|continuum|kick|boost "
+            "wb|raw|fv dyn_times CFL [neighbor|positive|quadratic|original] "
+            "[momentum|unprojected] [directed|local|pooled|original]");
     std::string const flux = argv[1], initial = argv[3], mode = argv[4];
     int const M = std::stoi(argv[2]);
     double const duration = std::stod(argv[5]), cfl = std::stod(argv[6]);
@@ -1092,7 +1200,8 @@ int main(int argc, char **argv) try {
     // Use raw thermal pressure consistently in both the lift and the Riemann solver.
     globalOptions.dualEnergyPressureSwitch = 0;
     std::string const policy = argc >= 8 ? argv[7] : "positive";
-    if (policy != "positive" && policy != "original" && policy != "quadratic")
+    if (policy != "neighbor" && policy != "positive" && policy != "original" &&
+        policy != "quadratic")
         throw std::invalid_argument("Invalid work policy");
     std::string const momentum = argc >= 9 ? argv[8] : "unprojected";
     if (momentum != "momentum" && momentum != "unprojected")
@@ -1131,9 +1240,10 @@ int main(int argc, char **argv) try {
         transport == "pooled"               ? Transport::pooled :
                                               Transport::original;
     run.conserveMomentum = momentum == "momentum";
-    run.policy = policy == "positive" ? EnergyPolicy::positive :
-        policy == "quadratic"         ? EnergyPolicy::quadratic :
-                                        EnergyPolicy::original;
+    run.neighborHeat = policy == "neighbor";
+    run.policy = run.neighborHeat || policy == "positive" ? EnergyPolicy::positive :
+        policy == "quadratic"                             ? EnergyPolicy::quadratic :
+                                                            EnergyPolicy::original;
     std::cout << std::scientific << std::setprecision(12)
               << "flux,M,initial,mode,duration,cfl,step,t_dyn,tdyn,dt,initial_mass,initial_edge,"
                  "initial_wet,initial_gap,edge,wet";
@@ -1147,10 +1257,13 @@ int main(int argc, char **argv) try {
         for (auto name : {"blocks", "deficits", "nonpositive", "moved", "imbalance", "min_thermal",
                  "min_fraction", "max_deficit_density"})
             std::cout << ',' << prefix << name;
-    std::cout << ",shortfalls,momentum,peak_balance,peak_escaped,now_balance,now_escaped,"
-                 "peak_stage_defect,peak_usage,project_min_thermal,project_min_fraction,dpx,dpy,"
-                 "dpz,out_x,out_y,out_z,scheme,fv_gap,dg_gap,remaining,delivered,usage,moved_mass,"
-                 "transfer_min_heat,lag,lag_relative,comoving_l1,reference_dm,velocity_rms\n";
+    std::cout
+        << ",shortfalls,momentum,peak_balance,peak_escaped,now_balance,now_escaped,"
+           "peak_stage_defect,peak_usage,project_min_thermal,project_min_fraction,dpx,dpy,"
+           "dpz,out_x,out_y,out_z,scheme,fv_gap,dg_gap,remaining,delivered,usage,moved_mass,"
+           "transfer_min_heat,lag,lag_relative,comoving_l1,reference_dm,velocity_rms,"
+           "transport_rejects,work_rejects,mix_rejects,work_exchanges,work_shared,work_unmatched,"
+           "mix_exchanges,mix_shared,mix_unmatched\n";
     Metrics peak;
     for (int step = 1; step <= steps; ++step) {
         try {
@@ -1217,6 +1330,11 @@ int main(int argc, char **argv) try {
                       << std::sqrt(error.velocity2 / t.mass);
         } else
             std::cout << ",,,,,";
+        std::cout << ',' << z.transport.rejected << ',' << z.work.rejected << ','
+                  << z.mixing.rejected;
+        for (auto const *p : {&z.work, &z.mixing})
+            std::cout << ',' << p->exchanges << ',' << p->shared / std::abs(init.etot) << ','
+                      << p->unmatched / std::abs(init.etot);
         std::cout << '\n';
     }
     return 0;
