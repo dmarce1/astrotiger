@@ -49,7 +49,13 @@ U gas(double h) {
     }
     return u;
 }
+using Impulse = std::array<long double, 3>;
+long double magnitude(Impulse const &x) {
+    return std::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+}
 struct State {
+    // Integrated physical impulse leaving the box. Mix with the gas in RK.
+    Impulse escaped{};
     Gas u;
     Values phi;
     std::vector<V> g;
@@ -428,7 +434,12 @@ struct WorkBudget {
     }
 };
 
+struct MomentumAudit {
+    long double peakDefect = 0, peakUsage = 0;
+    double minThermal = std::numeric_limits<double>::infinity(), minFraction = 1;
+};
 struct Stats {
+    MomentumAudit momentum;
     EnergyAudit work, mixing, transport;
     long long shortfalls = 0;
     long long stages = 0, retries = 0, limited = 0, cuts = 0, interior = 0, surface = 0, active = 0;
@@ -440,6 +451,7 @@ struct Patch {
 struct Run {
     Mesh &m;
     bool hllc, balanced, allFV;
+    bool conserveMomentum = false;
     EnergyPolicy policy = EnergyPolicy::positive;
     std::array<double, 4> invWidth;
     std::vector<Patch> patches;
@@ -483,7 +495,7 @@ struct Run {
     }
     // In dry and near-surface elements use FV with hydrostatic pressure
     // corrections on each side. The live state chooses the treatment every stage.
-    void predictor(State const &s, State &out, int b, double dt) {
+    void predictor(State const &s, State &out, int b, double dt, Impulse &boundary) {
         int const base = N * b;
         double lo = std::numeric_limits<double>::max(), hi = 0;
         for (int i = base; i < base + N; ++i) {
@@ -517,6 +529,13 @@ struct Run {
                         s.u[end][rho])))
                 return;
             U left = riemann(l, s.u[first], a, true);
+            // Count the actual open-boundary flux before subtracting hydrostatic
+            // pressure. The normal sets the sign of all three components.
+            if (minus < 0) {
+                double const area = m.geo[first].w * invWidth[0];
+                for (int d = 0; d < 3; ++d)
+                    boundary[d] -= dt * area * left[d];
+            }
             left[a] -= referenceP(first);
             left[E] += s.phi[first] * left[rho];
             std::array<U, 4> flux{}, pot{}, gflux{};
@@ -538,6 +557,11 @@ struct Run {
                 U right, next;
                 if (j == 3) {
                     right = riemann(s.u[end], r, a, true);
+                    if (plus < 0) {
+                        double const area = m.geo[end].w * invWidth[3];
+                        for (int d = 0; d < 3; ++d)
+                            boundary[d] += dt * area * right[d];
+                    }
                     right[a] -= referenceP(end);
                     right[E] += s.phi[end] * right[rho];
                 } else if (dg) {
@@ -643,12 +667,59 @@ struct Run {
         for (int j = 0; j < N; ++j)
             out.u[base + j] += lambda * delta[j];
     }
+    // Correct only the net internal impulse. No assumption about a star,
+    // its velocity, or the direction of the motion enters this projection.
+    void project(State const &s, State &out, Impulse defect) {
+        auto &audit = stats.momentum;
+        long double capacity = 0;
+        // The density limiter has finished using this workspace.
+        auto &slack = predicted;
+        for (int i = 0; i < m.n; ++i) {
+            auto const &u = out.u[i];
+            auto const &v = s.u[i];
+            if (!u[rho] && !v[rho])
+                continue;
+            long double const w = m.geo[i].w;
+            for (int d = 0; d < 3; ++d)
+                defect[d] += w * (static_cast<long double>(u[d]) - v[d]);
+            if (!u[rho])
+                continue;
+            // A ball of radius 0.9 I / sqrt(2 E / rho) around m is contained
+            // in |m'|^2 <= 2 rho (E - 0.1 I). Cold nodes get less impulse.
+            double const internal = u.energyResidual(1 / u[rho]);
+            slack[i] = 0.9 * internal * std::sqrt(0.5 * u[rho] / u[E]);
+            capacity += w * slack[i];
+        }
+        long double const size = magnitude(defect);
+        if (!(size <= capacity && std::isfinite(capacity)))
+            throw std::domain_error("insufficient momentum capacity");
+        audit.peakDefect = std::max(audit.peakDefect, size);
+        if (capacity == 0)
+            return;
+        audit.peakUsage = std::max(audit.peakUsage, size / capacity);
+        V direction{};
+        for (int d = 0; d < 3; ++d)
+            direction[d] = double(-defect[d] / capacity);
+        for (int i = 0; i < m.n; ++i) {
+            auto &u = out.u[i];
+            if (!u[rho])
+                continue;
+            for (int d = 0; d < 3; ++d)
+                u[d] += slack[i] * direction[d];
+            double const heat = u.energyResidual(1 / u[rho]);
+            if (!(heat > 0))
+                throw std::domain_error("momentum projection");
+            audit.minThermal = std::min(audit.minThermal, heat);
+            audit.minFraction = std::min(audit.minFraction, heat / u[E]);
+        }
+    }
     void fe(State const &s, State &out, double dt) {
         ++stats.stages;
         patches.clear();
         out.u = s.u;
+        Impulse boundary{};
         for (int b = 0; b < m.cells; ++b)
-            predictor(s, out, b, dt);
+            predictor(s, out, b, dt, boundary);
         for (auto const &p : patches)
             correct(s, out, p, dt);
         m.field(out);
@@ -668,8 +739,14 @@ struct Run {
             if (policy != EnergyPolicy::original)
                 budget.finish(m, out.u, base, stats.work);
         }
+        for (int d = 0; d < 3; ++d)
+            out.escaped[d] = s.escaped[d] + boundary[d];
+        if (conserveMomentum)
+            project(s, out, boundary);
     }
     void mix(State const &a, State const &b, double t, State &out) {
+        for (int d = 0; d < 3; ++d)
+            out.escaped[d] = a.escaped[d] + t * (b.escaped[d] - a.escaped[d]);
         for (int base = 0; base < m.n; base += N) {
             WorkBudget budget;
             for (int j = 0; j < N; ++j) {
@@ -747,6 +824,7 @@ struct Totals {
     }
 };
 struct Metrics {
+    long double balance = 0, escaped = 0;
     double drho = 0, dp = 0, v = 0, mach = 0, center = 0, dm = 0, de = 0, dphi = 0, external = 0,
            drms = 0, ke = 0, com = 0, mom = 0, vAll = 0, edgeShift = 0, changeL1 = 0;
     void update(
@@ -777,12 +855,16 @@ struct Metrics {
             drms, double(std::abs(std::sqrt((now.r2 / now.mass) / (init.r2 / init.mass)) - 1)));
         ke = std::max(ke, double(now.ke / std::abs(init.etot)));
         V dx{}, dP{};
+        Impulse error{};
         for (int a = 0; a < 3; ++a) {
             dx[a] = double(now.com[a] / now.mass - init.com[a] / init.mass);
             dP[a] = double((now.p[a] - init.p[a]) / init.mass);
+            error[a] = now.p[a] - init.p[a] + s.escaped[a] - ref.escaped[a];
         }
         com = std::max(com, std::sqrt(norm2(dx)));
         mom = std::max(mom, std::sqrt(norm2(dP)));
+        balance = std::max(balance, magnitude(error) / init.mass);
+        escaped = std::max(escaped, magnitude(s.escaped) / init.mass);
     }
     void print() const {
         for (auto z : {drho, dp, v, mach, center, dm, de, dphi, external, drms, ke, com, mom, vAll,
@@ -792,9 +874,10 @@ struct Metrics {
 };
 }    // namespace
 int main(int argc, char **argv) try {
-    if (argc != 7 && argc != 8)
-        throw std::invalid_argument("Expected LLF|HLLC elements discrete|continuum|kick|boost "
-                                    "wb|raw|fv dyn_times CFL [positive|quadratic|original]");
+    if (argc < 7 || argc > 9)
+        throw std::invalid_argument(
+            "Expected LLF|HLLC elements discrete|continuum|kick|boost "
+            "wb|raw|fv dyn_times CFL [positive|quadratic|original] [momentum|unprojected]");
     std::string const flux = argv[1], initial = argv[3], mode = argv[4];
     int const M = std::stoi(argv[2]);
     double const duration = std::stod(argv[5]), cfl = std::stod(argv[6]);
@@ -806,9 +889,12 @@ int main(int argc, char **argv) try {
         throw std::invalid_argument("Invalid arguments");
     // Use raw thermal pressure consistently in both the lift and the Riemann solver.
     globalOptions.dualEnergyPressureSwitch = 0;
-    std::string const policy = argc == 8 ? argv[7] : "positive";
+    std::string const policy = argc >= 8 ? argv[7] : "positive";
     if (policy != "positive" && policy != "original" && policy != "quadratic")
         throw std::invalid_argument("Invalid work policy");
+    std::string const momentum = argc == 9 ? argv[8] : "unprojected";
+    if (momentum != "momentum" && momentum != "unprojected")
+        throw std::invalid_argument("Invalid momentum policy");
     Mesh m(M);
     LaneEmden le;
     State s(m.n), a(m.n), b(m.n), anchor(m.n);
@@ -834,6 +920,7 @@ int main(int argc, char **argv) try {
     double const dt = tdyn / count;
     int const steps = int(std::ceil(duration * count));
     Run run(m, flux == "HLLC", mode != "raw", mode == "fv");
+    run.conserveMomentum = momentum == "momentum";
     run.policy = policy == "positive" ? EnergyPolicy::positive :
         policy == "quadratic"         ? EnergyPolicy::quadratic :
                                         EnergyPolicy::original;
@@ -850,7 +937,9 @@ int main(int argc, char **argv) try {
         for (auto name : {"blocks", "deficits", "nonpositive", "moved", "imbalance", "min_thermal",
                  "min_fraction", "max_deficit_density"})
             std::cout << ',' << prefix << name;
-    std::cout << ",shortfalls\n";
+    std::cout << ",shortfalls,momentum,peak_balance,peak_escaped,now_balance,now_escaped,"
+                 "peak_stage_defect,peak_usage,project_min_thermal,project_min_fraction,dpx,dpy,"
+                 "dpz,out_x,out_y,out_z\n";
     Metrics peak;
     for (int step = 1; step <= steps; ++step) {
         try {
@@ -889,7 +978,19 @@ int main(int argc, char **argv) try {
                 std::cout << ',';
             std::cout << ',' << q->maxDeficitDensity;
         }
-        std::cout << ',' << z.shortfalls << '\n';
+        std::cout << ',' << z.shortfalls << ',' << momentum << ',' << peak.balance << ','
+                  << peak.escaped << ',' << now.balance << ',' << now.escaped;
+        auto const &q = z.momentum;
+        if (run.conserveMomentum)
+            std::cout << ',' << q.peakDefect / init.mass << ',' << q.peakUsage << ','
+                      << q.minThermal << ',' << q.minFraction;
+        else
+            std::cout << ",,,,";
+        for (int d = 0; d < 3; ++d)
+            std::cout << ',' << (t.p[d] - init.p[d]) / init.mass;
+        for (auto x : s.escaped)
+            std::cout << ',' << x / init.mass;
+        std::cout << '\n';
     }
     return 0;
 } catch (std::exception const &e) {
