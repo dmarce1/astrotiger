@@ -2,11 +2,16 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <experimental/simd>
 #include <type_traits>
+
+#if defined(__AVX512F__)
+#include <immintrin.h>
+#endif
 
 #include "dg/dg_matrices.hpp"
 
@@ -37,19 +42,39 @@ inline constexpr auto coefficients = [] {
     return rows;
 }();
 
-template <typename T, size_t N>
-inline T dot(std::array<Scalar<T>, N> const& row, T const* x, int stride = 1) {
+// GCC 13 can split a native 512-bit SIMD fma into four 128-bit operations.
+template <typename T>
+inline T multiplyAdd(Scalar<T> a, T const& x, T const& y) {
+#if defined(__AVX512F__)
+    if constexpr (std::is_same_v<T, std::experimental::native_simd<double>> && sizeof(T) == 64) {
+        return std::bit_cast<T>(_mm512_fmadd_pd(
+            _mm512_set1_pd(a), std::bit_cast<__m512d>(x), std::bit_cast<__m512d>(y)));
+    } else if constexpr (std::is_same_v<T, std::experimental::native_simd<float>> &&
+        sizeof(T) == 64) {
+        return std::bit_cast<T>(
+            _mm512_fmadd_ps(_mm512_set1_ps(a), std::bit_cast<__m512>(x), std::bit_cast<__m512>(y)));
+    }
+#endif
     using std::fma;
-    T value = row[0] * x[0];
+    return fma(a, x, y);
+}
+
+template <bool zeroSum = false, typename T, size_t N>
+[[gnu::always_inline]] inline T dot(
+    std::array<Scalar<T>, N> const& row, T const* x, int stride = 1) {
+    // Strong derivative rows sum to zero. Subtract a common value to make
+    // the derivative of a constant exactly zero, including in the sensor.
+    T value = zeroSum ? T(0) : row[0] * x[0];
     for (int k = 1; k < int(N); ++k) {
-        value = fma(row[k], x[k * stride], value);
+        T const sample = zeroSum ? x[k * stride] - x[0] : x[k * stride];
+        value = multiplyAdd(row[k], sample, value);
     }
     return value;
 }
 
 // Copy before writing so the source and destination may share a prefix.
 // Changes of extent shift whole lines, never different offsets within a stride.
-template <auto const& matrix, typename T>
+template <auto const& matrix, bool zeroSum = false, typename T>
 inline void sweep(int blocks, int stride, T const* input, T* output) {
     constexpr int rows = matrix.size();
     constexpr int cols = matrix[0].size();
@@ -62,16 +87,17 @@ inline void sweep(int blocks, int stride, T const* input, T* output) {
                 line[k] = input[(b * cols + k) * stride + j];
             }
             for (int k = 0; k < rows; ++k) {
-                output[(b * rows + k) * stride + j] = dot(weights[k], line.data());
+                output[(b * rows + k) * stride + j] = dot<zeroSum>(weights[k], line.data());
             }
         }
     }
 }
 
-template <int D, int N, auto const& matrix, typename T>
+template <int D, int N, auto const& matrix, bool zeroSum = false, typename T>
 inline void axisSweep(dg::Axis axis, T const* input, T* output) {
     assert(axis >= 0 && axis < D);
-    sweep<matrix>(ipow(N, int(axis)), ipow(N, D - 1 - axis), input, output);
+    int const stride = N == 1 ? 1 : ipow(N, D - 1 - axis);
+    sweep<matrix, zeroSum>(ipow(N, D - 1) / stride, stride, input, output);
 }
 
 // The last axis is contiguous. After the first sweep the output is the workspace.

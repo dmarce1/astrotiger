@@ -23,7 +23,7 @@ struct Point {
     double weight;
 };
 
-// Closed forms for the Gauss–Legendre rules used by codegen (NIST DLMF 3.5(v)).
+// Closed forms for the Gauss–Legendre rules (NIST DLMF 3.5(v)).
 Point gaussPoint(int order, int i) {
     double const sign = 2 * i < order ? -1.0 : 1.0;
     if (order == 1) {
@@ -47,34 +47,40 @@ double legendre(int degree, double x, bool derivative) {
     return std::array{1.0, x, (3 * x * x - 1) / 2, (5 * x * x - 3) * x / 2}[degree];
 }
 
-// Enumerate weak compositions independently of codegen.
-template <int dimensions, int order>
-auto referenceModes() {
+// Enumerate weak compositions or the Cartesian product independently of
+// the kernel tables. A derivative shortens just the normal axis in the tensor space.
+template <int dimensions, int order, Degree degree>
+auto referenceModes(int const derivative = -1) {
     std::vector<std::array<int, dimensions>> modes;
     std::array<int, dimensions> powers{};
     auto const visit = [&](auto const& self, int const d, int const remaining) -> void {
         if (d == dimensions) {
-            if (remaining == 0) {
+            if (degree == Degree::tensor || remaining == 0) {
                 modes.push_back(powers);
             }
             return;
         }
-        for (int n = 0; n <= remaining; ++n) {
+        int const end = degree == Degree::tensor ? order - int(d == derivative) : remaining + 1;
+        for (int n = 0; n < end; ++n) {
             powers[d] = n;
             self(self, d + 1, remaining - n);
         }
     };
-    for (int total = 0; total < order; ++total) {
-        visit(visit, 0, total);
+    if constexpr (degree == Degree::tensor) {
+        visit(visit, 0, 0);
+    } else {
+        for (int total = 0; total < order - int(derivative >= 0); ++total) {
+            visit(visit, 0, total);
+        }
     }
     return modes;
 }
 
-template <int dimensions, int order>
+template <int dimensions, int order, Degree degree = Degree::total>
 struct Shape {
     static constexpr int kDim = dimensions;
     static constexpr int kOrder = order;
-    static constexpr Degree kDegree = Degree::total;
+    static constexpr Degree kDegree = degree;
 };
 
 template <typename Config>
@@ -113,13 +119,20 @@ public:
 struct ShapeName {
     template <typename Config>
     static std::string GetName(int) {
-        return "D" + std::to_string(Config::kDim) + "Order" + std::to_string(Config::kOrder);
+        return "D" + std::to_string(Config::kDim) + "Order" + std::to_string(Config::kOrder) +
+            (Config::kDegree == Degree::tensor ? "Tensor" : "");
     }
 };
 
+template <int dimensions, int order>
+using Tensor = Shape<dimensions, order, Degree::tensor>;
+
 using Shapes = testing::Types<Shape<1, 1>, Shape<1, 2>, Shape<1, 3>, Shape<1, 4>, Shape<2, 1>,
     Shape<2, 2>, Shape<2, 3>, Shape<2, 4>, Shape<3, 1>, Shape<3, 2>, Shape<3, 3>, Shape<3, 4>,
-    Shape<4, 1>, Shape<4, 2>, Shape<4, 3>, Shape<4, 4>>;
+    Shape<4, 1>, Shape<4, 2>, Shape<4, 3>, Shape<4, 4>, Tensor<1, 1>, Tensor<1, 2>, Tensor<1, 3>,
+    Tensor<1, 4>, Tensor<2, 1>, Tensor<2, 2>, Tensor<2, 3>, Tensor<2, 4>, Tensor<3, 1>,
+    Tensor<3, 2>, Tensor<3, 3>, Tensor<3, 4>, Tensor<4, 1>, Tensor<4, 2>, Tensor<4, 3>,
+    Tensor<4, 4>>;
 
 template <typename Scalar, size_t count>
 void compareLanes(auto transform) {
@@ -161,13 +174,13 @@ auto checkBuffer(std::array<T, size> const& input, auto const transform, auto co
     return expected;
 }
 
-template <Quadrature rule>
+template <Quadrature rule, Degree degree>
 void checkPointFace() {
     std::array<double, 1> data{3.25};
-    auto const& expanded = dgSynthesizeInPlace<double, 0, 4, rule>(data);
+    auto const& expanded = dgSynthesizeInPlace<double, 0, 4, rule, degree>(data);
     EXPECT_EQ(&expanded, &data);
     EXPECT_EQ(expanded[0], 3.25);
-    auto const& result = dgAnalyzeInPlace<double, 0, 4, rule>(data);
+    auto const& result = dgAnalyzeInPlace<double, 0, 4, rule, degree>(data);
     ASSERT_EQ(result.size(), 1);
     EXPECT_EQ(&result, &data);
     EXPECT_EQ(result[0], 3.25);

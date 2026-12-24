@@ -14,25 +14,17 @@ ctest --test-dir build --output-on-failure
 ctest --test-dir build -R '^Dg' --output-on-failure
 ```
 
-The solver, tests and benchmarks link the `dg_transforms` static library.
-The 16 main transform sources in `src/dg` each implement one concrete type
-and order for all four dimensions. For example, `dg_simd_double_4.cpp`
-contains order-4 kernels for native SIMD doubles. Four additional
-`dg_*_minimum.cpp` files implement the high-order Bernstein minima.
-The M1 limiter uses the generated line transforms and total-degree sweeps
-in `include/dg/dg_m1_kernels.hpp`. The compiler selects each native SIMD
-width for the build target.
-After editing `src/codegen.cpp`, run
-`cmake --build build --target generate_code` to refresh the sources and
-the declarations, tables and M1 kernels in `include/dg`, then rebuild.
+The DG operators are header-only C++23 templates. The solver, tests and
+benchmarks link the `dg_transforms` CMake interface target. The compiler
+instantiates the kernels in each consumer and selects its native SIMD width.
+The code uses [sum factorization](https://dealii.org/9.8.0/doxygen/deal.II/step_59.html)
+with compile-time one-dimensional matrices. Each square tensor transform uses
+one line of scratch space. Total-degree transforms retain compact
+slices in graded order. The strong nodal derivative subtracts a common
+line value before contraction to [preserve constant states](https://kar.kent.ac.uk/58496/1/4rectdiff.pdf#page=9).
 
-The generator rounds each coefficient and quadrature coordinate directly
-to its target scalar type. Scientific notation uses 8 digits after the
-decimal for `float` and 16 for `double`, giving 9 and 17 significant digits.
-
-The tests check total-degree kernels for orders 1–4 in one through four
-dimensions using independent Legendre polynomials and Gauss nodes, including
-mixed modes, weak derivatives, face traces, lifts,
+The DG tests cover total and tensor degree for orders 1–4 in one through
+four dimensions, including mixed modes, weak derivatives, traces, lifts,
 constant flux cancellation, basis conversions and Lobatto face indexing.
 The subgrid tests also exercise HPX boundary exchanges, limiting and
 Runge–Kutta stepping.
@@ -592,51 +584,31 @@ auto-vectorize both the scalar loop and the scalar cleanup in the comparison.
 
 ## DG operators
 
-Include `dg/dg_transforms.hpp` and link `dg_transforms` for dimensions
-`D = 1…4` and orders `N = 1…4`. Inputs and outputs use `std::array`.
-The supported types are `float`, `double`, `stdx::native_simd<float>`
-and `stdx::native_simd<double>`. The declarations define
-`namespace stdx = std::experimental;`. The types match `forEachSimd<S>` for
-each scalar `S`. Each lane holds one cell. An AVX2 build processes eight
-floats or four doubles per pack.
-All four axes use the same DG operators in 4D.
-The Euler solver still supports up to three spatial dimensions.
+Include [`dg/dg_transforms.hpp`](include/dg/dg_transforms.hpp) for modal
+transforms and [`dg/dg_nodal.hpp`](include/dg/dg_nodal.hpp) for collocated
+nodal operators. Order `N` means polynomial degree `N-1`. The test range is
+`D = 1…4` dimensions and `N = 1…4`. All axes use the same reference
+interval `[-1,1]`. The Euler solver supports up to three spatial dimensions.
 
-The generator emits only `Degree::total` kernels. Standalone DG transforms
-default to `Quadrature::gaussLegendre` and also support `Quadrature::gaussLobatto`.
-Analysis, synthesis and weak derivatives take both enums
-as `<T, D, N, rule, degree>`. Traces, lifts, basis changes and `DgModeTable`
-take `<T, D, N, degree>` because they are independent of quadrature.
-The free functions return a new array by default. The `InPlace` variants
-reuse a writable array and return it by reference. Volume and basis
-transforms also accept `Placement::inPlace` as the last template argument.
+Inputs and outputs use `std::array`. The scalar types are `float` and
+`double`. With `stdx::native_simd<float>` or `stdx::native_simd<double>`,
+each lane holds one cell. Here `stdx` aliases `std::experimental`.
+An AVX2 build processes eight floats or four doubles per pack.
 
-The compiled volume and basis kernels take a final function argument
-defaulting to `Placement::outOfPlace` for disjoint buffers. Pass
-`Placement::inPlace` when both arguments start at the same address and the
-output buffer has room for the full workspace. For example, 3D order-3
-Gauss analysis returns 10 modes in the total-degree space and needs 27
-slots when it reuses the input.
+### Modal operators
 
-```cpp
-using V = stdx::native_simd<double>;
-using Kernels = DgKernels<V, 3, 3>;
-std::array<V, kNodeSize<3, 3>> nodes{};
-std::array<V, kModeSize<3, 3>> modes;
-Kernels::analyze(nodes, modes);
-Kernels::analyze(nodes, nodes, Placement::inPlace);
-```
+Analysis, synthesis and weak derivatives take `<T,D,N,rule,degree>`.
+Traces, lifts and `DgModeTable` take `<T,D,N,degree>`. The defaults are
+`Quadrature::gaussLegendre` and `Degree::total`. The same modal operators
+also accept `Quadrature::gaussLobatto` where a quadrature rule is needed.
 
-The compiled `trace` and `lift` accept disjoint buffers or a shared prefix
-without a placement argument. A trace can write directly into the first
-face modes of a larger nodal buffer. A lift can read those modes from the
-start of its volume output. Offset overlaps are unsupported. The previous
-`dgTraceInverse` and `dgTraceInverseInPlace` names forward to the lift functions.
+| Degree | Retained powers | Storage order | Volume modes | Weak derivative entries per axis |
+| --- | --- | --- | ---: | ---: |
+| `Degree::total` | Sum of powers below `N` | Increasing total degree, then lexicographic | `binom(N+D-1,D)` | `binom(N+D-2,D)` |
+| `Degree::tensor` | Each power below `N` | Lexicographic, last axis fastest | `N^D` | `(N-1) N^(D-1)` |
 
-The Legendre basis retains products whose powers sum to less than `N`.
-Modes are ordered by increasing total degree, then lexicographically.
-There are `binom(N+D-1,D)` volume modes and `binom(N+D-2,D)` weak
-derivative entries per axis.
+For example, the order-2 tensor modes in 2D are `[1, y, x, xy]`.
+The total-degree space at that order contains `[1, y, x]`.
 
 The default calls below use total degree and Gauss–Legendre nodes.
 
@@ -665,13 +637,17 @@ static_assert(dg::face2sign(face) == -1);
 ```
 
 The weak derivative acts on the test function. Its compact result has
-`kDerivativeSize<D,N,degree>` entries and is empty at order 1.
-With `Table = DgModeTable<T,D,N,degree>`, entry `j` corresponds to
+`kDerivativeSize<D,N,degree>` entries and is empty at order 1. The tensor
+result has extent `N-1` on the differentiated axis and `N` on every other
+axis. With `Table = DgModeTable<T,D,N,degree>`, entry `j` corresponds to
 the lower powers `p` at volume index `Table::lowIndex(axis,j)`.
 `Table::pairs[axis][j]` gives the volume index `high` of `p + e_axis` and
 the limiter factor `slopeFactor = 1 / (2 * p[axis] + 1)`.
 `Table::directionCount[high]` counts nonzero powers for the limiter average.
 
+The free functions return a new array by default. For volume transforms
+and basis changes, the last template argument selects
+`Placement::outOfPlace` (default) or `Placement::inPlace`.
 The `InPlace` calls take a mutable `std::array` and return a reference to
 that same array. Bind the result with `auto&` or `auto const&` to avoid copying
 the whole array. The compact representation starts at index zero and uses
@@ -698,165 +674,101 @@ double const mean = modes[0];
 dgSynthesizeInPlace<double, 3, 4>(data);  // Overwrites the modes
 ```
 
-### In-place scheduling
-
-For Gauss–Legendre, the generator places even modes at the low end of each
-line and odd modes at the high end. Analysis folds each reflected Gauss pair using `r - l`
-and `fma(2, l, r - l)`. Each parity block has at most two rows. Saving one
-result until the second dot product finishes preserves the FMA order without
-factoring the block. Synthesis combines the even and odd contributions
-from the center out so a single odd mode survives to its last use. With one
-odd term the kernel fuses it into `E + O` and recovers the other node with
-`fma(2, E, -(E + O))`. This reconstruction can round differently from a
-direct difference.
-
-The volume kernels read one line before overwriting it, as in
-[Kronbichler and Kormann, §3.1](https://arxiv.org/pdf/1711.03590#page=11).
-The following schedules apply to total degree. In 3D the two inner passes
-run together on each plane up through order 3.
-Order-3 analysis and weak derivatives process the two outer planes before
-the center. Three intermediate values per plane stay in local variables
-because their slots lie outside the retained modes. A compiler barrier on
-the array limits how many results GCC keeps live across planes.
-
-At order 4 each inner pass gets its own loop so the compiler can reuse
-weights across planes. During order-4 synthesis in 3D, modes constant along the first
-axis are stored once in the last plane and consumed there last.
-
-In 4D, the second pass of synthesis works on one 3D slice at a time.
-The last two passes work on 2D planes within the same buffer, sharing a
-loop for lines of up to three entries. Analysis runs in reverse order.
-This extends the [tensor contractions used in higher-dimensional DG](https://arxiv.org/abs/2002.08110)
-without a second nodal array. For 4D order 4, the buffer holds 256 Gauss
-values or Bernstein coefficients. The compact layouts use 35 volume modes,
-20 modes per face and 15 weak derivative entries per axis.
-
-The first axis reads or writes graded order directly. The generator orders
-the lines to avoid overwriting unread inputs and saves individual values
-to break cycles. Trace writes in ascending mode order and lift in descending
-order. At 4D order 4, the generator keeps the eight-way face switch out of
-line so GCC can load the modes after selecting the face. This avoids spilling
-SIMD registers to the stack on AVX2. Out-of-place synthesis reads modes
-directly into the first pass and uses the output for subsequent passes.
-Out-of-place analysis and derivatives write the last pass directly into
-the compact result. For multiple axes, the intermediate buffer only needs
-space for the result of the first contraction.
+The lower-level `DgKernels` and `DgModalKernels` interfaces accept separate
+input and output buffers. For volume and basis transforms, pass
+`Placement::inPlace` as the final function argument when the buffers start
+at the same address. Trace and lift accept a shared prefix directly.
+Offset overlaps are unsupported. The names `dgTraceInverse` and
+`dgTraceInverseInPlace` forward to the lift functions.
 
 ### Basis changes
 
 | Call | Input | Output |
 | --- | --- | --- |
 | `dgLegendre2Bernstein<T,D,N>(modes)` | Volume modes | Tensor Bernstein control net |
-| `dgBernsteinMinimum<T,D,N>(modes)` | Total-degree volume modes | One minimum per cell |
+| `dgBernsteinMinimum<T,D,N>(modes)` | Volume modes | One minimum per cell |
 | `dgBernstein2Legendre<T,D,N>(net)` | Tensor Bernstein control net | Volume modes |
 | `dgLegendre2Taylor<T,D,N>(modes)` | Volume modes | Taylor coefficients |
 | `dgTaylor2Legendre<T,D,N>(coefficients)` | Taylor coefficients | Volume modes |
 
-For the basis conversions, append `InPlace` to transform the same array and return it
-by reference. Both in-place Bernstein directions use `kSquareSize<D,N>` slots.
-The Legendre coefficients occupy the first `kModeSize<D,N,degree>` slots.
-Taylor uses `kModeSize<D,N,degree>` slots in both directions.
+For conversions involving Legendre modes, the template parameters are
+`<T,D,N,degree,placement>`. Append `InPlace` to the function name or
+select `Placement::inPlace` to reuse the input. In-place Bernstein
+conversions use `kSquareSize<D,N> = N^D` slots. The Legendre coefficients
+occupy the first `kModeSize<D,N,degree>` slots. Taylor uses
+`kModeSize<D,N,degree>` slots in both directions.
 
-Bernstein uses the reference interval `[-1, +1]` in each coordinate.
+Bernstein uses the reference interval `[-1,1]` in each coordinate.
 For degree `n = N-1`, the basis is
 `B_i(x) = binom(n,i) ((1+x)/2)^i ((1-x)/2)^(n-i)`.
-Control points run in tensor order, last axis fastest. The inverse returns
-the L² projection onto total degree less than `N`. In 3D at order 4 this
-maps 64 controls to 20 modes.
-Codegen forms the [Legendre–Bernstein matrices](https://doi.org/10.1016/S0377-0427(00)00376-9)
-once per generated transform and uses [reflection symmetry](https://doi.org/10.1016/j.amc.2007.09.050)
-to split each line into even and odd parts.
+Control points run in tensor order, last axis fastest. With `Degree::tensor`
+the [Legendre–Bernstein transforms](https://www.sciencedirect.com/science/article/pii/S0377042700003769)
+are square and an arbitrary net round-trips up to roundoff. With
+`Degree::total`, the inverse returns the L² projection onto total degree
+less than `N`. In 3D at order 4 this retains 20 of the 64 tensor modes.
 
-Taylor uses powers of `t = (x+1)/2` on `[0, 1]` in each coordinate, with the
+Taylor uses powers of `t = (x+1)/2` on `[0,1]` in each coordinate, with the
 same modal ordering as Legendre. For a polynomial `p(x)`, the coefficient
-of `t^α` is `2^|α| (∂^α p)(−1,…,−1) / α!`. Codegen expands the
-[shifted Legendre polynomials](https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.sh_legendre.html)
-`P_k(2t−1)` and writes lower degrees before overwriting higher ones.
-At order 2 in 1D, the linear mode `x` has Bernstein coefficients `[-1, 1]`
-and Taylor coefficients `[-1, 2]`. Only order 1 is an identity for Taylor.
+of `t^α` is `2^|α| (∂^α p)(−1,…,−1) / α!`. At order 2 in 1D, the linear
+mode `x` has Bernstein coefficients `[-1, 1]` and Taylor coefficients
+`[-1, 2]`.
+
+### Piecewise constant subcells
+
+A subcell array holds the **averages** on `N` equal intervals per axis,
+last axis fastest. The array has `N^D` entries, even for total degree.
+For example, in 1D at order 3, `x²` has subcell averages
+`[13/27, 1/27, 13/27]`. Its value at the middle subcell center is zero.
+
+| Call | Input | Output |
+| --- | --- | --- |
+| `dgLegendre2Subcell<T,D,N,degree,placement>(modes)` | Legendre modes | Subcell averages |
+| `dgSubcell2Legendre<T,D,N,degree,placement>(means)` | Subcell averages | Legendre modes |
+| `dgBernstein2Subcell<T,D,N,placement>(net)` | Tensor Bernstein controls | Subcell averages |
+| `dgSubcell2Bernstein<T,D,N,placement>(means)` | Subcell averages | Tensor Bernstein controls |
+
+Each conversion also has an `InPlace` suffix form using `N^D` slots.
+For in-place total degree, only the Legendre prefix contains modes.
+Bernstein and subcell arrays always use the full tensor grid, so the
+direct conversions between them omit the degree argument.
+
+For a 1D basis function `φ_j`, the averaging matrix is
+`A[i,j] = (N/2) ∫[x_i,x_(i+1)] φ_j(x) dx`, with `x_i = −1 + 2i/N`.
+Reconstruction applies the inverse in each direction, as in
+[Markert, Gassner & Walch (2023), Eqs. 25–28](https://link.springer.com/article/10.1007/s42967-021-00120-x).
+The reconstructed tensor polynomial matches every supplied average.
+Use `Degree::tensor` for a round trip from arbitrary subcell data.
+The default `Degree::total` keeps only modes whose powers sum to less
+than `N`. This preserves the cell mean but can discard mixed modes.
+
+```cpp
+std::array<double, 4> means{1.0, 2.0, 3.0, 5.0};
+auto const modes = dgSubcell2Legendre<double, 2, 2, Degree::tensor>(means);
+auto const recovered = dgLegendre2Subcell<double, 2, 2, Degree::tensor>(modes);
+dgSubcell2BernsteinInPlace<double, 2, 2>(means);
+dgBernstein2SubcellInPlace<double, 2, 2>(means);
+```
 
 ### Minimum-only Bernstein kernels
 
-The total-degree polynomial has `binom(N+D-1,D)` modes. Every one of the
-`N^D` tensor Bernstein controls can be the unique minimum. The generated
-minimum kernels return one value per cell and never store the full net.
-Order 1 returns the input. At order 2 subtract the absolute value of each
-slope from the mean. For higher orders keep the target degree `N-1` on
-every axis, sharing constant lines and using the same FMAs as the full
-transform. By [Legendre reflection parity](https://doi.org/10.1016/j.amc.2007.09.050),
-the last sweep combines even and odd contributions as `e ± o`. Reduce
-each reflected pair directly to `e - abs(o)` and retain an unpaired
-center. Earlier sweeps need both signs because later transforms have
-signed coefficients.
-
-Each entry gives **final candidates / full controls** per scalar field.
-M1 checks the full set of vector controls. The order-1 DG limiter only
-checks the mean.
-
-| Order | 1D | 2D | 3D | 4D |
-| ---: | ---: | ---: | ---: | ---: |
-| 1 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 |
-| 2 | 1 / 2 | 1 / 4 | 1 / 8 | 1 / 16 |
-| 3 | 2 / 3 | 6 / 9 | 18 / 27 | 54 / 81 |
-| 4 | 2 / 4 | 8 / 16 | 32 / 64 | 128 / 256 |
-
-The [MrCharlie results](benchmark/results/bernstein_minimum_mrcharlie.csv)
-compare a disjoint transform plus reduction with the minimum-only kernel
-on the same 32 input arrays. Each result is the median of 11 samples,
-alternating execution order after warmup. Times are nanoseconds per cell,
-including division by the SIMD lane count. The benchmark verifies equality
-before timing. It measures the kernels alone on one Xeon Gold 5118 core,
-GCC 13.3, Release, native instructions and explicit FMA. On x86-64 GCC
-the SIMD minimum sources prefer 512-bit vectors where available.
-
-```sh
-cmake --build build --target bernstein_minimum_benchmark
-taskset -c 19 ./build/bernstein_minimum_benchmark > bernstein_minimum.csv
-```
+`dgBernsteinMinimum<T,D,N,degree>` reduces the tensor controls
+to one minimum per cell without storing the full net. Order 1 returns the
+mean. For total degree at order 2 the minimum equals the mean minus
+the sum of the absolute values of the linear coefficients. The [hydro limiter](#whole-cell-hydro-positivity)
+uses a separate reduction for each constrained scalar.
 
 ### Minimum theta kernels for M1
 
-After validating the mean, call `dgM1MinimumTheta<T,D,N>(read)`
+After validating the mean, call `dgM1MinimumTheta<T,D,N,degree>(read)`
 with a field and mode accessor. The result contains one retained fraction
 per cell and an interior flag for the whole SIMD pack. The flag is true
 when all controls pass with the energy margin `sqrt(epsilon) * mean(E)`.
 Order 1 has only the validated mean and skips the transform.
 
-For higher orders, both reflected controls must be tested. The smaller
-energy can occur on the side with the smaller flux magnitude. The last
-axis forms one energy and flux vector at a time, immediately tests the
-[cone condition](#whole-cell-m1-realizability), and updates the minimum.
-All `N^D` controls contribute without storing a `(D+1) * N^D` output array.
-This combines the [basis transform and pointwise work](https://www.netlib.org/utk/people/JackDongarra/PAPERS/icl-utk-1304-2019.pdf#page=12).
-Total-degree sweeps share constant terms and use shorter lines where
-higher modes are absent.
-
-The [MrCharlie measurements](benchmark/results/m1_theta_mrcharlie.csv)
-compare the full-net reduction at `c6c33fc` with the generated version.
-Each measurement includes mean validation and the first reduction.
-Rescaling, rechecking and the time integrator are excluded. The benchmark
-requires exact agreement on the minimum and interior flag before timing.
-Each run alternates the methods over 11 samples of batches of 32 packs.
-The CSV gives the median of three runs' medians per method, in nanoseconds
-per cell, on CPU 21 of a Xeon Gold 5118 (GCC 13.3, Release, native SIMD,
-explicit FMA). Smooth inputs pass the margin test. In the limiting
-profile a large linear flux mode forces every cell to limit at orders 2–4.
-At order 1 both profiles exercise only the mean check.
-
-For 3D total-degree elements with eight double-precision lanes, the
-measurements in ns/cell were
-
-| Order | Controls | Smooth, full | Smooth, streamed | Limiting, full | Limiting, streamed |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 1 | 0.53 | 0.55 | 0.53 | 0.56 |
-| 2 | 8 | 12.18 | 8.42 | 56.77 | 56.03 |
-| 3 | 27 | 69.44 | 46.53 | 152.85 | 155.39 |
-| 4 | 64 | 235.17 | 110.83 | 427.48 | 309.75 |
-
-```sh
-cmake --build build --target m1_theta_benchmark
-taskset -c 21 ./build/m1_theta_benchmark > m1_theta.csv
-```
+At higher orders the reduction streams each matched energy and flux vector
+directly into the [cone test](#whole-cell-m1-realizability). All `N^D`
+controls contribute without storing a `(D+1) * N^D` output array. Separate
+scalar minima could combine components from different control points.
 
 ### Gauss–Lobatto volume and faces
 
@@ -884,11 +796,90 @@ auto const& nodes = dgSynthesizeInPlace<double, 3, 4, kRule>(data);
 double const plusX = nodes[dgLobattoFaceIndex<3, 4>(1, 12)];
 ```
 
-Read face values before reusing the array for analysis. The generator
-uses signed sums for the endpoint factors `P_k(±1)`. On the five-node rule
-it evaluates the center node before overwriting its even inputs. In 3D the two
-inner passes use separate loops at widths four and five, reusing weights
-across planes. Modal trace and lift are independent of quadrature.
+Read face values before reusing the array for analysis. Modal trace and
+lift are independent of quadrature.
+
+### Collocated nodal operators
+
+`DgNodal<T,D,N,rule>` represents a tensor polynomial by its values at
+`N` nodes per axis, last axis fastest. The default is
+`Quadrature::gaussLegendre`. The collocated `Quadrature::gaussLobatto`
+rule also uses **N nodes**, including both endpoints for `N ≥ 2`.
+The modal Lobatto transforms above use **N+1 nodes**. At order 1 both
+collocated rules use the midpoint.
+The static `constexpr` arrays `nodes` and `weights` hold the 1D rule on
+`[-1,1]`.
+
+Let `D` denote the 1D nodal differentiation matrix in the following table,
+`W` the diagonal matrix of quadrature weights and `b` the vector of
+Lagrange polynomials evaluated at the specified endpoint. The
+[diagonal Lobatto mass](https://www.sciencedirect.com/science/article/abs/pii/S0021999114008201)
+uses quadrature, so it can differ from the exactly integrated mass matrix.
+
+| Static method | Result |
+| --- | --- |
+| `strongDerivative(axis, data)` | Values of the derivative, `D u` |
+| `weakDerivative(axis, data)` | Weak volume contribution, `W⁻¹ Dᵀ W u` |
+| `trace(face, data)` | Face nodal values, `bᵀ u` along the normal |
+| `lift(face, faceData)` | Unsigned lift, `W⁻¹ b` times the face data |
+| `mean(data)` | Tensor quadrature integral divided by the reference volume |
+| `mass(data)`, `inverseMass(data)` | Multiply or divide by the product of the quadrature weights |
+| `toLegendre(data)`, `fromLegendre(data)` | Convert between nodal values and tensor Legendre modes |
+| `toBernstein(data)`, `fromBernstein(data)` | Convert between nodal values and tensor Bernstein controls |
+| `toSubcell(data)`, `fromSubcell(data)` | Convert between nodal values and uniform subcell averages |
+
+Square transforms accept `<Placement::inPlace>` and return the same array
+by reference. For example, this reconstructs a linear polynomial from
+four uniform averages and differentiates it in place.
+
+```cpp
+#include <array>
+
+#include "dg/dg_nodal.hpp"
+
+double exampleSlope() {
+    using Nodal = DgNodal<double, 1, 4>;
+    std::array<double, 4> data{-0.75, -0.25, 0.25, 0.75};
+    Nodal::fromSubcell<Placement::inPlace>(data);
+    auto const& slope = Nodal::strongDerivative<Placement::inPlace>(0, data);
+    return slope[0];  // 1 up to roundoff
+}
+```
+
+### DG and finite-volume blending
+
+The following `DgNodal` methods supply the spatial operators for
+[Markert, Gassner & Walch, §§2.5–2.8 and Appendix A.3](https://link.springer.com/article/10.1007/s42967-021-00120-x).
+The paper uses Gauss–Legendre collocation. At order 4 the same averages
+support a cubic tensor polynomial on the element, linear tensor
+polynomials on its `2^D` children and piecewise constants on its `4^D`
+subcells. The paper’s order-8 example lies outside the tested range.
+
+| Static method | Result |
+| --- | --- |
+| `subcellTraces(axis, data)` | Values at all `N+1` normal interfaces averaged over each tangential subcell patch |
+| `projectedDerivative(axis, nodalFlux)` | Uniform subcell averages of the weak volume term |
+| `projectedLift(face, faceAverages)` | Uniform subcell averages of the unsigned lift reconstructed from face averages |
+| `fluxDifference(axis, interfaces)` | Raw high-face minus low-face flux for each subcell |
+| `variation(axis, data)` | Reference-cell quadrature of the absolute value of the directional derivative |
+| `rescale(data, mean, beta)` | In-place update `(1 - beta) * mean + beta * data` |
+
+Face arrays have `N^(D-1)` entries. The interface arrays returned by
+`subcellTraces` and consumed by `fluxDifference` have `(N+1) N^(D-1)`
+entries. The solver computes the numerical flux from the interface states.
+
+For a cell of physical width `h` along one axis, the DG contribution to
+the time derivative is `(2/h) * (projectedDerivative + lowLift - highLift)`.
+The finite-volume contribution is `-(N/h) * fluxDifference`. Both use
+**one shared numerical flux** at each common interface. The solver blends
+the two residuals in subcell averages at each Runge–Kutta stage
+(Eqs. 38–42).
+
+For the smoothness sensor, compare the variation of each unlimited
+primitive variable with the combined variation on the next finer level
+in the same coordinates (Eqs. 49–50). The solver chooses the blending
+weights and the admissible rescaling factor (Eqs. 30–34). The existing
+total-degree transport solver does not yet perform this blending.
 
 ## Characteristic jumps
 
@@ -922,7 +913,7 @@ still use the characteristic transforms. In both systems, `lower()` and
 
 ## Quadrature and SIMD in the transport solver
 
-`HyperSubgrid` uses total-degree modes and Gauss–Lobatto quadrature for
+`HyperSubgrid` defaults to total-degree modes and uses Gauss–Lobatto quadrature for
 both hydrodynamics and radiation. Initial conditions are projected at
 interior Gauss–Legendre points so that sampling a
 discontinuity on a cell face cannot bias the average. The scalar callback
@@ -975,81 +966,6 @@ the two Lobatto results was 2.56e-17 over 98,304 coefficients. These
 measurements apply to this periodic 2D problem on the four-field Euler
 solver at base commit `980dccf`.
 
-## DG buffer aliasing benchmark
-
-The [3D order-3 total-degree comparison](benchmark/results/dg_face_restrict_3900x.csv)
-varied only [GCC's `__restrict__`](https://gcc.gnu.org/onlinedocs/gcc/Restricted-Pointers.html)
-on the separate-buffer trace and lift. Each entry below is the median of
-four trials on CPU 11 of a Ryzen 9 3900X with GCC 15.2, AVX2, `-O3` and
-`-ffp-contract=off`. Trial order alternated. Each trial sums the six
-per-face medians in nanoseconds, with seven samples per face.
-
-| Type | Trace | Trace restricted | Lift | Lift restricted |
-| --- | ---: | ---: | ---: | ---: |
-| `float` | 12.95 | 13.74 | 16.61 | 21.29 |
-| `double` | 11.71 | 18.87 | 16.61 | 21.64 |
-| Native SIMD float | 16.76 | 18.50 | 19.44 | 24.28 |
-| Native SIMD double | 16.73 | 18.57 | 20.13 | 25.22 |
-
-With restricted references GCC hoisted all ten SIMD double loads ahead
-of the trace's face switch. It hoisted only one in the unrestricted version
-and folded several loads into the arithmetic. Both face operators now
-use unrestricted arguments.
-
-A [separate comparison](benchmark/results/dg_internal_restrict_3900x.csv)
-varied restricted references inside the disjoint volume and basis paths.
-It timed the 254 kernels whose assembly changed, covering 338 cases with
-individual derivative axes. Each case used six paired runs across two link
-orders. For 3D order-3 total-degree scalar float, restricting the disjoint
-path reduced median Lobatto synthesis time from 45.25 to 35.36 ns and
-Legendre-to-Bernstein time from 13.51 to 10.70 ns. The generator limits the
-qualifier to internal disjoint sweeps for synthesis and Legendre-to-Bernstein.
-These measurements are specific to this compiler, processor and workload.
-
-## DG coefficient benchmark
-
-On Sagan (Ryzen 9 3900X, GCC 15.2, AVX2), scalar `constexpr` coefficients
-gave the lowest median total time for each SIMD type. The alternative
-pre-broadcast each distinct coefficient once per source file into a
-file-scope `static` SIMD object qualified `const`. GCC 15.2's experimental
-SIMD broadcast constructor cannot be used in a constant expression.
-
-| SIMD type | Extra time with pre-broadcast coefficients |
-| --- | ---: |
-| `stdx::native_simd<float>` (8 lanes) | 33.5% |
-| `stdx::native_simd<double>` (4 lanes) | 12.4% |
-
-The [original measurements by order](benchmark/results/dg_constants_3900x.csv) covered
-696 in-place cases per pack, including both degrees, both quadratures,
-every axis and face, and basis changes. Each case times batches of fresh
-inputs over five windows and reports the median per call. Refills are
-excluded. The total sums one call per case, so larger transforms contribute
-more. The table uses the median of eight paired packed-to-scalar time ratios
-on logical CPU 11. Run order alternated and object link order varied between
-pairs. The original study also included three narrower pack widths.
-All 3,480 output checksums matched. The order-1 results varied with
-link order and showed no consistent advantage for either representation.
-
-The current `dg_constants_benchmark` covers only total-degree kernels. To compare
-the two representations without replacing the repository sources, run the following
-from the project root with a Release build. Each executable writes per-case
-timings and checksums for both native packs.
-
-```sh
-cmake --build build --target dg_codegen dg_constants_benchmark
-dir=$(mktemp -d)
-for mode in scalar packed; do
-    option=
-    if [ "$mode" = packed ]; then option=--packed-constants; fi
-    ./build/codegen --output-dir "$dir/$mode" $option
-    g++ -std=c++23 -march=native -O3 -DNDEBUG -ffp-contract=off \
-        -ffunction-sections -fdata-sections -Wl,--gc-sections \
-        -I"$dir/$mode/include" -Iinclude benchmark/dg_constants.cpp \
-        "$dir/$mode"/src/dg/dg_simd_*.cpp -o "$dir/$mode/bench"
-    taskset -c 11 "$dir/$mode/bench" > "$dir/$mode.csv"
-done
-```
-
 ## DG benchmark
 
 ```sh
@@ -1059,6 +975,7 @@ cmake --build build --target dg_benchmark
 ./build/dg_benchmark 3 4 simd_float     # one native SIMD pack per call
 ./build/dg_benchmark 3 4 simd_double in_place
 ./build/dg_benchmark 4 4 simd_double in_place new
+./build/dg_benchmark 4 4 simd_double in_place new tensor
 ```
 
 Use a Release build. The arguments are dimension, order and type. The type
@@ -1075,115 +992,1370 @@ time includes one pair of clock reads per eight calls, which can be
 significant for small orders. The default measures value-returning operators
 with a single input reused across calls.
 
-Append `new` to run the Bernstein, Taylor and Gauss–Lobatto operators.
-The benchmark accepts an optional trailing `total` for compatibility.
-The [1D–3D timings](benchmark/results/dg_transforms_3900x.csv) cover the `new`
-operators. The [4D timings](benchmark/results/dg_4d_3900x.csv) also include
-Gauss–Legendre, trace and lift. All files cover all four orders, all four
-types, every derivative axis and both calling conventions.
-The value-only `dgSynthesizeLobattoSeparateFaces` comparison computes the
-volume and also materializes every face using trace and lower-dimensional
-synthesis. Compare it with `dgSynthesizeLobatto`, which computes the same
-points once and leaves them in the volume array. Neither timing includes
-a subsequent flux calculation.
+Append `new` to time basis changes, subcell averages and Gauss–Lobatto
+quadrature. With `new tensor`, the benchmark also times both collocation
+rules, including the projected weak derivative on each axis.
+The final optional argument selects `total` (default) or `tensor`.
 
-The 2026-12-18 timings predate the move to compiled kernels.
-Those runs used one AMD Ryzen 9 3900X core (logical CPU 11),
-GCC 15.2, Release `-O3 -DNDEBUG -march=native`, and AVX2.
+### Face trace and lift on MrCharlie, 2026-12-24
 
-### Total degree
+The trace loop computes the first volume index once per line. A full
+line reads subsequent modes at the compile-time stride
+`order^(dimensions - 1 - axis)`. Compact lines use the existing graded
+index table. The loop still reads in forward order for shared storage
+and accumulates modes in the same order. No new buffers are needed.
+All polynomial degrees use the same template.
 
-The table gives median **ns per cell** in 3D with four double-precision
-cells per pack.
-The first six time columns use the in-place calls. The final two use the
-value-returning calls to compare a single Lobatto synthesis with a volume
-synthesis plus six separate face evaluations. Timing and call overhead
-dominate the identity transforms at order 1.
+This follows the normal-direction evaluation of tensor-product faces
+described by [Kronbichler and Kormann, p. 5](https://arxiv.org/pdf/1711.03590#page=5).
+The lift kernel is unchanged. Its timing in this executable is sensitive
+to compilation of surrounding code. The degree-zero trace also reduces
+to a load and a store. These short-loop timings are specific to this
+build and machine.
 
-| Order | Legendre → Bernstein | Bernstein → Legendre | Legendre → Taylor | Taylor → Legendre | Lobatto analysis | Lobatto synthesis | Single call | Separate faces |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 0.737 | 0.733 | 0.724 | 0.729 | 1.266 | 1.262 | 0.503 | 2.765 |
-| 2 | 1.540 | 1.987 | 1.363 | 1.366 | 3.653 | 2.563 | 2.577 | 9.104 |
-| 3 | 4.377 | 4.606 | 1.857 | 1.739 | 9.395 | 9.161 | 9.836 | 42.325 |
-| 4 | 12.111 | 12.555 | 3.746 | 3.109 | 20.349 | 20.033 | 20.056 | 70.672 |
+The [paired measurements](benchmark/results/dg_trace_lift_targets_mrcharlie.csv)
+compare the build before the separate-face Lobatto update below
+(`before_regression`), the starting templates including that update
+(`original`) and the fixed-stride trace (`tuned`). Each implementation ran
+12 times in 3D, twice in each of the six execution orders. Times are
+medians in ns per cell for separate output. Negative changes indicate
+less time. The six degree-zero faces were measured individually.
 
-The 4D sweep used the same CPU, compiler and SIMD double type. Times are
-median **ns per cell**. The first four columns of timings use in-place
-operators. The last two compare value-returning Lobatto synthesis with and
-without separate evaluation of all eight faces.
+| Layout | Degree | Operator | Earlier | Starting | Revised | vs starting | vs earlier | Wins vs starting |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Total | 0 | Trace, each of six faces | 0.0410 | 0.0810 | 0.0410 | -49.38% | 0.00% | 72/72 |
+| Total | 3 | Lift, face 2 | 0.8670 | 1.2130 | 0.8670 | -28.52% | 0.00% | 12/12 |
+| Tensor | 1 | Trace, face 5 | 0.3470 | 0.4460 | 0.2490 | -44.17% | -28.24% | 12/12 |
+| Tensor | 2 | Trace, face 5 | 0.7800 | 0.9530 | 0.8670 | -9.02% | +11.15% | 12/12 |
+| Tensor | 3 | Trace, face 5 | 2.0805 | 2.9900 | 2.0800 | -30.43% | -0.02% | 12/12 |
 
-| Order | Gauss analysis | Gauss synthesis | Lobatto analysis | Lobatto synthesis | Single call | Separate faces |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 0.727 | 0.727 | 1.492 | 1.746 | 1.012 | 6.978 |
-| 2 | 3.340 | 3.253 | 8.558 | 6.086 | 6.435 | 30.942 |
-| 3 | 16.553 | 12.047 | 39.595 | 43.221 | 36.655 | 191.040 |
-| 4 | 53.691 | 59.742 | 103.649 | 118.185 | 99.402 | 460.541 |
+All ten cases improved in every paired run. Nine matched or beat the
+earlier median. Degree-two tensor trace on face 5 recovered 0.0860 of
+the 0.1730 ns per cell lost in the previous change.
 
-At order 4, in-place Lobatto synthesis writes eight different 625-entry
-arrays per timed batch. Together they occupy 156.25 KiB. The value-returning
-benchmark can reuse one output location, so its timings reflect a different
-cache workload. The 4D basis changes below all use the in-place benchmark.
+The same paired runs include the other faces. At degree one, all six
+tensor trace medians improved. Some tensor lifts became slower. Face 5
+rose from 0.3470 to 0.6500 ns per cell at degree one (+87.32%) and
+from 1.1700 to 1.6040 at degree two (+37.09%). Degree-three tensor lift
+on face 3 rose from 3.7550 to 5.2005 (+38.50%). Degree-three tensor
+traces on faces 2 and 3 took 18.76% and 17.58% longer.
 
-| Order | Legendre → Bernstein | Bernstein → Legendre | Legendre → Taylor | Taylor → Legendre |
+#### Comparison with generated code
+
+The [separate-output](benchmark/results/dg_trace_lift_separate_mrcharlie.csv)
+and [in-place](benchmark/results/dg_trace_lift_in_place_mrcharlie.csv)
+measurements use the same 200 total-degree comparisons with generated
+kernels at `dcbde74`, counting each axis and face separately. Generated,
+starting and revised builds ran once in every order. A second cycle
+covered degree-one separate output, degree-two separate basic kernels
+and degree-three basic kernels in both placements. The basic group
+covers Gauss analysis, synthesis, derivative analysis, trace and lift.
+
+| Degree | Separate wins | In-place wins | Total wins |
+| ---: | ---: | ---: | ---: |
+| 0 | 21/21 | 20/20 | 41/41 |
+| 1 | 27/27 | 26/26 | 53/53 |
+| 2 | 27/27 | 26/26 | 53/53 |
+| 3 | 27/27 | 26/26 | 53/53 |
+
+All 200 medians beat generated code. The smallest lead was 4.41% for
+degree-one separate Gauss derivative analysis on axis 2 (0.4770 vs
+0.4990 ns per cell). All 96 trace and lift faces remained faster than
+generated. Degree-one separate trace on faces 2 and 5 stayed at 0.1460
+ns per cell. Lobatto synthesis with separate faces at degrees one through
+three stayed within 0.5% of the starting templates.
+
+Among the same 200 cases, 75 were faster than the starting templates,
+49 tied and 76 were slower. These 12 took over 5% longer. Each entry
+is a median in ns per cell, with changes relative to the starting build.
+
+| Placement | Degree | Operator | Generated | Starting | Revised | Change |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| Separate | 1 | Gauss synthesis | 3.7610 | 0.6500 | 0.7995 | +23.00% |
+| Separate | 1 | Trace, face 0 | 0.3650 | 0.1460 | 0.2030 | +39.04% |
+| Separate | 1 | Trace, each of faces 3 and 4 | 0.3240 | 0.1620 | 0.2030 | +25.31% |
+| Separate | 2 | Trace, face 1 | 0.6080 | 0.3590 | 0.4330 | +20.61% |
+| Separate | 2 | Trace, face 2 | 0.6120 | 0.3580 | 0.4495 | +25.56% |
+| Separate | 2 | Lift, face 1 | 0.7910 | 0.5995 | 0.6570 | +9.59% |
+| Separate | 2 | Lift, face 2 | 0.7760 | 0.6060 | 0.6940 | +14.52% |
+| Separate | 2 | Lift, face 3 | 0.7760 | 0.6065 | 0.6930 | +14.26% |
+| In place | 1 | Trace, face 4 | 0.6105 | 0.4165 | 0.4675 | +12.24% |
+| In place | 2 | Trace, face 2 | 0.7630 | 0.5825 | 0.6280 | +7.81% |
+| In place | 3 | Trace, face 0 | 0.9735 | 0.8110 | 0.9295 | +14.61% |
+
+The [624 medians](benchmark/results/dg_trace_lift_medians_mrcharlie.csv)
+also include 16 total-degree subcell cases and 408
+[tensor cases](benchmark/results/dg_trace_lift_tensor_mrcharlie.csv)
+without generated counterparts. A build overlapped the first tensor
+comparison. The complete four-pass tensor comparison was repeated with
+no detected build overlap. The tables and CSV use that repeat. Each
+template build ran twice in each ordering. The three tensor face 5 trace
+medians agreed with the independent 12-pass comparison above.
+
+Across all 408 tensor cases, 174 medians improved, 41 tied and 193 took
+longer. Degree-two separate Lobatto volume synthesis rose from 14.8050 to
+17.3880 ns per cell (+17.45%). The largest percentage increase was
+degree-one tensor lift on face 5 (+87.32%).
+
+#### Checks and reproducibility
+
+The local build used GCC 15.2. On MrCharlie, GCC 13.3 built the Release
+benchmarks with `-march=native -ffp-contract=off`. Timings used native
+eight-lane SIMD double on CPU 17 of a Xeon Gold 5118. Each pass reports
+the median of seven samples. In-place timings include two clock reads
+per eight calls and exclude the refill. The benchmark source is unchanged
+and all three reference executables matched their previous hashes.
+
+Both machines passed 778 Release tests and 525 DG, basis and Lobatto
+tests under ASan and UBSan before integration. A separate check on
+MrCharlie compared 1,985,904 SIMD float and double values for dimensions
+and orders 1–4, both layouts and quadratures, every axis and every face.
+Separate and in-place results agreed. The output matched the starting
+templates byte for byte.
+All 1,392 coefficient checksums agreed.
+
+The [64 × 64 order-3 Sod step](benchmark/results/dg_trace_lift_step_mrcharlie.csv)
+ran 60 times per build, ten in each ordering, with one HPX worker on CPU 17.
+Medians were 10.4803 ms generated, 9.3737 ms starting and 9.3579 ms revised.
+The starting and revised step executables were byte-identical, so the
+0.17% difference reflects timing variation. All 122,880 final coefficients
+matched the starting templates byte for byte.
+
+### Trace and Lobatto synthesis with separate faces on MrCharlie, 2026-12-23
+
+All four targets were faster in **12 of 12 runs** against the starting
+templates. Trace matched the earlier median at the recorded precision.
+Lobatto synthesis with separate faces recovered its earlier speed at
+all three degrees. The benchmark still evaluates the volume and each
+of the six faces separately, including a trace and 2D synthesis per face.
+
+The [paired runs](benchmark/results/dg_lobatto_faces_targets_mrcharlie.csv)
+compare three 3D total-degree builds. The earlier build (`before_regression`)
+predates the tensor Gauss update below. The starting build (`original`)
+includes that update. The revised build (`tuned`) changes the trace loop
+bound and how synthesis returns its result. Each of the six execution
+orders ran twice. Times are medians in ns per cell, with negative changes
+indicating less time.
+
+| Degree | Separate output | Earlier | Starting | Revised | vs starting | vs earlier |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | Trace, face 5 | 0.1460 | 0.2030 | 0.1460 | -28.08% | 0.00% |
+| 1 | Lobatto with faces | 15.7845 | 21.6920 | 15.7165 | -27.55% | -0.43% |
+| 2 | Lobatto with faces | 37.6775 | 47.1040 | 37.0070 | -21.44% | -1.78% |
+| 3 | Lobatto with faces | 84.9250 | 105.9950 | 78.0325 | -26.38% | -8.12% |
+
+Trace now iterates directly to the length of each modal line. This keeps
+the forward traversal needed by the in-place operator. In GCC 13.3's
+degree-one trace loop, face 5 reaches the addition with one fewer taken
+branch. Face 2 also retained its 0.1460 ns per cell median.
+
+The public synthesis template now inlines into the caller and uses
+the existing `dg_detail::makeResult` helper for separate output. This
+gives the compiler one named result for return value optimization.
+In the SIMD double benchmark GCC emitted one fewer full-array copy
+per face. That eliminates 3,456, 6,144 and 9,600 bytes of copying per
+eight-cell call at degrees one, two and three, respectively. The DG
+benchmark text section shrank from 6,858,189 to 6,701,161 bytes (2.29%).
+The API, arithmetic order, benchmark source and output sizes are unchanged.
+All degrees use the same templates.
+
+#### Comparison with generated kernels
+
+The [separate-output](benchmark/results/dg_lobatto_faces_separate_mrcharlie.csv)
+and [in-place](benchmark/results/dg_lobatto_faces_in_place_mrcharlie.csv)
+runs compare the same 200 total-degree cases against generated code
+at `dcbde74`. Each axis and face counts separately. All six orderings of
+generated, starting and revised binaries ran once. A second cycle covers
+degree-one separate output, degree-two separate basic kernels and
+degree-three basic kernels in both placements. The basic kernels are
+Gauss analysis, synthesis, derivative analysis, trace and lift.
+
+| Degree | Separate wins | In-place wins | Total wins |
+| ---: | ---: | ---: | ---: |
+| 0 | 21/21 | 20/20 | 41/41 |
+| 1 | 27/27 | 26/26 | 53/53 |
+| 2 | 27/27 | 26/26 | 53/53 |
+| 3 | 27/27 | 26/26 | 53/53 |
+
+All 200 revised medians beat generated, including all 96 individual
+trace and lift faces. The smallest lead was 4.41% for degree-one Gauss
+derivative analysis on axis 2 with separate output (0.4770 vs 0.4990
+ns per cell).
+
+Against the starting templates, 75 of those medians were faster, 34 tied
+and 91 were slower. Of those 91, 22 took over 5% longer. The largest
+increase in ns per cell was degree-three separate lift on face 2. The
+largest percentage increase was degree-zero separate trace on all faces.
+
+| Selected cases | Degree | Face | Generated | Starting | Revised | vs starting |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Separate trace | 0 | All six | 0.2430 | 0.0410 | 0.0810 | +97.56% |
+| Separate trace | 1 | 3 | 0.3240 | 0.1460 | 0.1620 | +10.96% |
+| Separate lift | 3 | 2 | 1.3860 | 0.8670 | 1.2130 | +39.91% |
+| Separate trace | 3 | 5 | 0.8730 | 0.6735 | 0.7800 | +15.81% |
+| In-place trace | 2 | 0 | 0.7625 | 0.5750 | 0.6925 | +20.43% |
+| In-place lift | 1 | 5 | 0.5945 | 0.4620 | 0.4615 | -0.11% |
+
+The [624 medians](benchmark/results/dg_lobatto_faces_medians_mrcharlie.csv)
+include the 200 matched cases, 16 additional total-degree subcell cases
+and 408 [tensor cases](benchmark/results/dg_lobatto_faces_tensor_mrcharlie.csv).
+The tensor runs compare the two template builds four times each, twice in
+each order. The table shows starting and revised medians in ns per cell.
+
+| Degree | Tensor Gauss synthesis | Tensor Lobatto synthesis | Tensor Lobatto with faces |
+| ---: | ---: | ---: | ---: |
+| 0 | 0.2030 → 0.2030 | 0.3650 → 0.3240 | 3.4855 → 3.0805 |
+| 1 | 1.0400 → 1.0405 | 6.4675 → 7.3440 | 27.6325 → 18.8660 |
+| 2 | 9.7170 → 7.2315 | 19.2430 → 14.8950 | 64.6665 → 48.1605 |
+| 3 | 30.7740 → 24.9960 | 51.7770 → 42.3120 | 172.5770 → 124.9420 |
+
+All entries above use separate output. Of the 408 tensor medians, 209
+were faster, 47 tied and 152 were slower. The largest absolute increase
+was degree-three Lobatto analysis (60.0090 to 78.5985 ns per cell).
+The revised measurements ranged from 60.107 to 84.513 ns per cell.
+
+To check the variability, [12 additional paired runs](benchmark/results/dg_lobatto_faces_tensor_repeat_mrcharlie.csv)
+covered the separate-output tensor basic kernels at degrees one and three
+and the extended kernels at degree three. The table above and the 624
+medians retain the original four tensor runs. Pooling all 16 runs reduced
+the Lobatto analysis difference to 60.0075 vs 60.0955 ns per cell (+0.15%).
+Degree-three Lobatto synthesis with separate faces was faster in all
+16 runs (172.3190 to 125.1440 ns per cell, −27.38%).
+
+Separate tensor trace on face 5 was slower in every run. The table
+uses all available pairs at each degree.
+
+| Degree | Pairs | Starting | Revised | vs starting |
 | ---: | ---: | ---: | ---: | ---: |
-| 1 | 0.735 | 0.736 | 0.735 | 0.731 |
-| 2 | 2.144 | 3.114 | 1.418 | 1.418 |
-| 3 | 12.072 | 13.791 | 2.365 | 2.178 |
-| 4 | 58.160 | 52.935 | 9.157 | 5.531 |
+| 1 | 16 | 0.3470 | 0.4460 | +28.53% |
+| 2 | 4 | 0.7800 | 0.9530 | +22.18% |
+| 3 | 16 | 2.0800 | 2.9900 | +43.75% |
 
-### Historical tensor-degree timings
+#### Checks and reproducibility
 
-The [archived results](benchmark/results/dg_tensor_3900x.csv) cover the
-former tensor-degree kernels from 1D through 4D. These are median **ns per cell**
-with four double-precision cells per pack.
-The four in-place columns include the full tensor of modes. The last two
-columns use the value-returning Lobatto calls to compare a single synthesis
-with separate face evaluation. At 3D order 3 the tensor kernel processes 27
-modes, while the total-degree kernel processes 10.
+The local Release build used GCC 15.2. MrCharlie ran GCC 13.3 Release
+with `-march=native -ffp-contract=off` on a Xeon Gold 5118. The kernel
+benchmarks used native eight-lane SIMD double on CPU 17. Each pass
+reports a median of seven samples. The in-place measurements include
+one pair of clock reads per eight calls and exclude refilling the inputs.
+The three reference executables matched their previous hashes.
 
-| D | Order | Modes | Gauss analysis | Gauss synthesis | Lobatto analysis | Lobatto synthesis | Single call | Separate faces |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 3 | 1 | 1 | 0.727 | 0.731 | 1.712 | 1.345 | 0.507 | 2.768 |
-| 3 | 2 | 8 | 3.615 | 3.166 | 4.938 | 4.970 | 4.638 | 23.503 |
-| 3 | 3 | 27 | 8.613 | 7.729 | 12.439 | 11.386 | 13.576 | 55.014 |
-| 3 | 4 | 64 | 20.517 | 17.324 | 27.549 | 24.838 | 30.139 | 101.531 |
-| 4 | 1 | 1 | 0.741 | 0.743 | 3.149 | 2.162 | 1.103 | 11.451 |
-| 4 | 2 | 16 | 6.819 | 6.462 | 12.757 | 14.568 | 14.588 | 80.159 |
-| 4 | 3 | 81 | 26.887 | 22.626 | 55.110 | 57.367 | 51.666 | 244.126 |
-| 4 | 4 | 256 | 99.162 | 97.591 | 174.022 | 154.426 | 175.545 | 727.734 |
+Both machines passed 778 Release tests and 525 DG, basis and Lobatto
+tests under ASan and UBSan. On MrCharlie, 1,985,904 mixed-magnitude
+SIMD float and double results matched the starting templates byte for
+byte. The check compared both placements for dimensions and orders
+1–4, both layouts, both quadrature rules and every axis and face.
+All 1,392 coefficient checksums agreed.
 
-### Reproducing the total-degree timings
+The [64 × 64 order-3 Sod step](benchmark/results/dg_lobatto_faces_step_mrcharlie.csv)
+ran 60 times per build in balanced order with one HPX worker verified
+on CPU 17. Medians were 10.4930 ms generated, 9.3674 ms starting and
+9.3923 ms revised. The two template executables for this step were
+byte-identical, so the 0.27% difference reflects timing variation.
+All 122,880 final coefficients matched the starting templates byte for byte.
 
-Reproduce the sweeps on a single CPU by adjusting the CPU number as needed.
+### Tensor Gauss synthesis on MrCharlie, 2026-12-23
 
-```sh
-for d in 1 2 3; do
-    for n in 1 2 3 4; do
-        taskset -c 11 ./build/dg_benchmark "$d" "$n" all new
-        taskset -c 11 ./build/dg_benchmark "$d" "$n" all in_place new
-    done
-done | awk 'NR == 1 || !/^dimensions,/' > dg_transforms.csv
+Separate-output tensor Gauss synthesis recovered its earlier speed
+at degrees zero and one. Both degrees took less time in all 12 paired
+runs against the starting templates. All 200 total-degree medians still
+beat the generated kernels at `dcbde74`, including all 96 individual
+trace and lift faces.
 
-for n in 1 2 3 4; do
-    taskset -c 11 ./build/dg_benchmark 4 "$n" all
-    taskset -c 11 ./build/dg_benchmark 4 "$n" all in_place
-    taskset -c 11 ./build/dg_benchmark 4 "$n" all new
-    taskset -c 11 ./build/dg_benchmark 4 "$n" all in_place new
-done | awk 'NR == 1 || !/^dimensions,/' > dg_4d.csv
-```
+#### Separate-output synthesis
 
-On a machine supporting both instruction sets, use separate GCC builds to
-compare AVX2 and AVX-512. The default `-march=native` can prefer narrower
-instructions even when AVX-512 is available.
+The [paired measurements](benchmark/results/dg_tensor_gauss_targets_mrcharlie.csv)
+compare three 3D tensor builds. The earlier build (`before_regression`)
+predates the face dispatch update below. The starting build (`original`)
+includes it. The revised build (`tuned`) updates the tensor sweep, synthesis and
+trace. Timings are medians in ns per cell. Each build ran
+12 times per degree, covering all six execution orders twice. Each run
+reports the median of seven samples. Negative changes mean less time.
 
-```sh
-cmake -S . -B build_avx2 -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-mno-avx512f
-cmake --build build_avx2 --target dg_benchmark
-./build_avx2/dg_benchmark 3 4 simd_double
-cmake -S . -B build_avx512 -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-mprefer-vector-width=512
-cmake --build build_avx512 --target dg_benchmark
-./build_avx512/dg_benchmark 3 4 simd_double
-```
+| Degree | Earlier | Starting | Revised | vs starting | vs earlier | Wins vs starting |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 0.2030 | 0.7700 | 0.2030 | -73.64% | 0.00% | 12/12 |
+| 1 | 1.0400 | 2.0750 | 1.0400 | -49.88% | 0.00% | 12/12 |
+| 2 | 9.7140 | 11.0365 | 9.7095 | -12.02% | -0.05% | 12/12 |
+| 3 | 30.7710 | 31.3015 | 30.7665 | -1.71% | -0.01% | 12/12 |
+
+At the recorded precision, the degree-zero and degree-one
+medians matched the earlier build. Degrees two and three also recovered
+their earlier times to within 0.05%.
+
+The tensor expansion uses a forward loop over dimensions. The first
+sweep reads the input, and all later sweeps read the output buffer.
+GCC unrolls the dimension loop and inlines the synthesis wrapper.
+The unroll hint concerns spatial axes. Every polynomial degree uses the
+same template. The arithmetic order and buffer sizes are unchanged.
+
+Trace uses the same bound as lift. The loop stops at the length of each
+line, with the order as a compile-time upper bound. This keeps the
+shorter total-degree lines and preserves forward traversal for in-place
+evaluation. An [earlier candidate](benchmark/results/dg_tensor_gauss_intermediate_mrcharlie.csv)
+used a fold over axes with the original trace loop. Its degree-three
+in-place trace on face 0 split 36 runs evenly with generated code.
+In the final comparison that face took 0.8050 ns per cell vs 0.9730
+generated, a 17.27% lead with 12 wins in 12 runs.
+
+The file also records the two measurements of degree-zero Lobatto
+analysis for that candidate. The first overlapped a build, so the
+entire in-place suite was repeated. The final comparison below uses
+fresh measurements of the chosen implementation. The monitor detected
+no concurrent builds during the final measurements.
+
+In 3D SIMD double Gauss synthesis, GCC replaced three degree-zero sweep
+calls with a single vector load. At degree one all 24 packed fused multiply-adds
+are in the synthesis function. The previous version left one sweep out of
+line. The DG benchmark text section grew from 6,781,265 to 6,858,189 bytes
+(+1.13%).
+
+#### Full kernel comparison
+
+The [separate-output](benchmark/results/dg_tensor_gauss_separate_mrcharlie.csv)
+and [in-place](benchmark/results/dg_tensor_gauss_in_place_mrcharlie.csv)
+comparisons cover the same 200 total-degree cases, with every axis and
+face counted separately. Each ordering of generated, starting and revised
+builds ran once. A second cycle covers degree-one separate output,
+degree-two separate basic operators and degree-three basic operators in
+both placements. The basic group comprises Gauss analysis, synthesis,
+derivative analysis, trace and lift.
+
+| Degree | Separate wins vs generated | In-place wins vs generated | Total wins |
+| ---: | ---: | ---: | ---: |
+| 0 | 21/21 | 20/20 | 41/41 |
+| 1 | 27/27 | 26/26 | 53/53 |
+| 2 | 27/27 | 26/26 | 53/53 |
+| 3 | 27/27 | 26/26 | 53/53 |
+
+The smallest lead was 4.41% for degree-one Gauss derivative analysis
+on axis 2 with separate output (0.4770 vs 0.4990 ns per cell). Against
+the starting templates, 88 cases were faster, 39 tied and 73 were slower.
+Seventeen took over 5% longer. Degree-one separate trace on face 2 held
+at 0.1460 ns per cell. Degree-one in-place lift on face 5 went from
+0.4655 to 0.4680.
+
+Degree-one separate trace on face 5 rose from 0.1460 to 0.2030
+(+39.04%). The largest increases in ns per cell were for Lobatto synthesis with
+separate faces. This benchmark computes the volume and all six faces.
+
+| Degree | Starting (ns/cell) | Revised (ns/cell) | Change |
+| ---: | ---: | ---: | ---: |
+| 1 | 15.7990 | 21.6670 | +37.14% |
+| 2 | 37.6755 | 47.0985 | +25.01% |
+| 3 | 84.0030 | 106.6035 | +26.90% |
+
+The [624 medians](benchmark/results/dg_tensor_gauss_medians_mrcharlie.csv)
+also cover 16 total-degree subcell cases and 408
+[tensor cases](benchmark/results/dg_tensor_gauss_tensor_mrcharlie.csv)
+with no generated counterpart. The independent tensor comparison ran
+the two template builds four times each, twice in each order.
+
+In the tensor comparison, 193 cases became faster, 31 tied and 184
+became slower. In-place tensor Gauss synthesis improved at all four
+degrees. The table shows starting and revised medians in ns per cell.
+
+| Degree | Gauss in place | Lobatto separate output | In-place Legendre to Bernstein |
+| ---: | ---: | ---: | ---: |
+| 0 | 1.0835 → 0.5120 | 1.2795 → 0.3650 | 0.7140 → 0.5130 |
+| 1 | 1.9970 → 1.3810 | 5.5895 → 6.4535 | 1.3810 → 1.3820 |
+| 2 | 8.4100 → 7.6135 | 19.7520 → 19.2645 | 7.5125 → 7.5750 |
+| 3 | 25.9335 → 25.6395 | 52.9970 → 51.5545 | 25.9815 → 25.5870 |
+
+The largest absolute increase in tensor time was degree-three Lobatto
+synthesis with separate faces, from 153.0580 to 171.8900 ns per cell.
+The largest percentage increase was the degree-zero projected Lobatto
+derivative on axes 0 and 1, from 0.0430 to 0.0880 ns per cell.
+
+#### Checks and reproducibility
+
+The local GCC 15.2 Release build passed. MrCharlie ran the native
+eight-lane SIMD double benchmarks on CPU 17 of a Xeon Gold 5118 with
+GCC 13.3 Release, `-march=native -ffp-contract=off`. The three reference
+benchmark executables matched their previously recorded hashes.
+The benchmark source was unchanged. In-place timings include a pair
+of clock reads per eight calls and exclude the buffer refill.
+
+Both machines passed all 778 Release tests and 525 DG, basis and
+Lobatto tests under ASan and UBSan. A mixed-magnitude comparison checked
+1,985,904 SIMD float and double values across dimensions and orders 1–4,
+both layouts, both quadrature rules and every axis and face. In-place
+and separate outputs agreed. The results matched the starting templates
+byte for byte. All 1,392 coefficient checksums matched.
+
+The [64 × 64 order-3 Sod step](benchmark/results/dg_tensor_gauss_step_mrcharlie.csv)
+ran 60 times per implementation, ten times in each ordering, with one
+HPX worker verified on CPU 17. Median times were 10.4968 ms generated,
+9.3652 ms starting and 9.3910 ms revised. The +0.28% difference between
+identical template binaries reflects timing variation. The 122,880 final
+coefficients matched the starting templates byte for byte.
+
+### Face dispatch on MrCharlie, 2026-12-23
+
+All **200 of 200** 3D total-degree medians were faster than the
+generated kernels at `dcbde74`, including all 96 trace and lift faces.
+The smallest lead was 4.41% for degree-one Gauss derivative analysis on
+axis 2 with separate output (0.4770 vs 0.4990 ns per cell).
+
+`dg_detail::withIndex<2 * D>` chooses a face once per call. The compiler
+then knows the normal axis and sign throughout the trace or lift loop.
+For example, face 5 always uses axis 2 and the positive sign. This is
+the runtime-to-compile-time index conversion used by
+[Boost.Mp11's `mp_with_index`](https://www.boost.org/doc/libs/1_67_0/libs/mp11/doc/html/mp11.html).
+Our helper splits the index range in half and has no Boost dependency.
+Gauss derivative analysis reuses it for axes. Tensor expansion iterates
+over a compile-time sequence of axes, keeping the line strides constant.
+These changes preserve the arithmetic order, the reverse traversal for
+in-place lift and the public API. All degrees use the same source.
+
+#### Degree-one face measurements
+
+Each entry is a median in ns per cell, with change relative to the
+starting templates. The earlier build predates the in-place tensor
+Bernstein and lift changes below. The starting build includes them.
+The [paired runs](benchmark/results/dg_face_pair_targets_mrcharlie.csv)
+use each ordering of the three builds twice on CPU 17. The CSV labels
+are `before_regression`, `original` and `tuned`, respectively.
+The lift medians pool the first 12 runs with
+[36 more runs](benchmark/results/dg_face_pair_lift_repeat_mrcharlie.csv)
+in the same balanced order. Each pass reports the median of seven samples.
+
+| Total-degree kernel | Earlier | Starting | Revised | Change | Wins vs starting |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| In-place lift, face 5 | 0.4840 | 0.5145 | 0.4730 | -8.07% | 41/48 |
+| Separate trace, face 2 | 0.1820 | 0.2840 | 0.1460 | -48.59% | 12/12 |
+| In-place lift, face 0 | 0.4950 | 0.4670 | 0.4900 | +4.93% | 11/48 |
+| In-place lift, face 2 | 0.4830 | 0.4675 | 0.4905 | +4.92% | 19/48 |
+
+Lift face 5 beat the earlier build in 36 of 48 runs and trace face 2
+in 10 of 12. In-place lift faces 0 and 2 lost some ground against the
+starting templates. Both faces remained faster than generated in the
+independent comparison below.
+
+#### Comparison with the generated kernels
+
+The independent [separate-output](benchmark/results/dg_face_pair_separate_mrcharlie.csv)
+and [in-place](benchmark/results/dg_face_pair_in_place_mrcharlie.csv)
+runs cover the same 200 cases as the previous pass. They use 3D,
+eight-lane SIMD doubles and a Xeon Gold 5118 with GCC 13.3 Release,
+`-march=native -ffp-contract=off`. All six orders of generated, starting
+and revised builds ran once. A second cycle covers degree-one separate
+output, degree-two separate basic operators and degree-three basic
+operators in both placements. Basic operators comprise Gauss analysis,
+synthesis, derivative analysis, trace and lift. In-place timings include
+two clock reads per eight calls and exclude the buffer refill.
+
+| Degree | Lift face 5 in place, starting | Revised | Change | Trace face 2 separate, starting | Revised | Change |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 0.3550 | 0.3570 | +0.56% | 0.0410 | 0.0810 | +97.56% |
+| 1 | 0.5175 | 0.4910 | -5.12% | 0.2840 | 0.1460 | -48.59% |
+| 2 | 0.7690 | 0.7590 | -1.30% | 0.3590 | 0.3580 | -0.28% |
+| 3 | 1.2010 | 1.2055 | +0.37% | 0.6730 | 0.6730 | 0.00% |
+
+| Comparison | Faster | Tied | Slower |
+| --- | ---: | ---: | ---: |
+| Separate output vs generated | 102 | 0 | 0 |
+| In place vs generated | 98 | 0 | 0 |
+| Same 200 cases vs starting templates | 69 | 30 | 101 |
+| Tensor vs starting templates | 188 | 25 | 195 |
+
+The [624 medians](benchmark/results/dg_face_pair_medians_mrcharlie.csv)
+list every face and axis separately. The 16 extra total-degree subcell
+cases and 408 [tensor cases](benchmark/results/dg_face_pair_tensor_mrcharlie.csv)
+have no generated counterparts. Each template build runs first
+twice in the four tensor comparisons.
+
+Of the 200 cases, 30 took over 5% more time than the starting templates.
+Degree-zero separate trace rose from 0.0410 to 0.0810 ns per cell.
+Degree-two separate lift on face 3 rose from 0.4840 to 0.6930.
+Degree-one in-place tensor Legendre to Bernstein held at 1.3810 vs
+1.3820 ns per cell.
+
+Separate-output tensor Gauss synthesis slowed. The first four runs
+varied substantially at degree three. The table below pools these with
+[12 additional runs](benchmark/results/dg_face_pair_tensor_repeat_mrcharlie.csv)
+of the basic separate-output tensor kernels. This follow-up is reported
+separately from the 624 medians.
+
+| Degree | Starting (ns/cell) | Revised (ns/cell) | Change | Slower runs |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 0.2030 | 0.7690 | +278.82% | 16/16 |
+| 1 | 1.0580 | 2.0690 | +95.56% | 16/16 |
+| 2 | 9.6940 | 10.9770 | +13.23% | 16/16 |
+| 3 | 30.7765 | 31.3095 | +1.73% | 12/16 |
+
+#### Validation and solver timing
+
+The local GCC 15.2 Release build succeeded. On MrCharlie, 778 Release
+tests and 525 DG, basis and Lobatto tests under ASan and UBSan passed.
+A mixed-magnitude check covered 1,985,904 SIMD float and double values
+across dimensions and orders 1–4, both layouts and both quadratures.
+Both output placements agreed for every face and derivative axis. Outputs
+matched the starting templates byte for byte. All 1,392 coefficient
+checksums matched. The DG benchmark text size fell from 6,838,537 to
+6,781,265 bytes.
+
+The [64 × 64 order-3 Sod step](benchmark/results/dg_face_pair_step_mrcharlie.csv)
+ran 60 times per build, ten times in each order, with a single HPX
+worker verified on CPU 17. Median times were 10.5013 ms generated, 9.3778 ms
+starting and 9.3893 ms revised (−10.59% and +0.12%, respectively).
+The 122,880 final coefficients matched the starting templates byte for byte. The largest absolute
+difference from generated code was 2.28 × 10⁻¹⁶ or less.
+
+### In-place tensor Bernstein and face lift on MrCharlie
+
+All 200 directly comparable 3D total-degree medians beat the generated
+kernels at `dcbde74`, including all 96 individual trace and lift faces.
+The smallest lead was 3.73% for degree-two in-place trace on face 2
+(0.7365 vs 0.7650 ns per cell). The table below compares three template
+builds on the same machine. The earlier build predates the separate-output
+Bernstein change. The starting build includes that change. All three
+reference benchmark binaries, including generated code, matched their
+previous hashes.
+
+#### Degree-one targets
+
+Medians in ns per cell. The change is relative to the starting templates.
+The lift rows use total degree.
+
+| In-place kernel | Earlier | Starting | Revised | Change | Wins vs starting |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Tensor Legendre to Bernstein | 3.3970 | 4.1235 | 1.3820 | −66.48% | 12/12 |
+| Lift, face 0 | 0.4800 | 0.4985 | 0.4780 | −4.11% | 39/48 |
+| Lift, face 1 | 0.5000 | 0.4970 | 0.4815 | −3.12% | 34/48 |
+| Lift, face 2 | 0.4820 | 0.4865 | 0.4670 | −4.01% | 39/48 |
+| Lift, face 3 | 0.4830 | 0.4855 | 0.4740 | −2.37% | 34/48 |
+| Lift, face 4 | 0.4810 | 0.4885 | 0.4730 | −3.17% | 37/48 |
+| Lift, face 5 | 0.4815 | 0.4925 | 0.5145 | +4.47% | 18/48 |
+
+The [12 targeted passes](benchmark/results/dg_in_place_pair_targets_mrcharlie.csv)
+used all six execution orders twice. Face 0 varied enough to warrant
+[36 additional passes](benchmark/results/dg_in_place_pair_lift_repeat_mrcharlie.csv)
+in the same balanced order. Its starting and revised medians were
+0.4955 and 0.4950 initially, then 0.4990 and 0.4755 in the follow-up.
+The table pools the individual observations. The revised kernel beat
+the earlier build in 27 of 48 passes, consistent with recovery to
+roughly the earlier speed.
+
+#### Full comparison by degree
+
+These independent measurements use the same 3D benchmark with native
+eight-lane SIMD doubles on CPU 17 of a Xeon Gold 5118. GCC 13.3 compiled
+the Release binaries with `-march=native -ffp-contract=off`. Each pass
+reports the median of seven samples. In-place timings include two clock
+reads per eight calls and exclude buffer refill.
+
+| Degree | Tensor Bernstein, starting | Revised | Change | Total lift face 0, starting | Revised | Change |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 0.5120 | 0.5150 | +0.59% | 0.3550 | 0.3550 | 0.00% |
+| 1 | 4.1190 | 1.3835 | -66.41% | 0.4925 | 0.4715 | -4.26% |
+| 2 | 9.9810 | 7.6015 | -23.84% | 0.7840 | 0.7830 | -0.13% |
+| 3 | 26.1840 | 25.5905 | -2.27% | 1.2115 | 1.2005 | -0.91% |
+
+The [separate-output](benchmark/results/dg_in_place_pair_separate_mrcharlie.csv)
+and [in-place](benchmark/results/dg_in_place_pair_in_place_mrcharlie.csv)
+total-degree runs cover each ordering of generated, starting and revised
+binaries once. A second set of six passes covers degree-one separate
+output, degree-two separate basic operators, and degree-three basic
+operators in both placements. The basic group includes Gauss analysis,
+synthesis, derivative analysis, trace and lift.
+The [tensor comparison](benchmark/results/dg_in_place_pair_tensor_mrcharlie.csv)
+runs the two template builds four times each with balanced execution
+order. The CSV labels `before_regression`, `original` and `tuned` refer
+to the earlier, starting and revised templates respectively.
+
+| Comparison | Faster | Tied | Slower |
+| --- | ---: | ---: | ---: |
+| Separate output vs generated | 102 | 0 | 0 |
+| In place vs generated | 98 | 0 | 0 |
+| Same 200 cases vs starting templates | 92 | 49 | 59 |
+| Tensor vs starting templates | 197 | 39 | 172 |
+
+The [624 individual medians](benchmark/results/dg_in_place_pair_medians_mrcharlie.csv)
+include all axes and faces. The generated columns are blank for the
+16 extra total-degree subcell cases and all tensor cases. Negative
+percentage changes indicate less time per cell. Some operations slowed
+relative to the starting templates. Degree-one separate trace on face 2
+rose from 0.1820 to 0.2840 ns per cell, and degree-zero separate lift
+rose from 0.0430 to 0.0880. Among tensor operations, degree-one
+in-place subcell to Bernstein rose from 3.9400 to 5.2695. The benchmark
+links the operators into one binary, so instruction placement can change
+even for unchanged routines.
+
+#### Implementation and checks
+
+The tensor expansion computes the stride from the dimension index and
+unrolls the dimension loop. In the degree-one tensor transform GCC
+eliminated all loop branches. Lift dispatches on axis and sign before
+the arithmetic and still processes face modes backwards to protect
+the shared input. Both changes apply to all polynomial degrees and
+require no extra work arrays. The DG benchmark text section decreased
+from 6,854,317 to 6,838,537 bytes.
+
+The local GCC 15.2 Release build succeeded. MrCharlie passed all 778
+Release tests and 525 DG, basis and Lobatto tests under ASan and UBSan.
+The two placements agreed in a comparison of 1,985,904 SIMD float and
+double lane values covering dimensions and orders 1–4, both layouts,
+both quadrature rules, and all axes and faces. Results matched the
+starting templates byte for byte, as did the final Sod state. All
+1,392 coefficient benchmark checksums agreed.
+
+A [64 × 64 order-3 Sod step](benchmark/results/dg_in_place_pair_step_mrcharlie.csv)
+took 10.4781 ms generated, 9.4299 ms starting and 9.3730 ms revised
+(−10.55% and −0.60% respectively). Each implementation ran 60 times,
+with each of the six orderings used ten times. The single HPX worker
+was verified on CPU 17. The largest absolute difference from generated
+code across the 122,880 final coefficients was 2.28 × 10⁻¹⁶ or less.
+
+### Legendre to Bernstein with separate output on MrCharlie
+
+All **200 of 200** directly comparable 3D total-degree medians beat the
+generated implementation at `dcbde74`. This includes 102 separate-output
+and 98 in-place measurements, counting each face and axis individually.
+The narrowest lead was 4.31% for degree-one Gauss derivative analysis on
+axis 2 with separate output (0.4770 vs 0.4985 ns per cell).
+
+The degree-one separate-output transform beat both baselines in all 12
+passes. Its previous median tied generated code at 1.257 ns per cell.
+The new median is 0.613 ns per cell, a 2.05× speedup. On GCC 13.3, a
+helper with a single named return lets the expansion write directly to the
+caller’s array. The old wrapper copied eight 64-byte SIMD vectors from
+the stack to the result. The new wrapper shrank from 338 to 24 bytes.
+It uses the same expansion and evaluation order for every degree. The
+in-place code is unchanged. The DG benchmark text section fell from
+6,863,397 to 6,854,317 bytes.
+
+The [median timings and percentage changes](benchmark/results/dg_bernstein_output_medians_mrcharlie.csv)
+cover all 624 measurements. Negative changes mean faster execution.
+The generated columns are blank for 16 total-degree subcell cases and
+408 tensor cases that have no generated equivalent.
+
+#### Total degree
+
+Each entry gives **generated / previous templates / revised templates**
+in ns per cell for Legendre to Bernstein. The previous templates include
+the face changes below.
+
+| Degree | Separate output | vs generated | vs previous | In place | vs generated | vs previous |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 0.4460 / 0.2430 / 0.2430 | -45.52% | 0.00% | 0.7075 / 0.5125 / 0.5120 | -27.63% | -0.10% |
+| 1 | 1.2570 / 1.2570 / 0.6130 | -51.23% | -51.23% | 1.0385 / 0.9755 / 0.9760 | -6.02% | +0.05% |
+| 2 | 7.9540 / 5.7620 / 3.2500 | -59.14% | -43.60% | 5.3805 / 3.6035 / 3.5955 | -33.18% | -0.22% |
+| 3 | 40.3825 / 20.9855 / 14.6650 | -63.68% | -30.12% | 34.6145 / 16.6825 / 16.7590 | -51.58% | +0.46% |
+
+The [separate-output](benchmark/results/dg_bernstein_output_separate_mrcharlie.csv)
+and [in-place](benchmark/results/dg_bernstein_output_in_place_mrcharlie.csv)
+CSVs label the three versions `generated`, `original` and `tuned`, respectively.
+Both baseline binaries matched their hashes from the face measurements.
+The Release build used GCC 13.3 with `-march=native -ffp-contract=off`
+on a Xeon Gold 5118. Each call handled eight SIMD double lanes on CPU 17.
+Each pass reports a median of seven samples. Six passes covered every
+ordering of the three implementations. A second set of six covered all
+degree-one separate-output operators, degree-two separate-output basic
+operators, and degree-three basic operators in both placements. Basic
+operators include Gauss analysis, synthesis, derivative analysis, trace
+and lift.
+
+Relative to the previous templates, 67 of the 200 medians fell, 78 tied
+at the recorded precision and 55 rose. The largest increases were
+degree-one in-place lift on face 0 (+2.29%), degree-two separate lift on
+face 0 (+1.89%) and degree-three separate Lobatto derivative analysis
+on axis 0 (+1.62%).
+
+A [12-pass follow-up](benchmark/results/dg_bernstein_output_repeat_mrcharlie.csv)
+balanced the order of the two template versions. The increase on
+degree-one in-place lift, face 0, persisted (0.4790 to 0.4935 ns per
+cell, +3.03%). The other two changes narrowed to +0.25% and −0.05%.
+These follow-up passes are separate from the main comparison.
+
+#### Tensor degree
+
+There is no generated tensor baseline. The [tensor measurements](benchmark/results/dg_bernstein_output_tensor_mrcharlie.csv)
+compare **previous / revised** in ns per cell over four passes with the
+execution order balanced. They include the basis changes and nodal
+operators. The table shows Legendre to Bernstein.
+
+| Degree | Tensor, separate output | Tensor, in place |
+| ---: | ---: | ---: |
+| 0 | 0.2030 / 0.2030 | 0.5125 / 0.5120 |
+| 1 | 3.2500 / 2.7955 | 3.3950 / 4.1280 |
+| 2 | 11.1070 / 9.4915 | 8.8260 / 8.8690 |
+| 3 | 31.1385 / 25.1635 | 26.2130 / 26.1870 |
+
+Separate-output tensor Legendre to Bernstein was 14.0%, 14.5% and 19.2%
+faster at degrees one through three. Across all 408 tensor measurements,
+172 medians fell, 50 tied and 186 rose. Of those increases, 36 exceeded
+5%. Examples include degree-zero separate trace (0.041 to 0.081 ns per
+cell on all six faces) and degree-one in-place Bernstein to subcell
+(4.1105 to 5.2730, +28.3%).
+
+The degree-one in-place tensor Legendre to Bernstein slowdown (+21.6%)
+also appeared in a [12-pass follow-up](benchmark/results/dg_bernstein_output_tensor_repeat_mrcharlie.csv)
+(3.3965 to 4.1280 ns per cell, slower in all 12 passes). In both benchmark
+executables this kernel had the same 78 instructions after normalizing
+addresses. Its start moved from offset 0 to offset 32 within a 64-byte
+cache line. These timings include code layout effects and cannot isolate
+the cause of the slowdown.
+
+An experiment unrolling the dimension loop reduced that tensor cost
+but caused degree-two separate lift on face 3 to take 0.780 ns per cell
+against 0.775 generated and 0.603 previous. The retained implementation
+leaves the dimension loops unchanged.
+
+#### Validation
+
+The local GCC 15.2 Release build succeeded. MrCharlie passed all 778
+Release tests and 426 DG and basis tests with ASan and UBSan. Across
+1,985,904 native SIMD float and double lane values, the new results
+matched the previous templates byte for byte. In-place and separate
+results agreed. The comparison included dimensions and orders 1–4,
+both layouts, both Bernstein directions, Gauss and Lobatto synthesis
+and derivative analysis, and all trace and lift faces.
+
+The [64 × 64 order-3 Sod benchmark](benchmark/results/dg_bernstein_output_step_mrcharlie.csv)
+took 10.476 / 9.429 / 9.474 ms per step (60 runs each, all six orderings
+repeated ten times, single HPX worker verified on CPU 17). The previous
+and revised Sod executables were byte-identical. Their 0.48% timing
+difference illustrates run-to-run variation. All 122,880 final coefficients
+matched the previous templates byte for byte and differed from generated
+code by at most 2.28 × 10⁻¹⁶ in absolute value. All 1,392 coefficient
+benchmark checksums matched the previous templates.
+
+### Trace and lift by face on MrCharlie
+
+These are ns per cell for 3D total degree on a Xeon Gold 5118, CPU 17,
+with GCC 13.3 in Release mode. Each call uses eight SIMD double lanes.
+The generated and previous benchmark binaries matched the hashes
+from the previous pass.
+The generated baseline is `dcbde74`. The previous templates include the
+Gauss derivative and Lobatto changes below.
+
+#### Separate-output faces
+
+| Kernel | Degree | Face | Generated | Previous | Tuned | vs generated | vs previous |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Trace | 1 | 2 | 0.3240 | 0.3650 | 0.1820 | -43.83% | -50.14% |
+| Trace | 3 | 5 | 0.8730 | 0.9530 | 0.6730 | -22.91% | -29.38% |
+| Lift | 3 | 4 | 1.3895 | 1.7100 | 0.8670 | -37.60% | -49.30% |
+| Lift | 3 | 5 | 1.3860 | 1.6050 | 0.8670 | -37.45% | -45.98% |
+
+All four targets beat generated code in each of the 12 passes.
+All 48 separate face medians were faster than generated. Across the
+50 operator and degree medians with separate output, 49 were faster
+and degree-one Legendre to Bernstein tied at 1.257 ns per cell.
+
+Relative to the starting templates, 29 separate face medians improved,
+14 tied and five rose. The slower cases were degree-one lift on face 2
+(0.206 to 0.217) and degree-two trace on faces 0, 2, 4 and 5 (0.331–0.332
+to 0.359). For every degree, the sum of the six face medians for each
+operator improved or stayed constant. Summing all 48 with equal weight
+gives 21.1135 ns per cell before and 18.0155 after (−14.7%). This sum
+uses the individual timings, so it excludes any benefits or overhead
+of evaluating multiple faces in a single call.
+
+Some other separate-output kernels slowed relative to the previous
+templates. Several degree-zero copies rose from 0.203 to 0.243 ns
+per cell. Degree-one Lobatto synthesis went from 1.282 to 1.411
+(+10.1%). Lobatto synthesis with six separate faces went from 36.184
+to 38.722 at degree two (+7.0%) and 82.991 to 86.415 at degree three
+(+4.1%). The benchmark runs all operators in one executable, so
+changes to inlining and code layout can affect unchanged operations.
+
+All 46 in-place operator and degree medians and all 48 in-place face
+medians beat generated code. Compared with the previous templates,
+21 in-place face medians improved, four tied and 23 rose. The largest
+increase was degree-two trace on face 0 (0.603 to 0.655, +8.6%). The
+sum across the in-place face medians fell from 30.1555 to 30.0170 ns
+per cell. Across both placements and all individual axes and faces,
+199 of the 200 directly comparable total-degree measurements were
+faster than generated and one tied.
+
+#### By degree
+
+Each entry is **generated / previous / tuned**. The tables give
+the median across the six individual face medians.
+
+| Degree | Separate trace | Separate lift |
+| ---: | ---: | ---: |
+| 0 | 0.2430 / 0.0810 / 0.0410 | 0.2030 / 0.0430 / 0.0430 |
+| 1 | 0.3240 / 0.2770 / 0.1925 | 0.3595 / 0.2115 / 0.2170 |
+| 2 | 0.6100 / 0.3320 / 0.3590 | 0.7840 / 0.6115 / 0.6078 |
+| 3 | 0.8980 / 0.7415 / 0.6730 | 1.3855 / 0.8670 / 0.8670 |
+
+| Degree | In-place trace | In-place lift |
+| ---: | ---: | ---: |
+| 0 | 0.5180 / 0.3197 / 0.3195 | 0.5185 / 0.3550 / 0.3558 |
+| 1 | 0.6122 / 0.4095 / 0.3965 | 0.6558 / 0.4852 / 0.4860 |
+| 2 | 0.7635 / 0.6150 / 0.6170 | 0.8920 / 0.7758 / 0.7785 |
+| 3 | 0.9863 / 0.8340 / 0.8327 | 1.2795 / 1.2090 / 1.2098 |
+
+The [separate-output](benchmark/results/dg_face_dispatch_separate_mrcharlie.csv)
+and [in-place](benchmark/results/dg_face_dispatch_in_place_mrcharlie.csv)
+measurements cover six passes, one for each ordering of the three
+implementations. All degree-one separate kernels and the basic
+degree-three kernels in both modes include a second set of six passes.
+The degree-two separate basic kernels also ran 12 times. Each
+measurement is the median of seven samples. The CSV labels are
+`generated`, `original` (previous) and `tuned`. Small differences can
+reflect code layout and timing variance.
+
+Trace selects the axis first, then adds or subtracts odd modes according
+to the face sign. Lift has the polynomial order as a static loop bound
+and stops at the end of each compact line. It still reads lines in reverse
+order to protect shared input and output buffers. The axis is a template
+parameter of the index lookup so the tensor stride is a compile-time
+constant. In one dimension a tensor contraction uses a single sweep,
+eliminating the unreachable second sweep that triggered a GCC bounds
+warning in an intermediate build. The kernels use the same algorithm
+at every degree and require no additional scratch arrays.
+
+The DG benchmark text section grew from 6,264,365 to 6,863,397 bytes
+(+9.6%). The Sod benchmark text grew from 188,390 to 188,402 bytes.
+
+The [64 × 64 order-3 Sod step](benchmark/results/dg_face_dispatch_step_mrcharlie.csv)
+took 10.499 / 9.455 / 9.426 ms (generated / previous / tuned), a change of
+-10.23% against generated and -0.32% against previous. There were 60 runs per
+implementation with all six execution orders used ten times each. The
+process mask covered CPUs 17–19. Each run verified the single HPX worker
+on CPU 17 with `--hpx:print-bind`.
+
+The local Release build succeeded. MrCharlie passed all 778 Release
+tests and 395 DG and Lobatto tests with ASan and UBSan. A separate
+comparison of 1,755,072 SIMD lane values included float and double,
+dimensions and orders 1–4, both degree layouts, both quadrature rules,
+every face and all derivative directions. Both output modes agreed
+and the results matched the previous templates byte for byte.
+
+The final Sod solution matched the previous templates byte for byte.
+The maximum absolute difference from generated code was 2.27 × 10⁻¹⁶
+across 122,880 coefficients. All 1,392 coefficient benchmark checksums
+matched the starting templates.
+
+#### Tensor degree
+
+The [tensor measurements](benchmark/results/dg_face_dispatch_tensor_mrcharlie.csv)
+compare **previous / tuned** on the same machine. There is no generated
+tensor baseline. Each entry is the median of six face medians over four
+passes. Each implementation ran first twice.
+
+| Degree | Separate trace | Separate lift | In-place trace | In-place lift |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 0.0410 / 0.0410 | 0.0430 / 0.0430 | 0.3203 / 0.3245 | 0.3550 / 0.3570 |
+| 1 | 1.4110 / 0.3965 | 0.4768 / 0.4115 | 0.7705 / 0.5403 | 0.6970 / 0.7147 |
+| 2 | 4.7942 / 0.7800 | 1.3893 / 1.1700 | 1.1465 / 1.1433 | 1.5048 / 1.5122 |
+| 3 | 2.4835 / 2.0810 | 2.8360 / 2.8152 | 5.6037 / 5.5987 | 7.8617 / 8.1765 |
+
+The separate trace and lift medians improved at degrees one through
+three and tied at degree zero. In-place lift took 0.5–4.0% longer.
+Outside the face kernels the largest median increase was degree-one
+separate Gauss synthesis, from 3.060 to 3.446 ns per cell (+12.6%).
+
+### Earlier Gauss derivative analysis, lift and Lobatto synthesis on MrCharlie
+
+These timings are ns per cell on CPU 17 of a Xeon Gold 5118. The Release
+builds used GCC 13.3 and native SIMD doubles with eight cells per call.
+The kernels use total degree in three dimensions. Polynomial degree is
+one less than the order. The generated baseline is `dcbde74`.
+The two earlier template builds reproduced their original benchmark
+binaries byte for byte.
+
+#### Degree-one Gauss derivative analysis
+
+Each entry gives **generated / previous / tuned**. Axis 2 is contiguous.
+
+| Axis | In place | Separate output |
+| ---: | ---: | ---: |
+| 0 | 3.0425 / 1.0665 / 0.8765 | 2.5045 / 0.6500 / 0.5710 |
+| 1 | 4.2350 / 1.1540 / 0.9295 | 3.9320 / 0.6070 / 0.5890 |
+| 2 | 0.9970 / 1.0790 / 0.8330 | 0.4990 / 0.6070 / 0.4770 |
+
+#### Separate lift and combined Lobatto synthesis
+
+Each entry gives **generated / before regression / previous / tuned**.
+The first template predates the preceding synthesis and trace pass.
+The second is the starting point for this pass. Lift takes the median
+over six face medians. The combined measurement evaluates the volume
+and constructs all six face grids separately.
+
+| Degree | Lift | Lobatto synthesis with all faces |
+| ---: | ---: | ---: |
+| 0 | 0.2030 / 0.0880 / 0.0880 / 0.0430 | 7.9895 / 4.5805 / 4.4500 / 4.4350 |
+| 1 | 0.3600 / 0.2115 / 0.2293 / 0.2115 | 24.3420 / 24.4930 / 15.4470 / 15.3860 |
+| 2 | 0.7798 / 0.6135 / 0.6073 / 0.6145 | 65.1620 / 54.1705 / 44.4740 / 36.1715 |
+| 3 | 1.4140 / 0.9447 / 0.8670 / 0.8735 | 195.0550 / 123.7640 / 142.2425 / 83.0690 |
+
+The [in-place measurements](benchmark/results/dg_derivative_lift_in_place_mrcharlie.csv)
+rotate three implementations across three passes. The
+[separate-output measurements](benchmark/results/dg_derivative_lift_separate_mrcharlie.csv)
+rotate four implementations across four passes. The degree-one basic
+kernels in both modes and the separate degree-three extended kernels
+have 12 passes each. All implementations occupied each run position
+equally often. Each pass reports the median of seven timed samples.
+The CSV labels are `generated`, `pre` (before regression), `original`
+(previous) and `tuned`.
+
+On axis 2 the degree-one Gauss derivative took 16.4% less time in place
+and 4.4% less with separate output than generated code. In each mode
+it won 11 of the 12 passes. Against the previous templates the decreases
+were 22.8% and 21.4%. Degree-three separate Lobatto synthesis with all
+faces took 41.6% less time than the previous templates and 32.9% less
+than before the regression.
+
+The degree-one separate lift median fell 7.7%, matching its value before
+the regression. Faces 0 and 1 recovered only part of their lost speed.
+Giving the six faces equal weight, the arithmetic mean of their medians
+was 0.2116 before the regression, 0.2563 previously and 0.2367 now.
+
+All 46 in-place operator and degree medians beat generated code. With
+separate output, 49 of 50 were faster and degree-one Legendre to
+Bernstein tied. All 48 in-place lift and trace face medians and 44 of
+48 separate face medians beat generated code. The four slower faces
+all used separate output.
+
+| Operator | Degree | Face | Generated | Previous | Tuned | Change vs generated |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Trace | 1 | 2 | 0.3240 | 0.3240 | 0.3650 | +12.7% |
+| Trace | 3 | 5 | 0.8730 | 0.7400 | 0.9530 | +9.2% |
+| Lift | 3 | 4 | 1.4185 | 0.8670 | 1.7145 | +20.9% |
+| Lift | 3 | 5 | 1.4020 | 0.8670 | 1.6345 | +16.6% |
+
+Compared with the previous templates, the largest separate-output
+operator median increase was degree-zero trace, from 0.041 to 0.081
+ns per cell (generated 0.243). At degree three the mean across lift
+faces increased from 0.8678 to 1.1383 ns per cell (generated 1.4188).
+
+The total-degree Gauss derivative now selects the axis once per call.
+As in the Lobatto projection, the innermost sweep applies the factors
+of one half for all dimensions. The other sweeps can then replace unit
+multipliers with additions. In the degree-one axis-2 in-place loop GCC
+emitted four packed multiplies, four fused multiply-adds and three adds.
+The previous loop called the contraction helper for each cell pack.
+
+The total-degree expansion requests unrolling of the output loop when
+the quadrature has more points than modes per line. This includes
+Lobatto synthesis at every degree. The loop still reads the compact
+modes before overwriting the shared buffer. No degree has a separate
+implementation. The lift source is unchanged. Its timing moved with
+the surrounding compiled code. The lift gains may vary with compiler
+and code layout.
+
+Early scaling avoided overflow for the large cancelling planes in
+`DgQuadrature.LargeFiniteWeakDerivative`. It can lose precision near
+underflow. With gradual underflow and a constant degree-one input of
+twice the smallest subnormal, axes 0, 1, 2 returned 0, 0, 8 in units of
+that subnormal. The previous code returned 6, 6, 6. This occurred with
+both float and double. The exact answer is three times the input.
+
+The [64 × 64 order-3 Sod step](benchmark/results/dg_derivative_lift_step_mrcharlie.csv)
+took 10.511 / 9.451 / 9.427 ms (generated / previous / tuned).
+The tuned time changed by -10.31% against generated code and
+-0.25% against the previous template. Each implementation ran
+60 times with all six possible orders used ten times each. The process
+mask was CPUs 17–19. Every run verified CPU 17 for the single HPX worker
+with `--hpx:print-bind`.
+
+All 778 Release tests and all 395 DG and Lobatto tests under ASan and
+UBSan passed on MrCharlie. The new large-value test failed on the
+previous templates. A separate check compared 1,755,072 SIMD lane
+values for float and double, dimensions and orders 1–4, total and
+tensor degree, both quadrature rules, all derivative directions and
+all faces. For these random inputs, the two output modes agreed and
+synthesis, weak derivative analysis, trace and lift matched the
+previous templates byte for byte.
+
+The DG benchmark text section grew from 5,738,515 to 6,264,365 bytes
+(+9.2%). The Sod benchmark text stayed at 188,390 bytes.
+
+The final Sod step matched the previous templates byte for byte, with
+a maximum absolute difference of 2.27 × 10⁻¹⁶ from generated code over
+122,880 coefficients. All 1,392 coefficient benchmark checksums matched
+the previous templates.
+
+### Earlier separate-output Lobatto synthesis and trace on MrCharlie
+
+These measurements use the 3D total-degree kernels in Release builds
+with GCC 13.3 on a Xeon Gold 5118. Each call processes eight cells
+using native SIMD doubles. Times are ns per cell on CPU 17.
+`generated` is commit `dcbde74`, `original` is the previous template
+version from the Lobatto analysis pass below, and `tuned` is the
+current version.
+
+#### Separate-output medians
+
+The columns give **generated / previous / tuned**. The first synthesis
+column returns the volume grid. The second also constructs the six
+face grids. Each axis has degree + 2 Lobatto quadrature points.
+For trace, each face is timed separately and the column gives the
+median of its six face medians.
+
+| Degree | Lobatto synthesis | Lobatto synthesis with face grids | Trace |
+| ---: | ---: | ---: | ---: |
+| 0 | 1.0130 / 1.0130 / 0.3650 | 7.9870 / 4.5810 / 4.4480 | 0.2430 / 0.0410 / 0.0410 |
+| 1 | 3.8990 / 4.7690 / 1.2730 | 24.3690 / 24.4560 / 15.4460 | 0.3240 / 0.3030 / 0.2635 |
+| 2 | 21.3540 / 15.8190 / 15.9830 | 65.0180 / 72.7900 / 44.5340 | 0.6100 / 0.4585 / 0.3325 |
+| 3 | 89.7000 / 49.1570 / 35.5090 | 194.9650 / 122.8020 / 143.5800 | 0.8985 / 0.7950 / 0.7440 |
+
+#### Degree-two separate-output trace by face
+
+| Face | Generated | Previous | Tuned | Change vs generated |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 0.582 | 0.649 | 0.333 | -42.8% |
+| 1 | 0.608 | 0.608 | 0.368 | -39.5% |
+| 2 | 0.612 | 0.390 | 0.332 | -45.8% |
+| 3 | 0.612 | 0.527 | 0.446 | -27.1% |
+| 4 | 0.615 | 0.389 | 0.332 | -46.0% |
+| 5 | 0.578 | 0.332 | 0.331 | -42.7% |
+
+The [separate-output runs](benchmark/results/dg_synthesis_trace_separate_mrcharlie.csv)
+cover three passes for all operators. Twelve more passes cover the
+basic kernels at degrees one and two, plus the extended kernels at
+degree one. This gives 15 passes for degree-one Lobatto synthesis
+and degree-one and degree-two traces.
+The [in-place runs](benchmark/results/dg_synthesis_trace_in_place_mrcharlie.csv)
+use three passes. Each implementation occupied each run position
+equally often. Each pass reports the median of seven timed samples.
+
+Degree-one Lobatto synthesis and degree-two trace on face 0 beat
+generated code in all 15 passes. The medians fell by 67.4% and
+42.8% respectively. Separate synthesis with all six face grids took
+36.6% less time than generated at degree one. Across all four degrees,
+47 of the 48 separate lift and trace face medians improved and one
+tied (degree-one trace on face 2). Overall, 49 of 50 separate operator
+and degree medians improved. Degree-one Legendre to Bernstein tied.
+
+Compared with the previous templates, degree-one separate lift rose
+from 0.2135 to 0.2355 ns per cell (+10.3%). Degree-one trace on face 2
+rose from 0.303 to 0.324 ns (+6.9%). Degree-three Lobatto synthesis
+with the six face grids rose from 122.802 to 143.580 ns (+16.9%).
+The three-pass results can be noisy, particularly for larger outputs.
+
+All 46 in-place operator and degree medians beat generated code,
+including all 48 lift and trace face medians. Across both output modes,
+the only individual direction slower than generated was degree-one
+Gauss derivative analysis along axis 2 (+7.0% in place, +21.9% with
+separate output). The three-axis median beat generated in both modes.
+
+The template for returning an array now uses `[[gnu::flatten]]`, like
+the in-place synthesis wrapper. In the standalone degree-one Lobatto
+timing loop GCC wrote directly into the return buffer, eliminating a
+1,728-byte copy per call (27 SIMD packs). Trace chooses the face sign
+before dispatching the axis. The arithmetic order, mode indices and
+shared-prefix traversal remain the same for every degree.
+
+The [64 × 64 order-3 Sod step](benchmark/results/dg_synthesis_trace_step_mrcharlie.csv)
+took 10.469 / 9.430 / 9.440 ms (-9.84% vs generated,
++0.10% vs previous). Each implementation ran 60 times, with
+the six possible orders used ten times each. The process mask was
+CPUs 17–19 and `--hpx:print-bind` confirmed the worker on CPU 17.
+
+The last Sod solution matched the previous templates byte for byte.
+The maximum absolute difference from generated was 2.27 × 10⁻¹⁶ over
+122,880 coefficients. All 1,392 coefficient benchmark checksums matched
+the previous templates. All 777 Release tests and 394 DG
+and Lobatto tests under ASan and UBSan passed on MrCharlie. A separate
+comparison of 720,576 SIMD lane values for synthesis and trace covered
+dimensions and orders 1–4, both layouts, both quadrature rules, all
+faces and both float and double. The two output modes agreed and
+the new results matched the previous templates byte for byte.
+
+The DG benchmark text size grew from 5,714,644 to 5,738,515 bytes
+(+0.4%). The Sod benchmark text size stayed at 188,390 bytes.
+
+### Earlier Lobatto analysis and separate face outputs on MrCharlie
+
+Release builds used GCC 13.3 on a Xeon Gold 5118. The kernel measurements
+use 3D total degree, native SIMD doubles (eight cells per call) and CPU 17.
+Kernel times are in ns per cell. The generated code is `dcbde74`. The
+previous templates include the first face and Taylor tuning pass below.
+In the CSV files, `pre` means before that pass, `original` means after
+that pass, and `tuned` includes the changes in this section.
+
+#### Lobatto analysis
+
+Each column gives **generated / previous / tuned**. These are medians
+of three [in-place passes](benchmark/results/dg_lobatto_face_in_place_mrcharlie.csv)
+and four [separate-output passes](benchmark/results/dg_lobatto_face_separate_mrcharlie.csv).
+The execution order rotated between passes. The rule uses degree + 2
+Lobatto points per axis. Each timing includes call overhead, which
+matters for the smallest cases.
+
+| Degree | In place | Separate output |
+| ---: | ---: | ---: |
+| 0 | 0.944 / 1.197 / 0.829 | 0.5855 / 0.6845 / 0.4770 |
+| 1 | 11.487 / 4.410 / 4.193 | 11.1550 / 4.0345 / 3.8560 |
+| 2 | 62.687 / 14.731 / 14.762 | 60.8865 / 15.6345 / 16.8460 |
+| 3 | 75.256 / 37.523 / 37.416 | 73.6460 / 39.0665 / 36.8340 |
+
+#### Separate-output lift and trace
+
+Each column gives **generated / before face tuning / previous / tuned**.
+The extra baseline predates the separate-output regressions. The median
+over passes is computed for each face first, followed by the median over
+the six faces. Values below the precision of a single timer sample come
+from averaging the two middle values.
+
+| Degree | Lift | Trace |
+| ---: | ---: | ---: |
+| 0 | 0.2030 / 0.0872 / 0.0430 / 0.0880 | 0.2430 / 0.1620 / 0.2030 / 0.0410 |
+| 1 | 0.3590 / 0.2115 / 0.3470 / 0.2142 | 0.3243 / 0.3590 / 0.3290 / 0.3030 |
+| 2 | 0.7758 / 0.6222 / 0.6145 / 0.6115 | 0.6100 / 0.4660 / 0.3830 / 0.4585 |
+| 3 | 1.4192 / 2.4235 / 0.9400 / 0.9472 | 0.9048 / 2.4258 / 0.8290 / 0.7945 |
+
+All 46 in-place operator and degree medians beat generated code.
+Degree-zero in-place Lobatto analysis took 12.2% less time than
+generated and 30.7% less than the previous template. All 48 individual
+in-place lift and trace face medians also improved over generated.
+The largest increase among those 46 operator medians relative to the
+previous templates was 6.1% for degree-two trace.
+
+All eight separate-output lift and trace medians beat generated.
+Across individual faces, 46 improved, one tied and one was slower
+(degree-two trace on face 0, +11.7%). Compared with the previous
+templates, degree-zero trace took 79.8% less time. Degree-zero lift
+grew from 0.043 to 0.088 ns per cell, near its value before face
+tuning. Degree-two trace rose from 0.3830 to 0.4585 ns per cell
+(+19.7%), still below its 0.4660 ns before face tuning.
+
+Across all 50 separate-output medians in the four passes, 47 improved
+over generated and degree-zero Lobatto synthesis tied. Degree-one
+Lobatto synthesis took 22.6% longer and the same synthesis including
+six separate face grids took 0.3% longer.
+
+#### Additional passes
+
+The tables retain the four-pass comparison. The
+[12 extra passes](benchmark/results/dg_lobatto_face_repeats_mrcharlie.csv)
+repeat the degree-two extended kernels and the degree-one basic
+kernels in the same rotation. Across all 16 passes, separate degree-two
+Lobatto analysis took 14.218 ns per cell versus 15.661 previously
+(−9.2%). Three tuned runs took 19.47–20.82 ns per cell and the
+remaining 13 took 14.21–14.27 ns. Two of the slower runs occurred
+in the first four passes.
+
+For degree-one separate lift the 16-pass median was 0.2115 ns per
+cell, matching the pre-regression time. The generated code took
+0.3590 and the previous templates took 0.35075. Degree-one separate
+trace took 0.3030 versus 0.3240 generated, 0.3595 before face tuning
+and 0.3285 for the previous templates.
+
+The [64 × 64 order-3 Sod step](benchmark/results/dg_lobatto_face_step_mrcharlie.csv)
+took 10.487 / 9.399 / 9.432 ms (generated / previous / tuned).
+Each median covers 60 runs. The six execution orders were used ten times
+each. All runs used `--hpx:use-process-mask` on CPUs 17–19, with the
+single worker verified on CPU 17 by `--hpx:print-bind`.
+
+The tuned Sod median was 10.1% lower than generated and 0.36% higher
+than the previous template. Its last solution dump matched the previous
+template byte for byte. The maximum absolute difference from generated
+was 2.27 × 10⁻¹⁶ across 122,880 coefficients. All 1,392 coefficient
+benchmark checksums matched the previous templates. On MrCharlie all
+777 Release tests passed, along with 394 DG and Lobatto tests under
+ASan and UBSan.
+
+In total-degree Lobatto analysis, the innermost contraction now applies
+the factors of 1/2 for all coordinates. This lets the outer contractions
+add or subtract terms with unit coefficients. Recursive calls read
+their final input lines directly, while a one-dimensional transform
+keeps a copy for in-place use. The face operators inline the axis
+dispatch, and trace selects the face sign once per call. The loops
+are shared by all degrees.
+
+A separate Lobatto check compared 15,488 scalar float and double outputs
+across dimensions and orders 1–4. Both placements agreed and the
+outputs matched the previous templates byte for byte on the sampled
+inputs. The new degree-zero test also checks that averaging the largest
+finite values and cancelling opposite signs both stay finite.
+Near underflow, scaling sooner can round a product to zero. In a
+3D degree-zero check with gradual underflow, a constant field of
+`2 * denorm_min()` returned zero in both placements, while
+`min() + 2 * denorm_min()` returned `min()` for float and double.
+
+The text size reported by `size` rose from 185,550 to 188,390 bytes
+for the Sod benchmark (+1.5%) and from 5,522,196 to 5,714,644 bytes
+for the full DG benchmark (+3.5%). The coefficient benchmark grew
+from 685,202 to 780,562 bytes (+13.9%).
+
+### Earlier face and Taylor operators on MrCharlie
+
+The times are **generated / previous template / tuned template** in ns per
+cell for 3D total degree. The generated baseline is `dcbde74`. The previous
+template includes the Bernstein and Lobatto tuning below. All three were
+built in Release mode with GCC 13.3 on the Xeon Gold 5118. Each run used
+native SIMD doubles (eight cells per pack) on CPU 17. Three passes rotated
+the implementations. Entries use the median time across passes. For
+lift and trace, the table takes the median of the six face medians. The fourth
+decimal place reflects averaging the middle two face times.
+At degree zero, trace and Taylor transforms are identities, so timer
+overhead matters.
+
+#### [In-place timings](benchmark/results/dg_face_taylor_in_place_mrcharlie.csv)
+
+| Degree | Lift | Trace | Legendre → Taylor | Taylor → Legendre |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 0.5160 / 0.3560 / 0.3555 | 0.5180 / 0.3210 / 0.3200 | 0.691 / 1.033 / 0.512 | 0.706 / 1.045 / 0.512 |
+| 1 | 0.6520 / 0.4805 / 0.4825 | 0.6125 / 0.4750 / 0.4160 | 0.801 / 0.715 / 0.710 | 1.626 / 0.720 / 0.695 |
+| 2 | 0.8930 / 0.7750 / 0.7780 | 0.7635 / 0.6205 / 0.5915 | 4.151 / 5.088 / 1.499 | 3.588 / 5.708 / 1.504 |
+| 3 | 1.2795 / 4.0660 / 1.2115 | 0.9830 / 2.5315 / 0.8285 | 9.681 / 9.448 / 3.584 | 7.343 / 9.724 / 3.604 |
+
+#### [Separate-output timings](benchmark/results/dg_face_taylor_separate_mrcharlie.csv)
+
+| Degree | Lift | Trace | Legendre → Taylor | Taylor → Legendre |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 0.2030 / 0.0880 / 0.0430 | 0.2430 / 0.1620 / 0.2030 | 0.405 / 0.774 / 0.203 | 0.405 / 0.766 / 0.203 |
+| 1 | 0.3700 / 0.2115 / 0.3495 | 0.3245 / 0.3585 / 0.3285 | 0.787 / 0.347 / 0.391 | 1.730 / 0.391 / 0.347 |
+| 2 | 0.7760 / 0.6145 / 0.6150 | 0.6100 / 0.4665 / 0.3830 | 4.868 / 6.352 / 1.171 | 4.618 / 7.415 / 1.171 |
+| 3 | 1.4545 / 2.4160 / 0.9375 | 0.8990 / 2.4280 / 0.8300 | 11.970 / 12.320 / 3.254 | 9.624 / 11.393 / 3.256 |
+
+All 16 in-place medians improved relative to generated code. Of 48
+individual face medians, 47 improved and one tied. The only slower
+separate-output case among these four operators was degree-1 trace
+(+1.2%). Relative to the previous templates, in-place lift at degrees
+1 and 2 took 0.4% longer. The largest separate-output increases were
+degree-1 lift (+65.2%, or 0.138 ns per cell), degree-0 trace (+25.3%)
+and degree-1 Legendre → Taylor (+12.7%).
+
+Trace and lift use a short unroll hint on the loop over face modes.
+Trace visits them in ascending order and lift in descending order so the
+two operators can reuse the input prefix. The Taylor transforms expand
+the compact mode indices at compile time. Both directions use only the
+upper triangle and visit rows from low to high. After the first sweep,
+a one-entry line needs no work. Tensor Taylor sweeps retain a loop over
+equal-length lines. All four operators use the same code at every degree.
+
+The [2D Sod step](benchmark/results/dg_face_taylor_step_mrcharlie.csv) took
+10.484 / 9.395 / 9.426 ms in the same implementation order. Each value is
+the median of 60 runs on the 64 × 64 order-3 problem, with the six run
+orders used ten times. The tuned step took 10.1% less time than generated
+and 0.33% more than the previous template. The process mask was CPUs
+17–19. Each run used `--hpx:use-process-mask` and checked for
+CPU 17 with
+`--hpx:print-bind`. An earlier trial with `--hpx:bind=none` placed the
+worker on CPU 0, where it competed with another job. The table excludes
+that trial. The previous measurements below record the requested CPU
+mask. Use this comparison for verified worker placement. The last dump
+matched the previous template byte for byte. The largest absolute
+difference from the generated version was 2.27 × 10⁻¹⁶ across 122,880
+coefficients. All 1,392 checksums from the coefficient benchmark matched
+the previous template across dimensions 1–4 and both degree layouts.
+
+The Sod benchmark's text section shrank from 185,582 to 185,550 bytes.
+The DG benchmark instantiates all four dimensions, orders, data types and
+both layouts. Its text section grew from 4,755,300 to 5,522,196 bytes
+(+16.1%).
+
+### Earlier Bernstein and Lobatto tuning on MrCharlie
+
+In each column the times are **generated / original template / tuned template**
+in ns per cell. The degree is the polynomial degree, one less than the order.
+The [kernel results](benchmark/results/dg_template_tuning_mrcharlie.csv) cover
+3D total degree with in-place native SIMD doubles (eight cells per pack).
+The machine was a Xeon Gold 5118 with GCC 13.3, Release, pinned to CPU 17.
+Three passes rotated the order of the implementations. The table gives
+the median of the three reported times. At degree zero the Bernstein
+transforms are identities and the timer overhead matters.
+
+| Degree | Legendre → Bernstein | Bernstein → Legendre | Lobatto synthesis |
+| ---: | ---: | ---: | ---: |
+| 0 | 0.708 / 0.944 / 0.511 | 0.697 / 0.730 / 0.512 | 0.750 / 1.222 / 0.650 |
+| 1 | 1.040 / 3.780 / 0.975 | 1.910 / 10.209 / 1.626 | 1.693 / 5.834 / 1.588 |
+| 2 | 5.382 / 13.489 / 3.597 | 13.709 / 20.362 / 7.559 | 16.182 / 25.329 / 14.125 |
+| 3 | 34.601 / 35.799 / 16.856 | 45.282 / 45.336 / 20.792 | 78.109 / 54.905 / 27.331 |
+
+Elapsed time changed by the following percentages relative to the generated
+code. **Positive values** mark slower templates. For directional and face
+operators, each implementation uses the median over the per-axis or per-face
+medians. Degree zero has no derivative. Lobatto synthesis here evaluates
+the polynomial at `order + 1` quadrature points per direction.
+
+| In-place operator | Degree 0 | Degree 1 | Degree 2 | Degree 3 |
+| --- | ---: | ---: | ---: | ---: |
+| Legendre → Bernstein | -27.8% | -6.2% | -33.2% | -51.3% |
+| Bernstein → Legendre | -26.5% | -14.9% | -44.9% | -54.1% |
+| Lobatto synthesis | -13.3% | -6.2% | -12.7% | -65.0% |
+| Lobatto analysis | **+25.0%** | -61.6% | -76.5% | -50.2% |
+| Lobatto derivative analysis | — | -80.9% | -80.1% | -56.0% |
+| Gauss synthesis | -27.0% | -73.0% | -64.9% | -63.6% |
+| Gauss analysis | -27.2% | -55.8% | -75.2% | -57.3% |
+| Gauss derivative analysis | — | -62.3% | -75.5% | -56.9% |
+| Legendre → Taylor | **+49.4%** | -9.7% | **+21.1%** | -11.8% |
+| Taylor → Legendre | **+48.2%** | -57.3% | **+59.0%** | **+29.5%** |
+| Lift | -30.7% | -27.3% | -11.4% | **+210.2%** |
+| Trace | -37.9% | -23.0% | -15.7% | **+155.5%** |
+
+The three targeted operators beat the generated kernels in each pass at
+every degree. Some other operators also changed relative to the original
+templates. The largest slowdown was degree-3 lift, from 2.793 to 3.958 ns
+per cell (+41.7%). Degree-2 Taylor → Legendre rose from 4.804 to 5.724 ns
+per cell (+19.2%). These are timings of the full benchmark binary.
+
+The [2D Sod step](benchmark/results/dg_step_tuning_mrcharlie.csv) took
+10.577 / 11.102 / 9.509 ms in the same column order. These are medians
+of 12 runs per implementation, with each of the six execution orders
+used twice. All used one HPX worker, `--hpx:bind=none` and process affinity
+to CPUs 16–19 for runtime helpers. The timestep matched. The largest absolute
+coefficient differences in the last tuned dump were 5.42 × 10⁻¹⁹ from
+the original template and 2.27 × 10⁻¹⁶ from the generated code across
+122,880 coefficients. All 1,392 checksums in the coefficient benchmark
+matched the original template.
+
+The generated code is from `dcbde74`. The original template is the local
+`dg2` version measured below, before tuning. The tuned kernels expand or
+contract a slice one axis at a time, with compile-time mode offsets and line
+lengths. The same loop handles all degrees. Expansion skips zeros, replaces
+multiplication by ±1 with addition or subtraction, and uses fused
+multiply-add for other coefficients. Preserving the order of the terms
+keeps Bernstein controls consistent with the streaming limiter.
+Inlining the synthesis wrapper removes an extra call on GCC 13.
+Compared with the original templates, the text section of the Sod
+benchmark grew by 164 bytes (185,418 to 185,582). The DG benchmark,
+which instantiates all dimensions, types and layouts, grew from
+4,461,951 to 4,755,300 text bytes (6.6%).
+
+### Initial template measurements on MrCharlie
+
+The [3D kernel timings](benchmark/results/dg_templates_mrcharlie.csv) use a
+Xeon Gold 5118, GCC 13.3, Release, native SIMD doubles (eight cells per
+pack) and in-place buffers. Two passes on CPU 17 reversed the execution
+order of `main` (the generated kernels at `dcbde74`) and `dg2` (templates).
+Both passes ran the default and `new` groups. Only `dg2` has tensor results.
+The table gives nanoseconds per cell for tensor degree, taking the median
+of the two runs for each axis and then the median over axes.
+
+| Order | Legendre → averages | Averages → Legendre | Bernstein → averages | Averages → Bernstein | Gauss strong derivative | Lobatto strong derivative |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.51 | 1.09 | 0.51 | 0.51 | 0.34 | 0.35 |
+| 2 | 4.28 | 4.43 | 5.52 | 5.10 | 1.08 | 1.09 |
+| 3 | 10.91 | 12.04 | 12.42 | 12.83 | 3.59 | 3.61 |
+| 4 | 27.60 | 34.62 | 34.71 | 34.77 | 11.37 | 11.11 |
+
+At order 4 with total degree, Lobatto synthesis went from
+78.12 to 57.23 ns per cell and Lobatto analysis from
+75.18 to 90.61 ns per cell. The [full Sod step](benchmark/results/dg_step_mrcharlie.csv)
+went from 10.621 to 11.171 ms (5.2% longer).
+This comparison used the 2D order-3 problem above, 12 pairs in alternating
+order, one HPX worker, `--hpx:bind=none` and process affinity to CPUs 16–19
+to accommodate runtime helper threads. The timestep matched, and the
+largest absolute difference in the final pair of dumps was 2.27 × 10⁻¹⁶
+across 122,880 coefficients.
+
+The [Bernstein minimum](benchmark/results/dg_minimum_mrcharlie.csv) and
+[M1 theta](benchmark/results/dg_m1_theta_mrcharlie.csv) benchmarks compare
+streaming against forming all controls within the template implementation.
+Both check the results for equality before timing. The separate
+[coefficient benchmark](benchmark/results/dg_constants_mrcharlie.csv)
+covers 1D through 4D with native SIMD floats and doubles. Its timings
+are per pack, and its checksums cover the first output buffer of each batch.
+
+### Historical DG measurements
+
+These CSVs describe earlier implementations. They predate the current
+C++23 templates and do not measure their performance.
+
+| Machine | Measurements |
+| --- | --- |
+| Ryzen 9 3900X | Total degree in [1D–3D](benchmark/results/dg_transforms_3900x.csv) and [4D](benchmark/results/dg_4d_3900x.csv), [tensor degree](benchmark/results/dg_tensor_3900x.csv) |
+| Ryzen 9 3900X | Buffer aliasing in [face kernels](benchmark/results/dg_face_restrict_3900x.csv) and [internal sweeps](benchmark/results/dg_internal_restrict_3900x.csv), [coefficient storage](benchmark/results/dg_constants_3900x.csv) |
+| Xeon Gold 5118 | [Bernstein minimum](benchmark/results/bernstein_minimum_mrcharlie.csv), [M1 minimum theta](benchmark/results/m1_theta_mrcharlie.csv) |
 
 ## Experimental nodal hydro
 

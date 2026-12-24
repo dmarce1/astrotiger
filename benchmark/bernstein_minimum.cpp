@@ -13,7 +13,7 @@
 
 namespace {
 
-template <typename T, int dimensions, int order>
+template <typename T, int dimensions, int order, Degree degree>
 void benchmark(char const *name) {
     constexpr size_t batch = 32;
     constexpr size_t samples = 11;
@@ -24,7 +24,7 @@ void benchmark(char const *name) {
             return size_t(1);
         }
     }();
-    using Modes = std::array<T, kModeSize<dimensions, order>>;
+    using Modes = std::array<T, kModeSize<dimensions, order, degree>>;
     std::array<Modes, batch> inputs;
     std::array<T, batch> results;
     std::mt19937 engine(42);
@@ -40,7 +40,7 @@ void benchmark(char const *name) {
     }
     auto const full = [](Modes const &cell) {
         using std::min;
-        auto const net = dgLegendre2Bernstein<T, dimensions, order>(cell);
+        auto const net = dgLegendre2Bernstein<T, dimensions, order, degree>(cell);
         T result = net.front();
         for (size_t j = 1; j < net.size(); ++j) {
             result = min(result, net[j]);
@@ -48,7 +48,7 @@ void benchmark(char const *name) {
         return result;
     };
     auto const minimum = [](Modes const &cell) {
-        return dgBernsteinMinimum<T, dimensions, order>(cell);
+        return dgBernsteinMinimum<T, dimensions, order, degree>(cell);
     };
     for (auto const &cell : inputs) {
         if (!stdx::all_of(full(cell) == minimum(cell))) {
@@ -87,19 +87,19 @@ void benchmark(char const *name) {
     double const cells = repeats * batch * lanes;
     double const oldTime = before[samples / 2] / cells;
     double const newTime = after[samples / 2] / cells;
-    std::printf("%s,%d,%d,%zu,%zu,%d,%d,%.6f,%.6f,%.3f\n", name, dimensions, order, lanes,
-        Modes{}.size(), kSquareSize<dimensions, order>,
-        order <= 2 ? 1 : (order + 1) / 2 * kSquareSize<dimensions - 1, order>,
+    char const *layout = degree == Degree::total ? "total" : "tensor";
+    std::printf("%s,%s,%d,%d,%zu,%zu,%d,%.6f,%.6f,%.3f\n", name, layout, dimensions, order,
+        lanes, Modes{}.size(), kSquareSize<dimensions, order>,
         oldTime, newTime, oldTime / newTime);
 }
 
-template <typename T, int dimensions = 1>
+template <typename T, int dimensions = 1, int order = 1>
 void run(char const *name) {
-    benchmark<T, dimensions, 1>(name);
-    benchmark<T, dimensions, 2>(name);
-    benchmark<T, dimensions, 3>(name);
-    benchmark<T, dimensions, 4>(name);
-    if constexpr (dimensions < 4) {
+    benchmark<T, dimensions, order, Degree::total>(name);
+    benchmark<T, dimensions, order, Degree::tensor>(name);
+    if constexpr (order < 4) {
+        run<T, dimensions, order + 1>(name);
+    } else if constexpr (dimensions < 4) {
         run<T, dimensions + 1>(name);
     }
 }
@@ -107,7 +107,8 @@ void run(char const *name) {
 }    // namespace
 
 int main() {
-    std::puts("type,dimensions,order,lanes,modes,controls,candidates,full_ns_per_cell,minimum_ns_per_cell,speedup");
+    std::puts("type,degree,dimensions,order,lanes,modes,controls,"
+              "full_ns_per_cell,minimum_ns_per_cell,speedup");
     run<double>("double");
     run<stdx::native_simd<double>>("simd_double");
     run<float>("float");

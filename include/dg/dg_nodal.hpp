@@ -97,15 +97,15 @@ private:
 
     template <auto const& matrix, Placement p>
     static decltype(auto) transform(Input<p> data) {
-        return dg_detail::mapBuffer<p, T, kSquareSize<D, N>>(data,
-            dg_detail::tensorMap<D, matrix, T>);
+        return dg_detail::mapBuffer<p, T, kSquareSize<D, N>>(
+            data, dg_detail::tensorMap<D, matrix, T>);
     }
 
-    template <auto const& matrix, Placement p>
+    template <auto const& matrix, Placement p, bool zeroSum = false>
     static decltype(auto) derivative(dg::Axis axis, Input<p> data) {
-        return dg_detail::mapBuffer<p, T, kSquareSize<D, N>>(data,
-            [axis](T const* input, T* output) {
-                dg_detail::axisSweep<D, N, matrix>(axis, input, output);
+        return dg_detail::mapBuffer<p, T, kSquareSize<D, N>>(
+            data, [axis](T const* input, T* output) {
+                dg_detail::axisSweep<D, N, matrix, zeroSum>(axis, input, output);
             });
     }
 
@@ -143,12 +143,11 @@ private:
 
     template <bool invert, Placement p>
     static decltype(auto) scale(Input<p> data) {
-        return dg_detail::mapBuffer<p, T, kSquareSize<D, N>>(data,
-            [](T const* input, T* output) {
-                for (int i = 0; i < kSquareSize<D, N>; ++i) {
-                    output[i] = weight<invert>(i) * input[i];
-                }
-            });
+        return dg_detail::mapBuffer<p, T, kSquareSize<D, N>>(data, [](T const* input, T* output) {
+            for (int i = 0; i < kSquareSize<D, N>; ++i) {
+                output[i] = weight<invert>(i) * input[i];
+            }
+        });
     }
 
 public:
@@ -202,7 +201,7 @@ public:
 
     template <Placement p = Placement::outOfPlace>
     static decltype(auto) strongDerivative(dg::Axis axis, Input<p> data) {
-        return derivative<A::strong, p>(axis, data);
+        return derivative<A::strong, p, true>(axis, data);
     }
 
     template <Placement p = Placement::outOfPlace>
@@ -241,8 +240,8 @@ public:
 
     template <Placement p = Placement::outOfPlace>
     static decltype(auto) projectedDerivative(dg::Axis axis, Input<p> flux) {
-        return dg_detail::mapBuffer<p, T, kSquareSize<D, N>>(flux,
-            [axis](T const* input, T* output) {
+        return dg_detail::mapBuffer<p, T, kSquareSize<D, N>>(
+            flux, [axis](T const* input, T* output) {
                 dg_detail::axisSweep<D, N, A::projectedWeak>(axis, input, output);
                 for (int d = D - 1; d >= 0; --d) {
                     if (d != axis) {
@@ -281,17 +280,18 @@ public:
                 int const start = b * N * stride + j;
                 for (int i = 0; i < N; ++i) {
                     sum += weight(start + i * stride) *
-                        abs(dg_detail::dot(rows[i], data.data() + start, stride));
+                        abs(dg_detail::dot<true>(rows[i], data.data() + start, stride));
                 }
             }
         }
         return sum;
     }
 
-    static void rescale(Volume& data, T const& average, T const& beta) {
+    static void rescale(Volume& data, T const& average, T beta) {
         using std::fma;
+        T const bias = (T(1) - beta) * average;
         for (auto& x : data) {
-            x = fma(beta, x - average, average);
+            x = fma(beta, x, bias);
         }
     }
 };

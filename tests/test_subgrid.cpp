@@ -19,9 +19,9 @@ namespace {
 
 constexpr int kWidth = 4;
 
-template <int dimensions, int order, typename T = double>
+template <int dimensions, int order, typename T = double, Degree degree = Degree::total>
 using Grid = HyperSubgrid<T, dimensions, kWidth, order, typename RungeKutta<T, order>::type,
-    EulerStateHLLC>;
+    EulerStateHLLC, degree>;
 
 TEST(Subgrid, GravityUsesContiguousDensityMeans) {
     Grid<3, 2> grid;
@@ -51,9 +51,9 @@ TEST(Subgrid, CellCentersSpanTheDomain) {
     EXPECT_EQ(count, kWidth * kWidth);
 }
 
-template <int dimensions, int order, typename T = double>
+template <int dimensions, int order, typename T = double, Degree degree = Degree::total>
 void checkUniformStep() {
-    using Mesh = Grid<dimensions, order, T>;
+    using Mesh = Grid<dimensions, order, T, degree>;
     Mesh grid;
     EulerStateHLLC<T, dimensions> state(0.0);
     state.setDensity(1.0);
@@ -76,6 +76,39 @@ void checkUniformStep() {
                     value, m ? 0.0 : state[field], (std::is_same_v<T, float> ? 2e-6 : 2e-13))
                     << "field " << field << " mode " << m;
             }
+        }
+    }
+}
+
+void checkTensorLimiter() {
+    Grid<2, 2, double, Degree::tensor> grid;
+    grid.initialize([](auto const& x) {
+        EulerStateHLLC<double, 2> state(0.0);
+        state.setDensity(1 + x[0] * (1 + x[1]));
+        state.setTau(1);
+        state.setEnergy(2.0);
+        return state;
+    });
+
+    // Public prefix requests return the y mode in slot 1. The y limiter
+    // needs the x mode (slot 2) there instead, including in the ghost layer.
+    constexpr double kHalfWidth = 0.5 / kWidth;
+    auto const edge = grid.getBoundaryHandle(Face<2>(1, -1))(2).get();
+    ASSERT_EQ(edge.getDensity().size(), 4u);
+    for (int i = 0; i < kWidth; ++i) {
+        EXPECT_NEAR(edge.getDensity()[1][i], (i + 0.5) / kWidth * kHalfWidth, 2e-13);
+    }
+
+    grid.applyLimiter();
+    auto const cells = grid.createSinglePaddedSubgrid(Face<2>(0, +1));
+    for (int i = 0; i < kWidth; ++i) {
+        for (int j = 0; j < kWidth; ++j) {
+            // The mixed coefficient is h^2 for cell half-width h. Each
+            // direction crossing the periodic jump drops its half of it.
+            int const directions = int(i > 0 && i + 1 < kWidth) + int(j > 0 && j + 1 < kWidth);
+            EXPECT_NEAR(cells.getDensity()[3][i * kWidth + j],
+                0.5 * directions * kHalfWidth * kHalfWidth, 2e-13)
+                << "cell " << i << ',' << j;
         }
     }
 }
@@ -199,8 +232,9 @@ void checkEntropyModes() {
     }
 }
 
+template <Degree degree>
 void checkBernsteinLimiter() {
-    Grid<1, 3> grid;
+    Grid<1, 3, double, degree> grid;
     grid.initialize([](auto const &) { return EulerStateHLLC<double, 1>({0, 1, 1, 1}); });
     grid.beginStep();
     auto &u = grid.prepareStage(0);
@@ -227,7 +261,35 @@ void checkBernsteinLimiter() {
     EXPECT_NEAR(u[0][1][1], theta * 0.125, 1e-14);
     EXPECT_NEAR(mean - 2 * tau[2][1], margin * mean, 1e-14);
     for (int cell = 0; cell < kWidth; ++cell) {
-        auto const controls = dgLegendre2Bernstein<double, 1, 3>(cell_simd::load<double>(tau, cell));
+        auto const controls = dgLegendre2Bernstein<double, 1, 3, degree>(
+            cell_simd::load<double>(tau, cell));
+        for (double value : controls) {
+            EXPECT_GT(value, 0);
+        }
+    }
+}
+
+void checkMixedBernsteinControl() {
+    using Mesh = Grid<2, 3, double, Degree::tensor>;
+    Mesh grid;
+    grid.initialize([](auto const &) { return EulerStateHLLC<double, 2>({0, 0, 1, 1, 1}); });
+    grid.beginStep();
+    for (int field : {2, 3}) {
+        auto &u = grid.prepareStage(0);
+        // 1 + P2(x) P2(y) is at least 1/2 but the control net reaches -1.
+        constexpr int center = kWidth + 1;
+        u[field][8][center] = 1;
+        for (int side : {-1, 1}) {
+            u[field][5][center + side * kWidth] = 4 * side;
+            u[field][7][center + side] = 4 * side;
+        }
+        double const mean = u[field][0][center];
+        grid.applyLimiter();
+        EXPECT_EQ(u[field][0][center], mean);
+        double const margin = std::sqrt(std::numeric_limits<double>::epsilon()) * mean;
+        EXPECT_NEAR(u[field][8][center], (mean - margin) / 2, 1e-14);
+        auto const controls = dgLegendre2Bernstein<double, 2, 3, Degree::tensor>(
+            cell_simd::load<double>(u[field], center));
         for (double value : controls) {
             EXPECT_GT(value, 0);
         }
@@ -513,12 +575,16 @@ TEST(Subgrid, PeriodicRungeKuttaStepsPreserveUniformFlowAndConserveSodTotals) {
         checkUniformStep<2, 2, float>();
         checkUniformStep<3, 2>();
         checkUniformStep<2, 2>();
+        checkUniformStep<2, 2, double, Degree::tensor>();
+        checkTensorLimiter();
         checkPeriodicPadding();
         checkColdAdvection();
         checkFastContact();
         checkEntropyNeighborhood();
         checkEntropyModes();
-        checkBernsteinLimiter();
+        checkBernsteinLimiter<Degree::total>();
+        checkBernsteinLimiter<Degree::tensor>();
+        checkMixedBernsteinControl();
         checkProjectedTracer();
         checkMeanRejection();
         checkConservation();

@@ -88,11 +88,58 @@ void run(char const* const type, bool const inPlace, bool const extended) {
 
     constexpr auto kLegendre = Quadrature::gaussLegendre;
     auto const nodes = makeInput<T, kSquareSize<dimensions, order>>();
-    auto const modes = makeInput<T, kModeSize<dimensions, order, degree>>();
+    auto const& modes = [&]() -> decltype(auto) {
+        if constexpr (degree == Degree::tensor) {
+            return (nodes);
+        } else {
+            return makeInput<T, kModeSize<dimensions, order, degree>>();
+        }
+    }();
     if (extended) {
         constexpr auto kLobatto = Quadrature::gaussLobatto;
         auto const lobatto = makeInput<T, kNodeSize<dimensions, order, kLobatto>>();
+        if constexpr (degree == Degree::tensor) {
+            auto const nodal = [&]<Quadrature rule, Placement p>() {
+                using DG = DgNodal<T, dimensions, order, rule>;
+                constexpr bool gauss = rule == Quadrature::gaussLegendre;
+                measure(gauss ? "gaussToSubcell" : "lobattoToSubcell", -1, nodes,
+                    DG::template toSubcell<p>);
+                measure(gauss ? "subcellToGauss" : "subcellToLobatto", -1, nodes,
+                    DG::template fromSubcell<p>);
+                for (int axis = 0; axis < dimensions; ++axis) {
+                    measure(gauss ? "gaussStrong" : "lobattoStrong", axis, nodes,
+                        [axis](auto& x) -> decltype(auto) {
+                            return DG::template strongDerivative<p>(axis, x);
+                        });
+                    measure(gauss ? "gaussWeak" : "lobattoWeak", axis, nodes,
+                        [axis](auto& x) -> decltype(auto) {
+                            return DG::template weakDerivative<p>(axis, x);
+                        });
+                    measure(gauss ? "gaussProjected" : "lobattoProjected", axis, nodes,
+                        [axis](auto& x) -> decltype(auto) {
+                            return DG::template projectedDerivative<p>(axis, x);
+                        });
+                }
+            };
+            if (inPlace) {
+                nodal.template operator()<kLegendre, Placement::inPlace>();
+                nodal.template operator()<kLobatto, Placement::inPlace>();
+                measure("dgBernstein2SubcellInPlace", -1, nodes,
+                    dgBernstein2SubcellInPlace<T, dimensions, order>);
+                measure("dgSubcell2BernsteinInPlace", -1, nodes,
+                    dgSubcell2BernsteinInPlace<T, dimensions, order>);
+            } else {
+                nodal.template operator()<kLegendre, Placement::outOfPlace>();
+                nodal.template operator()<kLobatto, Placement::outOfPlace>();
+                measure("dgBernstein2Subcell", -1, nodes, dgBernstein2Subcell<T, dimensions, order>);
+                measure("dgSubcell2Bernstein", -1, nodes, dgSubcell2Bernstein<T, dimensions, order>);
+            }
+        }
         if (inPlace) {
+            measure("dgLegendre2SubcellInPlace", -1, nodes,
+                dgLegendre2SubcellInPlace<T, dimensions, order, degree>);
+            measure("dgSubcell2LegendreInPlace", -1, nodes,
+                dgSubcell2LegendreInPlace<T, dimensions, order, degree>);
             measure("dgLegendre2BernsteinInPlace", -1, nodes,
                 dgLegendre2BernsteinInPlace<T, dimensions, order, degree>);
             measure("dgBernstein2LegendreInPlace", -1, nodes,
@@ -117,6 +164,8 @@ void run(char const* const type, bool const inPlace, bool const extended) {
             return;
         }
 
+        measure("dgLegendre2Subcell", -1, modes, dgLegendre2Subcell<T, dimensions, order, degree>);
+        measure("dgSubcell2Legendre", -1, nodes, dgSubcell2Legendre<T, dimensions, order, degree>);
         measure("dgLegendre2Bernstein", -1, modes,
             dgLegendre2Bernstein<T, dimensions, order, degree>);
         measure("dgBernstein2Legendre", -1, nodes,
@@ -229,15 +278,17 @@ constexpr void (*kRuns[4][4])(std::string_view, bool, bool) = {
 
 int main(int const argc, char** const argv) {
     constexpr char kUsage[] =
-        "Usage: dg_benchmark [dimensions=2 [order=3 [type=all [in_place]]]] [new] [total]\n"
+        "Usage: dg_benchmark [dimensions=2 [order=3 [type=all [in_place]]]] [new] [total|tensor]\n"
         "Use dimensions 1-4, order 1-4 and type float, double, simd_float, simd_double or all.\n"
-        "Use new to benchmark the basis changes and Gauss-Lobatto kernels only.\n";
+        "Use new to benchmark basis changes, Lobatto quadrature and tensor nodal operators.\n"
+        "The final argument selects total degree (default) or tensor degree.\n";
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
         std::fputs(kUsage, stdout);
         return 0;
     }
     std::string_view const last = argc > 1 ? argv[argc - 1] : "";
-    int count = argc - int(last == "total");
+    bool const tensor = last == "tensor";
+    int count = argc - int(tensor || last == "total");
     bool const extended = count > 1 && std::string_view(argv[count - 1]) == "new";
     count -= int(extended);
     std::array<size_t, 2> args{2, 3};
@@ -258,7 +309,8 @@ int main(int const argc, char** const argv) {
         std::fputs(kUsage, stderr);
         return 1;
     }
+    auto const& runs = tensor ? kRuns<Degree::tensor> : kRuns<Degree::total>;
     std::puts(
         "dimensions,order,type,lanes,operator,axis_or_face,iterations,ns_per_call,ns_per_cell");
-    kRuns<Degree::total>[dimensions - 1][order - 1](type, inPlace, extended);
+    runs[dimensions - 1][order - 1](type, inPlace, extended);
 }

@@ -1,4 +1,4 @@
-// Compare each column of the generated DG operators with the Legendre basis on [-1,1]^d.
+// Compare each column of the DG operators with the Legendre basis on [-1,1]^d.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -76,7 +76,7 @@ TYPED_TEST_SUITE(Dg, Shapes, ShapeName);
 template <typename T, int dimensions, int order, Degree degree>
 void checkModeTable() {
     using Table = DgModeTable<T, dimensions, order, degree>;
-    auto const modes = referenceModes<dimensions, order>();
+    auto const modes = referenceModes<dimensions, order, degree>();
     ASSERT_EQ(modes.size(), (kModeSize<dimensions, order, degree>));
     ASSERT_EQ(Table::directionCount.size(), modes.size());
     for (size_t m = 0; m < modes.size(); ++m) {
@@ -85,8 +85,8 @@ void checkModeTable() {
         EXPECT_EQ(Table::directionCount[m], directions) << "mode " << m;
     }
     ASSERT_EQ(Table::pairs.size(), dimensions);
-    auto const lower = referenceModes<dimensions, order - 1>();
     for (int d = 0; d < dimensions; ++d) {
+        auto const lower = referenceModes<dimensions, order, degree>(d);
         ASSERT_EQ(lower.size(), (kDerivativeSize<dimensions, order, degree>));
         ASSERT_EQ(Table::pairs[d].size(), lower.size());
         for (size_t j = 0; j < lower.size(); ++j) {
@@ -104,7 +104,7 @@ void checkModeTable() {
     }
 }
 
-TYPED_TEST(Dg, GeneratedModePairsAndDirectionCounts) {
+TYPED_TEST(Dg, ModePairsAndDirectionCounts) {
     checkModeTable<float, TypeParam::kDim, TypeParam::kOrder, TypeParam::kDegree>();
     checkModeTable<double, TypeParam::kDim, TypeParam::kOrder, TypeParam::kDegree>();
 }
@@ -124,7 +124,7 @@ TYPED_TEST(Dg, SynthesisOfEveryMode) {
     constexpr int kDim = TypeParam::kDim;
     constexpr int kOrder = TypeParam::kOrder;
     constexpr Degree kDegree = TypeParam::kDegree;
-    auto const modes = referenceModes<kDim, kOrder>();
+    auto const modes = referenceModes<kDim, kOrder, kDegree>();
     for (size_t m = 0; m < modes.size(); ++m) {
         typename TestFixture::Modes input{};
         input[m] = 1;
@@ -140,7 +140,7 @@ TYPED_TEST(Dg, ProjectionOfEveryNode) {
     constexpr int kDim = TypeParam::kDim;
     constexpr int kOrder = TypeParam::kOrder;
     constexpr Degree kDegree = TypeParam::kDegree;
-    auto const modes = referenceModes<kDim, kOrder>();
+    auto const modes = referenceModes<kDim, kOrder, kDegree>();
     for (int i = 0; i < kSquareSize<kDim, kOrder>; ++i) {
         typename TestFixture::Nodes input{};
         input[i] = 1;
@@ -244,7 +244,8 @@ TYPED_TEST(Dg, InPlaceOperatorsReuseTheInputPrefix) {
 }
 
 TEST(DgInPlace, PointFace) {
-    checkPointFace<kGauss>();
+    checkPointFace<kGauss, Degree::total>();
+    checkPointFace<kGauss, Degree::tensor>();
 }
 
 TEST(DgPlacement, SeparateTracePreservesInputAndFaceBufferTail) {
@@ -321,12 +322,42 @@ TEST(DgPlacement, RejectsPartialOverlapAndShortWorkspaces) {
     EXPECT_TRUE(dg_detail::validPlacement(Placement::outOfPlace, input, std::span(values).last<2>(), 2, 4));
 }
 
+// For a linear basis the weak derivative coefficient is three times
+// the mean. Opposite half cells cancel even for very large nodal data.
+template <typename T>
+void checkLargeDerivative() {
+    using Scalar = typename ElementType<T>::type;
+    T const high(std::ldexp(Scalar(1), std::numeric_limits<Scalar>::max_exponent - 1));
+    std::array<T, kSquareSize<3, 2>> nodes;
+    auto const check = [&](T const& expected) {
+        for (int axis = 0; axis < 3; ++axis) {
+            auto const weak = dgAnalyzeDerivative<T, 3, 2>(axis, nodes);
+            auto shared = nodes;
+            dgAnalyzeDerivativeInPlace<T, 3, 2>(axis, shared);
+            EXPECT_TRUE(stdx::all_of(weak[0] == expected)) << axis;
+            EXPECT_TRUE(stdx::all_of(shared[0] == expected)) << axis;
+        }
+    };
+    nodes.fill(high * Scalar(0.5));
+    check(high * Scalar(1.5));
+    nodes.fill(high);
+    std::fill_n(nodes.begin(), nodes.size() / 2, -high);
+    check(T(0));
+}
+
+TEST(DgQuadrature, LargeFiniteWeakDerivative) {
+    checkLargeDerivative<float>();
+    checkLargeDerivative<double>();
+    checkLargeDerivative<stdx::native_simd<float>>();
+    checkLargeDerivative<stdx::native_simd<double>>();
+}
+
 TYPED_TEST(Dg, WeakDerivativeInEachDirection) {
     constexpr int kDim = TypeParam::kDim;
     constexpr int kOrder = TypeParam::kOrder;
     constexpr Degree kDegree = TypeParam::kDegree;
-    auto const lower = referenceModes<kDim, kOrder - 1>();
     for (int d = 0; d < kDim; ++d) {
+        auto const lower = referenceModes<kDim, kOrder, kDegree>(d);
         for (int i = 0; i < kSquareSize<kDim, kOrder>; ++i) {
             typename TestFixture::Nodes input{};
             input[i] = 1;
@@ -347,8 +378,8 @@ TYPED_TEST(Dg, TracesAndMassWeightedLiftsOnAllFaces) {
     constexpr int kDim = TypeParam::kDim;
     constexpr int kOrder = TypeParam::kOrder;
     constexpr Degree kDegree = TypeParam::kDegree;
-    auto const modes = referenceModes<kDim, kOrder>();
-    auto const surface = referenceModes<kDim - 1, kOrder>();
+    auto const modes = referenceModes<kDim, kOrder, kDegree>();
+    auto const surface = referenceModes<kDim - 1, kOrder, kDegree>();
     for (int face = 0; face < 2 * kDim; ++face) {
         int const normal = face / 2;
         auto const entry = [&](size_t const m, size_t const j) {
