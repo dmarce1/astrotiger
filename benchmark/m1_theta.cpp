@@ -25,9 +25,9 @@ using Results = std::array<DgM1Limit<T>, batch>;
 template <typename T>
 using Kernel = void (*)(T const *, Results<T> &);
 
-template <typename T, int dimensions, int order, bool streaming>
+template <typename T, int dimensions, int order, Degree degree, bool streaming>
 void evaluate(T const *input, Results<T> &results) {
-    constexpr int modes = kModeSize<dimensions, order>;
+    constexpr int modes = kModeSize<dimensions, order, degree>;
     for (auto &result : results) {
         auto const read = [&](int f, int m) { return input[f * modes + m]; };
         RadiationState<T, dimensions> mean;
@@ -38,9 +38,9 @@ void evaluate(T const *input, Results<T> &results) {
             throw std::runtime_error("Invalid M1 benchmark mean");
         }
         if constexpr (streaming) {
-            result = dgM1MinimumTheta<T, dimensions, order>(read);
+            result = dgM1MinimumTheta<T, dimensions, order, degree>(read);
         } else {
-            result = dgM1Reference<T, dimensions, order>(read);
+            result = dgM1Reference<T, dimensions, order, degree>(read);
         }
         input += (dimensions + 1) * modes;
     }
@@ -77,7 +77,7 @@ void initialize(std::vector<T> &input, int dimensions, int modes, bool limiting)
 
 // Share calibration and timing code across shapes. Dispatch once per batch.
 template <typename T>
-void benchmark(char const *name, int dimensions, int order, int modes, int controls,
+void benchmark(char const *name, Degree degree, int dimensions, int order, int modes, int controls,
     Kernel<T> full, Kernel<T> streaming) {
     constexpr size_t lanes = [] {
         if constexpr (stdx::is_simd_v<T>) {
@@ -86,6 +86,7 @@ void benchmark(char const *name, int dimensions, int order, int modes, int contr
             return size_t(1);
         }
     }();
+    char const *layout = degree == Degree::total ? "total" : "tensor";
     std::vector<T> input(batch * (dimensions + 1) * modes);
     Results<T> reference, results;
     for (bool limiting : {false, true}) {
@@ -103,7 +104,7 @@ void benchmark(char const *name, int dimensions, int order, int modes, int contr
                 expected.interior && stdx::all_of(expected.theta == T(1));
             if (!validProfile || expected.interior != actual.interior ||
                 !stdx::all_of(expected.theta == actual.theta)) {
-                std::fprintf(stderr, "%s D=%d N=%d %s pack=%zu\n", name, dimensions,
+                std::fprintf(stderr, "%s %s D=%d N=%d %s pack=%zu\n", name, layout, dimensions,
                     order, profile, j);
                 throw std::runtime_error(validProfile ? "M1 reductions differ" :
                                                         "Unexpected M1 limiting profile");
@@ -137,20 +138,22 @@ void benchmark(char const *name, int dimensions, int order, int modes, int contr
         double const cells = repeats * batch * lanes;
         double const oldTime = before[samples / 2] / cells;
         double const newTime = after[samples / 2] / cells;
-        std::printf("%s,total,%d,%d,%s,%zu,%d,%d,%.6f,%.6f,%.3f\n", name, dimensions,
+        std::printf("%s,%s,%d,%d,%s,%zu,%d,%d,%.6f,%.6f,%.3f\n", name, layout, dimensions,
             order, profile, lanes, modes, controls, oldTime, newTime, oldTime / newTime);
     }
 }
 
-template <typename T, int dimensions = 1, int order = 1>
+template <typename T, Degree degree, int dimensions = 1, int order = 1>
 void run(char const *name) {
-    benchmark<T>(name, dimensions, order, kModeSize<dimensions, order>,
-        kSquareSize<dimensions, order>, evaluate<T, dimensions, order, false>,
-        evaluate<T, dimensions, order, true>);
+    benchmark<T>(name, degree, dimensions, order, kModeSize<dimensions, order, degree>,
+        kSquareSize<dimensions, order>, evaluate<T, dimensions, order, degree, false>,
+        evaluate<T, dimensions, order, degree, true>);
     if constexpr (order < 4) {
-        run<T, dimensions, order + 1>(name);
+        run<T, degree, dimensions, order + 1>(name);
     } else if constexpr (dimensions < 4) {
-        run<T, dimensions + 1>(name);
+        run<T, degree, dimensions + 1>(name);
+    } else if constexpr (degree == Degree::total) {
+        run<T, Degree::tensor>(name);
     }
 }
 
@@ -159,8 +162,8 @@ void run(char const *name) {
 int main() {
     std::puts("type,degree,dimensions,order,profile,lanes,modes,controls,"
               "full_ns_per_cell,streaming_ns_per_cell,speedup");
-    run<double>("double");
-    run<stdx::native_simd<double>>("simd_double");
-    run<float>("float");
-    run<stdx::native_simd<float>>("simd_float");
+    run<double, Degree::total>("double");
+    run<stdx::native_simd<double>, Degree::total>("simd_double");
+    run<float, Degree::total>("float");
+    run<stdx::native_simd<float>, Degree::total>("simd_float");
 }

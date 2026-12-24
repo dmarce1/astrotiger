@@ -82,7 +82,9 @@ set(astrotiger_header
    include/dg/dg_declarations.hpp
    include/dg/dg_layout.hpp
    include/dg/dg_m1.hpp
-   include/dg/dg_m1_kernels.hpp
+   include/dg/dg_matrices.hpp
+   include/dg/dg_nodal.hpp
+   include/dg/dg_sweep.hpp
    include/dg/dg_tables.hpp
    include/dg/dg_transforms.hpp
    include/eigenvalues.hpp
@@ -109,103 +111,19 @@ set(astrotiger_header
 
 
 # ------------------------------------------------------------------------------
-# CODEGEN
+# HEADER-ONLY DG TRANSFORMS
 # ------------------------------------------------------------------------------
-add_executable(dg_codegen EXCLUDE_FROM_ALL
-  src/codegen.cpp
-  src/util.cpp
-  include/definitions.hpp
-  include/indent.hpp
-  include/util.hpp
-)
-
-set_target_properties(dg_codegen PROPERTIES OUTPUT_NAME codegen)
-
-target_include_directories(dg_codegen PRIVATE
-  ${PROJECT_SOURCE_DIR}/include
-)
-
-target_link_libraries(dg_codegen PUBLIC
-  ${ASTROTIGER_STACKTRACE_LIBRARY}
-)
-
-target_compile_options(dg_codegen PRIVATE ${CXX_FLAGS}
-  $<$<CONFIG:Debug>:-O0 -g -fno-omit-frame-pointer>
-  $<$<CONFIG:Release>:-O2>
-  $<$<CONFIG:Profile>:-g -pg -O2 -DNDEBUG>
-)
-
-target_link_options(dg_codegen PUBLIC
-  $<$<CONFIG:Debug>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -march=native -rdynamic>>
-  $<$<CONFIG:Release>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -march=native>>
-  $<$<CONFIG:Profile>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -pg -march=native>>
-)
-
-# ------------------------------------------------------------------------------
-# COMPILED DG TRANSFORMS
-# ------------------------------------------------------------------------------
-add_custom_target(generate_code
-  COMMAND dg_codegen --output-dir "${PROJECT_SOURCE_DIR}"
-  DEPENDS dg_codegen
-  COMMENT "Regenerating DG tables and kernels in include/dg and src/dg"
-  VERBATIM
-)
-
-set(dg_sources)
-foreach(type float double simd_float simd_double)
-  set(minimum_source "${PROJECT_SOURCE_DIR}/src/dg/dg_${type}_minimum.cpp")
-  list(APPEND dg_sources "${minimum_source}")
-  if(type MATCHES "^simd_" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
-      AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
-    # Keep native AVX-512 packs intact when lowering the minimum kernel's FMAs.
-    set_source_files_properties("${minimum_source}" PROPERTIES COMPILE_OPTIONS -mprefer-vector-width=512)
-  endif()
-  foreach(order RANGE 1 4)
-    list(APPEND dg_sources "${PROJECT_SOURCE_DIR}/src/dg/dg_${type}_${order}.cpp")
-  endforeach()
-endforeach()
-
-set(missing_sources)
-set(dg_headers
-  "${PROJECT_SOURCE_DIR}/include/dg/dg_declarations.hpp"
-  "${PROJECT_SOURCE_DIR}/include/dg/dg_m1_kernels.hpp"
-  "${PROJECT_SOURCE_DIR}/include/dg/dg_tables.hpp")
-foreach(file IN LISTS dg_sources dg_headers)
-  if(NOT EXISTS "${file}")
-    list(APPEND missing_sources "${file}")
-  endif()
-endforeach()
-if(missing_sources)
-  add_custom_command(OUTPUT ${missing_sources}
-    COMMAND dg_codegen --output-dir "${PROJECT_SOURCE_DIR}"
-    DEPENDS dg_codegen
-    COMMENT "Generating DG variants for the native SIMD widths"
-    VERBATIM
-  )
-endif()
-
-add_library(dg_transforms STATIC ${dg_sources} ${dg_headers})
-target_include_directories(dg_transforms PUBLIC ${PROJECT_SOURCE_DIR}/include)
-target_compile_options(dg_transforms PUBLIC -march=native
-  PRIVATE -Wall -ffp-contract=off -ffunction-sections -fdata-sections
-  $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>
-  $<$<CONFIG:Profile>:-g -pg -O2 -DNDEBUG>)
-if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 15)
-  # GCC 13 otherwise outlines SIMD FMAs in large translation units.
-  target_compile_options(dg_transforms PRIVATE --param=inline-unit-growth=400)
-endif()
-# Discard unused dimensions, operators and rules within each linked object.
-target_link_options(dg_transforms INTERFACE
-  $<$<PLATFORM_ID:Linux>:LINKER:--gc-sections>
-  $<$<CONFIG:Debug>:-fsanitize=address,undefined>
-)
+add_library(dg_transforms INTERFACE)
+target_include_directories(dg_transforms INTERFACE ${PROJECT_SOURCE_DIR}/include)
+target_compile_features(dg_transforms INTERFACE cxx_std_23)
+target_compile_options(dg_transforms INTERFACE -march=native)
 
 add_executable(box_benchmark EXCLUDE_FROM_ALL benchmark/box_benchmark.cpp)
 target_compile_options(box_benchmark PRIVATE ${CXX_FLAGS})
 
 add_executable(dg_benchmark EXCLUDE_FROM_ALL benchmark/dg_benchmark.cpp)
 target_link_libraries(dg_benchmark PRIVATE dg_transforms)
-target_compile_options(dg_benchmark PRIVATE ${CXX_FLAGS})
+target_compile_options(dg_benchmark PRIVATE ${CXX_FLAGS} -ffp-contract=off)
 
 add_executable(bernstein_minimum_benchmark EXCLUDE_FROM_ALL benchmark/bernstein_minimum.cpp)
 target_link_libraries(bernstein_minimum_benchmark PRIVATE dg_transforms)
@@ -320,6 +238,9 @@ if(BUILD_TESTING)
     tests/test_dg_basis.cpp
     tests/test_dg_lobatto.cpp
     tests/test_dg_m1.cpp
+    tests/test_dg_nodal.cpp
+    tests/test_dg_projected.cpp
+    tests/test_dg_subcell.cpp
   )
   target_compile_options(dg_tests PRIVATE -ffp-contract=off)
   add_executable(astrotiger_tests

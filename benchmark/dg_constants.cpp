@@ -107,7 +107,7 @@ void volume(Shape shape) {
 
 template <typename V, int D, int N, Degree G>
 void space() {
-    Shape const shape{D, N, "total", "both"};
+    Shape const shape{D, N, G == Degree::total ? "total" : "tensor", "both"};
     volume<V, D, N, G, Quadrature::gaussLegendre>(shape);
     volume<V, D, N, G, Quadrature::gaussLobatto>(shape);
     constexpr size_t kModes = kModeSize<D, N, G>;
@@ -127,7 +127,8 @@ void space() {
 
 template <typename V, int... I>
 void benchmarkPack(std::integer_sequence<int, I...>) {
-    (space<V, 1 + I / 4, 1 + I % 4, Degree::total>(), ...);
+    ((space<V, 1 + I / 4, 1 + I % 4, Degree::total>(),
+         space<V, 1 + I / 4, 1 + I % 4, Degree::tensor>()), ...);
 }
 
 }    // namespace

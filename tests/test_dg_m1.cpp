@@ -74,7 +74,8 @@ void checkMinimumTheta() {
     using Scalar = typename ElementType<T>::type;
     constexpr int dim = Shape::kDim;
     constexpr int order = Shape::kOrder;
-    constexpr int count = kModeSize<dim, order>;
+    constexpr Degree degree = Shape::kDegree;
+    constexpr int count = kModeSize<dim, order, degree>;
     std::array<std::array<T, count>, dim + 1> modes;
     auto const read = [&](int field, int mode) { return modes[field][mode]; };
     for (auto profile : {Profile::smooth, Profile::vacuum, Profile::beam, Profile::tangent,
@@ -94,8 +95,8 @@ void checkMinimumTheta() {
                 }
             }
         }
-        auto const expected = dgM1Reference<T, dim, order>(read);
-        auto const actual = dgM1MinimumTheta<T, dim, order>(read);
+        auto const expected = dgM1Reference<T, dim, order, degree>(read);
+        auto const actual = dgM1MinimumTheta<T, dim, order, degree>(read);
         checkResult(actual, expected, profile, order);
     }
 }

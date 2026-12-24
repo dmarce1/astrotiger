@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstddef>
 #include <experimental/simd>
+#include <limits>
 
 #include <gtest/gtest.h>
 
@@ -19,11 +20,14 @@ TYPED_TEST_SUITE(DgBasis, Shapes, ShapeName);
 // Check every column in both directions. Use analytic forward coefficients
 // and independent Gauss projections of each 1D basis function for the inverse.
 // This avoids evaluating large, alternating Taylor terms in four dimensions.
-template <typename Fixture, int kCount>
-void checkColumns(auto const& modes, auto const& indices, auto const coefficient,
-    auto const evaluate, auto const forward, auto const inverse) {
+template <typename Fixture, Degree target>
+void checkColumns(
+    auto const coefficient, auto const evaluate, auto const forward, auto const inverse) {
     constexpr int kDim = Fixture::kDim;
     constexpr int kOrder = Fixture::kOrder;
+    constexpr int kCount = kModeSize<kDim, kOrder, target>;
+    auto const modes = referenceModes<kDim, kOrder, Fixture::kDegree>();
+    auto const indices = referenceModes<kDim, kOrder, target>();
     ASSERT_EQ(indices.size(), kCount);
     for (size_t m = 0; m < modes.size(); ++m) {
         typename Fixture::Modes unit{};
@@ -63,7 +67,7 @@ void checkColumns(auto const& modes, auto const& indices, auto const coefficient
     }
 }
 
-TYPED_TEST(DgBasis, BernsteinControlPoints) {
+TYPED_TEST(DgBasis, TensorBernsteinControlPoints) {
     constexpr int kDim = TypeParam::kDim;
     constexpr int kOrder = TypeParam::kOrder;
     constexpr Degree kDegree = TypeParam::kDegree;
@@ -85,16 +89,7 @@ TYPED_TEST(DgBasis, BernsteinControlPoints) {
         return binco(kOrder - 1, j) * std::pow((1 + x) / 2, j) *
             std::pow((1 - x) / 2, kOrder - 1 - j);
     };
-    constexpr int kNet = kSquareSize<kDim, kOrder>;
-    std::array<typename TestFixture::Powers, kNet> indices;
-    for (int j = 0; j < kNet; ++j) {
-        int index = j;
-        for (int d = kDim - 1; d >= 0; --d) {
-            indices[j][d] = index % kOrder;
-            index /= kOrder;
-        }
-    }
-    checkColumns<TestFixture, kNet>(referenceModes<kDim, kOrder>(), indices, control, bernstein,
+    checkColumns<TestFixture, Degree::tensor>(control, bernstein,
         dgLegendre2Bernstein<double, kDim, kOrder, kDegree>,
         dgBernstein2Legendre<double, kDim, kOrder, kDegree>);
 }
@@ -109,6 +104,37 @@ TEST(DgBasisIntervals, LinearMode) {
     EXPECT_EQ((dgTaylor2Legendre<double, 1, 2>(shifted)), x);
 }
 
+template <typename T>
+void checkEndpointCancellation() {
+    using Scalar = typename ElementType<T>::type;
+    Scalar const slope = std::nextafter(Scalar(1), Scalar(0));
+    for (Scalar const s : {slope, -slope}) {
+        // Computing one endpoint by reflecting its rounded partner loses the small one.
+        std::array<T, 2> const modes{T(1), T(s)};
+        auto controls = modes;
+        dgLegendre2BernsteinInPlace<T, 1, 2>(controls);
+        auto const nodes = dgSynthesize<T, 1, 2, Quadrature::gaussLobatto>(modes);
+        for (int i = 0; i < 2; ++i) {
+            T const expected(i == 0 ? 1 - s : 1 + s);
+            EXPECT_TRUE(stdx::all_of(controls[i] == expected));
+            EXPECT_TRUE(stdx::all_of(nodes[2 * i] == expected));
+        }
+    }
+
+    // The mean is representable even though summing the unscaled pair would overflow.
+    T const large(std::numeric_limits<Scalar>::max());
+    auto const modes = dgBernstein2Legendre<T, 1, 2>({large, large});
+    EXPECT_TRUE(stdx::all_of(modes[0] == large));
+    EXPECT_TRUE(stdx::all_of(modes[1] == T(0)));
+}
+
+TEST(DgBasisIntervals, EndpointCancellation) {
+    checkEndpointCancellation<float>();
+    checkEndpointCancellation<double>();
+    checkEndpointCancellation<stdx::native_simd<float>>();
+    checkEndpointCancellation<stdx::native_simd<double>>();
+}
+
 TYPED_TEST(DgBasis, TaylorCoefficientsOnUnitCell) {
     constexpr int kDim = TypeParam::kDim;
     constexpr int kOrder = TypeParam::kOrder;
@@ -119,10 +145,26 @@ TYPED_TEST(DgBasis, TaylorCoefficientsOnUnitCell) {
         return shifted[m][j];
     };
     auto const monomial = [](int const j, double const x) { return std::pow((1 + x) / 2, j); };
-    auto const modes = referenceModes<kDim, kOrder>();
-    checkColumns<TestFixture, kModeSize<kDim, kOrder>>(modes, modes, coefficient, monomial,
+    checkColumns<TestFixture, kDegree>(coefficient, monomial,
         dgLegendre2Taylor<double, kDim, kOrder, kDegree>,
         dgTaylor2Legendre<double, kDim, kOrder, kDegree>);
+}
+
+// Singleton lines still have to reach a disjoint destination on the first sweep.
+TYPED_TEST(DgBasis, TaylorWritesAllModes) {
+    using Kernel = DgModalKernels<double, TypeParam::kDim, TypeParam::kOrder, TypeParam::kDegree>;
+    typename Kernel::Modes source;
+    for (size_t m = 0; m < source.size(); ++m) {
+        source[m] = 1.0 / (m + 1);
+    }
+    for (auto transform : {Kernel::legendre2Taylor, Kernel::taylor2Legendre}) {
+        auto inPlace = source;
+        transform(inPlace, inPlace, Placement::inPlace);
+        typename Kernel::Modes separate;
+        separate.fill(std::numeric_limits<double>::quiet_NaN());
+        transform(source, separate, Placement::outOfPlace);
+        EXPECT_EQ(separate, inPlace);
+    }
 }
 
 template <typename Scalar, int dim, int order>
@@ -178,10 +220,22 @@ template <typename Scalar, int dim, int order, Degree degree>
 void checkBasisLanes() {
     constexpr size_t kNet = kSquareSize<dim, order>;
     constexpr size_t kModes = kModeSize<dim, order, degree>;
-    checkBernsteinMinimum<Scalar, dim, order>();
+    if constexpr (degree == Degree::total) {
+        checkBernsteinMinimum<Scalar, dim, order>();
+    }
     compareLanes<Scalar, kModes>([]<typename T>(std::array<T, kModes> const& x) {
-        return checkBuffer<kNet>(x, dgLegendre2Bernstein<T, dim, order, degree>,
+        auto const net = checkBuffer<kNet>(x, dgLegendre2Bernstein<T, dim, order, degree>,
             dgLegendre2Bernstein<T, dim, order, degree, Placement::inPlace>);
+        if constexpr (degree == Degree::tensor) {
+            using std::min;
+            T minimum = net[0];
+            for (size_t j = 1; j < net.size(); ++j) {
+                minimum = min(minimum, net[j]);
+            }
+            T const actual = dgBernsteinMinimum<T, dim, order, degree>(x);
+            EXPECT_TRUE(stdx::all_of(actual == minimum));
+        }
+        return net;
     });
     compareLanes<Scalar, kNet>([]<typename T>(std::array<T, kNet> const& x) {
         return checkBuffer<kNet>(x, dgBernstein2Legendre<T, dim, order, degree>,

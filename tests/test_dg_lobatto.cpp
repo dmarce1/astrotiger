@@ -1,7 +1,10 @@
 // Check the N+1 point Lobatto operators independently of the code generator.
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <experimental/simd>
+#include <limits>
 
 #include <gtest/gtest.h>
 
@@ -54,7 +57,7 @@ TYPED_TEST(DgLobatto, CoordinatesAndEveryColumn) {
     constexpr int kDim = TypeParam::kDim;
     constexpr int kOrder = TypeParam::kOrder;
     constexpr Degree kDegree = TypeParam::kDegree;
-    auto const modes = referenceModes<kDim, kOrder>();
+    auto const modes = referenceModes<kDim, kOrder, kDegree>();
     auto const projection = [](auto const& rule, auto const& powers, int const derivative = -1) {
         double value = 1;
         for (int d = 0; d < kDim; ++d) {
@@ -78,8 +81,8 @@ TYPED_TEST(DgLobatto, CoordinatesAndEveryColumn) {
                 << "node " << i << " mode " << m;
         }
     }
-    auto const lower = referenceModes<kDim, kOrder - 1>();
     for (int d = 0; d < kDim; ++d) {
+        auto const lower = referenceModes<kDim, kOrder, kDegree>(d);
         for (int i = 0; i < TestFixture::kNodes; ++i) {
             auto const rule = TestFixture::point(i);
             typename TestFixture::Nodes values{};
@@ -180,6 +183,32 @@ void checkMoments() {
     }
 }
 
+// The cell average is representable even when the sum of two nodes overflows.
+template <typename T, int dim>
+void checkConstantAverage() {
+    using Scalar = typename ElementType<T>::type;
+    std::array<T, kNodeSize<dim, 1, kLobatto>> nodes;
+    T const high(std::numeric_limits<Scalar>::max());
+    auto const check = [&](T const& expected) {
+        auto const modes = dgAnalyze<T, dim, 1, kLobatto>(nodes);
+        auto copy = nodes;
+        dgAnalyzeInPlace<T, dim, 1, kLobatto>(copy);
+        EXPECT_TRUE(stdx::all_of(modes[0] == expected));
+        EXPECT_TRUE(stdx::all_of(copy[0] == expected));
+    };
+    nodes.fill(high);
+    check(high);
+    std::fill_n(nodes.begin(), nodes.size() / 2, -high);
+    check(T(0));
+}
+
+TEST(DgLobattoQuadrature, LargeFiniteAverage) {
+    checkConstantAverage<float, 3>();
+    checkConstantAverage<double, 3>();
+    checkConstantAverage<stdx::native_simd<float>, 4>();
+    checkConstantAverage<stdx::native_simd<double>, 4>();
+}
+
 TEST(DgLobattoQuadrature, ExactPolynomialMoments) {
     checkMoments<1>();
     checkMoments<2>();
@@ -188,7 +217,8 @@ TEST(DgLobattoQuadrature, ExactPolynomialMoments) {
 }
 
 TEST(DgLobattoInPlace, PointFace) {
-    checkPointFace<kLobatto>();
+    checkPointFace<kLobatto, Degree::total>();
+    checkPointFace<kLobatto, Degree::tensor>();
 }
 
 }    // namespace
