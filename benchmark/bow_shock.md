@@ -4,6 +4,8 @@ On the 61³ mesh, original HLLC produced a narrow, nearly symmetric density spik
 
 ![Central density slice, symmetry history and postshock density on the 61 cubed mesh](results/bow_shock.png)
 
+See the [piecewise-linear DG comparison](bow_shock_dg.md) for the same meshes and HLLC revisions with SSPRK2.
+
 ## What changed
 
 The [driver](bow_shock.cpp) uses the Euler state and Riemann solver from [0927edc](https://github.com/dmarce1/astrotiger/commit/0927edc8879890a4f80f6f533a20b0e5edd77cc0) or [b0ca724](https://github.com/dmarce1/astrotiger/commit/b0ca724b7d545c4c4c92f6c70137dd36c60d0416). The first revision is the first parent of the carbuncle merge. It already includes the Einfeldt bounds and invalid-star fallback. The second adds normal shock control and the transverse flags. No production code was changed for this experiment.

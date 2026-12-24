@@ -27,7 +27,7 @@ M2SQ = (2 + (GAMMA - 1) * MACH**2) / (2 * GAMMA * MACH**2 - (GAMMA - 1))
 P0 = P2 * (1 + 0.5 * (GAMMA - 1) * M2SQ)**(GAMMA / (GAMMA - 1))
 
 
-def run(path, key):
+def build(path, key, dg):
     path.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryFile() as stream:
         subprocess.run(["git", "archive", VERSIONS[key], "include"], check=True,
@@ -35,11 +35,47 @@ def run(path, key):
         stream.seek(0)
         subprocess.run(["tar", "-xf", "-"], check=True, stdin=stream, cwd=path)
     flags = ["-DORIGINAL_HLLC"] if key == "old" else []
+    if dg:
+        flags += ["-fopenmp", "-DNDEBUG"]
+    source = "bow_shock_dg.cpp" if dg else "bow_shock.cpp"
     subprocess.run(["g++", "-Iinclude", "-O3", "-ffp-contract=off", "-march=native",
-                    "-std=c++23", *flags, HERE / "bow_shock.cpp", "-o", "bow"],
+                    "-std=c++23", *flags, HERE / source, "-o", "bow"],
                    cwd=path, check=True)
+
+
+def cases(dg):
+    if dg:
+        yield 25, 1e-6, "half25", 8
     for n, noise, tag in CASES:
-        subprocess.run(["./bow", str(n), "16", str(noise), tag, "4"], cwd=path, check=True)
+        yield n, noise, tag, 4
+
+
+def verify_dg(path, key):
+    """Constant state and smooth entropy advection with exact exterior states."""
+    rows = []
+    for mode, amplitude, sizes in [("wave", 0, [11]), ("wave", .05, [9, 17, 33]),
+                                   ("limited", .05, [9, 17, 33])]:
+        for n in sizes:
+            result = subprocess.run(["./bow", str(n), ".25", str(amplitude), f"{mode}{n}",
+                                     "4", mode], cwd=path, check=True, text=True, capture_output=True)
+            data = dict(item.split("=") for item in result.stdout.split())
+            error = float(data["density_L1"])
+            order = "" if n == sizes[0] else np.log(previous/error) / np.log(n/previous_n)
+            if amplitude == 0:
+                assert float(data["Linf"]) < 1e-11
+            elif order != "" and mode == "wave":
+                assert order > 1.8
+            rows.append(dict(solver=key, mode=mode, amplitude=amplitude, **data, order=order))
+            previous_n, previous = n, error
+    save_csv(path / "checks.csv", rows)
+
+
+def run(path, key, dg):
+    build(path, key, dg)
+    if dg:
+        verify_dg(path, key)
+    for n, noise, tag, rate in cases(dg):
+        subprocess.run(["./bow", str(n), "16", str(noise), tag, str(rate)], cwd=path, check=True)
 
 
 def fields(path, n):
@@ -57,6 +93,11 @@ def radii(n):
     return (np.arange(n) + 0.5) * 1.25 / n
 
 
+def nose_cap(n):
+    a = np.tan((np.arange(n) - n//2) * (2 * np.pi / 3) / n)
+    return a[:, None]**2 + a[None, :]**2 <= np.tan(np.pi / 12)**2
+
+
 def metrics(key, n, noise, rho, p, h):
     c = n // 2
     r = radii(n)
@@ -66,8 +107,7 @@ def metrics(key, n, noise, rho, p, h):
         k = np.flatnonzero(line >= level)[-1]
         return r[k] + (r[k+1] - r[k]) * (line[k] - level) / (line[k] - line[k+1])
     assert abs(crossing(0.5) - h["standoff"][-1]) < 1e-12
-    a = np.tan((np.arange(n) - c) * (2 * np.pi / 3) / n)
-    cap = a[:, None]**2 + a[None, :]**2 <= np.tan(np.pi / 12)**2
+    cap = nose_cap(n)
     # Measure symmetric as well as asymmetric striping behind the shock.
     layer = rho[:, :, r <= 0.14]
     err = sum(np.sum(np.diff(layer, n=2, axis=d)[np.take(cap, range(1, n-1), axis=d)]**2)
@@ -90,13 +130,31 @@ def metrics(key, n, noise, rho, p, h):
                 inlet_pressure_deviation=np.max(abs(p[:, :, -1] - P1)))
 
 
+def dg_metrics(n, rate, rho, p, h):
+    # Locate the reflection error relative to the two layers bracketing
+    # the axial pressure midpoint. A symmetric spike is invisible here.
+    cap = nose_cap(n)
+    r = radii(n)
+    diff = sum(np.sum((rho[cap] - np.flip(rho, axis=d)[cap])**2, axis=0) for d in (0, 1))
+    norm = 2 * np.sum(rho[cap]**2, axis=0)
+    total = diff[r <= .35].sum()
+    assert np.isclose(np.sqrt(total / norm[r <= .35].sum()), h["mirror_rms"][-1], atol=1e-14)
+    k = np.flatnonzero(p[n//2, n//2] >= (P1 + P2)/2)[-1]
+    steps = 16 * rate * n
+    return dict(steps=steps, slope_rms=h["slope_rms"][-1],
+                rescaled_pct=100*h["rescaled"][-1]/(2*steps*n**3),
+                mirror_inner=np.sqrt(diff[r <= .14].sum()/norm[r <= .14].sum()),
+                mirror_at_shock_pct=100*diff[k:k+2].sum()/total if total else 0)
+
+
 def save_csv(path, rows):
     with open(path, "w", newline="") as out:
         writer = csv.DictWriter(out, fieldnames=list(rows[0]), lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
 
-def plot(pair, path):
+
+def plot(pair, path, dg):
     n = SIZES[-1]
     c = n // 2
     mpl.rcParams.update({"font.family": "DejaVu Sans", "font.size": 11,
@@ -106,7 +164,8 @@ def plot(pair, path):
                          "axes.edgecolor": "#a6b3be"})
     fig = plt.figure(figsize=(14, 7.7))
     fig.text(.055, .929, "Mach 20 bow shock over a sphere", fontsize=22, weight="bold")
-    fig.text(.055, .881, f"3D Euler   /   {n}³ cells   /   γ = 5/3   /   t U∞/R = 16"
+    method = "3D Euler, P1 DG + SSPRK2" if dg else "3D Euler"
+    fig.text(.055, .881, f"{method}   /   {n}³ cells   /   γ = 5/3   /   t U∞/R = 16"
              "   /   Flow from right to left", color="#475f71", fontsize=12)
     series = fig.add_axes([.646,.563,.318,.211])
     cut = fig.add_axes([.646,.158,.318,.232])
@@ -143,7 +202,7 @@ def plot(pair, path):
     series.set_title("Density asymmetry near the nose", loc="left", weight="bold", pad=10)
     series.set(xlim=(0,16),xlabel="Flow time  t U∞/R", ylabel="Relative RMS")
     series.set_xticks([0,4,8,12,16])
-    series.legend(fontsize=9, loc="lower left", frameon=False)
+    series.legend(fontsize=9, loc="best" if dg else "lower left", frameon=False)
     cut.set_title(f"Behind the shock at r = {r[k]:.3f} R", loc="left", weight="bold", pad=10)
     cut.set(xlim=(-19,19),xlabel="Angle from the nose in the z = 0 plane (degrees)",
             ylabel="Density  ρ / ρ∞")
@@ -156,33 +215,88 @@ def plot(pair, path):
     plt.close(fig)
 
 
-def summarize(root, output):
+def angular_maps(slices, path):
+    """Show both angular directions, including symmetric structure away from the axis."""
+    fig = plt.figure(figsize=(13, 7.5))
+    fig.text(.055, .93, "Density behind the bow shock", fontsize=21, weight="bold")
+    fig.text(.055, .88, "Mach 20   /   P1 DG + SSPRK2   /   t U∞/R = 16   /   "
+             "Each panel spans ±18° in both angular coordinates", color="#475f71", fontsize=12)
+    lo = np.floor(10*min(s.min() for s in slices.values())) / 10
+    hi = np.ceil(10*max(s.max() for s in slices.values())) / 10
+    for i, key in enumerate(VERSIONS):
+        y = .505 - .346*i
+        fig.text(.033, y + .14, NAMES[key], rotation=90, color=COLORS[key],
+                 va="center", ha="center", weight="bold")
+        for j, n in enumerate(SIZES):
+            ax = fig.add_axes([.09 + j*.227, y, .195, .28])
+            r = 1 + radii(n)
+            k = np.argmin(abs(r - 1.12))
+            width = slices[key, n].shape[0]
+            edge = (np.arange(width + 1) - width/2) * 120/n
+            image = ax.pcolormesh(edge, edge, slices[key, n].T, vmin=lo, vmax=hi, cmap="magma",
+                                  shading="flat")
+            ax.set(xlim=(-18,18), ylim=(-18,18), aspect="equal",
+                   xticks=[-15,0,15], yticks=[-15,0,15])
+            ax.tick_params(labelleft=j == 0, labelbottom=i == 1, length=3)
+            if i == 0:
+                ax.set_title(f"{n}³    /    r = {r[k]:.3f} R", weight="bold", pad=10)
+            if j == 0:
+                ax.set_ylabel("β (°)")
+            if i == 1:
+                ax.set_xlabel("α (°)", labelpad=1)
+    bar = fig.colorbar(image, cax=fig.add_axes([.205, .046, .53, .019]), orientation="horizontal")
+    bar.ax.tick_params(labelsize=10)
+    fig.text(.75, .052, "Density  ρ / ρ∞", va="center")
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
+def summarize(root, output, dg):
     output.mkdir(parents=True, exist_ok=True)
+    name = "bow_shock_dg" if dg else "bow_shock"
     rows, histories = [], []
-    for n, noise, tag in CASES:
+    slices = {}
+    for n, noise, tag, rate in cases(dg):
         pair = {}
         for key in VERSIONS:
             data = fields(root / key / tag, n)
             rows.append(metrics(key, n, noise, *data))
             h = data[2]
-            histories.extend(dict(solver=key, n=n, noise=noise, **dict(zip(h.dtype.names, row)))
+            extra = {}
+            if dg:
+                rows[-1].update(dg_metrics(n, rate, *data))
+                extra["steps"] = rows[-1]["steps"]
+                if noise and rate == 4:
+                    half = int(18*n/120 + .5)
+                    window = slice(n//2 - half, n//2 + half + 1)
+                    k = np.argmin(abs(radii(n) - .12))
+                    slices[key, n] = data[0][window, window, k].copy()
+            histories.extend(dict(solver=key, n=n, noise=noise, **extra, **dict(zip(h.dtype.names, row)))
                              for row in h)
             pair[key] = data
         np.testing.assert_array_equal(pair["old"][2]["time"], pair["new"][2]["time"])
         assert pair["old"][2]["mirror_rms"][0] == pair["new"][2]["mirror_rms"][0]
-    save_csv(output / "bow_shock.csv", rows)
-    save_csv(output / "bow_shock_history.csv", histories)
-    plot(pair, output / "bow_shock.png")  # Finest seeded run in CASES
+    save_csv(output / f"{name}.csv", rows)
+    save_csv(output / f"{name}_history.csv", histories)
+    plot(pair, output / f"{name}.png", dg)  # Finest seeded run in CASES
+    if dg:
+        angular_maps(slices, output / f"{name}_angles.png")
+        checks = []
+        for key in VERSIONS:
+            with (root / key / "checks.csv").open() as stream:
+                checks.extend(csv.DictReader(stream))
+        save_csv(output / f"{name}_checks.csv", checks)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, help="Directory for temporary builds and full fields")
     parser.add_argument("--output", type=Path, default=HERE / "results")
+    parser.add_argument("--dg", action="store_true", help="Use P1 DG with SSPRK2 and run controls")
     parser.add_argument("--only", choices=["old", "new", "analysis"])
     args = parser.parse_args()
     for version in VERSIONS:
         if args.only in (None, version):
-            run(args.root / version, version)
+            run(args.root / version, version, args.dg)
     if args.only in (None, "analysis"):
-        summarize(args.root, args.output)
+        summarize(args.root, args.output, args.dg)
