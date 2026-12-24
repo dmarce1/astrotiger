@@ -19,17 +19,22 @@ void dryFront() {
         packet[1] = sign * .1;
         packet *= sign;
         U f = packet;
-        limitOutflow(f, 1.01 * packet[rho], 0.);
+        limitOutflow(f, 1.01 * packet[rho]);
         require(f == U{}, "dry node would donate");
         f = packet;
-        limitOutflow(f, packet[rho] * (1 - 1.e-15), 1.e-14);
-        require(f == U{}, "vacuum roundoff");
+        limitOutflow(f, packet[rho]);
+        require(f == U{}, "identical flux");
         f = packet;
-        limitOutflow(f, packet[rho] * .75, 1.e-14);
+        double const previous = std::nextafter(packet[rho], 0.);
+        limitOutflow(f, previous);
+        require(sign * f[rho] > 0. && std::abs(f[rho] / (packet[rho] - previous) - 1) < 1.e-15,
+            "one-ulp excess did not reach the dry node");
+        f = packet;
+        limitOutflow(f, packet[rho] * .75);
         for (int d = 0; d < 6; ++d)
             require(std::abs(f[d] - .25 * packet[d]) < 1.e-15, "inconsistent packet");
         f = packet;
-        limitOutflow(f, -packet[rho], 1.e-14);
+        limitOutflow(f, -packet[rho]);
         require(f == packet, "returning packet");
     }
 }
@@ -65,8 +70,7 @@ void scaledStar(Mesh &m) {
               << " max density mismatch " << drho << '\n';
     for (bool hllc : {false, true}) {
         Run run(m, hllc, true, false);
-        run.reference = &model;
-        run.recovery = &fit;
+        run.setReference(model, fit.spin);
         run.conserveAngular = run.conserveMomentum = run.neighborHeat = true;
         run.transport = Transport::directed;
         // The recovered discrete fixed point must have bitwise zero residual.
@@ -77,11 +81,6 @@ void scaledStar(Mesh &m) {
             "nonzero discrete equilibrium residual");
         unperturbed = s;
         run.advance(unperturbed, .05, out, b, anchor);
-        require(unperturbed.u == s.u && unperturbed.phi == s.phi && unperturbed.g == s.g,
-            "nonzero recovered equilibrium residual");
-        run.resolveRoundoff = false;
-        run.advance(unperturbed, .05, out, b, anchor);
-        run.resolveRoundoff = true;
         double drift = 0;
         for (int j = 0; j < m.n; ++j) {
             check(unperturbed.u[j], "recovery positivity");
@@ -100,9 +99,7 @@ void scaledStar(Mesh &m) {
                 perturbed.tracer == integrals.tracer,
             "pulse changed inputs to SCF");
         run.fe(s, b, .01);
-        auto const before = run.stats.matched;
         run.fe(pulse, out, .01);
-        require(run.stats.matched - before == m.cells - 1, "suppressed a resolved perturbation");
         long double motion = 0;
         for (int j = 0; j < m.n; ++j) {
             check(out.u[j], "perturbed positivity");
@@ -119,8 +116,25 @@ void scaledStar(Mesh &m) {
             require(std::abs(t1.p[d] - t0.p[d]) < 2.e-14 &&
                     std::abs(t1.angular[d] - t0.angular[d]) < 2.e-14,
                 "perturbed momenta");
-        std::cout << (hllc ? "HLLC" : "LLF") << " unfiltered scaled drift " << drift
+        std::cout << (hllc ? "HLLC" : "LLF") << " scaled drift " << drift
                   << " mass change outside perturbed element " << motion << '\n';
+        // The momentum at the origin is initially zero. Inject a
+        // perturbation well below the former 128-epsilon mask and
+        // measure the momentum at the opposite trace of the x face.
+        int const neighbor = i - m.step[0] * N + 3 * stride[0];
+        auto response = [&](double kick) {
+            pulse = model;
+            pulse.u[i][0] += kick * pulse.u[i][rho];
+            run.fe(pulse, out, .01);
+            return out.u[neighbor][0] - model.u[neighbor][0];
+        };
+        double const plus = response(1.e-14), minus = response(-1.e-14);
+        double const twice = response(2.e-14);
+        std::cout << (hllc ? "HLLC" : "LLF") << " sub-threshold neighbor response " << plus << ' '
+                  << minus << ' ' << twice << '\n';
+        require(plus > 0 && minus < 0 && std::abs(minus / plus + 1) < .1 &&
+                std::abs(twice / plus - 2) < .15,
+            "suppressed a signed small perturbation");
     }
     try {
         recover(m, StarIntegrals(m, Gas(m.n)), model);
