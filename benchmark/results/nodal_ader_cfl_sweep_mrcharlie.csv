@@ -1,0 +1,1238 @@
+cfl,first_cfl,status,accepted_steps,time,rho_L1,p_L1,min_rho,min_raw_p,min_tau,min_fv_raw_p,predictor_fallbacks,element_rescales,max_drift
+0.14285714285714285,0.14285714285714285,ok,112,0.06,0.005543685441,0.004231576085,0.1085656755,0.05248109673,0.2427639858,0.0811496661,0,0,2.220446049e-16
+0.15,0.15,ok,107,0.06,0.005518434305,0.004203288328,0.1058715632,0.05327360966,0.2711855828,0.07705958208,0,0,2.220446049e-16
+0.16,0.16,ok,100,0.06,0.005505482241,0.004224868938,0.1045388814,0.05187792269,0.267498272,0.07826877398,0,0,2.220446049e-16
+0.17,0.17,ok,94,0.06,0.00551086843,0.004270260187,0.1060023763,0.05184933565,0.270923597,0.07713192607,0,0,2.220446049e-16
+0.18,0.18,ok,89,0.06,0.005513287389,0.004275461744,0.1020256707,0.0526491754,0.2613173987,0.07301893954,0,0,2.220446049e-16
+0.19,0.19,ok,84,0.06,0.005608157305,0.004365424129,0.1022108657,0.04325067089,0.2609618334,0.07270926812,0,0,2.220446049e-16
+0.2,0.2,ok,80,0.06,0.005603393349,0.004353519606,0.1019754429,0.04797752353,0.2612061797,0.0697609054,128,0,2.220446049e-16
+0.21,0.21,ok,77,0.06,0.005768515017,0.004474660997,0.09629791352,0.04648979771,0.2467832583,0.06740686546,128,0,1.110223025e-16
+0.22,0.22,ok,73,0.06,0.005975209685,0.004609353086,0.08516699902,0.04320066138,0.2185791156,0.05753108477,128,0,2.220446049e-16
+0.23,0.23,ok,71,0.06,0.006165758235,0.004443623631,0.09322920374,0.04198610742,0.2392656129,0.01153768849,1024,0,2.220446049e-16
+0.24,0.24,Nonpositive predictor pressure in stage 1,1,0.00145237,,,,,,,,,
+0.25,0.25,Nonpositive predictor pressure in stage 1,0,0,,,,,,,,,
+0.26,0.26,Nonpositive predictor pressure in stage 1,0,0,,,,,,,,,
+0.27,0.27,Nonpositive predictor pressure in stage 1,0,0,,,,,,,,,
+0.28,0.28,Nonpositive predictor pressure in stage 1,0,0,,,,,,,,,
+0.29,0.29,Nonpositive predictor pressure in stage 1,1,0.00175495,,,,,,,,,
+0.3,0.3,Nonpositive predictor pressure in stage 1,1,0.00181546,,,,,,,,,
+0.31,0.31,Nonpositive predictor pressure in stage 1,1,0.00187598,,,,,,,,,
+0.32,0.32,Nonpositive predictor pressure in stage 1,0,0,,,,,,,,,
+0.33,0.33,Nonpositive predictor pressure in stage 1,0,0,,,,,,,,,
+0.34,0.34,Nonpositive predictor pressure in stage 1,0,0,,,,,,,,,
+0.35,0.35,Nonpositive predictor pressure in stage 1,0,0,,,,,,,,,
+0.36,0.36,Nonpositive predictor pressure in stage 1,0,0,,,,,,,,,
+0.37,0.37,Nonpositive predictor pressure in stage 1,0,0,,,,,,,,,
+0.38,0.38,Nonpositive predictor pressure in stage 1,0,0,,,,,,,,,
+0.39,0.39,Nonpositive predictor pressure in stage 1,0,0,,,,,,,,,
+0.4,0.4,Nonpositive predictor pressure in stage 1,0,0,,,,,,,,,
+0.41,0.41,Nonpositive predictor pressure in stage 1,0,0,,,,,,,,,
+0.42,0.42,Nonpositive predictor pressure in stage 1,0,0,,,,,,,,,
+0.43,0.43,Nonpositive predictor pressure in stage 1,0,0,,,,,,,,,
+0.44,0.44,Nonpositive predictor pressure in stage 1,0,0,,,,,,,,,
+0.45,0.45,Nonpositive predictor pressure in stage 1,0,0,,,,,,,,,
+0.5,0.5,Nonpositive predictor pressure in stage 1,0,0,,,,,,,,,
+0.6,0.6,Nonpositive predictor pressure in stage 1,0,0,,,,,,,,,
+0.7,0.7,Nonpositive predictor density in stage 1,0,0,,,,,,,,,
+0.8,0.8,Nonpositive predictor density in stage 1,0,0,,,,,,,,,
+0.9,0.9,Nonpositive predictor density in stage 1,0,0,,,,,,,,,
+1,1,Nonpositive predictor density in stage 1,0,0,,,,,,,,,
+0.191,0.191,ok,84,0.06,0.005571038558,0.004355570032,0.1007966752,0.04288734426,0.2573246339,0.07230354671,0,0,2.220446049e-16
+0.192,0.192,ok,84,0.06,0.005596823344,0.004371778998,0.1007991512,0.04317329422,0.2573039838,0.07303687106,128,0,2.220446049e-16
+0.193,0.193,ok,83,0.06,0.005544265863,0.004283913566,0.09999433986,0.04376903475,0.255222199,0.07272249827,128,0,2.220446049e-16
+0.194,0.194,ok,83,0.06,0.005596955585,0.004353213537,0.09915282871,0.04459446298,0.2530466375,0.07118306362,128,0,1.110223025e-16
+0.195,0.195,ok,82,0.06,0.00556391863,0.004323724099,0.1005793623,0.04559206054,0.2576614187,0.06994191681,128,0,2.220446049e-16
+0.196,0.196,ok,82,0.06,0.005593759375,0.004353757753,0.101002694,0.04646955395,0.2587442327,0.07089503477,128,0,1.110223025e-16
+0.197,0.197,ok,81,0.06,0.005612296534,0.0043736622,0.1015266101,0.04294282603,0.260084633,0.0703644911,128,0,2.220446049e-16
+0.198,0.198,ok,81,0.06,0.005579387105,0.004369595605,0.1022667211,0.04529789077,0.2619787611,0.07001580697,128,0,2.220446049e-16
+0.199,0.199,ok,81,0.06,0.005615773275,0.004383075231,0.1025460339,0.0457582635,0.2626592877,0.06994329867,128,0,2.220446049e-16
+0.221,0.221,ok,73,0.06,0.006005095452,0.004552783674,0.0841793957,0.0425011026,0.2160879492,0.05678524379,256,0,2.220446049e-16
+0.222,0.222,ok,73,0.06,0.005918046548,0.004502413356,0.0833721963,0.04253370556,0.2140572599,0.05627164726,256,0,2.220446049e-16
+0.223,0.223,ok,73,0.06,0.005952489114,0.004469162579,0.08255143689,0.02717694621,0.211993481,0.05574588709,896,0,1.110223025e-16
+0.224,0.224,ok,72,0.06,0.006029124196,0.004633886828,0.08172387767,0.04482370789,0.2099141257,0.05525654704,256,0,2.220446049e-16
+0.225,0.225,ok,72,0.06,0.005926148095,0.004554656537,0.08091020295,0.04575896251,0.2078719163,0.05484754436,384,0,2.220446049e-16
+0.226,0.226,ok,72,0.06,0.006136924204,0.004633272385,0.08012124485,0.04518578648,0.2058943149,0.0540150962,256,0,2.220446049e-16
+0.227,0.227,ok,71,0.06,0.006136687144,0.004502767458,0.07935381663,0.03800916609,0.203976661,0.05298495329,512,0,2.220446049e-16
+0.228,0.228,Nonpositive predictor pressure in stage 1,66,0.0562013,,,,,,,,,
+0.229,0.229,ok,71,0.06,0.006041500672,0.004410393396,0.09357129246,0.03815646724,0.2401071027,0.03111054491,640,0,2.220446049e-16
+0.231,0.231,Nonpositive predictor pressure in stage 1,38,0.0326807,,,,,,,,,
+0.232,0.232,Nonpositive predictor pressure in stage 1,66,0.0565194,,,,,,,,,
+0.233,0.233,Nonpositive predictor pressure in stage 1,9,0.00874024,,,,,,,,,
+0.234,0.234,Nonpositive predictor pressure in stage 1,9,0.00878351,,,,,,,,,
+0.235,0.235,Nonpositive predictor pressure in stage 1,23,0.0208011,,,,,,,,,
+0.236,0.236,ok,70,0.06,0.006368158297,0.00460748487,0.08714542884,0.03922295198,0.2228194379,0.01303208754,1920,0,2.220446049e-16
+0.237,0.237,Nonpositive predictor pressure in stage 1,7,0.0071685,,,,,,,,,
+0.238,0.238,Nonpositive predictor pressure in stage 1,27,0.0245044,,,,,,,,,
+0.239,0.239,Nonpositive predictor pressure in stage 1,1,0.00144632,,,,,,,,,
+0.241,0.241,Nonpositive predictor pressure in stage 1,1,0.00145842,,,,,,,,,
+0.242,0.242,Nonpositive predictor pressure in stage 1,1,0.00146447,,,,,,,,,
+0.243,0.243,Nonpositive predictor pressure in stage 1,1,0.00147052,,,,,,,,,
+0.244,0.244,Nonpositive predictor pressure in stage 1,0,0,,,,,,,,,
+0.245,0.245,Nonpositive predictor pressure in stage 1,0,0,,,,,,,,,
+0.246,0.246,Nonpositive predictor pressure in stage 1,0,0,,,,,,,,,
+0.247,0.247,Nonpositive predictor pressure in stage 1,0,0,,,,,,,,,
+0.248,0.248,Nonpositive predictor pressure in stage 1,0,0,,,,,,,,,
+0.249,0.249,Nonpositive predictor pressure in stage 1,0,0,,,,,,,,,
+0.2,0.14285714285714285,ok,80,0.06,0.005610114851,0.004432009583,0.100214484,0.04501707443,0.2567650797,0.07145888548,0,0,2.220446049e-16
+0.21,0.14285714285714285,ok,77,0.06,0.005634912009,0.004456525361,0.1021079716,0.04614073609,0.261056267,0.06444032434,0,0,2.220446049e-16
+0.22,0.14285714285714285,ok,74,0.06,0.005775252386,0.004415182496,0.1026125801,0.04455655251,0.2619547014,0.06725884041,0,0,2.220446049e-16
+0.23,0.14285714285714285,ok,71,0.06,0.006152217898,0.004573406564,0.1017514055,0.0519484221,0.2607922488,0.04692487603,1024,0,2.220446049e-16
+0.24,0.14285714285714285,Nonpositive predictor density in stage 1,8,0.00750973,,,,,,,,,
+0.25,0.14285714285714285,Nonpositive predictor pressure in stage 1,4,0.00403818,,,,,,,,,
+0.26,0.14285714285714285,Nonpositive predictor pressure in stage 1,4,0.00415404,,,,,,,,,
+0.27,0.14285714285714285,Nonpositive predictor pressure in stage 1,2,0.00209037,,,,,,,,,
+0.28,0.14285714285714285,Nonpositive predictor pressure in stage 1,2,0.00213577,,,,,,,,,
+0.29,0.14285714285714285,Nonpositive predictor pressure in stage 1,2,0.00218117,,,,,,,,,
+0.3,0.14285714285714285,Nonpositive predictor pressure in stage 1,2,0.00222658,,,,,,,,,
+0.31,0.14285714285714285,Nonpositive predictor pressure in stage 1,2,0.00227198,,,,,,,,,
+0.32,0.14285714285714285,Nonpositive predictor pressure in stage 1,2,0.00231738,,,,,,,,,
+0.33,0.14285714285714285,Nonpositive predictor pressure in stage 1,2,0.00236278,,,,,,,,,
+0.34,0.14285714285714285,Nonpositive predictor pressure in stage 1,2,0.00240819,,,,,,,,,
+0.35,0.14285714285714285,Nonpositive predictor pressure in stage 1,2,0.00245359,,,,,,,,,
+0.22,0.07,ok,74,0.06,0.005957947222,0.00462457477,0.09165502905,0.04089467744,0.2349995814,0.060001947,384,0,1.110223025e-16
+0.23,0.07,Nonpositive predictor pressure in stage 1,2,0.00157782,,,,,,,,,
+0.24,0.07,Nonpositive predictor pressure in stage 1,2,0.001628,,,,,,,,,
+0.25,0.07,Nonpositive predictor pressure in stage 1,2,0.00167818,,,,,,,,,
+0.26,0.07,Nonpositive predictor pressure in stage 1,2,0.00172837,,,,,,,,,
+0.27,0.07,Nonpositive predictor pressure in stage 1,2,0.00177855,,,,,,,,,
+0.28,0.07,Nonpositive predictor pressure in stage 1,2,0.00182873,,,,,,,,,
+0.22,0.1,ok,74,0.06,0.005854668076,0.004607090692,0.1027428614,0.04469669378,0.2620355619,0.03927994925,256,0,2.220446049e-16
+0.23,0.1,Nonpositive predictor pressure in stage 1,2,0.0017028,,,,,,,,,
+0.24,0.1,Nonpositive predictor pressure in stage 1,2,0.00175053,,,,,,,,,
+0.25,0.1,Nonpositive predictor pressure in stage 1,2,0.00179825,,,,,,,,,
+0.26,0.1,Nonpositive predictor pressure in stage 1,2,0.00184597,,,,,,,,,
+0.27,0.1,Nonpositive predictor pressure in stage 1,2,0.0018937,,,,,,,,,
+0.28,0.1,Nonpositive predictor pressure in stage 1,2,0.00194142,,,,,,,,,
+0.22,0.12,ok,74,0.06,0.005978560013,0.004668283395,0.1021067938,0.03604166337,0.2629451257,0.06324333313,384,0,2.220446049e-16
+0.23,0.12,Nonpositive predictor pressure in stage 1,8,0.00718032,,,,,,,,,
+0.24,0.12,Nonpositive predictor pressure in stage 1,2,0.00184267,,,,,,,,,
+0.25,0.12,Nonpositive predictor pressure in stage 1,2,0.00188919,,,,,,,,,
+0.26,0.12,Nonpositive predictor pressure in stage 1,2,0.00193571,,,,,,,,,
+0.27,0.12,Nonpositive predictor pressure in stage 1,2,0.00198223,,,,,,,,,
+0.28,0.12,Nonpositive predictor pressure in stage 1,2,0.00202875,,,,,,,,,
+0.22,0.16,ok,74,0.06,0.005824923872,0.004462942888,0.1023702352,0.04523671394,0.2623596834,0.06889933674,0,0,2.220446049e-16
+0.23,0.16,ok,71,0.06,0.006420671516,0.004651764763,0.1001981981,0.03458958049,0.2568340625,0.0163566355,512,0,1.110223025e-16
+0.24,0.16,Nonpositive predictor pressure in stage 1,8,0.00763485,,,,,,,,,
+0.25,0.16,Nonpositive predictor pressure in stage 1,4,0.00410921,,,,,,,,,
+0.26,0.16,Nonpositive predictor pressure in stage 1,4,0.00421799,,,,,,,,,
+0.27,0.16,Nonpositive predictor pressure in stage 1,4,0.00433744,,,,,,,,,
+0.28,0.16,Nonpositive predictor tracer in stage 1,4,0.00445701,,,,,,,,,
+0.22,0.18,ok,74,0.06,0.005891183333,0.004540280574,0.09890835767,0.04458611958,0.2534931017,0.06599031771,0,0,1.110223025e-16
+0.23,0.18,Nonpositive predictor pressure in stage 1,59,0.0503832,,,,,,,,,
+0.24,0.18,Nonpositive predictor pressure in stage 1,43,0.0384395,,,,,,,,,
+0.25,0.18,Nonpositive predictor pressure in stage 1,13,0.0127019,,,,,,,,,
+0.26,0.18,Nonpositive predictor pressure in stage 1,12,0.0121612,,,,,,,,,
+0.27,0.18,Nonpositive predictor pressure in stage 1,12,0.0125535,,,,,,,,,
+0.28,0.18,Nonpositive predictor pressure in stage 1,7,0.00787374,,,,,,,,,
+0.22,0.2,ok,74,0.06,0.005872051429,0.004536539443,0.09567969377,0.0406308063,0.2452809348,0.0623863844,256,0,2.220446049e-16
+0.23,0.2,ok,71,0.06,0.006146353394,0.004509694958,0.09145384268,0.04405080981,0.2346270171,0.05489331793,896,0,2.220446049e-16
+0.24,0.2,Nonpositive predictor pressure in stage 1,40,0.0358115,,,,,,,,,
+0.25,0.2,Nonpositive predictor tracer in stage 1,13,0.0127886,,,,,,,,,
+0.26,0.2,Nonpositive predictor tracer in stage 1,12,0.0123285,,,,,,,,,
+0.27,0.2,Nonpositive predictor pressure in stage 1,12,0.0128722,,,,,,,,,
+0.28,0.2,Nonpositive predictor pressure in stage 1,7,0.00795158,,,,,,,,,
+0.23,0.22,ok,71,0.06,0.006059882583,0.004536979608,0.08094240757,0.04776085171,0.2080215627,0.01217169665,1152,0,2.220446049e-16
+0.24,0.22,Nonpositive predictor pressure in stage 1,54,0.048271,,,,,,,,,
+0.25,0.22,Nonpositive predictor pressure in stage 1,25,0.0238543,,,,,,,,,
+0.26,0.22,Nonpositive predictor pressure in stage 1,1,0.00133134,,,,,,,,,
+0.27,0.22,Nonpositive predictor pressure in stage 1,1,0.00133134,,,,,,,,,
+0.28,0.22,Nonpositive predictor pressure in stage 1,1,0.00133134,,,,,,,,,
+0.1911,0.1911,ok,84,0.06,0.005542029543,0.004331539902,0.1014350641,0.04281668272,0.258951756,0.07301879595,128,0,2.220446049e-16
+0.1912,0.1912,ok,84,0.06,0.005541786971,0.004328145968,0.1013620848,0.04284738513,0.2587627492,0.07302079002,128,0,1.110223025e-16
+0.1913,0.1913,ok,84,0.06,0.005539855567,0.004335523255,0.1012889733,0.04288022985,0.2585734034,0.07302296787,128,0,1.110223025e-16
+0.1914,0.1914,ok,84,0.06,0.005567882023,0.004353683139,0.1012157296,0.04291500849,0.2583837186,0.07302531793,128,0,2.220446049e-16
+0.1915,0.1915,ok,84,0.06,0.005567304299,0.00434752137,0.1011423537,0.04295198418,0.2581936949,0.07302787207,128,0,1.110223025e-16
+0.1916,0.1916,ok,84,0.06,0.005563170968,0.004365267282,0.1010703228,0.0429915178,0.2580071024,0.07303025664,128,0,2.220446049e-16
+0.1917,0.1917,ok,84,0.06,0.005580936969,0.004378358862,0.1010027457,0.04303391559,0.2578318765,0.07303162304,128,0,2.220446049e-16
+0.1918,0.1918,ok,84,0.06,0.005586225819,0.004375005981,0.1009350247,0.04307835749,0.2576562814,0.07303317663,128,0,1.110223025e-16
+0.1919,0.1919,ok,84,0.06,0.005596301184,0.004364341414,0.1008671599,0.04312486858,0.2574803171,0.07303492064,128,0,2.220446049e-16
+0.2261,0.2261,Nonpositive predictor pressure in stage 1,41,0.0350916,,,,,,,,,
+0.2262,0.2262,ok,72,0.06,0.00602182669,0.004445914034,0.07996606575,0.03922466117,0.2055062754,0.05381043513,384,0,2.220446049e-16
+0.2263,0.2263,ok,72,0.06,0.006138497613,0.004525606208,0.07988876815,0.0398969689,0.2053130387,0.0537078466,384,0,2.220446049e-16
+0.2264,0.2264,ok,72,0.06,0.006069143523,0.004545628803,0.07981166666,0.04378409629,0.2051203252,0.05360508774,256,0,2.220446049e-16
+0.2265,0.2265,ok,72,0.06,0.006049869355,0.004545918978,0.07973476392,0.04305995425,0.2049281415,0.02373938546,384,0,2.220446049e-16
+0.2266,0.2266,ok,71,0.06,0.006179053965,0.004617847197,0.07965806262,0.04178345777,0.2047364947,0.0533990587,384,0,2.220446049e-16
+0.2267,0.2267,ok,71,0.06,0.006177948789,0.004576238866,0.0795816371,0.04481790517,0.2045455736,0.05329578838,384,0,2.220446049e-16
+0.2268,0.2268,ok,71,0.06,0.006148385011,0.004677603299,0.07950548549,0.03842762928,0.2043553735,0.03593643309,640,0,1.110223025e-16
+0.2269,0.2269,Nonpositive predictor pressure in stage 1,52,0.0443999,,,,,,,,,
+0.2271,0.2271,Nonpositive predictor pressure in stage 1,52,0.0444663,,,,,,,,,
+0.2272,0.2272,Nonpositive predictor pressure in stage 1,52,0.0444249,,,,,,,,,
+0.2273,0.2273,ok,71,0.06,0.006207316841,0.004515336421,0.07912763438,0.04441287827,0.2034121401,0.05267258057,640,0,1.110223025e-16
+0.2274,0.2274,ok,71,0.06,0.006039368181,0.004434889045,0.07905263025,0.04417455512,0.2032250087,0.05256811434,640,0,2.220446049e-16
+0.2275,0.2275,ok,71,0.06,0.006082620336,0.004584747234,0.07897785489,0.04385469183,0.2030384842,0.052463477,384,0,2.220446049e-16
+0.2276,0.2276,ok,71,0.06,0.006319835136,0.004645098425,0.07890331136,0.04369629877,0.2028525747,0.05235866851,640,0,1.110223025e-16
+0.2277,0.2277,ok,71,0.06,0.006296897235,0.004510098442,0.07882898974,0.04345636417,0.2026672549,0.0522536888,640,0,1.110223025e-16
+0.2278,0.2278,ok,71,0.06,0.006146126236,0.004537733532,0.07875489692,0.04321589102,0.2024825425,0.05214853782,768,0,2.220446049e-16
+0.2279,0.2279,ok,71,0.06,0.006164598471,0.004611046906,0.0786810453,0.04297487864,0.202298469,0.05204321553,640,0,2.220446049e-16
+0.2281,0.2281,ok,71,0.06,0.006147922554,0.0046350852,0.07853407849,0.04249123337,0.2019322718,0.0518320568,768,0,2.220446049e-16
+0.2282,0.2282,ok,71,0.06,0.006211127713,0.004521154,0.09387011606,0.04094935804,0.240845545,0.0368678544,896,0,2.220446049e-16
+0.2283,0.2283,ok,71,0.06,0.006073369936,0.004369030789,0.09383183372,0.04132942169,0.240750813,0.05162021225,896,0,2.220446049e-16
+0.2284,0.2284,Nonpositive predictor pressure in stage 1,52,0.0446674,,,,,,,,,
+0.2285,0.2285,ok,71,0.06,0.006026994391,0.004365868209,0.09375572312,0.04159398185,0.2405625593,0.05140768155,768,0,2.220446049e-16
+0.2286,0.2286,ok,71,0.06,0.00614700981,0.00438594512,0.093718161,0.04079841425,0.2404697133,0.03233734946,768,0,2.220446049e-16
+0.2287,0.2287,Nonpositive predictor pressure in stage 1,35,0.0303509,,,,,,,,,
+0.2288,0.2288,ok,71,0.06,0.006009200477,0.004454191384,0.09364404271,0.0417099786,0.2402866328,0.05108759838,896,0,2.220446049e-16
+0.2289,0.2289,ok,71,0.06,0.006195907201,0.004525947519,0.09360749454,0.03612008382,0.2401964188,0.006100025484,896,0,2.220446049e-16
+0.2291,0.2291,Nonpositive predictor pressure in stage 1,69,0.0590391,,,,,,,,,
+0.2292,0.2292,Nonpositive predictor pressure in stage 1,50,0.0429387,,,,,,,,,
+0.2293,0.2293,ok,71,0.06,0.006164842786,0.00442837458,0.09346479654,0.04181024267,0.2398446283,0.05055069236,768,0,2.220446049e-16
+0.2294,0.2294,ok,71,0.06,0.006127488443,0.004403541366,0.09343001548,0.0418327614,0.2397589974,0.05012012887,640,0,2.220446049e-16
+0.2295,0.2295,ok,71,0.06,0.006103350598,0.004328582639,0.09339560187,0.04185612923,0.2396743188,0.04333891532,1024,0,2.220446049e-16
+0.2296,0.2296,ok,71,0.06,0.006198015748,0.004441353352,0.09336156015,0.04188035743,0.2395906039,0.01625747469,768,0,2.220446049e-16
+0.2297,0.2297,Nonpositive predictor pressure in stage 1,42,0.0363618,,,,,,,,,
+0.2298,0.2298,Nonpositive predictor pressure in stage 1,65,0.0555628,,,,,,,,,
+0.2299,0.2299,ok,71,0.06,0.006224553096,0.004569725313,0.09326171195,0.04195832038,0.2393453566,0.04741629931,1280,0,2.220446049e-16
+0.2301,0.2301,ok,71,0.06,0.006135782885,0.004392231414,0.09319709073,0.04201481474,0.2391868921,0.0463299308,1152,0,1.110223025e-16
+0.2302,0.2302,Nonpositive predictor pressure in stage 1,51,0.0437985,,,,,,,,,
+0.2303,0.2303,Nonpositive predictor pressure in stage 1,66,0.0564514,,,,,,,,,
+0.2304,0.2304,ok,71,0.06,0.006133873589,0.004420768718,0.09310317208,0.04210658711,0.2389569919,0.01110833602,1408,0,1.110223025e-16
+0.2305,0.2305,ok,71,0.06,0.006115291984,0.004389048617,0.09307268942,0.04213910563,0.2388824885,0.006693221574,1408,0,2.220446049e-16
+0.2306,0.2306,ok,71,0.06,0.006051366955,0.004435952713,0.0930426271,0.04217261086,0.2388090718,0.04360190777,1664,0,2.220446049e-16
+0.2307,0.2307,Nonpositive predictor pressure in stage 1,37,0.0319826,,,,,,,,,
+0.2308,0.2308,Nonpositive predictor pressure in stage 1,37,0.0319966,,,,,,,,,
+0.2309,0.2309,ok,71,0.06,0.005932203048,0.004345918276,0.09295501538,0.04227918951,0.2385954773,0.004947754768,1792,0,1.110223025e-16
+0.2311,0.2311,Nonpositive predictor pressure in stage 1,38,0.0326043,,,,,,,,,
+0.2312,0.2312,Nonpositive predictor pressure in stage 1,38,0.0326277,,,,,,,,,
+0.2313,0.2313,Nonpositive predictor pressure in stage 1,52,0.0446026,,,,,,,,,
+0.2314,0.2314,Nonpositive predictor pressure in stage 1,38,0.0329165,,,,,,,,,
+0.2315,0.2315,Nonpositive predictor pressure in stage 1,68,0.0580582,,,,,,,,,
+0.2316,0.2316,ok,71,0.06,0.006060759569,0.004688039498,0.09276633152,0.0425651938,0.2381377446,0.02252266038,2176,0,2.220446049e-16
+0.2317,0.2317,Nonpositive predictor pressure in stage 1,56,0.0479939,,,,,,,,,
+0.2318,0.2318,ok,71,0.06,0.006118873761,0.004475024432,0.09271482824,0.04277765875,0.2380137139,0.005603989237,1920,0,2.220446049e-16
+0.2319,0.2319,Nonpositive predictor pressure in stage 1,57,0.0488544,,,,,,,,,
+0.2321,0.2321,Nonpositive predictor pressure in stage 1,69,0.0590349,,,,,,,,,
+0.2322,0.2322,Nonpositive predictor pressure in stage 1,30,0.0261509,,,,,,,,,
+0.2323,0.2323,ok,71,0.06,0.006011450309,0.004568539364,0.09259467362,0.04337140545,0.2377259824,0.00180362638,1536,0,1.110223025e-16
+0.2324,0.2324,Nonpositive predictor pressure in stage 1,9,0.00872212,,,,,,,,,
+0.2325,0.2325,Nonpositive predictor pressure in stage 1,9,0.00872479,,,,,,,,,
+0.2326,0.2326,Nonpositive predictor pressure in stage 1,9,0.00872766,,,,,,,,,
+0.2327,0.2327,Nonpositive predictor pressure in stage 1,9,0.00873059,,,,,,,,,
+0.2328,0.2328,Nonpositive predictor pressure in stage 1,9,0.0087336,,,,,,,,,
+0.2329,0.2329,Nonpositive predictor pressure in stage 1,9,0.00873664,,,,,,,,,
+0.2331,0.2331,Nonpositive predictor pressure in stage 1,9,0.00874439,,,,,,,,,
+0.2332,0.2332,Nonpositive predictor pressure in stage 1,9,0.00874857,,,,,,,,,
+0.2333,0.2333,Nonpositive predictor pressure in stage 1,9,0.0087528,,,,,,,,,
+0.2334,0.2334,Nonpositive predictor pressure in stage 1,9,0.00875706,,,,,,,,,
+0.2335,0.2335,Nonpositive predictor pressure in stage 1,9,0.00876137,,,,,,,,,
+0.2336,0.2336,Nonpositive predictor pressure in stage 1,9,0.00876571,,,,,,,,,
+0.2337,0.2337,Nonpositive predictor pressure in stage 1,9,0.0087701,,,,,,,,,
+0.2338,0.2338,Nonpositive predictor pressure in stage 1,9,0.00877452,,,,,,,,,
+0.2339,0.2339,Nonpositive predictor pressure in stage 1,9,0.00877899,,,,,,,,,
+0.2341,0.2341,Nonpositive predictor pressure in stage 1,9,0.00878807,,,,,,,,,
+0.2342,0.2342,Nonpositive predictor pressure in stage 1,23,0.0206724,,,,,,,,,
+0.2343,0.2343,Nonpositive predictor pressure in stage 1,64,0.0554736,,,,,,,,,
+0.2344,0.2344,Nonpositive predictor pressure in stage 1,20,0.0182673,,,,,,,,,
+0.2345,0.2345,Nonpositive predictor pressure in stage 1,23,0.0207491,,,,,,,,,
+0.2346,0.2346,Nonpositive predictor pressure in stage 1,23,0.0207601,,,,,,,,,
+0.2347,0.2347,Nonpositive predictor pressure in stage 1,23,0.02077,,,,,,,,,
+0.2348,0.2348,Nonpositive predictor pressure in stage 1,23,0.02078,,,,,,,,,
+0.2349,0.2349,Nonpositive predictor pressure in stage 1,23,0.0207917,,,,,,,,,
+0.2351,0.2351,Nonpositive predictor pressure in stage 1,23,0.0208104,,,,,,,,,
+0.2352,0.2352,Nonpositive predictor pressure in stage 1,23,0.0208189,,,,,,,,,
+0.2353,0.2353,Nonpositive predictor pressure in stage 1,65,0.0566916,,,,,,,,,
+0.2354,0.2354,Nonpositive predictor pressure in stage 1,63,0.0546734,,,,,,,,,
+0.2355,0.2355,Nonpositive predictor pressure in stage 1,50,0.0436473,,,,,,,,,
+0.2356,0.2356,ok,70,0.06,0.006381697872,0.004580855423,0.092198038,0.008017085797,0.2368465315,0.003664095127,2048,0,2.220446049e-16
+0.2357,0.2357,Nonpositive predictor pressure in stage 1,56,0.0486123,,,,,,,,,
+0.2358,0.2358,ok,70,0.06,0.006183350068,0.004446238095,0.08590258391,0.03632568725,0.2196186947,0.003234323013,1408,0,1.110223025e-16
+0.2359,0.2359,Nonpositive predictor pressure in stage 1,34,0.0300692,,,,,,,,,
+0.2361,0.2361,ok,69,0.06,0.006311599705,0.004474699301,0.0881705039,0.03929949699,0.2253783846,0.01244675473,1536,0,2.220446049e-16
+0.2362,0.2362,Nonpositive predictor pressure in stage 1,35,0.0311212,,,,,,,,,
+0.2363,0.2363,Nonpositive predictor pressure in stage 1,34,0.0301838,,,,,,,,,
+0.2364,0.2364,Nonpositive predictor pressure in stage 1,35,0.0311355,,,,,,,,,
+0.2365,0.2365,Nonpositive predictor pressure in stage 1,35,0.0311449,,,,,,,,,
+0.2366,0.2366,Nonpositive predictor pressure in stage 1,61,0.0534094,,,,,,,,,
+0.2367,0.2367,Nonpositive predictor pressure in stage 1,41,0.0364329,,,,,,,,,
+0.2368,0.2368,Nonpositive predictor pressure in stage 1,34,0.0302813,,,,,,,,,
+0.2369,0.2369,Nonpositive predictor pressure in stage 1,38,0.0337694,,,,,,,,,
+0.2371,0.2371,Nonpositive predictor pressure in stage 1,7,0.0071685,,,,,,,,,
+0.2372,0.2372,Nonpositive predictor pressure in stage 1,7,0.00716852,,,,,,,,,
+0.2373,0.2373,Nonpositive predictor pressure in stage 1,7,0.00716856,,,,,,,,,
+0.2374,0.2374,Nonpositive predictor pressure in stage 1,7,0.0071686,,,,,,,,,
+0.2375,0.2375,Nonpositive predictor pressure in stage 1,7,0.00716866,,,,,,,,,
+0.2376,0.2376,Nonpositive predictor pressure in stage 1,7,0.00716872,,,,,,,,,
+0.2377,0.2377,Nonpositive predictor pressure in stage 1,7,0.0071688,,,,,,,,,
+0.2378,0.2378,Nonpositive predictor pressure in stage 1,7,0.00717011,,,,,,,,,
+0.2379,0.2379,Nonpositive predictor pressure in stage 1,7,0.00717272,,,,,,,,,
+0.2381,0.2381,Nonpositive predictor pressure in stage 1,45,0.0402742,,,,,,,,,
+0.2382,0.2382,Nonpositive predictor pressure in stage 1,1,0.00144148,,,,,,,,,
+0.2383,0.2383,Nonpositive predictor pressure in stage 1,1,0.00144208,,,,,,,,,
+0.2384,0.2384,Nonpositive predictor pressure in stage 1,1,0.00144269,,,,,,,,,
+0.2385,0.2385,Nonpositive predictor pressure in stage 1,1,0.00144329,,,,,,,,,
+0.2386,0.2386,Nonpositive predictor pressure in stage 1,1,0.0014439,,,,,,,,,
+0.2387,0.2387,Nonpositive predictor pressure in stage 1,1,0.0014445,,,,,,,,,
+0.2388,0.2388,Nonpositive predictor pressure in stage 1,1,0.00144511,,,,,,,,,
+0.2389,0.2389,Nonpositive predictor pressure in stage 1,1,0.00144571,,,,,,,,,
+0.19101,0.19101,ok,84,0.06,0.005550835585,0.004336300426,0.1015006318,0.04279140221,0.2591215703,0.0730171487,128,0,1.110223025e-16
+0.19102,0.19102,ok,84,0.06,0.005549838639,0.00434269367,0.1014933521,0.04279413507,0.2591027163,0.07301732536,128,0,1.110223025e-16
+0.19103,0.19103,ok,84,0.06,0.005549001977,0.004341974472,0.101486071,0.04279688692,0.259083859,0.0730175038,128,0,1.110223025e-16
+0.19104,0.19104,ok,84,0.06,0.005544884312,0.004334632474,0.1014787883,0.04279965774,0.2590649973,0.07301768362,128,0,2.220446049e-16
+0.19105,0.19105,ok,84,0.06,0.005544533094,0.004334577045,0.1014715042,0.04280244766,0.2590461322,0.07301786465,128,0,2.220446049e-16
+0.19106,0.19106,ok,84,0.06,0.005543245178,0.004323390732,0.1014642189,0.04280525661,0.2590272638,0.07301804739,128,0,1.110223025e-16
+0.19107,0.19107,ok,84,0.06,0.005543790309,0.004321174079,0.1014569322,0.04280808458,0.2590083919,0.07301823189,128,0,2.220446049e-16
+0.19108,0.19108,ok,84,0.06,0.005540953568,0.004323253236,0.1014496442,0.04281093158,0.2589895167,0.07301841815,128,0,2.220446049e-16
+0.19109,0.19109,ok,84,0.06,0.005541854042,0.004324683766,0.1014423548,0.04281379762,0.2589706381,0.07301860617,128,0,2.220446049e-16
+0.23611,0.23611,ok,70,0.06,0.006287389028,0.004462626123,0.08822848526,0.03930570035,0.225526718,0.01238818275,1536,0,1.110223025e-16
+0.23612,0.23612,Nonpositive predictor pressure in stage 1,64,0.0557531,,,,,,,,,
+0.23613,0.23613,Nonpositive predictor pressure in stage 1,64,0.0557451,,,,,,,,,
+0.23614,0.23614,ok,69,0.06,0.00638003644,0.004702283789,0.08841307211,0.03932437137,0.2259991974,0.01221242461,1792,0,1.110223025e-16
+0.23615,0.23615,Nonpositive predictor pressure in stage 1,63,0.0548287,,,,,,,,,
+0.23616,0.23616,Nonpositive predictor pressure in stage 1,41,0.0359916,,,,,,,,,
+0.23617,0.23617,Nonpositive predictor pressure in stage 1,54,0.0473438,,,,,,,,,
+0.23618,0.23618,Nonpositive predictor pressure in stage 1,35,0.0310488,,,,,,,,,
+0.23619,0.23619,Nonpositive predictor pressure in stage 1,35,0.0311291,,,,,,,,,
+0.23621,0.23621,Nonpositive predictor pressure in stage 1,35,0.0311229,,,,,,,,,
+0.23622,0.23622,Nonpositive predictor pressure in stage 1,35,0.0311246,,,,,,,,,
+0.23623,0.23623,Nonpositive predictor pressure in stage 1,35,0.0311266,,,,,,,,,
+0.23624,0.23624,Nonpositive predictor pressure in stage 1,34,0.0302204,,,,,,,,,
+0.23625,0.23625,Nonpositive predictor pressure in stage 1,34,0.0301833,,,,,,,,,
+0.23626,0.23626,Nonpositive predictor pressure in stage 1,34,0.0301848,,,,,,,,,
+0.23627,0.23627,Nonpositive predictor pressure in stage 1,46,0.0404489,,,,,,,,,
+0.23628,0.23628,ok,70,0.06,0.006409596962,0.004594477996,0.08868168412,0.04088849143,0.2267813321,0.002432744172,1792,0,2.220446049e-16
+0.23629,0.23629,ok,70,0.06,0.006290119343,0.004660014716,0.08866072878,0.04160563902,0.2267276195,0.001172981863,1536,0,1.110223025e-16
+0.23631,0.23631,Nonpositive predictor pressure in stage 1,34,0.0301865,,,,,,,,,
+0.23632,0.23632,Nonpositive predictor pressure in stage 1,34,0.0301892,,,,,,,,,
+0.23633,0.23633,Nonpositive predictor pressure in stage 1,34,0.0301918,,,,,,,,,
+0.23634,0.23634,Nonpositive predictor pressure in stage 1,39,0.0346198,,,,,,,,,
+0.23635,0.23635,Nonpositive predictor pressure in stage 1,39,0.0346207,,,,,,,,,
+0.23636,0.23636,Nonpositive predictor pressure in stage 1,39,0.0346353,,,,,,,,,
+0.23637,0.23637,Nonpositive predictor pressure in stage 1,39,0.0346376,,,,,,,,,
+0.23638,0.23638,Nonpositive predictor pressure in stage 1,35,0.0311323,,,,,,,,,
+0.23639,0.23639,Nonpositive predictor pressure in stage 1,35,0.0311339,,,,,,,,,
+0.23641,0.23641,Nonpositive predictor pressure in stage 1,35,0.0311371,,,,,,,,,
+0.23642,0.23642,Nonpositive predictor pressure in stage 1,35,0.0311387,,,,,,,,,
+0.23643,0.23643,Nonpositive predictor pressure in stage 1,35,0.0311403,,,,,,,,,
+0.23644,0.23644,Nonpositive predictor pressure in stage 1,35,0.0311419,,,,,,,,,
+0.23645,0.23645,Nonpositive predictor pressure in stage 1,35,0.0311435,,,,,,,,,
+0.23646,0.23646,Nonpositive predictor pressure in stage 1,65,0.0568106,,,,,,,,,
+0.23647,0.23647,Nonpositive predictor pressure in stage 1,65,0.0568108,,,,,,,,,
+0.23648,0.23648,Nonpositive predictor pressure in stage 1,35,0.031145,,,,,,,,,
+0.23649,0.23649,Nonpositive predictor pressure in stage 1,35,0.0311449,,,,,,,,,
+0.23651,0.23651,Nonpositive predictor pressure in stage 1,35,0.0311449,,,,,,,,,
+0.23652,0.23652,Nonpositive predictor pressure in stage 1,35,0.0311449,,,,,,,,,
+0.23653,0.23653,Nonpositive predictor pressure in stage 1,35,0.031145,,,,,,,,,
+0.23654,0.23654,Nonpositive predictor pressure in stage 1,35,0.0311451,,,,,,,,,
+0.23655,0.23655,Nonpositive predictor pressure in stage 1,63,0.054912,,,,,,,,,
+0.23656,0.23656,ok,69,0.06,0.006222758155,0.004540625988,0.08948365882,0.04232210483,0.2288491117,0.009745157093,1792,0,2.220446049e-16
+0.23657,0.23657,ok,69,0.06,0.006219835735,0.004662278848,0.08944891975,0.04230017974,0.2287600053,0.009686261156,1920,0,2.220446049e-16
+0.23658,0.23658,Nonpositive predictor pressure in stage 1,61,0.0534221,,,,,,,,,
+0.23659,0.23659,Nonpositive predictor pressure in stage 1,61,0.0534124,,,,,,,,,
+0.23661,0.23661,Nonpositive predictor pressure in stage 1,64,0.0559036,,,,,,,,,
+0.23662,0.23662,Nonpositive predictor pressure in stage 1,35,0.031162,,,,,,,,,
+0.23663,0.23663,Nonpositive predictor pressure in stage 1,35,0.0311637,,,,,,,,,
+0.23664,0.23664,Nonpositive predictor pressure in stage 1,41,0.0364918,,,,,,,,,
+0.23665,0.23665,Nonpositive predictor pressure in stage 1,41,0.0364984,,,,,,,,,
+0.23666,0.23666,Nonpositive predictor pressure in stage 1,41,0.0364991,,,,,,,,,
+0.23667,0.23667,Nonpositive predictor pressure in stage 1,41,0.0364998,,,,,,,,,
+0.23668,0.23668,Nonpositive predictor pressure in stage 1,41,0.0365006,,,,,,,,,
+0.23669,0.23669,Nonpositive predictor pressure in stage 1,41,0.0365012,,,,,,,,,
+0.23671,0.23671,Nonpositive predictor pressure in stage 1,41,0.0364342,,,,,,,,,
+0.23672,0.23672,Nonpositive predictor pressure in stage 1,41,0.0364353,,,,,,,,,
+0.23673,0.23673,Nonpositive predictor pressure in stage 1,41,0.0364365,,,,,,,,,
+0.23674,0.23674,Nonpositive predictor pressure in stage 1,41,0.0364376,,,,,,,,,
+0.23675,0.23675,Nonpositive predictor pressure in stage 1,45,0.0399006,,,,,,,,,
+0.23676,0.23676,Nonpositive predictor pressure in stage 1,60,0.0523618,,,,,,,,,
+0.23677,0.23677,Nonpositive predictor pressure in stage 1,63,0.055088,,,,,,,,,
+0.23678,0.23678,Nonpositive predictor pressure in stage 1,34,0.0302762,,,,,,,,,
+0.23679,0.23679,Nonpositive predictor pressure in stage 1,34,0.0302789,,,,,,,,,
+0.23681,0.23681,Nonpositive predictor pressure in stage 1,34,0.0302833,,,,,,,,,
+0.23682,0.23682,Nonpositive predictor pressure in stage 1,34,0.0302852,,,,,,,,,
+0.23683,0.23683,Nonpositive predictor pressure in stage 1,34,0.0302869,,,,,,,,,
+0.23684,0.23684,Nonpositive predictor pressure in stage 1,34,0.0302881,,,,,,,,,
+0.23685,0.23685,Nonpositive predictor pressure in stage 1,34,0.0302893,,,,,,,,,
+0.23686,0.23686,Nonpositive predictor pressure in stage 1,34,0.0302905,,,,,,,,,
+0.23687,0.23687,Nonpositive predictor pressure in stage 1,34,0.0302918,,,,,,,,,
+0.23688,0.23688,Nonpositive predictor pressure in stage 1,34,0.030293,,,,,,,,,
+0.23689,0.23689,Nonpositive predictor pressure in stage 1,34,0.03029,,,,,,,,,
+0.23691,0.23691,Nonpositive predictor pressure in stage 1,38,0.0337698,,,,,,,,,
+0.23692,0.23692,Nonpositive predictor pressure in stage 1,38,0.0337702,,,,,,,,,
+0.23693,0.23693,Nonpositive predictor pressure in stage 1,7,0.00716851,,,,,,,,,
+0.23694,0.23694,Nonpositive predictor pressure in stage 1,7,0.00716851,,,,,,,,,
+0.23695,0.23695,Nonpositive predictor pressure in stage 1,7,0.00716851,,,,,,,,,
+0.23696,0.23696,Nonpositive predictor pressure in stage 1,7,0.00716851,,,,,,,,,
+0.23697,0.23697,Nonpositive predictor pressure in stage 1,7,0.00716851,,,,,,,,,
+0.23698,0.23698,Nonpositive predictor pressure in stage 1,7,0.00716851,,,,,,,,,
+0.23699,0.23699,Nonpositive predictor pressure in stage 1,7,0.0071685,,,,,,,,,
+0.237025,0.237025,Nonpositive predictor pressure in stage 1,7,0.0071685,,,,,,,,,
+0.23705,0.23705,Nonpositive predictor pressure in stage 1,7,0.0071685,,,,,,,,,
+0.237075,0.237075,Nonpositive predictor pressure in stage 1,7,0.0071685,,,,,,,,,
+0.237125,0.237125,Nonpositive predictor pressure in stage 1,7,0.00716851,,,,,,,,,
+0.23715,0.23715,Nonpositive predictor pressure in stage 1,7,0.00716851,,,,,,,,,
+0.237175,0.237175,Nonpositive predictor pressure in stage 1,7,0.00716852,,,,,,,,,
+0.237225,0.237225,Nonpositive predictor pressure in stage 1,7,0.00716853,,,,,,,,,
+0.23725,0.23725,Nonpositive predictor pressure in stage 1,7,0.00716854,,,,,,,,,
+0.237275,0.237275,Nonpositive predictor pressure in stage 1,7,0.00716855,,,,,,,,,
+0.237325,0.237325,Nonpositive predictor pressure in stage 1,7,0.00716857,,,,,,,,,
+0.23735,0.23735,Nonpositive predictor pressure in stage 1,7,0.00716858,,,,,,,,,
+0.237375,0.237375,Nonpositive predictor pressure in stage 1,7,0.00716859,,,,,,,,,
+0.237425,0.237425,Nonpositive predictor pressure in stage 1,7,0.00716862,,,,,,,,,
+0.23745,0.23745,Nonpositive predictor pressure in stage 1,7,0.00716863,,,,,,,,,
+0.237475,0.237475,Nonpositive predictor pressure in stage 1,7,0.00716864,,,,,,,,,
+0.237525,0.237525,Nonpositive predictor pressure in stage 1,7,0.00716867,,,,,,,,,
+0.23755,0.23755,Nonpositive predictor pressure in stage 1,7,0.00716869,,,,,,,,,
+0.237575,0.237575,Nonpositive predictor pressure in stage 1,7,0.00716871,,,,,,,,,
+0.237625,0.237625,Nonpositive predictor pressure in stage 1,7,0.00716874,,,,,,,,,
+0.23765,0.23765,Nonpositive predictor pressure in stage 1,7,0.00716876,,,,,,,,,
+0.237675,0.237675,Nonpositive predictor pressure in stage 1,7,0.00716878,,,,,,,,,
+0.237725,0.237725,Nonpositive predictor pressure in stage 1,7,0.00716882,,,,,,,,,
+0.23775,0.23775,Nonpositive predictor pressure in stage 1,7,0.00716884,,,,,,,,,
+0.237775,0.237775,Nonpositive predictor pressure in stage 1,7,0.00716946,,,,,,,,,
+0.237825,0.237825,Nonpositive predictor pressure in stage 1,7,0.00717077,,,,,,,,,
+0.23785,0.23785,Nonpositive predictor pressure in stage 1,7,0.00717142,,,,,,,,,
+0.237875,0.237875,Nonpositive predictor pressure in stage 1,7,0.00717207,,,,,,,,,
+0.237925,0.237925,Nonpositive predictor pressure in stage 1,48,0.0427805,,,,,,,,,
+0.23795,0.23795,Nonpositive predictor pressure in stage 1,27,0.0244988,,,,,,,,,
+0.237975,0.237975,Nonpositive predictor pressure in stage 1,27,0.0245015,,,,,,,,,
+0.238025,0.238025,Nonpositive predictor pressure in stage 1,61,0.053901,,,,,,,,,
+0.23805,0.23805,ok,69,0.06,0.006421346775,0.004713638889,0.08864242876,0.03842138026,0.2271457203,0.0008917647986,1792,0,2.220446049e-16
+0.238075,0.238075,Nonpositive predictor pressure in stage 1,45,0.0402874,,,,,,,,,
+0.238125,0.238125,Nonpositive predictor pressure in stage 1,51,0.0451388,,,,,,,,,
+0.23815,0.23815,Nonpositive predictor pressure in stage 1,40,0.0358033,,,,,,,,,
+0.238175,0.238175,Nonpositive predictor pressure in stage 1,40,0.03583,,,,,,,,,
+0.238225,0.238225,Nonpositive predictor pressure in stage 1,1,0.00144163,,,,,,,,,
+0.23825,0.23825,Nonpositive predictor pressure in stage 1,1,0.00144178,,,,,,,,,
+0.238275,0.238275,Nonpositive predictor pressure in stage 1,1,0.00144193,,,,,,,,,
+0.238325,0.238325,Nonpositive predictor pressure in stage 1,1,0.00144223,,,,,,,,,
+0.23835,0.23835,Nonpositive predictor pressure in stage 1,1,0.00144238,,,,,,,,,
+0.238375,0.238375,Nonpositive predictor pressure in stage 1,1,0.00144254,,,,,,,,,
+0.238425,0.238425,Nonpositive predictor pressure in stage 1,1,0.00144284,,,,,,,,,
+0.23845,0.23845,Nonpositive predictor pressure in stage 1,1,0.00144299,,,,,,,,,
+0.238475,0.238475,Nonpositive predictor pressure in stage 1,1,0.00144314,,,,,,,,,
+0.238525,0.238525,Nonpositive predictor pressure in stage 1,1,0.00144344,,,,,,,,,
+0.23855,0.23855,Nonpositive predictor pressure in stage 1,1,0.00144359,,,,,,,,,
+0.238575,0.238575,Nonpositive predictor pressure in stage 1,1,0.00144375,,,,,,,,,
+0.238625,0.238625,Nonpositive predictor pressure in stage 1,1,0.00144405,,,,,,,,,
+0.23865,0.23865,Nonpositive predictor pressure in stage 1,1,0.0014442,,,,,,,,,
+0.238675,0.238675,Nonpositive predictor pressure in stage 1,1,0.00144435,,,,,,,,,
+0.238725,0.238725,Nonpositive predictor pressure in stage 1,1,0.00144465,,,,,,,,,
+0.23875,0.23875,Nonpositive predictor pressure in stage 1,1,0.0014448,,,,,,,,,
+0.238775,0.238775,Nonpositive predictor pressure in stage 1,1,0.00144496,,,,,,,,,
+0.238825,0.238825,Nonpositive predictor pressure in stage 1,1,0.00144526,,,,,,,,,
+0.23885,0.23885,Nonpositive predictor pressure in stage 1,1,0.00144541,,,,,,,,,
+0.238875,0.238875,Nonpositive predictor pressure in stage 1,1,0.00144556,,,,,,,,,
+0.238925,0.238925,Nonpositive predictor pressure in stage 1,1,0.00144586,,,,,,,,,
+0.23895,0.23895,Nonpositive predictor pressure in stage 1,1,0.00144601,,,,,,,,,
+0.238975,0.238975,Nonpositive predictor pressure in stage 1,1,0.00144617,,,,,,,,,
+0.239025,0.239025,Nonpositive predictor pressure in stage 1,1,0.00144647,,,,,,,,,
+0.23905,0.23905,Nonpositive predictor pressure in stage 1,1,0.00144662,,,,,,,,,
+0.239075,0.239075,Nonpositive predictor pressure in stage 1,1,0.00144677,,,,,,,,,
+0.239125,0.239125,Nonpositive predictor pressure in stage 1,1,0.00144707,,,,,,,,,
+0.23915,0.23915,Nonpositive predictor pressure in stage 1,1,0.00144722,,,,,,,,,
+0.239175,0.239175,Nonpositive predictor pressure in stage 1,1,0.00144738,,,,,,,,,
+0.239225,0.239225,Nonpositive predictor pressure in stage 1,1,0.00144768,,,,,,,,,
+0.23925,0.23925,Nonpositive predictor pressure in stage 1,1,0.00144783,,,,,,,,,
+0.239275,0.239275,Nonpositive predictor pressure in stage 1,1,0.00144798,,,,,,,,,
+0.239325,0.239325,Nonpositive predictor pressure in stage 1,1,0.00144828,,,,,,,,,
+0.23935,0.23935,Nonpositive predictor pressure in stage 1,1,0.00144844,,,,,,,,,
+0.239375,0.239375,Nonpositive predictor pressure in stage 1,1,0.00144859,,,,,,,,,
+0.239425,0.239425,Nonpositive predictor pressure in stage 1,1,0.00144889,,,,,,,,,
+0.23945,0.23945,Nonpositive predictor pressure in stage 1,1,0.00144904,,,,,,,,,
+0.239475,0.239475,Nonpositive predictor pressure in stage 1,1,0.00144919,,,,,,,,,
+0.239525,0.239525,Nonpositive predictor pressure in stage 1,1,0.00144949,,,,,,,,,
+0.23955,0.23955,Nonpositive predictor pressure in stage 1,1,0.00144965,,,,,,,,,
+0.239575,0.239575,Nonpositive predictor pressure in stage 1,1,0.0014498,,,,,,,,,
+0.239625,0.239625,Nonpositive predictor pressure in stage 1,1,0.0014501,,,,,,,,,
+0.23965,0.23965,Nonpositive predictor pressure in stage 1,1,0.00145025,,,,,,,,,
+0.239675,0.239675,Nonpositive predictor pressure in stage 1,1,0.0014504,,,,,,,,,
+0.239725,0.239725,Nonpositive predictor pressure in stage 1,1,0.0014507,,,,,,,,,
+0.23975,0.23975,Nonpositive predictor pressure in stage 1,1,0.00145086,,,,,,,,,
+0.239775,0.239775,Nonpositive predictor pressure in stage 1,1,0.00145101,,,,,,,,,
+0.239825,0.239825,Nonpositive predictor pressure in stage 1,1,0.00145131,,,,,,,,,
+0.23985,0.23985,Nonpositive predictor pressure in stage 1,1,0.00145146,,,,,,,,,
+0.239875,0.239875,Nonpositive predictor pressure in stage 1,1,0.00145161,,,,,,,,,
+0.239925,0.239925,Nonpositive predictor pressure in stage 1,1,0.00145191,,,,,,,,,
+0.23995,0.23995,Nonpositive predictor pressure in stage 1,1,0.00145207,,,,,,,,,
+0.239975,0.239975,Nonpositive predictor pressure in stage 1,1,0.00145222,,,,,,,,,
+0.191001,0.191001,ok,84,0.06,0.005571516023,0.004356252282,0.1007959276,0.04288771976,0.2573226984,0.07230345727,0,0,1.110223025e-16
+0.191002,0.191002,ok,84,0.06,0.005571600445,0.004356284143,0.1007951799,0.04288809548,0.2573207629,0.07230336785,0,0,1.110223025e-16
+0.191003,0.191003,ok,84,0.06,0.005571526901,0.004356152263,0.1007944322,0.0428884714,0.2573188274,0.07230327844,0,0,1.110223025e-16
+0.191004,0.191004,ok,84,0.06,0.005571516067,0.004356138352,0.1007936845,0.04288884752,0.2573168918,0.07230318905,0,0,2.220446049e-16
+0.191005,0.191005,ok,84,0.06,0.005571489947,0.004356109487,0.1007929368,0.04288922386,0.2573149562,0.07230309968,0,0,2.220446049e-16
+0.191006,0.191006,ok,84,0.06,0.00557146357,0.004356080253,0.1007921891,0.0428896004,0.2573130206,0.07230301032,0,0,2.220446049e-16
+0.191007,0.191007,ok,84,0.06,0.005571436935,0.004356050648,0.1007914414,0.04288997715,0.2573110849,0.07230292098,0,0,2.220446049e-16
+0.191008,0.191008,ok,84,0.06,0.005571410042,0.004356020669,0.1007906936,0.0428903541,0.2573091492,0.07230283165,0,0,1.110223025e-16
+0.191009,0.191009,ok,84,0.06,0.005571382893,0.00435599032,0.1007899459,0.04289073126,0.2573072135,0.07230274234,0,0,2.220446049e-16
+0.238001,0.238001,Nonpositive predictor pressure in stage 1,27,0.0245045,,,,,,,,,
+0.238002,0.238002,Nonpositive predictor pressure in stage 1,27,0.0245046,,,,,,,,,
+0.238003,0.238003,Nonpositive predictor pressure in stage 1,27,0.0245047,,,,,,,,,
+0.238004,0.238004,Nonpositive predictor pressure in stage 1,27,0.0245048,,,,,,,,,
+0.238005,0.238005,Nonpositive predictor pressure in stage 1,27,0.024505,,,,,,,,,
+0.238006,0.238006,Nonpositive predictor pressure in stage 1,27,0.0245051,,,,,,,,,
+0.238007,0.238007,Nonpositive predictor pressure in stage 1,27,0.0245052,,,,,,,,,
+0.238008,0.238008,Nonpositive predictor pressure in stage 1,29,0.0262547,,,,,,,,,
+0.238009,0.238009,Nonpositive predictor pressure in stage 1,29,0.0262549,,,,,,,,,
+0.23801,0.23801,Nonpositive predictor pressure in stage 1,29,0.026255,,,,,,,,,
+0.238011,0.238011,Nonpositive predictor pressure in stage 1,29,0.0262552,,,,,,,,,
+0.238012,0.238012,Nonpositive predictor pressure in stage 1,29,0.0262553,,,,,,,,,
+0.238013,0.238013,Nonpositive predictor pressure in stage 1,29,0.0262555,,,,,,,,,
+0.238014,0.238014,Nonpositive predictor pressure in stage 1,29,0.0262556,,,,,,,,,
+0.238015,0.238015,Nonpositive predictor pressure in stage 1,67,0.0589648,,,,,,,,,
+0.238016,0.238016,Nonpositive predictor pressure in stage 1,54,0.0477493,,,,,,,,,
+0.238017,0.238017,ok,69,0.06,0.006306635301,0.004616208614,0.08835640969,0.03479060245,0.226412735,0.001089548893,1792,0,1.110223025e-16
+0.238018,0.238018,Nonpositive predictor pressure in stage 1,67,0.059012,,,,,,,,,
+0.238019,0.238019,Nonpositive predictor pressure in stage 1,67,0.0590119,,,,,,,,,
+0.23802,0.23802,Nonpositive predictor pressure in stage 1,67,0.0590079,,,,,,,,,
+0.238021,0.238021,Nonpositive predictor pressure in stage 1,67,0.059012,,,,,,,,,
+0.238022,0.238022,ok,69,0.06,0.00645460884,0.004755790725,0.08839952225,0.03431261631,0.2265232203,0.001059586574,1792,0,2.220446049e-16
+0.238023,0.238023,Nonpositive predictor pressure in stage 1,60,0.0529273,,,,,,,,,
+0.238024,0.238024,ok,69,0.06,0.006431709367,0.004743080354,0.08841678072,0.03428677935,0.2265674488,0.00104760115,1536,0,1.110223025e-16
+0.238026,0.238026,Nonpositive predictor pressure in stage 1,65,0.0572598,,,,,,,,,
+0.238027,0.238027,ok,69,0.06,0.006431805129,0.004714580039,0.08844268287,0.03395933688,0.2266338286,0.001029622481,2048,0,2.220446049e-16
+0.238028,0.238028,Nonpositive predictor pressure in stage 1,66,0.0579804,,,,,,,,,
+0.238029,0.238029,Nonpositive predictor pressure in stage 1,66,0.0579842,,,,,,,,,
+0.23803,0.23803,ok,69,0.06,0.006551189558,0.004707827353,0.08846860236,0.03398158726,0.2267002528,0.001011643174,2048,0,2.220446049e-16
+0.238031,0.238031,ok,69,0.06,0.006640752119,0.004721920566,0.08847724604,0.03400683587,0.226722404,0.001005649929,1920,0,2.220446049e-16
+0.238032,0.238032,Nonpositive predictor pressure in stage 1,35,0.0315028,,,,,,,,,
+0.238033,0.238033,Nonpositive predictor pressure in stage 1,35,0.0315028,,,,,,,,,
+0.238034,0.238034,Nonpositive predictor pressure in stage 1,35,0.0315028,,,,,,,,,
+0.238035,0.238035,Nonpositive predictor pressure in stage 1,35,0.0315028,,,,,,,,,
+0.238036,0.238036,Nonpositive predictor pressure in stage 1,35,0.0315028,,,,,,,,,
+0.238037,0.238037,Nonpositive predictor pressure in stage 1,35,0.0315028,,,,,,,,,
+0.238038,0.238038,Nonpositive predictor pressure in stage 1,35,0.0315028,,,,,,,,,
+0.238039,0.238039,Nonpositive predictor pressure in stage 1,35,0.0315028,,,,,,,,,
+0.23804,0.23804,Nonpositive predictor pressure in stage 1,35,0.0315026,,,,,,,,,
+0.238041,0.238041,ok,68,0.06,0.006268691653,0.004512785809,0.08856379776,0.03830336875,0.2269442108,0.0009457135809,1280,0,2.220446049e-16
+0.238042,0.238042,Nonpositive predictor pressure in stage 1,67,0.0592299,,,,,,,,,
+0.238043,0.238043,Nonpositive predictor pressure in stage 1,60,0.053103,,,,,,,,,
+0.238044,0.238044,Nonpositive predictor pressure in stage 1,54,0.0479262,,,,,,,,,
+0.238045,0.238045,Nonpositive predictor pressure in stage 1,54,0.0479011,,,,,,,,,
+0.238046,0.238046,ok,69,0.06,0.006370966801,0.004564846073,0.08860714744,0.03836839677,0.2270553031,0.000915742745,1792,0,2.220446049e-16
+0.238047,0.238047,ok,69,0.06,0.006313170628,0.004569379152,0.08861582319,0.03838141217,0.2270775365,0.0009097483649,1792,0,1.110223025e-16
+0.238048,0.238048,Nonpositive predictor pressure in stage 1,61,0.0538843,,,,,,,,,
+0.238049,0.238049,ok,69,0.06,0.006426586801,0.00473524629,0.08863318051,0.03840745277,0.2271220181,0.0008977593917,1536,0,2.220446049e-16
+0.238051,0.238051,Nonpositive predictor pressure in stage 1,56,0.0496585,,,,,,,,,
+0.238052,0.238052,Nonpositive predictor pressure in stage 1,59,0.0521161,,,,,,,,,
+0.238053,0.238053,Nonpositive predictor pressure in stage 1,43,0.0384307,,,,,,,,,
+0.238054,0.238054,Nonpositive predictor pressure in stage 1,43,0.0384525,,,,,,,,,
+0.238055,0.238055,Nonpositive predictor pressure in stage 1,47,0.0418288,,,,,,,,,
+0.238056,0.238056,Nonpositive predictor pressure in stage 1,35,0.0314987,,,,,,,,,
+0.238057,0.238057,Nonpositive predictor pressure in stage 1,35,0.0314984,,,,,,,,,
+0.238058,0.238058,Nonpositive predictor pressure in stage 1,57,0.0503714,,,,,,,,,
+0.238059,0.238059,Nonpositive predictor pressure in stage 1,35,0.0315039,,,,,,,,,
+0.23806,0.23806,Nonpositive predictor pressure in stage 1,35,0.0314975,,,,,,,,,
+0.238061,0.238061,Nonpositive predictor pressure in stage 1,39,0.035031,,,,,,,,,
+0.238062,0.238062,Nonpositive predictor pressure in stage 1,39,0.0349549,,,,,,,,,
+0.238063,0.238063,ok,69,0.06,0.006346003948,0.004525156551,0.08877636307,0.03733618038,0.2274890163,0.0008138286291,1408,0,2.220446049e-16
+0.238064,0.238064,ok,69,0.06,0.00631347817,0.004537275082,0.08878668642,0.03783690974,0.2275154768,0.0008078330422,1536,0,1.110223025e-16
+0.238065,0.238065,Nonpositive predictor pressure in stage 1,55,0.0487114,,,,,,,,,
+0.238066,0.238066,Nonpositive predictor pressure in stage 1,61,0.0539599,,,,,,,,,
+0.238067,0.238067,Nonpositive predictor pressure in stage 1,65,0.0574048,,,,,,,,,
+0.238068,0.238068,ok,69,0.06,0.006364172408,0.004616008561,0.0888280095,0.03870249294,0.2276213945,0.0007838499849,1792,0,1.110223025e-16
+0.238069,0.238069,Nonpositive predictor pressure in stage 1,67,0.0592454,,,,,,,,,
+0.23807,0.23807,Nonpositive predictor pressure in stage 1,50,0.0445022,,,,,,,,,
+0.238071,0.238071,ok,69,0.06,0.006362791785,0.004494920121,0.08885903298,0.03747182363,0.2277009127,0.0007658619465,1536,0,2.220446049e-16
+0.238072,0.238072,Nonpositive predictor pressure in stage 1,51,0.0454459,,,,,,,,,
+0.238073,0.238073,Nonpositive predictor pressure in stage 1,50,0.044418,,,,,,,,,
+0.238074,0.238074,Nonpositive predictor pressure in stage 1,45,0.0402844,,,,,,,,,
+0.238076,0.238076,Nonpositive predictor pressure in stage 1,45,0.0402871,,,,,,,,,
+0.238077,0.238077,Nonpositive predictor pressure in stage 1,45,0.0402869,,,,,,,,,
+0.238078,0.238078,Nonpositive predictor pressure in stage 1,45,0.0402868,,,,,,,,,
+0.238079,0.238079,Nonpositive predictor pressure in stage 1,45,0.0402866,,,,,,,,,
+0.23808,0.23808,Nonpositive predictor pressure in stage 1,45,0.0402865,,,,,,,,,
+0.238081,0.238081,Nonpositive predictor pressure in stage 1,45,0.0402864,,,,,,,,,
+0.238082,0.238082,Nonpositive predictor pressure in stage 1,45,0.0402863,,,,,,,,,
+0.238083,0.238083,Nonpositive predictor pressure in stage 1,45,0.0402862,,,,,,,,,
+0.238084,0.238084,Nonpositive predictor pressure in stage 1,45,0.0402767,,,,,,,,,
+0.238085,0.238085,Nonpositive predictor pressure in stage 1,45,0.0402765,,,,,,,,,
+0.238086,0.238086,Nonpositive predictor pressure in stage 1,45,0.0402763,,,,,,,,,
+0.238087,0.238087,Nonpositive predictor pressure in stage 1,45,0.0402761,,,,,,,,,
+0.238088,0.238088,Nonpositive predictor pressure in stage 1,45,0.0402759,,,,,,,,,
+0.238089,0.238089,Nonpositive predictor pressure in stage 1,45,0.0402758,,,,,,,,,
+0.23809,0.23809,Nonpositive predictor pressure in stage 1,45,0.0402756,,,,,,,,,
+0.238091,0.238091,Nonpositive predictor pressure in stage 1,45,0.0402755,,,,,,,,,
+0.238092,0.238092,Nonpositive predictor pressure in stage 1,45,0.0402753,,,,,,,,,
+0.238093,0.238093,Nonpositive predictor pressure in stage 1,45,0.0402752,,,,,,,,,
+0.238094,0.238094,Nonpositive predictor pressure in stage 1,45,0.040275,,,,,,,,,
+0.238095,0.238095,Nonpositive predictor pressure in stage 1,45,0.0402749,,,,,,,,,
+0.238096,0.238096,Nonpositive predictor pressure in stage 1,45,0.0402747,,,,,,,,,
+0.238097,0.238097,Nonpositive predictor pressure in stage 1,45,0.0402746,,,,,,,,,
+0.238098,0.238098,Nonpositive predictor pressure in stage 1,45,0.0402745,,,,,,,,,
+0.238099,0.238099,Nonpositive predictor pressure in stage 1,45,0.0402743,,,,,,,,,
+0.23811,0.23811,ok,69,0.06,0.006284757624,0.00455402435,0.08928474693,0.03883703793,0.2287920368,0.0005319593022,1792,0,2.220446049e-16
+0.23812,0.23812,Nonpositive predictor pressure in stage 1,56,0.0494654,,,,,,,,,
+0.23813,0.23813,ok,69,0.06,0.0062790737,0.004516097319,0.09018756645,0.03869756929,0.231111684,0.0004119673367,1664,0,1.110223025e-16
+0.23814,0.23814,Nonpositive predictor pressure in stage 1,40,0.0358212,,,,,,,,,
+0.23816,0.23816,Nonpositive predictor pressure in stage 1,40,0.0358183,,,,,,,,,
+0.23817,0.23817,Nonpositive predictor pressure in stage 1,40,0.0358263,,,,,,,,,
+0.23818,0.23818,Nonpositive predictor pressure in stage 1,40,0.0358269,,,,,,,,,
+0.23819,0.23819,ok,69,0.06,0.006319039356,0.004535498822,0.09058063109,0.03827902024,0.2321180927,5.182099873e-05,1920,0,1.110223025e-16
+0.23821,0.23821,Nonpositive predictor pressure in stage 1,1,0.00144154,,,,,,,,,
+0.23822,0.23822,Nonpositive predictor pressure in stage 1,1,0.0014416,,,,,,,,,
+0.23823,0.23823,Nonpositive predictor pressure in stage 1,1,0.00144166,,,,,,,,,
+0.23824,0.23824,Nonpositive predictor pressure in stage 1,1,0.00144172,,,,,,,,,
+0.23826,0.23826,Nonpositive predictor pressure in stage 1,1,0.00144184,,,,,,,,,
+0.23827,0.23827,Nonpositive predictor pressure in stage 1,1,0.0014419,,,,,,,,,
+0.23828,0.23828,Nonpositive predictor pressure in stage 1,1,0.00144196,,,,,,,,,
+0.23829,0.23829,Nonpositive predictor pressure in stage 1,1,0.00144202,,,,,,,,,
+0.23831,0.23831,Nonpositive predictor pressure in stage 1,1,0.00144214,,,,,,,,,
+0.23832,0.23832,Nonpositive predictor pressure in stage 1,1,0.0014422,,,,,,,,,
+0.23833,0.23833,Nonpositive predictor pressure in stage 1,1,0.00144226,,,,,,,,,
+0.23834,0.23834,Nonpositive predictor pressure in stage 1,1,0.00144232,,,,,,,,,
+0.23836,0.23836,Nonpositive predictor pressure in stage 1,1,0.00144244,,,,,,,,,
+0.23837,0.23837,Nonpositive predictor pressure in stage 1,1,0.0014425,,,,,,,,,
+0.23838,0.23838,Nonpositive predictor pressure in stage 1,1,0.00144257,,,,,,,,,
+0.23839,0.23839,Nonpositive predictor pressure in stage 1,1,0.00144263,,,,,,,,,
+0.23841,0.23841,Nonpositive predictor pressure in stage 1,1,0.00144275,,,,,,,,,
+0.23842,0.23842,Nonpositive predictor pressure in stage 1,1,0.00144281,,,,,,,,,
+0.23843,0.23843,Nonpositive predictor pressure in stage 1,1,0.00144287,,,,,,,,,
+0.23844,0.23844,Nonpositive predictor pressure in stage 1,1,0.00144293,,,,,,,,,
+0.23846,0.23846,Nonpositive predictor pressure in stage 1,1,0.00144305,,,,,,,,,
+0.23847,0.23847,Nonpositive predictor pressure in stage 1,1,0.00144311,,,,,,,,,
+0.23848,0.23848,Nonpositive predictor pressure in stage 1,1,0.00144317,,,,,,,,,
+0.23849,0.23849,Nonpositive predictor pressure in stage 1,1,0.00144323,,,,,,,,,
+0.23851,0.23851,Nonpositive predictor pressure in stage 1,1,0.00144335,,,,,,,,,
+0.23852,0.23852,Nonpositive predictor pressure in stage 1,1,0.00144341,,,,,,,,,
+0.23853,0.23853,Nonpositive predictor pressure in stage 1,1,0.00144347,,,,,,,,,
+0.23854,0.23854,Nonpositive predictor pressure in stage 1,1,0.00144353,,,,,,,,,
+0.23856,0.23856,Nonpositive predictor pressure in stage 1,1,0.00144365,,,,,,,,,
+0.23857,0.23857,Nonpositive predictor pressure in stage 1,1,0.00144372,,,,,,,,,
+0.23858,0.23858,Nonpositive predictor pressure in stage 1,1,0.00144378,,,,,,,,,
+0.23859,0.23859,Nonpositive predictor pressure in stage 1,1,0.00144384,,,,,,,,,
+0.23861,0.23861,Nonpositive predictor pressure in stage 1,1,0.00144396,,,,,,,,,
+0.23862,0.23862,Nonpositive predictor pressure in stage 1,1,0.00144402,,,,,,,,,
+0.23863,0.23863,Nonpositive predictor pressure in stage 1,1,0.00144408,,,,,,,,,
+0.23864,0.23864,Nonpositive predictor pressure in stage 1,1,0.00144414,,,,,,,,,
+0.23866,0.23866,Nonpositive predictor pressure in stage 1,1,0.00144426,,,,,,,,,
+0.23867,0.23867,Nonpositive predictor pressure in stage 1,1,0.00144432,,,,,,,,,
+0.23868,0.23868,Nonpositive predictor pressure in stage 1,1,0.00144438,,,,,,,,,
+0.23869,0.23869,Nonpositive predictor pressure in stage 1,1,0.00144444,,,,,,,,,
+0.23871,0.23871,Nonpositive predictor pressure in stage 1,1,0.00144456,,,,,,,,,
+0.23872,0.23872,Nonpositive predictor pressure in stage 1,1,0.00144462,,,,,,,,,
+0.23873,0.23873,Nonpositive predictor pressure in stage 1,1,0.00144468,,,,,,,,,
+0.23874,0.23874,Nonpositive predictor pressure in stage 1,1,0.00144474,,,,,,,,,
+0.23876,0.23876,Nonpositive predictor pressure in stage 1,1,0.00144486,,,,,,,,,
+0.23877,0.23877,Nonpositive predictor pressure in stage 1,1,0.00144493,,,,,,,,,
+0.23878,0.23878,Nonpositive predictor pressure in stage 1,1,0.00144499,,,,,,,,,
+0.23879,0.23879,Nonpositive predictor pressure in stage 1,1,0.00144505,,,,,,,,,
+0.23881,0.23881,Nonpositive predictor pressure in stage 1,1,0.00144517,,,,,,,,,
+0.23882,0.23882,Nonpositive predictor pressure in stage 1,1,0.00144523,,,,,,,,,
+0.23883,0.23883,Nonpositive predictor pressure in stage 1,1,0.00144529,,,,,,,,,
+0.23884,0.23884,Nonpositive predictor pressure in stage 1,1,0.00144535,,,,,,,,,
+0.23886,0.23886,Nonpositive predictor pressure in stage 1,1,0.00144547,,,,,,,,,
+0.23887,0.23887,Nonpositive predictor pressure in stage 1,1,0.00144553,,,,,,,,,
+0.23888,0.23888,Nonpositive predictor pressure in stage 1,1,0.00144559,,,,,,,,,
+0.23889,0.23889,Nonpositive predictor pressure in stage 1,1,0.00144565,,,,,,,,,
+0.23891,0.23891,Nonpositive predictor pressure in stage 1,1,0.00144577,,,,,,,,,
+0.23892,0.23892,Nonpositive predictor pressure in stage 1,1,0.00144583,,,,,,,,,
+0.23893,0.23893,Nonpositive predictor pressure in stage 1,1,0.00144589,,,,,,,,,
+0.23894,0.23894,Nonpositive predictor pressure in stage 1,1,0.00144595,,,,,,,,,
+0.23896,0.23896,Nonpositive predictor pressure in stage 1,1,0.00144608,,,,,,,,,
+0.23897,0.23897,Nonpositive predictor pressure in stage 1,1,0.00144614,,,,,,,,,
+0.23898,0.23898,Nonpositive predictor pressure in stage 1,1,0.0014462,,,,,,,,,
+0.23899,0.23899,Nonpositive predictor pressure in stage 1,1,0.00144626,,,,,,,,,
+0.23901,0.23901,Nonpositive predictor pressure in stage 1,1,0.00144638,,,,,,,,,
+0.23902,0.23902,Nonpositive predictor pressure in stage 1,1,0.00144644,,,,,,,,,
+0.23903,0.23903,Nonpositive predictor pressure in stage 1,1,0.0014465,,,,,,,,,
+0.23904,0.23904,Nonpositive predictor pressure in stage 1,1,0.00144656,,,,,,,,,
+0.23906,0.23906,Nonpositive predictor pressure in stage 1,1,0.00144668,,,,,,,,,
+0.23907,0.23907,Nonpositive predictor pressure in stage 1,1,0.00144674,,,,,,,,,
+0.23908,0.23908,Nonpositive predictor pressure in stage 1,1,0.0014468,,,,,,,,,
+0.23909,0.23909,Nonpositive predictor pressure in stage 1,1,0.00144686,,,,,,,,,
+0.23911,0.23911,Nonpositive predictor pressure in stage 1,1,0.00144698,,,,,,,,,
+0.23912,0.23912,Nonpositive predictor pressure in stage 1,1,0.00144704,,,,,,,,,
+0.23913,0.23913,Nonpositive predictor pressure in stage 1,1,0.0014471,,,,,,,,,
+0.23914,0.23914,Nonpositive predictor pressure in stage 1,1,0.00144716,,,,,,,,,
+0.23916,0.23916,Nonpositive predictor pressure in stage 1,1,0.00144729,,,,,,,,,
+0.23917,0.23917,Nonpositive predictor pressure in stage 1,1,0.00144735,,,,,,,,,
+0.23918,0.23918,Nonpositive predictor pressure in stage 1,1,0.00144741,,,,,,,,,
+0.23919,0.23919,Nonpositive predictor pressure in stage 1,1,0.00144747,,,,,,,,,
+0.23921,0.23921,Nonpositive predictor pressure in stage 1,1,0.00144759,,,,,,,,,
+0.23922,0.23922,Nonpositive predictor pressure in stage 1,1,0.00144765,,,,,,,,,
+0.23923,0.23923,Nonpositive predictor pressure in stage 1,1,0.00144771,,,,,,,,,
+0.23924,0.23924,Nonpositive predictor pressure in stage 1,1,0.00144777,,,,,,,,,
+0.23926,0.23926,Nonpositive predictor pressure in stage 1,1,0.00144789,,,,,,,,,
+0.23927,0.23927,Nonpositive predictor pressure in stage 1,1,0.00144795,,,,,,,,,
+0.23928,0.23928,Nonpositive predictor pressure in stage 1,1,0.00144801,,,,,,,,,
+0.23929,0.23929,Nonpositive predictor pressure in stage 1,1,0.00144807,,,,,,,,,
+0.23931,0.23931,Nonpositive predictor pressure in stage 1,1,0.00144819,,,,,,,,,
+0.23932,0.23932,Nonpositive predictor pressure in stage 1,1,0.00144825,,,,,,,,,
+0.23933,0.23933,Nonpositive predictor pressure in stage 1,1,0.00144831,,,,,,,,,
+0.23934,0.23934,Nonpositive predictor pressure in stage 1,1,0.00144837,,,,,,,,,
+0.23936,0.23936,Nonpositive predictor pressure in stage 1,1,0.0014485,,,,,,,,,
+0.23937,0.23937,Nonpositive predictor pressure in stage 1,1,0.00144856,,,,,,,,,
+0.23938,0.23938,Nonpositive predictor pressure in stage 1,1,0.00144862,,,,,,,,,
+0.23939,0.23939,Nonpositive predictor pressure in stage 1,1,0.00144868,,,,,,,,,
+0.23941,0.23941,Nonpositive predictor pressure in stage 1,1,0.0014488,,,,,,,,,
+0.23942,0.23942,Nonpositive predictor pressure in stage 1,1,0.00144886,,,,,,,,,
+0.23943,0.23943,Nonpositive predictor pressure in stage 1,1,0.00144892,,,,,,,,,
+0.23944,0.23944,Nonpositive predictor pressure in stage 1,1,0.00144898,,,,,,,,,
+0.23946,0.23946,Nonpositive predictor pressure in stage 1,1,0.0014491,,,,,,,,,
+0.23947,0.23947,Nonpositive predictor pressure in stage 1,1,0.00144916,,,,,,,,,
+0.23948,0.23948,Nonpositive predictor pressure in stage 1,1,0.00144922,,,,,,,,,
+0.23949,0.23949,Nonpositive predictor pressure in stage 1,1,0.00144928,,,,,,,,,
+0.238101,0.238101,Nonpositive predictor pressure in stage 1,45,0.0402741,,,,,,,,,
+0.238102,0.238102,Nonpositive predictor pressure in stage 1,48,0.0428388,,,,,,,,,
+0.238103,0.238103,ok,69,0.06,0.006570494432,0.004794383722,0.08920695981,0.03396262805,0.2285926668,0.0005739497801,1920,0,2.220446049e-16
+0.238104,0.238104,ok,69,0.06,0.006276893066,0.00459669329,0.08921803417,0.03887887387,0.2286210505,0.0005679513534,1280,0,2.220446049e-16
+0.238105,0.238105,ok,69,0.06,0.006407140104,0.004673710892,0.0892291447,0.03819224744,0.2286495271,0.0005619528557,1664,0,2.220446049e-16
+0.238106,0.238106,Nonpositive predictor pressure in stage 1,47,0.0419965,,,,,,,,,
+0.238107,0.238107,Nonpositive predictor pressure in stage 1,45,0.0403171,,,,,,,,,
+0.238108,0.238108,Nonpositive predictor pressure in stage 1,45,0.0403179,,,,,,,,,
+0.238109,0.238109,Nonpositive predictor pressure in stage 1,45,0.0403182,,,,,,,,,
+0.238111,0.238111,ok,69,0.06,0.006285090406,0.004559467052,0.08929587676,0.03883006506,0.2288205627,0.0005259603785,1792,0,2.220446049e-16
+0.238112,0.238112,Nonpositive predictor pressure in stage 1,58,0.051195,,,,,,,,,
+0.238113,0.238113,ok,69,0.06,0.006211943965,0.004369597889,0.08999897451,0.03881611915,0.2306283484,0.0005139623181,1536,0,2.220446049e-16
+0.238114,0.238114,Nonpositive predictor pressure in stage 1,60,0.0529589,,,,,,,,,
+0.238115,0.238115,Nonpositive predictor pressure in stage 1,54,0.0477668,,,,,,,,,
+0.238116,0.238116,Nonpositive predictor pressure in stage 1,54,0.0477651,,,,,,,,,
+0.238117,0.238117,Nonpositive predictor pressure in stage 1,54,0.0477669,,,,,,,,,
+0.238118,0.238118,Nonpositive predictor pressure in stage 1,52,0.0460023,,,,,,,,,
+0.238119,0.238119,Nonpositive predictor pressure in stage 1,56,0.0494564,,,,,,,,,
+0.238121,0.238121,Nonpositive predictor pressure in stage 1,56,0.0494668,,,,,,,,,
+0.238122,0.238122,Nonpositive predictor pressure in stage 1,56,0.0494681,,,,,,,,,
+0.238123,0.238123,Nonpositive predictor pressure in stage 1,52,0.0459968,,,,,,,,,
+0.238124,0.238124,Nonpositive predictor pressure in stage 1,51,0.0451423,,,,,,,,,
+0.238126,0.238126,ok,69,0.06,0.006341028207,0.004639453227,0.09014348093,0.03872546492,0.2309986995,0.0004359680021,1920,0,1.110223025e-16
+0.238127,0.238127,ok,69,0.06,0.00625262521,0.004599032225,0.09015461868,0.0387184911,0.2310272441,0.0004299679423,1664,0,1.110223025e-16
+0.238128,0.238128,ok,69,0.06,0.00622936479,0.004584936262,0.09016575956,0.03871151723,0.2310557966,0.0004239678114,1920,0,1.110223025e-16
+0.238129,0.238129,ok,69,0.06,0.006214135677,0.004430610125,0.09017686321,0.03870454329,0.2310842537,0.0004179676096,1664,0,2.220446049e-16
+0.238131,0.238131,Nonpositive predictor pressure in stage 1,63,0.0552517,,,,,,,,,
+0.238132,0.238132,Nonpositive predictor pressure in stage 1,54,0.0476129,,,,,,,,,
+0.238133,0.238133,Nonpositive predictor pressure in stage 1,40,0.035824,,,,,,,,,
+0.238134,0.238134,Nonpositive predictor pressure in stage 1,40,0.0358232,,,,,,,,,
+0.238135,0.238135,Nonpositive predictor pressure in stage 1,40,0.0358224,,,,,,,,,
+0.238136,0.238136,Nonpositive predictor pressure in stage 1,40,0.0358216,,,,,,,,,
+0.238137,0.238137,Nonpositive predictor pressure in stage 1,40,0.0358208,,,,,,,,,
+0.238138,0.238138,Nonpositive predictor pressure in stage 1,40,0.0358201,,,,,,,,,
+0.238139,0.238139,Nonpositive predictor pressure in stage 1,40,0.0358194,,,,,,,,,
+0.238141,0.238141,Nonpositive predictor pressure in stage 1,40,0.0358184,,,,,,,,,
+0.238142,0.238142,Nonpositive predictor pressure in stage 1,40,0.0358147,,,,,,,,,
+0.238143,0.238143,Nonpositive predictor pressure in stage 1,40,0.0358049,,,,,,,,,
+0.238144,0.238144,Nonpositive predictor pressure in stage 1,40,0.035808,,,,,,,,,
+0.238145,0.238145,Nonpositive predictor pressure in stage 1,40,0.0358077,,,,,,,,,
+0.238146,0.238146,Nonpositive predictor pressure in stage 1,40,0.0358069,,,,,,,,,
+0.238147,0.238147,Nonpositive predictor pressure in stage 1,40,0.035806,,,,,,,,,
+0.238148,0.238148,Nonpositive predictor pressure in stage 1,40,0.0358051,,,,,,,,,
+0.238149,0.238149,Nonpositive predictor pressure in stage 1,40,0.0358042,,,,,,,,,
+0.238151,0.238151,Nonpositive predictor pressure in stage 1,40,0.035803,,,,,,,,,
+0.238152,0.238152,Nonpositive predictor pressure in stage 1,36,0.0322489,,,,,,,,,
+0.238153,0.238153,Nonpositive predictor pressure in stage 1,40,0.0358048,,,,,,,,,
+0.238154,0.238154,Nonpositive predictor pressure in stage 1,40,0.035808,,,,,,,,,
+0.238155,0.238155,Nonpositive predictor pressure in stage 1,40,0.0358104,,,,,,,,,
+0.238156,0.238156,Nonpositive predictor pressure in stage 1,40,0.0358124,,,,,,,,,
+0.238157,0.238157,Nonpositive predictor pressure in stage 1,40,0.0358128,,,,,,,,,
+0.238158,0.238158,Nonpositive predictor pressure in stage 1,40,0.0358093,,,,,,,,,
+0.238159,0.238159,Nonpositive predictor pressure in stage 1,40,0.0358057,,,,,,,,,
+0.238161,0.238161,Nonpositive predictor pressure in stage 1,40,0.0358227,,,,,,,,,
+0.238162,0.238162,Nonpositive predictor pressure in stage 1,40,0.035821,,,,,,,,,
+0.238163,0.238163,Nonpositive predictor pressure in stage 1,40,0.0358215,,,,,,,,,
+0.238164,0.238164,Nonpositive predictor pressure in stage 1,40,0.035822,,,,,,,,,
+0.238165,0.238165,Nonpositive predictor pressure in stage 1,40,0.0358226,,,,,,,,,
+0.238166,0.238166,Nonpositive predictor pressure in stage 1,40,0.0358232,,,,,,,,,
+0.238167,0.238167,Nonpositive predictor pressure in stage 1,40,0.0358239,,,,,,,,,
+0.238168,0.238168,Nonpositive predictor pressure in stage 1,40,0.0358249,,,,,,,,,
+0.238169,0.238169,Nonpositive predictor pressure in stage 1,40,0.0358256,,,,,,,,,
+0.238171,0.238171,Nonpositive predictor pressure in stage 1,40,0.035827,,,,,,,,,
+0.238172,0.238172,Nonpositive predictor pressure in stage 1,40,0.0358277,,,,,,,,,
+0.238173,0.238173,Nonpositive predictor pressure in stage 1,40,0.0358284,,,,,,,,,
+0.238174,0.238174,Nonpositive predictor pressure in stage 1,40,0.0358292,,,,,,,,,
+0.238176,0.238176,Nonpositive predictor pressure in stage 1,40,0.0358297,,,,,,,,,
+0.238177,0.238177,Nonpositive predictor pressure in stage 1,40,0.0358285,,,,,,,,,
+0.238178,0.238178,Nonpositive predictor pressure in stage 1,40,0.0358279,,,,,,,,,
+0.238179,0.238179,Nonpositive predictor pressure in stage 1,40,0.0358274,,,,,,,,,
+0.238181,0.238181,Nonpositive predictor pressure in stage 1,40,0.0358263,,,,,,,,,
+0.238182,0.238182,Nonpositive predictor pressure in stage 1,57,0.0502945,,,,,,,,,
+0.238183,0.238183,Nonpositive predictor pressure in stage 1,51,0.0451304,,,,,,,,,
+0.238184,0.238184,Nonpositive predictor pressure in stage 1,51,0.0451147,,,,,,,,,
+0.238185,0.238185,Nonpositive predictor pressure in stage 1,51,0.0451166,,,,,,,,,
+0.238186,0.238186,Nonpositive predictor pressure in stage 1,51,0.0451344,,,,,,,,,
+0.238187,0.238187,ok,69,0.06,0.006271896434,0.004571676352,0.09056917841,0.03829995279,0.2320888118,6.983438841e-05,1536,0,2.220446049e-16
+0.238188,0.238188,Nonpositive predictor pressure in stage 1,51,0.0451163,,,,,,,,,
+0.238189,0.238189,Nonpositive predictor pressure in stage 1,51,0.0451368,,,,,,,,,
+0.238191,0.238191,Nonpositive predictor pressure in stage 1,61,0.0538829,,,,,,,,,
+0.238192,0.238192,Nonpositive predictor pressure in stage 1,51,0.0451951,,,,,,,,,
+0.238193,0.238193,Nonpositive predictor pressure in stage 1,51,0.0452264,,,,,,,,,
+0.238194,0.238194,Nonpositive predictor pressure in stage 1,51,0.0452432,,,,,,,,,
+0.238195,0.238195,Nonpositive predictor pressure in stage 1,51,0.0452829,,,,,,,,,
+0.238196,0.238196,Nonpositive predictor pressure in stage 1,51,0.0452948,,,,,,,,,
+0.238197,0.238197,Nonpositive predictor pressure in stage 1,51,0.0452921,,,,,,,,,
+0.238198,0.238198,Nonpositive predictor pressure in stage 1,31,0.0280435,,,,,,,,,
+0.238199,0.238199,Nonpositive predictor pressure in stage 1,1,0.00144147,,,,,,,,,
+0.238201,0.238201,Nonpositive predictor pressure in stage 1,1,0.00144148,,,,,,,,,
+0.238202,0.238202,Nonpositive predictor pressure in stage 1,1,0.00144149,,,,,,,,,
+0.221,0.14285714285714285,ok,73,0.06,0.00587302739,0.004569891884,0.1030850868,0.04430178758,0.2641857891,0.06821771759,0,0,2.220446049e-16
+0.221,0.16,ok,73,0.06,0.005959966449,0.004627688072,0.103858639,0.04482485305,0.2661873043,0.06834537652,0,0,1.110223025e-16
+0.221,0.18,ok,73,0.06,0.005911813829,0.004592431174,0.09860516333,0.04504647629,0.2527262235,0.06536429531,0,0,2.220446049e-16
+0.222,0.14285714285714285,ok,73,0.06,0.005949913288,0.004612344485,0.1035677574,0.04393564089,0.2654028762,0.06955320933,384,0,1.110223025e-16
+0.222,0.16,ok,73,0.06,0.005924050602,0.004532531817,0.1037285353,0.04369638438,0.265804211,0.06778210866,256,0,2.220446049e-16
+0.222,0.18,ok,73,0.06,0.005841792301,0.00447737461,0.09830856715,0.04037755586,0.2519764438,0.06472739713,256,0,2.220446049e-16
+0.223,0.14285714285714285,ok,73,0.06,0.005876598406,0.004557999877,0.1025732504,0.04359575146,0.2628924957,0.07072756698,384,0,2.220446049e-16
+0.223,0.16,ok,73,0.06,0.005891564927,0.004549224531,0.1032743336,0.03869281211,0.2646490964,0.06720938852,256,0,2.220446049e-16
+0.223,0.18,ok,73,0.06,0.005932313793,0.004499653803,0.098018945,0.04535705192,0.2512447214,0.04916185373,384,0,1.110223025e-16
+0.224,0.14285714285714285,ok,73,0.06,0.005954761392,0.004499215241,0.1029727156,0.04301700892,0.2638891978,0.05049172551,384,0,2.220446049e-16
+0.224,0.16,ok,73,0.06,0.006078798633,0.004591533155,0.1022903905,0.04153159224,0.2622453035,0.06662706787,128,0,2.220446049e-16
+0.224,0.18,ok,73,0.06,0.006059240576,0.004568618481,0.09773668302,0.03192468286,0.2505320412,0.06342021718,512,0,2.220446049e-16
+0.225,0.14285714285714285,ok,73,0.06,0.006091142918,0.004621598734,0.1026804165,0.04300140722,0.2631459412,0.06757726508,256,0,2.220446049e-16
+0.225,0.16,ok,72,0.06,0.006069960695,0.004508794515,0.1023501807,0.04713416839,0.2622994324,0.06603499473,128,0,2.220446049e-16
+0.225,0.18,ok,72,0.06,0.005988507429,0.004568535553,0.09746046281,0.03677374499,0.249835043,0.06274954258,384,0,2.220446049e-16
+0.226,0.14285714285714285,ok,72,0.06,0.006045574078,0.004491849397,0.1025889446,0.04027162493,0.2629330971,0.06387311613,384,0,1.110223025e-16
+0.226,0.16,ok,73,0.06,0.006104970726,0.004725663681,0.1014814757,0.04310177186,0.2601711625,0.03210112545,640,0,2.220446049e-16
+0.226,0.18,ok,72,0.06,0.006150281129,0.004547659272,0.09719139159,0.03612669822,0.2491565499,0.06206720587,384,0,2.220446049e-16
+0.227,0.14285714285714285,ok,72,0.06,0.005999774723,0.004557943666,0.1018718961,0.03911613105,0.26114796,0.06443482755,768,0,2.220446049e-16
+0.227,0.16,ok,72,0.06,0.006153029308,0.004596701704,0.1007131616,0.03521275275,0.2581005442,0.03349397364,640,0,1.110223025e-16
+0.227,0.18,ok,72,0.06,0.006166670184,0.004587645809,0.09693093029,0.03718517746,0.2485002855,0.06137299447,640,0,1.110223025e-16
+0.228,0.14285714285714285,ok,72,0.06,0.006123684002,0.004599389201,0.09803192679,0.03657906684,0.2512082291,0.0641436731,896,0,2.220446049e-16
+0.228,0.16,ok,72,0.06,0.006109686687,0.004626147009,0.09978666849,0.03602011768,0.2558425873,0.06223431273,640,0,2.220446049e-16
+0.228,0.18,ok,72,0.06,0.006121353235,0.004673412095,0.09667949362,0.03699098213,0.2478673063,0.06066668866,640,0,2.220446049e-16
+0.229,0.14285714285714285,ok,72,0.06,0.006095294307,0.004594738822,0.09456631526,0.03891128897,0.2419395838,0.04540568592,1024,0,1.110223025e-16
+0.229,0.16,Nonpositive predictor pressure in stage 1,55,0.0467705,,,,,,,,,
+0.229,0.18,ok,71,0.06,0.006210543632,0.004652535556,0.09643749344,0.03685786347,0.2472586612,0.05994806121,768,0,1.110223025e-16
+0.231,0.14285714285714285,ok,71,0.06,0.00617330898,0.004407923854,0.1019414615,0.0477533735,0.26132332,0.06736195407,768,0,2.220446049e-16
+0.231,0.16,ok,71,0.06,0.006373558665,0.004568965943,0.09995351453,0.03516356306,0.2562155883,0.05627271569,896,0,2.220446049e-16
+0.231,0.18,Nonpositive predictor pressure in stage 1,52,0.044717,,,,,,,,,
+0.232,0.14285714285714285,ok,71,0.06,0.006285163616,0.004624207568,0.09325156612,0.03984573682,0.2384826187,0.02886692212,1152,0,2.220446049e-16
+0.232,0.16,Nonpositive predictor pressure in stage 1,36,0.0313006,,,,,,,,,
+0.232,0.18,ok,71,0.06,0.006090914193,0.004505385809,0.09770424544,0.04158916953,0.2505115315,0.03931976632,896,0,2.220446049e-16
+0.233,0.14285714285714285,ok,71,0.06,0.006290521666,0.004732313834,0.1037376988,0.03841636235,0.2658113055,0.01345837873,896,0,1.110223025e-16
+0.233,0.16,Nonpositive predictor pressure in stage 1,21,0.0184344,,,,,,,,,
+0.233,0.18,Nonpositive predictor pressure in stage 1,37,0.0321282,,,,,,,,,
+0.234,0.14285714285714285,ok,71,0.06,0.006414799574,0.00474680256,0.1027494176,0.04260306692,0.2633443943,0.01756854281,1280,0,2.220446049e-16
+0.234,0.16,Nonpositive predictor pressure in stage 1,13,0.0119069,,,,,,,,,
+0.234,0.18,Nonpositive predictor pressure in stage 1,39,0.0342633,,,,,,,,,
+0.235,0.14285714285714285,Nonpositive predictor pressure in stage 1,66,0.0567668,,,,,,,,,
+0.235,0.16,Nonpositive predictor pressure in stage 1,13,0.0119547,,,,,,,,,
+0.235,0.18,ok,69,0.06,0.00647459551,0.004665144828,0.09731578789,0.03969230297,0.2495484333,0.05546276443,640,0,1.110223025e-16
+0.236,0.14285714285714285,Nonpositive predictor pressure in stage 1,8,0.00740993,,,,,,,,,
+0.236,0.16,Nonpositive predictor pressure in stage 1,49,0.0426641,,,,,,,,,
+0.236,0.18,ok,69,0.06,0.006349551809,0.004670422892,0.0972026076,0.03929714408,0.2492694755,0.003858699295,1152,0,1.110223025e-16
+0.237,0.14285714285714285,Nonpositive predictor tracer in stage 1,8,0.00743974,,,,,,,,,
+0.237,0.16,Nonpositive predictor pressure in stage 1,21,0.0185734,,,,,,,,,
+0.237,0.18,Nonpositive predictor pressure in stage 1,58,0.0509923,,,,,,,,,
+0.238,0.14285714285714285,Nonpositive predictor tracer in stage 1,8,0.00746151,,,,,,,,,
+0.238,0.16,Nonpositive predictor pressure in stage 1,65,0.0563844,,,,,,,,,
+0.238,0.18,Nonpositive predictor pressure in stage 1,65,0.0568633,,,,,,,,,
+0.239,0.14285714285714285,Nonpositive predictor tracer in stage 1,8,0.00748549,,,,,,,,,
+0.239,0.16,Nonpositive predictor pressure in stage 1,8,0.0076049,,,,,,,,,
+0.239,0.18,ok,69,0.06,0.00655712912,0.004686643561,0.08766917026,0.0369246264,0.2246932456,0.009314571983,1920,0,2.220446049e-16
+0.241,0.14285714285714285,Nonpositive predictor pressure in stage 1,4,0.00392211,,,,,,,,,
+0.241,0.16,Nonpositive predictor pressure in stage 1,8,0.0076647,,,,,,,,,
+0.241,0.18,Nonpositive predictor pressure in stage 1,59,0.0525368,,,,,,,,,
+0.242,0.14285714285714285,Nonpositive predictor pressure in stage 1,4,0.00393499,,,,,,,,,
+0.242,0.16,Nonpositive predictor pressure in stage 1,8,0.0076954,,,,,,,,,
+0.242,0.18,ok,68,0.06,0.006759308286,0.004603103108,0.09289474059,0.04072913098,0.2380865849,0.03912817365,1920,0,2.220446049e-16
+0.243,0.14285714285714285,Nonpositive predictor pressure in stage 1,4,0.00394787,,,,,,,,,
+0.243,0.16,Nonpositive predictor pressure in stage 1,8,0.00772745,,,,,,,,,
+0.243,0.18,Nonpositive predictor pressure in stage 1,35,0.0319218,,,,,,,,,
+0.244,0.14285714285714285,Nonpositive predictor pressure in stage 1,4,0.00396075,,,,,,,,,
+0.244,0.16,Nonpositive predictor pressure in stage 1,4,0.00403267,,,,,,,,,
+0.244,0.18,Nonpositive predictor pressure in stage 1,26,0.0238643,,,,,,,,,
+0.245,0.14285714285714285,Nonpositive predictor pressure in stage 1,4,0.00397364,,,,,,,,,
+0.245,0.16,Nonpositive predictor pressure in stage 1,4,0.00404541,,,,,,,,,
+0.245,0.18,Nonpositive predictor pressure in stage 1,42,0.0380108,,,,,,,,,
+0.246,0.14285714285714285,Nonpositive predictor pressure in stage 1,4,0.00398654,,,,,,,,,
+0.246,0.16,Nonpositive predictor pressure in stage 1,4,0.00405816,,,,,,,,,
+0.246,0.18,Nonpositive predictor pressure in stage 1,55,0.049805,,,,,,,,,
+0.247,0.14285714285714285,Nonpositive predictor pressure in stage 1,4,0.00399944,,,,,,,,,
+0.247,0.16,Nonpositive predictor pressure in stage 1,4,0.00407091,,,,,,,,,
+0.247,0.18,Nonpositive predictor pressure in stage 1,33,0.0303608,,,,,,,,,
+0.248,0.14285714285714285,Nonpositive predictor pressure in stage 1,4,0.00401234,,,,,,,,,
+0.248,0.16,Nonpositive predictor pressure in stage 1,4,0.00408367,,,,,,,,,
+0.248,0.18,Nonpositive predictor pressure in stage 1,22,0.0207332,,,,,,,,,
+0.249,0.14285714285714285,Nonpositive predictor pressure in stage 1,4,0.00402525,,,,,,,,,
+0.249,0.16,Nonpositive predictor pressure in stage 1,4,0.00409644,,,,,,,,,
+0.249,0.18,Nonpositive predictor pressure in stage 1,13,0.0126612,,,,,,,,,
+0.2211,0.14285714285714285,ok,73,0.06,0.005868045954,0.004559494928,0.1026570015,0.04426403799,0.2631075699,0.06831499829,0,0,1.110223025e-16
+0.2211,0.16,ok,73,0.06,0.005979447017,0.004567725408,0.1032853391,0.04603492641,0.2647179646,0.06828947094,0,0,1.110223025e-16
+0.2211,0.18,ok,73,0.06,0.005864747077,0.004547944992,0.09857520064,0.04404287179,0.2526504604,0.06530109795,0,0,2.220446049e-16
+0.2212,0.14285714285714285,ok,73,0.06,0.005887941138,0.004574804922,0.1031043114,0.04422653769,0.2642333146,0.06841305192,0,0,2.220446049e-16
+0.2212,0.16,ok,73,0.06,0.006017901133,0.004618209052,0.1040875179,0.04600737302,0.2667173042,0.06823347214,0,0,2.220446049e-16
+0.2212,0.18,ok,73,0.06,0.005880248249,0.004521097308,0.0985453043,0.04294744633,0.2525748692,0.06523779166,0,0,1.110223025e-16
+0.2213,0.14285714285714285,ok,73,0.06,0.005881416598,0.004583144071,0.1009082991,0.04249561518,0.2586239333,0.06717110254,0,0,2.220446049e-16
+0.2213,0.16,ok,73,0.06,0.005903477488,0.004444476396,0.1028697918,0.04602915647,0.2636529396,0.06817737998,0,0,2.220446049e-16
+0.2213,0.18,ok,73,0.06,0.005839614391,0.004479295453,0.09851547468,0.04231228225,0.2524994509,0.06517437624,128,0,2.220446049e-16
+0.2214,0.14285714285714285,ok,74,0.06,0.005888603198,0.004655895547,0.100978711,0.04301651307,0.2588043749,0.06724836824,0,0,2.220446049e-16
+0.2214,0.16,ok,73,0.06,0.005918636118,0.00454047741,0.103998093,0.04724820235,0.2664898348,0.06812119432,0,0,2.220446049e-16
+0.2214,0.18,ok,73,0.06,0.005910064519,0.004475872034,0.09848571217,0.04274491091,0.2524242065,0.06511085151,128,0,1.110223025e-16
+0.2215,0.14285714285714285,ok,73,0.06,0.005940498262,0.004569119062,0.1037185104,0.04411554345,0.2657864862,0.06898307463,0,0,1.110223025e-16
+0.2215,0.16,ok,73,0.06,0.005903671774,0.004584808959,0.1033230629,0.04743027813,0.2648146538,0.06806491501,128,0,1.110223025e-16
+0.2215,0.18,ok,73,0.06,0.005860652352,0.004502156031,0.09845601712,0.03947027289,0.2523491368,0.06504721729,128,0,1.110223025e-16
+0.2216,0.14285714285714285,ok,73,0.06,0.005870343944,0.004466057459,0.1028065593,0.04407905123,0.2634895632,0.06909533887,0,0,1.110223025e-16
+0.2216,0.16,ok,73,0.06,0.005969159364,0.004629830559,0.1029162436,0.04590759388,0.2637718975,0.0680085419,256,0,2.220446049e-16
+0.2216,0.18,ok,73,0.06,0.005917285805,0.004559582208,0.09842638992,0.03963210569,0.2522742428,0.06498347338,128,0,2.220446049e-16
+0.2217,0.14285714285714285,ok,73,0.06,0.005817986982,0.004499992048,0.1032492622,0.04404281377,0.2646226559,0.06920837106,128,0,2.220446049e-16
+0.2217,0.16,ok,73,0.06,0.005959587498,0.004600341397,0.1030290889,0.04634921082,0.2640611857,0.06795207486,128,0,1.110223025e-16
+0.2217,0.18,ok,73,0.06,0.005967905666,0.004480665506,0.09839683095,0.03979675603,0.2521995256,0.0649196196,128,0,2.220446049e-16
+0.2218,0.14285714285714285,ok,73,0.06,0.005906765892,0.004543674472,0.1028474322,0.04400683216,0.2635935501,0.06932226977,128,0,2.220446049e-16
+0.2218,0.16,ok,73,0.06,0.005966294962,0.004630482921,0.1023968465,0.04657486305,0.2624407571,0.06789551374,128,0,2.220446049e-16
+0.2218,0.18,ok,73,0.06,0.005873076337,0.004529338233,0.09836734058,0.03997363487,0.2521249861,0.06485565575,128,0,2.220446049e-16
+0.2219,0.14285714285714285,ok,73,0.06,0.00589709069,0.004510870449,0.1035978503,0.04304080013,0.2654794478,0.06943728432,0,0,1.110223025e-16
+0.2219,0.16,ok,73,0.06,0.005926395607,0.004554254341,0.1037735949,0.04544728468,0.2659188157,0.06783885839,256,0,2.220446049e-16
+0.2219,0.18,ok,73,0.06,0.005887112017,0.004521009265,0.09833791919,0.0401718965,0.2520506251,0.06479158166,128,0,2.220446049e-16
+0.2391,0.18,Nonpositive predictor pressure in stage 1,48,0.0424096,,,,,,,,,
+0.2392,0.18,Nonpositive predictor pressure in stage 1,43,0.0381724,,,,,,,,,
+0.2393,0.18,ok,69,0.06,0.006712802196,0.004842042432,0.08860586448,0.03913877939,0.2270843616,0.0003203663142,1920,0,2.220446049e-16
+0.2394,0.18,Nonpositive predictor pressure in stage 1,63,0.055299,,,,,,,,,
+0.2395,0.18,ok,69,0.06,0.006412330733,0.004490107944,0.09441329256,0.04630756666,0.2418956584,0.009222980998,1664,0,2.220446049e-16
+0.2396,0.18,Nonpositive predictor pressure in stage 1,56,0.0494856,,,,,,,,,
+0.2397,0.18,Nonpositive predictor pressure in stage 1,53,0.0469454,,,,,,,,,
+0.2398,0.18,Nonpositive predictor pressure in stage 1,29,0.0261323,,,,,,,,,
+0.2399,0.18,Nonpositive predictor pressure in stage 1,52,0.0462911,,,,,,,,,
+0.2401,0.18,Nonpositive predictor pressure in stage 1,47,0.041824,,,,,,,,,
+0.2402,0.18,Nonpositive predictor pressure in stage 1,39,0.0351251,,,,,,,,,
+0.2403,0.18,Nonpositive predictor pressure in stage 1,39,0.0351412,,,,,,,,,
+0.2404,0.18,ok,69,0.06,0.006552388071,0.004703204983,0.09287665674,0.03329997372,0.238040361,0.01509320934,1792,0,2.220446049e-16
+0.2405,0.18,Nonpositive predictor pressure in stage 1,58,0.0515358,,,,,,,,,
+0.2406,0.18,Nonpositive predictor pressure in stage 1,43,0.038532,,,,,,,,,
+0.2407,0.18,Nonpositive predictor pressure in stage 1,29,0.0262343,,,,,,,,,
+0.2408,0.18,Nonpositive predictor pressure in stage 1,33,0.0299089,,,,,,,,,
+0.2409,0.18,Nonpositive predictor pressure in stage 1,58,0.05175,,,,,,,,,
+0.2411,0.18,Nonpositive predictor pressure in stage 1,37,0.033496,,,,,,,,,
+0.2412,0.18,Nonpositive predictor pressure in stage 1,53,0.0474221,,,,,,,,,
+0.2413,0.18,Nonpositive predictor pressure in stage 1,63,0.0561258,,,,,,,,,
+0.2414,0.18,Nonpositive predictor pressure in stage 1,64,0.0561458,,,,,,,,,
+0.2415,0.18,Nonpositive predictor pressure in stage 1,57,0.0508004,,,,,,,,,
+0.2416,0.18,Nonpositive predictor pressure in stage 1,31,0.0282718,,,,,,,,,
+0.2417,0.18,Nonpositive predictor pressure in stage 1,31,0.0282839,,,,,,,,,
+0.2418,0.18,Nonpositive predictor pressure in stage 1,39,0.0351515,,,,,,,,,
+0.2419,0.18,Nonpositive predictor pressure in stage 1,59,0.0526201,,,,,,,,,
+0.2421,0.18,Nonpositive predictor pressure in stage 1,35,0.0315879,,,,,,,,,
+0.2422,0.18,Nonpositive predictor pressure in stage 1,37,0.0336676,,,,,,,,,
+0.2423,0.18,Nonpositive predictor pressure in stage 1,37,0.0336585,,,,,,,,,
+0.2424,0.18,Nonpositive predictor pressure in stage 1,52,0.0467358,,,,,,,,,
+0.2425,0.18,ok,68,0.06,0.006755876516,0.004834616487,0.09594743155,0.04172980929,0.2460075369,0.0007281327816,2048,0,2.220446049e-16
+0.2426,0.18,Nonpositive predictor pressure in stage 1,36,0.0324516,,,,,,,,,
+0.2427,0.18,Nonpositive predictor pressure in stage 1,36,0.0324413,,,,,,,,,
+0.2428,0.18,Nonpositive predictor pressure in stage 1,42,0.0379428,,,,,,,,,
+0.2429,0.18,Nonpositive predictor pressure in stage 1,55,0.0492466,,,,,,,,,
+0.2431,0.18,Nonpositive predictor pressure in stage 1,58,0.0522939,,,,,,,,,
+0.2432,0.18,Nonpositive predictor pressure in stage 1,33,0.0301926,,,,,,,,,
+0.2433,0.18,Nonpositive predictor pressure in stage 1,35,0.0316498,,,,,,,,,
+0.2434,0.18,Nonpositive predictor pressure in stage 1,23,0.0213472,,,,,,,,,
+0.2435,0.18,Nonpositive predictor pressure in stage 1,41,0.0372013,,,,,,,,,
+0.2436,0.18,Nonpositive predictor pressure in stage 1,46,0.0414242,,,,,,,,,
+0.2437,0.18,ok,68,0.06,0.006711403698,0.004837636478,0.09471685239,0.03963285337,0.2428551929,0.004106025476,2304,0,2.220446049e-16
+0.2438,0.18,Nonpositive predictor pressure in stage 1,26,0.0238875,,,,,,,,,
+0.2439,0.18,Nonpositive predictor pressure in stage 1,26,0.0238616,,,,,,,,,
+0.2441,0.18,Nonpositive predictor pressure in stage 1,26,0.02387,,,,,,,,,
+0.2442,0.18,Nonpositive predictor pressure in stage 1,29,0.0266764,,,,,,,,,
+0.2443,0.18,Nonpositive predictor pressure in stage 1,33,0.0302826,,,,,,,,,
+0.2444,0.18,Nonpositive predictor pressure in stage 1,52,0.046806,,,,,,,,,
+0.2445,0.18,Nonpositive predictor pressure in stage 1,46,0.0416841,,,,,,,,,
+0.2446,0.18,Nonpositive predictor pressure in stage 1,26,0.0240839,,,,,,,,,
+0.2447,0.18,Nonpositive predictor pressure in stage 1,24,0.0223552,,,,,,,,,
+0.2448,0.18,Nonpositive predictor pressure in stage 1,31,0.0283936,,,,,,,,,
+0.2449,0.18,Nonpositive predictor pressure in stage 1,44,0.0396608,,,,,,,,,
+0.2451,0.18,Nonpositive predictor pressure in stage 1,33,0.0303402,,,,,,,,,
+0.2452,0.18,Nonpositive predictor pressure in stage 1,33,0.0303667,,,,,,,,,
+0.2453,0.18,Nonpositive predictor pressure in stage 1,22,0.0207114,,,,,,,,,
+0.2454,0.18,Nonpositive predictor pressure in stage 1,33,0.0304791,,,,,,,,,
+0.2455,0.18,Nonpositive predictor pressure in stage 1,18,0.0171265,,,,,,,,,
+0.2456,0.18,Nonpositive predictor pressure in stage 1,18,0.017132,,,,,,,,,
+0.2457,0.18,Nonpositive predictor pressure in stage 1,18,0.0171374,,,,,,,,,
+0.2458,0.18,Nonpositive predictor pressure in stage 1,26,0.0242649,,,,,,,,,
+0.2459,0.18,Nonpositive predictor pressure in stage 1,51,0.0462052,,,,,,,,,
+0.2461,0.18,Nonpositive predictor pressure in stage 1,29,0.0269637,,,,,,,,,
+0.2462,0.18,Nonpositive predictor pressure in stage 1,48,0.0437874,,,,,,,,,
+0.2463,0.18,Nonpositive predictor pressure in stage 1,33,0.0305604,,,,,,,,,
+0.2464,0.18,Nonpositive predictor pressure in stage 1,38,0.0351039,,,,,,,,,
+0.2465,0.18,Nonpositive predictor pressure in stage 1,26,0.0243047,,,,,,,,,
+0.2466,0.18,Nonpositive predictor pressure in stage 1,20,0.0189714,,,,,,,,,
+0.2467,0.18,Nonpositive predictor pressure in stage 1,26,0.0243145,,,,,,,,,
+0.2468,0.18,Nonpositive predictor pressure in stage 1,49,0.0443516,,,,,,,,,
+0.2469,0.18,Nonpositive predictor pressure in stage 1,45,0.0410693,,,,,,,,,
+0.2471,0.18,Nonpositive predictor pressure in stage 1,55,0.0499152,,,,,,,,,
+0.2472,0.18,Nonpositive predictor pressure in stage 1,31,0.0286501,,,,,,,,,
+0.2473,0.18,Nonpositive predictor pressure in stage 1,21,0.0198333,,,,,,,,,
+0.2474,0.18,Nonpositive predictor pressure in stage 1,26,0.0241983,,,,,,,,,
+0.2475,0.18,Nonpositive predictor pressure in stage 1,26,0.0241913,,,,,,,,,
+0.2476,0.18,Nonpositive predictor pressure in stage 1,26,0.0241899,,,,,,,,,
+0.2477,0.18,Nonpositive predictor pressure in stage 1,26,0.0241898,,,,,,,,,
+0.2478,0.18,Nonpositive predictor pressure in stage 1,26,0.0241898,,,,,,,,,
+0.2479,0.18,Nonpositive predictor pressure in stage 1,26,0.0241892,,,,,,,,,
+0.2481,0.18,Nonpositive predictor pressure in stage 1,29,0.0270347,,,,,,,,,
+0.2482,0.18,Nonpositive predictor pressure in stage 1,26,0.0241784,,,,,,,,,
+0.2483,0.18,Nonpositive predictor pressure in stage 1,20,0.018966,,,,,,,,,
+0.2484,0.18,Nonpositive predictor pressure in stage 1,26,0.024424,,,,,,,,,
+0.2485,0.18,Nonpositive predictor pressure in stage 1,26,0.0244722,,,,,,,,,
+0.2486,0.18,ok,67,0.06,0.00709332577,0.004813489359,0.09220224189,0.01819483507,0.2364037812,0.0146986535,2304,128,2.220446049e-16
+0.2487,0.18,Nonpositive predictor pressure in stage 1,46,0.0424149,,,,,,,,,
+0.2488,0.18,Nonpositive predictor pressure in stage 1,42,0.0384985,,,,,,,,,
+0.2489,0.18,Nonpositive predictor pressure in stage 1,39,0.0361059,,,,,,,,,
+0.2491,0.18,Nonpositive predictor pressure in stage 1,13,0.0126651,,,,,,,,,
+0.2492,0.18,Nonpositive predictor pressure in stage 1,13,0.012669,,,,,,,,,
+0.2493,0.18,Nonpositive predictor pressure in stage 1,13,0.0126729,,,,,,,,,
+0.2494,0.18,Nonpositive predictor pressure in stage 1,13,0.0126768,,,,,,,,,
+0.2495,0.18,Nonpositive predictor pressure in stage 1,13,0.0126808,,,,,,,,,
+0.2496,0.18,Nonpositive predictor pressure in stage 1,13,0.0126856,,,,,,,,,
+0.2497,0.18,Nonpositive predictor pressure in stage 1,13,0.0126895,,,,,,,,,
+0.2498,0.18,Nonpositive predictor pressure in stage 1,13,0.0126935,,,,,,,,,
+0.2499,0.18,Nonpositive predictor pressure in stage 1,13,0.0126977,,,,,,,,,
+0.2501,0.18,Nonpositive predictor pressure in stage 1,13,0.0127062,,,,,,,,,
+0.2502,0.18,Nonpositive predictor pressure in stage 1,13,0.0127105,,,,,,,,,
+0.2503,0.18,Nonpositive predictor pressure in stage 1,13,0.0127067,,,,,,,,,
+0.2504,0.18,Nonpositive predictor pressure in stage 1,13,0.0127043,,,,,,,,,
+0.2505,0.18,Nonpositive predictor pressure in stage 1,13,0.0127093,,,,,,,,,
+0.2506,0.18,Nonpositive predictor pressure in stage 1,13,0.0127074,,,,,,,,,
+0.2507,0.18,Nonpositive predictor pressure in stage 1,13,0.0127114,,,,,,,,,
+0.2508,0.18,Nonpositive predictor pressure in stage 1,13,0.0127155,,,,,,,,,
+0.2509,0.18,Nonpositive predictor pressure in stage 1,13,0.0127195,,,,,,,,,
+0.2511,0.18,Nonpositive predictor pressure in stage 1,13,0.0127276,,,,,,,,,
+0.2512,0.18,Nonpositive predictor pressure in stage 1,13,0.0127317,,,,,,,,,
+0.2513,0.18,Nonpositive predictor pressure in stage 1,14,0.013611,,,,,,,,,
+0.2514,0.18,Nonpositive predictor pressure in stage 1,14,0.0136156,,,,,,,,,
+0.2515,0.18,Nonpositive predictor pressure in stage 1,14,0.0136205,,,,,,,,,
+0.2516,0.18,Nonpositive predictor pressure in stage 1,14,0.0136261,,,,,,,,,
+0.2517,0.18,Nonpositive predictor pressure in stage 1,14,0.0136317,,,,,,,,,
+0.2518,0.18,Nonpositive predictor pressure in stage 1,14,0.0136374,,,,,,,,,
+0.2519,0.18,Nonpositive predictor pressure in stage 1,14,0.0136431,,,,,,,,,
+0.2521,0.18,Nonpositive predictor pressure in stage 1,14,0.0136549,,,,,,,,,
+0.2522,0.18,Nonpositive predictor pressure in stage 1,14,0.0136609,,,,,,,,,
+0.2523,0.18,Nonpositive predictor pressure in stage 1,14,0.013667,,,,,,,,,
+0.2524,0.18,Nonpositive predictor pressure in stage 1,14,0.0136733,,,,,,,,,
+0.2525,0.18,Nonpositive predictor pressure in stage 1,14,0.0136796,,,,,,,,,
+0.2526,0.18,Nonpositive predictor pressure in stage 1,14,0.0136859,,,,,,,,,
+0.2527,0.18,Nonpositive predictor pressure in stage 1,14,0.0136924,,,,,,,,,
+0.2528,0.18,Nonpositive predictor pressure in stage 1,14,0.013699,,,,,,,,,
+0.2529,0.18,Nonpositive predictor pressure in stage 1,14,0.0137057,,,,,,,,,
+0.24,0.11,Nonpositive predictor pressure in stage 1,2,0.00179584,,,,,,,,,
+0.24,0.13,Nonpositive predictor pressure in stage 1,4,0.00385612,,,,,,,,,
+0.24,0.14,Nonpositive predictor pressure in stage 1,4,0.00389772,,,,,,,,,
+0.24,0.15,Nonpositive predictor pressure in stage 1,8,0.00754628,,,,,,,,,
+0.24,0.17,Nonpositive predictor pressure in stage 1,4,0.00402813,,,,,,,,,
+0.24,0.19,Nonpositive predictor pressure in stage 1,28,0.0255628,,,,,,,,,
+0.24,0.191,Nonpositive predictor pressure in stage 1,49,0.0438759,,,,,,,,,
+0.25,0.11,Nonpositive predictor pressure in stage 1,2,0.00184293,,,,,,,,,
+0.25,0.13,Nonpositive predictor pressure in stage 1,2,0.00193677,,,,,,,,,
+0.25,0.14,Nonpositive predictor pressure in stage 1,4,0.00402696,,,,,,,,,
+0.25,0.15,Nonpositive predictor pressure in stage 1,4,0.00406703,,,,,,,,,
+0.25,0.17,Nonpositive predictor pressure in stage 1,4,0.00415494,,,,,,,,,
+0.25,0.19,Nonpositive predictor pressure in stage 1,20,0.0190352,,,,,,,,,
+0.25,0.191,Nonpositive predictor pressure in stage 1,33,0.0304106,,,,,,,,,
+0.26,0.11,Nonpositive predictor pressure in stage 1,2,0.00189002,,,,,,,,,
+0.26,0.13,Nonpositive predictor pressure in stage 1,2,0.00198278,,,,,,,,,
+0.26,0.14,Nonpositive predictor pressure in stage 1,2,0.002031,,,,,,,,,
+0.26,0.15,Nonpositive predictor pressure in stage 1,4,0.00417654,,,,,,,,,
+0.26,0.17,Nonpositive predictor pressure in stage 1,4,0.00426302,,,,,,,,,
+0.26,0.19,Nonpositive predictor tracer in stage 1,12,0.0122778,,,,,,,,,
+0.26,0.191,Nonpositive predictor tracer in stage 1,12,0.0122571,,,,,,,,,
+0.27,0.11,Nonpositive predictor pressure in stage 1,2,0.00193711,,,,,,,,,
+0.27,0.13,Nonpositive predictor pressure in stage 1,2,0.00202878,,,,,,,,,
+0.27,0.14,Nonpositive predictor pressure in stage 1,2,0.00207653,,,,,,,,,
+0.27,0.15,Nonpositive predictor pressure in stage 1,4,0.00430077,,,,,,,,,
+0.27,0.17,Nonpositive predictor pressure in stage 1,4,0.00438227,,,,,,,,,
+0.27,0.19,Nonpositive predictor pressure in stage 1,11,0.0117809,,,,,,,,,
+0.27,0.191,Nonpositive predictor pressure in stage 1,11,0.0117874,,,,,,,,,
+0.28,0.11,Nonpositive predictor pressure in stage 1,2,0.0019842,,,,,,,,,
+0.28,0.13,Nonpositive predictor pressure in stage 1,2,0.00207478,,,,,,,,,
+0.28,0.14,Nonpositive predictor pressure in stage 1,2,0.00212206,,,,,,,,,
+0.28,0.15,Nonpositive predictor tracer in stage 1,4,0.00442499,,,,,,,,,
+0.28,0.17,Nonpositive predictor pressure in stage 1,4,0.00450585,,,,,,,,,
+0.28,0.19,Nonpositive predictor pressure in stage 1,2,0.00237197,,,,,,,,,
+0.28,0.191,Nonpositive predictor pressure in stage 1,2,0.00237715,,,,,,,,,
+0.2221,0.14285714285714285,ok,73,0.06,0.005864372241,0.004448402924,0.1023571956,0.04390043343,0.2623391585,0.06966964712,128,0,2.220446049e-16
+0.2222,0.14285714285714285,ok,73,0.06,0.005831364636,0.00443986414,0.1026579928,0.04386548624,0.2631084522,0.0697959381,0,0,2.220446049e-16
+0.2223,0.14285714285714285,ok,73,0.06,0.005835717348,0.004484752697,0.1022248197,0.0438308004,0.2619983357,0.06991595304,0,0,2.220446049e-16
+0.2224,0.14285714285714285,ok,73,0.06,0.005853010401,0.004457270274,0.1028414468,0.0437963947,0.2635802846,0.06968120625,0,0,2.220446049e-16
+0.2225,0.14285714285714285,ok,73,0.06,0.005795998039,0.004424844546,0.1026565627,0.04376228801,0.2631064124,0.06980015292,0,0,2.220446049e-16
+0.2226,0.14285714285714285,ok,73,0.06,0.005863164667,0.00454804722,0.1032628075,0.0437284463,0.2646515492,0.03054284432,128,0,1.110223025e-16
+0.2227,0.14285714285714285,ok,73,0.06,0.005829158911,0.00452464032,0.1033579922,0.04369487068,0.2648691823,0.07029337052,0,0,2.220446049e-16
+0.2228,0.14285714285714285,ok,73,0.06,0.00582802228,0.004485114191,0.1033281569,0.04366156226,0.2647932817,0.07055765893,0,0,2.220446049e-16
+0.2229,0.14285714285714285,ok,73,0.06,0.005786807193,0.004410546679,0.1032983536,0.04362852215,0.2647174645,0.07069023764,128,0,2.220446049e-16
+0.2231,0.14285714285714285,ok,73,0.06,0.005897295695,0.004554096621,0.1025278046,0.04356325133,0.2627756018,0.07068384737,128,0,2.220446049e-16
+0.2232,0.14285714285714285,ok,73,0.06,0.005834093689,0.004436399819,0.1032091386,0.04353102286,0.2644905206,0.07109419171,256,0,2.220446049e-16
+0.2233,0.14285714285714285,ok,73,0.06,0.005955625087,0.00453025587,0.1024622947,0.04349906717,0.2626085219,0.07113138723,128,0,1.110223025e-16
+0.2234,0.14285714285714285,ok,73,0.06,0.005974751031,0.004577710992,0.1031498275,0.04218093152,0.2643396556,0.071051024,384,0,2.220446049e-16
+0.2235,0.14285714285714285,ok,73,0.06,0.00591967868,0.004547950811,0.1031202225,0.04343628308,0.2642643547,0.07043209462,0,0,1.110223025e-16
+0.2236,0.14285714285714285,ok,73,0.06,0.005949698852,0.004505117614,0.1024082313,0.04216770511,0.2624699557,0.06299190073,384,0,2.220446049e-16
+0.2237,0.14285714285714285,ok,73,0.06,0.005916404499,0.004549257398,0.1030147682,0.04149028563,0.2639824183,0.06930937747,128,0,1.110223025e-16
+0.2238,0.14285714285714285,ok,73,0.06,0.006009752476,0.004607582315,0.1028528863,0.04001695026,0.2636095817,0.06948982683,0,0,2.220446049e-16
+0.2239,0.14285714285714285,ok,73,0.06,0.005937620992,0.004506094077,0.09893883063,0.04312591137,0.253577958,0.06597465824,384,0,1.110223025e-16
+0.2241,0.14285714285714285,ok,73,0.06,0.005932091766,0.004509615484,0.1024425609,0.04253132017,0.262557212,0.05773793753,512,0,2.220446049e-16
+0.2242,0.14285714285714285,ok,73,0.06,0.006009523181,0.004551239218,0.1017655352,0.04199655054,0.2608221051,0.06754521093,256,0,2.220446049e-16
+0.2243,0.14285714285714285,ok,73,0.06,0.005997407894,0.004581432337,0.102884637,0.04192739305,0.2636652103,0.05179962458,384,0,2.220446049e-16
+0.2244,0.14285714285714285,ok,73,0.06,0.005972295371,0.004452387908,0.102807649,0.0421544524,0.2634936562,0.06783027655,384,0,2.220446049e-16
+0.2245,0.14285714285714285,ok,72,0.06,0.006075106689,0.004635756996,0.1028261005,0.04270285049,0.2635163598,0.06849792647,256,0,2.220446049e-16
+0.2246,0.14285714285714285,ok,73,0.06,0.005859315431,0.004491284214,0.09861110517,0.0431110698,0.2527380074,0.02949833376,384,0,2.220446049e-16
+0.2247,0.14285714285714285,ok,73,0.06,0.006009933161,0.004646964032,0.1027677129,0.04308321749,0.2633678964,0.06691275573,256,0,1.110223025e-16
+0.2248,0.14285714285714285,ok,72,0.06,0.006023719269,0.00474893884,0.1019364338,0.04305565553,0.2612605893,0.06669859606,128,0,1.110223025e-16
+0.2249,0.14285714285714285,ok,72,0.06,0.005978592379,0.004607909203,0.1027094769,0.04302838506,0.2632198265,0.06775799872,128,0,1.110223025e-16
+0.2251,0.14285714285714285,ok,73,0.06,0.006017648401,0.004642397956,0.1026513949,0.04297472316,0.2630721568,0.02068374446,512,0,2.220446049e-16
+0.2252,0.14285714285714285,ok,72,0.06,0.006071376192,0.004613674536,0.1024946439,0.04294833402,0.2626911622,0.06749905968,384,0,2.220446049e-16
+0.2253,0.14285714285714285,ok,72,0.06,0.006060263178,0.004573618387,0.1025934695,0.04292224095,0.2629248936,0.06662529505,128,0,1.110223025e-16
+0.2254,0.14285714285714285,ok,72,0.06,0.005960370534,0.004613940635,0.1025645664,0.04289644509,0.2628514166,0.06728448639,256,0,1.110223025e-16
+0.2255,0.14285714285714285,ok,73,0.06,0.006021749374,0.004661551026,0.1025357033,0.0428709476,0.2627780437,0.03588857905,768,0,1.110223025e-16
+0.2256,0.14285714285714285,ok,72,0.06,0.006069742621,0.004549058557,0.1025068807,0.04284574961,0.2627047758,0.06848524152,512,0,1.110223025e-16
+0.2257,0.14285714285714285,ok,72,0.06,0.006036113263,0.004545997512,0.1024780989,0.04282085229,0.2626316137,0.06738077003,640,0,2.220446049e-16
+0.2258,0.14285714285714285,ok,72,0.06,0.006098821158,0.004552620698,0.1024493582,0.04279625678,0.2625585581,0.06690492597,512,0,2.220446049e-16
+0.2259,0.14285714285714285,ok,73,0.06,0.006106301924,0.004619753965,0.1024206589,0.04277196424,0.2624856101,0.06698567904,384,0,1.110223025e-16
+0.24851,0.18,Nonpositive predictor pressure in stage 1,28,0.0262774,,,,,,,,,
+0.24852,0.18,Nonpositive predictor pressure in stage 1,26,0.0244874,,,,,,,,,
+0.24853,0.18,Nonpositive predictor pressure in stage 1,26,0.0244313,,,,,,,,,
+0.24854,0.18,Nonpositive predictor pressure in stage 1,26,0.0244237,,,,,,,,,
+0.24855,0.18,Nonpositive predictor pressure in stage 1,46,0.0422392,,,,,,,,,
+0.24856,0.18,Nonpositive predictor pressure in stage 1,46,0.0421912,,,,,,,,,
+0.24857,0.18,Nonpositive predictor pressure in stage 1,26,0.0244452,,,,,,,,,
+0.24858,0.18,Nonpositive predictor pressure in stage 1,26,0.024447,,,,,,,,,
+0.24859,0.18,Nonpositive predictor pressure in stage 1,39,0.036173,,,,,,,,,
+0.24861,0.18,Nonpositive predictor pressure in stage 1,34,0.0317504,,,,,,,,,
+0.24862,0.18,Nonpositive predictor pressure in stage 1,62,0.0566813,,,,,,,,,
+0.24863,0.18,Nonpositive predictor pressure in stage 1,48,0.0442194,,,,,,,,,
+0.24864,0.18,Nonpositive predictor pressure in stage 1,39,0.036231,,,,,,,,,
+0.24865,0.18,Nonpositive predictor pressure in stage 1,41,0.037944,,,,,,,,,
+0.24866,0.18,Nonpositive predictor pressure in stage 1,37,0.0341819,,,,,,,,,
+0.24867,0.18,Nonpositive predictor pressure in stage 1,37,0.0341929,,,,,,,,,
+0.24868,0.18,Nonpositive predictor pressure in stage 1,38,0.0350965,,,,,,,,,
+0.24869,0.18,Nonpositive predictor pressure in stage 1,42,0.0388363,,,,,,,,,
+0.24871,0.18,Nonpositive predictor pressure in stage 1,20,0.0190183,,,,,,,,,
+0.24872,0.18,Nonpositive predictor pressure in stage 1,26,0.0244464,,,,,,,,,
+0.24873,0.18,Nonpositive predictor pressure in stage 1,25,0.0235757,,,,,,,,,
+0.24874,0.18,Nonpositive predictor pressure in stage 1,33,0.0304918,,,,,,,,,
+0.24875,0.18,Nonpositive predictor pressure in stage 1,34,0.0315161,,,,,,,,,
+0.24876,0.18,Nonpositive predictor pressure in stage 1,37,0.034371,,,,,,,,,
+0.24877,0.18,Nonpositive predictor pressure in stage 1,43,0.0394032,,,,,,,,,
+0.24878,0.18,Nonpositive predictor pressure in stage 1,32,0.0296687,,,,,,,,,
+0.24879,0.18,Nonpositive predictor pressure in stage 1,40,0.0361541,,,,,,,,,
+0.24881,0.18,Nonpositive predictor pressure in stage 1,57,0.0517037,,,,,,,,,
+0.24882,0.18,Nonpositive predictor pressure in stage 1,33,0.0305302,,,,,,,,,
+0.24883,0.18,Nonpositive predictor pressure in stage 1,48,0.0436004,,,,,,,,,
+0.24884,0.18,Nonpositive predictor pressure in stage 1,34,0.0314124,,,,,,,,,
+0.24885,0.18,Nonpositive predictor pressure in stage 1,35,0.0323374,,,,,,,,,
+0.24886,0.18,Nonpositive predictor pressure in stage 1,37,0.0342533,,,,,,,,,
+0.24887,0.18,Nonpositive predictor pressure in stage 1,48,0.0440262,,,,,,,,,
+0.24888,0.18,Nonpositive predictor pressure in stage 1,37,0.0342874,,,,,,,,,
+0.24889,0.18,ok,66,0.06,0.00704611026,0.005037400589,0.09205108571,0.01839701788,0.2360141874,0.009712513761,2688,128,1.110223025e-16
+0.24891,0.18,Nonpositive predictor pressure in stage 1,35,0.0325056,,,,,,,,,
+0.24892,0.18,Nonpositive predictor pressure in stage 1,26,0.0245336,,,,,,,,,
+0.24893,0.18,Nonpositive predictor pressure in stage 1,26,0.0245345,,,,,,,,,
+0.24894,0.18,Nonpositive predictor pressure in stage 1,26,0.0245344,,,,,,,,,
+0.24895,0.18,Nonpositive predictor pressure in stage 1,26,0.0245333,,,,,,,,,
+0.24896,0.18,Nonpositive predictor pressure in stage 1,36,0.0332958,,,,,,,,,
+0.24897,0.18,Nonpositive predictor pressure in stage 1,48,0.0441556,,,,,,,,,
+0.24898,0.18,Nonpositive predictor pressure in stage 1,34,0.0314486,,,,,,,,,
+0.24899,0.18,Nonpositive predictor pressure in stage 1,62,0.0561074,,,,,,,,,
+0.253,0.18,Nonpositive predictor pressure in stage 1,14,0.0137126,,,,,,,,,
+0.2531,0.18,Nonpositive predictor pressure in stage 1,20,0.0189068,,,,,,,,,
+0.2532,0.18,Nonpositive predictor pressure in stage 1,18,0.0172677,,,,,,,,,
+0.2533,0.18,Nonpositive predictor pressure in stage 1,20,0.0191615,,,,,,,,,
+0.2534,0.18,Nonpositive predictor pressure in stage 1,20,0.019235,,,,,,,,,
+0.2535,0.18,Nonpositive predictor pressure in stage 1,36,0.0338392,,,,,,,,,
+0.2536,0.18,Nonpositive predictor pressure in stage 1,18,0.0174646,,,,,,,,,
+0.2537,0.18,Nonpositive predictor pressure in stage 1,13,0.0128742,,,,,,,,,
+0.2538,0.18,Nonpositive predictor pressure in stage 1,13,0.0128803,,,,,,,,,
+0.2539,0.18,Nonpositive predictor pressure in stage 1,13,0.0128864,,,,,,,,,
+0.254,0.18,Nonpositive predictor pressure in stage 1,12,0.0118561,,,,,,,,,
+0.2541,0.18,Nonpositive predictor pressure in stage 1,12,0.0118605,,,,,,,,,
+0.2542,0.18,Nonpositive predictor pressure in stage 1,12,0.0118651,,,,,,,,,
+0.2543,0.18,Nonpositive predictor pressure in stage 1,12,0.0118697,,,,,,,,,
+0.2544,0.18,Nonpositive predictor pressure in stage 1,12,0.0118743,,,,,,,,,
+0.2545,0.18,Nonpositive predictor pressure in stage 1,12,0.0118788,,,,,,,,,
+0.2546,0.18,Nonpositive predictor pressure in stage 1,12,0.0118833,,,,,,,,,
+0.2547,0.18,Nonpositive predictor pressure in stage 1,12,0.0118878,,,,,,,,,
+0.2548,0.18,Nonpositive predictor pressure in stage 1,12,0.0118922,,,,,,,,,
+0.2549,0.18,Nonpositive predictor pressure in stage 1,12,0.0118969,,,,,,,,,
+0.255,0.18,Nonpositive predictor pressure in stage 1,12,0.0119016,,,,,,,,,
+0.2551,0.18,Nonpositive predictor pressure in stage 1,12,0.0119062,,,,,,,,,
+0.2552,0.18,Nonpositive predictor pressure in stage 1,12,0.0119108,,,,,,,,,
+0.2553,0.18,Nonpositive predictor pressure in stage 1,12,0.0119155,,,,,,,,,
+0.2554,0.18,Nonpositive predictor pressure in stage 1,12,0.0119202,,,,,,,,,
+0.2555,0.18,Nonpositive predictor pressure in stage 1,12,0.0119249,,,,,,,,,
+0.2556,0.18,Nonpositive predictor pressure in stage 1,12,0.0119296,,,,,,,,,
+0.2557,0.18,Nonpositive predictor pressure in stage 1,12,0.0119343,,,,,,,,,
+0.2558,0.18,Nonpositive predictor pressure in stage 1,12,0.0119391,,,,,,,,,
+0.2559,0.18,Nonpositive predictor pressure in stage 1,12,0.0119439,,,,,,,,,
+0.256,0.18,Nonpositive predictor pressure in stage 1,12,0.0119486,,,,,,,,,
+0.2561,0.18,Nonpositive predictor pressure in stage 1,12,0.0119533,,,,,,,,,
+0.2562,0.18,Nonpositive predictor pressure in stage 1,12,0.0119578,,,,,,,,,
+0.2563,0.18,Nonpositive predictor pressure in stage 1,12,0.0119651,,,,,,,,,
+0.2564,0.18,Nonpositive predictor pressure in stage 1,12,0.0119696,,,,,,,,,
+0.2565,0.18,Nonpositive predictor pressure in stage 1,12,0.0119741,,,,,,,,,
+0.2566,0.18,Nonpositive predictor pressure in stage 1,12,0.0119786,,,,,,,,,
+0.2567,0.18,Nonpositive predictor pressure in stage 1,12,0.0119832,,,,,,,,,
+0.2568,0.18,Nonpositive predictor pressure in stage 1,12,0.0119878,,,,,,,,,
+0.2569,0.18,Nonpositive predictor pressure in stage 1,12,0.0119926,,,,,,,,,
+0.257,0.18,Nonpositive predictor pressure in stage 1,7,0.00731677,,,,,,,,,
+0.2571,0.18,Nonpositive predictor pressure in stage 1,7,0.00731982,,,,,,,,,
+0.2572,0.18,Nonpositive predictor pressure in stage 1,7,0.00732289,,,,,,,,,
+0.2573,0.18,Nonpositive predictor pressure in stage 1,7,0.00732596,,,,,,,,,
+0.2574,0.18,Nonpositive predictor pressure in stage 1,7,0.00732868,,,,,,,,,
+0.2575,0.18,Nonpositive predictor pressure in stage 1,7,0.0073312,,,,,,,,,
+0.2576,0.18,Nonpositive predictor pressure in stage 1,7,0.00733373,,,,,,,,,
+0.2577,0.18,Nonpositive predictor pressure in stage 1,7,0.00733626,,,,,,,,,
+0.2578,0.18,Nonpositive predictor pressure in stage 1,7,0.00733879,,,,,,,,,
+0.2579,0.18,Nonpositive predictor pressure in stage 1,7,0.00734133,,,,,,,,,
+0.258,0.18,Nonpositive predictor pressure in stage 1,7,0.00734379,,,,,,,,,
+0.2581,0.18,Nonpositive predictor pressure in stage 1,7,0.00734623,,,,,,,,,
+0.2582,0.18,Nonpositive predictor pressure in stage 1,7,0.00734868,,,,,,,,,
+0.2583,0.18,Nonpositive predictor pressure in stage 1,7,0.00735113,,,,,,,,,
+0.2584,0.18,Nonpositive predictor pressure in stage 1,7,0.00735355,,,,,,,,,
+0.2585,0.18,Nonpositive predictor pressure in stage 1,7,0.00735567,,,,,,,,,
+0.2586,0.18,Nonpositive predictor pressure in stage 1,7,0.0073578,,,,,,,,,
+0.2587,0.18,Nonpositive predictor pressure in stage 1,7,0.00735993,,,,,,,,,
+0.2588,0.18,Nonpositive predictor pressure in stage 1,7,0.00736206,,,,,,,,,
+0.2589,0.18,Nonpositive predictor pressure in stage 1,7,0.00736419,,,,,,,,,
+0.259,0.18,Nonpositive predictor pressure in stage 1,7,0.00736632,,,,,,,,,
+0.2591,0.18,Nonpositive predictor pressure in stage 1,7,0.00736845,,,,,,,,,
+0.2592,0.18,Nonpositive predictor pressure in stage 1,7,0.00737059,,,,,,,,,
+0.2593,0.18,Nonpositive predictor pressure in stage 1,7,0.00737273,,,,,,,,,
+0.2594,0.18,Nonpositive predictor pressure in stage 1,12,0.012134,,,,,,,,,
+0.2595,0.18,Nonpositive predictor pressure in stage 1,12,0.0121385,,,,,,,,,
+0.2596,0.18,Nonpositive predictor pressure in stage 1,12,0.0121431,,,,,,,,,
+0.2597,0.18,Nonpositive predictor pressure in stage 1,12,0.0121476,,,,,,,,,
+0.2598,0.18,Nonpositive predictor pressure in stage 1,12,0.0121522,,,,,,,,,
+0.2599,0.18,Nonpositive predictor pressure in stage 1,12,0.0121567,,,,,,,,,
+0.245,0.17,Nonpositive predictor pressure in stage 1,4,0.00409146,,,,,,,,,
+0.245,0.19,Nonpositive predictor pressure in stage 1,33,0.0303567,,,,,,,,,
+0.246,0.17,Nonpositive predictor pressure in stage 1,4,0.00410415,,,,,,,,,
+0.246,0.19,Nonpositive predictor pressure in stage 1,65,0.0585197,,,,,,,,,
+0.247,0.17,Nonpositive predictor pressure in stage 1,4,0.00411684,,,,,,,,,
+0.247,0.19,Nonpositive predictor pressure in stage 1,29,0.026676,,,,,,,,,
+0.248,0.17,Nonpositive predictor pressure in stage 1,4,0.00412953,,,,,,,,,
+0.248,0.19,Nonpositive predictor pressure in stage 1,37,0.0339622,,,,,,,,,
+0.249,0.17,Nonpositive predictor pressure in stage 1,4,0.00414223,,,,,,,,,
+0.249,0.19,Nonpositive predictor pressure in stage 1,20,0.0190244,,,,,,,,,
+0.251,0.17,Nonpositive predictor pressure in stage 1,4,0.00416765,,,,,,,,,
+0.251,0.19,Nonpositive predictor pressure in stage 1,12,0.0120149,,,,,,,,,
+0.251,0.16,Nonpositive predictor pressure in stage 1,4,0.00412198,,,,,,,,,
+0.251,0.14285714285714285,Nonpositive predictor pressure in stage 1,4,0.00405111,,,,,,,,,
+0.252,0.17,Nonpositive predictor pressure in stage 1,4,0.00418036,,,,,,,,,
+0.252,0.19,Nonpositive predictor pressure in stage 1,12,0.0120576,,,,,,,,,
+0.252,0.16,Nonpositive predictor pressure in stage 1,4,0.00413476,,,,,,,,,
+0.252,0.14285714285714285,Nonpositive predictor pressure in stage 1,4,0.00406404,,,,,,,,,
+0.253,0.17,Nonpositive predictor pressure in stage 1,4,0.00419296,,,,,,,,,
+0.253,0.19,Nonpositive predictor pressure in stage 1,12,0.0120838,,,,,,,,,
+0.253,0.16,Nonpositive predictor pressure in stage 1,4,0.00414755,,,,,,,,,
+0.253,0.14285714285714285,Nonpositive predictor pressure in stage 1,4,0.00407698,,,,,,,,,
+0.254,0.17,Nonpositive predictor pressure in stage 1,4,0.00419153,,,,,,,,,
+0.254,0.19,Nonpositive predictor pressure in stage 1,12,0.0121428,,,,,,,,,
+0.254,0.16,Nonpositive predictor pressure in stage 1,4,0.00416034,,,,,,,,,
+0.254,0.14285714285714285,Nonpositive predictor pressure in stage 1,4,0.00408992,,,,,,,,,
+0.255,0.17,Nonpositive predictor pressure in stage 1,4,0.00420344,,,,,,,,,
+0.255,0.19,Nonpositive predictor pressure in stage 1,20,0.0194147,,,,,,,,,
+0.255,0.16,Nonpositive predictor pressure in stage 1,4,0.00417248,,,,,,,,,
+0.255,0.14285714285714285,Nonpositive predictor pressure in stage 1,4,0.00410236,,,,,,,,,
+0.256,0.17,Nonpositive predictor pressure in stage 1,4,0.00421536,,,,,,,,,
+0.256,0.19,Nonpositive predictor pressure in stage 1,18,0.0176166,,,,,,,,,
+0.256,0.16,Nonpositive predictor pressure in stage 1,4,0.00418449,,,,,,,,,
+0.256,0.14285714285714285,Nonpositive predictor pressure in stage 1,4,0.00410367,,,,,,,,,
+0.257,0.17,Nonpositive predictor pressure in stage 1,4,0.00422727,,,,,,,,,
+0.257,0.19,Nonpositive predictor pressure in stage 1,10,0.0103002,,,,,,,,,
+0.257,0.16,Nonpositive predictor pressure in stage 1,4,0.00418217,,,,,,,,,
+0.257,0.14285714285714285,Nonpositive predictor pressure in stage 1,4,0.00411625,,,,,,,,,
+0.258,0.17,Nonpositive predictor pressure in stage 1,4,0.00423919,,,,,,,,,
+0.258,0.19,Nonpositive predictor pressure in stage 1,10,0.0103304,,,,,,,,,
+0.258,0.16,Nonpositive predictor pressure in stage 1,4,0.00419411,,,,,,,,,
+0.258,0.14285714285714285,Nonpositive predictor pressure in stage 1,4,0.00412884,,,,,,,,,
+0.259,0.17,Nonpositive predictor pressure in stage 1,4,0.00425111,,,,,,,,,
+0.259,0.19,Nonpositive predictor pressure in stage 1,14,0.0139569,,,,,,,,,
+0.259,0.16,Nonpositive predictor pressure in stage 1,4,0.00420605,,,,,,,,,
+0.259,0.14285714285714285,Nonpositive predictor pressure in stage 1,4,0.00414144,,,,,,,,,
+0.261,0.17,Nonpositive predictor pressure in stage 1,4,0.00427494,,,,,,,,,
+0.261,0.19,Nonpositive predictor pressure in stage 1,19,0.0189798,,,,,,,,,
+0.261,0.16,Nonpositive predictor pressure in stage 1,4,0.00422993,,,,,,,,,
+0.261,0.14285714285714285,Nonpositive predictor pressure in stage 1,4,0.00416664,,,,,,,,,
+0.262,0.17,Nonpositive predictor pressure in stage 1,4,0.00428686,,,,,,,,,
+0.262,0.19,Nonpositive predictor pressure in stage 1,8,0.00853892,,,,,,,,,
+0.262,0.16,Nonpositive predictor pressure in stage 1,4,0.00424187,,,,,,,,,
+0.262,0.14285714285714285,Nonpositive predictor pressure in stage 1,4,0.00417924,,,,,,,,,
+0.263,0.17,Nonpositive predictor pressure in stage 1,4,0.00429878,,,,,,,,,
+0.263,0.19,Nonpositive predictor pressure in stage 1,8,0.00856181,,,,,,,,,
+0.263,0.16,Nonpositive predictor pressure in stage 1,4,0.00425381,,,,,,,,,
+0.263,0.14285714285714285,Nonpositive predictor pressure in stage 1,4,0.00419185,,,,,,,,,
+0.264,0.17,Nonpositive predictor pressure in stage 1,4,0.00431071,,,,,,,,,
+0.264,0.19,Nonpositive predictor pressure in stage 1,8,0.00858569,,,,,,,,,
+0.264,0.16,Nonpositive predictor pressure in stage 1,4,0.00426575,,,,,,,,,
+0.264,0.14285714285714285,Nonpositive predictor pressure in stage 1,4,0.00420446,,,,,,,,,
+0.265,0.17,Nonpositive predictor pressure in stage 1,4,0.00432263,,,,,,,,,
+0.265,0.19,Nonpositive predictor pressure in stage 1,8,0.00861032,,,,,,,,,
+0.265,0.16,Nonpositive predictor pressure in stage 1,4,0.0042777,,,,,,,,,
+0.265,0.14285714285714285,Nonpositive predictor pressure in stage 1,4,0.00421708,,,,,,,,,

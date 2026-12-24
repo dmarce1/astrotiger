@@ -388,3 +388,29 @@ if(BUILD_TESTING)
     gtest_discover_tests(${target} PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   endforeach()
 endif()
+
+# Standalone collocated hydro experiment. No modal transform library required.
+add_executable(nodal_sod EXCLUDE_FROM_ALL benchmark/nodal_sod.cpp)
+target_include_directories(nodal_sod PRIVATE include)
+add_executable(nodal_bounds EXCLUDE_FROM_ALL benchmark/nodal_bounds.cpp)
+target_include_directories(nodal_bounds PRIVATE include)
+add_executable(nodal_bounds_cfl EXCLUDE_FROM_ALL benchmark/nodal_bounds_cfl.cpp)
+target_include_directories(nodal_bounds_cfl PRIVATE include)
+add_executable(nodal_ader_samples EXCLUDE_FROM_ALL benchmark/nodal_ader_samples.cpp)
+target_include_directories(nodal_ader_samples PRIVATE include)
+if(BUILD_TESTING)
+  add_executable(nodal_tests tests/test_nodal_hydro.cpp)
+  target_include_directories(nodal_tests PRIVATE include)
+  target_link_libraries(nodal_tests PRIVATE GTest::gtest_main)
+  # Compare scalar and vector arithmetic without compiler-dependent fusion.
+  target_compile_options(nodal_tests PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-ffp-contract=off>)
+  gtest_discover_tests(nodal_tests DISCOVERY_MODE PRE_TEST)
+endif()
+
+foreach(target nodal_comparison modal_cfl)
+  add_executable(${target} EXCLUDE_FROM_ALL benchmark/${target}.cpp)
+  target_compile_options(${target} PRIVATE ${CXX_FLAGS})
+  target_link_libraries(${target} PRIVATE dg_transforms HPX::hpx grid_io
+    ${ASTROTIGER_STACKTRACE_LIBRARY})
+endforeach()
