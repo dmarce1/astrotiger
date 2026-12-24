@@ -502,6 +502,38 @@ TEST(NodalHydro, SimdHllcPreservesStationaryElementContacts) {
     }
 }
 
+namespace {
+void checkStationarySubcellContacts(auto &grid) {
+    auto const initial = [](auto const &, size_t i) {
+        auto u = initSodShockTube<double, 2>({0});
+        u.setDensity((i / 36 + i % 36) % 2 ? 0.25 : 1.0);
+        return u;
+    };
+    grid.initialize(initial);
+    ASSERT_GT(grid.advance(1, 0.06), 0);
+    for (size_t i = 0; i < grid.state().size(); ++i) {
+        auto const expected = initial(std::array<double, 2>{}, i);
+        for (int f = 0; f < 5; ++f) {
+            EXPECT_NEAR(grid.state()[i][f], expected[f], 2.e-14);
+        }
+    }
+    EXPECT_EQ(grid.statistics().limited, 0u);
+}
+
+}    // namespace
+
+TEST(NodalHydro, SimdHllcPreservesStationarySubcellContacts) {
+    nodal::SimdHydro<2, 4, nodal::DensityBounds::sensor, RiemannSolver::hllc> grid(
+        9, RiemannSolver::hllc, nodal::Integrator::ssprk104);
+    checkStationarySubcellContacts(grid);
+}
+
+TEST(NodalHydro, SubcycledHllcPreservesStationarySubcellContacts) {
+    nodal::SimdHydro<2, 4, nodal::DensityBounds::cubic, RiemannSolver::hllc> grid(
+        9, RiemannSolver::hllc, nodal::Integrator::ader, 3);
+    checkStationarySubcellContacts(grid);
+}
+
 TEST(NodalHydro, SimdRk10RejectsThenConservesPositiveShock) {
     for (auto const flux : {RiemannSolver::llf, RiemannSolver::hllc}) {
         nodal::SimdHydro<2, 4> grid(9, flux, nodal::Integrator::ssprk104);

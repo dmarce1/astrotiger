@@ -107,7 +107,8 @@ int main(int argc, char **argv) try {
                                   0.8;
     double const firstCfl = argc > 7 ? number<double>(argv[7]) : cfl;
     bool const simd = name == "fct_simd" || name == "fct_simd_hllc" || name == "fct_simd_rk10" ||
-        name == "fct_simd_hllc_rk10" || name == "fct_simd_ader" || name == "fct_simd_hllc_ader";
+        name == "fct_simd_hllc_rk10" || name == "fct_simd_ader" || name == "fct_simd_hllc_ader" ||
+        name == "fct_simd_all_hllc_rk10";
     if (argc > 8 || !(firstCfl > 0 && firstCfl <= 1) || nodes < 1 || nodes > 4 || dimensions < 1 ||
         dimensions > 2 || cells < 1 || !(time > 0 && time <= 0.08) || !(cfl > 0 && cfl <= 1) ||
         (name != "limited" && name != "sensor" && name != "dg" && name != "fv" && name != "fct" &&
@@ -125,8 +126,14 @@ int main(int argc, char **argv) try {
             auto const rk = name.ends_with("ader") ? nodal::Integrator::ader :
                 name.ends_with("rk10")             ? nodal::Integrator::ssprk104 :
                                                      nodal::Integrator::ssprk3;
-            nodal::SimdHydro<D, N> grid(cells, flux, rk);
-            run<D, N>(grid, cells, name, time, cfl, firstCfl);
+            if (name == "fct_simd_all_hllc_rk10") {
+                nodal::SimdHydro<D, N, nodal::DensityBounds::sensor, RiemannSolver::hllc> grid(
+                    cells, flux, rk);
+                run<D, N>(grid, cells, name, time, cfl, firstCfl);
+            } else {
+                nodal::SimdHydro<D, N> grid(cells, flux, rk);
+                run<D, N>(grid, cells, name, time, cfl, firstCfl);
+            }
         } else {
             nodal::Hydro<D, N> grid(cells, method);
             run<D, N>(grid, cells, name, time, cfl, firstCfl);
@@ -157,7 +164,8 @@ int main(int argc, char **argv) try {
 } catch (std::invalid_argument const &error) {
     std::cerr << error.what()
               << "\nUsage: nodal_sod [nodes 1-4] [elements/axis] "
-                 "[limited|sensor|fv|dg|fct|fct_simd[_hllc][_rk10|_ader]] [dimensions 1-2] [time "
+                 "[limited|sensor|fv|dg|fct|fct_simd[_hllc][_rk10|_ader]|fct_simd_all_hllc_rk10] "
+                 "[dimensions 1-2] [time "
                  "(0,0.08]] [CFL (0,1]] "
                  "[first CFL (0,1]]\nFCT uses forward Euler element CFL (full step 6x for rk10). "
                  "Other methods use a subcell fraction.\n";

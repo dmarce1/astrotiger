@@ -203,7 +203,7 @@ namespace detail {
     }
 
     // At a constrained node limit positive and negative antidiffusive
-    // increments separately, using the unmodified LLF predictor throughout.
+    // increments separately, using the frozen FV predictor throughout.
     template <typename V = double>
     struct DensityBudget {
         using Mask = decltype(V(0) > 0.0);
@@ -255,11 +255,20 @@ namespace detail {
         return lo;
     }
 
-    template <int D, int N, DensityBounds policy = DensityBounds::sensor>
+    template <int D, int N, DensityBounds policy = DensityBounds::sensor,
+        RiemannSolver internal = RiemannSolver::llf>
     struct FluxCorrection {
         static constexpr bool useCurvature =
             policy == DensityBounds::curvature || policy == DensityBounds::cubic;
         static_assert(!useCurvature || N == 4);
+        static_assert(internal == RiemannSolver::llf || internal == RiemannSolver::hllc);
+
+        template <typename V>
+        static State<D, V> lowFlux(State<D, V> const &left, State<D, V> const &right, int axis) {
+            using Face = EulerState<V, D, internal>;
+            return solveRiemannProblem(Face(left), Face(right), axis);
+        }
+
         static constexpr int kNodes = ipow(N, D);
         static constexpr int kInternalFaces = D * (kNodes / N) * (N - 1);
 
@@ -274,7 +283,7 @@ namespace detail {
         }
 
         // Only the N^D nodes in this element exchange antidiffusive flux.
-        // Recompute internal LLF fluxes to avoid a grid-sized flux buffer.
+        // Recompute internal FV fluxes to avoid a grid-sized flux buffer.
         template <bool storedDifferences = false, bool interval = false, typename V,
             typename TimeFlux = std::nullptr_t>
         static V apply(auto const &input, auto const &predicted, auto const &bounds,
@@ -288,7 +297,7 @@ namespace detail {
             } else {
                 trial.interfaces += kInternalFaces;
             }
-            // Constant elements have identical DG and LLF internal fluxes.
+            // Constant elements have identical DG and FV internal fluxes.
             auto const constant = [&](int i) {
                 for (int f = 0; f < Gas::kFields; ++f) {
                     if (!sx::all_of(input(i)[f] == input(0)[f])) {
@@ -327,8 +336,10 @@ namespace detail {
                     std::array<V, N> speed;
                     for (int k = 0; k < N; ++k) {
                         physical[k] = node(k).flux(axis);
-                        auto const waves = node(k).eigenvalues(axis);
-                        speed[k] = max(-waves.lower(), waves.upper());
+                        if constexpr (internal == RiemannSolver::llf) {
+                            auto const waves = node(k).eigenvalues(axis);
+                            speed[k] = max(-waves.lower(), waves.upper());
+                        }
                     }
                     auto const high = [&] {
                         if constexpr (std::is_same_v<TimeFlux, std::nullptr_t>) {
@@ -344,9 +355,14 @@ namespace detail {
                         }
                     }();
                     for (int k = 0; k < N - 1; ++k) {
-                        auto const low = 0.5 *
-                            (physical[k] + physical[k + 1] -
-                                max(speed[k], speed[k + 1]) * (node(k + 1) - node(k)));
+                        auto const low = [&]() -> Gas {
+                            if constexpr (internal == RiemannSolver::hllc) {
+                                return lowFlux(node(k), node(k + 1), axis);
+                            } else {
+                                return 0.5 * (physical[k] + physical[k + 1] -
+                                    max(speed[k], speed[k + 1]) * (node(k + 1) - node(k)));
+                            }
+                        }();
                         flux[edge + k] = high[k] - low;
                     }
                 }

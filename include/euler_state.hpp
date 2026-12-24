@@ -263,7 +263,11 @@ public:
             where(!contact, den) = kOne;
             T sStar = (pR - pL + qL * vL - qR * vR) / den;
             where(!contact, sStar) = kZero;
-            T const pLR = kHalf * (pR + pL + qL * (sStar - vL) + qR * (sStar - vR));
+            // Both jump relations give the same pressure. Use the side on which
+            // rounding the contact speed produces the smaller pressure error.
+            // Averaging can bury the dilute pressure in a dense-side cancellation.
+            T pLR = pL + qL * (sStar - vL);
+            where(-qL > qR, pLR) = pR + qR * (sStar - vR);
             auto const useStar =
                 contact && sL < sStar && sStar < sR && pLR > kZero && isfinite(pLR);
             auto const useRight = sR <= kZero || signbit(sStar);
