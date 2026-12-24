@@ -1,14 +1,14 @@
 # Where the 49³ bow shock loses symmetry
 
-The [P1 DG sphere experiment](bow_shock_dg.md) has an order-dependent corner limiter. It introduces a small, reproducible difference between mirror partners even under uniform initial conditions. The HLLC **normal** pressure-ratio test magnifies that difference once the shock nearly stops moving. The transverse detector agreed on both sides throughout the interval studied.
+The [original P1 DG sphere results](results/bow_shock_dg_before/bow_shock_dg.csv) used an order-dependent corner limiter. It introduced a small, reproducible difference between mirror partners even under uniform initial conditions. The HLLC **normal** pressure-ratio test magnified that difference once the shock nearly stopped moving. The transverse detector agreed on both sides throughout the interval studied.
 
-**Recommendation.** Compute the bound for each failing corner on [0, 1] and take the minimum over corners. This fixes the measured source of asymmetry without modifying HLLC. A gradual flux transition also reduced amplification in short replays. Its effects on other shock and contact problems remain untested.
+**Follow-up.** The [four-mesh rerun](bow_shock_dg.md) now computes the bound for each failing corner on [0, 1] and takes the minimum over corners. A gradual flux transition also reduced amplification in short replays. Its effects on other shock and contact problems remain untested.
 
 ![Reflection history and replays from the same state](results/bow_shock_symmetry.png)
 
 ## How the difference starts
 
-In [the benchmark limiter](bow_shock_dg.cpp#L209-L237), each failing corner gets 16 bisections. The upper endpoint is the previous corner's scale θ. If that scale already works at the next corner, every midpoint passes. The algorithm still multiplies θ by 65535/65536. Mirroring permutes the Gauss lanes used to enumerate the corners, so two reflected cells can leave the limiter with different slopes. The limiter preserves the means. The next flux evaluation converts the slope discrepancy into a density difference.
+In the benchmark at `21524ff`, each failing corner got 16 bisections with the previous corner's scale θ as the upper endpoint. If that scale already works at the next corner, every midpoint passes. The original algorithm still multiplies θ by 65535/65536. Mirroring permutes the Gauss lanes used to enumerate the corners, so two reflected cells can leave the limiter with different slopes. The limiter preserves the means. The next flux evaluation converts the slope discrepancy into a density difference.
 
 - In the uniform run the relative density mirror RMS in the 15° nose cone went from 2.26 × 10⁻¹⁴ after step 167 to 3.32 × 10⁻¹⁰ after step 168. At t = 1 it was 1.15 × 10⁻⁸.
 - Replaying from step 140 with the four angular corner visits reversed changed the t = 1 density field by 1.62 × 10⁻⁸ in relative L² over that cone. Reflecting the reversed result in both angles reduced that difference to 2.47 × 10⁻¹³. The asymmetry follows the visit order.
@@ -46,7 +46,7 @@ Both initial conditions used the unmodified shock-controlled flux throughout. �
 
 With independent corner searches, the uniform error stayed below 2.65 × 10⁻¹⁴ at every completed step. The seeded error stayed below 3.19 × 10⁻⁹ from t = 7.75 through 16. The shock standoff changed by less than 3 × 10⁻⁸ R in either comparison at t = 16. The pressure width stayed at 1.491 cells and angular roughness stayed at 0.000438 to the precision shown. The first-cell pressure still undershoots the analytic stagnation value by 5.87%.
 
-This diagnosis applies to 49³ with the benchmark's specific limiter. It does not establish whether similar effects occur at other resolutions or in the application's nodal solver. The standard benchmark and production sources are unchanged.
+This diagnosis applies to 49³ with the benchmark's specific limiter. It does not establish whether similar effects occur in the application's nodal solver. The [corrected limiter](bow_shock_dg.cpp#L209-L239) retains the production HLLC flux unchanged.
 
 ## Reproduction
 

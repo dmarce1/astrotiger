@@ -51,7 +51,8 @@ def cases(dg):
 
 
 def verify_dg(path, key):
-    """Constant state and smooth entropy advection with exact exterior states."""
+    """Check reflected corners, constant flow and smooth entropy advection."""
+    subprocess.run(["./bow", "--check-corners"], cwd=path, check=True)
     rows = []
     for mode, amplitude, sizes in [("wave", 0, [11]), ("wave", .05, [9, 17, 33]),
                                    ("limited", .05, [9, 17, 33])]:
@@ -251,6 +252,55 @@ def angular_maps(slices, path):
     plt.close(fig)
 
 
+def plot_limiter_effect(histories, path):
+    """Compare like-for-like seeded runs, at the same times on every mesh."""
+    def series(rows):
+        curves = {(key, n): [] for key in VERSIONS for n in SIZES}
+        for row in rows:
+            n = int(row["n"])
+            if float(row["noise"]) == 1e-6 and int(row["steps"]) == 64*n:
+                curves[row["solver"], n].append((float(row["time"]), float(row["mirror_rms"])))
+        return {k: np.array(v).T for k, v in curves.items()}
+
+    archive = HERE / "results" / "bow_shock_dg_before" / "bow_shock_dg_history.csv"
+    with archive.open() as stream:
+        before = series(csv.DictReader(stream))
+    after = series(histories)
+    fig, panels = plt.subplots(2, len(SIZES), sharex=True, sharey=True, figsize=(14, 7.4))
+    fig.subplots_adjust(left=.094, right=.967, top=.765, bottom=.125, hspace=.27, wspace=.13)
+    fig.text(.045, .925, "Bow shock symmetry before and after the corner fix",
+             fontsize=21, weight="bold")
+    fig.text(.045, .868, "Mach 20   /   P1 DG + SSPRK2   /   Seeded runs",
+             color="#475f71", fontsize=12)
+    lines = []
+    for i, key in enumerate(VERSIONS):
+        fig.text(.024, .622 - .36*i, NAMES[key], rotation=90, va="center", ha="center",
+                 color=COLORS[key], weight="bold")
+        for j, n in enumerate(SIZES):
+            ax = panels[i, j]
+            t, corrected = after[key, n]
+            t0, original = before[key, n]
+            np.testing.assert_array_equal(t, t0)
+            assert corrected[0] == original[0]
+            line, = ax.semilogy(t, corrected, color=COLORS[key], lw=2.2)
+            prior, = ax.semilogy(t, original, color="#586674", lw=1.55, ls="--")
+            ax.set(xlim=(0, 16), ylim=(1e-11, 4e-3), xticks=[0, 4, 8, 12, 16],
+                   yticks=[1e-10, 1e-8, 1e-6, 1e-4])
+            ax.grid(axis="y", color="#dce3e9", linewidth=.8)
+            ax.set_axisbelow(True)
+            if i == 0:
+                ax.set_title(f"{n}³ cells", weight="bold", pad=9)
+            if j == 0:
+                ax.set_ylabel("Relative mirror RMS")
+                lines.append(line)
+    fig.legend([prior, *lines], ["Previous limiter", "Corrected · original HLLC",
+                               "Corrected · shock control"], ncol=3, frameon=False,
+               loc="center right", bbox_to_anchor=(.973, .876), fontsize=11)
+    fig.text(.53, .042, "Flow time  t U∞/R", ha="center", fontsize=12)
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
 def summarize(root, output, dg):
     output.mkdir(parents=True, exist_ok=True)
     name = "bow_shock_dg" if dg else "bow_shock"
@@ -281,6 +331,7 @@ def summarize(root, output, dg):
     plot(pair, output / f"{name}.png", dg)  # Finest seeded run in CASES
     if dg:
         angular_maps(slices, output / f"{name}_angles.png")
+        plot_limiter_effect(histories, output / f"{name}_limiter.png")
         checks = []
         for key in VERSIONS:
             with (root / key / "checks.csv").open() as stream:

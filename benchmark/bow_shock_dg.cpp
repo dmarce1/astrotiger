@@ -221,7 +221,9 @@ inline int limit(
                     State diff;
                     for (int f = 0; f < 6; ++f)
                         diff[f] = v[f][q] - u[0][f];
-                    double low = 0, high = theta;
+                    // Use the same bisection interval for every corner. Reusing theta
+                    // as the upper bound makes the result depend on the lane order.
+                    double low = 0, high = 1;
                     for (int j = 0; j < 16; ++j) {
                         double const t = 0.5 * (low + high);
                         if (admissible(u[0] + t * diff))
@@ -229,13 +231,32 @@ inline int limit(
                         else
                             high = t;
                     }
-                    theta = low;
+                    theta = std::min(theta, low);
                 }
     }
     if (theta < 1)
         for (int d = 1; d < 4; ++d)
             u[d] = theta * u[d];
     return theta < 1;
+}
+
+// Reflect a tracer profile with two failing corners. The strict bounds on
+// the common slope scale are 1/2 and 2/3, encountered in opposite orders.
+void checkCorners() {
+    for (double sign : {-1., 1.}) {
+        Poly u{};
+        u[0][3] = u[0][4] = u[0][5] = 1;
+        u[1][5] = sign * 0.25;
+        u[2][5] = 0.75;
+        u[3][5] = 1;
+        auto const original = u;
+        limit(u, Column{}, Layer{}, {}, true);
+        // The largest admissible point on the 16-step bisection grid.
+        constexpr double scale = 32767. / 65536;
+        for (int m = 0; m < 4; ++m)
+            if (u[m] != (m == 0 ? 1. : scale) * original[m])
+                throw std::runtime_error("incorrect reflected corner bound");
+    }
 }
 
 using Grid = std::vector<Poly>;
@@ -546,8 +567,13 @@ public:
 };
 }    // namespace
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--check-corners") {
+        checkCorners();
+        return 0;
+    }
     if (argc < 6 || argc > 7) {
-        std::cerr << "Usage: dg N flow_times amplitude prefix steps_per_N [wave|limited]\n";
+        std::cerr << "Usage: dg N flow_times amplitude prefix steps_per_N [wave|limited]\n"
+                     "       dg --check-corners\n";
         return 1;
     }
     int const n = std::stoi(argv[1]), rate = std::stoi(argv[5]);
