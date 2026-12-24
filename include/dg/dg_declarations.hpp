@@ -319,6 +319,8 @@ struct DgModalKernels {
     }
 
     // Unroll the short face loops so the compiler can fold the mode offsets.
+    // Each stride-sized block of a full face skips N - 1 more blocks in the
+    // volume. Once at its first mode, the line advances by stride per mode.
     // Trace reads forward and lift reads backward to protect the shared prefix.
     [[gnu::always_inline]] static inline void trace(
         dg::Face face, Modes const& input, std::span<T, Lines::count> output) {
@@ -330,7 +332,8 @@ struct DgModalKernels {
 #pragma GCC unroll 10
             for (int j = 0; j < Lines::count; ++j) {
                 constexpr int stride = ipow(N, D - 1 - axis);
-                int const first = Lines::template index<axis>(j, 0);
+                int const first = Lines::full ? j + (j / stride) * (N - 1) * stride :
+                                                Lines::template index<axis>(j, 0);
                 T value = input[first];
                 for (int k = 1; k < Lines::length(axis, j); ++k) {
                     int const index =
@@ -356,14 +359,19 @@ struct DgModalKernels {
             constexpr int sign = dg::face2sign(f);
 #pragma GCC unroll 10
             for (int j = Lines::count - 1; j >= 0; --j) {
+                constexpr int stride = ipow(N, D - 1 - axis);
+                int const first = Lines::full ? j + (j / stride) * (N - 1) * stride :
+                                                Lines::template index<axis>(j, 0);
+                T* const line = output.data() + first;
                 T const value = input[j];
                 for (int k = 0; k < N; ++k) {
                     if (k >= Lines::length(axis, j)) {
                         break;
                     }
                     auto const factor = dg_detail::Scalar<T>(k + 0.5);
-                    output[Lines::template index<axis>(j, k)] =
-                        (k % 2 && sign < 0 ? -factor : factor) * value;
+                    T& target =
+                        Lines::full ? line[k * stride] : output[Lines::template index<axis>(j, k)];
+                    target = (k % 2 && sign < 0 ? -factor : factor) * value;
                 }
             }
         });

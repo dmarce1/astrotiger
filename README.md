@@ -997,6 +997,99 @@ quadrature. With `new tensor`, the benchmark also times both collocation
 rules, including the projected weak derivative on each axis.
 The final optional argument selects `total` (default) or `tensor`.
 
+### Three face kernels on MrCharlie, 2026-12-24
+
+All three separate-output targets took less time in every one of 12
+paired runs. The [paired measurements](benchmark/results/dg_three_faces_targets_mrcharlie.csv)
+use three builds, twice in each execution order. Times are medians in
+ns per cell. Changes are relative to the starting templates at `ca3af4c`.
+
+| Layout | Degree | Operator | Earlier | Starting | Revised | Change | Faster runs |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Total | 1 | Trace, face 0 | 0.1460 | 0.2030 | 0.1460 | −28.08% | 12/12 |
+| Tensor | 1 | Lift, face 5 | 0.3475 | 0.6500 | 0.3470 | −46.62% | 12/12 |
+| Tensor | 2 | Trace, face 5 | 0.7800 | 0.8670 | 0.7805 | −9.98% | 12/12 |
+
+The earlier reference (`before_regression`) is the build before the
+fixed-stride trace change below for the two degree-one cases. For
+degree two it is the build before the separate-face Lobatto change.
+The starting and revised builds are labeled `original` and `tuned`.
+The degree-two tensor trace median was 0.0005 ns per cell above the
+earlier reference. The separate four-pass tensor comparison measured
+0.7800 ns per cell for the revised build.
+
+Trace and lift both walk lines normal to the face, following
+[Kronbichler and Kormann, p. 5](https://arxiv.org/pdf/1711.03590#page=5).
+For a full line with stride `s = N^(D - 1 - axis)`, each complete
+block of `s` face entries skips another `N - 1` blocks in the volume.
+This gives the starting index `j + floor(j / s) * (N - 1) * s`.
+Mode `k` is `k * s` entries farther along. Compact lines still use the
+graded index table. Trace reads forward and lift reads backward to keep
+shared storage safe. There are no new buffers or degree specializations.
+
+#### Comparison with generated and previous kernels
+
+The [624 medians](benchmark/results/dg_three_faces_medians_mrcharlie.csv)
+cover the same cases as the preceding study. All 200 total-degree
+comparisons with generated code at `dcbde74` remained faster, including
+all 96 individual trace and lift comparisons. The smallest lead was
+4.41% for degree-one separate Gauss derivative analysis on axis 2
+(0.4770 vs 0.4990 ns per cell).
+
+| Degree | [Separate wins](benchmark/results/dg_three_faces_separate_mrcharlie.csv) | [In-place wins](benchmark/results/dg_three_faces_in_place_mrcharlie.csv) | Total |
+| ---: | ---: | ---: | ---: |
+| 0 | 21/21 | 20/20 | 41/41 |
+| 1 | 27/27 | 26/26 | 53/53 |
+| 2 | 27/27 | 26/26 | 53/53 |
+| 3 | 27/27 | 26/26 | 53/53 |
+
+Relative to the starting templates, 80 of the 200 cases improved, 41
+tied and 79 took longer. The 13 increases above 5% are listed below.
+Timing changes in unchanged operators reflect the sensitivity of these
+short loops to the surrounding compiled code.
+
+| Placement | Degree | Operator | Generated | Starting | Revised | Change |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| Separate | 0 | Trace, each of six faces | 0.2430 | 0.0410 | 0.0810 | +97.56% |
+| Separate | 0 | Lift, face 3 | 0.2030 | 0.1010 | 0.1220 | +20.79% |
+| Separate | 1 | Legendre to Taylor | 0.7850 | 0.3030 | 0.3950 | +30.36% |
+| Separate | 1 | Taylor to Legendre | 1.7290 | 0.3030 | 0.3470 | +14.52% |
+| Separate | 2 | Lift, face 1 | 0.7910 | 0.6565 | 0.6905 | +5.18% |
+| In place | 1 | Trace, face 2 | 0.6140 | 0.3940 | 0.4200 | +6.60% |
+| In place | 1 | Trace, face 3 | 0.6185 | 0.4025 | 0.4250 | +5.59% |
+| In place | 1 | Lift, face 2 | 0.6490 | 0.4655 | 0.4890 | +5.05% |
+
+The 16 additional total-degree subcell cases and the
+[408 tensor cases](benchmark/results/dg_three_faces_tensor_mrcharlie.csv)
+have no generated counterparts. Of the tensor cases, 168 improved,
+28 tied and 212 took longer. At degree one, separate tensor trace on
+face 5 increased from 0.2490 to 0.4460 ns per cell (+79.12%). The
+largest absolute increase was in-place degree-one tensor Gauss to
+subcell conversion, from 3.9685 to 5.3105 ns per cell (+33.82%).
+
+#### Verification
+
+The unchanged benchmark ran on CPU 17 of MrCharlie's Xeon Gold 5118
+with GCC 13.3, Release, `-march=native -ffp-contract=off`, 3D native
+eight-lane SIMD double and seven samples per pass. The total-degree
+comparison used six passes in balanced order with a second cycle for
+degree-one separate output, degree-two separate basic kernels and
+degree-three basic kernels in both placements. Each tensor build ran
+twice in each ordering. No compiler overlap was detected during the
+final measurements.
+
+Before integration, both machines passed 823 Release tests and 525 DG,
+basis and Lobatto tests under ASan and UBSan. On MrCharlie, 1,985,904
+SIMD float and double values matched the starting templates byte for
+byte across dimensions and orders 1–4, both layouts and both placements.
+All 1,392 coefficient checksums matched.
+
+The [64 × 64 order-3 Sod step](benchmark/results/dg_three_faces_step_mrcharlie.csv)
+ran 60 times per build on one HPX worker. Medians were 10.4813 ms
+generated, 9.3637 ms starting and 9.3765 ms revised (+0.14% vs starting).
+All 122,880 coefficients matched the starting templates byte for byte.
+The maximum absolute difference from generated code was 2.28e-16 or less.
+
 ### Face trace and lift on MrCharlie, 2026-12-24
 
 The trace loop computes the first volume index once per line. A full
