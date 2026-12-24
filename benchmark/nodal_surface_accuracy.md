@@ -1,5 +1,7 @@
 # Accuracy of the rotating stellar surface
 
+> This report records the earlier implementation at `1e7c7a0`. Use that revision to reproduce this study. See [moving surface refinement](nodal_motion.md) for the follow-up with conservative transport and a moving background.
+
 **MrCharlie · Three-dimensional Euler–Poisson · HLLC and LLF internal subcell fluxes**
 
 **Keep the shared-face damping. The translating surface remains the weak point.** With the new treatment the global density increment converged at p = 1.10 with HLLC and 1.21 with LLF. Its contribution from the surface band barely changed, with fitted p = 0.05 and 0.09. At 24³, the finest common successful translation, LLF had 18.4% less global increment error and 15.0% less surface error. HLLC failed the standard 32³ translation. LLF finished that test but failed a smaller-step control at 24³.
