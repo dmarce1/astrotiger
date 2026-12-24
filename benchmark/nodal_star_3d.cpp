@@ -841,6 +841,8 @@ struct Run {
     Mesh &m;
     bool hllc, balanced, allFV;
     bool conserveMomentum = false, neighborHeat = false, conserveAngular = false;
+    // Single-change controls for the standalone surface accuracy study.
+    bool surfacePenalty = true, effectiveLift = true;
     State const *reference = nullptr;
     V spin{};
     std::vector<unsigned char> modelSurface;
@@ -966,7 +968,7 @@ struct Run {
                 // Both adjacent elements use the same oriented face flux.
                 auto face = [&](U const &v, U const &w, int cell, int left, int right) {
                     U f = riemann(v, w, a, true);
-                    if (!subtract && reference && cell >= 0 && modelSurface[b] &&
+                    if (!subtract && reference && surfacePenalty && cell >= 0 && modelSurface[b] &&
                         modelSurface[cell]) {
                         auto const &q = reference->u[left];
                         if (q[rho]) {
@@ -1048,7 +1050,8 @@ struct Run {
                         // h_wet - (Psi_dry - Psi_wet) = C - Psi_dry <= 0.
                         // The physical pressure source and energy flux still
                         // use the original gravitational potential.
-                        if (reference && bool(reference->u[i][rho]) != bool(reference->u[k][rho])) {
+                        if (reference && effectiveLift &&
+                            bool(reference->u[i][rho]) != bool(reference->u[k][rho])) {
                             double const rise = (state.phi[k] - state.phi[i]) -
                                 .5 *
                                     (norm2(cross(spin, m.geo[k].x)) -
