@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include "dg/dg_transforms.hpp"
+#include "hllc_adc.hpp"
 #include "nodal_ader.hpp"
 #include "nodal_hydro.hpp"
 #include "nodal_simd.hpp"
@@ -29,6 +30,94 @@ State gas(double rho, double v = 0, double p = 1) {
     u.setEnergy(internal + 0.5 * rho * v * v);
     u.setTau(State::entropyTracer(internal));
     return u;
+}
+
+TEST(NodalHydro, AdcUsesBothSidesOfEachTransverseStencil) {
+    HllcAdc<> sensor;
+    std::array<double, 25> pressure;
+    pressure.fill(1);
+    pressure[4] = 2;
+    pressure[21] = 4;
+    sensor.detect(5, pressure.size(), pressure, nullptr);
+    EXPECT_EQ(sensor.face<double>(0, 1, 1).omega, 1.0 / 64);
+    EXPECT_EQ(sensor.face<double>(1, 1, -1).omega, 1.0 / 64);
+    EXPECT_EQ(sensor.face<double>(0, 1, 0).omega, 1);
+    EXPECT_EQ(sensor.face<double>(0, 0, 1).omega, 1.0 / 8);
+    EXPECT_EQ(sensor.face<double>(5, 0, -1).omega, 1.0 / 8);
+    using Pack = std::experimental::fixed_size_simd<double, 4>;
+    for (int axis : {0, 1}) {
+        for (int side : {-1, 0, 1}) {
+            for (size_t start : {0, 1, 20, 21}) {
+                auto const packed = sensor.face<Pack>(start, axis, side);
+                for (size_t i = 0; i < Pack::size(); ++i) {
+                    EXPECT_EQ(packed.omega[i], sensor.face<double>(start + i, axis, side).omega);
+                }
+            }
+        }
+    }
+    pressure.fill(2);
+    sensor.detect(5, pressure.size(), pressure, nullptr);
+    EXPECT_EQ(sensor.face<double>(0, 1).omega, 1);
+}
+
+TEST(NodalHydro, AdcOnlyBlendsMassAndShearMomentum) {
+    using Gas = EulerStateHLLC<double, 2>;
+    for (int axis : {0, 1}) {
+        auto const makeState = [axis](double rho) {
+            Gas u;
+            u.setDensity(rho);
+            u.setMomentum(1 - axis, 0.5 * rho);
+            u.setEnergy(Gas::kInverseGammaMinusOne + 0.125 * rho);
+            u.setTau(rho);
+            return u;
+        };
+        auto const left = makeState(1);
+        auto const right = makeState(4);
+        auto const hllc = solveRiemannProblem(left, right, axis);
+        auto const hlle = solveRiemannProblem(left, right, axis, true);
+        ASSERT_NE(hllc.getDensity(), hlle.getDensity());
+        ASSERT_NE(hllc.getEnergy(), hlle.getEnergy());
+        for (double const weight : {0.0, 0.25, 1.0}) {
+            auto const f = solveRiemannProblem(left, right, axis, AdcWeight<double>{weight});
+            for (int i = 0; i < Gas::kFields; ++i) {
+                double const expected = i == 2 || i == 1 - axis ?
+                    hlle[i] + weight * (hllc[i] - hlle[i]) : hllc[i];
+                EXPECT_NEAR(f[i], expected, 1e-14);
+            }
+        }
+    }
+}
+
+TEST(NodalHydro, AdcMatchesScalarWithMixedLanes) {
+    using Pack = std::experimental::fixed_size_simd<double, 4>;
+    using Gas = EulerStateHLLC<double, 2>;
+    EulerStateHLLC<Pack, 2> left, right;
+    Pack const weights([](size_t i) { return 0.25 * (i + (i == 3)); });
+    std::array<Gas, 4> expected;
+    for (size_t i = 0; i < 4; ++i) {
+        auto const makeState = [](double rho, double v, double p) {
+            Gas u;
+            u.setDensity(rho);
+            u.setMomentum(0, rho * v);
+            u.setMomentum(1, 0.5 * rho);
+            u.setEnergy(p * Gas::kInverseGammaMinusOne + (0.125 + 0.5 * v * v) * rho);
+            u.setTau(1);
+            return u;
+        };
+        auto const l = makeState(1, i == 1 ? -5 : 0, 1);
+        auto const r = makeState(0.5, i == 1 ? 5 : -0.2, 0.5);
+        for (int f = 0; f < Gas::kFields; ++f) {
+            left[f][i] = l[f];
+            right[f][i] = r[f];
+        }
+        expected[i] = solveRiemannProblem(l, r, 0, AdcWeight<double>{weights[i]});
+    }
+    auto const result = solveRiemannProblem(left, right, 0, AdcWeight<Pack>{weights});
+    for (size_t i = 0; i < 4; ++i) {
+        for (int f = 0; f < Gas::kFields; ++f) {
+            EXPECT_NEAR(result[f][i], expected[i][f], 1e-13);
+        }
+    }
 }
 
 TEST(NodalHydro, SharedLowFluxMatchesEulerRiemannSolver) {
@@ -502,11 +591,11 @@ TEST(NodalHydro, SimdHllcPreservesStationaryElementContacts) {
     }
 }
 
-template <RiemannSolver subcell>
+template <RiemannSolver subcell, typename ShockControl = TransverseShocks<2>>
 void checkTransverseContact() {
     constexpr size_t cells = 9;
     constexpr size_t width = 2 * cells;
-    using Grid = nodal::SimdHydro<2, 2, nodal::DensityBounds::sensor, subcell>;
+    using Grid = nodal::SimdHydro<2, 2, nodal::DensityBounds::sensor, subcell, ShockControl>;
     using RK = nodal::Integrator;
     using Correction = nodal::AderCorrection;
     for (int axis : {0, 1}) {
@@ -551,6 +640,10 @@ void checkTransverseContact() {
         run(RK::ader, 2, Correction::fullStep);
         run(RK::ader, 2, Correction::substep);
     }
+}
+
+TEST(NodalHydro, AdcConservesAcrossPeriodicSeams) {
+    checkTransverseContact<RiemannSolver::llf, HllcAdc<>>();
 }
 
 TEST(NodalHydro, HllcDiffusesTransverseContactOnlyAtCompression) {

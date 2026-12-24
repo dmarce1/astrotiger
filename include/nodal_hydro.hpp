@@ -266,9 +266,9 @@ namespace detail {
         template <typename V>
         using ShockMasks = std::array<decltype(V{} < V{}), D>;
 
-        template <typename V>
+        template <typename V, typename Masks = ShockMasks<V>>
         static State<D, V> lowFlux(State<D, V> const &left, State<D, V> const &right, int axis,
-            ShockMasks<V> const &shocks = {}) {
+            Masks const &shocks = {}) {
             using Face = EulerState<V, D, internal>;
             return solveRiemannProblem(Face(left), Face(right), axis, shocks[axis]);
         }
@@ -289,11 +289,11 @@ namespace detail {
         // Only the N^D nodes in this element exchange antidiffusive flux.
         // Recompute internal FV fluxes to avoid a grid-sized flux buffer.
         template <bool storedDifferences = false, bool interval = false, typename V,
-            typename TimeFlux = std::nullptr_t>
+            typename TimeFlux = std::nullptr_t, typename Masks = ShockMasks<V>>
         static V apply(auto const &input, auto const &predicted, auto const &bounds,
             std::array<double, N> const &scale, std::array<State<D, V>, kNodes> &delta,
             Statistics &trial, double relativeCap, TimeFlux timeFlux = nullptr,
-            ShockMasks<V> const &shocks = {}) {
+            Masks const &shocks = {}) {
             using std::max;
             using std::min;
             using Gas = State<D, V>;

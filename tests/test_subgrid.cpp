@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <iterator>
 #include <limits>
+#include <ratio>
 #include <stdexcept>
 #include <type_traits>
 
@@ -11,6 +12,7 @@
 #include <hpx/hpx_init.hpp>
 
 #include "gravity.hpp"
+#include "hllc_adc.hpp"
 #include "hyper_subgrid.hpp"
 #include "radiation_state.hpp"
 #include "runge_kutta.hpp"
@@ -53,7 +55,8 @@ TEST(Subgrid, CellCentersSpanTheDomain) {
 
 // Stationary normal shock adapted from Simon & Mandal (2018), section 5.
 // An even number of rows supports the undiluted odd-even mode.
-TEST(Subgrid, HllcDampsPerturbationsAlongStrongShocks) {
+template <typename ShockControl>
+void checkHllcShock() {
     constexpr int width = 12;
     using Gas = EulerStateHLLC<double, 2>;
     constexpr double gamma = Gas::kGamma;
@@ -62,7 +65,8 @@ TEST(Subgrid, HllcDampsPerturbationsAlongStrongShocks) {
         double const downstreamSpeed = (gamma - 1 + 2 / (mach * mach)) / (gamma + 1);
         for (int axis : {0, 1}) {
             SCOPED_TRACE(testing::Message() << "Mach " << mach << ", axis " << axis);
-            HyperSubgrid<double, 2, width, 1, Rk1Stage1<double>, EulerStateHLLC> grid;
+            HyperSubgrid<double, 2, width, 1, Rk1Stage1<double>, EulerStateHLLC,
+                Degree::total, void, ShockControl> grid;
             grid.initialize([&](auto const& x) {
                 int const i = int(width * x[axis]);
                 int const j = int(width * x[1 - axis]);
@@ -102,6 +106,14 @@ TEST(Subgrid, HllcDampsPerturbationsAlongStrongShocks) {
             }
         }
     }
+}
+
+TEST(Subgrid, HllcDampsPerturbationsAlongStrongShocks) {
+    checkHllcShock<TransverseShocks<2>>();
+}
+
+TEST(Subgrid, HllcAdcWideDampsPerturbationsAlongStrongShocks) {
+    checkHllcShock<HllcAdc<double, std::ratio<1, 4>, true>>();
 }
 
 template <int dimensions, int order, typename T = double, Degree degree = Degree::total>

@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <experimental/simd>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <valarray>
 
@@ -25,7 +26,7 @@ enum class AderCorrection { fullStep, substep };
 // Storage order is [element row][local node][field][element in row].
 // Neighbors off the end of a periodic row need one wrapped lane.
 template <int D, int N, DensityBounds policy = DensityBounds::sensor,
-    RiemannSolver internal = RiemannSolver::llf>
+    RiemannSolver internal = RiemannSolver::llf, typename ShockControl = TransverseShocks<D>>
 class SimdHydro : private detail::Mesh<D, N> {
     static_assert(D >= 1 && D <= 3 && N >= 1 && N <= 4);
     using Mesh = detail::Mesh<D, N>;
@@ -307,7 +308,7 @@ private:
     int fvSubsteps_;
     bool interval_, paired_, stream_;
     Grid state_, stage_, predicted_, anchor_;
-    TransverseShocks<D> shocks_;
+    ShockControl shocks_;
     // Positive faces hold N time samples, or just two half-step averages.
     std::array<Grid, D> surfaces_;
     std::array<double, N> weights_{};
@@ -469,7 +470,7 @@ private:
     }
 
     // Use the pressure of the Lobatto-weighted mean, as in the modal solver.
-    // All time samples of one ADER step must see the same flags at a face.
+    // All time samples of one ADER step share the same face controls.
     void detectShocks(Grid const &input) {
         if (D == 1 || (surface_ != RiemannSolver::hllc && internal != RiemannSolver::hllc)) {
             return;
@@ -498,8 +499,10 @@ private:
             }
             V const irho = 1.0 / mean.getDensity();
             cell_simd::store(scratch, p.cell, mean.getPressure(irho));
-            for (int d = 0; d < D; ++d) {
-                cell_simd::store(scratch, (d + 1) * count + p.cell, mean[d] * irho);
+            if constexpr (std::is_same_v<ShockControl, TransverseShocks<D>>) {
+                for (int d = 0; d < D; ++d) {
+                    cell_simd::store(scratch, (d + 1) * count + p.cell, mean[d] * irho);
+                }
             }
         });
         shocks_.detect(
@@ -508,7 +511,7 @@ private:
 
     template <typename V>
     auto faceShocks(Position const &p, int side) const {
-        typename Correction::template ShockMasks<V> mask{};
+        std::array<decltype(shocks_.template face<V>(p.cell, 0)), D> mask{};
         if (D > 1 && (side == 0 ? internal : surface_) == RiemannSolver::hllc) {
             for (int d = 0; d < D; ++d) {
                 mask[d] = shocks_.template face<V>(p.cell, d, side);
@@ -520,7 +523,7 @@ private:
     // The FV predictor and DG update share their element boundary flux.
     template <typename V>
     Gas<V> surfaceFlux(
-        Gas<V> const &left, Gas<V> const &right, int axis, decltype(V{} < V{}) const &shock) const {
+        Gas<V> const &left, Gas<V> const &right, int axis, auto const &shock) const {
         if (surface_ == RiemannSolver::hllc) {
             using Face = EulerStateHLLC<V, D>;
             return solveRiemannProblem(Face(left), Face(right), axis, shock);
