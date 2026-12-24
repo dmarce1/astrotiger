@@ -591,9 +591,10 @@ TEST(NodalHydro, SimdAderAdvectsSmoothContact) {
     EXPECT_LT(fine, medium / 8);
 }
 
-TEST(NodalHydro, SimdAderConservesPositiveTiltedShockAcrossTail) {
+template <nodal::DensityBounds policy>
+void checkAderShock() {
     constexpr int cells = 9;
-    nodal::SimdHydro<2, 4> grid(cells, RiemannSolver::hllc, nodal::Integrator::ader);
+    nodal::SimdHydro<2, 4, policy> grid(cells, RiemannSolver::hllc, nodal::Integrator::ader);
     grid.initialize([](auto const &, size_t i) {
         constexpr size_t width = 4 * cells;
         return initSodShockTube<double, 2>(
@@ -616,6 +617,14 @@ TEST(NodalHydro, SimdAderConservesPositiveTiltedShockAcrossTail) {
         ASSERT_GT(u.energyResidual(1 / u.getDensity()), 0);
         ASSERT_GT(u.getTau(), 0);
     }
+}
+
+TEST(NodalHydro, SimdAderConservesPositiveTiltedShockAcrossTail) {
+    checkAderShock<nodal::DensityBounds::sensor>();
+}
+
+TEST(NodalHydro, SimdAderCubicConservesPositiveTiltedShockAcrossTail) {
+    checkAderShock<nodal::DensityBounds::cubic>();
 }
 
 }    // namespace
