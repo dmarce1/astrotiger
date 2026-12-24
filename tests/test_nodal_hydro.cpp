@@ -592,10 +592,11 @@ TEST(NodalHydro, SimdAderAdvectsSmoothContact) {
 }
 
 template <nodal::DensityBounds policy>
-void checkAderShock(int substeps = 1) {
+void checkAderShock(int substeps = 1,
+    nodal::AderCorrection correction = nodal::AderCorrection::fullStep) {
     constexpr int cells = 9;
     nodal::SimdHydro<2, 4, policy> grid(
-        cells, RiemannSolver::hllc, nodal::Integrator::ader, substeps);
+        cells, RiemannSolver::hllc, nodal::Integrator::ader, substeps, correction);
     grid.initialize([](auto const &, size_t i) {
         constexpr size_t width = 4 * cells;
         return initSodShockTube<double, 2>(
@@ -631,6 +632,7 @@ TEST(NodalHydro, SimdAderCubicConservesPositiveTiltedShockAcrossTail) {
 TEST(NodalHydro, SubcycledAderConservesPositiveTiltedShockAcrossTail) {
     for (int m : {2, 3, 8}) {
         checkAderShock<nodal::DensityBounds::cubic>(m);
+        checkAderShock<nodal::DensityBounds::cubic>(m, nodal::AderCorrection::substep);
     }
 }
 
@@ -656,13 +658,71 @@ TEST(NodalHydro, SubcycledReferenceCancelsWhenCorrectionIsUnlimited) {
     }
 }
 
-TEST(NodalHydro, SubcycledReferencePreservesSmoothAderTimeAverage) {
+TEST(NodalHydro, AderIntervalAveragesIntegrateFluxPolynomials) {
+    using Predictor = nodal::detail::AderPredictor<1, 4>;
+    for (int m : {1, 2, 3, 5, 12}) {
+        std::array<double, 4> sum{};
+        for (int s = 0; s < m; ++s) {
+            auto const row = Predictor::intervalWeights(s, m);
+            double const x = (2.0 * s + 1) / m - 1;
+            double const d2 = 1.0 / (m * m);
+            std::array<double, 4> const exact{1, x, x * x + d2 / 3, x * (x * x + d2)};
+            std::array<double, 4> integral{};
+            for (int i = 0; i < 4; ++i) {
+                sum[i] += row[i] / m;
+                double term = row[i];
+                for (int k = 0; k < 4; ++k) {
+                    integral[k] += term;
+                    term *= Predictor::Time::nodes[i];
+                }
+            }
+            for (int k = 0; k < 4; ++k) {
+                EXPECT_NEAR(integral[k], exact[k], 2.e-15);
+            }
+        }
+        for (int i = 0; i < 4; ++i) {
+            EXPECT_NEAR(sum[i], Predictor::weights[i], 2.e-15);
+        }
+    }
+}
+
+TEST(NodalHydro, AderSubstepCorrectionPreservesElementMeansAtShock) {
+    using Grid = nodal::SimdHydro<1, 4, nodal::DensityBounds::cubic>;
+    auto const initial = [](auto const &, size_t i) {
+        return i < 17 ? gas(1, 0.1) : gas(0.125, 0, 0.1);
+    };
+    Grid one(9, RiemannSolver::hllc, nodal::Integrator::ader);
+    Grid split(9, RiemannSolver::hllc, nodal::Integrator::ader, 5,
+        nodal::AderCorrection::substep);
+    one.initialize(initial);
+    split.initialize(initial);
+    double const dt = one.advance(1, 0.08);
+    EXPECT_DOUBLE_EQ(split.advance(1, 0.08), dt);
+    EXPECT_EQ(split.statistics().interfaces, 5 * one.statistics().interfaces);
+    EXPECT_GT(split.statistics().limited, 0u);
+    double change = 0;
+    for (size_t j = 0; j < 9; ++j) {
+        State diff{};
+        for (int k = 0; k < 4; ++k) {
+            size_t const i = j * 4 + k;
+            auto const delta = split.state()[i] - one.state()[i];
+            diff += Grid::DG::weights[k] * delta;
+            change += std::abs(delta.getDensity());
+        }
+        for (int f = 0; f < State::kFields; ++f) {
+            EXPECT_NEAR(diff[f], 0, 1.e-13);
+        }
+    }
+    EXPECT_GT(change, 1.e-7);
+}
+
+void checkSmoothAderAverage(int m, nodal::AderCorrection correction) {
     using Grid = nodal::SimdHydro<1, 4, nodal::DensityBounds::cubic>;
     auto const initial = [](auto const &x, size_t) {
         return gas(1 + 0.1 * std::sin(2 * std::numbers::pi * x[0]), 1);
     };
     Grid single(32, RiemannSolver::hllc, nodal::Integrator::ader);
-    Grid split(32, RiemannSolver::hllc, nodal::Integrator::ader, 3);
+    Grid split(32, RiemannSolver::hllc, nodal::Integrator::ader, m, correction);
     single.initialize(initial);
     split.initialize(initial);
     for (int n = 0; n < 4; ++n) {
@@ -678,12 +738,23 @@ TEST(NodalHydro, SubcycledReferencePreservesSmoothAderTimeAverage) {
     }
 }
 
-TEST(NodalHydro, SubcycledAderRejectsInvalidReferenceAtomically) {
+TEST(NodalHydro, SubcycledReferencePreservesSmoothAderTimeAverage) {
+    checkSmoothAderAverage(3, nodal::AderCorrection::fullStep);
+    for (int m : {1, 2, 3, 5, 12}) {
+        checkSmoothAderAverage(m, nodal::AderCorrection::substep);
+    }
+}
+
+void checkRejectedAderStep(nodal::AderCorrection correction) {
     using Grid = nodal::SimdHydro<1, 4, nodal::DensityBounds::cubic>;
     EXPECT_THROW(Grid(9, RiemannSolver::hllc, nodal::Integrator::ader, 0), std::invalid_argument);
     EXPECT_THROW(
         Grid(9, RiemannSolver::hllc, nodal::Integrator::ssprk104, 2), std::invalid_argument);
-    Grid grid(9, RiemannSolver::hllc, nodal::Integrator::ader, 12);
+    EXPECT_THROW(Grid(9, RiemannSolver::hllc, nodal::Integrator::ssprk104, 1,
+                     nodal::AderCorrection::substep),
+        std::invalid_argument);
+    int const m = correction == nodal::AderCorrection::substep ? 8 : 12;
+    Grid grid(9, RiemannSolver::hllc, nodal::Integrator::ader, m, correction);
     auto const initial = [](auto const &, size_t i) {
         return gas(i / 4 < 5 ? 1.0 : 0.125, 0, i / 4 < 5 ? 1.0 : 0.1);
     };
@@ -702,6 +773,11 @@ TEST(NodalHydro, SubcycledAderRejectsInvalidReferenceAtomically) {
         EXPECT_EQ(grid.state()[i], initial(std::array<double, 1>{}, i));
     }
     EXPECT_GT(grid.advance(1, 0.05), 0);
+}
+
+TEST(NodalHydro, SubcycledAderRejectsInvalidReferenceAtomically) {
+    checkRejectedAderStep(nodal::AderCorrection::fullStep);
+    checkRejectedAderStep(nodal::AderCorrection::substep);
 }
 
 }    // namespace
