@@ -34,7 +34,7 @@ Relative mirror RMS compares each density with its two transverse reflections in
 
 **49³.** With shock control, the previous peak of 1.17 × 10⁻⁴ at t = 13 disappeared. The largest sample after initialization was 1.16 × 10⁻⁷ at t = 0.25. The final error was about 31,400 times smaller. With original HLLC, the peak grew from 2.17 × 10⁻⁵ to 2.73 × 10⁻⁵ even though the final error fell.
 
-**61³.** With shock control, the limiter change reduced the peak from 1.27 × 10⁻⁴ at t = 2.75 to 4.39 × 10⁻⁵ at t = 10. With the corrected limiter, the peak was 34.6 times smaller with shock control than with original HLLC. At t = 16, the two layers bracketing the shock midpoint (1.195 R and 1.215 R) accounted for 99.56% of the controlled run’s squared mirror difference. Inside 1.14 R the relative RMS was 1.47 × 10⁻⁶. The cause of the remaining asymmetry is unresolved.
+**61³.** With shock control, the limiter change reduced the peak from 1.27 × 10⁻⁴ at t = 2.75 to 4.39 × 10⁻⁵ at t = 10. With the corrected limiter, the peak was 34.6 times smaller with shock control than with original HLLC. At t = 16, the two layers bracketing the shock midpoint (1.195 R and 1.215 R) accounted for 99.56% of the controlled run’s squared mirror difference. Inside 1.14 R the relative RMS was 1.47 × 10⁻⁶. The [61³ follow-up](bow_shock_61.md) traced this residual to repeated switching at the normal pressure-ratio cutoff. Starting a diagnostic radial blend at t = 12 reduced the final mirror RMS to 1.28 × 10⁻⁸.
 
 ## Pressure and shock structure
 
