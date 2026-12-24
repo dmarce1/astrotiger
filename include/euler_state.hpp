@@ -193,6 +193,18 @@ struct EulerState : public std::array<T, 3 + dimensions> {
         return flux(d1, getMomentum(d1) * irho, p);
     }
 
+    // Reuse one thermodynamic recovery for the physical flux and the
+    // spectral radius needed by local Lax-Friedrichs.
+    EulerState fluxAndSpeed(int axis, T &speed) const {
+        using std::abs;
+        using std::sqrt;
+        T const irho = kOne / getDensity();
+        T const p = getPressure(irho);
+        T const v = getMomentum(axis) * irho;
+        speed = abs(v) + sqrt(kGamma * p * irho);
+        return flux(axis, v, p);
+    }
+
 private:
     EulerState flux(int d1, T const& u, T const& p) const {
         EulerState F;

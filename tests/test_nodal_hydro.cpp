@@ -512,7 +512,7 @@ void checkTransverseContact() {
     for (int axis : {0, 1}) {
         auto const run = [&](RK rk, int steps, Correction correction) {
             Grid grid(cells, RiemannSolver::hllc, rk, steps, correction);
-            grid.initialize([axis](auto const &, size_t i) {
+            grid.initialize([axis, cells](auto const &, size_t i) {
                 std::array<size_t, 2> const cell{i / width / 2, i % width / 2};
                 // Both the shock and the transverse contact cross periodic seams.
                 bool const hot = cell[axis] < 4;
@@ -588,6 +588,41 @@ TEST(NodalHydro, SubcycledHllcPreservesStationarySubcellContacts) {
     nodal::SimdHydro<2, 4, nodal::DensityBounds::cubic, RiemannSolver::hllc> grid(
         9, RiemannSolver::hllc, nodal::Integrator::ader, 3);
     checkStationarySubcellContacts(grid);
+}
+
+TEST(NodalHydro, Rk10SharesFluxesAcrossPeriodicScratchRows) {
+    using Grid = nodal::SimdHydro<2, 4, nodal::DensityBounds::cubic>;
+    // A power-of-two refinement keeps dt/h identical on both grids.
+    // A five-row tile fits in scratch, while 20 rows force repeated
+    // wraparound and exercise both native SIMD packs and a scalar tail.
+    constexpr int cells = 5, copies = 4;
+    constexpr size_t width = 4 * cells, tiledWidth = copies * width;
+    auto const local = [](size_t i) {
+        return (i / tiledWidth % width) * width + i % width;
+    };
+    auto const initial = [](size_t i) {
+        size_t const phase = (i / width + 2 * (i % width)) % width;
+        return initSodShockTube<double, 2>({phase < width / 2 ? 0.0 : 0.5});
+    };
+    for (auto const flux : {RiemannSolver::llf, RiemannSolver::hllc}) {
+        Grid small(cells, flux, nodal::Integrator::ssprk104);
+        Grid tiled(copies * cells, flux, nodal::Integrator::ssprk104);
+        small.initialize([&](auto const &, size_t i) { return initial(i); });
+        tiled.initialize([&](auto const &, size_t i) { return initial(local(i)); });
+        for (int step = 0; step < 3; ++step) {
+            double const dt = small.advance(1, 0.06);
+            EXPECT_NEAR(dt, copies * tiled.advance(1, 0.06), 1.e-14);
+            for (size_t i = 0; i < tiled.state().size(); ++i) {
+                auto const a = small.state()[local(i)];
+                auto const b = tiled.state()[i];
+                for (int f = 0; f < Grid::State::kFields; ++f) {
+                    ASSERT_NEAR(a[f], b[f], 2.e-12) << step << " " << i << " " << f;
+                }
+            }
+        }
+        EXPECT_EQ(tiled.statistics().interfaces, copies * copies * small.statistics().interfaces);
+        EXPECT_GT(tiled.statistics().limited, 0u);
+    }
 }
 
 TEST(NodalHydro, SimdRk10RejectsThenConservesPositiveShock) {

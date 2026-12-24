@@ -40,10 +40,16 @@ class SimdHydro : private detail::Mesh<D, N> {
     // In 2D Q3, two half-step averages fit in one grid of exterior fluxes
     // and three grids of interior fluxes (the last three time slices).
     static constexpr bool canPair = D == 2 && N == 4;
-    static constexpr size_t liveRows = 5;
+    static constexpr size_t aderRows = 5;
+    static constexpr size_t rkRows = 3;
+    static constexpr bool canStream = D == 2 && N == 4 && internal == RiemannSolver::llf;
+
+    size_t rkScratchSize() const {
+        return std::min(cells_, 2 * rkRows) * cells_ * nodes * fields;
+    }
 
     size_t scratchSize() const {
-        return paired_ ? std::min(cells_, 2 * liveRows) * cells_ * nodes * fields : state_.size();
+        return paired_ ? std::min(cells_, 2 * aderRows) * cells_ * nodes * fields : state_.size();
     }
 
     template <typename V>
@@ -67,14 +73,18 @@ public:
       , fvSubsteps_(fvSubsteps)
       , interval_(correction == AderCorrection::substep && fvSubsteps > 1)
       , paired_(canPair && interval_ && fvSubsteps == 2)
+      , stream_(canStream && integrator == Integrator::ssprk104)
       , state_(ipow(width_, D) * fields)
       , stage_(state_.size())
-      , predicted_(scratchSize())
+      , predicted_(stream_ ? std::max(rkScratchSize(), (D + 1) * box_.volume()) : scratchSize())
       , anchor_(integrator == Integrator::ssprk104 || interval_ ? scratchSize() : 0) {
         if (correction == AderCorrection::substep && integrator != Integrator::ader) {
             throw std::invalid_argument("Substep correction requires ADER");
         }
-        if (paired_) {
+        if (stream_) {
+            time_[0].resize(rkScratchSize());
+            time_[1].resize(rkScratchSize());
+        } else if (paired_) {
             surfaces_[0].resize(scratchSize());
         } else if (interval_) {
             for (auto &axis : surfaces_) {
@@ -187,6 +197,12 @@ public:
             for (int stage = 1; stage <= stageCount(); ++stage) {
                 auto const &input = stage == 1 ? state_ : stage_;
                 detectShocks(input);
+                if constexpr (canStream) {
+                    if (stream_) {
+                        rkStage(input, substep, scale, stage, trial);
+                        continue;
+                    }
+                }
                 update<false>(input, substep, scale, stage, trial);
             }
         }
@@ -201,7 +217,7 @@ private:
     template <bool paired = false>
     void spaceTime(Rows const &rows, double dt, Statistics &trial) {
         forEachSimd<double>(rows, [&]<typename V>(auto const &point) {
-            auto const p = position<paired>(point);
+            auto const p = position<paired ? aderRows : 0>(point);
             auto const q = Ader::template predict<V>(
                 loadElement<V>(state_, p.state), dt / h(), trial.predictorFallbacks);
             for (int t = 0; t < N; ++t) {
@@ -222,14 +238,14 @@ private:
         auto const row = [&](size_t y) { return Rows({y, 0}, {y + 1, cells_}); };
         auto const fv = [&](size_t y, int stage) {
             forEachSimd<double>(row(y), [&]<typename V>(auto const &point) {
-                predict<V, true, true, true>(
-                    stage == 1 ? state_ : stage_, position<true>(point), dt * 0.5, stage, trial);
+                predict<V, true, true, true>(stage == 1 ? state_ : stage_,
+                    position<aderRows>(point), dt * 0.5, stage, trial);
             });
         };
         auto const limit = [&](size_t y, int stage) {
             forEachSimd<double>(row(y), [&]<typename V>(auto const &point) {
                 correct<V, true, true>(
-                    stage == 1 ? state_ : stage_, position<true>(point), scale, stage, trial);
+                    stage == 1 ? state_ : stage_, position<aderRows>(point), scale, stage, trial);
             });
         };
         // Each pass trails its producer by one row. The second FV pass
@@ -289,13 +305,14 @@ private:
     RiemannSolver surface_;
     Integrator integrator_;
     int fvSubsteps_;
-    bool interval_, paired_;
+    bool interval_, paired_, stream_;
     Grid state_, stage_, predicted_, anchor_;
     TransverseShocks<D> shocks_;
     // Positive faces hold N time samples, or just two half-step averages.
     std::array<Grid, D> surfaces_;
     std::array<double, N> weights_{};
-    // The first time slice lives in stage_ or anchor_.
+    // ADER's first time slice lives in stage_ or anchor_. Streaming RK
+    // uses the first two scratch arrays for internal and exterior fluxes.
     std::array<Grid, N - 1> time_;
     Statistics statistics_;
 
@@ -317,31 +334,30 @@ private:
         std::array<size_t, D> left, right;
     };
 
-    // Keep rows 0 through 4 for the seam, including the density that
-    // row 3 needs from row 4. The other five slots rotate. Time samples
-    // can replace the final corrections from five rows earlier. The FV
-    // densities live one pass longer, until the next row has used them.
+    // Retain the first rows for the periodic seam and rotate the rest.
+    // ADER needs five of each, while a single RK stage needs three.
+    template <size_t rows>
     static size_t scratchRow(size_t y) {
-        return y < liveRows ? y : liveRows + y % liveRows;
+        return y < rows ? y : rows + y % rows;
     }
 
-    template <bool paired = false>
+    template <size_t rows = 0>
     Position position(typename Box<D, size_t>::Point const &point) const {
         Position p;
         p.cell = box_.flatten(point);
         p.x = point.back();
         p.state = (p.cell - p.x) * (nodes * fields) + p.x;
         p.base = p.state;
-        if constexpr (paired) {
-            p.base = scratchRow(point[0]) * cells_ * nodes * fields + p.x;
+        if constexpr (rows != 0) {
+            p.base = scratchRow<rows>(point[0]) * cells_ * nodes * fields + p.x;
         }
         size_t stride = 1;
         for (int d = D - 1; d >= 0; --d) {
-            if constexpr (paired) {
+            if constexpr (rows != 0) {
                 if (d == 0) {
                     size_t const y = point[0];
-                    p.left[0] = scratchRow(y ? y - 1 : cells_ - 1) * stride + p.x;
-                    p.right[0] = scratchRow(y + 1 < cells_ ? y + 1 : 0) * stride + p.x;
+                    p.left[0] = scratchRow<rows>(y ? y - 1 : cells_ - 1) * stride + p.x;
+                    p.right[0] = scratchRow<rows>(y + 1 < cells_ ? y + 1 : 0) * stride + p.x;
                     break;
                 }
             }
@@ -486,8 +502,8 @@ private:
                 cell_simd::store(scratch, (d + 1) * count + p.cell, mean[d] * irho);
             }
         });
-        shocks_.detect(cells_, count, scratch,
-            [&](size_t i, int d) { return scratch[(d + 1) * count + i]; });
+        shocks_.detect(
+            cells_, count, scratch, [&](size_t i, int d) { return scratch[(d + 1) * count + i]; });
     }
 
     template <typename V>
@@ -503,8 +519,8 @@ private:
 
     // The FV predictor and DG update share their element boundary flux.
     template <typename V>
-    Gas<V> surfaceFlux(Gas<V> const &left, Gas<V> const &right, int axis,
-        decltype(V{} < V{}) const &shock) const {
+    Gas<V> surfaceFlux(
+        Gas<V> const &left, Gas<V> const &right, int axis, decltype(V{} < V{}) const &shock) const {
         if (surface_ == RiemannSolver::hllc) {
             using Face = EulerStateHLLC<V, D>;
             return solveRiemannProblem(Face(left), Face(right), axis, shock);
@@ -532,7 +548,7 @@ private:
     template <bool paired = false>
     void cacheSurfaces(Rows const &rows) {
         forEachSimd<double>(rows, [&]<typename V>(auto const &point) {
-            auto const p = position<paired>(point);
+            auto const p = position<paired ? aderRows : 0>(point);
             auto const shocks = faceShocks<V>(p, 1);
             int face = 0;
             Correction::forEachLine([&](int axis, int start, int stride) {
@@ -599,6 +615,115 @@ private:
         });
         for (int i = 0; i < 2 * edges; ++i) {
             write(time_[i / nodes], base + (i % nodes) * fields * cells_, high[i]);
+        }
+    }
+
+    // A 2D Q3 element has 24 interior faces and 8 positive boundary points.
+    // Store its 24 DG minus FV fluxes first, then its 8 shared boundary
+    // fluxes. Two 16-node scratch arrays suffice for all directions.
+    static constexpr int firstSurface = Correction::kInternalFaces - nodes;
+
+    template <typename V>
+    void rkSurfaces(Grid const &input, Position const &state, Position const &scratch) {
+        static_assert(firstSurface + D * nodes / N == nodes);
+        auto const plus = faceShocks<V>(state, 1);
+        int face = firstSurface;
+        Correction::forEachLine([&](int axis, int start, int stride) {
+            int const end = start + (N - 1) * stride;
+            auto const left = read<V>(input, state.base + end * fields * cells_);
+            Gas<V> right;
+            for (int f = 0; f < fields; ++f) {
+                right[f] = adjacent<V>(input, state, axis, 1, start, f);
+            }
+            write(time_[1], scratch.base + face++ * fields * cells_,
+                surfaceFlux(left, right, axis, plus[axis]));
+        });
+    }
+
+    template <typename V>
+    void rkPredict(Grid const &input, Position const &p, double dt, int stage, Statistics &trial) {
+        using std::max;
+        auto const u = loadElement<V>(input, p.state);
+        Element<V> rate{};
+        int face = firstSurface, edge = 0;
+        Correction::forEachLine([&](int axis, int start, int stride) {
+            std::array<Gas<V>, N> physical;
+            std::array<V, N> speed;
+            for (int k = 0; k < N; ++k) {
+                auto const &node = u[start + k * stride];
+                physical[k] = node.fluxAndSpeed(axis, speed[k]);
+            }
+            auto const high = detail::dgFluxes<D, N>(physical);
+            Gas<V> left;
+            for (int f = 0; f < fields; ++f) {
+                left[f] = adjacent<V>(time_[1], p, axis, -1, face, f);
+            }
+            for (int k = 0; k < N; ++k) {
+                int const i = start + k * stride;
+                Gas<V> right;
+                if (k + 1 < N) {
+                    right = 0.5 *
+                        (physical[k] + physical[k + 1] -
+                            max(speed[k], speed[k + 1]) * (u[i + stride] - u[i]));
+                    write(time_[edge / nodes], p.base + (edge % nodes) * fields * cells_,
+                        high[k] - right);
+                    ++edge;
+                } else {
+                    right = read<V>(time_[1], p.base + face * fields * cells_);
+                }
+                rate[i] += (2 / (h() * DG::weights[k])) * (left - right);
+                left = right;
+            }
+            ++face;
+        });
+        using std::min;
+        V minP(trial.minPredictorPressure);
+        for (int i = 0; i < nodes; ++i) {
+            Gas<V> const low = u[i] + dt * rate[i];
+            minP = min(minP, detail::checkPredictor(low, stage));
+            write(predicted_, p.base + i * fields * cells_, low);
+        }
+        trial.minPredictorPressure = detail::minimum(minP);
+    }
+
+    void rkStage(Grid const &input, double dt, std::array<double, N> const &scale, int stage,
+        Statistics &trial)
+        requires(canStream)
+    {
+        auto const row = [&](size_t y) { return Rows({y, 0}, {y + 1, cells_}); };
+        auto const predictRow = [&](size_t y) {
+            forEachSimd<double>(row(y), [&]<typename V>(auto const &point) {
+                rkPredict<V>(input, position<rkRows>(point), dt, stage, trial);
+            });
+        };
+        auto const limitRow = [&](size_t y) {
+            forEachSimd<double>(row(y), [&]<typename V>(auto const &point) {
+                correct<V, false, true>(input, position<rkRows>(point), scale, stage, trial);
+            });
+        };
+        // Row zero needs the last row's positive flux. Delay its prediction
+        // and the corrections of rows 0, 1 and the last row. Each other
+        // correction can overwrite its input after both neighboring rows
+        // have supplied their FV densities. The first three rows stay live
+        // because row 1 needs the predicted density of row 2 at the seam.
+        for (size_t y = 0; y < cells_; ++y) {
+            forEachSimd<double>(row(y), [&]<typename V>(auto const &point) {
+                rkSurfaces<V>(input, position(point), position<rkRows>(point));
+            });
+            if (y >= 1) {
+                predictRow(y);
+            }
+            if (y >= 3) {
+                limitRow(y - 1);
+            }
+        }
+        predictRow(0);
+        limitRow(0);
+        if (cells_ > 1) {
+            limitRow(1);
+        }
+        if (cells_ > 2) {
+            limitRow(cells_ - 1);
         }
     }
 
@@ -706,8 +831,8 @@ private:
                     for (int f = 0; f < fields; ++f) {
                         neighbor[f] = adjacent<V>(slice, p, axis, 1, start, f);
                     }
-                    return surfaceFlux(read<V>(slice, p.base + end * fields * cells_),
-                        neighbor, axis, shocks[axis]);
+                    return surfaceFlux(read<V>(slice, p.base + end * fields * cells_), neighbor,
+                        axis, shocks[axis]);
                 });
                 write(predicted_, p.base + face++ * fields * cells_, average);
             });
