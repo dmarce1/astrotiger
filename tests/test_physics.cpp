@@ -316,6 +316,69 @@ TEST(Euler, HllcBoundsBothAcousticConesAtNormalShock) {
     EXPECT_NEAR(flux.getDensity(), 2 / (2 + std::sqrt(3.0)), 1e-14);
 }
 
+TEST(Euler, HllcBlendsCompleteNormalShockFlux) {
+    using Line = EulerStateHLLC<double, 1>;
+    using Gas = EulerStateHLLC<double, 2>;
+    using Hll = EulerStateHLL<double, 2>;
+    // Unit densities and normal velocities (1,0) give sound speeds (1,sqrt(Q)).
+    // The widened bounds (-sqrt(Q),2) coincide with HLL for these states.
+    for (int i = -2; i <= 2; ++i) {
+        double const ratio = 2 + 0.01 * i;
+        double const weight = 0.5 + 0.25 * i;
+        Gas left({0.5, 1, 1, 1.525, 1});
+        Gas const right({0.5, 0, 1, 0.9 * ratio + 0.125, 2});
+        // Lift unmodified 1D HLLC into a flow with tangential velocity 0.5.
+        auto const line = solveRiemannProblem(
+            Line({1, 1, 1.4, 1}), Line({0, 1, 0.9 * ratio, 2}), 0);
+        double const mass = line.getDensity();
+        Gas const off({0.5 * mass, line.getMomentum(0), mass, line.getEnergy() + 0.125 * mass,
+            line.getTau()});
+        auto const on = solveRiemannProblem(Hll(left), Hll(right), 1);
+        auto const flux = solveRiemannProblem(left, right, 1);
+        left.setMomentum(1, -1);
+        auto const mirror = solveRiemannProblem(right, left, 1);
+        for (int k = 0; k < Gas::fieldCount(); ++k) {
+            double const expected = (1 - weight) * off[k] + weight * on[k];
+            EXPECT_NEAR(flux[k], expected, 2e-13);
+            EXPECT_NEAR(mirror[k], k == 1 ? expected : -expected, 2e-13);
+        }
+    }
+}
+
+TEST(Euler, HllcNormalTransitionRespectsCompressionAndLaneMasks) {
+    using V = std::experimental::fixed_size_simd<double, 4>;
+    using Gas = EulerStateHLLC<double, 2>;
+    using Packed = EulerStateHLLC<V, 2>;
+    // A partial blend, a transversely flagged blend, an expansion and a stationary jump.
+    constexpr std::array<double, 4> speed{1, 1, -1, 0};
+    constexpr std::array<double, 4> ratio{1.99, 2, 2.01, 3};
+    Packed left, right;
+    std::array<Gas, 4> reference;
+    for (size_t i = 0; i < V::size(); ++i) {
+        Gas const l({speed[i], 0, 1, 0.9 + 0.5 * speed[i] * speed[i], 1});
+        Gas const r({0, 0, 1, 0.9 * ratio[i], 2});
+        for (int k = 0; k < Gas::fieldCount(); ++k) {
+            left[k][i] = l[k];
+            right[k][i] = r[k];
+        }
+        if (speed[i] > 0) {
+            reference[i] = solveRiemannProblem(l, r, 0, i == 1);
+        } else {
+            using Line = EulerStateHLLC<double, 1>;
+            auto const f = solveRiemannProblem(Line({speed[i], 1, l.getEnergy(), 1}),
+                Line({0, 1, r.getEnergy(), 2}), 0);
+            reference[i] = Gas({f[0], 0, f[1], f[2], f[3]});
+        }
+    }
+    V const lane([](auto i) { return int(i); });
+    auto const flux = solveRiemannProblem(left, right, 0, lane == 1.0);
+    for (size_t i = 0; i < V::size(); ++i) {
+        for (int k = 0; k < Gas::fieldCount(); ++k) {
+            EXPECT_NEAR(flux[k][i], reference[i][k], 2e-13);
+        }
+    }
+}
+
 TEST(Euler, HllcShockMaskIsLocalToEachLane) {
     using V = std::experimental::fixed_size_simd<double, 4>;
     using Gas = EulerStateHLLC<V, 2>;
