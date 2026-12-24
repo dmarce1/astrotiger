@@ -502,10 +502,11 @@ TEST(NodalHydro, SimdHllcPreservesStationaryElementContacts) {
     }
 }
 
-TEST(NodalHydro, HllcDiffusesTransverseContactOnlyAtCompression) {
+template <RiemannSolver subcell>
+void checkTransverseContact() {
     constexpr size_t cells = 9;
     constexpr size_t width = 2 * cells;
-    using Grid = nodal::SimdHydro<2, 2>;
+    using Grid = nodal::SimdHydro<2, 2, nodal::DensityBounds::sensor, subcell>;
     using RK = nodal::Integrator;
     using Correction = nodal::AderCorrection;
     for (int axis : {0, 1}) {
@@ -518,7 +519,7 @@ TEST(NodalHydro, HllcDiffusesTransverseContactOnlyAtCompression) {
                 double const rho = cell[1 - axis] == cells - 1 ? 0.5 : 1;
                 double const v = hot ? -1 : 0;
                 double const internal = (hot ? 4 : 1) * Grid::State::kInverseGammaMinusOne;
-                Grid::State u;
+                typename Grid::State u;
                 u.setDensity(rho);
                 u.setMomentum(axis, rho * v);
                 u.setEnergy(internal + 0.5 * rho * v * v);
@@ -550,6 +551,11 @@ TEST(NodalHydro, HllcDiffusesTransverseContactOnlyAtCompression) {
         run(RK::ader, 2, Correction::fullStep);
         run(RK::ader, 2, Correction::substep);
     }
+}
+
+TEST(NodalHydro, HllcDiffusesTransverseContactOnlyAtCompression) {
+    checkTransverseContact<RiemannSolver::llf>();
+    checkTransverseContact<RiemannSolver::hllc>();
 }
 
 namespace {

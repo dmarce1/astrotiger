@@ -295,6 +295,8 @@ TEST(Euler, HllcTransverseShockStencilWrapsAndResets) {
             size_t const last = (width - 1) * stride[a];
             EXPECT_EQ(shocks.face<double>(0, a), a != d);
             EXPECT_EQ(shocks.face<double>(last, a), a != d);
+            EXPECT_EQ(shocks.face<double>(0, a, 0), a != d);
+            EXPECT_FALSE(shocks.face<double>(last, a, 0));
             EXPECT_EQ(shocks.face<double>(0, a, -1), a != d);
             EXPECT_EQ(shocks.face<double>((width - 1) * stride[d], a), a != d);
             EXPECT_FALSE(shocks.face<double>(2 * stride[a], a));

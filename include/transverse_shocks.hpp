@@ -46,8 +46,8 @@ public:
         }
     }
 
-    // A face sees transverse jumps touching either adjacent cell. The
-    // normal jump across this face alone must not suppress its contact.
+    // An element face sees transverse jumps touching either adjacent cell.
+    // Internal subcell faces (side zero) use just their containing element.
     template <typename V>
     auto face(size_t cell, int axis, int side = 1) const {
         using Mask = decltype(V{} < V{});
@@ -57,12 +57,16 @@ public:
         size_t const stride = strides_[axis];
         size_t const span = width_ * stride;
         // Packs stay within a single row, so one remainder covers all lanes.
-        size_t const offset = cell % span;
+        size_t const offset = side == 0 ? 0 : cell % span;
         auto const marked = [&](size_t lane) {
             size_t const i = cell + lane;
-            size_t const j = side > 0 ? i + stride - (offset + lane >= span - stride ? span : 0) :
-                                        i + (offset + lane < stride ? span : 0) - stride;
-            return ((flags_[i] | flags_[j]) & ~(1u << axis)) != 0;
+            unsigned bits = flags_[i];
+            if (side > 0) {
+                bits |= flags_[i + stride - (offset + lane >= span - stride ? span : 0)];
+            } else if (side < 0) {
+                bits |= flags_[i + (offset + lane < stride ? span : 0) - stride];
+            }
+            return (bits & ~(1u << axis)) != 0;
         };
         if constexpr (std::experimental::is_simd_v<V>) {
             Mask mask(false);

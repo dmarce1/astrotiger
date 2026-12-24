@@ -353,7 +353,7 @@ private:
     // Recycle the predictor storage before its first write. All time samples
     // of one ADER step must see the same flags on both sides of a face.
     void detectShocks(Grid const &input) {
-        if (D == 1 || surface_ != RiemannSolver::hllc) {
+        if (D == 1 || (surface_ != RiemannSolver::hllc && internal != RiemannSolver::hllc)) {
             return;
         }
         static constexpr auto weights = [] {
@@ -387,8 +387,8 @@ private:
 
     template <typename V>
     auto faceShocks(Position const &p, int side) const {
-        std::array<decltype(V{} < V{}), D> mask{};
-        if constexpr (D > 1) {
+        typename Correction::template ShockMasks<V> mask{};
+        if (D > 1 && (side == 0 ? internal : surface_) == RiemannSolver::hllc) {
             for (int d = 0; d < D; ++d) {
                 mask[d] = shocks_.template face<V>(p.cell, d, side);
             }
@@ -444,6 +444,7 @@ private:
         auto const u = loadElement<V>(input, p.base);
         auto const minus = faceShocks<V>(p, -1);
         auto const plus = faceShocks<V>(p, 1);
+        auto const inside = faceShocks<V>(p, 0);
         Element<V> rate{};
         Correction::forEachLine([&](int axis, int start, int stride) {
             int const end = start + (N - 1) * stride;
@@ -482,7 +483,7 @@ private:
             for (int k = 0; k < N; ++k) {
                 int const i = start + k * stride;
                 Gas<V> const right =
-                    i == end ? face(1) : Correction::lowFlux(u[i], u[i + stride], axis);
+                    i == end ? face(1) : Correction::lowFlux(u[i], u[i + stride], axis, inside);
                 rate[i] += (2 / (h() * DG::weights[k])) * (left - right);
                 left = right;
             }
@@ -542,6 +543,7 @@ private:
             ++face;
         });
         auto low = loadElement<V>(state_, p.base);
+        auto const inside = faceShocks<V>(p, 0);
         std::array<Gas<V>, edges> sums{};
         double const fraction = 1.0 / fvSubsteps_;
         V minP(trial.minPredictorPressure);
@@ -556,7 +558,7 @@ private:
                     int const i = start + k * stride;
                     auto const next = k + 1 == N ?
                         right[face] :
-                        Correction::lowFlux(low[i], low[i + stride], axis);
+                        Correction::lowFlux(low[i], low[i + stride], axis, inside);
                     if (k + 1 < N) {
                         sums[edge++] += next;
                     }
@@ -645,7 +647,7 @@ private:
         V const factor = Correction::template apply<storedDifferences, interval>(
             [&](int i) -> Gas<V> const & { return u[i]; },
             [&](int i) -> Gas<V> const & { return low[i]; }, bounds, scale, delta, trial,
-            this->relativeCap_, timeFlux);
+            this->relativeCap_, timeFlux, faceShocks<V>(p, 0));
         using std::min;
         V minP(trial.minPressure), minRho(trial.minDensity), minTau(trial.minTau);
         for (int i = 0; i < nodes; ++i) {

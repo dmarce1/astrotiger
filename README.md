@@ -554,6 +554,10 @@ two is a local choice. Both tests use the usual dual-energy pressure.
 The modal and SIMD nodal solvers use one shared decision per element face
 for the transverse test. They rebuild the flags at each Runge–Kutta stage
 or once per ADER step. The normal test uses each Riemann pair separately.
+When the nodal solver uses HLLC inside an element, the low-order predictor
+and flux correction both use that element's transverse flags for internal
+faces. A standalone Riemann call without a transverse mask only checks
+for normal compression.
 The switch applies to every flux component, including the entropy tracer.
 The 1D solver is unchanged, so a strong shock extruded into 2D or 3D can
 be broader than its 1D counterpart. Away from shocks HLLC still resolves
@@ -576,7 +580,7 @@ The AstroTiger run used 128 × 128 piecewise-constant cells, forward Euler,
 0.4 times the multidimensional CFL step, outflow end columns and periodic
 transverse boundaries. At t = 0.4 the absolute difference in `p/ρ^γ` between
 the first two rows at the original shock column fell from 0.525 on
-`96fb0d2` to 7.63 × 10⁻⁷ with the switch, for either axis. These checks
+`1e7c7a0` to 7.63 × 10⁻⁷ with the switch, for either axis. These checks
 cover planar shocks. They do not establish stability for every shock
 geometry or order of reconstruction.
 
