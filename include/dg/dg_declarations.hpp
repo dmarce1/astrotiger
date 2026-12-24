@@ -318,9 +318,9 @@ struct DgModalKernels {
         }
     }
 
+    // ModeLines maps each face entry and normal power to a volume mode
+    // in either the tensor grid or the compact graded layout.
     // Unroll the short face loops so the compiler can fold the mode offsets.
-    // Each stride-sized block of a full face skips N - 1 more blocks in the
-    // volume. Once at its first mode, the line advances by stride per mode.
     // Trace reads forward and lift reads backward to protect the shared prefix.
     [[gnu::always_inline]] static inline void trace(
         dg::Face face, Modes const& input, std::span<T, Lines::count> output) {
@@ -331,14 +331,9 @@ struct DgModalKernels {
             constexpr int sign = dg::face2sign(f);
 #pragma GCC unroll 10
             for (int j = 0; j < Lines::count; ++j) {
-                constexpr int stride = ipow(N, D - 1 - axis);
-                int const first = Lines::full ? j + (j / stride) * (N - 1) * stride :
-                                                Lines::template index<axis>(j, 0);
-                T value = input[first];
+                T value = input[Lines::template index<axis>(j, 0)];
                 for (int k = 1; k < Lines::length(axis, j); ++k) {
-                    int const index =
-                        Lines::full ? first + k * stride : Lines::template index<axis>(j, k);
-                    T const term = input[index];
+                    T const term = input[Lines::template index<axis>(j, k)];
                     if (k % 2 && sign < 0) {
                         value -= term;
                     } else {
@@ -359,18 +354,13 @@ struct DgModalKernels {
             constexpr int sign = dg::face2sign(f);
 #pragma GCC unroll 10
             for (int j = Lines::count - 1; j >= 0; --j) {
-                constexpr int stride = ipow(N, D - 1 - axis);
-                int const first = Lines::full ? j + (j / stride) * (N - 1) * stride :
-                                                Lines::template index<axis>(j, 0);
-                T* const line = output.data() + first;
                 T const value = input[j];
                 for (int k = 0; k < N; ++k) {
                     if (k >= Lines::length(axis, j)) {
                         break;
                     }
                     auto const factor = dg_detail::Scalar<T>(k + 0.5);
-                    T& target =
-                        Lines::full ? line[k * stride] : output[Lines::template index<axis>(j, k)];
+                    T& target = output[Lines::template index<axis>(j, k)];
                     target = (k % 2 && sign < 0 ? -factor : factor) * value;
                 }
             }
