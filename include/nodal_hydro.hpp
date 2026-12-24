@@ -264,9 +264,13 @@ namespace detail {
         static_assert(internal == RiemannSolver::llf || internal == RiemannSolver::hllc);
 
         template <typename V>
-        static State<D, V> lowFlux(State<D, V> const &left, State<D, V> const &right, int axis) {
+        using ShockMasks = std::array<decltype(V{} < V{}), D>;
+
+        template <typename V>
+        static State<D, V> lowFlux(State<D, V> const &left, State<D, V> const &right, int axis,
+            ShockMasks<V> const &shocks = {}) {
             using Face = EulerState<V, D, internal>;
-            return solveRiemannProblem(Face(left), Face(right), axis);
+            return solveRiemannProblem(Face(left), Face(right), axis, shocks[axis]);
         }
 
         static constexpr int kNodes = ipow(N, D);
@@ -288,7 +292,8 @@ namespace detail {
             typename TimeFlux = std::nullptr_t>
         static V apply(auto const &input, auto const &predicted, auto const &bounds,
             std::array<double, N> const &scale, std::array<State<D, V>, kNodes> &delta,
-            Statistics &trial, double relativeCap, TimeFlux timeFlux = nullptr) {
+            Statistics &trial, double relativeCap, TimeFlux timeFlux = nullptr,
+            ShockMasks<V> const &shocks = {}) {
             using std::max;
             using std::min;
             using Gas = State<D, V>;
@@ -357,7 +362,7 @@ namespace detail {
                     for (int k = 0; k < N - 1; ++k) {
                         auto const low = [&]() -> Gas {
                             if constexpr (internal == RiemannSolver::hllc) {
-                                return lowFlux(node(k), node(k + 1), axis);
+                                return lowFlux(node(k), node(k + 1), axis, shocks);
                             } else {
                                 return 0.5 * (physical[k] + physical[k + 1] -
                                     max(speed[k], speed[k + 1]) * (node(k + 1) - node(k)));

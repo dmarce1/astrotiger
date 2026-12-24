@@ -21,6 +21,7 @@
 #include "radiation_state.hpp"
 #include "simd.hpp"
 #include "sod_shock_tube.hpp"
+#include "transverse_shocks.hpp"
 #include "util.hpp"
 
 namespace {
@@ -275,6 +276,66 @@ TEST(Euler, HllcFallsBackToHllePerFaceIncludingTail) {
     checkHlleFallback(1.0);
     checkHlleFallback(1.0f);
     checkHlleFallback(0x1p32f);    // The unnormalized HLLE numerator would overflow.
+}
+
+TEST(Euler, HllcTransverseShockStencilWrapsAndResets) {
+    constexpr size_t width = 5;
+    constexpr Box<3, size_t> cells(width);
+    constexpr auto stride = cells.strides();
+    std::array<double, cells.volume()> pressure;
+    pressure.fill(1.0);
+    pressure[0] = 8.0;
+    TransverseShocks<3> shocks;
+    for (int d = 0; d < 3; ++d) {
+        // Only the incoming jump on axis d is compressive. All other
+        // pressure jumps describe expansion or stationary gas.
+        shocks.detect(width, cells.volume(), pressure,
+            [d](size_t i, int axis) { return i == 0 && axis == d ? -1.0 : 0.0; });
+        for (int a = 0; a < 3; ++a) {
+            size_t const last = (width - 1) * stride[a];
+            EXPECT_EQ(shocks.face<double>(0, a), a != d);
+            EXPECT_EQ(shocks.face<double>(last, a), a != d);
+            EXPECT_EQ(shocks.face<double>(0, a, 0), a != d);
+            EXPECT_FALSE(shocks.face<double>(last, a, 0));
+            EXPECT_EQ(shocks.face<double>(0, a, -1), a != d);
+            EXPECT_EQ(shocks.face<double>((width - 1) * stride[d], a), a != d);
+            EXPECT_FALSE(shocks.face<double>(2 * stride[a], a));
+        }
+    }
+    shocks.detect(width, cells.volume(), pressure, [](size_t, int) { return 0.0; });
+    EXPECT_FALSE(shocks.face<double>(0, 0));
+}
+
+TEST(Euler, HllcBoundsBothAcousticConesAtNormalShock) {
+    using Gas = EulerStateHLLC<double, 2>;
+    // Unit densities, normal velocities (1,0), pressures (0.6,1.8).
+    // The two acoustic cones widen the bounds to (-sqrt(3), 2).
+    Gas const left({1, 0, 1, 1.4, 1});
+    Gas const right({0, 0, 1, 2.7, 1});
+    auto const flux = solveRiemannProblem(left, right, 0);
+    EXPECT_NEAR(flux.getDensity(), 2 / (2 + std::sqrt(3.0)), 1e-14);
+}
+
+TEST(Euler, HllcShockMaskIsLocalToEachLane) {
+    using V = std::experimental::fixed_size_simd<double, 4>;
+    using Gas = EulerStateHLLC<V, 2>;
+    Gas left, right;
+    left.setDensity(V(1));
+    right.setDensity(V(4));
+    left.setEnergy(V(1.5));
+    right.setEnergy(V(1.5));
+    left.setTau(V(1));
+    right.setTau(V(2));
+    V const selected([](auto i) { return int(i) % 2; });
+    auto const flux = solveRiemannProblem(left, right, 1, selected > 0.0);
+    // A pressure-equilibrated contact has zero HLLC mass flux. With
+    // Einfeldt bounds (-a, a/sqrt(2)) the HLLE jump weight is -a/(1+sqrt(2)).
+    double const weight = -std::sqrt(Gas::kGamma) / (1 + std::sqrt(2.0));
+    for (size_t i = 0; i < V::size(); ++i) {
+        EXPECT_NEAR(flux.getDensity()[i], 3 * weight * selected[i], 1e-14);
+        EXPECT_NEAR(flux.getTau()[i], weight * selected[i], 1e-14);
+        EXPECT_NEAR(flux.getMomentum(1)[i], 1, 1e-14);
+    }
 }
 
 TEST(Euler, SymmetricCollisionHasNoMassOrEnergyFlux) {

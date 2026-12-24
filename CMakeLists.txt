@@ -107,6 +107,7 @@ set(astrotiger_header
    include/simd.hpp
    include/sod_shock_tube.hpp
    include/symbolic.hpp
+   include/transverse_shocks.hpp
    include/util.hpp
 )
 

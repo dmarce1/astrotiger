@@ -14,6 +14,7 @@
 #include "eigenvalues.hpp"
 #include "options.hpp"
 #include "riemann_solver.hpp"
+#include "transverse_shocks.hpp"
 #include "util.hpp"
 
 template <typename T, int dimensions, RiemannSolver riemannSolver = RiemannSolver::llf>
@@ -206,7 +207,9 @@ private:
     }
 
 public:
-    friend EulerState solveRiemannProblem(EulerState const& uL, EulerState const& uR, int dim) {
+    template <typename Mask = bool>
+    friend EulerState solveRiemannProblem(EulerState const& uL, EulerState const& uR, int dim,
+        Mask const& transverseShock = false) {
         using std::abs;
         using std::isfinite;
         using std::max;
@@ -252,13 +255,22 @@ public:
                 jump2 += sqr(irhoR * uR[d] - irhoL * uL[d]);
             }
             T const aRoe = sqrt(wL * a2L + wR * a2R + kHalf * kGammaMinusOne * wL * wR * jump2);
-            T const sL = min(vL - aL, vRoe - aRoe);
-            T const sR = max(vR + aR, vRoe + aRoe);
+            T sL = min(vL - aL, vRoe - aRoe);
+            T sR = max(vR + aR, vRoe + aRoe);
+            decltype(vL > vR) shock(transverseShock);
+            if constexpr (dimensions > 1) {
+                // A stationary shock can have a vanishing Roe wave speed.
+                // Include both acoustic cones across the compression itself.
+                auto const normal = vL > vR && strongPressureJump(pL, pR);
+                where(normal, sL) = min(sL, vR - aR);
+                where(normal, sR) = max(sR, vL + aL);
+                shock = shock || normal;
+            }
 
             T const qL = uL.getDensity() * (sL - vL);
             T const qR = uR.getDensity() * (sR - vR);
             auto const inside = sL < kZero && sR > kZero;
-            auto const contact = inside && qL < kZero && qR > kZero;
+            auto const contact = inside && !shock && qL < kZero && qR > kZero;
             T den = qL - qR;
             where(!contact, den) = kOne;
             T sStar = (pR - pL + qL * vL - qR * vR) / den;
@@ -296,7 +308,7 @@ public:
                 where(useStar, F[fi]) = star;
             }
 
-            // HLLE uses the same Einfeldt bounds, independently on each failed face.
+            // Reuse the outer bounds for both shock stabilization and invalid stars.
             auto const fallback = inside && !useStar;
             if (std::experimental::any_of(fallback)) {
                 T lower(kZero), upper(kOne);
