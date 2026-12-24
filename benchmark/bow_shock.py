@@ -15,6 +15,7 @@ from matplotlib.ticker import MaxNLocator
 HERE = Path(__file__).resolve().parent
 VERSIONS = {"old": "0927edc8879890a4f80f6f533a20b0e5edd77cc0",
             "new": "b0ca724b7d545c4c4c92f6c70137dd36c60d0416"}
+CONTINUOUS = "9d38bec166da16f22eea14de89bb9a96202347b3"
 NAMES = {"old": "Original HLLC", "new": "HLLC with shock control"}
 COLORS = {"old": "#b24221", "new": "#007676"}
 SIZES = (25, 37, 49, 61)
@@ -27,10 +28,11 @@ M2SQ = (2 + (GAMMA - 1) * MACH**2) / (2 * GAMMA * MACH**2 - (GAMMA - 1))
 P0 = P2 * (1 + 0.5 * (GAMMA - 1) * M2SQ)**(GAMMA / (GAMMA - 1))
 
 
-def build(path, key, dg):
+def build(path, key, dg, continuous=False):
+    version = CONTINUOUS if continuous and key == "new" else VERSIONS[key]
     path.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryFile() as stream:
-        subprocess.run(["git", "archive", VERSIONS[key], "include"], check=True,
+        subprocess.run(["git", "archive", version, "include"], check=True,
                        cwd=HERE.parent, stdout=stream)
         stream.seek(0)
         subprocess.run(["tar", "-xf", "-"], check=True, stdin=stream, cwd=path)
@@ -43,7 +45,11 @@ def build(path, key, dg):
                    cwd=path, check=True)
 
 
-def cases(dg):
+def cases(dg, continuous=False):
+    if continuous:
+        for n in SIZES:
+            yield n, 1e-6, f"n{n}", 4
+        return
     if dg:
         yield 25, 1e-6, "half25", 8
     for n, noise, tag in CASES:
@@ -71,11 +77,11 @@ def verify_dg(path, key):
     save_csv(path / "checks.csv", rows)
 
 
-def run(path, key, dg):
-    build(path, key, dg)
+def run(path, key, dg, continuous=False):
+    build(path, key, dg, continuous)
     if dg:
         verify_dg(path, key)
-    for n, noise, tag, rate in cases(dg):
+    for n, noise, tag, rate in cases(dg, continuous):
         subprocess.run(["./bow", str(n), "16", str(noise), tag, str(rate)], cwd=path, check=True)
 
 
@@ -252,20 +258,55 @@ def angular_maps(slices, path):
     plt.close(fig)
 
 
+def mirror_series(rows):
+    curves = {(key, n): [] for key in VERSIONS for n in SIZES}
+    for row in rows:
+        n = int(row["n"])
+        if float(row["noise"]) == 1e-6 and int(row["steps"]) == 64*n:
+            curves[row["solver"], n].append((float(row["time"]), float(row["mirror_rms"])))
+    return {k: np.array(v).T for k, v in curves.items()}
+
+
+def plot_transition(histories, path):
+    """Compare the two new integrations with the corrected-limiter hard-switch archive."""
+    with (HERE / "results/bow_shock_dg_history.csv").open() as f:
+        previous = mirror_series(csv.DictReader(f))
+    runs = mirror_series(histories)
+    fig, panels = plt.subplots(1, len(SIZES), sharey=True, figsize=(14, 4.9))
+    fig.subplots_adjust(left=.084, right=.965, top=.685, bottom=.17, wspace=.15)
+    fig.text(.045, .89, "Bow shock symmetry with continuous pressure weighting",
+             fontsize=20, weight="bold")
+    fig.text(.045, .801, "Mach 20   /   P1 DG + SSPRK2   /   Corrected corner limiter",
+             color="#475f71", fontsize=11)
+    for n, ax in zip(SIZES, panels):
+        t, original = runs["old", n]
+        t1, hard = previous["new", n]
+        t2, blend = runs["new", n]
+        np.testing.assert_array_equal(t, t1)
+        np.testing.assert_array_equal(t, t2)
+        assert original[0] == hard[0] == blend[0]
+        ax.semilogy(t, original, color=COLORS["old"], lw=1.9, label="Original HLLC")
+        ax.semilogy(t, hard, color="#56697e", lw=1.7, ls="--", label="Hard switch")
+        ax.semilogy(t, blend, color=COLORS["new"], lw=2.2, label="Continuous")
+        ax.set(xlim=(0, 16), xticks=[0, 4, 8, 12, 16], ylim=(1e-12, 4e-3),
+               yticks=[1e-12, 1e-10, 1e-8, 1e-6, 1e-4])
+        ax.set_title(f"{n}³ cells", weight="bold", pad=9)
+        ax.grid(axis="y", color="#dce3e9", linewidth=.8)
+        ax.set_axisbelow(True)
+    panels[0].set_ylabel("Relative density mirror RMS")
+    fig.legend(*panels[0].get_legend_handles_labels(), ncol=3, frameon=False,
+               loc="center right", bbox_to_anchor=(.975, .815), fontsize=10.5)
+    fig.text(.52, .043, "Flow time  t U∞/R", ha="center", fontsize=11)
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
 def plot_limiter_effect(histories, path):
     """Compare like-for-like seeded runs, at the same times on every mesh."""
-    def series(rows):
-        curves = {(key, n): [] for key in VERSIONS for n in SIZES}
-        for row in rows:
-            n = int(row["n"])
-            if float(row["noise"]) == 1e-6 and int(row["steps"]) == 64*n:
-                curves[row["solver"], n].append((float(row["time"]), float(row["mirror_rms"])))
-        return {k: np.array(v).T for k, v in curves.items()}
-
     archive = HERE / "results" / "bow_shock_dg_before" / "bow_shock_dg_history.csv"
     with archive.open() as stream:
-        before = series(csv.DictReader(stream))
-    after = series(histories)
+        before = mirror_series(csv.DictReader(stream))
+    after = mirror_series(histories)
     fig, panels = plt.subplots(2, len(SIZES), sharex=True, sharey=True, figsize=(14, 7.4))
     fig.subplots_adjust(left=.094, right=.967, top=.765, bottom=.125, hspace=.27, wspace=.13)
     fig.text(.045, .925, "Bow shock symmetry before and after the corner fix",
@@ -301,12 +342,14 @@ def plot_limiter_effect(histories, path):
     plt.close(fig)
 
 
-def summarize(root, output, dg):
+def summarize(root, output, dg, continuous=False):
     output.mkdir(parents=True, exist_ok=True)
     name = "bow_shock_dg" if dg else "bow_shock"
+    if continuous:
+        name = "bow_shock_continuous"
     rows, histories = [], []
     slices = {}
-    for n, noise, tag, rate in cases(dg):
+    for n, noise, tag, rate in cases(dg, continuous):
         pair = {}
         for key in VERSIONS:
             data = fields(root / key / tag, n)
@@ -331,7 +374,10 @@ def summarize(root, output, dg):
     plot(pair, output / f"{name}.png", dg)  # Finest seeded run in CASES
     if dg:
         angular_maps(slices, output / f"{name}_angles.png")
-        plot_limiter_effect(histories, output / f"{name}_limiter.png")
+        if continuous:
+            plot_transition(histories, output / f"{name}_mirror.png")
+        else:
+            plot_limiter_effect(histories, output / f"{name}_limiter.png")
         checks = []
         for key in VERSIONS:
             with (root / key / "checks.csv").open() as stream:
@@ -344,10 +390,15 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path, help="Directory for temporary builds and full fields")
     parser.add_argument("--output", type=Path, default=HERE / "results")
     parser.add_argument("--dg", action="store_true", help="Use P1 DG with SSPRK2 and run controls")
+    parser.add_argument("--continuous", action="store_true",
+                        help="Compare original and continuous HLLC on the four seeded P1 DG meshes")
     parser.add_argument("--only", choices=["old", "new", "analysis"])
     args = parser.parse_args()
+    if args.continuous:
+        args.dg = True
+        NAMES["new"] = "Continuous HLLC"
     for version in VERSIONS:
         if args.only in (None, version):
-            run(args.root / version, version, args.dg)
+            run(args.root / version, version, args.dg, args.continuous)
     if args.only in (None, "analysis"):
-        summarize(args.root, args.output, args.dg)
+        summarize(args.root, args.output, args.dg, args.continuous)
