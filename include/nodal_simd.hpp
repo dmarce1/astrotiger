@@ -19,6 +19,7 @@
 namespace nodal {
 
 enum class Integrator { ssprk3, ssprk104, ader };
+enum class AderCorrection { fullStep, substep };
 
 // Storage order is [element row][local node][field][element in row].
 // Neighbors off the end of a periodic row need one wrapped lane.
@@ -45,17 +46,27 @@ public:
     using Mesh::visit;
 
     explicit SimdHydro(int cells, RiemannSolver surface = RiemannSolver::llf,
-        Integrator integrator = Integrator::ssprk3, int fvSubsteps = 1)
+        Integrator integrator = Integrator::ssprk3, int fvSubsteps = 1,
+        AderCorrection correction = AderCorrection::fullStep)
       : Mesh(cells)
       , cells_(cells)
       , box_(cells_)
       , surface_(surface)
       , integrator_(integrator)
       , fvSubsteps_(fvSubsteps)
+      , interval_(correction == AderCorrection::substep && fvSubsteps > 1)
       , state_(ipow(width_, D) * fields)
       , stage_(state_.size())
       , predicted_(state_.size())
-      , anchor_(integrator == Integrator::ssprk104 ? state_.size() : 0) {
+      , anchor_(integrator == Integrator::ssprk104 || interval_ ? state_.size() : 0) {
+        if (correction == AderCorrection::substep && integrator != Integrator::ader) {
+            throw std::invalid_argument("Substep correction requires ADER");
+        }
+        if (interval_) {
+            for (auto &axis : surfaces_) {
+                axis.resize(state_.size());
+            }
+        }
         if (fvSubsteps < 1 ||
             (fvSubsteps > 1 && (integrator != Integrator::ader || N < 2 || D > N))) {
             throw std::invalid_argument("FV subcycling requires ADER with N >= max(2,D)");
@@ -145,7 +156,21 @@ public:
             if (fvSubsteps_ == 1) {
                 update<true>(state_, substep, scale, 1, trial);
             } else if constexpr (N >= 2 && D <= N) {
-                subcycle(dt, scale, trial);
+                if (interval_) {
+                    // Preserve q[0] while stage_ carries the corrected substep state.
+                    anchor_.swap(stage_);
+                    cacheSurfaces();
+                    for (double &v : scale) {
+                        v /= fvSubsteps_;
+                    }
+                    for (int s = 0; s < fvSubsteps_; ++s) {
+                        weights_ = Ader::intervalWeights(s, fvSubsteps_);
+                        update<true, true>(s == 0 ? state_ : stage_, dt / fvSubsteps_, scale,
+                            s + 1, trial);
+                    }
+                } else {
+                    subcycle(dt, scale, trial);
+                }
             }
         } else {
             for (int stage = 1; stage <= stageCount(); ++stage) {
@@ -158,16 +183,16 @@ public:
     }
 
 private:
-    template <bool ader>
+    template <bool ader, bool interval = false>
     void update(Grid const &input, double substep, std::array<double, N> const &scale, int stage,
         Statistics &trial) {
         forEachSimd<double>(box_, [&]<typename V>(auto const &point) {
-            predict<V, ader>(input, position(point), substep, stage, trial);
+            predict<V, ader, interval>(input, position(point), substep, stage, trial);
         });
         // The predictor is frozen. Corrections touch only internal faces,
         // so each pack may now overwrite its own stage input.
         forEachSimd<double>(box_, [&]<typename V>(auto const &point) {
-            correct<V, ader>(input, position(point), scale, stage, trial);
+            correct<V, ader, false, interval>(input, position(point), scale, stage, trial);
         });
     }
 
@@ -176,7 +201,12 @@ private:
     RiemannSolver surface_;
     Integrator integrator_;
     int fvSubsteps_;
+    bool interval_;
     Grid state_, stage_, predicted_, anchor_;
+    // Each positive face has N time samples per transverse node. Storage
+    // depends on dimension and order only, independent of the substep count.
+    std::array<Grid, D> surfaces_;
+    std::array<double, N> weights_{};
     // Reuse stage_ for the first time slice. Once the FV predictor is
     // frozen the DG volume correction consumes only its own time slices.
     std::array<Grid, N - 1> time_;
@@ -322,7 +352,38 @@ private:
         return solveRiemannProblem(left, right, axis);
     }
 
-    template <typename V, bool ader>
+    // A single HLLC/LLF solve per face point and Gauss time serves both
+    // neighbors and every subinterval. The normal index stores the time slot.
+    void cacheSurfaces() {
+        forEachSimd<double>(box_, [&]<typename V>(auto const &point) {
+            auto const p = position(point);
+            Correction::forEachLine([&](int axis, int start, int stride) {
+                int const end = start + (N - 1) * stride;
+                for (int t = 0; t < N; ++t) {
+                    auto const &q = t == 0 ? anchor_ : time_[t - 1];
+                    Gas<V> right;
+                    for (int f = 0; f < fields; ++f) {
+                        right[f] = adjacent<V>(q, p, axis, 1, start, f);
+                    }
+                    auto const left = read<V>(q, p.base + end * fields * cells_);
+                    write(surfaces_[axis], p.base + (start + t * stride) * fields * cells_,
+                        surfaceFlux(left, right, axis));
+                }
+            });
+        });
+    }
+
+    template <typename V>
+    Gas<V> intervalAverage(auto flux) const {
+        Gas<V> const first = flux(0);
+        Gas<V> average = first;
+        for (int t = 1; t < N; ++t) {
+            average += weights_[t] * (flux(t) - first);
+        }
+        return average;
+    }
+
+    template <typename V, bool ader, bool interval>
     void predict(Grid const &input, Position const &p, double dt, int stage, Statistics &trial) {
         auto const u = loadElement<V>(input, p.base);
         Element<V> rate{};
@@ -341,7 +402,19 @@ private:
                     return side < 0 ? surfaceFlux(neighbor, local, axis) :
                                       surfaceFlux(local, neighbor, axis);
                 };
-                if constexpr (ader) {
+                if constexpr (interval) {
+                    return intervalAverage<V>([&](int t) {
+                        int const slot = start + t * stride;
+                        if (side > 0) {
+                            return read<V>(surfaces_[axis], p.base + slot * fields * cells_);
+                        }
+                        Gas<V> value;
+                        for (int f = 0; f < fields; ++f) {
+                            value[f] = adjacent<V>(surfaces_[axis], p, axis, -1, slot, f);
+                        }
+                        return value;
+                    });
+                } else if constexpr (ader) {
                     return timeAverage<V>(flux);
                 } else {
                     return flux(input);
@@ -465,7 +538,7 @@ private:
         }
     }
 
-    template <typename V, bool ader, bool storedDifferences = false>
+    template <typename V, bool ader, bool storedDifferences = false, bool interval = false>
     void correct(Grid const &input, Position const &p, std::array<double, N> const &scale,
         int stage, Statistics &trial) {
         auto const u = loadElement<V>(input, p.base);
@@ -493,6 +566,13 @@ private:
                 return [&](int edge) {
                     return read<V>(time_[edge / nodes], p.base + (edge % nodes) * fields * cells_);
                 };
+            } else if constexpr (interval) {
+                return [&](int i, int axis) {
+                    return intervalAverage<V>([&](int t) {
+                        auto const &q = t == 0 ? anchor_ : time_[t - 1];
+                        return read<V>(q, p.base + i * fields * cells_).flux(axis);
+                    });
+                };
             } else if constexpr (ader) {
                 return [&](int i, int axis) {
                     return timeAverage<V>([&](Grid const &slice) {
@@ -503,7 +583,7 @@ private:
                 return nullptr;
             }
         }();
-        V const factor = Correction::template apply<storedDifferences>(
+        V const factor = Correction::template apply<storedDifferences, interval>(
             [&](int i) -> Gas<V> const & { return u[i]; },
             [&](int i) -> Gas<V> const & { return low[i]; }, bounds, scale, delta, trial,
             this->relativeCap_, timeFlux);
@@ -512,7 +592,7 @@ private:
         for (int i = 0; i < nodes; ++i) {
             size_t const j = p.base + i * fields * cells_;
             Gas<V> result = low[i] + factor * delta[i];
-            if (stage == 5) {
+            if (!ader && stage == 5) {
                 // Store 0.1 U0 + 0.9 FE(U4) for the last convex combination.
                 // Keeping U0 intact lets an inadmissible step fail atomically.
                 check(result);
@@ -520,7 +600,7 @@ private:
                 auto const increment = result - original;
                 write(anchor_, j, original + 0.9 * increment);
                 result = original + 0.4 * increment;
-            } else if (stage == 10) {
+            } else if (!ader && stage == 10) {
                 check(result);
                 auto const anchor = read<V>(anchor_, j);
                 result = anchor + 0.6 * (result - anchor);

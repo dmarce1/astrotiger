@@ -18,12 +18,13 @@ constexpr int points = 12;
 constexpr double endTime = 0.06;
 using Solver = nodal::SimdHydro<2, n>;
 using State = Solver::State;
-using Gauss = DgNodal<double, 1, points, Quadrature::gaussLegendre>;
 
-inline constexpr auto basis = [] {
+template <int order>
+inline constexpr auto gaussBasis = [] {
+    using Gauss = DgNodal<double, 1, order, Quadrature::gaussLegendre>;
     constexpr auto x = Solver::DG::nodes;
-    std::array<std::array<double, n>, points> weights{};
-    for (int j = 0; j < points; ++j) {
+    std::array<std::array<double, n>, order> weights{};
+    for (int j = 0; j < order; ++j) {
         for (int i = 0; i < n; ++i) {
             double w = 1;
             for (int k = 0; k < n; ++k) {
@@ -53,26 +54,28 @@ struct Check {
     Minima initial, history, final;
     int firstFailure = -1;
 
-    template <bool last>
-    void sample(auto const &grid, int step) {
+    template <bool last, int order = points>
+    void sample(auto const &grid, int step, int elements = cells) {
+        using Gauss = DgNodal<double, 1, order, Quadrature::gaussLegendre>;
+        auto constexpr &basis = gaussBasis<order>;
         static SodSolver const exact(1, 0, 1, 0.125, 0, 0.1, State::kGamma);
         Minima m;
-        for (int a = 0; a < cells; ++a) {
-            for (int b = 0; b < cells; ++b) {
+        for (int a = 0; a < elements; ++a) {
+            for (int b = 0; b < elements; ++b) {
                 std::array<std::array<State, n>, n> values;
                 for (int i = 0; i < n; ++i) {
                     for (int j = 0; j < n; ++j) {
-                        values[i][j] = grid.state()[(a * n + i) * cells * n + b * n + j];
+                        values[i][j] = grid.state()[(a * n + i) * elements * n + b * n + j];
                     }
                 }
-                for (int i = 0; i < points; ++i) {
+                for (int i = 0; i < order; ++i) {
                     std::array<State, n> row{};
                     for (int k = 0; k < n; ++k) {
                         for (int l = 0; l < n; ++l) {
                             row[l] += basis[i][k] * values[k][l];
                         }
                     }
-                    for (int j = 0; j < points; ++j) {
+                    for (int j = 0; j < order; ++j) {
                         State u;
                         for (int k = 0; k < n; ++k) {
                             u += basis[j][k] * row[k];
@@ -88,12 +91,12 @@ struct Check {
                         m.tau = std::min(m.tau, tau);
                         if constexpr (last) {
                             double x =
-                                (a + b + 1 + 0.5 * (Gauss::nodes[i] + Gauss::nodes[j])) / cells;
+                                (a + b + 1 + 0.5 * (Gauss::nodes[i] + Gauss::nodes[j])) / elements;
                             x -= std::floor(x);
                             auto const [r, v, pressure] =
                                 exact((std::min(x, 1 - x) - 0.25) / std::sqrt(2.0), endTime);
-                            double const w =
-                                0.25 * Gauss::weights[i] * Gauss::weights[j] / (cells * cells);
+                            double const w = 0.25 * Gauss::weights[i] * Gauss::weights[j] /
+                                (elements * elements);
                             rhoError += w * std::abs(rho - r);
                             pressureError += w * std::abs(p - pressure);
                         }

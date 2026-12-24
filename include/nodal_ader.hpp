@@ -24,6 +24,26 @@ struct AderPredictor {
         return w;
     }();
 
+    // Average the time interpolant of the flux over subinterval s of m.
+    // The Gauss rule on the mapped interval integrates every basis polynomial
+    // exactly. Individual entries can be negative, but the row sums to one.
+    static constexpr std::array<double, N> intervalWeights(int s, int m) {
+        std::array<double, N> row{};
+        for (int k = 0; k < N; ++k) {
+            double const x = (2.0 * s + 1 + Time::nodes[k]) / m - 1;
+            for (int i = 0; i < N; ++i) {
+                double term = weights[k];
+                for (int j = 0; j < N; ++j) {
+                    if (i != j) {
+                        term *= (x - Time::nodes[j]) / (Time::nodes[i] - Time::nodes[j]);
+                    }
+                }
+                row[i] += term;
+            }
+        }
+        return row;
+    }
+
 private:
     // Weak time solve on [-1,1], Dumbser et al., arXiv:1406.7416, Eq. (14).
     // The mappings of time and space leave a common factor dt/h.

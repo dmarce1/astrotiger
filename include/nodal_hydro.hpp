@@ -275,7 +275,8 @@ namespace detail {
 
         // Only the N^D nodes in this element exchange antidiffusive flux.
         // Recompute internal LLF fluxes to avoid a grid-sized flux buffer.
-        template <bool storedDifferences = false, typename V, typename TimeFlux = std::nullptr_t>
+        template <bool storedDifferences = false, bool interval = false, typename V,
+            typename TimeFlux = std::nullptr_t>
         static V apply(auto const &input, auto const &predicted, auto const &bounds,
             std::array<double, N> const &scale, std::array<State<D, V>, kNodes> &delta,
             Statistics &trial, double relativeCap, TimeFlux timeFlux = nullptr) {
@@ -298,7 +299,8 @@ namespace detail {
             };
             int first = 1;
             // Boundary fluxes can change an initially constant element after one FV substep.
-            while (!storedDifferences && first < kNodes && constant(first)) {
+            // A later FV input can be uniform even when the ADER predictor is not.
+            while (!storedDifferences && !interval && first < kNodes && constant(first)) {
                 ++first;
             }
             if (first == kNodes) {
@@ -333,7 +335,7 @@ namespace detail {
                             return detail::dgFluxes<D, N>(physical);
                         } else {
                             // ADER changes only the target flux. Antidiffusion is
-                            // measured against the original low-order predictor.
+                            // measured against this update's low-order predictor.
                             std::array<Gas, N> average;
                             for (int k = 0; k < N; ++k) {
                                 average[k] = timeFlux(start + k * step, axis);
