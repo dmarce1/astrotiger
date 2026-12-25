@@ -326,7 +326,7 @@ target_link_options(astrotiger PUBLIC
 if(BUILD_TESTING)
   function(problem_test name)
     add_test(NAME Problems.${name}
-      COMMAND astrotiger --hpx:threads=1 --hpx:bind=none --output.enabled=false ${ARGN})
+      COMMAND astrotiger --hpx:threads=1 --hpx:use-process-mask --output.enabled=false ${ARGN})
     set_tests_properties(Problems.${name} PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   endfunction()
   problem_test(List --run.listProblems)
@@ -482,7 +482,7 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.Profiles PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
 
   add_test(NAME Radiation.ThickDiffusion
-    COMMAND radiation_diffusion --quick --hpx:bind=none)
+    COMMAND radiation_diffusion --quick --hpx:use-process-mask)
   set_tests_properties(Radiation.ThickDiffusion PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   add_executable(gravity_tests tests/test_gravity.cpp tests/test_hermite.cpp
     tests/test_gravity_density.cpp tests/test_hermite_multipole.cpp)
@@ -558,9 +558,9 @@ if(BUILD_TESTING)
     target_sources(astrotiger_tests PRIVATE tests/test_mms.cpp tests/test_imex.cpp)
     target_link_libraries(astrotiger_tests PRIVATE mms_problem)
     add_test(NAME Mms.FirstOrderCoupledRefinement
-      COMMAND mms_convergence --mode=coupled --order=1 --max-width=16 --check --hpx:bind=none)
+      COMMAND mms_convergence --mode=coupled --order=1 --max-width=16 --check --hpx:use-process-mask)
     add_test(NAME Mms.SecondOrderRefinement
-      COMMAND mms_convergence --order=2 --max-width=16 --check --hpx:bind=none)
+      COMMAND mms_convergence --order=2 --max-width=16 --check --hpx:use-process-mask)
     set_tests_properties(Mms.FirstOrderCoupledRefinement Mms.SecondOrderRefinement
       PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   endif()

@@ -12,7 +12,7 @@ zbar=2
 densityUnit=20000
 velocityUnit=250000000
 ]=])
-set(cmd "${driver}" --hpx:threads=1 --hpx:bind=none --run.configFile=run.ini)
+set(cmd "${driver}" --hpx:threads=1 --hpx:use-process-mask --run.configFile=run.ini)
 execute_process(COMMAND ${cmd} --checkpoint.interval=1 WORKING_DIRECTORY "${dir}"
   OUTPUT_VARIABLE log RESULT_VARIABLE status)
 if(NOT status EQUAL 0 OR NOT log MATCHES "hydro[.]eos=helmholtz hydro[.]abar=4 hydro[.]zbar=2 "

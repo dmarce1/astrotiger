@@ -143,7 +143,8 @@ TEST(HydroProblems, RayleighTaylorHasHeavyGasAboveAndAConfinedPerturbation) {
 
 TEST(HydroProblems, PhysicalFacesAndGravityInRungeKuttaStages) {
     char name[] = "hydro_boundary_test";
-    char* argv[] = {name, nullptr};
+    char binding[] = "--hpx:use-process-mask";
+    char* argv[] = {name, binding, nullptr};
     hpx::init_params params;
     params.cfg = {"hpx.os_threads=1", "hpx.stacks.small_size=1048576"};
     auto const run = [](int, char**) {
@@ -217,7 +218,7 @@ TEST(HydroProblems, PhysicalFacesAndGravityInRungeKuttaStages) {
         EXPECT_LT(rho[(width + 1) * (width / 2)], 2);
         return hpx::local::finalize();
     };
-    EXPECT_EQ(hpx::init(run, 1, argv, params), 0);
+    EXPECT_EQ(hpx::init(run, 2, argv, params), 0);
 }
 
 TEST(HydroProblems, KelvinHelmholtzHasTwoSmoothShearsAndASinglePerturbationMode) {

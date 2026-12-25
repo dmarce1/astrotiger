@@ -2,7 +2,7 @@
 set(dir "${CMAKE_CURRENT_BINARY_DIR}/test_profiles")
 file(MAKE_DIRECTORY "${dir}")
 # On Linux opening a directory as an input stream can succeed until the first read.
-execute_process(COMMAND "${driver}" --hpx:threads=1 --hpx:bind=none
+execute_process(COMMAND "${driver}" --hpx:threads=1 --hpx:use-process-mask
   --run.listProblems "--run.configFile=${dir}"
   RESULT_VARIABLE status ERROR_VARIABLE err OUTPUT_VARIABLE log)
 if(NOT status EQUAL 1 OR NOT err MATCHES "configuration file" OR log MATCHES "description")
@@ -20,7 +20,7 @@ updateSwitch=0.2
 ]=])
 function(run_profile name header)
   file(REMOVE "${dir}/${name}.csv")
-  execute_process(COMMAND "${driver}" --hpx:threads=1 --hpx:bind=none ${ARGN}
+  execute_process(COMMAND "${driver}" --hpx:threads=1 --hpx:use-process-mask ${ARGN}
     WORKING_DIRECTORY "${dir}" OUTPUT_VARIABLE log RESULT_VARIABLE status)
   if(NOT status EQUAL 0 OR NOT log MATCHES "problem=${name} ")
     message(FATAL_ERROR "${name} failed (${status})\n${log}")
@@ -75,7 +75,7 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "/dev/full")
   set(full "${dir}/full")
   file(MAKE_DIRECTORY "${full}")
   file(CREATE_LINK "/dev/full" "${full}/radiation_m1.csv" SYMBOLIC)
-  execute_process(COMMAND "${driver}" --hpx:threads=1 --hpx:bind=none
+  execute_process(COMMAND "${driver}" --hpx:threads=1 --hpx:use-process-mask
     --run.problem=radiation_m1 --run.finalTime=0.001
     WORKING_DIRECTORY "${full}" OUTPUT_VARIABLE log ERROR_VARIABLE err RESULT_VARIABLE status)
   file(REMOVE "${full}/radiation_m1.csv")
