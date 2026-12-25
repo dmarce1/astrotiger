@@ -230,6 +230,20 @@ TEST(DgM2, LimitedScatteringPreservesEqualAnisotropies) {
     EXPECT_NEAR(u[7][2][0] - u[0][2][0] / 3, u[8][2][0], 1e-12);
 }
 
+TEST(DgM2, SinglePrecisionBeamAndSlabRingCloseAtInputPrecision) {
+    static_assert(radiation::kMomentRoundoff<long double> == radiation::kMomentRoundoff<double>);
+    M2State<float, 2> const beam({1, .6f, .8f, 0, .36f, .48f, 0, .64f, 0});
+    ASSERT_TRUE(beam.sanityCheck());
+    EXPECT_NEAR(beam.close()[0], .216f, 1e-6f);
+    M2State<float, 1> const ring({1, .6f, 0, 0, .36f, 0, 0, .32f, 0});
+    ASSERT_TRUE(ring.sanityCheck());
+    EXPECT_NEAR(ring.close()[0], .216f, 1e-6f);
+    auto invalid = beam;
+    invalid[4] -= .001f;
+    EXPECT_FALSE(invalid.sanityCheck());
+    EXPECT_THROW(invalid.close(), std::domain_error);
+}
+
 TEST(DgM2, PeriodicPlaneConservesEnergyAndDampsAllAnisotropicMoments) {
     constexpr int width = 3;
     constexpr double dx = 1.0 / width, ratio = 4, dt = ratio * dx / 16;

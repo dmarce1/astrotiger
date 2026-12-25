@@ -29,12 +29,13 @@ ThirdMoment thirdMoment(M3 const& u);
 // The mean check reports underresolved axial data separately so an
 // angular resolution failure cannot trigger indefinite timestep retries.
 enum class M3Check { admissible, interior, mean };
-bool m3Realizable(M3 const& u, bool slab = false, M3Check check = M3Check::admissible);
+bool m3Realizable(M3 const& u, bool slab = false, M3Check check = M3Check::admissible,
+    double roundoff = kMomentRoundoff<double>);
 
 // Gray entropy inversion on a fixed angular grid. Unresolved states throw
 // std::domain_error. The slab uses x as its polar axis.
-FourthMoment closeM3(M3 const& u);
-FourthMoment closeM3Slab(M3 const& u);
+FourthMoment closeM3(M3 const& u, double roundoff = kMomentRoundoff<double>);
+FourthMoment closeM3Slab(M3 const& u, double roundoff = kMomentRoundoff<double>);
 
 // Outgoing hemisphere of the axisymmetric slab intensity, in +x coordinates.
 // Input (E, Fx/c, Pxx, Qxxx), outward normal +/-1. Returns (Fx/c, Pxx, Qxxx, Rxxxx).
