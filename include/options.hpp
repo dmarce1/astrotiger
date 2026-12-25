@@ -12,31 +12,61 @@
 #include <cstddef>
 #include <string>
 
+// Member paths match the public command-line and INI keys.
 struct Options {
-    std::string problem;
-    std::string mode;
-    double finalTime;
-    int order;
-    int multipoleDegree = 4;
-    int outputEvery;
-    bool noOutput;
-    bool listProblems;
-    std::string configFile;             // Optional input file path.
-    double clight_rsla = 1;             // c / c_hat. Only radiation time derivatives are rescaled.
-    double dualEnergyPressureSwitch = 0.001;    // Pressure recovery threshold.
-    double dualEnergyUpdateSwitch = 0.1;        // Entropy synchronization threshold.
-    double fluidGamma = 5.0 / 3.0;      // SRHD ideal-gas adiabatic index.
-    double gridScale;                   // Domain length in code units.
-    double totalMass;                   // Mass in code units.
-    int gridLength;                     // Cells along each axis.
-    size_t particleCount;               // Requested number of particles.
-    std::string restart;                // HDF5 checkpoint to resume.
-    int checkpointInterval;             // Completed steps per checkpoint, or zero to disable.
+    struct Run {
+        std::string problem = "sod";
+        std::string mode;
+        std::string configFile;
+        double finalTime = 0;    // Zero selects the problem default.
+        bool listProblems = false;
+    } run;
+
+    struct Grid {
+        double boxLength = 1;
+        int cellsPerAxis = 0;    // Zero selects the problem default.
+        int order = 0;
+    } grid;
+
+    struct Initial {
+        double totalMass = 1.0e-3;
+        std::size_t particleCount = 10000;
+    } initial;
+
+    struct Hydro {
+        double gamma = 5.0 / 3.0;
+        struct DualEnergy {
+            double pressureSwitch = 0.001;
+            double updateSwitch = 0.1;
+        } dualEnergy;
+    } hydro;
+
+    struct Radiation {
+        double clightRsla = 1;    // c / c_hat, applied to radiation time derivatives.
+    } radiation;
+
+    struct Gravity {
+        int multipoleDegree = 4;
+    } gravity;
+
+    struct Output {
+        bool enabled = true;
+        int interval = 0;    // Endpoints only unless the problem specifies a cadence.
+    } output;
+
+    struct Checkpoint {
+        std::string restart;
+        int interval = 100;
+    } checkpoint;
 
     void serialize(auto& ar, unsigned) {
-        ar & problem & mode & finalTime & order & multipoleDegree & outputEvery & noOutput & listProblems &
-            configFile & clight_rsla & dualEnergyPressureSwitch & dualEnergyUpdateSwitch & fluidGamma &
-            gridScale & totalMass & gridLength & particleCount & restart & checkpointInterval;
+        ar & run.problem & run.mode & run.configFile & run.finalTime & run.listProblems;
+        ar & grid.boxLength & grid.cellsPerAxis & grid.order;
+        ar & initial.totalMass & initial.particleCount;
+        ar & hydro.gamma & hydro.dualEnergy.pressureSwitch & hydro.dualEnergy.updateSwitch;
+        ar & radiation.clightRsla & gravity.multipoleDegree;
+        ar & output.enabled & output.interval;
+        ar & checkpoint.restart & checkpoint.interval;
     }
 };
 

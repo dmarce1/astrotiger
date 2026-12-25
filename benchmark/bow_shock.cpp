@@ -272,7 +272,7 @@ void run(int n, int duration, double noise, std::string const& prefix, int rate)
             delta[x] = State{};
             double const ratio = u.energyResidual(1.0 / u.getDensity()) / u.getEnergy();
             if (!(u.sanityCheck() && std::isfinite(ratio) &&
-                    ratio > getOptions().dualEnergyPressureSwitch))
+                    ratio > bowPressureSwitch(getOptions())))
                 throw std::runtime_error(
                     "nonphysical or unresolved thermal state at step " + std::to_string(step));
             minFraction = std::min(minFraction, ratio);

@@ -235,7 +235,7 @@ int solveImplicitM2(M2& u, std::array<double, 4>& gas, double const rho, double 
             }
             if (tau) {
                 double const residual = gas[3] - 0.5 * gasUnit * b2;
-                *tau = std::pow(residual >= getOptions().dualEnergyPressureSwitch * gas[3] ?
+                *tau = std::pow(residual >= getOptions().hydro.dualEnergy.pressureSwitch * gas[3] ?
                         residual :
                         heat * gasUnit,
                     1 / gamma);

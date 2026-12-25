@@ -19,8 +19,8 @@ namespace {
 using Gas = SRHDState<double, 2>;
 
 TEST(SRHD, BoostedGasHasRelativisticFluxAndTransverseAcoustics) {
-    double const saved = globalOptions.fluidGamma;
-    globalOptions.fluidGamma = 4.0 / 3.0;
+    double const saved = globalOptions.hydro.gamma;
+    globalOptions.hydro.gamma = 4.0 / 3.0;
     auto const u = Gas::fromPrimitive(1, {0.6, 0}, 1);
     // W = 5/4, h = 5. The stored energy excludes the lab-frame rest mass.
     EXPECT_NEAR(u.getDensity(), 1.25, 1e-14);
@@ -39,7 +39,7 @@ TEST(SRHD, BoostedGasHasRelativisticFluxAndTransverseAcoustics) {
     auto const transverse = u.eigenvalues(1);
     EXPECT_NEAR(transverse.lower(), -8 / std::sqrt(339.), 1e-14);
     EXPECT_NEAR(transverse.upper(), 8 / std::sqrt(339.), 1e-14);
-    globalOptions.fluidGamma = saved;
+    globalOptions.hydro.gamma = saved;
 }
 
 TEST(SRHD, HlleUsesBothAcousticBoundsAndUpwindsSupersonicFlow) {

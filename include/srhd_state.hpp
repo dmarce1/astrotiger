@@ -27,7 +27,7 @@ struct SRHDState : std::array<T, dimensions + 2> {
         return kFields;
     }
     static Scalar adiabaticIndex() {
-        return Scalar(getOptions().fluidGamma);
+        return Scalar(getOptions().hydro.gamma);
     }
     static std::vector<std::string> getFieldNames() {
         std::vector<std::string> names;

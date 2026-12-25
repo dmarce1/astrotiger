@@ -113,13 +113,13 @@ TEST(Mms, ReducedSpeedScalesRadiationTransportAndExchangeOnly) {
     double tauFull;
     auto const full = mms::forcing(sample, true, &tauFull);
     struct RestoreSpeed {
-        double const previous = getOptions().clight_rsla;
+        double const previous = getOptions().radiation.clightRsla;
         ~RestoreSpeed() {
-            globalOptions.clight_rsla = previous;
+            globalOptions.radiation.clightRsla = previous;
         }
     } const restore;
     constexpr double ratio = 3.5;
-    globalOptions.clight_rsla = ratio;
+    globalOptions.radiation.clightRsla = ratio;
     double tauReduced;
     auto const reduced = mms::forcing(sample, true, &tauReduced);
     EXPECT_EQ(tauReduced, tauFull);

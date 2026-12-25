@@ -60,7 +60,7 @@ struct EulerState : public std::array<T, 3 + dimensions> {
     }
 
     auto useTau(T const& residual) const {
-        return residual <= EleType(getOptions().dualEnergyPressureSwitch) * getEnergy();
+        return residual <= EleType(getOptions().hydro.dualEnergy.pressureSwitch) * getEnergy();
     }
 
     T recoverInternalEnergy(T residual) const {
@@ -93,7 +93,8 @@ struct EulerState : public std::array<T, 3 + dimensions> {
         using std::experimental::where;
         T const residual = energyResidual(kOne / getDensity());
         auto const update = residual >
-            EleType(getOptions().dualEnergyUpdateSwitch) * max(neighborhoodEnergy, getEnergy());
+            EleType(getOptions().hydro.dualEnergy.updateSwitch) *
+                max(neighborhoodEnergy, getEnergy());
         T tau = getTau();
         if (std::experimental::any_of(update)) {
             T internal(kOne);

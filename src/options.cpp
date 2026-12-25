@@ -10,8 +10,11 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 #include <hpx/hpx.hpp>
+#include <hpx/modules/program_options.hpp>
 
 #include "options.hpp"
 
@@ -22,76 +25,101 @@ HPX_PLAIN_ACTION(setOptions);
 bool processOptions(int argc, char* argv[]) {
     namespace po = hpx::program_options;
     Options opts{};
-    po::options_description commandOptions("options");
-    commandOptions.add_options()    //
-        ("problem", po::value<std::string>(&opts.problem)->default_value("sod"),
-            "initial data and evolution (see --list-problems)")
-        ("list-problems", po::bool_switch(&opts.listProblems), "list the available problems and exit")
-        ("mode", po::value<std::string>(&opts.mode), "hydro (newtonian, srhd), MMS (hydro, radiation, coupled) or gravity (multipole, james, periodic)")
-        ("final-time", po::value<double>(&opts.finalTime), "positive end time (problem default if omitted)")
-        ("order", po::value<int>(&opts.order), "DG order (MMS supports 1-4) or gravity stencil order (2 or 4)")
-        ("multipole-degree", po::value<int>(&opts.multipoleDegree), "maximum gravity harmonic degree (0-16, default 4)")
-        ("no-output", po::bool_switch(&opts.noOutput), "skip solution files")
-        ("output-every", po::value<int>(&opts.outputEvery), "hydro steps between snapshots (0 for endpoints only)")
-        ("configFile", po::value<std::string>(&(opts.configFile))->default_value(""),
-            "configuration file")    //
-        ("clight_rsla", po::value<double>(&opts.clight_rsla)->default_value(opts.clight_rsla),
+    auto const withDefault = [](auto& field) { return po::value(&field)->default_value(field); };
+
+    po::options_description command("AstroTiger");
+    command.add_options()    //
+        ("help", "show these options and exit")
+        ("run.configFile", po::value(&opts.run.configFile),
+            "INI configuration file (command-line values take precedence)");
+
+    po::options_description run("Run control");
+    run.add_options()    //
+        ("run.listProblems", po::bool_switch(&opts.run.listProblems), "list problems and exit")
+        ("run.problem", withDefault(opts.run.problem), "problem name (see --run.listProblems)")
+        ("run.mode", po::value(&opts.run.mode),
+            "hydro (newtonian, srhd), MMS (hydro, radiation, coupled) or "
+            "gravity (multipole, james, periodic)")
+        ("run.finalTime", po::value(&opts.run.finalTime), "override the problem end time");
+
+    po::options_description grid("Grid and initial conditions");
+    grid.add_options()    //
+        ("grid.cellsPerAxis", po::value(&opts.grid.cellsPerAxis), "override the problem grid width")
+        ("grid.order", po::value(&opts.grid.order),
+            "DG order (MMS supports 1-4) or gravity stencil order (2 or 4)")
+        ("grid.boxLength", withDefault(opts.grid.boxLength), "domain length in code units")
+        ("initial.totalMass", withDefault(opts.initial.totalMass), "total mass in code units")
+        ("initial.particleCount", withDefault(opts.initial.particleCount), "number of particles");
+
+    po::options_description physics("Physics");
+    physics.add_options()    //
+        ("hydro.gamma", withDefault(opts.hydro.gamma), "SRHD gas adiabatic index (1 < gamma <= 2)")
+        ("hydro.dualEnergy.pressureSwitch", withDefault(opts.hydro.dualEnergy.pressureSwitch),
+            "recover pressure from tau at or below this thermal energy fraction")
+        ("hydro.dualEnergy.updateSwitch", withDefault(opts.hydro.dualEnergy.updateSwitch),
+            "refresh tau above this fraction of the neighborhood maximum energy")
+        ("radiation.clightRsla", withDefault(opts.radiation.clightRsla),
             "radiation retardation factor c/c_hat (1 for full light speed)")
-        ("dualEnergyPressureSwitch",
-            po::value<double>(&opts.dualEnergyPressureSwitch)
-                ->default_value(opts.dualEnergyPressureSwitch),
-            "recover pressure from tau at or below this thermal energy fraction")    //
-        ("dualEnergyUpdateSwitch",
-            po::value<double>(&opts.dualEnergyUpdateSwitch)
-                ->default_value(opts.dualEnergyUpdateSwitch),
-            "refresh tau above this fraction of the neighborhood maximum energy")    //
-        ("fluidGamma", po::value<double>(&opts.fluidGamma)->default_value(opts.fluidGamma),
-            "SRHD ideal-gas gamma, 1 < gamma <= 2 (default 5/3)")    //
-        ("gridScale", po::value<double>(&(opts.gridScale))->default_value(1.0),
-            "scale of simulation domain (default 1.0)")    //
-        ("totalMass", po::value<double>(&(opts.totalMass))->default_value(1.0e-3),
-            "total mass in domain (default 0.001)")    //
-        ("gridLength", po::value<int>(&opts.gridLength),
-            "cells per axis (problem default if omitted)")    //
-        ("particleCount", po::value<size_t>(&(opts.particleCount))->default_value(10000),
-            "number of particles (default 2000)")    //
-        ("restart", po::value<std::string>(&opts.restart), "resume hydro from an HDF5 checkpoint")
-        ("checkpoint-interval", po::value<int>(&opts.checkpointInterval)->default_value(100),
-            "checkpoint hydro every N steps and at completion (0 disables checkpoints)")
-        ("help", "produce help message");
-    po::variables_map variableMap;
-    po::store(po::parse_command_line(argc, argv, commandOptions), variableMap);
-    po::notify(variableMap);
-    if (variableMap.count("help")) {
-        std::cout << commandOptions << "\n";
+        ("gravity.multipoleDegree", withDefault(opts.gravity.multipoleDegree),
+            "maximum gravity harmonic degree (0-16)");
+
+    po::options_description output("Output and checkpoints");
+    output.add_options()    //
+        ("output.enabled", withDefault(opts.output.enabled), "write solution files and checkpoints")
+        ("output.interval", po::value(&opts.output.interval),
+            "hydro steps between snapshots (Sod 1, others 0 for endpoints only)")
+        ("checkpoint.restart", po::value(&opts.checkpoint.restart), "resume hydro from an HDF5 file")
+        ("checkpoint.interval", withDefault(opts.checkpoint.interval),
+            "checkpoint hydro every N steps and at completion (0 disables checkpoints)");
+
+    po::options_description settings;
+    settings.add(run).add(grid).add(physics).add(output);
+    command.add(settings);
+
+    // Explicit values stored first take precedence over the same keys in the file.
+    po::variables_map values;
+    constexpr int style = po::command_line_style::default_style &
+        ~po::command_line_style::allow_guessing;
+    po::store(po::parse_command_line(argc, argv, command, style), values);
+    if (values.count("help")) {
+        std::cout << command << '\n';
         return false;
     }
-    if (!opts.configFile.empty()) {
-        std::ifstream configFile{opts.configFile};
-        if (!configFile) {
-            throw std::invalid_argument("Cannot open configuration file " + opts.configFile);
+    if (values.count("run.configFile")) {
+        auto const& path = values["run.configFile"].as<std::string>();
+        std::ifstream file{path};
+        if (!file) {
+            throw std::invalid_argument("Cannot open configuration file " + path);
         }
-        po::store(po::parse_config_file(configFile, commandOptions), variableMap);
-        po::notify(variableMap);
+        po::store(po::parse_config_file(file, settings), values);
     }
-    if (!(opts.clight_rsla >= 1 && std::isfinite(opts.clight_rsla))) {
-        throw std::invalid_argument("--clight_rsla must be finite and at least 1");
+    po::notify(values);
+
+    if (!(opts.radiation.clightRsla >= 1 && std::isfinite(opts.radiation.clightRsla))) {
+        throw std::invalid_argument("--radiation.clightRsla must be finite and at least 1");
     }
-    if (!(opts.dualEnergyPressureSwitch >= 0 && opts.dualEnergyUpdateSwitch >= 0 &&
-            std::isfinite(opts.dualEnergyPressureSwitch) &&
-            std::isfinite(opts.dualEnergyUpdateSwitch))) {
-        throw std::invalid_argument("Dual energy switches must be finite and nonnegative");
+    auto const& dualEnergy = opts.hydro.dualEnergy;
+    if (!(dualEnergy.pressureSwitch >= 0 && dualEnergy.updateSwitch >= 0 &&
+            std::isfinite(dualEnergy.pressureSwitch) && std::isfinite(dualEnergy.updateSwitch))) {
+        throw std::invalid_argument("hydro.dualEnergy switches must be finite and nonnegative");
     }
-    if (opts.checkpointInterval < 0) {
-        throw std::invalid_argument("--checkpoint-interval must be nonnegative");
+    if (opts.checkpoint.interval < 0) {
+        throw std::invalid_argument("--checkpoint.interval must be nonnegative");
     }
-    if ((variableMap.count("final-time") && !(opts.finalTime > 0)) ||
-        (variableMap.count("gridLength") && opts.gridLength <= 0) ||
-        (variableMap.count("order") && opts.order <= 0) || opts.outputEvery < 0) {
-        throw std::invalid_argument("Expected positive time, width and order and nonnegative output interval");
+    if (opts.output.interval < 0) {
+        throw std::invalid_argument("--output.interval must be nonnegative");
     }
-    if (!variableMap.count("output-every") && opts.problem == "sod") {
-        opts.outputEvery = 1;
+    if (values.count("run.finalTime") && !(opts.run.finalTime > 0)) {
+        throw std::invalid_argument("--run.finalTime must be positive");
+    }
+    if (values.count("grid.cellsPerAxis") && opts.grid.cellsPerAxis <= 0) {
+        throw std::invalid_argument("--grid.cellsPerAxis must be positive");
+    }
+    if (values.count("grid.order") && opts.grid.order <= 0) {
+        throw std::invalid_argument("--grid.order must be positive");
+    }
+    if (!values.count("output.interval") && opts.run.problem == "sod") {
+        opts.output.interval = 1;
     }
     setOptions(opts);
     return true;

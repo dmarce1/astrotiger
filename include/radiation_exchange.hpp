@@ -17,7 +17,8 @@ T radiationThermalEnergy(T const& energy, T const& kinetic, T const* tau, double
     using std::experimental::where;
     T internal = energy - kinetic;
     if (tau) {
-        auto const cold = internal < Scalar(getOptions().dualEnergyUpdateSwitch) * energy;
+        auto const cold =
+            internal < Scalar(getOptions().hydro.dualEnergy.updateSwitch) * energy;
         if (std::experimental::any_of(cold)) {
             T tracer(1);
             where(cold, tracer) = max(T(0), *tau);
@@ -34,7 +35,7 @@ T radiationThermalEnergy(T const& energy, T const& kinetic, T const* tau, double
 template <typename T>
 std::array<T, 9> radiationExchange(std::array<T, 9> const& state, double const kappa,
     double const chi, double const emission, T const* thermal = nullptr, T* tauRate = nullptr,
-    double const gamma = 5.0 / 3, double const clight_rsla = getOptions().clight_rsla) {
+    double const gamma = 5.0 / 3, double const clight_rsla = getOptions().radiation.clightRsla) {
     using Scalar = typename ElementType<T>::type;
     using std::max;
     using std::pow;
