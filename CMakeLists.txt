@@ -556,7 +556,14 @@ if(BUILD_TESTING)
   target_link_libraries(astrotiger_tests PRIVATE gravity HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
   if(ASTROTIGER_BUILD_MMS)
     target_sources(astrotiger_tests PRIVATE tests/test_mms.cpp tests/test_imex.cpp)
-    target_link_libraries(astrotiger_tests PRIVATE mms_problem)
+    target_link_libraries(astrotiger_tests PRIVATE mms_problem mms_order_1)
+    problem_test(MmsReducedLightTime --run.problem=mms_radiation --grid.order=1
+      --grid.cellsPerAxis=8 --run.finalTime=0.25 --radiation.clightRsla=100)
+    set_tests_properties(Problems.MmsReducedLightTime PROPERTIES
+      PASS_REGULAR_EXPRESSION "steps=([2-9]|[1-9][0-9]+) ")
+    add_test(NAME Mms.RejectSingleWidthCheck
+      COMMAND mms_convergence --mode=radiation --order=2 --max-width=8 --check --hpx:use-process-mask)
+    set_tests_properties(Mms.RejectSingleWidthCheck PROPERTIES WILL_FAIL TRUE ENVIRONMENT "APEX_DISABLE=1")
     add_test(NAME Mms.FirstOrderCoupledRefinement
       COMMAND mms_convergence --mode=coupled --order=1 --max-width=16 --check --hpx:use-process-mask)
     add_test(NAME Mms.SecondOrderRefinement

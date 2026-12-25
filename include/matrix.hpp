@@ -6,9 +6,11 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <initializer_list>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <stacktrace>
 #include <stdexcept>
@@ -506,6 +508,58 @@ private:
     Type value_;    // The only entry of the scalar matrix.
 };
 
+template <typename T, int R, int C, typename S>
+    requires container_detail::MixedIntegerScale<T, S>
+constexpr auto operator*(Matrix<T, R, C> const& a, S scale) {
+    Matrix<decltype(T{} * scale), R, C> result;
+    for (int i = 0; i < R; ++i) {
+        for (int j = 0; j < C; ++j) {
+            result(i, j) = a(i, j) * scale;
+        }
+    }
+    return result;
+}
+
+template <typename T, int R, int C, typename S>
+    requires container_detail::MixedIntegerScale<T, S>
+constexpr auto operator*(S scale, Matrix<T, R, C> const& a) {
+    return a * scale;
+}
+
+template <typename T, int R, int C, typename S>
+    requires container_detail::MixedIntegerScale<T, S>
+constexpr auto operator/(Matrix<T, R, C> const& a, S scale) {
+    Matrix<decltype(T{} / scale), R, C> result;
+    for (int i = 0; i < R; ++i) {
+        for (int j = 0; j < C; ++j) {
+            result(i, j) = a(i, j) / scale;
+        }
+    }
+    return result;
+}
+
+template <typename T, int R, int C, typename S>
+    requires container_detail::MixedIntegerScale<T, S>
+constexpr auto& operator*=(Matrix<T, R, C>& a, S scale) {
+    for (int i = 0; i < R; ++i) {
+        for (int j = 0; j < C; ++j) {
+            a(i, j) *= scale;
+        }
+    }
+    return a;
+}
+
+template <typename T, int R, int C, typename S>
+    requires container_detail::MixedIntegerScale<T, S>
+constexpr auto& operator/=(Matrix<T, R, C>& a, S scale) {
+    for (int i = 0; i < R; ++i) {
+        for (int j = 0; j < C; ++j) {
+            a(i, j) /= scale;
+        }
+    }
+    return a;
+}
+
 template <typename T, int extent, int innerSize, int resultWidth>
 Matrix<T, extent, resultWidth> operator*(
     Matrix<T, extent, innerSize> const& A, Matrix<T, innerSize, resultWidth> const& B) {
@@ -545,7 +599,78 @@ Matrix<Type, rows, 1> matrixColumn(Matrix<Type, rows, columns> const& A, int c) 
     return col;
 }
 
+namespace matrix_detail {
+
+// Fraction-free Gauss-Jordan (Bareiss) on [A | I]. Each update divides
+// exactly by the previous pivot. Store signed 64-bit minors and widen
+// before subtracting their products to avoid intermediate overflow.
+template <typename Determinant, typename T, int extent>
+constexpr Determinant integerInverse(SquareMatrix<T, extent>& A) {
+    using Word = std::int64_t;
+    using Wide = __int128_t;
+    auto const checked = []<typename U>(Wide value, U) {
+        if (value < std::numeric_limits<U>::lowest() || value > std::numeric_limits<U>::max()) {
+            throw std::overflow_error("Integer matrix entry out of range");
+        }
+        return static_cast<U>(value);
+    };
+    std::array<std::array<Word, 2 * extent>, extent> work{};
+    for (int r = 0; r < extent; ++r) {
+        for (int c = 0; c < extent; ++c) {
+            work[r][c] = checked(A(r, c), Word{});
+        }
+        work[r][extent + r] = 1;
+    }
+    Word previous = 1;
+    int sign = 1;
+    for (int i = 0; i < extent; ++i) {
+        int k = i;
+        while (k < extent && work[k][i] == 0) {
+            ++k;
+        }
+        if (k == extent) {
+            return 0;
+        }
+        if (k != i) {
+            std::swap(work[k], work[i]);
+            sign = -sign;
+        }
+        Wide const pivot = work[i][i];
+        for (int r = 0; r < extent; ++r) {
+            if (r == i) {
+                continue;
+            }
+            Wide const factor = work[r][i];
+            for (int c = i + 1; c < 2 * extent; ++c) {
+                Wide const value = pivot * work[r][c] - factor * work[i][c];
+                work[r][c] = checked(value / previous, Word{});
+            }
+        }
+        previous = work[i][i];
+    }
+    // An integer matrix has an integer inverse exactly when |det| = 1.
+    if (previous != 1 && previous != -1) {
+        throw std::domain_error("Matrix inverse requires fractional entries");
+    }
+    auto const det = checked(sign * previous, Determinant{});
+    for (int r = 0; r < extent; ++r) {
+        for (int c = 0; c < extent; ++c) {
+            A(r, c) = checked(Wide(previous) * work[r][extent + c], T{});
+        }
+    }
+    return det;
+}
+
+}    // namespace matrix_detail
+
 template <typename T, int extent>
+    requires std::is_integral_v<T>
+constexpr T matrixInverseAndDeterminant(SquareMatrix<T, extent>& A) {
+    return matrix_detail::integerInverse<T>(A);
+}
+
+template <typename T, int extent>
+    requires (!std::is_integral_v<T>)
 T matrixInverseAndDeterminant(SquareMatrix<T, extent>& A) {
     constexpr T kZero(0), kOne(1);
     T det = kOne;
@@ -554,11 +679,7 @@ T matrixInverseAndDeterminant(SquareMatrix<T, extent>& A) {
         int k = i;
         for (int r = i + 1; r < extent; ++r) {
             using std::abs;
-            if constexpr (std::is_integral_v<T>) {
-                if (A(k, i) == kZero) {
-                    k = r;
-                }
-            } else if (abs(A(r, i)) > abs(A(k, i))) {
+            if (abs(A(r, i)) > abs(A(k, i))) {
                 k = r;
             }
         }
@@ -678,9 +799,18 @@ constexpr SquareMatrix<T, extent> matrixAdjoint(SquareMatrix<T, extent> const& A
 
 template <typename T, int extent>
 constexpr auto matrixInverse(SquareMatrix<T, extent> const& A) {
-    T const det = matrixDeterminant(A);
-    auto const adj = matrixAdjoint(A);
-    return adj / det;
+    if constexpr (std::is_integral_v<T>) {
+        auto inverse = A;
+        // An unsigned permutation can have determinant -1.
+        if (!matrix_detail::integerInverse<int>(inverse)) {
+            throw std::domain_error("Singular integer matrix");
+        }
+        return inverse;
+    } else {
+        T const det = matrixDeterminant(A);
+        auto const adj = matrixAdjoint(A);
+        return adj / det;
+    }
 }
 
 template <typename Type, int blockRows, int blockColumns, int innerSize, int extent>
@@ -811,6 +941,11 @@ template <typename T, int extent>
 constexpr DiagonalMatrix<T, extent> matrixInverse(DiagonalMatrix<T, extent> const& A) {
     DiagonalMatrix<T, extent> inverse;
     for (int r = 0; r < extent; r++) {
+        if constexpr (std::is_integral_v<T>) {
+            if (A(r, r) != 1 && (!std::is_signed_v<T> || A(r, r) != -1)) {
+                throw std::domain_error("No integer diagonal inverse");
+            }
+        }
         inverse(r, r) = T(1) / A(r, r);
     }
     return inverse;
@@ -875,9 +1010,16 @@ namespace matrix_detail {
 
 // Promote scalar products, but keep owning storage for vector-valued
 // entries. For example, multiplying a valarray can yield a lazy expression.
+template <typename T>
+inline constexpr bool isValarray = false;
+
+template <typename T>
+inline constexpr bool isValarray<std::valarray<T>> = true;
+
 template <typename T, typename U>
-using ProductValue = std::conditional_t<std::is_arithmetic_v<U>,
-    std::remove_cvref_t<decltype(std::declval<T const&>() * std::declval<U const&>())>, U>;
+using ProductValue = std::conditional_t<isValarray<U>, U,
+    std::conditional_t<isValarray<T>, T,
+        std::remove_cvref_t<decltype(std::declval<T const&>() * std::declval<U const&>())>>>;
 
 template <int rows, int columns, typename Result, typename U, size_t count>
 constexpr auto productStorage(std::array<U, count> const&) {

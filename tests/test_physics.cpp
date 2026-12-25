@@ -1151,6 +1151,25 @@ TEST(ImplicitRadiation, RotationsPreserveExchangeInAllThreeDirections) {
     EXPECT_NEAR(zx[3], xy[3], 1e-14);
 }
 
+TEST(Sod, NearIsothermalPressureRetainsTheExpansion) {
+    double const gamma = std::nextafter(1., 2.);
+    // Both sound speeds are 1. In the isothermal limit the log pressure
+    // change equals minus the magnitude of the rarefaction velocity change.
+    SodSolver const sod(gamma, -.5, 1, gamma, .5, 1, gamma);
+    for (double xi : {-1.25, 0., 1.25}) {
+        auto const [rho, u, p] = sod(xi, 1);
+        double const expected = xi == 0 ? std::exp(-.5) : std::exp(-.25);
+        EXPECT_NEAR(rho, gamma * expected, 1e-15);
+        EXPECT_NEAR(p, expected, 1e-15);
+        EXPECT_NEAR(u, .2 * xi, 1e-15);
+    }
+    // A compressive jump of the same size produces two shocks.
+    SodSolver const shock(gamma, .5, 1, gamma, -.5, 1, gamma);
+    auto const [rho, u, p] = shock(0, 1);
+    EXPECT_NEAR(p, (9 + std::sqrt(17.)) / 8, 1e-14);
+    EXPECT_NEAR(u, 0, 1e-15);
+}
+
 TEST(Sod, SeparatingStatesCanHavePositivePressure) {
     // gamma = 2, initial sound speed 1, star sound speed 1/2.
     SodSolver const sod(1, -1, 0.5, 1, 1, 0.5, 2);
@@ -1167,6 +1186,18 @@ TEST(Sod, RarefactionAndShockWithZeroInitialPressureEstimate) {
     ASSERT_GT(p, 0.125);
     EXPECT_NEAR(u, 2 * std::sqrt(2.0) * (1 - std::pow(p, 0.25)), 1e-12);
     EXPECT_NEAR(u, 1 + (p - 0.125) * std::sqrt(2 / (30 * (p + 0.125 / 3))), 1e-12);
+}
+
+TEST(Sod, FanRemainsPhysicalNextToVacuum) {
+    constexpr double gamma = 1.2;
+    constexpr double speed = 1 + 2 / (gamma - 1);
+    SodSolver const sod(gamma, -speed, 1, gamma, speed, 1, gamma);
+    for (double const side : {-1., 1.}) {
+        auto const [rho, u, p] = sod(std::nextafter(side, 2 * side), 1);
+        EXPECT_GT(rho, 0.);
+        EXPECT_GT(p, 0.);
+        EXPECT_NEAR(u, side, 5e-15);
+    }
 }
 
 TEST(Sod, GeneratedVacuumEndsAtTheTwoFanTails) {

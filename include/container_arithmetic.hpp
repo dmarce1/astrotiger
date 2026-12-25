@@ -114,6 +114,59 @@ inline constexpr T operator%(T const& A, T const& B) {
     return C;
 }
 
+namespace container_detail {
+
+// Converting a scalar to the element type first can turn a divisor into zero.
+template <typename T, typename S>
+concept MixedIntegerScale = std::is_integral_v<T> && std::is_arithmetic_v<S> &&
+    !std::is_same_v<T, S>;
+
+}    // namespace container_detail
+
+template <typename T, size_t N, typename S>
+    requires container_detail::MixedIntegerScale<T, S>
+constexpr auto& operator*=(std::array<T, N>& a, S scale) {
+    for (auto& x : a) {
+        x *= scale;
+    }
+    return a;
+}
+
+template <typename T, size_t N, typename S>
+    requires container_detail::MixedIntegerScale<T, S>
+constexpr auto& operator/=(std::array<T, N>& a, S scale) {
+    for (auto& x : a) {
+        x /= scale;
+    }
+    return a;
+}
+
+template <typename T, size_t N, typename S>
+    requires container_detail::MixedIntegerScale<T, S>
+constexpr auto operator*(std::array<T, N> const& a, S scale) {
+    std::array<decltype(T{} * scale), N> result;
+    for (size_t i = 0; i < N; ++i) {
+        result[i] = a[i] * scale;
+    }
+    return result;
+}
+
+template <typename T, size_t N, typename S>
+    requires container_detail::MixedIntegerScale<T, S>
+constexpr auto operator*(S scale, std::array<T, N> const& a) {
+    return a * scale;
+}
+
+template <typename T, size_t N, typename S>
+    requires container_detail::MixedIntegerScale<T, S>
+constexpr auto operator/(std::array<T, N> const& a, S scale) {
+    std::array<decltype(T{} / scale), N> result;
+    for (size_t i = 0; i < N; ++i) {
+        result[i] = a[i] / scale;
+    }
+    return result;
+}
+
 template <typename T, typename std::enable_if<CanDoArithmetic<T>::value, int>::type = 0>
 inline constexpr T& operator*=(T& A, typename T::value_type const b) {
     int const cnt = A.size();

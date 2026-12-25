@@ -1,4 +1,5 @@
 // Exercise the production DG step with HPX periodic boundary exchanges.
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -371,6 +372,24 @@ void checkMixedBernsteinControl() {
             EXPECT_GT(value, 0);
         }
     }
+}
+
+TEST(Subgrid, UnlimitedStepPreservesPositiveProjectedTracer) {
+    Grid<1, 2> grid;
+    grid.initialize([](auto const& x) {
+        // Only the right node in the first cell exceeds the tracer update
+        // threshold. The left node needs the tracer to recover pressure.
+        double const energy = 1.0005 + 0.16 * std::min(1., kWidth * x[0]);
+        return EulerStateHLLC<double, 1>({2, 2, energy, 0.01});
+    });
+    grid.beginStep();
+    grid.subStep<false>(0., 0);
+    grid.subStep<false>(0., 1);
+    auto const& u = grid.endStep<false>();
+    auto const& tau = u.getTau();
+    EXPECT_NEAR(tau[0][0], (5 * .01 + std::pow(.1605, .6)) / 6, 1e-14);
+    EXPECT_GT(tau[0][0], std::abs(tau[1][0]));
+    EXPECT_NEAR(u.getEnergy()[1][0], .08, 1e-14);
 }
 
 void checkProjectedTracer() {

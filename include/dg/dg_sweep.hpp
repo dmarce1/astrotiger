@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <experimental/simd>
+#include <limits>
 #include <type_traits>
 
 #if defined(__AVX512F__)
@@ -64,6 +65,21 @@ template <bool zeroSum = false, typename T, size_t N>
     std::array<Scalar<T>, N> const& row, T const* x, int stride = 1) {
     // Strong derivative rows sum to zero. Subtract a common value to make
     // the derivative of a constant exactly zero, including in the sensor.
+    if constexpr (zeroSum && N == 2) {
+        // A two-node slope can fit even if the unweighted difference
+        // overflows. Keep subnormal inputs in other lanes unscaled.
+        using std::abs;
+        using std::experimental::where;
+        constexpr auto halfMax = std::numeric_limits<Scalar<T>>::max() / 2;
+        auto const large = abs(x[0]) > halfMax || abs(x[stride]) > halfMax;
+        if (std::experimental::any_of(large)) [[unlikely]] {
+            T a = x[0], b = x[stride], weight(row[1]);
+            where(large, a) *= Scalar<T>(0.5);
+            where(large, b) *= Scalar<T>(0.5);
+            where(large, weight) *= Scalar<T>(2);
+            return weight * (b - a);
+        }
+    }
     T value = zeroSum ? T(0) : row[0] * x[0];
     for (int k = 1; k < int(N); ++k) {
         T const sample = zeroSum ? x[k * stride] - x[0] : x[k * stride];

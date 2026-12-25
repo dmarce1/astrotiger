@@ -235,7 +235,9 @@ Result evolve(Profile const& profile, Mode const mode, double const finalTime) {
             dt = std::min(dt, 0.8 * gas->beginStep());
         }
         if (rad) {
-            dt = std::min(dt, 0.8 * rad->beginStep() / sources.radiationScale);
+            // The manufactured time derivative still varies at full speed.
+            // Refine its quadrature with the grid even under reduced light speed.
+            dt = std::min(dt, 0.8 * rad->beginStep());
         }
         if (!(time + dt > time)) {
             throw std::runtime_error("MMS time step stalled");
@@ -287,6 +289,9 @@ Result evolve(Profile const& profile, Mode const mode, double const finalTime) {
 
 template <int order>
 Result run(Profile const& profile, Mode const mode, int const width, double const finalTime) {
+    if (!(finalTime > 0 && std::isfinite(finalTime))) {
+        throw std::invalid_argument("Expected a positive finite MMS end time");
+    }
     auto const solve = [&]<int n>() {
         return mode == Mode::coupled ? evolve<order, n, true>(profile, mode, finalTime)
                                      : evolve<order, n, false>(profile, mode, finalTime);

@@ -607,7 +607,10 @@ APEX_DISABLE=1 ./build/mms_convergence --fields --check --hpx:bind=none > mms.cs
 
 For `mms_convergence`, use `--mode=hydro`, `--mode=radiation` or `--mode=coupled` and `--order=1`
 through `--order=4` to select cases. Hydro and radiation share a single
-timestep set by the tighter CFL bound. The coupled study uses explicit
+timestep set by the tighter CFL bound. With reduced light speed, the MMS
+driver keeps the full-speed radiation timestep bound because the prescribed
+time dependence of the forcing is unchanged. Transport and exchange still
+use the requested reduction factor. The coupled study uses explicit
 transport and manufactured forcing, with implicit mixed-frame exchange.
 Order one uses [ARS(1,1,1), equation 2.3](https://arxiv.org/pdf/1210.4761#page=4).
 It advances transport and forcing from the old state, then applies
@@ -633,6 +636,8 @@ divides the Euclidean norm of all field errors by that of the exact fields,
 with both squared norms integrated over the cube. The table gives
 `log2(error16 / error32)` at time 0.05. The optional `--check` flag requires
 each aggregate L2 rate to reach at least the requested order minus 0.5.
+Checking a rate requires at least two grids, so use `--max-width=16` or
+`--max-width=32` with `--check`. A single 8³ run can report errors only.
 
 | Order | Hydro | Radiation | Coupled |
 | ---: | ---: | ---: | ---: |

@@ -24,6 +24,28 @@ TEST(DgNodal, RepresentableMeansAtExtremeScales) {
     EXPECT_EQ(DG::mean(values), 0.875 * 0x1p1022);
 }
 
+TEST(DgNodal, TwoPointSlopesAvoidOverflowWithoutLosingTinyDifferences) {
+    using DG = DgNodal<double, 1, 2, Quadrature::gaussLobatto>;
+    double const big = std::numeric_limits<double>::max();
+    auto const slope = DG::strongDerivative(0, {-big, big});
+    EXPECT_EQ(slope[0], big);
+    EXPECT_EQ(slope[1], big);
+
+    using Pack = std::experimental::fixed_size_simd<double, 3>;
+    using Packed = DgNodal<Pack, 1, 2, Quadrature::gaussLobatto>;
+    double const tiny = std::numeric_limits<double>::denorm_min();
+    Packed::Volume data{Pack(big), Pack(big)};
+    data[1][0] = -big;
+    data[0][1] = -tiny;
+    data[1][1] = tiny;
+    Packed::strongDerivative<Placement::inPlace>(0, data);
+    for (auto const& value : data) {
+        EXPECT_EQ(value[0], -big);
+        EXPECT_EQ(value[1], tiny);
+        EXPECT_EQ(value[2], 0.);
+    }
+}
+
 TEST(DgNodal, ConstantMeansAreIndependentOfOtherSimdLanes) {
     using Pack = std::experimental::fixed_size_simd<double, 2>;
     using DG = DgNodal<Pack, 1, 2>;

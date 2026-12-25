@@ -69,6 +69,9 @@ void study(hpx::program_options::variables_map const& options) {
         throw std::invalid_argument(
             "Expected order 0-4, max-width 8, 16 or 32, and positive final-time");
     }
+    if (check && maxWidth == 8) {
+        throw std::invalid_argument("--check needs two grid widths or more, use --max-width=16 or 32");
+    }
     if (mode != "all" && mode != "hydro" && mode != "radiation" && mode != "coupled") {
         throw std::invalid_argument("Expected mode all, hydro, radiation or coupled");
     }
