@@ -77,6 +77,9 @@ Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::s
         if constexpr (requires { fields.adiabaticIndex(); }) {
             require("fluid_gamma", fields.adiabaticIndex());
         }
+        if constexpr (requires { fields.checkpointEos(require); }) {
+            fields.checkpointEos(require);
+        }
         step.cycle = attribute("cycle", step.cycle);
         step.time = attribute("time", step.time);
         if (step.cycle < 0 || !std::isfinite(step.time) || step.time < 0) {

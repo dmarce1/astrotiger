@@ -96,7 +96,8 @@ files and checkpoints while retaining the printed diagnostics.
 The hydro runs write the initial and final state. Sod also writes every
 step by default. Set `--output.interval=N` to change the step interval or
 use zero for endpoints only. Files use the canonical problem name except
-for Newtonian Sod (`X`) and the `srhd_` prefix in relativistic mode.
+for default Sod (`X`), the `helmholtz_` prefix with the Helmholtz EOS
+and the `srhd_` prefix in relativistic mode.
 CSV columns `x,E,F` give cell centers and
 cell averages of radiation energy and flux. The [radiation suite](benchmark/radiation_campaign.md)
 documents each physical domain, time unit and boundary condition.
@@ -273,6 +274,71 @@ have exponential transitions of width 0.025, pressure 2.5 and a transverse
 perturbation `vy = 0.01 sin(4πx)`. The [Gresho vortex, Springel §8.5](https://arxiv.org/pdf/0901.4107#page=42)
 is centered at (1/2, 1/2). Its azimuthal speed rises to 1 at radius 0.2
 and falls to zero at 0.4. The radial pressure gradient balances rotation.
+
+#### Helmholtz equation of state
+
+The optional Newtonian EOS uses [dmarce1/helmholtz](https://github.com/dmarce1/helmholtz/tree/c5ada4f1e10ee5eae159758b404b98187027ca81).
+The default build and `--hydro.eos=ideal` retain the original ideal-gas solver.
+With `ASTROTIGER_HELMHOLTZ=ON`, CMake looks for the installed
+`helmholtz::helmholtz` package, then fetches the pinned revision if needed.
+For an offline source build, add
+`-DFETCHCONTENT_SOURCE_DIR_HELMHOLTZ=/path/to/helmholtz`. Building the
+dependency from source requires CMake 3.25 or newer. Its embedded table
+needs no external file at runtime.
+
+```sh
+cmake -S . -B build_helm -DCMAKE_BUILD_TYPE=Release -DASTROTIGER_HELMHOLTZ=ON
+cmake --build build_helm --target astrotiger astro_helmholtz_tests
+ctest --test-dir build_helm -R '^(Helmholtz\.|Problems\.Helmholtz)' --output-on-failure
+./build_helm/astrotiger --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.abar=12 --hydro.zbar=6 --run.finalTime=0.001 --output.enabled=false
+```
+
+Use this option for the periodic Newtonian problems `sod`, `sedov` (alias
+`blast`), `kelvin_helmholtz` and `gresho`. Other problems and SRHD reject
+the option. Composition is uniform and fixed. The defaults describe fully
+ionized carbon. For mass fractions Xᵢ, use Ā = 1/Σ(Xᵢ/Aᵢ) and
+Z̄ = Ā Σ(Xᵢ Zᵢ/Aᵢ), with 0 < Z̄ ≤ Ā.
+
+| Parameter | Default | Meaning |
+| --- | ---: | --- |
+| `hydro.abar` | 12 | Mean mass number Ā |
+| `hydro.zbar` | 6 | Mean ion charge Z̄ |
+| `hydro.densityUnit` | 10⁵, or 10⁻⁴ for Sedov | Density unit ρ₀ in g/cm³ |
+| `hydro.velocityUnit` | 2 × 10⁸ | Velocity unit v₀ in cm/s |
+
+Initial data, time and output stay in code units. The EOS sees density
+ρ₀ρ and specific internal energy v₀²(E − |m|²/(2ρ))/ρ. Pressure and energy
+density have unit ρ₀v₀². Sedov needs a dilute ambient medium because its
+initial pressure of 10⁻⁴ in code units falls below the dense electron
+pressure at the usual density scale. Other choices of units or composition
+can also make a prescribed state impossible. The code reports an error
+when the EOS cannot represent an initial state.
+
+The [thermodynamic adapter](src/helmholtz_eos.cpp) uses the total
+[Timmes and Swesty EOS](https://doi.org/10.1086/313304), including ions,
+electrons, positrons, equilibrium photons and the library's Coulomb
+corrections. It inverts pressure for initialization and specific internal
+energy during evolution. A short Newton iteration uses the table derivatives
+in weakly coupled matter, as in [AMReX Microphysics](https://amrex-astro.github.io/Microphysics/docs/dev/eos_implementations.html).
+The library's safeguarded inverse handles difficult states. No extrapolation
+or ideal-gas fallback is applied. In cold degenerate matter the temperature
+can be poorly constrained by energy.
+
+The [conserved state](include/helmholtz_state.hpp) contains momentum,
+density and total energy. There is no gamma-law entropy tracer. Neither
+`hydro.gamma` nor the dual-energy switches enter this path. Following the
+[general EOS formulation in Coleman (2020)](https://arxiv.org/abs/1909.05274),
+the CFL and HLL wave bounds use the Newtonian sound speed squared
+(∂P/∂ρ)ₛ at fixed composition. Each DG derivative shares pressure and sound
+speed across volume and face fluxes at each Lobatto point. The component
+limiter drops nonconstant modes in cells with invalid flux nodes. An invalid
+stage mean triggers a smaller step. This checks the sampled nodes only.
+
+Snapshots and checkpoints use the prefix `helmholtz_<problem>`. Restart
+with the same EOS, composition and unit scales. The HDF5 reader verifies
+the four parameters above. The tests check pressure and energy inversion,
+the isentropic derivative, fluxes, conservation, limiting and restart.
 
 #### Noh implosion
 

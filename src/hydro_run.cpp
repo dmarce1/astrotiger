@@ -6,6 +6,9 @@
 #include <string>
 
 #include "euler_state.hpp"
+#ifdef ASTROTIGER_HELMHOLTZ
+#include "helmholtz_state.hpp"
+#endif
 #include "hydro_boundary.hpp"
 #include "hydro_problems.hpp"
 #include "hyper_subgrid.hpp"
@@ -78,7 +81,47 @@ static void evolveHydro(Run const &run, std::string const &base, auto initialize
         final[1] / (width * width));
 }
 
+#ifdef ASTROTIGER_HELMHOLTZ
+static void runHelmholtz(Run const &run) {
+    using State = HelmholtzState<double, 2>;
+    auto const &h = getOptions().hydro;
+    std::printf("hydro.eos=helmholtz hydro.abar=%.12g hydro.zbar=%.12g "
+                "hydro.densityUnit=%.12g hydro.velocityUnit=%.12g\n",
+        h.abar, h.zbar, h.densityUnit, h.velocityUnit);
+    auto const make = [](double rho, double vx, double vy, double p) {
+        return State::fromPrimitive(rho, {vx, vy}, p);
+    };
+    evolveHydro<HelmholtzState>(run, "helmholtz_" + std::string(run.name), [&](auto &grid) {
+        if (run.name == "sod") {
+            auto const left = make(1, 0, 0, 1);
+            auto const right = make(0.125, 0, 0, 0.1);
+            grid.initialize([&](auto const &x) {
+                return x[0] < 0.25 || x[0] > 0.75 ? left : right;
+            });
+        } else if (run.name == "sedov") {
+            auto const ambient = make(1, 0, 0, 1e-4);
+            auto blast = ambient;
+            blast.back() += 0.25 * kHydro.width * kHydro.width;
+            grid.initialize([&](auto const &x) {
+                return sedovCenter(x, kHydro.width) ? blast : ambient;
+            });
+        } else if (run.name == "kelvin_helmholtz") {
+            grid.initialize([&](auto const &x) { return kelvinHelmholtzProfile(x, make); });
+        } else if (run.name == "gresho") {
+            grid.initialize([&](auto const &x) { return greshoProfile(x, make); });
+        } else {
+            throw std::invalid_argument("No Helmholtz initial data for " + std::string(run.name));
+        }
+    });
+}
+#endif
+
 void runHydro(Run const &run) {
+#ifdef ASTROTIGER_HELMHOLTZ
+    if (getOptions().hydro.eos == "helmholtz") {
+        return runHelmholtz(run);
+    }
+#endif
     if (run.srhd) {
         auto const initialize = [&](auto &grid) {
             if (run.name == "sedov") {

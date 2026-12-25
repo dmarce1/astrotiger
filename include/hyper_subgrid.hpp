@@ -59,6 +59,8 @@ struct HyperSubgrid {
     static constexpr int kModeCount = modeCount;
 
 private:
+    static constexpr bool kComponentBasis = requires { typename State<Type>::ComponentBasis; };
+    static constexpr bool kHelmholtz = requires { requires State<Type>::kHelmholtz; };
     static constexpr bool kSRHD = requires { requires State<Type>::kSRHD; };
     static constexpr bool kM2 = requires { requires State<Type>::kM2; };
     static constexpr bool kPhysical = !std::is_same_v<Domain, PeriodicDomain>;
@@ -70,6 +72,8 @@ private:
     static constexpr Type kTwo = Type(2);
     static constexpr Type kHalf = kOne / kTwo;
     static constexpr int kFieldCount = State<Type>::fieldCount();
+    // Carry pressure and sound speed only in the compact Helmholtz face strips.
+    static constexpr int kFaceFields = kFieldCount + (kHelmholtz ? 2 : 0);
     static constexpr int kRkStageCount = RungeKutta::stageCount();
     static constexpr int kModeVolume = kModeSize<kDimensionCount, kModeCount, degree>;
     static constexpr int kModeSurface = kModeSize<kDimensionCount - 1, kModeCount, degree>;
@@ -89,7 +93,8 @@ private:
 
     struct InvalidMean : std::runtime_error {
         InvalidMean()
-          : std::runtime_error(kSRHD ? "Inadmissible SRHD cell average" :
+          : std::runtime_error(kHelmholtz ? "Inadmissible Helmholtz cell average" :
+                               kSRHD ? "Inadmissible SRHD cell average" :
                                kM2 ? "Unrealizable M2 cell average" :
                                kM1 ? "Unrealizable M1 cell average" :
                                     "Hydro requires positive cell averages of density, energy and tau") {}
@@ -363,7 +368,7 @@ public:
                         speeds[dim] = max(speeds[dim], max(abs(waves.lower()), abs(waves.upper())));
                     }
                 };
-                if constexpr (kSRHD) {
+                if constexpr (kSRHD || kHelmholtz) {
                     accumulate(state.primitive());
                 } else {
                     accumulate();
@@ -496,9 +501,9 @@ private:
         return [&grid, i](int field) { return cell_simd::load<V>(grid[field], i); };
     }
 
-    template <typename V, size_t count>
+    template <typename V, size_t count, size_t fields>
     static State<V> nodeState(
-        std::array<std::array<V, count>, kFieldCount> const& nodes, int node) {
+        std::array<std::array<V, count>, fields> const& nodes, int node) {
         State<V> state;
         for (int field = 0; field < kFieldCount; ++field) {
             state[field] = nodes[field][node];
@@ -553,7 +558,7 @@ private:
                     PressureLimiter::checkMean(mean);
                 }
             });
-        } else if constexpr (kM1 || kM2 || kSRHD) {
+        } else if constexpr (kM1 || kComponentBasis) {
             forEachSimd<Type>(kInterior, [&]<typename V>(auto const& point) {
                 checkedMean<V>(grid, kInterior.flatten(point));
             });
@@ -575,7 +580,17 @@ private:
     static void enforceRealizability(Subgrid &grid) {
         if constexpr (kM1) {
             limitRadiation(grid);
-        } else if constexpr (kSRHD || kM2) {
+        } else if constexpr (kHelmholtz) {
+            // A successful mean inversion does not guarantee that every Lobatto
+            // state lies on the table. Keep the mean alone in failing cells.
+            forEachSimd<Type>(kInterior, [&]<typename V>(auto const &point) {
+                size_t const i = kInterior.flatten(point);
+                checkedMean<V>(grid, i);
+                if constexpr (kModeVolume > 1) {
+                    scaleAndCheckNodes(grid, i, V(kOne));
+                }
+            });
+        } else if constexpr (kComponentBasis) {
             limitAdmissibleModes(grid);
         }
     }
@@ -729,7 +744,7 @@ private:
 
     void limit(Subgrid& alpha) {
         // Componentwise limiters check means afterwards in limitAdmissibleModes.
-        if constexpr (!kSRHD && !kM2) {
+        if constexpr (!kComponentBasis) {
             checkMeans(np1State_);
         }
         if constexpr (kModeVolume > 1) {
@@ -786,7 +801,7 @@ private:
         using std::max;
         using std::experimental::where;
         auto const system = [&] {
-            if constexpr (kSRHD || kM2) {
+            if constexpr (kComponentBasis) {
                 return typename State<V>::ComponentBasis{};
             } else {
                 State<V> mean;
@@ -825,7 +840,7 @@ private:
     }
 
     template <typename V>
-    using FaceValues = std::array<std::array<V, kNodeSurface>, kFieldCount>;
+    using FaceValues = std::array<std::array<V, kNodeSurface>, kFaceFields>;
 
     // Use the unused stage mean row for pressure unless adding to a live residual.
     void detectShocks(ShockControl &shocks, Subgrid &stage, bool accumulate) const {
@@ -876,17 +891,28 @@ private:
                     left[f][node] = kHalf * (left[f][node] + right[f][node]);
                 }
             } else {
-                auto const f = solveRiemannProblem(
-                    nodeState(left, node), nodeState(right, node), dim, faceData...);
+                auto const f = [&] {
+                    if constexpr (kHelmholtz) {
+                        auto const gas = [node](auto const &side) {
+                            return typename State<V>::Closure{
+                                side[kFieldCount][node], side[kFieldCount + 1][node]};
+                        };
+                        return solveRiemannProblem(nodeState(left, node), nodeState(right, node),
+                            dim, gas(left), gas(right));
+                    } else {
+                        return solveRiemannProblem(
+                            nodeState(left, node), nodeState(right, node), dim, faceData...);
+                    }
+                }();
                 for (int field = 0; field < kFieldCount; ++field) {
                     left[field][node] = f[field];
                 }
             }
         }
         if constexpr (kModeCount > 1) {
-            for (auto& field : left) {
+            for (int f = 0; f < kFieldCount; ++f) {
                 dgAnalyzeInPlace<V, kDimensionCount - 1, kModeCount, kSolverQuadrature, degree>(
-                    field);
+                    left[f]);
             }
         }
     }
@@ -949,7 +975,7 @@ private:
                     auto const f = [&] {
                         if constexpr (kSRHD) {
                             return state.flux(dim, pressure[node]);
-                        } else if constexpr (kM2) {
+                        } else if constexpr (kM2 || kHelmholtz) {
                             return state.flux(dim, closures[node]);
                         } else {
                             return state.flux(dim);
@@ -984,12 +1010,12 @@ private:
             }
             return count;
         }();
-        std::valarray<Type> data = std::valarray<Type>(kFieldCount * kNodeSurface * kSlots);
+        std::valarray<Type> data = std::valarray<Type>(kFaceFields * kNodeSurface * kSlots);
 
         template <typename V, int count = kNodeSurface>
         auto load(size_t index) const {
-            std::array<std::array<V, count>, kFieldCount> result;
-            for (int field = 0; field < kFieldCount; ++field) {
+            std::array<std::array<V, count>, kFaceFields> result;
+            for (int field = 0; field < kFaceFields; ++field) {
                 for (int q = 0; q < count; ++q) {
                     result[field][q] =
                         cell_simd::load<V>(data, index + (field * kNodeSurface + q) * kSlots);
@@ -1000,7 +1026,7 @@ private:
 
         template <int count = kNodeSurface, typename V>
         void store(size_t index, FaceValues<V> const& face) {
-            for (int field = 0; field < kFieldCount; ++field) {
+            for (int field = 0; field < kFaceFields; ++field) {
                 for (int q = 0; q < count; ++q) {
                     cell_simd::store(
                         data, index + (field * kNodeSurface + q) * kSlots, face[field][q]);
@@ -1025,6 +1051,11 @@ private:
             } else {
                 for (int field = 0; field < kFieldCount; ++field) {
                     result[field][j] = nodes[field][q];
+                }
+                if constexpr (kHelmholtz) {
+                    auto const &gas = closures[kModeCount == 1 ? 0 : q];
+                    result[kFieldCount][j] = gas.pressure;
+                    result[kFieldCount + 1][j] = gas.sound;
                 }
             }
         }
@@ -1069,10 +1100,10 @@ public:
             forEachSimd<Type>(kRow, [&]<typename V>(auto const& x) {
                 size_t const i = start + x[0];
                 auto const nodes = volumeNodes<V>(readModes<V>(np1State_, i));
-                // Lobatto endpoints are volume nodes. Keep one entropy solve
+                // Lobatto endpoints are volume nodes. Keep one closure solve
                 // per distinct node, local to this pack of cells.
                 auto const closures = [&] {
-                    if constexpr (kM2) {
+                    if constexpr (kM2 || kHelmholtz) {
                         constexpr int count = kModeCount == 1 ? 1 : kNodeVolume;
                         std::array<typename State<V>::Closure, count> values;
                         for (int q = 0; q < count; ++q) {
