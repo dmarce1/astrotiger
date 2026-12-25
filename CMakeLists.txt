@@ -298,7 +298,8 @@ if(BUILD_TESTING)
   add_test(NAME Radiation.ThickDiffusion
     COMMAND radiation_diffusion --quick --hpx:bind=none)
   set_tests_properties(Radiation.ThickDiffusion PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
-  add_executable(gravity_tests tests/test_gravity.cpp)
+  add_executable(gravity_tests tests/test_gravity.cpp tests/test_hermite.cpp
+    tests/test_gravity_density.cpp tests/test_hermite_multipole.cpp)
   target_link_libraries(gravity_tests PRIVATE gravity GTest::gtest_main)
   target_compile_options(gravity_tests PRIVATE
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
@@ -309,6 +310,12 @@ if(BUILD_TESTING)
     add_test(NAME NodalGravity.StellarBalanceAndEnergy COMMAND nodal_star_checks)
     add_test(NAME NodalGravity.SimdStellarBalanceAndEnergy COMMAND nodal_star_simd_checks)
     set_tests_properties(NodalGravity.SimdStellarBalanceAndEnergy PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(NAME NodalGravity.HermiteStellarBalanceAndEnergy COMMAND nodal_star_checks)
+    add_test(NAME NodalGravity.SimdHermiteStellarBalanceAndEnergy COMMAND nodal_star_simd_checks)
+    set_tests_properties(NodalGravity.HermiteStellarBalanceAndEnergy PROPERTIES
+      ENVIRONMENT "ASTROTIGER_GRAVITY_HERMITE=1")
+    set_tests_properties(NodalGravity.SimdHermiteStellarBalanceAndEnergy PROPERTIES
+      ENVIRONMENT "ASTROTIGER_GRAVITY_HERMITE=fv1" SKIP_RETURN_CODE 77)
   endif()
   gtest_discover_tests(gravity_tests)
   add_executable(dg_tests

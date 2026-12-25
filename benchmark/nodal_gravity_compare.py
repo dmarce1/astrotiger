@@ -54,7 +54,15 @@ def check_pair(a, b):
     if not math.isclose(float(a["peak_drho"]), float(b["peak_drho"]), rel_tol=1e-10, abs_tol=TOL):
         raise ValueError(f"{case} peak density changes differ {a['peak_drho']} vs {b['peak_drho']}")
     result = {name: b[name] for name in (*KEYS, "simd_width", "simd_elements")}
-    for name in METRICS:
+    extra = ()
+    if "peak_binding_correction" in a or "peak_binding_correction" in b:
+        extra = ("peak_binding_correction", "outside_expansion")
+        for row in (a, b):
+            if row["outside_expansion"] != "0":
+                raise ValueError(f"{case} mass outside multipole expansion")
+            if not math.isfinite(float(row["peak_binding_correction"])):
+                raise ValueError(f"{case} invalid Hermite binding correction")
+    for name in METRICS + extra:
         result[f"scalar_{name}"] = a[name]
         result[f"simd_{name}"] = b[name]
     return result

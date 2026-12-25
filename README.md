@@ -210,6 +210,13 @@ The [single-core timings](benchmark/nodal_gravity.md#single-core-timings)
 separate hydro and gravity for each case. The [profile](benchmark/nodal_gravity_profile.md)
 shows the costs of scalar surface work, multigrid sweeps and James screening.
 
+Both stellar drivers also support [experimental tensor Hermite gravity](benchmark/nodal_hermite.md).
+Set `ASTROTIGER_GRAVITY_HERMITE=1` for eight differentiated Poisson solves with
+DG density data or `fv1` for derivatives reconstructed from subcell averages.
+Degrees two and three are available as well. Hermite uses ordinary multipole
+boundaries and reports the global thermal correction to binding work. The
+default James coupling is unchanged.
+
 The standalone `--problem=gravity` driver remains static. Set
 `gravity::Options::symmetricCycles` to a positive count for a fixed symmetric
 V-cycle sequence with periodic or James boundaries. This replaces the adaptive
