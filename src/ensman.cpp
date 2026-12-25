@@ -15,6 +15,7 @@
 #include "ensman.hpp"
 #include "euler_state.hpp"
 #include "m2_transport.hpp"
+#include "m3_transport.hpp"
 #include "opacities.hpp"
 #include "options.hpp"
 #include "problems.hpp"
@@ -28,12 +29,19 @@ namespace {
     using Gas = EulerState<double, 1, RiemannSolver::hllc>;
     using M1 = RadiationState<double, 1>;
 
-    // Axial symmetry leaves just the normal flux H=F/c and pressure P.
+    // Axial symmetry fixes transverse moments through Pii=E and Qijj=Hi.
     struct Moment {
-        double e, h, p;
+        double e, h, p, q = 0;
 
         radiation::M2 tensor() const {
             return {e, h, 0, 0, p, 0, 0, (e - p) / 2, 0};
+        }
+        radiation::M3 cubic() const {
+            return {e, h, 0, 0, p, 0, 0, (e - p) / 2, 0, q, 0, 0, (h - q) / 2, 0, 0, 0};
+        }
+        void mirror() {
+            h = -h;
+            q = -q;
         }
         M1 m1() const {
             return M1({h, e});
@@ -80,6 +88,7 @@ namespace {
 
     // Backward Euler at fixed density and zero velocity. After eliminating
     // radiation energy the material temperature obeys T + a T^4 = b.
+    template <int order>
     void stationary(Cell& cell, Scale const& scale, double dt, double ratio, double absorption) {
         auto& u = cell.u;
         double const depth = cell.chi * dt / ratio;
@@ -96,16 +105,24 @@ namespace {
         }
         u.h /= 1 + depth;
         u.p = u.e / 3 + anisotropy / (1 + depth);
+        if constexpr (order == 3) {
+            u.q /= 1 + depth;
+        }
     }
 
-    template <bool m2>
+    template <int order>
     void exchange(Cell& cell, Scale const& scale, double dt, double ratio) {
         auto& g = cell.gas;
         auto& u = cell.u;
         auto const opacity = shockOpacities(g[1]);
         cell.chi = opacity.chi;
         std::array<double, 4> gas{g[0], 0, 0, g[2]};
-        if constexpr (m2) {
+        if constexpr (order == 3) {
+            auto rad = u.cubic();
+            radiation::solveImplicitM3(
+                rad, gas, g[1], scale.mu, opacity, kGamma, dt, &g[3], ratio, true);
+            u = {rad[0], rad[1], rad[4], rad[9]};
+        } else if constexpr (order == 2) {
             auto rad = u.tensor();
             radiation::solveImplicitM2(
                 rad, gas, g[1], scale.mu, opacity, kGamma, dt, &g[3], ratio, true);
@@ -119,18 +136,21 @@ namespace {
         g[2] = gas[3];
     }
 
-    template <bool m2>
+    template <int order>
     double close(Cell& cell) {
-        if constexpr (m2) {
-            return radiation::closeM2Slab(cell.u.tensor()).q[0];
+        if constexpr (order == 3) {
+            return radiation::closeM3Slab(cell.u.cubic()).r[0];
+        } else if constexpr (order == 2) {
+            cell.u.q = radiation::closeM2Slab(cell.u.tensor()).q[0];
         } else {
             cell.u.p = cell.u.m1().flux(0)[0];
-            return 0;
         }
+        return 0;
     }
 
-    template <bool m2>
-    Face face(Cell const& left, Cell const& right, double ql, double qr, double dx, bool moving) {
+    template <int order>
+    Face face(Cell const& left, Cell const& right, double rl, double rr, double dx,
+        bool moving, bool planar) {
         Face f{};
         if (moving) {
             f.gas = solveRiemannProblem(left.gas, right.gas, 0);
@@ -139,7 +159,7 @@ namespace {
         double const tau = dx * std::min(left.chi, right.chi);
         auto const& a = left.u;
         auto const& b = right.u;
-        if constexpr (m2) {
+        if constexpr (order >= 2) {
             // Same thick-cell energy jump scaling as the M1 Riemann solver.
             // Apply it to the isotropic part of P as well, preserving the trace.
             double const de = a.e - b.e;
@@ -151,13 +171,28 @@ namespace {
                 double const loss = std::abs(de - target);
                 double const e = a.e + b.e + a.h - b.h - loss;
                 double const h = a.h + b.h + a.p - b.p;
-                double const p = a.p + b.p + ql - qr - loss / 3;
-                if (p > 0 && p < e && sqr(h) < e * p) {
+                double const p = a.p + b.p + a.q - b.q - loss / 3;
+                if constexpr (order == 3) {
+                    Moment reduced{e, h, p, a.q + b.q + rl - rr};
+                    if (planar) {
+                        // At CFL > 1/2 check the incoming half-state U +/- F
+                        // which loses isotropic energy. The other gains it.
+                        reduced = de > 0 ?
+                            Moment{a.e + a.h - loss, a.h + a.p, a.p + a.q - loss / 3, a.q + rl} :
+                            Moment{b.e - b.h - loss, b.h - b.p, b.p - b.q - loss / 3, b.q - rr};
+                    }
+                    if (radiation::m3Realizable(reduced.cubic(), true)) {
+                        jump = target;
+                    }
+                } else if (p > 0 && p < e && sqr(h) < e * p) {
                     jump = target;
                 }
             }
             f.rad = {0.5 * (a.h + b.h + jump), 0.5 * (a.p + b.p + a.h - b.h),
-                0.5 * (ql + qr + a.p - b.p + (jump - de) / 3)};
+                0.5 * (a.q + b.q + a.p - b.p + (jump - de) / 3)};
+            if constexpr (order == 3) {
+                f.rad.q = 0.5 * (rl + rr + a.q - b.q);
+            }
         } else {
             auto flux = solveRiemannProblem(a.m1(), b.m1(), 0, tau);
             if (tau > 1 &&
@@ -195,7 +230,7 @@ namespace {
         throw std::invalid_argument("Unknown radiation benchmark");
     }
 
-    template <bool m2>
+    template <int order>
     void evolve(Run const& run, Case problem) {
         int const n = run.width;
         bool const shock = problem == Case::subcritical || problem == Case::supercritical;
@@ -216,11 +251,16 @@ namespace {
                 (bulb ? kGaussianOpacities.chi : sphereOpacities(rho, absorption).chi);
             auto cell = scale.cell(state, chi);
             // A free-streaming tail mixed with even a little isotropic emission
-            // must lie inside the finite polar quadrature cone in M2. Preserve
+            // must lie inside the finite polar quadrature cone in M2/M3. Preserve
             // the prescribed luminosity and use a 1% angular margin there.
-            if (m2 && problem == Case::blast && cell.u.h > 0.99 * cell.u.e) {
+            if (order >= 2 && problem == Case::blast && cell.u.h > 0.99 * cell.u.e) {
                 cell.u.e = cell.u.h / 0.99;
                 cell.u.p = cell.u.m1().flux(0)[0];
+            }
+            if constexpr (order == 3) {
+                // Seed Q from the same gray angular distribution as the
+                // lower moments, then evolve it independently.
+                cell.u.q = radiation::closeM2Slab(cell.u.tensor()).q[0];
             }
             return cell;
         };
@@ -260,34 +300,41 @@ namespace {
             // The origin has zero face area. The planar left wall reflects
             // both momenta, while the reservoir at the right stays at 10 K.
             Face left{};
-            double q = close<m2>(cells.front());
+            double r = close<order>(cells.front());
             if (shock) {
                 auto ghost = cells.front();
                 ghost.gas[0] *= -1;
-                ghost.u.h *= -1;
-                left = face<m2>(ghost, cells.front(), -q, q, dx, true);
+                ghost.u.mirror();
+                left = face<order>(ghost, cells.front(), r, r, dx, true, true);
             } else if (!bulb) {
                 outer = cells.back();
                 // Extrapolate outward radiation. Mirror an inward flux so that
                 // the two states give zero net energy flux at the outer face.
-                outer.u.h = std::abs(outer.u.h);
+                if (outer.u.h < 0) {
+                    outer.u.mirror();
+                }
             }
             double const incoming = left.gas[2] + left.rad.e;
             for (int i = 0; i < n; ++i) {
                 auto& cell = cells[i];
                 auto& next = i + 1 < n ? cells[i + 1] : outer;
-                double const qr = close<m2>(next);
-                Face const right = face<m2>(cell, next, q, qr, dx, moving);
+                double const rr = close<order>(next);
+                Face const right = face<order>(cell, next, r, rr, dx, moving, shock);
                 double const a = area(i), b = area(i + 1);
                 double const weight = courant / volume(i);
-                // Radial divergence of P and Q. Integrating the angular
-                // derivative gives transverse stresses (E-P)/2 and H-Q.
+                // The nth angular moment has geometric source
+                // n (M_{n-1} - M_{n+1})/r. Its shell integral contributes
+                // n (b-a)/2 times this moment difference.
                 auto& u = cell.u;
                 double const transverse = (u.e - u.p) / 2;
-                double const angular = u.h - q;
+                double const angular = u.h - u.q;
+                if constexpr (order == 3) {
+                    u.q += weight / ratio *
+                        (a * left.rad.q - b * right.rad.q + 1.5 * (b - a) * (u.p - r));
+                }
                 u.e += weight / ratio * (a * left.rad.e - b * right.rad.e);
                 u.h += weight / ratio * (a * left.rad.h - b * right.rad.h + (b - a) * transverse);
-                if constexpr (m2) {
+                if constexpr (order >= 2) {
                     u.p += weight / ratio * (a * left.rad.p - b * right.rad.p + (b - a) * angular);
                 }
                 if (moving) {
@@ -297,12 +344,12 @@ namespace {
                         g[k] += weight * (a * left.gas[k] - b * right.gas[k]);
                     }
                     g[0] += weight * (b - a) * pressure;
-                    exchange<m2>(cell, scale, dt, ratio);
+                    exchange<order>(cell, scale, dt, ratio);
                 } else {
-                    stationary(cell, scale, dt, ratio, absorption);
+                    stationary<order>(cell, scale, dt, ratio, absorption);
                 }
                 left = right;
-                q = qr;
+                r = rr;
             }
             net += courant * (incoming - area(n) * (left.gas[2] + left.rad.e));
             time += dt;
@@ -319,13 +366,16 @@ namespace {
             csv.exceptions(std::ios::badbit | std::ios::failbit);
             csv.open(std::string(run.name) + ".csv");
             csv << (shock ? "x" : "r") << ",E,F,P,rho,v,gas_energy,Tgas,Trad,";
-            csv << (shock ? "E_initial" : "luminosity,E_initial") << ",F_initial,Tgas_initial\n"
-                << std::setprecision(17);
+            csv << (shock ? "E_initial" : "luminosity,E_initial") << ",F_initial,Tgas_initial";
+            if constexpr (order == 3) {
+                csv << ",Q,Q_initial";
+            }
+            csv << '\n' << std::setprecision(17);
         }
         double error = 0, peak = 0;
         for (int i = 0; i < n; ++i) {
             auto& cell = cells[i];
-            close<m2>(cell);
+            close<order>(cell);
             auto const& g = cell.gas;
             auto const& u = cell.u;
             if (!(g[1] > 0 && g.getPressure() > 0 && u.e > 0 &&
@@ -347,7 +397,11 @@ namespace {
                     csv << 4 * std::numbers::pi * x * x * flux << ',';
                 }
                 csv << ref.u.e / scale.energy << ',' << ref.u.h * scale.speed / scale.energy << ','
-                    << ref.gas.getPressure() / ((kGamma - 1) * ref.gas[1] * scale.cv) << '\n';
+                    << ref.gas.getPressure() / ((kGamma - 1) * ref.gas[1] * scale.cv);
+                if constexpr (order == 3) {
+                    csv << ',' << u.q / scale.energy << ',' << ref.u.q / scale.energy;
+                }
+                csv << '\n';
             }
         }
         if (run.output) {
@@ -364,10 +418,12 @@ namespace {
 
 void runEnsman(Run const& run) {
     auto const problem = select(run.name);
-    if (run.name.ends_with("_m2")) {
-        evolve<true>(run, problem);
+    if (run.name.ends_with("_m3")) {
+        evolve<3>(run, problem);
+    } else if (run.name.ends_with("_m2")) {
+        evolve<2>(run, problem);
     } else {
-        evolve<false>(run, problem);
+        evolve<1>(run, problem);
     }
 }
 }    // namespace problems
