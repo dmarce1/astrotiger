@@ -301,6 +301,12 @@ if(BUILD_TESTING)
     --initial.totalMass=0.01 --grid.boxLength=2)
   problem_test(GravityPeriodic --run.problem=gravity --run.mode=periodic --grid.order=4
     --grid.cellsPerAxis=16)
+  foreach(mass 1e-170 1e170)
+    problem_test(GravityPeriodicMass${mass} --run.problem=gravity --run.mode=periodic
+      --grid.cellsPerAxis=8 --initial.totalMass=${mass})
+    set_tests_properties(Problems.GravityPeriodicMass${mass} PROPERTIES
+      PASS_REGULAR_EXPRESSION "phi_relative_l2=0[.]0530[0-9]+ g_relative_l2=0[.]0519")
+  endforeach()
   if(ASTROTIGER_JAMES)
     problem_test(GravityJames --run.problem=gravity --run.mode=james --grid.order=4
       --grid.cellsPerAxis=16)

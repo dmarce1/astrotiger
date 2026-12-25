@@ -7,6 +7,7 @@
 #include <limits>
 
 #include "options.hpp"
+#include "radiation_state.hpp"
 #include "util.hpp"
 
 template <typename T>
@@ -17,7 +18,8 @@ T radiationThermalEnergy(T const& energy, T const& kinetic, T const* tau, double
     using std::experimental::where;
     T internal = energy - kinetic;
     if (tau) {
-        auto const cold =
+        // Even with the switch disabled, a zero residual cannot supply heat.
+        auto const cold = internal <= T(0) ||
             internal < Scalar(getOptions().hydro.dualEnergy.updateSwitch) * energy;
         if (std::experimental::any_of(cold)) {
             T tracer(1);
@@ -26,6 +28,15 @@ T radiationThermalEnergy(T const& energy, T const& kinetic, T const* tau, double
         }
     }
     return internal;
+}
+
+inline double radiationUpdatedTau(
+    double energy, double kinetic, double thermal, double gamma) {
+    double const residual = energy - kinetic;
+    if (residual > 0 && residual >= getOptions().hydro.dualEnergy.pressureSwitch * energy) {
+        thermal = residual;
+    }
+    return std::pow(thermal, 1 / gamma);
 }
 
 // Instantaneous mixed-frame M1 source in units with c = 1.
@@ -42,12 +53,13 @@ std::array<T, 9> radiationExchange(std::array<T, 9> const& state, double const k
     using std::sqrt;
     T const invRho = T(1) / state[3];
     T const energy = state[8];
+    T const scale = RadiationState<T>::squareScale(energy);
     T speed2(0), flux2(0), velocityDotFlux(0);
     std::array<T, 3> velocity;
     for (int i = 0; i < 3; ++i) {
         velocity[i] = state[i] * invRho;
         speed2 += sqr(velocity[i]);
-        flux2 += sqr(state[5 + i]);
+        flux2 += sqr(scale * state[5 + i]);
         velocityDotFlux += velocity[i] * state[5 + i];
     }
     T const internal = thermal ? *thermal : state[4] - Scalar(0.5) * state[3] * speed2;
@@ -55,7 +67,8 @@ std::array<T, 9> radiationExchange(std::array<T, 9> const& state, double const k
     T const equilibrium = Scalar(emission) * sqr(sqr(temperature));
 
     // M1 gives P = (h - E) I + F F^T / h, including at zero flux.
-    T const h = (T(2) * energy + sqrt(T(4) * sqr(energy) - T(3) * flux2)) * Scalar(1.0 / 3.0);
+    T const e = scale * energy;
+    T const h = (T(2) * e + sqrt(T(4) * sqr(e) - T(3) * flux2)) * Scalar(1.0 / 3.0) / scale;
     T const t = T(1) - velocityDotFlux / max(h, T(std::numeric_limits<Scalar>::min()));
     T const lorentz = T(1) + Scalar(0.5) * speed2;
     T const work = velocityDotFlux - h * speed2;

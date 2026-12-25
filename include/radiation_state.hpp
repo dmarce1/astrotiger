@@ -398,6 +398,7 @@ private:
             beta, g, transverse2, shift, halfWidth};
     }
 
+public:
     // Exact powers of two keep the squared norm and the cone coefficients in range.
     // Leave room for differences of two states and sums over three components.
     static T squareScale(T const& magnitude) {
@@ -422,6 +423,7 @@ private:
         return scale;
     }
 
+private:
     T maxMoment(T const& energy) const {
         using std::abs;
         using std::max;

@@ -5,6 +5,8 @@
 #if __has_include(<experimental/simd>)
 #include <experimental/simd>
 #endif
+#include <iterator>
+#include <sstream>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -50,6 +52,43 @@ TEST(Box, SplitAndIntersectionUseHalfOpenFaces) {
         EXPECT_EQ(parts[i].lowerBound(1), 2 * i);
     }
     EXPECT_THROW(kBox.decompose(0), std::invalid_argument);
+}
+
+TEST(Box, DecompositionUsesAllAvailableCellsBeforeCreatingEmptyPieces) {
+    constexpr Box<2> box{{-1, 4}, {2, 7}};
+    for (size_t count = 1; count <= 10; ++count) {
+        auto const parts = box.decompose(count);
+        ASSERT_EQ(parts.size(), count);
+        size_t nonempty = 0;
+        size_t volume = 0;
+        for (size_t i = 0; i < count; ++i) {
+            volume += parts[i].volume();
+            nonempty += !parts[i].empty();
+            for (size_t j = 0; j < i; ++j) {
+                EXPECT_FALSE(parts[i].intersects(parts[j]));
+            }
+        }
+        EXPECT_EQ(volume, 9u);
+        EXPECT_EQ(nonempty, std::min(count, size_t(9)));
+    }
+}
+
+TEST(Box, DecompositionDoesNotRequireVolumeToFitInCoordinateType) {
+    Box<2, unsigned char> const box{{33, 16}};
+    auto const parts = box.decompose(2);
+    ASSERT_EQ(parts.size(), 2u);
+    EXPECT_EQ(parts[0].span(0), 16);
+    EXPECT_EQ(parts[1].span(0), 17);
+    auto const large = Box<3, int>(2048).decompose(2);
+    ASSERT_EQ(large.size(), 2u);
+    EXPECT_EQ(large[0].span(0), 1024);
+}
+
+TEST(Box, AxisReversalReadsSinglePassIteratorsOnce) {
+    std::istringstream input("1 2 3 4");
+    std::array<int, 4> result{};
+    Box<2>(2).copyWithReversedAxes(std::istream_iterator<int>(input), {}, result.begin());
+    EXPECT_EQ(result, (std::array{1, 3, 2, 4}));
 }
 
 TEST(Box, PaddingAndReshaping) {

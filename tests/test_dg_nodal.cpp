@@ -24,6 +24,18 @@ TEST(DgNodal, RepresentableMeansAtExtremeScales) {
     EXPECT_EQ(DG::mean(values), 0.875 * 0x1p1022);
 }
 
+TEST(DgNodal, ConstantMeansAreIndependentOfOtherSimdLanes) {
+    using Pack = std::experimental::fixed_size_simd<double, 2>;
+    using DG = DgNodal<Pack, 1, 2>;
+    double const tiny = std::numeric_limits<double>::denorm_min();
+    DG::Volume values{Pack(tiny), Pack(tiny)};
+    values[0][1] = 0;
+    values[1][1] = 2;
+    auto const mean = DG::mean(values);
+    EXPECT_EQ(mean[0], tiny);
+    EXPECT_EQ(mean[1], 1);
+}
+
 constexpr double kTolerance = 3e-13;
 
 template <size_t count>

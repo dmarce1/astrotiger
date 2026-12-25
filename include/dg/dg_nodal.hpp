@@ -196,15 +196,25 @@ public:
     static T mean(Volume const& data) {
         // Preserve constants exactly, even when individual weighted samples
         // would underflow or the quadrature weights round to slightly above one.
-        if (std::all_of(data.begin() + 1, data.end(),
-                [&](T const& x) { return std::experimental::all_of(x == data[0]); })) {
+        using std::experimental::where;
+        decltype(data[0] == data[0]) constant(true);
+        for (size_t i = 1; i < data.size(); ++i) {
+            constant = constant && data[i] == data[0];
+            if (std::experimental::none_of(constant)) {
+                break;
+            }
+        }
+        if (std::experimental::all_of(constant)) {
             return data[0];
         }
         constexpr Scalar inverseVolume = Scalar(1) / ipow(2, D);
         T sum(0);
         for (int i = 0; i < kSquareSize<D, N>; ++i) {
-            sum += (weight(i) * inverseVolume) * data[i];
+            T value = data[i];
+            where(constant, value) = T(0);
+            sum += (weight(i) * inverseVolume) * value;
         }
+        where(constant, sum) = data[0];
         return sum;
     }
 
