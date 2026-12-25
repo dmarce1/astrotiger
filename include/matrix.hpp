@@ -9,10 +9,13 @@
 #include <initializer_list>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <stacktrace>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <valarray>
+#include <vector>
 
 #include "container_arithmetic.hpp"
 
@@ -547,16 +550,22 @@ T matrixInverseAndDeterminant(SquareMatrix<T, extent>& A) {
     T det = kOne;
     auto D = SquareMatrix<T, extent>::identity();
     for (int i = 0; i < extent; ++i) {
-        T pivot = A(i, i);
-        if (pivot == kZero) {
-            int k = i;
-            do {
-                k++;
-                if (k >= extent) {
-                    return kZero;
+        int k = i;
+        for (int r = i + 1; r < extent; ++r) {
+            using std::abs;
+            if constexpr (std::is_integral_v<T>) {
+                if (A(k, i) == kZero) {
+                    k = r;
                 }
-                pivot = A(k, i);
-            } while (pivot == kZero);
+            } else if (abs(A(r, i)) > abs(A(k, i))) {
+                k = r;
+            }
+        }
+        T const pivot = A(k, i);
+        if (pivot == kZero) {
+            return kZero;
+        }
+        if (k != i) {
             for (int j = 0; j < extent; ++j) {
                 std::swap(A(i, j), A(k, j));
                 std::swap(D(i, j), D(k, j));
@@ -863,13 +872,30 @@ std::string toMathematica(Matrix<Type, rows, columns> const& M) {
 
 namespace matrix_detail {
 
-template <int rows, int columns, typename U, size_t count>
+template <int rows, int columns, typename Result, typename U, size_t count>
 constexpr auto productStorage(std::array<U, count> const&) {
     static_assert(count == columns, "Matrix and vector dimensions must agree");
-    return std::array<U, rows>{};
+    return std::array<Result, rows>{};
 }
 
-template <int rows, int columns, typename Container>
+template <int rows, int columns, typename Result, typename U, typename Allocator>
+constexpr auto productStorage(std::vector<U, Allocator> const& input) {
+    if (input.size() != columns) {
+        throw std::invalid_argument("Matrix and vector dimensions must agree");
+    }
+    using OutputAllocator = typename std::allocator_traits<Allocator>::template rebind_alloc<Result>;
+    return std::vector<Result, OutputAllocator>(rows, OutputAllocator(input.get_allocator()));
+}
+
+template <int rows, int columns, typename Result, typename U>
+auto productStorage(std::valarray<U> const& input) {
+    if (input.size() != columns) {
+        throw std::invalid_argument("Matrix and vector dimensions must agree");
+    }
+    return std::valarray<Result>(rows);
+}
+
+template <int rows, int columns, typename Result, typename Container>
 constexpr auto productStorage(Container const& input) {
     if (input.size() != columns) {
         throw std::invalid_argument("Matrix and vector dimensions must agree");
@@ -891,7 +917,8 @@ template <typename T, int extent, int innerSize, typename Container>
         b[0];
     }
 inline constexpr auto operator*(Matrix<T, extent, innerSize> const& A, Container const& B) {
-    auto C = matrix_detail::productStorage<extent, innerSize>(B);
+    using Result = std::remove_cvref_t<decltype(A(0, 0) * B[0])>;
+    auto C = matrix_detail::productStorage<extent, innerSize, Result>(B);
     for (int n = 0; n < extent; n++) {
         C[n] = A(n, 0) * B[0];
         for (int m = 1; m < innerSize; m++) {
@@ -907,7 +934,8 @@ template <typename T, int extent, typename Container>
         b[0];
     }
 inline constexpr auto operator*(DiagonalMatrix<T, extent> const& A, Container const& B) {
-    auto C = matrix_detail::productStorage<extent, extent>(B);
+    using Result = std::remove_cvref_t<decltype(A(0, 0) * B[0])>;
+    auto C = matrix_detail::productStorage<extent, extent, Result>(B);
     for (int row = 0; row < extent; row++) {
         int const& col = row;
         C[row] = A(row, col) * B[col];

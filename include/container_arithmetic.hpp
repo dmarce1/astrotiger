@@ -1,8 +1,10 @@
 // Elementwise arithmetic and vector operations for state containers.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <type_traits>
 #include <utility>
 
@@ -151,20 +153,65 @@ inline constexpr T operator/(T const& A, typename T::value_type const& b) {
 
 template <typename T, std::enable_if_t<CanDoArithmetic<T>::value, int> = 0>
 inline constexpr auto dot(T const& a, T const& b) {
-    typename T::value_type sum = a[0] * b[0];
-    for (int d = 1; d < (int) a.size(); d++) {
+    typename T::value_type sum(0);
+    for (int d = 0; d < (int) a.size(); d++) {
         sum += a[d] * b[d];
     }
     return sum;
 }
 
+namespace container_detail {
+
+// Scale before squaring. Keep one scale per SIMD lane and replace zero
+// divisors by one, so the zero vector keeps its length and direction.
+template <typename V>
+inline constexpr V divisor(V x) {
+    using Scalar = typename ElementType<V>::type;
+    if constexpr (std::is_arithmetic_v<V>) {
+        return x == 0 || std::isinf(x) ? 1 : x;
+    } else {
+        where((x == V(0)) | (x == V(std::numeric_limits<Scalar>::infinity())), x) = V(1);
+        return x;
+    }
+}
+
+template <typename T>
+inline constexpr auto normScale(T const& a) {
+    using std::abs;
+    using std::max;
+    using std::sqrt;
+    using V = decltype(sqrt(typename T::value_type(0)));
+    V scale(0);
+    for (auto const& x : a) {
+        scale = max(scale, abs(V(x)));
+    }
+    return divisor(scale);
+}
+
+}    // namespace container_detail
+
 template <typename T, std::enable_if_t<CanDoArithmetic<T>::value, int> = 0>
 inline constexpr auto norm(T const& a) {
-    return sqrt(dot(a, a));
+    using std::sqrt;
+    auto const scale = container_detail::normScale(a);
+    decltype(scale * scale) sum(0);
+    for (auto const& x : a) {
+        auto const scaled = x / scale;
+        sum += scaled * scaled;
+    }
+    return scale * sqrt(sum);
 }
 
 template <typename T, std::enable_if_t<CanDoArithmetic<T>::value, int> = 0>
 inline constexpr auto normalize(T const& a) {
-    using U = typename ElementType<T>::type;
-    return a / (norm(a) + (U(2 * std::numeric_limits<U>::min())));
+    using std::sqrt;
+    if constexpr (std::is_integral_v<typename T::value_type>) {
+        std::array<double, T{}.size()> promoted;
+        std::copy(a.begin(), a.end(), promoted.begin());
+        return normalize(promoted);
+    } else {
+        auto unit = a / container_detail::normScale(a);
+        unit /= container_detail::divisor(sqrt(dot(unit, unit)));
+        return unit;
+    }
 }
