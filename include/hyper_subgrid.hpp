@@ -716,9 +716,10 @@ private:
             }
             cell_simd::store(pressure, i, mean.getPressure());
         });
-        shocks.detect(kInteriorWidth, kInteriorVolume, pressure, [&](size_t i, int d) {
-            return np1State_[d][0][i] / np1State_.getDensity()[0][i];
-        });
+        auto const &density = np1State_.getDensity()[0];
+        shocks.detect(kInteriorWidth, kInteriorVolume, pressure,
+            [&](size_t i, int d) { return np1State_[d][0][i] / density[i]; },
+            [&](size_t i) { return std::sqrt(State<Type>::kGamma * pressure[i] / density[i]); });
     }
 
     template <typename V>

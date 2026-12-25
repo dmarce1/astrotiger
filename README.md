@@ -537,9 +537,16 @@ physical input states and the DG positivity limiter still applies.
 
 ### Carbuncle control
 
-For multidimensional Euler HLLC, a strong compression has `uL > uR` and
-`max(pL,pR) > 2 min(pL,pR)` in the direction being checked. The factor of
-two is a local choice. Both tests use the usual dual-energy pressure.
+For multidimensional Euler HLLC, require both
+`max(pL,pR) > 2 min(pL,pR)` and `uL - uR > 0.06 max(aL,aR)` along the
+direction being checked. Here `a` is the local sound speed using the same
+dual-energy pressure as the flux. The acoustic scale keeps roundoff in
+equal normal velocities from triggering the switch across steep pressure
+gradients in rigid rotation. It only controls shock diffusion. The gas and
+its perturbations continue to evolve at every amplitude.
+
+The [rotating-star and shock comparisons](benchmark/nodal_hllc_balance.md)
+give the rationale and limits of these thresholds.
 
 * Across a strong compression in the **face states**, widen the Einfeldt
   bounds to include `uR - aR` on the left and `uL + aL` on the right.

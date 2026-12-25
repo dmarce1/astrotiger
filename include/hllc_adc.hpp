@@ -33,7 +33,7 @@ class HllcAdc {
     size_t width_ = 0;
 
 public:
-    void detect(size_t width, size_t count, auto const &pressure, auto) {
+    void detect(size_t width, size_t count, auto const &pressure, auto, auto...) {
         width_ = width;
         weights_.assign(count, {Scalar(1), Scalar(1)});
         for (int d = 0; d < 2; ++d) {
