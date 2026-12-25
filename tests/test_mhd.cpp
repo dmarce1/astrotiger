@@ -65,7 +65,7 @@ TEST(MHD, ZeroFieldRecoversEulerHllIndependentOfCleaningSpeed) {
     globalOptions.hydro.gamma = 2;
     auto const left = Gas::fromPrimitive(1, {}, 1, {});
     auto const right = Gas::fromPrimitive(0.125, {}, 0.1, {});
-    auto const f = solveRiemannProblem(left, right, 2, 8.0);
+    auto const f = solveRiemannProblem(left, right, 2, 8.0, RiemannSolver::hll);
     globalOptions.hydro.gamma = saved;
     double const speed = std::sqrt(2.0);
     EXPECT_NEAR(f.getDensity(), 0.5 * speed * 0.875, 1e-14);
@@ -75,6 +75,82 @@ TEST(MHD, ZeroFieldRecoversEulerHllIndependentOfCleaningSpeed) {
         EXPECT_DOUBLE_EQ(f.getMagnetic(d), 0);
     }
     EXPECT_DOUBLE_EQ(f.getPsi(), 0);
+}
+
+TEST(MHD, HlldResolvesStationaryContactsAndTangentialDiscontinuities) {
+    auto const check = [](Gas const &l, Gas const &r) {
+        auto const f = solveRiemannProblem(l, r, 0, 4.0);
+        auto const expected = l.flux(0, 4.0);
+        for (size_t i = 0; i < f.size(); ++i) {
+            EXPECT_NEAR(f[i], expected[i], 1e-14);
+        }
+        auto const hll = solveRiemannProblem(l, r, 0, 4.0, RiemannSolver::hll);
+        EXPECT_GT(std::abs(hll.getDensity()), 0.1);
+    };
+    // Fast and Alfven waves coincide on the light side with a parallel field.
+    check(Gas::fromPrimitive(1, {}, 0.6, {2, 0, 0}), Gas::fromPrimitive(4, {}, 0.6, {2, 0, 0}));
+    // Bn = 0, equal total pressure, jumps in tangential velocity and field.
+    check(Gas::fromPrimitive(1, {0, 1, 0}, 2, {0, 1, 0}),
+        Gas::fromPrimitive(2, {0, -1, 1}, 0.5, {0, 0, 2}));
+}
+
+TEST(MHD, HlldSamplesAllFourIntermediateStatesOfExactRotationalFan) {
+    // Two finite rotations at u-1 and u+1/2 enclose a density jump at u.
+    // The common central traces are vt=(1/2,1/4), Bt=(0,1) before field reversal.
+    // Translating this fan samples L*, L**, R** and R* in that order.
+    for (double u : {1.25, 0.25, -0.25, -1.25}) {
+        for (double s : {1.0, -1.0}) {
+            auto const l = Gas::fromPrimitive(1, {u, 1.5, -0.75}, 1, {s, s, 0});
+            auto const r = Gas::fromPrimitive(4, {u, 1, 0.75}, 1, {s, -s, 0});
+            auto const center = Gas::fromPrimitive(u > 0 ? 1 : 4, {u, 0.5, 0.25}, 1, {s, 0, s});
+            auto const &sample = u > 1 ? l : u < -0.5 ? r : center;
+            auto const expected = sample.flux(0, 4.0);
+            auto const f = solveRiemannProblem(l, r, 0, 4.0);
+            for (size_t i = 0; i < f.size(); ++i) {
+                EXPECT_NEAR(f[i], expected[i], 1e-14);
+            }
+        }
+    }
+}
+
+TEST(MHD, HlldCompressedFanWithNontrivialFastAndRotationalJumps) {
+    // Fast speed 2, outer bounds +/-2.5, SM=0, rho*=6/5, pT*=3.725.
+    // The transverse velocity jumps from 1 to 1 +/- 3/26 and back to 1.
+    auto const l = Gas::fromPrimitive(1, {0.5, 1, 0}, 0.6, {1, 1.5, 0});
+    auto const r = Gas::fromPrimitive(1, {-0.5, 1, 0}, 0.6, {1, 1.5, 0});
+    double const b = (24 - 1.5 * std::sqrt(1.2)) / 13;
+    std::array<double, 9> const expected{2.725, -b, 0, 0, -b, 0, -1, 0, 16};
+    auto const f = solveRiemannProblem(l, r, 0, 4.0);
+    for (size_t i = 0; i < f.size(); ++i) {
+        EXPECT_NEAR(f[i], expected[i], 1e-14);
+    }
+}
+
+TEST(MHD, HlldFallsBackToHllOnlyInTroubledLanes) {
+    using V = std::experimental::native_simd<double>;
+    MHDState<V, 3> left, right;
+    std::array<Gas, V::size()> expected;
+    for (size_t i = 0; i < V::size(); ++i) {
+        // A strong expansion gives negative intermediate total pressure.
+        // Other lanes carry a stationary density jump with nonzero Bn.
+        bool const rarefaction = i % 2 == 0;
+        auto const l = Gas::fromPrimitive(1, {0, rarefaction ? -3.0 : 0.0, 0}, 0.6, {0.25, 0.5, 0});
+        auto const r = Gas::fromPrimitive(2, {0, rarefaction ? 3.0 : 0.0, 0}, 0.6, {0.25, 0.5, 0});
+        expected[i] =
+            rarefaction ? solveRiemannProblem(l, r, 1, 8.0, RiemannSolver::hll) : l.flux(1, 8.0);
+        auto const scalar = solveRiemannProblem(l, r, 1, 8.0);
+        for (size_t f = 0; f < left.size(); ++f) {
+            EXPECT_NEAR(scalar[f], expected[i][f], 1e-13);
+            left[f][i] = l[f];
+            right[f][i] = r[f];
+        }
+    }
+    auto const flux = solveRiemannProblem(left, right, 1, 8.0);
+    for (size_t i = 0; i < V::size(); ++i) {
+        for (size_t f = 0; f < flux.size(); ++f) {
+            EXPECT_NEAR(flux[f][i], expected[i][f], 1e-13);
+        }
+    }
 }
 
 TEST(MHD, NormalFieldJumpPreservesGasPressureInGlmStarStates) {
@@ -141,9 +217,9 @@ TEST(MHD, ConstantThreeDimensionalStateAndCleaningCfl) {
         auto const waves = u.eigenvalues(d);
         ch = std::max({ch, -waves.lower(), waves.upper()});
         auto const f = u.flux(d, 8);
-        auto const hll = solveRiemannProblem(u, u, d, 8);
+        auto const numerical = solveRiemannProblem(u, u, d, 8);
         for (int j = 0; j < Gas::fieldCount(); ++j) {
-            EXPECT_NEAR(hll[j], f[j], 1e-13);
+            EXPECT_NEAR(numerical[j], f[j], 1e-13);
         }
     }
     EXPECT_NEAR(grid.beginStep(), 1 / (5 * (3 * 3 + Gas::kDamping) * ch), 1e-15);

@@ -458,6 +458,13 @@ on the one-dimensional mesh.
 ./build/astrotiger --run.problem=orszag_tang --checkpoint.restart=orszag_tang.50.chk.h5
 ```
 
+MHD defaults to [HLLD](https://doi.org/10.1016/j.jcp.2005.02.017), which
+resolves the contact and both Alfvén waves. Set `--hydro.mhdSolver=hll`
+for the two-wave HLL flux, or `--hydro.mhdSolver=hlld` to select HLLD
+explicitly. Both use the same GLM cleaning step. HLLD falls back to HLL
+at individual face points if the wave ordering or intermediate states
+are inadmissible.
+
 The [ideal-gas state](include/mhd_state.hpp) uses μ₀ = 1 and
 `hydro.gamma` > 1, defaulting to 2 for Brio–Wu and 5/3 otherwise.
 Brio–Wu uses constant extrapolation at both ends. The wave and vortex
@@ -468,7 +475,9 @@ can remain, particularly at shocks.
 
 Snapshots and checkpoints store `mx`, `my`, `mz`, `rho`, `E`, `Bx`, `By`,
 `Bz` and the cleaning scalar `psi`. Repeat the same problem and gamma
-when restarting. See the [MHD equations and validation](benchmark/mhd.md)
+when restarting. Both solvers read the same checkpoints. Repeat
+`--hydro.mhdSolver=hll` to continue with HLL after a restart.
+See the [MHD equations and validation](benchmark/mhd.md)
 for fluxes, the CFL bound, diagnostic definitions and reference runs.
 
 ### Radiation profiles

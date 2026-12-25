@@ -17,6 +17,7 @@
 #include <hpx/modules/program_options.hpp>
 
 #include "options.hpp"
+#include "problems.hpp"
 
 static void setOptions(Options const& opts);
 
@@ -64,6 +65,8 @@ bool processOptions(int argc, char* argv[]) {
             "gas adiabatic index, SRHD (1 < gamma <= 2) or MHD (gamma > 1, Brio-Wu default 2)")
         ("hydro.srhdSolver", po::value<std::string>(),
             "SRHD Riemann solver, hllc (default) or hll")
+        ("hydro.mhdSolver", po::value<std::string>(),
+            "MHD Riemann solver, hlld (default) or hll")
         ("hydro.dualEnergy.pressureSwitch", withDefault(opts.hydro.dualEnergy.pressureSwitch),
             "recover pressure from tau at or below this thermal energy fraction")
         ("hydro.dualEnergy.updateSwitch", withDefault(opts.hydro.dualEnergy.updateSwitch),
@@ -139,6 +142,19 @@ bool processOptions(int argc, char* argv[]) {
             opts.hydro.srhdSolver = RiemannSolver::hllc;
         } else {
             throw std::invalid_argument("--hydro.srhdSolver must be hll or hllc");
+        }
+    }
+    if (values.count("hydro.mhdSolver")) {
+        if (!problems::isMHD(opts.run.problem)) {
+            throw std::invalid_argument("--hydro.mhdSolver requires an MHD problem");
+        }
+        auto const &solver = values["hydro.mhdSolver"].as<std::string>();
+        if (solver == "hll") {
+            opts.hydro.mhdSolver = RiemannSolver::hll;
+        } else if (solver == "hlld") {
+            opts.hydro.mhdSolver = RiemannSolver::hlld;
+        } else {
+            throw std::invalid_argument("--hydro.mhdSolver must be hll or hlld");
         }
     }
     auto const& dualEnergy = opts.hydro.dualEnergy;

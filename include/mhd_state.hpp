@@ -14,6 +14,7 @@
 #include "container_arithmetic.hpp"
 #include "eigenvalues.hpp"
 #include "options.hpp"
+#include "riemann_solver.hpp"
 
 template <typename T, int dimensions>
 struct MHDState : std::array<T, 9> {
@@ -187,11 +188,15 @@ struct MHDState : std::array<T, 9> {
         return flux(dim, ch, getPressure());
     }
 
-    friend MHDState solveRiemannProblem(MHDState left, MHDState right, int dim, Scalar ch) {
+    friend MHDState solveRiemannProblem(MHDState left, MHDState right, int dim, Scalar ch,
+        RiemannSolver solver = getOptions().hydro.mhdSolver) {
         using std::max;
         using std::min;
+        using std::experimental::all_of;
+        using std::experimental::any_of;
+        using std::experimental::where;
         // Mignone & Tzeferacos (2010), eqs. 23-25. Solve the two GLM
-        // waves exactly, then supply a single normal field to the HLL fan.
+        // waves exactly, then supply a single normal field to the MHD fan.
         T const bl = left.getMagnetic(dim), br = right.getMagnetic(dim);
         T const bn = Scalar(0.5) * (bl + br - (right.getPsi() - left.getPsi()) / ch);
         T const psi = Scalar(0.5) * (left.getPsi() + right.getPsi() - ch * (br - bl));
@@ -202,18 +207,145 @@ struct MHDState : std::array<T, 9> {
         left[5 + dim] = right[5 + dim] = bn;
         auto const sl = left.eigenvalues(dim, pl);
         auto const sr = right.eigenvalues(dim, pr);
-        T const lo = min(T(0), min(sl.lower(), sr.lower()));
-        T const hi = max(T(0), max(sl.upper(), sr.upper()));
-        auto const fl = left.flux(dim, ch, pl);
-        auto const fr = right.flux(dim, ch, pr);
-        T const inverse = 1 / (hi - lo);
-        MHDState f;
-        for (int i = 0; i < kPsi; ++i) {
-            f[i] = (hi * fl[i] - lo * fr[i] + (lo * hi) * (right[i] - left[i])) * inverse;
+        T const lower = min(sl.lower(), sr.lower());
+        T const upper = max(sl.upper(), sr.upper());
+
+        // The clipped HLL bounds also give the upwind physical flux outside
+        // the fast waves. Compute HLL only if at least one lane needs it.
+        auto const hll = [&] {
+            T const lo = min(T(0), lower);
+            T const hi = max(T(0), upper);
+            auto const fl = left.flux(dim, ch, pl);
+            auto const fr = right.flux(dim, ch, pr);
+            T const inverse = 1 / (hi - lo);
+            MHDState f;
+            for (int i = 0; i < kPsi; ++i) {
+                f[i] = (hi * fl[i] - lo * fr[i] + (lo * hi) * (right[i] - left[i])) * inverse;
+            }
+            f[5 + dim] = psi;
+            f[kPsi] = (ch * ch) * bn;
+            return f;
+        };
+        auto valid = lower < 0 && upper > 0;
+        if (solver == RiemannSolver::hll || !any_of(valid)) {
+            return hll();
         }
+
+        MHDState f;
         f[5 + dim] = psi;
         f[kPsi] = (ch * ch) * bn;
+        hlldFlux(f, valid, left, right, dim, lower, upper, pl, pr);
+        if (!all_of(valid)) {
+            auto const fallback = hll();
+            for (int i = 0; i < kPsi; ++i) {
+                where(!valid, f[i]) = fallback[i];
+            }
+        }
         return f;
+    }
+
+private:
+    // Miyoshi & Kusano (2005), eqs. 38-48 and 59-63. Only the two tangential
+    // components differ across the rotational waves at fixed density and SM.
+    static void hlldFlux(MHDState &f, auto &valid, MHDState const &left, MHDState const &right,
+        int dim, T const &sl, T const &sr, T const &pl, T const &pr) {
+        using std::abs;
+        using std::sqrt;
+        using std::experimental::any_of;
+        using std::experimental::where;
+        T const bn = left.getMagnetic(dim), bn2 = bn * bn;
+        T const ul = left.getMomentum(dim) / left.getDensity();
+        T const ur = right.getMomentum(dim) / right.getDensity();
+        T const ptl = pl + Scalar(0.5) * left.magneticSquared();
+        T const ptr = pr + Scalar(0.5) * right.magneticSquared();
+        T const al = left.getDensity() * (sl - ul), ar = right.getDensity() * (sr - ur);
+        valid = valid && al < 0 && ar > 0;
+        T jump = ar - al;
+        where(!valid, jump) = 1;
+        T sm = (ar * ur - al * ul + (ptl - ptr)) / jump;
+        where(!valid, sm) = 0;
+        T const pt = ptl + al * (sm - ul);
+        valid = valid && sl < sm && sm < sr && pt > 0;
+
+        struct Star {
+            T rho, energy;
+            std::array<T, 2> v, b;
+        };
+        auto const star = [&](MHDState const &state, T const &speed, T const &u, T const &a,
+                              T const &total) {
+            Star q;
+            T gap = speed - sm;
+            where(!valid, gap) = 1;
+            T const invGap = 1 / gap;
+            q.rho = a * invGap;
+            valid = valid && q.rho > 0;
+            where(!valid, q.rho) = 1;
+
+            // D >= 0 orders each Alfven wave inside its fast wave. At a
+            // parallel-field degeneracy retain the incident tangential state.
+            T const product = a * gap;
+            T const tol = (64 * std::numeric_limits<Scalar>::epsilon()) * (abs(product) + bn2);
+            T denom = product - bn2;
+            auto const regular = valid && denom > tol;
+            valid = valid && denom >= -tol;
+            where(!regular, denom) = 1;
+            T factor = (sm - u) / denom;
+            where(!regular, factor) = 0;
+
+            T dotChange = (u - sm) * bn;
+            T v2 = sm * sm, b2 = bn2;
+            T const invRho = 1 / state.getDensity();
+            for (int j = 0; j < 2; ++j) {
+                int const d = (dim + j + 1) % 3;
+                T const v = state.getMomentum(d) * invRho, b = state.getMagnetic(d);
+                valid = valid && (regular || b * b <= tol);
+                q.v[j] = v - bn * b * factor;
+                q.b[j] = b * (1 + a * factor);
+                dotChange += v * b - q.v[j] * q.b[j];
+                v2 += q.v[j] * q.v[j];
+                b2 += q.b[j] * q.b[j];
+            }
+            q.energy =
+                ((speed - u) * state.getEnergy() - total * u + pt * sm + bn * dotChange) * invGap;
+            valid = valid && 2 * q.energy > q.rho * v2 + b2;
+            return q;
+        };
+        auto const l = star(left, sl, ul, al, ptl);
+        auto const r = star(right, sr, ur, ar, ptr);
+        auto const upwind = [&](T a, T const &b) {
+            where(sm < 0, a) = b;
+            return a;
+        };
+        T const wl = sqrt(l.rho), wr = sqrt(r.rho);
+        T const weight = upwind(wl, wr);
+        // At Bn = 0 both Alfven waves collapse onto the contact. The single
+        // star flux still resolves a tangential discontinuity in this limit.
+        auto const inner = valid && abs(sm) * weight < abs(bn);
+        T energy = upwind(l.energy, r.energy);
+        T const mass = sm * upwind(l.rho, r.rho);
+        T dot = sm * bn;
+        T sign(1);
+        where(bn < 0, sign) = -1;
+        T const inverse = 1 / (wl + wr);
+        for (int j = 0; j < 2; ++j) {
+            int const d = (dim + j + 1) % 3;
+            T v = upwind(l.v[j], r.v[j]), b = upwind(l.b[j], r.b[j]);
+            if (any_of(inner)) {
+                T const before = v * b;
+                where(inner, v) = (wl * l.v[j] + wr * r.v[j] + sign * (r.b[j] - l.b[j])) * inverse;
+                where(inner, b) =
+                    (wr * l.b[j] + wl * r.b[j] + sign * wl * wr * (r.v[j] - l.v[j])) * inverse;
+                where(inner, energy) += sign * upwind(-wl, wr) * (before - v * b);
+            }
+            dot += v * b;
+            f[d] = mass * v - bn * b;
+            f[5 + d] = sm * b - bn * v;
+        }
+        // Use the common auxiliary total pressure, not an EOS evaluation
+        // of the intermediate energy, to satisfy the jump conditions.
+        f[dim] = mass * sm + pt - bn2;
+        f[3] = mass;
+        f[4] = (energy + pt) * sm - bn * dot;
     }
 };
 
