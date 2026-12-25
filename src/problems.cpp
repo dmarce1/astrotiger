@@ -47,6 +47,8 @@ namespace {
     constexpr Problem catalog[] = {
         {"sod", 0.125, kHydro, runHydro, "periodic Sod shock tube", true},
         {"sedov", 0.1, kHydro, runHydro, "cylindrical Sedov blast", true},
+        {"noh", 0.6, kHydro, runHydro, "cylindrical Noh implosion"},
+        {"rayleigh_taylor", 5, kHydro, runHydro, "Rayleigh-Taylor instability in uniform gravity"},
         {"kelvin_helmholtz", 1.5, kHydro, runHydro, "Kelvin-Helmholtz shear layers", true},
         {"gresho", 3, kHydro, runHydro, "stationary Gresho vortex", true},
         {"radiation_front", 0.15, kSlab, runFront, "periodic M1 streaming front"},
@@ -106,7 +108,10 @@ void run(Options const& options) {
             continue;
         }
         bool const srhd = p.supportsSRHD && options.run.mode == "srhd";
-        if (p.supportsSRHD) {
+        if (p.solve == runHydro) {
+            if (options.run.mode == "srhd" && !p.supportsSRHD) {
+                throw std::invalid_argument(name + " requires Newtonian hydrodynamics");
+            }
             if (!options.run.mode.empty() && !srhd && options.run.mode != "newtonian") {
                 throw std::invalid_argument("Hydro --run.mode must be newtonian or srhd");
             }

@@ -1,4 +1,4 @@
-// Directional shock flags for HLLC on a periodic Cartesian mesh.
+// Directional shock flags for HLLC on a Cartesian mesh.
 #pragma once
 
 #include <algorithm>
@@ -31,10 +31,11 @@ class TransverseShocks {
     size_t width_ = 0;
 
 public:
-    // Inspect each forward difference once, including the periodic seam.
+    // Inspect each forward difference once, wrapping only periodic axes.
     // The pressure ratio test is scale free. Require compression to exclude
     // rarefactions and static pressure gradients.
-    void detect(size_t width, size_t count, auto const &pressure, auto velocity, auto sound) {
+    void detect(size_t width, size_t count, auto const &pressure, auto velocity, auto sound,
+        unsigned physicalAxes = 0) {
         // A pressure rise greater than twofold over two interfaces implies
         // at least one ratio above sqrt(2). Use that threshold only for
         // transverse damping. The normal flux has its own pressure test.
@@ -46,8 +47,9 @@ public:
         for (int d = D - 1; d >= 0; --d) {
             strides_[d] = stride;
             size_t const span = width * stride;
+            size_t const limit = span - ((physicalAxes & (1u << d)) ? stride : 0);
             for (size_t base = 0; base < count; base += span) {
-                for (size_t i = base; i < base + span; ++i) {
+                for (size_t i = base; i < base + limit; ++i) {
                     size_t const j = i + stride < base + span ? i + stride : i + stride - span;
                     if (strongPressureJump(pressure[i], pressure[j], inverseRatio) &&
                         strongCompression(velocity(i, d), velocity(j, d), sound(i), sound(j))) {
