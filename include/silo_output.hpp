@@ -71,8 +71,26 @@ void writeSilo(std::string const& base, int cycle, double time, T h, auto const&
     static_assert(std::is_same_v<T, float> || std::is_same_v<T, double>);
     constexpr int kType = std::is_same_v<T, float> ? DB_FLOAT : DB_DOUBLE;
     auto const filename = base + "." + std::to_string(cycle) + ".silo";
+    // Keep the indexed snapshot intact until all fields and the file
+    // itself have closed. Never remove an existing temporary file.
+    struct PendingFrame {
+        std::string path;
+        bool owned = false;
+        ~PendingFrame() {
+            if (owned) {
+                std::error_code ignored;
+                std::filesystem::remove(path, ignored);
+            }
+        }
+    } pending{filename + ".tmp"};
+    // Reserve the path ourselves. Some Silo HDF5 builds reject
+    // DB_NOCLOBBER even when the file does not yet exist.
+    if (!std::ofstream(pending.path, std::ios::noreplace)) {
+        throw std::runtime_error("Cannot create temporary Silo output " + pending.path);
+    }
+    pending.owned = true;
     std::unique_ptr<DBfile, decltype(&DBClose)> file(
-        DBCreate(filename.c_str(), DB_CLOBBER, DB_LOCAL, "AstroTiger", DB_HDF5), DBClose);
+        DBCreate(pending.path.c_str(), DB_CLOBBER, DB_LOCAL, "AstroTiger", DB_HDF5), DBClose);
     std::unique_ptr<DBoptlist, decltype(&DBFreeOptlist)> options(DBMakeOptlist(3), DBFreeOptlist);
     // Silo's column-major convention puts the last physical axis at unit stride.
     int order = DB_COLMAJOR;
@@ -108,6 +126,8 @@ void writeSilo(std::string const& base, int cycle, double time, T h, auto const&
     if (DBClose(file.release()) < 0) {
         throw std::runtime_error("Cannot close Silo output " + filename);
     }
+    std::filesystem::rename(pending.path, filename);
+    pending.owned = false;
     recordFrame(base + ".visit", std::filesystem::path(filename).filename(), cycle, restart);
 }
 

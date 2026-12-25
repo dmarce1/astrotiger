@@ -1,6 +1,14 @@
 # Exercise config files, CLI precedence, actual timestepping and on-disk profiles.
 set(dir "${CMAKE_CURRENT_BINARY_DIR}/test_profiles")
 file(MAKE_DIRECTORY "${dir}")
+# On Linux opening a directory as an input stream can succeed until the first read.
+execute_process(COMMAND "${driver}" --hpx:threads=1 --hpx:bind=none
+  --run.listProblems "--run.configFile=${dir}"
+  RESULT_VARIABLE status ERROR_VARIABLE err OUTPUT_VARIABLE log)
+if(NOT status EQUAL 1 OR NOT err MATCHES "configuration file" OR log MATCHES "description")
+  message(FATAL_ERROR "Unreadable configuration accepted (${status})\n${log}\n${err}")
+endif()
+
 file(WRITE "${dir}/run.ini" [=[
 run.problem=gaussian_pulse
 output.enabled=false
