@@ -103,7 +103,7 @@ void mixed(Mesh &m, bool reverse) {
 }
 }    // namespace
 int main() {
-    globalOptions.dualEnergyPressureSwitch = 0;
+    globalOptions.hydro.dualEnergy.pressureSwitch = 0;
     Mesh m(4);
     dry(m, -.05, true);
     dry(m, .05, true);

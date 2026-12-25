@@ -114,7 +114,7 @@ void testMix(Mesh &m) {
 }
 }    // namespace
 int main() {
-    globalOptions.dualEnergyPressureSwitch = 0;
+    globalOptions.hydro.dualEnergy.pressureSwitch = 0;
     Mesh m(4);
     testBudget(m);
     testMix(m);

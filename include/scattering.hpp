@@ -7,6 +7,7 @@
 
 #include "dg/dg_layout.hpp"
 #include "imex_runge_kutta.hpp"
+#include "options.hpp"
 #include "radiation_state.hpp"
 
 namespace problems {
@@ -19,11 +20,13 @@ struct Scattering {
     using Row = std::array<std::valarray<double>, kModeSize<dimensions, order>>;
     std::array<std::array<Row, dimensions>, RK::stageCount() - 1> source;
 
-    void advance(auto &grid, double const dt, double const chi, double const faceDepth) {
+    void advance(auto &grid, double const dt, double const chi, double const faceDepth,
+        double const clight_rsla = getOptions().radiation.clightRsla) {
+        double const reducedDt = dt / clight_rsla;
         double elapsed = 0;
-        while (elapsed < dt) {
+        while (elapsed < reducedDt) {
             grid.beginStep();
-            elapsed += grid.advanceRadiation(elapsed, dt - elapsed,
+            elapsed += grid.advanceRadiation(elapsed, reducedDt - elapsed,
                 [&](double step) { update(grid, step, chi, faceDepth); });
         }
     }

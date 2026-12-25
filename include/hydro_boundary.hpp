@@ -1,0 +1,59 @@
+// Physical boundaries and uniform vertical gravity for the two-dimensional Euler grid.
+#pragma once
+
+#include <array>
+#include <cstddef>
+
+#include "euler_state.hpp"
+
+struct HydroBoundary {
+    using State = EulerStateHLLC<double, 2>;
+    using Inflow = EulerState<double, 2> (*)(std::array<double, 2> const&, double);
+
+    Inflow inflow = nullptr;    // Supersonic inflow on all four sides.
+    bool reflectY = false;      // Periodic x with slip walls at both y boundaries.
+    double gravity = 0;
+    double time = 0;
+    double work = 0;            // Accumulated change in the sum of cell-average gas energies.
+
+    bool physical(int dim) const {
+        return inflow || (dim == 1 && reflectY);
+    }
+
+    State flux(State const& inside, std::array<double, 2> const& x, int dim, int side) const {
+        if (inflow) {
+            // All characteristics enter the domain, so the exterior state fixes the flux.
+            return inflow(x, time).flux(dim);
+        }
+        auto outside = inside;
+        outside[dim] = -inside[dim];
+        return side < 0 ? solveRiemannProblem(outside, inside, dim) :
+                          solveRiemannProblem(inside, outside, dim);
+    }
+
+    // Use one-sided limiter data at inflow, independent of the face flux.
+    // At a wall reverse the normal momentum in the neighboring data and continue
+    // dp/dy = rho g across a wall so minmod retains the equilibrium slope.
+    void ghost(auto& edge, int dim, int side, double dx, int modes) const {
+        if (!inflow) {
+            for (int m = 0; m < modes; ++m) {
+                edge[dim][m] *= -1.0;
+            }
+            edge[3][0] += (side * dx * gravity * State::kInverseGammaMinusOne) * edge.getDensity()[0];
+        }
+    }
+
+    double addSource(auto& increment, auto const& state, double dt) const {
+        if (gravity == 0) {
+            return 0;
+        }
+        // Constant acceleration acts diagonally on every DG mode. Adiabatic
+        // acceleration does no heating and leaves the entropy tracer alone.
+        double const dv = dt * gravity;
+        for (std::size_t m = 0; m < state[1].size(); ++m) {
+            increment[1][m] += dv * state.getDensity()[m];
+            increment[3][m] += dv * state[1][m];
+        }
+        return dv * state[1][0].sum();
+    }
+};

@@ -6,6 +6,7 @@
 #include <numbers>
 
 #include "opacities.hpp"
+#include "radiation.hpp"
 #include "radiation_state.hpp"
 
 namespace problems {
@@ -41,11 +42,14 @@ struct P1State : RadiationState<T, dimensions> {
     P1State flux(int) const {
         return P1State({this->getEnergy() / Scalar(3), this->getFlux(0)});
     }
-    friend P1State solveRiemannProblem(
-        P1State const& left, P1State const& right, int, T const& = T(0)) {
+    friend P1State solveRiemannProblem(P1State const& left, P1State const& right, int) {
         T const pressure = (left[1] + right[1]) / Scalar(3) - speed * (right[0] - left[0]);
         T const flux = left[0] + right[0] - speed * (right[1] - left[1]);
         return P1State({Scalar(0.5) * pressure, Scalar(0.5) * flux});
+    }
+    friend P1State solveRiemannProblem(
+        P1State const& left, P1State const& right, int dim, T const&) {
+        return solveRiemannProblem(left, right, dim);
     }
 };
 
@@ -66,12 +70,9 @@ inline Moments marshakFlux(Moments const& inside, int outward, double bath) {
 }
 
 // Backward Euler with equal heat capacities and stationary material (E_eq = e).
-inline void marshakExchange(Moments& state, double& material, double dt) {
-    double const z = dt * kMarshakOpacities.kappa;
-    double const transfer = z / (1 + 2 * z) * (state[1] - material);
-    material += transfer;
-    state[1] -= transfer;
-    state[0] /= 1 + dt * kMarshakOpacities.chi;
+inline void marshakExchange(Moments& state, double& material, double const dt,
+    double const clight_rsla = getOptions().radiation.clightRsla) {
+    stationaryExchange(state, material, kMarshakOpacities, dt / clight_rsla, clight_rsla);
 }
 
 }    // namespace problems

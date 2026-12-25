@@ -1,0 +1,30 @@
+// Gray photon moments in three spatial dimensions, in energy density units.
+#pragma once
+
+#include <array>
+
+namespace radiation {
+
+// (E, Fx/c, Fy/c, Fz/c, Pxx, Pxy, Pxz, Pyy, Pyz). Pzz = E - Pxx - Pyy.
+using M2 = std::array<double, 9>;
+
+struct ThirdMoment {
+    // Symmetric components in lexicographic order xxx, xxy, ..., zzz.
+    std::array<double, 10> q{};
+
+    double operator()(int i, int j, int k) const {
+        static constexpr int index[3][3][3] = {{{0, 1, 2}, {1, 3, 4}, {2, 4, 5}},
+            {{1, 3, 4}, {3, 6, 7}, {4, 7, 8}}, {{2, 4, 5}, {4, 7, 8}, {5, 8, 9}}};
+        return q[index[i][j][k]];
+    }
+};
+
+// Gray maximum entropy on a fixed angular grid, plus exact vacuum and
+// one- and two-beam limits. Throws std::domain_error for unresolved states.
+ThirdMoment closeM2(M2 const& u);
+
+// Unit-speed physical flux. Reuse the same closure along all three axes.
+M2 m2Flux(M2 const& u, ThirdMoment const& q, int dimension);
+M2 m2Flux(M2 const& u, int dimension);
+
+}    // namespace radiation

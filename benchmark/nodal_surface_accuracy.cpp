@@ -150,7 +150,7 @@ int main(int argc, char **argv) try {
         (variant != "full" && variant != "lift" && variant != "base") || M < 6 || M > 32 || M % 2 ||
         steps < 1 || !(end > 0) || !(std::abs(speed) * end < 1.))
         throw std::invalid_argument("bad case");
-    globalOptions.dualEnergyPressureSwitch = 0;
+    globalOptions.hydro.dualEnergy.pressureSwitch = 0;
     Profile const profile("fine.bin"), coarse("coarse.bin");
     std::string const initial = argv[7];
     bool const dye = initial == "dye";
