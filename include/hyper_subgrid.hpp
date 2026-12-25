@@ -59,7 +59,6 @@ private:
     static constexpr Type kOne = Type(1);
     static constexpr Type kTwo = Type(2);
     static constexpr Type kHalf = kOne / kTwo;
-    static constexpr int kFaceCount = Face<kDimensionCount>::count();
     static constexpr int kFieldCount = State<Type>::fieldCount();
     static constexpr int kRkStageCount = RungeKutta::stageCount();
     static constexpr int kModeVolume = kModeSize<kDimensionCount, kModeCount, degree>;
@@ -76,7 +75,6 @@ private:
     static constexpr int kLowerModes = kDerivativeSize<kDimensionCount, kModeCount, degree>;
     using ModeTable = DgModeTable<Type, kDimensionCount, kModeCount, degree>;
     using Subgrid = State<std::array<std::valarray<Type>, kModeVolume>>;
-    using BndHandle = std::function<hpx::future<Subgrid>(int)>;
     using FaceType = Face<kDimensionCount>;
 
     struct InvalidMean : std::runtime_error {
@@ -143,8 +141,7 @@ private:
     std::array<Subgrid, kRkStageCount>
         stageStates_;    // Time increments for each Runge–Kutta stage.
     std::array<std::valarray<Type>, kDimensionCount>
-        position_;                                    // Cell center coordinates by dimension.
-    std::array<BndHandle, kFaceCount> bndHandles_;    // Fetch one layer of cells across each face.
+        position_;    // Cell center coordinates by dimension.
 
 public:
     HyperSubgrid(Type const& xNint = Type(1)) {
@@ -161,13 +158,10 @@ public:
                 position_[dim][slice] = x;
             }
         }
-        for (FaceType face = FaceType::begin(); face != FaceType::end(); face++) {
-            bndHandles_[face] = boundaryHandle<true>(face.flip());
-        }
     }
     Subgrid createSinglePaddedSubgrid(FaceType face) {
         Subgrid gState = createSubgrid(kSinglePaddedVolume);
-        hpx::future<Subgrid> bndFuture = bndHandles_[face](kModeVolume);
+        auto bndFuture = boundaryHandle<true>(face)(kModeVolume);
         int const dim = face.dimension();
         bool const high = face.direction() > 0;
         auto const layout = high ? kInterior.pad(dim, {0, 1}) : kInterior.pad(dim, {1, 0});
@@ -189,8 +183,8 @@ private:
     Subgrid paddedModes(int const dim, int const modes) {
         auto const layout = kInterior.pad(dim, 1);
         Subgrid gState = createSubgrid(layout.volume(), modes);
-        hpx::future<Subgrid> bndFuture1 = bndHandles_[FaceType(dim, -1)](modes);
-        hpx::future<Subgrid> bndFuture2 = bndHandles_[FaceType(dim, +1)](modes);
+        auto bndFuture1 = boundaryHandle<true>(FaceType(dim, -1))(modes);
+        auto bndFuture2 = boundaryHandle<true>(FaceType(dim, +1))(modes);
         auto const bndSlice1 = storageSlice(layout, layout.slice(dim, -1));
         auto const bndSlice2 = storageSlice(layout, layout.slice(dim, kInteriorWidth));
         copyInterior(gState, layout, dim, modes);
@@ -271,6 +265,8 @@ public:
             kSolverQuadrature, degree>(filename, cellWidth_, nState_, State<Type>::getFieldNames());
         if constexpr (kM1) {
             limitRadiation(nState_);
+        } else {
+            checkMeans(nState_);
         }
         np1State_.swap(nState_);
         return step;
@@ -283,11 +279,18 @@ public:
 private:
     template <bool forPadding>
     auto boundaryHandle(FaceType const face) const {
+        // Construct on demand so copies and moves always fetch their own boundary data.
         return [this, face](int const modes = kModeVolume) {
+            if constexpr (!forPadding) {
+                if (modes < 0 || modes > kModeVolume) {
+                    throw std::out_of_range("Invalid boundary mode count");
+                }
+            }
             return hpx::async([this, face, modes]() {
                 auto const dim = face.dimension();
+                auto const sourceFace = forPadding ? face.flip() : face;
                 auto const edge =
-                    kInterior.slice(dim, face.direction() < 0 ? 0 : kInteriorWidth - 1);
+                    kInterior.slice(dim, sourceFace.direction() < 0 ? 0 : kInteriorWidth - 1);
                 auto const slice = storageSlice(kInterior, edge);
                 Subgrid bndState = createSubgrid(edge.volume(), modes);
                 for (int field = 0; field < kFieldCount; field++) {
@@ -374,7 +377,7 @@ public:
             limit(scratch);
             enforceRealizability();
         } else {
-            checkMeans();
+            checkMeans(np1State_);
         }
     }
 
@@ -471,27 +474,27 @@ private:
         }
     }
 
-    void checkMeans() const {
-        if constexpr (requires { np1State_.getTau(); }) {
+    static void checkMeans(Subgrid const& grid) {
+        if constexpr (requires { grid.getTau(); }) {
             forEachSimd<Type>(kInterior, [&]<typename V>(auto const &point) {
                 size_t const i = kInterior.flatten(point);
                 State<V> mean;
-                mean.setDensity(cell_simd::load<V>(np1State_.getDensity()[0], i));
-                mean.setEnergy(cell_simd::load<V>(np1State_.getEnergy()[0], i));
-                mean.setTau(cell_simd::load<V>(np1State_.getTau()[0], i));
+                mean.setDensity(cell_simd::load<V>(grid.getDensity()[0], i));
+                mean.setEnergy(cell_simd::load<V>(grid.getEnergy()[0], i));
+                mean.setTau(cell_simd::load<V>(grid.getTau()[0], i));
                 if (!mean.sanityCheck()) {
                     throw InvalidMean();
                 }
                 if constexpr (!std::is_void_v<PressureLimiter>) {
                     for (int d = 0; d < kDimensionCount; ++d) {
-                        mean[d] = cell_simd::load<V>(np1State_[d][0], i);
+                        mean[d] = cell_simd::load<V>(grid[d][0], i);
                     }
                     PressureLimiter::checkMean(mean);
                 }
             });
         } else if constexpr (kM1) {
-            forEachSimd<Type>(kInterior, [&]<typename V>(auto const &point) {
-                radiationMean<V>(np1State_, kInterior.flatten(point));
+            forEachSimd<Type>(kInterior, [&]<typename V>(auto const& point) {
+                radiationMean<V>(grid, kInterior.flatten(point));
             });
         }
     }
@@ -614,7 +617,7 @@ private:
     }
 
     void limit(Subgrid& alpha) {
-        checkMeans();
+        checkMeans(np1State_);
         if constexpr (kModeVolume > 1) {
             for (auto& field : alpha) {
                 for (int mode = 1; mode < kModeVolume; ++mode) {

@@ -221,6 +221,22 @@ TEST(GridOutput, VisitIndexIsRelativeAndDropsReplayedFrames) {
     EXPECT_THROW(grid.readCheckpoint(files.base + ".1.silo"), std::runtime_error);
 }
 
+TEST(GridOutput, InvalidHydroMeansDoNotReplaceTheLiveState) {
+    GridFiles files;
+    auto const path = files.base + ".chk.h5";
+    Grid<double, 2, 2> grid, invalid;
+    grid.initialize(initSodShockTube<double, 2>);
+    invalid.initialize([](auto const&) {
+        EulerStateHLLC<double, 2> state(1.0);
+        state.setTau(0);
+        return state;
+    });
+    invalid.writeCheckpoint(path, 2, 0.25);
+    auto const tau = grid.state().getTau()[0];
+    EXPECT_THROW(grid.readCheckpoint(path), std::runtime_error);
+    EXPECT_TRUE((grid.state().getTau()[0] == tau).min());
+}
+
 TEST(GridOutput, RejectsIncompatibleCheckpointsWithoutChangingState) {
     GridFiles files;
     auto const path = files.base + ".chk.h5";
