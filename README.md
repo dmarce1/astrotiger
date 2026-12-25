@@ -743,11 +743,16 @@ fit or a verified vacuum, one-ray or two-ray limit. Bisection targets
 the grid interior because a valid analytic limit can be separated from
 the grid by unresolved states. As in M2, narrow angular distributions can
 fall outside the finite grid or defeat the Newton solve. A closure failure
-raises `std::domain_error`.
+raises `std::domain_error`. In particular, weak scattering of an exact
+beam can move it into the gap between the grid and the analytic boundary.
+An unresolved axial mean is reported directly since decreasing the time
+step in this case moves the mean farther from the grid.
 
 [`M3State`](include/gray_state.hpp) and [`M3Exchange`](include/gray_exchange.hpp)
 share M2's modal DG operators, Bernstein rescaling, IMEX stages and RSLA
-weights. Stationary scattering also damps all seven Q components.
+weights. A stage with negative predicted gas heat retries with a smaller
+step before committing gas increments. Stationary scattering also damps
+all seven Q components.
 [`transportM3`](include/m3_transport.hpp) supplies the same first-order
 periodic reference interface as M2. The [closure tests](tests/test_m3_closure.cpp)
 include states with zero H and nonzero Q. The [DG tests](tests/test_dg_m3.cpp)

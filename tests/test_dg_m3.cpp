@@ -1,6 +1,7 @@
 #include <array>
 #include <cmath>
 #include <numbers>
+#include <stdexcept>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -8,6 +9,7 @@
 #include "dg/dg_matrices.hpp"
 #include "hyper_subgrid.hpp"
 #include "imex_runge_kutta.hpp"
+#include "m3_exchange.hpp"
 #include "m3_state.hpp"
 #include "m3_transport.hpp"
 #include "scattering.hpp"
@@ -16,8 +18,8 @@ namespace {
 
 using radiation::M3;
 
-constexpr M3 anisotropic{3, 0.1, -0.07, 0.08, 1.1, -0.03, 0.02, 0.95, 0.04, 0.06, -0.01, 0.03,
-    0.02, -0.005, -0.05, 0.01};
+constexpr M3 anisotropic{3, 0.1, -0.07, 0.08, 1.1, -0.03, 0.02, 0.95, 0.04, 0.06, -0.01, 0.03, 0.02,
+    -0.005, -0.05, 0.01};
 
 TEST(DgM3, CompactFluxUsesAllThreeAxes) {
     M3State<double, 3> const u(anisotropic);
@@ -143,6 +145,51 @@ TEST(DgM3, PiecewiseConstantScatteringAgreesWithPeriodicReference) {
             EXPECT_NEAR(grid.state()[f][0][i], expected[i][f], 2e-14);
         }
     }
+}
+
+TEST(DgM3, SlabReferencePreservesAnEquatorialRing) {
+    constexpr M3 ring{1, 0, 0, 0, 0, 0, 0, 0.5};
+    std::array<M3, 3> initial{ring, ring, ring}, expected;
+    radiation::transportM3(initial, expected, {3, 1, 1}, 1, 0.5, 0, 1);
+    EXPECT_EQ(initial, expected);
+}
+
+TEST(DgM3, WeaklyScatteredBeamReportsInsufficientAngularResolution) {
+    HyperSubgrid<double, 1, 4, 1, ImexTransport<1>, M3State> grid;
+    grid.initialize([](auto const&) { return M3State<double, 1>({1, 1, 0, 0, 1, 0, 0, 0, 0, 1}); });
+    problems::Scattering<1, 1, 3> transport;
+    EXPECT_THROW(transport.advance(grid, 0.01, 1.e-6, 0, 1), std::domain_error);
+}
+
+TEST(DgM3, ExchangeRetriesAColdGasPredictor) {
+    constexpr double gamma = 5.0 / 3, heat = 0.01, e = 0.001;
+    auto const c = getCodeConstants();
+    double const mu = std::pow(0.1 / c.aR, 0.25) * c.kB / ((gamma - 1) * c.amu * heat);
+    HyperSubgrid<double, 1, 4, 2, ImexTransport<2>, M3State> grid;
+    grid.initialize(
+        [](auto const&) { return M3State<double, 1>({e, 0, 0, 0, e / 3, 0, 0, e / 3}); });
+    problems::M3Exchange<2, 1> exchange;
+    exchange.initialize(4, {0, 0, 0, heat});
+    exchange.advance(grid, 0.01, 1, mu, {100, 100, 0}, gamma, 1);
+    EXPECT_GT(exchange.gas[3][0][0], 0);
+    EXPECT_GT(grid.state()[0][0][0], e);
+    EXPECT_NEAR(exchange.gas[3][0][0] + grid.state()[0][0][0], e + heat, 1.e-15);
+}
+
+TEST(DgM3, ExchangeRelaxesAnIndependentCubicMomentAtZeroFlux) {
+    constexpr double e = 0.003, q = 3.e-5, ratio = 4, chi = 32;
+    HyperSubgrid<double, 1, 4, 3, ImexTransport<3>, M3State> grid;
+    grid.initialize([](auto const&) {
+        return M3State<double, 1>({e, 0, 0, 0, e / 3, 0, 0, e / 3, 0, q, 0, 0, -q / 2});
+    });
+    problems::M3Exchange<3, 1> exchange;
+    exchange.initialize(4, {0, 0, 0, 0.01});
+    for (int i = 0; i < 16; ++i) {
+        exchange.advance(grid, ratio / (16 * chi), 1, 1, {0, chi, chi}, 5.0 / 3, ratio);
+    }
+    EXPECT_NEAR(grid.state()[9][0][0] / q, std::exp(-1.), 5.e-6);
+    EXPECT_NEAR(grid.state()[12][0][0], -grid.state()[9][0][0] / 2, 1.e-16);
+    EXPECT_NEAR(exchange.gas[3][0][0], 0.01, 1.e-16);
 }
 
 TEST(DgM3, ThickScatteringRetainsDiffusionAndCubicFlux) {

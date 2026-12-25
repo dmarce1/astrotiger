@@ -118,12 +118,27 @@ M3 slab(double h, double p, double q) {
     return {1, h, 0, 0, p, 0, 0, (1 - p) / 2, 0, q, 0, 0, (h - q) / 2};
 }
 
+TEST(M3Closure, ReflectionSymmetrySurvivesPolarRotation) {
+    M3 u = slab(0.12, 0.41, 0.08);
+    u[7] += 0.015;
+    auto const r = closeM3Slab(u);
+    EXPECT_EQ(r(0, 0, 0, 1), 0);
+    EXPECT_EQ(r(0, 0, 0, 2), 0);
+    EXPECT_EQ(r(0, 0, 1, 2), 0);
+    EXPECT_GT(std::abs(r(0, 0, 1, 1) - r(0, 0, 2, 2)), 0.001);
+}
+
 TEST(M3Closure, SlabPressureAndSkewnessBounds) {
     // Schneider (2016), Lemma 3.4. At E=1, H=0, Pxx=1/2 the two
     // Hankel determinants require |Qxxx| <= 1/4.
     EXPECT_THROW(closeM3Slab(slab(0.75, 0.5, 0.375)), std::domain_error);
     for (double const sign : {-1., 1.}) {
         EXPECT_THROW(closeM3Slab(slab(0, 0.5, sign * 0.251)), std::domain_error);
+        // A small negative determinant can still be a large violation
+        // when divided by the vanishing endpoint weight.
+        auto const bad = slab(sign * 0.99999999, 0.999999985, sign * 0.999999985);
+        EXPECT_FALSE(radiation::m3Realizable(bad, true));
+        EXPECT_THROW(closeM3Slab(bad), std::domain_error);
         // Equality puts 1/3 of the mass at sign and 2/3 at -sign/2.
         auto const limit = closeM3Slab(slab(0, 0.5, sign * 0.25));
         EXPECT_NEAR(limit(0, 0, 0, 0), 0.375, 2e-14);

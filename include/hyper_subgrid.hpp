@@ -93,6 +93,9 @@ private:
     using Subgrid = State<std::array<std::valarray<Type>, kModeVolume>>;
     using FaceType = Face<kDimensionCount>;
 
+public:
+    // A coupled stage can reject an inadmissible material predictor
+    // through the same retry path as an inadmissible radiation mean.
     struct InvalidMean : std::runtime_error {
         InvalidMean()
           : std::runtime_error(kHelmholtz ? "Inadmissible Helmholtz cell average" :
@@ -103,6 +106,7 @@ private:
                                     "Hydro requires positive cell averages of density, energy and tau") {}
     };
 
+private:
     static std::gslice storageSlice(CellBox const& layout, CellBox const& region) {
         auto const strides = layout.strides();
         typename CellBox::Point start;

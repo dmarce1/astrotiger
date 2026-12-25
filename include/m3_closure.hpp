@@ -26,7 +26,10 @@ struct FourthMoment {
 ThirdMoment thirdMoment(M3 const& u);
 // Analytic boundary states can lie outside the discrete cone. Exclude
 // them when bisecting toward the grid interior during modal limiting.
-bool m3Realizable(M3 const& u, bool slab = false, bool interior = false);
+// The mean check reports underresolved axial data separately so an
+// angular resolution failure cannot trigger indefinite timestep retries.
+enum class M3Check { admissible, interior, mean };
+bool m3Realizable(M3 const& u, bool slab = false, M3Check check = M3Check::admissible);
 
 // Gray entropy inversion on a fixed angular grid. Unresolved states throw
 // std::domain_error. The slab uses x as its polar axis.

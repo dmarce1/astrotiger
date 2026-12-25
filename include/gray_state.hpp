@@ -152,7 +152,7 @@ struct GrayState : std::array<T, (rank + 1) * (rank + 1)> {
         return result;
     }
 
-    auto realizable(bool requireInterior = false) const {
+    auto realizable(radiation::M3Check check = radiation::M3Check::admissible) const {
         if constexpr (kM2) {
             return covariance(64 * std::numeric_limits<Scalar>::epsilon());
         } else {
@@ -161,7 +161,7 @@ struct GrayState : std::array<T, (rank + 1) * (rank + 1)> {
                 for (int j = 0; j < 16; ++j) {
                     u[j] = read((*this)[j]);
                 }
-                return radiation::m3Realizable(u, dimensions == 1, requireInterior);
+                return radiation::m3Realizable(u, dimensions == 1, check);
             };
             if constexpr (std::experimental::is_simd_v<T>) {
                 typename T::mask_type result;
@@ -217,14 +217,14 @@ struct GrayState : std::array<T, (rank + 1) * (rank + 1)> {
     }
     auto interior(GrayState const& mean) const {
         if constexpr (kM3) {
-            return realizable(true);
+            return realizable(radiation::M3Check::interior);
         } else {
             constexpr Scalar margin = 64 * std::numeric_limits<Scalar>::epsilon();
             return (*this)[0] > margin * mean[0] && covariance(-margin);
         }
     }
     bool sanityCheck() const {
-        return std::experimental::all_of(realizable());
+        return std::experimental::all_of(realizable(radiation::M3Check::mean));
     }
 
     // Convex scaling of matched Bernstein controls toward the cell average.
@@ -242,7 +242,7 @@ struct GrayState : std::array<T, (rank + 1) * (rank + 1)> {
             for (int f = 0; f < fieldCount(); ++f) {
                 u[f] = mean[f] + mid * (control[f] - mean[f]);
             }
-            auto const inside = u.realizable(kM3);
+            auto const inside = u.realizable(radiation::M3Check::interior);
             where(inside, lo) = mid;
             where(!inside, hi) = mid;
         }

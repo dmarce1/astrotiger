@@ -44,18 +44,19 @@ static void transportGray(std::span<State const> input, std::span<State> output,
     // Each face uses (flux_L + flux_R + U_L - U_R)/2. Distribute the two
     // contributions separately so one angular inversion serves all six faces.
     for (std::size_t i = 0; i < count; ++i) {
-        for (std::size_t f = 0; f < State{}.size(); ++f) {
+        for (std::size_t f = 0; f < input[i].size(); ++f) {
             output[i][f] = center * input[i][f];
         }
     }
     if (dimensions && courant > 0) {
         for (std::size_t i = 0; i < count; ++i) {
             auto const& u = input[i];
+            bool const slab = shape[1] == 1 && shape[2] == 1;
             auto const closure = [&] {
                 if constexpr (std::is_same_v<State, M3>) {
-                    return closeM3(u);
+                    return slab ? closeM3Slab(u) : closeM3(u);
                 } else {
-                    return closeM2(u);
+                    return slab ? closeM2Slab(u) : closeM2(u);
                 }
             }();
             std::size_t stride = 1;
@@ -74,7 +75,7 @@ static void transportGray(std::span<State const> input, std::span<State> output,
                         return m2Flux(u, closure, d);
                     }
                 }();
-                for (std::size_t f = 0; f < State{}.size(); ++f) {
+                for (std::size_t f = 0; f < input[i].size(); ++f) {
                     minus[f] += 0.5 * courant * (u[f] - flux[f]);
                     plus[f] += 0.5 * courant * (u[f] + flux[f]);
                 }
@@ -86,7 +87,7 @@ static void transportGray(std::span<State const> input, std::span<State> output,
         // Damping applies to the traceless pressure and every odd moment.
         double const damping = 1 / (1 + chi * cdt);
         for (auto& u : output) {
-            for (std::size_t f = 1; f < State{}.size(); ++f) {
+            for (std::size_t f = 1; f < u.size(); ++f) {
                 u[f] *= damping;
             }
             double const isotropic = (1 - damping) * u[0] / 3;

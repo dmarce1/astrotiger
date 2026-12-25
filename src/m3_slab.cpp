@@ -14,13 +14,15 @@ namespace {
     using Slab = std::array<double, 4>;
 
     bool axial(M3 const& u) {
-        double const tol = 4 * kRoundoff * u[0];
+        // Successive modal transforms round the two transverse traces
+        // separately. Use the closure's normalized even-moment tolerance.
+        double const tol = 3.e-13 * u[0];
         return u[2] == 0 && u[3] == 0 && u[5] == 0 && u[6] == 0 && u[8] == 0 && u[10] == 0 &&
             u[11] == 0 && u[13] == 0 && u[14] == 0 && u[15] == 0 &&
             std::abs(u[7] - (u[0] - u[4]) / 2) <= tol && std::abs(u[12] - (u[1] - u[9]) / 2) <= tol;
     }
 
-    enum class Support { invalid, boundary, interior };
+    enum class Support { invalid, unresolved, boundary, interior };
 
     // Schneider (2016), Lemma 3.4. The Hankel matrices of (1 +/- mu)I
     // must be positive semidefinite. At equality the support lies at the
@@ -32,9 +34,6 @@ namespace {
         }
         double const plus = (1 + f) * (p + q) - (f + p) * (f + p);
         double const minus = (1 - f) * (p - q) - (f - p) * (f - p);
-        if (plus < -kRoundoff || minus < -kRoundoff) {
-            return Support::invalid;
-        }
         if (1 - p <= kRoundoff) {
             if (std::abs(q - f) > 4 * kRoundoff) {
                 return Support::invalid;
@@ -49,6 +48,12 @@ namespace {
             fourth = p * p;
             return Support::boundary;
         }
+        // Near a pole, an absolute determinant tolerance would admit
+        // skewness errors of order epsilon/(1 - |f|). Check both signs
+        // before accepting either endpoint solution.
+        if (plus < -kRoundoff * (1 + f) || minus < -kRoundoff * (1 - f)) {
+            return Support::invalid;
+        }
         for (int s : {1, -1}) {
             double const mass = 1 + s * f;
             if ((s > 0 ? plus : minus) <= kRoundoff * mass) {
@@ -62,7 +67,7 @@ namespace {
         // mean. Check both endpoint weights without scanning all latitudes.
         double const b = Rule::nodes.back();
         if (!(p < b * b)) {
-            return Support::invalid;
+            return Support::unresolved;
         }
         for (int s : {1, -1}) {
             double const mass = b + s * f, first = b * f + s * p, second = b * p + s * q;
@@ -70,7 +75,7 @@ namespace {
             auto const hi = std::upper_bound(Rule::nodes.begin(), end, first / mass);
             if (hi == end || hi == Rule::nodes.begin() ||
                 !(second > (*hi + hi[-1]) * first - (*hi * hi[-1]) * mass)) {
-                return Support::invalid;
+                return Support::unresolved;
             }
         }
         return Support::interior;
@@ -121,6 +126,7 @@ namespace {
         double boundary;
         switch (support(f, p, q, boundary)) {
         case Support::invalid:
+        case Support::unresolved:
             throw std::domain_error("Unresolved M3 slab moments on the polar grid");
         case Support::boundary:
             return boundary;
@@ -197,7 +203,8 @@ namespace {
     }
 }    // namespace
 
-bool m3Realizable(M3 const& u, bool slab, bool interior) {
+bool m3Realizable(M3 const& u, bool slab, M3Check check) {
+    bool const interior = check == M3Check::interior;
     if (u[0] == 0) {
         return !interior && u == M3{};
     }
@@ -207,6 +214,12 @@ bool m3Realizable(M3 const& u, bool slab, bool interior) {
     if (slab && axial(u)) {
         double fourth;
         auto const kind = support(u[1] / u[0], u[4] / u[0], u[9] / u[0], fourth);
+        // Halving the step after weak scattering of an exact ray drives
+        // the mean even farther outside the grid. Report it immediately.
+        if (kind == Support::unresolved && check == M3Check::mean) {
+            throw std::domain_error(
+                "M3 cell average outside the polar grid, increase ASTROTIGER_M3_LATITUDES");
+        }
         return kind == Support::interior || (!interior && kind == Support::boundary);
     }
     M3 normalized;
@@ -249,12 +262,23 @@ FourthMoment closeM3Slab(M3 const& u) {
         return result;
     }
     auto const rotated = closeM3(toPolarX(u));
+    bool const reflectY =
+        u[2] == 0 && u[5] == 0 && u[8] == 0 && u[10] == 0 && u[13] == 0 && u[14] == 0;
+    bool const reflectZ =
+        u[3] == 0 && u[6] == 0 && u[8] == 0 && u[11] == 0 && u[13] == 0 && u[15] == 0;
     int index = 0;
     for (int i = 0; i < 3; ++i) {
         for (int j = i; j < 3; ++j) {
             for (int k = j; k < 3; ++k) {
                 for (int l = k; l < 3; ++l) {
-                    result.r[index++] = rotated((i + 2) % 3, (j + 2) % 3, (k + 2) % 3, (l + 2) % 3);
+                    auto const odd = [&](int d) {
+                        return ((i == d) + (j == d) + (k == d) + (l == d)) % 2;
+                    };
+                    if (!(reflectY && odd(1)) && !(reflectZ && odd(2))) {
+                        result.r[index] =
+                            rotated((i + 2) % 3, (j + 2) % 3, (k + 2) % 3, (l + 2) % 3);
+                    }
+                    ++index;
                 }
             }
         }

@@ -20,9 +20,9 @@ template <int order, int dimensions, auto model = 1>
 struct Scattering {
     using RK = ImexTransport<order>;
     using Row = std::array<std::valarray<double>, kModeSize<dimensions, order>>;
-    static constexpr int rank = std::is_same_v<decltype(model),bool> ? 1+model : model;
+    static constexpr int rank = std::is_same_v<decltype(model), bool> ? 1 + model : model;
     static_assert(rank >= 1 && rank <= 3);
-    static constexpr int fields = rank > 1 ? (rank+1)*(rank+1)-1 : dimensions;
+    static constexpr int fields = rank > 1 ? (rank + 1) * (rank + 1) - 1 : dimensions;
     static constexpr int offset = rank > 1 ? 1 : 0;
     std::array<std::array<Row, fields>, RK::stageCount() - 1> source;
 

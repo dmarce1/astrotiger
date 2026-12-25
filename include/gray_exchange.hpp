@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <stdexcept>
+#include <tuple>
 #include <type_traits>
 #include <valarray>
 
@@ -15,6 +16,7 @@
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
 #include "simd.hpp"
+#include "util.hpp"
 
 namespace problems {
 
@@ -47,7 +49,11 @@ struct GrayExchange {
     void advance(auto& grid, double dt, double rho, double mu, Opacities opacity, double gamma,
         double ratio, double faceDepth = 0) {
         using State = std::remove_cvref_t<decltype(grid.state())>;
+        using Grid = std::remove_cvref_t<decltype(grid)>;
         static_assert(State::kMomentOrder == rank);
+        static_assert(Grid::kDimensionCount == dimensions && Grid::kModeCount == order);
+        static_assert(std::is_same_v<typename Grid::RungeKutta, RK>);
+        static_assert(std::tuple_size_v<typename State::value_type> == modes);
         if (gas[0][0].size() != grid.state()[0][0].size()) {
             throw std::invalid_argument("Gray gas and radiation grids must match");
         }
@@ -145,6 +151,15 @@ private:
                     }
                     for (int f = 0; f < 4; ++f) {
                         material[f] = gasNodes[f][q];
+                    }
+                    // A stiff explicit predictor can exhaust the gas heat
+                    // before the diagonal solve. Retry from the saved state.
+                    // Initial data errors still propagate from stage zero.
+                    if (s > 0 &&
+                        !(2 * rho * material[3] >
+                            sqr(material[0]) + sqr(material[1]) + sqr(material[2]))) {
+                        using Grid = std::remove_cvref_t<decltype(grid)>;
+                        throw typename Grid::InvalidMean();
                     }
                     auto const rate = [&] {
                         if constexpr (rank == 3) {
