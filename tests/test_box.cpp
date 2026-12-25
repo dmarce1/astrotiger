@@ -6,6 +6,7 @@
 #include <experimental/simd>
 #endif
 #include <iterator>
+#include <numeric>
 #include <sstream>
 #include <stdexcept>
 #include <type_traits>
@@ -82,6 +83,41 @@ TEST(Box, DecompositionDoesNotRequireVolumeToFitInCoordinateType) {
     auto const large = Box<3, int>(2048).decompose(2);
     ASSERT_EQ(large.size(), 2u);
     EXPECT_EQ(large[0].span(0), 1024);
+}
+
+TEST(Box, LinearOffsetsAreIndependentOfCoordinateWidth) {
+    constexpr Box<2, unsigned char> box{{33, 16}};
+    std::array<int, 33 * 16> data, transposed{};
+    std::iota(data.begin(), data.end(), 1);
+    box.copyWithReversedAxes(data.begin(), data.end(), transposed.begin());
+    EXPECT_EQ(box.volume(), data.size());
+    EXPECT_EQ(box.flatten({32, 15}), data.size() - 1);
+    for (int i = 0; i < 33; ++i) {
+        for (int j = 0; j < 16; ++j) {
+            ASSERT_EQ(transposed[i + 33 * j], data[16 * i + j]);
+        }
+    }
+    Box<3, signed char> const cube(16);
+    EXPECT_EQ(cube.strides()[0], 256);
+    EXPECT_EQ(cube.flatten({15, 15, 15}), 4095);
+    EXPECT_THROW(cube.collapse<2>(0), std::overflow_error);
+    constexpr Box<1, signed char> row(-120, 120);
+    EXPECT_EQ(row.span(0), 240);
+    EXPECT_EQ(row.flatten({119}), 239);
+    EXPECT_THROW(row.packCompress<1>(0), std::overflow_error);
+    EXPECT_EQ(row.packCompress<2>(0).volume(), 120);
+    Box<3, int> const large(2048);
+    EXPECT_EQ(large.volume(), 8589934592LL);
+    EXPECT_EQ(large.flatten({2047, 2047, 2047}), 8589934591LL);
+}
+
+TEST(Box, ShrinkingAnAxisHandlesOversizedAndSignedHalos) {
+    EXPECT_EQ(Box<1>(0, 4).shrink({4, -2}), Box<1>(4, 6));
+    constexpr Box<2, size_t> box{{1, 4}};
+    EXPECT_TRUE(box.shrink(2).empty());
+    EXPECT_TRUE(box.shrink(0, {0, 2}).empty());
+    EXPECT_TRUE(box.shrink({0, 5}).empty());
+    EXPECT_EQ(box.shrink(1, {1, 2}).volume(), 1u);
 }
 
 TEST(Box, AxisReversalReadsSinglePassIteratorsOnce) {
