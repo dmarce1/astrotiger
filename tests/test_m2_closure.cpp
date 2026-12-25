@@ -1,4 +1,5 @@
 #include <array>
+#include <cmath>
 #include <stdexcept>
 
 #include <gtest/gtest.h>
@@ -8,6 +9,7 @@
 namespace {
 
 using radiation::closeM2;
+using radiation::closeM2Slab;
 using radiation::M2;
 using radiation::m2Flux;
 
@@ -94,6 +96,56 @@ TEST(M2Closure, RejectsUnrealizableAndUnresolvedStates) {
     M2 const narrow{1, 0, 0, 0, 0.499999, 0, 0, 0.499999, 0};
     EXPECT_THROW(closeM2(narrow), std::domain_error);
     EXPECT_THROW(m2Flux(isotropic, 3), std::out_of_range);
+}
+
+TEST(M2Closure, SlabMatchesThreeDimensionalGrayInversion) {
+    // Use the polar axis in both quadratures. Include nonsymmetric data
+    // to exercise rotation of all ten third-moment components.
+    for (M2 const& u :
+        {M2{1, 0.25, 0, 0, 0.45, 0, 0, 0.275, 0}, M2{1, -0.9, 0, 0, 0.83, 0, 0, 0.085, 0},
+            M2{1, -0.1, 0.2, -0.3, 0.35, 0.01, -0.03, 0.24, 0.04}}) {
+        auto const actual = closeM2Slab(u);
+        auto const rotated =
+            closeM2({u[0], u[2], u[3], u[1], u[7], u[8], u[5], u[0] - u[4] - u[7], u[6]});
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                for (int k = 0; k < 3; ++k) {
+                    EXPECT_NEAR(
+                        actual((i + 1) % 3, (j + 1) % 3, (k + 1) % 3), rotated(i, j, k), 2e-12);
+                }
+            }
+        }
+    }
+}
+
+TEST(M2Closure, SlabVacuumRaysAndSmallFlux) {
+    EXPECT_EQ(closeM2Slab(M2{}).q, radiation::ThirdMoment{}.q);
+    for (double const hx : {-3.0, 0.0, 1.1, 3.0}) {
+        for (double const p : {std::nextafter(3., 0.), 3., std::nextafter(3., 4.)}) {
+            M2 const u{3, hx, 0, 0, p, 0, 0, 0, 0};
+            radiation::ThirdMoment expected;
+            expected.q[0] = hx;
+            EXPECT_EQ(closeM2Slab(u).q, expected.q);
+        }
+    }
+    // A ring of rays with one direction cosine, mu = -1/2.
+    auto const ring = closeM2Slab({1, -0.5, 0, 0, 0.25, 0, 0, 0.375, 0});
+    EXPECT_EQ(ring(0, 0, 0), -0.125);
+    EXPECT_EQ(ring(0, 1, 1), -0.1875);
+    EXPECT_EQ(ring(0, 2, 2), -0.1875);
+    for (double const f : {-1e-18, 1e-18}) {
+        auto u = isotropic;
+        u[1] = f;
+        u[7] = std::nextafter(1.0, 0.0);
+        auto const q = closeM2Slab(u);
+        EXPECT_NEAR(q(0, 0, 0) / f, 0.6, 1e-13);
+        EXPECT_NEAR(q(0, 1, 1) / f, 0.2, 1e-13);
+        EXPECT_NEAR(q(0, 2, 2) / f, 0.2, 1e-13);
+        u[2] = -f;
+        EXPECT_NEAR(closeM2Slab(u)(1, 1, 1) / f, -0.6, 1e-12);
+    }
+    EXPECT_THROW(closeM2Slab({1, 0.9, 0, 0, 0.25, 0, 0, 0.375, 0}), std::domain_error);
+    EXPECT_THROW(closeM2Slab({1, 0, 0, 0, 1e-8, 0, 0, 0.499999995, 0}), std::domain_error);
 }
 
 }    // namespace

@@ -55,10 +55,10 @@ namespace {
         {"marshak", 1, kSlab, runMarshak, "boundary-driven M1 radiation and stationary material"},
         {"gaussian_pulse", 0.2, kPulse, runGaussian, "P1 scattering with exact telegraph solution"},
         {"gaussian_pulse_m1", 0.2, kPulse, runGaussianM1, "M1 scattering with P1 comparison"},
-        {"gaussian_pulse_m2", 0.2, kSlab, runGaussianM2, "M2 scattering with P1 comparison"},
+        {"gaussian_pulse_m2", 0.2, kPulse, runGaussianM2, "M2 scattering with P1 comparison"},
         {"radiation_m1", 0.05, kExchange, runRadiationM1,
             "M1 transport and moving material exchange"},
-        {"radiation_m2", 0.05, kExchange, runRadiationM2,
+        {"radiation_m2", 0.05, {kExchange.width, kPulse.order}, runRadiationM2,
             "M2 transport and moving material exchange"},
         {"radiation_diffusion", 0.05, kDiffusion, runDiffusion, "optically thick M1 cosine mode"},
 #ifdef ASTROTIGER_BUILD_MMS
@@ -130,9 +130,12 @@ void run(Options const& options) {
             request.width < 1) {
             throw std::invalid_argument("Invalid end time, order or grid width");
         }
-        if (!mms && (request.width != p.mesh.width || request.order != p.mesh.order)) {
+        bool const m2 = p.solve == runGaussianM2 || p.solve == runRadiationM2;
+        if (!mms && (request.width != p.mesh.width ||
+                         (m2 ? request.order > 4 : request.order != p.mesh.order))) {
             throw std::invalid_argument(name + " requires grid.cellsPerAxis=" +
-                std::to_string(p.mesh.width) + " and grid.order=" + std::to_string(p.mesh.order));
+                std::to_string(p.mesh.width) + " and grid.order=" +
+                (m2 ? "1-4" : std::to_string(p.mesh.order)));
         }
         if (p.solve != runHydro && !request.restart.empty()) {
             throw std::invalid_argument(

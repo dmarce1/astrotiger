@@ -60,6 +60,7 @@ struct HyperSubgrid {
 
 private:
     static constexpr bool kSRHD = requires { requires State<Type>::kSRHD; };
+    static constexpr bool kM2 = requires { requires State<Type>::kM2; };
     static constexpr bool kPhysical = !std::is_same_v<Domain, PeriodicDomain>;
     static constexpr bool kM1 = requires { requires State<Type>::kM1; };
     static constexpr bool kShockControl = kDimensionCount > 1 &&
@@ -89,6 +90,7 @@ private:
     struct InvalidMean : std::runtime_error {
         InvalidMean()
           : std::runtime_error(kSRHD ? "Inadmissible SRHD cell average" :
+                               kM2 ? "Unrealizable M2 cell average" :
                                kM1 ? "Unrealizable M1 cell average" :
                                     "Hydro requires positive cell averages of density, energy and tau") {}
     };
@@ -324,6 +326,10 @@ public:
         using std::abs;
         using std::max;
         nState_ = np1State_;
+        if constexpr (kM2) {
+            // All directions use the unit light-speed bound.
+            return cellWidth_ * kButcherTable.cfl() / Type((2 * kModeCount - 1) * kDimensionCount);
+        }
         std::array<Type, kDimensionCount> maximum{};
         forEachSimd<Type>(kInterior, [&]<typename V>(auto const& point) {
             size_t const i = kInterior.flatten(point);
@@ -528,7 +534,7 @@ private:
                     PressureLimiter::checkMean(mean);
                 }
             });
-        } else if constexpr (kM1 || kSRHD) {
+        } else if constexpr (kM1 || kM2 || kSRHD) {
             forEachSimd<Type>(kInterior, [&]<typename V>(auto const& point) {
                 checkedMean<V>(grid, kInterior.flatten(point));
             });
@@ -550,15 +556,14 @@ private:
     static void enforceRealizability(Subgrid &grid) {
         if constexpr (kM1) {
             limitRadiation(grid);
-        } else if constexpr (kSRHD) {
-            limitSRHD(grid);
+        } else if constexpr (kSRHD || kM2) {
+            limitAdmissibleModes(grid);
         }
     }
 
     // Matched Bernstein controls bound the entire polynomial. Use a common
-    // factor for S, D and E-D. Neither a fieldwise minimum nor a density
-    // floor alone constrains relativistic momentum.
-    static void limitSRHD(Subgrid &grid) {
+    // factor for all fields of a state with a convex admissible set.
+    static void limitAdmissibleModes(Subgrid &grid) {
         forEachSimd<Type>(kInterior, [&]<typename V>(auto const &point) {
             using std::min;
             using std::experimental::all_of;
@@ -704,9 +709,8 @@ private:
     }
 
     void limit(Subgrid& alpha) {
-        // The componentwise SRHD limiter does not use a mean eigensystem.
-        // Its mean is checked once, immediately afterwards in limitSRHD.
-        if constexpr (!kSRHD) {
+        // Componentwise limiters check means afterwards in limitAdmissibleModes.
+        if constexpr (!kSRHD && !kM2) {
             checkMeans(np1State_);
         }
         if constexpr (kModeVolume > 1) {
@@ -763,7 +767,7 @@ private:
         using std::max;
         using std::experimental::where;
         auto const system = [&] {
-            if constexpr (kSRHD) {
+            if constexpr (kSRHD || kM2) {
                 return typename State<V>::ComponentBasis{};
             } else {
                 State<V> mean;
@@ -847,10 +851,17 @@ private:
     static void projectFlux(
         FaceValues<V>& left, FaceValues<V> const& right, int dim, auto const&... faceData) {
         for (int node = 0; node < kNodeSurface; ++node) {
-            auto const f = solveRiemannProblem(
-                nodeState(left, node), nodeState(right, node), dim, faceData...);
-            for (int field = 0; field < kFieldCount; ++field) {
-                left[field][node] = f[field];
+            if constexpr (kM2) {
+                // The strips already contain F_L + U_L and F_R - U_R.
+                for (int f = 0; f < kFieldCount; ++f) {
+                    left[f][node] = kHalf * (left[f][node] + right[f][node]);
+                }
+            } else {
+                auto const f = solveRiemannProblem(
+                    nodeState(left, node), nodeState(right, node), dim, faceData...);
+                for (int field = 0; field < kFieldCount; ++field) {
+                    left[field][node] = f[field];
+                }
             }
         }
         if constexpr (kModeCount > 1) {
@@ -896,7 +907,7 @@ private:
 
     template <typename V>
     static void volumeTerms(Type scale, Subgrid& stage, size_t i, bool accumulate,
-        std::array<std::array<V, kNodeVolume>, kFieldCount> const& nodes) {
+        std::array<std::array<V, kNodeVolume>, kFieldCount> const& nodes, auto const& closures) {
         std::array<std::array<V, kModeVolume>, kFieldCount> increment{};
         if (accumulate) {
             for (int field = 0; field < kFieldCount; ++field) {
@@ -919,6 +930,8 @@ private:
                     auto const f = [&] {
                         if constexpr (kSRHD) {
                             return state.flux(dim, pressure[node]);
+                        } else if constexpr (kM2) {
+                            return state.flux(dim, closures[node]);
                         } else {
                             return state.flux(dim);
                         }
@@ -979,12 +992,21 @@ private:
 
     template <typename V>
     static FaceValues<V> endpoints(
-        std::array<std::array<V, kNodeVolume>, kFieldCount> const& nodes, dg::Face face) {
+        std::array<std::array<V, kNodeVolume>, kFieldCount> const& nodes, dg::Face face,
+        auto const& closures, auto const&... faceData) {
         FaceValues<V> result;
         for (int j = 0; j < kNodeSurface; ++j) {
             int const q = dgLobattoFaceIndex<kDimensionCount, kModeCount>(face, j);
-            for (int field = 0; field < kFieldCount; ++field) {
-                result[field][j] = nodes[field][q];
+            if constexpr (kM2) {
+                auto const split = nodeState(nodes, q).splitFlux(dg::face2axis(face),
+                    dg::face2sign(face), closures[kModeCount == 1 ? 0 : q], faceData...);
+                for (int f = 0; f < kFieldCount; ++f) {
+                    result[f][j] = split[f];
+                }
+            } else {
+                for (int field = 0; field < kFieldCount; ++field) {
+                    result[field][j] = nodes[field][q];
+                }
             }
         }
         return result;
@@ -1028,21 +1050,37 @@ public:
             forEachSimd<Type>(kRow, [&]<typename V>(auto const& x) {
                 size_t const i = start + x[0];
                 auto const nodes = volumeNodes<V>(readModes<V>(np1State_, i));
-                volumeTerms(scale, stage, i, accumulate, nodes);
-                positive.store(x[0], endpoints(nodes, dg::toFace(kLast, +1)));
-                negative.store(x[0], endpoints(nodes, dg::toFace(kLast, -1)));
+                // Lobatto endpoints are volume nodes. Keep one entropy solve
+                // per distinct node, local to this pack of cells.
+                auto const closures = [&] {
+                    if constexpr (kM2) {
+                        constexpr int count = kModeCount == 1 ? 1 : kNodeVolume;
+                        std::array<typename State<V>::Closure, count> values;
+                        for (int q = 0; q < count; ++q) {
+                            values[q] = nodeState(nodes, q).close();
+                        }
+                        return values;
+                    } else {
+                        return std::array<V, 0>{};
+                    }
+                }();
+                volumeTerms(scale, stage, i, accumulate, nodes, closures);
+                positive.store(x[0],
+                    endpoints(nodes, dg::toFace(kLast, +1), closures, faceData...));
+                negative.store(x[0],
+                    endpoints(nodes, dg::toFace(kLast, -1), closures, faceData...));
                 size_t offset = kInteriorWidth + 1;
                 for (int dim = 0; dim < kLast; ++dim) {
                     size_t const stride = kStrides[dim];
                     size_t const slot = offset + i % stride;
-                    auto const low = endpoints(nodes, dg::toFace(dim, -1));
+                    auto const low = endpoints(nodes, dg::toFace(dim, -1), closures, faceData...);
                     if (point[dim] == 0) {
                         negative.store(slot, low);
                     } else {
                         auto left = positive.template load<V>(slot);
                         addInterface(scale, stage, dim, i - stride, i, left, low, shocks, faceData...);
                     }
-                    auto high = endpoints(nodes, dg::toFace(dim, +1));
+                    auto high = endpoints(nodes, dg::toFace(dim, +1), closures, faceData...);
                     if (point[dim] == kInteriorWidth - 1 && !domain.physical(dim)) {
                         size_t const first = i - (kInteriorWidth - 1) * stride;
                         addInterface(scale, stage, dim, i, first, high,

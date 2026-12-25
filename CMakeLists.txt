@@ -105,6 +105,8 @@ set(astrotiger_header
    include/options.hpp
    include/radiation.hpp
    include/m2_closure.hpp
+   include/m2_exchange.hpp
+   include/m2_state.hpp
    include/m2_transport.hpp
    include/radiation_state.hpp
    include/random.hpp
@@ -336,6 +338,10 @@ if(BUILD_TESTING)
   problem_test(GaussianM1 --run.problem=gaussian_pulse_m1 --run.finalTime=1)
   problem_test(GaussianM2 --run.problem=gaussian_pulse_m2 --radiation.clightRsla=2
     --run.finalTime=0.02)
+  problem_test(GaussianM2Order4 --run.problem=gaussian_pulse_m2 --grid.order=4 --run.finalTime=0.001)
+  problem_test(ExchangeM2Order1 --run.problem=radiation_m2 --grid.order=1)
+  problem_test(InvalidM2Order --run.problem=radiation_m2 --grid.order=5)
+  set_tests_properties(Problems.InvalidM2Order PROPERTIES WILL_FAIL TRUE)
   foreach(method m1 m2)
     problem_test(Exchange_${method} --run.problem=radiation_${method})
     problem_test(Exchange_${method}_rsla --run.problem=radiation_${method} --radiation.clightRsla=4)
@@ -403,6 +409,8 @@ if(BUILD_TESTING)
     tests/test_gaussian_pulse.cpp
     tests/test_radiation_problems.cpp
     tests/test_m2_closure.cpp
+    tests/test_dg_m2.cpp
+    tests/test_m2_exchange.cpp
     tests/test_radiation_transport.cpp
     src/m2_closure.cpp
     src/m2_transport.cpp

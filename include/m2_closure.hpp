@@ -23,6 +23,10 @@ struct ThirdMoment {
 // one- and two-beam limits. Throws std::domain_error for unresolved states.
 ThirdMoment closeM2(M2 const& u);
 
+// Use x as the polar axis for slab transport. Axisymmetry reduces the
+// entropy inversion to (E, Fx/c, Pxx). Transverse states use all nine moments.
+ThirdMoment closeM2Slab(M2 const& u);
+
 // Unit-speed physical flux. Reuse the same closure along all three axes.
 M2 m2Flux(M2 const& u, ThirdMoment const& q, int dimension);
 M2 m2Flux(M2 const& u, int dimension);

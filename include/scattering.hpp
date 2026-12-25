@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <numbers>
+#include <type_traits>
 #include <valarray>
 
 #include "dg/dg_layout.hpp"
@@ -13,15 +14,20 @@
 namespace problems {
 
 // The same IMEX stages as in the coupled MMS. With stationary scatterers,
-// S_E = 0 and S_F = -chi F, so each modal implicit solve is a division.
-template <int order, int dimensions>
+// S_E = 0, S_H = -chi H and S_P = -chi (P - E I/3). The M2 layout
+// starts with E, followed by three H and five independent P components.
+template <int order, int dimensions, bool m2 = false>
 struct Scattering {
     using RK = ImexTransport<order>;
     using Row = std::array<std::valarray<double>, kModeSize<dimensions, order>>;
-    std::array<std::array<Row, dimensions>, RK::stageCount() - 1> source;
+    static constexpr int fields = m2 ? 8 : dimensions;
+    static constexpr int offset = m2 ? 1 : 0;
+    std::array<std::array<Row, fields>, RK::stageCount() - 1> source;
 
     void advance(auto &grid, double const dt, double const chi, double const faceDepth,
         double const clight_rsla = getOptions().radiation.clightRsla) {
+        using State = std::remove_cvref_t<decltype(grid.state())>;
+        static_assert(m2 == requires { requires State::kM2; }, "Scattering moment layout mismatch");
         double const reducedDt = dt / clight_rsla;
         double elapsed = 0;
         while (elapsed < reducedDt) {
@@ -32,39 +38,68 @@ struct Scattering {
     }
 
 private:
+    static bool diagonal(int f) {
+        return m2 && (f == 4 || f == 7);
+    }
+
+    static void damp(auto& u, int f, int m, double scale) {
+        u[f][m] *= scale;
+        if (diagonal(f)) {
+            u[f][m] += ((1 - scale) / 3) * u[0][m];
+        }
+    }
+
     void update(auto &grid, double const dt, double const chi, double const faceDepth) {
         double const z = chi * dt;
+        if (z == 0) {
+            for (int s = 0; s < RK::stageCount(); ++s) {
+                grid.template subStep<false>(dt, s, faceDepth);
+            }
+            grid.template endStep<false>();
+            return;
+        }
         if constexpr (order == 1) {
             grid.stageDerivative(dt, 0, faceDepth);
             // The split flux is physical only after diagonal damping.
             grid.template endStep<false>([&](auto &u) {
                 double const scale = 1 / (1 + z);
-                for (int d = 0; d < dimensions; ++d) {
-                    u[d][0] *= scale;
+                for (int d = 0; d < fields; ++d) {
+                    damp(u, d + offset, 0, scale);
                 }
             });
             return;
         }
         for (int s = 0; s < RK::stageCount(); ++s) {
             auto& u = grid.prepareStage(s);
+            // The last stage can reuse the first source row after reading it.
+            int const slot = s + 1 < RK::stageCount() ? s : 0;
             double const scale = 1 / (1 + z * RK::implicitA(s, s));
-            for (int d = 0; d < dimensions; ++d) {
+            for (int d = 0; d < fields; ++d) {
                 for (int m = 0; m < kModeSize<dimensions, order>; ++m) {
-                    auto& flux = u[d][m];
+                    int const f = d + offset;
                     for (int j = 0; j < s; ++j) {
-                        flux += (RK::implicitA(s, j) - RK::a(s, j)) * source[j][d][m];
+                        u[f][m] += (RK::implicitA(s, j) - RK::a(s, j)) * source[j][d][m];
                     }
-                    flux *= scale;
+                    if (diagonal(f)) {
+                        // Evaluate -z(P-E/3) before damping and include its exact
+                        // implicit factor. Subtracting the relaxed pressure from
+                        // E/3 first would amplify roundoff by z in thick cells.
+                        source[slot][d][m] = (z * scale) * (u[0][m] / 3.0 - u[f][m]);
+                    }
+                    damp(u, f, m, scale);
                 }
             }
             auto& delta = grid.stageDerivative(dt, s, faceDepth);
-            for (int d = 0; d < dimensions; ++d) {
+            for (int d = 0; d < fields; ++d) {
                 for (int m = 0; m < kModeSize<dimensions, order>; ++m) {
-                    if (s + 1 < RK::stageCount()) {
-                        source[s][d][m] = -z * u[d][m];
-                        delta[d][m] += source[s][d][m];
+                    int const f = d + offset;
+                    if (diagonal(f)) {
+                        delta[f][m] += source[slot][d][m];
+                    } else if (s + 1 < RK::stageCount()) {
+                        source[s][d][m] = -z * u[f][m];
+                        delta[f][m] += source[s][d][m];
                     } else {
-                        delta[d][m] -= z * u[d][m];
+                        delta[f][m] -= z * u[f][m];
                     }
                 }
             }
