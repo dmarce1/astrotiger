@@ -17,7 +17,7 @@ inline constexpr double kGamma = 5.0 / 3;
 
 Fields conserved(Sample const& sample);
 Fields forcing(Sample const& sample, bool coupled, double* tauSource = nullptr,
-    double radiationScale = 1 / getOptions().clight_rsla);
+    double radiationScale = 1 / getOptions().radiation.clightRsla);
 
 class ImplicitExchange {
     double mu_;

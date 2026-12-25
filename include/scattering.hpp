@@ -21,7 +21,7 @@ struct Scattering {
     std::array<std::array<Row, dimensions>, RK::stageCount() - 1> source;
 
     void advance(auto &grid, double const dt, double const chi, double const faceDepth,
-        double const clight_rsla = getOptions().clight_rsla) {
+        double const clight_rsla = getOptions().radiation.clightRsla) {
         double const reducedDt = dt / clight_rsla;
         double elapsed = 0;
         while (elapsed < reducedDt) {

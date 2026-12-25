@@ -111,7 +111,7 @@ stellar limiter, James boundaries and fixed symmetric multigrid cycles.
 Include [nodal_simd_gravity.hpp](../include/nodal_simd_gravity.hpp) to use
 `nodal::SimdHydro<3, 4>::SelfGravity`. This mode is specific to cubic
 3D LGL elements, the modal density sensor and SSPRK(10,4). Use
-`globalOptions.dualEnergyPressureSwitch = 0` before constructing the solver
+`globalOptions.hydro.dualEnergy.pressureSwitch = 0` before constructing the solver
 so both pressure evaluations use the same internal energy.
 
 ```cpp

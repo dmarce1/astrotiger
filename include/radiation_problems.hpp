@@ -50,7 +50,7 @@ inline Moments marshakFlux(Moments const& inside, int outward, double bath) {
 
 // Backward Euler with equal heat capacities and stationary material (E_eq = e).
 inline void marshakExchange(Moments& state, double& material, double const dt,
-    double const clight_rsla = getOptions().clight_rsla) {
+    double const clight_rsla = getOptions().radiation.clightRsla) {
     stationaryExchange(state, material, kMarshakOpacities, dt / clight_rsla, clight_rsla);
 }
 

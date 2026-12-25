@@ -25,13 +25,13 @@ inline void stationaryExchange(auto& u, double& material, Opacities const opacit
 // R = clight_rsla = c/c_hat. Gas + R * radiation is conserved in energy units.
 int solveImplicitRadiation(std::array<double, 4>& radiation, std::array<double, 4>& gas, double rho,
     double mu, double kappa, double chi, double gamma, double dt, double* tau = nullptr,
-    double clight_rsla = getOptions().clight_rsla);
+    double clight_rsla = getOptions().radiation.clightRsla);
 
 int solveImplicitRadiation(std::array<double, 4>& radiation, std::array<double, 4>& gas, double rho,
     double mu, Opacities opacity, double gamma, double dt, double* tau = nullptr,
-    double clight_rsla = getOptions().clight_rsla);
+    double clight_rsla = getOptions().radiation.clightRsla);
 
 // Return the thermal energy used by the implicit stage before synchronizing tau.
 int solveImplicitRadiationStage(std::array<double, 4>& radiation, std::array<double, 4>& gas,
     double rho, double mu, Opacities opacity, double gamma, double dt, double const* tau,
-    double& thermal, double clight_rsla = getOptions().clight_rsla);
+    double& thermal, double clight_rsla = getOptions().radiation.clightRsla);

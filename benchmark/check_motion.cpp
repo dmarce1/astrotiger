@@ -299,7 +299,7 @@ void oblique() {
 }    // namespace
 
 int main() {
-    globalOptions.dualEnergyPressureSwitch = 0;
+    globalOptions.hydro.dualEnergy.pressureSwitch = 0;
     uniformFlux();
     diluteFlux();
     budgets(false);

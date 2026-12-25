@@ -12,3 +12,12 @@ void detectBowShocks(Sensor &sensor, size_t width, size_t count, auto const &pre
         sensor.detect(width, count, pressure, velocity);
     }
 }
+
+// bow_shock.py compiles today's drivers with each archived Euler header tree.
+inline double bowPressureSwitch(auto const& options) {
+    if constexpr (requires { options.hydro.dualEnergy.pressureSwitch; }) {
+        return options.hydro.dualEnergy.pressureSwitch;
+    } else {
+        return options.dualEnergyPressureSwitch;
+    }
+}

@@ -772,8 +772,9 @@ struct Evolution {
       , balanced(wb)
       , allFV(fv)
       , predicted(m.n) {
-        if (getOptions().dualEnergyPressureSwitch != 0)
-            throw std::invalid_argument("Stellar equilibrium requires dualEnergyPressureSwitch = 0");
+        if (getOptions().hydro.dualEnergy.pressureSwitch != 0)
+            throw std::invalid_argument(
+                "Stellar equilibrium requires hydro.dualEnergy.pressureSwitch = 0");
         for (int j = 0; j < 4; j++)
             invWidth[j] = 2 / (m.h * Line::weights[j]);
         patches.reserve(m.cells / 10);

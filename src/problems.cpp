@@ -19,7 +19,8 @@ namespace {
     void runMms(Run const& run) {
         constexpr std::array solvers{&mms::run<1>, &mms::run<2>, &mms::run<3>, &mms::run<4>};
         if (run.order > 4 || (run.width != 8 && run.width != 16 && run.width != 32)) {
-            throw std::invalid_argument("MMS requires order 1-4 and gridLength 8, 16 or 32");
+            throw std::invalid_argument(
+                "MMS requires grid.order 1-4 and grid.cellsPerAxis 8, 16 or 32");
         }
         auto const result = solvers[run.order - 1](mms::Profile{}, mode, run.width, run.finalTime);
         double error = 0, reference = 0;
@@ -53,8 +54,10 @@ namespace {
         {"gaussian_pulse", 0.2, kPulse, runGaussian, "P1 scattering with exact telegraph solution"},
         {"gaussian_pulse_m1", 0.2, kPulse, runGaussianM1, "M1 scattering with P1 comparison"},
         {"gaussian_pulse_m2", 0.2, kSlab, runGaussianM2, "M2 scattering with P1 comparison"},
-        {"radiation_m1", 0.05, kExchange, runRadiationM1, "M1 transport and moving material exchange"},
-        {"radiation_m2", 0.05, kExchange, runRadiationM2, "M2 transport and moving material exchange"},
+        {"radiation_m1", 0.05, kExchange, runRadiationM1,
+            "M1 transport and moving material exchange"},
+        {"radiation_m2", 0.05, kExchange, runRadiationM2,
+            "M2 transport and moving material exchange"},
         {"radiation_diffusion", 0.05, kDiffusion, runDiffusion, "optically thick M1 cosine mode"},
 #ifdef ASTROTIGER_BUILD_MMS
         {"mms_hydro", 0.05, {16, 3}, runMms<mms::Mode::hydro>, "manufactured Euler solution"},
@@ -71,12 +74,12 @@ void list() {
     std::puts("gravity              static     32      2  3-D Poisson gravity");
     for (auto const& p : catalog) {
         std::printf("%-20s %-7g %5d %6d  %s%s\n", p.name, p.finalTime, p.mesh.width, p.mesh.order,
-            p.description, p.supportsSRHD ? " (optional --mode=srhd)" : "");
+            p.description, p.supportsSRHD ? " (optional --run.mode=srhd)" : "");
     }
 }
 
 void run(Options const& options) {
-    std::string name = options.problem;
+    std::string name = options.run.problem;
     std::replace(name.begin(), name.end(), '-', '_');
     if (name == "gravity") {
         runGravity(options);
@@ -84,7 +87,7 @@ void run(Options const& options) {
     }
     bool const mmsAlias = name == "mms";
     if (mmsAlias) {
-        name += "_" + (options.mode.empty() ? std::string("coupled") : options.mode);
+        name += "_" + (options.run.mode.empty() ? std::string("coupled") : options.run.mode);
     }
     if (name == "blast") {
         name = "sedov";
@@ -102,44 +105,45 @@ void run(Options const& options) {
         if (name != p.name) {
             continue;
         }
-        bool const srhd = p.supportsSRHD && options.mode == "srhd";
+        bool const srhd = p.supportsSRHD && options.run.mode == "srhd";
         if (p.supportsSRHD) {
-            if (!options.mode.empty() && !srhd && options.mode != "newtonian") {
-                throw std::invalid_argument("Hydro --mode must be newtonian or srhd");
+            if (!options.run.mode.empty() && !srhd && options.run.mode != "newtonian") {
+                throw std::invalid_argument("Hydro --run.mode must be newtonian or srhd");
             }
-            if (srhd && !(options.fluidGamma > 1 && options.fluidGamma <= 2)) {
-                throw std::invalid_argument("SRHD requires 1 < fluidGamma <= 2");
+            if (srhd && !(options.hydro.gamma > 1 && options.hydro.gamma <= 2)) {
+                throw std::invalid_argument("SRHD requires 1 < hydro.gamma <= 2");
             }
-        } else if (!mmsAlias && !options.mode.empty()) {
-            throw std::invalid_argument("Unsupported --mode for " + name);
+        } else if (!mmsAlias && !options.run.mode.empty()) {
+            throw std::invalid_argument("Unsupported --run.mode for " + name);
         }
-        Run const request{p.name, options.finalTime ? options.finalTime : p.finalTime,
-            options.gridLength ? options.gridLength : p.mesh.width,
-            options.order ? options.order : p.mesh.order, !options.noOutput, options.outputEvery,
-            options.restart, options.checkpointInterval, srhd};
+        Run const request{p.name, options.run.finalTime ? options.run.finalTime : p.finalTime,
+            options.grid.cellsPerAxis ? options.grid.cellsPerAxis : p.mesh.width,
+            options.grid.order ? options.grid.order : p.mesh.order, options.output.enabled,
+            options.output.interval, options.checkpoint.restart, options.checkpoint.interval, srhd};
         if (!std::isfinite(request.finalTime) || request.finalTime <= 0 || request.order < 1 ||
             request.width < 1) {
             throw std::invalid_argument("Invalid end time, order or grid width");
         }
         if (!mms && (request.width != p.mesh.width || request.order != p.mesh.order)) {
-            throw std::invalid_argument(name + " requires gridLength=" +
-                std::to_string(p.mesh.width) + " and order=" + std::to_string(p.mesh.order));
+            throw std::invalid_argument(name + " requires grid.cellsPerAxis=" +
+                std::to_string(p.mesh.width) + " and grid.order=" + std::to_string(p.mesh.order));
         }
         if (p.solve != runHydro && !request.restart.empty()) {
-            throw std::invalid_argument("--restart is supported for hydro problems only");
+            throw std::invalid_argument(
+                "--checkpoint.restart is supported for hydro problems only");
         }
         if (p.solve != runHydro && request.outputEvery) {
-            throw std::invalid_argument("--output-every is supported for hydro snapshots only");
+            throw std::invalid_argument("--output.interval is supported for hydro snapshots only");
         }
         std::printf("problem=%s final_time=%.12g width=%d order=%d\n", p.name, request.finalTime,
             request.width, request.order);
         if (srhd) {
-            std::printf("mode=srhd fluidGamma=%.12g c=1\n", options.fluidGamma);
+            std::printf("mode=srhd hydro.gamma=%.12g c=1\n", options.hydro.gamma);
         }
         p.solve(request);
         return;
     }
-    throw std::invalid_argument("Unknown problem '" + name + "'. Use --list-problems");
+    throw std::invalid_argument("Unknown problem '" + name + "'. Use --run.listProblems");
 }
 
 }    // namespace problems

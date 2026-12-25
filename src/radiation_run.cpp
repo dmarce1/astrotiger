@@ -39,7 +39,7 @@ namespace {
     }
 
     int advance(double finalTime, double maxStep, auto step) {
-        maxStep *= getOptions().clight_rsla;
+        maxStep *= getOptions().radiation.clightRsla;
         double time = 0;
         int steps = 0;
         while (time < finalTime) {
@@ -74,7 +74,7 @@ namespace {
             scattering.advance(grid, dt, chi, chi * dx);
         });
         checkEnergy(u[1][0].sum(), initial);
-        GaussianPulse const reference(run.finalTime / getOptions().clight_rsla, dx);
+        GaussianPulse const reference(run.finalTime / getOptions().radiation.clightRsla, dx);
         auto file = profile(run, ",E_telegraph,F_telegraph");
         double e2 = 0, f2 = 0;
         for (int i = 0; i < width; ++i) {
@@ -102,7 +102,7 @@ namespace {
         constexpr double rho = 1, gamma = 5.0 / 3, heat = 0.01, velocity = 0.01;
         constexpr double background = 1e-4;
         constexpr Opacities opacity{10, 40, 30};
-        double const ratio = getOptions().clight_rsla;
+        double const ratio = getOptions().radiation.clightRsla;
         auto const c = getCodeConstants();
         double const mu = std::sqrt(std::sqrt(background / c.aR)) * c.kB * rho /
             ((gamma - 1) * c.amu * heat);
@@ -168,8 +168,8 @@ namespace {
         }
         checkEnergy(total, heat + 0.5 * rho * sqr(velocity) + ratio * background);
         checkEnergy(momentum, rho * velocity);
-        std::printf("steps=%d clight_rsla=%g energy=%.15g momentum=%.15g\n", steps, ratio, total,
-            momentum);
+        std::printf("steps=%d radiation.clightRsla=%g energy=%.15g momentum=%.15g\n",
+            steps, ratio, total, momentum);
     }
 
 }    // namespace
@@ -204,7 +204,7 @@ void runGaussianM2(Run const& run) {
         radiation::transportM2(*current, *next, {width, 1, 1}, dx, dt, kGaussianOpacities.chi);
         std::swap(current, next);
     });
-    GaussianPulse const reference(run.finalTime / getOptions().clight_rsla, dx);
+    GaussianPulse const reference(run.finalTime / getOptions().radiation.clightRsla, dx);
     auto file = profile(run, ",Pxx,E_telegraph,F_telegraph");
     double total = 0, e2 = 0, f2 = 0;
     for (int i = 0; i < width; ++i) {
@@ -255,7 +255,7 @@ void runMarshak(Run const& run) {
     radiation.fill(Moments({0, cold}));
     material.fill(cold);
     double injected = 0;
-    double const ratio = getOptions().clight_rsla;
+    double const ratio = getOptions().radiation.clightRsla;
     int const steps = advance(run.finalTime, 0.4 * dx, [&](double dt) {
         // First-order HLL with physical end faces. Carry the shared face forward
         // so the old cell can be overwritten immediately after its last use.

@@ -35,7 +35,7 @@ struct Sources {
     // the opposite impulse and work multiplied by chat/c (He et al. 2024, Eq. 26).
     std::vector<std::array<Row, 5>> exchangeIncrements;
     ImplicitExchange const implicitExchange;
-    double const radiationScale = 1 / getOptions().clight_rsla;
+    double const radiationScale = 1 / getOptions().radiation.clightRsla;
 
     struct Phase {
         double cosine, sine;
