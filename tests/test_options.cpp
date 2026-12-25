@@ -15,6 +15,7 @@ TEST(Options, HpxRoundTrip) {
     sent.grid = {.boxLength = 2, .cellsPerAxis = 32, .order = 4};
     sent.initial = {.totalMass = 3, .particleCount = 256};
     sent.hydro.gamma = 1.4;
+    sent.hydro.srhdSolver = RiemannSolver::hllc;
     sent.hydro.dualEnergy = {.pressureSwitch = 0.02, .updateSwitch = 0.3};
     sent.radiation.clightRsla = 4;
     sent.gravity.multipoleDegree = 6;
@@ -41,6 +42,7 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.initial.totalMass, sent.initial.totalMass);
     EXPECT_EQ(received.initial.particleCount, sent.initial.particleCount);
     EXPECT_EQ(received.hydro.gamma, sent.hydro.gamma);
+    EXPECT_EQ(received.hydro.srhdSolver, sent.hydro.srhdSolver);
     EXPECT_EQ(received.hydro.dualEnergy.pressureSwitch, sent.hydro.dualEnergy.pressureSwitch);
     EXPECT_EQ(received.hydro.dualEnergy.updateSwitch, sent.hydro.dualEnergy.updateSwitch);
     EXPECT_EQ(received.radiation.clightRsla, sent.radiation.clightRsla);

@@ -1,7 +1,9 @@
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <cstddef>
 #include <experimental/simd>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 
@@ -57,6 +59,93 @@ TEST(SRHD, HlleUsesBothAcousticBoundsAndUpwindsSupersonicFlow) {
         auto const expected = (v > 0 ? a : b).flux(1);
         for (int field = 0; field < Gas::fieldCount(); ++field) {
             EXPECT_NEAR(flux[field], expected[field], 1e-13);
+        }
+    }
+}
+
+TEST(SRHD, HllcResolvesDensityAndTangentialJumps) {
+    using State = SRHDStateHLLC<double, 3>;
+    for (int dim = 0; dim < 3; ++dim) {
+        for (double const speed : {-0.2, 0.0, 0.2}) {
+            std::array<double, 3> vl{0.1, -0.35, 0.5}, vr{-0.7, 0.4, 0.25};
+            vl[dim] = vr[dim] = speed;
+            auto const left = State::fromPrimitive(1, vl, 0.5);
+            auto const right = State::fromPrimitive(3, vr, 0.5);
+            auto const expected = (speed >= 0 ? left : right).flux(dim);
+            auto const flux = solveRiemannProblem(left, right, dim);
+            for (int f = 0; f < State::fieldCount(); ++f) {
+                EXPECT_NEAR(flux[f], expected[f], 2e-14);
+            }
+        }
+    }
+}
+
+TEST(SRHD, HllcMatchesRelativisticJumpConditions) {
+    using State = SRHDStateHLLC<double, 2>;
+    auto const hot = State::fromPrimitive(1, {0, 0}, 1);
+    auto const cold = State::fromPrimitive(0.125, {0, 0}, 0.1);
+    // For this jump the outer waves are ±sqrt(10/21). Equation (18)
+    // gives s = 0.399957399160526 and p* = 0.242953530669136.
+    for (int sign : {-1, 1}) {
+        auto const f = sign > 0 ? solveRiemannProblem(hot, cold, 0) :
+                                  solveRiemannProblem(cold, hot, 0);
+        EXPECT_NEAR(f[0], 0.5207333100355274, 2e-14);
+        EXPECT_EQ(f[1], 0);
+        EXPECT_NEAR(f.getDensity(), sign * 0.2532027644113997, 2e-14);
+        EXPECT_NEAR(f.getEnergy(), sign * 0.4413206522060346, 2e-14);
+    }
+
+    // Symmetric expansion gives s = 0 and an admissible star with a
+    // negative auxiliary p*. HLL would diffuse the tangential momentum.
+    auto const left = State::fromPrimitive(1, {-0.8, 0.3}, 1);
+    auto const right = State::fromPrimitive(1, {0.8, -0.3}, 1);
+    auto const f = solveRiemannProblem(left, right, 0);
+    EXPECT_NEAR(f[0], -0.574872328008885, 2e-14);
+    EXPECT_NEAR(f[1], 0, 1e-14);
+    EXPECT_NEAR(f.getDensity(), 0, 1e-14);
+    EXPECT_NEAR(f.getEnergy(), 0, 1e-14);
+}
+
+TEST(SRHD, HllcStrongCollisionKeepsStarCheckInRange) {
+    // Incoming E^2 fits, but compression would overflow the star's E^2.
+    auto const check = []<typename T>(T rho, T v) {
+        using State = SRHDStateHLLC<T, 1>;
+        auto const a = State::fromPrimitive(rho, {v}, rho);
+        auto const b = State::fromPrimitive(rho, {-v}, rho);
+        std::feclearexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW);
+        auto const f = solveRiemannProblem(a, b, 0);
+        EXPECT_EQ(std::fetestexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW), 0);
+        T const pressure = a.flux(0)[0] + a.eigenvalues(0).upper() * a[0];
+        // Fused multiply-add can leave a roundoff-sized contact speed.
+        constexpr T tolerance = 8 * std::numeric_limits<T>::epsilon();
+        EXPECT_NEAR(f[0] / pressure, 1, tolerance);
+        EXPECT_NEAR(f.getDensity() / a.getDensity(), 0, tolerance);
+        EXPECT_NEAR(f.getEnergy() / a.getEnergy(), 0, tolerance);
+    };
+    check(1e15f, 0.9999f);
+    check(5e147, 0.999999);
+}
+
+TEST(SRHD, HllcSimdHandlesBothUpwindDirectionsAndBothStars) {
+    using V = std::experimental::fixed_size_simd<double, 4>;
+    using State = SRHDStateHLLC<double, 2>;
+    SRHDStateHLLC<V, 2> left, right;
+    std::array<State, 4> expected;
+    for (size_t lane = 0; lane < V::size(); ++lane) {
+        double const sign = lane % 2 == 0 ? 1 : -1;
+        double const v = sign * (lane < 2 ? 0.95 : 0.12);
+        auto const l = State::fromPrimitive(1, {0.1, v}, 0.5);
+        auto const r = State::fromPrimitive(2, {-0.2, v}, lane < 2 ? 0.1 : 0.5);
+        expected[lane] = (v > 0 ? l : r).flux(1);
+        for (int f = 0; f < State::fieldCount(); ++f) {
+            left[f][lane] = l[f];
+            right[f][lane] = r[f];
+        }
+    }
+    auto const flux = solveRiemannProblem(left, right, 1);
+    for (size_t lane = 0; lane < V::size(); ++lane) {
+        for (int f = 0; f < State::fieldCount(); ++f) {
+            EXPECT_NEAR(flux[f][lane], expected[lane][f], 2e-13);
         }
     }
 }
@@ -187,11 +276,12 @@ void checkAdvectedContact() {
 // Exact star states from the rarefaction invariant and Taub adiabat
 // (Rezzolla & Zanotti 2001, shock-rarefaction case). At t=0.2 the
 // periodic image is still separated from the two plateaus sampled here.
+template <template <typename, int> typename Model>
 void checkRelativisticSod() {
     constexpr int width = 128;
     constexpr double end = 0.2;
-    using State = SRHDState<double, 1>;
-    HyperSubgrid<double, 1, width, 3, Rk3Stage3<double>, SRHDState> grid;
+    using State = Model<double, 1>;
+    HyperSubgrid<double, 1, width, 3, Rk3Stage3<double>, Model> grid;
     grid.initialize([](auto const &x) {
         return x[0] < 0.5 ? State::fromPrimitive(1, {0}, 1) :
                             State::fromPrimitive(0.125, {0}, 0.1);
@@ -221,7 +311,8 @@ TEST(SRHD, PeriodicDgConservesContactAndResolvesSod) {
     params.cfg = {"hpx.os_threads=1", "hpx.stacks.small_size=1048576"};
     auto const run = [](int, char **) {
         checkAdvectedContact();
-        checkRelativisticSod();
+        checkRelativisticSod<SRHDState>();
+        checkRelativisticSod<SRHDStateHLLC>();
         return hpx::local::finalize();
     };
     EXPECT_EQ(hpx::init(run, 2, argv, params), 0);

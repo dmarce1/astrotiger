@@ -29,3 +29,11 @@ foreach(mismatch --run.mode=newtonian --hydro.gamma=1.5)
     message(FATAL_ERROR "Expected incompatible checkpoint with ${mismatch}\n${error}")
   endif()
 endforeach()
+
+# The checkpoint stores the conserved fields, independent of solver choice.
+file(APPEND "${dir}/run.ini" "srhdSolver=hllc\n")
+execute_process(COMMAND ${cmd} --run.configFile=run.ini ${resume}
+  WORKING_DIRECTORY "${dir}" OUTPUT_VARIABLE log RESULT_VARIABLE status)
+if(NOT status EQUAL 0 OR NOT log MATCHES "hydro[.]srhdSolver=hllc" OR NOT log MATCHES "steps=2 ")
+  message(FATAL_ERROR "SRHD HLL to HLLC restart failed\n${log}")
+endif()

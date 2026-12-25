@@ -124,7 +124,8 @@ void run(Options const& options) {
         Run const request{p.name, options.run.finalTime ? options.run.finalTime : p.finalTime,
             options.grid.cellsPerAxis ? options.grid.cellsPerAxis : p.mesh.width,
             options.grid.order ? options.grid.order : p.mesh.order, options.output.enabled,
-            options.output.interval, options.checkpoint.restart, options.checkpoint.interval, srhd};
+            options.output.interval, options.checkpoint.restart, options.checkpoint.interval, srhd,
+            options.hydro.srhdSolver};
         if (!std::isfinite(request.finalTime) || request.finalTime <= 0 || request.order < 1 ||
             request.width < 1) {
             throw std::invalid_argument("Invalid end time, order or grid width");
@@ -143,7 +144,8 @@ void run(Options const& options) {
         std::printf("problem=%s final_time=%.12g width=%d order=%d\n", p.name, request.finalTime,
             request.width, request.order);
         if (srhd) {
-            std::printf("mode=srhd hydro.gamma=%.12g c=1\n", options.hydro.gamma);
+            std::printf("mode=srhd hydro.gamma=%.12g c=1 hydro.srhdSolver=%s\n",
+                options.hydro.gamma, request.srhdSolver == RiemannSolver::hllc ? "hllc" : "hll");
         }
         p.solve(request);
         return;
