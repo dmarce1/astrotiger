@@ -145,6 +145,10 @@ the `compress` condition in the continuous pressure blend at `9d38bec`.
 It passed the scaled rotating-star regression with both solvers. The
 tables above use the original binary pressure-ratio test throughout.
 
+The [combined detector and pressure blend](nodal_hllc_blend.md) follow-up
+compares both subcell fluxes and tracks the 61³ P1 bow shock through
+32 flow times.
+
 ## Reproduction on MrCharlie
 
 For the tables above, use the binary pressure switch at `b421884`.
