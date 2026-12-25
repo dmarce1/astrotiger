@@ -106,6 +106,9 @@ namespace {
                 file << e << ',' << f << '\n';
             }
         }
+        if (run.output) {
+            file.close();
+        }
         std::printf("steps=%d telegraph_l2_E=%.12g telegraph_l2_F=%.12g\n", steps,
             std::sqrt(dx * e2), std::sqrt(dx * f2));
     }
@@ -180,6 +183,9 @@ namespace {
                 record(i, u[3], u[0], u.flux(0)[0], gas[i][3], gas[i][0]);
             }
         }
+        if (run.output) {
+            file.close();
+        }
         checkEnergy(total, heat + 0.5 * rho * sqr(velocity) + ratio * background);
         checkEnergy(momentum, rho * velocity);
         std::printf("steps=%d radiation.clightRsla=%g energy=%.15g momentum=%.15g\n",
@@ -233,6 +239,9 @@ void runFront(Run const& run) {
             file << (i + 0.5) * dx << ',' << energy << ',' << flux << '\n';
         }
     }
+    if (run.output) {
+        file.close();
+    }
     std::printf(
         "steps=%d energy=%.15g flux=%.15g\n", steps, dx * u[1][0].sum(), dx * u[0][0].sum());
 }
@@ -275,6 +284,9 @@ void runMarshak(Run const& run) {
         if (run.output) {
             file << (i + 0.5) * dx << ',' << u[1] << ',' << u[0] << ',' << material[i] << '\n';
         }
+    }
+    if (run.output) {
+        file.close();
     }
     checkEnergy(total, (1 + ratio) * cold + injected);
     std::printf(
