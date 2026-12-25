@@ -16,8 +16,35 @@ Each entry below is the relative RMS difference between cell-mean density and it
 | 61³ | 2.07e−4 | 2.34e−5 | 1.65e−9 |
 
 - **61³.** Sampling every 0.25 flow times after initialization, the hard switch peaked at 4.39e−5 at t = 10. The continuous run peaked at 1.08e−7 at t = 0.25 and stayed below 4e−9 at all samples from t = 7.25 onward.
-- **Late growth.** The continuous 61³ error rose from 3.81e−11 at t = 15 to 1.65e−9 at t = 16. The two radial layers bracketing the shock midpoint accounted for only 0.38% of the final squared mirror difference, down from 99.56% with the hard switch. The first two layers next to the wall accounted for 49.0%. This run establishes the improvement through t = 16 only.
+- **Late growth.** The continuous 61³ error rose from 3.81e−11 at t = 15 to 1.65e−9 at t = 16. The two radial layers bracketing the shock midpoint accounted for only 0.38% of the squared mirror difference at t = 16, down from 99.56% with the hard switch. The [longer run](#follow-up-through-32-flow-times) follows the subsequent rise and decay.
 - **Other meshes.** The final mirror error decreased by a factor of 142 on 49³ and by 30% on 37³. It increased by 7.5% on 25³, a difference of 3.72e−11. On all three meshes both controlled runs had their largest post-initialization sample at t = 0.25.
+
+## Follow-up through 32 flow times
+
+The late increase in the continuous 61³ run continued briefly. The relative mirror RMS rose by a factor of 64 from t = 16 to the highest sample in the extension, 1.06e−7 at t = 19. A smaller peak reached 2.75e−8 at t = 27.25. Every sample from t = 30 through t = 32 was below 5e−9. The final value was 49 times smaller than the peak. We see no sustained growth over this interval for this seed.
+
+![Relative density mirror RMS, sampled every quarter flow time through t = 32](results/bow_shock_continuous_61_long.png)
+
+The final error was 32% above its t = 16 value. Recomputing the RMS from the saved density field gave 2.18e−9. Its spatial distribution changed considerably.
+
+| Flow time | Mirror RMS | Squared difference in first two wall layers | Squared difference in the two shock layers |
+|---:|---:|---:|---:|
+| 16 | 1.65e−9 | 49.05% | 0.38% |
+| 32 | 2.18e−9 | 0.33% | 93.32% |
+
+At t = 32 only 0.18% of the squared difference lay in the [eight columns and two layers associated with the old cutoff](bow_shock_61.md). The two snapshots cannot locate the t = 19 peak. From t = 16 to t = 32 the axial standoff changed by −1.24e−6 R and the pressure width changed by +0.000047 cells. Relative mass and energy balance errors remained below 3e−14 at all samples.
+
+The t = 16 output retained the cell means only. We ran again from the same initial state using the same executable on MrCharlie, with 24 OpenMP threads in place of 12. All 65 overlapping samples matched exactly at the precision written for mirror RMS, standoff, nose pressure, minimum thermal fraction, slope RMS and the rescaling count. Only the mass and energy balance diagnostics differed in their rounding. This is the continuous solver at `9d38bec`, with the original compression test.
+
+To reproduce the [129 samples](results/bow_shock_continuous_61_long.csv) directly, run from the repository root with an available thread count. The driver takes 7,808 SSPRK2 steps at Δt = 1/244.
+
+```sh
+work=$(mktemp -d)
+git archive 9d38bec include benchmark/bow_shock_dg.cpp | tar -x -C "$work"
+g++ -std=gnu++23 -O3 -fopenmp -march=native -ffp-contract=off -DNDEBUG \
+    -I"$work/include" "$work/benchmark/bow_shock_dg.cpp" -o "$work/bow"
+OMP_NUM_THREADS=1 "$work/bow" 61 32 1e-6 "$work/long61" 4
+```
 
 ## Shock structure
 
