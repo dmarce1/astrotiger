@@ -59,10 +59,15 @@ def ratio_knots(errors, times, field, *, equal_time):
     return knots, np.exp(log_y["hllc"] - log_y["hll"])
 
 
-def plot_ratio(directory, errors, times, *, equal_time):
+def heading(adaptive):
+    return "Relativistic Sod shock tube" + ("   ·   Patch AMR" if adaptive else "")
+
+
+def plot_ratio(directory, errors, times, *, equal_time, adaptive):
     fig, ax = plt.subplots(figsize=(11, 6.4))
-    fig.subplots_adjust(left=.104, right=.968, top=.81, bottom=.14)
-    fig.text(.048, .912, "Relativistic Sod shock tube", fontsize=21, weight="bold")
+    fig.subplots_adjust(left=.104, right=.749 if adaptive else .968,
+                        top=.78 if adaptive else .81, bottom=.14)
+    fig.text(.048, .912, heading(adaptive), fontsize=21, weight="bold")
     if equal_time:
         title, parity = "L₁ error at equal median wall time", "Equal error"
         xlabel, ylabel = "Median wall time (seconds)", "L₁ error ratio   HLLC / HLL"
@@ -81,15 +86,17 @@ def plot_ratio(directory, errors, times, *, equal_time):
     ax.set_ylabel(ylabel, fontsize=12, labelpad=10)
     ax.set_xscale("log")
     ax.set_yscale("log")
-    ax.set_xticks(xticks, [str(x) if equal_time else f"{x:.3f}" for x in xticks])
-    ax.set_yticks(yticks, [f"{y:.2f}" for y in yticks])
+    if not adaptive:
+        ax.set_xticks(xticks, [str(x) if equal_time else f"{x:.3f}" for x in xticks])
+        ax.set_yticks(yticks, [f"{y:.2f}" for y in yticks])
     ax.minorticks_off()
     ax.tick_params(pad=7)
     ax.grid(axis="y", color="#dfe7ef", lw=.85)
     ax.grid(axis="x", color="#eef2f6", lw=.7)
     ax.axhline(1, color=MUTED, ls=(0, (4, 3)), lw=1.3)
-    ax.annotate(parity, (.98, 1), xycoords=ax.get_yaxis_transform(), xytext=(0, 5),
-                textcoords="offset points", ha="right", va="bottom", color=MUTED)
+    if not adaptive:
+        ax.annotate(parity, (.98, 1), xycoords=ax.get_yaxis_transform(), xytext=(0, 5),
+                    textcoords="offset points", ha="right", va="bottom", color=MUTED)
 
     ratios = {}
     for field, label, color, line, marker, index, dy in [
@@ -99,7 +106,11 @@ def plot_ratio(directory, errors, times, *, equal_time):
     ]:
         x, y = ratio_knots(errors, times, field, equal_time=equal_time)
         ratios[field] = x, y
-        ax.plot(x, y, color=color, lw=2.5, ls=line, marker=marker, ms=6, markevery=[0, -1])
+        ax.plot(x, y, color=color, lw=2.5, ls=line, marker=marker, ms=6, markevery=[0, -1],
+                zorder=3 if adaptive and field == "vx_L1" else 2,
+                label=f"{label}\n{y.min():.3f}–{y.max():.3f}")
+        if adaptive:
+            continue
         ax.annotate(f"{label}    {y.min():.3f}–{y.max():.3f}", (x[index], y[index]),
                     xytext=(0, dy), textcoords="offset points", va="center",
                     ha="left" if index == 0 else "right", color=color, weight="bold", fontsize=11.5,
@@ -107,12 +118,33 @@ def plot_ratio(directory, errors, times, *, equal_time):
     # At equal error the three fields have different intervals and interior knots.
     x, log_ratios = shared_log_values(ratios)
     mean = np.exp(np.mean(list(log_ratios.values()), axis=0))
-    ax.plot(x, mean, color=PURPLE, lw=2.5, marker="^", ms=7, markevery=[0, -1])
-    ax.annotate(f"Geometric mean    {mean.min():.4f}–{mean.max():.4f}", (x[0], mean[0]),
-                xytext=(0, -17), textcoords="offset points", va="center", color=PURPLE,
-                weight="bold", fontsize=11.5,
-                bbox={"facecolor": "white", "edgecolor": "none", "pad": 1})
-    ax.margins(x=.035, y=.13)
+    ax.plot(x, mean, color=PURPLE, lw=2.5, marker="^", ms=7, markevery=[0, -1],
+            label=f"Geometric mean\n{mean.min():.4f}–{mean.max():.4f}")
+    if adaptive:
+        ax.legend(loc="center left", bbox_to_anchor=(1.018, .52), frameon=False,
+                  labelcolor="linecolor", labelspacing=1.45, fontsize=11.5)
+        fig.text(.049, .816, "Below 1 favors HLLC    ·    Above 1 favors HLL",
+                 color=MUTED, fontsize=10.5)
+        ax.margins(x=.035, y=.13)
+        lo, hi = ax.get_xlim()
+        if equal_time:
+            ticks = mpl.ticker.LogLocator(subs=(1, 2, 5)).tick_values(lo, hi)
+            if 30 < hi < 50:
+                ticks = np.append(ticks, 40)
+        else:
+            ticks = xticks
+        ticks = [v for v in ticks if lo <= v <= hi]
+        ax.set_xticks(ticks, [f"{v:g}" if equal_time else f"{v:.3f}" for v in ticks])
+        lo, hi = ax.get_ylim()
+        ticks = mpl.ticker.MaxNLocator(8, steps=[1, 2, 5, 10]).tick_values(lo, hi)
+        ticks = [v for v in ticks if lo <= v <= hi]
+        ax.set_yticks(ticks, [f"{v:.2f}" for v in ticks])
+    else:
+        ax.annotate(f"Geometric mean    {mean.min():.4f}–{mean.max():.4f}", (x[0], mean[0]),
+                    xytext=(0, -17), textcoords="offset points", va="center", color=PURPLE,
+                    weight="bold", fontsize=11.5,
+                    bbox={"facecolor": "white", "edgecolor": "none", "pad": 1})
+        ax.margins(x=.035, y=.13)
     fig.savefig(directory / filename, dpi=180)
     plt.close(fig)
 
@@ -127,11 +159,12 @@ def plot_runtime(directory):
         raise ValueError("Expected one error row per timed solver and grid")
 
     style()
-    plot_ratio(directory, errors, times, equal_time=False)
-    plot_ratio(directory, errors, times, equal_time=True)
+    adaptive = "mixed_steps" in next(iter(groups.values()))[0]
+    plot_ratio(directory, errors, times, equal_time=False, adaptive=adaptive)
+    plot_ratio(directory, errors, times, equal_time=True, adaptive=adaptive)
     fig, axes = plt.subplots(1, 3, sharex=True, sharey=True, figsize=(13, 5.5))
     fig.subplots_adjust(left=.081, right=.98, top=.718, bottom=.215, wspace=.115)
-    fig.text(.04, .898, "Relativistic Sod shock tube", fontsize=21, weight="bold")
+    fig.text(.04, .898, heading(adaptive), fontsize=21, weight="bold")
     runs = len(next(iter(groups.values())))
     fig.text(.041, .833, f"Exact solution at t = {TIME}    ·    Median of {runs} runs per point on one CPU core",
              color=MUTED, fontsize=11.5)
@@ -141,9 +174,15 @@ def plot_runtime(directory):
         ax.set_title(title, fontsize=13)
         ax.set_xscale("log")
         ax.set_yscale("log")
-        ax.set_xlim(.65, 120)
+        if not adaptive:
+            ax.set_xlim(.65, 120)
         ax.set_ylim(.0029, .026)
-        ax.set_xticks([1, 3, 10, 30, 100], ["1", "3", "10", "30", "100"])
+        if adaptive:
+            ax.set_xlim(min(times.values()) / 1.45, max(times.values()) * 1.45)
+            ax.xaxis.set_major_locator(mpl.ticker.LogLocator(subs=(1, 3)))
+            ax.xaxis.set_major_formatter(mpl.ticker.StrMethodFormatter("{x:g}"))
+        else:
+            ax.set_xticks([1, 3, 10, 30, 100], ["1", "3", "10", "30", "100"])
         ax.set_yticks(ticks, [f"{t:.3f}" for t in ticks])
         ax.minorticks_off()
         ax.tick_params(pad=6)
@@ -183,15 +222,18 @@ def plot(directory):
     style()
     fig, axes = plt.subplots(2, 2, figsize=(12, 7.5))
     fig.subplots_adjust(left=.068, right=.977, top=.803, bottom=.093, hspace=.43, wspace=.16)
-    fig.text(.066, .938, "Relativistic Sod shock tube", fontsize=21, weight="bold")
+    adaptive = any(len(profile[0]) != width + 1 for (width, _), profile in profiles.items())
+    fig.text(.066, .938, heading(adaptive), fontsize=21, weight="bold")
     fig.text(.067, .891, r"$\gamma=5/3$    ·    $t=0.125$    ·    $c=1$    ·    Periodic square, left wave pattern",
              color=MUTED, fontsize=11.5)
     edges = np.sort(np.r_[np.linspace(0, .5, 1001), FRONTS, np.nextafter(FRONTS, 0)])
     reference = exact(edges)
     traces = {}
     for width in (64, 256):
-        # Approach each cell face from both sides so DG jumps stay visible.
-        x = (np.arange(width // 2)[:, None] + np.linspace(0, 1 - 1e-10, 21)) / width
+        # Approach both solvers' cell faces from each side so DG jumps stay visible.
+        faces = np.union1d(*(profiles[width, solver][0] for solver in SOLVERS))
+        faces = faces[faces <= 0.5]
+        x = faces[:-1, None] + np.diff(faces)[:, None] * np.linspace(0, 1 - 1e-10, 21)
         x = x.ravel()
         traces[width] = x, [numerical(profiles[width, solver], x) for solver in SOLVERS]
 
@@ -204,7 +246,8 @@ def plot(directory):
     for ax, (field, width, title, limits) in zip(axes.flat, panels):
         detail = width == 256
         ax.set_title(title, fontsize=12.5)
-        ax.text(1, 1.046, f"{width}² cells", transform=ax.transAxes, ha="right", va="bottom",
+        grid = f"{width}² effective" if adaptive else f"{width}² cells"
+        ax.text(1, 1.046, grid, transform=ax.transAxes, ha="right", va="bottom",
                 color=MUTED, fontsize=10.5)
         ax.set_xlim((.262, .382) if detail else (.105, .416))
         ax.set_ylim(limits)
