@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <valarray>
 
 #include <H5Cpp.h>
 #include <gtest/gtest.h>
@@ -20,6 +21,7 @@
 #include "hydro_problems.hpp"
 #include "hyper_subgrid.hpp"
 #include "runge_kutta.hpp"
+#include "silo_output.hpp"
 
 namespace {
 
@@ -203,6 +205,59 @@ TEST(GridOutput, AllCubicModesRoundTrip) {
 
 TEST(GridOutput, TensorModesRoundTrip) {
     checkGridOutput<double, 2, 3, Degree::tensor>();
+}
+
+TEST(GridOutput, FieldPrecisionIsIndependentOfCoordinatePrecision) {
+    GridFiles files;
+    using Fields = std::array<std::array<std::valarray<float>, 1>, 1>;
+    Fields fields;
+    fields[0][0] = {1.f, 2.f, 3.f, 4.f};
+    visualization::writeSilo<2, 2>(files.base, 0, 0., .5, fields, {"rho"});
+    std::unique_ptr<DBfile, decltype(&DBClose)> file(
+        DBOpen((files.base + ".0.silo").c_str(), DB_HDF5, DB_READ), DBClose);
+    ASSERT_TRUE(file);
+    std::unique_ptr<DBquadvar, decltype(&DBFreeQuadvar)> var(
+        DBGetQuadvar(file.get(), "rho_0"), DBFreeQuadvar);
+    ASSERT_TRUE(var);
+    ASSERT_EQ(var->datatype, DB_FLOAT);
+    ASSERT_EQ(var->nels, 4);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_EQ(static_cast<float const*>(var->vals[0])[i], fields[0][0][i]);
+    }
+
+    auto const path = files.base + ".chk.h5";
+    auto const transfer = [&]<bool writing>(Fields& values) {
+        checkpoint::transfer<writing, 2, 2, 1, kSolverQuadrature, Degree::total>(
+            path, .5, values, {"rho"});
+    };
+    transfer.operator()<true>(fields);
+    auto restored = fields;
+    restored[0][0] = 0.f;
+    transfer.operator()<false>(restored);
+    EXPECT_TRUE((restored[0][0] == fields[0][0]).min());
+
+    fields[0][0].resize(3);
+    EXPECT_THROW((visualization::writeSilo<2, 2>(files.base, 1, .1, .5, fields, {"rho"})),
+        std::runtime_error);
+    EXPECT_THROW(transfer.operator()<true>(fields), std::runtime_error);
+    EXPECT_THROW(transfer.operator()<false>(fields), std::runtime_error);
+    EXPECT_FALSE(std::filesystem::exists(files.base + ".1.silo"));
+    EXPECT_FALSE(std::filesystem::exists(path + ".tmp"));
+    EXPECT_NO_THROW(transfer.operator()<false>(restored));
+}
+
+TEST(GridOutput, VisitRestartPreservesCompleteUnterminatedFrames) {
+    GridFiles files;
+    auto const path = files.base + ".visit";
+    for (std::string const newline : {"\n", "\r\n"}) {
+        std::string const prefix = "!NBLOCKS 1" + newline + "X.0.silo" + newline;
+        std::ofstream(path) << prefix << "X.1.silo";
+        visualization::recordFrame(path, "X.2.silo", 2, true);
+        std::ifstream index(path);
+        std::string series;
+        std::getline(index, series, '\0');
+        EXPECT_EQ(series, prefix + "X.1.silo\nX.2.silo\n");
+    }
 }
 
 TEST(GridOutput, VisitIndexIsRelativeAndDropsReplayedFrames) {

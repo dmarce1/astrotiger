@@ -88,8 +88,9 @@ void output(
         check(DBPutQuadmesh(file.get(), "mesh", nullptr, coordinates.data(), nodes.data(), D,
             DB_DOUBLE, DB_COLLINEAR, options.get()));
         variables([&](std::string const& name, size_t f, int m) {
-            check(DBPutQuadvar1(file.get(), name.c_str(), "mesh", std::begin(mesh.state(p)[f][m]),
-                cells.data(), D, nullptr, 0, DB_DOUBLE, DB_ZONECENT, options.get()));
+            auto const* values = output_detail::modeData(mesh.state(p)[f][m], region.box.volume());
+            check(DBPutQuadvar1(file.get(), name.c_str(), "mesh", values, cells.data(), D,
+                nullptr, 0, DB_DOUBLE, DB_ZONECENT, options.get()));
         });
         check(DBSetDir(file.get(), "/"));
     }
@@ -274,13 +275,14 @@ namespace detail {
                             }
                         }
                     }
-                    hsize_t const slab[] = {1, fields[0][0].size()};
+                    auto const& box = writing ? mesh.region(p).box : layout[p].box;
+                    hsize_t const slab[] = {1, hsize_t(box.volume())};
                     H5::DataSpace const memory(1, slab + 1);
                     for (int m = 0; m < modes; ++m) {
                         offset[0] = m;
                         space.selectHyperslab(H5S_SELECT_SET, slab, offset);
                         for (size_t f = 0; f < data.size(); ++f) {
-                            auto* values = std::begin(fields[f][m]);
+                            auto* values = output_detail::modeData(fields[f][m], slab[1]);
                             if constexpr (writing) {
                                 data[f].write(values, type, memory, space);
                             } else {

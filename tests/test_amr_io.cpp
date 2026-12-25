@@ -333,6 +333,19 @@ void checkSilo(Mesh const& mesh, std::string const& base, double time) {
     }
 }
 
+TEST_F(AmrIO, RejectsShortModeBuffersBeforePublishing) {
+    amr::writeCheckpoint(mesh, filename, 7, .125);
+    auto& values = mesh.state(1)[2][1];
+    values.resize(values.size() - 1);
+    EXPECT_THROW(amr::output(mesh, base, 8, .25), std::runtime_error);
+    EXPECT_FALSE(std::filesystem::exists(base + ".8.silo"));
+    EXPECT_FALSE(std::filesystem::exists(base + ".visit"));
+    EXPECT_THROW(amr::writeCheckpoint(mesh, filename, 8, .25), std::runtime_error);
+    EXPECT_FALSE(std::filesystem::exists(filename + ".tmp"));
+    amr::Hydro restored(16, 1);
+    EXPECT_EQ(amr::readCheckpoint(restored, filename).cycle, 7);
+}
+
 TEST_F(AmrIO, SiloUsesPhysicalPatchCoordinatesAndSharedVariableOrdering) {
     constexpr double time = 0.123456789012345;
     amr::output(mesh, base, 0, 0);
