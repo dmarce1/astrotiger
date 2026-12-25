@@ -362,6 +362,31 @@ TEST(Gravity, JamesSecondAndFourthOrder) {
 }
 #endif
 
+TEST(Gravity, ReciprocalSourceAndGravityScalesCancel) {
+    Solver reference(8, 1);
+    Solver scaled(8, 1, {.gravitationalConstant = 0x1p1022});
+    std::vector<double> rho(8 * 8 * 8);
+    constexpr int center = (3 * 8 + 3) * 8 + 3;
+    rho[center] = 1;
+    reference.solve(rho);
+    rho[center] = 0x1p-1022;
+    scaled.solve(rho);
+    EXPECT_DOUBLE_EQ(scaled.potential(3, 3, 3), reference.potential(3, 3, 3));
+    EXPECT_EQ(scaled.acceleration(4, 3, 3), reference.acceleration(4, 3, 3));
+}
+
+TEST(Gravity, FinitePotentialWithLargeConversionFactor) {
+    Solver solver(8, 8);
+    std::vector<double> rho(8 * 8 * 8);
+    constexpr int center = (3 * 8 + 3) * 8 + 3;
+    rho[center] = 1;
+    solver.solve(rho);
+    double const phi = solver.potential(3, 3, 3);
+    rho[center] = 0x1p1022;
+    solver.solve(rho);
+    EXPECT_DOUBLE_EQ(solver.potential(3, 3, 3) / rho[center], phi);
+}
+
 TEST(Gravity, ExtremeDensityScalesPreserveLinearity) {
     Solver solver(8, 1);
     std::vector<double> rho(8 * 8 * 8);

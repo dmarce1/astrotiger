@@ -7,6 +7,7 @@
 #if __has_include(<experimental/simd>)
 #include <experimental/simd>
 #endif
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <numeric>
@@ -536,9 +537,20 @@ struct Solver::Impl {
 #endif
         STELLAR_REGION(poisson);
         result.final = run();
-        double const units = -4 * std::numbers::pi * opts.gravitationalConstant * h * h / scale;
-        for (double& value : fine.phi) {
-            value *= units;
+        // G and the source scaling may cancel even when 4*pi*G overflows double.
+        long double const units =
+            -4 * std::numbers::pi_v<long double> * opts.gravitationalConstant * h * h / scale;
+        if (units >= std::numeric_limits<double>::min() &&
+            units <= std::numeric_limits<double>::max()) {
+            double const factor = static_cast<double>(units);
+            for (double& value : fine.phi) {
+                value *= factor;
+            }
+        } else {
+            // The potential itself may be representable even if its scale factor is not.
+            for (double& value : fine.phi) {
+                value = static_cast<double>(value * units);
+            }
         }
         return result;
     }
