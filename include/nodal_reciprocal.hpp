@@ -106,6 +106,10 @@ struct HermiteTransfer {
         double lower, gain, quadratic, quartic;
     };
 
+    // In the odd pair use E = z^2 + oddSixth*z^6 + O(z^8), z = h*d/dx.
+    // Compensate in the upper smooth row to keep its z^7 moment and gain.
+    static constexpr double oddSixth = 3. / 8;
+
     template <int N>
     static constexpr Moment match(int channel) {
         using H = gravity::Hermite<N>;
@@ -142,8 +146,9 @@ struct HermiteTransfer {
         double const added = beta * leading;
         double const denom = 2 * p(u) + added;
         double const f = -(p(u + 2) + added * m2) / denom;
+        double const sixth = l == 1 ? oddSixth : 0.;
         double const b =
-            -(p(u + 4) + 2 * f * p(u + 2) + f * f * p(u) + added * (m4 + f * m2)) / denom;
+            -(p(u + 4) + 2 * f * p(u + 2) + f * f * p(u) + added * (m4 + f * m2 + sixth)) / denom;
         return {c, 1 / (p(u) + added), f, b};
     }
 
@@ -166,17 +171,20 @@ struct HermiteTransfer {
     // T=(2I-P-P^T)/4. Each factor (1-T) pairs adjacent phases, with a
     // double zero at the alternating frequency. Use all three in the bulk.
     using Filter = std::array<double, 13>;
-    static constexpr Filter filter(int radius, int channel, double f, double b, bool difference) {
+    static constexpr Filter filter(
+        int radius, int channel, double f, double b, bool difference, int degree) {
         int const pairs = radius == 6 ? 3 : (radius == 5 || (radius == 4 && channel == 3) ? 2 : 1);
         double const x = pairs, y = x * (x + 1) / 2;
         double const e = y + x / 3 + 8. / 45;
-        // The last free coefficient controls the response away from DC.
-        // In the full row use the sixth-order expansion for the value
-        // and upper channels. A slightly broader first-derivative passband
-        // reduces the force peak at the stellar surface.
-        double const high = pairs == 3 ? (channel == 1 ? 12 : 10) : pairs == 2 ? 4 : 1;
+        // T^3 = -z^6/64 + O(z^8). Its smooth coefficient is free for
+        // the first derivative, including the shorter radius 4 and 5 rows.
+        // Only degree three has a coupled upper odd channel.
+        double high = pairs == 3 ? 10 : pairs == 2 ? 4 : 1;
+        if (channel == 1)
+            high = radius == 6 ? (degree == 3 ? 11.25 : 12.) : radius == 5 ? -4. : .5;
+        double const correction = channel == 3 ? 64 * oddSixth : 0.;
         std::array<double, 4> const c = difference ?
-            std::array<double, 4>{0., -4., -4 * (x + 1. / 3), -4 * e} :
+            std::array<double, 4>{0., -4., -4 * (x + 1. / 3), -4 * e - correction} :
             std::array<double, 4>{1., x - 4 * f, y - 4 * (x + 1. / 3) * f + 16 * b,
                 high - 4 * e * f + (x + 2. / 3) * 16 * b};
         Filter a{};
@@ -205,9 +213,9 @@ struct HermiteTransfer {
         // values and for derivatives of the Hermite basis.
         std::array<Filter, 4> smooth, correction;
         for (int k = 3; k <= radius; ++k) {
-            smooth[k - 3] = filter(k, channel, f, b, false);
+            smooth[k - 3] = filter(k, channel, f, b, false, N);
             if (channel >= 2)
-                correction[k - 3] = filter(k, channel, f, b, true);
+                correction[k - 3] = filter(k, channel, f, b, true, N);
         }
         for (int q = 0; q < 4; ++q) {
             int const l = base + left[q];
