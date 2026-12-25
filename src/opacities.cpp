@@ -16,6 +16,9 @@ double columnDensity(double const rho, Units const& units) {
 
 Opacities opacities(double const rho, double const e, double const mu, double const gamma,
     double const X, double const Z) {
+    if (rho == 0 && e == 0) {
+        return {};    // Vacuum has no absorbers or scatterers and no defined temperature.
+    }
     auto const constants = getCodeConstants();
     auto const& units = getUnits();
     double const column = columnDensity(rho, units);

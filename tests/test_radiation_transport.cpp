@@ -6,9 +6,11 @@
 
 #include "constants.hpp"
 #include "m2_transport.hpp"
+#include "options.hpp"
 #include "radiation.hpp"
 #include "radiation_exchange.hpp"
 #include "radiation_problems.hpp"
+#include "radiation_state.hpp"
 
 namespace {
 
@@ -21,6 +23,73 @@ constexpr double heat = 0.01, blackbody = 0.001;
 double molecularWeight() {
     auto const c = getCodeConstants();
     return std::pow(blackbody / c.aR, 0.25) * c.kB / ((kGamma - 1) * c.amu * heat);
+}
+
+TEST(MixedFrame, ScatteringSourceScalesLinearlyWithRadiationMoments) {
+    auto const rate = [](float energy) {
+        std::array<float, 9> state{0.125f, 0, 0, 1, 1, 0, 0.25f * energy, 0, energy};
+        return radiationExchange(state, 0, 1, 0);
+    };
+    auto const reference = rate(1);
+    for (float energy : {0x1p-80f, 0x1p70f}) {
+        auto const source = rate(energy);
+        for (size_t field = 0; field < source.size(); ++field) {
+            EXPECT_FLOAT_EQ(source[field] / energy, reference[field]);
+        }
+    }
+}
+
+TEST(MixedFrame, AbsorbedBeamRemainsAdmissibleForTransport) {
+    double const c = getCodeConstants().c;
+    double const energy = std::ldexp(sqr(c), -60);
+    Gas photons{energy, 0, 0, energy};
+    Gas gas{0, 0, 0, 1e-10};
+    solveImplicitRadiation(photons, gas, 1, 1, {9, 9, 0}, kGamma, 1 / c);
+    EXPECT_TRUE((RadiationState<double, 3>(photons).sanityCheck()));
+    EXPECT_NEAR(photons[3] / energy, 0.1, 1e-14);
+    EXPECT_DOUBLE_EQ(gas[0] * c + photons[0], energy);
+    EXPECT_DOUBLE_EQ(gas[3] + photons[3], 1e-10 + energy);
+}
+
+TEST(MixedFrame, StationaryScatteringPreservesUnresolvedGasEnergy) {
+    Gas photons{0, 0, 0, 7};
+    Gas gas{0, 0, 0, 1e-20};
+    auto const initial = photons;
+    // (7 / 100) * 100 differs from 7 by more than all of the gas energy.
+    double const rho = 100 / sqr(getCodeConstants().c);
+    solveImplicitRadiation(photons, gas, rho, 1, {0, 1, 1}, kGamma, 1);
+    EXPECT_EQ(photons, initial);
+    EXPECT_EQ(gas[3], 1e-20);
+}
+
+TEST(MixedFrame, ZeroSwitchesKeepThermalTracerWhenKineticEnergyRoundsToTotal) {
+    auto& switches = globalOptions.hydro.dualEnergy;
+    auto const saved = switches;
+    switches.pressureSwitch = 0;
+    double const c = getCodeConstants().c;
+    Gas const initial{0.25 * c, 0, 0, 0.03125 * sqr(c)};
+    double const thermal = 1e-5;
+    // Boost an isotropic pure-scattering equilibrium with enthalpy 1/1024.
+    constexpr double h = 1. / 1024, p = 15 * h / 64;
+    for (double update : {saved.updateSwitch, 0.0}) {
+        switches.updateSwitch = update;
+        for (bool m2 : {false, true}) {
+            SCOPED_TRACE(update);
+            SCOPED_TRACE(m2);
+            auto gas = initial;
+            double tau = std::pow(thermal, 1 / kGamma);
+            if (m2) {
+                M2 u{h - p, h / 4, 0, 0, p + h / 16, 0, 0, p, 0};
+                EXPECT_NO_THROW(radiation::solveImplicitM2(u, gas, 1, 1, {0, 1, 1}, kGamma, 0.01, &tau));
+            } else {
+                Gas u{h / 4, 0, 0, h - p};
+                EXPECT_NO_THROW(solveImplicitRadiation(u, gas, 1, 1, {0, 1, 1}, kGamma, 0.01, &tau));
+            }
+            EXPECT_EQ(gas, initial);
+            EXPECT_NEAR(std::pow(tau, kGamma), thermal, 1e-16);
+        }
+    }
+    switches = saved;
 }
 
 TEST(MixedFrame, MovingLteWithUnequalMeansIsStationaryAtHighOpticalDepth) {

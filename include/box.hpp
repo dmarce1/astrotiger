@@ -90,15 +90,16 @@ struct Box {
     template <typename InputIt, typename OutputIt>
     constexpr void copyWithReversedAxes(
         InputIt first, [[maybe_unused]] InputIt last, OutputIt output) const {
-        assert(std::distance(first, last) == volume());
         auto const extents = span();
         forEach(*this, [&](Point const& index) {
             T offset = 0;
             for (int d = D - 1; d >= 0; --d) {
                 offset = offset * extents[d] + (index[d] - lower_[d]);
             }
+            assert(first != last);
             output[offset] = *first++;
         });
+        assert(first == last);
     }
     template <typename U = T>
     constexpr bool contains(std::array<U, D> const& point) const {
@@ -291,8 +292,26 @@ struct Box {
                 result.push_back(box);
             } else {
                 auto const [left, right] = box.split(box.longestDimension());
-                self(self, left, n / 2);
-                self(self, right, n - n / 2);
+                // On odd spans the left half may run out of cells before
+                // the right. Transfer only as many pieces as the right can use.
+                size_t leftCount = n / 2;
+                if constexpr (std::integral<T>) {
+                    // Only counts up to n matter. The full volume need not fit in T.
+                    auto const capacity = [n](Box const& part) {
+                        size_t cells = 1;
+                        for (int d = 0; d < D; ++d) {
+                            size_t const width = part.span(d);
+                            cells = width && cells > n / width ? n : cells * width;
+                        }
+                        return cells;
+                    };
+                    size_t const available = capacity(left);
+                    if (leftCount > available) {
+                        leftCount = std::min(leftCount, std::max(available, n - capacity(right)));
+                    }
+                }
+                self(self, left, leftCount);
+                self(self, right, n - leftCount);
             }
         };
         divide(divide, *this, count);

@@ -5,6 +5,7 @@
 #include <numbers>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 #ifdef ASTROTIGER_BUILD_MMS
 #include "mms_study.hpp"
@@ -57,6 +58,25 @@ namespace {
         {"orszag_tang", 0.5, kOrszagTang, runMHD, "periodic Orszag-Tang MHD vortex"},
         {"radiation_front", 0.15, kSlab, runFront, "periodic M1 streaming front"},
         {"marshak", 1, kSlab, runMarshak, "boundary-driven M1 radiation and stationary material"},
+        {"marshak_m2", 1, kSlab, runMarshakM2, "boundary-driven M2 radiation and stationary material"},
+        {"gaussian_diffusion_m1", 0.2, {32, 1}, runPeriodicRadiation, "M1 3D scattering Gaussian"},
+        {"gaussian_diffusion_m2", 0.2, {32, 1}, runPeriodicRadiation, "M2 3D scattering Gaussian"},
+        {"streaming_front_m1", 0.2, {128, 1}, runPeriodicRadiation, "M1 streaming step"},
+        {"streaming_front_m2", 0.2, {128, 1}, runPeriodicRadiation, "M2 streaming step"},
+        {"streaming_wave_m1", 0.2, {64, 1}, runPeriodicRadiation, "M1 oblique streaming wave"},
+        {"streaming_wave_m2", 0.2, {64, 1}, runPeriodicRadiation, "M2 oblique streaming wave"},
+        {"ensman_heating_m1", 1.6e5, {80, 1}, runEnsman, "M1 Ensman heating sphere (s)"},
+        {"ensman_heating_m2", 1.6e5, {80, 1}, runEnsman, "M2 Ensman heating sphere (s)"},
+        {"ensman_cooling_m1", 9.8e5, {80, 1}, runEnsman, "M1 Ensman cooling sphere (s)"},
+        {"ensman_cooling_m2", 9.8e5, {80, 1}, runEnsman, "M2 Ensman cooling sphere (s)"},
+        {"equilibrium_sphere_m1", 0.2, {64, 1}, runEnsman, "M1 steady Gaussian light source"},
+        {"equilibrium_sphere_m2", 0.2, {64, 1}, runEnsman, "M2 steady Gaussian light source"},
+        {"subcritical_shock_m1", 38300, {32, 1}, runEnsman, "M1 subcritical wall shock (s)"},
+        {"subcritical_shock_m2", 38300, {32, 1}, runEnsman, "M2 subcritical wall shock (s)"},
+        {"supercritical_shock_m1", 7500, {32, 1}, runEnsman, "M1 supercritical wall shock (s)"},
+        {"supercritical_shock_m2", 7500, {32, 1}, runEnsman, "M2 supercritical wall shock (s)"},
+        {"radiating_blast_m1", 22000, {64, 1}, runEnsman, "M1 radiating blast (s)"},
+        {"radiating_blast_m2", 22000, {64, 1}, runEnsman, "M2 radiating blast (s)"},
         {"gaussian_pulse", 0.2, kPulse, runGaussian, "P1 scattering with exact telegraph solution"},
         {"gaussian_pulse_m1", 0.2, kPulse, runGaussianM1, "M1 scattering with P1 comparison"},
         {"gaussian_pulse_m2", 0.2, kPulse, runGaussianM2, "M2 scattering with P1 comparison"},
@@ -76,10 +96,10 @@ namespace {
 }    // namespace
 
 void list() {
-    std::puts("problem              t_end   width  order  description");
-    std::puts("gravity              static     32      2  3-D Poisson gravity");
+    std::puts("problem                    t_end   width  order  description");
+    std::puts("gravity                    static     32      2  3-D Poisson gravity");
     for (auto const& p : catalog) {
-        std::printf("%-20s %-7g %5d %6d  %s%s\n", p.name, p.finalTime, p.mesh.width, p.mesh.order,
+        std::printf("%-26s %-7g %5d %6d  %s%s\n", p.name, p.finalTime, p.mesh.width, p.mesh.order,
             p.description, p.supportsSRHD ? " (optional --run.mode=srhd)" : "");
     }
 }
@@ -87,6 +107,18 @@ void list() {
 void run(Options const& options) {
     std::string name = options.run.problem;
     std::replace(name.begin(), name.end(), '-', '_');
+    if (options.hydro.eos == "helmholtz") {
+#ifndef ASTROTIGER_HELMHOLTZ
+        throw std::invalid_argument("Helmholtz EOS disabled. Configure with ASTROTIGER_HELMHOLTZ=ON");
+#else
+        if ((!options.run.mode.empty() && options.run.mode != "newtonian") ||
+            (name != "sod" && name != "kelvin_helmholtz" && name != "gresho" &&
+                name != "sedov" && name != "blast")) {
+            throw std::invalid_argument(
+                "Helmholtz requires Newtonian sod, sedov, kelvin_helmholtz or gresho");
+        }
+#endif
+    }
     if (name == "gravity") {
         runGravity(options);
         return;
@@ -99,6 +131,8 @@ void run(Options const& options) {
         name = "sedov";
     } else if (name == "gaussian") {
         name = "gaussian_pulse";
+    } else if (name == "marshak_m1") {
+        name = "marshak";
     }
     bool const mms = name.starts_with("mms_");
 #ifndef ASTROTIGER_BUILD_MMS
@@ -108,7 +142,11 @@ void run(Options const& options) {
     }
 #endif
     for (auto const& p : catalog) {
-        if (name != p.name) {
+        bool const periodic = p.solve == runPeriodicRadiation;
+        bool const campaign = periodic || p.solve == runEnsman;
+        std::string_view const key = p.name;
+        bool const alias = campaign && key.ends_with("_m1") && key.substr(0, key.size() - 3) == name;
+        if (name != key && !alias) {
             continue;
         }
         bool const srhd = p.supportsSRHD && options.run.mode == "srhd";
@@ -135,7 +173,12 @@ void run(Options const& options) {
             throw std::invalid_argument("Invalid end time, order or grid width");
         }
         bool const m2 = p.solve == runGaussianM2 || p.solve == runRadiationM2;
-        if (!mms && (request.width != p.mesh.width ||
+        if (campaign && (request.order != 1 || request.width < 4 ||
+                (periodic && request.width > 128))) {
+            throw std::invalid_argument(name + " requires order 1 and grid.cellsPerAxis " +
+                (periodic ? "4-128" : "at least 4"));
+        }
+        if (!mms && !campaign && (request.width != p.mesh.width ||
                          (m2 ? request.order > 4 : request.order != p.mesh.order))) {
             throw std::invalid_argument(name + " requires grid.cellsPerAxis=" +
                 std::to_string(p.mesh.width) + " and grid.order=" +

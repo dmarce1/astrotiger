@@ -49,34 +49,53 @@ inline constexpr auto insert(T const& value, int i, std::array<T, extent - 1> co
 template <typename T>
 inline constexpr T ipow(T x, int n) {
     static constexpr T kOne = T(1);
-    if (n >= 0) {
-        T xm = x;
-        T xn = kOne;
-        while (n) {
-            if (n & 1) {
-                xn *= xm;
-            }
-            n >>= 1;
-            if (n) {
-                xm *= xm;
-            }
-        }
-        return xn;
-    } else {
-        return kOne / ipow(x, -n);
+    auto exponent = static_cast<unsigned>(n);
+    if (n < 0) {
+        x = kOne / x;
+        exponent = 0u - exponent;    // Also defined for INT_MIN.
     }
+    T result = kOne;
+    while (exponent) {
+        if (exponent & 1) {
+            result *= x;
+        }
+        exponent >>= 1;
+        if (exponent) {
+            x *= x;
+        }
+    }
+    return result;
 }
 
 template <typename T>
 inline constexpr T binco(T n, T k) {
     static constexpr T kOne = T(1);
-    T num = kOne;
-    T den = kOne;
-    for (int i = 1; i <= k; i++) {
-        num *= T(n + 1 - i);
-        den *= T(i);
+    if constexpr (std::is_integral_v<T>) {
+        if (k == 0) {
+            return kOne;
+        }
+        if (k < 0 || k > n) {
+            return T(0);
+        }
+        k = std::min(k, T(n - k));
     }
-    return num / den;
+    T result = kOne;
+    for (T i = kOne; i <= k; ++i) {
+        T const factor = n - (i - kOne);
+        if constexpr (std::is_integral_v<T>) {
+            // After cancellation the remaining denominator divides result exactly.
+            T const common = std::gcd(factor, i);
+            result /= i / common;
+            T const multiplier = factor / common;
+            if (result > std::numeric_limits<T>::max() / multiplier) {
+                throw std::overflow_error("Binomial coefficient exceeds the result type");
+            }
+            result *= multiplier;
+        } else {
+            result *= factor / i;
+        }
+    }
+    return result;
 }
 
 template <typename T>
