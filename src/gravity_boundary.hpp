@@ -6,6 +6,8 @@
 #include <span>
 #include <vector>
 
+#include "gravity.hpp"
+
 namespace gravity::detail {
 
 // Padded cell centers 1..n, plus one or two ghost layers. Faces use
@@ -33,8 +35,26 @@ struct Mesh {
     }
 };
 
-// Source is the scaled RHS used by the positive-definite interior stencil.
-bool multipole(Mesh& mesh, std::span<double const> source, int degree);
+// Fold the scaled density moments once. Each field differentiates the same
+// truncated exterior potential with respect to physical target coordinates.
+class Multipoles {
+public:
+    Multipoles(int width, std::span<double const> source, int degree);
+    Multipoles(int width, MultipoleMoments &&raw, int degree, double scale);
+    bool outside() const {
+        return outside_;
+    }
+    void fill(Mesh &mesh, std::array<int, 3> derivative, double length) const;
+
+private:
+    int width_, degree_;
+    bool outside_ = false;
+    std::vector<std::array<double, 2>> moments_;
+    friend bool multipole(Mesh &mesh, std::span<double const> source, int degree);
+};
+
+// The scalar stencil needs face ghosts only.
+bool multipole(Mesh &mesh, std::span<double const> source, int degree);
 
 #ifdef ASTROTIGER_JAMES
 class James {

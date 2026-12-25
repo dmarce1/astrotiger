@@ -37,8 +37,23 @@ bool useSimdSmoother() {
     return mode == "simd";
 }
 
+nodal::HermiteOptions hermiteOptions() {
+    auto const * const env = std::getenv("ASTROTIGER_GRAVITY_HERMITE");
+    std::string const mode = env ? env : "0";
+    if (mode == "0")
+        return {};
+    if ((mode.size() == 1 || (mode.size() == 3 && mode.starts_with("fv"))) && mode.back() >= '1' &&
+        mode.back() <= '3')
+        return {.degree = mode.back() - '0', .finiteVolume = mode.size() == 3};
+    if (mode.size() == 6 && mode.starts_with("james") && mode.back() >= '1' && mode.back() <= '3')
+        return {.degree = mode.back() - '0', .james = true};
+    throw std::invalid_argument(
+        "ASTROTIGER_GRAVITY_HERMITE must be 0, 1..3, fv1..fv3 or james1..james3");
+}
+
 struct Mesh : IsolatedMesh {
-    explicit Mesh(int side) : IsolatedMesh(side, length, G, 24, useSimdSmoother()) {}
+    explicit Mesh(int side)
+      : IsolatedMesh(side, length, G, 24, useSimdSmoother(), hermiteOptions()) {}
 };
 #else
 int padded(int size) {
@@ -668,6 +683,10 @@ int main(int argc, char **argv) try {
     std::cout << ",simd_width,simd_elements";
 #endif
 #ifdef ASTROTIGER_NODAL_TIMING
+#ifdef ASTROTIGER_NODAL_MULTIGRID
+    if (!m.gravity.reciprocal())
+        std::cout << ",peak_binding_correction,outside_expansion";
+#endif
     std::cout << ",field_solves,hydro_s,gravity_s,advance_s";
     using Clock = std::chrono::steady_clock;
     Clock::duration advanceTime{};
@@ -806,6 +825,11 @@ int main(int argc, char **argv) try {
         std::cout << ',' << Run::width << ',' << z.simdElements;
 #endif
 #ifdef ASTROTIGER_NODAL_TIMING
+#ifdef ASTROTIGER_NODAL_MULTIGRID
+        if (!m.gravity.reciprocal())
+            std::cout << ',' << z.peakBindingCorrection / std::abs(init.etot) << ','
+                      << m.outsideExpansion;
+#endif
         using Seconds = std::chrono::duration<double>;
         std::cout << ',' << run.fieldSolves << ',' << Seconds(advanceTime - run.fieldTime).count()
                   << ',' << Seconds(run.fieldTime).count() << ',' << Seconds(advanceTime).count();
