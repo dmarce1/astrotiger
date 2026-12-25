@@ -110,6 +110,11 @@ Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::s
                     data.write(values, type, memory, space);
                 } else {
                     data.read(values, type, memory, space);
+                    for (T value : fields[field][mode]) {
+                        if (!std::isfinite(value)) {
+                            throw std::runtime_error("Nonfinite field " + name + " in " + path);
+                        }
+                    }
                 }
             }
         }

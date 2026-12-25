@@ -313,7 +313,26 @@ private:
                 }
                 if constexpr (kPhysical) {
                     if (physical) {
-                        domain.ghost(bndState, dim, face.direction(), cellWidth_, modes);
+                        auto const powers = [=](int mode) {
+                            int index = paddedMode(dim, modes, mode);
+                            if constexpr (degree == Degree::total) {
+                                return dg_detail::gradedPowers<kDimensionCount, kModeCount>[index];
+                            } else {
+                                std::array<int, kDimensionCount> p;
+                                for (int d = kDimensionCount - 1; d >= 0; --d) {
+                                    p[d] = index % kModeCount;
+                                    index /= kModeCount;
+                                }
+                                return p;
+                            }
+                        };
+                        int const side = face.direction();
+                        if constexpr (requires { domain.ghost(bndState, dim, side, cellWidth_,
+                                                   modes, powers); }) {
+                            domain.ghost(bndState, dim, side, cellWidth_, modes, powers);
+                        } else {
+                            domain.ghost(bndState, dim, side, cellWidth_, modes);
+                        }
                     }
                 }
                 return bndState;

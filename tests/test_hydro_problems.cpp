@@ -141,6 +141,28 @@ TEST(HydroProblems, PhysicalFacesAndGravityInRungeKuttaStages) {
             EXPECT_NEAR(rho[0], 1 + 0.3 * std::sqrt(2.0), 0.1);
         }
 
+        {
+            Grid mirror;
+            mirror.domain.reflectY = true;
+            mirror.initialize([](auto const& x) {
+                auto state = problems::hydroState(1 + x[1], 0, 0, 1);
+                state[0] = x[0] * x[1];
+                state[1] = x[1];
+                return state;
+            });
+            for (int side : {-1, 1}) {
+                auto const padded = mirror.createSinglePaddedSubgrid(Face<2>(1, side));
+                int const ghost = side < 0 ? 0 : width;
+                int const inner = ghost - side;
+                // Graded modes 1 and 4 are y and xy, respectively.
+                EXPECT_NEAR(padded.getDensity()[1][ghost], -0.5 / width, 1e-14);
+                EXPECT_NEAR(padded[1][1][ghost], 0.5 / width, 1e-14);
+                EXPECT_EQ(padded[1][0][ghost], -padded[1][0][inner]);
+                EXPECT_NEAR(padded[0][4][ghost], -0.25 / (width * width), 1e-14);
+                EXPECT_EQ(padded[0][2][ghost], padded[0][2][inner]);
+            }
+        }
+
         // A stationary density jump and linear pressure profile are exactly
         // representable, including in both cells adjacent to a reflecting wall.
         Grid grid;
