@@ -226,6 +226,20 @@ TEST(DgM3, UnresolvedObliqueGridMeanStopsRetries) {
     M3 const u{1, s, 0, 0, s + (1 - s) / 3, 0, 0, (1 - s) / 3, 0, s};
     EXPECT_FALSE(radiation::m3Realizable(u, false));
     EXPECT_THROW(radiation::m3Realizable(u, false, radiation::M3Check::mean), std::domain_error);
+    // The oblique ray passes the global Pzz bounds but its variance
+    // is below the minimum between neighboring angular nodes.
+    constexpr double a = (1 - s) / 3;
+    M3 const oblique{1, 0, .8 * s, .6 * s, a, 0, 0, .64 * s + a, .48 * s,
+        0, 0, 0, 0, 0, .512 * s, .384 * s};
+    M3 const narrow{1, 0, 0, 0, a, 0, 0, .5};
+    for (auto const& mean : {oblique, narrow}) {
+        EXPECT_FALSE(radiation::m3Realizable(mean, false));
+        EXPECT_THROW(
+            radiation::m3Realizable(mean, false, radiation::M3Check::mean), std::domain_error);
+    }
+    M3 badSkew = oblique;
+    badSkew[14] += .001;
+    EXPECT_FALSE(radiation::m3Realizable(badSkew, false, radiation::M3Check::mean));
     M3 invalid = u;
     invalid[4] = 0;
     EXPECT_FALSE(radiation::m3Realizable(invalid, false, radiation::M3Check::mean));
