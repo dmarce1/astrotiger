@@ -78,6 +78,15 @@ inline constexpr T binco(T n, T k) {
             return T(0);
         }
         k = std::min(k, T(n - k));
+    } else if constexpr (std::is_floating_point_v<T>) {
+        // Symmetry only applies to whole arguments. Avoid passing through
+        // the much larger central coefficient on the way to a small result.
+        if (n >= 0 && std::trunc(n) == n && std::trunc(k) == k) {
+            if (k < 0 || k > n) {
+                return T(0);
+            }
+            k = std::min(k, n - k);
+        }
     }
     T result = kOne;
     for (T i = kOne; i <= k; ++i) {

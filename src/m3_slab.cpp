@@ -14,10 +14,10 @@ namespace {
     using namespace gray;
     using Slab = std::array<double, 4>;
 
-    bool axial(M3 const& u) {
+    bool axial(M3 const& u, double roundoff) {
         // Successive modal transforms round the two transverse traces
         // separately. Use the closure's normalized even-moment tolerance.
-        double const tol = 3.e-13 * u[0];
+        double const tol = std::max(3.e-13, roundoff) * u[0];
         return u[2] == 0 && u[3] == 0 && u[5] == 0 && u[6] == 0 && u[8] == 0 && u[10] == 0 &&
             u[11] == 0 && u[13] == 0 && u[14] == 0 && u[15] == 0 &&
             std::abs(u[7] - (u[0] - u[4]) / 2) <= tol && std::abs(u[12] - (u[1] - u[9]) / 2) <= tol;
@@ -28,16 +28,16 @@ namespace {
     // Schneider (2016), Lemma 3.4. The Hankel matrices of (1 +/- mu)I
     // must be positive semidefinite. At equality the support lies at the
     // endpoint -s and a single other cosine t, so mu^2=(t-s)mu+s*t.
-    Support support(double f, double p, double q, double& fourth,
+    Support support(double f, double p, double q, double& fourth, double roundoff,
         std::array<double, 2>* rays = nullptr) {
-        if (!(std::abs(f) <= 1 + kRoundoff && p >= f * f - kRoundoff && p <= 1 + kRoundoff &&
-                std::abs(q) <= p + kRoundoff)) {
+        if (!(std::abs(f) <= 1 + roundoff && p >= f * f - roundoff && p <= 1 + roundoff &&
+                std::abs(q) <= p + roundoff)) {
             return Support::invalid;
         }
         double const plus = (1 + f) * (p + q) - (f + p) * (f + p);
         double const minus = (1 - f) * (p - q) - (f - p) * (f - p);
-        if (1 - p <= kRoundoff) {
-            if (std::abs(q - f) > 4 * kRoundoff) {
+        if (1 - p <= roundoff) {
+            if (std::abs(q - f) > 4 * roundoff) {
                 return Support::invalid;
             }
             fourth = 1;
@@ -46,8 +46,8 @@ namespace {
             }
             return Support::boundary;
         }
-        if (p - f * f <= kRoundoff) {
-            if (std::abs(q - f * f * f) > 6 * kRoundoff) {
+        if (p - f * f <= roundoff) {
+            if (std::abs(q - f * f * f) > 6 * roundoff) {
                 return Support::invalid;
             }
             fourth = p * p;
@@ -59,12 +59,12 @@ namespace {
         // Near a pole, an absolute determinant tolerance would admit
         // skewness errors of order epsilon/(1 - |f|). Check both signs
         // before accepting either endpoint solution.
-        if (plus < -kRoundoff * (1 + f) || minus < -kRoundoff * (1 - f)) {
+        if (plus < -roundoff * (1 + f) || minus < -roundoff * (1 - f)) {
             return Support::invalid;
         }
         for (int s : {1, -1}) {
             double const mass = 1 + s * f;
-            if ((s > 0 ? plus : minus) <= kRoundoff * mass) {
+            if ((s > 0 ? plus : minus) <= roundoff * mass) {
                 double const t = (f + s * p) / mass;
                 fourth = (t - s) * q + s * t * p;
                 if (rays) {
@@ -179,9 +179,9 @@ namespace {
         throw std::domain_error("M3 slab angular inversion did not converge");
     }
 
-    double slabFourth(double f, double p, double q) {
+    double slabFourth(double f, double p, double q, double roundoff) {
         double boundary;
-        switch (support(f, p, q, boundary)) {
+        switch (support(f, p, q, boundary, roundoff)) {
         case Support::invalid:
         case Support::unresolved:
             throw std::domain_error("Unresolved M3 slab moments on the polar grid");
@@ -219,7 +219,7 @@ namespace {
     }
 }    // namespace
 
-bool m3Realizable(M3 const& u, bool slab, M3Check check) {
+bool m3Realizable(M3 const& u, bool slab, M3Check check, double roundoff) {
     bool const interior = check == M3Check::interior;
     if (u[0] == 0) {
         return !interior && u == M3{};
@@ -227,9 +227,9 @@ bool m3Realizable(M3 const& u, bool slab, M3Check check) {
     if (!(u[0] > 0 && std::isfinite(u[0]))) {
         return false;
     }
-    if (slab && axial(u)) {
+    if (slab && axial(u, roundoff)) {
         double fourth;
-        auto const kind = support(u[1] / u[0], u[4] / u[0], u[9] / u[0], fourth);
+        auto const kind = support(u[1] / u[0], u[4] / u[0], u[9] / u[0], fourth, roundoff);
         // Halving the step after weak scattering of an exact ray drives
         // the mean even farther outside the grid. Report it immediately.
         if (kind == Support::unresolved && check == M3Check::mean) {
@@ -240,7 +240,7 @@ bool m3Realizable(M3 const& u, bool slab, M3Check check) {
     }
     M3 normalized;
     for (int j = 0; j < 16; ++j) {
-        if (!(std::abs(u[j]) <= u[0] * (1 + kRoundoff))) {
+        if (!(std::abs(u[j]) <= u[0] * (1 + roundoff))) {
             return false;
         }
         normalized[j] = u[j] / u[0];
@@ -251,14 +251,14 @@ bool m3Realizable(M3 const& u, bool slab, M3Check check) {
     // Directional constraints alone do not establish joint realizability.
     // A converged positive fit or a verified analytic beam supplies a witness.
     try {
-        gray::fitM3(slab ? toPolarX(u) : u, interior);
+        gray::fitM3(slab ? toPolarX(u) : u, interior, roundoff);
         return true;
     } catch (std::domain_error const&) {
         return false;
     }
 }
 
-FourthMoment closeM3Slab(M3 const& u) {
+FourthMoment closeM3Slab(M3 const& u, double roundoff) {
     double const e = u[0];
     if (u == M3{}) {
         return {};
@@ -267,8 +267,8 @@ FourthMoment closeM3Slab(M3 const& u) {
         throw std::domain_error("Invalid M3 energy");
     }
     FourthMoment result;
-    if (axial(u)) {
-        double const xxxx = e * slabFourth(u[1] / e, u[4] / e, u[9] / e);
+    if (axial(u, roundoff)) {
+        double const xxxx = e * slabFourth(u[1] / e, u[4] / e, u[9] / e, roundoff);
         double const xxyy = (u[4] - xxxx) / 2;
         double const yyzz = (e - 2 * u[4] + xxxx) / 8;
         result.r[0] = xxxx;
@@ -277,7 +277,7 @@ FourthMoment closeM3Slab(M3 const& u) {
         result.r[12] = yyzz;
         return result;
     }
-    auto const rotated = closeM3(toPolarX(u));
+    auto const rotated = closeM3(toPolarX(u), roundoff);
     bool const reflectY =
         u[2] == 0 && u[5] == 0 && u[8] == 0 && u[10] == 0 && u[13] == 0 && u[14] == 0;
     bool const reflectZ =
@@ -316,7 +316,7 @@ std::array<double, 4> outgoingM3Slab(
     double const f = flux / energy, p = pressure / energy, q = third / energy;
     double fourth;
     std::array<double, 2> rays{};
-    switch (support(f, p, q, fourth, &rays)) {
+    switch (support(f, p, q, fourth, kRoundoff, &rays)) {
     case Support::invalid:
     case Support::unresolved:
         throw std::domain_error("Unresolved M3 slab boundary moments");

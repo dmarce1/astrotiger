@@ -21,6 +21,60 @@ using radiation::M3;
 constexpr M3 anisotropic{3, 0.1, -0.07, 0.08, 1.1, -0.03, 0.02, 0.95, 0.04, 0.06, -0.01, 0.03, 0.02,
     -0.005, -0.05, 0.01};
 
+TEST(DgM3, SinglePrecisionBeamAndSlabRingCloseAtInputPrecision) {
+    M3State<float, 2> const beam({1, .6f, .8f, 0, .36f, .48f, 0, .64f, 0,
+        .216f, .288f, 0, .384f, 0, .512f, 0});
+    ASSERT_TRUE(beam.sanityCheck());
+    EXPECT_NEAR(beam.close()[0], .1296f, 1e-6f);
+    M3State<float, 1> const ring({1, .6f, 0, 0, .36f, 0, 0, .32f, 0,
+        .216f, 0, 0, .192f, 0, 0, 0});
+    ASSERT_TRUE(ring.sanityCheck());
+    EXPECT_NEAR(ring.close()[0], .1296f, 1e-6f);
+    auto invalid = ring;
+    invalid[9] += .001f;
+    EXPECT_FALSE(invalid.sanityCheck());
+    EXPECT_THROW(invalid.close(), std::domain_error);
+}
+
+TEST(DgM3, ScatteringDampsTensorModesThroughThirdOrder) {
+    HyperSubgrid<double, 2, 2, 2, ImexTransport<2>, M3State, Degree::tensor> grid;
+    grid.initialize([](auto const& x) {
+        double const a = .04 * (4 * std::abs(x[0] - .5) - 1) * (4 * std::abs(x[1] - .5) - 1);
+        return M3State<double, 2>({3 + a, a, 0, 0, 1 + a, 0, 0, 1, 0,
+            a / 2, 0, 0, a / 4, 0, 0, 0});
+    });
+    auto const& u = grid.state();
+    double const initial = u[0][3][0];
+    ASSERT_GT(std::abs(initial), .01);
+    // At chi dt = 1 the diagonal pressures relax toward the mixed
+    // energy coefficient divided by three, while H and Q decay to zero.
+    constexpr double gamma = 1 - std::numbers::sqrt2 / 2;
+    constexpr double decay = 2 * gamma / ((1 + gamma) * (1 + gamma));
+    problems::Scattering<2, 2, 3>{}.advance(grid, 1e-10, 1e10, 5e9, 1);
+    EXPECT_NEAR(u[0][3][0], initial, 1e-8);
+    EXPECT_NEAR(u[1][3][0], decay * initial, 1e-8);
+    EXPECT_NEAR(u[4][3][0], (1 + 2 * decay) * initial / 3, 1e-8);
+    EXPECT_NEAR(u[7][3][0], (1 - decay) * initial / 3, 1e-8);
+    EXPECT_NEAR(u[9][3][0], decay * initial / 2, 1e-8);
+    EXPECT_NEAR(u[12][3][0], decay * initial / 4, 1e-8);
+}
+
+TEST(DgM3, LimitedScatteringPreservesTransversePressureAxes) {
+    HyperSubgrid<double, 1, 4, 3, ImexTransport<3>, M3State> grid;
+    grid.initialize([](auto const& x) {
+        int const i = int(4 * x[0]);
+        double const xi = 2 * (4 * x[0] - i) - 1;
+        double const d = i % 2 ? .5 : .16 * (3 * xi * xi - 1);
+        return M3State<double, 1>({3, 0, 0, 0, 1, 0, 0, 1 + d, d});
+    });
+    // The transverse pressure has fixed principal axes at pi/8, so
+    // (Pyy - Pzz)/2 = Pyz even as the interior control is limited.
+    problems::Scattering<3, 1, 3>{}.advance(grid, .025, 1, .25, 1);
+    auto const& u = grid.state();
+    double const pzz = u[0][2][0] - u[4][2][0] - u[7][2][0];
+    EXPECT_NEAR((u[7][2][0] - pzz) / 2, u[8][2][0], 1e-11);
+}
+
 TEST(DgM3, CompactFluxUsesAllThreeAxes) {
     M3State<double, 3> const u(anisotropic);
     auto const full = radiation::closeM3(u);

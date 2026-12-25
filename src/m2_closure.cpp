@@ -3,7 +3,6 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
-#include <limits>
 #include <numbers>
 #include <numeric>
 #include <stdexcept>
@@ -16,7 +15,7 @@ namespace radiation {
 namespace {
 
     using Matrix = std::array<M2, 9>;
-    constexpr double kRoundoff = 64 * std::numeric_limits<double>::epsilon();
+    constexpr double kRoundoff = kMomentRoundoff<double>;
 
 #ifndef ASTROTIGER_M2_LATITUDES
 #define ASTROTIGER_M2_LATITUDES 64
@@ -236,8 +235,9 @@ namespace {
 
     // Monreal & Frank eq. (30), with the fixed Gauss rule and the same
     // convex dual and positive line search as the full angular inversion.
-    double slabThird(double const f, double const p, Slab* multipliers = nullptr) {
-        if (std::abs(p - f * f) <= kRoundoff) {
+    double slabThird(
+        double const f, double const p, double const roundoff, Slab* multipliers = nullptr) {
+        if (std::abs(p - f * f) <= roundoff) {
             return f * f * f;    // One direction cosine, eq. (21).
         }
         if (!(p > f * f && p > sqr(Rule::nodes[n / 2]) && p < sqr(Rule::nodes.back()))) {
@@ -292,7 +292,7 @@ namespace {
     // If C = P - f f^T has rank one, the only possible directions are the
     // endpoints of a chord n = f + t e. On the sphere, t^2 + 2 (f.e)t =
     // tr C, so <t^3> = -2 (f.e) tr C. Rank zero is a single beam.
-    bool beams(M2 const& t, double const energy, ThirdMoment& result) {
+    bool beams(M2 const& t, double const energy, ThirdMoment& result, double roundoff) {
         auto const* f = t.data() + 6;
         double c[3][3] = {{t[1], t[2], t[3]}, {t[2], t[4], t[5]}, {t[3], t[5], 1 - t[1] - t[4]}};
         int pivot = 0;
@@ -300,7 +300,7 @@ namespace {
             for (int j = 0; j < 3; ++j) {
                 c[i][j] -= f[i] * f[j];
             }
-            if (c[i][i] < -kRoundoff) {
+            if (c[i][i] < -roundoff) {
                 throw std::domain_error("Negative M2 angular variance");
             }
             if (c[i][i] > c[pivot][pivot]) {
@@ -308,10 +308,10 @@ namespace {
             }
         }
         double const d = c[pivot][pivot];
-        double const inv = d > kRoundoff ? 1 / d : 0;
+        double const inv = d > roundoff ? 1 / d : 0;
         for (int i = 0; i < 3; ++i) {
             for (int j = 0; j <= i; ++j) {
-                if (std::abs(c[i][j] - inv * c[i][pivot] * c[pivot][j]) > kRoundoff) {
+                if (std::abs(c[i][j] - inv * c[i][pivot] * c[pivot][j]) > roundoff) {
                     return false;
                 }
             }
@@ -320,7 +320,7 @@ namespace {
         int index = 0;
         for (int i = 0; i < 3; ++i) {
             double const skew =
-                trace > kRoundoff ? 2 * std::inner_product(c[i], c[i] + 3, f, 0.0) / trace : 0;
+                trace > roundoff ? 2 * std::inner_product(c[i], c[i] + 3, f, 0.0) / trace : 0;
             for (int j = i; j < 3; ++j) {
                 for (int k = j; k < 3; ++k) {
                     result.q[index++] = energy *
@@ -334,7 +334,7 @@ namespace {
 
 }    // namespace
 
-ThirdMoment closeM2(M2 const& u) {
+ThirdMoment closeM2(M2 const& u, double roundoff) {
     double const energy = u[0];
     if (u == M2{}) {
         return {};
@@ -350,7 +350,7 @@ ThirdMoment closeM2(M2 const& u) {
         target[i] /= energy;
     }
     ThirdMoment result;
-    if (beams(target, energy, result)) {
+    if (beams(target, energy, result, roundoff)) {
         return result;
     }
     M2 alpha;
@@ -385,12 +385,12 @@ ThirdMoment closeM2(M2 const& u) {
     return result;
 }
 
-ThirdMoment closeM2Slab(M2 const& u) {
+ThirdMoment closeM2Slab(M2 const& u, double roundoff) {
     double const energy = u[0];
     if (u == M2{}) {
         return {};
     }
-    double const tolerance = kRoundoff * energy;
+    double const tolerance = roundoff * energy;
     if (!(energy > 0 && std::isfinite(energy) && std::abs(u[1]) - energy <= tolerance &&
             u[4] >= -tolerance && u[4] - energy <= tolerance)) {
         throw std::domain_error("Invalid M2 slab moments");
@@ -404,14 +404,14 @@ ThirdMoment closeM2Slab(M2 const& u) {
             result.q[0] = u[1];
             return result;
         }
-        double const xxx = energy * slabThird(u[1] / energy, u[4] / energy);
+        double const xxx = energy * slabThird(u[1] / energy, u[4] / energy, roundoff);
         result.q[0] = xxx;
         result.q[3] = result.q[5] = 0.5 * (u[1] - xxx);
         return result;
     }
     // (x',y',z')=(y,z,x) keeps the same polar rule for nonsymmetric input.
     M2 const rotated{energy, u[2], u[3], u[1], u[7], u[8], u[5], energy - u[4] - u[7], u[6]};
-    auto const q = closeM2(rotated);
+    auto const q = closeM2(rotated, roundoff);
     int index = 0;
     for (int i = 0; i < 3; ++i) {
         for (int j = i; j < 3; ++j) {
@@ -448,7 +448,7 @@ std::array<double, 3> outgoingM2Slab(
     }
 
     Slab alpha{};
-    double const q = slabThird(f, p, &alpha);
+    double const q = slabThird(f, p, kRoundoff, &alpha);
     return gray::outgoing<Rule>(energy, outward, alpha, {f, p, q});
 }
 

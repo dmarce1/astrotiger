@@ -24,6 +24,7 @@ struct GrayState : std::array<T, (rank + 1) * (rank + 1)> {
     static constexpr bool kM3 = rank == 3;
     using Base = std::array<T, (rank + 1) * (rank + 1)>;
     using Scalar = typename ElementType<T>::type;
+    static constexpr double kRoundoff = radiation::kMomentRoundoff<Scalar>;
     // Omit angular traces and, on a slab, components without an x index.
     using Closure = std::array<T, dimensions == 1 ? 2 * rank + 1 : 2 * rank + 3>;
 
@@ -65,13 +66,15 @@ struct GrayState : std::array<T, (rank + 1) * (rank + 1)> {
                 u[f] = read((*this)[f]);
             }
             if constexpr (kM3) {
-                auto const r = dimensions == 1 ? radiation::closeM3Slab(u) : radiation::closeM3(u);
+                auto const r = dimensions == 1 ? radiation::closeM3Slab(u, kRoundoff) :
+                                                 radiation::closeM3(u, kRoundoff);
                 constexpr int index[]{0, 1, 2, 3, 4, 6, 7, 10, 11};
                 for (std::size_t j = 0; j < result.size(); ++j) {
                     write(result[j], r.r[index[j]]);
                 }
             } else {
-                auto const q = dimensions == 1 ? radiation::closeM2Slab(u) : radiation::closeM2(u);
+                auto const q = dimensions == 1 ? radiation::closeM2Slab(u, kRoundoff) :
+                                                 radiation::closeM2(u, kRoundoff);
                 for (std::size_t j = 0; j < result.size(); ++j) {
                     write(result[j], q.q[j < 5 ? j : j + 1]);
                 }
@@ -161,7 +164,7 @@ struct GrayState : std::array<T, (rank + 1) * (rank + 1)> {
                 for (int j = 0; j < 16; ++j) {
                     u[j] = read((*this)[j]);
                 }
-                return radiation::m3Realizable(u, dimensions == 1, check);
+                return radiation::m3Realizable(u, dimensions == 1, check, kRoundoff);
             };
             if constexpr (std::experimental::is_simd_v<T>) {
                 typename T::mask_type result;

@@ -1,7 +1,9 @@
 // Gray photon moments in three spatial dimensions, in energy density units.
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <limits>
 
 namespace radiation {
 
@@ -19,13 +21,19 @@ struct ThirdMoment {
     }
 };
 
+// Normalizing stored moments and forming P/E - (H/E)^2 retain the
+// input rounding error even when the inversion itself uses double.
+template <typename Scalar>
+inline constexpr double kMomentRoundoff = std::max<double>(
+    64 * std::numeric_limits<double>::epsilon(), 4 * std::numeric_limits<Scalar>::epsilon());
+
 // Gray maximum entropy on a fixed angular grid, plus exact vacuum and
 // one- and two-beam limits. Throws std::domain_error for unresolved states.
-ThirdMoment closeM2(M2 const& u);
+ThirdMoment closeM2(M2 const& u, double roundoff = kMomentRoundoff<double>);
 
 // Use x as the polar axis for slab transport. Axisymmetry reduces the
 // entropy inversion to (E, Fx/c, Pxx). Transverse states use all nine moments.
-ThirdMoment closeM2Slab(M2 const& u);
+ThirdMoment closeM2Slab(M2 const& u, double roundoff = kMomentRoundoff<double>);
 
 // Outgoing hemisphere of the axisymmetric slab intensity, in +x coordinates.
 // Input (E, Fx/c, Pxx), outward normal +/-1. Returns (Fx/c, Pxx, Qxxx).

@@ -372,17 +372,22 @@ namespace {
             }
             csv << '\n' << std::setprecision(17);
         }
+        // The fixed-material solve updates thermal energy directly and
+        // does not evolve the hydrodynamic entropy tracer.
+        auto const temperature = [&](Gas const& g) {
+            return moving ? g.getPressure() / ((kGamma - 1) * g[1] * scale.cv)
+                          : g[2] / (g[1] * scale.cv);
+        };
         double error = 0, peak = 0;
         for (int i = 0; i < n; ++i) {
             auto& cell = cells[i];
             close<order>(cell);
             auto const& g = cell.gas;
             auto const& u = cell.u;
-            if (!(g[1] > 0 && g.getPressure() > 0 && u.e > 0 &&
-                    std::abs(u.h) <= u.e * (1 + 1e-12))) {
+            double const tgas = g[1] > 0 ? temperature(g) : 0;
+            if (!(tgas > 0 && u.e > 0 && std::abs(u.h) <= u.e * (1 + 1e-12))) {
                 throw std::runtime_error("Invalid radiation benchmark state");
             }
-            double const tgas = g.getPressure() / ((kGamma - 1) * g[1] * scale.cv);
             peak = std::max(peak, tgas);
             auto const ref = make(i);
             double const e = u.e / scale.energy, flux = u.h * scale.speed / scale.energy;
@@ -397,7 +402,7 @@ namespace {
                     csv << 4 * std::numbers::pi * x * x * flux << ',';
                 }
                 csv << ref.u.e / scale.energy << ',' << ref.u.h * scale.speed / scale.energy << ','
-                    << ref.gas.getPressure() / ((kGamma - 1) * ref.gas[1] * scale.cv);
+                    << temperature(ref.gas);
                 if constexpr (order == 3) {
                     csv << ',' << u.q / scale.energy << ',' << ref.u.q / scale.energy;
                 }

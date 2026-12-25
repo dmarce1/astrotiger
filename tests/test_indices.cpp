@@ -1,5 +1,6 @@
 // Check tensor strides, permutations and arithmetic.
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <experimental/simd>
 #include <limits>
@@ -56,6 +57,9 @@ TEST(Util, BinomialCoefficientsAvoidIntermediateOverflow) {
     EXPECT_THROW(binco(34, 17), std::overflow_error);
     EXPECT_EQ(binco(33, 16), 1166803110);
     EXPECT_EQ(binco(33, 32), 33);
+    EXPECT_EQ(binco(150.f, 149.f), 150.f);
+    EXPECT_EQ(binco(150.f, 151.f), 0.f);
+    EXPECT_EQ(binco(1100., 1099.), 1100.);
     EXPECT_EQ(binco(1, 2), 0);
 }
 
@@ -70,6 +74,28 @@ TEST(Util, ScalarOperandCanBeAnArrayEntry) {
     EXPECT_EQ(values, (std::array{1., 2., 3.}));
     values *= values[1];
     EXPECT_EQ(values, (std::array{2., 4., 6.}));
+}
+
+TEST(Util, NormAndDirectionSurviveExtremeScales) {
+    for (double const scale : {1e-200, 1e200}) {
+        std::array const a{3 * scale, 4 * scale};
+        EXPECT_NEAR(norm(a) / scale, 5., 1e-14);
+        auto const unit = normalize(a);
+        EXPECT_NEAR(unit[0], .6, 1e-14);
+        EXPECT_NEAR(unit[1], .8, 1e-14);
+    }
+    std::array const zero{0., 0.};
+    EXPECT_EQ(normalize(zero), zero);
+    double const big = std::numeric_limits<double>::max();
+    EXPECT_NEAR(norm(normalize(std::array{big, big})), 1., 1e-14);
+    EXPECT_DOUBLE_EQ(normalize(std::array{3, 4})[0], .6);
+    using V = std::experimental::fixed_size_simd<double, 3>;
+    V const scales([](auto i) { return i == 0 ? 0. : i == 1 ? 1e200 : 1e-200; });
+    auto const packed = normalize(std::array{3 * scales, 4 * scales});
+    EXPECT_EQ(packed[0][0], 0.);
+    EXPECT_NEAR(packed[0][1], .6, 1e-14);
+    EXPECT_NEAR(packed[1][2], .8, 1e-14);
+    EXPECT_EQ(norm(std::array<double, 0>{}), 0.);
 }
 
 TEST(Util, FactorialIncludesZeroAndPositiveArguments) {
@@ -145,6 +171,38 @@ TEST(Matrix, VectorProductsReturnOneEntryPerRow) {
     d(0, 0) = 2;
     d(1, 1) = 5;
     EXPECT_EQ(d * (std::vector{3, 4}), (std::vector{6, 20}));
+}
+
+TEST(Matrix, MixedProductsKeepFractionalResults) {
+    Matrix<double, 1, 2> const a{.25, .5};
+    EXPECT_EQ((a * std::array{1, 1})[0], .75);
+    EXPECT_EQ((a * std::vector{1, 1})[0], .75);
+    EXPECT_EQ((a * std::valarray{1, 1})[0], .75);
+    DiagonalMatrix<double, 2> d;
+    d(0, 0) = .25;
+    d(1, 1) = .5;
+    EXPECT_EQ((d * std::array{1, 1})[0], .25);
+}
+
+TEST(Matrix, VectorValuedProductsKeepTheirStorage) {
+    using Row = std::valarray<double>;
+    std::array const rows{Row{1., 2.}, Row{2., 3.}};
+    auto const sum = dot(rows, rows);
+    ASSERT_EQ(sum.size(), 2u);
+    EXPECT_EQ(sum[0], 5.);
+    EXPECT_EQ(sum[1], 13.);
+    auto const product = Matrix<double, 1, 2>{1., 2.} * rows;
+    ASSERT_EQ(product[0].size(), 2u);
+    EXPECT_EQ(product[0][0], 5.);
+    EXPECT_EQ(product[0][1], 8.);
+}
+
+TEST(Matrix, InversePivotsPastSmallNonzeroEntries) {
+    SquareMatrix<double, 2> const a{0x1p-60, 1, 1, 1};
+    auto inverse = a;
+    EXPECT_EQ(matrixInverseAndDeterminant(inverse), -1.);
+    EXPECT_NEAR((a * inverse)(1, 0), 0., 1e-15);
+    EXPECT_NEAR(inverse(0, 0), -1., 1e-15);
 }
 
 TEST(Matrix, MissingPivotReturnsZeroDeterminant) {

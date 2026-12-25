@@ -213,7 +213,7 @@ namespace {
     // A rank-one covariance C = a a^T confines n to a chord f + a t,
     // <t> = 0, <t^2> = 1. The sphere gives t^2 = 1 - 2 (f.a)/(a.a) t.
     // Therefore n_i n_j = P_ij + B_ij t, fixing both Q and R uniquely.
-    bool beams(M3 const& u, FourthMoment& result) {
+    bool beams(M3 const& u, FourthMoment& result, double roundoff) {
         auto const* f = u.data() + 1;
         double const p[3][3] = {
             {u[4], u[5], u[6]}, {u[5], u[7], u[8]}, {u[6], u[8], 1 - u[4] - u[7]}};
@@ -223,7 +223,7 @@ namespace {
             for (int j = 0; j < 3; ++j) {
                 c[i][j] = p[i][j] - f[i] * f[j];
             }
-            if (c[i][i] < -kRoundoff) {
+            if (c[i][i] < -roundoff) {
                 throw std::domain_error("Negative M3 angular variance");
             }
             if (c[i][i] > c[pivot][pivot]) {
@@ -231,18 +231,18 @@ namespace {
             }
         }
         double const d = c[pivot][pivot];
-        double const inv = d > kRoundoff ? 1 / std::sqrt(d) : 0;
+        double const inv = d > roundoff ? 1 / std::sqrt(d) : 0;
         double const a[3] = {inv * c[pivot][0], inv * c[pivot][1], inv * c[pivot][2]};
         int const j = (pivot + 1) % 3, k = (pivot + 2) % 3;
-        if (inv == 0 && std::max(std::abs(c[pivot][j]), std::abs(c[pivot][k])) > kRoundoff) {
+        if (inv == 0 && std::max(std::abs(c[pivot][j]), std::abs(c[pivot][k])) > roundoff) {
             throw std::domain_error("Invalid M3 beam covariance");
         }
         double const jj = c[j][j] - a[j] * a[j], kk = c[k][k] - a[k] * a[k];
         double const jk = c[j][k] - a[j] * a[k];
-        if (jj < -kRoundoff || kk < -kRoundoff || jk * jk > (jj + kRoundoff) * (kk + kRoundoff)) {
+        if (jj < -roundoff || kk < -roundoff || jk * jk > (jj + roundoff) * (kk + roundoff)) {
             throw std::domain_error("Invalid M3 angular covariance");
         }
-        if (std::max({jj, kk, std::abs(jk)}) > kRoundoff) {
+        if (std::max({jj, kk, std::abs(jk)}) > roundoff) {
             return false;
         }
 
@@ -255,7 +255,7 @@ namespace {
             for (int j = i; j < 3; ++j) {
                 b[i][j] = f[i] * a[j] + f[j] * a[i] - skew * a[i] * a[j];
                 for (int k = j; k < 3; ++k) {
-                    if (std::abs(q(i, j, k) - p[i][j] * f[k] - b[i][j] * a[k]) > 8 * kRoundoff) {
+                    if (std::abs(q(i, j, k) - p[i][j] * f[k] - b[i][j] * a[k]) > 8 * roundoff) {
                         throw std::domain_error("Inconsistent M3 beam moments");
                     }
                 }
@@ -276,7 +276,7 @@ namespace {
 
 }    // namespace
 
-FourthMoment gray::fitM3(M3 const& u, bool interior) {
+FourthMoment gray::fitM3(M3 const& u, bool interior, double roundoff) {
     if (u == M3{}) {
         return {};
     }
@@ -286,13 +286,13 @@ FourthMoment gray::fitM3(M3 const& u, bool interior) {
     }
     M3 target{1};
     for (int i = 1; i < 16; ++i) {
-        if (!(std::abs(u[i]) - energy <= kRoundoff * energy)) {
+        if (!(std::abs(u[i]) - energy <= roundoff * energy)) {
             throw std::domain_error("Invalid M3 moment");
         }
         target[i] = u[i] / energy;
     }
     FourthMoment result;
-    if (beams(target, result)) {
+    if (beams(target, result, roundoff)) {
         if (interior) {
             throw std::domain_error("M3 beam outside the angular grid interior");
         }
@@ -317,7 +317,7 @@ FourthMoment gray::fitM3(M3 const& u, bool interior) {
     return result;
 }
 
-FourthMoment closeM3(M3 const& u) {
-    return gray::fitM3(u, false);
+FourthMoment closeM3(M3 const& u, double roundoff) {
+    return gray::fitM3(u, false, roundoff);
 }
 }    // namespace radiation

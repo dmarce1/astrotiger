@@ -4,7 +4,6 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
-#include <limits>
 #include <numbers>
 
 #include "dg/dg_matrices.hpp"
@@ -12,7 +11,7 @@
 
 namespace radiation::gray {
 
-FourthMoment fitM3(M3 const& u, bool interior);
+FourthMoment fitM3(M3 const& u, bool interior, double roundoff);
 
 #ifndef ASTROTIGER_M3_LATITUDES
 #define ASTROTIGER_M3_LATITUDES 64
@@ -20,7 +19,7 @@ FourthMoment fitM3(M3 const& u, bool interior);
 inline constexpr int n = ASTROTIGER_M3_LATITUDES;
 static_assert(n >= 4 && n % 2 == 0);
 using Rule = dg_detail::Rule<n, Quadrature::gaussLegendre>;
-inline constexpr double kRoundoff = 64 * std::numeric_limits<double>::epsilon();
+inline constexpr double kRoundoff = kMomentRoundoff<double>;
 
 struct Pair {
     double even, odd, hEven, hOdd;
