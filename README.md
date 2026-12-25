@@ -122,7 +122,7 @@ order. In each direction the fourth-order numerator has coefficients
 point values. With DG means the fields represent cell averages. Higher
 DG modes and hydrodynamic time stepping are outside this solve.
 
-Each V-cycle uses two pre- and two post-smoothing sweeps of multicolor
+The default V-cycle uses two pre- and two post-smoothing sweeps of multicolor
 Gauss-Seidel, volume-average restriction of the defect and trilinear
 prolongation of the error. Coarse corrections use the seven-point
 operator. The stopping test uses the **requested fine stencil**. Each
@@ -131,6 +131,12 @@ solve stops when the L2 residual relative to the source reaches
 `Options::maxCycles` (default 50). A zero source returns zero immediately.
 The hierarchy holds potential and source per level. Restriction computes
 the residual without a separate volume. Acceleration is evaluated on demand.
+
+The fourth-order fine grid uses [SIMD smoothing](benchmark/nodal_gravity_smoother.md)
+when a row contains whole packs of each color. It needs one extra row
+of `width + 4` doubles. The two-color coarse levels stay scalar.
+Set `options.simdSmoother = false` for the scalar reference.
+`solver.smootherWidth()` reports the active lane count.
 
 - **Periodic** subtracts the mean density and fixes the mean potential to zero.
 - **Multipole** computes real spherical moments about the box center
@@ -180,6 +186,35 @@ The screening construction follows
 [Moon, Kim & Ostriker (2019), §4](https://arxiv.org/abs/1902.08369).
 For the lattice Green’s function integral see
 [Gabbard & van Rees (2024), §3](https://arxiv.org/abs/2309.13503).
+
+#### Coupled nodal stellar benchmark
+
+The [nodal gravity coupling](benchmark/nodal_gravity.md) evolves an isolated
+star with cubic LGL elements, subcell limiting, SSPRK(10,4) and the fourth-order
+James solver. With FFTW3 and `ASTROTIGER_JAMES=ON`, run a radial expansion with
+
+```sh
+cmake --build build --target nodal_star_multigrid_simd
+./build/nodal_star_multigrid_simd HLLC 8 kick wb 0.1 0.24 neighbor angular directed
+```
+
+The [SIMD solver](include/nodal_simd_gravity.hpp) packs interior DG elements
+and [finite-volume lines at the free surface](benchmark/nodal_gravity_surface.md).
+Set `ASTROTIGER_SURFACE=scalar` to keep SIMD in the DG interior and use
+the scalar surface control. The `nodal_star_multigrid` target runs scalar
+hydro throughout. Both drivers use the same SIMD gravity smoother by
+default. Set `ASTROTIGER_GRAVITY_SMOOTHER=scalar` to select scalar smoothing.
+The [paired checks](benchmark/nodal_gravity.md#reproduce-the-checks)
+compare LLF and HLLC for hydrostatic, expanding, translating and rotating stars.
+The [single-core timings](benchmark/nodal_gravity.md#single-core-timings)
+separate hydro and gravity for each case. The [profile](benchmark/nodal_gravity_profile.md)
+shows the costs of scalar surface work, multigrid sweeps and James screening.
+
+The standalone `--problem=gravity` driver remains static. Set
+`gravity::Options::symmetricCycles` to a positive count for a fixed symmetric
+V-cycle sequence with periodic or James boundaries. This replaces the adaptive
+cycle limit and checks the residual once at the end of each solve. Zero keeps
+the original adaptive solver.
 
 ### Hydrodynamics
 

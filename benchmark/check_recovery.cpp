@@ -1,7 +1,10 @@
 // Build standalone with the same headers and FFTW as the stellar experiment.
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 #define main nodal_star_main
@@ -38,6 +41,119 @@ void dryFront() {
         require(f == packet, "returning packet");
     }
 }
+#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
+void compareFields(State const &actual, State const &expected);
+
+// One incoming trace must survive line compaction, including the short final
+// pack. Reusing a completely dry cell must erase the previous density and heat.
+void dryReceiver(Mesh &m) {
+    State s(m.n), out(m.n);
+    int const base = m.center;
+    int const receiver = base + 5;
+    int const donor = receiver - m.step[0] * N + 3 * stride[0];
+    for (bool balanced : {false, true}) {
+        for (bool simd : {false, true}) {
+            Run run(m, true, balanced, true);
+            run.simdSurface = simd;
+            HeatExchange heat(&out.phi);
+            Impulse impulse{}, torque{};
+            TransportBudget sum;
+            for (bool incoming : {true, false}) {
+                s.u[donor] = incoming ? gas(.7) : U{};
+                out.u = s.u;
+                run.predictor(s, out, base / N, 1.e-4, impulse, torque, sum, heat);
+                double const expected = 1.e-4 * (run.invWidth[0] * fan(gas(.7), 0, 1)[rho]);
+                for (int i = base; i < base + N; ++i) {
+                    bool const wet = incoming && i == receiver;
+                    require(out.u[i][rho] == (wet ? expected : 0.), "dry receiver mass");
+                    require(run.predicted[i] == out.u[i][rho], "dry predictor scratch");
+                    require(wet ? out.phi[i] > 0. : out.phi[i] == 0., "dry heat scratch");
+                }
+            }
+        }
+    }
+}
+
+void surfaceFluxes() {
+    namespace sim = nodal::stellar::surface_simd;
+    using P = Run::Pack;
+    using Packed = sim::Gas<P>;
+    // An absolute tolerance sized for the core would accept all-zero dilute fluxes.
+    auto const close = [](double x, double y) {
+        return std::abs(x - y) <= 64 * std::numeric_limits<double>::epsilon() * std::abs(y) +
+                8 * std::numeric_limits<double>::denorm_min();
+    };
+    auto const compare = [&](Packed const &value, std::size_t lane, U const &expected,
+                             char const *message) {
+        for (int f = 0; f < U::kFields; ++f)
+            require(close(value[f][lane], expected[f]), message);
+    };
+    struct Trace {
+        U l, r;
+        double rise;
+    };
+    for (int a = 0; a < 3; ++a) {
+        auto const wet = [a](double speed, double h = 1.) {
+            return shiftNormal(shiftNormal(gas(h), (a + 1) % 3, .125), a, speed);
+        };
+        // Interleave both orientations of each vacuum fan branch with wet pairs.
+        // The dilute fan has unresolved squared momentum. The subnormal states
+        // also require rescaling before a reciprocal density can be formed.
+        constexpr double tiny = 0x1p-1030;
+        std::array<Trace, 16> const cases{{
+            {wet(.4), wet(-.2, .5), .25},
+            {{}, wet(0), .5},
+            {wet(1.5), {}, 1.5},
+            {{}, {}, .25},
+            {wet(-4), {}, -.25},
+            {wet(-.1, .5), wet(.2), 0},
+            {{}, wet(-1.5), .25},
+            {0x1p-720 * wet(0), {}, .5},
+            {tiny * wet(.4), tiny * wet(-.2, .5), .25},
+            {{}, wet(4), 0},
+            {tiny * wet(.125), {}, .25},
+            {{}, tiny * wet(-.125), .5},
+            // A normal input can still produce a subnormal sonic state.
+            {0x1p-1022 * wet(0), {}, .25},
+            {wet(.125, .5), wet(.125), .125},
+            {{}, 0x1p-1022 * wet(0), .5},
+            {wet(-.1), wet(.2, .5), .75},
+        }};
+        for (std::size_t i = 0; i < cases.size(); i += P::size()) {
+            auto const trace = [&](std::size_t lane) -> Trace const & {
+                return cases[(i + lane) % cases.size()];
+            };
+            Packed l, r;
+            for (int f = 0; f < U::kFields; ++f) {
+                l[f] = P([&](auto k) { return trace(k).l[f]; });
+                r[f] = P([&](auto k) { return trace(k).r[f]; });
+            }
+            P const rise([&](auto k) { return trace(k).rise; });
+            P const p = sim::pressure(l);
+            Packed const lifted = sim::lift(l, rise);
+            auto const shock = sim::normalShock(l, r, a);
+            for (std::size_t k = 0; k < P::size(); ++k) {
+                auto const &t = trace(k);
+                require(close(p[k], pressure(t.l)), "SIMD surface pressure");
+                compare(lifted, k, lift(t.l, t.rise), "SIMD surface lift");
+                require(shock[k] == normalShock(t.l, t.r, a).active, "SIMD surface shock flag");
+            }
+            // A lifted or model face must honor a different live shock decision.
+            auto const forced = !shock;
+            Packed const llf = sim::riemann(l, r, a, false);
+            Packed const hllc = sim::riemann(l, r, a, true);
+            Packed const shared = sim::riemann(l, r, a, true, &forced);
+            for (std::size_t k = 0; k < P::size(); ++k) {
+                auto const &t = trace(k);
+                compare(llf, k, riemann(t.l, t.r, a, false), "SIMD surface LLF");
+                compare(hllc, k, riemann(t.l, t.r, a, true), "SIMD surface HLLC");
+                compare(shared, k, riemann(t.l, t.r, a, true, Face::NormalShock{forced[k]}),
+                    "SIMD surface HLLC shared shock");
+            }
+        }
+    }
+}
+#endif
 void scaledStar(Mesh &m) {
     // The direct SCF fixes central enthalpy. Scale the result to change
     // the mass, entropy, binding energy and angular velocity together.
@@ -109,9 +225,28 @@ void scaledStar(Mesh &m) {
         require(motion > 1.e-16 && !run.stats.fallbacks,
             "resolved perturbation did not cross interface");
         Totals const t0(m, pulse, pulse), t1(m, out, pulse);
+#ifdef ASTROTIGER_NODAL_MULTIGRID
+        // Separate the shared flux from reciprocity roundoff in the two
+        // field solves. The sum is the change in gas plus binding energy.
+        long double flux = 0, reciprocity = 0, binding = 0;
+        for (int j = 0; j < m.n; ++j) {
+            long double const r = pulse.u[j][rho], p = pulse.phi[j], e = pulse.u[j][E];
+            long double const dr = out.u[j][rho] - r, dp = out.phi[j] - p;
+            long double const w = m.geo[j].w;
+            flux += w * ((out.u[j][E] - e) + dr * (p + dp / 2));
+            reciprocity += w * (r * dp - dr * p) / 2;
+            binding += w * r * p / 2;
+        }
+        require(std::abs(t1.mass / t0.mass - 1) < 5.e-16 &&
+                std::abs(flux / t0.etot) < 5.e-16,
+            "shared flux mismatch");
+        require(std::abs(reciprocity / binding) < 1.e-15, "gravity reciprocity mismatch");
+        require(std::abs(t1.etot / t0.etot - 1) < 3.e-15, "perturbed total energy mismatch");
+#else
         require(
             std::abs(t1.mass / t0.mass - 1) < 5.e-16 && std::abs(t1.etot / t0.etot - 1) < 1.e-15,
             "shared flux mismatch");
+#endif
         for (int d = 0; d < 3; ++d)
             require(std::abs(t1.p[d] - t0.p[d]) < 2.e-14 &&
                     std::abs(t1.angular[d] - t0.angular[d]) < 2.e-14,
@@ -135,6 +270,18 @@ void scaledStar(Mesh &m) {
         require(plus > 0 && minus < 0 && std::abs(minus / plus + 1) < .1 &&
                 std::abs(twice / plus - 2) < .15,
             "suppressed a signed small perturbation");
+#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
+        // Refit the reference translation and exercise both signs of swept mass.
+        pulse = model;
+        for (auto &u : pulse.u)
+            u = shiftNormal(shiftNormal(u, 0, .04), 1, -.02);
+        run.setReference(model, fit.spin);
+        run.fe(pulse, out, 1.e-4);
+        run.simdSurface = false;
+        run.fe(pulse, b, 1.e-4);
+        require(!run.moving.empty() && !run.stats.fallbacks, "lost moving surface reference");
+        compareFields(out, b);
+#endif
     }
     try {
         recover(m, StarIntegrals(m, Gas(m.n)), model);
@@ -142,6 +289,89 @@ void scaledStar(Mesh &m) {
     } catch (std::domain_error const &) {
     }
 }
+#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
+// Conservation alone would miss a redistribution to the wrong nodes.
+void compareFields(State const &actual, State const &expected) {
+    for (std::size_t i = 0; i < actual.u.size(); ++i) {
+        for (int f = 0; f < U::kFields; ++f)
+            require(std::abs(actual.u[i][f] - expected.u[i][f]) < 3.e-14, "SIMD gas mismatch");
+        require(std::abs(actual.phi[i] - expected.phi[i]) < 3.e-14, "SIMD potential mismatch");
+        for (int d = 0; d < 3; ++d)
+            require(std::abs(actual.g[i][d] - expected.g[i][d]) < 3.e-14, "SIMD force mismatch");
+    }
+}
+#endif
+
+// Use a live self-gravitating star with no equilibrium profile supplied.
+void liveStar(Mesh &m) {
+    State s(m.n), a(m.n), b(m.n), anchor(m.n);
+    initialize(m, s, LaneEmden{}, false);
+    State const star = s;
+    for (bool hllc : {false, true}) {
+        for (bool expand : {false, true}) {
+            s = star;
+            if (expand) {
+                for (int i = 0; i < m.n; ++i) {
+                    auto &u = s.u[i];
+                    if (u[rho] == 0)
+                        continue;
+                    for (int d = 0; d < 3; ++d)
+                        u[d] = .01 * m.geo[i].x[d] * u[rho];
+                    u[E] += .5 * norm2(u) / u[rho];
+                }
+            }
+            Run run(m, hllc, true, false);
+            run.conserveAngular = run.conserveMomentum = run.neighborHeat = true;
+            run.transport = Transport::directed;
+            State const start = s;
+            Totals const initial(m, s, start);
+            run.advance(s, .05, a, b, anchor);
+            Metrics metrics;
+            metrics.update(m, s, Totals(m, s, start), start, initial);
+            require(metrics.massBalance < 1.e-14 && metrics.energyBalance < 1.e-14,
+                "live star mass or total energy drift");
+            if (expand) {
+                require(metrics.drho > 1.e-5 && metrics.dphi > 1.e-5 && run.stats.limited > 0,
+                    "expansion did not exercise limited mass transport and live gravity");
+            } else {
+                require(metrics.drho < 3.e-14 && metrics.v < 3.e-14,
+                    "unforced star left hydrostatic equilibrium");
+            }
+#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
+            require(Run::width > 1 && run.stats.simdElements > 0, "no multi-lane stellar DG work");
+            Evolution<Mesh> scalar(m, hllc, true, false);
+            scalar.conserveAngular = scalar.conserveMomentum = scalar.neighborHeat = true;
+            scalar.transport = Transport::directed;
+            State expected = start;
+            scalar.advance(expected, .05, a, b, anchor);
+            compareFields(s, expected);
+            if (expand) {
+                require(run.simdSurface, "SIMD surface disabled by default");
+                run.simdSurface = false;
+                expected = start;
+                run.advance(expected, .05, a, b, anchor);
+                compareFields(s, expected);
+            }
+#endif
+        }
+#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
+        // A large local density contrast takes just one central element
+        // out of the DG set. Its neighbors now span a partial final pack.
+        s = star;
+        s.u[m.center] *= .01;
+        m.field(s);
+        Run packed(m, hllc, true, false);
+        Evolution<Mesh> scalar(m, hllc, true, false);
+        packed.fe(s, a, 1.e-5);
+        scalar.fe(s, b, 1.e-5);
+        require(packed.stats.interior % Run::width != 0 &&
+                packed.stats.simdElements == packed.stats.interior / Run::width * Run::width,
+            "incomplete SIMD pack count");
+        compareFields(a, b);
+#endif
+    }
+}
+
 void boundary(Mesh &m) {
     State s(m.n), a(m.n), b(m.n), anchor(m.n);
     for (int i = 0; i < m.n; ++i) {
@@ -162,13 +392,39 @@ void boundary(Mesh &m) {
     require(std::abs(t1.mass - t0.mass + s.escapedMass) < 3.e-15 * t0.mass, "boundary mass");
     require(std::abs(t1.etot - t0.etot + s.escapedEnergy) < 3.e-15 * std::abs(t0.etot),
         "boundary energy");
+#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
+    run.simdSurface = false;
+    State expected = start;
+    run.advance(expected, 1.e-5, a, b, anchor);
+    compareFields(s, expected);
+    require(std::abs(s.escapedMass - expected.escapedMass) < 3.e-14 * s.escapedMass &&
+            std::abs(s.escapedEnergy - expected.escapedEnergy) < 3.e-14 * std::abs(s.escapedEnergy),
+        "SIMD boundary escape mismatch");
+    for (int d = 0; d < 3; ++d)
+        require(std::abs(s.escaped[d] - expected.escaped[d]) < 3.e-14 * s.escapedMass &&
+                std::abs(s.escapedL[d] - expected.escapedL[d]) < 3.e-14 * length * s.escapedMass,
+            "SIMD boundary impulse mismatch");
+#endif
     std::cout << "Outward mass " << s.escapedMass << " outward energy " << s.escapedEnergy << '\n';
 }
 }    // namespace
 int main() {
+#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
+    if constexpr (Run::width == 1) {
+        std::cout << "No native multi-lane SIMD double type on this target\n";
+        return 77;
+    }
+#endif
     globalOptions.dualEnergyPressureSwitch = 0;
+#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
+    surfaceFluxes();
+#endif
     dryFront();
     Mesh m(8);
+#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
+    dryReceiver(m);
+#endif
+    liveStar(m);
     scaledStar(m);
     boundary(m);
 }

@@ -292,8 +292,13 @@ namespace detail {
             typename TimeFlux = std::nullptr_t, typename Masks = ShockMasks<V>>
         static V apply(auto const &input, auto const &predicted, auto const &bounds,
             std::array<double, N> const &scale, std::array<State<D, V>, kNodes> &delta,
-            Statistics &trial, double relativeCap, TimeFlux timeFlux = nullptr,
+            Statistics &trial, double relativeCap, TimeFlux const &timeFlux = nullptr,
             Masks const &shocks = {}) {
+            // The gravity provider already stores every augmented difference.
+            // Read just its mass for the budget, then scatter directly from
+            // the provider without a second array of packed face fluxes.
+            constexpr bool coupled = requires { timeFlux.scatter(timeFlux(0), 0); };
+            static_assert(!coupled || storedDifferences);
             using std::max;
             using std::min;
             using Gas = State<D, V>;
@@ -322,13 +327,15 @@ namespace detail {
             }
             std::array<DensityBudget<V>, kNodes> budget{};
             std::array<V, useCurvature ? kNodes : 0> allowance{};
-            std::array<Gas, kInternalFaces> flux;
+            std::array<Gas, coupled ? 0 : kInternalFaces> flux;
             int edge = 0;
             forEachLine([&](int axis, int start, int step) {
-                auto const node = [&](int i) -> Gas const & { return input(start + i * step); };
+                auto const node = [&](int i) -> decltype(auto) { return input(start + i * step); };
                 typename DensityBudget<V>::Mask local(true);
                 if constexpr (policy == DensityBounds::sensor) {
                     local = detail::troubled<N>(node);
+                    if constexpr (coupled)
+                        timeFlux.active += sx::popcount(local);
                 } else if constexpr (useCurvature) {
                     V const room = curvatureAllowance<policy>(node(0).getDensity(),
                         node(1).getDensity(), node(2).getDensity(), node(3).getDensity());
@@ -373,12 +380,16 @@ namespace detail {
                 }
                 for (int k = 0; k < N - 1; ++k) {
                     int const i = start + k * step;
-                    if constexpr (storedDifferences) {
-                        flux[edge] = timeFlux(edge);
+                    V mass;
+                    if constexpr (coupled) {
+                        mass = timeFlux.dt * timeFlux.mass(edge++);
+                    } else {
+                        if constexpr (storedDifferences)
+                            flux[edge] = timeFlux(edge);
+                        mass = flux[edge++].getDensity();
                     }
-                    auto const &difference = flux[edge++];
-                    budget[i].add(-scale[k] * difference.getDensity(), local);
-                    budget[i + step].add(scale[k + 1] * difference.getDensity(), local);
+                    budget[i].add(-scale[k] * mass, local);
+                    budget[i + step].add(scale[k + 1] * mass, local);
                 }
             });
             for (int i = 0; i < kNodes; ++i) {
@@ -405,13 +416,26 @@ namespace detail {
             forEachLine([&](int, int start, int step) {
                 for (int k = 0; k < N - 1; ++k) {
                     int const i = start + k * step;
-                    auto const &f = flux[edge++];
+                    auto const &f = [&]() -> decltype(auto) {
+                        if constexpr (coupled)
+                            return timeFlux(edge++);
+                        else
+                            return (flux[edge++]);
+                    }();
                     auto const &a = budget[i];
                     auto const &b = budget[i + step];
                     V const theta = select(f.getDensity() > 0.0, min(a.minus, b.plus),
                         select(f.getDensity() < 0.0, min(a.plus, b.minus), V(1)));
-                    delta[i] -= (theta * scale[k]) * f;
-                    delta[i + step] += (theta * scale[k + 1]) * f;
+                    if constexpr (coupled) {
+                        // The augmented energy flux has one mass limiter, but the
+                        // potential energy removed from it differs at each endpoint.
+                        V const weight = timeFlux.dt * theta;
+                        delta[i] -= (weight * scale[k]) * timeFlux.scatter(f, i);
+                        delta[i + step] += (weight * scale[k + 1]) * timeFlux.scatter(f, i + step);
+                    } else {
+                        delta[i] -= (theta * scale[k]) * f;
+                        delta[i + step] += (theta * scale[k + 1]) * f;
+                    }
                     sx::where(theta < 1.0, limited) += V(1);
                     retained += theta;
                 }
@@ -421,7 +445,9 @@ namespace detail {
                 factor = positivityFactor(predicted(i), delta[i], factor);
             }
             if constexpr (sx::is_simd_v<V>) {
-                sx::where(factor < 1.0, limited) = V(kInternalFaces);
+                // The stellar audit reports positivity cuts separately.
+                if constexpr (!coupled)
+                    sx::where(factor < 1.0, limited) = V(kInternalFaces);
                 trial.limited += size_t(sx::reduce(limited));
                 trial.fvWeight += sx::reduce(V(kInternalFaces) - factor * retained);
                 trial.rescales += sx::popcount(factor < 1.0);

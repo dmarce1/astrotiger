@@ -221,6 +221,12 @@ private:
     }
 
 public:
+    // A balanced flux difference must select the same Riemann branch
+    // for both the evolving state and its reference on this face.
+    struct NormalShock {
+        decltype(T{} < T{}) active;
+    };
+
     template <typename Mask = bool>
     friend EulerState solveRiemannProblem(EulerState const& uL, EulerState const& uR, int dim,
         Mask const& transverseShock = false) {
@@ -276,13 +282,19 @@ public:
             decltype(vL > vR) shock(false);
             if constexpr (adc) {
                 static_assert(dimensions == 2);
-            } else {
+            } else if constexpr (!std::is_same_v<Mask, NormalShock>) {
                 shock = decltype(shock)(transverseShock);
             }
             if constexpr (dimensions > 1 && (!adc || widen)) {
                 // A stationary shock can have a vanishing Roe wave speed.
                 // Include both acoustic cones across the compression itself.
-                auto const normal = vL > vR && strongPressureJump(pL, pR);
+                auto const normal = [&] {
+                    if constexpr (std::is_same_v<Mask, NormalShock>) {
+                        return transverseShock.active;
+                    } else {
+                        return vL > vR && strongPressureJump(pL, pR);
+                    }
+                }();
                 where(normal, sL) = min(sL, vR - aR);
                 where(normal, sR) = max(sR, vL + aL);
                 if constexpr (!adc) {
