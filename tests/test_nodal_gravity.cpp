@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <complex>
 #include <cstddef>
 #include <numbers>
 #include <stdexcept>
@@ -113,6 +114,8 @@ TEST(NodalGravity, IndependentJamesExchange) {
             SCOPED_TRACE(::testing::Message() << "degree=" << degree << " side=" << side);
             checkReciprocity(side, degree, true);
         }
+    // Nine DG elements pad to 32 gravity centers, exercising the full odd filters.
+    checkReciprocity(9, 3, true);
 }
 
 TEST(NodalGravity, IndependentJamesSharedFace) {
@@ -249,7 +252,7 @@ TEST(NodalGravity, IndependentJamesBothPhases) {
             if (j < 2)
                 continue;
             auto const m = degree == 2 ? Transfer::projection<2>(j) : Transfer::projection<3>(j);
-            auto const row = Transfer::filter(6, j, m.quadratic, m.quartic, false);
+            auto const row = Transfer::filter(6, j, m.quadratic, m.quartic, false, degree);
             for (int p = j; p <= j + 4; p += 2) {
                 long double sum = 0;
                 for (int i = -6; i <= 6; ++i) {
@@ -316,6 +319,43 @@ TEST(NodalGravity, IndependentJamesMoments) {
                 EXPECT_NEAR(slope[q], g, p <= 3 ? 2.e-11 : 1.e-9);
             }
         }
+    }
+}
+
+// One DG element contains two gravity centers. A plane wave scatters into
+// the incident mode and its pi-shifted alias. Apply the fourth-order inverse
+// to both modes and check the returned force, including the coincident traces.
+TEST(NodalGravity, IndependentJamesOddResponse) {
+    using Line = DgNodal<double, 1, 4, Quadrature::gaussLobatto>;
+    using Complex = std::complex<double>;
+    constexpr int base = 32;
+    for (int elements : {3, 4, 5}) {
+        double const k = std::numbers::pi / elements;
+        std::array<Complex, 4> rho{}, g{};
+        for (int q = 0; q < 4; ++q)
+            rho[q] = std::polar(1., k * (1 + Line::nodes[q]));
+        for (int j = 0; j <= 3; ++j) {
+            nodal::detail::HermiteTransfer const b(64, base, 1., 3, j);
+            for (double w : {k, k + std::numbers::pi}) {
+                double const s = std::sin(.5 * w);
+                double const symbol = -4 * s * s * (1 + s * s / 3);
+                Complex source{};
+                std::array<Complex, 4> slope{};
+                for (int i = 0; i < b.count; ++i) {
+                    auto const z = std::polar(1., w * (b.first + i - base + .5));
+                    for (int q = 0; q < 4; ++q) {
+                        source += .5 * Line::weights[q] * b.value[q][i] * rho[q] * std::conj(z);
+                        slope[q] += b.slope[q][i] * z;
+                    }
+                }
+                for (int q = 0; q < 4; ++q)
+                    g[q] -= slope[q] * source / symbol;
+            }
+        }
+        constexpr double limit[] = {.076, .012, .0022};
+        for (int q = 0; q < 4; ++q)
+            EXPECT_LT(std::abs(k * g[q] - Complex(0, 1) * rho[q]), limit[elements - 3])
+                << elements << " elements per wavelength, node " << q;
     }
 }
 
@@ -386,8 +426,8 @@ TEST(NodalGravity, IndependentJamesSphereRefinement) {
         EXPECT_LT(fine[0], coarse[0] / 10);
         EXPECT_LT(fine[0], 2.e-5);
         EXPECT_LT(fine[1], coarse[1] / 10);
-        EXPECT_LT(coarse[1], 1.05e-3);
-        EXPECT_LT(fine[1], 5.6e-5);
+        EXPECT_LT(coarse[1], 8.7e-4);
+        EXPECT_LT(fine[1], 4.7e-5);
     }
 }
 

@@ -19,7 +19,7 @@ double core(double t) {
     return 1. / 3 + t * (-4. / 5 + t * (6. / 7 + t * (-4. / 9 + t / 11)));
 }
 
-void measure(int degree, bool independent, int side, bool rms = false) {
+void measure(int degree, bool independent, int side, bool rms = false, bool shifted = false) {
     using Line = DgNodal<double, 1, 4, Quadrature::gaussLobatto>;
     using Transfer = nodal::detail::HermiteTransfer;
     using V = std::array<double, 3>;
@@ -27,12 +27,14 @@ void measure(int degree, bool independent, int side, bool rms = false) {
 
     int const n = side * 2;
     double const h = length / n;
+    // Move the sphere by different fractions of a gravity spacing on each axis.
+    V const shift = shifted ? V{.25, .5, .75} : V{};
     std::vector<double> phi(64 * side * side * side), rho(phi.size());
     std::vector<V> g(phi.size());
     auto const position = [&](int i) {
         V x;
         for (int a = 2, q = i % 64, e = i / 64; a >= 0; --a, q /= 4, e /= side)
-            x[a] = h * (2 * (e % side) + 1 + Line::nodes[q % 4] - side);
+            x[a] = h * (2 * (e % side) + 1 + Line::nodes[q % 4] - side - shift[a]);
         return x;
     };
     for (int i = 0; i < 64 * side * side * side; ++i) {
@@ -102,8 +104,9 @@ void measure(int degree, bool independent, int side, bool rms = false) {
                 for (int i = 0; i < n; i++)
                     for (int j = 0; j < n; j++)
                         for (int k = 0; k < n; k++) {
-                            double const x = h * (i + .5 - side), y = h * (j + .5 - side),
-                                         z = h * (k + .5 - side);
+                            double const x = h * (i + .5 - side - shift[0]),
+                                         y = h * (j + .5 - side - shift[1]),
+                                         z = h * (k + .5 - side - shift[2]);
                             double const r = x * x + y * y + z * z, t = std::min(r, 1.);
 
                             double const f = r <= 1 ? core(t) : core(t) / std::pow(r, 1.5);
@@ -154,7 +157,8 @@ void measure(int degree, bool independent, int side, bool rms = false) {
 }    // namespace
 
 int main(int argc, char **argv) {
-    bool const rms = argc == 3 && std::string_view(argv[2]) == "--rms";
+    bool const shifted = argc == 3 && std::string_view(argv[2]) == "--shifted";
+    bool const rms = shifted || (argc == 3 && std::string_view(argv[2]) == "--rms");
     std::string_view const name = argc == 2 || rms ? argv[1] : "";
     if (!rms && name == "timing") {
         std::cout << "M,degree,repeat,method,gravity_s\n";
@@ -166,10 +170,11 @@ int main(int argc, char **argv) {
     auto const number = name.substr(independent ? 3 : (name.starts_with("james") ? 5 : 0));
     if ((!independent && !name.starts_with("james")) || number.size() != 1 || number[0] < '1' ||
         number[0] > '3') {
-        std::cerr << "Usage: nodal_hermite_fields {james1|james2|james3|jet1|jet2|jet3} [--rms] or "
+        std::cerr << "Usage: nodal_hermite_fields {james1|james2|james3|jet1|jet2|jet3} "
+                     "[--rms|--shifted] or "
                      "timing\n";
         return 2;
     }
     for (int side : {8, 16, 32})
-        measure(number[0] - '0', independent, side, rms);
+        measure(number[0] - '0', independent, side, rms, shifted);
 }
