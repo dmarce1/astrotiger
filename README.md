@@ -83,7 +83,8 @@ files and checkpoints while retaining the printed diagnostics.
 | `kelvin_helmholtz` | 64² | 3 | 1.5 | Silo snapshots |
 | `gresho` | 64² | 3 | 3 | Silo snapshots |
 | `radiation_front` | 256 | 1 | 0.15 | Final CSV profile |
-| `marshak` | 256 | 1 | 1 | Final CSV profile including material energy |
+| `marshak`, `marshak_m2` | 256 | 1 | 1 | Final CSV including material energy |
+| [OctoTiger M1 and M2 suite](benchmark/radiation_campaign.md) | Various | 1 | By problem | Gaussian diffusion, streaming wave and front, thermal and equilibrium spheres, shocks and radiating blast |
 | `gaussian_pulse` (also `gaussian`) | 256 | 3 | 0.2 | Final CSV profile with exact P1 cell averages |
 | `gaussian_pulse_m1` | 256 | 3 | 0.2 | Final CSV profile with P1 comparison |
 | `gaussian_pulse_m2` | 256 | 3 | 0.2 | Final CSV including Pxx and P1 comparison |
@@ -97,11 +98,13 @@ step by default. Set `--output.interval=N` to change the step interval or
 use zero for endpoints only. Files use the canonical problem name except
 for Newtonian Sod (`X`) and the `srhd_` prefix in relativistic mode.
 CSV columns `x,E,F` give cell centers and
-cell averages of radiation energy and flux. The time-dependent problems
-use the unit interval in each direction. Noh, Rayleigh–Taylor and Marshak
-have physical boundaries. The other time-dependent problems are periodic.
+cell averages of radiation energy and flux. The [radiation suite](benchmark/radiation_campaign.md)
+documents each physical domain, time unit and boundary condition.
+The other time-dependent problems use the unit interval in each direction,
+with physical boundaries for Noh, Rayleigh–Taylor and Marshak.
 
-MMS accepts grid widths 8, 16 and 32 and orders 1–4. Both M2 problems
+MMS accepts grid widths 8, 16 and 32 and orders 1–4. The DG drivers
+`gaussian_pulse_m2` and `radiation_m2`
 accept `--grid.order=1` through `--grid.order=4` at their listed widths.
 `--run.problem=mms` defaults to coupled and accepts `--run.mode=hydro`,
 `--run.mode=radiation` or `--run.mode=coupled`. The standalone `mms_convergence`
@@ -359,6 +362,11 @@ r dp/dr = ρh W² |v|² at ρ = 1.
 
 ### Radiation profiles
 
+For the [OctoTiger benchmarks](benchmark/radiation_campaign.md), append
+`_m1` or `_m2` to the problem name, for example
+`--run.problem=ensman_heating_m2` or `--run.problem=subcritical_shock_m1`.
+An unsuffixed benchmark name selects M1.
+
 ```sh
 ./build/astrotiger --run.problem=radiation_m1
 ./build/astrotiger --run.problem=radiation_m2 --radiation.clightRsla=4
@@ -557,7 +565,7 @@ by Newton raise `std::domain_error`. There is no fallback to M1.
 
 ### DG discretization
 
-Both M2 drivers use [`M2State`](include/m2_state.hpp) in the same
+The two DG drivers use [`M2State`](include/m2_state.hpp) in the same
 [`HyperSubgrid`](include/hyper_subgrid.hpp) as M1. The total-degree
 polynomial has degree `grid.order - 1`. A single closure at each Lobatto
 node supplies the weak volume derivatives and the endpoint fluxes.

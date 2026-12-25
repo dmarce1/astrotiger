@@ -3,12 +3,14 @@
 #include <cmath>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <span>
 #include <stdexcept>
 
 #include "constants.hpp"
 #include "m2_transport.hpp"
 #include "radiation_exchange.hpp"
+#include "thermal_root.hpp"
 
 namespace radiation {
 
@@ -122,26 +124,6 @@ namespace {
         }
     }
 
-    // Monotone thermal equation x + a x^4 = total. Newton starts at an upper bound.
-    double thermalRoot(double const total, double const a) {
-        if (!(total > 0)) {
-            throw std::domain_error("Nonpositive thermal energy in M2 exchange");
-        }
-        if (a == 0) {
-            return total;
-        }
-        double x = std::min(total, std::sqrt(std::sqrt(total / a)));
-        for (int i = 0; i < 32; ++i) {
-            double const slope = a * x * x * x;
-            double const step = (x * (1 + slope) - total) / (1 + 4 * slope);
-            x -= step;
-            if (std::abs(step) <= 2e-14 * x) {
-                return x;
-            }
-        }
-        throw std::runtime_error("M2 thermal solve failed to converge");
-    }
-
 }    // namespace
 
 // Return either the updated moments and gas in place, or just the radiation
@@ -253,7 +235,14 @@ static int exchangeM2(M2 const& u, std::array<double, 4> const& gas, double cons
         }
         // Accept the already closed state, so unresolved angular states
         // cannot escape from a final iteration or modify the caller's gas.
-        if (change <= 2e-13 * std::min(state[0], heat)) {
+        // A radiation-dominated blast can alternate between adjacent
+        // floating point values of E even after its thermal root converges.
+        double const roundoff = 8 * std::numeric_limits<double>::epsilon() * state[0];
+        // For that case also require the heat implied by the accepted
+        // moments and gas conservation to agree with the thermal root.
+        if (change <= 2e-13 * std::min(state[0], heat) ||
+            (change <= roundoff &&
+                std::abs(heat - (available + work + (initial[0] - state[0]))) <= 1e-10 * heat)) {
             if (!updatedGas) {
                 evaluateRate(heat);
                 return iteration;

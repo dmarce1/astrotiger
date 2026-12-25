@@ -1,0 +1,451 @@
+// OctoTiger periodic transport tests (hpxr2c_radiation, profiles.hpp).
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <iomanip>
+#include <limits>
+#include <numbers>
+#include <stdexcept>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+#include "m2_transport.hpp"
+#include "opacities.hpp"
+#include "options.hpp"
+#include "periodic_radiation.hpp"
+#include "problems.hpp"
+#include "radiation_state.hpp"
+
+namespace problems::periodic {
+namespace {
+    constexpr double pi = std::numbers::pi;
+    constexpr double sigma = 0.2;    // exp(-r^2/sigma^2)
+    constexpr double amplitude = 0.01;
+    constexpr double chi = kGaussianOpacities.chi;
+
+    double center(int i, int n) {
+        return (2.0 * i + 1 - n) / n;
+    }
+
+    double sinc(double x) {
+        return x == 0 ? 1 : std::sin(x) / x;
+    }
+}    // namespace
+
+Sample wave(int phase, int width, double time) {
+    // The integer mode sums to zero, so all three half-cell offsets cancel.
+    double const norm = std::sqrt(14.0);
+    double const average = sinc(2 * pi / width) * sinc(3 * pi / width) * sinc(pi / width);
+    double const e = 1 + 0.5 * average * std::cos(pi * (2.0 * phase / width - norm * time));
+    return {e, 2 * e / norm, -3 * e / norm, e / norm};
+}
+
+Sample front(int index, int width, double time) {
+    // Integrate the filled half-period in cell units, including a cell
+    // straddling the seam. Integer indices also give exact initial jumps.
+    double const shift = 0.5 * width * std::remainder(time, 2.0);
+    auto const primitive = [=](int edge) {
+        double const x = edge - shift;
+        double const turns = std::floor(x / width);
+        return turns * (0.5 * width) + std::min(x - turns * width, 0.5 * width);
+    };
+    double const fraction = std::clamp(primitive(index + 1) - primitive(index), 0., 1.);
+    double const e = 1e-10 + (1 - 1e-10) * fraction;
+    return {e, e, 0, 0};
+}
+
+double gaussianAverage(int index, int width) {
+    // Images beyond the nearest two are below exp(-225).
+    double const x = center(index, width);
+    double const h = 1.0 / width;
+    double sum = 0;
+    for (double shift : {-2., 0., 2.}) {
+        sum += std::erf((x + shift + h) / sigma) - std::erf((x + shift - h) / sigma);
+    }
+    return std::sqrt(pi) * sigma * sum / (4 * h);
+}
+
+Telegraph::Telegraph(int width, double time)
+  : half_((width + 1) / 2)
+  , values_(half_ * half_ * half_) {
+    // The Gaussian's first omitted coefficient is exp(-(2.1 pi)^2).
+    // Apply three one-dimensional contractions to the separable cell
+    // integrals. The only coupling between modes is the time propagator.
+    constexpr int modes = 21;
+    constexpr double alpha = chi / 2;
+    using Row = std::array<double, modes>;
+    std::vector<Row> cosine(half_), sine(half_);
+    for (int x = 0; x < half_; ++x) {
+        for (int l = 0; l < modes; ++l) {
+            double const k = pi * l;
+            double const a = (l ? 1. : .5) * std::sqrt(pi) * sigma *
+                std::exp(-0.25 * k * k * sigma * sigma) * sinc(k / width);
+            double const angle = k * center(width / 2 + x, width);
+            cosine[x][l] = a * std::cos(angle);
+            sine[x][l] = a * (k / 3) * std::sin(angle);
+        }
+    }
+    using Pair = std::array<double, 2>;
+    std::vector<Pair> layer(half_ * modes);
+    for (int l = 0; l < modes; ++l) {
+        std::fill(layer.begin(), layer.end(), Pair{});
+        for (int m = 0; m < modes; ++m) {
+            for (int n = 0; n < modes; ++n) {
+                // A = E(t)/E(0), F_hat = -i k B E_hat(0)/3.
+                double const omega2 = (pi * pi / 3) * (l * l + m * m + n * n);
+                double const delta = alpha * alpha - omega2;
+                double a, b;
+                if (delta > 0) {
+                    double const root = std::sqrt(delta);
+                    double const fast = alpha + root;
+                    double const slow = std::exp(-omega2 / fast * time);
+                    b = -slow * std::expm1(-2 * root * time) / (2 * root);
+                    a = slow + (alpha - root) * b;
+                } else {
+                    double const angle = std::sqrt(-delta) * time;
+                    double const decay = std::exp(-alpha * time);
+                    b = decay * time * sinc(angle);
+                    a = decay * std::cos(angle) + alpha * b;
+                }
+                for (int z = 0; z < half_; ++z) {
+                    auto& value = layer[m * half_ + z];
+                    value[0] += cosine[z][n] * a;
+                    value[1] += cosine[z][n] * b;
+                }
+            }
+        }
+        for (int z = 0; z < half_; ++z) {
+            for (int y = 0; y < half_; ++y) {
+                Pair row{};
+                for (int m = 0; m < modes; ++m) {
+                    row[0] += cosine[y][m] * layer[m * half_ + z][0];
+                    row[1] += cosine[y][m] * layer[m * half_ + z][1];
+                }
+                for (int x = 0; x < half_; ++x) {
+                    auto& value = values_[x + half_ * (y + half_ * z)];
+                    value[0] += cosine[x][l] * row[0];
+                    value[1] += sine[x][l] * row[1];
+                }
+            }
+        }
+    }
+}
+
+Sample Telegraph::operator()(int i, int j, int k) const {
+    auto const at = [&](int x, int y, int z) -> auto const& {
+        return values_[x + half_ * (y + half_ * z)];
+    };
+    return {1 + amplitude * at(i, j, k)[0], amplitude * at(i, j, k)[1], amplitude * at(j, i, k)[1],
+        amplitude * at(k, j, i)[1]};
+}
+
+}    // namespace problems::periodic
+
+namespace problems {
+namespace {
+    using namespace periodic;
+    using M1 = RadiationState<double, 3>;
+    using radiation::M2;
+
+    Sample sample(M1 const& u) {
+        return {u[3], u[0], u[1], u[2]};
+    }
+
+    Sample sample(M2 const& u) {
+        return {u[0], u[1], u[2], u[3]};
+    }
+
+    template <class State>
+    State beam(Sample const& a) {
+        auto const [e, x, y, z] = a;
+        if constexpr (std::is_same_v<State, M2>) {
+            return {e, x, y, z, x * x / e, x * y / e, x * z / e, y * y / e, y * z / e};
+        } else {
+            // Leave one rounding guard for sqrt(F.F)/E at oblique incidence.
+            constexpr double guard = 1 - 0x1p-50;
+            return M1({guard * x, guard * y, guard * z, e});
+        }
+    }
+
+    // Translational symmetry leaves n distinct planes. A neighbor in direction
+    // d shifts the plane by m_d. Update every moment on every plane.
+    template <class State>
+    std::vector<State> stream(int n, bool planar, int steps, double courant) {
+        auto const profile = planar ? front : wave;
+        std::vector<State> u(n), next(n);
+        for (int i = 0; i < n; ++i) {
+            u[i] = beam<State>(profile(i, n, 0));
+        }
+        for (int step = 0; step < steps; ++step) {
+            next = u;
+            for (int d = 0; d < (planar ? 1 : 3); ++d) {
+                int const shift = planar ? 1 : kMode[d];
+                for (int i = 0; i < n; ++i) {
+                    int const j = (i + n + shift) % n;
+                    State flux;
+                    if constexpr (std::is_same_v<State, M2>) {
+                        auto const left = radiation::m2Flux(u[i], d);
+                        auto const right = radiation::m2Flux(u[j], d);
+                        for (int f = 0; f < 9; ++f) {
+                            flux[f] = .5 * ((left[f] + u[i][f]) + (right[f] - u[j][f]));
+                        }
+                    } else {
+                        flux = solveRiemannProblem(u[i], u[j], d);
+                    }
+                    for (std::size_t f = 0; f < flux.size(); ++f) {
+                        next[i][f] -= courant * flux[f];
+                        next[j][f] += courant * flux[f];
+                    }
+                }
+            }
+            u.swap(next);
+            for (auto& cell : u) {
+                if constexpr (std::is_same_v<State, M2>) {
+                    // At the cone boundary a few ulps of drift in P can
+                    // defeat rank detection. Check the one-beam identity
+                    // before removing any such drift, preserving E and F.
+                    auto const ray = beam<M2>(sample(cell));
+                    for (int f = 4; f < 9; ++f) {
+                        double const error = std::abs(cell[f] - ray[f]);
+                        if (!(error <= 1e-12 * cell[0])) {
+                            throw std::runtime_error("M2 beam pressure lost alignment");
+                        }
+                        if (error > 0x1p-49 * cell[0]) {
+                            cell[f] = ray[f];
+                        }
+                    }
+                } else if (!cell.sanityCheck()) {
+                    double const norm = std::hypot(cell[0], cell[1], cell[2]);
+                    if (!(cell[3] > 0 && norm <= (1 + 1e-12) * cell[3])) {
+                        throw std::runtime_error("Unrealizable M1 beam");
+                    }
+                    for (int d = 0; d < 3; ++d) {
+                        cell[d] *= (1 - 0x1p-50) * cell[3] / norm;
+                    }
+                }
+            }
+        }
+        return u;
+    }
+
+    // Mirror both vector and tensor indices. The planes x=0 and x=1
+    // (and analogues in y,z) are symmetry planes of the periodized pulse.
+    template <class State>
+    void reflect(State& u, int d) {
+        if constexpr (std::is_same_v<State, M2>) {
+            u[d + 1] = -u[d + 1];
+            if (d != 2) {
+                u[5] = -u[5];
+            }
+            if (d != 1) {
+                u[6] = -u[6];
+            }
+            if (d != 0) {
+                u[8] = -u[8];
+            }
+        } else {
+            u[d] = -u[d];
+        }
+    }
+
+    template <class State>
+    std::vector<State> pulse(int n, int steps, double dt, double ratio) {
+        int const h = (n + 1) / 2, pitch = h + 2;
+        double const dx = 2. / n;
+        std::vector<State> u(pitch * pitch * pitch), next(u.size());
+        std::vector<double> g(h);
+        for (int i = 0; i < h; ++i) {
+            g[i] = gaussianAverage(n / 2 + i, n);
+        }
+        for (int k = 0; k < h; ++k) {
+            for (int j = 0; j < h; ++j) {
+                for (int i = 0; i < h; ++i) {
+                    double const e = 1 + amplitude * g[i] * g[j] * g[k];
+                    auto& cell = u[(i + 1) + pitch * ((j + 1) + pitch * (k + 1))];
+                    if constexpr (std::is_same_v<State, M2>) {
+                        cell = {e, 0, 0, 0, e / 3, 0, 0, e / 3, 0};
+                    } else {
+                        cell = M1({0, 0, 0, e});
+                    }
+                }
+            }
+        }
+        for (int step = 0; step < steps; ++step) {
+            // A one-step stencil only needs one layer. On odd meshes
+            // the center cell straddles zero, so mirror its next neighbor.
+            for (int d = 0, stride = 1; d < 3; ++d, stride *= pitch) {
+                for (int i = 0; i < pitch; ++i) {
+                    for (int j = 0; j < pitch; ++j) {
+                        if ((d < 2 && (j == 0 || j == h + 1)) || (d == 0 && (i == 0 || i == h + 1)))
+                            continue;
+                        int const start = d == 0 ? pitch * (i + pitch * j) :
+                                                   i + (d == 1 ? pitch * pitch : pitch) * j;
+                        int const end = start + stride * (h + 1);
+                        u[start] = u[start + stride * (1 + n % 2)];
+                        u[end] = u[end - stride];
+                        reflect(u[start], d);
+                        reflect(u[end], d);
+                    }
+                }
+            }
+            if constexpr (std::is_same_v<State, M2>) {
+                auto const side = static_cast<std::size_t>(pitch);
+                radiation::transportM2(u, next, {side, side, side}, dx, dt, chi, ratio);
+            } else {
+                double const courant = dt / (dx * ratio);
+                double const damping = 1 / (1 + chi * dt / ratio);
+                next = u;
+                for (int d = 0, stride = 1; d < 3; ++d, stride *= pitch) {
+                    for (int i = 0; i < pitch * pitch * pitch; ++i) {
+                        if ((i / stride) % pitch == pitch - 1)
+                            continue;
+                        auto const flux = solveRiemannProblem(u[i], u[i + stride], d, chi * dx);
+                        for (int f = 0; f < 4; ++f) {
+                            next[i][f] -= courant * flux[f];
+                            next[i + stride][f] += courant * flux[f];
+                        }
+                    }
+                }
+                for (auto& cell : next) {
+                    for (int d = 0; d < 3; ++d)
+                        cell[d] *= damping;
+                }
+            }
+            u.swap(next);
+        }
+        return u;
+    }
+
+    void report(Run const& run, int steps, Sample const& expected, auto const& values) {
+        int const n = run.width;
+        bool const compact = run.name.starts_with("streaming_");
+        bool const oblique = run.name.starts_with("streaming_wave");
+        std::ofstream file;
+        if (run.output) {
+            file.exceptions(std::ios::badbit | std::ios::failbit);
+            file.open(std::string(run.name) + ".csv");
+            file << "x,y,z,E,Fx,Fy,Fz,E_ref,Fx_ref,Fy_ref,Fz_ref";
+            if (compact) {
+                file << ",phase_index";
+            }
+            file << '\n' << std::setprecision(17);
+        }
+        std::array<long double, 4> total{};
+        Sample error{};
+        double pulseError = 0, pulseNorm = 0, fluxError = 0, fluxNorm = 0;
+        // Each streaming phase occurs in exactly n^2 cells. For the oblique
+        // wave choose i=j at the middle of the box, so 2i-3j+k = k-i.
+        int const count = compact ? n : n * n * n;
+        for (int row = 0; row < count; ++row) {
+            int const i = oblique ? n / 2 : row % n;
+            int const j = compact ? n / 2 : row / n % n;
+            int const k = compact ? (oblique ? (row + i) % n : n / 2) : row / (n * n);
+            auto const [u, ref] = values(i, j, k);
+            if (!(u[0] > 0 && std::hypot(u[1], u[2], u[3]) <= u[0] * (1 + 1e-13))) {
+                throw std::runtime_error("Invalid periodic radiation moments");
+            }
+            for (int f = 0; f < 4; ++f) {
+                total[f] += u[f];
+                double const diff = u[f] - ref[f];
+                error[f] += diff * diff;
+                if (!compact) {
+                    if (f == 0) {
+                        pulseError += std::abs(diff);
+                        pulseNorm += std::abs(ref[0] - 1);
+                    } else {
+                        fluxError += std::abs(diff);
+                        fluxNorm += std::abs(ref[f]);
+                    }
+                }
+            }
+            if (run.output) {
+                file << center(i, n) << ',' << center(j, n) << ',' << center(k, n);
+                for (double x : u) {
+                    file << ',' << x;
+                }
+                for (double x : ref) {
+                    file << ',' << x;
+                }
+                if (compact) {
+                    file << ',' << row;
+                }
+                file << '\n';
+            }
+        }
+        if (run.output) {
+            file.close();
+        }
+        for (int f = 0; f < 4; ++f) {
+            total[f] /= count;
+            if (!(std::abs(total[f] - expected[f]) <= 1e-10 * expected[0])) {
+                throw std::runtime_error("Periodic radiation energy or flux budget failed");
+            }
+            error[f] = std::sqrt(error[f] / count);
+        }
+        std::printf("steps=%d mean_energy=%.15g l2_E=%.12g l2_Fx=%.12g l2_Fy=%.12g l2_Fz=%.12g\n",
+            steps, static_cast<double>(total[0]), error[0], error[1], error[2], error[3]);
+        if (!compact && fluxNorm > 0) {
+            std::printf("telegraph_relative_l1_excess=%.10g telegraph_relative_l1_F=%.10g\n",
+                pulseError / pulseNorm, fluxError / fluxNorm);
+        }
+    }
+
+    template <class State>
+    void solve(Run const& run) {
+        int const n = run.width;
+        double const ratio = getOptions().radiation.clightRsla;
+        double const t = run.finalTime / ratio;
+        bool const planar = run.name.starts_with("streaming_front");
+        double const maxStep = .8 * (2. / n) / (planar ? 1 : 3);
+        double const count = std::ceil(t / maxStep);
+        if (count > std::numeric_limits<int>::max()) {
+            throw std::invalid_argument("Periodic radiation run exceeds the timestep count limit");
+        }
+        int const steps = std::max(1, static_cast<int>(count));
+        if (run.name.starts_with("gaussian_diffusion")) {
+            auto const cells = pulse<State>(n, steps, run.finalTime / steps, ratio);
+            Telegraph const ref(n, t);
+            int const pitch = (n + 1) / 2 + 2;
+            double const mean = 1 + amplitude * std::pow(std::sqrt(pi) * sigma / 2, 3);
+            report(run, steps, Sample{mean, 0, 0, 0}, [&](int i, int j, int k) {
+                auto const fold = [&](int x) { return std::max(x, n - 1 - x) - n / 2; };
+                int const x = fold(i), y = fold(j), z = fold(k);
+                Sample value = sample(cells[x + 1 + pitch * (y + 1 + pitch * (z + 1))]);
+                Sample exact = ref(x, y, z);
+                for (int d = 0; d < 3; ++d) {
+                    if (std::array{i, j, k}[d] < n / 2) {
+                        value[d + 1] = -value[d + 1];
+                        exact[d + 1] = -exact[d + 1];
+                    }
+                }
+                return std::pair{value, exact};
+            });
+        } else {
+            auto const u = stream<State>(n, planar, steps, t * n / (2. * steps));
+            auto const profile = planar ? front : wave;
+            double const mean = planar ? .5 * (1 + 1e-10) : 1;
+            Sample const expected = planar ?
+                Sample{mean, mean, 0, 0} :
+                Sample{1, 2 / std::sqrt(14.), -3 / std::sqrt(14.), 1 / std::sqrt(14.)};
+            report(run, steps, expected, [&](int i, int j, int k) {
+                int const l = planar ? i : (2 * i - 3 * j + k + 3 * n) % n;
+                return std::pair{sample(u[l]), profile(l, n, t)};
+            });
+        }
+    }
+
+}    // namespace
+
+void runPeriodicRadiation(Run const& run) {
+    if (run.name.ends_with("_m2")) {
+        solve<radiation::M2>(run);
+    } else {
+        solve<M1>(run);
+    }
+}
+
+}    // namespace problems
