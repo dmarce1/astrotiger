@@ -11,7 +11,8 @@
 #include "runge_kutta.hpp"
 
 template <int n>
-void compare(RiemannSolver const solver) {
+void compare(RiemannSolver const solver, MhdCleaning const cleaning) {
+    globalOptions.hydro.mhdCleaning = cleaning;
     globalOptions.hydro.mhdSolver = solver;
     HyperSubgrid<double, 2, n, 3, Rk3Stage3<double>, MHDState> grid;
     grid.initialize([](auto const &x) { return mhd::alfvenWave(x); });
@@ -47,16 +48,19 @@ void compare(RiemannSolver const solver) {
         }
     }
     double constexpr cells = n * n;
-    std::printf("%s,%d,%d,%.17g,%.17g,%.17g,%.17g,%.17g\n",
-        solver == RiemannSolver::hll ? "hll" : "hlld", n, steps, mass / cells,
+    std::printf("%s,%s,%d,%d,%.17g,%.17g,%.17g,%.17g,%.17g\n",
+        solver == RiemannSolver::hll ? "hll" : "hlld", cleaning == MhdCleaning::ct ? "ct" : "glm",
+        n, steps, mass / cells,
         velocity / cells, momentum / cells, magnetic / cells, (momentum + magnetic) / (2 * cells));
 }
 
 int main() {
-    std::puts("solver,width,steps,rho_l1,mz_over_rho_l1,mz_l1,bz_l1,mean_l1");
+    std::puts("solver,cleaning,width,steps,rho_l1,mz_over_rho_l1,mz_l1,bz_l1,mean_l1");
     for (auto const solver : {RiemannSolver::hll, RiemannSolver::hlld}) {
-        compare<8>(solver);
-        compare<16>(solver);
-        compare<32>(solver);
+        for (auto const cleaning : {MhdCleaning::ct, MhdCleaning::glm}) {
+            compare<8>(solver, cleaning);
+            compare<16>(solver, cleaning);
+            compare<32>(solver, cleaning);
+        }
     }
 }

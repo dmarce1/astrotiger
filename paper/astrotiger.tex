@@ -15,9 +15,9 @@
 \definecolor{muted}{HTML}{456073}
 \usepackage[linkcolor=teal,urlcolor=teal,citecolor=teal,colorlinks=true,bookmarksnumbered=true,
  pdftitle={AstroTiger: Discontinuous Galerkin methods for gas dynamics, radiation and gravity},
- pdfsubject={Numerical methods and verification of revision ceb84b6}]{hyperref}
+ pdfsubject={Numerical methods and verification of revision 6800678}]{hyperref}
 \usepackage{bookmark}
-\newcommand{\rev}{\texttt{ceb84b6}}
+\newcommand{\rev}{\texttt{6800678}}
 \newcommand{\code}[1]{\texttt{\detokenize{#1}}}
 \newcommand{\vect}[1]{\boldsymbol{#1}}
 \newcommand{\pder}{\partial}
@@ -89,8 +89,8 @@ Angular moment rank determines how many moments evolve independently. Spatial de
 \toprule
 \lab{Problem family} & \lab{Discretization} & \lab{Scope of the implementation}\\
 \midrule
-Gas dynamics & 2D modal DG, $s=3$ & Newtonian ideal or tabulated gas, or special relativistic ideal gas.\\
-Ideal MHD & 1D or 2D modal DG & Three components each of velocity and magnetic field, with divergence cleaning.\\
+Gas dynamics & Modal DG, $s=3$ & Ideal gas with periodic patches in 2D and 3D. Separate 2D uniform drivers include tabulated and relativistic gases.\\
+Ideal MHD & 1D or 2D modal DG & Three components each of velocity and magnetic field, with constrained transport or hyperbolic cleaning.\\
 Radiation & Moment transport and local exchange & High-order slab tests, gas--$\M{1}$ manufactured solutions and separate first-order benchmark problems.\\
 Gravity & 3D cell-centred multigrid & Periodic or isolated static fields. A separate nodal solver couples gravity to a star.\\
 \bottomrule
@@ -123,7 +123,7 @@ For a constant state in a cell, the first-order path requires only one flux per 
 Polynomial quadrature exactness does not extend to arbitrary nonlinear fluxes.
 
 \subsection{Time steps and admissibility}
-The explicit methods at orders one through four have one, two, three and ten stages, respectively \citep{ketcheson}.
+The explicit Runge--Kutta (RK) methods at orders one through four have one, two, three and ten stages, respectively \citep{ketcheson}.
 For equal mesh spacing $\Delta x$, the ordinary hydro estimate takes the form
 \begin{equation}
  \Delta t_{\rm est} =
@@ -137,7 +137,8 @@ A stage that loses an admissible mean after the initial stage triggers a retry f
 The slope limiter compares each higher mode with differences of the associated lower mode across its two neighbours.
 It takes a minmod of these differences, maps the bound and the candidate mode to the limiting basis, then applies the mode-dependent minmod bound.
 After transformation back to conserved variables, the code averages nonnegative retention ratios over the directions in which that mode varies.
-Ideal Euler uses characteristic variables. Relativistic, magnetic and tabulated gas states use componentwise bounds.
+Uniform ideal Euler with RK uses characteristic variables. Its patch and ADER counterparts instead limit primitive moments hierarchically, descending from higher degrees.
+Relativistic and tabulated gas use componentwise bounds. Section~\ref{sec:ct} describes the magnetic constraints.
 
 A second operation exploits the convex hull of the Bernstein control vectors $\vect b_i$ of a polynomial.
 One factor $\theta\in[0,1]$ scales every nonconstant coefficient of the affected state, preserving its mean $\bar{\vect U}$ \citep{zhang}.
@@ -151,15 +152,15 @@ This suffices throughout the cell in exact arithmetic and can be conservative at
 The tabulated equation of state instead requires successful inversions at the mean and the transport nodes, a weaker, pointwise check.
 
 \subsection{Data layout and restart}
-The \code{HyperSubgrid} template specializes the dimension, cell count, polynomial space, state and integrator at compile time.
+The \code{HyperSubgrid} template specializes dimension, polynomial space, state and integrator at compile time. Uniform instances also specialize the cell count. Patches supply their extents at run time.
 One contiguous cell array per field and mode permits native-width SIMD across cells, with a scalar tail at the end of a row.
 One-dimensional contractions implement sum factorization \citep{kronbichler}.
 For a square tensor transform with $s$ entries per axis the arithmetic scales as $O(ds^{d+1})$ instead of the dense matrix cost $O(s^{2d})$.
 Total-degree kernels retain compact mode slices.
 The traversal keeps face strips for the next neighbour and the periodic wrap, so the volume states need only live for the current pack.
 
-HPX initializes the application and registers component actions, while the problem registry dispatches a selected driver.
-The measurements here use uniform meshes on one host. They do not measure distributed refinement or GPU throughput.
+HPX initializes the application. The problem registry selects a driver.
+The integrated runs use one host. We do not measure distributed refinement or GPU throughput.
 Silo snapshots expose modal coefficients individually. Hydro and magnetic checkpoints store HDF5 datasets indexed by mode and cell, plus mesh, basis, time and cycle metadata.
 A checkpoint writer creates a temporary file exclusively and renames it after all datasets close.
 A failed write removes only its own partial file. Restart checks shapes, data types and finite coefficients.
@@ -167,6 +168,7 @@ Before advancing, the reader also checks the requested end time, cycle range and
 The caller must repeat the problem selection and any desired nondefault flux choice.
 
 \input{fluids}
+\input{amr}
 \input{radiation}
 \input{gravity}
 \input{verification}

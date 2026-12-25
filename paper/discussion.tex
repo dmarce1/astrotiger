@@ -28,9 +28,10 @@ All six energy budgets, including the source and boundary transport, closed to w
 
 Refining this setup changes two things at once. The first shell contains the entire source, so its physical radius shrinks with the shell width.
 Moreover, $\M{1}$ uses HLL and the two higher ranks use local Lax--Friedrichs fluxes.
-A 62-run archive based on \texttt{81d0eba} includes controls for both effects.
+An 86-run archive with four additional validation repeats based on \texttt{81d0eba} includes controls for both effects.
 The experimental driver fixes the source radius at $3.125\times10^{12}$~cm, distributes the heating luminosity of $10^{38}$~erg\,s$^{-1}$ uniformly over the core, and uses the same unit-speed Lax--Friedrichs flux and thick-cell jump prescription for all three ranks.
 The core also enters the cooling initial condition. Its power is zero during cooling.
+Ten runs used a study-specific cache. In 1,137,870 sampled comparisons with direct evaluation, the largest normalized mismatch was below $\pow{1.40}{-13}$.
 
 \begin{figure}[htbp]
 \centering\includegraphics[width=\linewidth]{figures/ensman.pdf}
@@ -38,16 +39,20 @@ The core also enters the cooling initial condition. Its power is zero during coo
 \end{figure}
 
 For each mesh, we first average conserved fields by volume onto 80 common shells, then form $f$ and $T_r=(E_r/a_r)^{1/4}$, where $a_r$ is the radiation constant.
-At 640 shells the outer $\M{1}$--$\M{3}$ RMS difference in $f$ is 0.11370 for heating and 0.11374 for cooling.
-For $\M{2}$--$\M{3}$ the differences are 0.00891 and 0.00895.
-Matching the fluxes retains 86.7\% of the $\M{1}$--$\M{3}$ difference in both problems relative to using HLL for $\M{1}$ with the same core.
-That ratio measures sensitivity to the flux choice. Closure, realizability and flux errors can interact.
+At 5,120 shells the exterior $\M{1}$--$\M{3}$ RMS difference in $f$ is 0.12036 in both problems.
+For $\M{2}$--$\M{3}$ it is 0.01066.
+After matching the fluxes, 96.5\% of the exterior $\M{1}$--$\M{3}$ difference remains relative to using HLL for $\M{1}$ at the same core radius.
+The ratio measures sensitivity to the flux choice. Closure, realizability and flux errors can interact.
 
-The cooling calculation shows why this distinction matters (Fig.~\ref{fig:thermal}).
-The outer reduced-flux difference for $\M{1}$--$\M{3}$ is four times the sum of the last two individual mesh changes.
-At the surface the temperature difference is 46.8~K, compared with a sum of 205.7~K.
-The first discrepancy persists over these meshes, while the surface temperature separation remains unresolved.
-An independent transport solution would be needed to rank the models by accuracy.
+In cooling, the exterior $\M{1}$--$\M{3}$ gap is 17 times the sum of the two ranks' last mesh changes (Fig.~\ref{fig:thermal}).
+Across the surface the temperature gap is 44.94~K, below the corresponding sum of 94.96~K.
+The signed difference profile itself changed by just 2.29~K RMS. Both temperatures can move together and leave a persistent gap.
+
+A second diagnostic holds a layer of thickness $1.953125\times10^{11}$~cm fixed just inside the interface.
+We average radiation energy by volume before converting to temperature.
+For all three ranks the temperature rises from 1,280 to 2,560 shells, then falls by 18.7--19.7~K in heating and 38.1--40.5~K in cooling at 5,120 shells.
+The corresponding gas temperatures change by at most 0.21 and 5.21~K.
+The absolute radiation temperatures remain sensitive to radial resolution. Ranking the closures by accuracy would require an independent transport solution.
 \FloatBarrier
 
 \subsection{Matching the Hermite projection}
@@ -55,7 +60,7 @@ The previous independent transfer at \texttt{87f6fe9} and the revised one record
 The measured builds differ in their transfer header. The revised filters reduce the largest force error on all nine combinations of $n=1,2,3$ and $8^3,16^3,32^3$ elements.
 On the finest mesh, degree two gives the smallest revised peak and RMS force errors (Table~\ref{tab:transfer}).
 The RMS force error changes by $+22.8\%$, $-2.5\%$ and $+1.1\%$ in degree order, and all three peak potential errors increase.
-The first-derivative filter has a free coefficient set to 12 using this sphere. Independent sources are needed to test how well that choice generalizes.
+This comparison used a full-radius first-derivative coefficient of 12 for all three degrees.
 
 \begin{table}[htbp]
 \caption{Independent Hermite projection on Sagan. Maximum absolute force component error at the nodes of $32^3$ elements for $\rho=[1-r^2]_+^4$ in a cube of side 3 with $4\pi G=1$. Times give the median of 12 field evaluations per entry at $16^3$ on one pinned CPU. The run order was old, new, new, old. Ratios divide new by old.}\label{tab:transfer}
@@ -78,6 +83,15 @@ It includes 60 pairs on $8^3$ elements to $t=0.1$ and six rotating pairs on $16^
 Across all 132 runs the largest relative mass and energy balance errors, including boundary exchange, were $\pow{5.72}{-16}$ and $\pow{1.75}{-15}$.
 The largest absolute density drift in the stationary and rotating equilibria was $\pow{4.11}{-15}$.
 These short runs test discrete balance. They cannot establish stability over many orbits.
+
+\runin{A displaced source}
+The later study recorded in \texttt{44d3603} starts from the two-phase filter at \texttt{d2029a8} and changes only the independent transfer coefficients.
+On $32^3$ elements, tuning degree three reduced peak and RMS force errors by 3.75\% and 4.93\% on the centred sphere.
+Moving the centre to $(h/4,h/2,3h/4)$ after selection gave reductions of 6.76\% and 5.41\%.
+The tuned degree-three filter gave the smallest RMS on both fine grids. The smallest peak came from degree two at the centre and degree one off centre.
+At $16^3$ the displaced degree-three peak increased by 0.005\%.
+The six independent field timing medians changed by less than 0.7\%. The experiment supports a change in accuracy at similar cost.
+A further 132 stellar calculations required no retries or thermal fallbacks. For the tuned runs the peak relative mass and energy balance errors were $\pow{6.45}{-16}$ and $\pow{2.08}{-15}$.
 
 \subsection{A shock transient and the history of a slope limiter}
 A separate body-fitted benchmark follows Mach 20 flow around a sphere on $N^3$ cells.
@@ -140,6 +154,27 @@ At $N=25$ the second-window adaptive peak exceeded the guarded peak by 8.4\%.
 At $N=49$ adaptive damping improved the early peak over the guard for three of four seeds. For seed 12346 the peak increased by 4.95\%.
 As a separate test, the relative volume-weighted $L^1$ density difference between adjacent adaptive meshes at $t=32$ fell from 2.58\% for $25$ versus $37$ to 1.28\% for $49$ versus $61$.
 The perturbation pattern and time step vary with $N$, so these differences do not establish a convergence order.
+
+\runin{Changing the slope variables}
+The standalone sphere experiment recorded in \texttt{70473cb} retains adaptive corner damping but changes which increments enter minmod.
+At the mean velocity $\vect v$ form $\vect j=\delta\vect m-\vect v\,\delta\rho$ and
+$q=\delta E_g-\vect v\cdot\vect j-\half|\vect v|^2\delta\rho$.
+Limiting $\vect j$, $q$, density and tracer separately allows a density slope to carry a contact at constant velocity and pressure to first order.
+Transforming back preserves the cell mean.
+
+With seed 12345 the peaks for $16<t\leq32$ were
+$\pow{6.14}{-15}$, $\pow{1.08}{-14}$, $\pow{3.14}{-14}$ and $\pow{3.29}{-14}$ in order of increasing mesh width.
+At $49^3$ the earlier peak grew from $\pow{1.03}{-11}$ to $\pow{2.12}{-11}$ even though the median fell by 76\%.
+Only this seed was followed beyond $t=16$.
+All 12 adjacent-mesh density and pressure differences at $t=16,32$ decreased relative to the previous adaptive scheme.
+For example, the $t=32$ density difference fell from 2.453\% on the coarsest pair to 1.253\% on the finest pair with primitive limiting.
+Figure~\ref{fig:slopes} separates the early reversal from the late reduction in asymmetry.
+The runs used an instrumented driver. The final implementation reproduced the $25^3$ means through $t=32$ byte for byte. The replay on larger meshes covered only $t\leq0.25$.
+
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{figures/slope_basis.pdf}
+\caption{Mach 20 flow, seed 12345. Each line links runs on the same mesh with the same adaptive damping. The only change is the basis for slope limiting. The early $49^3$ case illustrates why suppressing late asymmetry alone is an incomplete test. A symmetric displacement of the shock could escape either diagnostic.}\label{fig:slopes}
+\end{figure}
 \FloatBarrier
 \section{Interpretation and limits}
 Three distinctions affect how these results can be used.
@@ -155,7 +190,7 @@ The production problem catalog does not combine self-gravity, tabulated matter, 
 Conservation at a discrete stellar equilibrium and convergence on forced smooth data are useful prerequisites for such calculations, but neither tests accuracy in a realistic stellar disruption.
 
 \section{Reproducibility}\label{sec:repro}
-The integrated code revision is \texttt{ceb84b6a97bd7f8b80196c6d277a585356839fcc}.
+The integrated code revision is \texttt{680067813f7694e786414d44cdf1019ce1ae472b}.
 The clean Release build used GCC 15.2.0, C++23, CMake 4.2.3, Ninja 1.13.2, HPX 2.0.0, FFTW 3.3.10 and HDF5 1.14.6 on an AMD Ryzen 9 3900X (Sagan).
 We enabled tests, manufactured solutions, James boundaries and the optional Helmholtz library at \texttt{c5ada4f1e10ee5eae159758b404b98187027ca81}.
 CPU runs used double precision and native architecture optimization.
@@ -176,6 +211,22 @@ With the executable in \code{build/}, one inexpensive check of the coupled curve
 \end{quote}
 On Sagan this took six steps to $t=0.05$ and returned $\mathcal E_8=\pow{9.6458921}{-4}$, matching the standalone convergence driver.
 
+\runin{Reproducing the rotating restart}
+In an empty directory, set \code{EXE} to the absolute path of the built executable and run
+\begin{quote}
+\small
+\begin{verbatim}
+"$EXE" --hpx:threads=1 --hpx:use-process-mask \
+  --run.problem=sedov_3d --grid.cellsPerAxis=12 \
+  --amr.layout=octree --amr.levels=1 --amr.subcycle=true \
+  --amr.regridInterval=1 --hydro.integrator=ader \
+  --grid.omega.x=1 --grid.omega.y=-2 --grid.omega.z=2 \
+  --run.finalTime=0.0005 --checkpoint.interval=1 --output.interval=0
+\end{verbatim}
+\end{quote}
+Repeat in a second directory, adding \code{--checkpoint.restart=} followed immediately by the absolute path of \code{sedov_3d.1.chk.h5} from the first run.
+Both runs end at cycle two with 76 patches. The final patch table and fields can be compared with the \code{checkpoint_check} executable built by the reproduction script.
+
 \runin{Complete study}
 The accompanying \code{paper/README.md} gives configuration, test and analysis commands.
 \code{collect.py} assembles the numerical tables and \code{figures.py} regenerates the vector figures.
@@ -184,8 +235,9 @@ The registry in \code{src/problems.cpp} specifies the admissible run combination
 The archive index in the accompanying README points to each benchmark's driver, measurement controls and source revision.
 
 \runin{Cross-checks}
-The independent magnetic probe in \code{paper/alfven/} instantiates both fluxes with the same DG state and time stepper as the oblique-wave regression.
-It accumulates the two component errors separately. Their arithmetic mean must match the HLLD regression output for the default solver within $10^{-8}$ relative tolerance on all three meshes.
+The magnetic probe in \code{paper/alfven/} instantiates both fluxes with the same DG state and time stepper as the oblique-wave regression.
+It accumulates the two component errors separately. Their arithmetic mean and the density error must match the regression output to $10^{-8}$ relative tolerance for both fluxes and both divergence treatments on all three meshes.
+The AMR probe checks the sum of leaf volumes, recomputes the update count from the occupied levels and compares checkpoint datasets one row at a time.
 The reduction also recomputes the refinement rates from the raw errors and verifies that every registered test has a passing result.
 For the archived timing comparison, the log ratio of the two interpolated times is piecewise linear in log error.
 Its extrema occur at the ends of the common range or at an interior knot of either curve. The supplied table includes all four such points per field.

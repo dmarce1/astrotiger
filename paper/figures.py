@@ -4,6 +4,7 @@ import csv
 from pathlib import Path
 
 import matplotlib
+from matplotlib.patches import Rectangle
 matplotlib.use("Agg")
 from matplotlib import pyplot as plt
 from matplotlib import ticker
@@ -111,24 +112,70 @@ def ensman():
         for pair, color, symbol in [("M1-M3", RUST, "o"), ("M2-M3", GREEN, "s")]:
             group = sorted([r for r in data if r["pair"] == pair and r["field"] == field],
                            key=lambda r: int(r["shells"]))
-            assert [int(r["shells"]) for r in group] == [80, 160, 320, 640]
-            ax.plot(range(4), values(group, "gap"), color=color, marker=symbol,
+            assert [int(r["shells"]) for r in group] == [80, 160, 320, 640, 1280, 2560, 5120]
+            ax.plot(range(7), values(group, "gap"), color=color, marker=symbol,
                     label=pair.replace("-", " – "))
             if pair == "M1-M3":
                 changes = sum(values(group[1:], key) for key in
                               ("first_mesh_change", "second_mesh_change"))
-                ax.plot(range(1, 4), changes, color=GREY, ls="--", lw=1.15, marker="^",
+                ax.plot(range(1, 7), changes, color=GREY, ls="--", lw=1.15, marker="^",
                         mfc="white", label="Sum of mesh changes")
-        ax.set(xlim=(-.18, 3.18), xticks=range(4), xticklabels=["80", "160", "320", "640"],
+        ax.set(xlim=(-.18, 6.18), xticks=range(7), xticklabels=[str(80*2**i) for i in range(7)],
                xlabel="Radial shells", ylabel=label)
-    axes[0].set_ylim(0, .151)
+    axes[0].set_ylim(0, .17)
     axes[0].legend(loc="upper left", ncols=2, borderaxespad=.18, handlelength=1.3,
                    columnspacing=1.3, handletextpad=.45)
     axes[1].set_yscale("log")
-    axes[1].set_ylim(7, 1600)
+    axes[1].set_ylim(5, 1600)
     axes[1].set_yticks([10, 30, 100, 300, 1000], ["10", "30", "100", "300", "1000"])
     axes[1].yaxis.set_minor_locator(ticker.NullLocator())
     save(fig, "ensman")
+
+
+def patches():
+    leaves = rows("leaves")
+    fig, axes = plt.subplots(1, 2, figsize=(6.5, 3.15), layout="constrained")
+    for ax, layout, title in zip(axes, ("patch", "octree"),
+                                 ("a   Clustered patches", "b   Octree blocks")):
+        ax.set_title(title)
+        ax.set_aspect("equal")
+        area = 0
+        for r in leaves:
+            if r["layout"] != layout or int(r["levels"]) != 1:
+                continue
+            level = int(r["level"])
+            width = 20 * 2**level
+            x, y, z, x1, y1, z1 = [int(r[k]) / width for k in
+                                   ("x0", "y0", "z0", "x1", "y1", "z1")]
+            if z <= 0.5 < z1:
+                ax.add_patch(Rectangle((x, y), x1-x, y1-y, edgecolor=INK,
+                                       facecolor="#4cb8ae" if level else "#e6eef3", lw=.85))
+                area += (x1-x)*(y1-y)
+        assert abs(area-1) < 1e-12
+        ticks = [0, 0.2, 0.4, 0.6, 0.8, 1]
+        ax.set(xlim=(0, 1), ylim=(0, 1), xticks=ticks, yticks=ticks, xlabel="x", ylabel="y")
+        for spine in ax.spines.values():
+            spine.set_visible(True)
+            spine.set_color(INK)
+    save(fig, "patches")
+
+
+def slope_basis():
+    fig, axes = panels(r"a   Early window,  $7 < t \leq 16$", r"b   Late window,  $16 < t \leq 32$", 2.44)
+    for ax, end in zip(axes, ("16", "32")):
+        cases = [r for r in rows("bow") if r["end"] == end]
+        x = values(cases, "n")
+        old, new = values(cases, "adaptive"), values(cases, "primitive")
+        ax.vlines(x, old, new, lw=1.3, color="#8299a8")
+        ax.scatter(x, old, s=24, color=RUST, label="Conserved", zorder=3)
+        ax.scatter(x, new, s=24, marker="s", color=GREEN, label="Primitive", zorder=3)
+        ax.set_yscale("log")
+        ax.set(xticks=x, xlim=(19, 67), xlabel="Cells per axis", ylim=(2e-15, 2e-8))
+        ax.set_yticks(10.**np.arange(-14,-7,2))
+        ax.yaxis.set_minor_locator(ticker.NullLocator())
+    axes[0].set_ylabel(r"Peak mirror asymmetry  $\mathcal{A}$")
+    axes[0].legend(loc="lower center", ncols=2, handletextpad=.1, columnspacing=1)
+    save(fig, "slope_basis")
 
 
 def mms():
@@ -158,6 +205,6 @@ def mms():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("selection", nargs="*", default=["sod","sphere","mms","ensman"])
+    parser.add_argument("selection", nargs="*", default=["sod","sphere","mms","ensman","patches","slope_basis"])
     for name in parser.parse_args().selection:
-        {"sod": sod, "sphere": sphere, "mms": mms, "ensman": ensman}[name]()
+        {"sod": sod, "sphere": sphere, "mms": mms, "ensman": ensman, "patches": patches, "slope_basis": slope_basis}[name]()

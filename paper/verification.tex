@@ -1,9 +1,55 @@
 \section{Verification on the integrated revision}\label{sec:verification}
-We built a clean source archive of \rev{} and ran all 1,132 registered CTest cases.
+We built a clean source archive of \rev{} and ran all 1,279 registered CTest cases.
 All passed, with no skips or disabled cases.
 Of these cases, 640 come from testing 20 DG operator properties across four dimensions ($d=1$ through 4), four orders and two polynomial spaces. They include constant-flux cancellation, scalar versus SIMD agreement and mean preservation under subcell projection.
 The remaining tests cover angular closure and exchange, hydro and magnetic restarts, invalid input, application runs and stellar controls, among others.
 The accompanying test inventory lists each case. The measurements below quantify numerical error separately.
+
+\subsection{Refinement, work and restart in three dimensions}
+\runin{An oblique contact}
+A translating wave crosses a change of level at $z=1/2$ and another at the periodic seam.
+The lower half of the cube has spacing $h=1/N_0$ and the upper half has spacing $h/2$.
+At uniform pressure 1 and velocity $(1/2,-1/4,1/8)$, the exact density is
+\begin{equation}
+ \rho=1+0.15\sin[2\pi(x-y+z-7t/8)].
+\end{equation}
+The analytic cell mean multiplies the sine at the centre of each cell by
+$[\sin(\pi h_\ell)/(\pi h_\ell)]^3$.
+We sum absolute errors in these means weighted by cell volume at $t=0.01$.
+Both integrators subcycle on a fixed layout. For $N_0=4,8,16,32$, the cycle counts were 2, 3, 5 and 9 for each integrator.
+From $N_0=16$ to 32 the RK error fell from $\pow{1.387}{-6}$ to $\pow{1.986}{-7}$ and the ADER error from $\pow{1.179}{-6}$ to $\pow{1.656}{-7}$.
+The corresponding base-two rates were 2.805 and 2.831.
+This is a test of a smooth advected field over a short time. It does not determine an order for regridding at shocks.
+
+\runin{Sedov blast}
+The initial density is one. Eight central base cells share the unit explosion energy.
+Table~\ref{tab:amr} counts the work of a single synchronized cycle on a $20^3$ base mesh.
+At one refinement the clustered volume at the finer spacing is $13{,}824/40^3=21.6\%$ of the cube.
+The octree instead splits a single $4^3$ block, refining $512/40^3=0.8\%$.
+At two refinements, buffering covers the entire base mesh in the clustered calculation. Its coarsest occupied level is then one.
+The counts agree between RK and ADER. They measure coverage and subcycling, without controlling for accuracy or cost per update.
+
+\begin{table}[htbp]
+\caption{Sedov blast with subcycling. The maximum permitted level is $L$. The columns $C_\ell$ count active cells. An update advances one cell by one local step including all stages. We end at $10^{-5}$ for $L=1$ and $2\times10^{-6}$ for $L=2$.}\label{tab:amr}
+\centering\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrrr@{}}
+\toprule
+\lab{Layout} & $L$ & \lab{Patches} & $C_0$ & $C_1$ & $C_2$ & \lab{Finest steps} & \lab{Updates}\\
+\midrule
+Clustered & 1 & 7 & 6,272 & 13,824 & 0 & 2 & 33,920\\
+Octree    & 1 & 132 & 7,936 & 512 & 0 & 2 & 8,960\\
+Clustered & 2 & 7 & 0 & 59,904 & 32,768 & 2 & 125,440\\
+Octree    & 2 & 370 & 6,272 & 13,312 & 4,096 & 4 & 49,280\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+Across all eight runs the printed mass and energy differed from 1 and 1.00015 by at most $\pow{1.1}{-15}$ and $\pow{6.3}{-13}$ respectively.
+Two longer runs checked refinement after each cycle and restarted from cycle one.
+The stationary clustered RK calculation used $N_0=20$ and ended at $0.00014$.
+The octree ADER calculation used $N_0=12$, $\boldsymbol\Omega=(1,-2,2)$ and ended at $0.0005$.
+For each, the cycle-two patch table and all six modal datasets matched uninterrupted execution byte for byte.
+\FloatBarrier
 
 \subsection{Smooth gas and radiation transport}
 To measure convergence we use manufactured solutions \citep{roy} on the periodic unit cube.
@@ -72,34 +118,40 @@ The six rows agree to the precision reported here with the earlier results at \t
 For the smooth oblique Alfv\'en wave, the mean field points along $(1,1,0)/\sqrt2$ and the transverse perturbation has amplitude 0.1.
 Its phase is $2\pi(x+y-\sqrt2 t)$.
 We compare cell means of $m_z$ and $B_z$ at $t=1/(4\sqrt2)$ with the analytic sinusoidal means, including the factor $[\sin(\pi/N)/(\pi/N)]^2$.
-With $s=3$ and slope limiting disabled, we measured both solvers at identical step counts (Table~\ref{tab:wave}).
-On $32^2$ cells, HLLD reduced the $B_z$ error by 1.35\% but increased the $m_z$ error by 74.2\%.
-The two-component mean rose by 41\%. The density error was 3.43 times as large with HLLD.
-Even comparing $\bar m_z/\bar\rho$ to the analytic mean velocity, the error increased by 51\%.
-The ratio of means differs from the mean of the numerical velocity. These diagnostics locate the discrepancy without identifying its cause.
+With $s=3$ and slope limiting disabled, we vary the face solver and the magnetic representation independently (Table~\ref{tab:wave}).
+Under GLM on $32^2$ cells, HLLD reduced the $B_z$ error by 1.35\% relative to HLL but increased the $m_z$ error by 74.2\%.
+Under CT the two fluxes gave combined errors within 0.5\% of one another.
+With HLLD, switching from GLM to CT reduced the combined error by 37.7\% and the density error by a factor of 12.0.
 
 \begin{table}[htbp]
-\caption{Oblique Alfv\'en wave after one quarter period on $N^2$ cells. Entries give the mean absolute error of the cell averages, in units of $10^{-6}$. Each mean column averages the two preceding components. The rapid decrease at this phase does not measure the order of the full polynomial solution.}\label{tab:wave}
+\caption{Oblique Alfv\'en wave at a quarter period. Each error is the arithmetic mean of the mean absolute errors in the cell averages of $m_z$ and $B_z$, in units of $10^{-6}$. Steps are listed separately because the two divergence treatments have different stability bounds.}\label{tab:wave}
 \centering\small
-\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}rrrrrrrr@{}}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}rrrrrrr@{}}
 \toprule
- & & \multicolumn{3}{c}{\lab{HLL}} & \multicolumn{3}{c}{\lab{HLLD}}\\
-\cmidrule(lr){3-5}\cmidrule(lr){6-8}
-$N$ & \lab{Steps} & $m_z$ & $B_z$ & Mean & $m_z$ & $B_z$ & Mean\\
+ & \multicolumn{3}{c}{\lab{Constrained transport}} & \multicolumn{3}{c}{\lab{GLM cleaning}}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+$N$ & Steps & HLL & HLLD & Steps & HLL & HLLD\\
 \midrule
-8  & 17 & 68.827 & 66.877 & 67.852 & 83.517 & 66.736 & 75.127\\
-16 & 33 & 3.5433 & 2.8369 & 3.1901 & 5.6315 & 2.7328 & 4.1822\\
-32 & 65 & 0.16330 & 0.12820 & 0.14575 & 0.28441 & 0.12647 & 0.20544\\
+8  & 16 & 64.436  & 63.187  & 17 & 67.852  & 75.127 \\
+16 & 32 & 2.7892  & 2.7022  & 33 & 3.1901  & 4.1822 \\
+32 & 64 & 0.12863 & 0.12806 & 65 & 0.14575 & 0.20544 \\
 \bottomrule
 \end{tabular*}
 \end{table}
 
-The production drivers also report
-$\epsilon_B=\Delta x\,\|\nabla_h\cdot\vect B\|_2/\|\vect B\|_2$ using centred differences of the cell means.
-At the end of one full wave period on $32^2$ cells, $\epsilon_B$ was $\pow{1.763}{-8}$ with HLLD and $\pow{1.697}{-8}$ with HLL.
-The Brio--Wu run with 256 cells, $\gamma=2$ and outflow boundaries returned zero for both at $t=0.08$.
-The $64^2$ Orszag--Tang vortex gave 0.01474 with HLLD and 0.01049 with HLL at $t=0.5$.
-The last comparison illustrates the residual divergence in a flow with interacting shocks.
+The comparison changes with phase and step selection.
+At one period on $32^2$ cells, CT with HLLD took 256 steps and gave $\pow{4.772}{-7}$ versus $\pow{4.734}{-7}$ in 260 GLM steps.
+With 272 identical steps the errors were $\pow{4.345}{-7}$ and $\pow{4.466}{-7}$, respectively.
+The density error with CT was about 6.9 times smaller in both full-period comparisons.
+
+\runin{What the divergence diagnostics measure}
+The CT wave tests reported zero jump of the reconstructed normal field on every mesh.
+For HLLD on $32^2$ cells, the largest absolute interior divergence coefficient at a quarter period was $\pow{3.12}{-13}$ under CT and $\pow{9.34}{-4}$ under GLM.
+A centred difference of neighbouring cell means applies a different operator to different data.
+For the $64^2$ Orszag--Tang vortex with HLLD at $t=0.5$, the maximum modal divergence was $\pow{2.42}{-13}$ for CT and 2.14 for GLM, while the RMS of centred differences was 0.251 and 0.322, respectively.
+The one-dimensional Brio--Wu shock tube at $t=0.08$ had zero divergence by both measures.
+The multidimensional magnetic tests use a uniform mesh.
+\FloatBarrier
 
 \subsection{Gravity against analytic fields}
 The isolated case has $\rho\propto[1-(r/r_0)^2]_+^6$ with $r_0=3/8$ in a unit cube.
