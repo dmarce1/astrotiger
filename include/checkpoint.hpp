@@ -74,6 +74,9 @@ Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::s
         require("degree", int(degree));
         require("cell_width", h);
         require("fields", int(fields.size()));
+        if constexpr (requires { fields.adiabaticIndex(); }) {
+            require("fluid_gamma", fields.adiabaticIndex());
+        }
         step.cycle = attribute("cycle", step.cycle);
         step.time = attribute("time", step.time);
         if (step.cycle < 0 || !std::isfinite(step.time) || step.time < 0) {

@@ -1,0 +1,249 @@
+#include <array>
+#include <cmath>
+#include <stdexcept>
+
+#include <gtest/gtest.h>
+
+#include "constants.hpp"
+#include "m2_transport.hpp"
+#include "radiation.hpp"
+#include "radiation_exchange.hpp"
+#include "radiation_problems.hpp"
+
+namespace {
+
+using radiation::M2;
+using Gas = std::array<double, 4>;
+constexpr double kGamma = 5.0 / 3;
+constexpr double heat = 0.01, blackbody = 0.001;
+
+// rho = c = 1, B(heat) = blackbody.
+double molecularWeight() {
+    auto const c = getCodeConstants();
+    return std::pow(blackbody / c.aR, 0.25) * c.kB / ((kGamma - 1) * c.amu * heat);
+}
+
+TEST(MixedFrame, MovingLteWithUnequalMeansIsStationaryAtHighOpticalDepth) {
+    // Lorentz boost of an isotropic blackbody, not an expansion in v/c.
+    constexpr double x = 0.012, y = -0.016, z = 0.02;
+    constexpr double v2 = x * x + y * y + z * z;
+    constexpr double w = (4.0 / 3) * blackbody / (1 - v2);
+    constexpr double p = blackbody / 3, e = w - p;
+    Gas const gas0{x, y, z, heat + v2 / 2};
+    Gas const m1{w * x, w * y, w * z, e};
+    M2 const m2{
+        e, w * x, w * y, w * z, p + w * x * x, w * x * y, w * x * z, p + w * y * y, w * y * z};
+    for (double const ratio : {1., 7.}) {
+        for (auto const k : {Opacities{2e5, 9e5, 7e5}, Opacities{0, 1e6, 1e6}}) {
+            auto u1 = m1, gas1 = gas0, gas2 = gas0;
+            auto u2 = m2;
+            solveImplicitRadiation(u1, gas1, 1, molecularWeight(), k, kGamma, 1, nullptr, ratio);
+            radiation::solveImplicitM2(
+                u2, gas2, 1, molecularWeight(), k, kGamma, 1, nullptr, ratio);
+            for (int j = 0; j < 4; ++j) {
+                EXPECT_NEAR(u1[j], m1[j], 1e-14);
+                EXPECT_NEAR(gas1[j], gas0[j], 1e-14);
+                EXPECT_NEAR(gas2[j], gas0[j], 1e-14);
+            }
+            for (int j = 0; j < 9; ++j) {
+                EXPECT_NEAR(u2[j], m2[j], 1e-14);
+            }
+        }
+    }
+}
+
+TEST(MixedFrame, StiffRelaxationBuildsAdvectiveFluxAndBoostedEnergy) {
+    // Start with no flux and a heat imbalance. At large optical depth
+    // the radiation should approach a boosted blackbody at the NEW gas state.
+    for (double const ratio : {1., 4.}) {
+        for (bool const m2 : {false, true}) {
+            Gas gas{0.02, 0, 0, heat + 0.0002};
+            constexpr double energy = 1.2 * blackbody;
+            constexpr Opacities op{1e8, 3e8, 2e8};
+            Gas u{0, 0, 0, energy};
+            if (m2) {
+                M2 moments{energy, 0, 0, 0, energy / 3, 0, 0, energy / 3, 0};
+                radiation::solveImplicitM2(
+                    moments, gas, 1, molecularWeight(), op, kGamma, 1, nullptr, ratio);
+                u = {moments[1], moments[2], moments[3], moments[0]};
+            } else {
+                solveImplicitRadiation(u, gas, 1, molecularWeight(), op, kGamma, 1, nullptr, ratio);
+            }
+            double const b = gas[0];
+            double const B = blackbody * std::pow((gas[3] - 0.5 * b * b) / heat, 4);
+            EXPECT_NEAR(u[0] / u[3], 4 * b / (3 + b * b), 1e-9);
+            EXPECT_NEAR(u[3] / B, (1 + b * b / 3) / (1 - b * b), 1e-8);
+            EXPECT_NEAR(gas[3] + ratio * u[3], heat + 0.0002 + ratio * energy, 1e-16);
+            EXPECT_NEAR(gas[0] + ratio * u[0], 0.02, 1e-16);
+        }
+    }
+}
+
+TEST(MixedFrame, MatchesSecondOrderExpansionIncludingPressureWork) {
+    // Direct He et al. (2024) eqs. 3-4, with a non-axis-aligned flux.
+    constexpr double k = 0.3, chi = 2.4, e = 1.5, B = 0.75;
+    constexpr double h[] = {0.7, -0.8, 0.1};
+    constexpr double b[] = {1.2e-5, 1.6e-5, -2e-5};
+    constexpr double b2 = 8e-10;
+    double const g = b[0] * h[0] + b[1] * h[1] + b[2] * h[2];
+    double const p = (std::sqrt(4 * e * e - 3 * (0.49 + 0.64 + 0.01)) - e) / 3;
+    double const power = k * (e - B) * (1 + b2 / 2) + (chi - 2 * k) * g +
+        (k - chi) * ((e + p) * b2 + g * g / (e + p));
+    std::array<double, 9> const u{b[0], b[1], b[2], 1, 1 + b2 / 2, h[0], h[1], h[2], e};
+    auto const rate = radiationExchange(u, k, chi, B);
+    EXPECT_NEAR(rate[4], power, 1e-13);
+    for (int j = 0; j < 3; ++j) {
+        double const pb = p * b[j] + h[j] * g / (e + p);
+        double const force =
+            chi * ((1 + b2 / 2) * h[j] - pb) - (k * B + (chi - k) * (e - 2 * g)) * b[j];
+        EXPECT_NEAR(rate[j], force, 1e-13);
+    }
+}
+
+TEST(MixedFrame, ReducedSpeedConservesWeightedTotalsAndMarshakHeat) {
+    constexpr double ratio = 5;
+    problems::Moments slab({0.1, 1});
+    double e = 0.25;
+    problems::marshakExchange(slab, e, 0.01, ratio);
+    EXPECT_NEAR(slab[0], 0.1 / 1.2, 1e-15);
+    EXPECT_NEAR(e + ratio * slab[1], 0.25 + ratio, 1e-15);
+    EXPECT_NEAR(e - 0.25, slab[1] - e, 1e-15);
+    Gas a{0.1, 0, 0, 1}, gas{0, 0, 0, 0.25};
+    solveImplicitRadiation(a, gas, 1, 1, kMarshakOpacities, kGamma, 0.01, nullptr, ratio);
+    EXPECT_DOUBLE_EQ(a[0], slab[0]);
+    EXPECT_DOUBLE_EQ(a[3], slab[1]);
+    EXPECT_DOUBLE_EQ(gas[3], e);
+    EXPECT_THROW(
+        solveImplicitRadiation(a, gas, 1, 1, kMarshakOpacities, kGamma, 0.01, nullptr, 0.5),
+        std::runtime_error);
+}
+
+TEST(M2Transport, OpposingBeamsCrossAtReducedLightSpeed) {
+    // CFL=1 on x. The packets coincide after one step and separate on the next.
+    std::array<M2, 5> a{}, b{};
+    M2 const right{2, 2, 0, 0, 2}, left{1, -1, 0, 0, 1};
+    a[1] = right;
+    a[3] = left;
+    radiation::transportM2(a, b, {5, 1, 1}, 1, 4, 0, 4);
+    for (int j = 0; j < 9; ++j) {
+        EXPECT_DOUBLE_EQ(b[2][j], left[j] + right[j]);
+    }
+    radiation::transportM2(b, a, {5, 1, 1}, 1, 1);
+    for (int j = 0; j < 9; ++j) {
+        EXPECT_NEAR(a[1][j], left[j], 1e-15);
+        EXPECT_NEAR(a[3][j], right[j], 1e-15);
+        EXPECT_NEAR(a[2][j], 0, 1e-15);
+    }
+}
+
+TEST(M2Transport, UnsplitThreeDimensionalFluxAndScattering) {
+    std::array<M2, 27> initial{}, next{};
+    initial[0] = {3, 0, 0, 0, 1, 0, 0, 1, 0};
+    radiation::transportM2(initial, next, {3, 3, 3}, 1, 0.5, 4, 2);
+    EXPECT_DOUBLE_EQ(next[0][0], 0.75);
+    for (int d = 0, stride = 1; d < 3; ++d, stride *= 3) {
+        EXPECT_DOUBLE_EQ(next[stride][0], 0.375);
+        EXPECT_DOUBLE_EQ(next[stride][1 + d], 0.0625);
+        EXPECT_DOUBLE_EQ(next[2 * stride][1 + d], -0.0625);
+    }
+    M2 total{};
+    for (auto const& cell : next) {
+        for (int j = 0; j < 9; ++j) {
+            total[j] += cell[j];
+        }
+    }
+    EXPECT_EQ(total, initial[0]);
+    EXPECT_THROW(radiation::transportM2(initial, next, {3, 3, 3}, 1, 0.34), std::invalid_argument);
+    EXPECT_THROW(radiation::transportM2(initial, next, {3, 0, 3}, 1, 0.1), std::invalid_argument);
+    EXPECT_THROW(
+        radiation::transportM2(initial, initial, {3, 3, 3}, 1, 0.1), std::invalid_argument);
+}
+
+TEST(M2Transport, BackwardEulerSatisfiesAllNineMixedFrameEquations) {
+    Gas const gas0{0.02, 0.01, -0.015, 0.012};
+    M2 const u0{0.002, 0.0001, 0.0002, -0.0003, 0.0008, -0.00004, 0.00012, 0.0005, 0.00005};
+    constexpr Opacities op{3, 7, 4};
+    constexpr double dt = 0.6;
+    for (double const ratio : {1., 3.5}) {
+        auto gas = gas0;
+        auto u = u0;
+        double tau = 1;
+        radiation::solveImplicitM2(u, gas, 1, molecularWeight(), op, kGamma, dt, &tau, ratio);
+        double const b2 = sqr(gas[0]) + sqr(gas[1]) + sqr(gas[2]);
+        double const g = gas[0] * u[1] + gas[1] * u[2] + gas[2] * u[3];
+        double const l = 1 / std::sqrt(1 - b2);
+        double const B = blackbody * std::pow((gas[3] - b2 / 2) / heat, 4);
+        EXPECT_NEAR(std::pow(tau, kGamma), gas[3] - b2 / 2, 2e-15);
+        EXPECT_NEAR(gas[3] + ratio * u[0], gas0[3] + ratio * u0[0], 1e-16);
+        auto const q = radiation::closeM2(u);
+        double pb[3]{};
+        for (int i = 0; i < 3; ++i) {
+            auto const flux = radiation::m2Flux(u, q, i);
+            for (int j = 0; j < 3; ++j) {
+                pb[i] += flux[1 + j] * gas[j];
+            }
+        }
+        double const J = sqr(l) * (u[0] - 2 * g + gas[0] * pb[0] + gas[1] * pb[1] + gas[2] * pb[2]);
+        double const A = op.kappa * B + (op.chi - op.kappa) * J;
+        double const z = dt * l / ratio;
+        EXPECT_NEAR(u[0] - u0[0], z * (A - op.chi * (u[0] - g)), 2e-14);
+        for (int i = 0; i < 3; ++i) {
+            EXPECT_NEAR(gas[i] + ratio * u[1 + i], gas0[i] + ratio * u0[1 + i], 1e-16);
+            EXPECT_NEAR(
+                u[1 + i] - u0[1 + i], z * (A * gas[i] - op.chi * (u[1 + i] - pb[i])), 2e-14);
+        }
+        // Independent polar integral for normalized emission along the velocity.
+        double parallel = 0;
+        constexpr int n = 4096;
+        for (int k = 0; k <= n; ++k) {
+            double const x = (2.0 * k - n) / n;
+            int const weight = k == 0 || k == n ? 1 : k % 2 == 0 ? 2 : 4;
+            parallel += weight * x * x / std::pow(1 - x * std::sqrt(b2), 3);
+        }
+        parallel *= sqr(1 - b2) / (3 * n);
+        int f = 4;
+        for (int i = 0; i < 2; ++i) {
+            for (int j = i; j < 3; ++j, ++f) {
+                double const r =
+                    0.5 * ((i == j ? 1 - parallel : 0) + (3 * parallel - 1) * gas[i] * gas[j] / b2);
+                double const qb = q(i, j, 0) * gas[0] + q(i, j, 1) * gas[1] + q(i, j, 2) * gas[2];
+                EXPECT_NEAR(u[f] - u0[f], z * (A * r - op.chi * (u[f] - qb)), 2e-14);
+            }
+        }
+    }
+}
+
+TEST(M2Transport, FailedImplicitExchangeDoesNotModifyInputs) {
+    M2 u{1, 0.9, 0, 0, 0.25, 0, 0, 0.25, 0};
+    Gas gas{0, 0, 0, heat};
+    auto const initial = u;
+    auto const gas0 = gas;
+    double tau = 0.1;
+    EXPECT_THROW(
+        radiation::solveImplicitM2(u, gas, 1, 1, {1, 1, 0}, kGamma, 0.1, &tau), std::domain_error);
+    EXPECT_EQ(u, initial);
+    EXPECT_EQ(gas, gas0);
+    EXPECT_EQ(tau, 0.1);
+}
+
+TEST(M2Transport, ColdAbsorptionPreservesASingleRay) {
+    for (double const v : {0., -0.03, 0.03}) {
+        M2 u{0.001, 0.001, 0, 0, 0.001};
+        Gas gas{v, 0, 0, heat + v * v / 2};
+        radiation::solveImplicitM2(u, gas, 1, 1, {1, 1, 0}, kGamma, 1);
+        double const beta = gas[0];
+        double const attenuation = (1 - beta) / std::sqrt(1 - beta * beta);
+        EXPECT_NEAR(u[0], 0.001 / (1 + attenuation), 1e-15);
+        EXPECT_NEAR(u[1], u[0], 1e-17);
+        EXPECT_NEAR(u[4], u[0], 1e-17);
+    }
+}
+
+TEST(M2Transport, PureScatteringRetainsSmallThermalEnergy) {
+    M2 u{3, 0, 0, 0, 1, 0, 0, 1, 0};
+    Gas gas{0, 0, 0, 1e-20};
+    radiation::solveImplicitM2(u, gas, 1, 1, {0, 1, 1}, kGamma, 1);
+    EXPECT_DOUBLE_EQ(gas[3], 1e-20);
+}
+
+}    // namespace

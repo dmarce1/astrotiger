@@ -6,17 +6,24 @@
 #include <string>
 
 #include "euler_state.hpp"
+#include "hydro_boundary.hpp"
 #include "hydro_problems.hpp"
 #include "hyper_subgrid.hpp"
 #include "problems.hpp"
 #include "runge_kutta.hpp"
+#include "srhd_problems.hpp"
+#include "srhd_state.hpp"
 
 namespace problems {
 
-void runHydro(Run const& run) {
+template <template <typename, int> typename State, typename Limiter = void,
+    typename Domain = PeriodicDomain>
+static void evolveHydro(Run const &run, std::string const &base, auto initialize, Domain domain = {}) {
     constexpr int width = kHydro.width;
     using RK = RungeKutta<double, kHydro.order>::type;
-    HyperSubgrid<double, 2, width, kHydro.order, RK, EulerStateHLLC> grid;
+    HyperSubgrid<double, 2, width, kHydro.order, RK, State, Degree::total, Limiter,
+        TransverseShocks<2>, Domain> grid;
+    grid.domain = domain;
     int step = 0;
     double time = 0;
     if (!run.restart.empty()) {
@@ -27,23 +34,20 @@ void runHydro(Run const& run) {
             throw std::invalid_argument("Checkpoint time exceeds requested final time");
         }
     } else {
-        if (run.name == "sedov") {
-            grid.initialize([](auto const& x) { return sedov(x, width); });
-        } else if (run.name == "kelvin_helmholtz") {
-            grid.initialize(kelvinHelmholtz);
-        } else if (run.name == "gresho") {
-            grid.initialize(gresho);
-        } else {
-            grid.initialize(initSodShockTube<double, 2>);
-        }
+        initialize(grid);
         grid.applyLimiter();
     }
     auto const& state = grid.state();
     auto const totals = [&]() {
         return std::array{state.getDensity()[0].sum(), state.getEnergy()[0].sum()};
     };
-    auto const initial = totals();
-    std::string const base = run.name == "sod" ? "X" : run.name.data();
+    auto expected = totals();
+    if (run.name == "noh") {
+        auto const inflow = nohInflow(time, run.finalTime);
+        for (int i = 0; i < 2; ++i) {
+            expected[i] += width * width * inflow[i];
+        }
+    }
     if (run.output) {
         grid.output(base, step, time, !run.restart.empty());
     }
@@ -61,14 +65,60 @@ void runHydro(Run const& run) {
             }
         }
     }
+    if constexpr (requires { grid.domain.work; }) {
+        expected[1] += grid.domain.work;
+    }
     auto const final = totals();
     for (int i = 0; i < 2; ++i) {
-        if (!(std::abs(final[i] - initial[i]) <= 1e-10 * initial[i])) {
+        if (!(std::abs(final[i] - expected[i]) <= 1e-10 * expected[i])) {
             throw std::runtime_error("Hydro mass or energy conservation failed");
         }
     }
     std::printf("steps=%d mass=%.15g energy=%.15g\n", step, final[0] / (width * width),
         final[1] / (width * width));
+}
+
+void runHydro(Run const &run) {
+    if (run.srhd) {
+        evolveHydro<SRHDState>(run, "srhd_" + std::string(run.name), [&](auto &grid) {
+            if (run.name == "sedov") {
+                grid.initialize([](auto const &x) { return srhdSedov(x, kHydro.width); });
+            } else if (run.name == "kelvin_helmholtz") {
+                grid.initialize(srhdKelvinHelmholtz);
+            } else if (run.name == "gresho") {
+                grid.initialize(srhdGresho);
+            } else if (run.name == "sod") {
+                grid.initialize(srhdSod);
+            } else {
+                throw std::invalid_argument("No SRHD initial data for " + std::string(run.name));
+            }
+        });
+        return;
+    }
+    if (run.name == "noh") {
+        if (run.finalTime > 1.5) {
+            throw std::invalid_argument("Noh shock reaches the inflow boundaries at t=1.5");
+        }
+        return evolveHydro<EulerStateHLLC, NohLimiter<kHydro.order>>(run, "noh",
+            [](auto& grid) { grid.initialize([](auto const& x) { return noh(x); }); },
+            HydroBoundary{.inflow = noh});
+    }
+    if (run.name == "rayleigh_taylor") {
+        return evolveHydro<EulerStateHLLC>(run, "rayleigh_taylor",
+            [](auto& grid) { grid.initialize([](auto const& x) { return rayleighTaylor(x); }); },
+            HydroBoundary{.reflectY = true, .gravity = kRayleighTaylorGravity});
+    }
+    evolveHydro<EulerStateHLLC>(run, run.name == "sod" ? "X" : run.name.data(), [&](auto &grid) {
+        if (run.name == "sedov") {
+            grid.initialize([](auto const& x) { return sedov(x, kHydro.width); });
+        } else if (run.name == "kelvin_helmholtz") {
+            grid.initialize(kelvinHelmholtz);
+        } else if (run.name == "gresho") {
+            grid.initialize(gresho);
+        } else {
+            grid.initialize(initSodShockTube<double, 2>);
+        }
+    });
 }
 
 }    // namespace problems
