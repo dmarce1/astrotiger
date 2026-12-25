@@ -96,6 +96,8 @@ set(astrotiger_header
    include/amr_frame.hpp
    include/amr_motion.hpp
    include/amr_hydro.hpp
+   include/amr_mhd.hpp
+   include/amr_potential.hpp
    include/amr_io.hpp
    include/amr_layout.hpp
    include/amr_transfer.hpp
@@ -178,6 +180,12 @@ target_compile_options(m1_theta_benchmark PRIVATE -ffp-contract=off)
 add_executable(dg_constants_benchmark EXCLUDE_FROM_ALL benchmark/dg_constants.cpp)
 target_link_libraries(dg_constants_benchmark PRIVATE dg_transforms)
 target_compile_options(dg_constants_benchmark PRIVATE -ffp-contract=off -ffunction-sections -fdata-sections)
+
+add_library(amr_mhd STATIC src/amr_mhd.cpp)
+target_link_libraries(amr_mhd PUBLIC dg_transforms)
+target_compile_options(amr_mhd PRIVATE ${CXX_FLAGS}
+  $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+target_link_options(amr_mhd INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
 
 add_library(amr_hydro STATIC src/amr_hydro.cpp)
 target_link_libraries(amr_hydro PUBLIC dg_transforms HPX::hpx grid_io)
@@ -311,6 +319,7 @@ add_hpx_executable(
   astrotiger
   DEPENDENCIES
     amr_hydro
+    amr_mhd
     dg_transforms
     gravity
     grid_io
@@ -426,7 +435,9 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.MhdInvalidGamma Problems.MhdInvalidMode PROPERTIES WILL_FAIL TRUE)
   add_test(NAME Problems.MhdRestart COMMAND ${CMAKE_COMMAND}
     -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_mhd.cmake)
-  set_tests_properties(Problems.MhdRestart PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  add_test(NAME Problems.AmrMhdRestart COMMAND ${CMAKE_COMMAND}
+    -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_mhd.cmake)
+  set_tests_properties(Problems.MhdRestart Problems.AmrMhdRestart PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   problem_test(SrhdNoh --run.problem=noh --run.mode=srhd)
   problem_test(SrhdRayleighTaylor --run.problem=rayleigh_taylor --run.mode=srhd)
   set_tests_properties(Problems.NohLate Problems.SrhdNoh Problems.SrhdRayleighTaylor
@@ -455,6 +466,14 @@ if(BUILD_TESTING)
   add_test(NAME Problems.SrhdRestart COMMAND ${CMAKE_COMMAND}
     -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_srhd.cmake)
   set_tests_properties(Problems.SrhdRestart PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  problem_test(SrhdPatches --run.mode=srhd --amr.levels=1 --grid.cellsPerAxis=32 --run.finalTime=0.005)
+  set_tests_properties(Problems.SrhdPatches PROPERTIES PASS_REGULAR_EXPRESSION "finest_level=1")
+  problem_test(SrhdSubcycle --run.mode=srhd --hydro.srhdSolver=hll --amr.levels=2
+    --amr.subcycle=true --grid.cellsPerAxis=16 --run.finalTime=0.003)
+  set_tests_properties(Problems.SrhdSubcycle PROPERTIES PASS_REGULAR_EXPRESSION "finest_level=2.*stepping=subcycle")
+  problem_test(SrhdPatchesAder --run.mode=srhd --amr.levels=1 --hydro.integrator=ader)
+  problem_test(SrhdPatchesBlast --run.mode=srhd --amr.levels=1 --run.problem=sedov)
+  set_tests_properties(Problems.SrhdPatchesAder Problems.SrhdPatchesBlast PROPERTIES WILL_FAIL TRUE)
   add_test(NAME Problems.RadiationCampaign COMMAND ${CMAKE_COMMAND}
     -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_radiation_campaign.cmake)
   set_tests_properties(Problems.RadiationCampaign PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
@@ -665,8 +684,8 @@ if(BUILD_TESTING)
       Mms.AderHydroRefinement Mms.WideHydroRefinement
       PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   endif()
-  add_executable(mhd_tests tests/test_mhd.cpp)
-  target_link_libraries(mhd_tests PRIVATE HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
+  add_executable(mhd_tests tests/test_mhd.cpp tests/test_amr_mhd.cpp)
+  target_link_libraries(mhd_tests PRIVATE amr_mhd HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
   set(astro_test_targets dg_tests astrotiger_tests mhd_tests)
   if(ASTROTIGER_HELMHOLTZ)
     add_executable(astro_helmholtz_tests tests/test_helmholtz.cpp)

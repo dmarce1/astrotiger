@@ -18,6 +18,7 @@
 
 #include "amr_hydro.hpp"
 #include "amr_io.hpp"
+#include "srhd_problems.hpp"
 
 namespace {
 
@@ -110,6 +111,8 @@ void checkRestart(Mesh& mesh, std::string const& filename) {
     for (auto const method : {amr::TimeStepping::synchronized, amr::TimeStepping::subcycle}) {
         if constexpr (Mesh::dimensions == 3) {
             mesh.initialize(wave3D);
+        } else if constexpr (Mesh::isSrhd) {
+            mesh.initialize(problems::srhdSod);
         } else {
             mesh.initialize(initSodShockTube<double, 2>);
         }
@@ -135,6 +138,15 @@ void checkRestart(Mesh& mesh, std::string const& filename) {
 
 TEST_F(AmrIO, RestartRebuildsInterfacesAndMatchesTheNextStep) {
     checkRestart(mesh, filename);
+}
+
+TEST_F(AmrIO, RelativisticRestartMatchesTheNextStepAndRejectsEuler) {
+    amr::HydroImpl<amr::Hydro::RK, 2, SRHDStateHLLC> srhd(16, 1);
+    srhd.reset(split());
+    checkRestart(srhd, filename);
+    EXPECT_THROW(amr::readCheckpoint(mesh, filename), std::runtime_error);
+    amr::writeCheckpoint(mesh, filename, 7, 0.125);
+    EXPECT_THROW(amr::readCheckpoint(srhd, filename), std::runtime_error);
 }
 
 TEST_F(AmrIO, AderRestartMatchesTheNextStepForBothTimeSteppingModes) {

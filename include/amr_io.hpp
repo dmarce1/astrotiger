@@ -13,6 +13,8 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <tuple>
+#include <type_traits>
 #include <utility>
 #include <valarray>
 #include <vector>
@@ -29,6 +31,13 @@
 #include "silo_output.hpp"
 
 namespace amr {
+
+namespace detail {
+
+    template <typename Mesh>
+    concept MagneticHierarchy = requires { typename Mesh::Potential; };
+
+}    // namespace detail
 
 template <typename Hierarchy>
 void output(
@@ -59,7 +68,7 @@ void output(
     check(DBAddOption(options.get(), DBOPT_DTIME, &time));
 
     auto const directory = [](size_t p) { return "/patch" + std::to_string(p); };
-    auto const names = EulerStateHLLC<double, D>::getFieldNames();
+    auto const names = Hierarchy::State::getFieldNames();
     constexpr int modes = kModeSize<D, Hierarchy::order>;
     auto const variables = [&](auto&& write) {
         for (size_t f = 0; f < names.size(); ++f) {
@@ -69,7 +78,7 @@ void output(
         }
     };
     std::optional<AmrFrame> frame;
-    if constexpr (D == 3) {
+    if constexpr (D == 3 && !detail::MagneticHierarchy<Hierarchy>) {
         if (mesh.omega().rotating()) {
             frame = mesh.frame(time);
         }
@@ -171,7 +180,9 @@ namespace detail {
     checkpoint::Step checkpointTransfer(Hierarchy& mesh, std::string const& filename,
         checkpoint::Step step, std::optional<double> finalTime = std::nullopt) {
         constexpr int D = Hierarchy::dimensions;
-        using State = EulerStateHLLC<double, D>;
+        using Mesh = std::remove_const_t<Hierarchy>;
+        using State = typename Hierarchy::State;
+        constexpr bool mhd = MagneticHierarchy<Mesh>;
         output_detail::PendingOutput pending(writing ? filename + ".tmp" : filename);
         auto const& path = pending.path;
         try {
@@ -202,11 +213,16 @@ namespace detail {
                 }
             }
             // Version 1 had only 2D rectangular patches and five columns per row.
-            // Fixed meshes still write version 2. Version 3 stores the angular
-            // velocity alongside the original modes in the mesh basis.
+            // Fixed Euler meshes use version 2. Version 3 stores the angular
+            // velocity alongside the original modes in the mesh basis. Version 4
+            // stores ideal MHD on a fixed grid, with optional CT potentials.
             auto const& omega = mesh.omega();
-            int const version = attribute("astrotiger_amr_version", omega.rotating() ? 3 : 2);
-            if (version == 2 || version == 3) {
+            int const version =
+                attribute("astrotiger_amr_version", mhd ? 4 : (omega.rotating() ? 3 : 2));
+            if ((version == 4) != mhd) {
+                throw std::runtime_error("Incompatible AMR fluid model in " + path);
+            }
+            if (version == 2 || version == 3 || version == 4) {
                 require("dimensions", D);
                 require("layout_mode", int(mesh.layoutMode()));
                 require("block_size", mesh.blockSize());
@@ -226,9 +242,32 @@ namespace detail {
             require("order", Hierarchy::order);
             require("quadrature", int(Quadrature::gaussLobatto));
             require("degree", int(Degree::total));
-            require("gamma", State::kGamma);
-            require("pressure_switch", getOptions().hydro.dualEnergy.pressureSwitch);
-            require("update_switch", getOptions().hydro.dualEnergy.updateSwitch);
+            bool ct = false;
+            if constexpr (mhd) {
+                double const gamma = State::adiabaticIndex();
+                if (!(std::isfinite(gamma) && gamma > 1)) {
+                    throw std::runtime_error("Invalid AMR MHD gamma in " + path);
+                }
+                require("gamma", gamma);
+                ct = mesh.useCT();
+                require("mhd_ct", int(ct));
+                if constexpr (!writing) {
+                    if (!ct &&
+                        (file.nameExists("ct_background") || file.nameExists("ct_potential"))) {
+                        throw std::runtime_error("Unexpected AMR CT data in " + path);
+                    }
+                }
+            } else if constexpr (requires { requires State::kSRHD; }) {
+                require("srhd", 1);
+                require("gamma", State::adiabaticIndex());
+            } else {
+                if (!writing && file.attrExists("srhd")) {
+                    throw std::runtime_error("Incompatible SRHD checkpoint in " + path);
+                }
+                require("gamma", State::kGamma);
+                require("pressure_switch", getOptions().hydro.dualEnergy.pressureSwitch);
+                require("update_switch", getOptions().hydro.dualEnergy.updateSwitch);
+            }
             require("amr_threshold", getOptions().amr.threshold);
             require("regrid_interval", getOptions().amr.regridInterval);
             step.cycle = attribute("cycle", step.cycle);
@@ -325,14 +364,18 @@ namespace detail {
                 }
                 hsize_t offset[] = {0, 0};
                 for (int p = 0; p < count; ++p) {
-                    auto& fields = writing ? mesh.state(p) : incoming[p];
-                    if constexpr (!writing) {
-                        for (auto& field : fields) {
-                            for (auto& mode : field) {
-                                mode.resize(layout[p].box.volume());
+                    auto &fields = [&]() -> auto & {
+                        if constexpr (writing) {
+                            return mesh.state(p);
+                        } else {
+                            for (auto &field : incoming[p]) {
+                                for (auto &mode : field) {
+                                    mode.resize(layout[p].box.volume());
+                                }
                             }
+                            return incoming[p];
                         }
-                    }
+                    }();
                     auto const& box = writing ? mesh.region(p).box : layout[p].box;
                     hsize_t const slab[] = {1, hsize_t(box.volume())};
                     H5::DataSpace const memory(1, slab + 1);
@@ -341,24 +384,33 @@ namespace detail {
                         space.selectHyperslab(H5S_SELECT_SET, slab, offset);
                         for (size_t f = 0; f < data.size(); ++f) {
                             auto* values = output_detail::modeData(fields[f][m], slab[1]);
-                            if constexpr (writing) {
-                                data[f].write(values, type, memory, space);
-                            } else {
+                            if constexpr (!writing) {
                                 data[f].read(values, type, memory, space);
+                            }
+                            if constexpr (!writing || mhd) {
                                 for (double const value : fields[f][m]) {
                                     if (!std::isfinite(value)) {
                                         throw std::runtime_error("Nonfinite AMR field in " + path);
                                     }
+                                    if constexpr (mhd) {
+                                        if (ct && f == State::kPsi && value != 0) {
+                                            throw std::runtime_error(
+                                                "Nonzero AMR CT psi in " + path);
+                                        }
+                                    }
                                 }
+                            }
+                            if constexpr (writing) {
+                                data[f].write(values, type, memory, space);
                             }
                         }
                     }
                     if constexpr (!writing) {
                         for (size_t i = 0; i < slab[1]; ++i) {
                             State mean;
-                            mean.setDensity(fields.getDensity()[0][i]);
-                            mean.setEnergy(fields.getEnergy()[0][i]);
-                            mean.setTau(fields.getTau()[0][i]);
+                            for (int f = 0; f < State::fieldCount(); ++f) {
+                                mean[f] = fields[f][0][i];
+                            }
                             if (!mean.sanityCheck()) {
                                 throw std::runtime_error("Invalid AMR cell average in " + path);
                             }
@@ -367,9 +419,71 @@ namespace detail {
                     offset[1] += slab[1];
                 }
             }
-            file.close();
-            if constexpr (!writing) {
-                mesh.restore(layout, incoming, finalTime && step.time < *finalTime);
+            auto const finish = [&](auto &&...extra) {
+                file.close();
+                if constexpr (!writing) {
+                    mesh.restore(layout, incoming, finalTime && step.time < *finalTime,
+                        std::forward<decltype(extra)>(extra)...);
+                }
+            };
+            if constexpr (mhd) {
+                using Potential = typename Mesh::Potential;
+                std::array<double, D> background{};
+                std::vector<std::vector<Potential>> potentials;
+                if (ct) {
+                    auto const check = [&](auto const &values) {
+                        for (double const x : values) {
+                            if (!std::isfinite(x)) {
+                                throw std::runtime_error("Nonfinite AMR CT data in " + path);
+                            }
+                        }
+                    };
+                    hsize_t const extent = D;
+                    auto const bg = dataset("ct_background", type, H5::DataSpace(1, &extent));
+                    if constexpr (writing) {
+                        check(mesh.background());
+                        bg.write(mesh.background().data(), type);
+                    } else {
+                        bg.read(background.data(), type);
+                        check(background);
+                        potentials.resize(count);
+                    }
+                    // All coefficients of a cell are adjacent. Transfer each patch
+                    // directly in table order without a hierarchy-sized packing buffer.
+                    constexpr hsize_t k = std::tuple_size_v<Potential>;
+                    static_assert(k > 0 && sizeof(Potential) == k * sizeof(double));
+                    hsize_t const dimensions[] = {total, k};
+                    H5::DataSpace const spaceCT(2, dimensions);
+                    auto const data = dataset("ct_potential", type, spaceCT);
+                    hsize_t start[] = {0, 0};
+                    for (int p = 0; p < count; ++p) {
+                        auto const &box = writing ? mesh.region(p).box : layout[p].box;
+                        hsize_t const slab[] = {hsize_t(box.volume()), k};
+                        H5::DataSpace const memory(2, slab);
+                        spaceCT.selectHyperslab(H5S_SELECT_SET, slab, start);
+                        if constexpr (writing) {
+                            auto const &patch = mesh.potential(p);
+                            if (patch.size() != slab[0]) {
+                                throw std::runtime_error("Invalid AMR CT patch size in " + path);
+                            }
+                            for (auto const &cell : patch) {
+                                check(cell);
+                            }
+                            data.write(patch.data(), type, memory, spaceCT);
+                        } else {
+                            auto &patch = potentials[p];
+                            patch.resize(slab[0]);
+                            data.read(patch.data(), type, memory, spaceCT);
+                            for (auto const &cell : patch) {
+                                check(cell);
+                            }
+                        }
+                        start[0] += slab[0];
+                    }
+                }
+                finish(background, std::move(potentials));
+            } else {
+                finish();
             }
         } catch (H5::Exception const& error) {
             throw std::runtime_error("AMR checkpoint " + path + " " + error.getDetailMsg());

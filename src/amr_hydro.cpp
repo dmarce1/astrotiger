@@ -13,11 +13,12 @@
 
 #include "amr_hydro.hpp"
 #include "amr_transfer.hpp"
+#include "srhd_state.hpp"
 
 namespace amr {
 
-template <typename I, int D>
-HydroImpl<I, D>::HydroImpl(int width, int levels, LayoutMode mode, int blockSize,
+template <typename I, int D, template <typename, int> class Model>
+HydroImpl<I, D, Model>::HydroImpl(int width, int levels, LayoutMode mode, int blockSize,
     Options::Grid::Omega omega)
   : width_(width)
   , levels_(levels)
@@ -43,8 +44,8 @@ HydroImpl<I, D>::HydroImpl(int width, int levels, LayoutMode mode, int blockSize
     reset(makeLayout<D>(width_, {}, mode_, blockSize_));
 }
 
-template <typename I, int D>
-auto HydroImpl<I, D>::planFor(Layout const& layout) const -> Exchange {
+template <typename I, int D, template <typename, int> class Model>
+auto HydroImpl<I, D, Model>::planFor(Layout const& layout) const -> Exchange {
     auto index = validateLayout(layout, width_, levels_);
     for (auto const& [level, box] : layout) {
         if (box.pad(1).volume() > std::numeric_limits<int>::max()) {
@@ -61,13 +62,13 @@ auto HydroImpl<I, D>::planFor(Layout const& layout) const -> Exchange {
     return Exchange(layout, width_, std::move(index));
 }
 
-template <typename I, int D>
-void HydroImpl<I, D>::reset(Layout const& layout) {
+template <typename I, int D, template <typename, int> class Model>
+void HydroImpl<I, D, Model>::reset(Layout const& layout) {
     install(layout, planFor(layout));
 }
 
-template <typename I, int D>
-void HydroImpl<I, D>::restore(Layout const& layout, std::span<Fields> fields, bool advancing) {
+template <typename I, int D, template <typename, int> class Model>
+void HydroImpl<I, D, Model>::restore(Layout const& layout, std::span<Fields> fields, bool advancing) {
     auto plan = planFor(layout);
     if (layout.size() != fields.size()) {
         throw std::invalid_argument("Inconsistent number of checkpoint patches");
@@ -88,8 +89,8 @@ void HydroImpl<I, D>::restore(Layout const& layout, std::span<Fields> fields, bo
     install(layout, std::move(plan), fields);
 }
 
-template <typename I, int D>
-void HydroImpl<I, D>::install(Layout const& layout, Exchange&& plan, std::span<Fields> fields) {
+template <typename I, int D, template <typename, int> class Model>
+void HydroImpl<I, D, Model>::install(Layout const& layout, Exchange&& plan, std::span<Fields> fields) {
     rollback_.clear();
     corrections_.clear();
     lastCellUpdates_ = 0;
@@ -107,8 +108,8 @@ void HydroImpl<I, D>::install(Layout const& layout, Exchange&& plan, std::span<F
     layout_ = layout;
 }
 
-template <typename I, int D>
-size_t HydroImpl<I, D>::cells() const {
+template <typename I, int D, template <typename, int> class Model>
+size_t HydroImpl<I, D, Model>::cells() const {
     size_t n = 0;
     for (auto const& patch : layout_) {
         n += patch.box.volume();
@@ -116,8 +117,8 @@ size_t HydroImpl<I, D>::cells() const {
     return n;
 }
 
-template <typename I, int D>
-std::array<double, D + 2> HydroImpl<I, D>::totals() const {
+template <typename I, int D, template <typename, int> class Model>
+std::array<double, D + 2> HydroImpl<I, D, Model>::totals() const {
     std::array<double, D + 2> result{};
     for (size_t p = 0; p < size(); ++p) {
         double const h = grids_[p].cellWidth_;
@@ -129,8 +130,8 @@ std::array<double, D + 2> HydroImpl<I, D>::totals() const {
     return result;
 }
 
-template <typename I, int D>
-void HydroImpl<I, D>::initialize(Initial const& initial) {
+template <typename I, int D, template <typename, int> class Model>
+void HydroImpl<I, D, Model>::initialize(Initial const& initial) {
     for (size_t p = 0; p < size(); ++p) {
         auto const& box = region(p).box;
         Point origin;
@@ -140,15 +141,20 @@ void HydroImpl<I, D>::initialize(Initial const& initial) {
         grids_[p].initialize(initial, origin);
     }
     limit(0, {0, -1});
+    if constexpr (isSrhd) {
+        for (auto& grid : grids_) {
+            grid.enforceRealizability();
+        }
+    }
 }
 
 // A new patch can straddle several old patches, or a feature can disappear
 // from several levels at once. Only regridding needs the recursive projection.
-template <typename I, int D>
-typename HydroImpl<I, D>::Modes HydroImpl<I, D>::sample(int level, Point x, bool finalProjection) const {
+template <typename I, int D, template <typename, int> class Model>
+typename HydroImpl<I, D, Model>::Modes HydroImpl<I, D, Model>::sample(int level, Point x, bool finalProjection) const {
     auto const [p, i] = exchange_.locate(layout_, level, x);
     auto const source = region(p).level;
-    Modes result;
+    Modes result{};
     if (source > level) {
         for (int c = 0; c < (1 << D); ++c) {
             auto const fine = sample(level + 1, childPoint(x, c), false);
@@ -191,8 +197,8 @@ typename HydroImpl<I, D>::Modes HydroImpl<I, D>::sample(int level, Point x, bool
     return result;
 }
 
-template <typename I, int D>
-void HydroImpl<I, D>::regrid(Layout const& layout) {
+template <typename I, int D, template <typename, int> class Model>
+void HydroImpl<I, D, Model>::regrid(Layout const& layout) {
     auto plan = planFor(layout);
     // Stage only the new solution. Release old RK storage before allocating
     // the new stages. Same-resolution transfers copy all modes exactly.
@@ -211,8 +217,8 @@ void HydroImpl<I, D>::regrid(Layout const& layout) {
     install(layout, std::move(plan), remapped);
 }
 
-template <typename I, int D>
-bool HydroImpl<I, D>::adapt(double threshold) {
+template <typename I, int D, template <typename, int> class Model>
+bool HydroImpl<I, D, Model>::adapt(double threshold) {
     if (levels_ == 0) {
         return false;
     }
@@ -274,8 +280,8 @@ bool HydroImpl<I, D>::adapt(double threshold) {
 // SSPRK(3,3) predictors of Hoang et al. (2019), eq. (3.3), M=2.
 // K0 and K1 include the donor's own dt. Match each *stage*, including
 // its quadratic term, rather than just its nominal time abscissa.
-template <typename I, int D>
-typename HydroImpl<I, D>::Prediction HydroImpl<I, D>::Stage::coarse(int level) const {
+template <typename I, int D, template <typename, int> class Model>
+typename HydroImpl<I, D, Model>::Prediction HydroImpl<I, D, Model>::Stage::coarse(int level) const {
     static_assert(RK::stageCount() == 3 && RK::a(2, 1) == 0.25);
     if (firstLevel < 0) {
         return {};
@@ -285,16 +291,16 @@ typename HydroImpl<I, D>::Prediction HydroImpl<I, D>::Stage::coarse(int level) c
     return (level < firstLevel ? second : first)[index];
 }
 
-template <typename I, int D>
-typename HydroImpl<I, D>::Prediction HydroImpl<I, D>::Stage::fine() const {
+template <typename I, int D, template <typename, int> class Model>
+typename HydroImpl<I, D, Model>::Prediction HydroImpl<I, D, Model>::Stage::fine() const {
     // When both levels start together the inverse stage scaling gives
     // U + 2 K0 and U + K1 on the coarse predictor's fine side.
     constexpr Prediction fromFine[] = {{}, {2, 0}, {0, 1}};
     return firstLevel < 0 ? Prediction{} : fromFine[index];
 }
 
-template <typename I, int D>
-auto HydroImpl<I, D>::predict(Cell cell, int field, Prediction weights) const {
+template <typename I, int D, template <typename, int> class Model>
+auto HydroImpl<I, D, Model>::predict(Cell cell, int field, Prediction weights) const {
     auto const [p, i] = cell;
     auto const& grid = grids_[p];
     if (weights.k0 == 0 && weights.k1 == 0) {
@@ -326,8 +332,8 @@ auto HydroImpl<I, D>::predict(Cell cell, int field, Prediction weights) const {
     }
 }
 
-template <typename I, int D>
-typename HydroImpl<I, D>::Fields HydroImpl<I, D>::padded(int p, Stage stage) const {
+template <typename I, int D, template <typename, int> class Model>
+typename HydroImpl<I, D, Model>::Fields HydroImpl<I, D, Model>::padded(int p, Stage stage) const {
     auto const& box = region(p).box;
     auto const global = box.pad(1);
     auto result = Grid::createSubgrid(global.volume());
@@ -371,8 +377,8 @@ typename HydroImpl<I, D>::Fields HydroImpl<I, D>::padded(int p, Stage stage) con
     return result;
 }
 
-template <typename I, int D>
-auto& HydroImpl<I, D>::limiterStorage(int p, int stage) {
+template <typename I, int D, template <typename, int> class Model>
+auto& HydroImpl<I, D, Model>::limiterStorage(int p, int stage) {
     if constexpr (kAder) {
         return grids_[p].spaceTime_;
     } else {
@@ -380,8 +386,8 @@ auto& HydroImpl<I, D>::limiterStorage(int p, int stage) {
     }
 }
 
-template <typename I, int D>
-void HydroImpl<I, D>::limit(int scratch, Stage stage, bool check) {
+template <typename I, int D, template <typename, int> class Model>
+void HydroImpl<I, D, Model>::limit(int scratch, Stage stage, bool check) {
     for (int p = 0; p < int(size()); ++p) {
         if (region(p).level >= stage.firstLevel) {
             grids_[p].limiterSums(
@@ -395,8 +401,8 @@ void HydroImpl<I, D>::limit(int scratch, Stage stage, bool check) {
     }
 }
 
-template <typename I, int D>
-void HydroImpl<I, D>::synchronizeTau(int p, Stage stage) {
+template <typename I, int D, template <typename, int> class Model>
+void HydroImpl<I, D, Model>::synchronizeTau(int p, Stage stage) requires(!isSrhd) {
     auto& grid = grids_[p];
     auto const& box = region(p).box;
     auto const padded = box.pad(1);
@@ -444,8 +450,8 @@ void HydroImpl<I, D>::synchronizeTau(int p, Stage stage) {
 
 // One Riemann solve per fine quadrature point. Both lifts use that same
 // flux, with the subface Jacobian on the coarse side and each cell's own h.
-template <typename I, int D>
-typename HydroImpl<I, D>::FaceFlux HydroImpl<I, D>::solve(
+template <typename I, int D, template <typename, int> class Model>
+typename HydroImpl<I, D, Model>::FaceFlux HydroImpl<I, D, Model>::solve(
     Interface const& face, Prediction coarse, Prediction fine) const
     requires(!kAder)
 {
@@ -496,8 +502,8 @@ typename HydroImpl<I, D>::FaceFlux HydroImpl<I, D>::solve(
 
 // A space-time face has time first, then all tangential axes in spatial order.
 // Only the coarse side is restricted to the fine space-time rectangle.
-template <typename I, int D>
-typename HydroImpl<I, D>::FaceFlux HydroImpl<I, D>::aderFlux(Interface const& face, int timeHalf) const
+template <typename I, int D, template <typename, int> class Model>
+typename HydroImpl<I, D, Model>::FaceFlux HydroImpl<I, D, Model>::aderFlux(Interface const& face, int timeHalf) const
     requires(kAder)
 {
     auto const trace = [&](Cell cell, int sign, bool coarse) {
@@ -531,8 +537,8 @@ typename HydroImpl<I, D>::FaceFlux HydroImpl<I, D>::aderFlux(Interface const& fa
     return result;
 }
 
-template <typename I, int D>
-void HydroImpl<I, D>::lift(
+template <typename I, int D, template <typename, int> class Model>
+void HydroImpl<I, D, Model>::lift(
     Interface const& face, int sign, FaceFlux const& flux, double dt, int stage) {
     Cell const cell = sign > 0 ? face.left : face.right;
     bool const coarse =
@@ -555,8 +561,8 @@ void HydroImpl<I, D>::lift(
     }
 }
 
-template <typename I, int D>
-void HydroImpl<I, D>::subcycleFlux(
+template <typename I, int D, template <typename, int> class Model>
+void HydroImpl<I, D, Model>::subcycleFlux(
     Interface const& face, FaceFlux& correction, double fineDt, Stage stage)
     requires(!kAder)
 {
@@ -602,8 +608,8 @@ void HydroImpl<I, D>::subcycleFlux(
     }
 }
 
-template <typename I, int D>
-void HydroImpl<I, D>::attempt(double dt, int coarsest, int finest) {
+template <typename I, int D, template <typename, int> class Model>
+void HydroImpl<I, D, Model>::attempt(double dt, int coarsest, int finest) {
     bool const local = finest > coarsest;
     auto const stepSize = [&](int level) { return local ? dt / (1 << (level - coarsest)) : dt; };
     // At fine tick i, level l starts iff 2^(finest-l) divides i.
@@ -685,14 +691,18 @@ void HydroImpl<I, D>::attempt(double dt, int coarsest, int finest) {
         limit(RK::stageCount() - 1, endpoint);
         for (int p = 0; p < int(size()); ++p) {
             if (region(p).level >= finish) {
-                synchronizeTau(p, endpoint);
+                if constexpr (isSrhd) {
+                    grids_[p].enforceRealizability();
+                } else {
+                    synchronizeTau(p, endpoint);
+                }
             }
         }
     }
 }
 
-template <typename I, int D>
-double HydroImpl<I, D>::advance(double time, double finalTime, TimeStepping stepping) {
+template <typename I, int D, template <typename, int> class Model>
+double HydroImpl<I, D, Model>::advance(double time, double finalTime, TimeStepping stepping) {
     int coarsest = levels_, finest = 0;
     for (auto const& patch : layout_) {
         coarsest = std::min(coarsest, patch.level);
@@ -762,6 +772,8 @@ double HydroImpl<I, D>::advance(double time, double finalTime, TimeStepping step
     throw std::runtime_error("AMR hydro time step stalled");
 }
 
+template class HydroImpl<Hydro::RK, 2, SRHDStateHLL>;
+template class HydroImpl<Hydro::RK, 2, SRHDStateHLLC>;
 template class HydroImpl<Hydro::RK>;
 template class HydroImpl<Ader>;
 template class HydroImpl<Hydro::RK, 3>;

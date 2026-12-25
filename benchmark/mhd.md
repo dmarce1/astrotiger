@@ -316,3 +316,114 @@ mode and CT's additional `ct_magnetic` data. Three archived GLM step-2 checkpoin
 from before the CT change also resumed with `--hydro.mhdCleaning=glm`.
 The maximum absolute difference from their original final coefficients
 was $3.34\times10^{-16}$ or less.
+
+## Adaptive magnetic fields
+
+The [patch solver](../src/amr_mhd.cpp) operates on the same periodic,
+2:1 balanced leaf layout and exchange plan as the hydro solver. Each
+internal face or coarse–fine subface has one HLLD or HLL flux. The coarse
+DG lift accumulates the mass-adjoint projections of the fine fluxes,
+including the subface Jacobians. All levels use one time step. The CFL
+estimate uses the smallest active cell and the maximum characteristic
+speed in each direction. Smooth waves use degree two and SSPRK(3,3).
+The degree-one vortex uses SSPRK(2,2), minmod slopes and a bilinear
+potential reconstructed from the vertex values to limit the in-plane
+field. Its magnetic approximation is consequently lower order.
+
+[Balsara (2001)](https://arxiv.org/abs/astro-ph/0112150) relates the
+electric fields on neighboring AMR levels to preserve magnetic flux.
+[Fragile et al. (2018)](https://arxiv.org/abs/1812.01701) use a vector
+potential on adaptive grids. The [compatible basis](../include/amr_potential.hpp)
+here uses tangential trace constraints at hanging edges and faces, following
+the high-order finite element construction of
+[Červený, Dobrev and Kolev (2019)](https://arxiv.org/abs/1905.04033).
+
+For order $N$, each antisymmetric potential component $A^{ij}$ has
+degree $N$ in directions $i,j$ with endpoint values and interior
+Legendre moments through degree $N-2$. In 3D the remaining direction
+has discontinuous degree $N-1$. The periodic field is
+
+$$
+B_i = \overline{B}_i + \sum_{j\ne i}\partial_j A^{ij},
+\qquad A^{ji}=-A^{ij},\qquad
+\partial_t A^{ij}=F_i(B_j)=v_i B_j-v_j B_i.
+$$
+
+The constant background carries the net flux. Commuting polynomial
+derivatives cancel in $\nabla\cdot B$ inside every cell. On an interface,
+the tangential potential determines $B_n$. On each half-face (2D) or
+quadrant (3D) the fine tangential trace equals the coarse polynomial
+evaluated on that subface. This enforces normal continuity pointwise.
+In 2D the out-of-plane $B_z$ uses the conservative DG update.
+
+Volume moments of the electric field come from the physical flux and
+face moments from the Riemann flux. A shared edge uses half the sum of
+the four numerical fluxes minus a quarter of the four incident physical
+fluxes, with oriented signs as in
+[Gardiner and Stone (2005)](https://arxiv.org/abs/astro-ph/0501557).
+When an edge is split, its fine segments contribute through their
+Legendre integrals on the parent edge. Every RK stage applies the same
+trace constraints to the electric field and updated potential. A rejected
+step restores both fluid modes and potential before halving the step.
+
+Refinement evaluates the parent potential on each child. Coarsening
+retains exterior endpoint data and combines interior moments by
+integration over children. After each remap the solver synchronizes the
+new traces and takes the curl. GLM transfers all nine fields with the
+ordinary conservative DG operators. The CT checkpoint carries the full
+potential and constant background. The magnetic modes in the Silo file
+are projections onto the smaller fluid space. Use the driver's full-field
+diagnostics to test CT.
+
+### Alfvén checks on mixed levels
+
+Run the following from the repository root after building the driver and
+tests. The first command also checks all eight periodic integrals, a
+refine–partially coarsen–coarsen round trip and a moving three-level octree.
+
+~~~sh
+APEX_DISABLE=1 ./build/mhd_tests --gtest_filter='AmrMHD.*'
+ctest --test-dir build -R '^Problems[.]AmrMhdRestart$' --output-on-failure
+for cleaning in ct glm; do
+  APEX_DISABLE=1 ./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+    --run.problem=alfven_wave --grid.cellsPerAxis=16 --amr.levels=1 \
+    --amr.regridInterval=4 --hydro.mhdCleaning=$cleaning --output.enabled=false
+done
+APEX_DISABLE=1 ./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+  --run.problem=alfven_wave_3d --grid.cellsPerAxis=8 --amr.levels=1 \
+  --amr.layout=octree --amr.blockSize=4 --output.enabled=false
+~~~
+
+The 2D convergence test refines $[0,1/2)^2$ by two, including periodic
+interfaces in both directions, and evolves for a quarter period.
+The driver and tests integrate absolute errors of cell averages with
+leaf volumes. The reference amplitudes include one $\mathrm{sinc}(\pi h)$
+factor per dimension. The wave column averages the momentum and field
+errors along $z$ in 2D or $(-1,-1,2)/\sqrt{6}$ in 3D. The transverse
+column independently tests $(B_y-B_x)/\sqrt{2}$, which uses the CT curl.
+Divergence is the maximum absolute modal coefficient in physical units.
+The jump is the maximum absolute difference between independent normal
+traces at face Lobatto points, using the mapped coordinates on coarse
+faces. These include both matched and nonconforming interfaces.
+
+| Base | Cells | Subfaces | Wave L1 | Transverse L1 | Density L1 | Max div B | Max normal jump |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 8² | 112 | 32 | 8.005e-5 | 6.132e-5 | 1.608e-4 | 5.55e-17 | 4.44e-16 |
+| 16² | 448 | 64 | 5.627e-6 | 3.759e-6 | 2.791e-5 | 5.55e-17 | 7.77e-16 |
+| 32² | 1,792 | 128 | 4.349e-7 | 2.115e-7 | 4.184e-6 | 5.55e-17 | 1.89e-15 |
+
+Full-period HLLD runs follow one crest on the x-axis. The default
+threshold of 0.08 is below the 0.1 wave amplitude. The 2D runs make
+five layout changes including initial refinement. The 3D case makes
+two. The last two columns give final values.
+
+| Base and treatment | Steps | Final subfaces | Wave L1 | Density L1 | Max div B | Max normal jump |
+|---|---:|---:|---:|---:|---:|---:|
+| 16² patch CT | 256 | 64 | 1.836e-5 | 1.794e-4 | 5.55e-17 | 6.66e-16 |
+| 16² patch GLM | 260 | 64 | 1.916e-5 | 1.942e-4 | 3.69e-3 | 6.53e-4 |
+| 8³ octree CT | 165 | 384 | 7.949e-4 | 7.223e-4 | 1.11e-15 | 7.77e-16 |
+
+The 2D CT run retains density error even when both magnetic constraints
+hold to roundoff. These runs use each method's CFL step and do not
+isolate individual contributions to that error. The 3D run uses a
+coarser base and a different refined volume fraction.

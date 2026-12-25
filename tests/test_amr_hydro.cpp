@@ -12,6 +12,7 @@
 
 #include "amr_hydro.hpp"
 #include "hydro_problems.hpp"
+#include "srhd_problems.hpp"
 
 namespace {
 
@@ -40,7 +41,7 @@ void checkConservation(auto const& mesh, std::array<double, 4> const& initial) {
     }
 }
 
-template <typename Mesh>
+template <typename Mesh, template <typename, int> class Model = EulerStateHLLC>
 void checkUniformParity() {
     char name[] = "amr_test";
     char mask[] = "--hpx:use-process-mask";
@@ -49,13 +50,20 @@ void checkUniformParity() {
     params.cfg = {"hpx.os_threads=1", "hpx.stacks.small_size=1048576"};
     auto const run = [](int, char**) {
         using Integrator = typename Mesh::Grid::RungeKutta;
-        HyperSubgrid<double, 2, 16, Mesh::order, Integrator, EulerStateHLLC, Degree::total,
-            void, TransverseShocks<2>, PeriodicDomain, true> reference;
-        reference.initialize(wave);
+        HyperSubgrid<double, 2, 16, Mesh::order, Integrator, Model, Degree::total,
+            void, TransverseShocks<2>, PeriodicDomain, !Mesh::isSrhd> reference;
+        auto const initial = [](auto const& x) {
+            if constexpr (Mesh::isSrhd) {
+                return problems::srhdSod(x);
+            } else {
+                return wave(x);
+            }
+        };
+        reference.initialize(initial);
         reference.applyLimiter();
         Mesh mesh(16, 0);
         mesh.reset(split());
-        mesh.initialize(wave);
+        mesh.initialize(initial);
         double time = 0;
         for (int step = 0; step < 3; ++step) {
             double const dt = reference.advanceHydro(time, 1);
@@ -68,7 +76,7 @@ void checkUniformParity() {
             forEach(box, [&](Point x) {
                 auto const i = box.flatten(x);
                 auto const j = Region<2>(16).flatten(x);
-                for (int f = 0; f < 5; ++f) {
+                for (int f = 0; f < Mesh::State::kFields; ++f) {
                     for (int m = 0; m < kModeSize<2, Mesh::order>; ++m) {
                         double const delta = mesh.state(p)[f][m][i] - reference.state()[f][m][j];
                         EXPECT_TRUE(std::isfinite(delta));
@@ -89,6 +97,32 @@ TEST(AmrHydro, RectanglesMatchUniformDgWithLimiterAndDualEnergy) {
 
 TEST(AmrHydro, AderRectanglesMatchUniformDgWithLimiterAndDualEnergy) {
     checkUniformParity<AderHydro>();
+}
+
+TEST(AmrHydro, RelativisticPatchesMatchUniformSod) {
+    checkUniformParity<amr::HydroImpl<Hydro::RK, 2, SRHDStateHLLC>, SRHDStateHLLC>();
+}
+
+template <template <typename, int> class Model>
+void checkRelativisticSod(TimeStepping stepping) {
+    amr::HydroImpl<Hydro::RK, 2, Model> mesh(32, 1, amr::LayoutMode::patch, 2);
+    mesh.initialize(problems::srhdSod);
+    auto const initial = mesh.totals();
+    ASSERT_TRUE(mesh.adapt(0.08));
+    EXPECT_GT(mesh.cells(), 32u * 32);
+    EXPECT_LT(mesh.cells(), 64u * 64);
+    double time = 0;
+    for (int step = 0; step < 4; ++step) {
+        time += mesh.advance(time, 1, stepping);
+    }
+    checkConservation(mesh, initial);
+    mesh.regrid({{0, Region<2>(32)}});
+    checkConservation(mesh, initial);
+}
+
+TEST(AmrHydro, RelativisticSodTransfersConserveMomentumMassAndEnergy) {
+    checkRelativisticSod<SRHDStateHLLC>(TimeStepping::synchronized);
+    checkRelativisticSod<SRHDStateHLL>(TimeStepping::subcycle);
 }
 
 TEST(AmrHydro, ConstantStateSurvivesPeriodicMortarsAndDerefinement) {

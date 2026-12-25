@@ -46,3 +46,21 @@ execute_process(COMMAND ${cmd} --run.configFile=run.ini ${resume}
 if(NOT status EQUAL 0 OR NOT log MATCHES "hydro[.]srhdSolver=hll[\r\n]" OR NOT log MATCHES "steps=2 ")
   message(FATAL_ERROR "SRHD HLLC to HLL restart failed\n${log}")
 endif()
+
+# Patch restarts must retain the relativistic fields, gamma and mesh.
+set(patch ${cmd} --run.configFile=run.ini --amr.levels=1 --grid.cellsPerAxis=32)
+execute_process(COMMAND ${patch} --checkpoint.interval=1
+  WORKING_DIRECTORY "${dir}" OUTPUT_VARIABLE log RESULT_VARIABLE status)
+if(NOT status EQUAL 0 OR NOT log MATCHES "finest_level=1" OR NOT log MATCHES "steps=1 ")
+  message(FATAL_ERROR "SRHD patch output failed\n${log}")
+endif()
+execute_process(COMMAND ${patch} ${resume} --hydro.srhdSolver=hllc
+  WORKING_DIRECTORY "${dir}" OUTPUT_VARIABLE log RESULT_VARIABLE status)
+if(NOT status EQUAL 0 OR NOT log MATCHES "steps=2 " OR NOT log MATCHES "hydro[.]srhdSolver=hllc")
+  message(FATAL_ERROR "SRHD patch HLL to HLLC restart failed\n${log}")
+endif()
+execute_process(COMMAND ${patch} ${resume} --hydro.gamma=1.5
+  WORKING_DIRECTORY "${dir}" ERROR_VARIABLE error RESULT_VARIABLE status)
+if(status EQUAL 0 OR NOT error MATCHES "Incompatible gamma")
+  message(FATAL_ERROR "Expected incompatible SRHD patch gamma\n${error}")
+endif()

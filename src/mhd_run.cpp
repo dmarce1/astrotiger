@@ -1,12 +1,17 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <limits>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
+#include <vector>
 
+#include "amr_io.hpp"
+#include "amr_mhd.hpp"
 #include "checkpoint.hpp"
 #include "hyper_subgrid.hpp"
 #include "mhd_problems.hpp"
@@ -16,6 +21,15 @@
 
 namespace problems {
 namespace {
+
+    template <typename State>
+    void checkConservation(auto const &start, auto const &end) {
+        for (int f = 0; f < State::kPsi; ++f) {
+            if (!(std::abs(end[f] - start[f]) <= 1e-10 * std::max(1.0, std::abs(start[f])))) {
+                throw std::runtime_error("MHD conservation failed for " + State::getFieldNames()[f]);
+            }
+        }
+    }
 
     template <int dimensions, Mesh mesh, bool smooth = false, typename Domain = PeriodicDomain>
     void evolveMHD(Run const &run, auto initial) {
@@ -69,12 +83,7 @@ namespace {
         }
         auto const end = totals();
         if constexpr (periodic) {
-            for (int f = 0; f < State::kPsi; ++f) {
-                if (!(std::abs(end[f] - start[f]) <= 1e-10 * std::max(1.0, std::abs(start[f])))) {
-                    throw std::runtime_error(
-                        "MHD conservation failed for " + State::getFieldNames()[f]);
-                }
-            }
+            checkConservation<State>(start, end);
         }
 
         // Centered divergence of cell means, with constant exterior data at outflow.
@@ -112,6 +121,116 @@ namespace {
         }
     }
 
+    template <int D, int order, bool smooth>
+    void evolvePatchMHD(Run const &run, auto initial, auto potential,
+        std::array<double, D> const &background) {
+        using State = MHDState<double, D>;
+        auto const &options = getOptions().amr;
+        auto const mode = options.layout == "octree" ? amr::LayoutMode::octree : amr::LayoutMode::patch;
+        // A three-tile buffer on a tiny 3D base would cover the entire mesh.
+        int const block = D == 3 && mode == amr::LayoutMode::patch && run.width < 16
+            ? 2 : options.blockSize;
+        amr::MHD<D, order> grid(run.width, options.levels, mode, block);
+        int step = 0, changes = 0;
+        double time = 0;
+        // Density and total energy are constant for a circular wave. Follow
+        // one crest along the x-axis to keep a localized moving fine patch.
+        auto const adapt = [&] {
+            if constexpr (!smooth) {
+                return grid.adapt(options.threshold);
+            }
+            if (grid.maxLevel() == 0) {
+                return false;
+            }
+            std::vector<std::vector<amr::PointD<D>>> tags(grid.maxLevel());
+            double const x = std::fmod(std::sqrt(double(D)) * time, 1.);
+            if (options.threshold <= 0.1) {
+                for (int level = 0; level < grid.maxLevel(); ++level) {
+                    amr::PointD<D> crest{};
+                    crest[0] = int(x * (run.width << level));
+                    tags[level].push_back(crest);
+                }
+            }
+            return grid.regrid(amr::makeLayout<D>(run.width, std::move(tags), mode, block));
+        };
+        if (run.restart.empty()) {
+            grid.initialize(initial, potential, background, !smooth);
+            while (changes < grid.maxLevel() && adapt()) {
+                ++changes;
+            }
+        } else {
+            grid.setLimited(!smooth);
+            auto const saved = amr::readCheckpoint(grid, run.restart, run.finalTime);
+            time = saved.time;
+            step = saved.cycle;
+        }
+
+        auto const start = grid.totals();
+        std::string const base(run.name);
+        if (run.output) {
+            amr::output(grid, base, step, time, !run.restart.empty());
+        }
+        while (time < run.finalTime) {
+            step = checkpoint::nextCycle(step);
+            double const dt = grid.advance(time, run.finalTime);
+            time = dt == run.finalTime - time ? run.finalTime : time + dt;
+            if (options.regridInterval && step % options.regridInterval == 0) {
+                changes += adapt();
+            }
+            if (run.output) {
+                if (run.checkpointInterval > 0 &&
+                    (step % run.checkpointInterval == 0 || time >= run.finalTime)) {
+                    amr::writeCheckpoint(
+                        grid, base + "." + std::to_string(step) + ".chk.h5", step, time);
+                }
+                if (time >= run.finalTime || (run.outputEvery && step % run.outputEvery == 0)) {
+                    amr::output(grid, base, step, time);
+                }
+            }
+        }
+        auto const end = grid.totals();
+        checkConservation<State>(start, end);
+
+        int finest = 0;
+        double minRho = std::numeric_limits<double>::max(), minP = minRho;
+        mhd::AlfvenError error{};
+        for (std::size_t p = 0; p < grid.size(); ++p) {
+            auto const &region = grid.region(p);
+            auto const &cells = grid.state(p);
+            finest = std::max(finest, region.level);
+            double const h = std::ldexp(1.0 / run.width, -region.level);
+            double const volume = D == 2 ? h * h : h * h * h;
+            forEach(region.box, [&](auto const &point) {
+                auto const i = region.box.flatten(point);
+                State u;
+                for (int f = 0; f < State::fieldCount(); ++f) {
+                    u[f] = cells[f][0][i];
+                }
+                minRho = std::min(minRho, u.getDensity());
+                minP = std::min(minP, u.getPressure());
+                if constexpr (smooth) {
+                    std::array<double, D> x;
+                    for (int d = 0; d < D; ++d) {
+                        x[d] = (point[d] + 0.5) * h;
+                    }
+                    auto const local = mhd::alfvenCellError(u, x, h, time);
+                    error.wave += volume * local.wave;
+                    error.density += volume * local.density;
+                }
+            });
+        }
+        std::printf("amr dimensions=%d layout=%s patches=%zu cells=%zu finest_level=%d "
+                    "layout_changes=%d stepping=synchronized coarse_fine_faces=%zu\n",
+            D, options.layout.c_str(), grid.size(), grid.cells(), finest, changes,
+            std::size_t(grid.coarseFineFaces()));
+        std::printf("steps=%d mass=%.15g energy=%.15g min_rho=%.10g min_p=%.10g "
+                    "divB_modal_max=%.10g Bn_jump_max=%.10g\n",
+            step, end[3], end[4], minRho, minP, grid.maxMagneticDivergence(), grid.maxNormalJump());
+        if constexpr (smooth) {
+            std::printf("wave_l1=%.10g rho_l1=%.10g\n", error.wave, error.density);
+        }
+    }
+
 }    // namespace
 
 void runMHD(Run const &run) {
@@ -122,12 +241,28 @@ void runMHD(Run const &run) {
     std::printf("mode=mhd hydro.gamma=%.12g solver=%s cleaning=%s\n", gamma,
         getOptions().hydro.mhdSolver == RiemannSolver::hlld ? "hlld" : "hll",
         getOptions().hydro.mhdCleaning == MhdCleaning::ct ? "ct" : "glm");
+    auto const &amr = getOptions().amr;
+    bool const adaptive = amr.levels > 0 || amr.layout == "octree";
+    auto const potential = [](auto const &x) { return mhd::alfvenPotential(x); };
     if (run.name == "brio_wu") {
         evolveMHD<1, kBrioWu, false, mhd::Outflow>(run, mhd::brioWu);
     } else if (run.name == "alfven_wave") {
-        evolveMHD<2, kAlfven, true>(run, [](auto const &x) { return mhd::alfvenWave(x); });
+        auto const initial = [](auto const &x) { return mhd::alfvenWave(x); };
+        if (adaptive) {
+            evolvePatchMHD<2, kAlfven.order, true>(run, initial, potential, mhd::alfvenBackground<2>);
+        } else {
+            evolveMHD<2, kAlfven, true>(run, initial);
+        }
+    } else if (run.name == "alfven_wave_3d") {
+        evolvePatchMHD<3, kAlfven3D.order, true>(run,
+            [](auto const &x) { return mhd::alfvenWave3D(x); }, potential, mhd::alfvenBackground<3>);
     } else if (run.name == "orszag_tang") {
-        evolveMHD<2, kOrszagTang>(run, mhd::orszagTang);
+        if (adaptive) {
+            evolvePatchMHD<2, kOrszagTang.order, false>(
+                run, mhd::orszagTang, mhd::orszagTangPotential, {});
+        } else {
+            evolveMHD<2, kOrszagTang>(run, mhd::orszagTang);
+        }
     } else {
         throw std::invalid_argument("No MHD initial data for " + std::string(run.name));
     }

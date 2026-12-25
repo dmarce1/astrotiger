@@ -124,7 +124,9 @@ static void evolvePatches(Run const &run, std::string const &base, auto initiali
     constexpr int D = Mesh::dimensions;
     auto const mode = options.layout == "octree" ? amr::LayoutMode::octree : amr::LayoutMode::patch;
     auto const& omega = getOptions().grid.omega;
-    Mesh grid(run.width, options.levels, mode, options.blockSize, omega);
+    // Two-cell clustering tiles keep the two buffered SRHD Sod fronts
+    // separate even on the 32² base grid used for the convergence study.
+    Mesh grid(run.width, options.levels, mode, Mesh::isSrhd ? 2 : options.blockSize, omega);
     if (omega.rotating()) {
         std::printf("grid.omega=(%.12g,%.12g,%.12g)\n", omega.x, omega.y, omega.z);
     }
@@ -217,10 +219,17 @@ void runHydro(Run const &run) {
             }
         };
         std::string const base = "srhd_" + std::string(run.name);
+        auto const evolve = [&]<template <typename, int> class Model>() {
+            if (getOptions().amr.levels > 0) {
+                evolvePatches<amr::HydroImpl<amr::Hydro::RK, 2, Model>>(run, base, initialize);
+            } else {
+                evolveHydro<Model>(run, base, initialize);
+            }
+        };
         if (run.srhdSolver == RiemannSolver::hllc) {
-            evolveHydro<SRHDStateHLLC>(run, base, initialize);
+            evolve.operator()<SRHDStateHLLC>();
         } else {
-            evolveHydro<SRHDStateHLL>(run, base, initialize);
+            evolve.operator()<SRHDStateHLL>();
         }
         return;
     }

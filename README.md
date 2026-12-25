@@ -402,7 +402,7 @@ change in gas energy with the Runge–Kutta integral of gravitational work.
 Use `--run.mode=srhd` with `sod`, `sedov` (or `blast`), `kelvin_helmholtz`
 or `gresho`. The same options work in a config file. Omitting the mode
 or specifying `--run.mode=newtonian` selects the original Euler solver.
-The SRHD driver uses the same 64² periodic mesh, third-order modal DG
+By default SRHD uses the same 64² periodic mesh, third-order modal DG
 and SSP Runge–Kutta integration. It evolves an ideal gas in flat spacetime
 with c = 1 and 1 < `--hydro.gamma` ≤ 2 (default 5/3). Gravity, radiation
 exchange and the Newtonian dual-energy switches do not enter this mode.
@@ -449,9 +449,10 @@ r dp/dr = ρh W² |v|² at ρ = 1.
 
 ### Ideal magnetohydrodynamics
 
-Choose an MHD problem directly. The grid width and order are fixed per
-example. All three components of velocity and magnetic field evolve even
-on the one-dimensional mesh.
+Choose an MHD problem directly. Uniform examples use a fixed width and
+order. Adaptive examples accept a base width and keep the problem order.
+All three components of velocity and magnetic field evolve even on the
+one-dimensional mesh.
 
 ```sh
 ./build/astrotiger --run.problem=brio_wu --output.interval=25
@@ -459,6 +460,27 @@ on the one-dimensional mesh.
 ./build/astrotiger --run.problem=orszag_tang --checkpoint.interval=50
 ./build/astrotiger --run.problem=orszag_tang --checkpoint.restart=orszag_tang.50.chk.h5
 ```
+
+The periodic Alfvén wave and Orszag–Tang vortex support patch AMR. For
+the 2D cases, select a positive level limit or the octree layout. The
+3D wave always uses the patch solver. All levels take the same RK step.
+Brio–Wu remains one-dimensional. MHD requires a stationary mesh and
+rejects ADER and level subcycling.
+
+```sh
+./build/astrotiger --run.problem=alfven_wave --grid.cellsPerAxis=16 \
+  --amr.levels=1 --amr.regridInterval=4 --output.enabled=false
+./build/astrotiger --run.problem=alfven_wave_3d --grid.cellsPerAxis=8 \
+  --amr.levels=1 --run.finalTime=0.02 --output.enabled=false
+```
+
+The wave has constant density and energy. To exercise moving interfaces
+the driver tags the intersection of one traveling crest with the x-axis
+when the threshold is at most its amplitude (0.1). Set
+`--amr.regridInterval=0` to freeze the initial layout. The vortex uses
+density and energy jumps. A small base or a broad set of tags can refine
+the entire domain. Check `coarse_fine_faces` for the number of active
+subfaces at the end.
 
 MHD defaults to [HLLD](https://doi.org/10.1016/j.jcp.2005.02.017), which
 resolves the contact and both Alfvén waves. Set `--hydro.mhdSolver=hll`
@@ -476,15 +498,20 @@ The [ideal-gas state](include/mhd_state.hpp) uses μ₀ = 1 and
 `hydro.gamma` > 1, defaulting to 2 for Brio–Wu and 5/3 otherwise.
 Brio–Wu uses constant extrapolation at both ends. The wave and vortex
 are periodic. The [driver](src/mhd_run.cpp) reports minima over cell
-means and the centered divergence of the cell-averaged magnetic field.
+means. Uniform runs include the centered divergence of the cell averages.
 That difference can be nonzero even with CT. `divB_modal_max` measures
 the largest absolute divergence coefficient of the actual polynomial.
-The Alfvén driver also reports the mean absolute errors in density
-and in the pair $(m_z,B_z)$ against exact cell averages.
+Patch runs also report `Bn_jump_max`, the maximum mismatch in the
+normal field across all faces, including coarse–fine interfaces.
+The Alfvén driver reports volume-weighted absolute errors against exact
+cell means in density and in one transverse momentum and field pair
+($(m_z,B_z)$ in 2D).
 
 Snapshots and checkpoints store `mx`, `my`, `mz`, `rho`, `E`, `Bx`, `By`,
-`Bz` and the cleaning scalar `psi` (zero with CT). CT checkpoints also
-store the full magnetic moments in `ct_magnetic`. Silo files contain
+`Bz` and the cleaning scalar `psi` (zero with CT). Uniform CT checkpoints also
+store the full magnetic moments in `ct_magnetic`. Patch CT checkpoints
+store `ct_potential` and `ct_background` with the hierarchy. Repeat
+the same grid and AMR options on restart. Silo files contain
 their projection onto the fluid modes. Use the same problem,
 gamma and divergence treatment on restart. Select `--hydro.mhdCleaning=glm`
 to read older GLM checkpoints. Both solvers read the same checkpoints. Repeat
@@ -562,6 +589,20 @@ square (Sod, Sedov, Kelvin–Helmholtz and Gresho) and the unit cube
 (`sod_3d`, `sedov_3d`). The 3D problems always use patches. In 2D, the
 default `--amr.levels=0 --amr.layout=patch` retains the uniform driver.
 
+Periodic relativistic Sod supports the patch layout and Runge–Kutta
+stepping with HLLC (default) or HLL. The example uses a 32² base mesh
+with one 2:1 refinement, so the smallest cell width is 1/64.
+
+```sh
+./build/astrotiger --run.problem=sod --run.mode=srhd --grid.cellsPerAxis=32 \
+  --amr.levels=1 --amr.layout=patch --run.finalTime=0.125 --output.enabled=false
+```
+
+The relativistic tagger uses the jumps in D and E − D and groups them in
+two-cell tiles so the initial buffer leaves coarse cells on this small mesh.
+See the [patch AMR Sod comparison](benchmark/srhd_sod/AMR.md) for the exact
+solution, repeated timings and matched-error and matched-time plots.
+
 These examples advance the same 3D Sedov explosion with clustered patches
 and with octree blocks. Both project unit explosion energy onto the eight
 central base cells. With a 20³ base mesh and one refinement the smallest
@@ -592,6 +633,8 @@ splits only the tagged central block in this example. A cell update counts
 one local timestep, including all its stages.
 
 - The default `patch` layout requires a base width divisible by four.
+  Relativistic Sod uses two-cell tiles, as does the 3D Alfvén wave for
+  base widths below 16.
   `octree` requires an even block size of at least two cells (default four)
   that divides the base width. Use `--amr.blockSize` only in octree mode.
   Sod requires a multiple of four in either layout to align the two
@@ -606,7 +649,7 @@ one local timestep, including all its stages.
 - `--amr.regridInterval` defaults to four completed steps. Zero freezes the
   initial layout. The runtime reports the final number of patches, active
   cells, finest occupied level and number of layout changes during the run.
-- Patches advance sequentially on one HPX locality. SRHD, MHD, Helmholtz,
+- Patches advance sequentially on one HPX locality. Other SRHD problems, Helmholtz,
   physical boundary problems, gravity, radiation and MMS retain their
   existing drivers. They reject AMR selection.
 
@@ -823,8 +866,10 @@ Hydro and MHD runs write `<prefix>.<cycle>.chk.h5` every 100 steps and at comple
 by default. Newtonian runs use `X` for Sod and the problem name otherwise.
 SRHD uses `srhd_<problem>` for snapshots and checkpoints. The conserved
 fields are `S_x`, `S_y`, `D` and `E_minus_D`. Resume with the same
-`--run.mode=srhd` and `--hydro.gamma`. The reader checks the `fluid_gamma`
-attribute and validates the relativistic state before accepting the restart.
+`--run.mode=srhd` and `--hydro.gamma`. The reader checks the stored gamma
+(`fluid_gamma` for uniform grids or `gamma` for patches) and validates the
+relativistic state before accepting the restart. Patch restarts also
+require the same base width, level limit and refinement parameters.
 HLL and HLLC share a checkpoint format. Restarts also default to HLLC.
 Set `--hydro.srhdSolver=hll` on restart to continue an HLL run with HLL.
 Use `--checkpoint.interval=0` to disable checkpoint writes. For example,
