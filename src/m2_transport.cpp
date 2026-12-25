@@ -296,6 +296,14 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
         for (std::size_t j = 0; j < u.size(); ++j) {
             change = std::max(change, std::abs(next[j] - state[j]));
         }
+        // A stiff diagonal can move a small shear by its entire magnitude
+        // within the absolute convergence tolerance. Close at least one
+        // updated iterate before using its increment as the stage rate.
+        bool const stiff = std::max(w, k) > 1;
+        if (iteration == 1 && stiff && change != 0) {
+            state = next;
+            continue;
+        }
         // Accept the already closed state, so unresolved angular states
         // cannot escape from a final iteration or modify the caller's gas.
         // A radiation-dominated blast can alternate between adjacent
@@ -307,7 +315,15 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
             (change <= roundoff &&
                 std::abs(heat - (available + work + (initial[0] - state[0]))) <= 1e-10 * heat)) {
             if (!updatedGas) {
-                evaluateRate(heat);
+                if (stiff) {
+                    // The implicit stage equation gives dt*S = U - predictor.
+                    // Re-evaluating S would amplify residuals by optical depth.
+                    for (std::size_t j = 0; j < u.size(); ++j) {
+                        result[j] = (state[j] - initial[j]) * radUnit / dt;
+                    }
+                } else {
+                    evaluateRate(heat);
+                }
                 return iteration;
             }
             // Difference before converting units. A round trip of an unchanged

@@ -7,6 +7,7 @@
 #include <string>
 #include <type_traits>
 
+#include "checkpoint.hpp"
 #include "hyper_subgrid.hpp"
 #include "mhd_problems.hpp"
 #include "options.hpp"
@@ -33,12 +34,9 @@ namespace {
                 grid.applyLimiter();
             }
         } else {
-            auto const saved = grid.readCheckpoint(run.restart);
+            auto const saved = grid.readCheckpoint(run.restart, run.finalTime);
             time = saved.time;
             step = saved.cycle;
-            if (time > run.finalTime) {
-                throw std::invalid_argument("Checkpoint time exceeds requested final time");
-            }
         }
 
         auto const &cells = grid.state();
@@ -56,8 +54,8 @@ namespace {
             grid.output(base, step, time, !run.restart.empty());
         }
         while (time < run.finalTime) {
+            step = checkpoint::nextCycle(step);
             time += grid.template advanceHydro<!smooth>(time, run.finalTime);
-            ++step;
             if (run.output) {
                 if (run.checkpointInterval > 0 &&
                     (step % run.checkpointInterval == 0 || time >= run.finalTime)) {

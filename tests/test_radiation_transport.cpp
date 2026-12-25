@@ -250,6 +250,18 @@ TEST(M2Transport, ZeroAndSubRoundoffDiagonalsReturnPhysicalRates) {
     EXPECT_EQ(radiation::m2StageRate(u, gas, rho, 1, {}, kGamma, 0.1, 1, true), M2{});
 }
 
+TEST(M2Transport, StiffStageDoesNotAmplifySubToleranceShear) {
+    constexpr double p = 1. / 1024, shear = 0x1p-51, chi = 0x1p27;
+    M2 const u{3 * p, 0, 0, 0, p, shear, 0, p, 0};
+    Gas const gas{0, 0, 0, heat};
+    for (double const ratio : {1., 4.}) {
+        auto const rate = radiation::m2StageRate(
+            u, gas, 1, 1, {0, chi, chi}, kGamma, 1, ratio, false);
+        EXPECT_NEAR(rate[5] / shear, -chi / (ratio + chi), 1e-14);
+        EXPECT_EQ(rate[0], 0.);
+    }
+}
+
 TEST(M2Transport, SlabRateSolvesTheCoupledImplicitStage) {
     constexpr double dt = 0.3, v = -0.025;
     Gas const gas{v, 0, 0, heat + 0.5 * v * v};

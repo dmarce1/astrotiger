@@ -44,6 +44,36 @@ TEST(SRHD, BoostedGasHasRelativisticFluxAndTransverseAcoustics) {
     globalOptions.hydro.gamma = saved;
 }
 
+TEST(SRHD, RecoveryIsIndependentOfConservedFieldScale) {
+    using V = std::experimental::fixed_size_simd<float, 3>;
+    V const scale([](auto i) { return i == 0 ? 0x1p-80f : i == 1 ? 1.f : 0x1p80f; });
+    auto const u = SRHDState<V, 1>::fromPrimitive(scale, {V(.25f)}, scale);
+    ASSERT_TRUE(u.sanityCheck());
+    EXPECT_TRUE(std::experimental::all_of(u.interior(u)));
+    auto const gas = u.primitive();
+    V const margin = u.margin() / scale;
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_NEAR(gas.pressure[i] / scale[i], 1.f, 2e-6f);
+        EXPECT_NEAR(gas.rho[i] / scale[i], 1.f, 2e-6f);
+        EXPECT_NEAR(gas.velocity[0][i], .25f, 2e-6f);
+        EXPECT_FLOAT_EQ(margin[i], margin[1]);
+    }
+}
+
+TEST(SRHD, HotGammaTwoGasHasFiniteAcousticBounds) {
+    double const saved = globalOptions.hydro.gamma;
+    globalOptions.hydro.gamma = 2;
+    auto const gas = Gas::fromPrimitive(1e-160, {0, 0}, 1);
+    auto const speeds = gas.eigenvalues(0);
+    using Single = SRHDState<float, 1>;
+    auto const single = Single::fromPrimitive(1e-20f, {0.f}, 1.f).eigenvalues(0);
+    globalOptions.hydro.gamma = saved;
+    EXPECT_DOUBLE_EQ(speeds.lower(), -1.);
+    EXPECT_DOUBLE_EQ(speeds.upper(), 1.);
+    EXPECT_FLOAT_EQ(single.lower(), -1.f);
+    EXPECT_FLOAT_EQ(single.upper(), 1.f);
+}
+
 TEST(SRHD, HlleUsesBothAcousticBoundsAndUpwindsSupersonicFlow) {
     using State = SRHDStateHLL<double, 2>;
     auto const left = State::fromPrimitive(1, {0, 0}, 1);

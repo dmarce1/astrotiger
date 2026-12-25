@@ -8,6 +8,7 @@
 #include <experimental/simd>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -288,13 +289,33 @@ public:
         checkpoint::transfer<true, dimensionCount, interiorWidth, modeCount, kSolverQuadrature,
             degree>(filename, cellWidth_, np1State_, State<Type>::getFieldNames(), {cycle, time});
     }
-    checkpoint::Step readCheckpoint(std::string const& filename) {
+    checkpoint::Step readCheckpoint(
+        std::string const& filename, std::optional<double> finalTime = std::nullopt) {
         // Stage into the existing step buffer so a failed read leaves the solution intact.
         auto const step = checkpoint::transfer<false, dimensionCount, interiorWidth, modeCount,
             kSolverQuadrature, degree>(filename, cellWidth_, nState_, State<Type>::getFieldNames());
+        if (finalTime && step.time > *finalTime) {
+            throw std::invalid_argument("Checkpoint time exceeds requested final time");
+        }
+        bool const advancing = finalTime && step.time < *finalTime;
+        if (advancing) {
+            checkpoint::nextCycle(step.cycle);
+        }
         enforceRealizability(nState_);
         if constexpr (requires { nState_.getTau(); }) {
             checkMeans(nState_);
+            // Raw file reads can round-trip an unlimited projection. Before
+            // resuming, validate the nodes used by the first CFL estimate.
+            if (advancing && kModeCount > 1) {
+                forEachSimd<Type>(kInterior, [&]<typename V>(auto const& point) {
+                    auto const nodes = volumeNodes<V>(readModes<V>(nState_, kInterior.flatten(point)));
+                    for (int q = 0; q < kNodeVolume; ++q) {
+                        if (!nodeState(nodes, q).sanityCheck()) {
+                            throw std::runtime_error("Inadmissible hydro node in " + filename);
+                        }
+                    }
+                });
+            }
         }
         np1State_.swap(nState_);
         if constexpr (kMHD) {
@@ -482,14 +503,20 @@ public:
     // beginStep() saved a common start state for every participating grid.
     // A bad mean cannot be repaired by shrinking nonconstant modes.
     Type advanceRadiation(Type time, Type dt, auto const &attempt, auto *...coupled) {
+        auto const restore = [&] {
+            np1State_ = nState_;
+            (coupled->prepareStage(0), ...);
+        };
         while (time + dt > time) {
             try {
                 attempt(dt);
                 return dt;
             } catch (InvalidMean const &) {
-                np1State_ = nState_;
-                (coupled->prepareStage(0), ...);
+                restore();
                 dt *= kHalf;
+            } catch (...) {
+                restore();
+                throw;
             }
         }
         throw std::runtime_error("Radiation time step stalled");

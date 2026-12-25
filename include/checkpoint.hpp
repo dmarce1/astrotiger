@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <iterator>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -22,6 +23,13 @@ struct Step {
     int cycle;
     double time;
 };
+
+inline int nextCycle(int cycle) {
+    if (cycle == std::numeric_limits<int>::max()) {
+        throw std::overflow_error("Checkpoint cycle limit reached");
+    }
+    return cycle + 1;
+}
 
 template <typename T>
 H5::PredType const& dataType() {

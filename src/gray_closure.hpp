@@ -5,11 +5,18 @@
 #include <cmath>
 #include <cstddef>
 #include <numbers>
+#include <stdexcept>
 
 #include "dg/dg_matrices.hpp"
 #include "m3_closure.hpp"
 
 namespace radiation::gray {
+
+// A smaller time step cannot move a weakly scattered beam farther
+// into the discrete angular grid.
+struct UnresolvedPolarPressure : std::domain_error {
+    using std::domain_error::domain_error;
+};
 
 FourthMoment fitM3(M3 const& u, bool interior, double roundoff);
 
