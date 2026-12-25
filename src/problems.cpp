@@ -24,7 +24,10 @@ namespace {
             throw std::invalid_argument(
                 "MMS requires grid.order 1-4 and grid.cellsPerAxis 8, 16 or 32");
         }
-        auto const result = solvers[run.order - 1](mms::Profile{}, mode, run.width, run.finalTime);
+        auto const integrator =
+            run.integrator == "ader" ? mms::Integrator::ader : mms::Integrator::rk;
+        auto const result =
+            solvers[run.order - 1](mms::Profile{}, mode, run.width, run.finalTime, integrator, 0.8);
         double error = 0, reference = 0;
         for (int f = 0; f < 9; ++f) {
             error = std::hypot(error, result.norms.l2[f]);
@@ -130,6 +133,15 @@ void list() {
 void run(Options const& options) {
     std::string name = options.run.problem;
     std::replace(name.begin(), name.end(), '-', '_');
+    bool const adaptive = options.amr.levels > 0;
+    bool const ader = options.hydro.integrator == "ader";
+    if (adaptive || (ader && name != "mms" && name != "mms_hydro")) {
+        if (options.hydro.eos != "ideal" || options.run.mode == "srhd" ||
+            (name != "sod" && name != "sedov" && name != "blast" &&
+                name != "kelvin_helmholtz" && name != "gresho")) {
+            throw std::invalid_argument("AMR and ADER require periodic Newtonian ideal gas hydro");
+        }
+    }
     if (options.hydro.eos == "helmholtz") {
 #ifndef ASTROTIGER_HELMHOLTZ
         throw std::invalid_argument("Helmholtz EOS disabled. Configure with ASTROTIGER_HELMHOLTZ=ON");
@@ -148,7 +160,10 @@ void run(Options const& options) {
     }
     bool const mmsAlias = name == "mms";
     if (mmsAlias) {
-        name += "_" + (options.run.mode.empty() ? std::string("coupled") : options.run.mode);
+        name += "_" + (options.run.mode.empty() ? std::string(ader ? "hydro" : "coupled") : options.run.mode);
+    }
+    if (ader && name.starts_with("mms_") && name != "mms_hydro") {
+        throw std::invalid_argument("MMS with ADER requires hydro mode");
     }
     if (name == "blast") {
         name = "sedov";
@@ -190,7 +205,7 @@ void run(Options const& options) {
             options.grid.cellsPerAxis ? options.grid.cellsPerAxis : p.mesh.width,
             options.grid.order ? options.grid.order : p.mesh.order, options.output.enabled,
             options.output.interval, options.checkpoint.restart, options.checkpoint.interval, srhd,
-            options.hydro.srhdSolver};
+            options.hydro.srhdSolver, options.hydro.integrator};
         if (!std::isfinite(request.finalTime) || request.finalTime <= 0 || request.order < 1 ||
             request.width < 1) {
             throw std::invalid_argument("Invalid end time, order or grid width");
@@ -202,7 +217,7 @@ void run(Options const& options) {
             throw std::invalid_argument(name + " requires order 1 and grid.cellsPerAxis " +
                 (periodic ? "4-128" : "at least 4"));
         }
-        if (!mms && !campaign && (request.width != p.mesh.width ||
+        if (!mms && !campaign && ((!adaptive && request.width != p.mesh.width) ||
                          (grayDG ? request.order > 4 : request.order != p.mesh.order))) {
             throw std::invalid_argument(name + " requires grid.cellsPerAxis=" +
                 std::to_string(p.mesh.width) + " and grid.order=" +
@@ -217,8 +232,8 @@ void run(Options const& options) {
             throw std::invalid_argument(
                 "--output.interval is supported for hydro and MHD snapshots only");
         }
-        std::printf("problem=%s final_time=%.12g width=%d order=%d\n", p.name, request.finalTime,
-            request.width, request.order);
+        std::printf("problem=%s final_time=%.12g width=%d order=%d integrator=%s\n", p.name,
+            request.finalTime, request.width, request.order, options.hydro.integrator.c_str());
         if (srhd) {
             std::printf("mode=srhd hydro.gamma=%.12g c=1 hydro.srhdSolver=%s\n",
                 options.hydro.gamma, request.srhdSolver == RiemannSolver::hllc ? "hllc" : "hll");

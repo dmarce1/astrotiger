@@ -112,7 +112,7 @@ with physical boundaries for Noh, Rayleigh–Taylor, Brio–Wu and Marshak.
 MMS accepts grid widths 8, 16 and 32 and orders 1–4. The DG drivers
 `gaussian_pulse_m2`, `gaussian_pulse_m3`, `radiation_m2` and `radiation_m3`
 accept `--grid.order=1` through `--grid.order=4` at their listed widths.
-`--run.problem=mms` defaults to coupled and accepts `--run.mode=hydro`,
+`--run.problem=mms` defaults to coupled with RK and hydro with ADER. It accepts `--run.mode=hydro`,
 `--run.mode=radiation` or `--run.mode=coupled`. The standalone `mms_convergence`
 and `radiation_diffusion` executables still run their full parameter sweeps.
 The [problem catalog](src/problems.cpp) contains the defaults and dispatches
@@ -551,6 +551,186 @@ absolute L2 differences of cell averages at radiation time t/R. For M1, M2 and M
 also include the effect of changing closure. The M1 pulse uses the
 [whole-cell M1 limiter](#whole-cell-m1-realizability). The linear P1
 reference retains its original transport scheme.
+
+## Patch-based AMR
+
+Use `--amr.levels=N` for up to N factor-of-two refinements on the periodic
+2D Newtonian ideal gas problems (Sod, Sedov, Kelvin–Helmholtz and Gresho). The default of zero retains the original uniform solver.
+For example, the following Sod run starts at 64² and allows local resolution
+up to 256². Use a separate directory for each run to keep output series apart.
+
+```sh
+APEX_DISABLE=1 ./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+  --run.problem=sod --grid.cellsPerAxis=64 --amr.levels=2 --amr.threshold=0.08 \
+  --amr.regridInterval=4 --output.interval=0 --run.finalTime=0.04
+```
+
+- The base width must be a positive multiple of four. The finest width must
+  be at most 32768 for the signed cell indices and padded array sizes.
+- The initial solution is projected on the base grid and then refined. This
+  preserves the deposited Sedov energy and its original physical footprint.
+- At each cell interface, take the larger of the relative density and total
+  energy jumps, with each jump divided by the larger adjacent mean.
+  A jump at least `--amr.threshold` (default 0.08) tags both sides. A jump
+  at least half this value retains existing refinement.
+- `--amr.regridInterval` defaults to four completed steps. Zero freezes the
+  initial layout. The runtime reports the final number of patches, active
+  cells, finest occupied level and number of layout changes during the run.
+- Patches advance sequentially on one HPX locality. Radiation and MMS
+  continue to use their existing uniform drivers.
+
+[Layout construction](include/amr_layout.hpp) groups tags into 4×4 cell
+tiles, expands by one tile in each direction with periodic wrap, and uses
+[Berger–Rigoutsos clustering](https://amrex-codes.github.io/amrex/docs_html/GridCreation.html)
+with a 70% target fill. Each coarser level includes the entire finer footprint
+and a buffer. Subtracting covered boxes leaves disjoint rectangular patches
+with 2:1 balance across faces and corners. Only active cells store conserved
+variables and either Runge–Kutta stages or the ADER predictor. A fine box
+can cross coarse patch boundaries.
+
+[Modal transfers](include/amr_transfer.hpp) evaluate the parent Legendre
+polynomial on child coordinates and use its mass-weighted adjoint for
+conservative restriction, following
+[Schaal et al. §§4.2–4.4](https://arxiv.org/pdf/1506.06140#page=8).
+The [exchange plan](include/amr_exchange.hpp) maps limiter neighbors onto
+equal cell volumes and includes corner donors for the dual-energy maximum.
+At each stage the solver limits the participating patches from the same snapshot.
+Each fine subface gets one HLLC flux per quadrature point. The two cells
+apply opposite lifts of that flux with the coarse subface area included in
+the projection, following the [DG mortar construction, Fig. 1](https://arxiv.org/pdf/2008.10593#page=6).
+Both sides use the same flux integral to conserve the interface update.
+
+### Temporal subcycling
+
+By default all patches take a common CFL step. Add `--amr.subcycle=true` to take
+two fine steps per parent step at each refinement. Only occupied levels
+count. For example, levels 0, 1 and 2 take 1, 2 and 4 steps per cycle.
+If just level 2 remains, each cycle takes one step. The CFL calculation
+samples the wave speeds at the start of a cycle and scales each patch's
+local time bound to the coarsest occupied level. The final cycle is shortened
+to reach the requested end time. A failed positivity check retries the entire
+cycle at half the step size, including the fine steps already taken.
+
+Regridding, output and checkpoints occur at synchronized cycle boundaries.
+The driver counts their intervals in cycles. For a two-level refinement,
+use `--amr.regridInterval=1` to check tags every four fine steps while all
+three levels are active. The reported `steps` includes the checkpoint cycle.
+`fine_steps` and `cell_updates` count accepted work since this invocation.
+
+For SSPRK(3,3), [Hoang et al., Eq. (3.3)](https://arxiv.org/pdf/1905.09705#page=8)
+predict the coarse state for each fine stage from the first two coarse
+increments. AstroTiger uses those weights for the limiter and the Riemann
+traces, and inverse stage scaling for the fine data needed by the coarse
+predictor. It limits predicted traces for positivity. Each mixed subface
+accumulates all modal fluxes from both fine steps with the RK weights.
+The coarse update replaces its provisional contributions with this integral
+before applying the final limiter. RK needs an extra rollback snapshot
+only for patches taking multiple steps.
+
+ADER follows the [space-time AMR approach of Zanotti, Fambri and Dumbser](https://arxiv.org/abs/1504.07458).
+A parent keeps its local prediction until both child steps finish.
+For synchronized stepping the [face projection](include/amr_transfer.hpp)
+bisects the tangential axis only. With subcycling it bisects time as well.
+At each space-time mortar the solver projects one HLLC flux, retains the
+time-average modes and adds the two opposite lifts to the pending solutions
+with the fine step duration. This directly sums both half-step contributions
+on the coarse side. The limiter and entropy update read the waiting
+parent's midpoint polynomial. ADER retains one original solution per patch
+for retry and reuses its prediction buffers after synchronization.
+
+The following commands compare the same spatial refinement settings.
+Both check tags every four fine steps while all three levels are active.
+
+```sh
+./build/astrotiger --run.problem=sod --hydro.integrator=ader --grid.cellsPerAxis=64 --amr.levels=2 \
+  --amr.regridInterval=4 --run.finalTime=0.024 --output.enabled=false
+./build/astrotiger --run.problem=sod --hydro.integrator=ader --grid.cellsPerAxis=64 --amr.levels=2 \
+  --amr.subcycle=true --amr.regridInterval=1 --run.finalTime=0.024 --output.enabled=false
+```
+
+## ADER-DG for Euler hydrodynamics
+
+The periodic ideal gas hydro drivers and the manufactured solution study accept
+`--hydro.integrator=ader`. The default is `--hydro.integrator=rk`. ADER selects hydro
+when the study mode is omitted and rejects radiation and coupled modes.
+
+```sh
+APEX_DISABLE=1 ./build/astrotiger --hydro.integrator=ader --hpx:use-process-mask
+APEX_DISABLE=1 ./build/mms_convergence --integrator=ader --mode=hydro --fields --check --hpx:use-process-mask > ader.csv
+```
+
+Use `Ader` as the integrator type of `HyperSubgrid` and call
+`grid.aderStep(dt)` once per step. For order `N`, `grid.beginStep()` returns
+a reference timestep of `dx / ((2N - 1) sum_d max |lambda_d|)` for ADER.
+Choose a [CFL factor](benchmark/hydro_comparison.md#timestep-selection)
+appropriate to the flow. Call `grid.applyLimiter()` after projection.
+The hydro study defaults to a factor of 0.8 and clips the last step to
+the time remaining.
+
+### Local space-time prediction
+
+[The predictor](include/ader.hpp) stores Legendre modes. Quadrature values
+are temporary and local to a SIMD pack. For 3D hydro the generated 4D
+kernels use coordinates `(time, x, y, z)` on the reference cube. At order
+four the default total-degree basis holds 35 space-time modes per field,
+evaluated at 625 Gauss–Lobatto points. Each space-time face has 20 modes
+and 125 such points. The 2D Sod run uses three axes including time.
+Both integrators initialize spatial modes by Gauss–Legendre projection.
+They use Gauss–Lobatto for evolution, including time in the ADER predictor.
+
+Let $\Pi$ denote quadrature projection onto the chosen space-time basis
+and $J$ the time integral from $-1$ to $\tau$ with the upwind DG initial
+condition. For homogeneous flow, start with $q^0=U^n$ and
+take $N-1$ Picard sweeps for degree $N-1$. With a prescribed source $S$,
+the initial guess also includes the projected source integral. Each sweep computes
+
+$$
+q^{k+1}=U^n+J\left[
+  \frac{\Delta t}{2}\Pi S
+  -\frac{\Delta t}{\Delta x}\sum_d
+    \partial_{\xi_d}\Pi F_d(q^k)
+\right].
+$$
+
+Each cell evaluates Euler fluxes at quadrature points, projects them,
+then differentiates the flux modes directly. No neighbor data enter this
+solve. For $j>0$, $J P_j=(P_{j+1}-P_{j-1})/(2j+1)$, and $J P_0=P_0+P_1$.
+When the next time mode is outside the space, replacing $P_{j+1}$ by
+$P_j$ preserves the endpoint at $+1$ and all moments through degree $j-1$.
+This implements the weak time equation without a dense matrix solve.
+The sweep count targets the discretization order and does not impose a
+nonlinear residual tolerance.
+
+### Conservative correction
+
+[The corrector](include/hyper_subgrid.hpp) combines the weak volume
+derivative with a single numerical flux per periodic interface. It
+evaluates both traces at the same space-time face nodes, solves the
+Riemann problem at each node, and projects the resulting flux. Keeping
+time degree zero integrates the flux over the step after multiplication
+by $\Delta t$. Both cells use that same flux with opposite signs. The
+limiter reuses the space-time storage after all faces have been updated.
+
+A bound using $|P_j|\leq 1$ first checks predicted density, total energy
+and entropy tracer. If inconclusive, the solver checks the space-time
+Bernstein coefficients. This covers intermediate nodes on the fine side
+of an AMR interface. It scales troubled predictions toward the original
+cell mean before evaluating fluxes. The spatial limiter then acts on
+the corrected modes.
+
+The method follows the local Picard predictor and one-step corrector in
+[Dumbser et al., equations 5 and 11](https://www.mdpi.com/2075-1680/7/3/63).
+The predictor check adapts the quadrature-based scaling in
+[Felton et al., Algorithm 1](https://arxiv.org/pdf/1806.06756#page=17) to
+the dual-energy positivity conditions.
+
+The patch solver and the uniform ADER driver use a hierarchical primitive
+moment limiter. Uniform RK retains the characteristic limiter. The smooth
+hydro MMS study runs without spatial limiting for both integrators.
+Standalone `mms_convergence` uses `--integrator=ader` for ADER, supports
+widths through 64 and requires distinct minimum and maximum widths for `--check`.
+See the [hydro benchmarks](benchmark/hydro_comparison.md) for the historical
+integrator comparison and its original run settings.
 
 ## Visualization and restart
 

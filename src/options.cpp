@@ -52,8 +52,17 @@ bool processOptions(int argc, char* argv[]) {
         ("initial.totalMass", withDefault(opts.initial.totalMass), "total mass in code units")
         ("initial.particleCount", withDefault(opts.initial.particleCount), "number of particles");
 
+    po::options_description amr("Adaptive mesh refinement");
+    amr.add_options()
+        ("amr.levels", withDefault(opts.amr.levels), "maximum number of 2:1 refinements")
+        ("amr.threshold", withDefault(opts.amr.threshold), "relative density or energy jump to refine")
+        ("amr.regridInterval", withDefault(opts.amr.regridInterval),
+            "synchronized steps between regrids (zero keeps the initial mesh)")
+        ("amr.subcycle", withDefault(opts.amr.subcycle), "take two fine steps per coarse step");
+
     po::options_description physics("Physics");
     physics.add_options()    //
+        ("hydro.integrator", withDefault(opts.hydro.integrator), "hydro time integrator (rk or ader)")
         ("hydro.eos", withDefault(opts.hydro.eos), "Newtonian equation of state (ideal or helmholtz)")
         ("hydro.abar", withDefault(opts.hydro.abar), "Helmholtz mean ion mass number")
         ("hydro.zbar", withDefault(opts.hydro.zbar), "Helmholtz mean ion charge")
@@ -89,7 +98,7 @@ bool processOptions(int argc, char* argv[]) {
             "checkpoint hydro/MHD every N steps and at completion (0 disables checkpoints)");
 
     po::options_description settings;
-    settings.add(run).add(grid).add(physics).add(output);
+    settings.add(run).add(grid).add(amr).add(physics).add(output);
     command.add(settings);
 
     // Explicit values stored first take precedence over the same keys in the file.
@@ -179,6 +188,16 @@ bool processOptions(int argc, char* argv[]) {
     if (!(dualEnergy.pressureSwitch >= 0 && dualEnergy.updateSwitch >= 0 &&
             std::isfinite(dualEnergy.pressureSwitch) && std::isfinite(dualEnergy.updateSwitch))) {
         throw std::invalid_argument("hydro.dualEnergy switches must be finite and nonnegative");
+    }
+    if (hydro.integrator != "rk" && hydro.integrator != "ader") {
+        throw std::invalid_argument("--hydro.integrator must be rk or ader");
+    }
+    if (opts.amr.levels < 0 || opts.amr.regridInterval < 0 ||
+        !(opts.amr.threshold > 0 && std::isfinite(opts.amr.threshold))) {
+        throw std::invalid_argument("Expected nonnegative AMR levels and interval, positive threshold");
+    }
+    if (opts.amr.subcycle && !opts.amr.levels) {
+        throw std::invalid_argument("--amr.subcycle requires --amr.levels > 0");
     }
     if (opts.checkpoint.interval < 0) {
         throw std::invalid_argument("--checkpoint.interval must be nonnegative");

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <experimental/simd>
 #include <limits>
+#include <numbers>
 #include <stdexcept>
 
 #include <gtest/gtest.h>
@@ -33,8 +34,19 @@ TEST(Mms, RejectsInvalidEndTimesBeforeMeasuringUnboundFields) {
     }
 }
 
-TEST(Mms, PeriodicProfileHasAnalyticSpaceTimeDerivatives) {
+TEST(Mms, RejectsInvalidCflAndUnsupportedAderModes) {
     mms::Profile const profile;
+    for (double const cfl : {0., -1., 1.1, std::numeric_limits<double>::quiet_NaN()}) {
+        EXPECT_THROW(mms::run<1>(profile, mms::Mode::hydro, 8, 0.05, mms::Integrator::rk, cfl),
+            std::invalid_argument);
+    }
+    for (auto const mode : {mms::Mode::radiation, mms::Mode::coupled}) {
+        EXPECT_THROW(mms::run<1>(profile, mode, 8, 0.05, mms::Integrator::ader),
+            std::invalid_argument);
+    }
+}
+
+void checkDerivatives(mms::Profile const& profile) {
     Point const point{0.13, 0.27, 0.45, 0.93};
     auto const center = sampleAt(profile, point, 0, 0);
     for (int d = 0; d < 4; ++d) {
@@ -54,6 +66,45 @@ TEST(Mms, PeriodicProfileHasAnalyticSpaceTimeDerivatives) {
     }
 }
 
+TEST(Mms, PeriodicProfileHasAnalyticSpaceTimeDerivatives) {
+    checkDerivatives(mms::Profile{});
+    checkDerivatives(mms::Profile{mms::Filter::wide});
+}
+
+TEST(Mms, WiderFilterAddsShortWavesAtFixedSpaceTimeVariance) {
+    struct Statistics {
+        mms::Fields mean{}, power{}, cosine{}, sine{};
+    };
+    auto const measure = [](mms::Profile const& profile) {
+        Statistics stats;
+        // This grid integrates products of any two retained harmonics exactly.
+        constexpr int count = 3 * 5 * 5 * 5;
+        for (int i = 0; i < count; ++i) {
+            double const x = (i % 5) / 5.;
+            double const y = (i / 5 % 5) / 5.;
+            double const z = (i / 25 % 5) / 5.;
+            double const t = (i / 125) / 3.;
+            auto const u = profile({x, y, z}, t).value;
+            for (size_t f = 0; f < u.size(); ++f) {
+                stats.mean[f] += u[f] / count;
+                stats.power[f] += u[f] * u[f] / count;
+                stats.cosine[f] += u[f] * std::cos(4 * std::numbers::pi * x) / count;
+                stats.sine[f] += u[f] * std::sin(4 * std::numbers::pi * x) / count;
+            }
+        }
+        return stats;
+    };
+    auto const original = measure(mms::Profile{});
+    auto const wide = measure(mms::Profile{mms::Filter::wide});
+    for (size_t f = 0; f < wide.mean.size(); ++f) {
+        SCOPED_TRACE(f);
+        EXPECT_NEAR(wide.mean[f], original.mean[f], 5e-15);
+        EXPECT_NEAR(wide.power[f], original.power[f], 5e-15);
+        EXPECT_LT(std::hypot(original.cosine[f], original.sine[f]), 1e-15);
+        EXPECT_GT(std::hypot(wide.cosine[f], wide.sine[f]), 1e-6);
+    }
+}
+
 // In the time direction the conserved state itself is the flux.
 mms::Fields spaceTimeFlux(mms::Sample const& sample, int const d, double& tauFlux) {
     auto const u = mms::conserved(sample);
@@ -69,8 +120,7 @@ mms::Fields spaceTimeFlux(mms::Sample const& sample, int const d, double& tauFlu
     return {g[0], g[1], g[2], g[3], g[4], r[0], r[1], r[2], r[3]};
 }
 
-TEST(Mms, ForcingMatchesEulerAndM1FluxDifferencesWithAndWithoutExchange) {
-    mms::Profile const profile;
+void checkForcing(mms::Profile const& profile) {
     for (Point const point : {Point{0, 0, 0, 0}, Point{0.13, 0.27, 0.45, 0.93},
              Point{0.64, 0.75, 0.51, 0.09}}) {
         SCOPED_TRACE(point[0]);
@@ -91,6 +141,11 @@ TEST(Mms, ForcingMatchesEulerAndM1FluxDifferencesWithAndWithoutExchange) {
         auto const forcing = mms::forcing(sample, false, &tauForcing);
         auto const coupled = mms::forcing(sample, true, &tauCoupled);
         auto const source = mms::exchange(mms::conserved(sample), &tau, &tauRate);
+        auto const gas = mms::hydroForcing(sample);
+        for (int f = 0; f < 5; ++f) {
+            EXPECT_DOUBLE_EQ(gas[f], forcing[f]);
+        }
+        EXPECT_DOUBLE_EQ(gas[5], tauForcing);
         EXPECT_NEAR(tauForcing, tauResidual, 2e-9);
         EXPECT_NEAR(tauCoupled + tauRate, tauForcing, 1e-14);
         for (size_t f = 0; f < residual.size(); ++f) {
@@ -99,6 +154,11 @@ TEST(Mms, ForcingMatchesEulerAndM1FluxDifferencesWithAndWithoutExchange) {
             EXPECT_NEAR(coupled[f] + source[f], forcing[f], 1e-14);
         }
     }
+}
+
+TEST(Mms, ForcingMatchesEulerAndM1FluxDifferencesWithAndWithoutExchange) {
+    checkForcing(mms::Profile{});
+    checkForcing(mms::Profile{mms::Filter::wide});
 }
 
 TEST(Mms, ImplicitStageSolvesTheManufacturedExchangeEquations) {

@@ -91,6 +91,7 @@ set(astrotiger_src
 )
 
 set(astrotiger_header
+   include/ader.hpp
    include/box.hpp
    include/checkpoint.hpp
    include/constants.hpp
@@ -171,6 +172,14 @@ target_compile_options(m1_theta_benchmark PRIVATE -ffp-contract=off)
 add_executable(dg_constants_benchmark EXCLUDE_FROM_ALL benchmark/dg_constants.cpp)
 target_link_libraries(dg_constants_benchmark PRIVATE dg_transforms)
 target_compile_options(dg_constants_benchmark PRIVATE -ffp-contract=off -ffunction-sections -fdata-sections)
+
+add_library(amr_hydro STATIC src/amr_hydro.cpp)
+target_link_libraries(amr_hydro PUBLIC dg_transforms HPX::hpx grid_io)
+target_compile_options(amr_hydro PRIVATE ${CXX_FLAGS}
+  $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+target_link_options(amr_hydro INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
+add_executable(amr_benchmark EXCLUDE_FROM_ALL benchmark/amr_benchmark.cpp src/util.cpp)
+target_link_libraries(amr_benchmark PRIVATE amr_hydro ${ASTROTIGER_STACKTRACE_LIBRARY})
 
 add_executable(subgrid_benchmark EXCLUDE_FROM_ALL benchmark/subgrid_benchmark.cpp src/util.cpp)
 target_compile_options(subgrid_benchmark PRIVATE ${CXX_FLAGS})
@@ -277,6 +286,10 @@ if(ASTROTIGER_BUILD_MMS)
     src/radiation.cpp src/random.cpp src/constants.cpp)
   target_link_libraries(mms_convergence PRIVATE mms_problem dg_transforms HPX::hpx
     grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
+  add_executable(hydro_benchmark EXCLUDE_FROM_ALL benchmark/hydro_benchmark.cpp
+    src/radiation.cpp src/random.cpp src/constants.cpp)
+  target_link_libraries(hydro_benchmark PRIVATE mms_problem dg_transforms HPX::hpx
+    grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
   foreach(order RANGE 1 4)
     add_library(mms_order_${order} OBJECT src/mms_run.cpp)
     target_compile_definitions(mms_order_${order} PRIVATE MMS_ORDER=${order})
@@ -291,6 +304,7 @@ endif()
 add_hpx_executable(
   astrotiger
   DEPENDENCIES
+    amr_hydro
     dg_transforms
     gravity
     grid_io
@@ -472,6 +486,24 @@ if(BUILD_TESTING)
   problem_test(InvalidRsla --run.problem=radiation_front --radiation.clightRsla=0.5)
   set_tests_properties(Problems.InvalidRsla PROPERTIES WILL_FAIL TRUE)
   problem_test(Diffusion --run.problem=radiation_diffusion)
+  problem_test(AmrSod --run.problem=sod --amr.levels=1 --run.finalTime=0.003 --amr.regridInterval=1)
+  set_tests_properties(Problems.AmrSod PROPERTIES PASS_REGULAR_EXPRESSION "finest_level=1")
+  problem_test(AmrSubcycle --run.problem=sod --amr.levels=2 --amr.subcycle=true --run.finalTime=0.003 --amr.regridInterval=1)
+  set_tests_properties(Problems.AmrSubcycle PROPERTIES PASS_REGULAR_EXPRESSION "stepping=subcycle")
+  problem_test(AmrSubcycleWithoutLevels --run.problem=sod --amr.subcycle=true)
+  set_tests_properties(Problems.AmrSubcycleWithoutLevels PROPERTIES WILL_FAIL TRUE)
+  problem_test(AmrBlast --run.problem=sedov --amr.levels=2 --grid.cellsPerAxis=32 --run.finalTime=0.0001)
+  problem_test(AderSod --run.problem=sod --hydro.integrator=ader --run.finalTime=0.003)
+  problem_test(AmrAder --run.problem=sod --hydro.integrator=ader --amr.levels=2 --run.finalTime=0.003)
+  problem_test(AmrAderSubcycle --run.problem=sod --hydro.integrator=ader --amr.levels=2 --amr.subcycle=true
+    --amr.regridInterval=1 --run.finalTime=0.003)
+  set_tests_properties(Problems.AmrAderSubcycle PROPERTIES PASS_REGULAR_EXPRESSION "stepping=subcycle")
+  problem_test(AderUnsupported --run.problem=radiation_front --hydro.integrator=ader)
+  problem_test(UnknownIntegrator --run.problem=sod --hydro.integrator=unknown)
+  set_tests_properties(Problems.AderUnsupported Problems.UnknownIntegrator PROPERTIES WILL_FAIL TRUE)
+  problem_test(AmrUnsupported --run.problem=radiation_front --amr.levels=1)
+  problem_test(AmrBadWidth --run.problem=sod --amr.levels=1 --grid.cellsPerAxis=33)
+  set_tests_properties(Problems.AmrUnsupported Problems.AmrBadWidth PROPERTIES WILL_FAIL TRUE)
   if(ASTROTIGER_BUILD_MMS)
     problem_test(Mms_coupled_rsla --run.problem=mms --run.mode=coupled --grid.order=2
       --grid.cellsPerAxis=8 --radiation.clightRsla=4)
@@ -517,6 +549,7 @@ if(BUILD_TESTING)
   endif()
   gtest_discover_tests(gravity_tests)
   add_executable(dg_tests
+    tests/test_amr_transfer.cpp
     tests/test_dg.cpp
     tests/test_dg_basis.cpp
     tests/test_dg_lobatto.cpp
@@ -527,6 +560,9 @@ if(BUILD_TESTING)
   )
   target_compile_options(dg_tests PRIVATE -ffp-contract=off)
   add_executable(astrotiger_tests
+    tests/test_amr_hydro.cpp
+    tests/test_amr_io.cpp
+    tests/test_amr_layout.cpp
     tests/test_box.cpp
     tests/test_indices.cpp
     tests/test_grid.cpp
@@ -551,6 +587,7 @@ if(BUILD_TESTING)
     src/m2_transport.cpp
     src/gaussian_pulse.cpp
     tests/test_subgrid.cpp
+    tests/test_ader.cpp
     tests/test_physics.cpp
     tests/test_options.cpp
     tests/test_opacities.cpp
@@ -559,7 +596,7 @@ if(BUILD_TESTING)
     src/random.cpp
     src/constants.cpp
   )
-  target_link_libraries(astrotiger_tests PRIVATE gravity HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
+  target_link_libraries(astrotiger_tests PRIVATE gravity amr_hydro HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
   if(ASTROTIGER_BUILD_MMS)
     target_sources(astrotiger_tests PRIVATE tests/test_mms.cpp tests/test_imex.cpp)
     target_link_libraries(astrotiger_tests PRIVATE mms_problem mms_order_1)
@@ -574,7 +611,16 @@ if(BUILD_TESTING)
       COMMAND mms_convergence --mode=coupled --order=1 --max-width=16 --check --hpx:use-process-mask)
     add_test(NAME Mms.SecondOrderRefinement
       COMMAND mms_convergence --order=2 --max-width=16 --check --hpx:use-process-mask)
+    add_test(NAME Mms.AderHydroRefinement
+      COMMAND mms_convergence --mode=hydro --integrator=ader --order=3 --max-width=16 --check --hpx:use-process-mask)
+    add_test(NAME Mms.WideHydroRefinement
+      COMMAND mms_convergence --mode=hydro --filter=wide --integrator=ader --order=2
+        --max-width=16 --check --hpx:use-process-mask)
+    add_test(NAME Mms.RejectSameWidths
+      COMMAND mms_convergence --min-width=16 --max-width=16 --check --hpx:use-process-mask)
+    set_tests_properties(Mms.RejectSameWidths PROPERTIES WILL_FAIL TRUE ENVIRONMENT "APEX_DISABLE=1")
     set_tests_properties(Mms.FirstOrderCoupledRefinement Mms.SecondOrderRefinement
+      Mms.AderHydroRefinement Mms.WideHydroRefinement
       PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   endif()
   add_executable(mhd_tests tests/test_mhd.cpp)

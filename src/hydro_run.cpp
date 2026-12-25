@@ -1,10 +1,14 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
 
+#include "ader.hpp"
+#include "amr_hydro.hpp"
+#include "amr_io.hpp"
 #include "checkpoint.hpp"
 #include "euler_state.hpp"
 #ifdef ASTROTIGER_HELMHOLTZ
@@ -13,6 +17,7 @@
 #include "hydro_boundary.hpp"
 #include "hydro_problems.hpp"
 #include "hyper_subgrid.hpp"
+#include "options.hpp"
 #include "problems.hpp"
 #include "runge_kutta.hpp"
 #include "srhd_problems.hpp"
@@ -21,11 +26,10 @@
 namespace problems {
 
 template <template <typename, int> typename State, typename Limiter = void,
-    typename Domain = PeriodicDomain>
+    typename Domain = PeriodicDomain, typename Integrator = RungeKutta<double, kHydro.order>::type>
 static void evolveHydro(Run const &run, std::string const &base, auto initialize, Domain domain = {}) {
     constexpr int width = kHydro.width;
-    using RK = RungeKutta<double, kHydro.order>::type;
-    HyperSubgrid<double, 2, width, kHydro.order, RK, State, Degree::total, Limiter,
+    HyperSubgrid<double, 2, width, kHydro.order, Integrator, State, Degree::total, Limiter,
         TransverseShocks<2>, Domain> grid;
     grid.domain = domain;
     int step = 0;
@@ -114,6 +118,67 @@ static void runHelmholtz(Run const &run) {
 }
 #endif
 
+template <typename Mesh>
+static void evolvePatches(Mesh &grid, Run const &run, std::string const &base, auto initialize) {
+    auto const &options = getOptions().amr;
+    auto const stepping = options.subcycle ? amr::TimeStepping::subcycle :
+                                             amr::TimeStepping::synchronized;
+    int step = 0, changes = 0;
+    size_t fineSteps = 0, updates = 0;
+    double time = 0;
+    if (run.restart.empty()) {
+        initialize(grid);
+        while (changes < grid.maxLevel() && grid.adapt(options.threshold)) {
+            ++changes;
+        }
+    } else {
+        auto const saved = amr::readCheckpoint(grid, run.restart);
+        time = saved.time;
+        step = saved.cycle;
+        if (time > run.finalTime) {
+            throw std::invalid_argument("Checkpoint time exceeds requested final time");
+        }
+    }
+    auto const initial = grid.totals();
+    if (run.output) {
+        amr::output(grid, base, step, time, !run.restart.empty());
+    }
+    while (time < run.finalTime) {
+        step = checkpoint::nextCycle(step);
+        double const dt = grid.advance(time, run.finalTime, stepping);
+        time = Mesh::Grid::stepEndTime(time, dt, run.finalTime);
+        fineSteps += grid.lastFineSteps();
+        updates += grid.lastCellUpdates();
+        if (options.regridInterval && step % options.regridInterval == 0) {
+            changes += grid.adapt(options.threshold);
+        }
+        if (run.output) {
+            if (run.checkpointInterval > 0 &&
+                (step % run.checkpointInterval == 0 || time >= run.finalTime)) {
+                amr::writeCheckpoint(grid, base + "." + std::to_string(step) + ".chk.h5", step, time);
+            }
+            if (time >= run.finalTime || (run.outputEvery && step % run.outputEvery == 0)) {
+                amr::output(grid, base, step, time);
+            }
+        }
+    }
+    auto const final = grid.totals();
+    for (size_t f = 0; f < initial.size(); ++f) {
+        if (!(std::abs(final[f] - initial[f]) <= 1e-10 * std::max(1.0, std::abs(initial[f])))) {
+            throw std::runtime_error("AMR momentum, mass or energy conservation failed");
+        }
+    }
+    int finest = 0;
+    for (size_t p = 0; p < grid.size(); ++p) {
+        finest = std::max(finest, grid.region(p).level);
+    }
+    std::printf("amr patches=%zu cells=%zu finest_level=%d layout_changes=%d "
+                "stepping=%s fine_steps=%zu cell_updates=%zu\n",
+        grid.size(), grid.cells(), finest, changes,
+        options.subcycle ? "subcycle" : "synchronized", fineSteps, updates);
+    std::printf("steps=%d mass=%.15g energy=%.15g\n", step, final[2], final[3]);
+}
+
 void runHydro(Run const &run) {
 #ifdef ASTROTIGER_HELMHOLTZ
     if (getOptions().hydro.eos == "helmholtz") {
@@ -155,9 +220,9 @@ void runHydro(Run const &run) {
             [](auto& grid) { grid.initialize([](auto const& x) { return rayleighTaylor(x); }); },
             HydroBoundary{.reflectY = true, .gravity = kRayleighTaylorGravity});
     }
-    evolveHydro<EulerStateHLLC>(run, run.name == "sod" ? "X" : run.name.data(), [&](auto &grid) {
+    auto const initialize = [&](auto &grid) {
         if (run.name == "sedov") {
-            grid.initialize([](auto const& x) { return sedov(x, kHydro.width); });
+            grid.initialize([&](auto const& x) { return sedov(x, run.width); });
         } else if (run.name == "kelvin_helmholtz") {
             grid.initialize(kelvinHelmholtz);
         } else if (run.name == "gresho") {
@@ -165,7 +230,21 @@ void runHydro(Run const &run) {
         } else {
             grid.initialize(initSodShockTube<double, 2>);
         }
-    });
+    };
+    std::string const base = run.name == "sod" ? "X" : run.name.data();
+    auto const integrate = [&]<typename Integrator>() {
+        if (getOptions().amr.levels > 0) {
+            amr::HydroImpl<Integrator> grid(run.width, getOptions().amr.levels);
+            evolvePatches(grid, run, base, initialize);
+        } else {
+            evolveHydro<EulerStateHLLC, void, PeriodicDomain, Integrator>(run, base, initialize);
+        }
+    };
+    if (run.integrator == "ader") {
+        integrate.operator()<Ader>();
+    } else {
+        integrate.operator()<amr::Hydro::RK>();
+    }
 }
 
 }    // namespace problems

@@ -35,6 +35,7 @@ struct Run {
     int checkpointInterval;
     bool srhd = false;
     RiemannSolver srhdSolver = kDefaultSrhdSolver;
+    std::string_view integrator = "rk";
 };
 
 bool isMHD(std::string name);

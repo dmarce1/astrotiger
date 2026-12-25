@@ -39,8 +39,9 @@ Fields conserved(Sample const& sample) {
     return {u[0] * u[1], u[0] * u[2], u[0] * u[3], u[0], u[4] + kinetic, u[5], u[6], u[7], u[8]};
 }
 
-Fields forcing(Sample const& sample, bool const coupled, double* tauSource,
-    double const radiationScale) {
+namespace {
+
+double gasResidual(Sample const& sample, auto& result) {
     auto const& u = sample.value;
     auto const& d = sample.derivative;
     auto const material = [&](int const field) {
@@ -49,15 +50,37 @@ Fields forcing(Sample const& sample, bool const coupled, double* tauSource,
 
     // Euler residual from the primitive material derivatives, with gamma = 5/3.
     double const divV = d[1][1] + d[2][2] + d[3][3];
-    Fields result{};
     result[3] = material(0) + u[0] * divV;
-    double thermal = material(4) + kGamma * u[4] * divV;
+    double const thermal = material(4) + kGamma * u[4] * divV;
     result[4] = thermal;
     for (int i = 0; i < 3; ++i) {
         double const v = u[1 + i];
         result[i] = v * result[3] + u[0] * material(1 + i) + (2.0 / 3.0) * d[1 + i][4];
         result[4] += v * (result[i] - 0.5 * v * result[3]);
     }
+
+    return thermal;
+}
+
+double tracerSource(double internal, double thermal) {
+    return std::pow(internal, 1 / kGamma - 1) * thermal / kGamma;
+}
+
+}    // namespace
+
+std::array<double, 6> hydroForcing(Sample const& sample) {
+    std::array<double, 6> result;
+    double const thermal = gasResidual(sample, result);
+    result[5] = tracerSource(sample.value[4], thermal);
+    return result;
+}
+
+Fields forcing(Sample const& sample, bool const coupled, double* tauSource,
+    double const radiationScale) {
+    auto const& u = sample.value;
+    auto const& d = sample.derivative;
+    Fields result{};
+    double thermal = gasResidual(sample, result);
 
     // Differentiate the M1 pressure P_ij = p delta_ij + F_i F_j / (E + p).
     double const energy = u[8];
@@ -106,7 +129,7 @@ Fields forcing(Sample const& sample, bool const coupled, double* tauSource,
         result[f] = d[0][f] + radiationScale * result[f];
     }
     if (tauSource) {
-        *tauSource = std::pow(u[4], 1 / kGamma - 1) * thermal / kGamma;
+        *tauSource = tracerSource(u[4], thermal);
     }
     return result;
 }
