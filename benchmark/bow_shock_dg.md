@@ -21,6 +21,10 @@ Each pair gives original HLLC first and HLLC with shock control second. The mesh
 
 The [49³ investigation](bow_shock_symmetry.md) traced the initial symmetry loss to the order of corner visits. The normal HLLC pressure-ratio switch then amplified small differences. The [corrected limiter](bow_shock_dg.cpp#L211-L240) searches [0, 1] independently for each failing corner, takes the smallest admissible bound from the 16-step searches and scales all slopes once. This leaves the mean unchanged. Both HLLC implementations are unchanged.
 
+These results used 16 bisections. The [late-time study](bow_shock_corner.md)
+subsequently refined the slope scale and updated the corner regression.
+Use the driver at `85827f0` to reproduce the original 16-step limiter.
+
 Relative mirror RMS compares each density with its two transverse reflections in the central 15° cone through r = 1.35 R. The table below gives **final** values for the seeded runs. The peaks above use samples every 0.25 flow times after initialization.
 
 | Cells | Original HLLC, previous limiter | Original HLLC, corrected | Shock control, previous limiter | Shock control, corrected |
