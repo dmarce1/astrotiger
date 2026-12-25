@@ -108,10 +108,10 @@ TEST(Euler, PressureAndUpdateSwitchesAreIndependent) {
     EXPECT_EQ(gas.synchronizedTau(20.0), 1.0);
 
     auto const saved = getOptions();
-    globalOptions.dualEnergyPressureSwitch = 0.5;
+    globalOptions.hydro.dualEnergy.pressureSwitch = 0.5;
     EXPECT_EQ(gas.getPressure(), Gas::kGammaMinusOne);
     EXPECT_NEAR(gas.synchronizedTau(4.0), std::pow(2.0, 0.6), 1e-15);
-    globalOptions.dualEnergyUpdateSwitch = 0.5;
+    globalOptions.hydro.dualEnergy.updateSwitch = 0.5;
     EXPECT_EQ(gas.synchronizedTau(4.0), 1.0);
     globalOptions = saved;
 }

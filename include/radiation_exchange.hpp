@@ -17,7 +17,8 @@ T radiationThermalEnergy(T const& energy, T const& kinetic, T const* tau, double
     using std::experimental::where;
     T internal = energy - kinetic;
     if (tau) {
-        auto const cold = internal < Scalar(getOptions().dualEnergyUpdateSwitch) * energy;
+        auto const cold =
+            internal < Scalar(getOptions().hydro.dualEnergy.updateSwitch) * energy;
         if (std::experimental::any_of(cold)) {
             T tracer(1);
             where(cold, tracer) = max(T(0), *tau);

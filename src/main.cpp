@@ -41,7 +41,7 @@ int hpx_main(int argc, char* argv[]) {
     try {
         if (processOptions(argc, argv)) {
             auto const& options = getOptions();
-            if (options.listProblems) {
+            if (options.run.listProblems) {
                 problems::list();
             } else {
                 enableFPE();

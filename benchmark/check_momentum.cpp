@@ -139,7 +139,7 @@ void oblique(Mesh &m, bool hllc) {
 }
 }    // namespace
 int main() {
-    globalOptions.dualEnergyPressureSwitch = 0;
+    globalOptions.hydro.dualEnergy.pressureSwitch = 0;
     std::cout << std::scientific << std::setprecision(6);
     Mesh small(4), large(8);
     capacityTest(small);

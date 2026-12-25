@@ -30,7 +30,7 @@ inline State mean(int phase, int cells) {
 struct PressureLimiter {
     static auto residual(auto const &u) {
         return u.energyResidual(1.0 / u.getDensity()) -
-            getOptions().dualEnergyPressureSwitch * u.getEnergy();
+            getOptions().hydro.dualEnergy.pressureSwitch * u.getEnergy();
     }
 
     static void checkMean(auto const &mean) {

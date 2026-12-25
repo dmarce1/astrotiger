@@ -16,11 +16,11 @@
 namespace problems {
 
 void runGravity(Options const& options) {
-    if (options.finalTime || !options.restart.empty() || options.outputEvery) {
+    if (options.run.finalTime || !options.checkpoint.restart.empty() || options.output.interval) {
         throw std::invalid_argument("Static gravity does not support time stepping or restart");
     }
     gravity::Options config;
-    std::string const mode = options.mode.empty() ? "multipole" : options.mode;
+    std::string const mode = options.run.mode.empty() ? "multipole" : options.run.mode;
     if (mode == "james") {
         config.boundary = gravity::Boundary::james;
     } else if (mode == "periodic") {
@@ -28,12 +28,12 @@ void runGravity(Options const& options) {
     } else if (mode != "multipole") {
         throw std::invalid_argument("Gravity mode must be multipole, james or periodic");
     }
-    config.order = options.order ? options.order : 2;
-    config.degree = options.multipoleDegree;
+    config.order = options.grid.order ? options.grid.order : 2;
+    config.degree = options.gravity.multipoleDegree;
     config.gravitationalConstant = getCodeConstants().g;
-    int const n = options.gridLength ? options.gridLength : 32;
-    double const length = options.gridScale;
-    double const mass = options.totalMass;
+    int const n = options.grid.cellsPerAxis ? options.grid.cellsPerAxis : 32;
+    double const length = options.grid.boxLength;
+    double const mass = options.initial.totalMass;
     if (!(mass > 0 && std::isfinite(mass)) || n < 4) {
         throw std::invalid_argument(
             "Gravity example needs positive mass and at least 4 cells per axis");
@@ -61,7 +61,7 @@ void runGravity(Options const& options) {
     each([&](std::size_t p, int i, int j, int k) { rho[p] = sample(i, j, k).density; });
     auto const result = solver.solve(rho);
     std::ofstream csv;
-    if (!options.noOutput) {
+    if (options.output.enabled) {
         csv.exceptions(std::ios::badbit | std::ios::failbit);
         csv.open("gravity_" + mode + ".csv");
         csv << std::setprecision(17) << "x,y,z,rho,phi,gx,gy,gz\n";
@@ -77,7 +77,7 @@ void runGravity(Options const& options) {
             eg += std::pow(g[d] - exact.acceleration[d], 2);
             ng += std::pow(exact.acceleration[d], 2);
         }
-        if (!options.noOutput) {
+        if (options.output.enabled) {
             csv << (i + 0.5) * h << ',' << (j + 0.5) * h << ',' << (k + 0.5) * h << ',' << rho[p]
                 << ',' << phi << ',' << g[0] << ',' << g[1] << ',' << g[2] << '\n';
         }

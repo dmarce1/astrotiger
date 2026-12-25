@@ -415,7 +415,7 @@ int main() {
         return 77;
     }
 #endif
-    globalOptions.dualEnergyPressureSwitch = 0;
+    globalOptions.hydro.dualEnergy.pressureSwitch = 0;
 #ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
     surfaceFluxes();
 #endif

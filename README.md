@@ -38,17 +38,36 @@ on the test executables. CTest turns off APEX profiling during tests.
 ## Selecting a problem
 
 ```sh
-./build/astrotiger --list-problems
-./build/astrotiger --problem=sedov
-./build/astrotiger --problem=kelvin_helmholtz --output-every=100
-./build/astrotiger --problem=gaussian_pulse --final-time=0.2
-./build/astrotiger --problem=mms --mode=coupled --order=3 --gridLength=16
+./build/astrotiger --run.listProblems
+./build/astrotiger --run.problem=sedov
+./build/astrotiger --run.problem=kelvin_helmholtz --output.interval=100
+./build/astrotiger --run.problem=gaussian_pulse --run.finalTime=0.2
+./build/astrotiger --run.problem=mms --run.mode=coupled --grid.order=3 --grid.cellsPerAxis=16
 ```
 
-The same options work in a file passed with `--configFile=run.ini`, one
-`key=value` per line. Command-line values take precedence. Problem names
-accept either underscores or hyphens. Omitting `--problem` runs Sod.
-`--final-time` overrides the end time. Use `--no-output` to skip solution
+Use `--help` for the grouped option list. Simulation settings use the same
+case-sensitive dotted names on the command line, in INI files and in C++
+(for example, `getOptions().hydro.dualEnergy.pressureSwitch`). Spell each key
+in full. Problem names accept either underscores or hyphens. Omitting
+`--run.problem` runs Sod.
+
+Pass an INI file with `--run.configFile=run.ini`. A section supplies the
+prefix for the keys below it. For example, this file runs Sedov to time
+0.02 with only the initial and final snapshots.
+
+```ini
+run.problem=sedov
+run.finalTime=0.02
+output.interval=0
+
+[hydro.dualEnergy]
+pressureSwitch=0.001
+updateSwitch=0.1
+```
+
+Explicit command-line settings override the file. For example,
+`./build/astrotiger --run.configFile=run.ini --run.finalTime=0.05`
+extends that run to 0.05. Use `--output.enabled=false` to skip solution
 files and checkpoints while retaining the printed diagnostics.
 
 | Problem | Grid | Order | End time | Output |
@@ -66,7 +85,7 @@ files and checkpoints while retaining the printed diagnostics.
 | `mms_hydro`, `mms_radiation`, `mms_coupled` | 16³ | 3 | 0.05 | Aggregate relative L2 error |
 
 The hydro runs write the initial and final state. Sod also writes every
-step by default. Set `--output-every=N` to change the step interval or
+step by default. Set `--output.interval=N` to change the step interval or
 use zero for endpoints only. Files use the canonical problem name except
 for the original Sod prefix. CSV columns `x,E,F` give cell centers and
 cell averages of radiation energy and flux. The time-dependent problems
@@ -74,32 +93,32 @@ use the unit interval in each direction and periodic boundaries except for Marsh
 
 Among the time-dependent problems, only MMS accepts alternative grid
 widths (8, 16, 32) and orders (1–4).
-`--problem=mms` defaults to coupled and accepts `--mode=hydro`,
-`--mode=radiation` or `--mode=coupled`. The standalone `mms_convergence`
+`--run.problem=mms` defaults to coupled and accepts `--run.mode=hydro`,
+`--run.mode=radiation` or `--run.mode=coupled`. The standalone `mms_convergence`
 and `radiation_diffusion` executables still run their full parameter sweeps.
 The [problem catalog](src/problems.cpp) contains the defaults and dispatches
 each request once, before the numerical loop.
 
 ### Newtonian gravity
 
-`--problem=gravity` solves a static 3-D problem on a uniform cube. The default
+`--run.problem=gravity` solves a static 3-D problem on a uniform cube. The default
 uses isolated multipole boundaries and a second-order stencil. The two
-isolated methods use the same interior solver. Each accepts `--order=2` or
-`--order=4` independently of the harmonic degree.
+isolated methods use the same interior solver. Each accepts `--grid.order=2` or
+`--grid.order=4` independently of the harmonic degree.
 
 ```sh
-./build/astrotiger --problem=gravity --mode=multipole --multipole-degree=8 --order=4 --gridLength=64
-./build/astrotiger --problem=gravity --mode=james --order=4 --gridLength=64
-./build/astrotiger --problem=gravity --mode=periodic --order=2 --gridLength=64
+./build/astrotiger --run.problem=gravity --run.mode=multipole --gravity.multipoleDegree=8 --grid.order=4 --grid.cellsPerAxis=64
+./build/astrotiger --run.problem=gravity --run.mode=james --grid.order=4 --grid.cellsPerAxis=64
+./build/astrotiger --run.problem=gravity --run.mode=periodic --grid.order=2 --grid.cellsPerAxis=64
 ```
 
-The driver uses `--gridScale` for box length and `--totalMass` for the mass
-in code units. Choose a power of two for `--gridLength` (at least 4).
+The driver uses `--grid.boxLength` for box length and `--initial.totalMass` for the mass
+in code units. Choose a power of two for `--grid.cellsPerAxis` (at least 4).
 Both isolated cases use a smooth, compact spherical density proportional
 to `(1 - r²/R²)^6` inside R = 3L/8. The periodic example uses an oblique
 cosine wave on a uniform background. Each prints the multigrid residuals
 and relative L2 errors in potential and acceleration against the analytic
-solution over the **whole cube**. `--no-output` skips the cell-centered
+solution over the **whole cube**. `--output.enabled=false` skips the cell-centered
 `gravity_<mode>.csv` with columns `x,y,z,rho,phi,gx,gy,gz`.
 
 To use the [gravity library](include/gravity.hpp) with a 3-D
@@ -166,7 +185,7 @@ Construct and destroy James solvers serially because FFTW planning uses
 The [gravity tests](tests/test_gravity.cpp) compare multipoles to a Legendre
 sum, James to independent infinite-lattice integrals, and both isolated
 methods to an off-center Gaussian. To reproduce the measured orders below,
-run the gravity driver at widths 32 and 64 with `--no-output` and compute
+run the gravity driver at widths 32 and 64 with `--output.enabled=false` and compute
 log₂(error₃₂/error₆₄) from its relative L2 errors. The isolated driver uses
 the centered sphere and the default degree 4.
 
@@ -210,7 +229,7 @@ The [single-core timings](benchmark/nodal_gravity.md#single-core-timings)
 separate hydro and gravity for each case. The [profile](benchmark/nodal_gravity_profile.md)
 shows the costs of scalar surface work, multigrid sweeps and James screening.
 
-The standalone `--problem=gravity` driver remains static. Set
+The standalone `--run.problem=gravity` driver remains static. Set
 `gravity::Options::symmetricCycles` to a positive count for a fixed symmetric
 V-cycle sequence with periodic or James boundaries. This replaces the adaptive
 cycle limit and checks the residual once at the end of each solve. Zero keeps
@@ -274,16 +293,16 @@ local polynomial. The viewer displays each coefficient separately.
 
 All hydro runs write `<prefix>.<cycle>.chk.h5` every 100 steps and at completion
 by default. The prefix is `X` for Sod and the problem name for other runs.
-Use `--checkpoint-interval=0` to disable checkpoint writes. For example,
+Use `--checkpoint.interval=0` to disable checkpoint writes. For example,
 run the following commands in a directory reserved for this simulation.
 
 ```sh
-APEX_DISABLE=1 ./build/astrotiger --checkpoint-interval=25 --hpx:bind=none
-APEX_DISABLE=1 ./build/astrotiger --restart=X.25.chk.h5 --hpx:bind=none
+APEX_DISABLE=1 ./build/astrotiger --checkpoint.interval=25 --hpx:bind=none
+APEX_DISABLE=1 ./build/astrotiger --checkpoint.restart=X.25.chk.h5 --hpx:bind=none
 ```
 
 For other hydro runs, repeat the original problem selection alongside the
-checkpoint path, for example `--problem=sedov --restart=sedov.100.chk.h5`.
+checkpoint path, for example `--run.problem=sedov --checkpoint.restart=sedov.100.chk.h5`.
 The file records the grid and fields but does not identify the initial condition.
 Restart resumes at the saved cycle and time without reinitializing or limiting
 the solution. It rewrites the snapshot at that cycle and replaces later entries
@@ -318,7 +337,7 @@ uses total-degree DG, matching time order, CFL factor 0.8 and no shock limiter.
 APEX_DISABLE=1 ./build/mms_convergence --fields --check --hpx:bind=none > mms.csv
 ```
 
-Use `--mode=hydro`, `--mode=radiation` or `--mode=coupled` and `--order=1`
+For `mms_convergence`, use `--mode=hydro`, `--mode=radiation` or `--mode=coupled` and `--order=1`
 through `--order=4` to select cases. Hydro and radiation share a single
 timestep set by the tighter CFL bound. The coupled study uses explicit
 transport and manufactured forcing, with implicit mixed-frame exchange.
@@ -434,12 +453,12 @@ recovers the same pressure from `tau` on either side and in the mixed cell.
 The fluxes are `tau * v` and `(eg + p) * v`. Write `r = eg - |m|²/(2 rho)`.
 The two existing switches control separate decisions.
 
-* `--dualEnergyPressureSwitch=0.001` selects `p = (gamma - 1) tau^gamma`
-  when `r <= dualEnergyPressureSwitch * eg`. Otherwise the pressure is
+* `--hydro.dualEnergy.pressureSwitch=0.001` selects `p = (gamma - 1) tau^gamma`
+  when `r <= hydro.dualEnergy.pressureSwitch * eg`. Otherwise the pressure is
   `(gamma - 1) r`. Fluxes, signal speeds and characteristic limiting use
   this same choice independently at each state.
-* `--dualEnergyUpdateSwitch=0.1` replaces the advected tracer with
-  `r^(1/gamma)` where `r > dualEnergyUpdateSwitch * Emax` at the end of
+* `--hydro.dualEnergy.updateSwitch=0.1` replaces the advected tracer with
+  `r^(1/gamma)` where `r > hydro.dualEnergy.updateSwitch * Emax` at the end of
   the full Runge–Kutta step. The DG solver uses the maximum of the local
   nodal energy and the cell means in the periodic `3^D` neighborhood,
   including the center, edges and corners. It projects the resulting nodal
@@ -542,9 +561,9 @@ prescribes stationary matter and linear emission.
 
 Pass `&tau` after `dt` for dual-energy exchange. As in OctoTiger's radiation
 step, the input uses `tau^gamma` when the thermal residual is below
-`dualEnergyUpdateSwitch * eg`. On return, the tracer is reset from the
+`hydro.dualEnergy.updateSwitch * eg`. On return, the tracer is reset from the
 updated thermal residual, using the solver's separately evolved heat when
-the residual falls below `dualEnergyPressureSwitch * eg`.
+the residual falls below `hydro.dualEnergy.pressureSwitch * eg`.
 
 The exchange holds density fixed. The implicit solve tracks thermal energy
 using `Δe = -ΔEr - ΔK`, where `K` is the gas kinetic energy density. This

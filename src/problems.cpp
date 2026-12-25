@@ -19,7 +19,8 @@ namespace {
     void runMms(Run const& run) {
         constexpr std::array solvers{&mms::run<1>, &mms::run<2>, &mms::run<3>, &mms::run<4>};
         if (run.order > 4 || (run.width != 8 && run.width != 16 && run.width != 32)) {
-            throw std::invalid_argument("MMS requires order 1-4 and gridLength 8, 16 or 32");
+            throw std::invalid_argument(
+                "MMS requires grid.order 1-4 and grid.cellsPerAxis 8, 16 or 32");
         }
         auto const result = solvers[run.order - 1](mms::Profile{}, mode, run.width, run.finalTime);
         double error = 0, reference = 0;
@@ -72,16 +73,17 @@ void list() {
 }
 
 void run(Options const& options) {
-    std::string name = options.problem;
+    std::string name = options.run.problem;
     std::replace(name.begin(), name.end(), '-', '_');
     if (name == "gravity") {
         runGravity(options);
         return;
     }
     if (name == "mms") {
-        name += "_" + (options.mode.empty() ? std::string("coupled") : options.mode);
-    } else if (!options.mode.empty()) {
-        throw std::invalid_argument("--mode requires --problem=mms or --problem=gravity");
+        name += "_" + (options.run.mode.empty() ? std::string("coupled") : options.run.mode);
+    } else if (!options.run.mode.empty()) {
+        throw std::invalid_argument(
+            "--run.mode requires --run.problem=mms or --run.problem=gravity");
     }
     if (name == "blast") {
         name = "sedov";
@@ -99,30 +101,31 @@ void run(Options const& options) {
         if (name != p.name) {
             continue;
         }
-        Run const request{p.name, options.finalTime ? options.finalTime : p.finalTime,
-            options.gridLength ? options.gridLength : p.mesh.width,
-            options.order ? options.order : p.mesh.order, !options.noOutput, options.outputEvery,
-            options.restart, options.checkpointInterval};
+        Run const request{p.name, options.run.finalTime ? options.run.finalTime : p.finalTime,
+            options.grid.cellsPerAxis ? options.grid.cellsPerAxis : p.mesh.width,
+            options.grid.order ? options.grid.order : p.mesh.order, options.output.enabled,
+            options.output.interval, options.checkpoint.restart, options.checkpoint.interval};
         if (!std::isfinite(request.finalTime) || request.finalTime <= 0 || request.order < 1 ||
             request.width < 1) {
             throw std::invalid_argument("Invalid end time, order or grid width");
         }
         if (!mms && (request.width != p.mesh.width || request.order != p.mesh.order)) {
-            throw std::invalid_argument(name + " requires gridLength=" +
-                std::to_string(p.mesh.width) + " and order=" + std::to_string(p.mesh.order));
+            throw std::invalid_argument(name + " requires grid.cellsPerAxis=" +
+                std::to_string(p.mesh.width) + " and grid.order=" + std::to_string(p.mesh.order));
         }
         if (p.solve != runHydro && !request.restart.empty()) {
-            throw std::invalid_argument("--restart is supported for hydro problems only");
+            throw std::invalid_argument(
+                "--checkpoint.restart is supported for hydro problems only");
         }
         if (p.solve != runHydro && request.outputEvery) {
-            throw std::invalid_argument("--output-every is supported for hydro snapshots only");
+            throw std::invalid_argument("--output.interval is supported for hydro snapshots only");
         }
         std::printf("problem=%s final_time=%.12g width=%d order=%d\n", p.name, request.finalTime,
             request.width, request.order);
         p.solve(request);
         return;
     }
-    throw std::invalid_argument("Unknown problem '" + name + "'. Use --list-problems");
+    throw std::invalid_argument("Unknown problem '" + name + "'. Use --run.listProblems");
 }
 
 }    // namespace problems

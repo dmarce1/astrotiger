@@ -539,7 +539,7 @@ int main(int argc, char **argv) try {
             !(mode == "spinwb" && rotating)))
         throw std::invalid_argument("Invalid arguments");
     // Use raw thermal pressure consistently in both the lift and the Riemann solver.
-    globalOptions.dualEnergyPressureSwitch = 0;
+    globalOptions.hydro.dualEnergy.pressureSwitch = 0;
     std::string const policy = argc >= 8 ? argv[7] : "positive";
     if (policy != "neighbor" && policy != "positive" && policy != "original" &&
         policy != "quadratic")

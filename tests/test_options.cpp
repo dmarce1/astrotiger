@@ -1,0 +1,50 @@
+#include <vector>
+
+#include <gtest/gtest.h>
+#include <hpx/modules/serialization.hpp>
+
+#include "options.hpp"
+
+TEST(Options, HpxRoundTrip) {
+    Options sent{};
+    sent.run = {.problem = "gravity",
+        .mode = "periodic",
+        .configFile = "input.ini",
+        .finalTime = 0.25,
+        .listProblems = true};
+    sent.grid = {.boxLength = 2, .cellsPerAxis = 32, .order = 4};
+    sent.initial = {.totalMass = 3, .particleCount = 256};
+    sent.hydro.gamma = 1.4;
+    sent.hydro.dualEnergy = {.pressureSwitch = 0.02, .updateSwitch = 0.3};
+    sent.gravity.multipoleDegree = 6;
+    sent.output = {.enabled = false, .interval = 5};
+    sent.checkpoint = {.restart = "state.h5", .interval = 20};
+
+    std::vector<char> buffer;
+    {
+        hpx::serialization::output_archive out(buffer);
+        out << sent;
+    }
+    Options received{};
+    hpx::serialization::input_archive in(buffer, buffer.size());
+    in >> received;
+
+    EXPECT_EQ(received.run.problem, sent.run.problem);
+    EXPECT_EQ(received.run.mode, sent.run.mode);
+    EXPECT_EQ(received.run.configFile, sent.run.configFile);
+    EXPECT_EQ(received.run.finalTime, sent.run.finalTime);
+    EXPECT_EQ(received.run.listProblems, sent.run.listProblems);
+    EXPECT_EQ(received.grid.boxLength, sent.grid.boxLength);
+    EXPECT_EQ(received.grid.cellsPerAxis, sent.grid.cellsPerAxis);
+    EXPECT_EQ(received.grid.order, sent.grid.order);
+    EXPECT_EQ(received.initial.totalMass, sent.initial.totalMass);
+    EXPECT_EQ(received.initial.particleCount, sent.initial.particleCount);
+    EXPECT_EQ(received.hydro.gamma, sent.hydro.gamma);
+    EXPECT_EQ(received.hydro.dualEnergy.pressureSwitch, sent.hydro.dualEnergy.pressureSwitch);
+    EXPECT_EQ(received.hydro.dualEnergy.updateSwitch, sent.hydro.dualEnergy.updateSwitch);
+    EXPECT_EQ(received.gravity.multipoleDegree, sent.gravity.multipoleDegree);
+    EXPECT_EQ(received.output.enabled, sent.output.enabled);
+    EXPECT_EQ(received.output.interval, sent.output.interval);
+    EXPECT_EQ(received.checkpoint.restart, sent.checkpoint.restart);
+    EXPECT_EQ(received.checkpoint.interval, sent.checkpoint.interval);
+}

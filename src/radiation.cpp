@@ -246,7 +246,7 @@ int solveImplicitRadiation(std::array<T, kDimensions + 1>& uR, std::array<T, kDi
     if (tau && dt != 0 && (opacity.kappa != 0 || opacity.chi != 0)) {
         T const kinetic = 0.5 / rho * (sqr(uG[0]) + sqr(uG[1]) + sqr(uG[2]));
         T const residual = uG[kDimensions] - kinetic;
-        if (residual >= getOptions().dualEnergyPressureSwitch * uG[kDimensions]) {
+        if (residual >= getOptions().hydro.dualEnergy.pressureSwitch * uG[kDimensions]) {
             thermal = residual;
         }
         *tau = std::pow(std::max(thermal, 0.0), 1 / gamma);

@@ -197,7 +197,7 @@ inline double minmod(double x, double dl, double dr) {
 }
 inline bool admissible(State const& u) {
     return u[3] > 0 && u[5] > 0 && u[4] > 0 &&
-        u.energyResidual(1 / u[3]) > getOptions().dualEnergyPressureSwitch * u[4];
+        u.energyResidual(1 / u[3]) > bowPressureSwitch(getOptions()) * u[4];
 }
 inline int limit(
     Poly& u, Column const& c, Layer const& l, std::array<int, 3> const& s, bool skipMinmod) {
@@ -215,7 +215,7 @@ inline int limit(
         Gas const v = evaluate(u, c, l, {a / gauss, b / gauss, V(side)});
         V const m2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
         auto const ok = v[3] > 0 && v[5] > 0 && v[4] > 0 &&
-            2 * (1 - getOptions().dualEnergyPressureSwitch) * v[4] * v[3] > m2;
+            2 * (1 - bowPressureSwitch(getOptions())) * v[4] * v[3] > m2;
         if (!sx::all_of(ok))
             for (int q = 0; q < 4; ++q)
                 if (!ok[q]) {
