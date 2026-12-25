@@ -1,0 +1,108 @@
+// The Timmes table is embedded once in dmarce1/helmholtz.
+#include <algorithm>
+#include <cfenv>
+#include <cmath>
+
+#include <helmholtz/device.hpp>
+#include <helmholtz/eos.hpp>
+
+#include "helmholtz_state.hpp"
+
+namespace stellar_eos {
+namespace {
+
+    // A short Newton iteration suffices in the smooth, weakly coupled regime.
+    // The separate ideal-particle and photon estimates only seed the iteration.
+    // Keep the library's bracket, Coulomb branch search and noise handling for
+    // difficult states. The answer must never depend on the previous cell.
+    bool solve(helmholtz::TableView const& table, double rho, double target,
+        helmholtz::Variable variable, double& t, helmholtz::Result& result) {
+        using namespace helmholtz;
+        auto const& h = getOptions().hydro;
+        constexpr double gasConstant = 8.314462618e7, radiationConstant = 7.5657e-15;
+        bool const energy = variable == Variable::energy;
+        double const specific = energy ? target : target / rho;
+        double const ideal =
+            specific * h.abar / ((energy ? 1.5 : 1.0) * gasConstant * (1 + h.zbar));
+        double const radiation =
+            std::sqrt(std::sqrt((energy ? rho * target : 3.0 * target) / radiationConstant));
+        t = std::min(ideal, radiation);
+        for (int i = 0; i < 8; ++i) {
+            if (evaluate(table, {t, rho, h.abar, h.zbar}, result) != Status::success ||
+                result.coulomb_suppressed || result.plasma_coupling >= 1) {
+                break;
+            }
+            auto const& q = energy ? result.total.energy : result.total.pressure;
+            if (!(q.d_temperature > 0)) {
+                break;
+            }
+            double const residual = q.value - target;
+            double const step = residual / q.d_temperature;
+            if (std::abs(residual) <= 1e-13 * target && std::abs(step) <= 1e-12 * t) {
+                return true;
+            }
+            t -= step;
+        }
+        return temperature(table, rho, target, {h.abar, h.zbar}, variable, Component::total, t) ==
+            Status::success &&
+            evaluate(table, {t, rho, h.abar, h.zbar}, result) == Status::success;
+    }
+
+    Thermal invert(double rho, double target, helmholtz::Variable variable) {
+        using namespace helmholtz;
+        if (!(rho > 0 && target > 0)) {
+            return {};
+        }
+        static Eos const eos;
+        static auto const table = eos.tableView();
+        auto const& h = getOptions().hydro;
+        // Trial temperatures, including the endpoints, can have invalid
+        // derivatives. Let the EOS report status and restore the caller's traps.
+        std::fenv_t env;
+        std::feholdexcept(&env);
+        double const density = rho * h.densityUnit;
+        double const energyUnit = h.velocityUnit * h.velocityUnit;
+        double const pressureUnit = h.densityUnit * energyUnit;
+        target *= variable == Variable::energy ? energyUnit : pressureUnit;
+        double t;
+        Result result;
+        Thermal gas{};
+        if (solve(table, density, target, variable, t, result) &&
+            validate(result, Component::total) == Status::success) {
+            gas = {result.total.pressure.value / pressureUnit,
+                result.response.newtonian_sound_speed / h.velocityUnit,
+                result.total.energy.value / energyUnit, t};
+            if (!(gas.pressure > 0 && gas.sound > 0 && gas.energy > 0 &&
+                    std::isfinite(gas.pressure) && std::isfinite(gas.sound) &&
+                    std::isfinite(gas.energy))) {
+                gas = {};
+            }
+        }
+        std::fesetenv(&env);
+        return gas;
+    }
+
+}    // namespace
+
+Thermal fromEnergy(double rho, double energy) {
+    // Adjacent lanes in planar and uniform flows often have identical inputs.
+    // Reuse an exact match only, including composition and both unit scales.
+    struct Last {
+        double rho, energy, abar, zbar, densityUnit, velocityUnit;
+        Thermal gas;
+    };
+    thread_local Last last{};
+    auto const& h = getOptions().hydro;
+    if (rho != last.rho || energy != last.energy || h.abar != last.abar || h.zbar != last.zbar ||
+        h.densityUnit != last.densityUnit || h.velocityUnit != last.velocityUnit) {
+        last = {rho, energy, h.abar, h.zbar, h.densityUnit, h.velocityUnit,
+            invert(rho, energy, helmholtz::Variable::energy)};
+    }
+    return last.gas;
+}
+
+Thermal fromPressure(double rho, double pressure) {
+    return invert(rho, pressure, helmholtz::Variable::pressure);
+}
+
+}    // namespace stellar_eos

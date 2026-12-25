@@ -103,6 +103,18 @@ void list() {
 void run(Options const& options) {
     std::string name = options.run.problem;
     std::replace(name.begin(), name.end(), '-', '_');
+    if (options.hydro.eos == "helmholtz") {
+#ifndef ASTROTIGER_HELMHOLTZ
+        throw std::invalid_argument("Helmholtz EOS disabled. Configure with ASTROTIGER_HELMHOLTZ=ON");
+#else
+        if ((!options.run.mode.empty() && options.run.mode != "newtonian") ||
+            (name != "sod" && name != "kelvin_helmholtz" && name != "gresho" &&
+                name != "sedov" && name != "blast")) {
+            throw std::invalid_argument(
+                "Helmholtz requires Newtonian sod, sedov, kelvin_helmholtz or gresho");
+        }
+#endif
+    }
     if (name == "gravity") {
         runGravity(options);
         return;
