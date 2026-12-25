@@ -241,6 +241,9 @@ inline int limit(
     }
     if (theta == 1)
         return 0;
+    // Add a small amount of damping only where corner limiting is active.
+    // This contraction vanishes at both endpoints and keeps the scale monotone.
+    theta -= (1. / 64) * theta * (1 - theta);
     // Reconstructing scaled slopes rounds differently from the line search.
     // Leave one increment inside the admissible interval.
     theta = std::max(0., theta - cornerIncrement);
@@ -260,8 +263,9 @@ void checkCorners() {
         u[3][5] = 1;
         auto const original = u;
         limit(u, Column{}, Layer{}, {}, true);
-        // One increment for the strict bound and one for reconstruction.
-        constexpr double scale = 0.5 - 2 * cornerIncrement;
+        // At half scale the extra contraction is 1/256 to double precision.
+        // The strict bound and reconstruction cost one increment each.
+        constexpr double scale = 0.5 - 1. / 256 - 2 * cornerIncrement;
         for (int m = 0; m < 4; ++m)
             if (u[m] != (m == 0 ? 1. : scale) * original[m])
                 throw std::runtime_error("incorrect reflected corner bound");
@@ -276,8 +280,19 @@ void checkCorners() {
         auto const mean = v[0];
         limit(v, Column{}, Layer{}, {}, true);
         State const corner = v[0] + sign * v[1];
-        if (v[0] != mean || !admissible(corner) || bound - corner[0] > 0x1p-33)
+        if (v[0] != mean || !admissible(corner) ||
+            std::abs(bound - corner[0] - 1. / 256) > 0x1p-33)
             throw std::runtime_error("incorrect near-threshold thermal corner");
+
+        // A barely failing tracer must approach its unlimited slope continuously.
+        Poly w{};
+        w[0][3] = w[0][4] = w[0][5] = 1;
+        w[1][5] = 1 + sign * 0x1p-32;
+        double const slope = w[1][5];
+        bool const changed = limit(w, Column{}, Layer{}, {}, true);
+        if (changed != (sign > 0) || w[1][5] >= 1 || 1 - w[1][5] > 0x1p-31 ||
+            (!changed && w[1][5] != slope))
+            throw std::runtime_error("discontinuous corner limiter activation");
     }
 }
 
