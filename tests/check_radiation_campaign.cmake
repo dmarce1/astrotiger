@@ -5,7 +5,7 @@ function(profile problem width time)
   set(path "${dir}/${problem}.csv")
   file(REMOVE "${path}")
   execute_process(COMMAND "${driver}" --hpx:threads=1 --hpx:bind=none
-    --run.problem=${problem} --grid.cellsPerAxis=${width} --run.finalTime=${time}
+    --run.problem=${problem} --grid.cellsPerAxis=${width} --run.finalTime=${time} ${ARGN}
     WORKING_DIRECTORY "${dir}" OUTPUT_VARIABLE log RESULT_VARIABLE status)
   if(NOT status EQUAL 0 OR NOT log MATCHES "steps=[1-9]")
     message(FATAL_ERROR "${problem} failed (${status})\n${log}")
@@ -30,6 +30,12 @@ foreach(model m1 m2)
     if((test STREQUAL "heating" AND NOT temp GREATER start) OR
        (test STREQUAL "cooling" AND NOT temp LESS start))
       message(FATAL_ERROR "Incorrect ${model} ${test} response, ${start} to ${temp}")
+    endif()
+    profile(ensman_${test}_${model} 40 6000 --hydro.dualEnergy.pressureSwitch=1)
+    list(GET first 7 switched)
+    list(GET first 12 initial)
+    if(NOT switched STREQUAL temp OR NOT initial STREQUAL start)
+      message(FATAL_ERROR "Pressure switch changed fixed-material ${model} ${test} temperatures")
     endif()
   endforeach()
   foreach(test subcritical supercritical)
