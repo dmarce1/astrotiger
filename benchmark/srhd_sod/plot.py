@@ -17,6 +17,7 @@ INK = "#162c43"
 MUTED = "#51697e"
 BLUE = "#1769ac"
 ORANGE = "#d85518"
+TEAL = "#00796b"
 
 
 def style():
@@ -29,6 +30,64 @@ def style():
     })
 
 
+def time_ratio(errors, times, field):
+    """Return the exact knots of the log-log ratio on the shared error interval."""
+    curves = {}
+    for solver in SOLVERS:
+        keys = [(n, solver) for n in reversed(WIDTHS)]
+        error = np.array([float(errors[key][field]) for key in keys])
+        time = np.array([times[key] for key in keys])
+        if not (np.all(error > 0) and np.all(np.diff(error) > 0) and np.all(time > 0)):
+            raise ValueError(f"Expected positive times and decreasing {field} under refinement")
+        curves[solver] = error, time
+
+    low = max(e[0] for e, _ in curves.values())
+    high = min(e[-1] for e, _ in curves.values())
+    if low >= high:
+        raise ValueError(f"No shared {field} interval")
+    knots = np.unique([e for errors_s, _ in curves.values() for e in errors_s if low <= e <= high])
+    log_times = {s: np.interp(np.log(knots), np.log(e), np.log(t)) for s, (e, t) in curves.items()}
+    return knots, np.exp(log_times["hllc"] - log_times["hll"])
+
+
+def plot_ratio(directory, errors, times):
+    fig, ax = plt.subplots(figsize=(11, 6.4))
+    fig.subplots_adjust(left=.104, right=.968, top=.81, bottom=.14)
+    fig.text(.048, .912, "Relativistic Sod shock tube", fontsize=21, weight="bold")
+    fig.text(.049, .855, f"Median wall time at equal L₁ error    ·    Log–log interpolation    ·    t = {TIME}",
+             color=MUTED, fontsize=11.5)
+    ax.set_xlabel("Target L₁ error", fontsize=12, labelpad=10)
+    ax.set_ylabel("Runtime ratio   HLLC / HLL", fontsize=12, labelpad=10)
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    xticks = [.004, .005, .006, .008, .010, .012, .015, .018]
+    yticks = [.80, .85, .90, .95, 1, 1.05, 1.10]
+    ax.set_xticks(xticks, [f"{x:.3f}" for x in xticks])
+    ax.set_yticks(yticks, [f"{y:.2f}" for y in yticks])
+    ax.minorticks_off()
+    ax.tick_params(pad=7)
+    ax.grid(axis="y", color="#dfe7ef", lw=.85)
+    ax.grid(axis="x", color="#eef2f6", lw=.7)
+    ax.axhline(1, color=MUTED, ls=(0, (4, 3)), lw=1.3)
+    ax.text(.98, 1, "Equal time", transform=ax.get_yaxis_transform(), ha="right", va="center",
+            color=MUTED, bbox={"facecolor": "white", "edgecolor": "none", "pad": 3})
+
+    for field, label, color, line, marker, index, dy in [
+        ("rho_L1", "Rest density  ρ", BLUE, "-", "o", -1, 15),
+        ("vx_L1", "Velocity  vₓ", TEAL, (0, (4, 2)), "s", -1, -19),
+        ("p_L1", "Pressure  p", ORANGE, "-", "D", 0, 14),
+    ]:
+        x, y = time_ratio(errors, times, field)
+        ax.plot(x, y, color=color, lw=2.5, ls=line, marker=marker, ms=6, markevery=[0, -1])
+        ax.annotate(f"{label}    {y.min():.3f}–{y.max():.3f}", (x[index], y[index]),
+                    xytext=(0, dy), textcoords="offset points", va="center",
+                    ha="left" if index == 0 else "right", color=color, weight="bold", fontsize=11.5,
+                    bbox={"facecolor": "white", "edgecolor": "none", "pad": 1})
+    ax.margins(x=.035, y=.13)
+    fig.savefig(directory / "runtime_ratio.png", dpi=180)
+    plt.close(fig)
+
+
 def plot_runtime(directory):
     groups = read_timings(directory / "timings.csv")
     times = {key: median(float(r["wall_s"]) for r in rows) for key, rows in groups.items()}
@@ -39,6 +98,7 @@ def plot_runtime(directory):
         raise ValueError("Expected one error row per timed solver and grid")
 
     style()
+    plot_ratio(directory, errors, times)
     fig, axes = plt.subplots(1, 3, sharex=True, sharey=True, figsize=(13, 5.5))
     fig.subplots_adjust(left=.081, right=.98, top=.718, bottom=.215, wspace=.115)
     fig.text(.04, .898, "Relativistic Sod shock tube", fontsize=21, weight="bold")
@@ -146,7 +206,7 @@ def plot(directory):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--runtime", action="store_true", help="read errors.csv and timings.csv")
+    parser.add_argument("--runtime", action="store_true", help="plot errors vs time and equal-error time ratios")
     args = parser.parse_args()
     if args.runtime:
         plot_runtime(args.directory)
