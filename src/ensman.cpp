@@ -20,6 +20,7 @@
 #include "options.hpp"
 #include "problems.hpp"
 #include "radiation.hpp"
+#include "radiation_problems.hpp"
 #include "radiation_state.hpp"
 #include "thermal_root.hpp"
 
@@ -207,6 +208,25 @@ namespace {
         return f;
     }
 
+    // No incident intensity at the exterior of a thermal sphere. A positive
+    // net flux alone still permits an inward hemisphere. Integrate the
+    // outgoing intensity for every flux component, in (H, P, Q, R) order.
+    template <int order>
+    Face vacuumFace(Moment const& u) {
+        Face f{};
+        if constexpr (order == 3) {
+            auto const flux = radiation::outgoingM3Slab(u.e, u.h, u.p, u.q, 1);
+            f.rad = {flux[0], flux[1], flux[2], flux[3]};
+        } else if constexpr (order == 2) {
+            auto const flux = radiation::outgoingM2Slab(u.e, u.h, u.p, 1);
+            f.rad = {flux[0], flux[1], flux[2]};
+        } else {
+            auto const flux = marshakFlux(u.m1(), 1, 0);
+            f.rad = {flux[1], flux[0], 0};
+        }
+        return f;
+    }
+
     Case select(std::string_view name) {
         name = name.substr(0, name.size() - 3);
         if (name == "ensman_heating") {
@@ -236,6 +256,7 @@ namespace {
         bool const shock = problem == Case::subcritical || problem == Case::supercritical;
         bool const moving = shock || problem == Case::blast;
         bool const bulb = problem == Case::equilibrium;
+        bool const thermal = problem == Case::heating || problem == Case::cooling;
         double const absorption = problem == Case::heating ? 1e-5 : (bulb ? 0 : 1e-7);
         Scale const scale(bulb);
         double const dx = length(problem) * scale.distance / n;
@@ -306,7 +327,7 @@ namespace {
                 ghost.gas[0] *= -1;
                 ghost.u.mirror();
                 left = face<order>(ghost, cells.front(), r, r, dx, true, true);
-            } else if (!bulb) {
+            } else if (problem == Case::blast) {
                 outer = cells.back();
                 // Extrapolate outward radiation. Mirror an inward flux so that
                 // the two states give zero net energy flux at the outer face.
@@ -318,8 +339,10 @@ namespace {
             for (int i = 0; i < n; ++i) {
                 auto& cell = cells[i];
                 auto& next = i + 1 < n ? cells[i + 1] : outer;
-                double const rr = close<order>(next);
-                Face const right = face<order>(cell, next, r, rr, dx, moving, shock);
+                bool const vacuum = thermal && i + 1 == n;
+                double const rr = vacuum ? 0 : close<order>(next);
+                Face const right = vacuum ? vacuumFace<order>(cell.u) :
+                    face<order>(cell, next, r, rr, dx, moving, shock);
                 double const a = area(i), b = area(i + 1);
                 double const weight = courant / volume(i);
                 // The nth angular moment has geometric source
@@ -416,6 +439,10 @@ namespace {
             residual, peak, cells[0].gas[1] / scale.density);
         if (bulb) {
             std::printf(" diffusion_mean_abs_E=%.9g", 3 * error / ipow(double(n), 3));
+        }
+        if (thermal) {
+            auto const& u = cells.back().u;
+            std::printf(" outer_flux_factor=%.9g", u.h / u.e);
         }
         std::puts("");
     }

@@ -93,7 +93,11 @@ are separate tests.
   3.16 × 10³⁶ to 10³⁸ erg/s. Cooling starts in approximate diffusion equilibrium
   at 10³⁸ erg/s and switches off. The absorption fractions are 10⁻⁵ and 10⁻⁷.
   A uniform source occupies the first shell. Matter exchanges heat without
-  recoil. Radiation exits at the outer face, which blocks inward energy flux.
+  recoil. At the outer face, M1, M2 and M3 integrate only outgoing directions
+  of the reconstructed intensity. The incident intensity is zero. Copying a
+  positive net flux can also copy a large incoming component. The diagnostic
+  `outer_flux_factor` is F/(cE) in the outermost shell, before splitting into
+  hemispheres.
 
 ### Moving material
 

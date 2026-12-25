@@ -46,6 +46,12 @@ foreach(model m1 m2 m3)
     if(NOT switched STREQUAL temp OR NOT initial STREQUAL start)
       message(FATAL_ERROR "Pressure switch changed fixed-material ${model} ${test} temperatures")
     endif()
+    # At the last shell center the visible sphere subtends mu >= 0.59.
+    # Allow numerical diffusion, but reject a trapped, nearly isotropic bath.
+    profile(ensman_${test}_${model} 80 50000)
+    if(NOT log MATCHES "outer_flux_factor=([-+0-9.eE]+)" OR CMAKE_MATCH_1 LESS 0.5)
+      message(FATAL_ERROR "Insufficient outward streaming in ${model} ${test}: ${log}")
+    endif()
   endforeach()
   foreach(test subcritical supercritical)
     profile(${test}_shock_${model} 32 0.05)
