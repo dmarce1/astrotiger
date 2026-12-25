@@ -303,7 +303,10 @@ on gas of density 1 below y = 1/2 and 2 above. The hydrostatic pressure is
 `p = 2.5 + ρ g_y (y − 1/2)`. The initial horizontal velocity vanishes and
 `v_y = 0.0025 (1 − cos(2πx)) (1 − cos(2πy))` seeds one wavelength.
 The x boundaries are periodic. The top and bottom are reflecting slip
-walls. The limiter continues the hydrostatic pressure gradient at each wall.
+walls. The limiter reflects each Legendre mode with the sign
+`(−1)^k`, where `k` is the power normal to the wall. Normal momentum
+gets a second sign reversal. The hydrostatic pressure gradient continues
+through the wall so that a stationary linear pressure profile stays in balance.
 
 Each stage adds `ρ g_y` to the vertical momentum derivative and `m_y g_y`
 to the gas energy derivative for every mode. This prescribed field requires
@@ -459,8 +462,9 @@ The custom HDF5 checkpoint stores a dataset per conserved field with shape
 `[mode, x, y, ...]`. Every mode uses the solver's native precision and cell
 order. Root attributes record the format version, field count, cell width,
 order, degree convention, quadrature rule, cycle and time. Restart requires
-matching metadata, field names, data types and dataset dimensions. Euler
-checkpoints from before the addition of `tau` lack this field and cannot
+matching metadata, field names, data types and dataset dimensions. The reader
+rejects nonfinite coefficients in any mode before replacing the current state.
+Euler checkpoints from before the addition of `tau` lack this field and cannot
 be restarted with the dual-energy solver. Checkpoints made with Gauss–Legendre
 transport also fail the quadrature check. The next step recomputes the CFL
 timestep and Runge–Kutta work arrays.
@@ -820,6 +824,9 @@ step, the input uses `tau^gamma` when the thermal residual is below
 `hydro.dualEnergy.updateSwitch * eg`. On return, the tracer is reset from the
 updated thermal residual, using the solver's separately evolved heat when
 the residual falls below `hydro.dualEnergy.pressureSwitch * eg`.
+A nonpositive residual always uses the input tracer or the evolved heat,
+even with both switches set to zero. This preserves thermal energy when
+the stored total energy rounds to the kinetic energy.
 
 The exchange holds density fixed. The implicit solve tracks thermal energy
 using `Δe = -R ΔEr - ΔK`, where `K` is the gas kinetic energy density. This
