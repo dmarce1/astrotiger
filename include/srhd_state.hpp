@@ -14,14 +14,22 @@
 #include "container_arithmetic.hpp"
 #include "eigenvalues.hpp"
 #include "options.hpp"
+#include "riemann_solver.hpp"
 
-template <typename T, int dimensions>
+template <typename T, int dimensions, RiemannSolver solver = RiemannSolver::hll>
 struct SRHDState : std::array<T, dimensions + 2> {
     static_assert(dimensions >= 1 && dimensions <= 3);
+    static_assert(solver == RiemannSolver::hll || solver == RiemannSolver::hllc);
     static constexpr bool kSRHD = true;
     static constexpr int kFields = dimensions + 2;
     using Scalar = typename ElementType<T>::type;
     using Speeds = Eigenvalues<T, kFields>;
+
+    SRHDState() = default;
+    // Initial data and checkpoints have identical conserved fields for both solvers.
+    template <RiemannSolver other>
+    SRHDState(SRHDState<T, dimensions, other> const &state)
+      : std::array<T, kFields>(state) {}
 
     static constexpr int fieldCount() {
         return kFields;
@@ -229,22 +237,98 @@ struct SRHDState : std::array<T, dimensions + 2> {
     friend SRHDState solveRiemannProblem(SRHDState const &left, SRHDState const &right, int dim) {
         using std::max;
         using std::min;
+        using std::experimental::all_of;
+        using std::experimental::where;
         auto const l = left.primitive();
         auto const r = right.primitive();
         auto const sl = left.eigenvalues(dim, l);
         auto const sr = right.eigenvalues(dim, r);
         T const lo = min(T(0), min(sl.lower(), sr.lower()));
         T const hi = max(T(0), max(sl.upper(), sr.upper()));
-        T const inverse = 1 / (hi - lo);
-        auto const fl = left.flux(dim, l.pressure, l.velocity[dim]);
-        auto const fr = right.flux(dim, r.pressure, r.velocity[dim]);
-        SRHDState result;
-        for (int f = 0; f < kFields; ++f) {
-            result[f] = (hi * fl[f] - lo * fr[f] + lo * hi * (right[f] - left[f])) * inverse;
+        T const vl = l.velocity[dim], vr = r.velocity[dim];
+        auto const hll = [&] {
+            T const inverse = 1 / (hi - lo);
+            auto const fl = left.flux(dim, l.pressure, vl);
+            auto const fr = right.flux(dim, r.pressure, vr);
+            SRHDState result;
+            for (int f = 0; f < kFields; ++f) {
+                result[f] = (hi * fl[f] - lo * fr[f] + lo * hi * (right[f] - left[f])) * inverse;
+            }
+            return result;
+        };
+        if constexpr (solver == RiemannSolver::hll) {
+            return hll();
+        } else {
+            using std::abs;
+            using std::sqrt;
+            if (all_of(lo == 0)) {
+                return left.flux(dim, l.pressure, vl);
+            }
+            if (all_of(hi == 0)) {
+                return right.flux(dim, r.pressure, vr);
+            }
+
+            // Mignone & Bodo (2005), (16)-(18). Equate the two expressions
+            // p* = p + q (s-v)/(1-lambda s), q = (E+p)(lambda-v), E = e+D.
+            // This gives a s^2 - b s + c = 0 without forming an HLL state.
+            T const ql = (left.getDensity() + left.getEnergy() + l.pressure) * (lo - vl);
+            T const qr = (right.getDensity() + right.getEnergy() + r.pressure) * (hi - vr);
+            T const dp = l.pressure - r.pressure;
+            T const a = lo * qr - hi * ql + lo * hi * dp;
+            T b = qr * (1 + lo * vr) - ql * (1 + hi * vl) + (lo + hi) * dp;
+            T const c = qr * vr - ql * vl + dp;
+
+            // Normalize before squaring. The rationalized physical root also
+            // covers a = 0. Keep inactive SIMD lanes safe under FPE traps.
+            auto const inside = lo < 0 && hi > 0 && b > 0;
+            where(!inside, b) = 1;
+            T inverse = 1 / b;
+            where(!inside, inverse) = 0;
+            T const cn = c * inverse;
+            T const disc = 1 - 4 * (a * inverse) * cn;
+            T s = 2 * cn / (1 + sqrt(max(T(0), disc)));
+            auto const valid = inside && disc >= 0 && lo < s && s < hi && abs(s) < 1;
+            where(!valid, s) = 0;
+
+            // Only the star on the upwind side of the contact is needed.
+            auto const select = [&](T x, T const &y) {
+                where(s < 0, x) = y;
+                return x;
+            };
+            T const wave = select(lo, hi);
+            T const v = select(vl, vr);
+            T const p = select(l.pressure, r.pressure);
+            T const change = select(ql, qr) * ((s - v) / (1 - wave * s));
+            T const pStar = p + change;
+            T width = wave - s;
+            where(!valid, width) = 1;
+            T const invWidth = 1 / width;
+            T const weight = (wave - v) * invWidth;
+            SRHDState star;
+            for (int f = 0; f < kFields; ++f) {
+                star[f] = weight * select(left[f], right[f]);
+            }
+            star[dim] += change * invWidth;
+            // Subtract the mass jump from the total energy jump analytically.
+            star.back() += (s * change + p * (s - v)) * invWidth;
+
+            // pStar is an auxiliary flux variable and can be negative in
+            // expansions. Test the conserved star instead (section 3.1.2).
+            auto const useStar = valid && star.realizable();
+            auto result = star.flux(dim, pStar, s);
+            if (!all_of(useStar)) {
+                auto const fallback = hll();
+                for (int f = 0; f < kFields; ++f) {
+                    where(!useStar, result[f]) = fallback[f];
+                }
+            }
+            return result;
         }
-        return result;
     }
 };
 
+template <typename T, int dimensions, RiemannSolver solver>
+struct CanDoArithmetic<SRHDState<T, dimensions, solver>> : std::true_type {};
+
 template <typename T, int dimensions>
-struct CanDoArithmetic<SRHDState<T, dimensions>> : std::true_type {};
+using SRHDStateHLLC = SRHDState<T, dimensions, RiemannSolver::hllc>;

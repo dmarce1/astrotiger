@@ -12,6 +12,8 @@
 #include <cstddef>
 #include <string>
 
+#include "riemann_solver.hpp"
+
 // Member paths match the public command-line and INI keys.
 struct Options {
     struct Run {
@@ -35,6 +37,7 @@ struct Options {
 
     struct Hydro {
         double gamma = 5.0 / 3.0;
+        RiemannSolver srhdSolver = RiemannSolver::hll;
         struct DualEnergy {
             double pressureSwitch = 0.001;
             double updateSwitch = 0.1;
@@ -63,7 +66,8 @@ struct Options {
         ar & run.problem & run.mode & run.configFile & run.finalTime & run.listProblems;
         ar & grid.boxLength & grid.cellsPerAxis & grid.order;
         ar & initial.totalMass & initial.particleCount;
-        ar & hydro.gamma & hydro.dualEnergy.pressureSwitch & hydro.dualEnergy.updateSwitch;
+        ar & hydro.gamma & hydro.srhdSolver & hydro.dualEnergy.pressureSwitch &
+            hydro.dualEnergy.updateSwitch;
         ar & radiation.clightRsla & gravity.multipoleDegree;
         ar & output.enabled & output.interval;
         ar & checkpoint.restart & checkpoint.interval;

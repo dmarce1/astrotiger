@@ -3,6 +3,8 @@
 #include <string>
 #include <string_view>
 
+#include "riemann_solver.hpp"
+
 struct Options;
 
 namespace problems {
@@ -29,6 +31,7 @@ struct Run {
     std::string const& restart;
     int checkpointInterval;
     bool srhd = false;
+    RiemannSolver srhdSolver = RiemannSolver::hll;
 };
 
 void list();

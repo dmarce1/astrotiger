@@ -40,7 +40,7 @@ on the test executables. CTest turns off APEX profiling during tests.
 ```sh
 ./build/astrotiger --run.listProblems
 ./build/astrotiger --run.problem=sedov
-./build/astrotiger --run.problem=sod --run.mode=srhd --output.enabled=false
+./build/astrotiger --run.problem=sod --run.mode=srhd --hydro.srhdSolver=hllc --output.enabled=false
 ./build/astrotiger --run.problem=kelvin_helmholtz --output.interval=100
 ./build/astrotiger --run.problem=gaussian_pulse --run.finalTime=0.2
 ./build/astrotiger --run.problem=mms --run.mode=coupled --grid.order=3 --grid.cellsPerAxis=16
@@ -267,7 +267,7 @@ with c = 1 and 1 < `--hydro.gamma` ≤ 2 (default 5/3). Gravity, radiation
 exchange and the Newtonian dual-energy switches do not enter this mode.
 
 ```sh
-./build/astrotiger --run.problem=sod --run.mode=srhd --output.enabled=false
+./build/astrotiger --run.problem=sod --run.mode=srhd --hydro.srhdSolver=hllc --output.enabled=false
 ./build/astrotiger --run.problem=sedov --run.mode=srhd --hydro.gamma=1.3333333333333333
 ./build/astrotiger --run.problem=kelvin_helmholtz --run.mode=srhd --output.interval=25
 ```
@@ -283,9 +283,16 @@ precision of the stored energy and momentum. This model has no auxiliary
 entropy tracer or pressure floor. It requires strictly positive pressure
 and rest density.
 
-The solver recovers p with [Cai, Qiu and Wu's NR-II method, Algorithm 2.3](https://arxiv.org/pdf/2305.14805#page=16)
-and uses the two-wave HLL flux with [Mignone and Bodo's multidimensional
-acoustic bounds, equations 21–24](https://arxiv.org/pdf/astro-ph/0506414#page=4).
+The SRHD flux defaults to two-wave HLL (`--hydro.srhdSolver=hll`).
+Set `--hydro.srhdSolver=hllc` to resolve the contact wave, including jumps
+in density and tangential velocity. Both solvers recover p with
+[Cai, Qiu and Wu's NR-II method, Algorithm 2.3](https://arxiv.org/pdf/2305.14805#page=16)
+and use [Mignone and Bodo's multidimensional acoustic bounds, equations 21–24](https://arxiv.org/pdf/astro-ph/0506414#page=4).
+Their relativistic HLLC construction matches pressure and normal velocity
+across the contact. In an expansion the auxiliary pressure can be negative.
+The solver checks the conserved state on the upwind side of the contact and
+uses HLL at that face if the wave ordering or intermediate state is invalid.
+
 After componentwise slope limiting, a common factor scales all nonconstant
 modes toward the mean to enforce [Wu and Tang's admissibility condition](https://arxiv.org/abs/1504.07707)
 on matching Bernstein controls. It requires D > 0 and
@@ -368,6 +375,8 @@ SRHD uses `srhd_<problem>` for snapshots and checkpoints. The conserved
 fields are `S_x`, `S_y`, `D` and `E_minus_D`. Resume with the same
 `--run.mode=srhd` and `--hydro.gamma`. The reader checks the `fluid_gamma`
 attribute and validates the relativistic state before accepting the restart.
+HLL and HLLC share a checkpoint format. Select `--hydro.srhdSolver=hllc`
+again on restart to continue with HLLC.
 Use `--checkpoint.interval=0` to disable checkpoint writes. For example,
 run the following commands in a directory reserved for this simulation.
 
