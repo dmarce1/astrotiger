@@ -207,16 +207,74 @@ TEST(NodalGravity, ReciprocalHermitePolynomialTransfer) {
         }
 }
 
+// The two centers see mirrored LGL offsets. Check the deposited Taylor
+// coefficients before applying the inverse or adding different channels.
+TEST(NodalGravity, IndependentJamesBothPhases) {
+    using Line = DgNodal<double, 1, 4, Quadrature::gaussLobatto>;
+    using Transfer = nodal::detail::HermiteTransfer;
+    constexpr int n = 64;
+    for (int degree : {1, 2, 3}) {
+        for (int j = 0; j <= degree; ++j) {
+            SCOPED_TRACE(::testing::Message() << "degree=" << degree << " channel=" << j);
+            std::array<std::array<long double, 8>, 2> coeff{};
+            for (int base = 0; base < n; base += 2) {
+                Transfer const b(n, base, .375, degree, j);
+                for (int phase = 0; phase < 2; ++phase) {
+                    int const i = n / 2 + phase;
+                    if (i < b.first || i >= b.first + b.count)
+                        continue;
+                    for (int q = 0; q < 4; ++q) {
+                        long double const x = base + .5L + Line::nodes[q] - i;
+                        long double t = Line::weights[q] * b.value[q][i - b.first];
+                        for (int k = 0; k < 8; ++k) {
+                            coeff[phase][k] += t;
+                            t *= x / (k + 1);
+                        }
+                    }
+                }
+            }
+            for (int k = 0; k <= 5; ++k) {
+                EXPECT_NEAR(coeff[0][k], coeff[1][k], 1.e-12) << k;
+                if (k < j || (j + k) % 2)
+                    EXPECT_NEAR(coeff[0][k], 0., 1.e-12) << k;
+            }
+            // Check the independently derived leading density scale.
+            constexpr double scale2[3][4] = {{1, 1. / 40}, {1, 23. / 800, 103. / 192000 + 1. / 640},
+                {1, 149. / 4800, 9061. / 11520000 + 43. / 19200,
+                    431. / 643680000 + 21. / 2980 / 4 * 149. / 4800}};
+            EXPECT_NEAR(coeff[0][j], std::sqrt(scale2[degree - 1][j]), 1.e-13);
+            // The upper knot coefficient gets only its own channel back.
+            // Apply its actual return stencil to the smooth (phase mean)
+            // part of the deposit, including powers six and seven.
+            if (j < 2)
+                continue;
+            auto const m = degree == 2 ? Transfer::projection<2>(j) : Transfer::projection<3>(j);
+            auto const row = Transfer::filter(6, j, m.quadratic, m.quartic, false);
+            for (int p = j; p <= j + 4; p += 2) {
+                long double sum = 0;
+                for (int i = -6; i <= 6; ++i) {
+                    long double w = row[6 + i] * .5L;
+                    for (int k = p; k >= 0; --k) {
+                        sum += w * (coeff[0][k] + coeff[1][k]);
+                        w *= static_cast<long double>(i) / (p - k + 1);
+                    }
+                }
+                EXPECT_NEAR(sum * std::sqrt(m.gain), p == j ? 1. : 0., 1.e-11) << p;
+            }
+        }
+    }
+}
+
 // Run the paired transfers with the identity in place of the grid solve.
 // Each derivative must annihilate lower powers on both center phases. The
 // complete round trip must recover the polynomial and its physical gradient.
 TEST(NodalGravity, IndependentJamesMoments) {
     using Line = DgNodal<double, 1, 4, Quadrature::gaussLobatto>;
     using Transfer = nodal::detail::HermiteTransfer;
-    constexpr int n = 48;
+    constexpr int n = 64;
     constexpr double h = .375;
     for (int degree : {1, 2, 3}) {
-        for (int p = 0; p <= 3; ++p) {
+        for (int p = 0; p <= 5; ++p) {
             SCOPED_TRACE(::testing::Message() << "degree=" << degree << " power=" << p);
             std::array<double, 4> value{}, slope{};
             for (int j = 0; j <= degree; ++j) {
@@ -242,8 +300,20 @@ TEST(NodalGravity, IndependentJamesMoments) {
             }
             for (int q = 0; q < 4; ++q) {
                 double const u = Line::nodes[q];
-                EXPECT_NEAR(value[q], std::pow(u, p), 1.e-12);
-                EXPECT_NEAR(slope[q], p ? p * std::pow(u, p - 1) / h : 0., 2.e-11);
+                double v = std::pow(u, p);
+                double g = p ? p * std::pow(u, p - 1) / h : 0.;
+                if (degree == 1 && p > 3) {
+                    // For quartics and quintics a cubic is exact only at
+                    // the knots. Use the analytical Hermite remainder.
+                    double const center = q == 0 ? -1. : q == 3 ? 1. : 0.;
+                    double const t = u - center;
+                    double const root = t * t - .25;
+                    double const factor = p == 4 ? 1. : u + 4 * center;
+                    v -= root * root * factor;
+                    g -= (4 * t * root * factor + (p == 5 ? root * root : 0.)) / h;
+                }
+                EXPECT_NEAR(value[q], v, p <= 3 ? 1.e-12 : 2.e-10);
+                EXPECT_NEAR(slope[q], g, p <= 3 ? 2.e-11 : 1.e-9);
             }
         }
     }
@@ -316,7 +386,8 @@ TEST(NodalGravity, IndependentJamesSphereRefinement) {
         EXPECT_LT(fine[0], coarse[0] / 10);
         EXPECT_LT(fine[0], 2.e-5);
         EXPECT_LT(fine[1], coarse[1] / 10);
-        EXPECT_LT(fine[1], 8.e-5);
+        EXPECT_LT(coarse[1], 1.05e-3);
+        EXPECT_LT(fine[1], 5.6e-5);
     }
 }
 

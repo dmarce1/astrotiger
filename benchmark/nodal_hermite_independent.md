@@ -58,6 +58,10 @@ per side. Potential-only requests skip the gradient contractions.
 
 ## Constructing the derivative projections
 
+The following coefficients, measurements and benchmark tables describe
+the original implementation. For the current `jet1`–`jet3` filters and a
+direct comparison see [the two-phase projection](nodal_hermite_projection.md).
+
 Let $H_j$ be the piecewise Hermite basis on unit grid spacing for the
 $j$th derivative at a knot, with physical data scaled by $h^j$.
 The polynomial degree on each interval is $2n+1$. The two gravity
