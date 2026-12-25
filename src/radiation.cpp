@@ -23,8 +23,28 @@ namespace {
 using Vector = std::array<T, kDimensions>;
 constexpr T kEpsilon = std::numeric_limits<T>::epsilon();
 
+// Use the transport cone's power-of-two scaling for both the initial
+// moments and the off-cone probes in the implicit energy solve.
+struct MomentNorm {
+    T scale, energy2, flux2;
+
+    MomentNorm(T Er, Vector const& F)
+      : scale(RadiationState<T>::squareScale(
+            std::max({Er, std::abs(F[0]), std::abs(F[1]), std::abs(F[2])})))
+      , energy2(sqr(scale * Er))
+      , flux2(sqr(scale * F[0]) + sqr(scale * F[1]) + sqr(scale * F[2])) {}
+
+    T discriminantRoot() const {
+        return std::sqrt(4 * energy2 - 3 * std::min(energy2, flux2)) / scale;
+    }
+};
+
 bool causal(T const Er, Vector const& F) {
-    return dot(F, F) <= (1 + 2e-12) * sqr(Er);
+    if (!std::isfinite(Er) || !std::isfinite(F[0]) || !std::isfinite(F[1]) || !std::isfinite(F[2])) {
+        return false;
+    }
+    MomentNorm const norm(Er, F);
+    return norm.flux2 <= (1 + 2e-12) * norm.energy2;
 }
 
 struct Trial {
@@ -43,6 +63,9 @@ struct ImplicitEqs {
     T tempFactor, emission;
 
     T equilibrium(T const eps) const {
+        if (kappa == 0 || emission == 0) {
+            return 0;
+        }
         T const temp = tempFactor * eps;
         return emission * sqr(sqr(temp));
     }
@@ -53,23 +76,23 @@ struct ImplicitEqs {
         if (kappa <= chi - scattering) {
             return;
         }
-        T const f2 = std::min(dot(f0, f0), sqr(er0));
-        T const W = (2 * er0 + std::sqrt(4 * sqr(er0) - 3 * f2)) / 3;
+        T const W = (2 * er0 + MomentNorm(er0, f0).discriminantRoot()) / 3;
         T const p = W - er0;
-        T const Jp = sqr(W - dot(beta0, f0)) / ((1 - dot(beta0, beta0)) * W);
+        T const comoving = W - dot(beta0, f0);
+        T const Jp = comoving * (comoving / W) / (1 - dot(beta0, beta0));
         T const J = Jp - p;
         T const B = equilibrium(eps0);
         if (B < J) {
-            T const f = std::sqrt(std::clamp(Jp * (J - 3 * p) / sqr(J), 0.0, 1.0));
+            T const f = std::sqrt(std::clamp((Jp / J) * ((J - 3 * p) / J), 0.0, 1.0));
             chi = std::max(chi, scattering + f * (1 - B / J) * kappa);
         }
     }
 
     // Differentiate the converged momentum equation with respect to Er.
     // Only the projections u = beta.F' and x = (F/W).F' are needed.
-    T jacobian(T const dEr, T const F2, T const beta2, T const g, T const lorentz,
+    T jacobian(T const dEr, T const f2, T const beta2, T const g, T const lorentz,
         T const W, T const s, T const t, T const B, T const eps, T const exchange) const {
-        T const r = g / W, f2 = F2 / W / W;
+        T const r = g / W;
         T const lambda = W / s;
         T const K = chi * lorentz * t;
         T const inv = 1 / (1 + K + (K * W + dEr));
@@ -100,11 +123,13 @@ struct ImplicitEqs {
         y.slope = 0;
         T const dEr = Er - er0;
         T drag = chi, advect = (4.0 / 3) * drag * Er;
-        T work, g, F2, beta2, W, s, t, lorentz, shift;
+        T work, g, beta2, W, s, t, lorentz, shift;
+        T f2 = 0;
+        bool onCone;
         for (int n = 0; ; ++n) {
             // Eliminate beta using beta + F = beta0 + f0 in all three directions.
             T const inv = 1 / (1 + drag + advect);
-            work = g = F2 = beta2 = 0;
+            work = g = beta2 = 0;
             for (int d = 0; d < kDimensions; ++d) {
                 y.F[d] = (f0[d] + advect * (beta0[d] + f0[d])) * inv;
                 T const du = f0[d] - y.F[d];
@@ -112,14 +137,15 @@ struct ImplicitEqs {
                 work += du * (beta0[d] + 0.5 * du);
                 g += y.F[d] * beta;
                 beta2 += sqr(beta);
-                F2 += sqr(y.F[d]);
             }
             // Extend only the closure to the streaming limit for off-cone
             // bracket probes. Test causality again on the accepted moments.
-            if (F2 > sqr(Er)) {
-                g *= Er / std::sqrt(F2);
+            MomentNorm const norm(Er, y.F);
+            onCone = norm.flux2 <= norm.energy2;
+            if (!onCone) {
+                g *= (norm.scale * Er) / std::sqrt(norm.flux2);
             }
-            s = std::sqrt(4 * sqr(Er) - 3 * std::min(sqr(Er), F2));
+            s = norm.discriminantRoot();
             W = (2 * Er + s) / 3;
             t = W > 0 ? 1 - g / W : 1;
             lorentz = 1 + 0.5 * beta2;
@@ -132,6 +158,9 @@ struct ImplicitEqs {
             // chi. Resolve the momentum balance even at moving equilibrium.
             // Leave room for cancellation in nearly light-speed states.
             if (correction <= 32 * kEpsilon * (1 + nextDrag) * (Er > 0 ? Er : er0)) {
+                if (linearize && W > 0 && onCone) {
+                    f2 = norm.flux2 / sqr(norm.scale * W);
+                }
                 break;
             }
             // Nearly light-speed states in testRadiation can need more than 64 iterations.
@@ -144,8 +173,8 @@ struct ImplicitEqs {
         y.eps = eps0 - (dEr + work);
         T const B = equilibrium(std::max(y.eps, 0.0));
         T const exchange = kappa * (Er - B - g - shift) + chi * shift;
-        if (linearize && W > 0 && F2 <= sqr(Er)) {
-            y.slope = jacobian(dEr, F2, beta2, g, lorentz, W, s, t, B, y.eps, exchange);
+        if (linearize && W > 0 && onCone) {
+            y.slope = jacobian(dEr, f2, beta2, g, lorentz, W, s, t, B, y.eps, exchange);
         }
         return dEr + lorentz * exchange;
     }

@@ -277,9 +277,7 @@ public:
             });
         }
         enforceRealizability();
-        if constexpr (kMHD) {
-            cleaningSpeed_ = kZero;
-        }
+        resetStepData(kZero);
     }
     void output(std::string const& base, int cycle, double time, bool restart = false) const {
         visualization::writeSilo<dimensionCount, interiorWidth>(
@@ -318,9 +316,7 @@ public:
             }
         }
         np1State_.swap(nState_);
-        if constexpr (kMHD) {
-            cleaningSpeed_ = kZero;
-        }
+        resetStepData(step.time);
         return step;
     }
     // Public requests for m modes always return the first m volume modes.
@@ -329,6 +325,16 @@ public:
     }
 
 private:
+    void resetStepData(double time) {
+        if constexpr (kSource) {
+            domain.time = time;
+            domain.work = kZero;
+        }
+        if constexpr (kMHD) {
+            cleaningSpeed_ = kZero;
+        }
+    }
+
     template <bool forPadding>
     auto boundaryHandle(FaceType const face) const {
         // Construct on demand so copies and moves always fetch their own boundary data.
@@ -527,6 +533,11 @@ public:
         throw std::runtime_error("Radiation time step stalled");
     }
 
+    // Adding the rounded remainder can miss the requested checkpoint time by one ulp.
+    static Type stepEndTime(Type time, Type dt, Type finalTime) {
+        return dt == finalTime - time ? finalTime : time + dt;
+    }
+
     // Stage zero rebuilds the state from the snapshot saved by beginStep().
     template <bool useLimiter = true>
     Type advanceHydro(Type time, Type finalTime) {
@@ -550,7 +561,7 @@ public:
             try {
                 for (; stage < kRkStageCount; ++stage) {
                     if constexpr (kSource) {
-                        domain.time = time + kButcherTable.c(stage) * dt;
+                        domain.time = stepEndTime(time, kButcherTable.c(stage) * dt, finalTime);
                     }
                     auto& increment = subStep<useLimiter>(dt, stage);
                     if constexpr (kSource) {
@@ -558,7 +569,7 @@ public:
                     }
                 }
                 if constexpr (kSource) {
-                    domain.time = time + dt;
+                    domain.time = stepEndTime(time, dt, finalTime);
                 }
                 endStep<useLimiter>();
                 if constexpr (kSource) {

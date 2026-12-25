@@ -68,8 +68,10 @@ std::array<T, 9> radiationExchange(std::array<T, 9> const& state, double const k
         scaledDot += velocity[i] * flux;
     }
     T const internal = thermal ? *thermal : state[4] - Scalar(0.5) * state[3] * speed2;
-    T const temperature = max(T(0), specific(internal));
-    T const equilibrium = Scalar(emission) * sqr(sqr(temperature));
+    // Scattering has no thermal emission. An unused T^4 can overflow even
+    // for a representable gas temperature and turn zero absorption into NaN.
+    T const equilibrium = kappa == 0 || emission == 0 ? T(0) :
+        Scalar(emission) * sqr(sqr(max(T(0), specific(internal))));
 
     // M1 gives P = (h - E) I + F F^T / h, including at zero flux.
     T const e = scale * energy;

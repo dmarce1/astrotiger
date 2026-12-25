@@ -1,6 +1,7 @@
 // Check refinement coordinates, Silo snapshots and DG checkpoints.
 #include <array>
 #include <cstddef>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -12,13 +13,28 @@
 
 #include <H5Cpp.h>
 #include <gtest/gtest.h>
+#include <hpx/hpx_init.hpp>
 #include <silo.h>
 #include <unistd.h>
 
 #include "face.hpp"
+#include "hydro_boundary.hpp"
+#include "hydro_problems.hpp"
 #include "hyper_subgrid.hpp"
 #include "octogrid.hpp"
 #include "runge_kutta.hpp"
+
+using TestServer = OctogridServer<HyperSubgrid<double, 2, 2, 1, Rk1Stage1<double>, EulerStateHLLC>>;
+using TestComponent = hpx::components::component<TestServer>;
+using GetChildrenAction = TestServer::getFaceChildrenAction;
+using SetNeighborsAction = TestServer::setAction;
+using RefineAction = TestServer::refineAction;
+
+HPX_REGISTER_COMPONENT_MODULE();
+HPX_REGISTER_COMPONENT(TestComponent);
+HPX_REGISTER_ACTION(GetChildrenAction, getChildrenAction);
+HPX_REGISTER_ACTION(SetNeighborsAction, setNeighborsAction);
+HPX_REGISTER_ACTION(RefineAction, refineAction);
 
 namespace {
 
@@ -98,6 +114,40 @@ TEST(Grid, RefinementPreservesTheRootBit) {
     check.operator()<3>();
 }
 
+TEST(Grid, PartialRefinementPreservesExistingChildren) {
+    char name[] = "refinement";
+    char mask[] = "--hpx:use-process-mask";
+    char* argv[] = {name, mask, nullptr};
+    hpx::init_params params;
+    params.cfg = {"hpx.os_threads=1", "hpx.stacks.small_size=1048576"};
+    auto run = [](int, char**) {
+        auto const check = [] {
+            auto root = TestServer::createRoot();
+            Face<2> const face(0, -1);
+            root.refine().get();
+            auto const children = root.getFaceChildren(face).get();
+            // The neighboring leaf has no fine components to return.
+            children[0].refine().get();
+            auto const fine = children[0].getFaceChildren(face).get();
+            ASSERT_TRUE(fine[0].valid());
+            fine[0].refine().get();
+            root.refine().get();
+            auto const again = root.getFaceChildren(face).get();
+            EXPECT_EQ(again[0].get_id(), children[0].get_id());
+            auto const retained = again[0].getFaceChildren(face).get();
+            EXPECT_EQ(retained[0].get_id(), fine[0].get_id());
+            EXPECT_THROW(root.set({}, {}).get(), std::exception);
+
+            // Replacing previously populated faces must clear their old classification.
+            children[1].set({}, {}).get();
+            children[1].refine().get();
+        };
+        EXPECT_NO_THROW(check());
+        return hpx::local::finalize();
+    };
+    EXPECT_EQ(hpx::init(run, 2, argv, params), 0);
+}
+
 struct GridFiles {
     std::filesystem::path const directory =
         std::filesystem::path(testing::TempDir()) / ("astrotiger_grid_" + std::to_string(getpid()));
@@ -112,6 +162,32 @@ struct GridFiles {
         std::filesystem::remove_all(directory, ec);
     }
 };
+
+TEST(Grid, PhysicalBoundaryTracksCheckpointTimeAndWork) {
+    GridFiles files;
+    auto const filename = files.base + ".chk.h5";
+    HyperSubgrid<double, 2, 2, 1, Rk2Stage2<double>, EulerStateHLLC, Degree::total,
+        void, TransverseShocks<2>, HydroBoundary> grid;
+    grid.domain.gravity = -.5;
+    auto const initial = [](auto const&) { return problems::hydroState(1, 0, .1, 1); };
+    grid.initialize(initial);
+    constexpr double start = .00013, end = .0004;
+    grid.writeCheckpoint(filename, 1, start);
+    grid.domain.work = 1;
+    EXPECT_THROW(grid.readCheckpoint(filename, 0), std::invalid_argument);
+    EXPECT_EQ(grid.domain.work, 1);
+    grid.readCheckpoint(filename, end);
+    EXPECT_EQ(grid.domain.time, start);
+    EXPECT_EQ(grid.domain.work, 0);
+    // start + (end - start) rounds one ulp past end.
+    EXPECT_EQ(grid.advanceHydro(start, end), end - start);
+    EXPECT_EQ(grid.domain.time, end);
+    EXPECT_NE(grid.domain.work, 0);
+    grid.initialize(initial);
+    EXPECT_EQ(grid.domain.time, 0);
+    EXPECT_EQ(grid.domain.work, 0);
+    EXPECT_EQ(grid.domain.gravity, -.5);
+}
 
 template <typename T, int dimensions, int order, Degree degree = Degree::total>
 using Grid = HyperSubgrid<T, dimensions, 2, order, typename RungeKutta<T, order>::type,

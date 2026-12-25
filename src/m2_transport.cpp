@@ -207,7 +207,8 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
     auto const c = getCodeConstants();
     double const gasUnit = rho * sqr(c.c), radUnit = gasUnit / clight_rsla;
     double const cdt = c.c * dt / clight_rsla;
-    double const emission = c.aR / radUnit * sqr(sqr((gamma - 1) * mu * c.amu / c.kB * sqr(c.c)));
+    double const emission = opacity.kappa == 0 ? 0 :
+        c.aR / radUnit * sqr(sqr((gamma - 1) * mu * c.amu / c.kB * sqr(c.c)));
     Moments initial;
     for (std::size_t f = 0; f < u.size(); ++f) {
         initial[f] = u[f] / radUnit;
@@ -242,7 +243,7 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
             // Form E - g - J without subtracting two large energies.
             double const shift = ((1 + b2) * g - b2 * state[0] - dot(b, pb)) / (1 - b2);
             double const J = state[0] - g - shift;
-            double const B = emission * sqr(sqr(heat));
+            double const B = emission == 0 ? 0 : emission * sqr(sqr(heat));
             double const A = opacity.kappa * B + (opacity.chi - opacity.kappa) * J;
             double const scale = radUnit * (c.c / clight_rsla) * lorentz;
             result[0] = scale * (opacity.kappa * (B - J) - opacity.chi * shift);
@@ -282,9 +283,10 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
         }
         double const heat = thermalRoot(total, coeff);
         Moments next;
-        next[0] = offset + coeff * sqr(sqr(heat));
+        double const heat4 = emission == 0 ? 0 : sqr(sqr(heat));
+        next[0] = offset + coeff * heat4;
         double const weight = k == w ?
-            k * emission * sqr(sqr(heat)) :
+            k * emission * heat4 :
             next[0] - initial[0] + w * (next[0] - g + s * (next[0] - state[0]));
         for (int d = 0; d < 3; ++d) {
             next[1 + d] = (initial[1 + d] + weight * b[d] + w * (pb[d] + s * h[d])) / denom;
@@ -292,18 +294,21 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
         angularTerms(closure, b, b2, [&](int const f, double const r, double const higher) {
             next[f] = (initial[f] + weight * r + w * (higher + s * state[f])) / denom;
         });
+        // Even a moderate diagonal can halve a shear smaller than one
+        // ulp of E. Test the initial change against each moment's own
+        // scale to preserve stationary states up to conversion roundoff.
+        constexpr double tolerance = 8 * std::numeric_limits<double>::epsilon();
+        bool const stiff = std::max(w, k) > 1;
+        bool resolved = false;
         double change = 0;
         for (std::size_t j = 0; j < u.size(); ++j) {
-            change = std::max(change, std::abs(next[j] - state[j]));
+            double const diff = std::abs(next[j] - state[j]);
+            change = std::max(change, diff);
+            if (iteration == 1 && diff > tolerance * std::abs(state[j])) {
+                resolved = true;
+            }
         }
-        // A stiff diagonal can move a small shear by its entire magnitude
-        // within the absolute convergence tolerance. Close at least one
-        // updated iterate before using its increment as the stage rate.
-        bool const stiff = std::max(w, k) > 1;
-        double const roundoff = 8 * std::numeric_limits<double>::epsilon() * state[0];
-        // For a direct update the initial change is the whole exchange,
-        // even when it falls below the next-iterate stopping tolerance.
-        if (iteration == 1 && ((stiff && change != 0) || (updatedGas && change > roundoff))) {
+        if (iteration == 1 && (resolved || (stiff && change != 0))) {
             state = next;
             continue;
         }
@@ -313,6 +318,7 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
         // floating point values of E even after its thermal root converges.
         // For that case also require the heat implied by the accepted
         // moments and gas conservation to agree with the thermal root.
+        double const roundoff = tolerance * state[0];
         if (change <= 2e-13 * std::min(state[0], heat) ||
             (change <= roundoff &&
                 std::abs(heat - (available + work + (initial[0] - state[0]))) <= 1e-10 * heat)) {
