@@ -1,11 +1,13 @@
 #include <array>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 #include <gtest/gtest.h>
 
 #include "constants.hpp"
 #include "m2_transport.hpp"
+#include "m3_transport.hpp"
 #include "options.hpp"
 #include "radiation.hpp"
 #include "radiation_exchange.hpp"
@@ -25,6 +27,36 @@ double molecularWeight() {
     return std::pow(blackbody / c.aR, 0.25) * c.kB / ((kGamma - 1) * c.amu * heat);
 }
 
+TEST(MixedFrame, ThinAbsorptionSurvivesSubcycling) {
+    // At rest the first-order transfer is kappa dt (E - B).
+    constexpr double initial = 2 * blackbody;
+    for (int rank : {1, 2, 3}) {
+        SCOPED_TRACE(rank);
+        for (double kappa : {1e-8, 1e-12}) {
+            SCOPED_TRACE(kappa);
+            Gas gas{0, 0, 0, heat}, m1{0, 0, 0, initial};
+            M2 m2{initial, 0, 0, 0, initial / 3, 0, 0, initial / 3};
+            radiation::M3 m3{initial, 0, 0, 0, initial / 3, 0, 0, initial / 3};
+            Opacities const op{kappa, kappa, 0};
+            for (int step = 0; step < 10; ++step) {
+                if (rank == 1) {
+                    solveImplicitRadiation(m1, gas, 1, molecularWeight(), op, kGamma, .1);
+                } else if (rank == 2) {
+                    radiation::solveImplicitM2(m2, gas, 1, molecularWeight(), op, kGamma, .1);
+                } else {
+                    radiation::solveImplicitM3(m3, gas, 1, molecularWeight(), op, kGamma, .1);
+                }
+            }
+            double const energy = rank == 1 ? m1[3] : rank == 2 ? m2[0] : m3[0];
+            double const transfer = kappa * (initial - blackbody);
+            // Each substep rounds the accumulated gas energy once.
+            double const tolerance = 10 * std::numeric_limits<double>::epsilon() * heat;
+            EXPECT_NEAR(initial - energy, transfer, tolerance);
+            EXPECT_NEAR(gas[3] - heat, transfer, tolerance);
+        }
+    }
+}
+
 TEST(MixedFrame, ScatteringSourceScalesLinearlyWithRadiationMoments) {
     auto const rate = [](float energy) {
         std::array<float, 9> state{0.125f, 0, 0, 1, 1, 0, 0.25f * energy, 0, energy};
@@ -37,6 +69,47 @@ TEST(MixedFrame, ScatteringSourceScalesLinearlyWithRadiationMoments) {
             EXPECT_FLOAT_EQ(source[field] / energy, reference[field]);
         }
     }
+}
+
+TEST(MixedFrame, SubnormalInputsCanProduceNormalSourceTerms) {
+    auto const source = [](float rho, float energy) {
+        std::array<float, 9> state{.25f * rho, 0, 0, rho, .125f * rho, energy, 0, 0, energy};
+        return radiationExchange(state, 0, 1024, 0);
+    };
+    auto const reference = source(1, 1);
+    for (float rho : {1.f, 0x1p-130f}) {
+        for (float energy : {1.f, 0x1p-130f}) {
+            auto const rate = source(rho, energy);
+            for (int f : {0, 4, 5, 8}) {
+                EXPECT_FLOAT_EQ(rate[f] / energy, reference[f]);
+            }
+        }
+    }
+}
+
+TEST(MixedFrame, AbsorbingBeamContinuesNewtonUntilItIsCausal) {
+    for (double energy : {1e-5, 3e-5, 1e-4}) {
+        Gas photons{energy, 0, 0, energy}, gas{0, 0, 0, heat};
+        solveImplicitRadiation(photons, gas, 1, 1, {3, 3, 0}, kGamma, 1);
+        EXPECT_GT(photons[3], 0);
+        EXPECT_LT(photons[3], energy);
+        EXPECT_NEAR(photons[0] / photons[3], 1, 1e-9);
+        EXPECT_TRUE((RadiationState<double, 3>(photons).sanityCheck()));
+        EXPECT_DOUBLE_EQ(gas[3] + photons[3], heat + energy);
+        EXPECT_DOUBLE_EQ(gas[0] + photons[0], energy);
+    }
+}
+
+TEST(MixedFrame, MomentumIterationConvergesInFastDiluteFlow) {
+    // Fixed sample from testRadiation, |v|/c = 0.9904.
+    Gas photons{-1.1616455471017344e-42, -4.420305156047974e-43, 2.8875170927860762e-43,
+        1.5187558802379373e-42};
+    Gas gas{0.00068583005533676947, -0.00021317393592728388, 0.00068197681363548173,
+        0.00049044924633980913};
+    auto const initial = gas;
+    solveImplicitRadiation(photons, gas, .001, 4. / 3, 1, 1, kGamma, 1);
+    EXPECT_TRUE((RadiationState<double, 3>(photons).sanityCheck()));
+    EXPECT_EQ(gas, initial);
 }
 
 TEST(MixedFrame, AbsorbedBeamRemainsAdmissibleForTransport) {
@@ -103,7 +176,8 @@ TEST(MixedFrame, MovingLteWithUnequalMeansIsStationaryAtHighOpticalDepth) {
     M2 const m2{
         e, w * x, w * y, w * z, p + w * x * x, w * x * y, w * x * z, p + w * y * y, w * y * z};
     for (double const ratio : {1., 7.}) {
-        for (auto const k : {Opacities{2e5, 9e5, 7e5}, Opacities{0, 1e6, 1e6}}) {
+        for (auto const k : {Opacities{2e5, 9e5, 7e5}, Opacities{0, 1e6, 1e6},
+                 Opacities{0, 1e8, 1e8}}) {
             auto u1 = m1, gas1 = gas0, gas2 = gas0;
             auto u2 = m2;
             solveImplicitRadiation(u1, gas1, 1, molecularWeight(), k, kGamma, 1, nullptr, ratio);

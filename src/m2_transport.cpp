@@ -300,7 +300,10 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
         // within the absolute convergence tolerance. Close at least one
         // updated iterate before using its increment as the stage rate.
         bool const stiff = std::max(w, k) > 1;
-        if (iteration == 1 && stiff && change != 0) {
+        double const roundoff = 8 * std::numeric_limits<double>::epsilon() * state[0];
+        // For a direct update the initial change is the whole exchange,
+        // even when it falls below the next-iterate stopping tolerance.
+        if (iteration == 1 && ((stiff && change != 0) || (updatedGas && change > roundoff))) {
             state = next;
             continue;
         }
@@ -308,7 +311,6 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
         // cannot escape from a final iteration or modify the caller's gas.
         // A radiation-dominated blast can alternate between adjacent
         // floating point values of E even after its thermal root converges.
-        double const roundoff = 8 * std::numeric_limits<double>::epsilon() * state[0];
         // For that case also require the heat implied by the accepted
         // moments and gas conservation to agree with the thermal root.
         if (change <= 2e-13 * std::min(state[0], heat) ||
