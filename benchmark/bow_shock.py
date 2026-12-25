@@ -15,7 +15,8 @@ from matplotlib.ticker import MaxNLocator
 HERE = Path(__file__).resolve().parent
 VERSIONS = {"old": "0927edc8879890a4f80f6f533a20b0e5edd77cc0",
             "new": "b0ca724b7d545c4c4c92f6c70137dd36c60d0416"}
-CONTINUOUS = "9d38bec166da16f22eea14de89bb9a96202347b3"
+TRANSITIONS = {"continuous": "9d38bec166da16f22eea14de89bb9a96202347b3",
+               "acoustic": "49ff4bdc0c0b6ac739a3ceabe742bc1106194e0c"}
 NAMES = {"old": "Original HLLC", "new": "HLLC with shock control"}
 COLORS = {"old": "#b24221", "new": "#007676"}
 SIZES = (25, 37, 49, 61)
@@ -28,8 +29,8 @@ M2SQ = (2 + (GAMMA - 1) * MACH**2) / (2 * GAMMA * MACH**2 - (GAMMA - 1))
 P0 = P2 * (1 + 0.5 * (GAMMA - 1) * M2SQ)**(GAMMA / (GAMMA - 1))
 
 
-def build(path, key, dg, continuous=False):
-    version = CONTINUOUS if continuous and key == "new" else VERSIONS[key]
+def build(path, key, dg, transition=None):
+    version = TRANSITIONS[transition] if transition and key == "new" else VERSIONS[key]
     path.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryFile() as stream:
         subprocess.run(["git", "archive", version, "include"], check=True,
@@ -45,8 +46,8 @@ def build(path, key, dg, continuous=False):
                    cwd=path, check=True)
 
 
-def cases(dg, continuous=False):
-    if continuous:
+def cases(dg, transition=None):
+    if transition:
         for n in SIZES:
             yield n, 1e-6, f"n{n}", 4
         return
@@ -77,11 +78,11 @@ def verify_dg(path, key):
     save_csv(path / "checks.csv", rows)
 
 
-def run(path, key, dg, continuous=False):
-    build(path, key, dg, continuous)
+def run(path, key, dg, transition=None):
+    build(path, key, dg, transition)
     if dg:
         verify_dg(path, key)
-    for n, noise, tag, rate in cases(dg, continuous):
+    for n, noise, tag, rate in cases(dg, transition):
         subprocess.run(["./bow", str(n), "16", str(noise), tag, str(rate)], cwd=path, check=True)
 
 
@@ -267,29 +268,37 @@ def mirror_series(rows):
     return {k: np.array(v).T for k, v in curves.items()}
 
 
-def plot_transition(histories, path):
-    """Compare the two new integrations with the corrected-limiter hard-switch archive."""
-    with (HERE / "results/bow_shock_dg_history.csv").open() as f:
+def plot_transition(histories, path, transition):
+    """Compare the two integrations with the preceding shock-control revision."""
+    yticks = [1e-12, 1e-10, 1e-8, 1e-6, 1e-4]
+    if transition == "acoustic":
+        yticks.insert(0, 1e-14)
+        reference = "bow_shock_continuous_history.csv"
+        title = "Bow shock symmetry with acoustic compression"
+        before, after = "Any compression", "Acoustic threshold"
+    else:
+        reference = "bow_shock_dg_history.csv"
+        title = "Bow shock symmetry with continuous pressure weighting"
+        before, after = "Hard switch", "Continuous"
+    with (HERE / "results" / reference).open() as f:
         previous = mirror_series(csv.DictReader(f))
     runs = mirror_series(histories)
     fig, panels = plt.subplots(1, len(SIZES), sharey=True, figsize=(14, 4.9))
     fig.subplots_adjust(left=.084, right=.965, top=.685, bottom=.17, wspace=.15)
-    fig.text(.045, .89, "Bow shock symmetry with continuous pressure weighting",
-             fontsize=20, weight="bold")
+    fig.text(.045, .89, title, fontsize=20, weight="bold")
     fig.text(.045, .801, "Mach 20   /   P1 DG + SSPRK2   /   Corrected corner limiter",
              color="#475f71", fontsize=11)
     for n, ax in zip(SIZES, panels):
         t, original = runs["old", n]
-        t1, hard = previous["new", n]
-        t2, blend = runs["new", n]
+        t1, prior = previous["new", n]
+        t2, current = runs["new", n]
         np.testing.assert_array_equal(t, t1)
         np.testing.assert_array_equal(t, t2)
-        assert original[0] == hard[0] == blend[0]
+        assert original[0] == prior[0] == current[0]
         ax.semilogy(t, original, color=COLORS["old"], lw=1.9, label="Original HLLC")
-        ax.semilogy(t, hard, color="#56697e", lw=1.7, ls="--", label="Hard switch")
-        ax.semilogy(t, blend, color=COLORS["new"], lw=2.2, label="Continuous")
-        ax.set(xlim=(0, 16), xticks=[0, 4, 8, 12, 16], ylim=(1e-12, 4e-3),
-               yticks=[1e-12, 1e-10, 1e-8, 1e-6, 1e-4])
+        ax.semilogy(t, prior, color="#56697e", lw=1.7, ls="--", label=before)
+        ax.semilogy(t, current, color=COLORS["new"], lw=2.2, label=after)
+        ax.set(xlim=(0, 16), xticks=[0, 4, 8, 12, 16], ylim=(yticks[0], 4e-3), yticks=yticks)
         ax.set_title(f"{n}³ cells", weight="bold", pad=9)
         ax.grid(axis="y", color="#dce3e9", linewidth=.8)
         ax.set_axisbelow(True)
@@ -342,14 +351,14 @@ def plot_limiter_effect(histories, path):
     plt.close(fig)
 
 
-def summarize(root, output, dg, continuous=False):
+def summarize(root, output, dg, transition=None):
     output.mkdir(parents=True, exist_ok=True)
     name = "bow_shock_dg" if dg else "bow_shock"
-    if continuous:
-        name = "bow_shock_continuous"
+    if transition:
+        name = f"bow_shock_{transition}"
     rows, histories = [], []
     slices = {}
-    for n, noise, tag, rate in cases(dg, continuous):
+    for n, noise, tag, rate in cases(dg, transition):
         pair = {}
         for key in VERSIONS:
             data = fields(root / key / tag, n)
@@ -374,8 +383,8 @@ def summarize(root, output, dg, continuous=False):
     plot(pair, output / f"{name}.png", dg)  # Finest seeded run in CASES
     if dg:
         angular_maps(slices, output / f"{name}_angles.png")
-        if continuous:
-            plot_transition(histories, output / f"{name}_mirror.png")
+        if transition:
+            plot_transition(histories, output / f"{name}_mirror.png", transition)
         else:
             plot_limiter_effect(histories, output / f"{name}_limiter.png")
         checks = []
@@ -390,15 +399,18 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path, help="Directory for temporary builds and full fields")
     parser.add_argument("--output", type=Path, default=HERE / "results")
     parser.add_argument("--dg", action="store_true", help="Use P1 DG with SSPRK2 and run controls")
-    parser.add_argument("--continuous", action="store_true",
-                        help="Compare original and continuous HLLC on the four seeded P1 DG meshes")
+    variants = parser.add_mutually_exclusive_group()
+    variants.add_argument("--continuous", dest="transition", action="store_const", const="continuous",
+                          help="Compare original and continuous HLLC on the four seeded P1 DG meshes")
+    variants.add_argument("--acoustic", dest="transition", action="store_const", const="acoustic",
+                          help="Run the same four P1 DG pairs with the acoustic compression test")
     parser.add_argument("--only", choices=["old", "new", "analysis"])
     args = parser.parse_args()
-    if args.continuous:
+    if args.transition:
         args.dg = True
-        NAMES["new"] = "Continuous HLLC"
+        NAMES["new"] = "HLLC with acoustic test" if args.transition == "acoustic" else "Continuous HLLC"
     for version in VERSIONS:
         if args.only in (None, version):
-            run(args.root / version, version, args.dg, args.continuous)
+            run(args.root / version, version, args.dg, args.transition)
     if args.only in (None, "analysis"):
-        summarize(args.root, args.output, args.dg, args.continuous)
+        summarize(args.root, args.output, args.dg, args.transition)
