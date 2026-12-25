@@ -43,13 +43,13 @@ def build(path, key, dg, transition=None):
     path.mkdir(parents=True, exist_ok=True)
     extract(path, version, "include")
     flags = ["-DORIGINAL_HLLC"] if key == "old" else []
+    source = HERE / "bow_shock.cpp"
     if dg:
         flags += ["-fopenmp", "-DNDEBUG"]
-    source = HERE / ("bow_shock_dg.cpp" if dg else "bow_shock.cpp")
-    if transition == "transverse":
-        # Keep the same 16-bisection limiter on both sides of this comparison.
+        # Hold the original 16-bisection limiter fixed across historical
+        # flux comparisons. These headers predate PrimitiveJumps.
         source = Path("benchmark/bow_shock_dg.cpp")
-        extract(path, TRANSITIONS[transition], source, "benchmark/bow_shock_sensor.hpp")
+        extract(path, TRANSITIONS["transverse"], source, "benchmark/bow_shock_sensor.hpp")
     subprocess.run(["g++", "-Iinclude", "-O3", "-ffp-contract=off", "-march=native",
                     "-std=c++23", *flags, source, "-o", "bow"],
                    cwd=path, check=True)

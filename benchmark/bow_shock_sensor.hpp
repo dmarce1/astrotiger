@@ -1,4 +1,4 @@
-// Both sphere drivers also build against pinned pre-acoustic detector headers.
+// The finite-volume comparison also targets pre-acoustic detector headers.
 #pragma once
 
 #include <cstddef>
@@ -13,7 +13,7 @@ void detectBowShocks(Sensor &sensor, size_t width, size_t count, auto const &pre
     }
 }
 
-// bow_shock.py compiles today's drivers with each archived Euler header tree.
+// Support the pressure switch in both current and archived Euler headers.
 inline double bowPressureSwitch(auto const& options) {
     if constexpr (requires { options.hydro.dualEnergy.pressureSwitch; }) {
         return options.hydro.dualEnergy.pressureSwitch;
