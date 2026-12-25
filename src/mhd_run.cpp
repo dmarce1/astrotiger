@@ -113,7 +113,8 @@ void runMHD(Run const &run) {
     if (!(std::isfinite(gamma) && gamma > 1)) {
         throw std::invalid_argument("MHD requires finite hydro.gamma > 1");
     }
-    std::printf("mode=mhd hydro.gamma=%.12g solver=hll cleaning=glm\n", gamma);
+    std::printf("mode=mhd hydro.gamma=%.12g solver=%s cleaning=glm\n", gamma,
+        getOptions().hydro.mhdSolver == RiemannSolver::hlld ? "hlld" : "hll");
     if (run.name == "brio_wu") {
         evolveMHD<1, kBrioWu, false, mhd::Outflow>(run, mhd::brioWu);
     } else if (run.name == "alfven_wave") {

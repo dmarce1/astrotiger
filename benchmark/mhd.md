@@ -39,15 +39,40 @@ B_n^*=\{B_n\}-[\psi]/(2c_h),\qquad
 $$
 
 Replacing $B_n$ at fixed gas pressure changes each input energy by
-$((B_n^*)^2-B_n^2)/2$. The HLL flux uses the minimum left-going and
-maximum right-going fast speeds of the corrected states, with zero
-included in both bounds for upwinding. The two GLM fluxes use the exact
-traces above. The fast speed satisfies
+$((B_n^*)^2-B_n^2)/2$. Both solvers use the smallest left-going
+and largest right-going fast speeds of the corrected states as outer
+bounds $S_L,S_R$. The GLM fluxes use the exact traces above, including
+on supersonic faces. The fast speed satisfies
 
 $$
 c_f^2=\frac{a+|B|^2+\sqrt{(a-|B|^2)^2+4a|B_t|^2}}{2\rho},
 \qquad a=\gamma p.
 $$
+
+The default `--hydro.mhdSolver=hlld` follows
+[Miyoshi & Kusano (2005), equations 38–48 and 59–63](https://doi.org/10.1016/j.jcp.2005.02.017).
+For $i=L,R$, write $u_i=v_{n,i}$, $A_i=\rho_i(S_i-u_i)$ and use the common
+normal field $B_n^*$. The contact speed and total pressure are
+
+$$
+S_M=\frac{A_R u_R-A_L u_L+p_{t,L}-p_{t,R}}{A_R-A_L},
+\qquad p_t^*=p_{t,i}+A_i(S_M-u_i).
+$$
+
+Each outer intermediate state has $\rho_i^*=A_i/(S_i-S_M)$. Two rotational
+waves at $S_M\mp |B_n^*|/\sqrt{\rho_{L,R}^*}$ bound the central pair of
+states. Between them the tangential velocity and magnetic field are
+continuous across the contact. The flux uses $p_t^*$ in the selected
+region. At $B_n^*=0$ the rotations collapse onto the contact. When a
+fast and rotational speed coincide for a parallel field, the incident
+tangential components are retained to avoid a singular division.
+
+Explicit `--hydro.mhdSolver=hll` uses the two-wave HLL flux with zero
+included in both outer bounds for upwinding. HLLD uses that flux locally
+if the wave ordering fails, the tangential jump is singular away from
+the parallel limit, or an intermediate density, total pressure or
+thermal energy fails its positivity check. Each SIMD lane makes this
+choice independently.
 
 [Guillet et al. (2019)](https://arxiv.org/abs/1806.02343) describe
 cell-centered cleaning in modal DG for astrophysical MHD. Here the
@@ -82,10 +107,13 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DASTROTIGER_BUILD_MMS=OFF
 cmake --build build --target astrotiger mhd_tests
 ctest --test-dir build -R '^(MHD[.]|Problems[.]Mhd)' --output-on-failure
 APEX_DISABLE=1 ./build/mhd_tests
-for name in brio_wu alfven_wave orszag_tang
+for solver in hlld hll
 do
-    APEX_DISABLE=1 ./build/astrotiger --hpx:threads=1 --hpx:bind=none \
-        --run.problem="$name" --output.enabled=false
+    for name in brio_wu alfven_wave orszag_tang
+    do
+        APEX_DISABLE=1 ./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+            --run.problem="$name" --hydro.mhdSolver="$solver" --output.enabled=false
+    done
 done
 ```
 
@@ -122,31 +150,41 @@ to radiation, self-gravity or relativistic gas.
 GCC 15.2, double precision, native CPU SIMD, one HPX worker on Sagan.
 Each row uses the default end time and mesh.
 
-| Problem | Grid | Order | Steps | Minimum density | Minimum gas pressure | RMS div B | Relative div B |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Brio–Wu | 256 | 2 | 251 | 0.1143953 | 0.08307491 | 0 | 0 |
-| Alfvén wave | 32² | 3 | 260 | 0.9999992 | 0.1000427 | 5.458e-7 | 1.697e-8 |
-| Orszag–Tang | 64² | 2 | 515 | 0.09798137 | 0.03571029 | 0.2275391 | 0.01048826 |
+| Problem | Solver | Grid | Order | Steps | Minimum density | Minimum gas pressure | RMS div B | Relative div B |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Brio–Wu | HLLD | 256 | 2 | 251 | 0.1143859 | 0.08372853 | 0 | 0 |
+| Brio–Wu | HLL | 256 | 2 | 251 | 0.1143953 | 0.08307491 | 0 | 0 |
+| Alfvén wave | HLLD | 32² | 3 | 260 | 0.9999959 | 0.1000427 | 5.669e-7 | 1.763e-8 |
+| Alfvén wave | HLL | 32² | 3 | 260 | 0.9999992 | 0.1000427 | 5.458e-7 | 1.697e-8 |
+| Orszag–Tang | HLLD | 64² | 2 | 515 | 0.09871063 | 0.03641059 | 0.3221218 | 0.01473565 |
+| Orszag–Tang | HLL | 64² | 2 | 515 | 0.09798137 | 0.03571029 | 0.2275391 | 0.01048826 |
 
 The quarter-period Alfvén error is the mean absolute error over all cells
 and the two components $m_z$ and $B_z$. The exact sinusoidal cell means
 include the factor $[\sin(\pi/N)/(\pi/N)]^2$.
 
-| Cells per direction | Mean absolute error |
-| ---: | ---: |
-| 8 | 6.78523e-5 |
-| 16 | 3.19013e-6 |
-| 32 | 1.45749e-7 |
+| Cells per direction | HLLD mean absolute error | HLL mean absolute error |
+| ---: | ---: | ---: |
+| 8 | 7.51266e-5 | 6.78523e-5 |
+| 16 | 4.18218e-6 | 3.19013e-6 |
+| 32 | 2.05439e-7 | 1.45749e-7 |
 
 This comparison measures selected cell averages. It does not measure
 the convergence order of the complete DG polynomial. The vortex
-regression on 32² cells gives relative divergence 0.021418 at the same
-end time. The shock and vortex tests check invariants and robustness,
-without comparison to reference wave profiles.
+regression on 32² cells gives relative divergence 0.029261 with HLLD and
+0.021418 with HLL at the same end time. The shock and vortex tests
+check invariants and robustness without comparison to reference wave
+profiles.
+
+The face tests translate a pair of exact rotational waves around a
+density jump to sample all four intermediate states, then repeat with
+the field reversed. They also check a stationary tangential discontinuity,
+a compressed fan and an expansion sharing a SIMD vector with a contact.
 
 The restart CTest compares uninterrupted and restarted vortex diagnostics
-and checks that a change in gamma is rejected. A separate check for all
-three examples used `--run.finalTime=0.012 --checkpoint.interval=2`,
+with HLLD. It also selects HLL in an INI file, overrides it from the
+command line and checks that a change in gamma is rejected. A separate
+HLLD check for all three examples used `--run.finalTime=0.012 --checkpoint.interval=2`,
 then restarted from step 2 in a fresh directory at the same requested
 end time. All nine final HDF5 datasets agreed bitwise, including every
 nonconstant mode.

@@ -22,6 +22,8 @@ TEST(Options, HpxRoundTrip) {
     sent.hydro.gamma = 1.4;
     EXPECT_EQ(sent.hydro.srhdSolver, RiemannSolver::hllc);
     sent.hydro.srhdSolver = RiemannSolver::hll;
+    EXPECT_EQ(sent.hydro.mhdSolver, RiemannSolver::hlld);
+    sent.hydro.mhdSolver = RiemannSolver::hll;
     sent.hydro.dualEnergy = {.pressureSwitch = 0.02, .updateSwitch = 0.3};
     sent.radiation.clightRsla = 4;
     sent.gravity.multipoleDegree = 6;
@@ -54,6 +56,7 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.hydro.velocityUnit, sent.hydro.velocityUnit);
     EXPECT_EQ(received.hydro.gamma, sent.hydro.gamma);
     EXPECT_EQ(received.hydro.srhdSolver, sent.hydro.srhdSolver);
+    EXPECT_EQ(received.hydro.mhdSolver, sent.hydro.mhdSolver);
     EXPECT_EQ(received.hydro.dualEnergy.pressureSwitch, sent.hydro.dualEnergy.pressureSwitch);
     EXPECT_EQ(received.hydro.dualEnergy.updateSwitch, sent.hydro.dualEnergy.updateSwitch);
     EXPECT_EQ(received.radiation.clightRsla, sent.radiation.clightRsla);

@@ -108,6 +108,16 @@ namespace {
 
 }    // namespace
 
+bool isMHD(std::string name) {
+    std::replace(name.begin(), name.end(), '-', '_');
+    for (auto const &problem : catalog) {
+        if (name == problem.name) {
+            return problem.solve == runMHD;
+        }
+    }
+    return false;
+}
+
 void list() {
     std::puts("problem                    t_end   width  order  description");
     std::puts("gravity                    static     32      2  3-D Poisson gravity");
