@@ -1,0 +1,44 @@
+--- a/include/hyper_subgrid.hpp
++++ b/include/hyper_subgrid.hpp
+@@ -19,6 +19,7 @@
+ #include "box.hpp"
+ #include "checkpoint.hpp"
+ #include "container_arithmetic.hpp"
++#include "density_limiter.hpp"
+ #include "dg/dg_m1.hpp"
+ #include "dg/dg_transforms.hpp"
+ #include "euler_state.hpp"
+@@ -378,6 +379,12 @@
+                 auto const accumulate = [&](auto const &...gas) {
+                     for (int dim = 0; dim < kDimensionCount; ++dim) {
+                         auto const waves = state.eigenvalues(dim, gas...);
++                        if constexpr (kHelmholtz) {
++                            if (dim == 0) {
++                                density_test::observe(max(abs(waves.lower()), abs(waves.upper())),
++                                    state.getDensity(), cell_simd::load<V>(np1State_.getDensity()[0], i));
++                            }
++                        }
+                         speeds[dim] = max(speeds[dim], max(abs(waves.lower()), abs(waves.upper())));
+                     }
+                 };
+@@ -717,13 +724,19 @@
+             }
+             return modes;
+         };
+-        auto const nodes = volumeNodes<V>(scaled);
++        auto nodes = volumeNodes<V>(scaled);
++        if constexpr (kHelmholtz) {
++            density_test::bound(grid[kDimensionCount], i, nodes[kDimensionCount]);
++        }
+         for (int q = 0; q < kNodeVolume; ++q) {
+             where(!nodeState(nodes, q).realizable(), theta) = V(kZero);
+         }
+         if (all_of(theta == V(kOne))) {
+             return;
+         }
++        if constexpr (kHelmholtz) {
++            density_test::countResets(theta);
++        }
+         (onScale(i, theta), ...);
+         for (auto &field : grid) {
+             for (int m = 1; m < kModeVolume; ++m) {
