@@ -16,29 +16,33 @@ HALF = 16 * RATE
 STEPS = np.arange(2 * HALF + 1)
 
 
-def verify_history(trace, reference):
+def verify_trace(trace):
     np.testing.assert_allclose(trace["time"], STEPS / RATE, rtol=0, atol=1e-13)
     for field in trace.dtype.names:
         assert np.isfinite(trace[field]).all(), field
+    for field in ("mass_error", "energy_error"):
+        error = np.abs(trace[field]).max()
+        print(field, error)
+        assert error < 1e-11
+    assert trace["min_thermal_fraction"].min() > 0
+
+
+def verify_history(trace, reference):
+    verify_trace(trace)
     with (HERE / "results" / f"bow_shock_{reference}_history.csv").open() as stream:
         previous = [row for row in csv.DictReader(stream)
                     if row["solver"] == "new" and int(row["n"]) == N and float(row["noise"]) == 1e-6]
     for field in trace.dtype.names:
         # OpenMP updates the boundary flux totals in thread completion order.
-        if field in ("mass_error", "energy_error"):
-            error = np.abs(trace[field]).max()
-            print(field, error)
-            assert error < 1e-11
-        else:
+        if field not in ("mass_error", "energy_error"):
             np.testing.assert_array_equal(trace[field][:HALF + 1:N],
                                           [float(row[field]) for row in previous], err_msg=field)
-    assert trace["min_thermal_fraction"].min() > 0
 
 
 def verify_field(path, final):
     u = np.memmap(path, dtype="=f8", mode="r").reshape(N, N, N, 6)
     rho = u[..., 3]
-    assert np.isfinite(u).all() and rho.min() > 0
+    assert np.isfinite(u).all() and rho.min() > 0 and u[..., 5].min() > 0
     momentum = u[..., :3]
     p = (GAMMA - 1) * (u[..., 4] - .5 * np.einsum("...i,...i->...", momentum, momentum) / rho)
     assert p.min() > 0
