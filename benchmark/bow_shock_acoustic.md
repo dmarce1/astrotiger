@@ -1,5 +1,7 @@
 # Acoustic compression in the Mach 20 bow shock
 
+The [subsequent four-mesh comparison](bow_shock_transverse.md) lowers the transverse pressure ratio from 2 to √2 while keeping the acoustic compression test fixed.
+
 The acoustic threshold reduced the final mirror error on 37³, 49³ and 61³. The largest reduction was on **49³**, where the error fell by a factor of 43.5. On 25³ the error increased by 11%. All four meshes finished with a smaller error than original HLLC.
 
 ![Relative density mirror RMS from t = 0 to 16 on all four meshes](results/bow_shock_acoustic_mirror.png)
