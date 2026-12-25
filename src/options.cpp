@@ -46,7 +46,7 @@ bool processOptions(int argc, char* argv[]) {
     grid.add_options()    //
         ("grid.cellsPerAxis", po::value(&opts.grid.cellsPerAxis), "override the problem grid width")
         ("grid.order", po::value(&opts.grid.order),
-            "DG order (MMS and M2 support 1-4) or gravity stencil order (2 or 4)")
+            "DG order (MMS, M2 and M3 support 1-4) or gravity stencil order (2 or 4)")
         ("grid.boxLength", withDefault(opts.grid.boxLength), "domain length in code units")
         ("initial.totalMass", withDefault(opts.initial.totalMass), "total mass in code units")
         ("initial.particleCount", withDefault(opts.initial.particleCount), "number of particles");

@@ -1,6 +1,8 @@
+#include <algorithm>
 #include <array>
 #include <cfenv>
 #include <cmath>
+#include <cstddef>
 #include <experimental/simd>
 #include <stdexcept>
 
@@ -60,9 +62,70 @@ TEST(Helmholtz, MovingFluidUsesThermalEnergyAndBothAcousticCones) {
     auto const left = Gas::fromPrimitive(1, {0, 0}, 1);
     auto const right = Gas::fromPrimitive(0.125, {0, 0}, 0.1);
     auto const a = left.close(), b = right.close();
+    // Resting shock tube. The two bounds are -A and +A, so the left
+    // star follows directly from the three Rankine-Hugoniot conditions.
+    double const wave = std::max(a.sound, b.sound);
+    double const speed = (a.pressure - b.pressure) / (1.125 * wave);
+    double const pressure = (0.125 * a.pressure + b.pressure) / 1.125;
+    double const mass = speed * wave / (wave + speed);
     auto const shock = solveRiemannProblem(left, right, 0, a, b);
-    EXPECT_NEAR(shock.getDensity(), 0.5 * std::max(a.sound, b.sound) * 0.875, 1e-13);
-    EXPECT_NEAR(shock[0], 0.55, 1e-11);
+    EXPECT_NEAR(shock.getDensity(), mass, 1e-13);
+    EXPECT_NEAR(shock[0], pressure + speed * mass, 1e-13);
+    EXPECT_NEAR(shock.getEnergy(), mass * (left.getEnergy() + pressure), 1e-13);
+    auto const reflected = solveRiemannProblem(right, left, 0, b, a);
+    EXPECT_NEAR(reflected.getDensity(), -mass, 1e-13);
+    EXPECT_NEAR(reflected[0], shock[0], 1e-13);
+    EXPECT_NEAR(reflected.getEnergy(), -shock.getEnergy(), 1e-13);
+}
+
+TEST(Helmholtz, HllcResolvesStationaryAndMovingShearContacts) {
+    for (int axis : {0, 1}) {
+        for (double speed : {0.0, 0.3, -0.3}) {
+            std::array<double, 2> vl{0.4, 0.4}, vr{-0.6, -0.6};
+            vl[axis] = vr[axis] = speed;
+            auto const left = Gas::fromPrimitive(1, vl, 1);
+            auto const right = Gas::fromPrimitive(2, vr, 1);
+            auto const a = left.close(), b = right.close();
+            auto const flux = solveRiemannProblem(left, right, axis, a, b);
+            auto const expected = speed >= 0 ? left.flux(axis, a) : right.flux(axis, b);
+            for (int f = 0; f < Gas::fieldCount(); ++f) {
+                EXPECT_NEAR(flux[f], expected[f], 2e-12);
+            }
+        }
+    }
+}
+
+TEST(Helmholtz, HllcHandlesMixedSimdFansAndExpansionFallback) {
+    using V = std::experimental::fixed_size_simd<double, 4>;
+    using Pack = HelmholtzState<V, 2>;
+    Pack left, right;
+    std::array<Gas, 4> expected;
+    // Left and right supersonic flow, a moving contact and a strong
+    // symmetric expansion with negative HLLC intermediate pressure.
+    for (size_t i = 0; i < V::size(); ++i) {
+        double const v = std::array{4.0, -4.0, -0.2, -4.0}[i];
+        auto const l = Gas::fromPrimitive(1, {v, 0.25}, 1);
+        auto const r = Gas::fromPrimitive(i == 3 ? 1 : 2, {i == 3 ? -v : v, -0.25}, 1);
+        auto const a = l.close(), b = r.close();
+        auto const fl = l.flux(0, a), fr = r.flux(0, b);
+        expected[i] = v > 0 ? fl : fr;
+        for (int f = 0; f < Gas::fieldCount(); ++f) {
+            left[f][i] = l[f];
+            right[f][i] = r[f];
+            if (i == 3) {
+                double const wave = -v + a.sound;
+                expected[i][f] = 0.5 * (fl[f] + fr[f] - wave * (r[f] - l[f]));
+            }
+        }
+    }
+    std::feclearexcept(FE_ALL_EXCEPT);
+    auto const flux = solveRiemannProblem(left, right, 0, left.close(), right.close());
+    EXPECT_EQ(std::fetestexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW), 0);
+    for (size_t i = 0; i < V::size(); ++i) {
+        for (int f = 0; f < Gas::fieldCount(); ++f) {
+            EXPECT_NEAR(flux[f][i], expected[i][f], 2e-12);
+        }
+    }
 }
 
 TEST(Helmholtz, RejectsUnattainableStatesLaneByLane) {

@@ -9,7 +9,6 @@
 #include <valarray>
 #include <vector>
 
-#include "dg/dg_layout.hpp"
 #include "imex_runge_kutta.hpp"
 #include "options.hpp"
 #include "radiation_state.hpp"
@@ -18,13 +17,15 @@
 namespace problems {
 
 // The same IMEX stages as in the coupled MMS. With stationary scatterers,
-// S_E = 0, S_H = -chi H and S_P = -chi (P - E I/3). The M2 layout
-// starts with E, followed by three H and five independent P components.
-template <int order, int dimensions, bool m2 = false>
+// S_E = 0, S_H = -chi H, S_P = -chi (P - E I/3), S_Q = -chi Q.
+// The original boolean template argument selects M1 (false) or M2 (true).
+template <int order, int dimensions, auto model = 1>
 struct Scattering {
     using RK = ImexTransport<order>;
-    static constexpr int fields = m2 ? 8 : dimensions;
-    static constexpr int offset = m2 ? 1 : 0;
+    static constexpr int rank = std::is_same_v<decltype(model), bool> ? 1 + model : model;
+    static_assert(rank >= 1 && rank <= 3);
+    static constexpr int fields = rank > 1 ? (rank + 1) * (rank + 1) - 1 : dimensions;
+    static constexpr int offset = rank > 1 ? 1 : 0;
     using Stage = std::array<std::valarray<double>, fields>;
     std::vector<std::array<Stage, RK::stageCount() - 1>> source;
 
@@ -34,7 +35,11 @@ struct Scattering {
         static_assert(Grid::kDimensionCount == dimensions && Grid::kModeCount == order);
         static_assert(std::is_same_v<typename Grid::RungeKutta, RK>);
         using State = std::remove_cvref_t<decltype(grid.state())>;
-        static_assert(m2 == requires { requires State::kM2; }, "Scattering moment layout mismatch");
+        if constexpr (requires { State::kMomentOrder; }) {
+            static_assert(rank == State::kMomentOrder);
+        } else {
+            static_assert(rank == 1);
+        }
         double const reducedDt = dt / clight_rsla;
         double elapsed = 0;
         while (elapsed < reducedDt) {
@@ -46,7 +51,7 @@ struct Scattering {
 
 private:
     static bool diagonal(int f) {
-        return m2 && (f == 4 || f == 7);
+        return rank > 1 && (f == 4 || f == 7);
     }
 
     static void damp(auto& u, int f, int m, double scale) {
@@ -102,7 +107,7 @@ private:
                 }
             }
             auto const limitSource = [&]<typename V>(std::size_t i, V theta) {
-                if constexpr (m2) {
+                if constexpr (rank > 1) {
                     for (int f : {4, 7}) {
                         for (int m = 1; m < modes; ++m) {
                             auto& row = source[m][slot][f - offset];

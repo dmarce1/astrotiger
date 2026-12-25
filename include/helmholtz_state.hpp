@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cfenv>
+#include <cmath>
 #include <cstddef>
 #include <experimental/simd>
 #include <stdexcept>
@@ -160,23 +161,85 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
         return f;
     }
 
-    // HLL with both one-sided acoustic cones. A gamma-law Roe average
-    // would be inconsistent with the tabulated adiabatic derivative.
+    // HLLC with Davis's two-sided acoustic estimates. The contact and star
+    // fluxes follow from the jump conditions and need no gamma-law Roe state.
     friend HelmholtzState solveRiemannProblem(HelmholtzState const& left,
         HelmholtzState const& right, int axis, Closure const& a, Closure const& b) {
+        using std::isfinite;
         using std::max;
         using std::min;
+        using std::experimental::all_of;
+        using std::experimental::any_of;
+        using std::experimental::where;
         auto const l = left.eigenvalues(axis, a);
         auto const r = right.eigenvalues(axis, b);
-        T const lo = min(T(0), min(l.lower(), r.lower()));
-        T const hi = max(T(0), max(l.upper(), r.upper()));
-        T const inverse = 1.0 / (hi - lo);
-        T const wl = hi * inverse, wr = -lo * inverse, jump = lo * wl;
+        T const lo = min(l.lower(), r.lower());
+        T const hi = max(l.upper(), r.upper());
+        if (all_of(lo >= 0)) {
+            return left.flux(axis, a);
+        }
+        if (all_of(hi <= 0)) {
+            return right.flux(axis, b);
+        }
+
+        T const vl = l[1], vr = r[1];
+        T const ql = left.getDensity() * (vl - lo);
+        T const qr = right.getDensity() * (hi - vr);
+        auto const inside = lo < 0 && hi > 0;
+        auto const contact = inside && ql > 0 && qr > 0;
+        T denominator = ql + qr;
+        where(!contact, denominator) = 1;
+        // Form the speed relative to the side with larger mass flux, then
+        // compute the pressure on the other side to limit cancellation.
+        T base = vl, correction = qr * (vr - vl);
+        where(ql < qr, base) = vr;
+        where(ql < qr, correction) = ql * (vl - vr);
+        T speed = base + ((a.pressure - b.pressure) + correction) / denominator;
+        auto const ordered = contact && lo < speed && speed < hi;
+        where(!ordered, speed) = 0;
+        T pressure = b.pressure + qr * (speed - vr);
+        where(ql < qr, pressure) = a.pressure + ql * (vl - speed);
+        auto const star = ordered && pressure > 0 && isfinite(pressure);
+        where(!star, pressure) = 0;
+        where(!star, speed) = 0;
+
+        auto const useRight = hi <= 0 || speed < 0;
+        T outer = lo;
+        where(useRight, outer) = hi;
+        denominator = outer - speed;
+        where(!star, denominator) = 1;
+        T const inverse = 1.0 / denominator;
+        T const weight = outer * inverse;
+        T const pressureFlux = weight * pressure;
+        T const stateWeight = speed * weight, fluxWeight = speed * inverse;
         auto const fl = left.flux(axis, a);
         auto const fr = right.flux(axis, b);
         HelmholtzState result;
         for (int f = 0; f < fieldCount(); ++f) {
-            result[f] = wl * fl[f] + wr * fr[f] + jump * (right[f] - left[f]);
+            T u = left[f];
+            where(useRight, u) = right[f];
+            result[f] = fl[f];
+            where(useRight, result[f]) = fr[f];
+            T flux = stateWeight * u - fluxWeight * result[f];
+            if (f == axis) {
+                flux += pressureFlux;
+            } else if (f == dimensions + 1) {
+                flux += speed * pressureFlux;
+            }
+            where(star, result[f]) = flux;
+        }
+
+        // Only the lanes with a failed intermediate state need two-wave HLL.
+        auto const fallback = inside && !star;
+        if (any_of(fallback)) {
+            T lower(0), upper(1);
+            where(fallback, lower) = lo;
+            where(fallback, upper) = hi;
+            T const invWidth = 1.0 / (upper - lower);
+            T const wl = upper * invWidth, wr = -lower * invWidth, jump = lower * wl;
+            for (int f = 0; f < fieldCount(); ++f) {
+                where(fallback, result[f]) = wl * fl[f] + wr * fr[f] + jump * (right[f] - left[f]);
+            }
         }
         return result;
     }

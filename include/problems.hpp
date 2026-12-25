@@ -50,8 +50,10 @@ void runEnsman(Run const& run);
 void runGaussian(Run const& run);
 void runGaussianM1(Run const& run);
 void runGaussianM2(Run const& run);
+void runGaussianM3(Run const& run);
 void runRadiationM1(Run const& run);
 void runRadiationM2(Run const& run);
+void runRadiationM3(Run const& run);
 void runDiffusion(Run const& run);
 
 }    // namespace problems

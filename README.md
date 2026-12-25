@@ -91,8 +91,10 @@ files and checkpoints while retaining the printed diagnostics.
 | `gaussian_pulse` (also `gaussian`) | 256 | 3 | 0.2 | Final CSV profile with exact P1 cell averages |
 | `gaussian_pulse_m1` | 256 | 3 | 0.2 | Final CSV profile with P1 comparison |
 | `gaussian_pulse_m2` | 256 | 3 | 0.2 | Final CSV including Pxx and P1 comparison |
+| `gaussian_pulse_m3` | 256 | 3 | 0.2 | Final CSV including Pxx, Qxxx and P1 comparison |
 | `radiation_m1` | 64 | 1 | 0.05 | Final CSV including pressure and gas energy and momentum |
 | `radiation_m2` | 64 | 3 | 0.05 | Final CSV including pressure and gas energy and momentum |
+| `radiation_m3` | 64 | 3 | 0.05 | Final CSV including Pxx, Qxxx and gas energy and momentum |
 | `radiation_diffusion` | 16³ | 3 | 0.05 | Silo snapshots at cell optical depth 10⁴ |
 | `mms_hydro`, `mms_radiation`, `mms_coupled` | 16³ | 3 | 0.05 | Aggregate relative L2 error |
 
@@ -108,7 +110,7 @@ The other time-dependent problems use the unit interval in each direction,
 with physical boundaries for Noh, Rayleigh–Taylor, Brio–Wu and Marshak.
 
 MMS accepts grid widths 8, 16 and 32 and orders 1–4. The DG drivers
-`gaussian_pulse_m2` and `radiation_m2`
+`gaussian_pulse_m2`, `gaussian_pulse_m3`, `radiation_m2` and `radiation_m3`
 accept `--grid.order=1` through `--grid.order=4` at their listed widths.
 `--run.problem=mms` defaults to coupled and accepts `--run.mode=hydro`,
 `--run.mode=radiation` or `--run.mode=coupled`. The standalone `mms_convergence`
@@ -330,10 +332,19 @@ can be poorly constrained by energy.
 
 The [conserved state](include/helmholtz_state.hpp) contains momentum,
 density and total energy. There is no gamma-law entropy tracer. Neither
-`hydro.gamma` nor the dual-energy switches enter this path. Following the
-[general EOS formulation in Coleman (2020)](https://arxiv.org/abs/1909.05274),
-the CFL and HLL wave bounds use the Newtonian sound speed squared
-(∂P/∂ρ)ₛ at fixed composition. Each DG derivative shares pressure and sound
+`hydro.gamma` nor the dual-energy switches enter this path. The CFL and
+HLLC solver use the Newtonian sound speed a, with a² = (∂P/∂ρ)ₛ at fixed
+composition. [Coleman (2020), §§3.3 and 4.4](https://arxiv.org/pdf/1909.05274#page=4)
+demonstrates HLLC for general equations of state, including Helmholtz.
+
+AstroTiger uses [Davis (1988)](https://doi.org/10.1137/0909030) estimates
+S_L = min(u_L − a_L, u_R − a_R) and S_R = max(u_L + a_L, u_R + a_R)
+with normal velocities u. The jump conditions give the contact speed and
+common pressure without another table inversion. Supersonic faces use the
+upwind flux. If the contact falls outside the two waves or its pressure is
+nonpositive or nonfinite, that face point falls back to HLL.
+
+Each DG derivative shares pressure and sound
 speed across volume and face fluxes at each Lobatto point. The component
 limiter drops nonconstant modes in cells with invalid flux nodes. An invalid
 stage mean triggers a smaller step. This checks the sampled nodes only.
@@ -469,15 +480,17 @@ An unsuffixed benchmark name selects M1.
 ./build/astrotiger --run.problem=radiation_m1
 ./build/astrotiger --run.problem=radiation_m2 --radiation.clightRsla=4
 ./build/astrotiger --run.problem=gaussian_pulse_m2 --grid.order=4
+./build/astrotiger --run.problem=gaussian_pulse_m3 --grid.order=4
+./build/astrotiger --run.problem=radiation_m3 --radiation.clightRsla=4
 ```
 
-The two `radiation_m*` cases perform periodic radiation transport and local
+The `radiation_m*` cases perform periodic radiation transport and local
 implicit exchange with moving material. The M1 case uses backward Euler.
-M2 uses the same DG and IMEX orders as the scattering pulse, with
-backward Euler at order 1. Both hold density fixed and omit hydrodynamic fluxes.
+M2 and M3 use the same DG and IMEX orders as the scattering pulse, with
+backward Euler at order 1. All three hold density fixed and omit hydrodynamic fluxes.
 A 25% cosine perturbation in radiation energy
 relaxes against gas initially moving at 0.01 c, with absorption 10 and
-extinction 40 per unit length. Both runs check total energy and longitudinal
+extinction 40 per unit length. These runs check total energy and longitudinal
 momentum. Use `mms_coupled` for the Euler plus M1 convergence problem.
 
 Set `--radiation.clightRsla=R` to use a reduced speed of light
@@ -504,7 +517,7 @@ First-order HLL transport is followed by a local backward Euler update
 for `R E_t = 100(e - E)`, `e_t = -R E_t` and `R F_t = -100 F`. The run checks
 the change in total energy against the time integral of the net boundary flux.
 
-All three Gaussian cases start from `E = 10^-4 + exp(-(x-0.5)^2/(2 × 0.05^2))`
+All four Gaussian cases start from `E = 10^-4 + exp(-(x-0.5)^2/(2 × 0.05^2))`
 and zero flux with pure scattering χ = 5. The [P1 equations](https://www.fernuni-hagen.de/analysis/docs/bachelorarbeit_liemert.pdf#page=22)
 use `Pxx = E/3`, giving `E_tt + χ E_t = E_xx/3`. For a cosine mode of
 wavenumber k centered on the pulse, let `a = χ/2` and `ω² = k²/3 - a²`.
@@ -513,7 +526,7 @@ The initial mode amplitude multiplies
 `exp(-at) k sin(ωt)/(3ω)` for the corresponding sine mode of flux.
 The mean energy is constant. The [reference](src/gaussian_pulse.cpp)
 averages each mode over the cell with a sinc factor. The printed norms are
-absolute L2 differences of cell averages at radiation time t/R. For M1 and M2 these differences
+absolute L2 differences of cell averages at radiation time t/R. For M1, M2 and M3 these differences
 also include the effect of changing closure. The M1 pulse uses the
 [whole-cell M1 limiter](#whole-cell-m1-realizability). The linear P1
 reference retains its original transport scheme.
@@ -664,7 +677,7 @@ by Newton raise `std::domain_error`. There is no fallback to M1.
 
 ### DG discretization
 
-The two DG drivers use [`M2State`](include/m2_state.hpp) in the same
+The two DG drivers use [`M2State`](include/gray_state.hpp) in the same
 [`HyperSubgrid`](include/hyper_subgrid.hpp) as M1. The total-degree
 polynomial has degree `grid.order - 1`. A single closure at each Lobatto
 node supplies the weak volume derivatives and the endpoint fluxes.
@@ -688,7 +701,7 @@ resolves a state. Closure failures are reported separately.
 `P − E I/3` implicitly in each mode. At optical depth τ > 1 the DG
 face penalty on E and the corresponding isotropic pressure is reduced
 by 1/τ². The other jumps retain their full weights.
-[`M2Exchange`](include/m2_exchange.hpp) solves the moving-material
+[`M2Exchange`](include/gray_exchange.hpp) solves the moving-material
 source at each Lobatto node of each implicit stage, projects its rate
 and uses those same modal increments with opposite signs and the RSLA
 weights for gas energy and momentum. Only an accepted step updates the gas.
@@ -709,6 +722,52 @@ when `D ĉ dt/dx ≤ 1`, where D counts nonsingleton axes. Supplying χ applies
 backward Euler scattering to H and `P − E I/3` for fixed scatterers.
 For moving material leave this χ at zero and use `solveImplicitM2` below.
 This standalone reference retains the full Lax–Friedrichs penalty.
+
+## Gray M3 transport
+
+[`radiation::M3`](include/m3_closure.hpp) appends seven components to M2,
+`Qxxx, Qxxy, Qxxz, Qxyy, Qxyz, Qyyy, Qyyz`. The three traces `Qijj = Hi`
+supply the rest. The P flux uses this evolved Q. The Q flux uses the
+fourth moment R, with `Rijkk = Pij`. Call `closeM3(u)` once and pass the
+result to `m3Flux(u, r, d)` for each direction.
+
+The [M3 solver](src/m3_closure.cpp) extends the same gray entropy law to
+a cubic denominator, following [Monreal & Frank, equations 14–15](https://arxiv.org/pdf/0812.3063#page=5).
+It matches all sixteen moments with positive weights and a denominator
+positive at every ordinate. The Hessian uses the same ordinates with
+weights `4w/(m·α)^5`. Tracing the 49 quintic and sextic sums supplies
+all lower powers. The flux cache stores nine independent R components
+in multiple dimensions and seven in a slab. Set
+`-DASTROTIGER_M3_LATITUDES=N` for an even N ≥ 4 (default 64, 2N azimuths).
+
+The [slab solver](src/m3_slab.cpp) uses four multipliers for axial data.
+It checks the two Hankel matrices for the weights `1 ± μ` following
+[Schneider, Lemma 3.4](https://arxiv.org/pdf/1602.02590#page=4) and checks
+the facets of the discrete moment cone. At a continuous bound it uses
+the analytic ring or endpoint solution. Transverse data keep the full
+angular solve in x-polar coordinates. In 3D a directional test alone can
+accept impossible joint moments. A positive P3 reconstruction certifies
+near-isotropic controls. Otherwise the limiter requires a positive joint
+fit or a verified vacuum, one-ray or two-ray limit. Bisection targets
+the grid interior because a valid analytic limit can be separated from
+the grid by unresolved states. As in M2, narrow angular distributions can
+fall outside the finite grid or defeat the Newton solve. A closure failure
+raises `std::domain_error`. In particular, weak scattering of an exact
+beam can move it into the gap between the grid and the analytic boundary.
+An unresolved axial mean is reported directly since decreasing the time
+step in this case moves the mean farther from the grid.
+
+[`M3State`](include/gray_state.hpp) and [`M3Exchange`](include/gray_exchange.hpp)
+share M2's modal DG operators, Bernstein rescaling, IMEX stages and RSLA
+weights. A stage with negative predicted gas heat retries with a smaller
+step before committing gas increments. Stationary scattering also damps
+all seven Q components.
+[`transportM3`](include/m3_transport.hpp) supplies the same first-order
+periodic reference interface as M2. The [closure tests](tests/test_m3_closure.cpp)
+include states with zero H and nonzero Q. The [DG tests](tests/test_dg_m3.cpp)
+compare both counterstreaming beams with their exact translations and
+integrate the squared error of all sixteen reconstructed fields using
+five Gauss points per cell.
 
 ## Optically thick radiation diffusion
 
@@ -894,7 +953,23 @@ and energy conservation to eliminate the gas variables. For unequal
 means the contraction `ΔE − β·ΔH = 𝑐̂ dt κ(B − J)/L` avoids cancellation
 of stiff scattering terms. A failed closure or nonlinear solve leaves the
 input cell unchanged. The material uses a Newtonian kinetic energy and
-an ideal-gas temperature in both schemes.
+an ideal-gas temperature.
+
+For M3 the same [material solver](src/m2_transport.cpp) evolves Q and
+reevaluates R. Taking one further moment of
+[Jiang's gray collision operator](https://arxiv.org/pdf/2102.02212#page=3)
+gives the additional rate divided by 𝑐̂,
+
+```text
+Q    L [A T − χ(Q − R·β)]
+Tijk = (1 − a)(βi δjk + βj δik + βk δij) + [(5a − 4)/β²] βi βj βk
+```
+
+Here `D = I/3 + a(ββᵀ − β² I/3)` and `Tijj = βi`. For small speeds the
+coefficients use a series with limits `a → 4/5` and `(5a − 4)/β² → 4/7`.
+The [exchange tests](tests/test_m3_exchange.cpp) compare all sixteen
+rates against direct angular integration, check boosted blackbody
+equilibrium and verify conservation with reduced light speed.
 
 Pass `kappa, chi` directly for fixed coefficients, or use the
 [opacity models](include/opacities.hpp) adapted from
