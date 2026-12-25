@@ -1,0 +1,89 @@
+#include <array>
+#include <cmath>
+#include <numbers>
+
+#include <gtest/gtest.h>
+
+#include "hyper_subgrid.hpp"
+#include "imex_runge_kutta.hpp"
+#include "m2_exchange.hpp"
+#include "m2_state.hpp"
+
+namespace {
+
+constexpr int width = 4;
+constexpr double gammaGas = 5.0 / 3;
+
+template <int order>
+using Grid = HyperSubgrid<double, 1, width, order, ImexTransport<order>, M2State>;
+
+// For uniform gas at rest and H = 0, only the traceless pressure evolves.
+// Follow one scattering time so that the exact decay factor is exp(-1).
+template <int order>
+double decayError(int const steps, double const ratio) {
+    constexpr double chi = 32, energy = 0.003, excess = 0.00025;
+    Grid<order> grid;
+    grid.initialize([](auto const&) {
+        return M2State<double, 1>(
+            {energy, 0, 0, 0, energy / 3 + excess, 0, 0, energy / 3 - excess / 2, 0});
+    });
+    problems::M2Exchange<order, 1> exchange;
+    exchange.initialize(width, {0, 0, 0, 0.01});
+    for (int step = 0; step < steps; ++step) {
+        exchange.advance(grid, ratio / (chi * steps), 1, 1, {0, chi, chi}, gammaGas, ratio);
+    }
+    auto const& u = grid.state();
+    EXPECT_NEAR(u[0][0].sum() / width, energy, 1e-15);
+    EXPECT_NEAR(exchange.gas[3][0].sum() / width, 0.01, 1e-15);
+    double const measured = (u[4][0].sum() / width - energy / 3) / excess;
+    EXPECT_NEAR(u[7][0].sum() / width, energy / 3 - excess * measured / 2, 1e-15);
+    return std::abs(measured - std::exp(-1.0));
+}
+
+template <int order>
+void checkDecay() {
+    SCOPED_TRACE(order);
+    for (double const ratio : {1., 4.}) {
+        SCOPED_TRACE(ratio);
+        double const coarse = decayError<order>(8, ratio);
+        double const fine = decayError<order>(16, ratio);
+        ASSERT_GT(fine, 0);
+        EXPECT_GT(std::log2(coarse / fine), order - 0.35) << coarse << " -> " << fine;
+    }
+}
+
+TEST(DgM2Exchange, ImplicitStagesConvergeAtDesignOrder) {
+    checkDecay<2>();
+    checkDecay<3>();
+    checkDecay<4>();
+}
+
+TEST(DgM2Exchange, PeriodicMovingMaterialConservesWeightedEnergyAndMomentum) {
+    constexpr double ratio = 3;
+    Grid<2> grid;
+    grid.initialize([](auto const& x) {
+        double const e = 0.002 + 0.0002 * std::sin(2 * std::numbers::pi * x[0]);
+        return M2State<double, 1>({e, 0.1 * e, 0, 0, e / 3, 0, 0, e / 3, 0});
+    });
+    problems::M2Exchange<2, 1> exchange;
+    exchange.initialize(width, {0.01, -0.02, 0.008, 0.01});
+    auto const totals = [&] {
+        std::array<double, 4> sum;
+        for (int f = 0; f < 4; ++f) {
+            int const rad = f == 3 ? 0 : f + 1;
+            sum[f] = exchange.gas[f][0].sum() + ratio * grid.state()[rad][0].sum();
+        }
+        return sum;
+    };
+    auto const initial = totals();
+    exchange.advance(grid, 0.01, 1, 1, {0.6, 1.6, 1}, gammaGas, ratio);
+    auto const final = totals();
+    for (int f = 0; f < 4; ++f) {
+        EXPECT_NEAR(final[f], initial[f], 1e-15) << f;
+    }
+    EXPECT_GT(exchange.gas[3][0].sum(), width * 0.01);
+    EXPECT_GT(std::abs(exchange.gas[3][1][0]), 1e-9);
+    EXPECT_GT(std::abs(grid.state()[2][0].sum()), 1e-8);
+}
+
+}    // namespace

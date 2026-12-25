@@ -82,8 +82,9 @@ files and checkpoints while retaining the printed diagnostics.
 | `marshak` | 256 | 1 | 1 | Final CSV profile including material energy |
 | `gaussian_pulse` (also `gaussian`) | 256 | 3 | 0.2 | Final CSV profile with exact P1 cell averages |
 | `gaussian_pulse_m1` | 256 | 3 | 0.2 | Final CSV profile with P1 comparison |
-| `gaussian_pulse_m2` | 256 | 1 | 0.2 | Final CSV including Pxx and P1 comparison |
-| `radiation_m1`, `radiation_m2` | 64 | 1 | 0.05 | Final CSV including pressure and gas energy and momentum |
+| `gaussian_pulse_m2` | 256 | 3 | 0.2 | Final CSV including Pxx and P1 comparison |
+| `radiation_m1` | 64 | 1 | 0.05 | Final CSV including pressure and gas energy and momentum |
+| `radiation_m2` | 64 | 3 | 0.05 | Final CSV including pressure and gas energy and momentum |
 | `radiation_diffusion` | 16³ | 3 | 0.05 | Silo snapshots at cell optical depth 10⁴ |
 | `mms_hydro`, `mms_radiation`, `mms_coupled` | 16³ | 3 | 0.05 | Aggregate relative L2 error |
 
@@ -95,8 +96,8 @@ CSV columns `x,E,F` give cell centers and
 cell averages of radiation energy and flux. The time-dependent problems
 use the unit interval in each direction and periodic boundaries except for Marshak.
 
-Among the time-dependent problems, only MMS accepts alternative grid
-widths (8, 16, 32) and orders (1–4).
+MMS accepts grid widths 8, 16 and 32 and orders 1–4. Both M2 problems
+accept `--grid.order=1` through `--grid.order=4` at their listed widths.
 `--run.problem=mms` defaults to coupled and accepts `--run.mode=hydro`,
 `--run.mode=radiation` or `--run.mode=coupled`. The standalone `mms_convergence`
 and `radiation_diffusion` executables still run their full parameter sweeps.
@@ -304,12 +305,14 @@ r dp/dr = ρh W² |v|² at ρ = 1.
 ```sh
 ./build/astrotiger --run.problem=radiation_m1
 ./build/astrotiger --run.problem=radiation_m2 --radiation.clightRsla=4
-./build/astrotiger --run.problem=gaussian_pulse_m2
+./build/astrotiger --run.problem=gaussian_pulse_m2 --grid.order=4
 ```
 
 The two `radiation_m*` cases perform periodic radiation transport and local
-backward Euler exchange with moving material. They hold density fixed and
-omit hydrodynamic fluxes. A 25% cosine perturbation in radiation energy
+implicit exchange with moving material. The M1 case uses backward Euler.
+M2 uses the same DG and IMEX orders as the scattering pulse, with
+backward Euler at order 1. Both hold density fixed and omit hydrodynamic fluxes.
+A 25% cosine perturbation in radiation energy
 relaxes against gas initially moving at 0.01 c, with absorption 10 and
 extinction 40 per unit length. Both runs check total energy and longitudinal
 momentum. Use `mms_coupled` for the Euler plus M1 convergence problem.
@@ -493,6 +496,45 @@ case the rank-one angular covariance fixes the chord supporting both rays.
 Other moments outside the finite angular grid's coverage or unresolved
 by Newton raise `std::domain_error`. There is no fallback to M1.
 
+### DG discretization
+
+Both M2 drivers use [`M2State`](include/m2_state.hpp) in the same
+[`HyperSubgrid`](include/hyper_subgrid.hpp) as M1. The total-degree
+polynomial has degree `grid.order - 1`. A single closure at each Lobatto
+node supplies the weak volume derivatives and the endpoint fluxes.
+The face strips hold the two contributions to a Lax–Friedrichs flux
+with unit wave speed in radiation time. Each projected face flux is
+shared by its two neighbors. The x-polar slab rule uses three multipliers
+for axisymmetric states and the full nine for transverse structure,
+following [Monreal & Frank, §3.3](https://arxiv.org/pdf/0812.3063#page=7).
+
+For positive energy the [M2 realizability condition](https://www.cmapx.polytechnique.fr/~teddy.pichard/pdfs/M2.pdf#page=7)
+requires the angular covariance `P/E − (H/E)(H/E)ᵀ` to be positive
+semidefinite. At vacuum all nine components vanish. Following
+[Alldredge & Schneider](https://arxiv.org/abs/1501.03660), the limiter
+scales nonconstant modes toward the mean. Here a single factor for all
+fields enforces this condition at matched Bernstein controls throughout
+the cell. An invalid mean triggers a smaller step. The continuous
+covariance test alone cannot guarantee that the angular quadrature
+resolves a state. Closure failures are reported separately.
+
+[`Scattering<order,D,true>`](include/scattering.hpp) damps H and
+`P − E I/3` implicitly in each mode. At optical depth τ > 1 the DG
+face penalty on E and the corresponding isotropic pressure is reduced
+by 1/τ². The other jumps retain their full weights.
+[`M2Exchange`](include/m2_exchange.hpp) solves the moving-material
+source at each Lobatto node of each implicit stage, projects its rate
+and uses those same modal increments with opposite signs and the RSLA
+weights for gas energy and momentum. Only an accepted step updates the gas.
+
+The [DG tests](tests/test_dg_m2.cpp) measure the full polynomial against
+an advected beam on a separate five-point Gauss rule and check diffusion
+at τ = 10⁴. The [material tests](tests/test_m2_exchange.cpp) compare the
+implicit stages with exact quadrupole decay and check all four conserved
+energy and momentum sums.
+
+### First-order reference
+
 [`transportM2`](include/m2_transport.hpp) advances disjoint input and output
 arrays on a periodic Cartesian grid with x contiguous. Pass the shape,
 uniform spacing and physical timestep. The unsplit first-order
@@ -500,8 +542,7 @@ Lax–Friedrichs update combines nonnegative angular factors `1 ± n[d]`
 when `D ĉ dt/dx ≤ 1`, where D counts nonsingleton axes. Supplying χ applies
 backward Euler scattering to H and `P − E I/3` for fixed scatterers.
 For moving material leave this χ at zero and use `solveImplicitM2` below.
-The M2 spatial flux has ordinary Lax–Friedrichs numerical diffusion.
-The optically thick DG flux correction in the next section applies to M1.
+This standalone reference retains the full Lax–Friedrichs penalty.
 
 ## Optically thick radiation diffusion
 
