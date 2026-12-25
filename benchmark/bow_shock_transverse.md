@@ -31,7 +31,7 @@ These samples are spaced by 0.25 flow times. The [earlier 61³ diagnosis](bow_sh
 | 61³ | 2.07e−4 | 5.11e−10 | 5.79e−11 |
 
 - **25³ and 37³.** At t = 16 the error fell by 65% on 25³ and rose by 56% on 37³. On 37³ the new run passed through a smaller peak near t = 13.25 and then stayed above the previous curve from t = 14.25 onward.
-- **49³.** With √2 the error rose from 9.15e−12 at t = 15.25 to 7.93e−11 at t = 16. The final sample was the largest in the late window and 219 times the previous endpoint. It was still 346 times smaller than original HLLC. This run ends during the rise.
+- **49³.** With √2 the error rose from 9.15e−12 at t = 15.25 to 7.93e−11 at t = 16. The final sample was the largest in the late window and 219 times the previous endpoint. It was still 346 times smaller than original HLLC. The [extension through t = 32](bow_shock_49_long.md) shows how that rise subsides and larger bursts follow.
 - **61³.** At t = 8.5 the error fell from 9.55e−9 to 5.17e−9. The largest late sample moved to t = 8.25. The endpoint fell by a factor of 8.82. The separate [32-flow-time comparison](moving_quirk.md) covers the subsequent evolution.
 
 ### Every-step check on 61³

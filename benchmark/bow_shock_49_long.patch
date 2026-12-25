@@ -1,0 +1,23 @@
+--- a/benchmark/bow_shock_dg.cpp
++++ b/benchmark/bow_shock_dg.cpp
+@@ -548,0 +549,7 @@
++    void saveMeans(std::string const& prefix) const {
++        std::ofstream out(prefix + ".bin", std::ios::binary);
++        out.exceptions(std::ios::badbit | std::ios::failbit);
++        each([&](int x, Column const&, Layer const&) {
++            out.write(reinterpret_cast<char const*>(u[x][0].data()), 6 * sizeof(double));
++        });
++    }
+@@ -560,2 +567,3 @@
+-            if ((step + 1) % int(std::lround(0.25 / dt)) == 0 || step + 1 == steps)
+-                report((step + 1) * dt, trace);
++            report((step + 1) * dt, trace);
++            if (step + 1 == steps / 2)
++                saveMeans(prefix + "_half");
+@@ -567,5 +575 @@
+-        std::ofstream out(prefix + ".bin", std::ios::binary);
+-        out.exceptions(std::ios::badbit | std::ios::failbit);
+-        each([&](int x, Column const&, Layer const&) {
+-            out.write(reinterpret_cast<char const*>(u[x][0].data()), 6 * sizeof(double));
+-        });
++        saveMeans(prefix);
