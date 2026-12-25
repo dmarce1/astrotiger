@@ -29,19 +29,16 @@ struct Trial {
     T slope;
 };
 
-// Energy and F/c are in units of rho c^2. During a step kappa and chi
-// are the frozen inverse lengths multiplied by c dt.
+// Solve for R (E, F/c) / (rho c²), R = c/c_hat. With the blackbody energy
+// scaled the same way and opacities multiplied by c_hat dt, the physical
+// gas equations, momentum elimination and scalar Jacobian are unchanged.
 struct ImplicitEqs {
     T er0, eps0;
     Vector f0, beta0;
     T kappa, chi;
     T tempFactor, emission;
-    bool marshak;
 
     T equilibrium(T const eps) const {
-        if (marshak) {
-            return eps;
-        }
         T const temp = tempFactor * eps;
         return emission * sqr(sqr(temp));
     }
@@ -49,7 +46,7 @@ struct ImplicitEqs {
     // Bound the absorbing part of the flux mean in the gas frame. The
     // Rosseland extinction used for transport remains unchanged.
     void boundFluxMean(T const scattering) {
-        if (kappa <= chi - scattering || marshak) {
+        if (kappa <= chi - scattering) {
             return;
         }
         T const f2 = std::min(dot(f0, f0), sqr(er0));
@@ -113,9 +110,6 @@ struct ImplicitEqs {
                 beta2 += sqr(beta);
                 F2 += sqr(y.F[d]);
             }
-            if (marshak) {
-                break;
-            }
             // Extend only the closure to the streaming limit for off-cone
             // bracket probes. Test causality again on the accepted moments.
             if (F2 > sqr(Er)) {
@@ -142,12 +136,6 @@ struct ImplicitEqs {
         }
         y.eps = eps0 - (dEr + work);
         T const B = equilibrium(std::max(y.eps, 0.0));
-        if (marshak) {
-            T const c = (4.0 / 3) * drag / (1 + drag + advect);
-            T const dB = y.eps > 0 ? c * beta2 - 1 : 0;
-            y.slope = 1 + kappa * (1 - dB) + (chi - 2 * kappa) * c * (beta2 - g);
-            return dEr + kappa * (Er - B) + (chi - 2 * kappa) * g;
-        }
         T const exchange = kappa * (Er - B - g - shift) + chi * shift;
         if (linearize && W > 0 && F2 <= sqr(Er)) {
             y.slope = jacobian(dEr, F2, beta2, g, lorentz, W, s, t, B, y.eps, exchange);
@@ -172,7 +160,7 @@ struct ImplicitEqs {
             if (std::abs(f) <= 1e-9 * std::min(Er, eps0)) {
                 return n;
             }
-            if (n == 0 && !marshak) {
+            if (n == 0) {
                 T const distance = std::max(2 * std::abs(f), 4 * kEpsilon * er0);
                 if (f > 0) {
                     lo = std::max(0.0, er0 - distance);
@@ -235,14 +223,18 @@ bool causal(T const Er, Vector const& F) {
 }    // namespace
 
 int solveImplicitRadiation(std::array<T, kDimensions + 1>& uR, std::array<T, kDimensions + 1>& uG,
-    T const rho, T const mu, T const kappa, T const chi, T const gamma, T const dt, T* tau) {
-    return solveImplicitRadiation(uR, uG, rho, mu, Opacities{kappa, chi, 0}, gamma, dt, tau);
+    T const rho, T const mu, T const kappa, T const chi, T const gamma, T const dt, T* tau,
+    T const clight_rsla) {
+    return solveImplicitRadiation(uR, uG, rho, mu, Opacities{kappa, chi, 0}, gamma, dt, tau,
+        clight_rsla);
 }
 
 int solveImplicitRadiation(std::array<T, kDimensions + 1>& uR, std::array<T, kDimensions + 1>& uG,
-    T const rho, T const mu, Opacities const opacity, T const gamma, T const dt, T* tau) {
+    T const rho, T const mu, Opacities const opacity, T const gamma, T const dt, T* tau,
+    T const clight_rsla) {
     T thermal;
-    int const n = solveImplicitRadiationStage(uR, uG, rho, mu, opacity, gamma, dt, tau, thermal);
+    int const n = solveImplicitRadiationStage(uR, uG, rho, mu, opacity, gamma, dt, tau, thermal,
+        clight_rsla);
     if (tau && dt != 0 && (opacity.kappa != 0 || opacity.chi != 0)) {
         T const kinetic = 0.5 / rho * (sqr(uG[0]) + sqr(uG[1]) + sqr(uG[2]));
         T const residual = uG[kDimensions] - kinetic;
@@ -255,18 +247,21 @@ int solveImplicitRadiation(std::array<T, kDimensions + 1>& uR, std::array<T, kDi
 }
 
 int solveImplicitRadiationStage(std::array<T, 4>& uR, std::array<T, 4>& uG, T const rho,
-    T const mu, Opacities const opacity, T const gamma, T const dt, T const* tau, T& thermal) {
+    T const mu, Opacities const opacity, T const gamma, T const dt, T const* tau, T& thermal,
+    T const clight_rsla) {
     if (!(rho > 0 && mu > 0 && gamma > 1 && dt >= 0 && opacity.kappa >= 0 &&
-            opacity.chi >= opacity.scattering && opacity.scattering >= 0)) {
+            opacity.chi >= opacity.scattering && opacity.scattering >= 0 &&
+            clight_rsla >= 1 && std::isfinite(clight_rsla))) {
         THROW("Invalid implicit radiation parameters");
     }
     auto const cons = getCodeConstants();
     T const rhoC2 = rho * sqr(cons.c);
-    T const cdt = cons.c * dt;
+    T const cdt = cons.c * dt / clight_rsla;
+    T const radUnit = rhoC2 / clight_rsla;
     ImplicitEqs eqs;
-    eqs.er0 = uR[kDimensions] / rhoC2;
+    eqs.er0 = uR[kDimensions] / radUnit;
     for (int d = 0; d < kDimensions; ++d) {
-        eqs.f0[d] = uR[d] / rhoC2;
+        eqs.f0[d] = uR[d] / radUnit;
         eqs.beta0[d] = uG[d] / (rho * cons.c);
     }
     T const beta2 = dot(eqs.beta0, eqs.beta0);
@@ -281,8 +276,16 @@ int solveImplicitRadiationStage(std::array<T, 4>& uR, std::array<T, 4>& uG, T co
     eqs.kappa = opacity.kappa * cdt;
     eqs.chi = opacity.chi * cdt;
     eqs.tempFactor = (gamma - 1) * mu * cons.amu / cons.kB * sqr(cons.c);
-    eqs.emission = cons.aR / rhoC2;
-    eqs.marshak = opacity.marshak;
+    eqs.emission = cons.aR / radUnit;
+    if (opacity.marshak) {
+        // Fixed material, linear emission. There is no gas acceleration.
+        if (beta2 != 0) {
+            THROW("Marshak exchange requires stationary material");
+        }
+        stationaryExchange(uR, thermal, opacity, cdt, clight_rsla);
+        uG[kDimensions] = thermal;
+        return 0;
+    }
     eqs.boundFluxMean(opacity.scattering * cdt);
     Trial y;
     int n = eqs.solve(y);
@@ -297,13 +300,13 @@ int solveImplicitRadiationStage(std::array<T, 4>& uR, std::array<T, 4>& uG, T co
         THROW("Unphysical implicit radiation solution");
     }
     for (int d = 0; d < kDimensions; ++d) {
-        T const F = y.F[d] * rhoC2;
-        uG[d] = opacity.marshak ? 0 : uG[d] + (uR[d] - F) / cons.c;
+        T const F = y.F[d] * radUnit;
+        uG[d] += clight_rsla * (uR[d] - F) / cons.c;
         uR[d] = F;
     }
-    T const Er = y.Er * rhoC2;
+    T const Er = y.Er * radUnit;
     thermal = y.eps * rhoC2;
-    uG[kDimensions] = opacity.marshak ? thermal : uG[kDimensions] - (Er - uR[kDimensions]);
+    uG[kDimensions] += clight_rsla * (uR[kDimensions] - Er);
     uR[kDimensions] = Er;
     return n;
 }

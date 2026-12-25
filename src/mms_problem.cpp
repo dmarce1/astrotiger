@@ -39,7 +39,8 @@ Fields conserved(Sample const& sample) {
     return {u[0] * u[1], u[0] * u[2], u[0] * u[3], u[0], u[4] + kinetic, u[5], u[6], u[7], u[8]};
 }
 
-Fields forcing(Sample const& sample, bool const coupled, double* tauSource) {
+Fields forcing(Sample const& sample, bool const coupled, double* tauSource,
+    double const radiationScale) {
     auto const& u = sample.value;
     auto const& d = sample.derivative;
     auto const material = [&](int const field) {
@@ -48,7 +49,7 @@ Fields forcing(Sample const& sample, bool const coupled, double* tauSource) {
 
     // Euler residual from the primitive material derivatives, with gamma = 5/3.
     double const divV = d[1][1] + d[2][2] + d[3][3];
-    Fields result;
+    Fields result{};
     result[3] = material(0) + u[0] * divV;
     double thermal = material(4) + kGamma * u[4] * divV;
     result[4] = thermal;
@@ -64,10 +65,6 @@ Fields forcing(Sample const& sample, bool const coupled, double* tauSource) {
     double const root = std::sqrt(4 * sqr(energy) - 3 * flux2);
     double const p = (root - energy) / 3;
     double const invH = 1 / (energy + p);
-    result[8] = d[0][8];
-    for (int i = 0; i < 3; ++i) {
-        result[5 + i] = d[0][5 + i];
-    }
     for (int j = 0; j < 3; ++j) {
         auto const& dx = d[1 + j];
         double const fluxDotDx = u[5] * dx[5] + u[6] * dx[6] + u[7] * dx[7];
@@ -102,6 +99,11 @@ Fields forcing(Sample const& sample, bool const coupled, double* tauSource) {
         result[4] -= power;
         result[8] += power;
         thermal -= power;
+    }
+    // The prescribed profile uses physical time. RSLA scales only the
+    // radiation flux divergence and radiation side of the four-force.
+    for (int f = 5; f < 9; ++f) {
+        result[f] = d[0][f] + radiationScale * result[f];
     }
     if (tauSource) {
         *tauSource = std::pow(u[4], 1 / kGamma - 1) * thermal / kGamma;

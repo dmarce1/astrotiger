@@ -59,12 +59,18 @@ endif()
 # ------------------------------------------------------------------------------
 # SOURCES
 # ------------------------------------------------------------------------------
+set(ASTROTIGER_M2_LATITUDES 64 CACHE STRING "Even Gauss-Legendre order for gray M2 (2N azimuths)")
+set_source_files_properties(src/m2_closure.cpp PROPERTIES
+  COMPILE_DEFINITIONS ASTROTIGER_M2_LATITUDES=${ASTROTIGER_M2_LATITUDES})
+
 set(astrotiger_src
   src/main.cpp
   src/problems.cpp
   src/hydro_run.cpp
   src/gravity_run.cpp
   src/radiation_run.cpp
+  src/m2_closure.cpp
+  src/m2_transport.cpp
   src/gaussian_pulse.cpp
   src/constants.cpp
   src/options.cpp
@@ -98,6 +104,8 @@ set(astrotiger_header
    include/opacities.hpp
    include/options.hpp
    include/radiation.hpp
+   include/m2_closure.hpp
+   include/m2_transport.hpp
    include/radiation_state.hpp
    include/random.hpp
    include/real.hpp
@@ -105,6 +113,8 @@ set(astrotiger_header
    include/runge_kutta.hpp
    include/silo_output.hpp
    include/simd.hpp
+   include/srhd_problems.hpp
+   include/srhd_state.hpp
    include/sod_shock_tube.hpp
    include/symbolic.hpp
    include/transverse_shocks.hpp
@@ -284,20 +294,47 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.Default PROPERTIES PASS_REGULAR_EXPRESSION "problem=sod")
   problem_test(Gravity --run.problem=gravity --grid.cellsPerAxis=16 --gravity.multipoleDegree=6
     --initial.totalMass=0.01 --grid.boxLength=2)
-  problem_test(GravityPeriodic --run.problem=gravity --run.mode=periodic --grid.order=4 --grid.cellsPerAxis=16)
+  problem_test(GravityPeriodic --run.problem=gravity --run.mode=periodic --grid.order=4
+    --grid.cellsPerAxis=16)
   if(ASTROTIGER_JAMES)
-    problem_test(GravityJames --run.problem=gravity --run.mode=james --grid.order=4 --grid.cellsPerAxis=16)
+    problem_test(GravityJames --run.problem=gravity --run.mode=james --grid.order=4
+      --grid.cellsPerAxis=16)
     set_tests_properties(Problems.GravityJames PROPERTIES PASS_REGULAR_EXPRESSION "screening_cycles=[1-9]")
   endif()
   problem_test(Sedov --run.problem=sedov)
   problem_test(KelvinHelmholtz --run.problem=kelvin-helmholtz --run.finalTime=0.005)
   problem_test(Gresho --run.problem=gresho --run.finalTime=0.005)
+  problem_test(SrhdSod --run.mode=srhd --run.finalTime=0.005)
+  set_tests_properties(Problems.SrhdSod PROPERTIES PASS_REGULAR_EXPRESSION "mode=srhd")
+  problem_test(SrhdBlast --run.problem=blast --run.mode=srhd
+    --hydro.gamma=1.3333333333333333 --run.finalTime=0.01)
+  problem_test(SrhdShear --run.problem=kelvin-helmholtz --run.mode=srhd --run.finalTime=0.005)
+  problem_test(SrhdGresho --run.problem=gresho --run.mode=srhd --run.finalTime=0.005)
+  problem_test(SrhdInvalidGamma --run.mode=srhd --hydro.gamma=2.1)
+  problem_test(SrhdInvalidProblem --run.mode=srhd --run.problem=radiation-front)
+  problem_test(InvalidHydroMode --run.problem=sod --run.mode=unknown)
+  set_tests_properties(Problems.SrhdInvalidGamma Problems.SrhdInvalidProblem
+    Problems.InvalidHydroMode PROPERTIES WILL_FAIL TRUE)
+  add_test(NAME Problems.SrhdRestart COMMAND ${CMAKE_COMMAND}
+    -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_srhd.cmake)
+  set_tests_properties(Problems.SrhdRestart PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   problem_test(Front --run.problem=radiation-front)
   problem_test(GaussianM1 --run.problem=gaussian_pulse_m1 --run.finalTime=1)
+  problem_test(GaussianM2 --run.problem=gaussian_pulse_m2 --radiation.clightRsla=2
+    --run.finalTime=0.02)
+  foreach(method m1 m2)
+    problem_test(Exchange_${method} --run.problem=radiation_${method})
+    problem_test(Exchange_${method}_rsla --run.problem=radiation_${method} --radiation.clightRsla=4)
+  endforeach()
+  problem_test(InvalidRsla --run.problem=radiation_front --radiation.clightRsla=0.5)
+  set_tests_properties(Problems.InvalidRsla PROPERTIES WILL_FAIL TRUE)
   problem_test(Diffusion --run.problem=radiation_diffusion)
   if(ASTROTIGER_BUILD_MMS)
+    problem_test(Mms_coupled_rsla --run.problem=mms --run.mode=coupled --grid.order=2
+      --grid.cellsPerAxis=8 --radiation.clightRsla=4)
     foreach(mode hydro radiation coupled)
-      problem_test(Mms_${mode} --run.problem=mms --run.mode=${mode} --grid.order=2 --grid.cellsPerAxis=8)
+      problem_test(Mms_${mode} --run.problem=mms --run.mode=${mode} --grid.order=2
+        --grid.cellsPerAxis=8)
     endforeach()
   else()
     problem_test(DisabledMms --run.problem=mms)
@@ -338,8 +375,13 @@ if(BUILD_TESTING)
     tests/test_indices.cpp
     tests/test_grid.cpp
     tests/test_hydro_problems.cpp
+    tests/test_srhd.cpp
     tests/test_gaussian_pulse.cpp
     tests/test_radiation_problems.cpp
+    tests/test_m2_closure.cpp
+    tests/test_radiation_transport.cpp
+    src/m2_closure.cpp
+    src/m2_transport.cpp
     src/gaussian_pulse.cpp
     tests/test_subgrid.cpp
     tests/test_physics.cpp

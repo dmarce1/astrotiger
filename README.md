@@ -40,6 +40,7 @@ on the test executables. CTest turns off APEX profiling during tests.
 ```sh
 ./build/astrotiger --run.listProblems
 ./build/astrotiger --run.problem=sedov
+./build/astrotiger --run.problem=sod --run.mode=srhd --output.enabled=false
 ./build/astrotiger --run.problem=kelvin_helmholtz --output.interval=100
 ./build/astrotiger --run.problem=gaussian_pulse --run.finalTime=0.2
 ./build/astrotiger --run.problem=mms --run.mode=coupled --grid.order=3 --grid.cellsPerAxis=16
@@ -81,13 +82,16 @@ files and checkpoints while retaining the printed diagnostics.
 | `marshak` | 256 | 1 | 1 | Final CSV profile including material energy |
 | `gaussian_pulse` (also `gaussian`) | 256 | 3 | 0.2 | Final CSV profile with exact P1 cell averages |
 | `gaussian_pulse_m1` | 256 | 3 | 0.2 | Final CSV profile with P1 comparison |
+| `gaussian_pulse_m2` | 256 | 1 | 0.2 | Final CSV including Pxx and P1 comparison |
+| `radiation_m1`, `radiation_m2` | 64 | 1 | 0.05 | Final CSV including pressure and gas energy and momentum |
 | `radiation_diffusion` | 16³ | 3 | 0.05 | Silo snapshots at cell optical depth 10⁴ |
 | `mms_hydro`, `mms_radiation`, `mms_coupled` | 16³ | 3 | 0.05 | Aggregate relative L2 error |
 
 The hydro runs write the initial and final state. Sod also writes every
 step by default. Set `--output.interval=N` to change the step interval or
 use zero for endpoints only. Files use the canonical problem name except
-for the original Sod prefix. CSV columns `x,E,F` give cell centers and
+for Newtonian Sod (`X`) and the `srhd_` prefix in relativistic mode.
+CSV columns `x,E,F` give cell centers and
 cell averages of radiation energy and flux. The time-dependent problems
 use the unit interval in each direction and periodic boundaries except for Marshak.
 
@@ -237,7 +241,7 @@ the original adaptive solver.
 
 ### Hydrodynamics
 
-All four problems use the HLLC Euler solver with γ = 5/3. Sod places the
+The default Newtonian mode uses the HLLC Euler solver with γ = 5/3. Sod places the
 two jumps at x = 1/4 and 3/4. The cylindrical Sedov blast follows
 [Bauer §6.6.3](https://www.imprs-hd.mpg.de/66114/thesis_bauer.pdf#page=140).
 Four central cells share unit excess energy in a gas at rest with density
@@ -252,7 +256,73 @@ perturbation `vy = 0.01 sin(4πx)`. The [Gresho vortex, Springel §8.5](https://
 is centered at (1/2, 1/2). Its azimuthal speed rises to 1 at radius 0.2
 and falls to zero at 0.4. The radial pressure gradient balances rotation.
 
+### Special relativistic hydrodynamics
+
+Use `--run.mode=srhd` with `sod`, `sedov` (or `blast`), `kelvin_helmholtz`
+or `gresho`. The same options work in a config file. Omitting the mode
+or specifying `--run.mode=newtonian` selects the original Euler solver.
+The SRHD driver uses the same 64² periodic mesh, third-order modal DG
+and SSP Runge–Kutta integration. It evolves an ideal gas in flat spacetime
+with c = 1 and 1 < `--hydro.gamma` ≤ 2 (default 5/3). Gravity, radiation
+exchange and the Newtonian dual-energy switches do not enter this mode.
+
+```sh
+./build/astrotiger --run.problem=sod --run.mode=srhd --output.enabled=false
+./build/astrotiger --run.problem=sedov --run.mode=srhd --hydro.gamma=1.3333333333333333
+./build/astrotiger --run.problem=kelvin_helmholtz --run.mode=srhd --output.interval=25
+```
+
+For rest density ρ, pressure p and velocity v, define W = (1 − |v|²)⁻¹ᐟ²
+and h = 1 + γp/((γ − 1)ρ). The [state](include/srhd_state.hpp) stores
+momentum S = ρhW²v, lab density D = ρW and reduced energy e = ρhW² − p − D.
+The printed mass and energy are the integrals of D and e. Adding them
+gives total energy including rest mass. The reduced form retains cold-gas
+precision [as discussed by Tseng et al.](https://arxiv.org/abs/2012.11130).
+For very cold, highly boosted flows, pressure can still fall below the
+precision of the stored energy and momentum. This model has no auxiliary
+entropy tracer or pressure floor. It requires strictly positive pressure
+and rest density.
+
+The solver recovers p with [Cai, Qiu and Wu's NR-II method, Algorithm 2.3](https://arxiv.org/pdf/2305.14805#page=16)
+and uses the two-wave HLL flux with [Mignone and Bodo's multidimensional
+acoustic bounds, equations 21–24](https://arxiv.org/pdf/astro-ph/0506414#page=4).
+After componentwise slope limiting, a common factor scales all nonconstant
+modes toward the mean to enforce [Wu and Tang's admissibility condition](https://arxiv.org/abs/1504.07707)
+on matching Bernstein controls. It requires D > 0 and
+e + D > √(D² + |S|²). An inadmissible stage mean triggers a shorter timestep.
+
+Sod and the shear layer keep their primitive data. The blast still adds one
+unit of energy. The Newtonian Gresho velocity reaches c, so the SRHD vortex
+uses a scaled **proper** velocity. For a = (γ − 1)/γ and Newtonian profiles
+vₙ and pₙ, set Wv = √a vₙ and p + a = (5 + a) exp(pₙ − 5).
+This preserves the central pressure and satisfies the
+[relativistic radial balance](https://arxiv.org/pdf/1602.00633#page=31)
+r dp/dr = ρh W² |v|² at ρ = 1.
+
 ### Radiation profiles
+
+```sh
+./build/astrotiger --run.problem=radiation_m1
+./build/astrotiger --run.problem=radiation_m2 --radiation.clightRsla=4
+./build/astrotiger --run.problem=gaussian_pulse_m2
+```
+
+The two `radiation_m*` cases perform periodic radiation transport and local
+backward Euler exchange with moving material. They hold density fixed and
+omit hydrodynamic fluxes. A 25% cosine perturbation in radiation energy
+relaxes against gas initially moving at 0.01 c, with absorption 10 and
+extinction 40 per unit length. Both runs check total energy and longitudinal
+momentum. Use `mms_coupled` for the Euler plus M1 convergence problem.
+
+Set `--radiation.clightRsla=R` to use a reduced speed of light
+𝑐̂ = c/R. The default R = 1 uses physical c. R must be finite and at least 1.
+Following [He, Wibking & Krumholz, equation 26](https://arxiv.org/pdf/2404.08247#page=5),
+divide radiation transport and radiation source rates by R. Leave gas rates,
+opacities, optical depths and the physical ratios **β** = **v**/c and
+**H** = **F**/c unchanged. In a closed system the conserved combinations are
+`Eg + R E` and `ρv + R H/c`. In a moving medium the reduced diffusion time
+scale grows by R. Compare against full c when the diffusion and advection
+times compete. The standalone convergence and diffusion benchmarks use full c.
 
 The streaming front evolves the original slab with the M1 closure and
 no source terms. Inside `1/4 < x < 3/4`, `E = aR (5000 K)^4` and
@@ -265,10 +335,10 @@ half-isotropic bath of energy 4 (unit incident flux), and the right
 boundary receives the cold background. The outgoing hemisphere uses
 the interior M1 intensity, following [Kanno et al. §2.4](https://doi.org/10.1093/pasj/65.4.72).
 First-order HLL transport is followed by a local backward Euler update
-for `E_t = 100(e - E)`, `e_t = -E_t` and `F_t = -100 F`. The run checks
+for `R E_t = 100(e - E)`, `e_t = -R E_t` and `R F_t = -100 F`. The run checks
 the change in total energy against the time integral of the net boundary flux.
 
-Both Gaussian cases start from `E = 10^-4 + exp(-(x-0.5)^2/(2 × 0.05^2))`
+All three Gaussian cases start from `E = 10^-4 + exp(-(x-0.5)^2/(2 × 0.05^2))`
 and zero flux with pure scattering χ = 5. The [P1 equations](https://www.fernuni-hagen.de/analysis/docs/bachelorarbeit_liemert.pdf#page=22)
 use `Pxx = E/3`, giving `E_tt + χ E_t = E_xx/3`. For a cosine mode of
 wavenumber k centered on the pulse, let `a = χ/2` and `ω² = k²/3 - a²`.
@@ -277,14 +347,15 @@ The initial mode amplitude multiplies
 `exp(-at) k sin(ωt)/(3ω)` for the corresponding sine mode of flux.
 The mean energy is constant. The [reference](src/gaussian_pulse.cpp)
 averages each mode over the cell with a sinc factor. The printed norms are
-absolute L2 differences of cell averages. For nonlinear M1 these differences
+absolute L2 differences of cell averages at radiation time t/R. For M1 and M2 these differences
 also include the effect of changing closure. The M1 pulse uses the
 [whole-cell M1 limiter](#whole-cell-m1-realizability). The linear P1
 reference retains its original transport scheme.
 
 ## Visualization and restart
 
-The Sod driver writes `X.<cycle>.silo` initially and after each completed step.
+The Newtonian Sod driver writes `X.<cycle>.silo` initially and after each
+completed step.
 Open `X.visit` in VisIt to follow the series. Each snapshot contains one
 rectilinear mesh, the cycle and double-precision simulation time, and one
 zone-centered scalar per DG mode. For example, `rho_0` is the cell mean and
@@ -292,7 +363,11 @@ zone-centered scalar per DG mode. For example, `rho_0` is the cell mean and
 local polynomial. The viewer displays each coefficient separately.
 
 All hydro runs write `<prefix>.<cycle>.chk.h5` every 100 steps and at completion
-by default. The prefix is `X` for Sod and the problem name for other runs.
+by default. Newtonian runs use `X` for Sod and the problem name otherwise.
+SRHD uses `srhd_<problem>` for snapshots and checkpoints. The conserved
+fields are `S_x`, `S_y`, `D` and `E_minus_D`. Resume with the same
+`--run.mode=srhd` and `--hydro.gamma`. The reader checks the `fluid_gamma`
+attribute and validates the relativistic state before accepting the restart.
 Use `--checkpoint.interval=0` to disable checkpoint writes. For example,
 run the following commands in a directory reserved for this simulation.
 
@@ -304,7 +379,7 @@ APEX_DISABLE=1 ./build/astrotiger --checkpoint.restart=X.25.chk.h5 --hpx:bind=no
 For other hydro runs, repeat the original problem selection alongside the
 checkpoint path, for example `--run.problem=sedov --checkpoint.restart=sedov.100.chk.h5`.
 The file records the grid and fields but does not identify the initial condition.
-Restart resumes at the saved cycle and time without reinitializing or limiting
+Restart resumes at the saved cycle and time without reinitializing
 the solution. It rewrites the snapshot at that cycle and replaces later entries
 in the corresponding `.visit` file. A fresh run starts a new series. Replaying
 a run can overwrite files with the same cycle numbers, so use a separate output
@@ -390,6 +465,43 @@ It matches radiation pressure and normal radiation velocity across the contact.
 The solver uses HLL for separating free-streaming beams, an indeterminate
 or out-of-bounds contact speed, or cell optical depth `tau > 1`. Each SIMD
 lane makes this choice independently.
+
+## Gray M2 transport
+
+[`radiation::M2`](include/m2_closure.hpp) stores nine independent components
+`(E, Hx, Hy, Hz, Pxx, Pxy, Pxz, Pyy, Pyz)` with `Pzz = E - Pxx - Pyy`.
+The unit-speed flux along axis d consists of `H[d]`, `P[:,d]` and the five
+independent components of `Q[:,:,d]`. Use `closeM2(u)` once and reuse
+`m2Flux(u, q, d)` in all directions. This is a three-dimensional angular
+closure even in a slab.
+
+Following [Monreal & Frank, equations 14–15](https://arxiv.org/pdf/0812.3063#page=5),
+the angular energy is proportional to a positive quadratic raised to power
+−4. For the basis `m = (1,x,y,z,xx,xy,xz,yy,yz)` on the unit sphere, the
+[solver](src/m2_closure.cpp) matches the normalized moments by damped Newton
+iteration on the convex dual. It uses the same positive quadrature weights
+for the moments, the Hessian with weights `4w/(m·α)^5`, and Q. By symmetry
+and `Q_ijj = H_i` only seven third moments need angular integration.
+Antipodal pairs share work. The angular tables use linear storage in the
+latitude count, with no angular arrays per cell.
+
+The default rule has 64 Gauss–Legendre latitudes and 128 azimuths.
+`-DASTROTIGER_M2_LATITUDES=N` selects an even N with 2N azimuths for a
+whole build. A coarser rule reduces cost and can exclude more narrow beams.
+Vacuum and one or two exact beams have analytic closures. In the two-beam
+case the rank-one angular covariance fixes the chord supporting both rays.
+Other moments outside the finite angular grid's coverage or unresolved
+by Newton raise `std::domain_error`. There is no fallback to M1.
+
+[`transportM2`](include/m2_transport.hpp) advances disjoint input and output
+arrays on a periodic Cartesian grid with x contiguous. Pass the shape,
+uniform spacing and physical timestep. The unsplit first-order
+Lax–Friedrichs update combines nonnegative angular factors `1 ± n[d]`
+when `D ĉ dt/dx ≤ 1`, where D counts nonsingleton axes. Supplying χ applies
+backward Euler scattering to H and `P − E I/3` for fixed scatterers.
+For moving material leave this χ at zero and use `solveImplicitM2` below.
+The M2 spatial flux has ordinary Lax–Friedrichs numerical diffusion.
+The optically thick DG flux correction in the next section applies to M1.
 
 ## Optically thick radiation diffusion
 
@@ -541,6 +653,42 @@ iterates momentum at each trial radiation energy and safeguards Newton
 steps with a bracket. The source limits the absorbing part of the flux
 mean for streaming radiation and retries with common absorption if needed.
 
+With `B = aR T^4`, `g = β·H`, absorption κ and extinction χ, the M1
+gas energy source divided by c through second order is
+
+```text
+κ(E − B)(1 + β²/2) + (χ − 2κ)g + (κ − χ)(β² E + β·P·β).
+```
+
+The [factored four-force](include/radiation_exchange.hpp) agrees with
+[He et al., equations 3–4](https://arxiv.org/pdf/2404.08247#page=2)
+through that order. The last term participates in the leading balance in
+dynamic diffusion even when the material is nonrelativistic. With
+`P = (h − E) I + H Hᵀ/h`, the implementation groups the work with the
+drag so both vanish at `H = h β`. A boosted isotropic blackbody then
+has `E/B = (1 + β²/3)/(1 − β²)`. Tests cover that equilibrium and
+relaxation toward it with unequal means at full and reduced light speed.
+
+For M2 the [material solver](src/m2_transport.cpp) takes the first three
+angular moments of [Jiang's gray collision operator, equations 2–8](https://arxiv.org/pdf/2102.02212#page=3).
+With Lorentz factor L, `J = L²(E − 2g + β·P·β)`, `A = κB + (χ − κ)J`,
+and `D = ⟨nnᵀ/[L(1 − n·β)]³⟩/L` (uniform angular average), the radiation
+rates divided by 𝑐̂ are
+
+```text
+E    L [A   − χ(E − g)]
+H    L [A β − χ(H − P β)]
+P    L [A D − χ(P − Q·β)].
+```
+
+The cell iteration solves a monotone quartic for the heat, updates the
+five independent pressure entries and reevaluates Q. It uses momentum
+and energy conservation to eliminate the gas variables. For unequal
+means the contraction `ΔE − β·ΔH = 𝑐̂ dt κ(B − J)/L` avoids cancellation
+of stiff scattering terms. A failed closure or nonlinear solve leaves the
+input cell unchanged. The material uses a Newtonian kinetic energy and
+an ideal-gas temperature in both schemes.
+
 Pass `kappa, chi` directly for fixed coefficients, or use the
 [opacity models](include/opacities.hpp) adapted from
 [OctoTiger](https://github.com/STEllAR-GROUP/octotiger/blob/5a919c966e6a9e9f2bb7fa12b9386045d795858a/octotiger/radiation/opacities.hpp).
@@ -566,7 +714,7 @@ updated thermal residual, using the solver's separately evolved heat when
 the residual falls below `hydro.dualEnergy.pressureSwitch * eg`.
 
 The exchange holds density fixed. The implicit solve tracks thermal energy
-using `Δe = -ΔEr - ΔK`, where `K` is the gas kinetic energy density. This
+using `Δe = -R ΔEr - ΔK`, where `K` is the gas kinetic energy density. This
 keeps momentum transfer from counting as heat. Higher-order IMEX stages
 evaluate `d(tau)/dt = e^(1/gamma - 1) * (S_E - v · S_m) / gamma` at the
 solved state, where `S_E` and `S_m` are the gas energy and momentum sources.
@@ -575,7 +723,7 @@ retaining the original nine physical fields in its error norms.
 
 ## Euler interface flux
 
-The Sod driver and subgrid benchmark use `EulerStateHLLC` with the
+The Newtonian Sod driver and subgrid benchmark use `EulerStateHLLC` with the
 [Einfeldt bounds (equations 24–25)](https://www.clawpack.org/riemann_book/html/Euler_approximate.html#HLLE-Solver).
 For the normal velocity `u` and sound speed `a`, the bounds are
 `min(uL - aL, uRoe - aRoe)` and `max(uR + aR, uRoe + aRoe)`.

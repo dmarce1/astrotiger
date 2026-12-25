@@ -41,6 +41,10 @@ struct Options {
         } dualEnergy;
     } hydro;
 
+    struct Radiation {
+        double clightRsla = 1;    // c / c_hat, applied to radiation time derivatives.
+    } radiation;
+
     struct Gravity {
         int multipoleDegree = 4;
     } gravity;
@@ -60,7 +64,8 @@ struct Options {
         ar & grid.boxLength & grid.cellsPerAxis & grid.order;
         ar & initial.totalMass & initial.particleCount;
         ar & hydro.gamma & hydro.dualEnergy.pressureSwitch & hydro.dualEnergy.updateSwitch;
-        ar & gravity.multipoleDegree & output.enabled & output.interval;
+        ar & radiation.clightRsla & gravity.multipoleDegree;
+        ar & output.enabled & output.interval;
         ar & checkpoint.restart & checkpoint.interval;
     }
 };

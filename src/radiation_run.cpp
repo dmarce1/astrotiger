@@ -7,12 +7,16 @@
 #include <numbers>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
+#include <utility>
 
 #include "constants.hpp"
 #include "gaussian_pulse.hpp"
 #include "hyper_subgrid.hpp"
 #include "imex_runge_kutta.hpp"
+#include "m2_transport.hpp"
 #include "opacities.hpp"
+#include "options.hpp"
 #include "problems.hpp"
 #include "radiation_problems.hpp"
 #include "radiation_state.hpp"
@@ -35,6 +39,7 @@ namespace {
     }
 
     int advance(double finalTime, double maxStep, auto step) {
+        maxStep *= getOptions().radiation.clightRsla;
         double time = 0;
         int steps = 0;
         while (time < finalTime) {
@@ -69,7 +74,7 @@ namespace {
             scattering.advance(grid, dt, chi, chi * dx);
         });
         checkEnergy(u[1][0].sum(), initial);
-        GaussianPulse const reference(run.finalTime, dx);
+        GaussianPulse const reference(run.finalTime / getOptions().radiation.clightRsla, dx);
         auto file = profile(run, ",E_telegraph,F_telegraph");
         double e2 = 0, f2 = 0;
         for (int i = 0; i < width; ++i) {
@@ -89,7 +94,93 @@ namespace {
             std::sqrt(dx * e2), std::sqrt(dx * f2));
     }
 
+    template <bool m2>
+    void movingMaterial(Run const& run) {
+        // One radiation subcycle with local gas exchange. No hydro fluxes.
+        constexpr int n = kExchange.width;
+        constexpr double spacing = 1.0 / n;
+        constexpr double rho = 1, gamma = 5.0 / 3, heat = 0.01, velocity = 0.01;
+        constexpr double background = 1e-4;
+        constexpr Opacities opacity{10, 40, 30};
+        double const ratio = getOptions().radiation.clightRsla;
+        auto const c = getCodeConstants();
+        double const mu = std::sqrt(std::sqrt(background / c.aR)) * c.kB * rho /
+            ((gamma - 1) * c.amu * heat);
+        using State = std::conditional_t<m2, radiation::M2, RadiationState<double, 3>>;
+        std::array<State, n> old, next;
+        std::array<std::array<double, 4>, n> gas;
+        gas.fill({rho * velocity, 0, 0, heat + 0.5 * rho * sqr(velocity)});
+        for (int i = 0; i < n; ++i) {
+            double const energy = background * (1 + 0.25 * std::cos(2 * std::numbers::pi *
+                (i + 0.5) * spacing));
+            if constexpr (m2) {
+                old[i] = {energy, 0, 0, 0, energy / 3, 0, 0, energy / 3, 0};
+            } else {
+                old[i] = State({0, 0, 0, energy});
+            }
+        }
+        auto* current = &old;
+        auto* result = &next;
+        int const steps = advance(run.finalTime, 0.8 * spacing, [&](double dt) {
+            auto const& u = *current;
+            auto& v = *result;
+            if constexpr (m2) {
+                radiation::transportM2(u, v, {n, 1, 1}, spacing, dt);
+            } else {
+                auto const face = [&](int i, int j) {
+                    return solveRiemannProblem(u[i], u[j], 0, opacity.chi * spacing);
+                };
+                auto const periodic = face(n - 1, 0);
+                auto left = periodic;
+                for (int i = 0; i < n; ++i) {
+                    auto const right = i + 1 == n ? periodic : face(i, i + 1);
+                    v[i] = u[i] + (dt / (ratio * spacing)) * (left - right);
+                    left = right;
+                }
+            }
+            for (int i = 0; i < n; ++i) {
+                if constexpr (m2) {
+                    radiation::solveImplicitM2(v[i], gas[i], rho, mu, opacity, gamma, dt);
+                } else {
+                    solveImplicitRadiation(v[i], gas[i], rho, mu, opacity, gamma, dt);
+                }
+            }
+            std::swap(current, result);
+        });
+
+        auto file = profile(run, ",Pxx,gas_energy,gas_momentum");
+        double total = 0, momentum = 0;
+        for (int i = 0; i < n; ++i) {
+            auto const& u = (*current)[i];
+            double const e = u[m2 ? 0 : 3], f = u[m2 ? 1 : 0];
+            momentum += spacing * (gas[i][0] + ratio * f / c.c);
+            total += spacing * (gas[i][3] + ratio * e);
+            if (run.output) {
+                double p;
+                if constexpr (m2) {
+                    p = u[4];
+                } else {
+                    p = u.flux(0)[0];
+                }
+                file << (i + 0.5) * spacing << ',' << e << ',' << f << ',' << p << ','
+                     << gas[i][3] << ',' << gas[i][0] << '\n';
+            }
+        }
+        checkEnergy(total, heat + 0.5 * rho * sqr(velocity) + ratio * background);
+        checkEnergy(momentum, rho * velocity);
+        std::printf("steps=%d radiation.clightRsla=%g energy=%.15g momentum=%.15g\n",
+            steps, ratio, total, momentum);
+    }
+
 }    // namespace
+
+void runRadiationM1(Run const& run) {
+    movingMaterial<false>(run);
+}
+
+void runRadiationM2(Run const& run) {
+    movingMaterial<true>(run);
+}
 
 void runGaussian(Run const& run) {
     gaussian<P1State>(run);
@@ -97,6 +188,39 @@ void runGaussian(Run const& run) {
 
 void runGaussianM1(Run const& run) {
     gaussian<RadiationState>(run);
+}
+
+void runGaussianM2(Run const& run) {
+    std::array<radiation::M2, width> a, b;
+    auto* current = &a;
+    auto* next = &b;
+    double initial = 0;
+    for (int i = 0; i < width; ++i) {
+        double const e = GaussianPulse::energy((i + 0.5) * dx);
+        a[i] = {e, 0, 0, 0, e / 3, 0, 0, e / 3, 0};
+        initial += e;
+    }
+    int const steps = advance(run.finalTime, 0.8 * dx, [&](double dt) {
+        radiation::transportM2(*current, *next, {width, 1, 1}, dx, dt, kGaussianOpacities.chi);
+        std::swap(current, next);
+    });
+    GaussianPulse const reference(run.finalTime / getOptions().radiation.clightRsla, dx);
+    auto file = profile(run, ",Pxx,E_telegraph,F_telegraph");
+    double total = 0, e2 = 0, f2 = 0;
+    for (int i = 0; i < width; ++i) {
+        auto const& u = (*current)[i];
+        double const x = (i + 0.5) * dx;
+        auto const [e, f] = reference(x);
+        total += u[0];
+        e2 += sqr(u[0] - e);
+        f2 += sqr(u[1] - f);
+        if (run.output) {
+            file << x << ',' << u[0] << ',' << u[1] << ',' << u[4] << ',' << e << ',' << f << '\n';
+        }
+    }
+    checkEnergy(total, initial);
+    std::printf("steps=%d telegraph_l2_E=%.12g telegraph_l2_F=%.12g\n", steps,
+        std::sqrt(dx * e2), std::sqrt(dx * f2));
 }
 
 void runFront(Run const& run) {
@@ -131,6 +255,7 @@ void runMarshak(Run const& run) {
     radiation.fill(Moments({0, cold}));
     material.fill(cold);
     double injected = 0;
+    double const ratio = getOptions().radiation.clightRsla;
     int const steps = advance(run.finalTime, 0.4 * dx, [&](double dt) {
         // First-order HLL with physical end faces. Carry the shared face forward
         // so the old cell can be overwritten immediately after its last use.
@@ -143,7 +268,7 @@ void runMarshak(Run const& run) {
                 right :
                 solveRiemannProblem(u, radiation[i + 1], 0, kMarshakOpacities.chi * dx);
             for (int f = 0; f < 2; ++f) {
-                u[f] += (dt / dx) * (left[f] - face[f]);
+                u[f] += (dt / (ratio * dx)) * (left[f] - face[f]);
             }
             marshakExchange(u, material[i], dt);
             if (!(u.sanityCheck() && material[i] > 0)) {
@@ -157,12 +282,12 @@ void runMarshak(Run const& run) {
     double total = 0;
     for (int i = 0; i < width; ++i) {
         auto const& u = radiation[i];
-        total += dx * (u[1] + material[i]);
+        total += dx * (ratio * u[1] + material[i]);
         if (run.output) {
             file << (i + 0.5) * dx << ',' << u[1] << ',' << u[0] << ',' << material[i] << '\n';
         }
     }
-    checkEnergy(total, 2 * cold + injected);
+    checkEnergy(total, (1 + ratio) * cold + injected);
     std::printf(
         "steps=%d energy=%.15g net_incident=%.15g material_left=%.15g material_right=%.15g\n",
         steps, total, injected, material.front(), material.back());

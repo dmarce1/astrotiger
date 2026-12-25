@@ -16,6 +16,7 @@ struct Mesh {
 inline constexpr Mesh kHydro{64, 3};
 inline constexpr Mesh kSlab{256, 1};
 inline constexpr Mesh kPulse{kSlab.width, 3};
+inline constexpr Mesh kExchange{64, 1};
 inline constexpr Mesh kDiffusion{16, 3};
 
 struct Run {
@@ -27,6 +28,7 @@ struct Run {
     int outputEvery;
     std::string const& restart;
     int checkpointInterval;
+    bool srhd = false;
 };
 
 void list();
@@ -37,6 +39,9 @@ void runFront(Run const& run);
 void runMarshak(Run const& run);
 void runGaussian(Run const& run);
 void runGaussianM1(Run const& run);
+void runGaussianM2(Run const& run);
+void runRadiationM1(Run const& run);
+void runRadiationM2(Run const& run);
 void runDiffusion(Run const& run);
 
 }    // namespace problems

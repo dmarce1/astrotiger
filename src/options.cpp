@@ -38,7 +38,8 @@ bool processOptions(int argc, char* argv[]) {
         ("run.listProblems", po::bool_switch(&opts.run.listProblems), "list problems and exit")
         ("run.problem", withDefault(opts.run.problem), "problem name (see --run.listProblems)")
         ("run.mode", po::value(&opts.run.mode),
-            "MMS (hydro, radiation, coupled) or gravity (multipole, james, periodic)")
+            "hydro (newtonian, srhd), MMS (hydro, radiation, coupled) or "
+            "gravity (multipole, james, periodic)")
         ("run.finalTime", po::value(&opts.run.finalTime), "override the problem end time");
 
     po::options_description grid("Grid and initial conditions");
@@ -52,11 +53,13 @@ bool processOptions(int argc, char* argv[]) {
 
     po::options_description physics("Physics");
     physics.add_options()    //
-        ("hydro.gamma", withDefault(opts.hydro.gamma), "gas adiabatic index")
+        ("hydro.gamma", withDefault(opts.hydro.gamma), "SRHD gas adiabatic index (1 < gamma <= 2)")
         ("hydro.dualEnergy.pressureSwitch", withDefault(opts.hydro.dualEnergy.pressureSwitch),
             "recover pressure from tau at or below this thermal energy fraction")
         ("hydro.dualEnergy.updateSwitch", withDefault(opts.hydro.dualEnergy.updateSwitch),
             "refresh tau above this fraction of the neighborhood maximum energy")
+        ("radiation.clightRsla", withDefault(opts.radiation.clightRsla),
+            "radiation retardation factor c/c_hat (1 for full light speed)")
         ("gravity.multipoleDegree", withDefault(opts.gravity.multipoleDegree),
             "maximum gravity harmonic degree (0-16)");
 
@@ -92,6 +95,9 @@ bool processOptions(int argc, char* argv[]) {
     }
     po::notify(values);
 
+    if (!(opts.radiation.clightRsla >= 1 && std::isfinite(opts.radiation.clightRsla))) {
+        throw std::invalid_argument("--radiation.clightRsla must be finite and at least 1");
+    }
     auto const& dualEnergy = opts.hydro.dualEnergy;
     if (!(dualEnergy.pressureSwitch >= 0 && dualEnergy.updateSwitch >= 0 &&
             std::isfinite(dualEnergy.pressureSwitch) && std::isfinite(dualEnergy.updateSwitch))) {

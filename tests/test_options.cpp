@@ -16,6 +16,7 @@ TEST(Options, HpxRoundTrip) {
     sent.initial = {.totalMass = 3, .particleCount = 256};
     sent.hydro.gamma = 1.4;
     sent.hydro.dualEnergy = {.pressureSwitch = 0.02, .updateSwitch = 0.3};
+    sent.radiation.clightRsla = 4;
     sent.gravity.multipoleDegree = 6;
     sent.output = {.enabled = false, .interval = 5};
     sent.checkpoint = {.restart = "state.h5", .interval = 20};
@@ -42,6 +43,7 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.hydro.gamma, sent.hydro.gamma);
     EXPECT_EQ(received.hydro.dualEnergy.pressureSwitch, sent.hydro.dualEnergy.pressureSwitch);
     EXPECT_EQ(received.hydro.dualEnergy.updateSwitch, sent.hydro.dualEnergy.updateSwitch);
+    EXPECT_EQ(received.radiation.clightRsla, sent.radiation.clightRsla);
     EXPECT_EQ(received.gravity.multipoleDegree, sent.gravity.multipoleDegree);
     EXPECT_EQ(received.output.enabled, sent.output.enabled);
     EXPECT_EQ(received.output.interval, sent.output.interval);

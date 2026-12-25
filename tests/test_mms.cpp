@@ -10,6 +10,7 @@
 
 #include "euler_state.hpp"
 #include "mms_problem.hpp"
+#include "options.hpp"
 #include "radiation_state.hpp"
 
 namespace {
@@ -103,6 +104,52 @@ TEST(Mms, ImplicitStageSolvesTheManufacturedExchangeEquations) {
         for (size_t f = 0; f < stage.size(); ++f) {
             EXPECT_NEAR(stage[f] - initial[f], dt * rate[f], 2e-9);
         }
+    }
+}
+
+TEST(Mms, ReducedSpeedScalesRadiationTransportAndExchangeOnly) {
+    mms::Profile const profile;
+    auto const sample = profile({0.27, 0.45, 0.93}, 0.13);
+    double tauFull;
+    auto const full = mms::forcing(sample, true, &tauFull);
+    struct RestoreSpeed {
+        double const previous = getOptions().radiation.clightRsla;
+        ~RestoreSpeed() {
+            globalOptions.radiation.clightRsla = previous;
+        }
+    } const restore;
+    constexpr double ratio = 3.5;
+    globalOptions.radiation.clightRsla = ratio;
+    double tauReduced;
+    auto const reduced = mms::forcing(sample, true, &tauReduced);
+    EXPECT_EQ(tauReduced, tauFull);
+    for (int f = 0; f < 5; ++f) {
+        EXPECT_EQ(reduced[f], full[f]);
+    }
+    for (int f = 5; f < 9; ++f) {
+        double const time = sample.derivative[0][f];
+        EXPECT_NEAR(ratio * (reduced[f] - time), full[f] - time, 1e-14);
+    }
+
+    mms::ImplicitExchange const solve;
+    auto const initial = mms::conserved(sample);
+    auto stage = initial;
+    constexpr double dt = 0.25;
+    double const tau = std::pow(sample.value[4], 1 / mms::kGamma);
+    double tauRate;
+    auto const rate = solve.stageRate(initial, dt, tau, tauRate);
+    solve(stage, dt);
+    double expectedTauRate;
+    auto const expected = mms::exchange(stage, &tau, &expectedTauRate);
+    EXPECT_NEAR(tauRate, expectedTauRate, 1e-14);
+    for (int f = 0; f < 9; ++f) {
+        EXPECT_NEAR(rate[f], expected[f], 1e-14);
+        EXPECT_NEAR(stage[f] - initial[f], dt * rate[f], 2e-9);
+    }
+    for (int f = 0; f < 4; ++f) {
+        int const gas = f == 3 ? 4 : f;
+        EXPECT_NEAR(rate[gas] + ratio * rate[5 + f], 0, 1e-14);
+        EXPECT_NEAR(stage[gas] - initial[gas] + ratio * (stage[5 + f] - initial[5 + f]), 0, 1e-14);
     }
 }
 
