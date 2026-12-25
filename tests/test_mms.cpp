@@ -5,11 +5,13 @@
 #include <cstddef>
 #include <experimental/simd>
 #include <limits>
+#include <stdexcept>
 
 #include <gtest/gtest.h>
 
 #include "euler_state.hpp"
 #include "mms_problem.hpp"
+#include "mms_study.hpp"
 #include "options.hpp"
 #include "radiation_state.hpp"
 
@@ -21,6 +23,14 @@ constexpr double kStep = 1e-5;
 mms::Sample sampleAt(mms::Profile const& profile, Point point, int const d, double const shift) {
     point[d] += shift;
     return profile({point[1], point[2], point[3]}, point[0]);
+}
+
+TEST(Mms, RejectsInvalidEndTimesBeforeMeasuringUnboundFields) {
+    mms::Profile const profile;
+    for (double time : {0., -1., std::numeric_limits<double>::quiet_NaN(),
+             std::numeric_limits<double>::infinity()}) {
+        EXPECT_THROW(mms::run<1>(profile, mms::Mode::radiation, 8, time), std::invalid_argument);
+    }
 }
 
 TEST(Mms, PeriodicProfileHasAnalyticSpaceTimeDerivatives) {
