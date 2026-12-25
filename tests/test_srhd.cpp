@@ -1,7 +1,9 @@
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <cstddef>
 #include <experimental/simd>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 
@@ -102,6 +104,26 @@ TEST(SRHD, HllcMatchesRelativisticJumpConditions) {
     EXPECT_NEAR(f[1], 0, 1e-14);
     EXPECT_NEAR(f.getDensity(), 0, 1e-14);
     EXPECT_NEAR(f.getEnergy(), 0, 1e-14);
+}
+
+TEST(SRHD, HllcStrongCollisionKeepsStarCheckInRange) {
+    // Incoming E^2 fits, but compression would overflow the star's E^2.
+    auto const check = []<typename T>(T rho, T v) {
+        using State = SRHDStateHLLC<T, 1>;
+        auto const a = State::fromPrimitive(rho, {v}, rho);
+        auto const b = State::fromPrimitive(rho, {-v}, rho);
+        std::feclearexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW);
+        auto const f = solveRiemannProblem(a, b, 0);
+        EXPECT_EQ(std::fetestexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW), 0);
+        T const pressure = a.flux(0)[0] + a.eigenvalues(0).upper() * a[0];
+        // Fused multiply-add can leave a roundoff-sized contact speed.
+        constexpr T tolerance = 8 * std::numeric_limits<T>::epsilon();
+        EXPECT_NEAR(f[0] / pressure, 1, tolerance);
+        EXPECT_NEAR(f.getDensity() / a.getDensity(), 0, tolerance);
+        EXPECT_NEAR(f.getEnergy() / a.getEnergy(), 0, tolerance);
+    };
+    check(1e15f, 0.9999f);
+    check(5e147, 0.999999);
 }
 
 TEST(SRHD, HllcSimdHandlesBothUpwindDirectionsAndBothStars) {

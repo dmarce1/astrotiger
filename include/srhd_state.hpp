@@ -314,8 +314,19 @@ struct SRHDState : std::array<T, dimensions + 2> {
 
             // pStar is an auxiliary flux variable and can be negative in
             // expansions. Test the conserved star instead (section 3.1.2).
-            auto const useStar = valid && star.realizable();
             auto result = star.flux(dim, pStar, s);
+            // A collision can double E even when both incoming squared norms
+            // fit. The cone test is homogeneous. Scale only its large lanes
+            // by an exact power of two, after forming the unscaled flux.
+            constexpr int halfRange = std::numeric_limits<Scalar>::max_exponent / 2;
+            auto const large = star.getDensity() + star.getEnergy() >=
+                std::ldexp(Scalar(1), halfRange - 1);
+            if (std::experimental::any_of(large)) {
+                for (auto &field : star) {
+                    where(large, field) *= std::ldexp(Scalar(1), -halfRange - 2);
+                }
+            }
+            auto const useStar = valid && star.realizable();
             if (!all_of(useStar)) {
                 auto const fallback = hll();
                 for (int f = 0; f < kFields; ++f) {
