@@ -76,6 +76,20 @@ TEST(Util, ScalarOperandCanBeAnArrayEntry) {
     EXPECT_EQ(values, (std::array{2., 4., 6.}));
 }
 
+TEST(Util, FractionalScalesAreAppliedBeforeIntegerConversion) {
+    std::array values{3, 6};
+    EXPECT_EQ((values * .5)[0], 1.5);
+    EXPECT_EQ((.5 * values)[1], 3.);
+    EXPECT_EQ((values / .5)[0], 6.);
+    values *= .5;
+    EXPECT_EQ(values, (std::array{1, 3}));
+    values /= .5;
+    EXPECT_EQ(values, (std::array{2, 6}));
+    std::array<unsigned char, 1> bytes{32};
+    EXPECT_EQ((bytes / 256)[0], 0);
+    EXPECT_EQ((bytes * 256)[0], 8192);
+}
+
 TEST(Util, NormAndDirectionSurviveExtremeScales) {
     for (double const scale : {1e-200, 1e200}) {
         std::array const a{3 * scale, 4 * scale};
@@ -184,6 +198,28 @@ TEST(Matrix, MixedProductsKeepFractionalResults) {
     EXPECT_EQ((d * std::array{1, 1})[0], .25);
 }
 
+TEST(Matrix, FractionalScalesApplyToEachShape) {
+    Matrix<int, 2, 2> a{1, 2, 3, 4};
+    EXPECT_EQ((a * .5)(1, 0), 1.5);
+    EXPECT_EQ((.5 * a)(0, 0), .5);
+    EXPECT_EQ((a / .5)(0, 1), 4.);
+    a *= .5;
+    a /= .5;
+    EXPECT_EQ(a, (Matrix<int, 2, 2>{0, 2, 2, 4}));
+    EXPECT_EQ((Matrix<int, 2, 1>{1, 2} / .25)(1), 8.);
+    EXPECT_EQ((.5 * Matrix<int, 1, 1>{1})(0), .5);
+}
+
+TEST(Matrix, VectorValuedIntegerProductsPromoteEachEntry) {
+    using Pair = std::array<int, 2>;
+    std::array<Pair, 2> const entries{Pair{1, 2}, Pair{3, 4}};
+    auto const a = Matrix<double, 1, 2>{.5, 1} * entries;
+    Matrix<Pair, 1, 2> const b{entries[0], entries[1]};
+    auto const c = b * std::array{.5, 1.};
+    EXPECT_EQ(a[0], (std::array{3.5, 5.}));
+    EXPECT_EQ(c[0], a[0]);
+}
+
 TEST(Matrix, VectorValuedProductsKeepTheirStorage) {
     using Row = std::valarray<double>;
     std::array const rows{Row{1., 2.}, Row{2., 3.}};
@@ -195,6 +231,11 @@ TEST(Matrix, VectorValuedProductsKeepTheirStorage) {
     ASSERT_EQ(product[0].size(), 2u);
     EXPECT_EQ(product[0][0], 5.);
     EXPECT_EQ(product[0][1], 8.);
+    Matrix<Row, 1, 2> const vectors{rows[0], rows[1]};
+    auto const reversed = vectors * std::array{1., 2.};
+    ASSERT_EQ(reversed[0].size(), 2u);
+    EXPECT_EQ(reversed[0][0], 5.);
+    EXPECT_EQ(reversed[0][1], 8.);
 }
 
 TEST(Matrix, InversePivotsPastSmallNonzeroEntries) {
@@ -203,6 +244,35 @@ TEST(Matrix, InversePivotsPastSmallNonzeroEntries) {
     EXPECT_EQ(matrixInverseAndDeterminant(inverse), -1.);
     EXPECT_NEAR((a * inverse)(1, 0), 0., 1e-15);
     EXPECT_NEAR(inverse(0, 0), -1., 1e-15);
+}
+
+TEST(Matrix, IntegralInverseUsesExactPivots) {
+    constexpr SquareMatrix<unsigned, 2> permutation{0, 1, 1, 0};
+    static_assert(matrixInverse(permutation) == permutation);
+    constexpr SquareMatrix<int, 2> a{2, 1, 1, 1};
+    constexpr auto inverse = matrixInverse(a);
+    EXPECT_EQ(inverse, (SquareMatrix<int, 2>{1, -1, -1, 2}));
+    SquareMatrix<int, 3> swapped{0, 1, 0, 2, 1, 1, 1, 1, 1};
+    auto const original = swapped;
+    EXPECT_EQ(matrixInverseAndDeterminant(swapped), -1);
+    EXPECT_EQ(swapped * original, (SquareMatrix<int, 3>::identity()));
+    // Large cross products cancel to one, even though each overflows int.
+    SquareMatrix<int, 2> large{100001, 100000, 100000, 99999};
+    EXPECT_EQ(matrixInverseAndDeterminant(large), -1);
+    EXPECT_EQ(large, (SquareMatrix<int, 2>{-99999, 100000, 100000, -100001}));
+}
+
+TEST(Matrix, IntegralInversesRejectUnrepresentableResults) {
+    SquareMatrix<int, 2> singular{2, 2, 1, 1};
+    EXPECT_EQ(matrixInverseAndDeterminant(singular), 0);
+    EXPECT_THROW(matrixInverse(singular), std::domain_error);
+    SquareMatrix<int, 2> fractional{2, 0, 0, 1};
+    EXPECT_THROW(matrixInverseAndDeterminant(fractional), std::domain_error);
+    EXPECT_THROW(matrixInverse(fractional), std::domain_error);
+    DiagonalMatrix<int, 2> diagonal{};
+    EXPECT_THROW(matrixInverse(diagonal), std::domain_error);
+    SquareMatrix<signed char, 2> narrow{1, -128, 0, 1};
+    EXPECT_THROW(matrixInverse(narrow), std::overflow_error);
 }
 
 TEST(Matrix, MissingPivotReturnsZeroDeterminant) {
