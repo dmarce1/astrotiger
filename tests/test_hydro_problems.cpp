@@ -1,9 +1,14 @@
 #include <array>
 #include <cmath>
+#include <valarray>
 
 #include <gtest/gtest.h>
+#include <hpx/hpx_init.hpp>
 
+#include "hydro_boundary.hpp"
 #include "hydro_problems.hpp"
+#include "hyper_subgrid.hpp"
+#include "runge_kutta.hpp"
 
 namespace {
 
@@ -44,6 +49,121 @@ TEST(HydroProblems, SedovInjectsUnitEnergyIntoFourCentralCells) {
         }
         EXPECT_NEAR(excess, 1.0, 1e-14);
     }
+}
+
+TEST(HydroProblems, NohHasUnitRadialSpeedAndTimeDependentInflow) {
+    auto const center = problems::noh({0.5, 0.5});
+    EXPECT_EQ(center.getMomentum(), (std::array<double, 2>{0, 0}));
+    EXPECT_EQ(center.getDensity(), 1);
+    auto const initial = problems::noh({0.8, 0.9});
+    EXPECT_EQ(initial.getDensity(), 1);
+    EXPECT_NEAR(initial[0], -0.6, 1e-15);
+    EXPECT_NEAR(initial[1], -0.8, 1e-15);
+    EXPECT_NEAR(initial.getPressure(), 1e-6, 1e-18);
+    auto const inflow = problems::noh({0.5, 0}, 0.25);
+    EXPECT_EQ(inflow.getDensity(), 1.5);
+    EXPECT_EQ(inflow[1], 1.5);
+    EXPECT_NEAR(pressure(inflow), 1e-6, 1e-15);
+}
+
+TEST(HydroProblems, NohLimitsColdMomentumOvershootsWithoutChangingTheMean) {
+    auto mean = problems::noh({0.0, 0.5});
+    std::array<std::array<double, 6>, 5> modes{};
+    for (int f = 0; f < mean.fieldCount(); ++f) {
+        modes[f][0] = mean[f];
+    }
+    EXPECT_EQ(problems::NohLimiter<3>::limit(mean, modes, 1.0), 1);
+    modes[0][1] = 0.5;
+    double const theta = problems::NohLimiter<3>::limit(mean, modes, 1.0);
+    EXPECT_GT(theta, 0);
+    EXPECT_LT(theta, 1);
+    EXPECT_GT(mean.getEnergy() - 0.5 * std::pow(1 + theta * 0.5, 2), 0);
+    mean.setEnergy(0.5);
+    modes[3][0] = 0.5;
+    EXPECT_EQ(problems::NohLimiter<3>::limit(mean, modes, 1.0), 0);
+}
+
+TEST(HydroProblems, SlipWallsReflectNormalMomentumAndTransportNoMassOrEnergy) {
+    HydroBoundary const walls{.reflectY = true};
+    auto const gas = problems::hydroState(1, 0.25, 0.1, 1);
+    for (int side : {-1, 1}) {
+        auto const flux = walls.flux(gas, {}, 1, side);
+        EXPECT_NEAR(flux.getDensity(), 0, 1e-15);
+        EXPECT_NEAR(flux.getEnergy(), 0, 1e-15);
+        EXPECT_NEAR(flux.getTau(), 0, 1e-15);
+        EXPECT_NEAR(flux[0], 0, 1e-15);
+        EXPECT_GT(side * (flux[1] - 1), 0);
+    }
+}
+
+TEST(HydroProblems, RayleighTaylorHasHeavyGasAboveAndAConfinedPerturbation) {
+    auto const lower = problems::rayleighTaylor({0.5, 0.25});
+    auto const upper = problems::rayleighTaylor({0.5, 0.75});
+    EXPECT_EQ(lower.getDensity(), 1);
+    EXPECT_EQ(upper.getDensity(), 2);
+    EXPECT_DOUBLE_EQ(pressure(lower), 2.625);
+    EXPECT_DOUBLE_EQ(pressure(upper), 2.25);
+    EXPECT_DOUBLE_EQ(problems::rayleighTaylor({0.5, 0.5})[1], 0.02);
+    for (double const y : {0.0, 1.0}) {
+        EXPECT_EQ(problems::rayleighTaylor({0.5, y})[1], 0);
+    }
+}
+
+TEST(HydroProblems, PhysicalFacesAndGravityInRungeKuttaStages) {
+    char name[] = "hydro_boundary_test";
+    char* argv[] = {name, nullptr};
+    hpx::init_params params;
+    params.cfg = {"hpx.os_threads=1", "hpx.stacks.small_size=1048576"};
+    auto const run = [](int, char**) {
+        constexpr int width = 24;
+        using NohGrid = HyperSubgrid<double, 2, width, 3, Rk3Stage3<double>, EulerStateHLLC,
+            Degree::total, problems::NohLimiter<3>, TransverseShocks<2>, HydroBoundary>;
+        using Grid = HyperSubgrid<double, 2, width, 3, Rk3Stage3<double>, EulerStateHLLC,
+            Degree::total, void, TransverseShocks<2>, HydroBoundary>;
+        auto const advance = [](auto& grid, double end) {
+            grid.applyLimiter();
+            for (double time = 0; time < end;) {
+                time += grid.advanceHydro(time, end);
+            }
+        };
+        {
+            NohGrid grid;
+            grid.domain.inflow = problems::noh;
+            grid.initialize([](auto const& x) { return problems::noh(x); });
+            advance(grid, 0.3);
+            auto const& state = grid.state();
+            auto const& rho = state.getDensity()[0];
+            auto const& energy = state.getEnergy()[0];
+            auto const [massIn, energyIn] = problems::nohInflow(0, 0.3);
+            EXPECT_NEAR(rho.sum() / (width * width), 1 + massIn, 1e-10);
+            EXPECT_NEAR(energy.sum() / (width * width), 0.5000015 + energyIn, 1e-10);
+            EXPECT_GT(rho[(width + 1) * (width / 2)], 8);
+            EXPECT_NEAR(rho[0], 1 + 0.3 * std::sqrt(2.0), 0.1);
+        }
+
+        // A stationary density jump and linear pressure profile are exactly
+        // representable, including in both cells adjacent to a reflecting wall.
+        Grid grid;
+        auto const& state = grid.state();
+        auto const& rho = state.getDensity()[0];
+        auto const& energy = state.getEnergy()[0];
+        grid.domain = {.reflectY = true, .gravity = problems::kRayleighTaylorGravity};
+        grid.initialize([](auto const& x) { return problems::rayleighTaylor(x, 0); });
+        advance(grid, 0.05);
+        EXPECT_LT(std::abs(state[1][0]).max(), 1e-12);
+        EXPECT_NEAR(rho.min(), 1, 1e-12);
+        EXPECT_NEAR(rho.max(), 2, 1e-12);
+        grid.initialize([](auto const& x) { return problems::rayleighTaylor(x); });
+        double const initial = energy.sum();
+        grid.domain.work = 0;
+        advance(grid, 0.05);
+        EXPECT_LT(grid.domain.work, 0);
+        EXPECT_NEAR(energy.sum() - initial, grid.domain.work, 1e-10);
+        EXPECT_NEAR(rho.sum() / (width * width), 1.5, 1e-12);
+        EXPECT_LT(rho[(width + 1) * (width / 2)], 2);
+        return hpx::local::finalize();
+    };
+    EXPECT_EQ(hpx::init(run, 1, argv, params), 0);
 }
 
 TEST(HydroProblems, KelvinHelmholtzHasTwoSmoothShearsAndASinglePerturbationMode) {

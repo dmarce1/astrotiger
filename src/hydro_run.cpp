@@ -6,6 +6,7 @@
 #include <string>
 
 #include "euler_state.hpp"
+#include "hydro_boundary.hpp"
 #include "hydro_problems.hpp"
 #include "hyper_subgrid.hpp"
 #include "problems.hpp"
@@ -15,11 +16,14 @@
 
 namespace problems {
 
-template <template <typename, int> typename State>
-static void evolveHydro(Run const &run, std::string const &base, auto initialize) {
+template <template <typename, int> typename State, typename Limiter = void,
+    typename Domain = PeriodicDomain>
+static void evolveHydro(Run const &run, std::string const &base, auto initialize, Domain domain = {}) {
     constexpr int width = kHydro.width;
     using RK = RungeKutta<double, kHydro.order>::type;
-    HyperSubgrid<double, 2, width, kHydro.order, RK, State> grid;
+    HyperSubgrid<double, 2, width, kHydro.order, RK, State, Degree::total, Limiter,
+        TransverseShocks<2>, Domain> grid;
+    grid.domain = domain;
     int step = 0;
     double time = 0;
     if (!run.restart.empty()) {
@@ -37,7 +41,13 @@ static void evolveHydro(Run const &run, std::string const &base, auto initialize
     auto const totals = [&]() {
         return std::array{state.getDensity()[0].sum(), state.getEnergy()[0].sum()};
     };
-    auto const initial = totals();
+    auto expected = totals();
+    if (run.name == "noh") {
+        auto const inflow = nohInflow(time, run.finalTime);
+        for (int i = 0; i < 2; ++i) {
+            expected[i] += width * width * inflow[i];
+        }
+    }
     if (run.output) {
         grid.output(base, step, time, !run.restart.empty());
     }
@@ -55,9 +65,12 @@ static void evolveHydro(Run const &run, std::string const &base, auto initialize
             }
         }
     }
+    if constexpr (requires { grid.domain.work; }) {
+        expected[1] += grid.domain.work;
+    }
     auto const final = totals();
     for (int i = 0; i < 2; ++i) {
-        if (!(std::abs(final[i] - initial[i]) <= 1e-10 * initial[i])) {
+        if (!(std::abs(final[i] - expected[i]) <= 1e-10 * expected[i])) {
             throw std::runtime_error("Hydro mass or energy conservation failed");
         }
     }
@@ -87,6 +100,19 @@ void runHydro(Run const &run) {
             evolveHydro<SRHDState>(run, base, initialize);
         }
         return;
+    }
+    if (run.name == "noh") {
+        if (run.finalTime > 1.5) {
+            throw std::invalid_argument("Noh shock reaches the inflow boundaries at t=1.5");
+        }
+        return evolveHydro<EulerStateHLLC, NohLimiter<kHydro.order>>(run, "noh",
+            [](auto& grid) { grid.initialize([](auto const& x) { return noh(x); }); },
+            HydroBoundary{.inflow = noh});
+    }
+    if (run.name == "rayleigh_taylor") {
+        return evolveHydro<EulerStateHLLC>(run, "rayleigh_taylor",
+            [](auto& grid) { grid.initialize([](auto const& x) { return rayleighTaylor(x); }); },
+            HydroBoundary{.reflectY = true, .gravity = kRayleighTaylorGravity});
     }
     evolveHydro<EulerStateHLLC>(run, run.name == "sod" ? "X" : run.name.data(), [&](auto &grid) {
         if (run.name == "sedov") {

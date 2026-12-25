@@ -1,4 +1,4 @@
-// Advance a DG block with periodic boundaries, limiting and explicit Runge–Kutta stages.
+// Advance a DG block with configurable boundaries, limiting and explicit Runge–Kutta stages.
 #pragma once
 
 #include <algorithm>
@@ -38,11 +38,18 @@ inline V minmod(V const& a, V const& b) {
 
 inline constexpr auto kSolverQuadrature = Quadrature::gaussLobatto;
 
+struct PeriodicDomain {
+    static constexpr bool physical(int) {
+        return false;
+    }
+};
+
 template <typename Scalar, int dimensionCount, int interiorWidth, int modeCount,
     typename Integrator, template <typename, int> typename StateTemplate,
     Degree degree = Degree::total, typename PressureLimiter = void,
-    typename ShockControl = TransverseShocks<dimensionCount>>
+    typename ShockControl = TransverseShocks<dimensionCount>, typename Domain = PeriodicDomain>
 struct HyperSubgrid {
+    [[no_unique_address]] Domain domain;
     using Type = Scalar;
     using RungeKutta = Integrator;
     template <typename T>
@@ -53,6 +60,7 @@ struct HyperSubgrid {
 
 private:
     static constexpr bool kSRHD = requires { requires State<Type>::kSRHD; };
+    static constexpr bool kPhysical = !std::is_same_v<Domain, PeriodicDomain>;
     static constexpr bool kM1 = requires { requires State<Type>::kM1; };
     static constexpr bool kShockControl = kDimensionCount > 1 &&
         std::is_same_v<State<Type>, EulerStateHLLC<Type, kDimensionCount>>;
@@ -164,7 +172,7 @@ public:
             }
         }
         for (FaceType face = FaceType::begin(); face != FaceType::end(); face++) {
-            bndHandles_[face] = boundaryHandle<true>(face.flip());
+            bndHandles_[face] = boundaryHandle<true>(face);
         }
     }
     Subgrid createSinglePaddedSubgrid(FaceType face) {
@@ -286,14 +294,21 @@ private:
         return [this, face](int const modes = kModeVolume) {
             return hpx::async([this, face, modes]() {
                 auto const dim = face.dimension();
+                bool const physical = forPadding && domain.physical(dim);
+                auto const sourceFace = forPadding && !physical ? face.flip() : face;
                 auto const edge =
-                    kInterior.slice(dim, face.direction() < 0 ? 0 : kInteriorWidth - 1);
+                    kInterior.slice(dim, sourceFace.direction() < 0 ? 0 : kInteriorWidth - 1);
                 auto const slice = storageSlice(kInterior, edge);
                 Subgrid bndState = createSubgrid(edge.volume(), modes);
                 for (int field = 0; field < kFieldCount; field++) {
                     for (int mode = 0; mode < modes; mode++) {
                         int const source = forPadding ? paddedMode(dim, modes, mode) : mode;
                         bndState[field][mode] = np1State_[field][source][slice];
+                    }
+                }
+                if constexpr (kPhysical) {
+                    if (physical) {
+                        domain.ghost(bndState, dim, face.direction(), cellWidth_, modes);
                     }
                 }
                 return bndState;
@@ -414,11 +429,24 @@ public:
         Type dt = std::min(beginStep(), finalTime - time);
         while (time + dt > time) {
             int stage = 0;
+            Type work = kZero;
             try {
                 for (; stage < kRkStageCount; ++stage) {
-                    subStep(dt, stage);
+                    if constexpr (kPhysical) {
+                        domain.time = time + kButcherTable.c(stage) * dt;
+                    }
+                    auto& increment = subStep(dt, stage);
+                    if constexpr (kPhysical) {
+                        work += kButcherTable.b(stage) * domain.addSource(increment, np1State_, dt);
+                    }
+                }
+                if constexpr (kPhysical) {
+                    domain.time = time + dt;
                 }
                 endStep();
+                if constexpr (kPhysical) {
+                    domain.work += work;
+                }
                 return dt;
             } catch (InvalidMean const &) {
                 if (stage == 0) {
@@ -490,7 +518,7 @@ private:
                 if (!mean.sanityCheck()) {
                     throw InvalidMean();
                 }
-                if constexpr (!std::is_void_v<PressureLimiter>) {
+                if constexpr (requires { PressureLimiter::checkMean(mean); }) {
                     for (int d = 0; d < kDimensionCount; ++d) {
                         mean[d] = cell_simd::load<V>(np1State_[d][0], i);
                     }
@@ -622,7 +650,8 @@ private:
         return dgBernsteinMinimum<V, kDimensionCount, kModeCount, degree>(input);
     }
 
-    // A three-point maximum along each periodic axis includes all 3^D neighbors.
+    // A three-point maximum along each axis includes all 3^D neighbors.
+    // At physical faces use only the in-domain energies.
     // The last stage is spent, so its mean rows can hold the intermediate maxima.
     template <bool useLimiter>
     void synchronizeTau(Subgrid& scratch) {
@@ -631,10 +660,11 @@ private:
             auto& maximum = scratch[d % 2][0];
             int const stride = kInterior.strides()[d];
             int const span = kInteriorWidth * stride;
+            int const wrap = domain.physical(d) ? stride : span;
             for (int i = 0; i < kInteriorVolume; ++i) {
                 int const offset = i % span;
-                int const lo = i - stride + (offset < stride ? span : 0);
-                int const hi = i + stride - (offset >= span - stride ? span : 0);
+                int const lo = i - stride + (offset < stride ? wrap : 0);
+                int const hi = i + stride - (offset >= span - stride ? wrap : 0);
                 maximum[i] = std::max((*energy)[i], std::max((*energy)[lo], (*energy)[hi]));
             }
             energy = &maximum;
@@ -784,9 +814,19 @@ private:
             cell_simd::store(pressure, i, mean.getPressure());
         });
         auto const &density = np1State_.getDensity()[0];
-        shocks.detect(kInteriorWidth, kInteriorVolume, pressure,
-            [&](size_t i, int d) { return np1State_[d][0][i] / density[i]; },
-            [&](size_t i) { return std::sqrt(State<Type>::kGamma * pressure[i] / density[i]); });
+        auto const velocity = [&](size_t i, int d) { return np1State_[d][0][i] / density[i]; };
+        auto const sound = [&](size_t i) {
+            return std::sqrt(State<Type>::kGamma * pressure[i] / density[i]);
+        };
+        if constexpr (kPhysical) {
+            unsigned mask = 0;
+            for (int d = 0; d < kDimensionCount; ++d) {
+                mask |= unsigned(domain.physical(d)) << d;
+            }
+            shocks.detect(kInteriorWidth, kInteriorVolume, pressure, velocity, sound, mask);
+        } else {
+            shocks.detect(kInteriorWidth, kInteriorVolume, pressure, velocity, sound);
+        }
     }
 
     template <typename V>
@@ -814,6 +854,28 @@ private:
             for (auto& field : left) {
                 dgAnalyzeInPlace<V, kDimensionCount - 1, kModeCount, kSolverQuadrature, degree>(
                     field);
+            }
+        }
+    }
+
+    // Project the prescribed or reflected flux with the interior face rule.
+    // Each physical face has its own flux, even on the same grid row.
+    void projectBoundary(FaceValues<Type>& face, size_t cell, int dim, int side) const {
+        static_assert(kDimensionCount == 2);
+        for (int q = 0; q < kNodeSurface; ++q) {
+            Type const xi = kModeCount == 1 ? kZero :
+                getQuadraturePoint<Type, 1, kModeCount, kSolverQuadrature>(q)[0];
+            std::array<Type, 2> x;
+            x[dim] = position_[dim][cell] + side * kHalf * cellWidth_;
+            x[1 - dim] = position_[1 - dim][cell] + xi * kHalf * cellWidth_;
+            auto const flux = domain.flux(nodeState(face, q), x, dim, side);
+            for (int f = 0; f < kFieldCount; ++f) {
+                face[f][q] = flux[f];
+            }
+        }
+        if constexpr (kModeCount > 1) {
+            for (auto& field : face) {
+                dgAnalyzeInPlace<Type, 1, kModeCount, kSolverQuadrature, degree>(field);
             }
         }
     }
@@ -957,6 +1019,7 @@ public:
         }
         FaceStrip positive, negative;
         constexpr Box<1, int> kRow(kInteriorWidth);
+        Box<1, int> const interfaces(kInteriorWidth - int(domain.physical(kLast)));
         forEach(kInterior.slice(kLast, 0), [&](auto const& point) {
             size_t const start = kInterior.flatten(point);
             forEachSimd<Type>(kRow, [&]<typename V>(auto const& x) {
@@ -977,7 +1040,7 @@ public:
                         addInterface(scale, stage, dim, i - stride, i, left, low, shocks, faceData...);
                     }
                     auto high = endpoints(nodes, dg::toFace(dim, +1));
-                    if (point[dim] == kInteriorWidth - 1) {
+                    if (point[dim] == kInteriorWidth - 1 && !domain.physical(dim)) {
                         size_t const first = i - (kInteriorWidth - 1) * stride;
                         addInterface(scale, stage, dim, i, first, high,
                             negative.template load<V>(slot), shocks, faceData...);
@@ -989,15 +1052,26 @@ public:
             });
             // Shift the right states by one across SIMD packs. Reuse their
             // slots for the modal flux, including a copy at the periodic seam.
-            negative.store(kInteriorWidth, negative.template load<Type>(0));
-            forEachSimd<Type>(kRow, [&]<typename V>(auto const& x) {
+            if (!domain.physical(kLast)) {
+                negative.store(kInteriorWidth, negative.template load<Type>(0));
+            }
+            forEachSimd<Type>(interfaces, [&]<typename V>(auto const& x) {
                 size_t const j = x[0];
                 auto left = positive.template load<V>(j);
                 projectInterface(left, negative.template load<V>(j + 1), kLast, shocks, start + j,
                     faceData...);
                 negative.template store<kModeSurface>(j + 1, left);
             });
-            negative.template store<kModeSurface>(0, negative.template load<Type>(kInteriorWidth));
+            if (!domain.physical(kLast)) {
+                negative.template store<kModeSurface>(0, negative.template load<Type>(kInteriorWidth));
+            } else if constexpr (kPhysical) {
+                auto low = negative.template load<Type>(0);
+                auto high = positive.template load<Type>(kInteriorWidth - 1);
+                projectBoundary(low, start, kLast, -1);
+                projectBoundary(high, start + kInteriorWidth - 1, kLast, +1);
+                negative.template store<kModeSurface>(0, low);
+                negative.template store<kModeSurface>(kInteriorWidth, high);
+            }
             forEachSimd<Type>(kRow, [&]<typename V>(auto const& x) {
                 size_t const j = x[0];
                 auto const high = negative.template load<V, kModeSurface>(j + 1);
@@ -1008,5 +1082,27 @@ public:
                 }
             });
         });
+        if constexpr (kPhysical) {
+            // In 2D the first and last x traces are still in the two strips.
+            if (domain.physical(0)) {
+                for (int side : {-1, +1}) {
+                    auto const& strip = side < 0 ? negative : positive;
+                    size_t const start = side < 0 ? 0 : kInteriorVolume - kInteriorWidth;
+                    for (int j = 0; j < kInteriorWidth; ++j) {
+                        auto face = strip.template load<Type>(kInteriorWidth + 1 + j);
+                        projectBoundary(face, start + j, 0, side);
+                        for (int f = 0; f < kFieldCount; ++f) {
+                            auto const flux = std::span(face[f]).template first<kModeSurface>();
+                            std::array<Type, kModeVolume> lift;
+                            DgModalKernels<Type, 2, kModeCount, degree>::lift(
+                                FaceType(0, side), flux, lift);
+                            for (int m = 0; m < kModeVolume; ++m) {
+                                stage[f][m][start + j] -= side * scale * lift[m];
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 };
