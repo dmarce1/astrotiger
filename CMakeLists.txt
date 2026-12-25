@@ -455,6 +455,14 @@ if(BUILD_TESTING)
   add_test(NAME Problems.SrhdRestart COMMAND ${CMAKE_COMMAND}
     -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_srhd.cmake)
   set_tests_properties(Problems.SrhdRestart PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  problem_test(SrhdPatches --run.mode=srhd --amr.levels=1 --grid.cellsPerAxis=32 --run.finalTime=0.005)
+  set_tests_properties(Problems.SrhdPatches PROPERTIES PASS_REGULAR_EXPRESSION "finest_level=1")
+  problem_test(SrhdSubcycle --run.mode=srhd --hydro.srhdSolver=hll --amr.levels=2
+    --amr.subcycle=true --grid.cellsPerAxis=16 --run.finalTime=0.003)
+  set_tests_properties(Problems.SrhdSubcycle PROPERTIES PASS_REGULAR_EXPRESSION "finest_level=2.*stepping=subcycle")
+  problem_test(SrhdPatchesAder --run.mode=srhd --amr.levels=1 --hydro.integrator=ader)
+  problem_test(SrhdPatchesBlast --run.mode=srhd --amr.levels=1 --run.problem=sedov)
+  set_tests_properties(Problems.SrhdPatchesAder Problems.SrhdPatchesBlast PROPERTIES WILL_FAIL TRUE)
   add_test(NAME Problems.RadiationCampaign COMMAND ${CMAKE_COMMAND}
     -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_radiation_campaign.cmake)
   set_tests_properties(Problems.RadiationCampaign PROPERTIES ENVIRONMENT "APEX_DISABLE=1")

@@ -78,10 +78,33 @@ def conserved(rho, v, p):
     return np.array([q * v, d, q - p - d])
 
 
-def numerical(modes, x):
+def read_profile(path, width):
+    """Read leaf cells on a lattice of width finest cells per axis."""
+    with path.open() as source:
+        header = source.readline().strip().split(",")
+        data = np.loadtxt(source, delimiter=",", ndmin=2)
+    adaptive = header[:2] == ["i", "span"]
+    if data.shape[1] != (11 if adaptive else 10) or not np.isfinite(data).all():
+        raise ValueError(f"Invalid profile in {path}")
+    if adaptive:
+        data = data[np.argsort(data[:, 0])]
+        span = data[:, 1].astype(int)
+        if (np.any(span != data[:, 1]) or np.any(span < 1) or np.any(span > width)
+                or np.any(span & (span - 1)) or np.any(data[:, 0] % span)):
+            raise ValueError(f"Expected aligned dyadic cells in {path}")
+        faces = np.r_[0, np.cumsum(span)]
+    else:
+        faces = np.arange(width + 1)
+    if faces[-1] != width or not np.array_equal(data[:, 0], faces[:-1]):
+        raise ValueError(f"Expected a complete, nonoverlapping partition in {path}")
+    return faces / width, data[:, -9:].reshape(len(data), 3, 3)
+
+
+def numerical(profile, x):
     # Evaluate the conserved polynomial first, then invert the ideal-gas EOS.
-    cell = np.minimum((x * len(modes)).astype(int), len(modes) - 1)
-    xi = 2 * (x * len(modes) - cell) - 1
+    faces, modes = profile
+    cell = np.searchsorted(faces[1:-1], x, side="right")
+    xi = 2 * (x - faces[cell]) / np.diff(faces)[cell] - 1
     basis = np.stack([np.ones_like(xi), xi, (3 * xi**2 - 1) / 2], axis=1)
     s, d, tau = np.einsum("ifk,ik->fi", modes[cell], basis)
     energy = d + tau
@@ -97,11 +120,11 @@ def numerical(modes, x):
     return q
 
 
-def measure(modes, points):
+def measure(profile, points):
     # Split at cell faces, all exact wave boundaries and both contact windows.
-    n = len(modes)
+    faces, _ = profile
     cuts = np.r_[FRONTS, CONTACT_X - RADIUS, CONTACT_X + RADIUS]
-    edges = np.unique(np.r_[np.linspace(0, 1, n + 1), cuts, 1 - cuts])
+    edges = np.unique(np.r_[faces, 0.5, cuts, 1 - cuts])
     nodes, weights = np.polynomial.legendre.leggauss(points)
     dx = np.diff(edges)[:, None] * 0.5
     x = (edges[:-1, None] + (1 + nodes) * dx).ravel()
@@ -112,7 +135,7 @@ def measure(modes, points):
     half = weight * (x < 0.5)
     np.testing.assert_allclose(conserved(*ref) @ half, [0.9 * TIME, 0.28125, 0.4125],
                                atol=1e-13, rtol=0)
-    diff = np.abs(numerical(modes, x) - ref)
+    diff = np.abs(numerical(profile, x) - ref)
     band = np.abs(np.minimum(x, 1 - x) - CONTACT_X) < RADIUS
     return np.r_[diff @ weight, diff[0] @ (weight * band)]
 
@@ -137,12 +160,10 @@ def compare(directory):
         table.writerow(["width", "solver", "rho_L1", "vx_L1", "p_L1", "contact_rho_L1"])
         for width in WIDTHS:
             for solver in SOLVERS:
-                data = np.loadtxt(directory / f"{solver}_{width}.csv", delimiter=",", skiprows=1)
-                np.testing.assert_array_equal(data[:, 0], np.arange(width))
-                modes = data[:, 1:].reshape(width, 3, 3)
-                profiles[width, solver] = modes
-                coarse = measure(modes, 64)
-                error = measure(modes, 128)
+                profile = read_profile(directory / f"{solver}_{width}.csv", width)
+                profiles[width, solver] = profile
+                coarse = measure(profile, 64)
+                error = measure(profile, 128)
                 change = np.max(np.abs(coarse / error - 1))
                 print(width, solver, error, f"quadrature change {change:.3g}")
                 table.writerow([width, solver, *error])

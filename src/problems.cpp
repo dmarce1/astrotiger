@@ -142,7 +142,11 @@ void run(Options const& options) {
     }
     bool const adaptive = volume || options.amr.levels > 0 || options.amr.layout == "octree";
     bool const ader = options.hydro.integrator == "ader";
-    if (adaptive || (ader && name != "mms" && name != "mms_hydro")) {
+    if (adaptive && options.run.mode == "srhd") {
+        if (name != "sod" || options.hydro.eos != "ideal" || ader || options.amr.layout != "patch") {
+            throw std::invalid_argument("SRHD AMR requires periodic Sod, patch layout and RK");
+        }
+    } else if (adaptive || (ader && name != "mms" && name != "mms_hydro")) {
         if (options.hydro.eos != "ideal" || options.run.mode == "srhd" ||
             (!volume && name != "sod" && name != "sedov" && name != "blast" &&
                 name != "kelvin_helmholtz" && name != "gresho")) {

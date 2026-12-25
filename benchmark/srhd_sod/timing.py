@@ -18,9 +18,20 @@ def run(args):
         raise SystemExit("Pin this process to one logical CPU using taskset -c")
     cpu, = affinity
     digests = {}
+    fields = ["steps", "wall_s", "advance_s"]
+    if args.amr:
+        fields.extend(["base", "changes", "mixed_steps", "patches", "cells", "updates",
+                       "drift", "transverse"])
+    if args.archive:
+        args.archive.mkdir(parents=True, exist_ok=True)
+        for solver in SOLVERS:
+            for width in WIDTHS:
+                path = args.archive / f"{solver}_{width}.csv"
+                if path.exists():
+                    raise FileExistsError(path)
     with tempfile.TemporaryDirectory() as work, args.output.open("x", newline="") as log:
         rows = csv.writer(log, lineterminator="\n")
-        rows.writerow(["pair", "cpu", "solver", "width", "steps", "wall_s", "advance_s"])
+        rows.writerow(["pair", "cpu", "solver", "width", *fields])
         for pair in range(1, args.pairs + 1):
             results = []
             for solver in (SOLVERS if pair % 2 else reversed(SOLVERS)):
@@ -41,10 +52,11 @@ def run(args):
                                 task.terminate()
                                 raise RuntimeError(f"Unexpected CPU affinity: {mask}")
                         info = dict(item.split("=") for item in line.split()[1:])
+                        if args.amr != ("mixed_steps" in info):
+                            raise RuntimeError("Use --amr only with the patch AMR build")
                         width = int(info["N"])
                         seen.append(width)
-                        results.append([pair, cpu, solver, width, info["steps"],
-                                        info["wall_s"], info["advance_s"]])
+                        results.append([pair, cpu, solver, width, *(info[key] for key in fields)])
                     if task.wait() or tuple(seen) != WIDTHS:
                         raise RuntimeError(f"Incomplete {solver} run")
                 for width in WIDTHS:
@@ -55,6 +67,9 @@ def run(args):
                         raise RuntimeError(f"Profile changed between trials: {name}")
                     if args.reference and (args.reference / name).read_bytes() != data:
                         raise RuntimeError(f"Profile differs from reference: {name}")
+                    if args.archive and pair == 1:
+                        with (args.archive / name).open("xb") as profile:
+                            profile.write(data)
             rows.writerows(results)
             log.flush()
 
@@ -71,7 +86,13 @@ def read_timings(path):
         raise ValueError("Incomplete or duplicated timing pairs")
     groups = {(n, s): [] for n in WIDTHS for s in SOLVERS}
     for row in rows:
-        groups[int(row["width"]), row["solver"]].append(row)
+        width = int(row["width"])
+        if "mixed_steps" in row:
+            base = int(row["base"])
+            if (2 * base != width or not 0 < int(row["mixed_steps"]) <= int(row["steps"])
+                    or not base**2 <= int(row["cells"]) <= width**2 or int(row["changes"]) < 1):
+                raise ValueError("Expected a changing two-level mesh")
+        groups[width, row["solver"]].append(row)
     return groups
 
 
@@ -95,6 +116,8 @@ if __name__ == "__main__":
     parser.add_argument("--build", type=Path, help="directory containing sod_hll and sod_hllc")
     parser.add_argument("--pairs", type=int, default=5)
     parser.add_argument("--reference", type=Path, help="require byte-identical profiles to these CSVs")
+    parser.add_argument("--archive", type=Path, help="save first-pair profiles in this directory without overwriting")
+    parser.add_argument("--amr", action="store_true", help="record patch AMR diagnostics from the solver")
     parser.add_argument("--summary", action="store_true", help="summarize existing rows only")
     args = parser.parse_args()
     if not args.summary:

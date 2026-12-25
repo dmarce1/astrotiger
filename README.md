@@ -402,7 +402,7 @@ change in gas energy with the Runge–Kutta integral of gravitational work.
 Use `--run.mode=srhd` with `sod`, `sedov` (or `blast`), `kelvin_helmholtz`
 or `gresho`. The same options work in a config file. Omitting the mode
 or specifying `--run.mode=newtonian` selects the original Euler solver.
-The SRHD driver uses the same 64² periodic mesh, third-order modal DG
+By default SRHD uses the same 64² periodic mesh, third-order modal DG
 and SSP Runge–Kutta integration. It evolves an ideal gas in flat spacetime
 with c = 1 and 1 < `--hydro.gamma` ≤ 2 (default 5/3). Gravity, radiation
 exchange and the Newtonian dual-energy switches do not enter this mode.
@@ -562,6 +562,20 @@ square (Sod, Sedov, Kelvin–Helmholtz and Gresho) and the unit cube
 (`sod_3d`, `sedov_3d`). The 3D problems always use patches. In 2D, the
 default `--amr.levels=0 --amr.layout=patch` retains the uniform driver.
 
+Periodic relativistic Sod supports the patch layout and Runge–Kutta
+stepping with HLLC (default) or HLL. The example uses a 32² base mesh
+with one 2:1 refinement, so the smallest cell width is 1/64.
+
+```sh
+./build/astrotiger --run.problem=sod --run.mode=srhd --grid.cellsPerAxis=32 \
+  --amr.levels=1 --amr.layout=patch --run.finalTime=0.125 --output.enabled=false
+```
+
+The relativistic tagger uses the jumps in D and E − D and groups them in
+two-cell tiles so the initial buffer leaves coarse cells on this small mesh.
+See the [patch AMR Sod comparison](benchmark/srhd_sod/AMR.md) for the exact
+solution, repeated timings and matched-error and matched-time plots.
+
 These examples advance the same 3D Sedov explosion with clustered patches
 and with octree blocks. Both project unit explosion energy onto the eight
 central base cells. With a 20³ base mesh and one refinement the smallest
@@ -606,7 +620,7 @@ one local timestep, including all its stages.
 - `--amr.regridInterval` defaults to four completed steps. Zero freezes the
   initial layout. The runtime reports the final number of patches, active
   cells, finest occupied level and number of layout changes during the run.
-- Patches advance sequentially on one HPX locality. SRHD, MHD, Helmholtz,
+- Patches advance sequentially on one HPX locality. Other SRHD problems, MHD, Helmholtz,
   physical boundary problems, gravity, radiation and MMS retain their
   existing drivers. They reject AMR selection.
 
@@ -823,8 +837,10 @@ Hydro and MHD runs write `<prefix>.<cycle>.chk.h5` every 100 steps and at comple
 by default. Newtonian runs use `X` for Sod and the problem name otherwise.
 SRHD uses `srhd_<problem>` for snapshots and checkpoints. The conserved
 fields are `S_x`, `S_y`, `D` and `E_minus_D`. Resume with the same
-`--run.mode=srhd` and `--hydro.gamma`. The reader checks the `fluid_gamma`
-attribute and validates the relativistic state before accepting the restart.
+`--run.mode=srhd` and `--hydro.gamma`. The reader checks the stored gamma
+(`fluid_gamma` for uniform grids or `gamma` for patches) and validates the
+relativistic state before accepting the restart. Patch restarts also
+require the same base width, level limit and refinement parameters.
 HLL and HLLC share a checkpoint format. Restarts also default to HLLC.
 Set `--hydro.srhdSolver=hll` on restart to continue an HLL run with HLL.
 Use `--checkpoint.interval=0` to disable checkpoint writes. For example,
