@@ -176,6 +176,22 @@ TEST(MixedFrame, StationaryScatteringPreservesUnresolvedGasEnergy) {
     EXPECT_EQ(gas[3], 1e-20);
 }
 
+TEST(MixedFrame, ScatteringKeepsThermalTracerAtExtremeDensities) {
+    // Isotropic radiation boosted to v/c = 1/4 is stationary in the gas frame.
+    double const c = getCodeConstants().c;
+    for (double rho : {0x1p-600, 0x1p600}) {
+        SCOPED_TRACE(rho);
+        double const unit = rho * sqr(c), h = unit / 1024, p = 15 * h / 64;
+        Gas photons{h / 4, 0, 0, h - p}, gas{rho * c / 4, 0, 0, 5 * unit / 32};
+        double const expected = std::pow(unit / 8, 1 / kGamma);
+        double tau = expected;
+        std::feclearexcept(FE_ALL_EXCEPT);
+        solveImplicitRadiation(photons, gas, rho, 1, {0, 1, 1}, kGamma, .01, &tau);
+        EXPECT_EQ(std::fetestexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW), 0);
+        EXPECT_NEAR(tau / expected, 1., 1e-14);
+    }
+}
+
 TEST(MixedFrame, ZeroSwitchesKeepThermalTracerWhenKineticEnergyRoundsToTotal) {
     auto& switches = globalOptions.hydro.dualEnergy;
     auto const saved = switches;
@@ -203,6 +219,12 @@ TEST(MixedFrame, ZeroSwitchesKeepThermalTracerWhenKineticEnergyRoundsToTotal) {
             EXPECT_NEAR(std::pow(tau, kGamma), thermal, 1e-16);
         }
     }
+    // Computing v first would round the kinetic energy one ulp below the total.
+    switches.updateSwitch = .1;
+    Gas gas{3, 0, 0, .45}, photons{.3 * h, 0, 0, .7725 * h};
+    double tau = std::pow(thermal, 1 / kGamma);
+    EXPECT_NO_THROW(solveImplicitRadiation(photons, gas, 10, 1, {0, 1, 1}, kGamma, .01, &tau));
+    EXPECT_NEAR(std::pow(tau, kGamma), thermal, 1e-16);
     switches = saved;
 }
 

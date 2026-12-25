@@ -272,7 +272,17 @@ int solveImplicitRadiation(std::array<T, kDimensions + 1>& uR, std::array<T, kDi
     int const n = solveImplicitRadiationStage(uR, uG, rho, mu, opacity, gamma, dt, tau, thermal,
         clight_rsla);
     if (tau && dt != 0 && (opacity.kappa != 0 || opacity.chi != 0)) {
-        T const kinetic = 0.5 / rho * (sqr(uG[0]) + sqr(uG[1]) + sqr(uG[2]));
+        // Keep the usual rounding at the dual-energy switch. Only compute
+        // velocity first when the momentum square or reciprocal is unsafe.
+        T const momentum = std::max({std::abs(uG[0]), std::abs(uG[1]), std::abs(uG[2])});
+        T kinetic = 0;
+        if (rho >= std::numeric_limits<T>::min() && RadiationState<T>::squareScale(momentum) == 1) {
+            kinetic = 0.5 / rho * (sqr(uG[0]) + sqr(uG[1]) + sqr(uG[2]));
+        } else if (momentum != 0) {
+            for (int d = 0; d < kDimensions; ++d) {
+                kinetic += 0.5 * (uG[d] / rho) * uG[d];
+            }
+        }
         *tau = radiationUpdatedTau(uG[kDimensions], kinetic, thermal, gamma);
     }
     return n;
