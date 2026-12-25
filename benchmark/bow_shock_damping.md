@@ -6,6 +6,10 @@ fell from 1.096e−8 to 2.170e−9. This is also 70% below the 16-bisection
 peak that preceded the [late-spike fix](bow_shock_corner.md). The new
 run kept the late spikes suppressed through t = 32.
 
+The [four-mesh comparison](bow_shock_meshes.md) found that the extra
+damping also slightly reduced the early peak on 25³, but raised it on
+37³ and 49³. This pattern held for two seeds.
+
 ![Mirror RMS near the early peak and through the second half of the run](results/bow_shock_damping.png)
 
 | Mirror RMS, seed 12345 | Original 16 | Guarded 36 | Guarded 36 with damping |
