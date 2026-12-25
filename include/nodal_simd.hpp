@@ -49,6 +49,13 @@ class SimdHydro : private detail::Mesh<D, N> {
         return std::min(cells_, 2 * rkRows) * cells_ * nodes * fields;
     }
 
+    // The streaming RK kernel uses LLF internally. Only its HLLC surface
+    // flux needs element means, and ADC needs pressure alone.
+    size_t rkSensorSize() const {
+        constexpr int rows = std::is_same_v<ShockControl, TransverseShocks<D>> ? D + 2 : 1;
+        return surface_ == RiemannSolver::hllc ? rows * box_.volume() : 0;
+    }
+
     size_t scratchSize() const {
         return paired_ ? std::min(cells_, 2 * aderRows) * cells_ * nodes * fields : state_.size();
     }
@@ -77,7 +84,7 @@ public:
       , stream_(canStream && integrator == Integrator::ssprk104)
       , state_(ipow(width_, D) * fields)
       , stage_(state_.size())
-      , predicted_(stream_ ? std::max(rkScratchSize(), (D + 1) * box_.volume()) : scratchSize())
+      , predicted_(stream_ ? std::max(rkScratchSize(), rkSensorSize()) : scratchSize())
       , anchor_(integrator == Integrator::ssprk104 || interval_ ? scratchSize() : 0) {
         if (correction == AderCorrection::substep && integrator != Integrator::ader) {
             throw std::invalid_argument("Substep correction requires ADER");
@@ -500,13 +507,18 @@ private:
             V const irho = 1.0 / mean.getDensity();
             cell_simd::store(scratch, p.cell, mean.getPressure(irho));
             if constexpr (std::is_same_v<ShockControl, TransverseShocks<D>>) {
+                // Only large pressure jumps need sound speeds.
+                cell_simd::store(scratch, (D + 1) * count + p.cell, irho);
                 for (int d = 0; d < D; ++d) {
                     cell_simd::store(scratch, (d + 1) * count + p.cell, mean[d] * irho);
                 }
             }
         });
-        shocks_.detect(
-            cells_, count, scratch, [&](size_t i, int d) { return scratch[(d + 1) * count + i]; });
+        shocks_.detect(cells_, count, scratch,
+            [&](size_t i, int d) { return scratch[(d + 1) * count + i]; },
+            [&](size_t i) {
+                return std::sqrt(State::kGamma * scratch[i] * scratch[(D + 1) * count + i]);
+            });
     }
 
     template <typename V>

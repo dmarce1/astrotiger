@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "bow_shock_sensor.hpp"
 #include "euler_state.hpp"
 
 namespace {
@@ -288,7 +289,7 @@ class Solver {
                     pressure[x] = pressure[x + s];
                     pressure[x + (n + 1) * s] = pressure[x + n * s];
                 }
-        shocks.detect(w, u.size(), pressure, [&](size_t x, int d) {
+        auto const velocity = [&](size_t x, int d) {
             State const& g = in[x][0];
             // Copied pressures can jump between two halo cells. Their unused
             // zero means must never enter the velocity division.
@@ -298,7 +299,12 @@ class Solver {
             if (d == 2)
                 return dot3(g.getMomentum(), r) / g[3];
             return (r[0] * g[d + 1] - r[d + 1] * g[0]) / (std::hypot(r[0], r[d + 1]) * g[3]);
-        });
+        };
+        auto const sound = [&](size_t x) {
+            double const rho = in[x][0].getDensity();
+            return rho ? std::sqrt(State::kGamma * pressure[x] / rho) : 0.;
+        };
+        detectBowShocks(shocks, w, u.size(), pressure, velocity, sound);
     }
 #endif
     // Apply a single quadrature rule to both sides, testing with the

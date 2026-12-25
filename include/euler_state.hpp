@@ -282,7 +282,7 @@ public:
             if constexpr (dimensions > 1 && (!adc || widen)) {
                 // A stationary shock can have a vanishing Roe wave speed.
                 // Include both acoustic cones across the compression itself.
-                auto const normal = vL > vR && strongPressureJump(pL, pR);
+                auto const normal = strongPressureJump(pL, pR) && strongCompression(vL, vR, aL, aR);
                 where(normal, sL) = min(sL, vR - aR);
                 where(normal, sR) = max(sR, vL + aL);
                 if constexpr (!adc) {
