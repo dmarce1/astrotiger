@@ -71,6 +71,40 @@ with the median of the five single-core wall times for that solver and grid.
 Regenerate the plot from the two archived CSV files with
 `python3 benchmark/srhd_sod/plot.py --runtime benchmark/srhd_sod/results`.
 
+### Runtime at equal L₁ error
+
+On this shock tube HLLC reaches a given rest-density error in **16.93–18.80%
+less time** than HLL. Matching velocity error takes HLLC **6.47–9.06% more
+time**, and matching pressure error takes **7.96–9.59% more time**. Each
+comparison sets a target for one field independently. The faster solver
+stays the same throughout each field's overlapping error range.
+
+| Field | Target L₁ | HLL (s) | HLLC (s) | HLLC vs HLL |
+| --- | ---: | ---: | ---: | ---: |
+| Rest density | 0.014 | 2.983 | 2.475 | −17.03% |
+| Rest density | 0.010 | 8.518 | 7.050 | −17.24% |
+| Rest density | 0.006 | 42.777 | 34.883 | −18.45% |
+| Velocity | 0.014 | 1.455 | 1.555 | +6.87% |
+| Velocity | 0.010 | 3.999 | 4.311 | +7.80% |
+| Velocity | 0.006 | 21.280 | 23.161 | +8.84% |
+| Pressure | 0.014 | 1.157 | 1.252 | +8.27% |
+| Pressure | 0.010 | 3.221 | 3.482 | +8.10% |
+| Pressure | 0.006 | 16.024 | 17.418 | +8.70% |
+
+These are estimates from the straight segments of the log–log plot.
+For each solver, bracket the target error $E$ by adjacent [global errors](results/errors.csv)
+$E_0, E_1$ and use the corresponding [median wall times](results/timings.csv)
+$T_0, T_1$. Interpolate with
+$T(E) = T_0 (T_1/T_0)^{\log(E/E_0)/\log(E_1/E_0)}$.
+The last column gives $100(T_{\mathrm{HLLC}}/T_{\mathrm{HLL}} - 1)$ in percent.
+
+The shared error ranges are approximately 0.005130–0.018762 for density,
+0.004324–0.016161 for velocity and 0.003892–0.014960 for pressure.
+We used the full-precision endpoints and both 128² errors in each range.
+The log of the time ratio is linear in log error between those points,
+so they capture all extrema without extrapolation. The percentages span
+different targets and do not measure run-to-run uncertainty.
+
 ### Reproduce the timings
 
 The measurements use the same solver revision and compiler settings as
