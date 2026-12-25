@@ -184,6 +184,19 @@ TEST(Matrix, MixedProductsKeepFractionalResults) {
     EXPECT_EQ((d * std::array{1, 1})[0], .25);
 }
 
+TEST(Matrix, VectorValuedProductsKeepTheirStorage) {
+    using Row = std::valarray<double>;
+    std::array const rows{Row{1., 2.}, Row{2., 3.}};
+    auto const sum = dot(rows, rows);
+    ASSERT_EQ(sum.size(), 2u);
+    EXPECT_EQ(sum[0], 5.);
+    EXPECT_EQ(sum[1], 13.);
+    auto const product = Matrix<double, 1, 2>{1., 2.} * rows;
+    ASSERT_EQ(product[0].size(), 2u);
+    EXPECT_EQ(product[0][0], 5.);
+    EXPECT_EQ(product[0][1], 8.);
+}
+
 TEST(Matrix, InversePivotsPastSmallNonzeroEntries) {
     SquareMatrix<double, 2> const a{0x1p-60, 1, 1, 1};
     auto inverse = a;

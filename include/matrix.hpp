@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <valarray>
 #include <vector>
 
@@ -872,6 +873,12 @@ std::string toMathematica(Matrix<Type, rows, columns> const& M) {
 
 namespace matrix_detail {
 
+// Promote scalar products, but keep owning storage for vector-valued
+// entries. For example, multiplying a valarray can yield a lazy expression.
+template <typename T, typename U>
+using ProductValue = std::conditional_t<std::is_arithmetic_v<U>,
+    std::remove_cvref_t<decltype(std::declval<T const&>() * std::declval<U const&>())>, U>;
+
 template <int rows, int columns, typename Result, typename U, size_t count>
 constexpr auto productStorage(std::array<U, count> const&) {
     static_assert(count == columns, "Matrix and vector dimensions must agree");
@@ -917,7 +924,7 @@ template <typename T, int extent, int innerSize, typename Container>
         b[0];
     }
 inline constexpr auto operator*(Matrix<T, extent, innerSize> const& A, Container const& B) {
-    using Result = std::remove_cvref_t<decltype(A(0, 0) * B[0])>;
+    using Result = matrix_detail::ProductValue<T, std::remove_cvref_t<decltype(B[0])>>;
     auto C = matrix_detail::productStorage<extent, innerSize, Result>(B);
     for (int n = 0; n < extent; n++) {
         C[n] = A(n, 0) * B[0];
@@ -934,7 +941,7 @@ template <typename T, int extent, typename Container>
         b[0];
     }
 inline constexpr auto operator*(DiagonalMatrix<T, extent> const& A, Container const& B) {
-    using Result = std::remove_cvref_t<decltype(A(0, 0) * B[0])>;
+    using Result = matrix_detail::ProductValue<T, std::remove_cvref_t<decltype(B[0])>>;
     auto C = matrix_detail::productStorage<extent, extent, Result>(B);
     for (int row = 0; row < extent; row++) {
         int const& col = row;
