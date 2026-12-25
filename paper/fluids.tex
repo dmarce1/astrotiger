@@ -1,0 +1,96 @@
+\section{Fluid models}\label{sec:fluids}
+\subsection{Newtonian gas and pressure recovery}
+Write $\rho$ for mass density, $\vect m=\rho\vect v$ for momentum density, $E_g$ for gas energy density and $v_n=\vect v\cdot\vect n$ for the normal velocity.
+The ideal Euler state includes the advected tracer $\tau=u^{1/\gamma}$, where $u$ is internal energy per volume and $\gamma=5/3$. The physical normal flux is
+\begin{equation}
+ \vect F_n(\rho,\vect m,E_g,\tau)=
+ \left(\rho v_n,\ \vect m v_n+p\vect n,\ (E_g+p)v_n,\ \tau v_n\right).
+\end{equation}
+At high Mach number the thermal residual $r=E_g-|\vect m|^2/(2\rho)$ can lose precision.
+The dual-energy prescription \citep{marcello} uses
+\begin{equation}
+ p=(\gamma-1)
+ \begin{cases}
+ r & r>10^{-3}E_g,\\
+ \tau^\gamma & \text{otherwise}.
+ \end{cases}
+\end{equation}
+At the end of a step, a separate switch synchronizes the nodal tracer to $r^{1/\gamma}$ where $r>0.1E_{\max}$.
+Here $E_{\max}$ includes the local nodal energy and the $3^d$ neighbourhood of mean energies.
+Projection back to modes and a tracer-only positivity check leave the energy modes unchanged.
+The two thresholds are configurable.
+For the ordinary Euler update, equation~\eqref{eq:theta} bounds $\rho,E_g,\tau$ from below by $\sqrt{\epsilon_{\rm mach}}$ times their respective means.
+This allows a positive tracer to supply pressure even where subtraction alone would give $r\leq0$.
+
+The contact-resolving HLLC flux \citep{hllc} uses the local and Roe-averaged acoustic speeds to bound the outer waves.
+For left and right bounds $S_L<0<S_R$, the two-wave fallback is
+\begin{equation}\label{eq:hll}
+ \widehat{\vect F}_{\rm HLL} =
+ \frac{S_R\vect F_L-S_L\vect F_R+S_LS_R(\vect U_R-\vect U_L)}{S_R-S_L}.
+\end{equation}
+AstroTiger also uses this additional diffusion to control disturbances transverse to a strong grid-aligned shock.
+The multidimensional ideal-gas detector requires compression and an adjacent mean-pressure ratio above $\sqrt{2}$.
+Across a compression itself, the normal flux widens the acoustic bounds and blends in stabilization over pressure ratios $1.98$ to $2.02$.
+The normal test uses the two face states, while the transverse test uses neighbouring cell means. Both require $v_L-v_R>0.06\max(a_L,a_R)$ along the tested axis, with $a$ the sound speed.
+
+The periodic driver includes Sod, Sedov, Kelvin--Helmholtz and Gresho initial data.
+The cylindrical Noh implosion prescribes inflow on all four faces, with $\rho=1+t/r_{\rm cyl}$, inward unit speed and $p=10^{-6}$.
+It also limits the thermal residual.
+The Rayleigh--Taylor driver has periodic sides, reflecting vertical boundaries and prescribed $g_y=-0.5$.
+The corresponding momentum and energy sources are $\rho g_y$ and $m_y g_y$.
+The work diagnostic accumulates the Runge--Kutta weighted contribution of accepted steps.
+
+\runin{Tabulated gas}
+The optional Helmholtz path uses the same four periodic Newtonian problems.
+It evolves $\rho,\vect m,E_g$ at fixed composition and recovers temperature, pressure and sound speed through the linked equation-of-state library \citep{timmes}.
+The default mean mass number and charge are $(\bar A,\bar Z)=(12,6)$.
+At a transport node the library receives $\rho_0\rho$ and the specific thermal energy $v_0^2r/\rho$ in cgs units, with $v_0=2\times10^8$~cm\,s$^{-1}$.
+The default density scale is $10^5$~g\,cm$^{-3}$, except for the dilute Sedov setup, which uses $10^{-4}$~g\,cm$^{-3}$.
+Initialization instead inverts a prescribed pressure.
+The flux bounds both acoustic cones using the two returned sound speeds.
+HLLC reverts to equation~\eqref{eq:hll} if the contact leaves the outer waves or the intermediate pressure is invalid.
+A failed nodal inversion with a valid cell mean reduces the cell to its mean.
+
+\subsection{Special relativistic hydrodynamics}
+In units $c=1$, take $W=(1-v^2)^{-1/2}$ and $h_g=1+\gamma p/[(\gamma-1)\rho]$.
+The conserved variables and flux are
+\begin{equation}
+ \begin{gathered}
+ D=\rho W,\qquad \vect S=\rho h_g W^2\vect v,\qquad e=\rho h_g W^2-p-D,\\
+ \vect F_n(D,\vect S,e)=\big(Dv_n,\ \vect S v_n+p\vect n,\ (e+p)v_n\big).
+ \end{gathered}
+\end{equation}
+The subtraction of rest energy is important when comparing output with a relativistic reference solution.
+The implementation requires $D>0$, $e>0$ and $e(2D+e)>|\vect S|^2$, and uses a rationalized Newton iteration for the pressure \citep{cai}.
+At a trial $p$ the velocity is $\vect S/(e+D+p)$.
+The relativistic HLLC solver restores a contact between the bounding waves \citep{mignone}.
+It falls back to HLL for invalid intermediate states. A runtime option selects HLL throughout.
+Both fluxes use the same ideal gas with $1<\gamma\leq2$, the same modal limiter and the same checkpoint representation.
+
+\subsection{Ideal magnetohydrodynamics}
+With magnetic permeability set to unity, the system retains three vector components even on the one- and two-dimensional test meshes.
+Its energy $E=p/(\gamma-1)+\rho v^2/2+B^2/2$ excludes the cleaning field $\psi$.
+Let $p_t=p+B^2/2$ and $B_n=\vect B\cdot\vect n$.
+The generalized Lagrange multiplier (GLM) formulation \citep{glm} uses
+\begin{equation}\label{eq:glm}
+ \vect F_n
+ \begin{pmatrix}\rho\\ \vect m\\ E\\ \vect B\\ \psi\end{pmatrix}=
+ \begin{pmatrix}
+ \rho v_n\\ \vect m v_n+p_t\vect n-B_n\vect B\\
+ (E+p_t)v_n-(\vect v\cdot\vect B)B_n\\
+ \vect B v_n-\vect v B_n+\psi\vect n\\ c_h^2 B_n
+ \end{pmatrix},\qquad
+ S_\psi=-0.18\,\frac{c_h}{\Delta x}\psi .
+\end{equation}
+The other source entries vanish.
+For jumps $[q]=q_R-q_L$ and arithmetic averages $\{q\}$, the exact two-wave cleaning solution gives
+\begin{equation}
+ B_n^*=\{B_n\}-\frac{[\psi]}{2c_h},\qquad
+ \psi^*=\{\psi\}-\frac{c_h}{2}[B_n].
+\end{equation}
+Replacing each side's normal field changes its energy by $[(B_n^*)^2-B_n^2]/2$, keeping thermal pressure fixed.
+The remaining flux uses HLL with fast magnetosonic bounds.
+A single cleaning speed $c_h=\max(|v_j|+c_{f,j})$ over nodes and directions applies throughout a step and its retries.
+The step denominator is $[(2s-1)d+0.18]c_h$, accounting for explicit relaxation.
+The positivity constraint is $\rho>0$ and $\rho(2E-B^2)>|\vect m|^2$.
+GLM propagates and damps divergence errors. It does not enforce a discrete divergence constraint exactly.

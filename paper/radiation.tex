@@ -1,0 +1,116 @@
+\section{Gray radiation and matter}\label{sec:rad}
+\subsection{Angular moments and closure}
+Let $I(\vect n)$ be the frequency-integrated intensity in direction $\vect n$.
+Define symmetric moments and a reduced light speed by
+\begin{equation}
+ \mathcal U_j=\frac{1}{c}\int_{\mathbb S^2} I(\vect n)\,\vect n^{\otimes j}\dif{\Omega},\qquad
+ (\mathcal U_0,\ldots,\mathcal U_4)=(E_r,\vect H,\vect P,\vect Q,\vect K),\qquad
+ R=c/\Rhat\geq1 .
+\end{equation}
+The physical flux is $c\vect H$.
+In an $\M{N}$ model, the flux of each retained moment involves the next one, so only $\mathcal U_{N+1}$ requires closure.
+Since $|\vect n|^2=1$, tracing two indices of $\mathcal U_{j+2}$ gives $\mathcal U_j$.
+The full three-dimensional angular system therefore has $(N+1)^2$ independent fields.
+AstroTiger's $\M{2}$ and $\M{3}$ modal states keep nine and sixteen entries even in one spatial dimension. Axisymmetric finite-volume drivers can instead store three or four axial moments and recover transverse terms by symmetry.
+
+For $\M{1}$ the analytic pressure tensor \citep{levermore} can be written
+\begin{equation}\label{eq:m1}
+ h_r=\frac{2E_r+\sqrt{4E_r^2-3|\vect H|^2}}{3},\qquad
+ \vect P=(h_r-E_r)\Id+\frac{\vect H\vect H^{\mathsf T}}{h_r}.
+\end{equation}
+This gives $\vect P=E_r\Id/3$ at zero flux and $\vect P=E_r\vect n\vect n^{\mathsf T}$ for a single ray.
+Two equal, opposite rays also have zero net flux, yet their true pressure is directed along the common axis.
+That degeneracy motivates evolving $\vect P$ independently in $\M{2}$ and adding the seven independent components of $\vect Q$ in $\M{3}$.
+
+The higher-rank closures use the integrated gray entropy law of \citet{monreal}.
+Let $\vect b(\vect n)$ contain the independent angular monomials, starting with one. For $E_r>0$, normalize the vector of independent radiation moments $\vect U_r$ to $\vect u=\vect U_r/E_r$.
+With positive quadrature weights $w_q$ of unit sum and $z_q=\vect\alpha^{\mathsf T}\vect b_q$, the numerical dual is
+\begin{equation}\label{eq:dual}
+ \min_{\vect\alpha:\,z_q>0}\left[
+ \vect\alpha^{\mathsf T}\vect u+\frac{1}{3}\sum_q w_q z_q^{-3}\right],
+ \qquad
+ \vect u=\sum_q w_q\vect b_q z_q^{-4}.
+\end{equation}
+The second relation is the stationarity condition.
+Damped Newton iteration uses the Hessian $4\sum_q w_q\vect b_q\vect b_q^{\mathsf T}z_q^{-5}$.
+The same weights and intensity supply the next moment.
+The standard full-sphere quadrature has 64 Gauss--Legendre latitudes and 128 azimuths.
+For axially symmetric slab data only three or four multipliers are needed.
+
+\runin{Realizability}
+The $\M{1}$ implementation requires $E_r>0$ and $|\vect H|\leq E_r$.
+For $\M{2}$ with $E_r>0$, the covariance $\vect P/E_r-\vect H\vect H^{\mathsf T}/E_r^2$ must be positive semidefinite.
+In a slab the $\M{3}$ tests include the two moment matrices of $1\pm\mu$, where $\mu$ is the direction cosine.
+Both matrices with rows $(E_r\pm H_x,H_x\pm P_{xx})$ and $(H_x\pm P_{xx},P_{xx}\pm Q_{xxx})$ must be positive semidefinite.
+Directional checks alone cannot certify a joint three-dimensional distribution.
+The implementation uses a sufficient positive polynomial reconstruction near isotropy and joint angular fits or verified analytic limits elsewhere.
+The $\M{2}$ and $\M{3}$ closures handle vacuum and special one- and two-ray states analytically.
+A continuously realizable distribution can be too narrow for a discrete angular rule \citep{alldredge}.
+Unresolved angular fits are reported explicitly. A smaller time step can repair an inadmissible stage mean, but cannot make a fixed ordinate set represent every angular distribution.
+
+\subsection{Transport and local exchange}
+In physical time the moment equations take the form
+\begin{equation}\label{eq:transport}
+ \Rhat^{-1}\pder_t\mathcal U_j+\nabla\cdot\mathcal U_{j+1}
+ =\mathcal C_j .
+\end{equation}
+The modal $\M{1}$ flux defaults to HLL.
+For $\M{2}$ and $\M{3}$ a local Lax--Friedrichs flux uses unit speed in radiation time.
+In optically thick cells of depth $d_\chi=\chi\Delta x>1$, it scales the jump penalty on $E_r$ and the corresponding isotropic part of $\vect P$ by $d_\chi^{-2}$.
+The traceless pressure jump retains full dissipation.
+With pure stationary scattering, the implicit source damps $\vect H$, $\vect P-E_r\Id/3$ and $\vect Q$ at rate $\Rhat\chi$.
+Every active mode participates. If a stage limiter contracts a pressure mode, the cached diagonal pressure source must undergo the same contraction.
+
+For a moving ideal gas let $\vect\beta=\vect v/c$, $g=\vect\beta\cdot\vect H$, $B_r=a_r T^4$, and let $\kappa$ and $\chi$ denote absorption and total extinction per length.
+The $\M{1}$ mixed-frame source keeps the second-order work terms \citep{he}.
+Define $\ell=1+\beta^2/2$, $f=1-g/h_r$ and $w=(1+\beta^2)f(g-h_r\beta^2)$.
+The implemented gas power and force per unit volume are
+\begin{equation}\label{eq:power}
+ \begin{aligned}
+ \mathcal P_g\equiv\frac{\dot E_g|_{\rm ex}}{c}
+   &=\ell\left[\kappa(E_r-B_r-g-w)+\chi w\right],\\
+ \dot{\vect m}|_{\rm ex}
+   &=\chi\ell f(\vect H-h_r\vect\beta)+\mathcal P_g\vect\beta .
+ \end{aligned}
+\end{equation}
+Equation~\eqref{eq:m1} gives $w=g-\beta^2 E_r-\vect\beta\cdot\vect P\vect\beta+O(\beta^3)$.
+The factored form makes both $w$ and the drag term vanish when $\vect H=h_r\vect\beta$, as for a boosted isotropic field.
+The implicit update freezes the opacity means and safeguards its energy iteration with a bracket.
+It bounds the absorbing contribution to the flux mean in streaming regimes.
+
+For ranks two and three the code integrates the gray collision term of \citet{jiang} against each angular monomial.
+With $L=(1-\beta^2)^{-1/2}$, define
+\begin{align}
+ J&=L^2(E_r-2g+\vect\beta\cdot\vect P\vect\beta),&
+ A&=\kappa B_r+(\chi-\kappa)J,\\
+ \mathcal D_j&=\left\langle
+ \frac{\vect n^{\otimes j}}{L^4(1-\vect n\cdot\vect\beta)^3}
+ \right\rangle_\Omega,&
+ \mathcal C_j&=L\left[A\mathcal D_j-\chi(\mathcal U_j-\mathcal U_{j+1}\cdot\vect\beta)\right].
+ \label{eq:coll}
+\end{align}
+The angular average has unit normalization, so $\mathcal D_0=1$ and $\mathcal D_1=\vect\beta$.
+At rest, $\mathcal C_0=\kappa(B_r-E_r)$, a check on signs and normalization.
+The material iteration solves a monotone quartic for heat and recomputes the angular closure while eliminating gas momentum and energy by conservation.
+The kinetic energy in this material update is Newtonian.
+
+With the reduced-speed prescription, the locally conserved exchange combinations are
+\begin{equation}\label{eq:invariants}
+ E_g+R E_r,\qquad \vect m+\frac{R}{c}\vect H .
+\end{equation}
+These follow by applying the gas source $(-c\mathcal C_0,-\mathcal C_1)$ and the radiation source $\Rhat(\mathcal C_0,\mathcal C_1)$.
+Changing $R$ changes propagation and relaxation times. It leaves $c$ in $\vect\beta$ and in the definition of $\vect H$.
+
+\subsection{Which fields advance together?}
+The implicit--explicit pairs use explicit transport and diagonally implicit exchange.
+Order one takes an explicit transport step followed by backward Euler \citep{ars}.
+At orders two through four, ARK2 \citep{giraldo}, ARK3 and ARK4 \citep{kennedy} require two, three and five nonzero diagonal solves per point and step, respectively.
+The first stage evaluates the local rate directly. Subsequent stages solve at the Lobatto points. Projection gives the same modal exchange increments with opposite weighted signs in gas and radiation.
+The recovered thermal energy is tracked separately from the change in bulk kinetic energy.
+
+The three-dimensional manufactured problem evolves Euler gas and $\M{1}$ transport together.
+The \code{radiation_m2} and \code{radiation_m3} slab drivers allow orders one through four, evolve momentum and energy locally, and hold density fixed without gas transport.
+Their \code{radiation_m1} counterpart is first order.
+A separate finite-volume suite has ten cases per moment rank, including wall shocks and a radiating blast with moving gas.
+The two wall shocks and the blast use HLLC for gas advection. The thermal spheres keep the material stationary.
+A comparison of those shock profiles would test a different discretization from the high-order slab calculations.

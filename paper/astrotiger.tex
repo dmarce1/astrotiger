@@ -1,0 +1,182 @@
+\documentclass[11pt,letterpaper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[margin=0.97in,top=0.94in,bottom=0.95in,headheight=22.5pt,headsep=10pt,footskip=28pt]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{newtxtext,newtxmath}
+\usepackage[scaled=0.93]{sourcesanspro}
+\usepackage[scaled=0.88]{beramono}
+\usepackage{microtype,graphicx,booktabs,tabularx,ragged2e}
+\usepackage{xcolor,caption,fancyhdr,titlesec,placeins}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{xurl}
+\definecolor{ink}{HTML}{162E44}
+\definecolor{teal}{HTML}{006B68}
+\definecolor{muted}{HTML}{456073}
+\usepackage[linkcolor=teal,urlcolor=teal,citecolor=teal,colorlinks=true,bookmarksnumbered=true,
+ pdftitle={AstroTiger: Discontinuous Galerkin methods for gas dynamics, radiation and gravity},
+ pdfsubject={Numerical methods and verification of revision 9376b8c}]{hyperref}
+\usepackage{bookmark}
+\newcommand{\rev}{\texttt{9376b8c}}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\vect}[1]{\boldsymbol{#1}}
+\newcommand{\pder}{\partial}
+\newcommand{\Rhat}{\widehat{c}}
+\newcommand{\M}[1]{\mathrm{M}_{#1}}
+\newcommand{\half}{\tfrac12}
+\newcommand{\Id}{\mathsf{I}}
+\newcommand{\dif}[1]{\,\mathrm{d}#1}
+\newcommand{\pow}[2]{#1\!\times\!10^{#2}}
+\newcommand{\doi}[1]{\href{https://doi.org/#1}{\nolinkurl{#1}}}
+\newcolumntype{Y}{>{\RaggedRight\arraybackslash}X}
+\newcolumntype{L}[1]{>{\RaggedRight\arraybackslash}p{#1}}
+\newcommand{\lab}[1]{{\sffamily\bfseries\color{ink}#1}}
+\newcommand{\runin}[1]{\par\smallskip\noindent\lab{#1.}\enspace}
+\titleformat{\section}{\sffamily\bfseries\color{ink}\Large}{\textcolor{teal}{\thesection}}{0.65em}{}
+\titleformat{\subsection}{\sffamily\bfseries\color{ink}\large}{\textcolor{teal}{\thesubsection}}{0.6em}{}
+\titlespacing*{\section}{0pt}{13pt plus 3pt minus 2pt}{5pt}
+\titlespacing*{\subsection}{0pt}{9pt plus 2pt minus 1pt}{3pt}
+\captionsetup{font={small},labelfont={color=teal,sf,bf},labelsep=period,justification=justified,singlelinecheck=false}
+\captionsetup[table]{position=above,skip=5pt}
+\renewcommand{\arraystretch}{1.14}
+\setlength{\tabcolsep}{4pt}
+\setlength{\parindent}{1.12em}
+\setlength{\emergencystretch}{1em}
+\setlength{\textfloatsep}{13pt plus 3pt minus 3pt}
+\setlength{\intextsep}{11pt plus 3pt minus 3pt}
+\setlength{\bibsep}{3.3pt}
+\setcounter{topnumber}{3}
+\renewcommand{\topfraction}{.88}
+\renewcommand{\bottomfraction}{.75}
+\renewcommand{\textfraction}{.1}
+\renewcommand{\floatpagefraction}{.75}
+\widowpenalty=8000
+\clubpenalty=8000
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\sffamily\small\bfseries\color{ink}AstroTiger\quad\textcolor{muted}{\normalfont\sffamily Methods and verification}}
+\fancyhead[R]{\sffamily\small\color{muted}Code revision\enspace\rev}
+\fancyfoot[R]{\sffamily\small\bfseries\color{teal}\thepage}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{teal}\leaders\hrule height 0.45pt\hfill}}
+\fancypagestyle{opening}{\fancyhead{}\renewcommand{\headrulewidth}{0pt}\renewcommand{\headrule}{}}
+\raggedbottom
+\begin{document}
+\thispagestyle{opening}
+\noindent{\sffamily\small\bfseries\color{teal}COMPUTATIONAL ASTROPHYSICS\hfill METHODS AND VERIFICATION\par}
+\vspace{3pt}\hrule height 0.8pt\vspace{12pt}
+\noindent{\sffamily\bfseries\color{ink}\fontsize{31}{34}\selectfont AstroTiger\par}
+\vspace{2pt}
+\noindent{\sffamily\color{ink}\fontsize{19}{22}\selectfont Discontinuous Galerkin methods for gas dynamics,\\radiation and gravity\par}
+\vspace{9pt}
+\noindent{\sffamily\small\color{muted}Numerical methods paper\hfill Verified code revision\enspace\rev\par}
+\vspace{12pt}
+\input{abstract}
+\section{Scope and motivation}\label{sec:scope}
+A hydrodynamic solver can conserve mass at a shock while smearing the contact behind it.
+A radiation update can conserve energy while producing moments that no nonnegative intensity can realize.
+A Poisson solve can converge to a small residual and still exchange the wrong amount of energy with the fluid.
+These examples motivate three separate questions for AstroTiger.
+Which quantities does a discrete update conserve?
+Which states can the next update accept?
+And how accurately does the computed solution reproduce a known flow or field?
+
+AstroTiger is a C++23 collection of Cartesian solvers that exposes these questions through a catalog of initial and boundary value problems.
+Its main transport discretization uses modal discontinuous Galerkin (DG) polynomials.
+Different choices of state, numerical flux, boundary condition and time integrator share the same projection, face and update operators.
+A second, experimental discretization evolves nodal values and supports self-gravitating stellar calculations.
+Table~\ref{tab:scope} separates the available combinations.
+In particular, selecting a higher angular moment rank and selecting a higher spatial degree change different parts of the calculation.
+
+\begin{table}[htbp]
+\caption{Configurations exercised in this study. The order $s$ of a modal calculation denotes polynomial degree $s-1$. The physical dimension of a problem can be smaller than the number of velocity or angular components.}\label{tab:scope}
+\small
+\begin{tabularx}{\linewidth}{@{}L{.235\linewidth}L{.275\linewidth}Y@{}}
+\toprule
+\lab{Problem family} & \lab{Discretization} & \lab{Scope of the implementation}\\
+\midrule
+Gas dynamics & 2D modal DG, $s=3$ & Newtonian ideal or tabulated gas, or special relativistic ideal gas.\\
+Ideal MHD & 1D or 2D modal DG & Three components each of velocity and magnetic field, with divergence cleaning.\\
+Radiation & Moment transport and local exchange & High-order slab tests, gas--$\M{1}$ manufactured solutions and separate first-order benchmark problems.\\
+Gravity & 3D cell-centred multigrid & Periodic or isolated static fields. A separate nodal solver couples gravity to a star.\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{The modal transport algorithm}\label{sec:modal}
+\subsection{One weak form for several systems}
+On a Cartesian cell $K$, let $\vect U$ be the vector of conserved fields, $\vect F_j$ its flux along coordinate $j$, and $\vect S$ a source per unit volume.
+Map the cell to $[-1,1]^d$ and expand
+$\vect U_h=\sum_{\alpha}\vect u_{\alpha}\phi_{\alpha}$ in products of Legendre polynomials
+$\phi_{\alpha}(\vect\xi)=\prod_j P_{\alpha_j}(\xi_j)$, with $P_j(1)=1$.
+The default space uses $|\alpha|_1<s$ and has $\binom{s+d-1}{d}$ modes per field.
+The tensor alternative uses $\|\alpha\|_\infty<s$ and has $s^d$.
+The mean is $\vect u_{\boldsymbol{0}}$. With $m_\alpha=|K|\prod_j(2\alpha_j+1)^{-1}$, integration by parts gives the diagonal-mass update \citep{cockburn}
+\begin{equation}\label{eq:dg}
+ m_\alpha\dot{\vect u}_\alpha =
+ \sum_j\int_K \vect F_j(\vect U_h)\,\pder_j\phi_\alpha\dif{V}
+ -\int_{\partial K}\widehat{\vect F}_n\,\phi_\alpha\dif{A}
+ +\int_K \vect S\,\phi_\alpha\dif{V}.
+\end{equation}
+The flux uses the states on both sides of a face.
+The two lifts of a shared flux have opposite signs, so the interior face contributions cancel in the global mean.
+For $s=1$ the volume derivative vanishes and the surface term gives the finite-volume update.
+
+Initialization projects samples at $s$ interior Gauss--Legendre points per axis.
+A discontinuity on a face therefore contributes no endpoint sample to either initial average.
+Transport evaluates the polynomial at $s+1$ Gauss--Lobatto points per axis and reuses the endpoints as traces.
+For a constant state in a cell, the first-order path requires only one flux per face.
+Polynomial quadrature exactness does not extend to arbitrary nonlinear fluxes.
+
+\subsection{Time steps and admissibility}
+The explicit methods at orders one through four have one, two, three and ten stages, respectively \citep{ketcheson}.
+For equal mesh spacing $\Delta x$, the ordinary hydro estimate takes the form
+\begin{equation}
+ \Delta t_{\rm est} =
+ \frac{C_{\rm RK}\Delta x}{(2s-1)\sum_j a_j},
+ \qquad a_j=\max_{K,q}\max(|\lambda^-_j|,|\lambda^+_j|),
+\end{equation}
+where the maximum covers the volume nodes $q$ and $C_{\rm RK}=(1,1,1,6)$ in order of increasing $s$.
+Individual drivers can decrease this estimate. The last step ends at the requested time.
+A stage that loses an admissible mean after the initial stage triggers a retry from the saved solution with half the step size. An invalid initial hydro mean raises an error.
+
+The slope limiter compares each higher mode with differences of the associated lower mode across its two neighbours.
+It takes a minmod of these differences, maps the bound and the candidate mode to the limiting basis, then applies the mode-dependent minmod bound.
+After transformation back to conserved variables, the code averages nonnegative retention ratios over the directions in which that mode varies.
+Ideal Euler uses characteristic variables. Relativistic, magnetic and tabulated gas states use componentwise bounds.
+
+A second operation exploits the convex hull of the Bernstein control vectors $\vect b_i$ of a polynomial.
+One factor $\theta\in[0,1]$ scales every nonconstant coefficient of the affected state, preserving its mean $\bar{\vect U}$ \citep{zhang}.
+For a scalar lower bound $\delta$ and a minimum control $b_{\min}<\delta<\bar u$, the limiting factor is
+\begin{equation}\label{eq:theta}
+ \vect U_\theta=\bar{\vect U}+\theta(\vect U_h-\bar{\vect U}),\qquad
+ \theta=\frac{\bar u-\delta}{\bar u-b_{\min}}.
+\end{equation}
+For a convex constraint on several fields the code tests their controls at matching indices and reduces the factor to satisfy the most restrictive control.
+This suffices throughout the cell in exact arithmetic and can be conservative at smooth extrema.
+The tabulated equation of state instead requires successful inversions at the mean and the transport nodes, a weaker, pointwise check.
+
+\subsection{Data layout and restart}
+The \code{HyperSubgrid} template specializes the dimension, cell count, polynomial space, state and integrator at compile time.
+One contiguous cell array per field and mode permits native-width SIMD across cells, with a scalar tail at the end of a row.
+One-dimensional contractions implement sum factorization \citep{kronbichler}.
+For a square tensor transform with $s$ entries per axis the arithmetic scales as $O(ds^{d+1})$ instead of the dense matrix cost $O(s^{2d})$.
+Total-degree kernels retain compact mode slices.
+The traversal keeps face strips for the next neighbour and the periodic wrap, so the volume states need only live for the current pack.
+
+HPX initializes the application and registers component actions, while the problem registry dispatches a selected driver.
+The measurements here use uniform meshes on one host. They do not measure distributed refinement or GPU throughput.
+Silo snapshots expose modal coefficients individually. Hydro and magnetic checkpoints store HDF5 datasets indexed by mode and cell, plus mesh, basis, time and cycle metadata.
+Restart checks shapes, data types and finite coefficients. The caller must repeat the problem selection and any desired nondefault flux choice.
+
+\input{fluids}
+\input{radiation}
+\input{gravity}
+\input{verification}
+\input{discussion}
+\FloatBarrier
+\bibliographystyle{unsrtnat}
+\begingroup
+\small
+\interlinepenalty=10000
+\bibliography{references}
+\endgroup
+\end{document}

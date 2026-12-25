@@ -1,0 +1,79 @@
+\section{Newtonian gravity and the nodal stellar solver}\label{sec:gravity}
+\subsection{The cell-centred Poisson problem}
+The gravity driver solves $\nabla^2\Phi=4\pi G\rho$ and returns $\vect g=-\nabla\Phi$ on a uniform cube.
+It uses a seven-point second-order or a thirteen-point fourth-order Laplacian.
+In one direction the latter has weights $(-1,16,-30,16,-1)/(12h^2)$ at spacing $h$.
+A centred gradient of the corresponding order gives the force.
+The default geometric multigrid V-cycle uses two multicolour Gauss--Seidel sweeps before and after coarse correction, volume restriction and trilinear prolongation.
+Coarse corrections use the seven-point operator. The final residual uses the requested fine-grid stencil, with relative tolerance $10^{-10}$ and a limit of 50 cycles by default.
+
+The periodic solve removes the density mean and fixes the potential mean to zero.
+For isolated boundaries the default multipole method evaluates exterior spherical harmonics to degree four at ghost centres.
+A source outside the sphere through an evaluation point invalidates that expansion.
+Even inside this domain of convergence a small algebraic residual need not imply a small boundary error.
+
+The alternative James method \citep{james,moon} first solves with zero exterior values.
+For the scaled operator $A=-h^2\nabla_h^2$ and grounded potential $\Psi$, the screening source on the exterior is $-A\Psi$.
+A second-order face requires only its nearest interior value $\Psi_1$.
+The fourth-order face requires two layers, $(16\Psi_1-\Psi_2)/12$ and $-\Psi_1/12$.
+Convolution with the stencil's discrete Green function supplies the correction for a second solve.
+The implementation uses zero-padded plane transforms for parallel faces and convolves along the shared axis for perpendicular faces.
+It reuses FFTW plans and kernel tables.
+
+\subsection{Nodal evolution and subcell fluxes}
+The experimental nodal solver represents the gas by its values at Legendre--Gauss--Lobatto points.
+Along each coordinate line, prefix sums of the DG derivative give internal fluxes between adjacent nodes.
+The low-order finite-volume update and the DG update share the element boundary flux.
+Inside the element, a limited flux takes the form \citep{pazner,rueda}
+\begin{equation}
+ \widehat{\vect F}_{i+1/2}=\vect F^{\rm low}_{i+1/2}
+ +\theta_{i+1/2}(\vect F^{\rm DG}_{i+1/2}-\vect F^{\rm low}_{i+1/2}),\qquad 0\leq\theta_{i+1/2}\leq 1.
+\end{equation}
+Each correction enters the two subcells with opposite signs.
+The flux-corrected variant limits density increments against the low-order prediction and then uses an element-wide factor to protect density, pressure and tracer.
+
+The periodic gas benchmark supports both explicit Runge--Kutta stepping and a one-step ADER scheme.
+In the cubic ADER calculation, three Picard sweeps solve a weak local space--time problem at four Gauss times \citep{dumbser}.
+An inadmissible prediction reverts to the initial spatial polynomial in that element.
+Time-averaging the physical and interface fluxes gives a single high-order target for the correction.
+
+\subsection{Hydrostatic balance and reciprocal work}
+The stellar solver uses cubic nodal elements.
+The stellar surface can contain empty nodes.
+For an isentropic equilibrium, enthalpy plus effective potential is constant where the gas is present.
+The rotating reference uses $\Phi_{\rm eff}=\Phi-|\vect\Omega\times\vect x|^2/2$.
+The solver constructs its reference with the same gravity operator as the evolving state, and accounts for its pressure and force residuals before limiting.
+This targets a discrete steady state. The error of that state relative to a continuum polytrope is a separate question.
+
+To see why the gravity iteration itself matters, denote the fixed symmetric approximate inverse of the grounded stencil by $T$, and the symmetric boundary feedback by $H$.
+After the first solve $T b$, the warm-start correction for the screened problem gives
+\begin{equation}\label{eq:symm}
+ \widetilde S b=T b+T(b+H T b-A T b),\qquad \widetilde S=2T-TAT+THT .
+\end{equation}
+Reversing the smoother order on the return sweep and using adjoint transfers makes this a symmetric map for a fixed cycle count.
+A residual-dependent number of iterations would in general produce a different map for different sources.
+Restoring physical units gives the density-to-potential map $S=-4\pi Gh^2\widetilde S$.
+The archived Hermite study uses the fourth-order stencil, 24 symmetric cycles per grounded solve and a gravity spacing $h$ equal to half the element width.
+
+Let $W$ contain the physical nodal quadrature weights and $V=h^3\Id$ the gravity cell volumes.
+For each Hermite channel $\alpha$, the interpolation $B_\alpha$ and its weighted transpose give
+\begin{equation}\label{eq:hermite}
+ s_\alpha=V^{-1}B_\alpha^{\mathsf T}W\rho,\qquad
+ \Phi=K\rho=\sum_\alpha B_\alpha S s_\alpha,\qquad
+ \vect g=-\sum_\alpha(\nabla B_\alpha) S s_\alpha .
+\end{equation}
+The single-solve method derives the knot derivatives from a single potential field, combining the transfer into one operator.
+The independent method uses $\alpha_j=0,\ldots,n$ in each direction, hence $(n+1)^3$ separate projected sources.
+Each deposit applies the adjoint of an interpolation operator, so it requires no derivatives of the discontinuous density.
+Each solve reuses the multigrid hierarchy and accumulates its contribution immediately.
+
+Since $VS=S^{\mathsf T}V$, equation~\eqref{eq:hermite} gives $WK=K^{\mathsf T}W$.
+Writing $\Delta\rho=\rho^1-\rho^0$ therefore gives the exact discrete identity
+\begin{equation}\label{eq:work}
+ \Delta\!\left(\frac12\rho^{\mathsf T}W\Phi\right)
+ =\frac12\,\Delta\rho^{\mathsf T}W(\Phi^0+\Phi^1).
+\end{equation}
+Thus a mass update fixes the gravitational work through a time-centred potential.
+The face update transports $F_E+\Phi_f F_\rho$ and uses identical limiting factors for mass and augmented energy, consistent with the mass-flux approach to conservative self-gravity \citep{mullen}.
+The reciprocal James paths avoid a global thermal correction.
+The identity depends on the adjoint construction, so it does not automatically apply to ordinary multipole interpolation.

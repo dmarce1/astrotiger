@@ -1,0 +1,105 @@
+\FloatBarrier
+\section{Two controlled experiments from the development archive}\label{sec:archived}
+The following experiments use archived runs with explicitly identified source versions.
+They probe the cost of enforcing a particular gravity transfer and the sensitivity of a shock to a local limiter.
+The analysis reads the archived numerical records directly.
+
+\subsection{Separate Hermite solves}
+Both gravity transfers in equation~\eqref{eq:hermite} can satisfy reciprocity.
+Their force errors differ because the assembled field operators differ.
+Table~\ref{tab:transfer} compares the same Hermite derivative degree $n$ using one solve or $(n+1)^3$ independent channels.
+For $n=1$, independent solves reduced the maximum force error by 3.8\% at $32^3$ elements.
+For $n=2,3$ they increased it by about 37\%.
+The near-proportional growth in median evaluation time with the number of channels favours the single solve when the requested output is just potential and force on comparable meshes.
+
+\begin{table}[htbp]
+\caption{Archived gravity study at \texttt{a642e4a}. Force columns give the maximum absolute component error at all nodal points on $32^3$ elements for $\rho=[1-r^2]_+^4$ in a cube of side 3 with $4\pi G=1$. Times are for $16^3$ elements on Sagan. Each pair used six alternating measurements after warmup on one pinned CPU. Ratios use unrounded medians.}\label{tab:transfer}
+\centering\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}rrccrrr@{}}
+\toprule
+& & \multicolumn{2}{c}{\lab{Maximum force error}} & \multicolumn{2}{c}{\lab{Time (ms)}} & \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}
+$n$ & \lab{Channels} & Single & Independent & Single & Independent & \lab{Ratio}\\
+\midrule
+1 & 8  & $\pow{2.436}{-6}$ & $\pow{2.345}{-6}$ & 52.83 & 424.52 & 8.04\\
+2 & 27 & $\pow{2.431}{-6}$ & $\pow{3.318}{-6}$ & 63.30 & 1690.68 & 26.71\\
+3 & 64 & $\pow{2.431}{-6}$ & $\pow{3.325}{-6}$ & 63.11 & 4045.02 & 64.10\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+The companion stellar study includes 66 pairs of scalar and SIMD runs with both local Lax--Friedrichs and HLLC subcell fluxes.
+Each pair used the same field algorithm.
+The archive records 60 pairs on MrCharlie ($8^3$ elements, 0.1 dynamical times) and six rotating pairs on Sagan ($16^3$ elements, 0.01 dynamical times).
+Across all 132 runs the largest relative mass and energy balance errors, including boundary exchange, were $\pow{4.31}{-16}$ and $\pow{3.18}{-15}$.
+The largest absolute density drift in the stationary and rotating equilibria was $\pow{3.44}{-15}$.
+These short runs test discrete balance. They cannot establish stability over many orbits.
+
+\subsection{A shock transient and the history of a slope limiter}
+A separate body-fitted benchmark follows a Mach 20 flow around a sphere on $61^3$ cells.
+It uses piecewise-linear DG, a two-stage second-order time integrator, $\gamma=5/3$, a step of $1/244$ flow times and density perturbations of amplitude $10^{-6}$.
+Only cells with inadmissible corners after minmod limiting receive the extra damping.
+For each failing corner, 36 bisections estimate the largest admissible slope scale. Taking $\theta$ to be the minimum of these estimates, the damped multiplier is
+\begin{equation}
+ \max\left(0,\theta-\frac{\theta(1-\theta)}{64}-2^{-36}\right).
+\end{equation}
+The guarded control omits the middle term. The factor $1/64$ is empirical and belongs to this benchmark.
+
+For each cell mean $\rho_i$ in the $15^\circ$ nose cone out to 1.35 sphere radii, let $\rho_{i'}$ and $\rho_{i''}$ denote its two transverse reflections.
+The relative mirror diagnostic is
+\begin{equation}
+ \mathcal A=\left[\frac{\sum_i[(\rho_i-\rho_{i'})^2+(\rho_i-\rho_{i''})^2]}{2\sum_i\rho_i^2}\right]^{1/2}.
+\end{equation}
+The peak of $\mathcal A$ over $7<t\leq16$ fell from $\pow{1.096}{-8}$ to $\pow{2.170}{-9}$, a factor of 5.05.
+Switching the limiter only at $t=8$ changed the subsequent diagnostic by less than 0.12\% through $t=9.25$ relative to continuing each run (Fig.~\ref{fig:sphere}).
+The state accumulated before the switch therefore explains much of the separation near the peak.
+The test cannot identify a unique earlier cause, and a symmetric shock error can evade the diagnostic.
+
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{figures/sphere.pdf}
+\caption{Archived sphere experiment on MrCharlie, seed 12345. The control uses \texttt{a0f73ac} and the damped driver is recorded in \texttt{96d47d7}. Left, two histories with different limiting throughout. Right, each checkpoint at $t=8$ is replayed with the other rule. The ordinate is the percentage change from the run with the same initial history.}\label{fig:sphere}
+\end{figure}
+
+\FloatBarrier
+\section{Interpretation and limits}
+Three distinctions affect how these results can be used.
+First, the modal order measures polynomial resolution. Angular rank determines which radiation fields can evolve independently.
+The axial beam tests tightly constrain advection accuracy while leaving broad-angle closure errors undetermined.
+Second, the ratio $R$ enters the conserved exchange totals. Validation of equation~\eqref{eq:invariants} alone cannot establish that a chosen reduced light speed reproduces a physical diffusion time.
+Third, the symmetric gravity operator constrains work, while the field error depends on the transfer function, source sampling and boundary model.
+
+These distinctions also delimit the current astrophysical applications.
+The tabulated gas path assumes a fixed composition.
+The magnetic driver evolves ideal Newtonian MHD, and the relativistic solver evolves unmagnetized gas.
+The production problem catalog does not combine self-gravity, tabulated matter, relativistic magnetofluids and high-order radiation transport in a single evolution.
+Conservation at a discrete stellar equilibrium and convergence on forced smooth data are useful prerequisites for such calculations, but neither tests accuracy in a realistic stellar disruption.
+
+\section{Reproducibility}\label{sec:repro}
+The integrated code revision is \texttt{9376b8cc7411867f9197f0118fcc1b52a64a6a93}.
+The clean Release build used GCC 15.2.0, C++23, CMake 4.2.3, Ninja 1.13.2, HPX 2.0.0, FFTW 3.3.10 and HDF5 1.14.6 on an AMD Ryzen 9 3900X (Sagan).
+We enabled tests, manufactured solutions, James boundaries and the optional Helmholtz library at \texttt{c5ada4f1e10ee5eae159758b404b98187027ca81}.
+CPU runs used double precision and native architecture optimization.
+The independent regression run used eight CTest workers.
+The archived MrCharlie measurements serve as controls at their recorded revisions only.
+
+\runin{Reproducing one point}
+The command line, INI file and serialized C++ options use the same dotted names.
+Explicit command-line options override the file. The registry selects the compiled configuration from the problem, mode, grid width and order.
+With the executable in \code{build/}, one inexpensive check of the coupled curve in Fig.~\ref{fig:mms} is
+\begin{quote}
+\small
+\begin{verbatim}
+./build/astrotiger --hpx:threads=1 --hpx:bind=none \
+  --run.problem=mms --run.mode=coupled \
+  --grid.order=2 --grid.cellsPerAxis=8 --output.enabled=false
+\end{verbatim}
+\end{quote}
+On Sagan this took six steps to $t=0.05$ and returned $\mathcal E_8=\pow{9.6458921}{-4}$, matching the standalone convergence driver.
+
+\runin{Complete study}
+The accompanying \code{paper/README.md} gives configuration, test and analysis commands.
+\code{collect.py} assembles the numerical tables and \code{figures.py} regenerates the vector figures.
+The transport operators are in \code{include/dg/} and \code{include/hyper_subgrid.hpp}.
+The registry in \code{src/problems.cpp} specifies the admissible run combinations.
+The two benchmark reports, \code{nodal_hermite_independent.md} and \code{bow_shock_damping.md}, document the archived build flags, grids, switches and sampling.
+The source hash above identifies the measured code independently of subsequent manuscript edits.

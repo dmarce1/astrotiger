@@ -1,0 +1,23 @@
+The fourth-order Euler and radiation-only calculations give $p_{16}=3.883$ and $4.013$ (Fig.~\ref{fig:mms}).
+For the coupled system the aggregate rate approaches the design order in each case (Table~\ref{tab:coupled}).
+Individual fields converge at different rates. At third order the aggregate rate of $2.937$ lies between $2.809$ for density and $3.091$ for radiation energy.
+Both spatial and temporal errors contribute. Even the coarsest cells have optical depth only 0.05, so this experiment cannot establish accuracy in the diffusion limit.
+
+\begin{table}[!htbp]
+\caption{Coupled Euler and $\M{1}$ run at $t=0.05$. Step counts and aggregate errors refer to $32^3$ cells. The last two columns give the smallest and largest rates among the nine separately normalized fields for the last doubling.}\label{tab:coupled}
+\small\centering
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}crrrcc@{}}
+\toprule
+\lab{Order} & \lab{Steps} & $\mathcal E_{32}$ & $p_{16}$ & \lab{Slowest field} & \lab{Fastest field}\\
+\midrule
+1 & 8 & $\pow{1.668}{-3}$ & $0.985$ & $0.974$ ($E_g$) & $0.996$ ($\rho$)\\
+2 & 23 & $\pow{7.005}{-5}$ & $1.911$ & $1.799$ ($\rho$) & $1.997$ ($H_y$)\\
+3 & 38 & $\pow{1.705}{-6}$ & $2.937$ & $2.809$ ($\rho$) & $3.091$ ($E_r$)\\
+4 & 53 & $\pow{3.952}{-8}$ & $3.944$ & $3.833$ ($m_y$) & $4.030$ ($E_r$)\\
+\bottomrule
+\end{tabular*}
+\end{table}
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{figures/mms.pdf}
+\caption{Manufactured solutions at $t=0.05$. Each line follows one order $s$ (labels at right) as the number of cells per axis doubles. All three panels use identical scales. The coupled system uses implicit material exchange, while the other two advance the selected transport subsystem alone.}\label{fig:mms}
+\end{figure}

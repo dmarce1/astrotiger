@@ -1,0 +1,1089 @@
+test,result
+Box.AxisReversalReadsSinglePassIteratorsOnce,passed
+Box.DecompositionDoesNotRequireVolumeToFitInCoordinateType,passed
+Box.DecompositionUsesAllAvailableCellsBeforeCreatingEmptyPieces,passed
+Box.EmptyAxesAndPoint,passed
+Box.EmptyAxisLeavesDestinationUntouched,passed
+Box.ForwardReverseAndPairedTraversal,passed
+Box.HalfOpenBoundsAndRowMajorOffsets,passed
+Box.InteriorTraversalUsesExteriorRowStrides,passed
+Box.NativeFloatAndDoublePacksTouchEachCellOnce,passed
+Box.PacksNeverCrossRows,passed
+Box.PaddingAndReshaping,passed
+Box.ReverseCubicDataExchangesFirstAndLastAxes,passed
+Box.ReverseRectangularDataWithOffsetOrigins,passed
+Box.SplitAndIntersectionUseHalfOpenFaces,passed
+Characteristics.ReadOnlySpeedsStoreOnlyWaveFamilies,passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<1,1,(Degree)0>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<1,1,(Degree)1>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<1,2,(Degree)0>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<1,2,(Degree)1>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<1,3,(Degree)0>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<1,3,(Degree)1>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<1,4,(Degree)0>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<1,4,(Degree)1>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<2,1,(Degree)0>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<2,1,(Degree)1>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<2,2,(Degree)0>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<2,2,(Degree)1>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<2,3,(Degree)0>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<2,3,(Degree)1>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<2,4,(Degree)0>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<2,4,(Degree)1>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<3,1,(Degree)0>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<3,1,(Degree)1>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<3,2,(Degree)0>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<3,2,(Degree)1>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<3,3,(Degree)0>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<3,3,(Degree)1>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<3,4,(Degree)0>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<3,4,(Degree)1>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<4,1,(Degree)0>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<4,1,(Degree)1>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<4,2,(Degree)0>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<4,2,(Degree)1>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<4,3,(Degree)0>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<4,3,(Degree)1>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<4,4,(Degree)0>>",passed
+"Dg.ConstantFluxHasZeroResidual<(anonymous namespace)::Shape<4,4,(Degree)1>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<1,1,(Degree)0>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<1,1,(Degree)1>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<1,2,(Degree)0>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<1,2,(Degree)1>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<1,3,(Degree)0>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<1,3,(Degree)1>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<1,4,(Degree)0>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<1,4,(Degree)1>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<2,1,(Degree)0>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<2,1,(Degree)1>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<2,2,(Degree)0>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<2,2,(Degree)1>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<2,3,(Degree)0>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<2,3,(Degree)1>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<2,4,(Degree)0>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<2,4,(Degree)1>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<3,1,(Degree)0>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<3,1,(Degree)1>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<3,2,(Degree)0>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<3,2,(Degree)1>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<3,3,(Degree)0>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<3,3,(Degree)1>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<3,4,(Degree)0>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<3,4,(Degree)1>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<4,1,(Degree)0>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<4,1,(Degree)1>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<4,2,(Degree)0>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<4,2,(Degree)1>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<4,3,(Degree)0>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<4,3,(Degree)1>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<4,4,(Degree)0>>",passed
+"Dg.InPlaceOperatorsReuseTheInputPrefix<(anonymous namespace)::Shape<4,4,(Degree)1>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<1,1,(Degree)0>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<1,1,(Degree)1>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<1,2,(Degree)0>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<1,2,(Degree)1>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<1,3,(Degree)0>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<1,3,(Degree)1>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<1,4,(Degree)0>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<1,4,(Degree)1>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<2,1,(Degree)0>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<2,1,(Degree)1>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<2,2,(Degree)0>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<2,2,(Degree)1>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<2,3,(Degree)0>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<2,3,(Degree)1>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<2,4,(Degree)0>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<2,4,(Degree)1>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<3,1,(Degree)0>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<3,1,(Degree)1>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<3,2,(Degree)0>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<3,2,(Degree)1>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<3,3,(Degree)0>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<3,3,(Degree)1>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<3,4,(Degree)0>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<3,4,(Degree)1>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<4,1,(Degree)0>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<4,1,(Degree)1>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<4,2,(Degree)0>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<4,2,(Degree)1>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<4,3,(Degree)0>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<4,3,(Degree)1>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<4,4,(Degree)0>>",passed
+"Dg.ModePairsAndDirectionCounts<(anonymous namespace)::Shape<4,4,(Degree)1>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<1,1,(Degree)0>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<1,1,(Degree)1>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<1,2,(Degree)0>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<1,2,(Degree)1>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<1,3,(Degree)0>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<1,3,(Degree)1>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<1,4,(Degree)0>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<1,4,(Degree)1>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<2,1,(Degree)0>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<2,1,(Degree)1>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<2,2,(Degree)0>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<2,2,(Degree)1>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<2,3,(Degree)0>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<2,3,(Degree)1>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<2,4,(Degree)0>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<2,4,(Degree)1>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<3,1,(Degree)0>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<3,1,(Degree)1>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<3,2,(Degree)0>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<3,2,(Degree)1>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<3,3,(Degree)0>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<3,3,(Degree)1>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<3,4,(Degree)0>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<3,4,(Degree)1>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<4,1,(Degree)0>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<4,1,(Degree)1>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<4,2,(Degree)0>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<4,2,(Degree)1>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<4,3,(Degree)0>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<4,3,(Degree)1>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<4,4,(Degree)0>>",passed
+"Dg.ProjectionOfEveryNode<(anonymous namespace)::Shape<4,4,(Degree)1>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<1,1,(Degree)0>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<1,1,(Degree)1>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<1,2,(Degree)0>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<1,2,(Degree)1>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<1,3,(Degree)0>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<1,3,(Degree)1>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<1,4,(Degree)0>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<1,4,(Degree)1>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<2,1,(Degree)0>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<2,1,(Degree)1>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<2,2,(Degree)0>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<2,2,(Degree)1>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<2,3,(Degree)0>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<2,3,(Degree)1>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<2,4,(Degree)0>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<2,4,(Degree)1>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<3,1,(Degree)0>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<3,1,(Degree)1>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<3,2,(Degree)0>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<3,2,(Degree)1>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<3,3,(Degree)0>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<3,3,(Degree)1>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<3,4,(Degree)0>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<3,4,(Degree)1>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<4,1,(Degree)0>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<4,1,(Degree)1>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<4,2,(Degree)0>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<4,2,(Degree)1>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<4,3,(Degree)0>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<4,3,(Degree)1>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<4,4,(Degree)0>>",passed
+"Dg.QuadratureCoordinates<(anonymous namespace)::Shape<4,4,(Degree)1>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<1,1,(Degree)0>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<1,1,(Degree)1>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<1,2,(Degree)0>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<1,2,(Degree)1>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<1,3,(Degree)0>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<1,3,(Degree)1>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<1,4,(Degree)0>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<1,4,(Degree)1>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<2,1,(Degree)0>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<2,1,(Degree)1>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<2,2,(Degree)0>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<2,2,(Degree)1>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<2,3,(Degree)0>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<2,3,(Degree)1>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<2,4,(Degree)0>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<2,4,(Degree)1>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<3,1,(Degree)0>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<3,1,(Degree)1>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<3,2,(Degree)0>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<3,2,(Degree)1>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<3,3,(Degree)0>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<3,3,(Degree)1>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<3,4,(Degree)0>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<3,4,(Degree)1>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<4,1,(Degree)0>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<4,1,(Degree)1>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<4,2,(Degree)0>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<4,2,(Degree)1>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<4,3,(Degree)0>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<4,3,(Degree)1>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<4,4,(Degree)0>>",passed
+"Dg.SimdLanesMatchScalarOperators<(anonymous namespace)::Shape<4,4,(Degree)1>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<1,1,(Degree)0>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<1,1,(Degree)1>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<1,2,(Degree)0>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<1,2,(Degree)1>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<1,3,(Degree)0>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<1,3,(Degree)1>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<1,4,(Degree)0>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<1,4,(Degree)1>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<2,1,(Degree)0>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<2,1,(Degree)1>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<2,2,(Degree)0>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<2,2,(Degree)1>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<2,3,(Degree)0>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<2,3,(Degree)1>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<2,4,(Degree)0>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<2,4,(Degree)1>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<3,1,(Degree)0>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<3,1,(Degree)1>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<3,2,(Degree)0>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<3,2,(Degree)1>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<3,3,(Degree)0>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<3,3,(Degree)1>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<3,4,(Degree)0>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<3,4,(Degree)1>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<4,1,(Degree)0>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<4,1,(Degree)1>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<4,2,(Degree)0>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<4,2,(Degree)1>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<4,3,(Degree)0>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<4,3,(Degree)1>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<4,4,(Degree)0>>",passed
+"Dg.SynthesisOfEveryMode<(anonymous namespace)::Shape<4,4,(Degree)1>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<1,1,(Degree)0>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<1,1,(Degree)1>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<1,2,(Degree)0>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<1,2,(Degree)1>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<1,3,(Degree)0>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<1,3,(Degree)1>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<1,4,(Degree)0>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<1,4,(Degree)1>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<2,1,(Degree)0>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<2,1,(Degree)1>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<2,2,(Degree)0>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<2,2,(Degree)1>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<2,3,(Degree)0>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<2,3,(Degree)1>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<2,4,(Degree)0>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<2,4,(Degree)1>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<3,1,(Degree)0>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<3,1,(Degree)1>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<3,2,(Degree)0>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<3,2,(Degree)1>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<3,3,(Degree)0>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<3,3,(Degree)1>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<3,4,(Degree)0>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<3,4,(Degree)1>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<4,1,(Degree)0>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<4,1,(Degree)1>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<4,2,(Degree)0>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<4,2,(Degree)1>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<4,3,(Degree)0>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<4,3,(Degree)1>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<4,4,(Degree)0>>",passed
+"Dg.TracesAndMassWeightedLiftsOnAllFaces<(anonymous namespace)::Shape<4,4,(Degree)1>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<1,1,(Degree)0>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<1,1,(Degree)1>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<1,2,(Degree)0>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<1,2,(Degree)1>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<1,3,(Degree)0>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<1,3,(Degree)1>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<1,4,(Degree)0>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<1,4,(Degree)1>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<2,1,(Degree)0>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<2,1,(Degree)1>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<2,2,(Degree)0>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<2,2,(Degree)1>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<2,3,(Degree)0>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<2,3,(Degree)1>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<2,4,(Degree)0>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<2,4,(Degree)1>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<3,1,(Degree)0>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<3,1,(Degree)1>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<3,2,(Degree)0>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<3,2,(Degree)1>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<3,3,(Degree)0>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<3,3,(Degree)1>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<3,4,(Degree)0>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<3,4,(Degree)1>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<4,1,(Degree)0>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<4,1,(Degree)1>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<4,2,(Degree)0>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<4,2,(Degree)1>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<4,3,(Degree)0>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<4,3,(Degree)1>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<4,4,(Degree)0>>",passed
+"Dg.WeakDerivativeInEachDirection<(anonymous namespace)::Shape<4,4,(Degree)1>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<1,1,(Degree)0>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<1,1,(Degree)1>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<1,2,(Degree)0>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<1,2,(Degree)1>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<1,3,(Degree)0>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<1,3,(Degree)1>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<1,4,(Degree)0>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<1,4,(Degree)1>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<2,1,(Degree)0>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<2,1,(Degree)1>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<2,2,(Degree)0>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<2,2,(Degree)1>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<2,3,(Degree)0>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<2,3,(Degree)1>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<2,4,(Degree)0>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<2,4,(Degree)1>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<3,1,(Degree)0>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<3,1,(Degree)1>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<3,2,(Degree)0>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<3,2,(Degree)1>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<3,3,(Degree)0>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<3,3,(Degree)1>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<3,4,(Degree)0>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<3,4,(Degree)1>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<4,1,(Degree)0>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<4,1,(Degree)1>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<4,2,(Degree)0>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<4,2,(Degree)1>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<4,3,(Degree)0>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<4,3,(Degree)1>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<4,4,(Degree)0>>",passed
+"DgBasis.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<4,4,(Degree)1>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<1,1,(Degree)0>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<1,1,(Degree)1>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<1,2,(Degree)0>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<1,2,(Degree)1>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<1,3,(Degree)0>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<1,3,(Degree)1>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<1,4,(Degree)0>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<1,4,(Degree)1>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<2,1,(Degree)0>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<2,1,(Degree)1>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<2,2,(Degree)0>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<2,2,(Degree)1>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<2,3,(Degree)0>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<2,3,(Degree)1>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<2,4,(Degree)0>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<2,4,(Degree)1>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<3,1,(Degree)0>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<3,1,(Degree)1>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<3,2,(Degree)0>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<3,2,(Degree)1>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<3,3,(Degree)0>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<3,3,(Degree)1>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<3,4,(Degree)0>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<3,4,(Degree)1>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<4,1,(Degree)0>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<4,1,(Degree)1>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<4,2,(Degree)0>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<4,2,(Degree)1>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<4,3,(Degree)0>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<4,3,(Degree)1>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<4,4,(Degree)0>>",passed
+"DgBasis.TaylorCoefficientsOnUnitCell<(anonymous namespace)::Shape<4,4,(Degree)1>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<1,1,(Degree)0>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<1,1,(Degree)1>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<1,2,(Degree)0>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<1,2,(Degree)1>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<1,3,(Degree)0>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<1,3,(Degree)1>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<1,4,(Degree)0>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<1,4,(Degree)1>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<2,1,(Degree)0>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<2,1,(Degree)1>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<2,2,(Degree)0>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<2,2,(Degree)1>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<2,3,(Degree)0>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<2,3,(Degree)1>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<2,4,(Degree)0>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<2,4,(Degree)1>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<3,1,(Degree)0>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<3,1,(Degree)1>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<3,2,(Degree)0>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<3,2,(Degree)1>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<3,3,(Degree)0>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<3,3,(Degree)1>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<3,4,(Degree)0>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<3,4,(Degree)1>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<4,1,(Degree)0>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<4,1,(Degree)1>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<4,2,(Degree)0>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<4,2,(Degree)1>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<4,3,(Degree)0>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<4,3,(Degree)1>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<4,4,(Degree)0>>",passed
+"DgBasis.TaylorWritesAllModes<(anonymous namespace)::Shape<4,4,(Degree)1>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<1,1,(Degree)0>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<1,1,(Degree)1>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<1,2,(Degree)0>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<1,2,(Degree)1>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<1,3,(Degree)0>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<1,3,(Degree)1>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<1,4,(Degree)0>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<1,4,(Degree)1>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<2,1,(Degree)0>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<2,1,(Degree)1>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<2,2,(Degree)0>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<2,2,(Degree)1>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<2,3,(Degree)0>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<2,3,(Degree)1>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<2,4,(Degree)0>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<2,4,(Degree)1>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<3,1,(Degree)0>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<3,1,(Degree)1>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<3,2,(Degree)0>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<3,2,(Degree)1>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<3,3,(Degree)0>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<3,3,(Degree)1>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<3,4,(Degree)0>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<3,4,(Degree)1>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<4,1,(Degree)0>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<4,1,(Degree)1>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<4,2,(Degree)0>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<4,2,(Degree)1>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<4,3,(Degree)0>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<4,3,(Degree)1>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<4,4,(Degree)0>>",passed
+"DgBasis.TensorBernsteinControlPoints<(anonymous namespace)::Shape<4,4,(Degree)1>>",passed
+DgBasisIntervals.EndpointCancellation,passed
+DgBasisIntervals.LinearMode,passed
+DgFma.FusedSynthesisAndInPlaceReconstruction,passed
+DgInPlace.PointFace,passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<1,1,(Degree)0>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<1,1,(Degree)1>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<1,2,(Degree)0>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<1,2,(Degree)1>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<1,3,(Degree)0>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<1,3,(Degree)1>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<1,4,(Degree)0>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<1,4,(Degree)1>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<2,1,(Degree)0>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<2,1,(Degree)1>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<2,2,(Degree)0>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<2,2,(Degree)1>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<2,3,(Degree)0>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<2,3,(Degree)1>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<2,4,(Degree)0>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<2,4,(Degree)1>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<3,1,(Degree)0>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<3,1,(Degree)1>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<3,2,(Degree)0>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<3,2,(Degree)1>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<3,3,(Degree)0>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<3,3,(Degree)1>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<3,4,(Degree)0>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<3,4,(Degree)1>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<4,1,(Degree)0>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<4,1,(Degree)1>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<4,2,(Degree)0>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<4,2,(Degree)1>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<4,3,(Degree)0>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<4,3,(Degree)1>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<4,4,(Degree)0>>",passed
+"DgLobatto.CoordinatesAndEveryColumn<(anonymous namespace)::Shape<4,4,(Degree)1>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<1,1,(Degree)0>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<1,1,(Degree)1>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<1,2,(Degree)0>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<1,2,(Degree)1>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<1,3,(Degree)0>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<1,3,(Degree)1>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<1,4,(Degree)0>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<1,4,(Degree)1>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<2,1,(Degree)0>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<2,1,(Degree)1>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<2,2,(Degree)0>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<2,2,(Degree)1>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<2,3,(Degree)0>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<2,3,(Degree)1>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<2,4,(Degree)0>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<2,4,(Degree)1>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<3,1,(Degree)0>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<3,1,(Degree)1>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<3,2,(Degree)0>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<3,2,(Degree)1>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<3,3,(Degree)0>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<3,3,(Degree)1>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<3,4,(Degree)0>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<3,4,(Degree)1>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<4,1,(Degree)0>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<4,1,(Degree)1>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<4,2,(Degree)0>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<4,2,(Degree)1>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<4,3,(Degree)0>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<4,3,(Degree)1>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<4,4,(Degree)0>>",passed
+"DgLobatto.ScalarAndPackedInPlaceResults<(anonymous namespace)::Shape<4,4,(Degree)1>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<1,1,(Degree)0>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<1,1,(Degree)1>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<1,2,(Degree)0>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<1,2,(Degree)1>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<1,3,(Degree)0>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<1,3,(Degree)1>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<1,4,(Degree)0>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<1,4,(Degree)1>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<2,1,(Degree)0>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<2,1,(Degree)1>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<2,2,(Degree)0>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<2,2,(Degree)1>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<2,3,(Degree)0>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<2,3,(Degree)1>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<2,4,(Degree)0>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<2,4,(Degree)1>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<3,1,(Degree)0>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<3,1,(Degree)1>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<3,2,(Degree)0>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<3,2,(Degree)1>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<3,3,(Degree)0>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<3,3,(Degree)1>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<3,4,(Degree)0>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<3,4,(Degree)1>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<4,1,(Degree)0>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<4,1,(Degree)1>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<4,2,(Degree)0>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<4,2,(Degree)1>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<4,3,(Degree)0>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<4,3,(Degree)1>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<4,4,(Degree)0>>",passed
+"DgLobatto.VolumeContainsAllFaceValuesInTangentialOrder<(anonymous namespace)::Shape<4,4,(Degree)1>>",passed
+DgLobattoInPlace.PointFace,passed
+DgLobattoQuadrature.ExactPolynomialMoments,passed
+DgLobattoQuadrature.LargeFiniteAverage,passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<1,1,(Degree)0>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<1,1,(Degree)1>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<1,2,(Degree)0>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<1,2,(Degree)1>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<1,3,(Degree)0>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<1,3,(Degree)1>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<1,4,(Degree)0>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<1,4,(Degree)1>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<2,1,(Degree)0>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<2,1,(Degree)1>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<2,2,(Degree)0>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<2,2,(Degree)1>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<2,3,(Degree)0>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<2,3,(Degree)1>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<2,4,(Degree)0>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<2,4,(Degree)1>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<3,1,(Degree)0>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<3,1,(Degree)1>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<3,2,(Degree)0>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<3,2,(Degree)1>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<3,3,(Degree)0>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<3,3,(Degree)1>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<3,4,(Degree)0>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<3,4,(Degree)1>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<4,1,(Degree)0>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<4,1,(Degree)1>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<4,2,(Degree)0>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<4,2,(Degree)1>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<4,3,(Degree)0>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<4,3,(Degree)1>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<4,4,(Degree)0>>",passed
+"DgM1.MinimumThetaMatchesFullBernsteinNet<(anonymous namespace)::Shape<4,4,(Degree)1>>",passed
+DgM2.JointLimiterPreservesMeansAndRepairsAnInteriorPressureControl,passed
+DgM2.LimitedScatteringPreservesEqualAnisotropies,passed
+DgM2.PeriodicPlaneConservesEnergyAndDampsAllAnisotropicMoments,passed
+DgM2.PiecewiseConstantsAgreeWithFiniteVolumeForOpposingBeams,passed
+DgM2.ReconstructedBeamConvergesAtDesignOrderWithReducedLightSpeed,passed
+DgM2.ScatteringDampsMixedTensorModes,passed
+DgM2.ShearOnTheNullSpaceOfOpposingBeamsIsInadmissible,passed
+DgM2.SinglePrecisionBeamAndSlabRingCloseAtInputPrecision,passed
+DgM2.ThickScatteringRetainsDiffusiveDecayAndFlux,passed
+DgM2.ThreeDimensionalFluxMatchesFullTensorOnEveryAxis,passed
+DgM2Exchange.ImplicitStagesConvergeAtDesignOrder,passed
+DgM2Exchange.PeriodicMovingMaterialConservesWeightedEnergyAndMomentum,passed
+DgM3.CompactFluxUsesAllThreeAxes,passed
+DgM3.CounterstreamingBeamsConvergeAtDesignOrder,passed
+DgM3.ExchangeRelaxesAnIndependentCubicMomentAtZeroFlux,passed
+DgM3.ExchangeRetriesAColdGasPredictor,passed
+DgM3.LimitedScatteringPreservesTransversePressureAxes,passed
+DgM3.LimiterRepairsSkewnessWithAdmissibleLowerMoments,passed
+DgM3.PiecewiseConstantScatteringAgreesWithPeriodicReference,passed
+DgM3.ReducedSpeedScatteringDampsFluxShearAndSkewness,passed
+DgM3.ScatteringDampsTensorModesThroughThirdOrder,passed
+DgM3.SinglePrecisionBeamAndSlabRingCloseAtInputPrecision,passed
+DgM3.SlabReferencePreservesAnEquatorialRing,passed
+DgM3.ThickScatteringRetainsDiffusionAndCubicFlux,passed
+DgM3.WeaklyScatteredBeamReportsInsufficientAngularResolution,passed
+DgNodal.ConstantMeansAreIndependentOfOtherSimdLanes,passed
+DgNodal.GaussLegendre,passed
+DgNodal.GaussLobatto,passed
+DgNodal.RepresentableMeansAtExtremeScales,passed
+DgPlacement.RejectsPartialOverlapAndShortWorkspaces,passed
+DgPlacement.SeparateTracePreservesInputAndFaceBufferTail,passed
+DgPlacement.TraceAndLiftAcceptSeparateBuffersAndSharedPrefixes,passed
+DgPlacement.VolumeKernelsDefaultToSeparateBuffers,passed
+DgPrecision.CoefficientsRoundTrip,passed
+DgProjected.GaussLegendre,passed
+DgProjected.GaussLobatto,passed
+DgProjected.RescaleEndpointsPreserveTinyValues,passed
+DgQuadrature.LargeFiniteWeakDerivative,passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<1,1,(Degree)0>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<1,1,(Degree)1>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<1,2,(Degree)0>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<1,2,(Degree)1>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<1,3,(Degree)0>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<1,3,(Degree)1>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<1,4,(Degree)0>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<1,4,(Degree)1>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<2,1,(Degree)0>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<2,1,(Degree)1>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<2,2,(Degree)0>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<2,2,(Degree)1>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<2,3,(Degree)0>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<2,3,(Degree)1>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<2,4,(Degree)0>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<2,4,(Degree)1>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<3,1,(Degree)0>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<3,1,(Degree)1>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<3,2,(Degree)0>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<3,2,(Degree)1>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<3,3,(Degree)0>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<3,3,(Degree)1>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<3,4,(Degree)0>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<3,4,(Degree)1>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<4,1,(Degree)0>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<4,1,(Degree)1>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<4,2,(Degree)0>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<4,2,(Degree)1>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<4,3,(Degree)0>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<4,3,(Degree)1>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<4,4,(Degree)0>>",passed
+"DgSubcell.ArbitraryAveragesPreserveMeanAndRetainedModes<(anonymous namespace)::Shape<4,4,(Degree)1>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<1,1,(Degree)0>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<1,1,(Degree)1>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<1,2,(Degree)0>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<1,2,(Degree)1>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<1,3,(Degree)0>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<1,3,(Degree)1>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<1,4,(Degree)0>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<1,4,(Degree)1>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<2,1,(Degree)0>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<2,1,(Degree)1>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<2,2,(Degree)0>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<2,2,(Degree)1>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<2,3,(Degree)0>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<2,3,(Degree)1>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<2,4,(Degree)0>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<2,4,(Degree)1>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<3,1,(Degree)0>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<3,1,(Degree)1>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<3,2,(Degree)0>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<3,2,(Degree)1>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<3,3,(Degree)0>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<3,3,(Degree)1>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<3,4,(Degree)0>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<3,4,(Degree)1>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<4,1,(Degree)0>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<4,1,(Degree)1>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<4,2,(Degree)0>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<4,2,(Degree)1>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<4,3,(Degree)0>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<4,3,(Degree)1>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<4,4,(Degree)0>>",passed
+"DgSubcell.BasisAveragesAndReconstruction<(anonymous namespace)::Shape<4,4,(Degree)1>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<1,1,(Degree)0>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<1,1,(Degree)1>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<1,2,(Degree)0>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<1,2,(Degree)1>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<1,3,(Degree)0>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<1,3,(Degree)1>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<1,4,(Degree)0>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<1,4,(Degree)1>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<2,1,(Degree)0>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<2,1,(Degree)1>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<2,2,(Degree)0>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<2,2,(Degree)1>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<2,3,(Degree)0>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<2,3,(Degree)1>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<2,4,(Degree)0>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<2,4,(Degree)1>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<3,1,(Degree)0>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<3,1,(Degree)1>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<3,2,(Degree)0>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<3,2,(Degree)1>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<3,3,(Degree)0>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<3,3,(Degree)1>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<3,4,(Degree)0>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<3,4,(Degree)1>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<4,1,(Degree)0>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<4,1,(Degree)1>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<4,2,(Degree)0>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<4,2,(Degree)1>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<4,3,(Degree)0>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<4,3,(Degree)1>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<4,4,(Degree)0>>",passed
+"DgSubcell.InPlaceAndSimdMatchScalarOperators<(anonymous namespace)::Shape<4,4,(Degree)1>>",passed
+DgSubcellIntervals.PointFace,passed
+Ensman.BlastDepositsGasEnergyOnceAndPreservesTheOutwardFlux,passed
+Ensman.GaussianBulbUsesTheEnclosedLuminosityAndContinuesOutsideTheBox,passed
+Ensman.ShockRampAndReservoir,passed
+Ensman.ThermalSpheresPreserveMassAndLuminosityAcrossTheSurface,passed
+Euler.ColdLimiterIgnoresCancellationInEnergyResidual,passed
+Euler.CopiesOwnMomentumAndRejectNonphysicalStates,passed
+Euler.FluxJacobianActsOnEachEigenvector,passed
+Euler.HllPreservesUniformFluxAtHighPressure,passed
+Euler.HllcBlendsCompleteNormalShockFlux,passed
+Euler.HllcBoundsBothAcousticConesAtNormalShock,passed
+Euler.HllcCompressionUsesLocalSoundSpeedPerLane,passed
+Euler.HllcDetectsACompressionSpreadOverTwoInterfaces,passed
+Euler.HllcFallsBackToHllePerFaceIncludingTail,passed
+Euler.HllcKeepsTheSameFluxBranchAcrossRigidRotation,passed
+Euler.HllcNormalTransitionRespectsCompressionAndLaneMasks,passed
+Euler.HllcPreservesStationaryContact,passed
+Euler.HllcResolvesDiluteStarPressureAndNegativeStarFallback,passed
+Euler.HllcShockMaskIsLocalToEachLane,passed
+Euler.HllcTransverseShockStencilWrapsAndResets,passed
+Euler.HllcUsesEinfeldtBoundsForSod,passed
+Euler.LimiterTreatsLanesIndependently,passed
+Euler.MixedSubsonicAndSupersonicBatchesMatchScalarIncludingTail,passed
+Euler.ObliqueFluxIncludesPressureAndTransverseMomentum,passed
+Euler.PressureAndUpdateSwitchesAreIndependent,passed
+Euler.RiemannSolversReproduceUniformFlux,passed
+Euler.SymmetricCollisionHasNoMassOrEnergyFlux,passed
+Euler.TracerSuppliesPressureAcrossTheSwitch,passed
+Euler.UnresolvedThermalEnergyUsesTracerButTransportsConservedEnergy,passed
+Euler.WaveSpeedsFollowEigenvectorColumnOrder,passed
+GaussianPulse.CellMeansIntegrateTheGaussianAndConserveEnergy,passed
+GaussianPulse.FourierSeriesMatchesStationaryInitialPulse,passed
+GaussianPulse.SatisfiesBothTimeDependentMomentEquationsAcrossPeriodicBoundary,passed
+Gravity.DensityInvalidExtentsAndOverlap,passed
+Gravity.DifferentiatedFourierModeAndPeriodicGhosts,passed
+Gravity.ExtremeDensityScalesPreserveLinearity,passed
+Gravity.FinitePotentialWithLargeConversionFactor,passed
+Gravity.FiniteVolumeDensityPhysicalDerivatives,passed
+Gravity.FiniteVolumeDensityVacuumExtension,passed
+Gravity.HermiteExplicitQuadratureSetsExteriorMass,passed
+Gravity.HermiteMixedDerivativesAndJet,passed
+Gravity.HermiteMonopoleHighDerivativesAndHarmonicInterior,passed
+Gravity.HermiteMultipoleMixedSourceUsesOnlyItsOwnPlane,passed
+Gravity.HermiteMultipoleOffCenterPointSource,passed
+Gravity.HermitePhysicalBasis,passed
+Gravity.InvalidRequestsAndNonconvergence,passed
+Gravity.JamesCornerSourceMatchesInfiniteLattice,passed
+Gravity.JamesFixedCyclesAreLinearAndReciprocal,passed
+Gravity.JamesSecondAndFourthOrder,passed
+Gravity.MultipoleSecondAndFourthOrder,passed
+Gravity.NodalDensityPhysicalDerivatives,passed
+Gravity.OffAxisHarmonicsMatchLegendreAdditionTheorem,passed
+Gravity.PeriodicFixedCyclesAreLinearAndReciprocal,passed
+Gravity.PeriodicFourierModeAndGauge,passed
+Gravity.PeriodicLocalizedSourceAndReuse,passed
+Gravity.ReciprocalSourceAndGravityScalesCancel,passed
+Gravity.SimdSmootherMatchesScalar,passed
+Gravity.SmootherScalarFallback,passed
+Grid.ChildrenAppendOneBitPerAxisAtEachLevel,passed
+Grid.FaceChildrenRetainTangentialCoordinates,passed
+Grid.RefinementPreservesTheRootBit,passed
+Grid.RootIsOnBothBoundariesOfEveryAxis,passed
+GridOutput.AllCubicModesRoundTrip,passed
+GridOutput.DoubleNodesAndCellModesInThreeDimensions,passed
+GridOutput.FloatNodesAndCellModesInTwoDimensions,passed
+GridOutput.InvalidHydroMeansDoNotReplaceTheLiveState,passed
+GridOutput.RejectsIncompatibleCheckpointsWithoutChangingState,passed
+GridOutput.RejectsNonfiniteMomentumAndHigherModesBeforeReplacingState,passed
+GridOutput.TensorModesRoundTrip,passed
+GridOutput.VisitIndexIsRelativeAndDropsReplayedFrames,passed
+Helmholtz.HllcHandlesMixedSimdFansAndExpansionFallback,passed
+Helmholtz.HllcResolvesStationaryAndMovingShearContacts,passed
+Helmholtz.LimiterPreservesMeansAndGoodNeighbors,passed
+Helmholtz.MovingFluidUsesThermalEnergyAndBothAcousticCones,passed
+Helmholtz.PeriodicSodAdvancesConservatively,passed
+Helmholtz.RecoversTotalEnergyPressureAndIsentropicSoundSpeed,passed
+Helmholtz.RejectsUnattainableStatesLaneByLane,passed
+HydroProblems.GreshoBalancesCentrifugalAccelerationWithPressure,passed
+HydroProblems.KelvinHelmholtzHasTwoSmoothShearsAndASinglePerturbationMode,passed
+HydroProblems.MixingColdMovingContactPreservesPressure,passed
+HydroProblems.NohHasUnitRadialSpeedAndTimeDependentInflow,passed
+HydroProblems.NohLimitsColdMomentumOvershootsWithoutChangingTheMean,passed
+HydroProblems.PhysicalFacesAndGravityInRungeKuttaStages,passed
+HydroProblems.RayleighTaylorHasHeavyGasAboveAndAConfinedPerturbation,passed
+HydroProblems.SedovInjectsUnitEnergyIntoFourCentralCells,passed
+HydroProblems.SlipWallsReflectNormalMomentumAndTransportNoMassOrEnergy,passed
+ImexExchange.ExchangeKeepsUnresolvedHeatSeparateFromTotalEnergy,passed
+ImexExchange.ExchangeSelectsThermalEnergyIndependentlyInEachLane,passed
+ImexExchange.RadiationUsesUpdateSwitchOnInputAndPressureSwitchOnOutput,passed
+ImexRungeKutta.Ars111AdvancesTransportBeforeImplicitDrag,passed
+ImexRungeKutta.ExplicitImplicitAndMixedOrderConditions,passed
+ImplicitRadiation.MarshakUsesLinearEmissionAndStationaryMaterial,passed
+ImplicitRadiation.NearParallelFluxAndVelocitySatisfyAllFourEquations,passed
+ImplicitRadiation.RejectsNegativeThermalEnergyWithoutChangingInputs,passed
+ImplicitRadiation.RotationsPreserveExchangeInAllThreeDirections,passed
+ImplicitRadiation.StiffEmissionSatisfiesTheScalarEnergyEquation,passed
+ImplicitRadiation.StreamingAbsorptionBoundsFluxMeanWithoutLosingScattering,passed
+ImplicitRadiation.ZeroResidualLeavesBothStatesUnchanged,passed
+LengthScales/OpacityUnits.MarshakAndGaussianUseFixedCodeOpacities/1,passed
+LengthScales/OpacityUnits.MarshakAndGaussianUseFixedCodeOpacities/3.0857215014565617e+18,passed
+LengthScales/OpacityUnits.RadiationConstantGivesCgsBlackbodyEnergyDensity/1,passed
+LengthScales/OpacityUnits.RadiationConstantGivesCgsBlackbodyEnergyDensity/3.0857215014565617e+18,passed
+LengthScales/OpacityUnits.ShockAndSphereExtinctionScaleWithDensityAndLength/1,passed
+LengthScales/OpacityUnits.ShockAndSphereExtinctionScaleWithDensityAndLength/3.0857215014565617e+18,passed
+LengthScales/OpacityUnits.StellarMeansMatchCgsFits/1,passed
+LengthScales/OpacityUnits.StellarMeansMatchCgsFits/3.0857215014565617e+18,passed
+LengthScales/OpacityUnits.VacuumHasZeroOpacity/1,passed
+LengthScales/OpacityUnits.VacuumHasZeroOpacity/3.0857215014565617e+18,passed
+M2Closure.AnisotropicGrayReferenceAndTrace,passed
+M2Closure.DiffusionAndGrayMixedDerivativeAtIsotropy,passed
+M2Closure.RejectsUnrealizableAndUnresolvedStates,passed
+M2Closure.SingleAndCrossingObliqueBeams,passed
+M2Closure.SlabMatchesThreeDimensionalGrayInversion,passed
+M2Closure.SlabVacuumRaysAndSmallFlux,passed
+M2Closure.VacuumAndIsotropicFlux,passed
+M2Transport.BackwardEulerSatisfiesAllNineMixedFrameEquations,passed
+M2Transport.ColdAbsorptionPreservesASingleRay,passed
+M2Transport.FailedImplicitExchangeDoesNotModifyInputs,passed
+M2Transport.OpposingBeamsCrossAtReducedLightSpeed,passed
+M2Transport.PureScatteringRetainsSmallThermalEnergy,passed
+M2Transport.SlabRateSolvesTheCoupledImplicitStage,passed
+M2Transport.UnsplitThreeDimensionalFluxAndScattering,passed
+M2Transport.ZeroAndSubRoundoffDiagonalsReturnPhysicalRates,passed
+M3Closure.CubicGrayIntensityReproducesFullTensorAndDirectionalFluxes,passed
+M3Closure.PureMixedSkewnessChangesTheFourthMoment,passed
+M3Closure.ReflectionSymmetrySurvivesPolarRotation,passed
+M3Closure.SlabPressureAndSkewnessBounds,passed
+M3Closure.TransverseCubicBoundWithIsotropicPressure,passed
+M3Closure.VacuumIsotropyAndObliqueBeam,passed
+M3Exchange.AllSixteenRatesMatchTheGrayDirectionalCollisionOperator,passed
+M3Exchange.BackwardEulerMatchesStageRatesAndConservesWeightedTotals,passed
+M3Exchange.InvalidCubicMomentLeavesInputsUnchanged,passed
+M3Exchange.OpticallyThickMovingBlackbodyIsStationary,passed
+MHD.BernsteinLimiterPreservesMeansAndRejectsNegativeMeanPressure,passed
+MHD.ConservedEnergyAndTransverseFlux,passed
+MHD.ConstantThreeDimensionalStateAndCleaningCfl,passed
+MHD.DampingDoesNotAmplifyAnAlternatingCleaningFieldAtTheCflLimit,passed
+MHD.FastWavesDependOnAngleAndRetainTransverseFieldsInOneDimension,passed
+MHD.GlmTransportsAndDampsLongitudinalFieldErrors,passed
+MHD.NormalFieldJumpPreservesGasPressureInGlmStarStates,passed
+MHD.ObliqueAlfvenConvergence,passed
+MHD.PositivityIncludesKineticAndMagneticEnergy,passed
+MHD.ShockTubeAndVortexWithStageLimiting,passed
+MHD.SimdHandlesMixedFanAndSupersonicDirections,passed
+MHD.ZeroFieldRecoversEulerHllIndependentOfCleaningSpeed,passed
+MarshakM2.HalfRangeFluxMatchesKnownGrayIntensity,passed
+MarshakM2.VacuumIsotropyAndBeamLimits,passed
+MarshakM2.ZeroFluxCanHaveAnisotropicPressure,passed
+MarshakM3.BothHemispheresRecoverTheFittedFluxNearStreaming,passed
+MarshakM3.HalfRangeFluxMatchesKnownGrayIntensity,passed
+MarshakM3.VacuumIsotropyAndBeamLimits,passed
+MarshakM3.ZeroFluxDoesNotForceTheThirdMomentToVanish,passed
+Matrix.InPlaceSquareUsesOriginalRows,passed
+Matrix.InitializersRespectRowAndStorageBounds,passed
+Matrix.InversePivotsPastSmallNonzeroEntries,passed
+Matrix.MissingPivotReturnsZeroDeterminant,passed
+Matrix.MixedProductsKeepFractionalResults,passed
+Matrix.QrSkipsZeroPairs,passed
+Matrix.RectangularKroneckerProductUsesRowMajorBlocks,passed
+Matrix.ScalarInverseAndIntegralColumnDivision,passed
+Matrix.SimdMinorsOmitExactlyOneRowAndColumn,passed
+Matrix.VectorProductsReturnOneEntryPerRow,passed
+Matrix.VectorValuedProductsKeepTheirStorage,passed
+MixedFrame.AbsorbedBeamRemainsAdmissibleForTransport,passed
+MixedFrame.MatchesSecondOrderExpansionIncludingPressureWork,passed
+MixedFrame.MovingLteWithUnequalMeansIsStationaryAtHighOpticalDepth,passed
+MixedFrame.ReducedSpeedConservesWeightedTotalsAndMarshakHeat,passed
+MixedFrame.ScatteringSourceScalesLinearlyWithRadiationMoments,passed
+MixedFrame.StationaryScatteringPreservesUnresolvedGasEnergy,passed
+MixedFrame.StiffRelaxationBuildsAdvectiveFluxAndBoostedEnergy,passed
+MixedFrame.ZeroSwitchesKeepThermalTracerWhenKineticEnergyRoundsToTotal,passed
+Mms.FirstOrderCoupledRefinement,passed
+Mms.ForcingMatchesEulerAndM1FluxDifferencesWithAndWithoutExchange,passed
+Mms.ImplicitStageSolvesTheManufacturedExchangeEquations,passed
+Mms.PeriodicProfileHasAnalyticSpaceTimeDerivatives,passed
+Mms.ReducedSpeedScalesRadiationTransportAndExchangeOnly,passed
+Mms.SecondOrderRefinement,passed
+Mms.StationaryGasAbsorbsRadiationAndConservesMomentumAndEnergy,passed
+NodalGravity.CornerMassAndCoincidentTraces,passed
+NodalGravity.HermiteSphereRefinement,passed
+NodalGravity.HermiteStellarBalanceAndEnergy,passed
+NodalGravity.HermiteWeightedReciprocity,passed
+NodalGravity.IndependentJamesBalanceAndEnergy,passed
+NodalGravity.IndependentJamesExchange,passed
+NodalGravity.IndependentJamesHighFrequencyBinding,passed
+NodalGravity.IndependentJamesInvalidOptions,passed
+NodalGravity.IndependentJamesMoments,passed
+NodalGravity.IndependentJamesSharedFace,passed
+NodalGravity.IndependentJamesSphereRefinement,passed
+NodalGravity.ReciprocalHermiteBalanceAndEnergy,passed
+NodalGravity.ReciprocalHermiteCoincidentTraces,passed
+NodalGravity.ReciprocalHermitePolynomialTransfer,passed
+NodalGravity.ReciprocalHermiteSphereRefinement,passed
+NodalGravity.SimdHermiteStellarBalanceAndEnergy,passed
+NodalGravity.SimdStellarBalanceAndEnergy,passed
+NodalGravity.StellarBalanceAndEnergy,passed
+NodalGravity.WeightedReciprocity,passed
+NodalHydro.AdcConservesAcrossPeriodicSeams,passed
+NodalHydro.AdcMatchesScalarWithMixedLanes,passed
+NodalHydro.AdcOnlyBlendsMassAndShearMomentum,passed
+NodalHydro.AdcUsesBothSidesOfEachTransverseStencil,passed
+NodalHydro.AderIntervalAveragesIntegrateFluxPolynomials,passed
+NodalHydro.AderPredictsCubicContactAndFallsBackOnlyInFailedLane,passed
+NodalHydro.AderSubstepCorrectionPreservesElementMeansAtShock,passed
+NodalHydro.BothSidesConstrainFlux,passed
+NodalHydro.CurvatureAllowanceRequiresConsistentCurvature,passed
+NodalHydro.FctDensityBoundsIncludeAllIncidentCorrections,passed
+NodalHydro.FctOrderOneHasNoInternalCorrection,passed
+NodalHydro.FctRejectsInvalidPredictorWithoutChangingAcceptedState,passed
+NodalHydro.FctRescalesTowardLowStateForPressureAndTracer,passed
+NodalHydro.FctShockIsConservativeAndPositive,passed
+NodalHydro.HllcDiffusesTransverseContactOnlyAtCompression,passed
+NodalHydro.MovingFreeStreamIsStationary,passed
+NodalHydro.NonlinearPressureAndTracerBounds,passed
+NodalHydro.OrderOneIsFiniteVolume,passed
+NodalHydro.PairedAderMatchesPeriodicCopiesAcrossScratchRows,passed
+NodalHydro.RecoversStrongDerivativeAtEveryNode,passed
+NodalHydro.RejectsInvalidDataAndStep,passed
+NodalHydro.Rk10SharesFluxesAcrossPeriodicScratchRows,passed
+NodalHydro.SensorFreeBoundsAdvectSmoothContactAtFourthOrder,passed
+NodalHydro.SensorStillLimitsShocks,passed
+NodalHydro.SharedLowFluxMatchesEulerRiemannSolver,passed
+NodalHydro.SimdAderAdvectsSmoothContact,passed
+NodalHydro.SimdAderConservesPositiveTiltedShockAcrossTail,passed
+NodalHydro.SimdAderCubicConservesPositiveTiltedShockAcrossTail,passed
+NodalHydro.SimdFctMatchesScalarAcrossPeriodicFacesAndTails,passed
+NodalHydro.SimdFctRejectsOneBadLaneWithoutCommitting,passed
+NodalHydro.SimdFctRescalesOnlyTheAffectedElements,passed
+NodalHydro.SimdHllcMatchesModalRk10Tableau,passed
+NodalHydro.SimdHllcPreservesStationaryElementContacts,passed
+NodalHydro.SimdHllcPreservesStationarySubcellContacts,passed
+NodalHydro.SimdRk10RejectsThenConservesPositiveShock,passed
+NodalHydro.SmoothContactRefinement,passed
+NodalHydro.SmoothLinesStillEnforcePositivity,passed
+NodalHydro.SodImprovesOverSubcellFiniteVolume,passed
+NodalHydro.SubcycledAderConservesPositiveTiltedShockAcrossTail,passed
+NodalHydro.SubcycledAderRejectsInvalidReferenceAtomically,passed
+NodalHydro.SubcycledHllcPreservesStationarySubcellContacts,passed
+NodalHydro.SubcycledReferenceCancelsWhenCorrectionIsUnlimited,passed
+NodalHydro.SubcycledReferencePreservesSmoothAderTimeAverage,passed
+NodalHydro.ThreeDimensionalPeriodicConservation,passed
+Options.HpxRoundTrip,passed
+PeriodicRadiation.BeamCellAveragesTranslateAndWrap,passed
+PeriodicRadiation.EvenAndOddCubesConserveEnergyAndNetFlux,passed
+PeriodicRadiation.ReflectionRespectsCubicParityAndTraces,passed
+PeriodicRadiation.TelegraphMatchesInitialGaussianAveragesAndFluxSymmetry,passed
+Problems.AbbreviatedKey,passed
+Problems.Blast,passed
+Problems.Default,passed
+Problems.Diffusion,passed
+Problems.ExchangeM2Order1,passed
+Problems.ExchangeM3Order1,passed
+Problems.Exchange_m1,passed
+Problems.Exchange_m1_rsla,passed
+Problems.Exchange_m2,passed
+Problems.Exchange_m2_rsla,passed
+Problems.Exchange_m3,passed
+Problems.Exchange_m3_rsla,passed
+Problems.Front,passed
+Problems.GaussianM1,passed
+Problems.GaussianM2,passed
+Problems.GaussianM2Order4,passed
+Problems.GaussianM3,passed
+Problems.GaussianM3Order4,passed
+Problems.Gravity,passed
+Problems.GravityJames,passed
+Problems.GravityPeriodic,passed
+Problems.GravityPeriodicMass1e-170,passed
+Problems.GravityPeriodicMass1e170,passed
+Problems.Gresho,passed
+Problems.HeatingAlias,passed
+Problems.HelmholtzGravity,passed
+Problems.HelmholtzGresho,passed
+Problems.HelmholtzInvalidCharge,passed
+Problems.HelmholtzInvalidUnits,passed
+Problems.HelmholtzRestart,passed
+Problems.HelmholtzSedov,passed
+Problems.HelmholtzShear,passed
+Problems.HelmholtzSrhd,passed
+Problems.Help,passed
+Problems.InvalidCampaign,passed
+Problems.InvalidCheckpoint,passed
+Problems.InvalidEos,passed
+Problems.InvalidHydroMode,passed
+Problems.InvalidM2Order,passed
+Problems.InvalidM3Order,passed
+Problems.InvalidRsla,passed
+Problems.InvalidSwitch,passed
+Problems.InvalidTime,passed
+Problems.KelvinHelmholtz,passed
+Problems.List,passed
+Problems.MhdAlfven,passed
+Problems.MhdBrioWu,passed
+Problems.MhdInvalidGamma,passed
+Problems.MhdInvalidMode,passed
+Problems.MhdRestart,passed
+Problems.MhdVortex,passed
+Problems.Mms_coupled,passed
+Problems.Mms_coupled_rsla,passed
+Problems.Mms_hydro,passed
+Problems.Mms_radiation,passed
+Problems.Noh,passed
+Problems.NohLate,passed
+Problems.Profiles,passed
+Problems.RadiationCampaign,passed
+Problems.RayleighTaylor,passed
+Problems.Sedov,passed
+Problems.SrhdBlast,passed
+Problems.SrhdGresho,passed
+Problems.SrhdHll,passed
+Problems.SrhdHllc,passed
+Problems.SrhdInvalidGamma,passed
+Problems.SrhdInvalidProblem,passed
+Problems.SrhdInvalidSolver,passed
+Problems.SrhdNoh,passed
+Problems.SrhdRayleighTaylor,passed
+Problems.SrhdRestart,passed
+Problems.SrhdShear,passed
+Problems.SrhdSod,passed
+Problems.SrhdSolverWithoutSrhd,passed
+Problems.Unknown,passed
+Problems.gaussian_diffusion_m1,passed
+Problems.gaussian_diffusion_m2,passed
+Problems.gaussian_diffusion_m3,passed
+Problems.marshak_m1,passed
+Problems.marshak_m2,passed
+Problems.marshak_m3,passed
+Problems.radiating_blast_m1,passed
+Problems.radiating_blast_m2,passed
+Problems.radiating_blast_m3,passed
+Radiation.AtFreeStreamingUseConservedJumps,passed
+Radiation.BeamSpeedAndPressureAreIndependentOfMomentScale,passed
+Radiation.HllMatchesPhysicalFluxInPartialStreaming,passed
+Radiation.HllcCollidingAndSeparatingBeams,passed
+Radiation.HllcOutgoingBeamDoesNotMaskWeakIncomingRadiation,passed
+Radiation.HllcResolvesMovingContactsInBothDirections,passed
+Radiation.HllcUsesDepthCorrectedHllInThickCells,passed
+Radiation.IsotropicObliqueAndStreamingLanesAreIndependent,passed
+Radiation.IsotropicPressureInEachDimension,passed
+Radiation.LargeFluxJumpRetainsTheSmallPositiveConeIntersection,passed
+Radiation.LimiterTreatsStreamingAndInteriorLanesIndependently,passed
+Radiation.LinearAndQuadraticRealizabilityLimits,passed
+Radiation.NativeHllMatchesScalarIncludingZeroWidthLanes,passed
+Radiation.NativeHllcSelectsFallbackPerLane,passed
+Radiation.NearStreamingWavesRemainDistinct,passed
+Radiation.ObliqueBeamTransportsItsMomentum,passed
+Radiation.ObliqueFluxJacobianActsOnEachEigenvector,passed
+Radiation.OpticalDepthOnlyScalesTheHllEnergyJumpAboveUnity,passed
+Radiation.SolverSelectionAndLocalLaxFriedrichsSpeed,passed
+Radiation.TangentBeamsHaveZeroNormalHllFlux,passed
+Radiation.ThickDiffusion,passed
+RadiationProblems.FrontIsDirectedOnlyInsideHotSlab,passed
+RadiationProblems.MarshakBoundaryIncludesOnlyIncomingBathAndOutgoingIntensity,passed
+RadiationProblems.MarshakExchangeConservesEnergyAndDampsFlux,passed
+RadiationProblems.P1TransmitsEachIncomingCharacteristic,passed
+SRHD.BoostedGasHasRelativisticFluxAndTransverseAcoustics,passed
+SRHD.GreshoPressureBalancesRelativisticRotation,passed
+SRHD.HllcMatchesRelativisticJumpConditions,passed
+SRHD.HllcResolvesDensityAndTangentialJumps,passed
+SRHD.HllcSimdHandlesBothUpwindDirectionsAndBothStars,passed
+SRHD.HllcStrongCollisionKeepsStarCheckInRange,passed
+SRHD.HlleUsesBothAcousticBoundsAndUpwindsSupersonicFlow,passed
+SRHD.LimiterRepairsMomentumWithoutChangingMeans,passed
+SRHD.PeriodicDgConservesContactAndResolvesSod,passed
+SRHD.RejectsNonphysicalStates,passed
+SRHD.SimdRecoversColdHotAndHighlyBoostedGasTogether,passed
+Sod.DistinctDensitiesAcrossMovingContact,passed
+Sod.GeneratedVacuumEndsAtTheTwoFanTails,passed
+Sod.RarefactionAndShockWithZeroInitialPressureEstimate,passed
+Sod.ReflectionExchangesShockAndRarefaction,passed
+Sod.SeparatingStatesCanHavePositivePressure,passed
+Subgrid.BoundaryPrefixMustFitTheModeArray,passed
+Subgrid.CellCentersSpanTheDomain,passed
+Subgrid.GravityUsesContiguousDensityMeans,passed
+Subgrid.HllcAdcWideDampsPerturbationsAlongStrongShocks,passed
+Subgrid.HllcDampsPerturbationsAlongStrongShocks,passed
+Subgrid.LobattoTransportMatchesSeparateFaceTransforms,passed
+Subgrid.PeriodicRungeKuttaStepsPreserveUniformFlowAndConserveSodTotals,passed
+Subgrid.RadiationPreservesMeansAndLimitsJointBernsteinControls,passed
+Subgrid.RadiationRejectsInvalidInitialMeans,passed
+Subgrid.StreamingRoundoffAtLobattoNodes,passed
+Util.BinomialCoefficientsAvoidIntermediateOverflow,passed
+Util.FactorialIncludesZeroAndPositiveArguments,passed
+Util.InsertAtBothEndsAndInTheMiddle,passed
+Util.NegativeExponentsAvoidOverflow,passed
+Util.NormAndDirectionSurviveExtremeScales,passed
+Util.PackLoadsAndStoresRespectRowBounds,passed
+Util.ScalarOperandCanBeAnArrayEntry,passed

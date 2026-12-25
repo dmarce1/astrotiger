@@ -1,0 +1,9 @@
+\noindent\lab{Abstract}\enspace
+AstroTiger combines Cartesian discontinuous Galerkin transport for Newtonian, relativistic and magnetized gases with gray radiation moment solvers and a multigrid gravity library.
+This paper describes how a shared modal update handles different physical admissibility constraints, how stiff radiation exchange conserves weighted gas and radiation totals, and how a separate nodal stellar solver couples mass transport to gravitational work.
+For smooth coupled gas and radiation on $16^3$ and $32^3$ cells, the relative $L^2$ convergence rates were 0.985, 1.911, 2.937 and 3.944 at orders one through four.
+In a relativistic shock tube, restoring the contact wave reduced integrated rest-density error by 7.1--7.4\% over three grids, while increasing pressure error by 0.9--1.8\%.
+Single-beam and counterstreaming tests recovered the expected transport orders on the boundary of the realizable moment set.
+For an isolated smooth sphere, fourth-order James screening reduced the relative acceleration error to $2.28\times10^{-5}$ on $64^3$ cells.
+The tests separate spatial convergence, angular realizability and discrete conservation, and identify where each result applies.
+\par
