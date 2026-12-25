@@ -27,6 +27,10 @@ ThirdMoment closeM2(M2 const& u);
 // entropy inversion to (E, Fx/c, Pxx). Transverse states use all nine moments.
 ThirdMoment closeM2Slab(M2 const& u);
 
+// Outgoing hemisphere of the axisymmetric slab intensity, in +x coordinates.
+// Input (E, Fx/c, Pxx), outward normal +/-1. Returns (Fx/c, Pxx, Qxxx).
+std::array<double, 3> outgoingM2Slab(double energy, double flux, double pressure, int outward);
+
 // Unit-speed physical flux. Reuse the same closure along all three axes.
 M2 m2Flux(M2 const& u, ThirdMoment const& q, int dimension);
 M2 m2Flux(M2 const& u, int dimension);

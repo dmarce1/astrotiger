@@ -1,0 +1,66 @@
+#include <array>
+#include <cmath>
+#include <numbers>
+#include <string>
+
+#include <gtest/gtest.h>
+
+#include "periodic_radiation.hpp"
+#include "problems.hpp"
+
+namespace {
+using namespace problems::periodic;
+
+TEST(PeriodicRadiation, BeamCellAveragesTranslateAndWrap) {
+    constexpr double cold = 1e-10;
+    EXPECT_DOUBLE_EQ(front(4, 8, 0)[0], cold);
+    EXPECT_DOUBLE_EQ(front(4, 8, .125)[0], .5 * (1 + cold));
+    EXPECT_DOUBLE_EQ(front(0, 8, 2.125)[0], .5 * (1 + cold));
+    for (int n : {7, 32}) {
+        long double total = 0;
+        for (int i = 0; i < n; ++i) {
+            total += front(i, n, .157)[0];
+            auto const value = wave(i, n, .125);
+            EXPECT_NEAR(std::hypot(value[1], value[2], value[3]), value[0], 1e-15);
+            EXPECT_NEAR(wave(i + 1, n, .125 + 2 / (n * std::sqrt(14.)))[0], value[0], 2e-15);
+        }
+        EXPECT_NEAR(total / n, .5 * (1 + cold), 5e-16);
+    }
+}
+
+TEST(PeriodicRadiation, TelegraphMatchesInitialGaussianAveragesAndFluxSymmetry) {
+    for (int n : {7, 16}) {
+        Telegraph const initial(n, 0), evolved(n, .2);
+        double total = 0;
+        for (int i = 0; i < n; ++i)
+            total += gaussianAverage(i, n);
+        EXPECT_NEAR(total / n, .1 * std::sqrt(std::numbers::pi), 2e-16);
+        for (int i = 0; i < (n + 1) / 2; ++i) {
+            for (int j = 0; j < (n + 1) / 2; ++j) {
+                for (int k = 0; k < (n + 1) / 2; ++k) {
+                    auto const a = initial(i, j, k);
+                    double const e = 1 +
+                        .01 * gaussianAverage(i + n / 2, n) * gaussianAverage(j + n / 2, n) *
+                            gaussianAverage(k + n / 2, n);
+                    EXPECT_NEAR(a[0], e, 4e-16);
+                    EXPECT_EQ(a[1], 0);
+                }
+            }
+        }
+        EXPECT_GT(evolved(1, 0, 0)[1], 0);
+        EXPECT_DOUBLE_EQ(evolved(1, 0, 0)[1], evolved(0, 1, 0)[2]);
+        EXPECT_LT(evolved(0, 0, 0)[0], initial(0, 0, 0)[0]);
+    }
+}
+
+TEST(PeriodicRadiation, EvenAndOddCubesConserveEnergyAndNetFlux) {
+    std::string const restart;
+    for (int n : {5, 8}) {
+        for (auto name : {"streaming_wave_m1", "streaming_wave_m2", "streaming_front_m1",
+                 "streaming_front_m2", "gaussian_diffusion_m1", "gaussian_diffusion_m2"}) {
+            SCOPED_TRACE(name);
+            EXPECT_NO_THROW(problems::runPeriodicRadiation({name, .2, n, 1, false, 0, restart, 0}));
+        }
+    }
+}
+}    // namespace

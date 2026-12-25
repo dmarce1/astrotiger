@@ -43,6 +43,10 @@ TEST_P(OpacityUnits, RadiationConstantGivesCgsBlackbodyEnergyDensity) {
     EXPECT_NEAR(energy * getUnits().code2erg() / volume(), expected, 1e-13 * expected);
 }
 
+TEST_P(OpacityUnits, VacuumHasZeroOpacity) {
+    checkOpacities(opacities(0, 0, 0.62, 5.0 / 3, 0.70, 0.02), 0, 0, 0);
+}
+
 TEST_P(OpacityUnits, StellarMeansMatchCgsFits) {
     auto const cgs = getCgsConstants();
     double const rho = 0.01;

@@ -67,8 +67,12 @@ set(astrotiger_src
   src/main.cpp
   src/problems.cpp
   src/hydro_run.cpp
+  src/mhd_run.cpp
   src/gravity_run.cpp
   src/radiation_run.cpp
+  src/ensman.cpp
+  src/periodic_radiation.cpp
+  src/marshak_m2.cpp
   src/m2_closure.cpp
   src/m2_transport.cpp
   src/gaussian_pulse.cpp
@@ -100,6 +104,8 @@ set(astrotiger_header
    include/hyper_subgrid.hpp
    include/indent.hpp
    include/matrix.hpp
+   include/mhd_problems.hpp
+   include/mhd_state.hpp
    include/octogrid.hpp
    include/opacities.hpp
    include/options.hpp
@@ -163,6 +169,32 @@ target_link_libraries(moving_quirk PRIVATE dg_transforms HPX::hpx grid_io ${ASTR
 add_executable(radiation_diffusion benchmark/radiation_diffusion.cpp)
 target_compile_options(radiation_diffusion PRIVATE ${CXX_FLAGS})
 target_link_libraries(radiation_diffusion PRIVATE dg_transforms HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
+
+option(ASTROTIGER_HELMHOLTZ "Enable the tabulated Helmholtz EOS for Newtonian hydro" OFF)
+if(ASTROTIGER_HELMHOLTZ)
+  # Prefer an installed package. A local checkout also works entirely offline.
+  if(NOT FETCHCONTENT_SOURCE_DIR_HELMHOLTZ)
+    find_package(helmholtz CONFIG QUIET)
+  endif()
+  if(NOT TARGET helmholtz::helmholtz)
+    include(FetchContent)
+    function(astrotiger_fetch_helmholtz)
+      set(BUILD_TESTING OFF)
+      FetchContent_Declare(helmholtz
+        GIT_REPOSITORY https://github.com/dmarce1/helmholtz.git
+        GIT_TAG c5ada4f1e10ee5eae159758b404b98187027ca81)
+      FetchContent_MakeAvailable(helmholtz)
+      set_property(TARGET helmholtz_example PROPERTY EXCLUDE_FROM_ALL TRUE)
+    endfunction()
+    astrotiger_fetch_helmholtz()
+  endif()
+  add_library(astro_helmholtz STATIC src/helmholtz_eos.cpp)
+  target_link_libraries(astro_helmholtz PUBLIC dg_transforms helmholtz::helmholtz)
+  target_compile_options(astro_helmholtz PRIVATE -ffp-contract=off
+    $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+  target_link_options(astro_helmholtz INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
+  target_compile_definitions(astro_helmholtz PUBLIC ASTROTIGER_HELMHOLTZ)
+endif()
 
 option(ASTROTIGER_BUILD_MMS "Build the periodic manufactured solution study" ON)
 find_package(PkgConfig QUIET)
@@ -263,6 +295,10 @@ if(ASTROTIGER_BUILD_MMS)
   endforeach()
 endif()
 
+if(ASTROTIGER_HELMHOLTZ)
+  target_link_libraries(astrotiger PRIVATE astro_helmholtz)
+endif()
+
 target_compile_options(astrotiger PUBLIC
   $<$<CONFIG:Release>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -O3>>
   $<$<CONFIG:Debug>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -O0 -g -fno-omit-frame-pointer -fsanitize=address>>
@@ -292,12 +328,37 @@ if(BUILD_TESTING)
   problem_test(Unknown --run.problem=nonexistent)
   problem_test(InvalidTime --run.problem=sod --run.finalTime=-1)
   set_tests_properties(Problems.Unknown Problems.InvalidTime PROPERTIES WILL_FAIL TRUE)
+  problem_test(InvalidEos --hydro.eos=unknown)
+  set_tests_properties(Problems.InvalidEos PROPERTIES WILL_FAIL TRUE)
+  if(ASTROTIGER_HELMHOLTZ)
+    problem_test(HelmholtzSedov --run.problem=sedov --hydro.eos=helmholtz --run.finalTime=1e-6)
+    problem_test(HelmholtzShear --run.problem=kelvin_helmholtz --hydro.eos=helmholtz --run.finalTime=1e-4)
+    problem_test(HelmholtzGresho --run.problem=gresho --hydro.eos=helmholtz --run.finalTime=1e-4)
+    problem_test(HelmholtzSrhd --hydro.eos=helmholtz --run.mode=srhd)
+    problem_test(HelmholtzGravity --hydro.eos=helmholtz --run.problem=gravity)
+    problem_test(HelmholtzInvalidCharge --hydro.eos=helmholtz --hydro.zbar=15)
+    problem_test(HelmholtzInvalidUnits --hydro.eos=helmholtz --hydro.velocityUnit=0)
+    set_tests_properties(Problems.HelmholtzSrhd Problems.HelmholtzGravity
+      Problems.HelmholtzInvalidCharge Problems.HelmholtzInvalidUnits PROPERTIES WILL_FAIL TRUE)
+    add_test(NAME Problems.HelmholtzRestart COMMAND ${CMAKE_COMMAND}
+      -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_helmholtz.cmake)
+    set_tests_properties(Problems.HelmholtzRestart PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  else()
+    problem_test(HelmholtzDisabled --hydro.eos=helmholtz --run.finalTime=1e-4)
+    set_tests_properties(Problems.HelmholtzDisabled PROPERTIES WILL_FAIL TRUE)
+  endif()
   problem_test(Default --run.finalTime=0.001)
   set_tests_properties(Problems.Default PROPERTIES PASS_REGULAR_EXPRESSION "problem=sod")
   problem_test(Gravity --run.problem=gravity --grid.cellsPerAxis=16 --gravity.multipoleDegree=6
     --initial.totalMass=0.01 --grid.boxLength=2)
   problem_test(GravityPeriodic --run.problem=gravity --run.mode=periodic --grid.order=4
     --grid.cellsPerAxis=16)
+  foreach(mass 1e-170 1e170)
+    problem_test(GravityPeriodicMass${mass} --run.problem=gravity --run.mode=periodic
+      --grid.cellsPerAxis=8 --initial.totalMass=${mass})
+    set_tests_properties(Problems.GravityPeriodicMass${mass} PROPERTIES
+      PASS_REGULAR_EXPRESSION "phi_relative_l2=0[.]0530[0-9]+ g_relative_l2=0[.]0519")
+  endforeach()
   if(ASTROTIGER_JAMES)
     problem_test(GravityJames --run.problem=gravity --run.mode=james --grid.order=4
       --grid.cellsPerAxis=16)
@@ -308,6 +369,16 @@ if(BUILD_TESTING)
   problem_test(Noh --run.problem=noh --run.mode=newtonian --run.finalTime=0.02)
   problem_test(RayleighTaylor --run.problem=rayleigh-taylor --run.finalTime=0.01)
   problem_test(NohLate --run.problem=noh --run.finalTime=1.51)
+  problem_test(MhdBrioWu --run.problem=brio-wu)
+  set_tests_properties(Problems.MhdBrioWu PROPERTIES PASS_REGULAR_EXPRESSION "mode=mhd hydro[.]gamma=2 ")
+  problem_test(MhdAlfven --run.problem=alfven_wave)
+  problem_test(MhdVortex --run.problem=orszag_tang --run.finalTime=0.005)
+  problem_test(MhdInvalidGamma --run.problem=brio_wu --hydro.gamma=1)
+  problem_test(MhdInvalidMode --run.problem=alfven_wave --run.mode=srhd)
+  set_tests_properties(Problems.MhdInvalidGamma Problems.MhdInvalidMode PROPERTIES WILL_FAIL TRUE)
+  add_test(NAME Problems.MhdRestart COMMAND ${CMAKE_COMMAND}
+    -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_mhd.cmake)
+  set_tests_properties(Problems.MhdRestart PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   problem_test(SrhdNoh --run.problem=noh --run.mode=srhd)
   problem_test(SrhdRayleighTaylor --run.problem=rayleigh_taylor --run.mode=srhd)
   set_tests_properties(Problems.NohLate Problems.SrhdNoh Problems.SrhdRayleighTaylor
@@ -336,6 +407,23 @@ if(BUILD_TESTING)
   add_test(NAME Problems.SrhdRestart COMMAND ${CMAKE_COMMAND}
     -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_srhd.cmake)
   set_tests_properties(Problems.SrhdRestart PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  add_test(NAME Problems.RadiationCampaign COMMAND ${CMAKE_COMMAND}
+    -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_radiation_campaign.cmake)
+  set_tests_properties(Problems.RadiationCampaign PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  foreach(method m1 m2)
+    problem_test(gaussian_diffusion_${method} --run.problem=gaussian_diffusion_${method}
+      --grid.cellsPerAxis=8 --radiation.clightRsla=2)
+    # Reach the radiation-dominated phase where the material heat is small.
+    problem_test(radiating_blast_${method} --run.problem=radiating_blast_${method}
+      --grid.cellsPerAxis=16)
+    problem_test(marshak_${method} --run.problem=marshak_${method})
+    set_tests_properties(Problems.marshak_${method} PROPERTIES PASS_REGULAR_EXPRESSION
+      "material_left=3[.][0-9]+ material_right=1e-12")
+  endforeach()
+  problem_test(HeatingAlias --run.problem=ensman-heating --run.finalTime=6000)
+  set_tests_properties(Problems.HeatingAlias PROPERTIES PASS_REGULAR_EXPRESSION "problem=ensman_heating_m1")
+  problem_test(InvalidCampaign --run.problem=subcritical_shock_m2 --grid.order=2)
+  set_tests_properties(Problems.InvalidCampaign PROPERTIES WILL_FAIL TRUE)
   problem_test(Front --run.problem=radiation-front)
   problem_test(GaussianM1 --run.problem=gaussian_pulse_m1 --run.finalTime=1)
   problem_test(GaussianM2 --run.problem=gaussian_pulse_m2 --radiation.clightRsla=2
@@ -413,6 +501,10 @@ if(BUILD_TESTING)
     tests/test_srhd.cpp
     tests/test_gaussian_pulse.cpp
     tests/test_radiation_problems.cpp
+    tests/test_ensman.cpp
+    tests/test_periodic_radiation.cpp
+    tests/test_marshak_m2.cpp
+    src/periodic_radiation.cpp
     tests/test_m2_closure.cpp
     tests/test_dg_m2.cpp
     tests/test_m2_exchange.cpp
@@ -440,7 +532,16 @@ if(BUILD_TESTING)
     set_tests_properties(Mms.FirstOrderCoupledRefinement Mms.SecondOrderRefinement
       PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   endif()
-  foreach(target dg_tests astrotiger_tests)
+  add_executable(mhd_tests tests/test_mhd.cpp)
+  target_link_libraries(mhd_tests PRIVATE HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
+  set(astro_test_targets dg_tests astrotiger_tests mhd_tests)
+  if(ASTROTIGER_HELMHOLTZ)
+    add_executable(astro_helmholtz_tests tests/test_helmholtz.cpp)
+    target_link_libraries(astro_helmholtz_tests PRIVATE astro_helmholtz HPX::hpx grid_io
+      ${ASTROTIGER_STACKTRACE_LIBRARY})
+    list(APPEND astro_test_targets astro_helmholtz_tests)
+  endif()
+  foreach(target IN LISTS astro_test_targets)
     target_link_libraries(${target} PRIVATE dg_transforms GTest::gtest_main)
     target_compile_options(${target} PRIVATE
       $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)

@@ -16,6 +16,9 @@ struct Mesh {
 };
 
 inline constexpr Mesh kHydro{64, 3};
+inline constexpr Mesh kBrioWu{256, 2};
+inline constexpr Mesh kAlfven{32, 3};
+inline constexpr Mesh kOrszagTang{64, 2};
 inline constexpr Mesh kSlab{256, 1};
 inline constexpr Mesh kPulse{kSlab.width, 3};
 inline constexpr Mesh kExchange{64, 1};
@@ -38,8 +41,12 @@ void list();
 void run(Options const& options);
 void runGravity(Options const& options);
 void runHydro(Run const& run);
+void runMHD(Run const& run);
 void runFront(Run const& run);
 void runMarshak(Run const& run);
+void runMarshakM2(Run const& run);
+void runPeriodicRadiation(Run const& run);
+void runEnsman(Run const& run);
 void runGaussian(Run const& run);
 void runGaussianM1(Run const& run);
 void runGaussianM2(Run const& run);

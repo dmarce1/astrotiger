@@ -5,7 +5,9 @@
 #include <bit>
 #include <climits>
 #include <cstdint>
+#include <limits>
 #include <memory>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -34,6 +36,9 @@ struct AmrLocationId {
     AmrLocationId()
       : bits_(1) {}
     AmrLocationId getChild(ChildType child) const {
+        if (bits_ > (std::numeric_limits<Integer>::max() >> kDimCount)) {
+            throw std::overflow_error("AMR refinement exceeds the location ID capacity");
+        }
         AmrLocationId cid = *this;
         cid.bits_ <<= Integer(dimensions);
         cid.bits_ |= Integer(child);

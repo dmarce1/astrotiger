@@ -34,12 +34,26 @@ struct HydroBoundary {
     // Use one-sided limiter data at inflow, independent of the face flux.
     // At a wall reverse the normal momentum in the neighboring data and continue
     // dp/dy = rho g across a wall so minmod retains the equilibrium slope.
-    void ghost(auto& edge, int dim, int side, double dx, int modes) const {
-        if (!inflow) {
-            for (int m = 0; m < modes; ++m) {
-                edge[dim][m] *= -1.0;
+    void ghost(auto& edge, int dim, int side, double dx, int modes, auto powers) const {
+        if (inflow) {
+            return;
+        }
+        for (int m = 0; m < modes; ++m) {
+            auto const p = powers(m);
+            // Reflection reverses the normal coordinate of the polynomial
+            // as well as the normal component of the momentum.
+            bool const odd = p[dim] % 2 != 0;
+            for (int f = 0; f < State::fieldCount(); ++f) {
+                if (odd != (f == dim)) {
+                    edge[f][m] *= -1.0;
+                }
             }
-            edge[3][0] += (side * dx * gravity * State::kInverseGammaMinusOne) * edge.getDensity()[0];
+            // The equilibrium pressure gradient continues through the wall.
+            // Relative to its reflection the correction is rho*g*dx*(side + xi).
+            if (gravity != 0 && p[1 - dim] == 0 && p[dim] <= 1) {
+                double const factor = (p[dim] == 0 ? side : 1) * dx * gravity;
+                edge[3][m] += (factor * State::kInverseGammaMinusOne) * edge.getDensity()[0];
+            }
         }
     }
 

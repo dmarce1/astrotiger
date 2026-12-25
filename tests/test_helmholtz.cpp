@@ -1,0 +1,185 @@
+#include <array>
+#include <cfenv>
+#include <cmath>
+#include <experimental/simd>
+#include <stdexcept>
+
+#include <gtest/gtest.h>
+#include <helmholtz/eos.hpp>
+#include <hpx/hpx_init.hpp>
+
+#include "helmholtz_state.hpp"
+#include "hyper_subgrid.hpp"
+#include "options.hpp"
+#include "runge_kutta.hpp"
+
+namespace {
+
+using Gas = HelmholtzState<double, 2>;
+
+TEST(Helmholtz, RecoversTotalEnergyPressureAndIsentropicSoundSpeed) {
+    helmholtz::Eos const eos;
+    auto& h = globalOptions.hydro;
+    auto const saved = h;
+    for (auto const input :
+        {helmholtz::Input{3.1e7, 2.3e3, 4, 2}, helmholtz::Input{2.7e8, 1.3e6, 12, 6},
+            helmholtz::Input{1.3e9, 2.1e7, 16, 8}, helmholtz::Input{5.3e9, 8.7e3, 56, 26}}) {
+        h.abar = input.abar;
+        h.zbar = input.zbar;
+        auto const ref = eos.evaluate(input);
+        double const v2 = h.velocityUnit * h.velocityUnit;
+        double const rho = input.density / h.densityUnit;
+        double const p = ref.total.pressure.value / (h.densityUnit * v2);
+        double const e = ref.total.energy.value / v2;
+        auto const gas = stellar_eos::fromEnergy(rho, e);
+        EXPECT_NEAR(gas.temperature / input.temperature, 1, 3e-8);
+        EXPECT_NEAR(gas.pressure / p, 1, 2e-10);
+        EXPECT_NEAR(stellar_eos::fromPressure(rho, p).energy / e, 1, 2e-10);
+        auto const& s = ref.total.entropy;
+        auto const& pressure = ref.total.pressure;
+        double const dp =
+            pressure.d_density - pressure.d_temperature * s.d_density / s.d_temperature;
+        EXPECT_NEAR(gas.sound * gas.sound * v2 / dp, 1, 2e-10);
+    }
+    h = saved;
+}
+
+TEST(Helmholtz, MovingFluidUsesThermalEnergyAndBothAcousticCones) {
+    auto const u = Gas::fromPrimitive(1.2, {0.3, -0.4}, 1.5);
+    auto const gas = u.close();
+    EXPECT_NEAR(gas.pressure, 1.5, 1e-10);
+    EXPECT_NEAR(u.getEnergy() / 1.2 - 0.125, stellar_eos::fromPressure(1.2, 1.5).energy, 1e-12);
+    auto const waves = u.eigenvalues(1, gas);
+    EXPECT_NEAR(waves.lower(), -0.4 - gas.sound, 1e-14);
+    EXPECT_NEAR(waves.upper(), -0.4 + gas.sound, 1e-14);
+    auto const f = solveRiemannProblem(u, u, 1, gas, gas);
+    EXPECT_NEAR(f.getDensity(), -0.48, 1e-14);
+    EXPECT_NEAR(f[0], -0.144, 1e-14);
+    EXPECT_NEAR(f[1], 1.5 + 0.192, 1e-10);
+    EXPECT_NEAR(f.getEnergy(), -0.4 * (u.getEnergy() + 1.5), 1e-10);
+    auto const left = Gas::fromPrimitive(1, {0, 0}, 1);
+    auto const right = Gas::fromPrimitive(0.125, {0, 0}, 0.1);
+    auto const a = left.close(), b = right.close();
+    auto const shock = solveRiemannProblem(left, right, 0, a, b);
+    EXPECT_NEAR(shock.getDensity(), 0.5 * std::max(a.sound, b.sound) * 0.875, 1e-13);
+    EXPECT_NEAR(shock[0], 0.55, 1e-11);
+}
+
+TEST(Helmholtz, RejectsUnattainableStatesLaneByLane) {
+    using V = std::experimental::fixed_size_simd<double, 4>;
+    auto const valid = Gas::fromPrimitive(1, {0, 0}, 1);
+    HelmholtzState<V, 2> u;
+    for (int f = 0; f < Gas::fieldCount(); ++f) {
+        u[f] = valid[f];
+    }
+    u[2][1] = 0;
+    u[0][2] = 10;
+    u[3][3] = 1e-10;    // Positive, but below the degenerate energy at this density.
+    auto const ok = u.realizable();
+    EXPECT_TRUE(ok[0]);
+    for (int i = 1; i < 4; ++i) {
+        EXPECT_FALSE(ok[i]);
+    }
+    EXPECT_THROW(u.close(), std::domain_error);
+    EXPECT_THROW(Gas::fromPrimitive(1, {0, 0}, 1e-10), std::domain_error);
+    EXPECT_FALSE(stellar_eos::fromEnergy(1e16, 1).pressure);
+    auto corrupt = valid;
+    corrupt[0] = 1;
+    corrupt[2] = 1e-310;
+    std::feclearexcept(FE_ALL_EXCEPT);
+    EXPECT_FALSE(corrupt.sanityCheck());
+    EXPECT_EQ(std::fetestexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW), 0);
+}
+
+TEST(Helmholtz, LimiterPreservesMeansAndGoodNeighbors) {
+    using State = HelmholtzState<double, 1>;
+    HyperSubgrid<double, 1, 9, 2, Rk2Stage2<double>, HelmholtzState> grid;
+    auto const mean = State::fromPrimitive(1, {0}, 1);
+    grid.initialize([&](auto const&) { return mean; });
+    double const dt = grid.beginStep();
+    EXPECT_NEAR(dt, 1.0 / (27 * mean.close().sound), 1e-13);
+    auto& cells = grid.prepareStage(0);
+    cells[0][1][0] = 10;
+    cells[1][1][0] = 0.125;
+    cells[0][1][1] = 0.125;
+    grid.enforceRealizability();
+    for (int f = 0; f < State::fieldCount(); ++f) {
+        EXPECT_NEAR(cells[f][0][0], mean[f], 1e-14);
+        EXPECT_EQ(cells[f][1][0], 0);
+    }
+    EXPECT_EQ(cells[0][1][1], 0.125);
+    cells[0][0][8] = 10;
+    EXPECT_THROW(grid.enforceRealizability(), std::runtime_error);
+}
+
+// Check every component of a two-dimensional update against a scalar face
+// calculation. Include both periodic seams and a partial SIMD pack.
+void checkFluxes() {
+    constexpr int width = 5;
+    HyperSubgrid<double, 2, width, 1, Rk1Stage1<double>, HelmholtzState> grid;
+    grid.initialize([](auto const& x) {
+        return Gas::fromPrimitive(1 + 0.2 * x[0], {x[1], -0.4 * x[0]}, 1 + x[0] + x[1]);
+    });
+    std::array<Gas, width * width> initial;
+    for (int i = 0; i < width * width; ++i) {
+        for (int f = 0; f < Gas::fieldCount(); ++f) {
+            initial[i][f] = grid.state()[f][0][i];
+        }
+    }
+    double const dt = grid.advanceHydro(0, 0.001);
+    for (int i = 0; i < width * width; ++i) {
+        Gas expected = initial[i];
+        for (int d = 0; d < 2; ++d) {
+            int const stride = d == 0 ? width : 1;
+            int const coord = i / stride % width;
+            auto const& l = initial[i + (coord == 0 ? width - 1 : -1) * stride];
+            auto const& r = initial[i + (coord == width - 1 ? 1 - width : 1) * stride];
+            auto const& u = initial[i];
+            auto const low = solveRiemannProblem(l, u, d, l.close(), u.close());
+            auto const high = solveRiemannProblem(u, r, d, u.close(), r.close());
+            for (int f = 0; f < Gas::fieldCount(); ++f) {
+                expected[f] -= dt * width * (high[f] - low[f]);
+            }
+        }
+        for (int f = 0; f < Gas::fieldCount(); ++f) {
+            EXPECT_NEAR(grid.state()[f][0][i], expected[f], 2e-13);
+        }
+    }
+}
+
+void checkSod() {
+    using State = HelmholtzState<double, 1>;
+    constexpr int width = 18;    // Include the scalar tail.
+    HyperSubgrid<double, 1, width, 3, Rk3Stage3<double>, HelmholtzState> grid;
+    auto const left = State::fromPrimitive(1, {0}, 1);
+    auto const right = State::fromPrimitive(0.125, {0}, 0.1);
+    grid.initialize([&](auto const& x) { return x[0] < 0.5 ? left : right; });
+    grid.applyLimiter();
+    auto const& cells = grid.state();
+    double time = 0;
+    while (time < 0.025) {
+        time += grid.advanceHydro(time, 0.025);
+    }
+    for (int f = 0; f < State::fieldCount(); ++f) {
+        EXPECT_NEAR(cells[f][0].sum(), (left[f] + right[f]) * (width / 2), 1e-12);
+    }
+    EXPECT_GT(cells[0][0][width / 2], 0);
+    EXPECT_GT(cells.getDensity()[0][width / 2], right.getDensity());
+    EXPECT_LT(cells.getDensity()[0][width / 2 - 1], left.getDensity());
+}
+
+TEST(Helmholtz, PeriodicSodAdvancesConservatively) {
+    char name[] = "helmholtz_test";
+    char binding[] = "--hpx:bind=none";
+    char* argv[] = {name, binding, nullptr};
+    hpx::init_params params;
+    params.cfg = {"hpx.os_threads=1", "hpx.stacks.small_size=1048576"};
+    auto const run = [](int, char**) {
+        checkFluxes();
+        checkSod();
+        return hpx::local::finalize();
+    };
+    EXPECT_EQ(hpx::init(run, 2, argv, params), 0);
+}
+
+}    // namespace

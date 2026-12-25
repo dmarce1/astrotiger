@@ -237,11 +237,7 @@ int solveImplicitRadiation(std::array<T, kDimensions + 1>& uR, std::array<T, kDi
         clight_rsla);
     if (tau && dt != 0 && (opacity.kappa != 0 || opacity.chi != 0)) {
         T const kinetic = 0.5 / rho * (sqr(uG[0]) + sqr(uG[1]) + sqr(uG[2]));
-        T const residual = uG[kDimensions] - kinetic;
-        if (residual >= getOptions().hydro.dualEnergy.pressureSwitch * uG[kDimensions]) {
-            thermal = residual;
-        }
-        *tau = std::pow(std::max(thermal, 0.0), 1 / gamma);
+        *tau = radiationUpdatedTau(uG[kDimensions], kinetic, thermal, gamma);
     }
     return n;
 }
@@ -299,15 +295,39 @@ int solveImplicitRadiationStage(std::array<T, 4>& uR, std::array<T, 4>& uG, T co
     if (!(y.Er > 0 && y.eps > 0 && causal(y.Er, y.F))) {
         THROW("Unphysical implicit radiation solution");
     }
+    // Do not transfer unit-conversion roundoff to the gas at equilibrium.
+    // One radiation ulp can be larger than the entire gas energy.
+    RadiationState<T> next(uR);
     for (int d = 0; d < kDimensions; ++d) {
-        T const F = y.F[d] * radUnit;
-        uG[d] += clight_rsla * (uR[d] - F) / cons.c;
-        uR[d] = F;
+        if (y.F[d] != eqs.f0[d]) {
+            next[d] = y.F[d] * radUnit;
+        }
     }
-    T const Er = y.Er * radUnit;
-    thermal = y.eps * rhoC2;
-    uG[kDimensions] += clight_rsla * (uR[kDimensions] - Er);
-    uR[kDimensions] = Er;
+    if (y.Er != eqs.er0) {
+        next[kDimensions] = y.Er * radUnit;
+    }
+    // The implicit tolerance allows a small cone overshoot, but the transport
+    // eigensystem requires |F| <= E in the actual stored units.
+    if (!next.sanityCheck()) {
+        T const norm = std::hypot(next[0], next[1], next[2]);
+        if (norm > 0) {
+            T const factor = (1 - 4 * kEpsilon) * (next[kDimensions] / norm);
+            for (int d = 0; d < kDimensions; ++d) {
+                next[d] *= factor;
+            }
+        }
+        if (!next.sanityCheck()) {
+            THROW("Unrepresentable implicit radiation solution");
+        }
+    }
+    for (int d = 0; d < kDimensions; ++d) {
+        uG[d] += clight_rsla * (uR[d] - next[d]) / cons.c;
+    }
+    uG[kDimensions] += clight_rsla * (uR[kDimensions] - next[kDimensions]);
+    uR = next;
+    if (y.eps != eqs.eps0) {
+        thermal = y.eps * rhoC2;
+    }
     return n;
 }
 

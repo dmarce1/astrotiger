@@ -12,6 +12,7 @@
 #include "gravity_problem.hpp"
 #include "options.hpp"
 #include "problems.hpp"
+#include "util.hpp"
 
 namespace problems {
 
@@ -66,16 +67,19 @@ void runGravity(Options const& options) {
         csv.open("gravity_" + mode + ".csv");
         csv << std::setprecision(17) << "x,y,z,rho,phi,gx,gy,gz\n";
     }
-    double ep = 0, np = 0, eg = 0, ng = 0;
+    // The field can be representable even when its square is outside double range.
+    long double ep = 0, np = 0, eg = 0, ng = 0;
     each([&](std::size_t p, int i, int j, int k) {
         auto const exact = sample(i, j, k);
         double const phi = solver.potential(i, j, k);
         auto const g = solver.acceleration(i, j, k);
-        ep += std::pow(phi - exact.potential, 2);
-        np += exact.potential * exact.potential;
+        long double const reference = exact.potential;
+        ep += sqr(phi - reference);
+        np += sqr(reference);
         for (int d = 0; d < 3; ++d) {
-            eg += std::pow(g[d] - exact.acceleration[d], 2);
-            ng += std::pow(exact.acceleration[d], 2);
+            long double const acceleration = exact.acceleration[d];
+            eg += sqr(g[d] - acceleration);
+            ng += sqr(acceleration);
         }
         if (options.output.enabled) {
             csv << (i + 0.5) * h << ',' << (j + 0.5) * h << ',' << (k + 0.5) * h << ',' << rho[p]
@@ -87,7 +91,7 @@ void runGravity(Options const& options) {
     }
     std::printf(
         "problem=gravity mode=%s width=%d order=%d screening_cycles=%d screening_residual=%.8g "
-        "cycles=%d residual=%.8g phi_relative_l2=%.10g g_relative_l2=%.10g\n",
+        "cycles=%d residual=%.8g phi_relative_l2=%.10Lg g_relative_l2=%.10Lg\n",
         mode.c_str(), n, config.order, result.screening.cycles, result.screening.relativeResidual,
         result.final.cycles, result.final.relativeResidual, std::sqrt(ep / np), std::sqrt(eg / ng));
 }
