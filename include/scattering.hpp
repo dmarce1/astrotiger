@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <numbers>
+#include <stdexcept>
 #include <tuple>
 #include <type_traits>
 #include <valarray>
@@ -40,6 +41,10 @@ struct Scattering {
             static_assert(rank == State::kMomentOrder);
         } else {
             static_assert(rank == 1);
+        }
+        if (!(dt >= 0 && std::isfinite(dt) && chi >= 0 && std::isfinite(chi) &&
+                faceDepth >= 0 && clight_rsla >= 1 && std::isfinite(clight_rsla))) {
+            throw std::invalid_argument("Invalid radiation scattering parameters");
         }
         double const reducedDt = dt / clight_rsla;
         double elapsed = 0;

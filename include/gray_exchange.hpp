@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <stdexcept>
 #include <tuple>
@@ -54,6 +55,10 @@ struct GrayExchange {
         static_assert(Grid::kDimensionCount == dimensions && Grid::kModeCount == order);
         static_assert(std::is_same_v<typename Grid::RungeKutta, RK>);
         static_assert(std::tuple_size_v<typename State::value_type> == modes);
+        if (!(dt >= 0 && std::isfinite(dt) && ratio >= 1 && std::isfinite(ratio) &&
+                rho > 0 && std::isfinite(rho))) {
+            throw std::invalid_argument("Invalid gray exchange time step, light speed ratio or density");
+        }
         if (gas[0][0].size() != grid.state()[0][0].size()) {
             throw std::invalid_argument("Gray gas and radiation grids must match");
         }
@@ -109,6 +114,13 @@ private:
 
     void update(auto& grid, double dt, double rho, double mu, Opacities opacity, double gamma,
         double ratio, double c, double faceDepth) {
+        // Compare 2 rho E to |m|^2 without losing a nearly cold gas's
+        // positive margin. Scale by a power of two so that even for very
+        // dilute gas, scaled E stays within the range of E/rho.
+        int exponent;
+        std::frexp(rho, &exponent);
+        double const scale = std::ldexp(1., std::clamp(-1 - exponent, -1022, 1023));
+        double const twiceDensity = 2 * (scale * rho);
         auto const factor = [&](int f) { return f == 3 ? -ratio : -ratio / c; };
         for (int s = 0; s < RK::stageCount(); ++s) {
             auto& u = grid.prepareStage(s);
@@ -155,9 +167,9 @@ private:
                     // A stiff explicit predictor can exhaust the gas heat
                     // before the diagonal solve. Retry from the saved state.
                     // Initial data errors still propagate from stage zero.
-                    if (s > 0 &&
-                        !(2 * rho * material[3] >
-                            sqr(material[0]) + sqr(material[1]) + sqr(material[2]))) {
+                    if (s > 0 && !(twiceDensity * (scale * material[3]) >
+                                    sqr(scale * material[0]) + sqr(scale * material[1]) +
+                                        sqr(scale * material[2]))) {
                         using Grid = std::remove_cvref_t<decltype(grid)>;
                         throw typename Grid::InvalidMean();
                     }

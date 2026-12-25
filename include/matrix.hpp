@@ -601,6 +601,29 @@ Matrix<Type, rows, 1> matrixColumn(Matrix<Type, rows, columns> const& A, int c) 
 
 namespace matrix_detail {
 
+template <typename T>
+constexpr T checkedEntry(auto value) {
+    if (value < std::numeric_limits<T>::lowest() || value > std::numeric_limits<T>::max()) {
+        throw std::overflow_error("Integer matrix entry out of range");
+    }
+    return static_cast<T>(value);
+}
+
+// Widen before multiplying. The product can be out of range even when
+// the complete update fits in the original matrix entry.
+template <bool subtract, typename T>
+constexpr void luUpdate(T& entry, T const& lower, T const& upper) {
+    if constexpr (std::is_integral_v<T>) {
+        using Wide = std::conditional_t<std::is_signed_v<T>, __int128_t, __uint128_t>;
+        Wide const product = Wide(lower) * upper;
+        entry = checkedEntry<T>(subtract ? entry - product : entry + product);
+    } else if constexpr (subtract) {
+        entry -= lower * upper;
+    } else {
+        entry += lower * upper;
+    }
+}
+
 // Fraction-free Gauss-Jordan (Bareiss) on [A | I]. Each update divides
 // exactly by the previous pivot. Store signed 64-bit minors and widen
 // before subtracting their products to avoid intermediate overflow.
@@ -608,16 +631,10 @@ template <typename Determinant, typename T, int extent>
 constexpr Determinant integerInverse(SquareMatrix<T, extent>& A) {
     using Word = std::int64_t;
     using Wide = __int128_t;
-    auto const checked = []<typename U>(Wide value, U) {
-        if (value < std::numeric_limits<U>::lowest() || value > std::numeric_limits<U>::max()) {
-            throw std::overflow_error("Integer matrix entry out of range");
-        }
-        return static_cast<U>(value);
-    };
     std::array<std::array<Word, 2 * extent>, extent> work{};
     for (int r = 0; r < extent; ++r) {
         for (int c = 0; c < extent; ++c) {
-            work[r][c] = checked(A(r, c), Word{});
+            work[r][c] = checkedEntry<Word>(Wide(A(r, c)));
         }
         work[r][extent + r] = 1;
     }
@@ -643,7 +660,7 @@ constexpr Determinant integerInverse(SquareMatrix<T, extent>& A) {
             Wide const factor = work[r][i];
             for (int c = i + 1; c < 2 * extent; ++c) {
                 Wide const value = pivot * work[r][c] - factor * work[i][c];
-                work[r][c] = checked(value / previous, Word{});
+                work[r][c] = checkedEntry<Word>(value / previous);
             }
         }
         previous = work[i][i];
@@ -652,10 +669,10 @@ constexpr Determinant integerInverse(SquareMatrix<T, extent>& A) {
     if (previous != 1 && previous != -1) {
         throw std::domain_error("Matrix inverse requires fractional entries");
     }
-    auto const det = checked(sign * previous, Determinant{});
+    auto const det = checkedEntry<Determinant>(Wide(sign) * previous);
     for (int r = 0; r < extent; ++r) {
         for (int c = 0; c < extent; ++c) {
-            A(r, c) = checked(Wide(previous) * work[r][extent + c], T{});
+            A(r, c) = checkedEntry<T>(Wide(previous) * work[r][extent + c]);
         }
     }
     return det;
@@ -856,13 +873,28 @@ void matrixQRDecomposition(
 template <typename T, int extent>
 constexpr auto matrixLUDecompose(SquareMatrix<T, extent> A) {
     for (int n = 0; n < extent - 1; n++) {
-        T inv = T(1) / A(n, n);
+        T const pivot = A(n, n);
+        if constexpr (std::is_arithmetic_v<T>) {
+            if (pivot == 0) {
+                throw std::domain_error("Zero pivot in unpivoted LU decomposition");
+            }
+        }
         for (int k = n + 1; k < extent; k++) {
-            A(k, n) *= inv;
+            if constexpr (std::is_integral_v<T>) {
+                // Widen first so the lowest signed value divided by -1 is checked.
+                __int128_t const value = A(k, n);
+                if (value % pivot != 0) {
+                    throw std::domain_error("LU decomposition requires fractional entries");
+                }
+                A(k, n) = matrix_detail::checkedEntry<T>(value / pivot);
+            } else {
+                // The quotient may be finite even when the reciprocal overflows.
+                A(k, n) /= pivot;
+            }
         }
         for (int j = n + 1; j < extent; j++) {
             for (int k = n + 1; k < extent; k++) {
-                A(k, j) -= A(k, n) * A(n, j);
+                matrix_detail::luUpdate<true>(A(k, j), A(k, n), A(n, j));
             }
         }
     }
@@ -895,7 +927,7 @@ void matrixLURecompose(SquareMatrix<T, extent>& A) {
     for (int n = extent - 2; n >= 0; n--) {
         for (int j = n + 1; j < extent; j++) {
             for (int k = n + 1; k < extent; k++) {
-                A(k, j) += A(k, n) * A(n, j);
+                matrix_detail::luUpdate<false>(A(k, j), A(k, n), A(n, j));
             }
         }
         T a = A(n, n);

@@ -877,6 +877,51 @@ TEST(Radiation, HllMatchesPhysicalFluxInPartialStreaming) {
     EXPECT_DOUBLE_EQ(flux.getEnergy(), -1.0);
 }
 
+TEST(Radiation, InterfaceFluxScalesForLargeSeparatingBeams) {
+    auto const check = []<typename State>() {
+        constexpr double e = 1e308;
+        State const left({-e, e}), right({e, e});
+        std::feclearexcept(FE_ALL_EXCEPT);
+        auto const flux = solveRiemannProblem(left, right, 0);
+        EXPECT_EQ(std::fetestexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW), 0);
+        EXPECT_EQ(flux[0], 0.);
+        EXPECT_EQ(flux[1], 0.);
+    };
+    check.template operator()<RadiationStateLLF<double, 1>>();
+    check.template operator()<RadiationStateHLL<double, 1>>();
+    check.template operator()<RadiationStateHLLC<double, 1>>();
+}
+
+TEST(Radiation, PackedHllcPreservesOrdinaryAndLargePressure) {
+    using V = std::experimental::fixed_size_simd<double, 2>;
+    using State = RadiationStateHLLC<V, 1>;
+    V e(3);
+    e[1] = 1.4e308;
+    State const gas({V(0), e});
+    std::feclearexcept(FE_ALL_EXCEPT);
+    auto const flux = solveRiemannProblem(gas, gas, 0);
+    EXPECT_EQ(std::fetestexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW), 0);
+    for (int i = 0; i < 2; ++i) {
+        EXPECT_DOUBLE_EQ(flux[0][i], e[i] / 3);
+        EXPECT_EQ(flux[1][i], 0.);
+    }
+}
+
+TEST(Radiation, HugeDownstreamEnergyKeepsTheUpwindFlux) {
+    auto const check = []<typename State>() {
+        constexpr double d = std::numeric_limits<double>::denorm_min();
+        State const along({d, d}), against({-d, d});
+        auto const positive = solveRiemannProblem(along, State({1e308, 1e308}), 0);
+        auto const negative = solveRiemannProblem(State({-1e308, 1e308}), against, 0);
+        EXPECT_EQ(positive[0], d);
+        EXPECT_EQ(positive[1], d);
+        EXPECT_EQ(negative[0], d);
+        EXPECT_EQ(negative[1], -d);
+    };
+    check.template operator()<RadiationStateHLL<double, 1>>();
+    check.template operator()<RadiationStateHLLC<double, 1>>();
+}
+
 TEST(Radiation, SolverSelectionAndLocalLaxFriedrichsSpeed) {
     static_assert(std::is_same_v<RadiationState<double>, RadiationStateHLL<double>>);
     static_assert(std::is_same_v<RadiationStateHLLC<double, 2>,

@@ -228,6 +228,39 @@ TEST(MixedFrame, ZeroSwitchesKeepThermalTracerWhenKineticEnergyRoundsToTotal) {
     switches = saved;
 }
 
+TEST(MixedFrame, ColdGasUsesStoredMomentumForBothTracerSwitches) {
+    auto& switches = globalOptions.hydro.dualEnergy;
+    auto const saved = switches;
+    constexpr double heat = 1e-5, e = 3e-20;
+    // Work and longitudinal impulse are below one ulp of Eg and mx.
+    // The code-unit velocity round trip can leave a false positive residual.
+    Gas const initial{1, 0, 0, 1. / 26};
+    for (double update : {0., .1}) {
+        switches.pressureSwitch = 0;
+        switches.updateSwitch = update;
+        for (int rank : {1, 2, 3}) {
+            SCOPED_TRACE(update);
+            SCOPED_TRACE(rank);
+            Gas gas = initial;
+            double tau = std::pow(heat, 1 / kGamma);
+            if (rank == 1) {
+                Gas u{0, 0, 0, e};
+                EXPECT_NO_THROW(solveImplicitRadiation(u, gas, 13, 1, {0, 1, 1}, kGamma, .01, &tau));
+            } else if (rank == 2) {
+                M2 u{e, 0, 0, 0, e / 3, 0, 0, e / 3};
+                EXPECT_NO_THROW(radiation::solveImplicitM2(u, gas, 13, 1, {0, 1, 1}, kGamma, .01, &tau));
+            } else {
+                radiation::M3 u{e, 0, 0, 0, e / 3, 0, 0, e / 3};
+                EXPECT_NO_THROW(radiation::solveImplicitM3(u, gas, 13, 1, {0, 1, 1}, kGamma, .01, &tau));
+            }
+            EXPECT_EQ(gas[0], initial[0]);
+            EXPECT_EQ(gas[3], initial[3]);
+            EXPECT_NEAR(std::pow(tau, kGamma), heat, 1e-16);
+        }
+    }
+    switches = saved;
+}
+
 TEST(MixedFrame, MovingLteWithUnequalMeansIsStationaryAtHighOpticalDepth) {
     // Lorentz boost of an isotropic blackbody, not an expansion in v/c.
     constexpr double x = 0.012, y = -0.016, z = 0.02;

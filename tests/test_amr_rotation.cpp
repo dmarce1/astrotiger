@@ -1,4 +1,5 @@
 // Check rigid AMR motion in physical coordinates and across refinement levels.
+#include <array>
 #include <cmath>
 #include <experimental/simd>
 #include <limits>
@@ -106,6 +107,21 @@ TEST(AmrRotation, PatchFaceAndVolumeSpeedsUseGlobalCoordinates) {
             }
         }
     }
+}
+
+TEST(AmrRotation, CellSourceUsesTheOriginalRotationAndMomentum) {
+    Box<3, int> const box({2, 2, 2});
+    amr::PatchMotion patch{{0, 0, 1}, {}};
+    amr::CellMotion<double, 2> const cell(patch, box, 0, .5);
+    patch.omega.z = 2;
+    std::array<std::array<double, 1>, 3> momentum{};
+    cell.addSource(momentum, 0, 1., 1., 0., 0.);
+    EXPECT_EQ(momentum[1][0], -1.);
+
+    momentum[1][0] = 1;
+    cell.addSource(momentum, 0, 1., momentum[0][0], momentum[1][0], momentum[2][0]);
+    EXPECT_EQ(momentum[0][0], 1.);
+    EXPECT_EQ(momentum[1][0], 1.);
 }
 
 TEST(AmrRotation, RejectInvalidFrame) {

@@ -10,6 +10,25 @@
 #include "radiation_state.hpp"
 #include "util.hpp"
 
+// Both dual-energy switches must use the same stored momentum. Converting
+// through v/c can manufacture a positive residual when all heat is in tau.
+inline double radiationGasKinetic(std::array<double, 4> const& gas, double rho) {
+    double const momentum = std::max({std::abs(gas[0]), std::abs(gas[1]), std::abs(gas[2])});
+    if (momentum == 0) {
+        return 0;
+    }
+    if (rho >= std::numeric_limits<double>::min() &&
+        RadiationState<double>::squareScale(momentum) == 1) {
+        return 0.5 / rho * (sqr(gas[0]) + sqr(gas[1]) + sqr(gas[2]));
+    }
+    // Velocity and kinetic energy can both fit when the momentum square cannot.
+    double kinetic = 0;
+    for (int d = 0; d < 3; ++d) {
+        kinetic += 0.5 * (gas[d] / rho) * gas[d];
+    }
+    return kinetic;
+}
+
 template <typename T>
 T radiationThermalEnergy(T const& energy, T const& kinetic, T const* tau, double const gamma) {
     using Scalar = typename ElementType<T>::type;

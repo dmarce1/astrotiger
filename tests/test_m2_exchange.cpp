@@ -1,6 +1,8 @@
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <numbers>
+#include <stdexcept>
 
 #include <gtest/gtest.h>
 
@@ -16,6 +18,41 @@ constexpr double gammaGas = 5.0 / 3;
 
 template <int order>
 using Grid = HyperSubgrid<double, 1, width, order, ImexTransport<order>, M2State>;
+
+TEST(M2Exchange, StationaryGasWithTinyDensityKeepsPositiveHeat) {
+    constexpr double rho = 0x1p-600, e = rho / 1024;
+    Grid<2> grid;
+    grid.initialize([](auto const&) {
+        return M2State<double, 1>({e, 0, 0, 0, e / 3, 0, 0, e / 3, 0});
+    });
+    problems::M2Exchange<2, 1> exchange;
+    for (double const energy : {rho / 8, 0x1p300}) {
+        SCOPED_TRACE(energy);
+        exchange.initialize(width, {0, 0, 0, energy});
+        EXPECT_THROW(exchange.advance(grid, .01, rho, 1, {0, 1, 1}, gammaGas, 0),
+            std::invalid_argument);
+        EXPECT_THROW(exchange.advance(grid, .01, 0, 1, {0, 1, 1}, gammaGas, 1),
+            std::invalid_argument);
+        std::feclearexcept(FE_ALL_EXCEPT);
+        EXPECT_NO_THROW(exchange.advance(grid, .01, rho, 1, {0, 1, 1}, gammaGas, 1));
+        EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_DIVBYZERO | FE_INVALID), 0);
+        EXPECT_NEAR(grid.state()[0][0].sum() / (width * e), 1., 1e-14);
+        EXPECT_NEAR(exchange.gas[3][0].sum() / (width * energy), 1., 1e-14);
+    }
+}
+
+TEST(M2Exchange, PositivePredictorMarginSurvivesWithoutExchange) {
+    Grid<2> grid;
+    grid.initialize([](auto const&) {
+        return M2State<double, 1>({3, 0, 0, 0, 1, 0, 0, 1, 0});
+    });
+    problems::M2Exchange<2, 1> exchange;
+    // 20 E is strictly greater than mx^2, but E - (0.5/rho) mx^2 rounds to zero.
+    constexpr double energy = .05 * 30.25;
+    exchange.initialize(width, {5.5, 0, 0, energy});
+    EXPECT_NO_THROW(exchange.advance(grid, .01, 10, 1, {}, gammaGas, 1));
+    EXPECT_EQ(exchange.gas[3][0].sum(), width * energy);
+}
 
 // For uniform gas at rest and H = 0, only the traceless pressure evolves.
 // Follow one scattering time so that the exact decay factor is exp(-1).

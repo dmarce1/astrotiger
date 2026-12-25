@@ -19,7 +19,7 @@ struct PatchMotion {
 
 template <typename V, int order>
 struct CellMotion {
-    Options::Grid::Omega const& omega;
+    Options::Grid::Omega omega;
     std::array<V, 3> centerSpeed;
     std::array<double, 3> halfStep;
 
@@ -55,7 +55,7 @@ struct CellMotion {
     }
 
     // Inertial momentum expressed in rotating axes satisfies dm/dt = -Omega x m.
-    void addSource(auto& dest, int mode, double dt, V const& x, V const& y, V const& z) const {
+    void addSource(auto& dest, int mode, double dt, V x, V y, V z) const {
         dest[0][mode] += dt * (omega.z * y - omega.y * z);
         dest[1][mode] += dt * (omega.x * z - omega.z * x);
         dest[2][mode] += dt * (omega.y * x - omega.x * y);

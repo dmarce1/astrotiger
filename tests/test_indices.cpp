@@ -295,6 +295,41 @@ TEST(Matrix, ScalarInverseAndIntegralColumnDivision) {
     EXPECT_EQ((Matrix<int, 1, 1>{7} / 2)(0), 3);
 }
 
+TEST(Matrix, LuPreservesExactIntegralFactors) {
+    SquareMatrix<int, 2> const a{2, 1, 4, 3};
+    auto lu = matrixLUDecompose(a);
+    Matrix<int, 2, 1> const x{3, 5};
+    auto product = x;
+    matrixLUMultiply(lu, product);
+    EXPECT_EQ(product, a * x);
+    matrixLURecompose(lu);
+    EXPECT_EQ(lu, a);
+    EXPECT_THROW(matrixLUDecompose(SquareMatrix<int, 2>{2, 1, 3, 1}), std::domain_error);
+}
+
+TEST(Matrix, LuChecksPivotsAndIntegralRange) {
+    constexpr int low = std::numeric_limits<int>::lowest();
+    constexpr int high = std::numeric_limits<int>::max();
+    EXPECT_THROW(matrixLUDecompose(SquareMatrix<int, 2>{0, 1, 1, 0}), std::domain_error);
+    EXPECT_THROW(matrixLUDecompose(SquareMatrix<int, 2>{-1, 1, low, 1}), std::overflow_error);
+    EXPECT_THROW(matrixLUDecompose(SquareMatrix<int, 2>{1, high, 2, 0}), std::overflow_error);
+    EXPECT_THROW(matrixLUDecompose(SquareMatrix<unsigned, 2>{1, 2, 1, 1}), std::overflow_error);
+    SquareMatrix<int, 2> const a{1, high, 2, high};
+    auto lu = matrixLUDecompose(a);
+    EXPECT_EQ(lu(1, 1), -high);
+    matrixLURecompose(lu);
+    EXPECT_EQ(lu, a);
+}
+
+TEST(Matrix, LuHandlesTinyNonzeroPivots) {
+    constexpr double tiny = 0x1p-1025;
+    SquareMatrix<double, 2> const a{tiny, 1, tiny, 2};
+    auto lu = matrixLUDecompose(a);
+    EXPECT_EQ(lu(1, 0), 1.);
+    matrixLURecompose(lu);
+    EXPECT_EQ(lu, a);
+}
+
 TEST(Matrix, QrSkipsZeroPairs) {
     SquareMatrix<double, 3> const a{0, 1, 0, 0, 0, 1, 1, 0, 0};
     SquareMatrix<double, 3> q, r;

@@ -165,7 +165,8 @@ namespace detail {
         // Fold (2-delta_m0) (l-m)!/(l+m)! into each moment only once.
         int a = 0;
         for (int m = 0; m <= degree; ++m) {
-            double factor = scale * (m ? 2.0 : 1.0) / (4 * std::numbers::pi * n);
+            // Absorb the factor of two into the denominator before scaling.
+            double factor = scale / ((m ? 2.0 : 4.0) * std::numbers::pi * n);
             for (int k = 2; k <= 2 * m; ++k) {
                 factor /= k;
             }
