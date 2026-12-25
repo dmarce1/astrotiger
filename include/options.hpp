@@ -22,6 +22,7 @@ struct Options {
     bool noOutput;
     bool listProblems;
     std::string configFile;             // Optional input file path.
+    double clight_rsla = 1;             // c / c_hat. Only radiation time derivatives are rescaled.
     double dualEnergyPressureSwitch = 0.001;    // Pressure recovery threshold.
     double dualEnergyUpdateSwitch = 0.1;        // Entropy synchronization threshold.
     double fluidGamma;                  // Gas adiabatic index.
@@ -34,7 +35,7 @@ struct Options {
 
     void serialize(auto& ar, unsigned) {
         ar & problem & mode & finalTime & order & multipoleDegree & outputEvery & noOutput & listProblems &
-            configFile & dualEnergyPressureSwitch & dualEnergyUpdateSwitch & fluidGamma &
+            configFile & clight_rsla & dualEnergyPressureSwitch & dualEnergyUpdateSwitch & fluidGamma &
             gridScale & totalMass & gridLength & particleCount & restart & checkpointInterval;
     }
 };

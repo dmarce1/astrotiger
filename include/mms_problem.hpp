@@ -3,6 +3,7 @@
 #include <array>
 
 #include "mms_profile.hpp"
+#include "options.hpp"
 #include "radiation_exchange.hpp"
 
 namespace mms {
@@ -15,7 +16,8 @@ inline constexpr double kEmission = 1.0;
 inline constexpr double kGamma = 5.0 / 3;
 
 Fields conserved(Sample const& sample);
-Fields forcing(Sample const& sample, bool coupled, double* tauSource = nullptr);
+Fields forcing(Sample const& sample, bool coupled, double* tauSource = nullptr,
+    double radiationScale = 1 / getOptions().clight_rsla);
 
 class ImplicitExchange {
     double mu_;

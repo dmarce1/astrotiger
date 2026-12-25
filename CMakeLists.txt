@@ -59,12 +59,18 @@ endif()
 # ------------------------------------------------------------------------------
 # SOURCES
 # ------------------------------------------------------------------------------
+set(ASTROTIGER_M2_LATITUDES 64 CACHE STRING "Even Gauss-Legendre order for gray M2 (2N azimuths)")
+set_source_files_properties(src/m2_closure.cpp PROPERTIES
+  COMPILE_DEFINITIONS ASTROTIGER_M2_LATITUDES=${ASTROTIGER_M2_LATITUDES})
+
 set(astrotiger_src
   src/main.cpp
   src/problems.cpp
   src/hydro_run.cpp
   src/gravity_run.cpp
   src/radiation_run.cpp
+  src/m2_closure.cpp
+  src/m2_transport.cpp
   src/gaussian_pulse.cpp
   src/constants.cpp
   src/options.cpp
@@ -98,6 +104,8 @@ set(astrotiger_header
    include/opacities.hpp
    include/options.hpp
    include/radiation.hpp
+   include/m2_closure.hpp
+   include/m2_transport.hpp
    include/radiation_state.hpp
    include/random.hpp
    include/real.hpp
@@ -286,8 +294,16 @@ if(BUILD_TESTING)
   problem_test(Gresho --problem=gresho --final-time=0.005)
   problem_test(Front --problem=radiation-front)
   problem_test(GaussianM1 --problem=gaussian_pulse_m1 --final-time=1)
+  problem_test(GaussianM2 --problem=gaussian_pulse_m2 --clight_rsla=2 --final-time=0.02)
+  foreach(method m1 m2)
+    problem_test(Exchange_${method} --problem=radiation_${method})
+    problem_test(Exchange_${method}_rsla --problem=radiation_${method} --clight_rsla=4)
+  endforeach()
+  problem_test(InvalidRsla --problem=radiation_front --clight_rsla=0.5)
+  set_tests_properties(Problems.InvalidRsla PROPERTIES WILL_FAIL TRUE)
   problem_test(Diffusion --problem=radiation_diffusion)
   if(ASTROTIGER_BUILD_MMS)
+    problem_test(Mms_coupled_rsla --problem=mms --mode=coupled --order=2 --gridLength=8 --clight_rsla=4)
     foreach(mode hydro radiation coupled)
       problem_test(Mms_${mode} --problem=mms --mode=${mode} --order=2 --gridLength=8)
     endforeach()
@@ -332,6 +348,10 @@ if(BUILD_TESTING)
     tests/test_hydro_problems.cpp
     tests/test_gaussian_pulse.cpp
     tests/test_radiation_problems.cpp
+    tests/test_m2_closure.cpp
+    tests/test_radiation_transport.cpp
+    src/m2_closure.cpp
+    src/m2_transport.cpp
     src/gaussian_pulse.cpp
     tests/test_subgrid.cpp
     tests/test_physics.cpp

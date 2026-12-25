@@ -51,6 +51,9 @@ namespace {
         {"marshak", 1, kSlab, runMarshak, "boundary-driven M1 radiation and stationary material"},
         {"gaussian_pulse", 0.2, kPulse, runGaussian, "P1 scattering with exact telegraph solution"},
         {"gaussian_pulse_m1", 0.2, kPulse, runGaussianM1, "M1 scattering with P1 comparison"},
+        {"gaussian_pulse_m2", 0.2, kSlab, runGaussianM2, "M2 scattering with P1 comparison"},
+        {"radiation_m1", 0.05, kExchange, runRadiationM1, "M1 transport and moving material exchange"},
+        {"radiation_m2", 0.05, kExchange, runRadiationM2, "M2 transport and moving material exchange"},
         {"radiation_diffusion", 0.05, kDiffusion, runDiffusion, "optically thick M1 cosine mode"},
 #ifdef ASTROTIGER_BUILD_MMS
         {"mms_hydro", 0.05, {16, 3}, runMms<mms::Mode::hydro>, "manufactured Euler solution"},

@@ -29,3 +29,22 @@ if(NOT output MATCHES "material_left=([0-9.e+-]+) material_right=([0-9.e+-]+)" O
    CMAKE_MATCH_1 LESS 3 OR CMAKE_MATCH_1 GREATER 4 OR CMAKE_MATCH_2 GREATER 1e-10)
   message(FATAL_ERROR "Marshak heating or cold boundary failed\n${output}")
 endif()
+
+# Stationary scattering and source-free transport depend on t/R. Check the
+# full profiles, including the P1 comparison and the M2 pressure moment.
+foreach(name radiation_front gaussian_pulse_m1 gaussian_pulse_m2)
+  if(name STREQUAL "radiation_front")
+    set(header "x,E,F")
+  elseif(name STREQUAL "gaussian_pulse_m1")
+    set(header "x,E,F,E_telegraph,F_telegraph")
+  else()
+    set(header "x,E,F,Pxx,E_telegraph,F_telegraph")
+  endif()
+  run_profile(${name} "${header}" --problem=${name} --final-time=0.0078125)
+  file(READ "${dir}/${name}.csv" full)
+  run_profile(${name} "${header}" --problem=${name} --final-time=0.03125 --clight_rsla=4)
+  file(READ "${dir}/${name}.csv" reduced)
+  if(NOT full STREQUAL reduced)
+    message(FATAL_ERROR "Reduced-speed timing mismatch in ${name}")
+  endif()
+endforeach()

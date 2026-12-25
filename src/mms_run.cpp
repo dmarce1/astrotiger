@@ -14,6 +14,7 @@
 #include "hyper_subgrid.hpp"
 #include "imex_runge_kutta.hpp"
 #include "mms_study.hpp"
+#include "options.hpp"
 #include "radiation_state.hpp"
 #include "runge_kutta.hpp"
 
@@ -30,9 +31,11 @@ struct Sources {
     Row* tauIncrement = nullptr;
 
     using RK = ImexRungeKutta<order>;
-    // Gas receives opposite impulse and work. Only the tracer needs a separate rate.
+    // Store the physical gas impulse, work and tracer rate. Radiation receives
+    // the opposite impulse and work multiplied by chat/c (He et al. 2024, Eq. 26).
     std::vector<std::array<Row, 5>> exchangeIncrements;
     ImplicitExchange const implicitExchange;
+    double const radiationScale = 1 / getOptions().clight_rsla;
 
     struct Phase {
         double cosine, sine;
@@ -93,11 +96,12 @@ struct Sources {
 
     void applyExchange(auto& gas, auto& rad, int const stage, double const weight) const {
         if (weight != 0) {
+            double const radWeight = radiationScale * weight;
             for (int f = 0; f < 4; ++f) {
                 for (int m = 0; m < kModeSize<3, order>; ++m) {
-                    auto const correction = weight * exchangeIncrements[stage][f][m];
-                    rad[f][m] += correction;
-                    gas[f == 3 ? 4 : f][m] -= correction;
+                    auto const& delta = exchangeIncrements[stage][f][m];
+                    rad[f][m] -= radWeight * delta;
+                    gas[f == 3 ? 4 : f][m] += weight * delta;
                 }
             }
             for (int m = 0; m < kModeSize<3, order>; ++m) {
@@ -135,7 +139,7 @@ struct Sources {
                 double tauRate;
                 auto const rate = implicitExchange.stageRate(u, diagonal * dt, tau[q], tauRate);
                 for (int f = 0; f < 4; ++f) {
-                    nodes[f][q] = dt * rate[5 + f];
+                    nodes[f][q] = dt * rate[f == 3 ? 4 : f];
                 }
                 nodes[4][q] = dt * tauRate;
             }
@@ -165,7 +169,7 @@ struct Sources {
                 auto const sample = profile.evaluate({t.cosine, x.cosine, y.cosine, z.cosine},
                     {t.sine, x.sine, y.sine, z.sine});
                 auto const source = forcing(sample, mode == Mode::coupled,
-                    tauIncrement ? &tauSource[q] : nullptr);
+                    tauIncrement ? &tauSource[q] : nullptr, radiationScale);
                 for (int f = first; f < end; ++f) {
                     nodes[f][q] = source[f];
                 }
@@ -188,8 +192,8 @@ struct Sources {
             for (int f = 0; f < 4; ++f) {
                 for (int m = 0; m < kModeSize<3, order>; ++m) {
                     auto const& delta = exchangeIncrements[stage][f][m];
-                    (*increment[5 + f])[m] += delta;
-                    (*increment[f == 3 ? 4 : f])[m] -= delta;
+                    (*increment[5 + f])[m] -= radiationScale * delta;
+                    (*increment[f == 3 ? 4 : f])[m] += delta;
                 }
             }
             for (int m = 0; m < kModeSize<3, order>; ++m) {
@@ -231,12 +235,13 @@ Result evolve(Profile const& profile, Mode const mode, double const finalTime) {
             dt = std::min(dt, 0.8 * gas->beginStep());
         }
         if (rad) {
-            dt = std::min(dt, 0.8 * rad->beginStep());
+            dt = std::min(dt, 0.8 * rad->beginStep() / sources.radiationScale);
         }
         if (!(time + dt > time)) {
             throw std::runtime_error("MMS time step stalled");
         }
         auto const update = [&](double const dt) {
+            double const radDt = dt * sources.radiationScale;
             // Smooth data need no shock limiting. Both subsystems share the same stage.
             for (int s = 0; s < RK::stageCount(); ++s) {
                 if constexpr (coupled) {
@@ -245,11 +250,11 @@ Result evolve(Profile const& profile, Mode const mode, double const finalTime) {
                     }
                     sources.bind(0, gas->state(), gas->stageDerivative(dt, s));
                     constexpr double tau = kChi / width;
-                    sources.bind(5, rad->state(), rad->stageDerivative(dt, s, tau));
+                    sources.bind(5, rad->state(), rad->stageDerivative(radDt, s, tau));
                 } else if (gas) {
                     sources.bind(0, gas->state(), gas->template subStep<false>(dt, s));
                 } else {
-                    sources.bind(5, rad->state(), rad->template subStep<false>(dt, s));
+                    sources.bind(5, rad->state(), rad->template subStep<false>(radDt, s));
                 }
                 sources.add(profile, mode, s, time + RK::c(s) * dt, dt);
             }

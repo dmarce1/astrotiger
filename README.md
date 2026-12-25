@@ -62,6 +62,8 @@ files and checkpoints while retaining the printed diagnostics.
 | `marshak` | 256 | 1 | 1 | Final CSV profile including material energy |
 | `gaussian_pulse` (also `gaussian`) | 256 | 3 | 0.2 | Final CSV profile with exact P1 cell averages |
 | `gaussian_pulse_m1` | 256 | 3 | 0.2 | Final CSV profile with P1 comparison |
+| `gaussian_pulse_m2` | 256 | 1 | 0.2 | Final CSV including Pxx and P1 comparison |
+| `radiation_m1`, `radiation_m2` | 64 | 1 | 0.05 | Final CSV including pressure and gas energy and momentum |
 | `radiation_diffusion` | 16³ | 3 | 0.05 | Silo snapshots at cell optical depth 10⁴ |
 | `mms_hydro`, `mms_radiation`, `mms_coupled` | 16³ | 3 | 0.05 | Aggregate relative L2 error |
 
@@ -235,6 +237,29 @@ and falls to zero at 0.4. The radial pressure gradient balances rotation.
 
 ### Radiation profiles
 
+```sh
+./build/astrotiger --problem=radiation_m1
+./build/astrotiger --problem=radiation_m2 --clight_rsla=4
+./build/astrotiger --problem=gaussian_pulse_m2
+```
+
+The two `radiation_m*` cases perform periodic radiation transport and local
+backward Euler exchange with moving material. They hold density fixed and
+omit hydrodynamic fluxes. A 25% cosine perturbation in radiation energy
+relaxes against gas initially moving at 0.01 c, with absorption 10 and
+extinction 40 per unit length. Both runs check total energy and longitudinal
+momentum. Use `mms_coupled` for the Euler plus M1 convergence problem.
+
+Set `--clight_rsla=R` to use a reduced speed of light
+𝑐̂ = c/R. The default R = 1 uses physical c. R must be finite and at least 1.
+Following [He, Wibking & Krumholz, equation 26](https://arxiv.org/pdf/2404.08247#page=5),
+divide radiation transport and radiation source rates by R. Leave gas rates,
+opacities, optical depths and the physical ratios **β** = **v**/c and
+**H** = **F**/c unchanged. In a closed system the conserved combinations are
+`Eg + R E` and `ρv + R H/c`. In a moving medium the reduced diffusion time
+scale grows by R. Compare against full c when the diffusion and advection
+times compete. The standalone convergence and diffusion benchmarks use full c.
+
 The streaming front evolves the original slab with the M1 closure and
 no source terms. Inside `1/4 < x < 3/4`, `E = aR (5000 K)^4` and
 `F = 0.9 E` in units with c = 1. Outside, the energy is 1000 times smaller
@@ -246,10 +271,10 @@ half-isotropic bath of energy 4 (unit incident flux), and the right
 boundary receives the cold background. The outgoing hemisphere uses
 the interior M1 intensity, following [Kanno et al. §2.4](https://doi.org/10.1093/pasj/65.4.72).
 First-order HLL transport is followed by a local backward Euler update
-for `E_t = 100(e - E)`, `e_t = -E_t` and `F_t = -100 F`. The run checks
+for `R E_t = 100(e - E)`, `e_t = -R E_t` and `R F_t = -100 F`. The run checks
 the change in total energy against the time integral of the net boundary flux.
 
-Both Gaussian cases start from `E = 10^-4 + exp(-(x-0.5)^2/(2 × 0.05^2))`
+All three Gaussian cases start from `E = 10^-4 + exp(-(x-0.5)^2/(2 × 0.05^2))`
 and zero flux with pure scattering χ = 5. The [P1 equations](https://www.fernuni-hagen.de/analysis/docs/bachelorarbeit_liemert.pdf#page=22)
 use `Pxx = E/3`, giving `E_tt + χ E_t = E_xx/3`. For a cosine mode of
 wavenumber k centered on the pulse, let `a = χ/2` and `ω² = k²/3 - a²`.
@@ -258,7 +283,7 @@ The initial mode amplitude multiplies
 `exp(-at) k sin(ωt)/(3ω)` for the corresponding sine mode of flux.
 The mean energy is constant. The [reference](src/gaussian_pulse.cpp)
 averages each mode over the cell with a sinc factor. The printed norms are
-absolute L2 differences of cell averages. For nonlinear M1 these differences
+absolute L2 differences of cell averages at radiation time t/R. For M1 and M2 these differences
 also include the effect of changing closure. The M1 pulse uses the
 [whole-cell M1 limiter](#whole-cell-m1-realizability). The linear P1
 reference retains its original transport scheme.
@@ -371,6 +396,43 @@ It matches radiation pressure and normal radiation velocity across the contact.
 The solver uses HLL for separating free-streaming beams, an indeterminate
 or out-of-bounds contact speed, or cell optical depth `tau > 1`. Each SIMD
 lane makes this choice independently.
+
+## Gray M2 transport
+
+[`radiation::M2`](include/m2_closure.hpp) stores nine independent components
+`(E, Hx, Hy, Hz, Pxx, Pxy, Pxz, Pyy, Pyz)` with `Pzz = E - Pxx - Pyy`.
+The unit-speed flux along axis d consists of `H[d]`, `P[:,d]` and the five
+independent components of `Q[:,:,d]`. Use `closeM2(u)` once and reuse
+`m2Flux(u, q, d)` in all directions. This is a three-dimensional angular
+closure even in a slab.
+
+Following [Monreal & Frank, equations 14–15](https://arxiv.org/pdf/0812.3063#page=5),
+the angular energy is proportional to a positive quadratic raised to power
+−4. For the basis `m = (1,x,y,z,xx,xy,xz,yy,yz)` on the unit sphere, the
+[solver](src/m2_closure.cpp) matches the normalized moments by damped Newton
+iteration on the convex dual. It uses the same positive quadrature weights
+for the moments, the Hessian with weights `4w/(m·α)^5`, and Q. By symmetry
+and `Q_ijj = H_i` only seven third moments need angular integration.
+Antipodal pairs share work. The angular tables use linear storage in the
+latitude count, with no angular arrays per cell.
+
+The default rule has 64 Gauss–Legendre latitudes and 128 azimuths.
+`-DASTROTIGER_M2_LATITUDES=N` selects an even N with 2N azimuths for a
+whole build. A coarser rule reduces cost and can exclude more narrow beams.
+Vacuum and one or two exact beams have analytic closures. In the two-beam
+case the rank-one angular covariance fixes the chord supporting both rays.
+Other moments outside the finite angular grid's coverage or unresolved
+by Newton raise `std::domain_error`. There is no fallback to M1.
+
+[`transportM2`](include/m2_transport.hpp) advances disjoint input and output
+arrays on a periodic Cartesian grid with x contiguous. Pass the shape,
+uniform spacing and physical timestep. The unsplit first-order
+Lax–Friedrichs update combines nonnegative angular factors `1 ± n[d]`
+when `D ĉ dt/dx ≤ 1`, where D counts nonsingleton axes. Supplying χ applies
+backward Euler scattering to H and `P − E I/3` for fixed scatterers.
+For moving material leave this χ at zero and use `solveImplicitM2` below.
+The M2 spatial flux has ordinary Lax–Friedrichs numerical diffusion.
+The optically thick DG flux correction in the next section applies to M1.
 
 ## Optically thick radiation diffusion
 
@@ -522,6 +584,42 @@ iterates momentum at each trial radiation energy and safeguards Newton
 steps with a bracket. The source limits the absorbing part of the flux
 mean for streaming radiation and retries with common absorption if needed.
 
+With `B = aR T^4`, `g = β·H`, absorption κ and extinction χ, the M1
+gas energy source divided by c through second order is
+
+```text
+κ(E − B)(1 + β²/2) + (χ − 2κ)g + (κ − χ)(β² E + β·P·β).
+```
+
+The [factored four-force](include/radiation_exchange.hpp) agrees with
+[He et al., equations 3–4](https://arxiv.org/pdf/2404.08247#page=2)
+through that order. The last term participates in the leading balance in
+dynamic diffusion even when the material is nonrelativistic. With
+`P = (h − E) I + H Hᵀ/h`, the implementation groups the work with the
+drag so both vanish at `H = h β`. A boosted isotropic blackbody then
+has `E/B = (1 + β²/3)/(1 − β²)`. Tests cover that equilibrium and
+relaxation toward it with unequal means at full and reduced light speed.
+
+For M2 the [material solver](src/m2_transport.cpp) takes the first three
+angular moments of [Jiang's gray collision operator, equations 2–8](https://arxiv.org/pdf/2102.02212#page=3).
+With Lorentz factor L, `J = L²(E − 2g + β·P·β)`, `A = κB + (χ − κ)J`,
+and `D = ⟨nnᵀ/[L(1 − n·β)]³⟩/L` (uniform angular average), the radiation
+rates divided by 𝑐̂ are
+
+```text
+E    L [A   − χ(E − g)]
+H    L [A β − χ(H − P β)]
+P    L [A D − χ(P − Q·β)].
+```
+
+The cell iteration solves a monotone quartic for the heat, updates the
+five independent pressure entries and reevaluates Q. It uses momentum
+and energy conservation to eliminate the gas variables. For unequal
+means the contraction `ΔE − β·ΔH = 𝑐̂ dt κ(B − J)/L` avoids cancellation
+of stiff scattering terms. A failed closure or nonlinear solve leaves the
+input cell unchanged. The material uses a Newtonian kinetic energy and
+an ideal-gas temperature in both schemes.
+
 Pass `kappa, chi` directly for fixed coefficients, or use the
 [opacity models](include/opacities.hpp) adapted from
 [OctoTiger](https://github.com/STEllAR-GROUP/octotiger/blob/5a919c966e6a9e9f2bb7fa12b9386045d795858a/octotiger/radiation/opacities.hpp).
@@ -547,7 +645,7 @@ updated thermal residual, using the solver's separately evolved heat when
 the residual falls below `dualEnergyPressureSwitch * eg`.
 
 The exchange holds density fixed. The implicit solve tracks thermal energy
-using `Δe = -ΔEr - ΔK`, where `K` is the gas kinetic energy density. This
+using `Δe = -R ΔEr - ΔK`, where `K` is the gas kinetic energy density. This
 keeps momentum transfer from counting as heat. Higher-order IMEX stages
 evaluate `d(tau)/dt = e^(1/gamma - 1) * (S_E - v · S_m) / gamma` at the
 solved state, where `S_E` and `S_m` are the gas energy and momentum sources.

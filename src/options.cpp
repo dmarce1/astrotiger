@@ -35,6 +35,8 @@ bool processOptions(int argc, char* argv[]) {
         ("output-every", po::value<int>(&opts.outputEvery), "hydro steps between snapshots (0 for endpoints only)")
         ("configFile", po::value<std::string>(&(opts.configFile))->default_value(""),
             "configuration file")    //
+        ("clight_rsla", po::value<double>(&opts.clight_rsla)->default_value(opts.clight_rsla),
+            "radiation retardation factor c/c_hat (1 for full light speed)")
         ("dualEnergyPressureSwitch",
             po::value<double>(&opts.dualEnergyPressureSwitch)
                 ->default_value(opts.dualEnergyPressureSwitch),
@@ -71,6 +73,9 @@ bool processOptions(int argc, char* argv[]) {
         }
         po::store(po::parse_config_file(configFile, commandOptions), variableMap);
         po::notify(variableMap);
+    }
+    if (!(opts.clight_rsla >= 1 && std::isfinite(opts.clight_rsla))) {
+        throw std::invalid_argument("--clight_rsla must be finite and at least 1");
     }
     if (!(opts.dualEnergyPressureSwitch >= 0 && opts.dualEnergyUpdateSwitch >= 0 &&
             std::isfinite(opts.dualEnergyPressureSwitch) &&
