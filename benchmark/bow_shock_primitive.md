@@ -8,6 +8,9 @@ slope variables resolved the late 25³ regression and the early
 start of the comparison window doubled relative to the previous
 adaptive run.
 
+The [follow-up study](bow_shock_bounds.md) tests separate slope bounds
+for density, velocity and pressure. It uses this method as the default.
+
 ![Time histories of relative mirror RMS on a log scale for the four meshes](results/bow_shock_primitive.png)
 
 ## Symmetry
@@ -215,7 +218,7 @@ work=$(mktemp -d)
 mkdir -p "$work"/{data,smooth}
 git archive 1b83836 include benchmark/bow_shock_sensor.hpp | tar xf - -C "$work"
 git show 5c18aa0:benchmark/bow_shock_dg.cpp > "$work/adaptive.cpp"
-cp benchmark/bow_shock_dg.cpp "$work/primitive.cpp"
+git show 70473cb:benchmark/bow_shock_dg.cpp > "$work/primitive.cpp"
 cd "$work"
 export OMP_NUM_THREADS=12 OMP_PROC_BIND=true OMP_PLACES=threads
 flags="-std=gnu++23 -O3 -march=native -DNDEBUG -ffp-contract=off -fopenmp -Iinclude -Ibenchmark"

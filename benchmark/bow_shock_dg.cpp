@@ -190,10 +190,10 @@ inline void volume(Poly& m, Poly const& u, Column const& c, Layer const& l) {
 }
 // Bound the three directional half-cell variations with two one-sided
 // mean differences, then rescale all slopes together for admissibility.
-inline double minmod(double x, double dl, double dr) {
+inline double minmod(double x, double dl, double dr, double bound) {
     if (x > 0)
-        return std::max(0., std::min(x, 0.5 * std::min(dl, dr)));
-    return std::min(0., std::max(x, 0.5 * std::max(dl, dr)));
+        return std::max(0., std::min(x, bound * std::min(dl, dr)));
+    return std::min(0., std::max(x, bound * std::max(dl, dr)));
 }
 inline bool admissible(State const& u) {
     return u[3] > 0 && u[5] > 0 && u[4] > 0 &&
@@ -223,9 +223,17 @@ inline double dampingWeight(State const& mean, State const& rhs, double dt) {
     return z2 / (1 + z2);
 }
 
+struct SlopeBounds {
+    double velocity = 0.5;
+    double density = 0.5;
+    double radialPressure = 0.5;
+};
+// Empirical values for the body-fitted sphere. See bow_shock_bounds.md.
+constexpr SlopeBounds fieldBounds{2. / 3, 9. / 16, 1.};
+
 inline int limit(
     Poly& u, Column const& c, Layer const& l, std::array<int, 3> const& s, bool skipMinmod,
-    State const& rhs, double dt) {
+    State const& rhs, double dt, SlopeBounds const &bounds = {}) {
     if (!skipMinmod) {
         // Freeze the velocity at the mean so a density slope can carry its
         // momentum and kinetic energy without creating a pressure slope.
@@ -234,8 +242,13 @@ inline int limit(
             State const left = basis.decompose(u[0] - (&u)[-s[d]][0]);
             State const right = basis.decompose((&u)[s[d]][0] - u[0]);
             State slope = basis.decompose(u[d + 1]);
-            for (int f = 0; f < 6; ++f)
-                slope[f] = minmod(slope[f], left[f], right[f]);
+            for (int f = 0; f < 3; ++f)
+                slope[f] = minmod(slope[f], left[f], right[f], bounds.velocity);
+            slope[3] = minmod(slope[3], left[3], right[3], bounds.density);
+            // Only the radial pressure slope gets the wider shock bound.
+            double const pressure = d == 2 ? bounds.radialPressure : 0.5;
+            slope[4] = minmod(slope[4], left[4], right[4], pressure);
+            slope[5] = minmod(slope[5], left[5], right[5], 0.5);
             u[d + 1] = basis.recompose(slope);
         }
     }
@@ -325,6 +338,34 @@ void checkCorners() {
             center[3] != State{})
             throw std::runtime_error("incorrect translating contact slopes");
 
+        center[1] = {};
+        center[1][3] = 0.5;
+        if (limit(center, Column{}, Layer{}, {1, 0, 0}, false, State{}, 0.25, fieldBounds) ||
+            center[0] != contact || center[1] != (9. / 8) * rate ||
+            center[2] != State{} || center[3] != State{})
+            throw std::runtime_error("incorrect field-limited contact slopes");
+
+        // At rest the primitive velocity and thermal increments are
+        // just the momentum and energy increments. Exercise both signs.
+        for (int axis : {0, 1, 2}) {
+            cells = {};
+            center[0] = original[0];
+            State step;
+            step[0] = step[4] = step[5] = sign / 8;
+            cells[0][0] = center[0] - step;
+            cells[2][0] = center[0] + step;
+            center[axis + 1] = 2 * step;
+            std::array<int, 3> strides{};
+            strides[axis] = 1;
+            State expected;
+            expected[0] = step[0] * (2. / 3);
+            expected[4] = step[4] * (axis == 2 ? 1. : 0.5);
+            expected[5] = step[5] * 0.5;
+            if (limit(center, Column{}, Layer{}, strides, false, State{}, 0.25, fieldBounds) ||
+                center[0] != original[0] || center[axis + 1] != expected)
+                throw std::runtime_error("incorrect primitive slope bounds");
+        }
+
         // Straddle an old 16-bit grid boundary with nearly reflected states.
         double const bound = std::sqrt(1 - bowPressureSwitch(getOptions()));
         Poly v{};
@@ -358,6 +399,7 @@ class Solver {
     std::array<int, 3> stride;
     double dr, dt, noise;
     bool test, unlimited;
+    SlopeBounds bounds;
     std::vector<Column> col;
     std::vector<Layer> layer;
     Grid u, stage, rhs;
@@ -521,7 +563,8 @@ class Solver {
                         int const x = row * w + k;
                         std::array<int, 3> const s{i == 1 || i == n ? 0 : w * w,
                             j == 1 || j == n ? 0 : w, k == 1 || k == n ? 0 : 1};
-                        count += limit(out[x], col[row], layer[k], s, unlimited, rhs[x][0], dt);
+                        count += limit(
+                            out[x], col[row], layer[k], s, unlimited, rhs[x][0], dt, bounds);
                     }
                 }
         }
@@ -588,7 +631,7 @@ class Solver {
     }
 
 public:
-    Solver(int size, int rate, double amplitude, bool smooth, bool raw)
+    Solver(int size, int rate, double amplitude, bool smooth, bool raw, SlopeBounds limits)
       : n(size)
       , w(n + 2)
       , stride{w * w, w, 1}
@@ -597,6 +640,7 @@ public:
       , noise(amplitude)
       , test(smooth)
       , unlimited(raw)
+      , bounds(limits)
       , col(w * w)
       , layer(w)
       , u(w * w * w)
@@ -669,8 +713,11 @@ int main(int argc, char** argv) {
         checkCorners();
         return 0;
     }
+    bool const byField = argc > 1 && std::string(argv[argc - 1]) == "--field-bounds";
+    if (byField)
+        --argc;
     if (argc < 6 || argc > 7) {
-        std::cerr << "Usage: dg N flow_times amplitude prefix steps_per_N [wave|limited]\n"
+        std::cerr << "Usage: dg N flow_times amplitude prefix steps_per_N [bow|wave|limited] [--field-bounds]\n"
                      "       dg --check-corners\n";
         return 1;
     }
@@ -680,5 +727,6 @@ int main(int argc, char** argv) {
     if (n < 9 || n % 2 == 0 || n > 511 || rate < 4 || rate % 4 || !(duration > 0) ||
         (mode != "wave" && mode != "limited" && mode != "bow"))
         return 1;
-    Solver(n, rate, std::stod(argv[3]), mode != "bow", mode == "wave").run(duration, argv[4]);
+    Solver(n, rate, std::stod(argv[3]), mode != "bow", mode == "wave",
+        byField ? fieldBounds : SlopeBounds{}).run(duration, argv[4]);
 }
