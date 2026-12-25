@@ -482,7 +482,7 @@ public:
             if constexpr (!useLimiter) {
                 checkMeans(np1State_);
             }
-            synchronizeTau<useLimiter>(stageStates_.back());
+            synchronizeTau(stageStates_.back());
         }
         enforceRealizability();
         if constexpr (kMHD) {
@@ -784,7 +784,6 @@ private:
     // A three-point maximum along each axis includes all 3^D neighbors.
     // At physical faces use only the in-domain energies.
     // The last stage is spent, so its mean rows can hold the intermediate maxima.
-    template <bool useLimiter>
     void synchronizeTau(Subgrid& scratch) {
         auto const* energy = &np1State_.getEnergy()[0];
         for (int d = 0; d < kDimensionCount; ++d) {
@@ -816,8 +815,9 @@ private:
                 return;
             }
             dgAnalyzeInPlace<V, kDimensionCount, kModeCount, kSolverQuadrature, degree>(tau);
-            if constexpr (useLimiter && kModeVolume > 1) {
-                // Only tau changed. Limit the projected polynomial about its new mean.
+            if constexpr (kModeVolume > 1) {
+                // Projection can make tau negative at a pressure-recovery node
+                // even when smooth transport bypasses slope limiting.
                 V const theta = State<V>::positiveTheta(tau[0], bernsteinMinimum(tau));
                 for (int m = 1; m < kModeVolume; ++m) {
                     tau[m] *= theta;
