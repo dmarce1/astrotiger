@@ -4,6 +4,7 @@
 #include <fstream>
 #include <iostream>
 #include <stacktrace>
+#include <stdexcept>
 
 #include <fenv.h>
 #include <signal.h>
@@ -31,6 +32,10 @@ void toFile(std::string const& content, std::filesystem::path const& filePath) {
         throw std::runtime_error("Failed to open file: " + filePath.string());
     }
     ofs << content;
+    ofs.close();
+    if (!ofs) {
+        throw std::runtime_error("Failed to write file: " + filePath.string());
+    }
 }
 
 #ifndef NDEBUG
