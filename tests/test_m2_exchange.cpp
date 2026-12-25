@@ -1,4 +1,5 @@
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <numbers>
 #include <stdexcept>
@@ -25,12 +26,19 @@ TEST(M2Exchange, StationaryGasWithTinyDensityKeepsPositiveHeat) {
         return M2State<double, 1>({e, 0, 0, 0, e / 3, 0, 0, e / 3, 0});
     });
     problems::M2Exchange<2, 1> exchange;
-    exchange.initialize(width, {0, 0, 0, rho / 8});
-    EXPECT_THROW(exchange.advance(grid, .01, rho, 1, {0, 1, 1}, gammaGas, 0),
-        std::invalid_argument);
-    EXPECT_NO_THROW(exchange.advance(grid, .01, rho, 1, {0, 1, 1}, gammaGas, 1));
-    EXPECT_NEAR(grid.state()[0][0].sum() / (width * e), 1., 1e-14);
-    EXPECT_NEAR(exchange.gas[3][0].sum() / (width * rho / 8), 1., 1e-14);
+    for (double const energy : {rho / 8, 0x1p300}) {
+        SCOPED_TRACE(energy);
+        exchange.initialize(width, {0, 0, 0, energy});
+        EXPECT_THROW(exchange.advance(grid, .01, rho, 1, {0, 1, 1}, gammaGas, 0),
+            std::invalid_argument);
+        EXPECT_THROW(exchange.advance(grid, .01, 0, 1, {0, 1, 1}, gammaGas, 1),
+            std::invalid_argument);
+        std::feclearexcept(FE_ALL_EXCEPT);
+        EXPECT_NO_THROW(exchange.advance(grid, .01, rho, 1, {0, 1, 1}, gammaGas, 1));
+        EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_DIVBYZERO | FE_INVALID), 0);
+        EXPECT_NEAR(grid.state()[0][0].sum() / (width * e), 1., 1e-14);
+        EXPECT_NEAR(exchange.gas[3][0].sum() / (width * energy), 1., 1e-14);
+    }
 }
 
 TEST(M2Exchange, PositivePredictorMarginSurvivesWithoutExchange) {
