@@ -52,6 +52,7 @@ struct HyperSubgrid {
     static constexpr int kModeCount = modeCount;
 
 private:
+    static constexpr bool kSRHD = requires { requires State<Type>::kSRHD; };
     static constexpr bool kM1 = requires { requires State<Type>::kM1; };
     static constexpr bool kShockControl = kDimensionCount > 1 &&
         std::is_same_v<State<Type>, EulerStateHLLC<Type, kDimensionCount>>;
@@ -81,7 +82,8 @@ private:
 
     struct InvalidMean : std::runtime_error {
         InvalidMean()
-          : std::runtime_error(kM1 ? "Unrealizable M1 cell average" :
+          : std::runtime_error(kSRHD ? "Inadmissible SRHD cell average" :
+                               kM1 ? "Unrealizable M1 cell average" :
                                     "Hydro requires positive cell averages of density, energy and tau") {}
     };
 
@@ -269,9 +271,7 @@ public:
         // Stage into the existing step buffer so a failed read leaves the solution intact.
         auto const step = checkpoint::transfer<false, dimensionCount, interiorWidth, modeCount,
             kSolverQuadrature, degree>(filename, cellWidth_, nState_, State<Type>::getFieldNames());
-        if constexpr (kM1) {
-            limitRadiation(nState_);
-        }
+        enforceRealizability(nState_);
         np1State_.swap(nState_);
         return step;
     }
@@ -310,14 +310,24 @@ public:
         forEachSimd<Type>(kInterior, [&]<typename V>(auto const& point) {
             size_t const i = kInterior.flatten(point);
             auto const nodes = volumeNodes<V>(readModes<V>(np1State_, i));
-#pragma GCC unroll 3
-            for (int dim = 0; dim < kDimensionCount; ++dim) {
-                V speed(kZero);
-                constexpr int kSpeedNodes = kModeCount == 1 ? 1 : kNodeVolume;
-                for (int node = 0; node < kSpeedNodes; ++node) {
-                    auto const speeds = nodeState(nodes, node).eigenvalues(dim);
-                    speed = max(speed, max(abs(speeds.lower()), abs(speeds.upper())));
+            constexpr int kSpeedNodes = kModeCount == 1 ? 1 : kNodeVolume;
+            std::array<V, kDimensionCount> speeds{};
+            for (int node = 0; node < kSpeedNodes; ++node) {
+                auto const state = nodeState(nodes, node);
+                auto const accumulate = [&](auto const &...gas) {
+                    for (int dim = 0; dim < kDimensionCount; ++dim) {
+                        auto const waves = state.eigenvalues(dim, gas...);
+                        speeds[dim] = max(speeds[dim], max(abs(waves.lower()), abs(waves.upper())));
+                    }
+                };
+                if constexpr (kSRHD) {
+                    accumulate(state.primitive());
+                } else {
+                    accumulate();
                 }
+            }
+            for (int dim = 0; dim < kDimensionCount; ++dim) {
+                V const speed = speeds[dim];
                 if constexpr (std::experimental::is_simd_v<V>) {
                     maximum[dim] = std::max(maximum[dim], hmax(speed));
                 } else {
@@ -378,11 +388,9 @@ public:
         }
     }
 
-    // M1 needs this even when smooth transport bypasses the slope limiter.
+    // Physical constraints apply even when smooth transport bypasses slope limiting.
     void enforceRealizability() {
-        if constexpr (kM1) {
-            limitRadiation(np1State_);
-        }
+        enforceRealizability(np1State_);
     }
 
     // beginStep() saved a common start state for every participating grid.
@@ -489,15 +497,15 @@ private:
                     PressureLimiter::checkMean(mean);
                 }
             });
-        } else if constexpr (kM1) {
+        } else if constexpr (kM1 || kSRHD) {
             forEachSimd<Type>(kInterior, [&]<typename V>(auto const &point) {
-                radiationMean<V>(np1State_, kInterior.flatten(point));
+                checkedMean<V>(np1State_, kInterior.flatten(point));
             });
         }
     }
 
     template <typename V>
-    static State<V> radiationMean(Subgrid const &grid, size_t i) {
+    static State<V> checkedMean(Subgrid const &grid, size_t i) {
         State<V> mean;
         for (int f = 0; f < kFieldCount; ++f) {
             mean[f] = cell_simd::load<V>(grid[f][0], i);
@@ -508,6 +516,48 @@ private:
         return mean;
     }
 
+    static void enforceRealizability(Subgrid &grid) {
+        if constexpr (kM1) {
+            limitRadiation(grid);
+        } else if constexpr (kSRHD) {
+            limitSRHD(grid);
+        }
+    }
+
+    // Matched Bernstein controls bound the entire polynomial. Use a common
+    // factor for S, D and E-D. Neither a fieldwise minimum nor a density
+    // floor alone constrains relativistic momentum.
+    static void limitSRHD(Subgrid &grid) {
+        forEachSimd<Type>(kInterior, [&]<typename V>(auto const &point) {
+            using std::min;
+            using std::experimental::all_of;
+            size_t const i = kInterior.flatten(point);
+            auto const mean = checkedMean<V>(grid, i);
+            if constexpr (kModeVolume > 1) {
+                V theta(kOne);
+                bool interior = true;
+                dg_detail::visitValues<V, kDimensionCount, kModeCount, degree,
+                    dg_detail::Basis<kModeCount>::bernstein, kFieldCount>(
+                    [&](int f, int m) {
+                        return m == 0 ? mean[f] : cell_simd::load<V>(grid[f][m], i);
+                    },
+                    [&](auto const &slice) {
+                        State<V> control;
+                        for (int f = 0; f < kFieldCount; ++f) {
+                            control[f] = slice[f][0];
+                        }
+                        if (!all_of(control.interior(mean))) {
+                            interior = false;
+                            theta = min(theta, findPositivityPreservingTheta(mean, control));
+                        }
+                    });
+                if (!interior) {
+                    scaleAndCheckNodes(grid, i, theta);
+                }
+            }
+        });
+    }
+
     // The M1 cone is convex. Compare energy and the full flux vector at
     // matching Bernstein indices, then use one factor for every field.
     static void limitRadiation(Subgrid &grid) {
@@ -515,7 +565,7 @@ private:
             using std::experimental::all_of;
             using std::experimental::where;
             size_t const i = kInterior.flatten(point);
-            auto const mean = radiationMean<V>(grid, i);
+            auto const mean = checkedMean<V>(grid, i);
             if constexpr (kModeVolume > 1) {
                 auto const read = [&](int f, int m) {
                     return m == 0 ? mean[f] : cell_simd::load<V>(grid[f][m], i);
@@ -524,9 +574,7 @@ private:
                 if (bound.interior) {
                     return;
                 }
-                // Near a beam the two transforms can round in different directions.
-                // Recheck the scaled controls and transport nodes. Keep the mean
-                // in any lane that still fails either check.
+                // Recheck scaled M1 controls near a beam.
                 V theta = bound.theta;
                 if (!all_of(theta == V(kOne))) {
                     V const factor = theta;
@@ -536,27 +584,36 @@ private:
                             where(!control.realizable(), theta) = V(kZero);
                         });
                 }
-                auto const scaled = [&](int field) {
-                    auto modes = cell_simd::load<V>(grid[field], i);
-                    for (int m = 1; m < kModeVolume; ++m) {
-                        modes[m] *= theta;
-                    }
-                    return modes;
-                };
-                auto const nodes = volumeNodes<V>(scaled);
-                for (int q = 0; q < kNodeVolume; ++q) {
-                    where(!nodeState(nodes, q).realizable(), theta) = V(kZero);
-                }
-                if (all_of(theta == V(kOne))) {
-                    return;
-                }
-                for (auto &field : grid) {
-                    for (int m = 1; m < kModeVolume; ++m) {
-                        cell_simd::store(field[m], i, theta * cell_simd::load<V>(field[m], i));
-                    }
-                }
+                scaleAndCheckNodes(grid, i, theta);
             }
         });
+    }
+
+    // The two transforms can round in different directions near the cone.
+    // Retain just the mean in lanes that still fail at a flux node.
+    template <typename V>
+    static void scaleAndCheckNodes(Subgrid &grid, size_t i, V theta) {
+        using std::experimental::all_of;
+        using std::experimental::where;
+        auto const scaled = [&](int field) {
+            auto modes = cell_simd::load<V>(grid[field], i);
+            for (int m = 1; m < kModeVolume; ++m) {
+                modes[m] *= theta;
+            }
+            return modes;
+        };
+        auto const nodes = volumeNodes<V>(scaled);
+        for (int q = 0; q < kNodeVolume; ++q) {
+            where(!nodeState(nodes, q).realizable(), theta) = V(kZero);
+        }
+        if (all_of(theta == V(kOne))) {
+            return;
+        }
+        for (auto &field : grid) {
+            for (int m = 1; m < kModeVolume; ++m) {
+                cell_simd::store(field[m], i, theta * cell_simd::load<V>(field[m], i));
+            }
+        }
     }
 
     template <typename V, size_t count>
@@ -614,7 +671,11 @@ private:
     }
 
     void limit(Subgrid& alpha) {
-        checkMeans();
+        // The componentwise SRHD limiter does not use a mean eigensystem.
+        // Its mean is checked once, immediately afterwards in limitSRHD.
+        if constexpr (!kSRHD) {
+            checkMeans();
+        }
         if constexpr (kModeVolume > 1) {
             for (auto& field : alpha) {
                 for (int mode = 1; mode < kModeVolume; ++mode) {
@@ -668,11 +729,17 @@ private:
         size_t stride) const {
         using std::max;
         using std::experimental::where;
-        State<V> mean;
-        for (int field = 0; field < kFieldCount; ++field) {
-            mean[field] = cell_simd::load<V>(np1State_[field][0], i);
-        }
-        auto const system = mean.eigenSystem(dim);
+        auto const system = [&] {
+            if constexpr (kSRHD) {
+                return typename State<V>::ComponentBasis{};
+            } else {
+                State<V> mean;
+                for (int field = 0; field < kFieldCount; ++field) {
+                    mean[field] = cell_simd::load<V>(np1State_[field][0], i);
+                }
+                return mean.eigenSystem(dim);
+            }
+        }();
         for (int low = 0; low < kLowerModes; ++low) {
             auto const [high, factor] = ModeTable::pairs[dim][low];
             State<V> slope, original;
@@ -772,11 +839,25 @@ private:
             }
         }
         if constexpr (kModeCount > 1) {
+            // Reuse the nonlinear SRHD pressure solve across all directions.
+            std::array<V, kSRHD ? kNodeVolume : 0> pressure;
+            if constexpr (kSRHD) {
+                for (int q = 0; q < kNodeVolume; ++q) {
+                    pressure[q] = nodeState(nodes, q).getPressure();
+                }
+            }
 #pragma GCC unroll 3
             for (int dim = 0; dim < kDimensionCount; ++dim) {
                 State<std::array<V, kNodeVolume>> flux;
                 for (int node = 0; node < kNodeVolume; ++node) {
-                    auto const f = nodeState(nodes, node).flux(dim);
+                    auto const state = nodeState(nodes, node);
+                    auto const f = [&] {
+                        if constexpr (kSRHD) {
+                            return state.flux(dim, pressure[node]);
+                        } else {
+                            return state.flux(dim);
+                        }
+                    }();
                     for (int field = 0; field < kFieldCount; ++field) {
                         flux[field][node] = f[field];
                     }

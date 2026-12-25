@@ -105,6 +105,8 @@ set(astrotiger_header
    include/runge_kutta.hpp
    include/silo_output.hpp
    include/simd.hpp
+   include/srhd_problems.hpp
+   include/srhd_state.hpp
    include/sod_shock_tube.hpp
    include/symbolic.hpp
    include/transverse_shocks.hpp
@@ -284,6 +286,19 @@ if(BUILD_TESTING)
   problem_test(Sedov --problem=sedov)
   problem_test(KelvinHelmholtz --problem=kelvin-helmholtz --final-time=0.005)
   problem_test(Gresho --problem=gresho --final-time=0.005)
+  problem_test(SrhdSod --mode=srhd --final-time=0.005)
+  set_tests_properties(Problems.SrhdSod PROPERTIES PASS_REGULAR_EXPRESSION "mode=srhd")
+  problem_test(SrhdBlast --problem=blast --mode=srhd --fluidGamma=1.3333333333333333 --final-time=0.01)
+  problem_test(SrhdShear --problem=kelvin-helmholtz --mode=srhd --final-time=0.005)
+  problem_test(SrhdGresho --problem=gresho --mode=srhd --final-time=0.005)
+  problem_test(SrhdInvalidGamma --mode=srhd --fluidGamma=2.1)
+  problem_test(SrhdInvalidProblem --mode=srhd --problem=radiation-front)
+  problem_test(InvalidHydroMode --problem=sod --mode=unknown)
+  set_tests_properties(Problems.SrhdInvalidGamma Problems.SrhdInvalidProblem
+    Problems.InvalidHydroMode PROPERTIES WILL_FAIL TRUE)
+  add_test(NAME Problems.SrhdRestart COMMAND ${CMAKE_COMMAND}
+    -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_srhd.cmake)
+  set_tests_properties(Problems.SrhdRestart PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   problem_test(Front --problem=radiation-front)
   problem_test(GaussianM1 --problem=gaussian_pulse_m1 --final-time=1)
   problem_test(Diffusion --problem=radiation_diffusion)
@@ -330,6 +345,7 @@ if(BUILD_TESTING)
     tests/test_indices.cpp
     tests/test_grid.cpp
     tests/test_hydro_problems.cpp
+    tests/test_srhd.cpp
     tests/test_gaussian_pulse.cpp
     tests/test_radiation_problems.cpp
     src/gaussian_pulse.cpp

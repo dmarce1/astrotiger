@@ -24,7 +24,7 @@ struct Options {
     std::string configFile;             // Optional input file path.
     double dualEnergyPressureSwitch = 0.001;    // Pressure recovery threshold.
     double dualEnergyUpdateSwitch = 0.1;        // Entropy synchronization threshold.
-    double fluidGamma;                  // Gas adiabatic index.
+    double fluidGamma = 5.0 / 3.0;      // SRHD ideal-gas adiabatic index.
     double gridScale;                   // Domain length in code units.
     double totalMass;                   // Mass in code units.
     int gridLength;                     // Cells along each axis.
