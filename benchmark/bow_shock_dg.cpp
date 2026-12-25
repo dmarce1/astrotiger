@@ -199,6 +199,10 @@ inline bool admissible(State const& u) {
     return u[3] > 0 && u[5] > 0 && u[4] > 0 &&
         u.energyResidual(1 / u[3]) > bowPressureSwitch(getOptions()) * u[4];
 }
+// Coarse slope increments can turn a tiny reflection error into a flux jump.
+constexpr int cornerBisections = 36;
+constexpr double cornerIncrement = 1. / (1ULL << cornerBisections);
+
 inline int limit(
     Poly& u, Column const& c, Layer const& l, std::array<int, 3> const& s, bool skipMinmod) {
     if (!skipMinmod)
@@ -225,7 +229,7 @@ inline int limit(
                     // Use the same bisection interval for every corner. Reusing theta
                     // as the upper bound makes the result depend on the lane order.
                     double low = 0, high = 1;
-                    for (int j = 0; j < 16; ++j) {
+                    for (int j = 0; j < cornerBisections; ++j) {
                         double const t = 0.5 * (low + high);
                         if (admissible(u[0] + t * diff))
                             low = t;
@@ -235,10 +239,14 @@ inline int limit(
                     theta = std::min(theta, low);
                 }
     }
-    if (theta < 1)
-        for (int d = 1; d < 4; ++d)
-            u[d] = theta * u[d];
-    return theta < 1;
+    if (theta == 1)
+        return 0;
+    // Reconstructing scaled slopes rounds differently from the line search.
+    // Leave one increment inside the admissible interval.
+    theta = std::max(0., theta - cornerIncrement);
+    for (int d = 1; d < 4; ++d)
+        u[d] = theta * u[d];
+    return 1;
 }
 
 // Reflect a tracer profile with two failing corners. The strict bounds on
@@ -252,11 +260,24 @@ void checkCorners() {
         u[3][5] = 1;
         auto const original = u;
         limit(u, Column{}, Layer{}, {}, true);
-        // The largest admissible point on the 16-step bisection grid.
-        constexpr double scale = 32767. / 65536;
+        // One increment for the strict bound and one for reconstruction.
+        constexpr double scale = 0.5 - 2 * cornerIncrement;
         for (int m = 0; m < 4; ++m)
             if (u[m] != (m == 0 ? 1. : scale) * original[m])
                 throw std::runtime_error("incorrect reflected corner bound");
+
+        // Straddle an old 16-bit grid boundary with nearly reflected states.
+        double const bound = std::sqrt(1 - bowPressureSwitch(getOptions()));
+        Poly v{};
+        v[0][3] = v[0][5] = 1;
+        v[0][4] = 0.5;
+        v[0][0] = bound - 0.5 + sign * 0x1p-32;
+        v[1][0] = sign;
+        auto const mean = v[0];
+        limit(v, Column{}, Layer{}, {}, true);
+        State const corner = v[0] + sign * v[1];
+        if (v[0] != mean || !admissible(corner) || bound - corner[0] > 0x1p-33)
+            throw std::runtime_error("incorrect near-threshold thermal corner");
     }
 }
 

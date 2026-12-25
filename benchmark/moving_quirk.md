@@ -144,6 +144,10 @@ revised run had a brief late increase from 1.44e−12 at t = 26 to
 at the endpoint is larger than the 2.76× reduction in the largest sample
 over the entire second half.
 
+The [every-step follow-up](bow_shock_corner.md) traced this burst to
+the P1 corner limiter and refined its slope scale. The historical run
+above used the 16-bisection driver from `85827f0`.
+
 The [final field checks](results/moving_quirk_fields.csv) independently
 reproduced the mirror error. A symmetric density spike could pass that
 test, so I also compared axial density near 1.12 R with its four neighbors.
@@ -181,7 +185,8 @@ for cfl in 0.30 0.35 0.40 0.45 0.50; do
     "$work/build/moving_quirk" "$cfl"
 done
 flags="-O3 -DNDEBUG -ffp-contract=off -Iinclude"
-g++-13 -std=gnu++23 -march=native -fopenmp $flags benchmark/bow_shock_dg.cpp -o "$work/bow"
+git archive 85827f0 include benchmark/bow_shock_dg.cpp benchmark/bow_shock_sensor.hpp | tar xf - -C "$work"
+g++-13 -std=gnu++23 -march=native -fopenmp -I"$work/include" $flags "$work/benchmark/bow_shock_dg.cpp" -o "$work/bow"
 "$work/bow" --check-corners
 OMP_NUM_THREADS=16 OMP_PROC_BIND=true OMP_PLACES=cores "$work/bow" 61 32 1e-6 "$work/p1" 4
 g++-13 -std=c++23 -march=x86-64-v3 $flags benchmark/bow_shock.cpp -o "$work/fv"
