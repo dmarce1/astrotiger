@@ -1,6 +1,7 @@
 #include <array>
 #include <cfenv>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 #include <stdexcept>
 
@@ -84,10 +85,16 @@ TEST(MixedFrame, PureScatteringSkipsOverflowingThermalEmission) {
     EXPECT_EQ(photons, (Gas{0, 0, 0, 3}));
     M2 const u{3, 0, 0, 0, 1, 0, 0, 1};
     radiation::M3 const v{3, 0, 0, 0, 1, 0, 0, 1};
+    auto const check = [](auto const& rate) {
+        for (std::size_t i = 0; i < rate.size(); ++i) {
+            // Fused evaluation of E * (1/3) - P retains the rounding of 1/3.
+            double const tolerance = i == 4 || i == 7 ? std::numeric_limits<double>::epsilon() : 0;
+            EXPECT_NEAR(rate[i], 0., tolerance) << i;
+        }
+    };
     for (double dt : {0., 1.}) {
-        EXPECT_EQ(radiation::m2StageRate(u, gas, 1, 1, {0, 1, 1}, kGamma, dt, 1, false), M2{});
-        EXPECT_EQ(radiation::m3StageRate(v, gas, 1, 1, {0, 1, 1}, kGamma, dt, 1, false),
-            radiation::M3{});
+        check(radiation::m2StageRate(u, gas, 1, 1, {0, 1, 1}, kGamma, dt, 1, false));
+        check(radiation::m3StageRate(v, gas, 1, 1, {0, 1, 1}, kGamma, dt, 1, false));
     }
 }
 
