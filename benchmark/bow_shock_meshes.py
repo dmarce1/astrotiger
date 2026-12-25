@@ -133,7 +133,7 @@ def distances(a, n, b, m):
 
 
 def windows(n, end, h):
-    left = 4*n*(7 if end == 16 else 16)
+    left = 4*n*{16: 7, 32: 16, 40: 32}[end]
     right = 4*n*end
     rms = h["mirror_rms"]
     steps = range(left+1, right+1)
@@ -190,9 +190,9 @@ def traces(n, a, b):
         yield dict(n=n, step=i, time=i/(4*n), guarded=a[i], damped=b[i])
 
 
-def waves(work):
+def waves(work, solvers=SOLVERS):
     rows = []
-    for solver in SOLVERS:
+    for solver in solvers:
         for mode in ("wave", "limited", "uniform"):
             previous = None
             for n in ((11,) if mode == "uniform" else SIZES):
