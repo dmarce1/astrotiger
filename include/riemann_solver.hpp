@@ -5,3 +5,5 @@ enum class RiemannSolver : int {
     hll,    // Two-wave Harten–Lax–van Leer flux.
     hllc    // HLL with a resolved contact wave.
 };
+
+inline constexpr RiemannSolver kDefaultSrhdSolver = RiemannSolver::hllc;

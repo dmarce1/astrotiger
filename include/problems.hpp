@@ -31,7 +31,7 @@ struct Run {
     std::string const& restart;
     int checkpointInterval;
     bool srhd = false;
-    RiemannSolver srhdSolver = RiemannSolver::hll;
+    RiemannSolver srhdSolver = kDefaultSrhdSolver;
 };
 
 void list();

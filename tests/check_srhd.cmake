@@ -13,13 +13,14 @@ set(cmd "${driver}" --hpx:threads=1 --hpx:bind=none)
 execute_process(COMMAND ${cmd} --run.configFile=run.ini --checkpoint.interval=1
   WORKING_DIRECTORY "${dir}" OUTPUT_VARIABLE log RESULT_VARIABLE status)
 if(NOT status EQUAL 0 OR NOT log MATCHES "mode=srhd hydro[.]gamma=1[.]4 " OR
+    NOT log MATCHES "hydro[.]srhdSolver=hllc" OR
     NOT log MATCHES "steps=1 " OR NOT EXISTS "${dir}/srhd_sod.1.silo")
   message(FATAL_ERROR "SRHD config or output failed\n${log}")
 endif()
 set(resume --output.enabled=false --checkpoint.restart=srhd_sod.1.chk.h5 --run.finalTime=0.0002)
 execute_process(COMMAND ${cmd} --run.configFile=run.ini ${resume}
   WORKING_DIRECTORY "${dir}" OUTPUT_VARIABLE log RESULT_VARIABLE status)
-if(NOT status EQUAL 0 OR NOT log MATCHES "steps=2 ")
+if(NOT status EQUAL 0 OR NOT log MATCHES "hydro[.]srhdSolver=hllc" OR NOT log MATCHES "steps=2 ")
   message(FATAL_ERROR "SRHD restart failed\n${log}")
 endif()
 foreach(mismatch --run.mode=newtonian --hydro.gamma=1.5)
@@ -31,9 +32,9 @@ foreach(mismatch --run.mode=newtonian --hydro.gamma=1.5)
 endforeach()
 
 # The checkpoint stores the conserved fields, independent of solver choice.
-file(APPEND "${dir}/run.ini" "srhdSolver=hllc\n")
+file(APPEND "${dir}/run.ini" "srhdSolver=hll\n")
 execute_process(COMMAND ${cmd} --run.configFile=run.ini ${resume}
   WORKING_DIRECTORY "${dir}" OUTPUT_VARIABLE log RESULT_VARIABLE status)
-if(NOT status EQUAL 0 OR NOT log MATCHES "hydro[.]srhdSolver=hllc" OR NOT log MATCHES "steps=2 ")
-  message(FATAL_ERROR "SRHD HLL to HLLC restart failed\n${log}")
+if(NOT status EQUAL 0 OR NOT log MATCHES "hydro[.]srhdSolver=hll[\r\n]" OR NOT log MATCHES "steps=2 ")
+  message(FATAL_ERROR "SRHD HLLC to HLL restart failed\n${log}")
 endif()

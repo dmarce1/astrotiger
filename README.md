@@ -317,7 +317,7 @@ with c = 1 and 1 < `--hydro.gamma` ≤ 2 (default 5/3). Gravity, radiation
 exchange and the Newtonian dual-energy switches do not enter this mode.
 
 ```sh
-./build/astrotiger --run.problem=sod --run.mode=srhd --hydro.srhdSolver=hllc --output.enabled=false
+./build/astrotiger --run.problem=sod --run.mode=srhd --output.enabled=false
 ./build/astrotiger --run.problem=sedov --run.mode=srhd --hydro.gamma=1.3333333333333333
 ./build/astrotiger --run.problem=kelvin_helmholtz --run.mode=srhd --output.interval=25
 ```
@@ -333,9 +333,9 @@ precision of the stored energy and momentum. This model has no auxiliary
 entropy tracer or pressure floor. It requires strictly positive pressure
 and rest density.
 
-The SRHD flux defaults to two-wave HLL (`--hydro.srhdSolver=hll`).
-Set `--hydro.srhdSolver=hllc` to resolve the contact wave, including jumps
-in density and tangential velocity. Both solvers recover p with
+SRHD defaults to HLLC, which resolves the contact wave, including jumps
+in density and tangential velocity. Set `--hydro.srhdSolver=hll` to use
+the two-wave HLL flux. Both solvers recover p with
 [Cai, Qiu and Wu's NR-II method, Algorithm 2.3](https://arxiv.org/pdf/2305.14805#page=16)
 and use [Mignone and Bodo's multidimensional acoustic bounds, equations 21–24](https://arxiv.org/pdf/astro-ph/0506414#page=4).
 Their relativistic HLLC construction matches pressure and normal velocity
@@ -425,8 +425,8 @@ SRHD uses `srhd_<problem>` for snapshots and checkpoints. The conserved
 fields are `S_x`, `S_y`, `D` and `E_minus_D`. Resume with the same
 `--run.mode=srhd` and `--hydro.gamma`. The reader checks the `fluid_gamma`
 attribute and validates the relativistic state before accepting the restart.
-HLL and HLLC share a checkpoint format. Select `--hydro.srhdSolver=hllc`
-again on restart to continue with HLLC.
+HLL and HLLC share a checkpoint format. Restarts also default to HLLC.
+Set `--hydro.srhdSolver=hll` on restart to continue an HLL run with HLL.
 Use `--checkpoint.interval=0` to disable checkpoint writes. For example,
 run the following commands in a directory reserved for this simulation.
 

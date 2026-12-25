@@ -45,26 +45,27 @@ TEST(SRHD, BoostedGasHasRelativisticFluxAndTransverseAcoustics) {
 }
 
 TEST(SRHD, HlleUsesBothAcousticBoundsAndUpwindsSupersonicFlow) {
-    auto const left = Gas::fromPrimitive(1, {0, 0}, 1);
-    auto const right = Gas::fromPrimitive(0.125, {0, 0}, 0.1);
+    using State = SRHDStateHLL<double, 2>;
+    auto const left = State::fromPrimitive(1, {0, 0}, 1);
+    auto const right = State::fromPrimitive(0.125, {0, 0}, 0.1);
     double const speed = std::sqrt(10.0 / 21.0);
     auto const f = solveRiemannProblem(left, right, 0);
     EXPECT_NEAR(f.getDensity(), 0.5 * speed * 0.875, 1e-14);
     EXPECT_NEAR(f.getMomentum(0), 0.55, 1e-14);
     EXPECT_NEAR(f.getEnergy(), 0.5 * speed * 1.35, 1e-14);
     for (double const v : {-0.9, 0.9}) {
-        auto const a = Gas::fromPrimitive(1, {0.1, v}, 0.1);
-        auto const b = Gas::fromPrimitive(2, {-0.1, v}, 0.2);
+        auto const a = State::fromPrimitive(1, {0.1, v}, 0.1);
+        auto const b = State::fromPrimitive(2, {-0.1, v}, 0.2);
         auto const flux = solveRiemannProblem(a, b, 1);
         auto const expected = (v > 0 ? a : b).flux(1);
-        for (int field = 0; field < Gas::fieldCount(); ++field) {
+        for (int field = 0; field < State::fieldCount(); ++field) {
             EXPECT_NEAR(flux[field], expected[field], 1e-13);
         }
     }
 }
 
 TEST(SRHD, HllcResolvesDensityAndTangentialJumps) {
-    using State = SRHDStateHLLC<double, 3>;
+    using State = SRHDState<double, 3>;
     for (int dim = 0; dim < 3; ++dim) {
         for (double const speed : {-0.2, 0.0, 0.2}) {
             std::array<double, 3> vl{0.1, -0.35, 0.5}, vr{-0.7, 0.4, 0.25};
@@ -311,7 +312,7 @@ TEST(SRHD, PeriodicDgConservesContactAndResolvesSod) {
     params.cfg = {"hpx.os_threads=1", "hpx.stacks.small_size=1048576"};
     auto const run = [](int, char **) {
         checkAdvectedContact();
-        checkRelativisticSod<SRHDState>();
+        checkRelativisticSod<SRHDStateHLL>();
         checkRelativisticSod<SRHDStateHLLC>();
         return hpx::local::finalize();
     };
