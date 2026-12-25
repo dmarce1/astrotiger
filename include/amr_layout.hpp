@@ -475,15 +475,14 @@ namespace layout_detail {
 }    // namespace layout_detail
 
 // tags[l] identifies level-l cells to replace with level-(l+1) cells.
-// Patch mode clusters buffered four-cell tiles. Octree mode splits entire
+// Patch mode clusters buffered tiles (four cells by default). Octree mode splits entire
 // fixed-size blocks (a quadtree in 2D) without merging adjacent leaves.
 template <int D = 2>
 std::vector<PatchBox<D>> makeLayout(int width, std::vector<std::vector<PointD<D>>> tags,
     LayoutMode mode = LayoutMode::patch, int blockSize = 4) {
     static_assert(D == 2 || D == 3);
-    constexpr int kTile = 4;
     constexpr int kMaxWidth = 32768;
-    int const tileSize = mode == LayoutMode::octree ? blockSize : kTile;
+    int const tileSize = blockSize;
     if (width <= 0 || tileSize < 2 || tileSize % 2 || width % tileSize ||
         tags.size() >= std::numeric_limits<int>::digits || width > (kMaxWidth >> tags.size())) {
         throw std::invalid_argument("Invalid AMR base width, block size or finest resolution");
@@ -510,19 +509,19 @@ std::vector<PatchBox<D>> makeLayout(int width, std::vector<std::vector<PointD<D>
         for (auto const& child : cuts[level + 1]) {
             PointD<D> lo, hi;
             for (int d = 0; d < D; ++d) {
-                lo[d] = child.lowerBound(d) / (2 * kTile);
-                hi[d] = (child.upperBound(d) + 2 * kTile - 1) / (2 * kTile);
+                lo[d] = child.lowerBound(d) / (2 * tileSize);
+                hi[d] = (child.upperBound(d) + 2 * tileSize - 1) / (2 * tileSize);
             }
             forEach(Region<D>(lo, hi), [&](auto const& tile) { tiles.push_back(tile); });
         }
-        int const tileWidth = (width << level) / kTile;
+        int const tileWidth = (width << level) / tileSize;
         layout_detail::bufferTiles<D>(tiles, tileWidth);
         cuts[level] = cluster(Region<D>(tileWidth), std::move(tiles), 0.70);
         for (auto& cut : cuts[level]) {
             PointD<D> lo, hi;
             for (int d = 0; d < D; ++d) {
-                lo[d] = kTile * cut.lowerBound(d);
-                hi[d] = kTile * cut.upperBound(d);
+                lo[d] = tileSize * cut.lowerBound(d);
+                hi[d] = tileSize * cut.upperBound(d);
             }
             cut = {lo, hi};
         }

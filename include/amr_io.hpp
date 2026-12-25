@@ -59,7 +59,7 @@ void output(
     check(DBAddOption(options.get(), DBOPT_DTIME, &time));
 
     auto const directory = [](size_t p) { return "/patch" + std::to_string(p); };
-    auto const names = EulerStateHLLC<double, D>::getFieldNames();
+    auto const names = Hierarchy::State::getFieldNames();
     constexpr int modes = kModeSize<D, Hierarchy::order>;
     auto const variables = [&](auto&& write) {
         for (size_t f = 0; f < names.size(); ++f) {
@@ -171,7 +171,7 @@ namespace detail {
     checkpoint::Step checkpointTransfer(Hierarchy& mesh, std::string const& filename,
         checkpoint::Step step, std::optional<double> finalTime = std::nullopt) {
         constexpr int D = Hierarchy::dimensions;
-        using State = EulerStateHLLC<double, D>;
+        using State = typename Hierarchy::State;
         output_detail::PendingOutput pending(writing ? filename + ".tmp" : filename);
         auto const& path = pending.path;
         try {
@@ -226,9 +226,17 @@ namespace detail {
             require("order", Hierarchy::order);
             require("quadrature", int(Quadrature::gaussLobatto));
             require("degree", int(Degree::total));
-            require("gamma", State::kGamma);
-            require("pressure_switch", getOptions().hydro.dualEnergy.pressureSwitch);
-            require("update_switch", getOptions().hydro.dualEnergy.updateSwitch);
+            if constexpr (requires { requires State::kSRHD; }) {
+                require("srhd", 1);
+                require("gamma", State::adiabaticIndex());
+            } else {
+                if (!writing && file.attrExists("srhd")) {
+                    throw std::runtime_error("Incompatible SRHD checkpoint in " + path);
+                }
+                require("gamma", State::kGamma);
+                require("pressure_switch", getOptions().hydro.dualEnergy.pressureSwitch);
+                require("update_switch", getOptions().hydro.dualEnergy.updateSwitch);
+            }
             require("amr_threshold", getOptions().amr.threshold);
             require("regrid_interval", getOptions().amr.regridInterval);
             step.cycle = attribute("cycle", step.cycle);
@@ -356,9 +364,9 @@ namespace detail {
                     if constexpr (!writing) {
                         for (size_t i = 0; i < slab[1]; ++i) {
                             State mean;
-                            mean.setDensity(fields.getDensity()[0][i]);
-                            mean.setEnergy(fields.getEnergy()[0][i]);
-                            mean.setTau(fields.getTau()[0][i]);
+                            for (int f = 0; f < State::fieldCount(); ++f) {
+                                mean[f] = fields[f][0][i];
+                            }
                             if (!mean.sanityCheck()) {
                                 throw std::runtime_error("Invalid AMR cell average in " + path);
                             }

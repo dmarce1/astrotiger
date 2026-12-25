@@ -19,7 +19,7 @@ namespace amr {
 
 enum class TimeStepping { synchronized, subcycle };
 
-template <typename Integrator, int D = 2>
+template <typename Integrator, int D = 2, template <typename, int> class Model = EulerStateHLLC>
 class HydroImpl {
     static_assert(D == 2 || D == 3);
     using Point = PointD<D>;
@@ -30,7 +30,11 @@ public:
     static constexpr int dimensions = D;
     static constexpr int order = problems::kHydro.order;
     using RK = RungeKutta<double, order>::type;
-    using Grid = HyperSubgrid<double, D, 0, order, Integrator, EulerStateHLLC>;
+    using State = Model<double, D>;
+    static constexpr bool isSrhd = requires { requires State::kSRHD; };
+    static_assert(!isSrhd || (D == 2 && std::is_same_v<Integrator, RK>));
+    using Grid = HyperSubgrid<double, D, 0, order, Integrator, Model, Degree::total, void,
+        TransverseShocks<D>, PeriodicDomain, !isSrhd>;
     using Fields = Grid::Subgrid;
     using Initial =
         std::function<typename Grid::template State<double>(std::array<double, D> const&)>;
@@ -108,7 +112,7 @@ private:
     Fields padded(int patch, Stage stage) const;
     auto& limiterStorage(int patch, int stage);
     void limit(int scratch, Stage stage, bool check = true);
-    void synchronizeTau(int patch, Stage stage);
+    void synchronizeTau(int patch, Stage stage) requires(!isSrhd);
     FaceFlux solve(Interface const& face, Prediction coarse, Prediction fine) const
         requires(!kAder);
     FaceFlux aderFlux(Interface const& face, int timeHalf) const

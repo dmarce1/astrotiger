@@ -40,7 +40,7 @@ inline V minmod(V const& a, V const& b) {
 }
 
 namespace amr {
-template <typename, int>
+template <typename, int, template <typename, int> class>
 class HydroImpl;
 }
 
@@ -68,7 +68,7 @@ template <typename Scalar, int dimensionCount, int interiorWidth, int modeCount,
     typename ShockControl = TransverseShocks<dimensionCount>, typename Domain = PeriodicDomain,
     bool useMomentLimiter = interiorWidth == 0 || std::is_same_v<Integrator, Ader>>
 struct HyperSubgrid : private SubgridShape<dimensionCount, interiorWidth> {
-    template <typename, int>
+    template <typename, int, template <typename, int> class>
     friend class amr::HydroImpl;
     [[no_unique_address]] Domain domain;
     using Type = Scalar;
@@ -83,12 +83,13 @@ private:
     static constexpr bool kAder = std::is_same_v<Integrator, Ader>;
     static_assert(!useMomentLimiter || requires { typename State<Type>::PrimitiveJumps; },
         "The hierarchical moment limiter requires Euler hydrodynamics");
-    static_assert(!(kAder || interiorWidth == 0) || useMomentLimiter);
     static_assert(!useMomentLimiter || std::is_same_v<Domain, PeriodicDomain>,
         "The moment limiter needs periodic neighbors or AMR-supplied ghost cells");
     static constexpr bool kComponentBasis = requires { typename State<Type>::ComponentBasis; };
     static constexpr bool kHelmholtz = requires { requires State<Type>::kHelmholtz; };
     static constexpr bool kSRHD = requires { requires State<Type>::kSRHD; };
+    static_assert(!kAder || useMomentLimiter);
+    static_assert(interiorWidth != 0 || useMomentLimiter || kSRHD);
     static constexpr bool kMHD = requires { requires State<Type>::kMHD; };
     static constexpr bool kGray = requires { State<Type>::kMomentOrder; };
     static constexpr bool kSource = requires(Domain d) { d.work; };
@@ -1204,11 +1205,7 @@ private:
                 checkMeans(np1State_);
             }
             if constexpr (kModeVolume > 1) {
-                for (auto& field : alpha) {
-                    for (int mode = 1; mode < kModeVolume; ++mode) {
-                        field[mode] = kZero;
-                    }
-                }
+                clearLimiterSums(alpha);
                 // Keep all neighbors unchanged until every direction has contributed.
                 for (int dim = 0; dim < kDimensionCount; ++dim) {
                     auto const padded = paddedModes(dim, kLowerModes);
@@ -1222,6 +1219,14 @@ private:
             }
         }
         applySums(alpha);
+    }
+
+    static void clearLimiterSums(auto& alpha) {
+        for (auto& field : alpha) {
+            for (int mode = 1; mode < kModeVolume; ++mode) {
+                field[mode] = kZero;
+            }
+        }
     }
 
     // Across a patch hierarchy all directions must read the same stage snapshot.
@@ -1249,9 +1254,21 @@ private:
                 // Patch ghosts have already been transferred to this cell scale.
                 auto const padded = pad();
                 auto const layout = interior.pad(1);
-                forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
-                    limitHydro<V>(alpha, padded, layout, point);
-                });
+                if constexpr (useMomentLimiter) {
+                    forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
+                        limitHydro<V>(alpha, padded, layout, point);
+                    });
+                } else {
+                    // SRHD uses the same component limiter as a uniform periodic grid.
+                    clearLimiterSums(alpha);
+                    for (int dim = 0; dim < kDimensionCount; ++dim) {
+                        size_t const stride = layout.strides()[dim];
+                        forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
+                            limitDirection<V>(alpha, padded, dim, interior.flatten(point),
+                                layout.flatten(point), stride);
+                        });
+                    }
+                }
             }
         }
     }
@@ -1387,7 +1404,30 @@ private:
     }
 
     template <typename V>
-    static V positiveScale(State<V> const& mean, Modes<V> const& modes) {
+    static V positiveScale(State<V> const& mean, Modes<V> const& modes) requires(kSRHD) {
+        // Regridding and coarse-fine predictors need the full momentum cone.
+        using std::min;
+        if (!mean.sanityCheck()) {
+            throw InvalidMean();
+        }
+        V theta(kOne);
+        dg_detail::visitValues<V, kDimensionCount, kModeCount, degree,
+            dg_detail::Basis<kModeCount>::bernstein, kFieldCount>(
+            [&](int f, int m) { return modes[f][m]; },
+            [&](auto const& slice) {
+                State<V> control;
+                for (int f = 0; f < kFieldCount; ++f) {
+                    control[f] = slice[f][0];
+                }
+                if (!std::experimental::all_of(control.interior(mean))) {
+                    theta = min(theta, findPositivityPreservingTheta(mean, control));
+                }
+            });
+        return theta;
+    }
+
+    template <typename V>
+    static V positiveScale(State<V> const& mean, Modes<V> const& modes) requires(!kSRHD) {
         State<V> lower;
         lower.setDensity(bernsteinMinimum(modes.getDensity()));
         lower.setEnergy(bernsteinMinimum(modes.getEnergy()));
