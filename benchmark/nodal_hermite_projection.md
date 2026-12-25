@@ -1,5 +1,9 @@
 # Reciprocal Hermite projection on both quadrature phases
 
+The [first- and third-derivative update](nodal_hermite_odd.md) uses this
+two-phase projection as its baseline. The results below describe the original
+two-phase coefficients.
+
 The independent James modes `jet1`, `jet2` and `jet3` now use the two
 gravity centers of each cubic LGL element together. On the smooth sphere,
 this reduced peak force error in all nine comparisons. Degree two gave
