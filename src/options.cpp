@@ -106,6 +106,9 @@ bool processOptions(int argc, char* argv[]) {
             throw std::invalid_argument("Cannot open configuration file " + path);
         }
         po::store(po::parse_config_file(file, settings), values);
+        if (file.bad()) {
+            throw std::invalid_argument("Cannot read configuration file " + path);
+        }
     }
     po::notify(values);
 

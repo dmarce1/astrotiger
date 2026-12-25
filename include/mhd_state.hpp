@@ -13,6 +13,7 @@
 
 #include "container_arithmetic.hpp"
 #include "eigenvalues.hpp"
+#include "hydro_scaling.hpp"
 #include "options.hpp"
 #include "riemann_solver.hpp"
 
@@ -97,7 +98,8 @@ struct MHDState : std::array<T, 9> {
         return getDensity() * (2 * getEnergy() - magneticSquared()) - momentumSquared();
     }
     auto realizable() const {
-        return getDensity() > 0 && margin() > 0;
+        return getDensity() > 0 &&
+            hydro_detail::withSafeScale(*this, [](auto const& u, T) { return u.margin() > 0; });
     }
     bool sanityCheck() const {
         return std::experimental::all_of(realizable());
@@ -105,7 +107,9 @@ struct MHDState : std::array<T, 9> {
     auto interior(MHDState const &mean) const {
         Scalar const eps = std::sqrt(std::numeric_limits<Scalar>::epsilon());
         return getDensity() > eps * mean.getDensity() &&
-            margin() > (2 * eps) * getDensity() * getEnergy();
+            hydro_detail::withSafeScale(*this, [eps](auto const& u, T) {
+                return u.margin() > (2 * eps) * u.getDensity() * u.getEnergy();
+            });
     }
 
     // The admissible set is convex. Bisect only troubled controls, preserving
@@ -129,7 +133,9 @@ struct MHDState : std::array<T, 9> {
     }
 
     T getPressure() const {
-        return ((adiabaticIndex() - 1) * Scalar(0.5)) * margin() / getDensity();
+        return hydro_detail::withSafeScale(*this, [](auto const& u, T factor) {
+            return ((adiabaticIndex() - 1) * Scalar(0.5)) * u.margin() / u.getDensity() / factor;
+        });
     }
     Primitive primitive() const {
         if (!sanityCheck()) {
@@ -155,9 +161,27 @@ struct MHDState : std::array<T, 9> {
         T const bt2 = getMagnetic((dim + 2) % 3);
         T const bt2sum = bt1 * bt1 + bt2 * bt2;
         T const b2 = bt2sum + getMagnetic(dim) * getMagnetic(dim);
-        T const disc = (a - b2) * (a - b2) + 4 * a * bt2sum;
+        auto const fastPressure = [](T a, T b2, T bt2sum) {
+            using std::sqrt;
+            T const disc = (a - b2) * (a - b2) + 4 * a * bt2sum;
+            return Scalar(0.5) * (a + b2 + sqrt(disc));
+        };
+        // The fast pressure is homogeneous of degree one. Scale before
+        // squaring only when the discriminant could overflow or underflow.
+        using std::max;
+        using std::experimental::all_of;
+        using std::experimental::where;
+        T scale = max(a, b2);
+        T pressureFast;
+        if (all_of(scale >= std::sqrt(std::numeric_limits<Scalar>::min()) &&
+                scale <= std::sqrt(std::numeric_limits<Scalar>::max()) / 4)) {
+            pressureFast = fastPressure(a, b2, bt2sum);
+        } else {
+            where(scale == 0, scale) = 1;
+            pressureFast = scale * fastPressure(a / scale, b2 / scale, bt2sum / scale);
+        }
         T const invRho = 1 / getDensity();
-        T const fast = sqrt(Scalar(0.5) * (a + b2 + sqrt(disc)) * invRho);
+        T const fast = sqrt(pressureFast * invRho);
         T const v = getMomentum(dim) * invRho;
         return {v - fast, v, v + fast};
     }

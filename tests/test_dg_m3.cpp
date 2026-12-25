@@ -212,7 +212,23 @@ TEST(DgM3, WeaklyScatteredBeamReportsInsufficientAngularResolution) {
     HyperSubgrid<double, 1, 4, 1, ImexTransport<1>, M3State> grid;
     grid.initialize([](auto const&) { return M3State<double, 1>({1, 1, 0, 0, 1, 0, 0, 0, 0, 1}); });
     problems::Scattering<1, 1, 3> transport;
+    auto const initial = grid.state();
     EXPECT_THROW(transport.advance(grid, 0.01, 1.e-6, 0, 1), std::domain_error);
+    for (int f = 0; f < 16; ++f) {
+        EXPECT_TRUE((grid.state()[f][0] == initial[f][0]).min()) << f;
+    }
+}
+
+TEST(DgM3, UnresolvedObliqueGridMeanStopsRetries) {
+    // Weak isotropic scattering of an x beam leaves too little Pzz for
+    // the multidimensional angular grid. Halving dt only reduces Pzz.
+    constexpr double s = 1 / (1 + 1.e-8);
+    M3 const u{1, s, 0, 0, s + (1 - s) / 3, 0, 0, (1 - s) / 3, 0, s};
+    EXPECT_FALSE(radiation::m3Realizable(u, false));
+    EXPECT_THROW(radiation::m3Realizable(u, false, radiation::M3Check::mean), std::domain_error);
+    M3 invalid = u;
+    invalid[4] = 0;
+    EXPECT_FALSE(radiation::m3Realizable(invalid, false, radiation::M3Check::mean));
 }
 
 TEST(DgM3, ExchangeRetriesAColdGasPredictor) {

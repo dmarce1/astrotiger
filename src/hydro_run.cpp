@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "checkpoint.hpp"
 #include "euler_state.hpp"
 #ifdef ASTROTIGER_HELMHOLTZ
 #include "helmholtz_state.hpp"
@@ -30,12 +31,9 @@ static void evolveHydro(Run const &run, std::string const &base, auto initialize
     int step = 0;
     double time = 0;
     if (!run.restart.empty()) {
-        auto const saved = grid.readCheckpoint(run.restart);
+        auto const saved = grid.readCheckpoint(run.restart, run.finalTime);
         time = saved.time;
         step = saved.cycle;
-        if (time > run.finalTime) {
-            throw std::invalid_argument("Checkpoint time exceeds requested final time");
-        }
     } else {
         initialize(grid);
         grid.applyLimiter();
@@ -55,9 +53,9 @@ static void evolveHydro(Run const &run, std::string const &base, auto initialize
         grid.output(base, step, time, !run.restart.empty());
     }
     while (time < run.finalTime) {
+        step = checkpoint::nextCycle(step);
         double const dt = grid.advanceHydro(time, run.finalTime);
         time += dt;
-        ++step;
         if (run.output) {
             if (run.checkpointInterval > 0 &&
                 (step % run.checkpointInterval == 0 || time >= run.finalTime)) {

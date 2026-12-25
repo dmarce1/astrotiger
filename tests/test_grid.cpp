@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -244,6 +245,30 @@ TEST(GridOutput, VisitIndexIsRelativeAndDropsReplayedFrames) {
     EXPECT_THROW(grid.readCheckpoint(files.base + ".1.silo"), std::runtime_error);
 }
 
+TEST(GridOutput, FailedFrameReplacementPreservesPreviousSnapshot) {
+    GridFiles files;
+    Grid<double, 2, 1> grid;
+    grid.output(files.base, 1, .25);
+    auto const contents = [](std::string const& path) {
+        std::ifstream file(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    auto const path = files.base + ".1.silo";
+    auto const frame = contents(path);
+    auto const series = contents(files.base + ".visit");
+    ASSERT_FALSE(frame.empty());
+    // Missing names fail after the mesh and the first field have been written.
+    EXPECT_THROW((visualization::writeSilo<2, 2>(files.base, 1, .5, 1., grid.state(), {"sx"})),
+        std::out_of_range);
+    EXPECT_TRUE(contents(path) == frame);
+    EXPECT_EQ(contents(files.base + ".visit"), series);
+    EXPECT_FALSE(std::filesystem::exists(path + ".tmp"));
+    std::ofstream(path + ".tmp") << "occupied";
+    EXPECT_THROW(grid.output(files.base, 1, .5), std::runtime_error);
+    EXPECT_EQ(contents(path + ".tmp"), "occupied");
+    EXPECT_TRUE(contents(path) == frame);
+}
+
 TEST(GridOutput, InvalidHydroMeansDoNotReplaceTheLiveState) {
     GridFiles files;
     auto const path = files.base + ".chk.h5";
@@ -258,6 +283,38 @@ TEST(GridOutput, InvalidHydroMeansDoNotReplaceTheLiveState) {
     auto const tau = grid.state().getTau()[0];
     EXPECT_THROW(grid.readCheckpoint(path), std::runtime_error);
     EXPECT_TRUE((grid.state().getTau()[0] == tau).min());
+}
+
+TEST(GridOutput, HydroRestartChecksFluxNodesBeforeReplacingTheLiveState) {
+    GridFiles files;
+    auto const path = files.base + ".chk.h5";
+    Grid<double, 2, 2> grid;
+    grid.initialize([](auto const&) { return EulerStateHLLC<double, 2>(1.); });
+    grid.writeCheckpoint(path, 2, .25);
+    {
+        H5::H5File file(path, H5F_ACC_RDWR);
+        auto const rho = file.openDataSet("rho");
+        std::array<double, 12> values{1., 1., 1., 1., 1.};
+        rho.write(values.data(), H5::PredType::NATIVE_DOUBLE);
+    }
+    // The mean is positive but rho = 1 + xi vanishes on one face.
+    auto const original = grid.state().getDensity()[1];
+    EXPECT_THROW(grid.readCheckpoint(path, .5), std::runtime_error);
+    EXPECT_TRUE((grid.state().getDensity()[1] == original).min());
+}
+
+TEST(GridOutput, CycleLimitAllowsFinalSnapshotButPreventsOverflow) {
+    GridFiles files;
+    auto const path = files.base + ".chk.h5";
+    Grid<double, 2, 1> grid;
+    grid.initialize([](auto const&) { return EulerStateHLLC<double, 2>(1.); });
+    constexpr int last = std::numeric_limits<int>::max();
+    grid.writeCheckpoint(path, last, .25);
+    EXPECT_EQ(grid.readCheckpoint(path, .25).cycle, last);
+    EXPECT_THROW(grid.readCheckpoint(path, .5), std::overflow_error);
+    EXPECT_THROW(grid.readCheckpoint(path, .125), std::invalid_argument);
+    EXPECT_EQ(checkpoint::nextCycle(last - 1), last);
+    EXPECT_THROW(checkpoint::nextCycle(last), std::overflow_error);
 }
 
 TEST(GridOutput, RejectsNonfiniteMomentumAndHigherModesBeforeReplacingState) {
