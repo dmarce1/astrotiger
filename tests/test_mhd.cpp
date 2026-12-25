@@ -61,6 +61,16 @@ TEST(MHD, ThermalPressureAndSpeedsAreIndependentOfEnergyUnits) {
     }
 }
 
+TEST(MHD, PressureScalingRetainsDiluteGasWhenOnlyTheSpeedFits) {
+    using State = MHDState<float, 1>;
+    constexpr float density = 0x1p-90f, pressure = 0x1p60f;
+    auto const gas = State::fromPrimitive(density, {}, pressure, {});
+    ASSERT_TRUE(gas.sanityCheck());
+    EXPECT_FLOAT_EQ(gas.getPressure(), pressure);
+    float const speed = std::sqrt(State::adiabaticIndex()) * 0x1p75f;
+    EXPECT_FLOAT_EQ(gas.eigenvalues(0).upper(), speed);
+}
+
 TEST(MHD, MagnetosonicSpeedsRemainFiniteAtExtremePressures) {
     using State = MHDState<float, 1>;
     for (float const p : {0x1p-84f, 0x1p66f}) {
