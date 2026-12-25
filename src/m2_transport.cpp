@@ -321,12 +321,8 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
                 }
             }
             if (tau) {
-                double const energy = (*updatedGas)[3];
-                double const residual = energy - 0.5 * gasUnit * b2;
-                *tau = std::pow(residual >= getOptions().hydro.dualEnergy.pressureSwitch * energy ?
-                        residual :
-                        heat * gasUnit,
-                    1 / gamma);
+                *tau = radiationUpdatedTau((*updatedGas)[3], 0.5 * gasUnit * b2,
+                    heat * gasUnit, gamma);
             }
             return iteration;
         }

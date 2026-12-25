@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -72,6 +73,28 @@ TEST(Grid, ChildrenAppendOneBitPerAxisAtEachLevel) {
             }
         }
     }
+}
+
+TEST(Grid, RefinementPreservesTheRootBit) {
+    auto const check = []<int D>() {
+        constexpr int depth = 63 / D;
+        for (int side : {-1, 1}) {
+            AmrLocationId<D> cell;
+            Child<D> const child(side < 0 ? 0 : Child<D>::count() - 1);
+            for (int i = 0; i < depth; ++i) {
+                cell = cell.getChild(child);
+            }
+            EXPECT_EQ(cell.level(), depth);
+            for (int d = 0; d < D; ++d) {
+                EXPECT_TRUE(cell.isOuterBound(Face<D>(d, side)));
+                EXPECT_FALSE(cell.isOuterBound(Face<D>(d, -side)));
+            }
+            EXPECT_THROW(cell.getChild(child), std::overflow_error);
+        }
+    };
+    check.operator()<1>();
+    check.operator()<2>();
+    check.operator()<3>();
 }
 
 struct GridFiles {
@@ -235,6 +258,33 @@ TEST(GridOutput, InvalidHydroMeansDoNotReplaceTheLiveState) {
     auto const tau = grid.state().getTau()[0];
     EXPECT_THROW(grid.readCheckpoint(path), std::runtime_error);
     EXPECT_TRUE((grid.state().getTau()[0] == tau).min());
+}
+
+TEST(GridOutput, RejectsNonfiniteMomentumAndHigherModesBeforeReplacingState) {
+    GridFiles files;
+    auto const path = files.base + ".chk.h5";
+    Grid<double, 2, 2> grid;
+    grid.initialize(initSodShockTube<double, 2>);
+    auto const check = [&](char const* field, int index, double value) {
+        grid.writeCheckpoint(path, 2, 0.25);
+        {
+            H5::H5File file(path, H5F_ACC_RDWR);
+            auto const data = file.openDataSet(field);
+            std::array<double, 12> values;
+            data.read(values.data(), H5::PredType::NATIVE_DOUBLE);
+            values[index] = value;
+            data.write(values.data(), H5::PredType::NATIVE_DOUBLE);
+        }
+        auto const original = grid.state();
+        EXPECT_THROW(grid.readCheckpoint(path), std::runtime_error);
+        for (size_t f = 0; f < original.size(); ++f) {
+            for (size_t m = 0; m < original[f].size(); ++m) {
+                EXPECT_TRUE((grid.state()[f][m] == original[f][m]).min());
+            }
+        }
+    };
+    check("s_x", 0, std::numeric_limits<double>::quiet_NaN());
+    check("eg", 11, std::numeric_limits<double>::infinity());
 }
 
 TEST(GridOutput, RejectsIncompatibleCheckpointsWithoutChangingState) {

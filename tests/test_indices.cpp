@@ -2,6 +2,7 @@
 #include <array>
 #include <cstddef>
 #include <experimental/simd>
+#include <limits>
 #include <stdexcept>
 #include <type_traits>
 #include <valarray>
@@ -10,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include "box.hpp"
+#include "container_arithmetic.hpp"
 #include "matrix.hpp"
 #include "simd.hpp"
 #include "util.hpp"
@@ -46,6 +48,28 @@ TEST(Box, ReverseCubicDataExchangesFirstAndLastAxes) {
     std::array<int, 8> output{};
     kBox.copyWithReversedAxes(input.begin(), input.end(), output.begin());
     EXPECT_EQ(output, (std::array<int, 8>{0, 4, 2, 6, 1, 5, 3, 7}));
+}
+
+TEST(Util, BinomialCoefficientsAvoidIntermediateOverflow) {
+    static_assert(binco(1.5, 1.0) == 1.5);
+    static_assert(binco(18, 9) == 48620);
+    EXPECT_THROW(binco(34, 17), std::overflow_error);
+    EXPECT_EQ(binco(33, 16), 1166803110);
+    EXPECT_EQ(binco(33, 32), 33);
+    EXPECT_EQ(binco(1, 2), 0);
+}
+
+TEST(Util, NegativeExponentsAvoidOverflow) {
+    EXPECT_EQ(ipow(2.0, -1024), 0x1p-1024);
+    EXPECT_EQ(ipow(1.0, std::numeric_limits<int>::min()), 1);
+}
+
+TEST(Util, ScalarOperandCanBeAnArrayEntry) {
+    std::array values{2., 4., 6.};
+    values /= values[0];
+    EXPECT_EQ(values, (std::array{1., 2., 3.}));
+    values *= values[1];
+    EXPECT_EQ(values, (std::array{2., 4., 6.}));
 }
 
 TEST(Util, FactorialIncludesZeroAndPositiveArguments) {

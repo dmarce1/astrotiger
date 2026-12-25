@@ -53,7 +53,15 @@ bool processOptions(int argc, char* argv[]) {
 
     po::options_description physics("Physics");
     physics.add_options()    //
-        ("hydro.gamma", withDefault(opts.hydro.gamma), "SRHD gas adiabatic index (1 < gamma <= 2)")
+        ("hydro.eos", withDefault(opts.hydro.eos), "Newtonian equation of state (ideal or helmholtz)")
+        ("hydro.abar", withDefault(opts.hydro.abar), "Helmholtz mean ion mass number")
+        ("hydro.zbar", withDefault(opts.hydro.zbar), "Helmholtz mean ion charge")
+        ("hydro.densityUnit", po::value(&opts.hydro.densityUnit),
+            "Helmholtz density unit in g/cm^3 (1e5, Sedov 1e-4)")
+        ("hydro.velocityUnit", withDefault(opts.hydro.velocityUnit),
+            "Helmholtz velocity unit in cm/s")
+        ("hydro.gamma", withDefault(opts.hydro.gamma),
+            "gas adiabatic index, SRHD (1 < gamma <= 2) or MHD (gamma > 1, Brio-Wu default 2)")
         ("hydro.srhdSolver", po::value<std::string>(),
             "SRHD Riemann solver, hllc (default) or hll")
         ("hydro.dualEnergy.pressureSwitch", withDefault(opts.hydro.dualEnergy.pressureSwitch),
@@ -69,10 +77,11 @@ bool processOptions(int argc, char* argv[]) {
     output.add_options()    //
         ("output.enabled", withDefault(opts.output.enabled), "write solution files and checkpoints")
         ("output.interval", po::value(&opts.output.interval),
-            "hydro steps between snapshots (Sod 1, others 0 for endpoints only)")
-        ("checkpoint.restart", po::value(&opts.checkpoint.restart), "resume hydro from an HDF5 file")
+            "hydro/MHD steps between snapshots (Sod 1, others 0 for endpoints only)")
+        ("checkpoint.restart", po::value(&opts.checkpoint.restart),
+            "resume hydro/MHD from an HDF5 file")
         ("checkpoint.interval", withDefault(opts.checkpoint.interval),
-            "checkpoint hydro every N steps and at completion (0 disables checkpoints)");
+            "checkpoint hydro/MHD every N steps and at completion (0 disables checkpoints)");
 
     po::options_description settings;
     settings.add(run).add(grid).add(physics).add(output);
@@ -99,6 +108,25 @@ bool processOptions(int argc, char* argv[]) {
 
     if (!(opts.radiation.clightRsla >= 1 && std::isfinite(opts.radiation.clightRsla))) {
         throw std::invalid_argument("--radiation.clightRsla must be finite and at least 1");
+    }
+    auto const &hydro = opts.hydro;
+    if (hydro.eos == "helmholtz") {
+        if (!values.count("hydro.densityUnit") &&
+            (opts.run.problem == "sedov" || opts.run.problem == "blast")) {
+            // The standard cold blast pressure lies below the dense electron pressure.
+            opts.hydro.densityUnit = 1e-4;
+        }
+        if (!(hydro.zbar > 0 && hydro.zbar <= hydro.abar && std::isfinite(hydro.abar))) {
+            throw std::invalid_argument("Helmholtz requires finite 0 < hydro.zbar <= hydro.abar");
+        }
+        double const energyUnit = hydro.velocityUnit * hydro.velocityUnit;
+        double const pressureUnit = hydro.densityUnit * energyUnit;
+        if (!(hydro.velocityUnit > 0 && std::isnormal(energyUnit) &&
+                pressureUnit > 0 && std::isnormal(pressureUnit))) {
+            throw std::invalid_argument("Helmholtz requires positive finite density and velocity units");
+        }
+    } else if (hydro.eos != "ideal") {
+        throw std::invalid_argument("--hydro.eos must be ideal or helmholtz");
     }
     if (values.count("hydro.srhdSolver")) {
         if (opts.run.mode != "srhd") {
@@ -132,6 +160,10 @@ bool processOptions(int argc, char* argv[]) {
     }
     if (values.count("grid.order") && opts.grid.order <= 0) {
         throw std::invalid_argument("--grid.order must be positive");
+    }
+    if ((opts.run.problem == "brio_wu" || opts.run.problem == "brio-wu") &&
+        values["hydro.gamma"].defaulted()) {
+        opts.hydro.gamma = 2;
     }
     if (!values.count("output.interval") && opts.run.problem == "sod") {
         opts.output.interval = 1;

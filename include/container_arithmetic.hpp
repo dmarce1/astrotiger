@@ -113,7 +113,7 @@ inline constexpr T operator%(T const& A, T const& B) {
 }
 
 template <typename T, typename std::enable_if<CanDoArithmetic<T>::value, int>::type = 0>
-inline constexpr T& operator*=(T& A, typename T::value_type const& b) {
+inline constexpr T& operator*=(T& A, typename T::value_type const b) {
     int const cnt = A.size();
     for (int i = 0; i < cnt; i++) {
         A[i] *= b;
@@ -122,7 +122,7 @@ inline constexpr T& operator*=(T& A, typename T::value_type const& b) {
 }
 
 template <typename T, std::enable_if_t<CanDoArithmetic<T>::value, int> = 0>
-inline constexpr T& operator/=(T& A, typename T::value_type const& b) {
+inline constexpr T& operator/=(T& A, typename T::value_type const b) {
     int const cnt = A.size();
     for (int i = 0; i < cnt; i++) {
         A[i] /= b;

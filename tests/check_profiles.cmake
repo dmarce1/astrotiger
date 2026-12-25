@@ -61,3 +61,17 @@ foreach(name radiation_front gaussian_pulse_m1 gaussian_pulse_m2 gaussian_pulse_
     message(FATAL_ERROR "Reduced-speed timing mismatch in ${name}")
   endif()
 endforeach()
+
+# A short profile can fit entirely in the stream buffer until close.
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "/dev/full")
+  set(full "${dir}/full")
+  file(MAKE_DIRECTORY "${full}")
+  file(CREATE_LINK "/dev/full" "${full}/radiation_m1.csv" SYMBOLIC)
+  execute_process(COMMAND "${driver}" --hpx:threads=1 --hpx:bind=none
+    --run.problem=radiation_m1 --run.finalTime=0.001
+    WORKING_DIRECTORY "${full}" OUTPUT_VARIABLE log ERROR_VARIABLE err RESULT_VARIABLE status)
+  file(REMOVE "${full}/radiation_m1.csv")
+  if(NOT status EQUAL 1 OR NOT err MATCHES "astrotiger:" OR log MATCHES "steps=")
+    message(FATAL_ERROR "Expected the profile write to fail (status ${status})\n${log}\n${err}")
+  endif()
+endif()

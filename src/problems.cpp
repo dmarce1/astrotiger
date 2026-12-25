@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <numbers>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -52,6 +53,9 @@ namespace {
         {"rayleigh_taylor", 5, kHydro, runHydro, "Rayleigh-Taylor instability in uniform gravity"},
         {"kelvin_helmholtz", 1.5, kHydro, runHydro, "Kelvin-Helmholtz shear layers", true},
         {"gresho", 3, kHydro, runHydro, "stationary Gresho vortex", true},
+        {"brio_wu", 0.08, kBrioWu, runMHD, "ideal MHD shock tube with outflow boundaries"},
+        {"alfven_wave", 1 / std::numbers::sqrt2, kAlfven, runMHD, "oblique circular Alfven wave"},
+        {"orszag_tang", 0.5, kOrszagTang, runMHD, "periodic Orszag-Tang MHD vortex"},
         {"radiation_front", 0.15, kSlab, runFront, "periodic M1 streaming front"},
         {"marshak", 1, kSlab, runMarshak, "boundary-driven M1 radiation and stationary material"},
         {"marshak_m2", 1, kSlab, runMarshakM2, "boundary-driven M2 radiation and stationary material"},
@@ -106,6 +110,18 @@ void list() {
 void run(Options const& options) {
     std::string name = options.run.problem;
     std::replace(name.begin(), name.end(), '-', '_');
+    if (options.hydro.eos == "helmholtz") {
+#ifndef ASTROTIGER_HELMHOLTZ
+        throw std::invalid_argument("Helmholtz EOS disabled. Configure with ASTROTIGER_HELMHOLTZ=ON");
+#else
+        if ((!options.run.mode.empty() && options.run.mode != "newtonian") ||
+            (name != "sod" && name != "kelvin_helmholtz" && name != "gresho" &&
+                name != "sedov" && name != "blast")) {
+            throw std::invalid_argument(
+                "Helmholtz requires Newtonian sod, sedov, kelvin_helmholtz or gresho");
+        }
+#endif
+    }
     if (name == "gravity") {
         runGravity(options);
         return;
@@ -172,12 +188,14 @@ void run(Options const& options) {
                 std::to_string(p.mesh.width) + " and grid.order=" +
                 (grayDG ? "1-4" : std::to_string(p.mesh.order)));
         }
-        if (p.solve != runHydro && !request.restart.empty()) {
+        bool const snapshots = p.solve == runHydro || p.solve == runMHD;
+        if (!snapshots && !request.restart.empty()) {
             throw std::invalid_argument(
-                "--checkpoint.restart is supported for hydro problems only");
+                "--checkpoint.restart is supported for hydro and MHD problems only");
         }
-        if (p.solve != runHydro && request.outputEvery) {
-            throw std::invalid_argument("--output.interval is supported for hydro snapshots only");
+        if (!snapshots && request.outputEvery) {
+            throw std::invalid_argument(
+                "--output.interval is supported for hydro and MHD snapshots only");
         }
         std::printf("problem=%s final_time=%.12g width=%d order=%d\n", p.name, request.finalTime,
             request.width, request.order);

@@ -36,6 +36,11 @@ struct Options {
     } initial;
 
     struct Hydro {
+        std::string eos = "ideal";
+        double abar = 12;
+        double zbar = 6;
+        double densityUnit = 1e5;     // g/cm^3
+        double velocityUnit = 2e8;    // cm/s
         double gamma = 5.0 / 3.0;
         RiemannSolver srhdSolver = kDefaultSrhdSolver;
         struct DualEnergy {
@@ -66,6 +71,7 @@ struct Options {
         ar & run.problem & run.mode & run.configFile & run.finalTime & run.listProblems;
         ar & grid.boxLength & grid.cellsPerAxis & grid.order;
         ar & initial.totalMass & initial.particleCount;
+        ar & hydro.eos & hydro.abar & hydro.zbar & hydro.densityUnit & hydro.velocityUnit;
         ar & hydro.gamma & hydro.srhdSolver & hydro.dualEnergy.pressureSwitch &
             hydro.dualEnergy.updateSwitch;
         ar & radiation.clightRsla & gravity.multipoleDegree;
