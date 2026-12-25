@@ -269,6 +269,25 @@ TEST(GridOutput, FailedFrameReplacementPreservesPreviousSnapshot) {
     EXPECT_TRUE(contents(path) == frame);
 }
 
+TEST(GridOutput, CheckpointWritesCleanUpOnlyTheirOwnTemporaryFile) {
+    GridFiles files;
+    Grid<double, 2, 1> grid;
+    grid.initialize([](auto const&) { return EulerStateHLLC<double, 2>(1.); });
+    auto const path = files.base + ".chk.h5";
+    grid.writeCheckpoint(path, 1, .25);
+    // The invalid cycle is detected after opening the temporary HDF5 file.
+    EXPECT_THROW(grid.writeCheckpoint(path, -1, .5), std::runtime_error);
+    EXPECT_FALSE(std::filesystem::exists(path + ".tmp"));
+    EXPECT_EQ(grid.readCheckpoint(path).cycle, 1);
+
+    std::ofstream(path + ".tmp") << "occupied";
+    EXPECT_THROW(grid.writeCheckpoint(path, 2, .5), std::runtime_error);
+    std::string marker;
+    std::ifstream(path + ".tmp") >> marker;
+    EXPECT_EQ(marker, "occupied");
+    EXPECT_EQ(grid.readCheckpoint(path).cycle, 1);
+}
+
 TEST(GridOutput, InvalidHydroMeansDoNotReplaceTheLiveState) {
     GridFiles files;
     auto const path = files.base + ".chk.h5";

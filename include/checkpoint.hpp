@@ -4,7 +4,6 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
-#include <filesystem>
 #include <iterator>
 #include <limits>
 #include <stdexcept>
@@ -16,6 +15,7 @@
 #include <H5Cpp.h>
 
 #include "dg/dg_layout.hpp"
+#include "pending_output.hpp"
 
 namespace checkpoint {
 
@@ -48,9 +48,11 @@ template <bool writing, int dimensions, int width, int order, Quadrature rule, D
 Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::string> const& names,
     Step step = {}) {
     // Publish a checkpoint only after all datasets have closed successfully.
-    auto const path = writing ? filename + ".tmp" : filename;
+    output_detail::PendingOutput pending(writing ? filename + ".tmp" : filename);
+    auto const& path = pending.path;
     try {
-        H5::H5File file(path, writing ? H5F_ACC_TRUNC : H5F_ACC_RDONLY);
+        H5::H5File file(path, writing ? H5F_ACC_EXCL : H5F_ACC_RDONLY);
+        pending.owned = writing;
         auto const attribute = [&]<typename V>(char const* name, V value) {
             auto const& type = dataType<V>();
             if constexpr (writing) {
@@ -134,7 +136,7 @@ Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::s
         throw std::runtime_error("Checkpoint " + path + ": " + error.getDetailMsg());
     }
     if constexpr (writing) {
-        std::filesystem::rename(path, filename);
+        pending.publish(filename);
     }
     return step;
 }
