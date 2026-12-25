@@ -3,6 +3,9 @@
 #include <bit>
 #include <cmath>
 #include <cstddef>
+#include <limits>
+#include <numeric>
+#include <span>
 #include <stdexcept>
 #include <utility>
 #include <valarray>
@@ -13,37 +16,81 @@
 
 namespace amr {
 
-template <typename I>
-HydroImpl<I>::HydroImpl(int width, int levels)
+template <typename I, int D>
+HydroImpl<I, D>::HydroImpl(int width, int levels, LayoutMode mode, int blockSize)
   : width_(width)
-  , levels_(levels) {
-    // Box offsets and padded cell counts are signed ints.
-    if (width < 4 || width % 4 || levels < 0 || levels > 13 || width > (32768 >> levels)) {
-        throw std::invalid_argument(
-            "AMR requires grid.cellsPerAxis divisible by 4 and finest width at most 32768");
+  , levels_(levels)
+  , mode_(mode)
+  , blockSize_(blockSize) {
+    if (levels < 0 || levels > 14 || width < 2 || width > (32768 >> levels)) {
+        throw std::invalid_argument("AMR requires a positive base and finest width at most 32768");
     }
-    reset({{0, Region<2>(width)}});
+    reset(makeLayout<D>(width_, {}, mode_, blockSize_));
 }
 
-template <typename I>
-void HydroImpl<I>::reset(Layout const& layout) {
-    validateLayout(layout, width_, levels_);
-    ExchangePlan plan(layout, width_);
+template <typename I, int D>
+auto HydroImpl<I, D>::planFor(Layout const& layout) const -> Exchange {
+    auto index = validateLayout(layout, width_, levels_);
+    for (auto const& [level, box] : layout) {
+        if (box.pad(1).volume() > std::numeric_limits<int>::max()) {
+            throw std::invalid_argument("Padded AMR patch exceeds cell index range");
+        }
+        if (mode_ == LayoutMode::octree) {
+            for (int d = 0; d < D; ++d) {
+                if (box.span(d) != blockSize_ || box.lowerBound(d) % blockSize_) {
+                    throw std::invalid_argument("Octree leaves must be aligned, fixed-size blocks");
+                }
+            }
+        }
+    }
+    return Exchange(layout, width_, std::move(index));
+}
+
+template <typename I, int D>
+void HydroImpl<I, D>::reset(Layout const& layout) {
+    install(layout, planFor(layout));
+}
+
+template <typename I, int D>
+void HydroImpl<I, D>::restore(Layout const& layout, std::span<Fields> fields, bool advancing) {
+    auto plan = planFor(layout);
+    if (layout.size() != fields.size()) {
+        throw std::invalid_argument("Inconsistent number of checkpoint patches");
+    }
+    for (size_t p = 0; p < layout.size(); ++p) {
+        auto const& box = layout[p].box;
+        for (auto const& field : fields[p]) {
+            for (auto const& mode : field) {
+                if (mode.size() != size_t(box.volume())) {
+                    throw std::invalid_argument("Inconsistent checkpoint patch shape");
+                }
+            }
+        }
+        if (advancing) {
+            Grid::checkRestartNodes(fields[p], box);
+        }
+    }
+    install(layout, std::move(plan), fields);
+}
+
+template <typename I, int D>
+void HydroImpl<I, D>::install(Layout const& layout, Exchange&& plan, std::span<Fields> fields) {
     rollback_.clear();
     corrections_.clear();
     lastCellUpdates_ = 0;
     lastFineSteps_ = 0;
     grids_.clear();
     grids_.reserve(layout.size());
-    for (auto const& [level, box] : layout) {
-        grids_.emplace_back(box, 1.0 / (width_ << level));
+    for (size_t p = 0; p < layout.size(); ++p) {
+        auto const& [level, box] = layout[p];
+        grids_.emplace_back(box, 1.0 / (width_ << level), fields.empty() ? nullptr : &fields[p]);
     }
     exchange_ = std::move(plan);
     layout_ = layout;
 }
 
-template <typename I>
-size_t HydroImpl<I>::cells() const {
+template <typename I, int D>
+size_t HydroImpl<I, D>::cells() const {
     size_t n = 0;
     for (auto const& patch : layout_) {
         n += patch.box.volume();
@@ -51,39 +98,44 @@ size_t HydroImpl<I>::cells() const {
     return n;
 }
 
-template <typename I>
-std::array<double, 4> HydroImpl<I>::totals() const {
-    std::array<double, 4> result{};
+template <typename I, int D>
+std::array<double, D + 2> HydroImpl<I, D>::totals() const {
+    std::array<double, D + 2> result{};
     for (size_t p = 0; p < size(); ++p) {
         double const h = grids_[p].cellWidth_;
+        double const volume = D == 2 ? h * h : h * h * h;
         for (size_t f = 0; f < result.size(); ++f) {
-            result[f] += h * h * state(p)[f][0].sum();
+            result[f] += volume * state(p)[f][0].sum();
         }
     }
     return result;
 }
 
-template <typename I>
-void HydroImpl<I>::initialize(Initial const& initial) {
+template <typename I, int D>
+void HydroImpl<I, D>::initialize(Initial const& initial) {
     for (size_t p = 0; p < size(); ++p) {
         auto const& box = region(p).box;
-        grids_[p].initialize(initial, {box.lowerBound(0), box.lowerBound(1)});
+        Point origin;
+        for (int d = 0; d < D; ++d) {
+            origin[d] = box.lowerBound(d);
+        }
+        grids_[p].initialize(initial, origin);
     }
     limit(0, {0, -1});
 }
 
 // A new patch can straddle several old patches, or a feature can disappear
 // from several levels at once. Only regridding needs the recursive projection.
-template <typename I>
-typename HydroImpl<I>::Modes HydroImpl<I>::sample(int level, Point x, bool finalProjection) const {
-    auto const [p, i] = ExchangePlan::locate(layout_, level, x);
+template <typename I, int D>
+typename HydroImpl<I, D>::Modes HydroImpl<I, D>::sample(int level, Point x, bool finalProjection) const {
+    auto const [p, i] = exchange_.locate(layout_, level, x);
     auto const source = region(p).level;
     Modes result;
     if (source > level) {
-        for (int c = 0; c < 4; ++c) {
+        for (int c = 0; c < (1 << D); ++c) {
             auto const fine = sample(level + 1, childPoint(x, c), false);
             for (int f = 0; f < Grid::kFieldCount; ++f) {
-                auto const term = restrictChild<2, order>(fine[f], c);
+                auto const term = restrictChild<D, order>(fine[f], c);
                 for (int m = 0; m < Grid::kModeVolume; ++m) {
                     result[f][m] += term[m];
                 }
@@ -108,18 +160,22 @@ typename HydroImpl<I>::Modes HydroImpl<I>::sample(int level, Point x, bool final
             result[f] = cell_simd::load<double>(state(p)[f], i);
         }
         for (int l = source + 1; l <= level; ++l) {
-            int const c = childIndex({x[0] >> (level - l), x[1] >> (level - l)});
+            Point descendant = x;
+            for (int& coord : descendant) {
+                coord >>= level - l;
+            }
+            int const c = childIndex(descendant);
             for (auto& field : result) {
-                field = prolong<2, order>(field, c);
+                field = prolong<D, order>(field, c);
             }
         }
     }
     return result;
 }
 
-template <typename I>
-void HydroImpl<I>::regrid(Layout const& layout) {
-    validateLayout(layout, width_, levels_);
+template <typename I, int D>
+void HydroImpl<I, D>::regrid(Layout const& layout) {
+    auto plan = planFor(layout);
     // Stage only the new solution. Release old RK storage before allocating
     // the new stages. Same-resolution transfers copy all modes exactly.
     std::vector<Fields> remapped;
@@ -134,14 +190,11 @@ void HydroImpl<I>::regrid(Layout const& layout) {
             }
         });
     }
-    reset(layout);
-    for (size_t p = 0; p < size(); ++p) {
-        state(p).swap(remapped[p]);
-    }
+    install(layout, std::move(plan), remapped);
 }
 
-template <typename I>
-bool HydroImpl<I>::adapt(double threshold) {
+template <typename I, int D>
+bool HydroImpl<I, D>::adapt(double threshold) {
     if (levels_ == 0) {
         return false;
     }
@@ -151,9 +204,13 @@ bool HydroImpl<I>::adapt(double threshold) {
     std::vector<std::vector<Point>> tags(levels_);
     auto const tag = [&](Cell cell, bool refine) {
         auto const& [level, box] = region(cell.patch);
-        int const stride = box.span(1);
-        Point const x{
-            box.lowerBound(0) + cell.index / stride, box.lowerBound(1) + cell.index % stride};
+        Point x;
+        int i = cell.index;
+        for (int d = D - 1; d >= 0; --d) {
+            int const n = int(box.span(d));
+            x[d] = box.lowerBound(d) + i % n;
+            i /= n;
+        }
         // Keep existing refinement for weaker jumps than those that trigger it.
         if (level > 0) {
             tags[level - 1].push_back(parent(x));
@@ -176,7 +233,7 @@ bool HydroImpl<I>::adapt(double threshold) {
     };
     for (int p = 0; p < int(size()); ++p) {
         auto const& box = region(p).box;
-        for (int d = 0; d < 2; ++d) {
+        for (int d = 0; d < D; ++d) {
             int const stride = box.strides()[d];
             forEach(box.shrink(d, {0, 1}), [&](Point x) {
                 int const i = box.flatten(x);
@@ -187,7 +244,7 @@ bool HydroImpl<I>::adapt(double threshold) {
     for (auto const& face : exchange_.interfaces) {
         compare(face.left, face.right);
     }
-    auto const next = makeLayout(width_, std::move(tags));
+    auto const next = makeLayout<D>(width_, std::move(tags), mode_, blockSize_);
     if (std::equal(layout_.begin(), layout_.end(), next.begin(), next.end(),
             [](auto const& a, auto const& b) { return a.level == b.level && a.box == b.box; })) {
         return false;
@@ -199,8 +256,8 @@ bool HydroImpl<I>::adapt(double threshold) {
 // SSPRK(3,3) predictors of Hoang et al. (2019), eq. (3.3), M=2.
 // K0 and K1 include the donor's own dt. Match each *stage*, including
 // its quadratic term, rather than just its nominal time abscissa.
-template <typename I>
-typename HydroImpl<I>::Prediction HydroImpl<I>::Stage::coarse(int level) const {
+template <typename I, int D>
+typename HydroImpl<I, D>::Prediction HydroImpl<I, D>::Stage::coarse(int level) const {
     static_assert(RK::stageCount() == 3 && RK::a(2, 1) == 0.25);
     if (firstLevel < 0) {
         return {};
@@ -210,16 +267,16 @@ typename HydroImpl<I>::Prediction HydroImpl<I>::Stage::coarse(int level) const {
     return (level < firstLevel ? second : first)[index];
 }
 
-template <typename I>
-typename HydroImpl<I>::Prediction HydroImpl<I>::Stage::fine() const {
+template <typename I, int D>
+typename HydroImpl<I, D>::Prediction HydroImpl<I, D>::Stage::fine() const {
     // When both levels start together the inverse stage scaling gives
     // U + 2 K0 and U + K1 on the coarse predictor's fine side.
     constexpr Prediction fromFine[] = {{}, {2, 0}, {0, 1}};
     return firstLevel < 0 ? Prediction{} : fromFine[index];
 }
 
-template <typename I>
-auto HydroImpl<I>::predict(Cell cell, int field, Prediction weights) const {
+template <typename I, int D>
+auto HydroImpl<I, D>::predict(Cell cell, int field, Prediction weights) const {
     auto const [p, i] = cell;
     auto const& grid = grids_[p];
     if (weights.k0 == 0 && weights.k1 == 0) {
@@ -229,7 +286,7 @@ auto HydroImpl<I>::predict(Cell cell, int field, Prediction weights) const {
         // The waiting parent is at the midpoint of its prediction. At time
         // coordinate zero, P0 = 1, P1 = 0 and P2 = -1/2.
         static_assert(order == 3);
-        using Basis = ader::Basis<2, order, Degree::total>;
+        using Basis = ader::Basis<D, order, Degree::total>;
         auto const& q = grid.spaceTime_[field];
         std::array<double, Grid::kModeVolume> modes;
         for (int m = 0; m < Grid::kModeVolume; ++m) {
@@ -251,21 +308,22 @@ auto HydroImpl<I>::predict(Cell cell, int field, Prediction weights) const {
     }
 }
 
-template <typename I>
-typename HydroImpl<I>::Fields HydroImpl<I>::padded(int p, Stage stage) const {
+template <typename I, int D>
+typename HydroImpl<I, D>::Fields HydroImpl<I, D>::padded(int p, Stage stage) const {
     auto const& box = region(p).box;
     auto const global = box.pad(1);
     auto result = Grid::createSubgrid(global.volume());
-    for (int f = 0; f < Grid::kFieldCount; ++f) {
-        for (int m = 0; m < Grid::kModeVolume; ++m) {
-            auto const& row = state(p)[f][m];
-            int dst = global.flatten({box.lowerBound(0), box.lowerBound(1)});
-            for (int i = 0; i < box.volume(); i += box.span(1)) {
-                std::copy_n(&row[i], box.span(1), &result[f][m][dst]);
-                dst += global.span(1);
+    // The final coordinate is contiguous. Recompute the padded offset for
+    // each row so the two halo rows between successive 3D slabs are skipped.
+    forEach(box.slice(D - 1, box.lowerBound(D - 1)), [&](Point const& x) {
+        auto const src = box.flatten(x);
+        auto const dst = global.flatten(x);
+        for (int f = 0; f < Grid::kFieldCount; ++f) {
+            for (int m = 0; m < Grid::kModeVolume; ++m) {
+                std::copy_n(&state(p)[f][m][src], box.span(D - 1), &result[f][m][dst]);
             }
         }
-    }
+    });
     for (auto const& face : exchange_.halos[p].faces) {
         for (auto const& g : face) {
             int const dst = global.flatten(g.point);
@@ -273,15 +331,15 @@ typename HydroImpl<I>::Fields HydroImpl<I>::padded(int p, Stage stage) const {
             for (int f = 0; f < Grid::kFieldCount; ++f) {
                 auto& row = result[f];
                 if (g.count > 1) {
-                    for (int c = 0; c < 4; ++c) {
+                    for (int c = 0; c < (1 << D); ++c) {
                         auto const values =
-                            restrictChild<2, order>(predict(g.donors[c], f, stage.fine()), c);
+                            restrictChild<D, order>(predict(g.donors[c], f, stage.fine()), c);
                         for (int m = 0; m < Grid::kModeVolume; ++m) {
                             row[m][dst] += values[m];
                         }
                     }
                 } else if (g.child >= 0) {
-                    auto const values = prolong<2, order>(
+                    auto const values = prolong<D, order>(
                         predict(g.donors[0], f, stage.coarse(region(q).level)), g.child);
                     cell_simd::store(row, dst, values);
                 } else {
@@ -295,8 +353,8 @@ typename HydroImpl<I>::Fields HydroImpl<I>::padded(int p, Stage stage) const {
     return result;
 }
 
-template <typename I>
-auto& HydroImpl<I>::limiterStorage(int p, int stage) {
+template <typename I, int D>
+auto& HydroImpl<I, D>::limiterStorage(int p, int stage) {
     if constexpr (kAder) {
         return grids_[p].spaceTime_;
     } else {
@@ -304,8 +362,8 @@ auto& HydroImpl<I>::limiterStorage(int p, int stage) {
     }
 }
 
-template <typename I>
-void HydroImpl<I>::limit(int scratch, Stage stage, bool check) {
+template <typename I, int D>
+void HydroImpl<I, D>::limit(int scratch, Stage stage, bool check) {
     for (int p = 0; p < int(size()); ++p) {
         if (region(p).level >= stage.firstLevel) {
             grids_[p].limiterSums(
@@ -319,8 +377,8 @@ void HydroImpl<I>::limit(int scratch, Stage stage, bool check) {
     }
 }
 
-template <typename I>
-void HydroImpl<I>::synchronizeTau(int p, Stage stage) {
+template <typename I, int D>
+void HydroImpl<I, D>::synchronizeTau(int p, Stage stage) {
     auto& grid = grids_[p];
     auto const& box = region(p).box;
     auto const padded = box.pad(1);
@@ -350,12 +408,16 @@ void HydroImpl<I>::synchronizeTau(int p, Stage stage) {
         fill(g);
     }
     auto& maximum = limiterStorage(p, RK::stageCount() - 1)[0][0];
-    int const stride = padded.span(1);
-    forEach(box, [&](Point x) {
-        int const center = padded.flatten(x);
+    auto const stride = padded.strides();
+    forEach(box, [&](Point const& x) {
+        auto const center = padded.flatten(x);
         double value = 0;
-        for (int row : {center - stride, center, center + stride}) {
-            value = std::max({value, energy[row - 1], energy[row], energy[row + 1]});
+        for (int layer = 2 - D; layer <= D - 2; ++layer) {
+            auto const plane = center + layer * stride[0];
+            for (int j = -1; j <= 1; ++j) {
+                auto const row = plane + j * stride[D - 2];
+                value = std::max({value, energy[row - 1], energy[row], energy[row + 1]});
+            }
         }
         maximum[box.flatten(x)] = value;
     });
@@ -364,8 +426,8 @@ void HydroImpl<I>::synchronizeTau(int p, Stage stage) {
 
 // One Riemann solve per fine quadrature point. Both lifts use that same
 // flux, with the subface Jacobian on the coarse side and each cell's own h.
-template <typename I>
-typename HydroImpl<I>::FaceFlux HydroImpl<I>::solve(
+template <typename I, int D>
+typename HydroImpl<I, D>::FaceFlux HydroImpl<I, D>::solve(
     Interface const& face, Prediction coarse, Prediction fine) const
     requires(!kAder)
 {
@@ -393,11 +455,11 @@ typename HydroImpl<I>::FaceFlux HydroImpl<I>::solve(
             }
         }
         for (int f = 0; f < Grid::kFieldCount; ++f) {
-            auto edge = dgTrace<double, 2, order>(dg::toFace(axis, sign), modes[f]);
+            auto edge = dgTrace<double, D, order>(dg::toFace(axis, sign), modes[f]);
             if (onCoarseSide) {
-                edge = prolong<1, order>(edge, face.half);
+                edge = prolong<D - 1, order>(edge, face.half);
             }
-            values[f] = dgSynthesize<double, 1, order, kSolverQuadrature>(edge);
+            values[f] = dgSynthesize<double, D - 1, order, kSolverQuadrature>(edge);
         }
         return values;
     };
@@ -412,10 +474,10 @@ typename HydroImpl<I>::FaceFlux HydroImpl<I>::solve(
     return flux;
 }
 
-// The traced 2D polynomial has coordinates (time, tangential distance).
+// A space-time face has time first, then all tangential axes in spatial order.
 // Only the coarse side is restricted to the fine space-time rectangle.
-template <typename I>
-typename HydroImpl<I>::FaceFlux HydroImpl<I>::aderFlux(Interface const& face, int timeHalf) const
+template <typename I, int D>
+typename HydroImpl<I, D>::FaceFlux HydroImpl<I, D>::aderFlux(Interface const& face, int timeHalf) const
     requires(kAder)
 {
     auto const trace = [&](Cell cell, int sign, bool coarse) {
@@ -427,10 +489,10 @@ typename HydroImpl<I>::FaceFlux HydroImpl<I>::aderFlux(Interface const& face, in
         std::array<std::array<double, Grid::kNodeVolume>, Grid::kFieldCount> nodes;
         for (int f = 0; f < Grid::kFieldCount; ++f) {
             auto const q = cell_simd::load<double>(grid.spaceTime_[f], cell.index);
-            auto const edge = dgTrace<double, 3, order>(side, q);
-            auto const part = timeHalf < 0 ? prolongSpatial<order>(edge, face.half) :
-                                             prolong<2, order>(edge, (face.half << 1) | timeHalf);
-            nodes[f] = dgSynthesize<double, 2, order, kSolverQuadrature>(part);
+            auto const edge = dgTrace<double, D + 1, order>(side, q);
+            auto const part = timeHalf < 0 ? prolongSpatial<order, D>(edge, face.half) :
+                                             prolong<D, order>(edge, (face.half << 1) | timeHalf);
+            nodes[f] = dgSynthesize<double, D, order, kSolverQuadrature>(part);
         }
         return nodes;
     };
@@ -439,7 +501,7 @@ typename HydroImpl<I>::FaceFlux HydroImpl<I>::aderFlux(Interface const& face, in
     auto const right = trace(face.right, -1, delta < 0);
     Grid::projectAderFlux(left, right, face.axis);
     FaceFlux result;
-    using Basis = ader::Basis<1, order, Degree::total>;
+    using Basis = ader::Basis<D - 1, order, Degree::total>;
     for (int f = 0; f < Grid::kFieldCount; ++f) {
         for (int m = 0; m < Grid::kModeSurface; ++m) {
             result[f][m] = left[f][Basis::average[m]];
@@ -448,8 +510,8 @@ typename HydroImpl<I>::FaceFlux HydroImpl<I>::aderFlux(Interface const& face, in
     return result;
 }
 
-template <typename I>
-void HydroImpl<I>::lift(
+template <typename I, int D>
+void HydroImpl<I, D>::lift(
     Interface const& face, int sign, FaceFlux const& flux, double dt, int stage) {
     Cell const cell = sign > 0 ? face.left : face.right;
     bool const coarse =
@@ -464,16 +526,16 @@ void HydroImpl<I>::lift(
     }();
     double const scale = -sign * 2 * dt / grid.cellWidth_;
     for (int f = 0; f < Grid::kFieldCount; ++f) {
-        auto const modal = coarse ? restrictChild<1, order>(flux[f], face.half) : flux[f];
-        auto const increment = dgLift<double, 2, order>(dg::toFace(face.axis, sign), modal);
+        auto const modal = coarse ? restrictChild<D - 1, order>(flux[f], face.half) : flux[f];
+        auto const increment = dgLift<double, D, order>(dg::toFace(face.axis, sign), modal);
         for (int m = 0; m < Grid::kModeVolume; ++m) {
             residual[f][m][cell.index] += scale * increment[m];
         }
     }
 }
 
-template <typename I>
-void HydroImpl<I>::subcycleFlux(
+template <typename I, int D>
+void HydroImpl<I, D>::subcycleFlux(
     Interface const& face, FaceFlux& correction, double fineDt, Stage stage)
     requires(!kAder)
 {
@@ -519,8 +581,8 @@ void HydroImpl<I>::subcycleFlux(
     }
 }
 
-template <typename I>
-void HydroImpl<I>::attempt(double dt, int coarsest, int finest) {
+template <typename I, int D>
+void HydroImpl<I, D>::attempt(double dt, int coarsest, int finest) {
     bool const local = finest > coarsest;
     auto const stepSize = [&](int level) { return local ? dt / (1 << (level - coarsest)) : dt; };
     // At fine tick i, level l starts iff 2^(finest-l) divides i.
@@ -608,8 +670,8 @@ void HydroImpl<I>::attempt(double dt, int coarsest, int finest) {
     }
 }
 
-template <typename I>
-double HydroImpl<I>::advance(double time, double finalTime, TimeStepping stepping) {
+template <typename I, int D>
+double HydroImpl<I, D>::advance(double time, double finalTime, TimeStepping stepping) {
     int coarsest = levels_, finest = 0;
     for (auto const& patch : layout_) {
         coarsest = std::min(coarsest, patch.level);
@@ -621,18 +683,19 @@ double HydroImpl<I>::advance(double time, double finalTime, TimeStepping steppin
     bool const local = finest > coarsest;
     lastFineSteps_ = 1 << (finest - coarsest);
     lastCellUpdates_ = 0;
-    std::array<double, 2> rates{};
+    std::array<double, D> rates{};
     for (size_t p = 0; p < size(); ++p) {
         auto& grid = grids_[p];
         grid.checkMeans();
         auto const speeds = grid.snapshotSpeeds();
         int const count = local ? 1 << (region(p).level - coarsest) : 1;
         lastCellUpdates_ += count * size_t(region(p).box.volume());
-        for (int d = 0; d < 2; ++d) {
+        for (int d = 0; d < D; ++d) {
             rates[d] = std::max(rates[d], speeds[d] / (grid.cellWidth_ * count));
         }
     }
-    double dt = std::min(finalTime - time, I::cfl() / ((2 * order - 1) * (rates[0] + rates[1])));
+    double const rate = std::accumulate(rates.begin(), rates.end(), 0.0);
+    double dt = std::min(finalTime - time, I::cfl() / ((2 * order - 1) * rate));
     if (local && !kAder) {
         if (rollback_.empty()) {
             rollback_.resize(size());
@@ -674,5 +737,7 @@ double HydroImpl<I>::advance(double time, double finalTime, TimeStepping steppin
 
 template class HydroImpl<Hydro::RK>;
 template class HydroImpl<Ader>;
+template class HydroImpl<Hydro::RK, 3>;
+template class HydroImpl<Ader, 3>;
 
 }    // namespace amr

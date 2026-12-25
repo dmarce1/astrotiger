@@ -39,7 +39,7 @@ inline V minmod(V const& a, V const& b) {
 }
 
 namespace amr {
-template <typename>
+template <typename, int>
 class HydroImpl;
 }
 
@@ -67,7 +67,7 @@ template <typename Scalar, int dimensionCount, int interiorWidth, int modeCount,
     typename ShockControl = TransverseShocks<dimensionCount>, typename Domain = PeriodicDomain,
     bool useMomentLimiter = interiorWidth == 0 || std::is_same_v<Integrator, Ader>>
 struct HyperSubgrid : private SubgridShape<dimensionCount, interiorWidth> {
-    template <typename>
+    template <typename, int>
     friend class amr::HydroImpl;
     [[no_unique_address]] Domain domain;
     using Type = Scalar;
@@ -211,8 +211,12 @@ private:
     [[no_unique_address]] std::array<std::valarray<Type>, kMHD || kPhysical ? kDimensionCount : 0>
         position_;
 
-    void allocate() {
-        np1State_ = createSubgrid(interior.volume());
+    void allocate(Subgrid* transferred = nullptr) {
+        if (transferred) {
+            np1State_.swap(*transferred);
+        } else {
+            np1State_ = createSubgrid(interior.volume());
+        }
         nState_ = createSubgrid(interior.volume());
         if constexpr (kAder) {
             for (auto& field : spaceTime_) {
@@ -248,7 +252,10 @@ public:
         }
     }
 
-    HyperSubgrid(CellBox const& region, Type h) requires(interiorWidth == 0)
+    // Regridding already projected each mode. Adopt those buffers before
+    // allocating the stage and predictor storage for this new shape.
+    HyperSubgrid(CellBox const& region, Type h, Subgrid* transferred = nullptr)
+        requires(interiorWidth == 0)
       : cellWidth_(h) {
         typename CellBox::Point lengths;
         for (int d = 0; d < kDimensionCount; ++d) {
@@ -258,7 +265,16 @@ public:
             lengths[d] = int(region.span(d));
         }
         interior = CellBox(lengths);
-        allocate();
+        if (transferred) {
+            for (auto const& field : *transferred) {
+                for (auto const& mode : field) {
+                    if (mode.size() != size_t(interior.volume())) {
+                        throw std::invalid_argument("Inconsistent transferred patch shape");
+                    }
+                }
+            }
+        }
+        allocate(transferred);
     }
 
     Subgrid createSinglePaddedSubgrid(FaceType face)
@@ -397,14 +413,7 @@ public:
             // Raw file reads can round-trip an unlimited projection. Before
             // resuming, validate the nodes used by the first CFL estimate.
             if (advancing && kModeCount > 1) {
-                forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
-                    auto const nodes = volumeNodes<V>(readModes<V>(nState_, interior.flatten(point)));
-                    for (int q = 0; q < kNodeVolume; ++q) {
-                        if (!nodeState(nodes, q).sanityCheck()) {
-                            throw std::runtime_error("Inadmissible hydro node in " + filename);
-                        }
-                    }
-                });
+                checkRestartNodes(nState_, interior);
             }
         }
         np1State_.swap(nState_);
@@ -878,6 +887,17 @@ private:
                 });
             }
         }
+    }
+
+    static void checkRestartNodes(Subgrid const& grid, CellBox const& box) {
+        forEachSimd<Type>(box, [&]<typename V>(auto const& point) {
+            auto const nodes = volumeNodes<V>(readModes<V>(grid, box.flatten(point)));
+            for (int q = 0; q < kNodeVolume; ++q) {
+                if (!nodeState(nodes, q).sanityCheck()) {
+                    throw std::runtime_error("Inadmissible hydro node in checkpoint");
+                }
+            }
+        });
     }
 
     void checkMeans() const {

@@ -1,4 +1,4 @@
-// Two-dimensional ideal-gas initial data on the unit square.
+// Ideal-gas initial data on the unit square or cube.
 #pragma once
 
 #include <algorithm>
@@ -36,6 +36,21 @@ inline EulerState<double, 2> sedov(std::array<double, 2> const& x, int width) {
         state.setEnergy(state.getEnergy() + 0.25 * width * width);
         state.setTau(state.entropyTracer(state.getEnergy()));
     }
+    return state;
+}
+
+inline EulerState<double, 3> sedov3D(std::array<double, 3> const& x, int width) {
+    assert(width > 0 && width % 2 == 0);
+    EulerState<double, 3> state;
+    state.setDensity(1);
+    state.setMomentum({0, 0, 0});
+    // Deposit unit energy on the eight base cells touching the center.
+    double energy = 1e-4 * state.kInverseGammaMinusOne;
+    if (std::ranges::all_of(x, [width](double r) { return std::abs(r - 0.5) * width < 1; })) {
+        energy += 0.125 * width * width * width;
+    }
+    state.setEnergy(energy);
+    state.setTau(state.entropyTracer(energy));
     return state;
 }
 

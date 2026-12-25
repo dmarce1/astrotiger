@@ -3,7 +3,10 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdlib>
+#include <limits>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "amr_layout.hpp"
@@ -15,25 +18,39 @@ struct Cell {
     int index;
 };
 
-using Point = Region<2>::Point;
-
-inline Point parent(Point x) {
-    return {x[0] / 2, x[1] / 2};
+template <size_t D = 2>
+constexpr auto parent(std::array<int, D> x) {
+    for (int& i : x) {
+        i /= 2;
+    }
+    return x;
 }
 
-inline int childIndex(Point x) {
-    return (x[0] & 1) | ((x[1] & 1) << 1);
+// Child bit d selects the upper half in axis d. Face quadrants omit the
+// normal bit and retain the same order for the remaining tangential bits.
+template <size_t D = 2>
+constexpr int childIndex(std::array<int, D> const& x) {
+    int result = 0;
+    for (size_t d = 0; d < D; ++d) {
+        result |= (x[d] & 1) << d;
+    }
+    return result;
 }
 
-inline Point childPoint(Point x, int child) {
-    return {2 * x[0] + (child & 1), 2 * x[1] + (child >> 1)};
+template <size_t D = 2>
+constexpr auto childPoint(std::array<int, D> x, int child) {
+    for (size_t d = 0; d < D; ++d) {
+        x[d] = 2 * x[d] + ((child >> d) & 1);
+    }
+    return x;
 }
 
-// A limiter ghost represents the receiving cell's full volume. A mortar
-// covers only the touching face, so it needs just two of the four fine donors.
-struct Ghost {
-    Point point;
-    std::array<Cell, 4> donors{};
+// Limiter ghosts represent full volumes, so restriction uses all 2^D
+// children. A face needs just the 2^(D-1) children touching that face.
+template <int D>
+struct GhostD {
+    PointD<D> point;
+    std::array<Cell, 1 << D> donors{};
     int child = -1;    // Which subcell to take when the donor is coarser.
     int count = 1;
 };
@@ -42,37 +59,48 @@ struct Interface {
     Cell left;
     Cell right;
     int axis;
-    int half;    // Tangential half of the coarse face, or -1 for equal widths.
+    int half;    // Tangential half or quadrant, or -1 for equal widths.
 };
 
-struct ExchangePlan {
+template <int D>
+struct ExchangePlanD {
+    static_assert(D == 2 || D == 3);
+    using Ghost = GhostD<D>;
+    using Point = PointD<D>;
+    using Layout = std::vector<PatchBox<D>>;
+
     struct Halo {
-        std::array<std::vector<Ghost>, 2> faces;
-        std::vector<Ghost> corners;
+        std::array<std::vector<Ghost>, D> faces;
+        std::vector<Ghost> corners;    // Includes edge ghosts in 3D.
     };
     std::vector<Halo> halos;
     std::vector<Interface> interfaces;
 
-    // Find the cell containing the lower corner of a requested volume.
-    static Cell locate(std::vector<PatchBox<2>> const& layout, int level, Point x) {
-        for (int p = 0; p < int(layout.size()); ++p) {
-            auto const& [l, box] = layout[p];
-            int const delta = l - level;
-            Point const y = delta >= 0 ? Point{x[0] << delta, x[1] << delta} :
-                                         Point{x[0] >> -delta, x[1] >> -delta};
-            if (box.contains(y)) {
-                return {p, int(box.flatten(y))};
-            }
+    LayoutIndex<D> index;
+
+    Cell locate(Layout const& layout, int level, Point x) const {
+        int const p = index.locate(layout, level, x);
+        auto const& [l, box] = layout[p];
+        int const delta = l - level;
+        for (int& i : x) {
+            i = delta >= 0 ? i << delta : i >> -delta;
         }
-        throw std::logic_error("Missing AMR cell");
+        return {p, int(box.flatten(x))};
     }
 
-    ExchangePlan() = default;
+    ExchangePlanD() = default;
 
-    ExchangePlan(std::vector<PatchBox<2>> const& layout, int width)
-      : halos(layout.size()) {
+    ExchangePlanD(Layout const& layout, int width)
+      : ExchangePlanD(layout, width, validateLayout(layout, width)) {}
+
+    ExchangePlanD(Layout const& layout, int width, LayoutIndex<D> lookup)
+      : halos(layout.size())
+      , index(std::move(lookup)) {
         for (int p = 0; p < int(layout.size()); ++p) {
             auto const& [level, box] = layout[p];
+            if (box.volume() > std::numeric_limits<int>::max()) {
+                throw std::overflow_error("AMR patch exceeds cell index range");
+            }
             int const n = width << level;
             auto const ghost = [&](Point point) {
                 Point x = point;
@@ -85,54 +113,87 @@ struct ExchangePlan {
                 }
                 Ghost g{point};
                 g.donors[0] = locate(layout, level, x);
-                int const source = layout[g.donors[0].patch].level;
-                if (source < level) {
+                int const q = g.donors[0].patch;
+                auto const& donor = layout[q];
+                if (std::abs(donor.level - level) > 1) {
+                    throw std::invalid_argument("AMR exchange requires 2:1 balance");
+                }
+                if (donor.level < level) {
                     g.child = childIndex(x);
-                } else if (source > level) {
-                    g.count = 4;
-                    for (int c = 0; c < 4; ++c) {
-                        auto const cell = locate(layout, level + 1, childPoint(x, c));
-                        if (layout[cell.patch].level != level + 1) {
-                            throw std::invalid_argument(
-                                "AMR ghost requires one properly nested level");
+                } else if (donor.level > level) {
+                    g.count = 1 << D;
+                    // Generated patches keep sibling cells together. A custom
+                    // partition can split the siblings across several patches.
+                    for (int c = 1; c < g.count; ++c) {
+                        auto const child = childPoint(x, c);
+                        if (donor.box.contains(child)) {
+                            g.donors[c] = {q, int(donor.box.flatten(child))};
+                        } else {
+                            auto const cell = locate(layout, level + 1, child);
+                            if (layout[cell.patch].level != level + 1) {
+                                throw std::invalid_argument(
+                                    "AMR ghost requires one properly nested level");
+                            }
+                            g.donors[c] = cell;
                         }
-                        g.donors[c] = cell;
                     }
                 }
                 return g;
             };
-            for (int d = 0; d < 2; ++d) {
+            for (int d = 0; d < D; ++d) {
                 auto& faces = halos[p].faces[d];
-                faces.reserve(2 * box.span(1 - d));
+                faces.reserve(2 * box.volume() / box.span(d));
+                int const lower = (1 << d) - 1;
                 for (int sign : {-1, 1}) {
                     int const edge = sign < 0 ? box.lowerBound(d) - 1 : box.upperBound(d);
                     forEach(box.slice(d, edge), [&](Point x) {
-                        auto const g = ghost(x);
-                        faces.push_back(g);
+                        auto const& g = faces.emplace_back(ghost(x));
                         if (sign > 0) {
                             // Only the positive side owns the solve, even across a periodic seam.
                             --x[d];
                             Cell const left{p, int(box.flatten(x))};
-                            if (g.count == 4) {
-                                for (int half = 0; half < 2; ++half) {
-                                    interfaces.push_back(
-                                        {left, g.donors[half << (1 - d)], d, half});
+                            if (g.count > 1) {
+                                for (int half = 0; half < (1 << (D - 1)); ++half) {
+                                    int const c = (half & lower) | ((half & ~lower) << 1);
+                                    interfaces.push_back({left, g.donors[c], d, half});
                                 }
                             } else {
-                                int const half = g.child < 0 ? -1 : (x[1 - d] & 1);
+                                int const half = g.child < 0 ?
+                                    -1 :
+                                    (g.child & lower) | ((g.child >> 1) & ~lower);
                                 interfaces.push_back({left, g.donors[0], d, half});
                             }
                         }
                     });
                 }
             }
-            for (int x : {box.lowerBound(0) - 1, box.upperBound(0)}) {
-                for (int y : {box.lowerBound(1) - 1, box.upperBound(1)}) {
-                    halos[p].corners.push_back(ghost({x, y}));
-                }
+            // Enumerate disjoint exterior edges and corners without traversing
+            // the interior. Their values are needed for entropy synchronization.
+            auto& corners = halos[p].corners;
+            size_t count = box.pad(1).volume() - box.volume();
+            for (auto const& faces : halos[p].faces) {
+                count -= faces.size();
             }
+            corners.reserve(count);
+            forEach(Region<D>(-1, 2), [&](Point const& direction) {
+                int outside = 0;
+                auto strip = box;
+                for (int d = 0; d < D; ++d) {
+                    if (direction[d]) {
+                        ++outside;
+                        strip = strip.slice(
+                            d, direction[d] < 0 ? box.lowerBound(d) - 1 : box.upperBound(d));
+                    }
+                }
+                if (outside >= 2) {
+                    forEach(strip, [&](Point const& x) { corners.push_back(ghost(x)); });
+                }
+            });
         }
     }
 };
+
+using Ghost = GhostD<2>;
+using ExchangePlan = ExchangePlanD<2>;
 
 }    // namespace amr

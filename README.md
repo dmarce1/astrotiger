@@ -78,6 +78,8 @@ files and checkpoints while retaining the printed diagnostics.
 | `gravity` | 32³ | 2 (stencil) | Static | Potential and acceleration CSV |
 | `sod` | 64² | 3 | 0.125 | Silo snapshots, prefix `X` |
 | `sedov` (also `blast`) | 64² | 3 | 0.1 | Silo snapshots |
+| `sod_3d` | 16³ | 3 | 0.125 | Periodic 3D shock tube, Silo multimesh |
+| `sedov_3d` | 16³ | 3 | 0.01 | Spherical blast, Silo multimesh |
 | `noh` | 64² | 3 | 0.6 | Silo snapshots |
 | `rayleigh_taylor` | 64² | 3 | 5 | Silo snapshots |
 | `kelvin_helmholtz` | 64² | 3 | 1.5 | Silo snapshots |
@@ -554,19 +556,47 @@ reference retains its original transport scheme.
 
 ## Patch-based AMR
 
-Use `--amr.levels=N` for up to N factor-of-two refinements on the periodic
-2D Newtonian ideal gas problems (Sod, Sedov, Kelvin–Helmholtz and Gresho). The default of zero retains the original uniform solver.
-For example, the following Sod run starts at 64² and allows local resolution
-up to 256². Use a separate directory for each run to keep output series apart.
+Use `--amr.levels=N` for up to N factor-of-two refinements. The patch
+solver supports periodic Newtonian ideal gas hydrodynamics on the unit
+square (Sod, Sedov, Kelvin–Helmholtz and Gresho) and the unit cube
+(`sod_3d`, `sedov_3d`). The 3D problems always use patches. In 2D, the
+default `--amr.levels=0 --amr.layout=patch` retains the uniform driver.
+
+These examples advance the same 3D Sedov explosion with clustered patches
+and with octree blocks. Both project unit explosion energy onto the eight
+central base cells. With a 20³ base mesh and one refinement the smallest
+cell width is 1/40. To save solutions, omit `--output.enabled=false` and run
+each configuration in a separate directory.
 
 ```sh
-APEX_DISABLE=1 ./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
-  --run.problem=sod --grid.cellsPerAxis=64 --amr.levels=2 --amr.threshold=0.08 \
-  --amr.regridInterval=4 --output.interval=0 --run.finalTime=0.04
+./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+  --run.problem=sedov_3d --grid.cellsPerAxis=20 --amr.levels=1 \
+  --amr.layout=patch --amr.subcycle=true --run.finalTime=0.00001 --output.enabled=false
+
+./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+  --run.problem=sedov_3d --grid.cellsPerAxis=20 --amr.levels=1 \
+  --amr.layout=octree --amr.blockSize=4 --amr.subcycle=true \
+  --run.finalTime=0.00001 --output.enabled=false
 ```
 
-- The base width must be a positive multiple of four. The finest width must
-  be at most 32768 for the signed cell indices and padded array sizes.
+The example runs above each take one coarse and two fine steps. These
+counts give a quick check of refinement and the work done by subcycling.
+
+| Layout | Leaf patches | Active cells | Cell updates | Total mass | Total energy |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Clustered patches | 7 | 20,096 | 33,920 | 1 | 1.00015 |
+| Octree blocks | 132 | 8,448 | 8,960 | 1 | 1.00015 |
+
+Clustered refinement adds a tile buffer around the center. Octree refinement
+splits only the tagged central block in this example. A cell update counts
+one local timestep, including all its stages.
+
+- The default `patch` layout requires a base width divisible by four.
+  `octree` requires an even block size of at least two cells (default four)
+  that divides the base width. Use `--amr.blockSize` only in octree mode.
+  Sod requires a multiple of four in either layout to align the two
+  discontinuities with cell boundaries. The finest width must be at most
+  32768. The padded patch volume must fit in a signed 32-bit index.
 - The initial solution is projected on the base grid and then refined. This
   preserves the deposited Sedov energy and its original physical footprint.
 - At each cell interface, take the larger of the relative density and total
@@ -576,24 +606,38 @@ APEX_DISABLE=1 ./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
 - `--amr.regridInterval` defaults to four completed steps. Zero freezes the
   initial layout. The runtime reports the final number of patches, active
   cells, finest occupied level and number of layout changes during the run.
-- Patches advance sequentially on one HPX locality. Radiation and MMS
-  continue to use their existing uniform drivers.
+- Patches advance sequentially on one HPX locality. SRHD, MHD, Helmholtz,
+  physical boundary problems, gravity, radiation and MMS retain their
+  existing drivers. They reject AMR selection.
 
-[Layout construction](include/amr_layout.hpp) groups tags into 4×4 cell
-tiles, expands by one tile in each direction with periodic wrap, and uses
+### Refinement layouts
+
+The [patch layout](include/amr_layout.hpp) groups tags into 4×4 or 4×4×4
+cell tiles, expands by one tile in each direction with periodic wrap, and uses
 [Berger–Rigoutsos clustering](https://amrex-codes.github.io/amrex/docs_html/GridCreation.html)
 with a 70% target fill. Each coarser level includes the entire finer footprint
 and a buffer. Subtracting covered boxes leaves disjoint rectangular patches
-with 2:1 balance across faces and corners. Only active cells store conserved
+with 2:1 balance across faces, edges and corners. Only active cells store conserved
 variables and either Runge–Kutta stages or the ADER predictor. A fine box
 can cross coarse patch boundaries.
+
+The `octree` layout uses the same patch hierarchy, with fixed-size cubic
+leaves. Each tagged block splits into eight children, or four square
+children for a 2D quadtree. Untagged siblings can coarsen together.
+Following the [forest of octrees model](https://doi.org/10.1137/100791634),
+neighboring leaves differ by at most one level, including at periodic edges
+and corners. Choosing a block size equal to the base width gives a single
+root. Smaller blocks form a forest. Both layouts use the same spatial
+index, ghost exchange, DG update, regridding, output and restart code.
 
 [Modal transfers](include/amr_transfer.hpp) evaluate the parent Legendre
 polynomial on child coordinates and use its mass-weighted adjoint for
 conservative restriction, following
 [Schaal et al. §§4.2–4.4](https://arxiv.org/pdf/1506.06140#page=8).
 The [exchange plan](include/amr_exchange.hpp) maps limiter neighbors onto
-equal cell volumes and includes corner donors for the dual-energy maximum.
+equal cell volumes and includes edge and corner donors for the dual-energy
+maximum. In 3D a coarse ghost volume has eight fine donors, while only
+four fine faces cover a coarse face.
 At each stage the solver limits the participating patches from the same snapshot.
 Each fine subface gets one HLLC flux per quadrature point. The two cells
 apply opposite lifts of that flux with the coarse subface area included in
@@ -630,7 +674,7 @@ only for patches taking multiple steps.
 ADER follows the [space-time AMR approach of Zanotti, Fambri and Dumbser](https://arxiv.org/abs/1504.07458).
 A parent keeps its local prediction until both child steps finish.
 For synchronized stepping the [face projection](include/amr_transfer.hpp)
-bisects the tangential axis only. With subcycling it bisects time as well.
+bisects only the tangential axes. With subcycling it bisects time as well.
 At each space-time mortar the solver projects one HLLC flux, retains the
 time-average modes and adds the two opposite lifts to the pending solutions
 with the fine step duration. This directly sums both half-step contributions
@@ -736,7 +780,7 @@ integrator comparison and its original run settings.
 
 The Newtonian Sod driver writes `X.<cycle>.silo` initially and after each
 completed step.
-Open `X.visit` in VisIt to follow the series. Each snapshot contains one
+Open `X.visit` in VisIt to follow the series. Each uniform snapshot contains one
 rectilinear mesh, the cycle and double-precision simulation time, and one
 zone-centered scalar per DG mode. For example, `rho_0` is the cell mean and
 `rho_1` is the next density coefficient. Higher modes are coefficients of the
@@ -767,7 +811,18 @@ in the corresponding `.visit` file. A fresh run starts a new series. Replaying
 a run can overwrite files with the same cycle numbers, so use a separate output
 directory to keep both runs.
 
-The custom HDF5 checkpoint stores a dataset per conserved field with shape
+Patch snapshots expose a Silo multimesh with one rectilinear block per
+active leaf and a multivariable for each field and mode. Patch checkpoints
+store the level and lower and exclusive upper indices of each patch in
+`patches`. The shape of each field is `[mode, concatenated cell]` with
+the final spatial coordinate varying fastest within each patch. Version 2
+records dimensionality, layout and block size. The reader also accepts
+version 1 files from 2D patch runs. To resume, repeat the original mesh,
+refinement and gas settings and use `--checkpoint.restart=<file>`.
+Checkpoints contain synchronized states, so either integrator or time
+stepping mode can continue a saved state.
+
+The uniform HDF5 checkpoint stores a dataset per conserved field with shape
 `[mode, x, y, ...]`. Every mode uses the solver's native precision and cell
 order. Root attributes record the format version, field count, cell width,
 order, degree convention, quadrature rule, cycle and time. Restart requires

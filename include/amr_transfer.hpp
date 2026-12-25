@@ -81,9 +81,9 @@ constexpr auto prolong(std::array<T, kModeSize<D, N>> const& parent, int const c
 }
 
 // A synchronized space-time face spans all of the time interval (axis 0).
-template <int N, typename T>
-constexpr auto prolongSpatial(std::array<T, kModeSize<2, N>> const& face, int half) {
-    return detail::transfer<2, N, false, 1>(face, half << 1);
+template <int N, int D = 2, typename T>
+constexpr auto prolongSpatial(std::array<T, kModeSize<D, N>> const& face, int half) {
+    return detail::transfer<D, N, false, 1>(face, half << 1);
 }
 
 // Sum these contributions over all children for the parent L2 projection.

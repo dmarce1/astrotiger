@@ -6,10 +6,14 @@
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
+#include <fstream>
 #include <iterator>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <valarray>
 #include <vector>
 
@@ -20,6 +24,7 @@
 #include "checkpoint.hpp"
 #include "euler_state.hpp"
 #include "options.hpp"
+#include "pending_output.hpp"
 #include "silo_output.hpp"
 
 namespace amr {
@@ -27,9 +32,16 @@ namespace amr {
 template <typename Hierarchy>
 void output(
     Hierarchy const& mesh, std::string const& base, int cycle, double time, bool restart = false) {
+    constexpr int D = Hierarchy::dimensions;
     auto const filename = base + "." + std::to_string(cycle) + ".silo";
+    output_detail::PendingOutput pending(filename + ".tmp");
+    // As for single-block Silo, reserve the path before passing it to DBCreate.
+    if (!std::ofstream(pending.path, std::ios::noreplace)) {
+        throw std::runtime_error("Cannot create temporary AMR snapshot " + pending.path);
+    }
+    pending.owned = true;
     std::unique_ptr<DBfile, decltype(&DBClose)> file(
-        DBCreate(filename.c_str(), DB_CLOBBER, DB_LOCAL, "AstroTiger AMR", DB_HDF5), DBClose);
+        DBCreate(pending.path.c_str(), DB_CLOBBER, DB_LOCAL, "AstroTiger AMR", DB_HDF5), DBClose);
     std::unique_ptr<DBoptlist, decltype(&DBFreeOptlist)> options(DBMakeOptlist(4), DBFreeOptlist);
     if (!file || !options) {
         throw std::runtime_error("Cannot initialize Silo output " + filename);
@@ -39,14 +51,15 @@ void output(
             throw std::runtime_error("Cannot write AMR snapshot " + filename);
         }
     };
+    // Silo and VisIt describe our (x * ny + y) * nz + z layout as DB_COLMAJOR.
     int ordering = DB_COLMAJOR;
     check(DBAddOption(options.get(), DBOPT_MAJORORDER, &ordering));
     check(DBAddOption(options.get(), DBOPT_CYCLE, &cycle));
     check(DBAddOption(options.get(), DBOPT_DTIME, &time));
 
     auto const directory = [](size_t p) { return "/patch" + std::to_string(p); };
-    auto const names = EulerStateHLLC<double, 2>::getFieldNames();
-    constexpr int modes = kModeSize<2, Hierarchy::order>;
+    auto const names = EulerStateHLLC<double, D>::getFieldNames();
+    constexpr int modes = kModeSize<D, Hierarchy::order>;
     auto const variables = [&](auto&& write) {
         for (size_t f = 0; f < names.size(); ++f) {
             for (int m = 0; m < modes; ++m) {
@@ -54,17 +67,16 @@ void output(
             }
         }
     };
-    std::array<std::vector<double>, 2> axis;
+    std::array<std::vector<double>, D> axis;
     for (size_t p = 0; p < mesh.size(); ++p) {
         auto const path = directory(p);
         check(DBMkDir(file.get(), path.c_str()));
         check(DBSetDir(file.get(), path.c_str()));
         auto const& region = mesh.region(p);
         double const h = std::ldexp(1.0 / mesh.baseWidth(), -region.level);
-        std::array<int, 2> cells;
-        std::array<int, 2> nodes;
-        std::array<void const*, 2> coordinates;
-        for (int d = 0; d < 2; ++d) {
+        std::array<int, D> cells, nodes;
+        std::array<void const*, D> coordinates;
+        for (int d = 0; d < D; ++d) {
             cells[d] = int(region.box.span(d));
             nodes[d] = cells[d] + 1;
             axis[d].resize(nodes[d]);
@@ -73,11 +85,11 @@ void output(
             }
             coordinates[d] = axis[d].data();
         }
-        check(DBPutQuadmesh(file.get(), "mesh", nullptr, coordinates.data(), nodes.data(), 2,
+        check(DBPutQuadmesh(file.get(), "mesh", nullptr, coordinates.data(), nodes.data(), D,
             DB_DOUBLE, DB_COLLINEAR, options.get()));
         variables([&](std::string const& name, size_t f, int m) {
             check(DBPutQuadvar1(file.get(), name.c_str(), "mesh", std::begin(mesh.state(p)[f][m]),
-                cells.data(), 2, nullptr, 0, DB_DOUBLE, DB_ZONECENT, options.get()));
+                cells.data(), D, nullptr, 0, DB_DOUBLE, DB_ZONECENT, options.get()));
         });
         check(DBSetDir(file.get(), "/"));
     }
@@ -100,6 +112,7 @@ void output(
     variables(
         [&](std::string const& name, size_t, int) { publish(name, DB_QUADVAR, DBPutMultivar); });
     check(DBClose(file.release()));
+    pending.publish(filename);
     visualization::recordFrame(
         base + ".visit", std::filesystem::path(filename).filename(), cycle, restart);
 }
@@ -107,11 +120,15 @@ void output(
 namespace detail {
 
     template <bool writing, typename Hierarchy>
-    checkpoint::Step checkpointTransfer(
-        Hierarchy& mesh, std::string const& path, checkpoint::Step step) {
-        using State = EulerStateHLLC<double, 2>;
+    checkpoint::Step checkpointTransfer(Hierarchy& mesh, std::string const& filename,
+        checkpoint::Step step, std::optional<double> finalTime = std::nullopt) {
+        constexpr int D = Hierarchy::dimensions;
+        using State = EulerStateHLLC<double, D>;
+        output_detail::PendingOutput pending(writing ? filename + ".tmp" : filename);
+        auto const& path = pending.path;
         try {
-            H5::H5File file(path, writing ? H5F_ACC_TRUNC : H5F_ACC_RDONLY);
+            H5::H5File file(path, writing ? H5F_ACC_EXCL : H5F_ACC_RDONLY);
+            pending.owned = writing;
             auto const attribute = [&]<typename T>(char const* name, T value) {
                 auto const& type = checkpoint::dataType<T>();
                 if constexpr (writing) {
@@ -136,7 +153,15 @@ namespace detail {
                     throw std::runtime_error("Expected an AstroTiger AMR checkpoint in " + path);
                 }
             }
-            require("astrotiger_amr_version", 1);
+            // Version 1 had only 2D rectangular patches and five columns per row.
+            int const version = attribute("astrotiger_amr_version", 2);
+            if (version == 2) {
+                require("dimensions", D);
+                require("layout_mode", int(mesh.layoutMode()));
+                require("block_size", mesh.blockSize());
+            } else if (version != 1 || D != 2 || mesh.layoutMode() != LayoutMode::patch) {
+                throw std::runtime_error("Incompatible AMR checkpoint version in " + path);
+            }
             require("base_width", mesh.baseWidth());
             require("max_level", mesh.maxLevel());
             require("order", Hierarchy::order);
@@ -149,11 +174,23 @@ namespace detail {
             require("regrid_interval", getOptions().amr.regridInterval);
             step.cycle = attribute("cycle", step.cycle);
             step.time = attribute("time", step.time);
+            if (mesh.size() > std::numeric_limits<int>::max()) {
+                throw std::overflow_error("Too many AMR patches in " + path);
+            }
             int const count = attribute("patch_count", int(mesh.size()));
-            double const width = std::ldexp(double(mesh.baseWidth()), mesh.maxLevel());
+            // Even a completely refined domain cannot contain more leaves.
+            int const span = mesh.layoutMode() == LayoutMode::octree ? mesh.blockSize() : 1;
+            hsize_t const width = (hsize_t(mesh.baseWidth()) << mesh.maxLevel()) / span;
+            hsize_t const maxCount = width * width * (D == 3 ? width : 1);
             if (step.cycle < 0 || !std::isfinite(step.time) || step.time < 0 || count <= 0 ||
-                count > width * width) {
+                hsize_t(count) > maxCount) {
                 throw std::runtime_error("Invalid AMR checkpoint metadata in " + path);
+            }
+            if (finalTime && step.time > *finalTime) {
+                throw std::invalid_argument("Checkpoint time exceeds requested final time");
+            }
+            if (finalTime && step.time < *finalTime) {
+                checkpoint::nextCycle(step.cycle);
             }
             auto const dataset = [&](std::string const& name, H5::PredType const& type,
                                      H5::DataSpace const& space) {
@@ -168,40 +205,54 @@ namespace detail {
                     return data;
                 }
             };
-            // Table columns are level, lower x/y, exclusive upper x/y in level indices.
-            std::vector<PatchBox<2>> layout;
+            // Level, lower bounds, then exclusive upper bounds in level-local indices.
+            std::vector<PatchBox<D>> layout;
             {
-                hsize_t const shape[] = {hsize_t(count), 5};
+                constexpr int columns = 1 + 2 * D;
+                hsize_t const shape[] = {hsize_t(count), columns};
                 auto const& type = checkpoint::dataType<int>();
                 auto const table = dataset("patches", type, H5::DataSpace(2, shape));
-                std::vector<std::array<int, 5>> rows(count);
+                std::vector<std::array<int, columns>> rows(count);
                 if constexpr (writing) {
                     for (int p = 0; p < count; ++p) {
                         auto const& r = mesh.region(p);
-                        rows[p] = {r.level, int(r.box.lowerBound(0)), int(r.box.lowerBound(1)),
-                            int(r.box.upperBound(0)), int(r.box.upperBound(1))};
+                        rows[p][0] = r.level;
+                        for (int d = 0; d < D; ++d) {
+                            rows[p][1 + d] = r.box.lowerBound(d);
+                            rows[p][1 + D + d] = r.box.upperBound(d);
+                        }
                     }
                     table.write(rows.data(), type);
                 } else {
                     table.read(rows.data(), type);
                     layout.reserve(count);
-                    for (auto const& [level, x, y, endX, endY] : rows) {
-                        layout.push_back({level, {{x, y}, {endX, endY}}});
+                    for (auto const& row : rows) {
+                        PointD<D> lo, hi;
+                        for (int d = 0; d < D; ++d) {
+                            lo[d] = row[1 + d];
+                            hi[d] = row[1 + D + d];
+                            if (mesh.layoutMode() == LayoutMode::octree &&
+                                (lo[d] % span || std::ptrdiff_t(hi[d]) - lo[d] != span)) {
+                                throw std::runtime_error("Invalid AMR block in " + path);
+                            }
+                        }
+                        layout.push_back({row[0], {lo, hi}});
                     }
                     validateLayout(layout, mesh.baseWidth(), mesh.maxLevel());
                 }
             }
-            // Concatenate the row-major patches in table order along the cell axis.
-            // Each hyperslab is one contiguous mode, with no staging array.
+            // Concatenate row-major patches in table order along the cell axis.
+            // Each hyperslab is one contiguous mode of the destination patch.
             hsize_t total = 0;
             for (int p = 0; p < count; ++p) {
                 auto const& box = writing ? mesh.region(p).box : layout[p].box;
-                total += hsize_t(box.span(0)) * box.span(1);
+                total += box.volume();
             }
-            constexpr int modes = kModeSize<2, Hierarchy::order>;
+            constexpr int modes = kModeSize<D, Hierarchy::order>;
             hsize_t const shape[] = {modes, total};
             H5::DataSpace const space(2, shape);
             auto const& type = checkpoint::dataType<double>();
+            std::vector<typename Hierarchy::Fields> incoming;
             {
                 std::vector<H5::DataSet> data;
                 data.reserve(State::fieldCount());
@@ -209,11 +260,20 @@ namespace detail {
                     data.push_back(dataset(name, type, space));
                 }
                 if constexpr (!writing) {
-                    mesh.reset(layout);
+                    // Stage only solution modes. Allocate the next hierarchy's
+                    // scratch arrays after all datasets and nodes are validated.
+                    incoming.resize(count);
                 }
                 hsize_t offset[] = {0, 0};
                 for (int p = 0; p < count; ++p) {
-                    auto& fields = mesh.state(p);
+                    auto& fields = writing ? mesh.state(p) : incoming[p];
+                    if constexpr (!writing) {
+                        for (auto& field : fields) {
+                            for (auto& mode : field) {
+                                mode.resize(layout[p].box.volume());
+                            }
+                        }
+                    }
                     hsize_t const slab[] = {1, fields[0][0].size()};
                     H5::DataSpace const memory(1, slab + 1);
                     for (int m = 0; m < modes; ++m) {
@@ -225,6 +285,22 @@ namespace detail {
                                 data[f].write(values, type, memory, space);
                             } else {
                                 data[f].read(values, type, memory, space);
+                                for (double const value : fields[f][m]) {
+                                    if (!std::isfinite(value)) {
+                                        throw std::runtime_error("Nonfinite AMR field in " + path);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if constexpr (!writing) {
+                        for (size_t i = 0; i < slab[1]; ++i) {
+                            State mean;
+                            mean.setDensity(fields.getDensity()[0][i]);
+                            mean.setEnergy(fields.getEnergy()[0][i]);
+                            mean.setTau(fields.getTau()[0][i]);
+                            if (!mean.sanityCheck()) {
+                                throw std::runtime_error("Invalid AMR cell average in " + path);
                             }
                         }
                     }
@@ -232,8 +308,14 @@ namespace detail {
                 }
             }
             file.close();
+            if constexpr (!writing) {
+                mesh.restore(layout, incoming, finalTime && step.time < *finalTime);
+            }
         } catch (H5::Exception const& error) {
             throw std::runtime_error("AMR checkpoint " + path + " " + error.getDetailMsg());
+        }
+        if constexpr (writing) {
+            pending.publish(filename);
         }
         return step;
     }
@@ -242,14 +324,13 @@ namespace detail {
 
 template <typename Hierarchy>
 void writeCheckpoint(Hierarchy const& mesh, std::string const& filename, int cycle, double time) {
-    auto const path = filename + ".tmp";
-    detail::checkpointTransfer<true>(mesh, path, {cycle, time});
-    std::filesystem::rename(path, filename);
+    detail::checkpointTransfer<true>(mesh, filename, {cycle, time});
 }
 
 template <typename Hierarchy>
-checkpoint::Step readCheckpoint(Hierarchy& mesh, std::string const& filename) {
-    return detail::checkpointTransfer<false>(mesh, filename, {});
+checkpoint::Step readCheckpoint(Hierarchy& mesh, std::string const& filename,
+    std::optional<double> finalTime = std::nullopt) {
+    return detail::checkpointTransfer<false>(mesh, filename, {}, finalTime);
 }
 
 }    // namespace amr

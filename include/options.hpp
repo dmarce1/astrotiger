@@ -41,6 +41,8 @@ struct Options {
     } initial;
 
     struct Amr {
+        std::string layout = "patch";
+        int blockSize = 4;
         int levels = 0;
         double threshold = 0.08;
         int regridInterval = 4;
@@ -86,7 +88,8 @@ struct Options {
         ar & run.problem & run.mode & run.configFile & run.finalTime & run.listProblems;
         ar & grid.boxLength & grid.cellsPerAxis & grid.order;
         ar & initial.totalMass & initial.particleCount;
-        ar & amr.levels & amr.threshold & amr.regridInterval & amr.subcycle;
+        ar & amr.layout & amr.blockSize & amr.levels & amr.threshold;
+        ar & amr.regridInterval & amr.subcycle;
         ar & hydro.integrator & hydro.eos & hydro.abar & hydro.zbar & hydro.densityUnit & hydro.velocityUnit;
         ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning;
         ar & hydro.dualEnergy.pressureSwitch & hydro.dualEnergy.updateSwitch;

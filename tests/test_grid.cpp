@@ -1,7 +1,6 @@
 // Check refinement coordinates, Silo snapshots and DG checkpoints.
 #include <array>
 #include <cstddef>
-#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -13,7 +12,6 @@
 
 #include <H5Cpp.h>
 #include <gtest/gtest.h>
-#include <hpx/hpx_init.hpp>
 #include <silo.h>
 #include <unistd.h>
 
@@ -21,20 +19,7 @@
 #include "hydro_boundary.hpp"
 #include "hydro_problems.hpp"
 #include "hyper_subgrid.hpp"
-#include "octogrid.hpp"
 #include "runge_kutta.hpp"
-
-using TestServer = OctogridServer<HyperSubgrid<double, 2, 2, 1, Rk1Stage1<double>, EulerStateHLLC>>;
-using TestComponent = hpx::components::component<TestServer>;
-using GetChildrenAction = TestServer::getFaceChildrenAction;
-using SetNeighborsAction = TestServer::setAction;
-using RefineAction = TestServer::refineAction;
-
-HPX_REGISTER_COMPONENT_MODULE();
-HPX_REGISTER_COMPONENT(TestComponent);
-HPX_REGISTER_ACTION(GetChildrenAction, getChildrenAction);
-HPX_REGISTER_ACTION(SetNeighborsAction, setNeighborsAction);
-HPX_REGISTER_ACTION(RefineAction, refineAction);
 
 namespace {
 
@@ -62,90 +47,6 @@ TEST(Grid, FaceChildrenRetainTangentialCoordinates) {
     checkFaceChildren<1>();
     checkFaceChildren<2>();
     checkFaceChildren<3>();
-}
-
-TEST(Grid, RootIsOnBothBoundariesOfEveryAxis) {
-    AmrLocationId<3> const root;
-    EXPECT_EQ(root.level(), 0u);
-    for (int d = 0; d < 3; ++d) {
-        EXPECT_EQ(root[d], 0u);
-        EXPECT_TRUE(root.isOuterBound(Face<3>(d, -1)));
-        EXPECT_TRUE(root.isOuterBound(Face<3>(d, +1)));
-    }
-}
-
-TEST(Grid, ChildrenAppendOneBitPerAxisAtEachLevel) {
-    AmrLocationId<3> const root;
-    for (int first = 0; first < 8; ++first) {
-        auto const parent = root.getChild(Child<3>(first));
-        EXPECT_EQ(parent.level(), 1u);
-        for (int second = 0; second < 8; ++second) {
-            auto const cell = parent.getChild(Child<3>(second));
-            EXPECT_EQ(cell.level(), 2u);
-            for (int d = 0; d < 3; ++d) {
-                unsigned const expected = 2 * ((first >> d) & 1) + ((second >> d) & 1);
-                EXPECT_EQ(cell[d], expected);
-                EXPECT_EQ(cell.isOuterBound(Face<3>(d, -1)), expected == 0);
-                EXPECT_EQ(cell.isOuterBound(Face<3>(d, +1)), expected == 3);
-            }
-        }
-    }
-}
-
-TEST(Grid, RefinementPreservesTheRootBit) {
-    auto const check = []<int D>() {
-        constexpr int depth = 63 / D;
-        for (int side : {-1, 1}) {
-            AmrLocationId<D> cell;
-            Child<D> const child(side < 0 ? 0 : Child<D>::count() - 1);
-            for (int i = 0; i < depth; ++i) {
-                cell = cell.getChild(child);
-            }
-            EXPECT_EQ(cell.level(), depth);
-            for (int d = 0; d < D; ++d) {
-                EXPECT_TRUE(cell.isOuterBound(Face<D>(d, side)));
-                EXPECT_FALSE(cell.isOuterBound(Face<D>(d, -side)));
-            }
-            EXPECT_THROW(cell.getChild(child), std::overflow_error);
-        }
-    };
-    check.operator()<1>();
-    check.operator()<2>();
-    check.operator()<3>();
-}
-
-TEST(Grid, PartialRefinementPreservesExistingChildren) {
-    char name[] = "refinement";
-    char mask[] = "--hpx:use-process-mask";
-    char* argv[] = {name, mask, nullptr};
-    hpx::init_params params;
-    params.cfg = {"hpx.os_threads=1", "hpx.stacks.small_size=1048576"};
-    auto run = [](int, char**) {
-        auto const check = [] {
-            auto root = TestServer::createRoot();
-            Face<2> const face(0, -1);
-            root.refine().get();
-            auto const children = root.getFaceChildren(face).get();
-            // The neighboring leaf has no fine components to return.
-            children[0].refine().get();
-            auto const fine = children[0].getFaceChildren(face).get();
-            ASSERT_TRUE(fine[0].valid());
-            fine[0].refine().get();
-            root.refine().get();
-            auto const again = root.getFaceChildren(face).get();
-            EXPECT_EQ(again[0].get_id(), children[0].get_id());
-            auto const retained = again[0].getFaceChildren(face).get();
-            EXPECT_EQ(retained[0].get_id(), fine[0].get_id());
-            EXPECT_THROW(root.set({}, {}).get(), std::exception);
-
-            // Replacing previously populated faces must clear their old classification.
-            children[1].set({}, {}).get();
-            children[1].refine().get();
-        };
-        EXPECT_NO_THROW(check());
-        return hpx::local::finalize();
-    };
-    EXPECT_EQ(hpx::init(run, 2, argv, params), 0);
 }
 
 struct GridFiles {

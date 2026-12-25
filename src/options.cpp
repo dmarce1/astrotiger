@@ -54,6 +54,8 @@ bool processOptions(int argc, char* argv[]) {
 
     po::options_description amr("Adaptive mesh refinement");
     amr.add_options()
+        ("amr.layout", withDefault(opts.amr.layout), "refinement layout (patch or octree)")
+        ("amr.blockSize", withDefault(opts.amr.blockSize), "cells per axis in an octree leaf")
         ("amr.levels", withDefault(opts.amr.levels), "maximum number of 2:1 refinements")
         ("amr.threshold", withDefault(opts.amr.threshold), "relative density or energy jump to refine")
         ("amr.regridInterval", withDefault(opts.amr.regridInterval),
@@ -191,6 +193,12 @@ bool processOptions(int argc, char* argv[]) {
     }
     if (hydro.integrator != "rk" && hydro.integrator != "ader") {
         throw std::invalid_argument("--hydro.integrator must be rk or ader");
+    }
+    if (opts.amr.layout != "patch" && opts.amr.layout != "octree") {
+        throw std::invalid_argument("--amr.layout must be patch or octree");
+    }
+    if (!values["amr.blockSize"].defaulted() && opts.amr.layout != "octree") {
+        throw std::invalid_argument("--amr.blockSize requires --amr.layout=octree");
     }
     if (opts.amr.levels < 0 || opts.amr.regridInterval < 0 ||
         !(opts.amr.threshold > 0 && std::isfinite(opts.amr.threshold))) {

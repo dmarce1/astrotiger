@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -18,6 +19,12 @@ namespace amr {
 
 template <int D>
 using Region = Box<D, int>;
+
+template <int D>
+using PointD = typename Region<D>::Point;
+using Point = PointD<2>;
+
+enum class LayoutMode { patch, octree };
 
 template <int D>
 struct PatchBox {
@@ -155,12 +162,112 @@ std::vector<Region<D>> cluster(
     return result;
 }
 
+// A median split of patch centres keeps this hierarchy shallow, including
+// on a mixture of patch sizes. Only the permutation and one bounding box
+// per node survive construction. No table is proportional to grid volume.
 template <int D>
-void validateLayout(std::vector<PatchBox<D>> const& patches, int baseWidth, int maxLevel) {
+class LayoutIndex {
+    static constexpr int kLeaf = 8;
+    int finest_ = 0;
+    std::vector<int> order_;
+    std::vector<Region<D>> bounds_;
+
+    void build(std::vector<Region<D>> const& boxes, size_t node, int first, int last) {
+        auto& bound = bounds_[node];
+        auto lo = boxes[order_[first]].center();
+        auto hi = lo;
+        for (int j = first; j < last; ++j) {
+            auto const& box = boxes[order_[j]];
+            bound = bounding(bound, box);
+            auto const center = box.center();
+            for (int d = 0; d < D; ++d) {
+                lo[d] = std::min(lo[d], center[d]);
+                hi[d] = std::max(hi[d], center[d]);
+            }
+        }
+        if (2 * node + 1 < bounds_.size()) {
+            int const d = Region<D>(lo, hi).longestDimension();
+            int const mid = std::midpoint(first, last);
+            std::nth_element(order_.begin() + first, order_.begin() + mid, order_.begin() + last,
+                [&](int i, int j) { return boxes[i].center()[d] < boxes[j].center()[d]; });
+            build(boxes, 2 * node + 1, first, mid);
+            build(boxes, 2 * node + 2, mid, last);
+        }
+    }
+
+    static PointD<D> convert(PointD<D> x, int delta) {
+        for (int& i : x) {
+            i = delta >= 0 ? i << delta : i >> -delta;
+        }
+        return x;
+    }
+
+public:
+    LayoutIndex() = default;
+
+    LayoutIndex(std::vector<Region<D>> const& boxes, int finest)
+      : finest_(finest) {
+        if (boxes.size() > kLeaf) {
+            order_.resize(boxes.size());
+            std::iota(order_.begin(), order_.end(), 0);
+            size_t const leaves = std::bit_ceil((boxes.size() + kLeaf - 1) / kLeaf);
+            bounds_.resize(2 * leaves - 1);
+            build(boxes, 0, 0, int(boxes.size()));
+        }
+    }
+
+    // Return the first accepted patch index or -1. Small layouts use no tree.
+    int find(int count, auto const& overlaps, auto const& accept) const {
+        if (order_.empty()) {
+            for (int p = 0; p < count; ++p) {
+                if (accept(p)) {
+                    return p;
+                }
+            }
+            return -1;
+        }
+        auto const visit = [&](auto const& self, size_t node, int first, int last) -> int {
+            if (!overlaps(bounds_[node])) {
+                return -1;
+            }
+            if (2 * node + 1 < bounds_.size()) {
+                int const mid = std::midpoint(first, last);
+                int const p = self(self, 2 * node + 1, first, mid);
+                return p >= 0 ? p : self(self, 2 * node + 2, mid, last);
+            }
+            for (int j = first; j < last; ++j) {
+                if (accept(order_[j])) {
+                    return order_[j];
+                }
+            }
+            return -1;
+        };
+        return visit(visit, 0, 0, count);
+    }
+
+    // Locate the lower corner of a requested volume in the active leaves.
+    int locate(std::vector<PatchBox<D>> const& layout, int level, PointD<D> x) const {
+        auto const key = convert(x, finest_ - level);
+        int const patch = find(
+            int(layout.size()), [&](auto const& box) { return box.contains(key); },
+            [&](int p) {
+                auto const& [l, box] = layout[p];
+                return box.contains(convert(x, l - level));
+            });
+        if (patch < 0) {
+            throw std::logic_error("Missing AMR cell");
+        }
+        return patch;
+    }
+};
+
+template <int D>
+LayoutIndex<D> validateLayout(
+    std::vector<PatchBox<D>> const& patches, int baseWidth, int maxLevel) {
     static_assert(D >= 1 && D <= 3);
     constexpr int kMax = std::numeric_limits<int>::max();
-    if (baseWidth <= 0 || maxLevel < 0 || maxLevel >= std::numeric_limits<int>::digits ||
-        baseWidth > (kMax >> maxLevel)) {
+    if (patches.size() > kMax || baseWidth <= 0 || maxLevel < 0 ||
+        maxLevel >= std::numeric_limits<int>::digits || baseWidth > (kMax >> maxLevel)) {
         throw std::invalid_argument("Invalid AMR domain or maximum level");
     }
     int const width = baseWidth << maxLevel;
@@ -198,30 +305,49 @@ void validateLayout(std::vector<PatchBox<D>> const& patches, int baseWidth, int 
             lo[d] = box.lowerBound(d) << (maxLevel - level);
             hi[d] = box.upperBound(d) << (maxLevel - level);
         }
-        Region<D> const current(lo, hi);
-        for (size_t j = 0; j < finest.size(); ++j) {
-            if (current.intersects(finest[j])) {
-                throw std::invalid_argument("Overlapping AMR patches");
+        remaining -= volume(finest.emplace_back(lo, hi));
+    }
+    LayoutIndex<D> index(finest, maxLevel);
+    for (int i = 0; i < int(finest.size()); ++i) {
+        auto const& current = finest[i];
+        auto const near = [&](auto const& box) { return touches(current, box); };
+        index.find(int(finest.size()), near, [&](int j) {
+            if (j < i) {
+                if (current.intersects(finest[j])) {
+                    throw std::invalid_argument("Overlapping AMR patches");
+                }
+                if (std::abs(patches[i].level - patches[j].level) > 1 && near(finest[j])) {
+                    throw std::invalid_argument("AMR patches violate periodic 2:1 balance");
+                }
             }
-            if (std::abs(level - patches[j].level) > 1 && touches(current, finest[j])) {
-                throw std::invalid_argument("AMR patches violate periodic 2:1 balance");
-            }
-        }
-        remaining -= volume(current);
-        finest.push_back(current);
+            return false;
+        });
     }
     if (remaining != 0) {
         throw std::invalid_argument("Incomplete AMR domain coverage");
     }
+    return index;
+}
+
+template <int D>
+LayoutIndex<D> validateLayout(std::vector<PatchBox<D>> const& patches, int baseWidth) {
+    int maxLevel = 0;
+    for (auto const& patch : patches) {
+        maxLevel = std::max(maxLevel, patch.level);
+    }
+    return validateLayout(patches, baseWidth, maxLevel);
 }
 
 namespace layout_detail {
 
     // Expand one axis at a time. Only run endpoints need new tags.
-    inline void bufferTiles(std::vector<Region<2>::Point>& tiles, int width) {
-        for (int d : {1, 0}) {
-            std::ranges::sort(
-                tiles, {}, [d](auto const& tile) { return std::pair{tile[1 - d], tile[d]}; });
+    template <int D>
+    void bufferTiles(std::vector<PointD<D>>& tiles, int width) {
+        for (int d = D - 1; d >= 0; --d) {
+            std::ranges::sort(tiles, {}, [d](auto tile) {
+                std::swap(tile[d], tile[D - 1]);
+                return tile;
+            });
             tiles.erase(std::unique(tiles.begin(), tiles.end()), tiles.end());
             size_t const count = tiles.size();
             for (size_t i = 0; i < count; ++i) {
@@ -245,21 +371,30 @@ namespace layout_detail {
         }
     }
 
-    // Join only complete matching edges. Prefer long runs on the unit-stride axis.
-    inline void mergeAdjacent(std::vector<Region<2>>& boxes) {
+    // Join only complete matching faces. Prefer long runs on the unit-stride axis.
+    template <int D>
+    void mergeAdjacent(std::vector<Region<D>>& boxes) {
         size_t before;
         do {
             before = boxes.size();
-            for (int d : {1, 0}) {
-                int const t = 1 - d;
-                std::ranges::sort(boxes, {}, [=](auto const& box) {
-                    return std::array{box.lowerBound(t), box.upperBound(t), box.lowerBound(d)};
-                });
+            for (int d = D - 1; d >= 0; --d) {
+                auto const transverse = [d](auto const& box) {
+                    std::array<int, 2 * (D - 1)> key;
+                    int i = 0;
+                    for (int a = 0; a < D; ++a) {
+                        if (a != d) {
+                            key[i++] = box.lowerBound(a);
+                            key[i++] = box.upperBound(a);
+                        }
+                    }
+                    return key;
+                };
+                std::ranges::sort(boxes, {},
+                    [&](auto const& box) { return std::pair{transverse(box), box.lowerBound(d)}; });
                 size_t count = 0;
                 for (auto const& box : boxes) {
                     if (count && boxes[count - 1].upperBound(d) == box.lowerBound(d) &&
-                        boxes[count - 1].lowerBound(t) == box.lowerBound(t) &&
-                        boxes[count - 1].upperBound(t) == box.upperBound(t)) {
+                        transverse(boxes[count - 1]) == transverse(box)) {
                         boxes[count - 1] = bounding(boxes[count - 1], box);
                     } else {
                         boxes[count++] = box;
@@ -270,49 +405,131 @@ namespace layout_detail {
         } while (boxes.size() < before);
     }
 
+    // A split block forces its parent and the neighboring parent blocks it
+    // touches to split. Project the 3^D periodic neighborhood to 2^D parents.
+    // Rebuilding the split set implicitly coarsens each unmarked sibling family.
+    template <int D>
+    std::vector<PatchBox<D>> tree(
+        int width, int blockSize, std::vector<std::vector<PointD<D>>>& split) {
+        int const roots = width / blockSize;
+        int const levels = int(split.size());
+        auto const children = Region<D>(2);
+        auto const rootGrid = Region<D>(roots);
+        auto leaves = rootGrid.volume();
+        for (int level = levels - 1; level >= 0; --level) {
+            auto& blocks = split[level];
+            std::ranges::sort(blocks);
+            blocks.erase(std::unique(blocks.begin(), blocks.end()), blocks.end());
+            leaves += ((1 << D) - 1) * blocks.size();
+            if (!level) {
+                break;
+            }
+            int const n = roots << (level - 1);
+            for (auto const& block : blocks) {
+                forEach(children, [&](auto parent) {
+                    for (int d = 0; d < D; ++d) {
+                        parent[d] += (block[d] + 1) / 2 - 1;
+                        if (parent[d] < 0) {
+                            parent[d] += n;
+                        } else if (parent[d] == n) {
+                            parent[d] = 0;
+                        }
+                    }
+                    split[level - 1].push_back(parent);
+                });
+            }
+        }
+
+        // Emit only leaves, in level order. Each split has exactly 2^D
+        // children with the same number of cells per axis as the parent.
+        if (leaves > std::numeric_limits<int>::max()) {
+            throw std::overflow_error("Too many AMR blocks");
+        }
+        std::vector<PatchBox<D>> result;
+        result.reserve(leaves);
+        for (int level = 0; level <= levels; ++level) {
+            auto const emit = [&](auto block) {
+                if (level < levels &&
+                    std::binary_search(split[level].begin(), split[level].end(), block)) {
+                    return;
+                }
+                for (int& x : block) {
+                    x *= blockSize;
+                }
+                result.push_back({level, Region<D>(blockSize).shift(block)});
+            };
+            if (!level) {
+                forEach(rootGrid, emit);
+            } else {
+                for (auto parent : split[level - 1]) {
+                    for (int& x : parent) {
+                        x *= 2;
+                    }
+                    forEach(children.shift(parent), emit);
+                }
+            }
+        }
+        return result;
+    }
+
 }    // namespace layout_detail
 
 // tags[l] identifies level-l cells to replace with level-(l+1) cells.
-inline std::vector<PatchBox<2>> makeLayout(
-    int width, std::vector<std::vector<Region<2>::Point>> tags) {
+// Patch mode clusters buffered four-cell tiles. Octree mode splits entire
+// fixed-size blocks (a quadtree in 2D) without merging adjacent leaves.
+template <int D = 2>
+std::vector<PatchBox<D>> makeLayout(int width, std::vector<std::vector<PointD<D>>> tags,
+    LayoutMode mode = LayoutMode::patch, int blockSize = 4) {
+    static_assert(D == 2 || D == 3);
     constexpr int kTile = 4;
     constexpr int kMaxWidth = 32768;
-    if (width <= 0 || width % kTile || tags.size() >= std::numeric_limits<int>::digits ||
-        width > (kMaxWidth >> tags.size())) {
-        throw std::invalid_argument("Invalid AMR base width or finest resolution");
+    int const tileSize = mode == LayoutMode::octree ? blockSize : kTile;
+    if (width <= 0 || tileSize < 2 || tileSize % 2 || width % tileSize ||
+        tags.size() >= std::numeric_limits<int>::digits || width > (kMaxWidth >> tags.size())) {
+        throw std::invalid_argument("Invalid AMR base width, block size or finest resolution");
     }
     int const maxLevel = int(tags.size());
-    std::vector<std::vector<Region<2>>> cuts(maxLevel + 1);
-    for (int level = maxLevel - 1; level >= 0; --level) {
-        auto& tiles = tags[level];
-        int const cells = width << level;
-        for (auto& tag : tiles) {
-            if (!Region<2>(cells).contains(tag)) {
+    for (int level = 0; level < maxLevel; ++level) {
+        for (auto& tag : tags[level]) {
+            if (!Region<D>(width << level).contains(tag)) {
                 throw std::invalid_argument("AMR refinement tag outside its level");
             }
-            tag[0] /= kTile;
-            tag[1] /= kTile;
+            for (int& x : tag) {
+                x /= tileSize;
+            }
         }
+    }
+    if (mode == LayoutMode::octree) {
+        return layout_detail::tree<D>(width, blockSize, tags);
+    }
+
+    std::vector<std::vector<Region<D>>> cuts(maxLevel + 1);
+    for (int level = maxLevel - 1; level >= 0; --level) {
+        auto& tiles = tags[level];
         // Nest the entire clustered fine footprint, including untagged cells it enclosed.
         for (auto const& child : cuts[level + 1]) {
-            Region<2>::Point lo, hi;
-            for (int d = 0; d < 2; ++d) {
+            PointD<D> lo, hi;
+            for (int d = 0; d < D; ++d) {
                 lo[d] = child.lowerBound(d) / (2 * kTile);
                 hi[d] = (child.upperBound(d) + 2 * kTile - 1) / (2 * kTile);
             }
-            forEach(Region<2>(lo, hi), [&](auto const& tile) { tiles.push_back(tile); });
+            forEach(Region<D>(lo, hi), [&](auto const& tile) { tiles.push_back(tile); });
         }
-        int const tileWidth = cells / kTile;
-        layout_detail::bufferTiles(tiles, tileWidth);
-        cuts[level] = cluster(Region<2>(tileWidth), std::move(tiles), 0.70);
+        int const tileWidth = (width << level) / kTile;
+        layout_detail::bufferTiles<D>(tiles, tileWidth);
+        cuts[level] = cluster(Region<D>(tileWidth), std::move(tiles), 0.70);
         for (auto& cut : cuts[level]) {
-            cut = {{kTile * cut.lowerBound(0), kTile * cut.lowerBound(1)},
-                {kTile * cut.upperBound(0), kTile * cut.upperBound(1)}};
+            PointD<D> lo, hi;
+            for (int d = 0; d < D; ++d) {
+                lo[d] = kTile * cut.lowerBound(d);
+                hi[d] = kTile * cut.upperBound(d);
+            }
+            cut = {lo, hi};
         }
     }
 
-    std::vector<PatchBox<2>> result;
-    std::vector<Region<2>> active{Region<2>(width)};
+    std::vector<PatchBox<D>> result;
+    std::vector<Region<D>> active{Region<D>(width)};
     for (int level = 0; level <= maxLevel; ++level) {
         for (auto const& cut : cuts[level]) {
             // The new pieces are already disjoint from this cut.

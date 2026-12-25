@@ -92,6 +92,11 @@ set(astrotiger_src
 
 set(astrotiger_header
    include/ader.hpp
+   include/amr_exchange.hpp
+   include/amr_hydro.hpp
+   include/amr_io.hpp
+   include/amr_layout.hpp
+   include/amr_transfer.hpp
    include/box.hpp
    include/checkpoint.hpp
    include/constants.hpp
@@ -114,7 +119,6 @@ set(astrotiger_header
    include/constrained_transport.hpp
    include/mhd_problems.hpp
    include/mhd_state.hpp
-   include/octogrid.hpp
    include/opacities.hpp
    include/options.hpp
    include/radiation.hpp
@@ -486,6 +490,24 @@ if(BUILD_TESTING)
   problem_test(InvalidRsla --run.problem=radiation_front --radiation.clightRsla=0.5)
   set_tests_properties(Problems.InvalidRsla PROPERTIES WILL_FAIL TRUE)
   problem_test(Diffusion --run.problem=radiation_diffusion)
+  problem_test(AmrSod3D --run.problem=sod_3d --grid.cellsPerAxis=8 --amr.levels=1
+    --run.finalTime=0.0001 --amr.regridInterval=1)
+  set_tests_properties(Problems.AmrSod3D PROPERTIES PASS_REGULAR_EXPRESSION
+    "dimensions=3 layout=patch .*finest_level=1")
+  problem_test(AmrOctree3D --run.problem=sedov_3d --grid.cellsPerAxis=12 --amr.levels=1
+    --amr.layout=octree --amr.blockSize=4 --amr.subcycle=true --hydro.integrator=ader
+    --run.finalTime=0.00001)
+  set_tests_properties(Problems.AmrOctree3D PROPERTIES PASS_REGULAR_EXPRESSION
+    "dimensions=3 layout=octree .*finest_level=1 .*stepping=subcycle fine_steps=2 ")
+  problem_test(AmrMisalignedSod --run.problem=sod_3d --grid.cellsPerAxis=6
+    --amr.layout=octree --amr.blockSize=2 --run.finalTime=0.0001)
+  set_tests_properties(Problems.AmrMisalignedSod PROPERTIES WILL_FAIL TRUE)
+  problem_test(AmrInvalidLayout --run.problem=sod_3d --amr.layout=unknown)
+  problem_test(AmrInvalidBlock --run.problem=sod_3d --amr.layout=octree --amr.blockSize=6)
+  problem_test(AmrBlockWithoutOctree --run.problem=sod_3d --amr.blockSize=8)
+  problem_test(AmrInvalidPhysics --run.problem=brio_wu --amr.layout=octree)
+  set_tests_properties(Problems.AmrInvalidLayout Problems.AmrInvalidBlock
+    Problems.AmrBlockWithoutOctree Problems.AmrInvalidPhysics PROPERTIES WILL_FAIL TRUE)
   problem_test(AmrSod --run.problem=sod --amr.levels=1 --run.finalTime=0.003 --amr.regridInterval=1)
   set_tests_properties(Problems.AmrSod PROPERTIES PASS_REGULAR_EXPRESSION "finest_level=1")
   problem_test(AmrSubcycle --run.problem=sod --amr.levels=2 --amr.subcycle=true --run.finalTime=0.003 --amr.regridInterval=1)
