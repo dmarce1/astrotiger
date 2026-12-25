@@ -1,7 +1,9 @@
 // Exact ideal-gas Riemann solution for the Sod shock tube.
 #pragma once
+
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 #include <tuple>
 
 struct SodSolver {
@@ -14,6 +16,9 @@ struct SodSolver {
       , rhoR_{rhoR}
       , uR_{uR}
       , pR_{pR} {
+        if (!(gamma_ > 1 && rhoL_ > 0 && rhoR_ > 0 && pL_ > 0 && pR_ > 0)) {
+            throw std::invalid_argument("Expected positive gas states and gamma > 1");
+        }
         computeStarRegion();
     }
 
@@ -26,7 +31,7 @@ struct SodSolver {
             auto const aL = soundSpeed(rhoL_, pL_);
             double const aStarL = aL * std::pow(pStar_ / pL_, (gamma_ - 1.0) / (2.0 * gamma_));
             double const sHead = uL_ - aL;
-            double const sTail = uStar_ - aStarL;
+            double const sTail = pStar_ == 0 ? uL_ + 2 * aL / (gamma_ - 1) : uStar_ - aStarL;
             if (xi <= sHead) {
                 return std::tie(rhoL_, uL_, pL_);
             }
@@ -47,7 +52,7 @@ struct SodSolver {
             auto const aR = soundSpeed(rhoR_, pR_);
             double const aStarR = aR * std::pow(pStar_ / pR_, (gamma_ - 1.0) / (2.0 * gamma_));
             double const sHead = uR_ + aR;
-            double const sTail = uStar_ + aStarR;
+            double const sTail = pStar_ == 0 ? uR_ - 2 * aR / (gamma_ - 1) : uStar_ + aStarR;
             if (xi >= sHead) {
                 return std::tie(rhoR_, uR_, pR_);
             }
@@ -64,6 +69,10 @@ struct SodSolver {
                 return std::tie(rhoR_, uR_, pR_);
             }
         }
+        if (pStar_ == 0) {
+            // In generated vacuum use the similarity speed between the two fan tails.
+            return {0, xi, 0};
+        }
         return std::tie(xi < uStar_ ? rhoStarL_ : rhoStarR_, uStar_, pStar_);
     }
 
@@ -79,26 +88,43 @@ private:
     void computeStarRegion() {
         auto const aL = soundSpeed(rhoL_, pL_);
         auto const aR = soundSpeed(rhoR_, pR_);
-        double pGuess =
-            std::max(0.0, 0.5 * (pL_ + pR_) - 0.125 * (uR_ - uL_) * (rhoL_ + rhoR_) * (aL + aR));
-        double p = pGuess;
-        for (int i = 0; i < 20; ++i) {
-            double fL{}, dfdpL{};
-            fSide(p, rhoL_, pL_, aL, fL, dfdpL);
-            double fR{}, dfdpR{};
-            fSide(p, rhoR_, pR_, aR, fR, dfdpR);
-            double f = fL + fR + uR_ - uL_;
-            double dfdp = dfdpL + dfdpR;
-            double pNew = p - f / dfdp;
-            if (std::abs(pNew - p) / (pNew + 1.0e-14) < 1.0e-6) {
-                p = pNew;
-                break;
-            }
-            p = pNew;
+        // Muñoz Moncayo et al. (2023), Eq. (54), scaled by the smaller pressure.
+        // When both waves expand, their two invariants determine p* directly.
+        double const z = (gamma_ - 1) / (2 * gamma_);
+        double const jump = uR_ - uL_;
+        double const numerator = aL + aR - 0.5 * (gamma_ - 1) * jump;
+        if (numerator <= 0) {
+            isLeftRarefaction_ = isRightRarefaction_ = true;
+            return;
         }
-        pStar_ = p;
+        double const lower = std::min(pL_, pR_);
+        double const denominator = aL * std::pow(lower / pL_, z) + aR * std::pow(lower / pR_, z);
+        if (numerator <= denominator) {
+            pStar_ = lower * std::pow(numerator / denominator, 1 / z);
+            if (pStar_ == 0) {
+                throw std::underflow_error("Nonvacuum Sod pressure underflow");
+            }
+        } else {
+            // At least one wave is a shock. The smaller pressure bounds the root below.
+            double p =
+                std::max(lower, 0.5 * (pL_ + pR_) - 0.125 * jump * (rhoL_ + rhoR_) * (aL + aR));
+            for (int i = 0; i < 64; ++i) {
+                double fL, dfdpL, fR, dfdpR;
+                fSide(p, rhoL_, pL_, aL, fL, dfdpL);
+                fSide(p, rhoR_, pR_, aR, fR, dfdpR);
+                double const next = std::max(lower, p - (fL + fR + jump) / (dfdpL + dfdpR));
+                if (std::abs(next - p) <= 1e-12 * next) {
+                    pStar_ = next;
+                    break;
+                }
+                p = next;
+            }
+            if (pStar_ == 0) {
+                throw std::runtime_error("Sod pressure iteration did not converge");
+            }
+        }
         uStar_ = 0.5 * (uL_ + uR_) +
-            0.5 * (fSideValue(p, rhoR_, pR_, aR) - fSideValue(p, rhoL_, pL_, aL));
+            0.5 * (fSideValue(pStar_, rhoR_, pR_, aR) - fSideValue(pStar_, rhoL_, pL_, aL));
         if (pStar_ > pL_) {    // shock
             double const numerator = pStar_ / pL_ + (gamma_ - 1.0) / (gamma_ + 1.0);
             double const denominator = (gamma_ - 1.0) / (gamma_ + 1.0) * pStar_ / pL_ + 1.0;

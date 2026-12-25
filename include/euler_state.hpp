@@ -258,9 +258,13 @@ public:
         } else if constexpr (riemannSolver == RiemannSolver::hll) {
             T const sL = min(T(kZero), min(vL - aL, vR - aR));
             T const sR = max(T(kZero), max(vL + aL, vR + aR));
-            T const w = EleType(1) / (sR - sL);
+            // Normalize before multiplying by pressure, as in the HLLC fallback.
+            T const invWidth = kOne / (sR - sL);
+            T const leftWeight = sR * invWidth;
+            T const rightWeight = -sL * invWidth;
+            T const jumpWeight = sL * leftWeight;
             for (int fi = 0; fi < kFields; fi++) {
-                F[fi] = w * (sR * fL[fi] - sL * fR[fi] + sL * sR * (uR[fi] - uL[fi]));
+                F[fi] = leftWeight * fL[fi] + rightWeight * fR[fi] + jumpWeight * (uR[fi] - uL[fi]);
             }
         } else {
             T const rootL = sqrt(uL.getDensity());

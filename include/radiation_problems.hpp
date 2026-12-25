@@ -16,18 +16,36 @@ struct P1State : RadiationState<T, dimensions> {
     static_assert(dimensions == 1);
     static constexpr bool kM1 = false;
     using RadiationState<T, dimensions>::RadiationState;
-    static constexpr double speed = 1 / std::numbers::sqrt3;
+    using Scalar = typename ElementType<T>::type;
+    static constexpr Scalar speed = Scalar(1) / std::numbers::sqrt3_v<Scalar>;
+
+    struct EigensysType {
+        Eigenvalues<T, 2> speeds;
+
+        std::array<T, 2> con2char(std::array<T, 2> const& jump) const {
+            T const difference = jump[0] / speed;
+            return {Scalar(0.5) * (jump[1] - difference), Scalar(0.5) * (jump[1] + difference)};
+        }
+        P1State char2con(std::array<T, 2> const& waves) const {
+            return P1State({speed * (waves[1] - waves[0]), waves[0] + waves[1]});
+        }
+    };
+
+    EigensysType eigenSystem(int dim) const {
+        return {eigenvalues(dim)};
+    }
 
     Eigenvalues<T, 2> eigenvalues(int) const {
         return {T(-speed), T(0), T(speed)};
     }
     P1State flux(int) const {
-        return P1State({this->getEnergy() / 3.0, this->getFlux(0)});
+        return P1State({this->getEnergy() / Scalar(3), this->getFlux(0)});
     }
-    friend P1State solveRiemannProblem(P1State const& left, P1State const& right, int, T const&) {
-        T const pressure = (left[1] + right[1]) / 3.0 - speed * (right[0] - left[0]);
+    friend P1State solveRiemannProblem(
+        P1State const& left, P1State const& right, int, T const& = T(0)) {
+        T const pressure = (left[1] + right[1]) / Scalar(3) - speed * (right[0] - left[0]);
         T const flux = left[0] + right[0] - speed * (right[1] - left[1]);
-        return P1State({0.5 * pressure, 0.5 * flux});
+        return P1State({Scalar(0.5) * pressure, Scalar(0.5) * flux});
     }
 };
 

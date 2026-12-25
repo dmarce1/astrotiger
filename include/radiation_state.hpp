@@ -149,9 +149,11 @@ struct RadiationState : public std::array<T, 1 + dimensions> {
     RadiationState flux(int const dim) const noexcept {
         using std::sqrt;
         T const energy = getEnergy();
-        T const s = sqrt(T(4) - T(3) * (fluxSquared() / sqr(energy)));
+        T const scale = squareScale(energy);
+        T const e = scale * energy;
+        T const s = sqrt(T(4) - T(3) * (fluxSquared(scale) / sqr(e)));
         // Rationalizing 2 - s removes the singular direction vector at zero flux.
-        T const beta = T(3) * getFlux(dim) / ((T(2) + s) * energy);
+        T const beta = T(3) * (scale * getFlux(dim)) / ((T(2) + s) * e);
         RadiationState result;
         result.setEnergy(getFlux(dim));
         for (int d = 0; d < dimensions; ++d) {
@@ -161,8 +163,14 @@ struct RadiationState : public std::array<T, 1 + dimensions> {
         return result;
     }
     auto realizable(T const &margin = T(0)) const {
+        using std::abs;
         T const energy = getEnergy() - margin;
-        return energy > T(0) && fluxSquared() <= sqr(energy);
+        if constexpr (dimensions == 1) {
+            return energy > T(0) && abs(getFlux(0)) <= energy;
+        } else {
+            T const scale = squareScale(maxMoment(energy));
+            return energy > T(0) && fluxSquared(scale) <= sqr(scale * energy);
+        }
     }
     bool sanityCheck() const {
         return std::experimental::all_of(realizable());
@@ -181,15 +189,18 @@ struct RadiationState : public std::array<T, 1 + dimensions> {
             return T(1);
         }
         // Intersect the segment with E(theta)^2 - |F(theta)|^2 = a theta^2 + 2 b theta + c.
-        T const e0 = uBar.getEnergy();
-        T const de = uNode.getEnergy() - e0;
+        // The mean is realizable, so its energy bounds all of its flux components.
+        T const factor = squareScale(max(uBar.getEnergy(), uNode.maxMoment(uNode.getEnergy())));
+        T const e0 = factor * uBar.getEnergy();
+        T const de = factor * uNode.getEnergy() - e0;
         T a = de * de;
         T b = e0 * de;
-        T c = max(T(0), e0 * e0 - uBar.fluxSquared());
+        T c = max(T(0), e0 * e0 - uBar.fluxSquared(factor));
         for (int d = 0; d < dimensions; ++d) {
-            T const df = uNode[d] - uBar[d];
+            T const f0 = factor * uBar[d];
+            T const df = factor * uNode[d] - f0;
             a -= df * df;
-            b -= df * uBar[d];
+            b -= df * f0;
         }
         // The discriminant is fourth order in the moments. Normalize its coefficients.
         T const scale = T(1) / max(T(std::numeric_limits<Scalar>::min()), max(c, max(abs(a), abs(b))));
@@ -357,7 +368,9 @@ private:
 
     WaveData waveData(int const dim) const {
         using std::sqrt;
-        T const f = sqrt(fluxSquared()) / getEnergy();
+        T const scale = squareScale(getEnergy());
+        T const energy = scale * getEnergy();
+        T const f = sqrt(fluxSquared(scale)) / energy;
         if (!std::experimental::all_of(f >= T(0) && f <= T(1))) {
             std::abort();
         }
@@ -365,12 +378,12 @@ private:
         // the small wave separation as the reduced flux approaches unity.
         T const gap = (T(1) - f) * (T(1) + f);
         T const s = sqrt(T(1) + T(3) * gap);
-        T const invH = T(3) / ((T(2) + s) * getEnergy());
+        T const invH = T(3) / ((T(2) + s) * energy);
         T const g = T(12) * gap / ((T(1) + s) * (T(2) + s));
         std::array<T, dimensions> beta;
         T transverse2(0);
         for (int d = 0; d < dimensions; ++d) {
-            beta[d] = getFlux(d) * invH;
+            beta[d] = (scale * getFlux(d)) * invH;
             if (d != dim) {
                 transverse2 += sqr(beta[d]);
             }
@@ -385,10 +398,44 @@ private:
             beta, g, transverse2, shift, halfWidth};
     }
 
-    T fluxSquared() const {
-        T sum = T(0);
+    // Exact powers of two keep the squared norm and the cone coefficients in range.
+    // Leave room for differences of two states and sums over three components.
+    static T squareScale(T const& magnitude) {
+        using Scalar = typename ElementType<T>::type;
+        using std::experimental::where;
+        constexpr int range = std::numeric_limits<Scalar>::max_exponent;
+        constexpr int threshold = range / 2 - 4;
+        constexpr int shift = 3 * range / 4;
+        T scale(1);
+        auto const large = magnitude > T(std::ldexp(Scalar(1), threshold));
+        if (std::experimental::any_of(large)) {
+            // Scale to the actual exponent. A fixed large shift can erase the
+            // smaller state in the cone intersection even when its square fits.
+            using std::ilogb;
+            using std::ldexp;
+            T high(1);
+            where(large, high) = magnitude;
+            where(large, scale) = ldexp(T(1), 2 - ilogb(high));
+        }
+        where(magnitude < T(std::ldexp(Scalar(1), -threshold)), scale) =
+            T(std::ldexp(Scalar(1), shift));
+        return scale;
+    }
+
+    T maxMoment(T const& energy) const {
+        using std::abs;
+        using std::max;
+        T magnitude = abs(energy);
         for (int d = 0; d < dimensions; ++d) {
-            sum += sqr((*this)[d]);
+            magnitude = max(magnitude, abs(getFlux(d)));
+        }
+        return magnitude;
+    }
+
+    T fluxSquared(T const& scale) const {
+        T sum(0);
+        for (int d = 0; d < dimensions; ++d) {
+            sum += sqr(scale * getFlux(d));
         }
         return sum;
     }
