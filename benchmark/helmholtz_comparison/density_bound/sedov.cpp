@@ -43,6 +43,7 @@ int hpx_main(int, char **) {
     });
     grid.applyLimiter();
     std::printf("flux=%s\nbound=%d\n", measurement::useHll ? "hll" : "hllc", int(test::enabled));
+    std::printf("neighbors=%d\n", !test::enabled ? 0 : (test::diagonals ? 8 : 4));
     save("initial.csv", grid);
     double t = 0;
     int n = 0;

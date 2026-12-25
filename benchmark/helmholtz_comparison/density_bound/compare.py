@@ -1,12 +1,14 @@
 """Verify the periodic Sedov runs and compare the 64² cell means."""
 import csv
 import math
+from itertools import combinations
 from pathlib import Path
 
 import numpy as np
 
 OUT = Path("results")
 SOLVERS = ("hll", "hllc")
+STENCILS = {"control": 0, "bounded": 4, "eight": 8}
 
 
 def write(path, rows):
@@ -23,9 +25,14 @@ def load(path):
     return data
 
 
-def measure(folder, solver, bounded, initial, final, counts):
+def measure(folder, solver, neighbors, initial, final, counts):
+    bounded = neighbors > 0
     log = (folder / "run.log").read_text().splitlines()
     assert "flux=" + solver in log and log[-1].startswith("steps=")
+    # The archived controls and face-only runs predate the stencil label.
+    labels = [line for line in log if line.startswith("neighbors=")]
+    if labels or neighbors == 8:
+        assert labels == [f"neighbors={neighbors}"]
     steps = int(log[-1].split()[0].split("=")[1])
     attempts = np.array([line.split(",")[1:] for line in log if line.startswith("attempt,")],
                         dtype=float)
@@ -41,6 +48,7 @@ def measure(folder, solver, bounded, initial, final, counts):
 
     # The earlier comparison saved the CFL maxima separately.
     if (folder / "cfl.csv").exists():
+        assert not bounded
         cfl = np.genfromtxt(folder / "cfl.csv", delimiter=",", names=True)[:-1]
         assert np.array_equal(cfl["t"], t[accepted])
         ratios = cfl["x_rho"] / cfl["x_rho_mean"]
@@ -68,7 +76,8 @@ def measure(folder, solver, bounded, initial, final, counts):
 
     assert max(abs(drift(2)), abs(drift(5))) < 1.e-10
     rho = final[:, 2].reshape(64, 64)
-    return dict(solver=solver, bound=int(bounded), steps=steps, retries=len(ok) - steps,
+    return dict(solver=solver, bound=int(bounded), neighbors=neighbors, steps=steps,
+                retries=len(ok) - steps,
                 before_002=int(np.sum(t[accepted] < 0.02)), min_dt=dt[accepted][:-1].min(),
                 min_cfl_rho_fraction=ratios.min(), below_tenth=int(np.sum(ratios < 0.1)),
                 mass_drift=drift(2), energy_drift=drift(5), peak_cell=rho.max(),
@@ -94,28 +103,30 @@ def main():
     summary, density = [], {}
     counts = {"time": np.arange(101) / 1000}
     for solver in SOLVERS:
-        for kind in ("control", "bounded"):
+        for kind, neighbors in STENCILS.items():
             name = kind + "_" + solver
             folder = Path(name)
             assert np.array_equal(initial, load(folder / "initial.csv"))
             final = load(folder / "final.csv")
             assert np.array_equal(initial[:, :2], final[:, :2])
-            row = measure(folder, solver, kind == "bounded", initial, final, counts)
+            row = measure(folder, solver, neighbors, initial, final, counts)
             density[name] = final[:, 2]
             radial = profile[name] = average(density[name])
             row.update(core=radial[0], peak_annulus=radial.max(),
                        peak_inner=edges[radial.argmax()], peak_outer=edges[radial.argmax()+1])
             summary.append(row)
     gaps = []
-    for a, b in [("control_hll", "bounded_hll"), ("control_hllc", "bounded_hllc"),
-                 ("control_hll", "control_hllc"), ("bounded_hll", "bounded_hllc")]:
+    pairs = [(f"{a}_{solver}", f"{b}_{solver}")
+             for solver in SOLVERS for a, b in combinations(STENCILS, 2)]
+    pairs.extend((f"{kind}_hll", f"{kind}_hllc") for kind in STENCILS)
+    for a, b in pairs:
         change = abs(density[b] - density[a])
         radial = abs(profile[b] - profile[a])
         gaps.append(dict(first=a, second=b, mean_abs=change.mean(), max_abs=change.max(),
                          radial_max=radial.max(), radial_max_inner=edges[radial.argmax()]))
     write("summary.csv", summary)
     np.savetxt(OUT / "steps.csv", np.column_stack(list(counts.values())), delimiter=",",
-               fmt=["%.3f"] + ["%d"] * 4, header=",".join(counts), comments="")
+               fmt=["%.3f"] + ["%d"] * (len(counts) - 1), header=",".join(counts), comments="")
     write("differences.csv", gaps)
     np.savetxt(OUT / "profiles.csv", np.column_stack(list(profile.values())), delimiter=",",
                fmt="%.17g", header=",".join(profile), comments="")

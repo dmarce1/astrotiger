@@ -30,7 +30,16 @@ int main() {
             return original[0][((k / n + dx + n) % n) * n + (k % n + dy + n) % n];
         };
         double const avg = mean(0, 0);
-        auto const [lo, hi] = std::minmax({avg, mean(-1, 0), mean(1, 0), mean(0, -1), mean(0, 1)});
+        double lo = avg, hi = avg;
+        for (int dx = -1; dx <= 1; ++dx) {
+            for (int dy = -1; dy <= 1; ++dy) {
+                if (!density_test::diagonals && dx && dy) {
+                    continue;
+                }
+                lo = std::min(lo, mean(dx, dy));
+                hi = std::max(hi, mean(dx, dy));
+            }
+        }
         double factor = 1;
         for (double const x : {-1., -p, p, 1.}) {
             for (double const y : {-1., -p, p, 1.}) {
