@@ -22,6 +22,16 @@ TEST(GaussianPulse, FourierSeriesMatchesStationaryInitialPulse) {
     EXPECT_NEAR(initial(0.55)[0], 1e-4 + std::exp(-0.5), 4e-15);
 }
 
+TEST(GaussianPulse, LargeIntegerTranslationsPreserveTheFourierPhase) {
+    for (double t : {0., .125}) {
+        GaussianPulse const pulse(t);
+        for (double shift : {-0x1p50, 0x1p50}) {
+            EXPECT_EQ(pulse(shift + .5), pulse(.5));
+            EXPECT_EQ(pulse(shift + .25), pulse(.25));
+        }
+    }
+}
+
 TEST(GaussianPulse, CellMeansIntegrateTheGaussianAndConserveEnergy) {
     constexpr double dx = 1.0 / 16;
     double const area = 0.05 * std::sqrt(2 * std::numbers::pi);

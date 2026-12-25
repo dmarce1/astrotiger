@@ -29,6 +29,35 @@ namespace {
     constexpr double amplitude = 0.01;
     constexpr double chi = kGaussianOpacities.chi;
 
+    int wrap(int index, int width) {
+        if (width <= 0) {
+            throw std::invalid_argument("Periodic width must be positive");
+        }
+        if (index < 0 || index >= width) {
+            index %= width;
+            if (index < 0) {
+                index += width;
+            }
+        }
+        return index;
+    }
+
+    // Both inputs are already in [0, width). Avoid forming an overflowing sum.
+    int shifted(int index, int offset, int width) {
+        return index < width - offset ? index + offset : index - (width - offset);
+    }
+
+    // The reference table and the full-cube report use signed int offsets.
+    int checkedCubeWidth(int width) {
+        if (width <= 0) {
+            throw std::invalid_argument("Periodic width must be positive");
+        }
+        if (width > std::numeric_limits<int>::max() / width / width) {
+            throw std::length_error("Periodic radiation cube exceeds the index range");
+        }
+        return width;
+    }
+
     double center(int i, int n) {
         return (2.0 * i + 1 - n) / n;
     }
@@ -40,6 +69,7 @@ namespace {
 
 Sample wave(int phase, int width, double time) {
     // The integer mode sums to zero, so all three half-cell offsets cancel.
+    phase = wrap(phase, width);
     double const norm = std::sqrt(14.0);
     double const average = sinc(2 * pi / width) * sinc(3 * pi / width) * sinc(pi / width);
     double const e = 1 + 0.5 * average * std::cos(pi * (2.0 * phase / width - norm * time));
@@ -49,6 +79,7 @@ Sample wave(int phase, int width, double time) {
 Sample front(int index, int width, double time) {
     // Integrate the filled half-period in cell units, including a cell
     // straddling the seam. Integer indices also give exact initial jumps.
+    index = wrap(index, width);
     double const shift = 0.5 * width * std::remainder(time, 2.0);
     auto const primitive = [=](int edge) {
         double const x = edge - shift;
@@ -62,7 +93,7 @@ Sample front(int index, int width, double time) {
 
 double gaussianAverage(int index, int width) {
     // Images beyond the nearest two are below exp(-225).
-    double const x = center(index, width);
+    double const x = center(wrap(index, width), width);
     double const h = 1.0 / width;
     double sum = 0;
     for (double shift : {-2., 0., 2.}) {
@@ -72,7 +103,7 @@ double gaussianAverage(int index, int width) {
 }
 
 Telegraph::Telegraph(int width, double time)
-  : half_((width + 1) / 2)
+  : half_(checkedCubeWidth(width / 2 + width % 2))
   , values_(half_ * half_ * half_) {
     // The Gaussian's first omitted coefficient is exp(-(2.1 pi)^2).
     // Apply three one-dimensional contractions to the separable cell
@@ -198,9 +229,9 @@ namespace {
         for (int step = 0; step < steps; ++step) {
             next = u;
             for (int d = 0; d < (planar ? 1 : 3); ++d) {
-                int const shift = planar ? 1 : kMode[d];
+                int const shift = wrap(planar ? 1 : kMode[d], n);
                 for (int i = 0; i < n; ++i) {
-                    int const j = (i + n + shift) % n;
+                    int const j = shifted(i, shift, n);
                     State flux;
                     if constexpr (!std::is_same_v<State, M1>) {
                         auto const physical = [d](State const& state) {
@@ -355,7 +386,7 @@ namespace {
         for (int row = 0; row < count; ++row) {
             int const i = oblique ? n / 2 : row % n;
             int const j = compact ? n / 2 : row / n % n;
-            int const k = compact ? (oblique ? (row + i) % n : n / 2) : row / (n * n);
+            int const k = compact ? (oblique ? shifted(row, i, n) : n / 2) : row / (n * n);
             auto const [u, ref] = values(i, j, k);
             if (!(u[0] > 0 && std::hypot(u[1], u[2], u[3]) <= u[0] * (1 + 1e-13))) {
                 throw std::runtime_error("Invalid periodic radiation moments");
@@ -408,17 +439,21 @@ namespace {
 
     template <class State>
     void solve(Run const& run) {
-        int const n = run.width;
+        bool const gaussian = run.name.starts_with("gaussian_diffusion");
+        int const n = gaussian ? checkedCubeWidth(run.width) : run.width;
+        if (n <= 0) {
+            throw std::invalid_argument("Periodic width must be positive");
+        }
         double const ratio = getOptions().radiation.clightRsla;
         double const t = run.finalTime / ratio;
         bool const planar = run.name.starts_with("streaming_front");
         double const maxStep = .8 * (2. / n) / (planar ? 1 : 3);
         double const count = std::ceil(t / maxStep);
-        if (count > std::numeric_limits<int>::max()) {
+        if (!(t >= 0 && count <= std::numeric_limits<int>::max())) {
             throw std::invalid_argument("Periodic radiation run exceeds the timestep count limit");
         }
         int const steps = std::max(1, static_cast<int>(count));
-        if (run.name.starts_with("gaussian_diffusion")) {
+        if (gaussian) {
             auto const cells = pulse<State>(n, steps, run.finalTime / steps, ratio);
             Telegraph const ref(n, t);
             int const pitch = (n + 1) / 2 + 2;
@@ -443,8 +478,9 @@ namespace {
             Sample const expected = planar ?
                 Sample{mean, mean, 0, 0} :
                 Sample{1, 2 / std::sqrt(14.), -3 / std::sqrt(14.), 1 / std::sqrt(14.)};
-            report(run, steps, expected, [&](int i, int j, int k) {
-                int const l = planar ? i : (2 * i - 3 * j + k + 3 * n) % n;
+            report(run, steps, expected, [&](int i, int, int k) {
+                // The oblique report uses i == j, so 2i - 3j + k reduces to k - i.
+                int const l = planar ? i : wrap(k - i, n);
                 return std::pair{sample(u[l]), profile(l, n, t)};
             });
         }

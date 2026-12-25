@@ -15,11 +15,15 @@ namespace {
     static_assert(kGaussianOpacities.kappa == 0);
     static_assert(kFundamental * kFundamental / 3 > kDamping * kDamping);
 
+    double offset(double x) {
+        return x - std::floor(x) - 0.5;
+    }
+
 }    // namespace
 
 double GaussianPulse::energy(double const x) {
     // Other periodic images contribute at most exp(-50), below a background ulp.
-    double const r = (x - std::floor(x) - 0.5) / kSigma;
+    double const r = offset(x) / kSigma;
     return kBackground + std::exp(-0.5 * r * r);
 }
 
@@ -41,7 +45,7 @@ GaussianPulse::GaussianPulse(double const t, double const dx) {
 
 std::array<double, 2> GaussianPulse::operator()(double const x) const {
     // Clenshaw summation for cosine and sine series with the same phase.
-    double const phase = kFundamental * (x - 0.5);
+    double const phase = kFundamental * offset(x);
     double const c = std::cos(phase);
     double e1 = 0, e2 = 0, f1 = 0, f2 = 0;
     for (int i = kModes - 1; i >= 0; --i) {
