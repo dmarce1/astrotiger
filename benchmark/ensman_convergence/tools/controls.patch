@@ -1,0 +1,109 @@
+--- a/include/ensman.hpp
++++ b/include/ensman.hpp
+@@ -170,19 +170,22 @@
+     double const power = (heating ? 3.16e36 : 1e38) / (4 * pi);
+     double const edge = power / (cgs.c * sqr(radius));
+     double const surface = heating ? cgs.aR * ipow(800.0, 4) : std::numbers::sqrt3 * edge;
++    // Use one physical source, resolved by an integral number of shells.
++    double const core = length(problem) / 80;
++    double const emitterVolume = (4 * pi / 3) * core * core * core;
+     auto state = detail::average(lo, hi, radius, [&](double r) {
+-        double const flux = power * r / ipow(std::max(r, dx), 3);
++        double const flux = power * r / ipow(std::max(r, core), 3);
+         if (r > radius) {
+             double const z = sqr(radius / r);
+             return Initial{
+                 1e-10 * kSphereDensity, 0, 0, z * (edge + (surface - edge) * z), flux, 0};
+         }
+-        double const potential = r < dx ? (1.5 - 0.5 * sqr(r / dx)) / dx : 1 / r;
++        double const potential = r < core ? (1.5 - 0.5 * sqr(r / core)) / core : 1 / r;
+         double const energy = surface + 3 * kSphereChi * power / cgs.c * (potential - 1 / radius);
+         return Initial{kSphereDensity, 0, 0, energy, flux, 0};
+     });
+     state.heat = state.rho * cv * std::sqrt(std::sqrt(state.energy / cgs.aR));
+-    state.source = heating && i == 0 ? 1e38 / volume : 0;
++    state.source = heating && i < n / 80 ? 1e38 / emitterVolume : 0;
+     return state;
+ }
+
+--- a/src/ensman.cpp
++++ b/src/ensman.cpp
+@@ -3,6 +3,7 @@
+ #include <array>
+ #include <cmath>
+ #include <cstdio>
++#include <cstdlib>
+ #include <fstream>
+ #include <iomanip>
+ #include <numbers>
+@@ -149,6 +150,10 @@
+         return 0;
+     }
+
++    bool useHLL = false;
++    long long fallbacks = 0;
++    long long thickFaces = 0;
++
+     template <int order>
+     Face face(Cell const& left, Cell const& right, double rl, double rr, double dx,
+         bool moving, bool planar) {
+@@ -160,12 +165,13 @@
+         double const tau = dx * std::min(left.chi, right.chi);
+         auto const& a = left.u;
+         auto const& b = right.u;
+-        if constexpr (order >= 2) {
++        if (order > 1 || !useHLL) {
+             // Same thick-cell energy jump scaling as the M1 Riemann solver.
+             // Apply it to the isotropic part of P as well, preserving the trace.
+             double const de = a.e - b.e;
+             double jump = de;
+             if (tau > 1) {
++                ++thickFaces;
+                 double const target = de / sqr(tau);
+                 // Both intermediate states are the LLF state plus or minus
+                 // an isotropic correction. Check the one that loses energy.
+@@ -185,9 +191,10 @@
+                     if (radiation::m3Realizable(reduced.cubic(), true)) {
+                         jump = target;
+                     }
+-                } else if (p > 0 && p < e && sqr(h) < e * p) {
++                } else if (order == 1 ? std::abs(h) < e : p > 0 && p < e && sqr(h) < e * p) {
+                     jump = target;
+                 }
++                fallbacks += jump == de && de != 0;
+             }
+             f.rad = {0.5 * (a.h + b.h + jump), 0.5 * (a.p + b.p + a.h - b.h),
+                 0.5 * (a.q + b.q + a.p - b.p + (jump - de) / 3)};
+@@ -253,6 +260,14 @@
+     template <int order>
+     void evolve(Run const& run, Case problem) {
+         int const n = run.width;
++        auto const choice = std::getenv("ENSMAN_STUDY");
++        std::string_view const mode = choice ? choice : "";
++        if ((problem != Case::heating && problem != Case::cooling) || n % 80 ||
++            (mode != "fixed" && mode != "half" && mode != "hll")) {
++            throw std::invalid_argument("Use an aligned Ensman mesh and specify ENSMAN_STUDY");
++        }
++        useHLL = mode == "hll";
++        double const cfl = mode == "half" ? 0.125 : 0.25;
+         bool const shock = problem == Case::subcritical || problem == Case::supercritical;
+         bool const moving = shock || problem == Case::blast;
+         bool const bulb = problem == Case::equilibrium;
+@@ -313,7 +328,7 @@
+                         speed, std::abs(g[0]) / g[1] + std::sqrt(kGamma * g.getPressure() / g[1]));
+                 }
+             }
+-            double const dt = std::min((shock ? 0.75 : 0.25) * dx / speed, finalTime - time);
++            double const dt = std::min(cfl * dx / speed, finalTime - time);
+             if (!(time + dt > time)) {
+                 throw std::runtime_error("Radiation timestep stalled");
+             }
+@@ -444,6 +459,7 @@
+             auto const& u = cells.back().u;
+             std::printf(" outer_flux_factor=%.9g", u.h / u.e);
+         }
+-        std::puts("");
++        std::printf(" mode=%s cfl=%.3f fallbacks=%lld thickFaces=%lld\n", choice, cfl,
++            fallbacks, thickFaces);
+     }
+ }    // namespace
