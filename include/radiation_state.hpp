@@ -231,19 +231,57 @@ struct RadiationState : public std::array<T, 1 + dimensions> {
     }
     friend RadiationState solveRiemannProblem(
         RadiationState const& uL, RadiationState const& uR, int const dim, T const& tau) noexcept {
+        using Scalar = typename ElementType<T>::type;
+        using std::max;
+        using std::experimental::where;
+        auto const left = uL.waveData(dim);
+        auto const right = uR.waveData(dim);
+        // The jump and the contact coefficients can overflow even for zero
+        // net flux. Scale only affected lanes by an exact power of two.
+        auto const large = max(uL.getEnergy(), uR.getEnergy()) >
+            T(std::numeric_limits<Scalar>::max() / 16);
+        if (std::experimental::any_of(large)) {
+            T scale(1), restore(1);
+            where(large, scale) = T(0.0625f);
+            where(large, restore) = T(16);
+            auto result = restore * interfaceFlux(uL, uR, dim, tau, left, right, scale);
+            if constexpr (riemannSolver != RiemannSolver::llf) {
+                // A large downstream state must not scale a tiny incoming
+                // beam to zero. Use the physical flux on one-sided lanes.
+                auto const upwind = [&](auto mask, RadiationState const& state) {
+                    if (std::experimental::any_of(mask)) {
+                        auto const flux = state.flux(dim);
+                        for (int f = 0; f < kFields; ++f) {
+                            where(mask, result[f]) = flux[f];
+                        }
+                    }
+                };
+                auto const fromLeft = left.speeds.lower() >= T(0) && right.speeds.lower() >= T(0);
+                upwind(large && fromLeft, uL);
+                upwind(large && !fromLeft && left.speeds.upper() <= T(0) &&
+                        right.speeds.upper() <= T(0), uR);
+            }
+            return result;
+        }
+        return interfaceFlux(uL, uR, dim, tau, left, right, T(1));
+    }
+
+private:
+    static RadiationState interfaceFlux(RadiationState const& rawL, RadiationState const& rawR,
+        int dim, T const& tau, auto const& left, auto const& right, T const& scaleFactor) noexcept {
         using std::max;
         using std::min;
         using std::sqrt;
         using std::experimental::all_of;
         using std::experimental::none_of;
         using std::experimental::where;
-        auto const left = uL.waveData(dim);
-        auto const right = uR.waveData(dim);
+        auto const uL = scaleFactor * rawL;
+        auto const uR = scaleFactor * rawR;
         T const sL = min(T(0), min(left.speeds.lower(), right.speeds.lower()));
         T const sR = max(T(0), max(left.speeds.upper(), right.speeds.upper()));
         auto const twoWaveFlux = [&]() {
-            auto const fL = uL.flux(dim);
-            auto const fR = uR.flux(dim);
+            auto const fL = scaleFactor * rawL.flux(dim);
+            auto const fR = scaleFactor * rawR.flux(dim);
             // Suppress excess diffusion in thick cells without changing the pressure traces.
             T const invTau = T(1) / max(T(1), tau);
             auto jump = uR - uL;
@@ -325,6 +363,8 @@ struct RadiationState : public std::array<T, 1 + dimensions> {
             return result;
         }
     }
+
+public:
     friend RadiationState solveRiemannProblem(
         RadiationState const& uL, RadiationState const& uR, int const dim) noexcept {
         return solveRiemannProblem(uL, uR, dim, T(0));
