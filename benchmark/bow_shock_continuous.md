@@ -46,6 +46,40 @@ g++ -std=gnu++23 -O3 -fopenmp -march=native -ffp-contract=off -DNDEBUG \
 OMP_NUM_THREADS=1 "$work/bow" 61 32 1e-6 "$work/long61" 4
 ```
 
+## Acoustic compression on 61³
+
+The [merged solver](../include/euler_state.hpp) at `49ff4bd` requires the normal velocity drop to exceed 6% of the larger sound speed. This applies to [transverse neighbor pairs](../include/transverse_shocks.hpp) and to both the partial and full normal flux corrections. The earlier continuous solver (`9d38bec`) accepted any positive drop. Both use the same linear pressure transition from 1.98 to 2.02 and a separate transverse pressure ratio test of Q > 2.
+
+![Density mirror RMS in time and the radial distribution of the final squared difference](results/bow_shock_acoustic_61.png)
+
+The acoustic criterion reduced the **largest sampled mirror error after t = 16 by a factor of 39.6** and the final error by 27.9%. It gave the smaller error at 63 of the 64 samples in the shaded interval. The exception was t = 31.75.
+
+| Relative mirror RMS | Any compression | Acoustic threshold |
+|---|---:|---:|
+| Largest sample for 7 < t ≤ 16 | 3.95e−9 at 8.75 | 9.55e−9 at 8.5 |
+| At t = 16 | 1.65e−9 | 5.11e−10 |
+| Largest sample for 16 < t ≤ 32 | 1.06e−7 at 19 | 2.67e−9 at 19.5 |
+| At t = 32 | 2.18e−9 | 1.57e−9 |
+
+The acoustic criterion allowed a larger transient around t = 8.5. Over the entire run both solvers had their largest sample after initialization at t = 0.25, about 1.08e−7. The improvement is concentrated in the second half of this seeded simulation.
+
+At t = 32 the layers bracketing the pressure midpoint contained 97.67% of the remaining squared mirror difference, up from 93.32%. Inside 1.14 R the relative RMS fell from 6.07e−10 to 1.19e−10. The standoff increased by 1.05e−6 R and the 10–90% pressure width decreased by 0.000042 cells. Both runs had a nose pressure error of −4.64% to two decimals. Recomputing the mirror error from each final density field reproduced its reported RMS. The acoustic run's sampled mass and energy balance errors stayed below 3.1e−14.
+
+### Reproducing the acoustic run
+
+Both 32-flow-time runs used GCC 13.3 on MrCharlie with the same seed, 7,808 SSPRK2 steps, 24 OpenMP threads and identical CPU placement. The [acoustic history](results/bow_shock_acoustic_61.csv) and the [earlier history](results/bow_shock_continuous_61_long.csv) each contain 129 samples. The four-mesh `--continuous` command below remains pinned to the earlier solver. For the acoustic run use the merged driver and headers together.
+
+```sh
+work=$(mktemp -d)
+git archive 49ff4bd include benchmark/bow_shock_dg.cpp benchmark/bow_shock_sensor.hpp | tar -x -C "$work"
+g++ -std=gnu++23 -O3 -fopenmp -march=native -ffp-contract=off -DNDEBUG \
+    -I"$work/include" "$work/benchmark/bow_shock_dg.cpp" -o "$work/bow"
+"$work/bow" --check-corners
+OMP_NUM_THREADS=1 "$work/bow" 61 32 1e-6 "$work/acoustic61" 4
+```
+
+Adjust the thread count to the available allocation. On MrCharlie we used `OMP_NUM_THREADS=24`, `OMP_PROC_BIND=true`, `OMP_PLACES=cores` and `taskset -c 0-23`.
+
 ## Shock structure
 
 ![Density in angular slices near 1.12 sphere radii for the eight new runs](results/bow_shock_continuous_angles.png)
