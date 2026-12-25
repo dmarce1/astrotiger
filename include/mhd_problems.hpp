@@ -36,6 +36,29 @@ inline MHDState<double, 2> alfvenWave(std::array<double, 2> const &x, double tim
     return MHDState<double, 2>::fromPrimitive(1, {b, -b, -bz}, 0.1, {s - b, s + b, bz});
 }
 
+struct AlfvenError {
+    double wave;
+    double density;
+};
+
+template <int n>
+AlfvenError alfvenError(auto const &state, double time) {
+    // Exact cell averages of the transverse, out-of-plane components.
+    double const h = std::numbers::pi / n;
+    double const sinc = std::sin(h) / h;
+    double error = 0, density = 0;
+    for (int i = 0; i < n; ++i) {
+        for (int j = 0; j < n; ++j) {
+            auto const exact = alfvenWave({(i + 0.5) / n, (j + 0.5) / n}, time);
+            density += std::abs(state.getDensity()[0][i * n + j] - 1);
+            for (int f : {2, 7}) {
+                error += std::abs(state[f][0][i * n + j] - sinc * sinc * exact[f]);
+            }
+        }
+    }
+    return {error / (2 * n * n), density / (n * n)};
+}
+
 inline MHDState<double, 2> orszagTang(std::array<double, 2> const &x) {
     constexpr double pi = std::numbers::pi;
     double const vx = -std::sin(2 * pi * x[1]);

@@ -10,6 +10,9 @@
 #include <gtest/gtest.h>
 #include <hpx/hpx_init.hpp>
 
+#include "box.hpp"
+#include "dg/dg_layout.hpp"
+#include "dg/dg_nodal.hpp"
 #include "hyper_subgrid.hpp"
 #include "mhd_problems.hpp"
 #include "mhd_state.hpp"
@@ -19,6 +22,20 @@
 namespace {
 
 using Gas = MHDState<double, 3>;
+
+struct MhdSettings {
+    MhdCleaning const savedCleaning = globalOptions.hydro.mhdCleaning;
+    RiemannSolver const savedSolver = globalOptions.hydro.mhdSolver;
+
+    explicit MhdSettings(MhdCleaning cleaning, RiemannSolver solver = kDefaultMhdSolver) {
+        globalOptions.hydro.mhdCleaning = cleaning;
+        globalOptions.hydro.mhdSolver = solver;
+    }
+    ~MhdSettings() {
+        globalOptions.hydro.mhdCleaning = savedCleaning;
+        globalOptions.hydro.mhdSolver = savedSolver;
+    }
+};
 
 TEST(MHD, ConservedEnergyAndTransverseFlux) {
     std::array<double, 3> const v{1, -2, 0.5}, b{1, 2, 3};
@@ -247,6 +264,7 @@ TEST(MHD, PositivityIncludesKineticAndMagneticEnergy) {
 }
 
 TEST(MHD, ConstantThreeDimensionalStateAndCleaningCfl) {
+    MhdSettings const settings(MhdCleaning::glm);
     auto const u = Gas::fromPrimitive(1, {1, -2, 0.5}, 1, {2, 1, 3});
     HyperSubgrid<double, 3, 5, 2, Rk2Stage2<double>, MHDState> grid;
     grid.initialize([&](auto const &) { return u; });
@@ -270,6 +288,7 @@ TEST(MHD, ConstantThreeDimensionalStateAndCleaningCfl) {
 }
 
 TEST(MHD, DampingDoesNotAmplifyAnAlternatingCleaningFieldAtTheCflLimit) {
+    MhdSettings const settings(MhdCleaning::glm);
     using State = MHDState<double, 1>;
     constexpr int n = 16;
     HyperSubgrid<double, 1, n, 1, Rk1Stage1<double>, MHDState> grid;
@@ -287,6 +306,7 @@ TEST(MHD, DampingDoesNotAmplifyAnAlternatingCleaningFieldAtTheCflLimit) {
 }
 
 TEST(MHD, GlmTransportsAndDampsLongitudinalFieldErrors) {
+    MhdSettings const settings(MhdCleaning::glm);
     using State = MHDState<double, 1>;
     constexpr int n = 64;
     HyperSubgrid<double, 1, n, 2, Rk2Stage2<double>, MHDState> grid;
@@ -330,8 +350,130 @@ TEST(MHD, BernsteinLimiterPreservesMeansAndRejectsNegativeMeanPressure) {
     EXPECT_THROW(grid.enforceRealizability(), std::runtime_error);
 }
 
+// Compare the two independently reconstructed traces on every periodic face,
+// including the seam. A shared Riemann value would make this check vacuous.
+template <typename Grid>
+double maxNormalJump(Grid const &grid) {
+    constexpr int dims = Grid::kDimensionCount, order = Grid::kModeCount;
+    constexpr int width = Grid::kInteriorWidth;
+    constexpr Box<dims, int> cells(width);
+    constexpr int points = kNodeSize<dims - 1, order, Quadrature::gaussLobatto>;
+    double worst = 0;
+    for (int i = 0; i < cells.volume(); ++i) {
+        auto const left = grid.magneticNodes(i);
+        for (int d = 0; d < dims; ++d) {
+            int const stride = cells.strides()[d];
+            int const next = i / stride % width == width - 1 ? i - (width - 1) * stride : i + stride;
+            auto const right = grid.magneticNodes(next);
+            for (int q = 0; q < points; ++q) {
+                int const hi = dgLobattoFaceIndex<dims, order>(dg::toFace(d, +1), q);
+                int const lo = dgLobattoFaceIndex<dims, order>(dg::toFace(d, -1), q);
+                double const jump = std::abs(left[d][hi] - right[d][lo]);
+                if (!std::isfinite(jump)) {
+                    return jump;
+                }
+                worst = std::max(worst, jump);
+            }
+        }
+    }
+    return worst;
+}
+
+// Differentiate the reconstructed Lobatto values independently of the
+// modal weak derivative used to advance and diagnose the RT coefficients.
+template <typename Grid>
+double maxNodalDivergence(Grid const &grid) {
+    constexpr int dims = Grid::kDimensionCount, q = Grid::kModeCount + 1;
+    constexpr int width = Grid::kInteriorWidth;
+    constexpr auto &derivative = dg_detail::NodalMatrices<q, Quadrature::gaussLobatto>::strong;
+    double worst = 0;
+    for (int c = 0; c < ipow(width, dims); ++c) {
+        auto const nodes = grid.magneticNodes(c);
+        for (int i = 0; i < ipow(q, dims); ++i) {
+            double div = 0;
+            for (int d = 0; d < dims; ++d) {
+                int const stride = ipow(q, dims - 1 - d), l = i / stride % q;
+                for (int k = 0; k < q; ++k) {
+                    div += derivative[l][k] * nodes[d][i + (k - l) * stride];
+                }
+            }
+            if (!std::isfinite(div)) {
+                return div;
+            }
+            worst = std::max(worst, std::abs(div));
+        }
+    }
+    return 2 * width * worst;
+}
+
+TEST(MHD, CtPreservesThreeDimensionalConstraintsAtEveryStage) {
+    MhdSettings const settings(MhdCleaning::ct);
+    constexpr int n = 5;
+    using RK = Rk2Stage2<double>;
+    HyperSubgrid<double, 3, n, 2, RK, MHDState> grid;
+    grid.initialize([](auto const &x) {
+        constexpr double k = 2 * std::numbers::pi;
+        return Gas::fromPrimitive(1,
+            {0.3 * std::cos(k * x[2]), -0.2 * std::sin(k * x[0]), 0.15 * std::cos(k * x[1])},
+            5, {std::sin(k * x[1]), std::cos(k * x[2]), std::sin(k * x[0])});
+    });
+    auto const &cells = grid.state();
+    std::array<double, Gas::kPsi> mean{};
+    for (int f = 0; f < Gas::kPsi; ++f) {
+        mean[f] = cells[f][0].sum() / (n * n * n);
+    }
+    auto const check = [&] {
+        EXPECT_LT(grid.maxMagneticDivergence(), 1e-11);
+        EXPECT_EQ(maxNormalJump(grid), 0);
+        EXPECT_LT(maxNodalDivergence(grid), 1e-11);
+        for (int f = 0; f < Gas::kPsi; ++f) {
+            EXPECT_NEAR(cells[f][0].sum() / (n * n * n), mean[f], 1e-12);
+        }
+    };
+    check();
+    double const initial = cells.getMagnetic(0)[0][0];
+    double const dt = grid.beginStep();
+    grid.prepareStage(0);
+    check();
+    auto const &delta = grid.stageDerivative(dt, 0);
+    double const predicted = initial + delta[5][0][0];
+    grid.prepareStage(1);
+    check();
+    EXPECT_NEAR(cells[5][0][0], predicted, 1e-14);
+    grid.stageDerivative(dt, 1);
+    grid.endStep<false>();
+    check();
+    EXPECT_GT(std::abs(cells.getMagnetic(0)[0][0] - initial), 1e-6);
+}
+
+TEST(MHD, CtDoesNotMixAcrossAStationaryCurrentSheet) {
+    MhdSettings const settings(MhdCleaning::ct);
+    constexpr int n = 8;
+    HyperSubgrid<double, 2, n, 3, Rk3Stage3<double>, MHDState> grid;
+    grid.initialize([](auto const &x) {
+        return MHDState<double, 2>::fromPrimitive(
+            1, {}, 1, {0, x[0] < 0.5 ? 1.0 : -1.0, 0});
+    });
+    grid.advanceHydro<false>(0, 0.001);
+    for (int c = 0; c < n * n; ++c) {
+        EXPECT_NEAR(grid.state()[6][0][c], c < n * n / 2 ? 1 : -1, 1e-14);
+        EXPECT_NEAR(grid.state()[0][0][c], 0, 1e-14);
+    }
+    EXPECT_EQ(maxNormalJump(grid), 0);
+}
+
+TEST(MHD, CtRejectsDivergentInitialField) {
+    MhdSettings const settings(MhdCleaning::ct);
+    HyperSubgrid<double, 2, 8, 3, Rk3Stage3<double>, MHDState> grid;
+    auto const divergent = [](auto const &x) {
+        return MHDState<double, 2>::fromPrimitive(
+            1, {}, 1, {std::sin(2 * std::numbers::pi * x[0]), 0, 0});
+    };
+    EXPECT_THROW(grid.initialize(divergent), std::invalid_argument);
+}
+
 template <int n>
-double alfvenError() {
+mhd::AlfvenError alfvenError() {
     HyperSubgrid<double, 2, n, 3, Rk3Stage3<double>, MHDState> grid;
     grid.initialize([](auto const &x) { return mhd::alfvenWave(x); });
     constexpr double end = 0.25 / std::numbers::sqrt2;
@@ -339,27 +481,64 @@ double alfvenError() {
     while (time < end) {
         time += grid.template advanceHydro<false>(time, end);
     }
-    // Exact cell averages of the transverse, out-of-plane components.
-    double const h = std::numbers::pi / n;
-    double const sinc = std::sin(h) / h;
-    double error = 0;
-    for (int i = 0; i < n; ++i) {
-        for (int j = 0; j < n; ++j) {
-            auto const exact = mhd::alfvenWave({(i + 0.5) / n, (j + 0.5) / n}, end);
-            for (int f : {2, 7}) {
-                error += std::abs(grid.state()[f][0][i * n + j] - sinc * sinc * exact[f]);
-            }
-        }
+    auto const result = mhd::alfvenError<n>(grid.state(), time);
+    double const div = grid.maxMagneticDivergence(), jump = maxNormalJump(grid);
+    bool const ct = getOptions().hydro.mhdCleaning == MhdCleaning::ct;
+    std::printf("Alfven solver=%s cleaning=%s n=%d wave_l1=%.9g rho_l1=%.9g "
+                "divB_modal_max=%.9g Bn_jump_max=%.9g\n",
+        getOptions().hydro.mhdSolver == RiemannSolver::hlld ? "hlld" : "hll", ct ? "ct" : "glm",
+        n, result.wave, result.density, div, jump);
+    if (ct) {
+        EXPECT_LT(div, 1e-10);
+        EXPECT_EQ(jump, 0);
+        EXPECT_LT(maxNodalDivergence(grid), 1e-10);
+    } else {
+        EXPECT_TRUE(std::isfinite(div));
+        EXPECT_GT(jump, 1e-12);
     }
-    return error / (2 * n * n);
+    return result;
 }
 
 TEST(MHD, ObliqueAlfvenConvergence) {
-    double const coarse = alfvenError<8>(), medium = alfvenError<16>(), fine = alfvenError<32>();
-    std::printf("Alfven mean L1 errors at 8, 16, 32: %.9g %.9g %.9g\n", coarse, medium, fine);
-    EXPECT_GT(coarse / medium, 5);
-    EXPECT_GT(medium / fine, 6);
-    EXPECT_LT(fine, 1e-5);
+    for (auto const solver : {RiemannSolver::hlld, RiemannSolver::hll}) {
+        for (auto const cleaning : {MhdCleaning::ct, MhdCleaning::glm}) {
+            SCOPED_TRACE(solver == RiemannSolver::hlld ? "HLLD" : "HLL");
+            SCOPED_TRACE(cleaning == MhdCleaning::ct ? "CT" : "GLM");
+            MhdSettings const settings(cleaning, solver);
+            auto const coarse = alfvenError<8>(), medium = alfvenError<16>(), fine = alfvenError<32>();
+            EXPECT_GT(coarse.wave, 5 * medium.wave);
+            EXPECT_GT(medium.wave, 6 * fine.wave);
+            EXPECT_LT(fine.wave, 1e-5);
+            EXPECT_LT(medium.density, coarse.density + 1e-13);
+            EXPECT_LT(fine.density, medium.density + 1e-13);
+        }
+    }
+}
+
+TEST(MHD, AlfvenWithIdenticalTimeSteps) {
+    constexpr int n = 32, steps = 272;
+    constexpr double period = 1 / std::numbers::sqrt2;
+    constexpr double dt = period / steps;
+    using RK = Rk3Stage3<double>;
+    for (auto const cleaning : {MhdCleaning::ct, MhdCleaning::glm}) {
+        MhdSettings const settings(cleaning, RiemannSolver::hlld);
+        HyperSubgrid<double, 2, n, 3, RK, MHDState> grid;
+        grid.initialize([](auto const &x) { return mhd::alfvenWave(x); });
+        for (int step = 1; step <= steps; ++step) {
+            ASSERT_GE(grid.beginStep(), dt);
+            for (int k = 0; k < RK::stageCount(); ++k) {
+                grid.subStep<false>(dt, k);
+            }
+            grid.endStep<false>();
+            if (step == steps / 4 || step == steps) {
+                auto const error = mhd::alfvenError<n>(grid.state(), step * dt);
+                std::printf("Alfven fixed HLLD cleaning=%s step=%d wave_l1=%.9g rho_l1=%.9g\n",
+                    cleaning == MhdCleaning::ct ? "ct" : "glm", step, error.wave, error.density);
+                EXPECT_LT(error.wave, 1e-6);
+                EXPECT_LT(error.density, cleaning == MhdCleaning::ct ? 5e-7 : 4e-6);
+            }
+        }
+    }
 }
 
 void checkBrioWu() {
@@ -427,6 +606,9 @@ void checkOrszagTang() {
     EXPECT_LT(std::sqrt(div2 / b2), 0.1);
     EXPECT_GT(cells.getDensity()[0].min(), 0);
     EXPECT_GT(cells.getDensity()[0].max(), 0.3);
+    EXPECT_LT(grid.maxMagneticDivergence(), 1e-10);
+    EXPECT_LT(maxNodalDivergence(grid), 1e-10);
+    EXPECT_EQ(maxNormalJump(grid), 0);
 }
 
 TEST(MHD, ShockTubeAndVortexWithStageLimiting) {

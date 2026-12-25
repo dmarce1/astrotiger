@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <iterator>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -46,7 +47,7 @@ H5::PredType const& dataType() {
 template <bool writing, int dimensions, int width, int order, Quadrature rule, Degree degree,
     typename T>
 Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::string> const& names,
-    Step step = {}) {
+    Step step = {}, std::span<std::conditional_t<writing, T const, T>> ctMagnetic = {}) {
     // Publish a checkpoint only after all datasets have closed successfully.
     output_detail::PendingOutput pending(writing ? filename + ".tmp" : filename);
     auto const& path = pending.path;
@@ -96,8 +97,40 @@ Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::s
             throw std::runtime_error("Invalid checkpoint cycle or time in " + path);
         }
 
-        // Each field has shape [mode, x, y, ...]. Each mode is already contiguous.
         auto const& type = dataType<T>();
+        // The staggered magnetic field cannot be reconstructed from the DG modes.
+        // Its presence distinguishes CT from legacy checkpoints, including GLM.
+        constexpr char const *ctName = "ct_magnetic";
+        bool const hasCt = !ctMagnetic.empty();
+        if constexpr (!writing) {
+            if (file.nameExists(ctName) != hasCt) {
+                throw std::runtime_error("Incompatible CT magnetic field presence in " + path);
+            }
+        }
+        if (hasCt) {
+            hsize_t const size = ctMagnetic.size();
+            H5::DataSpace const ctSpace(1, &size);
+            auto const &ctType = dataType<double>();
+            auto const data = writing ? file.createDataSet(ctName, ctType, ctSpace) :
+                                        file.openDataSet(ctName);
+            if constexpr (!writing) {
+                if (H5Sextent_equal(data.getSpace().getId(), ctSpace.getId()) <= 0 ||
+                    data.getDataType() != ctType) {
+                    throw std::runtime_error("Incompatible ct_magnetic dataset in " + path);
+                }
+                data.read(ctMagnetic.data(), type);
+            }
+            for (T const value : ctMagnetic) {
+                if (!std::isfinite(value)) {
+                    throw std::runtime_error("Nonfinite ct_magnetic value in " + path);
+                }
+            }
+            if constexpr (writing) {
+                data.write(ctMagnetic.data(), type);
+            }
+        }
+
+        // Each field has shape [mode, x, y, ...]. Each mode is already contiguous.
         std::array<hsize_t, dimensions + 1> shape, count, offset{};
         shape.fill(width);
         shape[0] = kModeSize<dimensions, order, degree>;

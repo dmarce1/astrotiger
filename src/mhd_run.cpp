@@ -103,8 +103,13 @@ namespace {
         }
         double const relative = b2 > 0 ? std::sqrt(div2 / b2) / width : 0;
         std::printf("steps=%d mass=%.15g energy=%.15g min_rho=%.10g min_p=%.10g "
-                    "divB_rms=%.10g divB_max=%.10g divB_rel=%.10g\n",
-            step, end[3], end[4], minRho, minP, std::sqrt(div2 / count), maxDiv, relative);
+                    "divB_rms=%.10g divB_max=%.10g divB_rel=%.10g divB_modal_max=%.10g\n",
+            step, end[3], end[4], minRho, minP, std::sqrt(div2 / count), maxDiv, relative,
+            grid.maxMagneticDivergence());
+        if constexpr (smooth) {
+            auto const error = mhd::alfvenError<width>(cells, time);
+            std::printf("wave_l1=%.10g rho_l1=%.10g\n", error.wave, error.density);
+        }
     }
 
 }    // namespace
@@ -114,8 +119,9 @@ void runMHD(Run const &run) {
     if (!(std::isfinite(gamma) && gamma > 1)) {
         throw std::invalid_argument("MHD requires finite hydro.gamma > 1");
     }
-    std::printf("mode=mhd hydro.gamma=%.12g solver=%s cleaning=glm\n", gamma,
-        getOptions().hydro.mhdSolver == RiemannSolver::hlld ? "hlld" : "hll");
+    std::printf("mode=mhd hydro.gamma=%.12g solver=%s cleaning=%s\n", gamma,
+        getOptions().hydro.mhdSolver == RiemannSolver::hlld ? "hlld" : "hll",
+        getOptions().hydro.mhdCleaning == MhdCleaning::ct ? "ct" : "glm");
     if (run.name == "brio_wu") {
         evolveMHD<1, kBrioWu, false, mhd::Outflow>(run, mhd::brioWu);
     } else if (run.name == "alfven_wave") {
