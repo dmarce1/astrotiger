@@ -1,0 +1,5 @@
+case,time,steps,retries,points,two_sided,fallback,wave_order_failures,accepted_fallback,affected_steps,peak_per_step,mass_relative_drift,energy_relative_drift
+sod_hll,0.125,138,0,13565952,,,,,,,1.9737298215558337e-16,0.0
+sod_hllc,0.125,139,0,13664256,13664256,0,0,0,0,0,-1.9737298215558337e-16,0.0
+sedov_hll,0.1,820,0,80609280,,,,,,,-4.440892098500626e-16,-2.2201337725448565e-16
+sedov_hllc,0.1,953,0,93683712,92033024,8216,0,8216,283,120,-7.771561172376096e-16,-8.880535090179426e-16

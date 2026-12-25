@@ -1,0 +1,144 @@
+--- a/include/helmholtz_state.hpp
++++ b/include/helmholtz_state.hpp
+@@ -6,6 +6,8 @@
+ #include <cfenv>
+ #include <cmath>
+ #include <cstddef>
++#include <cstdio>
++#include <cstdlib>
+ #include <experimental/simd>
+ #include <stdexcept>
+ #include <string>
+@@ -14,6 +16,23 @@
+ #include "eigenvalues.hpp"
+ #include "options.hpp"
+
++namespace measurement {
++inline bool const useHll = std::getenv("COMPARE_USE_HLL") != nullptr;
++struct Tally {
++    unsigned long long all = 0, fans = 0, fallback = 0, unordered = 0;
++};
++inline Tally counts[2];
++inline void report(double t, double dt, int stages, bool ok) {
++    std::printf("attempt,%.17g,%.17g,%d,%d", t, dt, stages, int(ok));
++    for (auto& c : counts) {
++        std::printf(",%llu,%llu,%llu,%llu", c.all, c.fans, c.fallback, c.unordered);
++        c = {};
++    }
++    std::puts("");
++    std::fflush(stdout);
++}
++}    // namespace measurement
++
+ namespace stellar_eos {
+
+ // Inputs and outputs in hydro code units, except for temperature (K).
+@@ -161,10 +180,43 @@
+         return f;
+     }
+
++    // HLL with both one-sided acoustic cones. A gamma-law Roe average
++    // would be inconsistent with the tabulated adiabatic derivative.
++    static HelmholtzState oldHll(HelmholtzState const& left,
++        HelmholtzState const& right, int axis, Closure const& a, Closure const& b) {
++        using std::max;
++        using std::min;
++        auto const l = left.eigenvalues(axis, a);
++        auto const r = right.eigenvalues(axis, b);
++        T const lo = min(T(0), min(l.lower(), r.lower()));
++        T const hi = max(T(0), max(l.upper(), r.upper()));
++        T const inverse = 1.0 / (hi - lo);
++        T const wl = hi * inverse, wr = -lo * inverse, jump = lo * wl;
++        auto const fl = left.flux(axis, a);
++        auto const fr = right.flux(axis, b);
++        HelmholtzState result;
++        for (int f = 0; f < fieldCount(); ++f) {
++            result[f] = wl * fl[f] + wr * fr[f] + jump * (right[f] - left[f]);
++        }
++        return result;
++    }
++    static void reportAttempt(double time, double dt, int stage, bool accepted) {
++        measurement::report(time, dt, stage, accepted);
++    }
++
+     // HLLC with Davis's two-sided acoustic estimates. The contact and star
+     // fluxes follow from the jump conditions and need no gamma-law Roe state.
+     friend HelmholtzState solveRiemannProblem(HelmholtzState const& left,
+         HelmholtzState const& right, int axis, Closure const& a, Closure const& b) {
++        auto& counter = measurement::counts[axis];
++        if constexpr (std::experimental::is_simd_v<T>) {
++            counter.all += T::size();
++        } else {
++            ++counter.all;
++        }
++        if (measurement::useHll) {
++            return oldHll(left, right, axis, a, b);
++        }
+         using std::isfinite;
+         using std::max;
+         using std::min;
+@@ -231,6 +283,9 @@
+
+         // Only the lanes with a failed intermediate state need two-wave HLL.
+         auto const fallback = inside && !star;
++        counter.fans += std::experimental::popcount(inside);
++        counter.fallback += std::experimental::popcount(fallback);
++        counter.unordered += std::experimental::popcount(inside && !ordered);
+         if (any_of(fallback)) {
+             T lower(0), upper(1);
+             where(fallback, lower) = lo;
+--- a/include/hyper_subgrid.hpp
++++ b/include/hyper_subgrid.hpp
+@@ -519,8 +519,14 @@
+                 if constexpr (kSource) {
+                     domain.work += work;
+                 }
++                if constexpr (kHelmholtz) {
++                    State<Type>::reportAttempt(time, dt, stage, true);
++                }
+                 return dt;
+             } catch (InvalidMean const &) {
++                if constexpr (kHelmholtz) {
++                    State<Type>::reportAttempt(time, dt, stage, false);
++                }
+                 if (stage == 0) {
+                     throw;
+                 }
+--- a/src/hydro_run.cpp
++++ b/src/hydro_run.cpp
+@@ -45,6 +45,27 @@
+         return std::array{state.getDensity()[0].sum(), state.getEnergy()[0].sum()};
+     };
+     auto expected = totals();
++    auto const saveMeans = [&](char const* name) {
++        if constexpr (requires { State<double, 2>::kHelmholtz; }) {
++            auto* file = std::fopen(name, "w");
++            if (!file) {
++                throw std::runtime_error("Failed to write diagnostics");
++            }
++            std::fprintf(file, "x,y,rho,mx,my,energy,pressure,temperature,sound\n");
++            for (int i = 0; i < width * width; ++i) {
++                double const rho = state[2][0][i], mx = state[0][0][i], my = state[1][0][i];
++                double const eg = state[3][0][i];
++                auto const thermal = stellar_eos::fromEnergy(
++                    rho, (eg - 0.5 * (mx * mx + my * my) / rho) / rho);
++                std::fprintf(file, "%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g\n",
++                    (i / width + 0.5) / width, (i % width + 0.5) / width, rho, mx, my, eg,
++                    thermal.pressure, thermal.temperature, thermal.sound);
++            }
++            std::fclose(file);
++        }
++    };
++    std::printf("flux=%s\n", measurement::useHll ? "hll" : "hllc");
++    saveMeans("initial.csv");
+     if (run.name == "noh") {
+         auto const inflow = nohInflow(time, run.finalTime);
+         for (int i = 0; i < 2; ++i) {
+@@ -71,6 +92,7 @@
+     if constexpr (requires { grid.domain.work; }) {
+         expected[1] += grid.domain.work;
+     }
++    saveMeans("final.csv");
+     auto const final = totals();
+     for (int i = 0; i < 2; ++i) {
+         if (!(std::abs(final[i] - expected[i]) <= 1e-10 * expected[i])) {
