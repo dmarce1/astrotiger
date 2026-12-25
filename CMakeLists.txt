@@ -144,6 +144,10 @@ add_executable(subgrid_benchmark EXCLUDE_FROM_ALL benchmark/subgrid_benchmark.cp
 target_compile_options(subgrid_benchmark PRIVATE ${CXX_FLAGS})
 target_link_libraries(subgrid_benchmark PRIVATE dg_transforms HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
 
+add_executable(moving_quirk EXCLUDE_FROM_ALL benchmark/moving_quirk.cpp)
+target_compile_options(moving_quirk PRIVATE -ffp-contract=off)
+target_link_libraries(moving_quirk PRIVATE dg_transforms HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
+
 add_executable(radiation_diffusion benchmark/radiation_diffusion.cpp)
 target_compile_options(radiation_diffusion PRIVATE ${CXX_FLAGS})
 target_link_libraries(radiation_diffusion PRIVATE dg_transforms HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})

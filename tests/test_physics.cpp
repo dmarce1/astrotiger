@@ -278,6 +278,32 @@ TEST(Euler, HllcFallsBackToHllePerFaceIncludingTail) {
     checkHlleFallback(0x1p32f);    // The unnormalized HLLE numerator would overflow.
 }
 
+TEST(Euler, HllcDetectsACompressionSpreadOverTwoInterfaces) {
+    // A pressure rise of 1.42^2 exceeds two even though neither pair does.
+    // Reverse the pressure gradient without reversing the compression.
+    EXPECT_FALSE(strongPressureJump(1., 1.42));
+    EXPECT_TRUE(strongPressureJump(1., 1.42 * 1.42));
+    constexpr size_t width = 4;
+    for (bool reverse : {false, true}) {
+        for (double const ratio : {1.41, 1.42}) {
+            std::array<double, width * width> pressure;
+            for (size_t i = 0; i < pressure.size(); ++i) {
+                size_t const j = reverse ? width - 1 - i / width : i / width;
+                pressure[i] = j == 0 ? 1 : j == 1 ? ratio : ratio * ratio;
+            }
+            TransverseShocks<2> shocks;
+            for (double const drop : {0.2, 0.01}) {
+                shocks.detect(width, pressure.size(), pressure,
+                    [drop](size_t i, int d) { return d == 0 ? -drop * (i / width) : 0.; },
+                    [&](size_t i) { return std::sqrt(pressure[i]); });
+                bool const active = ratio > std::sqrt(2.) && drop == 0.2;
+                EXPECT_EQ(shocks.face<double>(width, 1), active);
+                EXPECT_FALSE(shocks.face<double>(width, 0));
+            }
+        }
+    }
+}
+
 TEST(Euler, HllcTransverseShockStencilWrapsAndResets) {
     constexpr size_t width = 5;
     constexpr Box<3, size_t> cells(width);

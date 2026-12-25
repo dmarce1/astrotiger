@@ -5,11 +5,13 @@
 #include <array>
 #include <cstddef>
 #include <experimental/simd>
+#include <numbers>
+#include <type_traits>
 #include <vector>
 
 template <typename T>
-auto strongPressureJump(T const &left, T const &right) {
-    return left < T(0.5f) * right || right < T(0.5f) * left;
+auto strongPressureJump(T const &left, T const &right, T const &inverseRatio = T(0.5f)) {
+    return left < inverseRatio * right || right < inverseRatio * left;
 }
 
 // Rigid rotation has equal normal velocities even across a steep pressure
@@ -33,6 +35,11 @@ public:
     // The pressure ratio test is scale free. Require compression to exclude
     // rarefactions and static pressure gradients.
     void detect(size_t width, size_t count, auto const &pressure, auto velocity, auto sound) {
+        // A pressure rise greater than twofold over two interfaces implies
+        // at least one ratio above sqrt(2). Use that threshold only for
+        // transverse damping. The normal flux has its own pressure test.
+        using Scalar = std::remove_cvref_t<decltype(pressure[0])>;
+        constexpr Scalar inverseRatio = Scalar(std::numbers::sqrt2 / 2);
         flags_.clear();
         width_ = width;
         size_t stride = 1;
@@ -42,7 +49,7 @@ public:
             for (size_t base = 0; base < count; base += span) {
                 for (size_t i = base; i < base + span; ++i) {
                     size_t const j = i + stride < base + span ? i + stride : i + stride - span;
-                    if (strongPressureJump(pressure[i], pressure[j]) &&
+                    if (strongPressureJump(pressure[i], pressure[j], inverseRatio) &&
                         strongCompression(velocity(i, d), velocity(j, d), sound(i), sound(j))) {
                         if (flags_.empty()) {
                             flags_.resize(count);
