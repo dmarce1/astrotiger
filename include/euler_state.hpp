@@ -221,6 +221,12 @@ private:
     }
 
 public:
+    // A balanced flux difference must select the same Riemann branch
+    // for both the evolving state and its reference on this face.
+    struct NormalShock {
+        decltype(T{} < T{}) active;
+    };
+
     template <typename Mask = bool>
     friend EulerState solveRiemannProblem(EulerState const& uL, EulerState const& uR, int dim,
         Mask const& transverseShock = false) {
@@ -279,7 +285,7 @@ public:
                 Flag shock(false);
                 if constexpr (adc) {
                     static_assert(dimensions == 2);
-                } else {
+                } else if constexpr (!std::is_same_v<Mask, NormalShock>) {
                     shock = Flag(transverseShock);
                 }
                 if constexpr (normalControl) {
@@ -363,7 +369,9 @@ public:
                 }
             };
 
-            if constexpr (normalControl) {
+            if constexpr (normalControl && std::is_same_v<Mask, NormalShock>) {
+                solve(transverseShock.active, F);
+            } else if constexpr (normalControl) {
                 // Blend the complete normal-off and normal-on fluxes around Q = 2.
                 // Test reciprocal bounds first so extreme pressure ratios never overflow.
                 constexpr EleType halfWidth = EleType(0.02);

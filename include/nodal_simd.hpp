@@ -66,6 +66,8 @@ class SimdHydro : private detail::Mesh<D, N> {
     using Element = std::array<Gas<V>, nodes>;
 
 public:
+    // Isolated Q3 Euler-Poisson mode is defined in nodal_simd_gravity.hpp.
+    struct SelfGravity;
     using State = Gas<double>;
     using DG = typename Mesh::DG;
     using Mesh::visit;

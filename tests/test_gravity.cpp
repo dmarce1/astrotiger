@@ -22,6 +22,9 @@ TEST(Gravity, InvalidRequestsAndNonconvergence) {
     EXPECT_THROW(Solver(8, 1, {.order = 3}), std::invalid_argument);
     EXPECT_THROW(Solver(8, 1, {.degree = 17}), std::invalid_argument);
     EXPECT_THROW(Solver(8, 1, {.tolerance = 0}), std::invalid_argument);
+    EXPECT_THROW(Solver(8, 1, {.symmetricCycles = 2}), std::invalid_argument);
+    EXPECT_THROW(Solver(8, 1, {.boundary = Boundary::periodic, .symmetricCycles = -1}),
+        std::invalid_argument);
     Solver solver(8, 1, {.maxCycles = 1});
     EXPECT_THROW(solver.solve({}), std::invalid_argument);
     std::vector<double> rho(8 * 8 * 8);
@@ -29,8 +32,135 @@ TEST(Gravity, InvalidRequestsAndNonconvergence) {
     EXPECT_THROW(solver.solve(rho), std::invalid_argument);
     rho[223] = 1;
     EXPECT_THROW(solver.solve(rho), std::runtime_error);
+    Solver fixed(8, 1, {.boundary = Boundary::periodic, .symmetricCycles = 1});
+    EXPECT_THROW(fixed.solve(rho), std::runtime_error);
 #ifndef ASTROTIGER_JAMES
     EXPECT_THROW(Solver(8, 1, {.boundary = Boundary::james}), std::invalid_argument);
+#endif
+}
+
+void checkSymmetricCycles(Boundary boundary) {
+    // Stop while the defect is still large. Convergence to the exact
+    // solution could otherwise hide a nonsymmetric transfer or smoother.
+    constexpr int n = 16;
+    std::vector<double> a(n * n * n), b(a.size()), c(a.size());
+    for (int i = 0; i < n; ++i) {
+        for (int j = 0; j < n; ++j) {
+            for (int k = 0; k < n; ++k) {
+                double const x = (i + 0.5) / n - 0.55;
+                double const y = (j + 0.5) / n - 0.47;
+                double const z = (k + 0.5) / n - 0.51;
+                int const p = (i * n + j) * n + k;
+                a[p] = std::exp(-120 * (x * x + y * y + z * z));
+                b[p] = 0.3 + std::sin(5 * x + 4 * y - 2 * z);
+                c[p] = a[p] - 0.25 * b[p];
+            }
+        }
+    }
+    for (int order : {2, 4}) {
+        Solver solver(
+            n, 1, {.boundary = boundary, .order = order, .tolerance = 0.5, .symmetricCycles = 3});
+        auto const solve = [&](std::vector<double> const& rho) {
+            auto const result = solver.solve(rho);
+            EXPECT_EQ(result.final.cycles, 3);
+            EXPECT_EQ(result.screening.cycles, boundary == Boundary::james ? 3 : 0);
+            EXPECT_GT(result.final.relativeResidual, 1e-5);
+            std::vector<double> phi(rho.size());
+            for (int p = 0; p < n * n * n; ++p) {
+                phi[p] = solver.potential(p / (n * n), p / n % n, p % n);
+            }
+            return phi;
+        };
+        auto const pa = solve(a), pb = solve(b), pc = solve(c);
+        long double defect = 0, scale = 0;
+        for (std::size_t p = 0; p < a.size(); ++p) {
+            EXPECT_NEAR(pc[p], pa[p] - 0.25 * pb[p], 2e-14);
+            defect += a[p] * pb[p] - b[p] * pa[p];
+            scale += std::abs(a[p] * pb[p]) + std::abs(b[p] * pa[p]);
+        }
+        EXPECT_LT(std::abs(defect), 2e-14 * scale);
+        Solver converged(n, 1, {.boundary = boundary, .order = order, .symmetricCycles = 20});
+        auto const result = converged.solve(a);
+        EXPECT_EQ(result.final.cycles, 20);
+        EXPECT_LT(result.final.relativeResidual, 1e-10);
+        EXPECT_LT(result.screening.relativeResidual, 1e-10);
+    }
+}
+
+TEST(Gravity, PeriodicFixedCyclesAreLinearAndReciprocal) {
+    checkSymmetricCycles(Boundary::periodic);
+}
+
+#ifdef ASTROTIGER_JAMES
+TEST(Gravity, JamesFixedCyclesAreLinearAndReciprocal) {
+    checkSymmetricCycles(Boundary::james);
+}
+#endif
+
+TEST(Gravity, SmootherScalarFallback) {
+    EXPECT_EQ(Solver(16, 1, {.order = 2}).smootherWidth(), 1);
+    EXPECT_EQ(Solver(4, 1, {.order = 4}).smootherWidth(), 1);
+}
+
+void checkSmootherParity(Boundary boundary, int n, int fixed) {
+    SCOPED_TRACE(
+        ::testing::Message() << "boundary=" << int(boundary) << " n=" << n << " cycles=" << fixed);
+    gravity::Options options{.boundary = boundary,
+        .order = 4,
+        .tolerance = fixed ? 0.75 : 1e-10,
+        .symmetricCycles = fixed};
+    Solver packed(n, 1, options);
+    options.simdSmoother = false;
+    Solver scalar(n, 1, options);
+    ASSERT_EQ(scalar.smootherWidth(), 1);
+    ASSERT_GT(packed.smootherWidth(), 1);
+
+    // Asymmetric sources excite all colors and the periodic or isolated ghosts.
+    std::vector<double> rho(n * n * n);
+    rho[((n / 2 + 1) * n + n / 2 - 2) * n + n / 2] = 1;
+    rho[((n / 2 - 2) * n + n / 2) * n + n / 2 + 3] = 0.625;
+    if (boundary != Boundary::multipole) {
+        rho.front() = 0.25;
+        rho.back() = 0.75;
+    }
+    auto const a = scalar.solve(rho), b = packed.solve(rho);
+    EXPECT_EQ(a.outsideExpansion, b.outsideExpansion);
+    EXPECT_EQ(a.screening.cycles, b.screening.cycles);
+    EXPECT_EQ(a.screening.relativeResidual, b.screening.relativeResidual);
+    EXPECT_EQ(a.final.cycles, b.final.cycles);
+    EXPECT_EQ(a.final.relativeResidual, b.final.relativeResidual);
+    if (fixed) {
+        EXPECT_EQ(a.final.cycles, fixed);
+        EXPECT_GT(a.final.relativeResidual, 1e-6);
+    }
+    for (int i = -2; i < n + 2; ++i) {
+        for (int j = -2; j < n + 2; ++j) {
+            for (int k = -2; k < n + 2; ++k) {
+                ASSERT_EQ(scalar.potential(i, j, k), packed.potential(i, j, k))
+                    << i << ',' << j << ',' << k;
+                if (i >= 0 && i < n && j >= 0 && j < n && k >= 0 && k < n) {
+                    ASSERT_EQ(scalar.acceleration(i, j, k), packed.acceleration(i, j, k))
+                        << i << ',' << j << ',' << k;
+                }
+            }
+        }
+    }
+}
+
+TEST(Gravity, SimdSmootherMatchesScalar) {
+    if (Solver(16, 1, {.order = 4}).smootherWidth() == 1) {
+        GTEST_SKIP() << "No multi-lane smoother on this target";
+    }
+    // Inspect the first symmetric cycle before convergence can mask ordering errors.
+    checkSmootherParity(Boundary::periodic, 16, 1);
+    // Cross a packed post/pre boundary and exercise a runtime-sized row.
+    checkSmootherParity(Boundary::periodic, 64, 2);
+    checkSmootherParity(Boundary::periodic, 32, 0);
+    checkSmootherParity(Boundary::multipole, 32, 0);
+#ifdef ASTROTIGER_JAMES
+    checkSmootherParity(Boundary::james, 16, 1);
+    checkSmootherParity(Boundary::james, 32, 2);
+    checkSmootherParity(Boundary::james, 16, 0);
 #endif
 }
 

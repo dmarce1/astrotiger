@@ -4,6 +4,10 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#if __has_include(<experimental/simd>)
+#include <experimental/simd>
+#endif
+#include <memory>
 #include <numbers>
 #include <numeric>
 #include <stdexcept>
@@ -11,12 +15,26 @@
 
 #include "gravity.hpp"
 #include "gravity_boundary.hpp"
+#include "stellar_profile.hpp"
 
 namespace gravity {
 namespace {
 
+#if __has_include(<experimental/simd>)
+    constexpr int nativeWidth = std::experimental::native_simd<double>::size();
+#else
+    constexpr int nativeWidth = 1;
+#endif
+    enum class Layout { canonical, packedInput, packedOutput };
+
+    // A 16-cell row has four members per color even on a wider target.
+    constexpr int packWidth(int n) {
+        return n == 16 ? std::min(4, nativeWidth) : nativeWidth;
+    }
+
     struct Level : detail::Mesh {
         std::vector<double> rhs;
+        std::unique_ptr<double[]> rowScratch;    // Scratch only on the SIMD level.
         bool periodic;
         double reflection;
 
@@ -28,12 +46,28 @@ namespace {
           // interpolation through zero there fixes the coarse error ghosts.
           , reflection(double(n - finest) / (n + finest)) {}
 
+        template <bool packed = false>
         void updateGhosts() {
             if (!periodic && reflection == 0) {
                 return;    // Preserve the inhomogeneous fine boundary.
             }
+            STELLAR_REGION(ghosts, n);
             // Include the previously filled edges for trilinear interpolation.
             for (int d = 0; d < 3; ++d) {
+                if constexpr (packed) {
+                    if (d == 2) {
+                        // Wrapping by n leaves the residue class unchanged.
+                        int const run = pitch / 4;
+                        for (std::size_t p = 0; p < phi.size(); p += pitch) {
+                            for (int l = 0; l < 2; ++l) {
+                                auto const lo = p + l * run, hi = lo + 2 * run;
+                                phi[lo] = phi[lo + run - 1];
+                                phi[hi + run - 1] = phi[hi];
+                            }
+                        }
+                        break;
+                    }
+                }
                 auto const step = stride[d];
                 auto const block = step * pitch;
                 for (std::size_t base = 0; base < phi.size(); base += block) {
@@ -68,22 +102,129 @@ namespace {
         template <int order>
         static constexpr double diagonal = order == 4 ? 7.5 : 6.0;
 
+        void markSweep(bool reverse) const {
+            if (reverse)
+                STELLAR_REGION(reverse, n);
+            else
+                STELLAR_REGION(forward, n);
+        }
+
         // Color by (k-i-j) modulo 2 or 4 so even the distance-two
         // neighbors of the 13-point stencil always have a different color.
-        template <int order>
-        void smooth(int sweeps) {
+        template <int order, bool reverse = false>
+        void smoothScalar(int sweeps) {
             for (int pass = 0; pass < order * sweeps; ++pass) {
+                markSweep(reverse);
+                int const color = reverse ? order - 1 - pass % order : pass % order;
                 for (int i = 0; i < n; ++i) {
                     for (int j = 0; j < n; ++j) {
                         auto const start = index(i + 1, j + 1, 1);
                         auto const b = (std::size_t(i) * n + j) * n;
-                        for (int k = (i + j + pass) % order; k < n; k += order) {
+                        for (int k = (i + j + color) % order; k < n; k += order) {
                             phi[start + k] = (rhs[b + k] + neighbors<order>(start + k)) *
                                 (1.0 / diagonal<order>);
                         }
                     }
                 }
                 updateGhosts();
+            }
+        }
+
+#if __has_include(<experimental/simd>)
+        // Transpose each padded k-row into four residue classes in place.
+        // Including the two ghosts on each end gives four equal runs and
+        // permits contiguous loads even for the k +/- 2 stencil at a face.
+        template <bool pack>
+        void transposeRows(int line) {
+            int const run = line / 4;
+            for (std::size_t p = 0; p < phi.size(); p += line) {
+                double * const data = phi.data() + p;
+                std::copy_n(data, line, rowScratch.get());
+                for (int t = 0; t < run; ++t) {
+                    for (int r = 0; r < 4; ++r) {
+                        if constexpr (pack) {
+                            data[r * run + t] = rowScratch[4 * t + r];
+                        } else {
+                            data[4 * t + r] = rowScratch[r * run + t];
+                        }
+                    }
+                }
+            }
+        }
+
+        // Each lane visits k = phase + 4*t. Only points within one color
+        // move together. The next pass sees all writes and refreshed ghosts.
+        template <int width>
+        void smoothPacked(int sweeps, bool reverse, Layout layout) {
+            constexpr int lanes = packWidth(width);
+            using Pack = std::experimental::simd<double,
+                std::experimental::simd_abi::deduce_t<double, lanes>>;
+            int const side = width ? width : n;
+            int const line = side + 4;
+            int const run = line / 4;
+            auto const offset = [run](int k) { return (k % 4) * run + k / 4; };
+            auto const sx = std::size_t(line) * line;
+            auto const sy = std::size_t(line);
+            constexpr auto flags = std::experimental::element_aligned;
+            if (layout != Layout::packedInput) {
+                markSweep(reverse);
+                transposeRows<true>(line);
+            }
+            for (int pass = 0; pass < 4 * sweeps; ++pass) {
+                markSweep(reverse);
+                int const color = reverse ? 3 - pass % 4 : pass % 4;
+                for (int i = 0; i < side; ++i) {
+                    for (int j = 0; j < side; ++j) {
+                        int const phase = (i + j + color) % 4;
+                        auto * const base = phi.data() + (i + 2) * sx + (j + 2) * sy;
+                        auto const * const source =
+                            rhs.data() + (std::size_t(i) * side + j) * side + phase;
+                        for (int t = 0; t < side / 4; t += lanes) {
+                            auto * const p = base + offset(phase + 2) + t;
+                            auto const shell = [&](int r) {
+                                return (Pack(p - r * sx, flags) + Pack(p + r * sx, flags)) +
+                                    (Pack(p - r * sy, flags) + Pack(p + r * sy, flags)) +
+                                    (Pack(base + offset(phase + 2 - r) + t, flags) +
+                                        Pack(base + offset(phase + 2 + r) + t, flags));
+                            };
+                            Pack const b([&](auto l) { return source[4 * (t + l)]; });
+                            Pack const values = (16 * shell(1) - shell(2)) * (1.0 / 12);
+                            Pack const next = (b + values) * (1.0 / diagonal<4>);
+                            next.copy_to(p, flags);
+                        }
+                    }
+                }
+                updateGhosts<true>();
+            }
+            if (layout != Layout::packedOutput) {
+                markSweep(reverse);
+                transposeRows<false>(line);
+            }
+        }
+#endif
+
+        template <int order, bool reverse = false>
+        void smooth(int sweeps, Layout layout = Layout::canonical) {
+            if constexpr (order == 4) {
+#ifdef ASTROTIGER_SMOOTHER_TIMING
+                stellar_profile::SmootherTimer timer;
+#endif
+#if __has_include(<experimental/simd>)
+                if (rowScratch) {
+                    // Unroll the short rows of the two smallest AVX2 grids.
+                    if (n == 16) {
+                        smoothPacked<16>(sweeps, reverse, layout);
+                    } else if (n == 32) {
+                        smoothPacked<32>(sweeps, reverse, layout);
+                    } else {
+                        smoothPacked<0>(sweeps, reverse, layout);
+                    }
+                    return;
+                }
+#endif
+                smoothScalar<order, reverse>(sweeps);
+            } else {
+                smoothScalar<order, reverse>(sweeps);
             }
         }
 
@@ -116,6 +257,65 @@ namespace {
                 }
             }
             return norm2;
+        }
+
+        // A coarse RHS is scaled by (2h)^2 instead of h^2. The adjoint
+        // restriction is therefore 4/8 times the transpose of addCorrection.
+        // Fold each coarse ghost contribution into its owner while scattering.
+        template <int order>
+        void restrictAdjoint(Level& coarse) const {
+            int const m = coarse.n;
+            struct Neighbor {
+                int index;
+                double weight;
+            };
+            auto const neighbor = [&](int i) -> Neighbor {
+                int const j = i / 2 + (i % 2 ? 1 : -1);
+                if (j >= 0 && j < m) {
+                    return {j, 1};
+                }
+                if (periodic) {
+                    return {j < 0 ? m - 1 : 0, 1};
+                }
+                return {i / 2, coarse.reflection};
+            };
+            auto& v = coarse.rhs;
+            std::fill(v.begin(), v.end(), 0);
+            auto const low = neighbor(0), high = neighbor(n - 1);
+            for (int i = 0; i < n; ++i) {
+                auto const x = neighbor(i);
+                for (int j = 0; j < n; ++j) {
+                    auto const y = neighbor(j);
+                    auto const row = [m](int a, int b) { return (std::size_t(a) * m + b) * m; };
+                    auto const a = row(i / 2, j / 2), b = row(x.index, j / 2);
+                    auto const c = row(i / 2, y.index), d = row(x.index, y.index);
+                    auto const scatter = [&](int z, double r) {
+                        r *= 1.0 / 128;
+                        v[a + z] += 9 * r;
+                        v[b + z] += 3 * x.weight * r;
+                        v[c + z] += 3 * y.weight * r;
+                        v[d + z] += x.weight * y.weight * r;
+                    };
+                    auto const p = index(i + 1, j + 1, 1);
+                    auto const start = (std::size_t(i) * n + j) * n;
+                    auto const defect = [&](int k) {
+                        return rhs[start + k] + neighbors<order>(p + k) -
+                            diagonal<order> * phi[p + k];
+                    };
+                    // Contract the [1,3,3,1] stencil in z first. Each fine
+                    // residual is evaluated once, with no scratch volume.
+                    double prev = 0, left = defect(0);
+                    scatter(low.index, low.weight * left);
+                    for (int k = 0; k < n; k += 2) {
+                        double const right = defect(k + 1);
+                        double const next = k + 2 < n ? defect(k + 2) : 0;
+                        scatter(k / 2, prev + 3 * (left + right) + next);
+                        prev = right;
+                        left = next;
+                    }
+                    scatter(high.index, high.weight * prev);
+                }
+            }
         }
 
         void addCorrection(Level const& coarse) {
@@ -161,20 +361,34 @@ namespace {
         }
     };
 
-    template <int order>
-    void cycle(Level* level) {
+    template <int order, bool symmetric = false>
+    void cycle(Level* level, bool first = true, bool last = true) {
         if (level->n == 2) {
-            level->smooth<order>(16);
+            if constexpr (symmetric) {
+                level->smooth<order>(8);
+                level->smooth<order, true>(8);
+            } else {
+                level->smooth<order>(16);
+            }
             return;
         }
-        level->smooth<order>(2);
+        // Consecutive fixed cycles have no intervening residual check.
+        // Keep the fine rows packed from post-smoothing to the next pre-sweep.
+        // Transfers and the final residual always see canonical k order.
+        level->smooth<order>(2, first ? Layout::canonical : Layout::packedInput);
         auto& coarse = level[1];
-        level->residual<order>(&coarse);
+        if constexpr (symmetric) {
+            STELLAR_REGION(restrict_adjoint, level->n);
+            level->restrictAdjoint<order>(coarse);
+        } else {
+            level->residual<order>(&coarse);
+        }
         std::fill(coarse.phi.begin(), coarse.phi.end(), 0);
         // A second-order coarse operator only preconditions the fine solve.
-        cycle<2>(&coarse);
+        cycle<2, symmetric>(&coarse);
+        STELLAR_REGION(prolong, level->n);
         level->addCorrection(coarse);
-        level->smooth<order>(2);
+        level->smooth<order, symmetric>(2, last ? Layout::canonical : Layout::packedOutput);
     }
 
 }    // namespace
@@ -194,13 +408,18 @@ struct Solver::Impl {
             std::size_t(n + 4) > std::vector<double>().max_size() / (n + 4) / (n + 4) ||
             !(length > 0 && std::isfinite(length)) ||
             !(opts.gravitationalConstant > 0 && std::isfinite(opts.gravitationalConstant)) ||
-            !(opts.tolerance > 0 && opts.tolerance < 1) || opts.maxCycles < 1) {
+            !(opts.tolerance > 0 && opts.tolerance < 1) || opts.maxCycles < 1 ||
+            opts.symmetricCycles < 0) {
             throw std::invalid_argument(
                 "Gravity requires order 2 or 4, a power-of-two width at least equal to the order, "
                 "positive length and G, and valid convergence limits");
         }
         switch (opts.boundary) {
         case Boundary::multipole:
+            if (opts.symmetricCycles) {
+                throw std::invalid_argument(
+                    "Symmetric gravity requires periodic or James boundaries");
+            }
             if (opts.degree < 0 || opts.degree > 16) {
                 throw std::invalid_argument("Gravity multipole degree must be in [0,16]");
             }
@@ -221,13 +440,27 @@ struct Solver::Impl {
         for (int width = n; width >= 2; width /= 2) {
             levels.emplace_back(width, n, opts.boundary == Boundary::periodic, opts.order);
         }
+        int const lanes = packWidth(n);
+        if (opts.simdSmoother && opts.order == 4 && lanes > 1 && n % (4 * lanes) == 0) {
+            levels.front().rowScratch = std::make_unique_for_overwrite<double[]>(n + 4);
+        }
     }
 
     template <int order>
     Convergence poisson(double sourceNorm) {
         auto& fine = levels.front();
-        for (int count = 1; count <= opts.maxCycles; ++count) {
-            cycle<order>(levels.data());
+        int const fixed = opts.symmetricCycles;
+        int const limit = fixed ? fixed : opts.maxCycles;
+        for (int count = 1; count <= limit; ++count) {
+            if (fixed) {
+                cycle<order, true>(levels.data(), count == 1, count == fixed);
+                if (count < fixed) {
+                    continue;
+                }
+            } else {
+                cycle<order>(levels.data());
+            }
+            STELLAR_REGION(poisson);
             double const norm = std::sqrt(fine.residual<order>(nullptr));
             if (norm <= opts.tolerance * sourceNorm) {
                 if (fine.periodic) {
@@ -294,10 +527,14 @@ struct Solver::Impl {
 #ifdef ASTROTIGER_JAMES
         if (james) {
             result.screening = run();
+            STELLAR_REGION(james);
             james->apply(fine);
             // Keep the grounded solution as the initial guess for the second solve.
+            // For a fixed symmetric inverse S, grounded operator A and symmetric
+            // screening feedback H, this gives 2S - SAS + SHS, also symmetric.
         }
 #endif
+        STELLAR_REGION(poisson);
         result.final = run();
         double const units = -4 * std::numbers::pi * opts.gravitationalConstant * h * h / scale;
         for (double& value : fine.phi) {
@@ -314,6 +551,11 @@ Solver::~Solver() = default;
 
 Result Solver::solve(std::span<double const> density) {
     return impl_->solve(density);
+}
+
+int Solver::smootherWidth() const {
+    auto const &fine = impl_->levels.front();
+    return fine.rowScratch ? packWidth(fine.n) : 1;
 }
 
 double Solver::potential(int i, int j, int k) const {
