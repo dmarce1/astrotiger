@@ -20,6 +20,22 @@ M3 ray(double x, double y, double z) {
         x * y * y, x * y * z, y * y * y, y * y * z};
 }
 
+TEST(M3Closure, WeaklyScatteredOpposingBeamsBetweenAzimuths) {
+    // At 30 degrees the beam misses the half-step azimuths for any even
+    // latitude count. The coordinate pressures alone are well resolved.
+    constexpr double s = 1 / (1 + 1e-8), a = (1 - s) / 3;
+    for (int side : {-1, 1}) {
+        M3 const u{1, 0, 0, 0, .5 * s + a, side * s / std::sqrt(12.), s / std::sqrt(6.),
+            s / 6 + a, side * s / std::sqrt(18.)};
+        EXPECT_FALSE(radiation::m3Realizable(u));
+        EXPECT_THROW(radiation::m3Realizable(u, false, radiation::M3Check::mean),
+            std::domain_error);
+        auto invalid = u;
+        invalid[9] = 1;
+        EXPECT_FALSE(radiation::m3Realizable(invalid, false, radiation::M3Check::mean));
+    }
+}
+
 TEST(M3Closure, VacuumIsotropyAndObliqueBeam) {
     auto const r = closeM3({3, 0, 0, 0, 1, 0, 0, 1});
     M3 const beam = ray(2.0 / 7, -3.0 / 7, 6.0 / 7);

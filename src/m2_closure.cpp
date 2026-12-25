@@ -233,6 +233,12 @@ namespace {
         }
     };
 
+    bool validSlab(double energy, double flux, double pressure, double roundoff) {
+        double const tolerance = roundoff * energy;
+        return energy > 0 && std::isfinite(energy) && std::abs(flux) - energy <= tolerance &&
+            pressure >= -tolerance && pressure - energy <= tolerance;
+    }
+
     // Monreal & Frank eq. (30), with the fixed Gauss rule and the same
     // convex dual and positive line search as the full angular inversion.
     double slabThird(
@@ -344,10 +350,10 @@ ThirdMoment closeM2(M2 const& u, double roundoff) {
     }
     M2 target{1, u[4], u[5], u[6], u[7], u[8], u[1], u[2], u[3]};
     for (int i = 1; i < 9; ++i) {
-        if (!(std::abs(target[i]) <= energy)) {
+        if (!(std::abs(target[i]) - energy <= roundoff * energy)) {
             throw std::domain_error("Invalid M2 moment");
         }
-        target[i] /= energy;
+        target[i] = std::clamp(target[i], -energy, energy) / energy;
     }
     ThirdMoment result;
     if (beams(target, energy, result, roundoff)) {
@@ -391,8 +397,7 @@ ThirdMoment closeM2Slab(M2 const& u, double roundoff) {
         return {};
     }
     double const tolerance = roundoff * energy;
-    if (!(energy > 0 && std::isfinite(energy) && std::abs(u[1]) - energy <= tolerance &&
-            u[4] >= -tolerance && u[4] - energy <= tolerance)) {
+    if (!validSlab(energy, u[1], u[4], roundoff)) {
         throw std::domain_error("Invalid M2 slab moments");
     }
     ThirdMoment result;
@@ -431,17 +436,17 @@ std::array<double, 3> outgoingM2Slab(
     if (energy == 0 && flux == 0 && pressure == 0) {
         return {};
     }
-    if (!(energy > 0 && std::isfinite(energy) && std::abs(flux) <= energy &&
-            pressure >= 0 && pressure <= energy)) {
+    if (!validSlab(energy, flux, pressure, kRoundoff)) {
         throw std::domain_error("Invalid M2 slab boundary moments");
     }
-    double const f = flux / energy, p = pressure / energy;
-    if (1 - p <= kRoundoff) {
-        double const ray = 0.5 * (energy + outward * flux);
+    if (std::abs(energy - pressure) <= kRoundoff * energy) {
+        double const ray = std::midpoint(energy, std::clamp(outward * flux, -energy, energy));
         return {outward * ray, ray, outward * ray};
     }
+    double const f = flux / energy, p = std::max(0., pressure) / energy;
     if (std::abs(p - f * f) <= kRoundoff) {
-        return outward * f > 0 ? Slab{flux, pressure, pressure * f} : Slab{};
+        double const xx = std::max(0., pressure);
+        return outward * f > 0 ? Slab{flux, xx, xx * f} : Slab{};
     }
     if (f == 0 && std::abs(p - 1.0 / 3) <= kRoundoff) {
         return {outward * energy / 4, energy / 6, outward * energy / 8};

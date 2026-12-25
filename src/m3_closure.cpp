@@ -306,11 +306,23 @@ FourthMoment gray::fitM3(M3 const& u, bool interior, double roundoff) {
             !(zz > (*hi + hi[-1]) * target[3] - *hi * hi[-1] && zz < sqr(nodes.back()))) {
             throw UnresolvedAngularPressure("Unresolved M3 pressure on the polar grid");
         }
-        // The half-step azimuths miss both coordinate axes. Each ring
-        // contributes at least sin²(pi/(2n)) of Pxx + Pyy to each diagonal.
-        double const transverse = target[4] + target[7];
-        if (std::min(target[4], target[7]) <= sqr(gray::ring[0][1]) * transverse) {
-            throw UnresolvedAngularPressure("Unresolved M3 pressure on the azimuthal grid");
+        // Each azimuth contributes (cos 2phi, sin 2phi) to
+        // (Pxx - Pyy, 2Pxy)/(Pxx + Pyy). A positive fit must lie inside
+        // their regular n-gon. Only test its edges outside the incircle.
+        double const x = std::abs(target[4] - target[7]), y = 2 * std::abs(target[5]);
+        double const bound = (1 - 2 * sqr(gray::ring[0][1])) * (target[4] + target[7]);
+        if (sqr(x) + sqr(y) >= sqr(bound)) {
+            // Reflection symmetry reduces the edge normals to one quadrant.
+            double projection = x;
+            for (int j = 1; j <= gray::n / 4 && projection < bound; ++j) {
+                // The adjacent half-step angles sum to the normal angle 2 pi j / n.
+                auto const [a, b] = gray::ring[j - 1];
+                auto const [c, d] = gray::ring[j];
+                projection = x * (a * c - b * d) + y * (a * d + b * c);
+            }
+            if (projection >= bound) {
+                throw UnresolvedAngularPressure("Unresolved M3 pressure on the azimuthal grid");
+            }
         }
         result = invert(target);
     }

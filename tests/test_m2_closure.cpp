@@ -125,9 +125,20 @@ TEST(M2Closure, SlabVacuumRaysAndSmallFlux) {
             M2 const u{3, hx, 0, 0, p, 0, 0, 0, 0};
             radiation::ThirdMoment expected;
             expected.q[0] = hx;
+            EXPECT_NEAR(closeM2(u).q[0], hx, 2e-14);
+            EXPECT_NEAR(m2Flux(u, 0)[4], hx, 2e-14);
+            for (int side : {-1, 1}) {
+                auto const out = radiation::outgoingM2Slab(3, hx, p, side);
+                EXPECT_EQ(out[1], .5 * (3 + side * hx));
+                EXPECT_EQ(out[0], side * out[1]);
+                EXPECT_EQ(out[2], out[0]);
+            }
             EXPECT_EQ(closeM2Slab(u).q, expected.q);
         }
     }
+    EXPECT_EQ(radiation::outgoingM2Slab(3, std::nextafter(3., 4.), 3, -1)[1], 0);
+    EXPECT_THROW(radiation::outgoingM2Slab(3, 3.01, 3, -1), std::domain_error);
+    EXPECT_THROW(closeM2({3, 1.1, 0, 0, 3.01}), std::domain_error);
     // A ring of rays with one direction cosine, mu = -1/2.
     auto const ring = closeM2Slab({1, -0.5, 0, 0, 0.25, 0, 0, 0.375, 0});
     EXPECT_EQ(ring(0, 0, 0), -0.125);
