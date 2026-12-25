@@ -51,25 +51,32 @@ std::array<T, 9> radiationExchange(std::array<T, 9> const& state, double const k
     using std::max;
     using std::pow;
     using std::sqrt;
-    T const invRho = T(1) / state[3];
+    // A subnormal density can have a finite specific energy and velocity
+    // even when its reciprocal overflows.
+    bool const divide = std::experimental::any_of(state[3] < std::numeric_limits<Scalar>::min());
+    T const invRho = divide ? T(0) : T(1) / state[3];
+    auto const specific = [&](T const& value) { return divide ? value / state[3] : value * invRho; };
     T const energy = state[8];
     T const scale = RadiationState<T>::squareScale(energy);
-    T speed2(0), flux2(0), velocityDotFlux(0);
+    T speed2(0), flux2(0), scaledDot(0);
     std::array<T, 3> velocity;
     for (int i = 0; i < 3; ++i) {
-        velocity[i] = state[i] * invRho;
+        velocity[i] = specific(state[i]);
         speed2 += sqr(velocity[i]);
-        flux2 += sqr(scale * state[5 + i]);
-        velocityDotFlux += velocity[i] * state[5 + i];
+        T const flux = scale * state[5 + i];
+        flux2 += sqr(flux);
+        scaledDot += velocity[i] * flux;
     }
     T const internal = thermal ? *thermal : state[4] - Scalar(0.5) * state[3] * speed2;
-    T const temperature = max(T(0), internal * invRho);
+    T const temperature = max(T(0), specific(internal));
     T const equilibrium = Scalar(emission) * sqr(sqr(temperature));
 
     // M1 gives P = (h - E) I + F F^T / h, including at zero flux.
     T const e = scale * energy;
-    T const h = (T(2) * e + sqrt(T(4) * sqr(e) - T(3) * flux2)) * Scalar(1.0 / 3.0) / scale;
-    T const t = T(1) - velocityDotFlux / max(h, T(std::numeric_limits<Scalar>::min()));
+    T const scaledH = (T(2) * e + sqrt(T(4) * sqr(e) - T(3) * flux2)) * Scalar(1.0 / 3.0);
+    T const t = T(1) - scaledDot / max(scaledH, T(std::numeric_limits<Scalar>::min()));
+    T const h = scaledH / scale;
+    T const velocityDotFlux = scaledDot / scale;
     T const lorentz = T(1) + Scalar(0.5) * speed2;
     T const work = velocityDotFlux - h * speed2;
     // Through second order, shift = beta.F - E beta² - beta.P.beta.

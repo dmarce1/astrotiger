@@ -466,6 +466,8 @@ public:
         if constexpr (useLimiter) {
             // This stage's increment is still free for the limiter's directional sums.
             limit(stageStates_[stageIndex]);
+        } else if constexpr (requires { np1State_.getTau(); }) {
+            checkMeans(np1State_);
         }
         return stageDerivative(timeStepSize, stageIndex, faceData...);
     }
@@ -477,6 +479,9 @@ public:
             limit(stageStates_.back());
         }
         if constexpr (requires { np1State_.getTau(); }) {
+            if constexpr (!useLimiter) {
+                checkMeans(np1State_);
+            }
             synchronizeTau<useLimiter>(stageStates_.back());
         }
         enforceRealizability();
@@ -526,6 +531,19 @@ public:
     template <bool useLimiter = true>
     Type advanceHydro(Type time, Type finalTime) {
         Type dt = std::min(beginStep(), finalTime - time);
+        Type savedTime = time;
+        if constexpr (kSource) {
+            savedTime = domain.time;
+        }
+        auto const restore = [&] {
+            np1State_ = nState_;
+            if constexpr (kSource) {
+                domain.time = savedTime;
+            }
+            if constexpr (kMHD) {
+                cleaningSpeed_ = kZero;
+            }
+        };
         while (time + dt > time) {
             int stage = 0;
             Type work = kZero;
@@ -549,12 +567,16 @@ public:
                 return dt;
             } catch (InvalidMean const &) {
                 if (stage == 0) {
+                    restore();
                     throw;
                 }
                 dt *= kHalf;
+            } catch (...) {
+                restore();
+                throw;
             }
         }
-        np1State_ = nState_;
+        restore();
         throw std::runtime_error("Hydro time step stalled");
     }
 

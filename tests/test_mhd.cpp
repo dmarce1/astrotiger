@@ -431,7 +431,7 @@ void checkOrszagTang() {
 
 TEST(MHD, ShockTubeAndVortexWithStageLimiting) {
     char name[] = "mhd_test";
-    char binding[] = "--hpx:bind=none";
+    char binding[] = "--hpx:use-process-mask";
     char *argv[] = {name, binding, nullptr};
     hpx::init_params params;
     params.cfg = {"hpx.os_threads=1", "hpx.stacks.small_size=1048576"};

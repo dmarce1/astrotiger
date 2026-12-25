@@ -20,7 +20,7 @@
 TEST(Box, InteriorTraversalUsesExteriorRowStrides) {
     constexpr Box<2, int> kOuter{{-2, 4}, {2, 9}};
     constexpr Box<2, int> kInner{{-1, 5}, {1, 8}};
-    static_assert(kOuter.strides() == std::array{5, 1});
+    static_assert(kOuter.strides() == Box<2, int>::Extents{5, 1});
     std::array<int, kInner.volume()> offsets;
     auto next = offsets.begin();
     forEach(kInner, [&](auto const& i) { *next++ = kOuter.flatten(i); });

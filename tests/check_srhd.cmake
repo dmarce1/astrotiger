@@ -9,7 +9,7 @@ finalTime=0.0001
 [hydro]
 gamma=1.4
 ]=])
-set(cmd "${driver}" --hpx:threads=1 --hpx:bind=none)
+set(cmd "${driver}" --hpx:threads=1 --hpx:use-process-mask)
 execute_process(COMMAND ${cmd} --run.configFile=run.ini --checkpoint.interval=1
   WORKING_DIRECTORY "${dir}" OUTPUT_VARIABLE log RESULT_VARIABLE status)
 if(NOT status EQUAL 0 OR NOT log MATCHES "mode=srhd hydro[.]gamma=1[.]4 " OR

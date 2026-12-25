@@ -4,7 +4,7 @@ file(MAKE_DIRECTORY "${dir}")
 function(profile problem width time)
   set(path "${dir}/${problem}.csv")
   file(REMOVE "${path}")
-  execute_process(COMMAND "${driver}" --hpx:threads=1 --hpx:bind=none
+  execute_process(COMMAND "${driver}" --hpx:threads=1 --hpx:use-process-mask
     --run.problem=${problem} --grid.cellsPerAxis=${width} --run.finalTime=${time} ${ARGN}
     WORKING_DIRECTORY "${dir}" OUTPUT_VARIABLE log RESULT_VARIABLE status)
   if(NOT status EQUAL 0 OR NOT log MATCHES "steps=[1-9]")

@@ -12,9 +12,11 @@
 #include <experimental/simd>
 #endif
 #include <iterator>
+#include <limits>
 #include <numeric>
 #include <ostream>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -22,6 +24,9 @@ template <int D, typename T = std::ptrdiff_t>
 struct Box {
     static constexpr int kDimensionCount = D;
     using Point = std::array<T, D>;
+    // Linear offsets can be much larger than any individual coordinate.
+    using Offset = std::conditional_t<std::integral<T>, std::common_type_t<T, std::ptrdiff_t>, T>;
+    using Extents = std::array<Offset, D>;
 
     constexpr Box() = default;
     constexpr Box(Point lower, Point upper)
@@ -45,11 +50,11 @@ struct Box {
         return upper_[d];
     }
 
-    constexpr T span(int d) const {
-        return lower_[d] < upper_[d] ? upper_[d] - lower_[d] : T{};
+    constexpr Offset span(int d) const {
+        return lower_[d] < upper_[d] ? Offset(upper_[d]) - lower_[d] : Offset{};
     }
-    constexpr Point span() const {
-        Point result;
+    constexpr Extents span() const {
+        Extents result;
         for (int d = 0; d < D; ++d) {
             result[d] = span(d);
         }
@@ -63,26 +68,28 @@ struct Box {
         }
         return false;
     }
-    constexpr T volume() const {
-        T result = 1;
+    constexpr Offset volume() const {
+        Offset result = 1;
         for (int d = 0; d < D; ++d) {
             result *= span(d);
         }
         return result;
     }
-    constexpr Point strides() const {
-        Point result;
-        T stride = 1;
+    constexpr Extents strides() const {
+        Extents result;
+        Offset stride = 1;
         for (int d = D - 1; d >= 0; --d) {
             result[d] = stride;
-            stride *= span(d);
+            if (d > 0) {
+                stride *= span(d);
+            }
         }
         return result;
     }
-    constexpr T flatten(Point const& index) const {
-        T offset = 0;
+    constexpr Offset flatten(Point const& index) const {
+        Offset offset = 0;
         for (int d = 0; d < D; ++d) {
-            offset = offset * span(d) + (index[d] - lower_[d]);
+            offset = offset * span(d) + (Offset(index[d]) - lower_[d]);
         }
         return offset;
     }
@@ -92,9 +99,9 @@ struct Box {
         InputIt first, [[maybe_unused]] InputIt last, OutputIt output) const {
         auto const extents = span();
         forEach(*this, [&](Point const& index) {
-            T offset = 0;
+            Offset offset = 0;
             for (int d = D - 1; d >= 0; --d) {
-                offset = offset * extents[d] + (index[d] - lower_[d]);
+                offset = offset * extents[d] + (Offset(index[d]) - lower_[d]);
             }
             assert(first != last);
             output[offset] = *first++;
@@ -191,13 +198,19 @@ struct Box {
         return pad({amount, amount});
     }
     constexpr Box shrink(std::pair<T, T> amount) const {
-        return pad({-amount.first, -amount.second});
+        Box result = *this;
+        for (int d = 0; d < D; ++d) {
+            result.shrinkAxis(d, amount);
+        }
+        return result;
     }
     constexpr Box shrink(T amount) const {
-        return pad(-amount);
+        return shrink({amount, amount});
     }
     constexpr Box shrink(int d, std::pair<T, T> amount) const {
-        return pad(d, {-amount.first, -amount.second});
+        Box result = *this;
+        result.shrinkAxis(d, amount);
+        return result;
     }
     constexpr Box shift(int d, T amount) const {
         Box result = *this;
@@ -260,10 +273,23 @@ struct Box {
             result.lower_[i] = lower_[i];
             result.upper_[i] = upper_[i];
         }
-        result.upper_[first] = 1;
+        // A collapsed axis is itself a coordinate. Reject a shape that
+        // cannot be returned in T instead of wrapping its upper bound.
+        T length = 1;
         for (int i = first; i < first + N; ++i) {
-            result.upper_[first] *= span(i);
+            if (span(i) == 0) {
+                length = 0;
+            }
         }
+        for (int i = first; i < first + N && length != 0; ++i) {
+            if constexpr (std::integral<T>) {
+                if (span(i) > std::numeric_limits<T>::max() / length) {
+                    throw std::overflow_error("Collapsed extent exceeds the coordinate type");
+                }
+            }
+            length *= span(i);
+        }
+        result.upper_[first] = length;
         for (int i = first + N; i < D; ++i) {
             result.lower_[i - N + 1] = lower_[i];
             result.upper_[i - N + 1] = upper_[i];
@@ -275,7 +301,11 @@ struct Box {
         static_assert(width > 0);
         Box result = *this;
         result.lower_[d] = 0;
-        result.upper_[d] = span(d) / width + (span(d) % width != 0);
+        auto const packs = span(d) / width + (span(d) % width != 0);
+        if (packs > std::numeric_limits<T>::max()) {
+            throw std::overflow_error("Packed extent exceeds the coordinate type");
+        }
+        result.upper_[d] = T(packs);
         return result;
     }
 
@@ -332,6 +362,20 @@ struct Box {
 private:
     template <int, typename>
     friend struct Box;
+
+    constexpr void shrinkAxis(int d, std::pair<T, T> amount) {
+        if constexpr (std::integral<T>) {
+            // A halo consuming the whole axis leaves an empty range.
+            auto const width = span(d);
+            if (amount.first >= 0 && amount.second >= 0 &&
+                (amount.first >= width || amount.second >= width)) {
+                lower_[d] = upper_[d];
+                return;
+            }
+        }
+        lower_[d] += amount.first;
+        upper_[d] -= amount.second;
+    }
 
     template <typename A, typename B>
     static constexpr bool less(A a, B b) {
@@ -432,9 +476,10 @@ constexpr void forEach(Box<D, T> const& a, Box<D, T> const& b, F&& body) {
         throw std::invalid_argument("forEach requires matching box shapes");
     }
     forEach(a, [&](auto const& index) {
+        using Offset = typename Box<D, T>::Offset;
         typename Box<D, T>::Point other;
         for (int d = 0; d < D; ++d) {
-            other[d] = b.lowerBound(d) + (index[d] - a.lowerBound(d));
+            other[d] = b.lowerBound(d) + (Offset(index[d]) - a.lowerBound(d));
         }
         body(index, other);
     });

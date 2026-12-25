@@ -23,6 +23,10 @@ namespace {
 using Vector = std::array<T, kDimensions>;
 constexpr T kEpsilon = std::numeric_limits<T>::epsilon();
 
+bool causal(T const Er, Vector const& F) {
+    return dot(F, F) <= (1 + 2e-12) * sqr(Er);
+}
+
 struct Trial {
     Vector F;
     T Er, eps;
@@ -124,7 +128,10 @@ struct ImplicitEqs {
             T const nextAdvect = nextDrag * W + dEr;
             T const correction = std::abs(nextDrag - drag) * Er +
                 std::abs(nextAdvect - advect) * std::sqrt(beta2);
-            if (correction <= 1e-12 * (1 + nextDrag) * (Er > 0 ? Er : er0)) {
+            // The energy residual multiplies the remaining flux error by
+            // chi. Resolve the momentum balance even at moving equilibrium.
+            // Leave room for cancellation in nearly light-speed states.
+            if (correction <= 32 * kEpsilon * (1 + nextDrag) * (Er > 0 ? Er : er0)) {
                 break;
             }
             // Nearly light-speed states in testRadiation can need more than 64 iterations.
@@ -157,7 +164,11 @@ struct ImplicitEqs {
             if (!std::isfinite(f)) {
                 THROW("Nonfinite implicit radiation residual");
             }
-            if (std::abs(f) <= 1e-9 * std::min(Er, eps0)) {
+            // The initial residual can be the entire exchange in a thin
+            // cell. Resolve it down to roundoff before accepting no update.
+            // Near a beam the energy tolerance alone can stop off the cone.
+            if (std::abs(f) <= 1e-9 * std::min(Er, eps0) &&
+                (std::abs(f) <= 8 * kEpsilon * Er || (n > 0 && causal(Er, y.F)))) {
                 return n;
             }
             if (n == 0) {
@@ -215,10 +226,6 @@ struct ImplicitEqs {
         THROW("Implicit radiation solver failed to converge");
     }
 };
-
-bool causal(T const Er, Vector const& F) {
-    return dot(F, F) <= (1 + 2e-12) * sqr(Er);
-}
 
 }    // namespace
 
