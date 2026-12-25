@@ -2,6 +2,7 @@
 // Schneider (2015), section 4.1. The exact beam also tests the cone boundary.
 #include <array>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 #include <string>
@@ -41,6 +42,20 @@ TEST(DgM2, ThreeDimensionalFluxMatchesFullTensorOnEveryAxis) {
             }
         }
     }
+}
+
+TEST(DgM2, ScatteringRejectsInvalidSubcyclingInputsBeforeUpdating) {
+    Grid<4, 1> grid;
+    grid.initialize([](auto const&) { return M2State<double, 1>({3, 0, 0, 0, 1, 0, 0, 1}); });
+    problems::Scattering<1, 1, 2> transport;
+    double const nan = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_THROW(transport.advance(grid, .1, 0, 0, 0), std::invalid_argument);
+    EXPECT_THROW(transport.advance(grid, .1, 0, 0, .5), std::invalid_argument);
+    EXPECT_THROW(transport.advance(grid, .1, 0, 0, -1), std::invalid_argument);
+    EXPECT_THROW(transport.advance(grid, .1, 0, 0, nan), std::invalid_argument);
+    EXPECT_THROW(transport.advance(grid, nan, 0, 0, 1), std::invalid_argument);
+    EXPECT_THROW(transport.advance(grid, .1, -1, 0, 1), std::invalid_argument);
+    EXPECT_EQ(grid.state()[0][0].sum(), 12.);
 }
 
 TEST(DgM2, LongTransportStepRespectsTheReducedTimeCflLimit) {
