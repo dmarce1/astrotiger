@@ -80,7 +80,7 @@ static void evolveHydro(Run const &run, std::string const &base, auto initialize
 
 void runHydro(Run const &run) {
     if (run.srhd) {
-        evolveHydro<SRHDState>(run, "srhd_" + std::string(run.name), [&](auto &grid) {
+        auto const initialize = [&](auto &grid) {
             if (run.name == "sedov") {
                 grid.initialize([](auto const &x) { return srhdSedov(x, kHydro.width); });
             } else if (run.name == "kelvin_helmholtz") {
@@ -92,7 +92,13 @@ void runHydro(Run const &run) {
             } else {
                 throw std::invalid_argument("No SRHD initial data for " + std::string(run.name));
             }
-        });
+        };
+        std::string const base = "srhd_" + std::string(run.name);
+        if (run.srhdSolver == RiemannSolver::hllc) {
+            evolveHydro<SRHDStateHLLC>(run, base, initialize);
+        } else {
+            evolveHydro<SRHDState>(run, base, initialize);
+        }
         return;
     }
     if (run.name == "noh") {
