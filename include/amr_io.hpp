@@ -20,6 +20,7 @@
 #include <H5Cpp.h>
 #include <silo.h>
 
+#include "amr_frame.hpp"
 #include "amr_layout.hpp"
 #include "checkpoint.hpp"
 #include "euler_state.hpp"
@@ -67,6 +68,12 @@ void output(
             }
         }
     };
+    std::optional<AmrFrame> frame;
+    if constexpr (D == 3) {
+        if (mesh.omega().rotating()) {
+            frame = mesh.frame(time);
+        }
+    }
     std::array<std::vector<double>, D> axis;
     for (size_t p = 0; p < mesh.size(); ++p) {
         auto const path = directory(p);
@@ -79,16 +86,56 @@ void output(
         for (int d = 0; d < D; ++d) {
             cells[d] = int(region.box.span(d));
             nodes[d] = cells[d] + 1;
-            axis[d].resize(nodes[d]);
-            for (int i = 0; i < nodes[d]; ++i) {
-                axis[d][i] = (region.box.lowerBound(d) + i) * h;
+        }
+        if (frame) {
+            // The three physical coordinates now depend on every logical index.
+            auto const vertices = region.box.pad({0, 1});
+            for (auto& component : axis) {
+                component.resize(vertices.volume());
             }
+            size_t index = 0;
+            forEach(vertices, [&](auto const& vertex) {
+                AmrFrame::Vector point{};
+                for (int d = 0; d < D; ++d) {
+                    point[d] = vertex[d] * h;
+                }
+                auto const physical = frame->toInertialPosition(point);
+                for (int d = 0; d < D; ++d) {
+                    axis[d][index] = physical[d];
+                }
+                ++index;
+            });
+        } else {
+            for (int d = 0; d < D; ++d) {
+                axis[d].resize(nodes[d]);
+                for (int i = 0; i < nodes[d]; ++i) {
+                    axis[d][i] = (region.box.lowerBound(d) + i) * h;
+                }
+            }
+        }
+        for (int d = 0; d < D; ++d) {
             coordinates[d] = axis[d].data();
         }
         check(DBPutQuadmesh(file.get(), "mesh", nullptr, coordinates.data(), nodes.data(), D,
-            DB_DOUBLE, DB_COLLINEAR, options.get()));
+            DB_DOUBLE, frame ? DB_NONCOLLINEAR : DB_COLLINEAR, options.get()));
+        auto const& state = mesh.state(p);
         variables([&](std::string const& name, size_t f, int m) {
-            auto const* values = output_detail::modeData(mesh.state(p)[f][m], region.box.volume());
+            size_t const count = region.box.volume();
+            auto const* values = output_detail::modeData(state[f][m], count);
+            if (frame && f < D) {
+                // Reuse a coordinate buffer after Silo consumes the mesh. All three
+                // source components must have the full patch extent before mixing.
+                auto const* x = output_detail::modeData(state[0][m], count);
+                auto const* y = output_detail::modeData(state[1][m], count);
+                auto const* z = output_detail::modeData(state[2][m], count);
+                AmrFrame::Vector unit{};
+                unit[f] = 1;
+                auto const row = frame->toGridVector(unit);
+                for (size_t i = 0; i < count; ++i) {
+                    axis[0][i] = row[0] * x[i] + row[1] * y[i] + row[2] * z[i];
+                }
+                values = axis[0].data();
+            }
             check(DBPutQuadvar1(file.get(), name.c_str(), "mesh", values, cells.data(), D,
                 nullptr, 0, DB_DOUBLE, DB_ZONECENT, options.get()));
         });
@@ -107,7 +154,7 @@ void output(
         check(put(
             file.get(), name.c_str(), int(mesh.size()), refs.data(), types.data(), options.get()));
     };
-    publish("mesh", DB_QUAD_RECT, DBPutMultimesh);
+    publish("mesh", frame ? DB_QUAD_CURV : DB_QUAD_RECT, DBPutMultimesh);
     char meshName[] = "mesh";
     check(DBAddOption(options.get(), DBOPT_MMESH_NAME, meshName));
     variables(
@@ -155,13 +202,24 @@ namespace detail {
                 }
             }
             // Version 1 had only 2D rectangular patches and five columns per row.
-            int const version = attribute("astrotiger_amr_version", 2);
-            if (version == 2) {
+            // Fixed meshes still write version 2. Version 3 stores the angular
+            // velocity alongside the original modes in the mesh basis.
+            auto const& omega = mesh.omega();
+            int const version = attribute("astrotiger_amr_version", omega.rotating() ? 3 : 2);
+            if (version == 2 || version == 3) {
                 require("dimensions", D);
                 require("layout_mode", int(mesh.layoutMode()));
                 require("block_size", mesh.blockSize());
             } else if (version != 1 || D != 2 || mesh.layoutMode() != LayoutMode::patch) {
                 throw std::runtime_error("Incompatible AMR checkpoint version in " + path);
+            }
+            if ((version == 3) != omega.rotating()) {
+                throw std::runtime_error("Incompatible AMR grid rotation in " + path);
+            }
+            if (version == 3) {
+                require("omega_x", omega.x);
+                require("omega_y", omega.y);
+                require("omega_z", omega.z);
             }
             require("base_width", mesh.baseWidth());
             require("max_level", mesh.maxLevel());

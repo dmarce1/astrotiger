@@ -136,6 +136,10 @@ void run(Options const& options) {
     std::string name = options.run.problem;
     std::replace(name.begin(), name.end(), '-', '_');
     bool const volume = name == "sod_3d" || name == "sedov_3d";
+    if (options.grid.omega.rotating() && (!volume || options.grid.boxLength != 1)) {
+        throw std::invalid_argument(
+            "Nonzero grid.omega requires a 3D AMR problem on the unit cube (sod_3d or sedov_3d)");
+    }
     bool const adaptive = volume || options.amr.levels > 0 || options.amr.layout == "octree";
     bool const ader = options.hydro.integrator == "ader";
     if (adaptive || (ader && name != "mms" && name != "mms_hydro")) {

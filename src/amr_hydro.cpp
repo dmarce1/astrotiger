@@ -17,13 +17,28 @@
 namespace amr {
 
 template <typename I, int D>
-HydroImpl<I, D>::HydroImpl(int width, int levels, LayoutMode mode, int blockSize)
+HydroImpl<I, D>::HydroImpl(int width, int levels, LayoutMode mode, int blockSize,
+    Options::Grid::Omega omega)
   : width_(width)
   , levels_(levels)
   , mode_(mode)
-  , blockSize_(blockSize) {
+  , blockSize_(blockSize)
+  , omega_(omega) {
     if (levels < 0 || levels > 14 || width < 2 || width > (32768 >> levels)) {
         throw std::invalid_argument("AMR requires a positive base and finest width at most 32768");
+    }
+    if (omega_.rotating()) {
+        if constexpr (D != 3) {
+            throw std::invalid_argument("Grid rotation requires 3D AMR");
+        }
+        // On the unit cube each normal mesh speed is bounded by max |omega_i|.
+        // Allow for all three directions and the finest possible DG CFL rate.
+        double const limit = std::numeric_limits<double>::max() /
+            (3 * (2 * order - 1) * (width << levels));
+        auto const valid = [limit](double w) { return std::isfinite(w) && std::abs(w) < limit; };
+        if (!valid(omega_.x) || !valid(omega_.y) || !valid(omega_.z)) {
+            throw std::invalid_argument("grid.omega must give a finite AMR CFL rate");
+        }
     }
     reset(makeLayout<D>(width_, {}, mode_, blockSize_));
 }
@@ -84,6 +99,9 @@ void HydroImpl<I, D>::install(Layout const& layout, Exchange&& plan, std::span<F
     for (size_t p = 0; p < layout.size(); ++p) {
         auto const& [level, box] = layout[p];
         grids_.emplace_back(box, 1.0 / (width_ << level), fields.empty() ? nullptr : &fields[p]);
+        if constexpr (D == 3) {
+            grids_.back().motion_.omega = omega_;
+        }
     }
     exchange_ = std::move(plan);
     layout_ = layout;
@@ -466,7 +484,9 @@ typename HydroImpl<I, D>::FaceFlux HydroImpl<I, D>::solve(
     int const delta = region(face.right.patch).level - region(face.left.patch).level;
     auto left = trace(face.left, 1, delta > 0);
     auto const right = trace(face.right, -1, delta < 0);
-    Grid::projectFlux(left, right, axis);
+    // The fine cell fixes the tangential coordinates on a mixed subface.
+    Cell const owner = delta > 0 ? face.right : face.left;
+    grids_[owner.patch].template projectEulerFlux<D - 1>(left, right, axis, owner.index);
     FaceFlux flux;
     for (int f = 0; f < Grid::kFieldCount; ++f) {
         std::copy_n(left[f].begin(), Grid::kModeSurface, flux[f].begin());
@@ -499,7 +519,8 @@ typename HydroImpl<I, D>::FaceFlux HydroImpl<I, D>::aderFlux(Interface const& fa
     int const delta = region(face.right.patch).level - region(face.left.patch).level;
     auto left = trace(face.left, 1, delta > 0);
     auto const right = trace(face.right, -1, delta < 0);
-    Grid::projectAderFlux(left, right, face.axis);
+    Cell const owner = delta > 0 ? face.right : face.left;
+    grids_[owner.patch].template projectEulerFlux<D>(left, right, face.axis, owner.index);
     FaceFlux result;
     using Basis = ader::Basis<D - 1, order, Degree::total>;
     for (int f = 0; f < Grid::kFieldCount; ++f) {
@@ -694,8 +715,14 @@ double HydroImpl<I, D>::advance(double time, double finalTime, TimeStepping step
             rates[d] = std::max(rates[d], speeds[d] / (grid.cellWidth_ * count));
         }
     }
-    double const rate = std::accumulate(rates.begin(), rates.end(), 0.0);
-    double dt = std::min(finalTime - time, I::cfl() / ((2 * order - 1) * rate));
+    double rate = (2 * order - 1) * std::accumulate(rates.begin(), rates.end(), 0.0);
+    if constexpr (D == 3) {
+        if (omega_.rotating()) {
+            // Bound the explicit momentum source by |omega| dt <= 1 even in comoving flow.
+            rate = std::max(rate, I::cfl() * std::hypot(omega_.x, omega_.y, omega_.z));
+        }
+    }
+    double dt = std::min(finalTime - time, I::cfl() / rate);
     if (local && !kAder) {
         if (rollback_.empty()) {
             rollback_.resize(size());

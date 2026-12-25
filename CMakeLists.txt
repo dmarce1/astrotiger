@@ -93,6 +93,8 @@ set(astrotiger_src
 set(astrotiger_header
    include/ader.hpp
    include/amr_exchange.hpp
+   include/amr_frame.hpp
+   include/amr_motion.hpp
    include/amr_hydro.hpp
    include/amr_io.hpp
    include/amr_layout.hpp
@@ -490,6 +492,21 @@ if(BUILD_TESTING)
   problem_test(InvalidRsla --run.problem=radiation_front --radiation.clightRsla=0.5)
   set_tests_properties(Problems.InvalidRsla PROPERTIES WILL_FAIL TRUE)
   problem_test(Diffusion --run.problem=radiation_diffusion)
+  problem_test(AmrRotatingSod --run.problem=sod_3d --grid.cellsPerAxis=8 --amr.levels=1
+    --grid.omega.x=1 --grid.omega.y=-2 --grid.omega.z=2 --amr.regridInterval=1
+    --run.finalTime=0.0001)
+  set_tests_properties(Problems.AmrRotatingSod PROPERTIES PASS_REGULAR_EXPRESSION
+    "grid[.]omega=[(]1,-2,2[)]")
+  problem_test(AmrRotatingOctree --run.problem=sedov_3d --grid.cellsPerAxis=12 --amr.levels=1
+    --grid.omega.x=1 --grid.omega.y=-2 --grid.omega.z=2 --amr.layout=octree --amr.blockSize=4
+    --amr.subcycle=true --hydro.integrator=ader --run.finalTime=0.00001)
+  set_tests_properties(Problems.AmrRotatingOctree PROPERTIES PASS_REGULAR_EXPRESSION
+    "dimensions=3 layout=octree .*finest_level=1 .*stepping=subcycle fine_steps=2 ")
+  problem_test(AmrRotation2D --run.problem=sod --amr.levels=1 --grid.omega.x=1)
+  problem_test(AmrRotationInvalidBox --run.problem=sod_3d --grid.omega.z=1 --grid.boxLength=2)
+  problem_test(AmrRotationOverflow --run.problem=sod_3d --grid.cellsPerAxis=4 --grid.omega.x=1e308)
+  set_tests_properties(Problems.AmrRotation2D Problems.AmrRotationInvalidBox
+    Problems.AmrRotationOverflow PROPERTIES WILL_FAIL TRUE)
   problem_test(AmrSod3D --run.problem=sod_3d --grid.cellsPerAxis=8 --amr.levels=1
     --run.finalTime=0.0001 --amr.regridInterval=1)
   set_tests_properties(Problems.AmrSod3D PROPERTIES PASS_REGULAR_EXPRESSION
@@ -584,6 +601,9 @@ if(BUILD_TESTING)
   add_executable(astrotiger_tests
     tests/test_amr_hydro.cpp
     tests/test_amr_io.cpp
+    tests/test_amr_rotation.cpp
+    tests/test_moving_flux.cpp
+    tests/test_rotating_hydro.cpp
     tests/test_amr_layout.cpp
     tests/test_box.cpp
     tests/test_indices.cpp

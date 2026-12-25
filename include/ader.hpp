@@ -118,7 +118,8 @@ struct Predictor {
         }
     }
 
-    static void fluxes(Polynomial const& q, auto const& consume) {
+    template <typename Motion>
+    static void fluxes(Polynomial const& q, Motion const& motion, auto const& consume) {
         Nodes nodes, flux;
         for (int f = 0; f < kFields; ++f) {
             DgKernels<V, dimensions + 1, order, kSolverQuadrature, degree>::synthesize(q[f], nodes[f]);
@@ -129,7 +130,13 @@ struct Predictor {
                 for (int f = 0; f < kFields; ++f) {
                     u[f] = nodes[f][i];
                 }
-                auto const value = u.flux(d);
+                auto const value = [&] {
+                    if constexpr (std::is_same_v<Motion, std::nullptr_t>) {
+                        return u.flux(d);
+                    } else {
+                        return u.movingFlux(d, motion.template speed<false>(d, i));
+                    }
+                }();
                 for (int f = 0; f < kFields; ++f) {
                     flux[f][i] = value[f];
                 }
@@ -198,8 +205,10 @@ struct Predictor {
         }
     }
 
-    template <bool useLimiter = false, typename Source = std::nullptr_t>
-    static Polynomial predict(Modes& update, T dt, T dx, Source const& source = nullptr) {
+    template <bool useLimiter = false, typename Source = std::nullptr_t,
+        typename Motion = std::nullptr_t>
+    static Polynomial predict(Modes& update, T dt, T dx, Source const& source = nullptr,
+        Motion const& motion = nullptr) {
         Polynomial base{};
         for (int f = 0; f < kFields; ++f) {
             for (size_t m = 0; m < Volume::average.size(); ++m) {
@@ -221,10 +230,17 @@ struct Predictor {
         }
         for (int sweep = 1; sweep < order; ++sweep) {
             Polynomial divergence{};
-            fluxes(q, [&](int d, int f, auto& flux) {
+            fluxes(q, motion, [&](int d, int f, auto& flux) {
                 dgAnalyzeInPlace<V, dimensions + 1, order, kSolverQuadrature, degree>(flux);
                 addDerivative(divergence[f], flux, d);
             });
+            if constexpr (!std::is_same_v<Motion, std::nullptr_t>) {
+                // The rotating-basis source depends on the current iterate.
+                // The time integration below multiplies the divergence by -dt/dx.
+                for (int m = 0; m < Volume::kModes; ++m) {
+                    motion.addSource(divergence, m, -T(0.5) * dx, q[0][m], q[1][m], q[2][m]);
+                }
+            }
             q = base;
             for (int f = 0; f < kFields; ++f) {
                 integrate(q[f], divergence[f], -dt / dx);
@@ -236,9 +252,17 @@ struct Predictor {
         return q;
     }
 
-    static void addVolume(Modes& update, Polynomial const& q, T scale) {
+    template <typename Motion = std::nullptr_t>
+    static void addVolume(Modes& update, Polynomial const& q, T scale,
+        Motion const& motion = nullptr, T dt = 0) {
+        if constexpr (!std::is_same_v<Motion, std::nullptr_t>) {
+            for (int m = 0; m < int(Volume::average.size()); ++m) {
+                int const j = Volume::average[m];
+                motion.addSource(update, m, dt, q[0][j], q[1][j], q[2][j]);
+            }
+        }
         if constexpr (order > 1) {
-            fluxes(q, [&](int d, int f, auto& flux) {
+            fluxes(q, motion, [&](int d, int f, auto& flux) {
                 dgAnalyzeDerivativeInPlace<V, dimensions + 1, order, kSolverQuadrature, degree>(d + 1, flux);
                 // The compact weak derivative omits the constant test in direction d.
                 // Tensor rows with time power zero are contiguous, total degree rows
