@@ -6,49 +6,58 @@
 #include <limits>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 
 #include "constants.hpp"
 #include "m2_transport.hpp"
+#include "m3_transport.hpp"
 #include "radiation_exchange.hpp"
 #include "thermal_root.hpp"
 
 namespace radiation {
 
-void transportM2(std::span<M2 const> input, std::span<M2> output,
+template <typename State>
+static void transportGray(std::span<State const> input, std::span<State> output,
     std::array<std::size_t, 3> const shape, double const dx, double const dt, double const chi,
     double const clight_rsla) {
     std::size_t count = 1;
     int dimensions = 0;
     for (auto const n : shape) {
         if (n == 0 || n > input.size() / count) {
-            throw std::invalid_argument("Invalid M2 grid shape");
+            throw std::invalid_argument("Invalid gray grid shape");
         }
         count *= n;
         dimensions += n > 1;
     }
-    std::less<M2 const*> const less;
+    std::less<State const*> const less;
     if (count != input.size() || count != output.size() ||
         (less(input.data(), output.data() + count) && less(output.data(), input.data() + count)) ||
         !(dx > 0 && dt >= 0 && chi >= 0 && clight_rsla >= 1 && std::isfinite(clight_rsla))) {
-        throw std::invalid_argument("Invalid M2 transport parameters");
+        throw std::invalid_argument("Invalid gray transport parameters");
     }
     double const cdt = getCodeConstants().c * dt / clight_rsla;
     double const courant = cdt / dx;
     double const center = 1 - dimensions * courant;
     if (!(center >= 0)) {
-        throw std::invalid_argument("M2 transport exceeds the multidimensional CFL limit");
+        throw std::invalid_argument("Gray transport exceeds the multidimensional CFL limit");
     }
     // Each face uses (flux_L + flux_R + U_L - U_R)/2. Distribute the two
     // contributions separately so one angular inversion serves all six faces.
     for (std::size_t i = 0; i < count; ++i) {
-        for (int f = 0; f < 9; ++f) {
+        for (std::size_t f = 0; f < State{}.size(); ++f) {
             output[i][f] = center * input[i][f];
         }
     }
     if (dimensions && courant > 0) {
         for (std::size_t i = 0; i < count; ++i) {
             auto const& u = input[i];
-            auto const q = closeM2(u);
+            auto const closure = [&] {
+                if constexpr (std::is_same_v<State, M3>) {
+                    return closeM3(u);
+                } else {
+                    return closeM2(u);
+                }
+            }();
             std::size_t stride = 1;
             for (int d = 0; d < 3; ++d) {
                 auto const n = shape[d];
@@ -58,8 +67,14 @@ void transportM2(std::span<M2 const> input, std::span<M2> output,
                 auto const pos = (i / stride) % n;
                 auto& minus = output[pos == 0 ? i + (n - 1) * stride : i - stride];
                 auto& plus = output[pos + 1 == n ? i - (n - 1) * stride : i + stride];
-                M2 const flux = m2Flux(u, q, d);
-                for (int f = 0; f < 9; ++f) {
+                auto const flux = [&] {
+                    if constexpr (std::is_same_v<State, M3>) {
+                        return m3Flux(u, closure, d);
+                    } else {
+                        return m2Flux(u, closure, d);
+                    }
+                }();
+                for (std::size_t f = 0; f < State{}.size(); ++f) {
                     minus[f] += 0.5 * courant * (u[f] - flux[f]);
                     plus[f] += 0.5 * courant * (u[f] + flux[f]);
                 }
@@ -68,10 +83,10 @@ void transportM2(std::span<M2 const> input, std::span<M2> output,
         }
     }
     if (chi > 0) {
-        // Damping applies to the traceless pressure and all three fluxes.
+        // Damping applies to the traceless pressure and every odd moment.
         double const damping = 1 / (1 + chi * cdt);
         for (auto& u : output) {
-            for (int f = 1; f < 9; ++f) {
+            for (std::size_t f = 1; f < State{}.size(); ++f) {
                 u[f] *= damping;
             }
             double const isotropic = (1 - damping) * u[0] / 3;
@@ -79,6 +94,16 @@ void transportM2(std::span<M2 const> input, std::span<M2> output,
             u[7] += isotropic;
         }
     }
+}
+
+void transportM2(std::span<M2 const> input, std::span<M2> output, std::array<std::size_t, 3> shape,
+    double dx, double dt, double chi, double clight_rsla) {
+    transportGray(input, output, shape, dx, dt, chi, clight_rsla);
+}
+
+void transportM3(std::span<M3 const> input, std::span<M3> output, std::array<std::size_t, 3> shape,
+    double dx, double dt, double chi, double clight_rsla) {
+    transportGray(input, output, shape, dx, dt, chi, clight_rsla);
 }
 
 namespace {
@@ -89,30 +114,50 @@ namespace {
         return x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
     }
 
-    Vector contract(M2 const& u, Vector const& b) {
+    Vector contract(auto const& u, Vector const& b) {
         return {u[4] * b[0] + u[5] * b[1] + u[6] * b[2], u[5] * b[0] + u[7] * b[1] + u[8] * b[2],
             u[6] * b[0] + u[8] * b[1] + (u[0] - u[4] - u[7]) * b[2]};
     }
 
-    // <nn / [gamma (1 - n.beta)]^3> / gamma = I/3 + a STF(beta beta).
-    // Integrate in polar angle about beta. Avoid subtracting nearly equal
-    // terms at small speeds, where a starts at 4/5.
-    double emissionAnisotropy(double const b2) {
+    auto closeForExchange(M2 const& u, bool const slab) {
+        struct Closure {
+            ThirdMoment q;
+        };
+        return Closure{slab ? closeM2Slab(u) : closeM2(u)};
+    }
+
+    auto closeForExchange(M3 const& u, bool const slab) {
+        struct Closure {
+            ThirdMoment q;
+            FourthMoment r;
+        };
+        return Closure{thirdMoment(u), slab ? closeM3Slab(u) : closeM3(u)};
+    }
+
+    // Moments of 1/[gamma^4 (1 - n.beta)^3]. Polar integration gives
+    // <nn> = I/3 + a STF(beta beta) and <mu^3> = |beta| (2a - 1).
+    // With <n_i n_j n_j> = beta_i, the cubic coefficient is (5a - 4)/beta².
+    struct Anisotropy {
+        double quadratic, cubic;
+    };
+
+    Anisotropy emissionAnisotropy(double const b2) {
         if (b2 < 0.01) {
-            return 4.0 / 5 +
-                b2 *
-                (4.0 / 35 +
-                    b2 * (4.0 / 105 + b2 * (4.0 / 231 + b2 * (4.0 / 429 + b2 * (4.0 / 715)))));
+            double const delta = 4.0 / 35 +
+                b2 * (4.0 / 105 + b2 * (4.0 / 231 + b2 * (4.0 / 429 + b2 * (4.0 / 715))));
+            return {4.0 / 5 + b2 * delta, 5 * delta};
         }
         double const b = std::sqrt(b2);
         double const parallel = 2 + (sqr(1 - b2) * std::atanh(b) / b - 1) / b2;
-        return (3 * parallel - 1) / (2 * b2);
+        double const a = (3 * parallel - 1) / (2 * b2);
+        return {a, (5 * a - 4) / b2};
     }
 
-    // The same angular emission tensor R and Q.beta enter the diagonal
-    // solve and the continuous collision rate.
-    void pressureTerms(ThirdMoment const& q, Vector const& b, double const b2, auto const& apply) {
-        double const a = emissionAnisotropy(b2);
+    // Both the stage solve and continuous rate need the emission tensor
+    // and the next higher angular moment contracted with beta.
+    void angularTerms(auto const& closure, Vector const& b, double const b2, auto const& apply) {
+        auto const [a, cubic] = emissionAnisotropy(b2);
+        auto const& q = closure.q;
         int f = 4;
         for (int i = 0; i < 2; ++i) {
             for (int j = i; j < 3; ++j, ++f) {
@@ -122,19 +167,37 @@ namespace {
                 apply(f, r, qb);
             }
         }
+        if constexpr (requires { closure.r; }) {
+            auto const& r = closure.r;
+            // Retain xxx, xxy, xxz, xyy, xyz, yyy, yyz. The three
+            // components with two z indices follow from the H equations.
+            for (int i = 0; i < 2; ++i) {
+                for (int j = i; j < 2; ++j) {
+                    for (int k = j; k < 3; ++k, ++f) {
+                        double const trace =
+                            (i == j ? b[k] : 0) + (i == k ? b[j] : 0) + (j == k ? b[i] : 0);
+                        double const t = (1 - a) * trace + cubic * b[i] * b[j] * b[k];
+                        double const rb =
+                            r(i, j, k, 0) * b[0] + r(i, j, k, 1) * b[1] + r(i, j, k, 2) * b[2];
+                        apply(f, t, rb);
+                    }
+                }
+            }
+        }
     }
 
 }    // namespace
 
 // Return either the updated moments and gas in place, or just the radiation
 // rate (updatedGas == nullptr). Both paths use the final closure only once.
-static int exchangeM2(M2 const& u, std::array<double, 4> const& gas, double const rho,
+template <typename Moments>
+static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, double const rho,
     double const mu, Opacities const opacity, double const gamma, double const dt, double* tau,
-    double const clight_rsla, bool const slab, M2& result, std::array<double, 4>* updatedGas) {
+    double const clight_rsla, bool const slab, Moments& result, std::array<double, 4>* updatedGas) {
     if (!(rho > 0 && mu > 0 && gamma > 1 && dt >= 0 && opacity.kappa >= 0 &&
             opacity.chi >= opacity.scattering && opacity.scattering >= 0 && !opacity.marshak &&
             clight_rsla >= 1 && std::isfinite(clight_rsla))) {
-        throw std::invalid_argument("Invalid M2 material parameters");
+        throw std::invalid_argument("Invalid radiation material parameters");
     }
     if ((dt == 0 && updatedGas) || (opacity.kappa == 0 && opacity.chi == 0)) {
         return 0;
@@ -144,19 +207,19 @@ static int exchangeM2(M2 const& u, std::array<double, 4> const& gas, double cons
     double const gasUnit = rho * sqr(c.c), radUnit = gasUnit / clight_rsla;
     double const cdt = c.c * dt / clight_rsla;
     double const emission = c.aR / radUnit * sqr(sqr((gamma - 1) * mu * c.amu / c.kB * sqr(c.c)));
-    M2 initial;
-    for (int f = 0; f < 9; ++f) {
+    Moments initial;
+    for (std::size_t f = 0; f < u.size(); ++f) {
         initial[f] = u[f] / radUnit;
     }
     Vector const b0{gas[0] / (rho * c.c), gas[1] / (rho * c.c), gas[2] / (rho * c.c)};
     double const kinetic = 0.5 * dot(b0, b0);
     double const heat0 = radiationThermalEnergy(gas[3], gasUnit * kinetic, tau, gamma) / gasUnit;
     if (!(heat0 > 0 && kinetic < 0.5)) {
-        throw std::domain_error("Invalid initial material in M2 exchange");
+        throw std::domain_error("Invalid initial material in radiation exchange");
     }
-    M2 state = initial;
+    Moments state = initial;
     for (int iteration = 1; iteration <= 64; ++iteration) {
-        ThirdMoment const q = slab ? closeM2Slab(state) : closeM2(state);
+        auto const closure = closeForExchange(state, slab);
         Vector const h{state[1], state[2], state[3]};
         Vector b, dh;
         for (int d = 0; d < 3; ++d) {
@@ -165,7 +228,7 @@ static int exchangeM2(M2 const& u, std::array<double, 4> const& gas, double cons
         }
         double const b2 = dot(b, b);
         if (!(b2 < 1)) {
-            throw std::domain_error("Superluminal material in M2 exchange");
+            throw std::domain_error("Superluminal material in radiation exchange");
         }
         double const lorentz = 1 / std::sqrt(1 - b2);
         double const g = dot(b, h);
@@ -173,11 +236,10 @@ static int exchangeM2(M2 const& u, std::array<double, 4> const& gas, double cons
         double const k = cdt * lorentz * opacity.kappa;
         Vector const pb = contract(state, b);
         auto const evaluateRate = [&](double const heat) {
-            // Jiang (2021), eq. 6, integrated against 1, n and nn. Evaluate
+            // Jiang (2021), eq. 6, integrated against the angular basis. Evaluate
             // the source directly even when the stage increment rounds to zero.
             // Form E - g - J without subtracting two large energies.
-            double const shift =
-                ((1 + b2) * g - b2 * state[0] - dot(b, pb)) / (1 - b2);
+            double const shift = ((1 + b2) * g - b2 * state[0] - dot(b, pb)) / (1 - b2);
             double const J = state[0] - g - shift;
             double const B = emission * sqr(sqr(heat));
             double const A = opacity.kappa * B + (opacity.chi - opacity.kappa) * J;
@@ -186,8 +248,8 @@ static int exchangeM2(M2 const& u, std::array<double, 4> const& gas, double cons
             for (int d = 0; d < 3; ++d) {
                 result[d + 1] = scale * (A * b[d] - opacity.chi * (h[d] - pb[d]));
             }
-            pressureTerms(q, b, b2, [&](int const f, double const r, double const qb) {
-                result[f] = scale * (A * r - opacity.chi * (state[f] - qb));
+            angularTerms(closure, b, b2, [&](int const f, double const r, double const higher) {
+                result[f] = scale * (A * r - opacity.chi * (state[f] - higher));
             });
         };
         if (dt == 0) {
@@ -218,7 +280,7 @@ static int exchangeM2(M2 const& u, std::array<double, 4> const& gas, double cons
             total = available + (k / (1 + k)) * (base - shift);
         }
         double const heat = thermalRoot(total, coeff);
-        M2 next;
+        Moments next;
         next[0] = offset + coeff * sqr(sqr(heat));
         double const weight = k == w ?
             k * emission * sqr(sqr(heat)) :
@@ -226,11 +288,11 @@ static int exchangeM2(M2 const& u, std::array<double, 4> const& gas, double cons
         for (int d = 0; d < 3; ++d) {
             next[1 + d] = (initial[1 + d] + weight * b[d] + w * (pb[d] + s * h[d])) / denom;
         }
-        pressureTerms(q, b, b2, [&](int const f, double const r, double const qb) {
-            next[f] = (initial[f] + weight * r + w * (qb + s * state[f])) / denom;
+        angularTerms(closure, b, b2, [&](int const f, double const r, double const higher) {
+            next[f] = (initial[f] + weight * r + w * (higher + s * state[f])) / denom;
         });
         double change = 0;
-        for (int j = 0; j < 9; ++j) {
+        for (std::size_t j = 0; j < u.size(); ++j) {
             change = std::max(change, std::abs(next[j] - state[j]));
         }
         // Accept the already closed state, so unresolved angular states
@@ -253,7 +315,7 @@ static int exchangeM2(M2 const& u, std::array<double, 4> const& gas, double cons
                 (*updatedGas)[d] -= rho * c.c * dh[d];
             }
             (*updatedGas)[3] += gasUnit * (initial[0] - state[0]);
-            for (int j = 0; j < 9; ++j) {
+            for (std::size_t j = 0; j < u.size(); ++j) {
                 if (state[j] != initial[j]) {
                     result[j] = state[j] * radUnit;
                 }
@@ -270,20 +332,36 @@ static int exchangeM2(M2 const& u, std::array<double, 4> const& gas, double cons
         }
         state = next;
     }
-    throw std::runtime_error("M2 implicit exchange failed to converge");
+    throw std::runtime_error("Implicit radiation exchange failed to converge");
 }
 
 int solveImplicitM2(M2& u, std::array<double, 4>& gas, double const rho, double const mu,
     Opacities const opacity, double const gamma, double const dt, double* tau,
     double const clight_rsla, bool const slab) {
-    return exchangeM2(u, gas, rho, mu, opacity, gamma, dt, tau, clight_rsla, slab, u, &gas);
+    return exchangeMoments(u, gas, rho, mu, opacity, gamma, dt, tau, clight_rsla, slab, u, &gas);
 }
 
 M2 m2StageRate(M2 const& u, std::array<double, 4> const& gas, double const rho, double const mu,
     Opacities const opacity, double const gamma, double const diagonalDt, double const clight_rsla,
     bool const slab) {
     M2 rate{};
-    exchangeM2(u, gas, rho, mu, opacity, gamma, diagonalDt, nullptr, clight_rsla, slab, rate, nullptr);
+    exchangeMoments(
+        u, gas, rho, mu, opacity, gamma, diagonalDt, nullptr, clight_rsla, slab, rate, nullptr);
+    return rate;
+}
+
+int solveImplicitM3(M3& u, std::array<double, 4>& gas, double const rho, double const mu,
+    Opacities const opacity, double const gamma, double const dt, double* tau,
+    double const clight_rsla, bool const slab) {
+    return exchangeMoments(u, gas, rho, mu, opacity, gamma, dt, tau, clight_rsla, slab, u, &gas);
+}
+
+M3 m3StageRate(M3 const& u, std::array<double, 4> const& gas, double const rho, double const mu,
+    Opacities const opacity, double const gamma, double const diagonalDt, double const clight_rsla,
+    bool const slab) {
+    M3 rate{};
+    exchangeMoments(
+        u, gas, rho, mu, opacity, gamma, diagonalDt, nullptr, clight_rsla, slab, rate, nullptr);
     return rate;
 }
 

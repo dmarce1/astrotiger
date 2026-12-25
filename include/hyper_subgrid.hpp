@@ -60,7 +60,7 @@ struct HyperSubgrid {
 
 private:
     static constexpr bool kSRHD = requires { requires State<Type>::kSRHD; };
-    static constexpr bool kM2 = requires { requires State<Type>::kM2; };
+    static constexpr bool kGray = requires { State<Type>::kMomentOrder; };
     static constexpr bool kPhysical = !std::is_same_v<Domain, PeriodicDomain>;
     static constexpr bool kM1 = requires { requires State<Type>::kM1; };
     static constexpr bool kShockControl = kDimensionCount > 1 &&
@@ -90,7 +90,7 @@ private:
     struct InvalidMean : std::runtime_error {
         InvalidMean()
           : std::runtime_error(kSRHD ? "Inadmissible SRHD cell average" :
-                               kM2 ? "Unrealizable M2 cell average" :
+                               kGray ? "Unrealizable gray radiation cell average" :
                                kM1 ? "Unrealizable M1 cell average" :
                                     "Hydro requires positive cell averages of density, energy and tau") {}
     };
@@ -326,7 +326,7 @@ public:
         using std::abs;
         using std::max;
         nState_ = np1State_;
-        if constexpr (kM2) {
+        if constexpr (kGray) {
             // All directions use the unit light-speed bound.
             return cellWidth_ * kButcherTable.cfl() / Type((2 * kModeCount - 1) * kDimensionCount);
         }
@@ -534,7 +534,7 @@ private:
                     PressureLimiter::checkMean(mean);
                 }
             });
-        } else if constexpr (kM1 || kM2 || kSRHD) {
+        } else if constexpr (kM1 || kGray || kSRHD) {
             forEachSimd<Type>(kInterior, [&]<typename V>(auto const& point) {
                 checkedMean<V>(grid, kInterior.flatten(point));
             });
@@ -556,7 +556,7 @@ private:
     static void enforceRealizability(Subgrid &grid) {
         if constexpr (kM1) {
             limitRadiation(grid);
-        } else if constexpr (kSRHD || kM2) {
+        } else if constexpr (kSRHD || kGray) {
             limitAdmissibleModes(grid);
         }
     }
@@ -710,7 +710,7 @@ private:
 
     void limit(Subgrid& alpha) {
         // Componentwise limiters check means afterwards in limitAdmissibleModes.
-        if constexpr (!kSRHD && !kM2) {
+        if constexpr (!kSRHD && !kGray) {
             checkMeans(np1State_);
         }
         if constexpr (kModeVolume > 1) {
@@ -767,7 +767,7 @@ private:
         using std::max;
         using std::experimental::where;
         auto const system = [&] {
-            if constexpr (kSRHD || kM2) {
+            if constexpr (kSRHD || kGray) {
                 return typename State<V>::ComponentBasis{};
             } else {
                 State<V> mean;
@@ -851,7 +851,7 @@ private:
     static void projectFlux(
         FaceValues<V>& left, FaceValues<V> const& right, int dim, auto const&... faceData) {
         for (int node = 0; node < kNodeSurface; ++node) {
-            if constexpr (kM2) {
+            if constexpr (kGray) {
                 // The strips already contain F_L + U_L and F_R - U_R.
                 for (int f = 0; f < kFieldCount; ++f) {
                     left[f][node] = kHalf * (left[f][node] + right[f][node]);
@@ -930,7 +930,7 @@ private:
                     auto const f = [&] {
                         if constexpr (kSRHD) {
                             return state.flux(dim, pressure[node]);
-                        } else if constexpr (kM2) {
+                        } else if constexpr (kGray) {
                             return state.flux(dim, closures[node]);
                         } else {
                             return state.flux(dim);
@@ -997,7 +997,7 @@ private:
         FaceValues<V> result;
         for (int j = 0; j < kNodeSurface; ++j) {
             int const q = dgLobattoFaceIndex<kDimensionCount, kModeCount>(face, j);
-            if constexpr (kM2) {
+            if constexpr (kGray) {
                 auto const split = nodeState(nodes, q).splitFlux(dg::face2axis(face),
                     dg::face2sign(face), closures[kModeCount == 1 ? 0 : q], faceData...);
                 for (int f = 0; f < kFieldCount; ++f) {
@@ -1053,7 +1053,7 @@ public:
                 // Lobatto endpoints are volume nodes. Keep one entropy solve
                 // per distinct node, local to this pack of cells.
                 auto const closures = [&] {
-                    if constexpr (kM2) {
+                    if constexpr (kGray) {
                         constexpr int count = kModeCount == 1 ? 1 : kNodeVolume;
                         std::array<typename State<V>::Closure, count> values;
                         for (int q = 0; q < count; ++q) {

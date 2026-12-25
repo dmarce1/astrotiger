@@ -12,10 +12,11 @@
 
 #include "constants.hpp"
 #include "gaussian_pulse.hpp"
+#include "gray_exchange.hpp"
 #include "hyper_subgrid.hpp"
 #include "imex_runge_kutta.hpp"
-#include "m2_exchange.hpp"
 #include "m2_state.hpp"
+#include "m3_state.hpp"
 #include "opacities.hpp"
 #include "options.hpp"
 #include "problems.hpp"
@@ -61,33 +62,45 @@ namespace {
         }
     }
 
-    M2State<double, 1> isotropic(double e) {
-        return radiation::M2{e, 0, 0, 0, e / 3, 0, 0, e / 3, 0};
+    template <template <typename, int> typename State>
+    State<double, 1> isotropic(double e) {
+        return State<double, 1>({e, 0, 0, 0, e / 3, 0, 0, e / 3, 0});
     }
+
+    template <template <typename, int> typename State>
+    constexpr int momentOrder = [] {
+        if constexpr (requires { State<double, 1>::kMomentOrder; }) {
+            return State<double, 1>::kMomentOrder;
+        } else {
+            return 1;
+        }
+    }();
 
     template <template <typename, int> typename State, int order = kPulse.order>
     void gaussian(Run const& run) {
-        constexpr bool m2 = std::is_same_v<State<double, 1>, M2State<double, 1>>;
-        constexpr int energyIndex = m2 ? 0 : 1, fluxIndex = 1 - energyIndex;
+        constexpr int rank = momentOrder<State>;
+        constexpr int energyIndex = rank > 1 ? 0 : 1, fluxIndex = 1 - energyIndex;
         constexpr double chi = kGaussianOpacities.chi;
         HyperSubgrid<double, 1, width, order, ImexTransport<order>, State> grid;
         grid.initialize([](auto const& x) {
             double const e = GaussianPulse::energy(x[0]);
-            if constexpr (m2) {
-                return isotropic(e);
+            if constexpr (rank > 1) {
+                return isotropic<State>(e);
             } else {
                 return State<double, 1>({0, e});
             }
         });
         auto const& u = grid.state();
         double const initial = u[energyIndex][0].sum();
-        Scattering<order, 1, m2> scattering;
-        int const steps = advance(run.finalTime, 0.6 * dx / (2 * order - 1), [&](double dt) {
-            scattering.advance(grid, dt, chi, chi * dx);
-        });
+        Scattering<order, 1, rank> scattering;
+        int const steps = advance(run.finalTime, 0.6 * dx / (2 * order - 1),
+            [&](double dt) { scattering.advance(grid, dt, chi, chi * dx); });
         checkEnergy(u[energyIndex][0].sum(), initial);
         GaussianPulse const reference(run.finalTime / getOptions().radiation.clightRsla, dx);
-        auto file = profile(run, m2 ? ",Pxx,E_telegraph,F_telegraph" : ",E_telegraph,F_telegraph");
+        auto file = profile(run,
+            rank == 3     ? ",Pxx,Qxxx,E_telegraph,F_telegraph" :
+                rank == 2 ? ",Pxx,E_telegraph,F_telegraph" :
+                            ",E_telegraph,F_telegraph");
         double e2 = 0, f2 = 0;
         for (int i = 0; i < width; ++i) {
             double const x = (i + 0.5) * dx;
@@ -100,8 +113,11 @@ namespace {
             f2 += sqr(flux - f);
             if (run.output) {
                 file << x << ',' << energy << ',' << flux << ',';
-                if constexpr (m2) {
+                if constexpr (rank > 1) {
                     file << u[4][0][i] << ',';
+                }
+                if constexpr (rank == 3) {
+                    file << u[9][0][i] << ',';
                 }
                 file << e << ',' << f << '\n';
             }
@@ -120,35 +136,41 @@ namespace {
         static constexpr Opacities opacity{10, 40, 30};
         double const ratio = getOptions().radiation.clightRsla;
         auto const c = getCodeConstants();
-        double const mu = std::sqrt(std::sqrt(background / c.aR)) * c.kB * rho /
-            ((gamma - 1) * c.amu * heat);
+        double const mu =
+            std::sqrt(std::sqrt(background / c.aR)) * c.kB * rho / ((gamma - 1) * c.amu * heat);
         std::array const initialGas{rho * velocity, 0., 0., heat + 0.5 * rho * sqr(velocity)};
         auto const energy = [](double x) {
             return background * (1 + 0.25 * std::cos(2 * std::numbers::pi * x));
         };
-        auto file = profile(run, ",Pxx,gas_energy,gas_momentum");
+        constexpr int rank = momentOrder<State>;
+        auto file = profile(
+            run, rank == 3 ? ",Pxx,Qxxx,gas_energy,gas_momentum" : ",Pxx,gas_energy,gas_momentum");
         double total = 0, momentum = 0;
-        auto const record = [&](int i, double e, double f, double p, double eg, double mx) {
+        auto const record = [&](int i, double e, double f, double p, double eg, double mx,
+                                double q = 0) {
             momentum += spacing * (mx + ratio * f / c.c);
             total += spacing * (eg + ratio * e);
             if (run.output) {
-                file << (i + 0.5) * spacing << ',' << e << ',' << f << ',' << p << ','
-                     << eg << ',' << mx << '\n';
+                file << (i + 0.5) * spacing << ',' << e << ',' << f << ',' << p << ',';
+                if constexpr (rank == 3) {
+                    file << q << ',';
+                }
+                file << eg << ',' << mx << '\n';
             }
         };
         int steps;
-        if constexpr (std::is_same_v<State<double, 1>, M2State<double, 1>>) {
+        if constexpr (rank > 1) {
             HyperSubgrid<double, 1, n, order, ImexTransport<order>, State> grid;
-            grid.initialize([&](auto const& x) { return isotropic(energy(x[0])); });
-            M2Exchange<order, 1> exchange;
+            grid.initialize([&](auto const& x) { return isotropic<State>(energy(x[0])); });
+            GrayExchange<order, 1, rank> exchange;
             exchange.initialize(n, initialGas);
             steps = advance(run.finalTime, 0.6 * spacing / (2 * order - 1), [&](double dt) {
                 exchange.advance(grid, dt, rho, mu, opacity, gamma, ratio, opacity.chi * spacing);
             });
             auto const& u = grid.state();
             for (int i = 0; i < n; ++i) {
-                record(i, u[0][0][i], u[1][0][i], u[4][0][i],
-                    exchange.gas[3][0][i], exchange.gas[0][0][i]);
+                record(i, u[0][0][i], u[1][0][i], u[4][0][i], exchange.gas[3][0][i],
+                    exchange.gas[0][0][i], rank == 3 ? u[9][0][i] : 0);
             }
         } else {
             std::array<State<double, 3>, n> old, next;
@@ -182,8 +204,8 @@ namespace {
         }
         checkEnergy(total, heat + 0.5 * rho * sqr(velocity) + ratio * background);
         checkEnergy(momentum, rho * velocity);
-        std::printf("steps=%d radiation.clightRsla=%g energy=%.15g momentum=%.15g\n",
-            steps, ratio, total, momentum);
+        std::printf("steps=%d radiation.clightRsla=%g energy=%.15g momentum=%.15g\n", steps, ratio,
+            total, momentum);
     }
 
 }    // namespace
@@ -198,6 +220,12 @@ void runRadiationM2(Run const& run) {
     solve.at(run.order - 1)(run);
 }
 
+void runRadiationM3(Run const& run) {
+    constexpr std::array solve{movingMaterial<1, M3State>, movingMaterial<2, M3State>,
+        movingMaterial<3, M3State>, movingMaterial<4, M3State>};
+    solve.at(run.order - 1)(run);
+}
+
 void runGaussian(Run const& run) {
     gaussian<P1State>(run);
 }
@@ -207,8 +235,14 @@ void runGaussianM1(Run const& run) {
 }
 
 void runGaussianM2(Run const& run) {
-    constexpr std::array solve{gaussian<M2State, 1>, gaussian<M2State, 2>,
-        gaussian<M2State, 3>, gaussian<M2State, 4>};
+    constexpr std::array solve{
+        gaussian<M2State, 1>, gaussian<M2State, 2>, gaussian<M2State, 3>, gaussian<M2State, 4>};
+    solve.at(run.order - 1)(run);
+}
+
+void runGaussianM3(Run const& run) {
+    constexpr std::array solve{
+        gaussian<M3State, 1>, gaussian<M3State, 2>, gaussian<M3State, 3>, gaussian<M3State, 4>};
     solve.at(run.order - 1)(run);
 }
 
@@ -219,8 +253,8 @@ void runFront(Run const& run) {
     auto const& u = grid.state();
     double const initial = u[1][0].sum();
     Scattering<1, 1> transport;
-    int const steps = advance(run.finalTime, 0.4 * dx,
-        [&](double dt) { transport.advance(grid, dt, 0, 0); });
+    int const steps =
+        advance(run.finalTime, 0.4 * dx, [&](double dt) { transport.advance(grid, dt, 0, 0); });
     checkEnergy(u[1][0].sum(), initial);
     checkEnergy(u[0][0].sum(), 0.45 * width * hot);
     auto file = profile(run, "");

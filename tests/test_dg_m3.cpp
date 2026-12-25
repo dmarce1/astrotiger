@@ -1,0 +1,181 @@
+#include <array>
+#include <cmath>
+#include <numbers>
+#include <string>
+
+#include <gtest/gtest.h>
+
+#include "dg/dg_matrices.hpp"
+#include "hyper_subgrid.hpp"
+#include "imex_runge_kutta.hpp"
+#include "m3_state.hpp"
+#include "m3_transport.hpp"
+#include "scattering.hpp"
+
+namespace {
+
+using radiation::M3;
+
+constexpr M3 anisotropic{3, 0.1, -0.07, 0.08, 1.1, -0.03, 0.02, 0.95, 0.04, 0.06, -0.01, 0.03,
+    0.02, -0.005, -0.05, 0.01};
+
+TEST(DgM3, CompactFluxUsesAllThreeAxes) {
+    M3State<double, 3> const u(anisotropic);
+    auto const full = radiation::closeM3(u);
+    auto const compact = u.close();
+    for (int d = 0; d < 3; ++d) {
+        auto const expected = radiation::m3Flux(u, full, d);
+        auto const actual = u.flux(d, compact);
+        for (int f = 0; f < 16; ++f) {
+            EXPECT_NEAR(actual[f], expected[f], 1e-14) << d << ' ' << f;
+        }
+    }
+}
+
+TEST(DgM3, ReducedSpeedScatteringDampsFluxShearAndSkewness) {
+    HyperSubgrid<double, 1, 2, 2, ImexTransport<2>, M3State> grid;
+    grid.initialize([](auto const&) { return M3State<double, 1>(anisotropic); });
+    constexpr double ratio = 4, dt = 0.25, chi = 4;
+    problems::Scattering<2, 1, 3> transport;
+    transport.advance(grid, dt, chi, chi / 2, ratio);
+
+    // Uniform data reduce ARK2 to its implicit stability function.
+    constexpr double z = chi * dt / ratio, gamma = 1 - std::numbers::sqrt2 / 2;
+    constexpr double decay = (1 + (2 * gamma - 1) * z) / ((1 + gamma * z) * (1 + gamma * z));
+    constexpr M3 equilibrium{3, 0, 0, 0, 1, 0, 0, 1};
+    for (int f = 0; f < 16; ++f) {
+        double const value = equilibrium[f] + decay * (anisotropic[f] - equilibrium[f]);
+        EXPECT_NEAR(grid.state()[f][0][0], value, 2e-14) << f;
+        EXPECT_NEAR(grid.state()[f][1][0], 0, 2e-14) << f;
+    }
+}
+
+TEST(DgM3, LimiterRepairsSkewnessWithAdmissibleLowerMoments) {
+    HyperSubgrid<double, 1, 16, 3, ImexTransport<3>, M3State> grid;
+    grid.initialize([](auto const&) { return M3State<double, 1>({1, 0, 0, 0, 0.5, 0, 0, 0.25}); });
+    grid.beginStep();
+    auto& u = grid.prepareStage(0);
+    // The central Bernstein control of P2 is -2, giving Qxxx=-0.4
+    // where the maximum absolute skewness is 0.25.
+    u[9][2][0] = 0.2;
+    u[12][2][0] = -0.1;
+    grid.enforceRealizability();
+    M3 repaired{};
+    for (int f = 0; f < 16; ++f) {
+        repaired[f] = u[f][0][0] - 2 * u[f][2][0];
+    }
+    EXPECT_LE(std::abs(repaired[9]), 0.25);
+    EXPECT_GT(u[9][2][0], 0.1);
+    EXPECT_TRUE(radiation::m3Realizable(repaired, true));
+    EXPECT_EQ(u[12][2][0], -0.5 * u[9][2][0]);
+    EXPECT_EQ(u[9][0][0], 0);
+    EXPECT_EQ(u[4][0][0], 0.5);
+}
+
+M3 beams(double x, double t) {
+    constexpr double k = 2 * std::numbers::pi;
+    double const a = 1 + 0.1 * std::sin(k * (x - t));
+    double const b = 0.4 + 0.07 * std::cos(k * (x + t));
+    return {a + b, a - b, 0, 0, a + b, 0, 0, 0, 0, a - b};
+}
+
+template <int width, int order>
+double beamError() {
+    HyperSubgrid<double, 1, width, order, ImexTransport<order>, M3State> grid;
+    grid.initialize([](auto const& x) { return M3State<double, 1>(beams(x[0], 0)); });
+    problems::Scattering<order, 1, 3> transport;
+    constexpr int steps = order * width / 2;
+    constexpr double time = 0.25, ratio = 2;
+    for (int s = 0; s < steps; ++s) {
+        transport.advance(grid, time / steps, 0, 0, ratio);
+    }
+
+    using Rule = dg_detail::Rule<5, Quadrature::gaussLegendre>;
+    auto const& u = grid.state();
+    double error2 = 0;
+    for (int i = 0; i < width; ++i) {
+        for (int q = 0; q < 5; ++q) {
+            double const x = Rule::nodes[q];
+            std::array const basis{1.0, x, (3 * x * x - 1) / 2, x * (5 * x * x - 3) / 2};
+            auto const exact = beams((i + (1 + x) / 2) / width, time / ratio);
+            for (int f = 0; f < 16; ++f) {
+                double value = 0;
+                for (int m = 0; m < order; ++m) {
+                    value += u[f][m][i] * basis[m];
+                }
+                error2 += Rule::weights[q] * (value - exact[f]) * (value - exact[f]);
+            }
+        }
+    }
+    return std::sqrt(error2 / (2 * width));
+}
+
+template <int order>
+void checkRefinement() {
+    double const coarse = beamError<16, order>();
+    double const fine = beamError<32, order>();
+    ASSERT_GT(fine, 0);
+    double const rate = std::log2(coarse / fine);
+    testing::Test::RecordProperty("beam_l2_order_" + std::to_string(order), std::to_string(rate));
+    EXPECT_GT(rate, order - 0.35) << order << ' ' << coarse << ' ' << fine;
+}
+
+TEST(DgM3, CounterstreamingBeamsConvergeAtDesignOrder) {
+    checkRefinement<2>();
+    checkRefinement<3>();
+    checkRefinement<4>();
+}
+
+TEST(DgM3, PiecewiseConstantScatteringAgreesWithPeriodicReference) {
+    constexpr int width = 8;
+    constexpr double dx = 1.0 / width, ratio = 2, dt = dx, chi = 1;
+    std::array<M3, width> initial{}, expected{};
+    for (int i = 0; i < width; ++i) {
+        initial[i] = beams((i + 0.5) * dx, 0);
+    }
+    radiation::transportM3(initial, expected, {width, 1, 1}, dx, dt, chi, ratio);
+    HyperSubgrid<double, 1, width, 1, ImexTransport<1>, M3State> grid;
+    grid.initialize([&](auto const& x) { return M3State<double, 1>(initial[int(x[0] * width)]); });
+    problems::Scattering<1, 1, 3> transport;
+    transport.advance(grid, dt, chi, chi * dx, ratio);
+    for (int i = 0; i < width; ++i) {
+        for (int f = 0; f < 16; ++f) {
+            EXPECT_NEAR(grid.state()[f][0][i], expected[i][f], 2e-14);
+        }
+    }
+}
+
+TEST(DgM3, ThickScatteringRetainsDiffusionAndCubicFlux) {
+    constexpr int width = 16, order = 3;
+    constexpr double tau = 1.e4, chi = width * tau;
+    constexpr double k = 2 * std::numbers::pi, dt = 0.1 / width;
+    HyperSubgrid<double, 1, width, order, ImexTransport<order>, M3State> grid;
+    grid.initialize([](auto const& x) {
+        double const e = 1 + 0.1 * std::cos(k * x[0]);
+        double const h = 0.1 * k * std::sin(k * x[0]) / (3 * chi);
+        return M3State<double, 1>({e, h, 0, 0, e / 3, 0, 0, e / 3, 0, 0.6 * h, 0, 0, 0.2 * h});
+    });
+    auto const measure = [&] {
+        std::array<double, 3> amplitudes{};
+        for (int i = 0; i < width; ++i) {
+            double const phase = k * (i + 0.5) / width;
+            amplitudes[0] += (grid.state()[0][0][i] - 1) * std::cos(phase);
+            amplitudes[1] += grid.state()[1][0][i] * std::sin(phase);
+            amplitudes[2] += grid.state()[9][0][i] * std::sin(phase);
+        }
+        return amplitudes;
+    };
+    problems::Scattering<order, 1, 3> transport;
+    auto previous = measure();
+    for (int step = 0; step < 8; ++step) {
+        transport.advance(grid, dt, chi, tau, 1);
+        auto const current = measure();
+        double const decay = -std::log(current[0] / previous[0]) / dt;
+        EXPECT_NEAR(decay * 3 * chi / (k * k), 1, 0.001);
+        EXPECT_NEAR(3 * chi * current[1] / (k * current[0]), 1, 0.001);
+        EXPECT_NEAR(5 * chi * current[2] / (k * current[0]), 1, 0.001);
+        previous = current;
+    }
+}
+
+}    // namespace

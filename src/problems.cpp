@@ -76,10 +76,13 @@ namespace {
         {"gaussian_pulse", 0.2, kPulse, runGaussian, "P1 scattering with exact telegraph solution"},
         {"gaussian_pulse_m1", 0.2, kPulse, runGaussianM1, "M1 scattering with P1 comparison"},
         {"gaussian_pulse_m2", 0.2, kPulse, runGaussianM2, "M2 scattering with P1 comparison"},
+        {"gaussian_pulse_m3", 0.2, kPulse, runGaussianM3, "M3 scattering with P1 comparison"},
         {"radiation_m1", 0.05, kExchange, runRadiationM1,
             "M1 transport and moving material exchange"},
         {"radiation_m2", 0.05, {kExchange.width, kPulse.order}, runRadiationM2,
             "M2 transport and moving material exchange"},
+        {"radiation_m3", 0.05, {kExchange.width, kPulse.order}, runRadiationM3,
+            "M3 transport and moving material exchange"},
         {"radiation_diffusion", 0.05, kDiffusion, runDiffusion, "optically thick M1 cosine mode"},
 #ifdef ASTROTIGER_BUILD_MMS
         {"mms_hydro", 0.05, {16, 3}, runMms<mms::Mode::hydro>, "manufactured Euler solution"},
@@ -156,17 +159,18 @@ void run(Options const& options) {
             request.width < 1) {
             throw std::invalid_argument("Invalid end time, order or grid width");
         }
-        bool const m2 = p.solve == runGaussianM2 || p.solve == runRadiationM2;
+        bool const grayDG = p.solve == runGaussianM2 || p.solve == runRadiationM2 ||
+            p.solve == runGaussianM3 || p.solve == runRadiationM3;
         if (campaign && (request.order != 1 || request.width < 4 ||
                 (periodic && request.width > 128))) {
             throw std::invalid_argument(name + " requires order 1 and grid.cellsPerAxis " +
                 (periodic ? "4-128" : "at least 4"));
         }
         if (!mms && !campaign && (request.width != p.mesh.width ||
-                         (m2 ? request.order > 4 : request.order != p.mesh.order))) {
+                         (grayDG ? request.order > 4 : request.order != p.mesh.order))) {
             throw std::invalid_argument(name + " requires grid.cellsPerAxis=" +
                 std::to_string(p.mesh.width) + " and grid.order=" +
-                (m2 ? "1-4" : std::to_string(p.mesh.order)));
+                (grayDG ? "1-4" : std::to_string(p.mesh.order)));
         }
         if (p.solve != runHydro && !request.restart.empty()) {
             throw std::invalid_argument(
