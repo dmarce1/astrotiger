@@ -421,6 +421,22 @@ TEST(Gravity, ReciprocalSourceAndGravityScalesCancel) {
     }
 }
 
+TEST(Gravity, ExplicitHermiteDipoleMatchesScaledGridMoments) {
+    Solver solver(8, 1, {.gravitationalConstant = 0x1p1022, .degree = 1, .hermiteDegree = 1});
+    std::vector<double> rho(8 * 8 * 8 * 8);
+    rho[(3 * 8 + 3) * 8 + 3] = 0x1p-1024;
+    solver.solve(rho);
+    auto const phi = solver.potential(3, 3, 3);
+    auto const force = solver.acceleration(4, 3, 3);
+    gravity::MultipoleMoments moments(1);
+    moments.add({-.0625, -.0625, -.0625}, 0x1p-1024);
+    solver.solve(rho, moments);
+    EXPECT_DOUBLE_EQ(solver.potential(3, 3, 3), phi);
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_DOUBLE_EQ(solver.acceleration(4, 3, 3)[d], force[d]);
+    }
+}
+
 TEST(Gravity, FinitePotentialWithLargeConversionFactor) {
     Solver solver(8, 8);
     std::vector<double> rho(8 * 8 * 8);
