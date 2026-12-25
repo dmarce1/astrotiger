@@ -7,6 +7,7 @@
 #include <ratio>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 
 #include <gtest/gtest.h>
 #include <hpx/hpx_init.hpp>
@@ -39,6 +40,13 @@ TEST(Subgrid, GravityUsesContiguousDensityMeans) {
     EXPECT_NEAR(g[0], 0, 1e-11);
     EXPECT_GT(g[1], 0);
     EXPECT_NEAR(g[2], 0, 1e-11);
+}
+
+TEST(Subgrid, BoundaryPrefixMustFitTheModeArray) {
+    Grid<2, 2> grid;
+    auto const boundary = grid.getBoundaryHandle(Face<2>(0, +1));
+    EXPECT_THROW(boundary(-1), std::out_of_range);
+    EXPECT_THROW(boundary(4), std::out_of_range);
 }
 
 TEST(Subgrid, CellCentersSpanTheDomain) {
@@ -179,14 +187,18 @@ void checkTensorLimiter() {
 }
 
 void checkPeriodicPadding() {
-    Grid<3, 2> grid;
-    grid.initialize([](auto const& x) {
+    Grid<3, 2> original;
+    original.initialize([](auto const& x) {
         EulerStateHLLC<double, 3> state(0.0);
         state.setDensity(
             1 + 100 * int(x[0] * kWidth) + 10 * int(x[1] * kWidth) + int(x[2] * kWidth));
         state.setEnergy(2.0);
         return state;
     });
+    // A copied or moved grid must exchange its own faces.
+    auto copy = original;
+    auto grid = std::move(copy);
+    original.initialize([](auto const&) { return EulerStateHLLC<double, 3>(7.0); });
     for (int axis = 0; axis < 3; ++axis) {
         // Check the storage order independently of Box::flatten and the slice descriptors.
         auto const check = [axis](auto const& padded, int low, int high) {

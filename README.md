@@ -41,6 +41,8 @@ on the test executables. CTest turns off APEX profiling during tests.
 ./build/astrotiger --run.listProblems
 ./build/astrotiger --run.problem=sedov
 ./build/astrotiger --run.problem=sod --run.mode=srhd --output.enabled=false
+./build/astrotiger --run.problem=noh
+./build/astrotiger --run.problem=rayleigh_taylor --output.interval=200
 ./build/astrotiger --run.problem=kelvin_helmholtz --output.interval=100
 ./build/astrotiger --run.problem=gaussian_pulse --run.finalTime=0.2
 ./build/astrotiger --run.problem=mms --run.mode=coupled --grid.order=3 --grid.cellsPerAxis=16
@@ -76,6 +78,8 @@ files and checkpoints while retaining the printed diagnostics.
 | `gravity` | 32³ | 2 (stencil) | Static | Potential and acceleration CSV |
 | `sod` | 64² | 3 | 0.125 | Silo snapshots, prefix `X` |
 | `sedov` (also `blast`) | 64² | 3 | 0.1 | Silo snapshots |
+| `noh` | 64² | 3 | 0.6 | Silo snapshots |
+| `rayleigh_taylor` | 64² | 3 | 5 | Silo snapshots |
 | `kelvin_helmholtz` | 64² | 3 | 1.5 | Silo snapshots |
 | `gresho` | 64² | 3 | 3 | Silo snapshots |
 | `radiation_front` | 256 | 1 | 0.15 | Final CSV profile |
@@ -94,7 +98,8 @@ use zero for endpoints only. Files use the canonical problem name except
 for Newtonian Sod (`X`) and the `srhd_` prefix in relativistic mode.
 CSV columns `x,E,F` give cell centers and
 cell averages of radiation energy and flux. The time-dependent problems
-use the unit interval in each direction and periodic boundaries except for Marshak.
+use the unit interval in each direction. Noh, Rayleigh–Taylor and Marshak
+have physical boundaries. The other time-dependent problems are periodic.
 
 MMS accepts grid widths 8, 16 and 32 and orders 1–4. Both M2 problems
 accept `--grid.order=1` through `--grid.order=4` at their listed widths.
@@ -234,6 +239,15 @@ The [single-core timings](benchmark/nodal_gravity.md#single-core-timings)
 separate hydro and gravity for each case. The [profile](benchmark/nodal_gravity_profile.md)
 shows the costs of scalar surface work, multigrid sweeps and James screening.
 
+Both stellar drivers also support [experimental tensor Hermite gravity](benchmark/nodal_hermite.md).
+Set `ASTROTIGER_GRAVITY_HERMITE=james1` for reciprocal cubic interpolation.
+This uses one symmetric James solve and conserves energy without a global
+thermal correction. Select `1` for eight differentiated Poisson solves with
+DG density data or `fv1` for derivatives reconstructed from subcell averages.
+These two variants use ordinary multipole boundaries and require a global
+thermal correction. Replace the final digit by 2 or 3 for higher degrees.
+The default remains trilinear James coupling.
+
 The standalone `--run.problem=gravity` driver remains static. Set
 `gravity::Options::symmetricCycles` to a positive count for a fixed symmetric
 V-cycle sequence with periodic or James boundaries. This replaces the adaptive
@@ -256,6 +270,42 @@ have exponential transitions of width 0.025, pressure 2.5 and a transverse
 perturbation `vy = 0.01 sin(4πx)`. The [Gresho vortex, Springel §8.5](https://arxiv.org/pdf/0901.4107#page=42)
 is centered at (1/2, 1/2). Its azimuthal speed rises to 1 at radius 0.2
 and falls to zero at 0.4. The radial pressure gradient balances rotation.
+
+#### Noh implosion
+
+`--run.problem=noh` follows [Liska and Wendroff §4.5](https://www.math.umd.edu/~tadmor/centpack/publications/files/Liska-Wendroff_1-2D_comparison_tests_SISC2003-6-centpack.pdf#page=13)
+on a full square centered on (1/2, 1/2). The initial gas has density 1,
+pressure 10⁻⁶ and inward radial speed 1. At every Runge–Kutta stage all four
+faces receive the supersonic inflow with density `1 + t/r`, the initial
+velocity and the initial pressure. In the cold limit the shock radius is
+`t/3` and the stationary postshock gas has density 16 and pressure 16/3.
+The shock reaches the nearest edge at t = 1.5, the latest allowed end time.
+
+The near-zero upstream pressure makes the high Mach number flow sensitive
+to momentum overshoots. Noh alone uses an extra [Zhang–Shu scaling
+step](https://www.math.purdue.edu/~zhan1966/research/paper/euler.pdf#page=12).
+It bounds the thermal energy on matching Bernstein controls without
+changing the conserved means. When the mean thermal residual is unresolved,
+the cell uses its mean and the existing entropy tracer for pressure.
+
+The driver checks integrated boundary fluxes from the start or restart time.
+Since t = 0 the mass gain is `ΔM = 4 asinh(1) t + π t²` and the energy gain
+is `ΔE = ΔM/2 + 10 p₀ asinh(1) t`.
+
+#### Rayleigh–Taylor instability
+
+`--run.problem=rayleigh_taylor` adapts [Springel §8.8, Eq. 125](https://arxiv.org/pdf/0901.4107#page=51)
+to the unit square and γ = 5/3. Uniform external gravity `g_y = −0.5` acts
+on gas of density 1 below y = 1/2 and 2 above. The hydrostatic pressure is
+`p = 2.5 + ρ g_y (y − 1/2)`. The initial horizontal velocity vanishes and
+`v_y = 0.0025 (1 − cos(2πx)) (1 − cos(2πy))` seeds one wavelength.
+The x boundaries are periodic. The top and bottom are reflecting slip
+walls. The limiter continues the hydrostatic pressure gradient at each wall.
+
+Each stage adds `ρ g_y` to the vertical momentum derivative and `m_y g_y`
+to the gas energy derivative for every mode. This prescribed field requires
+no Poisson solve. The driver checks mass conservation and compares the
+change in gas energy with the Runge–Kutta integral of gravitational work.
 
 ### Special relativistic hydrodynamics
 
@@ -613,9 +663,9 @@ The two existing switches control separate decisions.
 * `--hydro.dualEnergy.updateSwitch=0.1` replaces the advected tracer with
   `r^(1/gamma)` where `r > hydro.dualEnergy.updateSwitch * Emax` at the end of
   the full Runge–Kutta step. The DG solver uses the maximum of the local
-  nodal energy and the cell means in the periodic `3^D` neighborhood,
-  including the center, edges and corners. It projects the resulting nodal
-  tracer onto the DG basis. This step leaves all gas energy modes intact.
+  nodal energy and the cell means in the `3^D` neighborhood, including
+  the center, edges and corners. Only periodic axes wrap. It projects the
+  resulting nodal tracer onto the DG basis. This step leaves all gas energy modes intact.
 
 ### Whole-cell hydro positivity
 

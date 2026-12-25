@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstddef>
 #include <experimental/simd>
+#include <limits>
 #include <numeric>
 
 #include <gtest/gtest.h>
@@ -9,6 +10,19 @@
 #include "dg/dg_nodal.hpp"
 
 namespace {
+
+TEST(DgNodal, RepresentableMeansAtExtremeScales) {
+    using DG = DgNodal<double, 3, 2>;
+    DG::Volume values;
+    for (double const value :
+        {std::numeric_limits<double>::denorm_min(), std::numeric_limits<double>::max()}) {
+        values.fill(value);
+        EXPECT_EQ(DG::mean(values), value);
+    }
+    values.fill(0x1p1022);
+    values[0] = 0;
+    EXPECT_EQ(DG::mean(values), 0.875 * 0x1p1022);
+}
 
 constexpr double kTolerance = 3e-13;
 

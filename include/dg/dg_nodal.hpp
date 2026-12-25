@@ -1,10 +1,12 @@
 // N-point collocation on [-1,1]. The mass is the diagonal quadrature mass.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <experimental/simd>
 #include <tuple>
 
 #include "dg/dg_sweep.hpp"
@@ -192,11 +194,18 @@ public:
     }
 
     static T mean(Volume const& data) {
+        // Preserve constants exactly, even when individual weighted samples
+        // would underflow or the quadrature weights round to slightly above one.
+        if (std::all_of(data.begin() + 1, data.end(),
+                [&](T const& x) { return std::experimental::all_of(x == data[0]); })) {
+            return data[0];
+        }
+        constexpr Scalar inverseVolume = Scalar(1) / ipow(2, D);
         T sum(0);
         for (int i = 0; i < kSquareSize<D, N>; ++i) {
-            sum += weight(i) * data[i];
+            sum += (weight(i) * inverseVolume) * data[i];
         }
-        return sum * (Scalar(1) / ipow(2, D));
+        return sum;
     }
 
     template <Placement p = Placement::outOfPlace>

@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include "gravity.hpp"
+#include "gravity_hermite.hpp"
 
 namespace {
 
@@ -162,6 +163,47 @@ TEST(Gravity, SimdSmootherMatchesScalar) {
     checkSmootherParity(Boundary::james, 32, 2);
     checkSmootherParity(Boundary::james, 16, 0);
 #endif
+}
+
+TEST(Gravity, DifferentiatedFourierModeAndPeriodicGhosts) {
+    constexpr double pi = std::numbers::pi, length = 3.5, wave = 2 * pi / length;
+    constexpr int n = 16;
+    constexpr double h = length / n;
+    using H = gravity::Hermite<1>;
+    Solver solver(n, length,
+        {.boundary = Boundary::periodic, .order = 4, .tolerance = 1.e-12, .hermiteDegree = 1});
+    auto input = solver.hermiteSources();
+    auto const mode = [&](int i, int j, int k, int a, int b, int c) {
+        double const phase = wave * h * (i + j - k + .5);
+        return (c ? -1. : 1.) * std::pow(wave, a + b + c) * std::sin(phase + (a + b + c) * pi / 2);
+    };
+    for (int a = 0; a < 2; ++a)
+        for (int b = 0; b < 2; ++b)
+            for (int c = 0; c < 2; ++c)
+                for (int i = 0; i < n; ++i)
+                    for (int j = 0; j < n; ++j)
+                        for (int k = 0; k < n; ++k)
+                            input[((H::index(a, b, c) * n + i) * n + j) * n + k] =
+                                mode(i, j, k, a, b, c);
+    solver.solve(input);
+    double const u = std::sin(pi / n);
+    double const factor = -4 * pi * h * h / (12 * u * u * (1 + u * u / 3));
+    for (int i : {-1, 4, n - 1})
+        for (int j : {-1, 5, n - 1})
+            for (int k : {-1, 8, n - 1}) {
+                auto const read = solver.hermiteCell(i, j, k, 1);
+                for (int q = 0; q < 8; ++q)
+                    for (int p = 0; p < 8; ++p) {
+                        int const x = p / 4, y = p / 2 % 2, z = p % 2;
+                        EXPECT_NEAR(read(x, y, z, q),
+                            factor * mode(i + x, j + y, k + z, q / 4, q / 2 % 2, q % 2), 1.e-10);
+                    }
+            }
+    EXPECT_THROW(solver.hermiteCell(0, 0, 0, 2), std::invalid_argument);
+    EXPECT_THROW(solver.solve(input.first(n * n * n)), std::invalid_argument);
+    EXPECT_THROW(
+        Solver(8, 1, {.boundary = Boundary::james, .hermiteDegree = 1}), std::invalid_argument);
+    EXPECT_THROW(Solver(8, 1, {.hermiteDegree = 4}), std::invalid_argument);
 }
 
 TEST(Gravity, PeriodicFourierModeAndGauge) {
@@ -361,6 +403,35 @@ TEST(Gravity, JamesSecondAndFourthOrder) {
     checkRefinement(Boundary::james);
 }
 #endif
+
+TEST(Gravity, ReciprocalSourceAndGravityScalesCancel) {
+    for (int const degree : {0, 1}) {
+        SCOPED_TRACE(degree);
+        Solver reference(8, 1, {.hermiteDegree = degree});
+        Solver scaled(8, 1, {.gravitationalConstant = 0x1p1022, .hermiteDegree = degree});
+        int const components = degree ? 8 : 1;
+        std::vector<double> rho(components * 8 * 8 * 8);
+        constexpr int center = (3 * 8 + 3) * 8 + 3;
+        rho[center] = 1;
+        reference.solve(rho);
+        rho[center] = 0x1p-1022;
+        scaled.solve(rho);
+        EXPECT_DOUBLE_EQ(scaled.potential(3, 3, 3), reference.potential(3, 3, 3));
+        EXPECT_EQ(scaled.acceleration(4, 3, 3), reference.acceleration(4, 3, 3));
+    }
+}
+
+TEST(Gravity, FinitePotentialWithLargeConversionFactor) {
+    Solver solver(8, 8);
+    std::vector<double> rho(8 * 8 * 8);
+    constexpr int center = (3 * 8 + 3) * 8 + 3;
+    rho[center] = 1;
+    solver.solve(rho);
+    double const phi = solver.potential(3, 3, 3);
+    rho[center] = 0x1p1022;
+    solver.solve(rho);
+    EXPECT_DOUBLE_EQ(solver.potential(3, 3, 3) / rho[center], phi);
+}
 
 TEST(Gravity, ExtremeDensityScalesPreserveLinearity) {
     Solver solver(8, 1);
