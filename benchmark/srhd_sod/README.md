@@ -26,6 +26,60 @@ cell widths apart. At 256² they are 12.21 cell widths apart. The adaptive
 step counts can differ because the acoustic bounds depend on the evolved
 states. This comparison covers one shock tube, limiter and end time.
 
+## Serial wall times
+
+[Google Benchmark](https://github.com/google/benchmark/blob/main/docs/random_interleaving.md)
+interleaves repetitions to limit the effect of changing system conditions.
+Here the order alternates deterministically. During each of five pairs on Sagan (Ryzen 9 3900X), one solver ran
+64², 128² and 256² in sequence and exited before the next solver started.
+HLL went first in pairs 1, 3 and 5. HLLC went first in pairs 2 and 4.
+Both binaries used the same single HPX worker on Linux CPU 7, with
+its SMT sibling 19 reserved and unused by benchmark jobs. Other jobs
+could run on other cores. HPX reported physical PU 7 and the launcher
+checked thread affinity after each case. On this installation,
+`--hpx:bind=none` allowed the worker to move to CPU 0 even under
+`taskset`. The measurements below use `--hpx:use-process-mask`.
+
+| Grid | HLL seconds | HLLC seconds | HLLC vs HLL |
+| --- | ---: | ---: | ---: |
+| 64² | 0.9451 (0.9425–0.9704) | 0.9952 (0.9879–1.0135) | +5.30% |
+| 128² | 7.9140 (7.8591–8.0925) | 8.2542 (8.0902–8.9611) | +4.30% |
+| 256² | 70.1595 (69.7030–71.1874) | 72.4297 (72.1488–76.0271) | +3.24% |
+
+Times are seconds. Each entry gives the median and the observed minimum
+and maximum across five trials. The percent difference is
+100 × (median HLLC / median HLL − 1) at each width.
+The [raw measurements](results/timings.csv) include two monotonic
+wall-clock intervals. The table uses `wall_s`, from grid construction
+through profile output and checks, excluding HPX startup and shutdown.
+The `advance_s` interval covers the time-stepping loop alone.
+Each run reaches t = 0.125 using the solver's own CFL-limited steps.
+
+The measurements use the same solver revision and compiler settings as
+the accuracy runs. Every profile was checked byte for byte against the
+corresponding archived CSV. To repeat these timings on Linux, choose
+one available CPU, reserve its sibling as well, and run from the
+repository root. The temporary build below combines the original solver
+snapshot with the timed benchmark driver.
+
+```sh
+work=$(mktemp -d)
+git archive f83bd51 include src/util.cpp | tar -x -C "$work"
+mkdir -p "$work/benchmark"
+cp -r benchmark/srhd_sod "$work/benchmark/"
+cmake -S "$work/benchmark/srhd_sod" -B "$work/build" -DCMAKE_BUILD_TYPE=Release
+cmake --build "$work/build" --parallel 2
+APEX_DISABLE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 taskset -c 7 \
+  python3 benchmark/srhd_sod/timing.py "$work/timings.csv" --build "$work/build" \
+  --pairs 5 --reference benchmark/srhd_sod/results
+```
+
+Different compiler and CPU combinations may change the last bits. Omit
+`--reference` to check repeatability within a run without requiring
+byte agreement with the Sagan profiles. To summarize the existing data
+without running any simulations, use
+`python3 benchmark/srhd_sod/timing.py benchmark/srhd_sod/results/timings.csv --summary`.
+
 ## Exact solution
 
 This is AstroTiger's [built-in SRHD Sod problem](../../include/srhd_problems.hpp) at
@@ -88,8 +142,8 @@ cmake -S benchmark/srhd_sod -B build/srhd_sod -DCMAKE_BUILD_TYPE=Release
 cmake --build build/srhd_sod --parallel 2
 (
   cd build/srhd_sod
-  APEX_DISABLE=1 ./sod_hll --hpx:threads=1 --hpx:bind=none
-  APEX_DISABLE=1 ./sod_hllc --hpx:threads=1 --hpx:bind=none
+  APEX_DISABLE=1 ./sod_hll --hpx:threads=1 --hpx:use-process-mask
+  APEX_DISABLE=1 ./sod_hllc --hpx:threads=1 --hpx:use-process-mask
 )
 python3 benchmark/srhd_sod/plot.py build/srhd_sod
 ```
@@ -112,7 +166,7 @@ of the production executable exactly for both choices of `solver`.
 
 ```sh
 ./build/astrotiger --run.problem=sod --run.mode=srhd --hydro.srhdSolver="$solver" \
-  --output.interval=0 --checkpoint.interval=1000 --hpx:threads=1 --hpx:bind=none
+  --output.interval=0 --checkpoint.interval=1000 --hpx:threads=1 --hpx:use-process-mask
 ```
 
 Across all six runs the largest absolute drift in any conserved integral

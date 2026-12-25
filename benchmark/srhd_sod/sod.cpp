@@ -1,6 +1,7 @@
 // Run the built-in periodic SRHD tube and record the planar DG solution.
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -33,6 +34,9 @@ using Model = SRHDState<T, D, solver>;
 
 template <int width>
 void runTube() {
+    using Clock = std::chrono::steady_clock;
+    using Seconds = std::chrono::duration<double>;
+    auto const start = Clock::now();
     constexpr int order = problems::kHydro.order;
     static_assert(order == 3 && width % 4 == 0);
     using RK = RungeKutta<double, order>::type;
@@ -51,10 +55,12 @@ void runTube() {
     constexpr double end = 0.125;
     int steps = 0;
     double time = 0;
+    auto const beginAdvance = Clock::now();
     while (time < end) {
         time += grid.advanceHydro(time, end);
         ++steps;
     }
+    auto const endAdvance = Clock::now();
     auto const final = totals();
     double drift = 0;
     for (int f = 0; f < 4; ++f) {
@@ -92,7 +98,10 @@ void runTube() {
     if (!(drift < 1e-10 && time == end && Model<double, 2>::adiabaticIndex() == 5. / 3)) {
         throw std::runtime_error("Invalid conservation, final time or adiabatic index");
     }
-    std::printf("%s N=%d steps=%d drift=%.3e transverse=%.3e\n", label, width, steps, drift, transverse);
+    double const wall = Seconds(Clock::now() - start).count();
+    double const advance = Seconds(endAdvance - beginAdvance).count();
+    std::printf("%s N=%d steps=%d drift=%.3e transverse=%.3e wall_s=%.9f advance_s=%.9f\n",
+        label, width, steps, drift, transverse, wall, advance);
     std::fflush(stdout);
 }
 
