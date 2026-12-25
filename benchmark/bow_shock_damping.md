@@ -194,7 +194,7 @@ for v in coarse guarded damped; do
     git archive "$rev" include benchmark/bow_shock_dg.cpp benchmark/bow_shock_sensor.hpp |
         tar xf - -C "$dir"
     file="$dir/benchmark/bow_shock_dg.cpp"
-    if test "$v" = damped; then cp benchmark/bow_shock_dg.cpp "$file"; fi
+    if test "$v" = damped; then git show 96d47d7:benchmark/bow_shock_dg.cpp > "$file"; fi
     sed -i '/if ((step + 1) % int(std::lround(0.25/d' "$file"
     g++-13 $flags -I"$dir/include" "$file" -o "$dir/bow"
     "$dir/bow" --check-corners

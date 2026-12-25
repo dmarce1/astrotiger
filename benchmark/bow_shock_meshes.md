@@ -5,6 +5,8 @@ changed the early peak on 25³ and **increased** it on 37³ and 49³.
 The differences in shock shape and grid convergence were small. The
 results support using the contraction for the 61³ transient, but give
 no general reason to prefer the coefficient 1/64 on every mesh.
+The [adaptive follow-up](bow_shock_adaptive.md) tests a local pressure
+residual in place of the fixed coefficient.
 
 ![Peak asymmetry ratios and volume-weighted pressure and density differences between adjacent grids](results/bow_shock_meshes.png)
 

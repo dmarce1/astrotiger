@@ -203,8 +203,29 @@ inline bool admissible(State const& u) {
 constexpr int cornerBisections = 36;
 constexpr double cornerIncrement = 1. / (1ULL << cornerBisections);
 
+// Measure a forward Euler residual against the new mean, even on the
+// averaged RK stage. A relative change of 1/32 gives half strength.
+inline double dampingWeight(State const& mean, State const& rhs, double dt) {
+    // Linearize thermal energy in the direction of the stage RHS.
+    // The pressure ratio cancels gamma - 1 for an admissible mean.
+    double const invRho = 1 / mean[3];
+    double thermalRate = rhs[4];
+    for (int d = 0; d < 3; ++d) {
+        double const v = invRho * mean[d];
+        thermalRate -= v * (rhs[d] - 0.5 * v * rhs[3]);
+    }
+    double const z = 32 * (dt * thermalRate) / mean.energyResidual(invRho);
+    if (std::abs(z) > 1) {
+        double const inv = 1 / z;
+        return 1 / (1 + inv * inv);
+    }
+    double const z2 = z * z;
+    return z2 / (1 + z2);
+}
+
 inline int limit(
-    Poly& u, Column const& c, Layer const& l, std::array<int, 3> const& s, bool skipMinmod) {
+    Poly& u, Column const& c, Layer const& l, std::array<int, 3> const& s, bool skipMinmod,
+    State const& rhs, double dt) {
     if (!skipMinmod)
         for (int d = 0; d < 3; ++d) {
             auto const &lo = (&u)[-s[d]][0], &hi = (&u)[s[d]][0];
@@ -241,9 +262,8 @@ inline int limit(
     }
     if (theta == 1)
         return 0;
-    // Add a small amount of damping only where corner limiting is active.
-    // This contraction vanishes at both endpoints and keeps the scale monotone.
-    theta -= (1. / 64) * theta * (1 - theta);
+    // Dampen evolving limited cells, retaining the plain guard at rest.
+    theta -= (1. / 64) * dampingWeight(u[0], rhs, dt) * theta * (1 - theta);
     // Reconstructing scaled slopes rounds differently from the line search.
     // Leave one increment inside the admissible interval.
     theta = std::max(0., theta - cornerIncrement);
@@ -262,13 +282,29 @@ void checkCorners() {
         u[2][5] = 0.75;
         u[3][5] = 1;
         auto const original = u;
-        limit(u, Column{}, Layer{}, {}, true);
-        // At half scale the extra contraction is 1/256 to double precision.
+        State rhs;
+        rhs[4] = sign / 8;
+        limit(u, Column{}, Layer{}, {}, true, rhs, 0.25);
+        // Half damping at half scale removes 1/512.
         // The strict bound and reconstruction cost one increment each.
-        constexpr double scale = 0.5 - 1. / 256 - 2 * cornerIncrement;
+        constexpr double scale = 0.5 - 1. / 512 - 2 * cornerIncrement;
         for (int m = 0; m < 4; ++m)
             if (u[m] != (m == 0 ? 1. : scale) * original[m])
                 throw std::runtime_error("incorrect reflected corner bound");
+
+        u = original;
+        limit(u, Column{}, Layer{}, {}, true, State{}, 0.25);
+        if (u[0] != original[0] || u[3][5] != 0.5 - 2 * cornerIncrement)
+            throw std::runtime_error("damping a stationary cell");
+
+        // A translating constant-pressure contact has no thermal residual.
+        State contact = u[0], rate;
+        contact[0] = sign;
+        rate[3] = 0.25;
+        rate[0] = sign * rate[3];
+        rate[4] = 0.5 * rate[3];
+        if (dampingWeight(contact, rate, 0.25) != 0)
+            throw std::runtime_error("damping a constant-pressure contact");
 
         // Straddle an old 16-bit grid boundary with nearly reflected states.
         double const bound = std::sqrt(1 - bowPressureSwitch(getOptions()));
@@ -278,7 +314,8 @@ void checkCorners() {
         v[0][0] = bound - 0.5 + sign * 0x1p-32;
         v[1][0] = sign;
         auto const mean = v[0];
-        limit(v, Column{}, Layer{}, {}, true);
+        rhs[4] = sign * 0x1p30;
+        limit(v, Column{}, Layer{}, {}, true, rhs, 0.25);
         State const corner = v[0] + sign * v[1];
         if (v[0] != mean || !admissible(corner) ||
             std::abs(bound - corner[0] - 1. / 256) > 0x1p-33)
@@ -289,7 +326,7 @@ void checkCorners() {
         w[0][3] = w[0][4] = w[0][5] = 1;
         w[1][5] = 1 + sign * 0x1p-32;
         double const slope = w[1][5];
-        bool const changed = limit(w, Column{}, Layer{}, {}, true);
+        bool const changed = limit(w, Column{}, Layer{}, {}, true, rhs, 0.25);
         if (changed != (sign > 0) || w[1][5] >= 1 || 1 - w[1][5] > 0x1p-31 ||
             (!changed && w[1][5] != slope))
             throw std::runtime_error("discontinuous corner limiter activation");
@@ -465,7 +502,7 @@ class Solver {
                         int const x = row * w + k;
                         std::array<int, 3> const s{i == 1 || i == n ? 0 : w * w,
                             j == 1 || j == n ? 0 : w, k == 1 || k == n ? 0 : 1};
-                        count += limit(out[x], col[row], layer[k], s, unlimited);
+                        count += limit(out[x], col[row], layer[k], s, unlimited, rhs[x][0], dt);
                     }
                 }
         }
