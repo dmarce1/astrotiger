@@ -36,11 +36,7 @@ struct SodSolver {
                 return std::tie(rhoL_, uL_, pL_);
             }
             if (xi < sTail) {
-                double const u = 2.0 / (gamma_ + 1.0) * (aL + 0.5 * (gamma_ - 1.0) * uL_ + xi);
-                double const a = u - xi;
-                double const rho = rhoL_ * std::pow(a / aL, 2.0 / (gamma_ - 1.0));
-                double const p = pL_ * std::pow(a / aL, 2.0 * gamma_ / (gamma_ - 1.0));
-                return std::tie(rho, u, p);
+                return fan(rhoL_, uL_, pL_, aL, xi, 1);
             }
         } else {
             double const sL = uL_ - shockSpeed(rhoL_, pL_);
@@ -57,11 +53,7 @@ struct SodSolver {
                 return std::tie(rhoR_, uR_, pR_);
             }
             if (xi > sTail) {
-                double const u = 2.0 / (gamma_ + 1.0) * (-aR + 0.5 * (gamma_ - 1.0) * uR_ + xi);
-                double const a = -u + xi;
-                double const rho = rhoR_ * std::pow(a / aR, 2.0 / (gamma_ - 1.0));
-                double const p = pR_ * std::pow(a / aR, 2.0 * gamma_ / (gamma_ - 1.0));
-                return std::tie(rho, u, p);
+                return fan(rhoR_, uR_, pR_, aR, xi, -1);
             }
         } else {
             double const sR = uR_ + shockSpeed(rhoR_, pR_);
@@ -77,6 +69,30 @@ struct SodSolver {
     }
 
 private:
+    std::tuple<double, double, double> fan(
+        double rho, double u, double p, double a, double xi, int side) const {
+        double const du = 2 * ((xi - u) + side * a) / (gamma_ + 1);
+        // The relative sound-speed change can be smaller than one ulp of 1.
+        // Near vacuum the sound speed itself is the better-resolved quantity.
+        double const change = -0.5 * (gamma_ - 1) * side * du / a;
+        double const exponent = 2 / (gamma_ - 1);
+        if (change > -0.5) {
+            double const logDensity = exponent * std::log1p(change);
+            return {rho * std::exp(logDensity), u + du, p * std::exp(gamma_ * logDensity)};
+        }
+        // Measure distance from the zero-sound-speed end of the fan. The
+        // difference of the rounded fluid speed and xi can have the wrong sign.
+        double const vacuumTail = u + side * (2 * a / (gamma_ - 1));
+        double const ratio = (gamma_ - 1) / (gamma_ + 1) *
+            std::max(0., side * (vacuumTail - xi) / a);
+        return {rho * std::pow(ratio, exponent), u + du, p * std::pow(ratio, gamma_ * exponent)};
+    }
+
+    static double logRatio(double p, double reference) {
+        double const ratio = p / reference;
+        return ratio > 0 ? std::log(ratio) : std::log(p) - std::log(reference);
+    }
+
     double soundSpeed(double rho, double p) const {
         return std::sqrt(gamma_ * p / rho);
     }
@@ -98,9 +114,18 @@ private:
             return;
         }
         double const lower = std::min(pL_, pR_);
-        double const denominator = aL * std::pow(lower / pL_, z) + aR * std::pow(lower / pR_, z);
-        if (numerator <= denominator) {
-            pStar_ = lower * std::pow(numerator / denominator, 1 / z);
+        // Only the high-pressure side contributes a nonunit pressure ratio.
+        // Form numerator - denominator directly to retain the O(gamma-1)
+        // difference before raising their ratio to the power 1/z.
+        double const highSound = pL_ > pR_ ? aL : aR;
+        double const lowSound = pL_ > pR_ ? aR : aL;
+        double const logFactor = z * logRatio(lower, std::max(pL_, pR_));
+        double const difference = -0.5 * (gamma_ - 1) * jump - highSound * std::expm1(logFactor);
+        if (difference <= 0) {
+            double const denominator = lowSound + highSound * std::exp(logFactor);
+            pStar_ = lower * (difference > -0.5 * denominator
+                ? std::exp(std::log1p(difference / denominator) / z)
+                : std::pow(numerator / denominator, 1 / z));
             if (pStar_ == 0) {
                 throw std::underflow_error("Nonvacuum Sod pressure underflow");
             }
@@ -153,7 +178,7 @@ private:
             dfdp = sqrtTerm * (1.0 - 0.5 * (p - p0) / (p + B));
         } else {
             double const exponent = (gamma_ - 1.0) / (2.0 * gamma_);
-            f = 2.0 * a0 / (gamma_ - 1.0) * (std::pow(p / p0, exponent) - 1.0);
+            f = 2.0 * a0 / (gamma_ - 1.0) * std::expm1(exponent * logRatio(p, p0));
             dfdp = (1.0 / (rho * a0)) * std::pow(p / p0, exponent - 1.0);
         }
     }
