@@ -251,7 +251,9 @@ shows the costs of scalar surface work, multigrid sweeps and James screening.
 Both stellar drivers also support [experimental tensor Hermite gravity](benchmark/nodal_hermite.md).
 Set `ASTROTIGER_GRAVITY_HERMITE=james1` for reciprocal cubic interpolation.
 This uses one symmetric James solve and conserves energy without a global
-thermal correction. Select `1` for eight differentiated Poisson solves with
+thermal correction. Select [`jet1`, `jet2` or `jet3`](benchmark/nodal_hermite_independent.md)
+for reciprocal, independently solved derivatives using 8, 27 or 64 James
+solves per field evaluation. Select `1` for eight differentiated Poisson solves with
 DG density data or `fv1` for derivatives reconstructed from subcell averages.
 These two variants use ordinary multipole boundaries and require a global
 thermal correction. Replace the final digit by 2 or 3 for higher degrees.

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <span>
 
@@ -96,43 +97,127 @@ struct HermiteTransfer {
         }
     }
 
-    HermiteTransfer(int n, int base, double h, int degree) {
+    // For each channel remove the lower moment of the same parity,
+    // normalize the leading derivative, and match its next even moment
+    // over both passes. See benchmark/nodal_hermite.md for the derivation.
+    struct Moment {
+        double lower, gain, curvature;
+    };
+    static constexpr Moment moments[3][4] = {{{0, 1, 1. / 80}, {0, 40, 17. / 720}},
+        {{0, 1, 13. / 1600}, {0, 800. / 23, 331. / 16560}, {1. / 160, 192000. / 103, 287. / 24720}},
+        {{0, 1, 21. / 3200}, {0, 4800. / 149, 569. / 35760},
+            {43. / 4800, 11520000. / 9061, 1793. / 167280},
+            {21. / 2980, 643680000. / 431, 1279. / 172400}}};
+
+    template <int N>
+    void independent(int n, int base, double h, int channel) {
+        using H = gravity::Hermite<N>;
+        using Line = DgNodal<double, 1, 4, Quadrature::gaussLobatto>;
+        constexpr int left[4] = {-1, 0, 0, 1};
+        auto const [lower, gain0, a0] = moments[N - 1][channel];
+        // A difference of the lower channel adds derivative response without
+        // reintroducing the moment removed by the subtraction.
+        double const beta = channel >= 2 ? lower / 4 : 0;
+        auto const low = moments[N - 1][channel % 2];
+        double const added = beta / low.gain;
+        double const gain = 1 / (1 / gain0 + added);
+        double const a = gain * (a0 / gain0 + added * (low.curvature + lower / 2));
+        double const scale = std::sqrt(gain);
+        constexpr int radius = N == 1 ? 3 : 4;
+        auto const polynomial = [](std::array<double, 5> const &coeff) {
+            std::array<double, 2 * radius + 1> filter{};
+            for (int p = radius; p >= 0; --p) {
+                auto const prev = filter;
+                for (int i = 0; i <= 2 * radius; ++i)
+                    filter[i] = .5 * prev[i] -
+                        .25 * ((i ? prev[i - 1] : 0) + (i == 2 * radius ? 0 : prev[i + 1]));
+                filter[radius] += coeff[p];
+            }
+            return filter;
+        };
+        auto const filter = N == 1 ? polynomial({1, 4 * a, 0, -(1 + 4 * a), 0}) :
+                                     polynomial({1, 4 * a, 0, -(4 + 12 * a), 3 + 8 * a});
+        // -4t(1-t)^2(1+7t/3) with t=(2I-shift-shift^T)/4.
+        auto const correction = polynomial({0, -4, -4. / 3, 44. / 3, -28. / 3});
+        for (int q = 0; q < 4; ++q) {
+            int const l = base + left[q];
+            double const t = .5 + Line::nodes[q] - left[q];
+            for (int d = 0; d <= 1; ++d) {
+                auto &row = d ? slope[q] : value[q];
+                if (l < 0 || l + 1 == n) {
+                    if (channel == 0) {
+                        edge(n, first, l + t, d, 1, row);
+                        edge(n, first, l + t, d + 2, -a, row);
+                    }
+                } else {
+                    auto const w = H::weights(t, 1, d);
+                    for (int end = 0; end < 2; ++end) {
+                        int const center = l + end;
+                        int const index = (N + 1) * end + channel;
+                        double const v =
+                            scale * (w[index] - (channel >= 2 ? lower * w[index - 2] : 0.));
+                        double const delta = channel >= 2 ? scale * beta * w[index - 2] : 0;
+                        if (center < radius || center + radius >= n) {
+                            edge(n, first, center, 0, v, row);
+                            edge(n, first, center, 2, delta - a * v, row);
+                        } else {
+                            for (int j = 0; j <= 2 * radius; ++j)
+                                row[center - radius + j - first] +=
+                                    v * filter[j] + delta * correction[j];
+                        }
+                    }
+                }
+                if (d)
+                    for (double &v : row)
+                        v /= h;
+            }
+        }
+    }
+
+    HermiteTransfer(int n, int base, double h, int degree, int channel = -1) {
         int const radius = degree == 1 ? 3 : 4;
         count = std::min(n, 4 + 2 * radius);
         first = std::clamp(base - 1 - radius, 0, n - count);
+        auto const make = [&]<int N>() {
+            if (channel < 0)
+                prepare<N>(n, base, h);
+            else
+                independent<N>(n, base, h, channel);
+        };
         switch (degree) {
         case 1:
-            prepare<1>(n, base, h);
+            make.template operator()<1>();
             break;
         case 2:
-            prepare<2>(n, base, h);
+            make.template operator()<2>();
             break;
         case 3:
-            prepare<3>(n, base, h);
+            make.template operator()<3>();
             break;
         }
     }
 };
 
-inline gravity::Result reciprocalGravity(std::span<HermiteTransfer const> axis, int n,
-    gravity::Solver &solver, auto const &rho, std::span<double> phi,
-    std::span<std::array<double, 3>> g) {
+using Axis = std::span<HermiteTransfer const>;
+inline gravity::Result solveChannel(Axis xs, Axis ys, Axis zs, int n, gravity::Solver &solver,
+    auto const &rho, std::span<double> phi, std::span<std::array<double, 3>> g) {
     using Line = DgNodal<double, 1, 4, Quadrature::gaussLobatto>;
     auto const &w = Line::weights;
-    auto source = phi.first(std::size_t(n) * n * n);
+    STELLAR_REGION(deposit);
+    auto source = solver.scalarSource();
     std::fill(source.begin(), source.end(), 0.);
-    int const m = axis.front().count;
+    int const m = xs.front().count;
     auto const elements = [&](auto const &visit) {
         std::size_t base = 0;
-        for (auto const &x : axis)
-            for (auto const &y : axis)
-                for (auto const &z : axis) {
+        for (auto const &x : xs)
+            for (auto const &y : ys)
+                for (auto const &z : zs) {
                     visit(base, x, y, z);
                     base += 64;
                 }
     };
     // Scatter B^T W rho / h^3 in three contractions. Reuse each slice
-    // before advancing, keeping the only volume-sized scratch in phi.
+    // before advancing, using the solver RHS for every channel.
     elements([&](std::size_t base, auto const &x, auto const &y, auto const &z) {
         double block[4][4][4];
         for (int a = 0; a < 4; ++a)
@@ -161,15 +246,13 @@ inline gravity::Result reciprocalGravity(std::span<HermiteTransfer const> axis, 
     auto const result = solver.solve(source);
     STELLAR_REGION(gather);
     elements([&](std::size_t base, auto const &x, auto const &y, auto const &z) {
-        std::fill_n(phi.data() + base, 64, 0.);
-        if (!g.empty())
-            std::fill_n(g.data() + base, 64, std::array<double, 3>{});
         for (int i = 0; i < m; ++i) {
             double plane[4][4]{}, dy[4][4]{}, dz[4][4]{};
             for (int j = 0; j < m; ++j) {
                 double line[4]{}, slope[4]{};
+                auto const row = solver.potentialRow(x.first + i, y.first + j);
                 for (int k = 0; k < m; ++k) {
-                    double const f = solver.potential(x.first + i, y.first + j, z.first + k);
+                    double const f = row[z.first + k];
                     for (int c = 0; c < 4; ++c) {
                         line[c] += z.value[c][k] * f;
                         if (!g.empty())
@@ -198,6 +281,28 @@ inline gravity::Result reciprocalGravity(std::span<HermiteTransfer const> axis, 
                     }
         }
     });
+    return result;
+}
+
+inline gravity::Result reciprocalGravity(Axis axis, int side, int n, gravity::Solver &solver,
+    auto const &rho, std::span<double> phi, std::span<std::array<double, 3>> g) {
+    std::fill(phi.begin(), phi.end(), 0.);
+    std::fill(g.begin(), g.end(), std::array<double, 3>{});
+    // Each component can be accumulated immediately. Reuse one scalar
+    // hierarchy, its RHS and its James screening workspace for all solves.
+    gravity::Result result{};
+    auto const update = [](gravity::Convergence &maxima, gravity::Convergence current) {
+        maxima.cycles = std::max(maxima.cycles, current.cycles);
+        maxima.relativeResidual = std::max(maxima.relativeResidual, current.relativeResidual);
+    };
+    for (std::size_t a = 0; a < axis.size(); a += side)
+        for (std::size_t b = 0; b < axis.size(); b += side)
+            for (std::size_t c = 0; c < axis.size(); c += side) {
+                auto const r = solveChannel(axis.subspan(a, side), axis.subspan(b, side),
+                    axis.subspan(c, side), n, solver, rho, phi, g);
+                update(result.final, r.final);
+                update(result.screening, r.screening);
+            }
     return result;
 }
 }    // namespace nodal::detail
