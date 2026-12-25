@@ -13,6 +13,7 @@
 #include "gravity.hpp"
 #include "gravity_density.hpp"
 #include "gravity_hermite.hpp"
+#include "nodal_reciprocal.hpp"
 #include "stellar_profile.hpp"
 
 namespace nodal {
@@ -21,6 +22,7 @@ struct HermiteOptions {
     int degree = 0;    // 0 keeps the symmetric trilinear James solver.
     bool finiteVolume = false;
     int multipoleDegree = 4;
+    bool james = false;    // Adjoint deposition and one symmetric solve.
 };
 
 // Cubic LGL elements in lexicographic order, last index contiguous. Each
@@ -34,6 +36,7 @@ class IsolatedGravity {
     double h_;
     HermiteOptions hermite_;
     gravity::Solver solver_;
+    std::vector<detail::HermiteTransfer> transfer_;
 
     static int width(int side) {
         if (side < 2 || std::size_t(side) > std::vector<double>().max_size() / nodes / side / side)
@@ -207,19 +210,28 @@ public:
       , h_(length / (2 * side))
       , hermite_(hermite)
       , solver_(width_, length * width_ / (2 * side),
-            {.boundary = hermite.degree ? gravity::Boundary::multipole : gravity::Boundary::james,
+            {.boundary = hermite.degree && !hermite.james ? gravity::Boundary::multipole :
+                                                            gravity::Boundary::james,
                 .order = 4,
                 .gravitationalConstant = gravitationalConstant,
                 .degree = hermite.multipoleDegree,
                 .symmetricCycles = cycles,
                 .simdSmoother = simdSmoother,
-                .hermiteDegree = hermite.degree}) {
+                .hermiteDegree = hermite.james ? 0 : hermite.degree}) {
+        if (hermite.james) {
+            if (hermite.finiteVolume || hermite.degree < 1 || hermite.degree > 3)
+                throw std::invalid_argument(
+                    "Reciprocal Hermite requires degree 1..3 and adjoint deposition");
+            transfer_.reserve(side);
+            for (int e = 0; e < side; ++e)
+                transfer_.emplace_back(width_, width_ / 2 - side + 2 * e, h_, hermite.degree);
+        }
         if (cycles <= 0)
             throw std::invalid_argument("Nodal gravity requires fixed symmetric cycles");
     }
 
     bool reciprocal() const {
-        return hermite_.degree == 0;
+        return hermite_.degree == 0 || hermite_.james;
     }
 
     int smootherWidth() const {
@@ -233,6 +245,8 @@ public:
             (!g.empty() && g.size() != phi.size()))
             throw std::invalid_argument("Incorrect nodal field extent");
 
+        if (hermite_.james)
+            return detail::reciprocalGravity(transfer_, width_, solver_, rho, phi, g);
         switch (hermite_.degree) {
         case 1:
             return solveHermite<1>(rho, phi, g);

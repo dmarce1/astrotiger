@@ -335,7 +335,9 @@ void liveStar(Mesh &m) {
                 "live star mass or total energy drift");
             if (expand) {
 #ifdef ASTROTIGER_NODAL_MULTIGRID
-                if (!m.gravity.reciprocal())
+                if (m.gravity.reciprocal())
+                    require(run.stats.peakBindingCorrection == 0, "unexpected thermal correction");
+                else
                     require(run.stats.peakBindingCorrection > 0, "missing Hermite binding work");
 #endif
                 require(metrics.drho > 1.e-5 && metrics.dphi > 1.e-5 && run.stats.limited > 0,

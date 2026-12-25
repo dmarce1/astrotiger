@@ -211,11 +211,13 @@ separate hydro and gravity for each case. The [profile](benchmark/nodal_gravity_
 shows the costs of scalar surface work, multigrid sweeps and James screening.
 
 Both stellar drivers also support [experimental tensor Hermite gravity](benchmark/nodal_hermite.md).
-Set `ASTROTIGER_GRAVITY_HERMITE=1` for eight differentiated Poisson solves with
+Set `ASTROTIGER_GRAVITY_HERMITE=james1` for reciprocal cubic interpolation.
+This uses one symmetric James solve and conserves energy without a global
+thermal correction. Select `1` for eight differentiated Poisson solves with
 DG density data or `fv1` for derivatives reconstructed from subcell averages.
-Degrees two and three are available as well. Hermite uses ordinary multipole
-boundaries and reports the global thermal correction to binding work. The
-default James coupling is unchanged.
+These two variants use ordinary multipole boundaries and require a global
+thermal correction. Replace the final digit by 2 or 3 for higher degrees.
+The default remains trilinear James coupling.
 
 The standalone `--problem=gravity` driver remains static. Set
 `gravity::Options::symmetricCycles` to a positive count for a fixed symmetric

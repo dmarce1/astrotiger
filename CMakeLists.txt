@@ -310,6 +310,9 @@ if(BUILD_TESTING)
     add_test(NAME NodalGravity.StellarBalanceAndEnergy COMMAND nodal_star_checks)
     add_test(NAME NodalGravity.SimdStellarBalanceAndEnergy COMMAND nodal_star_simd_checks)
     set_tests_properties(NodalGravity.SimdStellarBalanceAndEnergy PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(NAME NodalGravity.ReciprocalHermiteBalanceAndEnergy COMMAND nodal_star_simd_checks)
+    set_tests_properties(NodalGravity.ReciprocalHermiteBalanceAndEnergy PROPERTIES
+      ENVIRONMENT "ASTROTIGER_GRAVITY_HERMITE=james1" SKIP_RETURN_CODE 77)
     add_test(NAME NodalGravity.HermiteStellarBalanceAndEnergy COMMAND nodal_star_checks)
     add_test(NAME NodalGravity.SimdHermiteStellarBalanceAndEnergy COMMAND nodal_star_simd_checks)
     set_tests_properties(NodalGravity.HermiteStellarBalanceAndEnergy PROPERTIES

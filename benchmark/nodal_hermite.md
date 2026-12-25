@@ -2,16 +2,62 @@
 
 The scalar and SIMD stellar drivers share this experimental option. Leave
 `ASTROTIGER_GRAVITY_HERMITE` unset or set it to `0` to use the
-[reciprocal James coupling](nodal_gravity.md). Select `1`, `2` or `3` for
+[trilinear James coupling](nodal_gravity.md). Select `james1`, `james2` or
+`james3` for reciprocal Hermite interpolation with a single James solution.
+For independent derivative solves select `1`, `2` or `3` for
 derivatives of the DG polynomial, or `fv1`, `fv2` or `fv3` for reconstruction
 from subcell averages. For example, run the expanding star with
 
 ```sh
 cmake --build build --target nodal_star_multigrid_simd
-ASTROTIGER_GRAVITY_HERMITE=1 ./build/nodal_star_multigrid_simd HLLC 8 kick wb 0.1 0.24 neighbor angular directed
+ASTROTIGER_GRAVITY_HERMITE=james1 ./build/nodal_star_multigrid_simd HLLC 8 kick wb 0.1 0.24 neighbor angular directed
 ```
 
-## Solved and reconstructed fields
+## Reciprocal Hermite transfer
+
+For `nodal::HermiteOptions{.degree = 1, .james = true}`, each center supplies
+the same eight quantities used by a tricubic polynomial. Only the scalar
+potential is solved for. Compute the derivative data by applying linear
+stencils to that mesh field. Degrees two and three work similarly. This
+changes the discrete field from the independently solved case below.
+
+Let $B$ map grid values to DG potentials, including derivative stencils,
+Hermite weights and boundary rows. Let $W$ contain the physical LGL volumes
+and $V=h^3 I$ the grid volumes. Use the following two transfers and the
+[fixed symmetric James solver](nodal_gravity.md) $S$.
+
+$$
+\rho_g=V^{-1}B^T W\rho,\qquad \Phi=B S\rho_g=K\rho.
+$$
+
+Here $VS=S^T V$, so $WK=K^T W$. For any accepted change in density,
+
+$$
+\Delta\left(\tfrac12 \rho^T W\Phi\right)
+=\Delta\rho^T W(\Phi^0+\Phi^1)/2 .
+$$
+
+The existing midpoint mass work accounts for the entire binding energy
+change. The Euler stage skips `balanceBinding` and RK mixing is unchanged.
+Both equilibrium and live evolution use the same operator. Acceleration
+comes from differentiating the interpolation with respect to position.
+
+[The implementation](../include/nodal_reciprocal.hpp) caches one-dimensional
+rows per element position and contracts them one axis at a time in both
+directions. It reuses the nodal output for the deposited source. No
+derivative planes or volume-sized transfer matrices are needed.
+
+The two gravity centers per DG element sample different phases of the LGL
+quadrature. Straight cubic interpolation with unfiltered center values
+produced an alternating error when depositing linear density. The seven-point
+value row $[1,-6,15,44,15,-6,1]/64$ preserves polynomials through degree five
+and removes this alternating mode. At higher degrees the odd derivative
+rows also need a zero alternating first moment. The one-sided closures
+use up to five interior centers and are included in the transpose. They
+preserve reciprocity even at the boundary. The interior linear density
+test applies away from those closures.
+
+## Independent derivative solves
 
 At each gravity center the unknowns are the physical derivatives
 $D^\alpha\Phi$ for $0\leq\alpha_x,\alpha_y,\alpha_z\leq n$.
@@ -66,7 +112,7 @@ in reverse order, so it retains only one hierarchy and one complete ghost
 shell per field. The next solve or workspace request invalidates cell views.
 The reported cycle count and relative residual are maxima over the solves.
 
-## Sources and boundary conditions
+## Sources and boundary conditions for independent solves
 
 * [DG sampling](../include/gravity_density.hpp) evaluates the cubic LGL polynomial
   at reference positions $\pm1/2$ along each axis. These are point samples.
@@ -91,12 +137,17 @@ The reported cycle count and relative residual are maxima over the solves.
   during the run. Check the source extent before interpreting the field
   there. A multipole expansion requires a vacuum margin.
 
-## Energy accounting
+## Why independent solves need a thermal correction
 
 Both stellar drivers use the same field operator for equilibrium recovery
 and live evolution. The interpolated field is shared at coincident traces.
 The differentiated source and Hermite gather do not form a weighted
-transpose pair. Ordinary multipole boundary forcing also breaks reciprocity.
+transpose pair. For example, moving a fixed mass between coincident DG
+traces changes the element used for sampling, even though both traces see
+the same potential. Ordinary multipole forcing adds a second asymmetry.
+Moments determine ghost values without a matching transpose contribution
+from the boundary back to the mass nodes. Tightening the Poisson tolerance
+cannot repair these transfer mismatches.
 
 Let $W$ contain the nodal volumes. After midpoint mass work, the correction
 to **gas** energy required by $E_g=\tfrac12\rho^T W\Phi$ is
@@ -115,6 +166,46 @@ total energy. It measures the size of the correction even when the final
 energy balance is at roundoff. James runs skip this correction.
 
 ## Verification on Sagan
+
+### Reciprocity and smooth-field accuracy
+
+For a direct exchange test, take $8^3$ elements on a unit cube with $G=1$
+and set both sources to zero outside the central $4^3$ elements. For
+zero-based nodal index $i$ in element-major order, let $a_i=2$ on multiples
+of 13 and zero elsewhere. Set $b_i=1/(1+i\bmod19)$ except on multiples
+of 71, where it vanishes. Both sources fit inside the multipole convergence
+radius. Define $P(a,b)=a^T W Kb$. The last two columns give the maximum
+absolute force component error on the separate smooth sphere test below.
+
+| Method | Relative exchange defect $\lvert P(a,b)-P(b,a)\rvert/\lvert P(a,b)\rvert$ | Force, $8^3$ | Force, $16^3$ |
+|---|---:|---:|---:|
+| Trilinear James | 1.02e-16 | 1.08e-2 | 2.77e-3 |
+| DG degree 1 | 1.94e-3 | 5.36e-4 | 3.31e-5 |
+| FV degree 1 | 2.02e-4 | 3.37e-4 | 1.96e-5 |
+| James degree 1 | 2.67e-16 | 7.71e-4 | 5.98e-5 |
+| James degree 2 | 1.84e-17 | 8.41e-4 | 6.02e-5 |
+| James degree 3 | 1.30e-16 | 8.45e-4 | 6.04e-5 |
+
+Here the reciprocal cubic transfer improves the force over trilinear
+interpolation but gives larger errors than the independent derivative
+solves. Increasing the Hermite degree alone gave no force improvement
+on these meshes. The [regressions](../tests/test_nodal_gravity.cpp) also
+check exchange over full boxes, including padded domains, and move mass
+between coincident DG traces.
+
+### Stellar evolution
+
+The [reciprocal runs](results/nodal_hermite_reciprocal_sagan.csv) repeat
+the ten cases below at each degree. All 30 scalar/SIMD pairs matched to
+the printed precision, with zero retries and no binding correction.
+A further $16^3$ degree-one HLLC automatic rotating equilibrium step
+had peak density drift of 1.09e-15 and relative energy error of 8.91e-16.
+
+| Degree | Maximum equilibrium density drift | Relative mass error | Relative total energy error |
+|---:|---:|---:|---:|
+| 1 | 3.11e-15 | 3.04e-16 | 8.74e-16 |
+| 2 | 2.66e-15 | 1.22e-16 | 1.84e-15 |
+| 3 | 3.40e-15 | 1.29e-16 | 2.00e-15 |
 
 The [DG](results/nodal_hermite_dg_sagan.csv) and
 [FV](results/nodal_hermite_fv_sagan.csv) tables compare scalar and SIMD
@@ -144,13 +235,13 @@ $3.37\times10^{-4}$ to $1.96\times10^{-5}$ with FV derivatives.
 This is one refinement interval on a smooth problem. The polynomial
 degree alone gives no convergence guarantee at jumps or free surfaces.
 
-Reproduce the ten paired cases for each degree-one source from the
+Reproduce the ten paired cases for each of the five configurations from the
 repository root with
 
 ```sh
 cmake --build build --target gravity_tests nodal_star_checks nodal_star_simd_checks nodal_star_multigrid nodal_star_multigrid_simd
 ctest --test-dir build -R '^(Gravity|NodalGravity)\.' --output-on-failure
-for source in 1 fv1
+for source in 1 fv1 james1 james2 james3
 do
   ASTROTIGER_GRAVITY_HERMITE=$source python3 benchmark/nodal_gravity_compare.py \
     build/nodal_star_multigrid build/nodal_star_multigrid_simd "hermite_$source.csv"
@@ -158,6 +249,14 @@ done
 ```
 
 ## Prior work
+
+[Hardy et al. (2015)](https://doi.org/10.1021/ct5009075) use paired grid
+transfers and eight-component Hermite data for multilevel electrostatics.
+[Stable and Accurate Filtering Procedures](https://doi.org/10.1007/s10915-019-01116-9)
+discusses removing the alternating mode with high-order differences. The
+choice of rows here accounts for AstroTiger's two-center LGL quadrature.
+The literature search found no direct precedent for this combination with
+James screening.
 
 [Lekien and Marsden (2005)](https://doi.org/10.1002/nme.1296) give the
 64-condition tricubic reconstruction. [McCorquodale and Colella (2011)](https://msp.org/camcos/2011/6-1/camcos-v6-n1-p01-s.pdf)

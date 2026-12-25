@@ -45,7 +45,10 @@ nodal::HermiteOptions hermiteOptions() {
     if ((mode.size() == 1 || (mode.size() == 3 && mode.starts_with("fv"))) && mode.back() >= '1' &&
         mode.back() <= '3')
         return {.degree = mode.back() - '0', .finiteVolume = mode.size() == 3};
-    throw std::invalid_argument("ASTROTIGER_GRAVITY_HERMITE must be 0, 1..3 or fv1..fv3");
+    if (mode.size() == 6 && mode.starts_with("james") && mode.back() >= '1' && mode.back() <= '3')
+        return {.degree = mode.back() - '0', .james = true};
+    throw std::invalid_argument(
+        "ASTROTIGER_GRAVITY_HERMITE must be 0, 1..3, fv1..fv3 or james1..james3");
 }
 
 struct Mesh : IsolatedMesh {
