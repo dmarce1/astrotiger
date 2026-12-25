@@ -60,6 +60,8 @@ namespace {
         {"gresho", 3, kHydro, runHydro, "stationary Gresho vortex", true},
         {"brio_wu", 0.08, kBrioWu, runMHD, "ideal MHD shock tube with outflow boundaries"},
         {"alfven_wave", 1 / std::numbers::sqrt2, kAlfven, runMHD, "oblique circular Alfven wave"},
+        {"alfven_wave_3d", 1 / std::numbers::sqrt3, kAlfven3D, runMHD,
+            "3D oblique circular Alfven wave"},
         {"orszag_tang", 0.5, kOrszagTang, runMHD, "periodic Orszag-Tang MHD vortex"},
         {"radiation_front", 0.15, kSlab, runFront, "periodic M1 streaming front"},
         {"marshak", 1, kSlab, runMarshak, "boundary-driven M1 radiation and stationary material"},
@@ -140,9 +142,20 @@ void run(Options const& options) {
         throw std::invalid_argument(
             "Nonzero grid.omega requires a 3D AMR problem on the unit cube (sod_3d or sedov_3d)");
     }
-    bool const adaptive = volume || options.amr.levels > 0 || options.amr.layout == "octree";
+    bool const adaptive = volume || name == "alfven_wave_3d" || options.amr.levels > 0 ||
+        options.amr.layout == "octree";
     bool const ader = options.hydro.integrator == "ader";
-    if (adaptive && options.run.mode == "srhd") {
+    if (isMHD(name)) {
+        if (adaptive && options.grid.boxLength != 1) {
+            throw std::invalid_argument("Patch MHD examples require a unit domain");
+        }
+        if (ader || options.amr.subcycle) {
+            throw std::invalid_argument("MHD requires synchronized Runge-Kutta integration");
+        }
+        if (adaptive && name == "brio_wu") {
+            throw std::invalid_argument("MHD AMR requires a periodic 2D or 3D problem");
+        }
+    } else if (adaptive && options.run.mode == "srhd") {
         if (name != "sod" || options.hydro.eos != "ideal" || ader || options.amr.layout != "patch") {
             throw std::invalid_argument("SRHD AMR requires periodic Sod, patch layout and RK");
         }
