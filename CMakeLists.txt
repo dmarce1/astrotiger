@@ -69,6 +69,9 @@ set(astrotiger_src
   src/hydro_run.cpp
   src/gravity_run.cpp
   src/radiation_run.cpp
+  src/ensman.cpp
+  src/periodic_radiation.cpp
+  src/marshak_m2.cpp
   src/m2_closure.cpp
   src/m2_transport.cpp
   src/gaussian_pulse.cpp
@@ -336,6 +339,23 @@ if(BUILD_TESTING)
   add_test(NAME Problems.SrhdRestart COMMAND ${CMAKE_COMMAND}
     -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_srhd.cmake)
   set_tests_properties(Problems.SrhdRestart PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  add_test(NAME Problems.RadiationCampaign COMMAND ${CMAKE_COMMAND}
+    -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_radiation_campaign.cmake)
+  set_tests_properties(Problems.RadiationCampaign PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  foreach(method m1 m2)
+    problem_test(gaussian_diffusion_${method} --run.problem=gaussian_diffusion_${method}
+      --grid.cellsPerAxis=8 --radiation.clightRsla=2)
+    # Reach the radiation-dominated phase where the material heat is small.
+    problem_test(radiating_blast_${method} --run.problem=radiating_blast_${method}
+      --grid.cellsPerAxis=16)
+    problem_test(marshak_${method} --run.problem=marshak_${method})
+    set_tests_properties(Problems.marshak_${method} PROPERTIES PASS_REGULAR_EXPRESSION
+      "material_left=3[.][0-9]+ material_right=1e-12")
+  endforeach()
+  problem_test(HeatingAlias --run.problem=ensman-heating --run.finalTime=6000)
+  set_tests_properties(Problems.HeatingAlias PROPERTIES PASS_REGULAR_EXPRESSION "problem=ensman_heating_m1")
+  problem_test(InvalidCampaign --run.problem=subcritical_shock_m2 --grid.order=2)
+  set_tests_properties(Problems.InvalidCampaign PROPERTIES WILL_FAIL TRUE)
   problem_test(Front --run.problem=radiation-front)
   problem_test(GaussianM1 --run.problem=gaussian_pulse_m1 --run.finalTime=1)
   problem_test(GaussianM2 --run.problem=gaussian_pulse_m2 --radiation.clightRsla=2
@@ -410,6 +430,10 @@ if(BUILD_TESTING)
     tests/test_srhd.cpp
     tests/test_gaussian_pulse.cpp
     tests/test_radiation_problems.cpp
+    tests/test_ensman.cpp
+    tests/test_periodic_radiation.cpp
+    tests/test_marshak_m2.cpp
+    src/periodic_radiation.cpp
     tests/test_m2_closure.cpp
     tests/test_dg_m2.cpp
     tests/test_m2_exchange.cpp

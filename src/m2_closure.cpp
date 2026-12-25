@@ -235,14 +235,14 @@ namespace {
 
     // Monreal & Frank eq. (30), with the fixed Gauss rule and the same
     // convex dual and positive line search as the full angular inversion.
-    double slabThird(double const f, double const p) {
+    double slabThird(double const f, double const p, Slab* multipliers = nullptr) {
         if (std::abs(p - f * f) <= kRoundoff) {
             return f * f * f;    // One direction cosine, eq. (21).
         }
         if (!(p > f * f && p > sqr(Rule::nodes[n / 2]) && p < sqr(Rule::nodes.back()))) {
             throw std::domain_error("Unresolved M2 slab moments on the polar grid");
         }
-        if (f == 0) {
+        if (f == 0 && !multipliers) {
             return 0;
         }
         Slab alpha{1, 0, 0};
@@ -275,6 +275,9 @@ namespace {
             if (std::abs(fit.residual[0]) <= 3e-13 &&
                 std::abs(fit.residual[1]) <= 3e-13 * std::abs(f) &&
                 std::abs(fit.residual[2]) <= 3e-13) {
+                if (multipliers) {
+                    *multipliers = alpha;
+                }
                 return fit.third;
             }
             step = fit.residual;
@@ -415,6 +418,52 @@ ThirdMoment closeM2Slab(M2 const& u) {
                 result.q[index++] = q((i + 2) % 3, (j + 2) % 3, (k + 2) % 3);
             }
         }
+    }
+    return result;
+}
+
+std::array<double, 3> outgoingM2Slab(
+    double const energy, double const flux, double const pressure, int const outward) {
+    if (outward != -1 && outward != 1) {
+        throw std::invalid_argument("M2 slab normal must be -1 or 1");
+    }
+    if (energy == 0 && flux == 0 && pressure == 0) {
+        return {};
+    }
+    if (!(energy > 0 && std::isfinite(energy) && std::abs(flux) <= energy &&
+            pressure >= 0 && pressure <= energy)) {
+        throw std::domain_error("Invalid M2 slab boundary moments");
+    }
+    double const f = flux / energy, p = pressure / energy;
+    if (1 - p <= kRoundoff) {
+        double const ray = 0.5 * (energy + outward * flux);
+        return {outward * ray, ray, outward * ray};
+    }
+    if (std::abs(p - f * f) <= kRoundoff) {
+        return outward * f > 0 ? Slab{flux, pressure, pressure * f} : Slab{};
+    }
+    if (f == 0 && std::abs(p - 1.0 / 3) <= kRoundoff) {
+        return {outward * energy / 4, energy / 6, outward * energy / 8};
+    }
+
+    Slab alpha{};
+    slabThird(f, p, &alpha);
+    // Map the whole Gauss rule to the outgoing half to integrate mu^j I(mu)
+    // without introducing a discontinuity at zero into the quadrature.
+    Slab result{};
+    for (int i = 0; i < n; ++i) {
+        double const mu = outward * 0.5 * (1 + Rule::nodes[i]);
+        double const z = alpha[0] + mu * (alpha[1] + mu * alpha[2]);
+        if (!(z > 0)) {
+            throw std::domain_error("Unresolved M2 slab boundary intensity");
+        }
+        double const h = 0.25 * Rule::weights[i] * mu / sqr(sqr(z));
+        result[0] += h;
+        result[1] += mu * h;
+        result[2] += mu * mu * h;
+    }
+    for (auto& moment : result) {
+        moment *= energy;
     }
     return result;
 }
