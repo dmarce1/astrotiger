@@ -56,27 +56,98 @@ def regression():
     write("regression", sorted(rows, key=lambda r: r["test"]))
 
 
+def contact_cost():
+    """Evaluate piecewise log-time ratios at all their breakpoints."""
+    source = archive.parent / "srhd_sod" / "results"
+    runs = read(source / "timings.csv")
+    costs = {}
+    for entry in read(source / "errors.csv"):
+        key = (entry["solver"], entry["width"])
+        times = [float(r["wall_s"]) for r in runs if (r["solver"], r["width"]) == key]
+        assert len(times) == 5
+        costs[key] = (entry, statistics.median(times))
+    table = []
+    for field in ("rho_L1", "vx_L1", "p_L1"):
+        series = {}
+        for solver in ("hll", "hllc"):
+            pts = sorted((float(r[field]), t) for (name, _), (r, t) in costs.items()
+                         if name == solver)
+            assert len(pts) == 3
+            series[solver] = np.array(pts).T
+        lo = max(s[0, 0] for s in series.values())
+        hi = min(s[0, -1] for s in series.values())
+        targets = {x for s in series.values() for x in s[0] if lo <= x <= hi}
+        assert len(targets) == 4 and lo <= 0.01 <= hi
+        for x in sorted(targets | {0.01}):
+            seconds = {name: math.exp(np.interp(math.log(x), np.log(e), np.log(t)))
+                       for name, (e, t) in series.items()}
+            table.append(dict(field=field, target=x, hll_s=seconds["hll"], hllc_s=seconds["hllc"],
+                              change_pct=100 * (seconds["hllc"] / seconds["hll"] - 1)))
+    write("equal_error", table)
+    eos = archive.parent / "helmholtz_comparison" / "results"
+    cases = read(eos / "summary.csv")
+    assert len(cases) == 4 and all(r["retries"] == "0" for r in cases)
+    write("helmholtz_runs", cases)
+    write("helmholtz_sod", read(eos / "sod_errors.csv"))
+
+
 def archived():
-    field = read(archive / "nodal_hermite_fields.csv")
-    times = read(archive / "nodal_hermite_solve_sagan.csv")
-    pairs = read(archive / "nodal_hermite_independent.csv")
-    assert len(pairs) == 132 and not any(int(row["retries"]) for row in pairs)
+    contact_cost()
+    field = read(archive / "nodal_hermite_projection_fields.csv")
+    times = read(archive / "nodal_hermite_projection_solve.csv")
+    pairs = read(archive / "nodal_hermite_projection.csv")
+    assert len(pairs) == 132 and all(int(r[k]) == 0 for r in pairs
+                                    for k in ("retries", "fallbacks", "shortfalls"))
     for f in ("peak_energy_balance", "peak_mass_balance", "peak_drho"):
         selected = [r for r in pairs if f != "peak_drho" or r["initial"] in ("discrete", "spin")]
         print(f, max(float(r[f]) for r in selected))
     rows = []
     for n in range(1, 4):
         row = {"degree": n, "channels": (n + 1)**3}
-        for method in ("james", "jet"):
-            entry, = [r for r in field if r["method"] == method + str(n) and r["M"] == "32"]
-            row[method + "_force_max_32"] = entry["max_force"]
-            sec = [float(r["gravity_s"]) for r in times if
-                   r["M"] == "16" and r["method"] == method and int(r["degree"]) == n]
-            assert len(sec) == 6
+        for method in ("old", "new"):
+            entry, = [r for r in field if r["method"] == "jet" + str(n) and
+                      r["M"] == "32" and r["projection"] == method]
+            for metric in ("max_force", "rms_force", "max_phi"):
+                row[method + "_" + metric + "_32"] = entry[metric]
+            sec = [float(r["gravity_s"]) for r in times if r["M"] == "16" and
+                   r["projection"] == method and r["method"] == "jet" and int(r["degree"]) == n]
+            assert len(sec) == 12
             row[method + "_ms_16"] = statistics.median(sec) * 1000
-        row["ratio_16"] = row["jet_ms_16"] / row["james_ms_16"]
+        row["ratio_16"] = row["new_ms_16"] / row["old_ms_16"]
         rows.append(row)
     write("hermite", rows)
+    bow = read(archive / "bow_shock_adaptive.csv")
+    rows = []
+    for n in (25, 37, 49, 61):
+        for end in ((16, 32, 40) if n == 49 else (16, 32)):
+            sample = {"n": n, "start": {16: 7, 32: 16, 40: 32}[end], "end": end}
+            for solver in ("guarded", "damped", "adaptive"):
+                entry, = [r for r in bow if int(r["n"]) == n and int(r["end"]) == end
+                          and r["solver"] == solver]
+                sample[solver] = entry["peak"]
+            rows.append(sample)
+    write("bow", rows)
+    second = read(archive / "bow_shock_adaptive_seed.csv")
+    other = read(archive / "bow_shock_adaptive_49.csv")
+    sensitivities = []
+    for seed in (12345, 12346, 12347, 12348):
+        records = {12345: bow, 12346: second}.get(seed, other)
+        selected = {r["solver"]: float(r["peak"]) for r in records if
+                    int(r.get("seed", seed)) == seed and r.get("n", "49") == "49"
+                    and r.get("end", "16") == "16"}
+        g, a = selected["guarded"], selected["adaptive"]
+        sensitivities.append(dict(seed=seed, guarded=g, adaptive=a, change_pct=100*(a/g - 1)))
+    write("bow_seeds", sensitivities)
+    write("bow_resolution", [r for r in read(archive / "bow_shock_adaptive_l1.csv")
+                             if r["first"] == r["second"] == "adaptive" and r["end"] == "32"])
+    profiles = read(archive.parent / "ensman_convergence" / "comparison.csv")
+    subset = [r for r in profiles if r["series"] == "fixed" and r["pair"] in ("M1-M3", "M2-M3")
+              and (r["region"], r["field"]) in (("outside", "f"), ("surface", "Trad"))]
+    assert len(subset) == 32 and all(r["common_shells"] == "80" for r in subset)
+    write("ensman", subset)
+    fluxes = read(archive.parent / "ensman_convergence" / "flux.csv")
+    write("ensman_flux", [r for r in fluxes if r["pair"] == "M1-M3" and r["field"] == "f"
+                          and r["region"] == "outside" and r["shells"] == "640"])
     history = read(archive / "bow_shock_damping_history.csv")
     replay = read(archive / "bow_shock_damping_replay.csv")
     for dataset, name, columns in [
@@ -104,15 +175,32 @@ def physics():
              for p in test.iter("property")]
     assert len(beams) == 6
     write("beams", beams)
-    rows = [dict(**case, **model, **result) for case, model, result in zip(
-        diagnostics("targets.log", "problem="), diagnostics("targets.log", "mode=mhd"),
-        diagnostics("targets.log", "steps="), strict=True)]
-    assert len(rows) == 3
+    rows = []
+    for path, solver in [("targets.log", "hlld"), ("mhd_hll.log", "hll")]:
+        for case, model, result in zip(diagnostics(path, "problem="), diagnostics(path, "mode=mhd"),
+                                       diagnostics(path, "steps="), strict=True):
+            assert model["solver"] == solver
+            rows.append(dict(**case, **model, **result))
+    assert len(rows) == 6
     write("mhd", rows)
     errors = re.search(r"Alfven mean L1 errors at 8, 16, 32: (.+)",
                        (work / "targets.log").read_text()).group(1).split()
-    write("alfven", [dict(width=n, mean_l1=e)
-                     for n, e in zip((8, 16, 32), errors, strict=True)])
+    wave = read(work / "alfven.csv")
+    assert [(r["solver"], int(r["width"])) for r in wave] == [
+        (s, n) for s in ("hll", "hlld") for n in (8, 16, 32)]
+    for row, expected in zip(wave[3:], errors, strict=True):
+        assert math.isclose(float(row["mean_l1"]), float(expected), rel_tol=1.e-8)
+    write("alfven", wave)
+    thermal = []
+    for state, end in (("heating", 160000), ("cooling", 980000)):
+        for rank in range(1, 4):
+            path = f"ensman/{state}_m{rank}_80_standard/console.log"
+            case, = diagnostics(path, "problem=")
+            result, = diagnostics(path, "steps=")
+            assert case["problem"] == f"ensman_{state}_m{rank}" and float(case["final_time"]) == end
+            assert case["width"] == "80" and case["order"] == "1"
+            thermal.append(dict(**case, **result))
+    write("thermal", thermal)
 
 
 def exchange():

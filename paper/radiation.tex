@@ -107,10 +107,21 @@ Order one takes an explicit transport step followed by backward Euler \citep{ars
 At orders two through four, ARK2 \citep{giraldo}, ARK3 and ARK4 \citep{kennedy} require two, three and five nonzero diagonal solves per point and step, respectively.
 The first stage evaluates the local rate directly. Subsequent stages solve at the Lobatto points. Projection gives the same modal exchange increments with opposite weighted signs in gas and radiation.
 The recovered thermal energy is tracked separately from the change in bulk kinetic energy.
+For $\M{2}$ and $\M{3}$ a stiff diagonal stage with $L\Rhat\,a_{ii}\Delta t\max(\chi,\kappa)>1$ recovers the radiation source as
+$(\vect U_{r,i}-\vect U_{r,\mathrm{pred}})/(a_{ii}\Delta t)$.
+Here the predictor includes all earlier stages. This difference avoids multiplying the residual of the implicit solve by a large collision frequency.
+The nonstiff path evaluates the source directly.
 
 The three-dimensional manufactured problem evolves Euler gas and $\M{1}$ transport together.
 The \code{radiation_m2} and \code{radiation_m3} slab drivers allow orders one through four, evolve momentum and energy locally, and hold density fixed without gas transport.
 Their \code{radiation_m1} counterpart is first order.
 A separate finite-volume suite has ten cases per moment rank, including wall shocks and a radiating blast with moving gas.
 The two wall shocks and the blast use HLLC for gas advection. The thermal spheres keep the material stationary.
-A comparison of those shock profiles would test a different discretization from the high-order slab calculations.
+
+\runin{A vacuum boundary}
+The heating and cooling spheres adapt the tests of \citet{ensman}.
+At the outer radius $2.5\times10^{14}$~cm the code integrates the outgoing hemisphere of the reconstructed intensity for each flux moment and sets the incident intensity to zero.
+Positive net outward flux alone would allow a compensating inward beam.
+For example, a nonnegative outgoing distribution satisfies $P_{rr}\leq H_r$ since $\mu^2\leq\mu$ for $0\leq\mu\leq1$.
+This bound applies to the face distribution. The last cell averages radiation from both directions.
+The separate blast calculation extrapolates at the boundary.

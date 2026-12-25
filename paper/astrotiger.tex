@@ -15,9 +15,9 @@
 \definecolor{muted}{HTML}{456073}
 \usepackage[linkcolor=teal,urlcolor=teal,citecolor=teal,colorlinks=true,bookmarksnumbered=true,
  pdftitle={AstroTiger: Discontinuous Galerkin methods for gas dynamics, radiation and gravity},
- pdfsubject={Numerical methods and verification of revision 9376b8c}]{hyperref}
+ pdfsubject={Numerical methods and verification of revision ceb84b6}]{hyperref}
 \usepackage{bookmark}
-\newcommand{\rev}{\texttt{9376b8c}}
+\newcommand{\rev}{\texttt{ceb84b6}}
 \newcommand{\code}[1]{\texttt{\detokenize{#1}}}
 \newcommand{\vect}[1]{\boldsymbol{#1}}
 \newcommand{\pder}{\partial}
@@ -74,17 +74,13 @@
 A hydrodynamic solver can conserve mass at a shock while smearing the contact behind it.
 A radiation update can conserve energy while producing moments that no nonnegative intensity can realize.
 A Poisson solve can converge to a small residual and still exchange the wrong amount of energy with the fluid.
-These examples motivate three separate questions for AstroTiger.
-Which quantities does a discrete update conserve?
-Which states can the next update accept?
-And how accurately does the computed solution reproduce a known flow or field?
+We therefore test conservation, admissibility and accuracy separately.
 
-AstroTiger is a C++23 collection of Cartesian solvers that exposes these questions through a catalog of initial and boundary value problems.
-Its main transport discretization uses modal discontinuous Galerkin (DG) polynomials.
-Different choices of state, numerical flux, boundary condition and time integrator share the same projection, face and update operators.
-A second, experimental discretization evolves nodal values and supports self-gravitating stellar calculations.
+AstroTiger is a C++23 collection of Cartesian solvers.
+Its modal discontinuous Galerkin (DG) discretization shares projection, face and update operators across choices of state, flux, boundary condition and time integrator.
+An experimental nodal discretization supports self-gravitating stellar calculations.
 Table~\ref{tab:scope} separates the available combinations.
-In particular, selecting a higher angular moment rank and selecting a higher spatial degree change different parts of the calculation.
+Angular moment rank determines how many moments evolve independently. Spatial degree determines how each varies within a cell.
 
 \begin{table}[htbp]
 \caption{Configurations exercised in this study. The order $s$ of a modal calculation denotes polynomial degree $s-1$. The physical dimension of a problem can be smaller than the number of velocity or angular components.}\label{tab:scope}
@@ -165,7 +161,10 @@ The traversal keeps face strips for the next neighbour and the periodic wrap, so
 HPX initializes the application and registers component actions, while the problem registry dispatches a selected driver.
 The measurements here use uniform meshes on one host. They do not measure distributed refinement or GPU throughput.
 Silo snapshots expose modal coefficients individually. Hydro and magnetic checkpoints store HDF5 datasets indexed by mode and cell, plus mesh, basis, time and cycle metadata.
-Restart checks shapes, data types and finite coefficients. The caller must repeat the problem selection and any desired nondefault flux choice.
+A checkpoint writer creates a temporary file exclusively and renames it after all datasets close.
+A failed write removes only its own partial file. Restart checks shapes, data types and finite coefficients.
+Before advancing, the reader also checks the requested end time, cycle range and the hydro nodes used in the first step estimate.
+The caller must repeat the problem selection and any desired nondefault flux choice.
 
 \input{fluids}
 \input{radiation}
@@ -173,6 +172,7 @@ Restart checks shapes, data types and finite coefficients. The caller must repea
 \input{verification}
 \input{discussion}
 \FloatBarrier
+\clearpage
 \bibliographystyle{unsrtnat}
 \begingroup
 \small

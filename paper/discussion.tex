@@ -1,65 +1,145 @@
 \FloatBarrier
-\section{Two controlled experiments from the development archive}\label{sec:archived}
-The following experiments use archived runs with explicitly identified source versions.
-They probe the cost of enforcing a particular gravity transfer and the sensitivity of a shock to a local limiter.
-The analysis reads the archived numerical records directly.
+\section{Controlled comparisons from the development archive}\label{sec:archived}
+The preceding tests expose differences between fluxes and verify two limiting angular distributions.
+The development archive lets us isolate several of these effects using controls that require a modified driver or a second code revision.
+We identify the source of each comparison separately.
 
-\subsection{Separate Hermite solves}
-Both gravity transfers in equation~\eqref{eq:hermite} can satisfy reciprocity.
-Their force errors differ because the assembled field operators differ.
-Table~\ref{tab:transfer} compares the same Hermite derivative degree $n$ using one solve or $(n+1)^3$ independent channels.
-For $n=1$, independent solves reduced the maximum force error by 3.8\% at $32^3$ elements.
-For $n=2,3$ they increased it by about 37\%.
-The near-proportional growth in median evaluation time with the number of channels favours the single solve when the requested output is just potential and force on comparable meshes.
+\subsection{The cost of resolving a contact}
+The relativistic study at \texttt{f83bd51} timed five alternating pairs per mesh on one pinned Sagan CPU.
+At fixed resolution the HLLC median wall time exceeded HLL by 3.2--5.3\%.
+To estimate cost at equal error, interpolate linearly in log time versus log error between adjacent meshes, restricting each field to the overlap between the two solvers.
+At a target density $L^1$ error of 0.010, the estimates are 7.05~s for HLLC and 8.52~s for HLL.
+Over the common range HLLC saved 16.9--18.8\% in density, whereas it cost 6.5--9.1\% more in velocity and 8.0--9.6\% more in pressure.
+These are interpolations for one field at a time. A calculation constrained by pressure accuracy would favour the other solver.
+
+\runin{Carbon equation of state}
+A separate experiment used \texttt{09669ab} with Helmholtz \texttt{c5ada4f}, a measurement patch for the HLL control and $64^2$ cells.
+An independent Riemann solution integrated the isentropic rarefaction and matched it to the shock at equal pressure and velocity \citep{chen}.
+HLLC narrowed the 10--90\% Sod contact from 3.50 to 3.12 cells, reducing mean absolute density error by 1.8\% and increasing pressure error by 9.6\%.
+This test recovers pressure from cell-averaged conserved fields, unlike the pointwise relativistic comparison.
+No fallback occurred in 13,664,256 Sod face evaluations.
+In the Sedov blast, an invalid intermediate pressure triggered HLL at 8,216 of 93,683,712 points (0.00877\%). Neither calculation required a step retry.
+
+\subsection{Separating angular rank from radial resolution}\label{sec:thermal}
+For a baseline we reran the unmodified heating and cooling problems with \rev{} for each rank, using 80 radial shells at the physical speed of light.
+After $1.6\times10^5$~s of heating, $f=H_r/E_r$ in the outermost cell was 0.897, 0.753 and 0.749 for $\M{1}$, $\M{2}$ and $\M{3}$.
+After $9.8\times10^5$~s in the separate cooling test the corresponding values were 0.891, 0.753 and 0.751.
+All six energy budgets, including the source and boundary transport, closed to within $\pow{1.1}{-12}$ of the larger of the initial and final energies.
+
+Refining this setup changes two things at once. The first shell contains the entire source, so its physical radius shrinks with the shell width.
+Moreover, $\M{1}$ uses HLL and the two higher ranks use local Lax--Friedrichs fluxes.
+A 62-run archive based on \texttt{81d0eba} includes controls for both effects.
+The experimental driver fixes the source radius at $3.125\times10^{12}$~cm, distributes the heating luminosity of $10^{38}$~erg\,s$^{-1}$ uniformly over the core, and uses the same unit-speed Lax--Friedrichs flux and thick-cell jump prescription for all three ranks.
+The core also enters the cooling initial condition. Its power is zero during cooling.
+
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{figures/ensman.pdf}
+\caption{Cooling sphere with a fixed core and matched numerical fluxes. Solid lines compare two ranks at the indicated resolution. The dashed curve sums the separate RMS changes of $\M{1}$ and $\M{3}$ since the previous mesh. Shell volumes weight each RMS. Left, reduced flux at $r=(2.125$--$2.5)\times10^{14}$~cm. Right, radiation temperature at $r=(1.875$--$2.125)\times10^{14}$~cm on a logarithmic ordinate.}\label{fig:thermal}
+\end{figure}
+
+For each mesh, we first average conserved fields by volume onto 80 common shells, then form $f$ and $T_r=(E_r/a_r)^{1/4}$, where $a_r$ is the radiation constant.
+At 640 shells the outer $\M{1}$--$\M{3}$ RMS difference in $f$ is 0.11370 for heating and 0.11374 for cooling.
+For $\M{2}$--$\M{3}$ the differences are 0.00891 and 0.00895.
+Matching the fluxes retains 86.7\% of the $\M{1}$--$\M{3}$ difference in both problems relative to using HLL for $\M{1}$ with the same core.
+That ratio measures sensitivity to the flux choice. Closure, realizability and flux errors can interact.
+
+The cooling calculation shows why this distinction matters (Fig.~\ref{fig:thermal}).
+The outer reduced-flux difference for $\M{1}$--$\M{3}$ is four times the sum of the last two individual mesh changes.
+At the surface the temperature difference is 46.8~K, compared with a sum of 205.7~K.
+The first discrepancy persists over these meshes, while the surface temperature separation remains unresolved.
+An independent transport solution would be needed to rank the models by accuracy.
+\FloatBarrier
+
+\subsection{Matching the Hermite projection}
+The previous independent transfer at \texttt{87f6fe9} and the revised one recorded in \texttt{2fac310} both satisfy the adjoint construction in equation~\eqref{eq:hermite}.
+The measured builds differ in their transfer header. The revised filters reduce the largest force error on all nine combinations of $n=1,2,3$ and $8^3,16^3,32^3$ elements.
+On the finest mesh, degree two gives the smallest revised peak and RMS force errors (Table~\ref{tab:transfer}).
+The RMS force error changes by $+22.8\%$, $-2.5\%$ and $+1.1\%$ in degree order, and all three peak potential errors increase.
+The first-derivative filter has a free coefficient set to 12 using this sphere. Independent sources are needed to test how well that choice generalizes.
 
 \begin{table}[htbp]
-\caption{Archived gravity study at \texttt{a642e4a}. Force columns give the maximum absolute component error at all nodal points on $32^3$ elements for $\rho=[1-r^2]_+^4$ in a cube of side 3 with $4\pi G=1$. Times are for $16^3$ elements on Sagan. Each pair used six alternating measurements after warmup on one pinned CPU. Ratios use unrounded medians.}\label{tab:transfer}
+\caption{Independent Hermite projection on Sagan. Maximum absolute force component error at the nodes of $32^3$ elements for $\rho=[1-r^2]_+^4$ in a cube of side 3 with $4\pi G=1$. Times give the median of 12 field evaluations per entry at $16^3$ on one pinned CPU. The run order was old, new, new, old. Ratios divide new by old.}\label{tab:transfer}
 \centering\small
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}rrccrrr@{}}
 \toprule
 & & \multicolumn{2}{c}{\lab{Maximum force error}} & \multicolumn{2}{c}{\lab{Time (ms)}} & \\
 \cmidrule(lr){3-4}\cmidrule(lr){5-6}
-$n$ & \lab{Channels} & Single & Independent & Single & Independent & \lab{Ratio}\\
+$n$ & \lab{Channels} & Old & New & Old & New & \lab{Ratio}\\
 \midrule
-1 & 8  & $\pow{2.436}{-6}$ & $\pow{2.345}{-6}$ & 52.83 & 424.52 & 8.04\\
-2 & 27 & $\pow{2.431}{-6}$ & $\pow{3.318}{-6}$ & 63.30 & 1690.68 & 26.71\\
-3 & 64 & $\pow{2.431}{-6}$ & $\pow{3.325}{-6}$ & 63.11 & 4045.02 & 64.10\\
+1 & 8  & $\pow{2.345}{-6}$ & $\pow{2.178}{-6}$ & 423.75 & 764.45 & 1.804\\
+2 & 27 & $\pow{3.318}{-6}$ & $\pow{2.001}{-6}$ & 1691.90 & 2578.94 & 1.524\\
+3 & 64 & $\pow{3.325}{-6}$ & $\pow{2.335}{-6}$ & 4022.32 & 6074.13 & 1.510\\
 \bottomrule
 \end{tabular*}
 \end{table}
 
-The companion stellar study includes 66 pairs of scalar and SIMD runs with both local Lax--Friedrichs and HLLC subcell fluxes.
-Each pair used the same field algorithm.
-The archive records 60 pairs on MrCharlie ($8^3$ elements, 0.1 dynamical times) and six rotating pairs on Sagan ($16^3$ elements, 0.01 dynamical times).
-Across all 132 runs the largest relative mass and energy balance errors, including boundary exchange, were $\pow{4.31}{-16}$ and $\pow{3.18}{-15}$.
-The largest absolute density drift in the stationary and rotating equilibria was $\pow{3.44}{-15}$.
+The companion study on Sagan compares scalar and SIMD stellar evolutions for both projections.
+It includes 60 pairs on $8^3$ elements to $t=0.1$ and six rotating pairs on $16^3$ to $t=0.01$.
+Across all 132 runs the largest relative mass and energy balance errors, including boundary exchange, were $\pow{5.72}{-16}$ and $\pow{1.75}{-15}$.
+The largest absolute density drift in the stationary and rotating equilibria was $\pow{4.11}{-15}$.
 These short runs test discrete balance. They cannot establish stability over many orbits.
 
 \subsection{A shock transient and the history of a slope limiter}
-A separate body-fitted benchmark follows a Mach 20 flow around a sphere on $61^3$ cells.
-It uses piecewise-linear DG, a two-stage second-order time integrator, $\gamma=5/3$, a step of $1/244$ flow times and density perturbations of amplitude $10^{-6}$.
+A separate body-fitted benchmark follows Mach 20 flow around a sphere on $N^3$ cells.
+It uses piecewise-linear DG, a two-stage second-order time integrator, $\gamma=5/3$, a step of $1/(4N)$ flow times and density perturbations of amplitude $10^{-6}$.
 Only cells with inadmissible corners after minmod limiting receive the extra damping.
-For each failing corner, 36 bisections estimate the largest admissible slope scale. Taking $\theta$ to be the minimum of these estimates, the damped multiplier is
+For each failing corner, 36 bisections estimate the largest admissible slope scale. Let $\theta$ be the minimum of these estimates.
+
+The adaptive rule measures local thermal change over a step.
+With $e=E_g-|\vect m|^2/(2\rho)$ and $\vect v=\vect m/\rho$, define
 \begin{equation}
- \max\left(0,\theta-\frac{\theta(1-\theta)}{64}-2^{-36}\right).
+ z=\frac{32\Delta t}{e}\left(\dot E_g-\vect v\cdot\dot{\vect m}+\half|\vect v|^2\dot\rho\right),
+ \qquad w=\frac{z^2}{1+z^2},\qquad
+ \theta_{\rm use}=\max\!\left(0,\theta-w\frac{\theta(1-\theta)}{64}-2^{-36}\right).
 \end{equation}
-The guarded control omits the middle term. The factor $1/64$ is empirical and belongs to this benchmark.
+The rates come from the input to each stage after mass inversion. The velocity and thermal energy use the updated mean.
+Both stages use the full $\Delta t$, including the averaged second stage.
+The weight is one half for a fractional thermal change of $1/32$. This scale and the factor $1/64$ are empirical.
+The guarded and fixed controls set $w=0$ and $1$, respectively.
 
 For each cell mean $\rho_i$ in the $15^\circ$ nose cone out to 1.35 sphere radii, let $\rho_{i'}$ and $\rho_{i''}$ denote its two transverse reflections.
 The relative mirror diagnostic is
 \begin{equation}
  \mathcal A=\left[\frac{\sum_i[(\rho_i-\rho_{i'})^2+(\rho_i-\rho_{i''})^2]}{2\sum_i\rho_i^2}\right]^{1/2}.
 \end{equation}
-The peak of $\mathcal A$ over $7<t\leq16$ fell from $\pow{1.096}{-8}$ to $\pow{2.170}{-9}$, a factor of 5.05.
+In the earlier $61^3$ replay experiment, switching from guard to fixed damping at initialization reduced the peak of $\mathcal A$ over $7<t\leq16$ from $\pow{1.096}{-8}$ to $\pow{2.170}{-9}$, a factor of 5.05.
 Switching the limiter only at $t=8$ changed the subsequent diagnostic by less than 0.12\% through $t=9.25$ relative to continuing each run (Fig.~\ref{fig:sphere}).
 The state accumulated before the switch therefore explains much of the separation near the peak.
 The test cannot identify a unique earlier cause, and a symmetric shock error can evade the diagnostic.
 
 \begin{figure}[htbp]
 \centering\includegraphics[width=\linewidth]{figures/sphere.pdf}
-\caption{Archived sphere experiment on MrCharlie, seed 12345. The control uses \texttt{a0f73ac} and the damped driver is recorded in \texttt{96d47d7}. Left, two histories with different limiting throughout. Right, each checkpoint at $t=8$ is replayed with the other rule. The ordinate is the percentage change from the run with the same initial history.}\label{fig:sphere}
+\caption{Archived sphere experiment on MrCharlie, seed 12345. The $61^3$ control uses \texttt{a0f73ac} and the damped driver is recorded in \texttt{96d47d7}. Left, two histories with different limiting throughout. Right, each checkpoint at $t=8$ is replayed with the other rule. The ordinate is the percentage change from the run with the same initial history.}\label{fig:sphere}
 \end{figure}
 
+\begin{table}[htbp]
+\caption{Peak mirror asymmetry in units of $10^{-9}$, sampled after every completed step for seed 12345. The same three rules apply in each window. Bold marks the smallest peak in that row and window.}\label{tab:bow}
+\centering\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}rrrrrrr@{}}
+\toprule
+ & \multicolumn{3}{c}{$7<t\leq16$} & \multicolumn{3}{c}{$16<t\leq32$}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+$N$ & Guard & Fixed & Adaptive & Guard & Fixed & Adaptive\\
+\midrule
+25 & 0.8109 & 0.8049 & \textbf{0.8031} & 0.1677 & \textbf{0.1549} & 0.1817\\
+37 & 0.6069 & 2.020 & \textbf{0.5683} & 0.2230 & 0.3348 & \textbf{0.2101}\\
+49 & 0.02097 & 0.06074 & \textbf{0.01026} & 0.1762 & 1.662 & \textbf{0.08565}\\
+61 & 10.96 & 2.170 & \textbf{1.772} & 0.1331 & \textbf{0.09086} & 0.1222\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+The later four-mesh experiment used 12 OpenMP threads on MrCharlie.
+Guarded (\texttt{a0f73ac}) and fixed (\texttt{09669ab}) drivers used \texttt{09669ab} headers. The adaptive driver recorded in \texttt{b95e4f4} used \texttt{87f6fe9} headers.
+Adaptive damping reduced the early peak on each mesh for seed 12345 (Table~\ref{tab:bow}).
+For $N=61$ the peak was 6.18 times smaller than the guarded peak.
+At $N=49$ the later extension to $32<t\leq40$ gave peaks of $\pow{3.552}{-9}$, $\pow{3.428}{-8}$ and $\pow{2.270}{-10}$ for guard, fixed and adaptive damping.
+
+That advantage depends on the mesh, time window and seed.
+At $N=25$ the second-window adaptive peak exceeded the guarded peak by 8.4\%.
+At $N=49$ adaptive damping improved the early peak over the guard for three of four seeds. For seed 12346 the peak increased by 4.95\%.
+As a separate test, the relative volume-weighted $L^1$ density difference between adjacent adaptive meshes at $t=32$ fell from 2.58\% for $25$ versus $37$ to 1.28\% for $49$ versus $61$.
+The perturbation pattern and time step vary with $N$, so these differences do not establish a convergence order.
 \FloatBarrier
 \section{Interpretation and limits}
 Three distinctions affect how these results can be used.
@@ -75,12 +155,12 @@ The production problem catalog does not combine self-gravity, tabulated matter, 
 Conservation at a discrete stellar equilibrium and convergence on forced smooth data are useful prerequisites for such calculations, but neither tests accuracy in a realistic stellar disruption.
 
 \section{Reproducibility}\label{sec:repro}
-The integrated code revision is \texttt{9376b8cc7411867f9197f0118fcc1b52a64a6a93}.
+The integrated code revision is \texttt{ceb84b6a97bd7f8b80196c6d277a585356839fcc}.
 The clean Release build used GCC 15.2.0, C++23, CMake 4.2.3, Ninja 1.13.2, HPX 2.0.0, FFTW 3.3.10 and HDF5 1.14.6 on an AMD Ryzen 9 3900X (Sagan).
 We enabled tests, manufactured solutions, James boundaries and the optional Helmholtz library at \texttt{c5ada4f1e10ee5eae159758b404b98187027ca81}.
 CPU runs used double precision and native architecture optimization.
 The independent regression run used eight CTest workers.
-The archived MrCharlie measurements serve as controls at their recorded revisions only.
+The archived measurements on both hosts serve as controls at their recorded revisions only.
 
 \runin{Reproducing one point}
 The command line, INI file and serialized C++ options use the same dotted names.
@@ -89,7 +169,7 @@ With the executable in \code{build/}, one inexpensive check of the coupled curve
 \begin{quote}
 \small
 \begin{verbatim}
-./build/astrotiger --hpx:threads=1 --hpx:bind=none \
+./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
   --run.problem=mms --run.mode=coupled \
   --grid.order=2 --grid.cellsPerAxis=8 --output.enabled=false
 \end{verbatim}
@@ -101,5 +181,18 @@ The accompanying \code{paper/README.md} gives configuration, test and analysis c
 \code{collect.py} assembles the numerical tables and \code{figures.py} regenerates the vector figures.
 The transport operators are in \code{include/dg/} and \code{include/hyper_subgrid.hpp}.
 The registry in \code{src/problems.cpp} specifies the admissible run combinations.
-The two benchmark reports, \code{nodal_hermite_independent.md} and \code{bow_shock_damping.md}, document the archived build flags, grids, switches and sampling.
+The archive index in the accompanying README points to each benchmark's driver, measurement controls and source revision.
+
+\runin{Cross-checks}
+The independent magnetic probe in \code{paper/alfven/} instantiates both fluxes with the same DG state and time stepper as the oblique-wave regression.
+It accumulates the two component errors separately. Their arithmetic mean must match the HLLD regression output for the default solver within $10^{-8}$ relative tolerance on all three meshes.
+The reduction also recomputes the refinement rates from the raw errors and verifies that every registered test has a passing result.
+For the archived timing comparison, the log ratio of the two interpolated times is piecewise linear in log error.
+Its extrema occur at the ends of the common range or at an interior knot of either curve. The supplied table includes all four such points per field.
+
+\runin{Scope of the record}
+The scripts rebuild a clean tree from local Git objects, repeat the integrated measurements, and reduce the historical comparisons from tracked data.
+The latter retain their original instrumentation, hardware and sampling.
+Recreating those measurements from scratch requires the earlier revisions and controls described by the individual benchmark reports.
+The reduced data and figure programs can be used independently of an AstroTiger installation.
 The source hash above identifies the measured code independently of subsequent manuscript edits.

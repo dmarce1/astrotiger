@@ -103,6 +103,34 @@ def sphere():
     save(fig,"sphere")
 
 
+def ensman():
+    data = [row for row in rows("ensman") if row["case"] == "cooling"]
+    fig, axes = panels("a   Outside the sphere", "b   Across the surface", 2.55)
+    for ax, field, label in zip(axes, ("f", "Trad"),
+                                (r"RMS difference in  $F/(cE_r)$", r"RMS difference in  $T_r$  (K)")):
+        for pair, color, symbol in [("M1-M3", RUST, "o"), ("M2-M3", GREEN, "s")]:
+            group = sorted([r for r in data if r["pair"] == pair and r["field"] == field],
+                           key=lambda r: int(r["shells"]))
+            assert [int(r["shells"]) for r in group] == [80, 160, 320, 640]
+            ax.plot(range(4), values(group, "gap"), color=color, marker=symbol,
+                    label=pair.replace("-", " – "))
+            if pair == "M1-M3":
+                changes = sum(values(group[1:], key) for key in
+                              ("first_mesh_change", "second_mesh_change"))
+                ax.plot(range(1, 4), changes, color=GREY, ls="--", lw=1.15, marker="^",
+                        mfc="white", label="Sum of mesh changes")
+        ax.set(xlim=(-.18, 3.18), xticks=range(4), xticklabels=["80", "160", "320", "640"],
+               xlabel="Radial shells", ylabel=label)
+    axes[0].set_ylim(0, .151)
+    axes[0].legend(loc="upper left", ncols=2, borderaxespad=.18, handlelength=1.3,
+                   columnspacing=1.3, handletextpad=.45)
+    axes[1].set_yscale("log")
+    axes[1].set_ylim(7, 1600)
+    axes[1].set_yticks([10, 30, 100, 300, 1000], ["10", "30", "100", "300", "1000"])
+    axes[1].yaxis.set_minor_locator(ticker.NullLocator())
+    save(fig, "ensman")
+
+
 def mms():
     fig, axs = plt.subplots(1,3,figsize=(6.65,2.6),sharey=True,layout="constrained")
     table = rows("mms")
@@ -130,6 +158,6 @@ def mms():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("selection", nargs="*", default=["sod","sphere","mms"])
+    parser.add_argument("selection", nargs="*", default=["sod","sphere","mms","ensman"])
     for name in parser.parse_args().selection:
-        {"sod": sod, "sphere": sphere, "mms": mms}[name]()
+        {"sod": sod, "sphere": sphere, "mms": mms, "ensman": ensman}[name]()

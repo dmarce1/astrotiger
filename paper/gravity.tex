@@ -67,6 +67,31 @@ The independent method uses $\alpha_j=0,\ldots,n$ in each direction, hence $(n+1
 Each deposit applies the adjoint of an interpolation operator, so it requires no derivatives of the discontinuous density.
 Each solve reuses the multigrid hierarchy and accumulates its contribution immediately.
 
+\runin{Matching the two gravity centres}
+A cubic Lobatto element of width $2h$ contains two gravity centres.
+In units of $h$, the first centre sees the three interior-stencil offsets
+$t=(-1/2,\,1/2-1/\sqrt5,\,1/2+1/\sqrt5)$ with weights $w=(1/3,5/6,5/6)$.
+The first weight counts the two traces of a shared endpoint. The second centre sees the reflection.
+For a one-dimensional Hermite basis function $H_j$ of derivative index $j$, the responses to a Taylor monomial are
+\begin{equation}
+ q^A_{jk}=\sum_t w_t H_j(t)t^k/k!,\qquad
+ q^B_{jk}=(-1)^{j+k}q^A_{jk}.
+\end{equation}
+The independent projection uses $q=(q^A+q^B)/2$ for the smooth response.
+For each parity $\ell=0,1$, pair the lower derivative with $u=\ell+2$ whenever $u\leq n$.
+Let $L=q_{\ell\ell}$, $c=q_{u\ell}/L$, $\beta=c/4$ and $p_u=q_{uu}-cq_{\ell u}$.
+The one-dimensional rows have the form
+\begin{equation}
+ B_\ell=\frac{H_\ell F_\ell}{\sqrt L},\qquad
+ B_u=\frac{(H_u-cH_\ell)F_u+\beta H_\ell E}{\sqrt{p_u+\beta L}} .
+\end{equation}
+For an unpaired derivative, omit $B_u$ and set $c=\beta=0$.
+Here $E$ approximates a dimensionless second derivative. The even filters $F_j$ compensate the moments of the complete deposit and return operation, which uses each row twice.
+For a unit shift $P$, put $D=(2\Id-P-P^{\mathsf T})/4$.
+The full filters contain $(\Id-D)^3$, which applies $[1,2,1]/4$ three times and gives a sixth-order zero at the alternating frequency.
+Only full interior rows match the two phases through power five. The filter radius is at most six gravity spacings, capped at one quarter of the gravity grid width, and shrinks near boundaries.
+This moment condition determines neither the global order of the Poisson solve nor the error near the edge of the source.
+
 Since $VS=S^{\mathsf T}V$, equation~\eqref{eq:hermite} gives $WK=K^{\mathsf T}W$.
 Writing $\Delta\rho=\rho^1-\rho^0$ therefore gives the exact discrete identity
 \begin{equation}\label{eq:work}

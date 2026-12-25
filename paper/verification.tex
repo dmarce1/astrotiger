@@ -1,7 +1,7 @@
 \section{Verification on the integrated revision}\label{sec:verification}
-We built a clean source archive of \rev{} and ran all 1,088 registered CTest cases.
+We built a clean source archive of \rev{} and ran all 1,132 registered CTest cases.
 All passed, with no skips or disabled cases.
-Of these cases, 608 come from testing 19 DG operator properties across four dimensions ($d=1$ through 4), four orders and two polynomial spaces. They include constant-flux cancellation, scalar versus SIMD agreement and mean preservation under subcell projection.
+Of these cases, 640 come from testing 20 DG operator properties across four dimensions ($d=1$ through 4), four orders and two polynomial spaces. They include constant-flux cancellation, scalar versus SIMD agreement and mean preservation under subcell projection.
 The remaining tests cover angular closure and exchange, hydro and magnetic restarts, invalid input, application runs and stellar controls, among others.
 The accompanying test inventory lists each case. The measurements below quantify numerical error separately.
 
@@ -11,7 +11,7 @@ A Fourier profile with seed 519 specifies density, three velocities, internal en
 Four single harmonics and twelve paired harmonics involve space and time.
 Substitution into the differential equations supplies the forcing from analytic derivatives.
 The coupled test uses $\kappa=0.2$, $\chi=0.4$, $R=1$ and equilibrium radiation energy $(u/\rho)^4$ in code units.
-The gas and radiation share the smaller of their step estimates, multiplied by 0.8.
+The driver takes 0.8 times the smaller gas and radiation step estimate. Even when $R>1$, the estimate uses the physical light speed because the forcing varies in physical time. The radiation transport rate still scales as $1/R$.
 The smooth runs bypass slope limiting.
 For active conserved fields $\mathcal F$, the aggregate error at $t=0.05$ is
 \begin{equation}\label{eq:error}
@@ -65,23 +65,41 @@ The flux change reduced the global rest-density error from 0.02025 to 0.01876 on
 The improvement concentrated near the contacts, where the error fell by 18.5--19.7\% (Fig.~\ref{fig:sod}).
 Velocity errors increased by 0.37--1.46\% and pressure errors by 0.93--1.84\%.
 At a discontinuity the global density error approximately halves under mesh doubling, even with quadratic polynomials.
-The six integrated error rows reproduce the earlier results obtained with \texttt{f83bd51}.
+The six rows agree to the precision reported here with the earlier results at \texttt{f83bd51}.
 
 \FloatBarrier
 \subsection{Magnetic waves and divergence}
 For the smooth oblique Alfv\'en wave, the mean field points along $(1,1,0)/\sqrt2$ and the transverse perturbation has amplitude 0.1.
 Its phase is $2\pi(x+y-\sqrt2 t)$.
 We compare cell means of $m_z$ and $B_z$ at $t=1/(4\sqrt2)$ with the analytic sinusoidal means, including the factor $[\sin(\pi/N)/(\pi/N)]^2$.
-With $s=3$ and slope limiting disabled, the mean absolute errors over these two components were
-$\pow{6.785}{-5}$, $\pow{3.190}{-6}$ and $\pow{1.457}{-7}$ at $N=8,16,32$.
-The unusually rapid decrease applies to these two averaged quantities at a single phase. It does not determine the order of the full reconstructed state.
+With $s=3$ and slope limiting disabled, we measured both solvers at identical step counts (Table~\ref{tab:wave}).
+On $32^2$ cells, HLLD reduced the $B_z$ error by 1.35\% but increased the $m_z$ error by 74.2\%.
+The two-component mean rose by 41\%. The density error was 3.43 times as large with HLLD.
+Even comparing $\bar m_z/\bar\rho$ to the analytic mean velocity, the error increased by 51\%.
+The ratio of means differs from the mean of the numerical velocity. These diagnostics locate the discrepancy without identifying its cause.
+
+\begin{table}[htbp]
+\caption{Oblique Alfv\'en wave after one quarter period on $N^2$ cells. Entries give the mean absolute error of the cell averages, in units of $10^{-6}$. Each mean column averages the two preceding components. The rapid decrease at this phase does not measure the order of the full polynomial solution.}\label{tab:wave}
+\centering\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}rrrrrrrr@{}}
+\toprule
+ & & \multicolumn{3}{c}{\lab{HLL}} & \multicolumn{3}{c}{\lab{HLLD}}\\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}
+$N$ & \lab{Steps} & $m_z$ & $B_z$ & Mean & $m_z$ & $B_z$ & Mean\\
+\midrule
+8  & 17 & 68.827 & 66.877 & 67.852 & 83.517 & 66.736 & 75.127\\
+16 & 33 & 3.5433 & 2.8369 & 3.1901 & 5.6315 & 2.7328 & 4.1822\\
+32 & 65 & 0.16330 & 0.12820 & 0.14575 & 0.28441 & 0.12647 & 0.20544\\
+\bottomrule
+\end{tabular*}
+\end{table}
 
 The production drivers also report
 $\epsilon_B=\Delta x\,\|\nabla_h\cdot\vect B\|_2/\|\vect B\|_2$ using centred differences of the cell means.
-At the end of one full wave period on $32^2$ cells, $\epsilon_B=\pow{1.697}{-8}$.
-The Brio--Wu run with 256 cells, $\gamma=2$ and outflow boundaries returned $\epsilon_B=0$ at $t=0.08$.
-The $64^2$ Orszag--Tang vortex gave $\epsilon_B=0.01049$ at $t=0.5$.
-The last value illustrates the residual divergence in a flow with interacting shocks.
+At the end of one full wave period on $32^2$ cells, $\epsilon_B$ was $\pow{1.763}{-8}$ with HLLD and $\pow{1.697}{-8}$ with HLL.
+The Brio--Wu run with 256 cells, $\gamma=2$ and outflow boundaries returned zero for both at $t=0.08$.
+The $64^2$ Orszag--Tang vortex gave 0.01474 with HLLD and 0.01049 with HLL at $t=0.5$.
+The last comparison illustrates the residual divergence in a flow with interacting shocks.
 
 \subsection{Gravity against analytic fields}
 The isolated case has $\rho\propto[1-(r/r_0)^2]_+^6$ with $r_0=3/8$ in a unit cube.

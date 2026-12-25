@@ -11,7 +11,7 @@ for rank in 1 2 3; do
       mkdir -p "$dir"
       (
         cd "$dir"
-        "$build/astrotiger" --hpx:threads=1 --hpx:bind=none --run.problem="radiation_m$rank" \
+        "$build/astrotiger" --hpx:threads=1 --hpx:use-process-mask --run.problem="radiation_m$rank" \
           --grid.order="$order" --radiation.clightRsla="$ratio" >run.log 2>&1
       )
     done

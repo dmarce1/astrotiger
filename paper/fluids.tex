@@ -18,6 +18,7 @@ The dual-energy prescription \citep{marcello} uses
 At the end of a step, a separate switch synchronizes the nodal tracer to $r^{1/\gamma}$ where $r>0.1E_{\max}$.
 Here $E_{\max}$ includes the local nodal energy and the $3^d$ neighbourhood of mean energies.
 Projection back to modes and a tracer-only positivity check leave the energy modes unchanged.
+The tracer check also runs for smooth flows with slope limiting disabled.
 The two thresholds are configurable.
 For the ordinary Euler update, equation~\eqref{eq:theta} bounds $\rho,E_g,\tau$ from below by $\sqrt{\epsilon_{\rm mach}}$ times their respective means.
 This allows a positive tracer to supply pressure even where subtraction alone would give $r\leq0$.
@@ -63,7 +64,7 @@ The conserved variables and flux are
 The subtraction of rest energy is important when comparing output with a relativistic reference solution.
 The implementation requires $D>0$, $e>0$ and $e(2D+e)>|\vect S|^2$, and uses a rationalized Newton iteration for the pressure \citep{cai}.
 At a trial $p$ the velocity is $\vect S/(e+D+p)$.
-The relativistic HLLC solver restores a contact between the bounding waves \citep{mignone}.
+The default relativistic HLLC solver restores a contact between the bounding waves \citep{mignone}.
 It falls back to HLL for invalid intermediate states. A runtime option selects HLL throughout.
 Both fluxes use the same ideal gas with $1<\gamma\leq2$, the same modal limiter and the same checkpoint representation.
 
@@ -89,8 +90,34 @@ For jumps $[q]=q_R-q_L$ and arithmetic averages $\{q\}$, the exact two-wave clea
  \psi^*=\{\psi\}-\frac{c_h}{2}[B_n].
 \end{equation}
 Replacing each side's normal field changes its energy by $[(B_n^*)^2-B_n^2]/2$, keeping thermal pressure fixed.
-The remaining flux uses HLL with fast magnetosonic bounds.
+These corrected states supply both magnetic Riemann solvers.
+For $i=L,R$, write $u_i=v_{n,i}$, $b=B_n^*$, $B_{t,i}^2=B_i^2-b^2$ and $a_i=\gamma p_i$.
+The fast speeds and the outer wave bounds are
+\begin{equation}
+ c_{f,i}^2=\frac{a_i+B_i^2+\sqrt{(a_i-B_i^2)^2+4a_i B_{t,i}^2}}{2\rho_i},
+ \qquad S_L=\min_i(u_i-c_{f,i}),\quad S_R=\max_i(u_i+c_{f,i}).
+\end{equation}
+The two-wave option uses equation~\eqref{eq:hll} within this fan.
+The default HLLD solver resolves a contact and two rotational discontinuities as well \citep{miyoshi}.
+For $A_i=\rho_i(S_i-u_i)$, its intermediate states share a normal speed $S_M$ and auxiliary total pressure $p_t^*$,
+\begin{equation}
+\begin{aligned}
+ S_M&=\frac{A_Ru_R-A_Lu_L+p_{t,L}-p_{t,R}}{A_R-A_L},&
+ p_t^*&=p_{t,L}+A_L(S_M-u_L),\\
+ \rho_i^*&=\frac{A_i}{S_i-S_M},&
+ S^*_{L,R}&=S_M\mp |b|/\sqrt{\rho^*_{L,R}} .
+\end{aligned}
+\end{equation}
+At $b=0$ the two rotational waves coincide with the contact.
+For a face inside the fan, the code requires $A_L<0<A_R$, $S_L<S_M<S_R$, $p_t^*>0$ and positive density and thermal energy in both outer star states.
+The tangential update divides by $D_i=A_i(S_i-S_M)-b^2$.
+Normally $D_i$ must exceed $\delta_i=64\epsilon_{\rm mach}(|A_i(S_i-S_M)|+b^2)$.
+When $|D_i|\leq\delta_i$ and the square of each incident tangential field component is at most $\delta_i$, the solver retains the incident tangential state.
+Failure of these tests selects HLL for that lane. Both solvers keep the exact cleaning flux.
+
+In both relativistic and magnetic flow, the code rescales extreme conserved values by powers of two to protect the quadratic admissibility tests.
+Scaling density, momentum and energy by $q$ requires scaling $\vect B$ by $\sqrt q$.
 A single cleaning speed $c_h=\max(|v_j|+c_{f,j})$ over nodes and directions applies throughout a step and its retries.
 The step denominator is $[(2s-1)d+0.18]c_h$, accounting for explicit relaxation.
 The positivity constraint is $\rho>0$ and $\rho(2E-B^2)>|\vect m|^2$.
-GLM propagates and damps divergence errors. It does not enforce a discrete divergence constraint exactly.
+GLM propagates and damps divergence errors. Their magnitude remains an independent diagnostic in a DG calculation \citep{guillet}.
