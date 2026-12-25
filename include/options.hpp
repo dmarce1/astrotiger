@@ -37,7 +37,7 @@ struct Options {
 
     struct Hydro {
         double gamma = 5.0 / 3.0;
-        RiemannSolver srhdSolver = RiemannSolver::hll;
+        RiemannSolver srhdSolver = kDefaultSrhdSolver;
         struct DualEnergy {
             double pressureSwitch = 0.001;
             double updateSwitch = 0.1;

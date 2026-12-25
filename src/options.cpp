@@ -55,7 +55,7 @@ bool processOptions(int argc, char* argv[]) {
     physics.add_options()    //
         ("hydro.gamma", withDefault(opts.hydro.gamma), "SRHD gas adiabatic index (1 < gamma <= 2)")
         ("hydro.srhdSolver", po::value<std::string>(),
-            "SRHD Riemann solver, hll (default) or hllc")
+            "SRHD Riemann solver, hllc (default) or hll")
         ("hydro.dualEnergy.pressureSwitch", withDefault(opts.hydro.dualEnergy.pressureSwitch),
             "recover pressure from tau at or below this thermal energy fraction")
         ("hydro.dualEnergy.updateSwitch", withDefault(opts.hydro.dualEnergy.updateSwitch),
@@ -105,9 +105,11 @@ bool processOptions(int argc, char* argv[]) {
             throw std::invalid_argument("--hydro.srhdSolver requires --run.mode=srhd");
         }
         auto const &solver = values["hydro.srhdSolver"].as<std::string>();
-        if (solver == "hllc") {
+        if (solver == "hll") {
+            opts.hydro.srhdSolver = RiemannSolver::hll;
+        } else if (solver == "hllc") {
             opts.hydro.srhdSolver = RiemannSolver::hllc;
-        } else if (solver != "hll") {
+        } else {
             throw std::invalid_argument("--hydro.srhdSolver must be hll or hllc");
         }
     }

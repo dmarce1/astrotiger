@@ -16,7 +16,7 @@
 #include "options.hpp"
 #include "riemann_solver.hpp"
 
-template <typename T, int dimensions, RiemannSolver solver = RiemannSolver::hll>
+template <typename T, int dimensions, RiemannSolver solver = kDefaultSrhdSolver>
 struct SRHDState : std::array<T, dimensions + 2> {
     static_assert(dimensions >= 1 && dimensions <= 3);
     static_assert(solver == RiemannSolver::hll || solver == RiemannSolver::hllc);
@@ -340,6 +340,9 @@ struct SRHDState : std::array<T, dimensions + 2> {
 
 template <typename T, int dimensions, RiemannSolver solver>
 struct CanDoArithmetic<SRHDState<T, dimensions, solver>> : std::true_type {};
+
+template <typename T, int dimensions>
+using SRHDStateHLL = SRHDState<T, dimensions, RiemannSolver::hll>;
 
 template <typename T, int dimensions>
 using SRHDStateHLLC = SRHDState<T, dimensions, RiemannSolver::hllc>;

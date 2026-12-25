@@ -97,7 +97,7 @@ void runHydro(Run const &run) {
         if (run.srhdSolver == RiemannSolver::hllc) {
             evolveHydro<SRHDStateHLLC>(run, base, initialize);
         } else {
-            evolveHydro<SRHDState>(run, base, initialize);
+            evolveHydro<SRHDStateHLL>(run, base, initialize);
         }
         return;
     }
