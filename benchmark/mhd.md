@@ -24,12 +24,61 @@ F_B &= B v_n - v B_n + \psi n, & F_\psi &= c_h^2 B_n.
 \end{aligned}
 $$
 
+### Constrained transport (default)
+
+With `--hydro.mhdCleaning=ct`, $\psi=c_h=0$. The [CT update](../include/constrained_transport.hpp)
+uses the Raviart–Thomas construction of
+[Chandrashekar & Kumar (2020), §§3–5](https://arxiv.org/abs/2007.13056).
+For fluid degree $k$, component $B_i$ has degree $k+1$ along $i$ and
+degree $k$ in each transverse direction. One normal trace for each face
+and the first $k$ interior Legendre coefficients along $i$ determine
+the field. Its projection onto the fluid basis supplies cell means and
+diagnostics. The fluxes and CFL estimate use the full reconstruction.
+The initialization projects solenoidal data by interior Gauss integration
+of the face and volume moments and checks the resulting divergence.
+In one dimension $B_x$ must be constant. Multidimensional CT currently
+requires a single periodic Cartesian block.
+
+For $i<j$ let $A_{ij}=F_i(B_j)=v_i B_j-v_j B_i$. The update stores
+time-integrated moments of $A_{ij}$, continuous in both $i$ and $j$.
+Volume moments come from the physical fluxes. Face moments use the
+chosen HLLD or HLL flux, with a sign change on the $j$ faces. At each
+edge the code applies [Gardiner & Stone (2005), equation 40](https://arxiv.org/pdf/astro-ph/0501557#page=15)
+to DG traces. Half the sum of four incident numerical fluxes minus
+one quarter the sum of four physical fluxes gives one shared value.
+This recovers the selected one-dimensional flux in a planar flow.
+
+For grid spacing $h$, the derivative from a continuous line to a DG
+line has Legendre coefficients
+
+$$
+h(D_i f)_l=(2l+1)\left[f(1)-(-1)^l f(-1)
+   -2\sum_{r=l-1,l-3,\ldots\ge0} f_r\right].
+$$
+
+Each pair contributes $D_j A_{ij}$ to $\dot B_i$ and $-D_i A_{ij}$
+to $\dot B_j$. Since these tensor derivatives commute, every coefficient
+of $\sum_i D_i B_i$ is preserved to roundoff. Normal traces match by
+construction. The two conditions together imply zero distributional
+divergence. The CFL bound is $C h / [(2k+1)\sum_i\max(|v_i|+c_{f,i})]$.
+
+The smooth wave uses the full unlimited field. In limited multidimensional
+runs the magnetic limiter preserves face means, applies minmod to
+tangential slopes and reconstructs a divergence-free interior with linear face
+traces. This limits the magnetic reconstruction to second order. The
+Orszag–Tang example already uses $k=1$. The positivity check at actual
+flux nodes holds this field fixed while rescaling fluid and out-of-plane
+modes. An inadmissible anchor triggers step rejection. CT checkpoints
+retain all face and interior degrees of freedom in `ct_magnetic`.
+
+### GLM (`--hydro.mhdCleaning=glm`)
+
 The only source is $S_\psi=-\alpha c_h\psi/\Delta x$. Here $\alpha=0.18$
 is dimensionless. Damping acts on each mode during each Runge–Kutta
 stage. The auxiliary field carries no energy in this conservative GLM
 formulation. The eight physical fields share conservative face fluxes.
 
-The implementation follows [Mignone & Tzeferacos (2010), equations 23–27](https://arxiv.org/pdf/0911.3410#page=7)
+The GLM implementation follows [Mignone & Tzeferacos (2010), equations 23–27](https://arxiv.org/pdf/0911.3410#page=7)
 for the two-wave interface solve and damping scale. With $[q]=q_R-q_L$
 and $\{q\}=(q_L+q_R)/2$, the common traces are
 
@@ -48,6 +97,26 @@ $$
 c_f^2=\frac{a+|B|^2+\sqrt{(a-|B|^2)^2+4a|B_t|^2}}{2\rho},
 \qquad a=\gamma p.
 $$
+
+[Guillet et al. (2019)](https://arxiv.org/abs/1806.02343) describe
+cell-centered cleaning in modal DG for astrophysical MHD. Here the
+existing total-degree Legendre DG grid takes a single step-wide
+$c_h=\max(|v_n|+c_f)$ over Lobatto nodes and coordinate directions.
+For polynomial degree $k$, dimension $d$ and the RK table's CFL factor $C$,
+
+$$
+\Delta t \le \frac{C\,\Delta x}{[(2k+1)d+\alpha]c_h}.
+$$
+
+The extra relaxation rate matters even for piecewise constants.
+An alternating $\psi$ on a uniform 1D grid decays at the semidiscrete
+rate $(2+\alpha)c_h/\Delta x$. At the pure transport step a forward
+Euler update would multiply this mode by $-(1+\alpha)$.
+
+### Shared Riemann solvers
+
+In CT the normal field $B_n^*$ is already single-valued, so both
+solvers skip the GLM solve and the energy replacement.
 
 The default `--hydro.mhdSolver=hlld` follows
 [Miyoshi & Kusano (2005), equations 38–48 and 59–63](https://doi.org/10.1016/j.jcp.2005.02.017).
@@ -74,23 +143,10 @@ the parallel limit, or an intermediate density, total pressure or
 thermal energy fails its positivity check. Each SIMD lane makes this
 choice independently.
 
-[Guillet et al. (2019)](https://arxiv.org/abs/1806.02343) describe
-cell-centered cleaning in modal DG for astrophysical MHD. Here the
-existing total-degree Legendre DG grid takes a single step-wide
-$c_h=\max(|v_n|+c_f)$ over Lobatto nodes and coordinate directions.
-For polynomial degree $k$, dimension $d$ and the RK table's CFL factor $C$,
+### Limiting
 
-$$
-\Delta t \le \frac{C\,\Delta x}{[(2k+1)d+\alpha]c_h}.
-$$
-
-The extra relaxation rate matters even for piecewise constants.
-An alternating $\psi$ on a uniform 1D grid decays at the semidiscrete
-rate $(2+\alpha)c_h/\Delta x$. At the pure transport step a forward
-Euler update would multiply this mode by $-(1+\alpha)$.
-
-The shock and vortex runs use componentwise minmod limiting. The smooth
-wave skips slope limiting. All cases check matched Bernstein controls
+The shock and vortex runs use componentwise minmod limiting of the fluid.
+The wave skips slope limiting. GLM and 1D CT check matched Bernstein controls
 against $\rho>0$ and $\rho(2E-|B|^2)>|m|^2$. A common rescaling of
 nonconstant modes toward the mean uses bisection on troubled controls.
 Failed nodal checks after scaling flatten the affected cell. A bad
@@ -107,13 +163,17 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DASTROTIGER_BUILD_MMS=OFF
 cmake --build build --target astrotiger mhd_tests
 ctest --test-dir build -R '^(MHD[.]|Problems[.]Mhd)' --output-on-failure
 APEX_DISABLE=1 ./build/mhd_tests
-for solver in hlld hll
+for cleaning in ct glm
 do
+  for solver in hlld hll
+  do
     for name in brio_wu alfven_wave orszag_tang
     do
         APEX_DISABLE=1 ./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
-            --run.problem="$name" --hydro.mhdSolver="$solver" --output.enabled=false
+            --run.problem="$name" --hydro.mhdSolver="$solver" \
+            --hydro.mhdCleaning="$cleaning" --output.enabled=false
     done
+  done
 done
 ```
 
@@ -139,7 +199,11 @@ difference estimate of $\nabla\cdot B$ from the mean field. The
 dimensionless `divB_rel` equals
 $\Delta x\,\mathrm{rms}(\nabla\cdot B)/\mathrm{rms}(|B|)$, with zero
 for an identically zero field. This diagnostic omits subcell structure
-and can miss alternating modes. The tests also excite the GLM system
+and can miss alternating modes. It can also be nonzero for a CT field.
+`divB_modal_max` is the largest absolute Legendre coefficient of the
+physical divergence inside any cell. The test separately measures the
+maximum absolute jump in the two normal traces at all Lobatto points
+on all periodic faces. The tests also excite the GLM system
 directly. Cleaning allows finite divergence at shocks. These checks
 cover a single uniform grid with ideal-gas closure. They do not establish
 accuracy in magnetically dominated near-vacuum flows, AMR, or coupling
@@ -148,33 +212,94 @@ to radiation, self-gravity or relativistic gas.
 ## Reference checks
 
 GCC 15.2, double precision, native CPU SIMD, one HPX worker on Sagan.
-Each row uses the default end time and mesh.
+The following runs use the driver defaults for mesh, time and CFL.
+The RMS column uses centered differences of cell means. The last
+column measures the actual divergence polynomial.
 
-| Problem | Solver | Grid | Order | Steps | Minimum density | Minimum gas pressure | RMS div B | Relative div B |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Brio–Wu | HLLD | 256 | 2 | 251 | 0.1143859 | 0.08372853 | 0 | 0 |
-| Brio–Wu | HLL | 256 | 2 | 251 | 0.1143953 | 0.08307491 | 0 | 0 |
-| Alfvén wave | HLLD | 32² | 3 | 260 | 0.9999959 | 0.1000427 | 5.669e-7 | 1.763e-8 |
-| Alfvén wave | HLL | 32² | 3 | 260 | 0.9999992 | 0.1000427 | 5.458e-7 | 1.697e-8 |
-| Orszag–Tang | HLLD | 64² | 2 | 515 | 0.09871063 | 0.03641059 | 0.3221218 | 0.01473565 |
-| Orszag–Tang | HLL | 64² | 2 | 515 | 0.09798137 | 0.03571029 | 0.2275391 | 0.01048826 |
+| Problem | Solver | Method | Steps | Minimum density | Minimum gas pressure | RMS div B | Max modal div B |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Brio–Wu 256 | HLLD | CT | 237 | 0.1144153 | 0.08377253 | 0 | 0 |
+| Brio–Wu 256 | HLLD | GLM | 251 | 0.1143859 | 0.08372853 | 0 | 0 |
+| Brio–Wu 256 | HLL | CT | 236 | 0.1151234 | 0.08441876 | 0 | 0 |
+| Brio–Wu 256 | HLL | GLM | 251 | 0.1143953 | 0.08307491 | 0 | 0 |
+| Alfvén 32² | HLLD | CT | 256 | 0.9999993 | 0.1000428 | 2.0045e-7 | 7.7657e-13 |
+| Alfvén 32² | HLLD | GLM | 260 | 0.9999959 | 0.1000427 | 5.6691e-7 | 0.00094329 |
+| Alfvén 32² | HLL | CT | 256 | 0.9999993 | 0.1000428 | 5.6575e-7 | 8.2986e-13 |
+| Alfvén 32² | HLL | GLM | 260 | 0.9999992 | 0.1000427 | 5.458e-7 | 0.00087187 |
+| Orszag–Tang 64² | HLLD | CT | 466 | 0.1004894 | 0.03857695 | 0.25114 | 2.4158e-13 |
+| Orszag–Tang 64² | HLLD | GLM | 515 | 0.09871063 | 0.03641059 | 0.32212 | 2.1399 |
+| Orszag–Tang 64² | HLL | CT | 464 | 0.1036171 | 0.04218825 | 0.11323 | 2.1494e-13 |
+| Orszag–Tang 64² | HLL | GLM | 515 | 0.09798137 | 0.03571029 | 0.22754 | 1.7684 |
 
-The quarter-period Alfvén error is the mean absolute error over all cells
-and the two components $m_z$ and $B_z$. The exact sinusoidal cell means
-include the factor $[\sin(\pi/N)/(\pi/N)]^2$.
+### Alfvén wave
 
-| Cells per direction | HLLD mean absolute error | HLL mean absolute error |
-| ---: | ---: | ---: |
-| 8 | 7.51266e-5 | 6.78523e-5 |
-| 16 | 4.18218e-6 | 3.19013e-6 |
-| 32 | 2.05439e-7 | 1.45749e-7 |
+For $n$ cells on each axis, `wave_l1` averages absolute errors over all
+cells and the pair $m_z,B_z$. The exact sinusoidal cell averages include
+$[\sin(\pi/n)/(\pi/n)]^2$. The density error `rho_l1` is the mean
+of $|\bar\rho-1|$. The tests differentiate the reconstructed field
+independently at Lobatto nodes and compare both traces before the Riemann
+solve. These metrics describe selected means and constraints, without
+measuring the order of the complete DG solution.
 
-This comparison measures selected cell averages. It does not measure
-the convergence order of the complete DG polynomial. The vortex
-regression on 32² cells gives relative divergence 0.029261 with HLLD and
-0.021418 with HLL at the same end time. The shock and vortex tests
-check invariants and robustness without comparison to reference wave
-profiles.
+Run `./build/mhd_tests --gtest_filter=MHD.ObliqueAlfvenConvergence`
+for the quarter-period refinement study using third-order DG and RK3.
+
+| Grid | Solver | Method | Wave L1 | Density L1 | Max modal div B | Max normal jump |
+| ---: | --- | --- | ---: | ---: | ---: | ---: |
+| 8² | HLLD | CT | 6.31871e-5 | 4.96615e-5 | 3.849e-14 | 0 |
+| 8² | HLLD | GLM | 7.51266e-5 | 0.000211113 | 0.0089213 | 0.0044311 |
+| 8² | HLL | CT | 6.44364e-5 | 3.89093e-5 | 3.994e-14 | 0 |
+| 8² | HLL | GLM | 6.78523e-5 | 6.39185e-5 | 0.0091164 | 0.0042642 |
+| 16² | HLLD | CT | 2.70223e-6 | 3.63879e-6 | 1.2476e-13 | 0 |
+| 16² | HLLD | GLM | 4.18218e-6 | 3.44817e-5 | 0.0034406 | 0.00063055 |
+| 16² | HLL | CT | 2.78924e-6 | 6.3032e-6 | 9.8278e-14 | 0 |
+| 16² | HLL | GLM | 3.19013e-6 | 9.7598e-6 | 0.003313 | 0.00061179 |
+| 32² | HLLD | CT | 1.28055e-7 | 1.74613e-7 | 3.1151e-13 | 0 |
+| 32² | HLLD | GLM | 2.05439e-7 | 2.10102e-6 | 0.00093402 | 8.202e-5 |
+| 32² | HLL | CT | 1.28627e-7 | 3.76452e-7 | 3.4878e-13 | 0 |
+| 32² | HLL | GLM | 1.45749e-7 | 6.12806e-7 | 0.00089989 | 8.0464e-5 |
+
+On 32² cells at a quarter period, CT reduces HLLD's density error by
+12.0× and its wave error by 37.7%. HLLD and HLL with CT differ by
+less than 0.5% in wave error here. Their density errors remain distinct.
+The CT result rules out magnetic divergence as the only source of
+density error. Discretization of the compressive variables still
+matters, and the two schemes also use different magnetic spaces and
+time-step bounds.
+
+The unmodified driver gives the following errors after one full period.
+
+| Grid | Solver | Method | Steps | Wave L1 | Density L1 |
+| ---: | --- | --- | ---: | ---: | ---: |
+| 32² | HLLD | CT | 256 | 4.77219e-7 | 3.31315e-7 |
+| 32² | HLLD | GLM | 260 | 4.73359e-7 | 2.2711e-6 |
+| 32² | HLL | CT | 256 | 4.64508e-7 | 4.2672e-7 |
+| 32² | HLL | GLM | 260 | 4.6088e-7 | 4.51075e-7 |
+
+At one period, HLLD with CT gives 6.9× lower density error and 0.8%
+higher wave error than HLLD with GLM. To hold the RK step size fixed,
+run `./build/mhd_tests --gtest_filter=MHD.AlfvenWithIdenticalTimeSteps`.
+The test checks that each of the 272 equal steps meets both CFL bounds.
+
+| Grid | Solver | Method | Steps | Wave L1 | Density L1 |
+| ---: | --- | --- | ---: | ---: | ---: |
+| 32² | HLLD | CT | 68 | 1.18303e-7 | 1.7462e-7 |
+| 32² | HLLD | GLM | 68 | 2.00257e-7 | 2.10099e-6 |
+| 32² | HLLD | CT | 272 | 4.34481e-7 | 3.3129e-7 |
+| 32² | HLLD | GLM | 272 | 4.46638e-7 | 2.27111e-6 |
+
+At fixed time step CT gives a 2.7% smaller full-period wave error.
+The sign of the small difference in wave error thus depends on time
+stepping. Both comparisons show the same 6.9-fold reduction in density
+error at one period.
+
+### Other checks
+
+The 3D periodic regression verifies all eight physical integrals and
+both divergence constraints at every RK stage. A stationary current
+sheet checks that the initial projection does not mix the two sides.
+The shock and vortex tests check positivity, invariants and robustness
+without a reference shock profile.
 
 The face tests translate a pair of exact rotational waves around a
 density jump to sample all four intermediate states, then repeat with
@@ -182,9 +307,12 @@ the field reversed. They also check a stationary tangential discontinuity,
 a compressed fan and an expansion sharing a SIMD vector with a contact.
 
 The restart CTest compares uninterrupted and restarted vortex diagnostics
-with HLLD. It also selects HLL in an INI file, overrides it from the
-command line and checks that a change in gamma is rejected. A separate
-HLLD check for all three examples used `--run.finalTime=0.012 --checkpoint.interval=2`,
-then restarted from step 2 in a fresh directory at the same requested
-end time. All nine final HDF5 datasets agreed bitwise, including every
-nonconstant mode.
+for both CT and GLM, tests INI and CLI overrides, and rejects mismatched
+gamma or divergence treatment. A separate HLLD check for all three
+examples used `--run.finalTime=0.012 --checkpoint.interval=2` and
+restarted from step 2 in a fresh directory at the same requested end
+time. All final HDF5 datasets agreed bitwise, including every nonconstant
+mode and CT's additional `ct_magnetic` data. Three archived GLM step-2 checkpoints
+from before the CT change also resumed with `--hydro.mhdCleaning=glm`.
+The maximum absolute difference from their original final coefficients
+was $3.34\times10^{-16}$ or less.

@@ -1,4 +1,4 @@
-// Conservative Newtonian ideal MHD with Dedner GLM cleaning, mu_0 = 1.
+// Conservative Newtonian ideal MHD with CT or Dedner GLM cleaning, mu_0 = 1.
 #pragma once
 
 #include <algorithm>
@@ -11,6 +11,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "constrained_transport.hpp"
 #include "container_arithmetic.hpp"
 #include "eigenvalues.hpp"
 #include "hydro_scaling.hpp"
@@ -21,6 +22,11 @@ template <typename T, int dimensions>
 struct MHDState : std::array<T, 9> {
     static_assert(dimensions >= 1 && dimensions <= 3);
     static constexpr bool kMHD = true;
+    template <int W, int N, Degree degree, int stages>
+    using Transport = mhd::ConstrainedTransport<T, dimensions, W, N, degree, stages>;
+    static bool useCT() {
+        return getOptions().hydro.mhdCleaning == MhdCleaning::ct;
+    }
     static constexpr int kPsi = 8;
     using Scalar = typename ElementType<T>::type;
     static constexpr Scalar kDamping = Scalar(0.18);
@@ -222,16 +228,19 @@ struct MHDState : std::array<T, 9> {
         using std::experimental::all_of;
         using std::experimental::any_of;
         using std::experimental::where;
-        // Mignone & Tzeferacos (2010), eqs. 23-25. Solve the two GLM
-        // waves exactly, then supply a single normal field to the MHD fan.
-        T const bl = left.getMagnetic(dim), br = right.getMagnetic(dim);
-        T const bn = Scalar(0.5) * (bl + br - (right.getPsi() - left.getPsi()) / ch);
-        T const psi = Scalar(0.5) * (left.getPsi() + right.getPsi() - ch * (br - bl));
+        // CT already supplies one normal trace and has no cleaning waves.
+        T bn = left.getMagnetic(dim), psi(0);
         T const pl = left.getPressure(), pr = right.getPressure();
-        // Change only the normal magnetic energy, holding gas pressures fixed.
-        left[4] += Scalar(0.5) * (bn - bl) * (bn + bl);
-        right[4] += Scalar(0.5) * (bn - br) * (bn + br);
-        left[5 + dim] = right[5 + dim] = bn;
+        if (ch != 0) {
+            // Mignone & Tzeferacos (2010), eqs. 23-25. Solve the two GLM
+            // waves exactly and preserve gas pressures in the corrected states.
+            T const bl = bn, br = right.getMagnetic(dim);
+            bn = Scalar(0.5) * (bl + br - (right.getPsi() - left.getPsi()) / ch);
+            psi = Scalar(0.5) * (left.getPsi() + right.getPsi() - ch * (br - bl));
+            left[4] += Scalar(0.5) * (bn - bl) * (bn + bl);
+            right[4] += Scalar(0.5) * (bn - br) * (bn + br);
+            left[5 + dim] = right[5 + dim] = bn;
+        }
         auto const sl = left.eigenvalues(dim, pl);
         auto const sr = right.eigenvalues(dim, pr);
         T const lower = min(sl.lower(), sr.lower());

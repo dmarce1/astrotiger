@@ -14,6 +14,11 @@
 
 #include "riemann_solver.hpp"
 
+enum class MhdCleaning : int {
+    ct,    // Constrained transport.
+    glm    // Generalized Lagrange multiplier.
+};
+
 // Member paths match the public command-line and INI keys.
 struct Options {
     struct Run {
@@ -44,6 +49,7 @@ struct Options {
         double gamma = 5.0 / 3.0;
         RiemannSolver srhdSolver = kDefaultSrhdSolver;
         RiemannSolver mhdSolver = kDefaultMhdSolver;
+        MhdCleaning mhdCleaning = MhdCleaning::ct;
         struct DualEnergy {
             double pressureSwitch = 0.001;
             double updateSwitch = 0.1;
@@ -73,8 +79,8 @@ struct Options {
         ar & grid.boxLength & grid.cellsPerAxis & grid.order;
         ar & initial.totalMass & initial.particleCount;
         ar & hydro.eos & hydro.abar & hydro.zbar & hydro.densityUnit & hydro.velocityUnit;
-        ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.dualEnergy.pressureSwitch &
-            hydro.dualEnergy.updateSwitch;
+        ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning;
+        ar & hydro.dualEnergy.pressureSwitch & hydro.dualEnergy.updateSwitch;
         ar & radiation.clightRsla & gravity.multipoleDegree;
         ar & output.enabled & output.interval;
         ar & checkpoint.restart & checkpoint.interval;

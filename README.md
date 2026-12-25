@@ -461,21 +461,31 @@ on the one-dimensional mesh.
 MHD defaults to [HLLD](https://doi.org/10.1016/j.jcp.2005.02.017), which
 resolves the contact and both Alfvén waves. Set `--hydro.mhdSolver=hll`
 for the two-wave HLL flux, or `--hydro.mhdSolver=hlld` to select HLLD
-explicitly. Both use the same GLM cleaning step. HLLD falls back to HLL
-at individual face points if the wave ordering or intermediate states
-are inadmissible.
+explicitly. HLLD falls back to HLL at individual face points if the
+wave ordering or intermediate states are inadmissible.
+
+Both solvers default to [constrained transport](include/constrained_transport.hpp)
+(`--hydro.mhdCleaning=ct`). The DG magnetic field has a shared normal
+polynomial on every face. A discrete curl preserves zero divergence
+inside each cell through every Runge–Kutta stage. Use
+`--hydro.mhdCleaning=glm` to propagate and damp divergence errors instead.
 
 The [ideal-gas state](include/mhd_state.hpp) uses μ₀ = 1 and
 `hydro.gamma` > 1, defaulting to 2 for Brio–Wu and 5/3 otherwise.
 Brio–Wu uses constant extrapolation at both ends. The wave and vortex
 are periodic. The [driver](src/mhd_run.cpp) reports minima over cell
 means and the centered divergence of the cell-averaged magnetic field.
-GLM cleaning propagates and damps divergence errors. A nonzero divergence
-can remain, particularly at shocks.
+That difference can be nonzero even with CT. `divB_modal_max` measures
+the largest absolute divergence coefficient of the actual polynomial.
+The Alfvén driver also reports the mean absolute errors in density
+and in the pair $(m_z,B_z)$ against exact cell averages.
 
 Snapshots and checkpoints store `mx`, `my`, `mz`, `rho`, `E`, `Bx`, `By`,
-`Bz` and the cleaning scalar `psi`. Repeat the same problem and gamma
-when restarting. Both solvers read the same checkpoints. Repeat
+`Bz` and the cleaning scalar `psi` (zero with CT). CT checkpoints also
+store the full magnetic moments in `ct_magnetic`. Silo files contain
+their projection onto the fluid modes. Use the same problem,
+gamma and divergence treatment on restart. Select `--hydro.mhdCleaning=glm`
+to read older GLM checkpoints. Both solvers read the same checkpoints. Repeat
 `--hydro.mhdSolver=hll` to continue with HLL after a restart.
 See the [MHD equations and validation](benchmark/mhd.md)
 for fluxes, the CFL bound, diagnostic definitions and reference runs.

@@ -110,6 +110,7 @@ set(astrotiger_header
    include/hyper_subgrid.hpp
    include/indent.hpp
    include/matrix.hpp
+   include/constrained_transport.hpp
    include/mhd_problems.hpp
    include/mhd_state.hpp
    include/octogrid.hpp
@@ -388,10 +389,15 @@ if(BUILD_TESTING)
   problem_test(MhdHll --run.problem=brio-wu --hydro.mhdSolver=hll)
   set_tests_properties(Problems.MhdHll PROPERTIES PASS_REGULAR_EXPRESSION "solver=hll ")
   problem_test(MhdHlld --run.problem=alfven_wave --hydro.mhdSolver=hlld --run.finalTime=0.005)
-  set_tests_properties(Problems.MhdHlld PROPERTIES PASS_REGULAR_EXPRESSION "solver=hlld ")
+  set_tests_properties(Problems.MhdHlld PROPERTIES PASS_REGULAR_EXPRESSION "solver=hlld cleaning=ct")
+  problem_test(MhdGlm --run.problem=alfven_wave --hydro.mhdCleaning=glm --run.finalTime=0.005)
+  set_tests_properties(Problems.MhdGlm PROPERTIES PASS_REGULAR_EXPRESSION "solver=hlld cleaning=glm")
   problem_test(MhdInvalidSolver --run.problem=brio_wu --hydro.mhdSolver=hllc)
   problem_test(MhdSolverWithoutMhd --hydro.mhdSolver=hll)
+  problem_test(MhdInvalidCleaning --run.problem=alfven_wave --hydro.mhdCleaning=unknown)
+  problem_test(MhdCleaningWithoutMhd --hydro.mhdCleaning=ct)
   set_tests_properties(Problems.MhdInvalidSolver Problems.MhdSolverWithoutMhd
+    Problems.MhdInvalidCleaning Problems.MhdCleaningWithoutMhd
     PROPERTIES WILL_FAIL TRUE)
   problem_test(MhdAlfven --run.problem=alfven_wave)
   problem_test(MhdVortex --run.problem=orszag_tang --run.finalTime=0.005)

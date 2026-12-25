@@ -67,6 +67,8 @@ bool processOptions(int argc, char* argv[]) {
             "SRHD Riemann solver, hllc (default) or hll")
         ("hydro.mhdSolver", po::value<std::string>(),
             "MHD Riemann solver, hlld (default) or hll")
+        ("hydro.mhdCleaning", po::value<std::string>(),
+            "MHD divergence control, ct (default) or glm")
         ("hydro.dualEnergy.pressureSwitch", withDefault(opts.hydro.dualEnergy.pressureSwitch),
             "recover pressure from tau at or below this thermal energy fraction")
         ("hydro.dualEnergy.updateSwitch", withDefault(opts.hydro.dualEnergy.updateSwitch),
@@ -158,6 +160,19 @@ bool processOptions(int argc, char* argv[]) {
             opts.hydro.mhdSolver = RiemannSolver::hlld;
         } else {
             throw std::invalid_argument("--hydro.mhdSolver must be hll or hlld");
+        }
+    }
+    if (values.count("hydro.mhdCleaning")) {
+        if (!problems::isMHD(opts.run.problem)) {
+            throw std::invalid_argument("--hydro.mhdCleaning requires an MHD problem");
+        }
+        auto const &cleaning = values["hydro.mhdCleaning"].as<std::string>();
+        if (cleaning == "ct") {
+            opts.hydro.mhdCleaning = MhdCleaning::ct;
+        } else if (cleaning == "glm") {
+            opts.hydro.mhdCleaning = MhdCleaning::glm;
+        } else {
+            throw std::invalid_argument("--hydro.mhdCleaning must be ct or glm");
         }
     }
     auto const& dualEnergy = opts.hydro.dualEnergy;
