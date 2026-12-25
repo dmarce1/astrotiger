@@ -1,6 +1,8 @@
 #include <array>
 #include <cmath>
+#include <limits>
 #include <numbers>
+#include <stdexcept>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -27,6 +29,33 @@ TEST(PeriodicRadiation, BeamCellAveragesTranslateAndWrap) {
         }
         EXPECT_NEAR(total / n, .5 * (1 + cold), 5e-16);
     }
+}
+
+TEST(PeriodicRadiation, ProfilesWrapFarAndNegativeCellIndices) {
+    constexpr int n = 8;
+    for (int i : {20, -12, std::numeric_limits<int>::min(), std::numeric_limits<int>::max()}) {
+        int const cell = (i % n + n) % n;
+        EXPECT_EQ(gaussianAverage(i, n), gaussianAverage(cell, n));
+        EXPECT_EQ(front(i, n, .125), front(cell, n, .125));
+        EXPECT_EQ(wave(i, n, .125), wave(cell, n, .125));
+    }
+    EXPECT_THROW(front(0, 0, 0.), std::invalid_argument);
+    EXPECT_THROW(wave(0, 0, 0.), std::invalid_argument);
+    EXPECT_THROW(gaussianAverage(0, -1), std::invalid_argument);
+}
+
+TEST(PeriodicRadiation, ObliqueNeighborsWrapWhenTheShiftExceedsTheWidth) {
+    std::string const restart;
+    EXPECT_NO_THROW(problems::runPeriodicRadiation(
+        {"streaming_wave_m1", .2, 2, 1, false, 0, restart, 0}));
+}
+
+TEST(PeriodicRadiation, RejectsUnrepresentableCubeExtentsBeforeAllocation) {
+    EXPECT_THROW(Telegraph(0, 0.), std::invalid_argument);
+    EXPECT_THROW(Telegraph(std::numeric_limits<int>::max(), 0.), std::length_error);
+    std::string const restart;
+    EXPECT_THROW(problems::runPeriodicRadiation(
+        {"gaussian_diffusion_m1", .2, 1291, 1, false, 0, restart, 0}), std::length_error);
 }
 
 TEST(PeriodicRadiation, TelegraphMatchesInitialGaussianAveragesAndFluxSymmetry) {
