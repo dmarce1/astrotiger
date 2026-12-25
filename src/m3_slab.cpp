@@ -5,6 +5,7 @@
 #include <numeric>
 #include <stdexcept>
 
+#include "gray_boundary.hpp"
 #include "gray_closure.hpp"
 #include "m3_closure.hpp"
 
@@ -27,7 +28,8 @@ namespace {
     // Schneider (2016), Lemma 3.4. The Hankel matrices of (1 +/- mu)I
     // must be positive semidefinite. At equality the support lies at the
     // endpoint -s and a single other cosine t, so mu^2=(t-s)mu+s*t.
-    Support support(double f, double p, double q, double& fourth) {
+    Support support(double f, double p, double q, double& fourth,
+        std::array<double, 2>* rays = nullptr) {
         if (!(std::abs(f) <= 1 + kRoundoff && p >= f * f - kRoundoff && p <= 1 + kRoundoff &&
                 std::abs(q) <= p + kRoundoff)) {
             return Support::invalid;
@@ -39,6 +41,9 @@ namespace {
                 return Support::invalid;
             }
             fourth = 1;
+            if (rays) {
+                *rays = {-1, 1};
+            }
             return Support::boundary;
         }
         if (p - f * f <= kRoundoff) {
@@ -46,6 +51,9 @@ namespace {
                 return Support::invalid;
             }
             fourth = p * p;
+            if (rays) {
+                *rays = {f, f};
+            }
             return Support::boundary;
         }
         // Near a pole, an absolute determinant tolerance would admit
@@ -59,6 +67,9 @@ namespace {
             if ((s > 0 ? plus : minus) <= kRoundoff * mass) {
                 double const t = (f + s * p) / mass;
                 fourth = (t - s) * q + s * t * p;
+                if (rays) {
+                    *rays = {-double(s), t};
+                }
                 return Support::boundary;
             }
         }
@@ -122,19 +133,9 @@ namespace {
         }
     };
 
-    double slabFourth(double f, double p, double q) {
-        double boundary;
-        switch (support(f, p, q, boundary)) {
-        case Support::invalid:
-        case Support::unresolved:
-            throw std::domain_error("Unresolved M3 slab moments on the polar grid");
-        case Support::boundary:
-            return boundary;
-        case Support::interior:
-            break;
-        }
+    double fitSlab(double f, double p, double q, Slab& a) {
         Slab const target{1, f, p, q};
-        Slab a{1, 0, 0, 0};
+        a = {1, 0, 0, 0};
         Fit fit{{0, -f, 1.0 / 3 - p, -q}, {4, 0, 4.0 / 3, 0, 4.0 / 5, 0, 4.0 / 7}, 0.2, 4.0 / 3};
         for (int iteration = 0; iteration < 64; ++iteration) {
             double const oddTolerance = 5.e-13 * std::max(std::abs(f), std::abs(q));
@@ -176,6 +177,21 @@ namespace {
             }
         }
         throw std::domain_error("M3 slab angular inversion did not converge");
+    }
+
+    double slabFourth(double f, double p, double q) {
+        double boundary;
+        switch (support(f, p, q, boundary)) {
+        case Support::invalid:
+        case Support::unresolved:
+            throw std::domain_error("Unresolved M3 slab moments on the polar grid");
+        case Support::boundary:
+            return boundary;
+        case Support::interior:
+            break;
+        }
+        Slab a;
+        return fitSlab(f, p, q, a);
     }
 
     // Rotate (x',y',z')=(y,z,x) to keep the same polar grid if transverse
@@ -284,6 +300,51 @@ FourthMoment closeM3Slab(M3 const& u) {
         }
     }
     return result;
+}
+
+std::array<double, 4> outgoingM3Slab(
+    double energy, double flux, double pressure, double third, int outward) {
+    if (outward != -1 && outward != 1) {
+        throw std::invalid_argument("M3 slab normal must be -1 or 1");
+    }
+    if (energy == 0 && flux == 0 && pressure == 0 && third == 0) {
+        return {};
+    }
+    if (!(energy > 0 && std::isfinite(energy))) {
+        throw std::domain_error("Invalid M3 slab boundary energy");
+    }
+    double const f = flux / energy, p = pressure / energy, q = third / energy;
+    double fourth;
+    std::array<double, 2> rays{};
+    switch (support(f, p, q, fourth, &rays)) {
+    case Support::invalid:
+    case Support::unresolved:
+        throw std::domain_error("Unresolved M3 slab boundary moments");
+    case Support::boundary: {
+        // A single ray, two axial rays, or an endpoint and one other ray.
+        // Only split the masses if the cosines have opposite signs.
+        auto const [x, y] = rays;
+        if (outward * x <= 0 && outward * y <= 0) {
+            return {};
+        }
+        if (outward * x >= 0 && outward * y >= 0) {
+            return {flux, pressure, third, energy * fourth};
+        }
+        double const mu = outward * x > 0 ? x : y;
+        double const other = outward * x > 0 ? y : x;
+        double const h = mu * (flux - other * energy) / (mu - other);
+        return {h, mu * h, mu * mu * h, mu * mu * mu * h};
+    }
+    case Support::interior:
+        break;
+    }
+    if (f == 0 && q == 0 && std::abs(p - 1.0 / 3) <= gray::kRoundoff) {
+        return {outward * energy / 4, energy / 6, outward * energy / 8, energy / 10};
+    }
+
+    Slab a;
+    fourth = fitSlab(f, p, q, a);
+    return gray::outgoing<gray::Rule>(energy, outward, a, {f, p, q, fourth});
 }
 
 M3 m3Flux(M3 const& u, FourthMoment const& r, int d) {

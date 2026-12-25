@@ -86,8 +86,8 @@ files and checkpoints while retaining the printed diagnostics.
 | `alfven_wave` | 32² | 3 | 1/√2 | Silo snapshots |
 | `orszag_tang` | 64² | 2 | 0.5 | Silo snapshots |
 | `radiation_front` | 256 | 1 | 0.15 | Final CSV profile |
-| `marshak`, `marshak_m2` | 256 | 1 | 1 | Final CSV including material energy |
-| [OctoTiger M1 and M2 suite](benchmark/radiation_campaign.md) | Various | 1 | By problem | Gaussian diffusion, streaming wave and front, thermal and equilibrium spheres, shocks and radiating blast |
+| `marshak`, `marshak_m2`, `marshak_m3` | 256 | 1 | 1 | Final CSV including material energy |
+| [OctoTiger M1, M2 and M3 suite](benchmark/radiation_campaign.md) | Various | 1 | By problem | Gaussian diffusion, streaming wave and front, thermal and equilibrium spheres, shocks and radiating blast |
 | `gaussian_pulse` (also `gaussian`) | 256 | 3 | 0.2 | Final CSV profile with exact P1 cell averages |
 | `gaussian_pulse_m1` | 256 | 3 | 0.2 | Final CSV profile with P1 comparison |
 | `gaussian_pulse_m2` | 256 | 3 | 0.2 | Final CSV including Pxx and P1 comparison |
@@ -472,8 +472,8 @@ for fluxes, the CFL bound, diagnostic definitions and reference runs.
 ### Radiation profiles
 
 For the [OctoTiger benchmarks](benchmark/radiation_campaign.md), append
-`_m1` or `_m2` to the problem name, for example
-`--run.problem=ensman_heating_m2` or `--run.problem=subcritical_shock_m1`.
+`_m1`, `_m2` or `_m3` to the problem name, for example
+`--run.problem=ensman_heating_m3` or `--run.problem=subcritical_shock_m1`.
 An unsuffixed benchmark name selects M1.
 
 ```sh
