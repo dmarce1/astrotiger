@@ -1,0 +1,1345 @@
+case,model,shells,change,field,region,units,rms
+heating,1,80,flux,Trad,inside,K,5.381515790948095
+heating,1,80,flux,Trad,surface,K,44.29488135304716
+heating,1,80,flux,Trad,outside,K,18.8060096336129
+heating,1,80,flux,Trad,outer_material,K,40.399750035561766
+heating,1,80,flux,Trad,exterior,K,27.407661188191007
+heating,1,80,flux,Trad,all,K,22.9322957290389
+heating,1,80,flux,Tgas,inside,K,2.5331252811977687
+heating,1,80,flux,Tgas,surface,K,0.16352404927111647
+heating,1,80,flux,Tgas,outside,K,0.0032911837283317886
+heating,1,80,flux,Tgas,outer_material,K,0.23857769333504192
+heating,1,80,flux,Tgas,exterior,K,0.005565090294557792
+heating,1,80,flux,Tgas,all,K,1.6468759132448993
+heating,1,80,flux,f,inside,1,3.180590759957179e-05
+heating,1,80,flux,f,surface,1,0.1149722780781489
+heating,1,80,flux,f,outside,1,0.07987554414112202
+heating,1,80,flux,f,outer_material,1,0.0036371371375568885
+heating,1,80,flux,f,exterior,1,0.10124238924311174
+heating,1,80,flux,f,all,1,0.07073332384832776
+heating,1,80,flux,p,inside,1,8.47491276500958e-08
+heating,1,80,flux,p,surface,1,0.07543600177248355
+heating,1,80,flux,p,outside,1,0.08911234875014555
+heating,1,80,flux,p,outer_material,1,8.478738229194109e-05
+heating,1,80,flux,p,exterior,1,0.09230931667586206
+heating,1,80,flux,p,all,1,0.06448452140741201
+heating,1,80,flux,E,inside,erg/cm^3,0.21034514595975495
+heating,1,80,flux,E,surface,erg/cm^3,0.002473259305088865
+heating,1,80,flux,E,outside,erg/cm^3,5.467920764950205e-05
+heating,1,80,flux,E,outer_material,erg/cm^3,0.0036065217307299324
+heating,1,80,flux,E,exterior,erg/cm^3,0.0001001370885653805
+heating,1,80,flux,E,all,erg/cm^3,0.13662748791910903
+heating,1,80,flux,F,inside,erg/cm^2/s,51019360.406506434
+heating,1,80,flux,F,surface,erg/cm^2/s,658487.8285019796
+heating,1,80,flux,F,outside,erg/cm^2/s,796689.6278412775
+heating,1,80,flux,F,outer_material,erg/cm^2/s,565560.2725244627
+heating,1,80,flux,F,exterior,erg/cm^2/s,783348.6866307603
+heating,1,80,flux,F,all,erg/cm^2/s,33142999.514567703
+heating,1,80,flux,L,inside,1e38 erg/s,0.0005237165652701839
+heating,1,80,flux,L,surface,1e38 erg/s,0.0034506640928103588
+heating,1,80,flux,L,outside,1e38 erg/s,0.0053181912102310425
+heating,1,80,flux,L,outer_material,1e38 erg/s,0.0026762185702382518
+heating,1,80,flux,L,exterior,1e38 erg/s,0.005072711417333978
+heating,1,80,flux,L,all,1e38 erg/s,0.003649467305244088
+heating,1,160,flux,Trad,inside,K,4.121416450622079
+heating,1,160,flux,Trad,surface,K,18.427942666441595
+heating,1,160,flux,Trad,outside,K,9.120741106688932
+heating,1,160,flux,Trad,outer_material,K,6.24711813794487
+heating,1,160,flux,Trad,exterior,K,13.869183532608435
+heating,1,160,flux,Trad,all,K,10.225073919264792
+heating,1,160,flux,Tgas,inside,K,2.237468023451423
+heating,1,160,flux,Tgas,surface,K,0.015023620351288835
+heating,1,160,flux,Tgas,outside,K,0.001515988181662403
+heating,1,160,flux,Tgas,outer_material,K,0.020864013468591132
+heating,1,160,flux,Tgas,exterior,K,0.0032160473459934675
+heating,1,160,flux,Tgas,all,K,1.4532933455903465
+heating,1,160,flux,f,inside,1,6.288887127018487e-06
+heating,1,160,flux,f,surface,1,0.10645560314437261
+heating,1,160,flux,f,outside,1,0.0504438297003163
+heating,1,160,flux,f,outer_material,1,0.0001440011750121959
+heating,1,160,flux,f,exterior,1,0.08047779762946704
+heating,1,160,flux,f,all,1,0.056219389273247614
+heating,1,160,flux,p,inside,1,1.8521715098902032e-08
+heating,1,160,flux,p,surface,1,0.07796485201975435
+heating,1,160,flux,p,outside,1,0.0586136579741631
+heating,1,160,flux,p,outer_material,1,1.2253890032682845e-05
+heating,1,160,flux,p,exterior,1,0.07149303765841214
+heating,1,160,flux,p,all,1,0.04994288915494538
+heating,1,160,flux,E,inside,erg/cm^3,0.41867752357989363
+heating,1,160,flux,E,surface,erg/cm^3,0.00021997936771046478
+heating,1,160,flux,E,outside,erg/cm^3,2.0727528630344112e-05
+heating,1,160,flux,E,outer_material,erg/cm^3,0.0003087146174095259
+heating,1,160,flux,E,exterior,erg/cm^3,4.2455400999450895e-05
+heating,1,160,flux,E,all,erg/cm^3,0.27193904597034857
+heating,1,160,flux,F,inside,erg/cm^2/s,116645999.26934834
+heating,1,160,flux,F,surface,erg/cm^2/s,381304.4580577631
+heating,1,160,flux,F,outside,erg/cm^2/s,148639.80278599018
+heating,1,160,flux,F,outer_material,erg/cm^2/s,125110.19093507917
+heating,1,160,flux,F,exterior,erg/cm^2/s,268062.9366020979
+heating,1,160,flux,F,all,erg/cm^2/s,75764039.69258644
+heating,1,160,flux,L,inside,1e38 erg/s,0.0007957099672268605
+heating,1,160,flux,L,surface,1e38 erg/s,0.001951680636566144
+heating,1,160,flux,L,outside,1e38 erg/s,0.0010192758221508897
+heating,1,160,flux,L,outer_material,1e38 erg/s,0.0006162749618152847
+heating,1,160,flux,L,exterior,1e38 erg/s,0.0015006533746408904
+heating,1,160,flux,L,all,1e38 erg/s,0.0011833417722497373
+heating,1,320,flux,Trad,inside,K,8.043246434988049
+heating,1,320,flux,Trad,surface,K,17.024996004606514
+heating,1,320,flux,Trad,outside,K,9.430637993883334
+heating,1,320,flux,Trad,outer_material,K,0.8785846233424824
+heating,1,320,flux,Trad,exterior,K,13.578304102237219
+heating,1,320,flux,Trad,all,K,10.832128044019676
+heating,1,320,flux,Tgas,inside,K,4.086318260664196
+heating,1,320,flux,Tgas,surface,K,0.006496196939633547
+heating,1,320,flux,Tgas,outside,K,0.0015181921576280812
+heating,1,320,flux,Tgas,outer_material,K,0.007411076890372418
+heating,1,320,flux,Tgas,exterior,K,0.002881695932806579
+heating,1,320,flux,Tgas,all,K,2.6541432621901557
+heating,1,320,flux,f,inside,1,1.0841899091803197e-05
+heating,1,320,flux,f,surface,1,0.08128826165129416
+heating,1,320,flux,f,outside,1,0.029786407933772845
+heating,1,320,flux,f,outer_material,1,4.7096985382784975e-05
+heating,1,320,flux,f,exterior,1,0.057486735889428334
+heating,1,320,flux,f,all,1,0.04015851034924538
+heating,1,320,flux,p,inside,1,2.9969999990737195e-08
+heating,1,320,flux,p,surface,1,0.06241658964167036
+heating,1,320,flux,p,outside,1,0.03631294098097813
+heating,1,320,flux,p,outer_material,1,1.0738223358814308e-05
+heating,1,320,flux,p,exterior,1,0.05076867465665564
+heating,1,320,flux,p,all,1,0.035465471569860685
+heating,1,320,flux,E,inside,erg/cm^3,0.6570176531796021
+heating,1,320,flux,E,surface,erg/cm^3,9.035660969479862e-05
+heating,1,320,flux,E,outside,erg/cm^3,2.0699625757913774e-05
+heating,1,320,flux,E,outer_material,erg/cm^3,0.00010367135987010689
+heating,1,320,flux,E,exterior,erg/cm^3,3.962649596904656e-05
+heating,1,320,flux,E,all,erg/cm^3,0.4267454858240196
+heating,1,320,flux,F,inside,erg/cm^2/s,153745345.12907943
+heating,1,320,flux,F,surface,erg/cm^2/s,221952.45508500858
+heating,1,320,flux,F,outside,erg/cm^2/s,316839.11090163724
+heating,1,320,flux,F,outer_material,erg/cm^2/s,19763.782298393395
+heating,1,320,flux,F,exterior,erg/cm^2/s,314187.83464561135
+heating,1,320,flux,F,all,erg/cm^2/s,99860772.3210593
+heating,1,320,flux,L,inside,1e38 erg/s,0.0015311597283179119
+heating,1,320,flux,L,surface,1e38 erg/s,0.0011937990034405113
+heating,1,320,flux,L,outside,1e38 erg/s,0.002132594198823952
+heating,1,320,flux,L,outer_material,1e38 erg/s,9.771204627697957e-05
+heating,1,320,flux,L,exterior,1e38 erg/s,0.002038597371684733
+heating,1,320,flux,L,all,1e38 erg/s,0.0017372375899953308
+heating,1,640,flux,Trad,inside,K,14.591017814787453
+heating,1,640,flux,Trad,surface,K,17.31199171483214
+heating,1,640,flux,Trad,outside,K,12.7744935092189
+heating,1,640,flux,Trad,outer_material,K,6.304067846651979
+heating,1,640,flux,Trad,exterior,K,15.484435791702909
+heating,1,640,flux,Trad,all,K,14.50533021689515
+heating,1,640,flux,Tgas,inside,K,7.378078839817802
+heating,1,640,flux,Tgas,surface,K,0.015695624640710046
+heating,1,640,flux,Tgas,outside,K,0.0021377939026026136
+heating,1,640,flux,Tgas,outer_material,K,0.02217395179130609
+heating,1,640,flux,Tgas,exterior,K,0.003140093805854179
+heating,1,640,flux,Tgas,all,K,4.792207905295403
+heating,1,640,flux,f,inside,1,1.914814780361898e-05
+heating,1,640,flux,f,surface,1,0.056841796712718835
+heating,1,640,flux,f,outside,1,0.017898801865229574
+heating,1,640,flux,f,outer_material,1,0.00024064153222608757
+heating,1,640,flux,f,exterior,1,0.039066311800436584
+heating,1,640,flux,f,all,1,0.02729065063172923
+heating,1,640,flux,p,inside,1,5.0230841979662253e-08
+heating,1,640,flux,p,surface,1,0.04616064983270058
+heating,1,640,flux,p,outside,1,0.022466108242159676
+heating,1,640,flux,p,outer_material,1,6.691098455685522e-06
+heating,1,640,flux,p,exterior,1,0.03519292624084777
+heating,1,640,flux,p,all,1,0.02458472143515528
+heating,1,640,flux,E,inside,erg/cm^3,1.0805523511055988
+heating,1,640,flux,E,surface,erg/cm^3,0.00025235314392328386
+heating,1,640,flux,E,outside,erg/cm^3,2.901820034844086e-05
+heating,1,640,flux,E,outer_material,erg/cm^3,0.0003600458216170354
+heating,1,640,flux,E,exterior,erg/cm^3,4.257684203811791e-05
+heating,1,640,flux,E,all,erg/cm^3,0.7018393485858214
+heating,1,640,flux,F,inside,erg/cm^2/s,244742642.67863667
+heating,1,640,flux,F,surface,erg/cm^2/s,485019.1029027871
+heating,1,640,flux,F,outside,erg/cm^2/s,614560.7963640967
+heating,1,640,flux,F,outer_material,erg/cm^2/s,54119.5342586541
+heating,1,640,flux,F,exterior,erg/cm^2/s,625124.2305030996
+heating,1,640,flux,F,all,erg/cm^2/s,158965610.11093086
+heating,1,640,flux,L,inside,1e38 erg/s,0.002687371052371552
+heating,1,640,flux,L,surface,1e38 erg/s,0.0026200527942438715
+heating,1,640,flux,L,outside,1e38 erg/s,0.004124356488708747
+heating,1,640,flux,L,outer_material,1e38 erg/s,0.00026559095086072426
+heating,1,640,flux,L,exterior,1e38 erg/s,0.004017694637171183
+heating,1,640,flux,L,all,1e38 erg/s,0.0033061088392812464
+heating,1,160,timestep,Trad,inside,K,0.16914948471631067
+heating,1,160,timestep,Trad,surface,K,6.19560473349325
+heating,1,160,timestep,Trad,outside,K,0.2857355099230716
+heating,1,160,timestep,Trad,outer_material,K,9.020201952051112
+heating,1,160,timestep,Trad,exterior,K,0.40027173099900437
+heating,1,160,timestep,Trad,all,K,2.724553360668672
+heating,1,160,timestep,Tgas,inside,K,0.005818149926962408
+heating,1,160,timestep,Tgas,surface,K,0.010897919270600373
+heating,1,160,timestep,Tgas,outside,K,8.409806369214319e-05
+heating,1,160,timestep,Tgas,outer_material,K,0.015914984013824567
+heating,1,160,timestep,Tgas,exterior,K,0.00012615606652432442
+heating,1,160,timestep,Tgas,all,K,0.006092295722085414
+heating,1,160,timestep,f,inside,1,1.5142985229300722e-06
+heating,1,160,timestep,f,surface,1,0.0021736780809683454
+heating,1,160,timestep,f,outside,1,0.00014790399883964696
+heating,1,160,timestep,f,outer_material,1,0.0011200994019661787
+heating,1,160,timestep,f,exterior,1,0.0012833468859472846
+heating,1,160,timestep,f,all,1,0.0009574965794404978
+heating,1,160,timestep,p,inside,1,3.2482046559168873e-09
+heating,1,160,timestep,p,surface,1,0.0008903151010813742
+heating,1,160,timestep,p,outside,1,0.0001554503224718994
+heating,1,160,timestep,p,outer_material,1,4.2866420977596864e-05
+heating,1,160,timestep,p,exterior,1,0.0005753617164516353
+heating,1,160,timestep,p,all,1,0.00040213637801368273
+heating,1,160,timestep,E,inside,erg/cm^3,0.0003081452465501996
+heating,1,160,timestep,E,surface,erg/cm^3,0.00015187754383217146
+heating,1,160,timestep,E,outside,erg/cm^3,6.445210067494389e-07
+heating,1,160,timestep,E,outer_material,erg/cm^3,0.0002218047534040752
+heating,1,160,timestep,E,exterior,erg/cm^3,1.311444267549891e-06
+heating,1,160,timestep,E,all,erg/cm^3,0.00021093424377578447
+heating,1,160,timestep,F,inside,erg/cm^2/s,26252.527887724005
+heating,1,160,timestep,F,surface,erg/cm^2/s,56686.19679557993
+heating,1,160,timestep,F,outside,erg/cm^2/s,14444.64557676695
+heating,1,160,timestep,F,outer_material,erg/cm^2/s,71473.54695885317
+heating,1,160,timestep,F,exterior,erg/cm^2/s,22078.149522410236
+heating,1,160,timestep,F,all,erg/cm^2/s,31448.814149441063
+heating,1,160,timestep,L,inside,1e38 erg/s,1.4045456605338441e-05
+heating,1,160,timestep,L,surface,1e38 erg/s,0.0002845479594468334
+heating,1,160,timestep,L,outside,1e38 erg/s,9.697781964394422e-05
+heating,1,160,timestep,L,outer_material,1e38 erg/s,0.00035225978607706916
+heating,1,160,timestep,L,exterior,1e38 erg/s,0.00012813055633739576
+heating,1,160,timestep,L,all,1e38 erg/s,0.00013884621988868097
+heating,2,160,timestep,Trad,inside,K,0.7636641493409658
+heating,2,160,timestep,Trad,surface,K,8.88077132244674
+heating,2,160,timestep,Trad,outside,K,1.0758073879981962
+heating,2,160,timestep,Trad,outer_material,K,11.869043158969179
+heating,2,160,timestep,Trad,exterior,K,2.443082824978698
+heating,2,160,timestep,Trad,all,K,3.981836168085313
+heating,2,160,timestep,Tgas,inside,K,0.010366210032464265
+heating,2,160,timestep,Tgas,surface,K,0.043861292994118325
+heating,2,160,timestep,Tgas,outside,K,0.0003597604670859772
+heating,2,160,timestep,Tgas,outer_material,K,0.06405699091594774
+heating,2,160,timestep,Tgas,exterior,K,0.00043714947917802626
+heating,2,160,timestep,Tgas,all,K,0.02037736418878602
+heating,2,160,timestep,f,inside,1,6.809756349099379e-06
+heating,2,160,timestep,f,surface,1,0.0017572518017356915
+heating,2,160,timestep,f,outside,1,0.0008409354712659256
+heating,2,160,timestep,f,outer_material,1,0.0021395575127528318
+heating,2,160,timestep,f,exterior,1,0.0009645028470373503
+heating,2,160,timestep,f,all,1,0.0009308893760341257
+heating,2,160,timestep,p,inside,1,4.424140365091735e-09
+heating,2,160,timestep,p,surface,1,0.0010826425069512136
+heating,2,160,timestep,p,outside,1,0.001152090551125463
+heating,2,160,timestep,p,outer_material,1,3.3155406791922484e-05
+heating,2,160,timestep,p,exterior,1,0.0012292680427177728
+heating,2,160,timestep,p,all,1,0.0008587874207752269
+heating,2,160,timestep,E,inside,erg/cm^3,0.00033632144307235387
+heating,2,160,timestep,E,surface,erg/cm^3,0.0006473075081461546
+heating,2,160,timestep,E,outside,erg/cm^3,2.591581650178302e-06
+heating,2,160,timestep,E,outer_material,erg/cm^3,0.0009451498317374649
+heating,2,160,timestep,E,exterior,erg/cm^3,9.843802466264212e-06
+heating,2,160,timestep,E,all,erg/cm^3,0.0003581561978302348
+heating,2,160,timestep,F,inside,erg/cm^2/s,27190.274710487884
+heating,2,160,timestep,F,surface,erg/cm^2/s,216539.15512429274
+heating,2,160,timestep,F,outside,erg/cm^2/s,53859.947490494655
+heating,2,160,timestep,F,outer_material,erg/cm^2/s,150054.12553442642
+heating,2,160,timestep,F,exterior,erg/cm^2/s,128870.85338251716
+heating,2,160,timestep,F,all,erg/cm^2/s,102204.3496688017
+heating,2,160,timestep,L,inside,1e38 erg/s,5.832768016943772e-05
+heating,2,160,timestep,L,surface,1e38 erg/s,0.0011092475796257906
+heating,2,160,timestep,L,outside,1e38 erg/s,0.00038320799334238046
+heating,2,160,timestep,L,outer_material,1e38 erg/s,0.0007402813204914315
+heating,2,160,timestep,L,exterior,1e38 erg/s,0.0007068536507876469
+heating,2,160,timestep,L,all,1e38 erg/s,0.0005428172680796957
+heating,3,160,timestep,Trad,inside,K,0.6019078555373819
+heating,3,160,timestep,Trad,surface,K,8.589635219759936
+heating,3,160,timestep,Trad,outside,K,0.8640664741745424
+heating,3,160,timestep,Trad,outer_material,K,12.374251224965985
+heating,3,160,timestep,Trad,exterior,K,1.1739376421277365
+heating,3,160,timestep,Trad,all,K,3.824329783367116
+heating,3,160,timestep,Tgas,inside,K,0.008897510652608036
+heating,3,160,timestep,Tgas,surface,K,0.034653249877444156
+heating,3,160,timestep,Tgas,outside,K,0.00028563626112158044
+heating,3,160,timestep,Tgas,outer_material,K,0.05060902760572588
+heating,3,160,timestep,Tgas,exterior,K,0.0003496730021667856
+heating,3,160,timestep,Tgas,all,K,0.016257074959785553
+heating,3,160,timestep,f,inside,1,5.388391821743612e-06
+heating,3,160,timestep,f,surface,1,0.000809650758675323
+heating,3,160,timestep,f,outside,1,0.0004576561661028103
+heating,3,160,timestep,f,outer_material,1,0.00028821421825394266
+heating,3,160,timestep,f,exterior,1,0.0006391612450554595
+heating,3,160,timestep,f,all,1,0.0004548185628359116
+heating,3,160,timestep,p,inside,1,3.449913660705262e-09
+heating,3,160,timestep,p,surface,1,0.0010685270483645208
+heating,3,160,timestep,p,outside,1,0.0006119139484283209
+heating,3,160,timestep,p,outer_material,1,2.740130543056504e-06
+heating,3,160,timestep,p,exterior,1,0.0008636409023085237
+heating,3,160,timestep,p,all,1,0.0006033141581832826
+heating,3,160,timestep,E,inside,erg/cm^3,0.0003360647459712107
+heating,3,160,timestep,E,surface,erg/cm^3,0.0004545707534385475
+heating,3,160,timestep,E,outside,erg/cm^3,2.2788065509018855e-06
+heating,3,160,timestep,E,outer_material,erg/cm^3,0.0006638576428216086
+heating,3,160,timestep,E,exterior,erg/cm^3,4.242695686041123e-06
+heating,3,160,timestep,E,all,erg/cm^3,0.00029559069191075453
+heating,3,160,timestep,F,inside,erg/cm^2/s,27928.872193589432
+heating,3,160,timestep,F,surface,erg/cm^2/s,107017.52957623746
+heating,3,160,timestep,F,outside,erg/cm^2/s,44553.93506800275
+heating,3,160,timestep,F,outer_material,erg/cm^2/s,95572.23007574352
+heating,3,160,timestep,F,exterior,erg/cm^2/s,66291.82128405078
+heating,3,160,timestep,F,all,erg/cm^2/s,57418.164535283504
+heating,3,160,timestep,L,inside,1e38 erg/s,4.5595285824455886e-05
+heating,3,160,timestep,L,surface,1e38 erg/s,0.0005461756862258446
+heating,3,160,timestep,L,outside,1e38 erg/s,0.0002966540899751761
+heating,3,160,timestep,L,outer_material,1e38 erg/s,0.00047099783627253203
+heating,3,160,timestep,L,exterior,1e38 erg/s,0.000382278709263379
+heating,3,160,timestep,L,all,1e38 erg/s,0.0003036200696605288
+heating,1,80,emitter,Trad,inside,K,0.0
+heating,1,80,emitter,Trad,surface,K,0.0
+heating,1,80,emitter,Trad,outside,K,0.0
+heating,1,80,emitter,Trad,outer_material,K,0.0
+heating,1,80,emitter,Trad,exterior,K,0.0
+heating,1,80,emitter,Trad,all,K,0.0
+heating,1,80,emitter,Tgas,inside,K,0.0
+heating,1,80,emitter,Tgas,surface,K,0.0
+heating,1,80,emitter,Tgas,outside,K,0.0
+heating,1,80,emitter,Tgas,outer_material,K,0.0
+heating,1,80,emitter,Tgas,exterior,K,0.0
+heating,1,80,emitter,Tgas,all,K,0.0
+heating,1,80,emitter,f,inside,1,0.0
+heating,1,80,emitter,f,surface,1,0.0
+heating,1,80,emitter,f,outside,1,0.0
+heating,1,80,emitter,f,outer_material,1,0.0
+heating,1,80,emitter,f,exterior,1,0.0
+heating,1,80,emitter,f,all,1,0.0
+heating,1,80,emitter,p,inside,1,0.0
+heating,1,80,emitter,p,surface,1,0.0
+heating,1,80,emitter,p,outside,1,0.0
+heating,1,80,emitter,p,outer_material,1,0.0
+heating,1,80,emitter,p,exterior,1,0.0
+heating,1,80,emitter,p,all,1,0.0
+heating,1,80,emitter,E,inside,erg/cm^3,0.0
+heating,1,80,emitter,E,surface,erg/cm^3,0.0
+heating,1,80,emitter,E,outside,erg/cm^3,0.0
+heating,1,80,emitter,E,outer_material,erg/cm^3,0.0
+heating,1,80,emitter,E,exterior,erg/cm^3,0.0
+heating,1,80,emitter,E,all,erg/cm^3,0.0
+heating,1,80,emitter,F,inside,erg/cm^2/s,0.0
+heating,1,80,emitter,F,surface,erg/cm^2/s,0.0
+heating,1,80,emitter,F,outside,erg/cm^2/s,0.0
+heating,1,80,emitter,F,outer_material,erg/cm^2/s,0.0
+heating,1,80,emitter,F,exterior,erg/cm^2/s,0.0
+heating,1,80,emitter,F,all,erg/cm^2/s,0.0
+heating,1,80,emitter,L,inside,1e38 erg/s,0.0
+heating,1,80,emitter,L,surface,1e38 erg/s,0.0
+heating,1,80,emitter,L,outside,1e38 erg/s,0.0
+heating,1,80,emitter,L,outer_material,1e38 erg/s,0.0
+heating,1,80,emitter,L,exterior,1e38 erg/s,0.0
+heating,1,80,emitter,L,all,1e38 erg/s,0.0
+heating,2,80,emitter,Trad,inside,K,0.0
+heating,2,80,emitter,Trad,surface,K,0.0
+heating,2,80,emitter,Trad,outside,K,0.0
+heating,2,80,emitter,Trad,outer_material,K,0.0
+heating,2,80,emitter,Trad,exterior,K,0.0
+heating,2,80,emitter,Trad,all,K,0.0
+heating,2,80,emitter,Tgas,inside,K,0.0
+heating,2,80,emitter,Tgas,surface,K,0.0
+heating,2,80,emitter,Tgas,outside,K,0.0
+heating,2,80,emitter,Tgas,outer_material,K,0.0
+heating,2,80,emitter,Tgas,exterior,K,0.0
+heating,2,80,emitter,Tgas,all,K,0.0
+heating,2,80,emitter,f,inside,1,0.0
+heating,2,80,emitter,f,surface,1,0.0
+heating,2,80,emitter,f,outside,1,0.0
+heating,2,80,emitter,f,outer_material,1,0.0
+heating,2,80,emitter,f,exterior,1,0.0
+heating,2,80,emitter,f,all,1,0.0
+heating,2,80,emitter,p,inside,1,0.0
+heating,2,80,emitter,p,surface,1,0.0
+heating,2,80,emitter,p,outside,1,0.0
+heating,2,80,emitter,p,outer_material,1,0.0
+heating,2,80,emitter,p,exterior,1,0.0
+heating,2,80,emitter,p,all,1,0.0
+heating,2,80,emitter,E,inside,erg/cm^3,0.0
+heating,2,80,emitter,E,surface,erg/cm^3,0.0
+heating,2,80,emitter,E,outside,erg/cm^3,0.0
+heating,2,80,emitter,E,outer_material,erg/cm^3,0.0
+heating,2,80,emitter,E,exterior,erg/cm^3,0.0
+heating,2,80,emitter,E,all,erg/cm^3,0.0
+heating,2,80,emitter,F,inside,erg/cm^2/s,0.0
+heating,2,80,emitter,F,surface,erg/cm^2/s,0.0
+heating,2,80,emitter,F,outside,erg/cm^2/s,0.0
+heating,2,80,emitter,F,outer_material,erg/cm^2/s,0.0
+heating,2,80,emitter,F,exterior,erg/cm^2/s,0.0
+heating,2,80,emitter,F,all,erg/cm^2/s,0.0
+heating,2,80,emitter,L,inside,1e38 erg/s,0.0
+heating,2,80,emitter,L,surface,1e38 erg/s,0.0
+heating,2,80,emitter,L,outside,1e38 erg/s,0.0
+heating,2,80,emitter,L,outer_material,1e38 erg/s,0.0
+heating,2,80,emitter,L,exterior,1e38 erg/s,0.0
+heating,2,80,emitter,L,all,1e38 erg/s,0.0
+heating,3,80,emitter,Trad,inside,K,1.5054307346405474e-13
+heating,3,80,emitter,Trad,surface,K,0.0
+heating,3,80,emitter,Trad,outside,K,1.2569919042021383e-13
+heating,3,80,emitter,Trad,outer_material,K,0.0
+heating,3,80,emitter,Trad,exterior,K,1.1177531200569578e-13
+heating,3,80,emitter,Trad,all,K,1.251318512644733e-13
+heating,3,80,emitter,Tgas,inside,K,0.0
+heating,3,80,emitter,Tgas,surface,K,0.0
+heating,3,80,emitter,Tgas,outside,K,0.0
+heating,3,80,emitter,Tgas,outer_material,K,0.0
+heating,3,80,emitter,Tgas,exterior,K,0.0
+heating,3,80,emitter,Tgas,all,K,0.0
+heating,3,80,emitter,f,inside,1,1.232415351151125e-18
+heating,3,80,emitter,f,surface,1,1.195529076503005e-16
+heating,3,80,emitter,f,outside,1,6.71124389707979e-16
+heating,3,80,emitter,f,outer_material,1,3.92062605636033e-18
+heating,3,80,emitter,f,exterior,1,6.014797166727609e-16
+heating,3,80,emitter,f,all,1,4.2017807735836476e-16
+heating,3,80,emitter,p,inside,1,3.081230055832395e-17
+heating,3,80,emitter,p,surface,1,6.696233533938922e-17
+heating,3,80,emitter,p,outside,1,8.863780116855048e-16
+heating,3,80,emitter,p,outer_material,1,2.752726997355562e-17
+heating,3,80,emitter,p,exterior,1,7.892237935933215e-16
+heating,3,80,emitter,p,all,1,5.517530492232402e-16
+heating,3,80,emitter,E,inside,erg/cm^3,5.22895215011326e-16
+heating,3,80,emitter,E,surface,erg/cm^3,5.977786544474324e-19
+heating,3,80,emitter,E,outside,erg/cm^3,3.676505760113721e-19
+heating,3,80,emitter,E,outer_material,erg/cm^3,8.673623253896938e-19
+heating,3,80,emitter,E,exterior,erg/cm^3,3.297211425113174e-19
+heating,3,80,emitter,E,all,erg/cm^3,3.3963058271066955e-16
+heating,3,80,emitter,F,inside,erg/cm^2/s,6.305285370041141e-08
+heating,3,80,emitter,F,surface,erg/cm^2/s,2.7777841477561104e-09
+heating,3,80,emitter,F,outside,erg/cm^2/s,7.461032896244513e-09
+heating,3,80,emitter,F,outer_material,erg/cm^2/s,1.0210158982121482e-09
+heating,3,80,emitter,F,exterior,erg/cm^2/s,6.845779569945012e-09
+heating,3,80,emitter,F,all,erg/cm^2/s,4.123343890014678e-08
+heating,3,80,emitter,L,inside,1e38 erg/s,4.757632475874067e-17
+heating,3,80,emitter,L,surface,1e38 erg/s,1.4050651726478835e-17
+heating,3,80,emitter,L,outside,1e38 erg/s,5.413345742873856e-17
+heating,3,80,emitter,L,outer_material,1e38 erg/s,3.8229758858778885e-18
+heating,3,80,emitter,L,exterior,1e38 erg/s,4.891061406229177e-17
+heating,3,80,emitter,L,all,1e38 erg/s,4.608308990790561e-17
+heating,1,160,emitter,Trad,inside,K,1.3714212018079088
+heating,1,160,emitter,Trad,surface,K,9.293441869474136e-14
+heating,1,160,emitter,Trad,outside,K,4.977940532512235e-14
+heating,1,160,emitter,Trad,outer_material,K,1.2526449605348054e-13
+heating,1,160,emitter,Trad,exterior,K,4.963909112607521e-14
+heating,1,160,emitter,Trad,all,K,0.8907642000406758
+heating,1,160,emitter,Tgas,inside,K,2.357713142830033
+heating,1,160,emitter,Tgas,surface,K,1.5150307286856954e-13
+heating,1,160,emitter,Tgas,outside,K,7.856136622847816e-14
+heating,1,160,emitter,Tgas,outer_material,K,1.9530887935476578e-13
+heating,1,160,emitter,Tgas,exterior,K,8.293363435663538e-14
+heating,1,160,emitter,Tgas,all,K,1.531379607395443
+heating,1,160,emitter,f,inside,1,1.6770953515102955e-05
+heating,1,160,emitter,f,surface,1,0.0
+heating,1,160,emitter,f,outside,1,0.0
+heating,1,160,emitter,f,outer_material,1,0.0
+heating,1,160,emitter,f,exterior,1,0.0
+heating,1,160,emitter,f,all,1,1.0893053842325317e-05
+heating,1,160,emitter,p,inside,1,1.840375308613327e-07
+heating,1,160,emitter,p,surface,1,0.0
+heating,1,160,emitter,p,outside,1,0.0
+heating,1,160,emitter,p,outer_material,1,0.0
+heating,1,160,emitter,p,exterior,1,0.0
+heating,1,160,emitter,p,all,1,1.1953588273175755e-07
+heating,1,160,emitter,E,inside,erg/cm^3,0.6503773984875383
+heating,1,160,emitter,E,surface,erg/cm^3,0.0
+heating,1,160,emitter,E,outside,erg/cm^3,0.0
+heating,1,160,emitter,E,outer_material,erg/cm^3,0.0
+heating,1,160,emitter,E,exterior,erg/cm^3,0.0
+heating,1,160,emitter,E,all,erg/cm^3,0.42243251185308234
+heating,1,160,emitter,F,inside,erg/cm^2/s,1628795573.1478798
+heating,1,160,emitter,F,surface,erg/cm^2/s,0.0
+heating,1,160,emitter,F,outside,erg/cm^2/s,0.0
+heating,1,160,emitter,F,outer_material,erg/cm^2/s,0.0
+heating,1,160,emitter,F,exterior,erg/cm^2/s,0.0
+heating,1,160,emitter,F,all,erg/cm^2/s,1057933757.9382741
+heating,1,160,emitter,L,inside,1e38 erg/s,0.0005215534226928274
+heating,1,160,emitter,L,surface,1e38 erg/s,0.0
+heating,1,160,emitter,L,outside,1e38 erg/s,0.0
+heating,1,160,emitter,L,outer_material,1e38 erg/s,0.0
+heating,1,160,emitter,L,exterior,1e38 erg/s,0.0
+heating,1,160,emitter,L,all,1e38 erg/s,0.00033875888511203383
+heating,2,160,emitter,Trad,inside,K,1.2136236955433684
+heating,2,160,emitter,Trad,surface,K,1.1910839125171444e-13
+heating,2,160,emitter,Trad,outside,K,5.4395325241675026e-14
+heating,2,160,emitter,Trad,outer_material,K,1.685352762211808e-13
+heating,2,160,emitter,Trad,exterior,K,5.179637255708852e-14
+heating,2,160,emitter,Trad,all,K,0.7882717132314812
+heating,2,160,emitter,Tgas,inside,K,2.118662605692805
+heating,2,160,emitter,Tgas,surface,K,1.296074389592822e-13
+heating,2,160,emitter,Tgas,outside,K,6.559724718793212e-14
+heating,2,160,emitter,Tgas,outer_material,K,1.5816393978562961e-13
+heating,2,160,emitter,Tgas,exterior,K,7.348609066583538e-14
+heating,2,160,emitter,Tgas,all,K,1.3761117289335767
+heating,2,160,emitter,f,inside,1,1.718906807076685e-05
+heating,2,160,emitter,f,surface,1,0.0
+heating,2,160,emitter,f,outside,1,0.0
+heating,2,160,emitter,f,outer_material,1,0.0
+heating,2,160,emitter,f,exterior,1,0.0
+heating,2,160,emitter,f,all,1,1.1164627212498046e-05
+heating,2,160,emitter,p,inside,1,8.779973494780193e-07
+heating,2,160,emitter,p,surface,1,0.0
+heating,2,160,emitter,p,outside,1,0.0
+heating,2,160,emitter,p,outer_material,1,0.0
+heating,2,160,emitter,p,exterior,1,0.0
+heating,2,160,emitter,p,all,1,5.702760068275264e-07
+heating,2,160,emitter,E,inside,erg/cm^3,0.5174000929780367
+heating,2,160,emitter,E,surface,erg/cm^3,0.0
+heating,2,160,emitter,E,outside,erg/cm^3,0.0
+heating,2,160,emitter,E,outer_material,erg/cm^3,0.0
+heating,2,160,emitter,E,exterior,erg/cm^3,0.0
+heating,2,160,emitter,E,all,erg/cm^3,0.33606121832955776
+heating,2,160,emitter,F,inside,erg/cm^2/s,1670213428.2356832
+heating,2,160,emitter,F,surface,erg/cm^2/s,0.0
+heating,2,160,emitter,F,outside,erg/cm^2/s,0.0
+heating,2,160,emitter,F,outer_material,erg/cm^2/s,0.0
+heating,2,160,emitter,F,exterior,erg/cm^2/s,0.0
+heating,2,160,emitter,F,all,erg/cm^2/s,1084835443.9454992
+heating,2,160,emitter,L,inside,1e38 erg/s,0.0005364380017217888
+heating,2,160,emitter,L,surface,1e38 erg/s,0.0
+heating,2,160,emitter,L,outside,1e38 erg/s,0.0
+heating,2,160,emitter,L,outer_material,1e38 erg/s,0.0
+heating,2,160,emitter,L,exterior,1e38 erg/s,0.0
+heating,2,160,emitter,L,all,1e38 erg/s,0.0003484267027848222
+heating,3,160,emitter,Trad,inside,K,1.2127384970811885
+heating,3,160,emitter,Trad,surface,K,2.0386980179699286e-13
+heating,3,160,emitter,Trad,outside,K,6.720958690224851e-13
+heating,3,160,emitter,Trad,outer_material,K,2.822635327411313e-13
+heating,3,160,emitter,Trad,exterior,K,5.990338246622184e-13
+heating,3,160,emitter,Trad,all,K,0.7876967599647522
+heating,3,160,emitter,Tgas,inside,K,2.1183288296673575
+heating,3,160,emitter,Tgas,surface,K,1.5150307286856954e-13
+heating,3,160,emitter,Tgas,outside,K,7.10855701536182e-14
+heating,3,160,emitter,Tgas,outer_material,K,1.9530887935476578e-13
+heating,3,160,emitter,Tgas,exterior,K,7.741690508855046e-14
+heating,3,160,emitter,Tgas,all,K,1.3758949350456677
+heating,3,160,emitter,f,inside,1,1.7188687321414737e-05
+heating,3,160,emitter,f,surface,1,4.489774343345274e-17
+heating,3,160,emitter,f,outside,1,2.5987260776545503e-15
+heating,3,160,emitter,f,outer_material,1,5.333406310558586e-18
+heating,3,160,emitter,f,exterior,1,2.31103217159072e-15
+heating,3,160,emitter,f,all,1,1.1164379908539495e-05
+heating,3,160,emitter,p,inside,1,8.726754799947917e-07
+heating,3,160,emitter,p,surface,1,1.1775108554252025e-16
+heating,3,160,emitter,p,outside,1,3.9147237574759606e-15
+heating,3,160,emitter,p,outer_material,1,7.851483004926874e-17
+heating,3,160,emitter,p,exterior,1,3.481705219107361e-15
+heating,3,160,emitter,p,all,1,5.668193512014511e-07
+heating,3,160,emitter,E,inside,erg/cm^3,0.5173198754943409
+heating,3,160,emitter,E,surface,erg/cm^3,9.273470197602759e-18
+heating,3,160,emitter,E,outside,erg/cm^3,1.5958620410453217e-18
+heating,3,160,emitter,E,outer_material,erg/cm^3,1.3543937169114904e-17
+heating,3,160,emitter,E,exterior,erg/cm^3,1.419519537498878e-18
+heating,3,160,emitter,E,all,erg/cm^3,0.3360091155455266
+heating,3,160,emitter,F,inside,erg/cm^2/s,1670200848.0174787
+heating,3,160,emitter,F,surface,erg/cm^2/s,1.2581636245120497e-09
+heating,3,160,emitter,F,outside,erg/cm^2/s,2.9617629859957405e-08
+heating,3,160,emitter,F,outer_material,erg/cm^2/s,1.3629650239310092e-09
+heating,3,160,emitter,F,exterior,erg/cm^2/s,2.6342168290931276e-08
+heating,3,160,emitter,F,all,erg/cm^2/s,1084827272.8540866
+heating,3,160,emitter,L,inside,1e38 erg/s,0.0005364817750655623
+heating,3,160,emitter,L,surface,1e38 erg/s,5.289150655845897e-18
+heating,3,160,emitter,L,outside,1e38 erg/s,2.1317773094341348e-16
+heating,3,160,emitter,L,outer_material,1e38 erg/s,6.769920507724133e-18
+heating,3,160,emitter,L,exterior,1e38 erg/s,1.8957047322771916e-16
+heating,3,160,emitter,L,all,1e38 erg/s,0.0003484551344056095
+heating,1,320,emitter,Trad,inside,K,2.315298486763583
+heating,1,320,emitter,Trad,surface,K,8.25719185095298e-14
+heating,1,320,emitter,Trad,outside,K,3.594906950401901e-14
+heating,1,320,emitter,Trad,outer_material,K,1.1275169781168382e-13
+heating,1,320,emitter,Trad,exterior,K,3.687900298721429e-14
+heating,1,320,emitter,Trad,all,K,1.5038304801606988
+heating,1,320,emitter,Tgas,inside,K,1.5248048679049127
+heating,1,320,emitter,Tgas,surface,K,0.0
+heating,1,320,emitter,Tgas,outside,K,0.0
+heating,1,320,emitter,Tgas,outer_material,K,0.0
+heating,1,320,emitter,Tgas,exterior,K,0.0
+heating,1,320,emitter,Tgas,all,K,0.9903898135648722
+heating,1,320,emitter,f,inside,1,2.2163351953615186e-05
+heating,1,320,emitter,f,surface,1,0.0
+heating,1,320,emitter,f,outside,1,0.0
+heating,1,320,emitter,f,outer_material,1,0.0
+heating,1,320,emitter,f,exterior,1,0.0
+heating,1,320,emitter,f,all,1,1.4395519368634661e-05
+heating,1,320,emitter,p,inside,1,3.0661673601399917e-07
+heating,1,320,emitter,p,surface,1,0.0
+heating,1,320,emitter,p,outside,1,0.0
+heating,1,320,emitter,p,outer_material,1,0.0
+heating,1,320,emitter,p,exterior,1,0.0
+heating,1,320,emitter,p,all,1,1.991534119601927e-07
+heating,1,320,emitter,E,inside,erg/cm^3,1.0815608038859224
+heating,1,320,emitter,E,surface,erg/cm^3,0.0
+heating,1,320,emitter,E,outside,erg/cm^3,0.0
+heating,1,320,emitter,E,outer_material,erg/cm^3,0.0
+heating,1,320,emitter,E,exterior,erg/cm^3,0.0
+heating,1,320,emitter,E,all,erg/cm^3,0.702494348927046
+heating,1,320,emitter,F,inside,erg/cm^2/s,2608709034.229526
+heating,1,320,emitter,F,surface,erg/cm^2/s,0.0
+heating,1,320,emitter,F,outside,erg/cm^2/s,0.0
+heating,1,320,emitter,F,outer_material,erg/cm^2/s,0.0
+heating,1,320,emitter,F,exterior,erg/cm^2/s,0.0
+heating,1,320,emitter,F,all,erg/cm^2/s,1694406221.0435536
+heating,1,320,emitter,L,inside,1e38 erg/s,0.0008170940074018042
+heating,1,320,emitter,L,surface,1e38 erg/s,0.0
+heating,1,320,emitter,L,outside,1e38 erg/s,0.0
+heating,1,320,emitter,L,outer_material,1e38 erg/s,0.0
+heating,1,320,emitter,L,exterior,1e38 erg/s,0.0
+heating,1,320,emitter,L,all,1e38 erg/s,0.0005307181257674945
+heating,2,320,emitter,Trad,inside,K,2.378441466622418
+heating,2,320,emitter,Trad,surface,K,0.0
+heating,2,320,emitter,Trad,outside,K,0.0
+heating,2,320,emitter,Trad,outer_material,K,0.0
+heating,2,320,emitter,Trad,exterior,K,0.0
+heating,2,320,emitter,Trad,all,K,1.544843048631999
+heating,2,320,emitter,Tgas,inside,K,1.5838930983464354
+heating,2,320,emitter,Tgas,surface,K,1.4027508767194176e-13
+heating,2,320,emitter,Tgas,outside,K,8.507886868748297e-14
+heating,2,320,emitter,Tgas,outer_material,K,1.9530887935476578e-13
+heating,2,320,emitter,Tgas,exterior,K,8.019158710359703e-14
+heating,2,320,emitter,Tgas,all,K,1.028768745035143
+heating,2,320,emitter,f,inside,1,2.2313291888173972e-05
+heating,2,320,emitter,f,surface,1,0.0
+heating,2,320,emitter,f,outside,1,0.0
+heating,2,320,emitter,f,outer_material,1,0.0
+heating,2,320,emitter,f,exterior,1,0.0
+heating,2,320,emitter,f,all,1,1.4492908212911928e-05
+heating,2,320,emitter,p,inside,1,1.4923023561014745e-06
+heating,2,320,emitter,p,surface,1,0.0
+heating,2,320,emitter,p,outside,1,0.0
+heating,2,320,emitter,p,outer_material,1,0.0
+heating,2,320,emitter,p,exterior,1,0.0
+heating,2,320,emitter,p,all,1,9.692788128834365e-07
+heating,2,320,emitter,E,inside,erg/cm^3,1.0836158710740693
+heating,2,320,emitter,E,surface,erg/cm^3,0.0
+heating,2,320,emitter,E,outside,erg/cm^3,0.0
+heating,2,320,emitter,E,outer_material,erg/cm^3,0.0
+heating,2,320,emitter,E,exterior,erg/cm^3,0.0
+heating,2,320,emitter,E,all,erg/cm^3,0.7038291542206103
+heating,2,320,emitter,F,inside,erg/cm^2/s,2503348463.106493
+heating,2,320,emitter,F,surface,erg/cm^2/s,0.0
+heating,2,320,emitter,F,outside,erg/cm^2/s,0.0
+heating,2,320,emitter,F,outer_material,erg/cm^2/s,0.0
+heating,2,320,emitter,F,exterior,erg/cm^2/s,0.0
+heating,2,320,emitter,F,all,erg/cm^2/s,1625972522.681216
+heating,2,320,emitter,L,inside,1e38 erg/s,0.0007835999094808297
+heating,2,320,emitter,L,surface,1e38 erg/s,0.0
+heating,2,320,emitter,L,outside,1e38 erg/s,0.0
+heating,2,320,emitter,L,outer_material,1e38 erg/s,0.0
+heating,2,320,emitter,L,exterior,1e38 erg/s,0.0
+heating,2,320,emitter,L,all,1e38 erg/s,0.0005089630710101889
+heating,3,320,emitter,Trad,inside,K,2.378448225081325
+heating,3,320,emitter,Trad,surface,K,1.235497245129224e-13
+heating,3,320,emitter,Trad,outside,K,2.0392977910877573e-12
+heating,3,320,emitter,Trad,outer_material,K,1.1275169781168382e-13
+heating,3,320,emitter,Trad,exterior,K,1.8144123072896185e-12
+heating,3,320,emitter,Trad,all,K,1.544847438379827
+heating,3,320,emitter,Tgas,inside,K,1.5838377362820115
+heating,3,320,emitter,Tgas,surface,K,1.7119231403128107e-13
+heating,3,320,emitter,Tgas,outside,K,7.404701873593067e-14
+heating,3,320,emitter,Tgas,outer_material,K,2.2737367544323206e-13
+heating,3,320,emitter,Tgas,exterior,K,7.958161841803688e-14
+heating,3,320,emitter,Tgas,all,K,1.0287327863194953
+heating,3,320,emitter,f,inside,1,2.231291321858907e-05
+heating,3,320,emitter,f,surface,1,2.300309447985862e-16
+heating,3,320,emitter,f,outside,1,7.257269054045247e-15
+heating,3,320,emitter,f,outer_material,1,1.4381200851712862e-18
+heating,3,320,emitter,f,exterior,1,6.454985900564963e-15
+heating,3,320,emitter,f,all,1,1.4492662259801804e-05
+heating,3,320,emitter,p,inside,1,1.4763495678752576e-06
+heating,3,320,emitter,p,surface,1,2.299545175344144e-16
+heating,3,320,emitter,p,outside,1,1.0822148780378902e-14
+heating,3,320,emitter,p,outer_material,1,6.135398558922254e-17
+heating,3,320,emitter,p,exterior,1,9.624410128003818e-15
+heating,3,320,emitter,p,all,1,9.589171729846136e-07
+heating,3,320,emitter,E,inside,erg/cm^3,1.0836570389821585
+heating,3,320,emitter,E,surface,erg/cm^3,8.789327995052816e-18
+heating,3,320,emitter,E,outside,erg/cm^3,4.537982156325912e-18
+heating,3,320,emitter,E,outer_material,erg/cm^3,1.2830374562048284e-17
+heating,3,320,emitter,E,exterior,erg/cm^3,4.039239264287866e-18
+heating,3,320,emitter,E,all,erg/cm^3,0.7038558935612796
+heating,3,320,emitter,F,inside,erg/cm^2/s,2503331742.6865077
+heating,3,320,emitter,F,surface,erg/cm^2/s,5.761298659713278e-09
+heating,3,320,emitter,F,outside,erg/cm^2/s,1.320692269579673e-07
+heating,3,320,emitter,F,outer_material,erg/cm^2/s,3.2136099403617014e-09
+heating,3,320,emitter,F,exterior,erg/cm^2/s,1.1748727339410749e-07
+heating,3,320,emitter,F,all,erg/cm^2/s,1625961662.4498641
+heating,3,320,emitter,L,inside,1e38 erg/s,0.0007836068153638359
+heating,3,320,emitter,L,surface,1e38 erg/s,3.084644474260356e-17
+heating,3,320,emitter,L,outside,1e38 erg/s,9.703840031192336e-16
+heating,3,320,emitter,L,outer_material,1e38 erg/s,1.0722008034184262e-17
+heating,3,320,emitter,L,exterior,1e38 erg/s,8.630980627324274e-16
+heating,3,320,emitter,L,all,1e38 erg/s,0.000508967556512778
+cooling,1,80,flux,Trad,inside,K,16.88983386135261
+cooling,1,80,flux,Trad,surface,K,94.96030991240175
+cooling,1,80,flux,Trad,outside,K,28.717235226425757
+cooling,1,80,flux,Trad,outer_material,K,122.5135513116267
+cooling,1,80,flux,Trad,exterior,K,37.84926137372857
+cooling,1,80,flux,Trad,all,K,46.60661769564811
+cooling,1,80,flux,Tgas,inside,K,0.5699627431108617
+cooling,1,80,flux,Tgas,surface,K,0.2973317591081659
+cooling,1,80,flux,Tgas,outside,K,0.004366964754025563
+cooling,1,80,flux,Tgas,outer_material,K,0.4340309031499405
+cooling,1,80,flux,Tgas,exterior,K,0.007220733611339755
+cooling,1,80,flux,Tgas,all,K,0.39249549777370163
+cooling,1,80,flux,f,inside,1,3.565791503924428e-05
+cooling,1,80,flux,f,surface,1,0.12441426935548472
+cooling,1,80,flux,f,outside,1,0.08244771369594589
+cooling,1,80,flux,f,outer_material,1,0.005344486686218658
+cooling,1,80,flux,f,exterior,1,0.10708775297550148
+cooling,1,80,flux,f,all,1,0.07482549566750771
+cooling,1,80,flux,p,inside,1,9.636050509071163e-08
+cooling,1,80,flux,p,surface,1,0.08156580028065062
+cooling,1,80,flux,p,outside,1,0.09091011429169366
+cooling,1,80,flux,p,outer_material,1,0.00012506523328910504
+cooling,1,80,flux,p,exterior,1,0.0956872824485521
+cooling,1,80,flux,p,all,1,0.06684427236946362
+cooling,1,80,flux,E,inside,erg/cm^3,0.18888785645421743
+cooling,1,80,flux,E,surface,erg/cm^3,0.06546117302919821
+cooling,1,80,flux,E,outside,erg/cm^3,0.000948806459225119
+cooling,1,80,flux,E,outer_material,erg/cm^3,0.0955690084403526
+cooling,1,80,flux,E,exterior,erg/cm^3,0.0014453992457282214
+cooling,1,80,flux,E,all,erg/cm^3,0.12600035385646963
+cooling,1,80,flux,F,inside,erg/cm^2/s,4561371.023672014
+cooling,1,80,flux,F,surface,erg/cm^2/s,24338537.28375841
+cooling,1,80,flux,F,outside,erg/cm^2/s,5920948.8379423665
+cooling,1,80,flux,F,outer_material,erg/cm^2/s,13165215.942774124
+cooling,1,80,flux,F,exterior,erg/cm^2/s,15135263.958631257
+cooling,1,80,flux,F,all,erg/cm^2/s,11669939.850392202
+cooling,1,80,flux,L,inside,1e38 erg/s,0.0053178444414207875
+cooling,1,80,flux,L,surface,1e38 erg/s,0.12382230379540948
+cooling,1,80,flux,L,outside,1e38 erg/s,0.03974461864864182
+cooling,1,80,flux,L,outer_material,1e38 erg/s,0.06260143931955581
+cooling,1,80,flux,L,exterior,1e38 erg/s,0.08102717780718076
+cooling,1,80,flux,L,all,1e38 erg/s,0.059741458103556015
+cooling,1,160,flux,Trad,inside,K,9.954153039988045
+cooling,1,160,flux,Trad,surface,K,43.330972741335785
+cooling,1,160,flux,Trad,outside,K,20.859652321743987
+cooling,1,160,flux,Trad,outer_material,K,15.43861683445861
+cooling,1,160,flux,Trad,exterior,K,32.24477240447841
+cooling,1,160,flux,Trad,all,K,23.888677161187747
+cooling,1,160,flux,Tgas,inside,K,1.0388187681682204
+cooling,1,160,flux,Tgas,surface,K,0.033463775093122095
+cooling,1,160,flux,Tgas,outside,K,0.002852667842874591
+cooling,1,160,flux,Tgas,outer_material,K,0.0473817493660202
+cooling,1,160,flux,Tgas,exterior,K,0.005742601582131913
+cooling,1,160,flux,Tgas,all,K,0.6748944243839748
+cooling,1,160,flux,f,inside,1,3.6168685507928746e-06
+cooling,1,160,flux,f,surface,1,0.10554769697803709
+cooling,1,160,flux,f,outside,1,0.050442126882527756
+cooling,1,160,flux,f,outer_material,1,0.00032956278902410277
+cooling,1,160,flux,f,exterior,1,0.08000434834092011
+cooling,1,160,flux,f,all,1,0.05588872267128999
+cooling,1,160,flux,p,inside,1,5.606030337858652e-09
+cooling,1,160,flux,p,surface,1,0.07770059480758058
+cooling,1,160,flux,p,outside,1,0.05861257404085679
+cooling,1,160,flux,p,outer_material,1,1.0114667394406604e-05
+cooling,1,160,flux,p,exterior,1,0.0713789069006165
+cooling,1,160,flux,p,all,1,0.04986316079211087
+cooling,1,160,flux,E,inside,erg/cm^3,0.348519765536659
+cooling,1,160,flux,E,surface,erg/cm^3,0.007565467605196374
+cooling,1,160,flux,E,outside,erg/cm^3,0.0005887344549017891
+cooling,1,160,flux,E,outer_material,erg/cm^3,0.010735467914639285
+cooling,1,160,flux,E,exterior,erg/cm^3,0.0012401211667559108
+cooling,1,160,flux,E,all,erg/cm^3,0.22639482669444322
+cooling,1,160,flux,F,inside,erg/cm^2/s,8589529.02299334
+cooling,1,160,flux,F,surface,erg/cm^2/s,9811729.27601214
+cooling,1,160,flux,F,outside,erg/cm^2/s,4099524.0053179297
+cooling,1,160,flux,F,outer_material,erg/cm^2/s,2644683.2071304587
+cooling,1,160,flux,F,exterior,erg/cm^2/s,7065646.588069746
+cooling,1,160,flux,F,all,erg/cm^2/s,7491255.400058792
+cooling,1,160,flux,L,inside,1e38 erg/s,0.005473728512860023
+cooling,1,160,flux,L,surface,1e38 erg/s,0.05024201639477256
+cooling,1,160,flux,L,outside,1e38 erg/s,0.028140691609457962
+cooling,1,160,flux,L,outer_material,1e38 erg/s,0.01304975595979806
+cooling,1,160,flux,L,exterior,1e38 erg/s,0.039864394368445355
+cooling,1,160,flux,L,all,1e38 erg/s,0.02834612782192129
+cooling,1,320,flux,Trad,inside,K,19.39502654241168
+cooling,1,320,flux,Trad,surface,K,38.0517784102455
+cooling,1,320,flux,Trad,outside,K,22.29738672454418
+cooling,1,320,flux,Trad,outer_material,K,1.6663278996230928
+cooling,1,320,flux,Trad,exterior,K,31.03285577624519
+cooling,1,320,flux,Trad,all,K,25.078044835586027
+cooling,1,320,flux,Tgas,inside,K,1.9961092911934744
+cooling,1,320,flux,Tgas,surface,K,0.011355118076214529
+cooling,1,320,flux,Tgas,outside,K,0.0029797238937603397
+cooling,1,320,flux,Tgas,outer_material,K,0.012203170888968369
+cooling,1,320,flux,Tgas,exterior,K,0.005505842066071366
+cooling,1,320,flux,Tgas,all,K,1.2965218970869865
+cooling,1,320,flux,f,inside,1,4.810805231274612e-06
+cooling,1,320,flux,f,surface,1,0.08042048345342605
+cooling,1,320,flux,f,outside,1,0.029806817618979728
+cooling,1,320,flux,f,outer_material,1,2.692781689035168e-05
+cooling,1,320,flux,f,exterior,1,0.05701231608124099
+cooling,1,320,flux,f,all,1,0.03982709275566577
+cooling,1,320,flux,p,inside,1,2.3775609375027503e-09
+cooling,1,320,flux,p,surface,1,0.062063173704434156
+cooling,1,320,flux,p,outside,1,0.036332426828682235
+cooling,1,320,flux,p,outer_material,1,3.2773634112725935e-07
+cooling,1,320,flux,p,exterior,1,0.05060875770378078
+cooling,1,320,flux,p,all,1,0.03535375824284935
+cooling,1,320,flux,E,inside,erg/cm^3,0.6670107960180663
+cooling,1,320,flux,E,surface,erg/cm^3,0.002445406499099725
+cooling,1,320,flux,E,outside,erg/cm^3,0.0006281602137397307
+cooling,1,320,flux,E,outer_material,erg/cm^3,0.0027333899105544614
+cooling,1,320,flux,E,exterior,erg/cm^3,0.001134911990108038
+cooling,1,320,flux,E,all,erg/cm^3,0.43323772300988206
+cooling,1,320,flux,F,inside,erg/cm^2/s,16004209.343989696
+cooling,1,320,flux,F,surface,erg/cm^2/s,7530076.765068187
+cooling,1,320,flux,F,outside,erg/cm^2/s,9681547.96882272
+cooling,1,320,flux,F,outer_material,erg/cm^2/s,277782.4925994245
+cooling,1,320,flux,F,exterior,erg/cm^2/s,9820415.612235209
+cooling,1,320,flux,F,all,erg/cm^2/s,12454990.268539527
+cooling,1,320,flux,L,inside,1e38 erg/s,0.010879232254844268
+cooling,1,320,flux,L,surface,1e38 erg/s,0.040229476768548024
+cooling,1,320,flux,L,outside,1e38 erg/s,0.06521281102947964
+cooling,1,320,flux,L,outer_material,1e38 erg/s,0.0013704784311665023
+cooling,1,320,flux,L,exterior,1e38 erg/s,0.0632453094340754
+cooling,1,320,flux,L,all,1e38 erg/s,0.04474467989434369
+cooling,1,640,flux,Trad,inside,K,38.128248711028554
+cooling,1,640,flux,Trad,surface,K,41.44776037230086
+cooling,1,640,flux,Trad,outside,K,31.248291741374143
+cooling,1,640,flux,Trad,outer_material,K,17.31120970499065
+cooling,1,640,flux,Trad,exterior,K,37.33024121866775
+cooling,1,640,flux,Trad,all,K,36.33683782432188
+cooling,1,640,flux,Tgas,inside,K,3.7089974926508043
+cooling,1,640,flux,Tgas,surface,K,0.04738470159836752
+cooling,1,640,flux,Tgas,outside,K,0.004332179418736814
+cooling,1,640,flux,Tgas,outer_material,K,0.06823818102360782
+cooling,1,640,flux,Tgas,exterior,K,0.006279089020148817
+cooling,1,640,flux,Tgas,all,K,2.409155630726307
+cooling,1,640,flux,f,inside,1,9.841692580754155e-06
+cooling,1,640,flux,f,surface,1,0.05639231037919076
+cooling,1,640,flux,f,outside,1,0.017898947760037816
+cooling,1,640,flux,f,outer_material,1,0.00022225595694385354
+cooling,1,640,flux,f,exterior,1,0.03880890649562975
+cooling,1,640,flux,f,all,1,0.027110819424053408
+cooling,1,640,flux,p,inside,1,7.857791761553614e-09
+cooling,1,640,flux,p,surface,1,0.04582042104382406
+cooling,1,640,flux,p,outside,1,0.02246659020894244
+cooling,1,640,flux,p,outer_material,1,9.753151349751726e-06
+cooling,1,640,flux,p,exterior,1,0.035017574263177316
+cooling,1,640,flux,p,all,1,0.024462225902896012
+cooling,1,640,flux,E,inside,erg/cm^3,1.2311738545125779
+cooling,1,640,flux,E,surface,erg/cm^3,0.010726049887600706
+cooling,1,640,flux,E,outside,erg/cm^3,0.0009281900574910139
+cooling,1,640,flux,E,outer_material,erg/cm^3,0.015475175258058122
+cooling,1,640,flux,E,exterior,erg/cm^3,0.0013330770258221985
+cooling,1,640,flux,E,all,erg/cm^3,0.7996849130463998
+cooling,1,640,flux,F,inside,erg/cm^2/s,28060016.86822032
+cooling,1,640,flux,F,surface,erg/cm^2/s,15566125.885351673
+cooling,1,640,flux,F,outside,erg/cm^2/s,19813130.7700053
+cooling,1,640,flux,F,outer_material,erg/cm^2/s,2218906.3564700563
+cooling,1,640,flux,F,exterior,erg/cm^2/s,20123512.600830063
+cooling,1,640,flux,F,all,erg/cm^2/s,23026757.5492465
+cooling,1,640,flux,L,inside,1e38 erg/s,0.02132711140623765
+cooling,1,640,flux,L,surface,1e38 erg/s,0.08413568147807937
+cooling,1,640,flux,L,outside,1e38 erg/s,0.13296320896292918
+cooling,1,640,flux,L,outer_material,1e38 erg/s,0.010968861400030028
+cooling,1,640,flux,L,exterior,1e38 erg/s,0.12940615761950278
+cooling,1,640,flux,L,all,1e38 erg/s,0.09151369769239447
+cooling,1,160,timestep,Trad,inside,K,0.9951111311651871
+cooling,1,160,timestep,Trad,surface,K,17.092895121592687
+cooling,1,160,timestep,Trad,outside,K,0.16866018825600063
+cooling,1,160,timestep,Trad,outer_material,K,23.67145070551308
+cooling,1,160,timestep,Trad,exterior,K,3.411549339737092
+cooling,1,160,timestep,Trad,all,K,7.523154576689433
+cooling,1,160,timestep,Tgas,inside,K,0.013272388466584576
+cooling,1,160,timestep,Tgas,surface,K,0.024536196229729128
+cooling,1,160,timestep,Tgas,outside,K,4.81423010663625e-05
+cooling,1,160,timestep,Tgas,outer_material,K,0.03583503693098395
+cooling,1,160,timestep,Tgas,exterior,K,0.0001125254789532553
+cooling,1,160,timestep,Tgas,all,K,0.013786084413550113
+cooling,1,160,timestep,f,inside,1,2.0200431073130514e-06
+cooling,1,160,timestep,f,surface,1,0.0013616534629687172
+cooling,1,160,timestep,f,outside,1,0.00015334826328993877
+cooling,1,160,timestep,f,outer_material,1,0.0016823535837914205
+cooling,1,160,timestep,f,exterior,1,0.0004757282161646048
+cooling,1,160,timestep,f,all,1,0.000604587952882106
+cooling,1,160,timestep,p,inside,1,4.247260709668843e-09
+cooling,1,160,timestep,p,surface,1,0.0004844504859025609
+cooling,1,160,timestep,p,outside,1,0.00015993090310528738
+cooling,1,160,timestep,p,outer_material,1,7.247167475382381e-05
+cooling,1,160,timestep,p,exterior,1,0.000334235455721344
+cooling,1,160,timestep,p,all,1,0.0002344983140783828
+cooling,1,160,timestep,E,inside,erg/cm^3,0.0042232680919390315
+cooling,1,160,timestep,E,surface,erg/cm^3,0.005717861224594821
+cooling,1,160,timestep,E,outside,erg/cm^3,4.763991553212188e-06
+cooling,1,160,timestep,E,outer_material,erg/cm^3,0.00834039309364987
+cooling,1,160,timestep,E,exterior,erg/cm^3,0.00018179854571846548
+cooling,1,160,timestep,E,all,erg/cm^3,0.003716177854793342
+cooling,1,160,timestep,F,inside,erg/cm^2/s,85422.82617330582
+cooling,1,160,timestep,F,surface,erg/cm^2/s,3122037.040708005
+cooling,1,160,timestep,F,outside,erg/cm^2/s,84717.09319282923
+cooling,1,160,timestep,F,outer_material,erg/cm^2/s,1248291.999348915
+cooling,1,160,timestep,F,exterior,erg/cm^2/s,1886218.673308931
+cooling,1,160,timestep,F,all,erg/cm^2/s,1371032.7419694844
+cooling,1,160,timestep,L,inside,1e38 erg/s,0.0003057401050945186
+cooling,1,160,timestep,L,surface,1e38 erg/s,0.015910280602486167
+cooling,1,160,timestep,L,outside,1e38 erg/s,0.0005755644104186522
+cooling,1,160,timestep,L,outer_material,1e38 erg/s,0.006171663668634385
+cooling,1,160,timestep,L,exterior,1e38 erg/s,0.00964116581567983
+cooling,1,160,timestep,L,all,1e38 erg/s,0.006988051224498346
+cooling,2,160,timestep,Trad,inside,K,4.804471495860334
+cooling,2,160,timestep,Trad,surface,K,24.791001506078675
+cooling,2,160,timestep,Trad,outside,K,0.8263166834926224
+cooling,2,160,timestep,Trad,outer_material,K,36.02483898202933
+cooling,2,160,timestep,Trad,exterior,K,1.7272460633623068
+cooling,2,160,timestep,Trad,all,K,11.320655576719993
+cooling,2,160,timestep,Tgas,inside,K,0.06363944880731862
+cooling,2,160,timestep,Tgas,surface,K,0.11277203520835588
+cooling,2,160,timestep,Tgas,outside,K,0.0002426488996946266
+cooling,2,160,timestep,Tgas,outer_material,K,0.16470616689842105
+cooling,2,160,timestep,Tgas,exterior,K,0.0003079874336367368
+cooling,2,160,timestep,Tgas,all,K,0.06444806677063963
+cooling,2,160,timestep,f,inside,1,1.0189901411764745e-05
+cooling,2,160,timestep,f,surface,1,0.0014271412547812365
+cooling,2,160,timestep,f,outside,1,0.0006947255195302766
+cooling,2,160,timestep,f,outer_material,1,0.0019706247484136525
+cooling,2,160,timestep,f,exterior,1,0.0006832507965852539
+cooling,2,160,timestep,f,all,1,0.0007601615893115382
+cooling,2,160,timestep,p,inside,1,2.3771620235920926e-09
+cooling,2,160,timestep,p,surface,1,0.0005258529971190088
+cooling,2,160,timestep,p,outside,1,0.000934011130777233
+cooling,2,160,timestep,p,outer_material,1,2.2119523308932808e-05
+cooling,2,160,timestep,p,exterior,1,0.0008936771674772787
+cooling,2,160,timestep,p,all,1,0.0006243313455518943
+cooling,2,160,timestep,E,inside,erg/cm^3,0.01982071439637176
+cooling,2,160,timestep,E,surface,erg/cm^3,0.025476852318221874
+cooling,2,160,timestep,E,outside,erg/cm^3,2.5603796066677244e-05
+cooling,2,160,timestep,E,outer_material,erg/cm^3,0.037209348184252165
+cooling,2,160,timestep,E,exterior,erg/cm^3,7.425840788865375e-05
+cooling,2,160,timestep,E,all,erg/cm^3,0.01704470818596581
+cooling,2,160,timestep,F,inside,erg/cm^2/s,382219.8536207687
+cooling,2,160,timestep,F,surface,erg/cm^2/s,3697378.221065759
+cooling,2,160,timestep,F,outside,erg/cm^2/s,512593.6998291227
+cooling,2,160,timestep,F,outer_material,erg/cm^2/s,4752910.760758469
+cooling,2,160,timestep,F,exterior,erg/cm^2/s,1192209.3923643616
+cooling,2,160,timestep,F,all,erg/cm^2/s,1670687.3020775686
+cooling,2,160,timestep,L,inside,1e38 erg/s,0.0013513677429515985
+cooling,2,160,timestep,L,surface,1e38 erg/s,0.01859446663388632
+cooling,2,160,timestep,L,outside,1e38 erg/s,0.0033141923962678203
+cooling,2,160,timestep,L,outer_material,1e38 erg/s,0.023506137316623196
+cooling,2,160,timestep,L,exterior,1e38 erg/s,0.006546196598726311
+cooling,2,160,timestep,L,all,1e38 erg/s,0.008454588703648012
+cooling,3,160,timestep,Trad,inside,K,3.119998207818368
+cooling,3,160,timestep,Trad,surface,K,27.99131504560833
+cooling,3,160,timestep,Trad,outside,K,0.5406023963533266
+cooling,3,160,timestep,Trad,outer_material,K,39.89916909989224
+cooling,3,160,timestep,Trad,exterior,K,3.8595631490704387
+cooling,3,160,timestep,Trad,all,K,12.443873187232095
+cooling,3,160,timestep,Tgas,inside,K,0.04139698118948783
+cooling,3,160,timestep,Tgas,surface,K,0.07296980155823451
+cooling,3,160,timestep,Tgas,outside,K,0.00016259911191441004
+cooling,3,160,timestep,Tgas,outer_material,K,0.10657397043116267
+cooling,3,160,timestep,Tgas,exterior,K,0.00021350555566250856
+cooling,3,160,timestep,Tgas,all,K,0.041792755715840395
+cooling,3,160,timestep,f,inside,1,6.695841756062523e-06
+cooling,3,160,timestep,f,surface,1,0.0012002269122874023
+cooling,3,160,timestep,f,outside,1,0.0006265104891448603
+cooling,3,160,timestep,f,outer_material,1,0.001113845109455715
+cooling,3,160,timestep,f,exterior,1,0.0008054538986513928
+cooling,3,160,timestep,f,all,1,0.0006545422056478426
+cooling,3,160,timestep,p,inside,1,1.6001785741140448e-09
+cooling,3,160,timestep,p,surface,1,0.0014497556349746242
+cooling,3,160,timestep,p,outside,1,0.0008381452910607975
+cooling,3,160,timestep,p,outer_material,1,1.1637123162728953e-05
+cooling,3,160,timestep,p,exterior,1,0.0011762067113069961
+cooling,3,160,timestep,p,all,1,0.0008216701114773686
+cooling,3,160,timestep,E,inside,erg/cm^3,0.012809208565316348
+cooling,3,160,timestep,E,surface,erg/cm^3,0.015064138808638976
+cooling,3,160,timestep,E,outside,erg/cm^3,1.540968563321188e-05
+cooling,3,160,timestep,E,outer_material,erg/cm^3,0.02199655037165723
+cooling,3,160,timestep,E,exterior,erg/cm^3,0.00020361241864308877
+cooling,3,160,timestep,E,all,erg/cm^3,0.010622925273343155
+cooling,3,160,timestep,F,inside,erg/cm^2/s,246033.65835165267
+cooling,3,160,timestep,F,surface,erg/cm^2/s,4341429.945049476
+cooling,3,160,timestep,F,outside,erg/cm^2/s,352824.9532717777
+cooling,3,160,timestep,F,outer_material,erg/cm^2/s,2457914.5517178625
+cooling,3,160,timestep,F,exterior,erg/cm^2/s,2531397.2622633753
+cooling,3,160,timestep,F,all,erg/cm^2/s,1922785.3966592823
+cooling,3,160,timestep,L,inside,1e38 erg/s,0.0008688248586907876
+cooling,3,160,timestep,L,surface,1e38 erg/s,0.022126291811728146
+cooling,3,160,timestep,L,outside,1e38 erg/s,0.002418221189062798
+cooling,3,160,timestep,L,outer_material,1e38 erg/s,0.012129997170556185
+cooling,3,160,timestep,L,exterior,1e38 erg/s,0.013050671990226071
+cooling,3,160,timestep,L,all,1e38 erg/s,0.009833378935773542
+cooling,1,80,emitter,Trad,inside,K,0.0
+cooling,1,80,emitter,Trad,surface,K,0.0
+cooling,1,80,emitter,Trad,outside,K,0.0
+cooling,1,80,emitter,Trad,outer_material,K,0.0
+cooling,1,80,emitter,Trad,exterior,K,0.0
+cooling,1,80,emitter,Trad,all,K,0.0
+cooling,1,80,emitter,Tgas,inside,K,0.0
+cooling,1,80,emitter,Tgas,surface,K,0.0
+cooling,1,80,emitter,Tgas,outside,K,0.0
+cooling,1,80,emitter,Tgas,outer_material,K,0.0
+cooling,1,80,emitter,Tgas,exterior,K,0.0
+cooling,1,80,emitter,Tgas,all,K,0.0
+cooling,1,80,emitter,f,inside,1,0.0
+cooling,1,80,emitter,f,surface,1,0.0
+cooling,1,80,emitter,f,outside,1,0.0
+cooling,1,80,emitter,f,outer_material,1,0.0
+cooling,1,80,emitter,f,exterior,1,0.0
+cooling,1,80,emitter,f,all,1,0.0
+cooling,1,80,emitter,p,inside,1,0.0
+cooling,1,80,emitter,p,surface,1,0.0
+cooling,1,80,emitter,p,outside,1,0.0
+cooling,1,80,emitter,p,outer_material,1,0.0
+cooling,1,80,emitter,p,exterior,1,0.0
+cooling,1,80,emitter,p,all,1,0.0
+cooling,1,80,emitter,E,inside,erg/cm^3,0.0
+cooling,1,80,emitter,E,surface,erg/cm^3,0.0
+cooling,1,80,emitter,E,outside,erg/cm^3,0.0
+cooling,1,80,emitter,E,outer_material,erg/cm^3,0.0
+cooling,1,80,emitter,E,exterior,erg/cm^3,0.0
+cooling,1,80,emitter,E,all,erg/cm^3,0.0
+cooling,1,80,emitter,F,inside,erg/cm^2/s,0.0
+cooling,1,80,emitter,F,surface,erg/cm^2/s,0.0
+cooling,1,80,emitter,F,outside,erg/cm^2/s,0.0
+cooling,1,80,emitter,F,outer_material,erg/cm^2/s,0.0
+cooling,1,80,emitter,F,exterior,erg/cm^2/s,0.0
+cooling,1,80,emitter,F,all,erg/cm^2/s,0.0
+cooling,1,80,emitter,L,inside,1e38 erg/s,0.0
+cooling,1,80,emitter,L,surface,1e38 erg/s,0.0
+cooling,1,80,emitter,L,outside,1e38 erg/s,0.0
+cooling,1,80,emitter,L,outer_material,1e38 erg/s,0.0
+cooling,1,80,emitter,L,exterior,1e38 erg/s,0.0
+cooling,1,80,emitter,L,all,1e38 erg/s,0.0
+cooling,2,80,emitter,Trad,inside,K,0.0
+cooling,2,80,emitter,Trad,surface,K,0.0
+cooling,2,80,emitter,Trad,outside,K,0.0
+cooling,2,80,emitter,Trad,outer_material,K,0.0
+cooling,2,80,emitter,Trad,exterior,K,0.0
+cooling,2,80,emitter,Trad,all,K,0.0
+cooling,2,80,emitter,Tgas,inside,K,0.0
+cooling,2,80,emitter,Tgas,surface,K,0.0
+cooling,2,80,emitter,Tgas,outside,K,0.0
+cooling,2,80,emitter,Tgas,outer_material,K,0.0
+cooling,2,80,emitter,Tgas,exterior,K,0.0
+cooling,2,80,emitter,Tgas,all,K,0.0
+cooling,2,80,emitter,f,inside,1,0.0
+cooling,2,80,emitter,f,surface,1,0.0
+cooling,2,80,emitter,f,outside,1,0.0
+cooling,2,80,emitter,f,outer_material,1,0.0
+cooling,2,80,emitter,f,exterior,1,0.0
+cooling,2,80,emitter,f,all,1,0.0
+cooling,2,80,emitter,p,inside,1,0.0
+cooling,2,80,emitter,p,surface,1,0.0
+cooling,2,80,emitter,p,outside,1,0.0
+cooling,2,80,emitter,p,outer_material,1,0.0
+cooling,2,80,emitter,p,exterior,1,0.0
+cooling,2,80,emitter,p,all,1,0.0
+cooling,2,80,emitter,E,inside,erg/cm^3,0.0
+cooling,2,80,emitter,E,surface,erg/cm^3,0.0
+cooling,2,80,emitter,E,outside,erg/cm^3,0.0
+cooling,2,80,emitter,E,outer_material,erg/cm^3,0.0
+cooling,2,80,emitter,E,exterior,erg/cm^3,0.0
+cooling,2,80,emitter,E,all,erg/cm^3,0.0
+cooling,2,80,emitter,F,inside,erg/cm^2/s,0.0
+cooling,2,80,emitter,F,surface,erg/cm^2/s,0.0
+cooling,2,80,emitter,F,outside,erg/cm^2/s,0.0
+cooling,2,80,emitter,F,outer_material,erg/cm^2/s,0.0
+cooling,2,80,emitter,F,exterior,erg/cm^2/s,0.0
+cooling,2,80,emitter,F,all,erg/cm^2/s,0.0
+cooling,2,80,emitter,L,inside,1e38 erg/s,0.0
+cooling,2,80,emitter,L,surface,1e38 erg/s,0.0
+cooling,2,80,emitter,L,outside,1e38 erg/s,0.0
+cooling,2,80,emitter,L,outer_material,1e38 erg/s,0.0
+cooling,2,80,emitter,L,exterior,1e38 erg/s,0.0
+cooling,2,80,emitter,L,all,1e38 erg/s,0.0
+cooling,3,80,emitter,Trad,inside,K,6.429319491743324e-13
+cooling,3,80,emitter,Trad,surface,K,1.9382241323818428e-13
+cooling,3,80,emitter,Trad,outside,K,4.4378509839037183e-13
+cooling,3,80,emitter,Trad,outer_material,K,2.2550339562336763e-13
+cooling,3,80,emitter,Trad,exterior,K,4.0142037216303605e-13
+cooling,3,80,emitter,Trad,all,K,5.075484151711334e-13
+cooling,3,80,emitter,Tgas,inside,K,0.0
+cooling,3,80,emitter,Tgas,surface,K,0.0
+cooling,3,80,emitter,Tgas,outside,K,0.0
+cooling,3,80,emitter,Tgas,outer_material,K,0.0
+cooling,3,80,emitter,Tgas,exterior,K,0.0
+cooling,3,80,emitter,Tgas,all,K,0.0
+cooling,3,80,emitter,f,inside,1,1.2752180201222933e-18
+cooling,3,80,emitter,f,surface,1,2.0579052283794756e-16
+cooling,3,80,emitter,f,outside,1,1.2225011898416538e-15
+cooling,3,80,emitter,f,outer_material,1,4.8356422303023524e-18
+cooling,3,80,emitter,f,exterior,1,1.0947278198094934e-15
+cooling,3,80,emitter,f,all,1,7.647458043141549e-16
+cooling,3,80,emitter,p,inside,1,4.1328995492939767e-17
+cooling,3,80,emitter,p,surface,1,1.7447060702067085e-16
+cooling,3,80,emitter,p,outside,1,1.2467179136558968e-15
+cooling,3,80,emitter,p,outer_material,1,4.794679579089102e-17
+cooling,3,80,emitter,p,exterior,1,1.1138220245680202e-15
+cooling,3,80,emitter,p,all,1,7.786785882734295e-16
+cooling,3,80,emitter,E,inside,erg/cm^3,7.547225326553528e-15
+cooling,3,80,emitter,E,surface,erg/cm^3,8.353323834479093e-17
+cooling,3,80,emitter,E,outside,erg/cm^3,1.2995687891442608e-17
+cooling,3,80,emitter,E,outer_material,erg/cm^3,1.2175994293226056e-16
+cooling,3,80,emitter,E,exterior,erg/cm^3,1.2019904771613078e-17
+cooling,3,80,emitter,E,all,erg/cm^3,4.902210118970207e-15
+cooling,3,80,emitter,F,inside,erg/cm^2/s,1.4533748785939834e-06
+cooling,3,80,emitter,F,surface,erg/cm^2/s,8.285371701371901e-08
+cooling,3,80,emitter,F,outside,erg/cm^2/s,3.7908054046262613e-07
+cooling,3,80,emitter,F,outer_material,erg/cm^2/s,8.879093298882063e-08
+cooling,3,80,emitter,F,exterior,erg/cm^2/s,3.389359154166691e-07
+cooling,3,80,emitter,F,all,erg/cm^2/s,9.735998780225902e-07
+cooling,3,80,emitter,L,inside,1e38 erg/s,1.4591448778651075e-15
+cooling,3,80,emitter,L,surface,1e38 erg/s,4.277056889498199e-16
+cooling,3,80,emitter,L,outside,1e38 erg/s,2.7912229016153736e-15
+cooling,3,80,emitter,L,outer_material,1e38 erg/s,3.4566076545634804e-16
+cooling,3,80,emitter,L,exterior,1e38 erg/s,2.49208737314463e-15
+cooling,3,80,emitter,L,all,1e38 erg/s,1.984869682598482e-15
+cooling,1,160,emitter,Trad,inside,K,0.2544444208262823
+cooling,1,160,emitter,Trad,surface,K,0.0005111032343374392
+cooling,1,160,emitter,Trad,outside,K,0.00018192598871302868
+cooling,1,160,emitter,Trad,outer_material,K,0.0007136881199381256
+cooling,1,160,emitter,Trad,exterior,K,0.00018712061650405357
+cooling,1,160,emitter,Trad,all,K,0.16526668979239956
+cooling,1,160,emitter,Tgas,inside,K,0.431557576484875
+cooling,1,160,emitter,Tgas,surface,K,4.1189193961195416e-07
+cooling,1,160,emitter,Tgas,outside,K,2.0976407103792853e-09
+cooling,1,160,emitter,Tgas,outer_material,K,6.015699022547012e-07
+cooling,1,160,emitter,Tgas,exterior,K,2.4203727013419914e-09
+cooling,1,160,emitter,Tgas,all,K,0.28030486832371887
+cooling,1,160,emitter,f,inside,1,6.514615728363434e-08
+cooling,1,160,emitter,f,surface,1,5.914314172575175e-10
+cooling,1,160,emitter,f,outside,1,7.749958296672133e-10
+cooling,1,160,emitter,f,outer_material,1,4.864545735652877e-10
+cooling,1,160,emitter,f,exterior,1,7.543372079969308e-10
+cooling,1,160,emitter,f,all,1,4.231720349477606e-08
+cooling,1,160,emitter,p,inside,1,2.951342882902734e-11
+cooling,1,160,emitter,p,surface,1,4.859646072138911e-10
+cooling,1,160,emitter,p,outside,1,1.0080831466717543e-09
+cooling,1,160,emitter,p,outer_material,1,5.8445760576803375e-12
+cooling,1,160,emitter,p,exterior,1,9.468859329511266e-10
+cooling,1,160,emitter,p,all,1,6.617461137045006e-10
+cooling,1,160,emitter,E,inside,erg/cm^3,0.009151691528931631
+cooling,1,160,emitter,E,surface,erg/cm^3,9.04644543227952e-07
+cooling,1,160,emitter,E,outside,erg/cm^3,4.731756828398283e-09
+cooling,1,160,emitter,E,outer_material,erg/cm^3,1.3212358125071994e-06
+cooling,1,160,emitter,E,exterior,erg/cm^3,5.4615654988418644e-09
+cooling,1,160,emitter,E,all,erg/cm^3,0.0059441980269752
+cooling,1,160,emitter,F,inside,erg/cm^2/s,228031.65694012676
+cooling,1,160,emitter,F,surface,erg/cm^2/s,171.3190583465109
+cooling,1,160,emitter,F,outside,erg/cm^2/s,121.72868417685878
+cooling,1,160,emitter,F,outer_material,erg/cm^2/s,191.1085432336404
+cooling,1,160,emitter,F,exterior,erg/cm^2/s,128.58656451591315
+cooling,1,160,emitter,F,all,erg/cm^2/s,148110.94418398067
+cooling,1,160,emitter,L,inside,1e38 erg/s,0.00014424145701479548
+cooling,1,160,emitter,L,surface,1e38 erg/s,8.465304823041928e-07
+cooling,1,160,emitter,L,outside,1e38 erg/s,8.157182692343908e-07
+cooling,1,160,emitter,L,outer_material,1e38 erg/s,8.842654439316908e-07
+cooling,1,160,emitter,L,exterior,1e38 erg/s,8.148943722263392e-07
+cooling,1,160,emitter,L,all,1e38 erg/s,9.368968007229014e-05
+cooling,2,160,emitter,Trad,inside,K,0.2531187687090609
+cooling,2,160,emitter,Trad,surface,K,0.0006864298903911862
+cooling,2,160,emitter,Trad,outside,K,0.0002730435951842445
+cooling,2,160,emitter,Trad,outer_material,K,0.0009454799291734083
+cooling,2,160,emitter,Trad,exterior,K,0.00028192809071841154
+cooling,2,160,emitter,Trad,all,K,0.16440582589252956
+cooling,2,160,emitter,Tgas,inside,K,0.4318698209761897
+cooling,2,160,emitter,Tgas,surface,K,5.172054052560862e-07
+cooling,2,160,emitter,Tgas,outside,K,3.8908299663624575e-09
+cooling,2,160,emitter,Tgas,outer_material,K,7.553618952689627e-07
+cooling,2,160,emitter,Tgas,exterior,K,4.5778648044444535e-09
+cooling,2,160,emitter,Tgas,all,K,0.2805076770700052
+cooling,2,160,emitter,f,inside,1,6.399454980210603e-08
+cooling,2,160,emitter,f,surface,1,4.568202910039907e-10
+cooling,2,160,emitter,f,outside,1,5.557956174501433e-10
+cooling,2,160,emitter,f,outer_material,1,5.284156484754916e-10
+cooling,2,160,emitter,f,exterior,1,5.243161782955127e-10
+cooling,2,160,emitter,f,all,1,4.156759581290453e-08
+cooling,2,160,emitter,p,inside,1,9.203035348031215e-11
+cooling,2,160,emitter,p,surface,1,2.9036353859821395e-10
+cooling,2,160,emitter,p,outside,1,7.590953154438764e-10
+cooling,2,160,emitter,p,outer_material,1,6.8169421436622095e-12
+cooling,2,160,emitter,p,exterior,1,6.9917353112831e-10
+cooling,2,160,emitter,p,all,1,4.920701012509308e-10
+cooling,2,160,emitter,E,inside,erg/cm^3,0.008934469542428452
+cooling,2,160,emitter,E,surface,erg/cm^3,1.0944470663034852e-06
+cooling,2,160,emitter,E,outside,erg/cm^3,8.422598715832439e-09
+cooling,2,160,emitter,E,outer_material,erg/cm^3,1.5984021381310893e-06
+cooling,2,160,emitter,E,exterior,erg/cm^3,9.895150405461737e-09
+cooling,2,160,emitter,E,all,erg/cm^3,0.00580310821465446
+cooling,2,160,emitter,F,inside,erg/cm^2/s,219086.2343576372
+cooling,2,160,emitter,F,surface,erg/cm^2/s,231.68260120617848
+cooling,2,160,emitter,F,outside,erg/cm^2/s,179.3323538613698
+cooling,2,160,emitter,F,outer_material,erg/cm^2/s,249.86332296034766
+cooling,2,160,emitter,F,exterior,erg/cm^2/s,187.20600389324187
+cooling,2,160,emitter,F,all,erg/cm^2/s,142300.7632929615
+cooling,2,160,emitter,L,inside,1e38 erg/s,0.00014309157335125962
+cooling,2,160,emitter,L,surface,1e38 erg/s,1.1517064135277206e-06
+cooling,2,160,emitter,L,outside,1e38 erg/s,1.2027937628755009e-06
+cooling,2,160,emitter,L,outer_material,1e38 erg/s,1.153522230237588e-06
+cooling,2,160,emitter,L,exterior,1e38 erg/s,1.191959477199803e-06
+cooling,2,160,emitter,L,all,1e38 erg/s,9.29450782231362e-05
+cooling,3,160,emitter,Trad,inside,K,0.2531201348654222
+cooling,3,160,emitter,Trad,surface,K,0.0006879871047335228
+cooling,3,160,emitter,Trad,outside,K,0.00027693674498830236
+cooling,3,160,emitter,Trad,outer_material,K,0.000945947370264541
+cooling,3,160,emitter,Trad,exterior,K,0.00028610557904874844
+cooling,3,160,emitter,Trad,all,K,0.1644067169992478
+cooling,3,160,emitter,Tgas,inside,K,0.43186985000196
+cooling,3,160,emitter,Tgas,surface,K,5.121058675884083e-07
+cooling,3,160,emitter,Tgas,outside,K,3.9987913838870995e-09
+cooling,3,160,emitter,Tgas,outer_material,K,7.479106395890653e-07
+cooling,3,160,emitter,Tgas,exterior,K,4.736373394153074e-09
+cooling,3,160,emitter,Tgas,all,K,0.2805076959227941
+cooling,3,160,emitter,f,inside,1,6.399342856706354e-08
+cooling,3,160,emitter,f,surface,1,4.90258370658327e-10
+cooling,3,160,emitter,f,outside,1,7.653131605422949e-10
+cooling,3,160,emitter,f,outer_material,1,5.246844288170507e-10
+cooling,3,160,emitter,f,exterior,1,7.1202448632215e-10
+cooling,3,160,emitter,f,all,1,4.1568225574071644e-08
+cooling,3,160,emitter,p,inside,1,9.201719093614557e-11
+cooling,3,160,emitter,p,surface,1,3.719964550279997e-10
+cooling,3,160,emitter,p,outside,1,1.078541015525955e-09
+cooling,3,160,emitter,p,outer_material,1,6.874060834657299e-12
+cooling,3,160,emitter,p,exterior,1,9.870772914724603e-10
+cooling,3,160,emitter,p,all,1,6.921309658872463e-10
+cooling,3,160,emitter,E,inside,erg/cm^3,0.008934469554320956
+cooling,3,160,emitter,E,surface,erg/cm^3,1.082952353957267e-06
+cooling,3,160,emitter,E,outside,erg/cm^3,8.640453064313607e-09
+cooling,3,160,emitter,E,outer_material,erg/cm^3,1.5816086612173573e-06
+cooling,3,160,emitter,E,exterior,erg/cm^3,1.016833424895352e-08
+cooling,3,160,emitter,E,all,erg/cm^3,0.005803108221964409
+cooling,3,160,emitter,F,inside,erg/cm^2/s,219086.2359245319
+cooling,3,160,emitter,F,surface,erg/cm^2/s,231.7976838163278
+cooling,3,160,emitter,F,outside,erg/cm^2/s,181.6296566071445
+cooling,3,160,emitter,F,outer_material,erg/cm^2/s,250.4846702866155
+cooling,3,160,emitter,F,exterior,erg/cm^2/s,188.85281847058573
+cooling,3,160,emitter,F,all,erg/cm^2/s,142300.76547103733
+cooling,3,160,emitter,L,inside,1e38 erg/s,0.0001430915930768721
+cooling,3,160,emitter,L,surface,1e38 erg/s,1.1522469082306385e-06
+cooling,3,160,emitter,L,outside,1e38 erg/s,1.218127407091502e-06
+cooling,3,160,emitter,L,outer_material,1e38 erg/s,1.1560833387003274e-06
+cooling,3,160,emitter,L,exterior,1e38 erg/s,1.203959541419286e-06
+cooling,3,160,emitter,L,all,1e38 erg/s,9.294516938027166e-05
+cooling,1,320,emitter,Trad,inside,K,0.3156464279929192
+cooling,1,320,emitter,Trad,surface,K,0.000868953160855466
+cooling,1,320,emitter,Trad,outside,K,0.00029281899891394307
+cooling,1,320,emitter,Trad,outer_material,K,0.0012205044059280935
+cooling,1,320,emitter,Trad,exterior,K,0.00030026328959670723
+cooling,1,320,emitter,Trad,all,K,0.20501880365873779
+cooling,1,320,emitter,Tgas,inside,K,0.4360866947976795
+cooling,1,320,emitter,Tgas,surface,K,7.487339217240925e-07
+cooling,1,320,emitter,Tgas,outside,K,3.484098826681886e-09
+cooling,1,320,emitter,Tgas,outer_material,K,1.0935339174192829e-06
+cooling,1,320,emitter,Tgas,exterior,K,3.935009334549722e-09
+cooling,1,320,emitter,Tgas,all,K,0.28324661696057646
+cooling,1,320,emitter,f,inside,1,7.95153975838111e-08
+cooling,1,320,emitter,f,surface,1,8.629382643607903e-10
+cooling,1,320,emitter,f,outside,1,1.1634586052005064e-09
+cooling,1,320,emitter,f,outer_material,1,7.735839243390545e-10
+cooling,1,320,emitter,f,exterior,1,1.1194644565149022e-09
+cooling,1,320,emitter,f,all,1,5.1653208084693626e-08
+cooling,1,320,emitter,p,inside,1,3.6080354111185667e-11
+cooling,1,320,emitter,p,surface,1,7.197138762830563e-10
+cooling,1,320,emitter,p,outside,1,1.5402892217191908e-09
+cooling,1,320,emitter,p,outer_material,1,3.04499130883032e-12
+cooling,1,320,emitter,p,exterior,1,1.442239897891281e-09
+cooling,1,320,emitter,p,all,1,1.0077784079719402e-09
+cooling,1,320,emitter,E,inside,erg/cm^3,0.011066146823990387
+cooling,1,320,emitter,E,surface,erg/cm^3,1.612969197189987e-06
+cooling,1,320,emitter,E,outside,erg/cm^3,7.76819426175633e-09
+cooling,1,320,emitter,E,outer_material,erg/cm^3,2.3557567021982254e-06
+cooling,1,320,emitter,E,exterior,erg/cm^3,8.766768607060722e-09
+cooling,1,320,emitter,E,all,erg/cm^3,0.007187673238483403
+cooling,1,320,emitter,F,inside,erg/cm^2/s,269773.62712955434
+cooling,1,320,emitter,F,surface,erg/cm^2/s,287.56557401562833
+cooling,1,320,emitter,F,outside,erg/cm^2/s,201.43550018887714
+cooling,1,320,emitter,F,outer_material,erg/cm^2/s,321.9522568153923
+cooling,1,320,emitter,F,exterior,erg/cm^2/s,213.3530545451429
+cooling,1,320,emitter,F,all,erg/cm^2/s,175223.20081706584
+cooling,1,320,emitter,L,inside,1e38 erg/s,0.00017837968282473108
+cooling,1,320,emitter,L,surface,1e38 erg/s,1.422490169330273e-06
+cooling,1,320,emitter,L,outside,1e38 erg/s,1.3498321891799396e-06
+cooling,1,320,emitter,L,outer_material,1e38 erg/s,1.4957385325489086e-06
+cooling,1,320,emitter,L,exterior,1e38 erg/s,1.3508234964307088e-06
+cooling,1,320,emitter,L,all,1e38 erg/s,0.00011586571549599851
+cooling,2,320,emitter,Trad,inside,K,0.3127128251698946
+cooling,2,320,emitter,Trad,surface,K,0.0014157555263795852
+cooling,2,320,emitter,Trad,outside,K,0.0005110011045094934
+cooling,2,320,emitter,Trad,outer_material,K,0.0019734252049241545
+cooling,2,320,emitter,Trad,exterior,K,0.0005261910579206459
+cooling,2,320,emitter,Trad,all,K,0.20311413463471126
+cooling,2,320,emitter,Tgas,inside,K,0.4364351115721422
+cooling,2,320,emitter,Tgas,surface,K,1.2706915852455841e-06
+cooling,2,320,emitter,Tgas,outside,K,7.710452548646455e-09
+cooling,2,320,emitter,Tgas,outer_material,K,1.8558361329742605e-06
+cooling,2,320,emitter,Tgas,exterior,K,8.911610080585815e-09
+cooling,2,320,emitter,Tgas,all,K,0.2834729202942758
+cooling,2,320,emitter,f,inside,1,7.69078685831596e-08
+cooling,2,320,emitter,f,surface,1,8.768091880902043e-10
+cooling,2,320,emitter,f,outside,1,9.095459226742183e-10
+cooling,2,320,emitter,f,outer_material,1,1.0812333627491173e-09
+cooling,2,320,emitter,f,exterior,1,8.608789712971341e-10
+cooling,2,320,emitter,f,all,1,4.9957800371482167e-08
+cooling,2,320,emitter,p,inside,1,1.0815735559765754e-10
+cooling,2,320,emitter,p,surface,1,5.086562333627898e-10
+cooling,2,320,emitter,p,outside,1,1.2678307801296398e-09
+cooling,2,320,emitter,p,outer_material,1,1.1323537613797863e-11
+cooling,2,320,emitter,p,exterior,1,1.1717149860929306e-09
+cooling,2,320,emitter,p,all,1,8.21541032293418e-10
+cooling,2,320,emitter,E,inside,erg/cm^3,0.01057428888861677
+cooling,2,320,emitter,E,surface,erg/cm^3,2.5737032182113475e-06
+cooling,2,320,emitter,E,outside,erg/cm^3,1.6104708369642833e-08
+cooling,2,320,emitter,E,outer_material,erg/cm^3,3.7588696522470284e-06
+cooling,2,320,emitter,E,exterior,erg/cm^3,1.8603939900966185e-08
+cooling,2,320,emitter,E,all,erg/cm^3,0.006868202196087024
+cooling,2,320,emitter,F,inside,erg/cm^2/s,250100.6614949754
+cooling,2,320,emitter,F,surface,erg/cm^2/s,470.3125065124085
+cooling,2,320,emitter,F,outside,erg/cm^2/s,352.1189820656412
+cooling,2,320,emitter,F,outer_material,erg/cm^2/s,510.6936142616051
+cooling,2,320,emitter,F,exterior,erg/cm^2/s,370.15444262314287
+cooling,2,320,emitter,F,all,erg/cm^2/s,162445.42291842715
+cooling,2,320,emitter,L,inside,1e38 erg/s,0.0001756887802726214
+cooling,2,320,emitter,L,surface,1e38 erg/s,2.3408012919586065e-06
+cooling,2,320,emitter,L,outside,1e38 erg/s,2.3601108559126625e-06
+cooling,2,320,emitter,L,outer_material,1e38 erg/s,2.374123888722491e-06
+cooling,2,320,emitter,L,exterior,1e38 erg/s,2.349917220486991e-06
+cooling,2,320,emitter,L,all,1e38 erg/s,0.00011412724262337258
+cooling,3,320,emitter,Trad,inside,K,0.3127170564062654
+cooling,3,320,emitter,Trad,surface,K,0.0014232313477814348
+cooling,3,320,emitter,Trad,outside,K,0.0005222446393236457
+cooling,3,320,emitter,Trad,outer_material,K,0.001978964594882278
+cooling,3,320,emitter,Trad,exterior,K,0.0005388700907688833
+cooling,3,320,emitter,Trad,all,K,0.20311690396641782
+cooling,3,320,emitter,Tgas,inside,K,0.436435118816588
+cooling,3,320,emitter,Tgas,surface,K,1.2543176915250259e-06
+cooling,3,320,emitter,Tgas,outside,K,8.00286717569436e-09
+cooling,3,320,emitter,Tgas,outer_material,K,1.8319143829157693e-06
+cooling,3,320,emitter,Tgas,exterior,K,9.353798317236172e-09
+cooling,3,320,emitter,Tgas,all,K,0.28347292499966736
+cooling,3,320,emitter,f,inside,1,7.690433865079052e-08
+cooling,3,320,emitter,f,surface,1,9.42208976487205e-10
+cooling,3,320,emitter,f,outside,1,1.3192689933396534e-09
+cooling,3,320,emitter,f,outer_material,1,1.0614577264515548e-09
+cooling,3,320,emitter,f,exterior,1,1.2320285059464582e-09
+cooling,3,320,emitter,f,all,1,4.995926353427451e-08
+cooling,3,320,emitter,p,inside,1,1.0816448292373227e-10
+cooling,3,320,emitter,p,surface,1,6.852717845522563e-10
+cooling,3,320,emitter,p,outside,1,1.895047030309834e-09
+cooling,3,320,emitter,p,outer_material,1,1.1546981158431525e-11
+cooling,3,320,emitter,p,exterior,1,1.7391488167376394e-09
+cooling,3,320,emitter,p,all,1,1.2169516862370461e-09
+cooling,3,320,emitter,E,inside,erg/cm^3,0.010574288877622415
+cooling,3,320,emitter,E,surface,erg/cm^3,2.5367424529265592e-06
+cooling,3,320,emitter,E,outside,erg/cm^3,1.6664045622849452e-08
+cooling,3,320,emitter,E,outer_material,erg/cm^3,3.704871068212093e-06
+cooling,3,320,emitter,E,exterior,erg/cm^3,1.9515130897518134e-08
+cooling,3,320,emitter,E,all,erg/cm^3,0.006868202186302911
+cooling,3,320,emitter,F,inside,erg/cm^2/s,250100.66675147272
+cooling,3,320,emitter,F,surface,erg/cm^2/s,474.67179081457505
+cooling,3,320,emitter,F,outside,erg/cm^2/s,359.660709462944
+cooling,3,320,emitter,F,outer_material,erg/cm^2/s,510.0455844745132
+cooling,3,320,emitter,F,exterior,erg/cm^2/s,378.15871806454095
+cooling,3,320,emitter,F,all,erg/cm^2/s,162445.43514591744
+cooling,3,320,emitter,L,inside,1e38 erg/s,0.00017568887054330575
+cooling,3,320,emitter,L,surface,1e38 erg/s,2.3648704041767684e-06
+cooling,3,320,emitter,L,outside,1e38 erg/s,2.4109585456671513e-06
+cooling,3,320,emitter,L,outer_material,1e38 erg/s,2.3681973387446223e-06
+cooling,3,320,emitter,L,exterior,1e38 erg/s,2.4007811648771244e-06
+cooling,3,320,emitter,L,all,1e38 erg/s,0.00011412780676614482
