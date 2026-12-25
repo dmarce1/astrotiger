@@ -55,6 +55,24 @@ through profile output and checks, excluding HPX startup and shutdown.
 The `advance_s` interval covers the time-stepping loop alone.
 Each run reaches t = 0.125 using the solver's own CFL-limited steps.
 
+### L₁ error versus median wall time
+
+![Density, velocity and pressure errors versus median wall time for HLL and HLLC on three grids](results/error_vs_time.png)
+
+At each resolution, HLLC took 3.24–5.30% longer and reduced density
+error by 7.13–7.38%. Its velocity and pressure errors were higher by
+0.37–1.46% and 0.93–1.84%, respectively. The percentages on the plot
+compare errors at the same resolution. Both axes use logarithmic scales.
+
+[Schaal et al. (2015), Fig. 5](https://ifm.mathematik.uni-wuerzburg.de/~klingen/ewExternalFiles/Schaal_et_al_2015.pdf#page=11)
+compare hydrodynamics schemes by plotting L₁ error against elapsed time
+for a sequence of grids. Here each point pairs the exact-solution error
+with the median of the five single-core wall times for that solver and grid.
+Regenerate the plot from the two archived CSV files with
+`python3 benchmark/srhd_sod/plot.py --runtime benchmark/srhd_sod/results`.
+
+### Reproduce the timings
+
 The measurements use the same solver revision and compiler settings as
 the accuracy runs. Every profile was checked byte for byte against the
 corresponding archived CSV. To repeat these timings on Linux, choose

@@ -59,7 +59,7 @@ def run(args):
             log.flush()
 
 
-def summarize(path):
+def read_timings(path):
     with path.open() as log:
         rows = list(csv.DictReader(log))
     if len({r["cpu"] for r in rows}) != 1:
@@ -69,13 +69,20 @@ def summarize(path):
     expected = [(i, s, n) for i in range(1, pairs + 1) for s in SOLVERS for n in WIDTHS]
     if sorted(keys) != sorted(expected):
         raise ValueError("Incomplete or duplicated timing pairs")
+    groups = {(n, s): [] for n in WIDTHS for s in SOLVERS}
+    for row in rows:
+        groups[int(row["width"]), row["solver"]].append(row)
+    return groups
+
+
+def summarize(path):
+    groups = read_timings(path)
     for field in ("wall_s", "advance_s"):
         print(field, "median [min, max] in seconds")
         for width in WIDTHS:
             medians = []
             for solver in SOLVERS:
-                values = [float(r[field]) for r in rows
-                          if r["solver"] == solver and int(r["width"]) == width]
+                values = [float(r[field]) for r in groups[width, solver]]
                 medians.append(median(values))
                 print(f"{width:3d} {solver:4s} {median(values):9.4f} "
                       f"[{min(values):.4f}, {max(values):.4f}]")
