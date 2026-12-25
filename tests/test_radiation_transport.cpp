@@ -159,6 +159,52 @@ TEST(M2Transport, UnsplitThreeDimensionalFluxAndScattering) {
         radiation::transportM2(initial, initial, {3, 3, 3}, 1, 0.1), std::invalid_argument);
 }
 
+TEST(M2Transport, ZeroAndSubRoundoffDiagonalsReturnPhysicalRates) {
+    constexpr double rho = 2, e = 2 * blackbody;
+    Gas const gas{0, 0, 0, rho * heat};
+    M2 const u{e, 0.25 * e, 0, 0, 0.4 * e, 0, 0, 0.3 * e, 0};
+    constexpr Opacities op{3, 7, 4};
+    constexpr double emission = op.kappa * blackbody + (op.chi - op.kappa) * e;
+    M2 const expected{op.kappa * (blackbody - e), -op.chi * u[1], 0, 0,
+        emission / 3 - op.chi * u[4], 0, 0, emission / 3 - op.chi * u[7], 0};
+    for (double const ratio : {1., 5.}) {
+        for (double const dt : {0., 1e-30}) {
+            for (bool const slab : {false, true}) {
+                auto const rate = radiation::m2StageRate(
+                    u, gas, rho, molecularWeight(), op, kGamma, dt, ratio, slab);
+                for (int f = 0; f < 9; ++f) {
+                    EXPECT_NEAR(rate[f], expected[f] / ratio, 1e-16);
+                }
+            }
+        }
+    }
+    EXPECT_EQ(radiation::m2StageRate(u, gas, rho, 1, {}, kGamma, 0.1, 1, true), M2{});
+}
+
+TEST(M2Transport, SlabRateSolvesTheCoupledImplicitStage) {
+    constexpr double dt = 0.3, v = -0.025;
+    Gas const gas{v, 0, 0, heat + 0.5 * v * v};
+    M2 const u{0.002, 0.0005, 0, 0, 0.0008, 0, 0, 0.0006, 0};
+    constexpr Opacities op{2, 2, 0};
+    for (double const ratio : {1., 4.}) {
+        auto const rate =
+            radiation::m2StageRate(u, gas, 1, molecularWeight(), op, kGamma, dt, ratio, true);
+        auto stage = u;
+        auto material = gas;
+        for (int f = 0; f < 9; ++f) {
+            stage[f] += dt * rate[f];
+        }
+        material[0] -= ratio * dt * rate[1];
+        material[3] -= ratio * dt * rate[0];
+        auto const direct =
+            radiation::m2StageRate(stage, material, 1, molecularWeight(), op, kGamma, 0, ratio, true);
+        for (int f = 0; f < 9; ++f) {
+            EXPECT_NEAR(rate[f], direct[f], 2e-14);
+        }
+        EXPECT_NEAR(rate[7], (rate[0] - rate[4]) / 2, 1e-17);
+    }
+}
+
 TEST(M2Transport, BackwardEulerSatisfiesAllNineMixedFrameEquations) {
     Gas const gas0{0.02, 0.01, -0.015, 0.012};
     M2 const u0{0.002, 0.0001, 0.0002, -0.0003, 0.0008, -0.00004, 0.00012, 0.0005, 0.00005};
@@ -169,6 +215,11 @@ TEST(M2Transport, BackwardEulerSatisfiesAllNineMixedFrameEquations) {
         auto u = u0;
         double tau = 1;
         radiation::solveImplicitM2(u, gas, 1, molecularWeight(), op, kGamma, dt, &tau, ratio);
+        auto const rate =
+            radiation::m2StageRate(u0, gas0, 1, molecularWeight(), op, kGamma, dt, ratio, false);
+        for (int f = 0; f < 9; ++f) {
+            EXPECT_NEAR(u0[f] + dt * rate[f], u[f], 2e-14);
+        }
         double const b2 = sqr(gas[0]) + sqr(gas[1]) + sqr(gas[2]);
         double const g = gas[0] * u[1] + gas[1] * u[2] + gas[2] * u[3];
         double const l = 1 / std::sqrt(1 - b2);

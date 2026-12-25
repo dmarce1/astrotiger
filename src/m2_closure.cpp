@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 #include <numbers>
 #include <numeric>
@@ -31,6 +32,19 @@ namespace {
         double even, odd, hEven, hOdd;
     };
 
+    // The two masses are w/(a +/- b)^4. Factor their difference
+    // to retain tiny fluxes, then form the derivative weights
+    // 4 w/(a +/- b)^5 using the same reciprocal.
+    Pair massPair(double const a, double const b, double const weight) {
+        double const inverse = 1 / ((a + b) * (a - b));
+        double const factor = 2 * weight * sqr(sqr(inverse));
+        double const sum = a * a + b * b, cross = 2 * a * b;
+        double const even = factor * (sum * sum + cross * cross);
+        double const odd = -2 * factor * sum * cross;
+        return Pair{
+            even, odd, 4 * inverse * (a * even - b * odd), 4 * inverse * (a * odd - b * even)};
+    }
+
     auto const ring = [] {
         std::array<std::array<double, 2>, 2 * n> result;
         for (int j = 0; j < 2 * n; ++j) {
@@ -50,22 +64,12 @@ namespace {
             for (auto const& [cosine, sine] : ring) {
                 double const x = r * cosine, y = r * sine;
                 M2 const m{1, x * x, x * y, x * z, y * y, y * z, x, y, z};
-                // The two masses are w/(a +/- b)^4. Factor their difference
-                // to retain tiny fluxes, then form the derivative weights
-                // 4 w/(a +/- b)^5 using the same reciprocal.
                 double const a = std::inner_product(m.begin(), m.begin() + 6, alpha.begin(), 0.0);
                 double const b = x * alpha[6] + y * alpha[7] + z * alpha[8];
                 if (!(a > std::abs(b))) {
                     return false;
                 }
-                double const inverse = 1 / ((a + b) * (a - b));
-                double const factor = 2 * weight * sqr(sqr(inverse));
-                double const sum = a * a + b * b, cross = 2 * a * b;
-                double const even = factor * (sum * sum + cross * cross);
-                double const odd = -2 * factor * sum * cross;
-                accumulate(m,
-                    Pair{even, odd, 4 * inverse * (a * even - b * odd),
-                        4 * inverse * (a * odd - b * even)});
+                accumulate(m, massPair(a, b, weight));
             }
         }
         return true;
@@ -104,10 +108,11 @@ namespace {
 
     // In-place Cholesky and triangular solves. An unresolved pivot near
     // the edge of the discrete cone is a failed closure.
-    bool solve(Matrix& h, M2& step) {
-        for (int i = 0; i < 9; ++i) {
-            for (int j = 0; j < i; ++j) {
-                for (int k = 0; k < j; ++k) {
+    template <std::size_t D>
+    bool solve(std::array<std::array<double, D>, D>& h, std::array<double, D>& step) {
+        for (std::size_t i = 0; i < D; ++i) {
+            for (std::size_t j = 0; j < i; ++j) {
+                for (std::size_t k = 0; k < j; ++k) {
                     h[i][j] -= h[i][k] * h[j][k];
                 }
                 h[i][j] /= h[j][j];
@@ -120,8 +125,8 @@ namespace {
             h[i][i] = std::sqrt(h[i][i]);
             step[i] /= h[i][i];
         }
-        for (int i = 8; i >= 0; --i) {
-            for (int j = i + 1; j < 9; ++j) {
+        for (std::size_t i = D; i-- > 0;) {
+            for (std::size_t j = i + 1; j < D; ++j) {
                 step[i] -= h[j][i] * step[j];
             }
             step[i] /= h[i][i];
@@ -187,6 +192,97 @@ namespace {
             alpha = trial;
         }
         return false;
+    }
+
+    using Slab = std::array<double, 3>;
+
+    // For m = (1, mu, mu^2), H_ij depends only on i+j. Accumulate Qxxx
+    // alongside the residual so no extra angular pass is needed at convergence.
+    struct SlabIntegral {
+        Slab residual;
+        std::array<Slab, 3> h;
+        double third, objective;
+
+        bool evaluate(Slab const& alpha, double const f, double const p) {
+            double h0 = 0, h1 = 0, h2 = 0, h3 = 0, h4 = 0;
+            double energy = 0, flux = 0, pressure = 0;
+            third = 0;
+            for (int i = n / 2; i < n; ++i) {
+                double const mu = Rule::nodes[i], mu2 = mu * mu;
+                double const a = alpha[0] + mu2 * alpha[2], b = mu * alpha[1];
+                if (!(a > std::abs(b))) {
+                    return false;
+                }
+                Pair const pair = massPair(a, b, Rule::weights[i] * 0.5);
+                double const odd = mu * pair.odd;
+                energy += pair.even;
+                flux += odd;
+                pressure += mu2 * pair.even;
+                third += mu2 * odd;
+                h0 += pair.hEven;
+                h1 += mu * pair.hOdd;
+                h2 += mu2 * pair.hEven;
+                h3 += mu2 * (mu * pair.hOdd);
+                h4 += mu2 * mu2 * pair.hEven;
+            }
+            h = {{{h0, 0, 0}, {h1, h2, 0}, {h2, h3, h4}}};
+            residual = {energy - 1, flux - f, pressure - p};
+            objective = alpha[0] * (1 + energy / 3) + alpha[1] * (f + flux / 3) +
+                alpha[2] * (p + pressure / 3);
+            return true;
+        }
+    };
+
+    // Monreal & Frank eq. (30), with the fixed Gauss rule and the same
+    // convex dual and positive line search as the full angular inversion.
+    double slabThird(double const f, double const p) {
+        if (std::abs(p - f * f) <= kRoundoff) {
+            return f * f * f;    // One direction cosine, eq. (21).
+        }
+        if (!(p > f * f && p > sqr(Rule::nodes[n / 2]) && p < sqr(Rule::nodes.back()))) {
+            throw std::domain_error("Unresolved M2 slab moments on the polar grid");
+        }
+        if (f == 0) {
+            return 0;
+        }
+        Slab alpha{1, 0, 0};
+        double const diff = 1.0 / 3 - p;
+        // The initial isotropic Hessian is H_ij=4/(i+j+1) for even i+j.
+        Slab step{-15.0 / 16 * diff, -0.75 * f, 45.0 / 16 * diff};
+        SlabIntegral fit;
+        fit.residual = {0, -f, diff};
+        fit.objective = 4.0 / 3;
+        for (int iteration = 0; iteration < 64; ++iteration) {
+            double const descent =
+                std::inner_product(step.begin(), step.end(), fit.residual.begin(), 0.0);
+            double const scale = std::abs(fit.objective) + std::abs(alpha[0]) +
+                std::abs(f * alpha[1]) + std::abs(p * alpha[2]);
+            double const bound = fit.objective + kRoundoff * scale;
+            double fraction = 1;
+            while (true) {
+                Slab const trial{alpha[0] + fraction * step[0], alpha[1] + fraction * step[1],
+                    alpha[2] + fraction * step[2]};
+                if (fit.evaluate(trial, f, p) &&
+                    fit.objective <= bound - 1e-4 * fraction * descent) {
+                    alpha = trial;
+                    break;
+                }
+                fraction *= 0.5;
+                if (fraction < 1e-10) {
+                    throw std::domain_error("M2 slab line search failed");
+                }
+            }
+            if (std::abs(fit.residual[0]) <= 3e-13 &&
+                std::abs(fit.residual[1]) <= 3e-13 * std::abs(f) &&
+                std::abs(fit.residual[2]) <= 3e-13) {
+                return fit.third;
+            }
+            step = fit.residual;
+            if (!solve(fit.h, step)) {
+                break;
+            }
+        }
+        throw std::domain_error("Unresolved M2 slab state on the polar grid");
     }
 
     // If C = P - f f^T has rank one, the only possible directions are the
@@ -282,6 +378,44 @@ ThirdMoment closeM2(M2 const& u) {
     q[5] = u[1] - q[0] - q[3];
     q[8] = u[2] - q[1] - q[6];
     q[9] = u[3] - q[2] - q[7];
+    return result;
+}
+
+ThirdMoment closeM2Slab(M2 const& u) {
+    double const energy = u[0];
+    if (u == M2{}) {
+        return {};
+    }
+    double const tolerance = kRoundoff * energy;
+    if (!(energy > 0 && std::isfinite(energy) && std::abs(u[1]) - energy <= tolerance &&
+            u[4] >= -tolerance && u[4] - energy <= tolerance)) {
+        throw std::domain_error("Invalid M2 slab moments");
+    }
+    ThirdMoment result;
+    if (u[2] == 0 && u[3] == 0 && u[5] == 0 && u[6] == 0 && u[8] == 0 &&
+        std::abs(u[7] - 0.5 * (energy - u[4])) <= tolerance) {
+        if (std::abs(u[4] - energy) <= tolerance) {
+            // Counterstreaming axial rays, eq. (28). Preserve the exact
+            // identity Qxxx = Hx even when the DG trace differs by an ulp.
+            result.q[0] = u[1];
+            return result;
+        }
+        double const xxx = energy * slabThird(u[1] / energy, u[4] / energy);
+        result.q[0] = xxx;
+        result.q[3] = result.q[5] = 0.5 * (u[1] - xxx);
+        return result;
+    }
+    // (x',y',z')=(y,z,x) keeps the same polar rule for nonsymmetric input.
+    M2 const rotated{energy, u[2], u[3], u[1], u[7], u[8], u[5], energy - u[4] - u[7], u[6]};
+    auto const q = closeM2(rotated);
+    int index = 0;
+    for (int i = 0; i < 3; ++i) {
+        for (int j = i; j < 3; ++j) {
+            for (int k = j; k < 3; ++k) {
+                result.q[index++] = q((i + 2) % 3, (j + 2) % 3, (k + 2) % 3);
+            }
+        }
+    }
     return result;
 }
 

@@ -107,6 +107,21 @@ namespace {
         return (3 * parallel - 1) / (2 * b2);
     }
 
+    // The same angular emission tensor R and Q.beta enter the diagonal
+    // solve and the continuous collision rate.
+    void pressureTerms(ThirdMoment const& q, Vector const& b, double const b2, auto const& apply) {
+        double const a = emissionAnisotropy(b2);
+        int f = 4;
+        for (int i = 0; i < 2; ++i) {
+            for (int j = i; j < 3; ++j, ++f) {
+                double const diag = i == j ? 1.0 / 3 : 0;
+                double const r = diag + a * (b[i] * b[j] - b2 * diag);
+                double const qb = q(i, j, 0) * b[0] + q(i, j, 1) * b[1] + q(i, j, 2) * b[2];
+                apply(f, r, qb);
+            }
+        }
+    }
+
     // Monotone thermal equation x + a x^4 = total. Newton starts at an upper bound.
     double thermalRoot(double const total, double const a) {
         if (!(total > 0)) {
@@ -129,15 +144,17 @@ namespace {
 
 }    // namespace
 
-int solveImplicitM2(M2& u, std::array<double, 4>& gas, double const rho, double const mu,
-    Opacities const opacity, double const gamma, double const dt, double* tau,
-    double const clight_rsla) {
+// Return either the updated moments and gas in place, or just the radiation
+// rate (updatedGas == nullptr). Both paths use the final closure only once.
+static int exchangeM2(M2 const& u, std::array<double, 4> const& gas, double const rho,
+    double const mu, Opacities const opacity, double const gamma, double const dt, double* tau,
+    double const clight_rsla, bool const slab, M2& result, std::array<double, 4>* updatedGas) {
     if (!(rho > 0 && mu > 0 && gamma > 1 && dt >= 0 && opacity.kappa >= 0 &&
             opacity.chi >= opacity.scattering && opacity.scattering >= 0 && !opacity.marshak &&
             clight_rsla >= 1 && std::isfinite(clight_rsla))) {
         throw std::invalid_argument("Invalid M2 material parameters");
     }
-    if (dt == 0 || (opacity.kappa == 0 && opacity.chi == 0)) {
+    if ((dt == 0 && updatedGas) || (opacity.kappa == 0 && opacity.chi == 0)) {
         return 0;
     }
     // Scale as for M1, so conservation gives beta = beta0 + H0 - H directly.
@@ -157,7 +174,7 @@ int solveImplicitM2(M2& u, std::array<double, 4>& gas, double const rho, double 
     }
     M2 state = initial;
     for (int iteration = 1; iteration <= 64; ++iteration) {
-        ThirdMoment const q = closeM2(state);
+        ThirdMoment const q = slab ? closeM2Slab(state) : closeM2(state);
         Vector const h{state[1], state[2], state[3]};
         Vector b, dh;
         for (int d = 0; d < 3; ++d) {
@@ -173,6 +190,28 @@ int solveImplicitM2(M2& u, std::array<double, 4>& gas, double const rho, double 
         double const w = cdt * lorentz * opacity.chi;
         double const k = cdt * lorentz * opacity.kappa;
         Vector const pb = contract(state, b);
+        auto const evaluateRate = [&](double const heat) {
+            // Jiang (2021), eq. 6, integrated against 1, n and nn. Evaluate
+            // the source directly even when the stage increment rounds to zero.
+            // Form E - g - J without subtracting two large energies.
+            double const shift =
+                ((1 + b2) * g - b2 * state[0] - dot(b, pb)) / (1 - b2);
+            double const J = state[0] - g - shift;
+            double const B = emission * sqr(sqr(heat));
+            double const A = opacity.kappa * B + (opacity.chi - opacity.kappa) * J;
+            double const scale = radUnit * (c.c / clight_rsla) * lorentz;
+            result[0] = scale * (opacity.kappa * (B - J) - opacity.chi * shift);
+            for (int d = 0; d < 3; ++d) {
+                result[d + 1] = scale * (A * b[d] - opacity.chi * (h[d] - pb[d]));
+            }
+            pressureTerms(q, b, b2, [&](int const f, double const r, double const qb) {
+                result[f] = scale * (A * r - opacity.chi * (state[f] - qb));
+            });
+        };
+        if (dt == 0) {
+            evaluateRate(heat0);
+            return 0;
+        }
         // Split the extinction with s = |beta|. The lagged angular mass
         // (s + n.beta) I is nonnegative even for a counter-propagating beam.
         double const s = std::sqrt(b2);
@@ -205,16 +244,9 @@ int solveImplicitM2(M2& u, std::array<double, 4>& gas, double const rho, double 
         for (int d = 0; d < 3; ++d) {
             next[1 + d] = (initial[1 + d] + weight * b[d] + w * (pb[d] + s * h[d])) / denom;
         }
-        double const a = emissionAnisotropy(b2);
-        int f = 4;
-        for (int i = 0; i < 2; ++i) {
-            for (int j = i; j < 3; ++j, ++f) {
-                double const diag = i == j ? 1.0 / 3 : 0;
-                double const r = diag + a * (b[i] * b[j] - b2 * diag);
-                double const qb = q(i, j, 0) * b[0] + q(i, j, 1) * b[1] + q(i, j, 2) * b[2];
-                next[f] = (initial[f] + weight * r + w * (qb + s * state[f])) / denom;
-            }
-        }
+        pressureTerms(q, b, b2, [&](int const f, double const r, double const qb) {
+            next[f] = (initial[f] + weight * r + w * (qb + s * state[f])) / denom;
+        });
         double change = 0;
         for (int j = 0; j < 9; ++j) {
             change = std::max(change, std::abs(next[j] - state[j]));
@@ -222,20 +254,25 @@ int solveImplicitM2(M2& u, std::array<double, 4>& gas, double const rho, double 
         // Accept the already closed state, so unresolved angular states
         // cannot escape from a final iteration or modify the caller's gas.
         if (change <= 2e-13 * std::min(state[0], heat)) {
+            if (!updatedGas) {
+                evaluateRate(heat);
+                return iteration;
+            }
             // Difference before converting units. A round trip of an unchanged
             // radiation energy can exceed the entire thermal content of cold gas.
             for (int d = 0; d < 3; ++d) {
-                gas[d] -= rho * c.c * dh[d];
+                (*updatedGas)[d] -= rho * c.c * dh[d];
             }
-            gas[3] += gasUnit * (initial[0] - state[0]);
+            (*updatedGas)[3] += gasUnit * (initial[0] - state[0]);
             for (int j = 0; j < 9; ++j) {
                 if (state[j] != initial[j]) {
-                    u[j] = state[j] * radUnit;
+                    result[j] = state[j] * radUnit;
                 }
             }
             if (tau) {
-                double const residual = gas[3] - 0.5 * gasUnit * b2;
-                *tau = std::pow(residual >= getOptions().hydro.dualEnergy.pressureSwitch * gas[3] ?
+                double const energy = (*updatedGas)[3];
+                double const residual = energy - 0.5 * gasUnit * b2;
+                *tau = std::pow(residual >= getOptions().hydro.dualEnergy.pressureSwitch * energy ?
                         residual :
                         heat * gasUnit,
                     1 / gamma);
@@ -245,6 +282,20 @@ int solveImplicitM2(M2& u, std::array<double, 4>& gas, double const rho, double 
         state = next;
     }
     throw std::runtime_error("M2 implicit exchange failed to converge");
+}
+
+int solveImplicitM2(M2& u, std::array<double, 4>& gas, double const rho, double const mu,
+    Opacities const opacity, double const gamma, double const dt, double* tau,
+    double const clight_rsla, bool const slab) {
+    return exchangeM2(u, gas, rho, mu, opacity, gamma, dt, tau, clight_rsla, slab, u, &gas);
+}
+
+M2 m2StageRate(M2 const& u, std::array<double, 4> const& gas, double const rho, double const mu,
+    Opacities const opacity, double const gamma, double const diagonalDt, double const clight_rsla,
+    bool const slab) {
+    M2 rate{};
+    exchangeM2(u, gas, rho, mu, opacity, gamma, diagonalDt, nullptr, clight_rsla, slab, rate, nullptr);
+    return rate;
 }
 
 }    // namespace radiation
