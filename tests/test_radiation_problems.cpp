@@ -1,5 +1,7 @@
 #include <array>
 #include <cmath>
+#include <experimental/simd>
+#include <limits>
 #include <numbers>
 
 #include <gtest/gtest.h>
@@ -43,6 +45,48 @@ TEST(RadiationProblems, P1TransmitsEachIncomingCharacteristic) {
     auto const outgoing = solveRiemannProblem(leftward, rightward, 0, 0.0);
     EXPECT_NEAR(outgoing[0], 0, 1e-15);
     EXPECT_NEAR(outgoing[1], 0, 1e-15);
+}
+
+TEST(RadiationProblems, P1PreservesSubnormalFlux) {
+    using State = problems::P1State<double, 1>;
+    constexpr double d = std::numeric_limits<double>::denorm_min();
+    State const tiny({d, 3 * d});
+    auto const flux = solveRiemannProblem(tiny, tiny, 0);
+    EXPECT_EQ(flux[0], d);
+    EXPECT_EQ(flux[1], d);
+
+    // Packed lanes must choose their scaling independently.
+    using V = std::experimental::fixed_size_simd<double, 2>;
+    V energy(1e308), momentum(1e308 * State::speed);
+    energy[0] = 3 * d;
+    momentum[0] = d;
+    problems::P1State<V, 1> const mixed({momentum, energy});
+    auto const packed = solveRiemannProblem(mixed, mixed, 0);
+    EXPECT_EQ(packed[0][0], d);
+    EXPECT_EQ(packed[1][0], d);
+    EXPECT_DOUBLE_EQ(packed[0][1], 1e308 / 3);
+    EXPECT_DOUBLE_EQ(packed[1][1], 1e308 * State::speed);
+}
+
+TEST(RadiationProblems, LargeStatesKeepFiniteCharacteristicAndBoundaryFluxes) {
+    using State = problems::P1State<double, 1>;
+    constexpr double e = 1e308;
+    State const ray({State::speed * e, e});
+    auto const flux = solveRiemannProblem(ray, ray, 0);
+    EXPECT_DOUBLE_EQ(flux[0], e / 3);
+    EXPECT_DOUBLE_EQ(flux[1], ray[0]);
+    auto const system = ray.eigenSystem(0);
+    auto const waves = system.con2char(ray);
+    EXPECT_NEAR(waves[0] / e, 0., 1e-15);
+    EXPECT_DOUBLE_EQ(waves[1], e);
+    auto const jump = system.char2con({-e, e});
+    EXPECT_DOUBLE_EQ(jump[0] / e, 2 * State::speed);
+    EXPECT_EQ(jump[1], 0.);
+    for (int side : {-1, 1}) {
+        auto const out = problems::marshakFlux(Moments({side * e, e}), side, 0.);
+        EXPECT_DOUBLE_EQ(out[0], e);
+        EXPECT_DOUBLE_EQ(out[1], side * e);
+    }
 }
 
 TEST(RadiationProblems, MarshakBoundaryIncludesOnlyIncomingBathAndOutgoingIntensity) {
