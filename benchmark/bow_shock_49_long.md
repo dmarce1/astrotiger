@@ -2,6 +2,8 @@
 
 **The rise at t = 16 subsides, then larger bursts appear.** With the transverse pressure threshold Q > √2, relative density mirror RMS finishes at 1.47e−10, 1.86 times its value at t = 16. The largest burst after t = 16 reaches 2.84e−9. The median falls across the final three two-unit intervals. Even the lowest value in those six flow times exceeds the earlier endpoint.
 
+The [guarded corner replay](bow_shock_49_guarded.md) removes the sharp late jumps with both transverse thresholds.
+
 ![Relative density mirror RMS on the 49³ mesh with both transverse pressure thresholds](results/bow_shock_49_long.png)
 
 The dashed line marks the end of the [four-mesh comparison](bow_shock_transverse.md). The dotted line gives the √2 error there. Both panels use logarithmic vertical scales. The upper panel magnifies the later part of the √2 run. The [CSV](results/bow_shock_49_long.csv) gives the initial values and every completed step for both thresholds. Divide the step by 196 for flow time.
