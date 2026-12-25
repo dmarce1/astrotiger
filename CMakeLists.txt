@@ -63,6 +63,10 @@ set(ASTROTIGER_M2_LATITUDES 64 CACHE STRING "Even Gauss-Legendre order for gray 
 set_source_files_properties(src/m2_closure.cpp PROPERTIES
   COMPILE_DEFINITIONS ASTROTIGER_M2_LATITUDES=${ASTROTIGER_M2_LATITUDES})
 
+set(ASTROTIGER_M3_LATITUDES 64 CACHE STRING "Even Gauss-Legendre order for gray M3 (2N azimuths)")
+set_source_files_properties(src/m3_closure.cpp src/m3_slab.cpp PROPERTIES
+  COMPILE_DEFINITIONS ASTROTIGER_M3_LATITUDES=${ASTROTIGER_M3_LATITUDES})
+
 set(astrotiger_src
   src/main.cpp
   src/problems.cpp
@@ -74,6 +78,8 @@ set(astrotiger_src
   src/periodic_radiation.cpp
   src/marshak_m2.cpp
   src/m2_closure.cpp
+  src/m3_closure.cpp
+  src/m3_slab.cpp
   src/m2_transport.cpp
   src/gaussian_pulse.cpp
   src/constants.cpp
@@ -110,6 +116,13 @@ set(astrotiger_header
    include/opacities.hpp
    include/options.hpp
    include/radiation.hpp
+   include/gray_exchange.hpp
+   include/gray_state.hpp
+   include/m3_closure.hpp
+   include/m3_exchange.hpp
+   include/m3_state.hpp
+   include/m3_transport.hpp
+   src/gray_closure.hpp
    include/m2_closure.hpp
    include/m2_exchange.hpp
    include/m2_state.hpp
@@ -432,7 +445,12 @@ if(BUILD_TESTING)
   problem_test(ExchangeM2Order1 --run.problem=radiation_m2 --grid.order=1)
   problem_test(InvalidM2Order --run.problem=radiation_m2 --grid.order=5)
   set_tests_properties(Problems.InvalidM2Order PROPERTIES WILL_FAIL TRUE)
-  foreach(method m1 m2)
+  problem_test(GaussianM3 --run.problem=gaussian_pulse_m3 --run.finalTime=0.01)
+  problem_test(GaussianM3Order4 --run.problem=gaussian_pulse_m3 --grid.order=4 --run.finalTime=0.001)
+  problem_test(ExchangeM3Order1 --run.problem=radiation_m3 --grid.order=1)
+  problem_test(InvalidM3Order --run.problem=radiation_m3 --grid.order=5)
+  set_tests_properties(Problems.InvalidM3Order PROPERTIES WILL_FAIL TRUE)
+  foreach(method m1 m2 m3)
     problem_test(Exchange_${method} --run.problem=radiation_${method})
     problem_test(Exchange_${method}_rsla --run.problem=radiation_${method} --radiation.clightRsla=4)
   endforeach()
@@ -504,9 +522,14 @@ if(BUILD_TESTING)
     src/periodic_radiation.cpp
     tests/test_m2_closure.cpp
     tests/test_dg_m2.cpp
+    tests/test_dg_m3.cpp
+    tests/test_m3_closure.cpp
+    tests/test_m3_exchange.cpp
     tests/test_m2_exchange.cpp
     tests/test_radiation_transport.cpp
     src/m2_closure.cpp
+    src/m3_closure.cpp
+    src/m3_slab.cpp
     src/m2_transport.cpp
     src/gaussian_pulse.cpp
     tests/test_subgrid.cpp

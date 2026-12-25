@@ -63,7 +63,7 @@ private:
     static constexpr bool kHelmholtz = requires { requires State<Type>::kHelmholtz; };
     static constexpr bool kSRHD = requires { requires State<Type>::kSRHD; };
     static constexpr bool kMHD = requires { requires State<Type>::kMHD; };
-    static constexpr bool kM2 = requires { requires State<Type>::kM2; };
+    static constexpr bool kGray = requires { State<Type>::kMomentOrder; };
     static constexpr bool kSource = requires(Domain d) { d.work; };
     static constexpr bool kPhysical = !std::is_same_v<Domain, PeriodicDomain>;
     static constexpr bool kM1 = requires { requires State<Type>::kM1; };
@@ -93,16 +93,20 @@ private:
     using Subgrid = State<std::array<std::valarray<Type>, kModeVolume>>;
     using FaceType = Face<kDimensionCount>;
 
+public:
+    // A coupled stage can reject an inadmissible material predictor
+    // through the same retry path as an inadmissible radiation mean.
     struct InvalidMean : std::runtime_error {
         InvalidMean()
           : std::runtime_error(kHelmholtz ? "Inadmissible Helmholtz cell average" :
                                kSRHD ? "Inadmissible SRHD cell average" :
                                kMHD ? "Inadmissible MHD cell average" :
-                               kM2 ? "Unrealizable M2 cell average" :
+                               kGray ? "Unrealizable gray radiation cell average" :
                                kM1 ? "Unrealizable M1 cell average" :
                                     "Hydro requires positive cell averages of density, energy and tau") {}
     };
 
+private:
     static std::gslice storageSlice(CellBox const& layout, CellBox const& region) {
         auto const strides = layout.strides();
         typename CellBox::Point start;
@@ -359,7 +363,7 @@ private:
     Type estimateTimeStep() {
         using std::abs;
         using std::max;
-        if constexpr (kM2) {
+        if constexpr (kGray) {
             // All directions use the unit light-speed bound.
             return cellWidth_ * kButcherTable.cfl() / Type((2 * kModeCount - 1) * kDimensionCount);
         }
@@ -916,7 +920,7 @@ private:
     static void projectFlux(
         FaceValues<V>& left, FaceValues<V> const& right, int dim, auto const&... faceData) {
         for (int node = 0; node < kNodeSurface; ++node) {
-            if constexpr (kM2) {
+            if constexpr (kGray) {
                 // The strips already contain F_L + U_L and F_R - U_R.
                 for (int f = 0; f < kFieldCount; ++f) {
                     left[f][node] = kHalf * (left[f][node] + right[f][node]);
@@ -1014,7 +1018,7 @@ private:
                     auto const f = [&] {
                         if constexpr (kSRHD) {
                             return state.flux(dim, pressure[node]);
-                        } else if constexpr (kM2 || kHelmholtz) {
+                        } else if constexpr (kGray || kHelmholtz) {
                             return state.flux(dim, closures[node]);
                         } else if constexpr (kMHD) {
                             return state.flux(dim, cleaningSpeed_);
@@ -1092,7 +1096,7 @@ private:
         FaceValues<V> result;
         for (int j = 0; j < kNodeSurface; ++j) {
             int const q = dgLobattoFaceIndex<kDimensionCount, kModeCount>(face, j);
-            if constexpr (kM2) {
+            if constexpr (kGray) {
                 auto const split = nodeState(nodes, q).splitFlux(dg::face2axis(face),
                     dg::face2sign(face), closures[kModeCount == 1 ? 0 : q], faceData...);
                 for (int f = 0; f < kFieldCount; ++f) {
@@ -1159,7 +1163,7 @@ public:
                 // Lobatto endpoints are volume nodes. Keep one closure solve
                 // per distinct node, local to this pack of cells.
                 auto const closures = [&] {
-                    if constexpr (kM2 || kHelmholtz) {
+                    if constexpr (kGray || kHelmholtz) {
                         constexpr int count = kModeCount == 1 ? 1 : kNodeVolume;
                         std::array<typename State<V>::Closure, count> values;
                         for (int q = 0; q < count; ++q) {
