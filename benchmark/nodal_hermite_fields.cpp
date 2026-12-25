@@ -19,7 +19,7 @@ double core(double t) {
     return 1. / 3 + t * (-4. / 5 + t * (6. / 7 + t * (-4. / 9 + t / 11)));
 }
 
-void measure(int degree, bool independent, int side) {
+void measure(int degree, bool independent, int side, bool rms = false) {
     using Line = DgNodal<double, 1, 4, Quadrature::gaussLobatto>;
     using Transfer = nodal::detail::HermiteTransfer;
     using V = std::array<double, 3>;
@@ -80,13 +80,14 @@ void measure(int degree, bool independent, int side) {
         for (int e = 0; e < side; e++)
             axis[j].emplace_back(n, 2 * e, h, degree, independent ? j : -1);
         // Undo the normalization of the projected derivative after each solve.
-        auto const m = Transfer::moments[degree - 1][j];
-        gain[j] = 1 / (1 / m.gain + m.lower / 4 / Transfer::moments[degree - 1][j % 2].gain);
+        gain[j] = degree == 1 ? Transfer::projection<1>(j).gain :
+            degree == 2       ? Transfer::projection<2>(j).gain :
+                                Transfer::projection<3>(j).gain;
     }
     std::array<double, 5> errors{};
-    for (int a = 0; a < count; a++)
-        for (int b = 0; b < count; b++)
-            for (int c = 0; c < count; c++) {
+    for (int a = count - 1; a >= 0; --a)
+        for (int b = count - 1; b >= 0; --b)
+            for (int c = count - 1; c >= 0; --c) {
                 nodal::detail::solveChannel(axis[a], axis[b], axis[c], n, solver, density, phi, g);
                 // Selected center derivatives in CSV order z, zz, zzz, yz, xyz.
                 int index;
@@ -121,7 +122,7 @@ void measure(int degree, bool independent, int side) {
                             errors[index] = std::max(errors[index], diff);
                         }
             }
-    double ep = 0, eg = 0;
+    double ep = 0, eg = 0, sum = 0;
     for (int i = 0; i < 64 * side * side * side; ++i) {
         auto const x = position(i);
         double const r = std::hypot(x[0], x[1], x[2]), t = std::min(1., r * r);
@@ -131,8 +132,12 @@ void measure(int degree, bool independent, int side) {
             !std::ranges::all_of(g[i], [](double v) { return std::isfinite(v); }))
             throw std::runtime_error("Nonfinite field");
         ep = std::max(ep, std::abs(phi[i] + r * r * f + std::pow(1 - t, 5) / 10));
-        for (int d = 0; d < 3; d++)
-            eg = std::max(eg, std::abs(g[i][d] + x[d] * f));
+        for (int d = 0; d < 3; d++) {
+            double const diff = g[i][d] + x[d] * f;
+            eg = std::max(eg, std::abs(diff));
+            if (rms)
+                sum += diff * diff;
+        }
     }
     std::cout << std::setprecision(12) << (independent ? "jet" : "james") << degree << "," << side
               << "," << ep << "," << eg;
@@ -142,13 +147,16 @@ void measure(int degree, bool independent, int side) {
         if (independent && degree >= required[i])
             std::cout << errors[i];
     }
+    if (rms)
+        std::cout << "," << std::sqrt(sum / (3 * phi.size()));
     std::cout << std::endl;
 }
 }    // namespace
 
 int main(int argc, char **argv) {
-    std::string_view const name = argc == 2 ? argv[1] : "";
-    if (name == "timing") {
+    bool const rms = argc == 3 && std::string_view(argv[2]) == "--rms";
+    std::string_view const name = argc == 2 || rms ? argv[1] : "";
+    if (!rms && name == "timing") {
         std::cout << "M,degree,repeat,method,gravity_s\n";
         for (int side : {8, 16})
             measure(0, false, side);
@@ -158,9 +166,10 @@ int main(int argc, char **argv) {
     auto const number = name.substr(independent ? 3 : (name.starts_with("james") ? 5 : 0));
     if ((!independent && !name.starts_with("james")) || number.size() != 1 || number[0] < '1' ||
         number[0] > '3') {
-        std::cerr << "Usage: nodal_hermite_fields {james1|james2|james3|jet1|jet2|jet3|timing}\n";
+        std::cerr << "Usage: nodal_hermite_fields {james1|james2|james3|jet1|jet2|jet3} [--rms] or "
+                     "timing\n";
         return 2;
     }
     for (int side : {8, 16, 32})
-        measure(number[0] - '0', independent, side);
+        measure(number[0] - '0', independent, side, rms);
 }

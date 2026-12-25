@@ -14,9 +14,9 @@
 namespace nodal::detail {
 
 // One axis of a Q3 element. Fuse the grid-to-derivative stencils into
-// the Hermite rows once. Four knots and at most four neighbors on either side.
+// the Hermite rows once. Four knots and at most six neighbors on either side.
 struct HermiteTransfer {
-    static constexpr int size = 12;
+    static constexpr int size = 16;
     using Row = std::array<double, size>;
     using Matrix = std::array<Row, 4>;
     Matrix value{}, slope{};
@@ -40,11 +40,12 @@ struct HermiteTransfer {
 
     // At a boundary use the local interpolation polynomial on interior
     // centers only. Its transpose is automatically included in deposition.
-    static void edge(int n, int first, double x, int order, double weight, Row &row) {
-        int const points = std::min(n, 5);
+    static void edge(
+        int n, int first, double x, int order, double weight, Row &row, int width = 5) {
+        int const points = std::min(n, width);
         int const start = std::clamp(int(x) - 2, 0, n - points);
         for (int i = start; i < start + points; ++i) {
-            std::array<double, 4> c{1.};
+            std::array<double, 6> c{1.};
             for (int j = start; j < start + points; ++j) {
                 if (i == j)
                     continue;
@@ -97,48 +98,117 @@ struct HermiteTransfer {
         }
     }
 
-    // For each channel remove the lower moment of the same parity,
-    // normalize the leading derivative, and match its next even moment
-    // over both passes. See benchmark/nodal_hermite.md for the derivation.
+    // Two centers per element. About the first, the two half-weight endpoint
+    // traces coincide at -1/2 and the interior nodes lie to the right. The
+    // other phase reflects both the offset and the Hermite basis. See
+    // benchmark/nodal_hermite_projection.md for the two-pass moment equations.
     struct Moment {
-        double lower, gain, curvature;
+        double lower, gain, quadratic, quartic;
     };
-    static constexpr Moment moments[3][4] = {{{0, 1, 1. / 80}, {0, 40, 17. / 720}},
-        {{0, 1, 13. / 1600}, {0, 800. / 23, 331. / 16560}, {1. / 160, 192000. / 103, 287. / 24720}},
-        {{0, 1, 21. / 3200}, {0, 4800. / 149, 569. / 35760},
-            {43. / 4800, 11520000. / 9061, 1793. / 167280},
-            {21. / 2980, 643680000. / 431, 1279. / 172400}}};
+
+    template <int N>
+    static constexpr Moment match(int channel) {
+        using H = gravity::Hermite<N>;
+        using Line = DgNodal<double, 1, 4, Quadrature::gaussLobatto>;
+        auto const moment = [](int j, int k) {
+            double sum = 0;
+            for (int q = 0; q < 3; ++q) {
+                double const x = .5 + Line::nodes[q];
+                double const t = q ? x : -x;
+                double term = H::weights(t, 1, 0)[j] * Line::weights[q] * (q ? 1 : 2);
+                if (!q && j % 2)
+                    term = -term;
+                for (int i = 1; i <= k; ++i)
+                    term *= x / i;
+                sum += term;
+            }
+            double const reflected = (j + k) % 2 ? -sum : sum;
+            return .5 * (sum + reflected);
+        };
+        int const l = channel % 2;
+        int const u = l + 2;
+        double const leading = moment(l, l);
+        double const m2 = moment(l, l + 2) / leading;
+        double const m4 = moment(l, l + 4) / leading;
+        double const c = u <= N ? moment(u, l) / leading : 0.;
+        double const beta = c / 4;
+        if (channel < 2) {
+            double const f = (c - m2) / 2;
+            return {0., 1 / leading, f, -(m4 + 2 * f * m2 + f * f + beta) / 2};
+        }
+        // Subtraction isolates the upper moment. The difference correction
+        // passes through the upper filter only once in the round trip.
+        auto const p = [&](int k) { return moment(u, k) - c * moment(l, k); };
+        double const added = beta * leading;
+        double const denom = 2 * p(u) + added;
+        double const f = -(p(u + 2) + added * m2) / denom;
+        double const b =
+            -(p(u + 4) + 2 * f * p(u + 2) + f * f * p(u) + added * (m4 + f * m2)) / denom;
+        return {c, 1 / (p(u) + added), f, b};
+    }
+
+    template <int N>
+    static Moment projection(int channel) {
+        static constexpr auto moments = [] {
+            std::array<Moment, N + 1> m{};
+            for (int j = 0; j <= N; ++j)
+                m[j] = match<N>(j);
+            return m;
+        }();
+        return moments[channel];
+    }
+
+    // Leave room for a complete scatter and gather on a finite mesh.
+    static constexpr int support(int n) {
+        return std::min(6, n / 4);
+    }
+
+    // T=(2I-P-P^T)/4. Each factor (1-T) pairs adjacent phases, with a
+    // double zero at the alternating frequency. Use all three in the bulk.
+    using Filter = std::array<double, 13>;
+    static constexpr Filter filter(int radius, int channel, double f, double b, bool difference) {
+        int const pairs = radius == 6 ? 3 : (radius == 5 || (radius == 4 && channel == 3) ? 2 : 1);
+        double const x = pairs, y = x * (x + 1) / 2;
+        double const e = y + x / 3 + 8. / 45;
+        // The last free coefficient controls the response away from DC.
+        // In the full row use the sixth-order expansion for the value
+        // and upper channels. A slightly broader first-derivative passband
+        // reduces the force peak at the stellar surface.
+        double const high = pairs == 3 ? (channel == 1 ? 12 : 10) : pairs == 2 ? 4 : 1;
+        std::array<double, 4> const c = difference ?
+            std::array<double, 4>{0., -4., -4 * (x + 1. / 3), -4 * e} :
+            std::array<double, 4>{1., x - 4 * f, y - 4 * (x + 1. / 3) * f + 16 * b,
+                high - 4 * e * f + (x + 2. / 3) * 16 * b};
+        Filter a{};
+        for (int k = radius - pairs; k >= -pairs; --k) {
+            auto const prev = a;
+            for (int j = 0; j < 13; ++j)
+                a[j] = .5 * prev[j] +
+                    (k < 0 ? .25 : -.25) * ((j ? prev[j - 1] : 0.) + (j < 12 ? prev[j + 1] : 0.));
+            if (k >= 0)
+                a[6] += c[k];
+        }
+        return a;
+    }
 
     template <int N>
     void independent(int n, int base, double h, int channel) {
         using H = gravity::Hermite<N>;
         using Line = DgNodal<double, 1, 4, Quadrature::gaussLobatto>;
         constexpr int left[4] = {-1, 0, 0, 1};
-        auto const [lower, gain0, a0] = moments[N - 1][channel];
-        // A difference of the lower channel adds derivative response without
-        // reintroducing the moment removed by the subtraction.
-        double const beta = channel >= 2 ? lower / 4 : 0;
-        auto const low = moments[N - 1][channel % 2];
-        double const added = beta / low.gain;
-        double const gain = 1 / (1 / gain0 + added);
-        double const a = gain * (a0 / gain0 + added * (low.curvature + lower / 2));
+        auto const [lower, gain, f, b] = projection<N>(channel);
+        double const beta = lower / 4;
         double const scale = std::sqrt(gain);
-        constexpr int radius = N == 1 ? 3 : 4;
-        auto const polynomial = [](std::array<double, 5> const &coeff) {
-            std::array<double, 2 * radius + 1> filter{};
-            for (int p = radius; p >= 0; --p) {
-                auto const prev = filter;
-                for (int i = 0; i <= 2 * radius; ++i)
-                    filter[i] = .5 * prev[i] -
-                        .25 * ((i ? prev[i - 1] : 0) + (i == 2 * radius ? 0 : prev[i + 1]));
-                filter[radius] += coeff[p];
-            }
-            return filter;
-        };
-        auto const filter = N == 1 ? polynomial({1, 4 * a, 0, -(1 + 4 * a), 0}) :
-                                     polynomial({1, 4 * a, 0, -(4 + 12 * a), 3 + 8 * a});
-        // -4t(1-t)^2(1+7t/3) with t=(2I-shift-shift^T)/4.
-        auto const correction = polynomial({0, -4, -4. / 3, 44. / 3, -28. / 3});
+        int const radius = support(n);
+        int const outer = radius == 6 ? 7 : 5;
+        // Reuse the same few stencils at all quadrature nodes, both for
+        // values and for derivatives of the Hermite basis.
+        std::array<Filter, 4> smooth, correction;
+        for (int k = 3; k <= radius; ++k) {
+            smooth[k - 3] = filter(k, channel, f, b, false);
+            if (channel >= 2)
+                correction[k - 3] = filter(k, channel, f, b, true);
+        }
         for (int q = 0; q < 4; ++q) {
             int const l = base + left[q];
             double const t = .5 + Line::nodes[q] - left[q];
@@ -146,8 +216,10 @@ struct HermiteTransfer {
                 auto &row = d ? slope[q] : value[q];
                 if (l < 0 || l + 1 == n) {
                     if (channel == 0) {
-                        edge(n, first, l + t, d, 1, row);
-                        edge(n, first, l + t, d + 2, -a, row);
+                        edge(n, first, l + t, d, 1, row, outer);
+                        edge(n, first, l + t, d + 2, f, row, outer);
+                        if (outer > 5)
+                            edge(n, first, l + t, d + 4, b, row, outer);
                     }
                 } else {
                     auto const w = H::weights(t, 1, d);
@@ -157,13 +229,15 @@ struct HermiteTransfer {
                         double const v =
                             scale * (w[index] - (channel >= 2 ? lower * w[index - 2] : 0.));
                         double const delta = channel >= 2 ? scale * beta * w[index - 2] : 0;
-                        if (center < radius || center + radius >= n) {
+                        int const reach = std::min({center, n - 1 - center, radius});
+                        if (reach < 3) {
                             edge(n, first, center, 0, v, row);
-                            edge(n, first, center, 2, delta - a * v, row);
+                            edge(n, first, center, 2, delta + f * v, row);
+                            edge(n, first, center, 4, b * v, row);
                         } else {
-                            for (int j = 0; j <= 2 * radius; ++j)
-                                row[center - radius + j - first] +=
-                                    v * filter[j] + delta * correction[j];
+                            for (int j = -reach; j <= reach; ++j)
+                                row[center + j - first] += v * smooth[reach - 3][6 + j] +
+                                    (channel >= 2 ? delta * correction[reach - 3][6 + j] : 0.);
                         }
                     }
                 }
@@ -175,7 +249,7 @@ struct HermiteTransfer {
     }
 
     HermiteTransfer(int n, int base, double h, int degree, int channel = -1) {
-        int const radius = degree == 1 ? 3 : 4;
+        int const radius = channel < 0 ? (degree == 1 ? 3 : 4) : support(n);
         count = std::min(n, 4 + 2 * radius);
         first = std::clamp(base - 1 - radius, 0, n - count);
         auto const make = [&]<int N>() {
@@ -295,11 +369,12 @@ inline gravity::Result reciprocalGravity(Axis axis, int side, int n, gravity::So
         maxima.cycles = std::max(maxima.cycles, current.cycles);
         maxima.relativeResidual = std::max(maxima.relativeResidual, current.relativeResidual);
     };
-    for (std::size_t a = 0; a < axis.size(); a += side)
-        for (std::size_t b = 0; b < axis.size(); b += side)
-            for (std::size_t c = 0; c < axis.size(); c += side) {
-                auto const r = solveChannel(axis.subspan(a, side), axis.subspan(b, side),
-                    axis.subspan(c, side), n, solver, rho, phi, g);
+    // Add the small derivative contributions before the dominant potential.
+    for (std::size_t a = axis.size(); a != 0; a -= side)
+        for (std::size_t b = axis.size(); b != 0; b -= side)
+            for (std::size_t c = axis.size(); c != 0; c -= side) {
+                auto const r = solveChannel(axis.subspan(a - side, side), axis.subspan(b - side, side),
+                    axis.subspan(c - side, side), n, solver, rho, phi, g);
                 update(result.final, r.final);
                 update(result.screening, r.screening);
             }

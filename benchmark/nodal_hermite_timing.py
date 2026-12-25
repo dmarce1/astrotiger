@@ -2,7 +2,8 @@
 
 Pin this process to one CPU. Cases 0..9 are the five standard initial states,
 LLF then HLLC for each. Case 10 is one 16³ rotating HLLC step. Use distinct
-output paths for independent workers.
+output paths for independent workers. Supply --reference OLD_SCALAR OLD_SIMD
+to compare jet against an earlier build of jet instead of james.
 """
 
 import argparse
@@ -28,17 +29,22 @@ FIELDS = ("host", "cpu", "degree", "case", "repeat", "control", "method", "first
 
 def measure(args, writer, trial, degree, case):
     reverse = (trial + degree + case) % 2
+    methods = ("reference", "jet") if args.reference else METHODS
     rows = {}
     for control in (("simd", "scalar") if reverse else ("scalar", "simd")):
         if args.control not in ("both", control):
             continue
-        order = METHODS if reverse == (control == "simd") else METHODS[::-1]
+        order = methods if reverse == (control == "simd") else methods[::-1]
         for method in order:
-            name = f"{method}{degree}"
+            name = f"jet{degree}" if args.reference else f"{method}{degree}"
+            binary = getattr(args, control)
+            if method == "reference":
+                binary = args.reference[0 if control == "scalar" else 1]
             os.environ["ASTROTIGER_GRAVITY_HERMITE"] = name
-            print(f"Trial {trial} case {case} {control} {name}", file=sys.stderr, flush=True)
+            print(f"Trial {trial} case {case} {control} {name} {binary}",
+                  file=sys.stderr, flush=True)
             start = time.monotonic()
-            row = timed(getattr(args, control), *PROFILES[case])
+            row = timed(binary, *PROFILES[case])
             wall = time.monotonic() - start
             if float(row.get("peak_binding_correction", 0)) != 0:
                 raise ValueError(f"Unexpected binding correction in {name}")
@@ -51,10 +57,10 @@ def measure(args, writer, trial, degree, case):
             writer.writerow(dict(row, host=platform.node(), cpu=args.cpu, degree=degree, case=case,
                                  repeat=trial, control=control, method=method, first=order[0],
                                  james_calls=calls, wall_s=f"{wall:.9f}"))
-        ratios = [float(rows[control, "jet"][k]) / float(rows[control, "james"][k]) for k in PHASES]
+        ratios = [float(rows[control, "jet"][k]) / float(rows[control, methods[0]][k]) for k in PHASES]
         print(trial, degree, case, control, *(f"{x:.5f}" for x in ratios), sep=",", flush=True)
     if args.control == "both":
-        for method in METHODS:
+        for method in methods:
             check_pair(rows["scalar", method], rows["simd", method])
 
 
@@ -63,6 +69,7 @@ if __name__ == "__main__":
     parser.add_argument("scalar")
     parser.add_argument("simd")
     parser.add_argument("output", type=Path)
+    parser.add_argument("--reference", nargs=2, metavar=("OLD_SCALAR", "OLD_SIMD"))
     parser.add_argument("--control", choices=("both", "scalar", "simd"), default="both")
     parser.add_argument("--degrees", type=int, nargs="+", choices=(1, 2, 3), default=[1, 2, 3])
     parser.add_argument("--cases", type=int, nargs="+", choices=range(11), default=range(10))
