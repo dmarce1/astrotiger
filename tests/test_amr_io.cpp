@@ -120,7 +120,8 @@ void checkRestart(Mesh& mesh, std::string const& filename) {
             EXPECT_GT(std::abs(mesh.state(0).getDensity()[0] - previous).max(), 1.e-8);
         }
         amr::writeCheckpoint(mesh, filename, 1, time);
-        Mesh restored(mesh.baseWidth(), mesh.maxLevel(), mesh.layoutMode(), mesh.blockSize());
+        Mesh restored(
+            mesh.baseWidth(), mesh.maxLevel(), mesh.layoutMode(), mesh.blockSize(), mesh.omega());
         auto const step = amr::readCheckpoint(restored, filename, 1.);
         ASSERT_EQ(step.time, time);
         ASSERT_EQ(step.cycle, 1);
@@ -161,6 +162,26 @@ TEST_F(AmrIO, ThreeDimensionalPatchAndOctreeRestartsMatchRungeKutta) {
 
 TEST_F(AmrIO, ThreeDimensionalPatchAndOctreeRestartsMatchAder) {
     checkRestart3D<amr::AderHydro3D>(filename);
+}
+
+TEST_F(AmrIO, RotatingRestartPreservesModesAndRequiresTheSameAngularVelocity) {
+    using Omega = Options::Grid::Omega;
+    constexpr auto mode = amr::LayoutMode::patch;
+    amr::Hydro3D cube(8, 1, mode, 4, {0.1, -0.2, 0.3});
+    cube.reset(split3D());
+    checkRestart(cube, filename);
+    for (auto const& omega : {Omega{}, Omega{-0.1, -0.2, 0.3}, Omega{0.1, 0.2, 0.3},
+             Omega{0.1, -0.2, -0.3}}) {
+        amr::Hydro3D other(8, 1, mode, 4, omega);
+        EXPECT_THROW(amr::readCheckpoint(other, filename), std::runtime_error);
+        EXPECT_EQ(other.size(), 1u);
+    }
+    amr::Hydro3D fixed(8, 1);
+    fixed.initialize(wave3D);
+    amr::writeCheckpoint(fixed, filename, 1, 0.25);
+    auto const before = cube.totals();
+    EXPECT_THROW(amr::readCheckpoint(cube, filename), std::runtime_error);
+    EXPECT_EQ(cube.totals(), before);
 }
 
 TEST_F(AmrIO, VersionOneRestoresOnlyTwoDimensionalPatchLayouts) {
@@ -298,6 +319,8 @@ void checkSilo(Mesh const& mesh, std::string const& base, double time) {
         std::unique_ptr<DBquadmesh, decltype(&DBFreeQuadmesh)> block(
             DBGetQuadmesh(file.get(), blocks->meshnames[p]), DBFreeQuadmesh);
         ASSERT_TRUE(block);
+        EXPECT_EQ(blocks->meshtypes[p], DB_QUAD_RECT);
+        EXPECT_EQ(block->coordtype, DB_COLLINEAR);
         EXPECT_EQ(block->cycle, 7);
         EXPECT_EQ(block->dtime, time);
         EXPECT_EQ(block->major_order, DB_COLMAJOR);
@@ -366,6 +389,66 @@ TEST_F(AmrIO, SiloPreservesThreeDimensionalCoordinatesAndVerticalMomentum) {
     double const time = cube.advance(0., 1.);
     amr::output(cube, base, 7, time);
     checkSilo(cube, base, time);
+}
+
+TEST_F(AmrIO, RotatedOutputValidatesAllMomentumComponentsBeforeMixing) {
+    amr::Hydro3D cube(4, 0, amr::LayoutMode::patch, 4, {1, 2, 3});
+    cube.initialize(wave3D);
+    cube.state(0)[2][0].resize(0);
+    EXPECT_THROW(amr::output(cube, base, 8, .25), std::runtime_error);
+    EXPECT_FALSE(std::filesystem::exists(base + ".8.silo"));
+}
+
+TEST_F(AmrIO, SiloRotatesPatchVerticesAndInertialMomentumTogether) {
+    // A positive third turn about (1,1,1) maps (x,y,z) to (z,x,y).
+    double const time = 2 * std::numbers::pi / (3 * std::numbers::sqrt3);
+    amr::Hydro3D cube(8, 1, amr::LayoutMode::patch, 4, {1, 1, 1});
+    cube.reset(split3D());
+    cube.initialize(wave3D);
+    auto const before = cube.totals();
+    amr::output(cube, base, 7, time);
+    EXPECT_EQ(cube.totals(), before);
+    std::unique_ptr<DBfile, decltype(&DBClose)> file(
+        DBOpen((base + ".7.silo").c_str(), DB_HDF5, DB_READ), DBClose);
+    ASSERT_TRUE(file);
+    std::unique_ptr<DBmultimesh, decltype(&DBFreeMultimesh)> blocks(
+        DBGetMultimesh(file.get(), "mesh"), DBFreeMultimesh);
+    ASSERT_TRUE(blocks);
+    ASSERT_EQ(blocks->nblocks, int(cube.size()));
+    auto const names = EulerStateHLLC<double, 3>::getFieldNames();
+    for (int p = 0; p < blocks->nblocks; ++p) {
+        auto const& region = cube.region(p);
+        double const h = std::ldexp(1.0 / cube.baseWidth(), -region.level);
+        std::unique_ptr<DBquadmesh, decltype(&DBFreeQuadmesh)> block(
+            DBGetQuadmesh(file.get(), blocks->meshnames[p]), DBFreeQuadmesh);
+        ASSERT_TRUE(block);
+        EXPECT_EQ(blocks->meshtypes[p], DB_QUAD_CURV);
+        ASSERT_EQ(block->coordtype, DB_NONCOLLINEAR);
+        EXPECT_EQ(block->major_order, DB_COLMAJOR);
+        auto const vertices = region.box.pad({0, 1});
+        ASSERT_EQ(block->nnodes, vertices.volume());
+        forEach(vertices, [&](auto const& point) {
+            for (int d = 0; d < 3; ++d) {
+                auto const* coord = static_cast<double const*>(block->coords[d]);
+                EXPECT_NEAR(coord[vertices.flatten(point)], point[(d + 2) % 3] * h, 1.e-15);
+            }
+        });
+        for (int f = 0; f < int(names.size()); ++f) {
+            int const source = f < 3 ? (f + 2) % 3 : f;
+            for (int m : {0, 1}) {
+                auto const path = "/patch" + std::to_string(p) + "/" + names[f] + "_" +
+                    std::to_string(m);
+                std::unique_ptr<DBquadvar, decltype(&DBFreeQuadvar)> var(
+                    DBGetQuadvar(file.get(), path.c_str()), DBFreeQuadvar);
+                ASSERT_TRUE(var);
+                auto const& expected = cube.state(p)[source][m];
+                ASSERT_EQ(var->nels, int(expected.size()));
+                for (int i = 0; i < var->nels; ++i) {
+                    EXPECT_NEAR(static_cast<double const*>(var->vals[0])[i], expected[i], 1.e-15);
+                }
+            }
+        }
+    }
 }
 
 }    // namespace

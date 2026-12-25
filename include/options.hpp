@@ -33,6 +33,15 @@ struct Options {
         double boxLength = 1;
         int cellsPerAxis = 0;    // Zero selects the problem default.
         int order = 0;
+        struct Omega {
+            double x = 0;
+            double y = 0;
+            double z = 0;
+
+            bool rotating() const {
+                return x != 0 || y != 0 || z != 0;
+            }
+        } omega;
     } grid;
 
     struct Initial {
@@ -87,6 +96,7 @@ struct Options {
     void serialize(auto& ar, unsigned) {
         ar & run.problem & run.mode & run.configFile & run.finalTime & run.listProblems;
         ar & grid.boxLength & grid.cellsPerAxis & grid.order;
+        ar & grid.omega.x & grid.omega.y & grid.omega.z;
         ar & initial.totalMass & initial.particleCount;
         ar & amr.layout & amr.blockSize & amr.levels & amr.threshold;
         ar & amr.regridInterval & amr.subcycle;

@@ -123,7 +123,11 @@ static void evolvePatches(Run const &run, std::string const &base, auto initiali
     auto const &options = getOptions().amr;
     constexpr int D = Mesh::dimensions;
     auto const mode = options.layout == "octree" ? amr::LayoutMode::octree : amr::LayoutMode::patch;
-    Mesh grid(run.width, options.levels, mode, options.blockSize);
+    auto const& omega = getOptions().grid.omega;
+    Mesh grid(run.width, options.levels, mode, options.blockSize, omega);
+    if (omega.rotating()) {
+        std::printf("grid.omega=(%.12g,%.12g,%.12g)\n", omega.x, omega.y, omega.z);
+    }
     auto const stepping = options.subcycle ? amr::TimeStepping::subcycle :
                                              amr::TimeStepping::synchronized;
     int step = 0, changes = 0;
@@ -163,7 +167,20 @@ static void evolvePatches(Run const &run, std::string const &base, auto initiali
         }
     }
     auto const final = grid.totals();
-    for (size_t f = 0; f < initial.size(); ++f) {
+    // In the rotating basis only momentum along the axis is invariant.
+    if constexpr (D == 3) {
+        if (omega.rotating()) {
+            double const norm = std::hypot(omega.x, omega.y, omega.z);
+            auto const axial = [&](auto const& u) {
+                return (omega.x / norm) * u[0] + (omega.y / norm) * u[1] + (omega.z / norm) * u[2];
+            };
+            if (!(std::abs(axial(final) - axial(initial)) <=
+                    1e-10 * std::max(1.0, std::abs(axial(initial))))) {
+                throw std::runtime_error("AMR axial momentum conservation failed");
+            }
+        }
+    }
+    for (size_t f = omega.rotating() ? D : 0; f < initial.size(); ++f) {
         if (!(std::abs(final[f] - initial[f]) <= 1e-10 * std::max(1.0, std::abs(initial[f])))) {
             throw std::runtime_error("AMR momentum, mass or energy conservation failed");
         }

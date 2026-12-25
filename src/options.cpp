@@ -49,6 +49,9 @@ bool processOptions(int argc, char* argv[]) {
         ("grid.order", po::value(&opts.grid.order),
             "DG order (MMS, M2 and M3 support 1-4) or gravity stencil order (2 or 4)")
         ("grid.boxLength", withDefault(opts.grid.boxLength), "domain length in code units")
+        ("grid.omega.x", withDefault(opts.grid.omega.x), "3D AMR x angular velocity (rad/code time)")
+        ("grid.omega.y", withDefault(opts.grid.omega.y), "3D AMR y angular velocity (rad/code time)")
+        ("grid.omega.z", withDefault(opts.grid.omega.z), "3D AMR z angular velocity (rad/code time)")
         ("initial.totalMass", withDefault(opts.initial.totalMass), "total mass in code units")
         ("initial.particleCount", withDefault(opts.initial.particleCount), "number of particles");
 

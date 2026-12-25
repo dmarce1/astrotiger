@@ -18,6 +18,7 @@
 #include <hpx/future.hpp>
 
 #include "ader.hpp"
+#include "amr_motion.hpp"
 #include "box.hpp"
 #include "checkpoint.hpp"
 #include "container_arithmetic.hpp"
@@ -197,6 +198,22 @@ private:
         }
     }
     [[no_unique_address]] decltype(makeTransport()) ct_ = makeTransport();
+    static constexpr bool kMovingPatch = interiorWidth == 0 && kDimensionCount == 3;
+    struct NoMotion {};
+    [[no_unique_address]] std::conditional_t<kMovingPatch, amr::PatchMotion, NoMotion> motion_{};
+
+    // Dispatch once per pack. Fixed grids and zero omega keep the original flux arithmetic.
+    template <typename V>
+    void withMotion(size_t i, auto const& apply) const {
+        if constexpr (kMovingPatch) {
+            if (motion_.omega.rotating()) {
+                apply(amr::CellMotion<V, kModeCount>(motion_, interior, i, cellWidth_));
+                return;
+            }
+        }
+        apply(nullptr);
+    }
+
     Type cellWidth_;      // Physical width of one cell.
     Subgrid np1State_;    // Current stage or completed step.
     Subgrid nState_;      // Cell modes at the beginning of the step.
@@ -263,6 +280,9 @@ public:
                 throw std::invalid_argument("Invalid patch extent");
             }
             lengths[d] = int(region.span(d));
+            if constexpr (kMovingPatch) {
+                motion_.origin[d] = region.lowerBound(d);
+            }
         }
         interior = CellBox(lengths);
         if (transferred) {
@@ -499,22 +519,30 @@ private:
             auto const nodes = solutionNodes<V>(i);
             constexpr int kSpeedNodes = kModeCount == 1 && !kMHD ? 1 : kNodeVolume;
             std::array<V, kDimensionCount> speeds{};
-            for (int node = 0; node < kSpeedNodes; ++node) {
-                auto const state = nodeState(nodes, node);
-                auto const accumulate = [&](auto const &...gas) {
-                    for (int dim = 0; dim < kDimensionCount; ++dim) {
-                        auto const waves = state.eigenvalues(dim, gas...);
-                        speeds[dim] = max(speeds[dim], max(abs(waves.lower()), abs(waves.upper())));
+            withMotion<V>(i, [&]<typename Motion>(Motion const& motion) {
+                for (int node = 0; node < kSpeedNodes; ++node) {
+                    auto const state = nodeState(nodes, node);
+                    auto const accumulate = [&](auto const &...gas) {
+                        for (int dim = 0; dim < kDimensionCount; ++dim) {
+                            auto const waves = state.eigenvalues(dim, gas...);
+                            V lower = waves.lower(), upper = waves.upper();
+                            if constexpr (!std::is_same_v<Motion, std::nullptr_t>) {
+                                auto const w = motion.template speed<false>(dim, node);
+                                lower -= w;
+                                upper -= w;
+                            }
+                            speeds[dim] = max(speeds[dim], max(abs(lower), abs(upper)));
+                        }
+                    };
+                    if constexpr (kSRHD || kHelmholtz) {
+                        accumulate(state.primitive());
+                    } else if constexpr (kMHD) {
+                        accumulate(state.getPressure());
+                    } else {
+                        accumulate();
                     }
-                };
-                if constexpr (kSRHD || kHelmholtz) {
-                    accumulate(state.primitive());
-                } else if constexpr (kMHD) {
-                    accumulate(state.getPressure());
-                } else {
-                    accumulate();
                 }
-            }
+            });
             for (int dim = 0; dim < kDimensionCount; ++dim) {
                 V const speed = speeds[dim];
                 if constexpr (std::experimental::is_simd_v<V>) {
@@ -620,19 +648,22 @@ public:
             for (int f = 0; f < kFieldCount; ++f) {
                 update[f] = cell_simd::load<V>(np1State_[f], i);
             }
-            auto const q = [&] {
-                if constexpr (std::is_same_v<Source, std::nullptr_t>) {
-                    return Local::template predict<useLimiter>(update, dt, cellWidth_);
-                } else {
-                    return Local::template predict<useLimiter>(
-                        update, dt, cellWidth_, [&](auto& nodes) { source(point, nodes); });
+            withMotion<V>(i, [&](auto const& motion) {
+                auto const q = [&] {
+                    if constexpr (std::is_same_v<Source, std::nullptr_t>) {
+                        return Local::template predict<useLimiter>(
+                            update, dt, cellWidth_, nullptr, motion);
+                    } else {
+                        return Local::template predict<useLimiter>(update, dt, cellWidth_,
+                            [&](auto& nodes) { source(point, nodes); }, motion);
+                    }
+                }();
+                Local::addVolume(update, q, scale, motion, dt);
+                for (int f = 0; f < kFieldCount; ++f) {
+                    cell_simd::store(spaceTime_[f], i, q[f]);
+                    cell_simd::store(np1State_[f], i, update[f]);
                 }
-            }();
-            Local::addVolume(update, q, scale);
-            for (int f = 0; f < kFieldCount; ++f) {
-                cell_simd::store(spaceTime_[f], i, q[f]);
-                cell_simd::store(np1State_[f], i, update[f]);
-            }
+            });
         });
         for (int dim = 0; dim < kDimensionCount; ++dim) {
             auto const stride = interior.strides()[dim];
@@ -1473,26 +1504,30 @@ private:
     }
 
     template <int dimensions, typename V, size_t count>
-    static void projectEulerFlux(std::array<std::array<V, count>, kFieldCount>& left,
-        std::array<std::array<V, count>, kFieldCount> const& right, int dim) {
-        for (size_t node = 0; node < count; ++node) {
-            auto const flux =
-                solveRiemannProblem(nodeState(left, node), nodeState(right, node), dim);
-            for (int f = 0; f < kFieldCount; ++f) {
-                left[f][node] = flux[f];
+    void projectEulerFlux(std::array<std::array<V, count>, kFieldCount>& left,
+        std::array<std::array<V, count>, kFieldCount> const& right, int dim, size_t cell) const {
+        withMotion<V>(cell, [&]<typename Motion>(Motion const& motion) {
+            for (size_t node = 0; node < count; ++node) {
+                auto const l = nodeState(left, node);
+                auto const r = nodeState(right, node);
+                auto const flux = [&] {
+                    if constexpr (std::is_same_v<Motion, std::nullptr_t>) {
+                        return solveRiemannProblem(l, r, dim);
+                    } else {
+                        return solveRiemannProblem(l, r, dim, false,
+                            motion.template speed<true>(dim, node));
+                    }
+                }();
+                for (int f = 0; f < kFieldCount; ++f) {
+                    left[f][node] = flux[f];
+                }
             }
-        }
+        });
         if constexpr (kModeCount > 1) {
             for (auto& field : left) {
                 dgAnalyzeInPlace<V, dimensions, kModeCount, kSolverQuadrature, degree>(field);
             }
         }
-    }
-
-    template <typename V>
-    static void projectAderFlux(std::array<std::array<V, kNodeVolume>, kFieldCount>& left,
-        std::array<std::array<V, kNodeVolume>, kFieldCount> const& right, int dim) {
-        projectEulerFlux<kDimensionCount>(left, right, dim);
     }
 
     void aderFaces(int dim, CellBox const& faces, std::ptrdiff_t leftOffset, Type scale) {
@@ -1502,7 +1537,7 @@ private:
             auto const leftCell = rightCell + leftOffset;
             auto left = aderTrace<V>(leftCell, dg::toFace(dim + 1, +1));
             auto const right = aderTrace<V>(rightCell, dg::toFace(dim + 1, -1));
-            projectAderFlux(left, right, dim);
+            projectEulerFlux<kDimensionCount>(left, right, dim, rightCell);
             for (int f = 0; f < kFieldCount; ++f) {
                 std::array<V, kModeSurface> average;
                 for (int m = 0; m < kModeSurface; ++m) {
@@ -1527,13 +1562,6 @@ private:
 
     template <typename V>
     using FaceValues = std::array<std::array<V, kNodeSurface>, kFaceFields>;
-
-    template <typename V>
-    static void projectFlux(FaceValues<V>& left, FaceValues<V> const& right, int dim)
-        requires(useMomentLimiter)
-    {
-        projectEulerFlux<kDimensionCount - 1>(left, right, dim);
-    }
 
     // Use the unused stage mean row for pressure unless adding to a live residual.
     void detectShocks(ShockControl &shocks, Subgrid &stage, bool accumulate) const {
@@ -1571,7 +1599,7 @@ private:
         } else if constexpr (kMHD) {
             projectFlux(left, right, dim, leftCell, cleaningSpeed_);
         } else if constexpr (useMomentLimiter) {
-            projectFlux(left, right, dim);
+            projectEulerFlux<kDimensionCount - 1>(left, right, dim, leftCell);
         } else {
             projectFlux(left, right, dim, leftCell, faceData...);
         }
@@ -1668,9 +1696,10 @@ private:
         }
     }
 
-    template <typename V>
+    template <typename V, typename Motion>
     void volumeTerms(Type scale, Subgrid& stage, size_t i, bool accumulate,
-        std::array<std::array<V, kNodeVolume>, kFieldCount> const &nodes, auto const &closures) {
+        std::array<std::array<V, kNodeVolume>, kFieldCount> const &nodes, auto const &closures,
+        Motion const& motion) {
         std::array<std::array<V, kModeVolume>, kFieldCount> increment{};
         if (accumulate) {
             for (int field = 0; field < kFieldCount; ++field) {
@@ -1710,6 +1739,8 @@ private:
                             return state.flux(dim, closures[node]);
                         } else if constexpr (kMHD) {
                             return state.flux(dim, cleaningSpeed_);
+                        } else if constexpr (!std::is_same_v<Motion, std::nullptr_t>) {
+                            return state.movingFlux(dim, motion.template speed<false>(dim, node));
                         } else {
                             return state.flux(dim);
                         }
@@ -1735,6 +1766,13 @@ private:
                         increment[field][ModeTable::pairs[dim][low].high] += scale * delta[low];
                     }
                 }
+            }
+        }
+        if constexpr (!std::is_same_v<Motion, std::nullptr_t>) {
+            Type const dt = kHalf * scale * cellWidth_;
+            for (int m = 0; m < kModeVolume; ++m) {
+                motion.addSource(increment, m, dt, cell_simd::load<V>(np1State_[0][m], i),
+                    cell_simd::load<V>(np1State_[1][m], i), cell_simd::load<V>(np1State_[2][m], i));
             }
         }
         if constexpr (kMHD) {
@@ -1881,7 +1919,9 @@ public:
                         return std::array<V, 0>{};
                     }
                 }();
-                volumeTerms(scale, stage, i, accumulate, nodes, closures);
+                withMotion<V>(i, [&](auto const& motion) {
+                    volumeTerms(scale, stage, i, accumulate, nodes, closures, motion);
+                });
                 positive.store(x[0],
                     endpoints(nodes, dg::toFace(kLast, +1), closures, faceData...));
                 negative.store(x[0],

@@ -243,6 +243,12 @@ struct EulerState : public std::array<T, 3 + dimensions> {
         return flux(d1, getMomentum(d1) * irho, p);
     }
 
+    // F - w U in inertial conserved variables (Springel 2010, Eq. 42).
+    EulerState movingFlux(int dim, T const& meshSpeed) const {
+        T const irho = kOne / getDensity();
+        return flux(dim, getMomentum(dim) * irho, getPressure(irho), meshSpeed);
+    }
+
     // Reuse one thermodynamic recovery for the physical flux and the
     // spectral radius needed by local Lax-Friedrichs.
     EulerState fluxAndSpeed(int axis, T &speed) const {
@@ -256,13 +262,21 @@ struct EulerState : public std::array<T, 3 + dimensions> {
     }
 
 private:
-    EulerState flux(int d1, T const& u, T const& p) const {
+    template <typename Speed = std::nullptr_t>
+    EulerState flux(int d1, T const& u, T const& p, Speed const& meshSpeed = nullptr) const {
         EulerState F;
-        F[dimensions] = (*this)[d1];
-        F[dimensions + 1] = u * (getEnergy() + p);
-        F.setTau(u * getTau());
+        T transport = u;
+        if constexpr (std::is_same_v<Speed, std::nullptr_t>) {
+            F[dimensions] = (*this)[d1];
+            F[dimensions + 1] = u * (getEnergy() + p);
+        } else {
+            transport -= meshSpeed;
+            F[dimensions] = (*this)[d1] - meshSpeed * getDensity();
+            F[dimensions + 1] = transport * getEnergy() + u * p;
+        }
+        F.setTau(transport * getTau());
         for (int d2 = 0; d2 < dimensions; d2++) {
-            F[d2] = u * (*this)[d2];
+            F[d2] = transport * (*this)[d2];
         }
         F[d1] += p;
         return F;
@@ -275,9 +289,9 @@ public:
         decltype(T{} < T{}) active;
     };
 
-    template <typename Mask = bool>
+    template <typename Mask = bool, typename Speed = std::nullptr_t>
     friend EulerState solveRiemannProblem(EulerState const& uL, EulerState const& uR, int dim,
-        Mask const& transverseShock = false) {
+        Mask const& transverseShock = false, Speed const& meshSpeed = nullptr) {
         using std::abs;
         using std::isfinite;
         using std::max;
@@ -288,16 +302,22 @@ public:
         EulerState F;
         T const irhoR = kOne / uR.getDensity();
         T const irhoL = kOne / uL.getDensity();
-        T const vR = irhoR * uR[dim];
-        T const vL = irhoL * uL[dim];
+        T vR = irhoR * uR[dim];
+        T vL = irhoL * uL[dim];
         T const pR = uR.getPressure(irhoR);
         T const pL = uL.getPressure(irhoL);
         T const a2R = kGamma * pR * irhoR;
         T const a2L = kGamma * pL * irhoL;
         T const aR = sqrt(a2R);
         T const aL = sqrt(a2L);
-        EulerState const fL = uL.flux(dim, vL, pL);
-        EulerState const fR = uR.flux(dim, vR, pR);
+        EulerState const fL = uL.flux(dim, vL, pL, meshSpeed);
+        EulerState const fR = uR.flux(dim, vR, pR, meshSpeed);
+        // Sample the fan in the moving face frame. Recover pressure above in
+        // the original frame so the dual-energy switch stays unchanged.
+        if constexpr (!std::is_same_v<Speed, std::nullptr_t>) {
+            vL -= meshSpeed;
+            vR -= meshSpeed;
+        }
         if constexpr (riemannSolver == RiemannSolver::llf) {
             T const sStar = max(aL + abs(vL), aR + abs(vR));
             for (int fi = 0; fi < kFields; fi++) {
@@ -386,7 +406,12 @@ public:
                     if (fi == dim) {
                         star += pressureFlux;
                     } else if (fi == dimensions + 1) {
-                        star += sStar * pressureFlux;
+                        // Pressure work uses the inertial contact velocity.
+                        if constexpr (std::is_same_v<Speed, std::nullptr_t>) {
+                            star += sStar * pressureFlux;
+                        } else {
+                            star += (sStar + meshSpeed) * pressureFlux;
+                        }
                     }
                     where(useStar, result[fi]) = star;
                 }

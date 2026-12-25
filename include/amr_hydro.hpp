@@ -10,6 +10,7 @@
 
 #include "ader.hpp"
 #include "amr_exchange.hpp"
+#include "amr_frame.hpp"
 #include "hyper_subgrid.hpp"
 #include "problems.hpp"
 #include "runge_kutta.hpp"
@@ -35,7 +36,14 @@ public:
         std::function<typename Grid::template State<double>(std::array<double, D> const&)>;
     using Layout = std::vector<PatchBox<D>>;
 
-    HydroImpl(int width, int levels, LayoutMode mode = LayoutMode::patch, int blockSize = 4);
+    HydroImpl(int width, int levels, LayoutMode mode = LayoutMode::patch, int blockSize = 4,
+        Options::Grid::Omega omega = {});
+    Options::Grid::Omega const& omega() const {
+        return omega_;
+    }
+    AmrFrame frame(double time) const requires (D == 3) {
+        return AmrFrame(time, Options::Grid{.omega = omega_});
+    }
     LayoutMode layoutMode() const {
         return mode_;
     }
@@ -114,6 +122,7 @@ private:
     int levels_;
     LayoutMode mode_;
     int blockSize_;
+    Options::Grid::Omega omega_;
     Layout layout_;
     std::vector<Grid> grids_;
     Exchange exchange_;

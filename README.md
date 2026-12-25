@@ -610,6 +610,39 @@ one local timestep, including all its stages.
   physical boundary problems, gravity, radiation and MMS retain their
   existing drivers. They reject AMR selection.
 
+### Rigid rotation of the 3D mesh
+
+Set any combination of `grid.omega.x`, `grid.omega.y` and `grid.omega.z` for
+`sod_3d` or `sedov_3d`. The signed components give a constant angular velocity
+in radians per unit code time. All default to zero, which keeps the mesh fixed.
+The vector points along the right-handed axis through the unit cube center
+`(0.5, 0.5, 0.5)`. Its magnitude gives the rotation rate. For example,
+this run rotates at 3 radians per unit time about the direction (1, −2, 2).
+
+```sh
+./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+  --run.problem=sedov_3d --grid.cellsPerAxis=12 --amr.levels=1 \
+  --amr.layout=octree --amr.subcycle=true --hydro.integrator=ader \
+  --grid.omega.x=1 --grid.omega.y=-2 --grid.omega.z=2 \
+  --run.finalTime=0.00001 --output.enabled=false
+```
+
+Both layouts and both time integrators use the same motion on every level.
+The grid axes coincide with the inertial axes at time zero. Rotation moves
+the mesh without adding spin to the initial gas. In mesh coordinates $q$,
+the grid velocity is $w = \Omega \times (q-c)$ about the center $c$.
+The solver stores inertial momentum $m$ in the rotating basis and evolves
+inertial total energy. As in [Octo-Tiger, Eqs. (2) and (5)](https://arxiv.org/pdf/2101.08226#page=2),
+the momentum source is $-\Omega \times m$. The driver checks conservation of
+mass, energy and the momentum component parallel to the rotation axis.
+
+The moving-face flux in direction $d$ is $F_d(U) - w_d U$, following
+[Springel, Eq. (42)](https://arxiv.org/pdf/0901.4107#page=18). The HLLC waves
+and CFL bound use the relative normal velocity $u_d - w_d$, while the
+energy flux retains the inertial pressure work $p u_d$. Each fine subface
+shares one flux with its coarse neighbor. Opposite periodic faces have
+equal normal grid speeds because $w_d$ is independent of $q_d$.
+
 ### Refinement layouts
 
 The [patch layout](include/amr_layout.hpp) groups tags into 4×4 or 4×4×4
@@ -811,13 +844,18 @@ in the corresponding `.visit` file. A fresh run starts a new series. Replaying
 a run can overwrite files with the same cycle numbers, so use a separate output
 directory to keep both runs.
 
-Patch snapshots expose a Silo multimesh with one rectilinear block per
-active leaf and a multivariable for each field and mode. Patch checkpoints
-store the level and lower and exclusive upper indices of each patch in
-`patches`. The shape of each field is `[mode, concatenated cell]` with
+Patch snapshots expose a Silo multimesh with one block per active leaf
+and a multivariable for each field and mode. Fixed blocks are rectilinear.
+Rotating blocks use curvilinear coordinates and inertial Cartesian momentum
+components at the snapshot time. The modal basis follows the mesh.
+
+Patch checkpoints store the level and the lower and exclusive upper indices
+of each patch in `patches`. The shape of each field is `[mode, concatenated cell]` with
 the final spatial coordinate varying fastest within each patch. Version 2
-records dimensionality, layout and block size. The reader also accepts
-version 1 files from 2D patch runs. To resume, repeat the original mesh,
+records dimensionality, layout and block size for fixed meshes. Rotating
+runs write version 3 with the angular velocity and momentum modes in the
+rotating basis. Restart requires the same `grid.omega` components. The reader
+also accepts version 1 files from 2D patch runs. To resume, repeat the original mesh,
 refinement and gas settings and use `--checkpoint.restart=<file>`.
 Checkpoints contain synchronized states, so either integrator or time
 stepping mode can continue a saved state.
