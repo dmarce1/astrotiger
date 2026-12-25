@@ -71,13 +71,21 @@ with the median of the five single-core wall times for that solver and grid.
 Regenerate all three runtime plots from the two archived CSV files with
 `python3 benchmark/srhd_sod/plot.py --runtime benchmark/srhd_sod/results`.
 
+The purple curve in each ratio plot gives equal weight to rest density,
+velocity and pressure. At each shared horizontal coordinate we compute
+$G=(R_\rho R_{v_x} R_p)^{1/3}$ from the three interpolated HLLC/HLL ratios.
+[Fleming and Wallace (1986)](https://doi.org/10.1145/5666.5673) describe
+why the geometric mean is useful for summarizing benchmark ratios.
+We include every change in slope of any field within the shared range.
+
 ### L₁ error at equal runtime
 
-![HLLC to HLL L₁ error ratio versus median wall time for rest density, velocity and pressure](results/error_ratio.png)
+![HLLC to HLL L₁ error ratios versus median wall time for the three fields and their geometric mean](results/error_ratio.png)
 
 At the same wall time, HLLC reduces rest-density error by **5.78–6.43%**
 relative to HLL. Its velocity error is **2.11–2.71%** higher and its
 pressure error is **2.45–2.83%** higher. Ratios below one favor HLLC.
+The geometric mean of the error ratios ranges from **0.9950 to 0.9972**.
 
 For each field we interpolate each solver's log L₁ error against log median
 wall time, then divide the HLLC estimate by the HLL estimate at the same
@@ -87,11 +95,15 @@ interpolation slopes change. The ranges describe variation with runtime.
 
 ### Runtime at equal L₁ error
 
-![HLLC to HLL median runtime ratio versus target L₁ error for rest density, velocity and pressure](results/runtime_ratio.png)
+![HLLC to HLL runtime ratios versus target L₁ error for the three fields and their geometric mean](results/runtime_ratio.png)
 
 Below the dashed line HLLC takes less time. Above it HLL takes less time.
 Markers show the limits of each field's shared error range. The labels
 give the minimum and maximum interpolated runtime ratios over that range.
+The geometric mean of the runtime ratios ranges from **0.9861 to 0.9892**
+over the common L₁ interval of about 0.005130–0.014960. It summarizes
+three separate accuracy targets. A run meeting all three targets at once
+could have a different runtime ratio.
 
 On this shock tube HLLC reaches a given rest-density error in **16.93–18.80%
 less time** than HLL. Matching velocity error takes HLLC **6.47–9.06% more
