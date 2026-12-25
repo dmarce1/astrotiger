@@ -1,0 +1,3 @@
+layout,integrator,width,rotating,end,cycle,patches,arrays_equal
+patch,rk,20,False,0.00014,2,30,7
+octree,ader,12,True,0.0005,2,76,7

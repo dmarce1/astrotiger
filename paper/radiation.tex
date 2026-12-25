@@ -46,7 +46,9 @@ Directional checks alone cannot certify a joint three-dimensional distribution.
 The implementation uses a sufficient positive polynomial reconstruction near isotropy and joint angular fits or verified analytic limits elsewhere.
 The $\M{2}$ and $\M{3}$ closures handle vacuum and special one- and two-ray states analytically.
 A continuously realizable distribution can be too narrow for a discrete angular rule \citep{alldredge}.
-Unresolved angular fits are reported explicitly. A smaller time step can repair an inadmissible stage mean, but cannot make a fixed ordinate set represent every angular distribution.
+For example, when $P_{xx}+P_{yy}>0$, the normalized pair
+$(P_{xx}-P_{yy},2P_{xy})/(P_{xx}+P_{yy})$ must lie in the convex hull of the sampled $(\cos 2\varphi,\sin 2\varphi)$.
+The $\M{3}$ solver checks this polygon when seeking a strictly positive discrete fit and reports unresolved azimuthal pressure separately. A smaller time step can repair an inadmissible stage mean, but cannot make a fixed ordinate set represent every angular distribution.
 
 \subsection{Transport and local exchange}
 In physical time the moment equations take the form
@@ -93,6 +95,7 @@ The angular average has unit normalization, so $\mathcal D_0=1$ and $\mathcal D_
 At rest, $\mathcal C_0=\kappa(B_r-E_r)$, a check on signs and normalization.
 The material iteration solves a monotone quartic for heat and recomputes the angular closure while eliminating gas momentum and energy by conservation.
 The kinetic energy in this material update is Newtonian.
+In pure scattering the exchange calculation skips the thermal emission power, avoiding an unused fourth power of temperature that could overflow.
 
 With the reduced-speed prescription, the locally conserved exchange combinations are
 \begin{equation}\label{eq:invariants}

@@ -1,0 +1,92 @@
+\section{Adaptive Euler flow on Cartesian patches}\label{sec:amr}
+\subsection{Two ways to cover the same domain}
+AstroTiger advances periodic ideal gas on the unit square or cube using block-structured adaptive mesh refinement (AMR) \citep{bergercolella}.
+A patch stores the solution only where it is active. Its cell width at level $\ell$ is $h_\ell=2^{-\ell}/N_0$ for base width $N_0$.
+The disjoint leaves cover the domain once, including regions where a fine box crosses several parent boxes.
+Neighbours differ by at most one level across faces, edges and corners, including periodic images.
+The quadratic, total-degree expansion has six modes per field in 2D and ten in 3D.
+In three dimensions the six fields are density, three momenta, total gas energy and the tracer.
+
+The initial projection is onto base cells. This fixes the physical extent of the energy deposit before refining a blast.
+At each interface the tagging statistic is
+\begin{equation}
+ J=\max_{f\in\{\rho,E_g\}}
+ \frac{|\bar f_L-\bar f_R|}{\max(\bar f_L,\bar f_R)} .
+\end{equation}
+By default $J\geq0.08$ tags both sides and $J\geq0.04$ retains existing refinement.
+The driver revisits the tags every four synchronized cycles.
+The layout controls how a set of tags becomes a set of boxes.
+
+\runin{Clustered patches}
+Group cells in tiles of four per axis, grow the tagged set by one tile with periodic wrapping and cluster the result into rectangular boxes with a target fill of 70\% \citep{rigoutsos}.
+Coarser levels enclose the finer footprint and its buffer. Subtracting covered boxes leaves the active pieces.
+
+\runin{Octree mode}
+A marked block splits into $2^d$ blocks with the same cell count per axis, four by default. Untagged siblings can merge.
+A block spanning the base grid gives one root. Smaller blocks give a forest, with quadtrees in 2D.
+Only the rule for forming leaves changes. Both layouts share the spatial index, exchange plan, time integrators, flux correction and checkpoint representation (Fig.~\ref{fig:patches}).
+
+\begin{figure}[htbp]
+\centering\includegraphics[width=.94\linewidth]{figures/patches.pdf}
+\caption{Sections at $z=1/2$ through two 3D Sedov calculations with $N_0=20$ and one refinement. Lines mark patch boundaries. Teal marks cells of width $1/40$ and grey marks cells of width $1/20$. Both views use the checkpoint boxes after one cycle. The clustering buffer covers more volume around the same central energy deposit.}\label{fig:patches}
+\end{figure}
+
+\subsection{Transferring data and fluxes across levels}
+Let $P_c$ re-expand a parent polynomial in child coordinates, substituting
+$\boldsymbol\xi_P=(\boldsymbol\xi_c+\boldsymbol\sigma_c)/2$ with each sign $\sigma_{c,j}=\pm1$.
+With $M_{\alpha\alpha}=\prod_j(2\alpha_j+1)^{-1}$, the child projection and volume-weighted adjoint restriction are \citep{schaal}
+\begin{equation}
+ \vect a_c=P_c\vect a_P,\qquad
+ \vect a_P^{\,\rm restricted}=2^{-d}\sum_c M^{-1}P_c^{\mathsf T}M\vect a_c .
+\end{equation}
+For the constant test function this is the volume average of the child means.
+The limiter compares neighbours over equal volumes. Eight fine cells supply one coarse ghost cell in 3D.
+The tracer synchronization uses donor energy maxima, retaining edge and corner neighbours.
+After coarsening, the limiter can reduce the nonconstant modes without changing the restricted mean.
+
+Four fine faces tile one coarse face in 3D.
+At each fine quadrature point, both traces enter a single HLLC flux. The two elements lift this flux with opposite signs.
+On the coarse side, projection in the two tangential coordinates includes the subface area fraction $1/4$.
+The two mean updates cancel after multiplication by the corresponding cell volumes. The higher modes receive the moments of that same flux in their own coordinates.
+
+\subsection{Synchronizing the time integrators}
+A common time step is the default. With subcycling, level $\ell$ takes $n_\ell=2^{\ell-\ell_{\min}}$ steps per cycle, measured from the coarsest occupied level.
+For example, a domain covered entirely at level two has just one time step per cycle.
+For stationary patches $p$ with maximum directional wave speeds $a_{pj}$, the third-order cycle bound before final-time clipping is
+\begin{equation}
+ \Delta T^{-1}=5\sum_j\max_p\frac{a_{pj}}{h_{\ell_p}n_{\ell_p}} .
+\end{equation}
+A failed admissibility check rolls back the cycle, including finer steps that have already finished. The next attempt halves $\Delta T$.
+
+\runin{Runge--Kutta}
+In the three-stage strong stability preserving scheme the first two parent increments predict the coarse traces at each fine stage \citep[eq.~3.3]{hoang}.
+The solver limits the predicted traces and accumulates the stage-weighted modal fluxes over both fine steps.
+The coarse element replaces its provisional interface contribution by this time integral before the final limiter.
+
+\runin{Space--time prediction}
+The arbitrary high order derivative (ADER) scheme computes a local space--time polynomial of total degree two, then corrects it using neighbouring traces \citep{zanotti}.
+Starting from the old state, two Picard sweeps project the fluxes and integrate their divergence in time.
+The projection uses four Gauss--Lobatto nodes on each reference axis, including time. Each sweep updates the rotation source when present and enforces admissibility.
+The parent prediction remains available throughout both child steps.
+Splitting the parent face in time as well as space gives a common integration region for each fine step.
+The two lifts use the time-averaged flux times the fine duration. Their sum on the coarse side already contains both contributions, so there is no subsequent flux replacement.
+
+\subsection{Rigid rotation of the 3D grid}
+A signed, constant angular velocity $\boldsymbol\Omega$ rotates the mesh about the cube centre $\vect c$. Its default is zero.
+For grid coordinates $\vect q$, the inertial position is $\vect x=\vect c+R(t)(\vect q-\vect c)$ with $R(0)=\Id$.
+The stored momentum is $R^{\mathsf T}\rho\vect v_{\rm inertial}$. Energy is inertial and rotation adds no initial velocity to the gas.
+In the field order $(\rho,\vect m,E_g,\tau)$, the moving-face flux \citep{springel} and the change of basis give
+\begin{equation}
+ \vect w=\boldsymbol\Omega\times(\vect q-\vect c),\qquad
+ \pder_t\vect U+\sum_j\pder_{q_j}(\vect F_j-w_j\vect U)
+  =(0,-\boldsymbol\Omega\times\vect m,0,0).
+\end{equation}
+Writing $\vect v=\vect m/\rho$, the energy flux is $(v_j-w_j)E_g+p v_j$.
+Wave bounds use the relative speed, and the cycle satisfies $|\boldsymbol\Omega|\Delta T\leq1$.
+Since $w_j$ is independent of $q_j$, opposite periodic faces have the same normal grid speed in coordinate direction $j$.
+Mass, energy and the momentum component along the rotation axis are conserved.
+Snapshots give inertial Cartesian momenta. A restart reads rotating-basis modes and requires the same angular velocity.
+
+The 3D problems are Sod and Sedov. In 2D the solver also supports Kelvin--Helmholtz and Gresho flow.
+All patches advance sequentially on one HPX locality. Physical boundaries, tabulated gas, relativistic flow, MHD, radiation and self-gravity remain separate drivers.
+\FloatBarrier

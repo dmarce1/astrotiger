@@ -90,6 +90,10 @@ Here $E$ approximates a dimensionless second derivative. The even filters $F_j$ 
 For a unit shift $P$, put $D=(2\Id-P-P^{\mathsf T})/4$.
 The full filters contain $(\Id-D)^3$, which applies $[1,2,1]/4$ three times and gives a sixth-order zero at the alternating frequency.
 Only full interior rows match the two phases through power five. The filter radius is at most six gravity spacings, capped at one quarter of the gravity grid width, and shrinks near boundaries.
+In the current independent transfer, the free cubic coefficient in the first-derivative filter at radius six is $12$ for $n=1,2$ and $45/4$ for $n=3$.
+This freedom follows from $D^3=-(h\partial_x)^6/64+O((h\partial_x)^8)$.
+At degree three the difference filter gains a term $3(h\partial_x)^6/8$. A compensating coefficient in $F_3$ preserves the upper smooth response through power seven on full rows.
+The coefficients were selected empirically on a centred sphere and Fourier modes.
 This moment condition determines neither the global order of the Poisson solve nor the error near the edge of the source.
 
 Since $VS=S^{\mathsf T}V$, equation~\eqref{eq:hermite} gives $WK=K^{\mathsf T}W$.

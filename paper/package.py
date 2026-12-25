@@ -1,0 +1,62 @@
+"""Package the manuscript and just the inputs needed to repeat its reductions."""
+import argparse
+from pathlib import Path
+import xml.etree.ElementTree as ET
+from zipfile import ZIP_DEFLATED, ZipFile
+
+
+def add_files(bundle, root, prefix, *patterns):
+    files = set()
+    for pattern in patterns:
+        matches = list(root.glob(pattern))
+        if not matches:
+            raise FileNotFoundError(root / pattern)
+        files.update(matches)
+    for path in sorted(files):
+        bundle.write(path, f"{prefix}/{path.relative_to(root).as_posix()}")
+
+
+def package(run, destination):
+    paper = Path(__file__).resolve().parent
+    for name in (paper / "data").glob("*.csv"):
+        if (run / "data" / name.name).read_bytes() != name.read_bytes():
+            raise ValueError(f"Regenerated table differs from {name.name}")
+    tests = ET.parse(run / "tests.xml").getroot()
+    for case in tests.findall("testcase"):
+        for node in case.findall("system-out"):
+            case.remove(node)
+    beams = ET.parse(run / "measurements/beams.xml").getroot()
+    for case in beams.iter("testcase"):
+        if "file" in case.attrib:
+            case.set("file", Path(case.get("file")).name)
+    with ZipFile(destination, "x", compression=ZIP_DEFLATED) as bundle:
+        add_files(bundle, paper, "paper", "README.md", "*.tex", "*.bib", "*.py", "*.sh",
+                  "*.cpp", "alfven/*.cpp", "alfven/CMakeLists.txt", "data/*.csv", "figures/*.pdf")
+        bundle.writestr("records/tests.xml", ET.tostring(tests))
+        bundle.writestr("records/measurements/beams.xml", ET.tostring(beams))
+        add_files(bundle, run / "measurements", "records/measurements",
+                  "gravity.log", "magnetic.log", "targets.log", "patches.log",
+                  "ensman/*/console.log", "exchange/*/radiation_m*.csv", "sod/hll*_*.csv",
+                  "amr.csv", "leaves.csv", "restart.csv", "mixed_contact.csv", "alfven.csv",
+                  "mms_hydro.csv", "mms_radiation.csv", "mms_coupled.csv")
+        bench = run / "src/benchmark"
+        add_files(bundle, bench, "records/src/benchmark",
+                  "srhd_sod/compare.py", "srhd_sod/results/errors.csv", "srhd_sod/results/timings.csv",
+                  "helmholtz_comparison/results/summary.csv", "helmholtz_comparison/results/sod_errors.csv",
+                  "ensman_convergence/comparison.csv", "ensman_convergence/runs.csv",
+                  "ensman_convergence/cache_validation.csv", "ensman_convergence/flux.csv",
+                  "ensman_convergence/surface.csv")
+        add_files(bundle, bench / "results", "records/src/benchmark/results",
+                  "nodal_hermite_odd*.csv", "nodal_hermite_projection*.csv",
+                  "bow_shock_adaptive.csv", "bow_shock_adaptive_49.csv", "bow_shock_adaptive_seed.csv",
+                  "bow_shock_adaptive_l1.csv", "bow_shock_primitive.csv", "bow_shock_primitive_l1.csv",
+                  "bow_shock_primitive_seeds.csv", "bow_shock_damping_history.csv",
+                  "bow_shock_damping_replay.csv")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("run", type=Path, help="complete run directory made by reproduce.sh")
+    parser.add_argument("destination", type=Path, help="new ZIP file")
+    args = parser.parse_args()
+    package(args.run, args.destination)

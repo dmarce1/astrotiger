@@ -9,7 +9,7 @@ fi
 paper=$(cd "$(dirname "$0")" && pwd)
 repo=$(realpath "$2")
 eos=$(realpath "$3")
-code=ceb84b6a97bd7f8b80196c6d277a585356839fcc
+code=680067813f7694e786414d44cdf1019ce1ae472b
 dep=c5ada4f1e10ee5eae159758b404b98187027ca81
 git -C "$repo" cat-file -e "$code^{commit}"
 git -C "$eos" cat-file -e "$dep^{commit}"
@@ -48,16 +48,21 @@ done >gravity.log
     "$build/astrotiger_tests" \
         --gtest_filter='DgM2.ReconstructedBeamConvergesAtDesignOrderWithReducedLightSpeed:DgM3.CounterstreamingBeamsConvergeAtDesignOrder' \
         --gtest_output=xml:beams.xml
-    "$build/mhd_tests" --gtest_filter=MHD.ObliqueAlfvenConvergence
-    for name in brio_wu alfven_wave orszag_tang; do run_one --run.problem="$name"; done
+    "$build/mhd_tests" --gtest_filter=MHD.ObliqueAlfvenConvergence:MHD.AlfvenWithIdenticalTimeSteps
 } >targets.log
-for name in brio_wu alfven_wave orszag_tang; do
-    run_one --run.problem="$name" --hydro.mhdSolver=hll
-done >mhd_hll.log
+for solver in hlld hll; do
+    for cleaning in ct glm; do
+        for name in brio_wu alfven_wave orszag_tang; do
+            run_one --run.problem="$name" --hydro.mhdSolver="$solver" --hydro.mhdCleaning="$cleaning"
+        done
+    done
+done >magnetic.log
 cmake -S "$paper/alfven" -B "$work/probe" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DHPX_DIR="$hpx" -DASTROTIGER_SOURCE_DIR="$work/src"
+    -DHPX_DIR="$hpx" -DASTROTIGER_BUILD_DIR="$build" -DASTROTIGER_SOURCE_DIR="$work/src"
 cmake --build "$work/probe" --parallel "$jobs"
 "$work/probe/alfven_comparison" >alfven.csv
+"$work/probe/mixed_contact" >mixed_contact.csv
+python3 "$paper/patches.py" "$build/astrotiger" "$work/probe/checkpoint_check" >patches.log
 ASTROTIGER="$build/astrotiger" RESULTS="$work/measurements/ensman" \
     bash "$work/src/benchmark/ensman_convergence/tools/run.sh" standard:80:{1,2,3}:{heating,cooling}
 bash "$paper/exchange.sh" "$build" "$work/measurements"

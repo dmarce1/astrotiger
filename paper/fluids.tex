@@ -30,9 +30,9 @@ For left and right bounds $S_L<0<S_R$, the two-wave fallback is
  \frac{S_R\vect F_L-S_L\vect F_R+S_LS_R(\vect U_R-\vect U_L)}{S_R-S_L}.
 \end{equation}
 AstroTiger also uses this additional diffusion to control disturbances transverse to a strong grid-aligned shock.
-The multidimensional ideal-gas detector requires compression and an adjacent mean-pressure ratio above $\sqrt{2}$.
+On uniform RK grids the multidimensional ideal-gas detector requires compression and an adjacent mean-pressure ratio above $\sqrt{2}$.
 Across a compression itself, the normal flux widens the acoustic bounds and blends in stabilization over pressure ratios $1.98$ to $2.02$.
-The normal test uses the two face states, while the transverse test uses neighbouring cell means. Both require $v_L-v_R>0.06\max(a_L,a_R)$ along the tested axis, with $a$ the sound speed.
+The normal test uses the two face states, while the transverse test uses neighbouring cell means. Both require $v_L-v_R>0.06\max(a_L,a_R)$ along the tested axis, with $a$ the sound speed. The patch and uniform ADER paths keep the normal stabilization and omit the transverse flags.
 
 The periodic driver includes Sod, Sedov, Kelvin--Helmholtz and Gresho initial data.
 The cylindrical Noh implosion prescribes inflow on all four faces, with $\rho=1+t/r_{\rm cyl}$, inward unit speed and $p=10^{-6}$.
@@ -72,7 +72,7 @@ Both fluxes use the same ideal gas with $1<\gamma\leq2$, the same modal limiter 
 With magnetic permeability set to unity, the system retains three vector components even on the one- and two-dimensional test meshes.
 Its energy $E=p/(\gamma-1)+\rho v^2/2+B^2/2$ excludes the cleaning field $\psi$.
 Let $p_t=p+B^2/2$ and $B_n=\vect B\cdot\vect n$.
-The generalized Lagrange multiplier (GLM) formulation \citep{glm} uses
+The default divergence control is constrained transport (CT). The alternative generalized Lagrange multiplier (GLM) formulation \citep{glm} uses
 \begin{equation}\label{eq:glm}
  \vect F_n
  \begin{pmatrix}\rho\\ \vect m\\ E\\ \vect B\\ \psi\end{pmatrix}=
@@ -84,13 +84,14 @@ The generalized Lagrange multiplier (GLM) formulation \citep{glm} uses
  S_\psi=-0.18\,\frac{c_h}{\Delta x}\psi .
 \end{equation}
 The other source entries vanish.
-For jumps $[q]=q_R-q_L$ and arithmetic averages $\{q\}$, the exact two-wave cleaning solution gives
+CT sets $\psi=c_h=0$ and takes the normal trace directly from the face field.
+For GLM, with jumps $[q]=q_R-q_L$ and arithmetic averages $\{q\}$, the exact two-wave cleaning solution gives
 \begin{equation}
  B_n^*=\{B_n\}-\frac{[\psi]}{2c_h},\qquad
  \psi^*=\{\psi\}-\frac{c_h}{2}[B_n].
 \end{equation}
 Replacing each side's normal field changes its energy by $[(B_n^*)^2-B_n^2]/2$, keeping thermal pressure fixed.
-These corrected states supply both magnetic Riemann solvers.
+Both divergence treatments supply a common normal field to either Riemann solver.
 For $i=L,R$, write $u_i=v_{n,i}$, $b=B_n^*$, $B_{t,i}^2=B_i^2-b^2$ and $a_i=\gamma p_i$.
 The fast speeds and the outer wave bounds are
 \begin{equation}
@@ -113,11 +114,37 @@ For a face inside the fan, the code requires $A_L<0<A_R$, $S_L<S_M<S_R$, $p_t^*>
 The tangential update divides by $D_i=A_i(S_i-S_M)-b^2$.
 Normally $D_i$ must exceed $\delta_i=64\epsilon_{\rm mach}(|A_i(S_i-S_M)|+b^2)$.
 When $|D_i|\leq\delta_i$ and the square of each incident tangential field component is at most $\delta_i$, the solver retains the incident tangential state.
-Failure of these tests selects HLL for that lane. Both solvers keep the exact cleaning flux.
+Failure of these tests selects HLL for that lane. Under GLM both solvers keep the exact cleaning flux.
 
 In both relativistic and magnetic flow, the code rescales extreme conserved values by powers of two to protect the quadratic admissibility tests.
 Scaling density, momentum and energy by $q$ requires scaling $\vect B$ by $\sqrt q$.
-A single cleaning speed $c_h=\max(|v_j|+c_{f,j})$ over nodes and directions applies throughout a step and its retries.
+For GLM a single cleaning speed $c_h=\max(|v_j|+c_{f,j})$ over nodes and directions applies throughout a step and its retries.
 The step denominator is $[(2s-1)d+0.18]c_h$, accounting for explicit relaxation.
 The positivity constraint is $\rho>0$ and $\rho(2E-B^2)>|\vect m|^2$.
 GLM propagates and damps divergence errors. Their magnitude remains an independent diagnostic in a DG calculation \citep{guillet}.
+
+\subsection{Magnetic fluxes under constrained transport}\label{sec:ct}
+CT enforces two conditions, zero divergence inside each cell and matching normal fields across each face.
+For fluid degree $k=s-1$, each spatial component $B_i$ has tensor degree $k+1$ along $i$ and degree $k$ in transverse directions, following the Raviart--Thomas construction \citep{ctdg}.
+Two shared normal traces and the first $k$ interior moments in direction $i$ determine its reconstruction.
+The projection onto the fluid basis supplies output cell means. Fluxes and wave speeds use the full field.
+CT requires constant $B_x$ in one dimension and a single periodic block in higher dimensions.
+
+For $i<j$, write $A_{ij}=v_i B_j-v_j B_i$.
+Face moments use the selected magnetic Riemann flux in consistent orientation.
+At an edge the scheme takes half the sum of four incident numerical fluxes minus one quarter of the sum of the four physical fluxes \citep[eq.~40]{gardiner}.
+This gives both faces a common edge value and reproduces the one-dimensional flux for planar flow.
+The contribution to the induction equation is
+\begin{equation}
+ (\dot B_i,\dot B_j)_{ij}=(D_j A_{ij},-D_i A_{ij}),\qquad
+ D_iD_j A_{ij}-D_jD_i A_{ij}=0 .
+\end{equation}
+The discrete tensor derivatives commute, so the update preserves each divergence coefficient to roundoff.
+The normal traces cancel the distributional contribution at interfaces.
+The time bound uses the directional fast speeds without the GLM relaxation term.
+
+The unlimited smooth wave retains the full polynomial.
+When limiting multidimensional shocks the scheme preserves the face means, limits tangential slopes and reconstructs a divergence-free interior from linear face traces.
+This caps the magnetic reconstruction at second order.
+The positivity test holds this field fixed at flux nodes while rescaling fluid and out-of-plane modes. A failed anchor state triggers a retry.
+The \code{ct_magnetic} checkpoint dataset holds the independent face and interior data needed to reconstruct the field.
