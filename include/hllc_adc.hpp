@@ -33,14 +33,17 @@ class HllcAdc {
     size_t width_ = 0;
 
 public:
-    void detect(size_t width, size_t count, auto const &pressure, auto, auto...) {
+    template <typename Sound = std::nullptr_t>
+    void detect(size_t width, size_t count, auto const &pressure, auto, Sound = nullptr,
+        unsigned physicalAxes = 0) {
         width_ = width;
         weights_.assign(count, {Scalar(1), Scalar(1)});
         for (int d = 0; d < 2; ++d) {
             size_t const stride = d == 0 ? width : 1;
             size_t const span = width * stride;
+            size_t const limit = span - ((physicalAxes & (1u << d)) ? stride : 0);
             for (size_t base = 0; base < count; base += span) {
-                for (size_t i = base; i < base + span; ++i) {
+                for (size_t i = base; i < base + limit; ++i) {
                     size_t const j = i + stride < base + span ? i + stride : i + stride - span;
                     Scalar const ratio = std::min(pressure[i], pressure[j]) /
                         std::max(pressure[i], pressure[j]);

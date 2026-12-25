@@ -60,6 +60,21 @@ TEST(NodalHydro, AdcUsesBothSidesOfEachTransverseStencil) {
     EXPECT_EQ(sensor.face<double>(0, 1).omega, 1);
 }
 
+TEST(NodalHydro, AdcWrapsOnlyPeriodicPressureStencils) {
+    HllcAdc<> sensor;
+    for (int axis : {0, 1}) {
+        std::array<double, 9> pressure;
+        for (int i = 0; i < 9; ++i) {
+            pressure[i] = (axis == 0 ? i / 3 : i % 3) == 2 ? 4 : 1;
+        }
+        sensor.detect(3, pressure.size(), pressure, nullptr, nullptr, 1u << (1 - axis));
+        EXPECT_EQ(sensor.face<double>(0, 1 - axis).omega, 1. / 64);
+        sensor.detect(3, pressure.size(), pressure, nullptr, nullptr, 1u << axis);
+        EXPECT_EQ(sensor.face<double>(0, 1 - axis).omega, 1);
+        EXPECT_EQ(sensor.face<double>(axis == 0 ? 3 : 1, 1 - axis).omega, 1. / 64);
+    }
+}
+
 TEST(NodalHydro, AdcOnlyBlendsMassAndShearMomentum) {
     using Gas = EulerStateHLLC<double, 2>;
     for (int axis : {0, 1}) {

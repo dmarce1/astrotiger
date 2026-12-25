@@ -1,5 +1,6 @@
 #include <array>
 #include <cmath>
+#include <stdexcept>
 #include <valarray>
 
 #include <gtest/gtest.h>
@@ -15,6 +16,37 @@ namespace {
 double pressure(EulerState<double, 2> const& state) {
     auto const [mx, my] = state.getMomentum();
     return (state.getEnergy() - 0.5 * (mx * mx + my * my) / state.getDensity()) * (2.0 / 3.0);
+}
+
+TEST(HydroProblems, UnlimitedStepStillRetriesAnInvalidEulerMean) {
+    HyperSubgrid<double, 2, 2, 1, Rk1Stage1<double>, EulerStateHLLC, Degree::total,
+        void, TransverseShocks<2>, HydroBoundary> grid;
+    grid.domain.gravity = -.5;
+    grid.initialize([](auto const&) { return problems::hydroState(1, 0, .1, .001); });
+    // A full step subtracts .01 from .0065, even though the transport CFL allows it.
+    EXPECT_DOUBLE_EQ(grid.advanceHydro<false>(0, .2), .1);
+    EXPECT_NEAR(grid.state().getEnergy()[0][0], .0015, 1e-17);
+    EXPECT_NEAR(grid.domain.work, -.02, 1e-16);
+}
+
+TEST(HydroProblems, BoundaryFailureRestoresThePreStepState) {
+    HyperSubgrid<double, 2, 2, 1, Rk2Stage2<double>, EulerStateHLLC, Degree::total,
+        void, TransverseShocks<2>, HydroBoundary> grid;
+    grid.domain.gravity = -.5;
+    grid.domain.inflow = [](std::array<double, 2> const&, double t) {
+        if (t > 0) {
+            throw std::runtime_error("inflow unavailable");
+        }
+        return problems::hydroState(1, 0, 0, 1);
+    };
+    grid.initialize([](auto const&) { return problems::hydroState(1, 0, 0, 1); });
+    auto const initial = grid.state();
+    EXPECT_THROW(grid.advanceHydro(0, .001), std::runtime_error);
+    EXPECT_EQ(grid.domain.time, 0);
+    EXPECT_EQ(grid.domain.work, 0);
+    for (int f = 0; f < initial.fieldCount(); ++f) {
+        EXPECT_TRUE((grid.state()[f][0] == initial[f][0]).min());
+    }
 }
 
 TEST(HydroProblems, MixingColdMovingContactPreservesPressure) {
