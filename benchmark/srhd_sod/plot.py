@@ -1,11 +1,14 @@
-"""Plot one of the two mirror-image Riemann fans and a refined density detail."""
+"""Plot the relativistic Sod profiles or the error versus median wall time."""
 import argparse
+import csv
 from pathlib import Path
+from statistics import median
 
 import matplotlib as mpl
 import numpy as np
 
-from compare import CONTACT_X, FRONTS, SHOCK_X, SOLVERS, compare, exact, numerical
+from compare import CONTACT_X, FRONTS, SHOCK_X, SOLVERS, TIME, WIDTHS, compare, exact, numerical
+from timing import read_timings
 
 mpl.use("Agg")
 import matplotlib.pyplot as plt
@@ -16,8 +19,7 @@ BLUE = "#1769ac"
 ORANGE = "#d85518"
 
 
-def plot(directory):
-    profiles = compare(directory)
+def style():
     plt.rcParams.update({
         "font.family": "DejaVu Sans", "font.size": 10.5, "text.color": INK,
         "axes.labelcolor": MUTED, "xtick.color": MUTED, "ytick.color": MUTED,
@@ -25,6 +27,70 @@ def plot(directory):
         "axes.axisbelow": True, "xtick.major.size": 0, "ytick.major.size": 0,
         "axes.titlelocation": "left", "axes.titleweight": "bold", "axes.titlepad": 10,
     })
+
+
+def plot_runtime(directory):
+    groups = read_timings(directory / "timings.csv")
+    times = {key: median(float(r["wall_s"]) for r in rows) for key, rows in groups.items()}
+    with (directory / "errors.csv").open() as source:
+        rows = list(csv.DictReader(source))
+    errors = {(int(r["width"]), r["solver"]): r for r in rows}
+    if errors.keys() != times.keys() or len(errors) != len(rows):
+        raise ValueError("Expected one error row per timed solver and grid")
+
+    style()
+    fig, axes = plt.subplots(1, 3, sharex=True, sharey=True, figsize=(13, 5.5))
+    fig.subplots_adjust(left=.081, right=.98, top=.718, bottom=.215, wspace=.115)
+    fig.text(.04, .898, "Relativistic Sod shock tube", fontsize=21, weight="bold")
+    runs = len(next(iter(groups.values())))
+    fig.text(.041, .833, f"Exact solution at t = {TIME}    ·    Median of {runs} runs per point on one CPU core",
+             color=MUTED, fontsize=11.5)
+    panels = [("rho_L1", "Rest density  ρ"), ("vx_L1", "Velocity  vₓ"), ("p_L1", "Pressure  p")]
+    ticks = [.004, .006, .010, .015, .020]
+    for ax, (field, title) in zip(axes, panels):
+        ax.set_title(title, fontsize=13)
+        ax.set_xscale("log")
+        ax.set_yscale("log")
+        ax.set_xlim(.65, 120)
+        ax.set_ylim(.0029, .026)
+        ax.set_xticks([1, 3, 10, 30, 100], ["1", "3", "10", "30", "100"])
+        ax.set_yticks(ticks, [f"{t:.3f}" for t in ticks])
+        ax.minorticks_off()
+        ax.tick_params(pad=6)
+        ax.grid(axis="y", color="#dfe7ef", lw=.85)
+        ax.grid(axis="x", color="#eef2f6", lw=.7)
+        # Hollow circles keep both measurements visible even when they nearly coincide.
+        for solver, color, line, marker, size, face in [
+            ("hll", BLUE, "-", "o", 12, "white"),
+            ("hllc", ORANGE, (0, (4, 2)), "D", 6, ORANGE),
+        ]:
+            x = [times[n, solver] for n in WIDTHS]
+            y = [float(errors[n, solver][field]) for n in WIDTHS]
+            ax.plot(x, y, label=solver.upper(), color=color, lw=2, ls=line, marker=marker,
+                    ms=size, mfc=face, mec=color if solver == "hll" else "white",
+                    mew=1.8 if solver == "hll" else .8)
+        for n in WIDTHS:
+            hll, hllc = (float(errors[n, s][field]) for s in SOLVERS)
+            change = f"{hllc / hll - 1:+.2%}".replace("-", "−")
+            last = n == WIDTHS[-1]
+            ax.annotate(f"{n}²  {change}", (times[n, "hllc"], max(hll, hllc)),
+                        xytext=(-11, -18) if last else (11, 4), textcoords="offset points",
+                        ha="right" if last else "left", fontsize=10.5, weight="medium",
+                        bbox={"facecolor": "white", "edgecolor": "none", "pad": 1})
+    axes[0].set_ylabel("L₁ error", fontsize=12, labelpad=9)
+    fig.supxlabel("Median wall time (seconds)", x=.53, y=.094, fontsize=12, color=MUTED)
+    fig.text(.53, .031, "Percentages show the change in L₁ error from HLL to HLLC on each grid.",
+             ha="center", color=MUTED, fontsize=10.5)
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="upper right", bbox_to_anchor=(.99, .966), frameon=False,
+               ncols=2, fontsize=12, handlelength=2.7, columnspacing=1.5)
+    fig.savefig(directory / "error_vs_time.png", dpi=180)
+    plt.close(fig)
+
+
+def plot(directory):
+    profiles = compare(directory)
+    style()
     fig, axes = plt.subplots(2, 2, figsize=(12, 7.5))
     fig.subplots_adjust(left=.068, right=.977, top=.803, bottom=.093, hspace=.43, wspace=.16)
     fig.text(.066, .938, "Relativistic Sod shock tube", fontsize=21, weight="bold")
@@ -80,4 +146,9 @@ def plot(directory):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    plot(parser.parse_args().directory)
+    parser.add_argument("--runtime", action="store_true", help="read errors.csv and timings.csv")
+    args = parser.parse_args()
+    if args.runtime:
+        plot_runtime(args.directory)
+    else:
+        plot(args.directory)
