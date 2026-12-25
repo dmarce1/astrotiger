@@ -11,7 +11,9 @@
 #include <memory>
 #include <numbers>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "gravity.hpp"
@@ -398,6 +400,8 @@ struct Solver::Impl {
     Options opts;
     double h;
     std::vector<Level> levels;
+    std::vector<double> fields;
+    int components = 1;
 #ifdef ASTROTIGER_JAMES
     std::unique_ptr<detail::James> james;
 #endif
@@ -415,9 +419,13 @@ struct Solver::Impl {
                 "Gravity requires order 2 or 4, a power-of-two width at least equal to the order, "
                 "positive length and G, and valid convergence limits");
         }
+        if (opts.hermiteDegree < 0 || opts.hermiteDegree > 3 ||
+            (opts.hermiteDegree && opts.boundary == Boundary::james))
+            throw std::invalid_argument(
+                "Hermite requires degree 1..3 with multipole or periodic boundaries");
         switch (opts.boundary) {
         case Boundary::multipole:
-            if (opts.symmetricCycles) {
+            if (opts.symmetricCycles && !opts.hermiteDegree) {
                 throw std::invalid_argument(
                     "Symmetric gravity requires periodic or James boundaries");
             }
@@ -438,6 +446,14 @@ struct Solver::Impl {
             throw std::invalid_argument("Unknown gravity boundary");
         }
         h = length / n;
+        if (opts.hermiteDegree) {
+            int const r = opts.hermiteDegree + 1;
+            components = r * r * r;
+            std::size_t const pitch = n + 2;
+            if (pitch > fields.max_size() / pitch / pitch / components)
+                throw std::length_error("Hermite fields too large");
+            fields.resize(components * pitch * pitch * pitch);
+        }
         for (int width = n; width >= 2; width /= 2) {
             levels.emplace_back(width, n, opts.boundary == Boundary::periodic, opts.order);
         }
@@ -476,7 +492,92 @@ struct Solver::Impl {
         throw std::runtime_error("Gravity multigrid did not converge");
     }
 
-    Result solve(std::span<double const> density) {
+    void restoreUnits(double scale) {
+        auto& fine = levels.front();
+        // G and the source scaling may cancel even when 4*pi*G overflows double.
+        long double const units =
+            -4 * std::numbers::pi_v<long double> * opts.gravitationalConstant * h * h / scale;
+        if (units >= std::numeric_limits<double>::min() &&
+            units <= std::numeric_limits<double>::max()) {
+            double const factor = static_cast<double>(units);
+            for (double& value : fine.phi) {
+                value *= factor;
+            }
+        } else {
+            // The potential itself may be representable even if its scale factor is not.
+            for (double& value : fine.phi) {
+                value = static_cast<double>(value * units);
+            }
+        }
+    }
+
+    Result solveHermite(std::span<double const> density, MultipoleMoments *moments = nullptr) {
+        auto &fine = levels.front();
+        auto const size = fine.rhs.size();
+        if (density.size() != components * size)
+            throw std::invalid_argument("Expected all tensor density derivatives");
+
+        // The exterior is determined solely by the undifferentiated mass.
+        // Differentiate that same expansion for every right-hand side.
+        std::optional<detail::Multipoles> exterior;
+        double scale = 1.;
+        if (!fine.periodic) {
+            double peak = 0;
+            for (double x : density.first(size))
+                peak = std::max(peak, std::abs(x));
+            if (!std::isfinite(peak))
+                throw std::invalid_argument("Nonfinite gravity source");
+            int exponent;
+            std::frexp(peak, &exponent);
+            scale = std::ldexp(-1., std::clamp(-exponent, -1022, 1023));
+            if (moments) {
+                exterior.emplace(fine.n, std::move(*moments), opts.degree, scale);
+            } else {
+                for (std::size_t p = 0; p < size; ++p)
+                    fine.rhs[p] = scale * density[p];
+                exterior.emplace(fine.n, fine.rhs, opts.degree);
+            }
+        }
+        Result result;
+        result.outsideExpansion = exterior && exterior->outside();
+        int const r = opts.hermiteDegree + 1;
+        std::size_t const pitch = fine.n + 2;
+        // Expand compact inputs into ghosted planes in reverse order. This
+        // permits aliasing the input with fields and leaves Phi in fine.phi.
+        for (int q = components - 1; q >= 0; --q) {
+            auto const input = density.subspan(q * size, size);
+            Convergence stats;
+            if (fine.periodic) {
+                stats = solveScalar(input).final;
+            } else {
+                std::fill(fine.phi.begin(), fine.phi.end(), 0.);
+                for (std::size_t p = 0; p < size; ++p)
+                    fine.rhs[p] = scale * input[p];
+                exterior->fill(fine, {q / (r * r), q / r % r, q % r}, fine.n * h);
+                // A vanishing density derivative can have a nonzero harmonic
+                // solution. Include the inhomogeneous ghosts in the norm.
+                double const norm = std::sqrt(
+                    opts.order == 4 ? fine.residual<4>(nullptr) : fine.residual<2>(nullptr));
+                if (!std::isfinite(norm))
+                    throw std::invalid_argument("Nonfinite Hermite source or boundary");
+                if (norm > 0)
+                    stats = opts.order == 4 ? poisson<4>(norm) : poisson<2>(norm);
+                restoreUnits(scale);
+            }
+            result.final.cycles = std::max(result.final.cycles, stats.cycles);
+            result.final.relativeResidual =
+                std::max(result.final.relativeResidual, stats.relativeResidual);
+            double *dest = fields.data() + q * pitch * pitch * pitch;
+            for (int i = 0; i <= fine.n + 1; ++i)
+                for (int j = 0; j <= fine.n + 1; ++j) {
+                    std::copy_n(fine.phi.data() + fine.index(i, j, 0), pitch, dest);
+                    dest += pitch;
+                }
+        }
+        return result;
+    }
+
+    Result solveScalar(std::span<double const> density) {
         auto& fine = levels.front();
         if (density.size() != fine.rhs.size()) {
             throw std::invalid_argument("Expected one density per gravity cell");
@@ -537,21 +638,7 @@ struct Solver::Impl {
 #endif
         STELLAR_REGION(poisson);
         result.final = run();
-        // G and the source scaling may cancel even when 4*pi*G overflows double.
-        long double const units =
-            -4 * std::numbers::pi_v<long double> * opts.gravitationalConstant * h * h / scale;
-        if (units >= std::numeric_limits<double>::min() &&
-            units <= std::numeric_limits<double>::max()) {
-            double const factor = static_cast<double>(units);
-            for (double& value : fine.phi) {
-                value *= factor;
-            }
-        } else {
-            // The potential itself may be representable even if its scale factor is not.
-            for (double& value : fine.phi) {
-                value = static_cast<double>(value * units);
-            }
-        }
+        restoreUnits(scale);
         return result;
     }
 };
@@ -562,7 +649,29 @@ Solver::Solver(int width, double length, Options options)
 Solver::~Solver() = default;
 
 Result Solver::solve(std::span<double const> density) {
-    return impl_->solve(density);
+    return impl_->opts.hermiteDegree ? impl_->solveHermite(density) : impl_->solveScalar(density);
+}
+
+Result Solver::solve(std::span<double const> density, MultipoleMoments moments) {
+    if (!impl_->opts.hermiteDegree || impl_->opts.boundary != Boundary::multipole)
+        throw std::invalid_argument("Explicit mass moments require Hermite multipole gravity");
+    return impl_->solveHermite(density, &moments);
+}
+
+std::span<double> Solver::hermiteSources() {
+    if (!impl_->opts.hermiteDegree)
+        throw std::logic_error("Hermite is disabled");
+    return std::span(impl_->fields).first(impl_->components * impl_->levels.front().rhs.size());
+}
+
+Solver::Cell Solver::hermiteCell(int i, int j, int k, int degree) const {
+    int const n = impl_->levels.front().n;
+    if (degree <= 0 || degree != impl_->opts.hermiteDegree || std::min({i, j, k}) < -1 ||
+        std::max({i, j, k}) >= n)
+        throw std::invalid_argument("Invalid Hermite cell or degree");
+    std::size_t const pitch = n + 2;
+    auto const p = ((i + 1) * pitch + j + 1) * pitch + k + 1;
+    return {impl_->fields.data() + p, pitch, pitch * pitch * pitch};
 }
 
 int Solver::smootherWidth() const {
@@ -579,6 +688,10 @@ double Solver::potential(int i, int j, int k) const {
 std::array<double, 3> Solver::acceleration(int i, int j, int k) const {
     auto const& grid = impl_->levels.front();
     assert(i >= 0 && i < grid.n && j >= 0 && j < grid.n && k >= 0 && k < grid.n);
+    if (int const n = impl_->opts.hermiteDegree) {
+        auto const cell = hermiteCell(i, j, k, n);
+        return {-cell(0, 0, 0, (n + 1) * (n + 1)), -cell(0, 0, 0, n + 1), -cell(0, 0, 0, 1)};
+    }
     auto const p = grid.index(i + 1, j + 1, k + 1);
     std::array<double, 3> g;
     for (int d = 0; d < 3; ++d) {

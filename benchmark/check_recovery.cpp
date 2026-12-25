@@ -237,10 +237,13 @@ void scaledStar(Mesh &m) {
             reciprocity += w * (r * dp - dr * p) / 2;
             binding += w * r * p / 2;
         }
-        require(std::abs(t1.mass / t0.mass - 1) < 5.e-16 &&
-                std::abs(flux / t0.etot) < 5.e-16,
-            "shared flux mismatch");
-        require(std::abs(reciprocity / binding) < 1.e-15, "gravity reciprocity mismatch");
+        require(std::abs(t1.mass / t0.mass - 1) < 5.e-16, "shared mass flux mismatch");
+        if (m.gravity.reciprocal()) {
+            require(std::abs(flux / t0.etot) < 5.e-16, "shared flux mismatch");
+            require(std::abs(reciprocity / binding) < 1.e-15, "gravity reciprocity mismatch");
+        } else {
+            require(std::abs((flux + reciprocity) / t0.etot) < 1.e-15, "Hermite binding work");
+        }
         require(std::abs(t1.etot / t0.etot - 1) < 3.e-15, "perturbed total energy mismatch");
 #else
         require(
@@ -331,6 +334,12 @@ void liveStar(Mesh &m) {
             require(metrics.massBalance < 1.e-14 && metrics.energyBalance < 1.e-14,
                 "live star mass or total energy drift");
             if (expand) {
+#ifdef ASTROTIGER_NODAL_MULTIGRID
+                if (m.gravity.reciprocal())
+                    require(run.stats.peakBindingCorrection == 0, "unexpected thermal correction");
+                else
+                    require(run.stats.peakBindingCorrection > 0, "missing Hermite binding work");
+#endif
                 require(metrics.drho > 1.e-5 && metrics.dphi > 1.e-5 && run.stats.limited > 0,
                     "expansion did not exercise limited mass transport and live gravity");
             } else {

@@ -220,19 +220,20 @@ struct Geometry {
 
 struct IsolatedMesh : Geometry {
     nodal::IsolatedGravity gravity;
+    bool outsideExpansion = false;
     IsolatedMesh(int side, double length, double gravitationalConstant, int cycles = 24,
-        bool simdSmoother = true)
+        bool simdSmoother = true, HermiteOptions hermite = {})
       : Geometry(side, length)
-      , gravity(side, length, gravitationalConstant, cycles, simdSmoother) {}
+      , gravity(side, length, gravitationalConstant, cycles, simdSmoother, hermite) {}
 
     template <bool force = true>
     void field(State &s) {
         s.requireSize(n);
         auto const density = [&](std::size_t i) { return s.u[i][rho]; };
         if constexpr (force)
-            gravity.solve(density, s.phi, s.g);
+            outsideExpansion |= gravity.solve(density, s.phi, s.g).outsideExpansion;
         else
-            gravity.solve(density, s.phi);
+            outsideExpansion |= gravity.solve(density, s.phi).outsideExpansion;
     }
 };
 
@@ -588,6 +589,7 @@ struct Stats {
     long double returnedEnergy = 0, faceEnergy = 0, roundingEnergy = 0;
     long long faceReturns = 0, saturated = 0;
     long double residualHeat = 0;
+    long double peakBindingCorrection = 0;
     double maxReserveCourant = 0, maxReserveSpecific = 0;
     double peakLimitedSpecific = 0;
     long long stages = 0, retries = 0, limited = 0, cuts = 0, interior = 0, surface = 0, active = 0;
@@ -1627,6 +1629,35 @@ struct Evolution {
         }
         stats.roundingEnergy += std::abs(residual);
     }
+    // Midpoint mass work leaves half the antisymmetric pairing of the two
+    // fields in gas + binding energy. It vanishes for reciprocal gravity.
+    // For the multipole solve, share just this defect in proportion to
+    // resolved heat. Preserve vacuum, momentum and the entropy tracer.
+    void balanceBinding(State const &s, State &out) {
+        long double correction = 0, heat = 0;
+        for (int i = 0; i < m.n; ++i) {
+            long double const r = s.u[i][rho], p = s.phi[i], w = m.geo[i].w;
+            correction += w * ((out.u[i][rho] - r) * p - r * (out.phi[i] - p));
+            if (out.u[i][rho] > 0)
+                heat += w * internalEnergy(out.u[i]);
+        }
+        if (correction == 0)
+            return;
+        if (!(heat > 0))
+            throw InsufficientHeat(HeatPhase::work);
+        double const fraction = double(0.5L * correction / heat);
+        if (!(fraction > -1))
+            throw InsufficientHeat(HeatPhase::work);
+        stats.peakBindingCorrection =
+            std::max(stats.peakBindingCorrection, std::abs(correction) / 2);
+        for (auto &u : out.u) {
+            if (u[rho] > 0) {
+                u[E] += fraction * internalEnergy(u);
+                check(u, "Hermite binding work");
+            }
+        }
+    }
+
     void fe(State const &s, State &out, double dt) {
         s.requireSize(m.n);
         out.requireSize(m.n);
@@ -1749,6 +1780,10 @@ struct Evolution {
                 budget.finish(m, out.u, base, stats.work, HeatPhase::work, &exchange);
         }
         exchange.settle(m, out.u, stats.work, HeatPhase::work);
+        if constexpr (requires { m.gravity.reciprocal(); }) {
+            if (!m.gravity.reciprocal())
+                balanceBinding(s, out);
+        }
         for (int d = 0; d < 3; ++d) {
             out.escaped[d] = s.escaped[d] + boundary[d];
             out.escapedL[d] = s.escapedL[d] + torque[d];
