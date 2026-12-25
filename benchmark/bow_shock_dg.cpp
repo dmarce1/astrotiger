@@ -226,14 +226,19 @@ inline double dampingWeight(State const& mean, State const& rhs, double dt) {
 inline int limit(
     Poly& u, Column const& c, Layer const& l, std::array<int, 3> const& s, bool skipMinmod,
     State const& rhs, double dt) {
-    if (!skipMinmod)
+    if (!skipMinmod) {
+        // Freeze the velocity at the mean so a density slope can carry its
+        // momentum and kinetic energy without creating a pressure slope.
+        State::PrimitiveJumps const basis(u[0]);
         for (int d = 0; d < 3; ++d) {
-            auto const &lo = (&u)[-s[d]][0], &hi = (&u)[s[d]][0];
-            for (int f = 0; f < 6; ++f) {
-                auto& v = u[d + 1][f];
-                v = minmod(v, u[0][f] - lo[f], hi[f] - u[0][f]);
-            }
+            State const left = basis.decompose(u[0] - (&u)[-s[d]][0]);
+            State const right = basis.decompose((&u)[s[d]][0] - u[0]);
+            State slope = basis.decompose(u[d + 1]);
+            for (int f = 0; f < 6; ++f)
+                slope[f] = minmod(slope[f], left[f], right[f]);
+            u[d + 1] = basis.recompose(slope);
         }
+    }
     // Convex admissible set and affine polynomials: eight corners suffice.
     double theta = 1;
     for (int side : {-1, 1}) {
@@ -305,6 +310,20 @@ void checkCorners() {
         rate[4] = 0.5 * rate[3];
         if (dampingWeight(contact, rate, 0.25) != 0)
             throw std::runtime_error("damping a constant-pressure contact");
+
+        // Limit a density overshoot between moving constant-pressure
+        // neighbors. The initially missing momentum and energy slopes
+        // must follow the clipped density slope.
+        std::array<Poly, 3> cells{};
+        cells[0][0] = contact - 2 * rate;
+        cells[2][0] = contact + 2 * rate;
+        Poly &center = cells[1];
+        center[0] = contact;
+        center[1][3] = 0.375;
+        if (limit(center, Column{}, Layer{}, {1, 0, 0}, false, State{}, 0.25) ||
+            center[0] != contact || center[1] != rate || center[2] != State{} ||
+            center[3] != State{})
+            throw std::runtime_error("incorrect translating contact slopes");
 
         // Straddle an old 16-bit grid boundary with nearly reflected states.
         double const bound = std::sqrt(1 - bowPressureSwitch(getOptions()));

@@ -4,7 +4,8 @@
 MrCharlie this lowered the early 61³ peak below fixed damping for
 both seeds. It removed the large regressions on 37³ and 49³. The
 49³ comparison depends on the seed, and there is a small late cost
-on 25³.
+on 25³. A [follow-up study](bow_shock_primitive.md) keeps this damping
+rule and changes the variables used in minmod.
 
 ![Peak relative density mirror RMS for fixed and adaptive damping divided by the same guarded peak on each grid](results/bow_shock_adaptive.png)
 
@@ -143,8 +144,8 @@ exercise the inactive path, since no corners required rescaling.
 
 ## What changes in the limiter
 
-The standalone [P1 sphere driver](bow_shock_dg.cpp) uses the same minmod
-slopes and 36 bisection steps independently for each failing corner. Let θ
+The standalone P1 sphere driver at `5c18aa0` uses conserved-variable
+minmod and 36 bisection steps independently for each failing corner. Let θ
 be the most restrictive of the eight corner bounds. If all corners
 pass, return immediately. Otherwise form a local pressure sensor from
 the mass-inverted stage derivative of the conserved mean
@@ -229,7 +230,7 @@ git archive 09669ab include benchmark/bow_shock_sensor.hpp |
     tar xf - -C "$work/src"
 git show a0f73ac:benchmark/bow_shock_dg.cpp > "$work/guarded.cpp"
 git show 09669ab:benchmark/bow_shock_dg.cpp > "$work/damped.cpp"
-cp benchmark/bow_shock_dg.cpp "$work/adaptive.cpp"
+git show 5c18aa0:benchmark/bow_shock_dg.cpp > "$work/adaptive.cpp"
 mkdir -p "$work/current"
 git archive 87f6fe9 include benchmark/bow_shock_sensor.hpp |
     tar xf - -C "$work/current"
