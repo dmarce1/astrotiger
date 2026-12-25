@@ -28,6 +28,18 @@ TEST(RadiationProblems, P1TransmitsEachIncomingCharacteristic) {
     auto const flux = solveRiemannProblem(rightward, leftward, 0, 0.0);
     EXPECT_NEAR(flux[0], 1, 1e-15);
     EXPECT_NEAR(flux[1], -speed, 1e-15);
+    auto const implicitDepth = solveRiemannProblem(rightward, leftward, 0);
+    EXPECT_EQ(implicitDepth[0], flux[0]);
+    EXPECT_EQ(implicitDepth[1], flux[1]);
+    auto const system = rightward.eigenSystem(0);
+    EXPECT_DOUBLE_EQ(system.speeds.lower(), -speed);
+    EXPECT_DOUBLE_EQ(system.speeds.upper(), speed);
+    auto const waves = system.con2char(rightward);
+    EXPECT_NEAR(waves[0], 0, 1e-15);
+    EXPECT_NEAR(waves[1], 1, 1e-15);
+    auto const state = system.char2con({2, 1});
+    EXPECT_DOUBLE_EQ(state[0], -speed);
+    EXPECT_DOUBLE_EQ(state[1], 3);
     auto const outgoing = solveRiemannProblem(leftward, rightward, 0, 0.0);
     EXPECT_NEAR(outgoing[0], 0, 1e-15);
     EXPECT_NEAR(outgoing[1], 0, 1e-15);

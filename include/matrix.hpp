@@ -6,9 +6,11 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <initializer_list>
 #include <iomanip>
 #include <iostream>
 #include <stacktrace>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 
@@ -65,7 +67,7 @@ struct Matrix {
         return columns;
     }
 
-    constexpr Matrix() {}
+    constexpr Matrix() = default;
 
     constexpr Matrix(std::array<std::array<Type, columns>, rows> const& initList)
       : values_{} {
@@ -76,19 +78,26 @@ struct Matrix {
         }
     }
 
-    constexpr Matrix(std::initializer_list<Type> initList) {
-        int i = 0;
-        for (auto const& v : initList) {
-            values_[i++] = v;
+    constexpr Matrix(std::initializer_list<Type> initList)
+      : values_{} {
+        if (initList.size() > size()) {
+            throw std::invalid_argument("Too many matrix entries");
         }
+        std::copy(initList.begin(), initList.end(), begin());
     }
 
-    constexpr Matrix(std::initializer_list<std::initializer_list<Type>> init) {
-        int i = 0;
+    constexpr Matrix(std::initializer_list<std::initializer_list<Type>> init)
+      : values_{} {
+        if (init.size() > rows) {
+            throw std::invalid_argument("Too many matrix rows");
+        }
+        auto out = begin();
         for (auto const& row : init) {
-            for (auto const& val : row) {
-                values_[i++] = val;
+            if (row.size() > columns) {
+                throw std::invalid_argument("Too many matrix columns");
             }
+            std::copy(row.begin(), row.end(), out);
+            out += columns;
         }
     }
 
@@ -246,6 +255,9 @@ struct Matrix<Type, rows, 1> {
     }
     constexpr Matrix(std::initializer_list<Type> initList)
       : values_{} {
+        if (initList.size() > size()) {
+            throw std::invalid_argument("Too many matrix entries");
+        }
         std::copy(initList.begin(), initList.end(), begin());
     }
     constexpr Matrix(Matrix const& other)
@@ -300,10 +312,8 @@ struct Matrix<Type, rows, 1> {
     }
     constexpr Matrix operator/(Type const& a) const {
         Matrix B;
-        typename ElementType<Type>::type const one(1);
-        Type const aInv = one / a;
         for (size_t k = 0; k < size(); k++) {
-            B.values_[k] = aInv * values_[k];
+            B.values_[k] = values_[k] / a;
         }
         return B;
     }
@@ -385,7 +395,14 @@ struct Matrix<Type, 1, 1> {
 
     constexpr Matrix() = default;
     constexpr Matrix(std::initializer_list<Type> const& init)
-      : value_(*init.begin()) {}
+      : value_{} {
+        if (init.size() > 1) {
+            throw std::invalid_argument("Too many matrix entries");
+        }
+        if (init.size() == 1) {
+            value_ = *init.begin();
+        }
+    }
     constexpr Matrix(Type const& v)
       : value_(v) {}
     constexpr Matrix(Matrix const& o)
@@ -446,10 +463,7 @@ struct Matrix<Type, 1, 1> {
         return B;
     }
     constexpr Matrix operator/(Type const& a) const {
-        typename ElementType<Type>::type const one(1);
-        Matrix B;
-        B.value_ = (one / a) * value_;
-        return B;
+        return Matrix(value_ / a);
     }
 
     constexpr Matrix operator+() const {
@@ -504,18 +518,9 @@ Matrix<T, extent, resultWidth> operator*(
 }
 
 template <typename Type, int matrixSize>
-SquareMatrix<Type, matrixSize> operator*=(
+SquareMatrix<Type, matrixSize>& operator*=(
     SquareMatrix<Type, matrixSize>& A, SquareMatrix<Type, matrixSize> const& C) {
-    SquareMatrix<Type, matrixSize> B = A;
-    for (int i = 0; i < matrixSize; i++) {
-        for (int j = 0; j < matrixSize; j++) {
-            A(i, j) = B(i, 0) * C(0, j);
-            for (int k = 1; k < matrixSize; k++) {
-                A(i, j) += B(i, k) * C(k, j);
-            }
-        }
-    }
-    return A;
+    return A = A * C;
 }
 
 template <typename Type, int rows, int columns>
@@ -548,22 +553,15 @@ T matrixInverseAndDeterminant(SquareMatrix<T, extent>& A) {
             do {
                 k++;
                 if (k >= extent) {
-                    std::abort();
+                    return kZero;
                 }
                 pivot = A(k, i);
             } while (pivot == kZero);
-            bool singular = true;
             for (int j = 0; j < extent; ++j) {
-                if (A(i, j) != kZero) {
-                    singular = false;
-                }
                 std::swap(A(i, j), A(k, j));
                 std::swap(D(i, j), D(k, j));
             }
             det = -det;
-            if (singular) {
-                return kZero;
-            }
         }
         T invP = kOne / pivot;
         for (int j = 0; j < extent; ++j) {
@@ -633,7 +631,7 @@ constexpr T matrixCofactor(SquareMatrix<T, extent> const& A, int r, int c) {
             return -matrixDeterminant(subMatrix(A, r, c));
         }
     } else {
-        return A(0, 0);
+        return T(1);    // The determinant of the empty minor.
     }
 }
 
@@ -694,15 +692,17 @@ Matrix<Type, blockRows * innerSize, blockColumns * extent> matrixKroneckerProduc
 template <typename T, int extent>
 void matrixQRDecomposition(
     SquareMatrix<T, extent> const& A, SquareMatrix<T, extent>& Q, SquareMatrix<T, extent>& R) {
-    T one = T(1);
     R = A;
     Q = SquareMatrix<T, extent>::identity();
     for (int j = 0; j < extent; j++) {
         for (int i = j + 1; i < extent; i++) {
+            T const x = R(j, j), y = R(i, j);
+            if (y == T(0)) {
+                continue;
+            }
             SquareMatrix<T, extent> G = SquareMatrix<T, extent>::identity();
-            T x = R(j, j), y = R(i, j);
-            T inv = one / std::sqrt(x * x + y * y);
-            T c = x * inv, s = -y * inv;
+            T const norm = std::hypot(x, y);
+            T const c = x / norm, s = -y / norm;
             G(j, j) = G(i, i) = c;
             G(i, j) = s;
             G(j, i) = -s;
@@ -861,9 +861,37 @@ std::string toMathematica(Matrix<Type, rows, columns> const& M) {
     return out;
 }
 
-template <typename T, auto extent, int innerSize, typename Container>
+namespace matrix_detail {
+
+template <int rows, int columns, typename U, size_t count>
+constexpr auto productStorage(std::array<U, count> const&) {
+    static_assert(count == columns, "Matrix and vector dimensions must agree");
+    return std::array<U, rows>{};
+}
+
+template <int rows, int columns, typename Container>
+constexpr auto productStorage(Container const& input) {
+    if (input.size() != columns) {
+        throw std::invalid_argument("Matrix and vector dimensions must agree");
+    }
+    Container output;
+    if constexpr (requires { output.resize(rows); }) {
+        output.resize(rows);
+    } else if (output.size() != rows) {
+        throw std::invalid_argument("Incorrect result vector size");
+    }
+    return output;
+}
+
+}    // namespace matrix_detail
+
+template <typename T, int extent, int innerSize, typename Container>
+    requires requires(Container const& b) {
+        b.size();
+        b[0];
+    }
 inline constexpr auto operator*(Matrix<T, extent, innerSize> const& A, Container const& B) {
-    Container C;
+    auto C = matrix_detail::productStorage<extent, innerSize>(B);
     for (int n = 0; n < extent; n++) {
         C[n] = A(n, 0) * B[0];
         for (int m = 1; m < innerSize; m++) {
@@ -873,9 +901,13 @@ inline constexpr auto operator*(Matrix<T, extent, innerSize> const& A, Container
     return C;
 }
 
-template <typename T, auto extent, typename Container>
+template <typename T, int extent, typename Container>
+    requires requires(Container const& b) {
+        b.size();
+        b[0];
+    }
 inline constexpr auto operator*(DiagonalMatrix<T, extent> const& A, Container const& B) {
-    Container C;
+    auto C = matrix_detail::productStorage<extent, extent>(B);
     for (int row = 0; row < extent; row++) {
         int const& col = row;
         C[row] = A(row, col) * B[col];

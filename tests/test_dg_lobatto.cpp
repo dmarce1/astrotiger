@@ -142,7 +142,9 @@ void checkLobattoLanes() {
     constexpr size_t kNodes = kNodeSize<dim, order, kLobatto>;
     constexpr size_t kModes = kModeSize<dim, order, degree>;
     compareLanes<Scalar, kModes>([]<typename T>(std::array<T, kModes> const& input) {
-        return checkBuffer<kNodes>(input, dgSynthesize<T, dim, order, kLobatto, degree>,
+        // Keep the always_inline synthesis call direct even at low optimization levels.
+        return checkBuffer<kNodes>(
+            input, [](auto const& x) { return dgSynthesize<T, dim, order, kLobatto, degree>(x); },
             dgSynthesizeInPlace<T, dim, order, kLobatto, degree>);
     });
     compareLanes<Scalar, kNodes>([]<typename T>(std::array<T, kNodes> const& input) {

@@ -7,6 +7,7 @@
 #if __has_include(<experimental/simd>)
 #include <experimental/simd>
 #endif
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <numeric>
@@ -491,6 +492,25 @@ struct Solver::Impl {
         throw std::runtime_error("Gravity multigrid did not converge");
     }
 
+    void restoreUnits(double scale) {
+        auto& fine = levels.front();
+        // G and the source scaling may cancel even when 4*pi*G overflows double.
+        long double const units =
+            -4 * std::numbers::pi_v<long double> * opts.gravitationalConstant * h * h / scale;
+        if (units >= std::numeric_limits<double>::min() &&
+            units <= std::numeric_limits<double>::max()) {
+            double const factor = static_cast<double>(units);
+            for (double& value : fine.phi) {
+                value *= factor;
+            }
+        } else {
+            // The potential itself may be representable even if its scale factor is not.
+            for (double& value : fine.phi) {
+                value = static_cast<double>(value * units);
+            }
+        }
+    }
+
     Result solveHermite(std::span<double const> density, MultipoleMoments *moments = nullptr) {
         auto &fine = levels.front();
         auto const size = fine.rhs.size();
@@ -542,10 +562,7 @@ struct Solver::Impl {
                     throw std::invalid_argument("Nonfinite Hermite source or boundary");
                 if (norm > 0)
                     stats = opts.order == 4 ? poisson<4>(norm) : poisson<2>(norm);
-                double const units =
-                    -4 * std::numbers::pi * opts.gravitationalConstant * h * h / scale;
-                for (double &value : fine.phi)
-                    value *= units;
+                restoreUnits(scale);
             }
             result.final.cycles = std::max(result.final.cycles, stats.cycles);
             result.final.relativeResidual =
@@ -621,10 +638,7 @@ struct Solver::Impl {
 #endif
         STELLAR_REGION(poisson);
         result.final = run();
-        double const units = -4 * std::numbers::pi * opts.gravitationalConstant * h * h / scale;
-        for (double& value : fine.phi) {
-            value *= units;
-        }
+        restoreUnits(scale);
         return result;
     }
 };

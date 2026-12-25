@@ -272,6 +272,15 @@ void checkHlleFallback(T scale) {
     }
 }
 
+TEST(Euler, HllPreservesUniformFluxAtHighPressure) {
+    using Gas = EulerStateHLL<float, 1>;
+    float const energy = 0x1p90f;
+    Gas const gas({0.f, 1.f, energy, Gas::entropyTracer(energy)});
+    auto const flux = solveRiemannProblem(gas, gas, 0);
+    EXPECT_FLOAT_EQ(flux.getMomentum(0), gas.getPressure());
+    EXPECT_EQ(flux.getEnergy(), 0);
+}
+
 TEST(Euler, HllcFallsBackToHllePerFaceIncludingTail) {
     checkHlleFallback(1.0);
     checkHlleFallback(1.0f);
@@ -819,6 +828,24 @@ TEST(Radiation, IsotropicObliqueAndStreamingLanesAreIndependent) {
     checkRadiationPacks<double>();
 }
 
+TEST(Radiation, BeamSpeedAndPressureAreIndependentOfMomentScale) {
+    using State = RadiationState<float, 2>;
+    for (float const scale : {0x1p-80f, 0x1p70f}) {
+        State const beam({3 * scale, 4 * scale, 5 * scale});
+        State const invalid({3 * scale, 4 * scale, 4 * scale});
+        std::feclearexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW);
+        EXPECT_TRUE(beam.sanityCheck());
+        EXPECT_FALSE(invalid.sanityCheck());
+        auto const pressure = beam.flux(0);
+        ASSERT_FLOAT_EQ(pressure[0] / scale, 1.8f);
+        EXPECT_FLOAT_EQ(pressure[1] / scale, 2.4f);
+        auto const speeds = beam.eigenvalues(0);
+        EXPECT_FLOAT_EQ(speeds.lower(), 0.6f);
+        EXPECT_FLOAT_EQ(speeds.upper(), 0.6f);
+        EXPECT_EQ(std::fetestexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW), 0);
+    }
+}
+
 TEST(Radiation, ObliqueBeamTransportsItsMomentum) {
     RadiationState<double, 2> state;
     state.setEnergy(5.0);
@@ -1001,7 +1028,7 @@ void checkRadiationLimiter() {
     std::array<T, 8> const expected{
         1, 0, 0, backoff / 2, backoff / 2, backoff, backoff / 2, backoff / 4};
     constexpr int kPower = std::numeric_limits<T>::max_exponent / 3;
-    for (int exponent : {-kPower, 0, kPower}) {
+    for (int exponent : {-2 * kPower, -kPower, 0, kPower, 2 * kPower}) {
         T const scale = std::ldexp(T(1), exponent);
         for (size_t i = 0; i < nodes.size(); i += V::size()) {
             RadiationState<V, 2> mean, node;
@@ -1023,6 +1050,15 @@ void checkRadiationLimiter() {
             }
         }
     }
+}
+
+TEST(Radiation, LargeFluxJumpRetainsTheSmallPositiveConeIntersection) {
+    using State = RadiationState<float, 1>;
+    State const mean({0, 1});
+    State const node({0x1p61f, 0});
+    float const theta = findPositivityPreservingTheta(mean, node);
+    float const backoff = 1 - std::cbrt(std::numeric_limits<float>::epsilon());
+    EXPECT_FLOAT_EQ(theta * node[0], backoff);
 }
 
 TEST(Radiation, LimiterTreatsStreamingAndInteriorLanesIndependently) {
@@ -1113,6 +1149,38 @@ TEST(ImplicitRadiation, RotationsPreserveExchangeInAllThreeDirections) {
     EXPECT_NEAR(zx[0], xy[1], 1e-14);
     EXPECT_NEAR(zx[1], xy[2], 1e-14);
     EXPECT_NEAR(zx[3], xy[3], 1e-14);
+}
+
+TEST(Sod, SeparatingStatesCanHavePositivePressure) {
+    // gamma = 2, initial sound speed 1, star sound speed 1/2.
+    SodSolver const sod(1, -1, 0.5, 1, 1, 0.5, 2);
+    auto const [rho, u, p] = sod(0, 1);
+    EXPECT_DOUBLE_EQ(rho, 0.25);
+    EXPECT_DOUBLE_EQ(u, 0);
+    EXPECT_DOUBLE_EQ(p, 0.03125);
+}
+
+TEST(Sod, RarefactionAndShockWithZeroInitialPressureEstimate) {
+    // The linear pressure estimate is negative here despite the right shock.
+    SodSolver const sod(1, 0, 1, 10, 1, 0.125, 2);
+    auto const [rho, u, p] = sod(1, 1);
+    ASSERT_GT(p, 0.125);
+    EXPECT_NEAR(u, 2 * std::sqrt(2.0) * (1 - std::pow(p, 0.25)), 1e-12);
+    EXPECT_NEAR(u, 1 + (p - 0.125) * std::sqrt(2 / (30 * (p + 0.125 / 3))), 1e-12);
+}
+
+TEST(Sod, GeneratedVacuumEndsAtTheTwoFanTails) {
+    SodSolver const sod(1, -3, 0.5, 1, 3, 0.5, 2);
+    // The gas ends at xi = -1 and +1. Both fans reach zero density there.
+    for (double const xi : {-1., -0.5, 0., 0.5, 1.}) {
+        auto const [rho, u, p] = sod(xi, 1);
+        EXPECT_EQ(rho, 0);
+        EXPECT_EQ(p, 0);
+    }
+    auto const [rho, u, p] = sod(2.5, 1);
+    EXPECT_DOUBLE_EQ(rho, 0.25);
+    EXPECT_DOUBLE_EQ(u, 2);
+    EXPECT_DOUBLE_EQ(p, 0.03125);
 }
 
 TEST(Sod, DistinctDensitiesAcrossMovingContact) {

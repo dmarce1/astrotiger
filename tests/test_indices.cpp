@@ -2,8 +2,10 @@
 #include <array>
 #include <cstddef>
 #include <experimental/simd>
+#include <stdexcept>
 #include <type_traits>
 #include <valarray>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -95,6 +97,61 @@ TEST(Util, PackLoadsAndStoresRespectRowBounds) {
                 << "row length " << count << ", offset " << i;
         }
     }
+}
+
+TEST(Matrix, InitializersRespectRowAndStorageBounds) {
+    using M = Matrix<int, 2, 2>;
+    static_assert(M{} == M::zero());
+    EXPECT_EQ((M{{1}, {2, 3}}), (M{1, 0, 2, 3}));
+    EXPECT_EQ((M{1, 2}), (M{1, 2, 0, 0}));
+    EXPECT_THROW((M{1, 2, 3, 4, 5}), std::invalid_argument);
+    EXPECT_THROW((M{{1, 2, 3}, {4}}), std::invalid_argument);
+    EXPECT_THROW((M{{1, 2}, {3, 4}, {5, 6}}), std::invalid_argument);
+    EXPECT_THROW((Matrix<int, 2, 1>{1, 2, 3}), std::invalid_argument);
+    EXPECT_THROW((Matrix<int, 1, 1>{1, 2}), std::invalid_argument);
+}
+
+TEST(Matrix, VectorProductsReturnOneEntryPerRow) {
+    constexpr Matrix<int, 3, 2> a{1, 2, 3, 4, 5, 6};
+    static_assert(a * std::array{2, 3} == std::array{8, 18, 28});
+    static_assert(matrixTranspose(a) * std::array{1, 2, 3} == std::array{22, 28});
+    EXPECT_EQ(a * (std::vector{2, 3}), (std::vector{8, 18, 28}));
+    EXPECT_THROW(a * (std::vector{2}), std::invalid_argument);
+    DiagonalMatrix<int, 2> d;
+    d(0, 0) = 2;
+    d(1, 1) = 5;
+    EXPECT_EQ(d * (std::vector{3, 4}), (std::vector{6, 20}));
+}
+
+TEST(Matrix, MissingPivotReturnsZeroDeterminant) {
+    SquareMatrix<double, 2> singular{1, 2, 2, 4};
+    EXPECT_EQ(matrixInverseAndDeterminant(singular), 0);
+    SquareMatrix<double, 2> pivot{0, 2, 1, 0};
+    EXPECT_EQ(matrixInverseAndDeterminant(pivot), -2);
+    EXPECT_EQ(pivot, (SquareMatrix<double, 2>{0, 1, 0.5, 0}));
+}
+
+TEST(Matrix, InPlaceSquareUsesOriginalRows) {
+    SquareMatrix<int, 2> a{1, 2, 3, 4};
+    a *= a;
+    EXPECT_EQ(a, (SquareMatrix<int, 2>{7, 10, 15, 22}));
+}
+
+TEST(Matrix, ScalarInverseAndIntegralColumnDivision) {
+    EXPECT_EQ(matrixInverse(SquareMatrix<double, 1>{4.0})(0, 0), 0.25);
+    EXPECT_EQ((Matrix<int, 2, 1>{4, 7} / 2), (Matrix<int, 2, 1>{2, 3}));
+    EXPECT_EQ((Matrix<int, 1, 1>{7} / 2)(0), 3);
+}
+
+TEST(Matrix, QrSkipsZeroPairs) {
+    SquareMatrix<double, 3> const a{0, 1, 0, 0, 0, 1, 1, 0, 0};
+    SquareMatrix<double, 3> q, r;
+    matrixQRDecomposition(a, q, r);
+    EXPECT_EQ(r(1, 0), 0);
+    EXPECT_EQ(r(2, 0), 0);
+    EXPECT_EQ(r(2, 1), 0);
+    EXPECT_EQ(q * r, a);
+    EXPECT_EQ(matrixTranspose(q) * q, (SquareMatrix<double, 3>::identity()));
 }
 
 TEST(Matrix, SimdMinorsOmitExactlyOneRowAndColumn) {
