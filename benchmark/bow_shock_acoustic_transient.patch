@@ -1,0 +1,192 @@
+--- a/benchmark/bow_shock_dg.cpp
++++ b/benchmark/bow_shock_dg.cpp
+@@ -4,0 +5 @@
++#include <cstdlib>
+@@ -12,0 +14 @@
++#include <type_traits>
+@@ -25,0 +28,2 @@
++bool const acousticTransverse = !std::getenv("OLD_TRANSVERSE");
++int const digits = std::getenv("BITS") ? std::stoi(std::getenv("BITS")) : 16;
+@@ -100,0 +105,71 @@
++// First two axes index the positive-side cell, with an extra reflected row.
++struct Observation {
++    double weight, mass;
++    bool gate, active, transverse, changedN, changedT;
++};
++static Observation samples[3][23][23][19][4];
++static double scaleFactor[23][23][19];
++bool const tracing = std::getenv("TRACE");
++bool const mapFaces = std::getenv("MAP_FACES");
++// Each sweep owns entire lines, and a face is visited once per stage.
++static int changed[3][63][63][63];
++bool const localReplay = std::getenv("LOCAL_OLD");
++bool const pinpoint = std::getenv("PINPOINT");
++
++void observe(int d, int i, int j, int k, Gas l, Gas r, Gas const& flux, bool transverse,
++    bool previous, Rotation const& rot) {
++    rot.apply(l);
++    rot.apply(r);
++    V const il = 1 / l[3], ir = 1 / r[3], pl = l.getPressure(il), pr = r.getPressure(ir);
++    V const vl = l[0] * il, vr = r[0] * ir;
++    V const al = sx::sqrt(State::kGamma * pl * il), ar = sx::sqrt(State::kGamma * pr * ir);
++    auto const gate = strongCompression(vl, vr, al, ar);
++    V const low = sx::min(pl, pr), high = sx::max(pl, pr);
++    auto const active = low < high * (1. / 1.98);
++    for (int q = 0; q < 4; ++q) {
++        double const weight = gate[q] ? std::clamp(.5 + (high[q] / low[q] - 2) / .04, 0., 1.) : 0.;
++        samples[d][i][j][k][q] = {weight, flux[3][q], gate[q], active[q], transverse,
++            active[q] && !gate[q] && vl[q] > vr[q], transverse != previous};
++    }
++}
++
++void reflect(int step, bool last) {
++    int disagreementN = 0, disagreementT = 0, changesN = 0, changesT = 0, scales = 0;
++    double maxFlux = 0, maxWeight = 0, maxScale = 0;
++    for (int d = 0; d < 3; ++d)
++        for (int axis = 0; axis < 2; ++axis) {
++            int const perm = axis == d ? 0 : (axis == (d + 1) % 3 ? 2 : 1);
++            for (int i = -10; i <= 10; ++i)
++                for (int j = -10; j <= 10; ++j) {
++                    int const m = axis == 0 ? (d == 0) - i : i, n = axis == 1 ? (d == 1) - j : j;
++                    if ((axis == 0 ? i : j) > 0)
++                        continue;
++                    if (d == 2)
++                        for (int k = 1; k <= 18; ++k) {
++                            double const gap = std::abs(scaleFactor[i + 11][j + 11][k] -
++                                scaleFactor[m + 11][n + 11][k]);
++                            scales += gap > 0;
++                            maxScale = std::max(maxScale, gap);
++                            if (gap > 0)
++                                std::cerr << step << ',' << last << ',' << axis << ',' << i << ','
++                                          << j << ',' << k << ',' << gap << '\n';
++                        }
++                    for (int k = 1 + (d == 2); k <= 18; ++k)
++                        for (int q = 0; q < 4; ++q) {
++                            auto const& a = samples[d][i + 11][j + 11][k][q];
++                            auto const& b = samples[d][m + 11][n + 11][k][q ^ perm];
++                            maxFlux = std::max(maxFlux, std::abs(a.mass - (d == axis ? -1 : 1) * b.mass));
++                            maxWeight = std::max(maxWeight, std::abs(a.weight - b.weight));
++                            disagreementN += a.gate != b.gate && (a.active || b.active);
++                            disagreementT += a.transverse != b.transverse;
++                            changesN += a.changedN || b.changedN;
++                            changesT += a.changedT || b.changedT;
++                        }
++                }
++        }
++    std::cout << step << ',' << last << ',' << disagreementN << ',' << disagreementT << ','
++              << changesN << ',' << changesT << ',' << maxWeight << ',' << maxFlux << ','
++              << scales << ',' << maxScale << '\n';
++}
++
++
+@@ -203 +278 @@
+-    Poly& u, Column const& c, Layer const& l, std::array<int, 3> const& s, bool skipMinmod) {
++    Poly& u, Column const& c, Layer const& l, std::array<int, 3> const& s, bool skipMinmod, double* scale = nullptr, int bits = digits) {
+@@ -228 +303 @@
+-                    for (int j = 0; j < 16; ++j) {
++                    for (int j = 0; j < bits; ++j) {
+@@ -240,0 +316,2 @@
++    if (scale)
++        *scale = theta;
+@@ -276 +353,2 @@
+-    TransverseShocks<3> shocks;
++    TransverseShocks<3> shocks, previous;
++    bool replay = false;
+@@ -303,0 +382 @@
++            if (!acousticTransverse) return 0.;
+@@ -307,0 +387,2 @@
++        if (tracing || replay || mapFaces)
++            detectBowShocks(previous, w, u.size(), pressure, velocity, [](size_t) { return 0.; });
+@@ -347,2 +428,8 @@
+-        else
+-            transverse = shocks.face<double>(y, d);
++        else {
++            // Include both bounding faces of each angular line. Keep the region symmetric.
++            bool const revert = replay && k <= 18 && row / w >= 21 && row / w <= 41 + (d == 0)
++                && row % w >= 21 && row % w <= 41 + (d == 1);
++            transverse = (revert ? previous : shocks).face<double>(y, d);
++            if (mapFaces && transverse != previous.face<double>(y, d))
++                ++changed[d][row / w][row % w][k];
++        }
+@@ -350,0 +438,4 @@
++        if (tracing && k > (d == 2) && k <= 18 && row / w >= 20 && row / w <= 42 &&
++            row % w >= 20 && row % w <= 42)
++            observe(d, row / w - 20, row % w - 20, k, left, right, flux, transverse,
++                previous.face<double>(y, d), rot);
+@@ -432 +523,8 @@
+-                        count += limit(out[x], col[row], layer[k], s, unlimited);
++                        double* scale = nullptr;
++                        if (tracing && i >= 20 && i <= 42 && j >= 20 && j <= 42 && k <= 18)
++                            scale = &scaleFactor[i - 20][j - 20][k];
++                        // First RK stage of step 2025, on just four reflected cells.
++                        bool const fine = pinpoint && !last && t == 2024 * dt && k == 11 &&
++                            std::abs(i - 31) == 3 && std::abs(j - 31) == 7;
++                        count += limit(out[x], col[row], layer[k], s, unlimited, scale,
++                            fine ? 32 : digits);
+@@ -556,2 +654,34 @@
+-        report(0, trace);
+-        for (int step = 0; step < steps; ++step) {
++        if (n != 61 || test || dt != 1. / 244)
++            throw std::runtime_error("expected the 61 cubed bow shock with rate 4");
++        // Save all four modes, not just means. Read with the same build and mesh.
++        static_assert(std::is_trivially_copyable_v<Poly>);
++        int step = 0;
++        auto transfer = [&](auto operation) {
++            operation(&step, sizeof(step));
++            operation(&exchange, sizeof(exchange));
++            operation(&minFraction, sizeof(minFraction));
++            operation(&rescaled, sizeof(rescaled));
++            operation(u.data(), u.size() * sizeof(Poly));
++        };
++        if (char const* path = std::getenv("SNAP")) {
++            std::ifstream snap(path, std::ios::binary);
++            snap.exceptions(std::ios::badbit | std::ios::failbit);
++            transfer([&](void* data, std::size_t bytes) {
++                snap.read(static_cast<char*>(data), bytes);
++            });
++        }
++        if (tracing && (!probeNormal || !acousticTransverse || localReplay))
++            throw std::runtime_error("TRACE requires both acoustic criteria");
++        std::cout << std::setprecision(16);
++        std::cerr << std::setprecision(16);
++        report(step * dt, trace);
++        bool const save = std::getenv("SAVE");
++        for (; step < steps; ++step) {
++            if (save && step % 122 == 0 && step >= 4 * 244 && step <= 9 * 244) {
++                std::ofstream snap(prefix + std::to_string(step) + ".snap", std::ios::binary);
++                snap.exceptions(std::ios::badbit | std::ios::failbit);
++                transfer([&](void const* data, std::size_t bytes) {
++                    snap.write(static_cast<char const*>(data), bytes);
++                });
++            }
++            replay = localReplay && step < 375;
+@@ -558,0 +689,2 @@
++            if (tracing)
++                reflect(step + 1, false);
+@@ -560 +692,3 @@
+-            if ((step + 1) % int(std::lround(0.25 / dt)) == 0 || step + 1 == steps)
++            if (tracing)
++                reflect(step + 1, true);
++            if (step >= 4 * 244 || (step + 1) % 61 == 0 || step + 1 == steps)
+@@ -561,0 +696,10 @@
++        }
++        if (mapFaces) {
++            std::ofstream faces(prefix + ".faces");
++            for (int d = 0; d < 3; ++d)
++                for (int i = 1; i <= n; ++i)
++                    for (int j = 1; j <= n; ++j)
++                        for (int k = 1; k <= n; ++k)
++                            if (int const count = changed[d][i][j][k])
++                                faces << d << ',' << i - 31 << ',' << j - 31 << ',' << k << ','
++                                      << count << '\n';
+--- a/include/euler_state.hpp
++++ b/include/euler_state.hpp
+@@ -7,0 +8 @@
++#include <cstdlib>
+@@ -21,0 +23,3 @@
++// Scratch diagnostic. Keep the full pressure blend unchanged.
++inline bool const probeNormal = !std::getenv("OLD_NORMAL");
++
+@@ -371 +375 @@
+-                auto const compress = strongCompression(vL, vR, aL, aR);
++                auto const compress = probeNormal ? strongCompression(vL, vR, aL, aR) : vL > vR;
