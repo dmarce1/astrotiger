@@ -18,6 +18,7 @@ MUTED = "#51697e"
 BLUE = "#1769ac"
 ORANGE = "#d85518"
 TEAL = "#00796b"
+PURPLE = "#7540a8"
 
 
 def style():
@@ -28,6 +29,17 @@ def style():
         "axes.axisbelow": True, "xtick.major.size": 0, "ytick.major.size": 0,
         "axes.titlelocation": "left", "axes.titleweight": "bold", "axes.titlepad": 10,
     })
+
+
+def shared_log_values(curves):
+    """Interpolate log values at every slope change inside the common domain."""
+    low = max(x[0] for x, _ in curves.values())
+    high = min(x[-1] for x, _ in curves.values())
+    if low >= high:
+        raise ValueError("No shared interpolation interval")
+    knots = np.unique([v for x, _ in curves.values() for v in x if low <= v <= high])
+    log_x = np.log(knots)
+    return knots, {key: np.interp(log_x, np.log(x), np.log(y)) for key, (x, y) in curves.items()}
 
 
 def ratio_knots(errors, times, field, *, equal_time):
@@ -43,13 +55,7 @@ def ratio_knots(errors, times, field, *, equal_time):
             raise ValueError(f"Invalid {solver} interpolation data for {field}")
         curves[solver] = x, y
 
-    low = max(x[0] for x, _ in curves.values())
-    high = min(x[-1] for x, _ in curves.values())
-    if low >= high:
-        raise ValueError(f"No shared {field} interval")
-    knots = np.unique([v for x, _ in curves.values() for v in x if low <= v <= high])
-    log_x = np.log(knots)
-    log_y = {s: np.interp(log_x, np.log(x), np.log(y)) for s, (x, y) in curves.items()}
+    knots, log_y = shared_log_values(curves)
     return knots, np.exp(log_y["hllc"] - log_y["hll"])
 
 
@@ -82,20 +88,30 @@ def plot_ratio(directory, errors, times, *, equal_time):
     ax.grid(axis="y", color="#dfe7ef", lw=.85)
     ax.grid(axis="x", color="#eef2f6", lw=.7)
     ax.axhline(1, color=MUTED, ls=(0, (4, 3)), lw=1.3)
-    ax.text(.98, 1, parity, transform=ax.get_yaxis_transform(), ha="right", va="center",
-            color=MUTED, bbox={"facecolor": "white", "edgecolor": "none", "pad": 3})
+    ax.annotate(parity, (.98, 1), xycoords=ax.get_yaxis_transform(), xytext=(0, 5),
+                textcoords="offset points", ha="right", va="bottom", color=MUTED)
 
+    ratios = {}
     for field, label, color, line, marker, index, dy in [
         ("rho_L1", "Rest density  ρ", BLUE, "-", "o", -1, 25 if equal_time else 15),
         ("vx_L1", "Velocity  vₓ", TEAL, (0, (4, 2)), "s", -1, -19),
         ("p_L1", "Pressure  p", ORANGE, "-", "D", 0, 14),
     ]:
         x, y = ratio_knots(errors, times, field, equal_time=equal_time)
+        ratios[field] = x, y
         ax.plot(x, y, color=color, lw=2.5, ls=line, marker=marker, ms=6, markevery=[0, -1])
         ax.annotate(f"{label}    {y.min():.3f}–{y.max():.3f}", (x[index], y[index]),
                     xytext=(0, dy), textcoords="offset points", va="center",
                     ha="left" if index == 0 else "right", color=color, weight="bold", fontsize=11.5,
                     bbox={"facecolor": "white", "edgecolor": "none", "pad": 1})
+    # At equal error the three fields have different intervals and interior knots.
+    x, log_ratios = shared_log_values(ratios)
+    mean = np.exp(np.mean(list(log_ratios.values()), axis=0))
+    ax.plot(x, mean, color=PURPLE, lw=2.5, marker="^", ms=7, markevery=[0, -1])
+    ax.annotate(f"Geometric mean    {mean.min():.4f}–{mean.max():.4f}", (x[0], mean[0]),
+                xytext=(0, -17), textcoords="offset points", va="center", color=PURPLE,
+                weight="bold", fontsize=11.5,
+                bbox={"facecolor": "white", "edgecolor": "none", "pad": 1})
     ax.margins(x=.035, y=.13)
     fig.savefig(directory / filename, dpi=180)
     plt.close(fig)
