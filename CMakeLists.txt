@@ -76,7 +76,7 @@ set(astrotiger_src
   src/radiation_run.cpp
   src/ensman.cpp
   src/periodic_radiation.cpp
-  src/marshak_m2.cpp
+  src/marshak.cpp
   src/m2_closure.cpp
   src/m3_closure.cpp
   src/m3_slab.cpp
@@ -423,7 +423,7 @@ if(BUILD_TESTING)
   add_test(NAME Problems.RadiationCampaign COMMAND ${CMAKE_COMMAND}
     -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_radiation_campaign.cmake)
   set_tests_properties(Problems.RadiationCampaign PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
-  foreach(method m1 m2)
+  foreach(method m1 m2 m3)
     problem_test(gaussian_diffusion_${method} --run.problem=gaussian_diffusion_${method}
       --grid.cellsPerAxis=8 --radiation.clightRsla=2)
     # Reach the radiation-dominated phase where the material heat is small.
@@ -518,7 +518,7 @@ if(BUILD_TESTING)
     tests/test_radiation_problems.cpp
     tests/test_ensman.cpp
     tests/test_periodic_radiation.cpp
-    tests/test_marshak_m2.cpp
+    tests/test_marshak.cpp
     src/periodic_radiation.cpp
     tests/test_m2_closure.cpp
     tests/test_dg_m2.cpp
