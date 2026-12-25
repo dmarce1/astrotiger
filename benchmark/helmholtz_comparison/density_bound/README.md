@@ -1,49 +1,78 @@
-# Sedov with a multidimensional density bound
+# Sedov with four- and eight-neighbor density bounds
 
-Both Helmholtz runs reached t = 0.1 without retries. HLL saved 128 steps
-(15.6%) and HLLC saved 118 (12.4%). By t = 0.04 they had already saved
-111 and 116 steps, respectively. HLLC took 20.7% more steps than HLL with
-the bound, compared with 16.2% more in the original runs.
+Adding the four diagonals cost **21 steps for HLL** (+3.03%) and
+**5 for HLLC** (+0.60%) relative to the four-neighbor bound. Relative
+to the original runs, the eight-neighbor bound saved 107 steps for HLL
+(13.05%) and 113 for HLLC (11.86%). All runs reached $t=0.1$ without
+retries. HLLC took 17.8% more steps than HLL with eight neighbors,
+compared with 20.7% more with four and 16.2% more originally.
 
-| Flux | Bound | Steps | Central density | Peak annular density | Peak cell density |
+| Flux | Neighbors | Steps | Central density | Peak annular density | Peak cell density |
 | --- | --- | ---: | ---: | ---: | ---: |
-| HLL | Off | 820 | 0.012789 | 3.19102 | 3.31331 |
-| HLL | On | 692 | 0.013826 | 3.08444 | 3.25060 |
-| HLLC | Off | 953 | 0.008772 | 3.16703 | 3.38336 |
-| HLLC | On | 835 | 0.008821 | 3.04604 | 3.33166 |
+| HLL | Original | 820 | 0.012789 | 3.19102 | 3.31331 |
+| HLL | 4 | 692 | 0.013826 | 3.08444 | 3.25060 |
+| HLL | 8 | 713 | 0.013229 | 3.14053 | 3.28025 |
+| HLLC | Original | 953 | 0.008772 | 3.16703 | 3.38336 |
+| HLLC | 4 | 835 | 0.008821 | 3.04604 | 3.33166 |
+| HLLC | 8 | 840 | 0.008835 | 3.11252 | 3.32634 |
 
-![Sedov radial profiles, shell and center details, and step savings](results/density.png)
+![Shell density, relative profile changes and cumulative step savings](results/density.png)
 
-All four profiles peak in 0.28125 ≤ r < 0.296875. The bound lowered
-the peak annular density by 3.34% for HLL and 3.82% for HLLC. The largest
-radial change was one bin inward, where the mean fell by 0.2842 and
-0.2983, respectively. The two bins immediately outside the peak gained
-density. The central four cells became 8.11% denser for HLL and 0.55%
-denser for HLLC. Across the full grid the mean absolute density difference
-between solvers rose from 0.02354 to 0.03072.
+## Density profiles
 
-In the original runs, the node setting the x-direction CFL maximum had
-less than 10% of its cell's mean density on 162 HLL and 205 HLLC steps.
-With the bound those counts were both zero. The smallest fractions were
-19.7% for HLL and 17.4% for HLLC. The maximum measured bound violation
-was below 1e-15 times the local mean. Mass and total energy stayed within
-9e-16 of their initial totals in relative terms. HLLC used HLL at 6,088
-of 82,083,840 face points (0.00742%), down from 0.00877%.
+All six profiles peak in the same radial bin, 0.28125 ≤ r < 0.296875.
+Compared with four neighbors, eight raised the annular peak by 1.82% for
+HLL and 2.18% for HLLC, recovering 53% and 55% of the respective drop
+from the original. The largest absolute change in the radial means was
+one bin inward, where density rose by 0.13534 for HLL and 0.19757 for
+HLLC. Density fell in the two bins immediately outside the peak.
+
+The largest relative change occurred farther inside the blast. In
+0.140625 ≤ r < 0.15625, HLL density fell from 0.04710 with four neighbors
+to 0.03219 with eight, 23.7% below the original 0.04221. HLLC fell from
+0.04521 to 0.03458, 21.2% below the original 0.04389. Over the full grid,
+the mean absolute departure from each solver's original density dropped
+from 0.02505 to 0.01346 for HLL and from 0.02870 to 0.01258 for HLLC.
+Agreement with an earlier run alone cannot establish accuracy.
+
+## Limiting and time steps
+
+The wider stencil reduced the fraction of cell visits with density
+rescaling from 5.86% to 2.78% for HLL and from 6.75% to 3.13% for HLLC.
+For the original runs the node setting the x-direction CFL maximum had
+less than 10% of its cell mean density on 162 HLL and 205 HLLC steps.
+Both stencils reduced these counts to zero. The minimum fractions fell
+from 19.7% to 13.9% for HLL and from 17.4% to 13.5% for HLLC when the
+diagonals were included. By $t=0.04$ the eight-neighbor runs had already
+saved 100 and 111 steps relative to the originals.
+
+HLLC fell back to HLL at 7,000 of 82,575,360 face points (0.00848%),
+compared with 0.00742% with four neighbors and 0.00877% originally.
+Across the bounded runs the largest measured violation of the density
+bounds was below 1e-15 times the local mean. Mass and total energy
+stayed within 9e-16 of their initial totals in relative terms.
 
 ## Method
 
-This is an isolated experiment on AstroTiger `09669ab` with Helmholtz
+This isolated experiment uses AstroTiger `09669ab` and Helmholtz
 `c5ada4f`. It retains the [original Sedov setup](../README.md#sedov),
 including the periodic 64 × 64 grid, total-degree P2 DG, SSPRK(3,3),
 componentwise minmod and the same adaptive CFL rule. Only the density
 polynomial gets an additional bound. Production runs are unchanged.
 
 The [limiter](density_limiter.hpp) extends the Barth–Jespersen construction
-reviewed in [Kuzmin, pp. 6–7](https://wwwold.mathematik.tu-dortmund.de/papers/Kuzmin2009.pdf#page=6)
-to all 16 Gauss–Lobatto points. Let $a,b$ be the smallest and largest
-density means among a cell and its four face neighbors at the same RK
-stage. Including the cell itself keeps its mean $m$ admissible even at
-a local extremum. For nodal minimum $l$ and maximum $h$, use
+reviewed in [Kuzmin, pp. 6–7](https://www.mathematik.tu-dortmund.de/papers/Kuzmin2009.pdf#page=6)
+to all 16 Gauss–Lobatto points. Kuzmin uses a separate neighborhood of
+cells meeting at each vertex. For the eight-neighbor trial we take the
+union of the four vertex neighborhoods and apply a single range to the cell.
+
+Let $a,b$ be the smallest and largest density means in a stencil at the
+same RK stage. The four-neighbor stencil includes the cell itself and
+its four face neighbors. The eight-neighbor stencil adds the four
+diagonals, with periodic wrapping on both axes. Including the central
+mean $m$ keeps it admissible at local extrema. Adding diagonals can
+only widen the allowed range or leave it unchanged for a fixed state.
+For nodal minimum $l$ and maximum $h$, use
 
 $$
 \theta=\min\left(1,\frac{m-a}{m-l},\frac{b-m}{h-m}\right).
@@ -68,18 +97,22 @@ listed in the parent benchmark, Python, NumPy and Matplotlib. Pass CMake
 arguments as needed, for example
 `-DFETCHCONTENT_SOURCE_DIR_HELMHOLTZ=/path/to/checkout` for an offline
 checkout of the pinned Helmholtz revision. The script builds in a new
-temporary directory and prints its path. It runs a [scalar reference
-check](check.cpp) on 4,096 synthetic cells, then runs both fluxes with
-and without the new bound, one HPX worker per run. The benchmark uses
-the parent comparison's measurement and exact-input cache patches.
+temporary directory and prints its path. It checks both stencils against
+an [independent scalar implementation](check.cpp) on 4,096 synthetic
+cells, then runs both fluxes for each of the three settings with one
+HPX worker per run. The benchmark uses the parent comparison's
+measurement and exact-input cache patches.
 
-For the recorded comparison, both bounded runs started from the original
-initial conditions and finished at $t=0.1$. The controls use the archived
-full runs and their verified CFL traces. Their final fields reproduce both
-original radial profiles exactly. The [analysis](compare.py) checks identical
+For this comparison, the two eight-neighbor simulations started from
+the original initial conditions. The other four cases use the archived
+final fields and step histories, including the verified CFL replays
+for the original runs. The [analysis](compare.py) checks identical
 initial conserved means, time continuity, flux counts, positive densities,
 mass and energy. The bound check uses the reconstructed nodes and allows
 a roundoff tolerance of 64 machine epsilons times the cell mean.
+
+In the CSVs, `control` means no additional bound, `bounded` means four
+face neighbors and `eight` means all eight neighbors.
 
 - [Profiles](results/profiles.csv) group cell centers about (0.5, 0.5) in
   annuli of width 1/64. The innermost bin contains the four central cells.

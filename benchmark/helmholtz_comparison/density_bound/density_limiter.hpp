@@ -17,6 +17,7 @@ namespace density_test {
 
 constexpr int width = 64;
 inline bool const enabled = std::getenv("SEDOV_CONTROL") == nullptr;
+inline bool const diagonals = std::getenv("SEDOV_DIAGONALS") != nullptr;
 inline std::size_t checked = 0, limited = 0, flattened = 0;
 inline double worst = 0;
 inline double peak = 0, ratio = 1;
@@ -83,12 +84,20 @@ void bound(auto &density, std::size_t first, std::array<V, 16> &nodes) {
     bool changed = false;
     for (int l = 0; l < lanes<V>(); ++l) {
         int const k = int(first) + l;
-        int const row = k - k % width;
+        int const x = k % width;
+        int const row = k - x;
+        int const left = (x + width - 1) % width;
+        int const right = (x + 1) % width;
+        int const below = (row + width * width - width) % (width * width);
+        int const above = (row + width) % (width * width);
         double const avg = mean[k];
-        auto const [a, b] = std::minmax({avg,
-            mean[(k + width * width - width) % (width * width)],
-            mean[(k + width) % (width * width)],
-            mean[row + (k + width - 1) % width], mean[row + (k + 1) % width]});
+        auto [a, b] = std::minmax({avg, mean[below + x], mean[above + x], mean[row + left], mean[row + right]});
+        if (diagonals) {
+            auto const [lo, hi] = std::minmax({mean[below + left], mean[below + right],
+                mean[above + left], mean[above + right]});
+            a = std::min(a, lo);
+            b = std::max(b, hi);
+        }
         lower[l] = a;
         upper[l] = b;
         double theta = 1;
