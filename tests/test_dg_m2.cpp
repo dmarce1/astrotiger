@@ -43,6 +43,22 @@ TEST(DgM2, ThreeDimensionalFluxMatchesFullTensorOnEveryAxis) {
     }
 }
 
+TEST(DgM2, LongTransportStepRespectsTheReducedTimeCflLimit) {
+    Grid<4, 1> grid;
+    grid.initialize([](auto const& x) {
+        double const e = int(4 * x[0]) % 2 ? .875 : 1.125;
+        return M2State<double, 1>({e, e, 0, 0, e});
+    });
+    auto const initial = grid.state()[0][0];
+    // At c_hat = 1/4, two units of time translate this beam by two cells.
+    // A single Courant-2 update amplifies the alternating profile.
+    problems::Scattering<1, 1, true>{}.advance(grid, 2, 0, 0, 4);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_DOUBLE_EQ(grid.state()[0][0][i], initial[i]);
+        EXPECT_DOUBLE_EQ(grid.state()[1][0][i], initial[i]);
+    }
+}
+
 TEST(DgM2, PiecewiseConstantsAgreeWithFiniteVolumeForOpposingBeams) {
     constexpr int width = 8;
     constexpr double dx = 1.0 / width, ratio = 2, dt = dx, chi = 1;

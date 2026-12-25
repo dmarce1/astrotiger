@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -43,8 +44,8 @@ struct Scattering {
         double const reducedDt = dt / clight_rsla;
         double elapsed = 0;
         while (elapsed < reducedDt) {
-            grid.beginStep();
-            elapsed += grid.advanceRadiation(elapsed, reducedDt - elapsed,
+            double const stepLimit = std::min(reducedDt - elapsed, grid.beginStep());
+            elapsed += grid.advanceRadiation(elapsed, stepLimit,
                 [&](double step) { update(grid, step, chi, faceDepth); });
         }
     }

@@ -76,6 +76,15 @@ TEST(M3Exchange, AllSixteenRatesMatchTheGrayDirectionalCollisionOperator) {
     }
 }
 
+TEST(M3Exchange, StiffStageDampsSmallOffDiagonalMoments) {
+    constexpr double p = 1. / 1024, skew = 0x1p-51, chi = 0x1p27;
+    M3 const u{3 * p, 0, 0, 0, p, 0, 0, p, 0, 0, 0, 0, 0, skew};
+    Gas const gas{0, 0, 0, heat};
+    auto const rate = radiation::m3StageRate(
+        u, gas, 1, 1, {0, chi, chi}, gammaGas, 1, 1, false);
+    EXPECT_NEAR(rate[13] / skew, -chi / (1 + chi), 1e-14);
+}
+
 TEST(M3Exchange, BackwardEulerMatchesStageRatesAndConservesWeightedTotals) {
     constexpr Opacities op{2, 5, 3};
     constexpr double dt = 0.25;

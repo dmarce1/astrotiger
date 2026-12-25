@@ -299,7 +299,7 @@ FourthMoment gray::fitM3(M3 const& u, bool interior, double roundoff) {
     } else {
         double const zz = 1 - target[4] - target[7];
         if (!(zz > sqr(gray::Rule::nodes[gray::n / 2]) && zz < sqr(gray::Rule::nodes.back()))) {
-            throw std::domain_error("Unresolved M3 pressure on the polar grid");
+            throw UnresolvedPolarPressure("Unresolved M3 pressure on the polar grid");
         }
         result = invert(target);
     }
