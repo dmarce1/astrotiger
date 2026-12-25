@@ -52,6 +52,9 @@ centers and average the two mirrored widths.
 
 ## Sedov
 
+[The density-bound experiment](density_bound/README.md) compares these
+controls with a multidimensional limiter at all 16 Lobatto points.
+
 | Flux | Radius bin of peak mean density | Peak mean density | Peak cell density |
 | --- | --- | ---: | ---: |
 | HLL | 0.281250–0.296875 | 3.19102 | 3.31331 |
