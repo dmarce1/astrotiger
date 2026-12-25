@@ -580,9 +580,10 @@ for the normal bounds. The normal transition band comes from the
 [61³ sphere replays](benchmark/bow_shock_61.md). It is an empirical choice.
 The optional 2D HLLC-ADC path retains its component-selective weighting.
 Its widened variant blends the ADC fluxes with and without the enlarged
-acoustic bounds. The [four-mesh P1 DG comparison](benchmark/bow_shock_continuous.md)
-tracks the symmetry error and shock width with the continuous transition,
-the previous cutoff and original HLLC.
+acoustic bounds. The [four-mesh P1 DG comparison](benchmark/bow_shock_acoustic.md)
+tracks symmetry and shock width with and without the acoustic compression
+threshold and with original HLLC. The [earlier pressure-switch comparison](benchmark/bow_shock_continuous.md)
+also follows the 61³ case through 32 flow times.
 
 `Subgrid.HllcDampsPerturbationsAlongStrongShocks` evolves a stationary
 Mach 7 or 20 shock with a density perturbation of ±10⁻⁷ in alternating
