@@ -269,95 +269,122 @@ public:
                 jump2 += sqr(irhoR * uR[d] - irhoL * uL[d]);
             }
             T const aRoe = sqrt(wL * a2L + wR * a2R + kHalf * kGammaMinusOne * wL * wR * jump2);
-            T sL = min(vL - aL, vRoe - aRoe);
-            T sR = max(vR + aR, vRoe + aRoe);
             constexpr bool widen = std::is_same_v<Mask, AdcWeight<T, true>>;
             constexpr bool adc = widen || std::is_same_v<Mask, AdcWeight<T>>;
-            decltype(vL > vR) shock(false);
-            if constexpr (adc) {
-                static_assert(dimensions == 2);
-            } else {
-                shock = decltype(shock)(transverseShock);
-            }
-            if constexpr (dimensions > 1 && (!adc || widen)) {
-                // A stationary shock can have a vanishing Roe wave speed.
-                // Include both acoustic cones across the compression itself.
-                auto const normal = strongPressureJump(pL, pR) && strongCompression(vL, vR, aL, aR);
-                where(normal, sL) = min(sL, vR - aR);
-                where(normal, sR) = max(sR, vL + aL);
-                if constexpr (!adc) {
-                    shock = shock || normal;
+            constexpr bool normalControl = dimensions > 1 && (!adc || widen);
+            using Flag = decltype(vL > vR);
+            auto const solve = [&](Flag normal, EulerState& result) {
+                T sL = min(vL - aL, vRoe - aRoe);
+                T sR = max(vR + aR, vRoe + aRoe);
+                Flag shock(false);
+                if constexpr (adc) {
+                    static_assert(dimensions == 2);
+                } else {
+                    shock = Flag(transverseShock);
                 }
-            }
-
-            T const qL = uL.getDensity() * (sL - vL);
-            T const qR = uR.getDensity() * (sR - vR);
-            auto const inside = sL < kZero && sR > kZero;
-            auto const contact = inside && !shock && qL < kZero && qR > kZero;
-            T den = qL - qR;
-            where(!contact, den) = kOne;
-            T sStar = (pR - pL + qL * vL - qR * vR) / den;
-            where(!contact, sStar) = kZero;
-            // Both jump relations give the same pressure. Use the side on which
-            // rounding the contact speed produces the smaller pressure error.
-            // Averaging can bury the dilute pressure in a dense-side cancellation.
-            T pLR = pL + qL * (sStar - vL);
-            where(-qL > qR, pLR) = pR + qR * (sStar - vR);
-            auto const useStar =
-                contact && sL < sStar && sStar < sR && pLR > kZero && isfinite(pLR);
-            auto const useRight = sR <= kZero || signbit(sStar);
-            T sK = sL;
-            where(useRight, sK) = sR;
-            T denominator = sK - sStar;
-            where(!useStar, denominator) = kOne;
-            // Normalize the speeds before multiplying by energy or pressure.
-            T iden = kOne / denominator;
-            where(!useStar, iden) = kZero;
-            T const waveWeight = sK * iden;
-            T const fluxWeight = sStar * iden;
-            T const stateWeight = sStar * waveWeight;
-            T const pressureFlux = waveWeight * pLR;
-            for (int fi = 0; fi < kFields; fi++) {
-                T uK = uL[fi];
-                where(useRight, uK) = uR[fi];
-                F[fi] = fL[fi];
-                where(useRight, F[fi]) = fR[fi];
-                T star = stateWeight * uK - fluxWeight * F[fi];
-                if (fi == dim) {
-                    star += pressureFlux;
-                } else if (fi == dimensions + 1) {
-                    star += sStar * pressureFlux;
+                if constexpr (normalControl) {
+                    // A stationary shock can have a vanishing Roe wave speed.
+                    // Include both acoustic cones across the compression itself.
+                    where(normal, sL) = min(sL, vR - aR);
+                    where(normal, sR) = max(sR, vL + aL);
+                    if constexpr (!adc) {
+                        shock = shock || normal;
+                    }
                 }
-                where(useStar, F[fi]) = star;
-            }
 
-            // Reuse the outer bounds for both shock stabilization and invalid stars.
-            auto const fallback = inside && !useStar;
-            auto twoWave = fallback;
-            if constexpr (adc) {
-                twoWave = twoWave || (useStar && transverseShock.omega < kOne);
-            }
-            if (std::experimental::any_of(twoWave)) {
-                T lower(kZero), upper(kOne);
-                where(twoWave, lower) = sL;
-                where(twoWave, upper) = sR;
-                T const invWidth = kOne / (upper - lower);
-                T const leftWeight = upper * invWidth;
-                T const rightWeight = -lower * invWidth;
-                T const jumpWeight = lower * leftWeight;
-                for (int fi = 0; fi < kFields; ++fi) {
-                    T const hlle = leftWeight * fL[fi] + rightWeight * fR[fi] +
-                        jumpWeight * (uR[fi] - uL[fi]);
-                    where(fallback, F[fi]) = hlle;
-                    if constexpr (adc) {
-                        // For a y face the controlled entries are rho*v and
-                        // rho*u*v (the x momentum carried through that face).
-                        if (fi == dimensions || fi == 1 - dim) {
-                            where(twoWave && useStar, F[fi]) =
-                                hlle + transverseShock.omega * (F[fi] - hlle);
+                T const qL = uL.getDensity() * (sL - vL);
+                T const qR = uR.getDensity() * (sR - vR);
+                auto const inside = sL < kZero && sR > kZero;
+                auto const contact = inside && !shock && qL < kZero && qR > kZero;
+                T den = qL - qR;
+                where(!contact, den) = kOne;
+                T sStar = (pR - pL + qL * vL - qR * vR) / den;
+                where(!contact, sStar) = kZero;
+                // Both jump relations give the same pressure. Use the side on which
+                // rounding the contact speed produces the smaller pressure error.
+                // Averaging can bury the dilute pressure in a dense-side cancellation.
+                T pLR = pL + qL * (sStar - vL);
+                where(-qL > qR, pLR) = pR + qR * (sStar - vR);
+                auto const useStar =
+                    contact && sL < sStar && sStar < sR && pLR > kZero && isfinite(pLR);
+                auto const useRight = sR <= kZero || signbit(sStar);
+                T sK = sL;
+                where(useRight, sK) = sR;
+                T denominator = sK - sStar;
+                where(!useStar, denominator) = kOne;
+                // Normalize the speeds before multiplying by energy or pressure.
+                T iden = kOne / denominator;
+                where(!useStar, iden) = kZero;
+                T const waveWeight = sK * iden;
+                T const fluxWeight = sStar * iden;
+                T const stateWeight = sStar * waveWeight;
+                T const pressureFlux = waveWeight * pLR;
+                for (int fi = 0; fi < kFields; fi++) {
+                    T uK = uL[fi];
+                    where(useRight, uK) = uR[fi];
+                    result[fi] = fL[fi];
+                    where(useRight, result[fi]) = fR[fi];
+                    T star = stateWeight * uK - fluxWeight * result[fi];
+                    if (fi == dim) {
+                        star += pressureFlux;
+                    } else if (fi == dimensions + 1) {
+                        star += sStar * pressureFlux;
+                    }
+                    where(useStar, result[fi]) = star;
+                }
+
+                // Reuse the outer bounds for both shock stabilization and invalid stars.
+                auto const fallback = inside && !useStar;
+                auto twoWave = fallback;
+                if constexpr (adc) {
+                    twoWave = twoWave || (useStar && transverseShock.omega < kOne);
+                }
+                if (std::experimental::any_of(twoWave)) {
+                    T lower(kZero), upper(kOne);
+                    where(twoWave, lower) = sL;
+                    where(twoWave, upper) = sR;
+                    T const invWidth = kOne / (upper - lower);
+                    T const leftWeight = upper * invWidth;
+                    T const rightWeight = -lower * invWidth;
+                    T const jumpWeight = lower * leftWeight;
+                    for (int fi = 0; fi < kFields; ++fi) {
+                        T const hlle = leftWeight * fL[fi] + rightWeight * fR[fi] +
+                            jumpWeight * (uR[fi] - uL[fi]);
+                        where(fallback, result[fi]) = hlle;
+                        if constexpr (adc) {
+                            // For a y face the controlled entries are rho*v and
+                            // rho*u*v (the x momentum carried through that face).
+                            if (fi == dimensions || fi == 1 - dim) {
+                                where(twoWave && useStar, result[fi]) =
+                                    hlle + transverseShock.omega * (result[fi] - hlle);
+                            }
                         }
                     }
                 }
+            };
+
+            if constexpr (normalControl) {
+                // Blend the complete normal-off and normal-on fluxes around Q = 2.
+                // Test reciprocal bounds first so extreme pressure ratios never overflow.
+                constexpr EleType halfWidth = EleType(0.02);
+                T const low = min(pL, pR), high = max(pL, pR);
+                auto const compress = strongCompression(vL, vR, aL, aR);
+                auto const full = compress && low <= high * (kOne / (kTwo + halfWidth));
+                solve(full, F);
+                auto const blend = compress && !full && low < high * (kOne / (kTwo - halfWidth));
+                if (std::experimental::any_of(blend)) {
+                    T numerator(kTwo), denominator(kOne);
+                    where(blend, numerator) = high;
+                    where(blend, denominator) = low;
+                    T const t = kHalf + (numerator / denominator - kTwo) / (kTwo * halfWidth);
+                    T const weight = max(T(kZero), min(T(kOne), t));
+                    EulerState controlled;
+                    solve(full || blend, controlled);
+                    for (int fi = 0; fi < kFields; ++fi)
+                        where(blend, F[fi]) = F[fi] + weight * (controlled[fi] - F[fi]);
+                }
+            } else {
+                solve(Flag(false), F);
             }
         }
         return F;

@@ -147,7 +147,8 @@ tables above use the original binary pressure-ratio test throughout.
 
 ## Reproduction on MrCharlie
 
-Use GCC 13, C++23 and double-precision FFTW from the project root.
+For the tables above, use the binary pressure switch at `b421884`.
+Run from that revision’s project root with GCC 13, C++23 and double-precision FFTW.
 The bow driver also accepts the older detector API when compiled against
 its archived headers. Use `-DORIGINAL_HLLC` for `0927edc`.
 

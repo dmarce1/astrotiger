@@ -537,44 +537,52 @@ physical input states and the DG positivity limiter still applies.
 
 ### Carbuncle control
 
-For multidimensional Euler HLLC, require both
-`max(pL,pR) > 2 min(pL,pR)` and `uL - uR > 0.06 max(aL,aR)` along the
-direction being checked. Here `a` is the local sound speed using the same
-dual-energy pressure as the flux. The acoustic scale keeps roundoff in
-equal normal velocities from triggering the switch across steep pressure
-gradients in rigid rotation. It only controls shock diffusion. The gas and
-its perturbations continue to evolve at every amplitude.
+For multidimensional Euler HLLC, the **normal** and **transverse** tests
+both require `uL - uR > 0.06 max(aL,aR)` along the direction being checked.
+Here `a` is the local sound speed computed with the same dual-energy pressure
+as the flux. Write `Q = max(pL,pR)/min(pL,pR)`. The acoustic threshold keeps
+roundoff in equal normal velocities from triggering shock diffusion across
+steep pressure gradients in rigid rotation. The gas and its perturbations
+continue to evolve at every amplitude.
 
 The [rotating-star and shock comparisons](benchmark/nodal_hllc_balance.md)
-give the rationale and limits of these thresholds.
+give the rationale and limits of the acoustic threshold.
 
-* Across a strong compression in the **face states**, widen the Einfeldt
-  bounds to include `uR - aR` on the left and `uL + aL` on the right.
-  Use the two-wave flux between these bounds. This adds diffusion across a
-  stationary grid-aligned shock where a Roe speed can vanish.
+* For each compressive pair of **face states**, retain the usual flux up to
+  `Q = 1.98`. At `Q >= 2.02`, widen the Einfeldt bounds to include `uR - aR`
+  on the left and `uL + aL` on the right. Use the two-wave flux between
+  these bounds. This adds diffusion across a stationary grid-aligned shock
+  where a Roe speed can vanish.
+* Between these ratios, linearly blend the two complete numerical fluxes
+  with weight `(Q - 1.98)/0.04` on the widened flux. The same weight applies
+  to every component, including the entropy tracer. Each lane keeps its
+  own transverse flag for both evaluations. Only SIMD packs or scalar
+  faces in the transition band need a second flux evaluation.
 * Along the shock front, even a pressure-balanced interface can carry
   growing density and shear errors. Check the four transverse neighbor
-  pairs touching the face in 2D, or eight in 3D. If any pair of **element
-  means** has a strong compression, use HLLE on that face too. A pure
+  pairs touching the face in 2D, or eight in 3D. If any compressive pair of
+  **element means** has `Q > 2`, use HLLE on that face too. A pure
   transverse trigger keeps the original Einfeldt bounds.
 
 The modal and SIMD nodal solvers use one shared decision per element face
 for the transverse test. They rebuild the flags at each Runge–Kutta stage
-or once per ADER step. The normal test uses each Riemann pair separately.
+or once per ADER step. The normal weight uses each Riemann pair separately.
 When the nodal solver uses HLLC inside an element, the low-order predictor
 and flux correction both use that element's transverse flags for internal
 faces. A standalone Riemann call without a transverse mask only checks
-for normal compression.
-The switch applies to every flux component, including the entropy tracer.
-The 1D solver is unchanged, so a strong shock extruded into 2D or 3D can
-be broader than its 1D counterpart. Away from shocks HLLC still resolves
-stationary contacts and shear.
+for normal compression. The 1D solver is unchanged. Away from shocks HLLC
+still resolves stationary contacts and shear.
 
 This hybrid draws on [Kim et al.](https://www.sciencedirect.com/science/article/abs/pii/S0021999109003842)
 for switching the transverse flux, [Simon and Mandal, Fig. 12 and Eqs. 49–50](https://arxiv.org/pdf/1803.04954#page=21)
 for the pressure stencil and [work on signal speeds and shock structure](https://www.sciencedirect.com/science/article/pii/S0021999120304022)
-for the normal bounds. It uses a binary switch instead of the continuous,
-component-selective HLLC-ADC weighting.
+for the normal bounds. The normal transition band comes from the
+[61³ sphere replays](benchmark/bow_shock_61.md). It is an empirical choice.
+The optional 2D HLLC-ADC path retains its component-selective weighting.
+Its widened variant blends the ADC fluxes with and without the enlarged
+acoustic bounds. The [four-mesh P1 DG comparison](benchmark/bow_shock_continuous.md)
+tracks the symmetry error and shock width with the continuous transition,
+the previous cutoff and original HLLC.
 
 `Subgrid.HllcDampsPerturbationsAlongStrongShocks` evolves a stationary
 Mach 7 or 20 shock with a density perturbation of ±10⁻⁷ in alternating
