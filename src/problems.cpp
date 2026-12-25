@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <numbers>
 #include <stdexcept>
 #include <string>
 
@@ -51,6 +52,9 @@ namespace {
         {"rayleigh_taylor", 5, kHydro, runHydro, "Rayleigh-Taylor instability in uniform gravity"},
         {"kelvin_helmholtz", 1.5, kHydro, runHydro, "Kelvin-Helmholtz shear layers", true},
         {"gresho", 3, kHydro, runHydro, "stationary Gresho vortex", true},
+        {"brio_wu", 0.08, kBrioWu, runMHD, "ideal MHD shock tube with outflow boundaries"},
+        {"alfven_wave", 1 / std::numbers::sqrt2, kAlfven, runMHD, "oblique circular Alfven wave"},
+        {"orszag_tang", 0.5, kOrszagTang, runMHD, "periodic Orszag-Tang MHD vortex"},
         {"radiation_front", 0.15, kSlab, runFront, "periodic M1 streaming front"},
         {"marshak", 1, kSlab, runMarshak, "boundary-driven M1 radiation and stationary material"},
         {"gaussian_pulse", 0.2, kPulse, runGaussian, "P1 scattering with exact telegraph solution"},
@@ -137,12 +141,14 @@ void run(Options const& options) {
                 std::to_string(p.mesh.width) + " and grid.order=" +
                 (m2 ? "1-4" : std::to_string(p.mesh.order)));
         }
-        if (p.solve != runHydro && !request.restart.empty()) {
+        bool const snapshots = p.solve == runHydro || p.solve == runMHD;
+        if (!snapshots && !request.restart.empty()) {
             throw std::invalid_argument(
-                "--checkpoint.restart is supported for hydro problems only");
+                "--checkpoint.restart is supported for hydro and MHD problems only");
         }
-        if (p.solve != runHydro && request.outputEvery) {
-            throw std::invalid_argument("--output.interval is supported for hydro snapshots only");
+        if (!snapshots && request.outputEvery) {
+            throw std::invalid_argument(
+                "--output.interval is supported for hydro and MHD snapshots only");
         }
         std::printf("problem=%s final_time=%.12g width=%d order=%d\n", p.name, request.finalTime,
             request.width, request.order);

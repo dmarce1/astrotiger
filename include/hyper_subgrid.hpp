@@ -60,7 +60,10 @@ struct HyperSubgrid {
 
 private:
     static constexpr bool kSRHD = requires { requires State<Type>::kSRHD; };
+    static constexpr bool kMHD = requires { requires State<Type>::kMHD; };
+    static constexpr bool kComponentBasis = requires { typename State<Type>::ComponentBasis; };
     static constexpr bool kM2 = requires { requires State<Type>::kM2; };
+    static constexpr bool kSource = requires(Domain d) { d.work; };
     static constexpr bool kPhysical = !std::is_same_v<Domain, PeriodicDomain>;
     static constexpr bool kM1 = requires { requires State<Type>::kM1; };
     static constexpr bool kShockControl = kDimensionCount > 1 &&
@@ -90,6 +93,7 @@ private:
     struct InvalidMean : std::runtime_error {
         InvalidMean()
           : std::runtime_error(kSRHD ? "Inadmissible SRHD cell average" :
+                               kMHD ? "Inadmissible MHD cell average" :
                                kM2 ? "Unrealizable M2 cell average" :
                                kM1 ? "Unrealizable M1 cell average" :
                                     "Hydro requires positive cell averages of density, energy and tau") {}
@@ -147,6 +151,8 @@ private:
         return grid;
     }
 
+    struct NoCleaning {};
+    [[no_unique_address]] std::conditional_t<kMHD, Type, NoCleaning> cleaningSpeed_{};
     Type cellWidth_;      // Physical width of one cell.
     Subgrid np1State_;    // Current stage or completed step.
     Subgrid nState_;      // Cell modes at the beginning of the step.
@@ -262,6 +268,9 @@ public:
             });
         }
         enforceRealizability();
+        if constexpr (kMHD) {
+            cleaningSpeed_ = kZero;
+        }
     }
     void output(std::string const& base, int cycle, double time, bool restart = false) const {
         visualization::writeSilo<dimensionCount, interiorWidth>(
@@ -280,6 +289,9 @@ public:
             checkMeans(nState_);
         }
         np1State_.swap(nState_);
+        if constexpr (kMHD) {
+            cleaningSpeed_ = kZero;
+        }
         return step;
     }
     // Public requests for m modes always return the first m volume modes.
@@ -321,11 +333,9 @@ private:
         };
     }
 
-public:
-    Type beginStep() {
+    Type estimateTimeStep() {
         using std::abs;
         using std::max;
-        nState_ = np1State_;
         if constexpr (kM2) {
             // All directions use the unit light-speed bound.
             return cellWidth_ * kButcherTable.cfl() / Type((2 * kModeCount - 1) * kDimensionCount);
@@ -346,6 +356,8 @@ public:
                 };
                 if constexpr (kSRHD) {
                     accumulate(state.primitive());
+                } else if constexpr (kMHD) {
+                    accumulate(state.getPressure());
                 } else {
                     accumulate();
                 }
@@ -359,11 +371,25 @@ public:
                 }
             }
         });
+        if constexpr (kMHD) {
+            // One GLM speed throughout the step, including all RK retries.
+            // The two cleaning waves travel in every coordinate direction.
+            cleaningSpeed_ = *std::max_element(maximum.begin(), maximum.end());
+            // Budget for the explicit relaxation as well as transport. With
+            // just the transport CFL a grid-scale psi oscillation can grow.
+            Type const rate = Type((2 * kModeCount - 1) * kDimensionCount) + State<Type>::kDamping;
+            return cellWidth_ * kButcherTable.cfl() / (rate * cleaningSpeed_);
+        }
         Type sum = kZero;
         for (Type const speed : maximum) {
             sum += speed;
         }
         return cellWidth_ * kButcherTable.cfl() / (Type(2 * kModeCount - 1) * sum);
+    }
+public:
+    Type beginStep() {
+        nState_ = np1State_;
+        return estimateTimeStep();
     }
     Subgrid const& state() const {
         return np1State_;
@@ -400,6 +426,9 @@ public:
             synchronizeTau<useLimiter>(stageStates_.back());
         }
         enforceRealizability();
+        if constexpr (kMHD) {
+            cleaningSpeed_ = kZero;
+        }
         return np1State_;
     }
     void applyLimiter() {
@@ -434,6 +463,7 @@ public:
     }
 
     // Stage zero rebuilds the state from the snapshot saved by beginStep().
+    template <bool useLimiter = true>
     Type advanceHydro(Type time, Type finalTime) {
         Type dt = std::min(beginStep(), finalTime - time);
         while (time + dt > time) {
@@ -441,19 +471,19 @@ public:
             Type work = kZero;
             try {
                 for (; stage < kRkStageCount; ++stage) {
-                    if constexpr (kPhysical) {
+                    if constexpr (kSource) {
                         domain.time = time + kButcherTable.c(stage) * dt;
                     }
-                    auto& increment = subStep(dt, stage);
-                    if constexpr (kPhysical) {
+                    auto& increment = subStep<useLimiter>(dt, stage);
+                    if constexpr (kSource) {
                         work += kButcherTable.b(stage) * domain.addSource(increment, np1State_, dt);
                     }
                 }
-                if constexpr (kPhysical) {
+                if constexpr (kSource) {
                     domain.time = time + dt;
                 }
-                endStep();
-                if constexpr (kPhysical) {
+                endStep<useLimiter>();
+                if constexpr (kSource) {
                     domain.work += work;
                 }
                 return dt;
@@ -534,7 +564,7 @@ private:
                     PressureLimiter::checkMean(mean);
                 }
             });
-        } else if constexpr (kM1 || kM2 || kSRHD) {
+        } else if constexpr (kM1 || kComponentBasis) {
             forEachSimd<Type>(kInterior, [&]<typename V>(auto const& point) {
                 checkedMean<V>(grid, kInterior.flatten(point));
             });
@@ -556,7 +586,7 @@ private:
     static void enforceRealizability(Subgrid &grid) {
         if constexpr (kM1) {
             limitRadiation(grid);
-        } else if constexpr (kSRHD || kM2) {
+        } else if constexpr (kComponentBasis) {
             limitAdmissibleModes(grid);
         }
     }
@@ -710,7 +740,7 @@ private:
 
     void limit(Subgrid& alpha) {
         // Componentwise limiters check means afterwards in limitAdmissibleModes.
-        if constexpr (!kSRHD && !kM2) {
+        if constexpr (!kComponentBasis) {
             checkMeans(np1State_);
         }
         if constexpr (kModeVolume > 1) {
@@ -767,7 +797,7 @@ private:
         using std::max;
         using std::experimental::where;
         auto const system = [&] {
-            if constexpr (kSRHD || kM2) {
+            if constexpr (kComponentBasis) {
                 return typename State<V>::ComponentBasis{};
             } else {
                 State<V> mean;
@@ -837,10 +867,12 @@ private:
     }
 
     template <typename V>
-    static void projectInterface(FaceValues<V>& left, FaceValues<V> const& right, int dim,
-        ShockControl const &shocks, size_t leftCell, auto const&... faceData) {
+    void projectInterface(FaceValues<V>& left, FaceValues<V> const& right, int dim,
+        ShockControl const &shocks, size_t leftCell, auto const&... faceData) const {
         if constexpr (kShockControl) {
             projectFlux(left, right, dim, shocks.template face<V>(leftCell, dim));
+        } else if constexpr (kMHD) {
+            projectFlux(left, right, dim, cleaningSpeed_);
         } else {
             projectFlux(left, right, dim, faceData...);
         }
@@ -875,21 +907,29 @@ private:
     // Project the prescribed or reflected flux with the interior face rule.
     // Each physical face has its own flux, even on the same grid row.
     void projectBoundary(FaceValues<Type>& face, size_t cell, int dim, int side) const {
-        static_assert(kDimensionCount == 2);
+        static_assert(kDimensionCount == 1 || kDimensionCount == 2);
         for (int q = 0; q < kNodeSurface; ++q) {
-            Type const xi = kModeCount == 1 ? kZero :
-                getQuadraturePoint<Type, 1, kModeCount, kSolverQuadrature>(q)[0];
-            std::array<Type, 2> x;
-            x[dim] = position_[dim][cell] + side * kHalf * cellWidth_;
-            x[1 - dim] = position_[1 - dim][cell] + xi * kHalf * cellWidth_;
-            auto const flux = domain.flux(nodeState(face, q), x, dim, side);
+            auto const flux = [&] {
+                auto const inside = nodeState(face, q);
+                if constexpr (kDimensionCount == 1) {
+                    return domain.flux(inside, cleaningSpeed_);
+                } else {
+                    Type const xi = kModeCount == 1 ? kZero :
+                        getQuadraturePoint<Type, 1, kModeCount, kSolverQuadrature>(q)[0];
+                    std::array<Type, 2> x;
+                    x[dim] = position_[dim][cell] + side * kHalf * cellWidth_;
+                    x[1 - dim] = position_[1 - dim][cell] + xi * kHalf * cellWidth_;
+                    return domain.flux(inside, x, dim, side);
+                }
+            }();
             for (int f = 0; f < kFieldCount; ++f) {
                 face[f][q] = flux[f];
             }
         }
         if constexpr (kModeCount > 1) {
             for (auto& field : face) {
-                dgAnalyzeInPlace<Type, 1, kModeCount, kSolverQuadrature, degree>(field);
+                dgAnalyzeInPlace<Type, kDimensionCount - 1, kModeCount, kSolverQuadrature, degree>(
+                    field);
             }
         }
     }
@@ -906,8 +946,8 @@ private:
     }
 
     template <typename V>
-    static void volumeTerms(Type scale, Subgrid& stage, size_t i, bool accumulate,
-        std::array<std::array<V, kNodeVolume>, kFieldCount> const& nodes, auto const& closures) {
+    void volumeTerms(Type scale, Subgrid& stage, size_t i, bool accumulate,
+        std::array<std::array<V, kNodeVolume>, kFieldCount> const& nodes, auto const& closures) const {
         std::array<std::array<V, kModeVolume>, kFieldCount> increment{};
         if (accumulate) {
             for (int field = 0; field < kFieldCount; ++field) {
@@ -932,6 +972,8 @@ private:
                             return state.flux(dim, pressure[node]);
                         } else if constexpr (kM2) {
                             return state.flux(dim, closures[node]);
+                        } else if constexpr (kMHD) {
+                            return state.flux(dim, cleaningSpeed_);
                         } else {
                             return state.flux(dim);
                         }
@@ -947,6 +989,15 @@ private:
                         increment[field][ModeTable::pairs[dim][low].high] += scale * delta[low];
                     }
                 }
+            }
+        }
+        if constexpr (kMHD) {
+            // Linear GLM relaxation acts diagonally on the modes. Incorporate
+            // it in each stage so rejected steps also roll back the damping.
+            constexpr int psi = State<Type>::kPsi;
+            Type const damping = kHalf * scale * cleaningSpeed_ * State<Type>::kDamping;
+            for (int m = 0; m < kModeVolume; ++m) {
+                increment[psi][m] -= damping * cell_simd::load<V>(np1State_[psi][m], i);
             }
         }
         for (int field = 0; field < kFieldCount; ++field) {
@@ -1013,7 +1064,7 @@ private:
     }
 
     template <typename V>
-    static void addInterface(Type scale, Subgrid& stage, int dim, size_t leftCell, size_t rightCell,
+    void addInterface(Type scale, Subgrid& stage, int dim, size_t leftCell, size_t rightCell,
         FaceValues<V>& left, FaceValues<V> const& right,
         ShockControl const &shocks, auto const&... faceData) {
         projectInterface(left, right, dim, shocks, leftCell, faceData...);
@@ -1036,6 +1087,12 @@ private:
 public:
     void computeTimeDerivative(
         Type timeStepSize, Subgrid& stage, bool accumulate = true, auto const&... faceData) {
+        if constexpr (kMHD) {
+            // Direct residual evaluations can bypass beginStep().
+            if (cleaningSpeed_ == kZero) {
+                estimateTimeStep();
+            }
+        }
         Type const scale = kTwo * timeStepSize / cellWidth_;
         constexpr auto kStrides = kInterior.strides();
         ShockControl shocks;
@@ -1123,7 +1180,7 @@ public:
                 }
             });
         });
-        if constexpr (kPhysical) {
+        if constexpr (kPhysical && kDimensionCount == 2) {
             // In 2D the first and last x traces are still in the two strips.
             if (domain.physical(0)) {
                 for (int side : {-1, +1}) {

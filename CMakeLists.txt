@@ -67,6 +67,7 @@ set(astrotiger_src
   src/main.cpp
   src/problems.cpp
   src/hydro_run.cpp
+  src/mhd_run.cpp
   src/gravity_run.cpp
   src/radiation_run.cpp
   src/m2_closure.cpp
@@ -100,6 +101,8 @@ set(astrotiger_header
    include/hyper_subgrid.hpp
    include/indent.hpp
    include/matrix.hpp
+   include/mhd_problems.hpp
+   include/mhd_state.hpp
    include/octogrid.hpp
    include/opacities.hpp
    include/options.hpp
@@ -308,6 +311,16 @@ if(BUILD_TESTING)
   problem_test(Noh --run.problem=noh --run.mode=newtonian --run.finalTime=0.02)
   problem_test(RayleighTaylor --run.problem=rayleigh-taylor --run.finalTime=0.01)
   problem_test(NohLate --run.problem=noh --run.finalTime=1.51)
+  problem_test(MhdBrioWu --run.problem=brio-wu)
+  set_tests_properties(Problems.MhdBrioWu PROPERTIES PASS_REGULAR_EXPRESSION "mode=mhd hydro[.]gamma=2 ")
+  problem_test(MhdAlfven --run.problem=alfven_wave)
+  problem_test(MhdVortex --run.problem=orszag_tang --run.finalTime=0.005)
+  problem_test(MhdInvalidGamma --run.problem=brio_wu --hydro.gamma=1)
+  problem_test(MhdInvalidMode --run.problem=alfven_wave --run.mode=srhd)
+  set_tests_properties(Problems.MhdInvalidGamma Problems.MhdInvalidMode PROPERTIES WILL_FAIL TRUE)
+  add_test(NAME Problems.MhdRestart COMMAND ${CMAKE_COMMAND}
+    -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_mhd.cmake)
+  set_tests_properties(Problems.MhdRestart PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   problem_test(SrhdNoh --run.problem=noh --run.mode=srhd)
   problem_test(SrhdRayleighTaylor --run.problem=rayleigh_taylor --run.mode=srhd)
   set_tests_properties(Problems.NohLate Problems.SrhdNoh Problems.SrhdRayleighTaylor
@@ -437,7 +450,9 @@ if(BUILD_TESTING)
     set_tests_properties(Mms.FirstOrderCoupledRefinement Mms.SecondOrderRefinement
       PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   endif()
-  foreach(target dg_tests astrotiger_tests)
+  add_executable(mhd_tests tests/test_mhd.cpp)
+  target_link_libraries(mhd_tests PRIVATE HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
+  foreach(target dg_tests astrotiger_tests mhd_tests)
     target_link_libraries(${target} PRIVATE dg_transforms GTest::gtest_main)
     target_compile_options(${target} PRIVATE
       $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)

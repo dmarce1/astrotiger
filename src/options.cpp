@@ -53,7 +53,8 @@ bool processOptions(int argc, char* argv[]) {
 
     po::options_description physics("Physics");
     physics.add_options()    //
-        ("hydro.gamma", withDefault(opts.hydro.gamma), "SRHD gas adiabatic index (1 < gamma <= 2)")
+        ("hydro.gamma", withDefault(opts.hydro.gamma),
+            "gas adiabatic index, SRHD (1 < gamma <= 2) or MHD (gamma > 1, Brio-Wu default 2)")
         ("hydro.srhdSolver", po::value<std::string>(),
             "SRHD Riemann solver, hllc (default) or hll")
         ("hydro.dualEnergy.pressureSwitch", withDefault(opts.hydro.dualEnergy.pressureSwitch),
@@ -69,10 +70,11 @@ bool processOptions(int argc, char* argv[]) {
     output.add_options()    //
         ("output.enabled", withDefault(opts.output.enabled), "write solution files and checkpoints")
         ("output.interval", po::value(&opts.output.interval),
-            "hydro steps between snapshots (Sod 1, others 0 for endpoints only)")
-        ("checkpoint.restart", po::value(&opts.checkpoint.restart), "resume hydro from an HDF5 file")
+            "hydro/MHD steps between snapshots (Sod 1, others 0 for endpoints only)")
+        ("checkpoint.restart", po::value(&opts.checkpoint.restart),
+            "resume hydro/MHD from an HDF5 file")
         ("checkpoint.interval", withDefault(opts.checkpoint.interval),
-            "checkpoint hydro every N steps and at completion (0 disables checkpoints)");
+            "checkpoint hydro/MHD every N steps and at completion (0 disables checkpoints)");
 
     po::options_description settings;
     settings.add(run).add(grid).add(physics).add(output);
@@ -132,6 +134,10 @@ bool processOptions(int argc, char* argv[]) {
     }
     if (values.count("grid.order") && opts.grid.order <= 0) {
         throw std::invalid_argument("--grid.order must be positive");
+    }
+    if ((opts.run.problem == "brio_wu" || opts.run.problem == "brio-wu") &&
+        values["hydro.gamma"].defaulted()) {
+        opts.hydro.gamma = 2;
     }
     if (!values.count("output.interval") && opts.run.problem == "sod") {
         opts.output.interval = 1;

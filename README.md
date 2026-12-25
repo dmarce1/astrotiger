@@ -82,6 +82,9 @@ files and checkpoints while retaining the printed diagnostics.
 | `rayleigh_taylor` | 64² | 3 | 5 | Silo snapshots |
 | `kelvin_helmholtz` | 64² | 3 | 1.5 | Silo snapshots |
 | `gresho` | 64² | 3 | 3 | Silo snapshots |
+| `brio_wu` | 256 | 2 | 0.08 | Silo snapshots |
+| `alfven_wave` | 32² | 3 | 1/√2 | Silo snapshots |
+| `orszag_tang` | 64² | 2 | 0.5 | Silo snapshots |
 | `radiation_front` | 256 | 1 | 0.15 | Final CSV profile |
 | `marshak` | 256 | 1 | 1 | Final CSV profile including material energy |
 | `gaussian_pulse` (also `gaussian`) | 256 | 3 | 0.2 | Final CSV profile with exact P1 cell averages |
@@ -92,7 +95,7 @@ files and checkpoints while retaining the printed diagnostics.
 | `radiation_diffusion` | 16³ | 3 | 0.05 | Silo snapshots at cell optical depth 10⁴ |
 | `mms_hydro`, `mms_radiation`, `mms_coupled` | 16³ | 3 | 0.05 | Aggregate relative L2 error |
 
-The hydro runs write the initial and final state. Sod also writes every
+Hydro and MHD write the initial and final state. Sod also writes every
 step by default. Set `--output.interval=N` to change the step interval or
 use zero for endpoints only. Files use the canonical problem name except
 for Newtonian Sod (`X`) and the `srhd_` prefix in relativistic mode.
@@ -357,6 +360,32 @@ This preserves the central pressure and satisfies the
 [relativistic radial balance](https://arxiv.org/pdf/1602.00633#page=31)
 r dp/dr = ρh W² |v|² at ρ = 1.
 
+### Ideal magnetohydrodynamics
+
+Choose an MHD problem directly. The grid width and order are fixed per
+example. All three components of velocity and magnetic field evolve even
+on the one-dimensional mesh.
+
+```sh
+./build/astrotiger --run.problem=brio_wu --output.interval=25
+./build/astrotiger --run.problem=alfven_wave --output.enabled=false
+./build/astrotiger --run.problem=orszag_tang --checkpoint.interval=50
+./build/astrotiger --run.problem=orszag_tang --checkpoint.restart=orszag_tang.50.chk.h5
+```
+
+The [ideal-gas state](include/mhd_state.hpp) uses μ₀ = 1 and
+`hydro.gamma` > 1, defaulting to 2 for Brio–Wu and 5/3 otherwise.
+Brio–Wu uses constant extrapolation at both ends. The wave and vortex
+are periodic. The [driver](src/mhd_run.cpp) reports minima over cell
+means and the centered divergence of the cell-averaged magnetic field.
+GLM cleaning propagates and damps divergence errors. A nonzero divergence
+can remain, particularly at shocks.
+
+Snapshots and checkpoints store `mx`, `my`, `mz`, `rho`, `E`, `Bx`, `By`,
+`Bz` and the cleaning scalar `psi`. Repeat the same problem and gamma
+when restarting. See the [MHD equations and validation](benchmark/mhd.md)
+for fluxes, the CFL bound, diagnostic definitions and reference runs.
+
 ### Radiation profiles
 
 ```sh
@@ -422,7 +451,7 @@ zone-centered scalar per DG mode. For example, `rho_0` is the cell mean and
 `rho_1` is the next density coefficient. Higher modes are coefficients of the
 local polynomial. The viewer displays each coefficient separately.
 
-All hydro runs write `<prefix>.<cycle>.chk.h5` every 100 steps and at completion
+Hydro and MHD runs write `<prefix>.<cycle>.chk.h5` every 100 steps and at completion
 by default. Newtonian runs use `X` for Sod and the problem name otherwise.
 SRHD uses `srhd_<problem>` for snapshots and checkpoints. The conserved
 fields are `S_x`, `S_y`, `D` and `E_minus_D`. Resume with the same
