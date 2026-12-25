@@ -68,8 +68,22 @@ compare errors at the same resolution. Both axes use logarithmic scales.
 compare hydrodynamics schemes by plotting L₁ error against elapsed time
 for a sequence of grids. Here each point pairs the exact-solution error
 with the median of the five single-core wall times for that solver and grid.
-Regenerate both runtime plots from the two archived CSV files with
+Regenerate all three runtime plots from the two archived CSV files with
 `python3 benchmark/srhd_sod/plot.py --runtime benchmark/srhd_sod/results`.
+
+### L₁ error at equal runtime
+
+![HLLC to HLL L₁ error ratio versus median wall time for rest density, velocity and pressure](results/error_ratio.png)
+
+At the same wall time, HLLC reduces rest-density error by **5.78–6.43%**
+relative to HLL. Its velocity error is **2.11–2.71%** higher and its
+pressure error is **2.45–2.83%** higher. Ratios below one favor HLLC.
+
+For each field we interpolate each solver's log L₁ error against log median
+wall time, then divide the HLLC estimate by the HLL estimate at the same
+time. The curves span the shared interval from 0.9952 to 70.1595 seconds.
+They include both 128² medians (7.9140 and 8.2542 seconds), where the
+interpolation slopes change. The ranges describe variation with runtime.
 
 ### Runtime at equal L₁ error
 
