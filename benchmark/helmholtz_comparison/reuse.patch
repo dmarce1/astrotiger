@@ -1,0 +1,59 @@
+--- a/src/helmholtz_eos.cpp
++++ b/src/helmholtz_eos.cpp
+@@ -1,7 +1,10 @@
+ // The Timmes table is embedded once in dmarce1/helmholtz.
+ #include <algorithm>
++#include <bit>
+ #include <cfenv>
+ #include <cmath>
++#include <cstdint>
++#include <vector>
+
+ #include <helmholtz/device.hpp>
+ #include <helmholtz/eos.hpp>
+@@ -85,20 +88,35 @@
+ }    // namespace
+
+ Thermal fromEnergy(double rho, double energy) {
+-    // Adjacent lanes in planar and uniform flows often have identical inputs.
+-    // Reuse an exact match only, including composition and both unit scales.
+-    struct Last {
+-        double rho, energy, abar, zbar, densityUnit, velocityUnit;
++    // Benchmark-only direct cache. Hits require identical input bits for both
++    // variables. Only reuse records under identical EOS parameters.
++    struct Saved {
++        std::uint64_t r, e;
+         Thermal gas;
+     };
+-    thread_local Last last{};
++    constexpr std::size_t count = 65536;
++    struct Store {
++        double abar = 0, zbar = 0, rhoUnit = 0, speedUnit = 0;
++        std::vector<Saved> values;
++    };
++    thread_local Store cache;
+     auto const& h = getOptions().hydro;
+-    if (rho != last.rho || energy != last.energy || h.abar != last.abar || h.zbar != last.zbar ||
+-        h.densityUnit != last.densityUnit || h.velocityUnit != last.velocityUnit) {
+-        last = {rho, energy, h.abar, h.zbar, h.densityUnit, h.velocityUnit,
+-            invert(rho, energy, helmholtz::Variable::energy)};
++    if (cache.abar != h.abar || cache.zbar != h.zbar ||
++        cache.rhoUnit != h.densityUnit || cache.speedUnit != h.velocityUnit) {
++        cache.abar = h.abar;
++        cache.zbar = h.zbar;
++        cache.rhoUnit = h.densityUnit;
++        cache.speedUnit = h.velocityUnit;
++        cache.values.assign(count, {});
++    }
++    auto const r = std::bit_cast<std::uint64_t>(rho);
++    auto const e = std::bit_cast<std::uint64_t>(energy);
++    auto const index = (r * 0x9e3779b97f4a7c15ULL + e * 0xbf58476d1ce4e5b9ULL) >> 48;
++    auto& slot = cache.values[index];
++    if (slot.r != r || slot.e != e) {
++        slot = {r, e, invert(rho, energy, helmholtz::Variable::energy)};
+     }
+-    return last.gas;
++    return slot.gas;
+ }
+
+ Thermal fromPressure(double rho, double pressure) {
