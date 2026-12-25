@@ -425,7 +425,13 @@ public:
     }
     // Forward any uniform face data (e.g. optical depth) to the state's Riemann solver.
     Subgrid& stageDerivative(Type const& timeStepSize, int stageIndex, auto const&... faceData) {
-        enforceRealizability();
+        return stageDerivativeWithScaling(timeStepSize, stageIndex, [](auto, auto) {}, faceData...);
+    }
+    // A source cached before limiting must follow the same higher-mode
+    // rescaling as the state, including any fallback to the mean.
+    Subgrid& stageDerivativeWithScaling(Type const& timeStepSize, int stageIndex,
+        auto const& onScale, auto const&... faceData) {
+        enforceRealizability(np1State_, onScale);
         computeTimeDerivative(timeStepSize, stageStates_[stageIndex], false, faceData...);
         return stageStates_[stageIndex];
     }
@@ -606,9 +612,9 @@ private:
         return mean;
     }
 
-    static void enforceRealizability(Subgrid &grid) {
+    static void enforceRealizability(Subgrid &grid, auto const&... onScale) {
         if constexpr (kM1) {
-            limitRadiation(grid);
+            limitRadiation(grid, onScale...);
         } else if constexpr (kHelmholtz) {
             // A successful mean inversion does not guarantee that every Lobatto
             // state lies on the table. Keep the mean alone in failing cells.
@@ -616,17 +622,17 @@ private:
                 size_t const i = kInterior.flatten(point);
                 checkedMean<V>(grid, i);
                 if constexpr (kModeVolume > 1) {
-                    scaleAndCheckNodes(grid, i, V(kOne));
+                    scaleAndCheckNodes(grid, i, V(kOne), onScale...);
                 }
             });
         } else if constexpr (kComponentBasis) {
-            limitAdmissibleModes(grid);
+            limitAdmissibleModes(grid, onScale...);
         }
     }
 
     // Matched Bernstein controls bound the entire polynomial. Use a common
     // factor for all fields of a state with a convex admissible set.
-    static void limitAdmissibleModes(Subgrid &grid) {
+    static void limitAdmissibleModes(Subgrid &grid, auto const&... onScale) {
         forEachSimd<Type>(kInterior, [&]<typename V>(auto const &point) {
             using std::min;
             using std::experimental::all_of;
@@ -651,7 +657,7 @@ private:
                         }
                     });
                 if (!interior) {
-                    scaleAndCheckNodes(grid, i, theta);
+                    scaleAndCheckNodes(grid, i, theta, onScale...);
                 }
             }
         });
@@ -659,7 +665,7 @@ private:
 
     // The M1 cone is convex. Compare energy and the full flux vector at
     // matching Bernstein indices, then use one factor for every field.
-    static void limitRadiation(Subgrid &grid) {
+    static void limitRadiation(Subgrid &grid, auto const&... onScale) {
         forEachSimd<Type>(kInterior, [&]<typename V>(auto const &point) {
             using std::experimental::all_of;
             using std::experimental::where;
@@ -683,7 +689,7 @@ private:
                             where(!control.realizable(), theta) = V(kZero);
                         });
                 }
-                scaleAndCheckNodes(grid, i, theta);
+                scaleAndCheckNodes(grid, i, theta, onScale...);
             }
         });
     }
@@ -691,7 +697,7 @@ private:
     // The two transforms can round in different directions near the cone.
     // Retain just the mean in lanes that still fail at a flux node.
     template <typename V>
-    static void scaleAndCheckNodes(Subgrid &grid, size_t i, V theta) {
+    static void scaleAndCheckNodes(Subgrid &grid, size_t i, V theta, auto const&... onScale) {
         using std::experimental::all_of;
         using std::experimental::where;
         auto const scaled = [&](int field) {
@@ -708,6 +714,7 @@ private:
         if (all_of(theta == V(kOne))) {
             return;
         }
+        (onScale(i, theta), ...);
         for (auto &field : grid) {
             for (int m = 1; m < kModeVolume; ++m) {
                 cell_simd::store(field[m], i, theta * cell_simd::load<V>(field[m], i));

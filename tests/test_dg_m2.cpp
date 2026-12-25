@@ -190,6 +190,46 @@ TEST(DgM2, JointLimiterPreservesMeansAndRepairsAnInteriorPressureControl) {
     EXPECT_THROW(grid.enforceRealizability(), std::runtime_error);
 }
 
+TEST(DgM2, ScatteringDampsMixedTensorModes) {
+    using RK = ImexTransport<2>;
+    HyperSubgrid<double, 2, 2, 2, RK, RadiationState, Degree::tensor> m1;
+    HyperSubgrid<double, 2, 2, 2, RK, M2State, Degree::tensor> m2;
+    // A pure xy term on each cell, absent from the total-degree basis.
+    auto const mixed = [](auto const& x) {
+        return .1 * (4 * std::abs(x[0] - .5) - 1) * (4 * std::abs(x[1] - .5) - 1);
+    };
+    m1.initialize([&](auto const& x) { return RadiationState<double, 2>({mixed(x), 0, 1}); });
+    m2.initialize([&](auto const& x) {
+        double const a = mixed(x);
+        return M2State<double, 2>({3, a, 0, 0, 1 + a, 0, 0, 1, 0});
+    });
+    double const initial = m1.state()[0][3][0];
+    ASSERT_GT(std::abs(initial), .01);
+    // Negligible transport, with chi dt = 1 for the ARK2 source.
+    constexpr double gamma = 1 - std::numbers::sqrt2 / 2;
+    constexpr double decay = 2 * gamma / ((1 + gamma) * (1 + gamma));
+    problems::Scattering<2, 2>{}.advance(m1, 1e-10, 1e10, 5e9, 1);
+    problems::Scattering<2, 2, true>{}.advance(m2, 1e-10, 1e10, 5e9, 1);
+    EXPECT_NEAR(m1.state()[0][3][0], decay * initial, 1e-8);
+    EXPECT_NEAR(m2.state()[1][3][0], decay * initial, 1e-8);
+    EXPECT_NEAR(m2.state()[4][3][0], decay * initial, 1e-8);
+}
+
+TEST(DgM2, LimitedScatteringPreservesEqualAnisotropies) {
+    Grid<4, 3> grid;
+    grid.initialize([](auto const& x) {
+        int const i = int(4 * x[0]);
+        double const xi = 2 * (4 * x[0] - i) - 1;
+        double const d = i % 2 ? .5 : .16 * (3 * xi * xi - 1);
+        return M2State<double, 1>({3, 0, 0, 0, 1, 0, 0, 1 + d, d});
+    });
+    // The interior Bernstein control activates joint limiting during a stage.
+    // Pyy - E/3 and Pyz have identical transport and scattering here.
+    problems::Scattering<3, 1, true>{}.advance(grid, .025, 1, .25, 1);
+    auto const& u = grid.state();
+    EXPECT_NEAR(u[7][2][0] - u[0][2][0] / 3, u[8][2][0], 1e-12);
+}
+
 TEST(DgM2, PeriodicPlaneConservesEnergyAndDampsAllAnisotropicMoments) {
     constexpr int width = 3;
     constexpr double dx = 1.0 / width, ratio = 4, dt = ratio * dx / 16;
