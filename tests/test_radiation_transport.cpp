@@ -1,4 +1,5 @@
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -54,6 +55,39 @@ TEST(MixedFrame, ThinAbsorptionSurvivesSubcycling) {
             EXPECT_NEAR(initial - energy, transfer, tolerance);
             EXPECT_NEAR(gas[3] - heat, transfer, tolerance);
         }
+    }
+}
+
+TEST(MixedFrame, ImplicitConeAndEquilibriumSurviveExtremeScales) {
+    for (double energy : {1e-200, 1e200}) {
+        SCOPED_TRACE(energy);
+        Gas gas{0, 0, 0, 1}, photons{0, 0, 0, energy};
+        auto const initial = photons;
+        std::feclearexcept(FE_ALL_EXCEPT);
+        solveImplicitRadiation(photons, gas, 1, 1, 0, 1, kGamma, .1);
+        EXPECT_EQ(std::fetestexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW), 0);
+        EXPECT_EQ(photons, initial);
+        EXPECT_EQ(gas, (Gas{0, 0, 0, 1}));
+
+        // Squaring before scaling would give either 0 <= 0 or inf <= inf.
+        photons[0] = photons[1] = .8 * energy;
+        EXPECT_THROW(solveImplicitRadiation(photons, gas, 1, 1, 0, 1, kGamma, 0),
+            std::runtime_error);
+    }
+}
+
+TEST(MixedFrame, PureScatteringSkipsOverflowingThermalEmission) {
+    std::array<float, 9> const state{0, 0, 0, 1, 1e10f, 0, 0, 0, 1};
+    EXPECT_EQ(radiationExchange(state, 0, 1, 1), (std::array<float, 9>{}));
+    Gas gas{0, 0, 0, 1e100}, photons{0, 0, 0, 3};
+    solveImplicitRadiation(photons, gas, 1, 1, 0, 1, kGamma, 1);
+    EXPECT_EQ(photons, (Gas{0, 0, 0, 3}));
+    M2 const u{3, 0, 0, 0, 1, 0, 0, 1};
+    radiation::M3 const v{3, 0, 0, 0, 1, 0, 0, 1};
+    for (double dt : {0., 1.}) {
+        EXPECT_EQ(radiation::m2StageRate(u, gas, 1, 1, {0, 1, 1}, kGamma, dt, 1, false), M2{});
+        EXPECT_EQ(radiation::m3StageRate(v, gas, 1, 1, {0, 1, 1}, kGamma, dt, 1, false),
+            radiation::M3{});
     }
 }
 
@@ -324,15 +358,22 @@ TEST(M2Transport, ZeroAndSubRoundoffDiagonalsReturnPhysicalRates) {
     EXPECT_EQ(radiation::m2StageRate(u, gas, rho, 1, {}, kGamma, 0.1, 1, true), M2{});
 }
 
-TEST(M2Transport, StiffStageDoesNotAmplifySubToleranceShear) {
-    constexpr double p = 1. / 1024, shear = 0x1p-51, chi = 0x1p27;
+TEST(M2Transport, ImplicitStageDampsSubToleranceShear) {
+    constexpr double p = 1. / 1024, shear = 0x1p-62;
     M2 const u{3 * p, 0, 0, 0, p, shear, 0, p, 0};
     Gas const gas{0, 0, 0, heat};
-    for (double const ratio : {1., 4.}) {
-        auto const rate = radiation::m2StageRate(
-            u, gas, 1, 1, {0, chi, chi}, kGamma, 1, ratio, false);
-        EXPECT_NEAR(rate[5] / shear, -chi / (ratio + chi), 1e-14);
-        EXPECT_EQ(rate[0], 0.);
+    for (double const chi : {1., 0x1p27}) {
+        for (double const ratio : {1., 4.}) {
+            auto const rate = radiation::m2StageRate(
+                u, gas, 1, 1, {0, chi, chi}, kGamma, 1, ratio, false);
+            EXPECT_NEAR(rate[5] / shear, -chi / (ratio + chi), 1e-14);
+            auto updated = u;
+            auto material = gas;
+            radiation::solveImplicitM2(updated, material, 1, 1, {0, chi, chi}, kGamma, 1,
+                nullptr, ratio);
+            EXPECT_NEAR(updated[5] / shear, ratio / (ratio + chi), 1e-14);
+            EXPECT_EQ(rate[0], 0.);
+        }
     }
 }
 
