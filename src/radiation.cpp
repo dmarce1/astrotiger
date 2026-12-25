@@ -272,17 +272,7 @@ int solveImplicitRadiation(std::array<T, kDimensions + 1>& uR, std::array<T, kDi
     int const n = solveImplicitRadiationStage(uR, uG, rho, mu, opacity, gamma, dt, tau, thermal,
         clight_rsla);
     if (tau && dt != 0 && (opacity.kappa != 0 || opacity.chi != 0)) {
-        // Keep the usual rounding at the dual-energy switch. Only compute
-        // velocity first when the momentum square or reciprocal is unsafe.
-        T const momentum = std::max({std::abs(uG[0]), std::abs(uG[1]), std::abs(uG[2])});
-        T kinetic = 0;
-        if (rho >= std::numeric_limits<T>::min() && RadiationState<T>::squareScale(momentum) == 1) {
-            kinetic = 0.5 / rho * (sqr(uG[0]) + sqr(uG[1]) + sqr(uG[2]));
-        } else if (momentum != 0) {
-            for (int d = 0; d < kDimensions; ++d) {
-                kinetic += 0.5 * (uG[d] / rho) * uG[d];
-            }
-        }
+        T const kinetic = radiationGasKinetic(uG, rho);
         *tau = radiationUpdatedTau(uG[kDimensions], kinetic, thermal, gamma);
     }
     return n;
@@ -307,7 +297,8 @@ int solveImplicitRadiationStage(std::array<T, 4>& uR, std::array<T, 4>& uG, T co
         eqs.beta0[d] = uG[d] / (rho * cons.c);
     }
     T const beta2 = dot(eqs.beta0, eqs.beta0);
-    thermal = radiationThermalEnergy(uG[kDimensions], 0.5 * rhoC2 * beta2, tau, gamma);
+    T const kinetic = tau ? radiationGasKinetic(uG, rho) : 0.5 * rhoC2 * beta2;
+    thermal = radiationThermalEnergy(uG[kDimensions], kinetic, tau, gamma);
     eqs.eps0 = thermal / rhoC2;
     if (!(eqs.er0 > 0 && eqs.eps0 > 0 && beta2 < 1 && causal(eqs.er0, eqs.f0))) {
         THROW("Invalid initial implicit radiation state");

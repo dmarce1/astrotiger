@@ -214,9 +214,10 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
         initial[f] = u[f] / radUnit;
     }
     Vector const b0{gas[0] / (rho * c.c), gas[1] / (rho * c.c), gas[2] / (rho * c.c)};
-    double const kinetic = 0.5 * dot(b0, b0);
-    double const heat0 = radiationThermalEnergy(gas[3], gasUnit * kinetic, tau, gamma) / gasUnit;
-    if (!(heat0 > 0 && kinetic < 0.5)) {
+    double const b02 = dot(b0, b0);
+    double const kinetic = tau ? radiationGasKinetic(gas, rho) : gasUnit * (0.5 * b02);
+    double const heat0 = radiationThermalEnergy(gas[3], kinetic, tau, gamma) / gasUnit;
+    if (!(heat0 > 0 && b02 < 1)) {
         throw std::domain_error("Invalid initial material in radiation exchange");
     }
     Moments state = initial;
@@ -346,7 +347,7 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
                 }
             }
             if (tau) {
-                *tau = radiationUpdatedTau((*updatedGas)[3], 0.5 * gasUnit * b2,
+                *tau = radiationUpdatedTau((*updatedGas)[3], radiationGasKinetic(*updatedGas, rho),
                     heat * gasUnit, gamma);
             }
             return iteration;
