@@ -561,8 +561,10 @@ give the rationale and limits of the acoustic threshold.
 * Along the shock front, even a pressure-balanced interface can carry
   growing density and shear errors. Check the four transverse neighbor
   pairs touching the face in 2D, or eight in 3D. If any compressive pair of
-  **element means** has `Q > 2`, use HLLE on that face too. A pure
-  transverse trigger keeps the original Einfeldt bounds.
+  **element means** has `Q > √2`, use HLLE on that face too. A pressure
+  increase by more than a factor of two over two successive interfaces
+  implies at least one ratio above √2. The test uses only the local pair
+  and keeps the original Einfeldt bounds for a transverse trigger alone.
 
 The modal and SIMD nodal solvers use one shared decision per element face
 for the transverse test. They rebuild the flags at each Runge–Kutta stage
@@ -594,10 +596,11 @@ A separate moving-shock check used the [Athena++ Quirk initial states and entrop
 The AstroTiger run used 128 × 128 piecewise-constant cells, forward Euler,
 0.4 times the multidimensional CFL step, outflow end columns and periodic
 transverse boundaries. At t = 0.4 the absolute difference in `p/ρ^γ` between
-the first two rows at the original shock column fell from 0.525 on
-`1e7c7a0` to 7.63 × 10⁻⁷ with the switch, for either axis. These checks
-cover planar shocks. They do not establish stability for every shock
-geometry or order of reconstruction.
+the first two rows at the original shock column was 7.63 × 10⁻⁷ with
+the hard pressure switch. Adding the normal pressure blend raised it to
+8.19 × 10⁻⁷. Lowering only the transverse pressure threshold reduced it to
+4.72 × 10⁻⁸ on either axis. The [moving Quirk study](benchmark/moving_quirk.md)
+also checks the full grid, rotating polytropes and the 61³ bow shock.
 
 ## Box traversal
 
