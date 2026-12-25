@@ -13,6 +13,7 @@
 
 #include "container_arithmetic.hpp"
 #include "eigenvalues.hpp"
+#include "hydro_scaling.hpp"
 #include "options.hpp"
 #include "riemann_solver.hpp"
 
@@ -107,7 +108,8 @@ struct SRHDState : std::array<T, dimensions + 2> {
         return delta;
     }
     auto realizable() const {
-        return getDensity() > 0 && getEnergy() > 0 && discriminant() > 0;
+        return getDensity() > 0 && getEnergy() > 0 &&
+            hydro_detail::withSafeScale(*this, [](auto const& u, T) { return u.discriminant() > 0; });
     }
     bool sanityCheck() const {
         return std::experimental::all_of(realizable());
@@ -118,11 +120,19 @@ struct SRHDState : std::array<T, dimensions + 2> {
         Scalar const relative = std::sqrt(std::numeric_limits<Scalar>::epsilon());
         return getDensity() > relative * mean.getDensity() &&
             getEnergy() > relative * mean.getEnergy() &&
-            discriminant() > relative * getEnergy() * (2 * getDensity() + getEnergy());
+            hydro_detail::withSafeScale(*this, [relative](auto const& u, T) {
+                return u.discriminant() > relative * u.getEnergy() * (2 * u.getDensity() + u.getEnergy());
+            });
     }
 
     // q = E - sqrt(D^2 + |S|^2) is concave. Rationalize it on physical lanes.
     T margin() const {
+        return hydro_detail::withSafeScale(*this,
+            [](auto const& u, T factor) { return u.scaledMargin() / factor; });
+    }
+
+private:
+    T scaledMargin() const {
         using std::sqrt;
         using std::experimental::where;
         T const density = getDensity();
@@ -139,6 +149,7 @@ struct SRHDState : std::array<T, dimensions + 2> {
         return q;
     }
 
+public:
     // One factor for all fields preserves the cell average and the momentum cone.
     friend T findPositivityPreservingTheta(SRHDState const &mean, SRHDState const &control) {
         using std::min;
@@ -156,6 +167,16 @@ struct SRHDState : std::array<T, dimensions + 2> {
     }
 
     Primitive primitive() const {
+        return hydro_detail::withSafeScale(*this, [](auto const& u, T factor) {
+            auto gas = u.recoverPrimitive();
+            gas.rho /= factor;
+            gas.pressure /= factor;
+            return gas;
+        });
+    }
+
+private:
+    Primitive recoverPrimitive() const {
         using std::abs;
         using std::sqrt;
         using std::experimental::all_of;
@@ -196,6 +217,7 @@ struct SRHDState : std::array<T, dimensions + 2> {
         throw std::runtime_error("SRHD pressure recovery failed to converge");
     }
 
+public:
     T getPressure() const {
         return primitive().pressure;
     }
@@ -206,12 +228,15 @@ struct SRHDState : std::array<T, dimensions + 2> {
         using std::sqrt;
         Scalar const gamma = adiabaticIndex();
         T const thermal = (gamma / (gamma - 1)) * gas.pressure;
-        T const sigma = (gamma * gas.pressure / (getDensity() + getEnergy() + gas.pressure)) *
-            ((gas.rho + thermal) / (gas.rho + (2 - gamma) * thermal));
+        // Write sigma = a/b and normalize before taking the square root.
+        // For gamma = 2 and hot gas, sigma squared can overflow.
+        T const a = gamma * gas.pressure / (getDensity() + getEnergy() + gas.pressure);
+        T const b = (gas.rho + (2 - gamma) * thermal) / (gas.rho + thermal);
+        T const inverse = 1 / (a + b);
         T const v = gas.velocity[dim];
-        T const acoustic = sqrt(sigma * (1 - v * v + sigma));
-        T const inverse = 1 / (1 + sigma);
-        return {(v - acoustic) * inverse, v, (v + acoustic) * inverse};
+        T const center = v * (b * inverse);
+        T const acoustic = sqrt((a * inverse) * (1 - v * center));
+        return {center - acoustic, v, center + acoustic};
     }
     Speeds eigenvalues(int dim) const {
         return eigenvalues(dim, primitive());
@@ -315,17 +340,6 @@ struct SRHDState : std::array<T, dimensions + 2> {
             // pStar is an auxiliary flux variable and can be negative in
             // expansions. Test the conserved star instead (section 3.1.2).
             auto result = star.flux(dim, pStar, s);
-            // A collision can double E even when both incoming squared norms
-            // fit. The cone test is homogeneous. Scale only its large lanes
-            // by an exact power of two, after forming the unscaled flux.
-            constexpr int halfRange = std::numeric_limits<Scalar>::max_exponent / 2;
-            auto const large = star.getDensity() + star.getEnergy() >=
-                std::ldexp(Scalar(1), halfRange - 1);
-            if (std::experimental::any_of(large)) {
-                for (auto &field : star) {
-                    where(large, field) *= std::ldexp(Scalar(1), -halfRange - 2);
-                }
-            }
             auto const useStar = valid && star.realizable();
             if (!all_of(useStar)) {
                 auto const fallback = hll();

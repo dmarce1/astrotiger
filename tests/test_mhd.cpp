@@ -45,6 +45,34 @@ TEST(MHD, ConservedEnergyAndTransverseFlux) {
     EXPECT_DOUBLE_EQ(f.getPsi(), 32);
 }
 
+TEST(MHD, ThermalPressureAndSpeedsAreIndependentOfEnergyUnits) {
+    using V = std::experimental::fixed_size_simd<float, 3>;
+    V const scale([](auto i) { return i == 0 ? 0x1p-80f : i == 1 ? 1.f : 0x1p80f; });
+    auto const u = MHDState<V, 1>::fromPrimitive(
+        scale, {V(.25f), V(0), V(0)}, scale, {V(0), sqrt(scale), V(0)});
+    ASSERT_TRUE(u.sanityCheck());
+    EXPECT_TRUE(std::experimental::all_of(u.interior(u)));
+    auto const p = u.getPressure();
+    auto const speeds = u.eigenvalues(0);
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_FLOAT_EQ(p[i] / scale[i], 1.f);
+        EXPECT_FLOAT_EQ(speeds.lower()[i], speeds.lower()[1]);
+        EXPECT_FLOAT_EQ(speeds.upper()[i], speeds.upper()[1]);
+    }
+}
+
+TEST(MHD, MagnetosonicSpeedsRemainFiniteAtExtremePressures) {
+    using State = MHDState<float, 1>;
+    for (float const p : {0x1p-84f, 0x1p66f}) {
+        auto const state = State::fromPrimitive(1.f, {}, p, {});
+        ASSERT_TRUE(state.sanityCheck());
+        float const sound = std::sqrt(State::adiabaticIndex() * p);
+        auto const speeds = state.eigenvalues(0);
+        EXPECT_FLOAT_EQ(speeds.lower(), -sound);
+        EXPECT_FLOAT_EQ(speeds.upper(), sound);
+    }
+}
+
 TEST(MHD, FastWavesDependOnAngleAndRetainTransverseFieldsInOneDimension) {
     using State = MHDState<double, 1>;
     auto const check = [](std::array<double, 3> const &b, double speed) {
