@@ -449,9 +449,10 @@ r dp/dr = ρh W² |v|² at ρ = 1.
 
 ### Ideal magnetohydrodynamics
 
-Choose an MHD problem directly. The grid width and order are fixed per
-example. All three components of velocity and magnetic field evolve even
-on the one-dimensional mesh.
+Choose an MHD problem directly. Uniform examples use a fixed width and
+order. Adaptive examples accept a base width and keep the problem order.
+All three components of velocity and magnetic field evolve even on the
+one-dimensional mesh.
 
 ```sh
 ./build/astrotiger --run.problem=brio_wu --output.interval=25
@@ -459,6 +460,27 @@ on the one-dimensional mesh.
 ./build/astrotiger --run.problem=orszag_tang --checkpoint.interval=50
 ./build/astrotiger --run.problem=orszag_tang --checkpoint.restart=orszag_tang.50.chk.h5
 ```
+
+The periodic Alfvén wave and Orszag–Tang vortex support patch AMR. For
+the 2D cases, select a positive level limit or the octree layout. The
+3D wave always uses the patch solver. All levels take the same RK step.
+Brio–Wu remains one-dimensional. MHD requires a stationary mesh and
+rejects ADER and level subcycling.
+
+```sh
+./build/astrotiger --run.problem=alfven_wave --grid.cellsPerAxis=16 \
+  --amr.levels=1 --amr.regridInterval=4 --output.enabled=false
+./build/astrotiger --run.problem=alfven_wave_3d --grid.cellsPerAxis=8 \
+  --amr.levels=1 --run.finalTime=0.02 --output.enabled=false
+```
+
+The wave has constant density and energy. To exercise moving interfaces
+the driver tags the intersection of one traveling crest with the x-axis
+when the threshold is at most its amplitude (0.1). Set
+`--amr.regridInterval=0` to freeze the initial layout. The vortex uses
+density and energy jumps. A small base or a broad set of tags can refine
+the entire domain. Check `coarse_fine_faces` for the number of active
+subfaces at the end.
 
 MHD defaults to [HLLD](https://doi.org/10.1016/j.jcp.2005.02.017), which
 resolves the contact and both Alfvén waves. Set `--hydro.mhdSolver=hll`
@@ -476,15 +498,20 @@ The [ideal-gas state](include/mhd_state.hpp) uses μ₀ = 1 and
 `hydro.gamma` > 1, defaulting to 2 for Brio–Wu and 5/3 otherwise.
 Brio–Wu uses constant extrapolation at both ends. The wave and vortex
 are periodic. The [driver](src/mhd_run.cpp) reports minima over cell
-means and the centered divergence of the cell-averaged magnetic field.
+means. Uniform runs include the centered divergence of the cell averages.
 That difference can be nonzero even with CT. `divB_modal_max` measures
 the largest absolute divergence coefficient of the actual polynomial.
-The Alfvén driver also reports the mean absolute errors in density
-and in the pair $(m_z,B_z)$ against exact cell averages.
+Patch runs also report `Bn_jump_max`, the maximum mismatch in the
+normal field across all faces, including coarse–fine interfaces.
+The Alfvén driver reports volume-weighted absolute errors against exact
+cell means in density and in one transverse momentum and field pair
+($(m_z,B_z)$ in 2D).
 
 Snapshots and checkpoints store `mx`, `my`, `mz`, `rho`, `E`, `Bx`, `By`,
-`Bz` and the cleaning scalar `psi` (zero with CT). CT checkpoints also
-store the full magnetic moments in `ct_magnetic`. Silo files contain
+`Bz` and the cleaning scalar `psi` (zero with CT). Uniform CT checkpoints also
+store the full magnetic moments in `ct_magnetic`. Patch CT checkpoints
+store `ct_potential` and `ct_background` with the hierarchy. Repeat
+the same grid and AMR options on restart. Silo files contain
 their projection onto the fluid modes. Use the same problem,
 gamma and divergence treatment on restart. Select `--hydro.mhdCleaning=glm`
 to read older GLM checkpoints. Both solvers read the same checkpoints. Repeat
@@ -606,6 +633,8 @@ splits only the tagged central block in this example. A cell update counts
 one local timestep, including all its stages.
 
 - The default `patch` layout requires a base width divisible by four.
+  Relativistic Sod uses two-cell tiles, as does the 3D Alfvén wave for
+  base widths below 16.
   `octree` requires an even block size of at least two cells (default four)
   that divides the base width. Use `--amr.blockSize` only in octree mode.
   Sod requires a multiple of four in either layout to align the two
@@ -620,7 +649,7 @@ one local timestep, including all its stages.
 - `--amr.regridInterval` defaults to four completed steps. Zero freezes the
   initial layout. The runtime reports the final number of patches, active
   cells, finest occupied level and number of layout changes during the run.
-- Patches advance sequentially on one HPX locality. Other SRHD problems, MHD, Helmholtz,
+- Patches advance sequentially on one HPX locality. Other SRHD problems, Helmholtz,
   physical boundary problems, gravity, radiation and MMS retain their
   existing drivers. They reject AMR selection.
 

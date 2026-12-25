@@ -18,6 +18,7 @@ struct Mesh {
 inline constexpr Mesh kHydro{64, 3};
 inline constexpr Mesh kBrioWu{256, 2};
 inline constexpr Mesh kAlfven{32, 3};
+inline constexpr Mesh kAlfven3D{8, 3};
 inline constexpr Mesh kOrszagTang{64, 2};
 inline constexpr Mesh kSlab{256, 1};
 inline constexpr Mesh kPulse{kSlab.width, 3};

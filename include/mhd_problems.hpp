@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <numbers>
+#include <type_traits>
 
 #include "mhd_state.hpp"
 
@@ -26,20 +27,75 @@ struct Outflow {
     }
 };
 
-// A circularly polarized wave traveling along (1,1,0)/sqrt(2) at unit speed.
+// Circularly polarized waves travel at unit speed along the box diagonal.
 // The mean field is parallel to the wave vector, with v_perp = -B_perp.
+template <int D>
+inline constexpr std::array<double, D> alfvenBackground = [] {
+    static_assert(D == 2 || D == 3);
+    std::array<double, D> b{};
+    b.fill(1 / (D == 2 ? std::numbers::sqrt2 : std::numbers::sqrt3));
+    return b;
+}();
+
 inline MHDState<double, 2> alfvenWave(std::array<double, 2> const &x, double time = 0) {
-    constexpr double s = 1 / std::numbers::sqrt2;
+    constexpr double s = alfvenBackground<2>[0];
     double const phase = 2 * std::numbers::pi * (x[0] + x[1] - std::numbers::sqrt2 * time);
     double const b = 0.1 * s * std::sin(phase);
     double const bz = 0.1 * std::cos(phase);
     return MHDState<double, 2>::fromPrimitive(1, {b, -b, -bz}, 0.1, {s - b, s + b, bz});
 }
 
+inline std::array<double, 1> alfvenPotential(std::array<double, 2> const &x) {
+    constexpr double k = 2 * std::numbers::pi;
+    return {0.1 * std::cos(k * (x[0] + x[1])) / (k * std::numbers::sqrt2)};
+}
+
+// Orthogonal transverse directions (-1,1,0)/sqrt(2) and (-1,-1,2)/sqrt(6).
+inline std::array<double, 3> alfvenTransverse(std::array<double, 3> const &x, double time) {
+    double const phase = 2 * std::numbers::pi * (x[0] + x[1] + x[2] - std::numbers::sqrt3 * time);
+    double const a = 0.1 * std::sin(phase) / std::numbers::sqrt2;
+    double const b = 0.1 * std::cos(phase) / std::sqrt(6.0);
+    return {-a - b, a - b, 2 * b};
+}
+
+inline MHDState<double, 3> alfvenWave3D(std::array<double, 3> const &x, double time = 0) {
+    constexpr double s = alfvenBackground<3>[0];
+    auto const b = alfvenTransverse(x, time);
+    return MHDState<double, 3>::fromPrimitive(
+        1, {-b[0], -b[1], -b[2]}, 0.1, {s + b[0], s + b[1], s + b[2]});
+}
+
+inline std::array<double, 3> alfvenPotential(std::array<double, 3> const &x) {
+    // curl B_perp = |k| B_perp. Store A^{01}, A^{02}, A^{12} = Az, -Ay, Ax.
+    constexpr double k = 2 * std::numbers::pi * std::numbers::sqrt3;
+    auto const b = alfvenTransverse(x, 0);
+    return {b[2] / k, -b[1] / k, b[0] / k};
+}
+
 struct AlfvenError {
     double wave;
     double density;
 };
+
+template <int D>
+AlfvenError alfvenCellError(MHDState<double, D> const &mean,
+    std::type_identity_t<std::array<double, D>> const &x, double h, double time) {
+    // Cell averages of the second transverse polarization pick up a sinc
+    // factor for each coordinate, including on coarse cells at a patch edge.
+    double const angle = std::numbers::pi * h;
+    double const sinc = std::sin(angle) / angle;
+    double phase = x[0] + x[1] - std::numbers::sqrt2 * time;
+    double factor = sinc * sinc;
+    double m = mean.getMomentum(2), b = mean.getMagnetic(2);
+    if constexpr (D == 3) {
+        phase = x[0] + x[1] + x[2] - std::numbers::sqrt3 * time;
+        factor *= sinc;
+        m = (2 * m - mean.getMomentum(0) - mean.getMomentum(1)) / std::sqrt(6.0);
+        b = (2 * b - mean.getMagnetic(0) - mean.getMagnetic(1)) / std::sqrt(6.0);
+    }
+    double const exact = 0.1 * factor * std::cos(2 * std::numbers::pi * phase);
+    return {0.5 * (std::abs(m + exact) + std::abs(b - exact)), std::abs(mean.getDensity() - 1)};
+}
 
 template <int n>
 AlfvenError alfvenError(auto const &state, double time) {
@@ -66,6 +122,11 @@ inline MHDState<double, 2> orszagTang(std::array<double, 2> const &x) {
     double const b = 1 / std::sqrt(4 * pi);
     return MHDState<double, 2>::fromPrimitive(
         25 / (36 * pi), {vx, vy, 0}, 5 / (12 * pi), {b * vx, b * std::sin(4 * pi * x[0]), 0});
+}
+
+inline std::array<double, 1> orszagTangPotential(std::array<double, 2> const &x) {
+    constexpr double k = 2 * std::numbers::pi;
+    return {(std::cos(k * x[1]) + 0.5 * std::cos(2 * k * x[0])) / (k * std::sqrt(2 * k))};
 }
 
 }    // namespace mhd
