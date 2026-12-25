@@ -40,13 +40,14 @@ namespace {
         Mesh mesh;
         void (*solve)(Run const&);
         char const* description;
+        bool supportsSRHD = false;
     };
 
     constexpr Problem catalog[] = {
-        {"sod", 0.125, kHydro, runHydro, "periodic Sod shock tube"},
-        {"sedov", 0.1, kHydro, runHydro, "cylindrical Sedov blast"},
-        {"kelvin_helmholtz", 1.5, kHydro, runHydro, "Kelvin-Helmholtz shear layers"},
-        {"gresho", 3, kHydro, runHydro, "stationary Gresho vortex"},
+        {"sod", 0.125, kHydro, runHydro, "periodic Sod shock tube", true},
+        {"sedov", 0.1, kHydro, runHydro, "cylindrical Sedov blast", true},
+        {"kelvin_helmholtz", 1.5, kHydro, runHydro, "Kelvin-Helmholtz shear layers", true},
+        {"gresho", 3, kHydro, runHydro, "stationary Gresho vortex", true},
         {"radiation_front", 0.15, kSlab, runFront, "periodic M1 streaming front"},
         {"marshak", 1, kSlab, runMarshak, "boundary-driven M1 radiation and stationary material"},
         {"gaussian_pulse", 0.2, kPulse, runGaussian, "P1 scattering with exact telegraph solution"},
@@ -69,8 +70,8 @@ void list() {
     std::puts("problem              t_end   width  order  description");
     std::puts("gravity              static     32      2  3-D Poisson gravity");
     for (auto const& p : catalog) {
-        std::printf("%-20s %-7g %5d %6d  %s\n", p.name, p.finalTime, p.mesh.width, p.mesh.order,
-            p.description);
+        std::printf("%-20s %-7g %5d %6d  %s%s\n", p.name, p.finalTime, p.mesh.width, p.mesh.order,
+            p.description, p.supportsSRHD ? " (optional --mode=srhd)" : "");
     }
 }
 
@@ -81,10 +82,9 @@ void run(Options const& options) {
         runGravity(options);
         return;
     }
-    if (name == "mms") {
+    bool const mmsAlias = name == "mms";
+    if (mmsAlias) {
         name += "_" + (options.mode.empty() ? std::string("coupled") : options.mode);
-    } else if (!options.mode.empty()) {
-        throw std::invalid_argument("--mode requires --problem=mms or --problem=gravity");
     }
     if (name == "blast") {
         name = "sedov";
@@ -102,10 +102,21 @@ void run(Options const& options) {
         if (name != p.name) {
             continue;
         }
+        bool const srhd = p.supportsSRHD && options.mode == "srhd";
+        if (p.supportsSRHD) {
+            if (!options.mode.empty() && !srhd && options.mode != "newtonian") {
+                throw std::invalid_argument("Hydro --mode must be newtonian or srhd");
+            }
+            if (srhd && !(options.fluidGamma > 1 && options.fluidGamma <= 2)) {
+                throw std::invalid_argument("SRHD requires 1 < fluidGamma <= 2");
+            }
+        } else if (!mmsAlias && !options.mode.empty()) {
+            throw std::invalid_argument("Unsupported --mode for " + name);
+        }
         Run const request{p.name, options.finalTime ? options.finalTime : p.finalTime,
             options.gridLength ? options.gridLength : p.mesh.width,
             options.order ? options.order : p.mesh.order, !options.noOutput, options.outputEvery,
-            options.restart, options.checkpointInterval};
+            options.restart, options.checkpointInterval, srhd};
         if (!std::isfinite(request.finalTime) || request.finalTime <= 0 || request.order < 1 ||
             request.width < 1) {
             throw std::invalid_argument("Invalid end time, order or grid width");
@@ -122,6 +133,9 @@ void run(Options const& options) {
         }
         std::printf("problem=%s final_time=%.12g width=%d order=%d\n", p.name, request.finalTime,
             request.width, request.order);
+        if (srhd) {
+            std::printf("mode=srhd fluidGamma=%.12g c=1\n", options.fluidGamma);
+        }
         p.solve(request);
         return;
     }

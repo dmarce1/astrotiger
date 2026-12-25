@@ -1,0 +1,24 @@
+# Exercise the same option through a config file, snapshot and restart.
+set(dir "${CMAKE_CURRENT_BINARY_DIR}/test_srhd")
+file(MAKE_DIRECTORY "${dir}")
+file(WRITE "${dir}/run.ini" "problem=sod\nmode=srhd\nfluidGamma=1.4\nfinal-time=0.0001\n")
+set(cmd "${driver}" --hpx:threads=1 --hpx:bind=none)
+execute_process(COMMAND ${cmd} --configFile=run.ini --checkpoint-interval=1
+  WORKING_DIRECTORY "${dir}" OUTPUT_VARIABLE log RESULT_VARIABLE status)
+if(NOT status EQUAL 0 OR NOT log MATCHES "mode=srhd fluidGamma=1.4 " OR
+    NOT log MATCHES "steps=1 " OR NOT EXISTS "${dir}/srhd_sod.1.silo")
+  message(FATAL_ERROR "SRHD config or output failed\n${log}")
+endif()
+set(resume --no-output --restart=srhd_sod.1.chk.h5 --final-time=0.0002)
+execute_process(COMMAND ${cmd} --configFile=run.ini ${resume}
+  WORKING_DIRECTORY "${dir}" OUTPUT_VARIABLE log RESULT_VARIABLE status)
+if(NOT status EQUAL 0 OR NOT log MATCHES "steps=2 ")
+  message(FATAL_ERROR "SRHD restart failed\n${log}")
+endif()
+foreach(mismatch --mode=newtonian --fluidGamma=1.5)
+  execute_process(COMMAND ${cmd} --configFile=run.ini ${resume} ${mismatch}
+    WORKING_DIRECTORY "${dir}" ERROR_VARIABLE error RESULT_VARIABLE status)
+  if(status EQUAL 0 OR NOT error MATCHES "Incompatible (fields|fluid_gamma)")
+    message(FATAL_ERROR "Expected incompatible checkpoint with ${mismatch}\n${error}")
+  endif()
+endforeach()

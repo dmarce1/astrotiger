@@ -40,6 +40,7 @@ on the test executables. CTest turns off APEX profiling during tests.
 ```sh
 ./build/astrotiger --list-problems
 ./build/astrotiger --problem=sedov
+./build/astrotiger --problem=sod --mode=srhd --no-output
 ./build/astrotiger --problem=kelvin_helmholtz --output-every=100
 ./build/astrotiger --problem=gaussian_pulse --final-time=0.2
 ./build/astrotiger --problem=mms --mode=coupled --order=3 --gridLength=16
@@ -70,7 +71,8 @@ files and checkpoints while retaining the printed diagnostics.
 The hydro runs write the initial and final state. Sod also writes every
 step by default. Set `--output-every=N` to change the step interval or
 use zero for endpoints only. Files use the canonical problem name except
-for the original Sod prefix. CSV columns `x,E,F` give cell centers and
+for Newtonian Sod (`X`) and the `srhd_` prefix in relativistic mode.
+CSV columns `x,E,F` give cell centers and
 cell averages of radiation energy and flux. The time-dependent problems
 use the unit interval in each direction and periodic boundaries except for Marshak.
 
@@ -220,7 +222,7 @@ the original adaptive solver.
 
 ### Hydrodynamics
 
-All four problems use the HLLC Euler solver with γ = 5/3. Sod places the
+The default Newtonian mode uses the HLLC Euler solver with γ = 5/3. Sod places the
 two jumps at x = 1/4 and 3/4. The cylindrical Sedov blast follows
 [Bauer §6.6.3](https://www.imprs-hd.mpg.de/66114/thesis_bauer.pdf#page=140).
 Four central cells share unit excess energy in a gas at rest with density
@@ -234,6 +236,49 @@ have exponential transitions of width 0.025, pressure 2.5 and a transverse
 perturbation `vy = 0.01 sin(4πx)`. The [Gresho vortex, Springel §8.5](https://arxiv.org/pdf/0901.4107#page=42)
 is centered at (1/2, 1/2). Its azimuthal speed rises to 1 at radius 0.2
 and falls to zero at 0.4. The radial pressure gradient balances rotation.
+
+### Special relativistic hydrodynamics
+
+Use `--mode=srhd` with `sod`, `sedov` (or `blast`), `kelvin_helmholtz`
+or `gresho`. The same options work in a config file. Omitting the mode
+or specifying `--mode=newtonian` selects the original Euler solver.
+The SRHD driver uses the same 64² periodic mesh, third-order modal DG
+and SSP Runge–Kutta integration. It evolves an ideal gas in flat spacetime
+with c = 1 and 1 < `--fluidGamma` ≤ 2 (default 5/3). Gravity, radiation
+exchange and the Newtonian dual-energy switches do not enter this mode.
+
+```sh
+./build/astrotiger --problem=sod --mode=srhd --no-output
+./build/astrotiger --problem=sedov --mode=srhd --fluidGamma=1.3333333333333333
+./build/astrotiger --problem=kelvin_helmholtz --mode=srhd --output-every=25
+```
+
+For rest density ρ, pressure p and velocity v, define W = (1 − |v|²)⁻¹ᐟ²
+and h = 1 + γp/((γ − 1)ρ). The [state](include/srhd_state.hpp) stores
+momentum S = ρhW²v, lab density D = ρW and reduced energy e = ρhW² − p − D.
+The printed mass and energy are the integrals of D and e. Adding them
+gives total energy including rest mass. The reduced form retains cold-gas
+precision [as discussed by Tseng et al.](https://arxiv.org/abs/2012.11130).
+For very cold, highly boosted flows, pressure can still fall below the
+precision of the stored energy and momentum. This model has no auxiliary
+entropy tracer or pressure floor. It requires strictly positive pressure
+and rest density.
+
+The solver recovers p with [Cai, Qiu and Wu's NR-II method, Algorithm 2.3](https://arxiv.org/pdf/2305.14805#page=16)
+and uses the two-wave HLL flux with [Mignone and Bodo's multidimensional
+acoustic bounds, equations 21–24](https://arxiv.org/pdf/astro-ph/0506414#page=4).
+After componentwise slope limiting, a common factor scales all nonconstant
+modes toward the mean to enforce [Wu and Tang's admissibility condition](https://arxiv.org/abs/1504.07707)
+on matching Bernstein controls. It requires D > 0 and
+e + D > √(D² + |S|²). An inadmissible stage mean triggers a shorter timestep.
+
+Sod and the shear layer keep their primitive data. The blast still adds one
+unit of energy. The Newtonian Gresho velocity reaches c, so the SRHD vortex
+uses a scaled **proper** velocity. For a = (γ − 1)/γ and Newtonian profiles
+vₙ and pₙ, set Wv = √a vₙ and p + a = (5 + a) exp(pₙ − 5).
+This preserves the central pressure and satisfies the
+[relativistic radial balance](https://arxiv.org/pdf/1602.00633#page=31)
+r dp/dr = ρh W² |v|² at ρ = 1.
 
 ### Radiation profiles
 
@@ -290,7 +335,8 @@ reference retains its original transport scheme.
 
 ## Visualization and restart
 
-The Sod driver writes `X.<cycle>.silo` initially and after each completed step.
+The Newtonian Sod driver writes `X.<cycle>.silo` initially and after each
+completed step.
 Open `X.visit` in VisIt to follow the series. Each snapshot contains one
 rectilinear mesh, the cycle and double-precision simulation time, and one
 zone-centered scalar per DG mode. For example, `rho_0` is the cell mean and
@@ -298,7 +344,11 @@ zone-centered scalar per DG mode. For example, `rho_0` is the cell mean and
 local polynomial. The viewer displays each coefficient separately.
 
 All hydro runs write `<prefix>.<cycle>.chk.h5` every 100 steps and at completion
-by default. The prefix is `X` for Sod and the problem name for other runs.
+by default. Newtonian runs use `X` for Sod and the problem name otherwise.
+SRHD uses `srhd_<problem>` for snapshots and checkpoints. The conserved
+fields are `S_x`, `S_y`, `D` and `E_minus_D`. Resume with the same
+`--mode=srhd` and `--fluidGamma`. The reader checks the `fluid_gamma`
+attribute and validates the relativistic state before accepting the restart.
 Use `--checkpoint-interval=0` to disable checkpoint writes. For example,
 run the following commands in a directory reserved for this simulation.
 
@@ -310,7 +360,7 @@ APEX_DISABLE=1 ./build/astrotiger --restart=X.25.chk.h5 --hpx:bind=none
 For other hydro runs, repeat the original problem selection alongside the
 checkpoint path, for example `--problem=sedov --restart=sedov.100.chk.h5`.
 The file records the grid and fields but does not identify the initial condition.
-Restart resumes at the saved cycle and time without reinitializing or limiting
+Restart resumes at the saved cycle and time without reinitializing
 the solution. It rewrites the snapshot at that cycle and replaces later entries
 in the corresponding `.visit` file. A fresh run starts a new series. Replaying
 a run can overwrite files with the same cycle numbers, so use a separate output
@@ -654,7 +704,7 @@ retaining the original nine physical fields in its error norms.
 
 ## Euler interface flux
 
-The Sod driver and subgrid benchmark use `EulerStateHLLC` with the
+The Newtonian Sod driver and subgrid benchmark use `EulerStateHLLC` with the
 [Einfeldt bounds (equations 24–25)](https://www.clawpack.org/riemann_book/html/Euler_approximate.html#HLLE-Solver).
 For the normal velocity `u` and sound speed `a`, the bounds are
 `min(uL - aL, uRoe - aRoe)` and `max(uR + aR, uRoe + aRoe)`.

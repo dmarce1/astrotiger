@@ -27,7 +27,7 @@ bool processOptions(int argc, char* argv[]) {
         ("problem", po::value<std::string>(&opts.problem)->default_value("sod"),
             "initial data and evolution (see --list-problems)")
         ("list-problems", po::bool_switch(&opts.listProblems), "list the available problems and exit")
-        ("mode", po::value<std::string>(&opts.mode), "MMS (hydro, radiation, coupled) or gravity (multipole, james, periodic)")
+        ("mode", po::value<std::string>(&opts.mode), "hydro (newtonian, srhd), MMS (hydro, radiation, coupled) or gravity (multipole, james, periodic)")
         ("final-time", po::value<double>(&opts.finalTime), "positive end time (problem default if omitted)")
         ("order", po::value<int>(&opts.order), "DG order (MMS supports 1-4) or gravity stencil order (2 or 4)")
         ("multipole-degree", po::value<int>(&opts.multipoleDegree), "maximum gravity harmonic degree (0-16, default 4)")
@@ -45,8 +45,8 @@ bool processOptions(int argc, char* argv[]) {
             po::value<double>(&opts.dualEnergyUpdateSwitch)
                 ->default_value(opts.dualEnergyUpdateSwitch),
             "refresh tau above this fraction of the neighborhood maximum energy")    //
-        ("fluidGamma", po::value<double>(&(opts.fluidGamma))->default_value(5.0 / 3.0),
-            "fluid gamma (default 5.0 / 3.0)")    //
+        ("fluidGamma", po::value<double>(&opts.fluidGamma)->default_value(opts.fluidGamma),
+            "SRHD ideal-gas gamma, 1 < gamma <= 2 (default 5/3)")    //
         ("gridScale", po::value<double>(&(opts.gridScale))->default_value(1.0),
             "scale of simulation domain (default 1.0)")    //
         ("totalMass", po::value<double>(&(opts.totalMass))->default_value(1.0e-3),

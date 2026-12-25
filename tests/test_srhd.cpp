@@ -1,0 +1,230 @@
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <experimental/simd>
+#include <numbers>
+#include <stdexcept>
+
+#include <gtest/gtest.h>
+#include <hpx/hpx_init.hpp>
+
+#include "hyper_subgrid.hpp"
+#include "options.hpp"
+#include "runge_kutta.hpp"
+#include "srhd_problems.hpp"
+#include "srhd_state.hpp"
+
+namespace {
+
+using Gas = SRHDState<double, 2>;
+
+TEST(SRHD, BoostedGasHasRelativisticFluxAndTransverseAcoustics) {
+    double const saved = globalOptions.fluidGamma;
+    globalOptions.fluidGamma = 4.0 / 3.0;
+    auto const u = Gas::fromPrimitive(1, {0.6, 0}, 1);
+    // W = 5/4, h = 5. The stored energy excludes the lab-frame rest mass.
+    EXPECT_NEAR(u.getDensity(), 1.25, 1e-14);
+    EXPECT_NEAR(u.getMomentum(0), 4.6875, 1e-14);
+    EXPECT_NEAR(u.getEnergy(), 5.5625, 1e-14);
+    auto const f = u.flux(0);
+    EXPECT_NEAR(f.getDensity(), 0.75, 1e-14);
+    EXPECT_NEAR(f.getMomentum(0), 3.8125, 1e-14);
+    EXPECT_DOUBLE_EQ(f.getMomentum(1), 0);
+    EXPECT_NEAR(f.getEnergy(), 3.9375, 1e-14);
+
+    double const cs = std::sqrt(4.0 / 15.0);
+    auto const normal = u.eigenvalues(0);
+    EXPECT_NEAR(normal.lower(), (0.6 - cs) / (1 - 0.6 * cs), 1e-14);
+    EXPECT_NEAR(normal.upper(), (0.6 + cs) / (1 + 0.6 * cs), 1e-14);
+    auto const transverse = u.eigenvalues(1);
+    EXPECT_NEAR(transverse.lower(), -8 / std::sqrt(339.), 1e-14);
+    EXPECT_NEAR(transverse.upper(), 8 / std::sqrt(339.), 1e-14);
+    globalOptions.fluidGamma = saved;
+}
+
+TEST(SRHD, HlleUsesBothAcousticBoundsAndUpwindsSupersonicFlow) {
+    auto const left = Gas::fromPrimitive(1, {0, 0}, 1);
+    auto const right = Gas::fromPrimitive(0.125, {0, 0}, 0.1);
+    double const speed = std::sqrt(10.0 / 21.0);
+    auto const f = solveRiemannProblem(left, right, 0);
+    EXPECT_NEAR(f.getDensity(), 0.5 * speed * 0.875, 1e-14);
+    EXPECT_NEAR(f.getMomentum(0), 0.55, 1e-14);
+    EXPECT_NEAR(f.getEnergy(), 0.5 * speed * 1.35, 1e-14);
+    for (double const v : {-0.9, 0.9}) {
+        auto const a = Gas::fromPrimitive(1, {0.1, v}, 0.1);
+        auto const b = Gas::fromPrimitive(2, {-0.1, v}, 0.2);
+        auto const flux = solveRiemannProblem(a, b, 1);
+        auto const expected = (v > 0 ? a : b).flux(1);
+        for (int field = 0; field < Gas::fieldCount(); ++field) {
+            EXPECT_NEAR(flux[field], expected[field], 1e-13);
+        }
+    }
+}
+
+TEST(SRHD, SimdRecoversColdHotAndHighlyBoostedGasTogether) {
+    using V = std::experimental::fixed_size_simd<double, 4>;
+    std::array<double, 4> const rho{1, 0.125, 1, 2};
+    std::array<double, 4> const vx{0, -0.3, 0.999999, 0.25};
+    std::array<double, 4> const vy{0, 0.7, 0, -0.125};
+    std::array<double, 4> const p{1e-24, 1000, 0.125, 1};
+    SRHDState<V, 2> packed;
+    for (size_t i = 0; i < V::size(); ++i) {
+        auto const u = Gas::fromPrimitive(rho[i], {vx[i], vy[i]}, p[i]);
+        for (int f = 0; f < Gas::fieldCount(); ++f) {
+            packed[f][i] = u[f];
+        }
+    }
+    ASSERT_TRUE(packed.sanityCheck());
+    auto const result = packed.primitive();
+    auto const waves = packed.eigenvalues(0);
+    for (size_t i = 0; i < V::size(); ++i) {
+        SCOPED_TRACE(i);
+        double const tolerance = i == 2 ? 2e-8 : 1e-12;
+        EXPECT_NEAR(result.rho[i], rho[i], tolerance * rho[i]);
+        EXPECT_NEAR(result.pressure[i], p[i], tolerance * p[i]);
+        EXPECT_NEAR(result.velocity[0][i], vx[i], tolerance);
+        EXPECT_NEAR(result.velocity[1][i], vy[i], tolerance);
+        EXPECT_GE(waves.lower()[i], -1);
+        EXPECT_LE(waves.upper()[i], 1);
+        EXPECT_LT(waves.lower()[i], waves.upper()[i]);
+    }
+}
+
+TEST(SRHD, RejectsNonphysicalStates) {
+    EXPECT_THROW(Gas::fromPrimitive(0, {0, 0}, 1), std::domain_error);
+    EXPECT_THROW(Gas::fromPrimitive(1, {0, 0}, -1), std::domain_error);
+    EXPECT_THROW(Gas::fromPrimitive(1, {1, 0}, 1), std::domain_error);
+    EXPECT_THROW(Gas::fromPrimitive(1, {0.8, -0.8}, 1), std::domain_error);
+    auto u = Gas::fromPrimitive(1, {0, 0}, 1);
+    u[0] = 2;
+    EXPECT_TRUE(u.sanityCheck());
+    u[1] = 2;
+    EXPECT_FALSE(u.sanityCheck());
+}
+
+TEST(SRHD, GreshoPressureBalancesRelativisticRotation) {
+    double constexpr h = 1e-6;
+    for (double const r : {0.1, 0.3, 0.45}) {
+        auto const state = problems::srhdGresho({0.5 + r, 0.5});
+        auto const gas = state.primitive();
+        double const left = problems::srhdGresho({0.5 + r - h, 0.5}).getPressure();
+        double const right = problems::srhdGresho({0.5 + r + h, 0.5}).getPressure();
+        EXPECT_NEAR(gas.rho, 1.0, 1e-13);
+        EXPECT_NEAR(gas.velocity[0], 0, 1e-14);
+        EXPECT_NEAR((right - left) / (2 * h), state[1] * gas.velocity[1] / r, 2e-8);
+    }
+}
+
+TEST(SRHD, LimiterRepairsMomentumWithoutChangingMeans) {
+    using State = SRHDState<double, 1>;
+    HyperSubgrid<double, 1, 9, 2, Rk2Stage2<double>, SRHDState> grid;
+    auto const mean = State::fromPrimitive(1, {0}, 0.25);
+    grid.initialize([&](auto const &) { return mean; });
+    grid.beginStep();
+    auto &cells = grid.prepareStage(0);
+    cells[0][1][0] = 2;
+    cells[1][1][0] = 0.1;
+    cells[0][1][1] = 0.125;
+    grid.enforceRealizability();
+    EXPECT_GT(cells[0][1][0], 0);
+    EXPECT_LT(cells[0][1][0], 2);
+    EXPECT_NEAR(cells[1][1][0], cells[0][1][0] * 0.05, 1e-15);
+    EXPECT_DOUBLE_EQ(cells[0][1][1], 0.125);
+    for (int sign : {-1, 1}) {
+        State edge;
+        for (int f = 0; f < State::fieldCount(); ++f) {
+            EXPECT_NEAR(cells[f][0][0], mean[f], 1e-15);
+            edge[f] = cells[f][0][0] + sign * cells[f][1][0];
+        }
+        EXPECT_TRUE(edge.sanityCheck());
+    }
+    cells[0][0][8] = 10;
+    EXPECT_THROW(grid.enforceRealizability(), std::runtime_error);
+}
+
+// A periodic density wave at uniform pressure and velocity is an exact
+// contact solution (Cai, Qiu & Wu, 2024, Example 5.2).
+void checkAdvectedContact() {
+    constexpr int width = 33;    // Include a scalar tail after the SIMD packs.
+    constexpr double speed = 0.85;
+    constexpr double end = 0.125;
+    constexpr double pi = std::numbers::pi;
+    using State = SRHDState<double, 1>;
+    HyperSubgrid<double, 1, width, 3, Rk3Stage3<double>, SRHDState> grid;
+    grid.initialize([](auto const &x) {
+        return State::fromPrimitive(1 + 0.2 * std::sin(2 * pi * x[0]), {speed}, 0.125);
+    });
+    grid.applyLimiter();
+    auto const &cells = grid.state();
+    std::array<double, State::fieldCount()> initial;
+    for (int f = 0; f < State::fieldCount(); ++f) {
+        initial[f] = cells[f][0].sum();
+    }
+    double time = 0;
+    while (time < end) {
+        time += grid.advanceHydro(time, end);
+    }
+    for (int f = 0; f < State::fieldCount(); ++f) {
+        EXPECT_NEAR(cells[f][0].sum(), initial[f], 2e-13 * initial[f]);
+    }
+    double const amplitude = 0.2 * std::sin(pi / width) / (pi / width);
+    double error = 0;
+    for (int i = 0; i < width; ++i) {
+        State u;
+        for (int f = 0; f < State::fieldCount(); ++f) {
+            u[f] = cells[f][0][i];
+        }
+        ASSERT_TRUE(u.sanityCheck());
+        auto const w = u.primitive();
+        EXPECT_NEAR(w.velocity[0], speed, 1e-10);
+        EXPECT_NEAR(w.pressure, 0.125, 1e-10);
+        double const phase = 2 * pi * ((i + 0.5) / width - speed * end);
+        error += std::abs(w.rho - (1 + amplitude * std::sin(phase)));
+    }
+    EXPECT_LT(error / width, 0.003);
+}
+
+// Exact star states from the rarefaction invariant and Taub adiabat
+// (Rezzolla & Zanotti 2001, shock-rarefaction case). At t=0.2 the
+// periodic image is still separated from the two plateaus sampled here.
+void checkRelativisticSod() {
+    constexpr int width = 128;
+    constexpr double end = 0.2;
+    using State = SRHDState<double, 1>;
+    HyperSubgrid<double, 1, width, 3, Rk3Stage3<double>, SRHDState> grid;
+    grid.initialize([](auto const &x) {
+        return x[0] < 0.5 ? State::fromPrimitive(1, {0}, 1) :
+                            State::fromPrimitive(0.125, {0}, 0.1);
+    });
+    grid.applyLimiter();
+    double time = 0;
+    while (time < end) {
+        time += grid.advanceHydro(time, end);
+    }
+    for (int const i : {65, 80}) {
+        State u;
+        for (int f = 0; f < State::fieldCount(); ++f) {
+            u[f] = grid.state()[f][0][i];
+        }
+        auto const gas = u.primitive();
+        EXPECT_NEAR(gas.velocity[0], 0.4370650403, 0.01);
+        EXPECT_NEAR(gas.pressure, 0.3089099552, 0.01);
+        EXPECT_NEAR(gas.rho, i == 65 ? 0.4941959053 : 0.2412236886, 0.02);
+    }
+}
+
+TEST(SRHD, PeriodicDgConservesContactAndResolvesSod) {
+    char name[] = "srhd_test";
+    char binding[] = "--hpx:bind=none";
+    char *argv[] = {name, binding, nullptr};
+    hpx::init_params params;
+    params.cfg = {"hpx.os_threads=1", "hpx.stacks.small_size=1048576"};
+    auto const run = [](int, char **) {
+        checkAdvectedContact();
+        checkRelativisticSod();
+        return hpx::local::finalize();
+    };
+    EXPECT_EQ(hpx::init(run, 2, argv, params), 0);
+}
+
+}    // namespace
