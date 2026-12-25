@@ -45,6 +45,7 @@ void runMHD(Run const& run);
 void runFront(Run const& run);
 void runMarshak(Run const& run);
 void runMarshakM2(Run const& run);
+void runMarshakM3(Run const& run);
 void runPeriodicRadiation(Run const& run);
 void runEnsman(Run const& run);
 void runGaussian(Run const& run);

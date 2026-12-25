@@ -1,6 +1,6 @@
 # OctoTiger radiation problems in AstroTiger
 
-Choose `--run.problem=<case>_m1` or `--run.problem=<case>_m2`. The unsuffixed
+Choose `--run.problem=<case>_m1`, `<case>_m2` or `<case>_m3`. The unsuffixed
 case selects M1. All runs write a final CSV by default. For Marshak, the
 original M1 name and file remain `marshak` and `marshak.csv`.
 
@@ -20,18 +20,18 @@ original M1 name and file remain `marshak` and `marshak.csv`.
 These are first-order finite-volume comparisons. Change resolution with
 `--grid.cellsPerAxis=N` (minimum 4, maximum 128 for periodic cases, fixed
 256 for Marshak). `--run.finalTime` uses the units in the table. Physical
-light speed is the default. Both closures support `--radiation.clightRsla=R`.
+light speed is the default. All three closures support `--radiation.clightRsla=R`.
 The total energy check includes gas plus R times radiation energy, prescribed
 power, and the signed numerical flux at both ends. Reducing the light speed
 changes the coupled solution. A short run checks setup and boundaries but
 cannot establish the developed shock structure.
 
 ```sh
-./build/astrotiger --run.problem=streaming_wave_m2
+./build/astrotiger --run.problem=streaming_wave_m3
 ./build/astrotiger --run.problem=gaussian_diffusion_m1 --grid.cellsPerAxis=32
 ./build/astrotiger --run.problem=ensman_cooling_m2 --run.finalTime=6000
 ./build/astrotiger --run.problem=subcritical_shock_m1 --run.finalTime=0.05
-ctest --test-dir build -R 'RadiationCampaign|Ensman|PeriodicRadiation|MarshakM2|Problems\.(gaussian_diffusion|radiating_blast|marshak_)' --output-on-failure
+ctest --test-dir build -R 'RadiationCampaign|Ensman|PeriodicRadiation|MarshakM[23]|Problems\.(gaussian_diffusion|radiating_blast|marshak_)' --output-on-failure
 ```
 
 ## Test definitions
@@ -44,19 +44,25 @@ The [Ensman tests](https://ntrs.nasa.gov/citations/19950034539) use a
 hydrogen ideal gas with γ = 5/3 and μ = 0.5. The shocks use OctoTiger's
 planar wall frame. Radial tests use spherical shell volumes and areas with
 the geometric terms of the [spherical moment equations](https://arxiv.org/abs/1903.05497).
-This removes the Cartesian exterior corners. Both closures use H = F/c
-internally. M2 starts with the M1 pressure tensor and evolves it independently.
+This removes the Cartesian exterior corners. All three models use H = F/c
+internally. M2 and M3 start with the M1 pressure tensor and evolve it
+independently. In radial and planar runs M3 initializes the third moment Q
+from the M2 closure and evolves it with the fourth moment R from the
+[gray M3 closure](https://arxiv.org/abs/0812.3063). Its
+spherical source is 3(P − R)/r. Reflection reverses H and Q and preserves
+E, P and R.
 
 ### Periodic transport
 
 The cube spans [−1,1]³ with c = 1. The scattering pulse has initial zero
 flux, energy 1 + 0.01 exp(−r²/0.2²) summed over periodic images for the
 excess, and χ = 5. Its total excess is 0.01 π^(3/2) 0.2³. The code mirrors
-an octant, including mixed pressure signs, and writes the whole cube.
+an octant and writes the whole cube. Every reflected tensor index reverses
+the sign of its component.
 The Fourier reference evolves each mode by the telegraph equation
 E″ + 5E′ + |k|²E/3 = 0 with E′(0) = 0. The relative L1 diagnostic removes
-the unit background. This is the linearized M1 comparison. M2 has independent
-pressure dynamics, so it need not converge to that reference.
+the unit background. This is the linearized M1 comparison. M2 and M3 have independent
+pressure dynamics, so they need not converge to that reference.
 
 The two transparent beams start with F = cE n. The wave has
 E = 1 + 0.5 cos(π[(2,−3,1)·x − √14 ct]) with n parallel to (2,−3,1).
@@ -77,6 +83,10 @@ are separate tests.
 * The Marshak slab uses equal heat capacities, χ = 100 and incoming
   hemispheres drawn from baths at 4 and 10⁻¹² in energy units. M2 integrates
   the outgoing half of its fitted angular intensity for H, P and Q.
+  M3 integrates through R and evolves Q with the same thermal baths.
+  If the two mapped hemispheres fail to reproduce the full flux within
+  10⁻¹¹ E, both models split the original polar quadrature instead. This
+  preserves the fitted flux for [narrow angular peaks](https://epubs.siam.org/doi/10.1137/11084772X).
 * Each thermal sphere has radius 2 × 10¹⁴ cm, density 3 × 10⁻¹¹ g/cm³ and
   extinction 1.19 × 10⁻¹¹ cm⁻¹. Density and extinction fall by ten orders
   of magnitude out to 2.5 × 10¹⁴ cm. The heating luminosity jumps from
@@ -89,7 +99,9 @@ are separate tests.
 
 The gas uses HLLC and the moving-material implicit solvers exchange energy
 and momentum with radiation. On optically thick faces, the reduced energy
-jump is used only if the two intermediate states stay physical. Otherwise
+jump is used only if the two intermediate states stay physical. At the
+planar shock Courant number of 0.75, M3 checks the incoming half-states
+U ± F(U) after the isotropic jump correction. If the check fails,
 both cells use the same unmodified Riemann flux. This uses the
 [intermediate-state realizability criterion](https://arxiv.org/abs/2509.07689).
 
@@ -102,11 +114,13 @@ spherical piston is qualitative. The default 32 cells are a coarse benchmark.
 The blast deposits 10⁴⁷ erg in gas once, with a Gaussian width of 10¹² cm.
 The initial luminosity of 10³⁴ erg/s sets the surrounding diffusion profile.
 A uniform core joins an r⁻⁷ envelope at 10¹² cm. The outer radius is 10¹³ cm.
-In the free-streaming tail M2 imposes E ≥ |F|/(0.99c) at initialization
+In the free-streaming tail M2 and M3 impose E ≥ |F|/(0.99c) at initialization
 to resolve the first mixed angular states on the default polar grid.
 The specified luminosity is unchanged. Both shocks and blast use
 absorption opacity (3.115 × 10⁻¹⁰)/(7.78 × 10⁻¹⁰) cm²/g.
 
 The physical CSVs use CGS, including physical F and normal pressure P.
+The M3 columns `Q` and `Q_initial` measure the axial third moment in
+energy-density units. A radial pencil beam has Q = ±E.
 The radial luminosity column is 4πr²F at the shell center. The energy
 balance instead uses the Riemann flux at the actual outer face.

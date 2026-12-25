@@ -9,6 +9,7 @@
 #include <stdexcept>
 
 #include "dg/dg_matrices.hpp"
+#include "gray_boundary.hpp"
 #include "m2_closure.hpp"
 
 namespace radiation {
@@ -447,25 +448,8 @@ std::array<double, 3> outgoingM2Slab(
     }
 
     Slab alpha{};
-    slabThird(f, p, &alpha);
-    // Map the whole Gauss rule to the outgoing half to integrate mu^j I(mu)
-    // without introducing a discontinuity at zero into the quadrature.
-    Slab result{};
-    for (int i = 0; i < n; ++i) {
-        double const mu = outward * 0.5 * (1 + Rule::nodes[i]);
-        double const z = alpha[0] + mu * (alpha[1] + mu * alpha[2]);
-        if (!(z > 0)) {
-            throw std::domain_error("Unresolved M2 slab boundary intensity");
-        }
-        double const h = 0.25 * Rule::weights[i] * mu / sqr(sqr(z));
-        result[0] += h;
-        result[1] += mu * h;
-        result[2] += mu * mu * h;
-    }
-    for (auto& moment : result) {
-        moment *= energy;
-    }
-    return result;
+    double const q = slabThird(f, p, &alpha);
+    return gray::outgoing<Rule>(energy, outward, alpha, {f, p, q});
 }
 
 M2 m2Flux(M2 const& u, ThirdMoment const& q, int const dimension) {

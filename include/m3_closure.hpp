@@ -36,6 +36,11 @@ bool m3Realizable(M3 const& u, bool slab = false, M3Check check = M3Check::admis
 FourthMoment closeM3(M3 const& u);
 FourthMoment closeM3Slab(M3 const& u);
 
+// Outgoing hemisphere of the axisymmetric slab intensity, in +x coordinates.
+// Input (E, Fx/c, Pxx, Qxxx), outward normal +/-1. Returns (Fx/c, Pxx, Qxxx, Rxxxx).
+std::array<double, 4> outgoingM3Slab(
+    double energy, double flux, double pressure, double third, int outward);
+
 // Unit-speed flux, optionally reusing a closure across coordinate directions.
 M3 m3Flux(M3 const& u, FourthMoment const& r, int dimension);
 M3 m3Flux(M3 const& u, int dimension);

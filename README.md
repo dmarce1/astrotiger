@@ -86,8 +86,8 @@ files and checkpoints while retaining the printed diagnostics.
 | `alfven_wave` | 32² | 3 | 1/√2 | Silo snapshots |
 | `orszag_tang` | 64² | 2 | 0.5 | Silo snapshots |
 | `radiation_front` | 256 | 1 | 0.15 | Final CSV profile |
-| `marshak`, `marshak_m2` | 256 | 1 | 1 | Final CSV including material energy |
-| [OctoTiger M1 and M2 suite](benchmark/radiation_campaign.md) | Various | 1 | By problem | Gaussian diffusion, streaming wave and front, thermal and equilibrium spheres, shocks and radiating blast |
+| `marshak`, `marshak_m2`, `marshak_m3` | 256 | 1 | 1 | Final CSV including material energy |
+| [OctoTiger M1, M2 and M3 suite](benchmark/radiation_campaign.md) | Various | 1 | By problem | Gaussian diffusion, streaming wave and front, thermal and equilibrium spheres, shocks and radiating blast |
 | `gaussian_pulse` (also `gaussian`) | 256 | 3 | 0.2 | Final CSV profile with exact P1 cell averages |
 | `gaussian_pulse_m1` | 256 | 3 | 0.2 | Final CSV profile with P1 comparison |
 | `gaussian_pulse_m2` | 256 | 3 | 0.2 | Final CSV including Pxx and P1 comparison |
@@ -251,7 +251,9 @@ shows the costs of scalar surface work, multigrid sweeps and James screening.
 Both stellar drivers also support [experimental tensor Hermite gravity](benchmark/nodal_hermite.md).
 Set `ASTROTIGER_GRAVITY_HERMITE=james1` for reciprocal cubic interpolation.
 This uses one symmetric James solve and conserves energy without a global
-thermal correction. Select `1` for eight differentiated Poisson solves with
+thermal correction. Select [`jet1`, `jet2` or `jet3`](benchmark/nodal_hermite_independent.md)
+for reciprocal, independently solved derivatives using 8, 27 or 64 James
+solves per field evaluation. Select `1` for eight differentiated Poisson solves with
 DG density data or `fv1` for derivatives reconstructed from subcell averages.
 These two variants use ordinary multipole boundaries and require a global
 thermal correction. Replace the final digit by 2 or 3 for higher degrees.
@@ -472,8 +474,8 @@ for fluxes, the CFL bound, diagnostic definitions and reference runs.
 ### Radiation profiles
 
 For the [OctoTiger benchmarks](benchmark/radiation_campaign.md), append
-`_m1` or `_m2` to the problem name, for example
-`--run.problem=ensman_heating_m2` or `--run.problem=subcritical_shock_m1`.
+`_m1`, `_m2` or `_m3` to the problem name, for example
+`--run.problem=ensman_heating_m3` or `--run.problem=subcritical_shock_m1`.
 An unsuffixed benchmark name selects M1.
 
 ```sh

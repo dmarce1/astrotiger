@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <fstream>
 #include <iomanip>
@@ -14,6 +15,7 @@
 #include <vector>
 
 #include "m2_transport.hpp"
+#include "m3_transport.hpp"
 #include "opacities.hpp"
 #include "options.hpp"
 #include "periodic_radiation.hpp"
@@ -150,20 +152,33 @@ namespace {
     using namespace periodic;
     using M1 = RadiationState<double, 3>;
     using radiation::M2;
+    using radiation::M3;
 
     Sample sample(M1 const& u) {
         return {u[3], u[0], u[1], u[2]};
     }
 
-    Sample sample(M2 const& u) {
+    template <std::size_t count>
+    Sample sample(std::array<double, count> const& u) {
         return {u[0], u[1], u[2], u[3]};
     }
 
     template <class State>
     State beam(Sample const& a) {
         auto const [e, x, y, z] = a;
-        if constexpr (std::is_same_v<State, M2>) {
-            return {e, x, y, z, x * x / e, x * y / e, x * z / e, y * y / e, y * z / e};
+        if constexpr (!std::is_same_v<State, M1>) {
+            State ray{e, x, y, z, x * x / e, x * y / e, x * z / e, y * y / e, y * z / e};
+            if constexpr (std::is_same_v<State, M3>) {
+                // Q_ijk = P_ij F_k/(c E) on a single beam.
+                ray[9] = ray[4] * (x / e);
+                ray[10] = ray[4] * (y / e);
+                ray[11] = ray[4] * (z / e);
+                ray[12] = ray[7] * (x / e);
+                ray[13] = ray[5] * (z / e);
+                ray[14] = ray[7] * (y / e);
+                ray[15] = ray[7] * (z / e);
+            }
+            return ray;
         } else {
             // Leave one rounding guard for sqrt(F.F)/E at oblique incidence.
             constexpr double guard = 1 - 0x1p-50;
@@ -187,10 +202,17 @@ namespace {
                 for (int i = 0; i < n; ++i) {
                     int const j = (i + n + shift) % n;
                     State flux;
-                    if constexpr (std::is_same_v<State, M2>) {
-                        auto const left = radiation::m2Flux(u[i], d);
-                        auto const right = radiation::m2Flux(u[j], d);
-                        for (int f = 0; f < 9; ++f) {
+                    if constexpr (!std::is_same_v<State, M1>) {
+                        auto const physical = [d](State const& state) {
+                            if constexpr (std::is_same_v<State, M3>) {
+                                return radiation::m3Flux(state, d);
+                            } else {
+                                return radiation::m2Flux(state, d);
+                            }
+                        };
+                        auto const left = physical(u[i]);
+                        auto const right = physical(u[j]);
+                        for (std::size_t f = 0; f < flux.size(); ++f) {
                             flux[f] = .5 * ((left[f] + u[i][f]) + (right[f] - u[j][f]));
                         }
                     } else {
@@ -204,15 +226,16 @@ namespace {
             }
             u.swap(next);
             for (auto& cell : u) {
-                if constexpr (std::is_same_v<State, M2>) {
-                    // At the cone boundary a few ulps of drift in P can
+                if constexpr (!std::is_same_v<State, M1>) {
+                    // At the cone boundary a few ulps of drift in P or Q can
                     // defeat rank detection. Check the one-beam identity
                     // before removing any such drift, preserving E and F.
-                    auto const ray = beam<M2>(sample(cell));
-                    for (int f = 4; f < 9; ++f) {
+                    auto const ray = beam<State>(sample(cell));
+                    for (std::size_t f = 4; f < cell.size(); ++f) {
                         double const error = std::abs(cell[f] - ray[f]);
                         if (!(error <= 1e-12 * cell[0])) {
-                            throw std::runtime_error("M2 beam pressure lost alignment");
+                            throw std::runtime_error(f < 9 ? "Beam pressure lost alignment" :
+                                                             "Cubic beam moment lost alignment");
                         }
                         if (error > 0x1p-49 * cell[0]) {
                             cell[f] = ray[f];
@@ -232,26 +255,6 @@ namespace {
         return u;
     }
 
-    // Mirror both vector and tensor indices. The planes x=0 and x=1
-    // (and analogues in y,z) are symmetry planes of the periodized pulse.
-    template <class State>
-    void reflect(State& u, int d) {
-        if constexpr (std::is_same_v<State, M2>) {
-            u[d + 1] = -u[d + 1];
-            if (d != 2) {
-                u[5] = -u[5];
-            }
-            if (d != 1) {
-                u[6] = -u[6];
-            }
-            if (d != 0) {
-                u[8] = -u[8];
-            }
-        } else {
-            u[d] = -u[d];
-        }
-    }
-
     template <class State>
     std::vector<State> pulse(int n, int steps, double dt, double ratio) {
         int const h = (n + 1) / 2, pitch = h + 2;
@@ -266,7 +269,7 @@ namespace {
                 for (int i = 0; i < h; ++i) {
                     double const e = 1 + amplitude * g[i] * g[j] * g[k];
                     auto& cell = u[(i + 1) + pitch * ((j + 1) + pitch * (k + 1))];
-                    if constexpr (std::is_same_v<State, M2>) {
+                    if constexpr (!std::is_same_v<State, M1>) {
                         cell = {e, 0, 0, 0, e / 3, 0, 0, e / 3, 0};
                     } else {
                         cell = M1({0, 0, 0, e});
@@ -287,14 +290,23 @@ namespace {
                         int const end = start + stride * (h + 1);
                         u[start] = u[start + stride * (1 + n % 2)];
                         u[end] = u[end - stride];
-                        reflect(u[start], d);
-                        reflect(u[end], d);
+                        if constexpr (std::is_same_v<State, M1>) {
+                            u[start][d] = -u[start][d];
+                            u[end][d] = -u[end][d];
+                        } else {
+                            reflectTensor(u[start], d);
+                            reflectTensor(u[end], d);
+                        }
                     }
                 }
             }
-            if constexpr (std::is_same_v<State, M2>) {
+            if constexpr (!std::is_same_v<State, M1>) {
                 auto const side = static_cast<std::size_t>(pitch);
-                radiation::transportM2(u, next, {side, side, side}, dx, dt, chi, ratio);
+                if constexpr (std::is_same_v<State, M3>) {
+                    radiation::transportM3(u, next, {side, side, side}, dx, dt, chi, ratio);
+                } else {
+                    radiation::transportM2(u, next, {side, side, side}, dx, dt, chi, ratio);
+                }
             } else {
                 double const courant = dt / (dx * ratio);
                 double const damping = 1 / (1 + chi * dt / ratio);
@@ -441,7 +453,9 @@ namespace {
 }    // namespace
 
 void runPeriodicRadiation(Run const& run) {
-    if (run.name.ends_with("_m2")) {
+    if (run.name.ends_with("_m3")) {
+        solve<radiation::M3>(run);
+    } else if (run.name.ends_with("_m2")) {
         solve<radiation::M2>(run);
     } else {
         solve<M1>(run);

@@ -4,7 +4,10 @@ The scalar and SIMD stellar drivers share this experimental option. Leave
 `ASTROTIGER_GRAVITY_HERMITE` unset or set it to `0` to use the
 [trilinear James coupling](nodal_gravity.md). Select `james1`, `james2` or
 `james3` for reciprocal Hermite interpolation with a single James solution.
-For independent derivative solves select `1`, `2` or `3` for
+For [independent reciprocal solves](nodal_hermite_independent.md) select
+`jet1`, `jet2` or `jet3`. Each derivative has a separate projected source
+and its own James solve. Both reciprocal methods skip the global thermal
+correction. For ordinary multipole boundaries select `1`, `2` or `3` for
 derivatives of the DG polynomial, or `fv1`, `fv2` or `fv3` for reconstruction
 from subcell averages. For example, run the expanding star with
 
@@ -44,8 +47,10 @@ comes from differentiating the interpolation with respect to position.
 
 [The implementation](../include/nodal_reciprocal.hpp) caches one-dimensional
 rows per element position and contracts them one axis at a time in both
-directions. It reuses the nodal output for the deposited source. No
+directions. It deposits into the multigrid right-hand side. No
 derivative planes or volume-sized transfer matrices are needed.
+The [independent derivation and benchmark](nodal_hermite_independent.md)
+explain how to extend the adjoint pair to every tensor component.
 
 The two gravity centers per DG element sample different phases of the LGL
 quadrature. Straight cubic interpolation with unfiltered center values
@@ -57,7 +62,7 @@ use up to five interior centers and are included in the transpose. They
 preserve reciprocity even at the boundary. The interior linear density
 test applies away from those closures.
 
-## Independent derivative solves
+## Differentiated multipole solves
 
 At each gravity center the unknowns are the physical derivatives
 $D^\alpha\Phi$ for $0\leq\alpha_x,\alpha_y,\alpha_z\leq n$.
@@ -112,7 +117,7 @@ in reverse order, so it retains only one hierarchy and one complete ghost
 shell per field. The next solve or workspace request invalidates cell views.
 The reported cycle count and relative residual are maxima over the solves.
 
-## Sources and boundary conditions for independent solves
+## Sources and boundary conditions for multipole solves
 
 * [DG sampling](../include/gravity_density.hpp) evaluates the cubic LGL polynomial
   at reference positions $\pm1/2$ along each axis. These are point samples.
@@ -137,11 +142,11 @@ The reported cycle count and relative residual are maxima over the solves.
   during the run. Check the source extent before interpreting the field
   there. A multipole expansion requires a vacuum margin.
 
-## Why independent solves need a thermal correction
+## Why the multipole variants need a thermal correction
 
 Both stellar drivers use the same field operator for equilibrium recovery
 and live evolution. The interpolated field is shared at coincident traces.
-The differentiated source and Hermite gather do not form a weighted
+For multipole solves the source and Hermite gather do not form a weighted
 transpose pair. For example, moving a fixed mass between coincident DG
 traces changes the element used for sampling, even though both traces see
 the same potential. Ordinary multipole forcing adds a second asymmetry.
@@ -187,8 +192,8 @@ absolute force component error on the separate smooth sphere test below.
 | James degree 3 | 1.30e-16 | 8.45e-4 | 6.04e-5 |
 
 Here the reciprocal cubic transfer improves the force over trilinear
-interpolation but gives larger errors than the independent derivative
-solves. Increasing the Hermite degree alone gave no force improvement
+interpolation but gives larger errors than the degree-one DG and FV
+multipole solves. Increasing the Hermite degree alone gave no force improvement
 on these meshes. The [regressions](../tests/test_nodal_gravity.cpp) also
 check exchange over full boxes, including padded domains, and move mass
 between coincident DG traces.

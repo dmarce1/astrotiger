@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include "m3_closure.hpp"
 #include "periodic_radiation.hpp"
 #include "problems.hpp"
 
@@ -53,11 +54,32 @@ TEST(PeriodicRadiation, TelegraphMatchesInitialGaussianAveragesAndFluxSymmetry) 
     }
 }
 
+TEST(PeriodicRadiation, ReflectionRespectsCubicParityAndTraces) {
+    radiation::M3 const state{8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+    auto const q = radiation::thirdMoment(state);
+    for (int d = 0; d < 3; ++d) {
+        auto mirrored = state;
+        reflectTensor(mirrored, d);
+        auto const image = radiation::thirdMoment(mirrored);
+        for (int i = 0; i < 3; ++i) {
+            for (int j = i; j < 3; ++j) {
+                for (int k = j; k < 3; ++k) {
+                    int const parity = ((i == d) + (j == d) + (k == d)) % 2 ? -1 : 1;
+                    EXPECT_EQ(image(i, j, k), parity * q(i, j, k));
+                }
+            }
+        }
+        reflectTensor(mirrored, d);
+        EXPECT_EQ(mirrored, state);
+    }
+}
+
 TEST(PeriodicRadiation, EvenAndOddCubesConserveEnergyAndNetFlux) {
     std::string const restart;
     for (int n : {5, 8}) {
-        for (auto name : {"streaming_wave_m1", "streaming_wave_m2", "streaming_front_m1",
-                 "streaming_front_m2", "gaussian_diffusion_m1", "gaussian_diffusion_m2"}) {
+        for (auto name : {"streaming_wave_m1", "streaming_wave_m2", "streaming_wave_m3",
+                 "streaming_front_m1", "streaming_front_m2", "streaming_front_m3",
+                 "gaussian_diffusion_m1", "gaussian_diffusion_m2", "gaussian_diffusion_m3"}) {
             SCOPED_TRACE(name);
             EXPECT_NO_THROW(problems::runPeriodicRadiation({name, .2, n, 1, false, 0, restart, 0}));
         }

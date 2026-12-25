@@ -658,6 +658,12 @@ Result Solver::solve(std::span<double const> density, MultipoleMoments moments) 
     return impl_->solveHermite(density, &moments);
 }
 
+std::span<double> Solver::scalarSource() {
+    if (impl_->opts.hermiteDegree)
+        throw std::logic_error("Expected scalar gravity");
+    return impl_->levels.front().rhs;
+}
+
 std::span<double> Solver::hermiteSources() {
     if (!impl_->opts.hermiteDegree)
         throw std::logic_error("Hermite is disabled");
@@ -677,6 +683,12 @@ Solver::Cell Solver::hermiteCell(int i, int j, int k, int degree) const {
 int Solver::smootherWidth() const {
     auto const &fine = impl_->levels.front();
     return fine.rowScratch ? packWidth(fine.n) : 1;
+}
+
+std::span<double const> Solver::potentialRow(int i, int j) const {
+    auto const &grid = impl_->levels.front();
+    assert(i >= 0 && i < grid.n && j >= 0 && j < grid.n);
+    return {grid.phi.data() + grid.index(i + 1, j + 1, 1), std::size_t(grid.n)};
 }
 
 double Solver::potential(int i, int j, int k) const {

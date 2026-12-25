@@ -52,9 +52,11 @@ TEST(NodalGravity, CornerMassAndCoincidentTraces) {
     }
 }
 
-void checkReciprocity(int side, int degree) {
+void checkReciprocity(int side, int degree, bool independent = false) {
     using Line = DgNodal<double, 1, 4, Quadrature::gaussLobatto>;
-    nodal::IsolatedGravity field(side, 1., 1., 24, true, {.degree = degree, .james = degree > 0});
+    nodal::IsolatedGravity field(side, 1., 1., 24, true,
+        {.degree = degree, .james = degree > 0, .independent = independent});
+    ASSERT_TRUE(field.reciprocal());
     std::vector<double> a(64 * side * side * side), b(a.size());
     auto const left = [](std::size_t i) { return i % 13 == 0 ? 2. : 0.; };
     auto const right = [](std::size_t i) { return i % 71 == 0 ? 0. : 1. / (1 + i % 19); };
@@ -105,6 +107,76 @@ TEST(NodalGravity, ReciprocalHermiteCoincidentTraces) {
     }
 }
 
+TEST(NodalGravity, IndependentJamesExchange) {
+    for (int degree : {1, 2, 3})
+        for (int side : {3, 4}) {
+            SCOPED_TRACE(::testing::Message() << "degree=" << degree << " side=" << side);
+            checkReciprocity(side, degree, true);
+        }
+}
+
+TEST(NodalGravity, IndependentJamesSharedFace) {
+    // The padded 16-cell grid gives the two elements distinct stencil origins.
+    // Select different interior LGL coordinates in the tangential directions.
+    constexpr int side = 5;
+    constexpr int base = 64 * ((1 * side + 2) * side + 3);
+    constexpr int left = base + 3 * 16 + 4 + 2, right = base + 64 * side * side + 4 + 2;
+    std::vector<double> phi(64 * side * side * side), other(phi.size());
+    std::vector<std::array<double, 3>> g(phi.size());
+    for (int degree : {1, 2, 3}) {
+        SCOPED_TRACE(degree);
+        nodal::IsolatedGravity field(
+            side, 3., 1., 24, true, {.degree = degree, .james = true, .independent = true});
+        field.solve([](std::size_t i) { return i == left ? 1. : 0.; }, phi, g);
+        EXPECT_EQ(phi[left], phi[right]);
+        EXPECT_EQ(g[left], g[right]);
+        field.solve([](std::size_t i) { return i == right ? 1. : 0.; }, other);
+        EXPECT_EQ(phi, other);
+    }
+}
+
+TEST(NodalGravity, IndependentJamesHighFrequencyBinding) {
+    using Line = DgNodal<double, 1, 4, Quadrature::gaussLobatto>;
+    constexpr int side = 4;
+    std::vector<double> phi(64 * side * side * side);
+    for (int degree : {1, 2, 3}) {
+        nodal::IsolatedGravity field(
+            side, 1., 1., 24, true, {.degree = degree, .james = true, .independent = true});
+        // Alternate along one axis and then all three. Each signed perturbation
+        // has zero LGL mean and equal values on coincident endpoint traces.
+        for (bool diagonal : {false, true}) {
+            auto const rho = [=](int i) {
+                int const e = i / 64, q = i % 64;
+                int phase = 3 * (e / (side * side)) + q / 16;
+                if (diagonal)
+                    phase += 3 * (e / side % side + e % side) + q / 4 % 4 + q % 4;
+                return phase % 2 ? -1. : 1.;
+            };
+            field.solve(rho, phi);
+            long double energy = 0;
+            for (std::size_t i = 0; i < phi.size(); ++i) {
+                auto const &w = Line::weights;
+                energy += w[i / 16 % 4] * w[i / 4 % 4] * w[i % 4] * rho(i) * phi[i];
+            }
+            EXPECT_TRUE(std::isfinite(energy) && energy < 0)
+                << "degree=" << degree << " diagonal=" << diagonal << " energy=" << energy;
+        }
+    }
+}
+
+TEST(NodalGravity, IndependentJamesInvalidOptions) {
+    auto const construct = [](nodal::HermiteOptions options) {
+        nodal::IsolatedGravity field(3, 1., 1., 24, true, options);
+    };
+    EXPECT_THROW(construct({.degree = 1, .independent = true}), std::invalid_argument);
+    EXPECT_THROW(
+        construct({.degree = 0, .james = true, .independent = true}), std::invalid_argument);
+    EXPECT_THROW(
+        construct({.degree = 4, .james = true, .independent = true}), std::invalid_argument);
+    EXPECT_THROW(construct({.degree = 1, .finiteVolume = true, .james = true, .independent = true}),
+        std::invalid_argument);
+}
+
 TEST(NodalGravity, ReciprocalHermitePolynomialTransfer) {
     using Line = DgNodal<double, 1, 4, Quadrature::gaussLobatto>;
     constexpr int n = 32;
@@ -133,6 +205,48 @@ TEST(NodalGravity, ReciprocalHermitePolynomialTransfer) {
                 for (int i = 8; i < n - 8; ++i)
                     EXPECT_NEAR(deposit[i], std::pow(i + .5 - n / 2, p), 1e-13) << degree;
         }
+}
+
+// Run the paired transfers with the identity in place of the grid solve.
+// Each derivative must annihilate lower powers on both center phases. The
+// complete round trip must recover the polynomial and its physical gradient.
+TEST(NodalGravity, IndependentJamesMoments) {
+    using Line = DgNodal<double, 1, 4, Quadrature::gaussLobatto>;
+    using Transfer = nodal::detail::HermiteTransfer;
+    constexpr int n = 48;
+    constexpr double h = .375;
+    for (int degree : {1, 2, 3}) {
+        for (int p = 0; p <= 3; ++p) {
+            SCOPED_TRACE(::testing::Message() << "degree=" << degree << " power=" << p);
+            std::array<double, 4> value{}, slope{};
+            for (int j = 0; j <= degree; ++j) {
+                std::array<double, n> source{};
+                for (int base = 0; base < n; base += 2) {
+                    Transfer const b(n, base, h, degree, j);
+                    for (int q = 0; q < 4; ++q) {
+                        double const u = base + Line::nodes[q] - n / 2;
+                        for (int k = 0; k < b.count; ++k)
+                            source[b.first + k] +=
+                                b.value[q][k] * Line::weights[q] * std::pow(u, p);
+                    }
+                }
+                if (j > p)
+                    for (int i = n / 2 - 2; i < n / 2 + 2; ++i)
+                        EXPECT_NEAR(source[i], 0., 1.e-13) << j;
+                Transfer const b(n, n / 2, h, degree, j);
+                for (int q = 0; q < 4; ++q)
+                    for (int k = 0; k < b.count; ++k) {
+                        value[q] += b.value[q][k] * source[b.first + k];
+                        slope[q] += b.slope[q][k] * source[b.first + k];
+                    }
+            }
+            for (int q = 0; q < 4; ++q) {
+                double const u = Line::nodes[q];
+                EXPECT_NEAR(value[q], std::pow(u, p), 1.e-12);
+                EXPECT_NEAR(slope[q], p ? p * std::pow(u, p - 1) / h : 0., 2.e-11);
+            }
+        }
+    }
 }
 
 // Compact smooth sphere with 4 pi G = 1 and rho = max(1-r^2,0)^4.
@@ -192,6 +306,18 @@ TEST(NodalGravity, ReciprocalHermiteSphereRefinement) {
     EXPECT_LT(fine[0], 1.e-5);
     EXPECT_LT(fine[1], coarse[1] / 10);
     EXPECT_LT(fine[1], 7.e-5);
+}
+
+TEST(NodalGravity, IndependentJamesSphereRefinement) {
+    for (int degree : {1, 2, 3}) {
+        SCOPED_TRACE(degree);
+        nodal::HermiteOptions const options{.degree = degree, .james = true, .independent = true};
+        auto const coarse = sphereErrors(8, options), fine = sphereErrors(16, options);
+        EXPECT_LT(fine[0], coarse[0] / 10);
+        EXPECT_LT(fine[0], 2.e-5);
+        EXPECT_LT(fine[1], coarse[1] / 10);
+        EXPECT_LT(fine[1], 8.e-5);
+    }
 }
 
 }    // namespace
