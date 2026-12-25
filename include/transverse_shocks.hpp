@@ -1,6 +1,7 @@
 // Directional shock flags for HLLC on a periodic Cartesian mesh.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <experimental/simd>
@@ -9,6 +10,15 @@
 template <typename T>
 auto strongPressureJump(T const &left, T const &right) {
     return left < T(0.5f) * right || right < T(0.5f) * left;
+}
+
+// Rigid rotation has equal normal velocities even across a steep pressure
+// gradient. Resolve compression on the local acoustic scale before switching
+// fluxes, so rounding the same velocity in two ways cannot mimic a shock.
+template <typename T>
+auto strongCompression(T const &vL, T const &vR, T const &aL, T const &aR) {
+    using std::max;
+    return vL - vR > T(0.06f) * max(aL, aR);
 }
 
 template <int D>
@@ -22,7 +32,7 @@ public:
     // Inspect each forward difference once, including the periodic seam.
     // The pressure ratio test is scale free. Require compression to exclude
     // rarefactions and static pressure gradients.
-    void detect(size_t width, size_t count, auto const &pressure, auto velocity) {
+    void detect(size_t width, size_t count, auto const &pressure, auto velocity, auto sound) {
         flags_.clear();
         width_ = width;
         size_t stride = 1;
@@ -33,7 +43,7 @@ public:
                 for (size_t i = base; i < base + span; ++i) {
                     size_t const j = i + stride < base + span ? i + stride : i + stride - span;
                     if (strongPressureJump(pressure[i], pressure[j]) &&
-                        velocity(i, d) > velocity(j, d)) {
+                        strongCompression(velocity(i, d), velocity(j, d), sound(i), sound(j))) {
                         if (flags_.empty()) {
                             flags_.resize(count);
                         }

@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "bow_shock_sensor.hpp"
 #include "euler_state.hpp"
 
 namespace {
@@ -206,15 +207,23 @@ void run(int n, int duration, double noise, std::string const& prefix, int rate)
                     pressure[x + (n + 1) * s] = pressure[x + n * s];
                 }
         }
-        shocks.detect(w, count, pressure, [&](int x, int d) {
+        auto const velocity = [&](int x, int d) {
             int const row = x / w;
+            // Two halo cells can have different copied pressures and no gas.
+            if (gas[x].getDensity() == 0)
+                return 0.;
             Vec const m = momentum(gas[x]);
             Vec const& r = faces[2][row].normal;
             if (d == 2)
                 return scalar(m, r) / gas[x].getDensity();
             double const a = r[0], b = r[d + 1];
             return (a * m[d + 1] - b * m[0]) / (std::sqrt(a * a + b * b) * gas[x].getDensity());
-        });
+        };
+        auto const sound = [&](size_t x) {
+            double const rho = gas[x].getDensity();
+            return rho ? std::sqrt(State::kGamma * pressure[x] / rho) : 0.;
+        };
+        detectBowShocks(shocks, w, count, pressure, velocity, sound);
 #endif
         State boundary;
         // Each interior face is evaluated once, with opposite signed

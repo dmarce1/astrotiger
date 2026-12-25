@@ -286,11 +286,12 @@ TEST(Euler, HllcTransverseShockStencilWrapsAndResets) {
     pressure.fill(1.0);
     pressure[0] = 8.0;
     TransverseShocks<3> shocks;
+    auto const sound = [&](size_t i) { return std::sqrt(pressure[i]); };
     for (int d = 0; d < 3; ++d) {
         // Only the incoming jump on axis d is compressive. All other
         // pressure jumps describe expansion or stationary gas.
         shocks.detect(width, cells.volume(), pressure,
-            [d](size_t i, int axis) { return i == 0 && axis == d ? -1.0 : 0.0; });
+            [d](size_t i, int axis) { return i == 0 && axis == d ? -1.0 : 0.0; }, sound);
         for (int a = 0; a < 3; ++a) {
             size_t const last = (width - 1) * stride[a];
             EXPECT_EQ(shocks.face<double>(0, a), a != d);
@@ -302,8 +303,39 @@ TEST(Euler, HllcTransverseShockStencilWrapsAndResets) {
             EXPECT_FALSE(shocks.face<double>(2 * stride[a], a));
         }
     }
-    shocks.detect(width, cells.volume(), pressure, [](size_t, int) { return 0.0; });
-    EXPECT_FALSE(shocks.face<double>(0, 0));
+    for (double const drop : {0., std::numeric_limits<double>::epsilon(), 0.1}) {
+        shocks.detect(width, cells.volume(), pressure,
+            [drop](size_t i, int) { return i == 0 ? 1. - drop : 1.; }, sound);
+        EXPECT_FALSE(shocks.face<double>(0, 0));
+    }
+}
+
+TEST(Euler, HllcKeepsTheSameFluxBranchAcrossRigidRotation) {
+    using Gas = EulerStateHLLC<double, 3>;
+    // Along x, rigid rotation changes tangential velocity only. A steep
+    // pressure gradient used to switch to HLLE for a one-ulp difference.
+    Gas const left({0.25, -0.125, 0, 1, 1.5390625, 1});
+    Gas const right({0.5, 0.25, 0, 2, 4.578125, 2});
+    auto const reference = solveRiemannProblem(left, right, 0);
+    for (double const toward : {0., 1.}) {
+        auto gas = left;
+        gas[0] = std::nextafter(left[0], toward);
+        auto const flux = solveRiemannProblem(gas, right, 0);
+        for (int f = 0; f < Gas::kFields; ++f) {
+            EXPECT_NEAR(flux[f], reference[f], 1e-14);
+        }
+    }
+}
+
+TEST(Euler, HllcCompressionUsesLocalSoundSpeedPerLane) {
+    using V = std::experimental::fixed_size_simd<double, 4>;
+    for (double const scale : {0x1p-40, 1., 0x1p40}) {
+        V const speed([=](auto i) { return (int(i) - 1) * 0.1 * scale; });
+        auto const mask = strongCompression(speed, V(0), V(scale), V(2 * scale));
+        for (size_t i = 0; i < V::size(); ++i) {
+            EXPECT_EQ(mask[i], i == 3);
+        }
+    }
 }
 
 TEST(Euler, HllcBoundsBothAcousticConesAtNormalShock) {
@@ -346,14 +378,15 @@ TEST(Euler, HllcBlendsCompleteNormalShockFlux) {
 }
 
 TEST(Euler, HllcNormalTransitionRespectsCompressionAndLaneMasks) {
-    using V = std::experimental::fixed_size_simd<double, 4>;
+    using V = std::experimental::fixed_size_simd<double, 6>;
     using Gas = EulerStateHLLC<double, 2>;
     using Packed = EulerStateHLLC<V, 2>;
-    // A partial blend, a transversely flagged blend, an expansion and a stationary jump.
-    constexpr std::array<double, 4> speed{1, 1, -1, 0};
-    constexpr std::array<double, 4> ratio{1.99, 2, 2.01, 3};
+    // Two blends, an expansion, a stationary jump and two weak compressions.
+    // The last two exceed 0.06 aL but fall below 0.06 aR both inside and above the band.
+    constexpr std::array<double, V::size()> speed{1, 1, -1, 0, 0.07, 0.07};
+    constexpr std::array<double, V::size()> ratio{1.99, 2, 2.01, 3, 2, 3};
     Packed left, right;
-    std::array<Gas, 4> reference;
+    std::array<Gas, V::size()> reference;
     for (size_t i = 0; i < V::size(); ++i) {
         Gas const l({speed[i], 0, 1, 0.9 + 0.5 * speed[i] * speed[i], 1});
         Gas const r({0, 0, 1, 0.9 * ratio[i], 2});
@@ -361,7 +394,7 @@ TEST(Euler, HllcNormalTransitionRespectsCompressionAndLaneMasks) {
             left[k][i] = l[k];
             right[k][i] = r[k];
         }
-        if (speed[i] > 0) {
+        if (i < 2) {
             reference[i] = solveRiemannProblem(l, r, 0, i == 1);
         } else {
             using Line = EulerStateHLLC<double, 1>;

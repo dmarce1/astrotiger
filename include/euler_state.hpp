@@ -368,7 +368,7 @@ public:
                 // Test reciprocal bounds first so extreme pressure ratios never overflow.
                 constexpr EleType halfWidth = EleType(0.02);
                 T const low = min(pL, pR), high = max(pL, pR);
-                auto const compress = vL > vR;
+                auto const compress = strongCompression(vL, vR, aL, aR);
                 auto const full = compress && low <= high * (kOne / (kTwo + halfWidth));
                 solve(full, F);
                 auto const blend = compress && !full && low < high * (kOne / (kTwo - halfWidth));

@@ -538,8 +538,15 @@ physical input states and the DG positivity limiter still applies.
 ### Carbuncle control
 
 For multidimensional Euler HLLC, the **normal** and **transverse** tests
-both use the usual dual-energy pressure. Write `Q = max(pL,pR)/min(pL,pR)`.
-Both tests require compression (`uL > uR`) in the direction being checked.
+both require `uL - uR > 0.06 max(aL,aR)` along the direction being checked.
+Here `a` is the local sound speed computed with the same dual-energy pressure
+as the flux. Write `Q = max(pL,pR)/min(pL,pR)`. The acoustic threshold keeps
+roundoff in equal normal velocities from triggering shock diffusion across
+steep pressure gradients in rigid rotation. The gas and its perturbations
+continue to evolve at every amplitude.
+
+The [rotating-star and shock comparisons](benchmark/nodal_hllc_balance.md)
+give the rationale and limits of the acoustic threshold.
 
 * For each compressive pair of **face states**, retain the usual flux up to
   `Q = 1.98`. At `Q >= 2.02`, widen the Einfeldt bounds to include `uR - aR`
