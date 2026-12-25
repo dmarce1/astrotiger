@@ -119,8 +119,11 @@ static void runHelmholtz(Run const &run) {
 #endif
 
 template <typename Mesh>
-static void evolvePatches(Mesh &grid, Run const &run, std::string const &base, auto initialize) {
+static void evolvePatches(Run const &run, std::string const &base, auto initialize) {
     auto const &options = getOptions().amr;
+    constexpr int D = Mesh::dimensions;
+    auto const mode = options.layout == "octree" ? amr::LayoutMode::octree : amr::LayoutMode::patch;
+    Mesh grid(run.width, options.levels, mode, options.blockSize);
     auto const stepping = options.subcycle ? amr::TimeStepping::subcycle :
                                              amr::TimeStepping::synchronized;
     int step = 0, changes = 0;
@@ -132,12 +135,9 @@ static void evolvePatches(Mesh &grid, Run const &run, std::string const &base, a
             ++changes;
         }
     } else {
-        auto const saved = amr::readCheckpoint(grid, run.restart);
+        auto const saved = amr::readCheckpoint(grid, run.restart, run.finalTime);
         time = saved.time;
         step = saved.cycle;
-        if (time > run.finalTime) {
-            throw std::invalid_argument("Checkpoint time exceeds requested final time");
-        }
     }
     auto const initial = grid.totals();
     if (run.output) {
@@ -172,11 +172,11 @@ static void evolvePatches(Mesh &grid, Run const &run, std::string const &base, a
     for (size_t p = 0; p < grid.size(); ++p) {
         finest = std::max(finest, grid.region(p).level);
     }
-    std::printf("amr patches=%zu cells=%zu finest_level=%d layout_changes=%d "
+    std::printf("amr dimensions=%d layout=%s patches=%zu cells=%zu finest_level=%d layout_changes=%d "
                 "stepping=%s fine_steps=%zu cell_updates=%zu\n",
-        grid.size(), grid.cells(), finest, changes,
+        D, options.layout.c_str(), grid.size(), grid.cells(), finest, changes,
         options.subcycle ? "subcycle" : "synchronized", fineSteps, updates);
-    std::printf("steps=%d mass=%.15g energy=%.15g\n", step, final[2], final[3]);
+    std::printf("steps=%d mass=%.15g energy=%.15g\n", step, final[D], final[D + 1]);
 }
 
 void runHydro(Run const &run) {
@@ -233,9 +233,16 @@ void runHydro(Run const &run) {
     };
     std::string const base = run.name == "sod" ? "X" : run.name.data();
     auto const integrate = [&]<typename Integrator>() {
-        if (getOptions().amr.levels > 0) {
-            amr::HydroImpl<Integrator> grid(run.width, getOptions().amr.levels);
-            evolvePatches(grid, run, base, initialize);
+        if (run.name == "sod_3d" || run.name == "sedov_3d") {
+            evolvePatches<amr::HydroImpl<Integrator, 3>>(run, base, [&](auto& grid) {
+                if (run.name == "sedov_3d") {
+                    grid.initialize([&](auto const& x) { return sedov3D(x, run.width); });
+                } else {
+                    grid.initialize(initSodShockTube<double, 3>);
+                }
+            });
+        } else if (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree") {
+            evolvePatches<amr::HydroImpl<Integrator>>(run, base, initialize);
         } else {
             evolveHydro<EulerStateHLLC, void, PeriodicDomain, Integrator>(run, base, initialize);
         }

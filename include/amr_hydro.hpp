@@ -1,9 +1,10 @@
-// Periodic two-dimensional DG hydro on disjoint rectangular patches.
+// Periodic 2D and 3D DG hydro on disjoint rectangular patches.
 #pragma once
 
 #include <array>
 #include <cstddef>
 #include <functional>
+#include <span>
 #include <type_traits>
 #include <vector>
 
@@ -17,18 +18,30 @@ namespace amr {
 
 enum class TimeStepping { synchronized, subcycle };
 
-template <typename Integrator>
+template <typename Integrator, int D = 2>
 class HydroImpl {
+    static_assert(D == 2 || D == 3);
+    using Point = PointD<D>;
+    using Ghost = GhostD<D>;
+    using Exchange = ExchangePlanD<D>;
+
 public:
+    static constexpr int dimensions = D;
     static constexpr int order = problems::kHydro.order;
     using RK = RungeKutta<double, order>::type;
-    using Grid = HyperSubgrid<double, 2, 0, order, Integrator, EulerStateHLLC>;
+    using Grid = HyperSubgrid<double, D, 0, order, Integrator, EulerStateHLLC>;
     using Fields = Grid::Subgrid;
     using Initial =
-        std::function<typename Grid::template State<double>(std::array<double, 2> const&)>;
-    using Layout = std::vector<PatchBox<2>>;
+        std::function<typename Grid::template State<double>(std::array<double, D> const&)>;
+    using Layout = std::vector<PatchBox<D>>;
 
-    HydroImpl(int width, int levels);
+    HydroImpl(int width, int levels, LayoutMode mode = LayoutMode::patch, int blockSize = 4);
+    LayoutMode layoutMode() const {
+        return mode_;
+    }
+    int blockSize() const {
+        return blockSize_;
+    }
     int baseWidth() const {
         return width_;
     }
@@ -39,7 +52,7 @@ public:
         return grids_.size();
     }
     size_t cells() const;
-    PatchBox<2> const& region(size_t p) const {
+    PatchBox<D> const& region(size_t p) const {
         return layout_[p];
     }
     Fields const& state(size_t p) const {
@@ -52,6 +65,7 @@ public:
     // Reset is for fresh initial conditions and checkpoints. Regrid transfers
     // the completed solution and conserves every field's integral.
     void reset(Layout const& layout);
+    void restore(Layout const& layout, std::span<Fields> fields, bool advancing);
     void initialize(Initial const& initial);
     void regrid(Layout const& layout);
     bool adapt(double threshold);
@@ -64,7 +78,7 @@ public:
     int lastFineSteps() const {
         return lastFineSteps_;
     }
-    std::array<double, 4> totals() const;
+    std::array<double, D + 2> totals() const;
 
 private:
     static constexpr bool kAder = std::is_same_v<Integrator, Ader>;
@@ -79,6 +93,8 @@ private:
         Prediction coarse(int level) const;
         Prediction fine() const;
     };
+    Exchange planFor(Layout const& layout) const;
+    void install(Layout const& layout, Exchange&& plan, std::span<Fields> fields = {});
     Modes sample(int level, Point point, bool finalProjection) const;
     auto predict(Cell cell, int field, Prediction weights) const;
     Fields padded(int patch, Stage stage) const;
@@ -96,9 +112,11 @@ private:
 
     int width_;
     int levels_;
+    LayoutMode mode_;
+    int blockSize_;
     Layout layout_;
     std::vector<Grid> grids_;
-    ExchangePlan exchange_;
+    Exchange exchange_;
     std::vector<Fields> rollback_;
     std::vector<FaceFlux> corrections_;
     size_t lastCellUpdates_ = 0;
@@ -107,5 +125,7 @@ private:
 
 using Hydro = HydroImpl<RungeKutta<double, problems::kHydro.order>::type>;
 using AderHydro = HydroImpl<Ader>;
+using Hydro3D = HydroImpl<Hydro::RK, 3>;
+using AderHydro3D = HydroImpl<Ader, 3>;
 
 }    // namespace amr

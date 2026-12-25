@@ -1,8 +1,11 @@
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
+#include <numbers>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -21,6 +24,28 @@ namespace {
 // The right half has two leaf patches at twice the resolution.
 amr::Hydro::Layout split() {
     return {{0, {{0, 0}, {8, 16}}}, {1, {{16, 0}, {32, 12}}}, {1, {{16, 12}, {32, 32}}}};
+}
+
+amr::Hydro3D::Layout split3D() {
+    return {{0, {{0, 0, 0}, {6, 8, 8}}}, {1, {{12, 0, 0}, {16, 16, 6}}},
+        {1, {{12, 0, 6}, {16, 16, 16}}}};
+}
+
+// A smooth density wave with nonzero motion and gradients along every axis.
+auto wave3D(std::array<double, 3> const& x) {
+    using Gas = EulerStateHLLC<double, 3>;
+    double const rho = 1 + 0.08 * std::sin(2 * std::numbers::pi * (x[0] + x[1] + x[2]));
+    constexpr std::array velocity{0.15, -0.2, 0.25};
+    double energy = 1.5;
+    Gas u;
+    u.setDensity(rho);
+    for (int d = 0; d < 3; ++d) {
+        u.setMomentum(d, rho * velocity[d]);
+        energy += 0.5 * rho * velocity[d] * velocity[d];
+    }
+    u.setEnergy(energy);
+    u.setTau(Gas::entropyTracer(1.5));
+    return u;
 }
 
 struct AmrIO : testing::Test {
@@ -53,13 +78,8 @@ struct AmrIO : testing::Test {
     }
 };
 
-TEST_F(AmrIO, RestoresPatchBoundsAndAllModalFields) {
-    amr::writeCheckpoint(mesh, filename, 7, 0.125);
-    EXPECT_FALSE(std::filesystem::exists(filename + ".tmp"));
-    amr::Hydro restored(16, 1);
-    auto const step = amr::readCheckpoint(restored, filename);
-    EXPECT_EQ(step.cycle, 7);
-    EXPECT_EQ(step.time, 0.125);
+template <typename Mesh>
+void checkFields(Mesh const& mesh, Mesh const& restored) {
     ASSERT_EQ(restored.size(), mesh.size());
     for (size_t p = 0; p < restored.size(); ++p) {
         EXPECT_EQ(restored.region(p).level, mesh.region(p).level);
@@ -75,26 +95,40 @@ TEST_F(AmrIO, RestoresPatchBoundsAndAllModalFields) {
     }
 }
 
+TEST_F(AmrIO, RestoresPatchBoundsAndAllModalFields) {
+    amr::writeCheckpoint(mesh, filename, 7, 0.125);
+    EXPECT_FALSE(std::filesystem::exists(filename + ".tmp"));
+    amr::Hydro restored(16, 1);
+    auto const step = amr::readCheckpoint(restored, filename);
+    EXPECT_EQ(step.cycle, 7);
+    EXPECT_EQ(step.time, 0.125);
+    checkFields(mesh, restored);
+}
+
 template <typename Mesh>
 void checkRestart(Mesh& mesh, std::string const& filename) {
-    for (auto method : {amr::TimeStepping::synchronized, amr::TimeStepping::subcycle}) {
-        mesh.initialize(initSodShockTube<double, 2>);
+    for (auto const method : {amr::TimeStepping::synchronized, amr::TimeStepping::subcycle}) {
+        if constexpr (Mesh::dimensions == 3) {
+            mesh.initialize(wave3D);
+        } else {
+            mesh.initialize(initSodShockTube<double, 2>);
+        }
+        auto const previous = mesh.state(0).getDensity()[0];
         double const time = mesh.advance(0, 1, method);
+        ASSERT_GT(time, 0.);
+        if constexpr (Mesh::dimensions == 3) {
+            EXPECT_GT(std::abs(mesh.state(0).getDensity()[0] - previous).max(), 1.e-8);
+        }
         amr::writeCheckpoint(mesh, filename, 1, time);
-        Mesh restored(mesh.baseWidth(), mesh.maxLevel());
-        auto const step = amr::readCheckpoint(restored, filename);
+        Mesh restored(mesh.baseWidth(), mesh.maxLevel(), mesh.layoutMode(), mesh.blockSize());
+        auto const step = amr::readCheckpoint(restored, filename, 1.);
         ASSERT_EQ(step.time, time);
-        ASSERT_EQ(restored.size(), mesh.size());
+        ASSERT_EQ(step.cycle, 1);
+        checkFields(mesh, restored);
         EXPECT_EQ(mesh.advance(time, 1, method), restored.advance(step.time, 1, method));
         EXPECT_EQ(restored.lastFineSteps(), method == amr::TimeStepping::subcycle ? 2 : 1);
         EXPECT_EQ(mesh.lastCellUpdates(), restored.lastCellUpdates());
-        for (size_t p = 0; p < mesh.size(); ++p) {
-            for (int f = 0; f < 5; ++f) {
-                for (int m = 0; m < kModeSize<2, Mesh::order>; ++m) {
-                    EXPECT_TRUE((mesh.state(p)[f][m] == restored.state(p)[f][m]).min());
-                }
-            }
-        }
+        checkFields(mesh, restored);
     }
 }
 
@@ -106,6 +140,125 @@ TEST_F(AmrIO, AderRestartMatchesTheNextStepForBothTimeSteppingModes) {
     amr::AderHydro aderMesh(16, 1);
     aderMesh.reset(split());
     checkRestart(aderMesh, filename);
+}
+
+template <typename Mesh>
+void checkRestart3D(std::string const& filename) {
+    Mesh patches(8, 1);
+    patches.reset(split3D());
+    checkRestart(patches, filename);
+
+    constexpr auto mode = amr::LayoutMode::octree;
+    Mesh tree(8, 1, mode, 4);
+    tree.reset(amr::makeLayout<3>(8, {{{2, 5, 1}}}, mode, 4));
+    ASSERT_EQ(tree.size(), 15u);
+    checkRestart(tree, filename);
+}
+
+TEST_F(AmrIO, ThreeDimensionalPatchAndOctreeRestartsMatchRungeKutta) {
+    checkRestart3D<amr::Hydro3D>(filename);
+}
+
+TEST_F(AmrIO, ThreeDimensionalPatchAndOctreeRestartsMatchAder) {
+    checkRestart3D<amr::AderHydro3D>(filename);
+}
+
+TEST_F(AmrIO, VersionOneRestoresOnlyTwoDimensionalPatchLayouts) {
+    amr::writeCheckpoint(mesh, filename, 7, 0.125);
+    {
+        H5::H5File file(filename, H5F_ACC_RDWR);
+        int const version = 1;
+        file.openAttribute("astrotiger_amr_version").write(H5::PredType::NATIVE_INT, &version);
+        file.removeAttr("dimensions");
+        file.removeAttr("layout_mode");
+        file.removeAttr("block_size");
+    }
+    amr::Hydro restored(16, 1);
+    EXPECT_EQ(amr::readCheckpoint(restored, filename).cycle, 7);
+    checkFields(mesh, restored);
+    amr::Hydro tree(16, 1, amr::LayoutMode::octree);
+    EXPECT_THROW(amr::readCheckpoint(tree, filename), std::runtime_error);
+    amr::Hydro3D cube(16, 1);
+    EXPECT_THROW(amr::readCheckpoint(cube, filename), std::runtime_error);
+}
+
+TEST_F(AmrIO, RejectsMismatchedDimensionsLayoutAndBlockSizeBeforeReset) {
+    amr::Hydro3D tree(8, 1, amr::LayoutMode::octree, 4);
+    tree.initialize(wave3D);
+    amr::writeCheckpoint(tree, filename, 1, 0.125);
+    amr::Hydro plane(8, 1, amr::LayoutMode::octree, 4);
+    amr::Hydro3D patches(8, 1);
+    auto const planeSize = plane.size();
+    amr::Hydro3D otherBlocks(8, 1, amr::LayoutMode::octree, 8);
+    EXPECT_THROW(amr::readCheckpoint(plane, filename), std::runtime_error);
+    EXPECT_THROW(amr::readCheckpoint(patches, filename), std::runtime_error);
+    EXPECT_THROW(amr::readCheckpoint(otherBlocks, filename), std::runtime_error);
+    EXPECT_EQ(plane.size(), planeSize);
+    EXPECT_EQ(patches.size(), 1u);
+    EXPECT_EQ(otherBlocks.size(), 1u);
+}
+
+TEST_F(AmrIO, RejectsUnusableTimeAndCycleBeforeReset) {
+    constexpr int last = std::numeric_limits<int>::max();
+    amr::writeCheckpoint(mesh, filename, last, 0.125);
+    amr::Hydro restored(16, 1);
+    EXPECT_THROW(amr::readCheckpoint(restored, filename, 0.1), std::invalid_argument);
+    EXPECT_THROW(amr::readCheckpoint(restored, filename, 0.2), std::overflow_error);
+    EXPECT_EQ(restored.size(), 1u);
+    EXPECT_EQ(amr::readCheckpoint(restored, filename, 0.125).cycle, last);
+}
+
+TEST_F(AmrIO, FailedWritesKeepThePriorCheckpointAndUnownedFiles) {
+    amr::writeCheckpoint(mesh, filename, 7, 0.125);
+    EXPECT_THROW(amr::writeCheckpoint(mesh, filename, -1, 0.25), std::runtime_error);
+    EXPECT_FALSE(std::filesystem::exists(filename + ".tmp"));
+    std::ofstream(filename + ".tmp") << "occupied";
+    EXPECT_THROW(amr::writeCheckpoint(mesh, filename, 8, 0.25), std::runtime_error);
+    std::string marker;
+    std::ifstream(filename + ".tmp") >> marker;
+    EXPECT_EQ(marker, "occupied");
+    EXPECT_EQ(amr::readCheckpoint(mesh, filename).cycle, 7);
+
+    std::ofstream(base + ".7.silo.tmp") << "busy";
+    EXPECT_THROW(amr::output(mesh, base, 7, 0.125), std::runtime_error);
+    std::ifstream(base + ".7.silo.tmp") >> marker;
+    EXPECT_EQ(marker, "busy");
+    EXPECT_FALSE(std::filesystem::exists(base + ".visit"));
+}
+
+TEST_F(AmrIO, InvalidAveragesAndNonfiniteModesLeaveLiveStateUnchanged) {
+    amr::Hydro3D saved(8, 1);
+    saved.reset(split3D());
+    saved.initialize(wave3D);
+    amr::Hydro3D live(8, 1);
+    live.initialize(wave3D);
+    auto const original = live.state(0).getDensity()[0];
+    auto const reject = [&](double& coefficient, double value) {
+        double const prior = coefficient;
+        coefficient = value;
+        amr::writeCheckpoint(saved, filename, 1, 0.125);
+        coefficient = prior;
+        EXPECT_THROW(amr::readCheckpoint(live, filename), std::runtime_error);
+        ASSERT_EQ(live.size(), 1u);
+        EXPECT_TRUE((live.state(0).getDensity()[0] == original).min());
+    };
+    reject(saved.state(2).getTau()[0][0], 0.);
+    reject(saved.state(2)[2][1][0], std::numeric_limits<double>::quiet_NaN());
+}
+
+TEST_F(AmrIO, RejectsInvalidFluxNodesBeforeResuming) {
+    amr::Hydro3D saved(8, 1);
+    saved.reset(split3D());
+    saved.initialize(wave3D);
+    saved.state(2)[amr::Hydro3D::dimensions][1][0] = 10.;
+    amr::writeCheckpoint(saved, filename, 1, 0.125);
+    amr::Hydro3D live(8, 1);
+    live.initialize(wave3D);
+    auto const original = live.totals();
+    EXPECT_THROW(amr::readCheckpoint(live, filename, 0.25), std::runtime_error);
+    EXPECT_EQ(live.size(), 1u);
+    EXPECT_EQ(live.totals(), original);
+    EXPECT_EQ(amr::readCheckpoint(live, filename, 0.125).cycle, 1);
 }
 
 TEST_F(AmrIO, RejectsIncompatibleConfigurationAndIncompleteFieldsBeforeReset) {
@@ -124,23 +277,16 @@ TEST_F(AmrIO, RejectsIncompatibleConfigurationAndIncompleteFieldsBeforeReset) {
     EXPECT_EQ(mesh.state(2).getDensity()[0][0], before);
 }
 
-TEST_F(AmrIO, SiloUsesPhysicalPatchCoordinatesAndSharedVariableOrdering) {
-    constexpr double time = 0.123456789012345;
-    amr::output(mesh, base, 0, 0);
-    amr::output(mesh, base, 8, 0.25);
-    amr::output(mesh, base, 7, time, true);
-    std::ifstream index(base + ".visit");
-    std::string series;
-    std::getline(index, series, '\0');
-    EXPECT_EQ(series, "!NBLOCKS 1\nX.0.silo\nX.7.silo\n");
-
+template <typename Mesh>
+void checkSilo(Mesh const& mesh, std::string const& base, double time) {
+    EXPECT_FALSE(std::filesystem::exists(base + ".7.silo.tmp"));
     std::unique_ptr<DBfile, decltype(&DBClose)> file(
         DBOpen((base + ".7.silo").c_str(), DB_HDF5, DB_READ), DBClose);
     ASSERT_TRUE(file);
     std::unique_ptr<DBmultimesh, decltype(&DBFreeMultimesh)> blocks(
         DBGetMultimesh(file.get(), "mesh"), DBFreeMultimesh);
     std::unique_ptr<DBmultivar, decltype(&DBFreeMultivar)> vars(
-        DBGetMultivar(file.get(), "rho_1"), DBFreeMultivar);
+        DBGetMultivar(file.get(), Mesh::dimensions == 3 ? "s_z_1" : "rho_1"), DBFreeMultivar);
     ASSERT_TRUE(blocks);
     ASSERT_TRUE(vars);
     ASSERT_EQ(blocks->nblocks, int(mesh.size()));
@@ -156,8 +302,8 @@ TEST_F(AmrIO, SiloUsesPhysicalPatchCoordinatesAndSharedVariableOrdering) {
         EXPECT_EQ(block->dtime, time);
         EXPECT_EQ(block->major_order, DB_COLMAJOR);
         ASSERT_EQ(block->datatype, DB_DOUBLE);
-        ASSERT_EQ(block->ndims, 2);
-        for (int d = 0; d < 2; ++d) {
+        ASSERT_EQ(block->ndims, Mesh::dimensions);
+        for (int d = 0; d < Mesh::dimensions; ++d) {
             ASSERT_EQ(block->dims[d], box.span(d) + 1);
             auto const* axis = static_cast<double const*>(block->coords[d]);
             EXPECT_EQ(axis[0], h * box.lowerBound(d));
@@ -166,15 +312,47 @@ TEST_F(AmrIO, SiloUsesPhysicalPatchCoordinatesAndSharedVariableOrdering) {
         std::unique_ptr<DBquadvar, decltype(&DBFreeQuadvar)> var(
             DBGetQuadvar(file.get(), vars->varnames[p]), DBFreeQuadvar);
         ASSERT_TRUE(var);
+        ASSERT_EQ(var->ndims, Mesh::dimensions);
+        for (int d = 0; d < Mesh::dimensions; ++d) {
+            ASSERT_EQ(var->dims[d], box.span(d));
+        }
         ASSERT_EQ(var->nels, box.volume());
         EXPECT_EQ(var->centering, DB_ZONECENT);
         EXPECT_EQ(var->major_order, DB_COLMAJOR);
         ASSERT_EQ(var->datatype, DB_DOUBLE);
-        for (int i = 0; i < var->nels; ++i) {
-            EXPECT_EQ(
-                static_cast<double const*>(var->vals[0])[i], mesh.state(p).getDensity()[1][i]);
-        }
+        // VisIt indexes DB_COLMAJOR data with the last axis varying fastest.
+        // Field two is rho in 2D and s_z in 3D.
+        forEach(box, [&](auto const& point) {
+            size_t index = 0;
+            for (int d = 0; d < Mesh::dimensions; ++d) {
+                index = index * var->dims[d] + (point[d] - box.lowerBound(d));
+            }
+            EXPECT_EQ(static_cast<double const*>(var->vals[0])[index],
+                mesh.state(p)[2][1][box.flatten(point)]);
+        });
     }
+}
+
+TEST_F(AmrIO, SiloUsesPhysicalPatchCoordinatesAndSharedVariableOrdering) {
+    constexpr double time = 0.123456789012345;
+    amr::output(mesh, base, 0, 0);
+    amr::output(mesh, base, 8, 0.25);
+    amr::output(mesh, base, 7, time, true);
+    std::ifstream index(base + ".visit");
+    std::string series;
+    std::getline(index, series, '\0');
+    EXPECT_EQ(series, "!NBLOCKS 1\nX.0.silo\nX.7.silo\n");
+
+    checkSilo(mesh, base, time);
+}
+
+TEST_F(AmrIO, SiloPreservesThreeDimensionalCoordinatesAndVerticalMomentum) {
+    amr::Hydro3D cube(8, 1);
+    cube.reset(split3D());
+    cube.initialize(wave3D);
+    double const time = cube.advance(0., 1.);
+    amr::output(cube, base, 7, time);
+    checkSilo(cube, base, time);
 }
 
 }    // namespace

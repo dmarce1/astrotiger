@@ -17,25 +17,33 @@ using TransferShapes =
         Shape<2, 3>, Shape<2, 4>, Shape<3, 1>, Shape<3, 2>, Shape<3, 3>, Shape<3, 4>>;
 TYPED_TEST_SUITE(AmrTransfer, TransferShapes, ShapeName);
 
-TEST(AmrTransfer, SynchronizedSpaceTimeFacePreservesTimeCoordinate) {
+template <int D>
+void checkSpatialProjection() {
     constexpr int N = 3;
-    using Fixture = Dg<Shape<2, N>>;
-    auto const powers = referenceModes<2, N, Degree::total>();
+    using Fixture = Dg<Shape<D, N>>;
+    auto const powers = referenceModes<D, N, Degree::total>();
     for (size_t m = 0; m < powers.size(); ++m) {
-        Fixture::Modes unit{};
+        typename Fixture::Modes unit{};
         unit[m] = 1;
-        for (int half : {0, 1}) {
-            auto const part = amr::prolongSpatial<N>(unit, half);
-            auto const nodes = dgSynthesize<double, 2, N>(part);
+        for (int part = 0; part < (1 << (D - 1)); ++part) {
+            auto const modes = amr::prolongSpatial<N, D>(unit, part);
+            auto const nodes = dgSynthesize<double, D, N>(modes);
             for (size_t q = 0; q < nodes.size(); ++q) {
                 auto const point = Fixture::point(q);
-                double const x = (point[1].x + (half ? 1 : -1)) / 2;
-                double const expected = legendre(powers[m][0], point[0].x, false) *
-                    legendre(powers[m][1], x, false);
+                double expected = legendre(powers[m][0], point[0].x, false);
+                for (int d = 1; d < D; ++d) {
+                    int const sign = (part & (1 << (d - 1))) ? 1 : -1;
+                    expected *= legendre(powers[m][d], (point[d].x + sign) / 2, false);
+                }
                 EXPECT_NEAR(nodes[q], expected, kTolerance);
             }
         }
     }
+}
+
+TEST(AmrTransfer, SynchronizedSpaceTimeFacePreservesTimeCoordinate) {
+    checkSpatialProjection<2>();
+    checkSpatialProjection<3>();
 }
 
 TYPED_TEST(AmrTransfer, LegendrePolynomialsAndProjection) {

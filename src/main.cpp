@@ -7,35 +7,9 @@
 
 #include <hpx/hpx_init.hpp>
 
-#include "dg/dg_transforms.hpp"
-#include "euler_state.hpp"
-#include "hyper_subgrid.hpp"
-#include "octogrid.hpp"
 #include "options.hpp"
 #include "problems.hpp"
-#include "runge_kutta.hpp"
 #include "util.hpp"
-
-constexpr int kOrder = problems::kHydro.order;
-constexpr int kDimensions = 2;
-constexpr int kWidth = problems::kHydro.width;
-using T = double;
-using RK = RungeKutta<T, kOrder>::type;
-
-using SubgridType = HyperSubgrid<T, kDimensions, kWidth, kOrder, RK, EulerStateHLLC>;
-using OctogridServerType = OctogridServer<SubgridType>;
-using OctogridType = hpx::components::component<OctogridServerType>;
-
-HPX_REGISTER_COMPONENT_MODULE();
-HPX_REGISTER_COMPONENT(OctogridType);
-
-using GetFaceChildrenAction = typename OctogridServerType::getFaceChildrenAction;
-using RefineAction = typename OctogridServerType::refineAction;
-using SetAction = typename OctogridServerType::setAction;
-
-HPX_REGISTER_ACTION(GetFaceChildrenAction, getFaceChildrenAction);
-HPX_REGISTER_ACTION(RefineAction, refineAction);
-HPX_REGISTER_ACTION(SetAction, setAction);
 
 int hpx_main(int argc, char* argv[]) {
     try {

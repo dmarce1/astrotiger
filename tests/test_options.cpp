@@ -14,7 +14,7 @@ TEST(Options, HpxRoundTrip) {
         .listProblems = true};
     sent.grid = {.boxLength = 2, .cellsPerAxis = 32, .order = 4};
     sent.initial = {.totalMass = 3, .particleCount = 256};
-    sent.amr = {.levels = 2, .threshold = 0.2, .regridInterval = 3, .subcycle = true};
+    sent.amr = {.layout = "octree", .blockSize = 8, .levels = 2, .threshold = 0.2, .regridInterval = 3, .subcycle = true};
     sent.hydro.integrator = "ader";
     sent.hydro.eos = "helmholtz";
     sent.hydro.abar = 4;
@@ -53,6 +53,8 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.grid.order, sent.grid.order);
     EXPECT_EQ(received.initial.totalMass, sent.initial.totalMass);
     EXPECT_EQ(received.initial.particleCount, sent.initial.particleCount);
+    EXPECT_EQ(received.amr.layout, sent.amr.layout);
+    EXPECT_EQ(received.amr.blockSize, sent.amr.blockSize);
     EXPECT_EQ(received.amr.levels, sent.amr.levels);
     EXPECT_EQ(received.amr.threshold, sent.amr.threshold);
     EXPECT_EQ(received.amr.regridInterval, sent.amr.regridInterval);

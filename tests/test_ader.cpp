@@ -8,6 +8,7 @@
 
 #include "ader.hpp"
 #include "hyper_subgrid.hpp"
+#include "runge_kutta.hpp"
 
 namespace {
 
@@ -187,6 +188,65 @@ TEST(Ader, LimitedSodRemainsPhysicalAndConservative) {
         return hpx::local::finalize();
     };
     EXPECT_EQ(hpx::init(run, 2, argv, params), 0);
+}
+
+TEST(Ader, RectangularPatchMatchesUpwindFluxOnInternalFacesOnly) {
+    using Gas = EulerStateHLLC<double, 3>;
+    using Cells = Box<3, int>;
+    constexpr Cells::Point origin{2, 3, 5};
+    constexpr std::array velocity{0.4, -0.25, 0.15};
+    constexpr double h = 1. / 16;
+    constexpr double dt = h / 32;
+    auto const density = [](Cells::Point const& p) {
+        return 1 + 0.01 * (2 * p[0] + 5 * p[1] + p[2]);
+    };
+    auto const initial = [&](auto const& x) {
+        double const rho = density({int(x[0] / h), int(x[1] / h), int(x[2] / h)});
+        Gas u;
+        u.setDensity(rho);
+        double energy = 1.5;
+        for (int d = 0; d < 3; ++d) {
+            u.setMomentum(d, rho * velocity[d]);
+            energy += 0.5 * rho * velocity[d] * velocity[d];
+        }
+        u.setEnergy(energy);
+        u.setTau(Gas::entropyTracer(1.5));
+        return u;
+    };
+    // The first patch has full SIMD packs and tails. Also exercise singleton axes.
+    for (Cells const box : {Cells(origin, {5, 7, 14}), Cells(origin, {3, 7, 6})}) {
+        HyperSubgrid<double, 3, 0, 2, Ader, EulerStateHLLC> aderGrid(box, h);
+        HyperSubgrid<double, 3, 0, 2, Rk2Stage2<double>, EulerStateHLLC> rkGrid(box, h);
+        aderGrid.initialize(initial, origin);
+        rkGrid.initialize(initial, origin);
+        // The cell-local predictor is constant for these piecewise constant contacts.
+        aderGrid.aderPredict(dt);
+        auto const& change = rkGrid.stageDerivative(dt, 0).getDensity();
+        auto const& final = aderGrid.state().getDensity();
+        forEach(box, [&](auto const& p) {
+            size_t const i = box.flatten(p);
+            double const mean = density(p);
+            double expected = 0;
+            for (int d = 0; d < 3; ++d) {
+                auto const flux = [&](int side) {
+                    auto neighbor = p;
+                    neighbor[d] += side;
+                    if (neighbor[d] < box.lowerBound(d) || neighbor[d] >= box.upperBound(d)) {
+                        return 0.;
+                    }
+                    return velocity[d] * (side * velocity[d] < 0 ? density(neighbor) : mean);
+                };
+                double const low = flux(-1), high = flux(+1);
+                expected += (dt / h) * (low - high);
+                int const mode = DgModeTable<double, 3, 2>::pairs[d][0].high;
+                double const linear = 3 * (dt / h) * (2 * velocity[d] * mean - low - high);
+                EXPECT_NEAR(change[mode][i], linear, 2.e-14);
+                EXPECT_NEAR(final[mode][i], linear, 2.e-14);
+            }
+            EXPECT_NEAR(change[0][i], expected, 2.e-14);
+            EXPECT_NEAR(final[0][i], mean + expected, 2.e-14);
+        });
+    }
 }
 
 }    // namespace

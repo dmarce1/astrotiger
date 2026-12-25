@@ -52,6 +52,8 @@ namespace {
     constexpr Problem catalog[] = {
         {"sod", 0.125, kHydro, runHydro, "periodic Sod shock tube", true},
         {"sedov", 0.1, kHydro, runHydro, "cylindrical Sedov blast", true},
+        {"sod_3d", 0.125, {16, kHydro.order}, runHydro, "periodic 3D Sod shock tube"},
+        {"sedov_3d", 0.01, {16, kHydro.order}, runHydro, "spherical Sedov blast"},
         {"noh", 0.6, kHydro, runHydro, "cylindrical Noh implosion"},
         {"rayleigh_taylor", 5, kHydro, runHydro, "Rayleigh-Taylor instability in uniform gravity"},
         {"kelvin_helmholtz", 1.5, kHydro, runHydro, "Kelvin-Helmholtz shear layers", true},
@@ -133,11 +135,12 @@ void list() {
 void run(Options const& options) {
     std::string name = options.run.problem;
     std::replace(name.begin(), name.end(), '-', '_');
-    bool const adaptive = options.amr.levels > 0;
+    bool const volume = name == "sod_3d" || name == "sedov_3d";
+    bool const adaptive = volume || options.amr.levels > 0 || options.amr.layout == "octree";
     bool const ader = options.hydro.integrator == "ader";
     if (adaptive || (ader && name != "mms" && name != "mms_hydro")) {
         if (options.hydro.eos != "ideal" || options.run.mode == "srhd" ||
-            (name != "sod" && name != "sedov" && name != "blast" &&
+            (!volume && name != "sod" && name != "sedov" && name != "blast" &&
                 name != "kelvin_helmholtz" && name != "gresho")) {
             throw std::invalid_argument("AMR and ADER require periodic Newtonian ideal gas hydro");
         }
@@ -209,6 +212,11 @@ void run(Options const& options) {
         if (!std::isfinite(request.finalTime) || request.finalTime <= 0 || request.order < 1 ||
             request.width < 1) {
             throw std::invalid_argument("Invalid end time, order or grid width");
+        }
+        // The two Sod jumps are at x=1/4 and 3/4. The initial quadrature
+        // assumes each discontinuity lies on a base-cell boundary.
+        if ((name == "sod" || name == "sod_3d") && request.width % 4) {
+            throw std::invalid_argument("Sod requires grid.cellsPerAxis divisible by four");
         }
         bool const grayDG = p.solve == runGaussianM2 || p.solve == runRadiationM2 ||
             p.solve == runGaussianM3 || p.solve == runRadiationM3;

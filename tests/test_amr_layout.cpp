@@ -1,15 +1,20 @@
 #include <algorithm>
+#include <array>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "amr_exchange.hpp"
 #include "amr_layout.hpp"
 
 namespace {
 
+using amr::LayoutMode;
 using amr::PatchBox;
+using amr::PointD;
 using amr::Region;
 
 TEST(AmrLayout, SubtractionCoversEachRemainingCellOnce) {
@@ -165,6 +170,220 @@ TEST(AmrLayout, FineTagsForceNestedCoverageWithoutParentTags) {
             });
         }
     }
+}
+
+TEST(AmrLayout, RectangularPatchesNestThreeDimensionalPeriodicTags) {
+    auto const layout = amr::makeLayout<3>(32, {{}, {{0, 0, 0}, {31, 28, 32}}});
+    auto const index = amr::validateLayout(layout, 32, 2);
+    auto const level = [&](PointD<3> x) { return layout[index.locate(layout, 2, x)].level; };
+    EXPECT_EQ(level({0, 0, 0}), 2);
+    EXPECT_EQ(level({127, 127, 127}), 2);
+    EXPECT_EQ(level({62, 56, 64}), 2);
+    EXPECT_EQ(level({8, 119, 1}), 1);
+    auto const single = amr::makeLayout<3>(48, {{{24, 24, 24}, {28, 25, 24}}});
+    ASSERT_NO_THROW(amr::validateLayout(single, 48, 1));
+    EXPECT_EQ(single.back().box, (Region<3>{{40, 40, 40}, {72, 64, 64}}));
+}
+
+TEST(AmrLayout, OctreeSplitsWholeBlocksAndCoarsensSiblings) {
+    auto const mode = LayoutMode::octree;
+    auto const leaves = amr::makeLayout<3>(16, {{{9, 3, 2}, {8, 0, 1}}}, mode, 8);
+    ASSERT_NO_THROW(amr::validateLayout(leaves, 16, 1));
+    ASSERT_EQ(leaves.size(), 7u + 8u);
+    int children = 0;
+    for (auto const& [level, box] : leaves) {
+        EXPECT_EQ(box.span(), Region<3>(8).span());
+        for (int d = 0; d < 3; ++d) {
+            EXPECT_EQ(box.lowerBound(d) % 8, 0);
+        }
+        if (level) {
+            EXPECT_TRUE((Region<3>{{16, 0, 0}, {32, 16, 16}}.contains(box)));
+            ++children;
+        }
+    }
+    EXPECT_EQ(children, 8);
+    auto const coarse = amr::makeLayout<3>(16, {{}}, mode, 8);
+    ASSERT_EQ(coarse.size(), 8u);
+    for (auto const& [level, box] : coarse) {
+        EXPECT_EQ(level, 0);
+        EXPECT_EQ(box.span(), Region<3>(8).span());
+    }
+    EXPECT_EQ(amr::makeLayout<2>(8, {{{1, 5}}}, mode).size(), 7u);
+    EXPECT_THROW(amr::makeLayout<3>(8, {}, mode, 0), std::invalid_argument);
+    EXPECT_THROW(amr::makeLayout<3>(12, {}, mode, 3), std::invalid_argument);
+    EXPECT_THROW(amr::makeLayout<3>(12, {}, mode, 8), std::invalid_argument);
+    EXPECT_THROW(amr::makeLayout<3>(8, {{{0, 0, -1}}}, mode), std::invalid_argument);
+}
+
+TEST(AmrLayout, OctreeBalancePropagatesAcrossPeriodicEdgesAndCorners) {
+    auto const layout = amr::makeLayout<3>(16, {{}, {{0, 0, 0}}}, LayoutMode::octree);
+    auto const index = amr::validateLayout(layout, 16, 2);
+    // Eight roots touch the split level-1 block, including across seams.
+    EXPECT_EQ(layout.size(), 64u + 7u * (8 + 1));
+    auto const level = [&](PointD<3> x) { return layout[index.locate(layout, 2, x)].level; };
+    EXPECT_EQ(level({0, 0, 0}), 2);
+    EXPECT_EQ(level({63, 0, 0}), 1);
+    EXPECT_EQ(level({0, 63, 63}), 1);
+    EXPECT_EQ(level({63, 63, 63}), 1);
+    EXPECT_EQ(level({16, 0, 0}), 0);
+    EXPECT_EQ(level({32, 32, 32}), 0);
+    auto const deep =
+        amr::makeLayout<3>(12, {{}, {}, {{47, 33, 9}, {8, 0, 4}}}, LayoutMode::octree);
+    EXPECT_NO_THROW(amr::validateLayout(deep, 12, 3));
+}
+
+TEST(AmrLayout, IndexTracksMixedLevelsAndRejectsGapsWithOverlaps) {
+    auto layout = amr::makeLayout<3>(64, {{}, {{0, 17, 28}, {51, 119, 60}}}, LayoutMode::octree);
+    std::reverse(layout.begin(), layout.end());
+    ASSERT_GT(layout.size(), 4096u);
+    auto const index = amr::validateLayout(layout, 64, 2);
+    for (int p = 0; p < int(layout.size()); ++p) {
+        auto const& [level, box] = layout[p];
+        PointD<3> x;
+        for (int d = 0; d < 3; ++d) {
+            x[d] = (box.upperBound(d) << (2 - level)) - 1;
+        }
+        ASSERT_EQ(index.locate(layout, 2, x), p);
+        ASSERT_EQ(index.locate(layout, level, box.center()), p);
+    }
+    EXPECT_THROW(index.locate(layout, 2, {256, 0, 0}), std::logic_error);
+    layout.back() = layout[layout.size() - 2];
+    EXPECT_THROW(amr::validateLayout(layout, 64, 2), std::invalid_argument);
+    // A periodic 2:1 violation straddling separate index subtrees.
+    std::vector<PatchBox<1>> strip{{0, {0, 1}}, {2, {60, 64}}};
+    for (int i = 1; i < 15; ++i) {
+        strip.push_back({1, {2 * i, 2 * i + 2}});
+    }
+    EXPECT_THROW(amr::validateLayout(strip, 16, 2), std::invalid_argument);
+}
+
+template <int D>
+void checkExchange(std::vector<PatchBox<D>> const& layout, int width) {
+    using Plan = amr::ExchangePlanD<D>;
+    using Point = PointD<D>;
+    Plan const plan(layout, width, amr::validateLayout(layout, width));
+    ASSERT_EQ(plan.halos.size(), layout.size());
+    int fineGhosts = 0, coarseGhosts = 0;
+    for (size_t p = 0; p < layout.size(); ++p) {
+        auto const& [level, box] = layout[p];
+        int const cells = width << level;
+        auto const padded = box.pad(1);
+        std::vector<int> visits(padded.volume());
+        auto const check = [&](auto const& g, int axis) {
+            ASSERT_TRUE(padded.contains(g.point));
+            ++visits[padded.flatten(g.point)];
+            auto x = g.point;
+            int outside = 0;
+            for (int d = 0; d < D; ++d) {
+                if (x[d] < box.lowerBound(d) || x[d] >= box.upperBound(d)) {
+                    ++outside;
+                    if (axis >= 0) {
+                        EXPECT_EQ(d, axis);
+                    }
+                }
+                x[d] = (x[d] + cells) % cells;
+            }
+            EXPECT_TRUE(axis < 0 ? outside >= 2 : outside == 1);
+            int const delta = layout.at(g.donors[0].patch).level - level;
+            fineGhosts += delta > 0;
+            coarseGhosts += delta < 0;
+            ASSERT_EQ(g.count, delta > 0 ? 1 << D : 1);
+            EXPECT_EQ(g.child, delta < 0 ? amr::childIndex(x) : -1);
+            for (int c = 0; c < g.count; ++c) {
+                auto const [q, i] = g.donors[c];
+                auto const& source = layout.at(q);
+                EXPECT_EQ(source.level, level + delta);
+                Point const y = delta > 0 ? amr::childPoint(x, c) : delta < 0 ? amr::parent(x) : x;
+                EXPECT_TRUE(source.box.contains(y));
+                EXPECT_EQ(source.box.flatten(y), i);
+            }
+        };
+        for (int d = 0; d < D; ++d) {
+            for (auto const& g : plan.halos[p].faces[d]) {
+                check(g, d);
+            }
+        }
+        for (auto const& g : plan.halos[p].corners) {
+            check(g, -1);
+        }
+        forEach(padded,
+            [&](Point const& x) { EXPECT_EQ(visits[padded.flatten(x)], box.contains(x) ? 0 : 1); });
+    }
+    EXPECT_GT(fineGhosts, 0);
+    EXPECT_GT(coarseGhosts, 0);
+
+    auto const position = [&](amr::Cell c) {
+        auto const& box = layout.at(c.patch).box;
+        Point x;
+        for (int d = 0; d < D; ++d) {
+            x[d] = box.lowerBound(d) + c.index / box.strides()[d] % box.span(d);
+        }
+        return x;
+    };
+    // Each cell on a patch boundary has either one complete face or all
+    // tangential quadrants. Check both orientations and the periodic seams.
+    constexpr int full = (1 << (1 << (D - 1))) - 1;
+    std::map<std::array<int, 4>, int> masks;
+    std::array<int, D> leftCoarse{}, rightCoarse{};
+    for (auto const& face : plan.interfaces) {
+        int const d = face.axis;
+        int const l = layout.at(face.left.patch).level;
+        int const r = layout.at(face.right.patch).level;
+        auto const a = position(face.left);
+        auto const b = position(face.right);
+        int half = 0, bit = 0;
+        for (int j = 0; j < D; ++j) {
+            int const lhs = (a[j] + (j == d)) % (width << l);
+            if (j == d) {
+                EXPECT_EQ(lhs << (r > l), b[j] << (l > r));
+            } else {
+                EXPECT_EQ(lhs >> (l > r), b[j] >> (r > l));
+                half |= (((l > r ? a : b)[j]) & 1) << bit++;
+            }
+        }
+        ASSERT_EQ(face.half, l == r ? -1 : half);
+        leftCoarse[d] += l < r;
+        rightCoarse[d] += r < l;
+        auto const record = [&](amr::Cell cell, int sign, bool coarse) {
+            int& mask = masks[{cell.patch, cell.index, d, sign}];
+            int const part = coarse ? 1 << half : full;
+            EXPECT_EQ(mask & part, 0);
+            mask |= part;
+        };
+        record(face.left, 1, l < r);
+        record(face.right, -1, r < l);
+    }
+    for (int d = 0; d < D; ++d) {
+        EXPECT_GT(leftCoarse[d], 0);
+        EXPECT_GT(rightCoarse[d], 0);
+        for (int p = 0; p < int(layout.size()); ++p) {
+            auto const& box = layout[p].box;
+            for (int sign : {-1, 1}) {
+                int const edge = sign < 0 ? box.lowerBound(d) : box.upperBound(d) - 1;
+                forEach(box.slice(d, edge), [&](Point const& x) {
+                    std::array const key{p, int(box.flatten(x)), d, sign};
+                    EXPECT_EQ(masks[key], full);
+                    masks.erase(key);
+                });
+            }
+        }
+    }
+    EXPECT_TRUE(masks.empty());
+}
+
+TEST(AmrLayout, ExchangeCoversFullVolumesAndEachMortarExactlyOnce) {
+    checkExchange(amr::makeLayout<2>(8, {{{4, 1}}}, LayoutMode::octree), 8);
+    checkExchange(amr::makeLayout<3>(8, {{{2, 5, 1}}}, LayoutMode::octree), 8);
+    std::vector<PatchBox<3>> split{{1, Region<3>(4)}};
+    for (auto const& box : amr::subtract(Region<3>(4), Region<3>(2))) {
+        split.push_back({0, box});
+    }
+    // Split a sibling family across unequal patches at an odd fine coordinate.
+    auto const [lhs, rhs] = split.front().box.split(1, 1);
+    split.front().box = lhs;
+    split.push_back({1, rhs});
+    ASSERT_NO_THROW(amr::validateLayout(split, 4, 1));
+    checkExchange(split, 4);
 }
 
 }    // namespace

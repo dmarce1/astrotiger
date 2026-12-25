@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <numbers>
 #include <stdexcept>
+#include <valarray>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -359,6 +360,174 @@ TEST(AmrHydro, InvalidConfigurationAndLayoutDoNotCorruptState) {
     EXPECT_EQ(mesh.totals(), totals);
     mesh.state(0)[2][0][1] = 0.0;
     EXPECT_THROW(mesh.advance(0, 1), std::runtime_error);
+}
+
+
+// A nested cube touches periodic boundaries on three sides. Its interior
+// refinement keeps a full two-cell buffer to the coarsest leaves.
+using Cube = Region<3>;
+using Point3 = Cube::Point;
+
+amr::Hydro3D::Layout nestedCubes(Point3 origin) {
+    amr::Hydro3D::Layout layout;
+    auto const middle = Cube(4).shift(origin);
+    auto const inner = amr::refine(middle).shrink(2);
+    for (auto const& box : amr::subtract(Cube(8), middle)) {
+        layout.push_back({0, box});
+    }
+    for (auto const& box : amr::subtract(amr::refine(middle), inner)) {
+        layout.push_back({1, box});
+    }
+    layout.push_back({2, amr::refine(inner)});
+    return layout;
+}
+
+auto contact3D(std::array<double, 3> const& x) {
+    double const phase = 2 * std::numbers::pi * (x[0] - x[1] + x[2]);
+    double const rho = 1.0 + 0.15 * std::sin(phase);
+    EulerStateHLLC<double, 3> state;
+    state.setDensity(rho);
+    state.setMomentum({rho * 0.5, rho * -0.25, rho * 0.125});
+    state.setEnergy(1.5 + 0.5 * rho * (0.25 + 0.0625 + 0.015625));
+    state.setTau(state.entropyTracer(1.5));
+    return state;
+}
+
+template <typename Mesh>
+void checkNestedCubes(TimeStepping stepping) {
+    Mesh mesh(8, 2);
+    mesh.initialize(contact3D);
+    auto const totals = mesh.totals();
+    auto const check = [&] {
+        auto const result = mesh.totals();
+        for (size_t f = 0; f < result.size(); ++f) {
+            EXPECT_NEAR(result[f], totals[f], 1.e-12) << "field " << f;
+        }
+    };
+    double time = 0;
+    for (Point3 start : {Point3{0, 0, 0}, Point3{2, 1, 4}, Point3{4, 4, 4}}) {
+        mesh.regrid(nestedCubes(start));
+        check();
+        EXPECT_EQ(mesh.cells(), 448u + 448u + 512u);
+        auto const previous = mesh.state(mesh.size() - 1).getDensity()[0];
+        time += mesh.advance(time, 1, stepping);
+        bool const local = stepping == TimeStepping::subcycle;
+        EXPECT_EQ(mesh.lastFineSteps(), local ? 4 : 1);
+        EXPECT_EQ(mesh.lastCellUpdates(), local ? 448u + 896u + 2048u : mesh.cells());
+        EXPECT_GT(std::abs(mesh.state(mesh.size() - 1).getDensity()[0] - previous).max(), 1.e-5);
+        check();
+    }
+    mesh.regrid({{0, Cube(8)}});
+    check();
+}
+
+TEST(AmrHydro3D, MovingRefinementConservesAllEulerIntegrals) {
+    for (auto stepping : {TimeStepping::synchronized, TimeStepping::subcycle}) {
+        checkNestedCubes<amr::Hydro3D>(stepping);
+        checkNestedCubes<amr::AderHydro3D>(stepping);
+    }
+}
+
+template <typename Mesh>
+void checkOctreeMode() {
+    constexpr int width = 12;
+    Mesh tree(width, 1, amr::LayoutMode::octree);
+    auto const blast = [](auto const& x) { return problems::sedov3D(x, width); };
+    tree.initialize(blast);
+    auto const totals = tree.totals();
+    EXPECT_NEAR(totals[3], 1., 1.e-13);
+    EXPECT_NEAR(totals[4], 1.00015, 1.e-13);
+    ASSERT_EQ(tree.size(), 27u);
+    ASSERT_TRUE(tree.adapt(0.08));
+    EXPECT_EQ(tree.size(), 34u);
+    EXPECT_FALSE(tree.adapt(0.08));
+
+    // Hand the exact same leaves to unrestricted patch mode. Both modes
+    // must give the same evolution, including every nonconstant mode.
+    typename Mesh::Layout leaves;
+    for (size_t p = 0; p < tree.size(); ++p) {
+        leaves.push_back(tree.region(p));
+    }
+    Mesh patches(width, 1);
+    patches.initialize(blast);
+    patches.regrid(leaves);
+    double const dt = tree.advance(0, 1.e-5, TimeStepping::subcycle);
+    EXPECT_EQ(dt, patches.advance(0, 1.e-5, TimeStepping::subcycle));
+    EXPECT_EQ(tree.lastFineSteps(), 2);
+    for (size_t p = 0; p < tree.size(); ++p) {
+        for (size_t f = 0; f < tree.state(p).size(); ++f) {
+            for (size_t m = 0; m < tree.state(p)[f].size(); ++m) {
+                EXPECT_TRUE((tree.state(p)[f][m] == patches.state(p)[f][m]).min());
+            }
+        }
+    }
+    EXPECT_TRUE(tree.adapt(3.0));
+    EXPECT_EQ(tree.size(), 27u);
+    auto const final = tree.totals();
+    for (size_t f = 0; f < final.size(); ++f) {
+        EXPECT_NEAR(totals[f], final[f], 1.e-12);
+    }
+    EXPECT_THROW(tree.reset({{0, Cube(width)}}), std::invalid_argument);
+    EXPECT_EQ(tree.size(), 27u);
+}
+
+TEST(AmrHydro3D, OctreeAndPatchUseIdenticalFluxesAndStages) {
+    checkOctreeMode<amr::Hydro3D>();
+    checkOctreeMode<amr::AderHydro3D>();
+}
+
+// The exact cell mean of a translated sine is a product of three sinc
+// factors. Both the periodic seam and the interior z face cross a level.
+template <typename Mesh>
+double translatedContactError(int width) {
+    Mesh mesh(width, 1);
+    mesh.reset({{0, {{0, 0, 0}, {width, width, width / 2}}},
+        {1, {{0, 0, width}, {2 * width, 2 * width, 2 * width}}}});
+    mesh.initialize(contact3D);
+    constexpr double end = 0.01;
+    double time = 0;
+    while (time < end) {
+        time += mesh.advance(time, end, TimeStepping::subcycle);
+    }
+    double error = 0;
+    constexpr double k = 2 * std::numbers::pi;
+    for (size_t p = 0; p < mesh.size(); ++p) {
+        auto const& [level, box] = mesh.region(p);
+        double const h = 1. / (width << level);
+        double const sinc = std::sin(k * h / 2) / (k * h / 2);
+        forEach(box, [&](auto const& x) {
+            double const phase = k * ((x[0] - x[1] + x[2] + 0.5) * h - 0.875 * end);
+            double const exact = 1 + 0.15 * sinc * sinc * sinc * std::sin(phase);
+            error += h * h * h * std::abs(mesh.state(p).getDensity()[0][box.flatten(x)] - exact);
+        });
+    }
+    return error;
+}
+
+TEST(AmrHydro3D, ObliqueContactConvergesAcrossCoarseFineZFaces) {
+    EXPECT_LT(translatedContactError<amr::Hydro3D>(8),
+        0.5 * translatedContactError<amr::Hydro3D>(4));
+    EXPECT_LT(translatedContactError<amr::AderHydro3D>(8),
+        0.5 * translatedContactError<amr::AderHydro3D>(4));
+}
+
+TEST(AmrHydro3D, DensityAndEnergyTagsBuildAndCoarsenRectangularPatches) {
+    // A centered deposition in a 5x5x5 array of tiles tags only the central
+    // tile. After buffering, three tiles per direction should be refined.
+    amr::Hydro3D mesh(20, 1);
+    mesh.initialize([](auto const& x) { return problems::sedov3D(x, 20); });
+    auto const initial = mesh.totals();
+    ASSERT_TRUE(mesh.adapt(0.08));
+    EXPECT_EQ(mesh.cells(), 20u * 20 * 20 + 7u * 12 * 12 * 12);
+    EXPECT_FALSE(mesh.adapt(0.08));
+    EXPECT_GT(mesh.advance(0, 1.e-6, TimeStepping::subcycle), 0);
+    EXPECT_EQ(mesh.lastFineSteps(), 2);
+    ASSERT_TRUE(mesh.adapt(3.));
+    EXPECT_EQ(mesh.size(), 1u);
+    auto const final = mesh.totals();
+    for (size_t f = 0; f < final.size(); ++f) {
+        EXPECT_NEAR(initial[f], final[f], 1.e-12);
+    }
 }
 
 }    // namespace
