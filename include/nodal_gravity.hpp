@@ -22,7 +22,8 @@ struct HermiteOptions {
     int degree = 0;    // 0 keeps the symmetric trilinear James solver.
     bool finiteVolume = false;
     int multipoleDegree = 4;
-    bool james = false;    // Adjoint deposition and one symmetric solve.
+    bool james = false;          // Adjoint deposition and symmetric James gravity.
+    bool independent = false;    // One James solve per tensor derivative.
 };
 
 // Cubic LGL elements in lexicographic order, last index contiguous. Each
@@ -218,13 +219,18 @@ public:
                 .symmetricCycles = cycles,
                 .simdSmoother = simdSmoother,
                 .hermiteDegree = hermite.james ? 0 : hermite.degree}) {
+        if (hermite.independent && !hermite.james)
+            throw std::invalid_argument("Independent moment projection requires James gravity");
         if (hermite.james) {
             if (hermite.finiteVolume || hermite.degree < 1 || hermite.degree > 3)
                 throw std::invalid_argument(
                     "Reciprocal Hermite requires degree 1..3 and adjoint deposition");
-            transfer_.reserve(side);
-            for (int e = 0; e < side; ++e)
-                transfer_.emplace_back(width_, width_ / 2 - side + 2 * e, h_, hermite.degree);
+            int const count = hermite.independent ? hermite.degree + 1 : 1;
+            transfer_.reserve(side * count);
+            for (int j = 0; j < count; ++j)
+                for (int e = 0; e < side; ++e)
+                    transfer_.emplace_back(width_, width_ / 2 - side + 2 * e, h_, hermite.degree,
+                        hermite.independent ? j : -1);
         }
         if (cycles <= 0)
             throw std::invalid_argument("Nodal gravity requires fixed symmetric cycles");
@@ -246,7 +252,7 @@ public:
             throw std::invalid_argument("Incorrect nodal field extent");
 
         if (hermite_.james)
-            return detail::reciprocalGravity(transfer_, width_, solver_, rho, phi, g);
+            return detail::reciprocalGravity(transfer_, side_, width_, solver_, rho, phi, g);
         switch (hermite_.degree) {
         case 1:
             return solveHermite<1>(rho, phi, g);

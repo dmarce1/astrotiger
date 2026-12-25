@@ -72,6 +72,10 @@ public:
     // quadrature independently of the center samples used in the stencil.
     Result solve(std::span<double const> density, MultipoleMoments moments);
 
+    // Borrow the scalar RHS until the next solve. It may be passed back
+    // directly to solve(), which consumes the contents in place.
+    std::span<double> scalarSource();
+
     // Optional in-place input workspace. Invalidates prior Hermite fields.
     std::span<double> hermiteSources();
 
@@ -89,6 +93,7 @@ public:
     int smootherWidth() const;    // One for the scalar path.
 
     // potential() also exposes order/2 ghost layers on each face.
+    std::span<double const> potentialRow(int i, int j) const;
     double potential(int i, int j, int k) const;
     std::array<double, 3> acceleration(int i, int j, int k) const;
 
