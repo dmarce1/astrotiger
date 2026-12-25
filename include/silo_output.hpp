@@ -18,6 +18,8 @@
 
 #include <silo.h>
 
+#include "pending_output.hpp"
+
 namespace visualization {
 
 inline void recordFrame(
@@ -71,18 +73,7 @@ void writeSilo(std::string const& base, int cycle, double time, T h, auto const&
     static_assert(std::is_same_v<T, float> || std::is_same_v<T, double>);
     constexpr int kType = std::is_same_v<T, float> ? DB_FLOAT : DB_DOUBLE;
     auto const filename = base + "." + std::to_string(cycle) + ".silo";
-    // Keep the indexed snapshot intact until all fields and the file
-    // itself have closed. Never remove an existing temporary file.
-    struct PendingFrame {
-        std::string path;
-        bool owned = false;
-        ~PendingFrame() {
-            if (owned) {
-                std::error_code ignored;
-                std::filesystem::remove(path, ignored);
-            }
-        }
-    } pending{filename + ".tmp"};
+    output_detail::PendingOutput pending(filename + ".tmp");
     // Reserve the path ourselves. Some Silo HDF5 builds reject
     // DB_NOCLOBBER even when the file does not yet exist.
     if (!std::ofstream(pending.path, std::ios::noreplace)) {
@@ -126,8 +117,7 @@ void writeSilo(std::string const& base, int cycle, double time, T h, auto const&
     if (DBClose(file.release()) < 0) {
         throw std::runtime_error("Cannot close Silo output " + filename);
     }
-    std::filesystem::rename(pending.path, filename);
-    pending.owned = false;
+    pending.publish(filename);
     recordFrame(base + ".visit", std::filesystem::path(filename).filename(), cycle, restart);
 }
 

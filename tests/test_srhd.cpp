@@ -60,6 +60,19 @@ TEST(SRHD, RecoveryIsIndependentOfConservedFieldScale) {
     }
 }
 
+TEST(SRHD, ScalingPreservesDiluteGasAndUnphysicalControlMargins) {
+    using State = SRHDState<float, 1>;
+    constexpr float density = 0x1p-90f, pressure = 0x1p60f;
+    auto const gas = State::fromPrimitive(density, {0.f}, pressure).primitive();
+    EXPECT_FLOAT_EQ(gas.rho, density);
+    EXPECT_FLOAT_EQ(gas.pressure, pressure);
+
+    State control;
+    control[0] = 1;
+    control[1] = control[2] = 0x1p-80f;
+    EXPECT_FLOAT_EQ(control.margin(), -1);
+}
+
 TEST(SRHD, HotGammaTwoGasHasFiniteAcousticBounds) {
     double const saved = globalOptions.hydro.gamma;
     globalOptions.hydro.gamma = 2;

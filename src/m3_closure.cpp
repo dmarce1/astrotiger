@@ -298,8 +298,19 @@ FourthMoment gray::fitM3(M3 const& u, bool interior, double roundoff) {
         }
     } else {
         double const zz = 1 - target[4] - target[7];
-        if (!(zz > sqr(gray::Rule::nodes[gray::n / 2]) && zz < sqr(gray::Rule::nodes.back()))) {
-            throw UnresolvedPolarPressure("Unresolved M3 pressure on the polar grid");
+        // A positive fit needs <(z - lo)(z - hi)> > 0 for adjacent
+        // latitudes. The tightest chord brackets the mean direction.
+        auto const& nodes = gray::Rule::nodes;
+        auto const hi = std::upper_bound(nodes.begin(), nodes.end(), target[3]);
+        if (hi == nodes.begin() || hi == nodes.end() ||
+            !(zz > (*hi + hi[-1]) * target[3] - *hi * hi[-1] && zz < sqr(nodes.back()))) {
+            throw UnresolvedAngularPressure("Unresolved M3 pressure on the polar grid");
+        }
+        // The half-step azimuths miss both coordinate axes. Each ring
+        // contributes at least sin²(pi/(2n)) of Pxx + Pyy to each diagonal.
+        double const transverse = target[4] + target[7];
+        if (std::min(target[4], target[7]) <= sqr(gray::ring[0][1]) * transverse) {
+            throw UnresolvedAngularPressure("Unresolved M3 pressure on the azimuthal grid");
         }
         result = invert(target);
     }

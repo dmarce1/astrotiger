@@ -172,17 +172,20 @@ struct MHDState : std::array<T, 9> {
         using std::experimental::all_of;
         using std::experimental::where;
         T scale = max(a, b2);
-        T pressureFast;
-        if (all_of(scale >= std::sqrt(std::numeric_limits<Scalar>::min()) &&
-                scale <= std::sqrt(std::numeric_limits<Scalar>::max()) / 4)) {
-            pressureFast = fastPressure(a, b2, bt2sum);
+        Scalar const low = std::sqrt(std::numeric_limits<Scalar>::min());
+        Scalar const high = std::sqrt(std::numeric_limits<Scalar>::max()) / 4;
+        T fast, v;
+        if (all_of(scale >= low && scale <= high && getDensity() >= low && getDensity() <= high)) {
+            T const invRho = 1 / getDensity();
+            fast = sqrt(fastPressure(a, b2, bt2sum) * invRho);
+            v = getMomentum(dim) * invRho;
         } else {
+            // The speed may fit even when its square or 1/rho does not.
             where(scale == 0, scale) = 1;
-            pressureFast = scale * fastPressure(a / scale, b2 / scale, bt2sum / scale);
+            fast = sqrt(fastPressure(a / scale, b2 / scale, bt2sum / scale)) *
+                (sqrt(scale) / sqrt(getDensity()));
+            v = getMomentum(dim) / getDensity();
         }
-        T const invRho = 1 / getDensity();
-        T const fast = sqrt(pressureFast * invRho);
-        T const v = getMomentum(dim) * invRho;
         return {v - fast, v, v + fast};
     }
     Eigenvalues<T, 2> eigenvalues(int dim) const {

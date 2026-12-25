@@ -253,11 +253,22 @@ bool m3Realizable(M3 const& u, bool slab, M3Check check, double roundoff) {
     try {
         gray::fitM3(slab ? toPolarX(u) : u, interior, roundoff);
         return true;
-    } catch (gray::UnresolvedPolarPressure const&) {
-        if (check == M3Check::mean) {
-            throw;
+    } catch (gray::UnresolvedAngularPressure const&) {
+        if (check != M3Check::mean) {
+            return false;
         }
-        return false;
+        // The discrete pressure bound alone cannot distinguish a narrow
+        // physical beam from an invalid predictor. Keep retrying if any
+        // directional third moment violates the continuous support bounds.
+        auto const q = thirdMoment(normalized);
+        double const p[] = {normalized[4], normalized[7], 1 - normalized[4] - normalized[7]};
+        for (int d = 0; d < 3; ++d) {
+            double fourth;
+            if (support(normalized[1 + d], p[d], q(d, d, d), fourth, roundoff) == Support::invalid) {
+                return false;
+            }
+        }
+        throw;
     } catch (std::domain_error const&) {
         return false;
     }
