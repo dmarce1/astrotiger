@@ -332,10 +332,19 @@ can be poorly constrained by energy.
 
 The [conserved state](include/helmholtz_state.hpp) contains momentum,
 density and total energy. There is no gamma-law entropy tracer. Neither
-`hydro.gamma` nor the dual-energy switches enter this path. Following the
-[general EOS formulation in Coleman (2020)](https://arxiv.org/abs/1909.05274),
-the CFL and HLL wave bounds use the Newtonian sound speed squared
-(∂P/∂ρ)ₛ at fixed composition. Each DG derivative shares pressure and sound
+`hydro.gamma` nor the dual-energy switches enter this path. The CFL and
+HLLC solver use the Newtonian sound speed a, with a² = (∂P/∂ρ)ₛ at fixed
+composition. [Coleman (2020), §§3.3 and 4.4](https://arxiv.org/pdf/1909.05274#page=4)
+demonstrates HLLC for general equations of state, including Helmholtz.
+
+AstroTiger uses [Davis (1988)](https://doi.org/10.1137/0909030) estimates
+S_L = min(u_L − a_L, u_R − a_R) and S_R = max(u_L + a_L, u_R + a_R)
+with normal velocities u. The jump conditions give the contact speed and
+common pressure without another table inversion. Supersonic faces use the
+upwind flux. If the contact falls outside the two waves or its pressure is
+nonpositive or nonfinite, that face point falls back to HLL.
+
+Each DG derivative shares pressure and sound
 speed across volume and face fluxes at each Lobatto point. The component
 limiter drops nonconstant modes in cells with invalid flux nodes. An invalid
 stage mean triggers a smaller step. This checks the sampled nodes only.

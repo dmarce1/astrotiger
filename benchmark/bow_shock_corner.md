@@ -19,6 +19,10 @@ The plot and table cover one mesh, seed and timestep.
 
 ![Density mirror RMS throughout the calculation and near the reported spike](results/bow_shock_corner_61.png)
 
+The [follow-up study](bow_shock_damping.md) addresses the earlier rise
+near t = 8.65 with a further slope contraction. The guarded results here
+use the driver at `a0f73ac`.
+
 ## How the spike starts
 
 The [original report](moving_quirk.md#61³-mach-20-bow-shock) sampled the
@@ -162,20 +166,21 @@ reduction order can affect the last digits of the balances.
 The following commands reproduce the full histories from the repository
 root. The small reporting edit asks for every step. The measured runs used
 a separate, equivalent density-only trace between quarter-time reports.
-Use the archived headers for the original detector and the current
-driver's pressure accessor for compatibility.
+Use the archived headers and sensor adapter for the original detector.
 
 ~~~sh
 work=$(mktemp -d)
 git archive 85827f0 include benchmark/bow_shock_dg.cpp benchmark/bow_shock_sensor.hpp |
     tar -xf - -C "$work"
+git archive a0f73ac benchmark/bow_shock_sensor.hpp | tar -xf - -C "$work"
+git show a0f73ac:benchmark/bow_shock_dg.cpp > "$work/guarded_driver.cpp"
 export OMP_NUM_THREADS=12 OMP_PROC_BIND=true OMP_PLACES=threads
 flags="-O3 -DNDEBUG -std=gnu++23 -march=native -ffp-contract=off -fopenmp"
 for v in original guarded; do
     file="$work/benchmark/bow_shock_dg.cpp"
-    if test "$v" = guarded; then file=benchmark/bow_shock_dg.cpp; fi
+    if test "$v" = guarded; then file="$work/guarded_driver.cpp"; fi
     sed '/if ((step + 1) % int(std::lround(0.25/d' "$file" > "$work/$v.cpp"
-    g++-13 $flags -I"$work/include" -Ibenchmark "$work/$v.cpp" -o "$work/$v"
+    g++-13 $flags -I"$work/include" -I"$work/benchmark" "$work/$v.cpp" -o "$work/$v"
     "$work/$v" --check-corners
     "$work/$v" 61 32 1e-6 "$work/$v" 4
 done
