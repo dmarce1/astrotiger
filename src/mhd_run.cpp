@@ -55,7 +55,8 @@ namespace {
         }
         while (time < run.finalTime) {
             step = checkpoint::nextCycle(step);
-            time += grid.template advanceHydro<!smooth>(time, run.finalTime);
+            double const dt = grid.template advanceHydro<!smooth>(time, run.finalTime);
+            time = grid.stepEndTime(time, dt, run.finalTime);
             if (run.output) {
                 if (run.checkpointInterval > 0 &&
                     (step % run.checkpointInterval == 0 || time >= run.finalTime)) {

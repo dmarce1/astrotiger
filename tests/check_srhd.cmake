@@ -5,7 +5,7 @@ file(WRITE "${dir}/run.ini" [=[
 [run]
 problem=sod
 mode=srhd
-finalTime=0.0001
+finalTime=0.00013
 [hydro]
 gamma=1.4
 ]=])
@@ -17,12 +17,20 @@ if(NOT status EQUAL 0 OR NOT log MATCHES "mode=srhd hydro[.]gamma=1[.]4 " OR
     NOT log MATCHES "steps=1 " OR NOT EXISTS "${dir}/srhd_sod.1.silo")
   message(FATAL_ERROR "SRHD config or output failed\n${log}")
 endif()
-set(resume --output.enabled=false --checkpoint.restart=srhd_sod.1.chk.h5 --run.finalTime=0.0002)
-execute_process(COMMAND ${cmd} --run.configFile=run.ini ${resume}
+set(resume --checkpoint.restart=srhd_sod.1.chk.h5 --run.finalTime=0.0004)
+execute_process(COMMAND ${cmd} --run.configFile=run.ini ${resume} --checkpoint.interval=1
   WORKING_DIRECTORY "${dir}" OUTPUT_VARIABLE log RESULT_VARIABLE status)
 if(NOT status EQUAL 0 OR NOT log MATCHES "hydro[.]srhdSolver=hllc" OR NOT log MATCHES "steps=2 ")
   message(FATAL_ERROR "SRHD restart failed\n${log}")
 endif()
+# A rounded final increment would store a time one ulp past 0.0004.
+execute_process(COMMAND ${cmd} --run.configFile=run.ini --output.enabled=false
+  --checkpoint.restart=srhd_sod.2.chk.h5 --run.finalTime=0.0004
+  WORKING_DIRECTORY "${dir}" OUTPUT_VARIABLE log RESULT_VARIABLE status)
+if(NOT status EQUAL 0 OR NOT log MATCHES "steps=2 ")
+  message(FATAL_ERROR "Restart at the exact endpoint failed\n${log}")
+endif()
+list(APPEND resume --output.enabled=false)
 foreach(mismatch --run.mode=newtonian --hydro.gamma=1.5)
   execute_process(COMMAND ${cmd} --run.configFile=run.ini ${resume} ${mismatch}
     WORKING_DIRECTORY "${dir}" ERROR_VARIABLE error RESULT_VARIABLE status)

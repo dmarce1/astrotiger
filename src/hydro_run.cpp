@@ -55,7 +55,7 @@ static void evolveHydro(Run const &run, std::string const &base, auto initialize
     while (time < run.finalTime) {
         step = checkpoint::nextCycle(step);
         double const dt = grid.advanceHydro(time, run.finalTime);
-        time += dt;
+        time = grid.stepEndTime(time, dt, run.finalTime);
         if (run.output) {
             if (run.checkpointInterval > 0 &&
                 (step % run.checkpointInterval == 0 || time >= run.finalTime)) {

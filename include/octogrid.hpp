@@ -137,10 +137,8 @@ struct OctogridClient
             this->get_id(), location, std::move(sibs));
     }
     bool operator==(hpx::id_type const& other) const {
-        return this->get_id() == other;
-    }
-    bool operator!=(hpx::id_type const& other) const {
-        return this->get_id() != other;
+        // A coarser neighbor returns default clients for the missing face children.
+        return this->valid() ? this->get_id() == other : other == hpx::invalid_id;
     }
     OctogridClient() = default;
     OctogridClient(hpx::future<hpx::id_type>&& gid)
@@ -177,6 +175,11 @@ typename OctogridServer<Subgrid>::FaceChildrenVector OctogridServer<Subgrid>::ge
 
 template <typename Subgrid>
 void OctogridServer<Subgrid>::refine() {
+    if (!isLeaf_) {
+        return;
+    }
+    // Check the depth before publishing any child components.
+    location_.getChild(ChildType::begin());
     std::array<std::array<OctogridType, kSiblingCount>, kChildCount> siblingsOfChildren;
     std::vector<hpx::future<FaceChildrenVector>> siblingFutures;
     std::vector<hpx::future<void>> childFutures;
@@ -217,12 +220,13 @@ void OctogridServer<Subgrid>::refine() {
 template <typename Subgrid>
 void OctogridServer<Subgrid>::set(typename OctogridServer<Subgrid>::LocationType location,
     typename OctogridServer<Subgrid>::SiblingVector&& sibs) {
-    static hpx::id_type const nullId{};
+    if (!isLeaf_) {
+        throw std::logic_error("Cannot reassign a refined AMR block");
+    }
     location_ = location;
     siblings_ = std::move(sibs);
     for (FaceType face = FaceType::begin(); face != FaceType::end(); face++) {
-        if (siblings_[face] != nullId) {
-            boundaryType_[face] = BoundaryType::domainDecomposition;
-        }
+        boundaryType_[face] = siblings_[face] == hpx::invalid_id ?
+            BoundaryType::adaptiveMeshRefinement : BoundaryType::domainDecomposition;
     }
 }
