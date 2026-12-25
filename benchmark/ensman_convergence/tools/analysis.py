@@ -15,9 +15,9 @@ CASES = ["heating", "cooling"]
 END = {"heating": 160000, "cooling": 980000}
 LEVELS = {
     "standard": [40, 80, 160, 320],
-    "fixed": [80, 160, 320, 640],
+    "fixed": [80, 160, 320, 640, 1280, 2560, 5120],
     "half": [160],
-    "hll": [80, 160, 320, 640],
+    "hll": [80, 160, 320, 640, 1280, 2560, 5120],
 }
 C = 2.99792458e10
 WINDOWS = {
@@ -51,9 +51,9 @@ def dv(n):
     return np.diff(np.arange(n + 1, dtype=float) ** 3)
 
 
-def read(case, m, n, mode):
+def read(case, m, n, mode, directory=RUNS):
     name = f"ensman_{case}_m{m}"
-    folder = RUNS / f"{case}_m{m}_{n}_{mode}"
+    folder = directory / f"{case}_m{m}_{n}_{mode}"
     log = (folder / "console.log").read_text()
     assert f"problem={name} " in log
     d = dict(re.findall(r"([\w]+)=([^\s]+)", log))
@@ -63,6 +63,14 @@ def read(case, m, n, mode):
     if mode != "standard":
         assert d["mode"] == mode and float(d["cfl"]) == cfl
     assert int(d["steps"]) == int(np.ceil(END[case] * C * n / (2.5e14 * cfl)))
+    if mode in ("fixed", "half"):
+        faces = (4 * n // 5 - 1) * int(d["steps"]) if 2975 / n > 1 else 0
+        assert int(d["thickFaces"]) == faces and 0 <= int(d["fallbacks"]) <= faces
+    if "cache_hits" in d:
+        hits = int(d["cache_hits"])
+        assert hits + int(d["cache_solves"]) == n * int(d["steps"])
+        assert int(d["comparisons"]) == hits // 32749 > 0
+        assert 0 <= float(d["max_error"]) < 2e-12
     a = np.genfromtxt(folder / (name + ".csv"), names=True, delimiter=",")
     assert len(a) == n and all(np.all(np.isfinite(a[k])) for k in a.dtype.names)
     np.testing.assert_allclose(a["r"], (np.arange(n) + 0.5) * 2.5e14 / n, rtol=2e-15)
@@ -143,6 +151,10 @@ def dataset():
                             outer_Trad_K=a["Trad"][-1],
                             escaped_erg=escaped,
                             thick_faces=d.get("thickFaces", "") if mode != "hll" else "",
+                            cache_hits=d.get("cache_hits", ""),
+                            direct_solves=d.get("cache_solves", ""),
+                            sampled_comparisons=d.get("comparisons", ""),
+                            worst_normalized_error=d.get("max_error", ""),
                             fallbacks=d.get("fallbacks", "") if mode != "hll" else "",
                         )
                     )
@@ -160,6 +172,34 @@ def dataset():
                 scale = np.max(abs(base[name]))
                 assert delta <= 2e-9 * scale, (case, m, name, delta, scale)
     save("runs.csv", diagnostics)
+    if any(r["cache_hits"] for r in diagnostics):
+        audit = []
+        for m in [2, 3]:
+            for case, n in [("heating", 1280), ("cooling", 160)]:
+                direct = raw[case, "fixed", m, n]
+                approx, info = read(case, m, n, "fixed", RUNS.parent / "checks")
+                assert "cache_hits" in info
+                for key in ("r", "rho", "E_initial", "F_initial", "Tgas_initial"):
+                    np.testing.assert_allclose(approx[key], direct[key], rtol=1e-13, atol=0)
+                diff = {k: abs(approx[k] - direct[k]) for k in direct.dtype.names}
+                assert max(diff["Trad"]) < 1.0e-5 and max(diff["Tgas"]) < 1.0e-5
+                assert max(diff["E"] / direct["E"]) < 1.0e-8
+                audit.append(
+                    dict(
+                        case=case,
+                        model=m,
+                        shells=n,
+                        sampled_comparisons=info["comparisons"],
+                        worst_normalized_error=info["max_error"],
+                        max_Trad_K=max(diff["Trad"]),
+                        max_Tgas_K=max(diff["Tgas"]),
+                        max_relative_energy=max(diff["E"] / direct["E"]),
+                        max_flux_over_cE=max(diff["F"] / C / direct["E"]),
+                        max_pressure_over_E=max(diff["P"] / direct["E"]),
+                        max_third_over_E=max(diff["Q"] / direct["E"]) if m == 3 else "",
+                    )
+                )
+        save("cache_validation.csv", audit)
     return raw
 
 
@@ -168,7 +208,9 @@ def metrics(raw):
     for case in CASES:
         for mode in ["standard", "fixed"]:
             levels = LEVELS[mode]
-            data = {(m, n): restrict(raw[case, mode, m, n], levels[0]) for n in levels for m in MODELS}
+            data = {
+                (m, n): restrict(raw[case, mode, m, n], levels[0]) for n in levels for m in MODELS
+            }
             for ix, n in enumerate(levels):
                 for m in MODELS:
                     v = data[m, n]
@@ -237,9 +279,11 @@ def metrics(raw):
                                     case=case,
                                     model=m,
                                     shells=n,
-                                    change={"standard": "emitter", "half": "timestep", "hll": "flux"}[
-                                        mode
-                                    ],
+                                    change={
+                                        "standard": "emitter",
+                                        "half": "timestep",
+                                        "hll": "flux",
+                                    }[mode],
                                     field=field,
                                     region=region,
                                     units=UNITS[field],
@@ -361,3 +405,80 @@ def constitutive(raw):
                     )
     save("closure.csv", rows)
     return rows
+
+
+def surface_metrics(raw):
+    """Compare native neighbors and nested, equal-volume radial bins on either side."""
+    rows = []
+    changes = []
+    for case in CASES:
+        for m in MODELS:
+            for partition in (None, 80, 1280):
+                previous = None
+                for n in LEVELS["fixed"]:
+                    if partition and n < partition:
+                        continue
+                    a = raw[case, "fixed", m, n]
+                    cells = partition or n
+                    u = restrict(a, cells)
+                    interface = cells * 4 // 5
+                    dr = 2.5e14 / cells
+                    assert np.isclose(u["r"][interface] * 1e14 - dr / 2, 2e14, rtol=1e-14)
+                    assert a["rho"][n * 4 // 5 - 1] > 1.0e9 * a["rho"][n * 4 // 5]
+                    for field in ["Trad", "Tgas"]:
+                        inside, outside = u[field][interface - 1 : interface + 1]
+                        rows.append(
+                            dict(
+                                case=case,
+                                model=m,
+                                shells=n,
+                                field=field,
+                                partition=partition or "native",
+                                optical_depth=2975 / n,
+                                bin_cm=dr,
+                                inner_K=inside,
+                                outer_K=outside,
+                                jump_K=inside - outside,
+                                inner_change_K=inside - previous[field][interface - 1]
+                                if previous
+                                else "",
+                                outer_change_K=outside - previous[field][interface]
+                                if previous
+                                else "",
+                            )
+                        )
+                    previous = u if partition else None
+            # Comparing N and N/2 on the latter's shells retains the entire
+            # resolved layer. Both runs are integrated over identical volumes.
+            for n in LEVELS["fixed"][1:]:
+                n0 = n // 2
+                u = restrict(raw[case, "fixed", m, n], n0)
+                v = restrict(raw[case, "fixed", m, n0], n0)
+                lo, hi = WINDOWS["surface"]
+                window = slice(lo * n0 // 40, hi * n0 // 40)
+                for field in ["Trad", "Tgas"]:
+                    delta = (u[field] - v[field])[window]
+                    scale = v[field][window]
+                    weights = dv(n0)[window]
+                    peak = np.argmax(abs(delta))
+                    changes.append(
+                        dict(
+                            case=case,
+                            model=m,
+                            field=field,
+                            shells=n,
+                            previous=n0,
+                            optical_depth=2975 / n,
+                            rms_K=dif(u, v, field, "surface"),
+                            relative_rms_percent=100
+                            * dif(u, v, field, "surface")
+                            / rms(v[field], "surface"),
+                            l1_K=np.average(abs(delta), weights=weights),
+                            peak_K=abs(delta[peak]),
+                            peak_r_cm=u["r"][window][peak] * 1e14,
+                            max_relative_percent=100 * np.max(abs(delta / scale)),
+                        )
+                    )
+    save("surface.csv", rows)
+    save("surface_refinement.csv", changes)
+    return rows, changes

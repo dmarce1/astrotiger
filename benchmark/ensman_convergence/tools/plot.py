@@ -18,6 +18,7 @@ from analysis import (
     restrict,
     metrics,
     constitutive,
+    surface_metrics,
     dif,
     save,
 )
@@ -137,6 +138,8 @@ def mesh(ax, levels, log=True):
     ax.set_xticks(levels, [str(n) for n in levels])
     ax.set_xlim(levels[0] * 0.92, levels[-1] * 1.09)
     ax.set_xlabel("Number of shells")
+    if len(levels) >= 6 and ax.get_position().width < 0.28:
+        ax.tick_params(axis="x", labelsize=8.6)
     if log:
         ax.set_yscale("log")
         ax.yaxis.set_major_formatter(FuncFormatter(axislabel))
@@ -559,10 +562,125 @@ def flux_page(k, raw):
     return fig
 
 
+def edge_page(k, surface, field):
+    radiation = field == "Trad"
+    kind = "Radiation" if radiation else "Gas"
+    fig, axs = header(
+        k,
+        f"{kind} temperatures beside the surface",
+        "The top row follows the last dense shell as it shrinks. The bottom row holds the physical thickness fixed on the three finest meshes.",
+        tag="SURFACE TEMPERATURE",
+    )
+    key(fig, LABELS, COLORS, DASH, SYMBOLS)
+    for col, case in enumerate(CASES):
+        for row, partition in enumerate(["native", 1280]):
+            ax = axs[row, col]
+            label(
+                ax,
+                case.title()
+                + ("   /   Last dense shell" if row == 0 else "   /   Fixed inner layer"),
+            )
+            for i, m in enumerate(MODELS):
+                series = [
+                    r
+                    for r in surface
+                    if r["case"] == case
+                    and r["model"] == m
+                    and r["partition"] == partition
+                    and r["field"] == field
+                ]
+                levels = [r["shells"] for r in series]
+                lines(ax, levels, [r["inner_K"] for r in series], i, COLORS)
+            mesh(ax, levels, False)
+            ax.ticklabel_format(useOffset=False, style="plain", axis="y")
+            ax.axvline(2975, color=MUTED, ls=(0, (3, 3)), lw=1.1, zorder=0)
+            ax.set_ylabel(f"{kind} temperature  ·  K")
+    caption(
+        fig,
+        "The fixed layer extends 1.953125 × 10¹¹ cm inward from the density jump. Each point uses one, two or four shells, weighted by volume before conversion to K.",
+        "The vertical line marks unit optical depth per dense shell. Only the 5,120-shell grid falls below it. These averages do not give the exact face temperature.",
+    )
+    return fig
+
+
+def convergence_page(k, changes):
+    fig, axs = header(
+        k,
+        "Do the surface temperatures converge?",
+        "Each point compares a grid with its predecessor. Fine-grid energy is averaged onto the coarser shells before computing temperature.",
+        tag="RESOLUTION TEST",
+    )
+    key(fig, LABELS, COLORS, DASH, SYMBOLS)
+    for col, case in enumerate(CASES):
+        for row, measure in enumerate(["rms_K", "peak_K"]):
+            ax = axs[row, col]
+            label(
+                ax,
+                case.title() + ("   /   RMS change" if row == 0 else "   /   Largest local change"),
+            )
+            for i, m in enumerate(MODELS):
+                z = [
+                    r
+                    for r in changes
+                    if r["case"] == case and r["model"] == m and r["field"] == "Trad"
+                ]
+                levels = [r["shells"] for r in z]
+                lines(ax, levels, [r[measure] for r in z], i, COLORS)
+            mesh(ax, levels)
+            ax.axvline(2975, color=MUTED, ls=(0, (3, 3)), lw=1.1, zorder=0)
+            ax.set_ylabel("Radiation temperature change  ·  K")
+    caption(
+        fig,
+        "The window spans radii 1.875–2.125 × 10¹⁴ cm. RMS weights shells by volume. The largest local change can reveal a thin layer that a regional average misses.",
+        "The vertical line marks unit cell optical depth in dense gas. The 5,120-shell calculation is the first with no thick-cell flux correction.",
+    )
+    return fig
+
+
+def layer_page(k, raw):
+    fig, axs = header(
+        k,
+        "Zooming in on the density jump",
+        "Native radiation temperatures at shell centers. Distance from the surface is scaled by the mean free path in dense material.",
+        cols=3,
+        tag="SURFACE PROFILE",
+    )
+    ns = LEVELS["fixed"][-3:]
+    key(fig, [f"{n:,}" for n in ns], PALETTE, DASH, SYMBOLS)
+    for row, case in enumerate(CASES):
+        for col, m in enumerate(MODELS):
+            ax = axs[row, col]
+            label(ax, case.title() + f"   /   M{m}")
+            ax.axvspan(-12, 0, color="#e9f4f4", lw=0)
+            ax.axvline(0, color=MUTED, ls="--", lw=1)
+            for i, n in enumerate(ns):
+                v = raw[case, "fixed", m, n]
+                x = (v["r"] - 2e14) * 1.19e-11
+                for side in [x < 0, x > 0]:
+                    mask = side & (x >= -13.5) & (x < 7.5)
+                    lines(ax, x[mask], v["Trad"][mask], i)
+            ax.set_xlim(-12, 6)
+            ax.set_xticks([-12, -9, -6, -3, 0, 3, 6])
+            ax.set_xlabel("Distance in mean free paths")
+            if col == 0:
+                ax.set_ylabel("Radiation temperature  ·  K")
+        lo = min(a.get_ylim()[0] for a in axs[row])
+        hi = max(a.get_ylim()[1] for a in axs[row])
+        for ax in axs[row]:
+            ax.set_ylim(lo, hi)
+    caption(
+        fig,
+        "Shading marks dense material. Each colored line stops at the nearest shell center on its side. No interpolation crosses the surface.",
+        "The last three cell widths are 2.324, 1.162 and 0.581 dense mean free paths. The horizontal scale outside the material uses the same length unit.",
+    )
+    return fig
+
+
 def render():
     raw = dataset()
     rows, controls = metrics(raw)
     closure = constitutive(raw)
+    surface, changes = surface_metrics(raw)
     print(f"Validated {len(raw)} profiles, {len(rows)} comparisons and {len(controls)} controls")
     OUT.mkdir(exist_ok=True)
 
@@ -639,6 +757,11 @@ def render():
                 "standard",
             ),
         )
+
+        yield "surface_temperature", edge_page(13, surface, "Trad")
+        yield "surface_refinement", convergence_page(14, changes)
+        yield "surface_profiles", layer_page(15, raw)
+        yield "surface_gas", edge_page(16, surface, "Tgas")
 
     with PdfPages(
         ROOT / "ensman_convergence.pdf",
