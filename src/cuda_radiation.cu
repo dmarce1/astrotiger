@@ -216,16 +216,34 @@ __global__ void dgM1(hydro::Basis<D> const *basis, RadiationModes<D> const *inpu
     }
 }
 
-// The independent entries of degree k have z exponent 0 or 1. The ordering
-// k*k + 2*y + z agrees with M2 and M3 including the stored cubic components.
+// The independent entries of degree k have z exponent 0 or 1. In each
+// rank the pure x term comes first, then xy and xz, then yy and yz, etc.
+// Preserve GrayState's ordering in the dual, the Hessian and the flux.
 struct Power {
     int k, y, z;
 };
 
-__device__ constexpr Power basis(int f) {
+__host__ __device__ constexpr Power basis(int f) {
     int const k = f >= 16 ? 4 : f >= 9 ? 3 : f >= 4 ? 2 : f >= 1 ? 1 : 0;
-    return {k, (f - k * k) / 2, (f - k * k) % 2};
+    int const t = f - k * k;
+    int const z = t > 0 && t % 2 == 0;
+    return {k, (t + 1) / 2 - z, z};
 }
+
+__host__ __device__ constexpr int component(int k, int y, int z) {
+    return k * k + (z ? 2 * y + 2 : y ? 2 * y - 1 : 0);
+}
+
+static_assert(component(1, 1, 0) == 2 && component(2, 2, 0) == 7 &&
+    component(3, 1, 1) == 13 && component(4, 2, 0) == 19 && component(4, 4, 0) == 23);
+static_assert([] {
+    for (int i = 0; i < 25; ++i) {
+        auto const p = basis(i);
+        if (component(p.k, p.y, p.z) != i)
+            return false;
+    }
+    return true;
+}());
 
 __host__ __device__ constexpr int index(int k, int y = 0, int z = 0) {
     return k * (k + 1) * (k + 2) / 6 + (y + z) * (y + z + 1) / 2 + z;
@@ -333,7 +351,7 @@ struct Fit {
         }
         if (lane < m) {
             moment[lane] = lane == 0 ? 1. : lane == 4 || lane == 7 ? 1. / 3 :
-                lane == 16 || lane == 24 ? 1. / 5 : lane == 20 ? 1. / 15 : 0.;
+                lane == 16 || lane == 23 ? 1. / 5 : lane == 19 ? 1. / 15 : 0.;
         }
         for (int f = first + lane; f < index(top + 1); f += 32) {
             gram[f] = 0;
@@ -513,7 +531,7 @@ struct State {
     double const *closure;
 
     __device__ double value(int k, int y, int z) const {
-        int const f = k * k + 2 * y + z;
+        int const f = component(k, y, z);
         return k > order ? closure[f - Fit<order>::n] : u[f];
     }
 
