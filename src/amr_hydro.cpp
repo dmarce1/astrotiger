@@ -12,8 +12,12 @@
 #include <vector>
 
 #include "amr_hydro.hpp"
+#include "amr_parallel.hpp"
 #include "amr_simd.hpp"
 #include "amr_transfer.hpp"
+#ifdef ASTROTIGER_HELMHOLTZ
+#include "helmholtz_state.hpp"
+#endif
 #include "srhd_state.hpp"
 
 namespace amr {
@@ -101,12 +105,14 @@ void HydroImpl<I, D, Model>::install(Layout const& layout, Exchange&& plan, std:
     for (size_t p = 0; p < layout.size(); ++p) {
         auto const& [level, box] = layout[p];
         grids_.emplace_back(box, 1.0 / (width_ << level), fields.empty() ? nullptr : &fields[p]);
-        if constexpr (D == 3) {
+        if constexpr (D == 3 && hasTracer) {
             grids_.back().motion_.omega = omega_;
         }
     }
     exchange_ = std::move(plan);
     layout_ = layout;
+    speeds_.resize(size());
+    faces_.clear();
 }
 
 template <typename I, int D, template <typename, int> class Model>
@@ -133,19 +139,17 @@ std::array<double, D + 2> HydroImpl<I, D, Model>::totals() const {
 
 template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::initialize(Initial const& initial) {
-    for (size_t p = 0; p < size(); ++p) {
+    forPatches(size(), [&](size_t p) {
         auto const& box = region(p).box;
         Point origin;
         for (int d = 0; d < D; ++d) {
             origin[d] = box.lowerBound(d);
         }
         grids_[p].initialize(initial, origin);
-    }
+    });
     limit(0, {0, -1});
-    if constexpr (isSrhd) {
-        for (auto& grid : grids_) {
-            grid.enforceRealizability();
-        }
+    if constexpr (!hasTracer) {
+        forPatches(size(), [&](size_t p) { grids_[p].enforceRealizability(); });
     }
 }
 
@@ -203,10 +207,11 @@ void HydroImpl<I, D, Model>::regrid(Layout const& layout) {
     auto plan = planFor(layout);
     // Stage only the new solution. Release old RK storage before allocating
     // the new stages. Same-resolution transfers copy all modes exactly.
-    std::vector<Fields> remapped;
-    remapped.reserve(layout.size());
-    for (auto const& [level, box] : layout) {
-        auto& out = remapped.emplace_back(Grid::createSubgrid(box.volume()));
+    std::vector<Fields> remapped(layout.size());
+    forPatches(layout.size(), [&](size_t p) {
+        auto const &[level, box] = layout[p];
+        auto &out = remapped[p];
+        out = Grid::createSubgrid(box.volume());
         forEach(box, [&](Point x) {
             auto const values = sample(level, x, true);
             auto const i = box.flatten(x);
@@ -214,7 +219,7 @@ void HydroImpl<I, D, Model>::regrid(Layout const& layout) {
                 cell_simd::store(out[f], i, values[f]);
             }
         });
-    }
+    });
     install(layout, std::move(plan), remapped);
 }
 
@@ -389,21 +394,21 @@ auto& HydroImpl<I, D, Model>::limiterStorage(int p, int stage) {
 
 template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::limit(int scratch, Stage stage, bool check) {
-    for (int p = 0; p < int(size()); ++p) {
+    forPatches(size(), [&](size_t p) {
         if (region(p).level >= stage.firstLevel) {
             grids_[p].limiterSums(
                 limiterStorage(p, scratch), [&] { return padded(p, stage); }, check);
         }
-    }
-    for (int p = 0; p < int(size()); ++p) {
+    });
+    forPatches(size(), [&](size_t p) {
         if (region(p).level >= stage.firstLevel) {
             grids_[p].applySums(limiterStorage(p, scratch));
         }
-    }
+    });
 }
 
 template <typename I, int D, template <typename, int> class Model>
-void HydroImpl<I, D, Model>::synchronizeTau(int p, Stage stage) requires(!isSrhd) {
+void HydroImpl<I, D, Model>::synchronizeTau(int p, Stage stage) requires(hasTracer) {
     auto& grid = grids_[p];
     auto const& box = region(p).box;
     auto const padded = box.pad(1);
@@ -448,13 +453,13 @@ typename HydroImpl<I, D, Model>::FaceFlux HydroImpl<I, D, Model>::solve(
 {
     int const axis = face.axis;
     auto const trace = [&](Cell cell, int sign, bool onCoarseSide) {
-        typename Grid::template FaceValues<double> values;
+        std::array<std::array<double, Grid::kNodeSurface>, Grid::kFieldCount> values;
         auto const weights = onCoarseSide ? coarse : fine;
         Modes modes;
         for (int f = 0; f < Grid::kFieldCount; ++f) {
             modes[f] = predict(cell, f, weights);
         }
-        if (weights.k0 != 0 || weights.k1 != 0) {
+        if (weights.k0 != 0 || weights.k1 != 0 || (isHelmholtz && onCoarseSide)) {
             typename Grid::template State<double> mean;
             for (int f = 0; f < Grid::kFieldCount; ++f) {
                 mean[f] = modes[f][0];
@@ -612,15 +617,15 @@ void HydroImpl<I, D, Model>::attempt(double dt, int coarsest, int finest) {
         int const start = firstLevel(tick);
         int const finish = firstLevel(tick + 1);
         if constexpr (kAder) {
-            for (size_t p = 0; p < size(); ++p) {
+            forPatches(size(), [&](size_t p) {
                 int const level = region(p).level;
                 if (level >= start) {
                     grids_[p].aderPredict(stepSize(level));
                 }
-            }
+            });
             // Each fine step contributes directly to the pending coarse
             // corrector. Neither a coarse Riemann solve nor reflux is needed.
-            for (auto const& face : exchange_.interfaces) {
+            faces_.forFaces(layout_, exchange_.interfaces, [&](Interface const &face, size_t) {
                 int const left = region(face.left.patch).level;
                 int const right = region(face.right.patch).level;
                 int const level = std::max(left, right);
@@ -631,69 +636,68 @@ void HydroImpl<I, D, Model>::attempt(double dt, int coarsest, int finest) {
                     lift(face, 1, flux, stepSize(level), 0);
                     lift(face, -1, flux, stepSize(level), 0);
                 }
-            }
+            });
         } else {
             if (local) {
-                for (size_t p = 0; p < size(); ++p) {
+                forPatches(size(), [&](size_t p) {
                     int const level = region(p).level;
                     if (level >= start && level > coarsest) {
                         grids_[p].nState_.swap(grids_[p].np1State_);
                     }
-                }
+                });
             }
             for (int s = 0; s < RK::stageCount(); ++s) {
                 Stage const stage{s, start};
-                for (size_t p = 0; p < size(); ++p) {
+                forPatches(size(), [&](size_t p) {
                     if (region(p).level >= start) {
                         grids_[p].prepareStage(s);
                     }
-                }
+                });
                 limit(s, stage, s != 0);
-                for (size_t p = 0; p < size(); ++p) {
+                forPatches(size(), [&](size_t p) {
                     int const level = region(p).level;
                     if (level >= start) {
                         grids_[p].stageDerivative(stepSize(level), s);
                     }
-                }
-                size_t mixed = 0;
-                for (auto const& face : exchange_.interfaces) {
+                });
+                faces_.forFaces(layout_, exchange_.interfaces, [&](Interface const &face, size_t mixed) {
                     int const level =
                         std::max(region(face.left.patch).level, region(face.right.patch).level);
                     if (local && face.half >= 0) {
                         if (level >= start) {
                             subcycleFlux(face, corrections_[mixed], stepSize(level), stage);
                         }
-                        ++mixed;
                     } else if (level >= start) {
                         auto const flux = solve(face, {}, {});
                         lift(face, 1, flux, stepSize(level), s);
                         lift(face, -1, flux, stepSize(level), s);
                     }
-                }
+                });
             }
-            for (size_t p = 0; p < size(); ++p) {
+            forPatches(size(), [&](size_t p) {
                 if (region(p).level >= finish) {
                     grids_[p].combineStages(RK::stageCount(), RK::b);
                 }
-            }
+            });
         }
         // A still-open parent is halfway through its step at this endpoint.
         Stage const endpoint{0, finish};
         limit(RK::stageCount() - 1, endpoint);
-        for (int p = 0; p < int(size()); ++p) {
+        forPatches(size(), [&](size_t p) {
             if (region(p).level >= finish) {
-                if constexpr (isSrhd) {
+                if constexpr (!hasTracer) {
                     grids_[p].enforceRealizability();
                 } else {
                     synchronizeTau(p, endpoint);
                 }
             }
-        }
+        });
     }
 }
 
 template <typename I, int D, template <typename, int> class Model>
-double HydroImpl<I, D, Model>::advance(double time, double finalTime, TimeStepping stepping) {
+double HydroImpl<I, D, Model>::advance(
+    double time, double finalTime, TimeStepping stepping, Kick const &kick) {
     int coarsest = levels_, finest = 0;
     for (auto const& patch : layout_) {
         coarsest = std::min(coarsest, patch.level);
@@ -706,10 +710,14 @@ double HydroImpl<I, D, Model>::advance(double time, double finalTime, TimeSteppi
     lastFineSteps_ = 1 << (finest - coarsest);
     lastCellUpdates_ = 0;
     std::array<double, D> rates{};
-    for (size_t p = 0; p < size(); ++p) {
-        auto& grid = grids_[p];
+    forPatches(size(), [&](size_t p) {
+        auto &grid = grids_[p];
         grid.checkMeans();
-        auto const speeds = grid.snapshotSpeeds();
+        speeds_[p] = grid.snapshotSpeeds();
+    });
+    for (size_t p = 0; p < size(); ++p) {
+        auto const &grid = grids_[p];
+        auto const &speeds = speeds_[p];
         int const count = local ? 1 << (region(p).level - coarsest) : 1;
         lastCellUpdates_ += count * size_t(region(p).box.volume());
         for (int d = 0; d < D; ++d) {
@@ -723,27 +731,41 @@ double HydroImpl<I, D, Model>::advance(double time, double finalTime, TimeSteppi
             rate = std::max(rate, I::cfl() * std::hypot(omega_.x, omega_.y, omega_.z));
         }
     }
+    if (kick.apply) {
+        // The initial half-kick shifts all velocities. Solve the quadratic
+        // CFL bound (rate + beta dt) dt <= CFL before any patch is changed.
+        double const beta = 0.5 * (2 * order - 1) * (width_ << coarsest) * kick.maxAcceleration;
+        rate = 0.5 * (rate + std::hypot(rate, std::sqrt(4 * I::cfl() * beta)));
+    }
     double dt = std::min(finalTime - time, I::cfl() / rate);
-    if (local && !kAder) {
+    if ((local || kick.apply) && !kAder) {
         if (rollback_.empty()) {
             rollback_.resize(size());
             corrections_.resize(std::count_if(exchange_.interfaces.begin(),
                 exchange_.interfaces.end(), [](Interface const& face) { return face.half >= 0; }));
-            for (size_t p = 0; p < size(); ++p) {
-                if (region(p).level > coarsest) {
+        }
+        // Substeps and split kicks both replace RK's initial state. Keep a
+        // pristine copy so a retry can apply the new half-step exactly once.
+        for (size_t p = 0; p < size(); ++p) {
+            if (region(p).level > coarsest || kick.apply) {
+                if (rollback_[p][0][0].size() == 0) {
                     rollback_[p] = Grid::createSubgrid(region(p).box.volume());
                 }
-            }
-        }
-        // Only levels taking multiple steps overwrite their initial snapshot.
-        for (size_t p = 0; p < size(); ++p) {
-            if (region(p).level > coarsest) {
                 rollback_[p].swap(grids_[p].nState_);
             }
         }
     }
     while (time + dt > time) {
         try {
+            if (kick.apply) {
+                forPatches(size(), [&](size_t p) {
+                    kick.apply(p, state(p), 0.5 * dt);
+                    // Fine RK patches swap at the start of each substep.
+                    if (!kAder && region(p).level <= coarsest) {
+                        grids_[p].nState_.swap(state(p));
+                    }
+                });
+            }
             attempt(dt, coarsest, finest);
             return dt;
         } catch (typename Grid::InvalidMean const&) {
@@ -751,7 +773,7 @@ double HydroImpl<I, D, Model>::advance(double time, double finalTime, TimeSteppi
             for (size_t p = 0; p < size(); ++p) {
                 if constexpr (kAder) {
                     state(p) = grids_[p].nState_;
-                } else if (region(p).level > coarsest) {
+                } else if (region(p).level > coarsest || kick.apply) {
                     state(p) = rollback_[p];
                 } else {
                     grids_[p].prepareStage(0);
@@ -763,6 +785,12 @@ double HydroImpl<I, D, Model>::advance(double time, double finalTime, TimeSteppi
     throw std::runtime_error("AMR hydro time step stalled");
 }
 
+#ifdef ASTROTIGER_HELMHOLTZ
+template class HydroImpl<Hydro::RK, 2, HelmholtzState>;
+template class HydroImpl<Hydro::RK, 3, HelmholtzState>;
+#endif
+template class HydroImpl<Hydro::RK, 3, SRHDStateHLL>;
+template class HydroImpl<Hydro::RK, 3, SRHDStateHLLC>;
 template class HydroImpl<Hydro::RK, 2, SRHDStateHLL>;
 template class HydroImpl<Hydro::RK, 2, SRHDStateHLLC>;
 template class HydroImpl<Hydro::RK>;

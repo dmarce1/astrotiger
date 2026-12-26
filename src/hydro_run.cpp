@@ -83,41 +83,6 @@ static void evolveHydro(Run const &run, std::string const &base, auto initialize
         final[1] / (width * width));
 }
 
-#ifdef ASTROTIGER_HELMHOLTZ
-static void runHelmholtz(Run const &run) {
-    using State = HelmholtzState<double, 2>;
-    auto const &h = getOptions().hydro;
-    std::printf("hydro.eos=helmholtz hydro.abar=%.12g hydro.zbar=%.12g "
-                "hydro.densityUnit=%.12g hydro.velocityUnit=%.12g\n",
-        h.abar, h.zbar, h.densityUnit, h.velocityUnit);
-    auto const make = [](double rho, double vx, double vy, double p) {
-        return State::fromPrimitive(rho, {vx, vy}, p);
-    };
-    evolveHydro<HelmholtzState>(run, "helmholtz_" + std::string(run.name), [&](auto &grid) {
-        if (run.name == "sod") {
-            auto const left = make(1, 0, 0, 1);
-            auto const right = make(0.125, 0, 0, 0.1);
-            grid.initialize([&](auto const &x) {
-                return x[0] < 0.25 || x[0] > 0.75 ? left : right;
-            });
-        } else if (run.name == "sedov") {
-            auto const ambient = make(1, 0, 0, 1e-4);
-            auto blast = ambient;
-            blast.back() += 0.25 * kHydro.width * kHydro.width;
-            grid.initialize([&](auto const &x) {
-                return sedovCenter(x, kHydro.width) ? blast : ambient;
-            });
-        } else if (run.name == "kelvin_helmholtz") {
-            grid.initialize([&](auto const &x) { return kelvinHelmholtzProfile(x, make); });
-        } else if (run.name == "gresho") {
-            grid.initialize([&](auto const &x) { return greshoProfile(x, make); });
-        } else {
-            throw std::invalid_argument("No Helmholtz initial data for " + std::string(run.name));
-        }
-    });
-}
-#endif
-
 template <typename Mesh>
 static void evolvePatches(Run const &run, std::string const &base, auto initialize) {
     auto const &options = getOptions().amr;
@@ -126,7 +91,7 @@ static void evolvePatches(Run const &run, std::string const &base, auto initiali
     auto const& omega = getOptions().grid.omega;
     // Two-cell clustering tiles keep the two buffered SRHD Sod fronts
     // separate even on the 32² base grid used for the convergence study.
-    Mesh grid(run.width, options.levels, mode, Mesh::isSrhd ? 2 : options.blockSize, omega);
+    Mesh grid(run.width, options.levels, mode, Mesh::isSrhd && mode == amr::LayoutMode::patch ? 2 : options.blockSize, omega);
     if (omega.rotating()) {
         std::printf("grid.omega=(%.12g,%.12g,%.12g)\n", omega.x, omega.y, omega.z);
     }
@@ -198,6 +163,70 @@ static void evolvePatches(Run const &run, std::string const &base, auto initiali
     std::printf("steps=%d mass=%.15g energy=%.15g\n", step, final[D], final[D + 1]);
 }
 
+template <typename Mesh>
+static void initializeVolume(Mesh &grid, Run const &run) {
+    using State = typename Mesh::State;
+    if (run.name == "sod_3d") {
+        auto const left = State::fromPrimitive(1, {}, 1);
+        auto const right = State::fromPrimitive(0.125, {}, 0.1);
+        grid.initialize([&](auto const &x) { return x[0] < 0.25 || x[0] > 0.75 ? left : right; });
+    } else {
+        auto const ambient = State::fromPrimitive(1, {}, 1.e-4);
+        auto hot = ambient;
+        hot.back() += 0.125 * run.width * run.width * run.width;
+        grid.initialize([&](auto const &x) {
+            return std::ranges::all_of(x, [&](double r) {
+                return std::abs(r - 0.5) * run.width < 1;
+            }) ? hot : ambient;
+        });
+    }
+}
+
+#ifdef ASTROTIGER_HELMHOLTZ
+static void runHelmholtz(Run const &run) {
+    using State = HelmholtzState<double, 2>;
+    auto const &h = getOptions().hydro;
+    std::printf("hydro.eos=helmholtz hydro.abar=%.12g hydro.zbar=%.12g "
+                "hydro.densityUnit=%.12g hydro.velocityUnit=%.12g\n",
+        h.abar, h.zbar, h.densityUnit, h.velocityUnit);
+    auto const make = [](double rho, double vx, double vy, double p) {
+        return State::fromPrimitive(rho, {vx, vy}, p);
+    };
+    std::string const base = "helmholtz_" + std::string(run.name);
+    if (run.name == "sod_3d" || run.name == "sedov_3d") {
+        return evolvePatches<amr::HydroImpl<amr::Hydro::RK, 3, HelmholtzState>>(
+            run, base, [&](auto &grid) { initializeVolume(grid, run); });
+    }
+    auto const initialize = [&](auto &grid) {
+        if (run.name == "sod") {
+            auto const left = make(1, 0, 0, 1);
+            auto const right = make(0.125, 0, 0, 0.1);
+            grid.initialize([&](auto const &x) {
+                return x[0] < 0.25 || x[0] > 0.75 ? left : right;
+            });
+        } else if (run.name == "sedov") {
+            auto const ambient = make(1, 0, 0, 1e-4);
+            auto blast = ambient;
+            blast.back() += 0.25 * run.width * run.width;
+            grid.initialize([&](auto const &x) {
+                return sedovCenter(x, run.width) ? blast : ambient;
+            });
+        } else if (run.name == "kelvin_helmholtz") {
+            grid.initialize([&](auto const &x) { return kelvinHelmholtzProfile(x, make); });
+        } else if (run.name == "gresho") {
+            grid.initialize([&](auto const &x) { return greshoProfile(x, make); });
+        } else {
+            throw std::invalid_argument("No Helmholtz initial data for " + std::string(run.name));
+        }
+    };
+    if (getOptions().amr.levels || getOptions().amr.layout == "octree") {
+        evolvePatches<amr::HydroImpl<amr::Hydro::RK, 2, HelmholtzState>>(run, base, initialize);
+    } else {
+        evolveHydro<HelmholtzState>(run, base, initialize);
+    }
+}
+#endif
+
 void runHydro(Run const &run) {
 #ifdef ASTROTIGER_HELMHOLTZ
     if (getOptions().hydro.eos == "helmholtz") {
@@ -207,7 +236,7 @@ void runHydro(Run const &run) {
     if (run.srhd) {
         auto const initialize = [&](auto &grid) {
             if (run.name == "sedov") {
-                grid.initialize([](auto const &x) { return srhdSedov(x, kHydro.width); });
+                grid.initialize([&](auto const &x) { return srhdSedov(x, run.width); });
             } else if (run.name == "kelvin_helmholtz") {
                 grid.initialize(srhdKelvinHelmholtz);
             } else if (run.name == "gresho") {
@@ -220,7 +249,10 @@ void runHydro(Run const &run) {
         };
         std::string const base = "srhd_" + std::string(run.name);
         auto const evolve = [&]<template <typename, int> class Model>() {
-            if (getOptions().amr.levels > 0) {
+            if (run.name == "sod_3d" || run.name == "sedov_3d") {
+                evolvePatches<amr::HydroImpl<amr::Hydro::RK, 3, Model>>(
+                    run, base, [&](auto &grid) { initializeVolume(grid, run); });
+            } else if (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree") {
                 evolvePatches<amr::HydroImpl<amr::Hydro::RK, 2, Model>>(run, base, initialize);
             } else {
                 evolveHydro<Model>(run, base, initialize);

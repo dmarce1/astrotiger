@@ -67,7 +67,7 @@ struct Interface {
 
 template <int D>
 struct ExchangePlanD {
-    static_assert(D == 2 || D == 3);
+    static_assert(D >= 1 && D <= 3);
     using Ghost = GhostD<D>;
     using Point = PointD<D>;
     using Layout = std::vector<PatchBox<D>>;
@@ -96,8 +96,9 @@ struct ExchangePlanD {
     ExchangePlanD(Layout const& layout, int width)
       : ExchangePlanD(layout, width, validateLayout(layout, width)) {}
 
-    ExchangePlanD(Layout const& layout, int width, LayoutIndex<D> lookup)
-      : halos(layout.size())
+    // First-order transport needs only the positive faces, with no limiter halos.
+    ExchangePlanD(Layout const& layout, int width, LayoutIndex<D> lookup, bool keepHalos = true)
+      : halos(keepHalos ? layout.size() : 0)
       , index(std::move(lookup)) {
         for (int p = 0; p < int(layout.size()); ++p) {
             auto const& [level, box] = layout[p];
@@ -142,13 +143,20 @@ struct ExchangePlanD {
                 return g;
             };
             for (int d = 0; d < D; ++d) {
-                auto& faces = halos[p].faces[d];
-                faces.reserve(2 * box.volume() / box.span(d));
+                if (keepHalos) {
+                    halos[p].faces[d].reserve(2 * box.volume() / box.span(d));
+                }
                 int const lower = (1 << d) - 1;
                 for (int sign : {-1, 1}) {
+                    if (!keepHalos && sign < 0) {
+                        continue;
+                    }
                     int const edge = sign < 0 ? box.lowerBound(d) - 1 : box.upperBound(d);
                     forEach(box.slice(d, edge), [&](Point x) {
-                        auto const& g = faces.emplace_back(ghost(x));
+                        auto const g = ghost(x);
+                        if (keepHalos) {
+                            halos[p].faces[d].push_back(g);
+                        }
                         if (sign > 0) {
                             // Only the positive side owns the solve, even across a periodic seam.
                             --x[d];
@@ -167,6 +175,9 @@ struct ExchangePlanD {
                         }
                     });
                 }
+            }
+            if (!keepHalos) {
+                continue;
             }
             // Enumerate disjoint exterior edges and corners without traversing
             // the interior. Their values are needed for entropy synchronization.

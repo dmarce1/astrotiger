@@ -91,7 +91,7 @@ private:
     static constexpr bool kHelmholtz = requires { requires State<Type>::kHelmholtz; };
     static constexpr bool kSRHD = requires { requires State<Type>::kSRHD; };
     static_assert(!kAder || useMomentLimiter);
-    static_assert(interiorWidth != 0 || useMomentLimiter || kSRHD);
+    static_assert(interiorWidth != 0 || useMomentLimiter || kSRHD || kHelmholtz);
     static constexpr bool kMHD = requires { requires State<Type>::kMHD; };
     static constexpr bool kGray = requires { State<Type>::kMomentOrder; };
     static constexpr bool kSource = requires(Domain d) { d.work; };
@@ -201,7 +201,7 @@ private:
         }
     }
     [[no_unique_address]] decltype(makeTransport()) ct_ = makeTransport();
-    static constexpr bool kMovingPatch = interiorWidth == 0 && kDimensionCount == 3;
+    static constexpr bool kMovingPatch = interiorWidth == 0 && kDimensionCount == 3 && !kSRHD && !kHelmholtz;
     struct NoMotion {};
     [[no_unique_address]] std::conditional_t<kMovingPatch, amr::PatchMotion, NoMotion> motion_{};
 
@@ -1272,7 +1272,7 @@ private:
                         limitHydro<V>(alpha, padded, layout, point);
                     });
                 } else {
-                    // SRHD uses the same component limiter as a uniform periodic grid.
+                    // SRHD and Helmholtz use the uniform component limiter.
                     clearLimiterSums(alpha);
                     for (int dim = 0; dim < kDimensionCount; ++dim) {
                         size_t const stride = layout.strides()[dim];
@@ -1440,7 +1440,28 @@ private:
     }
 
     template <typename V>
-    static V positiveScale(State<V> const& mean, Modes<V> const& modes) requires(!kSRHD) {
+    static V positiveScale(State<V> const& mean, Modes<V> const& modes) requires(kHelmholtz) {
+        if (!mean.sanityCheck()) {
+            throw InvalidMean();
+        }
+        // Hanging faces sample points between the coarse Lobatto nodes.
+        // Fall back to the invertible mean for an invalid control state.
+        bool valid = true;
+        dg_detail::visitValues<V, kDimensionCount, kModeCount, degree,
+            dg_detail::Basis<kModeCount>::bernstein, kFieldCount>(
+            [&](int f, int m) { return modes[f][m]; },
+            [&](auto const &slice) {
+                State<V> control;
+                for (int f = 0; f < kFieldCount; ++f) {
+                    control[f] = slice[f][0];
+                }
+                valid = valid && control.sanityCheck();
+            });
+        return valid ? V(kOne) : V(kZero);
+    }
+
+    template <typename V>
+    static V positiveScale(State<V> const& mean, Modes<V> const& modes) requires(!kSRHD && !kHelmholtz) {
         State<V> lower;
         lower.setDensity(bernsteinMinimum(modes.getDensity()));
         lower.setEnergy(bernsteinMinimum(modes.getEnergy()));
@@ -1567,7 +1588,14 @@ private:
         std::array<std::array<V, count>, kFieldCount> const& right, int dim, size_t cell) const {
         withMotion<V>(cell, [&]<typename Motion>(Motion const& motion) {
             auto const solve = [&]<typename T>(State<T> const &l, State<T> const &r, size_t q) {
-                if constexpr (std::is_same_v<Motion, std::nullptr_t>) {
+                if constexpr (kHelmholtz) {
+                    auto const a = l.recover();
+                    auto const b = r.recover();
+                    if (!std::experimental::all_of(a.pressure > 0 && b.pressure > 0)) {
+                        throw InvalidMean();
+                    }
+                    return solveRiemannProblem(l, r, dim, a, b);
+                } else if constexpr (std::is_same_v<Motion, std::nullptr_t>) {
                     return solveRiemannProblem(l, r, dim);
                 } else if constexpr (std::is_same_v<T, V>) {
                     return solveRiemannProblem(l, r, dim, false, motion.template speed<true>(dim, q));

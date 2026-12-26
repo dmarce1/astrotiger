@@ -64,7 +64,9 @@ bool processOptions(int argc, char* argv[]) {
         ("amr.threshold", withDefault(opts.amr.threshold), "relative density or energy jump to refine")
         ("amr.regridInterval", withDefault(opts.amr.regridInterval),
             "synchronized steps between regrids (zero keeps the initial mesh)")
-        ("amr.subcycle", withDefault(opts.amr.subcycle), "take two fine steps per coarse step");
+        ("amr.subcycle", withDefault(opts.amr.subcycle), "take two fine steps per coarse step")
+        ("amr.parallel", withDefault(opts.amr.parallel), "schedule independent patches on HPX workers")
+        ("amr.distributed", withDefault(opts.amr.distributed), "distribute hydro patches over HPX localities");
 
     po::options_description physics("Physics");
     physics.add_options()    //
@@ -96,6 +98,7 @@ bool processOptions(int argc, char* argv[]) {
             "absorption per code length, scalar or comma-separated by group (default 10)")
         ("radiation.scattering", po::value(&opts.radiation.scattering),
             "scattering per code length, scalar or comma-separated by group (default 30)")
+        ("gravity.selfGravity", withDefault(opts.gravity.selfGravity), "couple periodic gravity to 3D AMR hydro")
         ("gravity.multipoleDegree", withDefault(opts.gravity.multipoleDegree),
             "maximum gravity harmonic degree (0-16)");
 
