@@ -81,7 +81,7 @@ inline std::array<double, 2> nohInflow(double start, double end) {
 template <int order>
 struct NohLimiter {
     template <typename Gas, typename V>
-    static V limit(Gas const& mean, auto const& modes, V theta) {
+    static V limit(Gas const& mean, auto const& modes, V theta, V *momentRoom = nullptr) {
         using std::min;
         using std::experimental::where;
         auto const controls = [&](int f) { return dgLegendre2Bernstein<V, 2, order>(modes[f]); };
@@ -93,13 +93,26 @@ struct NohLimiter {
             for (std::size_t f = 0; f < points.size(); ++f) {
                 u[f] = mean[f] + theta * (points[f][q] - mean[f]);
             }
-            minimum = min(minimum, u.energyResidual(1.0 / u.getDensity()));
+            V const thermal = u.energyResidual(1.0 / u.getDensity());
+            minimum = min(minimum, thermal);
+            if (momentRoom) {
+                // In units of mean density and energy the projection can
+                // change r,e by at most w, and |m| by less than 3w. With
+                // |m| <= sqrt(2re), w <= min(r,e), the determinant
+                // re - |m|^2/2 decreases by less than 6w(r+e).
+                V const bound = u.getDensity() * thermal / (6.0 *
+                    (u.getDensity() * mean.getEnergy() + u.getEnergy() * mean.getDensity()));
+                *momentRoom = min(*momentRoom, bound);
+            }
         }
         // If the mean itself needs the tracer, retain it without any slopes.
         V safe = center;
         where(center <= 0, safe) = V(1.0);
         theta *= Gas::positiveTheta(safe, minimum);
         where(center <= 0, theta) = V(0.0);
+        if (momentRoom) {
+            where(center <= 0, *momentRoom) = V(0.0);
+        }
         return theta;
     }
 };

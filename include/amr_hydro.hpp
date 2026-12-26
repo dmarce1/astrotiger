@@ -122,6 +122,7 @@ public:
 private:
     static constexpr bool kAder = std::is_same_v<Integrator, Ader>;
     using Modes = typename Grid::template Modes<double>;
+    using Moments = typename Grid::Moments;
     using FaceFlux = std::array<std::array<double, Grid::kModeSurface>, Grid::kFieldCount>;
     struct Prediction {
         double k0 = 0, k1 = 0;
@@ -134,11 +135,16 @@ private:
     };
     Exchange planFor(Layout const& layout) const;
     void install(Layout const& layout, Exchange&& plan, std::span<Fields> fields = {});
-    Modes sample(int level, Point point, bool finalProjection) const;
+    Modes sample(int level, Point point, Moments *removed) const;
+    bool tryRegrid(Layout const &layout);
+    bool correctRemap(Layout const &layout, std::span<Fields> fields,
+        std::span<Moments> removed) const requires(hasTracer);
     auto predict(Cell cell, int field, Prediction weights) const;
     Fields padded(int patch, Stage stage) const;
     auto& limiterStorage(int patch, int stage);
-    void limit(int scratch, Stage stage, bool check = true);
+    void limit(int scratch, Stage stage, bool check = true,
+        std::span<Moments> budget = {}, bool synchronized = false);
+    void restoreMoments(int scratch, std::span<Moments> budget) requires(hasTracer);
     void synchronizeTau(int patch, Stage stage) requires(hasTracer);
     FaceFlux solve(Interface const& face, Prediction coarse, Prediction fine,
         bool provisional = false) const
@@ -181,6 +187,7 @@ private:
     Exchange exchange_;
     std::vector<Fields> rollback_;
     std::vector<FaceFlux> corrections_;
+    std::vector<Moments> moments_;
     size_t lastCellUpdates_ = 0;
     int lastFineSteps_ = 0;
 };
