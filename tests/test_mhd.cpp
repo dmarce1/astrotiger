@@ -1,9 +1,11 @@
 #include <algorithm>
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <experimental/simd>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 
@@ -86,6 +88,39 @@ TEST(MHD, PressureScalingRetainsDiluteGasWhenOnlyTheSpeedFits) {
     EXPECT_FLOAT_EQ(gas.getPressure(), pressure);
     float const speed = std::sqrt(State::adiabaticIndex()) * 0x1p75f;
     EXPECT_FLOAT_EQ(gas.eigenvalues(0).upper(), speed);
+}
+
+TEST(MHD, StationaryContactsAtExtremeWaveSpeeds) {
+    auto const check = []<typename T>(T rho, T pressure) {
+        using std::abs;
+        using State = MHDState<T, 1>;
+        typename State::Vector const zero{T(0), T(0), T(0)};
+        auto const left = State::fromPrimitive(rho, zero, pressure, zero);
+        auto const right = State::fromPrimitive(2 * rho, zero, pressure, zero);
+        auto const speed = left.eigenvalues(0).upper();
+        float const cleaning = std::sqrt(State::adiabaticIndex()) * 0x1p75f;
+        for (float const ch : {0.f, cleaning}) {
+            std::feclearexcept(FE_ALL_EXCEPT);
+            auto const physical = left.flux(0, ch);
+            auto const hll = solveRiemannProblem(left, right, 0, ch, RiemannSolver::hll);
+            auto const hlld = solveRiemannProblem(left, right, 0, ch, RiemannSolver::hlld);
+            EXPECT_EQ(std::fetestexcept(FE_INVALID | FE_OVERFLOW | FE_DIVBYZERO), 0);
+            for (int i = 0; i < State::fieldCount(); ++i) {
+                T const expected = i == 0 ? pressure : T(0);
+                EXPECT_TRUE(std::experimental::all_of(physical[i] == expected)) << i;
+                EXPECT_TRUE(std::experimental::all_of(hlld[i] == expected)) << i;
+                // Only HLL diffuses the density jump.
+                T const diffusive = i == 3 ? -0.5f * speed * rho : expected;
+                EXPECT_TRUE(std::experimental::all_of(abs(hll[i] - diffusive) <=
+                    4 * std::numeric_limits<float>::epsilon() * abs(diffusive))) << i;
+            }
+        }
+    };
+    check(0x1p-90f, 0x1p60f);
+    check(0x1p82f, 0x1p-78f);
+    using V = std::experimental::fixed_size_simd<float, 3>;
+    check(V([](auto i) { return i == 0 ? 0x1p-90f : i == 1 ? 0x1p82f : 1.f; }),
+        V([](auto i) { return i == 0 ? 0x1p60f : i == 1 ? 0x1p-78f : 1.f; }));
 }
 
 TEST(MHD, MagnetosonicSpeedsRemainFiniteAtExtremePressures) {

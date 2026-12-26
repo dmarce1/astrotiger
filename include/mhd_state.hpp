@@ -214,7 +214,7 @@ struct MHDState : std::array<T, 9> {
         f[3] = getMomentum(dim);
         f[4] = (getEnergy() + total) * vn - mb * (bn * invRho);
         f[5 + dim] = getPsi();
-        f[kPsi] = (ch * ch) * bn;
+        f[kPsi] = cleaningFlux(ch, bn);
         return f;
     }
     MHDState flux(int dim, Scalar ch) const {
@@ -253,13 +253,26 @@ struct MHDState : std::array<T, 9> {
             T const hi = max(T(0), upper);
             auto const fl = left.flux(dim, ch, pl);
             auto const fr = right.flux(dim, ch, pr);
-            T const inverse = 1 / (hi - lo);
             MHDState f;
-            for (int i = 0; i < kPsi; ++i) {
-                f[i] = (hi * fl[i] - lo * fr[i] + (lo * hi) * (right[i] - left[i])) * inverse;
+            // Normalize the wave weights before multiplying large speeds
+            // by fluxes or by each other. Retain the ordinary rounding path.
+            T const speed = max(hi, -lo);
+            constexpr int limit = std::numeric_limits<Scalar>::max_exponent / 3 - 2;
+            if (any_of(speed < std::ldexp(Scalar(1), -limit) ||
+                    max(speed, max(left.getEnergy(), right.getEnergy())) >
+                        std::ldexp(Scalar(1), limit))) {
+                T const a = hi / speed, b = -lo / speed;
+                T const inverse = 1 / (a + b);
+                T const l = a * inverse, r = b * inverse, jump = lo * l;
+                for (int i = 0; i < kPsi; ++i)
+                    f[i] = l * fl[i] + r * fr[i] + jump * (right[i] - left[i]);
+            } else {
+                T const inverse = 1 / (hi - lo);
+                for (int i = 0; i < kPsi; ++i)
+                    f[i] = (hi * fl[i] - lo * fr[i] + (lo * hi) * (right[i] - left[i])) * inverse;
             }
             f[5 + dim] = psi;
-            f[kPsi] = (ch * ch) * bn;
+            f[kPsi] = cleaningFlux(ch, bn);
             return f;
         };
         auto valid = lower < 0 && upper > 0;
@@ -269,7 +282,7 @@ struct MHDState : std::array<T, 9> {
 
         MHDState f;
         f[5 + dim] = psi;
-        f[kPsi] = (ch * ch) * bn;
+        f[kPsi] = cleaningFlux(ch, bn);
         hlldFlux(f, valid, left, right, dim, lower, upper, pl, pr);
         if (!all_of(valid)) {
             auto const fallback = hll();
@@ -281,6 +294,12 @@ struct MHDState : std::array<T, 9> {
     }
 
 private:
+    static T cleaningFlux(Scalar ch, T const &bn) {
+        // ch can fit when ch^2 cannot, even for a zero normal field.
+        return std::abs(ch) > std::sqrt(std::numeric_limits<Scalar>::max()) ?
+            ch * (ch * bn) : (ch * ch) * bn;
+    }
+
     // Miyoshi & Kusano (2005), eqs. 38-48 and 59-63. Only the two tangential
     // components differ across the rotational waves at fixed density and SM.
     static void hlldFlux(MHDState &f, auto &valid, MHDState const &left, MHDState const &right,
@@ -341,8 +360,17 @@ private:
                 v2 += q.v[j] * q.v[j];
                 b2 += q.b[j] * q.b[j];
             }
-            q.energy =
-                ((speed - u) * state.getEnergy() - total * u + pt * sm + bn * dotChange) * invGap;
+            Scalar const high = std::sqrt(std::numeric_limits<Scalar>::max()) / 4;
+            Scalar const low = std::sqrt(std::numeric_limits<Scalar>::min());
+            if (any_of(abs(speed - u) > high || state.getEnergy() > high ||
+                    abs(speed - u) < low || state.getEnergy() < low)) {
+                // Form the ratios first when speed times energy can leave the normal range.
+                q.energy = ((speed - u) * invGap) * state.getEnergy() - total * (u * invGap) +
+                    pt * (sm * invGap) + bn * (dotChange * invGap);
+            } else {
+                q.energy =
+                    ((speed - u) * state.getEnergy() - total * u + pt * sm + bn * dotChange) * invGap;
+            }
             valid = valid && 2 * q.energy > q.rho * v2 + b2;
             return q;
         };
