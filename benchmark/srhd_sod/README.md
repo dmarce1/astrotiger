@@ -1,5 +1,9 @@
 # Relativistic Sod tube against the exact solution
 
+For the five-run medians on CPU 8 at `49e4a5e`, see
+[HLLC versus HLL on uniform and adaptive grids](solver_comparison/README.md).
+The uniform study below uses the earlier `f83bd51` measurements.
+
 This page reports the uniform grids. The [patch AMR comparison](AMR.md)
 uses the same problem, exact solution and finest cell widths.
 See [AMR versus uniform by solver](AMR.md#patch-amr-versus-uniform-grids)

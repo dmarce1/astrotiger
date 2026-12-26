@@ -826,3 +826,8 @@ foreach(target nodal_comparison modal_cfl)
   target_link_libraries(${target} PRIVATE dg_transforms HPX::hpx grid_io
     ${ASTROTIGER_STACKTRACE_LIBRARY})
 endforeach()
+
+option(ASTROTIGER_CUDA "Build optional CUDA solver kernels" OFF)
+if(ASTROTIGER_CUDA)
+  include(src/cuda.cmake)
+endif()
