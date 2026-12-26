@@ -658,6 +658,11 @@ if(BUILD_TESTING)
     --amr.subcycle=true --hydro.integrator=ader --run.finalTime=0.00001)
   set_tests_properties(Problems.AmrRotatingOctree PROPERTIES PASS_REGULAR_EXPRESSION
     "dimensions=3 layout=octree .*finest_level=1 .*stepping=subcycle fine_steps=2 ")
+  problem_test(AmrHydroInvalidBox --run.problem=sod --amr.levels=1 --grid.boxLength=2)
+  problem_test(AmrSrhdInvalidBox --run.problem=sod --run.mode=srhd --amr.levels=1 --grid.boxLength=2)
+  problem_test(Amr3DInvalidBox --run.problem=sod_3d --grid.boxLength=2)
+  set_tests_properties(Problems.AmrHydroInvalidBox Problems.AmrSrhdInvalidBox
+    Problems.Amr3DInvalidBox PROPERTIES WILL_FAIL TRUE)
   problem_test(AmrRotation2D --run.problem=sod --amr.levels=1 --grid.omega.x=1)
   problem_test(AmrRotationInvalidBox --run.problem=sod_3d --grid.omega.z=1 --grid.boxLength=2)
   problem_test(AmrRotationOverflow --run.problem=sod_3d --grid.cellsPerAxis=4 --grid.omega.x=1e308)
@@ -686,10 +691,19 @@ if(BUILD_TESTING)
   problem_test(AmrScaleUnsupported --run.problem=sod --amr.levels=1 --grid.scale.rate=1)
   problem_test(AmrScaleInvalid --run.problem=sod_3d --grid.scale.hubbleConstant=1
     --grid.scale.omegaMatter=-0.5)
-  problem_test(AmrScaleRotation --run.problem=sod_3d --grid.scale.rate=1 --grid.omega.z=1)
+  problem_test(AmrScaleRotation --run.problem=sod_3d --grid.cellsPerAxis=4 --amr.levels=1
+    --grid.scale.rate=1 --grid.omega.z=1 --run.finalTime=0.0001)
+  set_tests_properties(Problems.AmrScaleRotation PROPERTIES PASS_REGULAR_EXPRESSION
+    "grid[.]omega[.]clock=physical")
+  problem_test(AmrScaleRotationDrift --run.problem=sedov_3d --grid.cellsPerAxis=8 --amr.levels=1
+    --hydro.integrator=ader --amr.subcycle=true --grid.omega.clock=supercomoving --grid.omega.y=2
+    --grid.scale.initial=0.5 --grid.scale.hubbleConstant=1 --run.finalTime=0.00001)
+  set_tests_properties(Problems.AmrScaleRotationDrift PROPERTIES PASS_REGULAR_EXPRESSION
+    "grid[.]omega[.]clock=supercomoving")
+  problem_test(AmrInvalidRotationClock --run.problem=sod_3d --grid.omega.clock=invalid)
   problem_test(AmrScaleCollapse --run.problem=sod_3d --grid.scale.rate=-2 --run.finalTime=0.5)
   set_tests_properties(Problems.AmrScaleUnsupported Problems.AmrScaleInvalid Problems.AmrScaleCollapse
-    Problems.AmrScaleRotation PROPERTIES WILL_FAIL TRUE)
+    Problems.AmrInvalidRotationClock PROPERTIES WILL_FAIL TRUE)
   problem_test(AmrSod3D --run.problem=sod_3d --grid.cellsPerAxis=8 --amr.levels=1
     --run.finalTime=0.0001 --amr.regridInterval=1)
   set_tests_properties(Problems.AmrSod3D PROPERTIES PASS_REGULAR_EXPRESSION

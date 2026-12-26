@@ -468,7 +468,9 @@ void MHD<D, N>::restore(Layout const &layout, std::span<Fields> fields, bool,
                     }
             }
     restored.projectMagnetic();
-    if (ct_ && !(restored.maxNormalJump() < 1.e-9))
+    // Keep the absolute trace tolerance and allow roundoff in the two
+    // independently evaluated traces, on the scale of each face node.
+    if (ct_ && !(restored.normalJump(256 * std::numeric_limits<double>::epsilon()) < 1.e-9))
         throw std::runtime_error("Incompatible magnetic traces in AMR checkpoint");
     restored.checkNodes();
     *this = std::move(restored);
@@ -608,6 +610,11 @@ double MHD<D, N>::maxMagneticDivergence() const {
 
 template <int D, int N>
 double MHD<D, N>::maxNormalJump() const {
+    return normalJump(0);
+}
+
+template <int D, int N>
+double MHD<D, N>::normalJump(double relativeTolerance) const {
     double worst = 0;
     faces([&](Interface const &f) {
         int const d = f.axis;
@@ -617,8 +624,14 @@ double MHD<D, N>::maxNormalJump() const {
                 dgTrace<double, D, Q, Degree::tensor>(dg::toFace(d, sign), magnetic(c)[d]), half);
         };
         auto const l = side(f.left, 1, f.right), r = side(f.right, -1, f.left);
-        for (size_t q = 0; q < l.size(); ++q)
-            worst = std::max(worst, std::abs(l[q] - r[q]));
+        for (size_t q = 0; q < l.size(); ++q) {
+            double const jump = std::abs(l[q] - r[q]);
+            double const scale = std::max(std::abs(l[q]), std::abs(r[q]));
+            if (!std::isfinite(jump))
+                worst = std::numeric_limits<double>::infinity();
+            else
+                worst = std::max(worst, jump - relativeTolerance * scale);
+        }
     });
     return worst;
 }
@@ -1781,6 +1794,8 @@ void MHD<D, N>::aderStep(double dt) {
 
 template <int D, int N>
 double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) {
+    if (!(time < finalTime))
+        throw std::invalid_argument("AMR MHD requires an increasing time interval");
     first_ = levels_;
     last_ = 0;
     for (auto const &patch : layout_) {

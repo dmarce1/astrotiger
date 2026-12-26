@@ -15,6 +15,8 @@
 #include "cosmology.hpp"
 #include "riemann_solver.hpp"
 
+enum class RotationClock : int { physical, supercomoving };
+
 enum class MhdCleaning : int {
     ct,    // Constrained transport.
     glm    // Generalized Lagrange multiplier.
@@ -38,6 +40,7 @@ struct Options {
             double x = 0;
             double y = 0;
             double z = 0;
+            RotationClock clock = RotationClock::physical;
 
             bool rotating() const {
                 return x != 0 || y != 0 || z != 0;
@@ -112,7 +115,7 @@ struct Options {
     void serialize(auto& ar, unsigned) {
         ar & run.problem & run.mode & run.configFile & run.finalTime & run.listProblems;
         ar & grid.boxLength & grid.cellsPerAxis & grid.order;
-        ar & grid.omega.x & grid.omega.y & grid.omega.z;
+        ar & grid.omega.x & grid.omega.y & grid.omega.z & grid.omega.clock;
         auto& scale = grid.scale;
         ar & scale.initial & scale.rate & scale.hubbleConstant & scale.omegaRadiation;
         ar & scale.omegaMatter & scale.omegaCurvature & scale.omegaLambda & scale.contracting;

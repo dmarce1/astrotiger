@@ -43,6 +43,9 @@ struct ScaleFactor {
     State at(double physicalTime) const;
     State state(double a) const;
     double acceleration(double a) const;
+    // Absolute Friedmann components bound the variation even at turnaround.
+    static constexpr double maxStepFraction = 0.1;
+    double stepFrequency(double a) const;
     Interval advance(State start, double elapsed, Clock clock = Clock::physical) const;
     Interval step(State start, double remaining, double cflLimit) const;
 };

@@ -387,6 +387,60 @@ TEST(MixedFrame, MatchesSecondOrderExpansionIncludingPressureWork) {
     }
 }
 
+TEST(MixedFrame, RadiationDominatedGasResolvesHeatBelowOneRadiationUlp) {
+    // A temperature change by a factor of two is smaller than one ulp
+    // of radiation energy. Set B(target) = E, so at unit optical depth
+    // the new heat agrees with target to rounding accuracy.
+    constexpr double energy = 0x1p15, target = 0x1p-44;
+    double const mu = molecularWeight() * (heat / target) * std::pow(energy / blackbody, .25);
+    for (double ratio : {1., 8.}) {
+        for (double initial : {target / 2, 2 * target}) {
+            Gas gas{0, 0, 0, initial}, photons{0, 0, 0, energy};
+            double tau = std::pow(initial, 1 / kGamma);
+            solveImplicitRadiation(photons, gas, 1, mu, {1, 1, 0}, kGamma, ratio, &tau, ratio);
+            EXPECT_NEAR(gas[3] / target, 1., 2e-14);
+            EXPECT_NEAR(std::pow(tau, kGamma) / target, 1., 2e-14);
+            EXPECT_EQ(photons[3], energy);
+            EXPECT_EQ(gas[3] + ratio * photons[3], initial + ratio * energy);
+        }
+    }
+}
+
+TEST(MixedFrame, HotM1BlackbodyAvoidsUnweightedFourthPowerOverflow) {
+    constexpr double rho = 1e240, energy = 1e248;
+    double const mu = molecularWeight() * (heat * rho / energy) * std::pow(energy / blackbody, .25);
+    Gas gas{0, 0, 0, energy}, photons{0, 0, 0, energy};
+    std::feclearexcept(FE_ALL_EXCEPT);
+    solveImplicitRadiation(photons, gas, rho, mu, {1, 1, 0}, kGamma, 1);
+    EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+    EXPECT_NEAR(photons[3] / energy, 1., 1e-13);
+    EXPECT_NEAR(gas[3] / energy, 1., 1e-13);
+}
+
+TEST(MixedFrame, ColdStationaryAbsorberRetainsResidualRadiation) {
+    // Negligible thermal emission. Depth 1e309 exceeds double range,
+    // but the transmitted radiation is still representable.
+    constexpr double dt = 1.e307;
+    Gas gas{0, 0, 0, .25}, photons{0, 0, 0, 1};
+    std::feclearexcept(FE_ALL_EXCEPT);
+    solveImplicitRadiation(photons, gas, 1, 1.e-100, {100, 100, 0}, kGamma, dt);
+    EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+    EXPECT_DOUBLE_EQ(gas[3], 1.25);
+    EXPECT_NEAR(photons[3] * dt, .01, 1.e-15);
+}
+
+TEST(MixedFrame, StiffMarshakExchangeReachesWeightedEquilibrium) {
+    for (double dt : {1.e306, 1.e307}) {
+        Gas gas{0, 0, 0, .25}, photons{.1, 0, 0, 1};
+        std::feclearexcept(FE_ALL_EXCEPT);
+        solveImplicitRadiation(photons, gas, 1, 1, kMarshakOpacities, kGamma, dt);
+        EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+        EXPECT_DOUBLE_EQ(gas[3], .625);
+        EXPECT_DOUBLE_EQ(photons[3], .625);
+        EXPECT_NEAR(photons[0] * dt, .001, 1.e-15);
+    }
+}
+
 TEST(MixedFrame, ReducedSpeedConservesWeightedTotalsAndMarshakHeat) {
     constexpr double ratio = 5;
     problems::Moments slab({0.1, 1});

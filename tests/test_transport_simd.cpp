@@ -63,6 +63,25 @@ TEST(TransportSimd, ExchangePreservesStationaryFieldsAndResolvesSmallChanges) {
     checkExchange<16>();
 }
 
+TEST(TransportSimd, M2StiffRateKeepsBothBlocksAndTailInOrder) {
+    // The ratio unit / dt would overflow. Each individual rate is finite
+    // when the normalized difference is converted before division.
+    constexpr double unit = 0x1p1000, dt = 0x1p-32;
+    radiation::M2 input{}, initial{}, next{}, rate{};
+    for (std::size_t f = 0; f < next.size(); ++f) {
+        initial[f] = (f + 1) * 0x1p-140;
+        next[f] = initial[f] + (f % 2 ? -1. : 1.) * (f + 1) * 0x1p-180;
+    }
+    using radiation::moment_detail::finishExchange;
+    finishExchange(rate, input, initial, next, unit, dt, true);
+    finishExchange(next, input, initial, next, unit, dt, true);
+    for (std::size_t f = 0; f < next.size(); ++f) {
+        double const expected = (f % 2 ? -1. : 1.) * (f + 1) * 0x1p852;
+        EXPECT_EQ(rate[f], expected) << f;
+        EXPECT_EQ(next[f], expected) << f;
+    }
+}
+
 TEST(TransportSimd, OverlappingFacesMatchOrderedScalarFluxes) {
     using radiation::detail::M1Cell;
     constexpr int width = std::experimental::native_simd<double>::size();
