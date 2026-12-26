@@ -2617,6 +2617,138 @@ quadrature. With `new tensor`, the benchmark also times both collocation
 rules, including the projected weak derivative on each axis.
 The final optional argument selects `total` (default) or `tensor`.
 
+### Upper tensor trace on MrCharlie, 2026-12-26
+
+The degree-one tensor trace on face 5 fell from **0.3470 to 0.2470 ns/cell**
+with separate output, a 28.82% reduction. It improved in every one of
+the [12 alternating pairs](benchmark/results/dg_upper_trace_targets_mrcharlie.csv).
+
+For tensor layouts, trace checks the upper face of the last axis
+(`2 * D - 1`) first. Its normal modes are contiguous, and the Legendre
+endpoint values are all +1. In 3D the source now takes one comparison
+to select face 5 instead of three. Faces 0, 3 and 4 take one extra
+comparison each. The remaining tensor faces use binary dispatch over
+the smaller range. Total-degree dispatch, the accumulation order,
+forward traversal for shared storage and lift are unchanged. One trace
+body handles every polynomial degree.
+
+Related designs include the compile-time normal direction in
+[deal.II's face contraction](https://dealii.org/9.3.3/doxygen/deal.II/structinternal_1_1EvaluatorTensorProduct_3_01evaluate__general_00_01dim_00_01n__rows_00_01n__colc1f9f6fc409053d6ee6425bb379be4d8.html)
+and runtime index conversion in
+[Boost.Mp11](https://www.boost.org/doc/libs/latest/libs/mp11/doc/html/mp11.html#mp_with_index).
+
+The [native confirmation](benchmark/results/dg_upper_trace_native_mrcharlie.csv)
+reused the previous executable from the fixed-stride lift study. The
+revised trace was faster in all 12 pairs again. The paired results
+below use matching compilers within each row.
+
+| Build | Previous ns/cell | Revised ns/cell | Change |
+| --- | ---: | ---: | ---: |
+| Sagan GCC 13.4, Skylake AVX-512 | 0.3470 | 0.2470 | −28.82% |
+| MrCharlie GCC 13.3, native | 0.3030 | 0.2470 | −18.48% |
+
+#### Generated and previous kernels
+
+All 200 total-degree medians beat the generated implementation compiled
+with the same toolchain, including all 96 trace and lift cases.
+The closest was degree-one in-place Legendre to Bernstein, at 0.9770
+vs 1.0130 ns/cell (3.55% faster). The generated code has no tensor layout.
+
+| Degree | [Separate wins](benchmark/results/dg_upper_trace_separate_mrcharlie.csv) | [In-place wins](benchmark/results/dg_upper_trace_in_place_mrcharlie.csv) | Total |
+| ---: | ---: | ---: | ---: |
+| 0 | 21/21 | 20/20 | 41/41 |
+| 1 | 27/27 | 26/26 | 53/53 |
+| 2 | 27/27 | 26/26 | 53/53 |
+| 3 | 27/27 | 26/26 | 53/53 |
+
+For comparison, against the [earlier GCC 13.3 generated medians](benchmark/results/dg_lift_stride_medians_mrcharlie.csv)
+the GCC 13.4 revision won 199 and tied one. Degree-one separate lift
+on face 5 tied at 0.3030 ns/cell. Comparing different compiler builds
+can change these small timings even for unchanged code.
+
+The [624 medians](benchmark/results/dg_upper_trace_medians_mrcharlie.csv)
+also compare the revision with the **previous templates** compiled using
+the same flags. Of the 200 cases that have generated equivalents, 90
+improved, 40 tied and 70 took longer. This includes timing changes in
+untouched kernels such as lift. The other 424 cases have no generated
+equivalent.
+
+| Cases vs previous templates | Faster | Tied | Slower | Slower by over 5% |
+| --- | ---: | ---: | ---: | ---: |
+| 200 with generated equivalents | 90 | 40 | 70 | 20 |
+| 16 additional total-degree cases | 5 | 4 | 7 | 2 |
+| [408 tensor cases](benchmark/results/dg_upper_trace_tensor_mrcharlie.csv) | 169 | 23 | 216 | 46 |
+
+In the independent four-pass tensor sweep, separate-output trace on
+face 5 improved at degrees 0–2 and tied at degree 3. Times are ns/cell.
+
+| Degree | Previous | Revised | Change |
+| ---: | ---: | ---: | ---: |
+| 0 | 0.0810 | 0.0410 | −49.38% |
+| 1 | 0.3470 | 0.2465 | −28.96% |
+| 2 | 0.9540 | 0.7800 | −18.24% |
+| 3 | 2.0800 | 2.0800 | 0.00% |
+
+The largest percentage increase among tensor cases was degree-zero
+separate lift on face 1, from 0.0815 to 0.2030 ns/cell (+149.08%).
+The largest absolute increase was degree-three separate Lobatto
+analysis, from 60.3615 to 61.5410 ns/cell (+1.95%). In the paired
+degree-one tensor runs, all six trace medians fell with both compilers,
+while separate lift on face 0 rose from 0.3900 to 0.4330 ns/cell on
+GCC 13.4 and from 0.3470 to 0.4330 on GCC 13.3.
+
+For total degree, these are all 20 increases over 5% among the 200
+cases with generated equivalents. Each time column is in ns/cell.
+
+| Output | Degree | Operator | Generated | Previous | Revised | Change vs previous |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| Separate | 0 | Lift, face 3 | 0.2030 | 0.1220 | 0.1535 | +25.82% |
+| Separate | 0 | Trace, each face 0–5 | 0.2030 | 0.0410 | 0.0810 | +97.56% |
+| Separate | 1 | Legendre to Taylor | 0.7850 | 0.3470 | 0.3900 | +12.39% |
+| Separate | 1 | Lift, face 5 | 0.3540 | 0.2600 | 0.3030 | +16.54% |
+| Separate | 1 | Trace, face 0 | 0.3240 | 0.1460 | 0.2260 | +54.79% |
+| Separate | 1 | Trace, face 1 | 0.3650 | 0.1620 | 0.2430 | +50.00% |
+| Separate | 1 | Trace, face 2 | 0.3240 | 0.1460 | 0.2840 | +94.52% |
+| Separate | 1 | Trace, face 3 | 0.3240 | 0.1620 | 0.2230 | +37.65% |
+| Separate | 1 | Trace, face 4 | 0.3650 | 0.1620 | 0.2030 | +25.31% |
+| Separate | 2 | Legendre to Bernstein | 8.1270 | 3.2500 | 3.5205 | +8.32% |
+| In-place | 2 | Legendre to Bernstein | 5.3820 | 3.5970 | 3.9420 | +9.59% |
+| Separate | 2 | Gauss synthesis | 12.8490 | 3.2875 | 3.5605 | +8.30% |
+| In-place | 2 | Gauss synthesis | 10.2330 | 3.5965 | 3.8790 | +7.85% |
+| Separate | 3 | Lift, face 2 | 1.4215 | 0.8670 | 1.2130 | +39.91% |
+| Separate | 3 | Lift, face 3 | 1.4000 | 0.8670 | 1.2140 | +40.02% |
+
+#### Measurement and verification
+
+The unmodified 3D benchmark used eight-lane SIMD double on MrCharlie
+CPU 17 with sibling 41 reserved idle. Sagan compiled the primary builds
+with GCC 13.4, C++23 and `-O3 -DNDEBUG -march=skylake-avx512`. MrCharlie
+linked and ran the objects. The template baseline was `20530de` and
+the revision changed only trace. The generated implementation came
+from `dcbde74`. The kernels used `-ffp-contract=off` and the generated
+library retained its project compile and link options.
+
+Each pass reported the median of seven samples. For total degree we
+used 12 passes, twice in each of the six possible execution orders.
+An unrelated build interrupted the ninth in-place pass. We discarded
+that entire partial pass and resumed at pass nine in a quiet window.
+Tensor cases used four passes, twice in each order. The separate
+12-pair trace runs measured the target independently of the tensor sweep.
+During the final tensor pass the monitor rejected two attempts that
+overlapped other activity. We reran the affected block once the host
+was quiet. Only accepted measurements enter the medians.
+
+On MrCharlie all 688 Release tests passed. All 1,985,904 SIMD float
+and double values matched the preceding templates byte for byte across
+dimensions and orders 1–4 in both layouts and both placements. Randomized
+face checks compared separate and in-place trace and lift under ASan and
+UBSan for both precisions.
+
+After updating to `62444e1` with the revised header, we checked all 25
+project dependencies of the eight test files against the tested sources
+and repeated the Release and byte comparisons on MrCharlie.
+The subsequent merge at `72c144b` left all those inputs unchanged.
+
 ### Fixed-stride DG lift on MrCharlie, 2026-12-26
 
 In [12 paired runs](benchmark/results/dg_lift_stride_targets_mrcharlie.csv),

@@ -326,7 +326,7 @@ struct DgModalKernels {
         dg::Face face, Modes const& input, std::span<T, Lines::count> output) {
         assert(face >= 0 && face < 2 * D);
         assert(input.data() == output.data() || dg_detail::disjoint(input, output, output.size()));
-        dg_detail::withIndex<2 * D>(face, [&]<int f> [[gnu::always_inline]] () {
+        auto const apply = [&]<int f> [[gnu::always_inline]] () {
             constexpr int axis = dg::face2axis(f);
             constexpr int sign = dg::face2sign(f);
 #pragma GCC unroll 10
@@ -342,7 +342,16 @@ struct DgModalKernels {
                 }
                 output[j] = value;
             }
-        });
+        };
+        if constexpr (degree == Degree::tensor) {
+            if (face == 2 * D - 1) {
+                apply.template operator()<2 * D - 1>();
+            } else {
+                dg_detail::withIndex<2 * D - 1>(face, apply);
+            }
+        } else {
+            dg_detail::withIndex<2 * D>(face, apply);
+        }
     }
 
     [[gnu::always_inline]] static inline void lift(
