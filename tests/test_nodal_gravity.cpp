@@ -211,30 +211,37 @@ TEST(NodalGravity, ReciprocalHermitePolynomialTransfer) {
 
 // The two centers see mirrored LGL offsets. Check the deposited Taylor
 // coefficients before applying the inverse or adding different channels.
-TEST(NodalGravity, IndependentJamesBothPhases) {
+using PhaseMoments = std::array<std::array<long double, 8>, 2>;
+PhaseMoments phaseMoments(int degree, int j, int mixed = 0) {
     using Line = DgNodal<double, 1, 4, Quadrature::gaussLobatto>;
     using Transfer = nodal::detail::HermiteTransfer;
     constexpr int n = 64;
+    PhaseMoments coeff{};
+    for (int base = 0; base < n; base += 2) {
+        Transfer const b(n, base, .375, degree, j, mixed);
+        for (int phase = 0; phase < 2; ++phase) {
+            int const i = n / 2 + phase;
+            if (i < b.first || i >= b.first + b.count)
+                continue;
+            for (int q = 0; q < 4; ++q) {
+                long double const x = base + .5L + Line::nodes[q] - i;
+                long double t = Line::weights[q] * b.value[q][i - b.first];
+                for (int k = 0; k < 8; ++k) {
+                    coeff[phase][k] += t;
+                    t *= x / (k + 1);
+                }
+            }
+        }
+    }
+    return coeff;
+}
+
+TEST(NodalGravity, IndependentJamesBothPhases) {
+    using Transfer = nodal::detail::HermiteTransfer;
     for (int degree : {1, 2, 3}) {
         for (int j = 0; j <= degree; ++j) {
             SCOPED_TRACE(::testing::Message() << "degree=" << degree << " channel=" << j);
-            std::array<std::array<long double, 8>, 2> coeff{};
-            for (int base = 0; base < n; base += 2) {
-                Transfer const b(n, base, .375, degree, j);
-                for (int phase = 0; phase < 2; ++phase) {
-                    int const i = n / 2 + phase;
-                    if (i < b.first || i >= b.first + b.count)
-                        continue;
-                    for (int q = 0; q < 4; ++q) {
-                        long double const x = base + .5L + Line::nodes[q] - i;
-                        long double t = Line::weights[q] * b.value[q][i - b.first];
-                        for (int k = 0; k < 8; ++k) {
-                            coeff[phase][k] += t;
-                            t *= x / (k + 1);
-                        }
-                    }
-                }
-            }
+            auto const coeff = phaseMoments(degree, j);
             for (int k = 0; k <= 5; ++k) {
                 EXPECT_NEAR(coeff[0][k], coeff[1][k], 1.e-12) << k;
                 if (k < j || (j + k) % 2)
@@ -267,16 +274,68 @@ TEST(NodalGravity, IndependentJamesBothPhases) {
     }
 }
 
+TEST(NodalGravity, IndependentJamesMixedTransfers) {
+    using nodal::detail::transferIndex;
+    using Transfer = nodal::detail::HermiteTransfer;
+    // Exercise the actual table construction, including the compact bypass.
+    auto const full = nodal::detail::makeTransfers(16, 32, 1., 3, true);
+    auto const compact = nodal::detail::makeTransfers(8, 16, 1., 3, true);
+    ASSERT_EQ(full.count, 4);
+    ASSERT_EQ(full.rows.size(), 6 * 16);
+    ASSERT_EQ(compact.rows.size(), 4 * 8);
+    for (int mixed : {0, 1, 2}) {
+        Transfer const expected(32, 16, 1., 3, 1, mixed);
+        auto const &actual = full(1, mixed, 0)[8];
+        EXPECT_EQ(actual.value, expected.value);
+        EXPECT_EQ(actual.slope, expected.slope);
+        EXPECT_EQ(compact(1, mixed, 0).data(), compact(1, 0, 0).data());
+    }
+    std::array<PhaseMoments, 6> coeff{};
+    for (int j = 0; j < 4; ++j)
+        coeff[j] = phaseMoments(3, j);
+    for (int mixed : {1, 2}) {
+        SCOPED_TRACE(mixed);
+        auto &m = coeff[3 + mixed];
+        m = phaseMoments(3, 1, mixed);
+        for (int phase : {0, 1})
+            for (int k = 0; k <= 5; ++k)
+                EXPECT_NEAR(m[phase][k], coeff[1][phase][k], 1.e-12) << phase << " " << k;
+        Transfer const b(64, 32, .375, 3, 1, mixed);
+        for (int i = 0; i < mixed; ++i) {
+            Transfer const other(64, 32, .375, 3, 1, i);
+            EXPECT_NE(b.value, other.value);
+            EXPECT_NE(b.slope, other.slope);
+        }
+    }
+    // For density varying only along x the two constant transverse factors
+    // must annihilate every mixed source, leaving the axial table unchanged.
+    for (int a = 0; a < 4; ++a)
+        for (int b = 0; b < 4; ++b)
+            for (int c = 0; c < 4; ++c) {
+                SCOPED_TRACE(::testing::Message() << a << " " << b << " " << c);
+                int const expected = a != 1 || !(b || c) ? a : (b == 1 || c == 1 ? 4 : 5);
+                EXPECT_EQ(transferIndex(a, b, c, false), a);
+                EXPECT_EQ(transferIndex(a, b, c, true), expected);
+                int const y = transferIndex(b, a, c, true), z = transferIndex(c, a, b, true);
+                ASSERT_LT(unsigned(y), coeff.size());
+                ASSERT_LT(unsigned(z), coeff.size());
+                for (int p : {0, 1})
+                    for (int q : {0, 1})
+                        EXPECT_NEAR(coeff[y][p][0] * coeff[z][q][0], b || c ? 0. : 1., 1.e-12);
+            }
+}
+
 // A unit upper Hermite basis isolates each added return stencil. Its
 // smooth moments through power six (H2) or seven (H3) must vanish.
 TEST(NodalGravity, IndependentJamesUpperCoupling) {
     using Transfer = nodal::detail::HermiteTransfer;
-    auto const check = []<int N>() {
+    auto const check = []<int N>(int mixed) {
+        SCOPED_TRACE(mixed);
         for (int upper = 2; upper <= N; ++upper) {
             typename gravity::Hermite<N>::Row w{};
             w[upper] = 1;
             Transfer::Filter row{};
-            Transfer::addFirst<N>(row.data() + 6, w, 0);
+            Transfer::addFirst<N>(row.data() + 6, w, 0, mixed);
             std::array<long double, 8> moment{};
             for (int i = -6; i <= 6; ++i) {
                 long double term = row[i + 6];
@@ -289,8 +348,9 @@ TEST(NodalGravity, IndependentJamesUpperCoupling) {
                 EXPECT_NEAR(moment[k], 0., 2.e-12) << N << " " << upper << " " << k;
         }
     };
-    check.operator()<2>();
-    check.operator()<3>();
+    check.operator()<2>(0);
+    for (int mixed : {0, 1, 2})
+        check.operator()<3>(mixed);
 }
 
 // Run the paired transfers with the identity in place of the grid solve.

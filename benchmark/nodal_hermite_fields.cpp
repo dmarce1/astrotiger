@@ -76,11 +76,9 @@ void measure(int degree, bool independent, int side, bool rms = false, bool shif
             .gravitationalConstant = grav,
             .symmetricCycles = 24});
     int const count = independent ? degree + 1 : 1;
-    std::array<std::vector<Transfer>, 4> axis;
+    auto const axis = nodal::detail::makeTransfers(side, n, h, degree, independent);
     std::array<double, 4> gain{};
     for (int j = 0; j < count; j++) {
-        for (int e = 0; e < side; e++)
-            axis[j].emplace_back(n, 2 * e, h, degree, independent ? j : -1);
         // Undo the normalization of the projected derivative after each solve.
         gain[j] = degree == 1 ? Transfer::projection<1>(j).gain :
             degree == 2       ? Transfer::projection<2>(j).gain :
@@ -90,7 +88,8 @@ void measure(int degree, bool independent, int side, bool rms = false, bool shif
     for (int a = count - 1; a >= 0; --a)
         for (int b = count - 1; b >= 0; --b)
             for (int c = count - 1; c >= 0; --c) {
-                nodal::detail::solveChannel(axis[a], axis[b], axis[c], n, solver, density, phi, g);
+                nodal::detail::solveChannel(
+                    axis(a, b, c), axis(b, a, c), axis(c, a, b), n, solver, density, phi, g);
                 // Selected center derivatives in CSV order z, zz, zzz, yz, xyz.
                 int index;
                 if (a == 0 && b == 0 && c > 0)
