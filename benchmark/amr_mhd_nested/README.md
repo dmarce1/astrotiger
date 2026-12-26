@@ -1,6 +1,6 @@
 # One-period 3D Alfvén waves on nested patches
 
-[Full-period pairs](comparison.csv) · [Individual runs](full/runs.csv)
+[Full-period pairs](comparison.csv) · [Individual runs](full/runs.csv) · [Projection and convergence](convergence/README.md)
 
 ## Results
 
@@ -163,7 +163,7 @@ the allocated physical CPU IDs (here `12,13`). Retain Python assertions.
 ~~~sh
 set -eu
 git -C "$REPO" archive 6fc9ece include src/amr_mhd.cpp | tar xf -
-cp "$STUDY"/{wave.cpp,serial.cpp,measure.py,summarize.py} .
+cp "$STUDY"/{wave.cpp,norms.hpp,serial.cpp,measure.py,summarize.py} .
 g++ -std=c++23 -O3 -march=native -DNDEBUG -Iinclude -c src/amr_mhd.cpp -o production.o
 g++ -std=c++23 -O3 -march=native -DNDEBUG -Iinclude -c wave.cpp -o w.o
 g++ -std=c++23 -O3 -march=native -DNDEBUG -Iinclude -c serial.cpp
