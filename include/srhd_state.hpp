@@ -74,6 +74,12 @@ struct SRHDState : std::array<T, dimensions + 2> {
     };
 
     static SRHDState fromPrimitive(T rho, std::array<T, dimensions> const &velocity, T pressure) {
+        return fromPrimitive(rho, velocity, pressure, adiabaticIndex());
+    }
+
+    // Local radiation exchange supplies its own adiabatic index.
+    static SRHDState fromPrimitive(
+        T rho, std::array<T, dimensions> const &velocity, T pressure, Scalar gamma) {
         using std::sqrt;
         T v2(0);
         for (auto const &v : velocity) {
@@ -82,7 +88,6 @@ struct SRHDState : std::array<T, dimensions + 2> {
         if (!std::experimental::all_of(rho > 0 && pressure > 0 && v2 < 1)) {
             throw std::domain_error("SRHD requires rho > 0, p > 0 and |v| < 1");
         }
-        Scalar const gamma = adiabaticIndex();
         T const w = 1 / sqrt(1 - v2);
         T const u2 = w * w * v2;
         T const density = rho * w;
@@ -167,8 +172,12 @@ public:
     }
 
     Primitive primitive() const {
-        return hydro_detail::withSafeScale(*this, [](auto const& u, T factor) {
-            auto gas = u.recoverPrimitive();
+        return primitive(adiabaticIndex());
+    }
+
+    Primitive primitive(Scalar gamma) const {
+        return hydro_detail::withSafeScale(*this, [gamma](auto const& u, T factor) {
+            auto gas = u.recoverPrimitive(gamma);
             gas.rho /= factor;
             gas.pressure /= factor;
             return gas;
@@ -176,7 +185,7 @@ public:
     }
 
 private:
-    Primitive recoverPrimitive() const {
+    Primitive recoverPrimitive(Scalar gamma) const {
         using std::abs;
         using std::sqrt;
         using std::experimental::all_of;
@@ -191,7 +200,7 @@ private:
         // Cai, Qiu & Wu (2024), NR-II, Algorithm 2.3. A = E^2 - |S|^2.
         // Rationalize sqrt(A)-D and sqrt((E+p)^2-|S|^2)-sqrt(A) to retain
         // pressure accuracy when thermal energy is small compared with D.
-        Scalar const gm1 = adiabaticIndex() - 1;
+        Scalar const gm1 = gamma - 1;
         T const a = density * density + delta;
         T const root = sqrt(a);
         T const b = (1 - gm1) * energy;

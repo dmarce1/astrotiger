@@ -11,6 +11,7 @@
 #include <valarray>
 #include <vector>
 
+#include "compton_gas.hpp"
 #include "constants.hpp"
 #include "dg/dg_transforms.hpp"
 #include "hyper_subgrid.hpp"
@@ -90,7 +91,8 @@ struct MultigroupDG {
         static_assert(std::is_same_v<typename State::value_type, Field>);
         if (!(dt >= 0 && std::isfinite(dt) && dx > 0 && std::isfinite(dx) && ratio >= 1 &&
                 std::isfinite(ratio) && rho > 0 && std::isfinite(rho) && mu > 0 &&
-                std::isfinite(mu) && gamma > 1 && std::isfinite(gamma))) {
+                std::isfinite(mu) && gamma > 1 && std::isfinite(gamma) &&
+                (!exchange.full() || gamma <= 2))) {
             throw std::invalid_argument("Invalid multigroup DG parameters");
         }
         if (grids.size() != state.size()) {
@@ -103,7 +105,18 @@ struct MultigroupDG {
         }
         auto const constants = getCodeConstants();
         double const c = constants.c;
-        if (exchange.relativistic()) {
+        if (exchange.full()) {
+            // The lab density is fixed during exchange. Recover the proper
+            // temperature of each cell before averaging for the face opacity.
+            double sum = 0;
+            auto const cells = gas[0][0].size();
+            for (std::size_t i = 0; i < cells; ++i) {
+                std::array const u{gas[0][0][i], gas[1][0][i], gas[2][0][i], gas[3][0][i]};
+                auto const material = radiation::comptonGas(u, rho, c).primitive(gamma);
+                sum += material.pressure / material.rho;
+            }
+            exchange.updateTransport(mu * constants.amu * sqr(c) / constants.kB * (sum / cells));
+        } else if (exchange.relativistic()) {
             double heat = 0;
             auto const cells = gas[0][0].size();
             for (std::size_t i = 0; i < cells; ++i) {
@@ -216,6 +229,13 @@ private:
         double const scale = std::ldexp(1., std::clamp(-1 - exponent, -1022, 1023));
         double const twiceDensity = 2 * (scale * rho);
         auto const checkMaterial = [&](std::array<Nodes, 4> const& u, int q) {
+            if (exchange.full()) {
+                std::array const material{u[0][q], u[1][q], u[2][q], u[3][q]};
+                if (!radiation::comptonGas(material, rho, c).realizable()) {
+                    throw typename Grid::InvalidMean();
+                }
+                return;
+            }
             double const m2 = sqr(scale * u[0][q]) + sqr(scale * u[1][q]) + sqr(scale * u[2][q]);
             if (!(twiceDensity * (scale * u[3][q]) > m2 && sqr(scale * rho * c) > m2)) {
                 throw typename Grid::InvalidMean();

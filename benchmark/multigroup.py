@@ -9,11 +9,11 @@ import sys
 import tempfile
 
 
-def profile(driver, directory, rank, *options):
+def profile(driver, directory, rank, *options, final_time=0.025):
     problem = f"radiation_m{rank}"
     result = subprocess.run(
         [driver, "--hpx:use-process-mask", "--hpx:threads=1", "--run.problem=" + problem,
-         "--run.finalTime=0.025", "--radiation.clightRsla=2", *options],
+         f"--run.finalTime={final_time}", "--radiation.clightRsla=2", *options],
         cwd=directory, env={**os.environ, "APEX_DISABLE": "1"}, check=True, text=True,
         stdout=subprocess.PIPE,
     )
@@ -151,6 +151,38 @@ def check_compton(driver, directory, rank, mode, temperature):
     print(f"M{rank} compton={mode} lower-band change / E {shift:.6g}")
 
 
+def check_full(driver, directory, rank):
+    # Compare the SR gas plus lab radiation with independent conserved
+    # initial values. Transparent transport supplies the initial group sums.
+    config = directory / "boost.ini"
+    config.write_text("[radiation]\ngroupEdges=1,2,4,8\nabsorption=0\nscattering=30\n"
+                      "compton=full\ngasBeta=0.8\ngasTemperature=1e9\n")
+    rows = profile(driver, directory, rank, "--run.configFile=" + str(config),
+                   "--grid.order=2", final_time=0.001)
+    free = profile(driver, directory, rank, "--radiation.groupEdges=1,2,4,8",
+                   "--radiation.gasTemperature=1e9", "--radiation.absorption=0",
+                   "--radiation.scattering=0", "--grid.order=2", final_time=0.001)
+    density = math.fsum(r["E"] for r in free) / 1e-4
+    w, beta = 5 / 3, .8
+    s = w * beta * (1 + 5 / 3 * .01)
+    tau = w * (1 + 5 / 3 * .01) - 1 - 2 / 3 * .01 / w
+    energy = math.fsum(r["gas_energy"] + 2*r["E"] for r in rows) / density
+    momentum = math.fsum(r["gas_momentum"] + 2*r["F"] for r in rows) / density
+
+    def photons(data):
+        return math.fsum(r[f"E_g{g}"] / x for r in data
+                         for g, x in enumerate((.5, 1.5, 3, 6, 10)))
+
+    drift = abs(photons(rows) / photons(free) - 1)
+    if max(drift, abs(energy - tau - 2e-4), abs(momentum - s)) > 2e-12:
+        raise ValueError(f"M{rank} boosted photon or four-momentum drift")
+    if any(abs(r[f"F_g{g}"]) >= r[f"E_g{g}"] for r in rows for g in range(5)):
+        raise ValueError(f"M{rank} nonphysical boosted flux")
+    if math.fsum(r["F"] for r in rows) <= 0:
+        raise ValueError(f"M{rank} missing radiation drag")
+    print(f"M{rank} full beta={beta} photon drift {drift:.4g}, E/D {energy:.12g}, S/D {momentum:.12g}")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         for order in range(1, 4):
@@ -159,3 +191,4 @@ if __name__ == "__main__":
             check_redistribution(driver, Path(tmp), order)
             check_compton(driver, Path(tmp), order, "true", "1e7")
             check_compton(driver, Path(tmp), order, "relativistic", "1e10")
+            check_full(driver, Path(tmp), order)
