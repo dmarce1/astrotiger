@@ -1,5 +1,5 @@
-// Batch the active patches. Mixed-level predictor/reflux faces stay with
-// the host so their corrections use exactly the same subcycling schedule.
+// A synchronized batch may be resident for many steps. A subcycled batch
+// keeps the pending parents and flux registers until synchronization.
 #pragma once
 
 #include <cstddef>
@@ -7,6 +7,7 @@
 #include <memory>
 #include <type_traits>
 #ifndef __CUDACC__
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstring>
@@ -17,6 +18,7 @@
 #endif
 
 #include "amr_rotation.hpp"
+#include "cuda_mortar.hpp"
 #ifndef __CUDACC__
 #include "ader.hpp"
 #include "amr_exchange.hpp"
@@ -51,8 +53,8 @@ template <int D>
 struct Cell {
     int low[D], high[D];    // -1 at a mortar
     unsigned short transverse;    // uniform-grid HLLC face flags
-    unsigned short rotationSlot;    // active level relative to the first, zero if synchronized
-    int mortar;             // compact output slot for host ADER traces
+    unsigned short rotationSlot;    // absolute level if subcycling, zero otherwise
+    int mortar;             // one-based boundary history or ADER halo slot
     double scale, h;
     double center[D];
 };
@@ -106,7 +108,11 @@ struct Device {
     virtual void sync(Modes<D, relativistic> const *all, Change<D> const *changes,
         int n, std::size_t bytes, int stage) = 0;
     virtual void saveBase() = 0;
-    virtual void apply(Modes<D, relativistic>* states, amr::RkRotation const* rotation,
+    virtual void configureMortars(MortarBasis<D> const &basis, Mortar const *faces, int n,
+        MortarRow const *rows, int nr) = 0;
+    virtual void select(Window step) = 0;
+    virtual void saveBoundary(Modes<D, relativistic> const *base, int count) = 0;
+    virtual bool apply(Modes<D, relativistic>* states, amr::RkRotation const* rotation,
         int levels, int stage) = 0;
     virtual void predict(Modes<D, relativistic>* states, SpaceTime<D> const& basis,
         Predictor<D>* traces, int mortars, amr::RotationProfile<3> const* rotation, int levels,
@@ -118,6 +124,7 @@ struct Device {
 #ifndef __CUDACC__
 // Successful device evaluations on this host thread, including individual RK stages.
 std::size_t completedBatches() noexcept;
+std::size_t completedMortars() noexcept;
 
 template <int D>
 SpaceTime<D> const& spaceTime() {
@@ -240,7 +247,13 @@ template <int D, bool relativistic>
 class Batch {
     using State = Modes<D, relativistic>;
     std::vector<int> offset_;
-    std::vector<amr::Cell> mortars_;
+    std::vector<amr::Cell> boundary_;
+    struct Prefix {
+        int cells = 0, faces = 0, boundary = 0, rows = 0;
+    };
+    std::array<Prefix, 15> prefix_{};
+    Window step_{};
+    int boundaryCount_ = 0;
     std::unique_ptr<State[]> packed_;
     std::unique_ptr<Device<D, relativistic>> device_;
     // packed_ doubles as an exact mirror of input_ after a successful
@@ -258,9 +271,11 @@ public:
     Batch(auto const& layout, auto const& interfaces, int start, int width,
         Options::Grid::Omega omega, bool hllc, auto const& stepSize,
         double uniformSpacing = 0, TransverseShocks<D> const* shocks = nullptr,
-        std::span<typename amr::ExchangePlanD<D>::Halo const> aderHalos = {}) {
+        std::span<typename amr::ExchangePlanD<D>::Halo const> aderHalos = {}, bool subcycle = false) {
         std::size_t count = 0;
         for (auto const& patch : layout) {
+            if (subcycle && (patch.level < start || patch.level >= int(prefix_.size())))
+                throw std::invalid_argument("CUDA subcycling requires all occupied AMR levels");
             if (patch.level >= start) {
                 count += patch.box.volume();
             }
@@ -277,13 +292,24 @@ public:
             options.dualEnergy.pressureSwitch, {omega.x, omega.y, omega.z}, omega.rotating(), hllc};
         std::vector<Cell<D>> cells(count);
         offset_.resize(layout.size(), -1);
-        int next = 0;
+        // Fine levels occupy a contiguous prefix. The suffix stays on the
+        // device while a fine step reads the waiting parent's predictor.
+        std::array<int, 15> next{};
+        auto const slot = [&](int l) { return subcycle ? l : 0; };
+        for (auto const &patch : layout) {
+            if (patch.level >= start)
+                prefix_[slot(patch.level)].cells += int(patch.box.volume());
+        }
+        for (int l = 13; l >= 0; --l) {
+            next[l] = prefix_[l + 1].cells;
+            prefix_[l].cells += next[l];
+        }
         for (std::size_t p = 0; p < layout.size(); ++p) {
             auto const& [level, box] = layout[p];
             if (level < start) {
                 continue;
             }
-            offset_[p] = next;
+            offset_[p] = next[slot(level)];
             double const h = uniformSpacing ? uniformSpacing : 1.0 / (width << level);
             dt_ = stepSize(level);
             double const scale = 2 * dt_ / h;
@@ -305,52 +331,133 @@ public:
                 cell.scale = scale;
                 cell.h = h;
                 if constexpr (D == 3) {
-                    cell.rotationSlot = start < 0 ? 0 : level - start;
+                    cell.rotationSlot = slot(level);
                     for (int d = 0; d < 3; ++d)
                         cell.center[d] = (x[d] + 0.5) * h - 0.5;
                 }
             });
-            next += int(box.volume());
+            next[slot(level)] += int(box.volume());
         }
-        for (auto const& face : interfaces) {
-            if (face.half < 0 && offset_[face.left.patch] >= 0) {
-                int const l = offset_[face.left.patch] + face.left.index;
-                int const r = offset_[face.right.patch] + face.right.index;
+        for (auto const &face : interfaces) {
+            if (offset_[face.left.patch] < 0 || offset_[face.right.patch] < 0)
+                continue;
+            int const l = offset_[face.left.patch] + face.left.index;
+            int const r = offset_[face.right.patch] + face.right.index;
+            if (face.half < 0) {
                 cells[l].high[face.axis] = r;
                 cells[r].low[face.axis] = l;
+            } else {
+                int const left = layout[face.left.patch].level;
+                int const right = layout[face.right.patch].level;
+                ++prefix_[slot(std::max(left, right))].faces;
+                if (subcycle) {
+                    // RK predicts each donor. ADER exports only the parent
+                    // polynomials still needed by the host limiter.
+                    if (aderHalos.empty() || left < right) cells[l].mortar = -1;
+                    if (aderHalos.empty() || right < left) cells[r].mortar = -1;
+                }
             }
         }
-        if (!aderHalos.empty()) {
+        if (subcycle && !aderHalos.empty()) {
             // The entropy stencil can also request a waiting coarse cell
             // across a fine edge or corner, without sharing a face.
             for (std::size_t p = 0; p < layout.size(); ++p) {
-                for (auto const& g : aderHalos[p].corners) {
+                for (auto const &g : aderHalos[p].corners) {
                     auto const [q, i] = g.donors[0];
-                    if (offset_[q] >= 0 && layout[q].level < layout[p].level) {
+                    if (offset_[q] >= 0 && layout[q].level < layout[p].level)
                         cells[offset_[q] + i].mortar = -1;
-                    }
-                }
-            }
-            // Export each needed polynomial once even at mortar intersections.
-            for (int p = 0; p < int(layout.size()); ++p) {
-                if (offset_[p] < 0) continue;
-                for (int i = 0; i < layout[p].box.volume(); ++i) {
-                    auto& c = cells[offset_[p] + i];
-                    for (int d = 0; d < D; ++d) {
-                        if (c.mortar || c.low[d] < 0 || c.high[d] < 0) {
-                            mortars_.push_back({p, i});
-                            c.mortar = int(mortars_.size());
-                            break;
-                        }
-                    }
                 }
             }
         }
+        if (subcycle) {
+            for (int l = 14; l >= 0; --l) {
+                for (int p = 0; p < int(layout.size()); ++p) {
+                    if (layout[p].level != l || offset_[p] < 0) continue;
+                    for (int i = 0; i < layout[p].box.volume(); ++i) {
+                        auto &c = cells[offset_[p] + i];
+                        if (c.mortar) {
+                            boundary_.push_back({p, i});
+                            c.mortar = int(boundary_.size());
+                        }
+                    }
+                }
+                prefix_[l].boundary = int(boundary_.size());
+            }
+        }
         device_ = Device<D, relativistic>::create(basis<D>(), cells.data(), int(count), params);
+        for (int l = 13; l >= 0; --l)
+            prefix_[l].faces += prefix_[l + 1].faces;
+        if (prefix_[0].faces) {
+            std::vector<Mortar> faces(prefix_[0].faces);
+            next.fill(0);
+            for (int l = 0; l < 14; ++l)
+                next[l] = prefix_[l + 1].faces;
+            for (auto const &face : interfaces) {
+                if (face.half < 0 || offset_[face.left.patch] < 0 || offset_[face.right.patch] < 0)
+                    continue;
+                int const l = offset_[face.left.patch] + face.left.index;
+                int const r = offset_[face.right.patch] + face.right.index;
+                int const left = layout[face.left.patch].level;
+                int const right = layout[face.right.patch].level;
+                bool const coarseLeft = left < right;
+                faces[next[slot(std::max(left, right))]++] = {
+                    coarseLeft ? r : l, coarseLeft ? l : r, -1, -1,
+                    static_cast<unsigned char>(face.axis), static_cast<unsigned char>(face.half),
+                    static_cast<unsigned char>(coarseLeft)};
+            }
+            // Use the already uploaded topology as scratch for row heads.
+            // Build in reverse interface order for deterministic accumulation.
+            std::vector<MortarRow> rows;
+            for (auto &c : cells) c.mortar = -1;
+            for (int j = int(faces.size()) - 1; j >= 0; --j) {
+                auto &m = faces[j];
+                m.nextFine = cells[m.fine].mortar;
+                m.nextCoarse = cells[m.coarse].mortar;
+                cells[m.fine].mortar = cells[m.coarse].mortar = j;
+            }
+            for (int i = 0; i < int(count); ++i)
+                if (cells[i].mortar >= 0)
+                    rows.push_back({i, cells[i].mortar});
+            // An active fine cell can touch a waiting parent one level down.
+            // No row below that level participates in the current tick.
+            if (subcycle) {
+                for (int l = 0; l < int(prefix_.size()); ++l) {
+                    auto const end = prefix_[std::max(l - 1, 0)].cells;
+                    prefix_[l].rows = int(std::lower_bound(rows.begin(), rows.end(), end,
+                        [](MortarRow row, int cell) { return row.cell < cell; }) - rows.begin());
+                }
+            }
+            device_->configureMortars(mortarBasis<D>(), faces.data(), int(faces.size()),
+                rows.data(), int(rows.size()));
+        }
+        step_ = {int(count), int(count), prefix_[0].faces, -1, prefix_[0].rows};
         packed_ = std::make_unique_for_overwrite<State[]>(count);
     }
 
     explicit operator bool() const { return bool(device_); }
+
+    void select(int start, int finish) {
+        if (start < 0 || finish < 0 || start >= int(prefix_.size()) || finish >= int(prefix_.size()))
+            throw std::out_of_range("Invalid CUDA AMR tick");
+        auto const &active = prefix_[start];
+        step_ = {active.cells, prefix_[finish].cells, active.faces, start, active.rows};
+        boundaryCount_ = active.boundary;
+        mirror_ = false;
+        device_->select(step_);
+    }
+
+    // Capture the unlimited RK input before the host limiter changes it.
+    // K0 and K1 are recorded directly by the device lift.
+    void saveBoundary(auto const &grids) {
+        for (int j = 0; j < boundaryCount_; ++j) {
+            auto const [p, i] = boundary_[j];
+            auto const &fields = grids[p].state();
+            for (int f = 0; f < State::fields; ++f)
+                for (int m = 0; m < Basis<D>::modes; ++m)
+                    packed_[j].value[f][m] = fields[f][m][i];
+        }
+        device_->saveBoundary(packed_.get(), boundaryCount_);
+    }
 
     void setRate(Options::Grid::Omega omega) {
         if constexpr (D == 3)
@@ -398,7 +505,7 @@ public:
         std::size_t literals = 0;
         int n = 0;
         for (std::size_t p = 0; p < grids.size(); ++p) {
-            if (offset_[p] < 0) {
+            if (offset_[p] < 0 || offset_[p] >= step_.active) {
                 continue;
             }
             auto& grid = grids[p];
@@ -470,15 +577,16 @@ public:
             throw std::logic_error("Invalid CUDA SSPRK3 stage sequence");
         nextStage_ = -1;
         pack(grids, true, stage);
-        device_->apply(packed_.get(), rotation.data(), int(rotation.size()), stage);
+        if (!device_->apply(packed_.get(), rotation.data(), int(rotation.size()), stage))
+            throw std::logic_error("Unexpected prediction in synchronized CUDA batch");
         mirror_ = true;
         unpack(grids, state);
         nextStage_ = stage == 2 ? -1 : stage + 1;
     }
 
-    void unpack(auto& grids, auto const& stage) {
+    void unpack(auto& grids, auto const& stage, bool finishing = false) {
         for (std::size_t p = 0; p < grids.size(); ++p) {
-            if (offset_[p] < 0) {
+            if (offset_[p] < 0 || offset_[p] >= (finishing ? step_.finishing : step_.active)) {
                 continue;
             }
             auto& fields = stage(grids[p]);
@@ -496,27 +604,30 @@ public:
     void derivative(auto& grids, auto const& stage, bool alreadyLimited = false,
         std::span<amr::RkRotation const> rotation = {}, int stageIndex = 0) {
         pack(grids, alreadyLimited);
-        device_->apply(packed_.get(), rotation.data(), int(rotation.size()), stageIndex);
-        unpack(grids, stage);
+        if (!device_->apply(packed_.get(), rotation.data(), int(rotation.size()), stageIndex)) {
+            using Grid = std::remove_reference_t<decltype(grids[0])>;
+            throw typename Grid::InvalidMean();
+        }
+        unpack(grids, stage, stageIndex == 2);
     }
 
     void predict(auto& grids, auto const& update, auto const& polynomial,
         std::span<amr::RotationProfile<3> const> rotation = {},
         bool exportMomentum = true) requires(!relativistic) {
         pack(grids, true);
-        auto traces = std::make_unique_for_overwrite<Predictor<D>[]>(mortars_.size());
+        auto traces = std::make_unique_for_overwrite<Predictor<D>[]>(boundaryCount_);
         std::unique_ptr<double[]> momentum;
         if (exportMomentum)
-            momentum = std::make_unique_for_overwrite<double[]>(count_ * D);
-        device_->predict(packed_.get(), spaceTime<D>(), traces.get(), int(mortars_.size()),
+            momentum = std::make_unique_for_overwrite<double[]>(step_.active * std::size_t(D));
+        device_->predict(packed_.get(), spaceTime<D>(), traces.get(), boundaryCount_,
             rotation.data(), int(rotation.size()), momentum.get());
         mirror_ = true;
-        unpack(grids, update);
+        unpack(grids, update, true);
         // Stationary drift correction consumes only these D space-time
-        // means. Export full polynomials only at coarse/fine boundaries.
+        // means. Only the subcycled limiter needs parent polynomials.
         if (momentum) {
             for (std::size_t p = 0; p < grids.size(); ++p) {
-                if (offset_[p] < 0)
+                if (offset_[p] < 0 || offset_[p] >= step_.active)
                     continue;
                 auto &q = polynomial(grids[p]);
                 for (int d = 0; d < D; ++d)
@@ -524,8 +635,8 @@ public:
                         q[d][0][i] = momentum[(offset_[p] + i) * D + d];
             }
         }
-        for (std::size_t j = 0; j < mortars_.size(); ++j) {
-            auto const [p, i] = mortars_[j];
+        for (int j = 0; j < boundaryCount_; ++j) {
+            auto const [p, i] = boundary_[j];
             auto& q = polynomial(grids[p]);
             for (int f = 0; f < State::fields; ++f) {
                 for (int m = 0; m < SpaceTime<D>::modes; ++m) {
