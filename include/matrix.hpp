@@ -897,6 +897,17 @@ void matrixQRDecomposition(
             if (y == T(0)) {
                 continue;
             }
+            if constexpr (std::is_integral_v<T>) {
+                if (x != 0) {
+                    throw std::domain_error("QR rotation requires fractional entries");
+                }
+                // An exchange is exactly orthogonal even for unsigned entries.
+                for (int k = 0; k < extent; ++k) {
+                    std::swap(R(i, k), R(j, k));
+                    std::swap(Q(i, k), Q(j, k));
+                }
+                continue;
+            }
             SquareMatrix<T, extent> G = SquareMatrix<T, extent>::identity();
             T const norm = std::hypot(x, y);
             T const c = x / norm, s = -y / norm;

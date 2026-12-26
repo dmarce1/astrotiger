@@ -239,7 +239,8 @@ void run(Options const& options) {
         if ((name == "sod" || name == "sod_3d") && request.width % 4) {
             throw std::invalid_argument("Sod requires grid.cellsPerAxis divisible by four");
         }
-        bool const grayDG = p.solve == runGaussianM2 || p.solve == runRadiationM2 ||
+        bool const grayDG = (p.solve == runRadiationM1 && options.radiation.grouped()) ||
+            p.solve == runGaussianM2 || p.solve == runRadiationM2 ||
             p.solve == runGaussianM3 || p.solve == runRadiationM3;
         if (campaign && (request.order != 1 || request.width < 4 ||
                 (periodic && request.width > 128))) {

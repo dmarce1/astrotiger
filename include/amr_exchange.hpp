@@ -23,7 +23,8 @@ struct Cell {
 template <size_t D = 2>
 constexpr auto parent(std::array<int, D> x) {
     for (int& i : x) {
-        i /= 2;
+        // An odd negative ghost belongs to the lower parent.
+        i >>= 1;
     }
     return x;
 }
@@ -100,9 +101,7 @@ struct ExchangePlanD {
       , index(std::move(lookup)) {
         for (int p = 0; p < int(layout.size()); ++p) {
             auto const& [level, box] = layout[p];
-            if (box.volume() > std::numeric_limits<int>::max()) {
-                throw std::overflow_error("AMR patch exceeds cell index range");
-            }
+            layout_detail::checkPatchSize(box);
             int const n = width << level;
             auto const ghost = [&](Point point) {
                 Point x = point;

@@ -540,7 +540,7 @@ An unsuffixed benchmark name selects M1.
 ```
 
 The `radiation_m*` cases perform periodic radiation transport and local
-implicit exchange with moving material. The M1 case uses backward Euler.
+implicit exchange with moving material. The gray M1 case uses backward Euler.
 M2 and M3 use the same DG and IMEX orders as the scattering pulse, with
 backward Euler at order 1. All three hold density fixed and omit hydrodynamic fluxes.
 A 25% cosine perturbation in radiation energy
@@ -557,6 +557,83 @@ opacities, optical depths and the physical ratios **β** = **v**/c and
 `Eg + R E` and `ρv + R H/c`. In a moving medium the reduced diffusion time
 scale grows by R. Compare against full c when the diffusion and advection
 times compete. The standalone convergence and diffusion benchmarks use full c.
+
+#### Frequency groups
+
+Use `radiation_m1`, `radiation_m2` or `radiation_m3` with the same group
+options. For example, this run has three bands, from zero to 2, 2 to 5,
+and 5 to infinity in units of `hν/(k_B T_ref)`.
+
+```sh
+./build/astrotiger --run.problem=radiation_m3 --grid.order=3 \
+  --radiation.groupEdges=2,5 --radiation.absorption=1,10,40 \
+  --radiation.scattering=30,3,0 --radiation.clightRsla=3
+```
+
+- `radiation.groupEdges` lists strictly increasing, positive internal edges.
+  The code converts them once using the initial gas temperature
+  `T_ref = (10⁻⁴/a_R)^(1/4)`. The frequencies stay fixed as the gas evolves.
+  Each band starts with its Planck fraction of the same cosine profile.
+- `radiation.absorption` and `radiation.scattering` are nonnegative inverse
+  code lengths. Supply a single value for all groups or one value per group
+  in order of increasing frequency. Defaults are 10 and 30, respectively.
+  The extinction of group g is `χ_g = κ_g + σ_g`.
+- Any group option selects the grouped solver. To run its one-band limit,
+  supply just `--radiation.absorption=10`. Omitting all three options keeps
+  the original gray solver and CSV format. Other problem drivers reject
+  these options. The same keys work in the INI file.
+- All three grouped models accept `grid.order` from 1 through 4. The CSV
+  retains summed moments and the single gas state, then appends `E_g0`,
+  `F_g0`, `Pxx_g0` (also `Qxxx_g0` for M3), and so on. As in the gray
+  driver, F denotes the longitudinal flux divided by c. For M1 the total
+  pressure is the sum of the individual closures.
+
+[MultigroupDG](include/multigroup_dg.hpp) transports and limits each band
+separately with its own optical depth and the existing angular closure.
+This extends the groupwise M1 treatment of
+[Vaytet et al.](https://arxiv.org/abs/1101.4955) to the existing M2 and M3
+gray angular laws within each band. All grids share the CFL limit, IMEX
+stages and step acceptance. At order one, transport precedes backward Euler.
+
+At each node [MultigroupExchange](include/multigroup.hpp) solves for one
+material velocity and temperature. Its API takes upper edges in `hν/k_B`
+with the last equal to positive infinity. All ranks have the same first
+four entries `(E, Hx, Hy, Hz)`. In a closed system the conserved totals are
+`Eg + R Σ E_g` and `ρv + (R/c) Σ H_g`. The implicit solve eliminates gas
+momentum by conservation. At each angular iteration the group energy is
+affine in the blackbody energy of that band. The remaining scalar heat
+equation uses a bracketed Newton iteration and costs O(G) per evaluation
+for G groups. In the special case of isotropic radiation and gas at rest,
+
+```text
+x = hν/(k_B T)
+B_g(T) = a_R T⁴ (15/π⁴) ∫[x_lo,x_hi] x³/(exp(x)−1) dx
+k_g = (c/R) Δt κ_g
+E_g' = (E_g + k_g B_g(T'))/(1 + k_g)
+e' + R Σ E_g' = e + R Σ E_g
+```
+
+The [Planck integral](src/planck.cpp) uses direct quadrature for narrow
+bands and exponential tails for wider intervals, following
+[Lewis & McClarren, §§5.1 and 5.3](https://arxiv.org/abs/2503.08892).
+For constant per-band absorption the moving thermal source includes
+the first-order frequency-edge term from
+[He, Wibking & Krumholz, equations 13–14](https://arxiv.org/pdf/2407.18304#page=4).
+Writing `D_g = 4 B_g − T dB_g/dT`, the correction inside the H source
+is `−κ_g D_g β/3`. The corresponding Q correction is
+`−κ_g D_g (δij βk + δik βj + δjk βi)/15`. These terms sum to zero for
+uniform absorption. The expansion assumes low velocities
+and `|β| hν/(k_B T) ≪ 1` at significant edges. Very distant Wien-tail
+bands can violate realizability outside that regime. Scattering uses
+the gray operator within each band and omits Doppler redistribution
+between bands and Compton frequency shifts.
+
+Run `python3 benchmark/multigroup.py ./build/astrotiger` for the
+[profile checks](benchmark/multigroup.py). These compare single-band and
+gray solutions, evaluate the M1 backward Euler residual, and check CSV
+sums, conservation, transparent transport and the absorbing band response.
+
+#### Streaming and Marshak waves
 
 The streaming front evolves the original slab with the M1 closure and
 no source terms. Inside `1/4 < x < 3/4`, `E = aR (5000 K)^4` and
