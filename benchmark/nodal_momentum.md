@@ -89,14 +89,14 @@ The local checks included a near-capacity impulse, unequal quadrature weights, a
 
 ## Reproduction and related work
 
-The standalone benchmark uses AstroTiger headers from `21360a7`. I built it with GCC 13 on Sagan and checked the executable SHA-256 on MrCharlie before running the 36 cases there. Each trajectory used a single CPU. The final argument `momentum` enables the correction. Omitting it preserves the previous driver behavior.
+The standalone benchmark uses AstroTiger headers from `21360a7`. I built it with GCC 13 on Sagan and checked the executable SHA-256 on MrCharlie before running the 36 cases there. Each trajectory used a single CPU. With the current driver, `momentum original` selects linear momentum alone and `unprojected original` reproduces the control.
 
 ```sh
 g++-13 -std=c++23 -O3 -DNDEBUG -march=x86-64-v3 -ffp-contract=off \
     -Iinclude benchmark/nodal_star_3d.cpp -lfftw3 -o star3d
-./star3d LLF 16 boost wb 1 0.48 positive momentum
-./star3d HLLC 16 boost wb 1 0.48 positive momentum
-./star3d LLF 16 boost wb 1 0.48 positive unprojected
+./star3d LLF 16 boost wb 1 0.48 positive momentum original
+./star3d HLLC 16 boost wb 1 0.48 positive momentum original
+./star3d LLF 16 boost wb 1 0.48 positive unprojected original
 ```
 
 [Mullen, Hanawa and Gammie, §3.2, equations 69–71](https://arxiv.org/pdf/2012.01340#page=11) remove net force from Poisson residuals with a uniform acceleration. [Käppeli’s review](https://pmc.ncbi.nlm.nih.gov/articles/PMC9581881/) discusses the gravitational stress formulation and hydrostatic balance. Here the correction targets the measured defect of the complete limited update and is weighted by local thermal capacity. I found no close precedent combining this particular impulse bound, the nodal limiter and an isolated stellar vacuum surface.
