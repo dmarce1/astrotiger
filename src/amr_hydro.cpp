@@ -1131,11 +1131,8 @@ void HydroImpl<I, D, Model>::attempt(
                 });
                 exchangeTraces(start, !local ? Trace::state : s == 0 ? Trace::rkStart :
                         s == 1 ? Trace::rkFirst : Trace::rkSecond);
-                checkedPhase([&] { limit(s, stage, s != 0); });
-                // Stage zero still needs a second exchange when limiting changes
-                // the state; the snapshot remains the unlimited prediction base.
-                exchangeTraces(start, Trace::state);
                 checkedPhase([&] {
+                    limit(s, stage, s != 0);
 #ifdef ASTROTIGER_CUDA
                     if (batch && *batch) {
                         if constexpr (supportsBatch) {
@@ -1153,6 +1150,13 @@ void HydroImpl<I, D, Model>::attempt(
                             }
                         });
                     }
+                });
+                // stageDerivative can further rescale higher modes to make
+                // SRHD quadrature states admissible. Send those final traces
+                // before either owner evaluates the common Riemann problem.
+                // The original RK snapshot still anchors the coarse predictor.
+                exchangeTraces(start, Trace::state);
+                checkedPhase([&] {
                     faces_.forFaces(layout_, exchange_.interfaces, [&](Interface const &face, size_t mixed) {
 #ifdef ASTROTIGER_CUDA
                         if (batch && *batch && face.half < 0) {
