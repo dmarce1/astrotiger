@@ -7,6 +7,7 @@
 
 #include "gray_boundary.hpp"
 #include "gray_closure.hpp"
+#include "gray_simd.hpp"
 #include "m3_closure.hpp"
 
 namespace radiation {
@@ -100,30 +101,11 @@ namespace {
         double fourth, objective;
 
         bool evaluate(Slab const& a, Slab const& target) {
-            Slab moments{};
-            gram = {};
-            fourth = 0;
-            for (int i = n / 2; i < n; ++i) {
-                double const x = Rule::nodes[i], x2 = x * x;
-                double const even = a[0] + x2 * a[2], odd = x * (a[1] + x2 * a[3]);
-                if (!(even > std::abs(odd))) {
-                    return false;
-                }
-                auto const pair = massPair(even, odd, 0.5 * Rule::weights[i]);
-                moments[0] += pair.even;
-                moments[1] += x * pair.odd;
-                moments[2] += x2 * pair.even;
-                moments[3] += x2 * (x * pair.odd);
-                fourth += x2 * x2 * pair.even;
-                double const h = x * pair.hOdd;
-                gram[0] += pair.hEven;
-                gram[1] += h;
-                gram[2] += x2 * pair.hEven;
-                gram[3] += x2 * h;
-                gram[4] += x2 * x2 * pair.hEven;
-                gram[5] += x2 * x2 * h;
-                gram[6] += x2 * x2 * x2 * pair.hEven;
+            std::array<double, 5> moments;
+            if (!angular::slab<Rule>(a, moments, gram)) {
+                return false;
             }
+            fourth = moments[4];
             objective = 0;
             for (int i = 0; i < 4; ++i) {
                 residual[i] = moments[i] - target[i];

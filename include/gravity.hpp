@@ -39,7 +39,7 @@ struct Options {
     // James give a self-adjoint density-to-potential map.
     // Check tolerance only after this many V-cycles per Poisson solve.
     int symmetricCycles = 0;
-    bool simdSmoother = true;    // Fourth-order fine grid, when a whole pack fits.
+    bool simdSmoother = true;    // Second- and fourth-order grids, when a whole pack fits.
     int hermiteDegree = 0;       // 1..3 solve differentiated equations, zero disables.
 };
 

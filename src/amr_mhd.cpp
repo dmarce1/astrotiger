@@ -3,12 +3,14 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <experimental/simd>
 #include <limits>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
 
 #include "amr_mhd.hpp"
+#include "amr_simd.hpp"
 #include "amr_transfer.hpp"
 #include "dg/dg_transforms.hpp"
 #include "runge_kutta.hpp"
@@ -60,14 +62,6 @@ namespace {
                 dg_detail::sweep<child[0]>(lines, s, x, x);
         }
         return modes;
-    }
-
-    template <int D>
-    MHDState<double, D> node(auto const &values, int q) {
-        MHDState<double, D> u;
-        for (int f = 0; f < u.fieldCount(); ++f)
-            u[f] = values[f][q];
-        return u;
     }
 
     int faceBit(int axis, int d, int half) {
@@ -604,20 +598,21 @@ void MHD<D, N>::volume(Cell c, bool edgeOnly) {
         if (edgeOnly) {
             // An idle neighbor contributes only the physical induction
             // flux at shared edges. Avoid its fluid residual and EOS.
-            for (int q = 0; q < ipow(Q, D); ++q) {
-                if (!(values[3][q] > 0))
+            cell_simd::forEachPack<double, ipow(Q, D)>([&]<typename V>(size_t q) {
+                auto const load = [&](int f) { return cell_simd::load<V>(&values[f][q]); };
+                auto const rho = load(3);
+                if (!std::experimental::all_of(rho > 0))
                     throw BadState{};
-                double const invRho = 1 / values[3][q];
+                V const invRho = 1 / rho;
                 for (int j = i + 1; j < D; ++j)
-                    flux[5 + j][q] = values[5 + j][q] * (values[i][q] * invRho) -
-                        values[j][q] * (values[5 + i][q] * invRho);
-            }
+                    cell_simd::store(&flux[5 + j][q],
+                        load(5 + j) * (load(i) * invRho) - load(j) * (load(5 + i) * invRho));
+            });
         } else {
-            for (int q = 0; q < ipow(Q, D); ++q) {
-                auto const f = node<D>(values, q).flux(i, ch_);
-                for (int n = 0; n < F; ++n)
-                    flux[n][q] = f[n];
-            }
+            cell_simd::forEachPack<double, ipow(Q, D)>([&]<typename V>(size_t q) {
+                auto const u = simd_detail::loadNode<Node<V>>(values, q);
+                simd_detail::storeNode(flux, q, u.flux(i, ch_));
+            });
             for (int f = 0; f < F; ++f)
                 if (!staggered(f)) {
                     auto const v = dgAnalyzeDerivative<double, D, N, lobatto>(i, flux[f]);
@@ -689,22 +684,24 @@ void MHD<D, N>::interface(
     auto const l = trace(f.left, i, 1, delta > 0 ? f.half : -1);
     auto const r = trace(f.right, i, -1, delta < 0 ? f.half : -1);
     Face flux;
-    for (int q = 0; q < ipow(Q, D - 1); ++q) {
-        State left = node<D>(l, q), right = node<D>(r, q);
+    simd_detail::faceFlux<Node>(flux, l, r, [&](auto const &left, auto right, size_t) {
         // A half-face endpoint can lie between two coarse flux nodes.
         if (!left.sanityCheck() || !right.sanityCheck())
             throw BadState{};
         if (ct_) {
             // Check independent traces before enforcing bitwise equality in
             // the Riemann solve, including intermediate fine stages.
-            assert(std::abs(left[5 + i] - right[5 + i]) <=
-                1.e-10 * std::max(1., std::abs(left[5 + i])));
+#ifndef NDEBUG
+            using std::abs;
+            using std::max;
+            using V = typename decltype(right)::value_type;
+            assert(std::experimental::all_of(abs(left[5 + i] - right[5 + i]) <=
+                1.e-10 * max(V(1), abs(left[5 + i]))));
+#endif
             right[5 + i] = left[5 + i];
         }
-        auto const value = solveRiemannProblem(left, right, i, ch_);
-        for (int n = 0; n < F; ++n)
-            flux[n][q] = value[n];
-    }
+        return solveRiemannProblem(left, right, i, ch_);
+    });
 
     // The same mortar solve supplies both conservative lifts.
     if (leftActive || rightActive)
@@ -795,13 +792,14 @@ void MHD<D, N>::visitFluxNodes(int active, Visit const &visit) const {
 
 template <int D, int N>
 void MHD<D, N>::checkNodes(int active) {
-    auto const checkPhysical = [](Cell, auto const &values) {
-        for (int q = 0; q < int(values[0].size()); ++q)
-            if (!node<D>(values, q).sanityCheck())
+    auto const checkPhysical = []<size_t count>(Cell, Values<count> const &values) {
+        cell_simd::forEachPack<double, count>([&]<typename V>(size_t q) {
+            if (!simd_detail::loadNode<Node<V>>(values, q).sanityCheck())
                 throw BadState{};
+        });
     };
     bool limited = false;
-    visitFluxNodes(active, [&](Cell cell, auto const &values) {
+    visitFluxNodes(active, [&]<size_t count>(Cell cell, Values<count> const &values) {
         auto &fields = u_[cell.patch];
         State mean;
         for (int f = 0; f < F; ++f)
@@ -809,23 +807,36 @@ void MHD<D, N>::checkNodes(int active) {
         if (!mean.sanityCheck())
             throw BadState{};
         double theta = 1;
-        for (int q = 0; q < int(values[0].size()); ++q) {
-            auto const trial = node<D>(values, q);
-            if (trial.interior(mean))
-                continue;
-            // Rescaling the magnetic curl cell by cell would break its trace.
-            State anchor = mean;
+        bool safe = true;
+        cell_simd::forEachPack<double, count>([&]<typename V>(size_t q) {
+            if (!safe)
+                return;
+            auto const trial = simd_detail::loadNode<Node<V>>(values, q);
+            Node<V> anchor;
+            for (int f = 0; f < F; ++f)
+                anchor[f] = mean[f];
+            auto const good = trial.interior(anchor);
+            if (std::experimental::all_of(good))
+                return;
+            // A cold CT cell can support its mean field but not the local
+            // magnetic energy. Only troubled nodes need a modified anchor.
             if (ct_)
                 for (int d = 0; d < D; ++d)
-                    anchor[5 + d] = trial[5 + d];
+                    std::experimental::where(!good, anchor[5 + d]) = trial[5 + d];
             if (!anchor.sanityCheck()) {
-                // A resolved cold cell can have more local magnetic
-                // energy than the mean total energy can support. Scaling
-                // toward that anchor is unsafe even at another node.
-                checkPhysical(cell, values);
+                safe = false;
                 return;
             }
-            theta = std::min(theta, findPositivityPreservingTheta(anchor, trial));
+            auto const scale = findPositivityPreservingTheta(anchor, trial);
+            if constexpr (std::experimental::is_simd_v<V>)
+                theta = std::min(theta, hmin(scale));
+            else
+                theta = std::min(theta, scale);
+        });
+        if (!safe) {
+            // Rescaling toward an unsafe anchor is invalid even at another node.
+            checkPhysical(cell, values);
+            return;
         }
         if (theta < 1) {
             limited = true;
@@ -847,15 +858,20 @@ double MHD<D, N>::timeStep() {
     double dx = 1;
     for (int p = 0; p < int(size()); ++p)
         dx = std::min(dx, h(p));
-    visitFluxNodes(-1, [&](Cell, auto const &values) {
-        for (int q = 0; q < int(values[0].size()); ++q) {
-            auto const u = node<D>(values, q);
-            double const pressure = u.getPressure();
+    visitFluxNodes(-1, [&]<size_t count>(Cell, Values<count> const &values) {
+        cell_simd::forEachPack<double, count>([&]<typename V>(size_t q) {
+            using std::max;
+            auto const u = simd_detail::loadNode<Node<V>>(values, q);
+            auto const pressure = u.getPressure();
             for (int d = 0; d < D; ++d) {
                 auto const waves = u.eigenvalues(d, pressure);
-                speed[d] = std::max({speed[d], waves.upper(), -waves.lower()});
+                auto const bound = max(waves.upper(), -waves.lower());
+                if constexpr (std::experimental::is_simd_v<V>)
+                    speed[d] = max(speed[d], hmax(bound));
+                else
+                    speed[d] = max(speed[d], bound);
             }
-        }
+        });
     });
     ch_ = ct_ ? 0 : std::ranges::max(speed);
     double rate = State::kDamping * ch_;
@@ -883,7 +899,7 @@ void MHD<D, N>::limit(int active) {
                     Cell const t = plan_.locate(layout_, level, y);
                     State avg;
                     if (region(t.patch).level > level)
-                        return node<D>(sample(level, y).u, 0);
+                        return simd_detail::loadNode<State>(sample(level, y).u, 0);
                     for (int f = 0; f < F; ++f)
                         avg[f] = u_[t.patch][f][0][t.index];
                     return avg;
@@ -952,19 +968,11 @@ void MHD<D, N>::update(int first, int last, double step, double weight) {
         double const dt = first < 0 ? step : std::ldexp(step, first - l);
         for (int f = 0; f < F; ++f)
             if (!staggered(f))
-                for (int m = 0; m < M; ++m) {
-                    auto &v = u_[p][f][m];
-                    auto const &base = saved_[p][f][m];
-                    v = base + weight * ((v - base) + dt * rhs_[p][f][m]);
-                }
+                for (int m = 0; m < M; ++m)
+                    simd_detail::update(u_[p][f][m], saved_[p][f][m], rhs_[p][f][m], dt, weight);
         if (ct_)
-            for (int c = 0; c < region(p).box.volume(); ++c) {
-                auto &a = a_[p][c];
-                for (size_t m = 0; m < a.size(); ++m) {
-                    double const base = savedA_[p][c][m];
-                    a[m] = base + weight * ((a[m] - base) + dt * emf_[p][c][m]);
-                }
-            }
+            for (int c = 0; c < region(p).box.volume(); ++c)
+                simd_detail::update(a_[p][c], savedA_[p][c], emf_[p][c], dt, weight);
     }
 }
 

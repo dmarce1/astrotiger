@@ -47,6 +47,7 @@ public:
     void fill(Mesh &mesh, std::array<int, 3> derivative, double length) const;
 
 private:
+    static MultipoleMoments gridMoments(int n, std::span<double const> source, int degree);
     int width_, degree_;
     bool outside_ = false;
     std::vector<std::array<double, 2>> moments_;

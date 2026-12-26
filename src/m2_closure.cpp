@@ -3,12 +3,13 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
-#include <numbers>
+#include <experimental/simd>
 #include <numeric>
 #include <stdexcept>
 
 #include "dg/dg_matrices.hpp"
 #include "gray_boundary.hpp"
+#include "gray_simd.hpp"
 #include "m2_closure.hpp"
 
 namespace radiation {
@@ -28,69 +29,34 @@ namespace {
         return std::inner_product(a.begin(), a.end(), b.begin(), 0.0);
     }
 
-    struct Pair {
-        double even, odd, hEven, hOdd;
-    };
-
-    // The two masses are w/(a +/- b)^4. Factor their difference
-    // to retain tiny fluxes, then form the derivative weights
-    // 4 w/(a +/- b)^5 using the same reciprocal.
-    Pair massPair(double const a, double const b, double const weight) {
-        double const inverse = 1 / ((a + b) * (a - b));
-        double const factor = 2 * weight * sqr(sqr(inverse));
-        double const sum = a * a + b * b, cross = 2 * a * b;
-        double const even = factor * (sum * sum + cross * cross);
-        double const odd = -2 * factor * sum * cross;
-        return Pair{
-            even, odd, 4 * inverse * (a * even - b * odd), 4 * inverse * (a * odd - b * even)};
-    }
-
-    auto const ring = [] {
-        std::array<std::array<double, 2>, 2 * n> result;
-        for (int j = 0; j < 2 * n; ++j) {
-            double const phi = (j + 0.5) * std::numbers::pi / n;
-            result[j] = {std::cos(phi), std::sin(phi)};
-        }
-        return result;
-    }();
-
-    // Pair n and -n and group the even basis entries before the three odd
-    // ones. Store only the latitude and azimuth rules, never the product.
-    bool integrate(M2 const& alpha, auto const& accumulate) {
-        for (int i = n / 2; i < n; ++i) {
-            double const z = Rule::nodes[i];
-            double const r = std::sqrt(1 - z * z);
-            double const weight = Rule::weights[i] / (4 * n);
-            for (auto const& [cosine, sine] : ring) {
-                double const x = r * cosine, y = r * sine;
-                M2 const m{1, x * x, x * y, x * z, y * y, y * z, x, y, z};
-                double const a = std::inner_product(m.begin(), m.begin() + 6, alpha.begin(), 0.0);
-                double const b = x * alpha[6] + y * alpha[7] + z * alpha[8];
-                if (!(a > std::abs(b))) {
-                    return false;
-                }
-                accumulate(m, massPair(a, b, weight));
-            }
-        }
-        return true;
-    }
+    using Angles = gray::angular::Pack<2 * n>;
 
     // Residual = -gradient of alpha.U + sum w/(3 z^3).
     // H = sum (4 w/z^5) m m^T is positive definite in the interior.
     bool derivatives(
         M2 const& alpha, M2 const& target, M2& residual, Matrix& h, double& objective) {
-        residual = {};
-        h = {};
-        if (!integrate(alpha, [&](M2 const& m, Pair const& p) {
+        // Accumulate the 39 independent lower-triangular entries across
+        // azimuths. Reduce once per trial before the scalar Newton solve.
+        std::array<Angles, 9> sum{};
+        std::array<Angles, 39> gram{};
+        if (!gray::angular::sphere<Rule, Angles>(alpha, [&](auto const& m, auto const& p) {
+                int entry = 0;
                 for (int i = 0; i < 9; ++i) {
-                    residual[i] += m[i] * (i < 6 ? p.even : p.odd);
-                    double const weight = m[i] * (i < 6 ? p.hEven : p.hOdd);
+                    sum[i] += m[i] * (i < 6 ? p.even : p.odd);
+                    Angles const weight = m[i] * (i < 6 ? p.hEven : p.hOdd);
                     for (int j = 0; j <= std::min(i, 5); ++j) {
-                        h[i][j] += weight * m[j];
+                        gram[entry++] += weight * m[j];
                     }
                 }
             })) {
             return false;
+        }
+        int entry = 0;
+        for (int i = 0; i < 9; ++i) {
+            residual[i] = std::experimental::reduce(sum[i]);
+            for (int j = 0; j <= std::min(i, 5); ++j) {
+                h[i][j] = std::experimental::reduce(gram[entry++]);
+            }
         }
         // n_i n_j is itself an even basis entry, with zz from the trace.
         h[6][6] = h[1][0];
@@ -204,27 +170,14 @@ namespace {
         double third, objective;
 
         bool evaluate(Slab const& alpha, double const f, double const p) {
-            double h0 = 0, h1 = 0, h2 = 0, h3 = 0, h4 = 0;
-            double energy = 0, flux = 0, pressure = 0;
-            third = 0;
-            for (int i = n / 2; i < n; ++i) {
-                double const mu = Rule::nodes[i], mu2 = mu * mu;
-                double const a = alpha[0] + mu2 * alpha[2], b = mu * alpha[1];
-                if (!(a > std::abs(b))) {
-                    return false;
-                }
-                Pair const pair = massPair(a, b, Rule::weights[i] * 0.5);
-                double const odd = mu * pair.odd;
-                energy += pair.even;
-                flux += odd;
-                pressure += mu2 * pair.even;
-                third += mu2 * odd;
-                h0 += pair.hEven;
-                h1 += mu * pair.hOdd;
-                h2 += mu2 * pair.hEven;
-                h3 += mu2 * (mu * pair.hOdd);
-                h4 += mu2 * mu2 * pair.hEven;
+            std::array<double, 4> moments;
+            std::array<double, 5> gram;
+            if (!gray::angular::slab<Rule>(alpha, moments, gram)) {
+                return false;
             }
+            auto const [h0, h1, h2, h3, h4] = gram;
+            auto const [energy, flux, pressure, q] = moments;
+            third = q;
             h = {{{h0, 0, 0}, {h1, h2, 0}, {h2, h3, h4}}};
             residual = {energy - 1, flux - f, pressure - p};
             objective = alpha[0] * (1 + energy / 3) + alpha[1] * (f + flux / 3) +
@@ -370,20 +323,22 @@ ThirdMoment closeM2(M2 const& u, double roundoff) {
     }
     // Seven independent components. Recover the other three from Q_ijj = F_i/c.
     auto& q = result.q;
-    if (!integrate(alpha, [&](M2 const& m, Pair const& p) {
-            double const xx = m[1] * p.odd, yy = m[4] * p.odd;
-            q[0] += xx * m[6];
-            q[1] += xx * m[7];
-            q[2] += xx * m[8];
-            q[3] += yy * m[6];
-            q[4] += m[2] * p.odd * m[8];
-            q[6] += yy * m[7];
-            q[7] += yy * m[8];
+    std::array<Angles, 7> sum{};
+    if (!gray::angular::sphere<Rule, Angles>(alpha, [&](auto const& m, auto const& p) {
+            Angles const xx = m[1] * p.odd, yy = m[4] * p.odd;
+            sum[0] += xx * m[6];
+            sum[1] += xx * m[7];
+            sum[2] += xx * m[8];
+            sum[3] += yy * m[6];
+            sum[4] += m[2] * p.odd * m[8];
+            sum[5] += yy * m[7];
+            sum[6] += yy * m[8];
         })) {
         throw std::domain_error("Nonpositive M2 multiplier");
     }
-    for (double& value : q) {
-        value *= energy;
+    constexpr int indices[] = {0, 1, 2, 3, 4, 6, 7};
+    for (std::size_t i = 0; i < sum.size(); ++i) {
+        q[indices[i]] = energy * std::experimental::reduce(sum[i]);
     }
     q[5] = u[1] - q[0] - q[3];
     q[8] = u[2] - q[1] - q[6];

@@ -14,6 +14,7 @@
 #include "m3_transport.hpp"
 #include "radiation_exchange.hpp"
 #include "thermal_root.hpp"
+#include "transport_simd.hpp"
 
 namespace radiation {
 
@@ -45,9 +46,9 @@ static void transportGray(std::span<State const> input, std::span<State> output,
     // Each face uses (flux_L + flux_R + U_L - U_R)/2. Distribute the two
     // contributions separately so one angular inversion serves all six faces.
     for (std::size_t i = 0; i < count; ++i) {
-        for (std::size_t f = 0; f < input[i].size(); ++f) {
-            output[i][f] = center * input[i][f];
-        }
+        cell_simd::forEachPack<double, std::tuple_size_v<State>>([&]<typename V>(std::size_t f) {
+            cell_simd::store(output[i].data() + f, center * cell_simd::load<V>(input[i].data() + f));
+        });
     }
     if (dimensions && courant > 0) {
         for (std::size_t i = 0; i < count; ++i) {
@@ -76,12 +77,7 @@ static void transportGray(std::span<State const> input, std::span<State> output,
                         return m2Flux(u, closure, d);
                     }
                 }();
-                for (std::size_t f = 0; f < u.size(); ++f) {
-                    // A streaming beam has F = +/- U. Its half sum is
-                    // representable even when the sum itself overflows.
-                    minus[f] += courant * std::midpoint(u[f], -flux[f]);
-                    plus[f] += courant * std::midpoint(u[f], flux[f]);
-                }
+                detail::addSplit(minus, plus, u, flux, courant);
                 stride *= n;
             }
         }
@@ -90,9 +86,10 @@ static void transportGray(std::span<State const> input, std::span<State> output,
         // Damping applies to the traceless pressure and every odd moment.
         double const damping = 1 / (1 + chi * cdt);
         for (auto& u : output) {
-            for (std::size_t f = 1; f < u.size(); ++f) {
-                u[f] *= damping;
-            }
+            cell_simd::forEachPack<double, std::tuple_size_v<State> - 1>([&]<typename V>(std::size_t f) {
+                auto* field = u.data() + 1 + f;
+                cell_simd::store(field, damping * cell_simd::load<V>(field));
+            });
             double const isotropic = (1 - damping) * u[0] / 3;
             u[4] += isotropic;
             u[7] += isotropic;

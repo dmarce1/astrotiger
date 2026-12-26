@@ -4,7 +4,6 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
-#include <numbers>
 #include <stdexcept>
 
 #include "dg/dg_matrices.hpp"
@@ -27,31 +26,6 @@ inline constexpr int n = ASTROTIGER_M3_LATITUDES;
 static_assert(n >= 4 && n % 2 == 0);
 using Rule = dg_detail::Rule<n, Quadrature::gaussLegendre>;
 inline constexpr double kRoundoff = kMomentRoundoff<double>;
-
-struct Pair {
-    double even, odd, hEven, hOdd;
-};
-
-// The two masses are w/(a +/- b)^4. Factor their difference
-// to retain tiny fluxes, then form the derivative weights
-// 4 w/(a +/- b)^5 using the same reciprocal.
-inline Pair massPair(double const a, double const b, double const weight) {
-    double const inverse = 1 / ((a + b) * (a - b));
-    double const factor = 2 * weight * sqr(sqr(inverse));
-    double const sum = a * a + b * b, cross = 2 * a * b;
-    double const even = factor * (sum * sum + cross * cross);
-    double const odd = -2 * factor * sum * cross;
-    return Pair{even, odd, 4 * inverse * (a * even - b * odd), 4 * inverse * (a * odd - b * even)};
-}
-
-inline auto const ring = [] {
-    std::array<std::array<double, 2>, 2 * n> result;
-    for (int j = 0; j < 2 * n; ++j) {
-        double const phi = (j + 0.5) * std::numbers::pi / n;
-        result[j] = {std::cos(phi), std::sin(phi)};
-    }
-    return result;
-}();
 
 // In-place Cholesky and triangular solves. An unresolved pivot near
 // the edge of the discrete cone is a failed closure.

@@ -633,6 +633,8 @@ if(BUILD_TESTING)
     tests/test_radiation_problems.cpp
     tests/test_ensman.cpp
     tests/test_periodic_radiation.cpp
+    tests/test_transport_simd.cpp
+    tests/test_gray_simd.cpp
     tests/test_marshak.cpp
     src/periodic_radiation.cpp
     tests/test_m2_closure.cpp
@@ -686,6 +688,7 @@ if(BUILD_TESTING)
   endif()
   add_executable(mhd_tests tests/test_mhd.cpp tests/test_amr_mhd.cpp)
   target_link_libraries(mhd_tests PRIVATE amr_mhd HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
+  target_sources(mhd_tests PRIVATE tests/test_amr_simd.cpp)
   set(astro_test_targets dg_tests astrotiger_tests mhd_tests)
   if(ASTROTIGER_HELMHOLTZ)
     add_executable(astro_helmholtz_tests tests/test_helmholtz.cpp)

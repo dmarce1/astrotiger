@@ -19,6 +19,7 @@
 
 #include "ader.hpp"
 #include "amr_motion.hpp"
+#include "amr_simd.hpp"
 #include "box.hpp"
 #include "checkpoint.hpp"
 #include "container_arithmetic.hpp"
@@ -1155,15 +1156,8 @@ private:
         auto const* energy = &np1State_.getEnergy()[0];
         for (int d = 0; d < kDimensionCount; ++d) {
             auto& maximum = scratch[d % 2][0];
-            int const stride = interior.strides()[d];
-            int const span = kInteriorWidth * stride;
-            int const wrap = domain.physical(d) ? stride : span;
-            for (int i = 0; i < interior.volume(); ++i) {
-                int const offset = i % span;
-                int const lo = i - stride + (offset < stride ? wrap : 0);
-                int const hi = i + stride - (offset >= span - stride ? wrap : 0);
-                maximum[i] = std::max((*energy)[i], std::max((*energy)[lo], (*energy)[hi]));
-            }
+            amr::simd_detail::directionalMaximum(
+                *energy, maximum, interior.span(d), interior.strides()[d], domain.physical(d));
             energy = &maximum;
         }
         updateTau(*energy);
@@ -1556,19 +1550,26 @@ private:
     void projectEulerFlux(std::array<std::array<V, count>, kFieldCount>& left,
         std::array<std::array<V, count>, kFieldCount> const& right, int dim, size_t cell) const {
         withMotion<V>(cell, [&]<typename Motion>(Motion const& motion) {
-            for (size_t node = 0; node < count; ++node) {
-                auto const l = nodeState(left, node);
-                auto const r = nodeState(right, node);
-                auto const flux = [&] {
-                    if constexpr (std::is_same_v<Motion, std::nullptr_t>) {
-                        return solveRiemannProblem(l, r, dim);
-                    } else {
-                        return solveRiemannProblem(l, r, dim, false,
-                            motion.template speed<true>(dim, node));
-                    }
-                }();
-                for (int f = 0; f < kFieldCount; ++f) {
-                    left[f][node] = flux[f];
+            auto const solve = [&]<typename T>(State<T> const &l, State<T> const &r, size_t q) {
+                if constexpr (std::is_same_v<Motion, std::nullptr_t>) {
+                    return solveRiemannProblem(l, r, dim);
+                } else if constexpr (std::is_same_v<T, V>) {
+                    return solveRiemannProblem(l, r, dim, false, motion.template speed<true>(dim, q));
+                } else {
+                    // An isolated mortar packs adjacent nodes of one face. Each
+                    // lane has its own tangential position in the rotating mesh.
+                    T const speed([&](auto lane) { return motion.template speed<true>(dim, q + lane); });
+                    return solveRiemannProblem(l, r, dim, false, speed);
+                }
+            };
+            if constexpr (kInteriorWidth == 0 && !std::experimental::is_simd_v<V>) {
+                amr::simd_detail::faceFlux<State>(left, left, right, solve);
+            } else {
+                // Interior faces are already packed across cells.
+                for (size_t node = 0; node < count; ++node) {
+                    auto const flux = solve(nodeState(left, node), nodeState(right, node), node);
+                    for (int f = 0; f < kFieldCount; ++f)
+                        left[f][node] = flux[f];
                 }
             }
         });
