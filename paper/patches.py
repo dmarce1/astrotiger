@@ -7,14 +7,14 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-exe, compare = (Path(arg).resolve() for arg in sys.argv[1:])
+exe, compare, radial = (Path(arg).resolve() for arg in sys.argv[1:])
 
 
-def run(path, options):
+def run(path, options, interval=1):
     path.mkdir()
     result = subprocess.run([exe, "--hpx:use-process-mask", "--hpx:threads=1",
-                             "--run.problem=sedov_3d", "--amr.subcycle=true",
-                             "--checkpoint.interval=1", "--output.interval=0", *options],
+                             "--run.problem=sedov_3d",
+                             f"--checkpoint.interval={interval}", "--output.interval=0", *options],
                             cwd=path, text=True, stdout=subprocess.PIPE, check=True)
     print(result.stdout, end="")
     fields = dict(s.split("=", 1) for s in result.stdout.split() if "=" in s)
@@ -47,7 +47,7 @@ with TemporaryDirectory(dir=".") as scratch:
         group = []
         for method in ("rk", "ader"):
             directory = root / f"{layout}_{levels}_{method}"
-            args = [f"--amr.layout={layout}", f"--hydro.integrator={method}",
+            args = ["--amr.subcycle=true", f"--amr.layout={layout}", f"--hydro.integrator={method}",
                     "--grid.cellsPerAxis=20", f"--amr.levels={levels}",
                     "--run.finalTime=" + ("1e-5" if levels == 1 else "2e-6")]
             stats = run(directory, args)
@@ -72,7 +72,7 @@ with TemporaryDirectory(dir=".") as scratch:
                                                        "cell_updates", "mass", "energy")}))
     for layout, method, width, end, rotate in (("patch", "rk", 20, "0.00014", False),
                                                 ("octree", "ader", 12, "0.0005", True)):
-        args = [f"--amr.layout={layout}", f"--hydro.integrator={method}",
+        args = ["--amr.subcycle=true", f"--amr.layout={layout}", f"--hydro.integrator={method}",
                 f"--grid.cellsPerAxis={width}", "--amr.levels=1", "--amr.regridInterval=1",
                 f"--run.finalTime={end}"]
         if rotate:
@@ -90,3 +90,25 @@ with TemporaryDirectory(dir=".") as scratch:
     write("amr", runs)
     write("leaves", leaves)
     write("restart", restarts)
+
+    # A rotating computational frame leaves the spherical average invariant.
+    profiles, totals = [], []
+    for levels, end in ((0, "0.01"), (1, "0.004")):
+        files = []
+        for spin in (0, 1):
+            path = root / f"rotation_{levels}_{spin}"
+            args = ["--grid.cellsPerAxis=16", "--hydro.integrator=rk", f"--run.finalTime={end}",
+                    *(f"--grid.omega.{axis}={spin}" for axis in "xyz")]
+            if levels:
+                args += ["--amr.layout=octree", "--amr.levels=1", "--amr.blockSize=4"]
+            stats = run(path, args, interval=1000)
+            files.append(checkpoint(path, stats["steps"]))
+            assert float(stats["final_time"]) == float(end)
+            totals.append(dict(levels=levels, spin=spin, **{k: stats[k] for k in
+                               ("final_time", "steps", "patches", "cells", "mass", "energy")}))
+        for count in (32768, 262144):
+            result = subprocess.check_output([radial, *files, str(count)], text=True)
+            profiles.extend(dict(levels=levels, time=end, directions=count, **row)
+                            for row in csv.DictReader(result.splitlines()))
+    write("rotation", totals)
+    write("radial", profiles)

@@ -56,7 +56,7 @@ In physical time the moment equations take the form
  \Rhat^{-1}\pder_t\mathcal U_j+\nabla\cdot\mathcal U_{j+1}
  =\mathcal C_j .
 \end{equation}
-The modal $\M{1}$ flux defaults to HLL.
+The modal $\M{1}$ flux defaults to HLL. One-sided fans return the upwind flux directly. For large opposing beams the solver scales the states before forming intermediate sums.
 For $\M{2}$ and $\M{3}$ a local Lax--Friedrichs flux uses unit speed in radiation time.
 In optically thick cells of depth $d_\chi=\chi\Delta x>1$, it scales the jump penalty on $E_r$ and the corresponding isotropic part of $\vect P$ by $d_\chi^{-2}$.
 The traceless pressure jump retains full dissipation.
@@ -94,7 +94,10 @@ With $L=(1-\beta^2)^{-1/2}$, define
 The angular average has unit normalization, so $\mathcal D_0=1$ and $\mathcal D_1=\vect\beta$.
 At rest, $\mathcal C_0=\kappa(B_r-E_r)$, a check on signs and normalization.
 The material iteration solves a monotone quartic for heat and recomputes the angular closure while eliminating gas momentum and energy by conservation.
-The kinetic energy in this material update is Newtonian.
+When a thermal tracer is present, both exchange switches compute kinetic energy directly from the stored momentum.
+With the default thresholds the incoming heat comes from the tracer when $u=E_g-|\vect m|^2/(2\rho)$ is nonpositive or below $0.1E_g$.
+After exchange a positive residual of at least $10^{-3}E_g$ supplies the new tracer. Otherwise the solver uses the heat recovered by the material iteration.
+This avoids turning rounding errors in the conversion to velocity and back into a spurious heat source.
 In pure scattering the exchange calculation skips the thermal emission power, avoiding an unused fourth power of temperature that could overflow.
 
 With the reduced-speed prescription, the locally conserved exchange combinations are

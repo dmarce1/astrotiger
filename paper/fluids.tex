@@ -123,12 +123,14 @@ The step denominator is $[(2s-1)d+0.18]c_h$, accounting for explicit relaxation.
 The positivity constraint is $\rho>0$ and $\rho(2E-B^2)>|\vect m|^2$.
 GLM propagates and damps divergence errors. Their magnitude remains an independent diagnostic in a DG calculation \citep{guillet}.
 
-\subsection{Magnetic fluxes under constrained transport}\label{sec:ct}
+\subsection{Constrained transport on uniform meshes}\label{sec:ct}
 CT enforces two conditions, zero divergence inside each cell and matching normal fields across each face.
 For fluid degree $k=s-1$, each spatial component $B_i$ has tensor degree $k+1$ along $i$ and degree $k$ in transverse directions, following the Raviart--Thomas construction \citep{ctdg}.
 Two shared normal traces and the first $k$ interior moments in direction $i$ determine its reconstruction.
+In multiple dimensions we initialize these moments by overintegration, sampling each shared normal trace only once.
 The projection onto the fluid basis supplies output cell means. Fluxes and wave speeds use the full field.
-CT requires constant $B_x$ in one dimension and a single periodic block in higher dimensions.
+The uniform implementation requires constant $B_x$ in one dimension and a single periodic block in higher dimensions.
+Section~\ref{sec:amrmhd} describes the potential representation for adaptive grids.
 
 For $i<j$, write $A_{ij}=v_i B_j-v_j B_i$.
 Face moments use the selected magnetic Riemann flux in consistent orientation.

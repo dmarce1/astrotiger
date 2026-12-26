@@ -2,11 +2,11 @@
 
 [Main LaTeX source](astrotiger.tex) · [References](references.bib) · [Figure script](figures.py) · [Numerical data](data/)
 
-The integrated AstroTiger code used here is `680067813f7694e786414d44cdf1019ce1ae472b`. The optional Helmholtz library was built from `c5ada4f1e10ee5eae159758b404b98187027ca81`. The paper is committed separately so that the revision in its header identifies the exact code that was tested. The source package contains the manuscript, the six vector figures, the reduced measurements and the scripts used to obtain them.
+The integrated AstroTiger code used here is `21e588b63fb502b165666dfe3220199539e1d6ab`. The optional Helmholtz library was built from `c5ada4f1e10ee5eae159758b404b98187027ca81`. The paper is committed separately so that the revision in its header identifies the exact code that was tested. The source package contains the manuscript, the eight vector figures, the reduced measurements and the scripts used to obtain them.
 
 ## Build the manuscript
 
-From this directory, run the following with a full TeX Live installation including latexmk, pdfLaTeX, BibTeX, newtx, Source Sans Pro and Bera Mono. The six vector figures are supplied. The manuscript has no external figure downloads or shell escape.
+From this directory, run the following with a full TeX Live installation including latexmk, pdfLaTeX, BibTeX, newtx, Source Sans Pro and Bera Mono. The eight vector figures are supplied. The manuscript has no external figure downloads or shell escape.
 
 ```sh
 mkdir -p output
@@ -36,7 +36,7 @@ From the AstroTiger project root after the build described below, run
   --grid.order=2 --grid.cellsPerAxis=8 --output.enabled=false
 ```
 
-The tested build reported `steps=6 relative_l2=0.00096458921263749427` at time 0.05. This is the second-order, eight-cell point in the coupled panel of Figure 2.
+The tested build reported `steps=6 relative_l2=0.0009645892126374946` at time 0.05. This is the second-order, eight-cell point in the coupled panel of the smooth convergence figure.
 
 ## Reproduce the calculations
 
@@ -48,9 +48,11 @@ Supply two local repositories containing the pinned commits. The first argument 
 JOBS=8 bash reproduce.sh /path/to/new-run /path/to/astrotiger /path/to/helmholtz
 ```
 
-The script runs CTest, static gravity, beam and exchange tests, six standard heating and cooling spheres at 80 shells, magnetic tests, 3D AMR, the separate SRHD comparison and the manufactured-solution suite. Both MHD fluxes run with both divergence treatments. The [Alfvén probe](alfven/compare.cpp) measures individual component errors. The [contact probe](mixed_contact.cpp) links to the archived solver's AMR library. The [checkpoint checker](checkpoint_check.cpp) prints the leaf table and compares field bytes a row at a time. All three probes build from [one CMake project](alfven/CMakeLists.txt).
+The script runs CTest, static gravity, beam and exchange tests, six standard heating and cooling spheres at 80 shells, magnetic tests, 3D AMR, the uniform and adaptive SRHD comparisons and the manufactured-solution suite. Both MHD fluxes run with both divergence treatments. The [Alfvén probe](alfven/compare.cpp) measures individual component errors. The [contact probe](mixed_contact.cpp) links to the archived solver's AMR library. The [checkpoint checker](checkpoint_check.cpp) prints the leaf table and compares field bytes a row at a time. The [radial probe](radial.cpp) reads the density modes on 3D leaf patches. All four probes build from [one CMake project](alfven/CMakeLists.txt).
 
 The [3D Sedov script](patches.py) uses a temporary directory for snapshots and checkpoints. It tests both RK and ADER with one and two refinements at base width 20. It repeats a stationary clustered run and a rotating octree run from cycle one, compares later checkpoints, and saves the active boxes, totals and update counts. Each patch row records its level and half-open index bounds in that level's units.
+
+The same script reruns the stationary and rotating Sedov pairs first compared at `6800678`. The two runs in each pair share a final time, while the pairs end at different times. The [adaptive wave script](adaptive.sh) repeats the 2D CT and GLM calculations and the 3D octree CT test. It saves magnetic diagnostics separately from the uniform runs. The two Sod builds also need distinct directories because both produce programs with the same names. `reproduce.sh` sets `SOD_PATCH_AMR` independently in each.
 
 The clean Sagan build used GCC 15.2, Release optimization with `-O3 -DNDEBUG`, native CPU instructions and eight CTest workers. The measured runs overlapped independent jobs, including the two one-worker SRHD fluxes. The replay script runs the measurements sequentially. No performance comparison uses the elapsed time of those launches. Fourth-order gas–radiation coupling on 32³ cells is the longest manufactured test.
 
@@ -69,29 +71,56 @@ Run with Python assertions enabled. The reducer checks the regression inventory,
 
 | Files in `data/` | Meaning and origin |
 | --- | --- |
-| `regression.csv` | The 1,279 test names and results from the combined CTest report in `tests.xml`, one directory above `measurements/`. Compiler-specific type names can differ. |
+| `regression.csv` | The 1,305 test names and results from the combined CTest report in `tests.xml`, one directory above `measurements/`. Compiler-specific type names can differ. |
 | `amr.csv`, `leaves.csv`, `restart.csv` | Eight Sedov runs. Each row of the leaf table describes one active patch for a given layout and maximum level. The two integrators must give identical boxes. The restart table counts the patch table and six solution datasets. |
+| `rotation.csv`, `radial.csv` | Four 16³ Sedov calculations with angular velocity zero or (1,1,1). Two hundred radii use 32,768 and 262,144 equal-weight spherical Fibonacci samples each. The figure uses the larger count. The smaller one checks sensitivity to angular quadrature. |
 | `mixed_contact.csv` | Subcycled contact at time 0.01 on two fixed levels. Volume-weighted absolute differences of analytic and numerical density means, base widths 4–32. |
 | `mms.csv` | Three modes × four DG orders × three meshes at time 0.05. Each case has an aggregate row and per-field rows. Rates compare with the preceding mesh. These runs use the integrated Gauss–Lobatto transport code. |
 | `beams.csv`, `exchange.csv` | Rates reported by the M₂ and M₃ beam tests, then relative defects in the two reduced-speed exchange invariants computed with decimal sums of 64 printed cell means. The radiation range is the final maximum minus minimum cell-mean radiation energy. |
 | `sod.csv`, `contact.csv`, `fronts.csv` | Six fresh relativistic Sod runs, centre samples on the 128² mesh and the exact contact and shock locations. Error integrals use all cells with 128-point Gauss quadrature on each smooth subinterval. |
+| `sod_amr.csv` | Six fresh patch runs, including both fluxes at base widths 32, 64 and 128 with synchronized stepping. The reducer integrates the piecewise solution on leaf intervals and checks agreement with the archived adaptive errors. |
+| `adaptive_mhd.csv` | Three full-period HLLD waves. One level of refinement follows the wave crest. The last two magnetic diagnostics give final modal divergence and normal trace jumps of the full field at face quadrature nodes. |
 | `alfven.csv`, `alfven_fixed.csv`, `mhd.csv` | HLLD and HLL with CT and GLM at identical resolution. The fixed-step comparison uses HLLD and 272 steps per period. The quarter-period wave probe gives mean absolute errors in density, the ratio of mean momentum to mean density, mean momentum and mean magnetic field. The `mean_l1` column averages the last two errors. Divergence coefficients and normal jumps are separate diagnostics. The production diagnostics cover Brio–Wu, the full-period wave and Orszag–Tang for both fluxes. |
 | `gravity.csv` | Static Poisson residuals and whole-cube relative errors for 18 combinations of boundary, stencil and mesh. |
 | `thermal.csv` | Six fresh runs at physical light speed. The last column is the reduced flux in the last cell at the end of each run. The face uses outgoing half-range integration. |
 
 ## Archived controls
 
-The following tables are reductions of records in the pinned code archive. Replaying the reduction does not rerun these historical jobs. The paths below are relative to the AstroTiger repository. Each report contains the original launch and measurement details.
+These tables use benchmark records in the pinned archive plus the signed force diagnostics in [controls/](controls/). Replaying the reduction does not rerun these historical jobs. The paths below are relative to the AstroTiger repository. Each report contains the original launch and measurement details.
 
 | Files in `data/` | Source and revision |
 | --- | --- |
-| `equal_error.csv` | `benchmark/srhd_sod/README.md`, code `f83bd51`. Use the archived errors and median of five alternating runs per solver and grid. The table gives log–log interpolations at the four breakpoints and at a target of 0.010 for each field separately. |
+| `equal_error.csv`, `equal_time.csv` | `benchmark/srhd_sod/README.md`, code `f83bd51`. Use the archived errors and median of five alternating runs per solver and grid. The table gives log–log interpolations at the four breakpoints and at a target of 0.010 for each field separately. The second table inverts the comparison at equal time. |
+| `patch_timings.csv`, `patch_equal_error.csv`, `patch_equal_time.csv`, `patch_ratios.csv` | `benchmark/srhd_sod/AMR.md`, solver `4633fe5`, archive `a1e3b91`. Thirty timed runs. Ratios divide HLLC by HLL and use medians. The geometric mean of three ratios is evaluated only where all three interpolations are defined. |
+| `sedov_bounds.csv`, `sedov_profiles.csv` | `benchmark/helmholtz_comparison/density_bound` at `77d9286`. Original, four-neighbor and eight-neighbor density controls, all six on the same carbon blast. |
 | `helmholtz_runs.csv`, `helmholtz_sod.csv` | `benchmark/helmholtz_comparison/README.md`, instrumented `09669ab` with EOS `c5ada4f`. The HLL control used a patch and the Sedov run used an enlarged cache after step 300. The table reports the recorded point counts and cell-mean diagnostics. |
-| `ensman.csv`, `ensman_flux.csv`, `surface.csv` | `benchmark/ensman_convergence/README.md`, `81d0eba` plus the study controls in `fddd0da` and `e3501ab`. Ten of the 86 scientific runs used the local Taylor cache, with four additional validation repeats. These use the `outside` and `surface` windows after volume restriction to 80 common shells. The matched-flux ratio at 5,120 shells uses HLL for M₁ in the denominator. The separate fixed-layer table uses the 1,280-shell partition. |
+| `ensman.csv`, `ensman_flux.csv`, `surface.csv` | `benchmark/ensman_convergence/README.md`, `81d0eba` plus the study controls in `fddd0da`, `e3501ab` and `eba8fb2`. Fourteen of the 94 scientific runs used the local Taylor cache, with four additional validation repeats. These use the `outside` and `surface` windows after volume restriction to 80 common shells. The matched-flux ratio at 10,240 shells uses HLL for M₁ in the denominator. The separate fixed-layer table uses the 1,280-shell partition. |
 | `hermite.csv` | `benchmark/nodal_hermite_projection.md`. Old projection at `87f6fe9`, revised transfer recorded in `2fac310`. The matched binaries differ in the transfer header. The reducer uses the fields, solve times and 132 stellar records in `benchmark/results/nodal_hermite_projection*.csv`. It prints the peak balance errors across both versions. |
 | `hermite_tuned.csv` | `benchmark/nodal_hermite_odd.md` at `44d3603`. This second experiment compares the two-phase transfer at `d2029a8` with the tuned coefficients on centred and displaced 32³ spheres. |
+| `force_budget.csv`, `force_stencil.csv` | Centred 32³ Hermite force study at `dd84c99`. The signed difference at the common peak compares degrees three and two. The fourth- and eighth-order lattice controls hold the transfer fixed. See below for the attribution. |
+| `bow_shock_bounds.csv`, `bow_shock_bounds_seeds.csv`, `bow_shock_bounds_l1.csv` | `benchmark/bow_shock_bounds.md`, recorded in `f37a819` using headers from `1b83836`. Four primary runs and six additional seed trials. The field-dependent bounds remain optional. |
 | `primitive_l1.csv`, `primitive_seeds.csv`, final column of `bow.csv` | `benchmark/bow_shock_primitive.md`, archived in `70473cb`. The standalone instrumented sphere driver used primitive slopes with adaptive corner damping. The final driver replayed the complete 25³ reference and the initial intervals on the larger meshes. |
 | `sphere.csv`, `switch.csv` | The 305 steps after flow time 8 from `bow_shock_damping_history.csv` and `bow_shock_damping_replay.csv`. The guarded control uses `a0f73ac`. The damped source and data are recorded in `96d47d7`. The peak analysis reads the wider time windows in the archived history. |
 | `bow.csv`, `bow_seeds.csv`, `bow_resolution.csv` | `benchmark/bow_shock_adaptive.md`, matched four-mesh run on MrCharlie. The guarded `a0f73ac` and fixed `09669ab` drivers used `09669ab` headers. The adaptive driver in `b95e4f4` used `87f6fe9` headers. Peaks require the per-step instrumentation described in the report. The extra 49³ seeds cover the first window only. |
 
 The earlier switch experiment is documented in `benchmark/bow_shock_damping.md`. It compares fixed damping with the guard. The printed solver precisions bound the meaningful digits of the reduced data.
+
+### Reproduce the gravity error attribution
+
+The independent control fixes the compact centred density profile and changes either the Poisson stencil or the transfer. It uses the James modes and tuned transfer at `dd84c99`. In addition to the dependencies above, install SciPy and the FFTW3 headers. From the paper directory, replace the repository path and run
+
+```sh
+work=$(mktemp -d)
+mkdir "$work/source"
+git -C /path/to/astrotiger archive dd84c99 include src \
+  benchmark/results/nodal_hermite_odd_fields.csv | tar -x -C "$work/source"
+cp -r controls "$work/diagnostic"
+(cd "$work/diagnostic" && bash run.sh "$work/source")
+for table in force budget knots; do
+    diff -u "controls/$table.csv" "$work/diagnostic/$table.csv"
+done
+```
+
+The three tables reproduced byte for byte on Sagan. Compare numerical values on other platforms. The control calls the solver on the positive octant by reflection and permutation symmetry, and evaluates the analytic force on each nodal trace. The reported peak is the largest absolute Cartesian component. The fourth- and eighth-order lattice inverses share the same source and return filters. The eighth-order solve is a sensitivity test with its own discretization error.
+
+In `budget.csv`, each row uses the same point for both degrees. The last column refers to the change in global mean square, which can be very small, even when the signed contributions at the peak are large. The attribution in the paper uses `percent_local_gap` for the 32³ case only. The terms start from Hermite interpolation with analytic knot values and derivatives (`plain`). They add the averaged source and reciprocal return (`paired`), boundary return rows (`gather_edge`), fourth-order stencil (`stencil`), source alignment (`phase`), boundary source rows (`source_edge`) and residual of the numerical solve (`solve`). The rows beginning with `phase_` subdivide the alignment term in different ways and must be excluded from this sum. The effective derivative terms at each of the two bracketing knots in `knots.csv` sum to the paired term.

@@ -23,3 +23,5 @@ find_library(AMR_LIBRARY NAMES amr_hydro PATHS "${ASTROTIGER_BUILD_DIR}" NO_DEFA
 target_compile_options(mixed_contact PRIVATE -march=native)
 target_include_directories(mixed_contact PRIVATE "${ASTROTIGER_SOURCE_DIR}/include" ${SILO_INCLUDE_DIR})
 target_link_libraries(mixed_contact PRIVATE ${AMR_LIBRARY} HPX::hpx HDF5::HDF5 ${SILO_LIBRARY} ${STACKTRACE_LIBRARY})
+add_executable(radial ../radial.cpp)
+target_link_libraries(radial PRIVATE HDF5::HDF5)

@@ -1,10 +1,10 @@
 \noindent\lab{Abstract}\enspace
-AstroTiger combines Cartesian discontinuous Galerkin transport for Newtonian, relativistic and magnetized gases with gray radiation moment solvers and a multigrid gravity library.
-One adaptive mesh solver advances periodic Euler flow on clustered patches or fixed-size octree blocks. Both layouts support local time stepping and rigid rotation in three dimensions.
-For a contact crossing a refinement boundary, the last mesh doubling gave density convergence rates of 2.805 with Runge--Kutta and 2.831 with space--time prediction.
-For smooth coupled gas and radiation on $16^3$ and $32^3$ cells, the relative $L^2$ convergence rates were 0.985, 1.911, 2.937 and 3.944 at orders one through four.
-In a relativistic shock tube, restoring the contact wave reduced integrated rest-density error by 7.1--7.4\% over three grids, while increasing pressure error by 0.9--1.8\%.
-For a smooth Alfv\'en wave on $32^2$ cells with HLLD, constrained transport lowered the combined transverse wave error by 37.7\% at one quarter period. The advantage fell to 2.7\% after one period with matched steps.
-For a smooth isolated sphere on $64^3$ cells, the fourth-order solver with James boundaries gave a relative acceleration error of $2.28\times10^{-5}$.
-In a separate cooling-sphere study with matched numerical fluxes, the $\M{1}$--$\M{3}$ difference in exterior reduced flux persisted under refinement, while the temperature separation at the surface remained unresolved.
+AstroTiger combines Cartesian discontinuous Galerkin methods for gas dynamics with gray radiation transport and multigrid gravity.
+One adaptive hierarchy supports clustered patches and fixed-size octree blocks.
+Newtonian gas can subcycle on a rotating grid. Relativistic gas and ideal magnetohydrodynamics use separate stationary configurations.
+For a contact crossing a refinement boundary, the final density convergence rates were 2.805 with Runge--Kutta and 2.831 with space--time prediction.
+After one period of a 3D Alfv\'en wave on a changing mesh with constrained transport, the interior divergence coefficients and the normal field jumps sampled at face quadrature nodes were below $\pow{1.4}{-15}$.
+In an adaptive relativistic shock tube, HLLC cost an estimated 7.8--15.5\% less than HLL at matched density error but more at matched pressure error.
+For smooth coupled gas and radiation, refinement from $16^3$ to $32^3$ cells gave rates of 0.985, 1.911, 2.937 and 3.944 at orders one through four.
+In a thermal sphere, doubling the resolution to 10,240 shells changed the radiation temperature in a fixed layer just inside the surface by more than twice the spread among three angular closures.
 \par
