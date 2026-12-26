@@ -29,6 +29,53 @@ TEST(AmrDistributed, MortonCutUsesActiveWorkAndLeavesSpareSitesIdle) {
     EXPECT_EQ(partition<1>(layout, 1, 6, true), (std::vector<size_t>{3, 1, 0, 2}));
 }
 
+TEST(AmrDistributed, SubcycledVolumeBalancesBothTicksOnSixRootBlocksPerAxis) {
+    using amr::distributed::partition;
+    // Eight central parents, as in the initial 24^3 Sedov octree.
+    std::vector<amr::PointD<3>> tags;
+    forEach(amr::Region<3>(11, 13), [&](auto x) { tags.push_back(x); });
+    auto const layout = amr::makeLayout<3>(24, {tags}, amr::LayoutMode::octree, 4);
+    ASSERT_EQ(layout.size(), 272u);
+    auto const original = partition<3>(layout, 1, 2, true, AmrPartition::morton);
+    auto const owners = partition<3>(layout, 1, 2, true, AmrPartition::level);
+    EXPECT_EQ(owners, partition<3>(layout, 1, 2, true, AmrPartition::domain));
+    std::array<int, 2> oldFirst{}, newFirst{};
+    for (size_t p = 0; p < layout.size(); ++p) {
+        auto const &[level, box] = layout[p];
+        oldFirst[level] += original[p] == 0;
+        newFirst[level] += owners[p] == 0;
+        // Keep each half of the domain contiguous through the refinement.
+        EXPECT_EQ(owners[p], size_t(box.lowerBound(2) >= (12 << level)));
+    }
+    EXPECT_EQ(oldFirst, (std::array{56, 56}));
+    EXPECT_EQ(newFirst, (std::array{104, 32}));
+    EXPECT_EQ(partition<3>(layout, 1, 2, false, AmrPartition::level),
+        partition<3>(layout, 1, 2, false, AmrPartition::morton));
+}
+
+TEST(AmrDistributed, OffCenterLevelCutsAndSpareSites) {
+    using amr::distributed::partition;
+    auto const layout = amr::makeLayout<3>(24, {{{0, 0, 0}}}, amr::LayoutMode::octree, 4);
+    auto const owners = partition<3>(layout, 1, 3, true, AmrPartition::level);
+    std::array<int, 3> coarse{}, fine{};
+    for (size_t p = 0; p < layout.size(); ++p) {
+        ++(layout[p].level ? fine : coarse).at(owners[p]);
+    }
+    EXPECT_EQ(coarse, (std::array{72, 72, 71}));
+    EXPECT_EQ(fine, (std::array{3, 3, 2}));
+    // Eight fine patches cannot fill nine sites. A contiguous cut keeps
+    // all nine busy and does not put every sparse level on site zero.
+    auto const nine = partition<3>(layout, 1, 9, true, AmrPartition::level);
+    EXPECT_EQ(nine, partition<3>(layout, 1, 9, true, AmrPartition::domain));
+    std::array<bool, 9> used{};
+    for (auto owner : nine) {
+        used.at(owner) = true;
+    }
+    for (bool active : used) {
+        EXPECT_TRUE(active);
+    }
+}
+
 TEST(AmrDistributed, RejectsInvalidMortonKeysAndMissingOwners) {
     using amr::distributed::partition;
     std::vector<amr::PatchBox<1>> layout{{0, amr::Region<1>(4)}};

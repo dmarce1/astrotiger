@@ -69,6 +69,10 @@ def workloads():
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("driver", type=Path)
+    parser.add_argument("--compare-morton", action="store_true",
+                        help="also time the original distributed weighted Morton cut in this binary")
+    parser.add_argument("--compare-domain", action="store_true",
+                        help="also time a single distributed cut in normalized domain coordinates")
     parser.add_argument("--baseline", type=Path, help="also time an older binary under the same local and distributed settings")
     parser.add_argument("--sync-trace", action="store_true",
                         help="include per-level ownership and same-host maximum reduction timestamps on stderr")
@@ -114,6 +118,10 @@ def main():
         *shlex.split(args.launcher), driver, f"--hpx:localities={args.localities}",
         "--hpx:ini=hpx.parcel.mpi.enable=1", f"--hpx:threads={args.threads // args.localities}",
         "--amr.parallel=true", "--amr.distributed=true", f"--amr.batchCycles={args.batch_cycles}"]
+    if args.compare_morton:
+        plans["morton_distributed"] = [*plans["distributed"], "--amr.partition=morton"]
+    if args.compare_domain:
+        plans["domain_distributed"] = [*plans["distributed"], "--amr.partition=domain"]
     if args.baseline:
         baseline = args.baseline.resolve(strict=True)
         for mode in ("local", "distributed"):
@@ -150,6 +158,10 @@ def main():
                     output = run([*plans[mode], "--hpx:use-process-mask", *options], directory)
                     if not args.check_only:
                         elapsed = time.monotonic() - start
+                    if args.sync_trace:
+                        # Optional per-rank redirection avoids launcher interleaving.
+                        for log in sorted(Path(directory).glob("amr_rank_*.log")):
+                            output += "\n" + log.read_text()
                 summary = diagnostics(output)
                 if reference is None:
                     reference = summary
@@ -160,7 +172,12 @@ def main():
                     raise RuntimeError(f"No active patch refinement for {case}\n{output}")
                 distributed = mode.endswith("distributed")
                 if distributed:
-                    fields.update(traffic(output, args.localities, case.removeprefix("large_").removeprefix("volume_")))
+                    name = case.removeprefix("large_").removeprefix("volume_")
+                    counters = traffic(output, args.localities, name)
+                    fields.update(counters)
+                    if args.sync_trace and sample >= 0:
+                        print(case, mode, sample + 1, "amr_traffic",
+                              *(f"{key}={value}" for key, value in counters.items()), file=sys.stderr)
                     if args.profile and sample >= 0:
                         for line in output.splitlines():
                             if line.startswith(("amr_dispatch ", "amr_worker ", "amr_level ",
