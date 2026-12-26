@@ -203,6 +203,12 @@ target_compile_options(dg_constants_benchmark PRIVATE -ffp-contract=off -ffuncti
 
 add_library(amr_parallel STATIC src/amr_parallel.cpp src/amr_collectives.cpp)
 target_link_libraries(amr_parallel PUBLIC dg_transforms HPX::hpx)
+# Use the MPI implementation selected by HPX. Keep TCP and local builds
+# independent of MPI and avoid assuming any transitive MPI link flags.
+if(HPX_WITH_NETWORKING AND HPX_WITH_PARCELPORT_MPI AND TARGET Mpi::mpi)
+  target_link_libraries(amr_parallel PRIVATE Mpi::mpi)
+  target_compile_definitions(amr_parallel PRIVATE ASTROTIGER_HPX_MPI)
+endif()
 target_compile_options(amr_parallel PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 

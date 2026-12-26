@@ -68,12 +68,12 @@ updating its synchronized mesh.
 The [exchange plan](../include/amr_distribution.hpp) sorts and deduplicates
 remote donor cells by patch and cell index for each peer. Every site derives
 the same order from the layout, so stage messages carry only coefficients.
-The [HPX collectives](../src/amr_collectives.cpp) transpose peer buffers
+On the fallback path, [HPX collectives](../src/amr_collectives.cpp) transpose peer buffers
 with `all_to_all` and combine direction-dependent CFL rates and failure
 flags with componentwise `all_reduce`. Each operation has its own persistent
 communicator and increasing positive generation number across intervals.
 [HPX requires matching collective calls](https://docs.hpx.dev/latest/html/libs/full/collectives/docs/index.html)
-on every locality, including sites with no active patch. A rejected solver
+on every locality, including sites with no active patch. A rejected
 hydro stage causes all sites to retry together. The RK exchange for the shared
 Riemann problem follows both limiting and the owner’s realizability check.
 The earlier RK snapshot stays available for temporal interpolation.
@@ -83,6 +83,63 @@ the original donor index and box for face velocities. A local index map
 keeps the coordinates out of halo messages. Physical-clock rotation uses
 the same stage rates on owned and ghost cells. The coarse provisional
 flux uses the coarse rate at the fine face coordinates.
+
+## Distributed CPU paths
+
+Only a locality's current HPX pool can execute a patch phase. The
+[patch scheduler](../src/amr_parallel.cpp) therefore reads the pool's
+OS-thread count locally, including in the face solver. In distributed HPX,
+the [runtime worker count](https://github.com/TheHPXProject/hpx/blob/2aa123f05abf77956eaf88fadbe004070b16373e/libs/full/runtime_distributed/src/runtime_distributed.cpp#L1570-L1575)
+queries AGAS for the total across localities. Calling that function from
+every phase adds remote requests and sizes the local task queue for the
+whole job.
+
+When the HPX MPI parcelport provides MPI 3 or newer, MPI_THREAD_MULTIPLE,
+and one MPI rank per HPX locality in the same order, the
+[communication code](../src/amr_collectives.cpp) uses a private duplicate
+of the parcelport communicator. All localities agree once on eligibility.
+A rank without the required features selects HPX collectives for the entire
+job. Set `ASTROTIGER_AMR_HPX_COLLECTIVES=1` to request that path explicitly.
+
+For hydro and radiation, both sides derive message lengths from the
+same sorted halo plan, including inactive levels and coarse RK increments.
+The direct path posts receives before sends, skips empty peers and splits
+only counts above the MPI integer limit. This avoids sending lengths or
+relaying data through a root. CFL and failure checks use a nonblocking
+componentwise maximum. The driver yields to HPX while testing for completion,
+including when there is only one worker thread. HPX continues to dispatch
+work and return results. Gravity and moment exchanges with variable lengths
+retain the HPX path. An MPI transport failure terminates the MPI job.
+Numerical stage failures continue to use the coordinated retry protocol.
+
+## Separating the costs
+
+Set `ASTROTIGER_AMR_PROFILE=1` for per-interval timing records on standard
+error. [The profiler](../include/amr_profile.hpp) uses a steady clock on
+the one driver task per locality. It records elapsed time, including
+suspensions while waiting for peers. HPX can move this task between OS
+threads. The rank times overlap and must not be added together.
+
+- `amr_worker` reports the time from worker setup to completion, the setup
+  and evolution intervals, and the calls and time spent exchanging buffers
+  and reducing maxima. Evolution includes the initial failure agreement.
+  Subtracting both collective times from evolution leaves packing of
+  traces, physics, task scheduling and waits outside the explicit collectives.
+- `amr_dispatch` reports the complete interval on locality zero, including
+  layout partitioning, input packing, action execution and output unpacking.
+  The execution time includes the console worker.
+- `amr_transport direct_mpi=1` confirms the direct path. Add
+  `--require-direct` to the checkpoint checker to require this marker for
+  every distributed hydro and radiation case. MHD uses a separate dispatch.
+
+The timing harness turns the profiler off unless given `--profile`.
+Use `--large` for the larger cases or select one with `--case`. Add
+`--baseline PATH` to run both binaries in both configurations with the
+same options. The harness rotates the order and requires matching work
+and printed diagnostics before writing a sample.
+
+The [MrCharlie comparison](amr_distributed_profile.md) includes raw timings,
+a two-rank CPU activity plot and the larger problem configurations.
 
 ## Traffic and tuning
 

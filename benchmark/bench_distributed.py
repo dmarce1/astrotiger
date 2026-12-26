@@ -44,10 +44,21 @@ def workloads():
     yield add("rad_streaming_front_m2", "streaming_front_m2", 16, 0.25, None, "subcycle", block=2)
     yield add("rad_streaming_wave_m3", "streaming_wave_m3", 8, 0.08, None, "sync", block=2)
 
+    yield add("large_euler2", "sod", 128, 0.003, "rk", "subcycle", levels=2, block=8)
+    yield add("large_euler3", "sedov_3d", 24, 0.0002, "rk", "subcycle")
+    yield add("large_ader3", "sedov_3d", 24, 0.0002, "ader", "subcycle")
+    yield add("large_srhd2", "sod", 128, 0.003, "rk", "subcycle", "--run.mode=srhd", block=8)
+    yield add("large_gravity3", "sedov_3d", 24, 0.0003, "rk", "subcycle", "--gravity.selfGravity=true")
+    yield add("large_rad_gaussian_m1", "gaussian_diffusion_m1", 32, 0.08, None, "sync", block=4)
+    yield add("large_rad_streaming_front_m2", "streaming_front_m2", 32, 0.125, None, "subcycle", block=4)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("driver", type=Path)
+    parser.add_argument("--baseline", type=Path, help="also time an older binary under the same local and distributed settings")
+    parser.add_argument("--profile", action="store_true",
+                        help="record distributed per-rank phases on stderr, separate from normal timings")
     parser.add_argument("--launcher", required=True)
     parser.add_argument("--localities", type=int, default=2)
     parser.add_argument("--threads", type=int, default=4, help="total physical cores in the comparison")
@@ -55,6 +66,7 @@ def main():
     parser.add_argument("--warmups", type=int, default=1)
     parser.add_argument("--batch-cycles", type=int, default=0)
     parser.add_argument("--case", action="append", choices=dict(workloads()))
+    parser.add_argument("--large", action="store_true", help="use the larger problem suite by default")
     parser.add_argument("--skip-helmholtz", action="store_true")
     parser.add_argument("--check-only", action="store_true",
                         help="verify the workloads once without collecting timings")
@@ -65,6 +77,10 @@ def main():
         parser.error("expected equal positive threads per locality and valid sample counts")
     driver = args.driver.resolve(strict=True)
     os.environ.update(APEX_DISABLE="1", OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
+    if args.profile:
+        os.environ["ASTROTIGER_AMR_PROFILE"] = "1"
+    else:
+        os.environ.pop("ASTROTIGER_AMR_PROFILE", None)
     if args.check_only:
         args.warmups = 0
         args.repeats = 1
@@ -79,6 +95,10 @@ def main():
         *shlex.split(args.launcher), driver, f"--hpx:localities={args.localities}",
         "--hpx:ini=hpx.parcel.mpi.enable=1", f"--hpx:threads={args.threads // args.localities}",
         "--amr.parallel=true", "--amr.distributed=true", f"--amr.batchCycles={args.batch_cycles}"]
+    if args.baseline:
+        baseline = args.baseline.resolve(strict=True)
+        for mode in ("local", "distributed"):
+            plans["baseline_" + mode] = [baseline if arg == driver else arg for arg in plans[mode]]
     columns = ["steps", "patches", "cells", "finest_level", "layout_changes", "stepping",
                "fine_steps", "cell_updates", "halo_bytes", "halo_buffers", "transfer_bytes",
                "transfer_buffers", "gravity_bytes", "gravity_buffers", "remote_cells"]
@@ -87,7 +107,10 @@ def main():
         writer.writerow(["case", "mode", "repeat", "localities", "workers", "batch_cycles",
                          "problem_seconds", "process_seconds", *columns])
     for case, options in workloads():
-        if (args.case and case not in args.case) or (args.skip_helmholtz and case.startswith("helmholtz")):
+        selected = case in args.case if args.case else case.startswith("large_") == args.large
+        if not selected:
+            continue
+        if args.skip_helmholtz and case.startswith("helmholtz"):
             continue
         reference = None
         for sample in range(-args.warmups, args.repeats):
@@ -109,12 +132,16 @@ def main():
                 fields = dict(re.findall(r"(\w+)=(\S+)", " ".join(summary)))
                 if int(fields["patches"]) < 2 or not int(fields["finest_level"]):
                     raise RuntimeError(f"No active patch refinement for {case}\n{output}")
-                distributed = mode == "distributed"
+                distributed = mode.endswith("distributed")
                 if distributed:
-                    fields.update(traffic(output, args.localities, case))
+                    fields.update(traffic(output, args.localities, case.removeprefix("large_")))
+                    if args.profile and sample >= 0:
+                        for line in output.splitlines():
+                            if line.startswith(("amr_dispatch ", "amr_worker ")):
+                                print(case, mode, sample + 1, line, file=sys.stderr, flush=True)
                 if args.check_only:
                     if distributed:
-                        print(case, *summary, flush=True)
+                        print(case, mode, *summary, flush=True)
                     continue
                 seconds = re.search(r"^problem_seconds=([\d.]+)", output, re.MULTILINE)
                 if not seconds or float(seconds[1]) <= 0:

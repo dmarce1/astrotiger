@@ -18,6 +18,7 @@
 #include "amr_collectives.hpp"
 #include "amr_launch.hpp"
 #include "amr_partition.hpp"
+#include "amr_profile.hpp"
 
 namespace amr::distributed {
 
@@ -109,6 +110,7 @@ std::vector<WorkerReply> execute(std::vector<Job> jobs, auto const &local) {
 template <typename Action, int D, typename Job>
 Result distribute(std::vector<PatchBox<D>> const &layout, int levels, bool subcycle,
     size_t coefficients, Job common, auto const &local, auto const &pack, auto const &unpack) {
+    auto const start = profile::now();
     size_t const count = sites();
     auto const owners = partition<D>(layout, levels, count, subcycle);
     std::vector<size_t> sizes(count);
@@ -138,7 +140,9 @@ Result distribute(std::vector<PatchBox<D>> const &layout, int levels, bool subcy
     for (size_t p = 0; p < layout.size(); ++p) {
         pack(jobs[owners[p]].values, p);
     }
+    auto const packed = profile::now();
     auto replies = execute<Action>(std::move(jobs), local);
+    auto const joined = profile::now();
     Result result = replies[0].result;
     std::vector<std::span<double const>> input(count);
     for (size_t i = 0; i < count; ++i) {
@@ -161,6 +165,11 @@ Result distribute(std::vector<PatchBox<D>> const &layout, int levels, bool subcy
     // Commit once every owner agrees on time, work counts and field sizes.
     for (size_t p = 0; p < layout.size(); ++p) {
         unpack(input[owners[p]], p);
+    }
+    if (profile::enabled) {
+        std::fprintf(stderr, "amr_dispatch total=%.9f pack=%.9f execute=%.9f unpack=%.9f\n",
+            profile::seconds(start), std::chrono::duration<double>(packed - start).count(),
+            std::chrono::duration<double>(joined - packed).count(), profile::seconds(joined));
     }
     return result;
 }
