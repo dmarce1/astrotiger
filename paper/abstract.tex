@@ -1,11 +1,12 @@
 \noindent\lab{Abstract}\enspace
-AstroTiger combines Cartesian discontinuous Galerkin methods for gas dynamics with gray and multigroup radiation transport and multigrid gravity.
-One adaptive hierarchy supports clustered patches and fixed-size octree blocks.
-Newtonian gas can subcycle on a rotating grid. Relativistic gas and ideal magnetohydrodynamics use stationary grids.
-Frequency groups exchange energy and momentum with a common material state in periodic slabs at fixed density.
-For a contact crossing a refinement boundary, the final density convergence rates were 2.805 with Runge--Kutta and 2.831 with space--time prediction.
-For a 3D Alfv\'en wave on a changing mesh, subcycling cut cell updates by 22.9\%. With constrained transport, the largest divergence coefficient and normal field jump at the end of one period were below $\pow{1.1}{-15}$.
-In an adaptive relativistic shock tube, HLLC cost an estimated 7.8--15.5\% less than HLL at matched density error but more at matched pressure error.
-For smooth coupled gas and radiation, refinement from $16^3$ to $32^3$ cells gave rates of 0.985, 1.911, 2.937 and 3.944 at orders one through four.
-In a thermal sphere, doubling the resolution to 10,240 shells changed the radiation temperature in a fixed layer just inside the surface by more than twice the spread among three angular closures.
+AstroTiger solves gas dynamics, radiation transport and self-gravity on Cartesian meshes.
+A common adaptive hierarchy supports clustered patches and fixed-size octree blocks, with optional level subcycling.
+Newtonian gas can evolve on a grid that rotates and expands.
+We examine how refinement, angular closure and parallel execution affect the solutions and their cost.
+For a spherical blast during a quarter turn of the grid, the deficit in peak mean density relative to a stationary calculation fell from 9.31\% to 3.90\% as the finest spacing decreased from $1/32$ to $1/128$.
+For a 3D Alfv\'en wave on a changing mesh, subcycling reduced cell updates by 22.9\%. After one period the largest divergence coefficient and normal field jump with constrained transport were below $\pow{1.1}{-15}$.
+For smooth coupled gas and radiation, the measured rates on the finest two grids were 0.985, 1.911, 2.937 and 3.944 at orders one through four.
+A suite of 61 full-duration runs illustrates where different angular closures predict distinct solutions.
+Four HPX workers accelerated a 76-patch blast by $2.75$--$3.54\times$ but gave no gain on one patch.
+For a $32^3$ Euler problem on an A100, the speedup over one CPU core was $40.1\times$ for the volume kernel and $6.65\times$ for the Runge--Kutta spatial derivative including transfers.
 \par

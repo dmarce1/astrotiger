@@ -41,6 +41,13 @@ At the finest spacing, equivalent to $256^2$ uniform cells, the median wall time
 Over the shared interpolation intervals, patches took less time at fixed error and gave smaller errors at fixed time for all three fields.
 At $L^1=0.010$ the geometric mean of the three separately matched patch-to-uniform time ratios was 0.6959 for HLL and 0.6928 for HLLC.
 At 30~s the corresponding geometric mean error ratios were 0.7971 and 0.8009.
+
+Matching a single aggregate error gives a different comparison.
+For each run we first formed $G=(e_\rho e_{v_x}e_p)^{1/3}$ from the three $L^1$ errors and then interpolated the median time against $G$ in log--log coordinates.
+At $G=0.005$ the patch and uniform times were 24.23 and 49.36~s for HLL, and 24.58 and 49.39~s for HLLC.
+The resulting ratios were 0.491 and 0.498.
+Over the full common error intervals the ratios ranged from 0.459 to 0.910 for HLL and 0.462 to 0.859 for HLLC.
+Taking the geometric mean before interpolation lets one field compensate for another.
 Another process used the sibling hardware thread during the first two rounds. Omitting them changed individual timing medians by at most 4.71\%.
 
 \runin{Carbon equation of state}
@@ -89,8 +96,21 @@ A zero factor can already flatten all four fields before this check.
 The mean density in $9/64\le r<10/64$ rose by 14.2\% and 19.0\%, but the annular peaks fell by 7.1\% and 7.6\%, respectively.
 The radial averages hide a loss of symmetry. At $t=0.1$ the largest absolute density difference under interchange of $x$ and $y$ rose from at most $\pow{1.2}{-14}$ to 0.1803 for HLL and 0.3065 for HLLC.
 
+Even a tiny density fluctuation can force the common factor to zero and erase finite momentum and energy slopes.
+The experiment in \texttt{03b37d7} retained the eight-neighbour density factor $\theta$ but scaled the higher momentum and energy modes by
+\begin{equation}
+ \phi=1-(1-\theta)\frac{A^2}{A^2+(0.01\,\bar\rho)^2},
+ \qquad A=\max_q|\rho_q-\bar\rho|,
+\end{equation}
+with $A$ measured at the Lobatto nodes after minmod limiting and before the extra bound.
+As density becomes uniform, the extra damping of these fields vanishes quadratically. The pressure check still applies.
+HLL and HLLC reached $t=0.1$ without retries in 693 and 852 steps, with 11,140 and 9,760 resets, respectively.
+The maximum density differences under $x$--$y$ interchange fell to $\pow{3.59}{-11}$ and $\pow{1.16}{-12}$.
+The annular peaks recovered to 3.0612 and 3.0352, still about 2.5\% below the density-only values.
+These benchmark modifications leave the production solver unchanged. Symmetry alone cannot establish the accuracy of the radial profile.
+
 \subsection{Separating angular rank from radial resolution}\label{sec:thermal}
-For a baseline we reran the unmodified heating and cooling problems with \rev{} for each rank, using 80 radial shells at the physical speed of light.
+For a baseline we reran the unmodified heating and cooling problems with \baseline{} for each rank, using 80 radial shells at the physical speed of light.
 After $1.6\times10^5$~s of heating, $f=H_r/E_r$ in the outermost cell was 0.897, 0.753 and 0.749 for $\M{1}$, $\M{2}$ and $\M{3}$.
 After $9.8\times10^5$~s in the separate cooling test the corresponding values were 0.891, 0.753 and 0.751.
 All six energy budgets, including the source and boundary transport, closed to within $\pow{1.1}{-12}$ of the larger of the initial and final energies.
@@ -150,6 +170,15 @@ Subcycling reduced cell updates on every mesh. On $8^3$ it took longer in all th
 Activity on the sibling hardware thread ranged from 0.1 to 36.8\% across trials.
 The largest time saving, 28.8\% on $32^2$, coincided with a rise in wave error from $\pow{4.864}{-7}$ to $\pow{6.485}{-7}$.
 The timings therefore compare the two methods at fixed resolution and physical time. They do not determine the cost at matched accuracy.
+
+\runin{The cost of constrained transport}
+A later comparison on Sagan isolated the changes in \code{56f7ca6} against \code{909d7f1}.
+The revised update reuses curl reconstructions and skips coarse donor work that the fine step does not consume.
+For one fixed level of refinement on a $12^3$ base mesh, the median of three runs fell from 67.261 to 50.283~s with synchronized stepping and from 58.377 to 42.547~s with subcycling.
+The ordering still reversed on $8^3$ cells, where the optimized medians were 26.985 and 27.829~s, respectively.
+Printed diagnostics agreed between implementations across the 72 runs.
+The largest divergence coefficient and normal jump were $\pow{1.34}{-15}$ and $\pow{1.78}{-15}$ or less.
+The comparison does not establish the cost of subcycling across multiple refinement levels.
 \FloatBarrier
 
 \subsection{Matching the Hermite projection}
@@ -224,9 +253,24 @@ Only shortened rows fit at $8^3$, making that mesh an unchanged control. The $16
 
 \begin{figure}[htbp]
 \centering\includegraphics[width=\linewidth]{figures/force_peaks.pdf}
-\caption{Peak absolute force error on $32^3$ elements. The earlier Hermite transfer gave the smallest peak at degree two for the centred sphere and degree one for the displaced sphere. Correcting the first derivative row changes the ranking on both grids. Lines connect the three discrete degrees.}\label{fig:forcepeaks}
+\caption{Peak absolute force error on $32^3$ elements. The earlier Hermite transfer gave the smallest peak at degree two for the centred sphere and degree one for the displaced sphere. Correcting the first derivative row changes the ranking on both grids. Both curves in each comparison precede the mixed-derivative fit.}\label{fig:forcepeaks}
 \end{figure}
 \FloatBarrier
+
+\runin{Directional errors in mixed channels}
+The degree-three fit in \texttt{3ddccc6} targeted the $(1,1,1)$ peak at six wavenumbers, with smaller weights on $(1,1,0)$ and $(1,2,3)$.
+This time both sphere centres entered the fit through constraints on peak and RMS force errors at $16^3$ and $32^3$.
+Against a fresh reference at \texttt{c35acbe}, the 480-point sweep gave a $(1,1,1)$ peak of 0.081843, down 8.29\% from 0.089241 but still above 0.07062 for degree two.
+The axial response agreed to roundoff. RMS errors fell in all seven oblique directions, although peaks rose by 0.37\% and 0.08\% along the withheld $(2,1,0)$ and $(3,1,1)$ directions.
+All eight sphere constraints held in the James solves. The largest peak reduction was only 0.054\%.
+The improved force can mask larger derivative errors. On the centred $16^3$ grid the maximum $yz$ and $xyz$ errors rose by 11.43\% and 5.91\%.
+
+At $16^3$ the median of eight paired ratios of field evaluation times on Sagan was 1.0001. Separate builds took 0.5\% longer with the mixed rows, within the 0.7\% shift of the unchanged single-solve control.
+Both stellar builds explicitly selected directed transport and angular momentum correction.
+All 132 runs completed without retries, with relative energy balance errors below $\pow{3.03}{-15}$.
+Only the degree-three $16^3$ runs used the changed rows.
+In one HLLC step with recovered rotation, the number of internal faces with $\theta<1$ summed over ten stages rose from 1,585 to 2,180 while peak density drift fell from $\pow{9.16}{-16}$ to $\pow{6.66}{-16}$.
+The count gives no measure of the strength of the corrections or their long-term effect.
 
 \subsection{A shock transient and the history of a slope limiter}
 A separate body-fitted benchmark follows Mach 20 flow around a sphere on $N^3$ cells.
@@ -313,7 +357,7 @@ Figure~\ref{fig:slopes} separates the early reversal from the late reduction in 
 \runin{Bounds for individual fields}
 A follow-up on the same four meshes varied $\beta$ in $\operatorname{minmod}(s,\beta l,\beta r)$, where $s$ is the half-cell slope and $l,r$ are one-sided mean jumps.
 The standalone benchmark defaults to $\beta=1/2$.
-The option \code{--field-bounds} uses $9/16$ for density, $2/3$ for each component of $\vect j$ and 1 for radial $q$, retaining $1/2$ for angular $q$ and the tracer.
+The option \verb|--field-bounds| uses $9/16$ for density, $2/3$ for each component of $\vect j$ and 1 for radial $q$, retaining $1/2$ for angular $q$ and the tracer.
 We selected these values using seed 12345.
 
 At $t=32$ the bounds narrowed the 10--90\% pressure rise and reduced the first axial cell's pressure deficit relative to the stagnation estimate on all four grids.
@@ -337,9 +381,13 @@ At $t=32$ the $49^3$--$61^3$ density difference fell from 1.2951\% with field bo
 The simultaneous changes prevent attributing this improvement to viscosity alone.
 
 \section{Interpretation and limits}
-Three distinctions affect how these results can be used.
+The largest benefit of adaptive resolution in the relativistic tube was the reduction in work needed to reach a given error. At $G=0.005$ either flux required about half the uniform-grid time.
+The blast calculations illustrate a different tradeoff. In the rotating calculation the shock sharpened with refinement, but matching the stationary peak location still left a 3.90\% amplitude deficit on the finest pair of meshes.
+Neither result predicts parallel efficiency, which also depends on how the active cells are split among patches.
+
+Three distinctions affect the interpretation of the multiphysics tests.
 First, modal order sets polynomial resolution. Angular rank determines which radiation moments evolve independently. Frequency groups subdivide the spectrum.
-The thermal spheres compare angular closures with gray opacities, whereas the band tests check exchange at fixed gas density.
+The thermal spheres compare angular closures with gray opacities. The multigroup slabs check energy and momentum exchange at fixed gas density. They leave the accuracy of spectral redistribution in a moving, stratified atmosphere open.
 The axial beam tests tightly constrain advection accuracy while leaving broad-angle closure errors undetermined.
 Second, the ratio $R$ enters the conserved exchange totals. Validation of equation~\eqref{eq:invariants} alone cannot establish that a chosen reduced light speed reproduces a physical diffusion time.
 Third, the symmetric gravity operator constrains work, while the field error depends on the transfer function, source sampling and boundary model.
@@ -351,13 +399,20 @@ The production problem catalog does not combine self-gravity, tabulated matter, 
 Conservation at a discrete stellar equilibrium and convergence on forced smooth data are useful prerequisites for such calculations, but neither tests accuracy in a realistic stellar disruption.
 
 \section{Reproducibility}\label{sec:repro}
-The integrated code revision is \texttt{05f78fb5b3809089d349874f463aa44da68865f5}.
+The methods describe the AstroTiger source at
+\texttt{210d90c509a79ab70214e2e0b3735021df25f671}.
+The experiments span several revisions. The 1,491-test regression suite, the original verification calculations and the two command examples below use the earlier baseline
+\texttt{05f78fb5b3809089d349874f463aa44da68865f5}.
+We have not repeated that full suite on \rev{}.
 The clean Release build used GCC 15.2.0, C++23, CMake 4.2.3, Ninja 1.13.2, HPX 2.0.0, FFTW 3.3.10 and HDF5 1.14.6 on an AMD Ryzen 9 3900X (Sagan).
 We enabled tests, manufactured solutions, James boundaries and the optional Helmholtz library at \texttt{c5ada4f1e10ee5eae159758b404b98187027ca81}.
 CPU runs used double precision and native architecture optimization.
 The independent regression run used six CTest workers.
-The archived measurements on both hosts serve as controls at their recorded revisions only.
+The full-duration catalog used GCC 13.2 on Queen Bee CPUs with James boundaries enabled and manufactured solutions and Helmholtz disabled.
+Section~\ref{sec:catalog} identifies the three runs that required changes to the planar radiation solver.
+Performance results refer to the hardware and code versions in Section~\ref{sec:execution}.
 
+\begin{samepage}
 \runin{Reproducing one point}
 The command line, INI file and serialized C++ options use the same dotted names.
 Explicit command-line options override the file. The registry selects the compiled configuration from the problem, mode, grid width and order.
@@ -371,6 +426,7 @@ With the executable in \code{build/}, one inexpensive check of the coupled curve
 \end{verbatim}
 \end{quote}
 On Sagan this took six steps to $t=0.05$ and returned $\mathcal E_8=\pow{9.6458921}{-4}$, matching the standalone convergence driver.
+\end{samepage}
 
 \runin{Reproducing the rotating restart}
 In an empty directory, set \code{EXE} to the absolute path of the built executable and run
@@ -385,13 +441,15 @@ In an empty directory, set \code{EXE} to the absolute path of the built executab
   --run.finalTime=0.0005 --checkpoint.interval=1 --output.interval=0
 \end{verbatim}
 \end{quote}
-Repeat in a second directory, adding \code{--checkpoint.restart=} followed immediately by the absolute path of \code{sedov_3d.1.chk.h5} from the first run.
+Repeat in a second directory, adding \verb|--checkpoint.restart=| followed immediately by the absolute path of \code{sedov_3d.1.chk.h5} from the first run.
 Both runs end at cycle two with 76 patches. The final patch table and fields can be compared with the \code{checkpoint_check} executable built by the reproduction script.
 
 \runin{Complete study}
 The configuration and analysis commands in \code{paper/README.md} use pinned local Git objects.
 The source package includes the raw profiles and test inventory for independent reductions.
-Run \code{collect.py} to rebuild the tables, then \code{figures.py} to regenerate all nine vector figures without compiling the solver.
+Run \code{collect.py} to rebuild the baseline tables.
+The \code{studies/} directory supplies the later measurements, including the full-duration run manifest and the paired timing data.
+The \code{study_summary.py} script recomputes the later performance ratios and spherical profile comparisons. The \code{figures.py} script reads both sets of records and regenerates all twelve vector figures without compiling the solver.
 
 \runin{Cross-checks}
 The magnetic probe measures both component errors. Their mean and the density error must match the regression output to $10^{-8}$ relative tolerance for both fluxes and both divergence treatments on three meshes.

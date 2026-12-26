@@ -36,6 +36,10 @@ Damped Newton iteration uses the Hessian $4\sum_q w_q\vect b_q\vect b_q^{\mathsf
 The same weights and intensity supply the next moment.
 The standard full-sphere quadrature has 64 Gauss--Legendre latitudes and 128 azimuths.
 For axially symmetric slab data only three or four multipliers are needed.
+For a narrow peak, cancellation can leave a common scale error in the sampled intensity even when the normalized moments are accurate.
+For the $\M{2}$ slab correction introduced in \code{951b928}, after 24 iterations the solver may divide the intensity by its quadrature mean $m$ if $|m-1|<10^{-8}$ and the normalized first and second moments satisfy the original tolerances.
+The same factor enters the third moment and outgoing half-range integrals.
+This correction postdates the full-duration catalog runs in Section~\ref{sec:catalog}.
 
 \runin{Realizability}
 The modal $\M{1}$ solver requires $E_r>0$ and $|\vect H|\leq E_r$.
@@ -95,7 +99,15 @@ With $L=(1-\beta^2)^{-1/2}$, define
 The angular average has unit normalization, so $\mathcal D_0=1$ and $\mathcal D_1=\vect\beta$.
 At rest, $\mathcal C_0=\kappa(B_r-E_r)$, a check on signs and normalization.
 For these two gray models the material iteration solves a monotone quartic for heat and recomputes the angular closure while eliminating gas momentum and energy by conservation.
-It uses extended precision for extreme coefficients or heat budgets. Multiplying by the emission coefficient before forming the fourth power keeps dilute thermal equilibria in range.
+The angular update splits $1-\vect n\cdot\vect\beta$ into a loss factor $1+|\vect\beta|$ and a nonnegative return weight $|\vect\beta|+\vect n\cdot\vect\beta$.
+When $\chi\geq\kappa(1+|\vect\beta|)$ and $0<\kappa<\chi$, the solver holds $J/E_r$ fixed during each energy iteration and rescales the lagged angular moments if the energy falls. The rescaling tends to unity at convergence.
+The solver uses extended precision for extreme coefficients or heat budgets. Multiplying by the emission coefficient before forming the fourth power keeps dilute thermal equilibria in range.
+
+In cold gas a single rounding increment in radiation energy can exceed the tolerance for the material heat.
+If the iteration stalls at step 64 with $\chi=\kappa$, the solver at \rev{} evaluates the transfer directly from absorption minus emission.
+Both the moment change and the discrepancy from the radiation energy difference must lie within $8\epsilon_{\rm mach} E_r$, and the reconstructed heat must agree with the thermal root to $10^{-10}$ relative accuracy.
+Earlier converged iterates retain the original energy update.
+
 When a thermal tracer is present, both exchange switches compute kinetic energy directly from the stored momentum.
 With the default thresholds the incoming heat comes from the tracer when $u=E_g-|\vect m|^2/(2\rho)$ is nonpositive or below $0.1E_g$.
 After exchange a positive residual of at least $10^{-3}E_g$ supplies the new tracer. Otherwise the solver uses the heat recovered by the material iteration.
@@ -108,6 +120,18 @@ With the reduced-speed prescription, the locally conserved exchange combinations
 \end{equation}
 These follow by applying the gas source $(-c\mathcal C_0,-\mathcal C_1)$ and the radiation source $\Rhat(\mathcal C_0,\mathcal C_1)$.
 Changing $R$ changes propagation and relaxation times. It leaves $c$ in $\vect\beta$ and in the definition of $\vect H$.
+
+\runin{Radiation-dominated gas at rest}
+A change too small to register in $E_r$ can substantially alter the gas temperature.
+For gray $\M{1}$ with absorption, zero velocity and zero radiation flux, the solver advances the gas heat directly when $R E_r^*>u^*$.
+Here $c_v$ is the specific heat at constant volume, a star marks the input to an implicit step and a prime its result.
+With $d=\Rhat\kappa\Delta t_{\rm imp}$ and $\eta=d/(1+d)$, eliminating $E_r'$ from backward Euler gives
+\begin{equation}
+ u'+R\eta B_r(T')=u^*+R\eta E_r^*,\qquad u'=\rho c_vT'.
+\end{equation}
+This monotone quartic resolves the heat even when $E_r'$ rounds to $E_r^*$.
+For example, the regression problem sets $d=1$, $E_r^*=2^{15}$ and $B_r(T')\simeq E_r^*$ at a target heat of $2^{-44}$. Doubling the heat from $2^{-45}$ changes the radiation energy by only $2^{-45}/R$.
+When more than half the initial radiation energy is absorbed, the solver recovers the remainder from the positive sum $E_r'=E_r^*/(1+d)+\eta B_r(T')$.
 
 \subsection{Frequency groups and a shared material state}\label{sec:groups}
 The periodic slab can resolve frequency with any of the three angular models.
@@ -148,31 +172,77 @@ The coefficients follow from the isotropic second and fourth angular moments. Co
 There is no edge correction for the even moments. For equal absorption across bands the corrections telescope to zero.
 Only the leading velocity dependence of the edge shift is retained, with the same overall factor $\Lambda_N$ as in the gray source.
 The approximation assumes $|\vect\beta|\ll1$ and $|\vect\beta|x_i\ll1$ at significant edges. Far into the Wien tail the truncated emission can violate realizability.
-Scattering acts within each group. The model omits Doppler redistribution of scattered photons between groups and Compton frequency shifts.
+
+\runin{Bulk Doppler shifts}
+Scattering that is coherent in the material frame can move a photon across a laboratory band edge.
+For incident and emergent direction cosines $\mu$ and $t$ along the material velocity, the shift to first order is $\Delta\ln\nu=|\vect\beta|(t-\mu)$ \citep[eqs.~19 and 25]{hubenyburrows}.
+The default multigroup operator integrates the two signs of this shift separately.
+Within a donor band it holds the angular shape fixed and uses a Planck spectrum normalized to $E_{r,b}$.
+For isotropic scattering the angular factor for the upward transfer of axial moment $j$ is
+\begin{equation}
+ A_{j,b}^{+}=\left\langle\int_\mu^1 t^j(t-\mu)\frac{\dif{t}}{2}\right\rangle_b
+ =\frac{j+1-(j+2)\langle\mu\rangle_b+\langle\mu^{j+2}\rangle_b}{2(j+1)(j+2)} ,
+\end{equation}
+where the average uses the normalized incident intensity in band $b$.
+The upward transfer per unit path, before limiting and the common factor $\Lambda_N$, is
+$\sigma_b|\vect\beta| E_{r,b}[\nu B_\nu(T)/B_b(T)]_{\nu_b} A_{j,b}^{+}$, with $B_\nu$ the spectral energy density of a blackbody.
+Reversing both cosines gives the downward transfer from the neighboring band.
+The split interpolates missing projected moments within their realizability bounds \citep[sec.~4]{schneiderkershaw}.
+Each edge contributes the same signed flux with opposite signs to its two neighbors for every retained moment.
+The outer fluxes vanish, so redistribution cancels in the sum over frequency even when a transparent band receives radiation.
+The approximation requires $2|\vect\beta|\ll\Delta\ln\nu$ in occupied finite bands.
+The solver caps departures at the available scattering gain for each outgoing direction, but a single scattering can cross only one edge.
+Setting \code{radiation.redistribution=none} suppresses bulk Doppler shifts independently of thermal scattering.
+
+\runin{Thermal Comptonization}
+The optional isotropic Kompaneets operator includes diffusion in frequency, recoil and stimulated scattering \citep[secs.~2.4 and 3.3]{jiangmulti}.
+Enabling it with \code{radiation.compton=true} requires at least two bands with a common positive Thomson coefficient $\sigma$.
+Let $s=h_{\rm P}\nu/k_{\rm B}$, $T_*=m_ec^2/k_{\rm B}$ and $s_b$ be the midpoint of band $b$ in $s$.
+The last midpoint uses the preceding band's width, while its Planck integral still extends to infinity.
+At an edge $s_f$ between bands denoted by $-$ and $+$, the fitted occupation and the photon flux toward higher frequency, multiplied by $k_{\rm B}$ per unit path, are
+\begin{equation}\label{eq:photonflux}
+ \begin{aligned}
+ n_b&=\frac{E_{r,b}}{B_b(T)(e^{s_b/T}-1)},\qquad
+ A_f=\frac{1}{e^{(s_+-s_-)/T}-1},\\
+ \mathcal J_f&=\frac{15a_r}{\pi^4}\frac{\sigma s_f^4}{T_*}
+ \big[A_f n_{-}-(1+A_f+n_{-})n_{+}\big].
+ \end{aligned}
+\end{equation}
+At rest the thermal contribution is $\dot E_{r,b}=\Rhat s_b(\mathcal J_{b-1/2}-\mathcal J_{b+1/2})$ with zero flux at both ends.
+Thus a photon crossing an edge changes the radiation energy by the difference between the two representative photon energies.
+The gas takes the opposite $R$-weighted change.
+The thermal term conserves $\sum_b E_{r,b}/(k_{\rm B}s_b)$, whereas absorption and the bulk Doppler discretization can change this sum.
+Every discrete Bose--Einstein distribution $n_b=(\lambda e^{s_b/T}-1)^{-1}$ gives zero flux, including the integrated Planck spectrum at $\lambda=1$.
+
+All three ranks distribute the thermal source using the angular moments of moving isotropic emission.
+The frequency kernel uses laboratory energies and omits mixed velocity and temperature corrections, anisotropic thermal scattering and condensation at zero frequency.
+It requires $T,s_b\ll T_*\simeq\pow{5.93}{9}$~K. Wide bands can underestimate recoil even when the photon balance is exact.
 
 \runin{One implicit solve for all bands}
 The local exchange conserves
 \begin{equation}\label{eq:groupinvariants}
  E_g+R\sum_b E_{r,b},\qquad \vect m+\frac{R}{c}\sum_b\vect H_b .
 \end{equation}
-At a diagonal stage of duration $a_{ii}\Delta t$ let a star denote the incoming predictor and a prime the result.
-Momentum conservation fixes $\vect m'$ for a trial set of fluxes.
-At a fixed angular iterate, the energy update in each band has the form $E_{r,b}'=a_b+\lambda_b B_b(T')$ with $\lambda_b\geq0$.
-The algorithm lags the edge contribution to the work in this iteration.
-For the ideal gas with specific heat $c_v$ at constant volume, energy conservation gives the scalar equation
+At a diagonal stage of duration $a_{ii}\Delta t$, momentum conservation fixes $\vect m'$ for a trial set of fluxes.
+For fixed angular and spectral shapes, each donor couples only to its two neighbors.
+With thermal Comptonization off, the resulting tridiagonal system for the band energies has the form
+$\mathsf A\vect E'=\vect a+\mathsf W\vect B(T')$, with diagonal emission weights $\mathsf W$.
+One transposed solve $\mathsf A^{\mathsf T}\vect z=\vect 1$ gives the summed radiation energy for any trial temperature.
+Energy conservation then gives the scalar equation
 \begin{equation}
- \rho c_v T'+R\sum_b\lambda_b B_b(T')
- = E_g^*-\frac{|\vect m'|^2}{2\rho}
-   +R\sum_b(E_{r,b}^*-a_b).
+ \rho c_v T'+R\vect z^{\mathsf T}\big[\vect a+\mathsf W\vect B(T')\big]
+ = E_g^*-\frac{|\vect m'|^2}{2\rho}+R\sum_b E_{r,b}^* .
 \end{equation}
-The left side increases with $T'$. Each evaluation of the residual and derivative in the bracketed Newton solve takes $O(G)$ operations.
-The solver updates the fluxes and higher moments at the common temperature and iterates until the moments and material heat agree with the exchange balance.
-For isotropic radiation and gas at rest this reduces to
+A bracketed Newton iteration finds $T'$ before the final tridiagonal solve.
+For isotropic radiation and gas at rest this gives
 \begin{equation}
  E_{r,b}'=\frac{E_{r,b}^*+k_bB_b(T')}{1+k_b},
  \qquad k_b=\Rhat\,\kappa_b a_{ii}\Delta t .
 \end{equation}
-A transparent band has zero exchange and still contributes to the transported moments.
+With thermal Comptonization on, the matrix depends on $T'$.
+A bracketed secant iteration repeats the tridiagonal solve at each trial temperature.
+The outer iteration updates the stimulated factor, velocity, spectral shapes and angular moments until the moments and heat satisfy the exchange balance.
+Both algorithms use $O(G)$ storage and $O(G)$ work per temperature trial.
 
 \subsection{Time integration and problem scope}
 The implicit--explicit pairs use explicit transport and diagonally implicit exchange.
@@ -184,7 +254,8 @@ For gray $\M{2}$ and $\M{3}$ a stiff diagonal stage with $L\Rhat\,a_{ii}\Delta t
 $(\vect U_{r,i}-\vect U_{r,\mathrm{pred}})/(a_{ii}\Delta t)$.
 Here the predictor includes all earlier stages. This difference avoids multiplying the residual of the implicit solve by a large collision frequency.
 The nonstiff path evaluates the source directly.
-At orders two through four the grouped solver makes this choice per band for all three ranks, using $\Lambda_N\Rhat\,a_{ii}\Delta t\,\chi_b>1$ for the stiff branch.
+At orders two through four the grouped solver makes this choice per band for all three ranks, using $\Lambda_N\Rhat\,a_{ii}\Delta t\,(\chi_b+\chi_{{\rm th},b})>1$ for the stiff branch.
+Here $\chi_{{\rm th},b}$ sums the two outward thermal redistribution rates per unit path and vanishes when Comptonization is off.
 The bands share the most restrictive time step and the same acceptance decision.
 Each band limits its own moments. A stage contraction also scales the nonconstant coefficients of its projected source before the exchange increments are summed for the gas.
 
@@ -199,6 +270,23 @@ The first-order gray finite-volume suite includes two wall shocks and a radiatin
 The heating and cooling spheres keep the material stationary.
 Separate planar calculations use a local Lax--Friedrichs flux for all three ranks, including at a beam crossing.
 For pure streaming or absorption of two prescribed rays, the higher-rank planar drivers check that the moments remain in the span of those rays and remove roundoff outside it.
+The periodic patch calculations use first-order gray finite volumes for streaming and stationary isotropic scattering. They omit frequency groups and exchange with a dynamical gas.
+
+\runin{An open beam inlet}
+In the crossing-beam problem (R03), prescribing the net flux at the bottom boundary traps any light that returns to the inlet.
+The solver prescribes only the incident beams and lets radiation escape through the outward hemisphere.
+For $\M{1}$ the reconstructed intensity can populate both hemispheres, so the boundary uses the analytic outgoing half-space flux \citep[eqs.~24--29]{kanno}.
+Let $\vect b_r=\vect H/h_r$, $b_n$ its outward normal component and $q=(1-|\vect b_{r,\parallel}|^2)^{1/2}$, with $\parallel$ denoting the component tangent to the face.
+The energy flux in radiation time is
+\begin{equation}
+ H_{\rm out}=E_r\frac{(1+b_n/q)^3(3q-b_n)}{4(3+|\vect b_r|^2)}\qquad(q>0).
+\end{equation}
+It gives $E_r/4$ for isotropic radiation and vanishes for a purely incoming ray. A grazing ray with $q=0$ carries no normal flux.
+For $\M{2}$ and $\M{3}$ both rays point into the domain and the return flux vanishes.
+
+A separate correction handles underflow at the advancing beam fronts.
+In R03, if $0\leq E_r<2^{-1022}$ in code units and every moment has magnitude at most $2^{-1022}$, the solver replaces that state by vacuum and records the discarded energy in the budget.
+This prevents rounding of subnormal components from spoiling the normalized angular checks while retaining the original tolerances.
 
 \runin{A vacuum boundary}
 The heating and cooling spheres adapt the tests of \citet{ensman}.

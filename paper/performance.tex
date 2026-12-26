@@ -1,0 +1,72 @@
+\section{Parallel execution and measured cost}\label{sec:execution}
+We time three different units of work. The HPX comparison advances a complete mesh for a fixed number of cycles. The CPU measurements isolate individual operations and implicit solves. The GPU comparison separates calculations on data already in device memory from calls that return results to the host.
+A gain above unity means that the alternative took less time than its specified control.
+
+\subsection{How much parallel work does a patch layout expose?}
+We compared serial and parallel Euler patch loops at \code{abb818d} on one Xeon Gold 5118 host (MrCharlie) with GCC 13.3.
+Both modes used one locality with four pinned HPX workers. The serial control ran the same numerical callbacks on one worker.
+Each $64^2$ Sod calculation took six cycles. The $12^3$ and $20^3$ Sedov cases took four and two, respectively.
+We discarded one warmup pair and timed evolution and regridding, excluding setup, initial refinement, output and checks.
+We alternated run order within a series of five pairs in 2D and three in 3D.
+In all 76 pairs the two modes produced the same patch layout and bitwise identical final coefficients.
+
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{figures/hpx.pdf}
+\caption{Four-worker gains for the two time integrators. Each point divides the median serial time by the median parallel time. Row labels give the base grid, problem and final patch count. The 448- and 76-patch rows use octree blocks. All other rows use clustered boxes. The vertical dashed line marks equal times.}\label{fig:hpx}
+\end{figure}
+
+Figure~\ref{fig:hpx} shows why a finer mesh need not make better use of the workers.
+With a $12^3$ base mesh the clustered layout refined the entire domain into one patch, leaving just one occupied level. Both scheduling options therefore selected a serial loop.
+The octree layout at the same base resolution provided 76 patches and gains of $2.75$--$3.54\times$.
+The seven clustered patches at $20^3$ gave only $1.29$--$1.45\times$.
+Clustering also changes the number of active cells (Fig.~\ref{fig:patches}). Comparing gains within a layout controls for that change.
+
+\runin{When to return distributed state}
+Separate MPI runs used two or three localities on the same host.
+All 55 checkpoints matched the serial data and attributes bit for bit across 35 single-locality cases, ten two-locality cases and four three-locality cases.
+In a $32^2$ Sod calculation on two localities, seven coarse cycles and 14 fine steps accounted for 32,256 cell updates.
+With regridding every third cycle, returning the state only at regrids and the final time reduced transfers between the driver and the workers from 14 buffers carrying 4,328,226 bytes to six carrying 1,854,954 bytes.
+Halo traffic was unchanged at 196 buffers carrying 4,999,680 bytes for RK and 56 carrying 1,720,320 bytes for ADER.
+Including both contributions, batching reduced the payload by 26.5\% and 40.9\%, respectively.
+These are application buffer sizes. Network protocol overhead and scaling across nodes remain unmeasured.
+
+\subsection{Explicit and compiler-generated vectors}
+On one pinned MrCharlie core we timed 97 cases in twelve balanced rounds per case.
+The four variants were scalar with vectorization disabled, compiler vectorization alone, the earlier production code and the selected implementation.
+The 4,656 timed batches exclude setup and checks.
+Across 1,418,361 output values per variant the maximum difference from the scalar reference $u$ scaled by $1+|u|$ was $\pow{3.66}{-15}$.
+The selected code beat the scalar reference in 94 cases and the compiler-only control in 83, using median paired time ratios.
+
+For the $\M{2}$ exchange rate, changing how a neighbouring masked update writes its results let GCC 13.3 vectorize the divisions across four bands.
+With the rate expression unchanged, median time per band fell from 11.73 to 6.30~ns.
+The compiler-only control still took 5.86~ns, but its masked update took 9.78~ns compared with 5.08~ns for the selected code.
+These comparisons used the header from \code{3e7f8cd} on a common benchmark base.
+In a separate comparison on \code{2385e08}, the paired gains for complete gray and three-band implicit stages were 1.001 and 0.996.
+The isolated rate therefore gives little indication of the change in cost of a nonlinear solve.
+
+\subsection{GPU kernels and the cost of moving data}
+A CUDA-enabled build can send supported hydro and magnetic batches, multigrid operations and selected radiation kernels to one device per process.
+The host controls mesh changes, time steps and input and output. Unsupported configurations follow the CPU path.
+The Poisson hierarchy can stay on the device across cycles. A hydro stage can also require host limiting, coarse--fine coupling and transfers of stage data.
+With \code{ASTROTIGER_CUDA=auto} a batch of at least 4,096 cells is eligible for device execution. The appropriate threshold depends on the operation and hardware.
+
+At \code{2bd45fd} we compared a Quadro P400 with one Xeon Gold 5118 core and an A100 PCIe 80~GB with one Xeon Platinum 8358 core.
+Each host used the available SIMD path with scalar fallbacks.
+The hydro comparison separates the CPU transforms and Riemann solves to match the GPU phases. The uniform CPU solver can fuse some of this work.
+CUDA events timed kernels with resident inputs and outputs. Wall times included host work, packing, transfers and completion of the requested call where applicable.
+The suite covers gravity, hydrodynamics, ideal MHD and radiation.
+All 440 numerical comparisons on each system satisfied the tolerance $|u-v|/\max(1,|u|,|v|)\leq10^{-8}$, where $u$ and $v$ are the CPU and GPU results.
+We divided the median CPU time by the median GPU time over nine alternating rounds, reduced to five when warmup exceeded 100~ms.
+
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{figures/cuda.pdf}
+\caption{Euler flow in 3D with HLLC at \code{2bd45fd}. Circles compare the volume term with resident data. Squares compare all three axes of the RK spatial derivative including setup, packing, transfers, unpacking and release. Shading spans the 10th to 90th percentiles of the paired ratios, which describe the spread of individual observations. Both axes are logarithmic. The horizontal dotted line marks equal times.}\label{fig:cuda}
+\end{figure}
+
+For the $32^3$ example in Fig.~\ref{fig:cuda}, the A100 evaluated the volume term in 0.552~ms against 22.1~ms on the CPU.
+Starting from smooth, already limited data, evaluating the RK spatial derivative took 11.3~ms against 75.2~ms.
+This timing excludes step selection, limiting and the RK combination.
+At $4^3$, the volume term still gained $3.11\times$ while the derivative ratio fell to 0.82.
+The P400 ratios at $32^3$ were 0.42 and 0.38, respectively.
+Across the suite the P400 was faster in 47 of 326 resident comparisons and two of 114 wall-time comparisons. The corresponding A100 counts were 271 and 86.
+These counts weight each size and operation once. A simulation spends unequal amounts of time in those operations and also runs host-only phases.

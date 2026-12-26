@@ -1,0 +1,55 @@
+\subsection{What the full-duration runs reveal}\label{sec:full}
+The short tests check individual properties, while a calculation taken to its prescribed final time can expose accumulated errors.
+For example, after one box crossing the isentropic vortex on $256^2$ cells had a mean absolute density error of $\pow{8.61}{-5}$.
+In the $128^3$ cold-cloud calculation the central density fell 0.386\% below the pressureless solution.
+Restoring the thermal energy added 0.348\% of the initial energy scale.
+This term must enter the budget even if the flux residual is small.
+
+\runin{Crossing beams}
+The radiation runs illustrate the importance of boundary conditions.
+The original net-flux inlet trapped returning light in the $\M{1}$ calculation.
+Letting the returning light escape reduced the peak energy density in the bottom row from 60.198 to 0.999957, while leaving the $\M{2}$ and $\M{3}$ output files unchanged.
+The separate correction for subnormal tails removed at most $\pow{6.57}{-309}$ energy units per run.
+We use the open-inlet results below.
+
+\runin{Comparing ranks}
+To measure how strongly rank affects the final radiation field, we define
+\begin{equation}
+ D_{ij}=\frac{\sum_k V_k |E_{i,k}-E_{j,k}|}{\sum_k V_k E_{i,k}},
+\end{equation}
+where $V_k$ is the cell volume and $E_{i,k}$ is the radiation energy density for $\M{i}$ in cell $k$.
+The reference in the denominator is the first solution.
+Table~\ref{tab:rankdiff} shows that agreement between two ranks depends on the geometry.
+In the crossing and double-shadow tests the two higher ranks preserve the span of the two incident directions.
+Even where their energy fields coincide, the beams have finite numerical width.
+The mean absolute errors against geometric rays in the crossing test were 0.270, 0.243 and 0.243 in rank order.
+
+\begin{table}[htbp]
+\caption{Final radiation energy differences as percentages, $100D_{ij}$, for selected full-duration tests. Radial sums use shell volumes. Each row uses the same mesh at all ranks. The differences include the effects of the numerical flux and spatial resolution.}\label{tab:rankdiff}
+\centering\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrr@{}}
+\toprule
+\lab{Problem} & \lab{Mesh} & $100D_{12}$ & $100D_{13}$ & $100D_{23}$\\
+\midrule
+Emitting sphere & 512 shells & 8.70 & 9.54 & 0.97\\
+Su--Olson slab & 1,500 cells & 11.77 & 8.76 & 3.47\\
+Crossing beams & $256\times1024$ & 85.15 & 85.15 & 0.00\\
+Double shadow & $512\times307$ & 4.30 & 4.30 & 0.00\\
+Scattering line source & $200^2$ & 40.57 & 38.54 & 16.93\\
+Dusty shell & 256 shells & 33.00 & 14.27 & 22.10\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{figures/radiation_profiles.pdf}
+\caption{Two spherical radiation tests at their final times. Left, the vertical line marks the emitter surface at radial optical depth eight. The dotted curve gives the transport solution. Right, the mass in each dusty shell divided by the total gas mass and the shell width in units of the initial radius $R_0$. Each distribution integrates to unity over the full domain.}\label{fig:radprofiles}
+\end{figure}
+
+For the emitting sphere in Fig.~\ref{fig:radprofiles}, the mean absolute errors in $E_r$ for $\M{1}$, $\M{2}$ and $\M{3}$ were 0.01768, 0.000975 and 0.00243 by volume, or 0.01546, 0.001022 and 0.002058 with equal shell weights.
+Both measures favour $\M{2}$ at this resolution.
+
+In the dusty shell, the mass-weighted radii reached 1.948, 1.884 and 1.880 times the initial shell radius, with mean speeds of 24.82, 23.51 and 23.33~km\,s$^{-1}$.
+The last two gas profiles nearly overlap even though their radiation energy densities differ by 22.10\% on the volume-weighted measure.
+A single observable can therefore conceal a substantial change in another field.
+\FloatBarrier
