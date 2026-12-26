@@ -22,6 +22,10 @@ function(profile problem width time)
   set(log "${log}" PARENT_SCOPE)
 endfunction()
 
+# At five cells the shock ramp is optically thick. The first planar
+# step at CFL 0.75 must leave a realizable M2 state for the source solve.
+profile(subcritical_shock_m2 5 0.36)
+
 foreach(model m1 m2 m3)
   foreach(test heating cooling)
     profile(ensman_${test}_${model} 40 6000)

@@ -35,9 +35,15 @@ struct MultigroupDG {
     Material gas;    // mx, my, mz, Eg
 
     MultigroupDG(std::size_t cells, std::array<double, 4> const& uniformGas,
+        std::span<radiation::FrequencyGroup const> groups, radiation::Redistribution redistribution,
+        bool compton)
+      : MultigroupDG(cells, uniformGas, groups, redistribution,
+            compton ? radiation::Compton::kompaneets : radiation::Compton::none) {}
+
+    MultigroupDG(std::size_t cells, std::array<double, 4> const& uniformGas,
         std::span<radiation::FrequencyGroup const> groups,
         radiation::Redistribution redistribution = radiation::Redistribution::doppler,
-        bool compton = false)
+        radiation::Compton compton = radiation::Compton::none)
       : exchange(groups, redistribution, compton)
       , state(groups.size())
       , nodes(groups.size() * points) {
@@ -95,7 +101,21 @@ struct MultigroupDG {
                 throw std::invalid_argument("Multigroup gas and radiation grids must match");
             }
         }
-        double const c = getCodeConstants().c;
+        auto const constants = getCodeConstants();
+        double const c = constants.c;
+        if (exchange.relativistic()) {
+            double heat = 0;
+            auto const cells = gas[0][0].size();
+            for (std::size_t i = 0; i < cells; ++i) {
+                double internal = gas[3][0][i];
+                for (int d = 0; d < 3; ++d) {
+                    internal -= 0.5 * (gas[d][0][i] / rho) * gas[d][0][i];
+                }
+                heat += internal;
+            }
+            exchange.updateTransport((gamma - 1) * mu * constants.amu / constants.kB *
+                (heat / cells / rho));
+        }
         double time = 0;
         while (time < dt) {
             double step = dt - time;
@@ -138,7 +158,7 @@ private:
         double c, double dx) {
         // ARS(1,1,1) needs every transported group before the backward Euler solve.
         for (std::size_t g = 0; g < grids.size(); ++g) {
-            grids[g].stageDerivative(dt * c / ratio, 0, dx * exchange.groups()[g].extinction());
+            grids[g].stageDerivative(dt * c / ratio, 0, dx * exchange.transportExtinction(g));
             state[g] = &grids[g].template endStep<false>();
         }
         for (std::size_t i = 0; i < gas[0][0].size(); ++i) {
@@ -280,7 +300,7 @@ private:
                     }
                 };
                 auto& delta = grids[g].stageDerivativeWithScaling(
-                    dt * c / ratio, s, onScale, dx * exchange.groups()[g].extinction());
+                    dt * c / ratio, s, onScale, dx * exchange.transportExtinction(g));
                 for (int f = 0; f < fields; ++f) {
                     for (int m = 0; m < modes; ++m) {
                         delta[f][m] += current[g][f][m];

@@ -27,6 +27,7 @@ HPX_PLAIN_ACTION(setOptions);
 bool processOptions(int argc, char* argv[]) {
     namespace po = hpx::program_options;
     Options opts{};
+    std::string compton;
     auto const withDefault = [](auto& field) { return po::value(&field)->default_value(field); };
 
     po::options_description command("AstroTiger");
@@ -41,7 +42,8 @@ bool processOptions(int argc, char* argv[]) {
         ("run.problem", withDefault(opts.run.problem), "problem name (see --run.listProblems)")
         ("run.mode", po::value(&opts.run.mode),
             "hydro (newtonian, srhd), MMS (hydro, radiation, coupled) or "
-            "gravity (multipole, james, periodic, driven) or a benchmark variant (see benchmark/)")
+            "gravity (multipole, james, periodic, driven), dark matter (sphere, wave) or "
+            "a benchmark variant (see benchmark/)")
         ("run.finalTime", po::value(&opts.run.finalTime), "override the problem end time");
 
     auto& scale = opts.grid.scale;
@@ -56,7 +58,7 @@ bool processOptions(int argc, char* argv[]) {
         ("grid.omega.z", withDefault(opts.grid.omega.z), "3D AMR z angular velocity (rad per clock unit)")
         ("grid.omega.clock", po::value<std::string>()->default_value("physical"),
             "clock for constant angular velocity (physical or supercomoving)")
-        ("grid.scale.initial", withDefault(scale.initial), "3D AMR scale factor at code time zero")
+        ("grid.scale.initial", withDefault(scale.initial), "3D AMR or dark matter scale factor at code time zero")
         ("grid.scale.rate", withDefault(scale.rate), "linear da/dt for H0=0")
         ("grid.scale.hubbleConstant", withDefault(scale.hubbleConstant),
             "H0 in inverse code time (positive enables Friedmann evolution)")
@@ -112,10 +114,10 @@ bool processOptions(int argc, char* argv[]) {
             "absorption per code length, scalar or comma-separated by group (default 10)")
         ("radiation.scattering", po::value(&opts.radiation.scattering),
             "scattering per code length, scalar or comma-separated by group (default 30)")
-        ("radiation.compton", withDefault(opts.radiation.compton),
-            "thermal Comptonization with a uniform Thomson scattering opacity")
+        ("radiation.compton", po::value(&compton)->default_value("false"),
+            "Comptonization model (false, true/kompaneets, or relativistic)")
         ("radiation.gasTemperature", po::value(&opts.radiation.gasTemperature),
-            "initial multigroup slab temperature in K (default 1e7 with thermal Comptonization)")
+            "initial multigroup slab temperature in K (default 1e7 for kompaneets, 1e9 for relativistic)")
         ("radiation.redistribution", po::value(&opts.radiation.redistribution),
             "intergroup scattering, doppler (default) or none")
         ("gravity.selfGravity", withDefault(opts.gravity.selfGravity), "couple periodic gravity to 3D AMR hydro")
@@ -126,11 +128,11 @@ bool processOptions(int argc, char* argv[]) {
     output.add_options()    //
         ("output.enabled", withDefault(opts.output.enabled), "write solution files and checkpoints")
         ("output.interval", po::value(&opts.output.interval),
-            "hydro/MHD steps between snapshots (Sod 1, others 0 for endpoints only)")
+            "hydro/MHD/particle steps between snapshots (Sod 1, others 0 for endpoints only)")
         ("checkpoint.restart", po::value(&opts.checkpoint.restart),
-            "resume hydro/MHD from an HDF5 file")
+            "resume hydro, MHD or dark matter from an HDF5 file")
         ("checkpoint.interval", withDefault(opts.checkpoint.interval),
-            "checkpoint hydro/MHD every N steps and at completion (0 disables checkpoints)");
+            "checkpoint hydro, MHD or particles every N steps and at completion (0 disables)");
 
     po::options_description settings;
     settings.add(run).add(grid).add(amr).add(physics).add(output);
@@ -185,7 +187,15 @@ bool processOptions(int argc, char* argv[]) {
         !(opts.radiation.gasTemperature > 0 && std::isfinite(opts.radiation.gasTemperature))) {
         throw std::invalid_argument("Expected positive finite --radiation.gasTemperature");
     }
-    if ((opts.radiation.compton || values.count("radiation.gasTemperature")) &&
+    if (compton == "relativistic") {
+        opts.radiation.compton = radiation::Compton::relativistic;
+    } else if (compton == "kompaneets" || compton == "true" || compton == "1" ||
+        compton == "yes" || compton == "on") {
+        opts.radiation.compton = radiation::Compton::kompaneets;
+    } else if (compton != "false" && compton != "0" && compton != "off" && compton != "no") {
+        throw std::invalid_argument("Expected false, kompaneets or relativistic for --radiation.compton");
+    }
+    if ((opts.radiation.compton != radiation::Compton::none || values.count("radiation.gasTemperature")) &&
         opts.radiation.groupEdges.empty()) {
         throw std::invalid_argument("Thermal radiation options require --radiation.groupEdges");
     }
@@ -293,6 +303,10 @@ bool processOptions(int argc, char* argv[]) {
     }
     if (values.count("grid.order") && opts.grid.order <= 0) {
         throw std::invalid_argument("--grid.order must be positive");
+    }
+    if ((opts.run.problem == "dark_matter" || opts.run.problem == "dark-matter") &&
+        opts.run.mode == "wave" && values["initial.particleCount"].defaulted()) {
+        opts.initial.particleCount = 32 * 32 * 32;
     }
     if ((opts.run.problem == "brio_wu" || opts.run.problem == "brio-wu") &&
         values["hydro.gamma"].defaulted()) {

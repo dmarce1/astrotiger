@@ -201,9 +201,10 @@ Result advance(Mesh &grid, double time, double end, int maxCycles, TimeStepping 
     double length, double constant) {
     if (rank() || grid.size() == 0 || maxCycles <= 0 || !std::isfinite(time) ||
         !std::isfinite(end) || end < time ||
-        (length && (!(length > 0 && std::isfinite(length) && constant > 0 && std::isfinite(constant)) ||
-            Mesh::dimensions != 3 || !Mesh::hasTracer || grid.scale().enabled() ||
-            grid.omega().rotating()))) {
+        ((length != 0 || constant != 0) &&
+            (!(length > 0 && std::isfinite(length) && constant > 0 && std::isfinite(constant)) ||
+                Mesh::dimensions != 3 || !Mesh::hasTracer || grid.scale().enabled() ||
+                grid.omega().rotating()))) {
         throw std::invalid_argument("Invalid distributed AMR launch");
     }
     if (time == end) {

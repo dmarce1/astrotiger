@@ -31,6 +31,19 @@ TEST(AmrLayout, OversizedPatchRejectedBeforeHaloAllocation) {
     }
 }
 
+TEST(AmrLayout, InvalidLookupCannotWrapOntoAnActivePatch) {
+    std::vector<PatchBox<2>> const layout{{2, Region<2>(8)}};
+    auto const index = amr::validateLayout(layout, 2);
+    EXPECT_THROW(index.locate(layout, 0, {1 << 30, 0}), std::logic_error);
+    EXPECT_THROW(index.locate(layout, -1, {0, 0}), std::logic_error);
+    EXPECT_THROW(index.locate(layout, 32, {0, 0}), std::logic_error);
+    EXPECT_EQ(index.locate(layout, 3, {15, 15}), 0);
+    // A saved tree cannot be traversed with a larger, regridded patch count.
+    auto const tree = amr::validateLayout(amr::makeLayout<2>(24, {}, LayoutMode::octree, 8), 24);
+    auto const other = amr::makeLayout<2>(24, {}, LayoutMode::octree, 6);
+    EXPECT_THROW(tree.locate(other, 0, {0, 0}), std::logic_error);
+}
+
 TEST(AmrLayout, SubtractionCoversEachRemainingCellOnce) {
     Region<3> const base{{-2, 1, 3}, {4, 6, 8}};
     for (auto const& cut : {Region<3>{{-1, 2, 4}, {3, 5, 7}}, Region<3>{{0, 0, 4}, {6, 9, 7}},

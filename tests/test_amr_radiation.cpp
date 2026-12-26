@@ -1,4 +1,5 @@
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
@@ -8,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include "amr_radiation.hpp"
+#include "amr_radiation_launch.hpp"
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
 #include "radiation_problems.hpp"
@@ -147,6 +149,84 @@ void checkScattering() {
 TEST(AmrRadiation, ScatteringMatchesUniformAllMoments) {
     checkScattering<radiation::M2>();
     checkScattering<radiation::M3>();
+}
+
+TEST(AmrRadiation, VacuumNeighborsDoNotDivideByZero) {
+    amr::Radiation<radiation::M2> mesh(8, 1);
+    mesh.initialize([](auto const&) { return radiation::M2{}; });
+    std::feclearexcept(FE_ALL_EXCEPT);
+    EXPECT_FALSE(mesh.adapt(.08));
+    EXPECT_EQ(std::fetestexcept(FE_INVALID | FE_DIVBYZERO), 0);
+    mesh.state(0)[0] = {1., 0., 0., 0., 1. / 3, 0., 0., 1. / 3};
+    EXPECT_TRUE(mesh.adapt(.08));
+}
+
+TEST(AmrRadiation, FiniteStreamingFluxNearMaximumEnergy) {
+    auto const check = []<class State>() {
+        amr::Radiation<State> mesh(4, 0);
+        State beam{};
+        beam[0] = beam[1] = beam[4] = 1.e308;
+        if constexpr (std::is_same_v<State, radiation::M3>) {
+            beam[9] = beam[0];
+        }
+        mesh.initialize([&](auto const&) { return beam; });
+        std::feclearexcept(FE_ALL_EXCEPT);
+        mesh.advance(.01, TimeStepping::synchronized, 0., 1., true, [](auto const&) {});
+        EXPECT_EQ(std::fetestexcept(FE_INVALID | FE_OVERFLOW), 0);
+        for (auto const& u : mesh.state(0)) {
+            ASSERT_DOUBLE_EQ(u[0], beam[0]);
+        }
+    };
+    check.template operator()<radiation::M2>();
+    check.template operator()<radiation::M3>();
+}
+
+TEST(AmrRadiation, RejectedCheckLeavesAllPatchesAtTheLastSynchronization) {
+    for (auto method : {TimeStepping::synchronized, TimeStepping::subcycle}) {
+        using State = problems::Moments;
+        amr::Radiation<State, 1> mesh(64, 1, LayoutMode::octree, 4);
+        mesh.initialize([](auto const& x) {
+            return problems::radiationFront((x[0] + .5) / 64, 1.);
+        });
+        ASSERT_TRUE(mesh.adapt(.08));
+        auto reference = mesh;
+        size_t total = 0, fine = 0;
+        for (size_t p = 0; p < mesh.size(); ++p) {
+            total += mesh.state(p).size();
+            if (mesh.region(p).level == 1) {
+                fine += mesh.state(p).size();
+            }
+        }
+        ASSERT_GT(fine, 0u);
+        ASSERT_LT(fine, total);
+        auto left = total + (method == TimeStepping::subcycle ? fine : 0);
+        // Outside an HPX runtime the last call is the last patch of the last tick.
+        EXPECT_THROW(mesh.advance(.005, method, 0., 1., true, [&](State&) {
+            if (--left == 0) {
+                throw std::runtime_error("Rejected radiation cell");
+            }
+        }), std::runtime_error);
+        EXPECT_EQ(left, 0u);
+        EXPECT_EQ(mesh.lastCellUpdates(), 0u);
+        for (size_t p = 0; p < mesh.size(); ++p) {
+            EXPECT_EQ(mesh.state(p), reference.state(p));
+        }
+        auto const accept = [](State&) {};
+        EXPECT_EQ(mesh.advance(.005, method, 0., 1., true, accept),
+            reference.advance(.005, method, 0., 1., true, accept));
+        EXPECT_EQ(mesh.lastCellUpdates(), reference.lastCellUpdates());
+        for (size_t p = 0; p < mesh.size(); ++p) {
+            EXPECT_EQ(mesh.state(p), reference.state(p));
+        }
+    }
+}
+
+TEST(AmrRadiation, LandsExactlyOnRequestedIntervalEndpoint) {
+    amr::Radiation<problems::Moments, 1> mesh(8, 0);
+    mesh.initialize([](auto const&) { return problems::Moments({0., 1.}); });
+    // Adding the rounded remainder overshoots by one ulp.
+    constexpr amr::distributed::RadiationInterval interval{.00013, .0004, 1, true, false};
+    EXPECT_EQ(amr::distributed::evolveRadiation(mesh, interval).time, interval.end);
 }
 
 TEST(AmrRadiation, RejectsInvalidHierarchyBeforeAllocation) {

@@ -116,12 +116,12 @@ def check_redistribution(driver, directory, rank):
     print(f"M{rank} lower-band flux shift {delta:.6g}")
 
 
-def check_compton(driver, directory, rank):
+def check_compton(driver, directory, rank, mode, temperature):
     # The initial spectrum is a spatially modulated Planck function. Compare
     # against elastic scattering at exactly the same temperature and density.
     config = directory / "compton.ini"
     config.write_text("[radiation]\ngroupEdges=1,2,4,8\nabsorption=0\nscattering=30\n"
-                      "compton=true\ngasTemperature=1e7\n")
+                      f"compton={mode}\ngasTemperature={temperature}\n")
     args = ("--grid.order=3", "--run.configFile=" + str(config))
     thermal = profile(driver, directory, rank, *args)
     elastic = profile(driver, directory, rank, *args, "--radiation.compton=false")
@@ -148,7 +148,7 @@ def check_compton(driver, directory, rank):
     shift = max(abs(x["E_g0"] - y["E_g0"]) / y["E"] for x, y in zip(thermal, elastic))
     if shift <= 1e-8:
         raise ValueError(f"M{rank} thermal scattering did not change the spectrum")
-    print(f"M{rank} Compton lower-band change / E {shift:.6g}")
+    print(f"M{rank} compton={mode} lower-band change / E {shift:.6g}")
 
 
 if __name__ == "__main__":
@@ -157,4 +157,5 @@ if __name__ == "__main__":
             driver = Path(sys.argv[1]).resolve()
             check(driver, Path(tmp), order)
             check_redistribution(driver, Path(tmp), order)
-            check_compton(driver, Path(tmp), order)
+            check_compton(driver, Path(tmp), order, "true", "1e7")
+            check_compton(driver, Path(tmp), order, "relativistic", "1e10")

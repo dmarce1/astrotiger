@@ -39,7 +39,7 @@ TEST(Options, HpxRoundTrip) {
     sent.radiation.absorption = "1,2,3";
     sent.radiation.scattering = "0,1,0";
     sent.radiation.redistribution = "none";
-    sent.radiation.compton = true;
+    sent.radiation.compton = radiation::Compton::relativistic;
     sent.radiation.gasTemperature = 2e7;
     sent.gravity.multipoleDegree = 6;
     sent.output = {.enabled = false, .interval = 5};
