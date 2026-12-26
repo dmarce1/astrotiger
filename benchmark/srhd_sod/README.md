@@ -2,6 +2,8 @@
 
 This page reports the uniform grids. The [patch AMR comparison](AMR.md)
 uses the same problem, exact solution and finest cell widths.
+See [AMR versus uniform by solver](AMR.md#patch-amr-versus-uniform-grids)
+for the ratios at matched error and runtime.
 
 **HLLC reduced the L₁ error in rest density by 7.1–7.4% across all three grids.**
 The gain came from a sharper contact. Within the two contact windows, HLLC

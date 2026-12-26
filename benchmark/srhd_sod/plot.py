@@ -42,21 +42,27 @@ def shared_log_values(curves):
     return knots, {key: np.interp(log_x, np.log(x), np.log(y)) for key, (x, y) in curves.items()}
 
 
-def ratio_knots(errors, times, field, *, equal_time):
-    """Return all slope changes of the log-log HLLC/HLL ratio within the overlap."""
+def ratio_knots(errors, times, field, *, equal_time, pair=SOLVERS):
+    """Divide the second series by the first at every log-log knot in their overlap."""
     curves = {}
-    for solver in SOLVERS:
-        keys = [(n, solver) for n in WIDTHS]
+    for series in pair:
+        keys = [(n, series) for n in WIDTHS]
         error = np.array([float(errors[key][field]) for key in keys])
         time = np.array([times[key] for key in keys])
         # np.interp needs increasing abscissas in either direction.
         x, y = (time, error) if equal_time else (error[::-1], time[::-1])
         if not (np.all(x > 0) and np.all(y > 0) and np.all(np.diff(x) > 0)):
-            raise ValueError(f"Invalid {solver} interpolation data for {field}")
-        curves[solver] = x, y
+            raise ValueError(f"Invalid {series} interpolation data for {field}")
+        curves[series] = x, y
 
     knots, log_y = shared_log_values(curves)
-    return knots, np.exp(log_y["hllc"] - log_y["hll"])
+    return knots, np.exp(log_y[pair[1]] - log_y[pair[0]])
+
+
+def geometric_mean(ratios):
+    """Use only the interval shared by every field, retaining all slope changes."""
+    x, log_ratios = shared_log_values(ratios)
+    return x, np.exp(np.mean(list(log_ratios.values()), axis=0))
 
 
 def heading(adaptive):
@@ -116,8 +122,7 @@ def plot_ratio(directory, errors, times, *, equal_time, adaptive):
                     ha="left" if index == 0 else "right", color=color, weight="bold", fontsize=11.5,
                     bbox={"facecolor": "white", "edgecolor": "none", "pad": 1})
     # At equal error the three fields have different intervals and interior knots.
-    x, log_ratios = shared_log_values(ratios)
-    mean = np.exp(np.mean(list(log_ratios.values()), axis=0))
+    x, mean = geometric_mean(ratios)
     ax.plot(x, mean, color=PURPLE, lw=2.5, marker="^", ms=7, markevery=[0, -1],
             label=f"Geometric mean\n{mean.min():.4f}–{mean.max():.4f}")
     if adaptive:
@@ -149,7 +154,7 @@ def plot_ratio(directory, errors, times, *, equal_time, adaptive):
     plt.close(fig)
 
 
-def plot_runtime(directory):
+def read_runtime(directory):
     groups = read_timings(directory / "timings.csv")
     times = {key: median(float(r["wall_s"]) for r in rows) for key, rows in groups.items()}
     with (directory / "errors.csv").open() as source:
@@ -157,6 +162,11 @@ def plot_runtime(directory):
     errors = {(int(r["width"]), r["solver"]): r for r in rows}
     if errors.keys() != times.keys() or len(errors) != len(rows):
         raise ValueError("Expected one error row per timed solver and grid")
+    return errors, times, groups
+
+
+def plot_runtime(directory):
+    errors, times, groups = read_runtime(directory)
 
     style()
     adaptive = "mixed_steps" in next(iter(groups.values()))[0]
