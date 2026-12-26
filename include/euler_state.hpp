@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <experimental/simd>
 #include <limits>
+#include <ratio>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -19,9 +20,11 @@
 #include "transverse_shocks.hpp"
 #include "util.hpp"
 
-template <typename T, int dimensions, RiemannSolver riemannSolver = RiemannSolver::llf>
+template <typename T, int dimensions, RiemannSolver riemannSolver = RiemannSolver::llf,
+    typename Gamma = std::ratio<5, 3>>
 struct EulerState : public std::array<T, 3 + dimensions> {
     static_assert(dimensions <= 3);
+    static_assert(Gamma::num > Gamma::den);
     using EleType = typename ElementType<T>::type;
     static constexpr int kFields = 3 + dimensions;
     static constexpr EleType kZero = EleType(0);
@@ -31,7 +34,8 @@ struct EulerState : public std::array<T, 3 + dimensions> {
     static constexpr EleType kFive = EleType(5);
     static constexpr EleType kThird = kOne / kThree;
     static constexpr EleType kHalf = kOne / kTwo;
-    static constexpr EleType kGamma = kFive * kThird;
+    // Keep the original rounding of 5 * (1 / 3) for the default gas.
+    static constexpr EleType kGamma = EleType(Gamma::num) * (kOne / EleType(Gamma::den));
     static constexpr EleType kGammaMinusOne = kGamma - kOne;
     static constexpr EleType kInverseGammaMinusOne = kOne / kGammaMinusOne;
     using BaseType = std::array<T, kFields>;
@@ -553,8 +557,8 @@ public:
     }
 };
 
-template <typename T, int dimensions, RiemannSolver solver>
-struct CanDoArithmetic<EulerState<T, dimensions, solver>> {
+template <typename T, int dimensions, RiemannSolver solver, typename Gamma>
+struct CanDoArithmetic<EulerState<T, dimensions, solver, Gamma>> {
     static constexpr bool value = true;
 };
 

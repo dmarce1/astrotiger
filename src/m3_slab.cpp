@@ -115,16 +115,33 @@ namespace {
         }
     };
 
-    double fitSlab(double f, double p, double q, Slab& a) {
+    double fitSlab(double f, double p, double q, Slab& a, double& mass) {
         Slab const target{1, f, p, q};
         a = {1, 0, 0, 0};
         Fit fit{{0, -f, 1.0 / 3 - p, -q}, {4, 0, 4.0 / 3, 0, 4.0 / 5, 0, 4.0 / 7}, 0.2, 4.0 / 3};
-        for (int iteration = 0; iteration < 64; ++iteration) {
+        for (int iteration = 0; iteration <= 64; ++iteration) {
             double const oddTolerance = 5.e-13 * std::max(std::abs(f), std::abs(q));
             if (std::abs(fit.residual[0]) <= 3.e-13 && std::abs(fit.residual[2]) <= 3.e-13 &&
                 std::abs(fit.residual[1]) <= oddTolerance &&
                 std::abs(fit.residual[3]) <= oddTolerance) {
                 return fit.fourth;
+            }
+            // Near a narrow peak the terms in the cubic multiplier nearly
+            // cancel. A common error in intensity can dominate all four
+            // residuals. Normalize the positive quadrature measure explicitly
+            // and still require the original tolerances on every moment.
+            if (iteration >= 24 && std::abs(fit.residual[0]) < 1.e-8) {
+                double const m = 1 + fit.residual[0];
+                auto const error = [&](int j) {
+                    return std::abs(fit.residual[j] - target[j] * fit.residual[0]) / m;
+                };
+                if (error(1) <= oddTolerance && error(2) <= 3.e-13 && error(3) <= oddTolerance) {
+                    mass = m;
+                    return fit.fourth / m;
+                }
+            }
+            if (iteration == 64) {
+                break;
             }
             std::array<Slab, 4> h;
             double scale = std::abs(fit.objective);
@@ -173,7 +190,8 @@ namespace {
             break;
         }
         Slab a;
-        return fitSlab(f, p, q, a);
+        double mass = 1;
+        return fitSlab(f, p, q, a, mass);
     }
 
     // Rotate (x',y',z')=(y,z,x) to keep the same polar grid if transverse
@@ -330,8 +348,10 @@ std::array<double, 4> outgoingM3Slab(
     }
 
     Slab a;
-    fourth = fitSlab(f, p, q, a);
-    return gray::outgoing<gray::Rule>(energy, outward, a, {f, p, q, fourth});
+    double mass = 1;
+    fourth = fitSlab(f, p, q, a, mass);
+    return gray::outgoing<gray::Rule>(energy / mass, outward, a,
+        {mass * f, mass * p, mass * q, mass * fourth});
 }
 
 M3 m3Flux(M3 const& u, FourthMoment const& r, int d) {

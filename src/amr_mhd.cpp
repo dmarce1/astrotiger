@@ -823,6 +823,13 @@ void MHD<D, N>::checkNodes(int active) {
             if (ct_)
                 for (int d = 0; d < D; ++d)
                     std::experimental::where(!good, anchor[5 + d]) = trial[5 + d];
+            // The limited bilinear potential gives an affine curl. Keep
+            // the linear part of its magnetic energy in the anchor, so
+            // only |B - mean(B)|^2 / 2 is taken from the gas. In a cold
+            // cell a constant total energy can fail even at zero slope.
+            if (ct_ && limited_)
+                for (int d = 0; d < D; ++d)
+                    anchor[4] += mean[5 + d] * (anchor[5 + d] - mean[5 + d]);
             if (!anchor.sanityCheck()) {
                 safe = false;
                 return;
@@ -844,6 +851,11 @@ void MHD<D, N>::checkNodes(int active) {
                 if (!staggered(f))
                     for (int m = 1; m < M; ++m)
                         fields[f][m][cell.index] *= theta;
+            if (ct_ && limited_)
+                for (int m = 1; m < M; ++m)
+                    for (int d = 0; d < D; ++d)
+                        fields[4][m][cell.index] +=
+                            (1 - theta) * mean[5 + d] * fields[5 + d][m][cell.index];
         }
     });
     // With a fixed curl, a later reduction toward the mean need not
