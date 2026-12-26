@@ -6,6 +6,7 @@
  *      Author: dmarce1
  */
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <iostream>
@@ -40,7 +41,7 @@ bool processOptions(int argc, char* argv[]) {
         ("run.problem", withDefault(opts.run.problem), "problem name (see --run.listProblems)")
         ("run.mode", po::value(&opts.run.mode),
             "hydro (newtonian, srhd), MMS (hydro, radiation, coupled) or "
-            "gravity (multipole, james, periodic)")
+            "gravity (multipole, james, periodic, driven) or a benchmark variant (see benchmark/)")
         ("run.finalTime", po::value(&opts.run.finalTime), "override the problem end time");
 
     po::options_description grid("Grid and initial conditions");
@@ -228,6 +229,19 @@ bool processOptions(int argc, char* argv[]) {
     if ((opts.run.problem == "brio_wu" || opts.run.problem == "brio-wu") &&
         values["hydro.gamma"].defaulted()) {
         opts.hydro.gamma = 2;
+    }
+    if ((opts.run.problem == "mhd_rotor" || opts.run.problem == "mhd-rotor") &&
+        values["hydro.gamma"].defaulted()) {
+        opts.hydro.gamma = 1.4;
+    }
+    if (values["radiation.clightRsla"].defaulted()) {
+        auto name = opts.run.problem;
+        std::replace(name.begin(), name.end(), '-', '_');
+        if (name.starts_with("pressure_tube")) {
+            opts.radiation.clightRsla = 2.99792458e10 / 4.03e8;
+        } else if (name.starts_with("dusty_shell")) {
+            opts.radiation.clightRsla = 2.99792458e10 / (860 * 2e5);
+        }
     }
     if (!values.count("output.interval") && opts.run.problem == "sod") {
         opts.output.interval = 1;

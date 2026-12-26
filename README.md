@@ -73,6 +73,27 @@ Explicit command-line settings override the file. For example,
 extends that run to 0.05. Use `--output.enabled=false` to skip solution
 files and checkpoints while retaining the printed diagnostics.
 
+### Additional literature benchmarks
+
+The [hydro](benchmark/literature_hydro.md), [gravity](benchmark/literature_gravity.md),
+[ideal MHD](benchmark/literature_mhd.md) and [gray radiation](benchmark/literature_radiation.md)
+guides describe 34 further problems with published references, boundary conditions,
+units and example commands. Run `--run.listProblems` for all names and defaults.
+Each radiation case has `_m1`, `_m2` and `_m3` variants. The new uniform hydro
+and Euler–Poisson cases write CSV profiles and use finite volumes. The MHD
+cases use the existing DG driver, including patch refinement in two dimensions.
+Isolated gas evolution requires the James boundary solver and FFTW3.
+
+```sh
+./build/astrotiger --run.problem=shu_osher
+./build/astrotiger --run.problem=jeans_unstable
+./build/astrotiger --run.problem=mhd_rotor
+./build/astrotiger --run.problem=emitting_sphere_m3 --run.mode=opaque
+ctest --test-dir build -R Literature --output-on-failure
+```
+
+### Original problem catalog
+
 | Problem | Grid | Order | End time | Output |
 | --- | ---: | ---: | ---: | --- |
 | `gravity` | 32³ | 2 (stencil) | Static | Potential and acceleration CSV |
