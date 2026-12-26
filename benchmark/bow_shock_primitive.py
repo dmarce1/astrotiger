@@ -7,12 +7,13 @@ from pathlib import Path
 import bow_shock_meshes as mesh
 
 
-def methods(bounds, directional=False):
-    if directional:
-        return "bounds", "directional"
-    if bounds:
-        return "primitive", "bounds"
-    return "adaptive", "primitive"
+# Each study compares against its immediate predecessor.
+STUDIES = {
+    "primitive": ("adaptive", "Conserved", "Primitive"),
+    "bounds": ("primitive", "Uniform", "By field"),
+    "directional": ("bounds", "By field", "Directional viscosity"),
+    "relaxation": ("directional", "Previous", "Revised"),
+}
 
 
 def sector_rms(density, n):
@@ -30,10 +31,11 @@ def sector_rms(density, n):
     return math.sqrt(error / norm)
 
 
-def compare(work, out, bounds=False, directional=False):
-    reference, method = methods(bounds, directional)
+def compare(work, out, method="primitive"):
+    reference = STUDIES[method][0]
     primary, repeats, norms, samples = [], [], [], []
     previous = {}
+    drift = []
     for n in mesh.SIZES:
         times = (16, 32, 40) if n == 49 else (16, 32)
         base = work / "data" / f"{method}_{n}_12345"
@@ -41,6 +43,15 @@ def compare(work, out, bounds=False, directional=False):
         h = mesh.history(base.with_suffix(".csv"), n, times[-1])
         old = mesh.history(control.with_suffix(".csv"), n, times[-1])
         assert h["mirror_rms"][0] == old["mirror_rms"][0]
+        if method == "relaxation":
+            for end in range(4, times[-1] + 1, 4):
+                row = dict(n=n, end=end)
+                for label, history in ((reference, old), (method, h)):
+                    # Both endpoints belong to the standoff interval.
+                    a = history["standoff"][(end-4)*4*n:end*4*n+1]
+                    row[label + "_range"] = max(a) - min(a)
+                    row[label + "_drift"] = a[-1] - a[0]
+                drift.append(row)
         keep = set(range(0, 4*n*times[-1]+1, n))
         if n == 61:
             keep.add(round(8.65*4*n))
@@ -56,9 +67,9 @@ def compare(work, out, bounds=False, directional=False):
                                   **mesh.distances(fields, m, state, n)))
             previous[end] = n, state
             ref = mesh.field(control.with_name(control.name + suffix), n)
-            if directional:
-                primary[-1].update(sector_rms=sector_rms(state[0], n),
-                                   bounds_sector_rms=sector_rms(ref[0], n))
+            if method in ("directional", "relaxation"):
+                primary[-1]["sector_rms"] = sector_rms(state[0], n)
+                primary[-1][reference + "_sector_rms"] = sector_rms(ref[0], n)
             norms.append(dict(end=end, first=reference, n=n, second=method, m=n,
                               **mesh.distances(ref, n, state, n)))
         for i in sorted(keep):
@@ -70,20 +81,21 @@ def compare(work, out, bounds=False, directional=False):
             assert initial != h["mirror_rms"][0]
             repeats.append(dict(n=n, seed=seed, initial=initial, **mesh.windows(n, 16, rep)))
     out.mkdir(parents=True, exist_ok=True)
+    if method == "relaxation":
+        mesh.write(out / f"bow_shock_{method}_standoff.csv", drift)
     for suffix, rows in [("", primary), ("_seeds", repeats), ("_history", samples),
                          ("_l1", norms), ("_waves", mesh.waves(work, (method,)))]:
         mesh.write(out / f"bow_shock_{method}{suffix}.csv", rows)
 
 
-def plot(out, bounds=False, directional=False):
+def plot(out, method="primitive"):
     import matplotlib as mpl
     mpl.use("Agg")
     import matplotlib.pyplot as plt
 
-    reference, method = methods(bounds, directional)
-    labels = ("Uniform", "By field") if bounds else ("Conserved", "Primitive")
-    if directional:
-        labels = ("By field", "Directional viscosity")
+    reference, old, new = STUDIES[method]
+    flux = method in ("directional", "relaxation")
+    bounds = method == "bounds"
     with (out / f"bow_shock_{method}_history.csv").open() as f:
         rows = list(csv.DictReader(f))
     navy, gray = "#172f46", "#4d6173"
@@ -102,18 +114,18 @@ def plot(out, bounds=False, directional=False):
         data = [r for r in rows if int(r["n"]) == n and float(r["time"]) >= 7]
         ax.axvline(16, color="#91a7b5", ls="--", lw=1)
         ax.grid(axis="y", color="#dee5ea")
-        for field, label, color in ((reference, labels[0], "#ba4c23"),
-                                    (method, labels[1], "#007766")):
+        for field, label, color in ((reference, old, "#ba4c23"),
+                                    (method, new, "#007766")):
             ax.semilogy([float(r["time"]) for r in data], [float(r[field]) for r in data],
                         color=color, label=label, lw=1.8)
         ax.set_title(f"{n}³", loc="left", fontsize=12, weight="bold", color=navy)
         ax.set_xlim(7, 40 if n == 49 else 32)
         ax.set_xticks([7, 12, 16, 20, 24, 28, 32] + ([36, 40] if n == 49 else []))
-        ax.set_ylim(1e-16 if directional else 1e-15, 1e-10 if bounds or directional else 1e-8)
-        ax.set_yticks([1e-16, 1e-14, 1e-12, 1e-10] if directional else
+        ax.set_ylim(1e-16 if flux else 1e-15, 1e-10 if bounds or flux else 1e-8)
+        ax.set_yticks([1e-16, 1e-14, 1e-12, 1e-10] if flux else
                       [1e-14, 1e-12, 1e-10] if bounds else [1e-14, 1e-12, 1e-10, 1e-8])
         ax.minorticks_off()
-    title = "Flux treatment" if directional else ("Slope bounds" if bounds else "Slope variables")
+    title = "Flux treatment" if flux else ("Slope bounds" if bounds else "Slope variables")
     fig.legend(*axes[0, 0].get_legend_handles_labels(),
                title=title, frameon=False,
                loc="upper right", bbox_to_anchor=(.98, .985), ncol=2, columnspacing=1.6)
@@ -128,13 +140,16 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--work", type=Path, help="Analyze raw runs before plotting")
     parser.add_argument("--no-plot", action="store_true")
+    parser.set_defaults(method="primitive")
     group = parser.add_mutually_exclusive_group()
-    group.add_argument("--directional", action="store_true",
+    group.add_argument("--relaxation", dest="method", action="store_const", const="relaxation",
+                       help="Compare the previous and revised directional treatments")
+    group.add_argument("--directional", dest="method", action="store_const", const="directional",
                        help="Compare field bounds with and without directional viscosity")
-    group.add_argument("--bounds", action="store_true",
+    group.add_argument("--bounds", dest="method", action="store_const", const="bounds",
                        help="Compare field-specific and uniform primitive bounds")
     args = parser.parse_args()
     if args.work:
-        compare(args.work, args.out, args.bounds, args.directional)
+        compare(args.work, args.out, args.method)
     if not args.no_plot:
-        plot(args.out, args.bounds, args.directional)
+        plot(args.out, args.method)
