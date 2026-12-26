@@ -443,13 +443,7 @@ public:
         auto const step = checkpoint::transfer<false, dimensionCount, interiorWidth, modeCount,
             kSolverQuadrature, degree>(filename, cellWidth_, nState_, State<Type>::getFieldNames(),
             {}, magnetic);
-        if (finalTime && step.time > *finalTime) {
-            throw std::invalid_argument("Checkpoint time exceeds requested final time");
-        }
-        bool const advancing = finalTime && step.time < *finalTime;
-        if (advancing) {
-            checkpoint::nextCycle(step.cycle);
-        }
+        bool const advancing = checkpoint::willAdvance(step, finalTime);
         if constexpr (kMHD) {
             ct_.loadCheckpoint(nState_, [&] { enforceRealizability(nState_); });
         } else {

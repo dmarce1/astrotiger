@@ -2,6 +2,7 @@
 #include <cfenv>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
@@ -219,6 +220,22 @@ TEST(AmrRadiation, RejectedCheckLeavesAllPatchesAtTheLastSynchronization) {
             EXPECT_EQ(mesh.state(p), reference.state(p));
         }
     }
+}
+
+TEST(AmrRadiation, StalledOrInvalidClockDoesNotAdvanceCells) {
+    amr::Radiation<problems::Moments, 1> mesh(8, 0);
+    mesh.initialize([](auto const& x) { return problems::radiationFront((x[0] + .5) / 8, 1.); });
+    auto const original = mesh.state(0);
+    auto const evolve = [&](double start, double end, int cycles) {
+        amr::distributed::evolveRadiation(mesh, {start, end, cycles, true, false});
+    };
+    EXPECT_THROW(evolve(0., std::numeric_limits<double>::quiet_NaN(), 1), std::invalid_argument);
+    EXPECT_THROW(evolve(1., .5, 1), std::invalid_argument);
+    EXPECT_THROW(evolve(0., 1., 0), std::invalid_argument);
+    // A CFL step cannot advance the physical clock at this magnitude.
+    EXPECT_THROW(evolve(0x1p53, 0x1p53 + 2., 1), std::runtime_error);
+    EXPECT_EQ(mesh.lastCellUpdates(), 0u);
+    EXPECT_EQ(mesh.state(0), original);
 }
 
 TEST(AmrRadiation, LandsExactlyOnRequestedIntervalEndpoint) {
