@@ -95,6 +95,7 @@ may relay data through its root. Physical bytes and network message counts
 therefore require transport measurements.
 
 The complete console mesh and per-site topology remain memory limits.
-Ownership is fixed within an interval. This path excludes rotating frames,
+Ownership is fixed within an interval. Worker patch phases run on the CPU.
+This path excludes rotation, cosmological expansion,
 self-gravity, Helmholtz EOS, SRHD, MHD and radiation. It assumes a fixed
 set of connected HPX localities throughout the run.

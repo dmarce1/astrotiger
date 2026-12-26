@@ -230,8 +230,8 @@ namespace amr::distributed {
 template <typename Mesh>
 Result advance(Mesh &grid, double time, double end, int maxCycles, TimeStepping stepping) {
     if (rank() || grid.size() == 0 || maxCycles <= 0 || !std::isfinite(time) ||
-        !std::isfinite(end) || end < time || grid.omega().rotating()) {
-        throw std::invalid_argument("Invalid distributed AMR launch or rotating grid");
+        !std::isfinite(end) || end < time || grid.omega().rotating() || grid.scale().enabled()) {
+        throw std::invalid_argument("Invalid distributed AMR launch or moving grid");
     }
     size_t const count = sites();
     if (count == 1 || time == end) {

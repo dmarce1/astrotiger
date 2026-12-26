@@ -18,6 +18,10 @@ class FaceSchedule {
     };
     std::vector<std::vector<Work>> waves_;
 
+    using Solve = void (*)(void const *, Interface const &, size_t);
+    void dispatch(std::vector<Interface> const &interfaces, bool parallel,
+        void const *context, Solve solve) const;
+
     void schedule(auto const &layout, std::vector<Interface> const &interfaces) {
         std::vector<size_t> offsets(layout.size());
         size_t n = 0;
@@ -47,25 +51,15 @@ public:
         waves_.clear();
     }
 
-    void forFaces(auto const &layout, std::vector<Interface> const &interfaces,
-        auto const &solve) {
-        if (!getOptions().amr.parallel || layout.size() < 2 || patchWorkers() < 2) {
-            size_t mixed = 0;
-            for (auto const &face : interfaces) {
-                solve(face, mixed);
-                mixed += face.half >= 0;
-            }
-            return;
-        }
-        if (waves_.empty()) {
+    template <typename Layout, typename F>
+    void forFaces(Layout const &layout, std::vector<Interface> const &interfaces, F const &solve) {
+        bool const parallel = getOptions().amr.parallel && layout.size() > 1 && patchWorkers() > 1;
+        if (parallel && waves_.empty()) {
             schedule(layout, interfaces);
         }
-        for (auto const &wave : waves_) {
-            forPatches(wave.size(), [&](size_t i) {
-                auto const &work = wave[i];
-                solve(interfaces[work.face], work.mixed);
-            });
-        }
+        dispatch(interfaces, parallel, &solve, [](void const *context, Interface const &face, size_t mixed) {
+            (*static_cast<F const *>(context))(face, mixed);
+        });
     }
 };
 

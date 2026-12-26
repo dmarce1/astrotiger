@@ -18,8 +18,10 @@ still occur at synchronized boundaries.
 Euler face lifts follow an ordered schedule. The next face touching a
 cell waits for the last contribution to that cell, so a parallel wave
 never writes one residual twice. Coarse/fine flux registers keep their
-original indices. The CFL maximum and reported totals retain deterministic
-order. MHD instead preserves ordered boundary and electric-field work.
+original indices. Both modes call the same compiled numerical callback. Allowing the
+compiler to inline only the serial call can change where multiply-adds
+fuse and introduce [rounding differences](https://docs.nvidia.com/cuda/floating-point/index.html).
+The CFL maximum and reported totals retain deterministic order. MHD instead preserves ordered boundary and electric-field work.
 The [MHD](amr_mhd_ader.md), [gravity](amr_gravity.md) and
 [radiation](amr_radiation.md) notes describe their numerical scope.
 [Zanotti et al.](https://arxiv.org/abs/1504.07458) discuss local time

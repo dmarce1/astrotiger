@@ -15,15 +15,11 @@ void runPatches(size_t count, size_t workers, void const *context,
 template <typename F>
 void forPatches(size_t count, F const &visit) {
     size_t const workers = count > 1 && getOptions().amr.parallel ? patchWorkers() : 1;
-    if (workers < 2) {
-        for (size_t p = 0; p < count; ++p) {
-            visit(p);
-        }
-    } else {
-        runPatches(count, workers, &visit, [](void const *context, size_t p) {
-            (*static_cast<F const *>(context))(p);
-        });
-    }
+    // Use the same compiled callback in both modes. Separate inlining
+    // decisions can otherwise change floating-point contraction.
+    runPatches(count, workers, &visit, [](void const *context, size_t p) {
+        (*static_cast<F const *>(context))(p);
+    });
 }
 
 }    // namespace amr

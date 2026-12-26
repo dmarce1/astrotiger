@@ -9,6 +9,7 @@
 #include <hpx/modules/runtime_local.hpp>
 #include <hpx/modules/threading_base.hpp>
 
+#include "amr_faces.hpp"
 #include "amr_parallel.hpp"
 
 namespace amr {
@@ -19,6 +20,12 @@ size_t patchWorkers() {
 
 void runPatches(size_t count, size_t workers, void const *context,
     void (*visit)(void const *, size_t)) {
+    if (workers < 2 || count < 2) {
+        for (size_t p = 0; p < count; ++p) {
+            visit(context, p);
+        }
+        return;
+    }
     // Unequal rectangles and inactive levels make fixed partitions costly.
     // Keep at most one outstanding HPX task per additional worker.
     std::atomic<size_t> next{0};
@@ -55,6 +62,26 @@ void runPatches(size_t count, size_t workers, void const *context,
     }
     if (failure) {
         std::rethrow_exception(failure);
+    }
+}
+
+void FaceSchedule::dispatch(std::vector<Interface> const &interfaces, bool parallel,
+    void const *context, Solve solve) const {
+    // Share the actual flux/lift callback without changing the sequential
+    // traversal or allocating a face schedule in serial mode.
+    if (!parallel) {
+        size_t mixed = 0;
+        for (auto const &face : interfaces) {
+            solve(context, face, mixed);
+            mixed += face.half >= 0;
+        }
+        return;
+    }
+    for (auto const &wave : waves_) {
+        forPatches(wave.size(), [&](size_t i) {
+            auto const &work = wave[i];
+            solve(context, interfaces[work.face], work.mixed);
+        });
     }
 }
 

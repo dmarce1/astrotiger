@@ -226,9 +226,12 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME AmrParallel.Sod COMMAND hpx_patches --hpx:threads=2 --hpx:use-process-mask
     --width=32 --levels=2 --cycles=4 --repeats=1)
+  add_test(NAME AmrParallel.OctreeSod COMMAND hpx_patches --hpx:threads=2 --hpx:use-process-mask
+    --octree --width=32 --levels=1 --cycles=7 --repeats=1)
   add_test(NAME AmrParallel.Sedov COMMAND hpx_patches --hpx:threads=2 --hpx:use-process-mask
     --volume --octree --width=12 --cycles=2 --repeats=1)
-  set_tests_properties(AmrParallel.Sod AmrParallel.Sedov PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  set_tests_properties(AmrParallel.Sod AmrParallel.OctreeSod AmrParallel.Sedov
+    PROPERTIES ENVIRONMENT "APEX_DISABLE=1" PROCESSORS 2)
 endif()
 add_executable(amr_benchmark EXCLUDE_FROM_ALL benchmark/amr_benchmark.cpp src/util.cpp)
 target_link_libraries(amr_benchmark PRIVATE amr_hydro ${ASTROTIGER_STACKTRACE_LIBRARY})

@@ -126,6 +126,11 @@ TEST(AmrGravity, RetryDiscardsEveryRejectedImpulse) {
     }
 }
 
+TEST(AmrGravity, RejectsAnExpandingBackground) {
+    amr::Hydro3D mesh(4, 0, amr::LayoutMode::patch, 4, {}, {.rate = 1});
+    EXPECT_THROW(amr::PeriodicGravity(mesh, 1., 1.), std::invalid_argument);
+}
+
 TEST(AmrGravity, CheckpointRestoresFieldAndRejectsDifferentGravity) {
     auto const path = std::filesystem::path(testing::TempDir()) /
         ("astrotiger_amr_gravity_" + std::to_string(getpid()) + ".chk.h5");

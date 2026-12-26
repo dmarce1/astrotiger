@@ -18,7 +18,7 @@ namespace amr {
 
 template <typename Mesh>
 class PeriodicGravity {
-    static_assert(Mesh::dimensions == 3 && !Mesh::isSrhd);
+    static_assert(Mesh::dimensions == 3 && Mesh::hasTracer);
     using Vector = std::array<double, 3>;
     using Fields = typename Mesh::Fields;
 
@@ -163,7 +163,7 @@ public:
       : mesh_(mesh)
       , length_(length)
       , constant_(constant) {
-        if (mesh.omega().rotating()) {
+        if (mesh.omega().rotating() || mesh.scale().enabled()) {
             throw std::invalid_argument("Periodic self-gravity requires a stationary mesh");
         }
         solve();
