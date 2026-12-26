@@ -1,11 +1,18 @@
-# Distributed Euler patches with HPX
+# Distributed AMR with HPX
 
-`--amr.distributed=true` places whole patches on HPX localities. It requires
-at least two localities and a stationary, periodic, ideal-gas Euler mesh.
-The driver supports 2D Sod, Sedov, blast, Kelvin–Helmholtz and Gresho, plus
-3D Sod and Sedov. Both patch and octree layouts support RK and ADER, with
-synchronized timesteps or 2:1 temporal subcycling. In 2D select positive
-`--amr.levels` or the octree layout to enter the patch solver.
+`--amr.distributed=true` uses two or more HPX localities. Select an existing
+[patch problem](../README.md#patch-execution-and-physics) with positive
+`--amr.levels` or `--amr.layout=octree`. Each solver retains its physics,
+boundary conditions and integrator restrictions. Both synchronized steps
+and 2:1 temporal subcycling are available.
+
+| Physics | Work on remote localities | Work retained on locality zero |
+| --- | --- | --- |
+| 2D and 3D Euler, RK or ADER | Full patch advances, including rotating and expanding 3D grids | Regridding, diagnostics and I/O |
+| SRHD with HLL or HLLC, Helmholtz EOS | Full RK patch advances | Same as Euler |
+| [Self-gravity](amr_gravity.md) | Hydro plus both gravity kicks on owned cells | Density deposition, periodic Poisson solve and force distribution |
+| [Radiation](amr_radiation.md) | Finite-volume moments on slab or cube patches | Regridding, diagnostics and leaf profiles |
+| [MHD](amr_mhd_distributed.md) | RK or ADER interior terms for CT or GLM | Boundary predictors, shared faces, CT synchronization, limiting and I/O |
 
 With an MPI-enabled HPX build, an example two-locality run is
 
@@ -20,12 +27,14 @@ mpiexec -n 2 ./build/astrotiger --hpx:localities=2 --hpx:threads=1 \
 `--amr.parallel` controls patch tasks **within** each locality. Give each
 MPI rank enough CPUs for its HPX worker threads when combining the two
 levels of parallelism. The [checkpoint comparison](check_hpx_patches.py)
-runs the 2D and 3D Euler cases with both integrators and both stepping
-modes against single-locality serial patch execution. It checks all scalar
-attributes and datasets and requires nonzero halo and patch traffic. Two
-additional runs span multiple cycles, regrids and gathers. Set the CMake
-cache variable `ASTROTIGER_AMR_LAUNCHER` to the launcher string to enable the
-same comparisons in CTest.
+checks all numeric checkpoint attributes and datasets against serial patch
+execution. It compares radiation leaf profiles byte for byte, checks solver
+diagnostics and work, and verifies nonzero remote work. Planar beams can
+need zero halo traffic. A separate four-patch slab test checks exact halo
+bytes and buffer counts. Add `--restart` for checkpoint continuations and
+`--skip-helmholtz` if that optional EOS is disabled. Set the CMake cache
+variable `ASTROTIGER_AMR_LAUNCHER` to the two-locality launcher string to
+enable the standard comparison in CTest.
 
 ```sh
 (cd build && h5c++ -std=c++17 -O2 ../benchmark/compare_patch_fields.cpp -o compare_patch_fields)
@@ -36,7 +45,7 @@ python3 benchmark/check_hpx_patches.py ./build/astrotiger \
 ## Ownership and synchronization
 
 Locality zero holds the complete synchronized mesh for adaptation, output
-and restart. At the start of each interval the [launcher](../src/amr_launch.cpp)
+and restart. For hydro and radiation the [partitioner](../include/amr_partition.hpp)
 sorts patch centers in Morton order on the finest coordinate system. It
 cuts contiguous ranges by cumulative work, following the locality principle
 of [AMReX space-filling-curve load balancing](https://amrex-codes.github.io/amrex/docs_html/LoadBalancing.html).
@@ -46,12 +55,12 @@ patch can dominate a rank, and extra ranks remain idle if there are fewer
 patches than localities.
 
 One [HPX action](https://docs.hpx.dev/latest/html/libs/full/actions_base/api/macros.html)
-per remote locality carries the layout, ownership map, run controls and
-that locality's modal coefficients. Each worker allocates full solution
+per remote locality carries the layout, run controls and the fields owned
+by that locality. Every rank reconstructs the same ownership map. Each worker allocates full solution
 storage for its own patches and compact boundary data for remote patches.
 Following the buffer lifetime used by [AMReX communication routines](https://amrex-codes.github.io/amrex/doxygen/AMReX__FabArrayCommI_8H_source.html),
 workers release incoming storage after unpacking. At the end of the interval
-they detach the completed patch arrays and release solver scratch and
+hydro workers detach the completed patch arrays and release solver scratch and
 ghosts before packing one reply. The console checks that all replies agree
 on time, cycle count and work, and verifies all payload lengths before
 updating its synchronized mesh.
@@ -65,7 +74,13 @@ flags with componentwise `all_reduce`. Each operation has its own persistent
 communicator and increasing positive generation number across intervals.
 [HPX requires matching collective calls](https://docs.hpx.dev/latest/html/libs/full/collectives/docs/index.html)
 on every locality, including sites with no active patch. A rejected solver
-stage causes all sites to retry together.
+hydro stage causes all sites to retry together.
+
+For moving meshes, the [motion calculation](../include/amr_motion.hpp) uses
+the original donor index and box for face velocities. A local index map
+keeps the coordinates out of halo messages. Physical-clock rotation uses
+the same stage rates on owned and ghost cells. The coarse provisional
+flux uses the coarse rate at the fine face coordinates.
 
 ## Traffic and tuning
 
@@ -74,7 +89,8 @@ regrid, output, checkpoint or final time. `--amr.batchCycles=N` can impose
 an earlier gather after $N$ complete synchronization cycles. Zero, the
 default, adds no cap. Compare 1, 2 and 0 on the same case and rank layout
 to measure the cost of more frequent redistribution. Frequent checkpoints
-or regridding can already impose the shortest interval.
+or regridding can already impose the shortest interval. MHD always returns
+results at each stage, independently of this setting.
 
 The reported counters sum logical payloads over the full run.
 
@@ -82,25 +98,42 @@ The reported counters sum logical payloads over the full run.
 | --- | --- |
 | `halo_buffers` | Nonempty directed peer buffers sent during stage exchanges, including retries. |
 | `halo_bytes` | Total number of doubles in those buffers times `sizeof(double)`. |
-| `transfer_buffers` | One request and one reply per remote site per interval, including idle sites. |
-| `transfer_bytes` | Owned coefficients in both directions plus topology, run controls and result counters. |
+| `transfer_buffers` | One request and one reply per remote site per hydro or radiation interval. MHD counts active stage batches and replies. |
+| `transfer_bytes` | Transferred fields, patch descriptors and scalar controls, including returned fields or residuals. |
+| `gravity_bytes`, `gravity_buffers` | Density, acceleration and CFL data exchanged by the Poisson solve. |
+| `remote_cells` | MHD interior cells evaluated by remote workers across stages. |
 
-For $P$ patches in $D$ dimensions, each remote request contains
-$(2+2D)P$ topology integers, four control integers, two flags and two
-times. Each reply adds one time, one cycle count and four `size_t` counters.
-A remote site owning $K$ coefficients adds $2K$ doubles for the round trip.
+For $P$ patches in $D$ dimensions, each hydro or radiation request carries
+$(1+2D)P$ unsigned 16-bit topology entries. The [shared dispatcher](../include/amr_workers.hpp)
+adds request controls, one returned time, one cycle count and six `size_t`
+counters. A remote site owning $K$ coefficients adds $2K$ doubles for the
+round trip. The complete synchronized mesh remains resident on the console.
 The accounting excludes local copies, reductions, empty halo slots, HPX
 serialization metadata, routing and transport overhead. An HPX collective
 may relay data through its root. Physical bytes and network message counts
 therefore require transport measurements.
 
-The complete console mesh and per-site topology remain memory limits.
-Ownership is fixed within an interval. Worker patch phases run on the CPU.
-This path excludes rotation, cosmological expansion,
-self-gravity, Helmholtz EOS, SRHD, MHD and radiation. It assumes a fixed
-set of connected HPX localities throughout the run.
+Workers use the CPU and a fixed set of connected localities. One host can
+test MPI serialization and process ownership. Inter-node scaling requires
+separate measurements.
 
-## MrCharlie measurements
+## Reproducing a comparison
+
+Use [bench_distributed.py](bench_distributed.py) to compare the same total
+worker count on one and two localities, with optional serial patch loops.
+Bind each rank to its share of the same CPU set. The script rotates the
+order of the configurations and checks every run against the first run's
+work and diagnostics. `problem_seconds` spans `problems::run`, including
+initialization, adaptation, transport, communication and diagnostics.
+`process_seconds` also includes MPI and HPX startup and shutdown. Output
+and checkpoint writes are disabled.
+
+```sh
+python3 benchmark/bench_distributed.py ./build/astrotiger --threads 4 --serial \
+  --launcher 'mpiexec -n 2 --map-by slot:PE=2' --repeats 3 > timings.csv
+```
+
+## Earlier Euler measurements on MrCharlie
 
 [Raw counts](amr_distributed.csv) and the [checkpoint matrix](hpx_checkpoints.csv)
 come from commit `abb818d746d283be48f3d2a01404f2c6216a151d` with GCC 13.3,

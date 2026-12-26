@@ -1,6 +1,7 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -8,11 +9,42 @@
 #include <hpx/hpx_init.hpp>
 
 #include "amr_hydro.hpp"
+#include "amr_launch.hpp"
 #include "amr_parallel.hpp"
+#include "amr_partition.hpp"
 #include "hydro_problems.hpp"
 #include "options.hpp"
 
 namespace {
+
+TEST(AmrDistributed, MortonCutUsesActiveWorkAndLeavesSpareSitesIdle) {
+    // In physical order the four patches have volumes 5, 3, 2 and 2.
+    // Subcycling doubles the work of the two fine patches at the right.
+    using Box = amr::Region<1>;
+    std::vector<amr::PatchBox<1>> const layout{
+        {1, Box(18, 20)}, {0, Box(5, 8)}, {0, Box(0, 5)}, {1, Box(16, 18)}};
+    using amr::distributed::partition;
+    EXPECT_EQ(partition<1>(layout, 1, 2, false), (std::vector<size_t>{1, 1, 0, 1}));
+    EXPECT_EQ(partition<1>(layout, 1, 2, true), (std::vector<size_t>{1, 0, 0, 1}));
+    EXPECT_EQ(partition<1>(layout, 1, 6, true), (std::vector<size_t>{3, 1, 0, 2}));
+}
+
+TEST(AmrDistributed, GatherAtFirstSynchronizedEvent) {
+    Options options;
+    struct Output {
+        bool output;
+        int outputEvery, checkpointInterval;
+    } run{true, 5, 3};
+    using amr::distributed::batchLimit;
+    options.amr.regridInterval = 4;
+    EXPECT_EQ(batchLimit(4, options.amr, run), 1);
+    EXPECT_EQ(batchLimit(5, options.amr, run), 1);
+    run.output = false;
+    EXPECT_EQ(batchLimit(5, options.amr, run), 3);
+    options.amr.batchCycles = 2;
+    EXPECT_EQ(batchLimit(5, options.amr, run), 2);
+    EXPECT_THROW(batchLimit(std::numeric_limits<int>::max(), options.amr, run), std::overflow_error);
+}
 
 TEST(AmrParallel, JoinOnFailureAndReuse) {
     char name[] = "amr_parallel_test";
@@ -78,6 +110,8 @@ void checkWorker() {
     }
     EXPECT_EQ(worker.payloadBytes(), 0u);
     EXPECT_EQ(worker.packets(), 0u);
+    EXPECT_THROW(worker.adapt(0.08), std::logic_error);
+    EXPECT_THROW(worker.regrid(layout), std::logic_error);
     owners.back() = 1;
     EXPECT_THROW(Mesh(32, 1, layout, owners), std::invalid_argument);
     owners.pop_back();

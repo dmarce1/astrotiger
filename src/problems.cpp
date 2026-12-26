@@ -197,9 +197,9 @@ void run(Options const& options) {
     }
     if (options.grid.scale.enabled() &&
         (!volume || options.grid.boxLength != 1 || options.gravity.selfGravity ||
-            options.amr.distributed || options.run.mode == "srhd" || options.hydro.eos != "ideal")) {
+            options.run.mode == "srhd" || options.hydro.eos != "ideal")) {
         throw std::invalid_argument(
-            "grid.scale requires local ideal-gas Euler AMR on the unit cube without self-gravity");
+            "grid.scale requires ideal-gas Euler AMR on the unit cube without self-gravity");
     }
     bool const mhdTube = name == "brio_wu" || name == "ryu_jones_2a";
     bool const patchMHD = isMHD(name) && !mhdTube && name != "alfven_wave" && name != "orszag_tang";
@@ -213,11 +213,10 @@ void run(Options const& options) {
         name.starts_with("streaming_wave") || name.starts_with("gaussian_diffusion");
     bool const planar = name == "sod" || name == "sedov" || name == "blast" ||
         name == "kelvin_helmholtz" || name == "gresho";
-    if (options.amr.distributed && (!adaptive || (!planar && !volume) || gravity ||
-            options.run.mode == "srhd" || options.hydro.eos != "ideal" ||
-            options.grid.omega.rotating() || amr::distributed::sites() < 2)) {
+    if (options.amr.distributed && (!adaptive || amr::distributed::sites() < 2 ||
+            !(planar || volume || gravityProblem || radiation || isMHD(name)))) {
         throw std::invalid_argument(
-            "Distributed AMR requires stationary ideal gas patches and at least two HPX localities");
+            "Distributed AMR requires a patch problem and at least two HPX localities");
     }
     if (gravity) {
         if ((!volume && !(adaptive && gravityProblem)) || options.hydro.eos != "ideal" ||

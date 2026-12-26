@@ -5,14 +5,18 @@
 #include <bit>
 #include <cmath>
 #include <cstddef>
+#include <exception>
+#include <optional>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
+#include "amr_distribution.hpp"
 #include "amr_exchange.hpp"
 #include "amr_faces.hpp"
 #include "amr_parallel.hpp"
+#include "amr_partition.hpp"
 #include "m2_closure.hpp"
 #include "m3_closure.hpp"
 #include "radiation_state.hpp"
@@ -36,9 +40,39 @@ class Radiation {
     Layout layout_;
     ExchangePlanD<D> plan_;
     FaceSchedule faces_;
+    std::optional<distributed::Partition<D>> partition_;
+    bool sharedFaces_ = false;
     Layers current_, pending_;
     size_t updates_ = 0;
     int fineSteps_ = 0;
+
+    // Every owner enters the same exchanges, even if it has no active
+    // patches at this tick. A failed closure must stop all peers together.
+    void checkedStep(int start, auto const& update) {
+        if (!sharedFaces_) {
+            update();
+            return;
+        }
+        std::exception_ptr failure;
+        try {
+            // Inactive coarse states stay cached until their next step.
+            partition_->halos(start, layout_, State{}.size(), 0,
+                [&](Cell c, bool, auto const& transfer) {
+                    for (double& value : current_[c.patch][c.index]) {
+                        transfer(value);
+                    }
+                });
+            update();
+        } catch (...) {
+            failure = std::current_exception();
+        }
+        if (distributed::maximum({failure ? 1. : 0., 0, 0, 0})[0]) {
+            if (failure) {
+                std::rethrow_exception(failure);
+            }
+            throw std::runtime_error("Radiation step failed on another locality");
+        }
+    }
 
     // Copy the parent mean or conservatively collapse all descendants.
     // The old grid may span several more levels than the new one.
@@ -148,17 +182,53 @@ public:
     }
 
     void initialize(auto const& initial) {
+        if (partition_) {
+            throw std::logic_error("Initialize radiation on the console mesh");
+        }
         install(makeLayout<D>(width_, {}, mode_, block_),
             [&](int, Point x) { return initial(x); });
     }
 
+    // A worker retains only its local cells and the unique incoming face
+    // states. Regridding and diagnostics use the synchronized console mesh.
+    Radiation(int width, int levels, Layout layout, bool planar, bool subcycle)
+      : Radiation(width, levels, LayoutMode::patch, 2) {
+        layout_ = std::move(layout);
+        plan_ = ExchangePlanD<D>(layout_, width_, validateLayout(layout_, width_, levels_), false);
+        plan_.index = {};
+        if (planar && D > 1) {
+            std::erase_if(plan_.interfaces, [](Interface const& face) { return face.axis != 0; });
+        }
+        // Decide globally before Partition discards faces belonging to
+        // other ranks. A cut transverse to a planar beam needs no exchange.
+        auto owners = distributed::partition<D>(layout_, levels_, distributed::sites(), subcycle);
+        sharedFaces_ = std::ranges::any_of(plan_.interfaces, [&](Interface const& face) {
+            return owners[face.left.patch] != owners[face.right.patch];
+        });
+        partition_.emplace(layout_, plan_, std::move(owners));
+        plan_.interfaces.shrink_to_fit();
+        current_.resize(size());
+        pending_.resize(size());
+        for (size_t p = 0; p < size(); ++p) {
+            current_[p].resize(owns(p) ? layout_[p].box.volume() : partition_->ghostCount(p));
+        }
+    }
+
+    Layout const& layout() const { return layout_; }
+    bool owns(size_t p) const { return !partition_ || partition_->owns(p); }
+    size_t payloadBytes() const { return partition_ ? partition_->bytes : 0; }
+    size_t packets() const { return partition_ ? partition_->packets : 0; }
     size_t size() const { return layout_.size(); }
     PatchBox<D> const& region(size_t p) const { return layout_[p]; }
+    std::vector<State>& state(size_t p) { return current_[p]; }
     std::vector<State> const& state(size_t p) const { return current_[p]; }
     int lastFineSteps() const { return fineSteps_; }
     size_t lastCellUpdates() const { return updates_; }
 
     bool adapt(double threshold, double energyScale = 0) {
+        if (partition_) {
+            throw std::logic_error("Gather radiation patches before adapting");
+        }
         if (!levels_) {
             return false;
         }
@@ -242,11 +312,10 @@ public:
         auto const first = [&](unsigned tick) {
             return local && tick ? hi - std::countr_zero(tick) : lo;
         };
-        for (int tick = 0; tick < fineSteps_; ++tick) {
-            int const start = first(tick), finish = first(tick + 1);
+        auto const update = [&](int start, int finish) {
             forPatches(size(), [&](size_t p) {
                 auto const& [level, box] = layout_[p];
-                if (level >= start) {
+                if (level >= start && owns(p)) {
                     interior(box, axes, current_[p], pending_[p], step(level) / dx(level),
                         chi * dx(level));
                 }
@@ -265,12 +334,24 @@ public:
                 double const tau = 0.5 * chi * (dx(left) + dx(right));
                 auto const value = flux(current_[a][i], current_[b][j], face.axis, tau);
                 double const c = step(level) / dx(level);
-                apply(pending_[a][i], pending_[b][j], value,
-                    left < right ? c / children : c, right < left ? c / children : c);
+                // Both owners solve a shared face in the same orientation.
+                // Apply only the local increment, avoiding a return message.
+                if (owns(a)) {
+                    double const factor = left < right ? c / children : c;
+                    for (size_t f = 0; f < value.size(); ++f) {
+                        pending_[a][i][f] -= factor * value[f];
+                    }
+                }
+                if (owns(b)) {
+                    double const factor = right < left ? c / children : c;
+                    for (size_t f = 0; f < value.size(); ++f) {
+                        pending_[b][j][f] += factor * value[f];
+                    }
+                }
             });
             forPatches(size(), [&](size_t p) {
                 int const level = layout_[p].level;
-                if (level >= finish) {
+                if (level >= finish && owns(p)) {
                     double const damping = 1 / (1 + chi * step(level));
                     for (auto& u : pending_[p]) {
                         if (chi > 0) {
@@ -281,6 +362,10 @@ public:
                     current_[p].swap(pending_[p]);
                 }
             });
+        };
+        for (int tick = 0; tick < fineSteps_; ++tick) {
+            int const start = first(tick);
+            checkedStep(start, [&] { update(start, first(tick + 1)); });
         }
         return dt;
     }

@@ -5,12 +5,18 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <exception>
+#include <iterator>
 #include <memory>
 #include <numeric>
 #include <stdexcept>
+#include <utility>
+#include <valarray>
 #include <vector>
 
+#include "amr_collectives.hpp"
 #include "amr_hydro.hpp"
+#include "amr_launch.hpp"
 #include "amr_parallel.hpp"
 #include "gravity.hpp"
 
@@ -21,9 +27,9 @@ class PeriodicGravity {
     static_assert(Mesh::dimensions == 3 && Mesh::hasTracer);
     using Vector = std::array<double, 3>;
     using Fields = typename Mesh::Fields;
+    using Buffers = std::vector<std::vector<double>>;
 
-    struct Patch {
-        size_t offset;
+    struct Diagnostics {
         Vector maximum;
         double potentialEnergy;
     };
@@ -33,8 +39,12 @@ class PeriodicGravity {
     double constant_;
     int width_ = 0;
     std::unique_ptr<gravity::Solver> solver_;
-    std::vector<Patch> patches_;
-    std::vector<Vector> acceleration_;
+    std::vector<Diagnostics> diagnostics_;    // Only the Poisson solver needs these.
+    std::vector<size_t> counts_, offsets_;
+    // Interleaved xyz components. Remote owners take over the received
+    // buffer instead of making a second copy for the two half-kicks.
+    std::vector<double> acceleration_;
+    distributed::Result *traffic_;
     double maximum_ = 0;
     double residual_ = 0;
 
@@ -56,7 +66,19 @@ class PeriodicGravity {
         });
     }
 
-    void solve() {
+    // Both the packed density and force use the original patch ordering
+    // within each owner. Rebuild the offsets only on a change of topology.
+    void index() {
+        counts_.assign(traffic_ ? distributed::sites() : 1, 0);
+        offsets_.resize(mesh_.size());
+        for (size_t p = 0; p < mesh_.size(); ++p) {
+            auto &count = counts_.at(mesh_.owner(p));
+            offsets_[p] = count;
+            count += mesh_.region(p).box.volume();
+        }
+    }
+
+    void solveRoot(Buffers const &densities, Buffers &forces) {
         // O(active cells) storage. Do not expand the entire domain to
         // the resolution of a possibly very small, deeply refined patch.
         size_t const cells = mesh_.cells();
@@ -71,20 +93,29 @@ class PeriodicGravity {
                     .gravitationalConstant = constant_, .tolerance = 1.e-11});
             width_ = width;
         }
-        acceleration_.resize(cells);
-        patches_.resize(mesh_.size());
+        diagnostics_.resize(mesh_.size());
+        acceleration_.resize(3 * counts_[0]);
+        for (size_t site = 1; site < counts_.size(); ++site) {
+            if (densities[site].size() != counts_[site]) {
+                throw std::runtime_error("Incorrect distributed AMR gravity density size");
+            }
+            // Include the global CFL bound, even for a site without patches.
+            forces[site].resize(3 * counts_[site] + 1);
+        }
+        auto const density = [&](size_t p) {
+            size_t const owner = mesh_.owner(p);
+            return owner ? densities[owner].data() + offsets_[p] :
+                           std::begin(mesh_.state(p).getDensity()[0]);
+        };
         auto rho = solver_->scalarSource();
         std::fill(rho.begin(), rho.end(), 0.);
         // Several leaves may deposit into the same cell. Sum in layout
         // order, using the Poisson cell volume as the denominator.
-        size_t offset = 0;
         for (size_t p = 0; p < mesh_.size(); ++p) {
             auto const &[level, box] = mesh_.region(p);
             int const n = mesh_.baseWidth() << level;
             double const invVolume = 1. / (double(n) * n * n);
-            auto const &means = mesh_.state(p).getDensity()[0];
-            patches_[p].offset = offset;
-            offset += box.volume();
+            auto const *means = density(p);
             forEach(box, [&](auto x) {
                 double const coefficient = means[box.flatten(x)] * invVolume;
                 overlaps(x, n, [&](int i, int j, int k, double volume) {
@@ -100,14 +131,15 @@ class PeriodicGravity {
         forPatches(mesh_.size(), [&](size_t p) {
             auto const &[level, box] = mesh_.region(p);
             int const n = mesh_.baseWidth() << level;
-            auto const &means = mesh_.state(p).getDensity()[0];
-            auto &patch = patches_[p];
+            auto const *means = density(p);
+            auto &patch = diagnostics_[p];
+            size_t const owner = mesh_.owner(p);
+            auto &buffer = owner ? forces[owner] : acceleration_;
             patch.maximum = {};
             double energy = 0;
             forEach(box, [&](auto x) {
                 size_t const cell = box.flatten(x);
-                auto &g = acceleration_[patch.offset + cell];
-                g = {};
+                Vector g{};
                 double phi = 0;
                 overlaps(x, n, [&](int i, int j, int k, double volume) {
                     auto const force = solver_->acceleration(i, j, k);
@@ -119,18 +151,79 @@ class PeriodicGravity {
                 });
                 energy += means[cell] * phi;
                 for (int d = 0; d < 3; ++d) {
+                    buffer[3 * (offsets_[p] + cell) + d] = g[d];
                     patch.maximum[d] = std::max(patch.maximum[d], std::abs(g[d]));
                 }
             });
             patch.potentialEnergy = 0.5 * energy / (double(n) * n * n);
         });
         Vector maximum{};
-        for (auto const &patch : patches_) {
+        for (auto const &patch : diagnostics_) {
             for (int d = 0; d < 3; ++d) {
                 maximum[d] = std::max(maximum[d], patch.maximum[d]);
             }
         }
         maximum_ = std::accumulate(maximum.begin(), maximum.end(), 0.);
+    }
+
+    void solve() {
+        if (!traffic_) {
+            Buffers forces;
+            solveRoot({}, forces);
+            return;
+        }
+        size_t const me = distributed::rank();
+        size_t const sites = counts_.size();
+        Buffers forces(sites);
+        std::exception_ptr failure;
+        {
+            Buffers outgoing(sites);
+            if (me) {
+                // Density does not change during the preceding half-kick.
+                // The old acceleration can be dropped before gathering.
+                std::vector<double>().swap(acceleration_);
+                auto &out = outgoing[0];
+                out.reserve(counts_[me]);
+                for (size_t p = 0; p < mesh_.size(); ++p) {
+                    if (mesh_.owns(p)) {
+                        auto const &rho = mesh_.state(p).getDensity()[0];
+                        out.insert(out.end(), std::begin(rho), std::end(rho));
+                    }
+                }
+                traffic_->gravityBytes += sizeof(double) * out.size();
+                traffic_->gravityPackets += !out.empty();
+            }
+            auto const densities = distributed::exchange(std::move(outgoing));
+            if (me == 0) {
+                try {
+                    solveRoot(densities, forces);
+                    for (size_t site = 1; site < sites; ++site) {
+                        forces[site].back() = maximum_;
+                        traffic_->gravityBytes += sizeof(double) * forces[site].size();
+                        ++traffic_->gravityPackets;
+                    }
+                } catch (...) {
+                    // Empty replies signal failure to every waiting worker.
+                    // A successful reply always includes at least the bound.
+                    failure = std::current_exception();
+                    for (auto &buffer : forces) {
+                        buffer.clear();
+                    }
+                }
+            }
+        }
+        auto received = distributed::exchange(std::move(forces));
+        if (failure) {
+            std::rethrow_exception(failure);
+        }
+        if (me) {
+            if (received[0].size() != 3 * counts_[me] + 1) {
+                throw std::runtime_error("Distributed AMR gravity solve failed on locality zero");
+            }
+            acceleration_ = std::move(received[0]);
+            maximum_ = acceleration_.back();
+            acceleration_.pop_back();
+        }
     }
 
     // A constant velocity shift in each leaf is exact in the modal space.
@@ -159,13 +252,15 @@ class PeriodicGravity {
 public:
     // Construct after initialization or restart. All further mesh changes
     // go through adapt() so a remap also updates the gravitational field.
-    PeriodicGravity(Mesh &mesh, double length, double constant)
+    PeriodicGravity(Mesh &mesh, double length, double constant, distributed::Result *traffic = nullptr)
       : mesh_(mesh)
       , length_(length)
-      , constant_(constant) {
+      , constant_(constant)
+      , traffic_(traffic) {
         if (mesh.omega().rotating() || mesh.scale().enabled()) {
             throw std::invalid_argument("Periodic self-gravity requires a stationary mesh");
         }
+        index();
         solve();
     }
 
@@ -173,6 +268,7 @@ public:
         if (!mesh_.adapt(threshold)) {
             return false;
         }
+        index();
         solve();
         return true;
     }
@@ -185,13 +281,14 @@ public:
     }
     double potentialEnergy() const {
         double energy = 0;
-        for (auto const &patch : patches_) {
+        for (auto const &patch : diagnostics_) {
             energy += patch.potentialEnergy;
         }
         return energy;
     }
-    Vector const &acceleration(size_t p, size_t i) const {
-        return acceleration_[patches_[p].offset + i];
+    Vector acceleration(size_t p, size_t i) const {
+        size_t const base = 3 * (offsets_[p] + i);
+        return {acceleration_[base], acceleration_[base + 1], acceleration_[base + 2]};
     }
 
     double advance(double time, double finalTime, TimeStepping stepping) {
@@ -208,10 +305,46 @@ public:
             throw std::runtime_error("Euler-Poisson time step stalled");
         }
         solve();
-        forPatches(mesh_.size(), [&](size_t p) { kick(p, mesh_.state(p), 0.5 * physical); });
+        forPatches(mesh_.size(), [&](size_t p) {
+            if (mesh_.owns(p)) {
+                kick(p, mesh_.state(p), 0.5 * physical);
+            }
+        });
         return physical;
     }
 };
+
+namespace distributed {
+
+template <typename Mesh>
+Result evolveGravity(Mesh &mesh, double time, double end, int maxCycles, TimeStepping stepping,
+    double length, double constant) {
+    Result result{time};
+    PeriodicGravity gravity(mesh, length, constant, &result);
+    if (rank() == 0) {
+        result.initialPotential = gravity.potentialEnergy();
+    }
+    while (result.time < end && result.cycles < maxCycles) {
+        double const dt = gravity.advance(result.time, end, stepping);
+        if (!(dt > 0 && dt <= end - result.time && std::isfinite(dt))) {
+            throw std::runtime_error("Invalid distributed Euler-Poisson time step");
+        }
+        result.time = Mesh::Grid::stepEndTime(result.time, dt, end);
+        ++result.cycles;
+        result.fineSteps += mesh.lastFineSteps();
+        result.updates += mesh.lastCellUpdates();
+    }
+    result.bytes = mesh.payloadBytes();
+    result.packets = mesh.packets();
+    if (rank() == 0) {
+        result.finalPotential = gravity.potentialEnergy();
+        result.residual = gravity.residual();
+        result.poissonWidth = gravity.width();
+    }
+    return result;
+}
+
+}    // namespace distributed
 
 }    // namespace amr
 

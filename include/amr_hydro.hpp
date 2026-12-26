@@ -51,7 +51,14 @@ public:
         return scale_;
     }
     // An owner stores complete patches and compact remote boundary strips.
-    HydroImpl(int width, int levels, Layout const &layout, std::vector<size_t> owners);
+    HydroImpl(int width, int levels, Layout const &layout, std::vector<size_t> owners,
+        Options::Grid::Omega omega = {}, cosmology::ScaleFactor scale = {});
+    Layout const &layout() const {
+        return layout_;
+    }
+    size_t owner(size_t p) const {
+        return partition_ ? partition_->owner(p) : 0;
+    }
     bool owns(size_t p) const {
         return !partition_ || partition_->owns(p);
     }
@@ -140,6 +147,15 @@ private:
     auto& limiterStorage(int patch, int stage);
     void limit(int scratch, Stage stage, bool check = true);
     void synchronizeTau(int patch, Stage stage) requires(hasTracer);
+    size_t faceIndex(Cell cell, RotationSample<order> &sample) const {
+        if constexpr (D == 3 && hasTracer) {
+            if (!owns(cell.patch) && omega_.rotating()) {
+                sample.donor = &region(cell.patch).box;
+                return partition_->donorIndex(cell);
+            }
+        }
+        return cell.index;
+    }
     FaceFlux solve(Interface const& face, Prediction coarse, Prediction fine,
         bool provisional = false) const
         requires(!kAder);

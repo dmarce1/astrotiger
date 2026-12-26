@@ -104,6 +104,56 @@ TEST(AmrGravity, SynchronizedAndSubcycledPatchKicksUseThePhysicalStep) {
 }
 
 template <typename Mesh>
+void checkWorker(TimeStepping stepping) {
+    Mesh reference(4, 1);
+    split(reference);
+    reference.initialize([](auto x) { return stationary(1 + 0.125 * std::sin(2 * pi * x[0])); });
+    typename Mesh::Layout const layout{reference.region(0), reference.region(1)};
+    // Exercise the ownership, halo and gravity collective paths on the
+    // standalone test runtime. A new batch must reconstruct the same force.
+    Mesh worker(4, 1, layout, {0, 0});
+    for (size_t p = 0; p < worker.size(); ++p) {
+        worker.state(p) = reference.state(p);
+    }
+    constexpr double length = 3, constant = 0.25;
+    amr::PeriodicGravity gravity(reference, length, constant);
+    double time = 0;
+    for (double end : {1.e-5, 2.e-5}) {
+        double const initial = gravity.potentialEnergy();
+        double const dt = gravity.advance(time, end, stepping);
+        auto const result = amr::distributed::evolveGravity(
+            worker, time, end, 1, stepping, length, constant);
+        EXPECT_EQ(result.time, Mesh::Grid::stepEndTime(time, dt, end));
+        EXPECT_EQ(result.cycles, 1);
+        EXPECT_EQ(result.fineSteps, size_t(reference.lastFineSteps()));
+        EXPECT_EQ(result.updates, reference.lastCellUpdates());
+        EXPECT_EQ(result.poissonWidth, gravity.width());
+        EXPECT_NEAR(result.initialPotential, initial, 1.e-12);
+        EXPECT_NEAR(result.finalPotential, gravity.potentialEnergy(), 1.e-12);
+        EXPECT_LE(result.residual, 1.e-11);
+        EXPECT_EQ(result.gravityBytes, 0u);
+        EXPECT_EQ(result.gravityPackets, 0u);
+        for (size_t p = 0; p < worker.size(); ++p) {
+            auto const &a = worker.state(p);
+            auto const &b = reference.state(p);
+            for (size_t f = 0; f < a.size(); ++f) {
+                for (size_t m = 0; m < a[f].size(); ++m) {
+                    EXPECT_LE(std::abs(a[f][m] - b[f][m]).max(), 3.e-12);
+                }
+            }
+        }
+        time = result.time;
+    }
+}
+
+TEST(AmrGravity, OwnerBatchesPreserveEveryModeAndGravityDiagnostics) {
+    for (auto stepping : {TimeStepping::synchronized, TimeStepping::subcycle}) {
+        checkWorker<amr::Hydro3D>(stepping);
+        checkWorker<amr::AderHydro3D>(stepping);
+    }
+}
+
+template <typename Mesh>
 void checkRetry(TimeStepping stepping) {
     Mesh mesh(4, 1);
     split(mesh);

@@ -877,23 +877,25 @@ Independent patches advance concurrently on HPX workers by default.
 Set `--amr.parallel=false` for serial patch loops or use
 `--hpx:threads=4` for four workers. The mesh stays on one locality unless
 `--amr.distributed=true` is selected. See the [matched HPX benchmark](benchmark/hpx_patches.md)
-and [multi-locality Euler guide](benchmark/amr_distributed.md) for launch
+and [distributed AMR guide](benchmark/amr_distributed.md) for launch
 commands, work distribution and traffic counters.
 
 | Physics | Patch support | Time integration |
 | --- | --- | --- |
-| Newtonian ideal gas | Periodic 2D and 3D, including distributed stationary meshes | RK or ADER |
+| Newtonian ideal gas | Periodic 2D and 3D, including rotating and expanding 3D meshes | RK or ADER |
 | Relativistic fluid | Periodic 2D and 3D with HLL or HLLC | RK |
 | Helmholtz EOS | Periodic Newtonian square or cube, build with `ASTROTIGER_HELMHOLTZ=ON` | RK |
 | [Ideal MHD](benchmark/amr_mhd_ader.md) | Periodic CT or GLM problems | RK or ADER |
 | [Self-gravity](benchmark/amr_gravity.md) | Stationary periodic 3D Euler with an auxiliary Poisson grid | RK or ADER with split gravity |
 | [Radiation](benchmark/amr_radiation.md) | 1D front and periodic 3D M1/M2/M3 transport tests | Finite volume |
 
-Each row permits synchronized or subcycled time integration. Physical
-boundary examples, coupled radiation hydrodynamics, multigroup problems
-and MMS keep their existing solvers. Only stationary ideal-gas Euler
-without self-gravity can distribute patches across HPX localities.
-
+Each row supports multiple HPX localities with synchronized or subcycled
+steps. Hydro and radiation advance on the patch owners. The gravity solve
+runs on locality zero and returns accelerations to those owners.
+[Distributed MHD](benchmark/amr_mhd_distributed.md) sends patch interiors
+to the owners each stage and synchronizes shared interfaces on locality zero.
+Physical boundary examples, coupled radiation hydrodynamics, multigroup
+problems and MMS keep their existing solvers.
 
 ### Rigid rotation of the 3D mesh
 

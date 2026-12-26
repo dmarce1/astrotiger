@@ -14,7 +14,7 @@
 #include <utility>
 #include <vector>
 
-#include "amr_radiation.hpp"
+#include "amr_radiation_launch.hpp"
 #include "constants.hpp"
 #ifdef ASTROTIGER_CUDA
 #include "cuda_backend.hpp"
@@ -464,12 +464,8 @@ namespace {
     }
 
     template <class State, int D>
-    size_t evolve(Run const& run, amr::Radiation<State, D>& mesh, bool planar, bool gaussian,
-        auto const& check) {
+    size_t evolve(Run const& run, amr::Radiation<State, D>& mesh, bool planar, bool gaussian) {
         auto const& options = getOptions().amr;
-        auto const stepping = options.subcycle ? amr::TimeStepping::subcycle :
-                                                 amr::TimeStepping::synchronized;
-        double const ratio = getOptions().radiation.clightRsla;
         // Measure Gaussian jumps against its perturbation amplitude. The
         // nearly uniform unit background otherwise suppresses refinement.
         auto const adapt = [&] {
@@ -482,16 +478,24 @@ namespace {
         }
         size_t steps = 0, fineSteps = 0, updates = 0, changes = 0;
         double time = 0;
+        amr::distributed::Result traffic;
         while (time < run.finalTime) {
-            double const dt = mesh.advance(
-                run.finalTime - time, stepping, gaussian ? chi : 0., ratio, planar, check);
-            if (!(time + dt > time)) {
-                throw std::runtime_error("Adaptive radiation step stalled");
+            int limit = options.batchCycles ? options.batchCycles : std::numeric_limits<int>::max();
+            if (options.regridInterval) {
+                limit = std::min(limit, options.regridInterval - int(steps % options.regridInterval));
             }
-            time += dt;
-            ++steps;
-            fineSteps += mesh.lastFineSteps();
-            updates += mesh.lastCellUpdates();
+            amr::distributed::RadiationInterval const interval{time, run.finalTime, limit, planar, gaussian};
+            auto const result = options.distributed && mesh.size() > 1 ?
+                amr::distributed::launchRadiation(mesh, run.width, interval) :
+                amr::distributed::evolveRadiation(mesh, interval);
+            time = result.time;
+            steps += result.cycles;
+            fineSteps += result.fineSteps;
+            updates += result.updates;
+            traffic.bytes += result.bytes;
+            traffic.packets += result.packets;
+            traffic.transferBytes += result.transferBytes;
+            traffic.transferPackets += result.transferPackets;
             if (options.regridInterval && steps % options.regridInterval == 0) {
                 changes += adapt();
             }
@@ -501,6 +505,12 @@ namespace {
         for (size_t p = 0; p < mesh.size(); ++p) {
             finest = std::max(finest, mesh.region(p).level);
             cells += mesh.state(p).size();
+        }
+        if (options.distributed) {
+            std::printf("localities=%zu halo_bytes=%zu halo_buffers=%zu transfer_bytes=%zu "
+                        "transfer_buffers=%zu\n",
+                amr::distributed::sites(), traffic.bytes, traffic.packets,
+                traffic.transferBytes, traffic.transferPackets);
         }
         std::printf("amr dimensions=%d layout=%s patches=%zu cells=%zu finest_level=%d "
                     "layout_changes=%zu stepping=%s fine_steps=%zu cell_updates=%zu\n",
@@ -515,11 +525,7 @@ namespace {
         amr::Radiation<Moments, 1> mesh(run.width, options.levels, mode, options.blockSize);
         double const hot = getCodeConstants().aR * sqr(sqr(5000.0));
         mesh.initialize([&](auto const& x) { return radiationFront((x[0] + 0.5) / run.width, hot); });
-        auto const steps = evolve(run, mesh, true, false, [](Moments const& cell) {
-            if (!cell.sanityCheck()) {
-                throw std::runtime_error("Invalid adaptive front moments");
-            }
-        });
+        auto const steps = evolve(run, mesh, true, false);
         std::ofstream file;
         if (run.output) {
             file.exceptions(std::ios::badbit | std::ios::failbit);
@@ -583,17 +589,7 @@ namespace {
                 return State{e, 0, 0, 0, e / 3, 0, 0, e / 3, 0};
             }
         });
-        auto const check = [&](State& cell) {
-            if (!gaussian) {
-                checkBeam(cell);
-            } else {
-                auto const u = sample(cell);
-                if (!(u[0] > 0 && std::hypot(u[1], u[2], u[3]) <= u[0] * (1 + 1e-13))) {
-                    throw std::runtime_error("Invalid adaptive radiation moments");
-                }
-            }
-        };
-        auto const steps = evolve(run, mesh, planar, gaussian, check);
+        auto const steps = evolve(run, mesh, planar, gaussian);
         std::ofstream file;
         if (run.output) {
             file.exceptions(std::ios::badbit | std::ios::failbit);
@@ -713,3 +709,48 @@ void runPeriodicRadiation(Run const& run) {
 }
 
 }    // namespace problems
+
+namespace amr::distributed {
+
+template <class State, int D>
+Result evolveRadiation(Radiation<State, D>& mesh, RadiationInterval const& interval) {
+    auto const& options = getOptions();
+    auto const stepping = options.amr.subcycle ? TimeStepping::subcycle : TimeStepping::synchronized;
+    auto const check = [&](State& cell) {
+        if constexpr (D == 1) {
+            if (!cell.sanityCheck()) {
+                throw std::runtime_error("Invalid adaptive front moments");
+            }
+        } else if (!interval.gaussian) {
+            problems::checkBeam(cell);
+        } else {
+            auto const u = problems::sample(cell);
+            if (!(u[0] > 0 && std::hypot(u[1], u[2], u[3]) <= u[0] * (1 + 1e-13))) {
+                throw std::runtime_error("Invalid adaptive radiation moments");
+            }
+        }
+    };
+    Result result{interval.time};
+    while (result.time < interval.end && result.cycles < interval.maxCycles) {
+        double const dt = mesh.advance(interval.end - result.time, stepping,
+            interval.gaussian ? problems::periodic::chi : 0., options.radiation.clightRsla,
+            interval.planar, check);
+        if (!(result.time + dt > result.time)) {
+            throw std::runtime_error("Adaptive radiation step stalled");
+        }
+        result.time += dt;
+        ++result.cycles;
+        result.fineSteps += mesh.lastFineSteps();
+        result.updates += mesh.lastCellUpdates();
+    }
+    result.bytes = mesh.payloadBytes();
+    result.packets = mesh.packets();
+    return result;
+}
+
+template Result evolveRadiation(Radiation<RadiationState<double, 1>, 1>&, RadiationInterval const&);
+template Result evolveRadiation(Radiation<RadiationState<double, 3>>&, RadiationInterval const&);
+template Result evolveRadiation(Radiation<radiation::M2>&, RadiationInterval const&);
+template Result evolveRadiation(Radiation<radiation::M3>&, RadiationInterval const&);
+
+}    // namespace amr::distributed

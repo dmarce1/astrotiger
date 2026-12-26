@@ -28,15 +28,20 @@ namespace amr {
 
 template <typename I, int D, template <typename, int> class Model>
 HydroImpl<I, D, Model>::HydroImpl(int width, int levels, Layout const &layout,
-    std::vector<size_t> owners)
-  : width_(width), levels_(levels), mode_(LayoutMode::patch), blockSize_(4) {
+    std::vector<size_t> owners, Options::Grid::Omega omega, cosmology::ScaleFactor scale)
+  : width_(width), levels_(levels), mode_(LayoutMode::patch), blockSize_(4),
+    omega_(omega), scale_(scale) {
     if (owners.size() != layout.size() || width < 2 || levels < 0 || levels > 14 ||
         width > (32768 >> levels) ||
         std::ranges::any_of(owners, [](size_t i) { return i >= distributed::sites(); })) {
         throw std::invalid_argument("Invalid distributed AMR decomposition");
     }
     auto plan = planFor(layout);
-    partition_.emplace(layout, plan, std::move(owners));
+    // A worker never remaps the hierarchy. Discard the spatial lookup before
+    // allocating stage buffers and keep only the local interface capacity.
+    plan.index = {};
+    partition_.emplace(layout, plan, std::move(owners), omega_.rotating());
+    plan.interfaces.shrink_to_fit();
     install(layout, std::move(plan));
 }
 
@@ -162,6 +167,9 @@ Options::Grid::Omega HydroImpl<I, D, Model>::solverOmega(double a) const {
 
 template <typename I, int D, template <typename, int> class Model>
 auto HydroImpl<I, D, Model>::planFor(Layout const& layout) const -> Exchange {
+    if (partition_) {
+        throw std::logic_error("Replace distributed AMR layouts on the synchronized console mesh");
+    }
     auto index = validateLayout(layout, width_, levels_);
     for (auto const& [level, box] : layout) {
         if (box.pad(1).volume() > std::numeric_limits<int>::max()) {
@@ -221,9 +229,14 @@ void HydroImpl<I, D, Model>::install(Layout const& layout, Exchange&& plan, std:
             extent.fill(1);
             extent.back() = std::max(1, partition_->ghostCount(p));
             grids_.emplace_back(Region<D>(extent), 1.0 / (width_ << level));
-            continue;
+            if constexpr (D == 3 && hasTracer) {
+                for (int d = 0; d < D; ++d) {
+                    grids_.back().motion_.origin[d] = box.lowerBound(d);
+                }
+            }
+        } else {
+            grids_.emplace_back(box, 1.0 / (width_ << level), fields.empty() ? nullptr : &fields[p]);
         }
-        grids_.emplace_back(box, 1.0 / (width_ << level), fields.empty() ? nullptr : &fields[p]);
         if constexpr (D == 3 && hasTracer) {
             grids_.back().motion_.omega = rate;
         }
@@ -247,6 +260,9 @@ template <typename I, int D, template <typename, int> class Model>
 std::array<double, D + 2> HydroImpl<I, D, Model>::totals() const {
     std::array<double, D + 2> result{};
     for (size_t p = 0; p < size(); ++p) {
+        if (!owns(p)) {
+            continue;
+        }
         double const h = grids_[p].cellWidth_;
         double const volume = D == 2 ? h * h : h * h * h;
         for (size_t f = 0; f < result.size(); ++f) {
@@ -355,6 +371,9 @@ void HydroImpl<I, D, Model>::regrid(Layout const& layout) {
 
 template <typename I, int D, template <typename, int> class Model>
 bool HydroImpl<I, D, Model>::adapt(double threshold) {
+    if (partition_) {
+        throw std::logic_error("Adapt distributed AMR on the synchronized console mesh");
+    }
     if (levels_ == 0) {
         return false;
     }
@@ -626,7 +645,8 @@ typename HydroImpl<I, D, Model>::FaceFlux HydroImpl<I, D, Model>::solve(
             sample.rate = &grids_[parent.patch].motion_.omega;
         }
     }
-    grids_[owner.patch].template projectEulerFlux<D - 1>(left, right, axis, owner.index, sample);
+    auto const index = faceIndex(owner, sample);
+    grids_[owner.patch].template projectEulerFlux<D - 1>(left, right, axis, index, sample);
     FaceFlux flux;
     for (int f = 0; f < Grid::kFieldCount; ++f) {
         std::copy_n(left[f].begin(), Grid::kModeSurface, flux[f].begin());
@@ -661,7 +681,8 @@ typename HydroImpl<I, D, Model>::FaceFlux HydroImpl<I, D, Model>::aderFlux(
     auto left = trace(face.left, 1, delta > 0);
     auto const right = trace(face.right, -1, delta < 0);
     Cell const owner = delta > 0 ? face.right : face.left;
-    grids_[owner.patch].template projectEulerFlux<D>(left, right, face.axis, owner.index, sample);
+    auto const index = faceIndex(owner, sample);
+    grids_[owner.patch].template projectEulerFlux<D>(left, right, face.axis, index, sample);
     FaceFlux result;
     using Basis = ader::Basis<D - 1, order, Degree::total>;
     for (int f = 0; f < Grid::kFieldCount; ++f) {
@@ -854,6 +875,17 @@ void HydroImpl<I, D, Model>::attempt(
                         rates[level] = solverOmega(scaleAt(offset + RK::c(s) * stepSize(level)));
                     }
                 }
+                if constexpr (D == 3 && hasTracer) {
+                    if (varying && partition_) {
+                        // Both sides solve a shared face. The remote fine owner
+                        // and the coarse provisional trace need their own rates.
+                        for (size_t p = 0; p < size(); ++p) {
+                            if (!owns(p) && region(p).level >= start) {
+                                grids_[p].motion_.omega = rates[slot(region(p).level)];
+                            }
+                        }
+                    }
+                }
                 onOwners([&](size_t p) {
                     if (region(p).level >= start) {
                         if constexpr (D == 3 && hasTracer) {
@@ -963,6 +995,11 @@ double HydroImpl<I, D, Model>::advance(
         });
     });
     for (size_t p = 0; p < size(); ++p) {
+        if constexpr (D == 3 && hasTracer) {
+            if (varying && !owns(p)) {
+                grids_[p].motion_.omega = initial;
+            }
+        }
         auto const &grid = grids_[p];
         auto const &speeds = speeds_[p];
         int const count = local ? 1 << (region(p).level - coarsest) : 1;

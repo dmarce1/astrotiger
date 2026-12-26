@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "amr_collectives.hpp"
 #include "amr_io.hpp"
 #include "amr_mhd.hpp"
 #include "checkpoint.hpp"
@@ -153,6 +154,7 @@ namespace {
         // limiting to every cell each stage erases the transported curl.
         bool const limit = !smooth && problem != tests::Case::loop;
         std::size_t fineSteps = 0, updates = 0;
+        amr::distributed::MagneticTraffic traffic;
         double time = 0;
         double const length = problem ? tests::length(*problem) : 1;
         tests::RegridState before, after;
@@ -240,6 +242,10 @@ namespace {
             time = dt == remaining ? target : time + dt * length;
             fineSteps += grid.lastFineSteps();
             updates += grid.lastCellUpdates();
+            auto const batch = grid.lastTraffic();
+            traffic.bytes += batch.bytes;
+            traffic.buffers += batch.buffers;
+            traffic.cells += batch.cells;
             if (options.regridInterval && step % options.regridInterval == 0) {
                 changes += adapt();
             }
@@ -296,6 +302,11 @@ namespace {
                     error.density += volume * local.density;
                 }
             });
+        }
+        if (options.distributed) {
+            std::printf("localities=%zu halo_bytes=0 halo_buffers=0 transfer_bytes=%zu "
+                        "transfer_buffers=%zu remote_cells=%zu\n",
+                amr::distributed::sites(), traffic.bytes, traffic.buffers, traffic.cells);
         }
         std::printf("amr dimensions=%d layout=%s patches=%zu cells=%zu finest_level=%d "
                     "layout_changes=%d stepping=%s coarse_fine_faces=%zu "

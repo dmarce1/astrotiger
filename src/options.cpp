@@ -78,9 +78,9 @@ bool processOptions(int argc, char* argv[]) {
             "synchronized steps between regrids (zero keeps the initial mesh)")
         ("amr.subcycle", withDefault(opts.amr.subcycle), "take two fine steps per coarse step")
         ("amr.parallel", withDefault(opts.amr.parallel), "schedule independent patches on HPX workers")
-        ("amr.distributed", withDefault(opts.amr.distributed), "distribute hydro patches over HPX localities")
+        ("amr.distributed", withDefault(opts.amr.distributed), "distribute AMR patches over HPX localities")
         ("amr.batchCycles", withDefault(opts.amr.batchCycles),
-            "cap cycles between distributed gathers (0 uses the next synchronization event)");
+            "cap cycles per hydro or radiation gather (0 uses the next event, MHD gathers per stage)");
 
     po::options_description physics("Physics");
     physics.add_options()    //
@@ -321,10 +321,10 @@ bool processOptions(int argc, char* argv[]) {
 void setOptions(Options const& opts) {
     if (hpx::get_locality_id() == 0) {
         std::vector<hpx::future<void>> futs;
-        auto const localities = hpx::find_all_localities();
-        int const cnt = localities.size();
-        for (int i = 1; i < cnt; i++) {
-            futs.push_back(hpx::async<setOptions_action>(localities[i], opts));
+        for (auto const &id : hpx::find_all_localities()) {
+            if (hpx::naming::get_locality_id_from_id(id) != 0) {
+                futs.push_back(hpx::async<setOptions_action>(id, opts));
+            }
         }
         for (auto &future : futs) {
             future.get();
