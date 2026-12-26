@@ -34,6 +34,44 @@ three resolutions give little precision for that crossover. Matching each
 field to the same target error uses three different pairs of runtimes.
 The two geometric means therefore answer different questions.
 
+## Patch AMR versus uniform grids
+
+For each solver, divide the patch result by the [uniform result](README.md).
+Ratios below one favor AMR. At a target L₁ error of 0.010, the geometric
+mean runtime ratio is **0.7865 for HLL and 0.8227 for HLLC**. At 30 seconds,
+the geometric mean error ratio is **0.8365 for HLL and 0.8394 for HLLC**.
+
+![AMR over uniform runtime at equal L₁ error for HLL and HLLC](mesh_comparison/runtime_ratio.png)
+
+![AMR over uniform L₁ error at equal runtime for HLL and HLLC](mesh_comparison/error_ratio.png)
+
+The two archives use the same exact solution, end time, finest widths
+and median of five single-core `wall_s` measurements per point. They
+were collected separately on Sagan, with CPU 7 at `f83bd51` for uniform
+and CPU 11 at `4633fe5` for AMR. Differences near parity may reflect
+run conditions or code changes as well as mesh choice.
+
+The figures interpolate between measured points in log–log space.
+The three field ratios each use the overlap of the AMR and uniform
+curves. Their pointwise geometric mean uses the intersection of those
+three domains. At equal error, each field is matched independently.
+
+| Geometric mean | Shared interval | Ratio at low → high endpoint |
+| --- | ---: | ---: |
+| HLL runtime | L₁ 0.00513024–0.01496013 | 0.5774 → 0.9359 |
+| HLLC runtime | L₁ 0.00475170–0.01509902 | 0.5638 → 1.0112 |
+| HLL error | 0.9451–37.4829 s | 0.9958 → 0.8270 |
+| HLLC error | 1.0566–38.8006 s | 1.0198 → 0.8275 |
+
+The [runtime ratios](mesh_comparison/runtime_ratio.csv) and
+[error ratios](mesh_comparison/error_ratio.csv) include the endpoints
+and every change of slope. Regenerate both figures and tables from
+the archived measurements with the following command from the repository root.
+
+```sh
+python3 benchmark/srhd_sod/mesh_ratio.py benchmark/srhd_sod/mesh_comparison
+```
+
 ## Measurements
 
 | Base → finest equivalent | Final active cells | HLL median (s) | HLLC median (s) | Change |
