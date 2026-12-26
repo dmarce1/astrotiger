@@ -196,7 +196,8 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
         throw std::domain_error("Invalid initial material in radiation exchange");
     }
     Moments state = initial;
-    for (int iteration = 1; iteration <= 64; ++iteration) {
+    constexpr int maxIterations = 64;
+    for (int iteration = 1; iteration <= maxIterations; ++iteration) {
         auto const closure = closeForExchange(state, slab);
         Vector const h{state[1], state[2], state[3]};
         Vector b, dh;
@@ -311,9 +312,24 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
         // For that case also require the heat implied by the accepted
         // moments and gas conservation to agree with the thermal root.
         double const roundoff = tolerance * state[0];
-        if (change <= 2e-13 * std::min(state[0], heat) ||
-            (change <= roundoff &&
-                std::abs(heat - (available + work + (initial[0] - state[0]))) <= 1e-10 * heat)) {
+        double gain = initial[0] - state[0];
+        bool converged = change <= 2e-13 * std::min(state[0], heat) ||
+            (change <= roundoff && std::abs(heat - (available + work + gain)) <= 1e-10 * heat);
+        // Preserve all previously converging solves, including the cold
+        // gas energy update. Only recover a stalled final iteration.
+        if (!converged && iteration == maxIterations && change <= roundoff && k == w) {
+            // In cold, irradiated gas one ulp of E can exceed the tolerance
+            // on heat. For equal opacities the same energy transfer follows
+            // directly from absorption minus emission, before rounding E.
+            double const transfer =
+                (w / denom) * (initial[0] - g + s * gain) - emitted;
+            if (std::abs(transfer - gain) <= roundoff &&
+                std::abs(heat - (available + work + transfer)) <= 1e-10 * heat) {
+                gain = transfer;
+                converged = true;
+            }
+        }
+        if (converged) {
             if (!updatedGas) {
                 if (stiff) {
                     // The implicit stage equation gives dt*S = U - predictor.
@@ -329,7 +345,7 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
             for (int d = 0; d < 3; ++d) {
                 (*updatedGas)[d] -= rho * c.c * dh[d];
             }
-            (*updatedGas)[3] += gasUnit * (initial[0] - state[0]);
+            (*updatedGas)[3] += gasUnit * gain;
             finishExchange(result, u, initial, state, radUnit, dt, false);
             if (tau) {
                 *tau = radiationUpdatedTau((*updatedGas)[3], radiationGasKinetic(*updatedGas, rho),

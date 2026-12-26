@@ -118,6 +118,28 @@ TEST(M2Closure, SlabMatchesThreeDimensionalGrayInversion) {
     }
 }
 
+TEST(M2Closure, NarrowDustShellPeakPreservesFluxAndPressure) {
+    // 512-shell run. The last unnormalized mass error was 3.14e-13
+    // although the angular moment ratios already agreed within 1e-15.
+    double const f = 0.97444186534244948;
+    double const p = 0.94981552563890137;
+    for (double const h : {f, -f}) {
+        auto const q = closeM2Slab({1, h, 0, 0, p, 0, 0, (1 - p) / 2, 0});
+        // Positive (1 +/- mu) times the angular intensity has a
+        // positive semidefinite two-by-two moment matrix.
+        for (double const s : {-1., 1.}) {
+            double const first = h + s * p;
+            EXPECT_GE((1 + s * h) * (p + s * q.q[0]), first * first);
+        }
+        EXPECT_NEAR(q.q[0] + 2 * q.q[3], h, 2e-15);
+        auto const left = radiation::outgoingM2Slab(1, h, p, -1);
+        auto const right = radiation::outgoingM2Slab(1, h, p, 1);
+        EXPECT_NEAR(left[0] + right[0], h, 1e-11);
+        EXPECT_NEAR(left[1] + right[1], p, 1e-11);
+        EXPECT_NEAR(left[2] + right[2], q.q[0], 1e-11);
+    }
+}
+
 TEST(M2Closure, SlabVacuumRaysAndSmallFlux) {
     EXPECT_EQ(closeM2Slab(M2{}).q, radiation::ThirdMoment{}.q);
     for (double const hx : {-3.0, 0.0, 1.1, 3.0}) {

@@ -200,28 +200,105 @@ def force_peaks():
     save(fig, "force_peaks")
 
 
+def study(name):
+    with (ROOT / "studies" / (name + ".csv")).open() as stream:
+        return list(csv.DictReader(stream))
+
+
 def rotating_blast():
-    data = rows("radial")
-    fig, panels = plt.subplots(2, 2, figsize=(6.6, 3.12), height_ratios=[1.8, 1],
-                               sharex=True, layout="constrained")
-    for level, title in enumerate(("a   One refinement level", "b   Two refinement levels")):
-        ax, residual = panels[:, level]
-        table = [r for r in data if int(r["levels"]) == level + 1 and r["directions"] == "262144"]
-        radius = values(table, "radius")
-        ax.set_title(title)
-        ax.plot(radius, values(table, "rho_fixed"), color=INK, lw=1.9, label="Stationary")
-        ax.plot(radius, values(table, "rho_rotating"), color=RUST, lw=1.2, ls="--", label="Rotating")
-        ax.set(xlim=(0, .5), ylim=(0, 2.4))
-        residual.axhline(0, color=GREY, lw=.65)
-        residual.plot(radius, values(table, "rotating_minus_fixed"), color=GREEN, lw=1.2)
-        residual.set(xlabel="Radius", ylim=(-.21,.21), yticks=[-.2,0,.2])
+    data = study("sedov/profiles")
+    fig, axes = plt.subplots(2, 3, figsize=(6.6, 3.16), sharex=True, sharey="row",
+                             height_ratios=(2, 1), layout="constrained")
+    for level, (ax, residual) in enumerate(axes.T, 1):
+        table = [r for r in data if int(r["levels"]) == level]
+        x = values(table, "radius")
+        ax.set_title(f"{'abc'[level-1]}   Finest spacing 1/{16 << level}")
+        ax.plot(x, values(table, "rho_fixed"), color=GREEN, label="Stationary")
+        ax.plot(x, values(table, "rho_rotating"), "--", color=RUST, label="Rotating")
+        ax.set_ylim(0, 2.95)
+        residual.axhline(0, color=GREY, lw=.7)
+        residual.plot(x, values(table, "rotating_minus_fixed"), color=PURPLE, lw=1.25)
+        residual.set(xlabel="Radius", xlim=(0, .32), xticks=[0, .1, .2, .3],
+                     ylim=(-.20, .20), yticks=[-.15, 0, .15])
         for panel in (ax, residual):
-            panel.grid(axis="y", color="#dce4e8", lw=.6)
-            panel.tick_params(length=3)
-    panels[0, 0].legend(loc="upper right", handlelength=2.2, frameon=True, facecolor="white", framealpha=1, edgecolor="none")
-    panels[0, 0].set_ylabel("Mean density")
-    panels[1, 0].set_ylabel(r"$\Delta\rho$")
+            panel.grid(axis="y", color="#dce4e8", linewidth=.6)
+    axes[0, 0].set_ylabel("Mean density")
+    axes[1, 0].set_ylabel("Difference")
+    axes[0, 0].legend(loc="upper left", handlelength=1.8, borderaxespad=.1)
     save(fig, "rotation")
+
+
+def patch_speedup():
+    runs = study("hpx/hpx_patches_integrated")
+    layouts = [(5, "64² Sod · 5"), (448, "64² Sod · 448"), (1, "12³ Sedov · 1"),
+               (7, "20³ Sedov · 7"), (76, "12³ Sedov · 76")]
+    fig, axes = plt.subplots(1, 2, figsize=(6.6, 2.44), sharey=True, layout="constrained")
+    for sub, ax in enumerate(axes):
+        ax.set_title(("a   Synchronized", "b   Subcycled")[sub])
+        ax.axvline(1, lw=.9, ls="--", color=GREY)
+        for i, (key, marker, color) in enumerate([("rk", "o", GREEN), ("ader", "D", RUST)]):
+            gains = []
+            for count, _ in layouts:
+                group = [r for r in runs if r["integrator"] == key and int(r["patches"]) == count
+                         and int(r["subcycle"]) == sub]
+                times = [np.median([float(r["seconds"]) for r in group if int(r["parallel"]) == mode])
+                         for mode in (0, 1)]
+                gains.append(times[0] / times[1])
+            y = np.arange(len(layouts)) + .24 * (i - .5)
+            ax.hlines(y, 1, gains, color=color, lw=1.15, alpha=.75)
+            ax.plot(gains, y, marker, color=color, label=key.upper(), ms=5)
+        ax.set(xlim=(.78, 3.8), xticks=[1, 1.5, 2, 2.5, 3, 3.5], ylim=(4.55, -.58),
+               xlabel="Serial time / parallel time")
+        ax.grid(axis="x", color="#dce4e8", lw=.55)
+    axes[0].set_yticks(range(len(layouts)), [row[1] for row in layouts])
+    axes[0].legend(loc="center right", borderaxespad=.15)
+    save(fig, "hpx")
+
+
+def cuda_speedup():
+    runs = study("cuda/speedups")
+    fig, axes = panels("a   Quadro P400 · Xeon Gold 5118", "b   A100 · Xeon Platinum 8358", 2.58)
+    for ax, host in zip(axes, ["MrCharlie", "Queen Bee"]):
+        ax.axhline(1, ls=":", color=GREY, lw=1)
+        for kernel, label, color, style in [("volume", "Resident volume", GREEN, "o-"),
+                                            ("RK stage", "RK derivative with transfers", RUST, "s--")]:
+            table = sorted((r for r in runs if r["host"] == host and r["variant"] == "Euler 3D HLLC"
+                            and r["kernel"] == kernel), key=lambda r: int(r["side"]))
+            x = values(table, "side")
+            ax.fill_between(x, values(table, "p10_paired"), values(table, "p90_paired"),
+                            color=color, lw=0, alpha=.23)
+            ax.plot(x, values(table, "speedup"), style, color=color, label=label)
+        ax.set_xscale("log", base=2)
+        ax.set_yscale("log", base=2)
+        ax.set_xticks(x, [str(int(t)) for t in x])
+        ax.set_yticks([.125, .25, .5, 1, 2, 4, 8, 16, 32], ["⅛", "¼", "½", "1", "2", "4", "8", "16", "32"])
+        ax.set(ylim=(.085, 64), xlabel="Cells per axis")
+        ax.xaxis.set_minor_locator(ticker.NullLocator())
+    axes[0].set_ylabel("CPU time / GPU time")
+    axes[0].legend(loc="upper left")
+    save(fig, "cuda")
+
+
+def radiation_profiles():
+    fig, (a, b) = panels("a   Energy near the emitting surface", "b   Expansion of the dusty shell", 2.65)
+    for rank, color, style in [(1, RUST, "-"), (2, GREEN, "--"), (3, PURPLE, "-.")]:
+        table = study(f"catalog/emitting_sphere_m{rank}")
+        x = values(table, "r")
+        if rank == 1:
+            a.plot(x, values(table, "E_exact"), ":", color=INK, label="Transport", lw=1.9)
+        a.plot(x, values(table, "E"), style, color=color, label=f"M{rank}")
+        table = study(f"catalog/dusty_shell_m{rank}")
+        r = values(table, "r")
+        x, h = 4 * r / (r[0] + r[-1]), 4 / len(r)
+        mass = values(table, "rho") * (x**2 + h**2 / 12)
+        b.plot(x, mass / (h * mass.sum()), style, color=color, label=f"M{rank}")
+    a.axvline(1, color=GREY, lw=.7, alpha=.6)
+    a.set(xlim=(.6, 1.6), ylim=(0, 1.05), xlabel="Radius / emitter radius", ylabel="Radiation energy density")
+    b.set(xlim=(1.4, 2.4), xlabel=r"Radius $x = r/R_0$", ylabel=r"Mass fraction per unit $x$")
+    b.set_ylim(bottom=0)
+    a.legend(loc="upper right")
+    b.legend(loc="upper right")
+    save(fig, "radiation_profiles")
 
 
 def patch_sod():
@@ -283,7 +360,9 @@ def mms():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("selection", nargs="*", default=["sod","sphere","mms","ensman","patches","slope_basis","rotation","patch_sod","force_peaks"])
+    parser.add_argument("selection", nargs="*", default=["sod","sphere","mms","ensman","patches","slope_basis","rotation","patch_sod","force_peaks",
+                      "hpx","cuda","radiation_profiles"])
     for name in parser.parse_args().selection:
-        {"rotation": rotating_blast, "force_peaks": force_peaks, "patch_sod": patch_sod,
+        {"hpx": patch_speedup, "cuda": cuda_speedup, "radiation_profiles": radiation_profiles,
+         "rotation": rotating_blast, "force_peaks": force_peaks, "patch_sod": patch_sod,
          "sod": sod, "sphere": sphere, "mms": mms, "ensman": ensman, "patches": patches, "slope_basis": slope_basis}[name]()

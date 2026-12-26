@@ -192,17 +192,22 @@ namespace {
             pressure >= -tolerance && pressure - energy <= tolerance;
     }
 
+    struct SlabFit {
+        Slab alpha;
+        double mass;
+    };
+
     // Monreal & Frank eq. (30), with the fixed Gauss rule and the same
     // convex dual and positive line search as the full angular inversion.
     double slabThird(
-        double const f, double const p, double const roundoff, Slab* multipliers = nullptr) {
+        double const f, double const p, double const roundoff, SlabFit* fitValues = nullptr) {
         if (std::abs(p - f * f) <= roundoff) {
             return f * f * f;    // One direction cosine, eq. (21).
         }
         if (!(p > f * f && p > sqr(Rule::nodes[n / 2]) && p < sqr(Rule::nodes.back()))) {
             throw std::domain_error("Unresolved M2 slab moments on the polar grid");
         }
-        if (f == 0 && !multipliers) {
+        if (f == 0 && !fitValues) {
             return 0;
         }
         Slab alpha{1, 0, 0};
@@ -235,10 +240,23 @@ namespace {
             if (std::abs(fit.residual[0]) <= 3e-13 &&
                 std::abs(fit.residual[1]) <= 3e-13 * std::abs(f) &&
                 std::abs(fit.residual[2]) <= 3e-13) {
-                if (multipliers) {
-                    *multipliers = alpha;
+                if (fitValues) {
+                    *fitValues = {alpha, 1};
                 }
                 return fit.third;
+            }
+            // As in the M3 slab fit, cancellation in a narrow peak can
+            // leave a common scale error in the positive angular weights.
+            // Normalize only if both moment ratios pass the same tolerances.
+            if (iteration >= 24 && std::abs(fit.residual[0]) < 1.e-8) {
+                double const mass = 1 + fit.residual[0];
+                if (std::abs(fit.residual[1] - f * fit.residual[0]) <= 3e-13 * std::abs(f) * mass &&
+                    std::abs(fit.residual[2] - p * fit.residual[0]) <= 3e-13 * mass) {
+                    if (fitValues) {
+                        *fitValues = {alpha, mass};
+                    }
+                    return fit.third / mass;
+                }
             }
             step = fit.residual;
             if (!solve(fit.h, step)) {
@@ -407,9 +425,10 @@ std::array<double, 3> outgoingM2Slab(
         return {outward * energy / 4, energy / 6, outward * energy / 8};
     }
 
-    Slab alpha{};
-    double const q = slabThird(f, p, kRoundoff, &alpha);
-    return gray::outgoing<Rule>(energy, outward, alpha, {f, p, q});
+    SlabFit fit{};
+    double const q = slabThird(f, p, kRoundoff, &fit);
+    return gray::outgoing<Rule>(energy / fit.mass, outward, fit.alpha,
+        {fit.mass * f, fit.mass * p, fit.mass * q});
 }
 
 M2 m2Flux(M2 const& u, ThirdMoment const& q, int const dimension) {

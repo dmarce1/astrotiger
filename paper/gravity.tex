@@ -47,6 +47,22 @@ The rotating reference uses $\Phi_{\rm eff}=\Phi-|\vect\Omega\times\vect x|^2/2$
 The solver constructs its reference with the same gravity operator as the evolving state, and accounts for its pressure and force residuals before limiting.
 This targets a discrete steady state. The error of that state relative to a continuum polytrope is a separate question.
 
+\runin{Stellar transport and impulse}
+The standalone stellar benchmark defaults to directed mass transport and a joint correction of linear and angular momentum.
+In a closed domain the first mass moment must satisfy
+$\frac{\mathrm{d}}{\mathrm{d}t}\sum_i w_i\rho_i\vect x_i=\sum_i w_i\vect m_i$,
+where $w_i$ is the nodal volume and $\vect m_i$ the momentum density.
+An accepted internal mass flux contributes $A F_\rho(\vect x_R-\vect x_L)$ to this rate across a face of area $A$. This term vanishes between elements because the two traces coincide.
+At each Euler stage the solver measures the global deficit and moves gas between occupied neighbouring nodes within finite-volume surface elements.
+For each axis it gives priority to local requests in the direction of the net deficit, then distributes any remainder by available capacity.
+The transferred gas carries momentum, energy and tracer, with work evaluated from the old potential difference before recomputing gravity.
+
+After gravitational work, the solver cancels the net impulse and torque errors including boundary exchange.
+The momentum correction is $s_i[\vect a+\vect b\times(\vect x_i-\bar{\vect x})]$ about the centre weighted by $w_i s_i$.
+The local allowance $s_i=0.9 I_i\sqrt{\rho_i/(2E_{g,i})}$ depends on the internal and total gas energy densities $I_i$ and $E_{g,i}$ and vanishes in vacuum.
+The vector in brackets has norm at most one. This impulse leaves $E_{g,i}$ fixed. Insufficient capacity in either correction can require a smaller step.
+
+\runin{Reciprocal gravity}
 To see why the gravity iteration itself matters, denote the fixed symmetric approximate inverse of the grounded stencil by $T$, and the symmetric boundary feedback by $H$.
 After the first solve $T b$, the warm-start correction for the screened problem gives
 \begin{equation}\label{eq:symm}
@@ -97,7 +113,7 @@ The difference filter is $E=z^2+\gamma z^6+O(z^8)$, with $\gamma=0$ for the even
 For $(Pv)_i=v_{i+1}$ put $D=(2\Id-P-P^{\mathsf T})/4$ and $R=\Id-D$.
 On full rows we multiply $R^3$ by the cubic expansion in $D$ of the target series divided by $R^3$, using $z^2=-4(D+D^2/3+8D^3/45)+O(D^4)$.
 In $F_1$ the contribution of the constant term to the cubic coefficient is free, since the odd deposit starts at power one and $D^3$ starts at power six.
-We replace this contribution of 10 by $-6,0,-5/2$ for $n=1,2,3$, respectively.
+The base rows replace this contribution of 10 by $-6,0,-5/2$ for $n=1,2,3$, respectively.
 
 \runin{Force response at finite wavelengths}
 Only the first-derivative row receives an additional correction, applied after normalisation.
@@ -119,10 +135,29 @@ For the odd correction, $q^A_{30}/q^A_{10}=1/32$ and $4(q^A_{32}-q^A_{12}/32)/q^
 The full deposited phases therefore still agree through power five.
 
 The filter radius is at most six gravity spacings, capped at one quarter of the gravity grid width, and decreases near boundaries.
-Shortened rows omit $\delta B_1$. Relative to the previous transfer, their only change is the free cubic contribution at radius five for $n=1$, from $-4$ to $-11/2$.
-The moment argument applies only in the uniform interior. We selected the coefficients empirically using axial waves and a centred sphere.
-Setup folds the corrections into the same rows of at most 16 entries, including the rows for the force.
-The transpose in equation~\eqref{eq:hermite} uses the corrected values in every tensor channel containing index one.
+Shortened rows omit $\delta B_1$. At radius five for $n=1$ the free cubic contribution is $-11/2$.
+The moment argument applies only in the uniform interior. We selected these base coefficients using axial waves and a centred sphere.
+
+\runin{Mixed derivatives}
+For independent degree-three projection the two transverse derivative orders now select the full first-derivative row on each axis (Table~\ref{tab:mixedcoeff}).
+For example, $(1,1,2)$ uses the second row twice. The matched moments and shortened rows are unchanged.
+A constant transverse density deposits zero into nonzero derivative channels on both phases, preserving the interior axial response. Boundaries can break this symmetry.
+Setup shares two additional tables of one-dimensional rows across the three axes, retaining at most 16 entries per row.
+The return and its transpose in equation~\eqref{eq:hermite} use the same selection, retaining reciprocity with 64 solves.
+
+\begin{table}[htbp]
+\caption{Full first-derivative rows for $n=3$. The cubic column replaces the contribution of 10 in $F_1$. The first row gives the original axial fit.}\label{tab:mixedcoeff}
+\centering\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+\lab{Transverse orders}&\lab{Cubic}&$a$&$b$&$g_0$&$g_2$\\
+\midrule
+Both zero & $-2.5$ & $-1968$ & $-944$ & $3.75$ & $-880$\\
+One or both equal 1 & $0.885$ & $-4080.0287$ & $364.3528$ & $3.4153$ & $-899.6426$\\
+All other pairs & $6.5107$ & $-1051.299$ & $1150.4519$ & $3.1381$ & $-1390.6127$\\
+\bottomrule
+\end{tabular*}
+\end{table}
 
 \runin{Gravitational work}
 Since $VS=S^{\mathsf T}V$, equation~\eqref{eq:hermite} gives $WK=K^{\mathsf T}W$.

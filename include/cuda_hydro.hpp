@@ -10,7 +10,10 @@
 #include <span>
 #include <type_traits>
 #include <vector>
+#endif
 
+#include "amr_rotation.hpp"
+#ifndef __CUDACC__
 #include "ader.hpp"
 #include "amr_exchange.hpp"
 #include "cuda_backend.hpp"
@@ -42,7 +45,8 @@ struct Basis {
 template <int D>
 struct Cell {
     int low[D], high[D];    // -1 at a mortar
-    unsigned transverse;    // uniform-grid HLLC face flags
+    unsigned short transverse;    // uniform-grid HLLC face flags
+    unsigned short rotationSlot;    // active level relative to the first, zero if synchronized
     int mortar;             // compact output slot for host ADER traces
     double scale, h;
     double centerSpeed[D];
@@ -84,14 +88,18 @@ struct Predictor {
 template <int D, bool relativistic>
 struct Device {
     virtual ~Device() = default;
-    virtual void apply(Modes<D, relativistic>* states) = 0;
+    virtual void apply(Modes<D, relativistic>* states, amr::RkRotation const* rotation,
+        int levels, int stage) = 0;
     virtual void predict(Modes<D, relativistic>* states, SpaceTime<D> const& basis,
-        Predictor<D>* traces, int mortars) = 0;
+        Predictor<D>* traces, int mortars, amr::RotationProfile<3> const* rotation, int levels) = 0;
     static std::unique_ptr<Device> create(
         Basis<D> const& basis, Cell<D> const* cells, int count, Parameters parameters);
 };
 
 #ifndef __CUDACC__
+// Successful device evaluations on this host thread, including individual RK stages.
+std::size_t completedBatches() noexcept;
+
 template <int D>
 SpaceTime<D> const& spaceTime() {
     using A = SpaceTime<D>;
@@ -263,6 +271,7 @@ public:
                 cell.h = h;
                 if constexpr (D == 3) {
                     if (params.moving) {
+                        cell.rotationSlot = start < 0 ? 0 : level - start;
                         for (int d = 0; d < 3; ++d) {
                             int const a = (d + 1) % 3, b = (d + 2) % 3;
                             cell.centerSpeed[d] = params.omega[a] * ((x[b] + 0.5) * h - 0.5)
@@ -351,16 +360,19 @@ public:
         }
     }
 
-    void derivative(auto& grids, auto const& stage, bool alreadyLimited = false) {
+    void derivative(auto& grids, auto const& stage, bool alreadyLimited = false,
+        std::span<amr::RkRotation const> rotation = {}, int stageIndex = 0) {
         pack(grids, alreadyLimited);
-        device_->apply(packed_.get());
+        device_->apply(packed_.get(), rotation.data(), int(rotation.size()), stageIndex);
         unpack(grids, stage);
     }
 
-    void predict(auto& grids, auto const& update, auto const& polynomial) requires(!relativistic) {
+    void predict(auto& grids, auto const& update, auto const& polynomial,
+        std::span<amr::RotationProfile<3> const> rotation = {}) requires(!relativistic) {
         pack(grids, true);
         auto traces = std::make_unique_for_overwrite<Predictor<D>[]>(mortars_.size());
-        device_->predict(packed_.get(), spaceTime<D>(), traces.get(), int(mortars_.size()));
+        device_->predict(packed_.get(), spaceTime<D>(), traces.get(), int(mortars_.size()),
+            rotation.data(), int(rotation.size()));
         unpack(grids, update);
         for (std::size_t j = 0; j < mortars_.size(); ++j) {
             auto const [p, i] = mortars_[j];

@@ -317,6 +317,12 @@ edges. The [dual-energy limiter](#whole-cell-hydro-positivity) preserves
 cell averages and bounds density, total energy and entropy tracer throughout
 each cell.
 
+The limited ideal-gas DG solvers also [preserve the first mass moment and
+angular momentum](benchmark/euler_moments.md) on uniform grids and across
+AMR levels. The center of mass follows the integrated momentum of the gas.
+Both balances include numerical fluxes across the periodic seams, so neither
+the centroid nor the angular momentum inside the box has to stay fixed.
+
 The [McNally et al. shear layers, equations 1–5](https://arxiv.org/pdf/1111.1764#page=3)
 have exponential transitions of width 0.025, pressure 2.5 and a transverse
 perturbation `vy = 0.01 sin(4πx)`. The [Gresho vortex, Springel §8.5](https://arxiv.org/pdf/0901.4107#page=42)
@@ -993,10 +999,12 @@ radians per unit of physical time.
 ```
 
 The moving-face velocity and the rotating-basis momentum source both use
-$\Omega_s$. Each level samples it at its own RK stages or ADER time nodes.
-The ADER corrector averages the product of the rate and momentum. A mixed
-face uses the fine time interval for the shared flux. CUDA builds use CPU
-patches when $\Omega_s$ varies during the step.
+$\Omega_s$. Each level uses its own RK stages or ADER time nodes. For
+constant physical spin the endpoint rates are exact, and the interior
+weights reproduce the physical angle swept during the step. This keeps a
+coarse step and two fine steps consistent at their shared face. The ADER
+corrector averages the product of the rate and momentum. The [CUDA
+backend](CUDA.md) uses the same coefficients for both rotation clocks.
 
 The initial state callback receives comoving coordinates and returns physical
 density, peculiar momentum and energy excluding the Hubble flow. The prescribed
@@ -2280,6 +2288,99 @@ Append `new` to time basis changes, subcell averages and Gauss–Lobatto
 quadrature. With `new tensor`, the benchmark also times both collocation
 rules, including the projected weak derivative on each axis.
 The final optional argument selects `total` (default) or `tensor`.
+
+### Fixed-stride DG lift on MrCharlie, 2026-12-26
+
+In [12 paired runs](benchmark/results/dg_lift_stride_targets_mrcharlie.csv),
+degree-three tensor lift on face 2 improved in every pair. The degree-one
+tensor trace on face 5 took longer in every pair. The other seven target
+medians tied. All nine were below the [December 24 measurements](benchmark/results/dg_face_index_medians_mrcharlie.csv).
+
+| Layout | Degree | Separate output | Dec 24 | Fresh baseline | Revised | Change vs fresh |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| Total | 0 | Trace, each face 0–5 | 0.0810 | 0.0410 | 0.0410 | 0.00% |
+| Tensor | 1 | Trace, face 5 | 0.4460 | 0.2500 | 0.3030 | +21.20% |
+| Tensor | 2 | Trace, face 5 | 0.9540 | 0.7800 | 0.7800 | 0.00% |
+| Tensor | 3 | Lift, face 2 | 5.2435 | 5.2440 | 4.3340 | −17.35% |
+
+Times are median ns/cell. The December 24 column uses the full sweep
+(four passes for tensor layouts). The paired runs alternate execution
+order. The fresh build already recovered the trace timings. Trace source
+is unchanged in this revision. These short timings depend on the compiled
+layout, so the paired columns give the comparison for this change.
+
+For each full line, lift computes the address of the first volume mode
+once. Successive normal powers are a fixed stride apart, as in the
+tensor indexing in [Kronbichler and Kormann, §3.3](https://arxiv.org/pdf/1711.03590).
+Compact lines still use the graded index map. Both layouts read the
+input backward and copy each value before writing, preserving in-place
+operation without extra buffers or degree-specific code.
+
+#### Generated and starting kernels
+
+The revision beat the generated kernels at `dcbde74` in all 200 common
+cases, including all 96 trace and lift cases. The closest result was
+degree-one separate-output Gauss derivative analysis along axis 2 at
+0.4770 vs 0.4990 ns/cell (4.41% faster).
+
+| Degree | [Separate wins](benchmark/results/dg_lift_stride_separate_mrcharlie.csv) | [In-place wins](benchmark/results/dg_lift_stride_in_place_mrcharlie.csv) | Total |
+| ---: | ---: | ---: | ---: |
+| 0 | 21/21 | 20/20 | 41/41 |
+| 1 | 27/27 | 26/26 | 53/53 |
+| 2 | 27/27 | 26/26 | 53/53 |
+| 3 | 27/27 | 26/26 | 53/53 |
+
+Against the fresh templates, 80 of those 200 medians improved, 45 tied
+and 75 took longer. All 16 increases above 5% used separate output.
+The table groups them by degree and operator. Times are ns/cell.
+
+| Degree | Operator | Fresh | Revised | Increase |
+| ---: | --- | ---: | ---: | ---: |
+| 0 | Gauss analysis and synthesis, Bernstein and Taylor transforms in both directions | 0.2030 | 0.2430 | 19.70% |
+| 0 | Lift, face 0 | 0.1220 | 0.1620 | 32.79% |
+| 1 | Legendre to Taylor | 0.3030 | 0.3900 | 28.71% |
+| 1 | Taylor to Legendre | 0.3030 | 0.3470 | 14.52% |
+| 1 | Lift, faces 0 and 4 | 0.2600 | 0.3030 | 16.54% |
+| 1 | Lift, face 2 | 0.2600 | 0.3035 | 16.73% |
+| 1 | Lift, face 3 | 0.1730 | 0.3030 | 75.14% |
+| 1 | Trace, face 4 | 0.1620 | 0.2030 | 25.31% |
+| 2 | Trace, face 1 | 0.3590 | 0.4330 | 20.61% |
+| 2 | Trace, face 2 | 0.3580 | 0.4500 | 25.70% |
+
+The [624 medians](benchmark/results/dg_lift_stride_medians_mrcharlie.csv)
+also cover 16 total-degree subcell cases and
+[408 tensor cases](benchmark/results/dg_lift_stride_tensor_mrcharlie.csv)
+without a generated equivalent. Two subcell and 43 tensor medians rose
+by more than 5%. All six degree-zero **tensor** traces with separate
+output rose from 0.0410 to 0.0810 ns/cell. Degree-three tensor trace
+on face 5 had the largest absolute increase, from 2.0800 to 3.0785.
+
+#### Method and verification
+
+Both template builds use `3369ed7` with only the lift change in the
+revised build. The unmodified 3D benchmark ran on MrCharlie CPU 17
+with its sibling idle, GCC 13.3, Release, `-march=native -ffp-contract=off`
+and eight-lane SIMD double. Each pass reported the median of seven
+samples. The total-degree sweep ran 12 passes per build, twice in
+each of the six execution orders. The tensor sweep ran four passes,
+twice in each order. Comparisons use the recorded decimal medians.
+
+The [64 × 64 order-3 Sod step](benchmark/results/dg_lift_stride_step_mrcharlie.csv)
+ran 60 times per build with one HPX worker. The revised median was
+10.0277 ms, 0.69% slower than the starting 9.9589 ms and 4.28% faster
+than the generated 10.4760 ms. All 122,880 coefficients matched the
+starting templates byte for byte. The maximum absolute difference
+from generated code was 2.27e-16. All 1,392 coefficient checksums
+agreed between template builds.
+
+On MrCharlie the timing monitor saw no concurrent builds and no
+rounds needed a retry. The revised DG header was also tested on top
+of `210d90c`. All 525 DG, basis and Lobatto tests passed under ASan
+and UBSan. All 1,985,904 SIMD float and double values matched the
+starting build byte for byte across dimensions and orders 1–4,
+both layouts and both placements.
+All 688 Release tests passed. The integrated build reproduced the
+122,880 coefficients from the revised Sod run byte for byte.
 
 ### Direct mode indexing for DG faces on MrCharlie, 2026-12-24
 

@@ -10,6 +10,7 @@
 #include "cuda_backend.hpp"
 #include "cuda_hydro.hpp"
 #include "hydro_problems.hpp"
+#include "options.hpp"
 #include "srhd_problems.hpp"
 
 namespace {
@@ -103,15 +104,22 @@ TEST(CudaHydro, DerivativeWithColdGasAndShockControl) {
 }
 
 template <typename Mesh>
-void checkStep(Mesh& mesh, amr::TimeStepping stepping) {
+double checkStep(Mesh& mesh, amr::TimeStepping stepping, double time = 0) {
     auto reference = mesh;
     auto const initial = mesh.totals();
     auto const advance = [&](auto& grid, Mode mode) {
         ScopedMode const dispatch(mode);
-        return grid.advance(0., 0.001, stepping);
+        return grid.advance(time, time + 0.001, stepping);
     };
+    auto const before = astro_cuda::hydro::completedBatches();
     double const dt = advance(reference, Mode::cpu);
+    EXPECT_EQ(astro_cuda::hydro::completedBatches(), before);
     EXPECT_EQ(advance(mesh, Mode::gpu), dt);
+    if (mesh.omega().rotating()) {
+        // One predictor or one batch per RK stage, including fine-only ticks.
+        constexpr int batches = std::max(1, Mesh::Grid::RungeKutta::stageCount());
+        EXPECT_EQ(astro_cuda::hydro::completedBatches(), before + batches * mesh.lastFineSteps());
+    }
     for (std::size_t p = 0; p < mesh.size(); ++p) {
         SCOPED_TRACE(p);
         compare(reference.state(p), mesh.state(p));
@@ -122,6 +130,7 @@ void checkStep(Mesh& mesh, amr::TimeStepping stepping) {
             EXPECT_NEAR(initial[f], final[f], 3.e-13);
         }
     }
+    return dt;
 }
 
 TEST(CudaHydro, SubcyclingRetainsBothCoarseFineOrientations) {
@@ -136,19 +145,52 @@ TEST(CudaHydro, SubcyclingRetainsBothCoarseFineOrientations) {
     EXPECT_EQ(mesh.lastFineSteps(), 2);
 }
 
+amr::Hydro3D::State rotatingGas(std::array<double, 3> const& x) {
+    amr::Hydro3D::State state;
+    double const rho = 1 + 0.1 * std::sin(3 * x[0] - 2 * x[1] + 5 * x[2]);
+    state.setDensity(rho);
+    state.setMomentum({0.1 * x[1], -0.2 * x[2], 0.3 * x[0]});
+    state.setEnergy(1.5 + 0.05 * std::cos(8 * x[1] + x[2]));
+    state.setTau(state.entropyTracer(state.energyResidual(1 / rho)));
+    return state;
+}
+
 TEST(CudaHydro, RotatingCubeAcrossOctreePatches) {
     if (!astro_cuda::available()) GTEST_SKIP();
     amr::Hydro3D mesh(8, 0, amr::LayoutMode::octree, 4, {0.1, -0.2, 0.3});
-    mesh.initialize([](auto const& x) {
-        amr::Hydro3D::State state;
-        double const rho = 1 + 0.1 * std::sin(3 * x[0] - 2 * x[1] + 5 * x[2]);
-        state.setDensity(rho);
-        state.setMomentum({0.1 * x[1], -0.2 * x[2], 0.3 * x[0]});
-        state.setEnergy(1.5 + 0.05 * std::cos(8 * x[1] + x[2]));
-        state.setTau(state.entropyTracer(state.energyResidual(1 / rho)));
-        return state;
-    });
+    mesh.initialize(rotatingGas);
     checkStep(mesh, amr::TimeStepping::synchronized);
+}
+
+template <typename Mesh>
+void checkExpandingRotation() {
+    for (auto clock : {RotationClock::physical, RotationClock::supercomoving}) {
+        SCOPED_TRACE(clock == RotationClock::physical ? "physical" : "supercomoving");
+        for (auto stepping : {amr::TimeStepping::synchronized, amr::TimeStepping::subcycle}) {
+            SCOPED_TRACE(stepping == amr::TimeStepping::subcycle ? "subcycled" : "synchronized");
+            // In de Sitter expansion a^2 grows by nearly 14% per step. Physical
+            // spin samples differ across stages, levels and synchronization times.
+            Mesh mesh(4, 1, amr::LayoutMode::patch, 4, {1.25, -0.5, 0.75, clock},
+                {.initial = 0.75, .hubbleConstant = 64, .omegaMatter = 0, .omegaLambda = 1});
+            mesh.reset({{0, {{0, 0, 0}, {2, 4, 4}}}, {1, {{4, 0, 0}, {8, 4, 8}}},
+                {1, {{4, 4, 0}, {8, 8, 8}}}});
+            mesh.initialize(rotatingGas);
+            double const time = checkStep(mesh, stepping);
+            ASSERT_EQ(time, 0.001);
+            EXPECT_EQ(checkStep(mesh, stepping, time), 0.001);
+            EXPECT_EQ(mesh.lastFineSteps(), stepping == amr::TimeStepping::subcycle ? 2 : 1);
+        }
+    }
+}
+
+TEST(CudaHydro, SspRk3ExpandingRotationOnMixedLevels) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    checkExpandingRotation<amr::Hydro3D>();
+}
+
+TEST(CudaHydro, AderExpandingRotationOnMixedLevels) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    checkExpandingRotation<amr::AderHydro3D>();
 }
 
 TEST(CudaHydro, RelativisticSodBothSolvers) {
