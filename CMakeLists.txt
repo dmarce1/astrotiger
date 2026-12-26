@@ -105,6 +105,7 @@ set(astrotiger_header
    include/amr_frame.hpp
    include/cosmology.hpp
    include/amr_motion.hpp
+   include/amr_rotation.hpp
    include/amr_hydro.hpp
    include/amr_mhd.hpp
    include/amr_potential.hpp
