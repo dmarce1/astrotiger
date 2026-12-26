@@ -115,6 +115,9 @@ size_t MHD<D, N>::coarseFineFaces() const {
 
 template <int D, int N>
 void MHD<D, N>::configure(Layout const &layout) {
+#ifdef ASTROTIGER_CUDA
+    scratch_.value.reset();
+#endif
     local_ = {};
     owners_.clear();
     ownerSites_ = 0;
@@ -909,17 +912,27 @@ void MHD<D, N>::applyFlux(Interface const &f, Face const &flux, Register *reg, d
         }
 }
 
-// Scratch is scoped to one complete advance, including all RK stages,
-// fine substeps and retries. A CPU-only build has no device resources.
+// Basis, topology and allocations belong to one solver layout. A CFL
+// state is valid only until the first derivative of the same advance.
 template <int D, int N>
 struct MHD<D, N>::Workspace {
 #ifdef ASTROTIGER_CUDA
+    int index = -1;
     std::unique_ptr<astro_cuda::mhd::Device<D, N>> device;
-    std::vector<astro_cuda::mhd::Input<D, N>> input;
-    std::vector<astro_cuda::mhd::Result<D, N>> output;
-    std::vector<Cell> map;
+    std::vector<std::vector<Cell>> batches;
+    std::vector<double> packed;
+
+    void invalidate() {
+        if (device)
+            device->invalidate();
+    }
 #endif
 };
+
+template <int D, int N>
+void MHD<D, N>::release(Workspace *workspace) {
+    delete workspace;
+}
 
 #ifdef ASTROTIGER_CUDA
 namespace {
@@ -939,32 +952,104 @@ bool MHD<D, N>::deviceTerms(Workspace &work, int first, int last, Position *spee
         return false;
     }
     using namespace astro_cuda::mhd;
-    auto &[device, input, output, map] = work;
-    if (!device) {
-        auto const count = cells();
-        if (!astro_cuda::enabled(count))
-            return false;
+    using Gpu = Device<D, N>;
+    if (work.index < 0)
+        return false;
+    if (int const current = astro_cuda::deviceIndex(); current != work.index) {
+        work = {};
+        work.index = current;
+    }
+    int const width = ct_ ? Gpu::ctSize : Gpu::glmSize;
+    if (!work.device) {
         static auto const basis = makeBasis<D, N>(evaluate<D, Q>);
-        int const capacity = int(std::min<size_t>(batchLimit, count));
-        device = Device<D, N>::create(basis, capacity);
-        input.resize(capacity);
+        int const capacity = int(std::min<size_t>(batchLimit, cells()));
+        auto device = Gpu::create(basis, capacity);
+        // The synchronous upload finishes before the compact result
+        // replaces it. The last double carries the validation status.
+        work.packed.resize(capacity * width + 1);
+        work.batches.clear();
+        std::vector<Geometry<D>> geometry;
+        geometry.reserve(capacity);
+        auto flush = [&] {
+            device->addBatch(geometry.data(), int(geometry.size()), ct_);
+            geometry.clear();
+        };
+        // Pack in level order once. A subcycle then selects a contiguous
+        // slice of complete patch segments, including on mixed-level batches.
+        for (int level = 0; level <= levels_; ++level) {
+            for (int p = 0; p < int(size()); ++p) {
+                if (region(p).level != level)
+                    continue;
+                auto const &box = region(p).box;
+                auto const strides = box.strides();
+                for (int base = 0; base < box.volume();) {
+                    int const length = std::min(capacity, int(box.volume()) - base);
+                    if (int(geometry.size()) + length > capacity)
+                        flush();
+                    if (geometry.empty())
+                        work.batches.emplace_back();
+                    auto &batch = work.batches.back();
+                    for (int k = 0; k < length; ++k) {
+                        int const c = base + k;
+                        batch.push_back({p, c});
+                        auto &x = geometry.emplace_back();
+                        x.inverseH = 1 / h(p);
+                        for (int i = 0; i < D; ++i) {
+                            int const s = strides[i];
+                            auto const digit = (c / s) % box.span(i);
+                            x.next[i] = s < length - k && digit + 1 < box.span(i) ? s : 0;
+                            x.previous[i] = k >= s && digit > 0 ? s : 0;
+                        }
+                    }
+                    base += length;
+                }
+            }
+        }
+        if (!geometry.empty())
+            flush();
+        work.device = std::move(device);
     }
-    int const capacity = int(input.size());
-    if (!speed && output.empty()) {
-        output.resize(capacity);
-        map.resize(capacity);
-    }
+    auto &device = *work.device;
+    auto *packed = work.packed.data();
+    if (speed)
+        device.invalidate();
     Parameters params{State::adiabaticIndex(), ch_, State::kDamping, {}, ct_,
         getOptions().hydro.mhdSolver == RiemannSolver::hlld};
     std::copy(background_.begin(), background_.end(), params.background);
-    int n = 0;
-    auto const flush = [&] {
+    for (size_t b = 0; b < work.batches.size(); ++b) {
+        auto const &batch = work.batches[b];
+        auto const offset = [&](int level) {
+            auto const pos = std::lower_bound(batch.begin(), batch.end(), level,
+                [&](Cell entry, int l) { return region(entry.patch).level < l; });
+            return int(pos - batch.begin());
+        };
+        int const start = first < 0 ? 0 : offset(first);
+        int const n = (first < 0 ? int(batch.size()) : offset(last + 1)) - start;
+        if (!n)
+            continue;
+        auto const *map = batch.data() + start;
+        bool const reuse = !speed && n == int(batch.size()) && device.retained(b);
+        if (!reuse) {
+            auto *value = packed;
+            for (int t = 0; t < n; ++t) {
+                auto const [p, c] = map[t];
+                for (int f = 0; f < F; ++f)
+                    if (!staggered(f))
+                        for (int m = 0; m < M; ++m)
+                            *value++ = u_[p][f][m][c];
+                if (ct_)
+                    value = std::copy(a_[p][c].begin(), a_[p][c].end(), value);
+            }
+            assert(value == packed + n * width);
+        }
         Position bounds{};
-        bool const accepted = device->apply(input.data(), n, params, output.data(),
-            speed ? bounds.data() : nullptr);
+        bool const accepted = device.applyPacked(b, start, n, reuse ? nullptr : packed,
+            params, speed ? nullptr : packed, speed ? bounds.data() : nullptr);
         if (speed) {
-            if (!accepted)
+            if (!accepted) {
+                device.invalidate();
                 return false;
+            }
             for (int i = 0; i < D; ++i)
                 (*speed)[i] = std::max((*speed)[i], bounds[i]);
         } else {
@@ -986,67 +1071,33 @@ bool MHD<D, N>::deviceTerms(Workspace &work, int first, int last, Position *spee
                     volume(map[t]);
                     continue;
                 }
+                auto const *value = packed + t * width;
                 for (int f = 0; f < F; ++f)
                     if (!staggered(f))
                         for (int m = 0; m < M; ++m)
-                            rhs_[p][f][m][c] = output[t].residual[f][m];
+                            rhs_[p][f][m][c] = *value++;
                 if (ct_)
-                    std::copy_n(output[t].electric, Basis::K * Basis::block, emf_[p][c].begin());
+                    std::copy_n(value, Basis::K * Basis::block, emf_[p][c].begin());
             }
-            // One solve per face, with equal-and-opposite host lifts. Patch
-            // seams and subcycling mortars keep their original trace path.
+            // Accepted batches already include all interior lifts. Rebuild
+            // just a rejected batch on the CPU in the same interface order.
+            if (accepted)
+                continue;
             for (int i = 0; i < D; ++i)
                 for (int t = 0; t < n; ++t) {
-                    int const r = input[t].neighbor[i];
-                    if (r < 0)
-                        continue;
-                    Interface const face{map[t], map[r], i, -1};
-                    if (!accepted) {
-                        interface(face);
-                        continue;
-                    }
-                    Face values;
-                    for (int f = 0; f < F; ++f)
-                        std::copy_n(output[t].flux[i][f], values[f].size(), values[f].begin());
-                    applyFlux(face, values, nullptr, 0, true, true);
+                    auto const [p, c] = map[t];
+                    auto const &box = region(p).box;
+                    int const s = box.strides()[i];
+                    if (s < n - t && map[t + s].patch == p && (c / s) % box.span(i) + 1 < box.span(i))
+                        interface({map[t], map[t + s], i, -1});
                 }
-        }
-        n = 0;
-        return true;
-    };
-    for (int p = 0; p < int(size()); ++p) {
-        int const level = region(p).level;
-        if (first >= 0 && (level < first || level > last))
-            continue;
-        auto const &box = region(p).box;
-        auto const strides = box.strides();
-        for (int base = 0; base < box.volume();) {
-            int const length = std::min(capacity, int(box.volume()) - base);
-            if (n + length > capacity && !flush())
-                return false;
-            for (int k = 0; k < length; ++k) {
-                int const c = base + k;
-                if (!speed)
-                    map[n] = {p, c};
-                auto &x = input[n];
-                x.inverseH = 1 / h(p);
-                for (int f = 0; f < F; ++f)
-                    if (!staggered(f))
-                        for (int m = 0; m < M; ++m)
-                            x.modal[f][m] = u_[p][f][m][c];
-                if (ct_)
-                    std::copy(a_[p][c].begin(), a_[p][c].end(), x.potential);
-                for (int i = 0; !speed && i < D; ++i) {
-                    int const s = strides[i];
-                    bool const interior = s < length - k && (c / s) % box.span(i) + 1 < box.span(i);
-                    x.neighbor[i] = interior ? n + s : -1;
-                }
-                ++n;
-            }
-            base += length;
         }
     }
-    return !n || flush();
+    // Subsequent stage updates, prolongation, limiting and reflux run on
+    // the host. Nothing from an earlier CFL pass may survive those writes.
+    if (!speed)
+        device.invalidate();
+    return true;
 }
 #endif
 
@@ -2079,7 +2130,23 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
         ownerSites_ = sites;
         weightByLevel_ = weighted;
     }
+#ifdef ASTROTIGER_CUDA
+    // The public state() accessor may have been used between advances,
+    // including through a reference obtained before the previous step.
+    Workspace host;
+    auto &cache = scratch_.value;
+    bool const gpu = owners_.empty() && astro_cuda::enabled(cells());
+    if (gpu && !cache) {
+        int const index = astro_cuda::deviceIndex();
+        cache.reset(new Workspace);
+        cache->index = index;
+    }
+    if (!gpu && cache)
+        cache->invalidate();
+    Workspace &work = gpu ? *cache : host;
+#else
     Workspace work;
+#endif
     double dt = std::min(timeStep(work) * lastFineSteps_, finalTime - time);
     // The projected magnetic modes are derived from A. Never allocate
     // residual or rollback buffers for them on the CT path.
@@ -2099,6 +2166,10 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
         rhs_ = saved_;
     if (ct_ && emf_.empty())
         emf_ = a_;
+#ifdef ASTROTIGER_CUDA
+    if (ader)
+        work.invalidate();
+#endif
     if (local && !ader) {
         prepareSubcycling();
         for (size_t p = 0; p < size(); ++p)
@@ -2128,6 +2199,9 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
             }
             return dt;
         } catch (BadState const &) {
+#ifdef ASTROTIGER_CUDA
+            work.invalidate();
+#endif
             if (local && !ader) {
                 for (size_t p = 0; p < size(); ++p)
                     if (region(p).level > first_) {

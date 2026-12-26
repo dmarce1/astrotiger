@@ -9,6 +9,15 @@ namespace astro_cuda {
 enum class Mode { environment, cpu, gpu, automatic };
 bool available() noexcept;
 bool enabled(std::size_t work);
+int deviceIndex();
+
+// Synchronous host transfers issued by this thread. Kernel launches,
+// device-local copies and allocations are excluded.
+struct Transfers {
+    std::size_t uploads = 0, downloads = 0;
+    std::size_t bytesToDevice = 0, bytesToHost = 0;
+};
+Transfers transfers() noexcept;
 
 // A thread-local override allows two runs of the same solver to be compared
 // in one process without changing global environment variables.

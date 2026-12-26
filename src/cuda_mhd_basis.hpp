@@ -17,8 +17,21 @@ Basis<D, N> makeBasis(auto const &evaluate) {
     constexpr auto rule = Quadrature::gaussLobatto;
     using Mat = dg_detail::QuadratureMatrices<N, N + 1, rule>;
     static_assert(T::modes == kModeSize<D, N> && T::nodes == kNodeSize<D, N, rule>);
+    static_assert(T::surface == kModeSize<D - 1, N>);
     static_assert(T::block == A::block && T::lower == kDerivativeSize<D, N>);
     T b{};
+    for (int k = 0; k < N; ++k)
+        for (int q = 0; q <= N; ++q)
+            b.edge[k][q] = double(Mat::analysis[k][q]);
+    // Match the normalized Lobatto contractions in dgAnalyze. The inner
+    // line carries both 1/2 factors on a two-dimensional face.
+    for (int m = 0; m < T::surface; ++m)
+        for (int d = 0; d < D - 1; ++d) {
+            int const k = dg_detail::gradedPowers<D - 1, N>[m][d];
+            double const scale = D == 2 ? 1. : (d ? .5 : 2.);
+            for (int q = 0; q <= N; ++q)
+                b.project[m][d][q] = scale * b.edge[k][q];
+        }
     for (int m = 0; m < T::modes; ++m) {
         std::array<double, T::modes> column{};
         column[m] = 1;
@@ -27,6 +40,19 @@ Basis<D, N> makeBasis(auto const &evaluate) {
             b.synthesis[m][q] = values[q];
     }
     for (int i = 0; i < D; ++i) {
+        for (int side = 0; side < 2; ++side) {
+            auto const face = dg::toFace(i, 2 * side - 1);
+            for (int j = 0; j < T::surface; ++j) {
+                std::array<double, T::surface> column{};
+                column[j] = 1;
+                auto const modes = dgLift<double, D, N>(face, column);
+                for (int m = 0; m < T::modes; ++m)
+                    if (modes[m] != 0) {
+                        b.trace[i][m] = j;
+                        b.lift[i][side][m] = modes[m];
+                    }
+            }
+        }
         for (int q = 0; q < T::nodes; ++q) {
             std::array<double, T::nodes> column{};
             column[q] = 1;

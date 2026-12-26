@@ -23,6 +23,7 @@
 #include "box.hpp"
 #include "checkpoint.hpp"
 #include "container_arithmetic.hpp"
+#include "cuda_hydro_cache.hpp"
 #ifdef ASTROTIGER_CUDA
 #include "cuda_hydro.hpp"
 #include "cuda_radiation.hpp"
@@ -231,6 +232,10 @@ private:
     }
 
     Type cellWidth_;      // Physical width of one cell.
+    struct NoBatch {};
+    [[no_unique_address]] std::conditional_t<(interiorWidth > 0) && kModeCount == 3 &&
+        (dimensionCount == 2 || dimensionCount == 3) && !kPhysical && !kMHD && !kM1 && !kGray,
+        astro_cuda::hydro::Cache<dimensionCount, kSRHD>, NoBatch> cudaBatch_;
     Subgrid np1State_;    // Current stage or completed step.
     Subgrid nState_;      // Cell modes at the beginning of the step.
     // An active ADER cell keeps one polynomial through the face corrector.
@@ -617,6 +622,30 @@ public:
     Subgrid const& state() const {
         return np1State_;
     }
+#ifdef ASTROTIGER_CUDA
+    // Only for complete, uncoupled stationary-scattering steps. The caller
+    // supplies reduced-light-speed time intervals, as in Scattering::update.
+    bool tryCudaScattering(Type dt, Type chi, Type faceDepth, int steps = 1, Type lastDt = 0) {
+        if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
+            !kPhysical && (kDimensionCount == 2 || kDimensionCount == 3) &&
+            std::is_same_v<RungeKutta, ImexTransport<3>> &&
+            std::is_same_v<State<Type>, RadiationState<double, kDimensionCount>>) {
+            if (lastDt == 0) {
+                lastDt = dt;
+            }
+            if (steps > 0 && dt > 0 && std::isfinite(dt) && lastDt > 0 && lastDt <= dt &&
+                chi >= 0 && std::isfinite(chi) && faceDepth >= 0 && std::isfinite(faceDepth) &&
+                cellWidth_ > 0 && std::isfinite(cellWidth_) &&
+                interior.volume() <= std::numeric_limits<int>::max() &&
+                astro_cuda::enabled(interior.volume())) {
+                return astro_cuda::uniformScattering(astro_cuda::hydro::basis<kDimensionCount>(),
+                    np1State_, kInteriorWidth, int(interior.volume()), cellWidth_, dt, chi,
+                    faceDepth, steps, lastDt);
+            }
+        }
+        return false;
+    }
+#endif
     auto magneticNodes(int cell) const requires(kMHD) {
         auto const nodes = solutionNodes<Type>(cell);
         std::array<std::array<Type, kNodeVolume>, kDimensionCount> result;
@@ -668,14 +697,13 @@ public:
             useLimiter && !kPhysical && (!needMeans || kPredictorMeans) &&
             std::is_same_v<Source, std::nullptr_t> &&
             !kSRHD && astro_cuda::hydro::uniformSupported<kDimensionCount, State<Type>>) {
-            std::array const layout{amr::PatchBox<kDimensionCount>{0, interior}};
-            astro_cuda::hydro::Batch<kDimensionCount, false> batch(layout,
-                std::span<amr::Interface const>{}, 0, kInteriorWidth, {}, true,
-                [dt](int) { return dt; }, cellWidth_);
-            if (batch) {
+            if (interior.volume() <= std::numeric_limits<int>::max() &&
+                astro_cuda::enabled(interior.volume())) {
+                auto &batch = astro_cuda::hydro::uniformBatch<kDimensionCount, State<Type>>(
+                    cudaBatch_, kInteriorWidth, dt, cellWidth_);
                 std::span grids(this, 1);
                 batch.predict(grids, [](auto& grid) -> auto& { return grid.np1State_; },
-                    [](auto& grid) -> auto& { return grid.spaceTime_; });
+                    [](auto& grid) -> auto& { return grid.spaceTime_; }, {}, needMeans);
                 return;
             }
         }
@@ -777,8 +805,10 @@ public:
                 if constexpr (kShockControl) {
                     detectShocks(shocks, stage, false);
                 }
-                astro_cuda::hydro::uniform<kDimensionCount, State<Type>>(
-                    *this, stage, timeStepSize, cellWidth_, shocks);
+                auto &batch = astro_cuda::hydro::uniformBatch<kDimensionCount, State<Type>>(
+                    cudaBatch_, kInteriorWidth, timeStepSize, cellWidth_, &shocks);
+                std::span grids(this, 1);
+                batch.derivative(grids, [&](auto &) -> auto & { return stage; }, true);
                 return stage;
             }
         }
@@ -804,6 +834,11 @@ public:
     Subgrid& endStep(auto const&... finish) {
         combineStages(kRkStageCount, [](int j) { return kButcherTable.b(j); });
         (finish(np1State_), ...);
+        return finishStep<useLimiter>();
+    }
+private:
+    template <bool useLimiter>
+    Subgrid& finishStep() {
         if constexpr (useLimiter) {
             limit<kConserveMoments>(stageStates_.back());
         }
@@ -819,6 +854,7 @@ public:
         }
         return np1State_;
     }
+public:
     template <bool conserve = true>
     void applyLimiter() {
         if constexpr (kModeVolume > 1) {
@@ -903,6 +939,38 @@ public:
             int stage = 0;
             Type work = kZero;
             try {
+#ifdef ASTROTIGER_CUDA
+                if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
+                    !kPhysical && !kSource && std::is_same_v<Integrator, Rk3Stage3<double>> &&
+                    std::is_same_v<ShockControl, TransverseShocks<kDimensionCount>> &&
+                    astro_cuda::hydro::uniformSupported<kDimensionCount, State<Type>>) {
+                    if (interior.volume() <= std::numeric_limits<int>::max() &&
+                        astro_cuda::enabled(interior.volume())) {
+                        std::span grids(this, 1);
+                        auto &batch = astro_cuda::hydro::uniformBatch<kDimensionCount, State<Type>>(
+                            cudaBatch_, kInteriorWidth, dt, cellWidth_);
+                        prepareStage(0);
+                        batch.begin(grids);
+                        for (; stage < kRkStageCount; ++stage) {
+                            auto &scratch = stageStates_[stage];
+                            if constexpr (useLimiter)
+                                limit(scratch);
+                            else if constexpr (requires { np1State_.getTau(); })
+                                checkMeans(np1State_);
+                            enforceRealizability();
+                            if constexpr (kShockControl) {
+                                ShockControl shocks;
+                                detectShocks(shocks, scratch, false);
+                                batch.refresh(dt, &shocks);
+                            }
+                            batch.advanceStage(grids, [](auto &g) -> auto & { return g.np1State_; },
+                                stage);
+                        }
+                        finishStep<useLimiter>();
+                        return dt;
+                    }
+                }
+#endif
                 if constexpr (kAder) {
                     aderStep<useLimiter>(dt);
                 } else {

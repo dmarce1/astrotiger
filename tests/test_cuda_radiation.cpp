@@ -16,6 +16,7 @@
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
 #include "radiation_state.hpp"
+#include "scattering.hpp"
 
 namespace {
 
@@ -91,8 +92,13 @@ void compareOctant(int n) {
         hostStep(full, n, dt, chi);
     }
     auto *first = octant[cell(0, 0, 0)].data();
+    auto const before = astro_cuda::transfers();
     ASSERT_TRUE(astro_cuda::radiationTransport(rank<State>, {{h, h, h}, n % 2}, first, first,
         steps, dt, 1 / (1 + chi * dt), chi, astro_cuda::angularRule(rank<State>)));
+    auto const after = astro_cuda::transfers();
+    EXPECT_EQ(after.downloads - before.downloads, rank<State> == 1 ? 1u : 2u);
+    EXPECT_EQ(after.bytesToHost - before.bytesToHost, h * h * h * sizeof(State) +
+        (rank<State> == 1 ? 0 : sizeof(int)));
     for (int k = n / 2; k < n; ++k) {
         for (int j = n / 2; j < n; ++j) {
             for (int i = n / 2; i < n; ++i) {
@@ -163,6 +169,120 @@ TEST(CudaRadiation, M1ModalDerivativeThinAndThick) {
     }
     compareDg<2>();
     compareDg<3>();
+}
+
+void compareModes(auto const &actual, auto const &expected, double tolerance) {
+    double worst = 0;
+    for (std::size_t f = 0; f < actual.size(); ++f) {
+        for (std::size_t m = 0; m < actual[f].size(); ++m) {
+            for (std::size_t i = 0; i < actual[f][m].size(); ++i) {
+                double const diff = std::abs(actual[f][m][i] - expected[f][m][i]);
+                ASSERT_TRUE(std::isfinite(diff));
+                worst = std::max(worst, diff);
+            }
+        }
+    }
+    EXPECT_LE(worst, tolerance);
+}
+
+template <int D>
+void compareScattering() {
+    constexpr int width = 5, steps = 3;
+    constexpr int count = D == 2 ? width * width : width * width * width;
+    constexpr double dt = .03 / width, last = .625 * dt;
+    using Grid = HyperSubgrid<double, D, width, 3, ImexTransport<3>, RadiationState>;
+    Grid cpu, gpu;
+    problems::Scattering<3, D> solver;
+    for (double depth : {0., 1.5, 1.e4}) {
+        SCOPED_TRACE(depth);
+        auto const initialize = [depth](auto const &x) {
+            std::array<double, D + 1> u{};
+            u[D] = 1;
+            for (int d = 0; d < D; ++d) {
+                u[d] = .02 * std::sin(4 * x[d] + d) / (1 + depth);
+                u[D] += .01 * std::cos(5 * x[d] + 2 * d);
+            }
+            return RadiationState<double, D>(u);
+        };
+        cpu.initialize(initialize);
+        gpu.initialize(initialize);
+        double const chi = depth * width;
+        {
+            ScopedMode const select(Mode::cpu);
+            for (int k = 0; k < steps; ++k) {
+                solver.advance(cpu, k + 1 == steps ? last : dt, chi, depth, 1.);
+            }
+        }
+        auto const checkTransfers = [](auto before) {
+            auto const after = astro_cuda::transfers();
+            constexpr auto bytes = count * sizeof(astro_cuda::RadiationModes<D>);
+            EXPECT_EQ(after.uploads - before.uploads, 2u);
+            EXPECT_EQ(after.downloads - before.downloads, 2u);
+            EXPECT_EQ(after.bytesToDevice - before.bytesToDevice,
+                bytes + sizeof(astro_cuda::hydro::Basis<D>));
+            EXPECT_EQ(after.bytesToHost - before.bytesToHost, bytes + sizeof(int));
+        };
+        auto const completed = astro_cuda::radiationSteps();
+        ScopedMode const select(Mode::gpu);
+        auto before = astro_cuda::transfers();
+        ASSERT_TRUE(gpu.tryCudaScattering(dt, chi, depth, steps, last));
+        EXPECT_EQ(astro_cuda::radiationSteps(), completed + 4 * steps);
+        checkTransfers(before);
+        compareModes(gpu.state(), cpu.state(), 2.e-12);
+
+        // The ordinary driver should also use one upload of the current
+        // modes, even though its four stages still run separately.
+        {
+            ScopedMode const host(Mode::cpu);
+            solver.advance(cpu, 2 * dt, chi, depth, 2.);
+        }
+        before = astro_cuda::transfers();
+        solver.advance(gpu, 2 * dt, chi, depth, 2.);
+        EXPECT_EQ(astro_cuda::radiationSteps(), completed + 4 * (steps + 1));
+        checkTransfers(before);
+        compareModes(gpu.state(), cpu.state(), 2.e-12);
+    }
+}
+
+TEST(CudaRadiation, ResidentScatteringAcrossStagesAndSteps) {
+    if (!astro_cuda::available()) {
+        GTEST_SKIP() << "CUDA device unavailable";
+    }
+    compareScattering<2>();
+    compareScattering<3>();
+}
+
+TEST(CudaRadiation, ResidentScatteringPreservesInputForLimiterAndCflRetries) {
+    if (!astro_cuda::available()) {
+        GTEST_SKIP() << "CUDA device unavailable";
+    }
+    using Grid = HyperSubgrid<double, 2, 5, 3, ImexTransport<3>, RadiationState>;
+    Grid cpu, gpu;
+    ScopedMode const select(Mode::gpu);
+    auto const completed = astro_cuda::radiationSteps();
+    for (auto *grid : {&cpu, &gpu}) {
+        grid->initialize([](auto const &) { return RadiationState<double, 2>({0, 0, 1}); });
+        double const limit = grid->beginStep();
+        auto const start = grid->state();
+        EXPECT_FALSE(grid->tryCudaScattering(2 * limit, 0, 0));
+        compareModes(grid->state(), start, 0);
+        auto &u = grid->prepareStage(0);
+        // All Lobatto nodes are admissible, while the central Bernstein
+        // control violates the joint M1 flux bound.
+        u[0][3][0] = u[1][3][0] = .4;
+        u[2][3][0] = .05;
+    }
+    auto const saved = gpu.state();
+    EXPECT_FALSE(gpu.tryCudaScattering(.001, 0, 0, 2));
+    EXPECT_EQ(astro_cuda::radiationSteps(), completed);
+    compareModes(gpu.state(), saved, 0);
+    problems::Scattering<3, 2> solver;
+    {
+        ScopedMode const host(Mode::cpu);
+        solver.advance(cpu, .001, 0, 0, 1.);
+    }
+    solver.advance(gpu, .001, 0, 0, 1.);
+    compareModes(gpu.state(), cpu.state(), 2.e-12);
 }
 
 template <class State>

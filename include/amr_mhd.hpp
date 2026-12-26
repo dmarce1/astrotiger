@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <valarray>
@@ -203,6 +204,25 @@ private:
     void applyFlux(Interface const &face, Face const &flux, Register *reg, double weight,
         bool leftActive, bool rightActive, int span = 1);
     struct Workspace;
+    static void release(Workspace *workspace);
+    // Copies start with empty scratch. Keep the same layout in CPU-only
+    // callers and the separately compiled CUDA-enabled implementation.
+    struct Scratch {
+        struct Release {
+            void operator()(Workspace *workspace) const {
+                release(workspace);
+            }
+        };
+        std::unique_ptr<Workspace, Release> value;
+        Scratch() = default;
+        Scratch(Scratch &&) = default;
+        Scratch &operator=(Scratch &&) = default;
+        Scratch(Scratch const &) {}
+        Scratch &operator=(Scratch const &) {
+            value.reset();
+            return *this;
+        }
+    } scratch_;
     bool deviceTerms(Workspace &work, int first, int last, Position *speed);
     void prepareSubcycling();
     void derivatives(Workspace &work, int first, int last, double dt, int stage);

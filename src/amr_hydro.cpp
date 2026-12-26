@@ -216,6 +216,7 @@ void HydroImpl<I, D, Model>::restore(Layout const& layout, std::span<Fields> fie
 
 template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::install(Layout const& layout, Exchange&& plan, std::span<Fields> fields) {
+    cudaBatch_.batch.reset();
     rollback_.clear();
     corrections_.clear();
     lastCellUpdates_ = 0;
@@ -992,6 +993,14 @@ void HydroImpl<I, D, Model>::attempt(
     auto const batchRate = omega_.rotating() ? solverOmega(startScale.a) : omega_;
     // A synchronized step uses one schedule even when the mesh has many levels.
     auto const slot = [&](int level) { return local ? level : finest; };
+#ifdef ASTROTIGER_CUDA
+    // The host owns interlevel flux registers and provisional stages.
+    // Only a complete, synchronized, single-level mesh can retain all
+    // SSPRK increments on the GPU. ADER still returns mixed-face traces.
+    bool const reusable = !partition_ && !local && !isHelmholtz;
+    bool const combined = !kAder && reusable &&
+        std::ranges::all_of(layout_, [finest](auto const &p) { return p.level == finest; });
+#endif
     auto const stepSize = [&](int level) { return local ? dt / (1 << (level - coarsest)) : dt; };
     if (varying && !(stepSize(finest) > 0)) {
         throw std::runtime_error("AMR angular step underflow in supercomoving time");
@@ -1018,9 +1027,17 @@ void HydroImpl<I, D, Model>::attempt(
 #ifdef ASTROTIGER_CUDA
             // A batch consumes a whole mesh. Distributed peers only store
             // boundary strips for their remote patches.
-            std::optional<astro_cuda::hydro::Batch<D, false>> batch;
-            if (!partition_ && (!drift || Grid::kPredictorMeans)) {
-                batch.emplace(layout_, exchange_.interfaces, start, width_, batchRate, true,
+            using Batch = astro_cuda::hydro::Batch<D, false>;
+            std::optional<Batch> scratch;
+            Batch *batch = nullptr;
+            if (reusable && (!drift || Grid::kPredictorMeans)) {
+                auto const count = cells();
+                if (count <= std::numeric_limits<int>::max() && astro_cuda::enabled(count))
+                    batch = &astro_cuda::hydro::resident(cudaBatch_, layout_, exchange_.interfaces,
+                        width_, batchRate, true, dt, 0, static_cast<TransverseShocks<D> const *>(nullptr),
+                        exchange_.halos);
+            } else if (!partition_ && (!drift || Grid::kPredictorMeans)) {
+                batch = &scratch.emplace(layout_, exchange_.interfaces, start, width_, batchRate, true,
                     stepSize, 0, nullptr, exchange_.halos);
             }
 #endif
@@ -1028,7 +1045,7 @@ void HydroImpl<I, D, Model>::attempt(
 #ifdef ASTROTIGER_CUDA
                 if (batch && *batch) {
                     batch->predict(grids_, [](Grid &grid) -> Fields & { return grid.np1State_; },
-                        [](Grid &grid) -> auto & { return grid.spaceTime_; }, active);
+                        [](Grid &grid) -> auto & { return grid.spaceTime_; }, active, drift);
                     return;
                 }
 #endif
@@ -1082,13 +1099,21 @@ void HydroImpl<I, D, Model>::attempt(
             }
 #ifdef ASTROTIGER_CUDA
             static_assert(order == 3);
+            using Batch = astro_cuda::hydro::Batch<D, isSrhd>;
+            std::optional<Batch> scratch;
+            Batch *batch = nullptr;
             // Device pressure recovery supports SRHD only in two dimensions.
             constexpr bool supportsBatch = !isHelmholtz && (!isSrhd || D == 2);
-            std::optional<astro_cuda::hydro::Batch<D, isSrhd>> batch;
             if constexpr (supportsBatch) {
-                if (!partition_) {
-                    batch.emplace(layout_, exchange_.interfaces, start, width_, batchRate,
-                        !std::is_same_v<State, SRHDStateHLL<double, D>>, stepSize);
+                constexpr bool hllc = !std::is_same_v<State, SRHDStateHLL<double, D>>;
+                if (reusable) {
+                    auto const count = cells();
+                    if (count <= std::numeric_limits<int>::max() && astro_cuda::enabled(count))
+                        batch = &astro_cuda::hydro::resident(cudaBatch_, layout_,
+                            exchange_.interfaces, width_, batchRate, hllc, dt);
+                } else if (!partition_) {
+                    batch = &scratch.emplace(layout_, exchange_.interfaces, start, width_, batchRate,
+                        hllc, stepSize);
                 }
             }
 #endif
@@ -1120,7 +1145,10 @@ void HydroImpl<I, D, Model>::attempt(
                                 grids_[p].motion_.omega = rates[slot(region(p).level)];
                             }
                         }
-                        grids_[p].prepareStage(s);
+#ifdef ASTROTIGER_CUDA
+                        if (!(batch && combined && s != 0))
+#endif
+                            grids_[p].prepareStage(s);
                         if constexpr (hasTracer) {
                             if (drift) {
                                 moments_[p].drift(state(p), -RK::b(s) * stepSize(region(p).level) *
@@ -1131,11 +1159,22 @@ void HydroImpl<I, D, Model>::attempt(
                 });
                 exchangeTraces(start, !local ? Trace::state : s == 0 ? Trace::rkStart :
                         s == 1 ? Trace::rkFirst : Trace::rkSecond);
+#ifdef ASTROTIGER_CUDA
+                if (batch && combined && s == 0)
+                    batch->begin(grids_);
+#endif
                 checkedPhase([&] {
                     limit(s, stage, s != 0);
 #ifdef ASTROTIGER_CUDA
                     if (batch && *batch) {
                         if constexpr (supportsBatch) {
+                            if (combined) {
+                                for (auto &grid : grids_)
+                                    grid.enforceRealizability();
+                                batch->advanceStage(grids_,
+                                    [](Grid &grid) -> Fields & { return grid.np1State_; }, s, active);
+                                return;
+                            }
                             batch->derivative(grids_,
                                 [s](Grid &grid) -> Fields & { return grid.stageStates_[s]; },
                                 false, active, s);
@@ -1178,6 +1217,10 @@ void HydroImpl<I, D, Model>::attempt(
                 });
             }
             onOwners([&](size_t p) {
+#ifdef ASTROTIGER_CUDA
+                if (batch && combined)
+                    return;
+#endif
                 if (region(p).level >= finish) {
                     grids_[p].combineStages(RK::stageCount(), RK::b);
                 }

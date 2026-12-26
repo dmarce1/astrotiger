@@ -268,6 +268,50 @@ __global__ void sumSquares(Grid g, std::size_t count, double *partial) {
         partial[blockIdx.x] = sums[0];
 }
 
+// A James screen reads the first one or two interior layers of every
+// face. On upload include the entire exterior shell, assigning edges and
+// corners to the first incident axis so Hermite interpolation retains them.
+struct Plane {
+    std::size_t offset, start, row, step;
+    int rows, cols;
+
+    __host__ __device__ Plane(int n, int halo, int plane, bool exterior) {
+        int const face = plane / halo;
+        int const depth = exterior ? -(plane % halo) : 1 + plane % halo;
+        int const normal = face % 2 ? n + halo - depth : halo - 1 + depth;
+        int const pad = exterior ? 0 : halo;
+        std::size_t const pitch = n + 2 * halo;
+        std::size_t const length = exterior ? pitch : n;
+        rows = face < 2 ? int(length) : n;
+        cols = face < 4 ? int(length) : n;
+        row = face < 2 ? pitch : pitch * pitch;
+        step = face < 4 ? 1 : pitch;
+        if (face < 2) {
+            start = (normal * pitch + pad) * pitch + pad;
+            offset = plane * length * length;
+        } else if (face < 4) {
+            start = (halo * pitch + normal) * pitch + pad;
+            offset = 2 * halo * length * length + (plane - 2 * halo) * length * n;
+        } else {
+            start = (halo * pitch + halo) * pitch + normal;
+            offset = 2 * halo * length * (length + n) + std::size_t(plane - 4 * halo) * n * n;
+        }
+    }
+};
+
+template <bool upload>
+__global__ void exchangePlanes(Grid fine, double *packed) {
+    Plane const plane(fine.n, fine.halo, blockIdx.y, upload);
+    auto const t = threadIndex();
+    if (t >= std::size_t(plane.rows) * plane.cols)
+        return;
+    auto const p = plane.start + (t / plane.cols) * plane.row + (t % plane.cols) * plane.step;
+    if constexpr (upload)
+        fine.phi[p] = packed[plane.offset + t];
+    else
+        packed[plane.offset + t] = fine.phi[p];
+}
+
 }    // namespace
 
 struct Gravity::Impl {
@@ -275,11 +319,13 @@ struct Gravity::Impl {
     unsigned groups;
     Buffer<double> phi, rhs, coarse, partial;
     std::vector<Grid> levels;
+    std::vector<double> packed;
+    bool grounded = false;
 
     Impl(int n, int stencil, bool periodic)
       : order(stencil)
       , groups(std::min(blocks(cube(n)), 1024u))
-      , phi(cube(n + order))
+      , phi(cube(periodic ? n : n + order))
       , rhs(cube(n))
       , partial(groups) {
         std::size_t cells = 0;
@@ -289,8 +335,11 @@ struct Gravity::Impl {
             ++shift;
         }
         levels.push_back({n, shift, order / 2, periodic, 0., phi.data(), rhs.data()});
+        // The coarse hierarchy is idle during boundary exchange. Reserve
+        // enough space upfront so the level pointers never become stale.
+        auto const shell = periodic ? 0 : cube(n + order) - cube(n);
+        coarse.reserve(std::max(2 * cells, shell));
         if (cells) {
-            coarse.reserve(2 * cells);
             auto *p = coarse.data();
             for (int m = n / 2; m >= 2; m /= 2) {
                 levels.push_back({m, --shift, 0, periodic, double(m - n) / (m + n), p, p + cube(m)});
@@ -299,9 +348,42 @@ struct Gravity::Impl {
         }
     }
 
+    template <bool upload>
+    void exchange(double *potential) {
+        auto const fine = levels.front();
+        int const n = fine.n, planes = 6 * fine.halo;
+        std::size_t const side = upload ? n + order : n;
+        std::size_t const count = upload ? cube(n + order) - cube(n) : planes * side * side;
+        if (packed.empty())
+            packed.resize(cube(n + order) - cube(n));
+        dim3 const grid(blocks(side * side), planes);
+        if constexpr (!upload) {
+            exchangePlanes<false><<<grid, threads>>>(fine, coarse.data());
+            check(cudaGetLastError(), "gravity screening faces");
+            coarse.download(packed.data(), count);
+        }
+        for (int t = 0; t < planes; ++t) {
+            Plane const plane(n, fine.halo, t, upload);
+            for (int i = 0; i < plane.rows; ++i) {
+                auto * const a = potential + plane.start + i * plane.row;
+                auto * const b = packed.data() + plane.offset + std::size_t(i) * plane.cols;
+                for (int j = 0; j < plane.cols; ++j) {
+                    if constexpr (upload)
+                        b[j] = a[j * plane.step];
+                    else
+                        a[j * plane.step] = b[j];
+                }
+            }
+        }
+        if constexpr (upload) {
+            coarse.upload(packed.data(), count);
+            exchangePlanes<true><<<grid, threads>>>(fine, coarse.data());
+            check(cudaGetLastError(), "gravity boundary ghosts");
+        }
+    }
+
     template <int stencil>
-    std::pair<int, double> run(double *potential, double sourceNorm, double tolerance, int limit,
-        bool symmetric) {
+    std::pair<int, double> run(double sourceNorm, double tolerance, int limit, bool symmetric) {
         auto const fine = levels.front();
         for (int pass = 1; pass <= limit; ++pass) {
             cycle<stencil>(levels.data(), symmetric);
@@ -315,7 +397,6 @@ struct Gravity::Impl {
             partial.download(&norm2, 1);
             double const norm = std::sqrt(norm2);
             if (norm <= tolerance * sourceNorm) {
-                phi.download(potential, cube(fine.n + order));
                 return {pass, norm / sourceNorm};
             }
             if (!std::isfinite(norm))
@@ -332,19 +413,43 @@ Gravity::~Gravity() = default;
 
 std::pair<int, double> Gravity::solve(double *phi, double const *rhs, double sourceNorm,
     double tolerance, int maxCycles, int symmetricCycles) {
+    return solvePass(Pass::supplied, phi, rhs, sourceNorm, tolerance, maxCycles, symmetricCycles);
+}
+
+std::pair<int, double> Gravity::solvePass(Pass pass, double *phi, double const *rhs,
+    double sourceNorm, double tolerance, int maxCycles, int symmetricCycles) {
     auto &g = *impl_;
-    auto const fine = g.levels.front();
-    auto const size = cube(fine.n + g.order);
-    g.rhs.upload(rhs, cube(fine.n));
-    if (fine.periodic) {
-        check(cudaMemset(g.phi.data(), 0, sizeof(double) * size), "gravity initial potential");
-    } else {
-        // Preserve both the exterior potential and the warm start for James.
-        g.phi.upload(phi, size);
+    auto &fine = g.levels.front();
+    if (pass != Pass::supplied && fine.periodic != (pass == Pass::compactPeriodic))
+        throw std::invalid_argument("Gravity pass does not match the boundary");
+    if (pass == Pass::screened && !g.grounded)
+        throw std::logic_error("James feedback requires a grounded gravity solve");
+    g.grounded = false;
+    // The legacy padded entry point can use a larger periodic allocation.
+    fine.halo = pass == Pass::compactPeriodic ? 0 : g.order / 2;
+    auto const size = cube(fine.n + 2 * fine.halo);
+    g.phi.reserve(size);
+    fine.phi = g.phi.data();
+    if (pass != Pass::screened) {
+        g.rhs.upload(rhs, cube(fine.n));
+        if (pass == Pass::supplied && !fine.periodic)
+            g.phi.upload(phi, size);
+        else
+            check(cudaMemset(g.phi.data(), 0, sizeof(double) * size), "gravity initial potential");
     }
+    if (pass == Pass::exterior || pass == Pass::screened)
+        g.exchange<true>(phi);
+
     int const limit = symmetricCycles ? symmetricCycles : maxCycles;
-    return g.order == 4 ? g.run<4>(phi, sourceNorm, tolerance, limit, symmetricCycles != 0)
-                        : g.run<2>(phi, sourceNorm, tolerance, limit, symmetricCycles != 0);
+    auto const result = g.order == 4 ? g.run<4>(sourceNorm, tolerance, limit, symmetricCycles != 0)
+                                     : g.run<2>(sourceNorm, tolerance, limit, symmetricCycles != 0);
+    if (pass == Pass::grounded) {
+        g.exchange<false>(phi);
+        g.grounded = true;
+    } else {
+        g.phi.download(phi, size);
+    }
+    return result;
 }
 
 }    // namespace astro_cuda
