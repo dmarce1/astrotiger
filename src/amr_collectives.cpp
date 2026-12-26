@@ -15,6 +15,7 @@
 #include <hpx/serialization/vector.hpp>
 
 #include "amr_collectives.hpp"
+#include "amr_profile.hpp"
 
 namespace amr::distributed {
 
@@ -82,6 +83,7 @@ std::vector<std::vector<double>> exchange(std::vector<std::vector<double>> &&out
         return std::move(outgoing);
     }
     std::size_t const me = rank();
+    profile::Measure measure{profile::buffers};
     auto &seq = collectives().buffers;
     // Self traffic must never pass through the communicator's root.
     std::vector<double> local;
@@ -96,6 +98,7 @@ std::array<double, 4> maximum(std::array<double, 4> local) {
     if (sites() == 1) {
         return local;
     }
+    profile::Measure measure{profile::limits};
     auto &seq = collectives().limits;
     return c::all_reduce(seq.comm, std::move(local), ComponentMaximum{}, c::this_site_arg{rank()},
         c::generation_arg{++seq.generation}).get();
