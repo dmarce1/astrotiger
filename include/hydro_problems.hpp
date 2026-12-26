@@ -88,14 +88,28 @@ struct NohLimiter {
         std::array const points{controls(0), controls(1), controls(2), controls(3)};
         V const center = mean.energyResidual(1.0 / mean.getDensity());
         V minimum = center;
-        for (std::size_t q = 0; q < points.front().size(); ++q) {
+        auto const control = [&](std::size_t q) {
             Gas u;
             for (std::size_t f = 0; f < points.size(); ++f) {
                 u[f] = mean[f] + theta * (points[f][q] - mean[f]);
             }
-            V const thermal = u.energyResidual(1.0 / u.getDensity());
-            minimum = min(minimum, thermal);
-            if (momentRoom) {
+            return u;
+        };
+        for (std::size_t q = 0; q < points.front().size(); ++q) {
+            auto const u = control(q);
+            minimum = min(minimum, u.energyResidual(1.0 / u.getDensity()));
+        }
+        // If the mean itself needs the tracer, retain it without any slopes.
+        V safe = center;
+        where(center <= 0, safe) = V(1.0);
+        theta *= Gas::positiveTheta(safe, minimum);
+        where(center <= 0, theta) = V(0.0);
+        if (momentRoom) {
+            // Use the final pressure-limited controls. Before scaling even
+            // a resolved cold flow can have no admissible controls at all.
+            for (std::size_t q = 0; q < points.front().size(); ++q) {
+                auto const u = control(q);
+                V const thermal = u.energyResidual(1.0 / u.getDensity());
                 // In units of mean density and energy the projection can
                 // change r,e by at most w, and |m| by less than 3w. With
                 // |m| <= sqrt(2re), w <= min(r,e), the determinant
@@ -104,13 +118,6 @@ struct NohLimiter {
                     (u.getDensity() * mean.getEnergy() + u.getEnergy() * mean.getDensity()));
                 *momentRoom = min(*momentRoom, bound);
             }
-        }
-        // If the mean itself needs the tracer, retain it without any slopes.
-        V safe = center;
-        where(center <= 0, safe) = V(1.0);
-        theta *= Gas::positiveTheta(safe, minimum);
-        where(center <= 0, theta) = V(0.0);
-        if (momentRoom) {
             where(center <= 0, *momentRoom) = V(0.0);
         }
         return theta;
