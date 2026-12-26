@@ -135,7 +135,7 @@ private:
         Potentials rollbackA;
         std::vector<double> temporary;
     } local_;
-    int first_, last_, lastFineSteps_ = 0;
+    int first_ = 0, last_ = 0, lastFineSteps_ = 0;
     size_t lastCellUpdates_ = 0;
     int width_, levels_;
     LayoutMode mode_;
@@ -170,6 +170,7 @@ private:
     }
     void configure(Layout const &layout);
     void buildEdges();
+    double normalJump(double relativeTolerance) const;
     enum class TraceAction { potential, electric, verify };
     void synchronize(
         Potentials &values, TraceAction action, int level = -1, bool mixedOnly = false) const;

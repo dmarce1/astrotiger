@@ -74,7 +74,11 @@ namespace {
             end = a * std::exp(rate * elapsed);
             dt = rate == 0 ? a * elapsed : a * (std::expm1(rate * elapsed) / rate);
         } else if (clock == Clock::supercomoving) {
-            end = a / std::fma(-rate * a, elapsed, 1.);
+            double const denominator = std::fma(-rate * a, elapsed, 1.);
+            if (!(denominator > 0)) {
+                throw std::domain_error("Supercomoving interval reaches the expansion horizon");
+            }
+            end = a / denominator;
             dt = a * end * elapsed;
         } else {
             end = std::fma(rate, dt, a);
