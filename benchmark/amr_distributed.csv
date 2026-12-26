@@ -1,0 +1,5 @@
+integrator,batch_cycles,localities,halo_bytes,halo_buffers,transfer_bytes,transfer_buffers,fine_steps,cell_updates,cycles,mass,energy
+rk,1,2,4999680,196,4328226,14,14,32256,7,0.5625,0.825
+rk,0,2,4999680,196,1854954,6,14,32256,7,0.5625,0.825
+ader,1,2,1720320,56,4328226,14,14,32256,7,0.5625,0.825000000000003
+ader,0,2,1720320,56,1854954,6,14,32256,7,0.5625,0.825000000000003

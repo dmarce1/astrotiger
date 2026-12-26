@@ -31,7 +31,50 @@ and Helmholtz adapters here use the existing Runge–Kutta solver.
 
 ## MrCharlie CPU benchmark
 
-Measured on local commit `e582e687cddeecf8ee07d82747b153ef43c9683d`
+### Integrated run
+
+Commit `abb818d746d283be48f3d2a01404f2c6216a151d` is the solver tree merged
+in `89e25c7`. It includes the shared callback, distributed implementation,
+SIMD and cosmology changes. The comparison uses one locality throughout.
+See the [distributed checks and traffic counts](amr_distributed.md#mrcharlie-measurements)
+for the separate MPI runs.
+
+The two time columns show **median serial → four-worker time in ms** for
+one complete run. The gain columns divide the two medians before rounding.
+All [152 measured runs](hpx_patches_integrated.csv) passed the numerical checks.
+CPU settings, warmup and paired run order follow the protocol below.
+The 2D cases used six cycles and five measured pairs. The 12³ and 20³
+cases used four and two cycles respectively, with three pairs each.
+
+| Problem | Layout | Final patches | Stepping | RK ms | RK gain | ADER ms | ADER gain |
+| --- | --- | ---: | --- | ---: | ---: | ---: | ---: |
+| 64² Sod | clustered | 5 | sync | 249.2 → 115.6 | 2.16× | 250.1 → 118.8 | 2.10× |
+| 64² Sod | clustered | 5 | subcycled | 448.3 → 208.3 | 2.15× | 442.7 → 202.5 | 2.19× |
+| 64² Sod | octree | 448 | sync | 299.2 → 107.2 | 2.79× | 375.0 → 116.2 | 3.23× |
+| 64² Sod | octree | 448 | subcycled | 470.3 → 175.0 | 2.69× | 585.7 → 167.3 | 3.50× |
+| 12³ Sedov | clustered | 1 | sync | 1057.3 → 1061.7 | 1.00× | 1272.9 → 1272.0 | 1.00× |
+| 12³ Sedov | clustered | 1 | subcycled | 1049.6 → 1057.5 | 0.99× | 1259.1 → 1260.0 | 1.00× |
+| 12³ Sedov | octree | 76 | sync | 259.6 → 92.7 | 2.80× | 444.0 → 130.4 | 3.41× |
+| 12³ Sedov | octree | 76 | subcycled | 319.3 → 116.3 | 2.75× | 550.9 → 155.5 | 3.54× |
+| 20³ Sedov | clustered | 7 | sync | 855.5 → 590.9 | 1.45× | 1072.7 → 741.4 | 1.45× |
+| 20³ Sedov | clustered | 7 | subcycled | 1456.3 → 1128.4 | 1.29× | 1714.7 → 1327.1 | 1.29× |
+
+The four-worker gain ranged from 1.29× to 3.54× for multi-patch meshes.
+The 12³ clustered case is a serial control because the entire domain
+refined into one patch. Its measured change was under 1%. In that geometry
+both requested stepping modes have only one occupied level.
+
+The integrated run used the global benchmark lock and CPU locks from
+12:53:15 to 12:55:08 CST on December 26, 2026. Ten thread-affinity samples
+confirmed worker placement on CPUs 18, 19, 20 and 21. One-second samples
+found no competing solver or compiler from the monitored set. The busiest
+reserved sibling recorded five non-idle ticks in the 13.13 s 2D clustered
+group. The executable SHA-256 was
+`985d0d3545431a079affa38cb6252ba5312a33cbd22e901863be60846d8b5746`.
+
+### Initial run and common protocol
+
+The initial comparison was measured on local commit `e582e687cddeecf8ee07d82747b153ef43c9683d`
 before the distributed and concurrent branch changes. The CPU was an
 Intel Xeon Gold 5118. The build used GCC 13, Release `-O3 -march=native`,
 HPX, Helmholtz enabled, MMS disabled and APEX disabled. Four HPX workers

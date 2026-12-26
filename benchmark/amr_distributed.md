@@ -99,3 +99,53 @@ Ownership is fixed within an interval. Worker patch phases run on the CPU.
 This path excludes rotation, cosmological expansion,
 self-gravity, Helmholtz EOS, SRHD, MHD and radiation. It assumes a fixed
 set of connected HPX localities throughout the run.
+
+## MrCharlie measurements
+
+[Raw counts](amr_distributed.csv) and the [checkpoint matrix](hpx_checkpoints.csv)
+come from commit `abb818d746d283be48f3d2a01404f2c6216a151d` with GCC 13.3,
+Release, HPX MPI and Open MPI 4.1.6. Each locality ran in its own process
+on the same host. The measurements exercise serialization, work ownership
+and exchange. They do not measure inter-node bandwidth or scaling.
+
+The payload comparison uses two ranks with two workers each on cores
+18–19 and 20–21. The 32² octree Sod case used 160 blocks, one refinement,
+seven coarse cycles, 14 fine ticks and 32,256 cell updates. Regridding
+was checked after every third cycle. Both runs finished at 0.013 with
+mass 0.5625 and energy 0.825 to the printed precision of the RK run.
+
+| Integrator | Gather policy | Halo bytes | Halo buffers | Transfer bytes | Transfer buffers |
+| --- | --- | ---: | ---: | ---: | ---: |
+| RK | Every cycle | 4,999,680 | 196 | 4,328,226 | 14 |
+| RK | At events | 4,999,680 | 196 | 1,854,954 | 6 |
+| ADER | Every cycle | 1,720,320 | 56 | 4,328,226 | 14 |
+| ADER | At events | 1,720,320 | 56 | 1,854,954 | 6 |
+
+Waiting for regrid and final events removed four gather/redistribution
+round trips. Logical transfers fell by 57% in both bytes and buffers.
+Including halos, total payload fell by 26.5% for RK and 40.9% for ADER.
+This reduction depends on the output, checkpoint and regrid intervals.
+
+```sh
+for method in rk ader
+do
+    for batch in 1 0
+    do
+        mpiexec -n 2 --map-by slot:PE=2 ./build/astrotiger \
+          --hpx:localities=2 --hpx:threads=2 --hpx:use-process-mask \
+          --hpx:ini=hpx.parcel.mpi.enable=1 --amr.distributed=true \
+          --amr.parallel=true --run.problem=sod --grid.cellsPerAxis=32 \
+          --amr.levels=1 --amr.layout=octree --amr.subcycle=true \
+          --run.finalTime=0.013 --output.enabled=false --amr.regridInterval=3 \
+          --amr.batchCycles="$batch" --hydro.integrator="$method"
+    done
+done
+```
+
+The same binary passed all 211 focused CTests. With output enabled, all
+35 four-worker cases, ten two-locality cases and four three-locality cases
+matched the serial checkpoint data and attributes bit for bit. The three-rank
+checks used two workers per rank, a gather after every cycle and two tests
+each in 2D and 3D. The two-rank matrix used automatic event batching. The
+seven-cycle RK and ADER cases checked the state at cycles four and seven,
+so the matrix records 55 checkpoints across the 49 cases.
