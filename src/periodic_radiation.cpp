@@ -738,7 +738,8 @@ Result evolveRadiation(Radiation<State, D>& mesh, RadiationInterval const& inter
         if (!(result.time + dt > result.time)) {
             throw std::runtime_error("Adaptive radiation step stalled");
         }
-        result.time += dt;
+        // Adding the rounded remainder can miss the exact end by one ulp.
+        result.time = dt == interval.end - result.time ? interval.end : result.time + dt;
         ++result.cycles;
         result.fineSteps += mesh.lastFineSteps();
         result.updates += mesh.lastCellUpdates();

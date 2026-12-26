@@ -66,6 +66,17 @@ void split(auto &mesh) {
     mesh.reset({{0, {{0, 0, 0}, {2, 4, 4}}}, {1, {{4, 0, 0}, {8, 8, 8}}}});
 }
 
+TEST(AmrGravity, ForceLookupCannotCrossPatchBoundaries) {
+    amr::Hydro3D mesh(4, 1);
+    split(mesh);
+    mesh.initialize([](auto x) { return stationary(x[0] < .5 ? 2. : 1.); });
+    amr::PeriodicGravity gravity(mesh, 1., 1.);
+    size_t const n = mesh.region(0).box.volume();
+    EXPECT_NO_THROW(gravity.acceleration(0, n - 1));
+    EXPECT_THROW(gravity.acceleration(0, n), std::out_of_range);
+    EXPECT_THROW(gravity.acceleration(mesh.size(), 0), std::out_of_range);
+}
+
 template <typename Mesh>
 void checkGravity(TimeStepping stepping) {
     Mesh mesh(4, 1);
