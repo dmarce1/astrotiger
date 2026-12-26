@@ -71,25 +71,27 @@ struct Block {
         }
     }
 
-    // Temporary planes are independent of the number of species. Reuse
-    // the outgoing mass budget as a snapshot of one donor fraction.
+    // The flux planes also serve gravitational work. Only a mixture
+    // needs the two trailing planes for its donor fractions.
     double* inverse() {
-        return storage.data();
+        return storage.data() + (storage.size() - 2 * cells);
     }
     double* fraction() {
-        return storage.data() + cells;
+        return inverse() + cells;
     }
     double* flux(int dim) {
-        return storage.data() + (dim + 2) * cells;
+        return storage.data() + dim * cells;
     }
 
     // Physical lower faces need only one extra strip per direction.
-    void begin(int dimensions, size_t surface = 0) {
-        if (count > 1) {
+    void begin(int dimensions, size_t surface = 0, size_t massCells = 0) {
+        if (count > 1 || massCells) {
+            if (massCells)
+                cells = massCells;
             if (cells > storage.max_size() / (2 * dimensions + 2)) {
-                throw std::length_error("Invalid species flux size");
+                throw std::length_error("Invalid hydro mass flux size");
             }
-            storage.assign((dimensions + 2) * cells + dimensions * surface, 0.);
+            storage.assign((dimensions + (count > 1 ? 2 : 0)) * cells + dimensions * surface, 0.);
         }
     }
 
@@ -136,7 +138,7 @@ struct Block {
 // Split each integrated face mass according to the upwind mixture. Both
 // cells receive exactly the same species mass, with different volumes
 // on coarse/fine interfaces. No independent clipping or cell renormalization.
-inline void advect(int count, auto const& blocks, auto const& faces) {
+inline void advect(int count, auto const& blocks, auto const& faces, bool retainFluxes = false) {
     if (count == 0)
         return;
     if (count == 1) {
@@ -194,8 +196,9 @@ inline void advect(int count, auto const& blocks, auto const& faces) {
         }
         remaining -= step;
     }
-    blocks([](Block& b, auto const& rho) {
-        b.storage.clear();
+    blocks([retainFluxes](Block& b, auto const& rho) {
+        if (!retainFluxes)
+            b.storage.clear();
         // The gas and species sums have different accumulation orders.
         // Assign only their rounding residual to the most abundant species
         // to keep trace abundances intact even after many timesteps.
