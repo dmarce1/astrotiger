@@ -509,6 +509,41 @@ TEST(MixedFrame, ThermalRootBoundsSurviveExtremeRatios) {
     EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
 }
 
+TEST(MixedFrame, DustShellHeatWhenRadiationMomentsAlternateByOneUlp) {
+    // Two atmospheric cells in the dusty shell. In code units c = 1.
+    // At convergence H (M2) or Q (M3) can still alternate by one ulp.
+    constexpr double ratio = 174.29794069767442;
+    constexpr double mu = 2.3479040134047948;
+    constexpr double gamma = 1 + 2. / 3;
+    auto const check = [&](auto solve, auto u, Gas gas, double rho, double kappa,
+                           double dt, double tau, double specificHeat, double tolerance) {
+        double const total = gas[3] + ratio * u[0];
+        double const momentum = gas[0] + ratio * u[1];
+        solve(u, gas, rho, mu, Opacities{kappa, kappa, 0}, gamma, dt, &tau, ratio, true);
+        EXPECT_NEAR(gas[3] + ratio * u[0], total, 3e-15 * total);
+        EXPECT_NEAR(gas[0] + ratio * u[1], momentum, 3e-15 * momentum);
+        // The M3 sample is kinetic-energy dominated and uses its tracer.
+        double const internal = radiationThermalEnergy(
+            gas[3], radiationGasKinetic(gas, rho), &tau, gamma);
+        EXPECT_GT(internal, 0.);
+        EXPECT_NEAR(internal / rho, specificHeat, tolerance * specificHeat);
+        EXPECT_NEAR(std::pow(tau, gamma), internal, 1e-11 * internal);
+    };
+    check(radiation::solveImplicitM2,
+        M2{8.0516356821298459e-58, 6.8151870566780534e-58, 0, 0, 5.8635773230356878e-58,
+            0, 0, 1.094029179547079e-58, 0},
+        {2.6328973583614668e-59, 0, 0, 8.6465320853800507e-65}, 4.4684413915582976e-54,
+        1.2037409286483875e-24, 2.5211011090800686e18, 9.3230777212279413e-40,
+        1.99116821625236e-12, 1e-5);
+    check(radiation::solveImplicitM3,
+        radiation::M3{3.0782207217572722e-57, 6.3676477992445582e-58, 0, 0,
+            1.3486597433717777e-57, 0, 0, 8.6478048919274723e-58, 0, 5.8412521774081189e-58,
+            0, 0, 2.631978109182196e-59, 0, 0, 0},
+        {1.2378882163590773e-53, 0, 0, 5.92897802739829e-58}, 1.2934801409191751e-49,
+        3.4844699741609702e-20, 5.0422022181601372e18, 5.4181670243011371e-37,
+        2.78425263523714e-12, 1e-8);
+}
+
 TEST(M2Transport, OpposingBeamsCrossAtReducedLightSpeed) {
     // CFL=1 on x. The packets coincide after one step and separate on the next.
     std::array<M2, 5> a{}, b{};
