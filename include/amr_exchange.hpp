@@ -13,6 +13,8 @@
 
 namespace amr {
 
+enum class TimeStepping { synchronized, subcycle };
+
 struct Cell {
     int patch;
     int index;

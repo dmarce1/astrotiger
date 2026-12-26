@@ -463,15 +463,16 @@ one-dimensional mesh.
 
 The periodic Alfvén wave and Orszag–Tang vortex support patch AMR. For
 the 2D cases, select a positive level limit or the octree layout. The
-3D wave always uses the patch solver. All levels take the same RK step.
+3D wave always uses the patch solver. Levels share a Runge–Kutta step by
+default. Add `--amr.subcycle=true` to take two fine steps per parent step.
 Brio–Wu remains one-dimensional. MHD requires a stationary mesh and
-rejects ADER and level subcycling.
+Runge–Kutta integration.
 
 ```sh
 ./build/astrotiger --run.problem=alfven_wave --grid.cellsPerAxis=16 \
   --amr.levels=1 --amr.regridInterval=4 --output.enabled=false
 ./build/astrotiger --run.problem=alfven_wave_3d --grid.cellsPerAxis=8 \
-  --amr.levels=1 --run.finalTime=0.02 --output.enabled=false
+  --amr.levels=1 --amr.subcycle=true --run.finalTime=0.02 --output.enabled=false
 ```
 
 The wave has constant density and energy. To exercise moving interfaces
@@ -736,6 +737,13 @@ The driver counts their intervals in cycles. For a two-level refinement,
 use `--amr.regridInterval=1` to check tags every four fine steps while all
 three levels are active. The reported `steps` includes the checkpoint cycle.
 `fine_steps` and `cell_updates` count accepted work since this invocation.
+
+For [patch MHD](benchmark/mhd.md#time-subcycling), the fine stages advance
+the shared magnetic potential on each coarse–fine face and edge. Both
+levels use the fine time integral of the fluid flux. With two occupied
+levels, compare against synchronized stepping using half the regrid
+interval in the subcycled run, or freeze both layouts with
+`--amr.regridInterval=0`. CT and GLM support both stepping modes.
 
 For SSPRK(3,3), [Hoang et al., Eq. (3.3)](https://arxiv.org/pdf/1905.09705#page=8)
 predict the coarse state for each fine stage from the first two coarse

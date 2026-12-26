@@ -323,7 +323,7 @@ The [patch solver](../src/amr_mhd.cpp) operates on the same periodic,
 2:1 balanced leaf layout and exchange plan as the hydro solver. Each
 internal face or coarse–fine subface has one HLLD or HLL flux. The coarse
 DG lift accumulates the mass-adjoint projections of the fine fluxes,
-including the subface Jacobians. All levels use one time step. The CFL
+including the subface Jacobians. By default all levels use one step. The CFL
 estimate uses the smallest active cell and the maximum characteristic
 speed in each direction. Smooth waves use degree two and SSPRK(3,3).
 The degree-one vortex uses SSPRK(2,2), minmod slopes and a bilinear
@@ -427,3 +427,80 @@ The 2D CT run retains density error even when both magnetic constraints
 hold to roundoff. These runs use each method's CFL step and do not
 isolate individual contributions to that error. The 3D run uses a
 coarser base and a different refined volume fraction.
+
+### Time subcycling
+
+Set `--amr.subcycle=true` to use a 2:1 time ratio per occupied level.
+The driver scales the fine CFL limit by the refinement ratio between
+the coarsest and finest active patches and clips the cycle to the time
+remaining. A single occupied level still takes one step. A rejected
+stage restores the entire synchronized state, including patches that
+finished an earlier substep. Regridding and checkpointing occur only at
+these common endpoints. Restart can switch the time stepping mode.
+
+The coarse and fine steps share the first derivative when they start
+together. The fine Runge–Kutta stages use a predictor from the coarse
+increments as in [Hoang et al., Eq. (3.3)](https://arxiv.org/abs/1905.09705).
+The SSPRK(3,3) predictor matches each stage through its quadratic term.
+SSPRK(2,2) uses the first derivative. Each mixed subface accumulates the
+fine flux integral minus the provisional coarse integral using the RK
+weights. The coarse DG lift applies the difference before final limiting,
+including $B_z$ in 2D CT and all evolved GLM fields.
+
+[Miniati and Martin](https://arxiv.org/abs/1103.1878) use a reflux-curl
+correction for magnetic fluxes. Here the corresponding correction acts
+directly on the shared potential. At each fine stage, the coarse face
+moments and incident edge moments use the fine RK update. Coarse cells
+that meet a fine patch only at an edge also contribute to its electric
+field. The subface traces come from this common potential, and the final
+fine values replace the provisional coarse trace. Taking the curl then
+preserves both cell divergence and continuity of the normal field.
+The limited vortex refreshes the child traces again after the parent
+limiter changes its face moments.
+
+For matched full-period HLLD/CT runs, freeze the spatial layout first.
+For the moving 2D comparison, count tag checks in fine steps. The
+synchronized run checks every four cycles and the subcycled run every
+two. Both start with the same base projection.
+
+~~~sh
+for local in false true; do
+  interval=4
+  if [ "$local" = true ]; then interval=2; fi
+  for regrid in 0 "$interval"; do
+    APEX_DISABLE=1 ./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+      --run.problem=alfven_wave --grid.cellsPerAxis=16 --amr.levels=1 \
+      --amr.subcycle="$local" --amr.regridInterval="$regrid" --output.enabled=false
+  done
+  APEX_DISABLE=1 ./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+    --run.problem=alfven_wave_3d --grid.cellsPerAxis=8 --amr.levels=1 \
+    --amr.subcycle="$local" --amr.regridInterval=0 --output.enabled=false
+done
+~~~
+
+| Base layout | Stepping | Cycles | Fine steps | Cell updates | Wave L1 | Density L1 | Max div B | Max normal jump |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 16² fixed | Synchronized | 256 | 256 | 212,992 | 9.0134e-6 | 9.0806e-5 | 5.55e-17 | 1.11e-15 |
+| 16² fixed | Subcycled | 128 | 256 | 204,800 | 9.3138e-6 | 9.1073e-5 | 5.55e-17 | 8.88e-16 |
+| 16² moving | Synchronized | 256 | 256 | 212,992 | 1.8359e-5 | 1.7937e-4 | 5.55e-17 | 6.66e-16 |
+| 16² moving | Subcycled | 128 | 256 | 204,800 | 1.8480e-5 | 1.7941e-4 | 5.55e-17 | 7.77e-16 |
+| 8³ fixed | Synchronized | 171 | 171 | 432,288 | 5.7843e-4 | 1.2303e-3 | 8.88e-16 | 6.66e-16 |
+| 8³ fixed | Subcycled | 86 | 172 | 415,552 | 5.8032e-4 | 1.2310e-3 | 7.77e-16 | 6.66e-16 |
+
+These clustered grids have 64 mixed subfaces in 2D and 768 in 3D. Both
+moving runs make five layout changes including initial refinement. Each
+run uses its own CFL bound and lands at the exact period. The last
+subcycled 3D cycle still takes two fine steps. Relative wave error
+increased by 3.33% for the fixed 2D mesh, 0.65% for the moving mesh and
+0.33% in 3D. Cell updates measure the number of active cell advances.
+They exclude the cost of predicting boundary states and computing shared
+electric fields, so the reduction does not measure wall-clock speedup.
+
+The quarter-period test above also runs the same corner refinement with
+subcycling. For widths 8, 16 and 32 its wave errors are 8.1751e-5,
+5.8685e-6 and 4.6754e-7. On the 32² base it takes 180,224 cell updates
+versus 229,376 synchronized. The moving three-level octree test checks
+all eight integrals after each step and remap. Its subcycled peak modal
+divergence was 2.22e-16 and peak normal jump was 1.11e-15. A separate
+constant-state test supplies nonzero electric fields to split edges and
+checks every projected mode.
