@@ -159,6 +159,8 @@ namespace {
             report.transferPackets += result.transferPackets;
             report.gravityBytes += result.gravityBytes;
             report.gravityPackets += result.gravityPackets;
+            report.particleMigrations += result.particleMigrations;
+            report.remoteParticleSteps += result.remoteParticleSteps;
         };
         while (time < run.finalTime) {
             advance();
@@ -167,11 +169,13 @@ namespace {
                     changes += gravity->adapt(options.threshold);
                 } else if (mesh.adapt(options.threshold)) {
                     ++changes;
-                    // Normally the next interval solves on the new layout.
-                    // A final remap also needs fresh energy diagnostics.
-                    if (time >= run.finalTime) {
-                        gravity.emplace(mesh, problem.length, problem.constant, particles);
-                    }
+                    // Settle the changed binding before any snapshot, restart
+                    // or next batch. Only the console owns the remapped state.
+                    amr::PeriodicGravity remapped(mesh, problem.length, problem.constant, particles);
+                    remapped.correctRemap(report.finalPotential);
+                    report.finalPotential = remapped.potentialEnergy();
+                    report.poissonWidth = remapped.width();
+                    report.residual = remapped.residual();
                 }
             }
             if (run.output) {
@@ -213,9 +217,14 @@ namespace {
         }
         if (options.distributed) {
             std::printf("localities=%zu halo_bytes=%zu halo_buffers=%zu transfer_bytes=%zu "
-                        "transfer_buffers=%zu gravity_bytes=%zu gravity_buffers=%zu\n",
+                        "transfer_buffers=%zu gravity_bytes=%zu gravity_buffers=%zu",
                 amr::distributed::sites(), report.bytes, report.packets, report.transferBytes,
                 report.transferPackets, report.gravityBytes, report.gravityPackets);
+            if (mixed) {
+                std::printf(" particle_migrations=%zu remote_particle_steps=%zu",
+                    report.particleMigrations, report.remoteParticleSteps);
+            }
+            std::putchar('\n');
         }
         std::printf("amr dimensions=3 layout=%s patches=%zu cells=%zu finest_level=%d "
                     "layout_changes=%d stepping=%s fine_steps=%zu cell_updates=%zu\n",

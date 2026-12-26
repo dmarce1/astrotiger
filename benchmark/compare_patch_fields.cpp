@@ -2,6 +2,7 @@
 // Build with h5c++ -std=c++17 -O2 compare_patch_fields.cpp -o compare_patch_fields
 #include <algorithm>
 #include <cstddef>
+#include <filesystem>
 #include <iostream>
 #include <set>
 #include <stdexcept>
@@ -11,6 +12,28 @@
 #include <H5Cpp.h>
 
 namespace {
+
+void seedParticleMigration(char const *source, char const *destination) {
+    // Never modify the original checkpoint or overwrite another fixture.
+    std::filesystem::copy_file(source, destination);
+    H5::H5File file(destination, H5F_ACC_RDWR);
+    auto data = file.openDataSet("particles");
+    hsize_t const shape[] = {2, 7};
+    H5::DataSpace const expected(2, shape);
+    auto const &type = H5::PredType::NATIVE_DOUBLE;
+    if (H5Sextent_equal(data.getSpace().getId(), expected.getId()) <= 0 ||
+        data.getDataType() != type) {
+        throw std::runtime_error("Expected a checkpoint with two particles");
+    }
+    // With x and y in the first block, opposite z faces are on opposite
+    // sides of the Morton cut. The particles have zero total momentum.
+    double const particles[2][7] = {
+        {0.125, 0.125, 0.99, 0., 0., 8500., 0.015},
+        {0.25, 0.25, 0.01, 0., 0., -8500., 0.015}};
+    data.write(particles, type);
+    data.close();
+    file.close();
+}
 
 hsize_t compare(H5::H5File const &a, H5::H5File const &b, std::string const &name) {
     auto const left = a.openDataSet(name), right = b.openDataSet(name);
@@ -112,12 +135,17 @@ void report(H5::H5File const &a, H5::H5File const &b) {
 }    // namespace
 
 int main(int argc, char const *argv[]) {
-    if (argc != 3) {
-        std::cerr << "Usage: compare_patch_fields SERIAL.chk.h5 OTHER.chk.h5\n";
-        return 2;
-    }
     H5::Exception::dontPrint();
     try {
+        if (argc == 4 && std::string(argv[1]) == "--seed-particle-migration") {
+            seedParticleMigration(argv[2], argv[3]);
+            return 0;
+        }
+        if (argc != 3) {
+            std::cerr << "Usage: compare_patch_fields SERIAL.chk.h5 OTHER.chk.h5\n"
+                         "       compare_patch_fields --seed-particle-migration INPUT.chk.h5 NEW.chk.h5\n";
+            return 2;
+        }
         report(H5::H5File(argv[1], H5F_ACC_RDONLY), H5::H5File(argv[2], H5F_ACC_RDONLY));
         return 0;
     } catch (H5::Exception const &e) {

@@ -296,7 +296,7 @@ public:
     // c=1 on the unit slab or [-1,1]^3. Keep the reference CFL and
     // dimensionality of each uniform driver, including the planar front.
     double advance(double remaining, TimeStepping method, double chi, double ratio, bool planar,
-        auto const& check) {
+        auto const& check, double time = 0.) {
         if (layout_.empty() || !(remaining > 0 && chi >= 0 && ratio >= 1 &&
                 std::isfinite(remaining) && std::isfinite(chi) && std::isfinite(ratio))) {
             throw std::invalid_argument("Invalid radiation hierarchy or time step");
@@ -312,6 +312,9 @@ public:
         int const base = local ? lo : hi;
         double const cfl = D == 1 ? 0.4 : 0.8 / axes;
         double const dt = std::min(remaining, cfl * dx(base) * ratio);
+        if (!(time + dt > time)) {
+            throw std::runtime_error("Adaptive radiation step stalled");
+        }
         auto const step = [&](int l) { return (dt / ratio) / (local ? 1 << (l - lo) : 1); };
         int const ticks = 1 << (hi - base);
         if (local) {

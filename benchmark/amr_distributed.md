@@ -11,6 +11,7 @@ and 2:1 temporal subcycling are available.
 | 2D and 3D Euler, RK or ADER | Full patch advances, including rotating and expanding 3D grids | Regridding, diagnostics and I/O |
 | SRHD with HLL or HLLC, Helmholtz EOS | Full RK patch advances | Same as Euler |
 | [Self-gravity](amr_gravity.md) | Hydro plus both gravity kicks on owned cells | Density deposition, periodic Poisson solve and force distribution |
+| [Gas and dark matter](amr_gravity.md#gas-and-particle-batches) | Gas updates and particle kicks, drift and migration on owned leaves | Shared Poisson solve, joint force correction and checkpoint assembly |
 | [Radiation](amr_radiation.md) | Finite-volume moments on slab or cube patches | Regridding, diagnostics and leaf profiles |
 | [MHD](amr_mhd_distributed.md) | RK or ADER interior terms for CT or GLM | Boundary predictors, shared faces, CT synchronization, limiting and I/O |
 
@@ -159,14 +160,17 @@ The reported counters sum logical payloads over the full run.
 | `halo_bytes` | Total number of doubles in those buffers times `sizeof(double)`. |
 | `transfer_buffers` | One request and one reply per remote site per hydro or radiation interval. MHD counts active stage batches and replies. |
 | `transfer_bytes` | Transferred fields, patch descriptors and scalar controls, including returned fields or residuals. |
-| `gravity_bytes`, `gravity_buffers` | Density, acceleration and CFL data exchanged by the Poisson solve. |
+| `gravity_bytes`, `gravity_buffers` | Density, acceleration, moment and CFL payloads plus any particle sources, forces and migrations. |
+| `remote_particle_steps` | Particle drifts on remote owners after accepted coarse steps. |
+| `particle_migrations` | Particle moves between localities during accepted drifts. |
 | `remote_cells` | MHD interior cells evaluated by remote workers across stages. |
 
 For $P$ patches in $D$ dimensions, each hydro or radiation request carries
 $(1+2D)P$ unsigned 16-bit topology entries. The [shared dispatcher](../include/amr_workers.hpp)
 adds request controls, one returned time, one cycle count and six `size_t`
 counters. A remote site owning $K$ coefficients adds $2K$ doubles for the
-round trip. The complete synchronized mesh remains resident on the console.
+round trip. Mixed gravity adds its [particle records](amr_gravity.md#communication-and-checks)
+to those transfers. The complete synchronized mesh remains resident on the console.
 The accounting excludes local copies, reductions, empty halo slots, HPX
 serialization metadata, routing and transport overhead. An HPX collective
 may relay data through its root. Physical bytes and network message counts

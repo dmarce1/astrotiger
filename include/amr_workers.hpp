@@ -8,6 +8,7 @@
 #include <exception>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -107,9 +108,13 @@ std::vector<WorkerReply> execute(std::vector<Job> jobs, auto const &local) {
     return replies;
 }
 
-template <typename Action, int D, typename Job>
+// An optional variable-length payload follows the fixed per-patch fields.
+// Its size on return can change when ownership changes during the batch.
+template <typename Action, int D, typename Job, typename Tail = std::nullptr_t>
 Result distribute(std::vector<PatchBox<D>> const &layout, int levels, bool subcycle,
-    size_t coefficients, Job common, auto const &local, auto const &pack, auto const &unpack) {
+    size_t coefficients, Job common, auto const &local, auto const &pack, auto const &unpack,
+    Tail const &tail = nullptr) {
+    constexpr bool hasTail = !std::is_same_v<Tail, std::nullptr_t>;
     auto const start = profile::now();
     size_t const count = sites();
     auto const owners = partition<D>(layout, levels, count, subcycle);
@@ -134,11 +139,19 @@ Result distribute(std::vector<PatchBox<D>> const &layout, int levels, bool subcy
     std::vector<Job> jobs(count);
     std::fill(jobs.begin() + 1, jobs.end(), common);
     jobs[0] = std::move(common);
-    for (size_t i = 0; i < count; ++i) {
-        jobs[i].values.reserve(sizes[i]);
+    size_t extraBytes = 0;
+    if constexpr (hasTail) {
+        extraBytes = tail.reserve(jobs, owners, sizes);
+    } else {
+        for (size_t i = 0; i < count; ++i) {
+            jobs[i].values.reserve(sizes[i]);
+        }
     }
     for (size_t p = 0; p < layout.size(); ++p) {
         pack(jobs[owners[p]].values, p);
+    }
+    if constexpr (hasTail) {
+        tail.pack(jobs, owners);
     }
     auto const packed = profile::now();
     auto replies = execute<Action>(std::move(jobs), local);
@@ -147,7 +160,8 @@ Result distribute(std::vector<PatchBox<D>> const &layout, int levels, bool subcy
     std::vector<std::span<double const>> input(count);
     for (size_t i = 0; i < count; ++i) {
         auto const &peer = replies[i].result;
-        if (replies[i].values.size() != sizes[i] || peer.time != result.time ||
+        size_t const n = replies[i].values.size();
+        if ((hasTail ? n < sizes[i] : n != sizes[i]) || peer.time != result.time ||
             peer.cycles != result.cycles || peer.fineSteps != result.fineSteps ||
             peer.updates != result.updates) {
             throw std::runtime_error("Inconsistent distributed AMR result");
@@ -158,13 +172,20 @@ Result distribute(std::vector<PatchBox<D>> const &layout, int levels, bool subcy
             result.packets += peer.packets;
             result.gravityBytes += peer.gravityBytes;
             result.gravityPackets += peer.gravityPackets;
-            result.transferBytes += metadata + 2 * sizeof(double) * sizes[i];
+            result.transferBytes += metadata + sizeof(double) * (sizes[i] + n);
             result.transferPackets += 2;
         }
+    }
+    if constexpr (hasTail) {
+        result.transferBytes += extraBytes;
+        tail.validate(input, owners, sizes, result);
     }
     // Commit once every owner agrees on time, work counts and field sizes.
     for (size_t p = 0; p < layout.size(); ++p) {
         unpack(input[owners[p]], p);
+    }
+    if constexpr (hasTail) {
+        tail.commit(input);
     }
     if (profile::enabled) {
         std::fprintf(stderr, "amr_dispatch total=%.9f pack=%.9f execute=%.9f unpack=%.9f\n",

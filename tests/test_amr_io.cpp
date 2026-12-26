@@ -359,6 +359,10 @@ TEST_F(AmrIO, RejectsUnusableTimeAndCycleBeforeReset) {
     constexpr int last = std::numeric_limits<int>::max();
     amr::writeCheckpoint(mesh, filename, last, 0.125);
     amr::Hydro restored(16, 1);
+    for (double end : {std::numeric_limits<double>::quiet_NaN(),
+             std::numeric_limits<double>::infinity()}) {
+        EXPECT_THROW(amr::readCheckpoint(restored, filename, end), std::invalid_argument);
+    }
     EXPECT_THROW(amr::readCheckpoint(restored, filename, 0.1), std::invalid_argument);
     EXPECT_THROW(amr::readCheckpoint(restored, filename, 0.2), std::overflow_error);
     EXPECT_EQ(restored.size(), 1u);
@@ -416,6 +420,19 @@ TEST_F(AmrIO, RejectsInvalidFluxNodesBeforeResuming) {
     EXPECT_EQ(live.size(), 1u);
     EXPECT_EQ(live.totals(), original);
     EXPECT_EQ(amr::readCheckpoint(live, filename, 0.125).cycle, 1);
+}
+
+TEST_F(AmrIO, RejectsMissingMomentumPayloadBeforeReset) {
+    amr::writeCheckpoint(mesh, filename, 7, 0.125);
+    {
+        H5::H5File file(filename, H5F_ACC_RDWR);
+        auto const space = file.openDataSet("s_x").getSpace();
+        file.unlink("s_x");
+        file.createDataSet("s_x", H5::PredType::NATIVE_DOUBLE, space);
+    }
+    amr::Hydro live(16, 1);
+    EXPECT_THROW(amr::readCheckpoint(live, filename), std::runtime_error);
+    EXPECT_EQ(live.size(), 1u);
 }
 
 TEST_F(AmrIO, RejectsIncompatibleConfigurationAndIncompleteFieldsBeforeReset) {

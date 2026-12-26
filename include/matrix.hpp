@@ -686,9 +686,12 @@ constexpr T matrixInverseAndDeterminant(SquareMatrix<T, extent>& A) {
     return matrix_detail::integerInverse<T>(A);
 }
 
-template <typename T, int extent>
-    requires (!std::is_integral_v<T>)
-T matrixInverseAndDeterminant(SquareMatrix<T, extent>& A) {
+namespace matrix_detail {
+
+// Inverse-only callers do not need the pivot product. It can overflow or
+// underflow even on a scaled orthogonal matrix with a finite inverse.
+template <bool determinant, typename T, int extent>
+constexpr T pivotedInverse(SquareMatrix<T, extent>& A) {
     constexpr T kZero(0), kOne(1);
     T det = kOne;
     auto D = SquareMatrix<T, extent>::identity();
@@ -709,14 +712,18 @@ T matrixInverseAndDeterminant(SquareMatrix<T, extent>& A) {
                 std::swap(A(i, j), A(k, j));
                 std::swap(D(i, j), D(k, j));
             }
-            det = -det;
+            if constexpr (determinant) {
+                det = -det;
+            }
         }
-        T invP = kOne / pivot;
+        T const invP = kOne / pivot;
         for (int j = 0; j < extent; ++j) {
             A(i, j) *= invP;
             D(i, j) *= invP;
         }
-        det *= pivot;
+        if constexpr (determinant) {
+            det *= pivot;
+        }
         for (int r = 0; r < extent; ++r) {
             if (r == i) {
                 continue;
@@ -730,6 +737,14 @@ T matrixInverseAndDeterminant(SquareMatrix<T, extent>& A) {
     }
     A = D;
     return det;
+}
+
+}    // namespace matrix_detail
+
+template <typename T, int extent>
+    requires (!std::is_integral_v<T>)
+constexpr T matrixInverseAndDeterminant(SquareMatrix<T, extent>& A) {
+    return matrix_detail::pivotedInverse<true>(A);
 }
 
 template <typename Type, int matrixSize>
@@ -863,6 +878,12 @@ constexpr auto matrixInverse(SquareMatrix<T, extent> const& A) {
             throw std::domain_error("Singular integer matrix");
         }
         return inverse;
+    } else if constexpr (std::is_floating_point_v<T>) {
+        auto inverse = A;
+        if (!matrix_detail::pivotedInverse<false>(inverse)) {
+            throw std::domain_error("Singular matrix");
+        }
+        return inverse;
     } else {
         T const det = matrixDeterminant(A);
         auto const adj = matrixAdjoint(A);
@@ -904,21 +925,32 @@ void matrixQRDecomposition(
                 // An exchange is exactly orthogonal even for unsigned entries.
                 for (int k = 0; k < extent; ++k) {
                     std::swap(R(i, k), R(j, k));
-                    std::swap(Q(i, k), Q(j, k));
+                    std::swap(Q(k, i), Q(k, j));
                 }
-                continue;
+            } else {
+                // A rounded subnormal length loses the direction. Normalize
+                // first, then restore the original scale only on the diagonal.
+                T const scale = std::max(std::abs(x), std::abs(y));
+                T const u = x / scale, v = y / scale;
+                T const length = std::sqrt(u * u + v * v);
+                T const c = u / length, s = v / length;
+                auto const rotate = [&](T& a, T& b) {
+                    T const first = c * a + s * b;
+                    b = c * b - s * a;
+                    a = first;
+                };
+                // Apply G to two rows of R and G^T to two columns of Q.
+                R(j, j) = scale * length;
+                R(i, j) = T(0);
+                for (int k = j + 1; k < extent; ++k) {
+                    rotate(R(j, k), R(i, k));
+                }
+                for (int k = 0; k < extent; ++k) {
+                    rotate(Q(k, j), Q(k, i));
+                }
             }
-            SquareMatrix<T, extent> G = SquareMatrix<T, extent>::identity();
-            T const norm = std::hypot(x, y);
-            T const c = x / norm, s = -y / norm;
-            G(j, j) = G(i, i) = c;
-            G(i, j) = s;
-            G(j, i) = -s;
-            R = G * R;
-            Q = G * Q;
         }
     }
-    Q = matrixTranspose(Q);
 }
 
 template <typename T, int extent>
@@ -954,6 +986,32 @@ constexpr auto matrixLUDecompose(SquareMatrix<T, extent> A) {
 
 template <typename T, int extent, int innerSize>
 void matrixLUMultiply(SquareMatrix<T, extent> const& LU, Matrix<T, extent, innerSize>& X) {
+    if constexpr (std::is_integral_v<T>) {
+        // U X can exceed the entry range before the lower triangle cancels
+        // it. Keep just one column wide and check before narrowing.
+        using Wide = std::conditional_t<std::is_signed_v<T>, __int128_t, __uint128_t>;
+        auto const add = [](Wide& sum, T factor, Wide value) {
+            Wide term;
+            if (__builtin_mul_overflow(factor, value, &term) ||
+                __builtin_add_overflow(sum, term, &sum)) {
+                throw std::overflow_error("Integer LU product out of range");
+            }
+        };
+        for (int m = 0; m < innerSize; ++m) {
+            std::array<Wide, extent> upper{};
+            for (int k = 0; k < extent; ++k) {
+                for (int j = k; j < extent; ++j) {
+                    add(upper[k], LU(k, j), X(j, m));
+                }
+                Wide result = upper[k];
+                for (int j = 0; j < k; ++j) {
+                    add(result, LU(k, j), upper[j]);
+                }
+                X(k, m) = matrix_detail::checkedEntry<T>(result);
+            }
+        }
+        return;
+    }
     for (int k = 0; k < extent; k++) {
         for (int m = 0; m < innerSize; m++) {
             X(k, m) *= LU(k, k);

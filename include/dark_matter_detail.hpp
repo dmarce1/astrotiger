@@ -1,0 +1,173 @@
+// Common periodic particle-mesh arithmetic for serial and patch-owned particles.
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <numbers>
+#include <span>
+#include <stdexcept>
+
+#include "dark_matter.hpp"
+
+namespace dark_matter::detail {
+
+// Both transfers use exactly these eight weights, including across seams.
+struct Cloud {
+    int width;
+    double inverseSpacing;
+
+    Cloud(int n, double length)
+      : width(n)
+      , inverseSpacing(n / length) {}
+
+    Cloud(int n, double length, gravity::Solver const &field)
+      : Cloud(n, length) {
+        if (n < 4 || field.potentialRow(0, 0).size() != std::size_t(n)) {
+            throw std::logic_error("Dark matter transfer requires the deposited mesh width");
+        }
+    }
+
+    void visit(Vector const &position, auto const &apply) const {
+        int index[3][2];
+        double weight[3][2];
+        for (int d = 0; d < 3; ++d) {
+            double const u = position[d] * inverseSpacing - 0.5;
+            int const left = int(std::floor(u));
+            index[d][0] = left < 0 ? width - 1 : left;
+            index[d][1] = left + 1 == width ? 0 : left + 1;
+            weight[d][1] = u - left;
+            weight[d][0] = 1 - weight[d][1];
+        }
+        for (int i = 0; i < 2; ++i) {
+            for (int j = 0; j < 2; ++j) {
+                double const xy = weight[0][i] * weight[1][j];
+                for (int k = 0; k < 2; ++k) {
+                    apply(index[0][i], index[1][j], index[2][k], xy * weight[2][k]);
+                }
+            }
+        }
+    }
+
+    Vector acceleration(gravity::Solver const &field, Vector const &position) const {
+        Vector result{};
+        visit(position, [&](int i, int j, int k, double w) {
+            auto const g = field.acceleration(i, j, k);
+            for (int d = 0; d < 3; ++d) {
+                result[d] += w * g[d];
+            }
+        });
+        return result;
+    }
+};
+
+inline double wrap(double x, double length) {
+    if (x >= 0 && x < length) {
+        return x;
+    }
+    if (!std::isfinite(x)) {
+        throw std::overflow_error("Dark matter drift out of range");
+    }
+    x = std::fmod(x, length);
+    if (x < 0) {
+        x += length;
+    }
+    // A tiny negative displacement can round back to the upper face.
+    return x == length ? 0 : x;
+}
+
+double deposit(auto const &sources, std::span<double> density, int width, double length) {
+    if (width < 4 || std::size_t(width) > density.size() / width / width ||
+        density.size() != std::size_t(width) * width * width) {
+        throw std::invalid_argument("Expected one density per dark matter mesh cell");
+    }
+    long double const r = static_cast<long double>(width) / length;
+    long double const factor = r * r * r;
+    if (factor < std::numeric_limits<double>::denorm_min() ||
+        factor > std::numeric_limits<double>::max()) {
+        throw std::overflow_error("Dark matter cell volume out of range");
+    }
+    Cloud const cloud(width, length);
+    double const inverseVolume = double(factor);
+    double peak = 0;
+    for (auto const &particle : sources) {
+        double const rho = particle.mass * inverseVolume;
+        cloud.visit(particle.position, [&](int i, int j, int k, double w) {
+            auto &cell = density[(std::size_t(i) * width + j) * width + k];
+            cell += w * rho;
+            peak = std::max(peak, cell);
+        });
+    }
+    return peak;
+}
+
+gravity::KickCorrection balance(auto const &sources, Cloud const &cloud,
+    gravity::Solver const &field, gravity::KickMoments moments) {
+    // Use a nearby origin for an isolated group of almost coincident
+    // particles. Otherwise subtracting the centroid can round the entire
+    // inertia tensor to zero. Gas moments already use the box origin.
+    bool const standalone = moments.mass == 0 && !sources.empty();
+    Vector const origin = standalone ? sources.front().position : Vector{};
+    for (auto const &body : sources) {
+        Vector x;
+        for (int d = 0; d < 3; ++d) {
+            x[d] = body.position[d] - origin[d];
+        }
+        moments.add(x, body.mass, cloud.acceleration(field, body.position));
+    }
+    auto correction = moments.correction();
+    if (standalone) {
+        // Evaluate the affine correction relative to that same origin.
+        correction.translation = correction.apply({}, {});
+        correction.center = origin;
+    }
+    return correction;
+}
+
+inline double stepLimit(double constant, double a, int width, double length,
+    double peak, double maxSpeed, double maxForce) {
+    if (maxSpeed < 0) {
+        throw std::logic_error("Dark matter time step requires synchronized momenta");
+    }
+    if (!(constant > 0 && a > 0 && std::isfinite(constant) && std::isfinite(a))) {
+        throw std::invalid_argument("Invalid dark matter gravitational constant or scale");
+    }
+    // In supercomoving time dx/ds = p and dp/ds = a g. Limit motion
+    // from velocity and acceleration, and resolve cold, small-amplitude
+    // modes even when the displacement constraint is initially inactive.
+    double const r = width / length;
+    double const frequency = std::max({2.5 * maxSpeed * r, std::sqrt(4 * a * maxForce * r),
+        5 * std::sqrt(4 * std::numbers::pi * constant * a * peak)});
+    return frequency == 0 ? std::numeric_limits<double>::infinity() : 1 / frequency;
+}
+
+inline void kickDrift(Particle &particle, Vector const &g, double kick, double drift, double length) {
+    for (int d = 0; d < 3; ++d) {
+        particle.momentum[d] += kick * g[d];
+        auto &x = particle.position[d];
+        x = wrap(x + drift * particle.momentum[d], length);
+    }
+}
+
+inline void finishKick(Particle &particle, Vector const &g, double kick,
+    double &maxSpeed, double &maxForce) {
+    for (int d = 0; d < 3; ++d) {
+        particle.momentum[d] += kick * g[d];
+        maxSpeed = std::max(maxSpeed, std::abs(particle.momentum[d]));
+        maxForce = std::max(maxForce, std::abs(g[d]));
+    }
+}
+
+double potentialEnergy(auto const &sources, Cloud const &cloud, gravity::Solver const &field) {
+    double sum = 0;
+    for (auto const &particle : sources) {
+        double phi = 0;
+        cloud.visit(particle.position,
+            [&](int i, int j, int k, double w) { phi += w * field.potential(i, j, k); });
+        sum += particle.mass * phi;
+    }
+    return 0.5 * sum;
+}
+
+}    // namespace dark_matter::detail

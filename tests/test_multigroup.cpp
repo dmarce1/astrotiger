@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <cfenv>
 #include <cmath>
@@ -381,14 +382,18 @@ TYPED_TEST(Multigroup, RelativisticComptonSoftPhotonAmplification) {
         bands[i] = {i + 1 == n ? infinity : rest * 1.e-7 * std::exp(.09 * (i - 64)), 0, 2};
     }
     double const initial = p.bb * 1.e-34;
-    u[64] = this->isotropic(initial);
-    TypeParam solver(bands, radiation::Redistribution::none, radiation::Compton::relativistic);
-    solver.stageRate(u, p.rest, p.density, p.mu, gammaGas, 0, p.ratio, true);
-    double gain = 0;
-    for (auto const& du : u) {
-        gain += du[0] / initial;
+    for (auto mode : {radiation::Compton::relativistic, radiation::Compton::full}) {
+        SCOPED_TRACE(static_cast<int>(mode));
+        std::fill(u.begin(), u.end(), typename TypeParam::Moments{});
+        u[64] = this->isotropic(initial);
+        TypeParam solver(bands, radiation::Redistribution::none, mode);
+        solver.stageRate(u, p.rest, p.density, p.mu, gammaGas, 0, p.ratio, true);
+        double gain = 0;
+        for (auto const& du : u) {
+            gain += du[0] / initial;
+        }
+        EXPECT_NEAR(gain * p.ratio / (2 * p.c.c), expected, .02 * expected);
     }
-    EXPECT_NEAR(gain * p.ratio / (2 * p.c.c), expected, .02 * expected);
 }
 
 TYPED_TEST(Multigroup, RelativisticComptonPreservesPlanckAndBoseEquilibria) {
@@ -477,6 +482,270 @@ TYPED_TEST(Multigroup, RelativisticComptonAndDopplerSatisfyEveryStageMoment) {
     }
     EXPECT_NEAR(energy, 0, 5e-14 * p.bb);
     EXPECT_NEAR(momentum, 0, 5e-14 * p.bb);
+}
+
+// D is fixed lab mass, heat is proper specific internal energy in units of c².
+// Construct S and E-D independently of primitive recovery in the source.
+Gas boostedMaterial(RelativisticSpectrum const& p, std::array<double, 3> const& beta) {
+    double const w = 1 / std::sqrt(1 - sqr(beta[0]) - sqr(beta[1]) - sqr(beta[2]));
+    double const scale = p.density * p.c.c * w * (1 + gammaGas * heat);
+    double const tau = w - 1 + heat * (1 + gammaGas * (w * w - 1)) / w;
+    return {scale * beta[0], scale * beta[1], scale * beta[2], p.density * sqr(p.c.c) * tau};
+}
+
+TYPED_TEST(Multigroup, FullComptonThomsonAngularEigenvalues) {
+    // 3(1+cos² psi)/4 = 1 + P2(cos psi)/2. The quadrupole gain is
+    // 1/10 of the incoming quadrupole. No odd harmonic survives.
+    ThermalSpectrum const p;
+    constexpr double t = 60;
+    std::array<FrequencyGroup, 2> const bands{{{2 * t, 0, 2}, {infinity, 0, 2}}};
+    TypeParam solver(bands, radiation::Redistribution::none, radiation::Compton::full);
+    double const e = 1.e-6 * p.c.aR * sqr(sqr(t));
+    std::array<typename TypeParam::Moments, 2> u{};
+    auto& line = u[0];
+    line[0] = e;
+    line[1] = .1 * e;
+    if constexpr (std::tuple_size_v<typename TypeParam::Moments> >= 9) {
+        line[4] = .45 * e;
+        line[7] = .275 * e;
+    }
+    if constexpr (std::tuple_size_v<typename TypeParam::Moments> == 16) {
+        line[9] = .06 * e;
+        line[12] = .02 * e;
+    }
+    auto thin = u;
+    solver.stageRate(u, p.rest, p.density, p.mu * t / p.t, gammaGas, 0, p.ratio, true);
+    solver.stageRate(thin, p.rest, p.density, p.mu * t / p.t, gammaGas, 1.e-22, p.ratio, true);
+    for (std::size_t g = 0; g < u.size(); ++g) {
+        for (std::size_t f = 0; f < line.size(); ++f) {
+            EXPECT_NEAR(thin[g][f], u[g][f], 2e-13 * e * p.c.c);
+        }
+    }
+    auto const change = [&](int f) { return (u[0][f] + u[1][f]) / (e * p.c.c); };
+    EXPECT_NEAR(change(1), -.1, 5.e-5);
+    if constexpr (std::tuple_size_v<typename TypeParam::Moments> >= 9) {
+        EXPECT_NEAR(change(4) - change(0) / 3, -.9 * (.45 - 1. / 3), 5.e-5);
+    }
+    if constexpr (std::tuple_size_v<typename TypeParam::Moments> == 16) {
+        EXPECT_NEAR(change(9), -.06, 5.e-5);
+    }
+}
+
+TYPED_TEST(Multigroup, FullComptonColdRecoilAndMomentumTransfer) {
+    // At x=1 the KN recoil loss integral L is known analytically. Because
+    // r(1-z)=1-r, the transport loss integral of 1-rz is exactly 2L.
+    ThermalSpectrum const p;
+    double const rest = 9.1093837139e-28 * getUnits().g2code() * sqr(p.c.c) / p.c.kB;
+    std::array<FrequencyGroup, 4> const bands{
+        {{.5 * rest, 0, 2}, {.75 * rest, 0, 2}, {1.25 * rest, 0, 2}, {infinity, 0, 2}}};
+    TypeParam solver(bands, radiation::Redistribution::none, radiation::Compton::full);
+    std::array<typename TypeParam::Moments, 4> u{};
+    u[2] = this->isotropic(p.bb);
+    u[2][1] = .1 * p.bb;
+    if constexpr (std::tuple_size_v<typename TypeParam::Moments> == 16) {
+        u[2][9] = .06 * p.bb;
+        u[2][12] = .02 * p.bb;
+    }
+    solver.stageRate(u, p.rest, p.density, p.mu * 1.e-6 * rest / p.t, gammaGas, 0, p.ratio, true);
+    double loss = 0, drag = 0;
+    for (auto const& du : u) {
+        loss -= du[0] / (p.c.c * p.bb);
+        drag -= du[1] / (p.c.c * .1 * p.bb);
+    }
+    double const expected = 97. / 54 - 1.5 * std::log(3.);
+    EXPECT_NEAR(loss, expected, 5e-4);
+    EXPECT_NEAR(drag, 2 * expected, 5e-4);
+}
+
+TYPED_TEST(Multigroup, FullComptonIsotropicSoftLineSeesRelativisticBulkDrag) {
+    // The cold Thomson four-force in isotropic lab radiation has
+    // dE/dtau = beta dH/dtau = (4/3) W³ beta² E per proper-density depth.
+    RelativisticSpectrum const p;
+    constexpr double beta = .8, t = 1.e4;
+    double const w = 1 / std::sqrt(1 - beta * beta);
+    auto const gas = boostedMaterial(p, {beta, 0, 0});
+    constexpr int n = 61;
+    std::vector<FrequencyGroup> bands(n);
+    std::vector<typename TypeParam::Moments> u(n);
+    for (int g = 0; g < n; ++g) {
+        bands[g] = {g == n - 1 ? infinity : .01 * t * std::exp(.1 * (g - n / 2)), 0, 2};
+    }
+    double const e = 1.e-16 * p.c.aR * sqr(sqr(t));
+    u[n / 2] = this->isotropic(e);
+    TypeParam solver(bands, radiation::Redistribution::doppler, radiation::Compton::full);
+    solver.stageRate(u, gas, p.density, p.mu * t / p.t, gammaGas, 0, p.ratio, true);
+    double gain = 0, force = 0;
+    for (auto const& du : u) {
+        gain += du[0] / (e * p.c.c);
+        force += du[1] / (e * p.c.c);
+    }
+    double const expected = 4. / 3 * w * w * w * beta * beta;
+    EXPECT_NEAR(gain, expected, .02 * expected);
+    EXPECT_NEAR(beta * force, expected, .02 * expected);
+}
+
+TYPED_TEST(Multigroup, FullComptonPreservesBoseEquilibria) {
+    RelativisticSpectrum const p;
+    TypeParam solver(p.bands, radiation::Redistribution::doppler, radiation::Compton::full);
+    for (double lambda : {1., 2.}) {
+        std::array<typename TypeParam::Moments, 4> u{};
+        double lo = 0;
+        for (int g = 0; g < 4; ++g) {
+            double const hi = p.bands[g].upper / p.t;
+            double const b = p.bb * radiation::planckBand(lo, hi).fraction;
+            u[g] = this->isotropic(b * std::expm1(p.x[g]) / (lambda * std::exp(p.x[g]) - 1));
+            lo = hi;
+        }
+        solver.stageRate(u, p.rest, p.density, p.mu, gammaGas, 0, p.ratio, true);
+        for (auto const& du : u) {
+            for (double v : du) {
+                EXPECT_NEAR(v, 0, 2e-14 * p.bb * p.c.c);
+            }
+        }
+    }
+}
+
+TYPED_TEST(Multigroup, FullComptonConservesPhotonsAndFourMomentumAtHighSpeed) {
+    RelativisticSpectrum const p;
+    TypeParam solver(p.bands, radiation::Redistribution::doppler, radiation::Compton::full);
+    double const dt = .25 / p.c.c;
+    std::array const initial{this->isotropic(.001 * p.bb), this->isotropic(.003 * p.bb),
+        this->isotropic(.007 * p.bb), this->isotropic(.005 * p.bb)};
+    auto const run = [&](double beta) {
+        SCOPED_TRACE(beta);
+        auto const before = boostedMaterial(p, {beta, 0, 0});
+        auto gas = before;
+        auto u = initial, stage = initial;
+        solver.solve(u, gas, p.density, p.mu, gammaGas, dt, p.ratio, true);
+        solver.stageRate(stage, before, p.density, p.mu, gammaGas, dt, p.ratio, true);
+        auto direct = u;
+        solver.stageRate(direct, gas, p.density, p.mu, gammaGas, 0, p.ratio, true);
+        double photons = 0;
+        Gas change{};
+        for (std::size_t g = 0; g < u.size(); ++g) {
+            EXPECT_GT(u[g][0], std::abs(u[g][1]));
+            EXPECT_NEAR(u[g][2], 0, 1e-14 * p.bb);
+            EXPECT_NEAR(u[g][3], 0, 1e-14 * p.bb);
+            photons += (u[g][0] - initial[g][0]) / p.x[g];
+            for (std::size_t f = 0; f < u[g].size(); ++f) {
+                double const delta = u[g][f] - initial[g][f];
+                EXPECT_NEAR(delta, dt * stage[g][f], 2e-13 * p.bb) << g << ' ' << f;
+                EXPECT_NEAR(delta, dt * direct[g][f], 2e-13 * p.bb) << g << ' ' << f;
+                if (f < 4) {
+                    change[(f + 3) % 4] += p.ratio * delta / (f == 0 ? 1 : p.c.c);
+                }
+            }
+        }
+        EXPECT_NEAR(photons, 0, 2e-13 * p.bb);
+        EXPECT_GT(beta * change[0], 1e-7 * p.bb / p.c.c);
+        for (int d = 0; d < 4; ++d) {
+            // S and tau can both exceed the exchanged amount by seven orders of magnitude.
+            EXPECT_NEAR(gas[d] - before[d], -change[d],
+                8e-15 * std::abs(before[d]) + 2e-13 * p.bb);
+        }
+        return u;
+    };
+    auto const right = run(.8), left = run(-.8);
+    for (std::size_t g = 0; g < right.size(); ++g) {
+        for (std::size_t f = 0; f < right[g].size(); ++f) {
+            bool const odd = (f >= 1 && f <= 3) || f >= 9;
+            EXPECT_NEAR(right[g][f], odd ? -left[g][f] : left[g][f], 2e-12 * p.bb);
+        }
+    }
+}
+
+TYPED_TEST(Multigroup, FullComptonObliqueBoostCouplesAllAxes) {
+    RelativisticSpectrum const p;
+    std::array<FrequencyGroup, 2> const bands{{{p.t, 0, 2}, {infinity, 0, 2}}};
+    TypeParam solver(bands, radiation::Redistribution::none, radiation::Compton::full);
+    std::array const initial{this->isotropic(.001 * p.bb), this->isotropic(.002 * p.bb)};
+    auto const rate = [&](double sign) {
+        auto const gas = boostedMaterial(p, {.6 * sign, -.4 * sign, .3 * sign});
+        auto u = initial;
+        solver.stageRate(u, gas, p.density, p.mu, gammaGas, 0, p.ratio);
+        return u;
+    };
+    auto const a = rate(1), b = rate(-1);
+    double const unit = p.bb * p.c.c;
+    for (std::size_t g = 0; g < a.size(); ++g) {
+        for (std::size_t f = 0; f < a[g].size(); ++f) {
+            bool const odd = (f >= 1 && f <= 3) || f >= 9;
+            EXPECT_NEAR(a[g][f], odd ? -b[g][f] : b[g][f], 2e-12 * unit);
+        }
+    }
+    EXPECT_GT(a[0][1] + a[1][1], 1e-8 * unit);
+    EXPECT_LT(a[0][2] + a[1][2], -1e-8 * unit);
+    EXPECT_GT(a[0][3] + a[1][3], 1e-8 * unit);
+    if constexpr (std::tuple_size_v<typename TypeParam::Moments> >= 9) {
+        EXPECT_GT(std::abs(a[0][5]) + std::abs(a[1][5]), 1e-10 * unit);    // Pxy
+    }
+    if constexpr (std::tuple_size_v<typename TypeParam::Moments> == 16) {
+        EXPECT_GT(std::abs(a[0][13]) + std::abs(a[1][13]), 1e-10 * unit);    // Qxyz
+    }
+}
+
+TYPED_TEST(Multigroup, FullComptonObliquePencilBeam) {
+    ThermalSpectrum const p;
+    double constexpr t = 60;
+    std::array<FrequencyGroup, 2> const bands{{{2 * t, 0, 2}, {infinity, 0, 2}}};
+    TypeParam solver(bands, radiation::Redistribution::none, radiation::Compton::full);
+    double const e = 1.e-6 * p.c.aR * sqr(sqr(t));
+    std::array<typename TypeParam::Moments, 2> u{};
+    std::array const beam{1., .8, -.6, 0., .64, -.48, 0., .36, 0.,
+        .512, -.384, 0., .288, 0., -.216, 0.};
+    for (std::size_t f = 0; f < u[0].size(); ++f) {
+        u[0][f] = e * beam[f];
+    }
+    solver.stageRate(u, p.rest, p.density, p.mu * t / p.t, gammaGas, 0, p.ratio);
+    auto const change = [&](int f) { return (u[0][f] + u[1][f]) / (e * p.c.c); };
+    EXPECT_NEAR(change(1), -.8, 5.e-4);
+    EXPECT_NEAR(change(2), .6, 5.e-4);
+    if constexpr (std::tuple_size_v<typename TypeParam::Moments> >= 9) {
+        EXPECT_NEAR(change(5), .9 * .48, 5.e-4);
+    }
+    if constexpr (std::tuple_size_v<typename TypeParam::Moments> == 16) {
+        EXPECT_NEAR(change(10), .384, 5.e-4);
+    }
+}
+
+TYPED_TEST(Multigroup, FullComptonStiffEmissionRespectsHeatBudget) {
+    // The first frozen-temperature emission exceeds the available heat by
+    // nearly an order of magnitude. Check recovery and every implicit row.
+    ThermalSpectrum const p;
+    std::array<FrequencyGroup, 2> const bands{{{2 * p.t, 10, 2}, {infinity, 10, 2}}};
+    TypeParam solver(bands, radiation::Redistribution::doppler, radiation::Compton::full);
+    double const density = p.bb / .1;
+    Gas gas{0, 0, 0, heat * density};
+    double const initial = gas[3];
+    std::array<typename TypeParam::Moments, 2> u{};
+    double const dt = 1 / p.c.c;
+    solver.solve(u, gas, density, p.mu, gammaGas, dt, p.ratio, true);
+    ASSERT_GT(gas[3], 0);
+    EXPECT_LT(gas[3], initial);
+    EXPECT_NEAR(gas[3] + p.ratio * (u[0][0] + u[1][0]), initial, 1e-13 * initial);
+    auto rate = u;
+    solver.stageRate(rate, gas, density, p.mu, gammaGas, 0, p.ratio, true);
+    for (std::size_t g = 0; g < u.size(); ++g) {
+        for (std::size_t f = 0; f < u[g].size(); ++f) {
+            EXPECT_NEAR(dt * rate[g][f], u[g][f], 2e-11 * initial);
+        }
+    }
+}
+
+TYPED_TEST(Multigroup, FullComptonRejectsNegativePressureWithoutMutation) {
+    RelativisticSpectrum const p;
+    TypeParam solver(p.bands, radiation::Redistribution::doppler, radiation::Compton::full);
+    auto before = p.rest;
+    // |S| < D c passes a speed-only check, but E² - |S|² c² < D² c⁴.
+    before[0] = .5 * p.density * p.c.c;
+    auto gas = before;
+    std::array<typename TypeParam::Moments, 4> u{};
+    u[0] = this->isotropic(.01 * p.bb);
+    auto const initial = u;
+    EXPECT_THROW(solver.solve(u, gas, p.density, p.mu, gammaGas, .1, p.ratio, true),
+        std::domain_error);
+    EXPECT_EQ(gas, before);
+    EXPECT_EQ(u, initial);
 }
 
 TEST(FrequencyGroup, ComptonRequiresMultipleBandsAndOneThomsonOpacity) {

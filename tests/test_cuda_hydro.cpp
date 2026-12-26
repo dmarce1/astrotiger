@@ -311,6 +311,32 @@ TEST(CudaHydro, RelativisticThreeLevelMortars) {
     checkNestedMortars<amr::HydroImpl<amr::Hydro::RK, 2, SRHDStateHLLC>>();
 }
 
+// Even a single rank goes through both exchange boundaries. Check this
+// open-stencil path against the CPU without requiring an MPI launcher.
+template <typename Mesh>
+void checkPartition() {
+    typename Mesh::Layout const layout{{0, {{0, 0}, {2, 4}}}, {1, {{4, 0}, {8, 8}}}};
+    Mesh mesh(4, 1, layout, std::vector<std::size_t>(layout.size(), 0));
+    mesh.initialize(planarGas);
+    double time = 0;
+    for (auto mode : {amr::TimeStepping::synchronized, amr::TimeStepping::synchronized,
+             amr::TimeStepping::subcycle, amr::TimeStepping::synchronized}) {
+        int const ticks = mode == amr::TimeStepping::subcycle ? 2 : 1;
+        int const stages = Mesh::Grid::RungeKutta::stageCount();
+        auto const before = astro_cuda::hydro::completedLimits();
+        double const dt = checkStep(mesh, mode, 16 * ticks, time);
+        ASSERT_GT(dt, 0);
+        EXPECT_EQ(astro_cuda::hydro::completedLimits(), before + (stages + 1) * ticks);
+        time += dt;
+    }
+}
+
+TEST(CudaHydro, PartitionedMixedRkAndAder) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    checkPartition<amr::Hydro>();
+    checkPartition<amr::AderHydro>();
+}
+
 TEST(CudaHydro, RelativisticSodBothSolvers) {
     if (!astro_cuda::available()) GTEST_SKIP();
     amr::HydroImpl<amr::Hydro::RK, 2, SRHDStateHLL> hll(8, 0);

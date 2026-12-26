@@ -25,6 +25,8 @@ struct MortarRow {
 // sets are prefixes, but a waiting parent can finish on a fine-only tick.
 struct Window {
     int active, finishing, faces, start, rows;
+    // Compact remote strips follow all owned cells, including waiting parents.
+    int owned = 0, imports = 0;
 };
 
 template <int D>

@@ -117,11 +117,13 @@ bool processOptions(int argc, char* argv[]) {
         ("radiation.scattering", po::value(&opts.radiation.scattering),
             "scattering per code length, scalar or comma-separated by group (default 30)")
         ("radiation.compton", po::value(&compton)->default_value("false"),
-            "Comptonization model (false, true/kompaneets, or relativistic)")
+            "Comptonization model (false, true/kompaneets, relativistic or full)")
+        ("radiation.gasBeta", po::value(&opts.radiation.gasBeta),
+            "initial multigroup slab velocity v_x/c for compton=full (default 0.01)")
         ("radiation.gasTemperature", po::value(&opts.radiation.gasTemperature),
-            "initial multigroup slab temperature in K (default 1e7 for kompaneets, 1e9 for relativistic)")
+            "initial multigroup slab temperature in K (default 1e7 for kompaneets, 1e9 for relativistic/full)")
         ("radiation.redistribution", po::value(&opts.radiation.redistribution),
-            "intergroup scattering, doppler (default) or none")
+            "separate low-speed scattering term, doppler (default) or none, unused in full")
         ("gravity.selfGravity", withDefault(opts.gravity.selfGravity), "couple periodic gravity to 3D AMR hydro")
         ("gravity.darkMatter", withDefault(opts.gravity.darkMatter),
             "include collisionless particles and self-gravity in 3D AMR hydro")
@@ -191,13 +193,19 @@ bool processOptions(int argc, char* argv[]) {
         !(opts.radiation.gasTemperature > 0 && std::isfinite(opts.radiation.gasTemperature))) {
         throw std::invalid_argument("Expected positive finite --radiation.gasTemperature");
     }
-    if (compton == "relativistic") {
+    if (compton == "full") {
+        opts.radiation.compton = radiation::Compton::full;
+    } else if (compton == "relativistic") {
         opts.radiation.compton = radiation::Compton::relativistic;
     } else if (compton == "kompaneets" || compton == "true" || compton == "1" ||
         compton == "yes" || compton == "on") {
         opts.radiation.compton = radiation::Compton::kompaneets;
     } else if (compton != "false" && compton != "0" && compton != "off" && compton != "no") {
-        throw std::invalid_argument("Expected false, kompaneets or relativistic for --radiation.compton");
+        throw std::invalid_argument("Expected false, kompaneets, relativistic or full for --radiation.compton");
+    }
+    if (values.count("radiation.gasBeta") &&
+        (opts.radiation.compton != radiation::Compton::full || !(std::abs(opts.radiation.gasBeta) < 1))) {
+        throw std::invalid_argument("--radiation.gasBeta requires compton=full and |v/c| < 1");
     }
     if ((opts.radiation.compton != radiation::Compton::none || values.count("radiation.gasTemperature")) &&
         opts.radiation.groupEdges.empty()) {

@@ -371,6 +371,13 @@ includes particles and gas on all active levels, even with hydro subcycling.
 The center of mass follows the total momentum, with the appropriate drift
 time and changes from material crossing the periodic seams.
 
+In stationary periodic Euler–Poisson runs, the
+[gravitational work](benchmark/amr_gravity.md#conservative-gravitational-work)
+balances gas energy, particle kinetic energy and gravitational binding
+energy at every synchronization and regrid. This applies to RK and ADER
+on uniform and mixed-level grids. The correction changes the gas energy
+mean in proportion to the thermal energy available in each cell.
+
 The [background expansion](#uniform-time-dependent-scale-of-the-3d-mesh) is
 prescribed separately from the deposited density. For particles representing
 all matter in a Friedmann model, choose $M/L^3=3H_0^2\Omega_m/(8\pi G)$
@@ -413,12 +420,15 @@ mixed solver uses a stationary periodic box with ideal gas. Both RK and
 ADER support synchronized steps and hydro subcycling. Particle-only runs
 use `--run.problem=dark_matter` and can include expansion.
 
-Locality zero owns the Poisson grid and the particle array. The gas patches
-are distributed. Each gravity solve combines the gas and particle densities
-and applies one joint force and torque correction. Every locality uses the
-same particle timestep bound. Regrids and batch boundaries rebuild the field
-without advancing particles. Particle storage and work on locality zero
-limit scaling for very large particle counts.
+Each locality advances the particles in its AMR leaves. After each accepted
+drift, particles crossing a partition boundary move to the new patch owner
+before the second kick. Regrids and restarts redistribute by position,
+preserving checkpoint order. The periodic Poisson grid and synchronized
+checkpoint remain on locality zero. The solver combines gas and particle
+densities and computes one force and torque correction for both species.
+All owners share a particle timestep bound. The [communication
+details](benchmark/amr_gravity.md#gas-and-particle-batches) describe the
+remaining memory cost on locality zero and how to check migration.
 
 Mixed runs write matching `<problem>_gravity_dm.<cycle>.silo` gas snapshots
 and `.csv` particle snapshots. The version 8 AMR `.chk.h5` file holds both
@@ -764,7 +774,8 @@ and 5 to infinity in units of `hν/(k_B T_ref)`.
   The extinction of group g is `χ_g = κ_g + σ_g`.
 - With group edges, `radiation.redistribution=doppler` (default) transfers
   scattered radiation between bands. Use `radiation.redistribution=none`
-  to suppress bulk frequency shifts. Explicitly setting
+  to suppress the separate low-speed shift. In full mode the Lorentz
+  transformation always includes the bulk shift. Explicitly setting
   this option requires `radiation.groupEdges`.
 - Any group option selects the grouped solver. To run its one-band limit,
   supply just `--radiation.absorption=10`. Omitting all three options keeps
@@ -787,7 +798,8 @@ At each node [MultigroupExchange](include/multigroup.hpp) solves for one
 material velocity and temperature. Its API takes upper edges in `hν/k_B`
 with the last equal to positive infinity. All ranks have the same first
 four entries `(E, Hx, Hy, Hz)`. In a closed system the conserved totals are
-`Eg + R Σ E_g` and `ρv + (R/c) Σ H_g`. The implicit solve eliminates gas
+`Eg + R Σ E_g` and `ρv + (R/c) Σ H_g` for Newtonian gas. Full mode uses
+relativistic material momentum and energy below. The implicit solve eliminates gas
 momentum by conservation. Each angular iteration fixes the directional
 and spectral shapes and solves for all group energies. The system is
 tridiagonal for coherent and Kompaneets scattering and dense for the
@@ -865,10 +877,10 @@ absorption.
 - `radiation.compton` defaults to false. Enabling it requires at least two
   bands and a common positive Thomson scattering coefficient per code length.
   The angular operator counts this scattering once. Absorption may vary by band.
-  Set `radiation.redistribution=none` to turn off only the bulk Doppler term.
+  Outside full mode, `radiation.redistribution=none` disables the bulk Doppler term.
 - `radiation.gasTemperature` sets the initial material and electron
   temperature in kelvin. The default is 10⁷ K for `true` or `kompaneets`
-  and 10⁹ K for `relativistic`.
+  and 10⁹ K for `relativistic` or `full`.
   Supplying a temperature or enabling Comptonization sets the slab background
   to `a_R T_ref⁴` and scales density, momentum and heat by the same factor
   relative to the original slab. For an elastic control use the same
@@ -963,7 +975,7 @@ takes the opposite weighted energy change. Following the matrix approach
 of [Acharya et al. (2021), §4.2](https://arxiv.org/pdf/2105.04496#page=7),
 a dense implicit solve replaces the tridiagonal diffusion step. G groups
 require O(G²) storage per worker and O(G³) work per temperature trial.
-Only the relativistic mode allocates these matrices.
+Only the two relativistic modes allocate dense scattering matrices.
 
 For moving material the kernel uses the same angular contraction `J_i`
 as the isotropic scattering gain in place of `E_i`. The frequency grid
@@ -986,12 +998,103 @@ Thomson depth is `97/54 − (3/2) ln 3`. For a dilute soft line incident on
 thermal electrons, the fractional energy gain per Thomson depth approaches
 `4 θ K₃(1/θ) / K₂(1/θ)` with `θ = T/T_*` and modified Bessel functions K.
 
+##### Fully relativistic, angle-dependent Comptonization
+
+Select `radiation.compton=full` in any grouped M1, M2 or M3 exchange
+problem. For example, this runs a slab moving at 0.85c along the x axis.
+
+```sh
+./build/astrotiger --run.problem=radiation_m3 --grid.order=3 \
+  --radiation.groupEdges=0.5,1,2,4,8 --radiation.compton=full \
+  --radiation.gasTemperature=1e10 --radiation.gasBeta=0.85 \
+  --radiation.absorption=0 --radiation.scattering=30 --run.finalTime=0.001
+```
+
+- `radiation.gasBeta` is the signed initial slab velocity in units of c.
+  It defaults to 0.01 and requires `full` and `|β| < 1`. The local solver
+  also accepts three-component momenta and general angular moments.
+- Both Doppler shifts and aberration are intrinsic to this mode. The
+  separate low-speed `radiation.redistribution` term is unused. The input
+  Thomson coefficient is per unit **proper** length. Absorption samples
+  the comoving opacity at the Doppler-shifted group representative.
+- For `radiation::Compton::full`, pass the fixed lab mass density
+  `D = W ρ₀` as `rho`, with `W = 1/sqrt(1−β²)`. Gas and CSV values use
+  [SRHD](include/srhd_state.hpp) momentum `S = ρ₀ h W² v` and energy
+  `τ = ρ₀ h W² c² − p − D c²`. Here `h = 1 + γ p/[(γ−1)ρ₀ c²]` and
+  `1 < γ ≤ 2`. Electron temperature follows the proper pressure and density.
+  The material is evolved locally during exchange, with no gas advection
+  in these periodic radiation drivers. The conserved totals are
+  `τ + R Σ E_g` and `S + (R/c) Σ H_g`.
+
+The [angular reconstruction](src/angular_compton.hpp) fits the positive
+gray intensity law of [Monreal & Frank](https://arxiv.org/abs/0812.3063)
+to all retained moments on the collision quadrature. The
+[frame transformations](src/compton_quadrature.hpp) use
+[Jiang (2022), §2.1](https://arxiv.org/abs/2209.06240). For each direction
+`n`, define `D_n = W(1 − β·n)`. The fluid sees photon energy `D_n s_g`,
+solid angle `dΩ/D_n²` and integrated intensity `D_n⁴ I_g` on the shifted
+edges. Lab and aberrated fluid quadratures share the integral with
+[balance weights](https://graphics.stanford.edu/courses/cs348b-03/papers/veach-chapter9.pdf).
+Each sphere uses eight Gauss–Lobatto cosines with azimuthal averaging
+in an axial slab, or a 26-point degree-seven Lebedev rule in 3D.
+
+For the angle-dependent thermal redistribution problem discussed by
+[Madej et al. (2017), §2](https://arxiv.org/abs/1602.05088), the code
+integrates the unpolarized Klein–Nishina law over Maxwell–Jüttner electrons.
+For incoming and outgoing fluid directions a and b, let `q = 1 − a·b`,
+`d_i = γ_e − p_e·i` with electron momentum in units of `m_e c`, and
+`x = D_a s_g / T_*`. In the electron rest frame,
+
+```text
+cos ψ = 1 − q/(d_a d_b)
+r = d_b/(d_b + x q)
+(dσ/dΩ*) / (σ_T/4π) = (3/4) r² (r + 1/r − sin² ψ)
+s_out = D_a s_g d_a / [D_b (d_b + x q)]
+```
+
+The relative flux includes `D_a d_a/γ_e`. Changing electron polar cosine
+about b to its rest-frame photon cosine absorbs the factor `1/d_b²`.
+Linear deposition between fixed lab representatives conserves photon
+count and interpolates scattered energy. The outer representatives collect
+the two tails. The code enforces detailed balance and includes stimulated
+scattering for every directional pair, including pairs in the same group.
+It projects the gain on E, H, P and Q as appropriate before solving the
+implicit stage. At fixed angular shapes a dense G-by-G solve updates
+`E_g/s_g`. Gas recovery and angular reconstruction iterate together.
+With pure scattering, `Σ E_g/s_g` is conserved. The rest-frame equilibrium
+checks cover Planck and Bose–Einstein spectra. A boosted band-integrated
+Planck function need not lie exactly in the finite angular closure.
+
+The [source checks](tests/test_multigroup.cpp) exercise all three ranks.
+In the Thomson limit the gain retains one tenth of the incident traceless
+quadrupole and none of the odd moments. At incident energy `m_e c²`,
+cold-electron momentum loss along the incident ray is twice the fractional
+energy loss in Thomson units. For a dilute soft line isotropic in the lab,
+the expected fractional gain per unit proper-density Thomson depth is
+`(4/3) W³ β²`, with the longitudinal momentum source related by
+`dE = β dH_x`. The additional W relative to the
+[power per electron](https://pages.astro.umd.edu/~mcmiller/teaching/astr601f02/lecture14.pdf)
+comes from the lab electron density.
+
+For up to 16 groups the slab caches four spontaneous kernels on a grid in
+rapidity and log₂ temperature with spacing 1/64. Larger spectra and 3D
+stream one ray pair at a time. The worker scratch scales as O(G²), and
+the dense elimination costs O(G³). DG face diffusion still uses a single
+representative cross section per group at the mean proper temperature.
+Resolve both spectral tails and any angular peaks. The quadrature and
+finite moment order limit accuracy for narrow beams and strong boosts.
+A moment set outside the resolved positive angular cone raises an error.
+The model assumes unpolarized radiation, a single gas/electron temperature,
+and thermal electrons. It excludes pair processes and nonthermal particles.
+
 Run `python3 benchmark/multigroup.py ./build/astrotiger` for the
 [profile checks](benchmark/multigroup.py). These compare single-band and
 gray solutions, evaluate the M1 backward Euler residual, and check CSV
 sums, conservation, independent-band transport and the sign of the
 Doppler shift against a scattering-only control. They also compare thermal
 and elastic spectra at fixed initial temperature for all three closures.
+A boosted slab at 0.8c checks the photon sum against transparent transport
+and the total four-momentum against the initial SRHD values.
 
 #### Streaming and Marshak waves
 

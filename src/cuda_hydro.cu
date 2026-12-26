@@ -5,19 +5,23 @@
 #include <cfloat>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <memory>
 #include <stdexcept>
+#include <utility>
 
 #include <cuda_runtime.h>
 
 #include "cuda_common.cuh"
 #include "cuda_hydro.hpp"
+#include "cuda_hydro_limiter.cuh"
 #include "cuda_hydro_resident.cuh"
 
 namespace astro_cuda::hydro {
 namespace {
 
 thread_local std::size_t completed = 0, completedFaces = 0;
+thread_local std::size_t limitsCompleted = 0;
 
 struct StageRotation {
     amr::RkRotation const* rates;
@@ -73,24 +77,11 @@ struct Gas {
 using Relativistic = State<2, true>;
 
 __device__ double normalize(Relativistic& state) {
-    auto& u = state.u;
-    double const magnitude = fmax(fabs(u[2]), fabs(u[3]));
-    double factor = 1;
-    if (magnitude > 0 && magnitude < 0x1p-504 && fabs(u[0]) < 0.0625 && fabs(u[1]) < 0.0625) {
-        factor = 0x1p512;
-    } else if (magnitude >= 0x1p508 && isfinite(magnitude)) {
-        int const shift = 507 - ilogb(magnitude);
-        factor = ldexp(1.0, shift - (shift & 1));
-    }
-    for (double& x : u) {
-        x *= factor;
-    }
-    return factor;
+    return limiter::normalize(state);
 }
 
 __device__ double discriminant(Relativistic const& state) {
-    auto const& u = state.u;
-    return u[3] * (2 * u[2] + u[3]) - u[0] * u[0] - u[1] * u[1];
+    return limiter::discriminant(state);
 }
 
 // Same rationalized NR-II iteration as SRHDState::recoverPrimitive.
@@ -376,13 +367,27 @@ struct Face {
     double value[Modes<D, sr>::fields][Basis<D>::surface];
 };
 
+// Owned active cells and imported active strips are two disjoint
+// prefixes. The intervening cells hold waiting parents.
+__device__ bool advances(Window step, int i) {
+    return i < step.active || (i >= step.owned && i - step.owned < step.imports);
+}
+
+template <int D, bool sr>
+__global__ void exportModes(Modes<D, sr> const *input, int const *indices, Modes<D, sr> *out) {
+    int const i = blockIdx.x;
+    load(out[i], input[indices[i]]);
+}
+
 template <int D, bool sr>
 __global__ void faces(Basis<D> const* basis, Cell<D> const* cells, Parameters params, int d,
-    Modes<D, sr> const* input, Face<D, sr>* projected, int* error, StageRotation rotation) {
+    Modes<D, sr> const* input, Face<D, sr>* projected, int* error, StageRotation rotation,
+    Window step) {
     using B = Basis<D>;
     using M = Modes<D, sr>;
-    int const i = blockIdx.x, t = threadIdx.x;
-    int const r = cells[i].high[d];
+    int const i = blockIdx.x < step.active ? blockIdx.x :
+        step.owned + (blockIdx.x - step.active);
+    int const t = threadIdx.x, r = cells[i].high[d];
     if (r < 0) {
         return;
     }
@@ -612,12 +617,13 @@ __global__ void predictVolume(Basis<D> const* basis, SpaceTime<D> const* spaceTi
 template <int D>
 __global__ void predictFaces(Basis<D> const* basis, SpaceTime<D> const* spaceTime,
     Cell<D> const* cells, Parameters params, int d, Predictor<D> const* polynomials,
-    Face<D, false>* projected, amr::RotationProfile<3> const* rotation) {
+    Face<D, false>* projected, amr::RotationProfile<3> const* rotation, Window step) {
     using A = SpaceTime<D>;
     using B = Basis<D>;
     using M = Modes<D, false>;
-    int const i = blockIdx.x, t = threadIdx.x;
-    int const r = cells[i].high[d];
+    int const i = blockIdx.x < step.active ? blockIdx.x :
+        step.owned + (blockIdx.x - step.active);
+    int const t = threadIdx.x, r = cells[i].high[d];
     if (r < 0) return;
     auto const& b = *basis;
     auto const& a = *spaceTime;
@@ -806,7 +812,7 @@ __global__ void rkMortars(Basis<D> const *basis, MortarBasis<D> const *table,
     auto const edge = faces[i];
     auto const &b = *basis;
     bool const local = step.start >= 0;
-    bool const first = edge.coarse < step.active;
+    bool const first = advances(step, edge.coarse);
     bool const two = local && first && s == 1;
     auto const &fine = cells[edge.fine];
     __shared__ M parent, child;
@@ -893,7 +899,7 @@ __global__ void aderMortars(Basis<D> const *basis, MortarBasis<D> const *table,
     if (t < 4 * B::faceNodes) {
         int const j = t % B::faceNodes, time = t / B::faceNodes;
         int const q = b.endpoint[edge.axis][1 - edge.coarseSide][j];
-        int const half = edge.coarse >= step.active;
+        int const half = !advances(step, edge.coarse);
         auto const small = evaluate(b, a, child, q, time);
         State<D, false> large{};
         for (int k = 0; k < A::modes; ++k) {
@@ -934,7 +940,7 @@ __global__ void liftMortars(Basis<D> const *basis, MortarBasis<D> const *table,
     int const i = row.cell;
     bool const local = step.start >= 0;
     if (i >= step.active && (!ader && stage != 2)) return;
-    if (i >= step.active && row.first >= step.faces) return;
+    if (i >= step.active && (row.first < 0 || row.first >= step.faces)) return;
     double value = out[i].value[f][m];
     for (int j = row.first; j >= 0 && j < step.faces;) {
         auto const face = faces[j];
@@ -970,6 +976,94 @@ __global__ void liftMortars(Basis<D> const *basis, MortarBasis<D> const *table,
 }
 
 
+// The same SSPRK predictor as Stage::fine and Stage::coarse, applied
+// before dyadic projection. ADER reads a waiting parent's midpoint.
+template <int D, bool sr>
+struct GhostTime {
+    Cell<D> const *cells;
+    History<D, sr> h;
+    SpaceTime<D> const *table;
+    Predictor<D> const *polynomial;
+    Window step;
+    int stage;
+
+    __device__ double sample(Modes<D, sr> const *input, int i, int f, int m, bool fine) const {
+        if (!cells || (!stage && advances(step, i)))
+            return input[i].value[f][m];
+        if (polynomial) {
+            int const zero = table->average[m];
+            int const one = table->map[zero].above;
+            int const two = one < 0 ? -1 : table->map[one].above;
+            auto const &q = polynomial[i].value[f];
+            return q[zero] - (two < 0 ? 0. : .5 * q[two]);
+        }
+        int const j = cells[i].mortar - 1;
+        bool const first = advances(step, i);
+        double const a = fine ? (stage == 1 ? 2. : 0.) : first ?
+            (stage == 1 ? .5 : 3./16) : stage == 0 ? 3./8 : stage == 1 ? 5./8 : 7./16;
+        double const b = fine ? (stage == 1 ? 0. : 1.) : first ?
+            (stage == 1 ? 0. : 1./16) : stage == 0 ? 1./8 : stage == 1 ? 3./8 : 5./16;
+        double value = h.base[j].value[f][m] + a * h.k0[j].value[f][m];
+        if (b) value += b * h.k1[j].value[f][m];
+        return value;
+    }
+};
+
+// Match the graded Legendre lines and axis order of amr::detail::transfer.
+// Each lane transforms one field of one donor. Sum sibling contributions
+// in child order, including when the siblings live on different patches.
+template <int D, bool sr>
+__global__ void transferGhosts(Basis<D> const *basis, Donors<D> const *sources,
+    Modes<D, sr> const *input, Modes<D, sr> *ghosts, GhostTime<D, sr> time) {
+    using M = Modes<D, sr>;
+    constexpr int modes = Basis<D>::modes, children = 1 << D;
+    __shared__ M rows[children];
+    int const i = blockIdx.x, t = threadIdx.x;
+    auto const &source = sources[i];
+    bool const toParent = source.child < 0;
+    int const c = t / M::fields, f = t % M::fields;
+    if (c < (toParent ? children : 1)) {
+        auto &v = rows[c].value[f];
+        int const child = toParent ? c : source.child;
+        for (int m = 0; m < modes; ++m) {
+            double const a = time.sample(input, source.cell[c], f, m, toParent);
+            v[m] = toParent ? a / children : a;
+        }
+        for (int d = 0; d < D; ++d) {
+            double const sign = (child >> d) & 1 ? 1. : -1.;
+            int const axis = basis->target[d][0];
+            for (int j = 0; j < Basis<D>::lower; ++j) {
+                if (j == axis) continue;
+                int const k = basis->target[d][j];
+                if (toParent) {
+                    if (j == 0) {
+                        int const q = basis->target[d][k];
+                        v[q] = .25 * v[q] + 1.25 * sign * v[k];
+                    }
+                    v[k] = .5 * v[k] + 1.5 * sign * v[j];
+                } else {
+                    v[j] += .5 * sign * v[k];
+                    v[k] *= .5;
+                    if (j == 0) {
+                        int const q = basis->target[d][k];
+                        v[k] += .75 * sign * v[q];
+                        v[q] *= .25;
+                    }
+                }
+            }
+        }
+    }
+    __syncthreads();
+    if (t < M::fields * modes) {
+        int const field = t / modes, mode = t % modes;
+        double x = rows[0].value[field][mode];
+        if (toParent)
+            for (int j = 1; j < children; ++j)
+                x += rows[j].value[field][mode];
+        ghosts[i].value[field][mode] = x;
+    }
+}
+
 template <int D, bool sr>
 class BatchDevice final : public Device<D, sr> {
     using M = Modes<D, sr>;
@@ -987,9 +1081,10 @@ class BatchDevice final : public Device<D, sr> {
     Buffer<Cell<D>> cells_;
     Buffer<amr::RkRotation> stageRates_;
     Buffer<amr::RotationProfile<3>> profiles_;
-    Buffer<M> input_, output_;
+    Buffer<M> input_, output_, ghosts_;
+    Buffer<Donors<D>> sources_;
     Buffer<Face<D, sr>> projected_;
-    Buffer<int> error_;
+    Buffer<int> error_, exportIndices_;
     Buffer<M> base_, partial_;
     Buffer<SpaceTime<D>> spaceTime_;
     Buffer<Predictor<D>> polynomials_, exported_;
@@ -1012,10 +1107,11 @@ class BatchDevice final : public Device<D, sr> {
     }
 
     template <bool ader>
-    void gather(M *out, int stage) {
+    void gather(M *out, int stage, int const *error = nullptr) {
+        if (!step_.rows) return;
         liftMortars<ader><<<step_.rows, threads>>>(basis_.data(), mortarBasis_.data(),
             cells_.data(), mortars_.data(), rows_.data(), step_, projected_.data(), out,
-            history(), stage, error_.data());
+            history(), stage, error);
         check(cudaGetLastError(), "CUDA hydro mortar lift");
     }
 
@@ -1043,6 +1139,11 @@ public:
         cells_.upload(cells, count);
     }
 
+    void configureGhosts(Donors<D> const *sources, int n) override {
+        sources_.upload(sources, n);
+        ghosts_.reserve(n);
+    }
+
     void configureMortars(MortarBasis<D> const &basis, Mortar const *faces, int n,
         MortarRow const *rows, int nr) override {
         mortarBasis_.upload(&basis, 1);
@@ -1058,10 +1159,38 @@ public:
         step_ = step;
     }
 
-    void saveBoundary(M const *base, int n) override {
+    void configureExports(int const *indices, int n) override {
+        exportIndices_.upload(indices, n);
+    }
+
+    void exportStates(M *states, int n) override {
+        // The active derivative prefix is unused until the second exchange.
+        exportModes<<<n, threads>>>(input_.data(), exportIndices_.data(), output_.data());
+        check(cudaGetLastError(), "CUDA hydro export gather");
+        output_.download(states, n);
+    }
+
+    template <typename T>
+    static void uploadStrip(T *dst, T const *src, int n) {
+        auto const bytes = std::size_t(n) * sizeof(T);
+        check(cudaMemcpy(dst, src, bytes, cudaMemcpyHostToDevice), "CUDA hydro import");
+        recordTransfer(cudaMemcpyHostToDevice, bytes);
+    }
+
+    void importStates(M const *states) override {
+        uploadStrip(input_.data() + step_.owned, states, step_.imports);
+    }
+
+    void importIncrement(M const *states, int offset, int n, int stage) override {
+        auto &buffer = stage == 0 ? base_ : stage == 1 ? partial_ : second_;
+        uploadStrip(buffer.data() + offset, states, n);
+    }
+
+    void saveBoundary(M const *base, int n, int capacity) override {
+        base_.reserve(capacity);
         base_.upload(base, n);
-        partial_.reserve(n);
-        second_.reserve(n);
+        partial_.reserve(capacity);
+        second_.reserve(capacity);
         corrections_.reserve(step_.faces);
         // At stage one a provisional flux accompanies each first-half
         // fine flux. The regular face scratch is idle during this solve.
@@ -1110,6 +1239,134 @@ public:
             cudaMemcpyDeviceToDevice), "CUDA hydro RK base");
     }
 
+    void spatial(StageRotation rates) {
+        if (count_) {
+            volume<<<count_, threads>>>(basis_.data(), cells_.data(), params_, input_.data(),
+                output_.data(), error_.data(), rates);
+            check(cudaGetLastError(), "AMR hydro volume");
+        }
+        for (int d = 0; count_ && d < D; ++d) {
+            faces<<<count_ + step_.imports, threads>>>(basis_.data(), cells_.data(), params_, d,
+                input_.data(), projected_.data(), error_.data(), rates, step_);
+            check(cudaGetLastError(), "AMR hydro faces");
+            lift<<<count_, threads>>>(basis_.data(), cells_.data(), d, projected_.data(), output_.data());
+            check(cudaGetLastError(), "AMR hydro lift");
+        }
+        if (step_.faces) {
+            rkMortars<<<step_.faces, threads>>>(basis_.data(), mortarBasis_.data(),
+                cells_.data(), mortars_.data(), params_, step_, input_.data(), projected_.data(),
+                history(), rates, error_.data());
+            check(cudaGetLastError(), "CUDA hydro mortar flux");
+            gather<false>(output_.data(), rates.stage,
+                (sr || step_.start >= 0) ? error_.data() : nullptr);
+        }
+    }
+
+    void combine(int stage) {
+        auto const size = std::size_t(count_) * M::fields * Basis<D>::modes;
+        nextStage<<<(size + 127) / 128, 128>>>(input_.data(), output_.data(),
+            base_.data(), partial_.data(), stage, size);
+        check(cudaGetLastError(), "CUDA hydro SSPRK combination");
+    }
+
+    bool limited(M *packed, Limiter kind, bool patch, bool collect, int ghostCount,
+        int stage, bool advance, amr::RkRotation const *rotation, int levels) override {
+        // Even with no active volume the subsequent flux call must run:
+        // a waiting parent can border a fine patch on another rank.
+        if (!count_) return true;
+        if (advance) {
+            saveBase();
+            if (levels)
+                stageRates_.upload(rotation, levels);
+        }
+        error_.reserve(1);
+        check(cudaMemset(error_.data(), 0, sizeof(int)), "CUDA hydro limiter status");
+        auto const bytes = limitedBytes<D, sr>(count_, collect);
+        constexpr int block = 128;
+        int const blocks = (count_ - 1) / block + 1;
+        for (int s = advance ? 0 : 3; s <= 3; ++s) {
+            // Limit into the inactive state, preserving all stencil reads.
+            // The final pass appends the compact projection data and status.
+            bool const final = s == 3;
+            // A waiting parent's RK increment and ADER update occupy the
+            // suffixes of output_ and input_. Only write the active prefix.
+            bool const localEndpoint = (step_.start >= 0 || step_.owned) && packed;
+            auto const size = final && packed ? (bytes + sizeof(M) - 1) / sizeof(M) : count_;
+            if (localEndpoint)
+                projected_.reserve((bytes + sizeof(Face<D, sr>) - 1) / sizeof(Face<D, sr>));
+            else
+                output_.reserve(size);
+            M *dest = localEndpoint ? reinterpret_cast<M *>(projected_.data()) : output_.data();
+            auto *loss = final && collect ?
+                reinterpret_cast<LimiterLoss<D> *>(dest + count_) : nullptr;
+            auto *pressure = !final && kind == Limiter::characteristic ?
+                reinterpret_cast<double *>(projected_.data()) : nullptr;
+            if (ghostCount) {
+                GhostTime<D, sr> const time{step_.start < 0 ? nullptr : cells_.data(), history(),
+                    spaceTime_.data(), polynomials_.data(), step_, stage < 0 ? 0 : stage};
+                transferGhosts<<<ghostCount, threads>>>(basis_.data(), sources_.data(),
+                    input_.data(), ghosts_.data(), time);
+                check(cudaGetLastError(), "CUDA hydro limiter ghosts");
+            }
+            limiter::limitModes<<<count_, threads>>>(basis_.data(), cells_.data(), params_,
+                input_.data(), ghosts_.data(), dest, kind, patch, loss, pressure,
+                error_.data());
+            check(cudaGetLastError(), "CUDA hydro spatial limiter");
+            if (step_.start < 0 && !step_.owned) {
+                std::swap(input_, output_);
+            } else if (!packed) {
+                // Only the derivative consumes this prefix. A local endpoint
+                // is followed by a new selection and a fresh host upload.
+                check(cudaMemcpyAsync(input_.data(), dest, sizeof(M) * std::size_t(count_),
+                    cudaMemcpyDeviceToDevice), "CUDA limited prefix");
+            }
+            if (!packed) {
+                int error;
+                error_.download(&error, 1);
+                if (!error) ++limitsCompleted;
+                return !error;
+            }
+            if (final)
+                break;
+            if constexpr (!sr) {
+                if (pressure) {
+                    auto *flags = reinterpret_cast<unsigned char *>(pressure + count_);
+                    limiter::mark<<<blocks, block>>>(cells_.data(), input_.data(),
+                        pressure, flags, params_.gamma, count_);
+                    check(cudaGetLastError(), "CUDA hydro shock sensor");
+                    limiter::transverse<<<blocks, block>>>(cells_.data(), flags, count_);
+                    check(cudaGetLastError(), "CUDA hydro transverse faces");
+                }
+            }
+            spatial({levels ? stageRates_.data() : nullptr, s});
+            combine(s);
+        }
+        auto *result = step_.start >= 0 || step_.owned ?
+            reinterpret_cast<M *>(projected_.data()) : input_.data();
+        auto *status = reinterpret_cast<unsigned char *>(result) + bytes - sizeof(int);
+        check(cudaMemcpyAsync(status, error_.data(), sizeof(int), cudaMemcpyDeviceToDevice),
+            "CUDA hydro limiter result");
+        check(cudaMemcpy(packed, result, bytes, cudaMemcpyDeviceToHost),
+            "CUDA hydro limited modes");
+        recordTransfer(cudaMemcpyDeviceToHost, bytes);
+        int error;
+        std::memcpy(&error, reinterpret_cast<unsigned char const *>(packed) + bytes - sizeof(int),
+            sizeof(error));
+        if (error) {
+            if (!advance && step_.start < 0 && !step_.owned) {
+                // A closed ADER corrector stayed resident for this pass.
+                // Restore it intact for host limiting and step rejection.
+                std::swap(input_, output_);
+                input_.download(packed, count_);
+            }
+            return false;
+        }
+        limitsCompleted += advance ? 4 : 1;
+        completed += advance ? 3 : 0;
+        if (advance) completedFaces += 3 * std::size_t(step_.faces);
+        return true;
+    }
+
     bool apply(M* packed, amr::RkRotation const* rotation, int levels, int stage) override {
         // All three SSPRK stages share this tick's compact level table.
         if (levels && stage == 0) {
@@ -1120,26 +1377,10 @@ public:
         output_.reserve(count_);
         bool const checkState = sr || (step_.start >= 0 && step_.faces);
         if (checkState) {
-            int const zero = 0;
-            error_.upload(&zero, 1);
+            error_.reserve(1);
+            check(cudaMemset(error_.data(), 0, sizeof(int)), "CUDA hydro stage status");
         }
-        volume<<<count_, threads>>>(basis_.data(), cells_.data(), params_, input_.data(),
-            output_.data(), error_.data(), rates);
-        check(cudaGetLastError(), "AMR hydro volume");
-        for (int d = 0; d < D; ++d) {
-            faces<<<count_, threads>>>(basis_.data(), cells_.data(), params_, d, input_.data(),
-                projected_.data(), error_.data(), rates);
-            check(cudaGetLastError(), "AMR hydro faces");
-            lift<<<count_, threads>>>(basis_.data(), cells_.data(), d, projected_.data(), output_.data());
-            check(cudaGetLastError(), "AMR hydro lift");
-        }
-        if (step_.faces) {
-            rkMortars<<<step_.faces, threads>>>(basis_.data(), mortarBasis_.data(),
-                cells_.data(), mortars_.data(), params_, step_, input_.data(), projected_.data(),
-                history(), rates, error_.data());
-            check(cudaGetLastError(), "CUDA hydro mortar flux");
-            gather<false>(output_.data(), stage);
-        }
+        spatial(rates);
         if (checkState) {
             int error;
             error_.download(&error, 1);
@@ -1150,10 +1391,7 @@ public:
         if (stage_ < 0) {
             output_.download(packed, stage == 2 ? step_.finishing : count_);
         } else {
-            auto const size = std::size_t(count_) * M::fields * Basis<D>::modes;
-            nextStage<<<(size + 127) / 128, 128>>>(input_.data(), output_.data(),
-                base_.data(), partial_.data(), stage_, size);
-            check(cudaGetLastError(), "CUDA hydro SSPRK combination");
+            combine(stage_);
             input_.download(packed, count_);
         }
         ++completed;
@@ -1166,23 +1404,38 @@ public:
         if constexpr (!sr) {
             if (!spaceTime_.data())
                 spaceTime_.upload(&a, 1);
-            polynomials_.reserve(count_);
+            polynomials_.reserve(step_.owned ? step_.owned + step_.imports : count_);
             exported_.reserve(mortars);
             if (levels) uploadRates(profiles_, rotation, levels);
             auto const *active = levels ? profiles_.data() : nullptr;
             // This storage is idle until the face projection starts.
             auto *means = momentum ? reinterpret_cast<double *>(projected_.data()) : nullptr;
-            predictVolume<<<count_, SpaceTime<D>::nodes>>>(basis_.data(), spaceTime_.data(), cells_.data(),
-                params_, input_.data(), polynomials_.data(), exported_.data(), active, means);
-            check(cudaGetLastError(), "AMR ADER predictor and volume");
-            if (momentum) {
+            if (count_) {
+                predictVolume<<<count_, SpaceTime<D>::nodes>>>(basis_.data(), spaceTime_.data(),
+                    cells_.data(), params_, input_.data(), polynomials_.data(), exported_.data(),
+                    active, means);
+                check(cudaGetLastError(), "AMR ADER predictor and volume");
+            }
+            if (momentum && count_) {
                 auto const bytes = std::size_t(count_) * D * sizeof(double);
                 check(cudaMemcpy(momentum, means, bytes, cudaMemcpyDeviceToHost), "ADER momentum");
                 recordTransfer(cudaMemcpyDeviceToHost, bytes);
             }
-            for (int d = 0; d < D; ++d) {
-                predictFaces<<<count_, 2 * threads>>>(basis_.data(), spaceTime_.data(), cells_.data(),
-                    params_, d, polynomials_.data(), projected_.data(), active);
+            exported_.download(traces, mortars);
+            if (!step_.owned) correct(packed, nullptr, levels != 0);
+        } else {
+            throw std::logic_error("ADER requires Euler hydrodynamics");
+        }
+    }
+
+    void correct(M *packed, Predictor<D> const *imports, bool rotating) override {
+        if constexpr (!sr) {
+            if (step_.imports)
+                uploadStrip(polynomials_.data() + step_.owned, imports, step_.imports);
+            auto const *active = rotating ? profiles_.data() : nullptr;
+            for (int d = 0; count_ && d < D; ++d) {
+                predictFaces<<<count_ + step_.imports, 2 * threads>>>(basis_.data(), spaceTime_.data(),
+                    cells_.data(), params_, d, polynomials_.data(), projected_.data(), active, step_);
                 check(cudaGetLastError(), "AMR ADER face projection");
                 lift<<<count_, threads>>>(basis_.data(), cells_.data(), d, projected_.data(),
                     input_.data());
@@ -1195,8 +1448,8 @@ public:
                 check(cudaGetLastError(), "CUDA ADER space-time mortar flux");
                 gather<true>(input_.data(), -1);
             }
-            exported_.download(traces, mortars);
-            input_.download(packed, step_.finishing);
+            if (packed)
+                input_.download(packed, step_.finishing);
             ++completed;
             completedFaces += step_.faces;
         } else {
@@ -1209,6 +1462,10 @@ public:
 
 std::size_t completedBatches() noexcept {
     return completed;
+}
+
+std::size_t completedLimits() noexcept {
+    return limitsCompleted;
 }
 
 std::size_t completedMortars() noexcept {
