@@ -17,6 +17,20 @@ using amr::PatchBox;
 using amr::PointD;
 using amr::Region;
 
+TEST(AmrLayout, ChildIndicesRoundTripAcrossTheOrigin) {
+    for (int const x : {std::numeric_limits<int>::min() + 1, -3, -2, -1, 0, 1, 2, 3}) {
+        std::array const point{x, -1, 2};
+        EXPECT_EQ(amr::childPoint(amr::parent(point), amr::childIndex(point)), point);
+    }
+}
+
+TEST(AmrLayout, OversizedPatchRejectedBeforeHaloAllocation) {
+    for (int const width : {2048, 1 << 21}) {
+        std::vector<PatchBox<3>> const layout{{0, Region<3>(width)}};
+        EXPECT_THROW((amr::ExchangePlanD<3>(layout, width)), std::overflow_error);
+    }
+}
+
 TEST(AmrLayout, SubtractionCoversEachRemainingCellOnce) {
     Region<3> const base{{-2, 1, 3}, {4, 6, 8}};
     for (auto const& cut : {Region<3>{{-1, 2, 4}, {3, 5, 7}}, Region<3>{{0, 0, 4}, {6, 9, 7}},

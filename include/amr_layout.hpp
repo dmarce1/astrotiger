@@ -261,6 +261,27 @@ public:
     }
 };
 
+namespace layout_detail {
+
+    // A 3D product can exceed ptrdiff_t before it can be range checked.
+    template <int D>
+    constexpr __uint128_t volume(Region<D> const& box) {
+        __uint128_t cells = 1;
+        for (int d = 0; d < D; ++d) {
+            cells *= box.span(d);
+        }
+        return cells;
+    }
+
+    template <int D>
+    void checkPatchSize(Region<D> const& box) {
+        if (volume(box) > std::numeric_limits<int>::max()) {
+            throw std::overflow_error("AMR patch exceeds cell index range");
+        }
+    }
+
+}    // namespace layout_detail
+
 template <int D>
 LayoutIndex<D> validateLayout(
     std::vector<PatchBox<D>> const& patches, int baseWidth, int maxLevel) {
@@ -272,13 +293,7 @@ LayoutIndex<D> validateLayout(
     }
     int const width = baseWidth << maxLevel;
     // Count volume exactly even when the finest 3D domain exceeds 64 bits.
-    auto const volume = [](Region<D> const& box) {
-        __uint128_t cells = 1;
-        for (int d = 0; d < D; ++d) {
-            cells *= box.span(d);
-        }
-        return cells;
-    };
+    using layout_detail::volume;
     auto const touches = [width](Region<D> const& a, Region<D> const& b) {
         for (int d = 0; d < D; ++d) {
             if (a.upperBound(d) < b.lowerBound(d) &&

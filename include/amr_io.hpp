@@ -344,6 +344,11 @@ namespace detail {
             hsize_t total = 0;
             for (int p = 0; p < count; ++p) {
                 auto const& box = writing ? mesh.region(p).box : layout[p].box;
+                if constexpr (!writing) {
+                    // Validate the same index range as the destination solver
+                    // before sizing any mode from untrusted checkpoint data.
+                    layout_detail::checkPatchSize(mhd ? box : box.pad(1));
+                }
                 total += box.volume();
             }
             constexpr int modes = kModeSize<D, Hierarchy::order>;

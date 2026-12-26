@@ -231,6 +231,20 @@ TEST_F(AmrIO, RejectsMismatchedDimensionsLayoutAndBlockSizeBeforeReset) {
     EXPECT_EQ(otherBlocks.size(), 1u);
 }
 
+TEST_F(AmrIO, RejectsOversizedPatchBeforeReadingFieldData) {
+    amr::Hydro3D cube(4, 9);
+    cube.initialize(wave3D);
+    amr::writeCheckpoint(cube, filename, 7, 0.125);
+    {
+        H5::H5File file(filename, H5F_ACC_RDWR);
+        int const patch[] = {9, 0, 0, 0, 2048, 2048, 2048};
+        file.openDataSet("patches").write(patch, H5::PredType::NATIVE_INT);
+    }
+    auto const before = cube.totals();
+    EXPECT_THROW(amr::readCheckpoint(cube, filename), std::overflow_error);
+    EXPECT_EQ(cube.totals(), before);
+}
+
 TEST_F(AmrIO, RejectsUnusableTimeAndCycleBeforeReset) {
     constexpr int last = std::numeric_limits<int>::max();
     amr::writeCheckpoint(mesh, filename, last, 0.125);
