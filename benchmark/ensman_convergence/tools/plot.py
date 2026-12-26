@@ -245,7 +245,7 @@ def profile_page(k, raw, rows, field, region, title, note, ylabel, unit, mode="f
     band = "2.125 to 2.5" if is_flux else "1.875 to 2.125"
     caption(
         fig,
-        f"Shading marks the RMS window from {band} × 10¹⁴ cm. The material ends at 2 × 10¹⁴ cm. Top panels show {levels[-1]} shells.",
+        f"Shading marks the RMS window from {band} × 10¹⁴ cm. The material ends at 2 × 10¹⁴ cm. Top panels show {levels[-1]:,} shells.",
         f"RMS uses volume weights after averaging conserved fields onto {levels[0]} shells. The lower plots use logarithmic axes. See the refinement checks before attributing a gap to closure.",
     )
     return fig
@@ -445,7 +445,7 @@ def table_page(k, rows, controls):
             fig.text(
                 x,
                 top - 0.027,
-                "160 shells" if i % 2 == 0 else f"{FINE} shells",
+                "160 shells" if i % 2 == 0 else f"{FINE:,} shells",
                 ha="right",
                 size=10.6,
                 color=MUTED,
@@ -568,7 +568,7 @@ def edge_page(k, surface, field):
     fig, axs = header(
         k,
         f"{kind} temperatures beside the surface",
-        "The top row follows the last dense shell as it shrinks. The bottom row holds the physical thickness fixed on the three finest meshes.",
+        "The top row follows the last dense shell as it shrinks. The bottom row holds the physical thickness fixed on the four finest meshes.",
         tag="SURFACE TEMPERATURE",
     )
     key(fig, LABELS, COLORS, DASH, SYMBOLS)
@@ -597,8 +597,8 @@ def edge_page(k, surface, field):
             ax.set_ylabel(f"{kind} temperature  ·  K")
     caption(
         fig,
-        "The fixed layer extends 1.953125 × 10¹¹ cm inward from the density jump. Each point uses one, two or four shells, weighted by volume before conversion to K.",
-        "The vertical line marks unit optical depth per dense shell. Only the 5,120-shell grid falls below it. These averages do not give the exact face temperature.",
+        "The fixed layer extends 1.953125 × 10¹¹ cm inward from the density jump. We average energy over one, two, four or eight shells by volume.",
+        "The vertical line marks unit optical depth per dense shell. The two finest grids fall below it. These averages do not give the exact face temperature.",
     )
     return fig
 
@@ -632,7 +632,7 @@ def convergence_page(k, changes):
     caption(
         fig,
         "The window spans radii 1.875–2.125 × 10¹⁴ cm. RMS weights shells by volume. The largest local change can reveal a thin layer that a regional average misses.",
-        "The vertical line marks unit cell optical depth in dense gas. The 5,120-shell calculation is the first with no thick-cell flux correction.",
+        "The vertical line marks unit cell optical depth. At 5,120 and 10,240 shells the thick-cell correction is inactive throughout the sphere.",
     )
     return fig
 
@@ -651,16 +651,16 @@ def layer_page(k, raw):
         for col, m in enumerate(MODELS):
             ax = axs[row, col]
             label(ax, case.title() + f"   /   M{m}")
-            ax.axvspan(-12, 0, color="#e9f4f4", lw=0)
+            ax.axvspan(-6, 0, color="#e9f4f4", lw=0)
             ax.axvline(0, color=MUTED, ls="--", lw=1)
             for i, n in enumerate(ns):
                 v = raw[case, "fixed", m, n]
                 x = (v["r"] - 2e14) * 1.19e-11
                 for side in [x < 0, x > 0]:
-                    mask = side & (x >= -13.5) & (x < 7.5)
+                    mask = side & (x >= -7.2) & (x < 4.2)
                     lines(ax, x[mask], v["Trad"][mask], i)
-            ax.set_xlim(-12, 6)
-            ax.set_xticks([-12, -9, -6, -3, 0, 3, 6])
+            ax.set_xlim(-6, 3)
+            ax.set_xticks([-6, -4, -2, 0, 2])
             ax.set_xlabel("Distance in mean free paths")
             if col == 0:
                 ax.set_ylabel("Radiation temperature  ·  K")
@@ -671,7 +671,7 @@ def layer_page(k, raw):
     caption(
         fig,
         "Shading marks dense material. Each colored line stops at the nearest shell center on its side. No interpolation crosses the surface.",
-        "The last three cell widths are 2.324, 1.162 and 0.581 dense mean free paths. The horizontal scale outside the material uses the same length unit.",
+        "The last three cell widths are 1.162, 0.581 and 0.291 dense mean free paths. The horizontal scale outside the material uses the same length unit.",
     )
     return fig
 
