@@ -55,6 +55,8 @@ namespace {
                             dg_detail::legendre(k, (Mat::Points::nodes[i] + 2 * side - 1) / 2);
             return m;
         }();
+        // Fixed strides let the small tangential sweeps run in place.
+#pragma GCC unroll 3
         for (int d = 0; d < D; ++d) {
             int const s = stride<D, Q>(d), lines = ipow(Q, d);
             auto *x = modes.data();
@@ -277,17 +279,17 @@ void MHD<D, N>::synchronize(
             Cell const coarse = left ? f.left : f.right, fine = left ? f.right : f.left;
             if (level >= 0 && region(fine.patch).level != level)
                 continue;
-            auto const sub = Basis::prolong(
-                values[coarse.patch][coarse.index], faceChild(f.axis, left ? 1 : -1, f.half));
+            int const child = faceChild(f.axis, left ? 1 : -1, f.half);
             auto &dst = values[fine.patch][fine.index];
             for (int t = 0; t < D; ++t)
                 if (t != f.axis) {
+                    auto const sub = Basis::prolongTrace(
+                        values[coarse.patch][coarse.index], f.axis, t, child);
                     for (int m = 0; m <= N; ++m) {
-                        auto const idx = [&](int e) {
-                            return f.axis < t ? Basis::index(f.axis, t, e, m) :
-                                                Basis::index(t, f.axis, m, e);
-                        };
-                        transfer(sub.begin() + idx(left ? N : 0), dst.begin() + idx(left ? 0 : N));
+                        int const e = left ? 0 : N;
+                        int const idx = f.axis < t ? Basis::index(f.axis, t, e, m) :
+                                                    Basis::index(t, f.axis, m, e);
+                        transfer(sub.begin() + m * Basis::depth, dst.begin() + idx);
                     }
                 }
         }
@@ -297,8 +299,15 @@ template <int D, int N>
 auto MHD<D, N>::modes(Cell c) const -> Modes {
     Modes result;
     for (int f = 0; f < F; ++f)
-        for (int m = 0; m < M; ++m)
-            result[f][m] = u_[c.patch][f][m][c.index];
+        result[f] = fieldModes(c, f);
+    return result;
+}
+
+template <int D, int N>
+auto MHD<D, N>::fieldModes(Cell c, int f) const -> std::array<double, M> {
+    std::array<double, M> result;
+    for (int m = 0; m < M; ++m)
+        result[m] = u_[c.patch][f][m][c.index];
     return result;
 }
 
@@ -502,11 +511,10 @@ bool MHD<D, N>::regrid(Layout const &layout) {
 
 template <int D, int N>
 auto MHD<D, N>::nodes(Cell c) const -> Nodes {
-    auto const u = modes(c);
     Nodes values{};
     for (int f = 0; f < F; ++f)
         if (!staggered(f))
-            values[f] = dgSynthesize<double, D, N, lobatto>(u[f]);
+            values[f] = dgSynthesize<double, D, N, lobatto>(fieldModes(c, f));
     if (ct_) {
         auto const b = magnetic(c);
         for (int d = 0; d < D; ++d)
@@ -517,12 +525,11 @@ auto MHD<D, N>::nodes(Cell c) const -> Nodes {
 
 template <int D, int N>
 auto MHD<D, N>::trace(Cell c, int axis, int side, int half) const -> Face {
-    auto const u = modes(c);
     Face result{};
     auto const face = dg::toFace(axis, side);
     for (int f = 0; f < F; ++f)
         if (!staggered(f)) {
-            auto v = dgTrace<double, D, N>(face, u[f]);
+            auto v = dgTrace<double, D, N>(face, fieldModes(c, f));
             if (half >= 0)
                 v = prolong<D - 1, N>(v, half);
             result[f] = dgSynthesize<double, D - 1, N, lobatto>(v);
@@ -1219,7 +1226,13 @@ void MHD<D, N>::prepareSubcycling() {
         for (size_t j = start; j < i; ++j) {
             auto const &e = edges_[j];
             mark(e.cell, lo);
-            if (region(e.cell.patch).level == lo)
+            // Bits 0 and 1 mark the two donor rings. The remaining bits
+            // select high faces incident on this mixed edge, separately
+            // for a coarse donor (2..4) and a fine donor (5..7).
+            bool const coarse = region(e.cell.patch).level == lo;
+            work.mask[e.cell.patch][e.cell.index] |=
+                Basis::upperFaces(e.slot) << (coarse ? 2 : 5);
+            if (coarse)
                 for (int k = 0; k < Basis::depth; ++k)
                     work.bands[lo].shared.push_back({e.cell, e.slot + k, 0, 0});
         }
@@ -1277,15 +1290,24 @@ void MHD<D, N>::derivatives(Workspace &work, int first, int last, double dt, int
     size_t index = 0;
     faces([&](Interface const &face) {
         if (face.half < 0) {
-            if (selected(face.left) && selected(face.right)) {
-                int const l = region(face.left.patch).level;
-                bool const active = l >= first && l <= last;
-#ifdef ASTROTIGER_CUDA
-                if (offload && active && deviceInterior(face))
+            int const l = region(face.left.patch).level;
+            bool const active = l >= first && l <= last;
+            if (!active) {
+                // Two donors can be adjacent along a hanging line whose
+                // electric field will be overwritten by the parent trace.
+                // Only actual four-quadrant edges need this Riemann solve.
+                if (!ct_ || l < first - 1 || l > last + 1)
                     return;
-#endif
-                interface(face, nullptr, 0, active, active);
+                auto const mask = local_.mask[face.left.patch][face.left.index];
+                if (!(mask & (1u << (face.axis + (l < first ? 2 : 5)))))
+                    return;
+                assert(selected(face.right));
             }
+#ifdef ASTROTIGER_CUDA
+            if (offload && active && deviceInterior(face))
+                return;
+#endif
+            interface(face, nullptr, 0, active, active);
             return;
         }
         int const l = std::min(region(face.left.patch).level, region(face.right.patch).level);

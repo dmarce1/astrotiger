@@ -162,6 +162,7 @@ private:
     void projectMagnetic(int level = -1);
     Sample sample(int level, Point x) const;
     Modes modes(Cell c) const;
+    std::array<double, M> fieldModes(Cell c, int f) const;
     Magnetic magnetic(Cell c) const;
     Nodes nodes(Cell c) const;
     Face trace(Cell c, int axis, int side, int half) const;
