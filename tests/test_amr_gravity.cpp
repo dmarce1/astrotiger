@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <limits>
 #include <numbers>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <valarray>
@@ -16,7 +17,9 @@
 
 #include "amr_gravity.hpp"
 #include "amr_io.hpp"
+#include "amr_particles.hpp"
 #include "dark_matter.hpp"
+#include "dark_matter_detail.hpp"
 
 namespace {
 
@@ -80,6 +83,25 @@ TEST(AmrGravity, ForceLookupCannotCrossPatchBoundaries) {
 }
 
 constexpr double kKickTolerance = 256 * std::numeric_limits<double>::epsilon();
+
+// Sum the actual stored energy, independently of the kick work budget.
+long double totalEnergy(auto const &mesh, double potential, double length = 1.,
+    std::span<dark_matter::Particle const> bodies = {}) {
+    long double total = potential;
+    for (size_t p = 0; p < mesh.size(); ++p) {
+        long double const h = 1.L / (mesh.baseWidth() << mesh.region(p).level);
+        for (double e : mesh.state(p)[4][0]) {
+            total += h * h * h * e;
+        }
+    }
+    for (auto const &body : bodies) {
+        long double const factor = 0.5L * body.mass / (length * length * length);
+        for (double v : body.momentum) {
+            total += factor * v * v;
+        }
+    }
+    return total;
+}
 
 struct KickIntegrals {
     std::array<double, 3> first{}, angular{};
@@ -145,6 +167,63 @@ KickIntegrals kickIntegrals(Mesh const &mesh, amr::PeriodicGravity<Mesh> const *
     return result;
 }
 
+TEST(AmrGravity, RedistributionProtectsColdCellsAndLeavesOtherFieldsAlone) {
+    amr::Hydro3D mesh(4, 0);
+    mesh.initialize([](auto) { return stationary(1.); });
+    auto &u = mesh.state(0);
+    // One very cold, fast cell. The second cell has a momentum slope
+    // whose kinetic energy consumes most of the heat at the end points.
+    u[0][0][0] = 10.;
+    u[4][0][0] = 50. + 1.e-13;
+    u[0][1][1] = 1.5;
+    u[4][1][1] = .125;
+    auto const initial = u;
+    amr::PeriodicGravity gravity(mesh, 1., 1.);
+    double const before = gravity.potentialEnergy() - .75;
+    auto const energy = totalEnergy(mesh, before);
+    gravity.correctRemap(before);
+    EXPECT_NEAR(energy, totalEnergy(mesh, gravity.potentialEnergy()), kKickTolerance);
+    EXPECT_EQ(u[4][0][0], initial[4][0][0]);
+    EXPECT_GT(u[4][0][1] - .125, .5 * 1.5 * 1.5);
+    EXPECT_LT(u[4][0][1], initial[4][0][1]);
+    for (size_t f = 0; f < u.size(); ++f) {
+        for (size_t m = 0; m < u[f].size(); ++m) {
+            if (f != 4 || m != 0) {
+                EXPECT_TRUE((u[f][m] == initial[f][m]).min());
+            }
+        }
+    }
+    // An impossible debit must fail before applying a partial correction.
+    auto const saved = u[4][0];
+    EXPECT_THROW(gravity.correctRemap(-10.), std::domain_error);
+    EXPECT_TRUE((saved == u[4][0]).min());
+}
+
+TEST(AmrGravity, ExplicitRegridAndBatchRemapAgreeBeforeFurtherEvolution) {
+    amr::Hydro3D mesh(4, 1);
+    mesh.initialize([](auto x) { return stationary(1. + .4 * x[0] * x[1]); });
+    auto console = mesh;
+    amr::PeriodicGravity gravity(mesh, 2., .5);
+    double const previous = gravity.potentialEnergy();
+    auto const initial = kickIntegrals(mesh);
+    auto const energy = totalEnergy(mesh, previous);
+    amr::Hydro3D::Layout const layout{
+        {0, {{0, 0, 0}, {2, 4, 4}}}, {1, {{4, 0, 0}, {8, 8, 8}}}};
+    gravity.regrid(layout);
+    console.regrid(layout);
+    amr::PeriodicGravity after(console, 2., .5);
+    ASSERT_NEAR(after.potentialEnergy(), gravity.potentialEnergy(), kKickTolerance);
+    ASSERT_GT(std::abs(previous - after.potentialEnergy()), 1.e-7);
+    after.correctRemap(previous);
+    initial.check(kickIntegrals(mesh));
+    initial.check(kickIntegrals(console));
+    EXPECT_NEAR(energy, totalEnergy(mesh, gravity.potentialEnergy()), kKickTolerance);
+    EXPECT_NEAR(energy, totalEnergy(console, after.potentialEnergy()), kKickTolerance);
+    for (size_t p = 0; p < mesh.size(); ++p) {
+        EXPECT_TRUE((mesh.state(p)[4][0] == console.state(p)[4][0]).min());
+    }
+}
+
 template <typename Mesh>
 Mesh firstKick(Mesh const &mesh, amr::PeriodicGravity<Mesh> const &gravity, double dt) {
     auto control = mesh;
@@ -195,6 +274,7 @@ void checkCentroidKicks(bool mixed, TimeStepping stepping) {
     constexpr double length = 2., dt = 1. / 2048;
     amr::PeriodicGravity gravity(mesh, length, .5);
     auto const initial = kickIntegrals(mesh, &gravity, true);
+    auto const energy = totalEnergy(mesh, gravity.potentialEnergy());
 
     // Replay transport from the independently boosted state. This includes
     // the actual periodic fluxes at every RK stage or ADER quadrature time.
@@ -206,9 +286,15 @@ void checkCentroidKicks(bool mixed, TimeStepping stepping) {
     ASSERT_EQ(gravity.advance(0., dt, stepping), dt);
     EXPECT_EQ(mesh.lastFineSteps(), mixed && stepping == TimeStepping::subcycle ? 2 : 1);
     drift.check(kickIntegrals(mesh, &gravity));
+    EXPECT_NEAR(energy, totalEnergy(mesh, gravity.potentialEnergy()), kKickTolerance);
     if (mixed) {
-        ASSERT_TRUE(gravity.adapt(10.));
-        drift.check(kickIntegrals(mesh, &gravity));
+        for (double threshold : {10., 1.e-4}) {
+            double const before = gravity.potentialEnergy();
+            ASSERT_TRUE(gravity.adapt(threshold));
+            EXPECT_GT(std::abs(gravity.potentialEnergy() - before), 1.e-6);
+            drift.check(kickIntegrals(mesh, &gravity));
+            EXPECT_NEAR(energy, totalEnergy(mesh, gravity.potentialEnergy()), kKickTolerance);
+        }
     }
 }
 
@@ -253,12 +339,14 @@ void checkIsolatedDrift() {
     ASSERT_EQ(gravity.width(), 16);
     EXPECT_GT(std::abs(gravity.acceleration(0, box.flatten({8, 8, 7}))[0]), .01);
     auto expected = kickIntegrals(mesh);
+    auto const energy = totalEnergy(mesh, gravity.potentialEnergy());
     for (int d = 0; d < 3; ++d) {
         expected.first[d] += dt / length * expected.totals[d];
     }
     ASSERT_EQ(gravity.advance(0., dt, TimeStepping::subcycle), dt);
     ASSERT_EQ(mesh.lastFineSteps(), 2);
     expected.check(kickIntegrals(mesh, &gravity));
+    EXPECT_NEAR(energy, totalEnergy(mesh, gravity.potentialEnergy()), kKickTolerance);
 }
 
 TEST(AmrGravity, MovingMassAndSpinWithQuietPeriodicSeams) {
@@ -322,6 +410,7 @@ void checkWorker(TimeStepping stepping) {
     double time = 0;
     for (double end : {1.e-5, 2.e-5}) {
         double const initial = gravity.potentialEnergy();
+        auto const energy = totalEnergy(worker, initial);
         double const dt = gravity.advance(time, end, stepping);
         auto const result = amr::distributed::evolveGravity(
             worker, time, end, 1, stepping, length, constant);
@@ -332,6 +421,7 @@ void checkWorker(TimeStepping stepping) {
         EXPECT_EQ(result.poissonWidth, gravity.width());
         EXPECT_NEAR(result.initialPotential, initial, 1.e-12);
         EXPECT_NEAR(result.finalPotential, gravity.potentialEnergy(), 1.e-12);
+        EXPECT_NEAR(energy, totalEnergy(worker, result.finalPotential), kKickTolerance);
         EXPECT_LE(result.residual, 1.e-11);
         EXPECT_EQ(result.gravityBytes, 0u);
         EXPECT_EQ(result.gravityPackets, 0u);
@@ -389,7 +479,10 @@ void checkMixedGravity(TimeStepping stepping) {
     amr::PeriodicGravity gravity(mesh, length, 1., bodies);
     ASSERT_EQ(gravity.width(), 8);
     double const dt = 1.e-5;
+    auto const energy = totalEnergy(mesh, gravity.potentialEnergy(), length, bodies);
     auto const check = [&] {
+        EXPECT_NEAR(energy, totalEnergy(mesh, gravity.potentialEnergy(), length, bodies),
+            kKickTolerance);
         auto const gas = mesh.totals();
         EXPECT_NEAR(gas[3], 1.5, 1.e-12);
         EXPECT_GT(std::abs(gas[0]), 1.e-9);
@@ -409,6 +502,7 @@ void checkMixedGravity(TimeStepping stepping) {
     ASSERT_TRUE(gravity.adapt(10.));
     ASSERT_EQ(gravity.width(), 4);
     EXPECT_EQ(before, bodies);
+    check();
     ASSERT_EQ(gravity.advance(dt, 2 * dt, stepping), dt);
     check();
 }
@@ -445,6 +539,7 @@ TEST(AmrGravity, JointGasParticleMomentsIncludePhysicalVolumeAndSeamFlux) {
         return result;
     };
     auto expected = both();
+    auto const energy = totalEnergy(mesh, gravity.potentialEnergy(), length, bodies);
     auto control = firstKick(mesh, gravity, dt);
     auto const kicked = kickIntegrals(control);
     ASSERT_EQ(control.advance(0., dt / length, mode), dt / length);
@@ -458,6 +553,104 @@ TEST(AmrGravity, JointGasParticleMomentsIncludePhysicalVolumeAndSeamFlux) {
     }
     ASSERT_EQ(gravity.advance(0., dt, mode), dt);
     expected.check(both());
+    EXPECT_NEAR(energy, totalEnergy(mesh, gravity.potentialEnergy(), length, bodies),
+        kKickTolerance);
+}
+
+TEST(AmrGravity, ParticleOwnershipUsesHalfOpenMixedLevelLeaves) {
+    amr::Hydro3D mesh(4, 1);
+    split(mesh);
+    auto const patch = [&](double x) {
+        return amr::distributed::particlePatch(mesh, 3., {x, 1., 2.});
+    };
+    EXPECT_EQ(patch(0.), 0u);
+    EXPECT_EQ(patch(std::nextafter(1.5, 0.)), 0u);
+    EXPECT_EQ(patch(1.5), 1u);
+    EXPECT_EQ(patch(std::nextafter(1.5, 3.)), 1u);
+    EXPECT_EQ(patch(std::nextafter(3., 0.)), 1u);
+    EXPECT_THROW(patch(3.), std::invalid_argument);
+    EXPECT_THROW(patch(-0.01), std::invalid_argument);
+}
+
+TEST(AmrGravity, ThreeOwnersRouteParticlesAndReuseStableIds) {
+    using amr::distributed::ParticleBatch;
+    using dark_matter::Particle;
+    using Buffers = std::vector<std::vector<double>>;
+    struct Mesh : amr::Hydro3D {
+        Mesh() : amr::Hydro3D(4, 1) {}
+        size_t owner(size_t p) const { return p; }
+    } mesh;
+    mesh.reset({{0, {{0, 0, 0}, {2, 4, 4}}}, {1, {{4, 0, 0}, {6, 8, 8}}},
+        {1, {{6, 0, 0}, {8, 8, 8}}}});
+    // IDs 0, 1 and 2 move 1->2, 0->1 and 2->0 (periodic). ID 6 moves 1->0
+    // so the console must merge arrivals in a different order than received.
+    constexpr double length = 3.;
+    std::array const initial{Particle{{2.125, 1., 1.}, {.25, 0, 0}, 1.},
+        Particle{{1.375, 1., 1.}, {.25, 0, 0}, 2.}, Particle{{2.875, 1., 1.}, {.25, .5, -.25}, 3.},
+        Particle{{1.875, 1., 1.}, {}, 4.}, Particle{{.375, 2., 1.}, {}, 5.},
+        Particle{{2.625, 2., 1.}, {}, 6.}, Particle{{1.625, 1., 1.}, {-.25, 0, 0}, 7.}};
+    std::array<std::vector<amr::distributed::Body>, 3> local;
+    for (size_t i = 0; i < initial.size(); ++i) {
+        auto const p = amr::distributed::particlePatch(mesh, length, initial[i].position);
+        local[p].push_back({i, initial[i]});
+    }
+    std::array batch{ParticleBatch(local[0], length, initial), ParticleBatch(local[1], length, {}),
+        ParticleBatch(local[2], length, {})};
+    std::array<amr::distributed::Result, 3> report{};
+    std::array<size_t, 3> const cells{0, 1, 2};
+    gravity::Solver field(4, length, {.boundary = gravity::Boundary::periodic});
+    Buffers forces(3);
+    auto expected = initial;
+    // Build the initial field, cross the seams, then reuse the new owner order.
+    for (double dt : {0., 1., 1.}) {
+        std::array packets{Buffers(3), Buffers(3), Buffers(3)};
+        for (size_t i = 0; i < 3; ++i) {
+            packets[i][0].resize(cells[i], 42.);    // Existing gas density prefix.
+            std::fill(forces[i].begin(), forces[i].end(), 0.);    // Ballistic drift.
+            batch[i].route(mesh, i, dt, forces[i], packets[i], report[i]);
+            forces[i].clear();
+            for (size_t j = 0; j < i; ++j) {
+                packets[i][j].swap(packets[j][i]);
+            }
+        }
+        batch[0].receiveRoot(packets[0], cells);
+        batch[1].receive(packets[1]);
+        batch[2].receive(packets[2]);
+        for (auto &body : expected) {
+            for (int d = 0; d < 3; ++d) {
+                body.position[d] = std::fmod(body.position[d] + dt * body.momentum[d], length);
+            }
+        }
+        std::array<double, 64> rho{}, reference{};
+        batch[0].deposit(rho, 4);
+        dark_matter::Particles(expected, length).deposit(reference, 4);
+        EXPECT_EQ(rho, reference);
+        field.solve(rho);
+        batch[0].gather(field, 4, forces[0], forces);
+        dark_matter::detail::Cloud const cloud(4, length, field);
+        std::array<size_t, 3> counts{};
+        for (size_t id = 0; id < expected.size(); ++id) {
+            auto const &x = expected[id].position;
+            size_t const i = x[0] < 1.5 ? 0 : (x[0] < 2.25 ? 1 : 2);
+            size_t const j = counts[i]++;
+            ASSERT_LT(j, local[i].size());
+            EXPECT_EQ(local[i][j].id, id);
+            EXPECT_EQ(local[i][j].particle, expected[id]);
+            auto const g = cloud.acceleration(field, x);
+            ASSERT_GE(forces[i].size(), 3 * (j + 1));
+            EXPECT_TRUE(std::equal(g.begin(), g.end(), forces[i].begin() + 3 * j));
+        }
+        for (size_t i = 0; i < 3; ++i) {
+            EXPECT_EQ(local[i].size(), counts[i]);
+            EXPECT_EQ(forces[i].size(), 3 * counts[i]);
+        }
+    }
+    EXPECT_EQ(report[0].particleMigrations, 1u);
+    EXPECT_EQ(report[1].particleMigrations, 2u);
+    EXPECT_EQ(report[2].particleMigrations, 1u);
+    EXPECT_EQ(report[0].remoteParticleSteps, 0u);
+    EXPECT_EQ(report[1].remoteParticleSteps, 5u);
+    EXPECT_EQ(report[2].remoteParticleSteps, 4u);
 }
 
 TEST(AmrGravity, ParticleLimitedBatchesPreserveTheCoupledSolution) {
@@ -472,6 +665,7 @@ TEST(AmrGravity, ParticleLimitedBatchesPreserveTheCoupledSolution) {
         std::array bodies{dark_matter::Particle{{0.99, 0.5, 0.5}, {100., 0., 0.}, 1.e-5}};
         auto remote = bodies;
         amr::PeriodicGravity gravity(reference, 1., 1., bodies);
+        auto const energy = totalEnergy(reference, gravity.potentialEnergy(), 1., bodies);
         double time = 0.;
         for (int batch = 0; batch < 2; ++batch) {
             auto const result = amr::distributed::evolveGravity(
@@ -487,6 +681,8 @@ TEST(AmrGravity, ParticleLimitedBatchesPreserveTheCoupledSolution) {
             EXPECT_EQ(result.finalPotential, gravity.potentialEnergy());
             EXPECT_EQ(remote, bodies);
             EXPECT_EQ(worker.totals(), reference.totals());
+            EXPECT_NEAR(energy, totalEnergy(worker, result.finalPotential, 1., remote),
+                kKickTolerance);
         }
         EXPECT_LT(remote[0].position[0], 0.25);
     }
@@ -517,7 +713,9 @@ TEST(AmrGravity, CheckpointRestoresFieldAndRejectsDifferentGravity) {
     mesh.initialize([](auto x) { return stationary(x[0] < 0.5 ? 2. : 1.); });
     amr::PeriodicGravity first(mesh, config.length, config.constant);
     auto const mode = TimeStepping::subcycle;
+    auto const energy = totalEnergy(mesh, first.potentialEnergy());
     double const time = first.advance(0., 1.e-4, mode);
+    ASSERT_TRUE(first.adapt(10.));
     amr::writeCheckpoint(mesh, path.string(), 1, time, config);
     EXPECT_THROW(amr::readCheckpoint(restored, path.string()), std::runtime_error);
     for (auto const other : {amr::GravityCheckpoint{1., 0.25}, amr::GravityCheckpoint{3., 1.}}) {
@@ -526,7 +724,9 @@ TEST(AmrGravity, CheckpointRestoresFieldAndRejectsDifferentGravity) {
     auto const step = amr::readCheckpoint(restored, path.string(), 1., config);
     ASSERT_EQ(step.time, time);
     amr::PeriodicGravity resumed(restored, config.length, config.constant);
+    EXPECT_NEAR(energy, totalEnergy(restored, resumed.potentialEnergy()), kKickTolerance);
     EXPECT_EQ(first.advance(time, 2.e-4, mode), resumed.advance(time, 2.e-4, mode));
+    EXPECT_NEAR(energy, totalEnergy(restored, resumed.potentialEnergy()), kKickTolerance);
     ASSERT_EQ(restored.size(), mesh.size());
     for (size_t p = 0; p < mesh.size(); ++p) {
         for (size_t f = 0; f < mesh.state(p).size(); ++f) {

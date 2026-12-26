@@ -211,6 +211,41 @@ inline void rates(auto& kernel, auto const& groups, auto const& bands, auto& wor
     }
 }
 
+// Conservative dense elimination shared by the isotropic and angular
+// operators. The diagonal stores the part of each donor column not scattered.
+inline void eliminate(auto& m, auto& rows) {
+    auto const n = rows.size();
+    for (std::size_t k = 0; k < n; ++k) {
+        double* out = m.data() + k * n;
+        double pivot = out[k];
+        for (std::size_t j = k + 1; j < n; ++j) {
+            pivot += out[j];
+        }
+        if (!(pivot > 0 && std::isfinite(pivot))) {
+            throw std::domain_error("Invalid Klein-Nishina scattering pivot");
+        }
+        rows[k].inverse = 1 / pivot;
+        for (std::size_t i = k + 1; i < n; ++i) {
+            rows[i].energy += out[i] * rows[k].inverse * rows[k].energy;
+            double* donor = m.data() + i * n;
+            double const ratio = donor[k] * rows[k].inverse;
+            donor[i] += ratio * out[k];
+            for (std::size_t j = k + 1; j < n; ++j) {
+                if (j != i) {
+                    donor[j] += ratio * out[j];
+                }
+            }
+        }
+    }
+    for (std::size_t i = n; i-- > 0;) {
+        double rhs = rows[i].energy;
+        for (std::size_t j = i + 1; j < n; ++j) {
+            rhs += m[j * n + i] * rows[j].energy;
+        }
+        rows[i].energy = rhs * rows[i].inverse;
+    }
+}
+
 // Backward Euler in photon variables E_i/s_i. Storage is indexed donor
 // first. Store positive off-diagonal gains and the residual column sum
 // separately so arbitrarily stiff conservative losses cannot erase the 1.
@@ -244,35 +279,7 @@ inline void solve(
             doppler(i + 1, row.up);
         }
     }
-    for (std::size_t k = 0; k < n; ++k) {
-        double* out = m.data() + k * n;
-        double pivot = out[k];
-        for (std::size_t j = k + 1; j < n; ++j) {
-            pivot += out[j];
-        }
-        if (!(pivot > 0 && std::isfinite(pivot))) {
-            throw std::domain_error("Invalid Klein-Nishina scattering pivot");
-        }
-        rows[k].inverse = 1 / pivot;
-        for (std::size_t i = k + 1; i < n; ++i) {
-            rows[i].energy += out[i] * rows[k].inverse * rows[k].energy;
-            double* donor = m.data() + i * n;
-            double const ratio = donor[k] * rows[k].inverse;
-            donor[i] += ratio * out[k];
-            for (std::size_t j = k + 1; j < n; ++j) {
-                if (j != i) {
-                    donor[j] += ratio * out[j];
-                }
-            }
-        }
-    }
-    for (std::size_t i = n; i-- > 0;) {
-        double rhs = rows[i].energy;
-        for (std::size_t j = i + 1; j < n; ++j) {
-            rhs += m[j * n + i] * rows[j].energy;
-        }
-        rows[i].energy = rhs * rows[i].inverse;
-    }
+    eliminate(m, rows);
     for (std::size_t i = 0; i < n; ++i) {
         rows[i].energy *= bands[i].photon;
     }

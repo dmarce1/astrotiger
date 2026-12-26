@@ -57,6 +57,13 @@ public:
         return ghosts_[p];
     }
 
+    // A device batch deduplicates these across peers before fetching traces.
+    void forEachExport(auto const &visit) const {
+        for (auto const &peer : exports_)
+            for (auto const &donor : peer)
+                visit(donor.cell);
+    }
+
     int donorIndex(Cell c) const {
         return indices_[offsets_[c.patch] + c.index];
     }

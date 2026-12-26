@@ -23,6 +23,7 @@ struct Result {
     std::size_t bytes = 0, packets = 0;
     std::size_t transferBytes = 0, transferPackets = 0;
     std::size_t gravityBytes = 0, gravityPackets = 0;
+    std::size_t particleMigrations = 0, remoteParticleSteps = 0;
     // Diagnostics computed on the console by the Poisson solve.
     double initialPotential = 0, finalPotential = 0, residual = 0;
     int poissonWidth = 0;
@@ -52,8 +53,8 @@ inline int batchLimit(int step, auto const &options, auto const &run) {
 }
 
 // Called on locality zero with a synchronized mesh. The same mesh receives
-// every updated patch before the next regrid, checkpoint or output. Particles
-// stay with the Poisson grid on locality zero throughout the interval.
+// every updated patch before the next regrid, checkpoint or output. Particle
+// owners follow the leaf partition and return records in checkpoint order.
 template <typename Mesh>
 Result advance(Mesh &grid, double time, double end, int maxCycles, TimeStepping stepping,
     double length = 0, double constant = 0, std::span<dark_matter::Particle> particles = {});

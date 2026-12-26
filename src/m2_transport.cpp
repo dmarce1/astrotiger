@@ -77,7 +77,8 @@ static void transportGray(std::span<State const> input, std::span<State> output,
     std::less<State const*> const less;
     if (count != input.size() || count != output.size() ||
         (less(input.data(), output.data() + count) && less(output.data(), input.data() + count)) ||
-        !(dx > 0 && dt >= 0 && chi >= 0 && clight_rsla >= 1 && std::isfinite(clight_rsla))) {
+        !(dx > 0 && dt >= 0 && chi >= 0 && clight_rsla >= 1 && std::isfinite(dx) &&
+            std::isfinite(dt) && std::isfinite(chi) && std::isfinite(clight_rsla))) {
         throw std::invalid_argument("Invalid gray transport parameters");
     }
     double const cdt = getCodeConstants().c * dt / clight_rsla;

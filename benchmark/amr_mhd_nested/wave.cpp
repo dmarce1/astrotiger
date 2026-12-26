@@ -13,6 +13,7 @@
 
 #include "amr_mhd.hpp"
 #include "mhd_problems.hpp"
+#include "norms.hpp"
 #include "options.hpp"
 
 using Grid = amr::MHD<3, 3>;
@@ -36,7 +37,9 @@ Grid::Layout nested(int n, int depth) {
 }
 
 void report(Grid const &g, double t, int cycles, long long fine, long long updates,
-    std::array<double,8> const &initial, char const *status) {
+    std::array<double,8> const &initial, char const *status, bool norms) {
+    if (norms)
+        convergence::report(g, t);
     double wave = 0, density = 0, minP = 1e30, minRho = minP;
     int worst = 0;
     for (std::size_t p = 0; p < g.size(); ++p) {
@@ -81,7 +84,11 @@ int main(int argc, char **argv) {
     int const sample = argc > 5 ? std::stoi(argv[5]) : 0;
     bool const hll = argc > 6 && std::stoi(argv[6]);
     double const cap = argc > 7 ? std::stod(argv[7]) : 1.;
-    if (n%2 || n < 8 || depth < 1 || depth > 3 || !(stop > 0) || !(cap > 0))
+    // An optional intermediate output (in periods) enables field norms.
+    bool const norms = argc > 8;
+    double const mid = norms ? std::stod(argv[8])/std::numbers::sqrt3 : stop;
+    if (n%2 || n < 8 || depth < 0 || depth > 3 || !(stop > 0) || !(cap > 0) ||
+        (norms && (n%4 || !(mid > 0 && mid <= stop))))
         return 1;
     globalOptions.hydro.mhdCleaning = MhdCleaning::ct;
     globalOptions.hydro.mhdSolver = hll ? RiemannSolver::hll : RiemannSolver::hlld;
@@ -91,7 +98,7 @@ int main(int argc, char **argv) {
                  [](auto const &x) { return mhd::alfvenPotential(x); },
                  mhd::alfvenBackground<3>, false);
     auto const initial = g.totals();
-    if (!g.regrid(nested(n,depth)))
+    if (depth && !g.regrid(nested(n,depth)))
         return 1;
     std::array<int,4> count{};
     for (std::size_t p = 0; p < g.size(); ++p) {
@@ -107,25 +114,25 @@ int main(int argc, char **argv) {
     double t = 0;
     long long fine = 0, updates = 0;
     int cycles = 0;
-    report(g,t,cycles,fine,updates,initial,"initial");
+    report(g,t,cycles,fine,updates,initial,"initial",norms);
     auto const start = Clock::now();
     try {
         while (t < stop) {
-            double const target = std::min(stop,t+cap);
+            double const target = std::min(t < mid ? mid : stop,t+cap);
             double const dt = g.advance(t,target,mode);
             t = dt == target - t ? target : t + dt;
             fine += g.lastFineSteps();
             updates += g.lastCellUpdates();
             ++cycles;
-            if (sample && t < stop && cycles % sample == 0)
-                report(g,t,cycles,fine,updates,initial,"progress");
+            if (t < stop && (t == mid || (sample && cycles % sample == 0)))
+                report(g,t,cycles,fine,updates,initial,"progress",norms);
         }
     } catch (std::exception const &e) {
         std::fprintf(stderr,"failure %s\n",e.what());
-        report(g,t,cycles,fine,updates,initial,"failed");
+        report(g,t,cycles,fine,updates,initial,"failed",norms);
         return 2;
     }
-    if (!sample)
+    if (!sample && !norms)
         std::printf("advance_s=%.9f\n",std::chrono::duration<double>(Clock::now()-start).count());
-    report(g,t,cycles,fine,updates,initial,"complete");
+    report(g,t,cycles,fine,updates,initial,"complete",norms);
 }

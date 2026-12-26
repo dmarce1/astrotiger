@@ -26,11 +26,13 @@ TEST(M2Closure, VacuumAndIsotropicFlux) {
 
 TEST(M2Closure, DiffusionAndGrayMixedDerivativeAtIsotropy) {
     M2 u = isotropic;
-    u[1] = 1e-15;
-    auto const q = closeM2(u);
-    EXPECT_NEAR(q(0, 0, 0) / u[1], 3.0 / 5, 1e-12);
-    EXPECT_NEAR(q(0, 1, 1) / u[1], 1.0 / 5, 1e-12);
-    EXPECT_NEAR(q(0, 2, 2) / u[1], 1.0 / 5, 1e-12);
+    for (double flux : {1e-15, 1e-200, -1e-200}) {
+        u[1] = flux;
+        auto const q = closeM2(u);
+        EXPECT_NEAR(q(0, 0, 0) / flux, 3.0 / 5, 1e-12);
+        EXPECT_NEAR(q(0, 1, 1) / flux, 1.0 / 5, 1e-12);
+        EXPECT_NEAR(q(0, 2, 2) / flux, 1.0 / 5, 1e-12);
+    }
 
     // Expand (1 + b x + a yz)^-4. At leading order F_x/(cE) = -4b/3,
     // P_yz/E = -4a/15 and Q_xyz/E = 20 ab/105.

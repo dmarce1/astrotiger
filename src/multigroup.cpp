@@ -8,6 +8,7 @@
 #include <tuple>
 #include <type_traits>
 
+#include "angular_compton.hpp"
 #include "constants.hpp"
 #include "doppler.hpp"
 #include "klein_nishina.hpp"
@@ -230,10 +231,13 @@ MultigroupExchange<rank>::MultigroupExchange(
             throw std::invalid_argument(
                 "Comptonization requires multiple bands and Thomson scattering");
         }
-        if (mode == Compton::relativistic) {
+        if (mode == Compton::full || mode == Compton::relativistic) {
             auto const n = groups.size();
             if (n > kernel_.matrix.max_size() / n) {
                 throw std::length_error("Too many groups for relativistic Comptonization");
+            }
+            if (mode == Compton::full) {
+                angular_.resize(1);
             }
             kernel_.bins.resize(n);
             kernel_.low.resize(n * n);
@@ -244,7 +248,7 @@ MultigroupExchange<rank>::MultigroupExchange(
         lower = 0;
         double width = 0;
         for (std::size_t g = 0; g < groups.size(); ++g) {
-            if (mode == Compton::relativistic) {
+            if (mode == Compton::full || mode == Compton::relativistic) {
                 kernel_.bins[g].transport = groups[g].scattering;
             }
             if (groups[g].scattering != groups[0].scattering) {
@@ -297,6 +301,10 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
         return 0;
     }
 
+    if (full()) {
+        return angular::exchange<rank>(state, gas, rho, mu, gamma, dt, ratio, slab, updated,
+            groups_, thermal_, work_, transfer_, kernel_.matrix, angular_.front());
+    }
     auto const c = getCodeConstants();
     double const gasUnit = rho * sqr(c.c), radUnit = gasUnit / ratio;
     double const tempFactor = (gamma - 1) * mu * c.amu / c.kB * sqr(c.c);

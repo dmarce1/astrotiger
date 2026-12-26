@@ -223,6 +223,8 @@ private:
             return *this;
         }
     } scratch_;
+    void prepareStages(Workspace &work) const;
+    bool residentStep(Workspace &work, double dt);
     bool deviceTerms(Workspace &work, int first, int last, Position *speed);
     void prepareSubcycling();
     void derivatives(Workspace &work, int first, int last, double dt, int stage);
