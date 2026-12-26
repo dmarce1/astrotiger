@@ -247,7 +247,7 @@ void checkSmoothExtremum() {
         auto const& rho = grid.state().getDensity();
         double const mean = rho[0][0];
         ASSERT_LT((mean - rho[0][width - 1]) * (rho[0][1] - mean), 0.);
-        grid.applyLimiter();
+        grid.template applyLimiter<false>();    // Test the local face relaxation.
         EXPECT_EQ(rho[0][0], mean);
         EXPECT_NEAR(rho[1][0], -sign * h * h / 4, 2e-14);
         if constexpr (order >= 3) {
@@ -275,7 +275,7 @@ void checkMomentHierarchy() {
     auto const& rho = grid.state().getDensity();
     auto const means = rho[0];
     double const untouched = rho[1][2];
-    grid.applyLimiter();
+    grid.applyLimiter<false>();    // Inspect the raw minmod, before moment projection.
     for (int i = 0; i < width; ++i) {
         EXPECT_EQ(rho[0][i], means[i]);
     }
@@ -330,7 +330,7 @@ void checkTotalDegreeGroups() {
     u[3][xx][center] = h;
     u[3][x][center - width] = 4 * h;
     u[3][x][center + width] = 12 * h;
-    grid.applyLimiter();
+    grid.applyLimiter<false>();    // Test the hierarchy in isolation.
     for (int i : {center, center + 3, center + 6, center + 9}) {
         EXPECT_EQ(rho[0][i], 2.);
         EXPECT_EQ(rho[xx][i], h);
@@ -374,7 +374,7 @@ void checkThreeAxisMinmod() {
             int const s = j % 2 == 0 ? -1 : 1;
             rho[lower[d]][center + s * stride[d]] = s * (side == j ? 2 : 6) * h;
         }
-        grid.applyLimiter();
+        grid.applyLimiter<false>();    // Test each directional bound before projection.
         EXPECT_EQ(rho[xyz][center], side < 6 ? 2 * h : 6 * h) << "side " << side;
         EXPECT_EQ(rho[xxx][center], h);
         EXPECT_EQ(rho[xx][center], side < 6 ? 0. : h);
@@ -516,7 +516,7 @@ void checkDensityFallback() {
     density[1][1] = 1.5;
     energy[1][1] = 0.25;
     density[1][2] = 0.125;
-    grid.applyLimiter();
+    grid.applyLimiter<false>();    // The deliberately invalid slope has no physical target.
     EXPECT_EQ(u[0][0][1], 0.25);
     EXPECT_EQ(u.getDensity()[0][1], 1.0);
     EXPECT_EQ(u.getEnergy()[0][1], 2.0);
@@ -808,7 +808,7 @@ void checkTinyCharacteristicSlope() {
     state[0][1][1] = .1;
     state[1][1][1] = std::numeric_limits<double>::denorm_min();
     state[2][1][1] = .15;
-    grid.applyLimiter();
+    grid.applyLimiter<false>();    // Measure the characteristic recomposition itself.
     double const slope = grid.state().getDensity()[1][1];
     EXPECT_TRUE(std::isfinite(slope));
     EXPECT_GT(slope, 0.);

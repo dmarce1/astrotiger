@@ -41,6 +41,10 @@ public:
     size_t bytes = 0;
     size_t packets = 0;
 
+    size_t owner(size_t p) const {
+        return owner_[p];
+    }
+
     bool owns(size_t p) const {
         return owner_[p] == rank_;
     }
