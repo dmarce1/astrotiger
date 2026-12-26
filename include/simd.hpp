@@ -1,28 +1,62 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <experimental/simd>
+#include <type_traits>
 #include <valarray>
 
 namespace cell_simd {
 
+// Use the widest whole packs that fit a short, fixed-size row. Only the
+// widths needed for this extent are instantiated (e.g. 8 + 1 for M2).
+template <typename T, size_t count, typename F>
+inline void forEachPack(F&& body) {
+    using Native = std::experimental::native_simd<T>;
+    constexpr auto visit = []<size_t offset, typename Self>(Self const& self, auto& f) {
+        if constexpr (offset < count) {
+            constexpr size_t remaining = count - offset;
+            constexpr size_t width = remaining >= Native::size() ?
+                Native::size() : std::bit_floor(remaining);
+            using V = std::conditional_t<width == 1, T,
+                std::experimental::resize_simd_t<width, Native>>;
+            constexpr size_t end = offset + remaining / width * width;
+            for (size_t i = offset; i < end; i += width) {
+                f.template operator()<V>(i);
+            }
+            self.template operator()<end>(self, f);
+        }
+    };
+    visit.template operator()<0>(visit, body);
+}
+
 template <typename V, typename T>
-inline V load(std::valarray<T> const& row, size_t i) {
+inline V load(T const* ptr) {
     if constexpr (std::experimental::is_simd_v<V>) {
-        return V(&row[i], std::experimental::element_aligned);
+        return V(ptr, std::experimental::element_aligned);
     } else {
-        return row[i];
+        return *ptr;
     }
 }
 
 template <typename V, typename T>
-inline void store(std::valarray<T>& row, size_t i, V const& value) {
+inline void store(T* ptr, V const& value) {
     if constexpr (std::experimental::is_simd_v<V>) {
-        value.copy_to(&row[i], std::experimental::element_aligned);
+        value.copy_to(ptr, std::experimental::element_aligned);
     } else {
-        row[i] = value;
+        *ptr = value;
     }
+}
+
+template <typename V, typename T>
+inline V load(std::valarray<T> const& row, size_t i) {
+    return load<V>(&row[i]);
+}
+
+template <typename V, typename T>
+inline void store(std::valarray<T>& row, size_t i, V const& value) {
+    store(&row[i], value);
 }
 
 template <typename V, typename T, size_t count>

@@ -1,7 +1,9 @@
 // Three-dimensional gray radiation moments through cubic order.
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 
 #include "m2_closure.hpp"
 
@@ -10,6 +12,29 @@ namespace radiation {
 // M2 followed by Qxxx,Qxxy,Qxxz,Qxyy,Qxyz,Qyyy,Qyyz. Repeated traces
 // satisfy Pii = E and Qijj = Fi/c.
 using M3 = std::array<double, 16>;
+
+namespace detail {
+
+    // Sufficient certificate near isotropy. Bound each nonconstant
+    // spherical harmonic block of the P3 reconstruction by Cauchy-Schwarz.
+    // Use normalized moments here so all the squared terms stay in range.
+    template <typename T>
+    inline auto positiveP3(std::array<T, 16> const& u) {
+        using std::max;
+        using std::sqrt;
+        auto const square = [](T x) { return x * x; };
+        T const e = u[0];
+        T const h2 = square(u[1]) + square(u[2]) + square(u[3]);
+        T const p2 = square(u[4]) + square(u[7]) + square(e - u[4] - u[7]) +
+            2 * (square(u[5]) + square(u[6]) + square(u[8]));
+        T const q2 = square(u[9]) + square(u[14]) + square(u[3] - u[11] - u[15]) +
+            6 * square(u[13]) + 3 * (square(u[10]) + square(u[11]) + square(u[12]) +
+                square(u[1] - u[9] - u[12]) + square(u[15]) + square(u[2] - u[10] - u[14]));
+        return 3 * sqrt(h2) + 7.5 * sqrt(max(T(0), p2 - e * e / 3)) +
+            17.5 * sqrt(max(T(0), q2 - 0.6 * h2)) < 0.99 * e;
+    }
+
+}    // namespace detail
 
 struct FourthMoment {
     // Symmetric components in lexicographic order xxxx, xxxy, ..., zzzz.

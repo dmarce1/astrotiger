@@ -5,10 +5,12 @@
 #include <limits>
 #include <numbers>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "../src/gravity_boundary.hpp"
 #include "gravity.hpp"
 #include "gravity_hermite.hpp"
 
@@ -100,15 +102,15 @@ TEST(Gravity, JamesFixedCyclesAreLinearAndReciprocal) {
 #endif
 
 TEST(Gravity, SmootherScalarFallback) {
-    EXPECT_EQ(Solver(16, 1, {.order = 2}).smootherWidth(), 1);
+    EXPECT_EQ(Solver(2, 1, {.order = 2}).smootherWidth(), 1);
     EXPECT_EQ(Solver(4, 1, {.order = 4}).smootherWidth(), 1);
 }
 
-void checkSmootherParity(Boundary boundary, int n, int fixed) {
-    SCOPED_TRACE(
-        ::testing::Message() << "boundary=" << int(boundary) << " n=" << n << " cycles=" << fixed);
+void checkSmootherParity(Boundary boundary, int n, int fixed, int order = 4) {
+    SCOPED_TRACE(::testing::Message() << "boundary=" << int(boundary) << " n=" << n
+                                     << " cycles=" << fixed << " order=" << order);
     gravity::Options options{.boundary = boundary,
-        .order = 4,
+        .order = order,
         .tolerance = fixed ? 0.75 : 1e-10,
         .symmetricCycles = fixed};
     Solver packed(n, 1, options);
@@ -135,9 +137,10 @@ void checkSmootherParity(Boundary boundary, int n, int fixed) {
         EXPECT_EQ(a.final.cycles, fixed);
         EXPECT_GT(a.final.relativeResidual, 1e-6);
     }
-    for (int i = -2; i < n + 2; ++i) {
-        for (int j = -2; j < n + 2; ++j) {
-            for (int k = -2; k < n + 2; ++k) {
+    int const depth = order / 2;
+    for (int i = -depth; i < n + depth; ++i) {
+        for (int j = -depth; j < n + depth; ++j) {
+            for (int k = -depth; k < n + depth; ++k) {
                 ASSERT_EQ(scalar.potential(i, j, k), packed.potential(i, j, k))
                     << i << ',' << j << ',' << k;
                 if (i >= 0 && i < n && j >= 0 && j < n && k >= 0 && k < n) {
@@ -147,6 +150,47 @@ void checkSmootherParity(Boundary boundary, int n, int fixed) {
             }
         }
     }
+}
+
+TEST(Gravity, PackedSourceMomentsMatchPointwiseAccumulation) {
+    // One partial row on common SIMD widths. Zero lanes beyond the active
+    // source must not change the exterior convergence warning.
+    constexpr int n = 13, degree = 8;
+    for (bool extended : {false, true}) {
+        std::vector<double> source(n * n * n);
+        gravity::MultipoleMoments raw(degree);
+        auto const x = [](int i) { return (i + .5) / n - .5; };
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j)
+                for (int k = 0; k < n; ++k) {
+                    if (!extended && std::max({std::abs(i - 6), std::abs(j - 6), std::abs(k - 6)}) > 3)
+                        continue;
+                    double const rho = (1 + (i + 3 * j + 9 * k) % 17) / 16.;
+                    source[(i * n + j) * n + k] = rho;
+                    raw.add({x(i), x(j), x(k)}, rho);
+                }
+        gravity::detail::Multipoles const scalar(n, std::move(raw), degree, 1.);
+        gravity::detail::Multipoles const packed(n, source, degree);
+        EXPECT_EQ(packed.outside(), extended);
+        gravity::detail::Mesh reference(n, 2), actual(n, 2);
+        scalar.fill(reference, {}, 1.);
+        packed.fill(actual, {}, 1.);
+        for (std::size_t i = 0; i < reference.phi.size(); ++i)
+            ASSERT_NEAR(reference.phi[i], actual.phi[i], 3.e-13 * (1 + std::abs(reference.phi[i]))) << i;
+    }
+}
+
+TEST(Gravity, SimdRedBlackCyclesMatchScalar) {
+    if (Solver(8, 1, {.order = 2}).smootherWidth() == 1) {
+        GTEST_SKIP() << "No multi-lane smoother on this target";
+    }
+    checkSmootherParity(Boundary::periodic, 8, 1, 2);
+    checkSmootherParity(Boundary::periodic, 16, 2, 2);
+    checkSmootherParity(Boundary::periodic, 32, 0, 2);
+    checkSmootherParity(Boundary::multipole, 32, 0, 2);
+#ifdef ASTROTIGER_JAMES
+    checkSmootherParity(Boundary::james, 16, 2, 2);
+#endif
 }
 
 TEST(Gravity, SimdSmootherMatchesScalar) {

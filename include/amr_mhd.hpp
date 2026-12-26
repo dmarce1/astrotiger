@@ -18,17 +18,21 @@ namespace amr {
 template <int D, int N>
 class MHD {
     using Basis = PotentialBasis<D, N>;
+    template <typename V>
+    using Node = MHDState<V, D>;
     static constexpr int M = kModeSize<D, N>, Q = N + 1, F = 9;
     using Point = PointD<D>;
     using Position = std::array<double, D>;
     using Modes = std::array<std::array<double, M>, F>;
-    using Face = std::array<std::array<double, ipow(Q, D - 1)>, F>;
-    using Nodes = std::array<std::array<double, ipow(Q, D)>, F>;
+    template <size_t count>
+    using Values = std::array<std::array<double, count>, F>;
+    using Face = Values<ipow(Q, D - 1)>;
+    using Nodes = Values<ipow(Q, D)>;
     using Magnetic = typename Basis::Magnetic;
 
 public:
     static constexpr int dimensions = D, order = N;
-    using State = MHDState<double, D>;
+    using State = Node<double>;
     using Fields = MHDState<std::array<std::valarray<double>, M>, D>;
     using Layout = std::vector<PatchBox<D>>;
     using Potential = typename Basis::Potential;
