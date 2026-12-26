@@ -46,7 +46,8 @@ struct RadiationModes {
 };
 
 template <int D>
-bool radiationDerivative(hydro::Basis<D> const &basis, RadiationModes<D> *cells, int width,
+bool radiationDerivative(hydro::Basis<D> const &basis, RadiationModes<D> const *cells,
+    RadiationModes<D> *derivative, std::unique_ptr<double[]> &corrections, int width,
     int count, double scale, double depth);
 
 // Rows 0..2 form stages 1..3. The last row forms the final RK sum.
@@ -86,12 +87,44 @@ bool packedM1(auto const &input, auto &output, int count, auto const &run) {
     return true;
 }
 
+template <int D, typename Grid>
+bool limitedM1(hydro::Basis<D> const &basis, Grid &input, Grid *stage, int width,
+    int count, double scale, double depth, auto const &...onScale) {
+    using Cell = RadiationModes<D>;
+    auto cells = std::make_unique_for_overwrite<Cell[]>(count);
+    for (int i = 0; i < count; ++i)
+        for (int f = 0; f <= D; ++f)
+            for (int m = 0; m < Cell::modes; ++m)
+                cells[i].value[f][m] = input[f][m][i];
+    std::unique_ptr<double[]> factors;
+    if (!radiationDerivative(basis, cells.get(), stage ? cells.get() : nullptr, factors,
+            width, count, scale, depth))
+        return false;
+    // The host may still need the stage for a coupled gas source.
+    if (factors) {
+        for (int i = 0; i < count; ++i) {
+            double const theta = factors[i];
+            if (theta == 1)
+                continue;
+            (onScale(std::size_t(i), theta), ...);
+            for (int f = 0; f <= D; ++f)
+                for (int m = 1; m < Cell::modes; ++m)
+                    input[f][m][i] *= theta;
+        }
+    }
+    if (stage) {
+        for (int i = 0; i < count; ++i)
+            for (int f = 0; f <= D; ++f)
+                for (int m = 0; m < Cell::modes; ++m)
+                    (*stage)[f][m][i] = cells[i].value[f][m];
+    }
+    return true;
+}
+
 template <int D>
-bool uniformM1(hydro::Basis<D> const &basis, auto const &input, auto &stage, int width,
+bool uniformM1(hydro::Basis<D> const &basis, auto &input, auto &stage, int width,
     int count, double scale, double depth = 0) {
-    return packedM1<D>(input, stage, count, [&](auto *cells) {
-        return radiationDerivative(basis, cells, width, count, scale, depth);
-    });
+    return limitedM1(basis, input, &stage, width, count, scale, depth);
 }
 
 template <int D>

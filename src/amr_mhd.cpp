@@ -21,6 +21,8 @@
 #ifdef ASTROTIGER_CUDA
 #include "cuda_backend.hpp"
 #include "cuda_mhd_basis.hpp"
+#include "cuda_mhd_faces.hpp"
+#include "cuda_mhd_schedule.hpp"
 #endif
 #include "dg/dg_transforms.hpp"
 #include "runge_kutta.hpp"
@@ -926,6 +928,7 @@ struct MHD<D, N>::Workspace {
     std::unique_ptr<astro_cuda::mhd::Device<D, N>> device;
     std::vector<std::vector<Cell>> batches;
     std::vector<double> packed;
+    bool wantStages = false, assessed = false, staged = false, canLimit = true;
 
     void invalidate() {
         if (device)
@@ -941,15 +944,134 @@ void MHD<D, N>::release(Workspace *workspace) {
 
 #ifdef ASTROTIGER_CUDA
 namespace {
-    // Pack small octree leaves together. Oversize rectangular patches
-    // are split only at multiples of this bound, including during CFL.
+    // The streaming fallback splits oversize patches only at multiples
+    // of this bound. A full resident layout has no internal batch cuts.
     constexpr int batchLimit = 4096;
 
-    bool deviceInterior(Interface const &f) {
+    bool deviceInterior(Interface const &f, bool single) {
         return f.left.patch == f.right.patch && f.right.index > f.left.index &&
-            f.left.index / batchLimit == f.right.index / batchLimit;
+            (single || f.left.index / batchLimit == f.right.index / batchLimit);
     }
 }    // namespace
+
+// Convert topology to compact offsets only once per complete device layout.
+// No values from the evolving solution enter this exchange plan.
+template <int D, int N>
+void MHD<D, N>::prepareStages(Workspace &work) const {
+    using Gpu = astro_cuda::mhd::Device<D, N>;
+    astro_cuda::mhd::StagePlan plan;
+    auto const &packed = work.batches.front();
+    std::vector<int> start(size());
+    for (int i = 0; i < int(packed.size()); ++i)
+        if (!packed[i].index)
+            start[packed[i].patch] = i;
+    auto const id = [&](Cell c) { return start[c.patch] + c.index; };
+    if (ct_) {
+        auto const offset = [&](Cell c) { return id(c) * Gpu::ctSize + (8 - D) * M; };
+        faces([&](Interface const &f) {
+            for (int t = 0; t < D; ++t) {
+                if (t == f.axis)
+                    continue;
+                auto const index = [&](int side, int m) {
+                    return f.axis < t ? Basis::index(f.axis, t, side, m) :
+                                        Basis::index(t, f.axis, m, side);
+                };
+                if (f.half < 0) {
+                    for (int m = 1; m < N; ++m)
+                        plan.copies.push_back({offset(f.left) + index(N, m),
+                            offset(f.right) + index(0, m)});
+                } else {
+                    bool const left = region(f.left.patch).level < region(f.right.patch).level;
+                    int const src = offset(left ? f.left : f.right) + index(left ? N : 0, 0);
+                    int const dst = offset(left ? f.right : f.left) + index(left ? 0 : N, 0);
+                    int const step = index(0, 1) - index(0, 0);
+                    plan.hanging.push_back({src, dst, step, faceBit(f.axis, t, f.half),
+                        D == 3 ? faceBit(f.axis, 3 - f.axis - t, f.half) : 0});
+                }
+            }
+        });
+        astro_cuda::mhd::scheduleTraces<N>(plan);
+        plan.members.reserve(edges_.size());
+        size_t first = 0;
+        while (first < edges_.size()) {
+            int const begin = int(first);
+            int lowest = levels_ + 1, source = -1;
+            for (int quadrants = 0; quadrants < 4;) {
+                auto const &edge = edges_[first++];
+                if (edge.half != 0)
+                    ++quadrants;
+                int const slot = offset(edge.cell) + edge.slot;
+                plan.members.push_back({slot, edge.half});
+                int const level = region(edge.cell.patch).level;
+                if (level <= lowest) {
+                    lowest = level;
+                    source = slot;
+                }
+            }
+            plan.groups.push_back({begin, int(first), source});
+        }
+    }
+    if constexpr (D == 2 && N == 2) {
+        // setLimited may change between steps, so retain only the donor
+        // indices. Restricted means are evaluated from current stage data.
+        plan.stencils.resize(packed.size());
+        for (int p = 0; p < int(size()); ++p) {
+            auto const &[level, box] = region(p);
+            int const n = width_ << level;
+            forEach(box, [&](Point const &x) {
+                auto &stencil = plan.stencils[start[p] + box.flatten(x)];
+                for (int d = 0; d < D; ++d)
+                    for (int side = 0; side < 2; ++side) {
+                        Point y = x;
+                        y[d] = (x[d] + n + (side ? 1 : -1)) % n;
+                        Cell const donor = plan_.locate(layout_, level, y);
+                        if (region(donor.patch).level <= level) {
+                            stencil.donor[d][side] = id(donor);
+                        } else {
+                            stencil.donor[d][side] = -1 - int(plan.fine.size());
+                            auto &fine = plan.fine.emplace_back();
+                            for (int j = 0; j < 4; ++j) {
+                                Cell const child = plan_.locate(layout_, level + 1, childPoint(y, j));
+                                if (region(child.patch).level != level + 1)
+                                    work.canLimit = false;
+                                fine.cells[j] = id(child);
+                            }
+                        }
+                    }
+            });
+        }
+    }
+    work.device->prepare(plan,
+        astro_cuda::mhd::makeFacePlan<D, N>(layout_, plan_.interfaces, packed, ct_));
+    work.staged = true;
+}
+
+template <int D, int N>
+bool MHD<D, N>::residentStep(Workspace &work, double dt) {
+    if (!work.device->retained(0) || (limited_ && !work.canLimit) ||
+        astro_cuda::deviceIndex() != work.index)
+        return false;
+    astro_cuda::mhd::Parameters params{State::adiabaticIndex(), ch_, State::kDamping, {}, ct_,
+        getOptions().hydro.mhdSolver == RiemannSolver::hlld};
+    std::copy(background_.begin(), background_.end(), params.background);
+    if (!work.device->advance(params, dt, limited_, work.packed.data()))
+        return false;
+    // Commit only after all stages, including hanging traces, passed.
+    // The host curl is derived once for public access and diagnostics.
+    auto const *value = work.packed.data();
+    for (auto const [p, c] : work.batches.front()) {
+        for (int f = 0; f < F; ++f)
+            if (!staggered(f))
+                for (int m = 0; m < M; ++m)
+                    u_[p][f][m][c] = *value++;
+        if (ct_) {
+            std::copy_n(value, Basis::K * Basis::block, a_[p][c].begin());
+            value += Basis::K * Basis::block;
+        }
+    }
+    projectMagnetic();
+    return true;
+}
 
 template <int D, int N>
 bool MHD<D, N>::deviceTerms(Workspace &work, int first, int last, Position *speed) {
@@ -960,14 +1082,19 @@ bool MHD<D, N>::deviceTerms(Workspace &work, int first, int last, Position *spee
     using Gpu = Device<D, N>;
     if (work.index < 0)
         return false;
-    if (int const current = astro_cuda::deviceIndex(); current != work.index) {
+    int const current = astro_cuda::deviceIndex();
+    if (current != work.index || (work.device && work.wantStages && !work.assessed)) {
+        bool const want = work.wantStages;
         work = {};
+        work.wantStages = want;
         work.index = current;
     }
     int const width = ct_ ? Gpu::ctSize : Gpu::glmSize;
     if (!work.device) {
         static auto const basis = makeBasis<D, N>(evaluate<D, Q>);
-        int const capacity = int(std::min<size_t>(batchLimit, cells()));
+        size_t const count = cells();
+        bool const whole = work.wantStages && Gpu::fits(count, plan_.interfaces.size(), ct_);
+        int const capacity = int(whole ? count : std::min<size_t>(batchLimit, count));
         auto device = Gpu::create(basis, capacity);
         // The synchronous upload finishes before the compact result
         // replaces it. The last double carries the validation status.
@@ -1013,6 +1140,9 @@ bool MHD<D, N>::deviceTerms(Workspace &work, int first, int last, Position *spee
         if (!geometry.empty())
             flush();
         work.device = std::move(device);
+        if (whole)
+            prepareStages(work);
+        work.assessed = work.wantStages;
     }
     auto &device = *work.device;
     auto *packed = work.packed.data();
@@ -1219,15 +1349,16 @@ double MHD<D, N>::timeStep(Workspace &work) {
     for (int p = 0; p < int(size()); ++p)
         dx = std::min(dx, h(p));
     bool tracesOnly = false;
+    bool complete = false;
 #ifdef ASTROTIGER_CUDA
     tracesOnly = deviceTerms(work, -1, -1, &speed);
+    complete = tracesOnly && work.staged;
     if (!tracesOnly)
         speed = {};
 #endif
-    // Host volume checks write separate patch bounds. The remaining
-    // hanging traces run in order, including after a device reduction.
+    // Only the streaming path leaves hanging traces for the host.
     std::vector<Position> speeds(tracesOnly ? 0 : size());
-    visitFluxNodes(-1, [&]<size_t count>(Cell c, Values<count> const &values) {
+    auto const visit = [&]<size_t count>(Cell c, Values<count> const &values) {
         auto &local = tracesOnly ? speed : speeds[c.patch];
         cell_simd::forEachPack<double, count>([&]<typename V>(size_t q) {
             using std::max;
@@ -1242,7 +1373,9 @@ double MHD<D, N>::timeStep(Workspace &work) {
                     local[d] = max(local[d], bound);
             }
         });
-    }, tracesOnly);
+    };
+    if (!complete)
+        visitFluxNodes(-1, visit, tracesOnly);
     for (auto const &patch : speeds) {
         for (int d = 0; d < D; ++d) {
             speed[d] = std::max(speed[d], patch[d]);
@@ -1621,7 +1754,7 @@ void MHD<D, N>::stage(Workspace &work, double dt, double weight) {
 #ifdef ASTROTIGER_CUDA
     if (deviceTerms(work, -1, -1, nullptr)) {
         faces<true>([&](Interface const &f) {
-            if (!deviceInterior(f)) {
+            if (!deviceInterior(f, work.batches.size() == 1)) {
                 interface(f);
             }
         });
@@ -1791,7 +1924,7 @@ void MHD<D, N>::derivatives(Workspace &work, int first, int last, double dt, int
                 assert(selected(face.right));
             }
 #ifdef ASTROTIGER_CUDA
-            if (offload && active && deviceInterior(face))
+            if (offload && active && deviceInterior(face, work.batches.size() == 1))
                 return;
 #endif
             interface(face, nullptr, 0, active, active);
@@ -2149,10 +2282,15 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
     if (!gpu && cache)
         cache->invalidate();
     Workspace &work = gpu ? *cache : host;
+    work.wantStages = gpu && !local && !ader;
 #else
     Workspace work;
 #endif
     double dt = std::min(timeStep(work) * lastFineSteps_, finalTime - time);
+#ifdef ASTROTIGER_CUDA
+    if (work.wantStages && work.staged && time + dt > time && residentStep(work, dt))
+        return dt;
+#endif
     // The projected magnetic modes are derived from A. Never allocate
     // residual or rollback buffers for them on the CT path.
     saved_.resize(size());
