@@ -168,12 +168,16 @@ private:
     void volume(Cell c, bool edgeOnly = false);
     void interface(Interface const &face, Register *reg = nullptr, double weight = 0,
         bool leftActive = true, bool rightActive = true);
+    void applyFlux(Interface const &face, Face const &flux, Register *reg, double weight,
+        bool leftActive, bool rightActive);
+    struct Workspace;
+    bool deviceTerms(Workspace &work, int first, int last, Position *speed);
     void prepareSubcycling();
-    void derivatives(int first, int last, double dt, int stage);
+    void derivatives(Workspace &work, int first, int last, double dt, int stage);
     void update(int first, int last, double dt, double weight);
     void finishStage(int level);
-    void startSteps(int level, double dt);
-    void finishStep(int level, double dt, bool secondHalf);
+    void startSteps(Workspace &work, int level, double dt);
+    void finishStep(Workspace &work, int level, double dt, bool secondHalf);
     void parentStage(int level, int next, bool secondHalf, double dt, double weight);
     void reflux(int level);
     enum class Prediction { euler, midpoint, restore };
@@ -194,10 +198,10 @@ private:
     void saveRates(int level, int stage, double dt);
     void limit(int level = -1);
     template <typename Visit>
-    void visitFluxNodes(int level, Visit const &visit) const;
+    void visitFluxNodes(int level, Visit const &visit, bool tracesOnly = false) const;
     void checkNodes(int level = -1);
-    double timeStep();
-    void stage(double dt, double weight);
+    double timeStep(Workspace &work);
+    void stage(Workspace &work, double dt, double weight);
     template <typename Visit>
     void faces(Visit const &visit) const {
         for (int p = 0; p < int(size()); ++p) {

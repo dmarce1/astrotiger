@@ -14,6 +14,11 @@
 #include <utility>
 #include <vector>
 
+#ifdef ASTROTIGER_CUDA
+#include "constants.hpp"
+#include "cuda_backend.hpp"
+#include "cuda_radiation.hpp"
+#endif
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
 #include "opacities.hpp"
@@ -292,7 +297,7 @@ namespace {
     std::vector<State> pulse(int n, int steps, double dt, double ratio) {
         int const h = (n + 1) / 2, pitch = h + 2;
         double const dx = 2. / n;
-        std::vector<State> u(pitch * pitch * pitch), next(u.size());
+        std::vector<State> u(pitch * pitch * pitch);
         std::vector<double> g(h);
         for (int i = 0; i < h; ++i) {
             g[i] = gaussianAverage(n / 2 + i, n);
@@ -310,6 +315,19 @@ namespace {
                 }
             }
         }
+#ifdef ASTROTIGER_CUDA
+        if (n > 1 && dt > 0 && astro_cuda::enabled(std::size_t(h) * h * h)) {
+            constexpr int rank = std::is_same_v<State, M1> ? 1 : std::is_same_v<State, M2> ? 2 : 3;
+            static_assert(sizeof(State) == (rank + 1) * (rank + 1) * sizeof(double));
+            double const cdt = (rank == 1 ? dt : getCodeConstants().c * dt) / ratio;
+            auto *first = u[1 + pitch * (1 + pitch)].data();
+            if (astro_cuda::radiationTransport(rank, {{h, h, h}, n % 2}, first, first, steps,
+                    cdt / dx, 1 / (1 + chi * cdt), chi * dx, astro_cuda::angularRule(rank))) {
+                return u;
+            }
+        }
+#endif
+        std::vector<State> next(u.size());
         for (int step = 0; step < steps; ++step) {
             // A one-step stencil only needs one layer. On odd meshes
             // the center cell straddles zero, so mirror its next neighbor.
