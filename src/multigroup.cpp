@@ -10,6 +10,7 @@
 
 #include "constants.hpp"
 #include "doppler.hpp"
+#include "klein_nishina.hpp"
 #include "kompaneets.hpp"
 #include "moment_exchange.hpp"
 #include "multigroup.hpp"
@@ -48,6 +49,17 @@ namespace {
             for (int i = 0; i < 7; ++i) {
                 u[9 + i] -= weight * trace[i] / 15;
             }
+        }
+    }
+
+    template <int rank>
+    double comovingEnergy(auto const& u, Vector const& b, double b2, double g) {
+        if constexpr (rank == 1) {
+            double const W = enthalpy(u);
+            double const t = W > 0 ? 1 - g / W : 1;
+            return u[0] - g - (1 + b2) * t * (g - W * b2);
+        } else {
+            return (u[0] - 2 * g + dot(b, contract(u, b))) / (1 - b2);
         }
     }
 
@@ -109,15 +121,7 @@ namespace {
             }
             double scattered = 0;
             if (w > k) {
-                double const J = [&] {
-                    if constexpr (rank == 1) {
-                        double const W = enthalpy(u);
-                        double const t = W > 0 ? 1 - g / W : 1;
-                        return u[0] - g - (1 + b2) * t * (g - W * b2);
-                    } else {
-                        return (u[0] - 2 * g + dot(b, contract(u, b))) / (1 - b2);
-                    }
-                }();
+                double const J = comovingEnergy<rank>(u, b, b2, g);
                 scattered = (w - k) * (transfer ? J - u[0] : J);
             }
             work.offset = (old[0] + w * (g + s * u[0]) + scattered) / denom;
@@ -200,10 +204,11 @@ namespace {
 
 template <int rank>
 MultigroupExchange<rank>::MultigroupExchange(
-    std::span<FrequencyGroup const> groups, Redistribution redistribution, bool compton)
+    std::span<FrequencyGroup const> groups, Redistribution redistribution, Compton mode)
   : doppler_(redistribution == Redistribution::doppler)
   , groups_(groups.begin(), groups.end())
   , work_(groups.size()) {
+    bool const compton = mode != Compton::none;
     double lower = 0;
     for (auto const& g : groups_) {
         if (!(g.upper > lower && g.absorption >= 0 && g.scattering >= 0 &&
@@ -225,10 +230,23 @@ MultigroupExchange<rank>::MultigroupExchange(
             throw std::invalid_argument(
                 "Comptonization requires multiple bands and Thomson scattering");
         }
+        if (mode == Compton::relativistic) {
+            auto const n = groups.size();
+            if (n > kernel_.matrix.max_size() / n) {
+                throw std::length_error("Too many groups for relativistic Comptonization");
+            }
+            kernel_.bins.resize(n);
+            kernel_.low.resize(n * n);
+            kernel_.high.resize(n * n);
+            kernel_.matrix.resize(n * n);
+        }
         thermal_.resize(groups.size());
         lower = 0;
         double width = 0;
         for (std::size_t g = 0; g < groups.size(); ++g) {
+            if (mode == Compton::relativistic) {
+                kernel_.bins[g].transport = groups[g].scattering;
+            }
             if (groups[g].scattering != groups[0].scattering) {
                 throw std::invalid_argument(
                     "Comptonization requires frequency-independent scattering");
@@ -245,6 +263,23 @@ MultigroupExchange<rank>::MultigroupExchange(
             thermal_[g].photon = photon;
             lower = groups[g].upper;
         }
+    }
+}
+
+template <int rank>
+void MultigroupExchange<rank>::updateTransport(double temperature) {
+    if (!relativistic()) {
+        return;
+    }
+    double const rest = kompaneets::electronTemperature(getCodeConstants());
+    double const f = kn::interpolate(kernel_, groups_, thermal_, temperature, rest);
+    auto const n = groups_.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        double total = 0;
+        for (std::size_t j = i * n; j < (i + 1) * n; ++j) {
+            total += std::lerp(kernel_.low[j], kernel_.high[j], f);
+        }
+        kernel_.bins[i].transport = total;
     }
 }
 
@@ -273,8 +308,16 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
     }
 
     bool const compton = !thermal_.empty();
+    bool const relativistic = !kernel_.bins.empty();
+    auto const effectiveGroup = [&](std::size_t g) {
+        auto group = groups_[g];
+        if (relativistic) {
+            group.scattering = kernel_.bins[g].scattering;
+        }
+        return group;
+    };
     double const rest = compton ? kompaneets::electronTemperature(c) : 0;
-    if (compton && (tempFactor * heat0 >= rest || thermal_.back().photon >= rest)) {
+    if (compton && !relativistic && (tempFactor * heat0 >= rest || thermal_.back().photon >= rest)) {
         throw std::domain_error(
             "Kompaneets scattering requires nonrelativistic temperatures and photon energies");
     }
@@ -347,42 +390,80 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
         bool const coupled = moving || compton;
         double const speed = std::sqrt(b2);
         Vector const axis = moving ? Vector{b[0] / speed, b[1] / speed, b[2] / speed} : Vector{};
-        double total = available, lower = 0;
-        for (std::size_t g = 0; g < state.size(); ++g) {
-            auto& p = work_[g];
-            auto const& group = groups_[g];
-            coefficients<rank>(p, b, b2, step * group.absorption, step * group.extinction(),
-                iteration == 0, coupled ? &transfer_[g] : nullptr);
-            if (!moving) {
-                if (compton) {
-                    transfer_[g].up = transfer_[g].down = {};
-                } else {
-                    total += p.initial[0] - p.offset;
-                }
-                continue;
+        double total = available;
+        if (relativistic) {
+            // The available isotropic scattering gain is sigma J. Use the
+            // same comoving energy J in the redistribution kernel. Lag J/E
+            // with the angular shape, leaving the donor energy implicit.
+            for (std::size_t g = 0; g < state.size(); ++g) {
+                auto const& u = work_[g].state;
+                kernel_.bins[g].frame = b2 > 0 && u[0] > 0 ?
+                    comovingEnergy<rank>(u, b, b2, dot(b, flux(u))) / u[0] : 1;
             }
-            // Freeze the donor angular shape and normalized spectral traces
-            // for this iteration, but solve for all donor energies implicitly.
-            auto const& u = p.state;
-            double const pressure = [&] {
-                if constexpr (rank == 1) {
-                    double const w = enthalpy(u);
-                    return w > 0 ? w - u[0] + dot(axis, flux(u)) * (dot(axis, flux(u)) / w) : 0.;
-                } else {
-                    return dot(axis, contract(u, axis));
+        }
+        auto const assemble = [&](double trial) {
+            double lower = 0;
+            for (std::size_t g = 0; g < state.size(); ++g) {
+                auto& p = work_[g];
+                auto const group = effectiveGroup(g);
+                coefficients<rank>(p, b, b2, step * group.absorption, step * group.extinction(),
+                    iteration == 0, coupled ? &transfer_[g] : nullptr);
+                if (!moving) {
+                    if (compton) {
+                        transfer_[g].up = transfer_[g].down = {};
+                    } else {
+                        total += p.initial[0] - p.offset;
+                    }
+                    continue;
                 }
-            }();
-            double const upper = group.upper / (tempFactor * heat);
-            doppler::outgoing<rank>(
-                transfer_[g], u, axis, speed, lower, upper, group.scattering, pressure);
-            lower = upper;
+                // Freeze the donor angular shape and normalized spectral traces
+                // for this iteration, but solve for all donor energies implicitly.
+                auto const& u = p.state;
+                double const pressure = [&] {
+                    if constexpr (rank == 1) {
+                        double const w = enthalpy(u);
+                        return w > 0 ? w - u[0] + dot(axis, flux(u)) * (dot(axis, flux(u)) / w) : 0.;
+                    } else {
+                        return dot(axis, contract(u, axis));
+                    }
+                }();
+                double const upper = group.upper / (tempFactor * trial);
+                // Only a same-bin event remains available for a separate
+                // coherent Doppler shift after thermal redistribution.
+                double const coherent = relativistic ?
+                    std::max(0., group.scattering - kernel_.bins[g].loss) : group.scattering;
+                doppler::outgoing<rank>(
+                    transfer_[g], u, axis, speed, lower, upper, coherent, pressure);
+                lower = upper;
+            }
+        };
+        if (!relativistic) {
+            assemble(heat);
         }
         if (compton) {
-            heat = kompaneets::temperatureSolve(thermal_, transfer_, groups_, work_, step, speed,
-                available, heat, tempFactor, c.aR / radUnit, groups_[0].scattering / rest);
-            if (!updated) {
-                kompaneets::powers(thermal_, transfer_);
-            }
+            auto const update = [&](double trial) {
+                double const temperature = tempFactor * trial;
+                double const blackbody = weightedFourth(c.aR / radUnit, temperature);
+                if (relativistic) {
+                    kn::rates(kernel_, groups_, thermal_, work_, temperature, blackbody, rest);
+                    assemble(trial);
+                    if (step > 0) {
+                        kn::solve(kernel_, thermal_, transfer_, work_, step, speed);
+                    }
+                } else {
+                    kompaneets::rates(thermal_, groups_, work_, temperature, blackbody,
+                        groups_[0].scattering / rest);
+                    if (step > 0) {
+                        kompaneets::solve(thermal_, transfer_, work_, step, speed);
+                    }
+                }
+                if (step == 0) {
+                    for (std::size_t g = 0; g < state.size(); ++g) {
+                        transfer_[g].energy = work_[g].state[0];
+                    }
+                }
+            };
+            heat = kompaneets::temperatureSolve(transfer_, work_, step, available, heat, update);
             doppler::differences(transfer_);
         } else if (moving) {
             doppler::factor(transfer_, step);
@@ -414,7 +495,7 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
         if (dt > 0) {
             for (std::size_t g = 0; g < state.size(); ++g) {
                 auto& p = work_[g];
-                auto const& group = groups_[g];
+                auto const group = effectiveGroup(g);
                 if (!moving && group.extinction() == 0) {
                     continue;
                 }
@@ -443,7 +524,21 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
             }
         }
 
-        if (compton && tempFactor * heat >= rest) {
+        if (compton && !updated) {
+            if (relativistic) {
+                // Elimination overwrites the matrix. Use the converged
+                // spectrum for the stimulated term in instantaneous rates.
+                if (step > 0) {
+                    double const temperature = tempFactor * heat;
+                    kn::rates(kernel_, groups_, thermal_, work_, temperature,
+                        weightedFourth(c.aR / radUnit, temperature), rest);
+                }
+                kn::powers(kernel_, thermal_, work_);
+            } else {
+                kompaneets::powers(thermal_, transfer_);
+            }
+        }
+        if (compton && !relativistic && tempFactor * heat >= rest) {
             throw std::domain_error("Thermal Comptonization reached relativistic temperature");
         }
 
@@ -452,7 +547,7 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
         // multiplying a small residual by an arbitrarily large optical depth.
         for (std::size_t g = 0; g < state.size(); ++g) {
             auto& p = work_[g];
-            auto const& group = groups_[g];
+            auto const group = effectiveGroup(g);
             if (!moving && group.extinction() == 0) {
                 if (!updated) {
                     p.state.fill(0);
@@ -461,7 +556,7 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
             }
             // In narrow bands frequency diffusion can be much stiffer
             // than angular scattering. Avoid differencing large face rates.
-            double const thermalLoss = compton ?
+            double const thermalLoss = compton && !relativistic ?
                 thermal_[g].photon * (thermal_[g].up + thermal_[g].down) : 0;
             if (!updated && step * (group.extinction() + thermalLoss) <= 1) {
                 p.state = rate<rank>(p, group, b, b2, slab, compton ? thermal_[g].power : 0);

@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <numbers>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -104,7 +105,7 @@ TEST(CudaHydro, DerivativeWithColdGasAndShockControl) {
 }
 
 template <typename Mesh>
-double checkStep(Mesh& mesh, amr::TimeStepping stepping, double time = 0) {
+double checkStep(Mesh& mesh, amr::TimeStepping stepping, std::size_t subfaces = 0, double time = 0) {
     auto reference = mesh;
     auto const initial = mesh.totals();
     auto const advance = [&](auto& grid, Mode mode) {
@@ -112,12 +113,16 @@ double checkStep(Mesh& mesh, amr::TimeStepping stepping, double time = 0) {
         return grid.advance(time, time + 0.001, stepping);
     };
     auto const before = astro_cuda::hydro::completedBatches();
+    auto const mortars = astro_cuda::hydro::completedMortars();
     double const dt = advance(reference, Mode::cpu);
     EXPECT_EQ(astro_cuda::hydro::completedBatches(), before);
+    EXPECT_EQ(astro_cuda::hydro::completedMortars(), mortars);
     EXPECT_EQ(advance(mesh, Mode::gpu), dt);
+    // Count each active fine subface once per stage, excluding the provisional solve.
+    constexpr int batches = std::max(1, Mesh::Grid::RungeKutta::stageCount());
+    EXPECT_EQ(astro_cuda::hydro::completedMortars(), mortars + batches * subfaces);
     if (mesh.omega().rotating()) {
         // One predictor or one batch per RK stage, including fine-only ticks.
-        constexpr int batches = std::max(1, Mesh::Grid::RungeKutta::stageCount());
         EXPECT_EQ(astro_cuda::hydro::completedBatches(), before + batches * mesh.lastFineSteps());
     }
     for (std::size_t p = 0; p < mesh.size(); ++p) {
@@ -133,16 +138,50 @@ double checkStep(Mesh& mesh, amr::TimeStepping stepping, double time = 0) {
     return dt;
 }
 
+auto planarGas(std::array<double, 2> const& x) {
+    return problems::hydroState(1 + 0.08 * std::sin(7 * x[0] + x[1]),
+        0.1 + 0.02 * x[1], 0.13 * std::cos(5 * x[0]), 1 + 0.07 * std::sin(x[0] - 3 * x[1]));
+}
+
 TEST(CudaHydro, SubcyclingRetainsBothCoarseFineOrientations) {
     if (!astro_cuda::available()) GTEST_SKIP();
     amr::Hydro mesh(8, 1);
     mesh.reset({{0, {{0, 0}, {4, 8}}}, {1, {{8, 0}, {16, 6}}}, {1, {{8, 6}, {16, 16}}}});
-    mesh.initialize([](auto const& x) {
-        return problems::hydroState(1 + 0.08 * std::sin(7 * x[0] + x[1]),
-            0.1 + 0.02 * x[1], 0.13 * std::cos(5 * x[0]), 1 + 0.07 * std::sin(x[0] - 3 * x[1]));
-    });
-    checkStep(mesh, amr::TimeStepping::subcycle);
+    mesh.initialize(planarGas);
+    checkStep(mesh, amr::TimeStepping::subcycle, 2 * 16 * 2);
     EXPECT_EQ(mesh.lastFineSteps(), 2);
+}
+
+TEST(CudaHydro, InadmissibleMortarPredictionRequestsHierarchyRetry) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    ScopedMode const device(Mode::gpu);
+    using Mesh = amr::Hydro;
+    Mesh::Layout const layout{{0, {{0, 0}, {2, 4}}}, {1, {{4, 0}, {8, 8}}}};
+    amr::ExchangePlanD<2> const plan(layout, 4);
+    std::vector<Mesh::Grid> grids;
+    std::vector<Mesh::Fields> residual;
+    for (auto const &[level, box] : layout) {
+        auto &grid = grids.emplace_back(box, 1.0 / (4 << level));
+        grid.initialize([](auto const &) { return problems::hydroState(1, 0, 0, 1); });
+        residual.push_back(grid.state());
+    }
+    astro_cuda::hydro::Batch<2, false> batch(layout, plan.interfaces, 0, 4, {}, true,
+        [](int level) { return 0.001 / (1 << level); }, 0, nullptr, {}, true);
+    ASSERT_TRUE(bool(batch));
+    batch.select(0, 1);
+    // Isolate the interpolation failure from the ordinary volume solve.
+    // Only the saved coarse donor is invalid. Stage zero uses current data.
+    grids[0].beginStep();
+    auto &state = grids[0].prepareStage(0);
+    state[Mesh::dimensions][0][0] = -1;
+    batch.saveBoundary(grids);
+    state[Mesh::dimensions][0][0] = 1;
+    auto const output = [&](auto &grid) -> auto & { return residual[&grid - grids.data()]; };
+    batch.derivative(grids, output, true, {}, 0);
+    EXPECT_THROW(batch.derivative(grids, output, true, {}, 1), Mesh::Grid::InvalidMean);
+    batch.saveBoundary(grids);
+    batch.derivative(grids, output, true, {}, 0);
+    EXPECT_NO_THROW(batch.derivative(grids, output, true, {}, 1));
 }
 
 amr::Hydro3D::State rotatingGas(std::array<double, 3> const& x) {
@@ -175,10 +214,12 @@ void checkExpandingRotation() {
             mesh.reset({{0, {{0, 0, 0}, {2, 4, 4}}}, {1, {{4, 0, 0}, {8, 4, 8}}},
                 {1, {{4, 4, 0}, {8, 8, 8}}}});
             mesh.initialize(rotatingGas);
-            double const time = checkStep(mesh, stepping);
+            int const fineSteps = stepping == amr::TimeStepping::subcycle ? 2 : 1;
+            std::size_t const subfaces = 2 * 8 * 8 * fineSteps;
+            double const time = checkStep(mesh, stepping, subfaces);
             ASSERT_EQ(time, 0.001);
-            EXPECT_EQ(checkStep(mesh, stepping, time), 0.001);
-            EXPECT_EQ(mesh.lastFineSteps(), stepping == amr::TimeStepping::subcycle ? 2 : 1);
+            EXPECT_EQ(checkStep(mesh, stepping, subfaces, time), 0.001);
+            EXPECT_EQ(mesh.lastFineSteps(), fineSteps);
         }
     }
 }
@@ -191,6 +232,83 @@ TEST(CudaHydro, SspRk3ExpandingRotationOnMixedLevels) {
 TEST(CudaHydro, AderExpandingRotationOnMixedLevels) {
     if (!astro_cuda::available()) GTEST_SKIP();
     checkExpandingRotation<amr::AderHydro3D>();
+}
+
+template <typename Mesh>
+void checkNestedMortars() {
+    constexpr int D = Mesh::dimensions;
+    SCOPED_TRACE(D);
+    using Region = amr::Region<D>;
+    // The outer interfaces cross every periodic seam. The middle level
+    // serves as both fine and coarse neighbor during the same drift.
+    Region const corner(3);
+    auto const middle = amr::refine(corner);
+    auto const core = middle.shrink(2);
+    typename Mesh::Layout layout{{2, amr::refine(core)}};
+    for (auto const& box : amr::subtract(Region(4), corner)) {
+        layout.push_back({0, box});
+    }
+    for (auto const& box : amr::subtract(middle, core)) {
+        layout.push_back({1, box});
+    }
+
+    Options::Grid grid;
+    if constexpr (D == 3) {
+        // A contracting box has different angular rates on the two fine
+        // half-steps and on the provisional coarse trace.
+        grid.omega = {-0.75, 1.25, 0.5, RotationClock::physical};
+        grid.scale = {.initial = 1.125, .hubbleConstant = 48, .omegaMatter = 0,
+            .omegaLambda = 1, .contracting = true};
+    }
+    for (auto stepping : {amr::TimeStepping::synchronized, amr::TimeStepping::subcycle}) {
+        SCOPED_TRACE(stepping == amr::TimeStepping::subcycle ? "subcycled" : "synchronized");
+        Mesh mesh(4, 2, amr::LayoutMode::patch, 4, grid.omega, grid.scale);
+        mesh.reset(layout);
+        if constexpr (Mesh::isSrhd) {
+            mesh.initialize([](auto const& x) {
+                double const a = 2 * std::numbers::pi * x[0], b = 2 * std::numbers::pi * x[1];
+                return Mesh::State::fromPrimitive(1 + 0.1 * std::sin(a + b),
+                    {0.32 + 0.07 * std::cos(b), -0.21 + 0.05 * std::sin(a)},
+                    0.6 + 0.12 * std::cos(a - b));
+            });
+        } else if constexpr (D == 2) {
+            mesh.initialize(planarGas);
+        } else {
+            mesh.initialize(rotatingGas);
+        }
+        // The two boundaries have 6 and 4 fine cells per tangential axis.
+        bool const local = stepping == amr::TimeStepping::subcycle;
+        std::size_t const outer = 2 * D * (D == 2 ? 6 : 36);
+        std::size_t const inner = 2 * D * (D == 2 ? 4 : 16);
+        auto const subfaces = local ? 2 * outer + 4 * inner : outer + inner;
+        // Repeat to expose stale predictor or reflux data in a reused batch.
+        double time = 0;
+        for (int step = 0; step < 2; ++step) {
+            SCOPED_TRACE(step);
+            double const dt = checkStep(mesh, stepping, subfaces, time);
+            ASSERT_GT(dt, 0);
+            time += dt;
+            EXPECT_EQ(mesh.lastFineSteps(), local ? 4 : 1);
+        }
+    }
+}
+
+TEST(CudaHydro, SspRk3ThreeLevelMortars) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    checkNestedMortars<amr::Hydro>();
+    checkNestedMortars<amr::Hydro3D>();
+}
+
+TEST(CudaHydro, AderThreeLevelMortars) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    checkNestedMortars<amr::AderHydro>();
+    checkNestedMortars<amr::AderHydro3D>();
+}
+
+TEST(CudaHydro, RelativisticThreeLevelMortars) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    checkNestedMortars<amr::HydroImpl<amr::Hydro::RK, 2, SRHDStateHLL>>();
+    checkNestedMortars<amr::HydroImpl<amr::Hydro::RK, 2, SRHDStateHLLC>>();
 }
 
 TEST(CudaHydro, RelativisticSodBothSolvers) {
@@ -235,7 +353,7 @@ TEST(CudaHydro, AderSubcycledMixedFacesEdgesAndCorners) {
         return problems::hydroState(1.0 + 0.1 * std::sin(x[0] + 4 * x[1]),
             0.2 * x[0], 0.1 - x[1] * 0.3, 1.3 + 0.1 * std::cos(4 * x[0] - x[1]));
     });
-    checkStep(mesh, amr::TimeStepping::subcycle);
+    checkStep(mesh, amr::TimeStepping::subcycle, 4 * 8 * 2);
     EXPECT_EQ(mesh.lastFineSteps(), 2);
 }
 

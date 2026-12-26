@@ -8,11 +8,13 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "amr_gravity.hpp"
 #include "amr_io.hpp"
 #include "amr_launch.hpp"
 #include "checkpoint.hpp"
+#include "dark_matter_run.hpp"
 #include "euler_state.hpp"
 #include "hydro_problems.hpp"
 #include "literature_gravity.hpp"
@@ -82,11 +84,14 @@ namespace {
         auto const &options = getOptions().amr;
         auto const mode = options.layout == "octree" ? amr::LayoutMode::octree :
                                                       amr::LayoutMode::patch;
-        Mesh mesh(run.width, options.levels, mode, options.blockSize);
+        Mesh mesh(run.width, options.levels, mode, options.blockSize, getOptions().grid.omega);
         auto const stepping = options.subcycle ? amr::TimeStepping::subcycle :
                                                  amr::TimeStepping::synchronized;
-        std::string const base = std::string(run.name) + "_gravity";
-        amr::GravityCheckpoint const metadata{problem.length, problem.constant};
+        bool const mixed = getOptions().gravity.darkMatter;
+        std::string const base = std::string(run.name) + (mixed ? "_gravity_dm" : "_gravity");
+        std::vector<dark_matter::Particle> particles;
+        amr::GravityCheckpoint const metadata{
+            problem.length, problem.constant, mixed ? &particles : nullptr};
         int step = 0, changes = 0;
         size_t fineSteps = 0, updates = 0;
         double time = 0;
@@ -95,6 +100,9 @@ namespace {
             time = saved.time;
             step = saved.cycle;
         } else {
+            if (mixed) {
+                particles = initialParticles(getOptions(), problem.length);
+            }
             if (problem.wave) {
                 mesh.initialize([&](auto x) { return problem.initial(x); });
             } else if (run.name == "sedov_3d") {
@@ -109,12 +117,19 @@ namespace {
         std::optional<amr::PeriodicGravity<Mesh>> gravity;
         amr::distributed::Result report;
         if (!options.distributed || time >= run.finalTime) {
-            gravity.emplace(mesh, problem.length, problem.constant);
+            gravity.emplace(mesh, problem.length, problem.constant, particles);
             report.initialPotential = gravity->potentialEnergy();
         }
         auto const initial = mesh.totals();
+        ParticleTotals const initialDM(particles);
+        auto const snapshot = [&](bool restart) {
+            amr::output(mesh, base, step, time, restart);
+            if (mixed) {
+                particleSnapshot(base, {step, time, {1., 0.}}, particles);
+            }
+        };
         if (run.output) {
-            amr::output(mesh, base, step, time, !run.restart.empty());
+            snapshot(!run.restart.empty());
         }
         auto const advance = [&] {
             if (!options.distributed) {
@@ -127,7 +142,7 @@ namespace {
             }
             int const count = amr::distributed::batchLimit(step, options, run);
             auto const result = amr::distributed::advance(mesh, time, run.finalTime, count,
-                stepping, problem.length, problem.constant);
+                stepping, problem.length, problem.constant, particles);
             time = result.time;
             step += result.cycles;
             fineSteps += result.fineSteps;
@@ -155,7 +170,7 @@ namespace {
                     // Normally the next interval solves on the new layout.
                     // A final remap also needs fresh energy diagnostics.
                     if (time >= run.finalTime) {
-                        gravity.emplace(mesh, problem.length, problem.constant);
+                        gravity.emplace(mesh, problem.length, problem.constant, particles);
                     }
                 }
             }
@@ -166,7 +181,7 @@ namespace {
                         mesh, base + "." + std::to_string(step) + ".chk.h5", step, time, metadata);
                 }
                 if (time >= run.finalTime || (run.outputEvery && step % run.outputEvery == 0)) {
-                    amr::output(mesh, base, step, time);
+                    snapshot(false);
                 }
             }
         }
@@ -180,10 +195,19 @@ namespace {
             finest = std::max(finest, mesh.region(p).level);
         }
         auto const final = mesh.totals();
-        double const startingEnergy = initial[4] + report.initialPotential;
-        double const energy = final[4] + report.finalPotential;
+        // Gas totals and potential energy are per physical volume. Momentum
+        // can pass between species, while each species conserves its mass.
+        ParticleTotals const finalDM(particles);
+        if (initialDM.mass != finalDM.mass) {
+            throw std::runtime_error("Dark matter mass changed during AMR evolution");
+        }
+        double const volume = problem.length * problem.length * problem.length;
+        double const startingEnergy = initial[4] + initialDM.kinetic / volume + report.initialPotential;
+        double const energy = final[4] + finalDM.kinetic / volume + report.finalPotential;
         for (int f = 0; f < 4; ++f) {
-            if (!(std::abs(final[f] - initial[f]) <= 1.e-9 * std::max(1., std::abs(initial[f])))) {
+            double const change = final[f] - initial[f] +
+                (f < 3 ? (finalDM.momentum[f] - initialDM.momentum[f]) / volume : 0.);
+            if (!(std::abs(change) <= 1.e-9 * std::max(1., std::abs(initial[f])))) {
                 throw std::runtime_error("Periodic AMR gravity mass or momentum conservation failed");
             }
         }
@@ -201,7 +225,12 @@ namespace {
                     "energy=%.15g potential_energy=%.15g total_energy_change=%.9g\n",
             report.poissonWidth, report.residual, step, final[3], final[4], report.finalPotential,
             energy - startingEnergy);
-        if (problem.wave) {
+        if (mixed) {
+            std::printf("particles=%zu particle_mass=%.15Lg particle_kinetic=%.15g "
+                        "particle_px=%.15g particle_py=%.15g particle_pz=%.15g\n",
+                particles.size(), finalDM.mass, finalDM.kinetic, finalDM.momentum[0],
+                finalDM.momentum[1], finalDM.momentum[2]);
+        } else if (problem.wave) {
             std::printf("density_l1=%.9g\n", problem.densityError(mesh, time));
         }
     }

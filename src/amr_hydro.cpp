@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "amr_hydro.hpp"
+#include "amr_moment_sum.hpp"
 #include "amr_parallel.hpp"
 #include "amr_simd.hpp"
 #include "amr_transfer.hpp"
@@ -643,63 +644,18 @@ void HydroImpl<I, D, Model>::limit(int scratch, Stage stage, bool check,
     });
 }
 
-// Fold in layout order so patch scheduling and ownership never affect
-// rounding. With two ranks, one exchange suffices. For larger runs gather
-// summaries only on rank zero and send just the combined sums back.
 template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::restoreMoments(int scratch, std::span<Moments> budget)
     requires(hasTracer)
 {
     Moments total;
-    if (partition_ && distributed::sites() > 1) {
-        size_t const sites = distributed::sites(), rank = distributed::rank();
-        auto const exchange = [&](std::vector<std::vector<double>> buffers) {
-            for (auto const &row : buffers) {
-                partition_->packets += !row.empty();
-                partition_->bytes += row.size() * sizeof(double);
-            }
-            return distributed::exchange(std::move(buffers));
-        };
-        std::vector<std::vector<double>> buffers(sites);
-        if (rank || sites == 2) {
-            auto &out = buffers[sites == 2 ? 1 - rank : 0];
-            for (size_t p = 0; p < size(); ++p) {
-                if (owns(p)) {
-                    auto const &sums = budget[p].sums;
-                    out.insert(out.end(), sums.begin(), sums.end());
-                }
-            }
-        }
-        auto const incoming = exchange(std::move(buffers));
-        if (!rank || sites == 2) {
-            std::vector<size_t> offset(sites);
-            for (size_t p = 0; p < size(); ++p) {
-                if (!owns(p)) {
-                    auto const owner = partition_->owner(p);
-                    for (double &x : budget[p].sums) {
-                        x = incoming[owner].at(offset[owner]++);
-                    }
-                }
-                total.add(budget[p]);
-            }
-        }
-        if (sites > 2) {
-            std::vector<std::vector<double>> replies(sites);
-            if (!rank) {
-                for (size_t peer = 1; peer < sites; ++peer) {
-                    replies[peer].assign(total.sums.begin(), total.sums.end());
-                }
-            }
-            auto const result = exchange(std::move(replies));
-            if (rank) {
-                std::copy_n(result[0].begin(), total.sums.size(), total.sums.begin());
-            }
-        }
-    } else {
-        for (auto const &part : budget) {
-            total.add(part);
-        }
-    }
+    total.sums = distributed::sumPatches<double, total.sums.size()>(*this,
+        partition_ ? distributed::sites() : 1,
+        [&](size_t p) -> auto const & { return budget[p].sums; },
+        [&](size_t bytes) {
+            partition_->bytes += bytes;
+            ++partition_->packets;
+        });
     if (!total.changed()) {
         return;
     }
@@ -993,17 +949,47 @@ void HydroImpl<I, D, Model>::attempt(
     auto const batchRate = omega_.rotating() ? solverOmega(startScale.a) : omega_;
     // A synchronized step uses one schedule even when the mesh has many levels.
     auto const slot = [&](int level) { return local ? level : finest; };
-#ifdef ASTROTIGER_CUDA
-    // The host owns interlevel flux registers and provisional stages.
-    // Only a complete, synchronized, single-level mesh can retain all
-    // SSPRK increments on the GPU. ADER still returns mixed-face traces.
-    bool const reusable = !partition_ && !local && !isHelmholtz;
-    bool const combined = !kAder && reusable &&
-        std::ranges::all_of(layout_, [finest](auto const &p) { return p.level == finest; });
-#endif
     auto const stepSize = [&](int level) { return local ? dt / (1 << (level - coarsest)) : dt; };
     if (varying && !(stepSize(finest) > 0)) {
         throw std::runtime_error("AMR angular step underflow in supercomoving time");
+    }
+#ifdef ASTROTIGER_CUDA
+    static_assert(order == 3);
+    using Batch = astro_cuda::hydro::Batch<D, isSrhd>;
+    std::optional<Batch> scratch;
+    Batch *batch = nullptr;
+    // A device batch owns the whole local hierarchy. A partition has
+    // only boundary strips for remote patches. Pressure recovery supports
+    // SRHD only in two dimensions.
+    constexpr bool supportsBatch = !isHelmholtz && (!isSrhd || D == 2);
+    if constexpr (supportsBatch) {
+        constexpr bool hllc = !std::is_same_v<State, SRHDStateHLL<double, D>>;
+        if (!partition_ && (!kAder || !drift || Grid::kPredictorMeans)) {
+            if (local) {
+                // A synchronized cache has a different packing order.
+                cudaBatch_.batch.reset();
+                using Halo = typename ExchangePlanD<D>::Halo;
+                std::span<Halo const> halos;
+                if constexpr (kAder) halos = exchange_.halos;
+                auto &candidate = scratch.emplace(layout_, exchange_.interfaces, coarsest,
+                    width_, batchRate, hllc, stepSize, 0, nullptr, halos, true);
+                if (candidate) batch = &candidate;
+            } else {
+                auto const count = cells();
+                if (count <= std::numeric_limits<int>::max() && astro_cuda::enabled(count))
+                    batch = &astro_cuda::hydro::resident(cudaBatch_, layout_,
+                        exchange_.interfaces, width_, batchRate, hllc, dt);
+            }
+        }
+    }
+    bool const combined = batch && !kAder && !local;
+    if (!batch)
+#endif
+    {
+        if (local && !kAder && corrections_.empty()) {
+            corrections_.resize(std::count_if(exchange_.interfaces.begin(),
+                exchange_.interfaces.end(), [](Interface const &face) { return face.half >= 0; }));
+        }
     }
     // At fine tick i, level l starts iff 2^(finest-l) divides i.
     // A waiting level retains its RK increments or ADER space-time predictor.
@@ -1013,6 +999,9 @@ void HydroImpl<I, D, Model>::attempt(
     for (int tick = 0; tick < lastFineSteps_; ++tick) {
         int const start = firstLevel(tick);
         int const finish = firstLevel(tick + 1);
+#ifdef ASTROTIGER_CUDA
+        if (batch && local) batch->select(start, finish);
+#endif
         using Schedule = std::conditional_t<kAder, RotationProfile<order>, RkRotation>;
         std::array<Schedule, 15> profiles;
         int const first = slot(start);
@@ -1024,26 +1013,9 @@ void HydroImpl<I, D, Model>::attempt(
             auto const sample = [&](int level) -> RotationSample<order> {
                 return {.profile = varying ? &profiles[slot(level)] : nullptr};
             };
-#ifdef ASTROTIGER_CUDA
-            // A batch consumes a whole mesh. Distributed peers only store
-            // boundary strips for their remote patches.
-            using Batch = astro_cuda::hydro::Batch<D, false>;
-            std::optional<Batch> scratch;
-            Batch *batch = nullptr;
-            if (reusable && (!drift || Grid::kPredictorMeans)) {
-                auto const count = cells();
-                if (count <= std::numeric_limits<int>::max() && astro_cuda::enabled(count))
-                    batch = &astro_cuda::hydro::resident(cudaBatch_, layout_, exchange_.interfaces,
-                        width_, batchRate, true, dt, 0, static_cast<TransverseShocks<D> const *>(nullptr),
-                        exchange_.halos);
-            } else if (!partition_ && (!drift || Grid::kPredictorMeans)) {
-                batch = &scratch.emplace(layout_, exchange_.interfaces, start, width_, batchRate, true,
-                    stepSize, 0, nullptr, exchange_.halos);
-            }
-#endif
             checkedPhase([&] {
 #ifdef ASTROTIGER_CUDA
-                if (batch && *batch) {
+                if (batch) {
                     batch->predict(grids_, [](Grid &grid) -> Fields & { return grid.np1State_; },
                         [](Grid &grid) -> auto & { return grid.spaceTime_; }, active, drift);
                     return;
@@ -1070,12 +1042,10 @@ void HydroImpl<I, D, Model>::attempt(
             // Each fine step contributes directly to the pending coarse
             // corrector. Neither a coarse Riemann solve nor reflux is needed.
             checkedPhase([&] {
-                faces_.forFaces(layout_, exchange_.interfaces, [&](Interface const &face, size_t) {
 #ifdef ASTROTIGER_CUDA
-                    if (batch && *batch && face.half < 0) {
-                        return;    // Already solved in the device batch.
-                    }
+                if (batch) return;    // Device lifts include the mixed faces.
 #endif
+                faces_.forFaces(layout_, exchange_.interfaces, [&](Interface const &face, size_t) {
                     int const left = region(face.left.patch).level;
                     int const right = region(face.right.patch).level;
                     int const level = std::max(left, right);
@@ -1097,26 +1067,6 @@ void HydroImpl<I, D, Model>::attempt(
                     }
                 });
             }
-#ifdef ASTROTIGER_CUDA
-            static_assert(order == 3);
-            using Batch = astro_cuda::hydro::Batch<D, isSrhd>;
-            std::optional<Batch> scratch;
-            Batch *batch = nullptr;
-            // Device pressure recovery supports SRHD only in two dimensions.
-            constexpr bool supportsBatch = !isHelmholtz && (!isSrhd || D == 2);
-            if constexpr (supportsBatch) {
-                constexpr bool hllc = !std::is_same_v<State, SRHDStateHLL<double, D>>;
-                if (reusable) {
-                    auto const count = cells();
-                    if (count <= std::numeric_limits<int>::max() && astro_cuda::enabled(count))
-                        batch = &astro_cuda::hydro::resident(cudaBatch_, layout_,
-                            exchange_.interfaces, width_, batchRate, hllc, dt);
-                } else if (!partition_) {
-                    batch = &scratch.emplace(layout_, exchange_.interfaces, start, width_, batchRate,
-                        hllc, stepSize);
-                }
-            }
-#endif
             for (int s = 0; s < RK::stageCount(); ++s) {
                 Stage const stage{s, start};
                 std::array<Options::Grid::Omega, 15> rates;
@@ -1146,7 +1096,7 @@ void HydroImpl<I, D, Model>::attempt(
                             }
                         }
 #ifdef ASTROTIGER_CUDA
-                        if (!(batch && combined && s != 0))
+                        if (!combined || s == 0)
 #endif
                             grids_[p].prepareStage(s);
                         if constexpr (hasTracer) {
@@ -1160,13 +1110,15 @@ void HydroImpl<I, D, Model>::attempt(
                 exchangeTraces(start, !local ? Trace::state : s == 0 ? Trace::rkStart :
                         s == 1 ? Trace::rkFirst : Trace::rkSecond);
 #ifdef ASTROTIGER_CUDA
-                if (batch && combined && s == 0)
-                    batch->begin(grids_);
+                if (batch && s == 0) {
+                    if (combined) batch->begin(grids_);
+                    else batch->saveBoundary(grids_);
+                }
 #endif
                 checkedPhase([&] {
                     limit(s, stage, s != 0);
 #ifdef ASTROTIGER_CUDA
-                    if (batch && *batch) {
+                    if (batch) {
                         if constexpr (supportsBatch) {
                             if (combined) {
                                 for (auto &grid : grids_)
@@ -1196,12 +1148,10 @@ void HydroImpl<I, D, Model>::attempt(
                 // The original RK snapshot still anchors the coarse predictor.
                 exchangeTraces(start, Trace::state);
                 checkedPhase([&] {
-                    faces_.forFaces(layout_, exchange_.interfaces, [&](Interface const &face, size_t mixed) {
 #ifdef ASTROTIGER_CUDA
-                        if (batch && *batch && face.half < 0) {
-                            return;    // Already solved in the device batch.
-                        }
+                    if (batch) return;    // Device lifts include the mixed faces.
 #endif
+                    faces_.forFaces(layout_, exchange_.interfaces, [&](Interface const &face, size_t mixed) {
                         int const level =
                             std::max(region(face.left.patch).level, region(face.right.patch).level);
                         if (local && face.half >= 0) {
@@ -1218,8 +1168,7 @@ void HydroImpl<I, D, Model>::attempt(
             }
             onOwners([&](size_t p) {
 #ifdef ASTROTIGER_CUDA
-                if (batch && combined)
-                    return;
+                if (combined) return;
 #endif
                 if (region(p).level >= finish) {
                     grids_[p].combineStages(RK::stageCount(), RK::b);
@@ -1349,8 +1298,6 @@ double HydroImpl<I, D, Model>::advance(
     if ((local || kick.apply) && !kAder) {
         if (rollback_.empty()) {
             rollback_.resize(size());
-            corrections_.resize(std::count_if(exchange_.interfaces.begin(),
-                exchange_.interfaces.end(), [](Interface const& face) { return face.half >= 0; }));
         }
         // Substeps and split kicks both replace RK's initial state. Keep a
         // pristine copy so a retry can apply the new half-step exactly once.

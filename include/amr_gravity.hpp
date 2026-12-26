@@ -7,8 +7,11 @@
 #include <cstddef>
 #include <exception>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <numeric>
+#include <optional>
+#include <span>
 #include <stdexcept>
 #include <utility>
 #include <valarray>
@@ -17,8 +20,11 @@
 #include "amr_collectives.hpp"
 #include "amr_hydro.hpp"
 #include "amr_launch.hpp"
+#include "amr_moment_sum.hpp"
 #include "amr_parallel.hpp"
+#include "dark_matter.hpp"
 #include "gravity.hpp"
+#include "gravity_kick.hpp"
 
 namespace amr {
 
@@ -45,8 +51,11 @@ class PeriodicGravity {
     // buffer instead of making a second copy for the two half-kicks.
     std::vector<double> acceleration_;
     distributed::Result *traffic_;
+    bool mixed_;
     double maximum_ = 0;
     double residual_ = 0;
+    double particleLimit_ = std::numeric_limits<double>::infinity();
+    std::optional<dark_matter::Particles> particles_;
 
     // Intersect a leaf cell at resolution n with the Poisson grid at
     // resolution width_. The common lattice has spacing 1/(n*width_).
@@ -78,11 +87,29 @@ class PeriodicGravity {
         }
     }
 
-    void solveRoot(Buffers const &densities, Buffers &forces) {
+    void solveRoot(Buffers const &densities, Buffers &forces, double dt,
+        std::span<dark_matter::Particle> initial) {
+        // The Poisson grid owns the particles for the entire batch. Validate
+        // and drift inside the root's collective failure path. Regrids and
+        // batch restarts rebuild the field without moving any particles.
+        if (!initial.empty() && !mixed_) {
+            throw std::invalid_argument("Particle gravity must be enabled on all localities");
+        }
+        if (mixed_) {
+            if (!initial.empty()) {
+                particles_.emplace(initial, length_);
+            } else if (!particles_) {
+                throw std::invalid_argument("Missing particles on the Poisson locality");
+            }
+            if (dt > 0) {
+                particles_->kickDrift(*solver_, 0.5 * dt, dt);
+            }
+        }
         // O(active cells) storage. Do not expand the entire domain to
         // the resolution of a possibly very small, deeply refined patch.
         size_t const cells = mesh_.cells();
-        int width = 2;
+        // A centered periodic gradient vanishes on a two-cell mesh.
+        int width = particles_ ? 4 : 2;
         while (size_t(width) * width * width < cells) {
             width *= 2;
         }
@@ -122,6 +149,9 @@ class PeriodicGravity {
                     rho[(size_t(i) * width + j) * width + k] += coefficient * volume;
                 });
             });
+        }
+        if (particles_) {
+            particles_->deposit(rho, width);
         }
         residual_ = solver_->solve(rho).final.relativeResidual;
 
@@ -166,10 +196,10 @@ class PeriodicGravity {
         maximum_ = std::accumulate(maximum.begin(), maximum.end(), 0.);
     }
 
-    void solve() {
+    void gather(double dt, std::span<dark_matter::Particle> initial) {
         if (!traffic_) {
             Buffers forces;
-            solveRoot({}, forces);
+            solveRoot({}, forces, dt, initial);
             return;
         }
         size_t const me = distributed::rank();
@@ -196,7 +226,7 @@ class PeriodicGravity {
             auto const densities = distributed::exchange(std::move(outgoing));
             if (me == 0) {
                 try {
-                    solveRoot(densities, forces);
+                    solveRoot(densities, forces, dt, initial);
                     for (size_t site = 1; site < sites; ++site) {
                         forces[site].back() = maximum_;
                         traffic_->gravityBytes += sizeof(double) * forces[site].size();
@@ -226,12 +256,105 @@ class PeriodicGravity {
         }
     }
 
+    // The acceleration acts on every density mode. For P1 basis functions
+    // <xi P1(xi)> = 1/3, so the lever arm includes h rho_1 / (6 rho_0).
+    // Recompute it on the second pass instead of caching three more fields.
+    void visitForces(size_t p, auto const &visit) {
+        using Table = DgModeTable<double, 3, Mesh::order, Degree::total>;
+        auto const &[level, box] = mesh_.region(p);
+        double const h = length_ / (mesh_.baseWidth() << level);
+        double const volume = h * h * h;
+        auto const &rho = mesh_.state(p).getDensity();
+        forEach(box, [&](auto const &x) {
+            size_t const i = box.flatten(x);
+            double const mean = rho[0][i];
+            if (mean == 0) {
+                return;
+            }
+            Vector center;
+            for (int d = 0; d < 3; ++d) {
+                double const slope = rho[Table::pairs[d][0].high][i];
+                center[d] = h * (x[d] + 0.5 + (slope / mean) / 6.);
+            }
+            double *const g = acceleration_.data() + 3 * (offsets_[p] + i);
+            visit(center, volume * mean, Vector{g[0], g[1], g[2]}, g);
+        });
+    }
+
+    void solve(double dt = 0, std::span<dark_matter::Particle> initial = {}) {
+        gather(dt, initial);
+        using Moments = gravity::KickMoments;
+        using Sums = Moments::Sums;
+        // Only owners have the P1 density modes. Send 16 numbers per
+        // patch, avoiding three additional density fields per remote cell.
+        std::vector<Sums> rows(mesh_.size());
+        forPatches(mesh_.size(), [&](size_t p) {
+            if (mesh_.owns(p)) {
+                Moments part;
+                visitForces(p, [&](Vector const &x, double mass, Vector const &g, double *) {
+                    part.add(x, mass, g);
+                });
+                rows[p] = part.pack();
+            }
+        });
+        auto const row = [&](size_t p) -> Sums const & { return rows[p]; };
+        auto const account = [&](size_t bytes) {
+            traffic_->gravityBytes += bytes;
+            ++traffic_->gravityPackets;
+        };
+        gravity::KickCorrection correction;
+        if (mixed_) {
+            // Reduce in patch order, then include particles exactly once.
+            // All owners need the same corrected forces and the same cap,
+            // even those with no local patches. Send no particle arrays.
+            auto const finish = [&](Sums const &sums) {
+                auto const c = particles_->balance(*solver_, Moments::unpack(sums));
+                particles_->finishKick(*solver_, 0.5 * dt);
+                return std::array<double, 10>{c.center[0], c.center[1], c.center[2],
+                    c.translation[0], c.translation[1], c.translation[2],
+                    c.rotation[0], c.rotation[1], c.rotation[2], particles_->stepLimit(constant_)};
+            };
+            auto const reply = distributed::sumPatches<long double, Sums{}.size()>(
+                mesh_, counts_.size(), row, account, finish);
+            for (int d = 0; d < 3; ++d) {
+                correction.center[d] = reply[d];
+                correction.translation[d] = reply[3 + d];
+                correction.rotation[d] = reply[6 + d];
+            }
+            particleLimit_ = reply.back();
+        } else {
+            auto const sums = distributed::sumPatches<long double, Sums{}.size()>(
+                mesh_, counts_.size(), row, account);
+            correction = Moments::unpack(sums).correction();
+        }
+        forPatches(mesh_.size(), [&](size_t p) {
+            if (mesh_.owns(p)) {
+                visitForces(p, [&](Vector const &x, double, Vector g, double *out) {
+                    auto const corrected = correction.apply(x, g);
+                    std::copy(corrected.begin(), corrected.end(), out);
+                });
+            }
+        });
+        // Bound the added velocity for every leaf before the first kick.
+        // Each centroid is at most L away from the barycenter per axis.
+        // This keeps the same conservative CFL bound on idle workers too.
+        for (int d = 0; d < 3; ++d) {
+            maximum_ += std::abs(correction.translation[d]) +
+                2 * length_ * std::abs(correction.rotation[d]);
+        }
+    }
+
+    Vector localAcceleration(size_t p, size_t i) const {
+        size_t const base = 3 * (offsets_[p] + i);
+        return {acceleration_[base], acceleration_[base + 1], acceleration_[base + 2]};
+    }
+
     // A constant velocity shift in each leaf is exact in the modal space.
     // Use mean-in-time momentum for the work, preserving internal energy
     // pointwise as well as leaving density and entropy tracer unchanged.
     void kick(size_t p, Fields &u, double dt) const {
         for (size_t i = 0; i < u[3][0].size(); ++i) {
-            Vector delta = acceleration(p, i);
+            Vector delta = localAcceleration(p, i);
             for (double &v : delta) {
                 v *= dt;
             }
@@ -252,16 +375,29 @@ class PeriodicGravity {
 public:
     // Construct after initialization or restart. All further mesh changes
     // go through adapt() so a remap also updates the gravitational field.
-    PeriodicGravity(Mesh &mesh, double length, double constant, distributed::Result *traffic = nullptr)
+    // Keep any supplied particle storage alive and unchanged between calls.
+    PeriodicGravity(Mesh &mesh, double length, double constant,
+        std::span<dark_matter::Particle> particles)
+      : PeriodicGravity(mesh, length, constant, nullptr, particles, !particles.empty()) {}
+
+    PeriodicGravity(Mesh &mesh, double length, double constant,
+        distributed::Result *traffic = nullptr)
+      : PeriodicGravity(mesh, length, constant, traffic, {}, false) {}
+
+    // All workers receive the same mixed flag. Only locality zero supplies
+    // storage. Inferring the mode from a local span would split collectives.
+    PeriodicGravity(Mesh &mesh, double length, double constant,
+        distributed::Result *traffic, std::span<dark_matter::Particle> particles, bool mixed)
       : mesh_(mesh)
       , length_(length)
       , constant_(constant)
-      , traffic_(traffic) {
+      , traffic_(traffic)
+      , mixed_(mixed) {
         if (mesh.omega().rotating() || mesh.scale().enabled()) {
             throw std::invalid_argument("Periodic self-gravity requires a stationary mesh");
         }
         index();
-        solve();
+        solve(0, particles);
     }
 
     bool adapt(double threshold) {
@@ -284,27 +420,40 @@ public:
         for (auto const &patch : diagnostics_) {
             energy += patch.potentialEnergy;
         }
+        // Mesh totals are per unit physical volume, while particle masses
+        // are extensive. Both contributions use the combined potential.
+        if (particles_) {
+            energy += particles_->potentialEnergy(*solver_) / (length_ * length_ * length_);
+        }
         return energy;
     }
     Vector acceleration(size_t p, size_t i) const {
-        size_t const base = 3 * (offsets_[p] + i);
-        return {acceleration_[base], acceleration_[base + 1], acceleration_[base + 2]};
+        // Offsets start at zero on each owner. A remote offset can alias
+        // a perfectly valid local cell even when it fits in the buffer.
+        if (p >= offsets_.size() || !mesh_.owns(p) || i >= size_t(mesh_.region(p).box.volume())) {
+            throw std::out_of_range("Expected a local AMR gravity cell");
+        }
+        return localAcceleration(p, i);
     }
 
     double advance(double time, double finalTime, TimeStepping stepping) {
         // Hydro uses a unit cube. Divide physical time by L, with velocities
         // unchanged. RAMSES-style time centering uses old and new gravity
         // on either side of a complete synchronized (possibly subcycled) step.
-        double const limit = (finalTime - time) / length_;
+        double const remaining = finalTime - time;
+        double const allowed = std::min(remaining, particleLimit_);
+        double const limit = allowed / length_;
         typename Mesh::Kick const source{
             [&](size_t p, Fields &u, double half) { kick(p, u, length_ * half); },
             length_ * maximum_};
         double const dt = mesh_.advance(0., limit, stepping, source);
-        double const physical = dt == limit ? finalTime - time : length_ * dt;
+        double const physical = dt == limit ? allowed : length_ * dt;
         if (!(time + physical > time)) {
             throw std::runtime_error("Euler-Poisson time step stalled");
         }
-        solve();
+        // Only move particles once hydro has accepted the step, keeping
+        // retries and all fine substeps on the old gravitational field.
+        solve(physical);
         forPatches(mesh_.size(), [&](size_t p) {
             if (mesh_.owns(p)) {
                 kick(p, mesh_.state(p), 0.5 * physical);
@@ -318,9 +467,10 @@ namespace distributed {
 
 template <typename Mesh>
 Result evolveGravity(Mesh &mesh, double time, double end, int maxCycles, TimeStepping stepping,
-    double length, double constant) {
+    double length, double constant, bool mixed = false,
+    std::span<dark_matter::Particle> particles = {}) {
     Result result{time};
-    PeriodicGravity gravity(mesh, length, constant, &result);
+    PeriodicGravity gravity(mesh, length, constant, &result, particles, mixed);
     if (rank() == 0) {
         result.initialPotential = gravity.potentialEnergy();
     }

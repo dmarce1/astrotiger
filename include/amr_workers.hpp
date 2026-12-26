@@ -79,7 +79,7 @@ std::vector<PatchBox<D>> unpackLayout(std::vector<std::uint16_t> topology, int l
 }
 
 template <typename Action, typename Job>
-std::vector<WorkerReply> execute(std::vector<Job> jobs, WorkerReply (*local)(Job)) {
+std::vector<WorkerReply> execute(std::vector<Job> jobs, auto const &local) {
     size_t const count = jobs.size();
     auto const &targets = workerTargets();
     if (targets.size() != count) {
@@ -108,7 +108,7 @@ std::vector<WorkerReply> execute(std::vector<Job> jobs, WorkerReply (*local)(Job
 
 template <typename Action, int D, typename Job>
 Result distribute(std::vector<PatchBox<D>> const &layout, int levels, bool subcycle,
-    size_t coefficients, Job common, WorkerReply (*local)(Job), auto const &pack, auto const &unpack) {
+    size_t coefficients, Job common, auto const &local, auto const &pack, auto const &unpack) {
     size_t const count = sites();
     auto const owners = partition<D>(layout, levels, count, subcycle);
     std::vector<size_t> sizes(count);

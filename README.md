@@ -97,11 +97,29 @@ mesh choices, plotting scripts and M1, M2 and M3 comparisons.
 ctest --test-dir build -R Literature --output-on-failure
 ```
 
+### Three-dimensional benchmark suite
+
+The [hydro](benchmark/volume_hydro.md), [MHD](benchmark/volume_mhd.md) and
+[gray radiation](benchmark/volume_radiation.md) guides cover 17 additional
+Newtonian cases, 11 MHD cases, and 21 radiation problems each for M1, M2 and M3.
+Use `_3d` for a hydrodynamic or magnetic volume and `_3d_m1`, `_3d_m2` or
+`_3d_m3` for a radiation volume. The [gravity problems](benchmark/literature_gravity.md)
+already use three spatial dimensions. The [resolution study](benchmark/volume_study.md)
+describes the reference solutions, measured rates and movie commands.
+
+```sh
+./build/astrotiger --run.problem=rayleigh_taylor_3d --grid.cellsPerAxis=32 --output.interval=48
+./build/astrotiger --run.problem=mhd_blast_3d --grid.cellsPerAxis=40 --output.interval=2
+./build/astrotiger --run.problem=double_shadow_3d_m3 --grid.cellsPerAxis=60 --output.interval=5
+ctest --test-dir build -R Volume --output-on-failure
+```
+
 ### Original problem catalog
 
 | Problem | Grid | Order | End time | Output |
 | --- | ---: | ---: | ---: | --- |
 | `gravity` | 32³ | 2 (stencil) | Static | Potential and acceleration CSV |
+| [`dark_matter`](#collisionless-dark-matter) | 32³ | 2 (stencil) | 1 | Particle CSV and HDF5 restart |
 | `sod` | 64² | 3 | 0.125 | Silo snapshots, prefix `X` |
 | `sedov` (also `blast`) | 64² | 3 | 0.1 | Silo snapshots |
 | `sod_3d` | 16³ | 3 | 0.125 | Periodic 3D shock tube, Silo multimesh |
@@ -305,6 +323,129 @@ The standalone `--run.problem=gravity` driver remains static. Set
 V-cycle sequence with periodic or James boundaries. This replaces the adaptive
 cycle limit and checks the residual once at the end of each solve. Zero keeps
 the original adaptive solver.
+
+### Collisionless dark matter
+
+`--run.problem=dark_matter` evolves particles on a periodic 3D Poisson mesh.
+The default `sphere` starts 10,000 equal masses at rest in a ball of radius
+$L/4$ at the box center. `wave` starts a cold cubic lattice with a sinusoidal
+displacement $x/L=q-0.05\sin(2\pi q)/(2\pi)$ in one direction, where $q$ is
+the initial fractional coordinate. This mode defaults to $32^3$ particles
+and requires a cube count. Both examples have total mass 0.001 by default.
+The mesh width must be a power of two of at least four. `grid.order` selects
+the second- or fourth-order Poisson and gradient stencils.
+
+```sh
+./build/astrotiger --run.problem=dark_matter --grid.cellsPerAxis=32 \
+  --initial.particleCount=10000 --initial.totalMass=0.001 --run.finalTime=1
+
+./build/astrotiger --run.problem=dark_matter --run.mode=wave \
+  --grid.cellsPerAxis=16 --initial.particleCount=4096 --grid.order=4 \
+  --grid.scale.initial=0.5 --grid.scale.hubbleConstant=1 \
+  --initial.totalMass=0.03580986219567645 --run.finalTime=0.1
+```
+
+The [particle-mesh solver](include/dark_matter.hpp) uses the same eight
+cell-centered cloud-in-cell weights for mass deposition and force interpolation,
+including across periodic faces. The periodic solver subtracts the mean density.
+With comoving position $x$, comoving mass density $\rho_c$, specific canonical
+momentum $p=a^2\dot x$ and peculiar velocity $p/a$, the equations are
+
+$$
+\nabla_x^2\phi=4\pi G(\rho_c-\bar\rho_c),\qquad
+\dot p=-\nabla_x\phi/a,\qquad \dot x=p/a^2 .
+$$
+
+The transfers and kick–drift–kick sequence follow
+[Nyx, sections 3.3–3.4](https://ccse.lbl.gov/Publications/almgren/nyx.pdf#page=8)
+and [RAMSES, section 2.2](https://www.aanda.org/articles/aa/pdf/2002/13/aa1593.pdf#page=4).
+As in [GADGET-2, equations 27–30](https://arxiv.org/pdf/astro-ph/0505010#page=11),
+each kick integrates $dt/a$ over its physical half step and the drift integrates
+$dt/a^2$ over the whole step. Each step needs one new solve after initialization.
+The mesh sets the short-range force resolution. There are no particle collisions
+or subcell pair corrections.
+
+The [self-gravity kicks](benchmark/amr_gravity.md#force-and-torque-at-synchronization)
+cancel total force and torque to roundoff. On coupled grids the correction
+includes particles and gas on all active levels, even with hydro subcycling.
+The center of mass follows the total momentum, with the appropriate drift
+time and changes from material crossing the periodic seams.
+
+The [background expansion](#uniform-time-dependent-scale-of-the-3d-mesh) is
+prescribed separately from the deposited density. For particles representing
+all matter in a Friedmann model, choose $M/L^3=3H_0^2\Omega_m/(8\pi G)$
+at $a=1$ ([density parameter definition](https://ned.ipac.caltech.edu/level5/Hogg/Hogg2.html)).
+The wave example uses $L=G=H_0=1$ and $\Omega_m=0.3$.
+The default fixed box has $a=1$. The [particle tests](tests/test_dark_matter.cpp)
+also initialize the growing mode of the [Zel’dovich pancake, section 3](https://arxiv.org/pdf/1503.05969#page=5).
+They compare comoving displacements with $x(q,a)-q=aD(q)$ before orbit
+crossing in an Einstein–de Sitter universe.
+
+Snapshots `dark_matter.<cycle>.csv` contain a stable zero-based particle index,
+physical time, scale factor, mass, position and specific canonical momentum.
+`output.interval` adds intermediate snapshots. `checkpoint.interval` controls
+HDF5 checkpoints and zero disables them. To resume the first example from
+a completed cycle, use `--checkpoint.restart=dark_matter.<cycle>.chk.h5`
+with a later `--run.finalTime` and the same mesh and scale parameters.
+The [checkpoint](include/dark_matter_io.hpp) supplies all masses and phase
+coordinates, the cycle, physical time and signed expansion state. A restart
+rebuilds the field. `output.enabled=false` suppresses both file types.
+
+### Dark matter with distributed AMR gas
+
+Set `--gravity.darkMatter=true` on a [periodic 3D Euler–Poisson
+problem](benchmark/amr_gravity.md). This enables self-gravity and adds the
+cold sphere to the gas. `initial.particleCount` and `initial.totalMass`
+control only the particles. For example, on an MPI-enabled HPX build, run
+two localities with
+
+```sh
+mpiexec -n 2 ./build/astrotiger --hpx:localities=2 --hpx:threads=1 \
+  --hpx:ini=hpx.parcel.mpi.enable=1 --amr.distributed=true \
+  --run.problem=sedov_3d --gravity.darkMatter=true --grid.cellsPerAxis=12 \
+  --amr.layout=octree --amr.levels=1 --amr.subcycle=true \
+  --initial.particleCount=177 --initial.totalMass=0.03 --run.finalTime=0.00001
+```
+
+Run the same gas and particle problem locally by omitting the first two
+lines and invoking `./build/astrotiger` with the remaining options. The
+mixed solver uses a stationary periodic box with ideal gas. Both RK and
+ADER support synchronized steps and hydro subcycling. Particle-only runs
+use `--run.problem=dark_matter` and can include expansion.
+
+Locality zero owns the Poisson grid and the particle array. The gas patches
+are distributed. Each gravity solve combines the gas and particle densities
+and applies one joint force and torque correction. Every locality uses the
+same particle timestep bound. Regrids and batch boundaries rebuild the field
+without advancing particles. Particle storage and work on locality zero
+limit scaling for very large particle counts.
+
+Mixed runs write matching `<problem>_gravity_dm.<cycle>.silo` gas snapshots
+and `.csv` particle snapshots. The version 8 AMR `.chk.h5` file holds both
+states at the same cycle. Resume with `--gravity.darkMatter=true`,
+`--checkpoint.restart=<file>`, the same problem and grid settings and a
+later final time. Restart restores particle masses and phase coordinates
+and permits a different number of localities. The reader rejects a
+gas-only checkpoint for a mixed run and vice versa.
+
+For two-way coupling in C++, pass a mutable span of particles to
+[amr::PeriodicGravity](include/amr_gravity.hpp) on a stationary local 3D
+Euler mesh. Keep the backing storage alive without modifying it between steps.
+
+```cpp
+std::vector<dark_matter::Particle> particles{
+    {{0.25, 0.5, 0.5}, {0., 0.1, 0.}, 0.001},
+    {{0.75, 0.5, 0.5}, {0., -0.1, 0.}, 0.001}};
+amr::PeriodicGravity gravity(mesh, 1., 1., particles);
+double const dt = gravity.advance(0., 0.01, amr::TimeStepping::subcycle);
+```
+
+For a distributed interval, call the [launcher](include/amr_launch.hpp)
+on locality zero with the same particle storage as its last argument,
+for example `amr::distributed::advance(mesh, 0., 0.01, 4,
+amr::TimeStepping::subcycle, 1., 1., particles)`. Gas momentum and
+potential energy use the hydro volume normalization, so the particle
+contribution to mean momentum is $\sum_i m_i p_i/L^3$.
 
 ### Hydrodynamics
 
@@ -648,7 +789,9 @@ with the last equal to positive infinity. All ranks have the same first
 four entries `(E, Hx, Hy, Hz)`. In a closed system the conserved totals are
 `Eg + R Σ E_g` and `ρv + (R/c) Σ H_g`. The implicit solve eliminates gas
 momentum by conservation. Each angular iteration fixes the directional
-and spectral shapes and solves a tridiagonal system for all group energies.
+and spectral shapes and solves for all group energies. The system is
+tridiagonal for coherent and Kompaneets scattering and dense for the
+relativistic model.
 Without Comptonization, a transposed solve against the vector of ones gives the total energy
 response to the thermal sources. This keeps the bracketed Newton iteration
 for the shared temperature and the final solve linear in the number of
@@ -724,14 +867,16 @@ absorption.
   The angular operator counts this scattering once. Absorption may vary by band.
   Set `radiation.redistribution=none` to turn off only the bulk Doppler term.
 - `radiation.gasTemperature` sets the initial material and electron
-  temperature in kelvin. The default with Comptonization is 10⁷ K.
+  temperature in kelvin. The default is 10⁷ K for `true` or `kompaneets`
+  and 10⁹ K for `relativistic`.
   Supplying a temperature or enabling Comptonization sets the slab background
   to `a_R T_ref⁴` and scales density, momentum and heat by the same factor
   relative to the original slab. For an elastic control use the same
   explicit temperature and `radiation.compton=false`.
 
-The [frequency operator](src/kompaneets.hpp) uses the isotropic Kompaneets
-equation with thermal diffusion, recoil and stimulated scattering, following
+With `true` or `kompaneets`, the [frequency operator](src/kompaneets.hpp)
+uses the isotropic Kompaneets equation with thermal diffusion, recoil and
+stimulated scattering, following
 [Jiang (2022), §§2.4 and 3.3](https://arxiv.org/abs/2209.06240).
 Here each band has a fixed representative photon energy `k_B s_g` at its
 midpoint. For the last midpoint only, extend the previous width into the
@@ -763,12 +908,83 @@ thermal source uses the moving isotropic emission moments in M1, M2 and M3.
 It approximates the spectrum by the lab-frame group energies and omits
 mixed velocity and temperature corrections to the frequency kernel.
 
-Use `T, s_g ≪ T_*` (about 5.93 × 10⁹ K). The solver rejects temperatures
-and representative energies at or above this scale. This approximation
+For Kompaneets diffusion use `T, s_g ≪ T_*` (about 5.93 × 10⁹ K). The
+solver rejects temperatures and representative energies at or above this
+scale. This approximation
 does not resolve relativistic scattering, anisotropic thermal redistribution
 or a condensate at zero frequency. Refine the spectrum around occupied
 bands and put the last edge beyond the significant tail. Very wide groups
 can underestimate recoil even when photon conservation is exact.
+
+##### Relativistic thermal Comptonization
+
+Use `--radiation.compton=relativistic` for scattering by thermal relativistic
+electrons in `radiation_m1`, `radiation_m2` and `radiation_m3`. This example
+includes electrons and photons above the electron rest energy.
+
+```sh
+./build/astrotiger --run.problem=radiation_m2 --grid.order=3 \
+  --radiation.groupEdges=0.5,1,2,4,8 --radiation.compton=relativistic \
+  --radiation.gasTemperature=1e10 --radiation.absorption=0 --radiation.scattering=30
+```
+
+The [redistribution kernel](src/klein_nishina.hpp) follows the isotropic
+collision equation and thermal detailed balance of
+[Sarkar, Chluba & Lee (2019), §2](https://arxiv.org/abs/1905.00868).
+It computes transitions from each incident midpoint to **all** outgoing
+bins. The input coefficient `radiation.scattering` is the Thomson opacity.
+In each electron rest frame the outgoing energy ratio is
+`r = 1/(1 + x(1 − z))`, where `x` is incident photon energy in units of
+`m_e c²` and `z` is the scattering cosine. The kernel integrates the
+Klein–Nishina differential cross section
+`(3/8) r² (r + 1/r − 1 + z²) dz` in Thomson units. It transforms the
+outgoing energy back and integrates the azimuthal fraction in each band
+analytically. Electron directions include the relative flux factor
+`1 − β_e μ`.
+
+The quadrature uses 12 Gauss–Legendre points each in incident cosine
+and `−log r`. For a Maxwell–Jüttner electron gas it uses two 12-point
+panels in `sqrt((γ_e − 1) T_* / T)` over [0,2.5] and [2.5,7].
+Each worker caches two matrices bracketing the current temperature at
+1/64 octave spacing. After linear interpolation in log temperature, the
+code projects each rate pair onto `W_i P_ij = W_j P_ji`, where
+`W_i = B_i(T) (1 − exp(−s_i/T)) / s_i`. A common factor on each pair
+limits departures to the available scattering rate. Remaining same-bin
+events contribute to angular attenuation and are the only events eligible
+for the separate low-velocity bulk Doppler shift. The DG face solver uses
+one optical depth per band, computed from the spontaneous cross section at
+the grid mean gas temperature. The collision terms use local temperatures.
+
+For `N_i = E_i / s_i` at rest and the occupations defined above, the net photon
+transfer from i to j per unit path is
+`N_i P_ij (1 + n_j) − N_j P_ji (1 + n_i)`. Thus the spectral source
+preserves discrete photon number and Bose–Einstein equilibrium. The gas
+takes the opposite weighted energy change. Following the matrix approach
+of [Acharya et al. (2021), §4.2](https://arxiv.org/pdf/2105.04496#page=7),
+a dense implicit solve replaces the tridiagonal diffusion step. G groups
+require O(G²) storage per worker and O(G³) work per temperature trial.
+Only the relativistic mode allocates these matrices.
+
+For moving material the kernel uses the same angular contraction `J_i`
+as the isotropic scattering gain in place of `E_i`. The frequency grid
+stays fixed in the lab frame. This neglects mixed bulk and thermal
+frequency transformations.
+
+The relativistic treatment covers photon recoil and thermal electron
+motion. It retains the existing isotropic angular gain, low bulk velocity
+expansion, ideal-gas heat relation and common electron/material temperature.
+It omits anisotropic Klein–Nishina angular redistribution, polarization,
+pair processes and nonthermal electrons. Resolve the redistribution width
+and both spectral tails with frequency groups. Narrow scattering kernels
+can stay inside a coarse bin. Kompaneets diffusion is useful for small
+shifts in its range of validity.
+
+The [source tests](tests/test_multigroup.cpp) check two analytic limits.
+For cold electrons and incident `hν = m_e c²`, the total cross section in
+Thomson units is `5/3 − (9/8) ln 3` and the fractional energy loss per
+Thomson depth is `97/54 − (3/2) ln 3`. For a dilute soft line incident on
+thermal electrons, the fractional energy gain per Thomson depth approaches
+`4 θ K₃(1/θ) / K₂(1/θ)` with `θ = T/T_*` and modified Bessel functions K.
 
 Run `python3 benchmark/multigroup.py ./build/astrotiger` for the
 [profile checks](benchmark/multigroup.py). These compare single-band and

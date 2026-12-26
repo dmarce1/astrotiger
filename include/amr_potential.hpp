@@ -5,6 +5,7 @@
 #include <cmath>
 
 #include "dg/dg_sweep.hpp"
+#include "dg/dg_tables.hpp"
 
 namespace amr {
 
@@ -256,6 +257,47 @@ public:
                 }
             }
             return result;
+        }
+    }
+
+    // The 3D P2 fluid has no moments for some interior curls in RT2.
+    // Remove their L2 projection without changing the normal traces or
+    // any total-degree <= 2 coefficient. The input b is the curl before
+    // this correction. No additional curl or per-cell storage is needed.
+    static void minimizeInteriorEnergy(Potential &p, Magnetic const &b, double h)
+        requires(D == 3 && N == 3)
+    {
+        // Let a=(a0,a1,a2), g_i=2*a_i+1. For a_i>0 define
+        // V_i = e_i (P_{a_i-1}-P_{a_i+1})/g_i times P_{a_j}P_{a_k}.
+        // Each pair V_j-V_i is a divergence-free bubble. It is the curl
+        // of the interior potential DOF (a_i,a_j,a_k) scaled by h/(2*g_i*g_j).
+        // Distinct triples are orthogonal. Only |a|>=4 gives exclusively
+        // unresolved modes, so enumerate by the complementary P2 powers.
+        for (auto const &power : dg_detail::gradedPowers<3, 3>) {
+            std::array<int, 3> const a{2 - power[0], 2 - power[1], 2 - power[2]};
+            int const base = (a[0] * Q + a[1]) * Q + a[2];
+            std::array<double, 3> w{}, moment{};
+            double sum = 0;
+            for (int i = 0; i < 3; ++i) {
+                if (!a[i])
+                    continue;
+                // Up to a common factor, w_i = 1/||V_i||^2 and
+                // moment_i = <B,V_i>/||V_i||^2.
+                int const g = 2 * a[i] + 1;
+                w[i] = 0.5 * (g * g - 4);
+                moment[i] = 0.5 * ((g + 2) * b[i][base - stride(i)] -
+                                      (g - 2) * b[i][base + stride(i)]);
+                sum += w[i];
+            }
+            // Equalize <B,V_i> over active axes. The sum of the changes
+            // in V_i coefficients is zero, so no face data are required.
+            for (int i = 0; i < 2; ++i)
+                for (int j = i + 1; j < 3; ++j)
+                    if (a[i] && a[j]) {
+                        double const change = (moment[i] * w[j] - moment[j] * w[i]) / sum;
+                        p[index(i, j, a[i], a[j], a[3 - i - j])] +=
+                            0.5 * h * change / ((2 * a[i] + 1) * (2 * a[j] + 1));
+                    }
         }
     }
 

@@ -39,9 +39,10 @@ TEST(Options, HpxRoundTrip) {
     sent.radiation.absorption = "1,2,3";
     sent.radiation.scattering = "0,1,0";
     sent.radiation.redistribution = "none";
-    sent.radiation.compton = true;
+    sent.radiation.compton = radiation::Compton::relativistic;
     sent.radiation.gasTemperature = 2e7;
     sent.gravity.multipoleDegree = 6;
+    sent.gravity.darkMatter = true;
     sent.output = {.enabled = false, .interval = 5};
     sent.checkpoint = {.restart = "state.h5", .interval = 20};
 
@@ -95,6 +96,7 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.radiation.compton, sent.radiation.compton);
     EXPECT_EQ(received.radiation.gasTemperature, sent.radiation.gasTemperature);
     EXPECT_EQ(received.gravity.multipoleDegree, sent.gravity.multipoleDegree);
+    EXPECT_EQ(received.gravity.darkMatter, sent.gravity.darkMatter);
     EXPECT_EQ(received.output.enabled, sent.output.enabled);
     EXPECT_EQ(received.output.interval, sent.output.interval);
     EXPECT_EQ(received.checkpoint.restart, sent.checkpoint.restart);
