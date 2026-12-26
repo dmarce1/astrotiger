@@ -254,6 +254,11 @@ if((ASTROTIGER_BUILD_MMS OR ASTROTIGER_JAMES) AND NOT TARGET PkgConfig::FFTW3)
   message(FATAL_ERROR "MMS and James gravity require FFTW3 via pkg-config. Disable both for a build without FFTW3.")
 endif()
 
+# Keep the stencil arithmetic identical across scalar and packed V-cycles.
+# Contraction decisions otherwise depend on inlining and the vector width.
+set_property(SOURCE src/gravity.cpp APPEND PROPERTY COMPILE_OPTIONS
+  $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-ffp-contract=off>)
+
 function(gravity_target target)
   add_library(${target} STATIC ${ARGN} src/gravity.cpp src/gravity_multipole.cpp)
   target_include_directories(${target} PUBLIC ${PROJECT_SOURCE_DIR}/include)

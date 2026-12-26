@@ -107,6 +107,8 @@ void checkSplit() {
             u[0] = flux[0] = std::numeric_limits<double>::max();
             u[1] = -std::numeric_limits<double>::denorm_min();
             flux[1] = -u[1];
+            u[2] = flux[3] = u[0];
+            flux[2] = u[3] = u[1];
             u.back() = std::numeric_limits<double>::max();
             flux.back() = -u.back();
         }

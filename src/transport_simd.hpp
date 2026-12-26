@@ -4,7 +4,6 @@
 #include <cstddef>
 #include <experimental/simd>
 #include <limits>
-#include <numeric>
 #include <tuple>
 
 #include "box.hpp"
@@ -49,33 +48,28 @@ inline void m1Faces(M1Cell const* u, M1Cell* next, int left, int right, int coun
 }
 
 // A streaming beam can have flux = +/- u near the largest finite double.
-// Keep std::midpoint's overflow and underflow behavior in exceptional packs.
+// Use std::midpoint's scaling rule before the add/subtract. An auto-vectorized
+// scalar fallback can speculatively form both sums and trip overflow traps.
 template <typename State>
 inline void addSplit(State& minus, State& plus, State const& u, State const& flux, double courant) {
     using cell_simd::load;
     using cell_simd::store;
     cell_simd::forEachPack<double, std::tuple_size_v<State>>([&]<typename V>(std::size_t f) {
-        if constexpr (std::experimental::is_simd_v<V>) {
-            V const x = load<V>(u.data() + f), y = load<V>(flux.data() + f);
-            constexpr double halfMax = std::numeric_limits<double>::max() / 2;
-            if (std::experimental::all_of(abs(x) <= halfMax && abs(y) <= halfMax)) {
-                // On a two-cell axis plus and minus refer to the same cell.
-                store(minus.data() + f, load<V>(minus.data() + f) + courant * ((x - y) * .5));
-                store(plus.data() + f, load<V>(plus.data() + f) + courant * ((x + y) * .5));
-                return;
-            }
+        using std::abs;
+        using std::experimental::where;
+        V x = load<V>(u.data() + f), y = load<V>(flux.data() + f);
+        constexpr double high = std::numeric_limits<double>::max() / 2;
+        constexpr double low = std::numeric_limits<double>::min() * 2;
+        auto const large = abs(x) > high || abs(y) > high;
+        V scale(.5);
+        if (std::experimental::any_of(large)) {
+            where(large && abs(x) >= low, x) *= .5;
+            where(large && abs(y) >= low, y) *= .5;
+            where(large, scale) = 1.;
         }
-        auto const scalar = [&](std::size_t i) {
-            minus[i] += courant * std::midpoint(u[i], -flux[i]);
-            plus[i] += courant * std::midpoint(u[i], flux[i]);
-        };
-        if constexpr (std::experimental::is_simd_v<V>) {
-            for (std::size_t lane = 0; lane < V::size(); ++lane) {
-                scalar(f + lane);
-            }
-        } else {
-            scalar(f);
-        }
+        // On a two-cell axis plus and minus refer to the same cell.
+        store(minus.data() + f, load<V>(minus.data() + f) + courant * ((x - y) * scale));
+        store(plus.data() + f, load<V>(plus.data() + f) + courant * ((x + y) * scale));
     });
 }
 

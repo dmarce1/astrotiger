@@ -1609,8 +1609,8 @@ require only element alignment.
   The dual-energy neighborhood maximum uses contiguous cells.
 * Periodic M1 transport batches independent Riemann solves. It applies the
   two contributions in face order to handle shared cells and periodic seams.
-  M2 and M3 pack the fields of one cell. Extreme beams take the overflow-safe
-  `std::midpoint` path.
+  M2 and M3 pack the fields of one cell. Extreme beams use the overflow-safe
+  scaling rule from `std::midpoint` before adding or subtracting.
 * Gray and multigroup material exchange pack the fields within each band
   for unit conversions, convergence checks and rate updates. Energy and
   momentum sums keep their original frequency order.
