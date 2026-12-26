@@ -102,6 +102,7 @@ ctest --test-dir build -R Literature --output-on-failure
 | Problem | Grid | Order | End time | Output |
 | --- | ---: | ---: | ---: | --- |
 | `gravity` | 32³ | 2 (stencil) | Static | Potential and acceleration CSV |
+| [`dark_matter`](#collisionless-dark-matter) | 32³ | 2 (stencil) | 1 | Particle CSV and HDF5 restart |
 | `sod` | 64² | 3 | 0.125 | Silo snapshots, prefix `X` |
 | `sedov` (also `blast`) | 64² | 3 | 0.1 | Silo snapshots |
 | `sod_3d` | 16³ | 3 | 0.125 | Periodic 3D shock tube, Silo multimesh |
@@ -305,6 +306,87 @@ The standalone `--run.problem=gravity` driver remains static. Set
 V-cycle sequence with periodic or James boundaries. This replaces the adaptive
 cycle limit and checks the residual once at the end of each solve. Zero keeps
 the original adaptive solver.
+
+### Collisionless dark matter
+
+`--run.problem=dark_matter` evolves particles on a periodic 3D Poisson mesh.
+The default `sphere` starts 10,000 equal masses at rest in a ball of radius
+$L/4$ at the box center. `wave` starts a cold cubic lattice with a sinusoidal
+displacement $x/L=q-0.05\sin(2\pi q)/(2\pi)$ in one direction, where $q$ is
+the initial fractional coordinate. This mode defaults to $32^3$ particles
+and requires a cube count. Both examples have total mass 0.001 by default.
+The mesh width must be a power of two of at least four. `grid.order` selects
+the second- or fourth-order Poisson and gradient stencils.
+
+```sh
+./build/astrotiger --run.problem=dark_matter --grid.cellsPerAxis=32 \
+  --initial.particleCount=10000 --initial.totalMass=0.001 --run.finalTime=1
+
+./build/astrotiger --run.problem=dark_matter --run.mode=wave \
+  --grid.cellsPerAxis=16 --initial.particleCount=4096 --grid.order=4 \
+  --grid.scale.initial=0.5 --grid.scale.hubbleConstant=1 \
+  --initial.totalMass=0.03580986219567645 --run.finalTime=0.1
+```
+
+The [particle-mesh solver](include/dark_matter.hpp) uses the same eight
+cell-centered cloud-in-cell weights for mass deposition and force interpolation,
+including across periodic faces. The periodic solver subtracts the mean density.
+With comoving position $x$, comoving mass density $\rho_c$, specific canonical
+momentum $p=a^2\dot x$ and peculiar velocity $p/a$, the equations are
+
+$$
+\nabla_x^2\phi=4\pi G(\rho_c-\bar\rho_c),\qquad
+\dot p=-\nabla_x\phi/a,\qquad \dot x=p/a^2 .
+$$
+
+The transfers and kick–drift–kick sequence follow
+[Nyx, sections 3.3–3.4](https://ccse.lbl.gov/Publications/almgren/nyx.pdf#page=8)
+and [RAMSES, section 2.2](https://www.aanda.org/articles/aa/pdf/2002/13/aa1593.pdf#page=4).
+As in [GADGET-2, equations 27–30](https://arxiv.org/pdf/astro-ph/0505010#page=11),
+each kick integrates $dt/a$ over its physical half step and the drift integrates
+$dt/a^2$ over the whole step. Each step needs one new solve after initialization.
+The mesh sets the short-range force resolution. There are no particle collisions
+or subcell pair corrections.
+
+The [background expansion](#uniform-time-dependent-scale-of-the-3d-mesh) is
+prescribed separately from the deposited density. For particles representing
+all matter in a Friedmann model, choose $M/L^3=3H_0^2\Omega_m/(8\pi G)$
+at $a=1$ ([density parameter definition](https://ned.ipac.caltech.edu/level5/Hogg/Hogg2.html)).
+The wave example uses $L=G=H_0=1$ and $\Omega_m=0.3$.
+The default fixed box has $a=1$. The [particle tests](tests/test_dark_matter.cpp)
+also initialize the growing mode of the [Zel’dovich pancake, section 3](https://arxiv.org/pdf/1503.05969#page=5).
+They compare comoving displacements with $x(q,a)-q=aD(q)$ before orbit
+crossing in an Einstein–de Sitter universe.
+
+Snapshots `dark_matter.<cycle>.csv` contain a stable zero-based particle index,
+physical time, scale factor, mass, position and specific canonical momentum.
+`output.interval` adds intermediate snapshots. `checkpoint.interval` controls
+HDF5 checkpoints and zero disables them. To resume the first example from
+a completed cycle, use `--checkpoint.restart=dark_matter.<cycle>.chk.h5`
+with a later `--run.finalTime` and the same mesh and scale parameters.
+The [checkpoint](include/dark_matter_io.hpp) supplies all masses and phase
+coordinates, the cycle, physical time and signed expansion state. A restart
+rebuilds the field. `output.enabled=false` suppresses both file types.
+
+For two-way coupling in C++, pass a mutable span of particles to
+[amr::PeriodicGravity](include/amr_gravity.hpp) on a stationary local 3D
+Euler mesh. Keep the backing storage alive without modifying it between steps.
+
+```cpp
+std::vector<dark_matter::Particle> particles{
+    {{0.25, 0.5, 0.5}, {0., 0.1, 0.}, 0.001},
+    {{0.75, 0.5, 0.5}, {0., -0.1, 0.}, 0.001}};
+amr::PeriodicGravity gravity(mesh, 1., 1., particles);
+double const dt = gravity.advance(0., 0.01, amr::TimeStepping::subcycle);
+```
+
+Gas and particles share one gravity field and one accepted coarse step.
+Regridding updates the field without moving particles. Gas momentum and
+potential energy use the hydro volume normalization, so the particle
+contribution to mean momentum is $\sum_i m_i p_i/L^3$. The standalone
+particle driver supports expansion. Mixed gas and particle evolution is a
+C++ interface for a fixed box. Save both states at the same cycle for a
+mixed restart, since ordinary AMR checkpoints contain only the gas.
 
 ### Hydrodynamics
 

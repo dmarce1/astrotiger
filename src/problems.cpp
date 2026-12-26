@@ -176,6 +176,7 @@ bool isMHD(std::string name) {
 
 void list() {
     std::puts("problem                    t_end   width  order  description");
+    std::puts("dark_matter                1          32      2  periodic collisionless particles");
     std::puts("gravity                    static     32      2  3-D Poisson gravity");
     for (auto const& p : catalog) {
         if (p.finalTime == 0) {
@@ -194,6 +195,10 @@ void run(Options const& options) {
     if (options.grid.omega.rotating() && (!volume || options.grid.boxLength != 1)) {
         throw std::invalid_argument(
             "Nonzero grid.omega requires a 3D AMR problem on the unit cube (sod_3d or sedov_3d)");
+    }
+    if (name == "dark_matter") {
+        runDarkMatter(options);
+        return;
     }
     if (options.grid.scale.enabled() &&
         (!volume || options.grid.boxLength != 1 || options.gravity.selfGravity ||

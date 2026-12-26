@@ -7,11 +7,14 @@
 #include <cstddef>
 #include <memory>
 #include <numeric>
+#include <optional>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
 #include "amr_hydro.hpp"
 #include "amr_parallel.hpp"
+#include "dark_matter.hpp"
 #include "gravity.hpp"
 
 namespace amr {
@@ -37,6 +40,7 @@ class PeriodicGravity {
     std::vector<Vector> acceleration_;
     double maximum_ = 0;
     double residual_ = 0;
+    std::optional<dark_matter::Particles> particles_;
 
     // Intersect a leaf cell at resolution n with the Poisson grid at
     // resolution width_. The common lattice has spacing 1/(n*width_).
@@ -56,11 +60,12 @@ class PeriodicGravity {
         });
     }
 
-    void solve() {
+    void solve(double particleKick = 0) {
         // O(active cells) storage. Do not expand the entire domain to
         // the resolution of a possibly very small, deeply refined patch.
         size_t const cells = mesh_.cells();
-        int width = 2;
+        // A centered periodic gradient vanishes on a two-cell mesh.
+        int width = particles_ ? 4 : 2;
         while (size_t(width) * width * width < cells) {
             width *= 2;
         }
@@ -92,7 +97,13 @@ class PeriodicGravity {
                 });
             });
         }
+        if (particles_) {
+            particles_->deposit(rho, width);
+        }
         residual_ = solver_->solve(rho).final.relativeResidual;
+        if (particles_) {
+            particles_->finishKick(*solver_, particleKick);
+        }
 
         // Gather with the volume adjoint of deposition. The periodic
         // centered difference then imparts zero net force up to solve error.
@@ -159,12 +170,22 @@ class PeriodicGravity {
 public:
     // Construct after initialization or restart. All further mesh changes
     // go through adapt() so a remap also updates the gravitational field.
-    PeriodicGravity(Mesh &mesh, double length, double constant)
+    // Keep any supplied particle storage alive and unchanged between calls.
+    PeriodicGravity(Mesh &mesh, double length, double constant,
+        std::span<dark_matter::Particle> particles = {})
       : mesh_(mesh)
       , length_(length)
       , constant_(constant) {
         if (mesh.omega().rotating() || mesh.scale().enabled()) {
             throw std::invalid_argument("Periodic self-gravity requires a stationary mesh");
+        }
+        if (!particles.empty()) {
+            for (size_t p = 0; p < mesh.size(); ++p) {
+                if (!mesh.owns(p)) {
+                    throw std::invalid_argument("Dark matter requires a local mesh");
+                }
+            }
+            particles_.emplace(particles, length);
         }
         solve();
     }
@@ -188,6 +209,11 @@ public:
         for (auto const &patch : patches_) {
             energy += patch.potentialEnergy;
         }
+        // Mesh totals are per unit physical volume, while particle masses
+        // are extensive. Both contributions use the combined potential.
+        if (particles_) {
+            energy += particles_->potentialEnergy(*solver_) / (length_ * length_ * length_);
+        }
         return energy;
     }
     Vector const &acceleration(size_t p, size_t i) const {
@@ -198,16 +224,24 @@ public:
         // Hydro uses a unit cube. Divide physical time by L, with velocities
         // unchanged. RAMSES-style time centering uses old and new gravity
         // on either side of a complete synchronized (possibly subcycled) step.
-        double const limit = (finalTime - time) / length_;
+        double const remaining = finalTime - time;
+        double const allowed = particles_ ?
+            std::min(remaining, particles_->stepLimit(constant_)) : remaining;
+        double const limit = allowed / length_;
         typename Mesh::Kick const source{
             [&](size_t p, Fields &u, double half) { kick(p, u, length_ * half); },
             length_ * maximum_};
         double const dt = mesh_.advance(0., limit, stepping, source);
-        double const physical = dt == limit ? finalTime - time : length_ * dt;
+        double const physical = dt == limit ? allowed : length_ * dt;
         if (!(time + physical > time)) {
             throw std::runtime_error("Euler-Poisson time step stalled");
         }
-        solve();
+        // Only move particles once hydro has accepted the step, keeping
+        // retries and all fine substeps on the old gravitational field.
+        if (particles_) {
+            particles_->kickDrift(*solver_, 0.5 * physical, physical);
+        }
+        solve(0.5 * physical);
         forPatches(mesh_.size(), [&](size_t p) { kick(p, mesh_.state(p), 0.5 * physical); });
         return physical;
     }
