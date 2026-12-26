@@ -331,6 +331,8 @@ namespace {
         for (int step = 0; step < steps; ++step) {
             // A one-step stencil only needs one layer. On odd meshes
             // the center cell straddles zero, so mirror its next neighbor.
+            // A one-cell periodic mesh is its own neighbor on both sides.
+            int const mirror = std::min(h, 1 + n % 2);
             for (int d = 0, stride = 1; d < 3; ++d, stride *= pitch) {
                 for (int i = 0; i < pitch; ++i) {
                     for (int j = 0; j < pitch; ++j) {
@@ -339,7 +341,7 @@ namespace {
                         int const start = d == 0 ? pitch * (i + pitch * j) :
                                                    i + (d == 1 ? pitch * pitch : pitch) * j;
                         int const end = start + stride * (h + 1);
-                        u[start] = u[start + stride * (1 + n % 2)];
+                        u[start] = u[start + stride * mirror];
                         u[end] = u[end - stride];
                         if constexpr (std::is_same_v<State, M1>) {
                             u[start][d] = -u[start][d];

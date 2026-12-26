@@ -22,17 +22,18 @@ namespace {
     using namespace self_gravity;
 
     struct Error {
-        double ep = 0, np = 0, eg = 0, ng = 0;
+        // Potential scales as length squared. Its square can fall outside
+        // the range of double even when both fields are well resolved.
+        long double ep = 0, np = 0, eg = 0, ng = 0;
 
         void add(Field const& value, Field const& exact) {
-            double const d = value.phi - exact.phi;
-            ep += d * d;
-            np += exact.phi * exact.phi;
+            auto const square = [](long double x) { return x * x; };
+            ep += square(value.phi - exact.phi);
+            np += square(exact.phi);
             for (int i = 0; i < 3; ++i) {
-                double const diff = value.g[i] - exact.g[i];
-                eg += diff * diff;
+                eg += square(value.g[i] - exact.g[i]);
+                ng += square(exact.g[i]);
             }
-            ng += norm2(exact.g);
         }
         void print(char const* region) const {
             if (np == 0)

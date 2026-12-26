@@ -1,7 +1,9 @@
 // Separate transport convergence from active limiting, as in Alldredge &
 // Schneider (2015), section 4.1. The exact beam also tests the cone boundary.
 #include <array>
+#include <cfenv>
 #include <cmath>
+#include <experimental/simd>
 #include <limits>
 #include <numbers>
 #include <stdexcept>
@@ -21,6 +23,30 @@ using radiation::M2;
 
 template <int width, int order, int dimensions = 1>
 using Grid = HyperSubgrid<double, dimensions, width, order, ImexTransport<order>, M2State>;
+
+TEST(DgM2, PackedRejectedEnergyAvoidsOverflow) {
+    using V = std::experimental::fixed_size_simd<double, 2>;
+    M2State<V, 2> u;
+    u.fill(V(0));
+    u[0] = 3;
+    u[4] = u[7] = 1;
+    u[0][1] = -std::numeric_limits<double>::max();
+    u[1][1] = std::numeric_limits<double>::max();
+    std::feclearexcept(FE_ALL_EXCEPT);
+    auto const valid = u.realizable();
+    EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+    EXPECT_TRUE(valid[0]);
+    EXPECT_FALSE(valid[1]);
+}
+
+TEST(DgM2, LargeUniformBeamRemainsStationary) {
+    Grid<4, 1> grid;
+    grid.initialize([](auto const&) { return M2State<double, 1>({1e308, 1e308, 0, 0, 1e308}); });
+    problems::Scattering<1, 1, 2>{}.advance(grid, .125, 0, 0, 1);
+    for (int i = 0; i < 4; ++i)
+        for (int f : {0, 1, 4})
+            EXPECT_DOUBLE_EQ(grid.state()[f][0][i], 1e308);
+}
 
 TEST(DgM2, ThreeDimensionalFluxMatchesFullTensorOnEveryAxis) {
     M2State<double, 3> const u({3, 0.16, -0.21, 0.08, 1.1, 0.03, 0.02, 0.95, -0.04});

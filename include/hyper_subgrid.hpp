@@ -1728,9 +1728,9 @@ private:
         auto const &...faceData) {
         for (int node = 0; node < kNodeSurface; ++node) {
             if constexpr (kGray) {
-                // The strips already contain F_L + U_L and F_R - U_R.
+                // Each strip already holds its half of the numerical flux.
                 for (int f = 0; f < kFieldCount; ++f) {
-                    left[f][node] = kHalf * (left[f][node] + right[f][node]);
+                    left[f][node] += right[f][node];
                 }
             } else {
                 auto const f = [&] {
@@ -1951,8 +1951,9 @@ private:
         for (int j = 0; j < kNodeSurface; ++j) {
             int const q = dgLobattoFaceIndex<kDimensionCount, kModeCount>(face, j);
             if constexpr (kGray) {
-                auto const split = nodeState(nodes, q).splitFlux(dg::face2axis(face),
-                    dg::face2sign(face), closures[kModeCount == 1 ? 0 : q], faceData...);
+                auto const split = nodeState(nodes, q).template splitFlux<true>(
+                    dg::face2axis(face), dg::face2sign(face), closures[kModeCount == 1 ? 0 : q],
+                    faceData...);
                 for (int f = 0; f < kFieldCount; ++f) {
                     result[f][j] = split[f];
                 }

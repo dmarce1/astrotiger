@@ -103,6 +103,14 @@ TEST(PeriodicRadiation, ReflectionRespectsCubicParityAndTraces) {
     }
 }
 
+TEST(PeriodicRadiation, SingleCellDiffusionIsStationary) {
+    std::string const restart;
+    for (auto name : {"gaussian_diffusion_m1", "gaussian_diffusion_m2", "gaussian_diffusion_m3"}) {
+        SCOPED_TRACE(name);
+        EXPECT_NO_THROW(problems::runPeriodicRadiation({name, .2, 1, 1, false, 0, restart, 0}));
+    }
+}
+
 TEST(PeriodicRadiation, EvenAndOddCubesConserveEnergyAndNetFlux) {
     std::string const restart;
     for (int n : {5, 8}) {
