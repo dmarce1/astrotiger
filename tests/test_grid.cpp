@@ -1,5 +1,6 @@
 // Check refinement coordinates, Silo snapshots and DG checkpoints.
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
@@ -20,6 +21,8 @@
 #include "hydro_boundary.hpp"
 #include "hydro_problems.hpp"
 #include "hyper_subgrid.hpp"
+#include "mhd_state.hpp"
+#include "options.hpp"
 #include "runge_kutta.hpp"
 #include "silo_output.hpp"
 
@@ -318,6 +321,84 @@ TEST(GridOutput, CheckpointWritesCleanUpOnlyTheirOwnTemporaryFile) {
     std::ifstream(path + ".tmp") >> marker;
     EXPECT_EQ(marker, "occupied");
     EXPECT_EQ(grid.readCheckpoint(path).cycle, 1);
+}
+
+TEST(GridOutput, UniformEulerRestartChecksEquationOfStateAndDualEnergySwitches) {
+    GridFiles files;
+    auto const path = files.base + ".chk.h5";
+    Grid<double, 2, 2> grid;
+    grid.initialize(initSodShockTube<double, 2>);
+    grid.writeCheckpoint(path, 4, 0.125);
+    auto& switches = globalOptions.hydro.dualEnergy;
+    auto const saved = switches;
+    switches.pressureSwitch = 0.01;
+    EXPECT_THROW(grid.readCheckpoint(path), std::runtime_error);
+    switches = saved;
+    switches.updateSwitch = 0.2;
+    EXPECT_THROW(grid.readCheckpoint(path), std::runtime_error);
+    switches = saved;
+    EXPECT_EQ(grid.readCheckpoint(path).cycle, 4);
+    {
+        H5::H5File file(path, H5F_ACC_RDWR);
+        ASSERT_TRUE(file.attrExists("fluid_gamma"));
+        double const gamma = 1.4;
+        file.openAttribute("fluid_gamma").write(H5::PredType::NATIVE_DOUBLE, &gamma);
+    }
+    EXPECT_THROW(grid.readCheckpoint(path), std::runtime_error);
+    {
+        H5::H5File file(path, H5F_ACC_RDWR);
+        int const version = 1;
+        file.openAttribute("astrotiger_checkpoint_version").write(H5::PredType::NATIVE_INT, &version);
+    }
+    EXPECT_THROW(grid.readCheckpoint(path), std::runtime_error);
+    {
+        H5::H5File file(path, H5F_ACC_RDWR);
+        for (auto name : {"fluid_gamma", "pressure_switch", "update_switch"}) {
+            file.removeAttr(name);
+        }
+    }
+    EXPECT_EQ(grid.readCheckpoint(path).cycle, 4);
+}
+
+TEST(GridOutput, ConstrainedTransportRechecksAllNodesAfterLimiting) {
+    GridFiles files;
+    auto const path = files.base + ".chk.h5";
+    constexpr int width = 8;
+    using Mesh = HyperSubgrid<double, 2, width, 2, Rk2Stage2<double>, MHDState>;
+    Mesh grid;
+    grid.initialize([](auto const& x) {
+        double const by = 0.5 + width * x[0] - std::floor(width * x[0]);
+        return MHDState<double, 2>::fromPrimitive(1., {}, 1., {0., by, 0.});
+    });
+    grid.writeCheckpoint(path, 1, .125);
+    auto const& by = grid.state()[6];
+    auto const writeEnergy = [&](auto profile) {
+        // By = 1 + xi/2 in every cell. Use its modes to form E = mean + slope * xi.
+        std::array<double, width * width * kModeSize<2, 2, Degree::total>> energy{};
+        for (size_t m = 0; m < by.size(); ++m) {
+            for (size_t i = 0; i < by[m].size(); ++i) {
+                auto const [mean, slope] = profile(i);
+                energy[m * width * width + i] = m ? 2 * slope * by[m][i] : mean;
+            }
+        }
+        H5::H5File file(path, H5F_ACC_RDWR);
+        file.openDataSet("E").write(energy.data(), H5::PredType::NATIVE_DOUBLE);
+    };
+
+    // Repairing xi=-1 lowers E at xi=+1 below By^2/2. The face field is fixed.
+    writeEnergy([](size_t) { return std::array{.61, .55}; });
+    auto const original = grid.state()[4][0];
+    EXPECT_THROW(grid.readCheckpoint(path), Mesh::InvalidMean);
+    EXPECT_TRUE((grid.state()[4][0] == original).min());
+
+    // Only the odd lanes need limiting. Even lanes are healthy, although
+    // their mean fluid energy would be too small for the field at xi=+1.
+    writeEnergy([](size_t i) {
+        return i % 2 ? std::array{1.3, -.1749999999} : std::array{.7, .5};
+    });
+    EXPECT_EQ(grid.readCheckpoint(path).cycle, 1);
+    EXPECT_DOUBLE_EQ(grid.state()[4][0][0], .7);
+    EXPECT_DOUBLE_EQ(grid.state()[4][0][1], 1.3);
 }
 
 TEST(GridOutput, InvalidHydroMeansDoNotReplaceTheLiveState) {

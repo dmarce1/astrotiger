@@ -18,6 +18,14 @@ using cosmology::Clock;
 using cosmology::ScaleFactor;
 using Gas = amr::Hydro3D::State;
 
+TEST(Friedmann, StepFrequencyRejectsInvalidScaleBeforeDivision) {
+    ScaleFactor const model;
+    std::feclearexcept(FE_ALL_EXCEPT);
+    EXPECT_THROW(model.stepFrequency(0.), std::domain_error);
+    EXPECT_THROW(model.stepFrequency(-1.), std::domain_error);
+    EXPECT_EQ(std::fetestexcept(FE_INVALID | FE_DIVBYZERO), 0);
+}
+
 TEST(Friedmann, LinearDriftHorizonRejectsBeforeDivision) {
     ScaleFactor const scale{.rate = 1};
     auto const start = scale.at(0);

@@ -70,6 +70,34 @@ foreach(name radiation_front gaussian_pulse_m1 gaussian_pulse_m2 gaussian_pulse_
   endif()
 endforeach()
 
+# Reject invalid material inputs before truncating a previous result.
+function(reject_material reason)
+  file(WRITE "${dir}/radiation_m1.csv" "previous profile\n")
+  execute_process(COMMAND "${driver}" --hpx:threads=1 --hpx:use-process-mask
+    --run.problem=radiation_m1 --run.finalTime=0.001 --radiation.groupEdges=3 ${ARGN}
+    WORKING_DIRECTORY "${dir}" OUTPUT_VARIABLE log ERROR_VARIABLE err RESULT_VARIABLE status)
+  file(READ "${dir}/radiation_m1.csv" content)
+  if(NOT status EQUAL 1 OR NOT err MATCHES "${reason}" OR NOT content STREQUAL "previous profile\n")
+    message(FATAL_ERROR "Expected rejection without losing prior data (${status})\n${log}\n${err}")
+  endif()
+endfunction()
+reject_material("frequency-independent scattering"
+  --radiation.compton=true --radiation.scattering=10,20)
+reject_material("outside code-unit range" --radiation.gasTemperature=1e100)
+
+# The thermal energy and density are normal at both scales. Forming T^4
+# or multiplying the temperature by the density first can overflow or underflow.
+foreach(temp 1e-55 1e78)
+  execute_process(COMMAND "${driver}" --hpx:threads=1 --hpx:use-process-mask
+    --run.problem=radiation_m1 --run.finalTime=0.001 --radiation.groupEdges=3
+    --radiation.gasTemperature=${temp} --radiation.absorption=0 --radiation.scattering=0
+    --output.enabled=false WORKING_DIRECTORY "${dir}"
+    OUTPUT_VARIABLE log ERROR_VARIABLE err RESULT_VARIABLE status)
+  if(NOT status EQUAL 0 OR NOT log MATCHES "steps=")
+    message(FATAL_ERROR "Representable material at T=${temp} failed (${status})\n${log}\n${err}")
+  endif()
+endforeach()
+
 # A short profile can fit entirely in the stream buffer until close.
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "/dev/full")
   set(full "${dir}/full")

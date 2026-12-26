@@ -1338,6 +1338,9 @@ order. Root attributes record the format version, field count, cell width,
 order, degree convention, quadrature rule, cycle and time. Restart requires
 matching metadata, field names, data types and dataset dimensions. The reader
 rejects nonfinite coefficients in any mode before replacing the current state.
+Uniform Euler checkpoints now use version 2 and require the same adiabatic
+index and both dual-energy switches. Version 1 files with `tau` remain readable,
+but they lack the metadata needed to check those settings.
 Euler checkpoints from before the addition of `tau` lack this field and cannot
 be restarted with the dual-energy solver. Checkpoints made with Gauss–Legendre
 transport also fail the quadrature check. The next step recomputes the CFL

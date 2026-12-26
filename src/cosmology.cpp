@@ -211,6 +211,7 @@ Interval ScaleFactor::advance(State start, double elapsed, Clock clock) const {
 }
 
 double ScaleFactor::stepFrequency(double a) const {
+    checkScale(a);
     return hubbleConstant == 0 ?
         std::abs(rate) / a :
         hubbleConstant * std::sqrt(polynomial(*this, a).amplitude) / a / a;

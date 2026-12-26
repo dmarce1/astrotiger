@@ -29,11 +29,21 @@ inline double occupation(double x) {
 // the occupation and the integrated energy would otherwise underflow.
 inline double weight(double lo, double hi, double x, double fraction) {
     constexpr double norm = 15 / sqr(sqr(std::numbers::pi));
-    if (lo < 600) {
+    // A wide band can have a resolved integral even after its midpoint
+    // enters the underflow range. Use the factored form there as well.
+    if (x < 600 || lo < 40) {
+        // Let rates report an unresolved bin before a trapped division.
+        // In the low-frequency limit expm1(x) rounds to x.
+        if (fraction == 0 || (x < 1 && x * fraction <= norm / std::numeric_limits<double>::max())) {
+            return 0;
+        }
         return norm * occupation(x) / fraction;
     }
     auto const tail = [](double y) { return ((y + 3) * y + 6) * y + 6; };
     double const width = hi - lo;
+    if (width == 0) {
+        return 0;
+    }
     if (width < 1.e-6) {
         return 1 / (width * lo * lo * lo);
     }

@@ -1,4 +1,5 @@
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -317,6 +318,40 @@ TEST(FrequencyGroup, ComptonRequiresMultipleBandsAndOneThomsonOpacity) {
     EXPECT_THROW(solver.solve(u, gas, p.density, p.mu * 1000, gammaGas, 1, p.ratio, true),
         std::domain_error);
     EXPECT_EQ(gas, p.rest);
+}
+
+TEST(FrequencyGroup, UnresolvedComptonBandsFailWithoutFloatingPointTraps) {
+    ThermalSpectrum const p;
+    // At the first edge the weight overflows. At the second the Planck
+    // fraction itself is zero. Neither is a resolvable frequency bin.
+    for (double x : {1.e-100, 1.e-120}) {
+        std::array<FrequencyGroup, 2> const bands{{{x * p.t, 0, 2}, {infinity, 0, 2}}};
+        MultigroupExchange<1> solver(bands, radiation::Redistribution::none, true);
+        std::array<MultigroupExchange<1>::Moments, 2> u{{{p.bb}, {p.bb}}};
+        auto gas = p.rest;
+        std::feclearexcept(FE_ALL_EXCEPT);
+        EXPECT_THROW(solver.solve(u, gas, p.density, p.mu, gammaGas, 1, p.ratio, true),
+            std::domain_error);
+        EXPECT_EQ(std::fetestexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW), 0);
+        EXPECT_EQ(gas, p.rest);
+    }
+}
+
+TYPED_TEST(Multigroup, ComptonPreservesResolvedTailWithUnderflowingMidpoint) {
+    // The second band starts at x=520. Its midpoint occupation exp(-780)
+    // rounds to zero, but the integrated energy and their ratio are normal.
+    constexpr double t = 1.e6;
+    constexpr std::array<FrequencyGroup, 2> bands{{{520 * t, 0, 2}, {infinity, 0, 2}}};
+    TypeParam solver(bands, radiation::Redistribution::none, true);
+    double const bb = this->c.aR * sqr(sqr(t));
+    double const tail = bb * radiation::planckBand(520, infinity).fraction;
+    ASSERT_TRUE(std::isnormal(tail));
+    double const density = bb / 1.e-4;
+    double const mu = t * this->c.kB / ((gammaGas - 1) * this->c.amu * heat);
+    Gas gas{0, 0, 0, heat * density};
+    std::array u{this->isotropic(bb), this->isotropic(tail)};
+    solver.solve(u, gas, density, mu, gammaGas, 1., 1., true);
+    EXPECT_NEAR(u[1][0] / tail, 1., 2e-13);
 }
 
 TYPED_TEST(Multigroup, ComptonApproachesBlackbodyEnergyTransferRate) {
