@@ -45,6 +45,9 @@ int hpx_main(int, char **) {
     std::printf("flux=%s\nbound=%d\n", measurement::useHll ? "hll" : "hllc", int(test::enabled));
     std::printf("neighbors=%d\n", !test::enabled ? 0 : (test::diagonals ? 8 : 4));
     std::printf("common=%d\n", int(test::common));
+    if (test::smooth) {
+        std::printf("transition=%.17g\n", test::transition);
+    }
     save("initial.csv", grid);
     double t = 0;
     int n = 0;
@@ -59,6 +62,9 @@ int hpx_main(int, char **) {
         ++n;
     }
     save("final.csv", grid);
+    if (test::smooth) {
+        std::printf("coupled_zero=%zu\nretained=%zu\n", test::coupledZero, test::retained);
+    }
     std::printf("zero_scales=%zu\nring_resets=%zu\n", test::zero, test::ringResets);
     std::printf("checks,%zu,%zu,%zu,%.17g\n", test::checked, test::limited, test::flattened, test::worst);
     std::printf("steps=%d time=%.17g\n", n, t);

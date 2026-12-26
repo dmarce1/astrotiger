@@ -1,8 +1,9 @@
-// Independent scalar reference for the periodic P2 density and common-factor limiters.
+// Independent scalar reference for the periodic P2 density limiter variants.
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <experimental/simd>
+#include <limits>
 #include <stdexcept>
 #include <valarray>
 
@@ -20,6 +21,19 @@ int main() {
                 grid[f][m][k] = (m == 0 ? f : 0) +
                     std::sin((m + 1.0) * (k + 0.5) + f - 2.0) * (m ? 0.4 : 1.0);
             }
+        }
+    }
+    // Isolated local maxima, with mixed-mode excursions ranging from
+    // roundoff to strong variation. Preserve nonzero momentum and energy.
+    if (density_test::smooth) {
+        double const eps = std::numeric_limits<double>::epsilon();
+        for (int j = 0; j < 5; ++j) {
+            int const k = 4 * j;
+            grid[2][0][k] = 4;
+            for (int m = 1; m < 6; ++m) {
+                grid[2][m][k] = 0;
+            }
+            grid[2][4][k] = std::array{0., 4 * eps, 40 * eps, 0.04, 2.0}[j];
         }
     }
     auto const before = grid;
@@ -58,12 +72,13 @@ int main() {
                 hi = std::max(hi, mean(dx, dy));
             }
         }
-        double factor = 1;
+        double factor = 1, amplitude = 0;
         for (double const x : {-1., -p, p, 1.}) {
             for (double const y : {-1., -p, p, 1.}) {
                 double const delta = x * original[2][k] + y * original[1][k] +
                     (1.5 * y * y - 0.5) * original[3][k] + x * y * original[4][k] +
                     (1.5 * x * x - 0.5) * original[5][k];
+                amplitude = std::max(amplitude, std::abs(delta));
                 if (delta != 0) {
                     factor = std::min(factor, ((delta > 0 ? hi : lo) - avg) / delta);
                 }
@@ -73,8 +88,15 @@ int main() {
             if (grid[f][0][k] != before[f][0][k]) {
                 throw std::runtime_error("Changed mean");
             }
-            double const scale = (f == 2 || density_test::common) ? factor : 1;
+            double scale = (f == 2 || density_test::common) ? factor : 1;
+            if (density_test::smooth && f != 2) {
+                double const x = amplitude / (density_test::transition * avg);
+                scale = 1 - (1 - factor) * (x * x / (1 + x * x));
+            }
             for (int m = 1; m < 6; ++m) {
+                if (density_test::smooth && f != 2 && (k == 4 || k == 8) && grid[f][m][k] != before[f][m][k]) {
+                    throw std::runtime_error("Roundoff erased a momentum or energy mode");
+                }
                 if (!(std::abs(grid[f][m][k] - scale * before[f][m][k]) < 1.e-13)) {
                     throw std::runtime_error("Incorrect scale");
                 }
