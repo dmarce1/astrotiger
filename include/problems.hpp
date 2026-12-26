@@ -46,6 +46,8 @@ void runGravity(Options const& options);
 void runDarkMatter(Options const &options);
 void runHydro(Run const& run);
 void runMHD(Run const& run);
+void runVolumeHydro(Run const& run);
+void runVolumeRadiation(Run const& run);
 void runLiteratureHydro(Run const& run);
 void runLiteratureGravity(Run const& run);
 void runLiteratureRadiation(Run const& run);

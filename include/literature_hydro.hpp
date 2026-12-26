@@ -19,25 +19,32 @@ namespace problems::literature_hydro {
 
 using Air = EulerState<double, 2, RiemannSolver::hllc, std::ratio<7, 5>>;
 using Monatomic = EulerStateHLLC<double, 2>;
+using VolumeAir = EulerState<double, 3, RiemannSolver::hllc, std::ratio<7, 5>>;
+using VolumeMonatomic = EulerStateHLLC<double, 3>;
 using std::numbers::pi;
 using std::numbers::sqrt3;
 
 struct Domain {
     std::string_view name;
-    int nx, ny;
+    int nx, ny, nz;
     double x0 = 0, y0 = 0, dx;
 
     Domain(std::string_view problem, int n)
-      : name(problem), nx(n), ny(n) {
+      : name(problem), nx(n), ny(n), nz(problem.ends_with("_3d") ? n : 1) {
         if (n < 4 || n > std::numeric_limits<int>::max() / 4) {
             throw std::invalid_argument("Hydro grid width must be at least four and fit the domain");
         }
+        if (nz > 1) {
+            name.remove_suffix(3);
+        }
         dx = 1.0 / n;
-        if (acoustic() || name == "leblanc" || name == "double_rarefaction" ||
-            name == "shu_osher" || name == "interacting_blasts") {
+        if (nz == 1 && (acoustic() || tube())) {
             ny = 1;
         }
-        if (name == "leblanc") {
+        if (nz > 1 && acoustic()) {
+            // One physical wavelength, with normal (1,1,1)/sqrt(3).
+            dx = sqrt3 / n;
+        } else if (name == "leblanc") {
             dx = 9.0 / n;
         } else if (name == "shu_osher") {
             dx = 10.0 / n;
@@ -52,26 +59,48 @@ struct Domain {
             dx = 5.0 / n;
             x0 = y0 = -2.5;
         }
+        if (size_t(nx) > std::numeric_limits<size_t>::max() / ny / nz) {
+            throw std::length_error("Hydro cell count overflow");
+        }
     }
 
     bool acoustic() const { return name.starts_with("acoustic_"); }
     bool square() const { return name.starts_with("advected_square"); }
-    bool periodic() const { return acoustic() || square() || name == "isentropic_vortex"; }
-    bool monatomic() const { return acoustic() || name == "leblanc" || name == "keplerian_disk"; }
+    bool periodic() const {
+        return acoustic() || square() || name == "isentropic_vortex" || name == "gresho" ||
+            name == "kelvin_helmholtz";
+    }
+    bool periodic(int axis) const {
+        return periodic() || (tube() && axis != 0) || (name == "rayleigh_taylor" && axis != 1) ||
+            (axis == 2 && (name == "double_mach" || name == "keplerian_disk"));
+    }
+    bool monatomic() const {
+        return acoustic() || name == "leblanc" || name == "keplerian_disk" || name == "noh" ||
+            name == "rayleigh_taylor" || name == "kelvin_helmholtz" || name == "gresho";
+    }
     bool riemann() const { return name == "leblanc" || name == "double_rarefaction"; }
+    bool tube() const { return riemann() || name == "shu_osher" || name == "interacting_blasts"; }
     double x(int i) const { return x0 + (i + 0.5) * dx; }
     double y(int j) const { return ny == 1 ? 0 : y0 + (j + 0.5) * dx; }
-    double volume() const { return ny == 1 ? dx : dx * dx; }
-    size_t index(int i, int j) const { return size_t(j) * nx + i; }
+    double z(int k) const { return nz == 1 ? 0 : (k + 0.5) * dx; }
+    double volume() const { return nz != 1 ? dx * dx * dx : (ny == 1 ? dx : dx * dx); }
+    size_t count() const { return size_t(nx) * ny * nz; }
+    size_t index(int i, int j, int k = 0) const { return (size_t(k) * ny + j) * nx + i; }
+    double waveCoordinate(double x, double y, double z) const {
+        return nz > 1 ? (x + y + z) / sqrt3 : x;
+    }
 };
 
 template <class State>
-State gas(double rho, double u, double v, double p) {
+State gas(double rho, double u, double v, double p, double w = 0) {
     State s;
     s.setDensity(rho);
     s.setMomentum({rho * u, rho * v});
+    if constexpr (State::kFields == 6) {
+        s[2] = rho * w;
+    }
     double const heat = p * State::kInverseGammaMinusOne;
-    s.setEnergy(heat + 0.5 * rho * (u * u + v * v));
+    s.setEnergy(heat + 0.5 * rho * (u * u + v * v + w * w));
     s.setTau(State::entropyTracer(heat));
     return s;
 }

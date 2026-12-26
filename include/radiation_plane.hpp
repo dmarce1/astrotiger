@@ -132,6 +132,11 @@ void scatter(State& u, double depth) {
 
 inline double cloud(double x, double y) {
     double const r = x * x / 0.01 + y * y / 0.0036;
+    // At r >= 5 the excess 9/(1+exp(40)) is below half an ulp of
+    // ambient density. Do not evaluate exp at distant 3D corners.
+    if (r >= 5) {
+        return 1;
+    }
     double const rho = 1 + 9 / (1 + std::exp(10 * (r - 1)));
     return std::pow(rho, 5.5);    // T = 1/rho, chi = rho^2 T^(-3.5)
 }

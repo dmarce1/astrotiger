@@ -97,6 +97,23 @@ mesh choices, plotting scripts and M1, M2 and M3 comparisons.
 ctest --test-dir build -R Literature --output-on-failure
 ```
 
+### Three-dimensional benchmark suite
+
+The [hydro](benchmark/volume_hydro.md), [MHD](benchmark/volume_mhd.md) and
+[gray radiation](benchmark/volume_radiation.md) guides cover 17 additional
+Newtonian cases, 11 MHD cases, and 21 radiation problems each for M1, M2 and M3.
+Use `_3d` for a hydrodynamic or magnetic volume and `_3d_m1`, `_3d_m2` or
+`_3d_m3` for a radiation volume. The [gravity problems](benchmark/literature_gravity.md)
+already use three spatial dimensions. The [resolution study](benchmark/volume_study.md)
+describes the reference solutions, measured rates and movie commands.
+
+```sh
+./build/astrotiger --run.problem=rayleigh_taylor_3d --grid.cellsPerAxis=32 --output.interval=48
+./build/astrotiger --run.problem=mhd_blast_3d --grid.cellsPerAxis=40 --output.interval=2
+./build/astrotiger --run.problem=double_shadow_3d_m3 --grid.cellsPerAxis=60 --output.interval=5
+ctest --test-dir build -R Volume --output-on-failure
+```
+
 ### Original problem catalog
 
 | Problem | Grid | Order | End time | Output |
