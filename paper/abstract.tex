@@ -1,9 +1,10 @@
 \noindent\lab{Abstract}\enspace
-AstroTiger combines Cartesian discontinuous Galerkin methods for gas dynamics with gray radiation transport and multigrid gravity.
+AstroTiger combines Cartesian discontinuous Galerkin methods for gas dynamics with gray and multigroup radiation transport and multigrid gravity.
 One adaptive hierarchy supports clustered patches and fixed-size octree blocks.
-Newtonian gas can subcycle on a rotating grid. Relativistic gas and ideal magnetohydrodynamics use separate stationary configurations.
+Newtonian gas can subcycle on a rotating grid. Relativistic gas and ideal magnetohydrodynamics use stationary grids.
+Frequency groups exchange energy and momentum with a common material state in periodic slabs at fixed density.
 For a contact crossing a refinement boundary, the final density convergence rates were 2.805 with Runge--Kutta and 2.831 with space--time prediction.
-After one period of a 3D Alfv\'en wave on a changing mesh with constrained transport, the interior divergence coefficients and the normal field jumps sampled at face quadrature nodes were below $\pow{1.4}{-15}$.
+For a 3D Alfv\'en wave on a changing mesh, subcycling cut cell updates by 22.9\%. With constrained transport, the largest divergence coefficient and normal field jump at the end of one period were below $\pow{1.1}{-15}$.
 In an adaptive relativistic shock tube, HLLC cost an estimated 7.8--15.5\% less than HLL at matched density error but more at matched pressure error.
 For smooth coupled gas and radiation, refinement from $16^3$ to $32^3$ cells gave rates of 0.985, 1.911, 2.937 and 3.944 at orders one through four.
 In a thermal sphere, doubling the resolution to 10,240 shells changed the radiation temperature in a fixed layer just inside the surface by more than twice the spread among three angular closures.

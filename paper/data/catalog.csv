@@ -1,0 +1,10 @@
+test,width,time,metric,value
+Problems.Literature_RyuJones,256,0.01,mass,1.05296
+Problems.Literature_RyuJones,256,0.01,rho_l1,0.001018959855
+Problems.Literature_SphereAlias,16,0.1,surface_closure,0.464834731
+Problems.Literature_SphereAlias,16,0.1,surface_exact,0.333355557
+Problems.Literature_advected_square,32,0.002,pressure_linf,3.3417713e-15
+Problems.Literature_advected_square,32,0.002,rho_l1,0.133681676
+Problems.Literature_cloud_freefall,32,0.001,energy_repair,1.97717358e-07
+Problems.Literature_cloud_freefall,32,0.001,energy_residual,1.1002214e-14
+Problems.Literature_synchronized_binary,32,0.001,steps,1

@@ -1,16 +1,18 @@
 \section{Newtonian gravity and the nodal stellar solver}\label{sec:gravity}
 \subsection{The cell-centred Poisson problem}
 The gravity driver solves $\nabla^2\Phi=4\pi G\rho$ and returns $\vect g=-\nabla\Phi$ on a uniform cube.
-It uses a seven-point second-order or a thirteen-point fourth-order Laplacian.
+The default Laplacian is second order with seven points. A fourth-order option uses thirteen points.
 In one direction the latter has weights $(-1,16,-30,16,-1)/(12h^2)$ at spacing $h$.
 A centred gradient of the corresponding order gives the force.
 The default geometric multigrid V-cycle uses two multicolour Gauss--Seidel sweeps before and after coarse correction, volume restriction and trilinear prolongation.
-Coarse corrections use the seven-point operator. The final residual uses the requested fine-grid stencil, with relative tolerance $10^{-10}$ and a limit of 50 cycles by default.
+Coarse corrections use the seven-point operator. Where the row length permits, the smoother packs points of the same colour into SIMD vectors. The final residual uses the requested fine-grid stencil, with relative tolerance $10^{-10}$ and a limit of 50 cycles by default.
 
 The periodic solve removes the density mean and fixes the potential mean to zero.
 For isolated boundaries the default multipole method evaluates exterior spherical harmonics to degree four at ghost centres.
 A source outside the sphere through an evaluation point invalidates that expansion.
-Even inside this domain of convergence a small algebraic residual need not imply a small boundary error.
+The differentiated multipole solver obtains all exterior derivatives from this same mass expansion.
+For each derivative it scales the volume source and the boundary forcing together and includes both in the residual normalisation.
+Even inside the domain of convergence a small algebraic residual need not imply a small boundary error.
 
 The alternative James method \citep{james,moon} first solves with zero exterior values.
 For the scaled operator $A=-h^2\nabla_h^2$ and grounded potential $\Psi$, the screening source on the exterior is $-A\Psi$.
@@ -53,7 +55,9 @@ After the first solve $T b$, the warm-start correction for the screened problem 
 Reversing the smoother order on the return sweep and using adjoint transfers makes this a symmetric map for a fixed cycle count.
 A residual-dependent number of iterations would in general produce a different map for different sources.
 Restoring physical units gives the density-to-potential map $S=-4\pi Gh^2\widetilde S$.
-The archived Hermite study uses the fourth-order stencil, 24 symmetric cycles per grounded solve and a gravity spacing $h$ equal to half the element width.
+The nodal solver defaults to trilinear transfer with James boundaries.
+The reciprocal Hermite options retain its fourth-order stencil, default of 24 symmetric cycles in each of the two solves and gravity spacing $h$ equal to half the element width.
+The code checks the residual after the prescribed cycles.
 
 Let $W$ contain the physical nodal quadrature weights and $V=h^3\Id$ the gravity cell volumes.
 For each Hermite channel $\alpha$, the interpolation $B_\alpha$ and its weighted transpose give
@@ -80,22 +84,47 @@ For a one-dimensional Hermite basis function $H_j$ of derivative index $j$, the 
 The independent projection uses $q=(q^A+q^B)/2$ for the smooth response.
 For each parity $\ell=0,1$, pair the lower derivative with $u=\ell+2$ whenever $u\leq n$.
 Let $L=q_{\ell\ell}$, $c=q_{u\ell}/L$, $\beta=c/4$ and $p_u=q_{uu}-cq_{\ell u}$.
-The one-dimensional rows have the form
+Before correcting the first-derivative channel, the one-dimensional return rows are
 \begin{equation}
- B_\ell=\frac{H_\ell F_\ell}{\sqrt L},\qquad
- B_u=\frac{(H_u-cH_\ell)F_u+\beta H_\ell E}{\sqrt{p_u+\beta L}} .
+ B_\ell^{(0)}=\frac{H_\ell F_\ell}{\sqrt L},\qquad
+ B_u^{(0)}=\frac{(H_u-cH_\ell)F_u+\beta H_\ell E}{\sqrt{p_u+\beta L}} .
 \end{equation}
-For an unpaired derivative, omit $B_u$ and set $c=\beta=0$.
-Here $E$ approximates a dimensionless second derivative. The even filters $F_j$ compensate the moments of the complete deposit and return operation, which uses each row twice.
-For a unit shift $P$, put $D=(2\Id-P-P^{\mathsf T})/4$.
-The full filters contain $(\Id-D)^3$, which applies $[1,2,1]/4$ three times and gives a sixth-order zero at the alternating frequency.
-Only full interior rows match the two phases through power five. The filter radius is at most six gravity spacings, capped at one quarter of the gravity grid width, and shrinks near boundaries.
-In the current independent transfer, the free cubic coefficient in the first-derivative filter at radius six is $12$ for $n=1,2$ and $45/4$ for $n=3$.
-This freedom follows from $D^3=-(h\partial_x)^6/64+O((h\partial_x)^8)$.
-At degree three the difference filter gains a term $3(h\partial_x)^6/8$. A compensating coefficient in $F_3$ preserves the upper smooth response through power seven on full rows.
-The coefficients were selected empirically on a centred sphere and Fourier modes.
-This moment condition determines neither the global order of the Poisson solve nor the error near the edge of the source.
+For an unpaired derivative, omit the upper row and set $c=\beta=0$.
+Write $z=h\partial_x$. The even filters $F_j=1+f_jz^2+b_jz^4+O(z^6)$ compensate for both deposition and return.
+With the inverse replaced by the identity, we match the smooth response of knot derivative $j$ to $z^j$ through power $j+5$.
+The difference filter is $E=z^2+\gamma z^6+O(z^8)$, with $\gamma=0$ for the even pair and $3/8$ for the odd pair. The latter value enters the quartic coefficient of $F_3$.
 
+For $(Pv)_i=v_{i+1}$ put $D=(2\Id-P-P^{\mathsf T})/4$ and $R=\Id-D$.
+On full rows we multiply $R^3$ by the cubic expansion in $D$ of the target series divided by $R^3$, using $z^2=-4(D+D^2/3+8D^3/45)+O(D^4)$.
+In $F_1$ the contribution of the constant term to the cubic coefficient is free, since the odd deposit starts at power one and $D^3$ starts at power six.
+We replace this contribution of 10 by $-6,0,-5/2$ for $n=1,2,3$, respectively.
+
+\runin{Force response at finite wavelengths}
+Only the first-derivative row receives an additional correction, applied after normalisation.
+On full rows set $B_1=B_1^{(0)}+\delta B_1$, where
+\begin{equation}
+ \delta B_1=(g_0H_0+g_2H_2)\,\tfrac12(P-P^{\mathsf T})D^3R^2
+ +\delta B_{\rm odd}.
+\end{equation}
+The pairs $(g_0,g_2)$ are $(-11/2,0)$, $(-11/4,-192)$ and $(15/4,-880)$ in degree order. Omit $H_2$ for $n=1$.
+Only $n=3$ uses the odd correction
+\begin{equation}
+ \delta B_{\rm odd}=(H_3-H_1/32)(aU_4+bU_5)-\tfrac{769}{15360}bH_1U_4,
+\end{equation}
+with $U_4=D^4R^2$, $U_5=D^5R$, $a=-1968$ and $b=-944$.
+Thus channel one contributes to the third knot derivative while the separate row $B_3$ stays fixed.
+The three added stencils start at powers seven, eight and ten in $z$.
+At the alternating frequency, $R^3$ has a sixth-order zero. The skew stencil has a fifth-order zero and the even bases have equal constant moments on the two phases.
+For the odd correction, $q^A_{30}/q^A_{10}=1/32$ and $4(q^A_{32}-q^A_{12}/32)/q^A_{10}=-769/15360$ cancel the constant and quadratic phase differences.
+The full deposited phases therefore still agree through power five.
+
+The filter radius is at most six gravity spacings, capped at one quarter of the gravity grid width, and decreases near boundaries.
+Shortened rows omit $\delta B_1$. Relative to the previous transfer, their only change is the free cubic contribution at radius five for $n=1$, from $-4$ to $-11/2$.
+The moment argument applies only in the uniform interior. We selected the coefficients empirically using axial waves and a centred sphere.
+Setup folds the corrections into the same rows of at most 16 entries, including the rows for the force.
+The transpose in equation~\eqref{eq:hermite} uses the corrected values in every tensor channel containing index one.
+
+\runin{Gravitational work}
 Since $VS=S^{\mathsf T}V$, equation~\eqref{eq:hermite} gives $WK=K^{\mathsf T}W$.
 Writing $\Delta\rho=\rho^1-\rho^0$ therefore gives the exact discrete identity
 \begin{equation}\label{eq:work}

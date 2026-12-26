@@ -180,27 +180,47 @@ def slope_basis():
     save(fig, "slope_basis")
 
 
+def force_peaks():
+    fig, axes = panels("a   Centred sphere", "b   Displaced sphere", height=2.42)
+    for ax, source in zip(axes, ("fields", "shifted")):
+        records = rows("nodal_hermite_spectrum_" + source)
+        for col, color, marker, label, style in [
+                ("old", GREY, "o", "Earlier row", "--"),
+                ("new", GREEN, "s", "Corrected row", "-")]:
+            data = sorted([r for r in records if r["M"] == "32" and r["projection"] == col],
+                          key=lambda r: r["method"])
+            assert [r["method"] for r in data] == ["jet1", "jet2", "jet3"]
+            ax.plot([1, 2, 3], 1e6 * values(data, "max_force"), color=color, marker=marker,
+                    markerfacecolor="white" if col == "old" else color, lw=1.6, markersize=5,
+                    linestyle=style, label=label)
+        ax.set(xticks=[1, 2, 3], xlim=(.86, 3.14), xlabel="Hermite degree",
+               ylim=(1.64, 3.23), yticks=[1.8, 2.2, 2.6, 3.0])
+    axes[0].set_ylabel(r"Peak force error  ($10^{-6}$)")
+    axes[0].legend(loc="upper left")
+    save(fig, "force_peaks")
+
+
 def rotating_blast():
     data = rows("radial")
     fig, panels = plt.subplots(2, 2, figsize=(6.6, 3.12), height_ratios=[1.8, 1],
                                sharex=True, layout="constrained")
-    for level, title in enumerate(("a   Single patch,  t = 0.010", "b   Octree blocks,  t = 0.004")):
+    for level, title in enumerate(("a   One refinement level", "b   Two refinement levels")):
         ax, residual = panels[:, level]
-        table = [r for r in data if int(r["levels"]) == level and r["directions"] == "262144"]
+        table = [r for r in data if int(r["levels"]) == level + 1 and r["directions"] == "262144"]
         radius = values(table, "radius")
         ax.set_title(title)
         ax.plot(radius, values(table, "rho_fixed"), color=INK, lw=1.9, label="Stationary")
         ax.plot(radius, values(table, "rho_rotating"), color=RUST, lw=1.2, ls="--", label="Rotating")
-        ax.set(xlim=(0, .5), ylim=(0, 1.65))
+        ax.set(xlim=(0, .5), ylim=(0, 2.4))
         residual.axhline(0, color=GREY, lw=.65)
-        residual.plot(radius, 1000*values(table, "rotating_minus_fixed"), color=GREEN, lw=1.2)
-        residual.set_xlabel("Radius")
+        residual.plot(radius, values(table, "rotating_minus_fixed"), color=GREEN, lw=1.2)
+        residual.set(xlabel="Radius", ylim=(-.21,.21), yticks=[-.2,0,.2])
         for panel in (ax, residual):
             panel.grid(axis="y", color="#dce4e8", lw=.6)
             panel.tick_params(length=3)
     panels[0, 0].legend(loc="upper right", handlelength=2.2, frameon=True, facecolor="white", framealpha=1, edgecolor="none")
     panels[0, 0].set_ylabel("Mean density")
-    panels[1, 0].set_ylabel(r"$10^3\,\Delta\rho$")
+    panels[1, 0].set_ylabel(r"$\Delta\rho$")
     save(fig, "rotation")
 
 
@@ -263,7 +283,7 @@ def mms():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("selection", nargs="*", default=["sod","sphere","mms","ensman","patches","slope_basis","rotation","patch_sod"])
+    parser.add_argument("selection", nargs="*", default=["sod","sphere","mms","ensman","patches","slope_basis","rotation","patch_sod","force_peaks"])
     for name in parser.parse_args().selection:
-        {"rotation": rotating_blast, "patch_sod": patch_sod,
+        {"rotation": rotating_blast, "force_peaks": force_peaks, "patch_sod": patch_sod,
          "sod": sod, "sphere": sphere, "mms": mms, "ensman": ensman, "patches": patches, "slope_basis": slope_basis}[name]()
