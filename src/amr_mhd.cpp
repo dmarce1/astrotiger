@@ -375,7 +375,7 @@ auto MHD<D, N>::magnetic(Cell c, double s) const -> Magnetic {
 }
 
 template <int D, int N>
-void MHD<D, N>::projectMagnetic(int active) {
+void MHD<D, N>::projectMagnetic(int active, bool finishStage) {
     if (!ct_)
         return;
     forPatches(size(), [&](int p) {
@@ -383,6 +383,11 @@ void MHD<D, N>::projectMagnetic(int active) {
             return;
         for (int c = 0; c < region(p).box.volume(); ++c) {
             auto const b = magnetic({p, c});
+            // Close the RT2 modes after the shared potential traces are
+            // final. Never filter a checkpoint, transfer or rollback.
+            if constexpr (D == 3 && N == 3)
+                if (finishStage)
+                    Basis::minimizeInteriorEnergy(a_[p][c], b, h(p));
             for (int d = 0; d < D; ++d)
                 for (int m = 0; m < M; ++m)
                     u_[p][5 + d][m][c] = b[d][tensorIndex<D, Q>(m)];
@@ -1657,7 +1662,7 @@ void MHD<D, N>::finishStage(int level, int tick) {
         limit(level, tick);
     } else if (ct_) {
         synchronize(a_, TraceAction::potential, level);
-        projectMagnetic(level);
+        projectMagnetic(level, true);
     }
     checkNodes(level);
 }

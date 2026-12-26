@@ -237,6 +237,66 @@ TEST(AmrMHD, LimitsCoarseHalfFaceSamplesBeforeTheyReachTheSolver) {
     }
 }
 
+TEST(AmrMHD, InteriorCurlProjectionPreservesResolvedFieldAndTraces) {
+    using Basis = amr::PotentialBasis<3, 3>;
+    Basis::Potential p{};
+    for (size_t i = 0; i < p.size(); ++i)
+        p[i] = std::sin(double(i + 1)) * 0.001;
+    auto const original = p;
+    auto const field = [&] { return Basis::curl(p, {0.3, -0.5, 0.7}, 0.125); };
+    auto const before = field();
+    Basis::minimizeInteriorEnergy(p, before, 0.125);
+    auto const after = field();
+    double oldEnergy = 0, newEnergy = 0;
+    for (int i = 0; i < 3; ++i) {
+        for (int j = i + 1; j < 3; ++j)
+            for (int a = 0; a <= 3; ++a)
+                for (int b = 0; b <= 3; ++b)
+                    if (a == 0 || b == 0 || a == 3 || b == 3)
+                        for (int k = 0; k < 3; ++k) {
+                            int const m = Basis::index(i, j, a, b, k);
+                            EXPECT_EQ(p[m], original[m]);
+                        }
+        for (int m = 0; m < 64; ++m) {
+            int const x = m / 16, y = m / 4 % 4, z = m % 4;
+            if (x + y + z <= 2)
+                EXPECT_DOUBLE_EQ(before[i][m], after[i][m]);
+            double const weight = 1. / ((2 * x + 1) * (2 * y + 1) * (2 * z + 1));
+            oldEnergy += weight * before[i][m] * before[i][m];
+            newEnergy += weight * after[i][m] * after[i][m];
+        }
+    }
+    EXPECT_LT(newEnergy, oldEnergy);
+    auto const once = p;
+    Basis::minimizeInteriorEnergy(p, after, 0.125);
+    for (size_t i = 0; i < p.size(); ++i)
+        EXPECT_NEAR(p[i], once[i], 1.e-16);
+}
+
+TEST(AmrMHD, CoarseFineAlfvenWaveRemainsAdmissibleForOnePeriod) {
+    Settings const settings(MhdCleaning::ct);
+    // Both clocks used to exhaust retries near t=0.167 while the cell
+    // averages were healthy. Center the refined cube to expose all faces.
+    for (auto const method : {TimeStepping::synchronized, TimeStepping::subcycle}) {
+        SCOPED_TRACE(stepName(method));
+        amr::MHD<3, 3> grid(4, 1, amr::LayoutMode::patch, 2);
+        initialize(grid);
+        auto const initial = grid.totals();
+        amr::Region<3> const center({1, 1, 1}, {3, 3, 3});
+        amr::MHD<3, 3>::Layout layout;
+        for (auto const &slab : amr::subtract(amr::Region<3>(4), center))
+            layout.push_back({0, slab});
+        layout.push_back({1, amr::refine(center)});
+        ASSERT_TRUE(grid.regrid(layout));
+        ASSERT_EQ(grid.coarseFineFaces(), 96u);
+        double time = 0;
+        evolve(grid, time, 1. / std::numbers::sqrt3, method, initial);
+        auto const error = measure(grid, time);
+        EXPECT_LT(error.wave, 0.011);
+        EXPECT_LT(error.density, 0.0025);
+    }
+}
+
 TEST(AmrMHD, ColdResolvedMagneticProfileNeedsNoFluidRescaling) {
     Settings settings(MhdCleaning::ct);
     amr::MHD<2, 3> grid(8, 0);
