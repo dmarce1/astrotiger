@@ -76,6 +76,57 @@ Explicit command-line settings override the file. For example,
 extends that run to 0.05. Use `--output.enabled=false` to skip solution
 files and checkpoints while retaining the printed diagnostics.
 
+### Passive chemical species
+
+Set `hydro.species` at run time, either on the command line or as `species`
+under `[hydro]` in an INI file. Zero (the default) disables transport. Positive
+counts require one double per species per cell plus scratch space independent
+of the species count. One species follows the total gas density exactly.
+
+```sh
+./build/astrotiger --run.problem=sod --hydro.species=4 --run.finalTime=.01 --checkpoint.interval=1
+./build/astrotiger --run.problem=sod_3d --hydro.species=7 --amr.levels=1 --amr.subcycle=true
+```
+
+The examples assign species in equal-width bands along x. Cells straddling a
+band boundary use the fractional overlap. To initialize a physical mixture,
+call `initializeSpecies` after fluid initialization and before adapting the
+mesh. The callback receives the cell centre and a zeroed span of mass
+fractions. Entries must be nonnegative and sum to one.
+
+```cpp
+grid.initializeSpecies(3, [](auto const& x, std::span<double> fractions) {
+    fractions[0] = x[0] < 0.5 ? 0.70 : 0.30;
+    fractions[1] = 0.98 - fractions[0];
+    fractions[2] = 0.02;
+});
+```
+
+[Transport](include/species.hpp) stores cell means of ρXᵢ (DXᵢ for SRHD).
+It follows the flux consistency principle of
+[Plewa and Müller (1999), §2.3, Eqs. (3)–(9)](https://arxiv.org/pdf/astro-ph/9807241#page=3).
+Each face uses the hydro solver's accepted time-integrated mass flux times
+the upwind cell's mass fractions. This is first-order donor-cell transport,
+so sharp composition interfaces will diffuse. The gas keeps its DG order.
+A transfer is subdivided when it would exhaust a donor. Refinement keeps
+the parent's fractions, coarsening averages partial densities, and coarse
+and fine cells share the fine-face integrals. Noh inflow takes its mixture
+from the adjacent cell. The fractions are passive, with no reactions or
+feedback on pressure, the Helmholtz composition or opacity.
+
+The original hydro problems support species on a single host, including
+the existing RK and ADER paths, local patch and octree AMR, subcycling,
+SRHD and periodic AMR self-gravity. Species runs use CPU transport.
+Distributed AMR, MHD, radiation and the separate literature finite-volume
+drivers reject the option.
+
+Silo writes `rho_species_0` through `rho_species_N-1` as zone averages.
+HDF5 checkpoints store `species_count` and a `species` dataset with species
+first, followed by the uniform grid axes or the concatenated AMR cells.
+Restart with the same count. Older checkpoints work with transport disabled.
+Run `python3 benchmark/check_species.py build/astrotiger` with h5py and NumPy
+for the end-to-end conservation, output and restart checks.
+
 ### Additional literature benchmarks
 
 The [hydro](benchmark/literature_hydro.md), [gravity](benchmark/literature_gravity.md),

@@ -190,11 +190,14 @@ auto HydroImpl<I, D, Model>::planFor(Layout const& layout) const -> Exchange {
 
 template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::reset(Layout const& layout) {
-    install(layout, planFor(layout));
+    auto plan = planFor(layout);
+    speciesCount_ = 0;
+    install(layout, std::move(plan));
 }
 
 template <typename I, int D, template <typename, int> class Model>
-void HydroImpl<I, D, Model>::restore(Layout const& layout, std::span<Fields> fields, bool advancing) {
+void HydroImpl<I, D, Model>::restore(Layout const& layout, std::span<Fields> fields, bool advancing,
+    std::span<species::Block> remapped) {
     auto plan = planFor(layout);
     if (layout.size() != fields.size()) {
         throw std::invalid_argument("Inconsistent number of checkpoint patches");
@@ -212,11 +215,24 @@ void HydroImpl<I, D, Model>::restore(Layout const& layout, std::span<Fields> fie
             Grid::checkRestartNodes(fields[p], box);
         }
     }
-    install(layout, std::move(plan), fields);
+    int const count = remapped.empty() ? 0 : remapped.front().count;
+    if (!remapped.empty() && (remapped.size() != layout.size() || count <= 0 || partition_)) {
+        throw std::invalid_argument("Incompatible checkpoint species patches");
+    }
+    for (size_t p = 0; p < remapped.size(); ++p) {
+        auto const& b = remapped[p];
+        if (b.count != count || b.cells != size_t(layout[p].box.volume()) ||
+            b.density.size() != b.cells * count) {
+            throw std::invalid_argument("Invalid checkpoint species shape");
+        }
+    }
+    install(layout, std::move(plan), fields, remapped);
+    speciesCount_ = count;
 }
 
 template <typename I, int D, template <typename, int> class Model>
-void HydroImpl<I, D, Model>::install(Layout const& layout, Exchange&& plan, std::span<Fields> fields) {
+void HydroImpl<I, D, Model>::install(Layout const& layout, Exchange&& plan,
+    std::span<Fields> fields, std::span<species::Block> remapped) {
     cudaBatch_.batch.reset();
     rollback_.clear();
     corrections_.clear();
@@ -239,6 +255,9 @@ void HydroImpl<I, D, Model>::install(Layout const& layout, Exchange&& plan, std:
             }
         } else {
             grids_.emplace_back(box, 1.0 / (width_ << level), fields.empty() ? nullptr : &fields[p]);
+        }
+        if (!remapped.empty()) {
+            grids_.back().species_ = std::move(remapped[p]);
         }
         if constexpr (D == 3 && hasTracer) {
             grids_.back().motion_.omega = rate;
@@ -277,6 +296,7 @@ std::array<double, D + 2> HydroImpl<I, D, Model>::totals() const {
 
 template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::initialize(Initial const& initial) {
+    speciesCount_ = 0;
     auto const initializePatch = [&](size_t p) {
         auto const& box = region(p).box;
         Point origin;
@@ -308,17 +328,48 @@ void HydroImpl<I, D, Model>::initialize(Initial const& initial) {
     }
 }
 
+template <typename I, int D, template <typename, int> class Model>
+void HydroImpl<I, D, Model>::initializeSpecies(int count, Mixture const& mixture) {
+    if (partition_ && count) {
+        throw std::invalid_argument("Species transport requires a local hierarchy");
+    }
+    std::vector<species::Block> next(size());
+    for (size_t p = 0; p < size(); ++p) {
+        auto const& [level, box] = region(p);
+        int const width = width_ << level;
+        auto const stride = box.strides();
+        auto& block = next[p];
+        block.resize(count, box.volume());
+        block.initialize(state(p).getDensity()[0], [&](size_t i, auto fractions) {
+            if (mixture) {
+                std::array<double, D> x;
+                for (int d = 0; d < D; ++d) {
+                    x[d] = (box.lowerBound(d) + i / stride[d] % box.span(d) + 0.5) / width;
+                }
+                mixture(x, fractions);
+            } else {
+                species::bands(box.lowerBound(0) + int(i / stride[0]), width, fractions);
+            }
+        });
+    }
+    for (size_t p = 0; p < size(); ++p) {
+        grids_[p].species_ = std::move(next[p]);
+    }
+    speciesCount_ = count;
+}
+
 // A new patch can straddle several old patches, or a feature can disappear
 // from several levels at once. Only regridding needs the recursive projection.
 template <typename I, int D, template <typename, int> class Model>
-typename HydroImpl<I, D, Model>::Modes HydroImpl<I, D, Model>::sample(
-    int level, Point x, Moments *removed) const {
+typename HydroImpl<I, D, Model>::Modes HydroImpl<I, D, Model>::sample(int level, Point x,
+    Moments* removed, species::Block* partial, size_t dest, double weight) const {
     auto const [p, i] = exchange_.locate(layout_, level, x);
     auto const source = region(p).level;
     Modes result{};
     if (source > level) {
         for (int c = 0; c < (1 << D); ++c) {
-            auto const fine = sample(level + 1, childPoint(x, c), nullptr);
+            auto const fine =
+                sample(level + 1, childPoint(x, c), nullptr, partial, dest, weight / (1 << D));
             for (int f = 0; f < Grid::kFieldCount; ++f) {
                 auto const term = restrictChild<D, order>(fine[f], c);
                 for (int m = 0; m < Grid::kModeVolume; ++m) {
@@ -357,6 +408,18 @@ typename HydroImpl<I, D, Model>::Modes HydroImpl<I, D, Model>::sample(
             int const c = childIndex(descendant);
             for (auto& field : result) {
                 field = prolong<D, order>(field, c);
+            }
+        }
+        if (partial) {
+            // Restriction uses the same leaf traversal as the fluid. For
+            // prolongation use the parent's fractions at the child density.
+            if (source < level) {
+                weight *= result[D][0] / state(p).getDensity()[0][i];
+            }
+            auto const& from = grids_[p].species_;
+            for (int s = 0; s < speciesCount_; ++s) {
+                partial->density[s * partial->cells + dest] +=
+                    weight * from.density[s * from.cells + i];
             }
         }
     }
@@ -427,6 +490,7 @@ bool HydroImpl<I, D, Model>::tryRegrid(Layout const &layout) {
     // Stage only the new solution. Release old RK storage before allocating
     // the new stages. A pure repartition copies all modes exactly.
     std::vector<Fields> remapped(layout.size());
+    std::vector<species::Block> partial(speciesCount_ ? layout.size() : 0);
     if constexpr (hasTracer) {
         moments_.assign(layout.size(), {});
     }
@@ -434,10 +498,16 @@ bool HydroImpl<I, D, Model>::tryRegrid(Layout const &layout) {
         auto const &[level, box] = layout[p];
         auto &out = remapped[p];
         out = Grid::createSubgrid(box.volume());
+        if (speciesCount_)
+            partial[p].resize(speciesCount_, box.volume());
         Moments removed;
         forEach(box, [&](Point x) {
-            auto const values = sample(level, x, &removed);
-            auto const i = box.flatten(x);
+            size_t const i = box.flatten(x);
+            auto const values =
+                sample(level, x, &removed, speciesCount_ > 1 ? &partial[p] : nullptr, i);
+            if (speciesCount_ == 1) {
+                partial[p].density[i] = values[D][0];
+            }
             for (int f = 0; f < Grid::kFieldCount; ++f) {
                 cell_simd::store(out[f], i, values[f]);
             }
@@ -451,7 +521,7 @@ bool HydroImpl<I, D, Model>::tryRegrid(Layout const &layout) {
             return false;
         }
     }
-    install(layout, std::move(plan), remapped);
+    install(layout, std::move(plan), remapped, partial);
     return true;
 }
 
@@ -844,6 +914,10 @@ void HydroImpl<I, D, Model>::subcycleFlux(
     int const s = stage.index;
     bool const first = coarse >= stage.firstLevel;
     auto const flux = solve(face, stage.coarse(coarse), {});
+    // The provisional coarse solve is canceled by reflux. Only the two
+    // accepted fine-step fluxes transport composition.
+    if (speciesCount_ > 1)
+        recordMass(face, RK::b(s) * fineDt * flux[D][0]);
     lift(face, -sign, flux, fineDt, s);
 
     // The coarse predictor needs only K0 and K1. Register the negative
@@ -924,10 +998,46 @@ void sampleRotation(std::span<Schedule> levels, cosmology::ScaleFactor const& sc
 
 }    // namespace
 
+// The face schedule passes references into exchange_.interfaces and only
+// one task touches a given face at a time. Store one integral per mortar.
+template <typename I, int D, template <typename, int> class Model>
+void HydroImpl<I, D, Model>::recordMass(Interface const& face, double mass) {
+    interfaceMass_[&face - exchange_.interfaces.data()] += mass;
+}
+
+template <typename I, int D, template <typename, int> class Model>
+void HydroImpl<I, D, Model>::advectSpecies() {
+    auto const blocks = [&](auto const& apply) {
+        for (auto& grid : grids_) {
+            apply(grid.species_, grid.state().getDensity()[0]);
+        }
+    };
+    auto const faces = [&](auto const& visit) {
+        for (auto& grid : grids_) {
+            grid.species_.faces(grid.interior, false, PeriodicDomain::physical, visit);
+        }
+        for (size_t k = 0; k < interfaceMass_.size(); ++k) {
+            auto const& [left, right, axis, half] = exchange_.interfaces[k];
+            auto& l = grids_[left.patch];
+            auto& r = grids_[right.patch];
+            double const transfer = interfaceMass_[k] / std::min(l.cellWidth_, r.cellWidth_);
+            double const coarse = transfer / (1 << D);
+            visit(l.species_, left.index, l.cellWidth_ > r.cellWidth_ ? coarse : transfer,
+                r.species_, right.index, r.cellWidth_ > l.cellWidth_ ? coarse : transfer);
+        }
+    };
+    species::advect(speciesCount_, blocks, faces);
+}
+
 template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::attempt(
     double dt, int coarsest, int finest, cosmology::State startScale) {
     bool const local = finest > coarsest;
+    if (speciesCount_ > 1) {
+        interfaceMass_.assign(exchange_.interfaces.size(), 0.);
+        for (auto& grid : grids_)
+            grid.species_.begin(D);
+    }
     bool const varying = varyingRotation();
     // The spatial fluxes already balance the first moments across mortars.
     // A local space-time predictor or asynchronous RK stages, however, need
@@ -964,7 +1074,7 @@ void HydroImpl<I, D, Model>::attempt(
     constexpr bool supportsBatch = !isHelmholtz && (!isSrhd || D == 2);
     if constexpr (supportsBatch) {
         constexpr bool hllc = !std::is_same_v<State, SRHDStateHLL<double, D>>;
-        if (!partition_ && (!kAder || !drift || Grid::kPredictorMeans)) {
+        if (!speciesCount_ && !partition_ && (!kAder || !drift || Grid::kPredictorMeans)) {
             if (local) {
                 // A synchronized cache has a different packing order.
                 cudaBatch_.batch.reset();
@@ -1053,6 +1163,8 @@ void HydroImpl<I, D, Model>::attempt(
                         int const half =
                             local && left != right ? int(std::min(left, right) < start) : -1;
                         auto const flux = aderFlux(face, half, sample(level));
+                        if (speciesCount_ > 1)
+                            recordMass(face, stepSize(level) * flux[D][0]);
                         lift(face, 1, flux, stepSize(level), 0);
                         lift(face, -1, flux, stepSize(level), 0);
                     }
@@ -1160,6 +1272,9 @@ void HydroImpl<I, D, Model>::attempt(
                             }
                         } else if (level >= start) {
                             auto const flux = solve(face, {}, {});
+                            if (speciesCount_ > 1) {
+                                recordMass(face, RK::b(s) * stepSize(level) * flux[D][0]);
+                            }
                             lift(face, 1, flux, stepSize(level), s);
                             lift(face, -1, flux, stepSize(level), s);
                         }
@@ -1322,6 +1437,8 @@ double HydroImpl<I, D, Model>::advance(
                 });
             }
             attempt(drift, coarsest, finest, start);
+            if (speciesCount_)
+                advectSpecies();
             return dt;
         } catch (typename Grid::InvalidMean const&) {
             // Retry the complete hierarchy from the last synchronization.
