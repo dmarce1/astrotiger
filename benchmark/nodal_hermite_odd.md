@@ -1,5 +1,7 @@
 # Tuning the first and third derivatives in reciprocal Hermite gravity
 
+The [resolved-wavenumber comparison](nodal_hermite_spectrum.md) uses the coefficients recorded here at `44d3603` as its baseline. The results below describe that earlier update.
+
 On the centered $32^3$ sphere, the new degree-3 projection reduces peak force error by 3.75% and RMS error by 4.93%. On a shifted sphere held out of tuning, the reductions are 6.76% and 5.41%. Degree 3 now has the lowest RMS error on both fine meshes. Degree 2 still has the lower peak of the two. Repeated field timings show no measurable change in cost.
 
 The comparison starts from the [two-phase moment projection](nodal_hermite_projection.md) at `d2029a8`. Its gravity code matches `ceb84b6`. In the CSVs, `old` denotes that two-phase projection and `new` denotes the tuned projection.
@@ -139,7 +141,7 @@ Across the ten 8³ cases, median gravity time ratios for each degree and driver 
 
 ## Reproduction
 
-Use two complete source copies of `d2029a8`, with the [tuned header](../include/nodal_reciprocal.hpp) replacing its counterpart in the second copy. Build the [same Release targets](nodal_hermite_independent.md#reproduction) with `ASTROTIGER_JAMES=ON`. Use `old` and `new` for the build directories and `old_src` and `new_src` for the source copies. Run these commands from the updated checkout with an available CPU assigned to `cpu`. Use the same updated field driver with both sets of headers to enable the off-center check.
+Use two complete source copies of `d2029a8`, with `include/nodal_reciprocal.hpp` from `44d3603` replacing its counterpart in the second copy. Build the [same Release targets](nodal_hermite_independent.md#reproduction) with `ASTROTIGER_JAMES=ON`. Use `old` and `new` for the build directories and `old_src` and `new_src` for the source copies. Run these commands from the updated checkout with an available CPU assigned to `cpu`. Use the same updated field driver with both sets of headers to enable the off-center check.
 
 ```sh
 for mode in old new
