@@ -397,6 +397,10 @@ void runGaussianM3(Run const& run) {
 }
 
 void runFront(Run const& run) {
+    if (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree") {
+        runPeriodicRadiation(run);
+        return;
+    }
     HyperSubgrid<double, 1, width, 1, ImexTransport<1>, RadiationState> grid;
     double const hot = getCodeConstants().aR * sqr(sqr(5000.0));
     grid.initialize([hot](auto const& x) { return radiationFront(x[0], hot); });

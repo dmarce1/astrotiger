@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "amr_exchange.hpp"
+#include "amr_parallel.hpp"
 #include "amr_potential.hpp"
 #include "mhd_state.hpp"
 
@@ -148,6 +149,19 @@ private:
     std::vector<Fields> u_, saved_, rhs_;
     Potentials a_, savedA_, emf_;
 
+    // Continuous local prediction in the fraction s of a patch step.
+    // The initial spatial modes stay in u_. Only terms containing s
+    // need separate storage, including the induction equation for CT.
+    static constexpr int linear = kDerivativeSize<D, N>;
+    using TimeModes = Values<linear + int(N == 3)>;
+    std::vector<std::vector<TimeModes>> prediction_;
+    Potentials predictorA_;
+    double increment(Cell c, int f, int m, double s) const;
+    void predict(Cell c, double dt);
+    int ticks(int p) const;
+    double fraction(int p, int tick, int span, int point) const;
+    void aderStep(double dt);
+
     double h(int p) const {
         return 1.0 / (width_ << region(p).level);
     }
@@ -162,21 +176,23 @@ private:
     void projectMagnetic(int level = -1);
     Sample sample(int level, Point x) const;
     Modes modes(Cell c) const;
-    std::array<double, M> fieldModes(Cell c, int f) const;
-    Magnetic magnetic(Cell c) const;
-    Nodes nodes(Cell c) const;
-    Face trace(Cell c, int axis, int side, int half) const;
-    void volume(Cell c, bool edgeOnly = false);
+    std::array<double, M> fieldModes(Cell c, int f, double s = 0) const;
+    Magnetic magnetic(Cell c, double s = 0) const;
+    Nodes nodes(Cell c, double s = 0) const;
+    Face trace(Cell c, int axis, int side, int half, double s = 0) const;
+    template <bool ader = false>
+    void volume(Cell c, bool edgeOnly = false, int tick = 0);
+    template <bool ader = false>
     void interface(Interface const &face, Register *reg = nullptr, double weight = 0,
-        bool leftActive = true, bool rightActive = true);
+        bool leftActive = true, bool rightActive = true, int tick = 0);
     void applyFlux(Interface const &face, Face const &flux, Register *reg, double weight,
-        bool leftActive, bool rightActive);
+        bool leftActive, bool rightActive, int span = 1);
     struct Workspace;
     bool deviceTerms(Workspace &work, int first, int last, Position *speed);
     void prepareSubcycling();
     void derivatives(Workspace &work, int first, int last, double dt, int stage);
     void update(int first, int last, double dt, double weight);
-    void finishStage(int level);
+    void finishStage(int level, int tick = 0);
     void startSteps(Workspace &work, int level, double dt);
     void finishStep(Workspace &work, int level, double dt, bool secondHalf);
     void parentStage(int level, int next, bool secondHalf, double dt, double weight);
@@ -197,15 +213,16 @@ private:
         }
     }
     void saveRates(int level, int stage, double dt);
-    void limit(int level = -1);
+    State neighborMean(int level, Point x, int tick) const;
+    void limit(int level = -1, int tick = 0);
     template <typename Visit>
     void visitFluxNodes(int level, Visit const &visit, bool tracesOnly = false) const;
     void checkNodes(int level = -1);
     double timeStep(Workspace &work);
     void stage(Workspace &work, double dt, double weight);
-    template <typename Visit>
+    template <bool parallel = false, typename Visit>
     void faces(Visit const &visit) const {
-        for (int p = 0; p < int(size()); ++p) {
+        auto const interior = [&](int p) {
             auto const &box = region(p).box;
             for (int d = 0; d < D; ++d) {
                 int const s = box.strides()[d];
@@ -214,9 +231,19 @@ private:
                     visit(Interface{{p, c}, {p, c + s}, d, -1});
                 });
             }
+        };
+        if constexpr (parallel) {
+            forPatches(size(), interior);
+        } else {
+            for (int p = 0; p < int(size()); ++p) {
+                interior(p);
+            }
         }
-        for (auto const &face : plan_.interfaces)
+        // Both cells of an interior face belong to the same patch.
+        // Shared mortars and their registers stay in exchange-plan order.
+        for (auto const &face : plan_.interfaces) {
             visit(face);
+        }
     }
 };
 

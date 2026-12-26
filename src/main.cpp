@@ -24,10 +24,10 @@ int hpx_main(int argc, char* argv[]) {
         }
     } catch (std::exception const& error) {
         std::fprintf(stderr, "astrotiger: %s\n", error.what());
-        hpx::local::finalize();
+        hpx::finalize();
         return 1;
     }
-    return hpx::local::finalize();
+    return hpx::finalize();
 }
 
 int main(int argc, char* argv[]) {

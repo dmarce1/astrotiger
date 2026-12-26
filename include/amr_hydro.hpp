@@ -4,13 +4,17 @@
 #include <array>
 #include <cstddef>
 #include <functional>
+#include <optional>
 #include <span>
 #include <type_traits>
 #include <vector>
 
 #include "ader.hpp"
+#include "amr_distribution.hpp"
 #include "amr_exchange.hpp"
+#include "amr_faces.hpp"
 #include "amr_frame.hpp"
+#include "amr_parallel.hpp"
 #include "cosmology.hpp"
 #include "hyper_subgrid.hpp"
 #include "problems.hpp"
@@ -31,9 +35,11 @@ public:
     using RK = RungeKutta<double, order>::type;
     using State = Model<double, D>;
     static constexpr bool isSrhd = requires { requires State::kSRHD; };
-    static_assert(!isSrhd || (D == 2 && std::is_same_v<Integrator, RK>));
+    static constexpr bool isHelmholtz = requires { requires State::kHelmholtz; };
+    static constexpr bool hasTracer = !isSrhd && !isHelmholtz;
+    static_assert(hasTracer || std::is_same_v<Integrator, RK>);
     using Grid = HyperSubgrid<double, D, 0, order, Integrator, Model, Degree::total, void,
-        TransverseShocks<D>, PeriodicDomain, !isSrhd>;
+        TransverseShocks<D>, PeriodicDomain, hasTracer>;
     using Fields = Grid::Subgrid;
     using Initial =
         std::function<typename Grid::template State<double>(std::array<double, D> const&)>;
@@ -41,8 +47,19 @@ public:
 
     HydroImpl(int width, int levels, LayoutMode mode = LayoutMode::patch, int blockSize = 4,
         Options::Grid::Omega omega = {}, cosmology::ScaleFactor scale = {});
-    cosmology::ScaleFactor const& scale() const {
+    cosmology::ScaleFactor const &scale() const {
         return scale_;
+    }
+    // An owner stores complete patches and compact remote boundary strips.
+    HydroImpl(int width, int levels, Layout const &layout, std::vector<size_t> owners);
+    bool owns(size_t p) const {
+        return !partition_ || partition_->owns(p);
+    }
+    size_t payloadBytes() const {
+        return partition_ ? partition_->bytes : 0;
+    }
+    size_t packets() const {
+        return partition_ ? partition_->packets : 0;
     }
     Options::Grid::Omega const& omega() const {
         return omega_;
@@ -85,9 +102,15 @@ public:
     void initialize(Initial const& initial);
     void regrid(Layout const& layout);
     bool adapt(double threshold);
+    // A split source updates the state immediately before transport. Its
+    // acceleration bound is the sum of the component maxima in mesh units.
+    struct Kick {
+        std::function<void(size_t, Fields &, double)> apply;
+        double maxAcceleration = 0;
+    };
     // Return the elapsed time between synchronized states. Counts exclude retries.
-    double advance(
-        double time, double finalTime, TimeStepping stepping = TimeStepping::synchronized);
+    double advance(double time, double finalTime,
+        TimeStepping stepping = TimeStepping::synchronized, Kick const &kick = {});
     size_t lastCellUpdates() const {
         return lastCellUpdates_;
     }
@@ -116,7 +139,7 @@ private:
     Fields padded(int patch, Stage stage) const;
     auto& limiterStorage(int patch, int stage);
     void limit(int scratch, Stage stage, bool check = true);
-    void synchronizeTau(int patch, Stage stage) requires(!isSrhd);
+    void synchronizeTau(int patch, Stage stage) requires(hasTracer);
     FaceFlux solve(Interface const& face, Prediction coarse, Prediction fine) const
         requires(!kAder);
     FaceFlux aderFlux(Interface const& face, int timeHalf) const
@@ -132,6 +155,21 @@ private:
     int blockSize_;
     Options::Grid::Omega omega_;
     cosmology::ScaleFactor scale_;
+    std::optional<distributed::Partition<D>> partition_;
+    enum class Trace { state, predictor, rkStart, rkFirst, rkSecond };
+    void exchangeTraces(int start, Trace what);
+    template <typename F>
+    void checkedPhase(F const &work);
+    template <typename F>
+    void onOwners(F const &work) {
+        forPatches(size(), [&](size_t p) {
+            if (owns(p)) {
+                work(p);
+            }
+        });
+    }
+    FaceSchedule faces_;
+    std::vector<std::array<double, D>> speeds_;
     Layout layout_;
     std::vector<Grid> grids_;
     Exchange exchange_;

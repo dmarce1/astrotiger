@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <numbers>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -26,6 +27,7 @@ char const *stepName(TimeStepping method) {
 struct Settings {
     MhdCleaning const cleaning = globalOptions.hydro.mhdCleaning;
     RiemannSolver const solver = globalOptions.hydro.mhdSolver;
+    std::string const integrator = globalOptions.hydro.integrator;
 
     explicit Settings(MhdCleaning mode, RiemannSolver flux = RiemannSolver::hlld) {
         globalOptions.hydro.mhdCleaning = mode;
@@ -34,6 +36,7 @@ struct Settings {
     ~Settings() {
         globalOptions.hydro.mhdCleaning = cleaning;
         globalOptions.hydro.mhdSolver = solver;
+        globalOptions.hydro.integrator = integrator;
     }
 };
 
@@ -544,6 +547,80 @@ TEST(AmrMHD, HllSupportsBothCleaningModes) {
             EXPECT_LT(e.transverse, 0.003);
             EXPECT_LT(e.density, 0.001);
         }
+    }
+}
+
+template <int D>
+void checkAderWave(TimeStepping method) {
+    amr::MHD<D, 3> grid(8, 1);
+    initialize(grid);
+    auto const initial = grid.totals();
+    refineCorner(grid);
+    double t = 0.;
+    for (int cycle = 0; cycle < 3; ++cycle) {
+        double const dt = grid.advance(t, 1., method);
+        ASSERT_GT(dt, 0.);
+        t += dt;
+        EXPECT_EQ(grid.lastFineSteps(), method == TimeStepping::subcycle ? 2 : 1);
+        checkInvariants(grid, initial);
+        if (cycle == 1) {
+            refineCorner(grid, true);
+            checkInvariants(grid, initial);
+        }
+    }
+    auto const error = measure(grid, t);
+    auto const stationary = measure(grid, 0.);
+    EXPECT_LT(error.wave, 0.25 * stationary.wave);
+    EXPECT_LT(error.transverse, 0.25 * stationary.transverse);
+}
+
+TEST(AmrMHD, AderWaveAcrossMovingCoarseFineSeams) {
+    for (auto mode : {MhdCleaning::ct, MhdCleaning::glm}) {
+        Settings const settings(mode);
+        globalOptions.hydro.integrator = "ader";
+        for (auto method : {TimeStepping::synchronized, TimeStepping::subcycle}) {
+            SCOPED_TRACE(stepName(method));
+            SCOPED_TRACE(mode == MhdCleaning::ct ? "CT" : "GLM");
+            checkAderWave<2>(method);
+            checkAderWave<3>(method);
+        }
+    }
+}
+
+TEST(AmrMHD, AderLimitedVortexAcrossThreeLevels) {
+    for (auto mode : {MhdCleaning::ct, MhdCleaning::glm}) {
+        Settings const settings(mode, RiemannSolver::hll);
+        globalOptions.hydro.integrator = "ader";
+        auto const tree = amr::LayoutMode::octree;
+        amr::MHD<2, 2> grid(16, 2, tree, 2);
+        grid.initialize(mhd::orszagTang, mhd::orszagTangPotential, {}, true);
+        auto const initial = grid.totals();
+        std::vector<std::vector<amr::PointD<2>>> tags(2);
+        tags[0].push_back({3, 3});
+        tags[1].push_back({6, 6});
+        ASSERT_TRUE(grid.regrid(amr::makeLayout<2>(16, tags, tree, 2)));
+        double time = 0;
+        for (int step = 0; step < 3; ++step) {
+            time += grid.advance(time, 1., TimeStepping::subcycle);
+            EXPECT_EQ(grid.lastFineSteps(), 4);
+            checkInvariants(grid, initial);
+        }
+    }
+}
+
+TEST(AmrMHD, AderIncludesCleaningSourceInPredictorAndCorrector) {
+    Settings const settings(MhdCleaning::glm);
+    globalOptions.hydro.integrator = "ader";
+    using Grid = amr::MHD<2, 3>;
+    Grid grid(8, 0);
+    auto const u = Grid::State::fromPrimitive(1., {}, 1., {}, 0.25);
+    grid.initialize([&](auto const &) { return u; },
+        [](auto const &) { return std::array<double, 1>{}; }, {});
+    double const dt = grid.advance(0., 0.005);
+    double const z = dt * Grid::State::kDamping * std::sqrt(Grid::State::adiabaticIndex()) * 8;
+    double const exact = u.getPsi() * (1 - z + z * z * (0.5 - z / 6));
+    for (double const psi : grid.state(0).getPsi()[0]) {
+        EXPECT_NEAR(psi, exact, 2e-14);
     }
 }
 

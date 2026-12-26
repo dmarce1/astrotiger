@@ -14,8 +14,9 @@
 #include <utility>
 #include <vector>
 
-#ifdef ASTROTIGER_CUDA
+#include "amr_radiation.hpp"
 #include "constants.hpp"
+#ifdef ASTROTIGER_CUDA
 #include "cuda_backend.hpp"
 #include "cuda_radiation.hpp"
 #endif
@@ -25,6 +26,7 @@
 #include "options.hpp"
 #include "periodic_radiation.hpp"
 #include "problems.hpp"
+#include "radiation_problems.hpp"
 #include "transport_simd.hpp"
 
 namespace problems::periodic {
@@ -222,6 +224,34 @@ namespace {
         }
     }
 
+    template <class State>
+    void checkBeam(State& cell) {
+        if constexpr (!std::is_same_v<State, M1>) {
+            // At the cone boundary a few ulps of drift in P or Q can
+            // defeat rank detection. Check the one-beam identity
+            // before removing any such drift, preserving E and F.
+            auto const ray = beam<State>(sample(cell));
+            for (std::size_t f = 4; f < cell.size(); ++f) {
+                double const error = std::abs(cell[f] - ray[f]);
+                if (!(error <= 1e-12 * cell[0])) {
+                    throw std::runtime_error(f < 9 ? "Beam pressure lost alignment" :
+                                                     "Cubic beam moment lost alignment");
+                }
+                if (error > 0x1p-49 * cell[0]) {
+                    cell[f] = ray[f];
+                }
+            }
+        } else if (!cell.sanityCheck()) {
+            double const norm = std::hypot(cell[0], cell[1], cell[2]);
+            if (!(cell[3] > 0 && norm <= (1 + 1e-12) * cell[3])) {
+                throw std::runtime_error("Unrealizable M1 beam");
+            }
+            for (int d = 0; d < 3; ++d) {
+                cell[d] *= (1 - 0x1p-50) * cell[3] / norm;
+            }
+        }
+    }
+
     // Translational symmetry leaves n distinct planes. A neighbor in direction
     // d shifts the plane by m_d. Update every moment on every plane.
     template <class State>
@@ -264,30 +294,7 @@ namespace {
             }
             u.swap(next);
             for (auto& cell : u) {
-                if constexpr (!std::is_same_v<State, M1>) {
-                    // At the cone boundary a few ulps of drift in P or Q can
-                    // defeat rank detection. Check the one-beam identity
-                    // before removing any such drift, preserving E and F.
-                    auto const ray = beam<State>(sample(cell));
-                    for (std::size_t f = 4; f < cell.size(); ++f) {
-                        double const error = std::abs(cell[f] - ray[f]);
-                        if (!(error <= 1e-12 * cell[0])) {
-                            throw std::runtime_error(f < 9 ? "Beam pressure lost alignment" :
-                                                             "Cubic beam moment lost alignment");
-                        }
-                        if (error > 0x1p-49 * cell[0]) {
-                            cell[f] = ray[f];
-                        }
-                    }
-                } else if (!cell.sanityCheck()) {
-                    double const norm = std::hypot(cell[0], cell[1], cell[2]);
-                    if (!(cell[3] > 0 && norm <= (1 + 1e-12) * cell[3])) {
-                        throw std::runtime_error("Unrealizable M1 beam");
-                    }
-                    for (int d = 0; d < 3; ++d) {
-                        cell[d] *= (1 - 0x1p-50) * cell[3] / norm;
-                    }
-                }
+                checkBeam(cell);
             }
         }
         return u;
@@ -456,8 +463,194 @@ namespace {
         }
     }
 
+    template <class State, int D>
+    size_t evolve(Run const& run, amr::Radiation<State, D>& mesh, bool planar, bool gaussian,
+        auto const& check) {
+        auto const& options = getOptions().amr;
+        auto const stepping = options.subcycle ? amr::TimeStepping::subcycle :
+                                                 amr::TimeStepping::synchronized;
+        double const ratio = getOptions().radiation.clightRsla;
+        // Measure Gaussian jumps against its perturbation amplitude. The
+        // nearly uniform unit background otherwise suppresses refinement.
+        auto const adapt = [&] {
+            return mesh.adapt(options.threshold, gaussian ? amplitude : 0.);
+        };
+        for (int l = 0; l < options.levels; ++l) {
+            if (!adapt()) {
+                break;
+            }
+        }
+        size_t steps = 0, fineSteps = 0, updates = 0, changes = 0;
+        double time = 0;
+        while (time < run.finalTime) {
+            double const dt = mesh.advance(
+                run.finalTime - time, stepping, gaussian ? chi : 0., ratio, planar, check);
+            if (!(time + dt > time)) {
+                throw std::runtime_error("Adaptive radiation step stalled");
+            }
+            time += dt;
+            ++steps;
+            fineSteps += mesh.lastFineSteps();
+            updates += mesh.lastCellUpdates();
+            if (options.regridInterval && steps % options.regridInterval == 0) {
+                changes += adapt();
+            }
+        }
+        int finest = 0;
+        size_t cells = 0;
+        for (size_t p = 0; p < mesh.size(); ++p) {
+            finest = std::max(finest, mesh.region(p).level);
+            cells += mesh.state(p).size();
+        }
+        std::printf("amr dimensions=%d layout=%s patches=%zu cells=%zu finest_level=%d "
+                    "layout_changes=%zu stepping=%s fine_steps=%zu cell_updates=%zu\n",
+            D, options.layout.c_str(), mesh.size(), cells, finest, changes,
+            options.subcycle ? "subcycle" : "synchronized", fineSteps, updates);
+        return steps;
+    }
+
+    void adaptiveFront(Run const& run) {
+        auto const& options = getOptions().amr;
+        auto const mode = options.layout == "octree" ? amr::LayoutMode::octree : amr::LayoutMode::patch;
+        amr::Radiation<Moments, 1> mesh(run.width, options.levels, mode, options.blockSize);
+        double const hot = getCodeConstants().aR * sqr(sqr(5000.0));
+        mesh.initialize([&](auto const& x) { return radiationFront((x[0] + 0.5) / run.width, hot); });
+        auto const steps = evolve(run, mesh, true, false, [](Moments const& cell) {
+            if (!cell.sanityCheck()) {
+                throw std::runtime_error("Invalid adaptive front moments");
+            }
+        });
+        std::ofstream file;
+        if (run.output) {
+            file.exceptions(std::ios::badbit | std::ios::failbit);
+            file.open(std::string(run.name) + ".csv");
+            file << "x,E,F,level,dx\n" << std::setprecision(17);
+        }
+        long double energy = 0, flux = 0;
+        for (size_t p = 0; p < mesh.size(); ++p) {
+            auto const& [level, box] = mesh.region(p);
+            double const dx = 1. / (run.width << level);
+            forEach(box, [&](auto const& x) {
+                auto const& u = mesh.state(p)[box.flatten(x)];
+                energy += u[1] * dx;
+                flux += u[0] * dx;
+                if (run.output) {
+                    file << (x[0] + .5) * dx << ',' << u[1] << ',' << u[0] << ','
+                         << level << ',' << dx << '\n';
+                }
+            });
+        }
+        if (run.output) {
+            file.close();
+        }
+        if (!(std::abs(energy - 0.5005 * hot) <= 1e-10 * hot &&
+                std::abs(flux - 0.45 * hot) <= 1e-10 * hot)) {
+            throw std::runtime_error("Adaptive slab radiation budget failed");
+        }
+        std::printf("steps=%zu energy=%.15Lg flux=%.15Lg\n", steps, energy, flux);
+    }
+
+    // Advance actual 3D leaf volumes. The uniform streaming tests can exploit
+    // symmetry to store n phases, which cannot represent a mixed-level mesh.
+    template <class State>
+    void adaptive(Run const& run) {
+        auto const& options = getOptions().amr;
+        auto const mode = options.layout == "octree" ? amr::LayoutMode::octree : amr::LayoutMode::patch;
+        bool const gaussian = run.name.starts_with("gaussian_diffusion");
+        bool const planar = run.name.starts_with("streaming_front");
+        int const n = run.width;
+        double const ratio = getOptions().radiation.clightRsla;
+        amr::Radiation<State> mesh(n, options.levels, mode, options.blockSize);
+        auto const streaming = [&](auto const& x, int width, double time) {
+            int const phase = kMode[0] * x[0] + kMode[1] * x[1] + kMode[2] * x[2];
+            return planar ? front(x[0], width, time) : wave(phase, width, time);
+        };
+        std::vector<double> g;
+        if (gaussian) {
+            g.resize(n);
+            for (int i = 0; i < n; ++i) {
+                g[i] = gaussianAverage(i, n);
+            }
+        }
+        mesh.initialize([&](auto const& x) {
+            if (!gaussian) {
+                return beam<State>(streaming(x, n, 0.));
+            }
+            double const e = 1 + amplitude * g[x[0]] * g[x[1]] * g[x[2]];
+            if constexpr (std::is_same_v<State, M1>) {
+                return M1({0, 0, 0, e});
+            } else {
+                return State{e, 0, 0, 0, e / 3, 0, 0, e / 3, 0};
+            }
+        });
+        auto const check = [&](State& cell) {
+            if (!gaussian) {
+                checkBeam(cell);
+            } else {
+                auto const u = sample(cell);
+                if (!(u[0] > 0 && std::hypot(u[1], u[2], u[3]) <= u[0] * (1 + 1e-13))) {
+                    throw std::runtime_error("Invalid adaptive radiation moments");
+                }
+            }
+        };
+        auto const steps = evolve(run, mesh, planar, gaussian, check);
+        std::ofstream file;
+        if (run.output) {
+            file.exceptions(std::ios::badbit | std::ios::failbit);
+            file.open(std::string(run.name) + ".csv");
+            file << "x,y,z,E,Fx,Fy,Fz,level,dx\n" << std::setprecision(17);
+        }
+        std::array<long double, 4> mean{};
+        long double error = 0;
+        for (size_t p = 0; p < mesh.size(); ++p) {
+            auto const& [level, box] = mesh.region(p);
+            int const width = n << level;
+            double const weight = 1. / (double(width) * width * width);
+            forEach(box, [&](auto const& x) {
+                auto const u = sample(mesh.state(p)[box.flatten(x)]);
+                for (int f = 0; f < 4; ++f) {
+                    mean[f] += weight * u[f];
+                }
+                if (!gaussian) {
+                    double const delta = u[0] - streaming(x, width, run.finalTime / ratio)[0];
+                    error += weight * delta * delta;
+                }
+                if (run.output) {
+                    for (int coord : x) {
+                        file << center(coord, width) << ',';
+                    }
+                    for (double value : u) {
+                        file << value << ',';
+                    }
+                    file << level << ',' << 2. / width << '\n';
+                }
+            });
+        }
+        if (run.output) {
+            file.close();
+        }
+        double const average = gaussian ? 1 + amplitude * std::pow(std::sqrt(pi) * sigma / 2, 3) :
+                               planar ? 0.5 * (1 + 1e-10) : 1.;
+        auto const expected = planar ? Sample{average, average, 0, 0} :
+            Sample{average, 2 / std::sqrt(14.), -3 / std::sqrt(14.), 1 / std::sqrt(14.)};
+        for (int f = 0; f < (gaussian ? 1 : 4); ++f) {
+            if (!(std::abs(mean[f] - expected[f]) <= 1e-10 * average)) {
+                throw std::runtime_error("Adaptive radiation energy or flux budget failed");
+            }
+        }
+        std::printf("steps=%zu mean_energy=%.15Lg", steps, mean[0]);
+        if (!gaussian) {
+            std::printf(" l2_E=%.12Lg", std::sqrt(error));
+        }
+        std::printf("\n");
+    }
+
     template <class State>
     void solve(Run const& run) {
+        if (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree") {
+            adaptive<State>(run);
+            return;
+        }
         bool const gaussian = run.name.starts_with("gaussian_diffusion");
         int const n = gaussian ? checkedCubeWidth(run.width) : run.width;
         if (n <= 0) {
@@ -508,7 +701,9 @@ namespace {
 }    // namespace
 
 void runPeriodicRadiation(Run const& run) {
-    if (run.name.ends_with("_m3")) {
+    if (run.name == "radiation_front") {
+        adaptiveFront(run);
+    } else if (run.name.ends_with("_m3")) {
         solve<radiation::M3>(run);
     } else if (run.name.ends_with("_m2")) {
         solve<radiation::M2>(run);

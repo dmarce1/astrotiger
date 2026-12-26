@@ -1,0 +1,158 @@
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <stdexcept>
+#include <type_traits>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "amr_radiation.hpp"
+#include "m2_transport.hpp"
+#include "m3_transport.hpp"
+#include "radiation_problems.hpp"
+
+namespace {
+
+using M1 = RadiationState<double, 3>;
+using amr::LayoutMode;
+using amr::TimeStepping;
+
+TEST(AmrRadiation, SlabRegridsAndConservesWithTwoRefinements) {
+    using State = problems::Moments;
+    for (auto mode : {LayoutMode::patch, LayoutMode::octree}) {
+        for (auto stepping : {TimeStepping::synchronized, TimeStepping::subcycle}) {
+            amr::Radiation<State, 1> mesh(64, 2, mode);
+            mesh.initialize([](auto const& x) {
+                return problems::radiationFront((x[0] + 0.5) / 64, 1.);
+            });
+            ASSERT_TRUE(mesh.adapt(0.08));
+            ASSERT_TRUE(mesh.adapt(0.08));
+            double time = 0;
+            bool crossed = false;
+            while (time < 0.05) {
+                time += mesh.advance(0.05 - time, stepping, 0., 1., true, [](State const& cell) {
+                    if (!cell.sanityCheck()) {
+                        throw std::runtime_error("Invalid 1D radiation state");
+                    }
+                });
+                crossed |= mesh.lastFineSteps() > 1;
+                mesh.adapt(0.08);
+            }
+            EXPECT_EQ(crossed, stepping == TimeStepping::subcycle);
+            ASSERT_TRUE(mesh.adapt(4.));
+            double energy = 0, flux = 0, received = 0;
+            for (size_t p = 0; p < mesh.size(); ++p) {
+                ASSERT_EQ(mesh.region(p).level, 0);
+                auto const& box = mesh.region(p).box;
+                forEach(box, [&](auto const& x) {
+                    auto const& u = mesh.state(p)[box.flatten(x)];
+                    energy += u[1] / 64;
+                    flux += u[0] / 64;
+                    if (x[0] >= 48) {
+                        received += u[1] / 64;
+                    }
+                });
+            }
+            EXPECT_NEAR(energy, 0.5005, 2.e-14);
+            EXPECT_NEAR(flux, 0.45, 2.e-14);
+            EXPECT_GT(received, 0.01);
+        }
+    }
+}
+
+TEST(AmrRadiation, ConservesAtMovingAndPeriodicInterfaces) {
+    // Two levels coexist near the jumps. Crossing the periodic seam and
+    // repeated regrids must conserve both beam energy and directed flux.
+    for (auto stepping : {TimeStepping::synchronized, TimeStepping::subcycle}) {
+        amr::Radiation<M1> mesh(16, 1, LayoutMode::octree, 2);
+        mesh.initialize([](auto const& x) {
+            double const e = x[0] < 8 ? 1 : 0.5;
+            return M1({e, 0, 0, e});
+        });
+        auto const verify = [&] {
+            std::array<long double, 4> total{};
+            for (size_t p = 0; p < mesh.size(); ++p) {
+                auto const weight = std::ldexp(1.L, -3 * (4 + mesh.region(p).level));
+                for (auto const& u : mesh.state(p)) {
+                    for (int f = 0; f < 4; ++f) {
+                        total[f] += weight * u[f];
+                    }
+                }
+            }
+            EXPECT_NEAR(total[3], 0.75, 2e-14);
+            EXPECT_NEAR(total[0], 0.75, 2e-14);
+        };
+        ASSERT_TRUE(mesh.adapt(0.1));
+        size_t cells[2]{};
+        for (size_t p = 0; p < mesh.size(); ++p) {
+            cells[mesh.region(p).level] += mesh.region(p).box.volume();
+        }
+        ASSERT_GT(cells[0], 0u);
+        ASSERT_GT(cells[1], 0u);
+        int const count = stepping == TimeStepping::subcycle ? 2 : 1;
+        auto const check = [](M1 const& u) {
+            if (!(u[3] > 0 && std::abs(u[0] - u[3]) < 1.e-12)) {
+                throw std::runtime_error("Beam alignment lost");
+            }
+        };
+        for (int i = 0; i < 5; ++i) {
+            auto const dt = mesh.advance(1., stepping, 0., 2., true, check);
+            if (i == 0) {
+                EXPECT_NEAR(dt, 0.1 * count, 1e-15);
+                EXPECT_EQ(mesh.lastFineSteps(), count);
+                EXPECT_EQ(mesh.lastCellUpdates(), cells[0] + count * cells[1]);
+            }
+            verify();
+            mesh.adapt(0.1);
+        }
+        ASSERT_TRUE(mesh.adapt(4.));
+        EXPECT_EQ(mesh.size(), 512u);
+        verify();
+    }
+}
+
+template <typename State>
+void checkScattering() {
+    constexpr double dt = 0.05, ratio = 2., chi = 1.3;
+    amr::Radiation<State> mesh(4, 0, LayoutMode::octree, 2);
+    auto const value = [](auto const& x) {
+        double const e = 1 + 0.001 * (x[0] + 2 * x[1] + x[2]);
+        return State{e, 0, 0, 0, e / 3, 0, 0, e / 3, 0};
+    };
+    mesh.initialize(value);
+    std::vector<State> before(64), after(64);
+    auto const index = [](auto const& x) { return x[0] + 4 * x[1] + 16 * x[2]; };
+    forEach(amr::Region<3>(4), [&](auto const& x) { before[index(x)] = value(x); });
+    if constexpr (std::is_same_v<State, radiation::M2>) {
+        radiation::transportM2(before, after, {4, 4, 4}, 0.5, dt, chi, ratio);
+    } else {
+        radiation::transportM3(before, after, {4, 4, 4}, 0.5, dt, chi, ratio);
+    }
+    EXPECT_EQ(mesh.advance(dt, TimeStepping::subcycle, chi, ratio, false,
+                  [](auto const&) {}), dt);
+    EXPECT_EQ(mesh.lastFineSteps(), 1);
+    for (size_t p = 0; p < mesh.size(); ++p) {
+        auto const& box = mesh.region(p).box;
+        forEach(box, [&](auto const& x) {
+            auto const& a = mesh.state(p)[box.flatten(x)];
+            auto const& b = after[index(x)];
+            for (size_t f = 0; f < a.size(); ++f) {
+                EXPECT_NEAR(a[f], b[f], 2.e-14);
+            }
+        });
+    }
+}
+
+TEST(AmrRadiation, ScatteringMatchesUniformAllMoments) {
+    checkScattering<radiation::M2>();
+    checkScattering<radiation::M3>();
+}
+
+TEST(AmrRadiation, RejectsInvalidHierarchyBeforeAllocation) {
+    EXPECT_THROW(amr::Radiation<M1>(8, -1), std::invalid_argument);
+    EXPECT_THROW(amr::Radiation<M1>(8, 13), std::invalid_argument);
+    EXPECT_THROW(amr::Radiation<M1>(12, 1, LayoutMode::octree, 8), std::invalid_argument);
+}
+
+}    // namespace
