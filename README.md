@@ -86,6 +86,8 @@ Each radiation case has `_m1`, `_m2` and `_m3` variants. The new uniform hydro
 and Euler–Poisson cases write CSV profiles and use finite volumes. The MHD
 cases use the existing DG driver, including patch refinement in two dimensions.
 Isolated gas evolution requires the James boundary solver and FFTW3.
+The [Queen Bee study](benchmark/literature_suite/README.md) includes all 61 runs,
+mesh choices, plotting scripts and M1, M2 and M3 comparisons.
 
 ```sh
 ./build/astrotiger --run.problem=shu_osher

@@ -1,0 +1,35 @@
+case,title,mesh,interpretation
+H01,Isentropic vortex,256²,"After one box crossing, the mean absolute density error is 8.61 × 10⁻⁵. The reference translates the initial vortex without diffusion."
+H02,Acoustic modes,"1,024",The traveling waves show opposite phase errors of about 2.51 × 10⁻⁵ rad. The third case uses a moving background to hold the mode stationary.
+H03,Density square,64²,"The fast flow conserves mass to roundoff, but its peak density falls from 4 to 2.079 after 283,408 steps. The slow control retains a peak of 4 over one circuit."
+H04,LeBlanc shock tube,"2,000","The measured shock location is 8.0145 at t = 6, compared with 7.9747 from the Riemann solution. The contact lies at 6.759 versus 6.731."
+H05,Double rarefaction,"1,000",The central pressure is 0.002327. The exact star-region pressure is 0.001894. The left and right expansions agree in density to roundoff.
+H06,Shu-Osher,"1,600","The shock has reached x = 2.4. The sinusoidal reference describes the incoming gas. Behind the shock, compression shortens the wavelength."
+H07,Interacting blasts,"2,000",Two pressure pulses propagate toward one another and interact with waves reflected by the end walls. Peak density is 6.520 near x = 0.775.
+H08,Implosion,400²,"After 31,090 steps the core outflow is directed at 44.95° to the horizontal. The mean density difference under exchange of x and y is 0.00110."
+H09,Double Mach reflection,960 × 240,The moving oblique shock encounters a reflecting wall. At t = 0.2 the wall shock is at x = 2.804. The dashed line extends the unreflected incident shock.
+H10,Keplerian disk,320²,After one orbit at unit radius the mean density error is 0.00884. Annular profiles compare the disk with its initial centrifugal equilibrium.
+G01,Binary potential,128³,For the aligned spheres the relative force error is about 1.16 × 10⁻⁶ on each body. The oblique pair and single sphere isolate orientation and self-force effects.
+G02,Maclaurin spheroid,128³,The oblate source tests the potential and acceleration along its long and short axes. The exterior acceleration has a relative L2 error of 0.000349.
+G03,Rectangular prism,128³,The centered prism gives relative L2 errors of 0.0000739 in potential and 0.00170 in acceleration. The cube and offset prism change source symmetry.
+G04,Jeans waves,64³,The unstable mode grows at 7.0008 per time unit versus 7.0248 from linear theory. The stable mode retains 99.09% of its predicted amplitude.
+G05,Gravitating slab,64³,The periodic slab translates obliquely while its pressure gradient balances its own gravity. The mean absolute density error at the final time is 0.00493.
+G06,Evrard collapse,128³,"The central density reaches 118.4 at t = 0.8. The independent radial calculation uses 1,024 cells. Entropy remains sensitive to radial resolution."
+G07,Cloud free fall,128³,"The central density is 0.386% below the pressureless solution. Dual-energy repairs add 0.348% of the initial energy scale, separately from the flux budget."
+G08,Synchronized binary,128³,The unforced binary changes separation from 0.9905635 to 0.9905653 over 0.01 orbit. This short equilibrium check does not measure a merger timescale.
+B01,Magnetic vortex,128²,After one crossing the mean magnetic-field error is 1.09 × 10⁻⁷. The largest normal-field jump on the final mesh is 2.16 × 10⁻¹⁵.
+B02,Magnetosonic waves,128²,The fast and slow waves travel obliquely on a square mesh. Each returns after one period with a fractional amplitude change below 10⁻⁷.
+B03,Magnetic rotor,512²,The spinning core transfers angular momentum through magnetic stresses. At t = 0.15 the minimum gas pressure is 0.0379 and the largest normal-field jump is 4.97 × 10⁻¹⁴.
+B04,Magnetic field loop,128²,The weak loop returns to its initial position with 94.03% of its original magnetic energy. This comparison measures dissipation during advection.
+B05,Ryu-Jones 2a,256,"The seven-wave shock tube ends with mean density 1.2992, consistent with the prescribed reservoir fluxes. The normal magnetic field remains constant."
+B06,Magnetized blasts,256²,In the oblique run the outer density threshold lies at 0.439 parallel and 0.517 perpendicular to the field. The second run rotates the field onto the x axis.
+B07,Double current sheet,256²,A sinusoidal velocity perturbation bends two initially pressure-balanced field reversals. The curves show the domain energies at unit time intervals. Reconnection here depends on numerical dissipation.
+R01,Emitting sphere,512 shells,"The mean absolute energy-density errors against transport are 0.01768 for M1, 0.000975 for M2 and 0.00243 for M3. The emitter has a fixed temperature."
+R02,Su-Olson slab,"1,500",All three closures give integrated radiation and material energies of 2.625 and 2.375. Equal integrals permit different spatial distributions.
+R03,Crossing beams,"256 × 1,024",M2 and M3 transport the two discrete rays together. M1 merges them where they intersect. The mean absolute error against geometric rays is 0.270 for M1 and 0.243 for M2 and M3.
+R04,Single and double shadows,512 × 307,Single illumination gives the same exit-center energy of 0.0141 for all closures. Two beams give 0.324 for M1 and 0.656 for M2 and M3 in this passive screen model.
+R05,Scattering line source,200²,"Beyond the light front, the fractions of the initial energy are 11.65% for M1, 11.97% for M2 and 10.94% for M3. Cell averaging and numerical diffusion broaden the front."
+R06,Advected pulse,512,The horizontal coordinate subtracts the uniform boost and wraps around the domain. The initial gas temperature peaks at 20 MK. The right panel resolves departure from thermal equilibrium.
+R07,Pressure tube,128,The fixed boundaries impose the diffusion equilibrium. Total pressure combines the gas pressure and the axial radiation stress. Residual gas motion measures imbalance.
+R08,Radiative sound wave,256,"The curves nearly coincide. The measured damping rates are about 0.0147 per light crossing, compared with about 0.0054 from the linear roots at this optical depth."
+R09,Dusty shell,256 shells,"The mass-weighted shell radius reaches 1.948, 1.884 and 1.880 times its initial value for M1, M2 and M3. The corresponding mean speeds are 24.82, 23.51 and 23.33 km/s."
