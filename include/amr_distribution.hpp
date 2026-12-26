@@ -177,9 +177,7 @@ public:
             }
             return count;
         };
-        std::vector<size_t> lengths(imports_.size());
         for (size_t peer = 0; peer < data.size(); ++peer) {
-            lengths[peer] = length(imports_[peer]);
             auto &out = data[peer];
             out.reserve(length(exports_[peer]));
             for (auto const &[c, mixed] : exports_[peer]) {
@@ -191,7 +189,7 @@ public:
             packets += !out.empty();
             bytes += out.size() * sizeof(double);
         }
-        auto const incoming = exchangeHalos(std::move(data), lengths);
+        auto const incoming = exchange(std::move(data));
         for (size_t peer = 0; peer < incoming.size(); ++peer) {
             size_t pos = 0;
             for (auto const &[c, mixed] : imports_[peer]) {

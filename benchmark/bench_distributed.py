@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Compare one and multiple HPX localities on the same host CPU set.
 
-Run under taskset. Pin each MPI rank to its share of that same set, e.g.
+Run under taskset. Pin each HPX locality to its share of that same set, e.g.
 --launcher "mpiexec -n 2 --bind-to none /absolute/path/to/pin-rank".
 The application clock spans problems::run with output disabled. Process time
-also covers MPI, HPX, option broadcast and shutdown.
+also covers HPX startup, option broadcast and shutdown.
 """
 import argparse
 import csv
@@ -181,7 +181,7 @@ def main():
                     if args.profile and sample >= 0:
                         for line in output.splitlines():
                             if line.startswith(("amr_dispatch ", "amr_worker ", "amr_level ",
-                                                "amr_maximum ", "amr_transport ")):
+                                                "amr_maximum ")):
                                 print(case, mode, sample + 1, line, file=sys.stderr, flush=True)
                 if args.check_only:
                     if distributed:
