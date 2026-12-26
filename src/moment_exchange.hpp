@@ -59,10 +59,17 @@ inline MomentChange compareMoments(std::array<double, N> const& next,
 
 // Difference before converting units. Preserve the original bit pattern
 // for stationary fields, including signed zeros and very small shears.
-template <std::size_t N>
-inline void finishExchange(std::array<double, N>& result, std::array<double, N> const& input,
+template <bool SplitM2, std::size_t N>
+inline void finishExchangeImpl(std::array<double, N>& result, std::array<double, N> const& input,
     std::array<double, N> const& initial, std::array<double, N> const& state, double unit,
     double dt, bool rate) {
+    if constexpr (N == M2{}.size()) {
+        if (rate) {
+            for (std::size_t f = 0; f < N; ++f)
+                result[f] = (state[f] - initial[f]) * unit / dt;
+            return;
+        }
+    }
     auto const finish = [&]<typename V>(std::size_t f) {
         using std::experimental::where;
         V const base = cell_simd::load<V>(&initial[f]);
@@ -75,14 +82,17 @@ inline void finishExchange(std::array<double, N>& result, std::array<double, N> 
             value *= unit;
             where(unchanged, value) = cell_simd::load<V>(&input[f]);
         }
-        return value;
-    };
-    if constexpr (N == M2{}.size()) {
-        if (rate) {
-            for (std::size_t f = 0; f < N; ++f)
-                result[f] = (state[f] - initial[f]) * unit / dt;
-            return;
+        if constexpr (SplitM2) {
+            return value;
+        } else if constexpr (N == M2{}.size() && std::experimental::is_simd_v<V>) {
+            for (std::size_t i = 0; i < V::size(); ++i)
+                result[f + i] = value[i];
+        } else {
+            cell_simd::store(&result[f], value);
         }
+    };
+    if constexpr (SplitM2) {
+        static_assert(N == M2{}.size());
         // Keep the update's broadcast at most four lanes wide. A typed
         // assignment lets the compiler vectorize the rate loop across bands.
         M2 updated;
@@ -93,10 +103,28 @@ inline void finishExchange(std::array<double, N>& result, std::array<double, N> 
         updated[8] = finish.template operator()<double>(8);
         result = updated;
     } else {
-        cell_simd::forEachPack<double, N>([&]<typename V>(std::size_t f) {
-            cell_simd::store(&result[f], finish.template operator()<V>(f));
-        });
+        cell_simd::forEachPack<double, N>(finish);
     }
+}
+
+// Choose the pack width before branching on rate. A full-width broadcast
+// in a runtime M2 update can otherwise leak into the stiff-rate loop.
+template <std::size_t N>
+#if defined(__GNUC__)
+[[gnu::always_inline]]
+#endif
+inline void finishExchange(std::array<double, N>& result, std::array<double, N> const& input,
+    std::array<double, N> const& initial, std::array<double, N> const& state, double unit,
+    double dt, bool rate) {
+#if defined(__GNUC__)
+    if constexpr (N == M2{}.size()) {
+        if (!__builtin_constant_p(rate)) {
+            finishExchangeImpl<true>(result, input, initial, state, unit, dt, rate);
+            return;
+        }
+    }
+#endif
+    finishExchangeImpl<false>(result, input, initial, state, unit, dt, rate);
 }
 
 inline double dot(Vector const& x, Vector const& y) {
