@@ -16,6 +16,21 @@
 namespace astro_cuda::hydro {
 namespace {
 
+thread_local std::size_t completed = 0;
+
+struct StageRotation {
+    amr::RkRotation const* rates;
+    int stage;
+
+    template <int D>
+    __device__ double factor(Cell<D> const& cell) const {
+        if constexpr (D == 3) {
+            if (rates) return rates[cell.rotationSlot].factor[stage];
+        }
+        return 1;
+    }
+};
+
 template <int D, bool sr>
 struct State {
     static constexpr int fields = Modes<D, sr>::fields;
@@ -303,12 +318,13 @@ __device__ void load(Modes<D, sr>& shared, Modes<D, sr> const& input) {
 
 template <int D, bool sr>
 __global__ void volume(Basis<D> const* basis, Cell<D> const* cells, Parameters params,
-    Modes<D, sr> const* input, Modes<D, sr>* output, int* error) {
+    Modes<D, sr> const* input, Modes<D, sr>* output, int* error, StageRotation rotation) {
     using B = Basis<D>;
     using M = Modes<D, sr>;
     int const i = blockIdx.x, t = threadIdx.x;
     auto const& b = *basis;
     auto const& cell = cells[i];
+    double const factor = rotation.factor(cell);
     __shared__ M modes, increment;
     __shared__ double samples[M::fields][B::nodes];
     load(modes, input[i]);
@@ -326,8 +342,8 @@ __global__ void volume(Basis<D> const* basis, Cell<D> const* cells, Parameters p
         if (t < B::nodes) {
             double const v = sr ? state.u[d] / (state.u[D] + state.u[D + 1] + gas.pressure)
                                 : state.u[d] * gas.inverse;
-            auto const physical = flux(state, d, v, gas.pressure, speed(params, b, cell, d, t),
-                params.moving);
+            double const w = factor * speed(params, b, cell, d, t);
+            auto const physical = flux(state, d, v, gas.pressure, w, params.moving);
             for (int f = 0; f < M::fields; ++f) {
                 samples[f][t] = physical.u[f];
             }
@@ -345,7 +361,7 @@ __global__ void volume(Basis<D> const* basis, Cell<D> const* cells, Parameters p
         if constexpr (D == 3) {
             if (params.moving && f < D) {
                 int const a = (f + 1) % 3, k = (f + 2) % 3;
-                value += (0.5 * cell.scale * cell.h)
+                value += (0.5 * cell.scale * cell.h * factor)
                     * (params.omega[k] * modes.value[a][m] - params.omega[a] * modes.value[k][m]);
             }
         }
@@ -360,7 +376,7 @@ struct Face {
 
 template <int D, bool sr>
 __global__ void faces(Basis<D> const* basis, Cell<D> const* cells, Parameters params, int d,
-    Modes<D, sr> const* input, Face<D, sr>* projected, int* error) {
+    Modes<D, sr> const* input, Face<D, sr>* projected, int* error, StageRotation rotation) {
     using B = Basis<D>;
     using M = Modes<D, sr>;
     int const i = blockIdx.x, t = threadIdx.x;
@@ -379,8 +395,8 @@ __global__ void faces(Basis<D> const* basis, Cell<D> const* cells, Parameters pa
         auto const lState = evaluate(b, left, q);
         auto const rState = evaluate(b, right, b.endpoint[d][0][t]);
         bool const transverse = (cells[i].transverse & (1u << d)) != 0;
-        auto const value = riemann(lState, rState, d, params, speed(params, b, cells[i], d, q),
-            transverse, error);
+        double const w = rotation.factor(cells[i]) * speed(params, b, cells[i], d, q);
+        auto const value = riemann(lState, rState, d, params, w, transverse, error);
         for (int f = 0; f < M::fields; ++f) {
             samples[f][t] = value.u[f];
         }
@@ -453,13 +469,35 @@ __device__ double positive(SpaceTime<D> const& a, double const (&q)[SpaceTime<D>
     return bound < margin ? (mean - margin) / (mean - bound) : 1;
 }
 
+// Project the rate times momentum onto the temporal mode of k. The
+// corrector requests power zero, which still couples to higher powers.
+// Only modes present in the total-degree polynomial contribute.
+__device__ double rotationSource(Parameters const& params, SpaceTime<3> const& basis,
+    Predictor<3> const& q, int f, int k, amr::RotationProfile<3> const* profile) {
+    int const l = (f + 1) % 3, r = (f + 2) % 3;
+    if (!profile) {
+        return params.omega[r] * q.value[l][k] - params.omega[l] * q.value[r][k];
+    }
+    auto const mode = basis.map[k];
+    auto const& row = profile->product[mode.power];
+    int const first = basis.average[mode.spatial];
+    double left = row[0] * q.value[l][first];
+    double right = row[0] * q.value[r][first];
+    for (int j = basis.map[first].above; j >= 0; j = basis.map[j].above) {
+        double const weight = row[basis.map[j].power];
+        left += weight * q.value[l][j];
+        right += weight * q.value[r][j];
+    }
+    return params.omega[r] * left - params.omega[l] * right;
+}
+
 // One cell per block. Keep both Picard sweeps and the subsequent weak
 // volume corrector in shared memory. Only completed polynomials reach the
 // face kernels. The host receives polynomials adjacent to mortars only.
 template <int D>
 __global__ void predictVolume(Basis<D> const* basis, SpaceTime<D> const* spaceTime,
     Cell<D> const* cells, Parameters params, Modes<D, false>* states,
-    Predictor<D>* polynomials, Predictor<D>* traces) {
+    Predictor<D>* polynomials, Predictor<D>* traces, amr::RotationProfile<3> const* rotation) {
     using A = SpaceTime<D>;
     using B = Basis<D>;
     using M = Modes<D, false>;
@@ -468,6 +506,8 @@ __global__ void predictVolume(Basis<D> const* basis, SpaceTime<D> const* spaceTi
     auto const& a = *spaceTime;
     auto const& b = *basis;
     auto const& c = cells[i];
+    auto const* profile = D == 3 && rotation ? rotation + c.rotationSlot : nullptr;
+    double const factor = profile ? profile->factor[time] : 1;
     double const dt = 0.5 * c.scale * c.h;
     __shared__ M base, update;
     __shared__ Predictor<D> q, rhs;
@@ -492,8 +532,7 @@ __global__ void predictVolume(Basis<D> const* basis, SpaceTime<D> const* spaceTi
             double value = base.value[field][m];
             if constexpr (D == 3) {
                 if (params.moving && field < 3) {
-                    int const l = (field + 1) % 3, r = (field + 2) % 3, j = a.average[m];
-                    value += dt * (params.omega[r] * q.value[l][j] - params.omega[l] * q.value[r][j]);
+                    value += dt * rotationSource(params, a, q, field, a.average[m], profile);
                 }
             }
             update.value[field][m] = value;
@@ -502,8 +541,8 @@ __global__ void predictVolume(Basis<D> const* basis, SpaceTime<D> const* spaceTi
         auto const gas = recover(state, params, nullptr);
         for (int d = 0; d < D; ++d) {
             double const v = state.u[d] * gas.inverse;
-            auto const physical = flux(state, d, v, gas.pressure, speed(params, b, c, d, node),
-                params.moving);
+            double const w = factor * speed(params, b, c, d, node);
+            auto const physical = flux(state, d, v, gas.pressure, w, params.moving);
             for (int j = 0; j < M::fields; ++j) {
                 samples[j][t] = physical.u[j];
             }
@@ -522,9 +561,7 @@ __global__ void predictVolume(Basis<D> const* basis, SpaceTime<D> const* spaceTi
         if (correcting) break;
         if constexpr (D == 3) {
             if (params.moving && f < 3) {
-                int const l = (f + 1) % 3, r = (f + 2) % 3;
-                rhs.value[f][k] -= 0.5 * c.h *
-                    (params.omega[r] * q.value[l][k] - params.omega[l] * q.value[r][k]);
+                rhs.value[f][k] -= 0.5 * c.h * rotationSource(params, a, q, f, k, profile);
             }
             __syncthreads();
         }
@@ -570,7 +607,7 @@ __global__ void predictVolume(Basis<D> const* basis, SpaceTime<D> const* spaceTi
 template <int D>
 __global__ void predictFaces(Basis<D> const* basis, SpaceTime<D> const* spaceTime,
     Cell<D> const* cells, Parameters params, int d, Predictor<D> const* polynomials,
-    Face<D, false>* projected) {
+    Face<D, false>* projected, amr::RotationProfile<3> const* rotation) {
     using A = SpaceTime<D>;
     using B = Basis<D>;
     using M = Modes<D, false>;
@@ -592,8 +629,9 @@ __global__ void predictFaces(Basis<D> const* basis, SpaceTime<D> const* spaceTim
         int const q = b.endpoint[d][1][j];
         auto const lState = evaluate(b, a, left, q, time);
         auto const rState = evaluate(b, a, right, b.endpoint[d][0][j], time);
-        auto const value = riemann(lState, rState, d, params, speed(params, b, cells[i], d, q),
-            false, nullptr);
+        double const factor = D == 3 && rotation ? rotation[cells[i].rotationSlot].factor[time] : 1;
+        double const w = factor * speed(params, b, cells[i], d, q);
+        auto const value = riemann(lState, rState, d, params, w, false, nullptr);
         for (int f = 0; f < M::fields; ++f) {
             samples[f][t] = value.u[f];
         }
@@ -614,6 +652,7 @@ class BatchDevice final : public Device<D, sr> {
     Parameters const params_;
     Buffer<Basis<D>> basis_;
     Buffer<Cell<D>> cells_;
+    Buffer<amr::RkRotation> stageRates_;
     Buffer<M> input_, output_;
     Buffer<Face<D, sr>> projected_;
     Buffer<int> error_;
@@ -628,7 +667,12 @@ public:
         cells_.upload(cells, count);
     }
 
-    void apply(M* packed) override {
+    void apply(M* packed, amr::RkRotation const* rotation, int levels, int stage) override {
+        // All three SSPRK stages share this tick's compact level table.
+        if (levels && stage == 0) {
+            stageRates_.upload(rotation, levels);
+        }
+        StageRotation const rates{levels ? stageRates_.data() : nullptr, stage};
         // Only RK reads neighboring input modes after computing the volume.
         output_.reserve(count_);
         if constexpr (sr) {
@@ -637,11 +681,11 @@ public:
         }
         input_.upload(packed, count_);
         volume<<<count_, threads>>>(basis_.data(), cells_.data(), params_, input_.data(),
-            output_.data(), error_.data());
+            output_.data(), error_.data(), rates);
         check(cudaGetLastError(), "AMR hydro volume");
         for (int d = 0; d < D; ++d) {
             faces<<<count_, threads>>>(basis_.data(), cells_.data(), params_, d, input_.data(),
-                projected_.data(), error_.data());
+                projected_.data(), error_.data(), rates);
             check(cudaGetLastError(), "AMR hydro faces");
             lift<<<count_, threads>>>(basis_.data(), cells_.data(), d, projected_.data(), output_.data());
             check(cudaGetLastError(), "AMR hydro lift");
@@ -653,20 +697,24 @@ public:
             if (error == 2) throw std::runtime_error("SRHD pressure recovery failed to converge");
         }
         output_.download(packed, count_);
+        ++completed;
     }
 
-    void predict(M* packed, SpaceTime<D> const& a, Predictor<D>* traces, int mortars) override {
+    void predict(M* packed, SpaceTime<D> const& a, Predictor<D>* traces, int mortars,
+        amr::RotationProfile<3> const* rotation, int levels) override {
         if constexpr (!sr) {
             Buffer<SpaceTime<D>> table;
+            Buffer<amr::RotationProfile<3>> profiles;
             Buffer<Predictor<D>> polynomials(count_), exported(mortars);
             table.upload(&a, 1);
+            profiles.upload(rotation, levels);
             input_.upload(packed, count_);
             predictVolume<<<count_, SpaceTime<D>::nodes>>>(basis_.data(), table.data(), cells_.data(),
-                params_, input_.data(), polynomials.data(), exported.data());
+                params_, input_.data(), polynomials.data(), exported.data(), profiles.data());
             check(cudaGetLastError(), "AMR ADER predictor and volume");
             for (int d = 0; d < D; ++d) {
                 predictFaces<<<count_, 2 * threads>>>(basis_.data(), table.data(), cells_.data(),
-                    params_, d, polynomials.data(), projected_.data());
+                    params_, d, polynomials.data(), projected_.data(), profiles.data());
                 check(cudaGetLastError(), "AMR ADER face projection");
                 lift<<<count_, threads>>>(basis_.data(), cells_.data(), d, projected_.data(),
                     input_.data());
@@ -674,6 +722,7 @@ public:
             }
             exported.download(traces, mortars);
             input_.download(packed, count_);
+            ++completed;
         } else {
             throw std::logic_error("ADER requires Euler hydrodynamics");
         }
@@ -681,6 +730,10 @@ public:
 };
 
 }    // namespace
+
+std::size_t completedBatches() noexcept {
+    return completed;
+}
 
 template <int D, bool sr>
 std::unique_ptr<Device<D, sr>> Device<D, sr>::create(

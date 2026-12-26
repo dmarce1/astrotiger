@@ -399,6 +399,12 @@ edges. The [dual-energy limiter](#whole-cell-hydro-positivity) preserves
 cell averages and bounds density, total energy and entropy tracer throughout
 each cell.
 
+The limited ideal-gas DG solvers also [preserve the first mass moment and
+angular momentum](benchmark/euler_moments.md) on uniform grids and across
+AMR levels. The center of mass follows the integrated momentum of the gas.
+Both balances include numerical fluxes across the periodic seams, so neither
+the centroid nor the angular momentum inside the box has to stay fixed.
+
 The [McNally et al. shear layers, equations 1–5](https://arxiv.org/pdf/1111.1764#page=3)
 have exponential transitions of width 0.025, pressure 2.5 and a transverse
 perturbation `vy = 0.01 sin(4πx)`. The [Gresho vortex, Springel §8.5](https://arxiv.org/pdf/0901.4107#page=42)
@@ -1075,10 +1081,12 @@ radians per unit of physical time.
 ```
 
 The moving-face velocity and the rotating-basis momentum source both use
-$\Omega_s$. Each level samples it at its own RK stages or ADER time nodes.
-The ADER corrector averages the product of the rate and momentum. A mixed
-face uses the fine time interval for the shared flux. CUDA builds use CPU
-patches when $\Omega_s$ varies during the step.
+$\Omega_s$. Each level uses its own RK stages or ADER time nodes. For
+constant physical spin the endpoint rates are exact, and the interior
+weights reproduce the physical angle swept during the step. This keeps a
+coarse step and two fine steps consistent at their shared face. The ADER
+corrector averages the product of the rate and momentum. The [CUDA
+backend](CUDA.md) uses the same coefficients for both rotation clocks.
 
 The initial state callback receives comoving coordinates and returns physical
 density, peculiar momentum and energy excluding the Hubble flow. The prescribed
@@ -1926,8 +1934,10 @@ require only element alignment.
 * Gray and multigroup material exchange pack the fields within each band
   for unit conversions, convergence checks and rate updates. M2 normalization
   and stiff rates use ordinary loops so the compiler can choose the division
-  width. Masked M2 updates still use explicit SIMD. Energy and momentum
-  sums keep their original frequency order.
+  width. Masked M2 updates use two four-field blocks and a scalar tail.
+  This keeps GCC from hoisting a 512-bit broadcast into the rate loop on
+  MrCharlie when the mode is chosen at runtime. Energy and momentum sums
+  keep their original frequency order.
 * Gray M2 and M3 closures pack azimuths or polar nodes. The pack width
   divides the quadrature row length, including for custom angular orders.
   Multidimensional M3 also checks the sufficient positivity bound for

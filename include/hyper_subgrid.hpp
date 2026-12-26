@@ -29,6 +29,7 @@
 #endif
 #include "dg/dg_m1.hpp"
 #include "dg/dg_transforms.hpp"
+#include "euler_moments.hpp"
 #include "euler_state.hpp"
 #include "face.hpp"
 #include "runge_kutta.hpp"
@@ -123,6 +124,13 @@ private:
     static constexpr RungeKutta kButcherTable{};
     static constexpr int kLowerModes = kDerivativeSize<kDimensionCount, kModeCount, degree>;
     using ModeTable = DgModeTable<Type, kDimensionCount, kModeCount, degree>;
+    using Moments = euler::Moments<Type, kDimensionCount, ModeTable>;
+#ifdef ASTROTIGER_CUDA
+    // A mortar-only export is insufficient for a source-free ADER drift.
+    static constexpr bool kPredictorMeans = requires {
+        requires astro_cuda::hydro::Batch<kDimensionCount, false>::exportsMomentumMeans;
+    };
+#endif
     using Subgrid = State<std::array<std::valarray<Type>, kModeVolume>>;
     using FaceType = Face<kDimensionCount>;
 
@@ -130,6 +138,7 @@ public:
     // A coupled stage can reject an inadmissible material predictor
     // through the same retry path as an inadmissible radiation mean.
     struct InvalidMean : std::runtime_error {
+        using std::runtime_error::runtime_error;
         InvalidMean()
           : std::runtime_error(kHelmholtz ? "Inadmissible Helmholtz cell average" :
                                kSRHD ? "Inadmissible SRHD cell average" :
@@ -649,14 +658,15 @@ public:
 
     // Each cell predicts independently, then the corrector integrates both
     // sides of every internal face. A patch delegates its exterior to AMR.
-    template <bool useLimiter = true, typename Source = std::nullptr_t>
+    template <bool useLimiter = true, typename Source = std::nullptr_t, bool needMeans = false>
     void aderPredict(Type dt, Source const& source = nullptr,
         amr::RotationSample<kModeCount> sample = {})
         requires(kAder)
     {
 #ifdef ASTROTIGER_CUDA
         if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
-            useLimiter && !kPhysical && std::is_same_v<Source, std::nullptr_t> &&
+            useLimiter && !kPhysical && (!needMeans || kPredictorMeans) &&
+            std::is_same_v<Source, std::nullptr_t> &&
             !kSRHD && astro_cuda::hydro::uniformSupported<kDimensionCount, State<Type>>) {
             std::array const layout{amr::PatchBox<kDimensionCount>{0, interior}};
             astro_cuda::hydro::Batch<kDimensionCount, false> batch(layout,
@@ -707,9 +717,20 @@ public:
     Subgrid& aderStep(Type dt, Source const& source = nullptr)
         requires(kAder && interiorWidth > 0)
     {
-        aderPredict<useLimiter>(dt, source);
+        Moments moments;
+        constexpr bool drift = kConserveMoments && useLimiter &&
+            std::is_same_v<Source, std::nullptr_t>;
+        if constexpr (drift) {
+            moments.drift(np1State_, dt * Moments::volume(cellWidth_));
+        }
+        aderPredict<useLimiter, Source, drift>(dt, source);
         if constexpr (useLimiter) {
-            limit(spaceTime_);
+            // Correct only the integrated volume term. The face moments
+            // already include the jump in position across a periodic seam.
+            if constexpr (drift) {
+                moments.drift(spaceTime_, -dt * Moments::volume(cellWidth_));
+            }
+            limit<kConserveMoments>(spaceTime_, moments);
         } else {
             checkMeans();
         }
@@ -784,7 +805,7 @@ public:
         combineStages(kRkStageCount, [](int j) { return kButcherTable.b(j); });
         (finish(np1State_), ...);
         if constexpr (useLimiter) {
-            limit(stageStates_.back());
+            limit<kConserveMoments>(stageStates_.back());
         }
         if constexpr (requires { np1State_.getTau(); }) {
             if constexpr (!useLimiter) {
@@ -798,13 +819,14 @@ public:
         }
         return np1State_;
     }
+    template <bool conserve = true>
     void applyLimiter() {
         if constexpr (kModeVolume > 1) {
             if constexpr (kAder) {
-                limit(spaceTime_);
+                limit<conserve && kConserveMoments>(spaceTime_);
             } else {
-                auto scratch = createSubgrid(interior.volume());
-                limit(scratch);
+                // No live RK increments during initialization.
+                limit<conserve && kConserveMoments>(stageStates_.back());
             }
             enforceRealizability();
         } else {
@@ -922,6 +944,15 @@ public:
 private:
     template <typename V>
     using Modes = State<std::array<V, kModeVolume>>;
+
+    // A custom pressure limiter must also give the admissible size of
+    // a change to the linear modes before enabling the projection.
+    static constexpr bool kConserveMoments = kModeCount > 1 &&
+        requires { typename State<Type>::PrimitiveJumps; } &&
+        (std::is_void_v<PressureLimiter> ||
+            requires(State<Type> const &mean, Modes<Type> const &modes, Type &room) {
+                PressureLimiter::limit(mean, modes, kOne, &room);
+            });
 
     template <typename V>
     static auto readModes(Subgrid const& grid, size_t i) {
@@ -1260,7 +1291,8 @@ private:
         });
     }
 
-    void limit(auto& alpha) {
+    template <bool conserve = false>
+    void limit(auto& alpha, Moments moments = {}) {
         if constexpr (useMomentLimiter) {
             limiterSums(alpha, nullptr);
         } else {
@@ -1282,7 +1314,18 @@ private:
                 }
             }
         }
-        applySums(alpha);
+        if constexpr (conserve) {
+            applySums(alpha, &moments);
+            if (moments.changed()) {
+                typename Moments::Projection projection;
+                if (!moments.project(projection)) {
+                    throw InvalidMean("Insufficient admissible slopes for Euler moment correction");
+                }
+                restoreMoments(alpha, projection);
+            }
+        } else {
+            applySums(alpha);
+        }
     }
 
     static void clearLimiterSums(auto& alpha) {
@@ -1512,24 +1555,46 @@ private:
     }
 
     template <typename V>
-    static V positiveScale(State<V> const& mean, Modes<V> const& modes) requires(!kSRHD && !kHelmholtz) {
+    static State<V> lowerBounds(Modes<V> const& modes) {
         State<V> lower;
         lower.setDensity(bernsteinMinimum(modes.getDensity()));
         lower.setEnergy(bernsteinMinimum(modes.getEnergy()));
         lower.setTau(bernsteinMinimum(modes.getTau()));
+        return lower;
+    }
+
+    static Type densityFraction() {
+        return kMovingPatch ? Type(0.1) : std::sqrt(std::numeric_limits<Type>::epsilon());
+    }
+
+    template <typename V>
+    static V positiveScale(State<V> const& mean, Modes<V> const& modes) requires(!kSRHD && !kHelmholtz) {
+        return hydroScale(mean, lowerBounds<V>(modes));
+    }
+
+    template <typename V>
+    static V hydroScale(State<V> const& mean, State<V> const& lower) {
         // A small positive density at a corner can give enormous m/rho even
         // with valid cell means. On 3D patches bound rho relative to its own
         // mean before sampling either the fixed or the rotating CFL speed.
         Type const margin = std::sqrt(std::numeric_limits<Type>::epsilon());
-        Type const densityFraction = kMovingPatch ? Type(0.1) : margin;
-        auto theta = findPositivityPreservingTheta(mean, lower, densityFraction);
+        auto theta = findPositivityPreservingTheta(mean, lower, densityFraction());
         // Retain the mean-only fallback for unresolved or negative densities.
         std::experimental::where(lower.getDensity() < margin * mean.getDensity(), theta) = kZero;
         return theta;
     }
 
-    void applySums(auto const& alpha) {
+    void restoreMoments(auto const &scratch, typename Moments::Projection const &projection)
+        requires(kConserveMoments)
+    {
+        forEachSimd<Type>(interior, [&]<typename V>(auto const &point) {
+            projection.template apply<V>(np1State_, scratch, interior.flatten(point));
+        });
+    }
+
+    void applySums(auto& alpha, Moments *budget = nullptr, bool collectWeights = true) {
         if constexpr (kModeVolume > 1) {
+            Moments removed;
             forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
                 size_t const i = interior.flatten(point);
                 Modes<V> modes;
@@ -1548,17 +1613,32 @@ private:
                 }
                 V theta(kOne);
                 if constexpr (requires { modes.getTau(); }) {
+                    auto const lower = lowerBounds<V>(modes);
+                    V thermalRoom(kOne);
                     if constexpr (useMomentLimiter) {
-                        theta = positiveScale(mean, modes);
+                        theta = hydroScale(mean, lower);
                     } else {
-                        State<V> lower;
-                        lower.setDensity(bernsteinMinimum(modes.getDensity()));
-                        lower.setEnergy(bernsteinMinimum(modes.getEnergy()));
-                        lower.setTau(bernsteinMinimum(modes.getTau()));
                         theta = findPositivityPreservingTheta(mean, lower);
                     }
-                    if constexpr (!std::is_void_v<PressureLimiter>) {
+                    if constexpr (!std::is_void_v<PressureLimiter> && kConserveMoments) {
+                        theta = PressureLimiter::limit(mean, modes, theta,
+                            budget && collectWeights ? &thermalRoom : nullptr);
+                    } else if constexpr (!std::is_void_v<PressureLimiter>) {
                         theta = PressureLimiter::limit(mean, modes, theta);
+                    }
+                    if constexpr (kConserveMoments) {
+                        if (budget) {
+                            removed.accumulateLoss([&](int f, int m) {
+                                return cell_simd::load<V>(np1State_[f][m], i) - theta * modes[f][m];
+                            });
+                            if (collectWeights) {
+                                auto const scaled = [&](int f) {
+                                    return mean[f] + theta * (lower[f] - mean[f]);
+                                };
+                                removed.capacity(alpha, i, mean, scaled(kDimensionCount),
+                                    scaled(kDimensionCount + 1), densityFraction(), thermalRoom);
+                            }
+                        }
                     }
                 }
                 for (int field = 0; field < kFieldCount; ++field) {
@@ -1567,6 +1647,11 @@ private:
                     }
                 }
             });
+            if constexpr (kConserveMoments) {
+                if (budget) {
+                    budget->add(removed, cellWidth_ * Moments::volume(cellWidth_));
+                }
+            }
             if constexpr (kMHD) {
                 if (ct_) {
                     ct_.limit(np1State_);

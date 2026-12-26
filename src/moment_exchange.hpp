@@ -63,14 +63,7 @@ template <std::size_t N>
 inline void finishExchange(std::array<double, N>& result, std::array<double, N> const& input,
     std::array<double, N> const& initial, std::array<double, N> const& state, double unit,
     double dt, bool rate) {
-    if constexpr (N == M2{}.size()) {
-        if (rate) {
-            for (std::size_t f = 0; f < N; ++f)
-                result[f] = (state[f] - initial[f]) * unit / dt;
-            return;
-        }
-    }
-    cell_simd::forEachPack<double, N>([&]<typename V>(std::size_t f) {
+    auto const finish = [&]<typename V>(std::size_t f) {
         using std::experimental::where;
         V const base = cell_simd::load<V>(&initial[f]);
         V value = cell_simd::load<V>(&state[f]);
@@ -82,15 +75,28 @@ inline void finishExchange(std::array<double, N>& result, std::array<double, N> 
             value *= unit;
             where(unchanged, value) = cell_simd::load<V>(&input[f]);
         }
-        if constexpr (N == M2{}.size() && std::experimental::is_simd_v<V>) {
-            // Typed stores let the compiler separate the rate and update
-            // loops across bands even when the mode is chosen at runtime.
-            for (std::size_t i = 0; i < V::size(); ++i)
-                result[f + i] = value[i];
-        } else {
-            cell_simd::store(&result[f], value);
+        return value;
+    };
+    if constexpr (N == M2{}.size()) {
+        if (rate) {
+            for (std::size_t f = 0; f < N; ++f)
+                result[f] = (state[f] - initial[f]) * unit / dt;
+            return;
         }
-    });
+        // Keep the update's broadcast at most four lanes wide. A typed
+        // assignment lets the compiler vectorize the rate loop across bands.
+        M2 updated;
+        cell_simd::forEachPack<double, 4>([&]<typename V>(std::size_t f) {
+            cell_simd::store(&updated[f], finish.template operator()<V>(f));
+            cell_simd::store(&updated[f + 4], finish.template operator()<V>(f + 4));
+        });
+        updated[8] = finish.template operator()<double>(8);
+        result = updated;
+    } else {
+        cell_simd::forEachPack<double, N>([&]<typename V>(std::size_t f) {
+            cell_simd::store(&result[f], finish.template operator()<V>(f));
+        });
+    }
 }
 
 inline double dot(Vector const& x, Vector const& y) {

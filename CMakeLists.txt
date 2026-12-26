@@ -106,6 +106,7 @@ set(astrotiger_header
    include/amr_frame.hpp
    include/cosmology.hpp
    include/amr_motion.hpp
+   include/amr_rotation.hpp
    include/amr_hydro.hpp
    include/amr_mhd.hpp
    include/amr_potential.hpp
@@ -129,6 +130,7 @@ set(astrotiger_header
    include/euler_state.hpp
    include/face.hpp
    include/hyper_subgrid.hpp
+   include/euler_moments.hpp
    include/indent.hpp
    include/matrix.hpp
    include/constrained_transport.hpp
@@ -870,6 +872,7 @@ if(BUILD_TESTING)
     tests/test_amr_radiation.cpp
     tests/test_amr_parallel.cpp
     tests/test_amr_hydro.cpp
+    tests/test_euler_moments.cpp
     tests/test_amr_io.cpp
     tests/test_amr_rotation.cpp
     tests/test_scale_factor.cpp

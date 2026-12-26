@@ -111,11 +111,14 @@ TEST(AmrRotation, PatchFaceAndVolumeSpeedsUseGlobalCoordinates) {
 
 TEST(AmrRotation, AderRotationWeightsBothSpatialFluxesAndTemporalModes) {
     amr::RotationProfile<3> profile;
-    profile.sample([](double c) { return 1 + 2 * c; });
+    for (int t = 0; t < 4; ++t) {
+        profile.factor[t] = 2 + getQuadraturePoint<double, 1, 3, Quadrature::gaussLobatto>(t)[0];
+    }
+    profile.project();
     // Multiplication by 2 + z followed by projection onto P0, P1, P2.
     std::array<Vec, 3> const expected{{{2, 1. / 3, 0}, {1, 2, 2. / 5}, {0, 2. / 3, 2}}};
     for (int i = 0; i < 3; ++i) {
-        expectVector(profile.product[i], expected[i]);
+        expectVector(std::to_array(profile.product[i]), expected[i]);
     }
     Box<3, int> const box({2, 2, 2});
     amr::PatchMotion const patch{{0, 0, 1}, {}};
