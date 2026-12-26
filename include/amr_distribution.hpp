@@ -13,6 +13,7 @@
 
 #include "amr_collectives.hpp"
 #include "amr_exchange.hpp"
+#include "amr_profile.hpp"
 
 namespace amr::distributed {
 
@@ -65,6 +66,7 @@ public:
         bool keepCoordinates = false)
       : rank_(rank()), owner_(std::move(owners)), ghosts_(layout.size()),
         exports_(sites()), imports_(sites()) {
+        profile::ownership(layout, owner_, rank_);
         // Each rank derives the same peer ordering from the exchange plan.
         // Deduplicate repeated edges and corner donors before assigning
         // compact slots. Cell coordinates never travel with stage messages.
