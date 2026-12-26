@@ -25,6 +25,28 @@ from the repository root using the same matched measurements.
 python3 benchmark/srhd_sod/mean_error.py benchmark/srhd_sod/solver_comparison
 ```
 
+## AMR versus uniform runtime at equal geometric mean L₁ error
+
+![AMR divided by uniform runtime at matched geometric mean error for both solvers](mean_runtime_ratio.png)
+
+For each of the four curves above, take the geometric mean of the three
+field errors at each resolution. Interpolate log median runtime against
+log mean error between successive resolutions. For each solver, divide
+the interpolated AMR time by the uniform time at the same mean error.
+The [earlier mesh comparison](../AMR.md#patch-amr-versus-uniform-grids)
+instead matches each field independently before averaging its ratios.
+
+AMR took less time throughout the overlap for both solvers. The HLL
+ratio rises from 0.459 to 0.910 over mean errors 0.004372–0.016979.
+The HLLC ratio rises from 0.462 to 0.859 over 0.004308–0.016625.
+At 0.005, AMR took about half the uniform time for both solvers. Small
+differences between the curves are within the observed timing variation.
+
+The same command above generates this graph and the
+[interpolated wall times and ratios](mean_runtime_ratio.csv). The CSV
+contains the endpoints, both interior knots and six tabulated targets
+per solver. Neither curve extends outside its measured overlap.
+
 ## Runtime at equal L₁ error
 
 ![HLLC divided by HLL median wall time at equal error](runtime_ratio.png)
