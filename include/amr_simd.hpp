@@ -89,7 +89,8 @@ inline void energyMaximum(Box<D, int> const &box, std::valarray<double> const &e
     static_assert(D == 2 || D == 3);
     auto const padded = box.pad(1);
     auto const stride = padded.strides();
-    forEach(box, [&](auto const &x) {
+    // Expose the contiguous inner loop to the compiler even on short rows.
+    forEachSimd<1>(box, [&]<int>(auto const &x) {
         auto const center = padded.flatten(x);
         double value = 0;
         for (int layer = 2 - D; layer <= D - 2; ++layer) {
