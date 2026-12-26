@@ -7,7 +7,7 @@
 namespace radiation {
 
 // Monotone thermal equation x + a x^4 = total. Newton starts at an upper bound.
-inline double thermalRoot(double const total, double const a) {
+inline double thermalRoot(auto const total, auto const a) {
     if (!(total > 0)) {
         throw std::domain_error("Nonpositive thermal energy in radiation exchange");
     }
@@ -31,7 +31,7 @@ inline double thermalRoot(double const total, double const a) {
     if (total < 0x1p-500 || total > 0x1p500 || a < 0x1p-500 || a > 0x1p500) {
         return solve(static_cast<long double>(total), static_cast<long double>(a));
     }
-    return solve(total, a);
+    return solve(static_cast<double>(total), static_cast<double>(a));
 }
 
 }    // namespace radiation

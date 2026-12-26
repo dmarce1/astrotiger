@@ -14,6 +14,7 @@
 #include "radiation_exchange.hpp"
 #include "radiation_state.hpp"
 #include "random.hpp"
+#include "thermal_root.hpp"
 
 using T = double;
 constexpr int kDimensions = 3;
@@ -67,7 +68,7 @@ struct ImplicitEqs {
             return 0;
         }
         T const temp = tempFactor * eps;
-        return emission * sqr(sqr(temp));
+        return emission * temp * temp * temp * temp;
     }
 
     // Bound the absorbing part of the flux mean in the gas frame. The
@@ -306,10 +307,6 @@ int solveImplicitRadiationStage(std::array<T, 4>& uR, std::array<T, 4>& uG, T co
     if (dt == 0 || (opacity.kappa == 0 && opacity.chi == 0)) {
         return 0;
     }
-    eqs.kappa = opacity.kappa * cdt;
-    eqs.chi = opacity.chi * cdt;
-    eqs.tempFactor = (gamma - 1) * mu * cons.amu / cons.kB * sqr(cons.c);
-    eqs.emission = cons.aR / radUnit;
     if (opacity.marshak) {
         // Fixed material, linear emission. There is no gas acceleration.
         if (beta2 != 0) {
@@ -319,6 +316,34 @@ int solveImplicitRadiationStage(std::array<T, 4>& uR, std::array<T, 4>& uG, T co
         uG[kDimensions] = thermal;
         return 0;
     }
+    if (opacity.kappa > 0 && eqs.er0 > eqs.eps0 && eqs.beta0 == Vector{} && eqs.f0 == Vector{}) {
+        // At rest with zero flux, solve for heat directly. A change smaller
+        // than one ulp of Er can still change the gas temperature by orders
+        // of magnitude. In stored units, eliminate Er to get
+        // x + w R B(x) = heat0 + w R Er0, with w = depth / (1 + depth).
+        long double const depth = static_cast<long double>(opacity.kappa) * cdt;
+        long double const weight = clight_rsla * (depth / (1 + depth));
+        long double const t = static_cast<long double>(gamma - 1) * mu * cons.amu / cons.kB / rho;
+        long double const a = weight * cons.aR * t * t * t * t;
+        T const heat = radiation::thermalRoot(thermal + weight * uR[kDimensions], a);
+        // For near-total absorption, use the positive radiation balance
+        // instead of subtracting two nearly equal energies.
+        T const transfer = (heat - thermal) / clight_rsla;
+        T const energy = transfer > 0.5 * uR[kDimensions] ?
+            uR[kDimensions] / (1 + depth) + a * heat * heat * heat * heat / clight_rsla :
+            uR[kDimensions] - transfer;
+        if (!(heat > 0 && energy > 0 && std::isfinite(heat) && std::isfinite(energy))) {
+            THROW("Unrepresentable implicit radiation solution");
+        }
+        uR[kDimensions] = energy;
+        uG[kDimensions] = heat;
+        thermal = heat;
+        return 1;
+    }
+    eqs.kappa = opacity.kappa * cdt;
+    eqs.chi = opacity.chi * cdt;
+    eqs.tempFactor = (gamma - 1) * mu * cons.amu / cons.kB * sqr(cons.c);
+    eqs.emission = cons.aR / radUnit;
     eqs.boundFluxMean(opacity.scattering * cdt);
     Trial y;
     int n = eqs.solve(y);

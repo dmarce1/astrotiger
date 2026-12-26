@@ -233,6 +233,9 @@ namespace {
                 }
             }
         }
+        if (run.output) {
+            csv.close();
+        }
         double const budget = (line ? 1. : 0.) + incoming * dx * dy;
         double const residual =
             std::abs((energy + outgoing + absorbed + underflow) * dx * dy - budget) / budget;
