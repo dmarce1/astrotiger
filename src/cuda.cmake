@@ -26,4 +26,10 @@ if(BUILD_TESTING)
   target_link_libraries(cuda_tests PRIVATE astro_cuda gravity amr_hydro amr_mhd
     GTest::gtest_main HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
   gtest_discover_tests(cuda_tests PROPERTIES ENVIRONMENT "APEX_DISABLE=1" RESOURCE_LOCK gpu)
+  if(ASTROTIGER_AMR_LAUNCHER)
+    add_test(NAME AmrDistributed.CudaHydro COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_cuda_patches.py $<TARGET_FILE:astrotiger>
+      --compare $<TARGET_FILE:compare_patch_fields> --launcher "${ASTROTIGER_AMR_LAUNCHER}")
+    set_tests_properties(AmrDistributed.CudaHydro PROPERTIES PROCESSORS 2 TIMEOUT 600 RESOURCE_LOCK gpu)
+  endif()
 endif()

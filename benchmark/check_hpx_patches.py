@@ -92,14 +92,14 @@ def cases():
         ]
 
 
-def traffic(output, localities, case):
+def traffic(output, localities, case, *, single_patch=False):
     line = re.search(r"^localities=.*", output, re.MULTILINE)
     counters = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", line[0] if line else "")}
     required = ["transfer_bytes", "transfer_buffers"]
     if case.startswith("mhd"):
         required.append("remote_cells")
-    elif "streaming_front" not in case:
-        # An x-only front can be partitioned transversely without any halo.
+    elif "streaming_front" not in case and not single_patch:
+        # A single patch or a transversely split x-only front has no remote halo.
         required.extend(["halo_bytes", "halo_buffers"])
     if case.startswith("gravity"):
         required.extend(["gravity_bytes", "gravity_buffers"])
@@ -130,7 +130,7 @@ def run(command, cwd):
     return result.stdout
 
 
-def check(args, case, options, root):
+def check(args, case, options, root, *, inspect_distributed=None, level_zero_patches=None):
     checkpoints = []
     radiation = case.startswith("rad_")
     reference = None
@@ -156,7 +156,9 @@ def check(args, case, options, root):
         output = run([*launcher, args.driver, f"--hpx:threads={threads}", "--hpx:use-process-mask",
                       f"--amr.parallel={str(parallel).lower()}", *distributed, *options], destination)
         if distributed:
-            counters = traffic(output, args.localities, case)
+            counters = traffic(output, args.localities, case, single_patch=level_zero_patches == 1)
+            if inspect_distributed is not None:
+                inspect_distributed(output, counters)
             if (args.require_direct and not case.startswith("mhd")
                     and "amr_transport direct_mpi=1" not in output):
                 raise RuntimeError(f"Expected direct MPI halos and reductions for {case}")
@@ -211,7 +213,10 @@ def check(args, case, options, root):
         patches, levels, datasets, size = result.strip().split(",")
         if case.startswith("gravity3_dm_") and int(datasets) != 8:
             raise RuntimeError(f"Missing particles in {name}")
-        if int(patches) < 2 or "+" not in levels:
+        if level_zero_patches is not None:
+            if levels != "0" or int(patches) != level_zero_patches:
+                raise RuntimeError(f"Expected {level_zero_patches} level-zero patches in {name}")
+        elif int(patches) < 2 or "+" not in levels:
             raise RuntimeError(f"Expected mixed levels in {name}, got {patches} patches at {levels}")
         yield name, patches, levels, datasets, size
 

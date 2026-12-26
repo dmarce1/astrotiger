@@ -11,6 +11,7 @@
 #include <array>
 #include <bit>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <span>
 #include <stdexcept>
@@ -22,6 +23,7 @@
 #include "cuda_mortar.hpp"
 #ifndef __CUDACC__
 #include "ader.hpp"
+#include "amr_distribution.hpp"
 #include "amr_exchange.hpp"
 #include "cuda_backend.hpp"
 #include "cuda_hydro_cache.hpp"
@@ -132,6 +134,13 @@ struct Device {
     virtual void sync(Modes<D, relativistic> const *all, Change<D> const *changes,
         int n, std::size_t bytes, int stage) = 0;
     virtual void saveBase() = 0;
+    virtual void configureExports(int const *indices, int n) = 0;
+    virtual void exportStates(Modes<D, relativistic> *states, int n) = 0;
+    virtual void importStates(Modes<D, relativistic> const *states) = 0;
+    virtual void importIncrement(Modes<D, relativistic> const *states, int offset,
+        int n, int stage) = 0;
+    virtual void correct(Modes<D, relativistic> *states, Predictor<D> const *imports,
+        bool rotating) = 0;
     virtual bool limited(Modes<D, relativistic> *states, Limiter kind, bool patch, bool collect,
         int ghostCount, int stage, bool advance,
         amr::RkRotation const *rotation, int levels) = 0;
@@ -139,7 +148,7 @@ struct Device {
     virtual void configureMortars(MortarBasis<D> const &basis, Mortar const *faces, int n,
         MortarRow const *rows, int nr) = 0;
     virtual void select(Window step) = 0;
-    virtual void saveBoundary(Modes<D, relativistic> const *base, int count) = 0;
+    virtual void saveBoundary(Modes<D, relativistic> const *base, int count, int capacity) = 0;
     virtual bool apply(Modes<D, relativistic>* states, amr::RkRotation const* rotation,
         int levels, int stage) = 0;
     virtual void predict(Modes<D, relativistic>* states, SpaceTime<D> const& basis,
@@ -278,8 +287,14 @@ class Batch {
     std::vector<int> offset_;
     bool complete_ = true;
     std::vector<amr::Cell> boundary_;
+    // Only partitioned batches have remote strips. The same ordering applies
+    // to states, ADER predictors and limiter ghosts on either side of MPI.
+    bool partitioned_ = false;
+    std::vector<amr::Cell> exports_, remoteHistory_;
+    std::vector<int> remotePatches_;
     struct Prefix {
         int cells = 0, faces = 0, boundary = 0, rows = 0, ghosts = 0;
+        int imports = 0, exports = 0, history = 0;
     };
     std::array<Prefix, 15> prefix_{};
     Window step_{};
@@ -299,6 +314,10 @@ class Batch {
         if (extended_)
             return;
         auto const bytes = limitedBytes<D, relativistic>(count_, !relativistic);
+        if (bytes <= (count_ + prefix_[0].imports) * sizeof(State)) {
+            extended_ = true;
+            return;
+        }
         auto next = std::make_unique_for_overwrite<State[]>((bytes + sizeof(State) - 1) / sizeof(State));
         if (mirror_)
             std::memcpy(next.get(), packed_.get(), std::size_t(step_.active) * sizeof(State));
@@ -313,16 +332,27 @@ public:
         Options::Grid::Omega omega, bool hllc, auto const& stepSize,
         double uniformSpacing = 0, TransverseShocks<D> const* shocks = nullptr,
         std::span<typename amr::ExchangePlanD<D>::Halo const> halos = {}, bool subcycle = false,
-        bool ader = false) {
-        std::size_t count = 0;
-        for (auto const& patch : layout) {
+        bool ader = false, amr::distributed::Partition<D> const *partition = nullptr)
+      : partitioned_(partition != nullptr) {
+        if (partition && ((!subcycle && start != -1) || halos.size() != layout.size()))
+            throw std::invalid_argument("A CUDA partition requires the entire local exchange plan");
+        if (std::size(interfaces) > std::numeric_limits<int>::max())
+            throw std::length_error("Too many CUDA hydro interfaces");
+        std::size_t count = 0, imported = 0;
+        for (std::size_t p = 0; p < layout.size(); ++p) {
+            auto const &patch = layout[p];
             if (subcycle && (patch.level < start || patch.level >= int(prefix_.size())))
                 throw std::invalid_argument("CUDA subcycling requires all occupied AMR levels");
             if (patch.level >= start) {
-                count += patch.box.volume();
+                if (partition && !partition->owns(p))
+                    imported += partition->ghostCount(p);
+                else
+                    count += patch.box.volume();
             }
         }
-        if (count > std::numeric_limits<int>::max() || !enabled(count)) {
+        // Distributed dispatch has already agreed on a common backend.
+        if (!count || count + imported > std::numeric_limits<int>::max() ||
+            (!partition && !enabled(count))) {
             return;
         }
         auto const& options = getOptions().hydro;
@@ -332,14 +362,15 @@ public:
         pressureSwitch_ = options.dualEnergy.pressureSwitch;
         Parameters const params{relativistic ? options.gamma : EulerStateHLLC<double, D>::kGamma,
             options.dualEnergy.pressureSwitch, {omega.x, omega.y, omega.z}, omega.rotating(), hllc};
-        std::vector<Cell<D>> cells(count);
+        std::vector<Cell<D>> cells(count + imported);
         offset_.resize(layout.size(), -1);
         // Fine levels occupy a contiguous prefix. The suffix stays on the
         // device while a fine step reads the waiting parent's predictor.
         std::array<int, 15> next{};
         auto const slot = [&](int l) { return subcycle ? l : 0; };
-        for (auto const &patch : layout) {
-            if (patch.level >= start)
+        for (std::size_t p = 0; p < layout.size(); ++p) {
+            auto const &patch = layout[p];
+            if (patch.level >= start && (!partition || partition->owns(p)))
                 prefix_[slot(patch.level)].cells += int(patch.box.volume());
         }
         for (int l = 13; l >= 0; --l) {
@@ -348,7 +379,7 @@ public:
         }
         for (std::size_t p = 0; p < layout.size(); ++p) {
             auto const& [level, box] = layout[p];
-            if (level < start) {
+            if (level < start || (partition && !partition->owns(p))) {
                 continue;
             }
             offset_[p] = next[slot(level)];
@@ -380,6 +411,41 @@ public:
             });
             next[slot(level)] += int(box.volume());
         }
+        if (partition) {
+            int end = int(count);
+            for (int l = subcycle ? 14 : 0; l >= 0; --l) {
+                for (int p = 0; p < int(layout.size()); ++p) {
+                    auto const &[level, box] = layout[p];
+                    int const n = partition->ghostCount(p);
+                    if (slot(level) != l || !n) continue;
+                    offset_[p] = end;
+                    remotePatches_.push_back(p);
+                    double const h = 1.0 / (width << level);
+                    for (int i = 0; i < n; ++i) {
+                        auto &cell = cells[end++];
+                        // A remote left cell may supply a positive face to
+                        // this rank. It never receives a volume or lift.
+                        for (int d = 0; d < D; ++d)
+                            cell.low[d] = cell.high[d] = -1;
+                        cell.rotationSlot = l;
+                        cell.h = h;
+                        if constexpr (D == 3) {
+                            if (omega.rotating()) {
+                                int j = partition->donorIndex({p, i});
+                                for (int d = D - 1; d >= 0; --d) {
+                                    int const x = box.lowerBound(d) + j % box.span(d);
+                                    j /= box.span(d);
+                                    cell.center[d] = (x + .5) * h - .5;
+                                }
+                            }
+                        }
+                    }
+                }
+                prefix_[l].imports = end - int(count);
+            }
+        }
+        // Mark unique cells in place before assigning the one-based slots.
+        constexpr int history = 1, publish = 2;
         for (auto const &face : interfaces) {
             if (offset_[face.left.patch] < 0 || offset_[face.right.patch] < 0)
                 continue;
@@ -395,8 +461,8 @@ public:
                 if (subcycle) {
                     // RK predicts each donor. ADER exports only the parent
                     // polynomials still needed by the host limiter.
-                    if (!ader || left < right) cells[l].mortar = -1;
-                    if (!ader || right < left) cells[r].mortar = -1;
+                    if (!ader || left < right) cells[l].mortar = history;
+                    if (!ader || right < left) cells[r].mortar = history;
                 }
             }
         }
@@ -427,7 +493,7 @@ public:
                                 // Restriction can also read fine siblings that
                                 // have no subface of their own.
                                 if (subcycle && !ader)
-                                    cells[source.cell[j]].mortar = -1;
+                                    cells[source.cell[j]].mortar = history;
                             }
                         }
                     }
@@ -446,26 +512,55 @@ public:
                 for (auto const &g : halos[p].corners) {
                     auto const [q, i] = g.donors[0];
                     if (offset_[q] >= 0 && layout[q].level < layout[p].level)
-                        cells[offset_[q] + i].mortar = -1;
+                        cells[offset_[q] + i].mortar = history;
                 }
             }
         }
-        if (subcycle) {
-            for (int l = 14; l >= 0; --l) {
+        std::vector<int> indices;
+        if (partition) {
+            // A cell can be requested by more than one peer. Reuse the
+            // topology as a temporary mark, without a per-cell host bitmap.
+            partition->forEachExport([&](amr::Cell c) {
+                cells[offset_[c.patch] + c.index].mortar |= publish;
+            });
+        }
+        if (subcycle || partition) {
+            for (int l = subcycle ? 14 : 0; l >= 0; --l) {
                 for (int p = 0; p < int(layout.size()); ++p) {
-                    if (layout[p].level != l || offset_[p] < 0) continue;
-                    for (int i = 0; i < layout[p].box.volume(); ++i) {
-                        auto &c = cells[offset_[p] + i];
-                        if (c.mortar) {
-                            boundary_.push_back({p, i});
-                            c.mortar = int(boundary_.size());
+                    if (slot(layout[p].level) != l || offset_[p] < 0) continue;
+                    bool const remote = partition && !partition->owns(p);
+                    int const n = remote ? partition->ghostCount(p) : int(layout[p].box.volume());
+                    for (int i = 0; i < n; ++i) {
+                        auto &mark = cells[offset_[p] + i].mortar;
+                        if (!mark) continue;
+                        if (remote) {
+                            if (!ader) remoteHistory_.push_back({p, i});
+                            mark = 0;
+                            continue;
                         }
+                        if (!ader && (mark & publish)) {
+                            exports_.push_back({p, i});
+                            indices.push_back(offset_[p] + i);
+                            if (!(mark & history)) {
+                                mark = 0;
+                                continue;
+                            }
+                        }
+                        boundary_.push_back({p, i});
+                        mark = int(boundary_.size());
                     }
                 }
                 prefix_[l].boundary = int(boundary_.size());
+                prefix_[l].history = int(remoteHistory_.size());
+                prefix_[l].exports = int(exports_.size());
+            }
+            for (int j = 0; j < int(remoteHistory_.size()); ++j) {
+                auto const [p, i] = remoteHistory_[j];
+                cells[offset_[p] + i].mortar = int(boundary_.size()) + j + 1;
             }
         }
-        device_ = Device<D, relativistic>::create(basis<D>(), cells.data(), int(count), params);
+        device_ = Device<D, relativistic>::create(basis<D>(), cells.data(), int(cells.size()), params);
+        if (!indices.empty()) device_->configureExports(indices.data(), int(indices.size()));
         if (!sources.empty())
             device_->configureGhosts(sources.data(), int(sources.size()));
         for (int l = 13; l >= 0; --l)
@@ -503,9 +598,10 @@ public:
                     rows.push_back({i, cells[i].low[0]});
             // An active fine cell can touch a waiting parent one level down.
             // No row below that level participates in the current tick.
+            prefix_[0].rows = int(rows.size());
             if (subcycle) {
-                for (int l = 0; l < int(prefix_.size()); ++l) {
-                    auto const end = prefix_[std::max(l - 1, 0)].cells;
+                for (int l = 1; l < int(prefix_.size()); ++l) {
+                    auto const end = prefix_[l - 1].cells;
                     prefix_[l].rows = int(std::lower_bound(rows.begin(), rows.end(), end,
                         [](MortarRow row, int cell) { return row.cell < cell; }) - rows.begin());
                 }
@@ -514,13 +610,19 @@ public:
                 rows.data(), int(rows.size()));
         }
         step_ = {int(count), int(count), prefix_[0].faces, -1, prefix_[0].rows};
-        packed_ = std::make_unique_for_overwrite<State[]>(count);
+        if (partition) {
+            boundaryCount_ = prefix_[0].boundary;
+            step_.owned = int(count_);
+            step_.imports = prefix_[0].imports;
+            device_->select(step_);
+        }
+        packed_ = std::make_unique_for_overwrite<State[]>(count + imported);
     }
 
     explicit operator bool() const { return bool(device_); }
 
     bool closedStencil() const {
-        return step_.start < 0 && complete_;
+        return !partitioned_ && step_.start < 0 && complete_;
     }
 
     void select(int start, int finish) {
@@ -528,9 +630,63 @@ public:
             throw std::out_of_range("Invalid CUDA AMR tick");
         auto const &active = prefix_[start];
         step_ = {active.cells, prefix_[finish].cells, active.faces, start, active.rows};
+        if (partitioned_) {
+            step_.owned = int(count_);
+            step_.imports = active.imports;
+        }
         boundaryCount_ = active.boundary;
         mirror_ = false;
         device_->select(step_);
+    }
+
+    std::size_t ownedCells() const { return count_; }
+    int importedCells() const { return prefix_[0].imports; }
+    bool waitingOnly() const { return !step_.active && step_.faces; }
+
+    // ExchangePlan already maps a remote patch to a compact donor strip.
+    // Only the active part is transferred. Waiting parent histories and
+    // predictors must survive until their second fine step.
+    void importStates(auto const &grids) {
+        if (!step_.imports) return;
+        for (int p : remotePatches_) {
+            if (offset_[p] >= step_.owned + step_.imports) break;
+            auto const &fields = grids[p].state();
+            for (std::size_t i = 0; i < fields[0][0].size(); ++i)
+                for (int f = 0; f < State::fields; ++f)
+                    for (int m = 0; m < Basis<D>::modes; ++m)
+                        packed_[offset_[p] + i].value[f][m] = fields[f][m][i];
+        }
+        device_->importStates(packed_.get() + count_);
+    }
+
+    void importHistory(auto const &grids, auto const &values, int stage) {
+        int const n = prefix_[step_.start].history;
+        if (!n) return;
+        auto *buffer = packed_.get() + count_;
+        for (int j = 0; j < n; ++j) {
+            auto const [p, i] = remoteHistory_[j];
+            auto const &fields = values(grids[p]);
+            for (int f = 0; f < State::fields; ++f)
+                for (int m = 0; m < Basis<D>::modes; ++m)
+                    buffer[j].value[f][m] = fields[f][m][i];
+        }
+        device_->importIncrement(buffer, int(boundary_.size()), n, stage);
+    }
+
+    // The next exchange must carry limited states, including any final
+    // positivity scaling. Leave all interior modes on the device.
+    void exportStates(auto &grids, auto const &state) {
+        int const n = prefix_[std::max(0, step_.start)].exports;
+        if (!n) return;
+        mirror_ = false;
+        device_->exportStates(packed_.get(), n);
+        for (int j = 0; j < n; ++j) {
+            auto const [p, i] = exports_[j];
+            auto &fields = state(grids[p]);
+            for (int f = 0; f < State::fields; ++f)
+                for (int m = 0; m < Basis<D>::modes; ++m)
+                    fields[f][m][i] = packed_[j].value[f][m];
+        }
     }
 
     // Capture the unlimited RK input before the host limiter changes it.
@@ -544,7 +700,8 @@ public:
                 for (int m = 0; m < Basis<D>::modes; ++m)
                     packed_[j].value[f][m] = fields[f][m][i];
         }
-        device_->saveBoundary(packed_.get(), boundaryCount_);
+        device_->saveBoundary(packed_.get(), boundaryCount_,
+            int(boundary_.size() + remoteHistory_.size()));
     }
 
     void setRate(Options::Grid::Omega omega) {
@@ -675,14 +832,17 @@ public:
         int const ghosts = prefix_[std::max(0, step_.start)].ghosts;
         if (advance) nextStage_ = -1;
         pack(grids, true, step_.start < 0 ? stage : -1);
+        if (partitioned_) importStates(grids);
         if (kind == Limiter::characteristic && advance)
             hadShocks_ = true;
         if (!device_->limited(stage < 0 ? packed_.get() : nullptr, kind, patch, collect,
                 ghosts, stage, advance, rotation.data(), int(rotation.size())))
             return false;
-        if (stage >= 0)
+        if (stage >= 0) {
+            if (partitioned_) exportStates(grids, state);
             return true;    // the derivative consumes the limited prefix directly
-        mirror_ = step_.start < 0;
+        }
+        mirror_ = step_.start < 0 && !partitioned_;
         unpack(grids, state);
         return true;
     }
@@ -696,6 +856,7 @@ public:
 
     void applyLimited(auto &grids, auto const &target, int stage,
         std::span<amr::RkRotation const> rotation) {
+        if (partitioned_) importStates(grids);
         if (!device_->apply(packed_.get(), rotation.data(), int(rotation.size()), stage)) {
             using Grid = std::remove_reference_t<decltype(grids[0])>;
             throw typename Grid::InvalidMean();
@@ -713,6 +874,7 @@ public:
             throw std::logic_error("Invalid CUDA SSPRK3 stage sequence");
         nextStage_ = -1;
         pack(grids, true, stage);
+        if (partitioned_) importStates(grids);
         if (!device_->apply(packed_.get(), rotation.data(), int(rotation.size()), stage))
             throw std::logic_error("Unexpected prediction in synchronized CUDA batch");
         mirror_ = true;
@@ -740,6 +902,7 @@ public:
     void derivative(auto& grids, auto const& stage, bool alreadyLimited = false,
         std::span<amr::RkRotation const> rotation = {}, int stageIndex = 0) {
         pack(grids, alreadyLimited);
+        if (partitioned_) importStates(grids);
         if (!device_->apply(packed_.get(), rotation.data(), int(rotation.size()), stageIndex)) {
             using Grid = std::remove_reference_t<decltype(grids[0])>;
             throw typename Grid::InvalidMean();
@@ -764,8 +927,8 @@ public:
             rotation.data(), int(rotation.size()), momentum.get());
         bool const limited = close && device_->limited(packed_.get(), Limiter::moments,
             endpoint == AderEndpoint::patch, true, prefix_[0].ghosts, -1, false, nullptr, 0);
-        mirror_ = step_.start < 0;
-        unpack(grids, update, true);
+        mirror_ = !partitioned_ && step_.start < 0;
+        if (!partitioned_) unpack(grids, update, true);
         // Stationary drift correction consumes only these D space-time
         // means. Only the subcycled limiter needs parent polynomials.
         if (momentum) {
@@ -789,6 +952,25 @@ public:
         }
         return limited;
     }
+
+    // ADER's local predictor precedes the peer exchange. The shared
+    // space-time flux and both lifts can run once all traces are present.
+    void correct(auto &grids, auto const &update, auto const &polynomial,
+        bool rotating) requires(!relativistic) {
+        auto remote = std::make_unique_for_overwrite<Predictor<D>[]>(step_.imports);
+        for (int p : remotePatches_) {
+            int const first = offset_[p] - step_.owned;
+            if (first >= step_.imports) break;
+            auto const &q = polynomial(grids[p]);
+            for (std::size_t i = 0; i < q[0][0].size(); ++i)
+                for (int f = 0; f < State::fields; ++f)
+                    for (int k = 0; k < SpaceTime<D>::modes; ++k)
+                        remote[first + i].value[f][k] = q[f][k][i];
+        }
+        device_->correct(packed_.get(), remote.get(), rotating);
+        unpack(grids, update, true);
+        mirror_ = step_.start < 0;
+    }
 };
 
 // Only use with an owner that invalidates its cache when topology, cell
@@ -798,11 +980,12 @@ template <int D, bool sr>
 Batch<D, sr> &resident(Cache<D, sr> &cache, auto const &layout, auto const &interfaces,
     int width, Options::Grid::Omega omega, bool hllc, double dt, double h = 0,
     TransverseShocks<D> const *shocks = nullptr,
-    std::span<typename amr::ExchangePlanD<D>::Halo const> halos = {}) {
+    std::span<typename amr::ExchangePlanD<D>::Halo const> halos = {},
+    bool ader = false, amr::distributed::Partition<D> const *partition = nullptr) {
     if (!cache.batch || !cache.batch->compatible()) {
         cache.batch.reset();
         cache.batch = std::make_shared<Batch<D, sr>>(layout, interfaces, -1, width,
-            omega, hllc, [dt](int) { return dt; }, h, shocks, halos);
+            omega, hllc, [dt](int) { return dt; }, h, shocks, halos, false, ader, partition);
     } else {
         cache.batch->setRate(omega);
         cache.batch->refresh(dt, shocks);

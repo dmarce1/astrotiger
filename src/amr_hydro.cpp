@@ -3,6 +3,7 @@
 #include <bit>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <exception>
 #include <limits>
 #include <numeric>
@@ -19,6 +20,7 @@
 #include "amr_simd.hpp"
 #include "amr_transfer.hpp"
 #ifdef ASTROTIGER_CUDA
+#include "amr_profile.hpp"
 #include "cuda_hydro.hpp"
 #endif
 #ifdef ASTROTIGER_HELMHOLTZ
@@ -926,7 +928,8 @@ void sampleRotation(std::span<Schedule> levels, cosmology::ScaleFactor const& sc
 
 template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::attempt(
-    double dt, int coarsest, int finest, cosmology::State startScale) {
+    double dt, int coarsest, int finest, cosmology::State startScale,
+    [[maybe_unused]] bool distributedGpu) {
     bool const local = finest > coarsest;
     bool const varying = varyingRotation();
     // The spatial fluxes already balance the first moments across mortars.
@@ -958,31 +961,44 @@ void HydroImpl<I, D, Model>::attempt(
     using Batch = astro_cuda::hydro::Batch<D, isSrhd>;
     std::optional<Batch> scratch;
     Batch *batch = nullptr;
-    // A device batch owns the whole local hierarchy. A partition has
-    // only boundary strips for remote patches. Pressure recovery supports
-    // SRHD only in two dimensions.
+    // Pressure recovery supports SRHD only in two dimensions.
     constexpr bool supportsBatch = !isHelmholtz && (!isSrhd || D == 2);
-    if constexpr (supportsBatch) {
-        constexpr bool hllc = !std::is_same_v<State, SRHDStateHLL<double, D>>;
-        if (!partition_ && (!kAder || !drift || Grid::kPredictorMeans)) {
+    auto const prepareBatch = [&] {
+        if constexpr (supportsBatch) {
+            constexpr bool hllc = !std::is_same_v<State, SRHDStateHLL<double, D>>;
+            auto const *owners = partition_ ? &*partition_ : nullptr;
             if (local) {
                 // A synchronized cache has a different packing order.
                 cudaBatch_.batch.reset();
-                auto &candidate = scratch.emplace(layout_, exchange_.interfaces, coarsest,
-                    width_, batchRate, hllc, stepSize, 0, nullptr, exchange_.halos, true, kAder);
+                auto &candidate = scratch.emplace(layout_, exchange_.interfaces, coarsest, width_,
+                    batchRate, hllc, stepSize, 0, nullptr, exchange_.halos, true, kAder, owners);
                 if (candidate) batch = &candidate;
             } else {
-                auto const count = cells();
-                if (count <= std::numeric_limits<int>::max() && astro_cuda::enabled(count))
-                    batch = &astro_cuda::hydro::resident<D, isSrhd>(cudaBatch_, layout_,
-                        exchange_.interfaces, width_, batchRate, hllc, dt, 0,
-                        nullptr, exchange_.halos);
+                if (!owners) {
+                    auto const count = cells();
+                    if (count > std::numeric_limits<int>::max() || !astro_cuda::enabled(count))
+                        return;
+                }
+                batch = &astro_cuda::hydro::resident<D, isSrhd>(cudaBatch_, layout_,
+                    exchange_.interfaces, width_, batchRate, hllc, dt, 0, nullptr,
+                    exchange_.halos, kAder, owners);
             }
         }
-    }
-    bool const combined = batch && !kAder && !local;
+    };
+    if (!partition_ && (!kAder || !drift || Grid::kPredictorMeans)) prepareBatch();
+    // Construct distributed storage in the first checked phase. An allocation
+    // failure must reach every rank before the next trace exchange.
+    auto const preparePartition = [&](int start, int finish) {
+        if (!distributedGpu || batch) return;
+        prepareBatch();
+        if (!batch || !*batch)
+            throw std::length_error("Distributed CUDA batch exceeds cell index range");
+        if (local) batch->select(start, finish);
+    };
+    int waitingTicks = 0;
+    bool const combined = (batch || distributedGpu) && !kAder && !local;
     bool const closed = batch && !local && batch->closedStencil();
-    if (!batch)
+    if (!batch && !distributedGpu)
 #endif
     {
         if (local && !kAder && corrections_.empty()) {
@@ -999,7 +1015,10 @@ void HydroImpl<I, D, Model>::attempt(
         int const start = firstLevel(tick);
         int const finish = firstLevel(tick + 1);
 #ifdef ASTROTIGER_CUDA
-        if (batch && local) batch->select(start, finish);
+        if (batch && local) {
+            batch->select(start, finish);
+            if (distributed::profile::enabled) waitingTicks += batch->waitingOnly();
+        }
 #endif
         using Schedule = std::conditional_t<kAder, RotationProfile<order>, RkRotation>;
         std::array<Schedule, 15> profiles;
@@ -1023,7 +1042,7 @@ void HydroImpl<I, D, Model>::attempt(
             if constexpr (hasTracer) {
                 if (endpointLimited) {
                     for (std::size_t p = 0; p < size(); ++p) {
-                        if (region(p).level >= finish) {
+                        if (owns(p) && region(p).level >= finish) {
                             grids_[p].collectLimited(limiterStorage(p, RK::stageCount() - 1),
                                 moments_[p], *batch, p, tick + 1 == lastFineSteps_);
                         }
@@ -1038,6 +1057,7 @@ void HydroImpl<I, D, Model>::attempt(
             };
             checkedPhase([&] {
 #ifdef ASTROTIGER_CUDA
+                preparePartition(start, finish);
                 if (batch) {
                     endpointLimited = batch->predict(grids_, target,
                         [](Grid &grid) -> auto & { return grid.spaceTime_; }, active, drift,
@@ -1067,7 +1087,13 @@ void HydroImpl<I, D, Model>::attempt(
             // corrector. Neither a coarse Riemann solve nor reflux is needed.
             checkedPhase([&] {
 #ifdef ASTROTIGER_CUDA
-                if (batch) return;    // Device lifts include the mixed faces.
+                if (batch) {
+                    if (distributedGpu)
+                        batch->correct(grids_, target, [](Grid &grid) -> auto & {
+                            return grid.spaceTime_;
+                        }, varying);
+                    return;
+                }
 #endif
                 faces_.forFaces(layout_, exchange_.interfaces, [&](Interface const &face, size_t) {
                     int const left = region(face.left.patch).level;
@@ -1083,7 +1109,7 @@ void HydroImpl<I, D, Model>::attempt(
                 });
             });
 #ifdef ASTROTIGER_CUDA
-            finishLimiter(batch);
+            if (!distributedGpu) finishLimiter(batch);
 #endif
         } else {
             if (local) {
@@ -1157,19 +1183,29 @@ void HydroImpl<I, D, Model>::attempt(
                 exchangeTraces(start, !local ? Trace::state : s == 0 ? Trace::rkStart :
                         s == 1 ? Trace::rkFirst : Trace::rkSecond);
 #ifdef ASTROTIGER_CUDA
-                if (batch && s == 0) {
-                    if (combined) batch->begin(grids_);
-                    else batch->saveBoundary(grids_);
-                }
+                bool limitedStage = false;
+                auto const increment = [&](Grid &grid) -> Fields & {
+                    return combined ? grid.np1State_ : grid.stageStates_[s];
+                };
 #endif
                 checkedPhase([&] {
 #ifdef ASTROTIGER_CUDA
                     if constexpr (supportsBatch) {
+                        preparePartition(start, finish);
+                        if (batch && s == 0) {
+                            if (combined) batch->begin(grids_);
+                            else batch->saveBoundary(grids_);
+                        }
+                        if (distributedGpu && local) {
+                            batch->importHistory(grids_, [&](Grid const &grid) -> Fields const & {
+                                return s ? grid.stageStates_[s - 1] : grid.nState_;
+                            }, s);
+                        }
                         if (batch && batch->limited(grids_, target, limiter, true, false,
                                 false, {}, s)) {
-                            batch->applyLimited(grids_, [&](Grid &grid) -> Fields & {
-                                return combined ? grid.np1State_ : grid.stageStates_[s];
-                            }, s, active);
+                            limitedStage = true;
+                            if (!distributedGpu)
+                                batch->applyLimited(grids_, increment, s, active);
                             return;
                         }
                     }
@@ -1178,6 +1214,13 @@ void HydroImpl<I, D, Model>::attempt(
 #ifdef ASTROTIGER_CUDA
                     if (batch) {
                         if constexpr (supportsBatch) {
+                            if (distributedGpu) {
+                                // Host fallback must also publish the final admissible trace.
+                                onOwners([&](size_t p) {
+                                    if (region(p).level >= start) grids_[p].enforceRealizability();
+                                });
+                                return;
+                            }
                             if (combined) {
                                 for (auto &grid : grids_)
                                     grid.enforceRealizability();
@@ -1207,7 +1250,19 @@ void HydroImpl<I, D, Model>::attempt(
                 exchangeTraces(start, Trace::state);
                 checkedPhase([&] {
 #ifdef ASTROTIGER_CUDA
-                    if (batch) return;    // Device lifts include the mixed faces.
+                    if (batch) {
+                        if constexpr (supportsBatch) {
+                            if (distributedGpu) {
+                                if (limitedStage)
+                                    batch->applyLimited(grids_, increment, s, active);
+                                else if (combined)
+                                    batch->advanceStage(grids_, target, s, active);
+                                else
+                                    batch->derivative(grids_, increment, true, active, s);
+                            }
+                        }
+                        return;
+                    }
 #endif
                     faces_.forFaces(layout_, exchange_.interfaces, [&](Interface const &face, size_t mixed) {
                         int const level =
@@ -1234,7 +1289,7 @@ void HydroImpl<I, D, Model>::attempt(
             });
 #ifdef ASTROTIGER_CUDA
             if constexpr (supportsBatch)
-                finishLimiter(batch);
+                if (!distributedGpu) finishLimiter(batch);
 #endif
         }
         // A still-open parent is halfway through its step at this endpoint.
@@ -1242,18 +1297,27 @@ void HydroImpl<I, D, Model>::attempt(
         exchangeTraces(finish, Trace::state);
         constexpr int scratch = RK::stageCount() - 1;
         bool const synchronized = hasTracer && tick + 1 == lastFineSteps_;
+        // A distributed limiter reads the new neighbor state, so it must
+        // follow the endpoint exchange and share the usual failure reduction.
+        auto const limitEndpoint = [&] {
+#ifdef ASTROTIGER_CUDA
+            if constexpr (supportsBatch)
+                if (distributedGpu) finishLimiter(batch);
+#endif
+            if (!endpointLimited) limit(scratch, endpoint, true, moments_, synchronized);
+        };
         // Finish the failure reduction before any site starts collecting
         // moment sums. A waiting parent still needs its predictor storage.
         if constexpr (hasTracer) {
             if (synchronized) {
                 if (!endpointLimited)
-                    checkedPhase([&] { limit(scratch, endpoint, true, moments_, true); });
+                    checkedPhase(limitEndpoint);
                 restoreMoments(scratch, moments_);
             }
         }
         checkedPhase([&] {
             if (!synchronized && !endpointLimited) {
-                limit(scratch, endpoint, true, moments_);
+                limitEndpoint();
             }
             onOwners([&](size_t p) {
                 if (region(p).level >= finish) {
@@ -1267,6 +1331,11 @@ void HydroImpl<I, D, Model>::attempt(
             });
         });
     }
+#ifdef ASTROTIGER_CUDA
+    if (distributedGpu && distributed::profile::enabled)
+        std::fprintf(stderr, "amr_cuda_hydro site=%zu owned=%zu imported=%d waiting_ticks=%d\n",
+            distributed::rank(), batch->ownedCells(), batch->importedCells(), waitingTicks);
+#endif
 }
 
 template <typename I, int D, template <typename, int> class Model>
@@ -1288,7 +1357,21 @@ double HydroImpl<I, D, Model>::advance(
     bool const varying = varyingRotation();
     auto const initial = omega_.rotating() ? solverOmega(start.a) : omega_;
     std::array<double, D> rates{};
+    bool distributedGpu = false;
+    bool declineGpu = false;
     checkedPhase([&] {
+#ifdef ASTROTIGER_CUDA
+        if constexpr (!isHelmholtz && (!isSrhd || D == 2)) {
+            if (partition_) {
+                std::size_t owned = 0;
+                for (size_t p = 0; p < size(); ++p)
+                    if (owns(p)) owned += region(p).box.volume();
+                distributedGpu = owned && astro_cuda::enabled(owned) &&
+                    (!kAder || omega_.rotating() || Grid::kPredictorMeans);
+                declineGpu = owned && !distributedGpu;
+            }
+        }
+#endif
         onOwners([&](size_t p) {
             auto &grid = grids_[p];
             grid.checkMeans();
@@ -1317,7 +1400,12 @@ double HydroImpl<I, D, Model>::advance(
     if (partition_) {
         std::array<double, 4> localRates{};
         std::copy(rates.begin(), rates.end(), localRates.begin());
+        // Both owners evaluate every shared flux. Avoid mixing CPU and
+        // GPU arithmetic on a cut by voting in the spare CFL component.
+        // Ranks without cells participate but do not veto the device.
+        localRates[3] = declineGpu;
         auto const all = distributed::maximum(localRates);
+        distributedGpu = distributedGpu && !all[3];
         std::copy_n(all.begin(), D, rates.begin());
     }
     double rate = (2 * order - 1) * std::accumulate(rates.begin(), rates.end(), 0.0);
@@ -1385,7 +1473,7 @@ double HydroImpl<I, D, Model>::advance(
                     }
                 });
             }
-            attempt(drift, coarsest, finest, start);
+            attempt(drift, coarsest, finest, start, distributedGpu);
             return dt;
         } catch (typename Grid::InvalidMean const&) {
             // Retry the complete hierarchy from the last synchronization.
