@@ -95,8 +95,10 @@ namespace {
         int step = 0, changes = 0;
         size_t fineSteps = 0, updates = 0;
         double time = 0;
+        int const species = getOptions().hydro.species;
         if (!run.restart.empty()) {
-            auto const saved = amr::readCheckpoint(mesh, run.restart, run.finalTime, metadata);
+            auto const saved =
+                amr::readCheckpoint(mesh, run.restart, run.finalTime, metadata, species);
             time = saved.time;
             step = saved.cycle;
         } else {
@@ -110,6 +112,8 @@ namespace {
             } else {
                 mesh.initialize(initSodShockTube<double, 3>);
             }
+            if (species)
+                mesh.initializeSpecies(species);
             while (changes < mesh.maxLevel() && mesh.adapt(options.threshold)) {
                 ++changes;
             }

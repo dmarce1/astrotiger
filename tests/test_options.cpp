@@ -27,6 +27,8 @@ TEST(Options, HpxRoundTrip) {
     sent.hydro.densityUnit = 1e4;
     sent.hydro.velocityUnit = 3e8;
     sent.hydro.gamma = 1.4;
+    EXPECT_EQ(sent.hydro.species, 0);
+    sent.hydro.species = 257;
     EXPECT_EQ(sent.hydro.srhdSolver, RiemannSolver::hllc);
     sent.hydro.srhdSolver = RiemannSolver::hll;
     EXPECT_EQ(sent.hydro.mhdSolver, RiemannSolver::hlld);
@@ -84,6 +86,7 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.hydro.densityUnit, sent.hydro.densityUnit);
     EXPECT_EQ(received.hydro.velocityUnit, sent.hydro.velocityUnit);
     EXPECT_EQ(received.hydro.gamma, sent.hydro.gamma);
+    EXPECT_EQ(received.hydro.species, sent.hydro.species);
     EXPECT_EQ(received.hydro.srhdSolver, sent.hydro.srhdSolver);
     EXPECT_EQ(received.hydro.mhdSolver, sent.hydro.mhdSolver);
     EXPECT_EQ(received.hydro.mhdCleaning, sent.hydro.mhdCleaning);
