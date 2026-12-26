@@ -63,6 +63,42 @@ TEST(TransportSimd, ExchangePreservesStationaryFieldsAndResolvesSmallChanges) {
     checkExchange<16>();
 }
 
+TEST(TransportSimd, M1ConvergenceUsesInclusiveFieldAndEnergyTolerances) {
+    using radiation::moment_detail::compareMoments;
+    using State = std::array<double, 4>;
+    constexpr double relative = 8 * std::numeric_limits<double>::epsilon();
+    for (std::size_t f = 0; f < State{}.size(); ++f) {
+        State const old{1., -.5, .25, -.125};
+        auto next = old;
+        next[f] *= 1 + relative;
+        auto const limit = compareMoments(next, old, true);
+        EXPECT_TRUE(limit.within) << f;
+        EXPECT_EQ(limit.maximum, relative * std::abs(old[f])) << f;
+        next[f] = std::nextafter(next[f], 2 * old[f]);
+        EXPECT_FALSE(compareMoments(next, old, true).within) << f;
+        EXPECT_TRUE(compareMoments(next, old, false).within) << f;
+
+        State current{}, trial{1.};
+        current[0] = 1.;
+        // For E itself the nearest representable difference is just below
+        // the limit. The other three fields can hit the limit exactly.
+        current[f] -= 2e-14;
+        auto const later = compareMoments(trial, current, false);
+        EXPECT_TRUE(later.within) << f;
+        EXPECT_EQ(later.maximum, trial[f] - current[f]) << f;
+        current[f] = std::nextafter(current[f], -1.);
+        EXPECT_FALSE(compareMoments(trial, current, false).within) << f;
+        current[f] = std::numeric_limits<double>::quiet_NaN();
+        EXPECT_FALSE(compareMoments(trial, current, false).within) << f;
+        EXPECT_FALSE(compareMoments(trial, current, true).within) << f;
+    }
+    State const zero{};
+    State tiny{};
+    tiny[3] = std::numeric_limits<double>::denorm_min();
+    EXPECT_TRUE(compareMoments(zero, zero, false).within);
+    EXPECT_FALSE(compareMoments(tiny, zero, false).within);
+}
+
 TEST(TransportSimd, M2StiffRatePreservesAllFieldsInPlace) {
     // The ratio unit / dt would overflow. Each individual rate is finite
     // when the normalized difference is converted before division.

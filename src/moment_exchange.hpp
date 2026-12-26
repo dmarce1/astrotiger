@@ -44,7 +44,7 @@ inline MomentChange compareMoments(std::array<double, N> const& next,
     std::array<double, N> const& current, bool first) {
     constexpr double relative = 8 * std::numeric_limits<double>::epsilon();
     MomentChange change;
-    cell_simd::forEachPack<double, N>([&]<typename V>(std::size_t f) {
+    auto const compare = [&]<typename V>(std::size_t f) {
         using std::abs;
         V const old = cell_simd::load<V>(&current[f]);
         V const diff = abs(cell_simd::load<V>(&next[f]) - old);
@@ -54,7 +54,15 @@ inline MomentChange compareMoments(std::array<double, N> const& next,
             change.maximum = std::max(change.maximum, hmax(diff));
         else
             change.maximum = std::max(change.maximum, diff);
-    });
+    };
+    // M1 only needs the convergence flag in the multigroup loop. Let the
+    // compiler combine independent bands instead of reducing a mask per band.
+    if constexpr (N == 4) {
+        for (std::size_t f = 0; f < N; ++f)
+            compare.template operator()<double>(f);
+    } else {
+        cell_simd::forEachPack<double, N>(compare);
+    }
     return change;
 }
 
