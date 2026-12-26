@@ -189,7 +189,7 @@ private:
     enum class TraceAction { potential, electric, verify };
     void synchronize(
         Potentials &values, TraceAction action, int level = -1, bool mixedOnly = false) const;
-    void projectMagnetic(int level = -1);
+    void projectMagnetic(int level = -1, bool finishStage = false);
     Sample sample(int level, Point x) const;
     Modes modes(Cell c) const;
     std::array<double, M> fieldModes(Cell c, int f, double s = 0) const;
