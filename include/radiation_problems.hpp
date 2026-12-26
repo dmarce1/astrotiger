@@ -85,6 +85,9 @@ inline Moments radiationFront(double x, double hot) {
 // Integrate the outgoing M1 intensity proportional to (1 - beta mu)^-4 over
 // mu > 0 and add an isotropic incoming hemisphere. Flux order is {Pxx, Fx}.
 inline Moments marshakFlux(Moments const& inside, int outward, double bath) {
+    if (inside.getEnergy() == 0 && inside.getFlux(0) == 0) {
+        return Moments({bath / 6, -outward * (bath / 4)});
+    }
     double const f = outward * inside.getFlux(0) / inside.getEnergy();
     double const beta = 3 * f / (2 + std::sqrt(4 - 3 * f * f));
     double const b = 1 + beta;

@@ -112,6 +112,28 @@ TEST(RadiationProblems, MarshakBoundaryIncludesOnlyIncomingBathAndOutgoingIntens
     }
 }
 
+TEST(RadiationProblems, MarshakVacuumReceivesOnlyTheIncidentBath) {
+    for (int side : {-1, 1}) {
+        auto const flux = problems::marshakFlux(Moments({0., 0.}), side, 4.);
+        EXPECT_DOUBLE_EQ(flux[0], 2. / 3);
+        EXPECT_DOUBLE_EQ(flux[1], -side);
+    }
+}
+
+TEST(RadiationProblems, StiffStationaryExchangePreservesSmallPositiveRemainders) {
+    Moments cold({0., 1e-24});
+    double material = 1.;
+    stationaryExchange(cold, material, {1., 1., 0.}, 1., 1e20);
+    EXPECT_DOUBLE_EQ(material, 2.0001e-20);
+    EXPECT_DOUBLE_EQ(cold.getEnergy(), 1.0001e-20);
+
+    Moments beam({1e200, 1e200});
+    material = 1e200;
+    stationaryExchange(beam, material, {1e200, 1e200, 0.}, 1e200, 1.);
+    EXPECT_DOUBLE_EQ(beam.getFlux(0), 1e-200);
+    EXPECT_EQ(beam.getEnergy(), material);
+}
+
 TEST(RadiationProblems, MarshakExchangeConservesEnergyAndDampsFlux) {
     Moments state({0.5, 1});
     double e = 0.25;

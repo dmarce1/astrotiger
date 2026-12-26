@@ -14,11 +14,14 @@ inline void stationaryExchange(auto& u, double& material, Opacities const opacit
     // and the remaining flux are representable.
     long double const dt = reducedCdt;
     long double const z = dt * opacity.kappa;
-    double const fraction = z / (1 + (1 + clight_rsla) * z);
-    double const transfer = fraction * (u.back() - material);
-    material += clight_rsla * transfer;
-    u.back() -= transfer;
-    double const damping = 1 / (1 + dt * opacity.chi);
+    // Both new energies contain the same weighted sum. Form them directly
+    // to retain the residual heat when almost all of it transfers to radiation.
+    long double const ratio = clight_rsla;
+    long double const common = z * (material + ratio * u.back());
+    long double const inverse = 1 / (1 + (1 + ratio) * z);
+    material = (material + common) * inverse;
+    u.back() = (u.back() + common) * inverse;
+    long double const damping = 1 / (1 + dt * opacity.chi);
     for (std::size_t i = 0; i + 1 < u.size(); ++i) {
         u[i] *= damping;
     }

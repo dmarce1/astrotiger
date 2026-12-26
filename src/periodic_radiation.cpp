@@ -176,6 +176,9 @@ Telegraph::Telegraph(int width, double time)
 }
 
 Sample Telegraph::operator()(int i, int j, int k) const {
+    if (i < 0 || i >= half_ || j < 0 || j >= half_ || k < 0 || k >= half_) {
+        throw std::out_of_range("Telegraph index outside the stored octant");
+    }
     auto const at = [&](int x, int y, int z) -> auto const& {
         return values_[x + half_ * (y + half_ * z)];
     };
@@ -714,6 +717,10 @@ namespace amr::distributed {
 
 template <class State, int D>
 Result evolveRadiation(Radiation<State, D>& mesh, RadiationInterval const& interval) {
+    if (!mesh.size() || interval.maxCycles <= 0 || !(interval.end > interval.time) ||
+        !std::isfinite(interval.time) || !std::isfinite(interval.end)) {
+        throw std::invalid_argument("Invalid adaptive radiation interval");
+    }
     auto const& options = getOptions();
     auto const stepping = options.amr.subcycle ? TimeStepping::subcycle : TimeStepping::synchronized;
     auto const check = [&](State& cell) {
@@ -734,10 +741,7 @@ Result evolveRadiation(Radiation<State, D>& mesh, RadiationInterval const& inter
     while (result.time < interval.end && result.cycles < interval.maxCycles) {
         double const dt = mesh.advance(interval.end - result.time, stepping,
             interval.gaussian ? problems::periodic::chi : 0., options.radiation.clightRsla,
-            interval.planar, check);
-        if (!(result.time + dt > result.time)) {
-            throw std::runtime_error("Adaptive radiation step stalled");
-        }
+            interval.planar, check, result.time);
         // Adding the rounded remainder can miss the exact end by one ulp.
         result.time = dt == interval.end - result.time ? interval.end : result.time + dt;
         ++result.cycles;
