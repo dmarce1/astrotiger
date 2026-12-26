@@ -1,6 +1,8 @@
 #include <array>
 #include <cmath>
 #include <complex>
+#include <limits>
+#include <stdexcept>
 
 #include <gtest/gtest.h>
 
@@ -52,6 +54,33 @@ TEST(LiteratureRadiation, Dispersion) {
             EXPECT_LT(std::abs(streaming - w.extinction * source), 1e-12);
         }
     }
+}
+
+TEST(LiteratureRadiation, CrossingBeamUnderflow) {
+    using namespace problems::plane;
+    auto const check = []<class State>() {
+        auto const ray = beam<State>(std::sqrt(.5), std::sqrt(.5));
+        constexpr double tiny = std::numeric_limits<double>::min();
+        for (double energy : {1.4166933025426111e-313, 1.7137145637609445e-310, tiny, 1.}) {
+            State a{};
+            add(a, energy, ray);
+            State const before = a;
+            double const lost = clearUnderflow(a);
+            EXPECT_EQ(a[0] + lost, energy);
+            if (energy < tiny) {
+                EXPECT_EQ(a, State{});
+                EXPECT_EQ(fluxes(a)[0], State{});
+            } else {
+                EXPECT_EQ(a, before);
+            }
+        }
+        State invalid{};
+        invalid[1] = 1;
+        EXPECT_THROW(clearUnderflow(invalid), std::runtime_error);
+    };
+    check.operator()<M1>();
+    check.operator()<radiation::M2>();
+    check.operator()<radiation::M3>();
 }
 
 TEST(LiteratureRadiation, CrossingAndScattering) {

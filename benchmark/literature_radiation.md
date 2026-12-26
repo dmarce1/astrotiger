@@ -93,6 +93,15 @@ absorption and streaming preserve the subspace spanned by the incident
 rays. Each step checks this relation before suppressing roundoff in
 dependent moments. M1 evolves its own angular state through the crossing.
 
+At 256 × 1024 the leading edge reaches subnormal energy densities.
+Rounding a component at these amplitudes can spoil normalized moment
+ratios even for an exact ray. For R3 only, if E is below the smallest
+positive normal double (about 2.23 × 10⁻³⁰⁸), the driver checks that all
+moments are at most that small in magnitude and resets the state to
+vacuum. The energy balance includes this loss as `underflow_energy` in
+domain-integrated units. Negative energies and invalid angular states
+still fail.
+
 **R4.** The [elliptical cloud](https://arxiv.org/pdf/1403.6126#page=14)
 has semiaxes 0.1 and 0.06 in a 1 × 0.6 box. Its fixed opacity is
 ρ² T⁻³⋅⁵ with T = 1/ρ. We use a passive absorbing screen with no thermal
