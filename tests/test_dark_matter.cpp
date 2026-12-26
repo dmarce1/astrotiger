@@ -1,0 +1,289 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <filesystem>
+#include <limits>
+#include <numbers>
+#include <numeric>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include <H5Cpp.h>
+#include <gtest/gtest.h>
+#include <unistd.h>
+
+#include "dark_matter.hpp"
+#include "dark_matter_io.hpp"
+
+namespace {
+
+using dark_matter::Evolution;
+using dark_matter::Particle;
+using dark_matter::Particles;
+using std::numbers::pi;
+
+TEST(DarkMatter, PeriodicCornersAndCellCentersAddMassToExistingGas) {
+    std::array bodies{Particle{{0, 0, 0}, {}, 3}, Particle{{0.75, 1.25, 0.25}, {}, 2}};
+    Particles particles(bodies, 2);
+    std::array<double, 64> density;
+    density.fill(1.);
+    particles.deposit(density, 4);
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 4; ++j) {
+            for (int k = 0; k < 4; ++k) {
+                bool const corner = i % 3 == 0 && j % 3 == 0 && k % 3 == 0;
+                double const extra = i == 1 && j == 2 && k == 0 ? 16 : 0;
+                EXPECT_EQ(density[(i * 4 + j) * 4 + k], 1 + 3 * corner + extra);
+            }
+        }
+    }
+    EXPECT_EQ(std::accumulate(density.begin(), density.end(), 0.) / 8, 8 + 5);
+    EXPECT_THROW(particles.deposit(density, 8), std::invalid_argument);
+}
+
+TEST(DarkMatter, InvalidSourcesAreRejected) {
+    std::array bodies{Particle{{0, 0, 0}, {}, 0}};
+    EXPECT_THROW(Particles(bodies, 1), std::invalid_argument);
+    bodies[0].mass = 1;
+    bodies[0].position[2] = 1;
+    EXPECT_THROW(Particles(bodies, 1), std::invalid_argument);
+    bodies[0].position[2] = 0;
+    bodies[0].momentum[0] = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_THROW(Particles(bodies, 1), std::invalid_argument);
+    bodies[0].momentum[0] = 0;
+    EXPECT_THROW(Evolution(bodies, 2, 1, 1), std::invalid_argument);
+    EXPECT_THROW(Evolution(bodies, 8, 1, 1, 3), std::invalid_argument);
+    EXPECT_THROW(Evolution({}, 4, 1, 1), std::invalid_argument);
+}
+
+TEST(DarkMatter, RejectsMissingOrMismatchedMeshBeforeGathering) {
+    std::array bodies{Particle{{0.9, 0.95, 0.96}, {}, 1.}};
+    Particles particles(bodies, 1);
+    gravity::Solver field(4, 1, {.boundary = gravity::Boundary::periodic});
+    EXPECT_THROW(particles.finishKick(field, 0.), std::logic_error);
+    EXPECT_THROW(particles.stepLimit(1.), std::logic_error);
+    std::array<double, 512> density{};
+    particles.deposit(density, 8);
+    EXPECT_THROW(particles.kickDrift(field, 0.1, 0.2), std::logic_error);
+    EXPECT_THROW(particles.potentialEnergy(field), std::logic_error);
+}
+
+TEST(DarkMatter, FractionallyShiftedFourierModeMatchesBothCloudTransfers) {
+    constexpr int n = 8;
+    constexpr double length = 3, h = length / n, constant = 0.5;
+    constexpr double fraction = 0.25;
+    std::vector<Particle> bodies;
+    for (int i = 0; i < n; ++i) {
+        double const x = (i + 0.5 + fraction) * h;
+        double const mass = h * h * h * (1 + 0.25 * std::sin(2 * pi * x / length));
+        for (int j = 0; j < n; ++j) {
+            for (int k = 0; k < n; ++k) {
+                bodies.push_back({{x, (j + 0.5) * h, (k + 0.5) * h}, {}, mass});
+            }
+        }
+    }
+    Particles particles(bodies, length);
+    gravity::Solver field(n, length,
+        {.boundary = gravity::Boundary::periodic,
+            .gravitationalConstant = constant,
+            .tolerance = 1.e-11});
+    auto density = field.scalarSource();
+    std::fill(density.begin(), density.end(), 0.);
+    particles.deposit(density, n);
+    field.solve(density);
+    particles.finishKick(field, 1.);
+    double const transfer = 1 - 2 * fraction * (1 - fraction) * (1 - std::cos(2 * pi / n));
+    double const amplitude = 2 * pi * constant * 0.25 * h / std::tan(pi / n);
+    for (auto const &body : bodies) {
+        double const exact = amplitude * transfer * std::cos(2 * pi * body.position[0] / length);
+        EXPECT_NEAR(body.momentum[0], exact, 3.e-10);
+        EXPECT_NEAR(body.momentum[1], 0, 3.e-10);
+        EXPECT_NEAR(body.momentum[2], 0, 3.e-10);
+    }
+}
+
+TEST(DarkMatter, SelfForceAndFreeStreamingThroughPeriodicSeams) {
+    for (int order : {2, 4}) {
+        std::array bodies{Particle{{0.997, 0.002, 0.19}, {0.5, -0.55, 0.1}, 1.e-3}};
+        auto const initial = bodies.front();
+        Evolution evolution(bodies, 8, 1, 1, order);
+        cosmology::ScaleFactor const model{.initial = 0.75, .rate = 0.5};
+        auto state = model.at(0);
+        constexpr double dt = 0.02;
+        ASSERT_EQ(evolution.advance(model, state, dt), dt);
+        EXPECT_NEAR(state.a, 0.76, 1.e-15);
+        for (int d = 0; d < 3; ++d) {
+            double const x = initial.position[d] + dt * initial.momentum[d] / (0.75 * 0.76);
+            EXPECT_NEAR(bodies[0].position[d], x - std::floor(x), 1.e-12);
+            EXPECT_NEAR(bodies[0].momentum[d], initial.momentum[d], 1.e-12);
+        }
+    }
+}
+
+TEST(DarkMatter, CrossingLimitAndWrappingInBothDirections) {
+    std::array bodies{Particle{{0.1, 0.5, 0.75}, {100, -100, 50}, 1}};
+    Particles particles(bodies, 1);
+    gravity::Solver field(8, 1, {.boundary = gravity::Boundary::periodic});
+    auto density = field.scalarSource();
+    std::fill(density.begin(), density.end(), 0.);
+    particles.deposit(density, 8);
+    field.solve(density);
+    particles.finishKick(field, 0);
+    EXPECT_LE(particles.stepLimit(1), 0.4 / (100 * 8));
+    particles.kickDrift(field, 0, 0.125);
+    EXPECT_NEAR(bodies[0].position[0], 0.6, 1.e-14);
+    EXPECT_EQ(bodies[0].position[1], 0.);
+    EXPECT_EQ(bodies[0].position[2], 0.);
+}
+
+TEST(DarkMatter, UnequalMassesAttractAndConserveMomentumAcrossTheBoundary) {
+    for (int order : {2, 4}) {
+        std::array bodies{
+            Particle{{0.1, 0.36, 0.52}, {}, 0.01}, Particle{{0.9, 0.36, 0.52}, {}, 0.02}};
+        auto const initial = bodies;
+        Evolution evolution(bodies, 16, 1, 1, order);
+        EXPECT_LT(evolution.potentialEnergy(), 0);
+        cosmology::State state{1, 0};
+        constexpr double dt = 1.e-3;
+        for (int i = 0; i < 8; ++i) {
+            ASSERT_EQ(evolution.advance({}, state, dt), dt);
+        }
+        EXPECT_LT(bodies[0].position[0], initial[0].position[0]);
+        EXPECT_GT(bodies[1].position[0], initial[1].position[0]);
+        for (int d = 0; d < 3; ++d) {
+            double total = 0;
+            for (auto &body : bodies) {
+                total += body.mass * body.momentum[d];
+                body.momentum[d] = -body.momentum[d];
+            }
+            EXPECT_NEAR(total, 0, 1.e-12);
+        }
+        for (int i = 0; i < 8; ++i) {
+            ASSERT_EQ(evolution.advance({}, state, dt), dt);
+        }
+        for (int i = 0; i < 2; ++i) {
+            for (int d = 0; d < 3; ++d) {
+                EXPECT_NEAR(bodies[i].position[d], initial[i].position[d], 1.e-13);
+                EXPECT_NEAR(bodies[i].momentum[d], 0, 1.e-13);
+            }
+        }
+    }
+}
+
+TEST(DarkMatter, ConstantScaleRescalesBothKicksAndDrift) {
+    std::array bodies{Particle{{0.25, 0.62, 0.98}, {0.2, -0.1, 0}, 0.001},
+        Particle{{0.48, 0.61, 0.99}, {}, 0.003}};
+    auto reference = bodies;
+    // At a=2, drift for dt/4 and kick for dt/2. The a=1 system
+    // therefore needs twice the gravitational constant over dt/4.
+    Evolution scaled(bodies, 8, 1, 1), unscaled(reference, 8, 1, 2);
+    cosmology::State first{2., 0.}, second{1., 0.};
+    ASSERT_EQ(scaled.advance({.initial = 2}, first, 0.04), 0.04);
+    ASSERT_EQ(unscaled.advance({}, second, 0.01), 0.01);
+    ASSERT_LT(reference[1].momentum[0], 0.);
+    EXPECT_EQ(bodies, reference);
+}
+
+TEST(DarkMatter, LeapfrogIsSecondOrderInAnExpandingUniverse) {
+    auto const evolve = [](int steps) {
+        std::array bodies{Particle{{0.3, 0.51, 0.64}, {0.02, 0, 0}, 0.001},
+            Particle{{0.54, 0.51, 0.64}, {}, 0.002}};
+        Evolution evolution(bodies, 8, 1, 0.1);
+        cosmology::ScaleFactor const scale{.initial = 0.8, .rate = 0.65};
+        auto state = scale.at(0);
+        double const dt = 0.12 / steps;
+        for (int i = 0; i < steps; ++i) {
+            EXPECT_EQ(evolution.advance(scale, state, dt), dt);
+        }
+        return bodies[0].position[0];
+    };
+    double const coarse = evolve(4), medium = evolve(8), fine = evolve(16);
+    EXPECT_NEAR((coarse - medium) / (medium - fine), 4., 0.1);
+}
+
+// Before the first caustic in an Einstein-de Sitter universe the
+// Zel'dovich solution is x = q + a D(q), p = a^2 adot D(q).
+double planeWaveError(int n) {
+    cosmology::ScaleFactor const scale{
+        .initial = 0.5, .hubbleConstant = 1., .omegaMatter = 1., .omegaLambda = 0.};
+    auto state = scale.at(0);
+    double const mass = 3. / (8 * pi * n * n * n);    // H0 = G = L = 1.
+    auto const displacement = [](double q) { return -0.04 * std::sin(2 * pi * q) / (2 * pi); };
+    std::vector<Particle> bodies;
+    bodies.reserve(n * n * n);
+    for (int i = 0; i < n; ++i) {
+        double const q = double(i) / n;
+        double const x = q + state.a * displacement(q);
+        double const p = state.a * state.a * state.adot * displacement(q);
+        for (int j = 0; j < n; ++j) {
+            for (int k = 0; k < n; ++k) {
+                bodies.push_back({{x, (j + 0.5) / n, (k + 0.5) / n}, {p, 0, 0}, mass});
+            }
+        }
+    }
+    Evolution evolution(bodies, n, 1, 1);
+    double const dt = (2. / 3.) * (1 - std::pow(state.a, 1.5)) / 16;
+    for (int i = 0; i < 16; ++i) {
+        EXPECT_EQ(evolution.advance(scale, state, dt), dt);
+    }
+    EXPECT_NEAR(state.a, 1., 1.e-11);
+    double sum = 0, norm = 0;
+    for (std::size_t i = 0; i < bodies.size(); ++i) {
+        double const q = double(i / (n * n)) / n;
+        double const exact = displacement(q);
+        double const error = std::remainder(bodies[i].position[0] - q - exact, 1.);
+        sum += error * error;
+        norm += exact * exact;
+    }
+    return std::sqrt(sum / norm);
+}
+
+TEST(DarkMatter, EinsteinDeSitterPlaneWaveGrowsAtTheContinuumRate) {
+    double const coarse = planeWaveError(8);
+    double const fine = planeWaveError(16);
+    EXPECT_LT(fine, 0.02);
+    EXPECT_LT(fine, 0.5 * coarse);
+}
+
+TEST(DarkMatter, FriedmannRestartRebuildsIdenticalForcesAndRejectsMismatches) {
+    auto const path = (std::filesystem::path(testing::TempDir()) /
+        ("astrotiger_dm_" + std::to_string(getpid()) + ".h5"))
+                          .string();
+    dark_matter::Parameters const config{8, 4, 2., 0.5, {.initial = 0.5, .hubbleConstant = 0.7}};
+    std::vector<Particle> bodies{
+        {{0.1, 0.8, 1.}, {0.1, 0.2, 0.3}, 0.02}, {{1.75, 0.55, 1.1}, {0, 0, -0.1}, 0.05}};
+    Evolution run(bodies, config.width, config.length, config.constant, config.order);
+    dark_matter::Snapshot step{1, 0., config.scale.at(0)};
+    step.time = run.advance(config.scale, step.expansion, 0.01);
+    dark_matter::writeCheckpoint(path, config, step, bodies);
+    std::vector<Particle> restored;
+    auto saved = dark_matter::readCheckpoint(path, config, 1, restored);
+    EXPECT_EQ(saved.cycle, step.cycle);
+    EXPECT_EQ(saved.time, step.time);
+    EXPECT_EQ(saved.expansion.a, step.expansion.a);
+    EXPECT_EQ(saved.expansion.adot, step.expansion.adot);
+    ASSERT_EQ(bodies, restored);
+    Evolution resumed(restored, config.width, config.length, config.constant, config.order);
+    EXPECT_EQ(run.advance(config.scale, step.expansion, 0.02),
+        resumed.advance(config.scale, saved.expansion, 0.02));
+    EXPECT_EQ(bodies, restored);
+    auto different = config;
+    different.scale.omegaMatter = 0.25;
+    EXPECT_THROW(dark_matter::readCheckpoint(path, different, 1, restored), std::runtime_error);
+    different = config;
+    different.order = 2;
+    EXPECT_THROW(dark_matter::readCheckpoint(path, different, 1, restored), std::runtime_error);
+    EXPECT_THROW(dark_matter::readCheckpoint(path, config, 0, restored), std::invalid_argument);
+    {
+        H5::H5File file(path, H5F_ACC_RDWR);
+        int const bad = 99;
+        file.openAttribute("astrotiger_dm_version").write(H5::PredType::NATIVE_INT, &bad);
+    }
+    EXPECT_THROW(dark_matter::readCheckpoint(path, config, 1, restored), std::runtime_error);
+    EXPECT_EQ(bodies, restored);
+    std::filesystem::remove(path);
+}
+
+}    // namespace

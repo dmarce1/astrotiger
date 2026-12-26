@@ -41,7 +41,8 @@ bool processOptions(int argc, char* argv[]) {
         ("run.problem", withDefault(opts.run.problem), "problem name (see --run.listProblems)")
         ("run.mode", po::value(&opts.run.mode),
             "hydro (newtonian, srhd), MMS (hydro, radiation, coupled) or "
-            "gravity (multipole, james, periodic, driven) or a benchmark variant (see benchmark/)")
+            "gravity (multipole, james, periodic, driven), dark matter (sphere, wave) or "
+            "a benchmark variant (see benchmark/)")
         ("run.finalTime", po::value(&opts.run.finalTime), "override the problem end time");
 
     auto& scale = opts.grid.scale;
@@ -56,7 +57,7 @@ bool processOptions(int argc, char* argv[]) {
         ("grid.omega.z", withDefault(opts.grid.omega.z), "3D AMR z angular velocity (rad per clock unit)")
         ("grid.omega.clock", po::value<std::string>()->default_value("physical"),
             "clock for constant angular velocity (physical or supercomoving)")
-        ("grid.scale.initial", withDefault(scale.initial), "3D AMR scale factor at code time zero")
+        ("grid.scale.initial", withDefault(scale.initial), "3D AMR or dark matter scale factor at code time zero")
         ("grid.scale.rate", withDefault(scale.rate), "linear da/dt for H0=0")
         ("grid.scale.hubbleConstant", withDefault(scale.hubbleConstant),
             "H0 in inverse code time (positive enables Friedmann evolution)")
@@ -126,11 +127,11 @@ bool processOptions(int argc, char* argv[]) {
     output.add_options()    //
         ("output.enabled", withDefault(opts.output.enabled), "write solution files and checkpoints")
         ("output.interval", po::value(&opts.output.interval),
-            "hydro/MHD steps between snapshots (Sod 1, others 0 for endpoints only)")
+            "hydro/MHD/particle steps between snapshots (Sod 1, others 0 for endpoints only)")
         ("checkpoint.restart", po::value(&opts.checkpoint.restart),
-            "resume hydro/MHD from an HDF5 file")
+            "resume hydro, MHD or dark matter from an HDF5 file")
         ("checkpoint.interval", withDefault(opts.checkpoint.interval),
-            "checkpoint hydro/MHD every N steps and at completion (0 disables checkpoints)");
+            "checkpoint hydro, MHD or particles every N steps and at completion (0 disables)");
 
     po::options_description settings;
     settings.add(run).add(grid).add(amr).add(physics).add(output);
@@ -293,6 +294,10 @@ bool processOptions(int argc, char* argv[]) {
     }
     if (values.count("grid.order") && opts.grid.order <= 0) {
         throw std::invalid_argument("--grid.order must be positive");
+    }
+    if ((opts.run.problem == "dark_matter" || opts.run.problem == "dark-matter") &&
+        opts.run.mode == "wave" && values["initial.particleCount"].defaulted()) {
+        opts.initial.particleCount = 32 * 32 * 32;
     }
     if ((opts.run.problem == "brio_wu" || opts.run.problem == "brio-wu") &&
         values["hydro.gamma"].defaulted()) {

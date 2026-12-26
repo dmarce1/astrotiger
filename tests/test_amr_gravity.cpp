@@ -7,12 +7,14 @@
 #include <stdexcept>
 #include <string>
 #include <valarray>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <unistd.h>
 
 #include "amr_gravity.hpp"
 #include "amr_io.hpp"
+#include "dark_matter.hpp"
 
 namespace {
 
@@ -174,6 +176,66 @@ TEST(AmrGravity, RetryDiscardsEveryRejectedImpulse) {
         checkRetry<amr::Hydro3D>(mode);
         checkRetry<amr::AderHydro3D>(mode);
     }
+}
+
+template <typename Mesh>
+void checkMixedGravity(TimeStepping stepping) {
+    Mesh mesh(4, 1);
+    split(mesh);
+    mesh.initialize([](auto x) { return stationary(x[0] < 0.5 ? 2. : 1.); });
+    constexpr double length = 3, volume = length * length * length;
+    std::vector<dark_matter::Particle> bodies{
+        {{0.73, 1.9, 0.12}, {}, 0.25}, {{1.8, 0.3, 1.5}, {}, 0.125}};
+    amr::PeriodicGravity gravity(mesh, length, 1., bodies);
+    ASSERT_EQ(gravity.width(), 8);
+    double const dt = 1.e-5;
+    auto const check = [&] {
+        auto const gas = mesh.totals();
+        EXPECT_NEAR(gas[3], 1.5, 1.e-12);
+        EXPECT_GT(std::abs(gas[0]), 1.e-9);
+        for (int d = 0; d < 3; ++d) {
+            double total = volume * gas[d];
+            for (auto const &body : bodies) {
+                total += body.mass * body.momentum[d];
+            }
+            EXPECT_NEAR(total, 0., 1.e-11);
+        }
+    };
+    ASSERT_EQ(gravity.advance(0., dt, stepping), dt);
+    EXPECT_NE(bodies[0].position[0], 0.73);
+    EXPECT_NE(bodies[1].position[0], 1.8);
+    check();
+    auto const before = bodies;
+    ASSERT_TRUE(gravity.adapt(10.));
+    ASSERT_EQ(gravity.width(), 4);
+    EXPECT_EQ(before, bodies);
+    ASSERT_EQ(gravity.advance(dt, 2 * dt, stepping), dt);
+    check();
+}
+
+TEST(AmrGravity, DarkMatterExchangesMomentumWithGasAcrossLevelsAndRemeshing) {
+    for (auto mode : {TimeStepping::synchronized, TimeStepping::subcycle}) {
+        checkMixedGravity<amr::Hydro3D>(mode);
+        checkMixedGravity<amr::AderHydro3D>(mode);
+    }
+}
+
+TEST(AmrGravity, RejectsParticlesInDistributedGravityBeforeExchange) {
+    amr::Hydro3D mesh(4, 1);
+    amr::distributed::Result traffic{};
+    std::array bodies{dark_matter::Particle{{0.5, 0.5, 0.5}, {}, 1.}};
+    EXPECT_THROW(amr::PeriodicGravity(mesh, 1., 1., &traffic, bodies), std::invalid_argument);
+}
+
+TEST(AmrGravity, FastDarkMatterLimitsTheAcceptedGasStep) {
+    amr::Hydro3D mesh(2, 0, amr::LayoutMode::patch, 2);
+    mesh.initialize([](auto) { return stationary(1.); });
+    std::array bodies{dark_matter::Particle{{0.99, 0.5, 0.5}, {100., 0, 0}, 1.e-5}};
+    amr::PeriodicGravity gravity(mesh, 1., 1., bodies);
+    ASSERT_EQ(gravity.width(), 4);
+    double const dt = gravity.advance(0., 0.1, TimeStepping::synchronized);
+    EXPECT_NEAR(dt, 0.001, 1.e-15);
+    EXPECT_NEAR(bodies[0].position[0], 0.09, 1.e-12);
 }
 
 TEST(AmrGravity, RejectsAnExpandingBackground) {

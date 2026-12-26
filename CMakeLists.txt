@@ -75,6 +75,7 @@ set(astrotiger_src
   src/amr_launch.cpp
   src/mhd_run.cpp
   src/gravity_run.cpp
+  src/dark_matter_run.cpp
   src/radiation_run.cpp
   src/ensman.cpp
   src/literature_hydro.cpp
@@ -209,8 +210,14 @@ target_compile_options(amr_mhd PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 target_link_options(amr_mhd INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
 
-add_library(amr_hydro STATIC src/amr_hydro.cpp src/cosmology.cpp)
-target_link_libraries(amr_hydro PUBLIC dg_transforms HPX::hpx grid_io amr_parallel)
+add_library(cosmology STATIC src/cosmology.cpp)
+target_include_directories(cosmology PUBLIC ${PROJECT_SOURCE_DIR}/include)
+target_compile_options(cosmology PRIVATE ${CXX_FLAGS}
+  $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+target_link_options(cosmology INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
+
+add_library(amr_hydro STATIC src/amr_hydro.cpp)
+target_link_libraries(amr_hydro PUBLIC dg_transforms HPX::hpx grid_io amr_parallel cosmology)
 target_compile_options(amr_hydro PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 target_link_options(amr_hydro INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
@@ -312,6 +319,12 @@ function(gravity_target target)
 endfunction()
 
 gravity_target(gravity)
+add_library(dark_matter STATIC src/dark_matter.cpp src/dark_matter_io.cpp)
+target_link_libraries(dark_matter PUBLIC gravity cosmology PRIVATE HDF5::HDF5)
+target_compile_options(dark_matter PRIVATE ${CXX_FLAGS}
+  $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+target_link_options(dark_matter INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
+
 if(ASTROTIGER_JAMES)
   function(nodal_star_target target source simd library)
     add_executable(${target} ${ARGN} ${source})
@@ -377,6 +390,7 @@ add_hpx_executable(
     amr_mhd
     dg_transforms
     gravity
+    dark_matter
     grid_io
     ${ASTROTIGER_STACKTRACE_LIBRARY}
   SOURCES
@@ -447,6 +461,21 @@ if(BUILD_TESTING)
   endif()
   problem_test(Default --run.finalTime=0.001)
   set_tests_properties(Problems.Default PROPERTIES PASS_REGULAR_EXPRESSION "problem=sod")
+  problem_test(DarkMatter --run.problem=dark_matter --grid.cellsPerAxis=8
+    --initial.totalMass=0.03 --initial.particleCount=177 --run.finalTime=0.01)
+  set_tests_properties(Problems.DarkMatter PROPERTIES PASS_REGULAR_EXPRESSION "particles=177 mass=0[.]03")
+  problem_test(DarkMatterWave --run.problem=dark-matter --run.mode=wave --grid.cellsPerAxis=8
+    --grid.order=4 --grid.scale.rate=1 --run.finalTime=0.005)
+  set_tests_properties(Problems.DarkMatterWave PROPERTIES PASS_REGULAR_EXPRESSION "scale_factor=1[.]005 particles=32768")
+  problem_test(DarkMatterEmpty --run.problem=dark_matter --initial.particleCount=0)
+  problem_test(DarkMatterBadWave --run.problem=dark_matter --run.mode=wave --initial.particleCount=7)
+  problem_test(DarkMatterDistributed --run.problem=dark_matter --amr.distributed=true)
+  problem_test(DarkMatterBadMass --run.problem=dark_matter --initial.totalMass=-1)
+  set_tests_properties(Problems.DarkMatterEmpty Problems.DarkMatterBadWave
+    Problems.DarkMatterDistributed Problems.DarkMatterBadMass PROPERTIES WILL_FAIL TRUE)
+  add_test(NAME Problems.DarkMatterRestart COMMAND ${CMAKE_COMMAND}
+    -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_dark_matter.cmake)
+  set_tests_properties(Problems.DarkMatterRestart PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   problem_test(Gravity --run.problem=gravity --grid.cellsPerAxis=16 --gravity.multipoleDegree=6
     --initial.totalMass=0.01 --grid.boxLength=2)
   problem_test(GravityPeriodic --run.problem=gravity --run.mode=periodic --grid.order=4
@@ -801,6 +830,12 @@ if(BUILD_TESTING)
   add_test(NAME Radiation.ThickDiffusion
     COMMAND radiation_diffusion --quick --hpx:use-process-mask)
   set_tests_properties(Radiation.ThickDiffusion PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  add_executable(dark_matter_tests tests/test_dark_matter.cpp)
+  target_link_libraries(dark_matter_tests PRIVATE dark_matter HDF5::HDF5 GTest::gtest_main)
+  target_compile_options(dark_matter_tests PRIVATE
+    $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+  gtest_discover_tests(dark_matter_tests)
+
   add_executable(gravity_tests tests/test_gravity.cpp tests/test_hermite.cpp
     tests/test_gravity_density.cpp tests/test_hermite_multipole.cpp tests/test_literature_gravity.cpp)
   target_link_libraries(gravity_tests PRIVATE gravity GTest::gtest_main)
@@ -892,7 +927,7 @@ if(BUILD_TESTING)
     src/random.cpp
     src/constants.cpp
   )
-  target_link_libraries(astrotiger_tests PRIVATE gravity amr_hydro HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
+  target_link_libraries(astrotiger_tests PRIVATE gravity dark_matter amr_hydro HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
   if(ASTROTIGER_BUILD_MMS)
     target_sources(astrotiger_tests PRIVATE tests/test_mms.cpp tests/test_imex.cpp)
     target_link_libraries(astrotiger_tests PRIVATE mms_problem mms_order_1)
