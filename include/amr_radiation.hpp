@@ -19,6 +19,7 @@
 #include "amr_partition.hpp"
 #include "m2_closure.hpp"
 #include "m3_closure.hpp"
+#include "m4_closure.hpp"
 #include "radiation_state.hpp"
 
 namespace amr {
@@ -27,7 +28,8 @@ template <class State, int D = 3>
 class Radiation {
     static constexpr bool m1 = std::is_same_v<State, RadiationState<double, D>>;
     static_assert((D == 1 && m1) || (D == 3 && (m1 ||
-        std::is_same_v<State, radiation::M2> || std::is_same_v<State, radiation::M3>)));
+        std::is_same_v<State, radiation::M2> || std::is_same_v<State, radiation::M3> ||
+        std::is_same_v<State, radiation::M4>)));
     static constexpr int energy = m1 ? D : 0;
     static constexpr int children = 1 << D;
     using Point = PointD<D>;
@@ -121,6 +123,8 @@ class Radiation {
             auto const physical = [axis](State const& u) {
                 if constexpr (std::is_same_v<State, radiation::M2>) {
                     return radiation::m2Flux(u, axis);
+                } else if constexpr (std::is_same_v<State, radiation::M4>) {
+                    return radiation::m4Flux(u, axis);
                 } else {
                     return radiation::m3Flux(u, axis);
                 }
@@ -156,6 +160,11 @@ class Radiation {
             double const isotropic = (1 - damping) * u[0] / 3;
             u[4] += isotropic;
             u[7] += isotropic;
+            if constexpr (std::is_same_v<State, radiation::M4>) {
+                u[16] += (1 - damping) * u[0] / 5;
+                u[19] += (1 - damping) * u[0] / 15;
+                u[23] += (1 - damping) * u[0] / 5;
+            }
         }
     }
 

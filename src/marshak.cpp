@@ -11,6 +11,7 @@
 
 #include "m2_closure.hpp"
 #include "m3_closure.hpp"
+#include "m4_closure.hpp"
 #include "opacities.hpp"
 #include "options.hpp"
 #include "problems.hpp"
@@ -19,13 +20,28 @@
 namespace problems {
 namespace {
 
-    // E, Fx/c, Pxx and, for M3, Qxxx.
+    // E, Fx/c, Pxx, Qxxx and Rxxxx through the chosen rank.
     template <std::size_t N>
     using Slab = std::array<double, N>;
 
     radiation::M3 tensor(Slab<4> const& u) {
         return {u[0], u[1], 0, 0, u[2], 0, 0, (u[0] - u[2]) / 2, 0, u[3], 0, 0,
             (u[1] - u[3]) / 2, 0, 0, 0};
+    }
+
+    radiation::M4 tensor(Slab<5> const& u) {
+        // Average the transverse factors over a ring of constant x cosine.
+        radiation::M4 v{u[0], u[1], 0, 0, u[2], 0, 0, (u[0] - u[2]) / 2, 0, u[3], 0, 0,
+            (u[1] - u[3]) / 2};
+        v[16] = u[4];
+        v[19] = (u[2] - u[4]) / 2;
+        v[23] = .75 * (v[7] - v[19]);
+        return v;
+    }
+
+    Slab<5> physicalFlux(Slab<5> const& u) {
+        auto const s = radiation::closeM4Slab(tensor(u));
+        return {u[1], u[2], u[3], u[4], s.s[0]};
     }
 
     Slab<3> physicalFlux(Slab<3> const& u) {
@@ -42,7 +58,11 @@ namespace {
     template <std::size_t N>
     Slab<N> boundaryFlux(Slab<N> const& u, int outward, double bath) {
         Slab<N> flux;
-        if constexpr (N == 4) {
+        if constexpr (N == 5) {
+            flux = radiation::outgoingM4Slab(u[0], u[1], u[2], u[3], u[4], outward);
+            flux[3] += bath / 10;
+            flux[4] -= outward * bath / 12;
+        } else if constexpr (N == 4) {
             flux = radiation::outgoingM3Slab(u[0], u[1], u[2], u[3], outward);
             flux[3] += bath / 10;
         } else {
@@ -62,7 +82,10 @@ namespace {
         double const ratio = getOptions().radiation.clightRsla;
         std::array<Slab<N>, width> rad;
         std::array<double, width> material;
-        rad.fill({cold, 0, cold / 3});
+        Slab<N> initial{cold, 0, cold / 3};
+        if constexpr (N == 5)
+            initial[4] = cold / 5;
+        rad.fill(initial);
         material.fill(cold);
         double injected = 0;
         int steps = 0;
@@ -91,13 +114,16 @@ namespace {
                 for (std::size_t f = 0; f < N; ++f) {
                     u[f] += dt / (ratio * dx) * (left[f] - face[f]);
                 }
-                // Isotropic emission changes only the pressure trace. Put E last
-                // so stationaryExchange damps H, P-E/3 and (for M3) Q.
+                // Put E last and damp departures from isotropic emission.
+                if constexpr (N == 5)
+                    u[4] -= u[0] / 5;
                 u[2] -= u[0] / 3;
                 std::swap(u[0], u.back());
                 stationaryExchange(u, material[i], kMarshakOpacities, dt / ratio, ratio);
                 std::swap(u[0], u.back());
                 u[2] += u[0] / 3;
+                if constexpr (N == 5)
+                    u[4] += u[0] / 5;
                 if (!(u[0] > 0 && u[1] * u[1] <= u[0] * u[2] && u[2] <= u[0] && material[i] > 0)) {
                     throw std::runtime_error("Invalid Marshak state");
                 }
@@ -110,13 +136,18 @@ namespace {
         if (run.output) {
             file.exceptions(std::ios::badbit | std::ios::failbit);
             file.open(std::string(run.name) + ".csv");
-            file << (N == 4 ? "x,E,F,Pxx,Qxxx,material\n" : "x,E,F,Pxx,material\n")
+            file << (N == 5 ? "x,E,F,Pxx,Qxxx,Rxxxx,material\n" :
+                         N == 4 ? "x,E,F,Pxx,Qxxx,material\n" : "x,E,F,Pxx,material\n")
                  << std::setprecision(17);
         }
         double total = 0;
         for (int i = 0; i < width; ++i) {
             auto const& u = rad[i];
-            if constexpr (N == 4) {
+            if constexpr (N == 5) {
+                if (!radiation::m4Realizable(tensor(u), true)) {
+                    throw std::runtime_error("Invalid M4 Marshak moments");
+                }
+            } else if constexpr (N == 4) {
                 if (!radiation::m3Realizable(tensor(u), true)) {
                     throw std::runtime_error("Invalid M3 Marshak moments");
                 }
@@ -150,6 +181,10 @@ void runMarshakM2(Run const& run) {
 
 void runMarshakM3(Run const& run) {
     marshak<4>(run);
+}
+
+void runMarshakM4(Run const& run) {
+    marshak<5>(run);
 }
 
 }    // namespace problems

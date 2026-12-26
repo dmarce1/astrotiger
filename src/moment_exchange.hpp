@@ -9,6 +9,7 @@
 #include <limits>
 
 #include "m3_closure.hpp"
+#include "m4_closure.hpp"
 #include "simd.hpp"
 #include "util.hpp"
 
@@ -157,6 +158,15 @@ inline auto closeForExchange(M3 const& u, bool const slab) {
     return Closure{thirdMoment(u), slab ? closeM3Slab(u) : closeM3(u)};
 }
 
+inline auto closeForExchange(M4 const& u, bool const slab) {
+    struct Closure {
+        ThirdMoment q;
+        FourthMoment r;
+        FifthMoment s;
+    };
+    return Closure{thirdMoment(u), fourthMoment(u), slab ? closeM4Slab(u) : closeM4(u)};
+}
+
 // Moments of 1/[gamma^4 (1 - n.beta)^3]. Polar integration gives
 // <nn> = I/3 + a STF(beta beta) and <mu^3> = |beta| (2a - 1).
 // With <n_i n_j n_j> = beta_i, the cubic coefficient is (5a - 4)/beta².
@@ -174,6 +184,17 @@ inline Anisotropy emissionAnisotropy(double const b2) {
     double const parallel = 2 + (sqr(1 - b2) * std::atanh(b) / b - 1) / b2;
     double const a = (3 * parallel - 1) / (2 * b2);
     return {a, (5 * a - 4) / b2};
+}
+
+// For the same emission weight, let A_l = <P_l(mu)>. Integration by
+// parts with (1-mu^2) P'_3(mu)/(1-|beta| mu)^2 gives
+// 7 A_3 = |beta| (2 A_4 + 5 A_2). Expand A_4/|beta|^4 near rest.
+inline double quarticAnisotropy(double b2, double a, double cubic) {
+    if (b2 < 0.01) {
+        return 8.0 / 21 + b2 * (16.0 / 77 + b2 * (120.0 / 1001 +
+            b2 * (32.0 / 429 + b2 * (120.0 / 2431))));
+    }
+    return (7 * cubic - 5 * a) / (2 * b2);
 }
 
 // Both the stage solve and continuous rate need the emission tensor
@@ -206,6 +227,30 @@ void angularTerms(auto const& closure, Vector const& b, double const b2, auto co
                 }
             }
         }
+    }
+    if constexpr (requires { closure.s; }) {
+        // c bbbb + d sum(bb I) + e sum(I I). Tracing twice gives the
+        // pressure and energy, fixing the coefficients d and e.
+        double const c = quarticAnisotropy(b2, a, cubic);
+        double const d = (a - b2 * c) / 7;
+        double const e = ((1 - b2 * a) / 3 - b2 * d) / 5;
+        auto const& s = closure.s;
+        auto const emit = [&](int i, int j, int k, int l, double emission) {
+            double const sb = s(i, j, k, l, 0) * b[0] + s(i, j, k, l, 1) * b[1] +
+                s(i, j, k, l, 2) * b[2];
+            apply(f++, emission, sb);
+        };
+        double const xx = b[0] * b[0], xy = b[0] * b[1], xz = b[0] * b[2];
+        double const yy = b[1] * b[1], yz = b[1] * b[2];
+        emit(0, 0, 0, 0, 3 * e + xx * (6 * d + c * xx));
+        emit(0, 0, 0, 1, xy * (3 * d + c * xx));
+        emit(0, 0, 0, 2, xz * (3 * d + c * xx));
+        emit(0, 0, 1, 1, e + d * (xx + yy) + c * xx * yy);
+        emit(0, 0, 1, 2, yz * (d + c * xx));
+        emit(0, 1, 1, 1, xy * (3 * d + c * yy));
+        emit(0, 1, 1, 2, xz * (d + c * yy));
+        emit(1, 1, 1, 1, 3 * e + yy * (6 * d + c * yy));
+        emit(1, 1, 1, 2, yz * (3 * d + c * yy));
     }
 }
 

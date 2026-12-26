@@ -67,6 +67,10 @@ set(ASTROTIGER_M3_LATITUDES 64 CACHE STRING "Even Gauss-Legendre order for gray 
 set_source_files_properties(src/m3_closure.cpp src/m3_slab.cpp tests/test_literature_radiation.cpp PROPERTIES
   COMPILE_DEFINITIONS ASTROTIGER_M3_LATITUDES=${ASTROTIGER_M3_LATITUDES})
 
+set(ASTROTIGER_M4_LATITUDES 64 CACHE STRING "Even Gauss-Legendre order for gray M4 (2N azimuths)")
+set_source_files_properties(src/m4_closure.cpp src/m4_slab.cpp PROPERTIES
+  COMPILE_DEFINITIONS "ASTROTIGER_M4_LATITUDES=${ASTROTIGER_M4_LATITUDES};ASTROTIGER_M3_LATITUDES=${ASTROTIGER_M3_LATITUDES}")
+
 set(astrotiger_src
   src/main.cpp
   src/problems.cpp
@@ -91,6 +95,8 @@ set(astrotiger_src
   src/m2_closure.cpp
   src/m3_closure.cpp
   src/m3_slab.cpp
+  src/m4_closure.cpp
+  src/m4_slab.cpp
   src/m2_transport.cpp
   src/multigroup.cpp
   src/planck.cpp
@@ -148,6 +154,12 @@ set(astrotiger_header
    include/m3_exchange.hpp
    include/m3_state.hpp
    include/m3_transport.hpp
+   include/m4_closure.hpp
+   include/m4_exchange.hpp
+   include/m4_state.hpp
+   include/m4_transport.hpp
+   src/gray_entropy.hpp
+   src/gray_m4.hpp
    src/gray_closure.hpp
    include/m2_closure.hpp
    include/m2_exchange.hpp
@@ -707,7 +719,19 @@ if(BUILD_TESTING)
   problem_test(ExchangeM3Order1 --run.problem=radiation_m3 --grid.order=1)
   problem_test(InvalidM3Order --run.problem=radiation_m3 --grid.order=5)
   set_tests_properties(Problems.InvalidM3Order PROPERTIES WILL_FAIL TRUE)
-  foreach(method m1 m2 m3)
+  problem_test(GaussianM4 --run.problem=gaussian_pulse_m4 --run.finalTime=0.01)
+  problem_test(GaussianM4Order4 --run.problem=gaussian_pulse_m4 --grid.order=4 --run.finalTime=0.001)
+  problem_test(ExchangeM4Order1 --run.problem=radiation_m4 --grid.order=1)
+  problem_test(InvalidM4Order --run.problem=radiation_m4 --grid.order=5)
+  set_tests_properties(Problems.InvalidM4Order PROPERTIES WILL_FAIL TRUE)
+  problem_test(MarshakM4 --run.problem=marshak_m4)
+  set_tests_properties(Problems.MarshakM4 PROPERTIES PASS_REGULAR_EXPRESSION
+    "material_left=3[.][0-9]+ material_right=1e-12")
+  problem_test(DiffusionM4 --run.problem=gaussian_diffusion_m4 --grid.cellsPerAxis=8 --radiation.clightRsla=2)
+  problem_test(StreamingM4 --run.problem=streaming_wave_m4)
+  problem_test(AmrFrontM4 --run.problem=streaming_front_m4 --grid.cellsPerAxis=8
+    --amr.levels=1 --amr.subcycle=true --run.finalTime=.15)
+  foreach(method m1 m2 m3 m4)
     problem_test(Exchange_${method} --run.problem=radiation_${method})
     problem_test(Exchange_${method}_rsla --run.problem=radiation_${method} --radiation.clightRsla=4)
   endforeach()
@@ -987,6 +1011,10 @@ if(BUILD_TESTING)
     tests/test_dg_m3.cpp
     tests/test_m3_closure.cpp
     tests/test_m3_exchange.cpp
+    tests/test_m4_closure.cpp
+    tests/test_m4_slab.cpp
+    tests/test_dg_m4.cpp
+    tests/test_m4_exchange.cpp
     tests/test_m2_exchange.cpp
     tests/test_multigroup.cpp
     tests/test_planck.cpp
@@ -996,6 +1024,8 @@ if(BUILD_TESTING)
     src/m2_closure.cpp
     src/m3_closure.cpp
     src/m3_slab.cpp
+    src/m4_closure.cpp
+    src/m4_slab.cpp
     src/m2_transport.cpp
     src/gaussian_pulse.cpp
     tests/test_subgrid.cpp
