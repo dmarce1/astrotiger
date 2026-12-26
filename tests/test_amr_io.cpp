@@ -6,6 +6,7 @@
 #include <limits>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -278,17 +279,44 @@ TEST_F(AmrIO, RotatingExpansionRestartsExactlyAndRequiresTheSameClock) {
     }
 }
 
+TEST_F(AmrIO, VersionDowngradeCannotDiscardFrameOrGravityMetadata) {
+    using Mesh = amr::Hydro3D;
+    using Omega = Options::Grid::Omega;
+    using Scale = cosmology::ScaleFactor;
+    constexpr auto mode = amr::LayoutMode::patch;
+    constexpr Scale scale{.initial = .75};
+    auto const reject = [&](Mesh& source, Mesh& destination, int version,
+                            std::optional<amr::GravityCheckpoint> gravity = {}) {
+        source.initialize(wave3D);
+        amr::writeCheckpoint(source, filename, 7, .125, gravity);
+        {
+            H5::H5File file(filename, H5F_ACC_RDWR);
+            file.openAttribute("astrotiger_amr_version").write(H5::PredType::NATIVE_INT, &version);
+        }
+        EXPECT_THROW(amr::readCheckpoint(destination, filename), std::runtime_error);
+    };
+    Mesh fixed(4, 0), expanding(4, 0, mode, 4, {}, scale);
+    Mesh rotating(4, 0, mode, 4, Omega{0, 0, 1}, scale);
+    reject(expanding, fixed, 2);
+    reject(rotating, expanding, 5);
+    reject(fixed, fixed, 2, amr::GravityCheckpoint{1., 1.});
+}
+
 TEST_F(AmrIO, VersionOneRestoresOnlyTwoDimensionalPatchLayouts) {
     amr::writeCheckpoint(mesh, filename, 7, 0.125);
     {
         H5::H5File file(filename, H5F_ACC_RDWR);
         int const version = 1;
         file.openAttribute("astrotiger_amr_version").write(H5::PredType::NATIVE_INT, &version);
+    }
+    amr::Hydro restored(16, 1);
+    EXPECT_THROW(amr::readCheckpoint(restored, filename), std::runtime_error);
+    {
+        H5::H5File file(filename, H5F_ACC_RDWR);
         file.removeAttr("dimensions");
         file.removeAttr("layout_mode");
         file.removeAttr("block_size");
     }
-    amr::Hydro restored(16, 1);
     EXPECT_EQ(amr::readCheckpoint(restored, filename).cycle, 7);
     checkFields(mesh, restored);
     amr::Hydro tree(16, 1, amr::LayoutMode::octree);
