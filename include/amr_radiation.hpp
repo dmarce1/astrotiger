@@ -43,6 +43,8 @@ class Radiation {
     std::optional<distributed::Partition<D>> partition_;
     bool sharedFaces_ = false;
     Layers current_, pending_;
+    // Only patches taking multiple steps need a third buffer.
+    Layers rollback_;
     size_t updates_ = 0;
     int fineSteps_ = 0;
 
@@ -102,6 +104,7 @@ class Radiation {
             values.resize(box.volume());
             forEach(box, [&](Point x) { values[box.flatten(x)] = initial(level, x); });
         });
+        rollback_.clear();
         plan_ = std::move(plan);
         faces_.clear();
         layout_ = std::move(next);
@@ -125,7 +128,8 @@ class Radiation {
             auto result = physical(a);
             auto const right = physical(b);
             for (size_t f = 0; f < result.size(); ++f) {
-                result[f] = 0.5 * ((result[f] + a[f]) + (right[f] - b[f]));
+                // For a streaming beam F can equal U near the range limit.
+                result[f] = (0.5 * result[f] + 0.5 * a[f]) + (0.5 * right[f] - 0.5 * b[f]);
             }
             return result;
         }
@@ -232,7 +236,8 @@ public:
         if (!levels_) {
             return false;
         }
-        if (!(threshold > 0 && std::isfinite(threshold) && energyScale >= 0)) {
+        if (!(threshold > 0 && std::isfinite(threshold) && energyScale >= 0 &&
+                std::isfinite(energyScale))) {
             throw std::invalid_argument("Invalid radiation refinement criterion");
         }
         // One marker per cell avoids appending six copies of each jump.
@@ -240,6 +245,9 @@ public:
         auto const mark = [&](Cell a, Cell b) {
             double const ua = current_[a.patch][a.index][energy];
             double const ub = current_[b.patch][b.index][energy];
+            if (ua == ub) {
+                return;    // Includes two adjacent vacuum cells.
+            }
             double const jump = std::abs(ub - ua) / (energyScale > 0 ? energyScale : std::max(ua, ub));
             if (jump >= 0.5 * threshold) {
                 unsigned char const action = jump >= threshold ? 2 : 1;
@@ -289,7 +297,8 @@ public:
     // dimensionality of each uniform driver, including the planar front.
     double advance(double remaining, TimeStepping method, double chi, double ratio, bool planar,
         auto const& check) {
-        if (layout_.empty() || !(remaining > 0 && chi >= 0 && ratio >= 1)) {
+        if (layout_.empty() || !(remaining > 0 && chi >= 0 && ratio >= 1 &&
+                std::isfinite(remaining) && std::isfinite(chi) && std::isfinite(ratio))) {
             throw std::invalid_argument("Invalid radiation hierarchy or time step");
         }
         int const axes = planar ? 1 : D;
@@ -304,10 +313,9 @@ public:
         double const cfl = D == 1 ? 0.4 : 0.8 / axes;
         double const dt = std::min(remaining, cfl * dx(base) * ratio);
         auto const step = [&](int l) { return (dt / ratio) / (local ? 1 << (l - lo) : 1); };
-        fineSteps_ = 1 << (hi - base);
-        updates_ = 0;
-        for (auto const& patch : layout_) {
-            updates_ += size_t(patch.box.volume()) * (local ? 1 << (patch.level - lo) : 1);
+        int const ticks = 1 << (hi - base);
+        if (local) {
+            rollback_.resize(size());
         }
         auto const first = [&](unsigned tick) {
             return local && tick ? hi - std::countr_zero(tick) : lo;
@@ -359,14 +367,40 @@ public:
                         }
                         check(u);
                     }
-                    current_[p].swap(pending_[p]);
                 }
             });
         };
-        for (int tick = 0; tick < fineSteps_; ++tick) {
-            int const start = first(tick);
-            checkedStep(start, [&] { update(start, first(tick + 1)); });
+        size_t updates = 0;
+        for (int tick = 0; tick < ticks; ++tick) {
+            int const start = first(tick), finish = first(tick + 1);
+            try {
+                checkedStep(start, [&] { update(start, finish); });
+            } catch (...) {
+                // Earlier fine ticks may already have committed. Restore
+                // only patches that completed at least one such tick.
+                for (size_t p = 0; tick && p < size(); ++p) {
+                    if (owns(p) && tick >= (1 << (hi - layout_[p].level))) {
+                        current_[p].swap(rollback_[p]);
+                    }
+                }
+                throw;
+            }
+            // Swap only after every participating patch has passed its check.
+            for (size_t p = 0; p < size(); ++p) {
+                auto const& [level, box] = layout_[p];
+                if (level >= finish) {
+                    updates += box.volume();
+                    if (owns(p)) {
+                        if (tick + 1 < ticks && tick + 1 == (1 << (hi - level))) {
+                            current_[p].swap(rollback_[p]);
+                        }
+                        current_[p].swap(pending_[p]);
+                    }
+                }
+            }
         }
+        fineSteps_ = ticks;
+        updates_ = updates;
         return dt;
     }
 };

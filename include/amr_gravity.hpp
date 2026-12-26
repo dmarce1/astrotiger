@@ -306,12 +306,17 @@ class PeriodicGravity {
         }
     }
 
+    Vector localAcceleration(size_t p, size_t i) const {
+        size_t const base = 3 * (offsets_[p] + i);
+        return {acceleration_[base], acceleration_[base + 1], acceleration_[base + 2]};
+    }
+
     // A constant velocity shift in each leaf is exact in the modal space.
     // Use mean-in-time momentum for the work, preserving internal energy
     // pointwise as well as leaving density and entropy tracer unchanged.
     void kick(size_t p, Fields &u, double dt) const {
         for (size_t i = 0; i < u[3][0].size(); ++i) {
-            Vector delta = acceleration(p, i);
+            Vector delta = localAcceleration(p, i);
             for (double &v : delta) {
                 v *= dt;
             }
@@ -389,8 +394,12 @@ public:
         return energy;
     }
     Vector acceleration(size_t p, size_t i) const {
-        size_t const base = 3 * (offsets_[p] + i);
-        return {acceleration_[base], acceleration_[base + 1], acceleration_[base + 2]};
+        // Offsets start at zero on each owner. A remote offset can alias
+        // a perfectly valid local cell even when it fits in the buffer.
+        if (p >= offsets_.size() || !mesh_.owns(p) || i >= size_t(mesh_.region(p).box.volume())) {
+            throw std::out_of_range("Expected a local AMR gravity cell");
+        }
+        return localAcceleration(p, i);
     }
 
     double advance(double time, double finalTime, TimeStepping stepping) {

@@ -207,6 +207,9 @@ public:
 
     LayoutIndex(std::vector<Region<D>> const& boxes, int finest)
       : finest_(finest) {
+        if (finest < 0 || finest >= std::numeric_limits<int>::digits) {
+            throw std::invalid_argument("Invalid finest AMR level");
+        }
         if (boxes.size() > kLeaf) {
             order_.resize(boxes.size());
             std::iota(order_.begin(), order_.end(), 0);
@@ -225,6 +228,9 @@ public:
                 }
             }
             return -1;
+        }
+        if (size_t(count) != order_.size()) {
+            throw std::invalid_argument("AMR patch count differs from the spatial index");
         }
         auto const visit = [&](auto const& self, size_t node, int first, int last) -> int {
             if (!overlaps(bounds_[node])) {
@@ -247,6 +253,19 @@ public:
 
     // Locate the lower corner of a requested volume in the active leaves.
     int locate(std::vector<PatchBox<D>> const& layout, int level, PointD<D> x) const {
+        if (level < 0 || level >= std::numeric_limits<int>::digits) {
+            throw std::invalid_argument("Invalid AMR lookup level");
+        }
+        // A finer query is legitimate during restriction. For coarser
+        // queries, reject coordinates that would wrap into the domain.
+        if (level < finest_) {
+            int const limit = std::numeric_limits<int>::max() >> (finest_ - level);
+            for (int i : x) {
+                if (i < 0 || i > limit) {
+                    throw std::out_of_range("AMR lookup outside representable domain");
+                }
+            }
+        }
         auto const key = convert(x, finest_ - level);
         int const patch = find(
             int(layout.size()), [&](auto const& box) { return box.contains(key); },
