@@ -32,10 +32,10 @@ else
     for sphere in heating cooling; do
         for model in 1 2 3; do
             for mesh in 40 80 160 320; do run_case standard "$mesh" "$model" "$sphere"; done
-            for mesh in 80 160 320 640 1280 2560 5120; do run_case fixed "$mesh" "$model" "$sphere"; done
+            for mesh in 80 160 320 640 1280 2560 5120 10240; do run_case fixed "$mesh" "$model" "$sphere"; done
             run_case half 160 "$model" "$sphere"
         done
-        for mesh in 80 160 320 640 1280 2560 5120; do run_case hll "$mesh" 1 "$sphere"; done
+        for mesh in 80 160 320 640 1280 2560 5120 10240; do run_case hll "$mesh" 1 "$sphere"; done
     done
     if [[ -n "${CACHE_DRIVER:-}" ]]; then
         out="$out/../checks"
