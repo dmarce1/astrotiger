@@ -20,9 +20,15 @@ using Vector = std::array<double, 3>;
 // groups in their original order, including the material heat balance.
 template <std::size_t N>
 inline void normalize(std::array<double, N>& initial, std::array<double, N> const& input, double unit) {
-    cell_simd::forEachPack<double, N>([&]<typename V>(std::size_t f) {
-        cell_simd::store(&initial[f], cell_simd::load<V>(&input[f]) / unit);
-    });
+    // Let the compiler choose the division width for the nine M2 fields.
+    if constexpr (N == M2{}.size()) {
+        for (std::size_t f = 0; f < N; ++f)
+            initial[f] = input[f] / unit;
+    } else {
+        cell_simd::forEachPack<double, N>([&]<typename V>(std::size_t f) {
+            cell_simd::store(&initial[f], cell_simd::load<V>(&input[f]) / unit);
+        });
+    }
 }
 
 struct MomentChange {
@@ -57,6 +63,13 @@ template <std::size_t N>
 inline void finishExchange(std::array<double, N>& result, std::array<double, N> const& input,
     std::array<double, N> const& initial, std::array<double, N> const& state, double unit,
     double dt, bool rate) {
+    if constexpr (N == M2{}.size()) {
+        if (rate) {
+            for (std::size_t f = 0; f < N; ++f)
+                result[f] = (state[f] - initial[f]) * unit / dt;
+            return;
+        }
+    }
     cell_simd::forEachPack<double, N>([&]<typename V>(std::size_t f) {
         using std::experimental::where;
         V const base = cell_simd::load<V>(&initial[f]);
