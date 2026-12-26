@@ -26,6 +26,7 @@
 #include "dg/dg_transforms.hpp"
 #include "euler_state.hpp"
 #include "face.hpp"
+#include "runge_kutta.hpp"
 #include "silo_output.hpp"
 #include "simd.hpp"
 #include "transverse_shocks.hpp"
@@ -797,7 +798,19 @@ public:
         if constexpr (kAder) {
             checkMeans();
         }
-        Type dt = std::min(beginStep(), finalTime - time);
+        Type dt = beginStep();
+        if constexpr (!useLimiter) {
+            // The SSP coefficient alone does not bound unlimited DG modes.
+            // Use the linear-advection safeguards in benchmark/hydro_comparison.md.
+            // Keep beginStep() unscaled for callers choosing their own CFL.
+            if constexpr (kAder && kModeCount == 3)
+                dt *= Type(0.8);
+            if constexpr (kAder && kModeCount == 4)
+                dt *= Type(0.65);
+            if constexpr (kModeCount == 4 && std::is_same_v<Integrator, Rk10Stage4<Type>>)
+                dt *= Type(0.45);
+        }
+        dt = std::min(dt, finalTime - time);
         Type savedTime = time;
         if constexpr (kSource) {
             savedTime = domain.time;
@@ -1463,7 +1476,7 @@ private:
                         if constexpr (useMomentLimiter) {
                             modes[field][mode] += change;
                         } else {
-                            modes[field][mode] *= change / Type(ModeTable::directionCount[mode]);
+                            modes[field][mode] = change;
                         }
                     }
                 }
@@ -1499,7 +1512,6 @@ private:
     template <typename V>
     void limitDirection(Subgrid& alpha, Subgrid const& padded, int dim, size_t i, size_t center,
         size_t stride) const {
-        using std::max;
         using std::experimental::where;
         auto const system = [&] {
             if constexpr (kComponentBasis) {
@@ -1529,13 +1541,17 @@ private:
             }
             auto const limited = system.char2con(waves);
             for (int field = 0; field < kFieldCount; ++field) {
-                auto denominator = original[field];
-                auto const zero = denominator == kZero;
-                where(zero, denominator) = kOne;
-                V ratio = max(V(kZero), limited[field] / denominator);
-                where(zero, ratio) = kZero;
+                // Average the retained coefficients directly. Dividing by a
+                // nearly cancelled original slope can overflow the ratio.
+                V candidate = limited[field];
+                if constexpr (!kComponentBasis) {
+                    auto const sameSign = (original[field] > kZero && candidate > kZero) ||
+                        (original[field] < kZero && candidate < kZero);
+                    where(!sameSign, candidate) = kZero;
+                }
                 auto& sums = alpha[field][high];
-                cell_simd::store(sums, i, cell_simd::load<V>(sums, i) + ratio);
+                candidate /= Type(ModeTable::directionCount[high]);
+                cell_simd::store(sums, i, cell_simd::load<V>(sums, i) + candidate);
             }
         }
     }
