@@ -1,4 +1,72 @@
-# Sedov with four- and eight-neighbor density bounds
+# Density limiting in the 2D Helmholtz Sedov test
+
+## One eight-neighbor factor for density, momentum and energy
+
+Both fluxes reached $t=0.1$ without retries. Applying the density factor to
+both momenta and total energy as well reduced failed EOS checks and raised
+the density near $r=0.15$. The shock peak fell and the solution lost
+reflection symmetry. This is a benchmark experiment only.
+
+| Flux | Fields scaled | Steps | EOS resets | Resets near 0.15 | Density near 0.15 | Peak annular density |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| HLL | Density | 713 | 17,336 | 744 | 0.032195 | 3.14053 |
+| HLL | All | 716 | 13,455 | 573 | 0.036763 | 2.91665 |
+| HLLC | Density | 840 | 17,764 | 824 | 0.034580 | 3.11252 |
+| HLLC | All | 866 | 13,135 | 560 | 0.041139 | 2.87585 |
+
+![Density in the shell and interior and change from the original runs](results/common.png)
+
+The shaded annulus contains 60 cell centers with $9/64 \le r < 10/64$.
+Its mean density rose 14.2% with HLL and 19.0% with HLLC relative to
+density-only scaling. Compared with the original runs without the added
+bound, the deficit narrowed from 23.7% to 12.9% and from 21.2% to 6.3%,
+respectively. For HLLC the largest remaining interior deficit is one bin
+farther out, 13.9% near $r=0.165$.
+
+The shock peak remained in the same bin ($18/64 \le r < 19/64$), falling
+7.1% and 7.6% relative to density-only scaling. In the bin at $r=0.321$,
+density rose 9.5% and 13.6%. The peak is broader. The mean absolute
+difference from the original density across the grid increased from
+0.01346 to 0.03214 for HLL and from 0.01258 to 0.03721 for HLLC.
+
+### Symmetry check
+
+Radial averages hide a loss of symmetry near the shock. In the two
+density-only eight-neighbor runs, swapping $x$ and $y$ changed density
+by at most $1.2\times10^{-14}$. With a shared factor the largest absolute
+differences were 0.1803 for HLL and 0.3065 for HLLC. The table gives the
+cell pair with the largest difference for each flux, using zero-based
+indices. The grid-wide mean absolute differences were 0.00356 and 0.00384.
+
+| Flux | (i, j) | Radius | Density at (i, j) | Density at (j, i) |
+| --- | --- | ---: | ---: | ---: |
+| HLL | (32, 49) | 0.27355 | 2.51263 | 2.69291 |
+| HLLC | (13, 32) | 0.28917 | 2.93304 | 2.62650 |
+
+The annulus $16/64 \le r < 22/64$ accounts for 77% and 91% of the sums
+of absolute differences under this interchange. These results locate
+the asymmetry at the final time. They do not establish how it began.
+
+### Time steps and positivity
+
+Sharing the factor added 3 steps for HLL (+0.42%) and 26 steps for HLLC
+(+3.10%). HLLC fell back to HLL at 2,222 of 85,131,264 face points
+(0.00261%), down from 0.00848% with density-only scaling.
+
+An EOS reset discards the higher modes of all four fields if any
+quadrature point fails pressure recovery. These resets fell by 22.4%
+for HLL and 26.1% for HLLC. Per 1,000 cell checks the rates fell from
+1.483 to 1.146 and from 1.290 to 0.925. Within the shaded annulus,
+reset counts fell by 23.0% and 32.0%.
+
+There is a separate way to flatten the solution. Before the EOS check,
+the shared factor was exactly zero at 38,982 HLL and 55,871 HLLC cell
+visits. This sets all higher modes to zero even when pressure recovery
+would succeed. In the density-only runs a zero factor affected density
+alone at 53,841 and 58,322 visits. Some modes may already have been zero.
+Fewer EOS resets therefore need not imply less dissipation.
+
+## Four versus eight neighbors with density-only scaling
 
 Adding the four diagonals cost **21 steps for HLL** (+3.03%) and
 **5 for HLLC** (+0.60%) relative to the four-neighbor bound. Relative
@@ -18,7 +86,7 @@ compared with 20.7% more with four and 16.2% more originally.
 
 ![Shell density, relative profile changes and cumulative step savings](results/density.png)
 
-## Density profiles
+### Density profiles
 
 All six profiles peak in the same radial bin, 0.28125 ≤ r < 0.296875.
 Compared with four neighbors, eight raised the annular peak by 1.82% for
@@ -35,7 +103,7 @@ the mean absolute departure from each solver's original density dropped
 from 0.02505 to 0.01346 for HLL and from 0.02870 to 0.01258 for HLLC.
 Agreement with an earlier run alone cannot establish accuracy.
 
-## Limiting and time steps
+### Limiting and time steps
 
 The wider stencil reduced the fraction of cell visits with density
 rescaling from 5.86% to 2.78% for HLL and from 6.75% to 3.13% for HLLC.
@@ -57,8 +125,9 @@ stayed within 9e-16 of their initial totals in relative terms.
 This isolated experiment uses AstroTiger `09669ab` and Helmholtz
 `c5ada4f`. It retains the [original Sedov setup](../README.md#sedov),
 including the periodic 64 × 64 grid, total-degree P2 DG, SSPRK(3,3),
-componentwise minmod and the same adaptive CFL rule. Only the density
-polynomial gets an additional bound. Production runs are unchanged.
+componentwise minmod and the same adaptive CFL rule. Density alone determines
+the extra limiting factor. Production runs are unchanged. This 2D
+Helmholtz trial is independent of the 3D adaptive Euler limiter.
 
 The [limiter](density_limiter.hpp) extends the Barth–Jespersen construction
 reviewed in [Kuzmin, pp. 6–7](https://www.mathematik.tu-dortmund.de/papers/Kuzmin2009.pdf#page=6)
@@ -84,6 +153,19 @@ factor, giving $m+\theta(\rho_q-m)$ at every quadrature point. This
 preserves the mean, handles diagonal slopes together and can flatten
 a smooth local extremum. It constrains the sampled points only.
 
+In the common-factor trial, apply exactly the same $\theta$ to all
+five higher modes of each conserved component. At every Lobatto point,
+
+$$
+U'_q=\bar U+\theta(U_q-\bar U),\qquad U=(m_x,m_y,\rho,E).
+$$
+
+Recompute all four nodal fields before EOS recovery. Each component
+keeps its own mean. [Schaal et al., p. 7](https://ifm.mathematik.uni-wuerzburg.de/~klingen/ewExternalFiles/Schaal_et_al_2015.pdf#page=7)
+also scale the entire conserved state in their pressure limiter. Here
+the density stencil alone sets the common factor. This gives no guarantee
+of pressure recovery for the tabulated EOS.
+
 [The patch](density.patch) applies the bound after minmod, before EOS
 recovery at each RK stage and at the end of a step. Changing density at
 fixed momentum and total energy can affect internal energy. The existing
@@ -97,22 +179,26 @@ listed in the parent benchmark, Python, NumPy and Matplotlib. Pass CMake
 arguments as needed, for example
 `-DFETCHCONTENT_SOURCE_DIR_HELMHOLTZ=/path/to/checkout` for an offline
 checkout of the pinned Helmholtz revision. The script builds in a new
-temporary directory and prints its path. It checks both stencils against
+temporary directory and prints its path. It checks all three limiter variants against
 an [independent scalar implementation](check.cpp) on 4,096 synthetic
-cells, then runs both fluxes for each of the three settings with one
+cells, including unchanged means, higher-mode scales and the updated
+EOS input at all 16 nodes. It runs both fluxes for each setting with one
 HPX worker per run. The benchmark uses the parent comparison's
 measurement and exact-input cache patches.
 
-For this comparison, the two eight-neighbor simulations started from
-the original initial conditions. The other four cases use the archived
-final fields and step histories, including the verified CFL replays
-for the original runs. The [analysis](compare.py) checks identical
+For the recorded comparison the two common-factor runs started from
+the same initial conditions as the six previous cases. We used the
+archived replays of the earlier runs to recover their positivity
+reset counts. Those replays reproduced all accepted step histories
+and final conserved means exactly. The [analysis](compare.py) checks identical
 initial conserved means, time continuity, flux counts, positive densities,
 mass and energy. The bound check uses the reconstructed nodes and allows
 a roundoff tolerance of 64 machine epsilons times the cell mean.
 
 In the CSVs, `control` means no additional bound, `bounded` means four
-face neighbors and `eight` means all eight neighbors.
+face neighbors and `eight` means all eight neighbors with density-only
+scaling. The `common` cases scale all fields using the eight-neighbor
+factor. The summary uses `common=1` for these runs.
 
 - [Profiles](results/profiles.csv) group cell centers about (0.5, 0.5) in
   annuli of width 1/64. The innermost bin contains the four central cells.
@@ -124,4 +210,10 @@ face neighbors and `eight` means all eight neighbors.
   time-clipped step from the minimum step calculation. The density ratio
   diagnostic uses the x-direction CFL maximum at each step start.
   Limiter counters count cell visits, including initialization and repeated
-  RK checks. Blank fields indicate unavailable or inapplicable counters.
+  RK checks. A positivity reset (`cells_reset`) is a failed EOS check
+  at one or more nodes in one cell at that visit. `ring_resets` counts
+  those in 9/64 ≤ r < 10/64. `zero_scales` counts density factors equal
+  to zero before the EOS check. Only the common-factor variant applies
+  this zero to all conserved fields. Neither count measures how many
+  cells had nonzero higher modes before scaling. Blank fields indicate
+  unavailable or inapplicable counters.

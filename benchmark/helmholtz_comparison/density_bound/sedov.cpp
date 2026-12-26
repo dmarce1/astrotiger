@@ -44,6 +44,7 @@ int hpx_main(int, char **) {
     grid.applyLimiter();
     std::printf("flux=%s\nbound=%d\n", measurement::useHll ? "hll" : "hllc", int(test::enabled));
     std::printf("neighbors=%d\n", !test::enabled ? 0 : (test::diagonals ? 8 : 4));
+    std::printf("common=%d\n", int(test::common));
     save("initial.csv", grid);
     double t = 0;
     int n = 0;
@@ -58,6 +59,7 @@ int hpx_main(int, char **) {
         ++n;
     }
     save("final.csv", grid);
+    std::printf("zero_scales=%zu\nring_resets=%zu\n", test::zero, test::ringResets);
     std::printf("checks,%zu,%zu,%zu,%.17g\n", test::checked, test::limited, test::flattened, test::worst);
     std::printf("steps=%d time=%.17g\n", n, t);
     return hpx::local::finalize();
