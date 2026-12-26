@@ -6,7 +6,9 @@ taskset -c 18-21 python3 benchmark/check_hpx_patches.py ./build/astrotiger > che
 
 Use --launcher 'mpiexec -n 2' for serial vs distributed execution.
 The launcher is split into arguments, without a shell. Use absolute paths for
-any process-binding wrapper. Use --batch-cycles=1 to gather each cycle. Each invocation runs in its own scratch directory.
+any process-binding wrapper. Use --batch-cycles=1 to gather each cycle.
+Each invocation runs in its own scratch directory. Particle migration cases
+always start from a checkpoint with two bodies crossing the periodic seam.
 """
 import argparse
 import csv
@@ -21,13 +23,13 @@ import tempfile
 
 
 def cases():
-    def add(name, problem, width, method, stepping, *options, levels=1):
+    def add(name, problem, width, method, stepping, *options, levels=1, checkpoint=1):
         return name, [
             f"--run.problem={problem}", f"--grid.cellsPerAxis={width}",
             f"--hydro.integrator={method}", f"--amr.levels={levels}",
             "--amr.subcycle=" + ("true" if stepping == "subcycle" else "false"),
             "--run.finalTime=0.00001", "--output.enabled=true", "--output.interval=0",
-            "--checkpoint.interval=1", *options,
+            f"--checkpoint.interval={checkpoint}", *options,
         ]
 
     octree = "--amr.layout=octree"
@@ -70,6 +72,14 @@ def cases():
                           "--grid.omega.x=1", "--grid.omega.y=-2", "--grid.omega.z=2",
                           f"--grid.omega.clock={clock}")
 
+    # Keep multiple gravity steps in each batch unless --batch-cycles overrides it.
+    for step in ("sync", "subcycle"):
+        yield add(f"gravity3_dm_migrate_{step}", "sedov_3d", 12, "rk", step, octree,
+                  "--gravity.darkMatter=true", "--initial.particleCount=2",
+                  "--initial.totalMass=0.03", "--amr.regridInterval=2", checkpoint=20)
+    yield add("gravity3_dm_idle", "sod_3d", 4, "rk", "sync", "--gravity.darkMatter=true",
+              "--initial.particleCount=177", "--initial.totalMass=0.03", levels=0)
+
     # Four patches and two steps. The periodic seam and the interior cut
     # each require one cell per direction, with two doubles per cell.
     yield "rad_slab_counts", [
@@ -92,17 +102,24 @@ def cases():
         ]
 
 
-def traffic(output, localities, case):
+def traffic(output, localities, case, *, single_patch=False):
     line = re.search(r"^localities=.*", output, re.MULTILINE)
     counters = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", line[0] if line else "")}
     required = ["transfer_bytes", "transfer_buffers"]
     if case.startswith("mhd"):
         required.append("remote_cells")
-    elif "streaming_front" not in case:
-        # An x-only front can be partitioned transversely without any halo.
+    elif "streaming_front" not in case and not single_patch:
+        # A single patch or a transversely split x-only front has no remote halo.
         required.extend(["halo_bytes", "halo_buffers"])
     if case.startswith("gravity"):
         required.extend(["gravity_bytes", "gravity_buffers"])
+    if case == "gravity3_dm_idle":
+        if counters.get("remote_particle_steps") != 0 or counters.get("particle_migrations") != 0:
+            raise RuntimeError(f"Expected all particles to remain on the only patch owner: {counters}")
+    elif case.startswith("gravity3_dm_"):
+        required.append("remote_particle_steps")
+        if case.startswith("gravity3_dm_migrate_") and counters.get("particle_migrations", 0) < 2:
+            raise RuntimeError(f"Expected two migrations across the periodic seam: {counters}")
     if case == "rad_slab_counts" and localities == 2:
         if counters.get("halo_bytes") != 128 or counters.get("halo_buffers") != 4:
             raise RuntimeError(f"Unexpected two-step slab exchange {counters}")
@@ -130,16 +147,22 @@ def run(command, cwd):
     return result.stdout
 
 
-def check(args, case, options, root):
+def check(args, case, options, root, *, inspect_distributed=None, level_zero_patches=None):
     checkpoints = []
     radiation = case.startswith("rad_")
+    mixed = case.startswith("gravity3_dm_")
+    migrate = case.startswith("gravity3_dm_migrate_")
     reference = None
-    if args.restart:
+    if args.restart or migrate:
         seed = root / "seed"
         seed.mkdir()
         run([args.driver, "--hpx:threads=1", "--hpx:use-process-mask", "--amr.parallel=false",
              *options], seed)
         saved = max(seed.glob("*.chk.h5"), key=lambda f: int(f.name.split(".")[-3]))
+        if migrate:
+            fixture = seed / "migration.chk.h5"
+            run([args.compare, "--seed-particle-migration", saved, fixture], seed)
+            saved = fixture
         stop = float(next(o.split("=")[1] for o in options if o.startswith("--run.finalTime=")))
         options = [o for o in options if not o.startswith("--run.finalTime=")]
         options.extend([f"--checkpoint.restart={saved}", f"--run.finalTime={2 * stop}"])
@@ -156,7 +179,9 @@ def check(args, case, options, root):
         output = run([*launcher, args.driver, f"--hpx:threads={threads}", "--hpx:use-process-mask",
                       f"--amr.parallel={str(parallel).lower()}", *distributed, *options], destination)
         if distributed:
-            counters = traffic(output, args.localities, case)
+            counters = traffic(output, args.localities, case, single_patch=level_zero_patches == 1)
+            if inspect_distributed is not None:
+                inspect_distributed(output, counters)
             if (args.require_direct and not case.startswith("mhd")
                     and "amr_transport direct_mpi=1" not in output):
                 raise RuntimeError(f"Expected direct MPI halos and reductions for {case}")
@@ -165,9 +190,10 @@ def check(args, case, options, root):
                 if counters["transfer_buffers"] != expected:
                     raise RuntimeError(f"Expected {expected} transfers, got {counters}")
         current = diagnostics(output)
-        if case.startswith("gravity3_dm_") and not any(line.startswith("particles=177 ")
-                                                       for line in current):
-            raise RuntimeError(f"Missing mixed gravity diagnostics in {case}")
+        if mixed:
+            count = next(o.split("=")[1] for o in options if o.startswith("--initial.particleCount="))
+            if not any(line.startswith(f"particles={count} ") for line in current):
+                raise RuntimeError(f"Missing mixed gravity diagnostics in {case}")
         if reference is None:
             reference = current
         elif reference != current:
@@ -186,6 +212,19 @@ def check(args, case, options, root):
     serial, candidate = checkpoints
     if serial.keys() != candidate.keys():
         raise RuntimeError(f"Different checkpoint cycles {sorted(serial)} vs {sorted(candidate)}")
+    if mixed:
+        final = max(serial, key=lambda name: int(name.split(".")[-3]))
+        left, right = (files[final].with_suffix("").with_suffix(".csv") for files in checkpoints)
+        if not filecmp.cmp(left, right, shallow=False):
+            raise RuntimeError(f"Different particle snapshots in {final}")
+        if migrate:
+            with left.open() as stream:
+                bodies = list(csv.DictReader(stream))
+            # The two drifts are ±0.085 in a unit box. Check both stable IDs and wrap direction.
+            if ([p.get("id") for p in bodies] != ["0", "1"]
+                    or not 0.07 < float(bodies[0].get("z", "nan")) < 0.08
+                    or not 0.92 < float(bodies[1].get("z", "nan")) < 0.93):
+                raise RuntimeError(f"Unexpected particle order or periodic drift in {final}")
     for name in sorted(serial):
         if radiation:
             if not filecmp.cmp(serial[name], candidate[name], shallow=False):
@@ -209,9 +248,12 @@ def check(args, case, options, root):
             continue
         result = run([args.compare, serial[name], candidate[name]], root)
         patches, levels, datasets, size = result.strip().split(",")
-        if case.startswith("gravity3_dm_") and int(datasets) != 8:
+        if mixed and int(datasets) != 8:
             raise RuntimeError(f"Missing particles in {name}")
-        if int(patches) < 2 or "+" not in levels:
+        if level_zero_patches is not None:
+            if levels != "0" or int(patches) != level_zero_patches:
+                raise RuntimeError(f"Expected {level_zero_patches} level-zero patches in {name}")
+        elif int(patches) < 2 or "+" not in levels:
             raise RuntimeError(f"Expected mixed levels in {name}, got {patches} patches at {levels}")
         yield name, patches, levels, datasets, size
 
@@ -269,7 +311,8 @@ def main():
     for name, options in matrix.items():
         try:
             with tempfile.TemporaryDirectory(prefix="astrotiger-") as directory:
-                for row in check(args, name, options, Path(directory)):
+                level_zero = 1 if name == "gravity3_dm_idle" else None
+                for row in check(args, name, options, Path(directory), level_zero_patches=level_zero):
                     writer.writerow([name, mode, *row])
                     sys.stdout.flush()
         except (RuntimeError, ValueError, OSError) as error:

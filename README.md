@@ -413,12 +413,15 @@ mixed solver uses a stationary periodic box with ideal gas. Both RK and
 ADER support synchronized steps and hydro subcycling. Particle-only runs
 use `--run.problem=dark_matter` and can include expansion.
 
-Locality zero owns the Poisson grid and the particle array. The gas patches
-are distributed. Each gravity solve combines the gas and particle densities
-and applies one joint force and torque correction. Every locality uses the
-same particle timestep bound. Regrids and batch boundaries rebuild the field
-without advancing particles. Particle storage and work on locality zero
-limit scaling for very large particle counts.
+Each locality advances the particles in its AMR leaves. After each accepted
+drift, particles crossing a partition boundary move to the new patch owner
+before the second kick. Regrids and restarts redistribute by position,
+preserving checkpoint order. The periodic Poisson grid and synchronized
+checkpoint remain on locality zero. The solver combines gas and particle
+densities and computes one force and torque correction for both species.
+All owners share a particle timestep bound. The [communication
+details](benchmark/amr_gravity.md#gas-and-particle-batches) describe the
+remaining memory cost on locality zero and how to check migration.
 
 Mixed runs write matching `<problem>_gravity_dm.<cycle>.silo` gas snapshots
 and `.csv` particle snapshots. The version 8 AMR `.chk.h5` file holds both
