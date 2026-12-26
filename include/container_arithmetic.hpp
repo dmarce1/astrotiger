@@ -206,11 +206,15 @@ inline constexpr T operator/(T const& A, typename T::value_type const& b) {
 
 template <typename T, std::enable_if_t<CanDoArithmetic<T>::value, int> = 0>
 inline constexpr auto dot(T const& a, T const& b) {
+    // Promote small integer products, but keep owning storage for
+    // vector-valued entries whose product is a lazy expression.
+    using Value = typename T::value_type;
+    using Sum = std::conditional_t<std::is_integral_v<Value>, decltype(a[0] * b[0]), Value>;
     if (a.size() == 0) {
-        return typename T::value_type{};
+        return Sum{};
     }
-    typename T::value_type sum = a[0] * b[0];
-    for (int d = 1; d < (int) a.size(); d++) {
+    Sum sum = a[0] * b[0];
+    for (size_t d = 1; d < a.size(); ++d) {
         sum += a[d] * b[d];
     }
     return sum;

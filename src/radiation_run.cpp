@@ -1,14 +1,19 @@
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "constants.hpp"
 #include "gaussian_pulse.hpp"
@@ -17,8 +22,10 @@
 #include "imex_runge_kutta.hpp"
 #include "m2_state.hpp"
 #include "m3_state.hpp"
+#include "multigroup_dg.hpp"
 #include "opacities.hpp"
 #include "options.hpp"
+#include "planck.hpp"
 #include "problems.hpp"
 #include "radiation_problems.hpp"
 #include "radiation_state.hpp"
@@ -30,7 +37,7 @@ namespace {
     constexpr int width = kSlab.width;
     constexpr double dx = 1.0 / width;
 
-    std::ofstream profile(Run const& run, char const* fields) {
+    std::ofstream profile(Run const& run, std::string const& fields) {
         std::ofstream file;
         if (run.output) {
             file.exceptions(std::ios::badbit | std::ios::failbit);
@@ -129,6 +136,71 @@ namespace {
             std::sqrt(dx * e2), std::sqrt(dx * f2));
     }
 
+    // Interior frequencies are specified relative to the initial uniform gas
+    // temperature. Only this conversion uses T_ref. The physical edges stay fixed.
+    std::vector<double> groupValues(std::string_view list) {
+        std::vector<double> values;
+        if (list.empty()) {
+            return values;
+        }
+        for (;;) {
+            auto const comma = list.find(',');
+            auto const field = list.substr(0, comma);
+            double value = 0;
+            auto const end = field.data() + field.size();
+            auto const result = std::from_chars(field.data(), end, value);
+            if (result.ec != std::errc{} || result.ptr != end ||
+                !(value >= 0 && std::isfinite(value))) {
+                throw std::invalid_argument(
+                    "Expected comma-separated nonnegative radiation group values");
+            }
+            values.push_back(value);
+            if (comma == std::string_view::npos) {
+                return values;
+            }
+            list.remove_prefix(comma + 1);
+        }
+    }
+
+    struct Spectrum {
+        std::vector<radiation::FrequencyGroup> bands;
+        std::vector<double> fractions;
+
+        Spectrum(double temperature, double background) {
+            if (!getOptions().radiation.grouped()) {
+                return;
+            }
+            auto const& options = getOptions().radiation;
+            auto edges = groupValues(options.groupEdges);
+            edges.push_back(std::numeric_limits<double>::infinity());
+            auto const coefficients = [&](auto const& list, double fallback) {
+                auto values = groupValues(list);
+                if (values.size() > 1 && values.size() != edges.size()) {
+                    throw std::invalid_argument("Expected one opacity or one per frequency group");
+                }
+                values.resize(edges.size(), values.empty() ? fallback : values.front());
+                return values;
+            };
+            auto const absorption = coefficients(options.absorption, 10);
+            auto const scattering = coefficients(options.scattering, 30);
+            double lower = 0;
+            for (std::size_t g = 0; g < edges.size(); ++g) {
+                double const upper = edges[g];
+                if (!(upper > lower) || (g + 1 < edges.size() && upper >= 800)) {
+                    throw std::invalid_argument(
+                        "Radiation group edges must be positive and strictly increasing");
+                }
+                double const weight = radiation::planckBand(lower, upper).fraction;
+                if (!std::isnormal(weight * background)) {
+                    throw std::invalid_argument("Initial group energy is too small for transport");
+                }
+                bands.push_back({upper * temperature, absorption[g], scattering[g]});
+                fractions.push_back(weight);
+                lower = upper;
+            }
+        }
+    };
+
     template <int order, template <typename, int> typename State>
     void movingMaterial(Run const& run) {
         // One radiation subcycle with local gas exchange. No hydro fluxes.
@@ -146,8 +218,21 @@ namespace {
             return background * (1 + 0.25 * std::cos(2 * std::numbers::pi * x));
         };
         constexpr int rank = momentOrder<State>;
-        auto file = profile(
-            run, rank == 3 ? ",Pxx,Qxxx,gas_energy,gas_momentum" : ",Pxx,gas_energy,gas_momentum");
+        bool const grouped = getOptions().radiation.grouped();
+        Spectrum const spectrum(std::sqrt(std::sqrt(background / c.aR)), background);
+        std::string fields =
+            rank == 3 ? ",Pxx,Qxxx,gas_energy,gas_momentum" : ",Pxx,gas_energy,gas_momentum";
+        if (grouped) {
+            std::printf("radiation_groups=%zu\n", spectrum.bands.size());
+            for (std::size_t g = 0; g < spectrum.bands.size(); ++g) {
+                std::string const suffix = "_g" + std::to_string(g);
+                fields += ",E" + suffix + ",F" + suffix + ",Pxx" + suffix;
+                if constexpr (rank == 3) {
+                    fields += ",Qxxx" + suffix;
+                }
+            }
+        }
+        auto file = profile(run, fields);
         double total = 0, momentum = 0;
         auto const record = [&](int i, double e, double f, double p, double eg, double mx,
                                 double q = 0) {
@@ -158,11 +243,62 @@ namespace {
                 if constexpr (rank == 3) {
                     file << q << ',';
                 }
-                file << eg << ',' << mx << '\n';
+                file << eg << ',' << mx;
+                if (!grouped) {
+                    file << '\n';
+                }
             }
         };
         int steps;
-        if constexpr (rank > 1) {
+        if (grouped) {
+            auto const recordGroups = [&](int i, double eg, double mx, auto const& sample) {
+                std::array<double, 4> sum{};
+                for (std::size_t g = 0; g < spectrum.bands.size(); ++g) {
+                    auto const values = sample(g);
+                    for (int f = 0; f < 4; ++f) {
+                        sum[f] += values[f];
+                    }
+                }
+                record(i, sum[0], sum[1], sum[2], eg, mx, sum[3]);
+                if (run.output) {
+                    for (std::size_t g = 0; g < spectrum.bands.size(); ++g) {
+                        auto const values = sample(g);
+                        for (int f = 0; f < (rank == 3 ? 4 : 3); ++f) {
+                            file << ',' << values[f];
+                        }
+                    }
+                    file << '\n';
+                }
+            };
+            using Grid = HyperSubgrid<double, 1, n, order, ImexTransport<order>, State>;
+            std::vector<Grid> grids(spectrum.bands.size());
+            for (std::size_t g = 0; g < grids.size(); ++g) {
+                grids[g].initialize([&](auto const& x) {
+                    double const e = energy(x[0]) * spectrum.fractions[g];
+                    if constexpr (rank == 1) {
+                        return State<double, 1>({0, e});
+                    } else {
+                        return isotropic<State>(e);
+                    }
+                });
+            }
+            MultigroupDG<order, 1, rank> exchange(n, initialGas, spectrum.bands);
+            constexpr double cfl = rank == 1 && order == 1 ? 0.8 : 0.6;
+            steps = advance(run.finalTime, cfl * spacing / (2 * order - 1),
+                [&](double dt) { exchange.advance(grids, dt, rho, mu, gamma, ratio, spacing); });
+            for (int i = 0; i < n; ++i) {
+                recordGroups(i, exchange.gas[3][0][i], exchange.gas[0][0][i], [&](std::size_t g) {
+                    auto const& u = grids[g].state();
+                    if constexpr (rank == 1) {
+                        State<double, 1> const mean({u[0][0][i], u[1][0][i]});
+                        return std::array{mean[1], mean[0], mean.flux(0)[0], 0.};
+                    } else {
+                        return std::array{
+                            u[0][0][i], u[1][0][i], u[4][0][i], rank == 3 ? u[9][0][i] : 0.};
+                    }
+                });
+            }
+        } else if constexpr (rank > 1) {
             HyperSubgrid<double, 1, n, order, ImexTransport<order>, State> grid;
             grid.initialize([&](auto const& x) { return isotropic<State>(energy(x[0])); });
             GrayExchange<order, 1, rank> exchange;
@@ -217,7 +353,9 @@ namespace {
 }    // namespace
 
 void runRadiationM1(Run const& run) {
-    movingMaterial<1, RadiationState>(run);
+    constexpr std::array solve{movingMaterial<1, RadiationState>, movingMaterial<2, RadiationState>,
+        movingMaterial<3, RadiationState>, movingMaterial<4, RadiationState>};
+    solve.at(run.order - 1)(run);
 }
 
 void runRadiationM2(Run const& run) {

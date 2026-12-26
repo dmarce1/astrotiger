@@ -28,7 +28,7 @@
 -        auto const nodes = volumeNodes<V>(scaled);
 +        auto nodes = volumeNodes<V>(scaled);
 +        if constexpr (kHelmholtz) {
-+            density_test::bound(grid[kDimensionCount], i, nodes[kDimensionCount]);
++            density_test::bound<V>(grid, i, nodes);
 +        }
          for (int q = 0; q < kNodeVolume; ++q) {
              where(!nodeState(nodes, q).realizable(), theta) = V(kZero);
@@ -37,7 +37,7 @@
              return;
          }
 +        if constexpr (kHelmholtz) {
-+            density_test::countResets(theta);
++            density_test::countResets(theta, i);
 +        }
          (onScale(i, theta), ...);
          for (auto &field : grid) {

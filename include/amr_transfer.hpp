@@ -15,6 +15,13 @@ namespace detail {
     constexpr auto transfer(std::array<T, kModeSize<D, N>> modes, int const child) {
         static_assert(D >= 0 && D <= 3 && N >= 1 && N <= 4);
         assert(child >= 0 && child < (1 << D));
+        if constexpr (restrictToParent && D > 0) {
+            // Apply the child Jacobian before the Legendre mass ratios.
+            // Even a constant field can otherwise overflow a higher mode.
+            for (auto& value : modes) {
+                value *= 1.0f / (1 << D);
+            }
+        }
         if constexpr (D > 0 && N > 1) {
             // Sweep one axis at a time. Each line starts at a mode of degree zero
             // in this axis. The generated derivative pairs give successive powers.
@@ -35,11 +42,11 @@ namespace detail {
                             auto& c = modes[quadratic];
                             if constexpr (quadratic < kLower) {
                                 auto& d = modes[pairs[quadratic].high];
-                                d = (d + 7 * (b + sign * (c - a))) * 0.125f;
+                                d = 0.125f * d + 0.875f * b + 0.875f * sign * (c - a);
                             }
-                            c = (c + 5 * sign * b) * 0.25f;
+                            c = 0.25f * c + 1.25f * sign * b;
                         }
-                        b = (b + 3 * sign * a) * 0.5f;
+                        b = 0.5f * b + 1.5f * sign * a;
                     } else {
                         // Expand P_k((x + sign)/2) in P_j(x), k = 0,...,3.
                         a += 0.5f * sign * b;
@@ -63,11 +70,6 @@ namespace detail {
             [&]<int... i>(std::integer_sequence<int, i...>) {
                 (line.template operator()<i>(), ...);
             }(std::make_integer_sequence<int, (D - firstAxis) * kLower>{});
-        }
-        if constexpr (restrictToParent && D > 0) {
-            for (auto& value : modes) {
-                value *= 1.0f / (1 << D);
-            }
         }
         return modes;
     }

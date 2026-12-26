@@ -261,6 +261,18 @@ TEST(DgM2, LimitedScatteringPreservesEqualAnisotropies) {
     EXPECT_NEAR(u[7][2][0] - u[0][2][0] / 3, u[8][2][0], 1e-12);
 }
 
+TEST(DgM2, RejectsNegativeVarianceBeforeTheClosure) {
+    using State = M2State<float, 1>;
+    State const control({1, .5f, 0, 0, .25f - 1.e-6f, 0, 0, .375f + .5e-6f, 0});
+    EXPECT_THROW(control.close(), std::domain_error);
+    EXPECT_FALSE(control.sanityCheck());
+    State const mean({3, 0, 0, 0, 1, 0, 0, 1, 0});
+    EXPECT_LT(findPositivityPreservingTheta(mean, control), 1.f);
+    State invalid{};
+    invalid[0] = std::numeric_limits<float>::infinity();
+    EXPECT_FALSE(invalid.sanityCheck());
+}
+
 TEST(DgM2, SinglePrecisionBeamAndSlabRingCloseAtInputPrecision) {
     static_assert(radiation::kMomentRoundoff<long double> == radiation::kMomentRoundoff<double>);
     M2State<float, 2> const beam({1, .6f, .8f, 0, .36f, .48f, 0, .64f, 0});

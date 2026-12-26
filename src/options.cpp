@@ -6,6 +6,7 @@
  *      Author: dmarce1
  */
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <iostream>
@@ -47,7 +48,7 @@ bool processOptions(int argc, char* argv[]) {
     grid.add_options()    //
         ("grid.cellsPerAxis", po::value(&opts.grid.cellsPerAxis), "override the problem grid width")
         ("grid.order", po::value(&opts.grid.order),
-            "DG order (MMS, M2 and M3 support 1-4) or gravity stencil order (2 or 4)")
+            "DG order (MMS, multigroup, M2 and M3 support 1-4) or gravity stencil order (2 or 4)")
         ("grid.boxLength", withDefault(opts.grid.boxLength), "domain length in code units")
         ("grid.omega.x", withDefault(opts.grid.omega.x), "3D AMR x angular velocity (rad/code time)")
         ("grid.omega.y", withDefault(opts.grid.omega.y), "3D AMR y angular velocity (rad/code time)")
@@ -89,6 +90,12 @@ bool processOptions(int argc, char* argv[]) {
             "refresh tau above this fraction of the neighborhood maximum energy")
         ("radiation.clightRsla", withDefault(opts.radiation.clightRsla),
             "radiation retardation factor c/c_hat (1 for full light speed)")
+        ("radiation.groupEdges", po::value(&opts.radiation.groupEdges),
+            "internal h nu/(kB T_ref) edges, comma separated (radiation_m1/m2/m3)")
+        ("radiation.absorption", po::value(&opts.radiation.absorption),
+            "absorption per code length, scalar or comma-separated by group (default 10)")
+        ("radiation.scattering", po::value(&opts.radiation.scattering),
+            "scattering per code length, scalar or comma-separated by group (default 30)")
         ("gravity.multipoleDegree", withDefault(opts.gravity.multipoleDegree),
             "maximum gravity harmonic degree (0-16)");
 
@@ -130,6 +137,18 @@ bool processOptions(int argc, char* argv[]) {
 
     if (!(opts.radiation.clightRsla >= 1 && std::isfinite(opts.radiation.clightRsla))) {
         throw std::invalid_argument("--radiation.clightRsla must be finite and at least 1");
+    }
+    if ((values.count("radiation.groupEdges") && opts.radiation.groupEdges.empty()) ||
+        (values.count("radiation.absorption") && opts.radiation.absorption.empty()) ||
+        (values.count("radiation.scattering") && opts.radiation.scattering.empty())) {
+        throw std::invalid_argument("Empty radiation group option");
+    }
+    if (opts.radiation.grouped()) {
+        auto name = opts.run.problem;
+        std::replace(name.begin(), name.end(), '-', '_');
+        if (name != "radiation_m1" && name != "radiation_m2" && name != "radiation_m3") {
+            throw std::invalid_argument("Frequency groups require radiation_m1, radiation_m2 or radiation_m3");
+        }
     }
     auto const &hydro = opts.hydro;
     if (hydro.eos == "helmholtz") {

@@ -1,0 +1,93 @@
+"""Compare gray and multigroup slab profiles, including an independent M1 residual."""
+
+import csv
+import math
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+def profile(driver, directory, rank, *options):
+    problem = f"radiation_m{rank}"
+    result = subprocess.run(
+        [driver, "--hpx:use-process-mask", "--hpx:threads=1", "--run.problem=" + problem,
+         "--run.finalTime=0.025", "--radiation.clightRsla=2", *options],
+        cwd=directory, env={**os.environ, "APEX_DISABLE": "1"}, check=True, text=True,
+        stdout=subprocess.PIPE,
+    )
+    with (directory / (problem + ".csv")).open() as stream:
+        rows = [{k: float(v) for k, v in row.items()} for row in csv.DictReader(stream)]
+    if len(rows) != 64 or not all(math.isfinite(v) for row in rows for v in row.values()):
+        raise ValueError(result.stdout)
+    return rows
+
+
+def m1_residual(rows):
+    # One HLL step from H = 0, P = E/3. At chi dx = 40/64 the wave
+    # speeds are +/-1/sqrt(3) and the jump attenuation is unity.
+    initial = [1e-4 * (1 + 0.25 * math.cos(2 * math.pi * r["x"])) for r in rows]
+    cdt = 0.025 / 2
+    courant = cdt * len(rows)
+    residual = 0
+    for i, row in enumerate(rows):
+        left, center, right = initial[i-1], initial[i], initial[(i+1) % len(rows)]
+        e0 = center + courant * (left - 2 * center + right) / (2 * math.sqrt(3))
+        h0 = courant * (left - right) / 6
+        e, h, v = row["E"], row["F"], row["gas_momentum"]
+        emission = 1e-4 * ((row["gas_energy"] - v*v/2) / 0.01)**4
+        w = (2*e + math.sqrt(4*e*e - 3*h*h)) / 3
+        t = 1 - v*h/w
+        shift = (1 + v*v) * t * (v*h - w*v*v)
+        power = 10 * (e - emission - v*h - shift) + 40 * shift
+        step = cdt * (1 + v*v/2)
+        force = 40 * t * (h - w*v) + power*v
+        residual = max(residual, abs(e-e0 + step*power), abs(h-h0 + step*force))
+    return residual
+
+
+def check(driver, directory, rank):
+    gray = profile(driver, directory, rank)
+    one = profile(driver, directory, rank, "--radiation.absorption=10")
+    difference = max(abs(x[k] - y[k]) for x, y in zip(gray, one) for k in gray[0])
+    # The gray M1 solver accepts a relative nonlinear residual of 1e-9.
+    if rank == 1:
+        old, new = m1_residual(gray), m1_residual(one)
+        print(f"M1 max backward Euler residual, gray {old:.6g}, one band {new:.6g}")
+        if old > 1.25e-13 or new > 2e-17:
+            raise ValueError("M1 transport and exchange residual")
+    if difference > (2.5e-13 if rank == 1 else 2e-14):
+        raise ValueError(f"M{rank} one-band discrepancy {difference}")
+
+    config = directory / "groups.ini"
+    config.write_text("[radiation]\ngroupEdges=2,5\nabsorption=0,10,40\nscattering=0,3,0\n")
+    multi = profile(driver, directory, rank, "--grid.order=3", "--run.configFile=" + str(config))
+    free = profile(driver, directory, rank, "--grid.order=3", "--run.configFile=" + str(config),
+                   "--radiation.absorption=0", "--radiation.scattering=0")
+    moments = ["E", "F", "Pxx"]
+    if rank == 3:
+        moments.append("Qxxx")
+    for row, control in zip(multi, free):
+        for f in moments:
+            if abs(sum(row[f"{f}_g{g}"] for g in range(3)) - row[f]) > 1e-17:
+                raise ValueError(f"M{rank} inconsistent {f} sum")
+            if abs(row[f + "_g0"] - control[f + "_g0"]) > 1e-16:
+                raise ValueError(f"M{rank} transparent group changed")
+        if any(row[f"E_g{g}"] <= abs(row[f"F_g{g}"]) for g in range(3)):
+            raise ValueError(f"M{rank} nonphysical flux")
+    response = max(abs(x["E_g2"] - y["E_g2"]) for x, y in zip(multi, free))
+    if response <= 1e-7:
+        raise ValueError(f"M{rank} absorbing group did not respond")
+    energy = math.fsum(r["gas_energy"] + 2*r["E"] for r in multi) / len(multi)
+    momentum = math.fsum(r["gas_momentum"] + 2*r["F"] for r in multi) / len(multi)
+    if abs(energy - 0.01025) > 1e-15 or abs(momentum - 0.01) > 1e-15:
+        raise ValueError(f"M{rank} energy or momentum drift")
+    print(f"M{rank} max one-band difference {difference:.6g}, high-band response {response:.6g}, "
+          f"energy {energy:.16g}, momentum {momentum:.16g}")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        for order in range(1, 4):
+            check(Path(sys.argv[1]).resolve(), Path(tmp), order)

@@ -18,6 +18,8 @@ namespace density_test {
 constexpr int width = 64;
 inline bool const enabled = std::getenv("SEDOV_CONTROL") == nullptr;
 inline bool const diagonals = std::getenv("SEDOV_DIAGONALS") != nullptr;
+inline bool const common = enabled && diagonals && std::getenv("SEDOV_COMMON") != nullptr;
+inline std::size_t zero = 0, ringResets = 0;
 inline std::size_t checked = 0, limited = 0, flattened = 0;
 inline double worst = 0;
 inline double peak = 0, ratio = 1;
@@ -41,13 +43,21 @@ double get(V const &v, int l) {
 }
 
 template <typename V>
-void countResets(V const &theta) {
+void countResets(V const &theta, std::size_t first) {
     for (int l = 0; l < lanes<V>(); ++l) {
-        flattened += get(theta, l) == 0;
+        if (get(theta, l) == 0) {
+            ++flattened;
+            // Cell centers with 9/64 <= radius < 10/64, in half-cell units.
+            int const k = int(first) + l;
+            int const x = 2 * (k / width) + 1 - width;
+            int const y = 2 * (k % width) + 1 - width;
+            int const r2 = x * x + y * y;
+            ringResets += 18 * 18 <= r2 && r2 < 20 * 20;
+        }
     }
 }
 
-// The two directions have symmetry-related maxima in this problem.
+// Keep the diagnostic directional even if the numerical solution loses symmetry.
 // Record just the x winner for the same diagnostic as the control runs.
 template <typename V>
 void observe(V const &speed, V const &rho, V const &mean) {
@@ -64,11 +74,12 @@ void observe(V const &speed, V const &rho, V const &mean) {
 // One scalar per cell for the whole density polynomial. No mean is
 // overwritten, so neighboring means always belong to this very RK stage.
 template <typename V>
-void bound(auto &density, std::size_t first, std::array<V, 16> &nodes) {
+void bound(auto &grid, std::size_t first, auto &values) {
     if (!enabled) {
         return;
     }
-    auto const &mean = density[0];
+    auto const &mean = grid[2][0];
+    auto const &nodes = values[2];
     auto const extrema = [&] {
         V lo = nodes.front(), hi = lo;
         using std::max;
@@ -110,6 +121,7 @@ void bound(auto &density, std::size_t first, std::array<V, 16> &nodes) {
         scale[l] = theta;
         if (theta < 1) {
             ++limited;
+            zero += theta == 0;
             changed = true;
         }
     }
@@ -124,13 +136,19 @@ void bound(auto &density, std::size_t first, std::array<V, 16> &nodes) {
             return scale[0];
         }
     }();
-    auto modes = cell_simd::load<V>(density, first);
-    for (std::size_t m = 1; m < modes.size(); ++m) {
-        modes[m] *= factor;
-        cell_simd::store(density[m], first, modes[m]);
+    // Use the same per-lane density factor for each selected field.
+    // EOS recovery below must see the modified nodes of every field.
+    for (std::size_t f = 0; f < grid.size(); ++f) {
+        if (!common && f != 2) {
+            continue;
+        }
+        auto modes = cell_simd::load<V>(grid[f], first);
+        for (std::size_t m = 1; m < modes.size(); ++m) {
+            modes[m] *= factor;
+            cell_simd::store(grid[f][m], first, modes[m]);
+        }
+        values[f] = dgSynthesize<V, 2, 3, Quadrature::gaussLobatto>(modes);
     }
-    // Check the re-synthesized polynomial that actually enters EOS recovery.
-    nodes = dgSynthesize<V, 2, 3, Quadrature::gaussLobatto>(modes);
     auto const [lo, hi] = extrema();
     for (int l = 0; l < lanes<V>(); ++l) {
         double const miss = std::max(lower[l] - get(lo, l), get(hi, l) - upper[l]);

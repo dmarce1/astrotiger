@@ -15,8 +15,40 @@
 #include "box.hpp"
 #include "container_arithmetic.hpp"
 #include "matrix.hpp"
+#include "random.hpp"
 #include "simd.hpp"
 #include "util.hpp"
+
+TEST(Random, DistributionsDoNotReplayTheSameDraws) {
+    bool identical = true;
+    for (int i = 0; i < 8; ++i) {
+        double const u = rand1();
+        double const v = std::log(randomLog(1., std::exp(1.)));
+        identical = identical && std::abs(u - v) < 1.e-14;
+    }
+    EXPECT_FALSE(identical);
+}
+
+TEST(Arithmetic, CheckFactorialAndPromoteSmallDotProducts) {
+    EXPECT_THROW(factorial<int>(-1), std::domain_error);
+    EXPECT_EQ(factorial<std::uint8_t>(5), 120);
+    EXPECT_THROW(factorial<std::uint8_t>(6), std::overflow_error);
+    EXPECT_EQ(factorial<int>(12), 479001600);
+    EXPECT_THROW(factorial<int>(13), std::overflow_error);
+    std::array<std::uint8_t, 2> const bytes{16, 16};
+    EXPECT_EQ(dot(bytes, bytes), 512);
+}
+
+TEST(Matrix, QrRequiresRepresentableRotations) {
+    SquareMatrix<int, 2> const a{3, 0, 4, 1};
+    SquareMatrix<int, 2> q, r;
+    EXPECT_THROW(matrixQRDecomposition(a, q, r), std::domain_error);
+    SquareMatrix<int, 2> const swap{0, 3, 4, 1};
+    matrixQRDecomposition(swap, q, r);
+    EXPECT_EQ(q * r, swap);
+    EXPECT_EQ(r(1, 0), 0);
+    EXPECT_EQ(matrixTranspose(q) * q, (SquareMatrix<int, 2>::identity()));
+}
 
 TEST(Box, InteriorTraversalUsesExteriorRowStrides) {
     constexpr Box<2, int> kOuter{{-2, 4}, {2, 9}};

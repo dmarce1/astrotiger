@@ -157,7 +157,7 @@ struct GrayState : std::array<T, (rank + 1) * (rank + 1)> {
 
     auto realizable(radiation::M3Check check = radiation::M3Check::admissible) const {
         if constexpr (kM2) {
-            return covariance(64 * std::numeric_limits<Scalar>::epsilon());
+            return covariance(Scalar(kRoundoff));
         } else {
             auto const test = [&](auto read) {
                 radiation::M3 u;
@@ -188,9 +188,9 @@ struct GrayState : std::array<T, (rank + 1) * (rank + 1)> {
         using std::abs;
         using std::experimental::where;
         auto const& u = *this;
-        auto valid = u[0] >= 0;
+        auto valid = u[0] >= 0 && u[0] <= std::numeric_limits<Scalar>::max();
         for (int f = 1; f < fieldCount(); ++f) {
-            valid = valid && abs(u[f]) <= (1 + tol) * u[0];
+            valid = valid && abs(u[f]) - u[0] <= tol * u[0];
         }
         T e = u[0];
         where(!valid || e == 0, e) = 1;

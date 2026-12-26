@@ -81,6 +81,8 @@ set(astrotiger_src
   src/m3_closure.cpp
   src/m3_slab.cpp
   src/m2_transport.cpp
+  src/multigroup.cpp
+  src/planck.cpp
   src/gaussian_pulse.cpp
   src/constants.cpp
   src/options.cpp
@@ -137,6 +139,10 @@ set(astrotiger_header
    include/m2_exchange.hpp
    include/m2_state.hpp
    include/m2_transport.hpp
+   include/multigroup.hpp
+   include/multigroup_dg.hpp
+   include/planck.hpp
+   src/moment_exchange.hpp
    include/radiation_state.hpp
    include/random.hpp
    include/real.hpp
@@ -508,6 +514,23 @@ if(BUILD_TESTING)
     problem_test(Exchange_${method} --run.problem=radiation_${method})
     problem_test(Exchange_${method}_rsla --run.problem=radiation_${method} --radiation.clightRsla=4)
   endforeach()
+  foreach(method m1 m2 m3)
+    problem_test(Multigroup_${method} --run.problem=radiation_${method}
+      --radiation.groupEdges=2,5 --radiation.absorption=1,10,40 --radiation.scattering=30,3,0
+      --radiation.clightRsla=3 --run.finalTime=0.012)
+    foreach(order 1 2 3 4)
+      problem_test(Multigroup_${method}_order${order} --run.problem=radiation_${method}
+        --grid.order=${order} --radiation.groupEdges=3 --radiation.absorption=0,8
+        --radiation.scattering=0,32 --run.finalTime=0.004)
+    endforeach()
+  endforeach()
+  problem_test(MultigroupEdges --run.problem=radiation_m1 --radiation.groupEdges=3,2)
+  problem_test(MultigroupCount --run.problem=radiation_m2 --radiation.groupEdges=2,4
+    --radiation.absorption=1,4)
+  problem_test(MultigroupOpacity --run.problem=radiation_m3 --radiation.scattering=0,-2)
+  problem_test(MultigroupUnsupported --run.problem=marshak --radiation.groupEdges=1)
+  set_tests_properties(Problems.MultigroupEdges Problems.MultigroupCount Problems.MultigroupOpacity
+    Problems.MultigroupUnsupported PROPERTIES WILL_FAIL TRUE)
   problem_test(InvalidRsla --run.problem=radiation_front --radiation.clightRsla=0.5)
   set_tests_properties(Problems.InvalidRsla PROPERTIES WILL_FAIL TRUE)
   problem_test(Diffusion --run.problem=radiation_diffusion)
@@ -641,6 +664,10 @@ if(BUILD_TESTING)
     tests/test_m3_closure.cpp
     tests/test_m3_exchange.cpp
     tests/test_m2_exchange.cpp
+    tests/test_multigroup.cpp
+    tests/test_planck.cpp
+    src/multigroup.cpp
+    src/planck.cpp
     tests/test_radiation_transport.cpp
     src/m2_closure.cpp
     src/m3_closure.cpp

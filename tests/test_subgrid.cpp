@@ -28,6 +28,41 @@ template <int dimensions, int order, typename T = double, Degree degree = Degree
 using Grid = HyperSubgrid<T, dimensions, kWidth, order, typename RungeKutta<T, order>::type,
     EulerStateHLLC, degree>;
 
+TEST(Subgrid, FourthOrderStepDampsRepeatedContactMode) {
+    // Each cell has the same advected contact at v=1, p=.006. These
+    // Legendre amplitudes approximate the rapidly decaying DG eigenmode.
+    Grid<1, 4> grid;
+    grid.initialize([](auto const& x) {
+        using Gas = EulerStateHLLC<double, 1>;
+        double const t = 2 * (kWidth * x[0] - std::floor(kWidth * x[0])) - 1;
+        double const p2 = (3 * t * t - 1) / 2, p3 = (5 * t * t - 3) * t / 2;
+        double const rho = 1 + 1.e-5 * (t - .522 * p2 + 2.714 * p3);
+        return Gas({rho, rho, .009 + .5 * rho, Gas::entropyTracer(.009)});
+    });
+    auto const norm2 = [&] {
+        auto const& rho = grid.state().getDensity();
+        return sqr(rho[1][0]) / 3 + sqr(rho[2][0]) / 5 + sqr(rho[3][0]) / 7;
+    };
+    double const before = norm2();
+    ASSERT_GT(before, 0.);
+    EXPECT_GT(grid.advanceHydro<false>(0., 1.), 0.);
+    EXPECT_LT(norm2(), before);
+    EXPECT_NEAR(grid.state().getDensity()[0][0], 1., 1.e-14);
+}
+
+TEST(Subgrid, UnlimitedAderUsesTheMeasuredCflFactorsBeforeClipping) {
+    auto const check = []<int order>(double factor) {
+        HyperSubgrid<double, 1, kWidth, order, Ader, EulerStateHLLC> grid;
+        grid.initialize([](auto const&) { return EulerStateHLLC<double, 1>({1, 1, 2, 1}); });
+        double const reference = grid.beginStep();
+        EXPECT_DOUBLE_EQ(grid.template advanceHydro<false>(0., 1.), factor * reference);
+        double const remaining = reference / 2;
+        EXPECT_EQ(grid.template advanceHydro<false>(0., remaining), remaining);
+    };
+    check.template operator()<3>(.8);
+    check.template operator()<4>(.65);
+}
+
 TEST(Subgrid, GravityUsesContiguousDensityMeans) {
     Grid<3, 2> grid;
     grid.initialize([](auto const& x) {
@@ -760,6 +795,26 @@ struct LargeStep : Rk1Stage1<double> {
     }
 };
 
+void checkTinyCharacteristicSlope() {
+    // The acoustic wave survives but the contact is suppressed. The
+    // recomposed density slope can dwarf its original coefficient.
+    Grid<1, 2> grid;
+    grid.initialize([](auto const& x) {
+        double const dx = int(kWidth * x[0]) - 1;
+        return EulerStateHLLC<double, 1>({.1 * dx, 1 + .1 * dx, .9 + .15 * dx, 1});
+    });
+    grid.beginStep();
+    auto& state = grid.prepareStage(0);
+    state[0][1][1] = .1;
+    state[1][1][1] = std::numeric_limits<double>::denorm_min();
+    state[2][1][1] = .15;
+    grid.applyLimiter();
+    double const slope = grid.state().getDensity()[1][1];
+    EXPECT_TRUE(std::isfinite(slope));
+    EXPECT_GT(slope, 0.);
+    EXPECT_LE(slope, .100000000001);
+}
+
 void checkMeanRejection() {
     Grid<1, 2> grid;
     grid.initialize([](auto const &) { return EulerStateHLLC<double, 1>({0, 1, 1, 1}); });
@@ -1030,6 +1085,7 @@ TEST(Subgrid, PeriodicRungeKuttaStepsPreserveUniformFlowAndConserveSodTotals) {
         checkBernsteinLimiter<Degree::tensor>();
         checkMixedBernsteinControl();
         checkProjectedTracer();
+        checkTinyCharacteristicSlope();
         checkMeanRejection();
         checkConservation();
         checkRadiationStages();
