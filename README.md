@@ -76,6 +76,27 @@ Explicit command-line settings override the file. For example,
 extends that run to 0.05. Use `--output.enabled=false` to skip solution
 files and checkpoints while retaining the printed diagnostics.
 
+### Additional literature benchmarks
+
+The [hydro](benchmark/literature_hydro.md), [gravity](benchmark/literature_gravity.md),
+[ideal MHD](benchmark/literature_mhd.md) and [gray radiation](benchmark/literature_radiation.md)
+guides describe 34 further problems with published references, boundary conditions,
+units and example commands. Run `--run.listProblems` for all names and defaults.
+Each radiation case has `_m1`, `_m2` and `_m3` variants. The new uniform hydro
+and Euler–Poisson cases write CSV profiles and use finite volumes. The MHD
+cases use the existing DG driver, including patch refinement in two dimensions.
+Isolated gas evolution requires the James boundary solver and FFTW3.
+
+```sh
+./build/astrotiger --run.problem=shu_osher
+./build/astrotiger --run.problem=jeans_unstable
+./build/astrotiger --run.problem=mhd_rotor
+./build/astrotiger --run.problem=emitting_sphere_m3 --run.mode=opaque
+ctest --test-dir build -R Literature --output-on-failure
+```
+
+### Original problem catalog
+
 | Problem | Grid | Order | End time | Output |
 | --- | ---: | ---: | ---: | --- |
 | `gravity` | 32³ | 2 (stencil) | Static | Potential and acceleration CSV |
@@ -175,11 +196,15 @@ solve stops when the L2 residual relative to the source reaches
 The hierarchy holds potential and source per level. Restriction computes
 the residual without a separate volume. Acceleration is evaluated on demand.
 
-The fourth-order fine grid uses [SIMD smoothing](benchmark/nodal_gravity_smoother.md)
-when a row contains whole packs of each color. It needs one extra row
-of `width + 4` doubles. The two-color coarse levels stay scalar.
-Set `options.simdSmoother = false` for the scalar reference.
-`solver.smootherWidth()` reports the active lane count.
+Second- and fourth-order grids use [SIMD smoothing](benchmark/nodal_gravity_smoother.md)
+when a row contains whole packs of each color. The two-color coarse levels
+and the fine grid share one scratch row of at most `width + order` doubles.
+Each color pass refreshes the ghost cells before the next pass. Residuals,
+restriction and prolongation use packed rows where possible, preserving the
+order of the scalar convergence sum. Set `options.simdSmoother = false` for
+scalar multigrid cycles. `solver.smootherWidth()` reports the fine-grid lane
+count. Source scaling, multipole evaluation and James boundary contractions
+use independent SIMD loops regardless of this setting.
 
 - **Periodic** subtracts the mean density and fixes the mean potential to zero.
 - **Multipole** computes real spherical moments about the box center
@@ -1574,6 +1599,36 @@ order. Neither visualization nor restart needs an axis reversal.
 coordinate of each pack. Each 15-cell row above uses widths 8, 4, 2 and 1.
 With `<experimental/simd>`, `forEachSimd<double>` visits complete native packs
 and uses `double` for each remaining cell in the row.
+
+For fixed-size arrays, [`cell_simd::forEachPack<T, count>`](include/simd.hpp)
+uses the widest whole packs that fit, then narrower packs and a scalar
+remainder. On an eight-lane target, a nine-node face uses eight lanes
+and one scalar, while a four-node face uses four lanes. Loads and stores
+require only element alignment.
+
+* Adaptive Euler, SRHD and MHD pack adjacent face quadrature points.
+  The MHD volume flux, induction, positivity, wave-speed and stage kernels
+  also use packs. Coarse and fine cells still share one interface flux.
+  The dual-energy neighborhood maximum uses contiguous cells.
+* Periodic M1 transport batches independent Riemann solves. It applies the
+  two contributions in face order to handle shared cells and periodic seams.
+  M2 and M3 pack the fields of one cell. Extreme beams use the overflow-safe
+  scaling rule from `std::midpoint` before adding or subtracting.
+* Gray and multigroup material exchange pack the fields within each band
+  for unit conversions, convergence checks and rate updates. Energy and
+  momentum sums keep their original frequency order.
+* Gray M2 and M3 closures pack azimuths or polar nodes. The pack width
+  divides the quadrature row length, including for custom angular orders.
+  Multidimensional M3 also checks the sufficient positivity bound for
+  near-isotropic states across cells, with individual checks for other states.
+  The Newton solve and line search stay scalar. Horizontal sums can differ
+  from left-to-right sums by roundoff.
+
+The cell and angular loops follow the strategies in
+[deal.II step 37](https://dealii.org/9.1.1/doxygen/deal.II/step_37.html)
+and [Deakin et al. on SNAP](https://research-information.bris.ac.uk/ws/files/80164849/early_snap.pdf#page=8).
+Run the focused comparisons with
+`ctest --test-dir build -R 'AmrSimd|GraySimd|TransportSimd|DgM3[.]Packed|Gravity[.](Simd|PackedSource)'`.
 
 Build `box_benchmark` with `cmake --build build --target box_benchmark` and run
 `./build/box_benchmark` in Release mode. It checks the output of each kernel

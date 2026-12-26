@@ -1,0 +1,138 @@
+# Newtonian hydro benchmarks H1–H10
+
+Run a case with its published end time, or override the time and resolution for a convergence study.
+
+```sh
+./build/astrotiger --run.problem=isentropic_vortex --grid.cellsPerAxis=64
+./build/astrotiger --run.problem=implosion --run.finalTime=0.045 --grid.cellsPerAxis=100
+./build/astrotiger --run.problem=double_mach --grid.cellsPerAxis=60 --output.interval=100
+./build/astrotiger --run.problem=leblanc --grid.cellsPerAxis=2000 --output.enabled=false
+```
+
+| Case | Problem name | Default grid | End time | γ | Boundary |
+| --- | --- | ---: | ---: | ---: | --- |
+| H1 | `isentropic_vortex` | 64² | 10 | 1.4 | periodic |
+| H2 | `acoustic_left`, `acoustic_right`, `acoustic_standing` | 128 | 1 | 5/3 | periodic |
+| H3 | `advected_square` | 32² | 10 | 1.4 | periodic |
+| H3 | `advected_square_slow` | 64² | 1 | 1.4 | periodic |
+| H4 | `leblanc` | 360 | 6 | 5/3 | transmissive |
+| H5 | `double_rarefaction` | 200 | 0.15 | 1.4 | transmissive |
+| H6 | `shu_osher` | 400 | 1.8 | 1.4 | postshock inflow, stationary upstream |
+| H7 | `interacting_blasts` | 400 | 0.038 | 1.4 | reflecting |
+| H8 | `implosion` | 64² | 2.5 | 1.4 | reflecting on all sides |
+| H9 | `double_mach` | 192 × 48 | 0.2 | 1.4 | mixed, time dependent |
+| H10 | `keplerian_disk` | 64² | ≈6.33025 | 5/3 | fixed equilibrium exterior |
+
+## Solver and output
+
+These cases use a uniform finite-volume driver with AstroTiger's
+`EulerState`, HLLC flux, dual-energy pressure recovery and entropy synchronization.
+Each case chooses its published γ at compile time. The SRHD/MHD option `hydro.gamma`
+has no effect here. See [profiles](../include/literature_hydro.hpp),
+[time stepping](../include/literature_hydro_fv.hpp) and
+[diagnostics](../src/literature_hydro.cpp).
+
+[Wibking & Krumholz §2.2.1](https://arxiv.org/pdf/2110.01792#page=4)
+combine primitive reconstruction, HLLC and second-order SSP Runge–Kutta in a
+finite-volume solver. Here `--grid.order=2` uses this combination with
+piecewise linear reconstruction, componentwise monotonized central slopes
+and piecewise constant data in the cells touching physical boundaries.
+`--grid.order=1` uses piecewise constant states and forward Euler.
+The CFL factor is 0.4 on the sum of directional signal speeds.
+A failed positivity check retries the whole step at half the time step.
+After two failures that step uses piecewise constant states.
+Both orders use one shared flux per interface.
+
+Use `--grid.cellsPerAxis=N` with N ≥ 4. The double Mach problem has 4N × N
+cells. The one-dimensional problems use N cells with unit transverse area.
+The driver supports the Newtonian ideal gas with Runge–Kutta stepping on a
+fixed uniform mesh. AMR, rotation, ADER and checkpoint/restart are unavailable.
+
+With output enabled the final file is `<problem>.csv`. A positive
+`--output.interval=K` adds `<problem>.<step>.csv` every K steps.
+Run different resolutions in separate directories. Columns include time,
+coordinates, density, velocity, pressure, total gas energy density, entropy
+tracer, specific internal energy and a flag for pressure from the tracer.
+Available references and disk diagnostics add columns. For cell-average
+comparisons, primitive variables are recovered from averaged conserved states.
+
+The console reports minimum density and pressure, peak density, step retries,
+and mass and energy balances. Boundary transfers are positive into the grid.
+The energy balance includes the RK-weighted external work for H10.
+The driver rejects nonpositive density or pressure and a mass or energy
+imbalance above 10⁻⁹ times the larger initial or current total.
+`tau_uses / samples` counts pressure fallback in accepted stage cell means.
+The counts exclude face reconstructions. Reference errors are volume means
+of absolute density differences and velocity-vector error magnitudes,
+plus the maximum absolute pressure error.
+
+## Comparisons
+
+1. **Advected isentropic vortex.** [Schaal et al. §5.1, Fig. 5](https://arxiv.org/pdf/1506.06140#page=11)
+   boost a strength-5 vortex at (5,5) by (1,1) on [0,10]². Four-point
+   Gauss–Legendre quadrature per axis projects the translated analytic field.
+   Compare `rho_l1`, `velocity_l1` and the mean error in p/ρᵞ at one crossing.
+   The periodic continuation has a small velocity mismatch in the Gaussian tails.
+2. **Acoustic modes.** [Stone et al. §8.1, Eq. 88 and Fig. 7](https://arxiv.org/pdf/0804.0402#page=15)
+   use ρ = 1, p = 3/5, sound speed 1 and amplitude 10⁻⁶ on the unit interval.
+   The standing case adds background velocity −1 to the right-going wave.
+   The fundamental Fourier mode gives phase error in radians and fractional
+   amplitude loss, including the finite cell-width correction. The linear
+   reference loses accuracy at second order in the wave amplitude.
+3. **Advected square.** [Hopkins §4.2.2, Fig. 3](https://arxiv.org/pdf/1409.7395#page=14)
+   place a square of side ½ with ρ = 4 in a unit box with ρ = 1 outside
+   and p = 2.5 everywhere. Exact periodic overlaps give mass 1.75.
+   The velocity (142.3, −31.4) makes the default run expensive even on
+   a coarse mesh. The additional control uses (1, −1) for one circuit.
+   Compare contact smearing and pressure drift.
+4. **LeBlanc.** [Wibking & Krumholz §3.1.4, Fig. 3](https://arxiv.org/pdf/2110.01792#page=8)
+   use ρ = (1, 10⁻³), p = (2/3)(10⁻¹, 10⁻¹⁰), zero velocity.
+   The jump starts at 3 on [0,9]. The reference intersects the rarefaction
+   and shock curves as in [Ketcheson, LeVeque & del Razo, Euler equations](https://www.clawpack.org/riemann_book/html/Euler.html).
+   Quadrature splits the cells at each wave. At t = 6 the exact contact
+   and shock lie near 6.73103 and 7.97471. The numerical estimates use the
+   strongest density and pressure drops in separate windows around the two
+   fronts. `e_overshoot` compares the peak specific internal energy to the
+   right star value on the initially dilute side.
+5. **Double rarefaction.** [Liska & Wendroff §3.1, Table 3.1, Test 2](https://www.math.umd.edu/~tadmor/centpack/publications/files/Liska-Wendroff_1-2D_comparison_tests_SISC2003-6-centpack.pdf#page=4)
+   start with ρ = 1, p = 0.4 and velocities −2 and 2 across x = ½.
+   Compare symmetry, central specific internal energy, the analytic left
+   head and tail and the exact central pressure ≈0.00189387342.
+6. **Shu–Osher.** [Wibking & Krumholz §3.1.5, Eqs. 46–51](https://arxiv.org/pdf/2110.01792#page=9)
+   prescribe the Mach-3 downstream state and ρ = 1 + 0.2 sin(5x)
+   upstream. The discontinuity starts at −4 on [−5,5]. The shock estimate
+   uses the largest pressure drop. `wave_range` and `wave_peak_x` describe
+   density in the window from 2 to 0.2 units behind that estimate.
+   Compare against an independently resolved one-dimensional calculation.
+7. **Interacting blasts.** [Liska & Wendroff §3.1, Fig. 3.4](https://www.math.umd.edu/~tadmor/centpack/publications/files/Liska-Wendroff_1-2D_comparison_tests_SISC2003-6-centpack.pdf#page=5)
+   set pressures 1000, 0.01 and 100 at unit density and zero velocity,
+   with breaks at 0.1 and 0.9. Total energy is 275.02. Compare the density
+   peak and contact positions against a resolved one-dimensional profile.
+8. **Implosion.** [Liska & Wendroff §4.7, Figs. 4.6–4.7](https://www.math.umd.edu/~tadmor/centpack/publications/files/Liska-Wendroff_1-2D_comparison_tests_SISC2003-6-centpack.pdf#page=14)
+   use a reflecting [0,0.3]² quadrant. The initial triangle x+y < 0.15
+   has (ρ,p) = (0.125,0.14) in an exterior (1,1). The projection integrates
+   triangular cuts. Compare early waves at t = 0.045 and late x–y symmetry.
+   The angle of summed momentum with positive x and y components in the
+   initial triangle estimates the direction of core outflow when present.
+9. **Double Mach reflection.** [Hu, Wang & Adams §3.5](https://arxiv.org/pdf/1210.3544#page=15)
+   prescribe a Mach-10 incident front on [0,4] × [0,1]. The front
+   x = 1/6 + (y + 20t)/√3 sets the initial cut and the moving upper boundary.
+   The lower edge uses the downstream state up to 1/6 and a slip wall
+   thereafter. Left inflow and right outflow complete the boundary.
+   Horizontal faces split at each cut and solve against the corresponding
+   exterior states at each RK stage. The wall shock is the strongest
+   pressure drop. Its vertical extension intersects the unperturbed incident
+   front at the estimated triple height. When resolved, the strongest
+   pressure increases behind the stem at the wall and half that height give
+   a reflected-angle estimate. The longest wall segment above density 12
+   measures the dense layer. Check these proxies against density and pressure
+   contours on successively finer grids before interpreting them as jet or
+   shock geometry.
+10. **Cold Keplerian disk.** [Hopkins §4.2.4, Eq. 34, Figs. 6–8](https://arxiv.org/pdf/1409.7395#page=18)
+    give the tapered density on [−2.5,2.5]² at p = 10⁻⁶. The external potential
+    is −1/√(r² + ε²). Here ε = 0.1. Cell centers sample the equilibrium so
+    unresolved orbital shear does not add initial heat. The default time is
+    one softened orbit at r = 1. For ten orbits use `--run.finalTime=63.302505361864325`.
+    Compare radial spreading, specific angular momentum and tangential-speed
+    error for |r−1| ≤ max(0.1, Δx/2). Angular change includes exterior exchange.
+    The gas has no self-gravity.

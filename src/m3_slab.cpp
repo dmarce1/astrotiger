@@ -7,6 +7,7 @@
 
 #include "gray_boundary.hpp"
 #include "gray_closure.hpp"
+#include "gray_simd.hpp"
 #include "m3_closure.hpp"
 
 namespace radiation {
@@ -100,30 +101,11 @@ namespace {
         double fourth, objective;
 
         bool evaluate(Slab const& a, Slab const& target) {
-            Slab moments{};
-            gram = {};
-            fourth = 0;
-            for (int i = n / 2; i < n; ++i) {
-                double const x = Rule::nodes[i], x2 = x * x;
-                double const even = a[0] + x2 * a[2], odd = x * (a[1] + x2 * a[3]);
-                if (!(even > std::abs(odd))) {
-                    return false;
-                }
-                auto const pair = massPair(even, odd, 0.5 * Rule::weights[i]);
-                moments[0] += pair.even;
-                moments[1] += x * pair.odd;
-                moments[2] += x2 * pair.even;
-                moments[3] += x2 * (x * pair.odd);
-                fourth += x2 * x2 * pair.even;
-                double const h = x * pair.hOdd;
-                gram[0] += pair.hEven;
-                gram[1] += h;
-                gram[2] += x2 * pair.hEven;
-                gram[3] += x2 * h;
-                gram[4] += x2 * x2 * pair.hEven;
-                gram[5] += x2 * x2 * h;
-                gram[6] += x2 * x2 * x2 * pair.hEven;
+            std::array<double, 5> moments;
+            if (!angular::slab<Rule>(a, moments, gram)) {
+                return false;
             }
+            fourth = moments[4];
             objective = 0;
             for (int i = 0; i < 4; ++i) {
                 residual[i] = moments[i] - target[i];
@@ -133,16 +115,33 @@ namespace {
         }
     };
 
-    double fitSlab(double f, double p, double q, Slab& a) {
+    double fitSlab(double f, double p, double q, Slab& a, double& mass) {
         Slab const target{1, f, p, q};
         a = {1, 0, 0, 0};
         Fit fit{{0, -f, 1.0 / 3 - p, -q}, {4, 0, 4.0 / 3, 0, 4.0 / 5, 0, 4.0 / 7}, 0.2, 4.0 / 3};
-        for (int iteration = 0; iteration < 64; ++iteration) {
+        for (int iteration = 0; iteration <= 64; ++iteration) {
             double const oddTolerance = 5.e-13 * std::max(std::abs(f), std::abs(q));
             if (std::abs(fit.residual[0]) <= 3.e-13 && std::abs(fit.residual[2]) <= 3.e-13 &&
                 std::abs(fit.residual[1]) <= oddTolerance &&
                 std::abs(fit.residual[3]) <= oddTolerance) {
                 return fit.fourth;
+            }
+            // Near a narrow peak the terms in the cubic multiplier nearly
+            // cancel. A common error in intensity can dominate all four
+            // residuals. Normalize the positive quadrature measure explicitly
+            // and still require the original tolerances on every moment.
+            if (iteration >= 24 && std::abs(fit.residual[0]) < 1.e-8) {
+                double const m = 1 + fit.residual[0];
+                auto const error = [&](int j) {
+                    return std::abs(fit.residual[j] - target[j] * fit.residual[0]) / m;
+                };
+                if (error(1) <= oddTolerance && error(2) <= 3.e-13 && error(3) <= oddTolerance) {
+                    mass = m;
+                    return fit.fourth / m;
+                }
+            }
+            if (iteration == 64) {
+                break;
             }
             std::array<Slab, 4> h;
             double scale = std::abs(fit.objective);
@@ -191,7 +190,8 @@ namespace {
             break;
         }
         Slab a;
-        return fitSlab(f, p, q, a);
+        double mass = 1;
+        return fitSlab(f, p, q, a, mass);
     }
 
     // Rotate (x',y',z')=(y,z,x) to keep the same polar grid if transverse
@@ -202,21 +202,6 @@ namespace {
             q(1, 1, 2), q(1, 1, 0), q(1, 2, 2), q(1, 2, 0), q(2, 2, 2), q(2, 2, 0)};
     }
 
-    // A sufficient certificate near isotropy. Bound the three nonconstant
-    // spherical harmonic blocks of the P3 reconstruction by Cauchy-Schwarz.
-    // The product rule integrates every degree-six basis product exactly.
-    bool positiveP3(M3 const& u) {
-        auto const q = thirdMoment(u);
-        double const e = u[0];
-        double const h2 = sqr(u[1]) + sqr(u[2]) + sqr(u[3]);
-        double const p2 =
-            sqr(u[4]) + sqr(u[7]) + sqr(e - u[4] - u[7]) + 2 * (sqr(u[5]) + sqr(u[6]) + sqr(u[8]));
-        double const q2 = sqr(u[9]) + sqr(u[14]) + sqr(q.q[9]) + 6 * sqr(u[13]) +
-            3 * (sqr(u[10]) + sqr(u[11]) + sqr(u[12]) + sqr(q.q[5]) + sqr(u[15]) + sqr(q.q[8]));
-        return 3 * std::sqrt(h2) + 7.5 * std::sqrt(std::max(0., p2 - e * e / 3)) +
-            17.5 * std::sqrt(std::max(0., q2 - 0.6 * h2)) <
-            0.99 * e;
-    }
 }    // namespace
 
 bool m3Realizable(M3 const& u, bool slab, M3Check check, double roundoff) {
@@ -245,7 +230,7 @@ bool m3Realizable(M3 const& u, bool slab, M3Check check, double roundoff) {
         }
         normalized[j] = u[j] / u[0];
     }
-    if (positiveP3(normalized)) {
+    if (detail::positiveP3(normalized)) {
         return true;
     }
     // Directional constraints alone do not establish joint realizability.
@@ -363,8 +348,10 @@ std::array<double, 4> outgoingM3Slab(
     }
 
     Slab a;
-    fourth = fitSlab(f, p, q, a);
-    return gray::outgoing<gray::Rule>(energy, outward, a, {f, p, q, fourth});
+    double mass = 1;
+    fourth = fitSlab(f, p, q, a, mass);
+    return gray::outgoing<gray::Rule>(energy / mass, outward, a,
+        {mass * f, mass * p, mass * q, mass * fourth});
 }
 
 M3 m3Flux(M3 const& u, FourthMoment const& r, int d) {

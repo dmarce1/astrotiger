@@ -4,7 +4,10 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <experimental/simd>
 #include <stdexcept>
+
+#include "gray_simd.hpp"
 
 namespace radiation::gray {
 
@@ -15,38 +18,44 @@ namespace radiation::gray {
 template <class Rule, std::size_t N>
 std::array<double, N> outgoing(double energy, int outward, std::array<double, N> const& a,
     std::array<double, N> const& full) {
-    constexpr auto n = Rule::nodes.size();
     using Slab = std::array<double, N>;
-    auto const integrate = [&](int side, bool mapped, Slab& flux) {
-        for (std::size_t i = mapped ? 0 : n / 2; i < n; ++i) {
-            double const x = mapped ? 0.5 * (1 + Rule::nodes[i]) : Rule::nodes[i];
-            double const mu = side * x;
-            double const even = a[0] + x * x * a[2];
-            double odd = a[1];
+    auto const integrate = [&]<bool mapped>(int side, Slab& flux) {
+        namespace stdx = std::experimental;
+        constexpr auto& polar = angular::polar<Rule, mapped>;
+        constexpr auto count = polar[0].size();
+        using V = angular::Pack<count>;
+        std::array<V, N> sums{};
+        for (std::size_t i = 0; i < count; i += V::size()) {
+            V const x(&polar[0][i], stdx::element_aligned);
+            V const mu = side * x;
+            V const even = a[0] + x * x * a[2];
+            V odd(a[1]);
             if constexpr (N == 4) {
                 odd += x * x * a[3];
             }
-            double const z = even + mu * odd;
-            if (!(z > 0)) {
+            V const z = even + mu * odd;
+            if (!stdx::all_of(z > 0)) {
                 return false;
             }
-            double const z2 = z * z;
-            double moment = (mapped ? 0.25 : 0.5) * Rule::weights[i] / (z2 * z2);
-            for (auto& value : flux) {
+            V const z2 = z * z;
+            V moment = V(&polar[1][i], stdx::element_aligned) / (z2 * z2);
+            for (auto& value : sums) {
                 moment *= mu;
                 value += moment;
             }
         }
+        for (std::size_t i = 0; i < N; ++i)
+            flux[i] = stdx::reduce(sums[i]);
         return true;
     };
     Slab result{}, opposite{};
-    bool resolved = integrate(outward, true, result) && integrate(-outward, true, opposite);
+    bool resolved = integrate.template operator()<true>(outward, result) &&
+        integrate.template operator()<true>(-outward, opposite);
     for (std::size_t i = 0; i < N && resolved; ++i) {
         resolved = std::abs(result[i] + opposite[i] - full[i]) <= 1e-11;
     }
     if (!resolved) {
-        result = {};
-        if (!integrate(outward, false, result)) {
+        if (!integrate.template operator()<false>(outward, result)) {
             throw std::domain_error("Invalid gray boundary intensity on the polar grid");
         }
     }

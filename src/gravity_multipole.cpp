@@ -5,36 +5,39 @@
 #include <numbers>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include "gravity_boundary.hpp"
+#include "gravity_simd.hpp"
 
 namespace gravity::detail {
 namespace {
 
-    using Point = std::array<double, 3>;
     using Moment = std::array<double, 2>;
 
-    double radius2(Point const &x) {
+    template <typename V>
+    V radius2(std::array<V, 3> const &x) {
         return x[0] * x[0] + x[1] * x[1] + x[2] * x[2];
     }
 
     // Real and imaginary parts of r^l P_l^m(cos theta) exp(i m phi).
     // Omit the Condon-Shortley phase on both sides of the addition theorem.
-    void harmonics(Point const &x, int degree, auto &&visit) {
-        double const r2 = radius2(x);
-        double re = 1, im = 0;
+    template <typename V>
+    void harmonics(std::array<V, 3> const &x, int degree, auto &&visit) {
+        V const r2 = radius2(x);
+        V re = 1, im = 0;
         int index = 0;
         for (int m = 0; m <= degree; ++m) {
-            double prev = 0, p = 1;
+            V prev = 0, p = 1;
             for (int l = m; l <= degree; ++l) {
                 visit(index++, p * re, p * im);
-                double const next = ((2 * l + 1) * x[2] * p - (l + m) * r2 * prev) / (l + 1 - m);
+                V const next = ((2 * l + 1) * x[2] * p - (l + m) * r2 * prev) / (l + 1 - m);
                 prev = p;
                 p = next;
             }
-            double const newRe = (2 * m + 1) * (x[0] * re - x[1] * im);
+            V const newRe = (2 * m + 1) * (x[0] * re - x[1] * im);
             im = (2 * m + 1) * (x[1] * re + x[0] * im);
             re = newRe;
         }
@@ -82,51 +85,94 @@ namespace {
         return (i + 0.5) / n - 0.5;
     }
 
+    template <typename V>
+    V coordinates(int start, int n) {
+        if constexpr (std::is_same_v<V, double>)
+            return coordinate(start, n);
+        else
+            return V([&](auto lane) { return coordinate(start + int(lane), n); });
+    }
+
     void fillGhosts(Mesh &mesh, std::span<Moment const> moments, int degree, bool edges) {
         int const n = mesh.n;
         for (int layer = 0; layer < mesh.layers; ++layer) {
             for (int f = 0; f < 6; ++f) {
                 int const d = f / 2;
-                Point x;
-                x[d] = coordinate(f % 2 ? n + layer : -1 - layer, n);
+                double const normal = coordinate(f % 2 ? n + layer : -1 - layer, n);
                 // Hermite cells need one complete ghost shell. Assign each
                 // edge and corner to its lowest-numbered exterior axis.
                 int const rows = edges && layer == 0 && d < 2;
                 int const cols = edges && layer == 0 && d == 0;
                 for (int i = -rows; i < n + rows; ++i) {
-                    x[(d + 1) % 3] = coordinate(i, n);
-                    for (int j = -cols; j < n + cols; ++j) {
-                        x[(d + 2) % 3] = coordinate(j, n);
+                    double const row = coordinate(i, n);
+                    // All targets in the pack traverse the same coefficients.
+                    // The last face index is contiguous only for x faces.
+                    forRow(-cols, n + cols, [&]<typename V>(int j) {
+                        using std::sqrt;
+                        std::array<V, 3> x;
+                        x[d] = normal;
+                        x[(d + 1) % 3] = row;
+                        x[(d + 2) % 3] = coordinates<V>(j, n);
                         // Evaluating regular polynomials at x/r^2 gives r^-l.
-                        double const inv = 1 / radius2(x);
-                        Point const y{x[0] * inv, x[1] * inv, x[2] * inv};
-                        double phi = 0;
-                        harmonics(y, degree, [&](int a, double re, double im) {
+                        V const inv = 1 / radius2(x);
+                        std::array<V, 3> const y{x[0] * inv, x[1] * inv, x[2] * inv};
+                        V phi(0);
+                        harmonics(y, degree, [&](int a, V re, V im) {
                             phi += moments[a][0] * re + moments[a][1] * im;
                         });
-                        mesh.phi[mesh.face(f, i, j, -layer)] = phi * std::sqrt(inv);
-                    }
+                        V const value = phi * sqrt(inv);
+                        auto *dst = mesh.phi.data() + mesh.face(f, i, j, -layer);
+                        if constexpr (!std::is_same_v<V, double>) {
+                            auto const stride = mesh.stride[(d + 2) % 3];
+                            for (std::size_t lane = 0; lane < V::size(); ++lane)
+                                dst[lane * stride] = value[lane];
+                        } else {
+                            *dst = value;
+                        }
+                    });
                 }
             }
         }
     }
 
-    MultipoleMoments gridMoments(int n, std::span<double const> source, int degree) {
-        if (n < 1 || source.size() != std::size_t(n) * n * n)
-            throw std::invalid_argument("Invalid multipole source extent");
-        MultipoleMoments raw(degree);
-        std::size_t cell = 0;
-        for (int i = 0; i < n; ++i)
-            for (int j = 0; j < n; ++j)
-                for (int k = 0; k < n; ++k) {
-                    double const b = source[cell++];
-                    if (b != 0)
-                        raw.add({coordinate(i, n), coordinate(j, n), coordinate(k, n)}, b);
-                }
-        return raw;
-    }
-
 }    // namespace
+
+MultipoleMoments Multipoles::gridMoments(int n, std::span<double const> source, int degree) {
+    if (n < 1 || source.size() != std::size_t(n) * n * n)
+        throw std::invalid_argument("Invalid multipole source extent");
+    MultipoleMoments raw(degree);
+    for (int i = 0; i < n; ++i) {
+        for (int j = 0; j < n; ++j) {
+            auto const* row = source.data() + (std::size_t(i) * n + j) * n;
+            forRow(0, n, [&]<typename V>(int k) {
+                if constexpr (std::is_same_v<V, double>) {
+                    raw.add({coordinate(i, n), coordinate(j, n), coordinate(k, n)}, row[k]);
+                } else {
+                    V const b = load<V>(row + k);
+                    if (all_of(b == 0))
+                        return;
+                    std::array<V, 3> const x{coordinate(i, n), coordinate(j, n), coordinates<V>(k, n)};
+                    V r2 = radius2(x);
+                    where(b == 0, r2) = V(0);
+                    raw.maxRadius2_ = std::max(raw.maxRadius2_, hmax(r2));
+                    // Evaluate several recurrences at once, but accumulate
+                    // each coefficient in the original source order.
+                    harmonics(x, degree, [&](int a, V re, V im) {
+                        re *= b;
+                        im *= b;
+                        auto &term = raw.terms_[a];
+                        for (std::size_t lane = 0; lane < V::size(); ++lane) {
+                            term[0] += re[lane];
+                            term[1] += im[lane];
+                        }
+                    });
+                }
+            });
+        }
+    }
+    return raw;
+}
+
 }    // namespace gravity::detail
 
 namespace gravity {

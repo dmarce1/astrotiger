@@ -11,9 +11,18 @@
 #include <fftw3.h>
 
 #include "gravity_boundary.hpp"
+#include "gravity_simd.hpp"
 
 namespace gravity::detail {
 namespace {
+
+    // The packed face and the transform line are disjoint. Keep the order
+    // of contractions across rows and quadrature nodes unchanged.
+    void addScaled(double* dst, double const* src, int n, double scale) {
+        forRow(0, n, [&]<typename V>(int i) {
+            store(dst + i, load<V>(dst + i) + scale * load<V>(src + i));
+        });
+    }
 
     using Plan = std::unique_ptr<fftw_plan_s, decltype(&fftw_destroy_plan)>;
 
@@ -120,9 +129,7 @@ struct James::Data {
                         for (int i = 0; i <= n; ++i) {
                             auto* row =
                                 parallel[src * layers + dst][odd].data() + std::size_t(i) * (n + 1);
-                            for (int j = 0; j <= n; ++j) {
-                                row[j] += scale * line[i] * line[j];
-                            }
+                            addScaled(row, line.data(), n + 1, scale * line[i]);
                         }
                     }
                 }
@@ -199,21 +206,18 @@ struct James::Data {
             std::fill(line.begin(), line.end(), 0);
             for (int i = 0; i < n; ++i) {
                 double const k = term.k[(to % 2 ? n - i : i + 1) + t];
-                for (int j = 0; j < n; ++j) {
-                    line[j] += k * src[std::size_t(i) * n + j];
-                }
+                addScaled(line.data(), src + std::size_t(i) * n, n, k);
             }
             fftw_execute(linePlan.get());
-            for (int i = 0; i < pad; ++i) {
-                line[i] *= term.spectrum[i];
-            }
+            forRow(0, pad, [&]<typename V>(int i) {
+                store(&line[i], load<V>(&line[i]) *
+                    load<V>(&term.spectrum[i]));
+            });
             fftw_execute(linePlan.get());
             for (int i = 0; i < n; ++i) {
                 double const k =
                     screen(s, [&](int l) { return term.k[(from % 2 ? n - i : i + 1) + l]; });
-                for (int j = 0; j < n; ++j) {
-                    dst[std::size_t(i) * n + j] += k * line[j];
-                }
+                addScaled(dst + std::size_t(i) * n, line.data(), n, k);
             }
         }
         for (int i = 0; i < n; ++i) {

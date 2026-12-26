@@ -13,6 +13,7 @@
 #include <numeric>
 #include <optional>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -22,26 +23,58 @@
 #endif
 #include "gravity.hpp"
 #include "gravity_boundary.hpp"
+#include "gravity_simd.hpp"
 #include "stellar_profile.hpp"
 
 namespace gravity {
 namespace {
 
 #if __has_include(<experimental/simd>)
-    constexpr int nativeWidth = std::experimental::native_simd<double>::size();
+    using Row = std::experimental::native_simd<double>;
+    constexpr int nativeWidth = Row::size();
+    using HalfRow = std::experimental::resize_simd_t<(nativeWidth + 1) / 2, Row>;
 #else
     constexpr int nativeWidth = 1;
 #endif
+    using detail::load;
+    using detail::store;
+
+    void scaleField(std::span<double> dest, std::span<double const> src, double factor) {
+        detail::forRow(std::size_t(0), src.size(), [&]<typename V>(std::size_t i) {
+            store(&dest[i], factor * load<V>(&src[i]));
+        });
+    }
+
+    // An uncentered Hermite plane needs just the peak. The scalar source
+    // can alias the RHS, so read each pack before storing its centered value.
+    double sourcePeak(std::span<double const> density, std::span<double> centered = {},
+        double background = 0., double correction = 0.) {
+        double peak = 0;
+        detail::forRow(std::size_t(0), density.size(), [&]<typename V>(std::size_t i) {
+            using std::abs;
+            V value = load<V>(&density[i]);
+            if (!centered.empty()) {
+                value = (value - background) - correction;
+                store(&centered[i], value);
+            }
+            if constexpr (std::is_same_v<V, double>)
+                peak = std::max(peak, abs(value));
+            else
+                peak = std::max(peak, hmax(abs(value)));
+        });
+        return peak;
+    }
+
     enum class Layout { canonical, packedInput, packedOutput };
 
-    // A 16-cell row has four members per color even on a wider target.
-    constexpr int packWidth(int n) {
-        return n == 16 ? std::min(4, nativeWidth) : nativeWidth;
+    // Four-color 16-cell rows and two-color 8-cell rows have four members per color.
+    constexpr int packWidth(int n, int order) {
+        return n == 4 * order ? std::min(4, nativeWidth) : nativeWidth;
     }
 
     struct Level : detail::Mesh {
         std::vector<double> rhs;
-        std::unique_ptr<double[]> rowScratch;    // Scratch only on the SIMD level.
+        double *rowScratch = nullptr;    // Shared by all vectorized levels.
         bool periodic;
         double reflection;
 
@@ -53,7 +86,7 @@ namespace {
           // interpolation through zero there fixes the coarse error ghosts.
           , reflection(double(n - finest) / (n + finest)) {}
 
-        template <bool packed = false>
+        template <int colors = 0>
         void updateGhosts() {
             if (!periodic && reflection == 0) {
                 return;    // Preserve the inhomogeneous fine boundary.
@@ -61,13 +94,19 @@ namespace {
             STELLAR_REGION(ghosts, n);
             // Include the previously filled edges for trilinear interpolation.
             for (int d = 0; d < 3; ++d) {
-                if constexpr (packed) {
+                if constexpr (colors != 0) {
                     if (d == 2) {
                         // Wrapping by n leaves the residue class unchanged.
-                        int const run = pitch / 4;
+                        int const run = pitch / colors;
                         for (std::size_t p = 0; p < phi.size(); p += pitch) {
-                            for (int l = 0; l < 2; ++l) {
-                                auto const lo = p + l * run, hi = lo + 2 * run;
+                            if (!periodic) {
+                                // Coarse Dirichlet levels have one ghost on each side.
+                                phi[p] = reflection * phi[p + run];
+                                phi[p + pitch - 1] = reflection * phi[p + run - 1];
+                                continue;
+                            }
+                            for (int l = 0; l < colors / 2; ++l) {
+                                auto const lo = p + l * run, hi = lo + pitch / 2;
                                 phi[lo] = phi[lo + run - 1];
                                 phi[hi + run - 1] = phi[hi];
                             }
@@ -93,21 +132,28 @@ namespace {
             }
         }
 
-        double shell(std::size_t p, int r) const {
-            return (phi[p - r * stride[0]] + phi[p + r * stride[0]]) +
-                (phi[p - r * stride[1]] + phi[p + r * stride[1]]) + (phi[p - r] + phi[p + r]);
-        }
-
-        template <int order>
-        double neighbors(std::size_t p) const {
+        template <int order, typename V = double>
+        V neighbors(std::size_t p) const {
+            auto const shell = [&](int r) {
+                auto const pair = [&](std::size_t s) {
+                    return load<V>(phi.data() + p - s) + load<V>(phi.data() + p + s);
+                };
+                return pair(r * stride[0]) + pair(r * stride[1]) + pair(r);
+            };
             if constexpr (order == 4) {
-                return (16 * shell(p, 1) - shell(p, 2)) * (1.0 / 12);
+                return (16 * shell(1) - shell(2)) * (1.0 / 12);
             }
-            return shell(p, 1);
+            return shell(1);
         }
 
         template <int order>
         static constexpr double diagonal = order == 4 ? 7.5 : 6.0;
+
+        template <int order, typename V = double>
+        V defect(std::size_t p, std::size_t b) const {
+            return load<V>(rhs.data() + b) + neighbors<order, V>(p) -
+                diagonal<order> * load<V>(phi.data() + p);
+        }
 
         void markSweep(bool reverse) const {
             if (reverse)
@@ -138,132 +184,160 @@ namespace {
         }
 
 #if __has_include(<experimental/simd>)
-        // Transpose each padded k-row into four residue classes in place.
-        // Including the two ghosts on each end gives four equal runs and
-        // permits contiguous loads even for the k +/- 2 stencil at a face.
-        template <bool pack>
+        // Each padded row has one extra point per color. The equal runs
+        // permit contiguous loads all the way out to the face ghosts.
+        template <int colors, bool pack>
         void transposeRows(int line) {
-            int const run = line / 4;
+            int const run = line / colors;
             for (std::size_t p = 0; p < phi.size(); p += line) {
                 double * const data = phi.data() + p;
-                std::copy_n(data, line, rowScratch.get());
+                std::copy_n(data, line, rowScratch);
                 for (int t = 0; t < run; ++t) {
-                    for (int r = 0; r < 4; ++r) {
+                    for (int r = 0; r < colors; ++r) {
                         if constexpr (pack) {
-                            data[r * run + t] = rowScratch[4 * t + r];
+                            data[r * run + t] = rowScratch[colors * t + r];
                         } else {
-                            data[4 * t + r] = rowScratch[r * run + t];
+                            data[colors * t + r] = rowScratch[r * run + t];
                         }
                     }
                 }
             }
         }
 
-        // Each lane visits k = phase + 4*t. Only points within one color
+        // Each lane visits k = phase + order*t. Only points within one color
         // move together. The next pass sees all writes and refreshed ghosts.
-        template <int width>
+        template <int order, int width>
         void smoothPacked(int sweeps, bool reverse, Layout layout) {
-            constexpr int lanes = packWidth(width);
+            constexpr int lanes = packWidth(width, order);
             using Pack = std::experimental::simd<double,
                 std::experimental::simd_abi::deduce_t<double, lanes>>;
             int const side = width ? width : n;
-            int const line = side + 4;
-            int const run = line / 4;
-            auto const offset = [run](int k) { return (k % 4) * run + k / 4; };
+            int const line = side + order;
+            int const run = line / order;
+            auto const offset = [run](int k) { return (k % order) * run + k / order; };
             auto const sx = std::size_t(line) * line;
             auto const sy = std::size_t(line);
             constexpr auto flags = std::experimental::element_aligned;
             if (layout != Layout::packedInput) {
                 markSweep(reverse);
-                transposeRows<true>(line);
+                transposeRows<order, true>(line);
             }
-            for (int pass = 0; pass < 4 * sweeps; ++pass) {
+            for (int pass = 0; pass < order * sweeps; ++pass) {
                 markSweep(reverse);
-                int const color = reverse ? 3 - pass % 4 : pass % 4;
+                int const color = reverse ? order - 1 - pass % order : pass % order;
                 for (int i = 0; i < side; ++i) {
                     for (int j = 0; j < side; ++j) {
-                        int const phase = (i + j + color) % 4;
-                        auto * const base = phi.data() + (i + 2) * sx + (j + 2) * sy;
+                        int const phase = (i + j + color) % order;
+                        constexpr int depth = order / 2;
+                        auto * const base = phi.data() + (i + depth) * sx + (j + depth) * sy;
                         auto const * const source =
                             rhs.data() + (std::size_t(i) * side + j) * side + phase;
-                        for (int t = 0; t < side / 4; t += lanes) {
-                            auto * const p = base + offset(phase + 2) + t;
+                        for (int t = 0; t < side / order; t += lanes) {
+                            auto * const p = base + offset(phase + depth) + t;
                             auto const shell = [&](int r) {
                                 return (Pack(p - r * sx, flags) + Pack(p + r * sx, flags)) +
                                     (Pack(p - r * sy, flags) + Pack(p + r * sy, flags)) +
-                                    (Pack(base + offset(phase + 2 - r) + t, flags) +
-                                        Pack(base + offset(phase + 2 + r) + t, flags));
+                                    (Pack(base + offset(phase + depth - r) + t, flags) +
+                                        Pack(base + offset(phase + depth + r) + t, flags));
                             };
-                            Pack const b([&](auto l) { return source[4 * (t + l)]; });
-                            Pack const values = (16 * shell(1) - shell(2)) * (1.0 / 12);
-                            Pack const next = (b + values) * (1.0 / diagonal<4>);
+                            Pack const b([&](auto l) { return source[order * (t + l)]; });
+                            Pack values = shell(1);
+                            if constexpr (order == 4)
+                                values = (16 * values - shell(2)) * (1.0 / 12);
+                            Pack const next = (b + values) * (1.0 / diagonal<order>);
                             next.copy_to(p, flags);
                         }
                     }
                 }
-                updateGhosts<true>();
+                updateGhosts<order>();
             }
             if (layout != Layout::packedOutput) {
                 markSweep(reverse);
-                transposeRows<false>(line);
+                transposeRows<order, false>(line);
             }
         }
 #endif
 
+        template <int order, bool reverse>
+        void smoothRows(int sweeps, Layout layout) {
+#if __has_include(<experimental/simd>)
+            if (rowScratch) {
+                // Unroll rows with four or eight points of each color.
+                if (n == 4 * order) {
+                    smoothPacked<order, 4 * order>(sweeps, reverse, layout);
+                } else if (n == 8 * order) {
+                    smoothPacked<order, 8 * order>(sweeps, reverse, layout);
+                } else {
+                    smoothPacked<order, 0>(sweeps, reverse, layout);
+                }
+                return;
+            }
+#endif
+            smoothScalar<order, reverse>(sweeps);
+        }
+
         template <int order, bool reverse = false>
         void smooth(int sweeps, Layout layout = Layout::canonical) {
-            if constexpr (order == 4) {
 #ifdef ASTROTIGER_SMOOTHER_TIMING
+            if constexpr (order == 4) {
                 stellar_profile::SmootherTimer timer;
-#endif
-#if __has_include(<experimental/simd>)
-                if (rowScratch) {
-                    // Unroll the short rows of the two smallest AVX2 grids.
-                    if (n == 16) {
-                        smoothPacked<16>(sweeps, reverse, layout);
-                    } else if (n == 32) {
-                        smoothPacked<32>(sweeps, reverse, layout);
-                    } else {
-                        smoothPacked<0>(sweeps, reverse, layout);
-                    }
-                    return;
-                }
-#endif
-                smoothScalar<order, reverse>(sweeps);
-            } else {
-                smoothScalar<order, reverse>(sweeps);
+                return smoothRows<order, reverse>(sweeps, layout);
             }
+#endif
+            smoothRows<order, reverse>(sweeps, layout);
         }
 
         // Fuse the defect and its restriction so no residual volume is needed.
         // The stencil is scaled by h^2. A coarse source is 4 times the mean.
-        template <int order>
-        double residual(Level* coarse) const {
+        template <int order, bool packed>
+        double residualRows(Level *coarse) const {
+            constexpr int width = packed ? nativeWidth : 2;
             double norm2 = 0;
             std::size_t cell = 0;
             for (int i = 0; i < n; i += 2) {
                 for (int j = 0; j < n; j += 2) {
-                    for (int k = 0; k < n; k += 2) {
-                        double sum = 0;
-                        for (int x = i; x < i + 2; ++x) {
-                            for (int y = j; y < j + 2; ++y) {
-                                auto const b = (std::size_t(x) * n + y) * n + k;
-                                auto const p = index(x + 1, y + 1, k + 1);
-                                for (int z = 0; z < 2; ++z) {
-                                    double const r = rhs[b + z] + neighbors<order>(p + z) -
-                                        diagonal<order> * phi[p + z];
-                                    sum += r;
-                                    norm2 += r * r;
+                    for (int k = 0; k < n; k += width) {
+                        std::array<std::array<double, width>, 4> rows;
+                        for (int q = 0; q < 4; ++q) {
+                            int const x = i + q / 2, y = j + q % 2;
+                            auto const b = (std::size_t(x) * n + y) * n + k;
+                            auto const p = index(x + 1, y + 1, k + 1);
+#if __has_include(<experimental/simd>)
+                            if constexpr (packed) {
+                                store(rows[q].data(), defect<order, Row>(p, b));
+                                continue;
+                            }
+#endif
+                            rows[q] = {defect<order>(p, b), defect<order>(p + 1, b + 1)};
+                        }
+                        // Keep the original 2x2x2 addition order, including
+                        // the scalar convergence norm. Restriction needs no norm.
+                        for (int z = 0; z < width; z += 2) {
+                            if (coarse) {
+                                double sum = 0;
+                                for (auto const &r : rows)
+                                    sum = (sum + r[z]) + r[z + 1];
+                                coarse->rhs[cell++] = 0.5 * sum;
+                            } else {
+                                for (auto const &r : rows) {
+                                    norm2 += r[z] * r[z];
+                                    norm2 += r[z + 1] * r[z + 1];
                                 }
                             }
-                        }
-                        if (coarse) {
-                            coarse->rhs[cell++] = 0.5 * sum;
                         }
                     }
                 }
             }
             return norm2;
+        }
+
+        template <int order>
+        double residual(Level *coarse) const {
+            if constexpr (nativeWidth > 1) {
+                if (rowScratch && n % nativeWidth == 0)
+                    return residualRows<order, true>(coarse);
+            }
+            return residualRows<order, false>(coarse);
         }
 
         // A coarse RHS is scaled by (2h)^2 instead of h^2. The adjoint
@@ -296,26 +370,45 @@ namespace {
                     auto const row = [m](int a, int b) { return (std::size_t(a) * m + b) * m; };
                     auto const a = row(i / 2, j / 2), b = row(x.index, j / 2);
                     auto const c = row(i / 2, y.index), d = row(x.index, y.index);
-                    auto const scatter = [&](int z, double r) {
+                    auto const scatter = [&]<typename V>(int z, V r) {
                         r *= 1.0 / 128;
-                        v[a + z] += 9 * r;
-                        v[b + z] += 3 * x.weight * r;
-                        v[c + z] += 3 * y.weight * r;
-                        v[d + z] += x.weight * y.weight * r;
+                        auto const add = [&](std::size_t row, V value) {
+                            auto * const dest = v.data() + row + z;
+                            store(dest, load<V>(dest) + value);
+                        };
+                        add(a, 9 * r);
+                        add(b, 3 * x.weight * r);
+                        add(c, 3 * y.weight * r);
+                        add(d, x.weight * y.weight * r);
                     };
                     auto const p = index(i + 1, j + 1, 1);
                     auto const start = (std::size_t(i) * n + j) * n;
-                    auto const defect = [&](int k) {
-                        return rhs[start + k] + neighbors<order>(p + k) -
-                            diagonal<order> * phi[p + k];
-                    };
                     // Contract the [1,3,3,1] stencil in z first. Each fine
                     // residual is evaluated once, with no scratch volume.
-                    double prev = 0, left = defect(0);
+#if __has_include(<experimental/simd>)
+                    if (rowScratch && n % nativeWidth == 0) {
+                        double * const r = rowScratch + 1;
+                        r[-1] = r[n] = 0;
+                        for (int k = 0; k < n; k += nativeWidth)
+                            store(r + k, defect<order, Row>(p + k, start + k));
+                        scatter(low.index, low.weight * r[0]);
+                        for (int k = 0; k < n; k += nativeWidth) {
+                            auto const sample = [&](int offset) {
+                                auto const * const src = r + k + offset;
+                                return HalfRow([&](auto l) { return src[2 * l]; });
+                            };
+                            scatter(k / 2, sample(-1) + 3 * (sample(0) + sample(1)) + sample(2));
+                        }
+                        scatter(high.index, high.weight * r[n - 1]);
+                        continue;
+                    }
+#endif
+                    double prev = 0, left = defect<order>(p, start);
                     scatter(low.index, low.weight * left);
                     for (int k = 0; k < n; k += 2) {
-                        double const right = defect(k + 1);
-                        double const next = k + 2 < n ? defect(k + 2) : 0;
+                        double const right = defect<order>(p + k + 1, start + k + 1);
+                        double const next = k + 2 < n ?
+                            defect<order>(p + k + 2, start + k + 2) : 0;
                         scatter(k / 2, prev + 3 * (left + right) + next);
                         prev = right;
                         left = next;
@@ -335,9 +428,29 @@ namespace {
                     auto const b = (i & 1) ? a + sx : a - sx;
                     auto const c = (j & 1) ? a + sy : a - sy;
                     auto const d = (j & 1) ? b + sy : b - sy;
-                    auto const xy = [&](int z) {
-                        return (9 * v[a + z] + 3 * (v[b + z] + v[c + z]) + v[d + z]) * (1.0 / 64);
+                    auto const xy = [&]<typename V = double>(int z) {
+                        auto const read = [&](std::size_t row) {
+                            return load<V>(v.data() + row + z);
+                        };
+                        return (9 * read(a) + 3 * (read(b) + read(c)) + read(d)) * (1.0 / 64);
                     };
+#if __has_include(<experimental/simd>)
+                    if (rowScratch && n % nativeWidth == 0) {
+                        // One interpolated coarse row feeds the even/odd fine pairs.
+                        rowScratch[0] = xy(-1);
+                        rowScratch[coarse.n + 1] = xy(coarse.n);
+                        for (int z = 0; z < coarse.n; z += HalfRow::size())
+                            store(rowScratch + z + 1, xy.template operator()<HalfRow>(z));
+                        for (int k = 0; k < n; k += nativeWidth) {
+                            auto const * const r = rowScratch + k / 2;
+                            Row const middle([&](auto l) { return r[l / 2 + 1]; });
+                            Row const side([&](auto l) { return r[l / 2 + 2 * (l % 2)]; });
+                            double * const dest = phi.data() + p + k;
+                            store(dest, load<Row>(dest) + (3 * middle + side));
+                        }
+                        continue;
+                    }
+#endif
                     double left = xy(-1), middle = xy(0);
                     for (int k = 0; k < n; k += 2) {
                         double const right = xy(k / 2 + 1);
@@ -403,6 +516,7 @@ namespace {
 struct Solver::Impl {
     Options opts;
     double h;
+    std::unique_ptr<double[]> rowScratch;
     std::vector<Level> levels;
 #ifdef ASTROTIGER_CUDA
     std::optional<astro_cuda::Gravity> gpu;
@@ -475,10 +589,13 @@ struct Solver::Impl {
 #endif
         for (int width = n; width >= 2; width /= 2) {
             levels.emplace_back(width, n, opts.boundary == Boundary::periodic, opts.order);
-        }
-        int const lanes = packWidth(n);
-        if (opts.simdSmoother && opts.order == 4 && lanes > 1 && n % (4 * lanes) == 0) {
-            levels.front().rowScratch = std::make_unique_for_overwrite<double[]>(n + 4);
+            int const order = width == n ? opts.order : 2;
+            int const lanes = packWidth(width, order);
+            if (opts.simdSmoother && lanes > 1 && width % (order * lanes) == 0) {
+                if (!rowScratch)
+                    rowScratch = std::make_unique_for_overwrite<double[]>(width + order);
+                levels.back().rowScratch = rowScratch.get();
+            }
         }
     }
 
@@ -529,10 +646,7 @@ struct Solver::Impl {
             -4 * std::numbers::pi_v<long double> * opts.gravitationalConstant * h * h / scale;
         if (units >= std::numeric_limits<double>::min() &&
             units <= std::numeric_limits<double>::max()) {
-            double const factor = static_cast<double>(units);
-            for (double& value : fine.phi) {
-                value *= factor;
-            }
+            scaleField(fine.phi, fine.phi, static_cast<double>(units));
         } else {
             // The potential itself may be representable even if its scale factor is not.
             for (double& value : fine.phi) {
@@ -552,9 +666,7 @@ struct Solver::Impl {
         std::optional<detail::Multipoles> exterior;
         double scale = 1.;
         if (!fine.periodic) {
-            double peak = 0;
-            for (double x : density.first(size))
-                peak = std::max(peak, std::abs(x));
+            double const peak = sourcePeak(density.first(size));
             if (!std::isfinite(peak))
                 throw std::invalid_argument("Nonfinite gravity source");
             int exponent;
@@ -563,8 +675,7 @@ struct Solver::Impl {
             if (moments) {
                 exterior.emplace(fine.n, std::move(*moments), opts.degree, scale);
             } else {
-                for (std::size_t p = 0; p < size; ++p)
-                    fine.rhs[p] = scale * density[p];
+                scaleField(fine.rhs, density.first(size), scale);
                 exterior.emplace(fine.n, fine.rhs, opts.degree);
             }
         }
@@ -596,9 +707,7 @@ struct Solver::Impl {
                 if (q != 0) {
                     // A density derivative is independent of the mass. Pick
                     // common units for the source and the harmonic forcing.
-                    double peak = 0;
-                    for (double x : input)
-                        peak = std::max(peak, std::abs(x));
+                    double const peak = sourcePeak(input);
                     if (!std::isfinite(peak))
                         throw std::invalid_argument("Nonfinite Hermite source");
                     if (peak > 0) {
@@ -610,14 +719,11 @@ struct Solver::Impl {
                 }
                 if (shift < boundaryShift) {
                     double const factor = std::ldexp(1., shift - boundaryShift);
-                    for (double& x : fine.phi)
-                        x *= factor;
+                    scaleField(fine.phi, fine.phi, factor);
                 }
                 long double const planeScale = std::ldexp(-1.L, shift);
                 if (shift >= -1022 && shift <= 1023) {
-                    double const factor = static_cast<double>(planeScale);
-                    for (std::size_t p = 0; p < size; ++p)
-                        fine.rhs[p] = factor * input[p];
+                    scaleField(fine.rhs, input, static_cast<double>(planeScale));
                 } else {
                     for (std::size_t p = 0; p < size; ++p)
                         fine.rhs[p] = std::ldexp(-input[p], shift);
@@ -663,12 +769,7 @@ struct Solver::Impl {
             }
             correction = double(sum / density.size());
         }
-        double peak = 0;
-        for (std::size_t p = 0; p < density.size(); ++p) {
-            double const value = (density[p] - background) - correction;
-            fine.rhs[p] = value;
-            peak = std::max(peak, std::abs(value));
-        }
+        double const peak = sourcePeak(density, fine.rhs, background, correction);
         if (!std::isfinite(peak)) {
             throw std::invalid_argument("Nonfinite gravity source");
         }
@@ -750,7 +851,7 @@ Solver::Cell Solver::hermiteCell(int i, int j, int k, int degree) const {
 
 int Solver::smootherWidth() const {
     auto const &fine = impl_->levels.front();
-    return fine.rowScratch ? packWidth(fine.n) : 1;
+    return fine.rowScratch ? packWidth(fine.n, impl_->opts.order) : 1;
 }
 
 std::span<double const> Solver::potentialRow(int i, int j) const {

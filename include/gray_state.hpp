@@ -9,6 +9,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "eigenvalues.hpp"
@@ -167,9 +168,34 @@ struct GrayState : std::array<T, (rank + 1) * (rank + 1)> {
                 return radiation::m3Realizable(u, dimensions == 1, check, kRoundoff);
             };
             if constexpr (std::experimental::is_simd_v<T>) {
-                typename T::mask_type result;
+                // Polar support has its own boundary and resolution rules.
+                // Keep those decisions and promoted float checks in m3Realizable.
+                typename T::mask_type result(false);
+                if constexpr (dimensions > 1 && std::is_same_v<Scalar, double>) {
+                    using std::abs;
+                    auto const& u = *this;
+                    T const energy = u[0];
+                    auto valid = energy > 0 && energy <= std::numeric_limits<double>::max();
+                    // Subtracting a rejected negative energy can overflow.
+                    if (std::experimental::all_of(valid)) {
+                        for (int f = 1; f < fieldCount(); ++f)
+                            valid = valid && abs(u[f]) - energy <= kRoundoff * energy;
+                    }
+                    // A bad lane can contain a vacuum or an unbounded ratio.
+                    // Never evaluate a division there, even speculatively.
+                    if (std::experimental::all_of(valid)) {
+                        Base normalized;
+                        normalized[0] = 1;
+                        for (int f = 1; f < fieldCount(); ++f)
+                            normalized[f] = u[f] / energy;
+                        result = radiation::detail::positiveP3(normalized);
+                        if (std::experimental::all_of(result))
+                            return result;
+                    }
+                }
                 for (std::size_t l = 0; l < T::size(); ++l) {
-                    result[l] = test([&](T const& x) { return x[l]; });
+                    if (!result[l])
+                        result[l] = test([&](T const& x) { return x[l]; });
                 }
                 return result;
             } else {

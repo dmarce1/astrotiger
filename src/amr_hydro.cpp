@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "amr_hydro.hpp"
+#include "amr_simd.hpp"
 #include "amr_transfer.hpp"
 #ifdef ASTROTIGER_CUDA
 #include "cuda_hydro.hpp"
@@ -411,7 +412,9 @@ void HydroImpl<I, D, Model>::synchronizeTau(int p, Stage stage) requires(!isSrhd
     auto const padded = box.pad(1);
     std::valarray<double> energy(padded.volume());
     auto const& means = grid.state().getEnergy()[0];
-    forEach(box, [&](Point x) { energy[padded.flatten(x)] = means[box.flatten(x)]; });
+    forEach(box.slice(D - 1, box.lowerBound(D - 1)), [&](Point const &x) {
+        std::copy_n(&means[box.flatten(x)], box.span(D - 1), &energy[padded.flatten(x)]);
+    });
     auto const fill = [&](Ghost const& g) {
         auto& maximum = energy[padded.flatten(g.point)];
         for (int j = 0; j < g.count; ++j) {
@@ -435,19 +438,7 @@ void HydroImpl<I, D, Model>::synchronizeTau(int p, Stage stage) requires(!isSrhd
         fill(g);
     }
     auto& maximum = limiterStorage(p, RK::stageCount() - 1)[0][0];
-    auto const stride = padded.strides();
-    forEach(box, [&](Point const& x) {
-        auto const center = padded.flatten(x);
-        double value = 0;
-        for (int layer = 2 - D; layer <= D - 2; ++layer) {
-            auto const plane = center + layer * stride[0];
-            for (int j = -1; j <= 1; ++j) {
-                auto const row = plane + j * stride[D - 2];
-                value = std::max({value, energy[row - 1], energy[row], energy[row + 1]});
-            }
-        }
-        maximum[box.flatten(x)] = value;
-    });
+    simd_detail::energyMaximum(box, energy, maximum);
     grid.updateTau(maximum);
 }
 

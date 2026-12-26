@@ -1,0 +1,104 @@
+// Planar angular data for the Jiang, Stone & Davis beam and shadow tests.
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <numbers>
+#include <stdexcept>
+
+#include "m3_closure.hpp"
+#include "radiation_state.hpp"
+
+namespace problems::plane {
+
+using M1 = std::array<double, 4>;    // E, Hx, Hy, Hz
+
+template <class State>
+State beam(double x, double y) {
+    State u{1, x, y, 0};
+    if constexpr (std::tuple_size_v<State> >= 9) {
+        u[4] = x * x;
+        u[5] = x * y;
+        u[7] = y * y;
+    }
+    if constexpr (std::tuple_size_v<State> == 16) {
+        u[9] = x * u[4];
+        u[10] = y * u[4];
+        u[12] = x * u[7];
+        u[14] = y * u[7];
+    }
+    return u;
+}
+
+template <class State>
+void add(State& u, double weight, State const& v) {
+    for (std::size_t k = 0; k < u.size(); ++k) {
+        u[k] += weight * v[k];
+    }
+}
+
+// Each closure is inverted only once per cell, including in two dimensions.
+template <class State>
+std::array<State, 2> fluxes(State const& u) {
+    if (u[0] == 0) {
+        return {};
+    }
+    if constexpr (std::tuple_size_v<State> == 4) {
+        RadiationState<double, 3> const a({u[1], u[2], u[3], u[0]});
+        auto const x = a.flux(0);
+        auto const y = a.flux(1);
+        return {M1{x[3], x[0], x[1], x[2]}, M1{y[3], y[0], y[1], y[2]}};
+    } else if constexpr (std::tuple_size_v<State> == 9) {
+        auto const q = radiation::closeM2(u);
+        return {radiation::m2Flux(u, q, 0), radiation::m2Flux(u, q, 1)};
+    } else {
+        auto const r = radiation::closeM3(u);
+        return {radiation::m3Flux(u, r, 0), radiation::m3Flux(u, r, 1)};
+    }
+}
+
+// In the absence of scattering or re-emission all numerical fluxes in the
+// two-beam limit preserve the span of the two incident directions. As in
+// periodic streaming, remove roundoff in that identity only after checking it.
+template <class State>
+void align(State& u, State const& a, State const& b, int axis) {
+    if constexpr (std::tuple_size_v<State> > 4) {
+        double const first = std::clamp(0.5 * (u[0] + u[axis + 1] / a[axis + 1]), 0., u[0]);
+        State exact{};
+        add(exact, first, a);
+        add(exact, u[0] - first, b);
+        for (std::size_t k = 1; k < u.size(); ++k) {
+            if (!(std::abs(exact[k] - u[k]) <= 2e-12 * u[0])) {
+                throw std::runtime_error("Planar moments left the two-beam subspace");
+            }
+            u[k] = exact[k];
+        }
+    }
+}
+
+template <class State>
+void scatter(State& u, double depth) {
+    double const d = 1 / (1 + depth);
+    for (std::size_t k = 1; k < u.size(); ++k) {
+        u[k] *= d;
+    }
+    if constexpr (std::tuple_size_v<State> > 4) {
+        u[4] += (1 - d) * u[0] / 3;
+        u[7] += (1 - d) * u[0] / 3;
+    }
+}
+
+inline double cloud(double x, double y) {
+    double const r = x * x / 0.01 + y * y / 0.0036;
+    double const rho = 1 + 9 / (1 + std::exp(10 * (r - 1)));
+    return std::pow(rho, 5.5);    // T = 1/rho, chi = rho^2 T^(-3.5)
+}
+
+// Periodic top-hat at the foot of an upward ray. Return its cell average.
+inline double aperture(double x, double dx, double center) {
+    double const d = std::remainder(x - center, 1.);
+    return std::max(0., std::min(d + dx / 2, .05) - std::max(d - dx / 2, -.05)) / dx;
+}
+
+}    // namespace problems::plane

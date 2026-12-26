@@ -25,7 +25,7 @@
 #include "options.hpp"
 #include "periodic_radiation.hpp"
 #include "problems.hpp"
-#include "radiation_state.hpp"
+#include "transport_simd.hpp"
 
 namespace problems::periodic {
 namespace {
@@ -186,7 +186,7 @@ Sample Telegraph::operator()(int i, int j, int k) const {
 namespace problems {
 namespace {
     using namespace periodic;
-    using M1 = RadiationState<double, 3>;
+    using M1 = radiation::detail::M1Cell;
     using radiation::M2;
     using radiation::M3;
 
@@ -235,28 +235,30 @@ namespace {
             next = u;
             for (int d = 0; d < (planar ? 1 : 3); ++d) {
                 int const shift = wrap(planar ? 1 : kMode[d], n);
-                for (int i = 0; i < n; ++i) {
-                    int const j = shifted(i, shift, n);
-                    State flux;
-                    if constexpr (!std::is_same_v<State, M1>) {
-                        auto const physical = [d](State const& state) {
-                            if constexpr (std::is_same_v<State, M3>) {
-                                return radiation::m3Flux(state, d);
-                            } else {
-                                return radiation::m2Flux(state, d);
-                            }
-                        };
+                if constexpr (std::is_same_v<State, M1>) {
+                    radiation::detail::m1Faces(u.data(), next.data(), 0, shift, n - shift, d, courant, 0);
+                    radiation::detail::m1Faces(u.data(), next.data(), n - shift, 0, shift, d, courant, 0);
+                } else {
+                    auto const physical = [d](State const& state) {
+                        if constexpr (std::is_same_v<State, M3>) {
+                            return radiation::m3Flux(state, d);
+                        } else {
+                            return radiation::m2Flux(state, d);
+                        }
+                    };
+                    for (int i = 0; i < n; ++i) {
+                        int const j = shifted(i, shift, n);
                         auto const left = physical(u[i]);
                         auto const right = physical(u[j]);
-                        for (std::size_t f = 0; f < flux.size(); ++f) {
-                            flux[f] = .5 * ((left[f] + u[i][f]) + (right[f] - u[j][f]));
-                        }
-                    } else {
-                        flux = solveRiemannProblem(u[i], u[j], d);
-                    }
-                    for (std::size_t f = 0; f < flux.size(); ++f) {
-                        next[i][f] -= courant * flux[f];
-                        next[j][f] += courant * flux[f];
+                        cell_simd::forEachPack<double, std::tuple_size_v<State>>(
+                            [&]<typename V>(std::size_t f) {
+                                using cell_simd::load;
+                                using cell_simd::store;
+                                V const flux = .5 * ((load<V>(left.data() + f) + load<V>(u[i].data() + f)) +
+                                    (load<V>(right.data() + f) - load<V>(u[j].data() + f)));
+                                store(next[i].data() + f, load<V>(next[i].data() + f) - courant * flux);
+                                store(next[j].data() + f, load<V>(next[j].data() + f) + courant * flux);
+                            });
                     }
                 }
             }
@@ -361,14 +363,11 @@ namespace {
                 double const damping = 1 / (1 + chi * dt / ratio);
                 next = u;
                 for (int d = 0, stride = 1; d < 3; ++d, stride *= pitch) {
-                    for (int i = 0; i < pitch * pitch * pitch; ++i) {
-                        if ((i / stride) % pitch == pitch - 1)
-                            continue;
-                        auto const flux = solveRiemannProblem(u[i], u[i + stride], d, chi * dx);
-                        for (int f = 0; f < 4; ++f) {
-                            next[i][f] -= courant * flux[f];
-                            next[i + stride][f] += courant * flux[f];
-                        }
+                    // Each slab ends in one plane with no forward face.
+                    int const slab = stride * pitch;
+                    for (int i = 0; i < pitch * pitch * pitch; i += slab) {
+                        radiation::detail::m1Faces(u.data(), next.data(), i, i + stride,
+                            slab - stride, d, courant, chi * dx);
                     }
                 }
                 for (auto& cell : next) {

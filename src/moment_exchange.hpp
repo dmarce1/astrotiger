@@ -1,15 +1,77 @@
 // Shared gray and groupwise angular collision integrals.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <experimental/simd>
+#include <limits>
 
 #include "m3_closure.hpp"
+#include "simd.hpp"
 #include "util.hpp"
 
 namespace radiation::moment_detail {
 
 using Vector = std::array<double, 3>;
+
+// Fields within a band are independent. Keep the sums over frequency
+// groups in their original order, including the material heat balance.
+template <std::size_t N>
+inline void normalize(std::array<double, N>& initial, std::array<double, N> const& input, double unit) {
+    cell_simd::forEachPack<double, N>([&]<typename V>(std::size_t f) {
+        cell_simd::store(&initial[f], cell_simd::load<V>(&input[f]) / unit);
+    });
+}
+
+struct MomentChange {
+    double maximum = 0;
+    bool within = true;
+};
+
+// On the first iteration compare each component to its own scale. A
+// shear can be resolved even when its change is smaller than one ulp of E.
+template <std::size_t N>
+inline MomentChange compareMoments(std::array<double, N> const& next,
+    std::array<double, N> const& current, bool first) {
+    constexpr double relative = 8 * std::numeric_limits<double>::epsilon();
+    MomentChange change;
+    cell_simd::forEachPack<double, N>([&]<typename V>(std::size_t f) {
+        using std::abs;
+        V const old = cell_simd::load<V>(&current[f]);
+        V const diff = abs(cell_simd::load<V>(&next[f]) - old);
+        V const tolerance = first ? relative * abs(old) : V(2e-14 * next[0]);
+        change.within &= std::experimental::all_of(diff <= tolerance);
+        if constexpr (std::experimental::is_simd_v<V>)
+            change.maximum = std::max(change.maximum, hmax(diff));
+        else
+            change.maximum = std::max(change.maximum, diff);
+    });
+    return change;
+}
+
+// Difference before converting units. Preserve the original bit pattern
+// for stationary fields, including signed zeros and very small shears.
+template <std::size_t N>
+inline void finishExchange(std::array<double, N>& result, std::array<double, N> const& input,
+    std::array<double, N> const& initial, std::array<double, N> const& state, double unit,
+    double dt, bool rate) {
+    cell_simd::forEachPack<double, N>([&]<typename V>(std::size_t f) {
+        using std::experimental::where;
+        V const base = cell_simd::load<V>(&initial[f]);
+        V value = cell_simd::load<V>(&state[f]);
+        if (rate) {
+            value = (value - base) * unit / dt;
+        } else {
+            auto const unchanged = value == base;
+            where(unchanged, value) = 0.;
+            value *= unit;
+            where(unchanged, value) = cell_simd::load<V>(&input[f]);
+        }
+        cell_simd::store(&result[f], value);
+    });
+}
 
 inline double dot(Vector const& x, Vector const& y) {
     return x[0] * y[0] + x[1] * y[1] + x[2] * y[2];

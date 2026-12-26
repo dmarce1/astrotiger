@@ -5,6 +5,9 @@ and the 37³ shock width fell below their pre-regression values.
 The primary 49³ early peak fell by 47% but remained 10.5% above
 its target. Two of the four 49³ seeds improved.
 
+The [follow-up study](bow_shock_directional.md) tests pressure-controlled
+directional viscosity against these results on the same meshes and seeds.
+
 The [standalone P1 benchmark](bow_shock_dg.cpp) keeps the uniform
 primitive limiter as the default. Try the new bounds with
 `./bow 49 40 1e-6 output 4 --field-bounds`. They reduce nose pressure
@@ -263,7 +266,7 @@ work=$(mktemp -d)
 mkdir -p "$work"/{data,smooth}
 git archive 1b83836 include benchmark/bow_shock_sensor.hpp | tar xf - -C "$work"
 git show 70473cb:benchmark/bow_shock_dg.cpp > "$work/primitive.cpp"
-cp benchmark/bow_shock_dg.cpp "$work/bounds.cpp"
+git show 54209dd:benchmark/bow_shock_dg.cpp > "$work/bounds.cpp"
 cd "$work"
 export OMP_NUM_THREADS=12 OMP_PROC_BIND=true OMP_PLACES=threads
 flags="-std=gnu++23 -O3 -march=native -DNDEBUG -ffp-contract=off -fopenmp -Iinclude -Ibenchmark"

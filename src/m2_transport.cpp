@@ -21,6 +21,7 @@
 #include "moment_exchange.hpp"
 #include "radiation_exchange.hpp"
 #include "thermal_root.hpp"
+#include "transport_simd.hpp"
 
 #ifdef ASTROTIGER_CUDA
 namespace astro_cuda {
@@ -103,9 +104,9 @@ static void transportGray(std::span<State const> input, std::span<State> output,
     // Each face uses (flux_L + flux_R + U_L - U_R)/2. Distribute the two
     // contributions separately so one angular inversion serves all six faces.
     for (std::size_t i = 0; i < count; ++i) {
-        for (std::size_t f = 0; f < input[i].size(); ++f) {
-            output[i][f] = center * input[i][f];
-        }
+        cell_simd::forEachPack<double, std::tuple_size_v<State>>([&]<typename V>(std::size_t f) {
+            cell_simd::store(output[i].data() + f, center * cell_simd::load<V>(input[i].data() + f));
+        });
     }
     if (dimensions && courant > 0) {
         for (std::size_t i = 0; i < count; ++i) {
@@ -134,12 +135,7 @@ static void transportGray(std::span<State const> input, std::span<State> output,
                         return m2Flux(u, closure, d);
                     }
                 }();
-                for (std::size_t f = 0; f < u.size(); ++f) {
-                    // A streaming beam has F = +/- U. Its half sum is
-                    // representable even when the sum itself overflows.
-                    minus[f] += courant * std::midpoint(u[f], -flux[f]);
-                    plus[f] += courant * std::midpoint(u[f], flux[f]);
-                }
+                detail::addSplit(minus, plus, u, flux, courant);
                 stride *= n;
             }
         }
@@ -148,9 +144,10 @@ static void transportGray(std::span<State const> input, std::span<State> output,
         // Damping applies to the traceless pressure and every odd moment.
         double const damping = 1 / (1 + chi * cdt);
         for (auto& u : output) {
-            for (std::size_t f = 1; f < u.size(); ++f) {
-                u[f] *= damping;
-            }
+            cell_simd::forEachPack<double, std::tuple_size_v<State> - 1>([&]<typename V>(std::size_t f) {
+                auto* field = u.data() + 1 + f;
+                cell_simd::store(field, damping * cell_simd::load<V>(field));
+            });
             double const isotropic = (1 - damping) * u[0] / 3;
             u[4] += isotropic;
             u[7] += isotropic;
@@ -190,9 +187,7 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
     double const emission = opacity.kappa == 0 ? 0 :
         c.aR / radUnit * sqr(sqr((gamma - 1) * mu * c.amu / c.kB * sqr(c.c)));
     Moments initial;
-    for (std::size_t f = 0; f < u.size(); ++f) {
-        initial[f] = u[f] / radUnit;
-    }
+    normalize(initial, u, radUnit);
     Vector const b0{gas[0] / (rho * c.c), gas[1] / (rho * c.c), gas[2] / (rho * c.c)};
     double const b02 = dot(b0, b0);
     double const kinetic = tau ? radiationGasKinetic(gas, rho) : gasUnit * (0.5 * b02);
@@ -280,16 +275,8 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
         // scale to preserve stationary states up to conversion roundoff.
         constexpr double tolerance = 8 * std::numeric_limits<double>::epsilon();
         bool const stiff = std::max(w, k) > 1;
-        bool resolved = false;
-        double change = 0;
-        for (std::size_t j = 0; j < u.size(); ++j) {
-            double const diff = std::abs(next[j] - state[j]);
-            change = std::max(change, diff);
-            if (iteration == 1 && diff > tolerance * std::abs(state[j])) {
-                resolved = true;
-            }
-        }
-        if (iteration == 1 && (resolved || (stiff && change != 0))) {
+        auto const [change, within] = compareMoments(next, state, iteration == 1);
+        if (iteration == 1 && (!within || (stiff && change != 0))) {
             state = next;
             continue;
         }
@@ -307,9 +294,7 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
                 if (stiff) {
                     // The implicit stage equation gives dt*S = U - predictor.
                     // Re-evaluating S would amplify residuals by optical depth.
-                    for (std::size_t j = 0; j < u.size(); ++j) {
-                        result[j] = (state[j] - initial[j]) * radUnit / dt;
-                    }
+                    finishExchange(result, u, initial, state, radUnit, dt, true);
                 } else {
                     evaluateRate(heat);
                 }
@@ -321,11 +306,7 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
                 (*updatedGas)[d] -= rho * c.c * dh[d];
             }
             (*updatedGas)[3] += gasUnit * (initial[0] - state[0]);
-            for (std::size_t j = 0; j < u.size(); ++j) {
-                if (state[j] != initial[j]) {
-                    result[j] = state[j] * radUnit;
-                }
-            }
+            finishExchange(result, u, initial, state, radUnit, dt, false);
             if (tau) {
                 *tau = radiationUpdatedTau((*updatedGas)[3], radiationGasKinetic(*updatedGas, rho),
                     heat * gasUnit, gamma);

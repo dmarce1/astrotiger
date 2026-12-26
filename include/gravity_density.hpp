@@ -8,6 +8,7 @@
 #include <stdexcept>
 
 #include "dg/dg_matrices.hpp"
+#include "gravity_simd.hpp"
 
 namespace gravity {
 namespace density_detail {
@@ -83,16 +84,18 @@ void finiteVolumeDensity(
     // After each pass the zero-order output of the next pass reuses its
     // input. Retain the last three samples before overwriting their cells.
     auto const sweep = [&](double const *source, double *target, std::size_t step, int gap) {
-        for (std::size_t base = 0; base < cells; base += n * step)
-            for (std::size_t j = base; j < base + step; ++j) {
-                std::array<double, 7> x{};
+        // Adjacent lines advance together on the first two passes. For
+        // step == 1 the sliding window depends on earlier in-place writes.
+        for (std::size_t base = 0; base < cells; base += n * step) {
+            detail::forRow(base, base + step, [&]<typename V>(std::size_t j) {
+                std::array<V, 7> x{};
                 for (std::size_t t = 0; t < 3 && t < n; ++t)
-                    x[4 + t] = source[j + t * step];
+                    x[4 + t] = detail::load<V>(source + j + t * step);
                 for (std::size_t t = 0; t < n; ++t) {
                     for (int k = 0; k < 6; ++k)
                         x[k] = x[k + 1];
-                    x[6] = t + 3 < n ? source[j + (t + 3) * step] : 0.;
-                    std::array<double, 3> even, odd;
+                    x[6] = t + 3 < n ? detail::load<V>(source + j + (t + 3) * step) : V(0.);
+                    std::array<V, 3> even, odd;
                     for (int k = 0; k < 3; ++k) {
                         even[k] = (x[4 + k] - x[3]) + (x[2 - k] - x[3]);
                         odd[k] = x[4 + k] - x[2 - k];
@@ -100,11 +103,12 @@ void finiteVolumeDensity(
                     for (int d = 0; d <= N; ++d) {
                         auto const &v = d % 2 ? odd : even;
                         auto const &w = rows[d];
-                        double const sum = w[0] * v[0] + w[1] * v[1] + w[2] * v[2];
-                        target[d * gap * cells + j + t * step] = d ? sum : x[3] + sum;
+                        V const sum = w[0] * v[0] + w[1] * v[1] + w[2] * v[2];
+                        detail::store(target + d * gap * cells + j + t * step, d ? sum : x[3] + sum);
                     }
                 }
-            }
+            });
+        }
     };
     sweep(averages.data(), derivatives.data(), n * n, m * m);
     for (int a = 0; a < m; ++a) {

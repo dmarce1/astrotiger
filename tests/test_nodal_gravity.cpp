@@ -109,13 +109,12 @@ TEST(NodalGravity, ReciprocalHermiteCoincidentTraces) {
 }
 
 TEST(NodalGravity, IndependentJamesExchange) {
+    // Nine DG elements pad to 32 gravity centers, exercising the full odd filters.
     for (int degree : {1, 2, 3})
-        for (int side : {3, 4}) {
+        for (int side : {3, 4, 9}) {
             SCOPED_TRACE(::testing::Message() << "degree=" << degree << " side=" << side);
             checkReciprocity(side, degree, true);
         }
-    // Nine DG elements pad to 32 gravity centers, exercising the full odd filters.
-    checkReciprocity(9, 3, true);
 }
 
 TEST(NodalGravity, IndependentJamesSharedFace) {
@@ -246,7 +245,7 @@ TEST(NodalGravity, IndependentJamesBothPhases) {
                 {1, 149. / 4800, 9061. / 11520000 + 43. / 19200,
                     431. / 643680000 + 21. / 2980 / 4 * 149. / 4800}};
             EXPECT_NEAR(coeff[0][j], std::sqrt(scale2[degree - 1][j]), 1.e-13);
-            // The upper knot coefficient gets only its own channel back.
+            // The new cross terms vanish through these upper powers.
             // Apply its actual return stencil to the smooth (phase mean)
             // part of the deposit, including powers six and seven.
             if (j < 2)
@@ -266,6 +265,32 @@ TEST(NodalGravity, IndependentJamesBothPhases) {
             }
         }
     }
+}
+
+// A unit upper Hermite basis isolates each added return stencil. Its
+// smooth moments through power six (H2) or seven (H3) must vanish.
+TEST(NodalGravity, IndependentJamesUpperCoupling) {
+    using Transfer = nodal::detail::HermiteTransfer;
+    auto const check = []<int N>() {
+        for (int upper = 2; upper <= N; ++upper) {
+            typename gravity::Hermite<N>::Row w{};
+            w[upper] = 1;
+            Transfer::Filter row{};
+            Transfer::addFirst<N>(row.data() + 6, w, 0);
+            std::array<long double, 8> moment{};
+            for (int i = -6; i <= 6; ++i) {
+                long double term = row[i + 6];
+                for (int k = 0; k <= upper + 4; ++k) {
+                    moment[k] += term;
+                    term *= static_cast<long double>(i) / (k + 1);
+                }
+            }
+            for (int k = 0; k <= upper + 4; ++k)
+                EXPECT_NEAR(moment[k], 0., 2.e-12) << N << " " << upper << " " << k;
+        }
+    };
+    check.operator()<2>();
+    check.operator()<3>();
 }
 
 // Run the paired transfers with the identity in place of the grid solve.
@@ -329,33 +354,50 @@ TEST(NodalGravity, IndependentJamesOddResponse) {
     using Line = DgNodal<double, 1, 4, Quadrature::gaussLobatto>;
     using Complex = std::complex<double>;
     constexpr int base = 32;
-    for (int elements : {3, 4, 5}) {
-        double const k = std::numbers::pi / elements;
-        std::array<Complex, 4> rho{}, g{};
-        for (int q = 0; q < 4; ++q)
-            rho[q] = std::polar(1., k * (1 + Line::nodes[q]));
-        for (int j = 0; j <= 3; ++j) {
-            nodal::detail::HermiteTransfer const b(64, base, 1., 3, j);
-            for (double w : {k, k + std::numbers::pi}) {
-                double const s = std::sin(.5 * w);
-                double const symbol = -4 * s * s * (1 + s * s / 3);
-                Complex source{};
-                std::array<Complex, 4> slope{};
-                for (int i = 0; i < b.count; ++i) {
-                    auto const z = std::polar(1., w * (b.first + i - base + .5));
-                    for (int q = 0; q < 4; ++q) {
-                        source += .5 * Line::weights[q] * b.value[q][i] * rho[q] * std::conj(z);
-                        slope[q] += b.slope[q][i] * z;
+    constexpr int samples = 240;
+    constexpr double peakLimit[] = {.537, .532, .435};
+    constexpr double rmsLimit[] = {.167, .166, .114};
+    for (int degree : {1, 2, 3}) {
+        SCOPED_TRACE(degree);
+        double peak = 0, sum = 0;
+        for (int n = 1; n <= samples; ++n) {
+            double const k = std::numbers::pi * n / (2 * samples);
+            std::array<Complex, 4> rho{}, g{};
+            for (int q = 0; q < 4; ++q)
+                rho[q] = std::polar(1., k * (1 + Line::nodes[q]));
+            for (int j = 0; j <= degree; ++j) {
+                nodal::detail::HermiteTransfer const b(64, base, 1., degree, j);
+                for (double w : {k, k + std::numbers::pi}) {
+                    double const s = std::sin(.5 * w);
+                    double const symbol = -4 * s * s * (1 + s * s / 3);
+                    Complex source{};
+                    std::array<Complex, 4> slope{};
+                    for (int i = 0; i < b.count; ++i) {
+                        auto const z = std::polar(1., w * (b.first + i - base + .5));
+                        for (int q = 0; q < 4; ++q) {
+                            source += .5 * Line::weights[q] * b.value[q][i] * rho[q] * std::conj(z);
+                            slope[q] += b.slope[q][i] * z;
+                        }
                     }
+                    for (int q = 0; q < 4; ++q)
+                        g[q] -= slope[q] * source / symbol;
                 }
-                for (int q = 0; q < 4; ++q)
-                    g[q] -= slope[q] * source / symbol;
+            }
+            for (int q = 0; q < 4; ++q) {
+                double const error = std::abs(k * g[q] - Complex(0, 1) * rho[q]);
+                sum += error * error;
+                peak = std::max(peak, error);
+                if (degree == 3 && 2 * samples % n == 0) {
+                    int const elements = 2 * samples / n;
+                    constexpr double limit[] = {.039, .003, .0015};
+                    if (elements >= 3 && elements <= 5)
+                        EXPECT_LT(error, limit[elements - 3])
+                            << elements << " elements per wavelength, node " << q;
+                }
             }
         }
-        constexpr double limit[] = {.076, .012, .0022};
-        for (int q = 0; q < 4; ++q)
-            EXPECT_LT(std::abs(k * g[q] - Complex(0, 1) * rho[q]), limit[elements - 3])
-                << elements << " elements per wavelength, node " << q;
+        EXPECT_LT(peak, peakLimit[degree - 1]);
+        EXPECT_LT(std::sqrt(sum / (4 * samples)), rmsLimit[degree - 1]);
     }
 }
 

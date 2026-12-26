@@ -2,10 +2,13 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <experimental/simd>
 #include <numeric>
 #include <stdexcept>
 
 #include "gray_closure.hpp"
+#include "gray_simd.hpp"
 #include "m3_closure.hpp"
 
 namespace radiation {
@@ -19,6 +22,7 @@ namespace {
 
     using Matrix = std::array<M3, 16>;
     using gray::kRoundoff;
+    using Angles = gray::angular::Pack<2 * gray::n>;
 
     // Symmetric tensors through degree 6. A monomial of degree d is
     // x^(d-y-z) y^y z^z. Each rank uses lexicographic tensor order.
@@ -35,27 +39,32 @@ namespace {
 
     // H_ij = sum 4 w m_i m_j / (alpha.m)^5. Only the 28 sextic and
     // 21 quintic sums are independent. Obtain lower ranks by tracing.
-    struct Gram {
-        std::array<double, index(7, 0, 0)> weights{};
+    struct GramSums {
+        static constexpr int first = index(5, 0, 0);
+        std::array<Angles, index(7, 0, 0) - first> weights{};
 
-        void add(double x, double y, double z, gray::Pair const& p) {
-            auto const powers = [](double a) {
-                double const b = a * a, c = a * b;
-                return std::array<double, 7>{1, a, b, c, b * b, b * c, c * c};
+        void add(Angles x, Angles y, Angles z, gray::angular::Pair<Angles> const& p) {
+            auto const powers = [](Angles a) {
+                Angles const b = a * a, c = a * b;
+                return std::array<Angles, 7>{1, a, b, c, b * b, b * c, c * c};
             };
             auto const X = powers(x), Y = powers(y), Z = powers(z);
             for (int k = 0; k <= 6; ++k) {
-                double const even = p.hEven * X[6 - k];
-                double const odd = k < 6 ? p.hOdd * X[5 - k] : 0;
+                Angles const even = p.hEven * X[6 - k];
+                Angles const odd = k < 6 ? p.hOdd * X[5 - k] : Angles(0);
                 for (int j = 0; j <= k; ++j) {
-                    double const yz = Y[k - j] * Z[j];
-                    weights[index(6, k - j, j)] += even * yz;
+                    Angles const yz = Y[k - j] * Z[j];
+                    weights[index(6, k - j, j) - first] += even * yz;
                     if (k < 6) {
-                        weights[index(5, k - j, j)] += odd * yz;
+                        weights[index(5, k - j, j) - first] += odd * yz;
                     }
                 }
             }
         }
+    };
+
+    struct Gram {
+        std::array<double, index(7, 0, 0)> weights{};
 
         void assemble(Matrix& h) {
             for (int d = 4; d >= 0; --d) {
@@ -98,48 +107,38 @@ namespace {
         // Integrate each antipodal pair once. Even and odd multipliers
         // give the two denominators a+b and a-b of the photon law.
         bool evaluate(M3 const& alpha, M3 const& target) {
-            Gram gram;
-            residual = {};
-            auto& r = fourth.r;
-            r = {};
-            for (int i = gray::n / 2; i < gray::n; ++i) {
-                double const z = gray::Rule::nodes[i];
-                double const radius = std::sqrt(1 - z * z);
-                double const weight = gray::Rule::weights[i] / (4 * gray::n);
-                for (auto const& [cosine, sine] : gray::ring) {
-                    double const x = radius * cosine, y = radius * sine;
-                    double const xx = x * x, xy = x * y, xz = x * z, yy = y * y, yz = y * z;
-                    M3 const m{1, x, y, z, xx, xy, xz, yy, yz, xx * x, xx * y, xx * z, yy * x,
-                        xy * z, yy * y, yy * z};
-                    double const a = std::inner_product(
-                        m.begin() + 4, m.begin() + 9, alpha.begin() + 4, alpha[0]);
-                    double const b = std::inner_product(m.begin() + 9, m.end(), alpha.begin() + 9,
-                        x * alpha[1] + y * alpha[2] + z * alpha[3]);
-                    if (!(a > std::abs(b))) {
-                        return false;
-                    }
-                    auto const p = gray::massPair(a, b, weight);
-                    gram.add(x, y, z, p);
+            GramSums sums;
+            std::array<Angles, 16> moments{};
+            std::array<Angles, 9> closing{};
+            if (!gray::angular::sphere<gray::Rule, Angles>(alpha, [&](auto const& m, auto const& p) {
+                    sums.add(m[1], m[2], m[3], p);
                     for (int k = 0; k < 16; ++k) {
-                        residual[k] += m[k] * (basis[k].degree % 2 ? p.odd : p.even);
+                        moments[k] += m[k] * (basis[k].degree % 2 ? p.odd : p.even);
                     }
                     // The nine independent fourth moments have at most one z.
-                    double const u = p.even * xx, v = p.even * yy;
-                    r[0] += u * xx;
-                    r[1] += u * xy;
-                    r[2] += u * xz;
-                    r[3] += u * yy;
-                    r[4] += u * yz;
-                    r[6] += v * xy;
-                    r[7] += v * xz;
-                    r[10] += v * yy;
-                    r[11] += v * yz;
-                }
+                    Angles const u = p.even * m[4], v = p.even * m[7];
+                    for (int k = 0; k < 5; ++k) {
+                        closing[k] += u * m[4 + k];
+                    }
+                    for (int k = 0; k < 4; ++k) {
+                        closing[5 + k] += v * m[5 + k];
+                    }
+                })) {
+                return false;
+            }
+            constexpr int indices[] = {0, 1, 2, 3, 4, 6, 7, 10, 11};
+            for (std::size_t i = 0; i < closing.size(); ++i) {
+                fourth.r[indices[i]] = std::experimental::reduce(closing[i]);
+            }
+            Gram gram;
+            for (std::size_t i = 0; i < sums.weights.size(); ++i) {
+                gram.weights[GramSums::first + i] = std::experimental::reduce(sums.weights[i]);
             }
             // Hessian and negative gradient of alpha.U + sum w/(3 z^3).
             gram.assemble(h);
             objective = 0;
             for (int i = 0; i < 16; ++i) {
+                residual[i] = std::experimental::reduce(moments[i]);
                 objective += alpha[i] * (target[i] + residual[i] / 3);
                 residual[i] -= target[i];
             }
@@ -310,14 +309,15 @@ FourthMoment gray::fitM3(M3 const& u, bool interior, double roundoff) {
         // (Pxx - Pyy, 2Pxy)/(Pxx + Pyy). A positive fit must lie inside
         // their regular n-gon. Only test its edges outside the incircle.
         double const x = std::abs(target[4] - target[7]), y = 2 * std::abs(target[5]);
-        double const bound = (1 - 2 * sqr(gray::ring[0][1])) * (target[4] + target[7]);
+        auto const& ring = gray::angular::ring<gray::n>;
+        double const bound = (1 - 2 * sqr(ring[0][1])) * (target[4] + target[7]);
         if (sqr(x) + sqr(y) >= sqr(bound)) {
             // Reflection symmetry reduces the edge normals to one quadrant.
             double projection = x;
             for (int j = 1; j <= gray::n / 4 && projection < bound; ++j) {
                 // The adjacent half-step angles sum to the normal angle 2 pi j / n.
-                auto const [a, b] = gray::ring[j - 1];
-                auto const [c, d] = gray::ring[j];
+                auto const [a, b] = ring[j - 1];
+                auto const [c, d] = ring[j];
                 projection = x * (a * c - b * d) + y * (a * d + b * c);
             }
             if (projection >= bound) {
