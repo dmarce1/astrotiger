@@ -15,7 +15,9 @@
 namespace amr {
 
 size_t patchWorkers() {
-    return hpx::threads::get_self_ptr() ? hpx::get_num_worker_threads() : 1;
+    // get_num_worker_threads() queries AGAS for the sum across all sites.
+    // Each patch phase uses only this pool and must not wait for the console.
+    return hpx::threads::get_self_ptr() ? hpx::this_thread::get_pool()->get_os_thread_count() : 1;
 }
 
 void runPatches(size_t count, size_t workers, void const *context,
