@@ -134,18 +134,21 @@ Errors measure(amr::MHD<D, 3> const &grid, double time) {
     return error;
 }
 
-void evolve(auto &grid, double &time, double end) {
+void evolve(auto &grid, double &time, double end, TimeStepping method,
+    std::array<double, 8> const &initial) {
     while (time < end) {
-        double const dt = grid.advance(time, end);
+        double const dt = grid.advance(time, end, method);
         ASSERT_GT(time + dt, time);
         ASSERT_LE(dt, end - time);
+        EXPECT_EQ(grid.lastFineSteps(), method == TimeStepping::subcycle ? 2 : 1);
+        checkInvariants(grid, initial);
         time += dt;
     }
     ASSERT_DOUBLE_EQ(time, end);
 }
 
 template <int D>
-void checkTransfers() {
+void checkTransfers(TimeStepping method = TimeStepping::synchronized) {
     constexpr int n = 8;
     amr::MHD<D, 3> grid(n, 1);
     initialize(grid);
@@ -186,12 +189,10 @@ void checkTransfers() {
     }
     double time = 0;
     refineCorner(grid);
-    evolve(grid, time, 0.01);
-    checkInvariants(grid, initial);
+    evolve(grid, time, 0.01, method, initial);
     refineCorner(grid, true);
     checkInvariants(grid, initial);
-    evolve(grid, time, 0.02);
-    checkInvariants(grid, initial);
+    evolve(grid, time, 0.02, method, initial);
     drop();
     auto const e = measure(grid, time), stationary = measure(grid, 0);
     EXPECT_LT(e.wave, 0.25 * stationary.wave);
@@ -253,6 +254,41 @@ TEST(AmrMHD, RefinementAndPartialCoarseningAcrossPeriodicSeams2D) {
 TEST(AmrMHD, RefinementAndPartialCoarseningAcrossPeriodicSeams3D) {
     Settings const settings(MhdCleaning::ct);
     checkTransfers<3>();
+}
+
+TEST(AmrMHD, SubcycledWaveAcrossPeriodicSeamsAndPartialCoarsening3D) {
+    Settings const settings(MhdCleaning::ct);
+    checkTransfers<3>(TimeStepping::subcycle);
+}
+
+template <int D, int N>
+void checkFaceProlongation() {
+    using Basis = amr::PotentialBasis<D, N>;
+    typename Basis::Potential p;
+    for (size_t m = 0; m < p.size(); ++m)
+        p[m] = std::sin(1. + m);
+    for (int child = 0; child < (1 << D); ++child) {
+        auto const full = Basis::prolong(p, child);
+        for (int i = 0; i < D; ++i)
+            for (int j = 0; j < D; ++j) {
+                if (i == j)
+                    continue;
+                auto const trace = Basis::prolongTrace(p, i, j, child);
+                int const e = N * ((child >> i) & 1);
+                for (int m = 0; m <= N; ++m)
+                    for (int k = 0; k < Basis::depth; ++k) {
+                        int const slot = i < j ? Basis::index(i, j, e, m, k) :
+                                                 Basis::index(j, i, m, e, k);
+                        EXPECT_EQ(trace[m * Basis::depth + k], full[slot]);
+                    }
+            }
+    }
+}
+
+TEST(AmrMHD, TangentialPotentialTransferMatchesFullChild) {
+    checkFaceProlongation<2, 2>();
+    checkFaceProlongation<2, 3>();
+    checkFaceProlongation<3, 3>();
 }
 
 TEST(AmrMHD, RejectsDiscontinuousPotentialEvenWhenTheCurlIsUnchanged) {

@@ -2,6 +2,7 @@
 #include <cmath>
 #include <complex>
 #include <limits>
+#include <numbers>
 #include <stdexcept>
 
 #include <gtest/gtest.h>
@@ -53,6 +54,49 @@ TEST(LiteratureRadiation, Dispersion) {
             auto const streaming = Wave::C(0, Wave::k) * (w.u[1] - w.z * w.u[0]);
             EXPECT_LT(std::abs(streaming - w.extinction * source), 1e-12);
         }
+    }
+}
+
+TEST(LiteratureRadiation, CrossingBeamHemispheres) {
+    using namespace problems::plane;
+    M1 const vacuum{};
+    EXPECT_EQ(outgoingY(vacuum, -1), vacuum);
+    M1 const bath{12, 0, 0, 0};
+    M1 const down{3, 0, -2, 0};
+    EXPECT_EQ(outgoingY(bath, -1), down);
+    EXPECT_EQ(outgoingY(beam<M1>(1, 0), 1), vacuum);
+    auto const ray = beam<M1>(.6, .8);
+    M1 const incident = outgoingY(ray, -1);
+    EXPECT_LT(incident[0], 1.e-39);
+    // Compare with direct angular integration of the boosted isotropic
+    // intensity, including both tangential components at the inlet.
+    constexpr double bx = .3, by = .4, bz = -.2;
+    constexpr double b2 = bx * bx + by * by + bz * bz;
+    M1 const u{1, 4 * bx / (3 + b2), 4 * by / (3 + b2), 4 * bz / (3 + b2)};
+    auto const f = fluxes(u)[1];
+    M1 sum{};
+    using Rule = dg_detail::Rule<16, Quadrature::gaussLegendre>;
+    for (int sign : {-1, 1}) {
+        M1 exact{};
+        for (int i = 0; i < 16; ++i) {
+            double const y = sign * .5 * (1 + double(Rule::nodes[i]));
+            double const r = std::sqrt(1 - y * y);
+            for (int j = 0; j < 64; ++j) {
+                double const angle = j * std::numbers::pi / 32;
+                double const x = r * std::cos(angle), z = r * std::sin(angle);
+                double const den = 1 - (x * bx + y * by + z * bz);
+                double const intensity = 3 * std::pow(1 - b2, 3) / ((3 + b2) * std::pow(den, 4));
+                add(exact, intensity * std::abs(y) * double(Rule::weights[i]) / 256, M1{1, x, y, z});
+            }
+        }
+        auto const out = outgoingY(u, sign);
+        add(sum, sign, out);
+        for (int i = 0; i < 4; ++i) {
+            EXPECT_NEAR(out[i], exact[i], 2.e-13);
+        }
+    }
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_NEAR(sum[i], f[i], 2.e-14);
     }
 }
 

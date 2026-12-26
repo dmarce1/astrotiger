@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 
 #include "dg/dg_sweep.hpp"
 
@@ -25,6 +26,16 @@ struct PotentialBasis {
         return (i + j - 1) * block + (a * Q + b) * depth + k;
     }
 
+    // Each local edge belongs to two faces. Return the axes on which
+    // it meets the high face (the cell is the left state of the solve).
+    static constexpr unsigned upperFaces(int slot) {
+        int const pair = slot / block;
+        int const i = pair == 2 ? 1 : 0;
+        int const j = pair == 0 ? 1 : 2;
+        int const node = (slot % block) / depth;
+        return ((node / Q == N) << i) | ((node % Q == N) << j);
+    }
+
 private:
     static constexpr int stride(int d) {
         return ipow(Q, D - 1 - d);
@@ -46,6 +57,25 @@ private:
         }
         return r;
     }();
+
+    // The first N-1 rows of modal are copies. Read the two endpoint
+    // combinations before shifting those coefficients in place.
+    template <int blocks, int step>
+    static void recoverModes(double const *input, double *output) {
+        auto const &weights = dg_detail::coefficients<double, modal>;
+        for (int b = 0; b < blocks; ++b)
+            for (int j = 0; j < step; ++j) {
+                int const offset = b * step * Q + j;
+                auto const *x = input + offset;
+                auto *y = output + offset;
+                double const lo = dg_detail::dot(weights[N - 1], x, step);
+                double const hi = dg_detail::dot(weights[N], x, step);
+                for (int k = 0; k < N - 1; ++k)
+                    y[k * step] = x[(k + 1) * step];
+                y[(N - 1) * step] = lo;
+                y[N * step] = hi;
+            }
+    }
 
     // C[l][k] is the coefficient of P_l(x) in P_k((x +/- 1)/2).
     template <bool upper>
@@ -179,6 +209,31 @@ public:
         return transfer<true>(p, child);
     }
 
+    // A child touching the parent's exterior face inherits the normal
+    // endpoint exactly. Only its two tangential directions need a sweep.
+    static auto prolongTrace(Potential const &p, int normal, int tangent, int child) {
+        int const side = N * ((child >> normal) & 1);
+        std::array<double, Q * depth> trace;
+        for (int m = 0; m < Q; ++m) {
+            int const start = normal < tangent ? index(normal, tangent, side, m) :
+                                                 index(tangent, normal, m, side);
+            for (int k = 0; k < depth; ++k)
+                trace[m * depth + k] = p[start + k];
+        }
+        auto *x = trace.data();
+        if (child & (1 << tangent))
+            dg_detail::sweep<transferMatrix<false, true, true>>(1, depth, x, x);
+        else
+            dg_detail::sweep<transferMatrix<false, true, false>>(1, depth, x, x);
+        if constexpr (D == 3) {
+            if (child & (1 << (3 - normal - tangent)))
+                dg_detail::sweep<transferMatrix<false, false, true>>(Q, 1, x, x);
+            else
+                dg_detail::sweep<transferMatrix<false, false, false>>(Q, 1, x, x);
+        }
+        return trace;
+    }
+
     static Potential project(auto const &func, std::array<double, D> const &center, double h) {
         std::array<double, D> x;
         auto const values = integrate<0>(func, center, h, x);
@@ -209,29 +264,42 @@ public:
     static Magnetic curl(Potential const &p, std::array<double, D> const &background, double h) {
         Magnetic field{};
         double const scale = 2 / h;
-        for (int i = 0; i < D; ++i) {
-            field[i][0] += background[i];
-            for (int j = i + 1; j < D; ++j) {
-                std::array<double, block> modes;
-                auto const *input = p.data() + index(i, j, 0, 0);
-                dg_detail::sweep<modal>(1, Q * depth, input, modes.data());
-                dg_detail::sweep<modal>(Q, depth, modes.data(), modes.data());
-                int const si = stride(i), sj = stride(j), sk = D == 3 ? stride(3 - i - j) : 0;
-                for (int a = 0; a < Q; ++a) {
-                    for (int b = 0; b < Q; ++b) {
-                        for (int k = 0; k < depth; ++k) {
-                            int const m = a * si + b * sj + k * sk;
-                            double const value = scale * modes[(a * Q + b) * depth + k];
-                            for (int l = b - 1; l >= 0; l -= 2) {
-                                field[i][m + (l - b) * sj] += (2 * l + 1) * value;
-                            }
-                            for (int l = a - 1; l >= 0; l -= 2) {
-                                field[j][m + (l - a) * si] -= (2 * l + 1) * value;
-                            }
+        // Resolve the strides of the two continuous axes at compile time.
+        // Keep the accumulation order, including the background term.
+        auto const pair = [&]<int i, int j>() {
+            std::array<double, block> modes;
+            auto const *input = p.data() + index(i, j, 0, 0);
+            recoverModes<1, Q * depth>(input, modes.data());
+            recoverModes<Q, depth>(modes.data(), modes.data());
+            constexpr int si = stride(i), sj = stride(j), sk = D == 3 ? stride(3 - i - j) : 0;
+#pragma GCC unroll 5
+            for (int a = 0; a < Q; ++a) {
+#pragma GCC unroll 5
+                for (int b = 0; b < Q; ++b) {
+#pragma GCC unroll 4
+                    for (int k = 0; k < depth; ++k) {
+                        int const m = a * si + b * sj + k * sk;
+                        double const value = scale * modes[(a * Q + b) * depth + k];
+                        for (int l = b - 1; l >= 0; l -= 2) {
+                            auto &v = field[i][m + (l - b) * sj];
+                            v = std::fma(2 * l + 1, value, v);
+                        }
+                        for (int l = a - 1; l >= 0; l -= 2) {
+                            auto &v = field[j][m + (l - a) * si];
+                            v = std::fma(-(2 * l + 1), value, v);
                         }
                     }
                 }
             }
+        };
+        field[0][0] = background[0];
+        pair.template operator()<0, 1>();
+        if constexpr (D == 3)
+            pair.template operator()<0, 2>();
+        field[1][0] += background[1];
+        if constexpr (D == 3) {
+            pair.template operator()<1, 2>();
+            field[2][0] += background[2];
         }
         return field;
     }
