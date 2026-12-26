@@ -8,6 +8,7 @@
 #include <numeric>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <valarray>
 #include <vector>
@@ -921,6 +922,51 @@ void HydroImpl<I, D, Model>::subcycleFlux(
     }
 }
 
+namespace {
+
+// The rotation integrated over a face must agree for a coarse step and
+// its two fine steps. Keep the exact endpoint rates and make the interior
+// quadrature reproduce the physical angle Omega_t * delta_t. This avoids
+// introducing a density jump in stationary gas at a subcycled interface.
+template <class Schedule>
+void sampleRotation(std::span<Schedule> levels, cosmology::ScaleFactor const& scale,
+    cosmology::State start, double offset, double ds) {
+    constexpr auto clock = cosmology::Clock::supercomoving;
+    auto const begin = offset == 0 ? start : scale.advance(start, offset, clock).end;
+    auto const factor = [a = start.a](cosmology::State state) {
+        double const ratio = state.a / a;
+        return ratio * ratio;
+    };
+    for (auto& level : levels) {
+        auto const interval = scale.advance(begin, ds, clock);
+        double const mean = (interval.physical / ds) / (start.a * start.a);
+        auto& w = level.factor;
+        w[0] = factor(begin);
+        if constexpr (std::is_same_v<Schedule, RkRotation>) {
+            // SSPRK3 visits the left endpoint, right endpoint, then midpoint.
+            using RK = Hydro::RK;
+            static_assert(RK::stageCount() == 3 && RK::c(1) == 1 && RK::c(2) == 0.5);
+            w[1] = factor(interval.end);
+            w[2] = (mean - RK::b(0) * w[0] - RK::b(1) * w[1]) / RK::b(2);
+        } else {
+            // Four-point Lobatto weights on [0,1] are (1,5,5,1)/12.
+            static_assert(std::is_same_v<Schedule, RotationProfile<3>>);
+            w[3] = factor(interval.end);
+            for (int t = 1; t <= 2; ++t) {
+                double const z = getQuadraturePoint<double, 1, 3, kSolverQuadrature>(t)[0];
+                w[t] = factor(scale.advance(begin, 0.5 * (1 + z) * ds, clock).end);
+            }
+            double const correction = (12 * mean - w[0] - w[3] - 5 * (w[1] + w[2])) / 10;
+            w[1] += correction;
+            w[2] += correction;
+            level.project();
+        }
+        ds *= 0.5;
+    }
+}
+
+}    // namespace
+
 template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::attempt(
     double dt, int coarsest, int finest, cosmology::State startScale) {
@@ -943,16 +989,13 @@ void HydroImpl<I, D, Model>::attempt(
             });
         }
     }
-    auto const scaleAt = [&](double drift) {
-        return drift == 0 ? startScale.a :
-            scale_.advance(startScale, drift, cosmology::Clock::supercomoving).end.a;
-    };
+    auto const batchRate = omega_.rotating() ? solverOmega(startScale.a) : omega_;
     // A synchronized step uses one schedule even when the mesh has many levels.
     auto const slot = [&](int level) { return local ? level : finest; };
-#ifdef ASTROTIGER_CUDA
-    auto const batchRate = varying || !omega_.rotating() ? omega_ : solverOmega(startScale.a);
-#endif
     auto const stepSize = [&](int level) { return local ? dt / (1 << (level - coarsest)) : dt; };
+    if (varying && !(stepSize(finest) > 0)) {
+        throw std::runtime_error("AMR angular step underflow in supercomoving time");
+    }
     // At fine tick i, level l starts iff 2^(finest-l) divides i.
     // A waiting level retains its RK increments or ADER space-time predictor.
     auto const firstLevel = [&](unsigned tick) {
@@ -961,17 +1004,14 @@ void HydroImpl<I, D, Model>::attempt(
     for (int tick = 0; tick < lastFineSteps_; ++tick) {
         int const start = firstLevel(tick);
         int const finish = firstLevel(tick + 1);
-        double const offset = tick * stepSize(finest);
+        using Schedule = std::conditional_t<kAder, RotationProfile<order>, RkRotation>;
+        std::array<Schedule, 15> profiles;
+        int const first = slot(start);
+        auto const active = std::span(profiles).subspan(first, varying ? finest - first + 1 : 0);
+        if (varying) {
+            sampleRotation(active, scale_, startScale, tick * stepSize(finest), stepSize(first));
+        }
         if constexpr (kAder) {
-            std::array<RotationProfile<order>, 15> profiles;
-            if (varying) {
-                for (int level = slot(start); level <= finest; ++level) {
-                    profiles[level].sample([&](double c) {
-                        double const ratio = scaleAt(offset + c * stepSize(level)) / startScale.a;
-                        return ratio * ratio;
-                    });
-                }
-            }
             auto const sample = [&](int level) -> RotationSample<order> {
                 return {.profile = varying ? &profiles[slot(level)] : nullptr};
             };
@@ -979,7 +1019,7 @@ void HydroImpl<I, D, Model>::attempt(
             // A batch consumes a whole mesh. Distributed peers only store
             // boundary strips for their remote patches.
             std::optional<astro_cuda::hydro::Batch<D, false>> batch;
-            if (!partition_ && !varying && (!drift || Grid::kPredictorMeans)) {
+            if (!partition_ && (!drift || Grid::kPredictorMeans)) {
                 batch.emplace(layout_, exchange_.interfaces, start, width_, batchRate, true,
                     stepSize, 0, nullptr, exchange_.halos);
             }
@@ -988,7 +1028,7 @@ void HydroImpl<I, D, Model>::attempt(
 #ifdef ASTROTIGER_CUDA
                 if (batch && *batch) {
                     batch->predict(grids_, [](Grid &grid) -> Fields & { return grid.np1State_; },
-                        [](Grid &grid) -> auto & { return grid.spaceTime_; });
+                        [](Grid &grid) -> auto & { return grid.spaceTime_; }, active);
                     return;
                 }
 #endif
@@ -1042,18 +1082,24 @@ void HydroImpl<I, D, Model>::attempt(
             }
 #ifdef ASTROTIGER_CUDA
             static_assert(order == 3);
+            // Device pressure recovery supports SRHD only in two dimensions.
+            constexpr bool supportsBatch = !isHelmholtz && (!isSrhd || D == 2);
             std::optional<astro_cuda::hydro::Batch<D, isSrhd>> batch;
-            if (!partition_ && !isHelmholtz && !varying) {
-                batch.emplace(layout_, exchange_.interfaces, start, width_, batchRate,
-                    !std::is_same_v<State, SRHDStateHLL<double, D>>, stepSize);
+            if constexpr (supportsBatch) {
+                if (!partition_) {
+                    batch.emplace(layout_, exchange_.interfaces, start, width_, batchRate,
+                        !std::is_same_v<State, SRHDStateHLL<double, D>>, stepSize);
+                }
             }
 #endif
             for (int s = 0; s < RK::stageCount(); ++s) {
                 Stage const stage{s, start};
                 std::array<Options::Grid::Omega, 15> rates;
                 if (varying) {
-                    for (int level = slot(start); level <= finest; ++level) {
-                        rates[level] = solverOmega(scaleAt(offset + RK::c(s) * stepSize(level)));
+                    for (int level = first; level <= finest; ++level) {
+                        double const w = profiles[level].factor[s];
+                        rates[level] = {batchRate.x * w, batchRate.y * w, batchRate.z * w,
+                            RotationClock::supercomoving};
                     }
                 }
                 if constexpr (D == 3 && hasTracer) {
@@ -1092,9 +1138,10 @@ void HydroImpl<I, D, Model>::attempt(
                 checkedPhase([&] {
 #ifdef ASTROTIGER_CUDA
                     if (batch && *batch) {
-                        if constexpr (!isHelmholtz) {
+                        if constexpr (supportsBatch) {
                             batch->derivative(grids_,
-                                [s](Grid &grid) -> Fields & { return grid.stageStates_[s]; });
+                                [s](Grid &grid) -> Fields & { return grid.stageStates_[s]; },
+                                false, active, s);
                         }
                     } else
 #endif

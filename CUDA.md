@@ -44,7 +44,7 @@ compute-sanitizer --tool memcheck --error-exitcode 1 build_gpu/cuda_tests
 | --- | --- | --- |
 | Gravity | Second- and fourth-order multigrid, colored smoothing, mean or adjoint restriction, prolongation, residual reduction and coarse solves | Source assembly, exterior boundary data, James FFT, periodic gauge and output |
 | Euler and relativistic hydro | Order-three DG volume and same-level face terms on supported 2D and 3D periodic grids and AMR batches, including rotating Euler and 2D relativistic HLL and HLLC | Mesh changes, timestep choice, coarse–fine faces, reflux and host limiting |
-| ADER | Local source-free order-three Euler predictor, predictor limiting, volume and same-level face correction | Coarse–fine temporal traces, prescribed sources and unsupported predictor configurations |
+| ADER | Local order-three Euler predictor, rotating-basis momentum source, predictor limiting, volume and same-level face correction | Coarse–fine temporal traces, other prescribed sources and unsupported predictor configurations |
 | Ideal MHD | 2D orders two and three and 3D order three on the patch mesh, magnetic curl evaluation, wave bounds, volume derivatives, electric moments, interior HLL and HLLD faces, GLM damping | Patch and batch seams, coarse half-face bounds, shared electric traces, conservative lifts, flux registers and positivity checks |
 | Radiation | Periodic order-three M1 DG derivatives, M1 Gaussian transport, M2 and M3 gray closure and periodic transport, stationary scattering and reflected octants | Slab-specific closures, implicit material exchange, DG limiting and states that require the full host closure |
 
@@ -61,6 +61,25 @@ The hydro RK batch retains its topology across stages. ADER only returns
 predictor polynomials needed for host coupling. Regridding, I/O and HPX
 orchestration remain on the host. The backend uses a single visible
 device per process and does not distribute a mesh across GPUs.
+
+### Rotation during expansion
+
+Both `grid.omega.clock=physical` and `grid.omega.clock=supercomoving` run
+on the GPU for local 3D Euler AMR. With constant physical spin the angular
+velocity in solver time varies as $a^2$. Each active level shares one set of
+time coefficients. RK uploads three multipliers once per batch. ADER uploads
+four Lobatto multipliers and a 3×3 matrix for multiplying temporal momentum
+modes by the varying rate. The same coefficients drive the cell and face
+fluxes and the rotating-basis source. Constant rates need no extra upload.
+
+```sh
+ASTROTIGER_CUDA=1 ./build_gpu/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+  --run.problem=sedov_3d --grid.cellsPerAxis=8 --amr.levels=1 \
+  --grid.scale.initial=0.5 --grid.scale.hubbleConstant=1 \
+  --grid.omega.y=2 --grid.omega.clock=physical \
+  --hydro.integrator=ader --amr.subcycle=true \
+  --run.finalTime=0.00001 --output.enabled=false
+```
 
 ## Numerical references
 
