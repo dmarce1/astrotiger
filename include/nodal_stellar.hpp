@@ -8,6 +8,9 @@
 #endif
 #include <cmath>
 #include <cstddef>
+#ifdef ASTROTIGER_STELLAR_LIMITER_AUDIT
+#include <functional>
+#endif
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -763,6 +766,11 @@ struct Evolution {
     std::vector<Patch> patches;
     Values predicted;
     Stats stats;
+#ifdef ASTROTIGER_STELLAR_LIMITER_AUDIT
+    // Diagnostic builds only. Receive the same internal face and signed
+    // correction in both kernels, before the independent positivity check.
+    std::function<double(Patch const &, int, int, int, int, double, double)> densityAudit;
+#endif
 #ifdef ASTROTIGER_NODAL_TIMING
     // Count the work of rejected steps too. The physical statistics roll back.
     std::chrono::steady_clock::duration fieldTime{};
@@ -1274,9 +1282,13 @@ struct Evolution {
                 int const i = start + step * j, k = i + step;
                 auto const &a = budget[i], &b = budget[k];
                 auto const &f = patch.anti[edge++];
-                double const theta = f[rho] > 0 ? std::min(a.minus, b.plus) :
+                double theta = f[rho] > 0 ? std::min(a.minus, b.plus) :
                     f[rho] < 0                  ? std::min(a.plus, b.minus) :
                                                   1.;
+#ifdef ASTROTIGER_STELLAR_LIMITER_AUDIT
+                if (theta < 1 && densityAudit)
+                    theta = densityAudit(patch, edge - 1, i, step, j, dt, theta);
+#endif
                 stats.limited += theta < 1;
                 delta[i] -= (dt * theta * invWidth[j]) * scatter(f, s.phi[base + i]);
                 delta[k] += (dt * theta * invWidth[j + 1]) * scatter(f, s.phi[base + k]);
