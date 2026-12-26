@@ -1,0 +1,8 @@
+case,checkpoint,patches,levels,datasets_or_profiles,bytes
+large_euler2,X.7.chk.h5,832,0+1+2,6,12796160
+large_euler3,sedov_3d.4.chk.h5,272,0+1,7,8363456
+large_ader3,sedov_3d.4.chk.h5,272,0+1,7,8363456
+large_srhd2,srhd_sod.3.chk.h5,448,0+1,5,5513984
+large_gravity3,sedov_3d_gravity.6.chk.h5,272,0+1,7,8363456
+large_rad_gaussian_m1,gaussian_diffusion_m1.csv,736,0+1,1,5794415
+large_rad_streaming_front_m2,streaming_front_m2.csv,2304,0+1,1,10057754
