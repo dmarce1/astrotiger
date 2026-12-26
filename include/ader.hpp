@@ -205,6 +205,38 @@ struct Predictor {
         }
     }
 
+    // Each spatial mode has a chain of temporal coefficients. Multiplying
+    // by a variable angular rate couples these even in the time average.
+    template <bool averageOnly>
+    static void rotationSource(auto& dest, Polynomial const& q, T dt, auto const& motion) {
+        if (!motion.profile) {
+            int const count = averageOnly ? int(Volume::average.size()) : Volume::kModes;
+            for (int m = 0; m < count; ++m) {
+                int const j = averageOnly ? Volume::average[m] : m;
+                motion.addSource(dest, m, dt, q[0][j], q[1][j], q[2][j]);
+            }
+            return;
+        }
+        for (int m = 0; m < int(Volume::average.size()); ++m) {
+            int const first = Volume::average[m];
+            for (int i = first; i >= 0; i = Volume::time[i].higher) {
+                auto const& row = motion.profile->product[Volume::time[i].power];
+                auto const weighted = [&](auto const& modes) {
+                    V sum = modes[first] * row[0];
+                    for (int j = Volume::time[first].higher; j >= 0; j = Volume::time[j].higher) {
+                        sum += modes[j] * row[Volume::time[j].power];
+                    }
+                    return sum;
+                };
+                motion.addSource(dest, averageOnly ? m : i, dt,
+                    weighted(q[0]), weighted(q[1]), weighted(q[2]));
+                if constexpr (averageOnly) {
+                    break;
+                }
+            }
+        }
+    }
+
     template <bool useLimiter = false, typename Source = std::nullptr_t,
         typename Motion = std::nullptr_t>
     static Polynomial predict(Modes& update, T dt, T dx, Source const& source = nullptr,
@@ -237,9 +269,7 @@ struct Predictor {
             if constexpr (!std::is_same_v<Motion, std::nullptr_t>) {
                 // The rotating-basis source depends on the current iterate.
                 // The time integration below multiplies the divergence by -dt/dx.
-                for (int m = 0; m < Volume::kModes; ++m) {
-                    motion.addSource(divergence, m, -T(0.5) * dx, q[0][m], q[1][m], q[2][m]);
-                }
+                rotationSource<false>(divergence, q, -T(0.5) * dx, motion);
             }
             q = base;
             for (int f = 0; f < kFields; ++f) {
@@ -256,10 +286,7 @@ struct Predictor {
     static void addVolume(Modes& update, Polynomial const& q, T scale,
         Motion const& motion = nullptr, T dt = 0) {
         if constexpr (!std::is_same_v<Motion, std::nullptr_t>) {
-            for (int m = 0; m < int(Volume::average.size()); ++m) {
-                int const j = Volume::average[m];
-                motion.addSource(update, m, dt, q[0][j], q[1][j], q[2][j]);
-            }
+            rotationSource<true>(update, q, dt, motion);
         }
         if constexpr (order > 1) {
             fluxes(q, motion, [&](int d, int f, auto& flux) {

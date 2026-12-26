@@ -51,9 +51,11 @@ bool processOptions(int argc, char* argv[]) {
         ("grid.order", po::value(&opts.grid.order),
             "DG order (MMS, multigroup, M2 and M3 support 1-4) or gravity stencil order (2 or 4)")
         ("grid.boxLength", withDefault(opts.grid.boxLength), "domain length in code units")
-        ("grid.omega.x", withDefault(opts.grid.omega.x), "3D AMR x angular velocity (rad/code time)")
-        ("grid.omega.y", withDefault(opts.grid.omega.y), "3D AMR y angular velocity (rad/code time)")
-        ("grid.omega.z", withDefault(opts.grid.omega.z), "3D AMR z angular velocity (rad/code time)")
+        ("grid.omega.x", withDefault(opts.grid.omega.x), "3D AMR x angular velocity (rad per clock unit)")
+        ("grid.omega.y", withDefault(opts.grid.omega.y), "3D AMR y angular velocity (rad per clock unit)")
+        ("grid.omega.z", withDefault(opts.grid.omega.z), "3D AMR z angular velocity (rad per clock unit)")
+        ("grid.omega.clock", po::value<std::string>()->default_value("physical"),
+            "clock for constant angular velocity (physical or supercomoving)")
         ("grid.scale.initial", withDefault(scale.initial), "3D AMR scale factor at code time zero")
         ("grid.scale.rate", withDefault(scale.rate), "linear da/dt for H0=0")
         ("grid.scale.hubbleConstant", withDefault(scale.hubbleConstant),
@@ -151,6 +153,15 @@ bool processOptions(int argc, char* argv[]) {
         }
     }
     po::notify(values);
+
+    auto const& clock = values["grid.omega.clock"].as<std::string>();
+    if (clock == "physical") {
+        opts.grid.omega.clock = RotationClock::physical;
+    } else if (clock == "supercomoving") {
+        opts.grid.omega.clock = RotationClock::supercomoving;
+    } else {
+        throw std::invalid_argument("--grid.omega.clock must be physical or supercomoving");
+    }
 
     if (!(opts.radiation.clightRsla >= 1 && std::isfinite(opts.radiation.clightRsla))) {
         throw std::invalid_argument("--radiation.clightRsla must be finite and at least 1");

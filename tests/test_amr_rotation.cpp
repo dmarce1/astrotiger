@@ -109,6 +109,25 @@ TEST(AmrRotation, PatchFaceAndVolumeSpeedsUseGlobalCoordinates) {
     }
 }
 
+TEST(AmrRotation, AderRotationWeightsBothSpatialFluxesAndTemporalModes) {
+    amr::RotationProfile<3> profile;
+    profile.sample([](double c) { return 1 + 2 * c; });
+    // Multiplication by 2 + z followed by projection onto P0, P1, P2.
+    std::array<Vec, 3> const expected{{{2, 1. / 3, 0}, {1, 2, 2. / 5}, {0, 2. / 3, 2}}};
+    for (int i = 0; i < 3; ++i) {
+        expectVector(profile.product[i], expected[i]);
+    }
+    Box<3, int> const box({2, 2, 2});
+    amr::PatchMotion const patch{{0, 0, 1}, {}};
+    amr::CellMotion<double, 3> const cell(patch, box, 0, 0.5, {.profile = &profile});
+    for (int t = 0; t < 4; ++t) {
+        // At the lower y corner the base x speed is 1/2.
+        double const z = getQuadraturePoint<double, 1, 3, Quadrature::gaussLobatto>(t)[0];
+        EXPECT_NEAR(cell.speed<false>(0, t * 64), 0.5 * (2 + z), 1e-15);
+        EXPECT_NEAR(cell.speed<true>(0, t * 16), 0.5 * (2 + z), 1e-15);
+    }
+}
+
 TEST(AmrRotation, CellSourceUsesTheOriginalRotationAndMomentum) {
     Box<3, int> const box({2, 2, 2});
     amr::PatchMotion patch{{0, 0, 1}, {}};
