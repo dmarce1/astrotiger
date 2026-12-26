@@ -106,6 +106,16 @@ namespace {
                         add(next[n], .5 * lambda, a);
                         add(next[n], .5 * sign * lambda, f);
                         if ((crossing && sign < 0) || (shadow && !d && sign < 0)) {
+                            // The aperture prescribes incoming radiation only.
+                            // M1 can also send light back across the inlet. M2
+                            // and M3 retain two strictly upward directions.
+                            if constexpr (std::tuple_size_v<State> == 4) {
+                                if (crossing) {
+                                    auto const escape = outgoingY(a, -1);
+                                    add(next[n], -lambda, escape);
+                                    outgoing += lambda * escape[0];
+                                }
+                            }
                             double const first = crossing ? s * aperture(x(i), dx, .25) : c;
                             double const second = crossing ?
                                 (mode.empty() ? s * aperture(x(i), dx, .75) : 0.) :

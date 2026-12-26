@@ -93,6 +93,26 @@ absorption and streaming preserve the subspace spanned by the incident
 rays. Each step checks this relation before suppressing roundoff in
 dependent moments. M1 evolves its own angular state through the crossing.
 
+The injection sets the **incoming** flux. Photons returning toward the
+source can leave through the lower face. This matters for M1 because its
+reconstructed distribution can populate both hemispheres after the beams
+cross. The two discrete directions in M2 and M3 point upward.
+
+The [outward flux](../include/radiation_plane.hpp) factors the kinetic M1
+split in [Kanno, Harada & Hanawa, equations 24–29](https://arxiv.org/pdf/1303.6805#page=8).
+For the boosted isotropic intensity proportional to
+$(1-\boldsymbol{\beta}\cdot n)^{-4}$, take $b$ as the component of
+$\boldsymbol{\beta}$ along the outward normal and
+$q=\sqrt{1-|\boldsymbol{\beta}_t|^2}$. For
+$w=(1+b/q)^3/[4(3+|\boldsymbol{\beta}|^2)]$ the outgoing energy flux in
+units with c = 1 is $F_+=E w(3q-b)$. The normal pressure contribution is
+$2 E q^2 w$ and the tangential momentum flux is
+$\boldsymbol{\beta}_t F_+$. A grazing ray has zero normal flux.
+Factoring the cubic avoids cancellation when the incident field is
+nearly unidirectional. The regression checks both hemispheres against
+direct angular quadrature and checks that their signed sum recovers the
+interior flux.
+
 At 256 × 1024 the leading edge reaches subnormal energy densities.
 Rounding a component at these amplitudes can spoil normalized moment
 ratios even for an exact ray. For R3 only, if E is below the smallest

@@ -78,6 +78,27 @@ void align(State& u, State const& a, State const& b, int axis) {
     }
 }
 
+// Outward flux at a y face, in fixed x,y,z coordinates. Factor the
+// hemispherical M1 integral of Kanno et al. (2013), eqs. 24-29, to
+// avoid cancellation when almost all photons travel into the box.
+inline M1 outgoingY(M1 const& u, int sign) {
+    if (u[0] == 0) {
+        return {};
+    }
+    double const x = u[1] / u[0], y = u[2] / u[0], z = u[3] / u[0];
+    double const k = 3 / (2 + std::sqrt(4 - 3 * (x * x + y * y + z * z)));
+    double const bx = k * x, by = sign * k * y, bz = k * z;
+    double const q = std::sqrt(std::max(by * by, 1 - bx * bx - bz * bz));
+    if (q == 0) {
+        return {};
+    }
+    double const a = 1 + by / q;
+    double const weight = a * a * a / (4 * (3 + bx * bx + by * by + bz * bz));
+    double const flux = weight * (3 * q - by);
+    return {flux * u[0], bx * flux * u[0], sign * 2 * q * q * weight * u[0],
+        bz * flux * u[0]};
+}
+
 // At the leading edge of a beam even a single unit in the last place
 // of a subnormal moment can exceed the closure's normalized tolerance.
 // Remove only underflowed states and return the exact lost energy density.
