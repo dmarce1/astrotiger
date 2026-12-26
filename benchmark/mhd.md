@@ -504,3 +504,85 @@ all eight integrals after each step and remap. Its subcycled peak modal
 divergence was 2.22e-16 and peak normal jump was 1.11e-15. A separate
 constant-state test supplies nonzero electric fields to split edges and
 checks every projected mode.
+
+### Alfvén wave performance on fixed patches
+
+The following wall times cover one period from process launch through
+the final diagnostics. They are the medians of three runs per entry on
+Sagan (Ryzen 9 3900X, GCC 15.2, one pinned HPX worker, CPU only). The
+baseline is `909d7f1`. The second build adds the MHD optimization from
+`56f7ca6` to that same baseline, isolating it from concurrent driver,
+SIMD and CUDA changes. The Release MHD library used
+`-O2 -DNDEBUG -march=native` in both builds.
+
+Use the fixed-grid commands above with `--amr.layout=patch` and each
+listed base width. Restrict the process to a single CPU, keep its SMT
+sibling free of other benchmarks, warm up with `--run.finalTime=0.01`
+and alternate the order of the two stepping modes. Leave the final time
+at its wave default for the timed runs. Other jobs were active on this
+machine. At 16², the difference between stepping modes is within the
+observed run-to-run spread.
+
+| Base | Fine leaves | Sync before (s) | Subcycled before (s) | Sync after (s) | Subcycled after (s) | Time saved by subcycling after optimization |
+|---|---:|---:|---:|---:|---:|---:|
+| 16² | 92.3% | 2.850 | 2.799 | 2.135 | 2.128 | 0.4% |
+| 24² | 57.1% | 4.352 | 3.685 | 3.553 | 2.942 | 17.2% |
+| 32² | 39.6% | 8.103 | 6.027 | 6.560 | 4.859 | 25.9% |
+| 8³  | 91.1% | 37.833 | 40.460 | 26.985 | 27.829 | −3.1% |
+| 10³ | 68.8% | 44.531 | 43.135 | 33.288 | 31.092 | 6.6% |
+| 12³ | 53.3% | 67.261 | 58.377 | 50.283 | 42.547 | 15.4% |
+
+The last column is one minus the ratio of the two optimized medians
+(subcycled over synchronized). The 8³ mesh saves only 3.9% of cell
+updates because 2,304 of 2,528 leaves advance on the fine timestep and
+the last cycle adds one fine step. At 12³ the saving grows to 23.3%
+of cell updates. Both mesh size and refinement coverage change between
+rows.
+
+A separate instrumented run to `--run.finalTime=0.04` at 8³ covers
+12 fine steps either way. Subcycling evaluates each coarse–fine subface
+eight times per pair of fine steps instead of six. That raises the
+number of mixed face solves from 27,648 to 36,864. In addition, cells
+on a level that is between updates supply electric fields to shared
+edges. Marking just the incident faces in the existing cell mask cuts
+these extra same-level solves from 34,176 to 20,544. The mixed flux
+integrals, edge contributions and Runge–Kutta weights are unchanged.
+
+Median cumulative times inside `MHD::advance` for those 8³ runs are
+shown in milliseconds over three repeats. Timers overlap, in particular
+the curl is included in the face and volume times. The separate timed
+builds used for the full periods contained no instrumentation.
+
+| Work (ms) | Sync before | Subcycled before | Sync after | Subcycled after |
+|---|---:|---:|---:|---:|
+| All advances | 2,763 | 2,910 | 2,015 | 2,045 |
+| Curl of the potential | 981 | 1,019 | 421 | 422 |
+| Mixed face solves and lifts | 142 | 186 | 99 | 127 |
+| Same-level faces between updates | 0 | 156 | 0 | 63 |
+| Cell interiors between updates | 0 | 51 | 0 | 42 |
+| Coarse stage interpolation | 0 | 6.77 | 0 | 6.20 |
+| Final reflux correction | 0 | 0.39 | 0 | 0.41 |
+
+In both stepping modes across all three 3D meshes, reconstructing the
+field from the potential took 35–38% of advance time before optimization
+and about 21% afterward. On the 8³ baseline, reconstructing the two
+states on an active same-level face took about five times as long as
+the Riemann flux calculation. Subcycling added work primarily at the
+refinement boundary. Applying the final reflux correction cost less
+than 0.03% of advance time in every subcycled profile.
+
+The curl now exploits copy rows in the modal transform and fixed
+strides. Face and volume evaluation skip reads of magnetic modes that
+will be reconstructed from the potential. At a hanging face only the
+tangential traces are transferred, 24 coefficients instead of an entire
+144-coefficient child potential in this 3D case. For related tensor
+product DG kernels see [Kronbichler and Kormann](https://arxiv.org/abs/1711.03590).
+
+Each optimized run reproduced the printed wave and density errors of
+the corresponding baseline. Across all 72 end states the largest modal
+divergence was 1.33e-15 and the largest jump in the normal field was
+1.78e-15. The test `AmrMHD.SubcycledWaveAcrossPeriodicSeamsAndPartialCoarsening3D`
+also checks both constraints and conservation after each accepted step
+and after mesh changes. `AmrMHD.TangentialPotentialTransferMatchesFullChild`
+checks the restricted trace against full prolongation for every child
+and face orientation.
