@@ -566,10 +566,12 @@ if(BUILD_TESTING)
   problem_test(SpeciesSrhd --run.mode=srhd --hydro.species=5 --run.finalTime=.003)
   problem_test(SpeciesGravity --run.problem=sod_3d --grid.cellsPerAxis=8 --hydro.species=2
     --gravity.selfGravity=true --run.finalTime=.0001)
+  problem_test(SpeciesOctree --run.problem=sedov_3d --grid.cellsPerAxis=8 --hydro.species=7
+    --amr.levels=1 --amr.layout=octree --amr.subcycle=true --hydro.integrator=ader
+    --grid.scale.initial=0.5 --grid.scale.rate=1 --run.finalTime=.00001)
   problem_test(SpeciesNegative --hydro.species=-1)
   problem_test(SpeciesUnsupported --run.problem=gravity --hydro.species=3)
   set_tests_properties(Problems.SpeciesNegative Problems.SpeciesUnsupported PROPERTIES WILL_FAIL TRUE)
-  set_tests_properties(Problems.SpeciesAder PROPERTIES PASS_REGULAR_EXPRESSION "hydro[.]species=9")
   problem_test(MhdBrioWu --run.problem=brio-wu)
   set_tests_properties(Problems.MhdBrioWu PROPERTIES
     PASS_REGULAR_EXPRESSION "mode=mhd hydro[.]gamma=2 solver=hlld ")

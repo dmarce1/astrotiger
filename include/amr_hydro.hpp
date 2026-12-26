@@ -121,9 +121,6 @@ public:
     std::span<double const> species(size_t p) const {
         return grids_[p].species();
     }
-    std::span<double> species(size_t p) {
-        return grids_[p].species_.density;
-    }
     void regrid(Layout const& layout);
     bool adapt(double threshold);
     // A split source updates the state immediately before transport. Its

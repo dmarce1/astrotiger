@@ -58,8 +58,8 @@ struct Block {
             initial(i, std::span(fractions));
             double sum = 0;
             for (double x : fractions) {
-                if (!(x >= 0))
-                    throw std::invalid_argument("Negative species mass fraction");
+                if (!(x >= 0 && x <= 1))
+                    throw std::invalid_argument("Species mass fraction outside [0, 1]");
                 sum += x;
             }
             if (!(std::abs(sum - 1) <= 8. * count * std::numeric_limits<double>::epsilon())) {

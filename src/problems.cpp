@@ -258,7 +258,6 @@ void run(Options const& options) {
         throw std::invalid_argument(
             "Nonzero grid.omega requires a 3D AMR problem on the unit cube (sod_3d or sedov_3d)");
     }
-    bool const selfGravity = options.gravity.selfGravity || options.gravity.darkMatter;
     if (options.hydro.species &&
         (name == "gravity" || name == "dark_matter" || options.amr.distributed)) {
         throw std::invalid_argument("hydro.species requires local hydrodynamics");
@@ -270,6 +269,7 @@ void run(Options const& options) {
         runDarkMatter(options);
         return;
     }
+    bool const selfGravity = options.gravity.selfGravity || options.gravity.darkMatter;
     if (options.grid.scale.enabled() &&
         (!volume || options.grid.boxLength != 1 || selfGravity ||
             options.run.mode == "srhd" || options.hydro.eos != "ideal")) {

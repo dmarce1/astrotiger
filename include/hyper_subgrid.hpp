@@ -254,6 +254,8 @@ private:
     static constexpr bool kSpecies = std::is_same_v<Type, double> &&
         (kSRHD || kHelmholtz || requires { typename State<Type>::PrimitiveJumps; });
     species::Block species_;
+    [[no_unique_address]] std::array<int, kSpecies && (interiorWidth > 0) ? dimensionCount : 0>
+        speciesOrigin_{};
 
     void recordMass(int dim, size_t cell, auto const& flux) {
         if constexpr (kSpecies)
@@ -438,6 +440,8 @@ public:
             }
         }
         enforceRealizability();
+        if constexpr (interiorWidth > 0 && kSpecies)
+            speciesOrigin_ = origin;
         if (species_.count)
             species_ = {};
         resetStepData(kZero);
@@ -453,7 +457,8 @@ public:
         next.initialize(np1State_.getDensity()[0], [&](size_t i, auto fractions) {
             std::array<double, dimensionCount> x;
             for (int d = 0; d < dimensionCount; ++d) {
-                x[d] = (i / stride[d] % interiorWidth + 0.5) * cellWidth_;
+                double const offset = i / stride[d] % interiorWidth + 0.5;
+                x[d] = (speciesOrigin_[d] + offset) * cellWidth_;
             }
             mixture(x, fractions);
         });

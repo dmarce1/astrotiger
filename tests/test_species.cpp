@@ -58,6 +58,16 @@ TEST(Species, RuntimeCountAndMixtureValidation) {
     }
 }
 
+TEST(Species, MixtureUsesFluidOrigin) {
+    Grid grid;
+    grid.initialize(flow(0.), {-4});
+    grid.initializeSpecies(2, [](auto x, auto fractions) { fractions[x[0] < 0 ? 0 : 1] = 1; });
+    for (int i = 0; i < 8; ++i) {
+        EXPECT_DOUBLE_EQ(grid.species()[i], i < 4 ? 1. : 0.);
+        EXPECT_DOUBLE_EQ(grid.species()[8 + i], i < 4 ? 0. : 1.);
+    }
+}
+
 TEST(Species, SignedFluxThroughPeriodicSeam) {
     for (double v : {-0.5, 0.5}) {
         Grid grid;
