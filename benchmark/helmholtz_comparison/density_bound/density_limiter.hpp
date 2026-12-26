@@ -21,7 +21,19 @@ inline bool const enabled = std::getenv("SEDOV_CONTROL") == nullptr;
 inline bool const diagonals = std::getenv("SEDOV_DIAGONALS") != nullptr;
 inline bool const smooth = enabled && diagonals && std::getenv("SEDOV_SMOOTH") != nullptr;
 inline bool const common = enabled && diagonals && !smooth && std::getenv("SEDOV_COMMON") != nullptr;
-inline constexpr double transition = 0.01;
+inline double const transition = [] {
+    char const *value = std::getenv("SEDOV_EPSILON");
+    if (!smooth || !value) {
+        return 0.01;
+    }
+    char *end = nullptr;
+    double const epsilon = std::strtod(value, &end);
+    if (*end != '\0' || !std::isfinite(epsilon) || epsilon <= 0) {
+        std::fprintf(stderr, "SEDOV_EPSILON must be finite and positive\n");
+        std::exit(EXIT_FAILURE);
+    }
+    return epsilon;
+}();
 inline std::size_t coupledZero = 0, retained = 0;
 inline std::size_t zero = 0, ringResets = 0;
 inline std::size_t checked = 0, limited = 0, flattened = 0;

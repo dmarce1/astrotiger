@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Build a benchmark-only variant of the original measured source.
 set -euo pipefail
+sweep=0
+if [[ ${1:-} == --sweep ]]; then
+    sweep=1
+    shift
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(git -C "$here" rev-parse --show-toplevel)
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/sedov_density.XXXXXXXX")
@@ -28,28 +33,48 @@ cmake -S src -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
     -DCMAKE_DISABLE_FIND_PACKAGE_helmholtz=ON "$@"
 cmake --build build --target sedov_density check_density --parallel "${JOBS:-1}"
 
-unset SEDOV_CONTROL SEDOV_DIAGONALS SEDOV_COMMON SEDOV_SMOOTH
+unset SEDOV_CONTROL SEDOV_DIAGONALS SEDOV_COMMON SEDOV_SMOOTH SEDOV_EPSILON
 ./build/check_density
 SEDOV_DIAGONALS=1 ./build/check_density
 SEDOV_DIAGONALS=1 SEDOV_COMMON=1 ./build/check_density
 SEDOV_DIAGONALS=1 SEDOV_SMOOTH=1 ./build/check_density
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 APEX_DISABLE=1
-for kind in control bounded eight common smooth; do
+
+run_flux_pair() {
+    local kind=$1 flux folder
     for flux in hll hllc; do
         folder="${kind}_${flux}"
         mkdir "$folder"
         (
             cd "$folder"
-            unset SEDOV_CONTROL SEDOV_DIAGONALS SEDOV_COMMON SEDOV_SMOOTH COMPARE_USE_HLL
-            if [[ $kind == control ]]; then export SEDOV_CONTROL=1; fi
-            if [[ $kind == eight || $kind == common || $kind == smooth ]]; then export SEDOV_DIAGONALS=1; fi
-            if [[ $kind == common ]]; then export SEDOV_COMMON=1; fi
-            if [[ $kind == smooth ]]; then export SEDOV_SMOOTH=1; fi
+            unset COMPARE_USE_HLL
             if [[ $flux == hll ]]; then export COMPARE_USE_HLL=1; fi
             ../build/sedov_density --hpx:threads=1 --hpx:use-process-mask >run.log
             echo "$folder $(tail -1 run.log)"
         )
     done
+}
+
+if (( sweep )); then
+    export SEDOV_DIAGONALS=1 SEDOV_SMOOTH=1
+    for epsilon in 0.001 0.0031622776601683794 0.01 0.03162277660168379 0.1; do
+        export SEDOV_EPSILON=$epsilon
+        ./build/check_density
+        run_flux_pair "eps_$epsilon"
+    done
+    python3 "$here/sweep.py"
+    python3 "$here/plot_sweep.py"
+    exit 0
+fi
+
+for kind in control bounded eight common smooth; do
+    (
+        if [[ $kind == control ]]; then export SEDOV_CONTROL=1; fi
+        if [[ $kind == eight || $kind == common || $kind == smooth ]]; then export SEDOV_DIAGONALS=1; fi
+        if [[ $kind == common ]]; then export SEDOV_COMMON=1; fi
+        if [[ $kind == smooth ]]; then export SEDOV_SMOOTH=1; fi
+        run_flux_pair "$kind"
+    )
 done
 python3 "$here/compare.py"
 python3 "$here/plot.py"
