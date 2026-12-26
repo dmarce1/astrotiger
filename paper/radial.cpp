@@ -29,7 +29,7 @@ struct Snapshot {
     int maxWidth;
     std::vector<int> owners;
     std::vector<Cell> cells;
-    Snapshot(char const *path, int spin) {
+    Snapshot(char const *path, bool spin) {
         H5::H5File file(path, H5F_ACC_RDONLY);
         auto const read = [&](char const *key) {
             double value;
@@ -38,11 +38,11 @@ struct Snapshot {
         };
         require(read("dimensions") == 3 && read("order") == 3);
         time = read("time");
-        require((time == 0.01 || time == 0.004) && read("base_width") == 16);
+        require(time == 0.01 && read("base_width") == 16);
         require(read("astrotiger_amr_version") == (spin ? 3 : 2));
         if (spin) {
             for (auto const axis : {"omega_x", "omega_y", "omega_z"}) {
-                require(read(axis) == spin);
+                require(std::abs(read(axis) * time * std::sqrt(3.) - std::numbers::pi / 2) < 1.e-14);
             }
         }
         int const base = int(read("base_width"));
@@ -110,7 +110,7 @@ struct Snapshot {
 
 int main(int argc, char **argv) {
     if (argc != 4) return 2;
-    Snapshot const fixed(argv[1], 0), rotating(argv[2], 1);
+    Snapshot const fixed(argv[1], false), rotating(argv[2], true);
     require(fixed.time == rotating.time && fixed.maxWidth == rotating.maxWidth);
     int const n = std::stoi(argv[3]);
     require(n > 0);

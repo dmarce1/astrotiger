@@ -139,17 +139,21 @@ struct GrayState : std::array<T, (rank + 1) * (rank + 1)> {
         return flux(dim, close());
     }
 
-    // Send F(U) + sign U to the face. In thick cells reduce the jump in
-    // E and its isotropic pressure contribution, leaving the shear jump alone.
+    // Form F(U) + sign U. For DG faces apply the half factor before
+    // summing, since a streaming beam can have F(U) = U near max().
+    template <bool half = false>
     GrayState splitFlux(int dim, int sign, Closure const& q, double depth = 0) const {
         auto result = flux(dim, q);
-        Scalar const attenuation = depth > 1 ? Scalar(1 / (depth * depth)) : Scalar(1);
-        result[0] += (Scalar(sign) * attenuation) * (*this)[0];
+        constexpr Scalar scale = half ? Scalar(.5) : Scalar(1);
+        Scalar const jump = scale * Scalar(sign);
+        Scalar const attenuation = depth > 1 ? Scalar(1 / depth / depth) : Scalar(1);
+        result[0] = scale * result[0] + (jump * attenuation) * (*this)[0];
         for (int f = 1; f < fieldCount(); ++f) {
-            result[f] += Scalar(sign) * (*this)[f];
+            result[f] = scale * result[f] + jump * (*this)[f];
         }
         if (depth > 1) {
-            T const correction = (Scalar(sign) * (attenuation - 1) / 3) * (*this)[0];
+            // Reduce the isotropic pressure jump, leaving the shear alone.
+            T const correction = (jump * (attenuation - 1) / 3) * (*this)[0];
             result[4] += correction;
             result[7] += correction;
         }
@@ -215,10 +219,12 @@ struct GrayState : std::array<T, (rank + 1) * (rank + 1)> {
         using std::experimental::where;
         auto const& u = *this;
         auto valid = u[0] >= 0 && u[0] <= std::numeric_limits<Scalar>::max();
-        for (int f = 1; f < fieldCount(); ++f) {
-            valid = valid && abs(u[f]) - u[0] <= tol * u[0];
-        }
+        // SIMD evaluates the subtraction even in a rejected lane.
         T e = u[0];
+        where(!valid, e) = 0;
+        for (int f = 1; f < fieldCount(); ++f) {
+            valid = valid && abs(u[f]) - e <= tol * e;
+        }
         where(!valid || e == 0, e) = 1;
         auto const scaled = [&](int f) {
             T x = u[f];

@@ -44,6 +44,7 @@ bool processOptions(int argc, char* argv[]) {
             "gravity (multipole, james, periodic, driven) or a benchmark variant (see benchmark/)")
         ("run.finalTime", po::value(&opts.run.finalTime), "override the problem end time");
 
+    auto& scale = opts.grid.scale;
     po::options_description grid("Grid and initial conditions");
     grid.add_options()    //
         ("grid.cellsPerAxis", po::value(&opts.grid.cellsPerAxis), "override the problem grid width")
@@ -53,6 +54,15 @@ bool processOptions(int argc, char* argv[]) {
         ("grid.omega.x", withDefault(opts.grid.omega.x), "3D AMR x angular velocity (rad/code time)")
         ("grid.omega.y", withDefault(opts.grid.omega.y), "3D AMR y angular velocity (rad/code time)")
         ("grid.omega.z", withDefault(opts.grid.omega.z), "3D AMR z angular velocity (rad/code time)")
+        ("grid.scale.initial", withDefault(scale.initial), "3D AMR scale factor at code time zero")
+        ("grid.scale.rate", withDefault(scale.rate), "linear da/dt for H0=0")
+        ("grid.scale.hubbleConstant", withDefault(scale.hubbleConstant),
+            "H0 in inverse code time (positive enables Friedmann evolution)")
+        ("grid.scale.omegaRadiation", withDefault(scale.omegaRadiation), "radiation fraction at a=1")
+        ("grid.scale.omegaMatter", withDefault(scale.omegaMatter), "matter fraction at a=1")
+        ("grid.scale.omegaCurvature", withDefault(scale.omegaCurvature), "curvature term at a=1")
+        ("grid.scale.omegaLambda", withDefault(scale.omegaLambda), "vacuum fraction at a=1")
+        ("grid.scale.contracting", withDefault(scale.contracting), "start on the contracting branch")
         ("initial.totalMass", withDefault(opts.initial.totalMass), "total mass in code units")
         ("initial.particleCount", withDefault(opts.initial.particleCount), "number of particles");
 
@@ -96,6 +106,8 @@ bool processOptions(int argc, char* argv[]) {
             "absorption per code length, scalar or comma-separated by group (default 10)")
         ("radiation.scattering", po::value(&opts.radiation.scattering),
             "scattering per code length, scalar or comma-separated by group (default 30)")
+        ("radiation.redistribution", po::value(&opts.radiation.redistribution),
+            "intergroup scattering, doppler (default) or none")
         ("gravity.multipoleDegree", withDefault(opts.gravity.multipoleDegree),
             "maximum gravity harmonic degree (0-16)");
 
@@ -142,6 +154,12 @@ bool processOptions(int argc, char* argv[]) {
         (values.count("radiation.absorption") && opts.radiation.absorption.empty()) ||
         (values.count("radiation.scattering") && opts.radiation.scattering.empty())) {
         throw std::invalid_argument("Empty radiation group option");
+    }
+    if (opts.radiation.redistribution != "doppler" && opts.radiation.redistribution != "none") {
+        throw std::invalid_argument("--radiation.redistribution must be doppler or none");
+    }
+    if (values.count("radiation.redistribution") && opts.radiation.groupEdges.empty()) {
+        throw std::invalid_argument("--radiation.redistribution requires --radiation.groupEdges");
     }
     if (opts.radiation.grouped()) {
         auto name = opts.run.problem;

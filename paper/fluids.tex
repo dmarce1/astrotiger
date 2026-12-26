@@ -21,7 +21,7 @@ Projection back to modes and a tracer-only positivity check leave the energy mod
 The tracer check also runs for smooth flows with slope limiting disabled.
 The two thresholds are configurable.
 For the ordinary Euler update, equation~\eqref{eq:theta} bounds $\rho,E_g,\tau$ from below by $\sqrt{\epsilon_{\rm mach}}$ times their respective means.
-This allows a positive tracer to supply pressure even where subtraction alone would give $r\leq0$.
+The 3D patch limiter uses a stronger density bound (Section~\ref{sec:amr}). A positive tracer can supply pressure even where subtraction alone would give $r\leq0$.
 
 The contact-resolving HLLC flux \citep{hllc} uses the local and Roe-averaged acoustic speeds to bound the outer waves.
 For left and right bounds $S_L<0<S_R$, the two-wave fallback is

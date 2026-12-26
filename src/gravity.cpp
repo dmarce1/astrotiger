@@ -17,6 +17,10 @@
 #include <utility>
 #include <vector>
 
+#ifdef ASTROTIGER_CUDA
+#include "cuda_backend.hpp"
+#include "cuda_gravity.hpp"
+#endif
 #include "gravity.hpp"
 #include "gravity_boundary.hpp"
 #include "gravity_simd.hpp"
@@ -514,6 +518,9 @@ struct Solver::Impl {
     double h;
     std::unique_ptr<double[]> rowScratch;
     std::vector<Level> levels;
+#ifdef ASTROTIGER_CUDA
+    std::optional<astro_cuda::Gravity> gpu;
+#endif
     std::vector<double> fields;
     int components = 1;
 #ifdef ASTROTIGER_JAMES
@@ -570,6 +577,16 @@ struct Solver::Impl {
                 throw std::length_error("Hermite fields too large");
             fields.resize(components * pitch * pitch * pitch);
         }
+#ifdef ASTROTIGER_CUDA
+        // Select once per solver. Boundary data and the result live on the
+        // host, but only the selected backend needs a coarse hierarchy.
+        if (astro_cuda::enabled(std::size_t(n) * n * n)) {
+            bool const periodic = opts.boundary == Boundary::periodic;
+            levels.emplace_back(n, n, periodic, opts.order);
+            gpu.emplace(n, opts.order, periodic);
+            return;
+        }
+#endif
         for (int width = n; width >= 2; width /= 2) {
             levels.emplace_back(width, n, opts.boundary == Boundary::periodic, opts.order);
             int const order = width == n ? opts.order : 2;
@@ -585,6 +602,17 @@ struct Solver::Impl {
     template <int order>
     Convergence poisson(double sourceNorm) {
         auto& fine = levels.front();
+#ifdef ASTROTIGER_CUDA
+        if (gpu) {
+            auto const [count, relative] = gpu->solve(fine.phi.data(), fine.rhs.data(),
+                sourceNorm, opts.tolerance, opts.maxCycles, opts.symmetricCycles);
+            if (fine.periodic) {
+                fine.updateGhosts();
+                fine.fixGauge();
+            }
+            return {count, relative};
+        }
+#endif
         int const fixed = opts.symmetricCycles;
         int const limit = fixed ? fixed : opts.maxCycles;
         for (int count = 1; count <= limit; ++count) {
@@ -638,7 +666,9 @@ struct Solver::Impl {
         std::optional<detail::Multipoles> exterior;
         double scale = 1.;
         if (!fine.periodic) {
-            double const peak = sourcePeak(density.first(size));
+            // Supplied quadrature need not have any mass at cell centers.
+            double const peak = moments ? detail::Multipoles::peak(*moments) :
+                                          sourcePeak(density.first(size));
             if (!std::isfinite(peak))
                 throw std::invalid_argument("Nonfinite gravity source");
             int exponent;
@@ -676,8 +706,8 @@ struct Solver::Impl {
                 int const order = powers[0] + powers[1] + powers[2];
                 int const boundaryShift = massShift + order * lengthExponent;
                 int shift = boundaryShift;
-                if (q != 0) {
-                    // A density derivative is independent of the mass. Pick
+                if (q != 0 || moments) {
+                    // The plane can be independent of the exterior mass. Pick
                     // common units for the source and the harmonic forcing.
                     double const peak = sourcePeak(input);
                     if (!std::isfinite(peak))

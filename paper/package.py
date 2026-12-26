@@ -4,6 +4,8 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from collect import CATALOG
+
 
 def add_files(bundle, root, prefix, *patterns):
     files = set()
@@ -23,6 +25,8 @@ def package(run, destination):
             raise ValueError(f"Regenerated table differs from {name.name}")
     tests = ET.parse(run / "tests.xml").getroot()
     for case in tests.findall("testcase"):
+        if case.get("name") in CATALOG:
+            continue
         for node in case.findall("system-out"):
             case.remove(node)
     beams = ET.parse(run / "measurements/beams.xml").getroot()
@@ -31,18 +35,20 @@ def package(run, destination):
             case.set("file", Path(case.get("file")).name)
     with ZipFile(destination, "x", compression=ZIP_DEFLATED) as bundle:
         add_files(bundle, paper, "paper", "README.md", "*.tex", "*.bib", "*.py", "*.sh",
-                  "*.cpp", "controls/*.csv", "controls/*.py", "controls/*.cpp", "controls/*.sh",
+                  "*.cpp", "controls/wave/*", "controls/*.csv", "controls/*.py", "controls/*.cpp", "controls/*.sh",
                   "alfven/*.cpp", "alfven/CMakeLists.txt", "data/*.csv", "figures/*.pdf")
         bundle.writestr("records/tests.xml", ET.tostring(tests))
         bundle.writestr("records/measurements/beams.xml", ET.tostring(beams))
         add_files(bundle, run / "measurements", "records/measurements",
-                  "adaptive.log", "rotation.csv", "radial.csv", "sod_amr/hll*_*.csv",
+                  "multigroup.log", "adaptive.log", "rotation.csv", "radial.csv", "sod_amr/hll*_*.csv",
                   "gravity.log", "magnetic.log", "targets.log", "patches.log",
                   "ensman/*/console.log", "exchange/*/radiation_m*.csv", "sod/hll*_*.csv",
                   "amr.csv", "leaves.csv", "restart.csv", "mixed_contact.csv", "alfven.csv",
                   "mms_hydro.csv", "mms_radiation.csv", "mms_coupled.csv")
         bench = run / "src/benchmark"
         add_files(bundle, bench, "records/src/benchmark",
+                  "srhd_sod/mesh_comparison/*_ratio.csv",
+                  "srhd_sod/mesh_comparison/*/timings.csv", "srhd_sod/mesh_comparison/*/errors.csv",
                   "srhd_sod/amr_results/errors.csv", "srhd_sod/amr_results/timings.csv",
                   "helmholtz_comparison/density_bound/results/summary.csv",
                   "helmholtz_comparison/density_bound/results/profiles.csv",
@@ -52,6 +58,8 @@ def package(run, destination):
                   "ensman_convergence/cache_validation.csv", "ensman_convergence/flux.csv",
                   "ensman_convergence/surface.csv")
         add_files(bundle, bench / "results", "records/src/benchmark/results",
+                  "nodal_gravity_smoother_summary_sagan.csv", "nodal_gravity_surface_summary_sagan.csv",
+                  "nodal_hermite_spectrum*.csv", "bow_shock_directional*.csv",
                   "nodal_hermite_odd*.csv", "nodal_hermite_projection*.csv",
                   "bow_shock_bounds.csv", "bow_shock_bounds_l1.csv", "bow_shock_bounds_seeds.csv",
                   "bow_shock_adaptive.csv", "bow_shock_adaptive_49.csv", "bow_shock_adaptive_seed.csv",

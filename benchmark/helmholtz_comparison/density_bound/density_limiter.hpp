@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <experimental/simd>
 #include <limits>
@@ -18,7 +19,10 @@ namespace density_test {
 constexpr int width = 64;
 inline bool const enabled = std::getenv("SEDOV_CONTROL") == nullptr;
 inline bool const diagonals = std::getenv("SEDOV_DIAGONALS") != nullptr;
-inline bool const common = enabled && diagonals && std::getenv("SEDOV_COMMON") != nullptr;
+inline bool const smooth = enabled && diagonals && std::getenv("SEDOV_SMOOTH") != nullptr;
+inline bool const common = enabled && diagonals && !smooth && std::getenv("SEDOV_COMMON") != nullptr;
+inline constexpr double transition = 0.01;
+inline std::size_t coupledZero = 0, retained = 0;
 inline std::size_t zero = 0, ringResets = 0;
 inline std::size_t checked = 0, limited = 0, flattened = 0;
 inline double worst = 0;
@@ -71,6 +75,33 @@ void observe(V const &speed, V const &rho, V const &mean) {
     }
 }
 
+// Use the post-minmod, pre-bound variation within this cell. When it is
+// small, the deviation of the momentum and energy factor from 1 is quadratic.
+inline double coupledFactor(double theta, double amplitude, double avg) {
+    if (theta == 1) {
+        return 1;
+    }
+    double const reference = transition * avg;
+    double const r2 = reference * reference;
+    double const a2 = amplitude * amplitude;
+    return (r2 + theta * a2) / (r2 + a2);
+}
+
+// Absolute errors in density means. These means are unchanged throughout
+// this limiter visit, including the subsequent EOS check.
+inline void recordSymmetry(auto const &mean) {
+    double swap = 0, mirrorX = 0, mirrorY = 0;
+    for (int i = 0; i < width; ++i) {
+        for (int j = 0; j < width; ++j) {
+            double const rho = mean[i * width + j];
+            swap = std::max(swap, std::abs(rho - mean[j * width + i]));
+            mirrorX = std::max(mirrorX, std::abs(rho - mean[(width - 1 - i) * width + j]));
+            mirrorY = std::max(mirrorY, std::abs(rho - mean[i * width + width - 1 - j]));
+        }
+    }
+    std::printf("symmetry,%zu,%.17g,%.17g,%.17g\n", checked / (width * width), swap, mirrorX, mirrorY);
+}
+
 // One scalar per cell for the whole density polynomial. No mean is
 // overwritten, so neighboring means always belong to this very RK stage.
 template <typename V>
@@ -79,6 +110,9 @@ void bound(auto &grid, std::size_t first, auto &values) {
         return;
     }
     auto const &mean = grid[2][0];
+    if (smooth && first == 0) {
+        recordSymmetry(mean);
+    }
     auto const &nodes = values[2];
     auto const extrema = [&] {
         V lo = nodes.front(), hi = lo;
@@ -91,7 +125,7 @@ void bound(auto &grid, std::size_t first, auto &values) {
         return std::array{lo, hi};
     };
     auto const [low, high] = extrema();
-    std::array<double, lanes<V>()> lower, upper, scale;
+    std::array<double, lanes<V>()> lower, upper, scale, coupled;
     bool changed = false;
     for (int l = 0; l < lanes<V>(); ++l) {
         int const k = int(first) + l;
@@ -119,6 +153,12 @@ void bound(auto &grid, std::size_t first, auto &values) {
             theta = std::min(theta, (b - avg) / (get(high, l) - avg));
         }
         scale[l] = theta;
+        if (smooth) {
+            double const amplitude = std::max(avg - get(low, l), get(high, l) - avg);
+            coupled[l] = coupledFactor(theta, amplitude, avg);
+            coupledZero += coupled[l] == 0;
+            retained += theta == 0 && coupled[l] == 1;
+        }
         if (theta < 1) {
             ++limited;
             zero += theta == 0;
@@ -129,19 +169,21 @@ void bound(auto &grid, std::size_t first, auto &values) {
     if (!changed) {
         return;
     }
-    V const factor = [&] {
+    auto const pack = [](auto const &factors) -> V {
         if constexpr (std::experimental::is_simd_v<V>) {
-            return V(scale.data(), std::experimental::element_aligned);
+            return V(factors.data(), std::experimental::element_aligned);
         } else {
-            return scale[0];
+            return factors[0];
         }
-    }();
-    // Use the same per-lane density factor for each selected field.
+    };
+    V const densityFactor = pack(scale);
+    V const otherFactor = smooth ? pack(coupled) : densityFactor;
     // EOS recovery below must see the modified nodes of every field.
     for (std::size_t f = 0; f < grid.size(); ++f) {
-        if (!common && f != 2) {
+        if (!common && !smooth && f != 2) {
             continue;
         }
+        V const factor = f == 2 ? densityFactor : otherFactor;
         auto modes = cell_simd::load<V>(grid[f], first);
         for (std::size_t m = 1; m < modes.size(); ++m) {
             modes[m] *= factor;

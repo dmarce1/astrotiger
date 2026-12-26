@@ -15,6 +15,8 @@ TEST(Options, HpxRoundTrip) {
     sent.grid = {.boxLength = 2, .cellsPerAxis = 32, .order = 4};
     EXPECT_FALSE(sent.grid.omega.rotating());
     sent.grid.omega = {0.25, -0.75, 2};
+    EXPECT_FALSE(sent.grid.scale.enabled());
+    sent.grid.scale = {0.25, 0.125, 2, 0.01, 0.4, -0.02, 0.61, true};
     sent.initial = {.totalMass = 3, .particleCount = 256};
     sent.amr = {.layout = "octree", .blockSize = 8, .levels = 2, .threshold = 0.2, .regridInterval = 3, .subcycle = true};
     sent.hydro.integrator = "ader";
@@ -35,6 +37,7 @@ TEST(Options, HpxRoundTrip) {
     sent.radiation.groupEdges = "2,5";
     sent.radiation.absorption = "1,2,3";
     sent.radiation.scattering = "0,1,0";
+    sent.radiation.redistribution = "none";
     sent.gravity.multipoleDegree = 6;
     sent.output = {.enabled = false, .interval = 5};
     sent.checkpoint = {.restart = "state.h5", .interval = 20};
@@ -59,6 +62,7 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.grid.omega.x, sent.grid.omega.x);
     EXPECT_EQ(received.grid.omega.y, sent.grid.omega.y);
     EXPECT_EQ(received.grid.omega.z, sent.grid.omega.z);
+    EXPECT_EQ(received.grid.scale, sent.grid.scale);
     EXPECT_EQ(received.initial.totalMass, sent.initial.totalMass);
     EXPECT_EQ(received.initial.particleCount, sent.initial.particleCount);
     EXPECT_EQ(received.amr.layout, sent.amr.layout);
@@ -83,6 +87,7 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.radiation.groupEdges, sent.radiation.groupEdges);
     EXPECT_EQ(received.radiation.absorption, sent.radiation.absorption);
     EXPECT_EQ(received.radiation.scattering, sent.radiation.scattering);
+    EXPECT_EQ(received.radiation.redistribution, sent.radiation.redistribution);
     EXPECT_EQ(received.gravity.multipoleDegree, sent.gravity.multipoleDegree);
     EXPECT_EQ(received.output.enabled, sent.output.enabled);
     EXPECT_EQ(received.output.interval, sent.output.interval);

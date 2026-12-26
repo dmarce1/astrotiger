@@ -1,8 +1,9 @@
 # Relativistic Sod with patch AMR
 
-See [patch AMR versus uniform grids](#patch-amr-versus-uniform-grids) for
-the same-core comparison at `49e4a5e`. The original AMR solver comparison
-below uses the separate `4633fe5` measurements.
+The single-core measurements at `49e4a5e` support two comparisons,
+[HLLC versus HLL on both meshes](solver_comparison/README.md) and
+[patch AMR versus uniform grids](#patch-amr-versus-uniform-grids).
+The original AMR solver comparison below uses the separate `4633fe5` measurements.
 
 **HLLC reached the same density error in 7.8–15.5% less time.** HLL was
 faster for matching velocity or pressure. At equal wall time, HLLC reduced

@@ -47,12 +47,18 @@ The Newtonian tracer update uses donor energy maxima, retaining edge and corner 
 After coarsening, the limiter can reduce the nonconstant modes without changing the restricted mean.
 
 Four fine faces tile one coarse face in 3D.
-At each fine quadrature point the two traces enter one Riemann solve. The two elements lift the resulting DG flux with opposite signs.
+At each fine quadrature point the two traces enter a common Riemann solve. The two elements use opposite signs for the resulting DG flux.
 On the coarse side, projection in the two tangential coordinates includes the subface area fraction $1/4$.
 The two mean updates cancel after multiplication by the corresponding cell volumes. The higher modes receive the moments of that same flux in their own coordinates.
 
 \subsection{Hydrodynamic time integration}
 Newtonian flow uses HLLC with either Runge--Kutta (RK) or space--time prediction.
+On fixed and rotating 3D Euler patches, a small positive density at a corner can dominate the wave speed through $|\vect m|/\rho$.
+The spatial limiter therefore uses $\delta_\rho=0.1\bar\rho$ in equation~\eqref{eq:theta}, retaining the roundoff margins for energy and tracer.
+The most restrictive factor scales all nonconstant modes of all fields.
+If the original minimum density control is below $\sqrt{\epsilon_{\rm mach}}\bar\rho$, only the means survive.
+This rule includes coarsened polynomials and interpolated RK traces. The local space--time predictor retains the roundoff margin for density.
+
 Adaptive special relativistic hydrodynamics (SRHD) is restricted to periodic 2D Sod on clustered rectangles with three-stage RK and either HLLC or HLL.
 The SRHD solver applies $J$ to $D$ and the energy excluding rest mass $e$, and limits conserved components.
 For coarsening and predicted traces, a common rescaling about the mean enforces $D>0$, $e>0$ and $e(2D+e)>|\vect S|^2$ at matching Bernstein controls.
@@ -95,14 +101,18 @@ Mass, energy and the momentum component along the rotation axis are conserved.
 Snapshots give inertial Cartesian momenta. A restart reads rotating-basis modes and requires the same angular velocity.
 
 \subsection{Magnetic fields across refinement boundaries}\label{sec:amrmhd}
-Both MHD layouts require stationary grids and synchronized RK steps.
+Both MHD layouts use stationary grids and explicit RK integration. CT and GLM each support a common step or 2:1 time subcycling.
 The 2D and 3D circularly polarized Alfv\'en waves use quadratic fluid modes and SSPRK(3,3).
 Density and total energy are constant in the exact solution, so the driver follows one crest.
 At each refinable level it tags the cell at $x=(\sqrt d\,t)\bmod 1$ on the $x$-axis if the threshold does not exceed the amplitude $0.1$.
-The 2D Orszag--Tang vortex uses $J$ with $\rho$ and total MHD energy $E$, linear fluid modes, minmod slopes and SSPRK(2,2).
+The 2D Orszag--Tang vortex, rotor and two magnetized blasts use $J$ with $\rho$ and total MHD energy $E$.
+These problems and the double current sheet use linear fluid modes, minmod slopes and SSPRK(2,2).
+The field loop uses the same order without slope limiting. The magnetic vortex and fast and slow magnetosonic waves use the quadratic scheme.
+Prescribed tags follow the sheet locations, the translating loop or vortex, or a wave crest.
+For the loop and vortex the driver maps the physical box to the unit square and divides elapsed time by the box length.
 
 \runin{Magnetic representation}
-The default HLLD solver or the optional HLL solver supplies the numerical flux on each subface.
+Each subface uses HLLD by default or optionally HLL.
 GLM evolves and transfers all nine fields by the DG rules above.
 Adaptive CT must keep the magnetic flux through a coarse face equal to the sum through its fine subfaces during both evolution and remapping \citep{balsara}.
 Uniform CT stores the magnetic moments described in Section~\ref{sec:ct}.
@@ -128,27 +138,66 @@ Interior potential moments use the physical induction flux, and face moments use
 At a shared edge the solver takes half the sum of the four oriented numerical fluxes minus a quarter of the sum of the four physical fluxes \citep{gardiner}.
 Split edges contribute their integrated Legendre moments on the parent edge.
 Each RK stage constrains both the electric field and the updated potential.
-For the vortex, replacing the potential by the bilinear interpolant of its vertices preserves the integrated edge fluxes while reducing magnetic resolution.
+For the slope-limited 2D problems, bilinear interpolation of the potential from vertex values preserves the integrated edge fluxes while reducing magnetic resolution.
 
 Refinement evaluates the parent potential on each child.
 Coarsening copies exterior endpoint data and projects the remaining moments by the one-dimensional mass adjoints in equation~\eqref{eq:amrtransfer}, applied along each axis.
 The solver reconciles the new traces before taking the curl.
 Fluxes and wave speeds use this full field. The fluid arrays and Silo output retain only the magnetic coefficients with $|\alpha|_1<s$.
 
-\runin{Stability and restart}
-Let $a_j=\max(|v_j|+c_{f,j})$ over all leaf volume nodes and let $h_{\min}$ be the smallest active width.
-With $c_h=0$ for CT and $c_h=\max_j a_j$ for GLM, the step estimate is
+\runin{Cycle length}
+Let $a_j=\max(|v_j|+c_{f,j})$ over leaf volume nodes and coarse traces at the mapped fine subface nodes.
+The latter can lie between coarse Lobatto nodes.
+With $h_{\min}$ the smallest active width, $c_h=0$ for CT and $c_h=\max_j a_j$ for GLM, the cycle estimate before clipping is
 \begin{equation}
- \Delta t=\frac{h_{\min}}{(2s-1)\sum_j\max(a_j,c_h)+0.18c_h}.
+ \Delta T = n_{\ell_{\max}}\,
+ \frac{h_{\min}}{(2s-1)\sum_j\max(a_j,c_h)+0.18c_h}.
 \end{equation}
-GLM damping uses the local cell width in equation~\eqref{eq:glm}.
-At a troubled volume node the positivity limiter rescales toward an anchor formed from the cell mean with the CT curl held at its nodal value. The smallest factor applies throughout that cell.
-The solver also checks both traces at subface nodes.
-An invalid mean, anchor or trace triggers rollback of the fluid modes and potential and halves the step, with at most twelve attempts.
-A remap must pass the mean and nodal checks before replacing the old hierarchy.
+The finest occupied level takes $n_{\ell_{\max}}$ equal steps per cycle, including the last, clipped cycle.
+GLM keeps one cleaning speed throughout the cycle and uses the local width for damping in equation~\eqref{eq:glm}.
 
-Checkpoints record synchronized states. Restart requires matching mesh and refinement settings, $\gamma$ and, for MHD, the same divergence treatment. The Riemann solver can change at restart.
-Patch CT checkpoints include \code{ct_potential} and \code{ct_background}.
-The reader verifies the shared potential traces before rebuilding the field and checking its normal jumps.
-These checks reject a patchwise gauge offset that leaves the local curl unchanged but violates the shared traces.
+\runin{Subcycling}
+Levels starting together share their initial interface flux.
+For subsequent fine stages, the parent supplies boundary data from its first increment in SSPRK(2,2) or its first two increments in SSPRK(3,3) \citep{hoang}.
+Let $\Delta t_c$ be the parent step and $b_r$ the RK weights.
+For each subface the coarse correction uses the difference of the fine and provisional coarse flux integrals,
+\begin{equation}
+ \delta\vect I =
+ \frac{\Delta t_c}{2}\sum_{m=1}^{2}\sum_r b_r\widehat{\vect F}^{\,f}_{m,r}
+ -\Delta t_c\sum_r b_r\widehat{\vect F}^{\,c}_r .
+\end{equation}
+Before final limiting the parent projects and lifts this difference for every DG mode.
+This includes all nine GLM fields and, in 2D CT, the independently evolved $B_z$.
+
+The shared CT potential follows the fine stages.
+The parent advances shared face and edge moments with the fine electric field and RK weights. Coarse cells touching a fine patch only at an edge contribute to that field.
+The resulting moments supply the fine traces and replace the provisional parent values at synchronization.
+If limiting changes the parent potential, the solver refreshes dependent child traces and rechecks the child states.
+
+\runin{Admissibility}
+The patch solver checks means and the flux nodes used for the speed estimate.
+With $\eta=\sqrt{\epsilon_{\rm mach}}$, it seeks $\rho>\eta\bar\rho$ and $E-|\vect m|^2/(2\rho)-|\vect B|^2/2>\eta E$ at the nodes.
+GLM rescales toward the cell mean. CT holds $\vect B_c=(B_1,\ldots,B_d)$ fixed at each node and uses the cell means for the remaining variables, with one exception.
+For slope-limited 2D CT the reference energy includes the linear variation in magnetic energy.
+Writing $\vect b=\vect B_c-\langle\vect B_c\rangle_K$ for the fluctuation about the cell mean, we use
+\begin{equation}
+ E_*=\bar E+\langle\vect B_c\rangle_K\cdot\vect b,\qquad
+ E_\theta=\theta E+(1-\theta)E_* .
+\end{equation}
+For the affine curl of a bilinear potential the correction preserves $\bar E$ and leaves only $|\vect b|^2/2$ to subtract from the thermal energy of the mean state.
+The modal update uses the projection of $\vect b$ onto the fluid space.
+
+For each set of volume or subface nodes the solver takes the smallest factor found by 24 bisections at troubled nodes.
+If the reference state is itself inadmissible, it leaves that set unscaled provided the actual states have positive density and pressure.
+After any CT scaling the solver checks all active flux nodes again, since a later reduction can invalidate an earlier node.
+These tests give no bound between nodes.
+On a failed physical check during integration the solver restores all levels to the last synchronized state, including the CT potential, and halves the cycle. It allows twelve attempts.
+Regridding requires an admissible remap before replacing the old hierarchy.
+
+\runin{Restart}
+Regridding and checkpoints occur only at synchronized endpoints.
+The stepping mode and Riemann solver can change on restart. Mesh and refinement settings, $\gamma$ and the divergence treatment must match.
+CT checkpoints include \code{ct_potential} and \code{ct_background}.
+The reader verifies shared potential traces, the stored magnetic projection against the reconstructed field, and the normal jumps.
+These checks detect a discontinuous gauge offset invisible to local curls and a change of background invisible to normal jumps.
 \FloatBarrier

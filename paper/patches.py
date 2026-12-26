@@ -1,7 +1,9 @@
 """Sedov coverage and exact restart experiments on the 3D patch solver."""
+from concurrent.futures import ThreadPoolExecutor
 import csv
+import os
 from itertools import product
-from math import prod
+from math import pi, prod, sqrt
 from pathlib import Path
 import subprocess
 import sys
@@ -10,9 +12,10 @@ from tempfile import TemporaryDirectory
 exe, compare, radial = (Path(arg).resolve() for arg in sys.argv[1:])
 
 
-def run(path, options, interval=1):
+def run(path, options, interval=1, cpu=None):
     path.mkdir()
-    result = subprocess.run([exe, "--hpx:use-process-mask", "--hpx:threads=1",
+    prefix = [] if cpu is None else ["taskset", "-c", str(cpu)]
+    result = subprocess.run([*prefix, exe, "--hpx:use-process-mask", "--hpx:threads=1",
                              "--run.problem=sedov_3d",
                              f"--checkpoint.interval={interval}", "--output.interval=0", *options],
                             cwd=path, text=True, stdout=subprocess.PIPE, check=True)
@@ -91,24 +94,35 @@ with TemporaryDirectory(dir=".") as scratch:
     write("leaves", leaves)
     write("restart", restarts)
 
-    # A rotating computational frame leaves the spherical average invariant.
-    profiles, totals = [], []
-    for levels, end in ((0, "0.01"), (1, "0.004")):
-        files = []
-        for spin in (0, 1):
-            path = root / f"rotation_{levels}_{spin}"
-            args = ["--grid.cellsPerAxis=16", "--hydro.integrator=rk", f"--run.finalTime={end}",
-                    *(f"--grid.omega.{axis}={spin}" for axis in "xyz")]
-            if levels:
-                args += ["--amr.layout=octree", "--amr.levels=1", "--amr.blockSize=4"]
-            stats = run(path, args, interval=1000)
-            files.append(checkpoint(path, stats["steps"]))
-            assert float(stats["final_time"]) == float(end)
-            totals.append(dict(levels=levels, spin=spin, **{k: stats[k] for k in
-                               ("final_time", "steps", "patches", "cells", "mass", "energy")}))
+    # Both meshes rotate through pi/2 in the same physical interval.
+    # The optional list gives each simultaneous run one reserved CPU.
+    cpus = os.environ.get("ROTATION_CPUS", "").split()
+    if cpus and (len(set(cpus)) != 4 or not set(map(int, cpus)) <= os.sched_getaffinity(0)):
+        raise ValueError("ROTATION_CPUS requires four distinct CPUs within the allocation")
+    end = 0.01
+
+    def quarter_turn(case):
+        levels, spin = case
+        path = root / f"rotation_{levels}_{spin}"
+        omega = spin * 50 * pi / sqrt(3)
+        options = ["--grid.cellsPerAxis=16", "--hydro.integrator=rk", f"--run.finalTime={end}",
+                   "--amr.layout=octree", f"--amr.levels={levels}", "--amr.blockSize=4",
+                   "--amr.subcycle=false", *(f"--grid.omega.{axis}={omega}" for axis in "xyz")]
+        cpu = cpus[2 * (levels - 1) + spin] if cpus else None
+        stats = run(path, options, interval=1000, cpu=cpu)
+        assert float(stats["final_time"]) == end and int(stats["finest_level"]) == levels
+        row = dict(levels=levels, spin=spin, omega_component=omega, **{k: stats[k] for k in
+                   ("final_time", "steps", "layout_changes", "patches", "cells", "mass", "energy")})
+        return row, checkpoint(path, stats["steps"])
+
+    profiles = []
+    with ThreadPoolExecutor(max_workers=len(cpus) or 1) as pool:
+        results = list(pool.map(quarter_turn, product((1, 2), (0, 1))))
+    for levels in (1, 2):
+        files = [path for row, path in results if row["levels"] == levels]
         for count in (32768, 262144):
             result = subprocess.check_output([radial, *files, str(count)], text=True)
             profiles.extend(dict(levels=levels, time=end, directions=count, **row)
                             for row in csv.DictReader(result.splitlines()))
-    write("rotation", totals)
+    write("rotation", [row for row, path in results])
     write("radial", profiles)

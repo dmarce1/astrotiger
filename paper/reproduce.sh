@@ -9,7 +9,7 @@ fi
 paper=$(cd "$(dirname "$0")" && pwd)
 repo=$(realpath "$2")
 eos=$(realpath "$3")
-code=21e588b63fb502b165666dfe3220199539e1d6ab
+code=05f78fb5b3809089d349874f463aa44da68865f5
 dep=c5ada4f1e10ee5eae159758b404b98187027ca81
 git -C "$repo" cat-file -e "$code^{commit}"
 git -C "$eos" cat-file -e "$dep^{commit}"
@@ -67,6 +67,7 @@ bash "$paper/adaptive.sh" "$build/astrotiger" >adaptive.log
 ASTROTIGER="$build/astrotiger" RESULTS="$work/measurements/ensman" \
     bash "$work/src/benchmark/ensman_convergence/tools/run.sh" standard:80:{1,2,3}:{heating,cooling}
 bash "$paper/exchange.sh" "$build" "$work/measurements"
+python3 "$work/src/benchmark/multigroup.py" "$build/astrotiger" >multigroup.log
 for grid in sod sod_amr; do
     flag=OFF
     if [[ "$grid" == sod_amr ]]; then flag=ON; fi
@@ -78,7 +79,8 @@ for grid in sod sod_amr; do
     done
 done
 for mode in hydro radiation coupled; do
-    "$build/mms_convergence" --fields --check --mode="$mode" --hpx:use-process-mask >"mms_$mode.csv"
+    "$build/mms_convergence" --fields --check --mode="$mode" \
+        --hpx:threads="${MMS_THREADS:-1}" --hpx:use-process-mask >"mms_$mode.csv"
 done
 python3 "$paper/collect.py" "$work/measurements" --source "$work/src" --out "$work/data"
 echo "Results saved in $work/data"

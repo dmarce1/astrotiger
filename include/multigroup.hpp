@@ -8,6 +8,8 @@
 
 namespace radiation {
 
+enum class Redistribution { none, doppler };
+
 struct FrequencyGroup {
     double upper;                     // h nu / kB in code temperature units
     double absorption, scattering;    // Inverse code lengths
@@ -28,7 +30,8 @@ public:
     using Moments = std::array<double, (rank + 1) * (rank + 1)>;
     using Gas = std::array<double, 4>;    // mx, my, mz, total gas energy
 
-    explicit MultigroupExchange(std::span<FrequencyGroup const> groups);
+    explicit MultigroupExchange(std::span<FrequencyGroup const> groups,
+        Redistribution redistribution = Redistribution::doppler);
 
     std::span<FrequencyGroup const> groups() const {
         return groups_;
@@ -53,6 +56,13 @@ private:
         Moments initial, state;
         double offset, weight, blackbody, edge;
     };
+    // Axial moments about the local velocity. Only allocate for scattering
+    // spectra with at least one interior edge. Reuse the LU factors for heat.
+    struct Transfer {
+        std::array<double, rank + 1> down, up, net;
+        double diagonal, projection, lower, inverse, carry, response, energy;
+    };
+    std::vector<Transfer> transfer_;
     std::vector<FrequencyGroup> groups_;
     std::vector<Work> work_;
 

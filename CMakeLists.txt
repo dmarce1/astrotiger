@@ -101,6 +101,7 @@ set(astrotiger_header
    include/ader.hpp
    include/amr_exchange.hpp
    include/amr_frame.hpp
+   include/cosmology.hpp
    include/amr_motion.hpp
    include/amr_hydro.hpp
    include/amr_mhd.hpp
@@ -198,7 +199,7 @@ target_compile_options(amr_mhd PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 target_link_options(amr_mhd INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
 
-add_library(amr_hydro STATIC src/amr_hydro.cpp)
+add_library(amr_hydro STATIC src/amr_hydro.cpp src/cosmology.cpp)
 target_link_libraries(amr_hydro PUBLIC dg_transforms HPX::hpx grid_io)
 target_compile_options(amr_hydro PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
@@ -509,6 +510,15 @@ if(BUILD_TESTING)
       interacting_blasts implosion double_mach keplerian_disk)
     problem_test(Literature_${case} --run.problem=${case} --grid.cellsPerAxis=32 --run.finalTime=.002)
   endforeach()
+  # At t=.002 no face of the 32-cell grid lies in the contact search interval.
+  set_tests_properties(Problems.Literature_leblanc PROPERTIES FAIL_REGULAR_EXPRESSION " contact_x=")
+  problem_test(Literature_LeBlancResolved --run.problem=leblanc --grid.cellsPerAxis=90 --run.finalTime=1)
+  set_tests_properties(Problems.Literature_LeBlancResolved PROPERTIES
+    PASS_REGULAR_EXPRESSION " contact_x=[3-9]")
+  problem_test(Literature_TinyPrism --run.problem=gravity_prism --run.mode=multipole
+    --grid.cellsPerAxis=8 --grid.boxLength=1e-90)
+  set_tests_properties(Problems.Literature_TinyPrism PROPERTIES
+    PASS_REGULAR_EXPRESSION " phi_relative_l2=.* g_relative_l2=")
   foreach(case mhd_vortex fast_magnetosonic slow_magnetosonic mhd_rotor field_loop
       mhd_blast mhd_blast_axis current_sheet)
     problem_test(Literature_${case} --run.problem=${case} --grid.cellsPerAxis=16 --run.finalTime=.005)
@@ -582,13 +592,19 @@ if(BUILD_TESTING)
         --radiation.scattering=0,32 --run.finalTime=0.004)
     endforeach()
   endforeach()
+  problem_test(MultigroupNoTransfer --run.problem=radiation_m3 --radiation.groupEdges=1,4
+    --radiation.redistribution=none --run.finalTime=0.004)
+  problem_test(MultigroupInvalidTransfer --run.problem=radiation_m2 --radiation.groupEdges=3
+    --radiation.redistribution=unknown)
+  problem_test(MultigroupMissingEdges --run.problem=radiation_m1 --radiation.redistribution=doppler)
   problem_test(MultigroupEdges --run.problem=radiation_m1 --radiation.groupEdges=3,2)
   problem_test(MultigroupCount --run.problem=radiation_m2 --radiation.groupEdges=2,4
     --radiation.absorption=1,4)
   problem_test(MultigroupOpacity --run.problem=radiation_m3 --radiation.scattering=0,-2)
   problem_test(MultigroupUnsupported --run.problem=marshak --radiation.groupEdges=1)
   set_tests_properties(Problems.MultigroupEdges Problems.MultigroupCount Problems.MultigroupOpacity
-    Problems.MultigroupUnsupported PROPERTIES WILL_FAIL TRUE)
+    Problems.MultigroupUnsupported Problems.MultigroupInvalidTransfer Problems.MultigroupMissingEdges
+    PROPERTIES WILL_FAIL TRUE)
   problem_test(InvalidRsla --run.problem=radiation_front --radiation.clightRsla=0.5)
   set_tests_properties(Problems.InvalidRsla PROPERTIES WILL_FAIL TRUE)
   problem_test(Diffusion --run.problem=radiation_diffusion)
@@ -607,6 +623,22 @@ if(BUILD_TESTING)
   problem_test(AmrRotationOverflow --run.problem=sod_3d --grid.cellsPerAxis=4 --grid.omega.x=1e308)
   set_tests_properties(Problems.AmrRotation2D Problems.AmrRotationInvalidBox
     Problems.AmrRotationOverflow PROPERTIES WILL_FAIL TRUE)
+  problem_test(AmrScaleLinear --run.problem=sod_3d --grid.cellsPerAxis=8 --amr.levels=1
+    --grid.scale.initial=0.5 --grid.scale.rate=1 --run.finalTime=0.001 --amr.regridInterval=1)
+  set_tests_properties(Problems.AmrScaleLinear PROPERTIES PASS_REGULAR_EXPRESSION
+    "scale_factor=0[.]501 ")
+  problem_test(AmrScaleFriedmann --run.problem=sedov_3d --grid.cellsPerAxis=8 --amr.levels=1
+    --amr.layout=octree --amr.subcycle=true --hydro.integrator=ader --run.finalTime=0.00001
+    --grid.scale.hubbleConstant=1 --grid.scale.omegaMatter=1 --grid.scale.omegaLambda=0)
+  set_tests_properties(Problems.AmrScaleFriedmann PROPERTIES PASS_REGULAR_EXPRESSION
+    "scale_factor=1[.]000009999")
+  problem_test(AmrScaleUnsupported --run.problem=sod --amr.levels=1 --grid.scale.rate=1)
+  problem_test(AmrScaleInvalid --run.problem=sod_3d --grid.scale.hubbleConstant=1
+    --grid.scale.omegaMatter=-0.5)
+  problem_test(AmrScaleRotation --run.problem=sod_3d --grid.scale.rate=1 --grid.omega.z=1)
+  problem_test(AmrScaleCollapse --run.problem=sod_3d --grid.scale.rate=-2 --run.finalTime=0.5)
+  set_tests_properties(Problems.AmrScaleUnsupported Problems.AmrScaleInvalid Problems.AmrScaleCollapse
+    Problems.AmrScaleRotation PROPERTIES WILL_FAIL TRUE)
   problem_test(AmrSod3D --run.problem=sod_3d --grid.cellsPerAxis=8 --amr.levels=1
     --run.finalTime=0.0001 --amr.regridInterval=1)
   set_tests_properties(Problems.AmrSod3D PROPERTIES PASS_REGULAR_EXPRESSION
@@ -702,6 +734,7 @@ if(BUILD_TESTING)
     tests/test_amr_hydro.cpp
     tests/test_amr_io.cpp
     tests/test_amr_rotation.cpp
+    tests/test_scale_factor.cpp
     tests/test_moving_flux.cpp
     tests/test_rotating_hydro.cpp
     tests/test_amr_layout.cpp
@@ -817,3 +850,8 @@ foreach(target nodal_comparison modal_cfl)
   target_link_libraries(${target} PRIVATE dg_transforms HPX::hpx grid_io
     ${ASTROTIGER_STACKTRACE_LIBRARY})
 endforeach()
+
+option(ASTROTIGER_CUDA "Build optional CUDA solver kernels" OFF)
+if(ASTROTIGER_CUDA)
+  include(src/cuda.cmake)
+endif()

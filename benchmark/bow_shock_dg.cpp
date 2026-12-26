@@ -10,6 +10,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "bow_shock_sensor.hpp"
@@ -98,6 +99,24 @@ struct Rotation {
     }
 };
 
+// Shock treatment for the body-fitted forebody. See bow_shock_directional.md.
+// Compare pressures at the inner and outer ends of this radial column.
+struct ColumnWeights {
+    double slope = 1.;
+    double angular = 0.;
+    double radial = 0.;
+
+    void set(double nx, double inner, double outer) {
+        double const compression = std::clamp(2 - 2 * outer / inner, 0., 1.);
+        double const nx2 = nx * nx;
+        double const z = 16 * (1 - nx2);
+        double const alignment = 1 / (1 + z * z);
+        slope = 1 - compression * (1 - alignment);
+        angular = nx2 * nx2 * compression;
+        radial = 0.25 * compression * (1 - nx2);
+    }
+};
+
 // X = r q(xi,eta), q bilinear. Angular metric factors only depend on
 // the column. Each of the two side normals is constant on its face.
 struct Column {
@@ -105,6 +124,7 @@ struct Column {
     Rotation lo[3];
     Vec normal;
     double integral, mu, nu, aa, ab, bb;
+    ColumnWeights weights;
     void init(Vec x00, Vec x10, Vec x01, Vec x11) {
         Pack const q0 = pack(x00), da = pack(0.5 * (x10 - x00)), db = pack(0.5 * (x01 - x00));
         Pack const dab = pack(0.25 * (x11 - x10 - x01 + x00));
@@ -290,9 +310,71 @@ inline int limit(
     return 1;
 }
 
-// Reflect a tracer profile with two failing corners. The strict bounds on
-// the common slope scale are 1/2 and 2/3, encountered in opposite orders.
+// Limit the additional slope freedom near oblique parts of the shock.
+// The column normal is a unit vector and the inflow is along the x axis.
+SlopeBounds taperedBounds(ColumnWeights const &weights) {
+    double const w = weights.slope, a = weights.angular;
+    // Near the compressed nose, allow more velocity slope while
+    // tightening density back to the uniform primitive bound.
+    return {0.5 + w / 6 + w * a / 24, 0.5 + w * (1 - a) / 16, 0.5 + 0.5 * w};
+}
+
+// Face viscosity uses a single speed for all four Gauss points.
+// Total velocity lets a fast radial stream damp transverse trace jumps.
+double signalSpeedSquared(State const &g, double pressure) {
+    double const ir = 1. / g[3];
+    double const c2 = State::kGamma * pressure * ir;
+    return c2 + (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]) * ir * ir;
+}
+
+void addViscosity(
+    Gas &flux, Gas const &left, Gas const &right, double speed2Left, double speed2Right,
+    double weight) {
+    double const halfSpeed = 0.5 * weight * std::sqrt(std::max(speed2Left, speed2Right));
+    for (int j = 0; j < 6; ++j)
+        flux[j] += halfSpeed * (left[j] - right[j]);
+}
+
 void checkCorners() {
+    ColumnWeights weights;
+    weights.set(0.5, 1., 1.);
+    if (weights.slope != 1. || weights.angular != 0. || weights.radial != 0.)
+        throw std::runtime_error("viscosity on a constant-pressure column");
+    auto const smooth = taperedBounds(weights);
+    if (smooth.velocity != fieldBounds.velocity || smooth.density != fieldBounds.density ||
+        smooth.radialPressure != fieldBounds.radialPressure)
+        throw std::runtime_error("incorrect smooth bounds");
+    weights.set(1., 2., 1.);
+    auto const nose = taperedBounds(weights);
+    if (weights.angular != 1. || weights.radial != 0.)
+        throw std::runtime_error("missing nose viscosity");
+    weights.set(0., 2., 1.);
+    auto const flank = taperedBounds(weights);
+    if (weights.radial != 0.25 || weights.angular != 0.)
+        throw std::runtime_error("incorrect flank viscosity");
+    weights.set(0.5, 4., 3.);
+    if (weights.radial != 3. / 32 || weights.angular != 1. / 32)
+        throw std::runtime_error("incorrect pressure response");
+    if (nose.velocity != fieldBounds.velocity + 1. / 24 || nose.density != 0.5 ||
+        nose.radialPressure != fieldBounds.radialPressure ||
+        flank.radialPressure != 0.5 + 0.5 / 257)
+        throw std::runtime_error("incorrect slope taper");
+    State const stream = incoming(1.);
+    if (signalSpeedSquared(stream, pin) != 1. + State::kGamma * pin)
+        throw std::runtime_error("incorrect viscosity speed");
+    Gas left{}, right{}, flux{}, reverse{};
+    for (int j = 0; j < 6; ++j) {
+        left[j] = double(j + 1) * a;
+        right[j] = double(j + 1) * b;
+    }
+    addViscosity(flux, left, right, 1., 4., 0.75);
+    addViscosity(reverse, right, left, 4., 1., 0.75);
+    for (int j = 0; j < 6; ++j)
+        if (!sx::all_of(flux[j] == 0.75 * (left[j] - right[j]) && flux[j] == -reverse[j]))
+            throw std::runtime_error("incorrect directional viscosity");
+
+    // Reflect a tracer with two failing corners. The common scale bounds
+    // 1/2 and 2/3 are encountered in opposite orders.
     for (double sign : {-1., 1.}) {
         Poly u{};
         u[0][3] = u[0][4] = u[0][5] = 1;
@@ -398,7 +480,7 @@ class Solver {
     int n, w;
     std::array<int, 3> stride;
     double dr, dt, noise;
-    bool test, unlimited;
+    bool test, unlimited, directionalViscosity;
     SlopeBounds bounds;
     std::vector<Column> col;
     std::vector<Layer> layer;
@@ -408,7 +490,7 @@ class Solver {
     long long rescaled = 0;
 #ifndef ORIGINAL_HLLC
     TransverseShocks<3> shocks;
-    std::vector<double> pressure;
+    std::vector<double> pressure;    // Reused for speed squared after detection.
     void detect(Grid const& in) {
         for (int i = 1; i <= n; ++i)
             for (int j = 1; j <= n; ++j)
@@ -481,7 +563,14 @@ class Solver {
         else
             transverse = shocks.face<double>(y, d);
 #endif
-        Gas const flux = rot.flux(left, right, transverse, !test && d == 2 && pos == 0);
+        Gas flux = rot.flux(left, right, transverse, !test && d == 2 && pos == 0);
+#ifndef ORIGINAL_HLLC
+        if (directionalViscosity && pos > 0 && pos < n) {
+            double const weight = d == 2 ? c.weights.radial :
+                0.75 * std::max(col[y / w].weights.angular, c.weights.angular);
+            addViscosity(flux, left, right, pressure[y], pressure[x], weight);
+        }
+#endif
         for (int j = 0; j < 6; ++j) {
             V const z = scale * flux[j];
             double const value = sum(z), p = sum(a * z), q = sum(b * z);
@@ -527,9 +616,20 @@ class Solver {
             for (int i = 1; i <= n; ++i)
                 for (int j = 1; j <= n; ++j) {
                     int const row = i * w + j;
+#ifndef ORIGINAL_HLLC
+                    if (directionalViscosity)
+                        col[row].weights.set(col[row].normal[0], pressure[row * w + 1],
+                            pressure[row * w + n]);
+#endif
                     for (int k = 1; k <= n; ++k) {
                         int const x = row * w + k;
                         volume(rhs[x], in[x], col[row], layer[k]);
+#ifndef ORIGINAL_HLLC
+                        // Detection is complete. Reuse the pressure buffer for
+                        // the speed squared until the next RK stage.
+                        if (directionalViscosity)
+                            pressure[x] = signalSpeedSquared(in[x][0], pressure[x]);
+#endif
                     }
                 }
             sweep<0>(in, t, boundary);
@@ -559,12 +659,14 @@ class Solver {
             for (int i = 1; i <= n; ++i)
                 for (int j = 1; j <= n; ++j) {
                     int const row = i * w + j;
+                    auto const limits =
+                        directionalViscosity ? taperedBounds(col[row].weights) : bounds;
                     for (int k = 1; k <= n; ++k) {
                         int const x = row * w + k;
                         std::array<int, 3> const s{i == 1 || i == n ? 0 : w * w,
                             j == 1 || j == n ? 0 : w, k == 1 || k == n ? 0 : 1};
                         count += limit(
-                            out[x], col[row], layer[k], s, unlimited, rhs[x][0], dt, bounds);
+                            out[x], col[row], layer[k], s, unlimited, rhs[x][0], dt, limits);
                     }
                 }
         }
@@ -631,7 +733,8 @@ class Solver {
     }
 
 public:
-    Solver(int size, int rate, double amplitude, bool smooth, bool raw, SlopeBounds limits)
+    Solver(int size, int rate, double amplitude, bool smooth, bool raw, SlopeBounds limits,
+        bool viscosity)
       : n(size)
       , w(n + 2)
       , stride{w * w, w, 1}
@@ -640,6 +743,7 @@ public:
       , noise(amplitude)
       , test(smooth)
       , unlimited(raw)
+      , directionalViscosity(viscosity)
       , bounds(limits)
       , col(w * w)
       , layer(w)
@@ -713,11 +817,18 @@ int main(int argc, char** argv) {
         checkCorners();
         return 0;
     }
-    bool const byField = argc > 1 && std::string(argv[argc - 1]) == "--field-bounds";
-    if (byField)
+    std::string_view const option = argc > 1 ? argv[argc - 1] : "";
+    bool const directional = option == "--directional-viscosity";
+#ifdef ORIGINAL_HLLC
+    if (directional)
+        return 1;
+#endif
+    bool const byField = option == "--field-bounds";
+    if (directional || byField)
         --argc;
     if (argc < 6 || argc > 7) {
-        std::cerr << "Usage: dg N flow_times amplitude prefix steps_per_N [bow|wave|limited] [--field-bounds]\n"
+        std::cerr << "Usage: dg N flow_times amplitude prefix steps_per_N [bow|wave|limited]\n"
+                     "          [--field-bounds|--directional-viscosity]\n"
                      "       dg --check-corners\n";
         return 1;
     }
@@ -728,5 +839,5 @@ int main(int argc, char** argv) {
         (mode != "wave" && mode != "limited" && mode != "bow"))
         return 1;
     Solver(n, rate, std::stod(argv[3]), mode != "bow", mode == "wave",
-        byField ? fieldBounds : SlopeBounds{}).run(duration, argv[4]);
+        byField ? fieldBounds : SlopeBounds{}, directional).run(duration, argv[4]);
 }

@@ -78,18 +78,20 @@ public:
             for (int i = 0; i < width; ++i)
                 row[i] = basis[q - 1][i] + factor * row[i];
         }
-        double scale = 1;
+        // Keep h^-d in range until the column's h^r factor is applied.
+        long double scale = 1;
         if (derivative > 0) {
-            double const inverse = 1 / h;
+            long double const inverse = 1.L / h;
             for (int q = 0; q < derivative; ++q)
                 scale *= inverse;
         }
         for (int r = 0; r <= N; ++r) {
-            double const signScale = flip && (r + derivative) % 2 ? -scale : scale;
+            long double const signScale = flip && (r + derivative) % 2 ? -scale : scale;
             double const left = row[r], right = row[side + r];
             row[r] = signScale * (flip ? right : left);
             row[side + r] = signScale * (flip ? left : right);
-            scale *= h;
+            if (r < N)
+                scale *= h;
         }
         return row;
     }

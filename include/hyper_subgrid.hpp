@@ -23,6 +23,10 @@
 #include "box.hpp"
 #include "checkpoint.hpp"
 #include "container_arithmetic.hpp"
+#ifdef ASTROTIGER_CUDA
+#include "cuda_hydro.hpp"
+#include "cuda_radiation.hpp"
+#endif
 #include "dg/dg_m1.hpp"
 #include "dg/dg_transforms.hpp"
 #include "euler_state.hpp"
@@ -649,6 +653,22 @@ public:
     void aderPredict(Type dt, Source const& source = nullptr)
         requires(kAder)
     {
+#ifdef ASTROTIGER_CUDA
+        if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
+            useLimiter && !kPhysical && std::is_same_v<Source, std::nullptr_t> &&
+            !kSRHD && astro_cuda::hydro::uniformSupported<kDimensionCount, State<Type>>) {
+            std::array const layout{amr::PatchBox<kDimensionCount>{0, interior}};
+            astro_cuda::hydro::Batch<kDimensionCount, false> batch(layout,
+                std::span<amr::Interface const>{}, 0, kInteriorWidth, {}, true,
+                [dt](int) { return dt; }, cellWidth_);
+            if (batch) {
+                std::span grids(this, 1);
+                batch.predict(grids, [](auto& grid) -> auto& { return grid.np1State_; },
+                    [](auto& grid) -> auto& { return grid.spaceTime_; });
+                return;
+            }
+        }
+#endif
         Type const scale = kTwo * dt / cellWidth_;
         forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
             using Local = ader::Predictor<V, kDimensionCount, kModeCount, degree, State>;
@@ -711,6 +731,36 @@ public:
     Subgrid& stageDerivativeWithScaling(Type const& timeStepSize, int stageIndex,
         auto const& onScale, auto const&... faceData) {
         enforceRealizability(np1State_, onScale);
+#ifdef ASTROTIGER_CUDA
+        if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
+            !kPhysical && (kDimensionCount == 2 || kDimensionCount == 3) &&
+            std::is_same_v<State<Type>, RadiationState<double, kDimensionCount>> &&
+            sizeof...(faceData) <= 1) {
+            if (interior.volume() <= std::numeric_limits<int>::max() &&
+                astro_cuda::enabled(interior.volume()) &&
+                astro_cuda::uniformM1(astro_cuda::hydro::basis<kDimensionCount>(), np1State_,
+                    stageStates_[stageIndex], kInteriorWidth, int(interior.volume()),
+                    kTwo * timeStepSize / cellWidth_, faceData...)) {
+                return stageStates_[stageIndex];
+            }
+        }
+        if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
+            !kPhysical && sizeof...(faceData) == 0 &&
+            std::is_same_v<ShockControl, TransverseShocks<kDimensionCount>> &&
+            astro_cuda::hydro::uniformSupported<kDimensionCount, State<Type>>) {
+            if (interior.volume() <= std::numeric_limits<int>::max() &&
+                astro_cuda::enabled(interior.volume())) {
+                auto& stage = stageStates_[stageIndex];
+                ShockControl shocks;
+                if constexpr (kShockControl) {
+                    detectShocks(shocks, stage, false);
+                }
+                astro_cuda::hydro::uniform<kDimensionCount, State<Type>>(
+                    *this, stage, timeStepSize, cellWidth_, shocks);
+                return stage;
+            }
+        }
+#endif
         if constexpr (kMHD) {
             ct_.start(stageIndex);
         }
@@ -1678,9 +1728,9 @@ private:
         auto const &...faceData) {
         for (int node = 0; node < kNodeSurface; ++node) {
             if constexpr (kGray) {
-                // The strips already contain F_L + U_L and F_R - U_R.
+                // Each strip already holds its half of the numerical flux.
                 for (int f = 0; f < kFieldCount; ++f) {
-                    left[f][node] = kHalf * (left[f][node] + right[f][node]);
+                    left[f][node] += right[f][node];
                 }
             } else {
                 auto const f = [&] {
@@ -1901,8 +1951,9 @@ private:
         for (int j = 0; j < kNodeSurface; ++j) {
             int const q = dgLobattoFaceIndex<kDimensionCount, kModeCount>(face, j);
             if constexpr (kGray) {
-                auto const split = nodeState(nodes, q).splitFlux(dg::face2axis(face),
-                    dg::face2sign(face), closures[kModeCount == 1 ? 0 : q], faceData...);
+                auto const split = nodeState(nodes, q).template splitFlux<true>(
+                    dg::face2axis(face), dg::face2sign(face), closures[kModeCount == 1 ? 0 : q],
+                    faceData...);
                 for (int f = 0; f < kFieldCount; ++f) {
                     result[f][j] = split[f];
                 }
