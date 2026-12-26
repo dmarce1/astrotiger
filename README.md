@@ -1590,6 +1590,9 @@ require only element alignment.
   two contributions in face order to handle shared cells and periodic seams.
   M2 and M3 pack the fields of one cell. Extreme beams take the overflow-safe
   `std::midpoint` path.
+* Gray and multigroup material exchange pack the fields within each band
+  for unit conversions, convergence checks and rate updates. Energy and
+  momentum sums keep their original frequency order.
 * Gray M2 and M3 closures pack azimuths or polar nodes. The pack width
   divides the quadrature row length, including for custom angular orders.
   Multidimensional M3 also checks the sufficient positivity bound for

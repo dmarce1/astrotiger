@@ -220,9 +220,7 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
     bool thermal = false;
     for (std::size_t g = 0; g < state.size(); ++g) {
         auto& p = work_[g];
-        for (std::size_t f = 0; f < state[g].size(); ++f) {
-            p.initial[f] = state[g][f] / radUnit;
-        }
+        normalize(p.initial, state[g], radUnit);
         p.state = p.initial;
         p.blackbody = p.edge = 0;
         thermal |= groups_[g].absorption > 0;
@@ -302,12 +300,7 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
                 }
                 auto const next = angularUpdate<rank>(
                     p, b, b2, step * group.absorption, step * group.extinction(), slab);
-                for (std::size_t f = 0; f < next.size(); ++f) {
-                    double const tol = iteration == 0 ?
-                        8 * std::numeric_limits<double>::epsilon() * std::abs(p.state[f]) :
-                        2e-14 * next[0];
-                    converged &= std::abs(next[f] - p.state[f]) <= tol;
-                }
+                converged &= compareMoments(next, p.state, iteration == 0).within;
                 nextDe += next[0] - p.initial[0];
                 for (int d = 0; d < 3; ++d) {
                     nextDh[d] += next[1 + d] - p.initial[1 + d];
@@ -353,14 +346,7 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
                 } else {
                     closeForExchange(p.state, slab);
                 }
-                for (std::size_t f = 0; f < p.state.size(); ++f) {
-                    if (!updated) {
-                        p.state[f] = (p.state[f] - p.initial[f]) * radUnit / dt;
-                    } else {
-                        p.state[f] =
-                            p.state[f] == p.initial[f] ? state[g][f] : p.state[f] * radUnit;
-                    }
-                }
+                finishExchange(p.state, state[g], p.initial, p.state, radUnit, dt, !updated);
             }
         }
         for (std::size_t g = 0; g < state.size(); ++g) {

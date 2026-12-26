@@ -10,11 +10,55 @@
 
 #include <gtest/gtest.h>
 
+#include "../src/moment_exchange.hpp"
 #include "../src/transport_simd.hpp"
 #include "m2_closure.hpp"
 #include "m3_closure.hpp"
 
 namespace {
+
+template <std::size_t N>
+void checkExchange() {
+    using namespace radiation::moment_detail;
+    constexpr double unit = 3.7, dt = .15;
+    std::array<double, N> input, initial;
+    for (std::size_t i = 0; i < N; ++i)
+        input[i] = 1. / (i + 1);
+    input[1] = -0.;
+    input.back() = 1.e-100;
+    normalize(initial, input, unit);
+    for (std::size_t i = 0; i < N; ++i)
+        EXPECT_EQ(initial[i], input[i] / unit);
+    auto next = initial;
+    EXPECT_TRUE(compareMoments(next, initial, true).within);
+    next.back() *= .5;
+    EXPECT_FALSE(compareMoments(next, initial, true).within);
+    EXPECT_TRUE(compareMoments(next, initial, false).within);
+    next[2] += .25;
+    auto const change = compareMoments(next, initial, false);
+    EXPECT_EQ(change.maximum, next[2] - initial[2]);
+    EXPECT_FALSE(change.within);
+
+    // Gray exchange overwrites input. Multigroup exchange overwrites next.
+    auto gray = input, group = next, rate = next;
+    finishExchange(gray, gray, initial, next, unit, dt, false);
+    finishExchange(group, input, initial, group, unit, dt, false);
+    finishExchange(rate, input, initial, rate, unit, dt, true);
+    for (std::size_t i = 0; i < N; ++i) {
+        double const expected = next[i] == initial[i] ? input[i] : next[i] * unit;
+        EXPECT_EQ(gray[i], expected);
+        EXPECT_EQ(group[i], expected);
+        EXPECT_EQ(rate[i], (next[i] - initial[i]) * unit / dt);
+    }
+    EXPECT_TRUE(std::signbit(group[1]));
+    EXPECT_TRUE(std::signbit(gray[1]));
+}
+
+TEST(TransportSimd, ExchangePreservesStationaryFieldsAndResolvesSmallChanges) {
+    checkExchange<4>();
+    checkExchange<9>();
+    checkExchange<16>();
+}
 
 TEST(TransportSimd, OverlappingFacesMatchOrderedScalarFluxes) {
     using radiation::detail::M1Cell;
