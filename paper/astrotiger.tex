@@ -15,9 +15,9 @@
 \definecolor{muted}{HTML}{456073}
 \usepackage[linkcolor=teal,urlcolor=teal,citecolor=teal,colorlinks=true,bookmarksnumbered=true,
  pdftitle={AstroTiger: Discontinuous Galerkin methods for gas dynamics, radiation and gravity},
- pdfsubject={Numerical methods and verification of revision 21e588b}]{hyperref}
+ pdfsubject={Numerical methods and verification of revision 05f78fb}]{hyperref}
 \usepackage{bookmark}
-\newcommand{\rev}{\texttt{21e588b}}
+\newcommand{\rev}{\texttt{05f78fb}}
 \newcommand{\code}[1]{\texttt{\detokenize{#1}}}
 \newcommand{\vect}[1]{\boldsymbol{#1}}
 \newcommand{\pder}{\partial}
@@ -89,10 +89,10 @@ Angular moment rank determines how many moments evolve independently. Spatial de
 \toprule
 \lab{Problem family} & \lab{Discretization} & \lab{Scope of the implementation}\\
 \midrule
-Gas dynamics & Modal DG, $s=3$ & Periodic Euler patches in 2D and 3D. Relativistic Sod supports 2D patches. Tabulated gas uses a uniform mesh.\\
-Ideal MHD & Uniform 1D and 2D, adaptive 2D and 3D & Three-component fields with constrained transport or hyperbolic cleaning. The adaptive runs synchronize all levels.\\
-Radiation & Moment transport and local exchange & High-order slab tests, gas--$\M{1}$ manufactured solutions and separate first-order benchmark problems.\\
-Gravity & 3D cell-centred multigrid & Periodic or isolated static fields. A separate nodal solver couples gravity to a star.\\
+Gas dynamics & Modal DG and finite volumes & Euler patches in 2D and 3D, relativistic Sod on 2D patches and tabulated gas on a uniform grid.\\
+Ideal MHD & Uniform 1D and 2D, adaptive 2D and 3D & Constrained transport or hyperbolic cleaning with a common step or level subcycling.\\
+Radiation & Moment transport and local exchange & Gray and multigroup slabs, gray gas--$\M{1}$ manufactured solutions and finite-volume benchmarks.\\
+Gravity & 3D cell-centred multigrid & Periodic and isolated fields, finite-volume Euler--Poisson flow and a nodal stellar solver.\\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -131,12 +131,15 @@ For equal mesh spacing $\Delta x$, the ordinary hydro estimate takes the form
  \qquad a_j=\max_{K,q}\max(|\lambda^-_j|,|\lambda^+_j|),
 \end{equation}
 where the maximum covers the volume nodes $q$ and $C_{\rm RK}=(1,1,1,6)$ in order of increasing $s$.
-Individual drivers can decrease this estimate. The last step ends at the requested time.
+For unlimited hydro the standard advance scales the raw estimate by 0.45 for fourth-order RK and by 0.80 and 0.65 for third- and fourth-order ADER, respectively.
+These factors limit the growth of high modes in linear advection. Drivers that call \code{beginStep} directly choose their own safety factors.
+The last step ends at the requested time.
 A stage that loses an admissible mean after the initial stage triggers a retry from the saved solution with half the step size. An invalid initial hydro mean raises an error.
 
 The slope limiter compares each higher mode with differences of the associated lower mode across its two neighbours.
 It takes a minmod of these differences, maps the bound and the candidate mode to the limiting basis, then applies the mode-dependent minmod bound.
-After transformation back to conserved variables, the code averages nonnegative retention ratios over the directions in which that mode varies.
+After transformation back to conserved variables the code discards sign reversals, then averages the retained coefficients over the directions in which the mode varies.
+Averaging directly avoids division by a nearly cancelled original coefficient.
 Uniform ideal Euler with RK uses characteristic variables. Its patch and ADER counterparts instead limit primitive moments hierarchically, descending from higher degrees.
 Relativistic and tabulated gas use componentwise bounds. Section~\ref{sec:ct} describes the magnetic constraints.
 
@@ -153,7 +156,7 @@ The tabulated equation of state instead requires successful inversions at the me
 
 \subsection{Data layout and restart}
 The \code{HyperSubgrid} template specializes dimension, polynomial space, state and integrator at compile time. Uniform instances also specialize the cell count. Patches supply their extents at run time.
-One contiguous cell array per field and mode permits native-width SIMD across cells, with a scalar tail at the end of a row.
+One contiguous cell array per field and mode permits single-instruction, multiple-data (SIMD) execution across cells. On uniform grids a scalar loop handles the end of each incomplete row.
 One-dimensional contractions implement sum factorization \citep{kronbichler}.
 For a square tensor transform with $s$ entries per axis the arithmetic scales as $O(ds^{d+1})$ instead of the dense matrix cost $O(s^{2d})$.
 Total-degree kernels retain compact mode slices.
@@ -173,7 +176,9 @@ Version three records rotating Euler data. Version four distinguishes the two ma
 \input{amr}
 \input{radiation}
 \input{gravity}
+\input{implementation}
 \input{verification}
+\input{catalog}
 \input{discussion}
 \FloatBarrier
 \clearpage

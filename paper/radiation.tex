@@ -1,4 +1,4 @@
-\section{Gray radiation and matter}\label{sec:rad}
+\section{Gray and multigroup radiation transport}\label{sec:rad}
 \subsection{Angular moments and closure}
 Let $I(\vect n)$ be the frequency-integrated intensity in direction $\vect n$.
 Define symmetric moments and a reduced light speed by
@@ -38,8 +38,9 @@ The standard full-sphere quadrature has 64 Gauss--Legendre latitudes and 128 azi
 For axially symmetric slab data only three or four multipliers are needed.
 
 \runin{Realizability}
-The $\M{1}$ implementation requires $E_r>0$ and $|\vect H|\leq E_r$.
+The modal $\M{1}$ solver requires $E_r>0$ and $|\vect H|\leq E_r$.
 For $\M{2}$ with $E_r>0$, the covariance $\vect P/E_r-\vect H\vect H^{\mathsf T}/E_r^2$ must be positive semidefinite.
+The covariance test and the angular inversion use the same tolerance for rounding in the stored moments.
 In a slab the $\M{3}$ tests include the two moment matrices of $1\pm\mu$, where $\mu$ is the direction cosine.
 Both matrices with rows $(E_r\pm H_x,H_x\pm P_{xx})$ and $(H_x\pm P_{xx},P_{xx}\pm Q_{xxx})$ must be positive semidefinite.
 Directional checks alone cannot certify a joint three-dimensional distribution.
@@ -50,7 +51,7 @@ For example, when $P_{xx}+P_{yy}>0$, the normalized pair
 $(P_{xx}-P_{yy},2P_{xy})/(P_{xx}+P_{yy})$ must lie in the convex hull of the sampled $(\cos 2\varphi,\sin 2\varphi)$.
 The $\M{3}$ solver checks this polygon when seeking a strictly positive discrete fit and reports unresolved azimuthal pressure separately. A smaller time step can repair an inadmissible stage mean, but cannot make a fixed ordinate set represent every angular distribution.
 
-\subsection{Transport and local exchange}
+\subsection{Gray transport and local exchange}
 In physical time the moment equations take the form
 \begin{equation}\label{eq:transport}
  \Rhat^{-1}\pder_t\mathcal U_j+\nabla\cdot\mathcal U_{j+1}
@@ -58,8 +59,8 @@ In physical time the moment equations take the form
 \end{equation}
 The modal $\M{1}$ flux defaults to HLL. One-sided fans return the upwind flux directly. For large opposing beams the solver scales the states before forming intermediate sums.
 For $\M{2}$ and $\M{3}$ a local Lax--Friedrichs flux uses unit speed in radiation time.
-In optically thick cells of depth $d_\chi=\chi\Delta x>1$, it scales the jump penalty on $E_r$ and the corresponding isotropic part of $\vect P$ by $d_\chi^{-2}$.
-The traceless pressure jump retains full dissipation.
+In a cell of optical depth $d_\chi=\chi\Delta x>1$, both modal fluxes scale the jump penalty on $E_r$ by $d_\chi^{-2}$.
+For the higher ranks the same factor applies to the isotropic pressure jump. The traceless pressure jump retains full dissipation.
 With pure stationary scattering, the implicit source damps $\vect H$, $\vect P-E_r\Id/3$ and $\vect Q$ at rate $\Rhat\chi$.
 Every active mode participates. If a stage limiter contracts a pressure mode, the cached diagonal pressure source must undergo the same contraction.
 
@@ -77,7 +78,7 @@ The implemented gas power and force per unit volume are
 \end{equation}
 Equation~\eqref{eq:m1} gives $w=g-\beta^2 E_r-\vect\beta\cdot\vect P\vect\beta+O(\beta^3)$.
 The factored form makes both $w$ and the drag term vanish when $\vect H=h_r\vect\beta$, as for a boosted isotropic field.
-The implicit update freezes the opacity means and safeguards its energy iteration with a bracket.
+The gray $\M{1}$ update freezes the opacity means and safeguards its energy iteration with a bracket.
 It bounds the absorbing contribution to the flux mean in streaming regimes.
 
 For ranks two and three the code integrates the gray collision term of \citet{jiang} against each angular monomial.
@@ -93,7 +94,8 @@ With $L=(1-\beta^2)^{-1/2}$, define
 \end{align}
 The angular average has unit normalization, so $\mathcal D_0=1$ and $\mathcal D_1=\vect\beta$.
 At rest, $\mathcal C_0=\kappa(B_r-E_r)$, a check on signs and normalization.
-The material iteration solves a monotone quartic for heat and recomputes the angular closure while eliminating gas momentum and energy by conservation.
+For these two gray models the material iteration solves a monotone quartic for heat and recomputes the angular closure while eliminating gas momentum and energy by conservation.
+It uses extended precision for extreme coefficients or heat budgets. Multiplying by the emission coefficient before forming the fourth power keeps dilute thermal equilibria in range.
 When a thermal tracer is present, both exchange switches compute kinetic energy directly from the stored momentum.
 With the default thresholds the incoming heat comes from the tracer when $u=E_g-|\vect m|^2/(2\rho)$ is nonpositive or below $0.1E_g$.
 After exchange a positive residual of at least $10^{-3}E_g$ supplies the new tracer. Otherwise the solver uses the heat recovered by the material iteration.
@@ -107,22 +109,96 @@ With the reduced-speed prescription, the locally conserved exchange combinations
 These follow by applying the gas source $(-c\mathcal C_0,-\mathcal C_1)$ and the radiation source $\Rhat(\mathcal C_0,\mathcal C_1)$.
 Changing $R$ changes propagation and relaxation times. It leaves $c$ in $\vect\beta$ and in the definition of $\vect H$.
 
-\subsection{Which fields advance together?}
+\subsection{Frequency groups and a shared material state}\label{sec:groups}
+The periodic slab can resolve frequency with any of the three angular models.
+Let $0=\nu_0<\cdots<\nu_G=\infty$ be fixed laboratory frequencies.
+In band $b$ use $I_b=\int_{\nu_{b-1}}^{\nu_b} I_\nu\dif{\nu}$ in the moment definition and denote the resulting moments by $\mathcal U_{j,b}$.
+The zeroth and first moments are $E_{r,b}$ and $\vect H_b$. Each band has constant absorption $\kappa_b\geq0$, scattering $\sigma_b\geq0$ and extinction $\chi_b=\kappa_b+\sigma_b$, all per unit length.
+The solver applies equation~\eqref{eq:transport} separately to each band, with optical depth $\chi_b\Delta x$.
+The $\M{1}$ closure acts on each band independently \citep{vaytet}. Thus the reported pressure is $\sum_b\vect P(E_{r,b},\vect H_b)$, which can differ from the closure of the summed moments.
+For $\M{2}$ and $\M{3}$ the same gray entropy law~\eqref{eq:dual} approximates the angular distribution within each band.
+
+\runin{Thermal emission}
+Write $x_i=h_{\rm P}\nu_i/(k_{\rm B}T)$, with Planck constant $h_{\rm P}$.
+The equilibrium energy and its edge term are
+\begin{equation}\label{eq:bandplanck}
+ B_b(T)=\frac{15a_rT^4}{\pi^4}\int_{x_{b-1}}^{x_b}\frac{x^3}{e^x-1}\dif{x},
+ \qquad
+ D_b=4B_b-T\frac{\mathrm d B_b}{\mathrm d T}
+     =\frac{15a_rT^4}{\pi^4}\left[\frac{x^4}{e^x-1}\right]_{x_{b-1}}^{x_b}.
+\end{equation}
+The derivative holds the physical frequencies fixed.
+The code integrates the energy and its temperature derivative directly by eight-point Gauss quadrature for $x_b-x_{b-1}\leq1.25$ to avoid cancellation.
+For wider intervals it differences tail integrals evaluated by exponential series or by complementing the low-frequency integral \citep{lewisplanck}.
+
+The collision terms start from the gray expressions evaluated on the moments of band $b$ using $\kappa_b,\chi_b,B_b$.
+For $\M{1}$ the radiation terms are the negatives of the two right-hand sides in equation~\eqref{eq:power}. The higher ranks use equation~\eqref{eq:coll}.
+Motion changes the thermal emission through the frequency edges \citep[eq.~14]{hemulti}.
+Let $\Lambda_1=\ell$ and $\Lambda_2=\Lambda_3=L$. The implementation adds
+\begin{equation}\label{eq:bandedges}
+ \begin{aligned}
+  \delta\mathcal C_{1,b}&=-\Lambda_N\kappa_b D_b\,\vect\beta/3,\\
+  (\delta\mathcal C_{3,b})_{ijk}
+   &=-\frac{\Lambda_3\kappa_b D_b}{15}
+    (\delta_{ij}\beta_k+\delta_{ik}\beta_j+\delta_{jk}\beta_i)
+    \quad (N=3).
+ \end{aligned}
+\end{equation}
+The coefficients follow from the isotropic second and fourth angular moments. Contracting two indices in the second line recovers the first.
+There is no edge correction for the even moments. For equal absorption across bands the corrections telescope to zero.
+Only the leading velocity dependence of the edge shift is retained, with the same overall factor $\Lambda_N$ as in the gray source.
+The approximation assumes $|\vect\beta|\ll1$ and $|\vect\beta|x_i\ll1$ at significant edges. Far into the Wien tail the truncated emission can violate realizability.
+Scattering acts within each group. The model omits Doppler redistribution of scattered photons between groups and Compton frequency shifts.
+
+\runin{One implicit solve for all bands}
+The local exchange conserves
+\begin{equation}\label{eq:groupinvariants}
+ E_g+R\sum_b E_{r,b},\qquad \vect m+\frac{R}{c}\sum_b\vect H_b .
+\end{equation}
+At a diagonal stage of duration $a_{ii}\Delta t$ let a star denote the incoming predictor and a prime the result.
+Momentum conservation fixes $\vect m'$ for a trial set of fluxes.
+At a fixed angular iterate, the energy update in each band has the form $E_{r,b}'=a_b+\lambda_b B_b(T')$ with $\lambda_b\geq0$.
+The algorithm lags the edge contribution to the work in this iteration.
+For the ideal gas with specific heat $c_v$ at constant volume, energy conservation gives the scalar equation
+\begin{equation}
+ \rho c_v T'+R\sum_b\lambda_b B_b(T')
+ = E_g^*-\frac{|\vect m'|^2}{2\rho}
+   +R\sum_b(E_{r,b}^*-a_b).
+\end{equation}
+The left side increases with $T'$. Each evaluation of the residual and derivative in the bracketed Newton solve takes $O(G)$ operations.
+The solver updates the fluxes and higher moments at the common temperature and iterates until the moments and material heat agree with the exchange balance.
+For isotropic radiation and gas at rest this reduces to
+\begin{equation}
+ E_{r,b}'=\frac{E_{r,b}^*+k_bB_b(T')}{1+k_b},
+ \qquad k_b=\Rhat\,\kappa_b a_{ii}\Delta t .
+\end{equation}
+A transparent band has zero exchange and still contributes to the transported moments.
+
+\subsection{Time integration and problem scope}
 The implicit--explicit pairs use explicit transport and diagonally implicit exchange.
 Order one takes an explicit transport step followed by backward Euler \citep{ars}.
 At orders two through four, ARK2 \citep{giraldo}, ARK3 and ARK4 \citep{kennedy} require two, three and five nonzero diagonal solves per point and step, respectively.
 The first stage evaluates the local rate directly. Subsequent stages solve at the Lobatto points. Projection gives the same modal exchange increments with opposite weighted signs in gas and radiation.
 The recovered thermal energy is tracked separately from the change in bulk kinetic energy.
-For $\M{2}$ and $\M{3}$ a stiff diagonal stage with $L\Rhat\,a_{ii}\Delta t\max(\chi,\kappa)>1$ recovers the radiation source as
+For gray $\M{2}$ and $\M{3}$ a stiff diagonal stage with $L\Rhat\,a_{ii}\Delta t\max(\chi,\kappa)>1$ recovers the radiation source as
 $(\vect U_{r,i}-\vect U_{r,\mathrm{pred}})/(a_{ii}\Delta t)$.
 Here the predictor includes all earlier stages. This difference avoids multiplying the residual of the implicit solve by a large collision frequency.
 The nonstiff path evaluates the source directly.
+At orders two through four the grouped solver makes this choice per band for all three ranks, using $\Lambda_N\Rhat\,a_{ii}\Delta t\,\chi_b>1$ for the stiff branch.
+The bands share the most restrictive time step and the same acceptance decision.
+Each band limits its own moments. A stage contraction also scales the nonconstant coefficients of its projected source before the exchange increments are summed for the gas.
 
-The three-dimensional manufactured problem evolves Euler gas and $\M{1}$ transport together.
-The \code{radiation_m2} and \code{radiation_m3} slab drivers allow orders one through four, evolve momentum and energy locally, and hold density fixed without gas transport.
-Their \code{radiation_m1} counterpart is first order.
-A separate finite-volume suite has ten cases per moment rank, including wall shocks and a radiating blast with moving gas.
-The two wall shocks and the blast use HLLC for gas advection. The thermal spheres keep the material stationary.
+The three-dimensional manufactured problem evolves Euler gas and gray $\M{1}$ transport together.
+Only the 64-cell periodic slabs \code{radiation_m1}, \code{radiation_m2} and \code{radiation_m3} accept frequency groups.
+They update the gas momentum and energy by local exchange at fixed density, with no gas advection.
+All three grouped models allow orders one through four. The gray slab uses first order for $\M{1}$ and orders one through four for the higher ranks.
+The driver converts dimensionless edges $h_{\rm P}\nu_i/(k_{\rm B}T_{\rm ref})$ to fixed frequencies using the initial gas temperature $T_{\rm ref}$.
+It partitions the initial radiation profile in the proportions $B_b(T_{\rm ref})/(a_rT_{\rm ref}^4)$.
+
+The first-order gray finite-volume suite includes two wall shocks and a radiating blast with HLLC gas advection.
+The heating and cooling spheres keep the material stationary.
+Separate planar calculations use a local Lax--Friedrichs flux for all three ranks, including at a beam crossing.
+For pure streaming or absorption of two prescribed rays, the higher-rank planar drivers check that the moments remain in the span of those rays and remove roundoff outside it.
 
 \runin{A vacuum boundary}
 The heating and cooling spheres adapt the tests of \citet{ensman}.
@@ -130,4 +206,5 @@ At the outer radius $2.5\times10^{14}$~cm the code integrates the outgoing hemis
 Positive net outward flux alone would allow a compensating inward beam.
 For example, a nonnegative outgoing distribution satisfies $P_{rr}\leq H_r$ since $\mu^2\leq\mu$ for $0\leq\mu\leq1$.
 This bound applies to the face distribution. The last cell averages radiation from both directions.
+For two opposed axial rays the outgoing $\M{3}$ flux uses a scaled half-sum of energy and signed flux, retaining a weak outgoing ray even when the incoming ray is much brighter.
 The separate blast calculation extrapolates at the boundary.
