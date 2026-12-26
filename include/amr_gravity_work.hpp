@@ -8,7 +8,7 @@
 #include <limits>
 #include <stdexcept>
 
-namespace amr::work {
+namespace amr::gravity_work {
 
 // The mean can donate this much energy without exhausting the thermal
 // energy anywhere in the polynomial. Bound the fluctuations in the
@@ -75,4 +75,4 @@ struct Budget {
     }
 };
 
-}    // namespace amr::work
+}    // namespace amr::gravity_work
