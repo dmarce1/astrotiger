@@ -354,13 +354,18 @@ struct DgModalKernels {
             constexpr int sign = dg::face2sign(f);
 #pragma GCC unroll 10
             for (int j = Lines::count - 1; j >= 0; --j) {
+                constexpr int stride = ipow(N, D - 1 - axis);
+                int const first = Lines::full ? j + (j / stride) * (N - 1) * stride :
+                                                Lines::template index<axis>(j, 0);
+                T* const line = output.data() + first;
                 T const value = input[j];
                 for (int k = 0; k < N; ++k) {
                     if (k >= Lines::length(axis, j)) {
                         break;
                     }
                     auto const factor = dg_detail::Scalar<T>(k + 0.5);
-                    T& target = output[Lines::template index<axis>(j, k)];
+                    T& target =
+                        Lines::full ? line[k * stride] : output[Lines::template index<axis>(j, k)];
                     target = (k % 2 && sign < 0 ? -factor : factor) * value;
                 }
             }
