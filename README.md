@@ -97,6 +97,23 @@ mesh choices, plotting scripts and M1, M2 and M3 comparisons.
 ctest --test-dir build -R Literature --output-on-failure
 ```
 
+### Three-dimensional benchmark suite
+
+The [hydro](benchmark/volume_hydro.md), [MHD](benchmark/volume_mhd.md) and
+[gray radiation](benchmark/volume_radiation.md) guides cover 17 additional
+Newtonian cases, 11 MHD cases, and 21 radiation problems each for M1, M2 and M3.
+Use `_3d` for a hydrodynamic or magnetic volume and `_3d_m1`, `_3d_m2` or
+`_3d_m3` for a radiation volume. The [gravity problems](benchmark/literature_gravity.md)
+already use three spatial dimensions. The [resolution study](benchmark/volume_study.md)
+describes the reference solutions, measured rates and movie commands.
+
+```sh
+./build/astrotiger --run.problem=rayleigh_taylor_3d --grid.cellsPerAxis=32 --output.interval=48
+./build/astrotiger --run.problem=mhd_blast_3d --grid.cellsPerAxis=40 --output.interval=2
+./build/astrotiger --run.problem=double_shadow_3d_m3 --grid.cellsPerAxis=60 --output.interval=5
+ctest --test-dir build -R Volume --output-on-failure
+```
+
 ### Original problem catalog
 
 | Problem | Grid | Order | End time | Output |
@@ -2056,10 +2073,12 @@ require only element alignment.
 * Gray and multigroup material exchange pack the fields within each band
   for unit conversions, convergence checks and rate updates. M2 normalization
   and stiff rates use ordinary loops so the compiler can choose the division
-  width. Masked M2 updates use two four-field blocks and a scalar tail.
-  This keeps GCC from hoisting a 512-bit broadcast into the rate loop on
-  MrCharlie when the mode is chosen at runtime. Energy and momentum sums
-  keep their original frequency order.
+  width. When GCC knows the mode at compile time, masked M2 updates use
+  native packs (eight fields and a scalar tail on MrCharlie). When the
+  mode is chosen at runtime, two four-field blocks and a scalar tail keep
+  GCC from hoisting a 512-bit broadcast into the stiff-rate loop. Both
+  paths preserve the original bits of stationary fields. Energy and
+  momentum sums keep their original frequency order.
 * Gray M2 and M3 closures pack azimuths or polar nodes. The pack width
   divides the quadrature row length, including for custom angular orders.
   Multidimensional M3 also checks the sufficient positivity bound for

@@ -18,6 +18,7 @@
 #include "hyper_subgrid.hpp"
 #include "mhd_measurements.hpp"
 #include "mhd_problems.hpp"
+#include "mhd_volume_run.hpp"
 #include "options.hpp"
 #include "problems.hpp"
 #include "runge_kutta.hpp"
@@ -26,6 +27,7 @@ namespace problems {
 namespace {
 
     namespace tests = mhd::literature;
+    namespace volume = mhd::volume;
 
     template <typename State>
     void checkConservation(auto const &start, auto const &end) {
@@ -162,20 +164,42 @@ namespace {
         // Density and total energy are constant for a circular wave. Follow
         // one crest along the x-axis to keep a localized moving fine patch.
         auto const adapt = [&] {
-            if constexpr (D == 2) {
-                if (problem) {
-                    if (!grid.maxLevel())
-                        return false;
-                    auto const old = tests::RegridState::sample(grid);
+            if (problem) {
+                if (!grid.maxLevel())
+                    return false;
+                auto const sample = [&]() {
+                    if constexpr (D == 2) {
+                        return tests::RegridState::sample(grid);
+                    } else {
+                        tests::RegridState state;
+                        state.divergence = grid.maxMagneticDivergence();
+                        state.normal = grid.maxNormalJump();
+                        state.energy = grid.totals()[4];
+                        for (std::size_t p = 0; p < grid.size(); ++p) {
+                            auto const& fields = grid.state(p);
+                            for (int i = 0; i < grid.region(p).box.volume(); ++i) {
+                                State u;
+                                for (int f = 0; f < State::fieldCount(); ++f)
+                                    u[f] = fields[f][0][i];
+                                state.minPressure = std::min(state.minPressure, u.getPressure());
+                            }
+                        }
+                        return state;
+                    }
+                };
+                auto const old = sample();
+                if constexpr (D == 2) {
                     if (!tests::refine(grid, *problem, time, options.threshold))
                         return false;
-                    auto const next = tests::RegridState::sample(grid);
-                    before.record(old);
-                    after.record(next);
-                    regridEnergyError =
-                        std::max(regridEnergyError, std::abs(old.energy - next.energy));
-                    return true;
+                } else if (!volume::refine(grid, *problem, time)) {
+                    return false;
                 }
+                auto const next = sample();
+                before.record(old);
+                after.record(next);
+                regridEnergyError =
+                    std::max(regridEnergyError, std::abs(old.energy - next.energy));
+                return true;
             }
             if constexpr (!smooth) {
                 return grid.adapt(options.threshold);
@@ -221,6 +245,9 @@ namespace {
                     }
                     tests::report(*problem, time, measurement, startMagnetic);
                 }
+            } else if (problem) {
+                volume::reportPatch(grid, *problem, time, startMagnetic,
+                    final && run.output ? base + ".csv" : "");
             }
         };
         report(false);
@@ -320,6 +347,62 @@ namespace {
             if (!problem) std::printf("wave_l1=%.10g rho_l1=%.10g\n", error.wave, error.density);
     }
 
+    void evolveVolumeFV(Run const& run, volume::Shock kind) {
+        auto const& options = getOptions();
+        if (run.order != 1 || options.hydro.mhdCleaning != MhdCleaning::ct ||
+            options.hydro.integrator != "rk" || options.amr.levels || options.amr.distributed ||
+            options.amr.layout != "patch" || options.amr.subcycle ||
+            !run.restart.empty())
+            throw std::invalid_argument("3D FV MHD requires uniform first-order RK and CT "
+                                        "without AMR or checkpoints");
+        if (kind == volume::Shock::ryu && run.finalTime * tests::tubeSpeed.back() >= .5)
+            throw std::invalid_argument("Ryu-Jones shock reaches a prescribed reservoir");
+        volume::ConstrainedGrid grid(kind, run.width);
+        std::string const base(run.name);
+        int step = 0;
+        double time = 0;
+        auto const report = [&](bool final) {
+            std::string file;
+            if (run.output && (final || run.outputEvery))
+                file = base + (final ? "" : "." + std::to_string(step)) + ".csv";
+            volume::reportFV(grid, kind, time, file);
+        };
+        report(false);
+        while (time < run.finalTime) {
+            step = checkpoint::nextCycle(step);
+            double const target = kind == volume::Shock::sheet && time < 10 ?
+                std::min(run.finalTime, std::floor(time) + 1) : run.finalTime;
+            double const dt = grid.advance(target - time);
+            if (!(time + dt > time))
+                throw std::runtime_error("3D MHD time step stalled");
+            time = dt == target - time ? target : time + dt;
+            if (time == target || (run.output && run.outputEvery && step % run.outputEvery == 0))
+                report(time == run.finalTime);
+        }
+        checkConservation<volume::State>(grid.expected(), grid.totals());
+        std::printf("steps=%d dimensions=3 cells=%d\n", step, grid.size());
+    }
+
+    void runVolumeMHD(Run const& run, double gamma) {
+        if (!getOptions().run.mode.empty() || getOptions().grid.boxLength != 1)
+            throw std::invalid_argument("3D MHD benchmarks require the unit computational cube and default mode");
+        auto const base = run.name.substr(0, run.name.size() - 3);
+        double const expected = base == "mhd_rotor" ? 1.4 : base == "brio_wu" ? 2. : 5. / 3;
+        if (std::abs(gamma - expected) > 1.e-12)
+            throw std::invalid_argument("This 3D MHD benchmark requires its published hydro.gamma");
+        if (base == "mhd_vortex" || base == "field_loop" || base == "fast_magnetosonic" ||
+            base == "slow_magnetosonic") {
+            if (run.width < 4 || run.order != 3)
+                throw std::invalid_argument("3D MHD patches require width >= 4 and order 3");
+            auto const kind = tests::identify(base);
+            auto const state = [kind](volume::Point const& x) { return volume::smoothState(kind, x); };
+            auto const potential = [kind](volume::Point const& x) { return volume::potential(kind, x); };
+            evolvePatchMHD<3, 3, true>(run, state, potential, volume::background(kind), kind);
+        } else {
+            evolveVolumeFV(run, volume::identify(run.name));
+        }
+    }
+
 }    // namespace
 
 void runMHD(Run const &run) {
@@ -345,6 +428,8 @@ void runMHD(Run const &run) {
     } else if (run.name == "alfven_wave_3d") {
         evolvePatchMHD<3, kAlfven3D.order, true>(run,
             [](auto const &x) { return mhd::alfvenWave3D(x); }, potential, mhd::alfvenBackground<3>);
+    } else if (run.name.ends_with("_3d")) {
+        runVolumeMHD(run, gamma);
     } else if (run.name == "orszag_tang") {
         if (adaptive) {
             evolvePatchMHD<2, kOrszagTang.order, false>(

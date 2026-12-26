@@ -73,6 +73,38 @@ namespace detail {
         return tail(a) - tail(b);
     }
 
+    // Gaussian light bulb and Eddington diffusion-limit reference
+    // (Octo-Tiger hpxr2c_radiation, test_problems/radiation/profiles.hpp).
+    inline constexpr double bulbWidth = 0.2, bulbPower = 0.01;
+    inline Initial equilibrium(double r) {
+        constexpr double chi = 5;
+        double const s = r / bulbWidth;
+        double const energy = r == 0 ?
+            1 + 3 * chi * bulbPower * std::numbers::inv_sqrtpi / (2 * pi * bulbWidth) :
+            1 + 3 * chi * bulbPower * std::erf(s) / (4 * pi * r);
+        double const flux = r == 0 ? 0 : bulbPower * enclosed(s) / (4 * pi * r * r);
+        return {1, 0, 1, energy, flux, 0};
+    }
+
+    // Octo-Tiger m1radiation, src/test_problems/radiation/static.cpp.
+    // The central emitter fills the first radial bin. The exterior excess
+    // above the streaming energy falls as r^-4.
+    inline constexpr double sphereRadius = 2e14;
+    inline Initial staticSphere(double r, double dx, bool heating, Constants const& cgs) {
+        double const power = (heating ? 3.16e36 : 1e38) / (4 * pi);
+        double const edge = power / (cgs.c * sqr(sphereRadius));
+        double const surface = heating ? cgs.aR * ipow(800.0, 4) : std::numbers::sqrt3 * edge;
+        double const flux = power * r / ipow(std::max(r, dx), 3);
+        if (r > sphereRadius) {
+            double const z = sqr(sphereRadius / r);
+            return {1e-10 * kSphereDensity, 0, 0, z * (edge + (surface - edge) * z), flux, 0};
+        }
+        double const potential = r < dx ? (1.5 - 0.5 * sqr(r / dx)) / dx : 1 / r;
+        double const energy =
+            surface + 3 * kSphereChi * power / cgs.c * (potential - 1 / sphereRadius);
+        return {kSphereDensity, 0, 0, energy, flux, 0};
+    }
+
     // Integrate in 4πr²dr, splitting at the material surface or core edge.
     inline Initial average(double lo, double hi, double cut, auto const& sample) {
         using Rule = dg_detail::Rule<4, Quadrature::gaussLegendre>;
@@ -128,16 +160,9 @@ inline Initial initial(Case problem, int i, int n) {
     double const lo = i * dx, hi = (i + 1) * dx;
     double const volume = (4 * pi / 3) * dx * (hi * hi + hi * lo + lo * lo);
     if (problem == Case::equilibrium) {
-        // Gaussian source with its Eddington diffusion-limit reference
-        // (Octo-Tiger hpxr2c_radiation, test_problems/radiation/profiles.hpp).
-        constexpr double width = 0.2, luminosity = 0.01, chi = 5;
-        auto state = detail::average(lo, hi, 0, [](double r) {
-            double const s = r / width;
-            double const energy = 1 + 3 * chi * luminosity * std::erf(s) / (4 * pi * r);
-            double const flux = luminosity * detail::enclosed(s) / (4 * pi * r * r);
-            return Initial{1, 0, 1, energy, flux, 0};
-        });
-        state.source = luminosity * detail::gaussianShell(lo / width, hi / width) / volume;
+        auto state = detail::average(lo, hi, 0, detail::equilibrium);
+        state.source = detail::bulbPower *
+            detail::gaussianShell(lo / detail::bulbWidth, hi / detail::bulbWidth) / volume;
         return state;
     }
 
@@ -162,25 +187,9 @@ inline Initial initial(Case problem, int i, int n) {
         return state;
     }
 
-    // Octo-Tiger m1radiation, src/test_problems/radiation/static.cpp.
-    // A uniform emitter fills the first shell. Outside the material sphere
-    // the excess above the streaming energy falls as r^-4.
-    constexpr double radius = 2e14;
     bool const heating = problem == Case::heating;
-    double const power = (heating ? 3.16e36 : 1e38) / (4 * pi);
-    double const edge = power / (cgs.c * sqr(radius));
-    double const surface = heating ? cgs.aR * ipow(800.0, 4) : std::numbers::sqrt3 * edge;
-    auto state = detail::average(lo, hi, radius, [&](double r) {
-        double const flux = power * r / ipow(std::max(r, dx), 3);
-        if (r > radius) {
-            double const z = sqr(radius / r);
-            return Initial{
-                1e-10 * kSphereDensity, 0, 0, z * (edge + (surface - edge) * z), flux, 0};
-        }
-        double const potential = r < dx ? (1.5 - 0.5 * sqr(r / dx)) / dx : 1 / r;
-        double const energy = surface + 3 * kSphereChi * power / cgs.c * (potential - 1 / radius);
-        return Initial{kSphereDensity, 0, 0, energy, flux, 0};
-    });
+    auto state = detail::average(lo, hi, detail::sphereRadius,
+        [&](double r) { return detail::staticSphere(r, dx, heating, cgs); });
     state.heat = state.rho * cv * std::sqrt(std::sqrt(state.energy / cgs.aR));
     state.source = heating && i == 0 ? 1e38 / volume : 0;
     return state;

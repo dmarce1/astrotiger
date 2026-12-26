@@ -100,15 +100,24 @@ TEST(TransportSimd, M2UpdatePreservesStationaryFieldsForEveryMask) {
         }
         using radiation::moment_detail::finishExchange;
         auto gray = input;
+        // Only gray starts with the original bits in the destination.
+        // An out-of-place update must still copy each stationary field.
+        radiation::M2 separate;
+        separate.fill(42.);
+        auto runtime = input;
+        bool volatile rate = false;
         std::feclearexcept(FE_ALL_EXCEPT);
         finishExchange(gray, gray, initial, next, unit, 1., false);
+        finishExchange(separate, input, initial, next, unit, 1., false);
+        finishExchange(runtime, runtime, initial, next, unit, 1., rate);
         finishExchange(next, input, initial, next, unit, 1., false);
         ASSERT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID), 0) << mask;
         for (std::size_t f = 0; f < next.size(); ++f) {
-            ASSERT_EQ(gray[f], expected[f]) << mask << " field " << f;
-            ASSERT_EQ(next[f], expected[f]) << mask << " field " << f;
-            ASSERT_EQ(std::signbit(gray[f]), std::signbit(expected[f])) << mask << " field " << f;
-            ASSERT_EQ(std::signbit(next[f]), std::signbit(expected[f])) << mask << " field " << f;
+            for (auto const* result : {&gray, &separate, &runtime, &next}) {
+                ASSERT_EQ((*result)[f], expected[f]) << mask << " field " << f;
+                ASSERT_EQ(std::signbit((*result)[f]), std::signbit(expected[f]))
+                    << mask << " field " << f;
+            }
         }
     }
 }

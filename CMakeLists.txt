@@ -83,6 +83,8 @@ set(astrotiger_src
   src/self_gravity_run.cpp
   src/literature_radiation.cpp
   src/radiation_plane.cpp
+  src/volume_radiation_setup.cpp
+  src/volume_radiation.cpp
   src/periodic_radiation.cpp
   src/amr_radiation_launch.cpp
   src/marshak.cpp
@@ -435,6 +437,49 @@ if(BUILD_TESTING)
     set_tests_properties(Problems.${name} PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   endfunction()
   problem_test(List --run.listProblems)
+  # Uniform Cartesian cases and oblique periodic MHD waves. Advance all
+  # three moment hierarchies through physical faces and material updates.
+  foreach(case noh gresho kelvin_helmholtz rayleigh_taylor isentropic_vortex
+      acoustic_right acoustic_left acoustic_standing advected_square advected_square_slow
+      leblanc double_rarefaction shu_osher interacting_blasts implosion double_mach
+      keplerian_disk brio_wu ryu_jones_2a orszag_tang mhd_rotor mhd_blast mhd_blast_axis
+      current_sheet mhd_vortex fast_magnetosonic slow_magnetosonic field_loop)
+    problem_test(Volume_${case} --run.problem=${case}_3d --grid.cellsPerAxis=8 --run.finalTime=.001)
+  endforeach()
+  foreach(case crossing_beams single_shadow double_shadow line_source point_source
+      emitting_sphere su_olson advected_pulse pressure_tube radiative_acoustic dusty_shell
+      ensman_heating ensman_cooling equilibrium_sphere subcritical_shock supercritical_shock
+      radiating_blast marshak gaussian_pulse radiation_front radiation)
+    set(end_time .03)
+    if(case MATCHES "^(advected_pulse|pressure_tube)$")
+      set(end_time 1e-8)
+    elseif(case STREQUAL "dusty_shell")
+      set(end_time .0005)
+    elseif(case MATCHES ".*_shock$")
+      set(end_time .05)
+    elseif(case MATCHES "^(ensman_.*|radiating_blast)$")
+      set(end_time 10)
+    endif()
+    foreach(rank 1 2 3)
+      problem_test(Volume_${case}_m${rank} --run.problem=${case}_3d_m${rank}
+        --grid.cellsPerAxis=4 --run.finalTime=${end_time})
+      set_tests_properties(Problems.Volume_${case}_m${rank} PROPERTIES
+        PASS_REGULAR_EXPRESSION "steps=[1-9][0-9]* energy_residual=")
+    endforeach()
+  endforeach()
+  problem_test(VolumeCanonicalSuffix --run.problem=line_source_m3_3d --grid.cellsPerAxis=4
+    --run.finalTime=.03)
+  problem_test(VolumeDefaultMoment --run.problem=point_source_3d --grid.cellsPerAxis=4
+    --run.finalTime=.03)
+  set_tests_properties(Problems.VolumeCanonicalSuffix PROPERTIES PASS_REGULAR_EXPRESSION
+    "problem=line_source_3d_m3")
+  set_tests_properties(Problems.VolumeDefaultMoment PROPERTIES PASS_REGULAR_EXPRESSION
+    "problem=point_source_3d_m1")
+  problem_test(VolumeRejectAMR --run.problem=crossing_beams_3d_m2 --amr.levels=1)
+  problem_test(VolumeRejectGrid --run.problem=current_sheet_3d --grid.cellsPerAxis=7)
+  problem_test(VolumeRejectNohTime --run.problem=noh_3d --run.finalTime=1.6)
+  set_tests_properties(Problems.VolumeRejectAMR Problems.VolumeRejectGrid
+    Problems.VolumeRejectNohTime PROPERTIES WILL_FAIL TRUE)
   set_tests_properties(Problems.List PROPERTIES PASS_REGULAR_EXPRESSION "gaussian_pulse")
   problem_test(Help --help)
   set_tests_properties(Problems.Help PROPERTIES PASS_REGULAR_EXPRESSION "hydro[.]dualEnergy[.]pressureSwitch")
@@ -913,6 +958,9 @@ if(BUILD_TESTING)
     tests/test_grid.cpp
     tests/test_hydro_problems.cpp
     tests/test_literature_hydro.cpp
+    tests/test_volume_hydro.cpp
+    tests/test_volume_setup.cpp
+    src/volume_radiation_setup.cpp
     tests/test_literature_radiation.cpp
     tests/test_srhd.cpp
     tests/test_gaussian_pulse.cpp
@@ -979,7 +1027,7 @@ if(BUILD_TESTING)
   endif()
   add_executable(mhd_tests tests/test_mhd.cpp tests/test_amr_mhd.cpp tests/test_mhd_literature.cpp)
   target_link_libraries(mhd_tests PRIVATE amr_mhd HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
-  target_sources(mhd_tests PRIVATE tests/test_amr_simd.cpp)
+  target_sources(mhd_tests PRIVATE tests/test_amr_simd.cpp tests/test_volume_mhd.cpp)
   set(astro_test_targets dg_tests astrotiger_tests mhd_tests)
   if(ASTROTIGER_HELMHOLTZ)
     add_executable(astro_helmholtz_tests tests/test_helmholtz.cpp)
