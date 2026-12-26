@@ -15,9 +15,10 @@
 \definecolor{muted}{HTML}{456073}
 \usepackage[linkcolor=teal,urlcolor=teal,citecolor=teal,colorlinks=true,bookmarksnumbered=true,
  pdftitle={AstroTiger: Discontinuous Galerkin methods for gas dynamics, radiation and gravity},
- pdfsubject={Numerical methods and verification of revision 05f78fb}]{hyperref}
+ pdfsubject={Numerical methods at 210d90c and verification across benchmark revisions}]{hyperref}
 \usepackage{bookmark}
-\newcommand{\rev}{\texttt{05f78fb}}
+\newcommand{\rev}{\texttt{210d90c}}
+\newcommand{\baseline}{\texttt{05f78fb}}
 \newcommand{\code}[1]{\texttt{\detokenize{#1}}}
 \newcommand{\vect}[1]{\boldsymbol{#1}}
 \newcommand{\pder}{\partial}
@@ -44,7 +45,7 @@
 \setlength{\emergencystretch}{1em}
 \setlength{\textfloatsep}{13pt plus 3pt minus 3pt}
 \setlength{\intextsep}{11pt plus 3pt minus 3pt}
-\setlength{\bibsep}{2.15pt}
+\setlength{\bibsep}{1.85pt}
 \setcounter{topnumber}{3}
 \renewcommand{\topfraction}{.88}
 \renewcommand{\bottomfraction}{.75}
@@ -54,7 +55,7 @@
 \clubpenalty=8000
 \pagestyle{fancy}\fancyhf{}
 \fancyhead[L]{\sffamily\small\bfseries\color{ink}AstroTiger\quad\textcolor{muted}{\normalfont\sffamily Methods and verification}}
-\fancyhead[R]{\sffamily\small\color{muted}Code revision\enspace\rev}
+\fancyhead[R]{\sffamily\small\color{muted}Code snapshot\enspace\rev}
 \fancyfoot[R]{\sffamily\small\bfseries\color{teal}\thepage}
 \renewcommand{\headrule}{\hbox to\headwidth{\color{teal}\leaders\hrule height 0.45pt\hfill}}
 \fancypagestyle{opening}{\fancyhead{}\renewcommand{\headrulewidth}{0pt}\renewcommand{\headrule}{}}
@@ -67,7 +68,7 @@
 \vspace{2pt}
 \noindent{\sffamily\color{ink}\fontsize{19}{22}\selectfont Discontinuous Galerkin methods for gas dynamics,\\radiation and gravity\par}
 \vspace{9pt}
-\noindent{\sffamily\small\color{muted}Numerical methods paper\hfill Verified code revision\enspace\rev\par}
+\noindent{\sffamily\small\color{muted}Numerical methods paper\hfill Code snapshot\enspace\rev\par}
 \vspace{12pt}
 \input{abstract}
 \section{Scope and motivation}\label{sec:scope}
@@ -89,10 +90,10 @@ Angular moment rank determines how many moments evolve independently. Spatial de
 \toprule
 \lab{Problem family} & \lab{Discretization} & \lab{Scope of the implementation}\\
 \midrule
-Gas dynamics & Modal DG and finite volumes & Euler patches in 2D and 3D, relativistic Sod on 2D patches and tabulated gas on a uniform grid.\\
+Gas dynamics & Modal DG and finite volumes & Ideal, tabulated and relativistic gas on 2D and 3D patches. Moving grids for 3D ideal gas.\\
 Ideal MHD & Uniform 1D and 2D, adaptive 2D and 3D & Constrained transport or hyperbolic cleaning with a common step or level subcycling.\\
-Radiation & Moment transport and local exchange & Gray and multigroup slabs, gray gas--$\M{1}$ manufactured solutions and finite-volume benchmarks.\\
-Gravity & 3D cell-centred multigrid & Periodic and isolated fields, finite-volume Euler--Poisson flow and a nodal stellar solver.\\
+Radiation & Moment transport and local exchange & Gray and multigroup slabs, gray $\M{1}$--$\M{3}$ on separate transport patches and spherical and planar benchmarks.\\
+Gravity & 3D cell-centred multigrid & Periodic and isolated fields, self-gravitating 3D patches, uniform Euler--Poisson flow and a nodal stellar solver.\\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -163,25 +164,27 @@ Total-degree kernels retain compact mode slices.
 The traversal keeps face strips for the next neighbour and the periodic wrap, so the volume states need only live for the current pack.
 
 HPX initializes the application. The problem registry selects a driver.
-The integrated runs use one host. We do not measure distributed refinement or GPU throughput.
+Section~\ref{sec:execution} compares patch execution on one host and measures selected CUDA operations on two GPU architectures.
 Silo snapshots expose modal coefficients individually. Hydro and magnetic checkpoints store HDF5 datasets indexed by mode and cell, plus mesh, basis, time and cycle metadata.
 A checkpoint writer creates a temporary file exclusively and renames it after all datasets close.
 A failed write removes only its own partial file. Restart checks shapes, data types and finite coefficients.
 Before advancing, the reader also checks the requested end time, cycle range and the hydro nodes used in the first step estimate.
 The caller must repeat the problem selection and any desired nondefault flux choice.
-On patches, the version-two record for relativistic Sod includes a model flag and $\gamma$.
+On stationary patches the SRHD record includes a model flag and $\gamma$. Helmholtz checkpoints preserve composition and units.
 Version three records rotating Euler data. Version four distinguishes the two magnetic representations (Section~\ref{sec:amrmhd}).
+Versions five, six and seven identify expansion, self-gravity and combined expansion and rotation, respectively.
 
 \input{fluids}
 \input{amr}
 \input{radiation}
 \input{gravity}
 \input{implementation}
+\input{performance}
 \input{verification}
 \input{catalog}
+\input{campaign}
 \input{discussion}
 \FloatBarrier
-\clearpage
 \bibliographystyle{unsrtnat}
 \begingroup
 \fontsize{9.8}{11.5}\selectfont
