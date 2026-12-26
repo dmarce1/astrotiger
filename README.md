@@ -2071,9 +2071,11 @@ require only element alignment.
   M2 and M3 pack the fields of one cell. Extreme beams use the overflow-safe
   scaling rule from `std::midpoint` before adding or subtracting.
 * Gray and multigroup material exchange pack the fields within each band
-  for unit conversions, convergence checks and rate updates. M2 normalization
-  and stiff rates use ordinary loops so the compiler can choose the division
-  width. When GCC knows the mode at compile time, masked M2 updates use
+  for unit conversions, convergence checks and rate updates. The four-field
+  M1 convergence check uses a field loop so GCC can vectorize across bands
+  when checking many independent states. M2 normalization and stiff rates
+  use ordinary loops so the compiler can choose the division width.
+  When GCC knows the mode at compile time, masked M2 updates use
   native packs (eight fields and a scalar tail on MrCharlie). When the
   mode is chosen at runtime, two four-field blocks and a scalar tail keep
   GCC from hoisting a 512-bit broadcast into the stiff-rate loop. Both
