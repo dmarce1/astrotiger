@@ -78,9 +78,18 @@ void output(
         }
     };
     std::optional<AmrFrame> frame;
+    double a = 1;
+    std::array<double, 6> inverse{};
+
     if constexpr (D == 3 && !detail::MagneticHierarchy<Hierarchy>) {
         if (mesh.omega().rotating()) {
             frame = mesh.frame(time);
+        } else if (mesh.scale().enabled()) {
+            a = mesh.frame(time).scale().a;
+            inverse = AmrFrame::supercomovingFactors(a);
+            for (double& factor : inverse) {
+                factor = 1 / factor;
+            }
         }
     }
     std::array<std::vector<double>, D> axis;
@@ -118,7 +127,8 @@ void output(
             for (int d = 0; d < D; ++d) {
                 axis[d].resize(nodes[d]);
                 for (int i = 0; i < nodes[d]; ++i) {
-                    axis[d][i] = (region.box.lowerBound(d) + i) * h;
+                    double const q = (region.box.lowerBound(d) + i) * h;
+                    axis[d][i] = a == 1 ? q : 0.5 + a * (q - 0.5);
                 }
             }
         }
@@ -131,7 +141,14 @@ void output(
         variables([&](std::string const& name, size_t f, int m) {
             size_t const count = region.box.volume();
             auto const* values = output_detail::modeData(state[f][m], count);
-            if (frame && f < D) {
+            if (a != 1) {
+                // The mesh has been written. Reuse one axis for one physical mode.
+                axis[0].resize(count);
+                for (size_t i = 0; i < count; ++i) {
+                    axis[0][i] = inverse[f] * values[i];
+                }
+                values = axis[0].data();
+            } else if (frame && f < D) {
                 // Reuse a coordinate buffer after Silo consumes the mesh. All three
                 // source components must have the full patch extent before mixing.
                 auto const* x = output_detail::modeData(state[0][m], count);
@@ -216,13 +233,21 @@ namespace detail {
             // Fixed Euler meshes use version 2. Version 3 stores the angular
             // velocity alongside the original modes in the mesh basis. Version 4
             // stores ideal MHD on a fixed grid, with optional CT potentials.
+            // Version 5 stores supercomoving Euler modes and the complete scale law.
+            bool scaled = false;
+            if constexpr (D == 3 && !mhd) {
+                scaled = mesh.scale().enabled();
+            }
             auto const& omega = mesh.omega();
             int const version =
-                attribute("astrotiger_amr_version", mhd ? 4 : (omega.rotating() ? 3 : 2));
+                attribute("astrotiger_amr_version", scaled ? 5 : mhd ? 4 : omega.rotating() ? 3 : 2);
             if ((version == 4) != mhd) {
                 throw std::runtime_error("Incompatible AMR fluid model in " + path);
             }
-            if (version == 2 || version == 3 || version == 4) {
+            if ((version == 5) != scaled) {
+                throw std::runtime_error("Incompatible AMR grid scale in " + path);
+            }
+            if (version >= 2 && version <= 5) {
                 require("dimensions", D);
                 require("layout_mode", int(mesh.layoutMode()));
                 require("block_size", mesh.blockSize());
@@ -236,6 +261,19 @@ namespace detail {
                 require("omega_x", omega.x);
                 require("omega_y", omega.y);
                 require("omega_z", omega.z);
+            }
+            if constexpr (D == 3 && !mhd) {
+                if (scaled) {
+                    auto const& scale = mesh.scale();
+                    require("scale_initial", scale.initial);
+                    require("scale_rate", scale.rate);
+                    require("hubble_constant", scale.hubbleConstant);
+                    require("omega_radiation", scale.omegaRadiation);
+                    require("omega_matter", scale.omegaMatter);
+                    require("omega_curvature", scale.omegaCurvature);
+                    require("omega_lambda", scale.omegaLambda);
+                    require("contracting", int(scale.contracting));
+                }
             }
             require("base_width", mesh.baseWidth());
             require("max_level", mesh.maxLevel());
@@ -283,6 +321,14 @@ namespace detail {
             if (step.cycle < 0 || !std::isfinite(step.time) || step.time < 0 || count <= 0 ||
                 hsize_t(count) > maxCount) {
                 throw std::runtime_error("Invalid AMR checkpoint metadata in " + path);
+            }
+            if constexpr (D == 3 && !mhd) {
+                if (scaled) {
+                    auto const state = mesh.scale().at(step.time);
+                    AmrFrame::supercomovingFactors(state.a);
+                    require("scale_factor", state.a);
+                    require("scale_derivative", state.adot);
+                }
             }
             if (finalTime && step.time > *finalTime) {
                 throw std::invalid_argument("Checkpoint time exceeds requested final time");

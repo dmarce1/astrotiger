@@ -44,6 +44,7 @@ bool processOptions(int argc, char* argv[]) {
             "gravity (multipole, james, periodic, driven) or a benchmark variant (see benchmark/)")
         ("run.finalTime", po::value(&opts.run.finalTime), "override the problem end time");
 
+    auto& scale = opts.grid.scale;
     po::options_description grid("Grid and initial conditions");
     grid.add_options()    //
         ("grid.cellsPerAxis", po::value(&opts.grid.cellsPerAxis), "override the problem grid width")
@@ -53,6 +54,15 @@ bool processOptions(int argc, char* argv[]) {
         ("grid.omega.x", withDefault(opts.grid.omega.x), "3D AMR x angular velocity (rad/code time)")
         ("grid.omega.y", withDefault(opts.grid.omega.y), "3D AMR y angular velocity (rad/code time)")
         ("grid.omega.z", withDefault(opts.grid.omega.z), "3D AMR z angular velocity (rad/code time)")
+        ("grid.scale.initial", withDefault(scale.initial), "3D AMR scale factor at code time zero")
+        ("grid.scale.rate", withDefault(scale.rate), "linear da/dt for H0=0")
+        ("grid.scale.hubbleConstant", withDefault(scale.hubbleConstant),
+            "H0 in inverse code time (positive enables Friedmann evolution)")
+        ("grid.scale.omegaRadiation", withDefault(scale.omegaRadiation), "radiation fraction at a=1")
+        ("grid.scale.omegaMatter", withDefault(scale.omegaMatter), "matter fraction at a=1")
+        ("grid.scale.omegaCurvature", withDefault(scale.omegaCurvature), "curvature term at a=1")
+        ("grid.scale.omegaLambda", withDefault(scale.omegaLambda), "vacuum fraction at a=1")
+        ("grid.scale.contracting", withDefault(scale.contracting), "start on the contracting branch")
         ("initial.totalMass", withDefault(opts.initial.totalMass), "total mass in code units")
         ("initial.particleCount", withDefault(opts.initial.particleCount), "number of particles");
 
