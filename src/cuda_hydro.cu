@@ -17,7 +17,7 @@
 namespace astro_cuda::hydro {
 namespace {
 
-thread_local std::size_t completed = 0;
+thread_local std::size_t completed = 0, completedFaces = 0;
 
 struct StageRotation {
     amr::RkRotation const* rates;
@@ -495,7 +495,7 @@ __device__ double rotationSource(Parameters const& params, SpaceTime<3> const& b
 
 // One cell per block. Keep both Picard sweeps and the subsequent weak
 // volume corrector in shared memory. Only completed polynomials reach the
-// face kernels. The host receives polynomials adjacent to mortars only.
+// face kernels. Only waiting parent halo polynomials need a host copy.
 template <int D>
 __global__ void predictVolume(Basis<D> const* basis, SpaceTime<D> const* spaceTime,
     Cell<D> const* cells, Parameters params, Modes<D, false>* states,
@@ -648,12 +648,340 @@ __global__ void predictFaces(Basis<D> const* basis, SpaceTime<D> const* spaceTim
     }
 }
 
+// Only the thread building a predicted mortar state runs this limiter,
+// before tracing or splitting the face.
+constexpr double predictionMargin = 0x1p-26;    // sqrt(DBL_EPSILON)
+
+// Match dg_detail::visitValues: contract the first axis first, using
+// fused operations even when ordinary CUDA contraction is disabled.
+// The pure linear and quadratic columns give the 1D Bernstein weights.
+template <int D>
+__device__ double predictionMinimum(double const (&m)[Basis<D>::modes],
+    double const (&bernstein)[3][3]) {
+    double minimum = INFINITY;
+    for (int i = 0; i < (D == 2 ? 1 : 3); ++i) {
+        // The remaining plane is ordered 1, v, u, vv, uv, uu.
+        double constant = m[0], v = m[1], u = m[2];
+        if constexpr (D == 3) {
+            auto const& x = bernstein[i];
+            constant = fma(x[2], m[9], fma(x[1], m[3], constant));
+            v = fma(x[1], m[7], v);
+            u = fma(x[1], m[8], u);
+        }
+        for (int j = 0; j < 3; ++j) {
+            double const a = fma(bernstein[j][2], m[D + 3], fma(bernstein[j][1], u, constant));
+            double const b = fma(bernstein[j][1], m[D + 2], v);
+            for (int k = 0; k < 3; ++k) {
+                double const value = fma(bernstein[k][2], m[D + 1], fma(bernstein[k][1], b, a));
+                minimum = fmin(minimum, value);
+            }
+        }
+    }
+    return minimum;
+}
+
+__device__ double predictionTheta(double mean, double minimum, double fraction) {
+    double const margin = fraction * mean;
+    return minimum < margin ? (mean - margin) / (mean - minimum) : 1;
+}
+
+// SRHDState::margin on an already normalized state. Rationalize E - norm
+// only for positive E and undo the scale before comparing different states.
+__device__ double predictionCone(Relativistic const& state, double delta, double scale) {
+    auto const& u = state.u;
+    double const s2 = u[0] * u[0] + u[1] * u[1];
+    double const norm = sqrt(u[2] * u[2] + s2);
+    double const energy = u[2] + u[3];
+    return (energy <= 0 ? energy - norm : delta / (energy + norm)) / scale;
+}
+
+__device__ double predictionFraction(double mean, double control) {
+    return control <= 0 ? (1 - predictionMargin) * mean / (mean - control) : 1;
+}
+
+template <int D, bool sr>
+__device__ bool limitPrediction(Modes<D, sr>& modes,
+    double const (&bernstein)[3][3]) {
+    static_assert(D == 2 || (D == 3 && !sr));
+    auto& m = modes.value;
+    double const density = m[D][0], energy = m[D + 1][0];
+    if (!(density > 0 && energy > 0)) return false;
+    double theta = 1;
+    if constexpr (sr) {
+        Relativistic mean{{m[0][0], m[1][0], density, energy}};
+        double const meanScale = normalize(mean);
+        double const meanDelta = discriminant(mean);
+        if (!(meanDelta > 0)) return false;
+        double const meanCone = predictionCone(mean, meanDelta, meanScale);
+        // All four fields must refer to the same Bernstein control.
+        for (int i = 0; i < 3; ++i) {
+            Relativistic a, b;
+            for (int f = 0; f < Relativistic::fields; ++f) {
+                a.u[f] = fma(bernstein[i][2], m[f][5], fma(bernstein[i][1], m[f][2], m[f][0]));
+                b.u[f] = fma(bernstein[i][1], m[f][4], m[f][1]);
+            }
+            for (int j = 0; j < 3; ++j) {
+                Relativistic control;
+                for (int f = 0; f < Relativistic::fields; ++f) {
+                    control.u[f] = fma(bernstein[j][2], m[f][3], fma(bernstein[j][1], b.u[f], a.u[f]));
+                }
+                double const rho = control.u[2];
+                bool const interior = rho > predictionMargin * density &&
+                    control.u[3] > predictionMargin * energy;
+                double const scale = normalize(control);
+                double const delta = discriminant(control);
+                if (interior && delta > predictionMargin * control.u[3] *
+                        (2 * control.u[2] + control.u[3])) continue;
+                double const cone = predictionCone(control, delta, scale);
+                theta = fmin(theta, fmin(predictionFraction(density, rho),
+                    predictionFraction(meanCone, cone)));
+            }
+        }
+    } else {
+        double const tau = m[D + 2][0];
+        if (!(tau > 0)) return false;
+        double const lower = predictionMinimum<D>(m[D], bernstein);
+        // Unresolved density collapses the entire predictor to its mean.
+        // All 3D patches also enforce the stronger 10% density floor.
+        if (lower < predictionMargin * density) {
+            theta = 0;
+        } else {
+            theta = predictionTheta(density, lower, D == 3 ? 0.1 : predictionMargin);
+            for (int f = D + 1; f < D + 3; ++f) {
+                theta = fmin(theta, predictionTheta(m[f][0],
+                    predictionMinimum<D>(m[f], bernstein), predictionMargin));
+            }
+        }
+    }
+    if (theta != 1) {
+        for (auto& field : m) {
+            for (int k = 1; k < Basis<D>::modes; ++k)
+                field[k] *= theta;
+        }
+    }
+    return true;
+}
+
+// P_k(±1) is the sign of the lift coefficient. The tangential table
+// already evaluates P_j on the requested child of the parent face.
+template <int D>
+__device__ double childValue(Basis<D> const &b, MortarBasis<D> const &a,
+    Mortar edge, int m, int node) {
+    int const j = b.trace[edge.axis][m];
+    double const value = a.child[edge.half][j][node];
+    return b.lift[edge.axis][edge.coarseSide][m] < 0 ? -value : value;
+}
+
+template <int D, bool sr>
+struct History {
+    Modes<D, sr> const *base;
+    Modes<D, sr> *k0, *k1;
+    Face<D, sr> *correction;
+};
+
+// Match the stage-scaled SSPRK(3,3) predictors used by Stage::coarse
+// and Stage::fine. All threads see the same branch for this subface.
+template <int D, bool sr>
+__device__ void predictedModes(Modes<D, sr> &out, History<D, sr> h, int slot,
+    int stage, bool first, bool provisional) {
+    int const f = threadIdx.x / Basis<D>::modes, m = threadIdx.x % Basis<D>::modes;
+    if (f >= Modes<D, sr>::fields) return;
+    double const a = provisional ? 2 : first ? (stage == 1 ? 0.5 : 3./16)
+        : stage == 0 ? 3./8 : stage == 1 ? 5./8 : 7./16;
+    double const b = first ? (stage == 1 ? 0 : 1./16)
+        : stage == 0 ? 1./8 : stage == 1 ? 3./8 : 5./16;
+    double value = h.base[slot].value[f][m] + a * h.k0[slot].value[f][m];
+    if (b != 0) value += b * h.k1[slot].value[f][m];
+    out.value[f][m] = value;
+}
+
+template <int D, bool sr>
+__global__ void rkMortars(Basis<D> const *basis, MortarBasis<D> const *table,
+    Cell<D> const *cells, Mortar const *faces, Parameters params, Window step,
+    Modes<D, sr> const *input, Face<D, sr> *fluxes, History<D, sr> history,
+    StageRotation rotation, int *error) {
+    using B = Basis<D>;
+    using M = Modes<D, sr>;
+    int const i = blockIdx.x, t = threadIdx.x, s = rotation.stage;
+    auto const edge = faces[i];
+    auto const &b = *basis;
+    bool const local = step.start >= 0;
+    bool const first = edge.coarse < step.active;
+    bool const two = local && first && s == 1;
+    auto const &fine = cells[edge.fine];
+    __shared__ M parent, child;
+    __shared__ double samples[M::fields][B::faceNodes];
+    __shared__ bool valid;
+    for (int pass = 0; pass <= int(two); ++pass) {
+        bool const provisional = pass != 0;
+        bool const predict = local && (!first || s != 0);
+        if (predict) {
+            int const donor = provisional ? edge.fine : edge.coarse;
+            predictedModes(provisional ? child : parent, history, cells[donor].mortar - 1,
+                s, first, provisional);
+        }
+        if (!predict || provisional) load(parent, input[edge.coarse]);
+        if (!provisional) load(child, input[edge.fine]);
+        __syncthreads();
+        if (predict) {
+            if (t == 0) {
+                valid = limitPrediction(provisional ? child : parent, table->bernstein);
+                if (!valid) atomicExch(error, 3);
+            }
+            __syncthreads();
+            if (!valid) return;
+        }
+        if (t < B::faceNodes) {
+            int const q = b.endpoint[edge.axis][1 - edge.coarseSide][t];
+            auto const small = evaluate(b, child, q);
+            State<D, sr> large{};
+            for (int m = 0; m < B::modes; ++m) {
+                double const phi = childValue(b, *table, edge, m, t);
+                for (int f = 0; f < M::fields; ++f)
+                    large.u[f] += phi * parent.value[f][m];
+            }
+            // Both solves use the fine coordinates. Only the provisional
+            // coarse endpoint samples the parent's angular rate.
+            double const w = rotation.factor(provisional ? cells[edge.coarse] : fine) *
+                speed(params, b, fine, edge.axis, q);
+            auto const flux = riemann(edge.coarseSide ? large : small,
+                edge.coarseSide ? small : large, edge.axis, params, w, false, error);
+            for (int f = 0; f < M::fields; ++f) samples[f][t] = flux.u[f];
+        }
+        __syncthreads();
+        if (t < M::fields * B::surface) {
+            int const f = t / B::surface, m = t % B::surface;
+            double const value = dot(b.project[m], samples[f]);
+            fluxes[i + std::size_t(pass) * step.faces].value[f][m] = value;
+            if (local && pass == int(two)) {
+                double const weight = s == 2 ? 2./3 : 1./6;
+                auto &reg = history.correction[i].value[f][m];
+                if (first && s == 0) {
+                    reg = -0.5 * weight * value;
+                } else {
+                    if (provisional) reg -= weight * value;
+                    reg += 0.5 * weight * fluxes[i].value[f][m];
+                }
+            }
+        }
+        __syncthreads();
+    }
+}
+
+// Integrate the Riemann flux on the fine space-time rectangle. The
+// parent can be in the inactive suffix of the previous predictor.
+template <int D>
+__global__ void aderMortars(Basis<D> const *basis, MortarBasis<D> const *table,
+    SpaceTime<D> const *spaceTime, Cell<D> const *cells, Mortar const *faces,
+    Parameters params, Window step, Predictor<D> const *polynomials,
+    Face<D, false> *fluxes, amr::RotationProfile<3> const *rotation) {
+    using A = SpaceTime<D>;
+    using B = Basis<D>;
+    constexpr int fields = D + 3;
+    int const i = blockIdx.x, t = threadIdx.x;
+    auto const &b = *basis;
+    auto const &a = *spaceTime;
+    auto const edge = faces[i];
+    __shared__ Predictor<D> parent, child;
+    __shared__ double samples[fields][4 * B::faceNodes];
+    if (t < fields * A::modes) {
+        int const f = t / A::modes, k = t % A::modes;
+        parent.value[f][k] = polynomials[edge.coarse].value[f][k];
+        child.value[f][k] = polynomials[edge.fine].value[f][k];
+    }
+    __syncthreads();
+    if (t < 4 * B::faceNodes) {
+        int const j = t % B::faceNodes, time = t / B::faceNodes;
+        int const q = b.endpoint[edge.axis][1 - edge.coarseSide][j];
+        int const half = edge.coarse >= step.active;
+        auto const small = evaluate(b, a, child, q, time);
+        State<D, false> large{};
+        for (int k = 0; k < A::modes; ++k) {
+            auto const map = a.map[k];
+            double const temporal = step.start < 0 ? a.time[map.power][time] :
+                table->time[half][map.power][time];
+            double const phi = temporal * childValue(b, *table, edge, map.spatial, j);
+            for (int f = 0; f < fields; ++f)
+                large.u[f] += phi * parent.value[f][k];
+        }
+        auto const &fine = cells[edge.fine];
+        double const factor = D == 3 && rotation ? rotation[fine.rotationSlot].factor[time] : 1;
+        double const w = factor * speed(params, b, fine, edge.axis, q);
+        auto const flux = riemann(edge.coarseSide ? large : small,
+            edge.coarseSide ? small : large, edge.axis, params, w, false, nullptr);
+        for (int f = 0; f < fields; ++f) samples[f][t] = flux.u[f];
+    }
+    __syncthreads();
+    if (t < fields * B::surface) {
+        int const f = t / B::surface, m = t % B::surface;
+        fluxes[i].value[f][m] = average(a.weight, b.project[m], samples[f]);
+    }
+}
+
+// One writer per cell and modal coefficient, even along periodic seams
+// and at corners. A waiting parent accumulates directly into its pending
+// ADER corrector or receives the RK reflux in K2 at the second endpoint.
+template <bool ader, int D, bool sr>
+__global__ void liftMortars(Basis<D> const *basis, MortarBasis<D> const *table,
+    Cell<D> const *cells, Mortar const *faces, MortarRow const *rows, Window step,
+    Face<D, sr> const *fluxes, Modes<D, sr> *out, History<D, sr> h, int stage,
+    int const *error) {
+    if (error && *error) return;
+    using B = Basis<D>;
+    int const f = threadIdx.x / B::modes, m = threadIdx.x % B::modes;
+    if (f >= Modes<D, sr>::fields) return;
+    auto const row = rows[blockIdx.x];
+    int const i = row.cell;
+    bool const local = step.start >= 0;
+    if (i >= step.active && (!ader && stage != 2)) return;
+    if (i >= step.active && row.first >= step.faces) return;
+    double value = out[i].value[f][m];
+    for (int j = row.first; j >= 0 && j < step.faces;) {
+        auto const face = faces[j];
+        bool const parent = i == face.coarse;
+        int const index = j;
+        auto const *flux = fluxes + index;
+        j = parent ? face.nextCoarse : face.nextFine;
+        double scale = cells[i].scale;
+        if (parent && local) {
+            if constexpr (ader) {
+                scale *= 0.5;
+            } else if (i < step.active) {
+                if (stage == 2) continue;
+                if (stage == 1) flux += step.faces;
+            } else {
+                flux = h.correction + index;
+                scale /= 2./3;
+            }
+        }
+        int const d = face.axis, side = parent ? face.coarseSide : 1 - face.coarseSide;
+        int const k = basis->trace[d][m];
+        auto const &modes = flux->value[f];
+        double const modal = parent ? dot(table->restrictToParent[face.half][k], modes) : modes[k];
+        value += (side ? -scale : scale) * (basis->lift[d][side][m] * modal);
+    }
+    out[i].value[f][m] = value;
+    if constexpr (!ader) {
+        if (local && stage < 2) {
+            int const index = cells[i].mortar - 1;
+            (stage == 0 ? h.k0 : h.k1)[index].value[f][m] = value;
+        }
+    }
+}
+
+
 template <int D, bool sr>
 class BatchDevice final : public Device<D, sr> {
     using M = Modes<D, sr>;
     static constexpr int threads = D == 3 ? 64 : 32;
     static_assert(M::fields * Basis<D>::modes <= threads);
-    int const count_;
+    int count_;
+    Window step_;
+    Buffer<MortarBasis<D>> mortarBasis_;
+    Buffer<Mortar> mortars_;
+    Buffer<MortarRow> rows_;
+    Buffer<Face<D, sr>> corrections_;
+    Buffer<M> second_;
     Parameters params_;
     Buffer<Basis<D>> basis_;
     Buffer<Cell<D>> cells_;
@@ -666,6 +994,30 @@ class BatchDevice final : public Device<D, sr> {
     Buffer<SpaceTime<D>> spaceTime_;
     Buffer<Predictor<D>> polynomials_, exported_;
     int stage_ = -1;
+
+    // Schedules are compact on the host, indexed by absolute level on
+    // the device. A fine-only tick leaves all earlier slots untouched.
+    template <class T>
+    void uploadRates(Buffer<T> &buffer, T const *rates, int n) {
+        int const first = step_.start > 0 ? step_.start : 0;
+        buffer.reserve(first + n);
+        auto const bytes = std::size_t(n) * sizeof(T);
+        check(cudaMemcpy(buffer.data() + first, rates, bytes, cudaMemcpyHostToDevice),
+            "CUDA hydro level schedule");
+        recordTransfer(cudaMemcpyHostToDevice, bytes);
+    }
+
+    History<D, sr> history() {
+        return {base_.data(), partial_.data(), second_.data(), corrections_.data()};
+    }
+
+    template <bool ader>
+    void gather(M *out, int stage) {
+        liftMortars<ader><<<step_.rows, threads>>>(basis_.data(), mortarBasis_.data(),
+            cells_.data(), mortars_.data(), rows_.data(), step_, projected_.data(), out,
+            history(), stage, error_.data());
+        check(cudaGetLastError(), "CUDA hydro mortar lift");
+    }
 
     // Topology updates and host corrections finish before the first
     // face projection. The same allocation can stage both transfers.
@@ -683,11 +1035,37 @@ class BatchDevice final : public Device<D, sr> {
 public:
     BatchDevice(Basis<D> const& basis, Cell<D> const* cells, int count, Parameters params)
       : count_(count)
+      , step_{count, count, 0, -1, 0}
       , params_(params)
       , input_(count)
       , projected_(count) {
         basis_.upload(&basis, 1);
         cells_.upload(cells, count);
+    }
+
+    void configureMortars(MortarBasis<D> const &basis, Mortar const *faces, int n,
+        MortarRow const *rows, int nr) override {
+        mortarBasis_.upload(&basis, 1);
+        mortars_.upload(faces, n);
+        rows_.upload(rows, nr);
+        step_.rows = nr;
+        step_.faces = n;
+        projected_.reserve(n);
+    }
+
+    void select(Window step) override {
+        count_ = step.active;
+        step_ = step;
+    }
+
+    void saveBoundary(M const *base, int n) override {
+        base_.upload(base, n);
+        partial_.reserve(n);
+        second_.reserve(n);
+        corrections_.reserve(step_.faces);
+        // At stage one a provisional flux accompanies each first-half
+        // fine flux. The regular face scratch is idle during this solve.
+        projected_.reserve(std::size_t(2) * step_.faces);
     }
 
     void setRate(double x, double y, double z) override {
@@ -732,15 +1110,16 @@ public:
             cudaMemcpyDeviceToDevice), "CUDA hydro RK base");
     }
 
-    void apply(M* packed, amr::RkRotation const* rotation, int levels, int stage) override {
+    bool apply(M* packed, amr::RkRotation const* rotation, int levels, int stage) override {
         // All three SSPRK stages share this tick's compact level table.
         if (levels && stage == 0) {
-            stageRates_.upload(rotation, levels);
+            uploadRates(stageRates_, rotation, levels);
         }
         StageRotation const rates{levels ? stageRates_.data() : nullptr, stage};
         // Only RK reads neighboring input modes after computing the volume.
         output_.reserve(count_);
-        if constexpr (sr) {
+        bool const checkState = sr || (step_.start >= 0 && step_.faces);
+        if (checkState) {
             int const zero = 0;
             error_.upload(&zero, 1);
         }
@@ -754,14 +1133,22 @@ public:
             lift<<<count_, threads>>>(basis_.data(), cells_.data(), d, projected_.data(), output_.data());
             check(cudaGetLastError(), "AMR hydro lift");
         }
-        if constexpr (sr) {
+        if (step_.faces) {
+            rkMortars<<<step_.faces, threads>>>(basis_.data(), mortarBasis_.data(),
+                cells_.data(), mortars_.data(), params_, step_, input_.data(), projected_.data(),
+                history(), rates, error_.data());
+            check(cudaGetLastError(), "CUDA hydro mortar flux");
+            gather<false>(output_.data(), stage);
+        }
+        if (checkState) {
             int error;
             error_.download(&error, 1);
+            if (error == 3) return false;    // retry the hierarchy at half dt
             if (error == 1) throw std::domain_error("Inadmissible SRHD conserved state");
             if (error == 2) throw std::runtime_error("SRHD pressure recovery failed to converge");
         }
         if (stage_ < 0) {
-            output_.download(packed, count_);
+            output_.download(packed, stage == 2 ? step_.finishing : count_);
         } else {
             auto const size = std::size_t(count_) * M::fields * Basis<D>::modes;
             nextStage<<<(size + 127) / 128, 128>>>(input_.data(), output_.data(),
@@ -770,6 +1157,8 @@ public:
             input_.download(packed, count_);
         }
         ++completed;
+        completedFaces += step_.faces;
+        return true;
     }
 
     void predict(M* packed, SpaceTime<D> const& a, Predictor<D>* traces, int mortars,
@@ -779,7 +1168,7 @@ public:
                 spaceTime_.upload(&a, 1);
             polynomials_.reserve(count_);
             exported_.reserve(mortars);
-            if (levels) profiles_.upload(rotation, levels);
+            if (levels) uploadRates(profiles_, rotation, levels);
             auto const *active = levels ? profiles_.data() : nullptr;
             // This storage is idle until the face projection starts.
             auto *means = momentum ? reinterpret_cast<double *>(projected_.data()) : nullptr;
@@ -799,9 +1188,17 @@ public:
                     input_.data());
                 check(cudaGetLastError(), "AMR ADER lift");
             }
+            if (step_.faces) {
+                aderMortars<<<step_.faces, 2 * threads>>>(basis_.data(), mortarBasis_.data(),
+                    spaceTime_.data(), cells_.data(), mortars_.data(), params_, step_,
+                    polynomials_.data(), projected_.data(), active);
+                check(cudaGetLastError(), "CUDA ADER space-time mortar flux");
+                gather<true>(input_.data(), -1);
+            }
             exported_.download(traces, mortars);
-            input_.download(packed, count_);
+            input_.download(packed, step_.finishing);
             ++completed;
+            completedFaces += step_.faces;
         } else {
             throw std::logic_error("ADER requires Euler hydrodynamics");
         }
@@ -812,6 +1209,10 @@ public:
 
 std::size_t completedBatches() noexcept {
     return completed;
+}
+
+std::size_t completedMortars() noexcept {
+    return completedFaces;
 }
 
 template <int D, bool sr>
