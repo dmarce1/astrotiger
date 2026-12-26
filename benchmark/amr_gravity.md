@@ -69,3 +69,54 @@ problem name, layout, integrator, gravity and time-stepping options.
 [Tests](../tests/test_amr_gravity.cpp) cover the discrete Fourier force,
 a non-power-of-two base mesh, impulses across refinement boundaries,
 coarsening and rejection of a partially applied kick.
+
+## Distributed hydro and the periodic gravity solve
+
+All five problems support `--amr.distributed=true` with at least two HPX
+localities. The [launcher](../src/amr_launch.cpp) partitions the hydro
+patches as described in [distributed AMR](amr_distributed.md). Both
+integrators support synchronized steps and temporal subcycling. For
+example, with an MPI-enabled HPX build, run two localities with
+
+```sh
+mpiexec -n 2 ./build/astrotiger --hpx:localities=2 --hpx:threads=1 \
+  --hpx:ini=hpx.parcel.mpi.enable=1 --amr.distributed=true \
+  --run.problem=jeans_stable --grid.cellsPerAxis=8 --amr.levels=1 \
+  --amr.layout=octree --amr.threshold=5e-7 --amr.subcycle=true \
+  --hydro.integrator=ader --run.finalTime=0.0001 --output.enabled=false
+```
+
+[Castro](https://amrex-astro.github.io/Castro/docs/gravity.html) treats
+gravity synchronization explicitly when levels subcycle. AstroTiger
+uses the same old and new full-hierarchy fields as its single-locality
+solver. Each owner applies the old-field half-kick, advances hydro through
+one complete synchronized cycle, then applies the new-field half-kick.
+The fine hydro substeps share that cycle's gravity update.
+
+The Poisson hierarchy stays on locality zero. The communication pattern
+follows the [single-processor gather, solve and scatter strategy](https://dd22.ics.usi.ch/images/slid_039.pdf#page=8)
+used for coarse multigrid problems. Each remote owner sends density means
+in layout order. Locality zero deposits all leaves in the original mesh
+order, computes the periodic solution, and writes the three acceleration
+components directly into each owner's reply. The reply also carries the
+global acceleration bound for the CFL calculation. An idle rank receives
+only the bound. Every rank participates in both collective calls.
+Only the console allocates the Poisson solver, so its memory capacity
+and solve time limit scaling.
+
+For a remote owner of $N>0$ cells, one solve contributes $4N+1$ doubles
+to `gravity_bytes` and two directed buffers to `gravity_buffers`. An
+idle remote locality contributes one double and one buffer. The counters
+exclude local copies and HPX protocol overhead. Hydro halos and the
+transfer of complete patch states are reported separately.
+
+Each batch starts with a solve and performs one more after every
+accepted cycle. A longer `--amr.batchCycles` interval amortizes the
+initial solve. Zero keeps patches resident until the next scheduled
+regrid, output, checkpoint or final time. The console gathers complete
+patch states at those boundaries. The next batch reconstructs gravity
+from the remapped or restored density. A regrid that changes the mesh
+at the end of the run triggers a console solve for the final diagnostics.
+The checkpoint format is independent of rank count. The standalone
+worker test compares all modal coefficients and gravity diagnostics
+with a serial reference over two consecutive batches on a two-level mesh.

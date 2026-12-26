@@ -1,5 +1,7 @@
 // Select a problem once, before entering the physics-specific timestep loop.
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <string>
 #include <utility>
@@ -19,7 +21,16 @@ int hpx_main(int argc, char* argv[]) {
                 problems::list();
             } else {
                 enableFPE();
+                // Exclude HPX/MPI startup, option distribution and shutdown
+                // from matched problem timings. Leave normal CLI output alone.
+                using Clock = std::chrono::steady_clock;
+                bool const timing = std::getenv("ASTROTIGER_TIME_PROBLEM") != nullptr;
+                auto const start = timing ? Clock::now() : Clock::time_point{};
                 problems::run(options);
+                if (timing) {
+                    std::chrono::duration<double> const elapsed = Clock::now() - start;
+                    std::printf("problem_seconds=%.9f\n", elapsed.count());
+                }
             }
         }
     } catch (std::exception const& error) {

@@ -1,17 +1,21 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <experimental/simd>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
 
+#include "amr_collectives.hpp"
 #include "amr_mhd.hpp"
+#include "amr_partition.hpp"
 #include "amr_simd.hpp"
 #include "amr_transfer.hpp"
 #ifdef ASTROTIGER_CUDA
@@ -112,6 +116,9 @@ size_t MHD<D, N>::coarseFineFaces() const {
 template <int D, int N>
 void MHD<D, N>::configure(Layout const &layout) {
     local_ = {};
+    owners_.clear();
+    ownerSites_ = 0;
+    traffic_ = {};
     lastFineSteps_ = 0;
     lastCellUpdates_ = 0;
     prediction_.clear();
@@ -345,7 +352,8 @@ auto MHD<D, N>::fieldModes(Cell c, int f, double s) const -> std::array<double, 
 template <int D, int N>
 auto MHD<D, N>::magnetic(Cell c, double s) const -> Magnetic {
     if (ct_) {
-        auto const &base = s != 0 && ticks(c.patch) > 1 ? predictorA_ : a_;
+        // A batch worker receives the already frozen potential in a_.
+        auto const &base = s != 0 && ticks(c.patch) > 1 && !predictorA_.empty() ? predictorA_ : a_;
         auto field = Basis::curl(base[c.patch][c.index], background_, h(c.patch));
         if (s != 0) {
             for (int d = 0; d < D; ++d) {
@@ -927,6 +935,9 @@ namespace {
 
 template <int D, int N>
 bool MHD<D, N>::deviceTerms(Workspace &work, int first, int last, Position *speed) {
+    if (!owners_.empty()) {
+        return false;
+    }
     using namespace astro_cuda::mhd;
     auto &[device, input, output, map] = work;
     if (!device) {
@@ -1270,6 +1281,285 @@ void MHD<D, N>::limit(int active, int tick) {
     }
 }
 
+// Jobs contain the evolved fields and, for CT, the potential instead of
+// its redundant curl. A waiting ADER parent already has a partial residual.
+// Continue its floating-point sum in the original order on the owner.
+template <int D, int N>
+size_t MHD<D, N>::termStride(bool waiting) const {
+    size_t const fluid = (ct_ ? F - D - 1 : F) * M;
+    return (waiting ? 2 : 1) * fluid + (ct_ ? std::tuple_size_v<Potential> : 0);
+}
+
+template <int D, int N>
+void MHD<D, N>::packTerms(size_t p, std::vector<double> &out, bool result, int tick) const {
+    auto const append = [&](Fields const &fields) {
+        for (int f = 0; f < F; ++f) {
+            if (!staggered(f)) {
+                for (auto const &mode : fields[f]) {
+                    out.insert(out.end(), std::begin(mode), std::end(mode));
+                }
+            }
+        }
+    };
+    bool const waiting = tick >= 0 && tick % ticks(p) != 0;
+    append(result ? rhs_[p] : u_[p]);
+    if (ct_) {
+        auto const &patch = result ? emf_[p] : (waiting ? predictorA_[p] : a_[p]);
+        for (auto const &cell : patch) {
+            out.insert(out.end(), cell.begin(), cell.end());
+        }
+    }
+    if (!result && waiting) {
+        append(rhs_[p]);
+    }
+}
+
+template <int D, int N>
+void MHD<D, N>::unpackTerms(size_t p, std::span<double const> &in, bool result, int tick) {
+    size_t const n = region(p).box.volume();
+    auto const read = [&](auto &row) {
+        if (in.size() < row.size()) {
+            throw std::runtime_error("Truncated distributed MHD batch");
+        }
+        std::copy_n(in.data(), row.size(), std::begin(row));
+        in = in.subspan(row.size());
+    };
+    bool const waiting = tick >= 0 && tick % ticks(p) != 0;
+    auto const fluid = [&](Fields &fields, bool load) {
+        for (int f = 0; f < F; ++f) {
+            if (!staggered(f)) {
+                for (auto &row : fields[f]) {
+                    if (row.size() != n) {
+                        row.resize(n);
+                    }
+                    if (load) {
+                        read(row);
+                    }
+                }
+            }
+        }
+    };
+    fluid(result ? rhs_[p] : u_[p], true);
+    if (ct_) {
+        auto &patch = result ? emf_[p] : a_[p];
+        patch.resize(n);
+        for (auto &cell : patch) {
+            read(cell);
+        }
+        if (!result) {
+            emf_[p].resize(n);
+        }
+    }
+    if (!result) {
+        fluid(rhs_[p], waiting);
+    }
+}
+
+template <int D, int N>
+std::vector<double> MHD<D, N>::remoteTerms(distributed::MagneticJob job) {
+    if (job.dimensions != D || job.order != N || job.shape.empty() || job.shape.size() % (D + 1) ||
+        job.shape.size() / (D + 1) > size_t(std::numeric_limits<int>::max())) {
+        throw std::invalid_argument("Invalid distributed MHD patch sizes");
+    }
+    MHD mesh(job.width, job.finest, LayoutMode::patch, 2);
+    if (!std::has_single_bit(unsigned(job.fineSteps)) || job.fineSteps <= 0 ||
+        job.fineSteps > (1 << job.finest) || job.tick < -1 || job.tick >= job.fineSteps) {
+        throw std::invalid_argument("Invalid distributed MHD stage clock");
+    }
+    mesh.last_ = job.finest;
+    mesh.lastFineSteps_ = job.fineSteps;
+    mesh.ch_ = job.cleaningSpeed;
+    std::copy_n(job.background.begin(), D, mesh.background_.begin());
+    // Only relative offsets enter the volume and internal face kernels.
+    // No global index, halo map, edge map, or rollback copies on a worker.
+    size_t remaining = job.data.size();
+    for (size_t i = 0; i < job.shape.size(); i += D + 1) {
+        int const level = job.shape[i];
+        if (level < 0 || level > job.finest) {
+            throw std::invalid_argument("Invalid distributed MHD patch level");
+        }
+        Point hi;
+        for (int d = 0; d < D; ++d) {
+            hi[d] = job.shape[i + 1 + d];
+            if (hi[d] < 1 || hi[d] > (job.width << level)) {
+                throw std::invalid_argument("Invalid distributed MHD patch extent");
+            }
+        }
+        Region<D> const box(hi);
+        layout_detail::checkPatchSize(box);
+        mesh.layout_.push_back({level, box});
+        bool const waiting = job.tick >= 0 && job.tick % mesh.ticks(int(mesh.size() - 1)) != 0;
+        size_t const stride = mesh.termStride(waiting);
+        if (size_t(box.volume()) > remaining / stride) {
+            throw std::runtime_error("Truncated distributed MHD input");
+        }
+        remaining -= size_t(box.volume()) * stride;
+    }
+    if (remaining) {
+        throw std::runtime_error("Unused distributed MHD input");
+    }
+    mesh.u_.resize(mesh.size());
+    mesh.rhs_.resize(mesh.size());
+    if (mesh.ct_) {
+        mesh.a_.resize(mesh.size());
+        mesh.emf_.resize(mesh.size());
+    }
+    if (job.tick >= 0) {
+        mesh.prediction_.resize(mesh.size());
+    }
+    std::span<double const> input(job.data);
+    for (size_t p = 0; p < mesh.size(); ++p) {
+        mesh.unpackTerms(p, input, false, job.tick);
+    }
+    // Reuse the received buffer for the reply. An empty reply is reserved
+    // for a physical rejection and triggers the usual whole-interval retry.
+    job.data.clear();
+    try {
+        forPatches(mesh.size(), [&](int p) {
+            mesh.interiorTerms(p, job.tick, job.fineDt, true);
+        });
+    } catch (BadState const &) {
+        return {};
+    }
+    for (size_t p = 0; p < mesh.size(); ++p) {
+        mesh.packTerms(p, job.data, true, job.tick);
+    }
+    return std::move(job.data);
+}
+
+template <int D, int N>
+void MHD<D, N>::interiorTerms(int p, int tick, double fineDt, bool remote) {
+    bool const ader = tick >= 0;
+    bool const start = !ader || tick % ticks(p) == 0;
+    int const n = region(p).box.volume();
+    if (start) {
+        for (auto &field : rhs_[p]) {
+            for (auto &mode : field) {
+                mode = 0.;
+            }
+        }
+    }
+    if (ct_) {
+        std::ranges::fill(emf_[p], Potential{});
+    }
+    if (ader) {
+        if (start || remote) {
+            prediction_[p].resize(n);
+            if (!remote && ct_ && ticks(p) > 1) {
+                predictorA_[p] = a_[p];
+            }
+        }
+        for (int c = 0; c < n; ++c) {
+            if (start || remote) {
+                predict({p, c}, ticks(p) * fineDt);
+            }
+            volume<true>({p, c}, false, tick);
+        }
+        interiorFaces(p, [&](Interface const &face) {
+            interface<true>(face, nullptr, 0, true, true, tick);
+        });
+    } else {
+        for (int c = 0; c < n; ++c) {
+            volume({p, c});
+        }
+        interiorFaces(p, [&](Interface const &face) { interface(face); });
+    }
+}
+
+template <int D, int N>
+void MHD<D, N>::patchTerms(int first, int last, int tick, double fineDt) {
+    auto const active = [&](size_t p) {
+        int const level = region(p).level;
+        return level >= first && level <= last && (tick < 0 || ct_ || tick % ticks(p) == 0);
+    };
+    if (owners_.empty()) {
+        forPatches(size(), [&](int p) {
+            if (active(p)) {
+                interiorTerms(p, tick, fineDt);
+            }
+        });
+        return;
+    }
+
+    auto const count = ownerSites_;
+    std::vector<distributed::MagneticJob> jobs(count);
+    std::vector<size_t> sizes(count);
+    for (size_t p = 0; p < size(); ++p) {
+        if (owners_[p] && active(p)) {
+            auto const &[level, box] = region(p);
+            auto &shape = jobs[owners_[p]].shape;
+            shape.push_back(level);
+            for (int d = 0; d < D; ++d) {
+                shape.push_back(box.span(d));
+            }
+            bool const waiting = tick >= 0 && tick % ticks(p) != 0;
+            sizes[owners_[p]] += box.volume() * termStride(waiting);
+            traffic_.cells += box.volume();
+        }
+    }
+    for (size_t i = 1; i < count; ++i) {
+        auto &job = jobs[i];
+        job.dimensions = D;
+        job.order = N;
+        job.width = width_;
+        job.finest = last_;
+        job.fineSteps = lastFineSteps_;
+        job.tick = tick;
+        job.fineDt = fineDt;
+        job.cleaningSpeed = ch_;
+        std::copy_n(background_.begin(), D, job.background.begin());
+        job.data.reserve(sizes[i]);
+    }
+    for (size_t p = 0; p < size(); ++p) {
+        if (owners_[p] && active(p)) {
+            packTerms(p, jobs[owners_[p]].data, false, tick);
+        }
+    }
+    auto const replies = distributed::magneticBatches(std::move(jobs), traffic_, [&] {
+        forPatches(size(), [&](int p) {
+            if (!active(p)) {
+                return;
+            }
+            if (!owners_[p]) {
+                interiorTerms(p, tick, fineDt);
+            } else if (tick >= 0 && tick % ticks(p) == 0) {
+                // Recompute predictors on the one-cell skin for the shared
+                // mortars and slope limiter, keeping them off the wire.
+                auto const &box = region(p).box;
+                prediction_[p].resize(box.volume());
+                if (ct_ && ticks(p) > 1) {
+                    predictorA_[p] = a_[p];
+                }
+                forEach(box, [&](Point const &x) {
+                    for (int d = 0; d < D; ++d) {
+                        if (x[d] == box.lowerBound(d) || x[d] + 1 == box.upperBound(d)) {
+                            predict({p, int(box.flatten(x))}, ticks(p) * fineDt);
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+    });
+    std::vector<std::span<double const>> input(count);
+    for (size_t i = 1; i < count; ++i) {
+        input[i] = std::span<double const>(replies[i]);
+    }
+    for (size_t p = 0; p < size(); ++p) {
+        if (owners_[p] && active(p)) {
+            if (replies[owners_[p]].empty()) {
+                throw BadState{};
+            }
+            unpackTerms(p, input[owners_[p]], true, tick);
+        }
+    }
+    for (auto const &rest : input) {
+        if (!rest.empty()) {
+            throw std::runtime_error("Unused distributed MHD residuals");
+        }
+    }
+}
+
 template <int D, int N>
 void MHD<D, N>::stage(Workspace &work, double dt, double weight) {
 #ifdef ASTROTIGER_CUDA
@@ -1282,20 +1572,10 @@ void MHD<D, N>::stage(Workspace &work, double dt, double weight) {
     } else
 #endif
     {
-        forPatches(size(), [&](int p) {
-            for (auto &field : rhs_[p]) {
-                for (auto &mode : field) {
-                    mode = 0.;
-                }
-            }
-            if (ct_) {
-                std::ranges::fill(emf_[p], Potential{});
-            }
-            for (int c = 0; c < region(p).box.volume(); ++c) {
-                volume({p, c});
-            }
-        });
-        faces<true>([&](Interface const &f) { interface(f); });
+        patchTerms(first_, last_);
+        for (auto const &face : plan_.interfaces) {
+            interface(face);
+        }
     }
     if (ct_)
         synchronize(emf_, TraceAction::electric);
@@ -1431,33 +1711,15 @@ void MHD<D, N>::derivatives(Workspace &work, int first, int last, double dt, int
     };
 #ifdef ASTROTIGER_CUDA
     bool const offload = deviceTerms(work, first, last, nullptr);
+#else
+    constexpr bool offload = false;
 #endif
-    forPatches(size(), [&](int p) {
-        int const l = region(p).level;
-        if (l >= first && l <= last) {
-#ifdef ASTROTIGER_CUDA
-            if (offload) {
-                return;
-            }
-#endif
-            for (auto &f : rhs_[p]) {
-                for (auto &m : f) {
-                    m = 0.;
-                }
-            }
-        }
-        if (l < first - 1 || l > last + 1)
-            return;
-        for (int c = 0; c < region(p).box.volume(); ++c)
-            if (selected({p, c})) {
-                if (ct_)
-                    emf_[p][c] = {};
-                volume({p, c}, l < first || l > last);
-            }
-    });
+    if (!offload) {
+        patchTerms(first, last);
+    }
     double const b = N == 2 ? 0.5 : (stage == 2 ? 2. / 3 : 1. / 6);
     size_t index = 0;
-    faces<true>([&](Interface const &face) {
+    auto const solve = [&](Interface const &face) {
         if (face.half < 0) {
             int const l = region(face.left.patch).level;
             bool const active = l >= first && l <= last;
@@ -1495,7 +1757,28 @@ void MHD<D, N>::derivatives(Workspace &work, int first, int last, double dt, int
         }
         bool const left = region(face.left.patch).level == l;
         interface(face, &reg, weight, left ? l >= first : l < last, left ? l < last : l >= first);
-    });
+    };
+    // Only inactive CT donors and any faces cut by CUDA batch boundaries
+    // remain. Each donor patch finishes its volumes before its own faces.
+    if (offload || (ct_ && (first > first_ || last < last_))) {
+        forPatches(size(), [&](int p) {
+            int const l = region(p).level;
+            if (offload && l >= first && l <= last) {
+                interiorFaces(p, solve);
+            } else if (ct_ && (l == first - 1 || l == last + 1)) {
+                for (int c = 0; c < region(p).box.volume(); ++c) {
+                    if (selected({p, c})) {
+                        emf_[p][c] = {};
+                        volume({p, c}, true);
+                    }
+                }
+                interiorFaces(p, solve);
+            }
+        });
+    }
+    for (auto const &face : plan_.interfaces) {
+        solve(face);
+    }
     if (ct_)
         synchronize(emf_, TraceAction::electric);
 }
@@ -1725,36 +2008,10 @@ void MHD<D, N>::aderStep(double dt) {
     }
     double const fineDt = dt / lastFineSteps_;
     for (int tick = 0; tick < lastFineSteps_; ++tick) {
-        forPatches(size(), [&](int p) {
-            int const period = ticks(p);
-            int const cells = region(p).box.volume();
-            bool const start = tick % period == 0;
-            if (start) {
-                prediction_[p].resize(cells);
-                if (ct_ && period > 1) {
-                    predictorA_[p] = a_[p];
-                }
-                for (auto &field : rhs_[p]) {
-                    for (auto &row : field) {
-                        row = 0.;
-                    }
-                }
-            }
-            if (ct_) {
-                std::ranges::fill(emf_[p], Potential{});
-            } else if (!start) {
-                return;
-            }
-            for (int c = 0; c < cells; ++c) {
-                if (start) {
-                    predict({p, c}, period * fineDt);
-                }
-                volume<true>({p, c}, false, tick);
-            }
-        });
-        faces<true>([&](Interface const &face) {
+        patchTerms(first_, last_, tick, fineDt);
+        for (auto const &face : plan_.interfaces) {
             interface<true>(face, nullptr, 0, true, true, tick);
-        });
+        }
         // A constrained electric edge belongs to all four quadrants. Keep
         // its quadrature and its circulation on the finest clock, even when
         // one of those cells uses a longer fluid predictor. GLM has no such
@@ -1807,6 +2064,21 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
     lastCellUpdates_ = 0;
     for (auto const &patch : layout_)
         lastCellUpdates_ += size_t(patch.box.volume()) << (local ? patch.level - first_ : 0);
+    traffic_ = {};
+    bool const ader = getOptions().hydro.integrator == "ader";
+    size_t const sites = getOptions().amr.distributed ? distributed::sites() : 1;
+    // CT ADER evaluates every interior on the finest clock. Other
+    // subcycled solvers visit deeper patches twice as often per level.
+    bool const weighted = local && !(ct_ && ader);
+    if (sites != ownerSites_ || weighted != weightByLevel_) {
+        if (sites > 1) {
+            owners_ = distributed::partition<D>(layout_, levels_, sites, weighted);
+        } else {
+            owners_.clear();
+        }
+        ownerSites_ = sites;
+        weightByLevel_ = weighted;
+    }
     Workspace work;
     double dt = std::min(timeStep(work) * lastFineSteps_, finalTime - time);
     // The projected magnetic modes are derived from A. Never allocate
@@ -1827,7 +2099,6 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
         rhs_ = saved_;
     if (ct_ && emf_.empty())
         emf_ = a_;
-    bool const ader = getOptions().hydro.integrator == "ader";
     if (local && !ader) {
         prepareSubcycling();
         for (size_t p = 0; p < size(); ++p)

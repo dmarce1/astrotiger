@@ -3,7 +3,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
-#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -127,38 +126,18 @@ static void evolvePatches(Run const &run, std::string const &base, auto initiali
     }
     amr::distributed::Result traffic;
     auto const advance = [&] {
-        if constexpr (Mesh::hasTracer) {
-            if (options.distributed) {
-                // Ownership can persist until regridding, an output event or
-                // a user-selected gather boundary. Keep whole cycles intact.
-                int count = std::numeric_limits<int>::max() - step;
-                auto const stop = [&](int interval) {
-                    if (interval > 0) {
-                        count = std::min(count, interval - step % interval);
-                    }
-                };
-                stop(options.regridInterval);
-                if (run.output) {
-                    stop(run.outputEvery);
-                    stop(run.checkpointInterval);
-                }
-                if (options.batchCycles) {
-                    count = std::min(count, options.batchCycles);
-                }
-                if (count <= 0) {
-                    throw std::overflow_error("AMR cycle limit reached");
-                }
-                auto const result = amr::distributed::advance(grid, time, run.finalTime, count, stepping);
-                time = result.time;
-                step += result.cycles;
-                fineSteps += result.fineSteps;
-                updates += result.updates;
-                traffic.bytes += result.bytes;
-                traffic.packets += result.packets;
-                traffic.transferBytes += result.transferBytes;
-                traffic.transferPackets += result.transferPackets;
-                return;
-            }
+        if (options.distributed) {
+            int const count = amr::distributed::batchLimit(step, options, run);
+            auto const result = amr::distributed::advance(grid, time, run.finalTime, count, stepping);
+            time = result.time;
+            step += result.cycles;
+            fineSteps += result.fineSteps;
+            updates += result.updates;
+            traffic.bytes += result.bytes;
+            traffic.packets += result.packets;
+            traffic.transferBytes += result.transferBytes;
+            traffic.transferPackets += result.transferPackets;
+            return;
         }
         step = checkpoint::nextCycle(step);
         double const dt = grid.advance(time, run.finalTime, stepping);

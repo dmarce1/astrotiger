@@ -31,6 +31,9 @@ class Partition {
     size_t rank_;
     std::vector<size_t> owner_;
     std::vector<int> ghosts_;
+    // Only rotating meshes need the original flattened index for face motion.
+    std::vector<size_t> offsets_;
+    std::vector<int> indices_;
     struct Donor {
         Cell cell;
         bool mixed;
@@ -53,13 +56,21 @@ public:
         return ghosts_[p];
     }
 
-    Partition(Layout const &layout, ExchangePlanD<D> &plan, std::vector<size_t> owners)
+    int donorIndex(Cell c) const {
+        return indices_[offsets_[c.patch] + c.index];
+    }
+
+    Partition(Layout const &layout, ExchangePlanD<D> &plan, std::vector<size_t> owners,
+        bool keepCoordinates = false)
       : rank_(rank()), owner_(std::move(owners)), ghosts_(layout.size()),
         exports_(sites()), imports_(sites()) {
         // Each rank derives the same peer ordering from the exchange plan.
         // Deduplicate repeated edges and corner donors before assigning
         // compact slots. Cell coordinates never travel with stage messages.
         std::vector<std::vector<Key>> send(sites()), receive(sites());
+        if (keepCoordinates) {
+            offsets_.resize(layout.size());
+        }
         auto const need = [&](size_t dest, Cell src) {
             Key const donor = key(src) | (layout[dest].level != layout[src.patch].level);
             if (owns(dest) && !owns(src.patch)) {
@@ -69,7 +80,7 @@ public:
             }
         };
         auto visitGhosts = [&](auto const &visit) {
-            for (size_t p = 0; p < layout.size(); ++p) {
+            for (size_t p = 0; p < plan.halos.size(); ++p) {
                 auto group = [&](auto &list) {
                     for (auto &g : list) {
                         for (int i = 0; i < g.count; ++i) {
@@ -110,7 +121,14 @@ public:
                 exports_[peer].push_back({decode(k), bool(k & 1)});
             }
             for (auto k : receive[peer]) {
-                int const p = decode(k).patch;
+                auto const [p, index] = decode(k);
+                if (keepCoordinates) {
+                    // Sorted by patch, then index. Exactly one peer owns p.
+                    if (!ghosts_[p]) {
+                        offsets_[p] = indices_.size();
+                    }
+                    indices_.push_back(index);
+                }
                 imports_[peer].push_back({{p, ghosts_[p]++}, bool(k & 1)});
             }
         }
@@ -127,7 +145,7 @@ public:
             remap(face.left.patch, face.right);
             remap(face.right.patch, face.left);
         }
-        for (size_t p = 0; p < layout.size(); ++p) {
+        for (size_t p = 0; p < plan.halos.size(); ++p) {
             if (!owns(p)) {
                 plan.halos[p] = {};
             }
