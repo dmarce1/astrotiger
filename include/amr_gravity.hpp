@@ -19,9 +19,11 @@
 #include "amr_collectives.hpp"
 #include "amr_hydro.hpp"
 #include "amr_launch.hpp"
+#include "amr_moment_sum.hpp"
 #include "amr_parallel.hpp"
 #include "dark_matter.hpp"
 #include "gravity.hpp"
+#include "gravity_kick.hpp"
 
 namespace amr {
 
@@ -174,13 +176,10 @@ class PeriodicGravity {
         maximum_ = std::accumulate(maximum.begin(), maximum.end(), 0.);
     }
 
-    void solve(double particleKick = 0) {
+    void gather() {
         if (!traffic_) {
             Buffers forces;
             solveRoot({}, forces);
-            if (particles_) {
-                particles_->finishKick(*solver_, particleKick);
-            }
             return;
         }
         size_t const me = distributed::rank();
@@ -234,6 +233,76 @@ class PeriodicGravity {
             acceleration_ = std::move(received[0]);
             maximum_ = acceleration_.back();
             acceleration_.pop_back();
+        }
+    }
+
+    // The acceleration acts on every density mode. For P1 basis functions
+    // <xi P1(xi)> = 1/3, so the lever arm includes h rho_1 / (6 rho_0).
+    // Recompute it on the second pass instead of caching three more fields.
+    void visitForces(size_t p, auto const &visit) {
+        using Table = DgModeTable<double, 3, Mesh::order, Degree::total>;
+        auto const &[level, box] = mesh_.region(p);
+        double const h = length_ / (mesh_.baseWidth() << level);
+        double const volume = h * h * h;
+        auto const &rho = mesh_.state(p).getDensity();
+        forEach(box, [&](auto const &x) {
+            size_t const i = box.flatten(x);
+            double const mean = rho[0][i];
+            if (mean == 0) {
+                return;
+            }
+            Vector center;
+            for (int d = 0; d < 3; ++d) {
+                double const slope = rho[Table::pairs[d][0].high][i];
+                center[d] = h * (x[d] + 0.5 + (slope / mean) / 6.);
+            }
+            double *const g = acceleration_.data() + 3 * (offsets_[p] + i);
+            visit(center, volume * mean, Vector{g[0], g[1], g[2]}, g);
+        });
+    }
+
+    void solve(double particleKick = 0) {
+        gather();
+        using Moments = gravity::KickMoments;
+        using Sums = Moments::Sums;
+        // Only owners have the P1 density modes. Send 16 numbers per
+        // patch, avoiding three additional density fields per remote cell.
+        std::vector<Sums> rows(mesh_.size());
+        forPatches(mesh_.size(), [&](size_t p) {
+            if (mesh_.owns(p)) {
+                Moments part;
+                visitForces(p, [&](Vector const &x, double mass, Vector const &g, double *) {
+                    part.add(x, mass, g);
+                });
+                rows[p] = part.pack();
+            }
+        });
+        auto const sums = distributed::sumPatches<long double, Sums{}.size()>(
+            mesh_, counts_.size(), [&](size_t p) -> Sums const & { return rows[p]; },
+            [&](size_t bytes) {
+                traffic_->gravityBytes += bytes;
+                ++traffic_->gravityPackets;
+            });
+        auto const moments = Moments::unpack(sums);
+        auto const correction = particles_ ? particles_->balance(*solver_, moments) :
+                                             moments.correction();
+        forPatches(mesh_.size(), [&](size_t p) {
+            if (mesh_.owns(p)) {
+                visitForces(p, [&](Vector const &x, double, Vector g, double *out) {
+                    auto const corrected = correction.apply(x, g);
+                    std::copy(corrected.begin(), corrected.end(), out);
+                });
+            }
+        });
+        // Bound the added velocity for every leaf before the first kick.
+        // Each centroid is at most L away from the barycenter per axis.
+        // This keeps the same conservative CFL bound on idle workers too.
+        for (int d = 0; d < 3; ++d) {
+            maximum_ += std::abs(correction.translation[d]) +
+                2 * length_ * std::abs(correction.rotation[d]);
+        }
+        if (particles_) {
+            particles_->finishKick(*solver_, particleKick);
         }
     }
 

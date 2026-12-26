@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 #include <string>
@@ -75,6 +76,193 @@ TEST(AmrGravity, ForceLookupCannotCrossPatchBoundaries) {
     EXPECT_NO_THROW(gravity.acceleration(0, n - 1));
     EXPECT_THROW(gravity.acceleration(0, n), std::out_of_range);
     EXPECT_THROW(gravity.acceleration(mesh.size(), 0), std::out_of_range);
+}
+
+constexpr double kKickTolerance = 256 * std::numeric_limits<double>::epsilon();
+
+struct KickIntegrals {
+    std::array<double, 3> first{}, angular{};
+    std::array<double, 5> totals{};
+
+    void check(KickIntegrals const &other) const {
+        // Energy changes through gravitational work. The first four fields
+        // are the three components of momentum and mass in the unit cube.
+        double const tolerance = kKickTolerance * totals[3];
+        EXPECT_NEAR(other.totals[3], totals[3], tolerance);
+        for (int d = 0; d < 3; ++d) {
+            EXPECT_NEAR(other.totals[d], totals[d], tolerance);
+            EXPECT_NEAR(other.first[d], first[d], tolerance);
+            EXPECT_NEAR(other.angular[d], angular[d], tolerance);
+        }
+    }
+};
+
+// Test the force at the exact DG mass centroids. Integrating x*rho directly
+// avoids division by rho. In total-degree storage P1(z), P1(y), P1(x) come first.
+template <typename Mesh>
+KickIntegrals kickIntegrals(Mesh const &mesh, amr::PeriodicGravity<Mesh> const *gravity = nullptr,
+    bool seeded = false) {
+    KickIntegrals result;
+    result.totals = mesh.totals();
+    std::array<double, 3> force{}, torque{}, offset{}, forceNorm{}, torqueNorm{};
+    for (size_t p = 0; p < mesh.size(); ++p) {
+        auto const &[level, box] = mesh.region(p);
+        auto const &u = mesh.state(p);
+        double const h = 1. / (mesh.baseWidth() << level), volume = h * h * h;
+        forEach(box, [&](auto const &x) {
+            auto const i = box.flatten(x);
+            auto const moment = [&](int d, int f) {
+                return volume * h * ((x[d] + .5) * u[f][0][i] + u[f][3 - d][i] / 6);
+            };
+            auto const g = gravity ? gravity->acceleration(p, i) : std::array<double, 3>{};
+            for (int d = 0; d < 3; ++d) {
+                int const j = (d + 1) % 3, k = (d + 2) % 3;
+                result.first[d] += moment(d, 3);
+                result.angular[d] += moment(j, k) - moment(k, j);
+                double const f = volume * u[3][0][i] * g[d];
+                double const a = moment(j, 3) * g[k], b = moment(k, 3) * g[j];
+                force[d] += f;
+                forceNorm[d] += std::abs(f);
+                torque[d] += a - b;
+                torqueNorm[d] += std::abs(a) + std::abs(b);
+                offset[d] += volume * h / 6 * (u[3][3 - j][i] * g[k] - u[3][3 - k][i] * g[j]);
+            }
+        });
+    }
+    if (gravity) {
+        for (int d = 0; d < 3; ++d) {
+            SCOPED_TRACE(d);
+            EXPECT_GT(forceNorm[d], 1.e-6);
+            EXPECT_LE(std::abs(force[d]), kKickTolerance * forceNorm[d]);
+            EXPECT_LE(std::abs(torque[d]), kKickTolerance * torqueNorm[d]);
+            if (seeded) {
+                // Using only cell centers must give a measurably different torque.
+                EXPECT_GT(std::abs(offset[d]), 1.e-7 * torqueNorm[d]);
+            }
+        }
+    }
+    return result;
+}
+
+template <typename Mesh>
+Mesh firstKick(Mesh const &mesh, amr::PeriodicGravity<Mesh> const &gravity, double dt) {
+    auto control = mesh;
+    for (size_t p = 0; p < control.size(); ++p) {
+        auto &u = control.state(p);
+        for (size_t i = 0; i < u[3][0].size(); ++i) {
+            auto const g = gravity.acceleration(p, i);
+            for (size_t m = 0; m < u[3].size(); ++m) {
+                double work = 0.;
+                for (int d = 0; d < 3; ++d) {
+                    double const dv = .5 * dt * g[d];
+                    double const old = u[d][m][i];
+                    u[d][m][i] += u[3][m][i] * dv;
+                    work += .5 * (old + u[d][m][i]) * dv;
+                }
+                u[4][m][i] += work;
+            }
+        }
+    }
+    return control;
+}
+
+template <typename Mesh>
+void checkCentroidKicks(bool mixed, TimeStepping stepping) {
+    SCOPED_TRACE(mixed ? "mixed" : "uniform");
+    SCOPED_TRACE(stepping == TimeStepping::subcycle ? "subcycled" : "synchronized");
+    Mesh mesh(4, 1);
+    if (mixed) {
+        split(mesh);
+    }
+    mesh.initialize([](auto const &) { return stationary(1.); });
+    for (size_t p = 0; p < mesh.size(); ++p) {
+        auto const &[level, box] = mesh.region(p);
+        auto &u = mesh.state(p);
+        double const h = 1. / (mesh.baseWidth() << level);
+        forEach(box, [&](auto const &x) {
+            auto const i = box.flatten(x);
+            auto const center = [&](int d) { return h * (x[d] + .5); };
+            bool const clump = center(0) < .25 && center(1) > .5 && center(2) < .25;
+            u[3][0][i] = 1. + .45 * center(0) + .65 * center(1) + center(2) + (clump ? 3. : 0.);
+            for (int d = 0; d < 3; ++d) {
+                u[3][3 - d][i] = .09 * std::cos(2 * pi * center((d + 1) % 3));
+            }
+            u[0][0][i] = .25;
+            u[4][0][i] += .5 * .25 * .25 / u[3][0][i];
+        });
+    }
+    constexpr double length = 2., dt = 1. / 2048;
+    amr::PeriodicGravity gravity(mesh, length, .5);
+    auto const initial = kickIntegrals(mesh, &gravity, true);
+
+    // Replay transport from the independently boosted state. This includes
+    // the actual periodic fluxes at every RK stage or ADER quadrature time.
+    auto control = firstKick(mesh, gravity, dt);
+    initial.check(kickIntegrals(control));
+    ASSERT_EQ(control.advance(0., dt / length, stepping), dt / length);
+    auto const drift = kickIntegrals(control);
+    EXPECT_GT(std::abs(drift.first[0] - initial.first[0] - initial.totals[0] * dt / length), 1.e-8);
+    ASSERT_EQ(gravity.advance(0., dt, stepping), dt);
+    EXPECT_EQ(mesh.lastFineSteps(), mixed && stepping == TimeStepping::subcycle ? 2 : 1);
+    drift.check(kickIntegrals(mesh, &gravity));
+    if (mixed) {
+        ASSERT_TRUE(gravity.adapt(10.));
+        drift.check(kickIntegrals(mesh, &gravity));
+    }
+}
+
+TEST(AmrGravity, CentroidForceTorqueAndPeriodicDrift) {
+    checkCentroidKicks<amr::Hydro3D>(false, TimeStepping::synchronized);
+    checkCentroidKicks<amr::AderHydro3D>(false, TimeStepping::synchronized);
+    for (auto stepping : {TimeStepping::synchronized, TimeStepping::subcycle}) {
+        checkCentroidKicks<amr::Hydro3D>(true, stepping);
+        checkCentroidKicks<amr::AderHydro3D>(true, stepping);
+    }
+}
+
+template <typename Mesh>
+void checkIsolatedDrift() {
+    // Place the seven-point Laplacian of a single potential spike inside
+    // the fine patch. Both the potential gradient and the moving gas have
+    // compact support. For this short step the periodic seams stay quiet.
+    using Box = amr::Region<3>;
+    Box const middle({2, 2, 2}, {6, 6, 6});
+    typename Mesh::Layout layout{{1, amr::refine(middle)}};
+    for (auto const &box : amr::subtract(Box(8), middle)) {
+        layout.push_back({0, box});
+    }
+    Mesh mesh(8, 1);
+    mesh.reset(layout);
+    mesh.initialize([](auto const &) { return stationary(1.); });
+    auto &fine = mesh.state(0);
+    auto const &box = mesh.region(0).box;
+    forEach(box, [&](auto const &x) {
+        int const radius = std::abs(x[0] - 7) + std::abs(x[1] - 8) + std::abs(x[2] - 7);
+        auto const i = box.flatten(x);
+        fine[3][0][i] = radius == 0 ? 1.75 : radius == 1 ? .875 : 1.;
+        if (radius == 0) {
+            fine[0][0][i] = .25;
+            fine[1][0][i] = -.125;
+            fine[2][0][i] = .0625;
+            fine[4][0][i] += (.25 * .25 + .125 * .125 + .0625 * .0625) / (2 * 1.75);
+        }
+    });
+    constexpr double length = 3., dt = 1. / 4096;
+    amr::PeriodicGravity gravity(mesh, length, 1.);
+    ASSERT_EQ(gravity.width(), 16);
+    EXPECT_GT(std::abs(gravity.acceleration(0, box.flatten({8, 8, 7}))[0]), .01);
+    auto expected = kickIntegrals(mesh);
+    for (int d = 0; d < 3; ++d) {
+        expected.first[d] += dt / length * expected.totals[d];
+    }
+    ASSERT_EQ(gravity.advance(0., dt, TimeStepping::subcycle), dt);
+    ASSERT_EQ(mesh.lastFineSteps(), 2);
+    expected.check(kickIntegrals(mesh, &gravity));
+}
+
+TEST(AmrGravity, MovingMassAndSpinWithQuietPeriodicSeams) {
+    checkIsolatedDrift<amr::Hydro3D>();
+    checkIsolatedDrift<amr::AderHydro3D>();
 }
 
 template <typename Mesh>
@@ -229,6 +417,46 @@ TEST(AmrGravity, DarkMatterExchangesMomentumWithGasAcrossLevelsAndRemeshing) {
         checkMixedGravity<amr::Hydro3D>(mode);
         checkMixedGravity<amr::AderHydro3D>(mode);
     }
+}
+
+TEST(AmrGravity, JointGasParticleMomentsIncludePhysicalVolumeAndSeamFlux) {
+    amr::Hydro3D mesh(4, 1);
+    split(mesh);
+    mesh.initialize([](auto x) { return stationary(1. + x[0] * x[2]); });
+    constexpr double length = 3, dt = 1. / 2048;
+    constexpr auto mode = TimeStepping::subcycle;
+    std::array bodies{dark_matter::Particle{{.71, 1.8, .21}, {.25, -.5, 0}, .25},
+        dark_matter::Particle{{1.9, .3, 1.5}, {.5, -.25, .75}, .125}};
+    amr::PeriodicGravity gravity(mesh, length, 1., bodies);
+    auto const both = [&] {
+        auto result = kickIntegrals(mesh);
+        for (auto const &body : bodies) {
+            double const m = body.mass / (length * length * length);
+            result.totals[3] += m;
+            for (int d = 0; d < 3; ++d) {
+                int const j = (d + 1) % 3, k = (d + 2) % 3;
+                result.totals[d] += m * body.momentum[d];
+                result.first[d] += m / length * body.position[d];
+                result.angular[d] += m / length * (body.position[j] * body.momentum[k] -
+                    body.position[k] * body.momentum[j]);
+            }
+        }
+        return result;
+    };
+    auto expected = both();
+    auto control = firstKick(mesh, gravity, dt);
+    auto const kicked = kickIntegrals(control);
+    ASSERT_EQ(control.advance(0., dt / length, mode), dt / length);
+    auto const drift = kickIntegrals(control);
+    for (int d = 0; d < 3; ++d) {
+        // Particles stay in the box and coast with the momentum left
+        // after subtracting the kicked gas from the total.
+        expected.first[d] += drift.first[d] - kicked.first[d] +
+            dt / length * (expected.totals[d] - kicked.totals[d]);
+        expected.angular[d] += drift.angular[d] - kicked.angular[d];
+    }
+    ASSERT_EQ(gravity.advance(0., dt, mode), dt);
+    expected.check(both());
 }
 
 TEST(AmrGravity, RejectsParticlesInDistributedGravityBeforeExchange) {

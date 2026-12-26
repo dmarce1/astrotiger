@@ -113,6 +113,7 @@ void Particles::deposit(std::span<double> density, int width) {
         throw std::overflow_error("Dark matter cell volume out of range");
     }
     width_ = width;
+    correction_ = {};
     Cloud const cloud(width, length_);
     double const inverseVolume = double(factor);
     maxSpeed_ = -1;
@@ -127,11 +128,36 @@ void Particles::deposit(std::span<double> density, int width) {
     }
 }
 
+gravity::KickCorrection Particles::balance(
+    gravity::Solver const &field, gravity::KickMoments moments) {
+    Cloud const cloud(width_, length_, field);
+    // Use a nearby origin for an isolated group of almost coincident
+    // particles. Otherwise subtracting the centroid can round the entire
+    // inertia tensor to zero. Gas moments already use the box origin.
+    bool const standalone = moments.mass == 0 && !particles_.empty();
+    Vector const origin = standalone ? particles_.front().position : Vector{};
+    for (auto const &body : particles_) {
+        Vector x;
+        for (int d = 0; d < 3; ++d) {
+            x[d] = body.position[d] - origin[d];
+        }
+        moments.add(x, body.mass, cloud.acceleration(field, body.position));
+    }
+    correction_ = moments.correction();
+    if (standalone) {
+        // Evaluate the affine correction relative to that same origin.
+        correction_.translation = correction_.apply({}, {});
+        correction_.center = origin;
+    }
+    return correction_;
+}
+
 void Particles::finishKick(gravity::Solver const &field, double kick) {
     Cloud const cloud(width_, length_, field);
     maxSpeed_ = maxForce_ = 0;
     for (auto &particle : particles_) {
-        auto const g = cloud.acceleration(field, particle.position);
+        auto const g = correction_.apply(
+            particle.position, cloud.acceleration(field, particle.position));
         for (int d = 0; d < 3; ++d) {
             particle.momentum[d] += kick * g[d];
             maxSpeed_ = std::max(maxSpeed_, std::abs(particle.momentum[d]));
@@ -160,7 +186,8 @@ void Particles::kickDrift(gravity::Solver const &field, double kick, double drif
     Cloud const cloud(width_, length_, field);
     maxSpeed_ = -1;
     for (auto &particle : particles_) {
-        auto const g = cloud.acceleration(field, particle.position);
+        auto const g = correction_.apply(
+            particle.position, cloud.acceleration(field, particle.position));
         for (int d = 0; d < 3; ++d) {
             particle.momentum[d] += kick * g[d];
             auto &x = particle.position[d];
@@ -203,6 +230,7 @@ void Evolution::solve(double kick) {
     std::fill(density.begin(), density.end(), 0.);
     particles_.deposit(density, width_);
     residual_ = field_.solve(density).final.relativeResidual;
+    particles_.balance(field_);
     particles_.finishKick(field_, kick);
 }
 
