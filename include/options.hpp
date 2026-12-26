@@ -89,6 +89,8 @@ struct Options {
         std::string absorption;
         std::string scattering;
         std::string redistribution = "doppler";
+        bool compton = false;
+        double gasTemperature = 0;    // Initial slab temperature in K, zero for automatic.
 
         bool grouped() const {
             return !groupEdges.empty() || !absorption.empty() || !scattering.empty();
@@ -124,7 +126,7 @@ struct Options {
         ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning;
         ar & hydro.dualEnergy.pressureSwitch & hydro.dualEnergy.updateSwitch;
         ar & radiation.clightRsla & radiation.groupEdges & radiation.absorption & radiation.scattering;
-        ar & radiation.redistribution;
+        ar & radiation.redistribution & radiation.compton & radiation.gasTemperature;
         ar & gravity.multipoleDegree & gravity.selfGravity;
         ar & output.enabled & output.interval;
         ar & checkpoint.restart & checkpoint.interval;

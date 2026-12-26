@@ -116,9 +116,45 @@ def check_redistribution(driver, directory, rank):
     print(f"M{rank} lower-band flux shift {delta:.6g}")
 
 
+def check_compton(driver, directory, rank):
+    # The initial spectrum is a spatially modulated Planck function. Compare
+    # against elastic scattering at exactly the same temperature and density.
+    config = directory / "compton.ini"
+    config.write_text("[radiation]\ngroupEdges=1,2,4,8\nabsorption=0\nscattering=30\n"
+                      "compton=true\ngasTemperature=1e7\n")
+    args = ("--grid.order=3", "--run.configFile=" + str(config))
+    thermal = profile(driver, directory, rank, *args)
+    elastic = profile(driver, directory, rank, *args, "--radiation.compton=false")
+
+    def totals(rows):
+        result = []
+        for field, material in (("E", "gas_energy"), ("F", "gas_momentum")):
+            total = 0
+            for r in rows:
+                value = math.fsum(r[f"{field}_g{g}"] for g in range(5))
+                if abs(value - r[field]) > 1e-13 * r["E"]:
+                    raise ValueError(f"M{rank} inconsistent Compton {field} sum")
+                total += r[material] + 2 * value
+            result.append(total)
+        return result
+
+    if any(r[f"E_g{g}"] <= abs(r[f"F_g{g}"]) for r in thermal for g in range(5)):
+        raise ValueError(f"M{rank} nonphysical Compton flux")
+    energy, momentum = totals(thermal)
+    ref_energy, ref_momentum = totals(elastic)
+    if max(abs(energy / ref_energy - 1), abs(momentum / ref_momentum - 1),
+           abs(energy / momentum - 1.025)) > 1e-12:
+        raise ValueError(f"M{rank} thermal energy or momentum drift")
+    shift = max(abs(x["E_g0"] - y["E_g0"]) / y["E"] for x, y in zip(thermal, elastic))
+    if shift <= 1e-8:
+        raise ValueError(f"M{rank} thermal scattering did not change the spectrum")
+    print(f"M{rank} Compton lower-band change / E {shift:.6g}")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         for order in range(1, 4):
             driver = Path(sys.argv[1]).resolve()
             check(driver, Path(tmp), order)
             check_redistribution(driver, Path(tmp), order)
+            check_compton(driver, Path(tmp), order)

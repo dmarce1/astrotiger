@@ -188,6 +188,21 @@ inline void factor(auto& rows, double step) {
     }
 }
 
+inline void differences(auto& rows) {
+    // One signed lab-frame flux per face for every represented moment.
+    // Accumulate the same value with opposite signs in the two bands.
+    rows.front().net.fill(0);
+    for (std::size_t g = 1; g < rows.size(); ++g) {
+        auto& low = rows[g - 1];
+        auto& high = rows[g];
+        for (std::size_t i = 0; i < low.net.size(); ++i) {
+            double const flow = low.energy * low.up[i] - high.energy * high.down[i];
+            low.net[i] -= flow;
+            high.net[i] = flow;
+        }
+    }
+}
+
 inline void solve(auto& rows, auto const& work) {
     double incoming = 0;
     for (std::size_t g = 0; g < rows.size(); ++g) {
@@ -201,18 +216,7 @@ inline void solve(auto& rows, auto const& work) {
         it->energy = (it->energy + incoming) * it->inverse;
         incoming = it->lower * it->energy;
     }
-    // One signed lab-frame flux per face for every represented moment.
-    // Accumulate the same value with opposite signs in the two bands.
-    rows.front().net.fill(0);
-    for (std::size_t g = 1; g < rows.size(); ++g) {
-        auto& low = rows[g - 1];
-        auto& high = rows[g];
-        for (std::size_t i = 0; i < low.net.size(); ++i) {
-            double const flow = low.energy * low.up[i] - high.energy * high.down[i];
-            low.net[i] -= flow;
-            high.net[i] = flow;
-        }
-    }
+    differences(rows);
 }
 
 }    // namespace radiation::doppler

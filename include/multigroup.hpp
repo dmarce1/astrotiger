@@ -31,7 +31,7 @@ public:
     using Gas = std::array<double, 4>;    // mx, my, mz, total gas energy
 
     explicit MultigroupExchange(std::span<FrequencyGroup const> groups,
-        Redistribution redistribution = Redistribution::doppler);
+        Redistribution redistribution = Redistribution::doppler, bool compton = false);
 
     std::span<FrequencyGroup const> groups() const {
         return groups_;
@@ -62,6 +62,12 @@ private:
         std::array<double, rank + 1> down, up, net;
         double diagonal, projection, lower, inverse, carry, response, energy;
     };
+    struct ThermalBand {
+        double photon;    // Fixed representative h nu / kB
+        double up, down, power;
+    };
+    std::vector<ThermalBand> thermal_;
+    bool doppler_;
     std::vector<Transfer> transfer_;
     std::vector<FrequencyGroup> groups_;
     std::vector<Work> work_;

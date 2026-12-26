@@ -36,8 +36,9 @@ struct MultigroupDG {
 
     MultigroupDG(std::size_t cells, std::array<double, 4> const& uniformGas,
         std::span<radiation::FrequencyGroup const> groups,
-        radiation::Redistribution redistribution = radiation::Redistribution::doppler)
-      : exchange(groups, redistribution)
+        radiation::Redistribution redistribution = radiation::Redistribution::doppler,
+        bool compton = false)
+      : exchange(groups, redistribution, compton)
       , state(groups.size())
       , nodes(groups.size() * points) {
         if (cells == 0 || groups.empty()) {
