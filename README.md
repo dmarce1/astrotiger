@@ -263,8 +263,17 @@ James solver. With FFTW3 and `ASTROTIGER_JAMES=ON`, run a radial expansion with
 
 ```sh
 cmake --build build --target nodal_star_multigrid_simd
-./build/nodal_star_multigrid_simd HLLC 8 kick wb 0.1 0.24 neighbor angular directed
+./build/nodal_star_multigrid_simd HLLC 8 kick wb 0.1 0.24 neighbor
 ```
+
+Both stellar drivers and the C++ evolution class default to
+[`angular`](benchmark/nodal_angular.md) and [`directed`](benchmark/nodal_transport.md).
+The first conserves global linear and angular momentum including outflow.
+The second moves mass between neighboring surface nodes so the center of
+mass follows the total momentum, accounting for outflow. It requires a
+resolved finite-volume surface. The heat policy still defaults to `positive`.
+To reproduce the previous defaults, append `positive unprojected original`
+after the CFL number. Use `positive momentum original` for linear momentum alone.
 
 The [SIMD solver](include/nodal_simd_gravity.hpp) packs interior DG elements
 and [finite-volume lines at the free surface](benchmark/nodal_gravity_surface.md).

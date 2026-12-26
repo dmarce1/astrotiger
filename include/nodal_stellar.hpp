@@ -658,7 +658,7 @@ template <class Mesh, class Kernel = void>
 struct Evolution {
     Mesh &m;
     bool hllc, balanced, allFV;
-    bool conserveMomentum = false, neighborHeat = false, conserveAngular = false;
+    bool conserveMomentum = true, neighborHeat = false, conserveAngular = true;
     // Single-change controls for the standalone surface accuracy study.
     bool surfacePenalty = true, effectiveLift = true;
     bool simdSurface = !std::is_void_v<Kernel>;
@@ -756,7 +756,7 @@ struct Evolution {
         }
         classify(moving);
     }
-    Transport transport = Transport::original;
+    Transport transport = Transport::directed;
     std::vector<Surface> surface;
     EnergyPolicy policy = EnergyPolicy::positive;
     std::array<double, 4> invWidth;

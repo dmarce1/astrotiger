@@ -23,6 +23,8 @@ long double residual(Mesh const &m, State const &start, State const &end) {
 }
 void capacityTest(Mesh &m) {
     Run run(m, false, true, false);
+    // The impulse bound here assumes no simultaneous torque constraint.
+    run.conserveAngular = false;
     State s(m.n);
     s.u[0] = gas(0.9);
     s.u[21] = gas(1.);
@@ -78,7 +80,8 @@ void capacityTest(Mesh &m) {
 }
 void boundaryTest(Mesh &m, bool hllc) {
     Run run(m, hllc, true, false);
-    run.conserveMomentum = true;
+    run.conserveAngular = false;
+    run.transport = Transport::original;
     long double worst = 0, energy = 0, mass = 0;
     for (int a = 0; a < 3; ++a)
         for (int sign : {-1, 1}) {
@@ -117,7 +120,8 @@ void boundaryTest(Mesh &m, bool hllc) {
 }
 void oblique(Mesh &m, bool hllc) {
     Run run(m, hllc, true, false);
-    run.conserveMomentum = true;
+    run.conserveAngular = false;
+    run.transport = Transport::original;
     State s(m.n), a(m.n), b(m.n), anchor(m.n);
     LaneEmden le;
     initialize(m, s, le, false);
