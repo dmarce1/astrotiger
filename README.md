@@ -1843,9 +1843,9 @@ require only element alignment.
   scaling rule from `std::midpoint` before adding or subtracting.
 * Gray and multigroup material exchange pack the fields within each band
   for unit conversions, convergence checks and rate updates. M2 normalization
-  leaves the division width to the compiler. M2 stiff rates use two four-field
-  blocks and a scalar ninth field, including when the solver overwrites its
-  input. Energy and momentum sums keep their original frequency order.
+  and stiff rates use ordinary loops so the compiler can choose the division
+  width. Masked M2 updates still use explicit SIMD. Energy and momentum
+  sums keep their original frequency order.
 * Gray M2 and M3 closures pack azimuths or polar nodes. The pack width
   divides the quadrature row length, including for custom angular orders.
   Multidimensional M3 also checks the sufficient positivity bound for

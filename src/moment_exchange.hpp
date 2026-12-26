@@ -63,7 +63,14 @@ template <std::size_t N>
 inline void finishExchange(std::array<double, N>& result, std::array<double, N> const& input,
     std::array<double, N> const& initial, std::array<double, N> const& state, double unit,
     double dt, bool rate) {
-    auto const finish = [&]<typename V>(std::size_t f) {
+    if constexpr (N == M2{}.size()) {
+        if (rate) {
+            for (std::size_t f = 0; f < N; ++f)
+                result[f] = (state[f] - initial[f]) * unit / dt;
+            return;
+        }
+    }
+    cell_simd::forEachPack<double, N>([&]<typename V>(std::size_t f) {
         using std::experimental::where;
         V const base = cell_simd::load<V>(&initial[f]);
         V value = cell_simd::load<V>(&state[f]);
@@ -75,21 +82,15 @@ inline void finishExchange(std::array<double, N>& result, std::array<double, N> 
             value *= unit;
             where(unchanged, value) = cell_simd::load<V>(&input[f]);
         }
-        cell_simd::store(&result[f], value);
-    };
-    if constexpr (N == M2{}.size()) {
-        // A runtime choice between rates and masked updates can leave all
-        // nine divisions scalar. Use two four-field blocks and a scalar tail.
-        if (rate) {
-            cell_simd::forEachPack<double, 4>([&]<typename V>(std::size_t f) {
-                finish.template operator()<V>(f);
-                finish.template operator()<V>(f + 4);
-            });
-            finish.template operator()<double>(8);
-            return;
+        if constexpr (N == M2{}.size() && std::experimental::is_simd_v<V>) {
+            // Typed stores let the compiler separate the rate and update
+            // loops across bands even when the mode is chosen at runtime.
+            for (std::size_t i = 0; i < V::size(); ++i)
+                result[f + i] = value[i];
+        } else {
+            cell_simd::store(&result[f], value);
         }
-    }
-    cell_simd::forEachPack<double, N>(finish);
+    });
 }
 
 inline double dot(Vector const& x, Vector const& y) {
