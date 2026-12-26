@@ -58,11 +58,58 @@ namespace {
         {"rayleigh_taylor", 5, kHydro, runHydro, "Rayleigh-Taylor instability in uniform gravity"},
         {"kelvin_helmholtz", 1.5, kHydro, runHydro, "Kelvin-Helmholtz shear layers", true},
         {"gresho", 3, kHydro, runHydro, "stationary Gresho vortex", true},
+        {"isentropic_vortex", 10, {64, 2}, runLiteratureHydro, "advected isentropic vortex"},
+        {"acoustic_right", 1, {128, 2}, runLiteratureHydro, "right-going sound wave"},
+        {"acoustic_left", 1, {128, 2}, runLiteratureHydro, "left-going sound wave"},
+        {"acoustic_standing", 1, {128, 2}, runLiteratureHydro, "stationary acoustic mode"},
+        {"advected_square", 10, {32, 2}, runLiteratureHydro, "fast advected density square"},
+        {"advected_square_slow", 1, {64, 2}, runLiteratureHydro, "slow advected density square"},
+        {"leblanc", 6, {360, 2}, runLiteratureHydro, "LeBlanc shock tube"},
+        {"double_rarefaction", 0.15, {200, 2}, runLiteratureHydro, "Einfeldt rarefactions"},
+        {"shu_osher", 1.8, {400, 2}, runLiteratureHydro, "shock-entropy wave interaction"},
+        {"interacting_blasts", 0.038, {400, 2}, runLiteratureHydro, "Woodward-Colella blasts"},
+        {"implosion", 2.5, {64, 2}, runLiteratureHydro, "reflecting quadrant implosion"},
+        {"double_mach", 0.2, {48, 2}, runLiteratureHydro, "double Mach reflection"},
+        {"keplerian_disk", 6.3302505361864325, {64, 2}, runLiteratureHydro, "cold Keplerian disk"},
+        {"binary_potential", 0, {32, 2}, runLiteratureGravity, "unequal uniform spheres"},
+        {"maclaurin_spheroid", 0, {32, 2}, runLiteratureGravity, "uniform oblate spheroid"},
+        {"gravity_prism", 0, {32, 2}, runLiteratureGravity, "uniform rectangular prism"},
+        {"jeans_stable", 2 / std::numbers::sqrt3, {16, 2}, runLiteratureGravity, "Jeans oscillation"},
+        {"jeans_unstable", 0.4, {16, 2}, runLiteratureGravity, "Jeans instability"},
+        {"gravitating_slab", 3 * std::numbers::pi, {16, 2}, runLiteratureGravity,
+            "translating self-gravitating slab"},
+        {"evrard", 0.8, {32, 2}, runLiteratureGravity, "Evrard collapse"},
+        {"cloud_freefall", 0.7, {32, 2}, runLiteratureGravity, "cold uniform collapse"},
+        {"synchronized_binary", 0.01, {32, 2}, runLiteratureGravity, "polytropic binary (orbits)"},
+        {"mhd_vortex", 20, kAlfven, runMHD, "magnetic vortex"},
+        {"fast_magnetosonic", 0.5 / std::numbers::sqrt2, kAlfven, runMHD, "fast magnetosonic wave"},
+        {"slow_magnetosonic", 2 / std::numbers::sqrt2, kAlfven, runMHD, "slow magnetosonic wave"},
+        {"mhd_rotor", 0.15, kOrszagTang, runMHD, "magnetic rotor"},
+        {"field_loop", 2, kOrszagTang, runMHD, "weak magnetic loop"},
+        {"ryu_jones_2a", 0.2, kBrioWu, runMHD, "seven-wave Riemann problem"},
+        {"mhd_blast", 0.2, kOrszagTang, runMHD, "oblique magnetized blast"},
+        {"mhd_blast_axis", 0.2, kOrszagTang, runMHD, "axis-aligned magnetized blast"},
+        {"current_sheet", 10, kOrszagTang, runMHD, "double current sheet"},
         {"brio_wu", 0.08, kBrioWu, runMHD, "ideal MHD shock tube with outflow boundaries"},
         {"alfven_wave", 1 / std::numbers::sqrt2, kAlfven, runMHD, "oblique circular Alfven wave"},
         {"alfven_wave_3d", 1 / std::numbers::sqrt3, kAlfven3D, runMHD,
             "3D oblique circular Alfven wave"},
         {"orszag_tang", 0.5, kOrszagTang, runMHD, "periodic Orszag-Tang MHD vortex"},
+#define RADIATION_TRIPLET(key, time, width, description) \
+        {key "_m1", time, {width, 1}, runLiteratureRadiation, "M1 " description}, \
+        {key "_m2", time, {width, 1}, runLiteratureRadiation, "M2 " description}, \
+        {key "_m3", time, {width, 1}, runLiteratureRadiation, "M3 " description}
+        RADIATION_TRIPLET("emitting_sphere", 4, 64, "homogeneous emitter in vacuum"),
+        RADIATION_TRIPLET("su_olson", 10, 240, "Su-Olson source slab"),
+        RADIATION_TRIPLET("crossing_beams", 6, 32, "crossing beams in vacuum"),
+        RADIATION_TRIPLET("single_shadow", 1.2, 48, "single beam shadow"),
+        RADIATION_TRIPLET("double_shadow", 1.2, 48, "two beam shadow"),
+        RADIATION_TRIPLET("line_source", 1, 16, "scattering line source"),
+        RADIATION_TRIPLET("advected_pulse", 4.8e-5, 128, "advected radiation pulse (s)"),
+        RADIATION_TRIPLET("pressure_tube", 3.177e-6, 128, "radiation pressure tube (s)"),
+        RADIATION_TRIPLET("radiative_acoustic", 7.5, 64, "radiation-modified sound wave"),
+        RADIATION_TRIPLET("dusty_shell", 0.125, 96, "radiation-driven shell (sound crossings)"),
+#undef RADIATION_TRIPLET
         {"radiation_front", 0.15, kSlab, runFront, "periodic M1 streaming front"},
         {"marshak", 1, kSlab, runMarshak, "boundary-driven M1 radiation and stationary material"},
         {"marshak_m2", 1, kSlab, runMarshakM2, "boundary-driven M2 radiation and stationary material"},
@@ -129,6 +176,10 @@ void list() {
     std::puts("problem                    t_end   width  order  description");
     std::puts("gravity                    static     32      2  3-D Poisson gravity");
     for (auto const& p : catalog) {
+        if (p.finalTime == 0) {
+            std::printf("%-26s static  %5d %6d  %s\n", p.name, p.mesh.width, p.mesh.order, p.description);
+            continue;
+        }
         std::printf("%-26s %-7g %5d %6d  %s%s\n", p.name, p.finalTime, p.mesh.width, p.mesh.order,
             p.description, p.supportsSRHD ? " (optional --run.mode=srhd)" : "");
     }
@@ -142,7 +193,9 @@ void run(Options const& options) {
         throw std::invalid_argument(
             "Nonzero grid.omega requires a 3D AMR problem on the unit cube (sod_3d or sedov_3d)");
     }
-    bool const adaptive = volume || name == "alfven_wave_3d" || options.amr.levels > 0 ||
+    bool const mhdTube = name == "brio_wu" || name == "ryu_jones_2a";
+    bool const patchMHD = isMHD(name) && !mhdTube && name != "alfven_wave" && name != "orszag_tang";
+    bool const adaptive = patchMHD || volume || options.amr.levels > 0 ||
         options.amr.layout == "octree";
     bool const ader = options.hydro.integrator == "ader";
     if (isMHD(name)) {
@@ -152,7 +205,7 @@ void run(Options const& options) {
         if (ader) {
             throw std::invalid_argument("MHD requires Runge-Kutta integration");
         }
-        if (adaptive && name == "brio_wu") {
+        if (adaptive && mhdTube) {
             throw std::invalid_argument("MHD AMR requires a periodic 2D or 3D problem");
         }
     } else if (adaptive && options.run.mode == "srhd") {
@@ -205,14 +258,17 @@ void run(Options const& options) {
 #endif
     for (auto const& p : catalog) {
         bool const periodic = p.solve == runPeriodicRadiation;
-        bool const campaign = periodic || p.solve == runEnsman;
+        bool const literatureRad = p.solve == runLiteratureRadiation;
+        bool const literatureHydro = p.solve == runLiteratureHydro;
+        bool const literatureGravity = p.solve == runLiteratureGravity;
+        bool const campaign = periodic || p.solve == runEnsman || literatureRad;
         std::string_view const key = p.name;
         bool const alias = campaign && key.ends_with("_m1") && key.substr(0, key.size() - 3) == name;
         if (name != key && !alias) {
             continue;
         }
         bool const srhd = p.supportsSRHD && options.run.mode == "srhd";
-        if (p.solve == runHydro) {
+        if (p.solve == runHydro || literatureHydro) {
             if (options.run.mode == "srhd" && !p.supportsSRHD) {
                 throw std::invalid_argument(name + " requires Newtonian hydrodynamics");
             }
@@ -222,7 +278,7 @@ void run(Options const& options) {
             if (srhd && !(options.hydro.gamma > 1 && options.hydro.gamma <= 2)) {
                 throw std::invalid_argument("SRHD requires 1 < hydro.gamma <= 2");
             }
-        } else if (!mmsAlias && !options.run.mode.empty()) {
+        } else if (!mmsAlias && !literatureRad && !literatureGravity && !options.run.mode.empty()) {
             throw std::invalid_argument("Unsupported --run.mode for " + name);
         }
         Run const request{p.name, options.run.finalTime ? options.run.finalTime : p.finalTime,
@@ -230,8 +286,8 @@ void run(Options const& options) {
             options.grid.order ? options.grid.order : p.mesh.order, options.output.enabled,
             options.output.interval, options.checkpoint.restart, options.checkpoint.interval, srhd,
             options.hydro.srhdSolver, options.hydro.integrator};
-        if (!std::isfinite(request.finalTime) || request.finalTime <= 0 || request.order < 1 ||
-            request.width < 1) {
+        if (!std::isfinite(request.finalTime) || (p.finalTime && request.finalTime <= 0) ||
+            request.order < 1 || request.width < 1) {
             throw std::invalid_argument("Invalid end time, order or grid width");
         }
         // The two Sod jumps are at x=1/4 and 3/4. The initial quadrature
@@ -247,18 +303,21 @@ void run(Options const& options) {
             throw std::invalid_argument(name + " requires order 1 and grid.cellsPerAxis " +
                 (periodic ? "4-128" : "at least 4"));
         }
-        if (!mms && !campaign && ((!adaptive && request.width != p.mesh.width) ||
-                         (grayDG ? request.order > 4 : request.order != p.mesh.order))) {
+        if (literatureHydro && (request.width < 4 || request.order > 2)) {
+            throw std::invalid_argument(name + " requires width >= 4 and order 1 or 2");
+        }
+        if (!mms && !campaign && !literatureGravity && !literatureHydro &&
+            ((!adaptive && request.width != p.mesh.width) ||
+                (grayDG ? request.order > 4 : request.order != p.mesh.order))) {
             throw std::invalid_argument(name + " requires grid.cellsPerAxis=" +
                 std::to_string(p.mesh.width) + " and grid.order=" +
                 (grayDG ? "1-4" : std::to_string(p.mesh.order)));
         }
         bool const snapshots = p.solve == runHydro || p.solve == runMHD;
         if (!snapshots && !request.restart.empty()) {
-            throw std::invalid_argument(
-                "--checkpoint.restart is supported for hydro and MHD problems only");
+            throw std::invalid_argument("Checkpoint restart is unavailable for " + name);
         }
-        if (!snapshots && request.outputEvery) {
+        if (!snapshots && !literatureHydro && request.outputEvery) {
             throw std::invalid_argument(
                 "--output.interval is supported for hydro and MHD snapshots only");
         }

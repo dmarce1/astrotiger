@@ -1728,7 +1728,11 @@ private:
             auto const flux = [&] {
                 auto const inside = nodeState(face, q);
                 if constexpr (kDimensionCount == 1) {
-                    return domain.flux(inside, cleaningSpeed_);
+                    if constexpr (requires { domain.flux(inside, cleaningSpeed_, side); }) {
+                        return domain.flux(inside, cleaningSpeed_, side);
+                    } else {
+                        return domain.flux(inside, cleaningSpeed_);
+                    }
                 } else {
                     Type const xi = kModeCount == 1 ? kZero :
                         getQuadraturePoint<Type, 1, kModeCount, kSolverQuadrature>(q)[0];

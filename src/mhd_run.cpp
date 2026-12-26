@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -14,6 +15,7 @@
 #include "amr_mhd.hpp"
 #include "checkpoint.hpp"
 #include "hyper_subgrid.hpp"
+#include "mhd_measurements.hpp"
 #include "mhd_problems.hpp"
 #include "options.hpp"
 #include "problems.hpp"
@@ -21,6 +23,8 @@
 
 namespace problems {
 namespace {
+
+    namespace tests = mhd::literature;
 
     template <typename State>
     void checkConservation(auto const &start, auto const &end) {
@@ -62,7 +66,14 @@ namespace {
             }
             return sum;
         };
-        auto const start = totals();
+        auto start = totals();
+        if constexpr (std::is_same_v<Domain, tests::Reservoir>) {
+            // Both boundaries are still in the undisturbed far states.
+            auto const low = Domain::state(-1).flux(0, 0);
+            auto const high = Domain::state(1).flux(0, 0);
+            for (int f = 0; f < State::kPsi; ++f)
+                start[f] += (run.finalTime - time) * (low[f] - high[f]);
+        }
         std::string const base(run.name);
         if (run.output) {
             grid.output(base, step, time, !run.restart.empty());
@@ -82,8 +93,11 @@ namespace {
             }
         }
         auto const end = totals();
-        if constexpr (periodic) {
+        if constexpr (periodic || std::is_same_v<Domain, tests::Reservoir>) {
             checkConservation<State>(start, end);
+        }
+        if constexpr (std::is_same_v<Domain, tests::Reservoir>) {
+            tests::reportTube(cells, width, time, run.output ? base + ".csv" : "");
         }
 
         // Centered divergence of cell means, with constant exterior data at outflow.
@@ -122,23 +136,45 @@ namespace {
     }
 
     template <int D, int order, bool smooth>
-    void evolvePatchMHD(Run const &run, auto initial, auto potential,
-        std::array<double, D> const &background) {
+    void evolvePatchMHD(Run const& run, auto initial, auto potential,
+        std::array<double, D> const& background, std::optional<tests::Case> problem = {}) {
         using State = MHDState<double, D>;
-        auto const &options = getOptions().amr;
-        auto const mode = options.layout == "octree" ? amr::LayoutMode::octree : amr::LayoutMode::patch;
+        auto const& options = getOptions().amr;
+        auto const mode =
+            options.layout == "octree" ? amr::LayoutMode::octree : amr::LayoutMode::patch;
         // A three-tile buffer on a tiny 3D base would cover the entire mesh.
-        int const block = D == 3 && mode == amr::LayoutMode::patch && run.width < 16
-            ? 2 : options.blockSize;
+        int const block =
+            D == 3 && mode == amr::LayoutMode::patch && run.width < 16 ? 2 : options.blockSize;
         amr::MHD<D, order> grid(run.width, options.levels, mode, block);
-        auto const stepping = options.subcycle ? amr::TimeStepping::subcycle :
-                                                 amr::TimeStepping::synchronized;
+        auto const stepping =
+            options.subcycle ? amr::TimeStepping::subcycle : amr::TimeStepping::synchronized;
         int step = 0, changes = 0;
+        // The weak loop is a passive advection test. Applying shock
+        // limiting to every cell each stage erases the transported curl.
+        bool const limit = !smooth && problem != tests::Case::loop;
         std::size_t fineSteps = 0, updates = 0;
         double time = 0;
+        double const length = problem ? tests::length(*problem) : 1;
+        tests::RegridState before, after;
+        double regridEnergyError = 0;
         // Density and total energy are constant for a circular wave. Follow
         // one crest along the x-axis to keep a localized moving fine patch.
         auto const adapt = [&] {
+            if constexpr (D == 2) {
+                if (problem) {
+                    if (!grid.maxLevel())
+                        return false;
+                    auto const old = tests::RegridState::sample(grid);
+                    if (!tests::refine(grid, *problem, time, options.threshold))
+                        return false;
+                    auto const next = tests::RegridState::sample(grid);
+                    before.record(old);
+                    after.record(next);
+                    regridEnergyError =
+                        std::max(regridEnergyError, std::abs(old.energy - next.energy));
+                    return true;
+                }
+            }
             if constexpr (!smooth) {
                 return grid.adapt(options.threshold);
             }
@@ -157,12 +193,12 @@ namespace {
             return grid.regrid(amr::makeLayout<D>(run.width, std::move(tags), mode, block));
         };
         if (run.restart.empty()) {
-            grid.initialize(initial, potential, background, !smooth);
+            grid.initialize(initial, potential, background, limit);
             while (changes < grid.maxLevel() && adapt()) {
                 ++changes;
             }
         } else {
-            grid.setLimited(!smooth);
+            grid.setLimited(limit);
             auto const saved = amr::readCheckpoint(grid, run.restart, run.finalTime);
             time = saved.time;
             step = saved.cycle;
@@ -170,19 +206,45 @@ namespace {
 
         auto const start = grid.totals();
         std::string const base(run.name);
+        double startMagnetic = 0;
+        auto const report = [&](bool final) {
+            if constexpr (D == 2) {
+                if (problem) {
+                    auto const measurement = tests::measure(
+                        grid, *problem, time, final && run.output ? base + ".csv" : "");
+                    if (!final && !startMagnetic) {
+                        startMagnetic = measurement.magnetic;
+                        if (*problem == tests::Case::loop && !(startMagnetic > 0))
+                            throw std::invalid_argument("Unresolved magnetic loop");
+                    }
+                    tests::report(*problem, time, measurement, startMagnetic);
+                }
+            }
+        };
+        report(false);
         if (run.output) {
             amr::output(grid, base, step, time, !run.restart.empty());
         }
         while (time < run.finalTime) {
             step = checkpoint::nextCycle(step);
             // One cycle ends when all levels reach a common endpoint.
-            double const dt = grid.advance(time, run.finalTime, stepping);
-            time = dt == run.finalTime - time ? run.finalTime : time + dt;
+            // Keep output and restart timestamps in the original physical units.
+            double target = run.finalTime;
+            if (problem == tests::Case::vortex && time < 5)
+                target = std::min(target, 5.);
+            if (problem == tests::Case::sheet && time < 10)
+                target = std::min(target, std::floor(time) + 1);
+            double const remaining = (target - time) / length;
+            double const dt = problem ? grid.advance(0, remaining, stepping) :
+                                        grid.advance(time, target, stepping);
+            time = dt == remaining ? target : time + dt * length;
             fineSteps += grid.lastFineSteps();
             updates += grid.lastCellUpdates();
             if (options.regridInterval && step % options.regridInterval == 0) {
                 changes += adapt();
             }
+            if (time == target && time < run.finalTime)
+                report(false);
             if (run.output) {
                 if (run.checkpointInterval > 0 &&
                     (step % run.checkpointInterval == 0 || time >= run.finalTime)) {
@@ -196,17 +258,25 @@ namespace {
         }
         auto const end = grid.totals();
         checkConservation<State>(start, end);
+        report(true);
+        if (problem && changes) {
+            std::printf("regrid_before_divB=%.10g regrid_after_divB=%.10g "
+                        "regrid_before_Bn_jump=%.10g regrid_after_Bn_jump=%.10g "
+                        "regrid_before_min_p=%.10g regrid_after_min_p=%.10g "
+                        "regrid_energy_error_max=%.10g\n", before.divergence, after.divergence,
+                before.normal, after.normal, before.minPressure, after.minPressure, regridEnergyError);
+        }
 
         int finest = 0;
         double minRho = std::numeric_limits<double>::max(), minP = minRho;
         mhd::AlfvenError error{};
         for (std::size_t p = 0; p < grid.size(); ++p) {
             auto const &region = grid.region(p);
-            auto const &cells = grid.state(p);
+            auto const& cells = grid.state(p);
             finest = std::max(finest, region.level);
             double const h = std::ldexp(1.0 / run.width, -region.level);
             double const volume = D == 2 ? h * h : h * h * h;
-            forEach(region.box, [&](auto const &point) {
+            forEach(region.box, [&](auto const& point) {
                 auto const i = region.box.flatten(point);
                 State u;
                 for (int f = 0; f < State::fieldCount(); ++f) {
@@ -215,6 +285,8 @@ namespace {
                 minRho = std::min(minRho, u.getDensity());
                 minP = std::min(minP, u.getPressure());
                 if constexpr (smooth) {
+                    if (problem)
+                        return;
                     std::array<double, D> x;
                     for (int d = 0; d < D; ++d) {
                         x[d] = (point[d] + 0.5) * h;
@@ -233,9 +305,8 @@ namespace {
         std::printf("steps=%d mass=%.15g energy=%.15g min_rho=%.10g min_p=%.10g "
                     "divB_modal_max=%.10g Bn_jump_max=%.10g\n",
             step, end[3], end[4], minRho, minP, grid.maxMagneticDivergence(), grid.maxNormalJump());
-        if constexpr (smooth) {
-            std::printf("wave_l1=%.10g rho_l1=%.10g\n", error.wave, error.density);
-        }
+        if constexpr (smooth)
+            if (!problem) std::printf("wave_l1=%.10g rho_l1=%.10g\n", error.wave, error.density);
     }
 
 }    // namespace
@@ -271,7 +342,25 @@ void runMHD(Run const &run) {
             evolveMHD<2, kOrszagTang>(run, mhd::orszagTang);
         }
     } else {
-        throw std::invalid_argument("No MHD initial data for " + std::string(run.name));
+        double const expected = run.name == "mhd_rotor" ? 1.4 : 5. / 3;
+        if (std::abs(gamma - expected) > 1.e-12)
+            throw std::invalid_argument("This MHD benchmark requires its published hydro.gamma");
+        if (run.name == "ryu_jones_2a") {
+            if (run.finalTime * tests::tubeSpeed.back() >= 0.5)
+                throw std::invalid_argument("Ryu-Jones shock reaches a prescribed reservoir");
+            evolveMHD<1, kBrioWu, false, tests::Reservoir>(run, tests::ryuJones);
+            return;
+        }
+        auto const problem = tests::identify(run.name);
+        if (run.width < 4 || (problem == tests::Case::sheet && run.width % 4))
+            throw std::invalid_argument("MHD requires width >= 4 and a multiple of 4 for sheets");
+        auto const state = [problem](tests::Point const& x) { return tests::initial(problem, x); };
+        auto const az = [problem](tests::Point const& x) { return tests::potential(problem, x); };
+        auto const b = tests::background(problem);
+        if (tests::smooth(problem))
+            evolvePatchMHD<2, 3, true>(run, state, az, b, problem);
+        else
+            evolvePatchMHD<2, 2, false>(run, state, az, b, problem);
     }
 }
 

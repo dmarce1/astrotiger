@@ -64,7 +64,7 @@ set_source_files_properties(src/m2_closure.cpp PROPERTIES
   COMPILE_DEFINITIONS ASTROTIGER_M2_LATITUDES=${ASTROTIGER_M2_LATITUDES})
 
 set(ASTROTIGER_M3_LATITUDES 64 CACHE STRING "Even Gauss-Legendre order for gray M3 (2N azimuths)")
-set_source_files_properties(src/m3_closure.cpp src/m3_slab.cpp PROPERTIES
+set_source_files_properties(src/m3_closure.cpp src/m3_slab.cpp tests/test_literature_radiation.cpp PROPERTIES
   COMPILE_DEFINITIONS ASTROTIGER_M3_LATITUDES=${ASTROTIGER_M3_LATITUDES})
 
 set(astrotiger_src
@@ -75,6 +75,11 @@ set(astrotiger_src
   src/gravity_run.cpp
   src/radiation_run.cpp
   src/ensman.cpp
+  src/literature_hydro.cpp
+  src/literature_gravity.cpp
+  src/self_gravity_run.cpp
+  src/literature_radiation.cpp
+  src/radiation_plane.cpp
   src/periodic_radiation.cpp
   src/marshak.cpp
   src/m2_closure.cpp
@@ -493,6 +498,54 @@ if(BUILD_TESTING)
     set_tests_properties(Problems.marshak_${method} PROPERTIES PASS_REGULAR_EXPRESSION
       "material_left=3[.][0-9]+ material_right=1e-12")
   endforeach()
+  # Exercise every additional setup, including boundary and source updates.
+  foreach(case isentropic_vortex acoustic_right acoustic_left acoustic_standing
+      advected_square advected_square_slow leblanc double_rarefaction shu_osher
+      interacting_blasts implosion double_mach keplerian_disk)
+    problem_test(Literature_${case} --run.problem=${case} --grid.cellsPerAxis=32 --run.finalTime=.002)
+  endforeach()
+  foreach(case mhd_vortex fast_magnetosonic slow_magnetosonic mhd_rotor field_loop
+      mhd_blast mhd_blast_axis current_sheet)
+    problem_test(Literature_${case} --run.problem=${case} --grid.cellsPerAxis=16 --run.finalTime=.005)
+  endforeach()
+  problem_test(Literature_RyuJones --run.problem=ryu_jones_2a --run.finalTime=.01)
+  foreach(case binary_potential maclaurin_spheroid gravity_prism)
+    problem_test(Literature_${case} --run.problem=${case} --grid.cellsPerAxis=16)
+  endforeach()
+  foreach(case jeans_stable jeans_unstable gravitating_slab)
+    problem_test(Literature_${case} --run.problem=${case} --grid.cellsPerAxis=8 --run.finalTime=.05)
+  endforeach()
+  if(ASTROTIGER_JAMES)
+    foreach(case evrard cloud_freefall synchronized_binary)
+      problem_test(Literature_${case} --run.problem=${case} --run.finalTime=.001)
+    endforeach()
+  endif()
+  foreach(order m1 m2 m3)
+    foreach(case emitting_sphere su_olson crossing_beams single_shadow double_shadow
+        line_source radiative_acoustic)
+      problem_test(Literature_${case}_${order} --run.problem=${case}_${order}
+        --grid.cellsPerAxis=12 --run.finalTime=.45)
+    endforeach()
+    foreach(case advected_pulse pressure_tube)
+      problem_test(Literature_${case}_${order} --run.problem=${case}_${order}
+        --grid.cellsPerAxis=32 --run.finalTime=1e-8)
+    endforeach()
+    problem_test(Literature_dusty_shell_${order} --run.problem=dusty_shell_${order}
+      --grid.cellsPerAxis=32 --run.finalTime=.0005)
+    set_tests_properties(Problems.Literature_su_olson_${order} PROPERTIES
+      PASS_REGULAR_EXPRESSION "energy_residual=.*integral_material=")
+  endforeach()
+  problem_test(Literature_ShellAtmosphere --run.problem=dusty_shell_m1 --grid.cellsPerAxis=16)
+  problem_test(Literature_SphereAlias --run.problem=emitting_sphere --run.mode=opaque
+    --grid.cellsPerAxis=16 --run.finalTime=.1)
+  set_tests_properties(Problems.Literature_SphereAlias PROPERTIES
+    PASS_REGULAR_EXPRESSION "surface_closure=0.46.*surface_exact=0.33")
+  problem_test(Literature_ShiftedSphere --run.problem=emitting_sphere_m3 --grid.cellsPerAxis=11)
+  problem_test(Literature_StaticEnd --run.problem=gravity_prism --run.finalTime=1)
+  problem_test(Literature_RyuAmr --run.problem=ryu_jones_2a --amr.levels=1)
+  problem_test(Literature_InvalidVariant --run.problem=single_shadow --run.mode=opaque)
+  set_tests_properties(Problems.Literature_ShiftedSphere Problems.Literature_StaticEnd
+    Problems.Literature_RyuAmr Problems.Literature_InvalidVariant PROPERTIES WILL_FAIL TRUE)
   problem_test(HeatingAlias --run.problem=ensman-heating --run.finalTime=6000)
   set_tests_properties(Problems.HeatingAlias PROPERTIES PASS_REGULAR_EXPRESSION "problem=ensman_heating_m1")
   problem_test(InvalidCampaign --run.problem=subcritical_shock_m2 --grid.order=2)
@@ -604,7 +657,7 @@ if(BUILD_TESTING)
     COMMAND radiation_diffusion --quick --hpx:use-process-mask)
   set_tests_properties(Radiation.ThickDiffusion PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   add_executable(gravity_tests tests/test_gravity.cpp tests/test_hermite.cpp
-    tests/test_gravity_density.cpp tests/test_hermite_multipole.cpp)
+    tests/test_gravity_density.cpp tests/test_hermite_multipole.cpp tests/test_literature_gravity.cpp)
   target_link_libraries(gravity_tests PRIVATE gravity GTest::gtest_main)
   target_compile_options(gravity_tests PRIVATE
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
@@ -651,6 +704,8 @@ if(BUILD_TESTING)
     tests/test_indices.cpp
     tests/test_grid.cpp
     tests/test_hydro_problems.cpp
+    tests/test_literature_hydro.cpp
+    tests/test_literature_radiation.cpp
     tests/test_srhd.cpp
     tests/test_gaussian_pulse.cpp
     tests/test_radiation_problems.cpp
@@ -711,7 +766,7 @@ if(BUILD_TESTING)
       Mms.AderHydroRefinement Mms.WideHydroRefinement
       PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   endif()
-  add_executable(mhd_tests tests/test_mhd.cpp tests/test_amr_mhd.cpp)
+  add_executable(mhd_tests tests/test_mhd.cpp tests/test_amr_mhd.cpp tests/test_mhd_literature.cpp)
   target_link_libraries(mhd_tests PRIVATE amr_mhd HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
   set(astro_test_targets dg_tests astrotiger_tests mhd_tests)
   if(ASTROTIGER_HELMHOLTZ)
