@@ -45,7 +45,7 @@ compute-sanitizer --tool memcheck --error-exitcode 1 build_gpu/cuda_tests
 | Gravity | Second- and fourth-order multigrid, colored smoothing, mean or adjoint restriction, prolongation, residual reduction and coarse solves | Source assembly, exterior boundary data, James FFT, periodic gauge and output |
 | Euler and relativistic hydro | Order-three DG volume and same-level face terms on supported 2D and 3D periodic grids and AMR batches, including rotating Euler and 2D relativistic HLL and HLLC | Mesh changes, timestep choice, coarse–fine faces, reflux and host limiting |
 | ADER | Local order-three Euler predictor, rotating-basis momentum source, predictor limiting, volume and same-level face correction | Coarse–fine temporal traces, other prescribed sources and unsupported predictor configurations |
-| Ideal MHD | 2D orders two and three and 3D order three on the patch mesh, magnetic curl evaluation, wave bounds, volume derivatives, electric moments, interior HLL and HLLD faces, GLM damping | Patch and batch seams, coarse half-face bounds, shared electric traces, conservative lifts, flux registers and positivity checks |
+| Ideal MHD | 2D orders two and three and 3D order three on the patch mesh, magnetic curl evaluation, wave bounds, volume derivatives, electric moments, interior HLL and HLLD faces, GLM damping | Patch and batch seams, coarse half-face bounds, shared electric traces, boundary lifts, flux registers and positivity checks |
 | Radiation | Periodic order-three M1 DG derivatives, M1 Gaussian transport, M2 and M3 gray closure and periodic transport, stationary scattering and reflected octants | Slab-specific closures, implicit material exchange, DG limiting and states that require the full host closure |
 
 Unsupported solver configurations follow their CPU implementations.
@@ -53,21 +53,64 @@ The host retries a rejected gray closure or MHD batch before using its
 results. CUDA API failures propagate as errors. This distinction matters
 when checking extreme states and out-of-memory behavior.
 
-The Poisson hierarchy stays on the device between cycles. The octant pulse
-can evolve multiple steps without transferring its halos. MHD groups
-small patches and splits large ones into at most 4,096 cells per batch.
-It reuses scratch through the stages, substeps and retries of one advance.
-The hydro RK batch retains its topology across stages. ADER only returns
-predictor polynomials needed for host coupling. Regridding, I/O and HPX
-orchestration remain on the host. The backend uses a single visible
-device per process and does not distribute a mesh across GPUs.
+## Device residency
+
+The mesh owns its CUDA buffers. A copied mesh starts with an empty cache.
+Regridding and checkpoint installation invalidate the old topology. The
+host state remains available at solver boundaries, including after a CPU
+step, a rejected update or a source kick.
+
+* **Euler and SRHD.** Periodic grids and synchronized AMR meshes retain
+  the basis and neighbor tables. A rate change updates the three angular
+  velocity parameters and the level schedules. The cell centers stay on
+  the device. On a single level, SSPRK3 keeps the original state, running
+  sum and current solution on the device. Host limiters read each stage,
+  and only changed coefficients are sent back. A bitmap marks edits and
+  positive zeros need no literal. Dense edits use one full upload. Bitwise comparison with
+  the last successful download also catches edits made through old host
+  references. Mixed-level RK keeps host increments for coarse/fine fluxes.
+  Subcycled meshes build a batch for the active levels of each tick.
+* **ADER.** The source-free Euler predictor feeds the volume and face
+  correctors directly. The host receives only the required coarse/fine
+  predictor traces and, for stationary drift correction, the momentum
+  means. It also receives the corrected state for limiting. Synchronized
+  steps reuse the space-time tables, storage and state mirror.
+* **MHD.** Batches of up to 4,096 cells share the mesh lifetime. Geometry
+  and basis data stay resident. The first eligible residual can use the
+  state just uploaded for the wave-speed bound. The GPU accumulates
+  interior fluxes and electric moments and returns the active residuals
+  and status together. The host owns patch seams, stage updates, limiting,
+  subcycling and retries. These writes invalidate the earlier device state.
+* **Gravity.** The multigrid hierarchy stays on the device. Periodic solves
+  transfer compact interiors and reconstruct ghosts on the host. Isolated
+  solves upload the exterior data around a zero interior. James screening
+  exports the required face layers for the host FFT. The second solve
+  reuses the source and interior and imports only the new boundary values.
+* **Radiation.** Stationary periodic M1 scattering can run the entire
+  third-order IMEX step and consecutive diffusion steps on the device.
+  The host receives the final state only after the CFL and admissibility
+  checks succeed. Rejection leaves the original state intact for the
+  ordinary host limiter and retry path. The octant pulse can already
+  advance multiple steps without transferring the halos.
+
+The backend uses one visible device per process. Distributed patch
+operations that need remote state stay on the host. Output, regridding
+and HPX orchestration also stay on the host. To measure traffic, subtract
+two snapshots of `astro_cuda::transfers()` on the calling thread. This
+counts explicit host copies and payload bytes in each direction and
+excludes device-to-device copies and kernel arguments.
+
+Keeping intermediate values on the GPU follows the [CUDA transfer
+guidance](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#data-transfer-between-host-and-device).
+[AthenaK](https://arxiv.org/abs/2409.16053) describes grouping mesh blocks
+for device execution and staging transfers for host consumers.
 
 ### Rotation during expansion
 
 Both `grid.omega.clock=physical` and `grid.omega.clock=supercomoving` run
 on the GPU for local 3D Euler AMR. With constant physical spin the angular
 velocity in solver time varies as $a^2$. Each active level shares one set of
-time coefficients. RK uploads three multipliers once per batch. ADER uploads
+time coefficients. RK uploads three multipliers once per tick. ADER uploads
 four Lobatto multipliers and a 3×3 matrix for multiplying temporal momentum
 modes by the varying rate. The same coefficients drive the cell and face
 fluxes and the rotating-basis source. Constant rates need no extra upload.

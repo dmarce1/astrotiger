@@ -12,6 +12,7 @@
 
 #include "cuda_common.cuh"
 #include "cuda_hydro.hpp"
+#include "cuda_hydro_resident.cuh"
 
 namespace astro_cuda::hydro {
 namespace {
@@ -55,7 +56,8 @@ __device__ double speed(
     if constexpr (D == 3) {
         if (p.moving) {
             int const j = (d + 1) % 3, k = (d + 2) % 3;
-            return cell.centerSpeed[d] + (0.5 * cell.h * p.omega[j] * b.point[k][q]
+            double const center = p.omega[j] * cell.center[k] - p.omega[k] * cell.center[j];
+            return center + (0.5 * cell.h * p.omega[j] * b.point[k][q]
                 - 0.5 * cell.h * p.omega[k] * b.point[j][q]);
         }
     }
@@ -497,7 +499,8 @@ __device__ double rotationSource(Parameters const& params, SpaceTime<3> const& b
 template <int D>
 __global__ void predictVolume(Basis<D> const* basis, SpaceTime<D> const* spaceTime,
     Cell<D> const* cells, Parameters params, Modes<D, false>* states,
-    Predictor<D>* polynomials, Predictor<D>* traces, amr::RotationProfile<3> const* rotation) {
+    Predictor<D>* polynomials, Predictor<D>* traces, amr::RotationProfile<3> const* rotation,
+    double *momentum) {
     using A = SpaceTime<D>;
     using B = Basis<D>;
     using M = Modes<D, false>;
@@ -597,6 +600,8 @@ __global__ void predictVolume(Basis<D> const* basis, SpaceTime<D> const* spaceTi
     }
     if (f < M::fields) {
         polynomials[i].value[f][k] = q.value[f][k];
+        if (momentum && f < D && k == 0)
+            momentum[std::size_t(i) * D + f] = q.value[f][0];
         if (c.mortar) {
             traces[c.mortar - 1].value[f][k] = q.value[f][k];
         }
@@ -649,13 +654,31 @@ class BatchDevice final : public Device<D, sr> {
     static constexpr int threads = D == 3 ? 64 : 32;
     static_assert(M::fields * Basis<D>::modes <= threads);
     int const count_;
-    Parameters const params_;
+    Parameters params_;
     Buffer<Basis<D>> basis_;
     Buffer<Cell<D>> cells_;
     Buffer<amr::RkRotation> stageRates_;
+    Buffer<amr::RotationProfile<3>> profiles_;
     Buffer<M> input_, output_;
     Buffer<Face<D, sr>> projected_;
     Buffer<int> error_;
+    Buffer<M> base_, partial_;
+    Buffer<SpaceTime<D>> spaceTime_;
+    Buffer<Predictor<D>> polynomials_, exported_;
+    int stage_ = -1;
+
+    // Topology updates and host corrections finish before the first
+    // face projection. The same allocation can stage both transfers.
+    template <typename T>
+    T const *stageData(T const *data, int n) {
+        auto const size = std::size_t(n) * sizeof(T);
+        if (size > std::size_t(count_) * sizeof(Face<D, sr>))
+            throw std::length_error("CUDA hydro staging capacity exceeded");
+        check(cudaMemcpy(projected_.data(), data, size, cudaMemcpyHostToDevice),
+            "CUDA hydro correction upload");
+        recordTransfer(cudaMemcpyHostToDevice, size);
+        return reinterpret_cast<T const *>(projected_.data());
+    }
 
 public:
     BatchDevice(Basis<D> const& basis, Cell<D> const* cells, int count, Parameters params)
@@ -665,6 +688,48 @@ public:
       , projected_(count) {
         basis_.upload(&basis, 1);
         cells_.upload(cells, count);
+    }
+
+    void setRate(double x, double y, double z) override {
+        params_.omega[0] = x;
+        params_.omega[1] = y;
+        params_.omega[2] = z;
+        params_.moving = x != 0 || y != 0 || z != 0;
+    }
+
+    void refresh(double dt, unsigned char const *flags) override {
+        auto const *bits = flags ? stageData(flags, count_) : nullptr;
+        retime<<<(count_ - 1) / 128 + 1, 128>>>(cells_.data(), count_, dt, bits);
+        check(cudaGetLastError(), "CUDA hydro step metadata");
+    }
+
+    void sync(M const *all, Change<D> const *changes, int n, std::size_t bytes, int stage) override {
+        stage_ = stage;
+        if (all) {
+            input_.upload(all, count_);
+        } else if (n) {
+            // The RK increment or ADER polynomial is dead until the
+            // volume launch. Stage the packet there, including large edits.
+            void *storage = output_.data();
+            if (!storage)
+                storage = polynomials_.data();
+            if (!storage || bytes > std::size_t(count_) * sizeof(M))
+                throw std::length_error("CUDA hydro correction capacity exceeded");
+            check(cudaMemcpy(storage, changes, bytes, cudaMemcpyHostToDevice),
+                "CUDA hydro coefficient upload");
+            recordTransfer(cudaMemcpyHostToDevice, bytes);
+            auto const *patch = static_cast<Change<D> const *>(storage);
+            scatterChanges<<<(n - 1) / 128 + 1, 128>>>(input_.data(), patch, n);
+            check(cudaGetLastError(), "CUDA hydro correction scatter");
+        }
+    }
+
+    void saveBase() override {
+        output_.reserve(count_);
+        base_.reserve(count_);
+        partial_.reserve(count_);
+        check(cudaMemcpyAsync(base_.data(), input_.data(), std::size_t(count_) * sizeof(M),
+            cudaMemcpyDeviceToDevice), "CUDA hydro RK base");
     }
 
     void apply(M* packed, amr::RkRotation const* rotation, int levels, int stage) override {
@@ -679,7 +744,6 @@ public:
             int const zero = 0;
             error_.upload(&zero, 1);
         }
-        input_.upload(packed, count_);
         volume<<<count_, threads>>>(basis_.data(), cells_.data(), params_, input_.data(),
             output_.data(), error_.data(), rates);
         check(cudaGetLastError(), "AMR hydro volume");
@@ -696,31 +760,46 @@ public:
             if (error == 1) throw std::domain_error("Inadmissible SRHD conserved state");
             if (error == 2) throw std::runtime_error("SRHD pressure recovery failed to converge");
         }
-        output_.download(packed, count_);
+        if (stage_ < 0) {
+            output_.download(packed, count_);
+        } else {
+            auto const size = std::size_t(count_) * M::fields * Basis<D>::modes;
+            nextStage<<<(size + 127) / 128, 128>>>(input_.data(), output_.data(),
+                base_.data(), partial_.data(), stage_, size);
+            check(cudaGetLastError(), "CUDA hydro SSPRK combination");
+            input_.download(packed, count_);
+        }
         ++completed;
     }
 
     void predict(M* packed, SpaceTime<D> const& a, Predictor<D>* traces, int mortars,
-        amr::RotationProfile<3> const* rotation, int levels) override {
+        amr::RotationProfile<3> const* rotation, int levels, double *momentum) override {
         if constexpr (!sr) {
-            Buffer<SpaceTime<D>> table;
-            Buffer<amr::RotationProfile<3>> profiles;
-            Buffer<Predictor<D>> polynomials(count_), exported(mortars);
-            table.upload(&a, 1);
-            profiles.upload(rotation, levels);
-            input_.upload(packed, count_);
-            predictVolume<<<count_, SpaceTime<D>::nodes>>>(basis_.data(), table.data(), cells_.data(),
-                params_, input_.data(), polynomials.data(), exported.data(), profiles.data());
+            if (!spaceTime_.data())
+                spaceTime_.upload(&a, 1);
+            polynomials_.reserve(count_);
+            exported_.reserve(mortars);
+            if (levels) profiles_.upload(rotation, levels);
+            auto const *active = levels ? profiles_.data() : nullptr;
+            // This storage is idle until the face projection starts.
+            auto *means = momentum ? reinterpret_cast<double *>(projected_.data()) : nullptr;
+            predictVolume<<<count_, SpaceTime<D>::nodes>>>(basis_.data(), spaceTime_.data(), cells_.data(),
+                params_, input_.data(), polynomials_.data(), exported_.data(), active, means);
             check(cudaGetLastError(), "AMR ADER predictor and volume");
+            if (momentum) {
+                auto const bytes = std::size_t(count_) * D * sizeof(double);
+                check(cudaMemcpy(momentum, means, bytes, cudaMemcpyDeviceToHost), "ADER momentum");
+                recordTransfer(cudaMemcpyDeviceToHost, bytes);
+            }
             for (int d = 0; d < D; ++d) {
-                predictFaces<<<count_, 2 * threads>>>(basis_.data(), table.data(), cells_.data(),
-                    params_, d, polynomials.data(), projected_.data(), profiles.data());
+                predictFaces<<<count_, 2 * threads>>>(basis_.data(), spaceTime_.data(), cells_.data(),
+                    params_, d, polynomials_.data(), projected_.data(), active);
                 check(cudaGetLastError(), "AMR ADER face projection");
                 lift<<<count_, threads>>>(basis_.data(), cells_.data(), d, projected_.data(),
                     input_.data());
                 check(cudaGetLastError(), "AMR ADER lift");
             }
-            exported.download(traces, mortars);
+            exported_.download(traces, mortars);
             input_.download(packed, count_);
             ++completed;
         } else {

@@ -3,12 +3,16 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <type_traits>
 #ifndef __CUDACC__
 #include <array>
+#include <bit>
+#include <cstring>
 #include <limits>
 #include <span>
-#include <type_traits>
+#include <stdexcept>
 #include <vector>
 #endif
 
@@ -17,6 +21,7 @@
 #include "ader.hpp"
 #include "amr_exchange.hpp"
 #include "cuda_backend.hpp"
+#include "cuda_hydro_cache.hpp"
 #include "options.hpp"
 #include "srhd_state.hpp"
 #include "transverse_shocks.hpp"
@@ -49,7 +54,7 @@ struct Cell {
     unsigned short rotationSlot;    // active level relative to the first, zero if synchronized
     int mortar;             // compact output slot for host ADER traces
     double scale, h;
-    double centerSpeed[D];
+    double center[D];
 };
 
 struct Parameters {
@@ -84,14 +89,28 @@ struct Predictor {
     double value[D + 3][SpaceTime<D>::modes];
 };
 
+template <int D>
+struct Change {
+    using Mask = std::conditional_t<D == 2, std::uint32_t, std::uint64_t>;
+    int cell;
+    std::uint32_t offset;
+    Mask changed, nonzero;
+};
+
 // The same topology, basis and storage serve all three SSPRK stages.
 template <int D, bool relativistic>
 struct Device {
     virtual ~Device() = default;
+    virtual void setRate(double x, double y, double z) = 0;
+    virtual void refresh(double dt, unsigned char const *flags) = 0;
+    virtual void sync(Modes<D, relativistic> const *all, Change<D> const *changes,
+        int n, std::size_t bytes, int stage) = 0;
+    virtual void saveBase() = 0;
     virtual void apply(Modes<D, relativistic>* states, amr::RkRotation const* rotation,
         int levels, int stage) = 0;
     virtual void predict(Modes<D, relativistic>* states, SpaceTime<D> const& basis,
-        Predictor<D>* traces, int mortars, amr::RotationProfile<3> const* rotation, int levels) = 0;
+        Predictor<D>* traces, int mortars, amr::RotationProfile<3> const* rotation, int levels,
+        double *momentum) = 0;
     static std::unique_ptr<Device> create(
         Basis<D> const& basis, Cell<D> const* cells, int count, Parameters parameters);
 };
@@ -224,8 +243,18 @@ class Batch {
     std::vector<amr::Cell> mortars_;
     std::unique_ptr<State[]> packed_;
     std::unique_ptr<Device<D, relativistic>> device_;
+    // packed_ doubles as an exact mirror of input_ after a successful
+    // predictor or combined RK stage. Compare bits, including signed zero.
+    bool mirror_ = false, hadShocks_ = false;
+    int ordinal_ = -1, nextStage_ = -1;
+    std::size_t count_ = 0;
+    double dt_ = 0, gamma_ = 0, pressureSwitch_ = 0;
+    std::unique_ptr<std::uint64_t[]> edits_;
+    std::vector<unsigned char> flags_;
 
 public:
+    static constexpr bool exportsMomentumMeans = true;
+
     Batch(auto const& layout, auto const& interfaces, int start, int width,
         Options::Grid::Omega omega, bool hllc, auto const& stepSize,
         double uniformSpacing = 0, TransverseShocks<D> const* shocks = nullptr,
@@ -240,6 +269,10 @@ public:
             return;
         }
         auto const& options = getOptions().hydro;
+        count_ = count;
+        ordinal_ = deviceIndex();
+        gamma_ = options.gamma;
+        pressureSwitch_ = options.dualEnergy.pressureSwitch;
         Parameters const params{relativistic ? options.gamma : EulerStateHLLC<double, D>::kGamma,
             options.dualEnergy.pressureSwitch, {omega.x, omega.y, omega.z}, omega.rotating(), hllc};
         std::vector<Cell<D>> cells(count);
@@ -252,7 +285,8 @@ public:
             }
             offset_[p] = next;
             double const h = uniformSpacing ? uniformSpacing : 1.0 / (width << level);
-            double const scale = 2 * stepSize(level) / h;
+            dt_ = stepSize(level);
+            double const scale = 2 * dt_ / h;
             auto const strides = box.strides();
             forEach(box, [&](auto const& x) {
                 int const i = offset_[p] + int(box.flatten(x));
@@ -265,19 +299,15 @@ public:
                         : uniformSpacing ? i - seam : -1;
                     if (shocks && shocks->template face<double>(i, d)) {
                         cell.transverse |= 1u << d;
+                        hadShocks_ = true;
                     }
                 }
                 cell.scale = scale;
                 cell.h = h;
                 if constexpr (D == 3) {
-                    if (params.moving) {
-                        cell.rotationSlot = start < 0 ? 0 : level - start;
-                        for (int d = 0; d < 3; ++d) {
-                            int const a = (d + 1) % 3, b = (d + 2) % 3;
-                            cell.centerSpeed[d] = params.omega[a] * ((x[b] + 0.5) * h - 0.5)
-                                - params.omega[b] * ((x[a] + 0.5) * h - 0.5);
-                        }
-                    }
+                    cell.rotationSlot = start < 0 ? 0 : level - start;
+                    for (int d = 0; d < 3; ++d)
+                        cell.center[d] = (x[d] + 0.5) * h - 0.5;
                 }
             });
             next += int(box.volume());
@@ -322,7 +352,51 @@ public:
 
     explicit operator bool() const { return bool(device_); }
 
-    void pack(auto& grids, bool alreadyLimited) {
+    void setRate(Options::Grid::Omega omega) {
+        if constexpr (D == 3)
+            device_->setRate(omega.x, omega.y, omega.z);
+    }
+
+    bool compatible() const {
+        auto const &o = getOptions().hydro;
+        return ordinal_ == deviceIndex() && gamma_ == o.gamma &&
+            pressureSwitch_ == o.dualEnergy.pressureSwitch;
+    }
+
+    void refresh(double dt, TransverseShocks<D> const *shocks = nullptr) {
+        bool active = false;
+        if (shocks) {
+            flags_.resize(count_);
+            for (std::size_t i = 0; i < count_; ++i) {
+                unsigned char mask = 0;
+                for (int d = 0; d < D; ++d)
+                    if (shocks->template face<double>(i, d))
+                        mask |= 1u << d;
+                flags_[i] = mask;
+                active |= mask != 0;
+            }
+        }
+        if (dt != dt_ || active || hadShocks_) {
+            device_->refresh(dt, active ? flags_.data() : nullptr);
+            dt_ = dt;
+            hadShocks_ = active;
+        }
+    }
+
+    void pack(auto& grids, bool alreadyLimited, int stage = -1) {
+        bool sparse = mirror_;
+        mirror_ = false;
+        // Grow compact cell descriptors down and literals up from a
+        // common boundary. The resulting packet needs a single transfer.
+        using Mask = typename Change<D>::Mask;
+        constexpr int modes = Basis<D>::modes;
+        constexpr int width = State::fields * modes;
+        constexpr int header = sizeof(Change<D>) / sizeof(std::uint64_t);
+        static_assert(width <= 8 * sizeof(Mask) && sizeof(Change<D>) == 8 * header);
+        auto const split = count_ * header;
+        auto const capacity = count_ * (width - header);
+        std::size_t literals = 0;
+        int n = 0;
         for (std::size_t p = 0; p < grids.size(); ++p) {
             if (offset_[p] < 0) {
                 continue;
@@ -334,13 +408,72 @@ public:
             auto const& fields = grid.state();
             auto* out = packed_.get() + offset_[p];
             for (std::size_t i = 0; i < fields[0][0].size(); ++i) {
+                Mask changed = 0, nonzero = 0;
+                auto const offset = literals;
                 for (int f = 0; f < State::fields; ++f) {
-                    for (int m = 0; m < Basis<D>::modes; ++m) {
-                        out[i].value[f][m] = fields[f][m][i];
+                    double row[modes];
+                    for (int m = 0; m < modes; ++m)
+                        row[m] = fields[f][m][i];
+                    auto &saved = out[i].value[f];
+                    if (sparse) {
+                        if (!std::memcmp(row, saved, sizeof(row)))
+                            continue;
+                        if (!edits_)
+                            edits_ = std::make_unique_for_overwrite<std::uint64_t[]>(count_ * width);
+                        for (int m = 0; m < modes; ++m) {
+                            auto const value = std::bit_cast<std::uint64_t>(row[m]);
+                            if (value == std::bit_cast<std::uint64_t>(saved[m]))
+                                continue;
+                            Mask const bit = Mask(1) << (f * modes + m);
+                            changed |= bit;
+                            // A limiter often zeros many high modes. Positive
+                            // zero needs only a bit. Preserve -0 as a literal.
+                            if (value) {
+                                if (literals >= capacity ||
+                                    literals >= std::numeric_limits<std::uint32_t>::max()) {
+                                    sparse = false;
+                                    break;
+                                }
+                                nonzero |= bit;
+                                edits_[split + literals++] = value;
+                            }
+                        }
                     }
+                    std::memcpy(saved, row, sizeof(row));
+                }
+                if (sparse && changed) {
+                    Change<D> const edit{offset_[p] + int(i), std::uint32_t(offset), changed, nonzero};
+                    ++n;
+                    std::memcpy(edits_.get() + split - std::size_t(n) * header, &edit, sizeof(edit));
                 }
             }
         }
+        auto const words = std::size_t(n) * header;
+        auto const *packet = sparse && n ?
+            reinterpret_cast<Change<D> const *>(edits_.get() + split - words) : nullptr;
+        device_->sync(sparse ? nullptr : packed_.get(), packet, sparse ? n : 0,
+            (words + literals) * sizeof(std::uint64_t), stage);
+    }
+
+    // Save the original, unlimited state for SSPRK. The limiter may edit
+    // the input before the first derivative, including after a retry.
+    void begin(auto &grids) {
+        pack(grids, true);
+        device_->saveBase();
+        mirror_ = true;
+        nextStage_ = 0;
+    }
+
+    void advanceStage(auto &grids, auto const &state, int stage,
+        std::span<amr::RkRotation const> rotation = {}) {
+        if (stage != nextStage_ || stage < 0 || stage > 2)
+            throw std::logic_error("Invalid CUDA SSPRK3 stage sequence");
+        nextStage_ = -1;
+        pack(grids, true, stage);
+        device_->apply(packed_.get(), rotation.data(), int(rotation.size()), stage);
+        mirror_ = true;
+        unpack(grids, state);
+        nextStage_ = stage == 2 ? -1 : stage + 1;
     }
 
     void unpack(auto& grids, auto const& stage) {
@@ -368,12 +501,29 @@ public:
     }
 
     void predict(auto& grids, auto const& update, auto const& polynomial,
-        std::span<amr::RotationProfile<3> const> rotation = {}) requires(!relativistic) {
+        std::span<amr::RotationProfile<3> const> rotation = {},
+        bool exportMomentum = true) requires(!relativistic) {
         pack(grids, true);
         auto traces = std::make_unique_for_overwrite<Predictor<D>[]>(mortars_.size());
+        std::unique_ptr<double[]> momentum;
+        if (exportMomentum)
+            momentum = std::make_unique_for_overwrite<double[]>(count_ * D);
         device_->predict(packed_.get(), spaceTime<D>(), traces.get(), int(mortars_.size()),
-            rotation.data(), int(rotation.size()));
+            rotation.data(), int(rotation.size()), momentum.get());
+        mirror_ = true;
         unpack(grids, update);
+        // Stationary drift correction consumes only these D space-time
+        // means. Export full polynomials only at coarse/fine boundaries.
+        if (momentum) {
+            for (std::size_t p = 0; p < grids.size(); ++p) {
+                if (offset_[p] < 0)
+                    continue;
+                auto &q = polynomial(grids[p]);
+                for (int d = 0; d < D; ++d)
+                    for (std::size_t i = 0; i < q[d][0].size(); ++i)
+                        q[d][0][i] = momentum[(offset_[p] + i) * D + d];
+            }
+        }
         for (std::size_t j = 0; j < mortars_.size(); ++j) {
             auto const [p, i] = mortars_[j];
             auto& q = polynomial(grids[p]);
@@ -386,22 +536,39 @@ public:
     }
 };
 
+// Only use with an owner that invalidates its cache when topology, cell
+// dimensions or solver change. Rotation rates are launch parameters.
+// Recheck runtime backend selection before taking this path.
+template <int D, bool sr>
+Batch<D, sr> &resident(Cache<D, sr> &cache, auto const &layout, auto const &interfaces,
+    int width, Options::Grid::Omega omega, bool hllc, double dt, double h = 0,
+    TransverseShocks<D> const *shocks = nullptr,
+    std::span<typename amr::ExchangePlanD<D>::Halo const> halos = {}) {
+    if (!cache.batch || !cache.batch->compatible()) {
+        cache.batch.reset();
+        cache.batch = std::make_shared<Batch<D, sr>>(layout, interfaces, -1, width,
+            omega, hllc, [dt](int) { return dt; }, h, shocks, halos);
+    } else {
+        cache.batch->setRate(omega);
+        cache.batch->refresh(dt, shocks);
+    }
+    return *cache.batch;
+}
+
+template <int D, class Gas, bool sr>
+Batch<D, sr> &uniformBatch(Cache<D, sr> &cache, int width, double dt, double h,
+    TransverseShocks<D> const *shocks = nullptr) {
+    std::array const layout{amr::PatchBox<D>{0, amr::Region<D>(width)}};
+    return resident(cache, layout, std::span<amr::Interface const>{}, width, {},
+        !std::is_same_v<Gas, SRHDStateHLL<double, D>>, dt, h, shocks);
+}
+
 template <int D, class Gas>
 inline constexpr bool uniformSupported = ((D == 2 || D == 3) &&
     std::is_same_v<Gas, EulerStateHLLC<double, D>>) ||
     (D == 2 && (std::is_same_v<Gas, SRHDStateHLL<double, 2>> ||
                    std::is_same_v<Gas, SRHDStateHLLC<double, 2>>));
 
-template <int D, class Gas>
-void uniform(auto& grid, auto& output, double dt, double h, TransverseShocks<D> const& shocks) {
-    constexpr bool sr = !std::is_same_v<Gas, EulerStateHLLC<double, D>>;
-    constexpr int width = std::remove_reference_t<decltype(grid)>::kInteriorWidth;
-    std::array const layout{amr::PatchBox<D>{0, amr::Region<D>(width)}};
-    Batch<D, sr> batch(layout, std::span<amr::Interface const>{}, 0, width, {},
-        !std::is_same_v<Gas, SRHDStateHLL<double, D>>, [dt](int) { return dt; }, h, &shocks);
-    std::span grids(&grid, 1);
-    batch.derivative(grids, [&](auto&) -> auto& { return output; }, true);
-}
 #endif
 
 }    // namespace astro_cuda::hydro

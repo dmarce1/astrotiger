@@ -21,6 +21,16 @@ namespace {
     }
 }    // namespace
 
+Transfers transfers() noexcept {
+    return traffic;
+}
+
+int deviceIndex() {
+    int device;
+    check(cudaGetDevice(&device), "CUDA device selection");
+    return device;
+}
+
 bool available() noexcept {
     static bool const present = [] {
         int count = 0;

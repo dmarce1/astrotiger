@@ -129,9 +129,29 @@ __device__ M1 evaluate(hydro::Basis<D> const &basis, RadiationModes<D> const &u,
     return state;
 }
 
+// For total degree two, Bernstein coefficients of 1, P1 and P2 have
+// magnitudes at most 1, 1 and 2. Mixed modes are products of two P1s.
+// This sufficient condition bounds every control's E - |F| from below
+// by more than dgM1MinimumTheta's sqrt(epsilon) * E_mean margin.
+// Inconclusive cells must run the host limiter, including its node checks.
 template <int D>
-__global__ void dgM1(hydro::Basis<D> const *basis, RadiationModes<D> const *input,
-    RadiationModes<D> *output, int width, double scale, double invTau2, int *failed) {
+__device__ bool unlimited(RadiationModes<D> const &cell) {
+    double const e = cell.value[D][0];
+    double bound = 0;
+    for (int f = 0; f <= D; ++f) {
+        if (f != D) {
+            bound += fabs(cell.value[f][0]);
+        }
+        for (int m = 1; m < cell.modes; ++m) {
+            bound += 2 * fabs(cell.value[f][m]);
+        }
+    }
+    return e > 0x1p-475 && e < 0x1p475 && bound < (1 - 0x1p-20) * e;
+}
+
+template <int D, bool resident>
+__device__ double dgIncrement(hydro::Basis<D> const *basis, RadiationModes<D> const *input,
+    int width, double scale, double invTau2, int *failed, double speedLimit) {
     using B = hydro::Basis<D>;
     using Cell = RadiationModes<D>;
     static_assert(B::modes == Cell::modes && 2 * B::faceNodes <= B::nodes);
@@ -147,6 +167,11 @@ __global__ void dgM1(hydro::Basis<D> const *basis, RadiationModes<D> const *inpu
         increment.value[f][m] = 0;
     }
     __syncthreads();
+    if constexpr (resident) {
+        if (t == 0 && !unlimited(modes)) {
+            atomicExch(failed, 1);
+        }
+    }
     if (t < B::nodes) {
         auto const state = evaluate(b, modes, t);
         auto const &u = state.f;
@@ -168,9 +193,16 @@ __global__ void dgM1(hydro::Basis<D> const *basis, RadiationModes<D> const *inpu
             adjacent[1].value[f][m] = input[high].value[f][m];
         }
         if (t < B::nodes) {
-            auto const flux = wave(nodes[t], d).flux;
+            auto const local = wave(nodes[t], d);
+            if constexpr (resident) {
+                // A per-direction bound at stage zero also bounds the sum
+                // of directional maxima used by HyperSubgrid::beginStep.
+                if (speedLimit > 0 && !(local.lo >= -speedLimit && local.hi <= speedLimit)) {
+                    atomicExch(failed, 1);
+                }
+            }
             for (int j = 0; j <= D; ++j) {
-                samples[j][t] = flux.f[j == D ? 3 : j];
+                samples[j][t] = local.flux.f[j == D ? 3 : j];
             }
         }
         __syncthreads();
@@ -211,8 +243,83 @@ __global__ void dgM1(hydro::Basis<D> const *basis, RadiationModes<D> const *inpu
         }
         __syncthreads();
     }
-    if (t < entries) {
-        output[i].value[f][m] = increment.value[f][m];
+    return t < entries ? increment.value[f][m] : 0.;
+}
+
+template <int D>
+__global__ void dgM1(hydro::Basis<D> const *basis, RadiationModes<D> const *input,
+    RadiationModes<D> *output, int width, double scale, double invTau2, int *failed) {
+    constexpr int modes = RadiationModes<D>::modes;
+    int const t = threadIdx.x;
+    double const change = dgIncrement<D, false>(basis, input, width, scale, invTau2, failed, 0.);
+    if (t < (D + 1) * modes) {
+        output[blockIdx.x].value[t / modes][t % modes] = change;
+    }
+}
+
+// Fuse each spatial increment with construction of the next IMEX state.
+// Five dense rows suffice: start, stages 1 and 2, and increments 0 and 1.
+// Stage 3 reuses stage 1, and its final weighted prefix reuses increment 0.
+// Only the current input row has neighbor reads. It is never overwritten.
+struct ScatteringStage {
+    int index;
+    double scale, z, invTau2, speedLimit, damping;
+    double weight[4], correction[3], finalWeight[3];
+};
+
+template <int D>
+__global__ void scatterM1(hydro::Basis<D> const *basis, RadiationModes<D> *rows, int width,
+    ScatteringStage step, int *failed) {
+    using Cell = RadiationModes<D>;
+    std::size_t const n = gridDim.x, i = blockIdx.x;
+    int const s = step.index, t = threadIdx.x;
+    auto const *input = rows + (s == 3 ? 1 : s) * n;
+    auto *output = rows + (s == 3 ? 0 : s == 2 ? 1 : s + 1) * n;
+    double const change = dgIncrement<D, true>(
+        basis, input, width, step.scale, step.invTau2, failed, step.speedLimit);
+    __shared__ Cell result;
+    if (t < (D + 1) * Cell::modes) {
+        int const f = t / Cell::modes, m = t % Cell::modes;
+        double const delta = f == D ? change : change - step.z * input[i].value[f][m];
+        auto *history = rows + 3 * n + i;
+        double value;
+        if (s == 3) {
+            value = history->value[f][m] + step.weight[3] * delta;
+        } else {
+            value = rows[i].value[f][m];
+            double partial = value;
+            for (int j = 0; j <= s; ++j) {
+                double const increment = j == s ? delta : history[j * n].value[f][m];
+                value += step.weight[j] * increment;
+                if (s == 2) {
+                    partial += step.finalWeight[j] * increment;
+                }
+            }
+            if (s == 2) {
+                history->value[f][m] = partial;
+            } else {
+                history[s * n].value[f][m] = delta;
+            }
+            // M1's source is -chi F. Recompute it from the stored stages
+            // in the same order as Scattering::update instead of retaining
+            // three more source arrays. Energy is unchanged by scattering.
+            if (f != D && step.z != 0) {
+                for (int j = 0; j <= s; ++j) {
+                    value += step.correction[j] * (-step.z * rows[j * n + i].value[f][m]);
+                }
+                value *= step.damping;
+            }
+        }
+        output[i].value[f][m] = value;
+        if (s == 3) {
+            result.value[f][m] = value;
+        }
+    }
+    if (s == 3) {
+        __syncthreads();
+        if (t == 0 && !unlimited(result)) {
+            atomicExch(failed, 1);
+        }
     }
 }
 
@@ -616,6 +723,7 @@ bool evolve(RadiationGrid grid, void const *input, void *output, int steps,
         params.extent = make_cudaExtent(nx * bytes, ny, nz);
         params.kind = direction;
         check(cudaMemcpy3D(&params), "CUDA radiation grid transfer");
+        recordTransfer(direction, std::size_t(count) * bytes);
     };
     transfer(const_cast<void *>(input), cudaMemcpyHostToDevice);
     if constexpr (order > 1) {
@@ -683,6 +791,70 @@ template bool radiationDerivative<2>(
     hydro::Basis<2> const &, RadiationModes<2> *, int, int, double, double);
 template bool radiationDerivative<3>(
     hydro::Basis<3> const &, RadiationModes<3> *, int, int, double, double);
+
+template <int D>
+bool radiationScattering(hydro::Basis<D> const &basis, RadiationModes<D> *cells, int width,
+    int count, double dx, double dt, double chi, double depth, int steps, double lastDt,
+    ScatteringTable const &table) {
+    static_assert(D == 2 || D == 3);
+    if (!(width > 0 && count > 0 && count % width == 0 &&
+            std::size_t(count / width) == std::size_t(width) * (D == 2 ? 1 : width) &&
+            steps > 0 && dt > 0 && std::isfinite(dt) && lastDt > 0 && lastDt <= dt &&
+            dx > 0 && std::isfinite(dx) && chi >= 0 && std::isfinite(chi) &&
+            depth >= 0 && std::isfinite(depth))) {
+        return false;
+    }
+    Buffer<hydro::Basis<D>> deviceBasis;
+    Buffer<RadiationModes<D>> rows(5 * std::size_t(count));
+    Buffer<int> failed(1);
+    deviceBasis.upload(&basis, 1);
+    rows.upload(cells, count);
+    check(cudaMemset(failed.data(), 0, sizeof(int)), "CUDA M1 scattering reset");
+    double const invTau = 1 / fmax(1., depth);
+    for (int k = 0; k < steps; ++k) {
+        double const h = k + 1 == steps ? lastDt : dt;
+        double const speedLimit = (1 - 0x1p-20) * (dx / h) / (5 * D);
+        double const scale = 2 * h / dx;
+        double const z = chi * h;
+        if (!(speedLimit > 0 && scale > 0 && std::isfinite(scale) && std::isfinite(z))) {
+            return false;
+        }
+        for (int s = 0; s < 4; ++s) {
+            ScatteringStage stage{};
+            stage.index = s;
+            stage.scale = scale;
+            stage.z = z;
+            stage.invTau2 = invTau * invTau;
+            stage.speedLimit = s == 0 ? speedLimit : 0.;
+            for (int j = 0; j <= s; ++j) {
+                stage.weight[j] = table.weight[s][j];
+            }
+            if (s != 3) {
+                stage.damping = 1 / (1 + z * table.diagonal[s]);
+                for (int j = 0; j <= s; ++j) {
+                    stage.correction[j] = table.correction[s][j];
+                    stage.finalWeight[j] = table.weight[3][j];
+                }
+            }
+            scatterM1<D><<<count, D == 3 ? 64 : 32>>>(
+                deviceBasis.data(), rows.data(), width, stage, failed.data());
+            check(cudaGetLastError(), "CUDA M1 scattering stage");
+        }
+    }
+    int retry;
+    failed.download(&retry, 1);
+    if (retry) {
+        return false;
+    }
+    rows.download(cells, count);
+    completedSteps += 4 * std::size_t(steps);
+    return true;
+}
+
+template bool radiationScattering<2>(hydro::Basis<2> const &, RadiationModes<2> *, int, int,
+    double, double, double, double, int, double, ScatteringTable const &);
+template bool radiationScattering<3>(hydro::Basis<3> const &, RadiationModes<3> *, int, int,
+    double, double, double, double, int, double, ScatteringTable const &);
 
 std::size_t radiationSteps() noexcept {
     return completedSteps;

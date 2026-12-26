@@ -16,6 +16,7 @@
 #include "amr_frame.hpp"
 #include "amr_parallel.hpp"
 #include "cosmology.hpp"
+#include "cuda_hydro_cache.hpp"
 #include "hyper_subgrid.hpp"
 #include "problems.hpp"
 #include "runge_kutta.hpp"
@@ -204,6 +205,7 @@ private:
     std::vector<Fields> rollback_;
     std::vector<FaceFlux> corrections_;
     std::vector<Moments> moments_;
+    astro_cuda::hydro::Cache<D, isSrhd> cudaBatch_;
     size_t lastCellUpdates_ = 0;
     int lastFineSteps_ = 0;
 };

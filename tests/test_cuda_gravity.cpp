@@ -37,7 +37,20 @@ void compareGravity(int n, int order, Boundary boundary, int fixed) {
         rho.front() = .25;
     for (int run = 0; run < 2; ++run) {
         auto const expected = reference.solve(rho);
+        auto const before = astro_cuda::transfers();
         auto const result = device.solve(rho);
+        auto const after = astro_cuda::transfers();
+        // One source per solve, one exterior shell for isolated boundaries.
+        // A James screen adds an interior face download but no volume copy.
+        std::size_t const p = boundary == Boundary::periodic ? n : n + order;
+        std::size_t const screen = boundary == Boundary::james ? 3 * order * n * n : 0;
+        std::size_t const checks = fixed ? 1 + (boundary == Boundary::james)
+                                         : result.final.cycles + result.screening.cycles;
+        EXPECT_EQ(after.uploads - before.uploads, boundary == Boundary::periodic ? 1u : 2u);
+        EXPECT_EQ(after.downloads - before.downloads, 1 + (screen != 0) + checks);
+        EXPECT_EQ(after.bytesToDevice - before.bytesToDevice, sizeof(double) * p * p * p);
+        EXPECT_EQ(after.bytesToHost - before.bytesToHost,
+            sizeof(double) * (p * p * p + screen + checks));
         EXPECT_EQ(result.outsideExpansion, expected.outsideExpansion);
         EXPECT_EQ(result.final.cycles, expected.final.cycles);
         EXPECT_EQ(result.screening.cycles, expected.screening.cycles);
@@ -60,6 +73,21 @@ void compareGravity(int n, int order, Boundary boundary, int fixed) {
                 }
         EXPECT_LT(maxError, 2.e-12);
         EXPECT_LT(maxForceError, 2.e-11);
+        if (run == 0) {
+            // A vanishing source between two nonzero solves must discard
+            // the previous result, including periodic corners, on the host.
+            auto input = device.scalarSource();
+            std::fill(input.begin(), input.end(), boundary == Boundary::periodic ? 1. : 0.);
+            auto const empty = device.solve(input);
+            EXPECT_EQ(empty.final.cycles, 0);
+            EXPECT_EQ(empty.screening.cycles, 0);
+            EXPECT_EQ(astro_cuda::transfers().uploads, after.uploads);
+            EXPECT_EQ(astro_cuda::transfers().downloads, after.downloads);
+            for (int i = -halo; i < n + halo; ++i)
+                for (int j = -halo; j < n + halo; ++j)
+                    for (int k = -halo; k < n + halo; ++k)
+                        ASSERT_EQ(device.potential(i, j, k), 0.);
+        }
         std::reverse(rho.begin(), rho.end());
     }
 }
@@ -68,6 +96,10 @@ TEST(CudaGravity, AdaptiveMultigridMatchesScalarIncludingHalos) {
     if (!astro_cuda::available())
         GTEST_SKIP() << "CUDA device unavailable";
     compareGravity(2, 2, Boundary::periodic, 0);
+    compareGravity(4, 4, Boundary::multipole, 0);
+#ifdef ASTROTIGER_JAMES
+    compareGravity(4, 4, Boundary::james, 0);
+#endif
     for (int order : {2, 4}) {
         compareGravity(32, order, Boundary::periodic, 0);
         compareGravity(16, order, Boundary::multipole, 0);
@@ -102,6 +134,69 @@ TEST(CudaGravity, FailedCycleLimitAndSubsequentReuse) {
     auto const [cycles, relative] = solver.solve(phi.data(), rhs.data(), std::sqrt(2.), 1.e-10, 50, 0);
     EXPECT_GT(cycles, 1);
     EXPECT_LE(relative, 1.e-10);
+}
+
+TEST(CudaGravity, HermitePlanesAndAllGhostCorners) {
+    if (!astro_cuda::available())
+        GTEST_SKIP() << "CUDA device unavailable";
+    constexpr int n = 8, cells = n * n * n;
+    for (auto const boundary : {Boundary::periodic, Boundary::multipole}) {
+        SCOPED_TRACE(::testing::Message() << "boundary=" << int(boundary));
+        gravity::Options const options{.boundary = boundary, .order = 4, .hermiteDegree = 1};
+        ScopedMode const cpu(Mode::cpu);
+        gravity::Solver reference(n, 1., options);
+        ScopedMode const gpu(Mode::gpu);
+        gravity::Solver device(n, 1., options);
+        // Several empty planes have nonzero harmonic forcing only in the
+        // isolated case. Reuse the caller's input as output for both paths.
+        auto const solve = [](gravity::Solver &solver) {
+            auto source = solver.hermiteSources();
+            std::fill(source.begin(), source.end(), 0.);
+            source[(3 * n + 3) * n + 4] = 1.;
+            source[(5 * n + 3) * n + 3] = .25;
+            source[2 * cells + 17] = -.5;
+            source[7 * cells + 23] = 1.5;
+            return solver.solve(source);
+        };
+        auto const expected = solve(reference);
+        auto const result = solve(device);
+        EXPECT_EQ(result.final.cycles, expected.final.cycles);
+        EXPECT_NEAR(result.final.relativeResidual, expected.final.relativeResidual, 2.e-12);
+        for (int i = -1; i < n; i += 2)
+            for (int j = -1; j < n; j += 2)
+                for (int k = -1; k < n; k += 2) {
+                    auto const a = reference.hermiteCell(i, j, k, 1);
+                    auto const b = device.hermiteCell(i, j, k, 1);
+                    for (int x = 0; x < 2; ++x)
+                        for (int y = 0; y < 2; ++y)
+                            for (int z = 0; z < 2; ++z)
+                                for (int q = 0; q < 8; ++q) {
+                                    double const value = a(x, y, z, q);
+                                    ASSERT_NEAR(b(x, y, z, q), value,
+                                        2.e-11 * std::max(1., std::abs(value)));
+                                }
+                }
+    }
+}
+
+TEST(CudaGravity, ScreenedPassRequiresFreshGroundedState) {
+    if (!astro_cuda::available())
+        GTEST_SKIP() << "CUDA device unavailable";
+    using Pass = astro_cuda::Gravity::Pass;
+    constexpr int n = 8;
+    std::vector<double> phi((n + 4) * (n + 4) * (n + 4)), rhs(n * n * n);
+    rhs[13] = 1.;
+    astro_cuda::Gravity solver(n, 4, false);
+    auto const run = [&](Pass pass) {
+        return solver.solvePass(pass, phi.data(), rhs.data(), 1., 1.e-10, 50, 0);
+    };
+    EXPECT_THROW(run(Pass::screened), std::logic_error);
+    run(Pass::grounded);
+    run(Pass::screened);
+    EXPECT_THROW(run(Pass::screened), std::logic_error);
+    run(Pass::grounded);
+    run(Pass::exterior);
+    EXPECT_THROW(run(Pass::screened), std::logic_error);
 }
 
 }    // namespace

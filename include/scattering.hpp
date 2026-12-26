@@ -47,6 +47,14 @@ struct Scattering {
             throw std::invalid_argument("Invalid radiation scattering parameters");
         }
         double const reducedDt = dt / clight_rsla;
+#ifdef ASTROTIGER_CUDA
+        if constexpr (rank == 1 && order == 3 && (dimensions == 2 || dimensions == 3) &&
+            requires { grid.tryCudaScattering(reducedDt, chi, faceDepth); }) {
+            if (grid.tryCudaScattering(reducedDt, chi, faceDepth)) {
+                return;
+            }
+        }
+#endif
         double elapsed = 0;
         while (elapsed < reducedDt) {
             double const stepLimit = std::min(reducedDt - elapsed, grid.beginStep());
