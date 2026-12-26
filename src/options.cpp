@@ -96,6 +96,8 @@ bool processOptions(int argc, char* argv[]) {
             "absorption per code length, scalar or comma-separated by group (default 10)")
         ("radiation.scattering", po::value(&opts.radiation.scattering),
             "scattering per code length, scalar or comma-separated by group (default 30)")
+        ("radiation.redistribution", po::value(&opts.radiation.redistribution),
+            "intergroup scattering, doppler (default) or none")
         ("gravity.multipoleDegree", withDefault(opts.gravity.multipoleDegree),
             "maximum gravity harmonic degree (0-16)");
 
@@ -142,6 +144,12 @@ bool processOptions(int argc, char* argv[]) {
         (values.count("radiation.absorption") && opts.radiation.absorption.empty()) ||
         (values.count("radiation.scattering") && opts.radiation.scattering.empty())) {
         throw std::invalid_argument("Empty radiation group option");
+    }
+    if (opts.radiation.redistribution != "doppler" && opts.radiation.redistribution != "none") {
+        throw std::invalid_argument("--radiation.redistribution must be doppler or none");
+    }
+    if (values.count("radiation.redistribution") && opts.radiation.groupEdges.empty()) {
+        throw std::invalid_argument("--radiation.redistribution requires --radiation.groupEdges");
     }
     if (opts.radiation.grouped()) {
         auto name = opts.run.problem;
