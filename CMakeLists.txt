@@ -214,6 +214,7 @@ target_link_libraries(amr_hydro PUBLIC dg_transforms HPX::hpx grid_io amr_parall
 target_compile_options(amr_hydro PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 target_link_options(amr_hydro INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
+option(ASTROTIGER_HELMHOLTZ "Enable the tabulated Helmholtz EOS for Newtonian hydro" OFF)
 add_executable(hpx_patches benchmark/hpx_patches.cpp)
 target_link_libraries(hpx_patches PRIVATE amr_hydro)
 if(BUILD_TESTING)
@@ -222,10 +223,14 @@ if(BUILD_TESTING)
   set(ASTROTIGER_AMR_LAUNCHER "" CACHE STRING "Optional two-locality HPX/MPI launcher, e.g. mpiexec -n 2")
   if(ASTROTIGER_AMR_LAUNCHER)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(amr_check_options)
+    if(NOT ASTROTIGER_HELMHOLTZ)
+      list(APPEND amr_check_options --skip-helmholtz)
+    endif()
     add_test(NAME AmrDistributed.Checkpoints COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_hpx_patches.py $<TARGET_FILE:astrotiger>
       --compare $<TARGET_FILE:compare_patch_fields> --threads 1 --launcher "${ASTROTIGER_AMR_LAUNCHER}"
-      $<$<NOT:$<TARGET_EXISTS:astro_helmholtz>>:--skip-helmholtz> COMMAND_EXPAND_LISTS)
+      ${amr_check_options})
     set_tests_properties(AmrDistributed.Checkpoints PROPERTIES PROCESSORS 2 TIMEOUT 600)
   endif()
   add_test(NAME AmrParallel.Sod COMMAND hpx_patches --hpx:threads=2 --hpx:use-process-mask
@@ -252,7 +257,6 @@ add_executable(radiation_diffusion benchmark/radiation_diffusion.cpp)
 target_compile_options(radiation_diffusion PRIVATE ${CXX_FLAGS})
 target_link_libraries(radiation_diffusion PRIVATE dg_transforms HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
 
-option(ASTROTIGER_HELMHOLTZ "Enable the tabulated Helmholtz EOS for Newtonian hydro" OFF)
 if(ASTROTIGER_HELMHOLTZ)
   # Prefer an installed package. A local checkout also works entirely offline.
   if(NOT FETCHCONTENT_SOURCE_DIR_HELMHOLTZ)
