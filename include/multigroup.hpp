@@ -10,7 +10,7 @@
 
 namespace radiation {
 
-enum class Compton { none, kompaneets, relativistic };
+enum class Compton { none, kompaneets, relativistic, full };
 
 enum class Redistribution { none, doppler };
 
@@ -33,6 +33,7 @@ class MultigroupExchange {
 
 public:
     using Moments = std::array<double, (rank + 1) * (rank + 1)>;
+    // Full mode uses lab density D, SR momentum S and gas energy minus D c².
     using Gas = std::array<double, 4>;    // mx, my, mz, total gas energy
 
     explicit MultigroupExchange(std::span<FrequencyGroup const> groups,
@@ -50,6 +51,9 @@ public:
     // group. Evaluate the spontaneous cross section at the grid mean T.
     bool relativistic() const {
         return !kernel_.bins.empty();
+    }
+    bool full() const {
+        return !angular_.empty();
     }
     void updateTransport(double temperature);
     double transportExtinction(std::size_t g) const {
@@ -97,6 +101,22 @@ private:
         double index = -std::numeric_limits<double>::infinity();
     } kernel_;
     std::vector<ThermalBand> thermal_;
+    // Full mode integrates pairs of directions. Cache a small slab stencil
+    // only. For wide spectra and general 3D flow stream one pair at a time.
+    struct Directional {
+        struct Table {
+            double rapidity = 0, temperature = 0;
+            std::vector<double> rates;
+        };
+        struct Node {
+            double fraction, emission, loss, x, logWeight, occupation;
+        };
+        std::vector<Node> nodes;
+        std::array<Table, 4> slabs;
+        std::vector<double> pair;
+        std::vector<Moments> gain, rates;
+    };
+    std::vector<Directional> angular_;
     bool doppler_;
     std::vector<Transfer> transfer_;
     std::vector<FrequencyGroup> groups_;

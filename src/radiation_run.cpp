@@ -30,6 +30,7 @@
 #include "radiation_problems.hpp"
 #include "radiation_state.hpp"
 #include "scattering.hpp"
+#include "srhd_state.hpp"
 
 namespace problems {
 namespace {
@@ -63,8 +64,8 @@ namespace {
         return steps;
     }
 
-    void checkEnergy(double energy, double expected) {
-        if (!(std::abs(energy - expected) <= 1e-10 * expected)) {
+    void checkEnergy(double energy, double expected, double scale = 0) {
+        if (!(std::abs(energy - expected) <= 1e-10 * std::max(std::abs(expected), scale))) {
             throw std::runtime_error("Radiation energy budget failed");
         }
     }
@@ -206,7 +207,7 @@ namespace {
         // One radiation subcycle with local gas exchange. No hydro fluxes.
         constexpr int n = kExchange.width;
         constexpr double spacing = 1.0 / n;
-        constexpr double gamma = 5.0 / 3, velocity = 0.01;
+        constexpr double gamma = 5.0 / 3;
         constexpr double radiationFraction = 1.e-4, specificEnergy = .01;
         static constexpr Opacities opacity{10, 40, 30};
         double const ratio = getOptions().radiation.clightRsla;
@@ -214,7 +215,9 @@ namespace {
         // Keep the dimensionless slab and its gas/radiation energy ratio
         // unchanged when choosing a physical temperature. Never change global units.
         auto const& options = getOptions().radiation;
-        bool const relativistic = options.compton == radiation::Compton::relativistic;
+        bool const full = options.compton == radiation::Compton::full;
+        bool const relativistic = full || options.compton == radiation::Compton::relativistic;
+        double const velocity = full ? options.gasBeta : 0.01;
         bool const compton = options.compton != radiation::Compton::none;
         double const reference = options.gasTemperature > 0 ? options.gasTemperature :
             (relativistic ? 1.e9 : compton ? 1.e7 : std::sqrt(std::sqrt(radiationFraction / c.aR)));
@@ -230,7 +233,17 @@ namespace {
         double const background = static_cast<double>(scaled);
         double const rho = background / radiationFraction, heat = specificEnergy * rho;
         double const mu = reference * c.kB / ((gamma - 1) * c.amu * specificEnergy);
-        std::array const initialGas{rho * velocity, 0., 0., heat + 0.5 * rho * sqr(velocity)};
+        std::array initialGas{rho * velocity, 0., 0., heat + 0.5 * rho * sqr(velocity)};
+        if (full) {
+            // Hold D = rho fixed and set the same proper specific internal
+            // energy at any boost. The SRHD conversion uses D = c = 1.
+            double const proper = std::sqrt(1 - sqr(velocity));
+            double const pressure = (gamma - 1) * proper * specificEnergy / sqr(c.c);
+            auto const fluid = SRHDState<double, 3>::fromPrimitive(
+                proper, {velocity, 0, 0}, pressure, gamma);
+            initialGas[0] = rho * c.c * fluid.getMomentum(0);
+            initialGas[3] = rho * sqr(c.c) * fluid.getEnergy();
+        }
         auto const energy = [background](double x) {
             return background * (1 + 0.25 * std::cos(2 * std::numbers::pi * x));
         };
@@ -243,10 +256,14 @@ namespace {
             std::printf("radiation_groups=%zu\n", spectrum.bands.size());
             if (spectrum.bands.size() > 1) {
                 std::printf("radiation.redistribution=%s\n",
-                    options.redistribution.c_str());
+                    full ? "lorentz" : options.redistribution.c_str());
                 if (compton || options.gasTemperature > 0) {
                     std::printf("radiation.compton=%s radiation.gasTemperature=%.15g\n",
-                        relativistic ? "relativistic" : compton ? "true" : "false", reference);
+                        full ? "full" : relativistic ? "relativistic" : compton ? "true" : "false",
+                        reference);
+                    if (full) {
+                        std::printf("radiation.gasBeta=%.15g\n", velocity);
+                    }
                 }
             }
             for (std::size_t g = 0; g < spectrum.bands.size(); ++g) {
@@ -375,8 +392,8 @@ namespace {
         if (run.output) {
             file.close();
         }
-        checkEnergy(total, heat + 0.5 * rho * sqr(velocity) + ratio * background);
-        checkEnergy(momentum, rho * velocity);
+        checkEnergy(total, initialGas[3] + ratio * background);
+        checkEnergy(momentum, initialGas[0], full ? ratio * background / c.c : 0.);
         std::printf("steps=%d radiation.clightRsla=%g energy=%.15g momentum=%.15g\n", steps, ratio,
             total, momentum);
     }
