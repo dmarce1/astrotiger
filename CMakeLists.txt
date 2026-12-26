@@ -72,6 +72,7 @@ set(astrotiger_src
   src/problems.cpp
   src/hydro_run.cpp
   src/amr_gravity.cpp
+  src/amr_launch.cpp
   src/mhd_run.cpp
   src/gravity_run.cpp
   src/radiation_run.cpp
@@ -193,7 +194,7 @@ add_executable(dg_constants_benchmark EXCLUDE_FROM_ALL benchmark/dg_constants.cp
 target_link_libraries(dg_constants_benchmark PRIVATE dg_transforms)
 target_compile_options(dg_constants_benchmark PRIVATE -ffp-contract=off -ffunction-sections -fdata-sections)
 
-add_library(amr_parallel STATIC src/amr_parallel.cpp)
+add_library(amr_parallel STATIC src/amr_parallel.cpp src/amr_collectives.cpp)
 target_link_libraries(amr_parallel PUBLIC dg_transforms HPX::hpx)
 target_compile_options(amr_parallel PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
@@ -212,6 +213,16 @@ target_link_options(amr_hydro INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,und
 add_executable(hpx_patches benchmark/hpx_patches.cpp)
 target_link_libraries(hpx_patches PRIVATE amr_hydro)
 if(BUILD_TESTING)
+  add_executable(compare_patch_fields benchmark/compare_patch_fields.cpp)
+  target_link_libraries(compare_patch_fields PRIVATE HDF5::HDF5)
+  set(ASTROTIGER_AMR_LAUNCHER "" CACHE STRING "Optional two-locality HPX/MPI launcher, e.g. mpiexec -n 2")
+  if(ASTROTIGER_AMR_LAUNCHER)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME AmrDistributed.Checkpoints COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_hpx_patches.py $<TARGET_FILE:astrotiger>
+      --compare $<TARGET_FILE:compare_patch_fields> --threads 1 --launcher "${ASTROTIGER_AMR_LAUNCHER}")
+    set_tests_properties(AmrDistributed.Checkpoints PROPERTIES PROCESSORS 2 TIMEOUT 240)
+  endif()
   add_test(NAME AmrParallel.Sod COMMAND hpx_patches --hpx:threads=2 --hpx:use-process-mask
     --width=32 --levels=2 --cycles=4 --repeats=1)
   add_test(NAME AmrParallel.Sedov COMMAND hpx_patches --hpx:threads=2 --hpx:use-process-mask
@@ -685,9 +696,15 @@ if(BUILD_TESTING)
   problem_test(AmrFront --run.problem=radiation_front --grid.cellsPerAxis=64 --amr.levels=2
     --amr.subcycle=true --run.finalTime=0.02 --amr.regridInterval=1)
   set_tests_properties(Problems.AmrFront PROPERTIES PASS_REGULAR_EXPRESSION "finest_level=2")
+  add_test(NAME Problems.AmrRadiationParallel COMMAND ${CMAKE_COMMAND}
+    -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_radiation_parallel.cmake)
+  set_tests_properties(Problems.AmrRadiationParallel PROPERTIES ENVIRONMENT "APEX_DISABLE=1" PROCESSORS 2)
+  problem_test(AmrMissingLocality --run.problem=sod --amr.levels=1 --amr.distributed=true)
+  problem_test(AmrBatchWithoutDistribution --run.problem=sod --amr.levels=1 --amr.batchCycles=2)
   problem_test(AmrUnsupported --run.problem=marshak --amr.levels=1)
   problem_test(AmrBadWidth --run.problem=sod --amr.levels=1 --grid.cellsPerAxis=33)
-  set_tests_properties(Problems.AmrUnsupported Problems.AmrBadWidth PROPERTIES WILL_FAIL TRUE)
+  set_tests_properties(Problems.AmrUnsupported Problems.AmrBadWidth Problems.AmrMissingLocality
+    Problems.AmrBatchWithoutDistribution PROPERTIES WILL_FAIL TRUE)
   if(ASTROTIGER_BUILD_MMS)
     problem_test(Mms_coupled_rsla --run.problem=mms --run.mode=coupled --grid.order=2
       --grid.cellsPerAxis=8 --radiation.clightRsla=4)
@@ -746,6 +763,7 @@ if(BUILD_TESTING)
   add_executable(astrotiger_tests
     tests/test_amr_gravity.cpp
     tests/test_amr_radiation.cpp
+    tests/test_amr_parallel.cpp
     tests/test_amr_hydro.cpp
     tests/test_amr_io.cpp
     tests/test_amr_rotation.cpp

@@ -62,7 +62,7 @@ by the kick. Gravity is second-order split in time for either integrator.
 The method does not enforce exact conservation of gas plus field energy.
 `total_energy_change` includes the change in $\langle\rho\phi\rangle/2$.
 
-Version 5 checkpoints store the box length and Newton constant and reject
+Version 6 checkpoints store the box length and Newton constant and reject
 a restart into ordinary Euler or a different gravity configuration.
 Gravity is reconstructed from the saved density on restart. Repeat the
 problem name, layout, integrator, gravity and time-stepping options.

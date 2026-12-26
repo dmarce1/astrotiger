@@ -3,12 +3,14 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
 #include "ader.hpp"
 #include "amr_hydro.hpp"
 #include "amr_io.hpp"
+#include "amr_launch.hpp"
 #include "checkpoint.hpp"
 #include "euler_state.hpp"
 #ifdef ASTROTIGER_HELMHOLTZ
@@ -114,12 +116,49 @@ static void evolvePatches(Run const &run, std::string const &base, auto initiali
     if (run.output) {
         amr::output(grid, base, step, time, !run.restart.empty());
     }
-    while (time < run.finalTime) {
+    amr::distributed::Result traffic;
+    auto const advance = [&] {
+        if constexpr (Mesh::hasTracer) {
+            if (options.distributed) {
+                // Ownership can persist until regridding, an output event or
+                // a user-selected gather boundary. Keep whole cycles intact.
+                int count = std::numeric_limits<int>::max() - step;
+                auto const stop = [&](int interval) {
+                    if (interval > 0) {
+                        count = std::min(count, interval - step % interval);
+                    }
+                };
+                stop(options.regridInterval);
+                if (run.output) {
+                    stop(run.outputEvery);
+                    stop(run.checkpointInterval);
+                }
+                if (options.batchCycles) {
+                    count = std::min(count, options.batchCycles);
+                }
+                if (count <= 0) {
+                    throw std::overflow_error("AMR cycle limit reached");
+                }
+                auto const result = amr::distributed::advance(grid, time, run.finalTime, count, stepping);
+                time = result.time;
+                step += result.cycles;
+                fineSteps += result.fineSteps;
+                updates += result.updates;
+                traffic.bytes += result.bytes;
+                traffic.packets += result.packets;
+                traffic.transferBytes += result.transferBytes;
+                traffic.transferPackets += result.transferPackets;
+                return;
+            }
+        }
         step = checkpoint::nextCycle(step);
         double const dt = grid.advance(time, run.finalTime, stepping);
         time = Mesh::Grid::stepEndTime(time, dt, run.finalTime);
         fineSteps += grid.lastFineSteps();
         updates += grid.lastCellUpdates();
+    };
+    while (time < run.finalTime) {
+        advance();
         if (options.regridInterval && step % options.regridInterval == 0) {
             changes += grid.adapt(options.threshold);
         }
@@ -155,6 +194,12 @@ static void evolvePatches(Run const &run, std::string const &base, auto initiali
     int finest = 0;
     for (size_t p = 0; p < grid.size(); ++p) {
         finest = std::max(finest, grid.region(p).level);
+    }
+    if (options.distributed) {
+        std::printf("localities=%zu halo_bytes=%zu halo_buffers=%zu transfer_bytes=%zu "
+                    "transfer_buffers=%zu\n",
+            amr::distributed::sites(), traffic.bytes, traffic.packets,
+            traffic.transferBytes, traffic.transferPackets);
     }
     std::printf("amr dimensions=%d layout=%s patches=%zu cells=%zu finest_level=%d layout_changes=%d "
                 "stepping=%s fine_steps=%zu cell_updates=%zu\n",

@@ -1,4 +1,4 @@
-// Compare all AMR checkpoint datasets, ignoring container layout and attributes.
+// Compare all AMR checkpoint datasets and scalar attributes, ignoring container layout.
 // Build with h5c++ -std=c++17 -O2 compare_patch_fields.cpp -o compare_patch_fields
 #include <algorithm>
 #include <cstddef>
@@ -58,6 +58,27 @@ hsize_t compare(H5::H5File const &a, H5::H5File const &b, std::string const &nam
 }
 
 void report(H5::H5File const &a, H5::H5File const &b) {
+    if (a.getNumAttrs() != b.getNumAttrs()) {
+        throw std::runtime_error("Differing number of attributes");
+    }
+    for (int i = 0; i < a.getNumAttrs(); ++i) {
+        auto const left = a.openAttribute(unsigned(i));
+        auto const name = left.getName();
+        auto const right = b.openAttribute(name);
+        auto const type = left.getDataType();
+        if (left.getSpace().getSimpleExtentType() != H5S_SCALAR ||
+            right.getSpace().getSimpleExtentType() != H5S_SCALAR ||
+            type != right.getDataType() ||
+            (type.getClass() != H5T_INTEGER && type.getClass() != H5T_FLOAT)) {
+            throw std::runtime_error("Unexpected scalar attribute type for " + name);
+        }
+        std::vector<unsigned char> x(type.getSize()), y(x.size());
+        left.read(type, x.data());
+        right.read(type, y.data());
+        if (x != y) {
+            throw std::runtime_error("Attribute mismatch for " + name);
+        }
+    }
     auto const datasets = a.getNumObjs();
     if (datasets < 2 || datasets != b.getNumObjs()) {
         throw std::runtime_error("Missing or differing number of datasets");

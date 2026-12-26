@@ -6,11 +6,12 @@ taskset -c 18-21 python3 benchmark/check_hpx_patches.py ./build/astrotiger > che
 
 Use --launcher 'mpiexec -n 2' for serial vs distributed Euler instead.
 The launcher is split into arguments, without a shell. Use absolute paths for
-any process-binding wrapper. Each invocation runs in its own scratch directory.
+any process-binding wrapper. Use --batch-cycles=1 to gather each cycle. Each invocation runs in its own scratch directory.
 """
 import argparse
 import csv
 import os
+import re
 from pathlib import Path
 import shlex
 import subprocess
@@ -38,6 +39,11 @@ def cases():
                 for cleaning in ("ct", "glm"):
                     yield add(f"mhd{dim}_{cleaning}_{suffix}", problem, n, method, step,
                               f"--hydro.mhdCleaning={cleaning}")
+    for method in ("rk", "ader"):
+        # Multiple cycles in one action, then a gather, retag and redistribute.
+        name, options = add(f"euler2_{method}_regrid", "sod", 32, method, "subcycle", octree)
+        yield name, [o for o in options if not o.startswith(("--run.finalTime=", "--checkpoint.interval="))] + [
+            "--run.finalTime=0.013", "--checkpoint.interval=4", "--amr.regridInterval=3"]
     yield add("mhd2_vortex_ader_subcycle", "orszag_tang", 16, "ader", "subcycle", octree,
               "--amr.blockSize=2", "--amr.threshold=0.17", "--hydro.mhdCleaning=ct")
     for solver, step in (("hll", "sync"), ("hllc", "subcycle")):
@@ -73,9 +79,15 @@ def check(args, options, root):
             launcher = shlex.split(args.launcher)
             threads = args.distributed_threads
             distributed = [f"--hpx:localities={args.localities}", "--hpx:ini=hpx.parcel.mpi.enable=1",
-                           "--amr.distributed=true"]
+                           "--amr.distributed=true", f"--amr.batchCycles={args.batch_cycles}"]
         output = run([*launcher, args.driver, f"--hpx:threads={threads}", "--hpx:use-process-mask",
                       f"--amr.parallel={str(parallel).lower()}", *distributed, *options], destination)
+        if distributed:
+            counters = re.search(r"localities=(\d+) halo_bytes=(\d+) halo_buffers=(\d+) "
+                                 r"transfer_bytes=(\d+) transfer_buffers=(\d+)", output)
+            if (not counters or int(counters[1]) != args.localities
+                    or any(int(x) <= 0 for x in counters.groups()[1:])):
+                raise RuntimeError(f"Missing distributed patch traffic\n{output[-2500:]}")
         files = {f.name: f for f in destination.glob("*.chk.h5")}
         if not files:
             raise RuntimeError(f"No checkpoints written in {destination.name}\n{output[-2500:]}")
@@ -97,6 +109,7 @@ def main():
     parser.add_argument("driver", type=Path, nargs="?")
     parser.add_argument("--compare", type=Path, help="path to compare_patch_fields next to driver by default")
     parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--batch-cycles", type=int, default=0)
     parser.add_argument("--launcher", help="compare distributed Euler against serial Euler")
     parser.add_argument("--localities", type=int, default=2)
     parser.add_argument("--distributed-threads", type=int, default=1)

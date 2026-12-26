@@ -4,11 +4,13 @@
 #include <array>
 #include <cstddef>
 #include <functional>
+#include <optional>
 #include <span>
 #include <type_traits>
 #include <vector>
 
 #include "ader.hpp"
+#include "amr_distribution.hpp"
 #include "amr_exchange.hpp"
 #include "amr_faces.hpp"
 #include "amr_frame.hpp"
@@ -44,6 +46,17 @@ public:
 
     HydroImpl(int width, int levels, LayoutMode mode = LayoutMode::patch, int blockSize = 4,
         Options::Grid::Omega omega = {});
+    // An owner stores complete patches and compact remote boundary strips.
+    HydroImpl(int width, int levels, Layout const &layout, std::vector<size_t> owners);
+    bool owns(size_t p) const {
+        return !partition_ || partition_->owns(p);
+    }
+    size_t payloadBytes() const {
+        return partition_ ? partition_->bytes : 0;
+    }
+    size_t packets() const {
+        return partition_ ? partition_->packets : 0;
+    }
     Options::Grid::Omega const& omega() const {
         return omega_;
     }
@@ -135,6 +148,19 @@ private:
     LayoutMode mode_;
     int blockSize_;
     Options::Grid::Omega omega_;
+    std::optional<distributed::Partition<D>> partition_;
+    enum class Trace { state, predictor, rkStart, rkFirst, rkSecond };
+    void exchangeTraces(int start, Trace what);
+    template <typename F>
+    void checkedPhase(F const &work);
+    template <typename F>
+    void onOwners(F const &work) {
+        forPatches(size(), [&](size_t p) {
+            if (owns(p)) {
+                work(p);
+            }
+        });
+    }
     FaceSchedule faces_;
     std::vector<std::array<double, D>> speeds_;
     Layout layout_;

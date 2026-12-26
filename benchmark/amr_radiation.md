@@ -81,3 +81,17 @@ transport remain separate drivers.
 [Unit tests](../tests/test_amr_radiation.cpp) cover the slab, mixed-level
 beam transport, coarsening, reduced light speed, cell update counts and
 the match to uniform M2/M3 transport and scattering for each moment.
+
+The [parallel regression](../tests/check_amr_radiation_parallel.cmake)
+runs the 1D front, all three 3D streaming fronts and the scattering M1
+pulse twice with two HPX threads. Only `--amr.parallel` changes between
+runs. The fronts use subcycling and the pulse uses synchronized steps.
+Each run checks for multiple patches and refinement, with regridding
+enabled every cycle. The test compares work counts and the complete
+17-digit CSV output byte for byte via SHA-256. This covers leaf geometry,
+energy and flux. Higher moments are internal to the solver and are
+covered separately by the unit tests.
+
+```sh
+ctest --test-dir build -R '^Problems[.]AmrRadiationParallel$' --output-on-failure
+```

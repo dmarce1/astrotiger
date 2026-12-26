@@ -222,7 +222,7 @@ namespace detail {
             // Fixed Euler meshes use version 2. Version 3 stores the angular
             // velocity alongside the original modes in the mesh basis. Version 4
             // stores ideal MHD on a fixed grid, with optional CT potentials.
-            // Version 5 adds the physical units for periodic Euler-Poisson.
+            // Version 6 adds the physical units for periodic Euler-Poisson.
             auto const& omega = mesh.omega();
             if (gravity && (D != 3 || mhd || omega.rotating() ||
                     requires { requires State::kSRHD; } ||
@@ -232,8 +232,8 @@ namespace detail {
                 throw std::invalid_argument("Invalid AMR gravity configuration");
             }
             int const version = attribute("astrotiger_amr_version",
-                gravity ? 5 : (mhd ? 4 : (omega.rotating() ? 3 : 2)));
-            if ((version == 5) != gravity.has_value()) {
+                gravity ? 6 : (mhd ? 4 : (omega.rotating() ? 3 : 2)));
+            if ((version == 6) != gravity.has_value()) {
                 throw std::runtime_error("Incompatible AMR self-gravity in " + path);
             }
             if (gravity) {
@@ -243,7 +243,7 @@ namespace detail {
             if ((version == 4) != mhd) {
                 throw std::runtime_error("Incompatible AMR fluid model in " + path);
             }
-            if (version >= 2 && version <= 5) {
+            if (version >= 2 && version <= 6) {
                 require("dimensions", D);
                 require("layout_mode", int(mesh.layoutMode()));
                 require("block_size", mesh.blockSize());

@@ -66,7 +66,9 @@ bool processOptions(int argc, char* argv[]) {
             "synchronized steps between regrids (zero keeps the initial mesh)")
         ("amr.subcycle", withDefault(opts.amr.subcycle), "take two fine steps per coarse step")
         ("amr.parallel", withDefault(opts.amr.parallel), "schedule independent patches on HPX workers")
-        ("amr.distributed", withDefault(opts.amr.distributed), "distribute hydro patches over HPX localities");
+        ("amr.distributed", withDefault(opts.amr.distributed), "distribute hydro patches over HPX localities")
+        ("amr.batchCycles", withDefault(opts.amr.batchCycles),
+            "cap cycles between distributed gathers (0 uses the next synchronization event)");
 
     po::options_description physics("Physics");
     physics.add_options()    //
@@ -156,7 +158,8 @@ bool processOptions(int argc, char* argv[]) {
     auto const &hydro = opts.hydro;
     if (hydro.eos == "helmholtz") {
         if (!values.count("hydro.densityUnit") &&
-            (opts.run.problem == "sedov" || opts.run.problem == "blast")) {
+            (opts.run.problem == "sedov" || opts.run.problem == "blast" ||
+                opts.run.problem == "sedov_3d" || opts.run.problem == "sedov-3d")) {
             // The standard cold blast pressure lies below the dense electron pressure.
             opts.hydro.densityUnit = 1e-4;
         }
@@ -229,6 +232,9 @@ bool processOptions(int argc, char* argv[]) {
         !(opts.amr.threshold > 0 && std::isfinite(opts.amr.threshold))) {
         throw std::invalid_argument("Expected nonnegative AMR levels and interval, positive threshold");
     }
+    if (opts.amr.batchCycles < 0 || (opts.amr.batchCycles && !opts.amr.distributed)) {
+        throw std::invalid_argument("amr.batchCycles requires distributed mode and a nonnegative limit");
+    }
     if (opts.amr.subcycle && !opts.amr.levels) {
         throw std::invalid_argument("--amr.subcycle requires --amr.levels > 0");
     }
@@ -279,7 +285,9 @@ void setOptions(Options const& opts) {
         for (int i = 1; i < cnt; i++) {
             futs.push_back(hpx::async<setOptions_action>(localities[i], opts));
         }
-        hpx::wait_all(futs.begin(), futs.end());
+        for (auto &future : futs) {
+            future.get();
+        }
     }
     globalOptions = opts;
 }

@@ -3,6 +3,7 @@
 #include <bit>
 #include <cmath>
 #include <cstddef>
+#include <exception>
 #include <limits>
 #include <numeric>
 #include <span>
@@ -21,6 +22,96 @@
 #include "srhd_state.hpp"
 
 namespace amr {
+
+template <typename I, int D, template <typename, int> class Model>
+HydroImpl<I, D, Model>::HydroImpl(int width, int levels, Layout const &layout,
+    std::vector<size_t> owners)
+  : width_(width), levels_(levels), mode_(LayoutMode::patch), blockSize_(4) {
+    if (owners.size() != layout.size() || width < 2 || levels < 0 || levels > 14 ||
+        width > (32768 >> levels) ||
+        std::ranges::any_of(owners, [](size_t i) { return i >= distributed::sites(); })) {
+        throw std::invalid_argument("Invalid distributed AMR decomposition");
+    }
+    auto plan = planFor(layout);
+    partition_.emplace(layout, plan, std::move(owners));
+    install(layout, std::move(plan));
+}
+
+// No locality may continue to the next exchange if a peer needs to retry.
+// Keep the serial path free of collectives and propagate the original error.
+template <typename I, int D, template <typename, int> class Model>
+template <typename F>
+void HydroImpl<I, D, Model>::checkedPhase(F const &work) {
+    if (!partition_) {
+        work();
+        return;
+    }
+    std::exception_ptr error;
+    double failure = 0;
+    try {
+        work();
+    } catch (typename Grid::InvalidMean const &) {
+        failure = 1;
+    } catch (...) {
+        failure = 2;
+        error = std::current_exception();
+    }
+    failure = distributed::maximum({0, 0, 0, failure})[3];
+    if (failure == 2) {
+        if (error) {
+            std::rethrow_exception(error);
+        }
+        throw std::runtime_error("Another AMR locality failed");
+    }
+    if (failure == 1) {
+        throw typename Grid::InvalidMean();
+    }
+}
+
+template <typename I, int D, template <typename, int> class Model>
+void HydroImpl<I, D, Model>::exchangeTraces(int start, Trace what) {
+    if (!partition_) {
+        return;
+    }
+    constexpr size_t modes = Grid::kFieldCount * Grid::kModeVolume;
+    size_t count = modes;
+    if constexpr (kAder) {
+        if (what == Trace::predictor) {
+            count = Grid::kFieldCount * grids_.front().spaceTime_[0].size();
+        }
+    }
+    bool const increment = what == Trace::rkFirst || what == Trace::rkSecond;
+    auto const visit = [&](Cell c, bool mixed, auto const &transfer) {
+        auto &grid = grids_[c.patch];
+        auto const send = [&](auto &values) {
+            for (auto &field : values) {
+                for (auto &mode : field) {
+                    transfer(mode[c.index]);
+                }
+            }
+        };
+        if constexpr (kAder) {
+            if (what == Trace::predictor) {
+                send(grid.spaceTime_);
+                return;
+            }
+        }
+        send(grid.np1State_);
+        if constexpr (!kAder) {
+            // The two coarse increments stay resident through the child steps.
+            if (mixed && what == Trace::rkStart && !owns(c.patch)) {
+                for (int f = 0; f < Grid::kFieldCount; ++f) {
+                    for (int m = 0; m < Grid::kModeVolume; ++m) {
+                        grid.nState_[f][m][c.index] = grid.np1State_[f][m][c.index];
+                    }
+                }
+            } else if (mixed && increment) {
+                send(grid.stageStates_[what == Trace::rkFirst ? 0 : 1]);
+            }
+        }
+    };
+    partition_->halos(start, layout_, count, increment ? modes : 0, visit);
+}
 
 template <typename I, int D, template <typename, int> class Model>
 HydroImpl<I, D, Model>::HydroImpl(int width, int levels, LayoutMode mode, int blockSize,
@@ -104,6 +195,13 @@ void HydroImpl<I, D, Model>::install(Layout const& layout, Exchange&& plan, std:
     grids_.reserve(layout.size());
     for (size_t p = 0; p < layout.size(); ++p) {
         auto const& [level, box] = layout[p];
+        if (!owns(p)) {
+            Point extent;
+            extent.fill(1);
+            extent.back() = std::max(1, partition_->ghostCount(p));
+            grids_.emplace_back(Region<D>(extent), 1.0 / (width_ << level));
+            continue;
+        }
         grids_.emplace_back(box, 1.0 / (width_ << level), fields.empty() ? nullptr : &fields[p]);
         if constexpr (D == 3 && hasTracer) {
             grids_.back().motion_.omega = omega_;
@@ -139,7 +237,7 @@ std::array<double, D + 2> HydroImpl<I, D, Model>::totals() const {
 
 template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::initialize(Initial const& initial) {
-    forPatches(size(), [&](size_t p) {
+    onOwners([&](size_t p) {
         auto const& box = region(p).box;
         Point origin;
         for (int d = 0; d < D; ++d) {
@@ -149,7 +247,7 @@ void HydroImpl<I, D, Model>::initialize(Initial const& initial) {
     });
     limit(0, {0, -1});
     if constexpr (!hasTracer) {
-        forPatches(size(), [&](size_t p) { grids_[p].enforceRealizability(); });
+        onOwners([&](size_t p) { grids_[p].enforceRealizability(); });
     }
 }
 
@@ -394,13 +492,13 @@ auto& HydroImpl<I, D, Model>::limiterStorage(int p, int stage) {
 
 template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::limit(int scratch, Stage stage, bool check) {
-    forPatches(size(), [&](size_t p) {
+    onOwners([&](size_t p) {
         if (region(p).level >= stage.firstLevel) {
             grids_[p].limiterSums(
                 limiterStorage(p, scratch), [&] { return padded(p, stage); }, check);
         }
     });
-    forPatches(size(), [&](size_t p) {
+    onOwners([&](size_t p) {
         if (region(p).level >= stage.firstLevel) {
             grids_[p].applySums(limiterStorage(p, scratch));
         }
@@ -537,6 +635,9 @@ template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::lift(
     Interface const& face, int sign, FaceFlux const& flux, double dt, int stage) {
     Cell const cell = sign > 0 ? face.left : face.right;
+    if (!owns(cell.patch)) {
+        return;
+    }
     bool const coarse =
         region(cell.patch).level < region(sign > 0 ? face.right.patch : face.left.patch).level;
     auto& grid = grids_[cell.patch];
@@ -617,29 +718,34 @@ void HydroImpl<I, D, Model>::attempt(double dt, int coarsest, int finest) {
         int const start = firstLevel(tick);
         int const finish = firstLevel(tick + 1);
         if constexpr (kAder) {
-            forPatches(size(), [&](size_t p) {
-                int const level = region(p).level;
-                if (level >= start) {
-                    grids_[p].aderPredict(stepSize(level));
-                }
+            checkedPhase([&] {
+                onOwners([&](size_t p) {
+                    int const level = region(p).level;
+                    if (level >= start) {
+                        grids_[p].aderPredict(stepSize(level));
+                    }
+                });
             });
+            exchangeTraces(start, Trace::predictor);
             // Each fine step contributes directly to the pending coarse
             // corrector. Neither a coarse Riemann solve nor reflux is needed.
-            faces_.forFaces(layout_, exchange_.interfaces, [&](Interface const &face, size_t) {
-                int const left = region(face.left.patch).level;
-                int const right = region(face.right.patch).level;
-                int const level = std::max(left, right);
-                if (level >= start) {
-                    int const half =
-                        local && left != right ? int(std::min(left, right) < start) : -1;
-                    auto const flux = aderFlux(face, half);
-                    lift(face, 1, flux, stepSize(level), 0);
-                    lift(face, -1, flux, stepSize(level), 0);
-                }
+            checkedPhase([&] {
+                faces_.forFaces(layout_, exchange_.interfaces, [&](Interface const &face, size_t) {
+                    int const left = region(face.left.patch).level;
+                    int const right = region(face.right.patch).level;
+                    int const level = std::max(left, right);
+                    if (level >= start) {
+                        int const half =
+                            local && left != right ? int(std::min(left, right) < start) : -1;
+                        auto const flux = aderFlux(face, half);
+                        lift(face, 1, flux, stepSize(level), 0);
+                        lift(face, -1, flux, stepSize(level), 0);
+                    }
+                });
             });
         } else {
             if (local) {
-                forPatches(size(), [&](size_t p) {
+                onOwners([&](size_t p) {
                     int const level = region(p).level;
                     if (level >= start && level > coarsest) {
                         grids_[p].nState_.swap(grids_[p].np1State_);
@@ -648,33 +754,40 @@ void HydroImpl<I, D, Model>::attempt(double dt, int coarsest, int finest) {
             }
             for (int s = 0; s < RK::stageCount(); ++s) {
                 Stage const stage{s, start};
-                forPatches(size(), [&](size_t p) {
+                onOwners([&](size_t p) {
                     if (region(p).level >= start) {
                         grids_[p].prepareStage(s);
                     }
                 });
-                limit(s, stage, s != 0);
-                forPatches(size(), [&](size_t p) {
-                    int const level = region(p).level;
-                    if (level >= start) {
-                        grids_[p].stageDerivative(stepSize(level), s);
-                    }
-                });
-                faces_.forFaces(layout_, exchange_.interfaces, [&](Interface const &face, size_t mixed) {
-                    int const level =
-                        std::max(region(face.left.patch).level, region(face.right.patch).level);
-                    if (local && face.half >= 0) {
+                exchangeTraces(start, !local ? Trace::state : s == 0 ? Trace::rkStart :
+                        s == 1 ? Trace::rkFirst : Trace::rkSecond);
+                checkedPhase([&] { limit(s, stage, s != 0); });
+                // Stage zero still needs a second exchange when limiting changes
+                // the state; the snapshot remains the unlimited prediction base.
+                exchangeTraces(start, Trace::state);
+                checkedPhase([&] {
+                    onOwners([&](size_t p) {
+                        int const level = region(p).level;
                         if (level >= start) {
-                            subcycleFlux(face, corrections_[mixed], stepSize(level), stage);
+                            grids_[p].stageDerivative(stepSize(level), s);
                         }
-                    } else if (level >= start) {
-                        auto const flux = solve(face, {}, {});
-                        lift(face, 1, flux, stepSize(level), s);
-                        lift(face, -1, flux, stepSize(level), s);
-                    }
+                    });
+                    faces_.forFaces(layout_, exchange_.interfaces, [&](Interface const &face, size_t mixed) {
+                        int const level =
+                            std::max(region(face.left.patch).level, region(face.right.patch).level);
+                        if (local && face.half >= 0) {
+                            if (level >= start) {
+                                subcycleFlux(face, corrections_[mixed], stepSize(level), stage);
+                            }
+                        } else if (level >= start) {
+                            auto const flux = solve(face, {}, {});
+                            lift(face, 1, flux, stepSize(level), s);
+                            lift(face, -1, flux, stepSize(level), s);
+                        }
+                    });
                 });
             }
-            forPatches(size(), [&](size_t p) {
+            onOwners([&](size_t p) {
                 if (region(p).level >= finish) {
                     grids_[p].combineStages(RK::stageCount(), RK::b);
                 }
@@ -682,15 +795,18 @@ void HydroImpl<I, D, Model>::attempt(double dt, int coarsest, int finest) {
         }
         // A still-open parent is halfway through its step at this endpoint.
         Stage const endpoint{0, finish};
-        limit(RK::stageCount() - 1, endpoint);
-        forPatches(size(), [&](size_t p) {
-            if (region(p).level >= finish) {
-                if constexpr (!hasTracer) {
-                    grids_[p].enforceRealizability();
-                } else {
-                    synchronizeTau(p, endpoint);
+        exchangeTraces(finish, Trace::state);
+        checkedPhase([&] {
+            limit(RK::stageCount() - 1, endpoint);
+            onOwners([&](size_t p) {
+                if (region(p).level >= finish) {
+                    if constexpr (!hasTracer) {
+                        grids_[p].enforceRealizability();
+                    } else {
+                        synchronizeTau(p, endpoint);
+                    }
                 }
-            }
+            });
         });
     }
 }
@@ -710,10 +826,12 @@ double HydroImpl<I, D, Model>::advance(
     lastFineSteps_ = 1 << (finest - coarsest);
     lastCellUpdates_ = 0;
     std::array<double, D> rates{};
-    forPatches(size(), [&](size_t p) {
-        auto &grid = grids_[p];
-        grid.checkMeans();
-        speeds_[p] = grid.snapshotSpeeds();
+    checkedPhase([&] {
+        onOwners([&](size_t p) {
+            auto &grid = grids_[p];
+            grid.checkMeans();
+            speeds_[p] = grid.snapshotSpeeds();
+        });
     });
     for (size_t p = 0; p < size(); ++p) {
         auto const &grid = grids_[p];
@@ -723,6 +841,12 @@ double HydroImpl<I, D, Model>::advance(
         for (int d = 0; d < D; ++d) {
             rates[d] = std::max(rates[d], speeds[d] / (grid.cellWidth_ * count));
         }
+    }
+    if (partition_) {
+        std::array<double, 4> localRates{};
+        std::copy(rates.begin(), rates.end(), localRates.begin());
+        auto const all = distributed::maximum(localRates);
+        std::copy_n(all.begin(), D, rates.begin());
     }
     double rate = (2 * order - 1) * std::accumulate(rates.begin(), rates.end(), 0.0);
     if constexpr (D == 3) {
@@ -747,7 +871,7 @@ double HydroImpl<I, D, Model>::advance(
         // Substeps and split kicks both replace RK's initial state. Keep a
         // pristine copy so a retry can apply the new half-step exactly once.
         for (size_t p = 0; p < size(); ++p) {
-            if (region(p).level > coarsest || kick.apply) {
+            if (owns(p) && (region(p).level > coarsest || kick.apply)) {
                 if (rollback_[p][0][0].size() == 0) {
                     rollback_[p] = Grid::createSubgrid(region(p).box.volume());
                 }
@@ -758,7 +882,7 @@ double HydroImpl<I, D, Model>::advance(
     while (time + dt > time) {
         try {
             if (kick.apply) {
-                forPatches(size(), [&](size_t p) {
+                onOwners([&](size_t p) {
                     kick.apply(p, state(p), 0.5 * dt);
                     // Fine RK patches swap at the start of each substep.
                     if (!kAder && region(p).level <= coarsest) {
@@ -770,7 +894,7 @@ double HydroImpl<I, D, Model>::advance(
             return dt;
         } catch (typename Grid::InvalidMean const&) {
             // Retry the complete hierarchy from the last synchronization.
-            for (size_t p = 0; p < size(); ++p) {
+            onOwners([&](size_t p) {
                 if constexpr (kAder) {
                     state(p) = grids_[p].nState_;
                 } else if (region(p).level > coarsest || kick.apply) {
@@ -778,7 +902,7 @@ double HydroImpl<I, D, Model>::advance(
                 } else {
                     grids_[p].prepareStage(0);
                 }
-            }
+            });
             dt *= 0.5;
         }
     }

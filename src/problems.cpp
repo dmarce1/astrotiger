@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 
+#include "amr_collectives.hpp"
 #include "amr_gravity.hpp"
 #ifdef ASTROTIGER_BUILD_MMS
 #include "mms_study.hpp"
@@ -206,6 +207,12 @@ void run(Options const& options) {
         name.starts_with("streaming_wave") || name.starts_with("gaussian_diffusion");
     bool const planar = name == "sod" || name == "sedov" || name == "blast" ||
         name == "kelvin_helmholtz" || name == "gresho";
+    if (options.amr.distributed && (!adaptive || (!planar && !volume) || gravity ||
+            options.run.mode == "srhd" || options.hydro.eos != "ideal" ||
+            options.grid.omega.rotating() || amr::distributed::sites() < 2)) {
+        throw std::invalid_argument(
+            "Distributed AMR requires stationary ideal gas patches and at least two HPX localities");
+    }
     if (gravity) {
         if ((!volume && !(adaptive && gravityProblem)) || options.hydro.eos != "ideal" ||
             options.grid.omega.rotating() || !options.run.mode.empty()) {

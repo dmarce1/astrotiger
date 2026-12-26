@@ -76,7 +76,9 @@ namespace {
 
 template <int D, int N>
 MHD<D, N>::MHD(int width, int levels, LayoutMode mode, int blockSize)
-  : width_(width)
+  : first_(0)
+  , last_(0)
+  , width_(width)
   , levels_(levels)
   , mode_(mode)
   , blockSize_(blockSize)
@@ -103,9 +105,12 @@ size_t MHD<D, N>::coarseFineFaces() const {
 template <int D, int N>
 void MHD<D, N>::configure(Layout const &layout) {
     local_ = {};
+    lastFineSteps_ = 0;
+    lastCellUpdates_ = 0;
     prediction_.clear();
     predictorA_.clear();
     saved_.clear();
+    savedA_.clear();
     rhs_.clear();
     emf_.clear();
     auto index = validateLayout(layout, width_, levels_);
