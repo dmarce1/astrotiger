@@ -33,7 +33,7 @@ int main() {
             for (int m = 1; m < 6; ++m) {
                 grid[2][m][k] = 0;
             }
-            grid[2][4][k] = std::array{0., 4 * eps, 40 * eps, 0.04, 2.0}[j];
+            grid[2][4][k] = std::array{0., 4 * eps, 40 * eps, 4 * density_test::transition, 2.0}[j];
         }
     }
     auto const before = grid;

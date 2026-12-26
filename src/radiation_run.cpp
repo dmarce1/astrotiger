@@ -207,6 +207,7 @@ namespace {
         constexpr int n = kExchange.width;
         constexpr double spacing = 1.0 / n;
         constexpr double gamma = 5.0 / 3, velocity = 0.01;
+        constexpr double radiationFraction = 1.e-4, specificEnergy = .01;
         static constexpr Opacities opacity{10, 40, 30};
         double const ratio = getOptions().radiation.clightRsla;
         auto const c = getCodeConstants();
@@ -214,14 +215,19 @@ namespace {
         // unchanged when choosing a physical temperature. Never change global units.
         auto const& options = getOptions().radiation;
         double const reference = options.gasTemperature > 0 ? options.gasTemperature :
-            (options.compton ? 1.e7 : std::sqrt(std::sqrt(1.e-4 / c.aR)));
-        double const background = options.compton || options.gasTemperature > 0 ?
-            c.aR * sqr(sqr(reference)) : 1.e-4;
-        double const rho = background / 1.e-4, heat = 0.01 * rho;
-        if (!(std::isnormal(background) && std::isnormal(rho))) {
+            (options.compton ? 1.e7 : std::sqrt(std::sqrt(radiationFraction / c.aR)));
+        // Range-check before narrowing. With floating-point traps enabled,
+        // T^4 alone can overflow even for a representable aR T^4.
+        long double const t = reference;
+        long double const scaled = options.compton || options.gasTemperature > 0 ?
+            c.aR * t * t * t * t : radiationFraction;
+        if (!(scaled >= std::numeric_limits<double>::min() &&
+                scaled < radiationFraction * std::numeric_limits<double>::max())) {
             throw std::invalid_argument("Initial radiation temperature outside code-unit range");
         }
-        double const mu = reference * c.kB * rho / ((gamma - 1) * c.amu * heat);
+        double const background = static_cast<double>(scaled);
+        double const rho = background / radiationFraction, heat = specificEnergy * rho;
+        double const mu = reference * c.kB / ((gamma - 1) * c.amu * specificEnergy);
         std::array const initialGas{rho * velocity, 0., 0., heat + 0.5 * rho * sqr(velocity)};
         auto const energy = [background](double x) {
             return background * (1 + 0.25 * std::cos(2 * std::numbers::pi * x));
@@ -249,13 +255,17 @@ namespace {
                 }
             }
         }
-        auto file = profile(run, fields);
+        std::ofstream file;
         double total = 0, momentum = 0;
         auto const record = [&](int i, double e, double f, double p, double eg, double mx,
                                 double q = 0) {
             momentum += spacing * (mx + ratio * f / c.c);
             total += spacing * (eg + ratio * e);
             if (run.output) {
+                // Preserve an earlier profile if setup or evolution fails.
+                if (i == 0) {
+                    file = profile(run, fields);
+                }
                 file << (i + 0.5) * spacing << ',' << e << ',' << f << ',' << p << ',';
                 if constexpr (rank == 3) {
                     file << q << ',';

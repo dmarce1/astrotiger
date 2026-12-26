@@ -1258,6 +1258,9 @@ order. Root attributes record the format version, field count, cell width,
 order, degree convention, quadrature rule, cycle and time. Restart requires
 matching metadata, field names, data types and dataset dimensions. The reader
 rejects nonfinite coefficients in any mode before replacing the current state.
+Uniform Euler checkpoints now use version 2 and require the same adiabatic
+index and both dual-energy switches. Version 1 files with `tau` remain readable,
+but they lack the metadata needed to check those settings.
 Euler checkpoints from before the addition of `tau` lack this field and cannot
 be restarted with the dual-energy solver. Checkpoints made with Gauss–Legendre
 transport also fail the quadrature check. The next step recomputes the CFL
@@ -1854,8 +1857,10 @@ require only element alignment.
 * Gray and multigroup material exchange pack the fields within each band
   for unit conversions, convergence checks and rate updates. M2 normalization
   and stiff rates use ordinary loops so the compiler can choose the division
-  width. Masked M2 updates still use explicit SIMD. Energy and momentum
-  sums keep their original frequency order.
+  width. Masked M2 updates use two four-field blocks and a scalar tail.
+  This keeps GCC from hoisting a 512-bit broadcast into the rate loop on
+  MrCharlie when the mode is chosen at runtime. Energy and momentum sums
+  keep their original frequency order.
 * Gray M2 and M3 closures pack azimuths or polar nodes. The pack width
   divides the quadrature row length, including for custom angular orders.
   Multidimensional M3 also checks the sufficient positivity bound for

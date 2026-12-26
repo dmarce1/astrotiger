@@ -1,8 +1,84 @@
 # Density limiting in the 2D Helmholtz Sedov test
 
-## Smooth eight-neighbor limiting
+## Varying the smooth transition
 
-Both new runs reached $t=0.1$ without retries. Keeping the eight-neighbor
+The sweep changes only the transition scale $\epsilon$ in the
+[momentum and energy factor](#smooth-coupling-to-momentum-and-energy).
+At a fixed relative density excursion $\delta=A/m$, the fraction of the
+density damping applied to both momenta and total energy is
+$\delta^2/(\epsilon^2+\delta^2)$. A larger value of $\epsilon$ therefore
+weakens the coupling, leaving the eight-neighbor density bound unchanged.
+
+We ran HLL and HLLC from the same initial fields at five values spaced
+uniformly in log space from 0.001 to 0.1. All ten used one Release build on
+MrCharlie (Xeon Gold 5118, GCC 13.3, HPX, one worker per run)
+and reached $t=0.1$ without retries. Both 0.01 reruns reproduced the prior
+Sagan fields and step, CFL, symmetry and limiter check logs exactly.
+Nine MrCharlie runs paused for other timing work and resumed from memory.
+The step logs cover the full interval and each case has two initial
+limiter visits and four visits per accepted step. These runs compare
+numerical results only.
+
+| Flux | ε | Steps | EOS resets | Per 1,000 visits | Resets near 0.15 | Final symmetry error | Worst over all stages | Density near 0.15 | Peak annular density |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| HLL | 0.001 | 705 | 12,956 | 1.121 | 580 | 0.159 | 0.188 | 0.037501 | 2.95431 |
+| HLL | 0.003162 | 700 | 12,480 | 1.087 | 700 | 0.199 | 0.244 | 0.037761 | 2.99625 |
+| HLL | 0.01 | 693 | 11,140 | 0.980 | 468 | 3.59e-11 | 9.53e-11 | 0.037472 | 3.06122 |
+| HLL | 0.03162 | 714 | 10,248 | 0.875 | 292 | 1.15e-14 | 1.27e-14 | 0.034936 | 3.11177 |
+| HLL | 0.1 | 717 | 10,624 | 0.904 | 420 | 1.02e-14 | 1.07e-14 | 0.035714 | 3.13710 |
+| HLLC | 0.001 | 847 | 11,637 | 0.838 | 604 | 0.218 | 0.274 | 0.040606 | 2.91643 |
+| HLLC | 0.003162 | 853 | 10,872 | 0.777 | 468 | 1.67e-07 | 4.4e-07 | 0.040707 | 2.96518 |
+| HLLC | 0.01 | 852 | 9,760 | 0.699 | 392 | 1.39e-12 | 1.39e-12 | 0.042105 | 3.03516 |
+| HLLC | 0.03162 | 846 | 8,260 | 0.596 | 296 | 2.66e-14 | 5.51e-14 | 0.040280 | 3.07743 |
+| HLLC | 0.1 | 844 | 8,560 | 0.619 | 208 | 1.82e-14 | 1.82e-14 | 0.040938 | 3.11203 |
+
+Symmetry error is the largest absolute difference between density means
+under reflection in either axis or exchanging the axes. Each failed
+EOS recovery counts once per cell visit, even if several nodes fail.
+The annulus near $r=0.15$ contains the 60 cell centers at $9/64\le r<10/64$.
+
+**Symmetry.** At 0.001 both fluxes developed large differences, especially
+around the shock. At 0.003162 the fluxes diverged sharply in this respect.
+HLL reached 0.244 during the run while HLLC stayed below 4.4e-7.
+At 0.01 both remained below 1e-10. At 0.03162 and 0.1 the worst stage
+error for either solver was below 6e-14. No smooth run ever applied a
+zero momentum or energy factor before the EOS check. Literal zeroing
+by the added bound is therefore unnecessary for large errors to develop.
+The sweep does not isolate the amplification mechanism.
+
+**Density.** All ten radial profiles peaked in the same annulus,
+$0.28125\le r<0.296875$. Peak density rose monotonically with $\epsilon$.
+At 0.1 the peaks were 2.48% (HLL) and 2.53% (HLLC) above the 0.01 peaks.
+The interior behaved differently. Moving from 0.01 to 0.03162 lowered
+the mean density near $r=0.15$ by 6.77% for HLL and 4.33% for HLLC.
+Increasing the scale to 0.1 recovered part of that loss.
+
+**Steps and positivity.** Both the total and the rate of resets were
+lowest at 0.03162 for both solvers. Compared with 0.01, HLL had 8.0%
+fewer resets and took 21 more steps. HLLC had 15.4% fewer resets and
+took six fewer steps. The fewest steps occurred at 0.01 for HLL and
+0.1 for HLLC. The reset count in the highlighted annulus alone was
+smallest at 0.03162 for HLL and 0.1 for HLLC.
+
+![Shock profiles, fractional changes and symmetry over time](results/sweep.png)
+
+![Spatial distribution of symmetry errors](results/sweep_symmetry.png)
+
+[Statistics](results/sweep_summary.csv) · [Radial means](results/sweep_profiles.csv) · [Step counts](results/sweep_steps.csv)
+
+Run `bash reproduce.sh --sweep` with the same optional CMake arguments as
+in [Reproduction](#reproduction). For an existing build of this benchmark
+the smooth variant reads `SEDOV_EPSILON` (default 0.01) when both
+`SEDOV_DIAGONALS` and `SEDOV_SMOOTH` are set. Production settings are
+unchanged. The [analysis](sweep.py) also produces per-visit symmetry CSVs.
+The plots use the worst error in each step at the end time of that step.
+The profile differences use each solver's own fresh 0.01 run as the
+reference. These changes show sensitivity to the transition. We have no
+exact solution here.
+
+## Smooth eight-neighbor limiting at 1%
+
+Both runs in the initial 1% comparison reached $t=0.1$ without retries. Keeping the eight-neighbor
 density bound and relaxing its effect on momentum and energy in cells
 with small density variation removed the large symmetry errors of the
 common factor. The transition scale was fixed at 1% of the mean density.
@@ -260,7 +336,7 @@ scale or convergence study is implied.
 ## Reproduction
 
 Run `bash reproduce.sh` in this directory with the build dependencies
-listed in the parent benchmark, Python, NumPy and Matplotlib. Pass CMake
+listed in the parent benchmark, Python 3.10+, NumPy and Matplotlib. Pass CMake
 arguments as needed, for example
 `-DFETCHCONTENT_SOURCE_DIR_HELMHOLTZ=/path/to/checkout` for an offline
 checkout of the pinned Helmholtz revision. The script builds in a new
@@ -271,7 +347,7 @@ EOS input at all 16 nodes. It runs both fluxes for each setting with one
 HPX worker per run. The benchmark uses the parent comparison's
 measurement and exact-input cache patches.
 
-The two smooth runs used the same initial conditions as the eight
+The two original 1% runs used the same initial conditions as the eight
 previous runs. We reused the archived common-factor runs and the
 six replays of the earlier runs with positivity reset counts. Those
 replays reproduced all accepted step histories and final conserved
@@ -309,8 +385,8 @@ factor. The summary uses `common=1` for these runs.
   point and a strong variation, with nonzero momentum and energy modes.
 - The final density symmetry errors are the maximum absolute differences
   between cell averages under swapping axes (`transpose_difference`),
-  reflecting x (`mirror_x`) and reflecting y (`mirror_y`). For the new
-  runs the [HLL](results/smooth_hll_symmetry.csv) and
+  reflecting x (`mirror_x`) and reflecting y (`mirror_y`). For the 1% comparison
+  the [HLL](results/smooth_hll_symmetry.csv) and
   [HLLC](results/smooth_hllc_symmetry.csv) histories also record all
   three at each limiter call. Visits 0 and 1 are the initial projection
   and initial limiting. Each accepted step then has four visits, the three
