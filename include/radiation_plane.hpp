@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 
@@ -75,6 +76,25 @@ void align(State& u, State const& a, State const& b, int axis) {
             u[k] = exact[k];
         }
     }
+}
+
+// At the leading edge of a beam even a single unit in the last place
+// of a subnormal moment can exceed the closure's normalized tolerance.
+// Remove only underflowed states and return the exact lost energy density.
+template <class State>
+double clearUnderflow(State& u) {
+    constexpr double tiny = std::numeric_limits<double>::min();
+    if (u[0] >= 0 && u[0] < tiny) {
+        for (double const m : u) {
+            if (!(std::abs(m) <= tiny)) {
+                throw std::runtime_error("Non-vacuum moment at beam underflow");
+            }
+        }
+        double const lost = u[0];
+        u = {};
+        return lost;
+    }
+    return 0;
 }
 
 template <class State>
