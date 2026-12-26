@@ -189,6 +189,8 @@ private:
     }
     void saveRates(int level, int stage, double dt);
     void limit(int level = -1);
+    template <typename Visit>
+    void visitFluxNodes(int level, Visit const &visit) const;
     void checkNodes(int level = -1);
     double timeStep();
     void stage(double dt, double weight);
