@@ -29,6 +29,18 @@ TEST(AmrDistributed, MortonCutUsesActiveWorkAndLeavesSpareSitesIdle) {
     EXPECT_EQ(partition<1>(layout, 1, 6, true), (std::vector<size_t>{3, 1, 0, 2}));
 }
 
+TEST(AmrDistributed, RejectsInvalidMortonKeysAndMissingOwners) {
+    using amr::distributed::partition;
+    std::vector<amr::PatchBox<1>> layout{{0, amr::Region<1>(4)}};
+    EXPECT_THROW(partition<1>(layout, 0, 0, false), std::invalid_argument);
+    EXPECT_THROW(partition<1>(layout, -1, 2, false), std::invalid_argument);
+    EXPECT_THROW(partition<1>(layout, 14, 2, true), std::invalid_argument);
+    layout.front().level = 1;
+    EXPECT_THROW(partition<1>(layout, 0, 2, true), std::invalid_argument);
+    layout.front() = {1, amr::Region<1>(32767, 32768)};
+    EXPECT_EQ(partition<1>(layout, 1, 1, true), (std::vector<size_t>{0}));
+}
+
 TEST(AmrDistributed, GatherAtFirstSynchronizedEvent) {
     Options options;
     struct Output {

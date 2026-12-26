@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../src/benchmark_slab.hpp"
 #include "constants.hpp"
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
@@ -28,6 +29,26 @@ constexpr double heat = 0.01, blackbody = 0.001;
 double molecularWeight() {
     auto const c = getCodeConstants();
     return std::pow(blackbody / c.aR, 0.25) * c.kB / ((kGamma - 1) * c.amu * heat);
+}
+
+TEST(SlabTransport, ThickPlanarInterfacesPreserveRealizabilityAtShockCfl) {
+    using namespace problems::slab;
+    auto const cell = [](double e) { return Cell{{}, {e, 0., e / 3}, 0., 10.}; };
+    auto const check = [&]<int rank>(double high, double middle) {
+        auto const center = cell(middle);
+        auto const left = face<rank>(cell(high), center, 0., 0., 1., false, true, .75).rad;
+        auto const right = face<rank>(center, cell(.01), 0., 0., 1., false, true, .75).rad;
+        double const e = middle + .75 * (left.e - right.e);
+        double const h = .75 * (left.h - right.h);
+        EXPECT_GT(e, std::abs(h));
+        if constexpr (rank == 2) {
+            double const p = middle / 3 + .75 * (left.p - right.p);
+            EXPECT_GT(e * p, h * h);
+            EXPECT_LT(p, e);
+        }
+    };
+    check.template operator()<1>(7., 1.);
+    check.template operator()<2>(1., .25);
 }
 
 TEST(MixedFrame, SinglePrecisionBlackbodyBalancesAtExtremeSpecificEnergies) {

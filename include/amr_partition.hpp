@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 #include <vector>
 
 #include "amr_layout.hpp"
@@ -12,6 +13,10 @@ namespace amr::distributed {
 template <int D>
 std::vector<size_t> partition(std::vector<PatchBox<D>> const &layout, int levels,
     size_t count, bool subcycle) {
+    static_assert(D >= 1 && D <= 3);
+    if (!count || levels < 0 || levels > 14) {
+        throw std::invalid_argument("Invalid AMR locality count or refinement depth");
+    }
     // Weighted Morton order, using the patch centre in finest-level half cells.
     // Width <= 32768, so even a 3D key fits in 48 bits.
     struct Item {
@@ -23,6 +28,10 @@ std::vector<size_t> partition(std::vector<PatchBox<D>> const &layout, int levels
     std::uint64_t remaining = 0;
     for (size_t p = 0; p < layout.size(); ++p) {
         auto const &[level, box] = layout[p];
+        if (level < 0 || level > levels || box.empty() ||
+            !Region<D>(32768 >> (levels - level)).contains(box)) {
+            throw std::invalid_argument("Patch outside the AMR Morton key range");
+        }
         std::uint64_t key = 0;
         for (int d = 0; d < D; ++d) {
             unsigned const x = (box.lowerBound(d) + box.upperBound(d)) << (levels - level);

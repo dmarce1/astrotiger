@@ -82,7 +82,7 @@ namespace {
         auto const &options = getOptions().amr;
         auto const mode = options.layout == "octree" ? amr::LayoutMode::octree :
                                                       amr::LayoutMode::patch;
-        Mesh mesh(run.width, options.levels, mode, options.blockSize);
+        Mesh mesh(run.width, options.levels, mode, options.blockSize, getOptions().grid.omega);
         auto const stepping = options.subcycle ? amr::TimeStepping::subcycle :
                                                  amr::TimeStepping::synchronized;
         std::string const base = std::string(run.name) + "_gravity";

@@ -27,6 +27,7 @@ HPX_PLAIN_ACTION(setOptions);
 bool processOptions(int argc, char* argv[]) {
     namespace po = hpx::program_options;
     Options opts{};
+    std::string compton;
     auto const withDefault = [](auto& field) { return po::value(&field)->default_value(field); };
 
     po::options_description command("AstroTiger");
@@ -113,10 +114,10 @@ bool processOptions(int argc, char* argv[]) {
             "absorption per code length, scalar or comma-separated by group (default 10)")
         ("radiation.scattering", po::value(&opts.radiation.scattering),
             "scattering per code length, scalar or comma-separated by group (default 30)")
-        ("radiation.compton", withDefault(opts.radiation.compton),
-            "thermal Comptonization with a uniform Thomson scattering opacity")
+        ("radiation.compton", po::value(&compton)->default_value("false"),
+            "Comptonization model (false, true/kompaneets, or relativistic)")
         ("radiation.gasTemperature", po::value(&opts.radiation.gasTemperature),
-            "initial multigroup slab temperature in K (default 1e7 with thermal Comptonization)")
+            "initial multigroup slab temperature in K (default 1e7 for kompaneets, 1e9 for relativistic)")
         ("radiation.redistribution", po::value(&opts.radiation.redistribution),
             "intergroup scattering, doppler (default) or none")
         ("gravity.selfGravity", withDefault(opts.gravity.selfGravity), "couple periodic gravity to 3D AMR hydro")
@@ -186,7 +187,15 @@ bool processOptions(int argc, char* argv[]) {
         !(opts.radiation.gasTemperature > 0 && std::isfinite(opts.radiation.gasTemperature))) {
         throw std::invalid_argument("Expected positive finite --radiation.gasTemperature");
     }
-    if ((opts.radiation.compton || values.count("radiation.gasTemperature")) &&
+    if (compton == "relativistic") {
+        opts.radiation.compton = radiation::Compton::relativistic;
+    } else if (compton == "kompaneets" || compton == "true" || compton == "1" ||
+        compton == "yes" || compton == "on") {
+        opts.radiation.compton = radiation::Compton::kompaneets;
+    } else if (compton != "false" && compton != "0" && compton != "off" && compton != "no") {
+        throw std::invalid_argument("Expected false, kompaneets or relativistic for --radiation.compton");
+    }
+    if ((opts.radiation.compton != radiation::Compton::none || values.count("radiation.gasTemperature")) &&
         opts.radiation.groupEdges.empty()) {
         throw std::invalid_argument("Thermal radiation options require --radiation.groupEdges");
     }

@@ -21,6 +21,7 @@
 #include "nodal_gravity.hpp"
 #include "nodal_hydro.hpp"
 #include "options.hpp"
+#include "rotation_fit.hpp"
 #include "stellar_profile.hpp"
 
 namespace nodal::stellar {
@@ -65,98 +66,12 @@ inline U gas(double h) {
     }
     return u;
 }
-using Impulse = std::array<long double, 3>;
-inline long double magnitude(Impulse const &x) {
-    return std::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
-}
-template <class A, class B>
-inline auto cross(A const &x, B const &y) {
-    return std::array{
-        x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]};
-}
-inline void addMoment(Impulse &sum, V const &x, Impulse const &p) {
-    auto const moment = cross(x, p);
-    for (int a = 0; a < 3; ++a)
-        sum[a] += moment[a];
-}
+using rigid_motion::addMoment;
+using rigid_motion::cross;
+using rigid_motion::Impulse;
+using rigid_motion::magnitude;
+using rigid_motion::RotationFit;
 
-// Heat-weighted spatial moments. Accumulate all ten scalars in the
-// existing momentum reduction. The tensor is symmetric.
-struct RotationFit {
-    using Tensor = std::array<Impulse, 3>;
-    Impulse first{};
-    Tensor second{};
-    void add(V const &x, long double weight) {
-        for (int i = 0; i < 3; ++i) {
-            long double const z = weight * x[i];
-            first[i] += z;
-            for (int j = 0; j <= i; ++j)
-                second[i][j] += z * x[j];
-        }
-    }
-    // Symmetric pivoting leaves unconstrained rotations at zero.
-    // Check the original equations, including any dependent rows.
-    static Impulse solve(Tensor const &inertia, Impulse rhs, long double scale, long double raw) {
-        auto j = inertia;
-        auto const target = rhs;
-        I order{0, 1, 2};
-        long double const largest = std::max({j[0][0], j[1][1], j[2][2]});
-        constexpr long double tol = 2048 * std::numeric_limits<long double>::epsilon();
-        int rank = 0;
-        for (int k = 0; k < 3; ++k) {
-            for (int i = k + 1; i < 3; ++i)
-                if (j[order[i]][order[i]] > j[order[k]][order[k]])
-                    std::swap(order[k], order[i]);
-            int const a = order[k];
-            // A single off-center support can leave tiny positive diagonal entries
-            // when the centroid term cancels the entire raw moment.
-            if (j[a][a] <= tol * std::max(raw, largest))
-                break;
-            ++rank;
-            for (int i = k + 1; i < 3; ++i) {
-                int const b = order[i];
-                long double const f = j[b][a] / j[a][a];
-                rhs[b] -= f * rhs[a];
-                for (int l = k + 1; l < 3; ++l)
-                    j[b][order[l]] -= f * j[a][order[l]];
-            }
-        }
-        Impulse z{}, residual = target;
-        for (int k = rank - 1; k >= 0; --k) {
-            int const a = order[k];
-            for (int l = k + 1; l < rank; ++l)
-                rhs[a] -= j[a][order[l]] * z[order[l]];
-            z[a] = rhs[a] / j[a][a];
-        }
-        for (int i = 0; i < 3; ++i)
-            for (int k = 0; k < 3; ++k)
-                residual[i] -= inertia[i][k] * z[k];
-        if (!(magnitude(residual) <= tol * (scale + largest * magnitude(z))))
-            throw std::domain_error("infeasible angular impulse");
-        return z;
-    }
-    Impulse fit(long double capacity, Impulse const &force, Impulse torque, V &center) const {
-        Impulse c{};
-        Tensor j{};
-        for (int i = 0; i < 3; ++i) {
-            c[i] = first[i] / capacity;
-            center[i] = double(c[i]);
-        }
-        for (int i = 0; i < 3; ++i) {
-            long double const diag = second[i][i] - first[i] * c[i];
-            for (int k = 0; k < 3; ++k)
-                if (i != k)
-                    j[k][k] += std::max(0.L, diag);
-            for (int k = 0; k < i; ++k)
-                j[i][k] = j[k][i] = first[i] * c[k] - second[i][k];
-        }
-        auto const shift = cross(c, force);
-        long double const scale = magnitude(shift) + magnitude(torque);
-        for (int i = 0; i < 3; ++i)
-            torque[i] = shift[i] - torque[i];
-        return solve(j, torque, scale, second[0][0] + second[1][1] + second[2][2]);
-    }
-};
 struct State {
     // The rotating frame must follow the RK stage, including a retried half step.
     double time = 0.;

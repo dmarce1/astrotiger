@@ -6,6 +6,7 @@
 
 #include "cosmology.hpp"
 #include "gravity.hpp"
+#include "gravity_kick.hpp"
 
 namespace dark_matter {
 
@@ -30,6 +31,9 @@ public:
     Particles(std::span<Particle> particles, double length);
 
     void deposit(std::span<double> density, int width);
+    // Self-gravity only. Use a single correction for particles and any
+    // gas that contributed to the field, for both kicks at this position.
+    gravity::KickCorrection balance(gravity::Solver const &field, gravity::KickMoments gas = {});
     // After deposit and solve, finish the kick and update the next step's
     // bounds. Use a zero kick for initialization, restart and remeshing.
     void finishKick(gravity::Solver const &field, double kick);
@@ -44,6 +48,7 @@ private:
     double peak_ = 0;
     double maxSpeed_ = -1;    // Negative until the next synchronized kick.
     double maxForce_ = 0;
+    gravity::KickCorrection correction_;
 };
 
 // Particle-only evolution. The field and momenta are synchronized at

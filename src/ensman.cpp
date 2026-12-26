@@ -179,7 +179,7 @@ namespace {
                 auto ghost = cells.front();
                 ghost.gas[0] *= -1;
                 ghost.u.mirror();
-                left = face<order>(ghost, cells.front(), r, r, dx, true, true);
+                left = face<order>(ghost, cells.front(), r, r, dx, true, true, courant / ratio);
             } else if (problem == Case::blast) {
                 outer = cells.back();
                 // Extrapolate outward radiation. Mirror an inward flux so that
@@ -195,7 +195,7 @@ namespace {
                 bool const vacuum = thermal && i + 1 == n;
                 double const rr = vacuum ? 0 : close<order>(next);
                 Face const right = vacuum ? vacuumFace<order>(cell.u) :
-                    face<order>(cell, next, r, rr, dx, moving, shock);
+                    face<order>(cell, next, r, rr, dx, moving, shock, courant / ratio);
                 double const a = area(i), b = area(i + 1);
                 double const weight = courant / volume(i);
                 // The nth angular moment has geometric source

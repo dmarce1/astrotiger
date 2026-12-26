@@ -82,7 +82,7 @@ double close(Cell& cell) {
 
 template <int order>
 Face face(Cell const& left, Cell const& right, double rl, double rr, double dx, bool moving,
-    bool planar) {
+    bool planar, double courant = .5) {
     Face f{};
     if (moving) {
         f.gas = solveRiemannProblem(left.gas, right.gas, 0);
@@ -97,26 +97,27 @@ Face face(Cell const& left, Cell const& right, double rl, double rr, double dx, 
         double const de = a.e - b.e;
         double jump = de;
         if (tau > 1) {
-            double const target = de / sqr(tau);
+            double const target = de / tau / tau;
             // Both intermediate states are the LLF state plus or minus
             // an isotropic correction. Check the one that loses energy.
             double const loss = std::abs(de - target);
-            double const e = a.e + b.e + a.h - b.h - loss;
-            double const h = a.h + b.h + a.p - b.p;
-            double const p = a.p + b.p + a.q - b.q - loss / 3;
+            Moment reduced;
+            if (planar && (order == 3 || courant > .5)) {
+                // At CFL > 1/2 check the incoming half-state U +/- F
+                // which loses isotropic energy. The other gains it.
+                reduced = de > 0 ?
+                    Moment{a.e + a.h - loss, a.h + a.p, a.p + a.q - loss / 3, a.q + rl} :
+                    Moment{b.e - b.h - loss, b.h - b.p, b.p - b.q - loss / 3, b.q - rr};
+            } else {
+                reduced = {a.e + b.e + a.h - b.h - loss, a.h + b.h + a.p - b.p,
+                    a.p + b.p + a.q - b.q - loss / 3, a.q + b.q + rl - rr};
+            }
             if constexpr (order == 3) {
-                Moment reduced{e, h, p, a.q + b.q + rl - rr};
-                if (planar) {
-                    // At CFL > 1/2 check the incoming half-state U +/- F
-                    // which loses isotropic energy. The other gains it.
-                    reduced = de > 0 ?
-                        Moment{a.e + a.h - loss, a.h + a.p, a.p + a.q - loss / 3, a.q + rl} :
-                        Moment{b.e - b.h - loss, b.h - b.p, b.p - b.q - loss / 3, b.q - rr};
-                }
                 if (radiation::m3Realizable(reduced.cubic(), true)) {
                     jump = target;
                 }
-            } else if (p > 0 && p < e && sqr(h) < e * p) {
+            } else if (reduced.p > 0 && reduced.p < reduced.e &&
+                sqr(reduced.h) < reduced.e * reduced.p) {
                 jump = target;
             }
         }
@@ -127,9 +128,12 @@ Face face(Cell const& left, Cell const& right, double rl, double rr, double dx, 
         }
     } else {
         auto flux = solveRiemannProblem(a.m1(), b.m1(), 0, tau);
+        // The planar cell update averages the contributions of its two
+        // faces, each evaluated at twice the radiation Courant number.
+        double const factor = planar && courant > .5 ? 2 * courant : 1.;
         if (tau > 1 &&
-            (a.e + a.h - flux[1] < std::abs(a.h + a.p - flux[0]) ||
-                b.e - b.h + flux[1] < std::abs(b.h - b.p + flux[0]))) {
+            (a.e + factor * (a.h - flux[1]) < std::abs(a.h + factor * (a.p - flux[0])) ||
+                b.e + factor * (flux[1] - b.h) < std::abs(b.h + factor * (flux[0] - b.p)))) {
             // Use the unmodified HLL flux on both sides if either
             // intermediate state would fall outside the M1 cone.
             flux = solveRiemannProblem(a.m1(), b.m1(), 0, 0.0);

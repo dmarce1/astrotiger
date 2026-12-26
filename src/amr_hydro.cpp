@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "amr_hydro.hpp"
+#include "amr_moment_sum.hpp"
 #include "amr_parallel.hpp"
 #include "amr_simd.hpp"
 #include "amr_transfer.hpp"
@@ -643,63 +644,18 @@ void HydroImpl<I, D, Model>::limit(int scratch, Stage stage, bool check,
     });
 }
 
-// Fold in layout order so patch scheduling and ownership never affect
-// rounding. With two ranks, one exchange suffices. For larger runs gather
-// summaries only on rank zero and send just the combined sums back.
 template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::restoreMoments(int scratch, std::span<Moments> budget)
     requires(hasTracer)
 {
     Moments total;
-    if (partition_ && distributed::sites() > 1) {
-        size_t const sites = distributed::sites(), rank = distributed::rank();
-        auto const exchange = [&](std::vector<std::vector<double>> buffers) {
-            for (auto const &row : buffers) {
-                partition_->packets += !row.empty();
-                partition_->bytes += row.size() * sizeof(double);
-            }
-            return distributed::exchange(std::move(buffers));
-        };
-        std::vector<std::vector<double>> buffers(sites);
-        if (rank || sites == 2) {
-            auto &out = buffers[sites == 2 ? 1 - rank : 0];
-            for (size_t p = 0; p < size(); ++p) {
-                if (owns(p)) {
-                    auto const &sums = budget[p].sums;
-                    out.insert(out.end(), sums.begin(), sums.end());
-                }
-            }
-        }
-        auto const incoming = exchange(std::move(buffers));
-        if (!rank || sites == 2) {
-            std::vector<size_t> offset(sites);
-            for (size_t p = 0; p < size(); ++p) {
-                if (!owns(p)) {
-                    auto const owner = partition_->owner(p);
-                    for (double &x : budget[p].sums) {
-                        x = incoming[owner].at(offset[owner]++);
-                    }
-                }
-                total.add(budget[p]);
-            }
-        }
-        if (sites > 2) {
-            std::vector<std::vector<double>> replies(sites);
-            if (!rank) {
-                for (size_t peer = 1; peer < sites; ++peer) {
-                    replies[peer].assign(total.sums.begin(), total.sums.end());
-                }
-            }
-            auto const result = exchange(std::move(replies));
-            if (rank) {
-                std::copy_n(result[0].begin(), total.sums.size(), total.sums.begin());
-            }
-        }
-    } else {
-        for (auto const &part : budget) {
-            total.add(part);
-        }
-    }
+    total.sums = distributed::sumPatches<double, total.sums.size()>(*this,
+        partition_ ? distributed::sites() : 1,
+        [&](size_t p) -> auto const & { return budget[p].sums; },
+        [&](size_t bytes) {
+            partition_->bytes += bytes;
+            ++partition_->packets;
+        });
     if (!total.changed()) {
         return;
     }

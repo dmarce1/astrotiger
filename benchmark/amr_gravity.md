@@ -46,9 +46,10 @@ weights both operations. Deposit $\rho_j=\sum_i V_{ij}\rho_i/V_j$
 and gather $\mathbf g_i=\sum_j V_{ij}\mathbf g_j/V_i$.
 The two transfers are adjoints under volume weighting. This choice follows
 [Springel's discussion of matched force interpolation](https://ned.ipac.caltech.edu/level5/Sept19/Springel/paper.pdf#page=26).
-It conserves deposited mass and, with the centered periodic gradient,
-preserves net momentum up to solver tolerance and rounding. Fields are
-cell averages. The force is constant inside each leaf cell.
+It conserves deposited mass. With the centered periodic gradient the
+raw net force cancels up to solver tolerance and rounding. The
+[kick correction](../include/gravity_kick.hpp) then removes the residual
+net force and torque. Acceleration is constant inside each leaf cell.
 
 Following the [time centering in RAMSES](https://ramses-organisation.readthedocs.io/en/latest/dev_docs/lecture/gravity.html),
 the old and new accelerations each act for half a synchronized cycle.
@@ -68,7 +69,51 @@ Gravity is reconstructed from the saved density on restart. Repeat the
 problem name, layout, integrator, gravity and time-stepping options.
 [Tests](../tests/test_amr_gravity.cpp) cover the discrete Fourier force,
 a non-power-of-two base mesh, impulses across refinement boundaries,
-coarsening and rejection of a partially applied kick.
+coarsening and rejection of a partially applied kick. They also integrate
+the moments of asymmetric DG data, compare with a transport-only replay
+when gas crosses a periodic seam, and check a moving compact disturbance
+with quiet seams.
+
+## Force and torque at synchronization
+
+Each solve produces one correction for all leaf levels and any particles.
+For gas cell $i$ of physical width $h_i$, use its mass $m_i=h_i^3\bar\rho_i$
+and the centroid $r_i=x_i+h_i\rho_{1,i}/(6\bar\rho_i)$, where $x_i$ is its
+geometric center and $\rho_{1,i}$ contains the three linear Legendre
+coefficients. This is the exact lever arm of the modal kick. Particles
+contribute their own masses and positions. Gas and particles can exchange
+momentum and torque.
+
+Let $M$ and $c$ be the total mass and centroid, $s_i=r_i-c$,
+$F=\sum_i m_i g_i$, and $\tau=\sum_i m_i s_i\times g_i$. Solve
+
+$$
+J\omega=-\tau,\qquad J=\sum_i m_i(|s_i|^2I-s_i s_i^T),\qquad
+g'_i=g_i-F/M+\omega\times s_i .
+$$
+
+The translation cancels the net force. The rotation cancels the torque
+without changing that force since $\sum_i m_i s_i=0$. This minimizes
+$\sum_i m_i |g'_i-g_i|^2$. The [stellar inertia solve](../include/rotation_fit.hpp)
+handles axes with no rotational leverage. The CFL estimate bounds both
+terms of the correction, including on a retry. Remeshing and restart
+recompute the correction from the new field.
+
+The kicks leave mass positions unchanged. At synchronization the
+[hydro drift](euler_moments.md) advances the physical first mass moment
+by $\Delta t P$ for total momentum $P$, less the position-weighted mass
+flux through the box faces. Angular momentum includes the boundary
+momentum flux as well. The particle-only expanding solver uses canonical
+momenta and drift time $\int dt/a^2$. Particle wrapping changes the
+moments measured in box coordinates.
+
+Zero total gravitational torque is an imposed constraint on a periodic
+cube. It can remove torque from periodic images as well as mesh error.
+It does not turn the boundary condition into isolated gravity. For prior
+work see [Mullen et al., equations 70–71](https://arxiv.org/pdf/2012.01340#page=11)
+on uniform acceleration corrections and
+[Marcello, equations 15–17](https://arxiv.org/pdf/1706.06989#page=4)
+on equal and opposite torque-cancelling forces in a tree code.
 
 ## Distributed hydro and the periodic gravity solve
 
@@ -99,16 +144,23 @@ used for coarse multigrid problems. Each remote owner sends density means
 in layout order. Locality zero deposits all leaves in the original mesh
 order, computes the periodic solution, and writes the three acceleration
 components directly into each owner's reply. The reply also carries the
-global acceleration bound for the CFL calculation. An idle rank receives
-only the bound. Every rank participates in both collective calls.
+raw acceleration bound for the CFL calculation. An idle rank receives
+only the bound at this stage. Every rank participates in both collective calls.
 Only the console allocates the Poisson solver, so its memory capacity
 and solve time limit scaling.
 
-For a remote owner of $N>0$ cells, one solve contributes $4N+1$ doubles
+For a remote owner of $N>0$ cells, the field transfer contributes $4N+1$ doubles
 to `gravity_bytes` and two directed buffers to `gravity_buffers`. An
 idle remote locality contributes one double and one buffer. The counters
 exclude local copies and HPX protocol overhead. Hydro halos and the
 transfer of complete patch states are reported separately.
+
+The additional [moment reduction](../include/amr_moment_sum.hpp) exchanges
+16 doubles per participating patch in layout order, keeping the density
+slopes local. Two sites exchange their owned summaries directly. With
+more sites, remote owners send summaries to the root, which returns one
+16-double total to every other site. The gravity counters include these
+buffers. Each owner corrects its cached accelerations before either kick.
 
 Each batch starts with a solve and performs one more after every
 accepted cycle. A longer `--amr.batchCycles` interval amortizes the
