@@ -374,6 +374,43 @@ The [checkpoint](include/dark_matter_io.hpp) supplies all masses and phase
 coordinates, the cycle, physical time and signed expansion state. A restart
 rebuilds the field. `output.enabled=false` suppresses both file types.
 
+### Dark matter with distributed AMR gas
+
+Set `--gravity.darkMatter=true` on a [periodic 3D Euler–Poisson
+problem](benchmark/amr_gravity.md). This enables self-gravity and adds the
+cold sphere to the gas. `initial.particleCount` and `initial.totalMass`
+control only the particles. For example, on an MPI-enabled HPX build, run
+two localities with
+
+```sh
+mpiexec -n 2 ./build/astrotiger --hpx:localities=2 --hpx:threads=1 \
+  --hpx:ini=hpx.parcel.mpi.enable=1 --amr.distributed=true \
+  --run.problem=sedov_3d --gravity.darkMatter=true --grid.cellsPerAxis=12 \
+  --amr.layout=octree --amr.levels=1 --amr.subcycle=true \
+  --initial.particleCount=177 --initial.totalMass=0.03 --run.finalTime=0.00001
+```
+
+Run the same gas and particle problem locally by omitting the first two
+lines and invoking `./build/astrotiger` with the remaining options. The
+mixed solver uses a stationary periodic box with ideal gas. Both RK and
+ADER support synchronized steps and hydro subcycling. Particle-only runs
+use `--run.problem=dark_matter` and can include expansion.
+
+Locality zero owns the Poisson grid and the particle array. The gas patches
+are distributed. Each gravity solve combines the gas and particle densities
+and applies one joint force and torque correction. Every locality uses the
+same particle timestep bound. Regrids and batch boundaries rebuild the field
+without advancing particles. Particle storage and work on locality zero
+limit scaling for very large particle counts.
+
+Mixed runs write matching `<problem>_gravity_dm.<cycle>.silo` gas snapshots
+and `.csv` particle snapshots. The version 8 AMR `.chk.h5` file holds both
+states at the same cycle. Resume with `--gravity.darkMatter=true`,
+`--checkpoint.restart=<file>`, the same problem and grid settings and a
+later final time. Restart restores particle masses and phase coordinates
+and permits a different number of localities. The reader rejects a
+gas-only checkpoint for a mixed run and vice versa.
+
 For two-way coupling in C++, pass a mutable span of particles to
 [amr::PeriodicGravity](include/amr_gravity.hpp) on a stationary local 3D
 Euler mesh. Keep the backing storage alive without modifying it between steps.
@@ -386,13 +423,12 @@ amr::PeriodicGravity gravity(mesh, 1., 1., particles);
 double const dt = gravity.advance(0., 0.01, amr::TimeStepping::subcycle);
 ```
 
-Gas and particles share one gravity field and one accepted coarse step.
-Regridding updates the field without moving particles. Gas momentum and
+For a distributed interval, call the [launcher](include/amr_launch.hpp)
+on locality zero with the same particle storage as its last argument,
+for example `amr::distributed::advance(mesh, 0., 0.01, 4,
+amr::TimeStepping::subcycle, 1., 1., particles)`. Gas momentum and
 potential energy use the hydro volume normalization, so the particle
-contribution to mean momentum is $\sum_i m_i p_i/L^3$. The standalone
-particle driver supports expansion. Mixed gas and particle evolution is a
-C++ interface for a fixed box. Save both states at the same cycle for a
-mixed restart, since ordinary AMR checkpoints contain only the gas.
+contribution to mean momentum is $\sum_i m_i p_i/L^3$.
 
 ### Hydrodynamics
 

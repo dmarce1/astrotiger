@@ -20,6 +20,7 @@
 #include "amr_hydro.hpp"
 #include "amr_launch.hpp"
 #include "amr_workers.hpp"
+#include "dark_matter.hpp"
 #ifdef ASTROTIGER_HELMHOLTZ
 #include "helmholtz_state.hpp"
 #endif
@@ -33,17 +34,18 @@ enum class Model : std::uint8_t { euler, ader, srhdHll, srhdHllc, helmholtz };
 // Each destination gets the same level and bounds per patch, then
 // only its own modal coefficients. Both sides iterate in layout order.
 struct Job {
+    enum Flag : std::uint8_t { subcycle = 1, mixed = 2 };
     int width, levels, dimensions, maxCycles;
     Model model;
-    bool subcycle;
+    std::uint8_t flags;
     double time, end, length, constant;
     static constexpr size_t headerBytes =
-        4 * sizeof(int) + sizeof(Model) + sizeof(bool) + 4 * sizeof(double);
+        4 * sizeof(int) + sizeof(Model) + sizeof(flags) + 4 * sizeof(double);
     std::vector<std::uint16_t> topology;
     std::vector<double> values;
 
     void serialize(auto &ar, unsigned) {
-        ar & width & levels & dimensions & maxCycles & model & subcycle & time & end &
+        ar & width & levels & dimensions & maxCycles & model & flags & time & end &
             length & constant & topology & values;
     }
 };
@@ -75,10 +77,10 @@ void unpack(std::span<double const> &in, auto &fields, size_t cells) {
 
 template <typename Mesh>
 Result evolve(Mesh &grid, double time, double end, int maxCycles, TimeStepping stepping,
-    double length, double constant) {
+    double length, double constant, std::span<dark_matter::Particle> particles, bool mixed) {
     if constexpr (Mesh::dimensions == 3 && Mesh::hasTracer) {
         if (length > 0) {
-            return evolveGravity(grid, time, end, maxCycles, stepping, length, constant);
+            return evolveGravity(grid, time, end, maxCycles, stepping, length, constant, mixed, particles);
         }
     }
     Result result{time};
@@ -102,7 +104,7 @@ Result evolve(Mesh &grid, double time, double end, int maxCycles, TimeStepping s
 }
 
 template <typename Mesh>
-WorkerReply run(Job job) {
+WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {}) {
     constexpr int D = Mesh::dimensions;
     size_t const me = rank();
     size_t const count = sites();
@@ -112,7 +114,7 @@ WorkerReply run(Job job) {
     std::exception_ptr failure;
     try {
         auto const layout = unpackLayout<D>(std::move(job.topology), job.levels);
-        auto owners = partition<D>(layout, job.levels, count, job.subcycle);
+        auto owners = partition<D>(layout, job.levels, count, job.flags & Job::subcycle);
         owned = std::count(owners.begin(), owners.end(), me);
         auto const &frame = getOptions().grid;
         grid = std::make_unique<Mesh>(job.width, job.levels, layout, std::move(owners),
@@ -137,9 +139,9 @@ WorkerReply run(Job job) {
         }
         throw std::runtime_error("A peer failed to initialize distributed AMR");
     }
-    auto const stepping = job.subcycle ? TimeStepping::subcycle : TimeStepping::synchronized;
+    auto const stepping = job.flags & Job::subcycle ? TimeStepping::subcycle : TimeStepping::synchronized;
     auto const result = evolve(*grid, job.time, job.end, job.maxCycles, stepping,
-        job.length, job.constant);
+        job.length, job.constant, particles, job.flags & Job::mixed);
     // Detach completed arrays by moving their handles. Release RK/ADER scratch,
     // rollback states and halos before allocating the contiguous reply.
     std::vector<typename Mesh::Fields> completed;
@@ -194,10 +196,10 @@ namespace amr::distributed {
 
 template <typename Mesh>
 Result advance(Mesh &grid, double time, double end, int maxCycles, TimeStepping stepping,
-    double length, double constant) {
+    double length, double constant, std::span<dark_matter::Particle> particles) {
     if (rank() || grid.size() == 0 || maxCycles <= 0 || !std::isfinite(time) ||
         !std::isfinite(end) || end < time ||
-        ((length != 0 || constant != 0) &&
+        ((length != 0 || constant != 0 || !particles.empty()) &&
             (!(length > 0 && std::isfinite(length) && constant > 0 && std::isfinite(constant)) ||
                 Mesh::dimensions != 3 || !Mesh::hasTracer || grid.scale().enabled() ||
                 grid.omega().rotating()))) {
@@ -207,7 +209,8 @@ Result advance(Mesh &grid, double time, double end, int maxCycles, TimeStepping 
         return Result{time};
     }
     if (sites() == 1) {
-        return evolve(grid, time, end, maxCycles, stepping, length, constant);
+        return evolve(grid, time, end, maxCycles, stepping, length, constant,
+            particles, !particles.empty());
     }
     // Worker construction uses the run options already broadcast to all sites.
     auto const &frame = getOptions().grid;
@@ -229,31 +232,36 @@ Result advance(Mesh &grid, double time, double end, int maxCycles, TimeStepping 
             return ader ? Model::ader : Model::euler;
         }
     }();
-    Job common{grid.baseWidth(), grid.maxLevel(), D, maxCycles, model,
-        stepping == TimeStepping::subcycle, time, end, length, constant, {}, {}};
+    std::uint8_t const flags = (stepping == TimeStepping::subcycle ? Job::subcycle : 0) |
+        (particles.empty() ? 0 : Job::mixed);
+    Job common{grid.baseWidth(), grid.maxLevel(), D, maxCycles, model, flags,
+        time, end, length, constant, {}, {}};
+    // Only the local invocation captures particle storage. No particle data
+    // or process-local addresses are serialized into a worker action.
+    auto const local = [particles](Job job) { return run<Mesh>(std::move(job), particles); };
     return distribute<runAmrWorker_action>(grid.layout(), grid.maxLevel(),
-        stepping == TimeStepping::subcycle, coefficients, std::move(common), runWorker,
+        stepping == TimeStepping::subcycle, coefficients, std::move(common), local,
         [&](auto &out, size_t p) { pack(out, grid.state(p), grid.region(p).box.volume()); },
         [&](auto &in, size_t p) { unpack(in, grid.state(p), grid.region(p).box.volume()); });
 }
 
-template Result advance(Hydro &, double, double, int, TimeStepping, double, double);
-template Result advance(AderHydro &, double, double, int, TimeStepping, double, double);
-template Result advance(Hydro3D &, double, double, int, TimeStepping, double, double);
-template Result advance(AderHydro3D &, double, double, int, TimeStepping, double, double);
+template Result advance(Hydro &, double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>);
+template Result advance(AderHydro &, double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>);
+template Result advance(Hydro3D &, double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>);
+template Result advance(AderHydro3D &, double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>);
 template Result advance(HydroImpl<Hydro::RK, 2, SRHDStateHLL> &,
-    double, double, int, TimeStepping, double, double);
+    double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>);
 template Result advance(HydroImpl<Hydro::RK, 3, SRHDStateHLL> &,
-    double, double, int, TimeStepping, double, double);
+    double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>);
 template Result advance(HydroImpl<Hydro::RK, 2, SRHDStateHLLC> &,
-    double, double, int, TimeStepping, double, double);
+    double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>);
 template Result advance(HydroImpl<Hydro::RK, 3, SRHDStateHLLC> &,
-    double, double, int, TimeStepping, double, double);
+    double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>);
 #ifdef ASTROTIGER_HELMHOLTZ
 template Result advance(HydroImpl<Hydro::RK, 2, HelmholtzState> &,
-    double, double, int, TimeStepping, double, double);
+    double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>);
 template Result advance(HydroImpl<Hydro::RK, 3, HelmholtzState> &,
-    double, double, int, TimeStepping, double, double);
+    double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>);
 #endif
 
 }    // namespace amr::distributed
