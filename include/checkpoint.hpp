@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -32,6 +33,30 @@ inline int nextCycle(int cycle) {
         throw std::overflow_error("Checkpoint cycle limit reached");
     }
     return cycle + 1;
+}
+
+inline bool willAdvance(Step step, std::optional<double> finalTime) {
+    if (!finalTime) {
+        return false;
+    }
+    if (!std::isfinite(*finalTime) || step.time > *finalTime) {
+        throw std::invalid_argument("Invalid final time for checkpoint restart");
+    }
+    if (step.time == *finalTime) {
+        return false;
+    }
+    nextCycle(step.cycle);
+    return true;
+}
+
+// An unwritten dataset with the correct shape and type supplies fill values
+// on read. Every checkpoint field must have actual storage, even when zero.
+inline void requireDataset(H5::DataSet const& data, H5::DataSpace const& space,
+    H5::PredType const& type, std::string const& name, std::string const& path) {
+    if (H5Sextent_equal(data.getSpace().getId(), space.getId()) <= 0 ||
+        data.getDataType() != type || data.getStorageSize() == 0) {
+        throw std::runtime_error("Incompatible dataset " + name + " in " + path);
+    }
 }
 
 template <typename T>
@@ -174,10 +199,7 @@ Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::s
             auto const data = writing ? file.createDataSet(ctName, ctType, ctSpace) :
                                         file.openDataSet(ctName);
             if constexpr (!writing) {
-                if (H5Sextent_equal(data.getSpace().getId(), ctSpace.getId()) <= 0 ||
-                    data.getDataType() != ctType) {
-                    throw std::runtime_error("Incompatible ct_magnetic dataset in " + path);
-                }
+                requireDataset(data, ctSpace, ctType, ctName, path);
                 data.read(ctMagnetic.data(), type);
             }
             for (T const value : ctMagnetic) {
@@ -214,10 +236,7 @@ Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::s
             auto const data =
                 writing ? file.createDataSet(name, type, space) : file.openDataSet(name);
             if constexpr (!writing) {
-                if (H5Sextent_equal(data.getSpace().getId(), space.getId()) <= 0 ||
-                    data.getDataType() != type) {
-                    throw std::runtime_error("Incompatible field " + name + " in " + path);
-                }
+                requireDataset(data, space, type, name, path);
             }
             for (size_t mode = 0; mode < shape[0]; ++mode) {
                 offset[0] = mode;
@@ -245,10 +264,7 @@ Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::s
                     file.createDataSet("species", scalar, planes).write(species.data(), scalar);
                 } else {
                     auto const data = file.openDataSet("species");
-                    if (H5Sextent_equal(data.getSpace().getId(), planes.getId()) <= 0 ||
-                        data.getDataType() != scalar) {
-                        throw std::runtime_error("Incompatible species dataset in " + path);
-                    }
+                    requireDataset(data, planes, scalar, "species", path);
                     data.read(species.data(), scalar);
                     checkSpecies(species, speciesCount, fields.getDensity()[0], path);
                 }

@@ -49,15 +49,17 @@ inline void recordFrame(
         if (next() && !input.eof() && entry == kHeader) {
             keep = input.tellg();
             auto const prefix = std::filesystem::path(index).stem().string() + ".";
+            int last = -1;
             while (next() && entry.starts_with(prefix)) {
                 int previous;
                 auto const end = entry.data() + entry.size();
                 auto const [suffix, error] =
                     std::from_chars(entry.data() + prefix.size(), end, previous);
-                if (error != std::errc{} || previous >= cycle ||
+                if (error != std::errc{} || previous <= last || previous >= cycle ||
                     std::string_view(suffix, end) != ".silo") {
                     break;
                 }
+                last = previous;
                 // A complete filename at EOF may lack only the final newline.
                 if (input.eof()) {
                     separator = true;

@@ -418,22 +418,14 @@ namespace detail {
                     require("scale_derivative", state.adot);
                 }
             }
-            if (finalTime && step.time > *finalTime) {
-                throw std::invalid_argument("Checkpoint time exceeds requested final time");
-            }
-            if (finalTime && step.time < *finalTime) {
-                checkpoint::nextCycle(step.cycle);
-            }
+            bool const advancing = checkpoint::willAdvance(step, finalTime);
             auto const dataset = [&](std::string const& name, H5::PredType const& type,
                                      H5::DataSpace const& space) {
                 if constexpr (writing) {
                     return file.createDataSet(name, type, space);
                 } else {
                     auto data = file.openDataSet(name);
-                    if (H5Sextent_equal(data.getSpace().getId(), space.getId()) <= 0 ||
-                        data.getDataType() != type) {
-                        throw std::runtime_error("Incompatible dataset " + name + " in " + path);
-                    }
+                    checkpoint::requireDataset(data, space, type, name, path);
                     return data;
                 }
             };
@@ -594,7 +586,6 @@ namespace detail {
             auto const finish = [&](auto &&...extra) {
                 file.close();
                 if constexpr (!writing) {
-                    bool const advancing = finalTime && step.time < *finalTime;
                     if constexpr (requires { mesh.species(0); }) {
                         mesh.restore(layout, incoming, advancing, composition);
                     } else {

@@ -92,6 +92,7 @@ struct Options {
         std::string scattering;
         std::string redistribution = "doppler";
         radiation::Compton compton = radiation::Compton::none;
+        double gasBeta = 0.01;    // Initial v_x/c for full relativistic exchange.
         double gasTemperature = 0;    // Initial slab temperature in K, zero for automatic.
 
         bool grouped() const {
@@ -129,7 +130,8 @@ struct Options {
         ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning & hydro.species;
         ar & hydro.dualEnergy.pressureSwitch & hydro.dualEnergy.updateSwitch;
         ar & radiation.clightRsla & radiation.groupEdges & radiation.absorption & radiation.scattering;
-        ar & radiation.redistribution & radiation.compton & radiation.gasTemperature;
+        ar & radiation.redistribution & radiation.compton & radiation.gasTemperature
+           & radiation.gasBeta;
         ar & gravity.multipoleDegree & gravity.selfGravity & gravity.darkMatter;
         ar & output.enabled & output.interval;
         ar & checkpoint.restart & checkpoint.interval;

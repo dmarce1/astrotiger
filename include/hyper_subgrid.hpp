@@ -512,13 +512,7 @@ public:
         auto const step = checkpoint::transfer<false, dimensionCount, interiorWidth, modeCount,
             kSolverQuadrature, degree>(filename, cellWidth_, nState_, State<Type>::getFieldNames(),
             {}, magnetic, std::span(incoming.density));
-        if (finalTime && step.time > *finalTime) {
-            throw std::invalid_argument("Checkpoint time exceeds requested final time");
-        }
-        bool const advancing = finalTime && step.time < *finalTime;
-        if (advancing) {
-            checkpoint::nextCycle(step.cycle);
-        }
+        bool const advancing = checkpoint::willAdvance(step, finalTime);
         if constexpr (kMHD) {
             ct_.loadCheckpoint(nState_, [&] { enforceRealizability(nState_); });
         } else {
@@ -755,6 +749,43 @@ public:
         return kTwo * result / cellWidth_;
     }
 
+#ifdef ASTROTIGER_CUDA
+private:
+    // A standalone predictor exposes its unlimited update. A complete
+    // source-free step can instead keep the entire corrector resident.
+    template <bool needMeans>
+    bool tryCudaAder(Type dt, Moments *budget = nullptr) requires(kAder) {
+        if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
+            !kPhysical && (!needMeans || kPredictorMeans) &&
+            !kSRHD && astro_cuda::hydro::uniformSupported<kDimensionCount, State<Type>>) {
+            if (!species_.count && interior.volume() <= std::numeric_limits<int>::max() &&
+                astro_cuda::enabled(interior.volume())) {
+                using Endpoint = astro_cuda::hydro::AderEndpoint;
+                auto &batch = astro_cuda::hydro::uniformBatch<kDimensionCount, State<Type>>(
+                    cudaBatch_, kInteriorWidth, dt, cellWidth_);
+                std::span grids(this, 1);
+                bool const limited = batch.predict(grids, [](auto &g) -> auto & { return g.np1State_; },
+                    [](auto &g) -> auto & { return g.spaceTime_; }, {}, needMeans,
+                    budget ? Endpoint::uniform : Endpoint::host);
+                if constexpr (needMeans && kConserveMoments) {
+                    if (budget) {
+                        // The projection weights reuse the space-time mean rows.
+                        budget->drift(spaceTime_, -dt * Moments::volume(cellWidth_));
+                        if (limited) {
+                            collectLimited(spaceTime_, *budget, batch, 0, true);
+                            projectLimited(spaceTime_, *budget);
+                        } else {
+                            limit<true>(spaceTime_, *budget);
+                        }
+                    }
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+public:
+#endif
     // Each cell predicts independently, then the corrector integrates both
     // sides of every internal face. A patch delegates its exterior to AMR.
     template <bool useLimiter = true, typename Source = std::nullptr_t, bool needMeans = false>
@@ -763,19 +794,9 @@ public:
         requires(kAder)
     {
 #ifdef ASTROTIGER_CUDA
-        if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
-            useLimiter && !kPhysical && (!needMeans || kPredictorMeans) &&
-            std::is_same_v<Source, std::nullptr_t> &&
-            !kSRHD && astro_cuda::hydro::uniformSupported<kDimensionCount, State<Type>>) {
-            if (!species_.count && interior.volume() <= std::numeric_limits<int>::max() &&
-                astro_cuda::enabled(interior.volume())) {
-                auto &batch = astro_cuda::hydro::uniformBatch<kDimensionCount, State<Type>>(
-                    cudaBatch_, kInteriorWidth, dt, cellWidth_);
-                std::span grids(this, 1);
-                batch.predict(grids, [](auto& grid) -> auto& { return grid.np1State_; },
-                    [](auto& grid) -> auto& { return grid.spaceTime_; }, {}, needMeans);
+        if constexpr (useLimiter && std::is_same_v<Source, std::nullptr_t>) {
+            if (tryCudaAder<needMeans>(dt))
                 return;
-            }
         }
 #endif
         Type const scale = kTwo * dt / cellWidth_;
@@ -822,6 +843,14 @@ public:
             std::is_same_v<Source, std::nullptr_t>;
         if constexpr (drift) {
             moments.drift(np1State_, dt * Moments::volume(cellWidth_));
+#ifdef ASTROTIGER_CUDA
+            if constexpr (std::is_void_v<PressureLimiter>) {
+                if (tryCudaAder<true>(dt, &moments)) {
+                    synchronizeTau(spaceTime_);
+                    return np1State_;
+                }
+            }
+#endif
         }
         species_.begin(kDimensionCount, kPhysical ? interior.volume() / interiorWidth : 0);
         aderPredict<useLimiter, Source, drift>(dt, source);
@@ -854,7 +883,6 @@ public:
     // rescaling as the state, including any fallback to the mean.
     Subgrid& stageDerivativeWithScaling(Type const& timeStepSize, int stageIndex,
         auto const& onScale, auto const&... faceData) {
-        enforceRealizability(np1State_, onScale);
 #ifdef ASTROTIGER_CUDA
         if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
             !kPhysical && (kDimensionCount == 2 || kDimensionCount == 3) &&
@@ -862,12 +890,15 @@ public:
             sizeof...(faceData) <= 1) {
             if (interior.volume() <= std::numeric_limits<int>::max() &&
                 astro_cuda::enabled(interior.volume()) &&
-                astro_cuda::uniformM1(astro_cuda::hydro::basis<kDimensionCount>(), np1State_,
-                    stageStates_[stageIndex], kInteriorWidth, int(interior.volume()),
-                    kTwo * timeStepSize / cellWidth_, faceData...)) {
+                astro_cuda::limitedM1(astro_cuda::hydro::basis<kDimensionCount>(), np1State_,
+                    &stageStates_[stageIndex], kInteriorWidth, int(interior.volume()),
+                    kTwo * timeStepSize / cellWidth_, (0. + ... + faceData), onScale)) {
                 return stageStates_[stageIndex];
             }
         }
+#endif
+        enforceRealizability(np1State_, onScale);
+#ifdef ASTROTIGER_CUDA
         if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
             !kPhysical && sizeof...(faceData) == 0 &&
             std::is_same_v<ShockControl, TransverseShocks<kDimensionCount>> &&
@@ -959,6 +990,17 @@ public:
 
     // Physical constraints apply even when smooth transport bypasses slope limiting.
     void enforceRealizability() {
+#ifdef ASTROTIGER_CUDA
+        if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
+            !kPhysical && (kDimensionCount == 2 || kDimensionCount == 3) &&
+            std::is_same_v<State<Type>, RadiationState<double, kDimensionCount>>) {
+            if (interior.volume() <= std::numeric_limits<int>::max() &&
+                astro_cuda::enabled(interior.volume()) &&
+                astro_cuda::limitedM1(astro_cuda::hydro::basis<kDimensionCount>(), np1State_,
+                    static_cast<Subgrid *>(nullptr), kInteriorWidth, int(interior.volume()), 0., 0.))
+                return;
+        }
+#endif
         enforceRealizability(np1State_);
     }
 
@@ -1037,6 +1079,23 @@ public:
                         auto &batch = astro_cuda::hydro::uniformBatch<kDimensionCount, State<Type>>(
                             cudaBatch_, kInteriorWidth, dt, cellWidth_);
                         prepareStage(0);
+                        if constexpr (useLimiter && std::is_void_v<PressureLimiter>) {
+                            using L = astro_cuda::hydro::Limiter;
+                            constexpr auto kind = kSRHD ? L::component :
+                                useMomentLimiter ? L::moments : L::characteristic;
+                            if (batch.limited(grids, [](auto &g) -> auto & { return g.np1State_; },
+                                    kind, false, kConserveMoments, true)) {
+                                stage = kRkStageCount;
+                                if constexpr (kConserveMoments) {
+                                    auto &scratch = stageStates_.back();
+                                    Moments budget;
+                                    collectLimited(scratch, budget, batch, 0, true);
+                                    projectLimited(scratch, budget);
+                                    synchronizeTau(scratch);
+                                }
+                                return dt;
+                            }
+                        }
                         batch.begin(grids);
                         for (; stage < kRkStageCount; ++stage) {
                             auto &scratch = stageStates_[stage];
@@ -1484,17 +1543,53 @@ private:
         }
         if constexpr (conserve) {
             applySums(alpha, &moments);
-            if (moments.changed()) {
-                typename Moments::Projection projection;
-                if (!moments.project(projection)) {
-                    throw InvalidMean("Insufficient admissible slopes for Euler moment correction");
-                }
-                restoreMoments(alpha, projection);
-            }
+            projectLimited(alpha, moments);
         } else {
             applySums(alpha);
         }
     }
+
+    void projectLimited(auto &scratch, Moments const &moments) requires(kConserveMoments) {
+        if (moments.changed()) {
+            typename Moments::Projection projection;
+            if (!moments.project(projection)) {
+                throw InvalidMean("Insufficient admissible slopes for Euler moment correction");
+            }
+            restoreMoments(scratch, projection);
+        }
+    }
+
+#ifdef ASTROTIGER_CUDA
+    // Retain the host's SIMD reduction order and its global projection.
+    // The final limiter exported only the lost linear moments and the two
+    // lower bounds. No other pre-limiter coefficients are needed here.
+    void collectLimited(auto &scratch, Moments &budget, auto const &batch, std::size_t patch,
+        bool collectWeights) requires(kConserveMoments) {
+        Moments removed;
+        forEachSimd<Type>(interior, [&]<typename V>(auto const &point) {
+            std::size_t const i = interior.flatten(point);
+            auto const gather = [&](auto read) -> V {
+                if constexpr (std::experimental::is_simd_v<V>)
+                    return V([&](auto lane) { return read(batch.loss(patch, i + lane)); });
+                else
+                    return read(batch.loss(patch, i));
+            };
+            for (int k = 0; k < Moments::count; ++k) {
+                auto const value = gather([k](auto const &loss) { return loss.removed[k]; });
+                removed.sums[k] += Moments::sum(value);
+            }
+            if (collectWeights) {
+                State<V> mean;
+                for (int f = 0; f < kFieldCount; ++f)
+                    mean[f] = cell_simd::load<V>(np1State_[f][0], i);
+                auto const rho = gather([](auto const &loss) { return loss.density; });
+                auto const energy = gather([](auto const &loss) { return loss.energy; });
+                removed.capacity(scratch, i, mean, rho, energy, densityFraction(), V(kOne));
+            }
+        });
+        budget.add(removed, cellWidth_ * Moments::volume(cellWidth_));
+    }
+#endif
 
     static void clearLimiterSums(auto& alpha) {
         for (auto& field : alpha) {

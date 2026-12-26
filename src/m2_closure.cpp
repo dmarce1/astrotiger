@@ -128,7 +128,9 @@ namespace {
                 return false;
             }
             double const descent = dot(residual, step);
-            if (!(descent > 0)) {
+            // A resolved diffusion flux can have an unrepresentably small
+            // squared residual. Still enforce the line search and residual test.
+            if (!(descent >= 0)) {
                 return false;
             }
             // Backtrack on the convex dual, maintaining positive z at every

@@ -724,6 +724,10 @@ if(BUILD_TESTING)
     problem_test(Exchange_${method}_rsla --run.problem=radiation_${method} --radiation.clightRsla=4)
   endforeach()
   foreach(method m1 m2 m3)
+    problem_test(ComptonFull_${method} --run.problem=radiation_${method}
+      --radiation.groupEdges=0.5,1,2,4,8 --radiation.compton=full --radiation.gasBeta=-0.85
+      --radiation.gasTemperature=1e10 --radiation.absorption=0 --radiation.scattering=30
+      --radiation.clightRsla=2 --grid.order=3 --run.finalTime=0.001)
     problem_test(ComptonRelativistic_${method} --run.problem=radiation_${method}
       --radiation.groupEdges=0.5,1,2,4,8 --radiation.compton=relativistic
       --radiation.gasTemperature=1e10 --radiation.absorption=0 --radiation.scattering=30
@@ -740,6 +744,12 @@ if(BUILD_TESTING)
         --radiation.scattering=0,32 --run.finalTime=0.004)
     endforeach()
   endforeach()
+  problem_test(ComptonSuperluminal --run.problem=radiation_m2 --radiation.groupEdges=1
+    --radiation.compton=full --radiation.gasBeta=1)
+  problem_test(ComptonBetaWithoutFull --run.problem=radiation_m1 --radiation.groupEdges=1
+    --radiation.compton=relativistic --radiation.gasBeta=0.8)
+  set_tests_properties(Problems.ComptonSuperluminal Problems.ComptonBetaWithoutFull
+    PROPERTIES WILL_FAIL TRUE)
   problem_test(ComptonUnknown --run.problem=radiation_m1 --radiation.groupEdges=1
     --radiation.compton=invalid)
   problem_test(ComptonMissingEdges --run.problem=radiation_m1 --radiation.compton=true)

@@ -35,6 +35,29 @@ TEST(Friedmann, LinearDriftHorizonRejectsBeforeDivision) {
     EXPECT_DOUBLE_EQ(scale.advance(start, 0.5, Clock::supercomoving).end.a, 2);
 }
 
+TEST(Friedmann, LinearClocksRetainRepresentableIntervals) {
+    // The exact product of the two binary inputs is 1 - 2^-54.
+    ScaleFactor const near{.initial = .75, .rate = 4. / 3};
+    auto const step = near.advance(near.at(0), 1., Clock::supercomoving);
+    EXPECT_EQ(step.end.a, .75 * 0x1p54);
+    EXPECT_EQ(step.physical, .5625 * 0x1p54);
+    EXPECT_THROW(near.advance(near.at(0), std::nextafter(1., 2.), Clock::supercomoving),
+        std::domain_error);
+}
+
+TEST(Friedmann, LinearClocksAvoidIntermediateRangeLoss) {
+    for (int exponent : {-600, 600}) {
+        ScaleFactor const fixed{.initial = std::ldexp(1., exponent)};
+        auto const step = fixed.advance(fixed.at(0), std::ldexp(1., -exponent), Clock::supercomoving);
+        EXPECT_EQ(step.physical, fixed.initial);
+        EXPECT_EQ(step.conformal, 1.);
+    }
+    ScaleFactor const slow{.rate = 0x1p-600};
+    auto const step = slow.advance(slow.at(0), 0x1p-600, Clock::conformal);
+    EXPECT_EQ(step.physical, 0x1p-600);
+    EXPECT_EQ(step.supercomoving, 0x1p-600);
+}
+
 TEST(Friedmann, LinearClockConversionsAndFixedDefault) {
     ScaleFactor scale;
     EXPECT_FALSE(scale.enabled());

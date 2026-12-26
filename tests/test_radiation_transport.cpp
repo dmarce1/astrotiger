@@ -480,6 +480,20 @@ TEST(MixedFrame, ReducedSpeedConservesWeightedTotalsAndMarshakHeat) {
         std::runtime_error);
 }
 
+TEST(M2Transport, RejectsNonfiniteGridAndRatesBeforeChangingOutput) {
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    std::array<M2, 1> const initial{{{3., 0., 0., 0., 1., 0., 0., 1.}}};
+    std::array<M2, 1> next{};
+    auto const original = next;
+    EXPECT_THROW(radiation::transportM2(initial, next, {1, 1, 1}, inf, .1), std::invalid_argument);
+    EXPECT_THROW(radiation::transportM2(initial, next, {1, 1, 1}, 1., 0., inf), std::invalid_argument);
+    EXPECT_EQ(next, original);
+    std::array<radiation::M3, 1> const cubic{};
+    std::array<radiation::M3, 1> out{};
+    EXPECT_THROW(radiation::transportM3(cubic, out, {1, 1, 1}, 1., 0., inf), std::invalid_argument);
+    EXPECT_EQ(out, cubic);
+}
+
 TEST(M2Transport, ExtremeBeamsCrossOneCellWithoutOverflow) {
     constexpr double e = 1.e308;
     for (double const sign : {-1., 1.}) {

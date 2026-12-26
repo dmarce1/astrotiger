@@ -308,6 +308,14 @@ TEST(Matrix, IntegralInversesRejectUnrepresentableResults) {
     EXPECT_THROW(matrixInverse(narrow), std::overflow_error);
 }
 
+TEST(Matrix, InverseDoesNotRequireARepresentableDeterminant) {
+    for (double s : {0x1p-600, 0x1p600}) {
+        SquareMatrix<double, 2> const a{0., s, s, s};
+        auto const inverse = matrixInverse(a);
+        EXPECT_EQ(inverse, (SquareMatrix<double, 2>{-1 / s, 1 / s, 1 / s, 0.}));
+    }
+}
+
 TEST(Matrix, MissingPivotReturnsZeroDeterminant) {
     SquareMatrix<double, 2> singular{1, 2, 2, 4};
     EXPECT_EQ(matrixInverseAndDeterminant(singular), 0);
@@ -379,6 +387,39 @@ TEST(Matrix, LuChecksPivotsAndIntegralRange) {
     EXPECT_EQ(lu, a);
 }
 
+TEST(Matrix, LuProductCancelsBeforeNarrowing) {
+    constexpr int high = std::numeric_limits<int>::max();
+    auto const lu = matrixLUDecompose(SquareMatrix<int, 2>{1, high, 2, high});
+    Matrix<int, 2, 1> x{-high, 2};
+    matrixLUMultiply(lu, x);
+    EXPECT_EQ(x, (Matrix<int, 2, 1>{high, 0}));
+}
+
+TEST(Matrix, LuProductChecksIntegralRange) {
+    constexpr unsigned high = std::numeric_limits<unsigned>::max();
+    Matrix<unsigned, 2, 1> x{2, 1};
+    EXPECT_THROW(matrixLUMultiply((SquareMatrix<unsigned, 2>{high, 0, 0, 1}), x),
+        std::overflow_error);
+    x = {1, 1};
+    EXPECT_THROW(matrixLUMultiply((SquareMatrix<unsigned, 2>{1, high, 0, 1}), x),
+        std::overflow_error);
+    x = {1, 1};
+    EXPECT_THROW(matrixLUMultiply((SquareMatrix<unsigned, 2>{1, 0, high, 1}), x),
+        std::overflow_error);
+}
+
+TEST(Matrix, QrPreservesOrthogonalityForSubnormalPivots) {
+    double const d = std::numeric_limits<double>::denorm_min();
+    SquareMatrix<double, 2> const a{d, 0, d, 1};
+    SquareMatrix<double, 2> q, r;
+    matrixQRDecomposition(a, q, r);
+    auto const gram = matrixTranspose(q) * q;
+    EXPECT_DOUBLE_EQ(gram(0, 0), 1.);
+    EXPECT_DOUBLE_EQ(gram(1, 1), 1.);
+    EXPECT_EQ(r(1, 0), 0.);
+    EXPECT_EQ(r(0, 0), std::hypot(d, d));
+}
+
 TEST(Matrix, LuHandlesTinyNonzeroPivots) {
     constexpr double tiny = 0x1p-1025;
     SquareMatrix<double, 2> const a{tiny, 1, tiny, 2};
@@ -386,6 +427,27 @@ TEST(Matrix, LuHandlesTinyNonzeroPivots) {
     EXPECT_EQ(lu(1, 0), 1.);
     matrixLURecompose(lu);
     EXPECT_EQ(lu, a);
+}
+
+TEST(Matrix, QrComposesRotationsInFactorizationOrder) {
+    SquareMatrix<double, 3> const a{3, -1, 5, 4, 2, 0, -2, 1, 3};
+    SquareMatrix<double, 3> q, r;
+    matrixQRDecomposition(a, q, r);
+    auto const product = q * r;
+    auto const gram = matrixTranspose(q) * q;
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            EXPECT_NEAR(product(i, j), a(i, j), 5e-15);
+            EXPECT_NEAR(gram(i, j), double(i == j), 1e-15);
+            if (j < i) {
+                EXPECT_EQ(r(i, j), 0.);
+            }
+        }
+    }
+    SquareMatrix<unsigned, 3> const permutation{0, 1, 0, 0, 0, 1, 1, 0, 0};
+    SquareMatrix<unsigned, 3> integralQ, integralR;
+    matrixQRDecomposition(permutation, integralQ, integralR);
+    EXPECT_EQ(integralQ * integralR, permutation);
 }
 
 TEST(Matrix, QrSkipsZeroPairs) {

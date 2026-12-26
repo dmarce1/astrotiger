@@ -68,27 +68,43 @@ namespace {
     // to dt first and then adding rate*dt to a can erase the entire residual scale.
     Interval linearInterval(State start, double elapsed, Clock clock) {
         auto const [a, rate] = start;
-        double dt = elapsed;
+        if (rate == 0) {
+            // Convert one factor of a at a time. Its square need not fit.
+            double const eta = clock == Clock::physical ? elapsed / a :
+                clock == Clock::supercomoving ? elapsed * a : elapsed;
+            double const dt = clock == Clock::physical ? elapsed : eta * a;
+            double const drift = clock == Clock::supercomoving ? elapsed : eta / a;
+            return {start, checked(dt), checked(eta), checked(drift)};
+        }
+        long double dt = elapsed;
         double end;
         if (clock == Clock::conformal) {
-            end = a * std::exp(rate * elapsed);
-            dt = rate == 0 ? a * elapsed : a * (std::expm1(rate * elapsed) / rate);
+            long double const exponent = static_cast<long double>(rate) * elapsed;
+            end = a * std::exp(exponent);
+            dt = a * (std::expm1(exponent) / rate);
         } else if (clock == Clock::supercomoving) {
-            double const denominator = std::fma(-rate * a, elapsed, 1.);
+            long double const product = static_cast<long double>(rate) * a;
+            long double denominator = 1 - product * elapsed;
+            // At the expansion horizon the rounding error in rate*a can
+            // be as large as the remaining distance. Recover both products.
+            if (std::abs(denominator) < .5L) {
+                denominator = std::fma(-product, elapsed, 1.L) -
+                    std::fma(static_cast<long double>(rate), a, -product) * elapsed;
+            }
             if (!(denominator > 0)) {
                 throw std::domain_error("Supercomoving interval reaches the expansion horizon");
             }
             end = a / denominator;
-            dt = a * end * elapsed;
+            dt = static_cast<long double>(a) * end * elapsed;
         } else {
-            end = std::fma(rate, dt, a);
+            end = std::fma(rate, elapsed, a);
         }
         checkScale(end);
         double eta = elapsed;
         if (clock != Clock::conformal) {
-            double const change = rate * dt / a;
-            eta = change == 0 ? dt / a :
-                                (change < -0.5 ? std::log(end / a) : std::log1p(change)) / rate;
+            long double const change = rate * dt / a;
+            eta = (change < -0.5 ? std::log(static_cast<long double>(end) / a) :
+                                    std::log1p(change)) / rate;
         }
         double const drift = clock == Clock::supercomoving ? elapsed : dt / a / end;
         return {{end, rate}, checked(dt), checked(eta), checked(drift)};
