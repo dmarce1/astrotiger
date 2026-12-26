@@ -176,8 +176,11 @@ struct GrayState : std::array<T, (rank + 1) * (rank + 1)> {
                     auto const& u = *this;
                     T const energy = u[0];
                     auto valid = energy > 0 && energy <= std::numeric_limits<double>::max();
-                    for (int f = 1; f < fieldCount(); ++f)
-                        valid = valid && abs(u[f]) - energy <= kRoundoff * energy;
+                    // Subtracting a rejected negative energy can overflow.
+                    if (std::experimental::all_of(valid)) {
+                        for (int f = 1; f < fieldCount(); ++f)
+                            valid = valid && abs(u[f]) - energy <= kRoundoff * energy;
+                    }
                     // A bad lane can contain a vacuum or an unbounded ratio.
                     // Never evaluate a division there, even speculatively.
                     if (std::experimental::all_of(valid)) {

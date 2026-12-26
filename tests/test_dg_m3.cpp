@@ -1,7 +1,9 @@
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <cstddef>
 #include <experimental/simd>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 #include <string>
@@ -43,6 +45,21 @@ TEST(DgM3, PackedAdmissibilityMatchesIndependentScalarDecisions) {
                 EXPECT_EQ(bool(valid[lane]), radiation::m3Realizable(at(lane), false, check));
         }
     }
+}
+
+TEST(DgM3, PackedRejectedEnergyAvoidsOverflow) {
+    using V = std::experimental::native_simd<double>;
+    M3State<V, 3> u;
+    u.fill(V(0));
+    u[0] = 3;
+    u[4] = u[7] = 1;
+    u[0][0] = -std::numeric_limits<double>::max();
+    u[1][0] = std::numeric_limits<double>::max();
+    std::feclearexcept(FE_ALL_EXCEPT);
+    auto const valid = u.realizable();
+    EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_DIVBYZERO | FE_INVALID), 0);
+    for (std::size_t lane = 0; lane < V::size(); ++lane)
+        EXPECT_EQ(bool(valid[lane]), lane != 0);
 }
 
 TEST(DgM3, SinglePrecisionBeamAndSlabRingCloseAtInputPrecision) {
