@@ -57,6 +57,7 @@ class PeriodicGravity {
     double maximum_ = 0;
     double residual_ = 0;
     double binding_ = 0;
+    double gasMass_ = 0;
     double particleLimit_ = std::numeric_limits<double>::infinity();
     std::optional<dark_matter::Particles> particles_;
     std::span<dark_matter::Particle const> bodies_;
@@ -369,6 +370,7 @@ class PeriodicGravity {
             // the completed step limit for a single-site calculation.
             auto const finish = [&](Sums const &sums) {
                 auto const gas = Moments::unpack(sums);
+                gasMass_ = double(gas.mass);
                 auto const c = batch_ ? batch_->balance(*solver_, width_, gas) :
                                         particles_->balance(*solver_, gas);
                 if (!batch_) {
@@ -411,7 +413,9 @@ class PeriodicGravity {
         } else {
             auto const sums = distributed::sumPatches<long double, Sums{}.size()>(
                 mesh_, counts_.size(), row, account);
-            correction = Moments::unpack(sums).correction();
+            auto const gas = Moments::unpack(sums);
+            gasMass_ = double(gas.mass);
+            correction = gas.correction();
         }
         forPatches(mesh_.size(), [&](size_t p) {
             if (mesh_.owns(p)) {
@@ -498,7 +502,7 @@ class PeriodicGravity {
     // enter this constraint. Only the energy mean may change.
     void finishWork(double previous, std::span<gravity_work::Budget> rows, double half) {
         size_t const site = traffic_ ? distributed::rank() : 0;
-        std::vector<double> weights(counts_[site]);
+        auto weights = std::make_unique_for_overwrite<double[]>(counts_[site]);
         forPatches(mesh_.size(), [&](size_t p) {
             if (!mesh_.owns(p)) {
                 return;
@@ -522,24 +526,37 @@ class PeriodicGravity {
                 ++traffic_->gravityPackets;
             },
             [&](auto const &sums) {
-                return std::array{gravity_work::Budget::fraction(previous, potentialEnergy(), sums)};
+                double const volume = length_ * length_ * length_;
+                return gravity_work::Budget::correction(
+                    previous, potentialEnergy(), sums, gasMass_ / volume);
             });
-        if (result[0] == 0) {
+        if (result[0] == 0 && result[1] == 0) {
             return;
         }
         forPatches(mesh_.size(), [&](size_t p) {
             if (mesh_.owns(p)) {
-                auto &energy = mesh_.state(p)[4][0];
+                auto &u = mesh_.state(p);
+                auto &energy = u[4][0];
+                auto const *weight = result[1] == 0 ? weights.get() + offsets_[p] :
+                                                       std::begin(u[3][0]);
+                double const scale = result[1] == 0 ? result[0] : result[1];
                 for (size_t i = 0; i < energy.size(); ++i) {
-                    energy[i] += result[0] * weights[offsets_[p] + i];
+                    energy[i] += scale * weight[i];
                 }
             }
         });
     }
 
+    void remapped() {
+        double const previous = potentialEnergy();
+        index();
+        solve();
+        correctRemap(previous);
+    }
+
 public:
     // Construct after initialization or restart. All further mesh changes
-    // go through adapt() so a remap also updates the gravitational field.
+    // go through adapt() or regrid() so the gravitational field follows.
     // Keep any supplied particle storage alive and unchanged between calls.
     PeriodicGravity(Mesh &mesh, double length, double constant,
         std::span<dark_matter::Particle> particles)
@@ -577,14 +594,16 @@ public:
     }
 
     bool adapt(double threshold) {
-        double const previous = potentialEnergy();
         if (!mesh_.adapt(threshold)) {
             return false;
         }
-        index();
-        solve();
-        correctRemap(previous);
+        remapped();
         return true;
+    }
+
+    void regrid(typename Mesh::Layout const &layout) {
+        mesh_.regrid(layout);
+        remapped();
     }
 
     int width() const {

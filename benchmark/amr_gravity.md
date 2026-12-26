@@ -60,8 +60,8 @@ $\rho\mathbf v$ to momentum and
 $\mathbf v\cdot(\mathbf m+\rho\mathbf v/2)$ to gas energy, using the old
 momentum $\mathbf m$. Internal energy and the entropy tracer remain unchanged
 by the kick. Gravity is second-order split in time for either integrator.
-The method does not enforce exact conservation of gas plus field energy.
-`total_energy_change` includes the change in $\langle\rho\phi\rangle/2$.
+The [synchronized work correction](#conservative-gravitational-work)
+then balances the gas, particle and binding energies.
 
 Version 6 checkpoints store the box length and Newton constant and reject
 a restart into ordinary Euler or a different gravity configuration.
@@ -73,6 +73,75 @@ coarsening and rejection of a partially applied kick. They also integrate
 the moments of asymmetric DG data, compare with a transport-only replay
 when gas crosses a periodic seam, and check a moving compact disturbance
 with quiet seams.
+
+## Conservative gravitational work
+
+For the stationary periodic gas solver the invariant per unit box volume is
+
+$$
+\mathcal E=\langle E_{\rm gas}\rangle+K_{\rm p}/L^3+W,\qquad
+W=\tfrac12\langle\rho_{\rm gas}\phi\rangle+
+  \frac{1}{2L^3}\sum_p m_p\phi_p .
+$$
+
+Gas energy includes both thermal and kinetic energy. The optional particles
+contribute kinetic energy $K_{\rm p}$ and see the same potential as the gas.
+Both potential gathers are adjoints of mass deposition. The diagnostic
+`total_energy_change` reports the difference in $\mathcal E$.
+
+For a fixed layout and a reciprocal linear Poisson solve, the integrated
+gas-only work satisfies
+
+$$
+W^n-W^{n+1}=-\langle\bar\phi,\rho^{n+1}-\rho^n\rangle
+=\frac{1}{L^3}\sum_{i\to j} F_{ij}(\bar\phi_i-\bar\phi_j).
+$$
+
+Here $\bar\phi$ averages the two endpoint potentials. Each oriented face
+appears once and $F_{ij}$ is its signed mass transfer over the full step.
+The second equality follows by summing the density update by parts. Thus
+the final density after reflux includes all accepted fine substeps, even
+for RK interfaces where a provisional coarse flux has been replaced.
+[Mullen et al., equations 57–59](https://arxiv.org/pdf/2012.01340#page=8)
+derive work from the continuity flux and averaged field.
+[Castro](https://amrex-astro.github.io/Castro/docs/AMR.html) updates gravity
+sources following synchronization.
+
+AstroTiger imposes the **integrated** work using the actual endpoint
+difference. This also accounts for inexact solves and particle motion.
+The local estimate is the work of the two corrected velocity kicks.
+Let $Q$ be its volume average and $H_i$ a lower bound on the available
+thermal energy density in leaf $i$. At synchronization the
+[work correction](../include/amr_gravity_work.hpp) adds to each gas
+energy mean
+
+$$
+\delta E_i=H_i\frac{W^n-W^{n+1}-\Delta K_{\rm p}/L^3-Q}{\langle H\rangle}.
+$$
+
+This minimizes $\langle(\delta E)^2/H\rangle$ over cells with positive
+reserve subject to the integral constraint. It preserves the density,
+momentum, tracer and higher energy modes. It can change temperature.
+This is a global constraint with a local kick estimate. Individual cells
+need not receive the work obtained by splitting each face contribution
+equally between its neighbors. There is no second flux register and no
+renormalization of hydro transport errors.
+
+The thermal bound uses the mean-velocity frame. Subtract absolute nonconstant
+Legendre coefficients from mean density and comoving energy, and bound
+the remaining kinetic energy using the momentum fluctuations and the
+density lower bound. Cells with no certified reserve receive zero weight.
+If the entire box lacks reserve, positive work is shared by gas mass.
+An unaffordable energy debit raises an error before any redistribution.
+The entropy tracer retains its independent dual-energy evolution.
+
+A regrid uses the same equation with $Q=\Delta K_{\rm p}=0$. The old
+and new solves may even have different Poisson widths. Use
+`PeriodicGravity::adapt` or `PeriodicGravity::regrid` to update a live
+hierarchy. The distributed driver applies the remap work on the assembled
+console mesh before checkpointing or redistributing. The initial hierarchy
+defines the reference state. Restart reconstructs the field from the saved
+state without applying the work a second time.
 
 ## Force and torque at synchronization
 
@@ -162,13 +231,19 @@ more sites, remote owners send summaries to the root, which returns one
 16-double total to every other site. The gravity counters include these
 buffers. Each owner corrects its cached accelerations before either kick.
 
+After both kicks each remote owner sends two more doubles per patch
+(delivered work and thermal reserve) in one buffer. The console returns
+two coefficients in a single reply to each other site, including idle ones.
+Particle energies are accumulated in stable ID order within each patch
+before and after migration. No particle records enter the work reduction.
+
 Each batch starts with a solve and performs one more after every
 accepted cycle. A longer `--amr.batchCycles` interval amortizes the
 initial solve. Zero keeps patches resident until the next scheduled
 regrid, output, checkpoint or final time. The console gathers complete
 patch states at those boundaries. The next batch reconstructs gravity
-from the remapped or restored density. A regrid that changes the mesh
-at the end of the run triggers a console solve for the final diagnostics.
+from the remapped or restored density. Every layout change triggers a
+console solve for the remap work, including a regrid at the final time.
 The checkpoint format is independent of rank count. The standalone
 worker test compares all modal coefficients and gravity diagnostics
 with a serial reference over two consecutive batches on a two-level mesh.
@@ -227,8 +302,10 @@ repartition without recording any locality IDs in the checkpoint.
 * A departing remote owner adds an eight-byte destination tag. Moves to
   locality zero also append 24 bytes of momentum. Moves to any other
   locality send a 64-byte record, grouped by destination. An idle site
-  receives 88 bytes in two buffers per solve. The gravity counters measure
-  packed payloads and exclude protocol overhead and scalar reductions.
+  receives 88 bytes in two buffers per solve. The additional work
+  reduction costs $16(P+1)$ bytes per remote owner per accepted step.
+  The gravity counters measure packed payloads and exclude protocol
+  overhead and the scalar maximum reduction.
 
 Use the [checkpoint comparison](check_hpx_patches.py) with a two-locality
 launcher. The `gravity3_dm_rk_*` and `gravity3_dm_ader_*` cases check

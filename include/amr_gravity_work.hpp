@@ -63,15 +63,22 @@ struct Budget {
         return {double(supplied), double(available)};
     }
 
-    static double fraction(double oldBinding, double newBinding, std::array<double, 2> sums) {
-        double const missing = (oldBinding - newBinding) - sums[0];
+    // Return the coefficients of the heat and mass weights. A cold flow
+    // with no certified reserve can still absorb positive work.
+    static std::array<double, 2> correction(double oldBinding, double newBinding,
+        std::array<double, 2> sums, double meanDensity) {
+        auto const [delivered, heat] = sums;
+        double const missing = (oldBinding - newBinding) - delivered;
         if (missing == 0) {
-            return 0;
+            return {};
         }
-        if (!(sums[1] > 0 && missing > -sums[1])) {
-            throw std::domain_error("Insufficient resolved heat for conservative gravitational work");
+        if (heat > 0 && missing > -heat) {
+            return {missing / heat, 0};
         }
-        return missing / sums[1];
+        if (missing > 0 && meanDensity > 0) {
+            return {0, missing / meanDensity};
+        }
+        throw std::domain_error("Insufficient resolved heat for conservative gravitational work");
     }
 };
 
