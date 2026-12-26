@@ -348,6 +348,12 @@ $dt/a^2$ over the whole step. Each step needs one new solve after initialization
 The mesh sets the short-range force resolution. There are no particle collisions
 or subcell pair corrections.
 
+The [self-gravity kicks](benchmark/amr_gravity.md#force-and-torque-at-synchronization)
+cancel total force and torque to roundoff. On coupled grids the correction
+includes particles and gas on all active levels, even with hydro subcycling.
+The center of mass follows the total momentum, with the appropriate drift
+time and changes from material crossing the periodic seams.
+
 The [background expansion](#uniform-time-dependent-scale-of-the-3d-mesh) is
 prescribed separately from the deposited density. For particles representing
 all matter in a Friedmann model, choose $M/L^3=3H_0^2\Omega_m/(8\pi G)$

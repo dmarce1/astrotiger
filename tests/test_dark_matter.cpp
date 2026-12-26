@@ -186,6 +186,64 @@ TEST(DarkMatter, ConstantScaleRescalesBothKicksAndDrift) {
     EXPECT_EQ(bodies, reference);
 }
 
+TEST(DarkMatter, OffAxisKicksPreserveSpinAndBarycentricMotion) {
+    std::array bodies{Particle{{.23, .52, .31}, {.1, -.2, .3}, .3},
+        Particle{{.67, .46, .41}, {-.2, .4, -.3}, .2},
+        Particle{{.32, .33, .37}, {.4, .3, .1}, .1}};
+    auto const totals = [&] {
+        std::array<double, 9> result{};
+        for (auto const &body : bodies) {
+            for (int i = 0; i < 3; ++i) {
+                int const j = (i + 1) % 3, k = (i + 2) % 3;
+                result[i] += body.mass * body.momentum[i];
+                result[i + 3] += body.mass * body.position[i];
+                result[i + 6] += body.mass * (body.position[j] * body.momentum[k] -
+                    body.position[k] * body.momentum[j]);
+            }
+        }
+        return result;
+    };
+    auto const initial = totals();
+    Evolution evolution(bodies, 8, 1., 1.);
+    cosmology::ScaleFactor const scale{.initial = .75, .rate = .5};
+    auto state = scale.at(0);
+    constexpr double dt = .001;
+    for (int i = 0; i < 8; ++i) {
+        ASSERT_EQ(evolution.advance(scale, state, dt), dt);
+    }
+    EXPECT_GT(std::abs(bodies[0].momentum[0] - .1), 1.e-4);
+    auto const final = totals();
+    double const drift = 8 * dt / (scale.initial * state.a);
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_NEAR(final[d], initial[d], 2.e-15);
+        EXPECT_NEAR(final[d + 3], initial[d + 3] + drift * initial[d], 2.e-15);
+        EXPECT_NEAR(final[d + 6], initial[d + 6], 2.e-15);
+    }
+}
+
+TEST(DarkMatter, ClosePairOffAxisHasNoTransverseSelfImpulse) {
+    // The lever arm is much shorter than the distance from the box origin.
+    constexpr double h = 0x1p-31;
+    std::array bodies{Particle{{.8125, .7, .4}, {}, .3},
+        Particle{{.8125 + h, .7 - 2 * h, .4 + h}, {}, .1}};
+    Particles particles(bodies, 1.);
+    gravity::Solver field(8, 1., {.boundary = gravity::Boundary::periodic});
+    auto density = field.scalarSource();
+    std::fill(density.begin(), density.end(), 0.);
+    particles.deposit(density, 8);
+    field.solve(density);
+    particles.balance(field);
+    particles.finishKick(field, 1.);
+    auto const &p = bodies[0].momentum;
+    double const scale = std::abs(p[0]);
+    ASSERT_GT(scale, 0.);
+    EXPECT_NEAR(p[0], p[2], 1.e-13 * scale);
+    EXPECT_NEAR(-2 * p[0], p[1], 1.e-13 * scale);
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_NEAR(3 * p[d], -bodies[1].momentum[d], 1.e-13 * scale);
+    }
+}
+
 TEST(DarkMatter, LeapfrogIsSecondOrderInAnExpandingUniverse) {
     auto const evolve = [](int steps) {
         std::array bodies{Particle{{0.3, 0.51, 0.64}, {0.02, 0, 0}, 0.001},
