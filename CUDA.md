@@ -43,10 +43,10 @@ compute-sanitizer --tool memcheck --error-exitcode 1 build_gpu/cuda_tests
 | Solver | Device work | Host work |
 | --- | --- | --- |
 | Gravity | Second- and fourth-order multigrid, colored smoothing, mean or adjoint restriction, prolongation, residual reduction and coarse solves | Source assembly, exterior boundary data, James FFT, periodic gauge and output |
-| Euler and relativistic hydro | Order-three DG volume, same-level and coarse–fine faces, SSPRK3 interpolation and reflux for 2D and 3D Euler (including rotation) and 2D relativistic HLL and HLLC | Mesh changes, timestep choice, stage limiting and subcycle scheduling |
+| Euler and relativistic hydro | Order-three DG volume, same-level and coarse–fine faces, SSPRK3 interpolation and reflux for 2D and 3D Euler (including rotation) and 2D relativistic HLL and HLLC, slope limiting and positivity | Mesh changes, timestep choice, global moment restoration and subcycle scheduling |
 | ADER | Local order-three Euler predictor, rotating-basis momentum source, predictor limiting, volume and face corrections including coarse–fine space-time traces | Other prescribed sources and unsupported predictor configurations |
-| Ideal MHD | 2D orders two and three and 3D order three on the patch mesh, magnetic curl evaluation, wave bounds, volume derivatives, electric moments, interior HLL and HLLD faces, GLM damping | Patch and batch seams, coarse half-face bounds, shared electric traces, boundary lifts, flux registers and positivity checks |
-| Radiation | Periodic order-three M1 DG derivatives, M1 Gaussian transport, M2 and M3 gray closure and periodic transport, stationary scattering and reflected octants | Slab-specific closures, implicit material exchange, DG limiting and states that require the full host closure |
+| Ideal MHD | 2D orders two and three and 3D order three on the patch mesh, magnetic curl evaluation, wave bounds, volume derivatives, electric moments, interior and patch HLL and HLLD faces, GLM damping, synchronized RK, CT sharing, linear slope limiting and stage positivity | Subcycling, ADER, distributed work, retries and final CT curl for diagnostics |
+| Radiation | Periodic order-three M1 DG limiting and derivatives, M1 Gaussian transport, M2 and M3 gray closure and periodic transport, stationary scattering and reflected octants | Slab-specific closures, implicit material exchange and states that require the full host closure |
 
 Unsupported solver configurations follow their CPU implementations.
 The host retries a rejected gray closure or MHD batch before using its
@@ -63,24 +63,32 @@ step, a rejected update or a source kick.
 * **Euler and SRHD.** Periodic grids and synchronized AMR meshes retain
   the basis and neighbor tables. A rate change updates the three angular
   velocity parameters and the level schedules. The cell centers stay on
-  the device. On synchronized meshes, SSPRK3 keeps the original state, running
-  sum and current solution on the device. Host limiters read each stage,
-  and only changed coefficients are sent back. A bitmap marks edits and
-  positive zeros need no literal. Dense edits use one full upload. Bitwise comparison with
-  the last successful download also catches edits made through old host
-  references. Subcycled meshes share one batch across all fine steps of
-  a synchronization interval.
-* **ADER.** The source-free Euler predictor feeds the volume and face
-  correctors directly. The host receives only the required coarse/fine
-  predictor traces and, for stationary drift correction, the momentum
-  means. It also receives the corrected state for limiting. Synchronized
-  steps reuse the space-time tables, storage and state mirror.
-* **MHD.** Batches of up to 4,096 cells share the mesh lifetime. Geometry
-  and basis data stay resident. The first eligible residual can use the
-  state just uploaded for the wave-speed bound. The GPU accumulates
-  interior fluxes and electric moments and returns the active residuals
-  and status together. The host owns patch seams, stage updates, limiting,
-  subcycling and retries. These writes invalidate the earlier device state.
+  the device. Periodic SSPRK3 and synchronized local patches can run
+  three stages and the endpoint limiter with one result download. The
+  Euler limiter uses characteristic or hierarchical moment differences.
+  The relativistic path limits components. All directions read the same
+  state. Synchronized ghost transfers use the same dyadic Legendre
+  operators and child order as the CPU. A bitmap records subsequent
+  changes to the host copy. Positive zeros need no literal and dense
+  edits use a single full upload.
+* **ADER.** The Euler predictor feeds the volume and face correctors.
+  The device can limit the corrected state before returning it. A drift
+  correction needs the momentum means. Subcycling also exports selected
+  parent predictors. The device predicts and transfers limiter ghosts
+  using the waiting parents and fine siblings. The host reduces moment losses, restores the global moments and updates the
+  entropy tracer. Uncertain admissibility leaves the host retry path
+  available.
+* **MHD.** A synchronized RK step keeps a complete local mesh, its
+  boundary plan, the original state and a working stage on the GPU.
+  A warm step uploads the current coefficients and returns the wave
+  bound and the final state with its acceptance flag. Shared CT moments
+  have a single writer. Hanging traces follow dependency order and
+  third-order 3D CT applies the same interior energy projection as the
+  CPU. Limited second-order 2D patches use mean stencils across levels.
+  Rejected steps restart from the intact host state. Subcycling, ADER
+  and layouts exceeding the device memory or indexing budget retain the
+  streaming path with host stage updates. The memory estimate reserves
+  a quarter of currently free memory for other allocations.
 * **Gravity.** The multigrid hierarchy stays on the device. Periodic solves
   transfer compact interiors and reconstruct ghosts on the host. Isolated
   solves upload the exterior data around a zero interior. James screening
@@ -88,7 +96,10 @@ step, a rejected update or a source kick.
   reuses the source and interior and imports only the new boundary values.
 * **Radiation.** Stationary periodic M1 scattering can run the entire
   third-order IMEX step and consecutive diffusion steps on the device.
-  The host receives the final state only after the CFL and admissibility
+  Each stage and the endpoint enforce the M1 cone using Bernstein
+  controls and a nodal check. For split sources the host receives scale
+  factors only when a correction is needed. Resident runs preserve the
+  original first row for the RK sum. The final state returns after CFL and admissibility
   checks succeed. Rejection leaves the original state intact for the
   ordinary host limiter and retry path. The octant pulse can already
   advance multiple steps without transferring the halos.
@@ -126,9 +137,16 @@ ASTROTIGER_CUDA=1 ./build_gpu/astrotiger --hpx:threads=1 --hpx:use-process-mask 
 
 ## Numerical references
 
+[AMReX](https://doi.org/10.1177/10943420211022811) describes device data
+management and ghost fills across refinement levels.
+[AthenaK](https://arxiv.org/abs/2409.16053) groups block operations
+on accelerators, including MHD and adaptive mesh updates.
+
 [Klöckner et al.](https://arxiv.org/abs/0901.1024) separate the element and
 face work of nodal DG on GPUs. [GAMER-2](https://arxiv.org/abs/1712.07070)
 groups adaptive mesh work for CPU and GPU execution.
+[GPU Accelerated Discontinuous Galerkin Methods](https://arxiv.org/abs/1403.1661)
+implements slope limiting on the device for shallow water equations.
 [ATON](https://arxiv.org/abs/1004.2503) uses GPU moment transport, and
 [Garrett et al.](https://www.sciencedirect.com/science/article/pii/S0021999115005896)
 exploit the structure of entropy-based moment systems.
@@ -156,7 +174,7 @@ for the provisional coarse solve.
 
 `ASTROTIGER_CUDA=auto` selects the backend once for the entire local
 hierarchy, including fine-only ticks. The host still schedules levels,
-fills limiter halos, and handles timestep retries. Distributed patch
+uses donor data for entropy synchronization, and handles retries. Distributed patch
 solves continue to use the CPU. The flux-register convention follows
 [AMReX's description of reflux](https://amrex-codes.github.io/amrex/docs_html/AmrCore.html).
 The [Trixi GPU mortar implementation](https://github.com/ShahuK283/trixi-gpu-amr-gsoc)
