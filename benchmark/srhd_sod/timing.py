@@ -12,11 +12,55 @@ SOLVERS = ("hll", "hllc")
 WIDTHS = (64, 128, 256)
 
 
-def run(args):
+def pinned_cpu():
     affinity = os.sched_getaffinity(0)
     if len(affinity) != 1:
         raise SystemExit("Pin this process to one logical CPU using taskset -c")
-    cpu, = affinity
+    return next(iter(affinity))
+
+
+def measure(build, solver, amr, cpu, pair, digests, archive=None, reference=None):
+    """Run all widths in one HPX process, checking affinity and repeatability."""
+    records = []
+    command = [build.resolve() / f"sod_{solver}", "--hpx:threads=1",
+               "--hpx:use-process-mask", "--hpx:print-bind"]
+    with tempfile.TemporaryDirectory() as work:
+        with subprocess.Popen(command, cwd=work, stdout=subprocess.PIPE, text=True) as task:
+            for line in task.stdout:
+                print(f"pair={pair} cpu={cpu} amr={int(amr)}", line.rstrip(), flush=True)
+                if not line.startswith(f"{solver} N="):
+                    continue
+                for thread in Path(f"/proc/{task.pid}/task").iterdir():
+                    try:
+                        mask = os.sched_getaffinity(int(thread.name))
+                    except ProcessLookupError:
+                        continue
+                    if mask != {cpu}:
+                        task.terminate()
+                        raise RuntimeError(f"Unexpected CPU affinity: {mask}")
+                info = dict(item.split("=") for item in line.split()[1:])
+                if amr != ("mixed_steps" in info):
+                    task.terminate()
+                    raise RuntimeError("Unexpected AMR mode in benchmark binary")
+                records.append(info)
+            if task.wait() or tuple(int(r["N"]) for r in records) != WIDTHS:
+                raise RuntimeError(f"Incomplete {solver} run")
+        for width in WIDTHS:
+            name = f"{solver}_{width}.csv"
+            data = (Path(work) / name).read_bytes()
+            digest = hashlib.sha256(data).digest()
+            if digests.setdefault((amr, name), digest) != digest:
+                raise RuntimeError(f"Profile changed between trials: {name}")
+            if reference and (reference / name).read_bytes() != data:
+                raise RuntimeError(f"Profile differs from reference: {name}")
+            if archive and pair == 1:
+                with (archive / name).open("xb") as profile:
+                    profile.write(data)
+    return records
+
+
+def run(args):
+    cpu = pinned_cpu()
     digests = {}
     fields = ["steps", "wall_s", "advance_s"]
     if args.amr:
@@ -29,48 +73,14 @@ def run(args):
                 path = args.archive / f"{solver}_{width}.csv"
                 if path.exists():
                     raise FileExistsError(path)
-    with tempfile.TemporaryDirectory() as work, args.output.open("x", newline="") as log:
+    with args.output.open("x", newline="") as log:
         rows = csv.writer(log, lineterminator="\n")
         rows.writerow(["pair", "cpu", "solver", "width", *fields])
         for pair in range(1, args.pairs + 1):
-            results = []
             for solver in (SOLVERS if pair % 2 else reversed(SOLVERS)):
-                command = [args.build.resolve() / f"sod_{solver}", "--hpx:threads=1",
-                           "--hpx:use-process-mask", "--hpx:print-bind"]
-                with subprocess.Popen(command, cwd=work, stdout=subprocess.PIPE, text=True) as task:
-                    seen = []
-                    for line in task.stdout:
-                        print(f"pair={pair} cpu={cpu}", line.rstrip(), flush=True)
-                        if not line.startswith(f"{solver} N="):
-                            continue
-                        for thread in Path(f"/proc/{task.pid}/task").iterdir():
-                            try:
-                                mask = os.sched_getaffinity(int(thread.name))
-                            except ProcessLookupError:
-                                continue
-                            if mask != affinity:
-                                task.terminate()
-                                raise RuntimeError(f"Unexpected CPU affinity: {mask}")
-                        info = dict(item.split("=") for item in line.split()[1:])
-                        if args.amr != ("mixed_steps" in info):
-                            raise RuntimeError("Use --amr only with the patch AMR build")
-                        width = int(info["N"])
-                        seen.append(width)
-                        results.append([pair, cpu, solver, width, *(info[key] for key in fields)])
-                    if task.wait() or tuple(seen) != WIDTHS:
-                        raise RuntimeError(f"Incomplete {solver} run")
-                for width in WIDTHS:
-                    name = f"{solver}_{width}.csv"
-                    data = (Path(work) / name).read_bytes()
-                    digest = hashlib.sha256(data).digest()
-                    if digests.setdefault(name, digest) != digest:
-                        raise RuntimeError(f"Profile changed between trials: {name}")
-                    if args.reference and (args.reference / name).read_bytes() != data:
-                        raise RuntimeError(f"Profile differs from reference: {name}")
-                    if args.archive and pair == 1:
-                        with (args.archive / name).open("xb") as profile:
-                            profile.write(data)
-            rows.writerows(results)
+                for info in measure(args.build, solver, args.amr, cpu, pair, digests,
+                                    args.archive, args.reference):
+                    rows.writerow([pair, cpu, solver, info["N"], *(info[key] for key in fields)])
             log.flush()
 
 

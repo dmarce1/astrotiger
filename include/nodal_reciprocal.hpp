@@ -180,8 +180,10 @@ struct HermiteTransfer {
         // the first derivative, including the shorter radius 4 and 5 rows.
         // Only degree three has a coupled upper odd channel.
         double high = pairs == 3 ? 10 : pairs == 2 ? 4 : 1;
-        if (channel == 1)
-            high = radius == 6 ? (degree == 3 ? 11.25 : 12.) : radius == 5 ? -4. : .5;
+        if (channel == 1) {
+            constexpr double full[] = {0, -6, 0, -2.5};
+            high = radius == 6 ? full[degree] : radius == 5 ? (degree == 1 ? -5.5 : -4.) : .5;
+        }
         double const correction = channel == 3 ? 64 * oddSixth : 0.;
         std::array<double, 4> const c = difference ?
             std::array<double, 4>{0., -4., -4 * (x + 1. / 3), -4 * e - correction} :
@@ -197,6 +199,41 @@ struct HermiteTransfer {
                 a[6] += c[k];
         }
         return a;
+    }
+
+    // Spectral corrections for full-width rows. The same rows supply
+    // deposition and return. See benchmark/nodal_hermite_spectrum.md.
+    template <int N>
+    static void addFirst(double *center, typename gravity::Hermite<N>::Row const &w, int end) {
+        int const i = (N + 1) * end;
+        // (P-P^T)/2 T^3 (1-T)^2. The even bases have zero constant
+        // phase difference, giving a sixth-order zero in the deposit.
+        constexpr Filter skew{1, -2, -4, 10, 5, -20, 0, 20, -5, -10, 4, 2, -1};
+        double const scale = [&] {
+            if constexpr (N == 1)
+                return -5.5 * w[i];
+            else if constexpr (N == 2)
+                return -2.75 * w[i] - 192 * w[i + 2];
+            else
+                return 3.75 * w[i] - 880 * w[i + 2];
+        }() / 2048;
+        for (int j = 0; j < 13; ++j)
+            center[j - 6] += scale * skew[j];
+
+        if constexpr (N == 3) {
+            // U = T^4 (1-T)^2, V = T^5 (1-T). Both start at z^8.
+            // The two rational factors cancel the constant and quadratic
+            // alternating moments of the odd Hermite bases.
+            constexpr Filter u{1, -4, 2, 12, -17, -8, 28, -8, -17, 12, 2, -4, 1};
+            constexpr Filter v{-1, 8, -26, 40, -15, -48, 84, -48, -15, 40, -26, 8, -1};
+            double const first = w[i + 1], odd = w[i + 3] - first / 32;
+            constexpr double a = -1968;
+            constexpr double b = -944;
+            double const cu = (a * odd - b * (769. / 15360) * first) / 4096;
+            double const cv = b * odd / 4096;
+            for (int j = 0; j < 13; ++j)
+                center[j - 6] += cu * u[j] + cv * v[j];
+        }
     }
 
     template <int N>
@@ -246,6 +283,8 @@ struct HermiteTransfer {
                             for (int j = -reach; j <= reach; ++j)
                                 row[center + j - first] += v * smooth[reach - 3][6 + j] +
                                     (channel >= 2 ? delta * correction[reach - 3][6 + j] : 0.);
+                            if (reach == 6 && channel == 1)
+                                addFirst<N>(row.data() + (center - first), w, end);
                         }
                     }
                 }
