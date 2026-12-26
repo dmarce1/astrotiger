@@ -463,15 +463,16 @@ one-dimensional mesh.
 
 The periodic Alfvén wave and Orszag–Tang vortex support patch AMR. For
 the 2D cases, select a positive level limit or the octree layout. The
-3D wave always uses the patch solver. All levels take the same RK step.
+3D wave always uses the patch solver. Levels share a Runge–Kutta step by
+default. Add `--amr.subcycle=true` to take two fine steps per parent step.
 Brio–Wu remains one-dimensional. MHD requires a stationary mesh and
-rejects ADER and level subcycling.
+Runge–Kutta integration.
 
 ```sh
 ./build/astrotiger --run.problem=alfven_wave --grid.cellsPerAxis=16 \
   --amr.levels=1 --amr.regridInterval=4 --output.enabled=false
 ./build/astrotiger --run.problem=alfven_wave_3d --grid.cellsPerAxis=8 \
-  --amr.levels=1 --run.finalTime=0.02 --output.enabled=false
+  --amr.levels=1 --amr.subcycle=true --run.finalTime=0.02 --output.enabled=false
 ```
 
 The wave has constant density and energy. To exercise moving interfaces
@@ -736,6 +737,13 @@ The driver counts their intervals in cycles. For a two-level refinement,
 use `--amr.regridInterval=1` to check tags every four fine steps while all
 three levels are active. The reported `steps` includes the checkpoint cycle.
 `fine_steps` and `cell_updates` count accepted work since this invocation.
+
+For [patch MHD](benchmark/mhd.md#time-subcycling), the fine stages advance
+the shared magnetic potential on each coarse–fine face and edge. Both
+levels use the fine time integral of the fluid flux. With two occupied
+levels, compare against synchronized stepping using half the regrid
+interval in the subcycled run, or freeze both layouts with
+`--amr.regridInterval=0`. CT and GLM support both stepping modes.
 
 For SSPRK(3,3), [Hoang et al., Eq. (3.3)](https://arxiv.org/pdf/1905.09705#page=8)
 predict the coarse state for each fine stage from the first two coarse
@@ -1213,6 +1221,17 @@ After entropy synchronization, apply the Bernstein bound to the projected
 tracer alone, using its new mean. The hydro limiter computes these
 minima directly without storing a Bernstein control net. Output includes
 `tau_0`, `tau_1`, etc.
+
+On fixed and rotating 3D Euler patches, the spatial limiter uses
+`delta = 0.1 * q0` for density. A small positive density with finite
+momentum at a corner can otherwise dominate the CFL speed through
+`|m| / rho`. The relative bound follows the idea of
+[Rueda-Ramírez & Gassner, Eq. 9 and §5](https://arxiv.org/pdf/2102.06017#page=3).
+They use a finite-volume reference state for density and pressure.
+Here the reference is the cell mean and only density gets the larger margin.
+The same scaling applies after coarsening and to interpolated RK traces
+during subcycling. If a density control falls below the original roundoff
+margin, the patch limiter still keeps only the cell means.
 
 The hydro driver calls `applyLimiter()` after initialization and
 `advanceHydro(time, finalTime)` for each step. The latter returns the

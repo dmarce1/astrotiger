@@ -17,6 +17,12 @@
 
 namespace {
 
+using amr::TimeStepping;
+
+char const *stepName(TimeStepping method) {
+    return method == TimeStepping::subcycle ? "subcycle" : "synchronized";
+}
+
 struct Settings {
     MhdCleaning const cleaning = globalOptions.hydro.mhdCleaning;
     RiemannSolver const solver = globalOptions.hydro.mhdSolver;
@@ -233,7 +239,101 @@ TEST(AmrMHD, RejectsDiscontinuousPotentialEvenWhenTheCurlIsUnchanged) {
     checkInvariants(grid, before);
 }
 
-TEST(AmrMHD, MovingNestedOctreeWave) {
+TEST(AmrMHD, InconsistentBackgroundIsRejectedBeforeOverwritingMagneticModes) {
+    Settings const settings(MhdCleaning::ct);
+    using Grid = amr::MHD<2, 3>;
+    Grid grid(8, 1);
+    initialize(grid);
+    refineCorner(grid);
+    auto const before = grid.totals();
+    Grid::Layout layout;
+    std::vector<Grid::Fields> fields;
+    Grid::Potentials potentials;
+    for (size_t p = 0; p < grid.size(); ++p) {
+        layout.push_back(grid.region(p));
+        fields.push_back(grid.state(p));
+        potentials.push_back(grid.potential(p));
+    }
+    auto background = grid.background();
+    background[0] += 0.001;
+    EXPECT_THROW(
+        grid.restore(layout, fields, true, background, std::move(potentials)), std::runtime_error);
+    checkInvariants(grid, before);
+}
+
+TEST(AmrMHD, ConstantElectricFieldAtSplitEdges) {
+    Settings const settings(MhdCleaning::ct);
+    using Grid = amr::MHD<3, 3>;
+    Grid grid(4, 1);
+    // All three EMFs are nonzero. Losing a coarse quadrant can leave a
+    // divergence-free but spurious curl even in this constant flow.
+    std::array<double, 3> const b{0.41, -0.32, 0.65};
+    auto const u = Grid::State::fromPrimitive(1.1, {0.3, -0.1, -0.2}, 0.9, b);
+    grid.initialize(
+        [&](auto const &) { return u; }, [](auto const &) { return std::array<double, 3>{}; }, b);
+    refineCorner(grid);
+    auto const before = grid.totals();
+    double time = 0, worst = 0;
+    for (int step = 0; step < 8; ++step) {
+        time += grid.advance(time, 1, TimeStepping::subcycle);
+        checkInvariants(grid, before);
+        for (size_t p = 0; p < grid.size(); ++p) {
+            auto const &fields = grid.state(p);
+            for (int f = 0; f < u.fieldCount(); ++f)
+                for (size_t m = 0; m < fields[f].size(); ++m)
+                    for (double v : fields[f][m])
+                        worst = std::max(worst, std::abs(v - (m == 0 ? u[f] : 0.)));
+        }
+    }
+    EXPECT_LT(worst, 2e-12);
+}
+
+TEST(AmrMHD, LimitedVortexAcrossThreeLevels) {
+    Settings const settings(MhdCleaning::ct);
+    constexpr auto tree = amr::LayoutMode::octree;
+    amr::MHD<2, 2> grid(16, 2, tree, 2);
+    grid.initialize(mhd::orszagTang, mhd::orszagTangPotential, {}, true);
+    auto const before = grid.totals();
+    std::vector<std::vector<amr::PointD<2>>> tags(2);
+    tags[0].push_back({3, 3});
+    tags[1].push_back({6, 6});
+    ASSERT_TRUE(grid.regrid(amr::makeLayout<2>(16, tags, tree, 2)));
+    double t = 0;
+    for (int step = 0; step < 6; ++step) {
+        t += grid.advance(t, 1, TimeStepping::subcycle);
+        ASSERT_EQ(grid.lastFineSteps(), 4);
+        checkInvariants(grid, before);
+    }
+}
+
+TEST(AmrMHD, SingleOccupiedLevelUsesOneStep) {
+    Settings const settings(MhdCleaning::ct);
+    for (int level : {0, 1}) {
+        amr::MHD<2, 3> sync(8, 2), local(8, 2);
+        for (auto *grid : {&sync, &local}) {
+            initialize(*grid);
+            // Leave the base level empty in the fully refined case.
+            if (level == 1) {
+                ASSERT_TRUE(grid->regrid({{1, amr::Region<2>(16)}}));
+            }
+        }
+        auto const initial = sync.totals();
+        double const dt = sync.advance(0, 1);
+        ASSERT_GT(dt, 0);
+        EXPECT_EQ(local.advance(0, 1, TimeStepping::subcycle), dt);
+        EXPECT_EQ(local.lastFineSteps(), 1);
+        EXPECT_EQ(local.lastCellUpdates(), local.cells());
+        checkInvariants(local, initial);
+        EXPECT_EQ(sync.potential(0), local.potential(0));
+        for (size_t f = 0; f < sync.state(0).size(); ++f) {
+            for (size_t m = 0; m < sync.state(0)[f].size(); ++m) {
+                EXPECT_TRUE((sync.state(0)[f][m] == local.state(0)[f][m]).min());
+            }
+        }
+    }
+}
+
+void movingNestedOctreeWave(TimeStepping method) {
     Settings const settings(MhdCleaning::ct);
     constexpr int n = 8;
     constexpr auto tree = amr::LayoutMode::octree;
@@ -252,12 +352,18 @@ TEST(AmrMHD, MovingNestedOctreeWave) {
         tags[1].push_back({2 * x, 0, 0});
         ASSERT_TRUE(grid.regrid(amr::makeLayout<3>(n, tags, tree, 2)));
         ASSERT_GT(grid.coarseFineFaces(), 0u);
-        std::array<bool, 3> present{};
+        std::array<size_t, 3> counts{};
         for (size_t p = 0; p < grid.size(); ++p)
-            present[grid.region(p).level] = true;
-        ASSERT_TRUE(present[0] && present[1] && present[2]);
+            counts[grid.region(p).level] += grid.region(p).box.volume();
+        ASSERT_TRUE(counts[0] && counts[1] && counts[2]);
         check();
-        time += grid.advance(time, 1);
+        double const dt = grid.advance(time, 1, method);
+        ASSERT_GT(dt, 0);
+        time += dt;
+        bool const local = method == TimeStepping::subcycle;
+        EXPECT_EQ(grid.lastFineSteps(), local ? 4 : 1);
+        EXPECT_EQ(grid.lastCellUpdates(),
+            local ? counts[0] + 2 * counts[1] + 4 * counts[2] : grid.cells());
         check();
     }
     ASSERT_TRUE(grid.regrid(amr::makeLayout<3>(n, {}, tree, 2)));
@@ -266,32 +372,64 @@ TEST(AmrMHD, MovingNestedOctreeWave) {
     EXPECT_LT(e.wave, 1.e-4);
     EXPECT_LT(e.transverse, 1.e-4);
     std::printf("AMR moving 3D t=%.9g wave_l1=%.9g transverse_l1=%.9g rho_l1=%.9g "
-                "peak_divB=%.9g peak_Bn_jump=%.9g\n",
-        time, e.wave, e.transverse, e.density, worstDiv, worstJump);
+                "peak_divB=%.9g peak_Bn_jump=%.9g stepping=%s\n",
+        time, e.wave, e.transverse, e.density, worstDiv, worstJump, stepName(method));
 }
 
-Errors quarterPeriod(int n) {
+TEST(AmrMHD, MovingNestedOctreeWave) {
+    movingNestedOctreeWave(TimeStepping::synchronized);
+}
+
+TEST(AmrMHD, MovingNestedOctreeWaveSubcycled) {
+    movingNestedOctreeWave(TimeStepping::subcycle);
+}
+
+struct WaveRun {
+    Errors error;
+    int steps = 0;
+    size_t updates = 0;
+};
+
+WaveRun quarterPeriod(int n, TimeStepping method) {
     amr::MHD<2, 3> grid(n, 1);
     EXPECT_EQ(grid.useCT(), getOptions().hydro.mhdCleaning == MhdCleaning::ct);
     initialize(grid);
     auto const initial = grid.totals();
     refineCorner(grid);
     checkInvariants(grid, initial);
+    // The refined corner contains n^2 fine cells. Only these cells
+    // should be advanced twice per synchronization interval.
+    bool const local = method == TimeStepping::subcycle;
+    size_t const updates = grid.cells() + (local ? size_t(n) * n : 0);
+    constexpr double end = 0.25 / std::numbers::sqrt2;
+    WaveRun run;
     double time = 0;
-    evolve(grid, time, 0.25 / std::numbers::sqrt2);
-    checkInvariants(grid, initial);
-    auto const e = measure(grid, time);
+    while (time < end) {
+        double const dt = grid.advance(time, end, method);
+        if (!(time + dt > time && dt <= end - time)) {
+            ADD_FAILURE() << "Invalid time step " << dt;
+            return run;
+        }
+        time += dt;
+        EXPECT_EQ(grid.lastFineSteps(), local ? 2 : 1);
+        EXPECT_EQ(grid.lastCellUpdates(), updates);
+        ++run.steps;
+        run.updates += grid.lastCellUpdates();
+        checkInvariants(grid, initial);
+    }
+    EXPECT_DOUBLE_EQ(time, end);
+    run.error = measure(grid, time);
     std::printf("AMR Alfven solver=%s cleaning=%s n=%d cells=%zu coarse_fine_faces=%zu "
-                "wave_l1=%.9g transverse_l1=%.9g rho_l1=%.9g divB_max=%.9g Bn_jump_max=%.9g\n",
+                "wave_l1=%.9g transverse_l1=%.9g rho_l1=%.9g divB_max=%.9g Bn_jump_max=%.9g "
+                "stepping=%s steps=%d cell_updates=%zu\n",
         getOptions().hydro.mhdSolver == RiemannSolver::hlld ? "hlld" : "hll",
         grid.useCT() ? "ct" : "glm", n, size_t(grid.cells()), size_t(grid.coarseFineFaces()),
-        e.wave, e.transverse, e.density, grid.maxMagneticDivergence(), grid.maxNormalJump());
-    return e;
+        run.error.wave, run.error.transverse, run.error.density, grid.maxMagneticDivergence(),
+        grid.maxNormalJump(), stepName(method), run.steps, run.updates);
+    return run;
 }
 
-TEST(AmrMHD, MixedLeafAlfvenConvergence) {
-    Settings const settings(MhdCleaning::ct);
-    auto const coarse = quarterPeriod(8), medium = quarterPeriod(16), fine = quarterPeriod(32);
+void checkConvergence(Errors const &coarse, Errors const &medium, Errors const &fine) {
     EXPECT_GT(coarse.wave, 3 * medium.wave);
     EXPECT_GT(medium.wave, 3 * fine.wave);
     EXPECT_GT(coarse.transverse, 3 * medium.transverse);
@@ -301,13 +439,33 @@ TEST(AmrMHD, MixedLeafAlfvenConvergence) {
     EXPECT_LT(fine.density, 2e-5);
 }
 
+TEST(AmrMHD, MixedLeafAlfvenConvergence) {
+    Settings const settings(MhdCleaning::ct);
+    std::array<Errors, 3> sync, local;
+    for (size_t i = 0; i < sync.size(); ++i) {
+        int const n = 8 << i;
+        SCOPED_TRACE(n);
+        auto const uniformTime = quarterPeriod(n, TimeStepping::synchronized);
+        auto const subcycled = quarterPeriod(n, TimeStepping::subcycle);
+        EXPECT_LT(subcycled.steps, uniformTime.steps);
+        EXPECT_LT(subcycled.updates, uniformTime.updates);
+        sync[i] = uniformTime.error;
+        local[i] = subcycled.error;
+    }
+    checkConvergence(sync[0], sync[1], sync[2]);
+    checkConvergence(local[0], local[1], local[2]);
+}
+
 TEST(AmrMHD, HllSupportsBothCleaningModes) {
     for (auto const mode : {MhdCleaning::ct, MhdCleaning::glm}) {
         Settings const settings(mode, RiemannSolver::hll);
-        auto const e = quarterPeriod(8);
-        EXPECT_LT(e.wave, 0.002);
-        EXPECT_LT(e.transverse, 0.003);
-        EXPECT_LT(e.density, 0.001);
+        for (auto const method : {TimeStepping::synchronized, TimeStepping::subcycle}) {
+            SCOPED_TRACE(stepName(method));
+            auto const e = quarterPeriod(8, method).error;
+            EXPECT_LT(e.wave, 0.002);
+            EXPECT_LT(e.transverse, 0.003);
+            EXPECT_LT(e.density, 0.001);
+        }
     }
 }
 

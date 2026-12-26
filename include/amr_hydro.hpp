@@ -17,8 +17,6 @@
 
 namespace amr {
 
-enum class TimeStepping { synchronized, subcycle };
-
 template <typename Integrator, int D = 2, template <typename, int> class Model = EulerStateHLLC>
 class HydroImpl {
     static_assert(D == 2 || D == 3);

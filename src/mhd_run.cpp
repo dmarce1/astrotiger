@@ -131,7 +131,10 @@ namespace {
         int const block = D == 3 && mode == amr::LayoutMode::patch && run.width < 16
             ? 2 : options.blockSize;
         amr::MHD<D, order> grid(run.width, options.levels, mode, block);
+        auto const stepping = options.subcycle ? amr::TimeStepping::subcycle :
+                                                 amr::TimeStepping::synchronized;
         int step = 0, changes = 0;
+        std::size_t fineSteps = 0, updates = 0;
         double time = 0;
         // Density and total energy are constant for a circular wave. Follow
         // one crest along the x-axis to keep a localized moving fine patch.
@@ -172,8 +175,11 @@ namespace {
         }
         while (time < run.finalTime) {
             step = checkpoint::nextCycle(step);
-            double const dt = grid.advance(time, run.finalTime);
+            // One cycle ends when all levels reach a common endpoint.
+            double const dt = grid.advance(time, run.finalTime, stepping);
             time = dt == run.finalTime - time ? run.finalTime : time + dt;
+            fineSteps += grid.lastFineSteps();
+            updates += grid.lastCellUpdates();
             if (options.regridInterval && step % options.regridInterval == 0) {
                 changes += adapt();
             }
@@ -220,9 +226,10 @@ namespace {
             });
         }
         std::printf("amr dimensions=%d layout=%s patches=%zu cells=%zu finest_level=%d "
-                    "layout_changes=%d stepping=synchronized coarse_fine_faces=%zu\n",
+                    "layout_changes=%d stepping=%s coarse_fine_faces=%zu "
+                    "fine_steps=%zu cell_updates=%zu\n",
             D, options.layout.c_str(), grid.size(), grid.cells(), finest, changes,
-            std::size_t(grid.coarseFineFaces()));
+            options.subcycle ? "subcycle" : "synchronized", grid.coarseFineFaces(), fineSteps, updates);
         std::printf("steps=%d mass=%.15g energy=%.15g min_rho=%.10g min_p=%.10g "
                     "divB_modal_max=%.10g Bn_jump_max=%.10g\n",
             step, end[3], end[4], minRho, minP, grid.maxMagneticDivergence(), grid.maxNormalJump());

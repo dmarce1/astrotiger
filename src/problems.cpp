@@ -149,8 +149,8 @@ void run(Options const& options) {
         if (adaptive && options.grid.boxLength != 1) {
             throw std::invalid_argument("Patch MHD examples require a unit domain");
         }
-        if (ader || options.amr.subcycle) {
-            throw std::invalid_argument("MHD requires synchronized Runge-Kutta integration");
+        if (ader) {
+            throw std::invalid_argument("MHD requires Runge-Kutta integration");
         }
         if (adaptive && name == "brio_wu") {
             throw std::invalid_argument("MHD AMR requires a periodic 2D or 3D problem");
