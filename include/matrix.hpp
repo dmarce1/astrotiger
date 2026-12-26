@@ -767,12 +767,50 @@ constexpr SquareMatrix<Type, matrixSize - 1> subMatrix(
     return M;
 }
 
+namespace matrix_detail {
+
+// Keep the entire cofactor expansion wide. A minor or a product may
+// exceed the entry type even when the requested determinant fits.
+template <typename T, int extent>
+constexpr __int128_t integerMinor(SquareMatrix<T, extent> const& a, bool negate = false) {
+    using Wide = __int128_t;
+    if constexpr (extent == 1) {
+        return negate ? -Wide(a(0, 0)) : Wide(a(0, 0));
+    } else if constexpr (extent == 2) {
+        // Even the two products of uint64_t entries can exceed signed Wide.
+        using Product = std::conditional_t<std::is_signed_v<T>, Wide, __uint128_t>;
+        Product const x = Product(a(0, 0)) * a(1, 1);
+        Product const y = Product(a(0, 1)) * a(1, 0);
+        Wide result;
+        if (__builtin_sub_overflow(negate ? y : x, negate ? x : y, &result))
+            throw std::overflow_error("Integer matrix minor out of range");
+        return result;
+    } else {
+        Wide result = 0;
+        for (int c = 0; c < extent; ++c) {
+            if (a(0, c) == 0)
+                continue;
+            Wide const minor = integerMinor(subMatrix(a, 0, c), negate != (c % 2 != 0));
+            Wide term;
+            if (__builtin_mul_overflow(a(0, c), minor, &term) ||
+                __builtin_add_overflow(result, term, &result))
+                throw std::overflow_error("Integer matrix minor out of range");
+        }
+        return result;
+    }
+}
+
+}    // namespace matrix_detail
+
 template <typename T, int extent>
 constexpr T matrixDeterminant(SquareMatrix<T, extent> const& A);
 
 template <typename T, int extent>
 constexpr T matrixCofactor(SquareMatrix<T, extent> const& A, int r, int c) {
-    if constexpr (extent > 1) {
+    if constexpr (extent > 1 && std::is_integral_v<T>) {
+        return matrix_detail::checkedEntry<T>(
+            matrix_detail::integerMinor(subMatrix(A, r, c), (r + c) % 2 != 0));
+    } else if constexpr (extent > 1) {
         if ((r + c) % 2 == 0) {
             return matrixDeterminant(subMatrix(A, r, c));
         } else {
@@ -796,7 +834,9 @@ constexpr SquareMatrix<T, extent> matrixCofactor(SquareMatrix<T, extent> const& 
 
 template <typename T, int extent>
 constexpr T matrixDeterminant(SquareMatrix<T, extent> const& A) {
-    if constexpr (extent > 1) {
+    if constexpr (std::is_integral_v<T>) {
+        return matrix_detail::checkedEntry<T>(matrix_detail::integerMinor(A));
+    } else if constexpr (extent > 1) {
         T sum = A(0, 0) * matrixCofactor(A, 0, 0);
         for (int c = 1; c < extent; c++) {
             T cof = matrixCofactor(A, 0, c);
@@ -960,11 +1000,23 @@ private:
 
 template <typename T, int extent>
 constexpr T matrixDeterminant(DiagonalMatrix<T, extent> const& A) {
-    T det = T(1);
-    for (int r = 0; r < extent; r++) {
-        det *= A(r, r);
+    if constexpr (std::is_integral_v<T>) {
+        // A later zero makes even an oversized partial product irrelevant.
+        for (int r = 0; r < extent; ++r)
+            if (A(r, r) == 0)
+                return 0;
+        __int128_t det = 1;
+        for (int r = 0; r < extent; ++r)
+            if (__builtin_mul_overflow(det, A(r, r), &det))
+                throw std::overflow_error("Integer matrix determinant out of range");
+        return matrix_detail::checkedEntry<T>(det);
+    } else {
+        T det = T(1);
+        for (int r = 0; r < extent; r++) {
+            det *= A(r, r);
+        }
+        return det;
     }
-    return det;
 }
 
 #pragma GCC diagnostic push
