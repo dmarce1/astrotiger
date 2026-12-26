@@ -4,6 +4,27 @@ HLLC reached a given density error in **11.4–17.5% less time on the
 uniform grid** and **12.4–13.8% less time with patch AMR**. HLL took
 less time to reach a given velocity or pressure error on both meshes.
 
+## Geometric mean L₁ error versus median wall time
+
+![Geometric mean L₁ error versus time for HLL and HLLC on both meshes](mean_error.png)
+
+Each of the [12 measured points](mean_error.csv) pairs the median of
+five wall times with the cube root of the product of the integrated L₁
+errors in rest density, x velocity and pressure. The lines connect the
+three resolutions for each solver and mesh. The AMR labels give the
+finest equivalent resolution.
+
+At the same finest cell width, AMR and uniform errors for a given solver
+agree within 2.6 parts per million in this geometric mean. At 256²,
+AMR took 35.31 s versus 76.97 s for HLL and 37.32 s versus 80.75 s for
+HLLC. The [timing notes](../AMR.md#matched-measurements) include the
+observed ranges and background load. Regenerate the figure and values
+from the repository root using the same matched measurements.
+
+```sh
+python3 benchmark/srhd_sod/mean_error.py benchmark/srhd_sod/solver_comparison
+```
+
 ## Runtime at equal L₁ error
 
 ![HLLC divided by HLL median wall time at equal error](runtime_ratio.png)
@@ -12,7 +33,7 @@ less time to reach a given velocity or pressure error on both meshes.
 
 ![HLLC divided by HLL error at equal median wall time](error_ratio.png)
 
-The figures use the [same five-run medians](../AMR.md#matched-measurements)
+The two ratio figures use the [same five-run medians](../AMR.md#matched-measurements)
 and exact-solution errors as the mesh comparison. Both solvers and meshes
 ran on Sagan CPU 8 at AstroTiger `49e4a5e`, with finest equivalent widths
 64, 128 and 256 at t = 0.125. Each panel holds the mesh type fixed and
