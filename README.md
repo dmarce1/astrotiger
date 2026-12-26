@@ -999,10 +999,12 @@ radians per unit of physical time.
 ```
 
 The moving-face velocity and the rotating-basis momentum source both use
-$\Omega_s$. Each level samples it at its own RK stages or ADER time nodes.
-The ADER corrector averages the product of the rate and momentum. A mixed
-face uses the fine time interval for the shared flux. CUDA builds use CPU
-patches when $\Omega_s$ varies during the step.
+$\Omega_s$. Each level uses its own RK stages or ADER time nodes. For
+constant physical spin the endpoint rates are exact, and the interior
+weights reproduce the physical angle swept during the step. This keeps a
+coarse step and two fine steps consistent at their shared face. The ADER
+corrector averages the product of the rate and momentum. The [CUDA
+backend](CUDA.md) uses the same coefficients for both rotation clocks.
 
 The initial state callback receives comoving coordinates and returns physical
 density, peculiar momentum and energy excluding the Hubble flow. The prescribed

@@ -1,6 +1,7 @@
 // Analytic checks on a rotating mesh, including both sides of a periodic seam.
 #include <cmath>
 #include <cstddef>
+#include <stdexcept>
 #include <valarray>
 
 #include <gtest/gtest.h>
@@ -137,6 +138,32 @@ TEST(RotatingHydro, ExpandingMixedFacesUseSelectedClock) {
     }
 }
 
+TEST(RotatingHydro, SubcycledAngularFluxPreservesStationaryGas) {
+    // Simpson or Lobatto quadrature on one large interval and on two small
+    // intervals must transport the same volume across the periodic seam.
+    auto const check = []<class Mesh>(double rate) {
+        SCOPED_TRACE(rate);
+        Mesh mesh(4, 1, LayoutMode::patch, 4, {0, 0, 1}, {.rate = rate});
+        mesh.reset({{0, {{0, 0, 0}, {2, 4, 4}}}, {1, {{4, 0, 0}, {8, 8, 8}}}});
+        auto const uniform = gas(1);
+        mesh.initialize([&](auto const&) { return uniform; });
+        ASSERT_EQ(mesh.advance(0, 0.001, TimeStepping::subcycle), 0.001);
+        ASSERT_EQ(mesh.lastFineSteps(), 2);
+        for (std::size_t p = 0; p < mesh.size(); ++p) {
+            for (std::size_t f = 0; f < uniform.size(); ++f) {
+                auto const& modes = mesh.state(p)[f];
+                for (std::size_t m = 0; m < modes.size(); ++m) {
+                    EXPECT_LT(std::abs(modes[m] - (m == 0 ? uniform[f] : 0.)).max(), 1.e-13);
+                }
+            }
+        }
+    };
+    for (double rate : {-100., 100.}) {
+        check.operator()<amr::Hydro3D>(rate);
+        check.operator()<amr::AderHydro3D>(rate);
+    }
+}
+
 TEST(RotatingHydro, ScaledCflMatchesEquivalentFixedMesh) {
     // At constant a=2, ds=dt/4. Match the density, pressure and spin in s units.
     for (auto clock : {RotationClock::physical, RotationClock::supercomoving}) {
@@ -157,6 +184,12 @@ TEST(RotatingHydro, ScaledCflMatchesEquivalentFixedMesh) {
         slow.initialize([](auto const&) { return gas(1); });
         EXPECT_NEAR(slow.advance(0, 1), 4 * ds, 2e-14);
     }
+}
+
+TEST(RotatingHydro, RejectsZeroDriftBeforeAveragingTheAngularRate) {
+    amr::Hydro3D mesh(4, 0, LayoutMode::patch, 4, {0, 0, 1}, {.initial = 1e13, .rate = 1});
+    mesh.initialize([](auto const&) { return gas(1); });
+    EXPECT_THROW(mesh.advance(0, 1e-300), std::runtime_error);
 }
 
 TEST(RotatingHydro, CoarseningPreservesMeansWithoutCollapsingCfl) {
