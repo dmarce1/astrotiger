@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <functional>
 #include <limits>
+#include <numeric>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
@@ -75,9 +76,11 @@ static void transportGray(std::span<State const> input, std::span<State> output,
                         return m2Flux(u, closure, d);
                     }
                 }();
-                for (std::size_t f = 0; f < input[i].size(); ++f) {
-                    minus[f] += 0.5 * courant * (u[f] - flux[f]);
-                    plus[f] += 0.5 * courant * (u[f] + flux[f]);
+                for (std::size_t f = 0; f < u.size(); ++f) {
+                    // A streaming beam has F = +/- U. Its half sum is
+                    // representable even when the sum itself overflows.
+                    minus[f] += courant * std::midpoint(u[f], -flux[f]);
+                    plus[f] += courant * std::midpoint(u[f], flux[f]);
                 }
                 stride *= n;
             }
@@ -113,6 +116,12 @@ namespace {
 
     double dot(Vector const& x, Vector const& y) {
         return x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+    }
+
+    // In specific units the fourth power can vanish or overflow while
+    // the blackbody energy is representable. Apply its weight first.
+    double weightedFourth(double a, double x) {
+        return a * x * x * x * x;
     }
 
     Vector contract(auto const& u, Vector const& b) {
@@ -244,7 +253,7 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
             // Form E - g - J without subtracting two large energies.
             double const shift = ((1 + b2) * g - b2 * state[0] - dot(b, pb)) / (1 - b2);
             double const J = state[0] - g - shift;
-            double const B = emission == 0 ? 0 : emission * sqr(sqr(heat));
+            double const B = weightedFourth(emission, heat);
             double const A = opacity.kappa * B + (opacity.chi - opacity.kappa) * J;
             double const scale = radUnit * (c.c / clight_rsla) * lorentz;
             result[0] = scale * (opacity.kappa * (B - J) - opacity.chi * shift);
@@ -284,10 +293,10 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
         }
         double const heat = thermalRoot(total, coeff);
         Moments next;
-        double const heat4 = emission == 0 ? 0 : sqr(sqr(heat));
-        next[0] = offset + coeff * heat4;
+        double const emitted = weightedFourth(coeff, heat);
+        next[0] = offset + emitted;
         double const weight = k == w ?
-            k * emission * heat4 :
+            denom * emitted :
             next[0] - initial[0] + w * (next[0] - g + s * (next[0] - state[0]));
         for (int d = 0; d < 3; ++d) {
             next[1 + d] = (initial[1 + d] + weight * b[d] + w * (pb[d] + s * h[d])) / denom;
