@@ -4,12 +4,14 @@
 #include <array>
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <valarray>
 #include <vector>
 
 #include "amr_exchange.hpp"
+#include "amr_magnetic_launch.hpp"
 #include "amr_parallel.hpp"
 #include "amr_potential.hpp"
 #include "mhd_state.hpp"
@@ -98,6 +100,10 @@ public:
     size_t lastCellUpdates() const {
         return lastCellUpdates_;
     }
+    distributed::MagneticTraffic lastTraffic() const {
+        return traffic_;
+    }
+    static std::vector<double> remoteTerms(distributed::MagneticJob job);
     std::array<double, 8> totals() const;
     double maxMagneticDivergence() const;
     double maxNormalJump() const;
@@ -148,6 +154,15 @@ private:
     std::vector<Edge> edges_;
     std::vector<Fields> u_, saved_, rhs_;
     Potentials a_, savedA_, emf_;
+    std::vector<size_t> owners_;
+    size_t ownerSites_ = 0;
+    bool weightByLevel_ = false;
+    distributed::MagneticTraffic traffic_;
+    void interiorTerms(int p, int tick, double fineDt, bool remote = false);
+    void patchTerms(int first, int last, int tick = -1, double fineDt = 0);
+    size_t termStride(bool waiting) const;
+    void packTerms(size_t p, std::vector<double> &output, bool result, int tick) const;
+    void unpackTerms(size_t p, std::span<double const> &input, bool result, int tick);
 
     // Continuous local prediction in the fraction s of a patch step.
     // The initial spatial modes stay in u_. Only terms containing s
@@ -189,6 +204,25 @@ private:
     void applyFlux(Interface const &face, Face const &flux, Register *reg, double weight,
         bool leftActive, bool rightActive, int span = 1);
     struct Workspace;
+    static void release(Workspace *workspace);
+    // Copies start with empty scratch. Keep the same layout in CPU-only
+    // callers and the separately compiled CUDA-enabled implementation.
+    struct Scratch {
+        struct Release {
+            void operator()(Workspace *workspace) const {
+                release(workspace);
+            }
+        };
+        std::unique_ptr<Workspace, Release> value;
+        Scratch() = default;
+        Scratch(Scratch &&) = default;
+        Scratch &operator=(Scratch &&) = default;
+        Scratch(Scratch const &) {}
+        Scratch &operator=(Scratch const &) {
+            value.reset();
+            return *this;
+        }
+    } scratch_;
     bool deviceTerms(Workspace &work, int first, int last, Position *speed);
     void prepareSubcycling();
     void derivatives(Workspace &work, int first, int last, double dt, int stage);
@@ -221,23 +255,24 @@ private:
     void checkNodes(int level = -1);
     double timeStep(Workspace &work);
     void stage(Workspace &work, double dt, double weight);
+    template <typename Visit>
+    void interiorFaces(int p, Visit const &visit) const {
+        auto const &box = region(p).box;
+        for (int d = 0; d < D; ++d) {
+            int const s = box.strides()[d];
+            forEach(box.shrink(d, {0, 1}), [&](Point const &x) {
+                int const c = box.flatten(x);
+                visit(Interface{{p, c}, {p, c + s}, d, -1});
+            });
+        }
+    }
     template <bool parallel = false, typename Visit>
     void faces(Visit const &visit) const {
-        auto const interior = [&](int p) {
-            auto const &box = region(p).box;
-            for (int d = 0; d < D; ++d) {
-                int const s = box.strides()[d];
-                forEach(box.shrink(d, {0, 1}), [&](Point const &x) {
-                    int const c = box.flatten(x);
-                    visit(Interface{{p, c}, {p, c + s}, d, -1});
-                });
-            }
-        };
         if constexpr (parallel) {
-            forPatches(size(), interior);
+            forPatches(size(), [&](int p) { interiorFaces(p, visit); });
         } else {
             for (int p = 0; p < int(size()); ++p) {
-                interior(p);
+                interiorFaces(p, visit);
             }
         }
         // Both cells of an interior face belong to the same patch.

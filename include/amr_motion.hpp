@@ -41,6 +41,7 @@ template <int order>
 struct RotationSample {
     Options::Grid::Omega const* rate = nullptr;    // RK provisional coarse flux on a fine face.
     RotationProfile<order> const* profile = nullptr;
+    Box<3, int> const *donor = nullptr;    // Original box of a compact remote trace.
 };
 
 template <typename V, int order>
@@ -55,9 +56,10 @@ struct CellMotion {
       : omega(sample.rate ? *sample.rate : patch.omega)
       , halfStep{0.5 * h * omega.x, 0.5 * h * omega.y, 0.5 * h * omega.z}
       , profile(sample.profile) {
+        auto const &geometry = sample.donor ? *sample.donor : box;
         std::array<double, 3> r;
         for (int d = 2; d >= 0; --d) {
-            size_t const n = box.span(d);
+            size_t const n = geometry.span(d);
             r[d] = (patch.origin[d] + double(index % n) + 0.5) * h - 0.5;
             index /= n;
         }

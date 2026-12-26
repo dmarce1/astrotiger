@@ -6,6 +6,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#ifdef ASTROTIGER_STELLAR_LIMITER_AUDIT
+#include <fstream>
+#endif
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -531,6 +534,151 @@ struct TranslationError {
         }
     }
 };
+
+#ifdef ASTROTIGER_STELLAR_LIMITER_AUDIT
+// Evaluate both corrections from identical floating-point data. Bypass only
+// the face density bound. Element positivity and all other repairs stay on.
+void auditLimiter(std::string const &path, Mesh &m, State &s, State const &start, State &a,
+    State &b, State &anchor, Run const &setup, Totals const &init, V const &omega, bool recovered,
+    int steps, auto const &stepSize) {
+    std::ofstream faces;
+    faces.exceptions(std::ios::failbit | std::ios::badbit);
+    faces.open(path);
+    faces << std::setprecision(17)
+          << "kernel,reference,stage,element,edge,theta,ulp,same_endpoints,rejected_mass\n";
+    std::cout
+        << std::setprecision(17)
+        << "kernel,reference,reference_drho,reference_dp,steps,stages,interior,active,limited,"
+           "packed,peak_drho,peak_mass_balance,peak_energy_balance,free_peak_drho,"
+           "free_peak_mass_balance,free_peak_energy_balance,changed_rho,drho_max,drho_l1,"
+           "dp_l1,kinetic_loss,abs_kinetic_change,thermal_gain,relative_motion_loss,relative_"
+           "motion\n";
+    auto const pair = [&](auto &run, char const *kernel, bool useFit) {
+        run.transport = setup.transport;
+        run.conserveMomentum = setup.conserveMomentum;
+        run.conserveAngular = setup.conserveAngular;
+        run.neighborHeat = setup.neighborHeat;
+        run.policy = setup.policy;
+        auto const &profile = (useFit || !recovered) ? *setup.reference : start;
+        char const *reference = useFit ? "auto" : "spinwb";
+        long long recorded = 0;
+        bool bypass = false;
+        run.densityAudit = [&](Patch const &patch, int edge, int i, int step, int j, double dt,
+                               double theta) {
+            if (bypass)
+                return 1.;
+            ++recorded;
+            auto const &scale = run.invWidth;
+            double const f = patch.anti[edge][rho];
+            double const withheld = std::abs(f) * dt * (1 - theta);
+            double ulp = 0;
+            bool same = true;
+            for (int side : {0, 1}) {
+                double const q = run.predicted[patch.base + i + side * step];
+                double const h = scale[j + side];
+                if (!(q > 0 && std::isfinite(q)))
+                    throw std::runtime_error("Invalid DG predictor in limiter trace");
+                double const spacing =
+                    std::nextafter(q, std::numeric_limits<double>::infinity()) - q;
+                ulp = std::max(ulp, withheld * h / spacing);
+                double const flux = side ? f : -f;
+                same &= q + (dt * theta * h) * flux == q + (dt * h) * flux;
+            }
+            // One face, one area. Each SSPRK(10,4) Euler increment enters
+            // the final combination with weight 0.6, including stages 1-5.
+            double const area = m.geo[patch.base + i].w * scale[j];
+            faces << kernel << ',' << reference << ',' << run.stats.stages << ',' << patch.base / N
+                  << ',' << edge << ',' << theta << ',' << ulp << ',' << same << ','
+                  << .6 * area * withheld / init.mass << '\n';
+            return theta;
+        };
+        auto const evolve = [&]() {
+            run.setReference(profile, useFit ? setup.spin : omega);
+            s = start;
+            run.stats = {};
+            Metrics peak;
+            for (int step = 1; step <= steps; ++step) {
+                run.advance(s, stepSize(step), a, b, anchor);
+                peak.update(m, s, Totals(m, s, start), start, init);
+            }
+            auto const &z = run.stats;
+            // Never interpret a rejected trial or a rescaled correction as
+            // a measurement of the density limiter alone.
+            if (z.retries || z.fallbacks || z.shortfalls || z.cuts || z.stages != 10 * steps ||
+                z.limited != (bypass ? 0 : recorded))
+                throw std::runtime_error("Ambiguous stellar limiter trace");
+            return peak;
+        };
+        Metrics const peak = evolve();
+        Stats const stats = run.stats;
+        bypass = true;
+        Gas const limited = s.u;
+        Metrics const control = evolve();
+        long double mass = 0, momentum = 0, scale = 0, lost = 0, absolute = 0, heat = 0, motion = 0;
+        int changed = 0;
+        long double relative = 0;
+        double maxDensity = 0, refDensity = 0, refMomentum = 0;
+        for (int i = 0; i < m.n; ++i) {
+            auto const &u = limited[i], &v = s.u[i];
+            auto const rotation = cross(omega, m.geo[i].x);
+            long double const w = m.geo[i].w, dr = static_cast<long double>(v[rho]) - u[rho];
+            changed += dr != 0;
+            mass += w * std::abs(dr);
+            maxDensity = std::max(maxDensity, std::abs(double(dr)));
+            scale += w * std::sqrt(norm2(start.u[i]));
+            auto const &ref = profile.u[i];
+            refDensity = std::max(refDensity, std::abs(start.u[i][rho] - ref[rho]));
+            // Difference K(v)-K(u) about the mean velocity. Avoid subtracting
+            // two nearly equal integrated kinetic energies.
+            long double dk = 0, dp2 = 0;
+            for (int d = 0; d < 3; ++d) {
+                refMomentum = std::max(refMomentum, std::abs(start.u[i][d] - ref[d]));
+                long double const du = static_cast<long double>(v[d]) - u[d];
+                long double const x = u[rho] ? static_cast<long double>(u[d]) / u[rho] : 0;
+                long double const y = v[rho] ? static_cast<long double>(v[d]) / v[rho] : 0;
+                dk += .5L * ((x + y) * du - x * y * dr);
+                long double const aRel = x - rotation[d], bRel = y - rotation[d];
+                motion += .5L * w * ((aRel + bRel) * (du - rotation[d] * dr) - aRel * bRel * dr);
+                relative += .5L * w * u[rho] * aRel * aRel;
+                dp2 += du * du;
+            }
+            momentum += w * std::sqrt(dp2);
+            lost += w * dk;
+            absolute += w * std::abs(dk);
+            heat += w * (dk - (static_cast<long double>(v[E]) - u[E]));
+        }
+        std::cout << kernel << ',' << reference << ',' << refDensity << ',' << refMomentum << ','
+                  << steps << ',' << stats.stages << ',' << stats.interior << ',' << stats.active
+                  << ',' << stats.limited << ',' << stats.simdElements << ',' << peak.drho << ','
+                  << peak.massBalance << ',' << peak.energyBalance << ',' << control.drho << ','
+                  << control.massBalance << ',' << control.energyBalance << ',' << changed << ','
+                  << maxDensity << ',' << mass / init.mass << ',' << momentum / scale << ','
+                  << lost / init.ke << ',' << absolute / init.ke << ',' << heat / init.ke << ','
+                  << motion / init.ke << ',' << relative / init.ke << std::endl;
+        run.densityAudit = {};
+        faces.flush();
+    };
+    auto const compare = [&](auto &run, char const *kernel) {
+        pair(run, kernel, recovered);
+        if (recovered)
+            pair(run, kernel, false);
+    };
+    {
+        Run run(m, setup.hllc, true, false);
+        run.simdSurface = setup.simdSurface;
+#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
+        compare(run, "simd");
+#else
+        compare(run, "scalar");
+#endif
+    }
+#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
+    Evolution<Mesh> scalar(m, setup.hllc, true, false);
+    compare(scalar, "scalar");
+#endif
+}
+#endif
+
 }    // namespace
 int main(int argc, char **argv) try {
     if (argc < 7 || argc > 11)
@@ -655,6 +803,15 @@ int main(int argc, char **argv) try {
     run.policy = run.neighborHeat || policy == "positive" ? EnergyPolicy::positive :
         policy == "quadratic"                             ? EnergyPolicy::quadratic :
                                                             EnergyPolicy::original;
+#ifdef ASTROTIGER_STELLAR_LIMITER_AUDIT
+    if (auto const *path = std::getenv("ASTROTIGER_LIMITER_TRACE")) {
+        if (!model || !rotating || (automatic && initial != "spin") || !(init.ke > 0))
+            throw std::invalid_argument("Limiter audit needs spin auto or a rotating spinwb case");
+        auditLimiter(path, m, s, start, a, b, anchor, run, init, omega, automatic, steps,
+            [&](int step) { return std::min(dt, tdyn * (duration - double(step - 1) / count)); });
+        return 0;
+    }
+#endif
     std::cout << std::scientific << std::setprecision(12)
               << "flux,M,initial,mode,duration,cfl,step,t_dyn,tdyn,dt,initial_mass,initial_edge,"
                  "initial_wet,initial_gap,edge,wet";

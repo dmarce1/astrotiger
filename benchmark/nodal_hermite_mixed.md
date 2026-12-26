@@ -120,6 +120,8 @@ On the changed $16^3$ case, scalar gravity took 83.84 s before and 82.01 s after
 
 The two drivers agree on the $16^3$ degree-three limiter count, which rises from 1,585 to 2,180 across the ten stages. Peak density drift in the same test falls from $9.16\times10^{-16}$ to $6.66\times10^{-16}$. The energy-balance residual rises from $2.95\times10^{-18}$ to $2.47\times10^{-16}$. This comparison is for one recovered stellar step. It cannot establish long-time behavior.
 
+The [limiter audit](nodal_hermite_limiter.md) reproduces these counts with the original gravity library and compares each projection with a replay that bypasses the density limiter.
+
 ## Validation
 
 The [gravity tests](../tests/test_nodal_gravity.cpp) cover the actual production table routing, both deposit phases, upper coupling moments, axial suppression, shared traces and weighted reciprocity on padded full-width grids. The separate [compact-source exchange](nodal_hermite.md#reciprocity-and-smooth-field-accuracy) defects were $1.46\times10^{-16}$, $1.96\times10^{-16}$ and $4.75\times10^{-16}$ in degree order. The compact grid uses the original rows.

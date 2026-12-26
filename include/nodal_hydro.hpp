@@ -424,9 +424,11 @@ namespace detail {
                     }();
                     auto const &a = budget[i];
                     auto const &b = budget[i + step];
-                    V const theta = select(f.getDensity() > 0.0, min(a.minus, b.plus),
+                    V theta = select(f.getDensity() > 0.0, min(a.minus, b.plus),
                         select(f.getDensity() < 0.0, min(a.plus, b.minus), V(1)));
                     if constexpr (coupled) {
+                        if constexpr (requires { timeFlux.audit(edge - 1, i, step, k, theta); })
+                            timeFlux.audit(edge - 1, i, step, k, theta);
                         // The augmented energy flux has one mass limiter, but the
                         // potential energy removed from it differs at each endpoint.
                         V const weight = timeFlux.dt * theta;

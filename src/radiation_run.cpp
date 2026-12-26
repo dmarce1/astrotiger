@@ -509,8 +509,29 @@ void runDiffusion(Run const& run) {
     }
     Scattering<order, 3> scattering;
     constexpr double maxStep = 0.8 / (std::numbers::sqrt3 * n * (2 * order - 1));
-    int const steps = advance(
-        run.finalTime, maxStep, [&](double dt) { scattering.advance(grid, dt, n * tau, tau); });
+    int const steps = [&] {
+#ifdef ASTROTIGER_CUDA
+        double const ratio = getOptions().radiation.clightRsla;
+        if (run.finalTime > 0 && std::isfinite(run.finalTime) && ratio >= 1 &&
+            std::isfinite(ratio) && astro_cuda::enabled(n * n * n)) {
+            // Use the same rounded sequence, including the shortened final
+            // step. There is no output or external source between steps.
+            double first = 0, last = 0;
+            int const count = advance(run.finalTime, maxStep, [&](double dt) {
+                if (!first) {
+                    first = dt;
+                }
+                last = dt;
+            });
+            if (last / ratio > 0 &&
+                grid.tryCudaScattering(first / ratio, n * tau, tau, count, last / ratio)) {
+                return count;
+            }
+        }
+#endif
+        return advance(run.finalTime, maxStep,
+            [&](double dt) { scattering.advance(grid, dt, n * tau, tau); });
+    }();
     auto const& energy = grid.state()[3][0];
     checkEnergy(energy.sum(), n * n * n);
     if (run.output) {

@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Compare full AMR checkpoint datasets with serial patch execution.
+"""Compare full AMR checkpoint datasets and radiation profiles with serial patch execution.
 
 (cd build && h5c++ -std=c++17 -O2 ../benchmark/compare_patch_fields.cpp -o compare_patch_fields)
 taskset -c 18-21 python3 benchmark/check_hpx_patches.py ./build/astrotiger > checks.csv
 
-Use --launcher 'mpiexec -n 2' for serial vs distributed Euler instead.
+Use --launcher 'mpiexec -n 2' for serial vs distributed execution.
 The launcher is split into arguments, without a shell. Use absolute paths for
 any process-binding wrapper. Use --batch-cycles=1 to gather each cycle. Each invocation runs in its own scratch directory.
 """
 import argparse
 import csv
+import filecmp
 import os
 import re
 from pathlib import Path
@@ -46,6 +47,8 @@ def cases():
             "--run.finalTime=0.013", "--checkpoint.interval=4", "--amr.regridInterval=3"]
     yield add("mhd2_vortex_ader_subcycle", "orszag_tang", 16, "ader", "subcycle", octree,
               "--amr.blockSize=2", "--amr.threshold=0.17", "--hydro.mhdCleaning=ct")
+    yield add("mhd2_hll_rk_sync", "alfven_wave", 16, "rk", "sync",
+              "--hydro.mhdSolver=hll", "--hydro.mhdCleaning=glm")
     for solver, step in (("hll", "sync"), ("hllc", "subcycle")):
         srhd = ("--run.mode=srhd", f"--hydro.srhdSolver={solver}")
         yield add(f"srhd2_{solver}_rk_{step}", "sod", 32, "rk", step, *srhd)
@@ -54,9 +57,65 @@ def cases():
               "--hydro.eos=helmholtz")
     yield add("helmholtz3_rk_sync", "sod_3d", 12, "rk", "sync", octree,
               "--hydro.eos=helmholtz")
-    for method, step in (("rk", "sync"), ("ader", "subcycle")):
-        yield add(f"gravity3_{method}_{step}", "sedov_3d", 12, method, step, octree,
-                  "--gravity.selfGravity=true")
+    for method in ("rk", "ader"):
+        for step in ("sync", "subcycle"):
+            yield add(f"gravity3_{method}_{step}", "sedov_3d", 12, method, step, octree,
+                      "--gravity.selfGravity=true")
+            for clock in ("physical", "supercomoving"):
+                yield add(f"motion3_{clock}_{method}_{step}", "sedov_3d", 12, method, step, octree,
+                          "--grid.scale.initial=0.5", "--grid.scale.rate=1",
+                          "--grid.omega.x=1", "--grid.omega.y=-2", "--grid.omega.z=2",
+                          f"--grid.omega.clock={clock}")
+
+    # Four patches and two steps. The periodic seam and the interior cut
+    # each require one cell per direction, with two doubles per cell.
+    yield "rad_slab_counts", [
+        "--run.problem=radiation_front", "--grid.cellsPerAxis=8", "--run.finalTime=0.1",
+        octree, "--amr.blockSize=2", "--amr.levels=0", "--amr.subcycle=false",
+        "--amr.regridInterval=0", "--output.enabled=true",
+    ]
+    for problem, n, stop, step in (
+        ("radiation_front", 64, "0.02", "subcycle"),
+        ("radiation_front", 64, "0.01", "sync"),
+        *((f"streaming_front_m{i}", 16, "0.125", "subcycle") for i in range(1, 4)),
+        *((f"streaming_wave_m{i}", 8, "0.04", "sync") for i in range(1, 4)),
+        *((f"gaussian_diffusion_m{i}", 8, "0.05", "sync") for i in range(1, 4)),
+    ):
+        mesh = ["--amr.levels=2"] if n == 64 else [octree, "--amr.blockSize=2", "--amr.levels=1"]
+        yield f"rad_{problem}_{step}", [
+            f"--run.problem={problem}", f"--grid.cellsPerAxis={n}", f"--run.finalTime={stop}",
+            *mesh, "--amr.regridInterval=1", "--output.enabled=true",
+            "--amr.subcycle=" + ("true" if step == "subcycle" else "false"),
+        ]
+
+
+def traffic(output, localities, case):
+    line = re.search(r"^localities=.*", output, re.MULTILINE)
+    counters = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", line[0] if line else "")}
+    required = ["transfer_bytes", "transfer_buffers"]
+    if case.startswith("mhd"):
+        required.append("remote_cells")
+    elif "streaming_front" not in case:
+        # An x-only front can be partitioned transversely without any halo.
+        required.extend(["halo_bytes", "halo_buffers"])
+    if case.startswith("gravity"):
+        required.extend(["gravity_bytes", "gravity_buffers"])
+    if case == "rad_slab_counts" and localities == 2:
+        if counters.get("halo_bytes") != 128 or counters.get("halo_buffers") != 4:
+            raise RuntimeError(f"Unexpected two-step slab exchange {counters}")
+    if counters.get("localities") != localities or any(counters.get(k, 0) <= 0 for k in required):
+        raise RuntimeError(f"Missing distributed patch traffic\n{output[-2500:]}")
+    return counters
+
+
+def diagnostics(output):
+    lines = tuple(line for line in output.splitlines()
+                  if line.startswith(("amr dimensions=", "steps=", "gravity=periodic ", "wave_l1=",
+                                      "density_l1=", "grid.omega=")))
+    if not any("cell_updates=" in line for line in lines) or not any("steps=" in line and
+            "fine_steps=" not in line for line in lines):
+        raise RuntimeError(f"Missing solver diagnostics\n{output[-2500:]}")
+    return lines
 
 
 def run(command, cwd):
@@ -68,8 +127,19 @@ def run(command, cwd):
     return result.stdout
 
 
-def check(args, options, root):
+def check(args, case, options, root):
     checkpoints = []
+    radiation = case.startswith("rad_")
+    reference = None
+    if args.restart:
+        seed = root / "seed"
+        seed.mkdir()
+        run([args.driver, "--hpx:threads=1", "--hpx:use-process-mask", "--amr.parallel=false",
+             *options], seed)
+        saved = max(seed.glob("*.chk.h5"), key=lambda f: int(f.name.split(".")[-3]))
+        stop = float(next(o.split("=")[1] for o in options if o.startswith("--run.finalTime=")))
+        options = [o for o in options if not o.startswith("--run.finalTime=")]
+        options.extend([f"--checkpoint.restart={saved}", f"--run.finalTime={2 * stop}"])
     for parallel in (False, True):
         destination = root / ("candidate" if parallel else "serial")
         destination.mkdir()
@@ -83,11 +153,22 @@ def check(args, options, root):
         output = run([*launcher, args.driver, f"--hpx:threads={threads}", "--hpx:use-process-mask",
                       f"--amr.parallel={str(parallel).lower()}", *distributed, *options], destination)
         if distributed:
-            counters = re.search(r"localities=(\d+) halo_bytes=(\d+) halo_buffers=(\d+) "
-                                 r"transfer_bytes=(\d+) transfer_buffers=(\d+)", output)
-            if (not counters or int(counters[1]) != args.localities
-                    or any(int(x) <= 0 for x in counters.groups()[1:])):
-                raise RuntimeError(f"Missing distributed patch traffic\n{output[-2500:]}")
+            counters = traffic(output, args.localities, case)
+            if case == "rad_slab_counts" and args.localities == 2:
+                expected = 4 if args.batch_cycles == 1 else 2
+                if counters["transfer_buffers"] != expected:
+                    raise RuntimeError(f"Expected {expected} transfers, got {counters}")
+        current = diagnostics(output)
+        if reference is None:
+            reference = current
+        elif reference != current:
+            raise RuntimeError(f"Different work or diagnostics\n{reference}\n{current}")
+        if radiation:
+            profile = destination / (options[0].split("=")[1] + ".csv")
+            if not profile.is_file():
+                raise RuntimeError(f"Missing leaf profile {profile.name}")
+            checkpoints.append({profile.name: profile})
+            continue
         files = {f.name: f for f in destination.glob("*.chk.h5")}
         if not files:
             raise RuntimeError(f"No checkpoints written in {destination.name}\n{output[-2500:]}")
@@ -97,6 +178,26 @@ def check(args, options, root):
     if serial.keys() != candidate.keys():
         raise RuntimeError(f"Different checkpoint cycles {sorted(serial)} vs {sorted(candidate)}")
     for name in sorted(serial):
+        if radiation:
+            if not filecmp.cmp(serial[name], candidate[name], shallow=False):
+                raise RuntimeError(f"Different leaf profile in {name}")
+            with serial[name].open() as stream:
+                rows = csv.DictReader(stream)
+                levels = set()
+                cells = 0
+                for row in rows:
+                    levels.add(row["level"])
+                    cells += 1
+            work = dict(re.findall(r"(\w+)=(\w+)", next(line for line in reference
+                                                            if line.startswith("amr "))))
+            refined = case != "rad_slab_counts"
+            if (int(work["patches"]) < 2 or int(work["cells"]) != cells
+                    or (refined and int(work["finest_level"]) < 1)):
+                raise RuntimeError(f"Inactive or incomplete radiation mesh in {name}")
+            if work["stepping"] == "subcycle" and len(levels) < 2:
+                raise RuntimeError(f"Expected mixed radiation levels in {name}")
+            yield name, work["patches"], "+".join(sorted(levels)), 1, serial[name].stat().st_size
+            continue
         result = run([args.compare, serial[name], candidate[name]], root)
         patches, levels, datasets, size = result.strip().split(",")
         if int(patches) < 2 or "+" not in levels:
@@ -110,16 +211,18 @@ def main():
     parser.add_argument("--compare", type=Path, help="path to compare_patch_fields next to driver by default")
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--batch-cycles", type=int, default=0)
-    parser.add_argument("--launcher", help="compare distributed Euler against serial Euler")
+    parser.add_argument("--launcher", help="compare distributed against serial patches")
     parser.add_argument("--localities", type=int, default=2)
     parser.add_argument("--distributed-threads", type=int, default=1)
+    parser.add_argument("--restart", action="store_true",
+                        help="seed each checkpoint case on one worker and compare continuations")
     parser.add_argument("--skip-helmholtz", action="store_true")
     parser.add_argument("--list", action="store_true", help="show available cases and solver options")
     parser.add_argument("--case", action="append", help="run a single named case, repeatable")
     args = parser.parse_args()
     matrix = {name: options for name, options in cases()
-              if (not args.launcher or name.startswith("euler"))
-              and (not args.skip_helmholtz or not name.startswith("helmholtz"))}
+              if (not args.skip_helmholtz or not name.startswith("helmholtz"))
+              and (not args.restart or not name.startswith("rad_"))}
     if args.case:
         missing = set(args.case) - matrix.keys()
         if missing:
@@ -143,11 +246,13 @@ def main():
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["case", "comparison", "checkpoint", "patches", "levels", "datasets", "bytes"])
     mode = "distributed" if args.launcher else "parallel"
+    if args.restart:
+        mode += "_restart"
     failed = 0
     for name, options in matrix.items():
         try:
             with tempfile.TemporaryDirectory(prefix="astrotiger-") as directory:
-                for row in check(args, options, Path(directory)):
+                for row in check(args, name, options, Path(directory)):
                     writer.writerow([name, mode, *row])
                     sys.stdout.flush()
         except (RuntimeError, ValueError, OSError) as error:

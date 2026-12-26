@@ -1,6 +1,9 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
+#include <limits>
+#include <stdexcept>
 
 #include "amr_exchange.hpp"
 
@@ -14,11 +17,39 @@ struct Result {
     // initial/final distribution of patch fields are counted separately.
     std::size_t bytes = 0, packets = 0;
     std::size_t transferBytes = 0, transferPackets = 0;
+    std::size_t gravityBytes = 0, gravityPackets = 0;
+    // Diagnostics computed on the console by the Poisson solve.
+    double initialPotential = 0, finalPotential = 0, residual = 0;
+    int poissonWidth = 0;
 };
+
+// End an ownership interval at the first event that needs a complete mesh.
+// Each cycle includes all fine steps and any split source updates.
+inline int batchLimit(int step, auto const &options, auto const &run) {
+    int count = std::numeric_limits<int>::max() - step;
+    auto const stop = [&](int interval) {
+        if (interval > 0) {
+            count = std::min(count, interval - step % interval);
+        }
+    };
+    stop(options.regridInterval);
+    if (run.output) {
+        stop(run.outputEvery);
+        stop(run.checkpointInterval);
+    }
+    if (options.batchCycles) {
+        count = std::min(count, options.batchCycles);
+    }
+    if (count <= 0) {
+        throw std::overflow_error("AMR cycle limit reached");
+    }
+    return count;
+}
 
 // Called on locality zero with a synchronized mesh. The same mesh receives
 // every updated patch before the next regrid, checkpoint or output.
 template <typename Mesh>
-Result advance(Mesh &grid, double time, double end, int maxCycles, TimeStepping stepping);
+Result advance(Mesh &grid, double time, double end, int maxCycles, TimeStepping stepping,
+    double length = 0, double constant = 0);
 
 }    // namespace amr::distributed

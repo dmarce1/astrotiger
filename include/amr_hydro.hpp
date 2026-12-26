@@ -16,6 +16,7 @@
 #include "amr_frame.hpp"
 #include "amr_parallel.hpp"
 #include "cosmology.hpp"
+#include "cuda_hydro_cache.hpp"
 #include "hyper_subgrid.hpp"
 #include "problems.hpp"
 #include "runge_kutta.hpp"
@@ -51,7 +52,14 @@ public:
         return scale_;
     }
     // An owner stores complete patches and compact remote boundary strips.
-    HydroImpl(int width, int levels, Layout const &layout, std::vector<size_t> owners);
+    HydroImpl(int width, int levels, Layout const &layout, std::vector<size_t> owners,
+        Options::Grid::Omega omega = {}, cosmology::ScaleFactor scale = {});
+    Layout const &layout() const {
+        return layout_;
+    }
+    size_t owner(size_t p) const {
+        return partition_ ? partition_->owner(p) : 0;
+    }
     bool owns(size_t p) const {
         return !partition_ || partition_->owns(p);
     }
@@ -146,6 +154,15 @@ private:
         std::span<Moments> budget = {}, bool synchronized = false);
     void restoreMoments(int scratch, std::span<Moments> budget) requires(hasTracer);
     void synchronizeTau(int patch, Stage stage) requires(hasTracer);
+    size_t faceIndex(Cell cell, RotationSample<order> &sample) const {
+        if constexpr (D == 3 && hasTracer) {
+            if (!owns(cell.patch) && omega_.rotating()) {
+                sample.donor = &region(cell.patch).box;
+                return partition_->donorIndex(cell);
+            }
+        }
+        return cell.index;
+    }
     FaceFlux solve(Interface const& face, Prediction coarse, Prediction fine,
         bool provisional = false) const
         requires(!kAder);
@@ -188,6 +205,7 @@ private:
     std::vector<Fields> rollback_;
     std::vector<FaceFlux> corrections_;
     std::vector<Moments> moments_;
+    astro_cuda::hydro::Cache<D, isSrhd> cudaBatch_;
     size_t lastCellUpdates_ = 0;
     int lastFineSteps_ = 0;
 };

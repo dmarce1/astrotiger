@@ -464,6 +464,26 @@ namespace {
             updateGhosts();
         }
 
+#ifdef ASTROTIGER_CUDA
+        // The device wraps periodic indices directly, so only the compact
+        // interior is downloaded. Expand in place from the last row back.
+        // Each padded row starts beyond its compact counterpart's end.
+        void unpackPeriodic() {
+            auto const sum = std::accumulate(phi.begin(), phi.begin() + rhs.size(), 0.L);
+            double const mean = double(sum / rhs.size());
+            for (int i = n; i > 0; --i) {
+                for (int j = n; j > 0; --j) {
+                    auto const src = (std::size_t(i - 1) * n + j - 1) * n;
+                    auto const dst = index(i, j, 1);
+                    detail::forRow(0, n, [&]<typename V>(int k) {
+                        store(phi.data() + dst + k, load<V>(phi.data() + src + k) - mean);
+                    });
+                }
+            }
+            updateGhosts();
+        }
+#endif
+
         void fixGauge() {
             long double sum = 0;
             for (int i = 1; i <= n; ++i) {
@@ -600,16 +620,20 @@ struct Solver::Impl {
     }
 
     template <int order>
-    Convergence poisson(double sourceNorm) {
+    Convergence poisson(double sourceNorm, [[maybe_unused]] bool screening = false) {
         auto& fine = levels.front();
 #ifdef ASTROTIGER_CUDA
         if (gpu) {
-            auto const [count, relative] = gpu->solve(fine.phi.data(), fine.rhs.data(),
+            using Pass = astro_cuda::Gravity::Pass;
+            Pass pass = Pass::exterior;
+            if (fine.periodic)
+                pass = Pass::compactPeriodic;
+            else if (opts.boundary == Boundary::james)
+                pass = screening ? Pass::grounded : Pass::screened;
+            auto const [count, relative] = gpu->solvePass(pass, fine.phi.data(), fine.rhs.data(),
                 sourceNorm, opts.tolerance, opts.maxCycles, opts.symmetricCycles);
-            if (fine.periodic) {
-                fine.updateGhosts();
-                fine.fixGauge();
-            }
+            if (fine.periodic)
+                fine.unpackPeriodic();
             return {count, relative};
         }
 #endif
@@ -758,7 +782,11 @@ struct Solver::Impl {
         if (density.size() != fine.rhs.size()) {
             throw std::invalid_argument("Expected one density per gravity cell");
         }
-        std::fill(fine.phi.begin(), fine.phi.end(), 0);
+        // A nonzero periodic GPU solve overwrites the entire host field.
+#ifdef ASTROTIGER_CUDA
+        if (!gpu || !fine.periodic)
+#endif
+            std::fill(fine.phi.begin(), fine.phi.end(), 0);
         // Center twice. A large isolated spike in the first cell should
         // not set the reference for every summand in a periodic mean.
         double background = 0, correction = 0;
@@ -789,17 +817,23 @@ struct Solver::Impl {
             throw std::invalid_argument("Nonfinite gravity source norm");
         }
         if (norm2 == 0) {
+#ifdef ASTROTIGER_CUDA
+            if (gpu && fine.periodic)
+                std::fill(fine.phi.begin(), fine.phi.end(), 0);
+#endif
             return {};
         }
         double const norm = std::sqrt(norm2);
-        auto const run = [&] { return opts.order == 2 ? poisson<2>(norm) : poisson<4>(norm); };
+        auto const run = [&](bool screening = false) {
+            return opts.order == 2 ? poisson<2>(norm, screening) : poisson<4>(norm, screening);
+        };
         Result result;
         if (opts.boundary == Boundary::multipole) {
             result.outsideExpansion = detail::multipole(fine, fine.rhs, opts.degree);
         }
 #ifdef ASTROTIGER_JAMES
         if (james) {
-            result.screening = run();
+            result.screening = run(true);
             STELLAR_REGION(james);
             james->apply(fine);
             // Keep the grounded solution as the initial guess for the second solve.

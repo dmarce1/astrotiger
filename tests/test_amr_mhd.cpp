@@ -13,6 +13,7 @@
 #include <gtest/gtest.h>
 
 #include "amr_layout.hpp"
+#include "amr_magnetic_launch.hpp"
 #include "amr_mhd.hpp"
 #include "mhd_problems.hpp"
 #include "options.hpp"
@@ -614,6 +615,92 @@ void checkAderWave(TimeStepping method) {
     auto const stationary = measure(grid, 0.);
     EXPECT_LT(error.wave, 0.25 * stationary.wave);
     EXPECT_LT(error.transverse, 0.25 * stationary.transverse);
+}
+
+TEST(AmrMHD, DistributedIdlePeersDoNotSendEmptyBatches) {
+    amr::distributed::MagneticTraffic traffic;
+    int calls = 0;
+    auto const replies = amr::distributed::magneticBatches(
+        std::vector<amr::distributed::MagneticJob>(3), traffic, [&] { ++calls; });
+    EXPECT_EQ(calls, 1);
+    EXPECT_EQ(replies.size(), 3u);
+    EXPECT_EQ(traffic.buffers, 0u);
+    EXPECT_EQ(traffic.bytes, 0u);
+}
+
+TEST(AmrMHD, DistributedRejectsInvalidLevelsExtentsAndClocksBeforeUnpacking) {
+    using Grid = amr::MHD<3, 3>;
+    amr::distributed::MagneticJob job{3, 3, 8, 2, 4, 1, 1.e-5, 0., {}, {1, 2, 2, 2}, {}};
+    for (int level : {-1, 3, std::numeric_limits<int>::max()}) {
+        job.shape[0] = level;
+        EXPECT_THROW(Grid::remoteTerms(job), std::invalid_argument);
+    }
+    job.shape[0] = 1;
+    for (int extent : {-1, 0, 17}) {
+        job.shape[1] = extent;
+        EXPECT_THROW(Grid::remoteTerms(job), std::invalid_argument);
+    }
+    job.shape[1] = 2;
+    for (int steps : {-1, 0, 3, 8}) {
+        job.fineSteps = steps;
+        EXPECT_THROW(Grid::remoteTerms(job), std::invalid_argument);
+    }
+    job.fineSteps = 4;
+    for (int tick : {-2, 4}) {
+        job.tick = tick;
+        EXPECT_THROW(Grid::remoteTerms(job), std::invalid_argument);
+    }
+    job.tick = 1;
+    job.width = 8192;
+    job.shape = {2, 32768, 32768, 2};
+    EXPECT_THROW(Grid::remoteTerms(job), std::overflow_error);
+    job.shape.back() = 1;
+    EXPECT_THROW(Grid::remoteTerms(job), std::runtime_error);
+}
+
+TEST(AmrMHD, DistributedGlmPatchResidualsUseEachLevelSpacing) {
+    Settings const settings(MhdCleaning::glm, RiemannSolver::hll);
+    using Grid = amr::MHD<2, 2>;
+    auto const state = Grid::State::fromPrimitive(1., {}, 1., {});
+    // Two independent 2x2 patches with different cell widths.
+    amr::distributed::MagneticJob job{2, 2, 8, 1, 2, -1, 0., 1., {}, {0, 2, 2, 1, 2, 2}, {}};
+    constexpr size_t rows = 9 * kModeSize<2, 2>;
+    for (int p = 0; p < 2; ++p) {
+        for (int f = 0; f < 9; ++f) {
+            job.data.insert(job.data.end(), 4, state[f]);
+            job.data.insert(job.data.end(), 4 * (kModeSize<2, 2> - 1), 0.);
+        }
+    }
+    auto const result = Grid::remoteTerms(job);
+    ASSERT_EQ(result.size(), 8 * rows);
+    // The sole interior x-face transfers pressure between adjacent cells.
+    EXPECT_LT(result[0], 0.);
+    EXPECT_DOUBLE_EQ(result[0], -result[2]);
+    EXPECT_DOUBLE_EQ(result[4 * rows], 2 * result[0]);
+    job.data.pop_back();
+    EXPECT_THROW(Grid::remoteTerms(job), std::runtime_error);
+}
+
+TEST(AmrMHD, DistributedCtContinuesWaitingResidualAndRejectsBadPredictor) {
+    Settings const settings(MhdCleaning::ct, RiemannSolver::hll);
+    using Grid = amr::MHD<2, 2>;
+    auto const state = Grid::State::fromPrimitive(1., {}, 1., {});
+    amr::distributed::MagneticJob job{2, 2, 8, 1, 2, 1, 1.e-5, 0., {}, {0, 2, 2}, {}};
+    constexpr size_t modes = kModeSize<2, 2>;
+    constexpr size_t field = 4 * modes;
+    constexpr size_t density = 3 * field;
+    size_t const terms = 6 * field + 4 * Grid::Potential{}.size();
+    // Six evolved fields, frozen potential, then the earlier partial sum.
+    job.data.resize(terms + 6 * field);
+    for (size_t f : {0, 1, 2, 3, 4, 7}) {
+        std::fill_n(job.data.begin() + (f == 7 ? 5 : f) * field, 4, state[f]);
+    }
+    job.data[terms + density] = 0.375;
+    auto const result = Grid::remoteTerms(job);
+    ASSERT_EQ(result.size(), terms);
+    EXPECT_DOUBLE_EQ(result[density], 0.375);
+    job.data[density] = -1.;
+    EXPECT_TRUE(Grid::remoteTerms(job).empty());
 }
 
 TEST(AmrMHD, AderWaveAcrossMovingCoarseFineSeams) {

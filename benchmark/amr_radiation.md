@@ -34,6 +34,43 @@ streaming solver saves only distinct phases and the Gaussian solver uses
 reflection symmetry. An adaptive run covers the whole domain and may use
 considerably more memory than these uniform reference runs.
 
+## Multiple HPX localities
+
+All four families above support `--amr.distributed=true` with either
+time-stepping mode. For an HPX build with the MPI parcelport, try
+
+```sh
+mpiexec -n 2 ./build/astrotiger --hpx:localities=2 --hpx:threads=1 \
+  --hpx:ini=hpx.parcel.mpi.enable=1 --amr.distributed=true \
+  --run.problem=radiation_front --grid.cellsPerAxis=64 --amr.levels=2 \
+  --amr.subcycle=true --amr.regridInterval=4 --run.finalTime=0.05
+```
+
+The console builds the initial mesh and performs regrids, global diagnostics
+and CSV output. The [launcher](../src/amr_radiation_launch.cpp) sends each
+worker the patch bounds and the full moments of its own cells. Each worker
+reconstructs the same Morton ordering and partitions by cell count, weighted
+by the number of substeps when subcycling. A single patch stays on the console.
+The console retains the synchronized solution until every worker completes
+the batch. A batch ends at the next regrid or the final time. A positive
+`--amr.batchCycles` sets an additional limit in complete coarse steps.
+
+Like the [RAMSES ghost exchange](https://ramses-organisation.readthedocs.io/en/latest/dev_docs/lecture/mpi.html),
+each locality refreshes the remote states it needs for the update. A donor
+cell is sent at most once per peer per active step. Coarse states remain
+cached during finer substeps. For a face split between two owners, both
+compute the same oriented flux and apply their own side of the update.
+This saves a second exchange of fluxes. The planar streaming front only
+uses x faces. If no active face crosses a locality boundary, all workers
+skip the halo exchange and advance independently until the next gather.
+
+`halo_bytes` and `halo_buffers` count moment data sent between owners
+and nonempty source-to-destination buffers. `transfer_bytes` and
+`transfer_buffers` count remote batch requests and replies, including
+the compact topology, interval, fields and scalar counters. These are
+logical payloads. They exclude collective control traffic, serialization
+framing and transport headers. The counts are independent of CSV output.
+
 ## Interface update
 
 [Rosdahl et al., §5.3](https://arxiv.org/pdf/1304.7126#page=16) refined

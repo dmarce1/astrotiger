@@ -5,11 +5,13 @@
 #include <cstddef>
 #include <cstdio>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
 #include "amr_gravity.hpp"
 #include "amr_io.hpp"
+#include "amr_launch.hpp"
 #include "checkpoint.hpp"
 #include "euler_state.hpp"
 #include "hydro_problems.hpp"
@@ -104,20 +106,58 @@ namespace {
                 ++changes;
             }
         }
-        amr::PeriodicGravity gravity(mesh, problem.length, problem.constant);
+        std::optional<amr::PeriodicGravity<Mesh>> gravity;
+        amr::distributed::Result report;
+        if (!options.distributed || time >= run.finalTime) {
+            gravity.emplace(mesh, problem.length, problem.constant);
+            report.initialPotential = gravity->potentialEnergy();
+        }
         auto const initial = mesh.totals();
-        double const startingEnergy = initial[4] + gravity.potentialEnergy();
         if (run.output) {
             amr::output(mesh, base, step, time, !run.restart.empty());
         }
+        auto const advance = [&] {
+            if (!options.distributed) {
+                step = checkpoint::nextCycle(step);
+                double const dt = gravity->advance(time, run.finalTime, stepping);
+                time = Mesh::Grid::stepEndTime(time, dt, run.finalTime);
+                fineSteps += mesh.lastFineSteps();
+                updates += mesh.lastCellUpdates();
+                return;
+            }
+            int const count = amr::distributed::batchLimit(step, options, run);
+            auto const result = amr::distributed::advance(mesh, time, run.finalTime, count,
+                stepping, problem.length, problem.constant);
+            time = result.time;
+            step += result.cycles;
+            fineSteps += result.fineSteps;
+            updates += result.updates;
+            if (!report.poissonWidth) {
+                report.initialPotential = result.initialPotential;
+            }
+            report.finalPotential = result.finalPotential;
+            report.residual = result.residual;
+            report.poissonWidth = result.poissonWidth;
+            report.bytes += result.bytes;
+            report.packets += result.packets;
+            report.transferBytes += result.transferBytes;
+            report.transferPackets += result.transferPackets;
+            report.gravityBytes += result.gravityBytes;
+            report.gravityPackets += result.gravityPackets;
+        };
         while (time < run.finalTime) {
-            step = checkpoint::nextCycle(step);
-            double const dt = gravity.advance(time, run.finalTime, stepping);
-            time = Mesh::Grid::stepEndTime(time, dt, run.finalTime);
-            fineSteps += mesh.lastFineSteps();
-            updates += mesh.lastCellUpdates();
+            advance();
             if (options.regridInterval && step % options.regridInterval == 0) {
-                changes += gravity.adapt(options.threshold);
+                if (!options.distributed) {
+                    changes += gravity->adapt(options.threshold);
+                } else if (mesh.adapt(options.threshold)) {
+                    ++changes;
+                    // Normally the next interval solves on the new layout.
+                    // A final remap also needs fresh energy diagnostics.
+                    if (time >= run.finalTime) {
+                        gravity.emplace(mesh, problem.length, problem.constant);
+                    }
+                }
             }
             if (run.output) {
                 if (run.checkpointInterval &&
@@ -130,16 +170,28 @@ namespace {
                 }
             }
         }
+        if (gravity) {
+            report.finalPotential = gravity->potentialEnergy();
+            report.poissonWidth = gravity->width();
+            report.residual = gravity->residual();
+        }
         int finest = 0;
         for (size_t p = 0; p < mesh.size(); ++p) {
             finest = std::max(finest, mesh.region(p).level);
         }
         auto const final = mesh.totals();
-        double const energy = final[4] + gravity.potentialEnergy();
+        double const startingEnergy = initial[4] + report.initialPotential;
+        double const energy = final[4] + report.finalPotential;
         for (int f = 0; f < 4; ++f) {
             if (!(std::abs(final[f] - initial[f]) <= 1.e-9 * std::max(1., std::abs(initial[f])))) {
                 throw std::runtime_error("Periodic AMR gravity mass or momentum conservation failed");
             }
+        }
+        if (options.distributed) {
+            std::printf("localities=%zu halo_bytes=%zu halo_buffers=%zu transfer_bytes=%zu "
+                        "transfer_buffers=%zu gravity_bytes=%zu gravity_buffers=%zu\n",
+                amr::distributed::sites(), report.bytes, report.packets, report.transferBytes,
+                report.transferPackets, report.gravityBytes, report.gravityPackets);
         }
         std::printf("amr dimensions=3 layout=%s patches=%zu cells=%zu finest_level=%d "
                     "layout_changes=%d stepping=%s fine_steps=%zu cell_updates=%zu\n",
@@ -147,7 +199,7 @@ namespace {
             options.subcycle ? "subcycle" : "synchronized", fineSteps, updates);
         std::printf("gravity=periodic poisson_width=%d residual=%.9g steps=%d mass=%.15g "
                     "energy=%.15g potential_energy=%.15g total_energy_change=%.9g\n",
-            gravity.width(), gravity.residual(), step, final[3], final[4], gravity.potentialEnergy(),
+            report.poissonWidth, report.residual, step, final[3], final[4], report.finalPotential,
             energy - startingEnergy);
         if (problem.wave) {
             std::printf("density_l1=%.9g\n", problem.densityError(mesh, time));

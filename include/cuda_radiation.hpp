@@ -4,6 +4,10 @@
 #include <cstddef>
 #include <memory>
 
+#ifndef __CUDACC__
+#include "imex_runge_kutta.hpp"
+#endif
+
 namespace astro_cuda {
 
 struct RadiationGrid {
@@ -45,12 +49,21 @@ template <int D>
 bool radiationDerivative(hydro::Basis<D> const &basis, RadiationModes<D> *cells, int width,
     int count, double scale, double depth);
 
-#ifndef __CUDACC__
-// The solver owns the stage storage and applies all source and limiter
-// updates. Replace its transport increment only after every cell succeeds.
+// Rows 0..2 form stages 1..3. The last row forms the final RK sum.
+struct ScatteringTable {
+    double weight[4][4], correction[3][3], diagonal[3];
+};
+
 template <int D>
-bool uniformM1(hydro::Basis<D> const &basis, auto const &input, auto &stage, int width,
-    int count, double scale, double depth = 0) {
+bool radiationScattering(hydro::Basis<D> const &basis, RadiationModes<D> *cells, int width,
+    int count, double dx, double dt, double chi, double depth, int steps, double lastDt,
+    ScatteringTable const &table);
+
+#ifndef __CUDACC__
+// In-place evolution is transactional. Only publish a derivative or a
+// complete run of steps once every cell and intermediate stage succeeds.
+template <int D>
+bool packedM1(auto const &input, auto &output, int count, auto const &run) {
     using Cell = RadiationModes<D>;
     auto packed = std::make_unique_for_overwrite<Cell[]>(count);
     for (int i = 0; i < count; ++i) {
@@ -60,17 +73,50 @@ bool uniformM1(hydro::Basis<D> const &basis, auto const &input, auto &stage, int
             }
         }
     }
-    if (!radiationDerivative(basis, packed.get(), width, count, scale, depth)) {
+    if (!run(packed.get())) {
         return false;
     }
     for (int i = 0; i < count; ++i) {
         for (int f = 0; f <= D; ++f) {
             for (int m = 0; m < Cell::modes; ++m) {
-                stage[f][m][i] = packed[i].value[f][m];
+                output[f][m][i] = packed[i].value[f][m];
             }
         }
     }
     return true;
+}
+
+template <int D>
+bool uniformM1(hydro::Basis<D> const &basis, auto const &input, auto &stage, int width,
+    int count, double scale, double depth = 0) {
+    return packedM1<D>(input, stage, count, [&](auto *cells) {
+        return radiationDerivative(basis, cells, width, count, scale, depth);
+    });
+}
+
+template <int D>
+bool uniformScattering(hydro::Basis<D> const &basis, auto &state, int width, int count,
+    double dx, double dt, double chi, double depth, int steps, double lastDt) {
+    static constexpr auto table = [] {
+        using RK = ImexTransport<3>;
+        static_assert(RK::stageCount() == 4 && RK::cfl() == 1 && RK::implicitA(0, 0) == 0);
+        ScatteringTable rk{};
+        for (int s = 0; s < 3; ++s) {
+            rk.diagonal[s] = RK::implicitA(s + 1, s + 1);
+            for (int j = 0; j <= s; ++j) {
+                rk.weight[s][j] = RK::a(s + 1, j);
+                rk.correction[s][j] = RK::implicitA(s + 1, j) - rk.weight[s][j];
+            }
+        }
+        for (int j = 0; j < 4; ++j) {
+            rk.weight[3][j] = RK::b(j);
+        }
+        return rk;
+    }();
+    return packedM1<D>(state, state, count, [&](auto *cells) {
+        return radiationScattering(basis, cells, width, count, dx, dt, chi, depth, steps,
+            lastDt, table);
+    });
 }
 #endif
 

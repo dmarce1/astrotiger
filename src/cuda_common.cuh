@@ -8,7 +8,21 @@
 
 #include <cuda_runtime.h>
 
+#include "cuda_backend.hpp"
+
 namespace astro_cuda {
+
+inline thread_local Transfers traffic;
+
+inline void recordTransfer(cudaMemcpyKind kind, std::size_t bytes) noexcept {
+    if (kind == cudaMemcpyHostToDevice) {
+        ++traffic.uploads;
+        traffic.bytesToDevice += bytes;
+    } else if (kind == cudaMemcpyDeviceToHost) {
+        ++traffic.downloads;
+        traffic.bytesToHost += bytes;
+    }
+}
 
 inline void check(cudaError_t status, char const *operation) {
     if (status != cudaSuccess)
@@ -67,14 +81,18 @@ public:
     }
     void upload(T const *src, std::size_t n) {
         reserve(n);
-        if (n)
+        if (n) {
             check(cudaMemcpy(ptr_, src, n * sizeof(T), cudaMemcpyHostToDevice), "CUDA upload");
+            recordTransfer(cudaMemcpyHostToDevice, n * sizeof(T));
+        }
     }
     void download(T *dst, std::size_t n) const {
         if (n > capacity_)
             throw std::length_error("CUDA download exceeds buffer");
-        if (n)
+        if (n) {
             check(cudaMemcpy(dst, ptr_, n * sizeof(T), cudaMemcpyDeviceToHost), "CUDA download");
+            recordTransfer(cudaMemcpyDeviceToHost, n * sizeof(T));
+        }
     }
 };
 
