@@ -274,7 +274,7 @@ std::array<double, D + 2> HydroImpl<I, D, Model>::totals() const {
 
 template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::initialize(Initial const& initial) {
-    onOwners([&](size_t p) {
+    auto const initializePatch = [&](size_t p) {
         auto const& box = region(p).box;
         Point origin;
         for (int d = 0; d < D; ++d) {
@@ -292,9 +292,15 @@ void HydroImpl<I, D, Model>::initialize(Initial const& initial) {
                 }
             }
         }
-    });
-    limit(0, {0, -1});
-    if constexpr (!hasTracer) {
+    };
+    checkedPhase([&] { onOwners(initializePatch); });
+    exchangeTraces(-1, Trace::state);
+    if constexpr (hasTracer) {
+        moments_.assign(size(), {});
+        checkedPhase([&] { limit(0, {0, -1}, true, moments_, true); });
+        restoreMoments(0, moments_);
+    } else {
+        limit(0, {0, -1});
         onOwners([&](size_t p) { grids_[p].enforceRealizability(); });
     }
 }
@@ -302,13 +308,14 @@ void HydroImpl<I, D, Model>::initialize(Initial const& initial) {
 // A new patch can straddle several old patches, or a feature can disappear
 // from several levels at once. Only regridding needs the recursive projection.
 template <typename I, int D, template <typename, int> class Model>
-typename HydroImpl<I, D, Model>::Modes HydroImpl<I, D, Model>::sample(int level, Point x, bool finalProjection) const {
+typename HydroImpl<I, D, Model>::Modes HydroImpl<I, D, Model>::sample(
+    int level, Point x, Moments *removed) const {
     auto const [p, i] = exchange_.locate(layout_, level, x);
     auto const source = region(p).level;
     Modes result{};
     if (source > level) {
         for (int c = 0; c < (1 << D); ++c) {
-            auto const fine = sample(level + 1, childPoint(x, c), false);
+            auto const fine = sample(level + 1, childPoint(x, c), nullptr);
             for (int f = 0; f < Grid::kFieldCount; ++f) {
                 auto const term = restrictChild<D, order>(fine[f], c);
                 for (int m = 0; m < Grid::kModeVolume; ++m) {
@@ -316,14 +323,19 @@ typename HydroImpl<I, D, Model>::Modes HydroImpl<I, D, Model>::sample(int level,
                 }
             }
         }
-        // Coarsening may overshoot. Bound the final projected polynomial
-        // without limiting unchanged patches or intermediate projections.
-        if (finalProjection) {
+        // Bound only the final parent projection. Defer any moment
+        // redistribution until the entire new layout is available.
+        if (removed) {
             typename Grid::template State<double> mean;
             for (int f = 0; f < Grid::kFieldCount; ++f) {
                 mean[f] = result[f][0];
             }
             double const theta = Grid::positiveScale(mean, result);
+            if constexpr (hasTracer) {
+                if (theta < 1) {
+                    removed->accumulateLoss([&](int f, int m) { return (1 - theta) * result[f][m]; });
+                }
+            }
             for (auto& field : result) {
                 for (int m = 1; m < Grid::kModeVolume; ++m) {
                     field[m] *= theta;
@@ -349,24 +361,95 @@ typename HydroImpl<I, D, Model>::Modes HydroImpl<I, D, Model>::sample(int level,
 }
 
 template <typename I, int D, template <typename, int> class Model>
+bool HydroImpl<I, D, Model>::correctRemap(Layout const &layout, std::span<Fields> fields,
+    std::span<Moments> removed) const requires(hasTracer)
+{
+    // Restriction is exact for linear tests. Only clipped parents can
+    // lose a moment. Keep the old mesh intact until the repair is feasible.
+    if (std::ranges::none_of(removed, &Moments::changed)) {
+        return true;
+    }
+    using Weights = std::array<std::array<std::valarray<double>, 1>, 2>;
+    std::vector<Weights> weights(layout.size());
+    forPatches(layout.size(), [&](size_t p) {
+        auto const &box = layout[p].box;
+        for (auto &w : weights[p]) {
+            w[0].resize(box.volume());
+        }
+        auto const &u = fields[p];
+        forEachSimd<double>(box, [&]<typename V>(auto const &x) {
+            size_t const i = box.flatten(x);
+            typename Grid::template State<V> mean;
+            for (int d = 0; d < D + 2; ++d) {
+                mean[d] = cell_simd::load<V>(u[d][0], i);
+            }
+            auto const minimum = [&](int f) {
+                return Grid::bernsteinMinimum(cell_simd::load<V>(u[f], i));
+            };
+            removed[p].capacity(weights[p], i, mean, minimum(D), minimum(D + 1),
+                Grid::densityFraction());
+        });
+    });
+    Moments total;
+    for (size_t p = 0; p < layout.size(); ++p) {
+        double const h = 1. / (width_ << layout[p].level);
+        total.add(removed[p], h * Moments::volume(h));
+    }
+    typename Moments::Projection projection;
+    if (!total.changed()) {
+        return true;
+    }
+    if (!total.project(projection)) {
+        return false;
+    }
+    forPatches(layout.size(), [&](size_t p) {
+        auto const &box = layout[p].box;
+        forEachSimd<double>(box, [&]<typename V>(auto const &x) {
+            projection.template apply<V>(fields[p], weights[p], box.flatten(x));
+        });
+    });
+    return true;
+}
+
+template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::regrid(Layout const& layout) {
+    if (!tryRegrid(layout)) {
+        throw std::domain_error("Coarsening cannot preserve Euler moments within positivity bounds");
+    }
+}
+
+template <typename I, int D, template <typename, int> class Model>
+bool HydroImpl<I, D, Model>::tryRegrid(Layout const &layout) {
     auto plan = planFor(layout);
     // Stage only the new solution. Release old RK storage before allocating
-    // the new stages. Same-resolution transfers copy all modes exactly.
+    // the new stages. A pure repartition copies all modes exactly.
     std::vector<Fields> remapped(layout.size());
+    if constexpr (hasTracer) {
+        moments_.assign(layout.size(), {});
+    }
     forPatches(layout.size(), [&](size_t p) {
         auto const &[level, box] = layout[p];
         auto &out = remapped[p];
         out = Grid::createSubgrid(box.volume());
+        Moments removed;
         forEach(box, [&](Point x) {
-            auto const values = sample(level, x, true);
+            auto const values = sample(level, x, &removed);
             auto const i = box.flatten(x);
             for (int f = 0; f < Grid::kFieldCount; ++f) {
                 cell_simd::store(out[f], i, values[f]);
             }
         });
+        if constexpr (hasTracer) {
+            moments_[p] = removed;
+        }
     });
+    if constexpr (hasTracer) {
+        if (!correctRemap(layout, remapped, moments_)) {
+            return false;
+        }
+    }
     install(layout, std::move(plan), remapped);
+    return true;
 }
 
 template <typename I, int D, template <typename, int> class Model>
@@ -428,8 +511,8 @@ bool HydroImpl<I, D, Model>::adapt(double threshold) {
             [](auto const& a, auto const& b) { return a.level == b.level && a.box == b.box; })) {
         return false;
     }
-    regrid(next);
-    return true;
+    // Keep the current leaves if coarsening has no admissible projection.
+    return tryRegrid(next);
 }
 
 // SSPRK(3,3) predictors of Hoang et al. (2019), eq. (3.3), M=2.
@@ -542,7 +625,8 @@ auto& HydroImpl<I, D, Model>::limiterStorage(int p, int stage) {
 }
 
 template <typename I, int D, template <typename, int> class Model>
-void HydroImpl<I, D, Model>::limit(int scratch, Stage stage, bool check) {
+void HydroImpl<I, D, Model>::limit(int scratch, Stage stage, bool check,
+    std::span<Moments> budget, bool synchronized) {
     onOwners([&](size_t p) {
         if (region(p).level >= stage.firstLevel) {
             grids_[p].limiterSums(
@@ -551,8 +635,78 @@ void HydroImpl<I, D, Model>::limit(int scratch, Stage stage, bool check) {
     });
     onOwners([&](size_t p) {
         if (region(p).level >= stage.firstLevel) {
-            grids_[p].applySums(limiterStorage(p, scratch));
+            grids_[p].applySums(limiterStorage(p, scratch),
+                budget.empty() ? nullptr : &budget[p], synchronized);
         }
+    });
+}
+
+// Fold in layout order so patch scheduling and ownership never affect
+// rounding. With two ranks, one exchange suffices. For larger runs gather
+// summaries only on rank zero and send just the combined sums back.
+template <typename I, int D, template <typename, int> class Model>
+void HydroImpl<I, D, Model>::restoreMoments(int scratch, std::span<Moments> budget)
+    requires(hasTracer)
+{
+    Moments total;
+    if (partition_ && distributed::sites() > 1) {
+        size_t const sites = distributed::sites(), rank = distributed::rank();
+        auto const exchange = [&](std::vector<std::vector<double>> buffers) {
+            for (auto const &row : buffers) {
+                partition_->packets += !row.empty();
+                partition_->bytes += row.size() * sizeof(double);
+            }
+            return distributed::exchange(std::move(buffers));
+        };
+        std::vector<std::vector<double>> buffers(sites);
+        if (rank || sites == 2) {
+            auto &out = buffers[sites == 2 ? 1 - rank : 0];
+            for (size_t p = 0; p < size(); ++p) {
+                if (owns(p)) {
+                    auto const &sums = budget[p].sums;
+                    out.insert(out.end(), sums.begin(), sums.end());
+                }
+            }
+        }
+        auto const incoming = exchange(std::move(buffers));
+        if (!rank || sites == 2) {
+            std::vector<size_t> offset(sites);
+            for (size_t p = 0; p < size(); ++p) {
+                if (!owns(p)) {
+                    auto const owner = partition_->owner(p);
+                    for (double &x : budget[p].sums) {
+                        x = incoming[owner].at(offset[owner]++);
+                    }
+                }
+                total.add(budget[p]);
+            }
+        }
+        if (sites > 2) {
+            std::vector<std::vector<double>> replies(sites);
+            if (!rank) {
+                for (size_t peer = 1; peer < sites; ++peer) {
+                    replies[peer].assign(total.sums.begin(), total.sums.end());
+                }
+            }
+            auto const result = exchange(std::move(replies));
+            if (rank) {
+                std::copy_n(result[0].begin(), total.sums.size(), total.sums.begin());
+            }
+        }
+    } else {
+        for (auto const &part : budget) {
+            total.add(part);
+        }
+    }
+    if (!total.changed()) {
+        return;
+    }
+    typename Moments::Projection projection;
+    if (!total.project(projection)) {
+        throw typename Grid::InvalidMean("Insufficient admissible slopes for AMR moment correction");
+    }
+    onOwners([&](size_t p) {
+        grids_[p].restoreMoments(limiterStorage(p, scratch), projection);
     });
 }
 
@@ -772,6 +926,23 @@ void HydroImpl<I, D, Model>::attempt(
     double dt, int coarsest, int finest, cosmology::State startScale) {
     bool const local = finest > coarsest;
     bool const varying = varyingRotation();
+    // The spatial fluxes already balance the first moments across mortars.
+    // A local space-time predictor or asynchronous RK stages, however, need
+    // not integrate the conserved total momentum. Sum the volume discrepancy
+    // over one drift (after any first half kick), discarding it on a retry.
+    // A rotating basis has its own velocity and source terms.
+    bool const drift = hasTracer && (local || kAder) && !omega_.rotating();
+    if constexpr (hasTracer) {
+        moments_.assign(size(), {});
+        if (drift) {
+            onOwners([&](size_t p) {
+                auto const &grid = grids_[p];
+                bool const saved = !kAder && region(p).level <= coarsest;
+                moments_[p].drift(saved ? grid.nState_ : grid.np1State_,
+                    dt * Moments::volume(grid.cellWidth_));
+            });
+        }
+    }
     auto const scaleAt = [&](double drift) {
         return drift == 0 ? startScale.a :
             scale_.advance(startScale, drift, cosmology::Clock::supercomoving).end.a;
@@ -808,7 +979,7 @@ void HydroImpl<I, D, Model>::attempt(
             // A batch consumes a whole mesh. Distributed peers only store
             // boundary strips for their remote patches.
             std::optional<astro_cuda::hydro::Batch<D, false>> batch;
-            if (!partition_ && !varying) {
+            if (!partition_ && !varying && (!drift || Grid::kPredictorMeans)) {
                 batch.emplace(layout_, exchange_.interfaces, start, width_, batchRate, true,
                     stepSize, 0, nullptr, exchange_.halos);
             }
@@ -829,6 +1000,16 @@ void HydroImpl<I, D, Model>::attempt(
                 });
             });
             exchangeTraces(start, Trace::predictor);
+            if (drift) {
+                onOwners([&](size_t p) {
+                    int const level = region(p).level;
+                    if (level >= start) {
+                        auto const &grid = grids_[p];
+                        moments_[p].drift(grid.spaceTime_,
+                            -stepSize(level) * Moments::volume(grid.cellWidth_));
+                    }
+                });
+            }
             // Each fine step contributes directly to the pending coarse
             // corrector. Neither a coarse Riemann solve nor reflux is needed.
             checkedPhase([&] {
@@ -894,6 +1075,12 @@ void HydroImpl<I, D, Model>::attempt(
                             }
                         }
                         grids_[p].prepareStage(s);
+                        if constexpr (hasTracer) {
+                            if (drift) {
+                                moments_[p].drift(state(p), -RK::b(s) * stepSize(region(p).level) *
+                                    Moments::volume(grids_[p].cellWidth_));
+                            }
+                        }
                     }
                 });
                 exchangeTraces(start, !local ? Trace::state : s == 0 ? Trace::rkStart :
@@ -948,8 +1135,20 @@ void HydroImpl<I, D, Model>::attempt(
         // A still-open parent is halfway through its step at this endpoint.
         Stage const endpoint{0, finish};
         exchangeTraces(finish, Trace::state);
+        constexpr int scratch = RK::stageCount() - 1;
+        bool const synchronized = hasTracer && tick + 1 == lastFineSteps_;
+        // Finish the failure reduction before any site starts collecting
+        // moment sums. A waiting parent still needs its predictor storage.
+        if constexpr (hasTracer) {
+            if (synchronized) {
+                checkedPhase([&] { limit(scratch, endpoint, true, moments_, true); });
+                restoreMoments(scratch, moments_);
+            }
+        }
         checkedPhase([&] {
-            limit(RK::stageCount() - 1, endpoint);
+            if (!synchronized) {
+                limit(scratch, endpoint, true, moments_);
+            }
             onOwners([&](size_t p) {
                 if (region(p).level >= finish) {
                     if constexpr (!hasTracer) {

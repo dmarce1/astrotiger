@@ -81,25 +81,49 @@ inline std::array<double, 2> nohInflow(double start, double end) {
 template <int order>
 struct NohLimiter {
     template <typename Gas, typename V>
-    static V limit(Gas const& mean, auto const& modes, V theta) {
+    static V limit(Gas const& mean, auto const& modes, V theta, V *momentRoom = nullptr) {
         using std::min;
         using std::experimental::where;
         auto const controls = [&](int f) { return dgLegendre2Bernstein<V, 2, order>(modes[f]); };
         std::array const points{controls(0), controls(1), controls(2), controls(3)};
         V const center = mean.energyResidual(1.0 / mean.getDensity());
         V minimum = center;
-        for (std::size_t q = 0; q < points.front().size(); ++q) {
+        auto const control = [&](std::size_t q) {
             Gas u;
             for (std::size_t f = 0; f < points.size(); ++f) {
                 u[f] = mean[f] + theta * (points[f][q] - mean[f]);
             }
+            return u;
+        };
+        for (std::size_t q = 0; q < points.front().size(); ++q) {
+            auto const u = control(q);
             minimum = min(minimum, u.energyResidual(1.0 / u.getDensity()));
         }
         // If the mean itself needs the tracer, retain it without any slopes.
         V safe = center;
         where(center <= 0, safe) = V(1.0);
-        theta *= Gas::positiveTheta(safe, minimum);
+        // In the cold implosion an almost vanishing control pressure
+        // leaves no room for a transverse momentum correction. Limit
+        // the drop in thermal energy to a tenth of its cell-mean value.
+        constexpr double thermalFraction = 0.9;
+        theta *= Gas::positiveTheta(safe, minimum, thermalFraction);
         where(center <= 0, theta) = V(0.0);
+        if (momentRoom) {
+            // Use the final pressure-limited controls. Before scaling even
+            // a resolved cold flow can have no admissible controls at all.
+            for (std::size_t q = 0; q < points.front().size(); ++q) {
+                auto const u = control(q);
+                V const thermal = u.energyResidual(1.0 / u.getDensity());
+                // In units of mean density and energy the projection can
+                // change r,e by at most w, and |m| by less than 3w. With
+                // |m| <= sqrt(2re), w <= min(r,e), the determinant
+                // re - |m|^2/2 decreases by less than 6w(r+e).
+                V const bound = u.getDensity() * thermal / (6.0 *
+                    (u.getDensity() * mean.getEnergy() + u.getEnergy() * mean.getDensity()));
+                *momentRoom = min(*momentRoom, bound);
+            }
+            where(center <= 0, *momentRoom) = V(0.0);
+        }
         return theta;
     }
 };

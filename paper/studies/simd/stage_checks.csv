@@ -1,0 +1,17 @@
+group,mode,kernel,unit,count,values,peak,max_abs,max_scaled
+stages,scalar,constant_rate,band,1024,9216,7.4000000002128e-06,0,0
+stages,scalar,gray_stage,solve,1,9,7.0993144122406e-05,0,0
+stages,scalar,group_stage,solve,1,27,4.4069312444026e-05,0,0
+stages,auto,constant_rate,band,1024,9216,7.4000000002128e-06,0,0
+stages,auto,gray_stage,solve,1,9,7.0993144122406e-05,0,0
+stages,auto,group_stage,solve,1,27,4.4069312444026e-05,0,0
+stages,old,constant_rate,band,1024,9216,7.4000000002128e-06,0,0
+stages,old,gray_stage,solve,1,9,7.0993144122406e-05,0,0
+stages,old,group_stage,solve,1,27,4.4069312444026e-05,0,0
+stages,simd,constant_rate,band,1024,9216,7.4000000002128e-06,0,0
+stages,simd,gray_stage,solve,1,9,7.0993144122406e-05,0,0
+stages,simd,group_stage,solve,1,27,4.4069312444026e-05,0,0
+native,scalar,m2_rate,band,1024,9216,7.4000000002128e-06,0,0
+native,original,m2_rate,band,1024,9216,7.4000000002128e-06,0,0
+native,old,m2_rate,band,1024,9216,7.4000000002128e-06,0,0
+native,simd,m2_rate,band,1024,9216,7.4000000002128e-06,0,0

@@ -2,11 +2,11 @@
 
 [Main LaTeX source](astrotiger.tex) · [References](references.bib) · [Figure script](figures.py) · [Numerical data](data/)
 
-The integrated AstroTiger code used here is `05f78fb5b3809089d349874f463aa44da68865f5`. The optional Helmholtz library was built from `c5ada4f1e10ee5eae159758b404b98187027ca81`. The paper is committed separately so that the revision in its header identifies the exact code that was tested. The source package contains the manuscript, the nine vector figures, the reduced measurements and the scripts used to obtain them.
+The PDF header identifies the solver snapshot at `210d90c`. The manuscript distinguishes the 1,491-test baseline at `05f78fb` from [later measurements](#measurements-from-later-studies) on named revisions. The source ZIP supplies the LaTeX manuscript, twelve vector figures, their numerical inputs and the reduction scripts. The PDF and ZIP are separate files.
 
 ## Build the manuscript
 
-From this directory, run the following with a full TeX Live installation including latexmk, pdfLaTeX, BibTeX, newtx, Source Sans Pro and Bera Mono. The nine vector figures are supplied. The manuscript has no external figure downloads or shell escape.
+From this directory, run the following with a full TeX Live installation including latexmk, pdfLaTeX, BibTeX, newtx, Source Sans Pro and Bera Mono. The twelve vector figures are supplied. The manuscript has no external figure downloads or shell escape.
 
 ```sh
 mkdir -p output
@@ -15,7 +15,7 @@ latexmk -pdf -halt-on-error -interaction=nonstopmode -outdir=output astrotiger.t
 
 The resulting file is `output/astrotiger.pdf`. The PDF contains links to the cited works. Edit the section files included by `astrotiger.tex` and rebuild in the same way. To regenerate the vector graphics, install NumPy and Matplotlib and run `python3 figures.py` before latexmk.
 
-## Rebuild the tables from the source package
+## Rebuild the baseline tables from the source package
 
 The downloadable ZIP includes a separate `records/` directory beside `paper/`. It supplies the measurements, a CTest inventory retaining five application diagnostics, and just the files the reducer reads from the pinned code archive. From the extracted `paper/` directory with Python 3 and NumPy, run
 
@@ -26,7 +26,27 @@ diff -qr data ../check
 
 With the original Python and NumPy versions these tables reproduce byte for byte. On other platforms compare the numbers with a tolerance. A Git checkout contains the reduced tables and scripts. Use the full replay below to produce the raw measurements from source.
 
-## Reproduce one point
+## Measurements from later studies
+
+The paper describes the solver at `210d90c509a79ab70214e2e0b3735021df25f671`. The measurements in [studies/](studies/) retain the revisions that produced them. A Git checkout or the source ZIP supplies these CSVs. No cluster access or solver build is needed to read them.
+
+From `paper/`, run `python3 study_summary.py` to recompute the HPX gains and transfer savings, the paired SIMD ratios, the CUDA ratios and percentiles, the Alfvén timing medians, the Sedov profile differences and the two spherical radiation comparisons. The script uses the Python standard library. For the emitting sphere the script reports the arithmetic mean over shells. The archived errors in `catalog/notes.csv` use shell volumes, as in `src/literature_radiation.cpp`. The other eight radiation comparisons use the supplied integrated differences. Reproducing all ten from fields requires the full catalog outputs.
+
+| Folder in `studies/` | Measurement and source |
+| --- | --- |
+| `sedov/` | Six 3D blasts from `bf5a487`, archived in `benchmark/sedov_rotation`. The stationary and rotating profiles use 262,144 directions at 200 radii. The convergence check for angular sampling is in that benchmark's README. |
+| `hpx/` | `abb818d` on one Xeon Gold 5118 host. See `benchmark/hpx_patches.md` and `benchmark/amr_distributed.md`. The speedup plot uses 152 measured runs on one locality. Checkpoint comparisons and two-locality payload counts are separate experiments. |
+| `cuda/` | Paired CPU and GPU timings at `2bd45fd`. Files `mr.csv` and `qb.csv` hold the individual rounds on MrCharlie and Queen Bee. The two systems use different CPUs. For each point, divide the median CPU time by the median GPU time. Take percentiles of individual paired ratios. The RK stage label in the original CSV denotes the spatial derivative, including transfers but excluding the RK combination, limiting and step selection. |
+| `simd/` | Xeon Gold 5118, GCC 13.3, native instructions, twelve rounds. The 97 cases in `raw.csv` use a frozen `58572ac` with the AMR header from `95ba707` and the selected exchange change from `3e7f8cd`. The scalar and compiler controls use the reference driver. The stage supplement is separate. The measurements in `combined_raw.csv` compare `2385e08` before and after that exchange change. Gains are medians of paired ratios. |
+| `catalog/` | Queen Bee CPUs, GCC 13.2. Files from `benchmark/literature_suite` include the 61-run manifest, inlet controls and ten gray comparisons. The six spherical profiles come from the corresponding final outputs. Run 58 cases on `909d7f1`. For the three R03 cases replace only `include/radiation_plane.hpp` and `src/radiation_plane.cpp` with their versions at `1c1f17d`. The benchmark README documents the separate inlet and underflow corrections. |
+| `mhd/` | Fixed one-level Alfvén tests at `909d7f1` and the same source with the CT changes in `56f7ca6`. Three measured runs per case, one Sagan core. The archive includes all 72 elapsed times and numerical diagnostics. |
+| `gravity/` | Mixed Hermite derivatives, control `c35acbe`, recorded in `3ddccc6`. See `benchmark/nodal_hermite_mixed.md` for the fit, directional waves, shifted sphere, controls and stellar settings. Both sphere positions contributed to the fit. |
+| `helmholtz/` | Carbon Sedov results in `03b37d7` with five treatments per flux including smooth coupling. Keep the earlier four-treatment data in the baseline records for the original reduction. |
+| `srhd/` | `benchmark/srhd_sod/solver_comparison` at `fd2d657`. Uses the same five rounds at `49e4a5e` as the mesh measurements below. Each solver matches a geometric mean of three errors before taking the adaptive-to-uniform time ratio. |
+
+The rotating, expanding interface test is `RotatingHydro.ExpandingMixedFacesUseSelectedClock` in `tests/test_rotating_hydro.cpp` at `57a6479`. The continuum thermal exchange comparison is `Multigroup.ComptonApproachesBlackbodyEnergyTransferRate` in `tests/test_multigroup.cpp` at `0196c51`. The reported bounds are the regression tolerances. These checks postdate the earlier 1,491-test suite. The catalog predates normalization of the narrow M2 slab fit in `951b928` and the stalled cold-gas exchange correction in `210d90c`.
+
+## Reproduce one baseline point
 
 From the AstroTiger project root after the build described below, run
 
@@ -38,7 +58,9 @@ From the AstroTiger project root after the build described below, run
 
 The tested build reported `steps=6 relative_l2=0.0009645892126374946` at time 0.05. This is the second-order, eight-cell point in the coupled panel of the smooth convergence figure.
 
-## Reproduce the calculations
+## Reproduce the baseline calculations
+
+The script pins AstroTiger `05f78fb5b3809089d349874f463aa44da68865f5` and the optional Helmholtz library `c5ada4f1e10ee5eae159758b404b98187027ca81`. It reproduces the 1,491-test suite and the original data in `data/`. The later study files have their own provenance above.
 
 The raw solver output is regenerated separately from the supplied CSV tables. Use Linux with a C++23 compiler, CMake 3.25 or later, Ninja, HPX, HDF5 with C++ support, Silo, FFTW3, pkg-config and an installed GoogleTest package. Use Python 3.10 or newer with NumPy for the analysis. The build enables the full test suite, manufactured solutions, James gravity and the optional tabulated EOS. Set `HPX_DIR` to the directory containing `HPXConfig.cmake` if HPX is installed outside `$HOME/local/hpx/Release`. Sagan used an HPX build with CUDA support, which also requires a working CUDA compiler at configuration time. All measurements here were CPU runs.
 
@@ -67,7 +89,7 @@ python3 collect.py /path/to/new-run/measurements --source /path/to/new-run/src \
 
 Run with Python assertions enabled. The reducer checks the regression inventory, beam and gravity diagnostics, both divergence treatments against the independent wave probe, mesh sequence, field coverage and reported refinement rates. It also recomputes the SRHD errors in the measurement directory using the exact-solution routine shipped with the pinned code. Floating-point results can vary with compiler, processor and libraries. Compare values numerically. To use new CSV tables in the plots, copy them into a separate copy of this paper directory and run `python3 figures.py` there.
 
-## Data and provenance
+## Baseline data and provenance
 
 | Files in `data/` | Meaning and origin |
 | --- | --- |
@@ -75,7 +97,7 @@ Run with Python assertions enabled. The reducer checks the regression inventory,
 | `catalog.csv` | Selected numerical diagnostics from the square, free-fall cloud, binary, Ryu–Jones and opaque emitting-sphere tests in the CTest report. |
 | `multigroup.csv` | `benchmark/multigroup.py` compares gray and one-band results, then compares three interacting bands with a transparent control for each angular rank. The last two columns apply only to M₁. |
 | `amr.csv`, `leaves.csv`, `restart.csv` | Eight Sedov runs. Each row of the leaf table describes one active patch for a given layout and maximum level. The two integrators must give identical boxes. The restart table counts the patch table and six solution datasets. |
-| `rotation.csv`, `radial.csv` | Four Sedov calculations on a 16³ base mesh with angular velocity zero or 50π(1,1,1)/√3. Two hundred radii use 32,768 and 262,144 equal-weight spherical Fibonacci samples each. The figure uses the larger count. The smaller one checks sensitivity to angular quadrature. |
+| `rotation.csv`, `radial.csv` | Four Sedov calculations on a 16³ base mesh with angular velocity zero or 50π(1,1,1)/√3. Two hundred radii use 32,768 and 262,144 equal-weight spherical Fibonacci samples each. Both counts remain available as controls. The published three-level figure uses the later study in `studies/sedov/`. |
 | `mixed_contact.csv` | Subcycled contact at time 0.01 on two fixed levels. Volume-weighted absolute differences of analytic and numerical density means, base widths 4–32. |
 | `mms.csv` | Three modes × four DG orders × three meshes at time 0.05. Each case has an aggregate row and per-field rows. Rates compare with the preceding mesh. These runs use the integrated Gauss–Lobatto transport code. |
 | `beams.csv`, `exchange.csv` | Rates reported by the M₂ and M₃ beam tests, then relative defects in the two reduced-speed exchange invariants computed with decimal sums of 64 printed cell means. The radiation range is the final maximum minus minimum cell-mean radiation energy. |
