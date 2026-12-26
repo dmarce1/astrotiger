@@ -9,6 +9,7 @@
 #include <type_traits>
 
 #include "constants.hpp"
+#include "doppler.hpp"
 #include "moment_exchange.hpp"
 #include "multigroup.hpp"
 #include "planck.hpp"
@@ -82,10 +83,11 @@ namespace {
     }
 
     // Eliminate the implicit work term with beta dot Delta H. At fixed angular
-    // iterate E_new = offset + weight B_g(T), so no dense group Jacobian is needed.
-    // The edge contribution to beta dot Delta H is lagged until the next iterate.
+    // iterate the local right-hand side is offset + weight B_g(T). The thermal
+    // edge correction is lagged. Scattering edges enter the tridiagonal solve.
     template <int rank>
-    void coefficients(auto& work, Vector const& b, double b2, double k, double w, bool first) {
+    void coefficients(
+        auto& work, Vector const& b, double b2, double k, double w, bool first, auto* transfer) {
         auto const& u = work.state;
         auto const& old = work.initial;
         double const g = dot(b, flux(u));
@@ -95,7 +97,14 @@ namespace {
         // once the flux has relaxed, avoiding a slow source iteration.
         if (k == w || (k > 1 && (first || k >= w / 2))) {
             double const s = std::sqrt(b2);
-            double const denom = 1 + w * (1 + s);
+            // Include the isotropic scattering gain implicitly when the new
+            // energy is also feeding neighboring bands. Otherwise a nearly
+            // empty receiver can export radiation before its gain catches up.
+            double const denom = transfer ? 1 + k + w * s : 1 + w * (1 + s);
+            if (transfer) {
+                transfer->diagonal = denom;
+                transfer->projection = 0;
+            }
             double scattered = 0;
             if (w > k) {
                 double const J = [&] {
@@ -107,7 +116,7 @@ namespace {
                         return (u[0] - 2 * g + dot(b, contract(u, b))) / (1 - b2);
                     }
                 }();
-                scattered = (w - k) * J;
+                scattered = (w - k) * (transfer ? J - u[0] : J);
             }
             work.offset = (old[0] + w * (g + s * u[0]) + scattered) / denom;
             work.weight = k / denom;
@@ -120,23 +129,32 @@ namespace {
                 (L * old[0] + (1 + b2) * (bdH + k * work.edge * b2 / 3) + k * (g + shift)) /
                 (L + k);
             work.weight = k / (L + k);
+            if (transfer) {
+                transfer->diagonal = (L + k) / L;
+                transfer->projection = std::sqrt(b2) * (1 + b2) / L;
+            }
         } else {
             double const shift = 2 * g - dot(b, contract(u, b));
             work.offset = (old[0] + bdH + k * (shift + work.edge * b2 / 3)) / (1 + k);
             work.weight = (1 - b2) * k / (1 + k);
+            if (transfer) {
+                transfer->diagonal = 1 + k;
+                transfer->projection = std::sqrt(b2);
+            }
         }
     }
 
     template <int rank>
-    auto angularUpdate(
-        auto const& work, Vector const& b, double b2, double k, double w, bool slab) {
+    auto angularUpdate(auto const& work, Vector const& b, double b2, double k, double w, bool slab,
+        auto const* transfer, Vector const& axis, double step) {
         auto const& u = work.state;
         auto const& old = work.initial;
         auto const h = flux(u);
         double const g = dot(b, h);
         typename MultigroupExchange<rank>::Moments next;
-        next[0] = work.offset + work.weight * work.blackbody;
-        double const de = next[0] - old[0];
+        next[0] = transfer ? transfer->energy : work.offset + work.weight * work.blackbody;
+        // Only the local part of delta E contributes to the original emission.
+        double const de = next[0] - old[0] - (transfer ? step * transfer->net[0] : 0);
         // Split out a nonnegative lagged angular weight (|beta| + n.beta) I
         // exactly as in the gray backward Euler iteration.
         double const s = std::sqrt(b2);
@@ -170,13 +188,17 @@ namespace {
             });
         }
         correctEdges(next, b, k * work.edge / denom);
+        if (transfer) {
+            doppler::addAngular<rank>(next, transfer->net, axis, step / denom);
+        }
         return next;
     }
 
 }    // namespace
 
 template <int rank>
-MultigroupExchange<rank>::MultigroupExchange(std::span<FrequencyGroup const> groups)
+MultigroupExchange<rank>::MultigroupExchange(
+    std::span<FrequencyGroup const> groups, Redistribution redistribution)
   : groups_(groups.begin(), groups.end())
   , work_(groups.size()) {
     double lower = 0;
@@ -187,6 +209,10 @@ MultigroupExchange<rank>::MultigroupExchange(std::span<FrequencyGroup const> gro
                 "Expected increasing group edges and finite nonnegative opacities");
         }
         lower = g.upper;
+    }
+    if (redistribution == Redistribution::doppler && groups.size() > 1 &&
+        std::any_of(groups.begin(), groups.end(), [](auto const& g) { return g.scattering > 0; })) {
+        transfer_.resize(groups.size());
     }
     if (!std::isinf(lower)) {
         throw std::invalid_argument("The final group must extend to infinity");
@@ -228,7 +254,7 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
 
     // With fixed lab edges, T dB_g/dT = 4 B_g - [nu B_nu]_g.
     // Store both terms at the trial temperature for the angular update.
-    auto const temperatureSolve = [&](double total, double guess) {
+    auto const temperatureSolve = [&](double total, double guess, bool moving) {
         if (!(total > 0 && std::isfinite(total))) {
             throw std::domain_error("Nonpositive multigroup heat budget");
         }
@@ -249,8 +275,9 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
                     auto const band = planckBand(lower, upper);
                     p.blackbody = blackbody * band.fraction;
                     p.edge = blackbody * (4 * band.fraction - band.derivative);
-                    residual += p.weight * p.blackbody;
-                    slope += p.weight * blackbody * band.derivative / heat;
+                    double const weight = moving ? transfer_[g].response * p.weight : p.weight;
+                    residual += weight * p.blackbody;
+                    slope += weight * blackbody * band.derivative / heat;
                 }
                 lower = upper;
             }
@@ -267,7 +294,10 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
 
     double heat = heat0;
     Vector dh{};
-    for (int iteration = 0; iteration < 96; ++iteration) {
+    // A narrow, optically thick band can retain very little of its scattered
+    // gain. Allow additional iterations for the coupled angular shapes.
+    int const maxIterations = transfer_.empty() ? 96 : 256;
+    for (int iteration = 0; iteration < maxIterations; ++iteration) {
         Vector const b{b0[0] - dh[0], b0[1] - dh[1], b0[2] - dh[2]};
         double const b2 = dot(b, b);
         if (!(b2 < 1)) {
@@ -278,15 +308,45 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
         // In units of rho c² and rho c²/R the conservation laws give
         // beta = beta_0 - sum Delta H_g and e = available - sum Delta E_g.
         double const available = heat0 + dot(b, dh) + 0.5 * dot(dh, dh);
-        double total = available;
+        bool const moving = !transfer_.empty() && b2 > 0;
+        double const speed = std::sqrt(b2);
+        Vector const axis = moving ? Vector{b[0] / speed, b[1] / speed, b[2] / speed} : Vector{};
+        double total = available, lower = 0;
         for (std::size_t g = 0; g < state.size(); ++g) {
             auto& p = work_[g];
             auto const& group = groups_[g];
-            coefficients<rank>(
-                p, b, b2, step * group.absorption, step * group.extinction(), iteration == 0);
-            total += p.initial[0] - p.offset;
+            coefficients<rank>(p, b, b2, step * group.absorption, step * group.extinction(),
+                iteration == 0, moving ? &transfer_[g] : nullptr);
+            if (!moving) {
+                total += p.initial[0] - p.offset;
+                continue;
+            }
+            // Freeze the donor angular shape and normalized spectral traces
+            // for this iteration, but solve for all donor energies implicitly.
+            auto const& u = p.state;
+            double const pressure = [&] {
+                if constexpr (rank == 1) {
+                    double const w = enthalpy(u);
+                    return w > 0 ? w - u[0] + dot(axis, flux(u)) * (dot(axis, flux(u)) / w) : 0.;
+                } else {
+                    return dot(axis, contract(u, axis));
+                }
+            }();
+            double const upper = group.upper / (tempFactor * heat);
+            doppler::outgoing<rank>(
+                transfer_[g], u, axis, speed, lower, upper, group.scattering, pressure);
+            lower = upper;
         }
-        heat = temperatureSolve(total, heat);
+        if (moving) {
+            doppler::factor(transfer_, step);
+            for (std::size_t g = 0; g < state.size(); ++g) {
+                total += work_[g].initial[0] - transfer_[g].response * work_[g].offset;
+            }
+        }
+        heat = temperatureSolve(total, heat, moving);
+        if (moving) {
+            doppler::solve(transfer_, work_);
+        }
 
         Vector nextDh{};
         double nextDe = 0;
@@ -295,11 +355,11 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
             for (std::size_t g = 0; g < state.size(); ++g) {
                 auto& p = work_[g];
                 auto const& group = groups_[g];
-                if (group.extinction() == 0) {
+                if (!moving && group.extinction() == 0) {
                     continue;
                 }
-                auto const next = angularUpdate<rank>(
-                    p, b, b2, step * group.absorption, step * group.extinction(), slab);
+                auto const next = angularUpdate<rank>(p, b, b2, step * group.absorption,
+                    step * group.extinction(), slab, moving ? &transfer_[g] : nullptr, axis, step);
                 converged &= compareMoments(next, p.state, iteration == 0).within;
                 nextDe += next[0] - p.initial[0];
                 for (int d = 0; d < 3; ++d) {
@@ -329,7 +389,7 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
         for (std::size_t g = 0; g < state.size(); ++g) {
             auto& p = work_[g];
             auto const& group = groups_[g];
-            if (group.extinction() == 0) {
+            if (!moving && group.extinction() == 0) {
                 if (!updated) {
                     p.state.fill(0);
                 }
@@ -337,6 +397,10 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
             }
             if (!updated && step * group.extinction() <= 1) {
                 p.state = rate<rank>(p, group, b, b2, slab);
+                if (moving) {
+                    p.state[0] += transfer_[g].net[0];
+                    doppler::addAngular<rank>(p.state, transfer_[g].net, axis, 1);
+                }
                 for (auto& value : p.state) {
                     value *= radUnit * lorentz * (c.c / ratio);
                 }
@@ -350,7 +414,7 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
             }
         }
         for (std::size_t g = 0; g < state.size(); ++g) {
-            if (!updated || groups_[g].extinction() != 0) {
+            if (!updated || moving || groups_[g].extinction() != 0) {
                 state[g] = work_[g].state;
             }
         }

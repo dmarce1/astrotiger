@@ -583,13 +583,19 @@ if(BUILD_TESTING)
         --radiation.scattering=0,32 --run.finalTime=0.004)
     endforeach()
   endforeach()
+  problem_test(MultigroupNoTransfer --run.problem=radiation_m3 --radiation.groupEdges=1,4
+    --radiation.redistribution=none --run.finalTime=0.004)
+  problem_test(MultigroupInvalidTransfer --run.problem=radiation_m2 --radiation.groupEdges=3
+    --radiation.redistribution=unknown)
+  problem_test(MultigroupMissingEdges --run.problem=radiation_m1 --radiation.redistribution=doppler)
   problem_test(MultigroupEdges --run.problem=radiation_m1 --radiation.groupEdges=3,2)
   problem_test(MultigroupCount --run.problem=radiation_m2 --radiation.groupEdges=2,4
     --radiation.absorption=1,4)
   problem_test(MultigroupOpacity --run.problem=radiation_m3 --radiation.scattering=0,-2)
   problem_test(MultigroupUnsupported --run.problem=marshak --radiation.groupEdges=1)
   set_tests_properties(Problems.MultigroupEdges Problems.MultigroupCount Problems.MultigroupOpacity
-    Problems.MultigroupUnsupported PROPERTIES WILL_FAIL TRUE)
+    Problems.MultigroupUnsupported Problems.MultigroupInvalidTransfer Problems.MultigroupMissingEdges
+    PROPERTIES WILL_FAIL TRUE)
   problem_test(InvalidRsla --run.problem=radiation_front --radiation.clightRsla=0.5)
   set_tests_properties(Problems.InvalidRsla PROPERTIES WILL_FAIL TRUE)
   problem_test(Diffusion --run.problem=radiation_diffusion)

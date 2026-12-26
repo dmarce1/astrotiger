@@ -82,6 +82,7 @@ struct Options {
         std::string groupEdges;    // Internal h nu / (kB T_ref) boundaries.
         std::string absorption;
         std::string scattering;
+        std::string redistribution = "doppler";
 
         bool grouped() const {
             return !groupEdges.empty() || !absorption.empty() || !scattering.empty();
@@ -116,6 +117,7 @@ struct Options {
         ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning;
         ar & hydro.dualEnergy.pressureSwitch & hydro.dualEnergy.updateSwitch;
         ar & radiation.clightRsla & radiation.groupEdges & radiation.absorption & radiation.scattering;
+        ar & radiation.redistribution;
         ar & gravity.multipoleDegree;
         ar & output.enabled & output.interval;
         ar & checkpoint.restart & checkpoint.interval;

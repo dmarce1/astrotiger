@@ -37,6 +37,7 @@ TEST(Options, HpxRoundTrip) {
     sent.radiation.groupEdges = "2,5";
     sent.radiation.absorption = "1,2,3";
     sent.radiation.scattering = "0,1,0";
+    sent.radiation.redistribution = "none";
     sent.gravity.multipoleDegree = 6;
     sent.output = {.enabled = false, .interval = 5};
     sent.checkpoint = {.restart = "state.h5", .interval = 20};
@@ -86,6 +87,7 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.radiation.groupEdges, sent.radiation.groupEdges);
     EXPECT_EQ(received.radiation.absorption, sent.radiation.absorption);
     EXPECT_EQ(received.radiation.scattering, sent.radiation.scattering);
+    EXPECT_EQ(received.radiation.redistribution, sent.radiation.redistribution);
     EXPECT_EQ(received.gravity.multipoleDegree, sent.gravity.multipoleDegree);
     EXPECT_EQ(received.output.enabled, sent.output.enabled);
     EXPECT_EQ(received.output.interval, sent.output.interval);
