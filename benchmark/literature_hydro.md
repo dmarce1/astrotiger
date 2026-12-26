@@ -23,6 +23,39 @@ Run a case with its published end time, or override the time and resolution for 
 | H9 | `double_mach` | 192 × 48 | 0.2 | 1.4 | mixed, time dependent |
 | H10 | `keplerian_disk` | 64² | ≈6.33025 | 5/3 | fixed equilibrium exterior |
 
+## Planar Noh wall shock
+
+`--run.problem=noh_wall` uses 200 cells on [0,1] by default. A fixed
+reservoir at x = 1 supplies ρ = 1, u = −1, p₀ = 10⁻⁶ and γ = 5/3.
+The initial state is identical to the inlet. At x = 0 a mirror Riemann
+problem supplies the momentum flux. Wall mass and energy flux vanish.
+The [3D version](volume_hydro.md) is periodic transversely.
+
+[Zaide's planar wall-heating analysis](https://deepblue.lib.umich.edu/bitstream/2027.42/93987/1/zaidedan_1.pdf#page=37)
+retains finite upstream pressure. The positive shock speed s satisfies
+(s − 1/3)(1 + s) = γp₀. Behind x = st, u = 0, ρ = 1 + 1/s and
+p = p₀ + 1 + s. At t = 0.6 the front is at x ≈ 0.20000075.
+The planar, cylindrical and spherical cold-limit density ratios are
+[4, 16 and 64](https://cococubed.com/papers/la-ur-05-6865.pdf#page=39),
+respectively. The solver rejects end times that take the shock past
+the inlet.
+
+The output compares the maximum pressure drop location `shock_x`
+with `shock_exact`. It reports density, pressure and specific internal
+energy for the first cell (`rho_wall`, `p_wall`, `e_wall`) and the exact
+stopped gas (`rho_post`, `p_post`, `e_post`). Excess specific internal
+energy can persist in the wall cell as the volume-mean error decreases.
+To measure both effects, run the same test in separate directories.
+
+```sh
+exe=$PWD/build/astrotiger
+for n in 50 100 200 400 800
+do
+    mkdir -p "study/noh_wall/$n"
+    (cd "study/noh_wall/$n" && "$exe" --run.problem=noh_wall --grid.cellsPerAxis="$n" > run.log)
+done
+```
+
 ## Solver and output
 
 These cases use a uniform finite-volume driver with AstroTiger's
