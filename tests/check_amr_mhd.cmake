@@ -1,14 +1,25 @@
-# Resume the first synchronized checkpoint on a refined periodic mesh.
-function(check_restart problem cleaning)
+# Each checkpoint is at a common endpoint, even with fine substeps.
+function(check_restart problem cleaning stepping)
   set(n 16)
   if(problem STREQUAL "alfven_wave_3d")
     set(n 8)
   endif()
-  set(cmd "${driver}" --run.problem=${problem} --run.finalTime=0.006
-    --grid.cellsPerAxis=${n} --amr.levels=1 --amr.threshold=0.08 --amr.regridInterval=2
+  set(cmd "${driver}" --run.problem=${problem} --grid.cellsPerAxis=${n} --amr.levels=1
     --hpx:threads=1 --hpx:use-process-mask)
+  if(stepping STREQUAL "subcycle")
+    list(APPEND cmd --amr.subcycle=true --run.finalTime=0.012)
+  else()
+    list(APPEND cmd --run.finalTime=0.006)
+  endif()
+  if(stepping STREQUAL "subcycle" AND problem STREQUAL "orszag_tang")
+    # The default buffered tiles refine the entire vortex. Keep both levels
+    # occupied to exercise the second-order predictor and interface fluxes.
+    list(APPEND cmd --amr.layout=octree --amr.blockSize=2 --amr.threshold=0.17 --amr.regridInterval=0)
+  else()
+    list(APPEND cmd --amr.threshold=0.08 --amr.regridInterval=2)
+  endif()
   set(resume --checkpoint.restart=${problem}.1.chk.h5 --output.enabled=false)
-  set(dir "${CMAKE_CURRENT_BINARY_DIR}/test_amr_mhd_restart/${problem}/${cleaning}")
+  set(dir "${CMAKE_CURRENT_BINARY_DIR}/test_amr_mhd_restart/${problem}/${cleaning}/${stepping}")
   file(MAKE_DIRECTORY "${dir}")
   if(cleaning STREQUAL "ct")
     # Exercise the default on the actual evolution and explicit CT on restart.
@@ -21,10 +32,23 @@ function(check_restart problem cleaning)
   execute_process(COMMAND ${cmd} ${select} --checkpoint.interval=1 --output.interval=1
     WORKING_DIRECTORY "${dir}" OUTPUT_VARIABLE full RESULT_VARIABLE status)
   if(NOT status EQUAL 0 OR NOT full MATCHES "cleaning=${cleaning}" OR
-      NOT full MATCHES "finest_level=1 .*stepping=synchronized" OR
-      NOT full MATCHES "steps=([2-9]|[1-9][0-9]+) " OR
+      NOT full MATCHES "finest_level=1 .*stepping=${stepping}" OR
       NOT EXISTS "${dir}/${problem}.1.silo" OR NOT EXISTS "${dir}/${problem}.1.chk.h5")
     message(FATAL_ERROR "AMR MHD ${cleaning} snapshot or checkpoint failed\n${full}")
+  endif()
+  string(REGEX MATCH "steps=([0-9]+) mass=" match "${full}")
+  if(NOT match OR CMAKE_MATCH_1 LESS 2)
+    message(FATAL_ERROR "Need at least two completed coarse steps\n${full}")
+  endif()
+  set(expected ${CMAKE_MATCH_1})
+  if(stepping STREQUAL "subcycle")
+    math(EXPR expected "2 * ${expected}")
+    if(NOT full MATCHES "coarse_fine_faces=[1-9]")
+      message(FATAL_ERROR "Missing mixed levels in subcycle test\n${full}")
+    endif()
+  endif()
+  if(NOT full MATCHES "fine_steps=${expected} cell_updates=[1-9]")
+    message(FATAL_ERROR "Unexpected number of fine steps or cell updates\n${full}")
   endif()
   if(problem MATCHES "^alfven_wave" AND
       (NOT full MATCHES "coarse_fine_faces=[1-9]" OR NOT full MATCHES "wave_l1=.* rho_l1="))
@@ -40,9 +64,10 @@ function(check_restart problem cleaning)
   endif()
   execute_process(COMMAND ${cmd} ${resume} --hydro.mhdCleaning=${cleaning}
     WORKING_DIRECTORY "${dir}" OUTPUT_VARIABLE restarted RESULT_VARIABLE status)
-  # Each invocation counts only the layout changes it performs.
-  string(REGEX REPLACE "layout_changes=[0-9]+" "" reference "${full}")
-  string(REGEX REPLACE "layout_changes=[0-9]+" "" actual "${restarted}")
+  # The work counters only include the portion run in this invocation.
+  set(counters "(layout_changes|fine_steps|cell_updates)=[0-9]+")
+  string(REGEX REPLACE "${counters}" "" reference "${full}")
+  string(REGEX REPLACE "${counters}" "" actual "${restarted}")
   if(NOT status EQUAL 0 OR NOT actual STREQUAL reference)
     message(FATAL_ERROR "AMR MHD ${cleaning} restart diagnostics changed\n${full}\n${restarted}")
   endif()
@@ -53,17 +78,20 @@ function(check_restart problem cleaning)
   endif()
 endfunction()
 
-check_restart(orszag_tang ct)
-check_restart(orszag_tang glm)
-check_restart(alfven_wave ct)
-check_restart(alfven_wave_3d ct)
+foreach(stepping IN ITEMS synchronized subcycle)
+  check_restart(orszag_tang ct ${stepping})
+  check_restart(orszag_tang glm ${stepping})
+  check_restart(alfven_wave ct ${stepping})
+  check_restart(alfven_wave glm ${stepping})
+  check_restart(alfven_wave_3d ct ${stepping})
+endforeach()
 
-
-foreach(option IN ITEMS --amr.subcycle=true --hydro.integrator=ader)
+foreach(subcycle IN ITEMS false true)
   execute_process(COMMAND "${driver}" --run.problem=alfven_wave --amr.levels=1
-    --output.enabled=false --hpx:threads=1 --hpx:use-process-mask ${option}
+    --output.enabled=false --hpx:threads=1 --hpx:use-process-mask
+    --amr.subcycle=${subcycle} --hydro.integrator=ader
     ERROR_VARIABLE error RESULT_VARIABLE status)
-  if(status EQUAL 0 OR NOT error MATCHES "synchronized Runge-Kutta")
-    message(FATAL_ERROR "Expected rejection of ${option} for MHD AMR\n${error}")
+  if(status EQUAL 0 OR NOT error MATCHES "MHD requires Runge-Kutta")
+    message(FATAL_ERROR "Expected rejection of ADER for MHD AMR\n${error}")
   endif()
 endforeach()
