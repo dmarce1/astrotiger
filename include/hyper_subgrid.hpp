@@ -363,8 +363,14 @@ public:
                 size_t const i = interior.flatten(point);
                 std::array<Type, kDimensionCount> x;
                 for (int dim = 0; dim < kDimensionCount; ++dim) {
-                    x[dim] = (Type(origin[dim] + point[dim]) + kHalf) * cellWidth_ +
-                        quadraturePoint[dim] * halfCellWidth;
+                    Type const center = (Type(origin[dim]) + Type(point[dim]) + kHalf) * cellWidth_;
+                    if constexpr (interiorWidth > 0 && (kMHD || kPhysical)) {
+                        // CT and prescribed traces must use the same shifted
+                        // centers as the fluid, including on reinitialization.
+                        if (node == 0)
+                            position_[dim][i] = center;
+                    }
+                    x[dim] = center + quadraturePoint[dim] * halfCellWidth;
                 }
                 auto const state = initialState(x);
                 for (int field = 0; field < kFieldCount; ++field) {
