@@ -30,7 +30,8 @@ namespace amr {
 
 template <typename I, int D, template <typename, int> class Model>
 HydroImpl<I, D, Model>::HydroImpl(int width, int levels, Layout const &layout,
-    std::vector<size_t> owners, Options::Grid::Omega omega, cosmology::ScaleFactor scale)
+    std::vector<size_t> owners, Options::Grid::Omega omega, cosmology::ScaleFactor scale,
+    bool keepIndex)
   : width_(width), levels_(levels), mode_(LayoutMode::patch), blockSize_(4),
     omega_(omega), scale_(scale) {
     if (owners.size() != layout.size() || width < 2 || levels < 0 || levels > 14 ||
@@ -39,9 +40,10 @@ HydroImpl<I, D, Model>::HydroImpl(int width, int levels, Layout const &layout,
         throw std::invalid_argument("Invalid distributed AMR decomposition");
     }
     auto plan = planFor(layout);
-    // A worker never remaps the hierarchy. Discard the spatial lookup before
-    // allocating stage buffers and keep only the local interface capacity.
-    plan.index = {};
+    // Only workers routing moving particles need spatial lookup after setup.
+    if (!keepIndex) {
+        plan.index = {};
+    }
     partition_.emplace(layout, plan, std::move(owners), omega_.rotating());
     plan.interfaces.shrink_to_fit();
     install(layout, std::move(plan));
