@@ -317,6 +317,12 @@ edges. The [dual-energy limiter](#whole-cell-hydro-positivity) preserves
 cell averages and bounds density, total energy and entropy tracer throughout
 each cell.
 
+The limited ideal-gas DG solvers also [preserve the first mass moment and
+angular momentum](benchmark/euler_moments.md) on uniform grids and across
+AMR levels. The center of mass follows the integrated momentum of the gas.
+Both balances include numerical fluxes across the periodic seams, so neither
+the centroid nor the angular momentum inside the box has to stay fixed.
+
 The [McNally et al. shear layers, equations 1–5](https://arxiv.org/pdf/1111.1764#page=3)
 have exponential transitions of width 0.025, pressure 2.5 and a transverse
 perturbation `vy = 0.01 sin(4πx)`. The [Gresho vortex, Springel §8.5](https://arxiv.org/pdf/0901.4107#page=42)
