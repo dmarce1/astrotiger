@@ -37,7 +37,7 @@ class IsolatedGravity {
     double h_;
     HermiteOptions hermite_;
     gravity::Solver solver_;
-    std::vector<detail::HermiteTransfer> transfer_;
+    detail::Transfers transfer_;
 
     static int width(int side) {
         if (side < 2 || std::size_t(side) > std::vector<double>().max_size() / nodes / side / side)
@@ -225,12 +225,7 @@ public:
             if (hermite.finiteVolume || hermite.degree < 1 || hermite.degree > 3)
                 throw std::invalid_argument(
                     "Reciprocal Hermite requires degree 1..3 and adjoint deposition");
-            int const count = hermite.independent ? hermite.degree + 1 : 1;
-            transfer_.reserve(side * count);
-            for (int j = 0; j < count; ++j)
-                for (int e = 0; e < side; ++e)
-                    transfer_.emplace_back(width_, width_ / 2 - side + 2 * e, h_, hermite.degree,
-                        hermite.independent ? j : -1);
+            transfer_ = detail::makeTransfers(side, width_, h_, hermite.degree, hermite.independent);
         }
         if (cycles <= 0)
             throw std::invalid_argument("Nodal gravity requires fixed symmetric cycles");
@@ -252,7 +247,7 @@ public:
             throw std::invalid_argument("Incorrect nodal field extent");
 
         if (hermite_.james)
-            return detail::reciprocalGravity(transfer_, side_, width_, solver_, rho, phi, g);
+            return detail::reciprocalGravity(transfer_, width_, solver_, rho, phi, g);
         switch (hermite_.degree) {
         case 1:
             return solveHermite<1>(rho, phi, g);

@@ -221,11 +221,7 @@ public:
     Batch(auto const& layout, auto const& interfaces, int start, int width,
         Options::Grid::Omega omega, bool hllc, auto const& stepSize,
         double uniformSpacing = 0, TransverseShocks<D> const* shocks = nullptr,
-        std::span<typename amr::ExchangePlanD<D>::Halo const> aderHalos = {},
-        bool varyingRotation = false) {
-        if (varyingRotation) {
-            return;    // Device batches currently have one constant angular rate.
-        }
+        std::span<typename amr::ExchangePlanD<D>::Halo const> aderHalos = {}) {
         std::size_t count = 0;
         for (auto const& patch : layout) {
             if (patch.level >= start) {

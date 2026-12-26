@@ -1,11 +1,15 @@
 # Each checkpoint is at a common endpoint, even with fine substeps.
 function(check_restart problem cleaning stepping)
+  set(integrator rk)
+  if(ARGC GREATER 3)
+    set(integrator "${ARGV3}")
+  endif()
   set(n 16)
   if(problem STREQUAL "alfven_wave_3d")
     set(n 8)
   endif()
   set(cmd "${driver}" --run.problem=${problem} --grid.cellsPerAxis=${n} --amr.levels=1
-    --hpx:threads=1 --hpx:use-process-mask)
+    --hydro.integrator=${integrator} --hpx:threads=1 --hpx:use-process-mask)
   if(stepping STREQUAL "subcycle")
     list(APPEND cmd --amr.subcycle=true --run.finalTime=0.012)
   else()
@@ -19,7 +23,7 @@ function(check_restart problem cleaning stepping)
     list(APPEND cmd --amr.threshold=0.08 --amr.regridInterval=2)
   endif()
   set(resume --checkpoint.restart=${problem}.1.chk.h5 --output.enabled=false)
-  set(dir "${CMAKE_CURRENT_BINARY_DIR}/test_amr_mhd_restart/${problem}/${cleaning}/${stepping}")
+  set(dir "${CMAKE_CURRENT_BINARY_DIR}/test_amr_mhd_restart/${problem}/${cleaning}/${stepping}/${integrator}")
   file(MAKE_DIRECTORY "${dir}")
   if(cleaning STREQUAL "ct")
     # Exercise the default on the actual evolution and explicit CT on restart.
@@ -31,7 +35,8 @@ function(check_restart problem cleaning stepping)
   endif()
   execute_process(COMMAND ${cmd} ${select} --checkpoint.interval=1 --output.interval=1
     WORKING_DIRECTORY "${dir}" OUTPUT_VARIABLE full RESULT_VARIABLE status)
-  if(NOT status EQUAL 0 OR NOT full MATCHES "cleaning=${cleaning}" OR
+  if(NOT status EQUAL 0 OR NOT full MATCHES "integrator=${integrator}" OR
+      NOT full MATCHES "cleaning=${cleaning}" OR
       NOT full MATCHES "finest_level=1 .*stepping=${stepping}" OR
       NOT EXISTS "${dir}/${problem}.1.silo" OR NOT EXISTS "${dir}/${problem}.1.chk.h5")
     message(FATAL_ERROR "AMR MHD ${cleaning} snapshot or checkpoint failed\n${full}")
@@ -84,14 +89,13 @@ foreach(stepping IN ITEMS synchronized subcycle)
   check_restart(alfven_wave ct ${stepping})
   check_restart(alfven_wave glm ${stepping})
   check_restart(alfven_wave_3d ct ${stepping})
+  check_restart(alfven_wave ct ${stepping} ader)
+  check_restart(alfven_wave glm ${stepping} ader)
 endforeach()
 
-foreach(subcycle IN ITEMS false true)
-  execute_process(COMMAND "${driver}" --run.problem=alfven_wave --amr.levels=1
-    --output.enabled=false --hpx:threads=1 --hpx:use-process-mask
-    --amr.subcycle=${subcycle} --hydro.integrator=ader
-    ERROR_VARIABLE error RESULT_VARIABLE status)
-  if(status EQUAL 0 OR NOT error MATCHES "MHD requires Runge-Kutta")
-    message(FATAL_ERROR "Expected rejection of ADER for MHD AMR\n${error}")
-  endif()
-endforeach()
+execute_process(COMMAND "${driver}" --run.problem=brio_wu --hydro.integrator=ader
+  --output.enabled=false --hpx:threads=1 --hpx:use-process-mask
+  ERROR_VARIABLE error RESULT_VARIABLE status)
+if(status EQUAL 0 OR NOT error MATCHES "MHD ADER requires periodic patches")
+  message(FATAL_ERROR "Expected rejection of ADER for the 1D MHD tube\n${error}")
+endif()

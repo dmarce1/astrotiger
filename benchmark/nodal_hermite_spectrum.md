@@ -1,5 +1,7 @@
 # Reciprocal Hermite force response across resolved wavenumbers
 
+See the [mixed derivative follow-up](nodal_hermite_mixed.md) for the updated degree-three filters. This report and its reproduction commands use the drivers and updated transfer as of `c6b7a71`.
+
 At $32^3$ DG elements, degree 3 now gives the smallest peak and RMS force errors on both the centered and shifted spheres. Relative to the previous degree-3 projection, peak error falls 20.4% on the centered sphere and 30.9% on the shifted one. Across the resolved band, the largest RMS improvement is 40% for degree-3 axial waves. Some oblique waves get worse, as do potential error and some mixed derivative errors.
 
 ## Transfer and constraints

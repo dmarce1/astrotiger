@@ -491,11 +491,11 @@ namespace layout_detail {
 
 // tags[l] identifies level-l cells to replace with level-(l+1) cells.
 // Patch mode clusters buffered tiles (four cells by default). Octree mode splits entire
-// fixed-size blocks (a quadtree in 2D) without merging adjacent leaves.
+// fixed-size blocks (quadtree in 2D, binary tree in 1D) without merging adjacent leaves.
 template <int D = 2>
 std::vector<PatchBox<D>> makeLayout(int width, std::vector<std::vector<PointD<D>>> tags,
     LayoutMode mode = LayoutMode::patch, int blockSize = 4) {
-    static_assert(D == 2 || D == 3);
+    static_assert(D >= 1 && D <= 3);
     constexpr int kMaxWidth = 32768;
     int const tileSize = blockSize;
     if (width <= 0 || tileSize < 2 || tileSize % 2 || width % tileSize ||

@@ -32,6 +32,11 @@
 
 namespace amr {
 
+struct GravityCheckpoint {
+    double length;
+    double constant;
+};
+
 namespace detail {
 
     template <typename Mesh>
@@ -197,7 +202,8 @@ namespace detail {
 
     template <bool writing, typename Hierarchy>
     checkpoint::Step checkpointTransfer(Hierarchy& mesh, std::string const& filename,
-        checkpoint::Step step, std::optional<double> finalTime = std::nullopt) {
+        checkpoint::Step step, std::optional<double> finalTime,
+        std::optional<GravityCheckpoint> gravity) {
         constexpr int D = Hierarchy::dimensions;
         using Mesh = std::remove_const_t<Hierarchy>;
         using State = typename Hierarchy::State;
@@ -236,21 +242,37 @@ namespace detail {
             // velocity alongside the original modes in the mesh basis. Version 4
             // stores ideal MHD on a fixed grid, with optional CT potentials.
             // Version 5 stores supercomoving Euler modes and the complete scale law.
+            // Version 6 adds the physical units for periodic Euler-Poisson.
             // Version 7 records rotation and its clock alongside the expansion law.
             bool scaled = false;
             if constexpr (D == 3 && !mhd) {
                 scaled = mesh.scale().enabled();
             }
             auto const& omega = mesh.omega();
+            if (gravity && (D != 3 || mhd || scaled || omega.rotating() ||
+                    requires { requires State::kSRHD; } ||
+                    requires { requires State::kHelmholtz; } ||
+                    !(gravity->length > 0 && std::isfinite(gravity->length) &&
+                        gravity->constant > 0 && std::isfinite(gravity->constant)))) {
+                throw std::invalid_argument("Invalid AMR gravity configuration");
+            }
             int const version = attribute("astrotiger_amr_version",
-                mhd ? 4 : scaled ? (omega.rotating() ? 7 : 5) : omega.rotating() ? 3 : 2);
+                gravity ? 6 : mhd ? 4 : scaled ? (omega.rotating() ? 7 : 5) :
+                omega.rotating() ? 3 : 2);
+            if ((version == 6) != gravity.has_value()) {
+                throw std::runtime_error("Incompatible AMR self-gravity in " + path);
+            }
+            if (gravity) {
+                require("gravity_box_length", gravity->length);
+                require("gravity_constant", gravity->constant);
+            }
             if ((version == 4) != mhd) {
                 throw std::runtime_error("Incompatible AMR fluid model in " + path);
             }
             if ((version == 5 || version == 7) != scaled) {
                 throw std::runtime_error("Incompatible AMR grid scale in " + path);
             }
-            if ((version >= 2 && version <= 5) || version == 7) {
+            if (version >= 2 && version <= 7) {
                 require("dimensions", D);
                 require("layout_mode", int(mesh.layoutMode()));
                 require("block_size", mesh.blockSize());
@@ -301,6 +323,8 @@ namespace detail {
                         throw std::runtime_error("Unexpected AMR CT data in " + path);
                     }
                 }
+            } else if constexpr (requires { requires State::kHelmholtz; }) {
+                State::checkpointEos(require);
             } else if constexpr (requires { requires State::kSRHD; }) {
                 require("srhd", 1);
                 require("gamma", State::adiabaticIndex());
@@ -554,14 +578,16 @@ namespace detail {
 }    // namespace detail
 
 template <typename Hierarchy>
-void writeCheckpoint(Hierarchy const& mesh, std::string const& filename, int cycle, double time) {
-    detail::checkpointTransfer<true>(mesh, filename, {cycle, time});
+void writeCheckpoint(Hierarchy const& mesh, std::string const& filename, int cycle, double time,
+    std::optional<GravityCheckpoint> gravity = std::nullopt) {
+    detail::checkpointTransfer<true>(mesh, filename, {cycle, time}, std::nullopt, gravity);
 }
 
 template <typename Hierarchy>
 checkpoint::Step readCheckpoint(Hierarchy& mesh, std::string const& filename,
-    std::optional<double> finalTime = std::nullopt) {
-    return detail::checkpointTransfer<false>(mesh, filename, {}, finalTime);
+    std::optional<double> finalTime = std::nullopt,
+    std::optional<GravityCheckpoint> gravity = std::nullopt) {
+    return detail::checkpointTransfer<false>(mesh, filename, {}, finalTime, gravity);
 }
 
 }    // namespace amr
