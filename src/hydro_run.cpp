@@ -135,7 +135,8 @@ static void evolvePatches(Run const &run, std::string const &base, auto initiali
     // separate even on the 32² base grid used for the convergence study.
     Mesh grid(run.width, options.levels, mode, Mesh::isSrhd ? 2 : options.blockSize, omega, scale);
     if (omega.rotating()) {
-        std::printf("grid.omega=(%.12g,%.12g,%.12g)\n", omega.x, omega.y, omega.z);
+        std::printf("grid.omega=(%.12g,%.12g,%.12g) grid.omega.clock=%s\n", omega.x, omega.y,
+            omega.z, omega.clock == RotationClock::physical ? "physical" : "supercomoving");
     }
     auto const stepping = options.subcycle ? amr::TimeStepping::subcycle :
                                              amr::TimeStepping::synchronized;

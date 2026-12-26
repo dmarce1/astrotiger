@@ -183,6 +183,9 @@ TEST_F(AmrIO, RotatingRestartPreservesModesAndRequiresTheSameAngularVelocity) {
     amr::Hydro3D cube(8, 1, mode, 4, {0.1, -0.2, 0.3});
     cube.reset(split3D());
     checkRestart(cube, filename);
+    // With a = 1 the two rotation clocks coincide, including for version 3.
+    amr::Hydro3D same(8, 1, mode, 4, {0.1, -0.2, 0.3, RotationClock::supercomoving});
+    EXPECT_EQ(amr::readCheckpoint(same, filename).cycle, 1);
     for (auto const& omega : {Omega{}, Omega{-0.1, -0.2, 0.3}, Omega{0.1, 0.2, 0.3},
              Omega{0.1, -0.2, -0.3}}) {
         amr::Hydro3D other(8, 1, mode, 4, omega);
@@ -237,6 +240,42 @@ TEST_F(AmrIO, ExpandingRestartPreservesModesAndRequiresTheSameScaleHistory) {
     auto const before = linear.totals();
     EXPECT_THROW(amr::readCheckpoint(linear, filename), std::runtime_error);
     EXPECT_EQ(linear.totals(), before);
+}
+
+TEST_F(AmrIO, RotatingExpansionRestartsExactlyAndRequiresTheSameClock) {
+    using Omega = Options::Grid::Omega;
+    constexpr auto mode = amr::LayoutMode::patch;
+    constexpr cosmology::ScaleFactor scale{.initial = 0.75, .hubbleConstant = 0.1};
+    for (auto const clock : {RotationClock::physical, RotationClock::supercomoving}) {
+        SCOPED_TRACE(int(clock));
+        Omega const omega{0.1, -0.2, 0.3, clock};
+        auto const continuation = [&]<typename Mesh>() {
+            Mesh cube(4, 1, mode, 4, omega, scale);
+            cube.reset({{0, {{0, 0, 0}, {2, 4, 4}}}, {1, {{4, 0, 0}, {8, 8, 8}}}});
+            checkRestart(cube, filename);
+        };
+        continuation.operator()<amr::Hydro3D>();
+        continuation.operator()<amr::AderHydro3D>();
+        {
+            H5::H5File file(filename, H5F_ACC_RDONLY);
+            int version = 0;
+            file.openAttribute("astrotiger_amr_version").read(H5::PredType::NATIVE_INT, &version);
+            EXPECT_EQ(version, 7);
+        }
+        auto const reject = [&](Omega spin, cosmology::ScaleFactor law) {
+            amr::AderHydro3D other(4, 1, mode, 4, spin, law);
+            EXPECT_THROW(amr::readCheckpoint(other, filename), std::runtime_error);
+            EXPECT_EQ(other.size(), 1u);
+        };
+        auto other = omega;
+        other.clock = clock == RotationClock::physical ? RotationClock::supercomoving :
+                                                         RotationClock::physical;
+        reject(other, scale);
+        reject({0.1, -0.2, -0.3, clock}, scale);
+        reject({}, scale);
+        reject(omega, {});
+        reject(omega, {.initial = 0.75, .hubbleConstant = 0.2});
+    }
 }
 
 TEST_F(AmrIO, VersionOneRestoresOnlyTwoDimensionalPatchLayouts) {
@@ -520,10 +559,8 @@ TEST_F(AmrIO, RotatedOutputValidatesAllMomentumComponentsBeforeMixing) {
     EXPECT_FALSE(std::filesystem::exists(base + ".8.silo"));
 }
 
-TEST_F(AmrIO, SiloRotatesPatchVerticesAndInertialMomentumTogether) {
-    // A positive third turn about (1,1,1) maps (x,y,z) to (z,x,y).
-    double const time = 2 * std::numbers::pi / (3 * std::numbers::sqrt3);
-    amr::Hydro3D cube(8, 1, amr::LayoutMode::patch, 4, {1, 1, 1});
+// A positive third turn about (1,1,1) maps (x,y,z) to (z,x,y).
+void checkThirdTurn(std::string const& base, amr::Hydro3D& cube, double time, double a) {
     cube.reset(split3D());
     cube.initialize(wave3D);
     auto const before = cube.totals();
@@ -551,11 +588,14 @@ TEST_F(AmrIO, SiloRotatesPatchVerticesAndInertialMomentumTogether) {
         forEach(vertices, [&](auto const& point) {
             for (int d = 0; d < 3; ++d) {
                 auto const* coord = static_cast<double const*>(block->coords[d]);
-                EXPECT_NEAR(coord[vertices.flatten(point)], point[(d + 2) % 3] * h, 1.e-15);
+                double const q = point[(d + 2) % 3] * h;
+                EXPECT_NEAR(coord[vertices.flatten(point)], 0.5 + a * (q - 0.5), a * 1.e-15);
             }
         });
         for (int f = 0; f < int(names.size()); ++f) {
             int const source = f < 3 ? (f + 2) % 3 : f;
+            constexpr std::array powers{4, 4, 4, 3, 5, 3};
+            double const factor = std::pow(a, powers[f]);
             for (int m : {0, 1}) {
                 auto const path = "/patch" + std::to_string(p) + "/" + names[f] + "_" +
                     std::to_string(m);
@@ -565,10 +605,27 @@ TEST_F(AmrIO, SiloRotatesPatchVerticesAndInertialMomentumTogether) {
                 auto const& expected = cube.state(p)[source][m];
                 ASSERT_EQ(var->nels, int(expected.size()));
                 for (int i = 0; i < var->nels; ++i) {
-                    EXPECT_NEAR(static_cast<double const*>(var->vals[0])[i], expected[i], 1.e-15);
+                    EXPECT_NEAR(static_cast<double const*>(var->vals[0])[i],
+                        expected[i] / factor, 1.e-15);
                 }
             }
         }
+    }
+}
+
+TEST_F(AmrIO, SiloRotatesPatchVerticesAndInertialMomentumTogether) {
+    double const time = 2 * std::numbers::pi / (3 * std::numbers::sqrt3);
+    amr::Hydro3D cube(8, 1, amr::LayoutMode::patch, 4, {1, 1, 1});
+    checkThirdTurn(base, cube, time, 1);
+}
+
+TEST_F(AmrIO, SiloCombinesExpansionAndRotationOnBothClocks) {
+    // For a(t) = 1 + t, one physical time unit spans half a supercomoving unit.
+    for (auto const clock : {RotationClock::physical, RotationClock::supercomoving}) {
+        double const elapsed = clock == RotationClock::physical ? 1. : 0.5;
+        double const w = 2 * std::numbers::pi / (3 * std::numbers::sqrt3 * elapsed);
+        amr::Hydro3D cube(8, 1, amr::LayoutMode::patch, 4, {w, w, w, clock}, {.rate = 1.});
+        checkThirdTurn(base + std::to_string(int(clock)), cube, 1, 2);
     }
 }
 

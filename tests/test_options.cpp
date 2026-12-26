@@ -14,7 +14,8 @@ TEST(Options, HpxRoundTrip) {
         .listProblems = true};
     sent.grid = {.boxLength = 2, .cellsPerAxis = 32, .order = 4};
     EXPECT_FALSE(sent.grid.omega.rotating());
-    sent.grid.omega = {0.25, -0.75, 2};
+    EXPECT_EQ(sent.grid.omega.clock, RotationClock::physical);
+    sent.grid.omega = {0.25, -0.75, 2, RotationClock::supercomoving};
     EXPECT_FALSE(sent.grid.scale.enabled());
     sent.grid.scale = {0.25, 0.125, 2, 0.01, 0.4, -0.02, 0.61, true};
     sent.initial = {.totalMass = 3, .particleCount = 256};
@@ -62,6 +63,7 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.grid.omega.x, sent.grid.omega.x);
     EXPECT_EQ(received.grid.omega.y, sent.grid.omega.y);
     EXPECT_EQ(received.grid.omega.z, sent.grid.omega.z);
+    EXPECT_EQ(received.grid.omega.clock, sent.grid.omega.clock);
     EXPECT_EQ(received.grid.scale, sent.grid.scale);
     EXPECT_EQ(received.initial.totalMass, sent.initial.totalMass);
     EXPECT_EQ(received.initial.particleCount, sent.initial.particleCount);

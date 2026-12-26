@@ -117,14 +117,20 @@ private:
     auto& limiterStorage(int patch, int stage);
     void limit(int scratch, Stage stage, bool check = true);
     void synchronizeTau(int patch, Stage stage) requires(!isSrhd);
-    FaceFlux solve(Interface const& face, Prediction coarse, Prediction fine) const
+    FaceFlux solve(Interface const& face, Prediction coarse, Prediction fine,
+        bool provisional = false) const
         requires(!kAder);
-    FaceFlux aderFlux(Interface const& face, int timeHalf) const
+    FaceFlux aderFlux(Interface const& face, int timeHalf, RotationSample<order> sample) const
         requires(kAder);
     void lift(Interface const& face, int sign, FaceFlux const& flux, double dt, int stage);
     void subcycleFlux(Interface const& face, FaceFlux& correction, double fineDt, Stage stage)
         requires(!kAder);
-    void attempt(double dt, int coarsest, int finest);
+    bool varyingRotation() const {
+        return D == 3 && omega_.rotating() && omega_.clock == RotationClock::physical &&
+            (scale_.rate != 0 || scale_.hubbleConstant != 0);
+    }
+    Options::Grid::Omega solverOmega(double a) const;
+    void attempt(double dt, int coarsest, int finest, cosmology::State startScale);
 
     int width_;
     int levels_;

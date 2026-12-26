@@ -166,7 +166,7 @@ Interval ScaleFactor::advance(State start, double elapsed, Clock clock) const {
         rhs(y, dy, t);
         double const uScale = std::sqrt(polynomial(*this, y[0]).amplitude);
         // Limit fractional changes even in contraction, before evaluating any RK stages.
-        double const limit = 0.1 / (hubbleConstant * dy[4] * uScale);
+        double const limit = maxStepFraction / (hubbleConstant * dy[4] * uScale);
         h = std::copysign(std::min({std::abs(h), std::abs(elapsed - t), limit}), elapsed);
         if (attempts == 100000 || t + h == t) {
             throw std::domain_error("Friedmann integration stalled or reached a singularity");
@@ -206,14 +206,18 @@ Interval ScaleFactor::advance(State start, double elapsed, Clock clock) const {
         clock == Clock::supercomoving ? elapsed : y[4]};
 }
 
+double ScaleFactor::stepFrequency(double a) const {
+    return hubbleConstant == 0 ?
+        std::abs(rate) / a :
+        hubbleConstant * std::sqrt(polynomial(*this, a).amplitude) / a / a;
+}
+
 // Choose a common synchronization interval. The Euler CFL is in supercomoving
 // time, whereas requested output and checkpoint times are physical.
 Interval ScaleFactor::step(State start, double remaining, double cflLimit) const {
     double const a = start.a;
-    double const frequency = hubbleConstant == 0 ?
-        std::abs(rate) / a :
-        hubbleConstant * std::sqrt(polynomial(*this, a).amplitude) / a / a;
-    double const dt = frequency == 0 ? remaining : std::min(remaining, 0.1 / frequency);
+    double const frequency = stepFrequency(a);
+    double const dt = frequency == 0 ? remaining : std::min(remaining, maxStepFraction / frequency);
     // Try the likely limiting clock first. The fractional change cap keeps
     // either trial away from collapse or the finite drift horizon.
     if (cflLimit * a * a < dt) {

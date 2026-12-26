@@ -211,10 +211,10 @@ private:
 
     // Dispatch once per pack. Fixed grids and zero omega keep the original flux arithmetic.
     template <typename V>
-    void withMotion(size_t i, auto const& apply) const {
+    void withMotion(size_t i, auto const& apply, amr::RotationSample<kModeCount> sample = {}) const {
         if constexpr (kMovingPatch) {
             if (motion_.omega.rotating()) {
-                apply(amr::CellMotion<V, kModeCount>(motion_, interior, i, cellWidth_));
+                apply(amr::CellMotion<V, kModeCount>(motion_, interior, i, cellWidth_, sample));
                 return;
             }
         }
@@ -650,7 +650,8 @@ public:
     // Each cell predicts independently, then the corrector integrates both
     // sides of every internal face. A patch delegates its exterior to AMR.
     template <bool useLimiter = true, typename Source = std::nullptr_t>
-    void aderPredict(Type dt, Source const& source = nullptr)
+    void aderPredict(Type dt, Source const& source = nullptr,
+        amr::RotationSample<kModeCount> sample = {})
         requires(kAder)
     {
 #ifdef ASTROTIGER_CUDA
@@ -692,11 +693,11 @@ public:
                     cell_simd::store(spaceTime_[f], i, q[f]);
                     cell_simd::store(np1State_[f], i, update[f]);
                 }
-            });
+            }, sample);
         });
         for (int dim = 0; dim < kDimensionCount; ++dim) {
             auto const stride = interior.strides()[dim];
-            aderFaces(dim, interior.shrink(dim, {1, 0}), -stride, scale);
+            aderFaces(dim, interior.shrink(dim, {1, 0}), -stride, scale, sample);
             if constexpr (interiorWidth > 0) {
                 aderFaces(dim, interior.slice(dim, 0), (kInteriorWidth - 1) * stride, scale);
             }
@@ -1614,7 +1615,8 @@ private:
 
     template <int dimensions, typename V, size_t count>
     void projectEulerFlux(std::array<std::array<V, count>, kFieldCount>& left,
-        std::array<std::array<V, count>, kFieldCount> const& right, int dim, size_t cell) const {
+        std::array<std::array<V, count>, kFieldCount> const& right, int dim, size_t cell,
+        amr::RotationSample<kModeCount> sample = {}) const {
         withMotion<V>(cell, [&]<typename Motion>(Motion const& motion) {
             auto const solve = [&]<typename T>(State<T> const &l, State<T> const &r, size_t q) {
                 if constexpr (std::is_same_v<Motion, std::nullptr_t>) {
@@ -1638,7 +1640,7 @@ private:
                         left[f][node] = flux[f];
                 }
             }
-        });
+        }, sample);
         if constexpr (kModeCount > 1) {
             for (auto& field : left) {
                 dgAnalyzeInPlace<V, dimensions, kModeCount, kSolverQuadrature, degree>(field);
@@ -1646,14 +1648,15 @@ private:
         }
     }
 
-    void aderFaces(int dim, CellBox const& faces, std::ptrdiff_t leftOffset, Type scale) {
+    void aderFaces(int dim, CellBox const& faces, std::ptrdiff_t leftOffset, Type scale,
+        amr::RotationSample<kModeCount> sample = {}) {
         using FaceBasis = ader::Basis<kDimensionCount - 1, kModeCount, degree>;
         forEachSimd<Type>(faces, [&]<typename V>(auto const& point) {
             auto const rightCell = interior.flatten(point);
             auto const leftCell = rightCell + leftOffset;
             auto left = aderTrace<V>(leftCell, dg::toFace(dim + 1, +1));
             auto const right = aderTrace<V>(rightCell, dg::toFace(dim + 1, -1));
-            projectEulerFlux<kDimensionCount>(left, right, dim, rightCell);
+            projectEulerFlux<kDimensionCount>(left, right, dim, rightCell, sample);
             for (int f = 0; f < kFieldCount; ++f) {
                 std::array<V, kModeSurface> average;
                 for (int m = 0; m < kModeSurface; ++m) {

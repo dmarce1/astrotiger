@@ -149,9 +149,26 @@ TEST(AmrScale, FrameCombinesExpansionAndRotationAboutCenter) {
         EXPECT_NEAR(dq[d], v[d], 2e-15);
         EXPECT_NEAR(mesh[d], (after[d] - before[d]) / (2 * dt), 1e-9);
     }
-    // Physical omega becomes time dependent in the supercomoving Euler clock.
-    EXPECT_THROW(amr::Hydro3D(4, 0, amr::LayoutMode::patch, 4, grid.omega, grid.scale),
-        std::invalid_argument);
+}
+
+TEST(AmrScale, RotationClockDeterminesAngleAndInstantaneousVelocity) {
+    for (auto clock : {RotationClock::physical, RotationClock::supercomoving}) {
+        Options::Grid const grid{.omega = {0, 0, 1, clock}, .scale = {.initial = 0.5, .rate = 0.25}};
+        AmrFrame const frame(1, grid);
+        // With a(t) = 1/2 + t/4 the integrated drift is t / (a(0) a(t)).
+        double const angle = clock == RotationClock::physical ? 1 : 1 / (0.5 * 0.75);
+        auto const normal = frame.normal(Face<3>(0, 1));
+        EXPECT_NEAR(normal[0], std::cos(angle), 1e-15);
+        EXPECT_NEAR(normal[1], std::sin(angle), 1e-15);
+        AmrFrame::Vector const q{0.75, 0.125, 0.5};
+        auto const velocity = frame.meshVelocity(frame.toInertialPosition(q));
+        double const dt = 1e-6;
+        auto const before = AmrFrame(1 - dt, grid).toInertialPosition(q);
+        auto const after = AmrFrame(1 + dt, grid).toInertialPosition(q);
+        for (int d = 0; d < 3; ++d) {
+            EXPECT_NEAR(velocity[d], (after[d] - before[d]) / (2 * dt), 2e-9);
+        }
+    }
 }
 
 Gas uniform(double rho) {

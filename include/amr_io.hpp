@@ -84,8 +84,9 @@ void output(
     if constexpr (D == 3 && !detail::MagneticHierarchy<Hierarchy>) {
         if (mesh.omega().rotating()) {
             frame = mesh.frame(time);
-        } else if (mesh.scale().enabled()) {
-            a = mesh.frame(time).scale().a;
+        }
+        if (mesh.scale().enabled()) {
+            a = frame ? frame->scale().a : mesh.frame(time).scale().a;
             inverse = AmrFrame::supercomovingFactors(a);
             for (double& factor : inverse) {
                 factor = 1 / factor;
@@ -141,24 +142,25 @@ void output(
         variables([&](std::string const& name, size_t f, int m) {
             size_t const count = region.box.volume();
             auto const* values = output_detail::modeData(state[f][m], count);
-            if (a != 1) {
-                // The mesh has been written. Reuse one axis for one physical mode.
-                axis[0].resize(count);
-                for (size_t i = 0; i < count; ++i) {
-                    axis[0][i] = inverse[f] * values[i];
-                }
-                values = axis[0].data();
-            } else if (frame && f < D) {
+            if (frame && f < D) {
                 // Reuse a coordinate buffer after Silo consumes the mesh. All three
                 // source components must have the full patch extent before mixing.
                 auto const* x = output_detail::modeData(state[0][m], count);
                 auto const* y = output_detail::modeData(state[1][m], count);
                 auto const* z = output_detail::modeData(state[2][m], count);
-                AmrFrame::Vector unit{};
-                unit[f] = 1;
-                auto const row = frame->toGridVector(unit);
+                // Fold the peculiar momentum conversion into the rotation row.
+                AmrFrame::Vector basis{};
+                basis[f] = a == 1 ? 1 : inverse[f];
+                auto const row = frame->toGridVector(basis);
                 for (size_t i = 0; i < count; ++i) {
                     axis[0][i] = row[0] * x[i] + row[1] * y[i] + row[2] * z[i];
+                }
+                values = axis[0].data();
+            } else if (a != 1) {
+                // The mesh has been written. Reuse one axis for one physical mode.
+                axis[0].resize(count);
+                for (size_t i = 0; i < count; ++i) {
+                    axis[0][i] = inverse[f] * values[i];
                 }
                 values = axis[0].data();
             }
@@ -234,33 +236,37 @@ namespace detail {
             // velocity alongside the original modes in the mesh basis. Version 4
             // stores ideal MHD on a fixed grid, with optional CT potentials.
             // Version 5 stores supercomoving Euler modes and the complete scale law.
+            // Version 7 records rotation and its clock alongside the expansion law.
             bool scaled = false;
             if constexpr (D == 3 && !mhd) {
                 scaled = mesh.scale().enabled();
             }
             auto const& omega = mesh.omega();
-            int const version =
-                attribute("astrotiger_amr_version", scaled ? 5 : mhd ? 4 : omega.rotating() ? 3 : 2);
+            int const version = attribute("astrotiger_amr_version",
+                mhd ? 4 : scaled ? (omega.rotating() ? 7 : 5) : omega.rotating() ? 3 : 2);
             if ((version == 4) != mhd) {
                 throw std::runtime_error("Incompatible AMR fluid model in " + path);
             }
-            if ((version == 5) != scaled) {
+            if ((version == 5 || version == 7) != scaled) {
                 throw std::runtime_error("Incompatible AMR grid scale in " + path);
             }
-            if (version >= 2 && version <= 5) {
+            if ((version >= 2 && version <= 5) || version == 7) {
                 require("dimensions", D);
                 require("layout_mode", int(mesh.layoutMode()));
                 require("block_size", mesh.blockSize());
             } else if (version != 1 || D != 2 || mesh.layoutMode() != LayoutMode::patch) {
                 throw std::runtime_error("Incompatible AMR checkpoint version in " + path);
             }
-            if ((version == 3) != omega.rotating()) {
+            if ((version == 3 || version == 7) != omega.rotating()) {
                 throw std::runtime_error("Incompatible AMR grid rotation in " + path);
             }
-            if (version == 3) {
+            if (omega.rotating()) {
                 require("omega_x", omega.x);
                 require("omega_y", omega.y);
                 require("omega_z", omega.z);
+                if (scaled) {
+                    require("omega_clock", int(omega.clock));
+                }
             }
             if constexpr (D == 3 && !mhd) {
                 if (scaled) {

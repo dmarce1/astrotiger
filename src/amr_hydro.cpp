@@ -34,8 +34,8 @@ HydroImpl<I, D, Model>::HydroImpl(int width, int levels, LayoutMode mode, int bl
         throw std::invalid_argument("AMR requires a positive base and finest width at most 32768");
     }
     if (scale_.enabled()) {
-        if (D != 3 || omega_.rotating()) {
-            throw std::invalid_argument("grid.scale requires nonrotating 3D Euler AMR");
+        if (D != 3) {
+            throw std::invalid_argument("grid.scale requires 3D Euler AMR");
         }
         AmrFrame::supercomovingFactors(scale_.at(0).a);
     }
@@ -43,16 +43,26 @@ HydroImpl<I, D, Model>::HydroImpl(int width, int levels, LayoutMode mode, int bl
         if constexpr (D != 3) {
             throw std::invalid_argument("Grid rotation requires 3D AMR");
         }
-        // On the unit cube each normal mesh speed is bounded by max |omega_i|.
-        // Allow for all three directions and the finest possible DG CFL rate.
-        double const limit = std::numeric_limits<double>::max() /
-            (3 * (2 * order - 1) * (width << levels));
-        auto const valid = [limit](double w) { return std::isfinite(w) && std::abs(w) < limit; };
-        if (!valid(omega_.x) || !valid(omega_.y) || !valid(omega_.z)) {
-            throw std::invalid_argument("grid.omega must give a finite AMR CFL rate");
-        }
+        solverOmega(scale_.initial);
     }
     reset(makeLayout<D>(width_, {}, mode_, blockSize_));
+}
+
+template <typename I, int D, template <typename, int> class Model>
+Options::Grid::Omega HydroImpl<I, D, Model>::solverOmega(double a) const {
+    // dtheta/ds = a² dtheta/dt. Leave room for the finest DG CFL rate,
+    // including possible growth over a scale-limited synchronization step.
+    double const factor = omega_.clock == RotationClock::physical ? a * a : 1;
+    double const limit = std::numeric_limits<double>::max() /
+        (3 * (2 * order - 1) * (width_ << levels_)) / (varyingRotation() ? 1.25 : 1);
+    auto const component = [&](double w) {
+        if (!(std::isfinite(w) && std::abs(static_cast<long double>(w) * factor) < limit)) {
+            throw std::invalid_argument("grid.omega must give a finite AMR CFL rate");
+        }
+        return w * factor;
+    };
+    return {component(omega_.x), component(omega_.y), component(omega_.z),
+        RotationClock::supercomoving};
 }
 
 template <typename I, int D, template <typename, int> class Model>
@@ -108,11 +118,12 @@ void HydroImpl<I, D, Model>::install(Layout const& layout, Exchange&& plan, std:
     lastFineSteps_ = 0;
     grids_.clear();
     grids_.reserve(layout.size());
+    auto const rate = omega_.rotating() && !varyingRotation() ? solverOmega(scale_.initial) : omega_;
     for (size_t p = 0; p < layout.size(); ++p) {
         auto const& [level, box] = layout[p];
         grids_.emplace_back(box, 1.0 / (width_ << level), fields.empty() ? nullptr : &fields[p]);
         if constexpr (D == 3) {
-            grids_.back().motion_.omega = omega_;
+            grids_.back().motion_.omega = rate;
         }
     }
     exchange_ = std::move(plan);
@@ -464,7 +475,7 @@ void HydroImpl<I, D, Model>::synchronizeTau(int p, Stage stage) requires(!isSrhd
 // flux, with the subface Jacobian on the coarse side and each cell's own h.
 template <typename I, int D, template <typename, int> class Model>
 typename HydroImpl<I, D, Model>::FaceFlux HydroImpl<I, D, Model>::solve(
-    Interface const& face, Prediction coarse, Prediction fine) const
+    Interface const& face, Prediction coarse, Prediction fine, bool provisional) const
     requires(!kAder)
 {
     int const axis = face.axis;
@@ -504,7 +515,15 @@ typename HydroImpl<I, D, Model>::FaceFlux HydroImpl<I, D, Model>::solve(
     auto const right = trace(face.right, -1, delta < 0);
     // The fine cell fixes the tangential coordinates on a mixed subface.
     Cell const owner = delta > 0 ? face.right : face.left;
-    grids_[owner.patch].template projectEulerFlux<D - 1>(left, right, axis, owner.index);
+    RotationSample<order> sample;
+    if constexpr (D == 3) {
+        if (provisional) {
+            // The coarse predictor wants its own endpoint rate at the fine coordinates.
+            Cell const parent = delta > 0 ? face.left : face.right;
+            sample.rate = &grids_[parent.patch].motion_.omega;
+        }
+    }
+    grids_[owner.patch].template projectEulerFlux<D - 1>(left, right, axis, owner.index, sample);
     FaceFlux flux;
     for (int f = 0; f < Grid::kFieldCount; ++f) {
         std::copy_n(left[f].begin(), Grid::kModeSurface, flux[f].begin());
@@ -515,7 +534,8 @@ typename HydroImpl<I, D, Model>::FaceFlux HydroImpl<I, D, Model>::solve(
 // A space-time face has time first, then all tangential axes in spatial order.
 // Only the coarse side is restricted to the fine space-time rectangle.
 template <typename I, int D, template <typename, int> class Model>
-typename HydroImpl<I, D, Model>::FaceFlux HydroImpl<I, D, Model>::aderFlux(Interface const& face, int timeHalf) const
+typename HydroImpl<I, D, Model>::FaceFlux HydroImpl<I, D, Model>::aderFlux(
+    Interface const& face, int timeHalf, RotationSample<order> sample) const
     requires(kAder)
 {
     auto const trace = [&](Cell cell, int sign, bool coarse) {
@@ -538,7 +558,7 @@ typename HydroImpl<I, D, Model>::FaceFlux HydroImpl<I, D, Model>::aderFlux(Inter
     auto left = trace(face.left, 1, delta > 0);
     auto const right = trace(face.right, -1, delta < 0);
     Cell const owner = delta > 0 ? face.right : face.left;
-    grids_[owner.patch].template projectEulerFlux<D>(left, right, face.axis, owner.index);
+    grids_[owner.patch].template projectEulerFlux<D>(left, right, face.axis, owner.index, sample);
     FaceFlux result;
     using Basis = ader::Basis<D - 1, order, Degree::total>;
     for (int f = 0; f < Grid::kFieldCount; ++f) {
@@ -600,7 +620,7 @@ void HydroImpl<I, D, Model>::subcycleFlux(
         return;
     }
     if (first && s == 1) {
-        auto const provisional = solve(face, {}, stage.fine());
+        auto const provisional = solve(face, {}, stage.fine(), true);
         lift(face, sign, provisional, 2 * fineDt, s);
         for (int f = 0; f < Grid::kFieldCount; ++f) {
             for (int m = 0; m < Grid::kModeSurface; ++m) {
@@ -621,8 +641,19 @@ void HydroImpl<I, D, Model>::subcycleFlux(
 }
 
 template <typename I, int D, template <typename, int> class Model>
-void HydroImpl<I, D, Model>::attempt(double dt, int coarsest, int finest) {
+void HydroImpl<I, D, Model>::attempt(
+    double dt, int coarsest, int finest, cosmology::State startScale) {
     bool const local = finest > coarsest;
+    bool const varying = varyingRotation();
+    auto const scaleAt = [&](double drift) {
+        return drift == 0 ? startScale.a :
+            scale_.advance(startScale, drift, cosmology::Clock::supercomoving).end.a;
+    };
+    // A synchronized step uses one schedule even when the mesh has many levels.
+    auto const slot = [&](int level) { return local ? level : finest; };
+#ifdef ASTROTIGER_CUDA
+    auto const batchRate = varying || !omega_.rotating() ? omega_ : solverOmega(startScale.a);
+#endif
     auto const stepSize = [&](int level) { return local ? dt / (1 << (level - coarsest)) : dt; };
     // At fine tick i, level l starts iff 2^(finest-l) divides i.
     // A waiting level retains its RK increments or ADER space-time predictor.
@@ -632,10 +663,23 @@ void HydroImpl<I, D, Model>::attempt(double dt, int coarsest, int finest) {
     for (int tick = 0; tick < lastFineSteps_; ++tick) {
         int const start = firstLevel(tick);
         int const finish = firstLevel(tick + 1);
+        double const offset = tick * stepSize(finest);
         if constexpr (kAder) {
+            std::array<RotationProfile<order>, 15> profiles;
+            if (varying) {
+                for (int level = slot(start); level <= finest; ++level) {
+                    profiles[level].sample([&](double c) {
+                        double const ratio = scaleAt(offset + c * stepSize(level)) / startScale.a;
+                        return ratio * ratio;
+                    });
+                }
+            }
+            auto const sample = [&](int level) -> RotationSample<order> {
+                return {.profile = varying ? &profiles[slot(level)] : nullptr};
+            };
 #ifdef ASTROTIGER_CUDA
             astro_cuda::hydro::Batch<D, false> batch(layout_, exchange_.interfaces, start,
-                width_, omega_, true, stepSize, 0, nullptr, exchange_.halos);
+                width_, batchRate, true, stepSize, 0, nullptr, exchange_.halos, varying);
             if (batch) {
                 batch.predict(grids_, [](Grid& grid) -> Fields& { return grid.np1State_; },
                     [](Grid& grid) -> auto& { return grid.spaceTime_; });
@@ -644,7 +688,7 @@ void HydroImpl<I, D, Model>::attempt(double dt, int coarsest, int finest) {
             for (size_t p = 0; p < size(); ++p) {
                 int const level = region(p).level;
                 if (level >= start) {
-                    grids_[p].aderPredict(stepSize(level));
+                    grids_[p].aderPredict(stepSize(level), nullptr, sample(level));
                 }
             }
             // Each fine step contributes directly to the pending coarse
@@ -661,7 +705,7 @@ void HydroImpl<I, D, Model>::attempt(double dt, int coarsest, int finest) {
                 if (level >= start) {
                     int const half =
                         local && left != right ? int(std::min(left, right) < start) : -1;
-                    auto const flux = aderFlux(face, half);
+                    auto const flux = aderFlux(face, half, sample(level));
                     lift(face, 1, flux, stepSize(level), 0);
                     lift(face, -1, flux, stepSize(level), 0);
                 }
@@ -678,12 +722,24 @@ void HydroImpl<I, D, Model>::attempt(double dt, int coarsest, int finest) {
 #ifdef ASTROTIGER_CUDA
             static_assert(order == 3);
             astro_cuda::hydro::Batch<D, isSrhd> batch(layout_, exchange_.interfaces, start,
-                width_, omega_, !std::is_same_v<State, SRHDStateHLL<double, D>>, stepSize);
+                width_, batchRate, !std::is_same_v<State, SRHDStateHLL<double, D>>, stepSize,
+                0, nullptr, {}, varying);
 #endif
             for (int s = 0; s < RK::stageCount(); ++s) {
                 Stage const stage{s, start};
+                std::array<Options::Grid::Omega, 15> rates;
+                if (varying) {
+                    for (int level = slot(start); level <= finest; ++level) {
+                        rates[level] = solverOmega(scaleAt(offset + RK::c(s) * stepSize(level)));
+                    }
+                }
                 for (size_t p = 0; p < size(); ++p) {
                     if (region(p).level >= start) {
+                        if constexpr (D == 3) {
+                            if (varying) {
+                                grids_[p].motion_.omega = rates[slot(region(p).level)];
+                            }
+                        }
                         grids_[p].prepareStage(s);
                     }
                 }
@@ -754,10 +810,19 @@ double HydroImpl<I, D, Model>::advance(double time, double finalTime, TimeSteppi
     bool const local = finest > coarsest;
     lastFineSteps_ = 1 << (finest - coarsest);
     lastCellUpdates_ = 0;
+    bool const scaled = D == 3 && scale_.enabled();
+    auto const start = scaled ? scale_.at(time) : cosmology::State{1, 0};
+    bool const varying = varyingRotation();
+    auto const initial = omega_.rotating() ? solverOmega(start.a) : omega_;
     std::array<double, D> rates{};
     for (size_t p = 0; p < size(); ++p) {
         auto& grid = grids_[p];
         grid.checkMeans();
+        if constexpr (D == 3) {
+            if (varying) {
+                grid.motion_.omega = initial;
+            }
+        }
         auto const speeds = grid.snapshotSpeeds();
         int const count = local ? 1 << (region(p).level - coarsest) : 1;
         lastCellUpdates_ += count * size_t(region(p).box.volume());
@@ -769,7 +834,22 @@ double HydroImpl<I, D, Model>::advance(double time, double finalTime, TimeSteppi
     if constexpr (D == 3) {
         if (omega_.rotating()) {
             // Bound the explicit momentum source by |omega| dt <= 1 even in comoving flow.
-            rate = std::max(rate, I::cfl() * std::hypot(omega_.x, omega_.y, omega_.z));
+            double spin = I::cfl() * std::hypot(initial.x, initial.y, initial.z);
+            if (varying) {
+                // Above a0, |H| <= frequency. Below a0, |d(a²)/dt| <= 2 frequency a0².
+                // The step cap gives a²/a0² <= exp(0.2) < 1.25 even through turnaround.
+                // Tighten the bound for short drifts before adding the speed change
+                // to the initial relative waves. A larger speed alone can cancel u.
+                double const maxDt = std::min(finalTime - time,
+                    1.25 * start.a * start.a * (I::cfl() / std::max(rate, spin)));
+                double const change = std::expm1(2 * std::min(scale_.maxStepFraction,
+                    scale_.stepFrequency(start.a) * maxDt));
+                // On the unit cube sum_d max |w_d| <= sum_i |omega_i|.
+                double const speed = std::abs(initial.x) + std::abs(initial.y) + std::abs(initial.z);
+                rate += (2 * order - 1) * (width_ << coarsest) * change * speed;
+                spin *= 1 + change;
+            }
+            rate = std::max(rate, spin);
         }
     }
     // For a monatomic gas the supercomoving Euler equations have no
@@ -777,10 +857,7 @@ double HydroImpl<I, D, Model>::advance(double time, double finalTime, TimeSteppi
     double const cfl = I::cfl() / rate;
     double dt = std::min(finalTime - time, cfl);
     double drift = dt;
-    cosmology::State start{};
-    bool const scaled = D == 3 && scale_.enabled();
     if (scaled) {
-        start = scale_.at(time);
         auto const interval = scale_.step(start, finalTime - time, cfl);
         AmrFrame::supercomovingFactors(interval.end.a);
         dt = interval.physical;
@@ -806,7 +883,7 @@ double HydroImpl<I, D, Model>::advance(double time, double finalTime, TimeSteppi
     }
     while (time + dt > time) {
         try {
-            attempt(drift, coarsest, finest);
+            attempt(drift, coarsest, finest, start);
             return dt;
         } catch (typename Grid::InvalidMean const&) {
             // Retry the complete hierarchy from the last synchronization.
