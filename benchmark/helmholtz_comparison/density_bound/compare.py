@@ -8,7 +8,7 @@ import numpy as np
 
 OUT = Path("results")
 SOLVERS = ("hll", "hllc")
-STENCILS = {"control": 0, "bounded": 4, "eight": 8, "common": 8}
+STENCILS = {"control": 0, "bounded": 4, "eight": 8, "common": 8, "smooth": 8}
 
 
 def write(path, rows):
@@ -28,6 +28,7 @@ def load(path):
 def measure(folder, solver, kind, initial, final, counts):
     neighbors = STENCILS[kind]
     common = kind == "common"
+    smooth = kind == "smooth"
     bounded = neighbors > 0
     log = (folder / "run.log").read_text().splitlines()
     assert "flux=" + solver in log and log[-1].startswith("steps=")
@@ -37,6 +38,8 @@ def measure(folder, solver, kind, initial, final, counts):
         assert labels == [f"neighbors={neighbors}"]
     if common or any(line.startswith("common=") for line in log):
         assert f"common={int(common)}" in log
+    scales = [float(line.split("=")[1]) for line in log if line.startswith("transition=")]
+    assert scales == ([0.01] if smooth else [])
     steps = int(log[-1].split()[0].split("=")[1])
     attempts = np.array([line.split(",")[1:] for line in log if line.startswith("attempt,")],
                         dtype=float)
@@ -98,12 +101,40 @@ def measure(folder, solver, kind, initial, final, counts):
 
     assert max(abs(drift(2)), abs(drift(5))) < 1.e-10
     rho = final[:, 2].reshape(64, 64)
-    return dict(solver=solver, bound=int(bounded), neighbors=neighbors, common=int(common), steps=steps,
+
+    def errors(a):
+        return (np.max(abs(a - a.T)), np.max(abs(a - a[::-1])), np.max(abs(a - a[:, ::-1])))
+
+    swap, mx, my = errors(rho)
+    peak_swap = peak_mirror = retained = ""
+    coupled_zero = zero if common else 0
+    if smooth:
+        def counter(key):
+            value, = [int(line.split("=")[1]) for line in log if line.startswith(key + "=")]
+            return value
+
+        coupled_zero = counter("coupled_zero")
+        retained = counter("retained")
+        assert 0 <= retained <= zero <= limited and coupled_zero == 0
+        history = np.array([line.split(",")[1:] for line in log if line.startswith("symmetry,")],
+                           dtype=float)
+        assert np.array_equal(history[:, 0], np.arange(checked // 64**2))
+        assert np.isfinite(history).all() and np.all(history[:, 1:] >= 0)
+        assert np.array_equal(history[-1, 1:], [swap, mx, my])
+        peak_swap = history[:, 1].max()
+        peak_mirror = history[:, 2:].max()
+        np.savetxt(OUT / (folder.name + "_symmetry.csv"), history, delimiter=",",
+                   fmt=["%d", "%.17g", "%.17g", "%.17g"],
+                   header="visit,transpose,mirror_x,mirror_y", comments="")
+    return dict(solver=solver, bound=int(bounded), neighbors=neighbors, common=int(common),
+                smooth=int(smooth), steps=steps,
                 retries=len(ok) - steps,
                 before_002=int(np.sum(t[accepted] < 0.02)), min_dt=dt[accepted][:-1].min(),
                 min_cfl_rho_fraction=ratios.min(), below_tenth=int(np.sum(ratios < 0.1)),
                 mass_drift=drift(2), energy_drift=drift(5), peak_cell=rho.max(),
-                transpose_difference=np.max(abs(rho - rho.T)),
+                transpose_difference=swap, mirror_x=mx, mirror_y=my,
+                peak_transpose=peak_swap, peak_mirror=peak_mirror,
+                coupled_zero=coupled_zero, retained=retained,
                 fluxes=points, fallbacks=fallbacks if solver == "hllc" else "",
                 cells_checked=checked, cells_scaled=limited, cells_reset=flattened,
                 zero_scales=zero, ring_resets=ring_resets,
