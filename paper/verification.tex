@@ -1,5 +1,6 @@
-\section{Verification on the integrated revision}\label{sec:verification}
-We built a clean source archive of \rev{} and ran all 1,491 registered CTest cases.
+\section{Verification of the numerical methods}\label{sec:verification}
+Unless otherwise specified, the experiments in this section use the earlier solver baseline.
+We built a clean source archive of \baseline{} and ran all 1,491 registered CTest cases.
 All passed, with no skips or disabled cases.
 Of these cases, 640 come from testing 20 DG operator properties across four dimensions ($d=1$ through 4), four orders and two polynomial spaces. They include constant-flux cancellation, scalar versus SIMD agreement and mean preservation under subcell projection.
 The remaining tests cover angular closure and exchange, hydro and magnetic restarts, invalid input, application runs and stellar controls, among others.
@@ -51,22 +52,31 @@ The octree ADER calculation used $N_0=12$, $\boldsymbol\Omega=(1,-2,2)$ and ende
 For each, the cycle-two patch table and all six modal datasets matched uninterrupted execution byte for byte.
 \FloatBarrier
 
+\runin{Distinguishing the two rotation clocks}
+A separate test at \code{57a6479} starts from uniform flow across a coarse--fine interface with $a(t)=0.75+60t$.
+Over two steps of $\Delta t=0.0005$ the predicted rotation angle about the $z$ axis is $3t$ for a constant physical rate and $3t/[0.75a(t)]$ for a constant supercomoving rate.
+The RK and ADER calculations with both synchronized and subcycled steps passed the same bounds for both clocks.
+The absolute errors in the two transverse components of the transformed momentum integral were at most $\pow{2}{-9}$.
+A common flux can conserve a total even if the two levels sample the wrong time.
+We therefore also checked each cell on both sides of the interface. Its transformed mean density differed from $0.75^3$ by less than $10^{-7}$.
+
 \runin{A quarter turn during a blast}
-We ran the RK solver on a $16^3$ base grid with one or two octree refinements, comparing $\boldsymbol\Omega=0$ with $\boldsymbol\Omega=50\pi(1,1,1)/\sqrt{3}$.
-At $t=0.01$ the rotating mesh has turned through $\pi/2$.
+To measure the effect of rotation on a spherically symmetric flow, we used the RK solver at \code{bf5a487} on a $16^3$ base grid with one, two or three octree refinements.
+We compared $\boldsymbol\Omega=0$ with $\boldsymbol\Omega=50\pi(1,1,1)/\sqrt{3}$, a quarter turn by $t=0.01$.
 At 200 radii we averaged the active quadratic density over 262,144 equal-weight spherical Fibonacci directions.
 Rotation preserves spherical area, so we could evaluate both means in mesh coordinates.
-Reducing the angular sample to 32,768 changed the radial difference by at most $\pow{2.38}{-4}$.
+Reducing the sample to 32,768 directions changed the radial difference by at most $\pow{4.87}{-4}$.
 
-With one refinement the stationary and rotating runs took 140 and 309 common steps and both ended with 18,432 active cells.
-With two refinements they took 326 and 490 steps, ending with 54,272 and 72,192 cells.
-Rotation reduced the sampled peak by 9.28\% and 8.21\%, respectively (Fig.~\ref{fig:rotation}).
-The largest absolute difference was 0.1726 at $r=0.1425$ with one refinement and 0.1791 at $r=0.1775$ with two.
-The result includes differences in time stepping and refinement history. It cannot isolate a spatial convergence rate for rotation.
+Figure~\ref{fig:rotation} distinguishes the loss in peak amplitude from the difference at a fixed radius.
+For finest spacings $1/32$, $1/64$ and $1/128$, the rotating peak fell below the stationary peak by 9.31\%, 8.21\% and 3.90\%.
+The largest absolute differences at a common radius were 0.17252, 0.17913 and 0.10437, respectively.
+Only on the finest mesh did both peaks occur at the same sampled radius, $r=0.1775$.
+The stationary and rotating calculations then took 701 and 977 common steps and ended with 219,136 and 237,952 active cells.
+Different step counts and refinement histories prevent interpreting the change as a spatial convergence rate.
 
 \begin{figure}[htbp]
 \centering\includegraphics[width=\linewidth]{figures/rotation.pdf}
-\caption{Spherical density means for the 3D Sedov blast at $t=0.01$. The lower panels show rotating minus stationary density at the same radii. In both panels the sampled peak moves inward by one radial increment, 0.0025.}\label{fig:rotation}
+\caption{Quarter-turn Sedov blast at $t=0.01$. The top row shows spherical means on three pairs of meshes. The bottom row subtracts the stationary profile from the rotating one at each radius. The common vertical scales reveal the sharpening shock and the smaller discrepancy on the finest pair.}\label{fig:rotation}
 \end{figure}
 
 \subsection{Smooth gas and radiation transport}
@@ -116,12 +126,22 @@ An independent calculation of the $\M{1}$ backward Euler residual gave peaks of 
 
 A second pair per rank used third-order transport and two internal frequency edges at $x=2,5$ in the initial gas.
 For $(\kappa_1,\kappa_2,\kappa_3)=(0,10,40)$ and $(\sigma_1,\sigma_2,\sigma_3)=(0,3,0)$ the transparent band's reported moments agreed to within $10^{-16}$ with a free-streaming control.
+That comparison predates Doppler redistribution. To repeat it with \rev{}, set \code{radiation.redistribution=none} and leave thermal Comptonization off. Otherwise scattering can populate the transparent band from adjacent bands.
 In the highest band the largest change in energy was $\pow{2.379}{-6}$ at each rank.
 The two spatially averaged invariants in equation~\eqref{eq:groupinvariants} remained within $10^{-15}$ of 0.01025 and 0.01.
 These checks test the coupling and the one-band limit. They give no convergence rate in frequency.
 
+\runin{Energy transfer by thermal scattering}
+At \code{0196c51} the thermal-scattering tests compare an instantaneous rate with the integral of the Kompaneets equation for Planck radiation at $T_r$ in stationary gas at $T$,
+\begin{equation}
+ \dot E_r=4\Rhat\sigma E_r(T-T_r)/T_* .
+\end{equation}
+For $T_r/T=0.5$ and $1.5$ the test divides $0\leq h_{\rm P}\nu/(k_{\rm B}T)\leq36$ into 96 or 384 equal bands and adds one open upper band.
+For each of the three ranks the relative error on the finer grid was below 0.5\% and less than one sixth of its coarse-grid value.
+The test isolates the frequency operator with bulk redistribution disabled. It probes energy exchange in both directions without a time discretization error.
+
 \subsection{Relativistic contact resolution}
-We rebuilt the separate relativistic Sod benchmark against \rev{} and ran both fluxes on $64^2$, $128^2$ and $256^2$ cells with $s=3$.
+We rebuilt the separate relativistic Sod benchmark against \baseline{} and ran both fluxes on $64^2$, $128^2$ and $256^2$ cells with $s=3$.
 The initial gas is at rest with $(\rho,p)=(1,1)$ outside $[1/4,3/4]$ and $(0.125,0.1)$ inside.
 The domain is periodic, $\gamma=5/3$, and the two wave patterns remain separate at $t=0.125$.
 An independent exact solution matches the expansion and the shock through the intermediate pressure \citep{rezzolla}.
@@ -239,7 +259,7 @@ The two isolated boundaries give close errors for this compact, spherical source
 That result provides little information about truncating the exterior multipole series for a strongly aspherical source.
 
 \begin{table}[htbp]
-\caption{Static Poisson tests on \rev{}. Relative $L^2$ errors are for $64^3$ point samples. Rates use $32^3$ and $64^3$. The vector norm includes all acceleration components. Multipole degree is four.}\label{tab:gravity}
+\caption{Static Poisson tests on \baseline{}. Relative $L^2$ errors are for $64^3$ point samples. Rates use $32^3$ and $64^3$. The vector norm includes all acceleration components. Multipole degree is four.}\label{tab:gravity}
 \centering\small
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lcrrrr@{}}
 \toprule

@@ -42,7 +42,7 @@ The corresponding momentum and energy sources are $\rho g_y$ and $m_y g_y$.
 The work diagnostic accumulates the Runge--Kutta weighted contribution of accepted steps.
 
 \runin{Tabulated gas}
-The optional Helmholtz path uses the same four periodic Newtonian problems.
+The optional Helmholtz path covers the four periodic problems on the square and the 3D Sod and Sedov problems on patches.
 It evolves $\rho,\vect m,E_g$ at fixed composition and recovers temperature, pressure and sound speed through the linked equation-of-state library \citep{timmes}.
 The default mean mass number and charge are $(\bar A,\bar Z)=(12,6)$.
 At a transport node the library receives $\rho_0\rho$ and the specific thermal energy $v_0^2r/\rho$ in cgs units, with $v_0=2\times10^8$~cm\,s$^{-1}$.
@@ -84,7 +84,7 @@ The default divergence control is constrained transport (CT). The alternative ge
  S_\psi=-0.18\,\frac{c_h}{\Delta x}\psi .
 \end{equation}
 The other source entries vanish.
-CT sets $\psi=c_h=0$ and takes the normal trace directly from the face field.
+CT sets $\psi=c_h=0$ and uses the shared normal field. The local ADER predictor requires a separate treatment of intermediate traces (Section~\ref{sec:amrmhd}).
 For GLM, with jumps $[q]=q_R-q_L$ and arithmetic averages $\{q\}$, the exact two-wave cleaning solution gives
 \begin{equation}
  B_n^*=\{B_n\}-\frac{[\psi]}{2c_h},\qquad

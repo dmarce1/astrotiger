@@ -1,12 +1,11 @@
-\section{Adaptive hydrodynamics and MHD on Cartesian patches}\label{sec:amr}
+\section{Adaptive evolution on Cartesian patches}\label{sec:amr}
 \subsection{Two ways to cover the same domain}
-AstroTiger supports block-structured adaptive mesh refinement (AMR) on the periodic unit square and cube \citep{bergercolella}.
-A patch stores the solution only where it is active. Its cell width at level $\ell$ is $h_\ell=2^{-\ell}/N_0$ for base width $N_0$.
+AstroTiger uses block-structured adaptive mesh refinement (AMR) on periodic domains \citep{bergercolella}.
+A patch stores the solution only where it is active. In units of the box length its cell width at level $\ell$ is $h_\ell=2^{-\ell}/N_0$ for base width $N_0$.
 The disjoint leaves cover the domain once, including regions where a fine box crosses several parent boxes.
 Neighbours differ by at most one level across faces, edges and corners, including periodic images.
-All patches advance sequentially on one HPX locality. Physical boundaries, tabulated gas, radiation and self-gravity remain outside this hierarchy.
-
-The adaptive Newtonian Euler problems are Sod and Sedov in 2D and 3D, and Kelvin--Helmholtz and Gresho flow in 2D.
+The gas problems include Sod and Sedov on the unit square and cube, and Kelvin--Helmholtz and Gresho flow on the square.
+All four problems admit Newtonian ideal gas, tabulated Helmholtz gas and special relativistic hydrodynamics (SRHD) on either layout.
 The quadratic, total-degree expansion has six modes per field in 2D and ten in 3D.
 
 The initial projection is onto base cells. This fixes the physical extent of the energy deposit before refining a blast.
@@ -20,7 +19,7 @@ The default regridding interval is four synchronized cycles. A zero interval fre
 
 \runin{Clustered patches}
 The solver groups tagged cells in tiles, grows the set by one tile with periodic wrapping and clusters the result into rectangular boxes with a target fill of 70\% \citep{rigoutsos}.
-Tiles span four cells per axis, reduced to two for relativistic Sod and for 3D MHD with $N_0<16$.
+Tiles span four cells per axis by default, reduced to two for SRHD and for 3D MHD with $N_0<16$.
 Coarser levels enclose the finer footprint and its buffer. Subtracting covered boxes leaves the active pieces.
 
 \runin{Octree mode}
@@ -43,7 +42,7 @@ With $M_{\alpha\alpha}=\prod_j(2\alpha_j+1)^{-1}$, the child projection and volu
 \end{equation}
 For the constant test function this is the volume average of the child means.
 The hydrodynamic limiters compare neighbours over equal volumes. Eight fine cells supply one coarse ghost cell in 3D.
-The Newtonian tracer update uses donor energy maxima, retaining edge and corner neighbours.
+The ideal-gas tracer update uses donor energy maxima, retaining edge and corner neighbours.
 After coarsening, the limiter can reduce the nonconstant modes without changing the restricted mean.
 
 Four fine faces tile one coarse face in 3D.
@@ -51,20 +50,42 @@ At each fine quadrature point the two traces enter a common Riemann solve. The t
 On the coarse side, projection in the two tangential coordinates includes the subface area fraction $1/4$.
 The two mean updates cancel after multiplication by the corresponding cell volumes. The higher modes receive the moments of that same flux in their own coordinates.
 
+\subsection{Patch execution with HPX}
+By default the calling thread and up to one additional HPX task per worker draw independent patch work from a common queue on each locality.
+Predictors, volume terms, limiting and wave-speed estimates each finish before the next phase begins.
+Euler face lifts proceed in waves. A face waits for earlier contributions to either incident cell, preserving the summation order without simultaneous writes to a residual.
+MHD keeps boundary fluxes and shared electric fields in order. The serial option uses the same numerical kernels.
+
+Optional distributed execution covers stationary, non-self-gravitating ideal-gas Euler flow on CPUs with at least two HPX localities.
+Both layouts, time integrators and stepping modes are available in 2D and 3D.
+Locality zero holds the complete synchronized mesh for adaptation, output and restart.
+It sorts patch centres in Morton order on the finest lattice and partitions contiguous ranges by cumulative cell count, weighting level $\ell$ by $2^\ell$ for subcycling.
+Patches are indivisible, so a large patch can dominate the work on one locality.
+
+One HPX action per remote locality sends the common topology and ownership map, controls and that locality's coefficients.
+All sites derive the same sorted list of distinct donor cells for each peer.
+Stage exchanges therefore send only coefficients in an all-to-all collective.
+Reductions combine directional wave rates and failure flags so that all localities retry a rejected cycle together.
+Each remote locality returns its updated arrays in one reply at the next regrid, output, checkpoint or final time.
+An optional cycle limit shortens this interval.
+
 \subsection{Hydrodynamic time integration}
-Newtonian flow uses HLLC with either Runge--Kutta (RK) or space--time prediction.
-On fixed and rotating 3D Euler patches, a small positive density at a corner can dominate the wave speed through $|\vect m|/\rho$.
+Newtonian ideal gas uses HLLC with either Runge--Kutta (RK) or space--time prediction.
+On 3D Euler patches, a small positive density at a corner can dominate the wave speed through $|\vect m|/\rho$.
 The spatial limiter therefore uses $\delta_\rho=0.1\bar\rho$ in equation~\eqref{eq:theta}, retaining the roundoff margins for energy and tracer.
 The most restrictive factor scales all nonconstant modes of all fields.
 If the original minimum density control is below $\sqrt{\epsilon_{\rm mach}}\bar\rho$, only the means survive.
 This rule includes coarsened polynomials and interpolated RK traces. The local space--time predictor retains the roundoff margin for density.
 
-Adaptive special relativistic hydrodynamics (SRHD) is restricted to periodic 2D Sod on clustered rectangles with three-stage RK and either HLLC or HLL.
+Helmholtz gas and SRHD use three-stage RK on stationary meshes.
+Before tracing a coarse cell onto a fine face, the Helmholtz solver falls back to the cell mean if any Bernstein control fails the equation-of-state inversion.
+SRHD uses HLLC by default, with HLL as an alternative.
 The SRHD solver applies $J$ to $D$ and the energy excluding rest mass $e$, and limits conserved components.
 For coarsening and predicted traces, a common rescaling about the mean enforces $D>0$, $e>0$ and $e(2D+e)>|\vect S|^2$ at matching Bernstein controls.
 
-Both hydrodynamic models default to one common step ($n_\ell=1$). With subcycling, level $\ell$ takes $n_\ell=2^{\ell-\ell_{\min}}$ steps per cycle, measured from the coarsest occupied level.
-For stationary patches $p$ with maximum directional wave speeds $a_{pj}$, the third-order cycle bound before final-time clipping is
+All three models default to one common step ($n_\ell=1$). With subcycling, level $\ell$ takes $n_\ell=2^{\ell-\ell_{\min}}$ steps per cycle, measured from the coarsest occupied level.
+Let $a_{pj}$ be the maximum wave speed along axis $j$ on patch $p$.
+On a stationary grid without gravity, the third-order cycle bound before final-time clipping is
 \begin{equation}
  \Delta T^{-1}=5\sum_j\max_p\frac{a_{pj}}{h_{\ell_p}n_{\ell_p}} .
 \end{equation}
@@ -83,30 +104,91 @@ The parent prediction remains available throughout both child steps.
 The parent trace is split tangentially and, with subcycling, also in time.
 The two lifts use the time-averaged flux times the fine duration. Their sum on the coarse side already contains both contributions, so there is no subsequent flux replacement.
 
-\subsection{Rigid rotation of the 3D Euler grid}
-In 3D Newtonian Euler flow both layouts support rotation with RK or ADER and synchronized or subcycled steps.
-A signed, constant angular velocity $\boldsymbol\Omega$ rotates the mesh about the cube centre $\vect c$. Its default is zero.
-For grid coordinates $\vect q$, the inertial position is $\vect x=\vect c+R(t)(\vect q-\vect c)$ with $R(0)=\Id$.
-The stored momentum is $R^{\mathsf T}\rho\vect v_{\rm inertial}$. Energy is inertial and rotation adds no initial velocity to the gas.
-In the field order $(\rho,\vect m,E_g,\tau)$, the moving-face flux \citep{springel} and the change of basis give
+\subsection{Expansion and rotation of the 3D Euler grid}
+For the ideal-gas Sod and Sedov problems in 3D, grid coordinates $\vect q$ map to physical positions
 \begin{equation}
- \vect w=\boldsymbol\Omega\times(\vect q-\vect c),\qquad
- \pder_t\vect U+\sum_j\pder_{q_j}(\vect F_j-w_j\vect U)
-  =(0,-\boldsymbol\Omega\times\vect m,0,0).
+ \vect x=\vect c+a(t)R(t)(\vect q-\vect c),\qquad R(0)=\Id ,
 \end{equation}
-Writing $\vect v=\vect m/\rho$, the energy flux is $(v_j-w_j)E_g+p v_j$.
-Wave bounds use the relative speed, and the cycle satisfies $|\boldsymbol\Omega|\Delta T\leq1$.
+where $\vect c$ is the cube centre, $R$ is a rotation about an arbitrary fixed axis and $a>0$ is common to all levels.
+The default grid is stationary with $a=1$.
+The scale can vary linearly, $a=a_i+\dot a_i t$, or follow a prescribed Friedmann background.
+For the latter, the signed variable $u=a\dot a/H_0$ satisfies
+\begin{equation}
+ u^2=\Omega_r+\Omega_m a+\Omega_k a^2+\Omega_\Lambda a^4,\qquad
+ \dot u=H_0\left(\frac{\Omega_m}{2a}+\Omega_k+2\Omega_\Lambda a^2\right).
+\end{equation}
+At $a=1$, $H_0$ sets the expansion rate scale and the radiation, matter, curvature and vacuum terms sum to unity.
+Adaptive Dormand--Prince integration of $a$ and $u$ permits expansion, contraction and turnaround.
+This driver omits the gravity of density perturbations.
+
+Scaling requires $\gamma=5/3$, for which the supercomoving transformation removes the expansion source \citep{martel}.
+With physical momentum and gas energy defined using the peculiar velocity, excluding the Hubble flow, the solver uses
+\begin{equation}
+ \dif{\sigma}=\frac{\dif t}{a^2},\qquad
+ \widetilde{\vect U}=(a^3\rho,\ a^4R^{\mathsf T}\vect m,\ a^5E_g,\ a^3\tau).
+\end{equation}
+Thus a homogeneous gas cools as $p\propto a^{-5}$.
+Rotation alone leaves $\gamma$ free and adds no initial velocity to the gas.
+The configured vector $\boldsymbol\Omega$ specifies a constant rate in one of two clocks,
+\begin{equation}
+ (\boldsymbol\Omega_t,\boldsymbol\Omega_\sigma)=
+ \begin{cases}
+ (\boldsymbol\Omega,a^2\boldsymbol\Omega) & \text{physical time (default)},\\
+ (\boldsymbol\Omega/a^2,\boldsymbol\Omega) & \text{supercomoving time}.
+ \end{cases}
+\end{equation}
+With $\vect w=\boldsymbol\Omega_\sigma\times(\vect q-\vect c)$, the moving-face flux \citep{springel} and rotation of the momentum basis give
+\begin{equation}
+ \pder_\sigma\widetilde{\vect U}
+ +\sum_j\pder_{q_j}\left[\vect F_j(\widetilde{\vect U})-w_j\widetilde{\vect U}\right]
+  =(0,-\boldsymbol\Omega_\sigma\times\widetilde{\vect m},0,0).
+\end{equation}
 Since $w_j$ is independent of $q_j$, opposite periodic faces have the same normal grid speed in coordinate direction $j$.
-Mass, energy and the momentum component along the rotation axis are conserved.
-Snapshots give inertial Cartesian momenta. A restart reads rotating-basis modes and requires the same angular velocity.
+The conserved integrals are those of transformed density, energy and axial momentum.
+
+Both RK and ADER apply the wave bound, retries and subcycling in $\sigma$.
+The cycle bound accounts for changes in relative wave speed and limits the rotation to one radian.
+Each level samples $\boldsymbol\Omega_\sigma$ at its own stages or time nodes.
+ADER averages the product of angular velocity and momentum in the source, and mixed faces use the fine time interval.
+Steps with varying $\boldsymbol\Omega_\sigma$ use the CPU.
+Snapshots give physical coordinates and peculiar fields in inertial axes.
+Checkpoints store the transformed modes, physical time, scale law, $a$ and $\dot a$.
+Restart requires matching scale parameters and, for combined motion, the same rotation vector and clock.
+
+\subsection{Self-gravity and radiation on patches}
+\runin{Periodic self-gravity}
+Stationary 3D ideal-gas patches support self-gravitating Sod, Sedov, Jeans and slab calculations.
+At synchronization the periodic multigrid solver of Section~\ref{sec:gravity} solves $\nabla^2\Phi=4\pi G(\rho-\bar\rho)$ on a uniform auxiliary cube.
+Its width is the smallest power of two whose cube covers the number of leaf cells. Consequently a small refined region can resolve gas structure more finely than the force.
+For the overlap volume $V_{ij}$ of leaf $i$ and gravity cell $j$, density deposition and force interpolation are adjoints under volume weighting,
+\begin{equation}
+ \rho_j=\frac{1}{V_j}\sum_i V_{ij}\bar\rho_i,\qquad
+ \vect g_i=\frac{1}{V_i}\sum_j V_{ij}\vect g_j .
+\end{equation}
+Half-cycle kicks using the old and new accelerations bracket all hydrodynamic steps, including subcycles.
+For physical cycle duration $\Delta t$ and $\vect d=\vect g_i\Delta t/2$ each modal coefficient receives
+$\Delta\vect m=\rho\vect d$ and $\Delta E_g=\vect d\cdot(\vect m+\rho\vect d/2)$ with the old momentum.
+This preserves internal energy and the tracer during each kick. The wave bound accounts for the initial velocity kick.
+Gravity is second-order split for both integrators, with no exact gas-plus-field energy constraint.
+Restart verifies the box length and gravitational constant and recomputes the field from the saved density.
+
+\runin{Radiation transport}
+A separate first-order finite-volume solver advances a periodic $\M{1}$ front in 1D and $\M{1}$--$\M{3}$ fronts, streaming waves and scattering pulses in 3D.
+It uses HLL for $\M{1}$ and a unit-speed Lax--Friedrichs flux in radiation time for the higher moments.
+For the Gaussian pulse implicit Euler damps the anisotropic moments.
+Children inherit all parent means. Coarsening volume-averages every moment.
+Each subface contributes a single flux times its area and step duration to the two neighbours with opposite signs.
+With subcycling, the parent trace stays fixed across both child steps.
+The adaptive driver omits gas exchange and checkpoint restart.
 
 \subsection{Magnetic fields across refinement boundaries}\label{sec:amrmhd}
-Both MHD layouts use stationary grids and explicit RK integration. CT and GLM each support a common step or 2:1 time subcycling.
-The 2D and 3D circularly polarized Alfv\'en waves use quadratic fluid modes and SSPRK(3,3).
+Both MHD layouts use stationary grids. CT and GLM each support RK and ADER, with a common step or 2:1 time subcycling.
+The RK option uses SSPRK(3,3) with quadratic modes and SSPRK(2,2) with linear modes.
+The 2D and 3D circularly polarized Alfv\'en waves use quadratic fluid modes.
 Density and total energy are constant in the exact solution, so the driver follows one crest.
 At each refinable level it tags the cell at $x=(\sqrt d\,t)\bmod 1$ on the $x$-axis if the threshold does not exceed the amplitude $0.1$.
 The 2D Orszag--Tang vortex, rotor and two magnetized blasts use $J$ with $\rho$ and total MHD energy $E$.
-These problems and the double current sheet use linear fluid modes, minmod slopes and SSPRK(2,2).
+These problems and the double current sheet use linear fluid modes and minmod slopes.
 The field loop uses the same order without slope limiting. The magnetic vortex and fast and slow magnetosonic waves use the quadratic scheme.
 Prescribed tags follow the sheet locations, the translating loop or vortex, or a wave crest.
 For the loop and vortex the driver maps the physical box to the unit square and divides elapsed time by the box length.
@@ -132,6 +214,9 @@ Initialization integrates the moments with a ten-point Gauss rule per axis and s
 The curl lies in the same Raviart--Thomas space as the uniform field. Commuting mixed derivatives cancel in its divergence.
 On a hanging face the coarse tangential potential fixes the fine traces by polynomial evaluation, including the hanging edges.
 Tangential differentiation therefore gives a common normal field pointwise.
+Only the tangential traces need prolongation at this interface. In 3D at order three this transfers 24 coefficients per child face in place of the full 144-coefficient child potential.
+The curl uses fixed strides and direct copies for identity rows of the tensor transforms \citep[cf.][]{kronbichler}.
+Volume and face kernels skip reads of magnetic modes reconstructed from the potential.
 
 \runin{Evolution and transfer}
 Interior potential moments use the physical induction flux, and face moments use the oriented Riemann flux.
@@ -156,7 +241,7 @@ With $h_{\min}$ the smallest active width, $c_h=0$ for CT and $c_h=\max_j a_j$ f
 The finest occupied level takes $n_{\ell_{\max}}$ equal steps per cycle, including the last, clipped cycle.
 GLM keeps one cleaning speed throughout the cycle and uses the local width for damping in equation~\eqref{eq:glm}.
 
-\runin{Subcycling}
+\runin{Runge--Kutta subcycling}
 Levels starting together share their initial interface flux.
 For subsequent fine stages, the parent supplies boundary data from its first increment in SSPRK(2,2) or its first two increments in SSPRK(3,3) \citep{hoang}.
 Let $\Delta t_c$ be the parent step and $b_r$ the RK weights.
@@ -171,8 +256,33 @@ This includes all nine GLM fields and, in 2D CT, the independently evolved $B_z$
 
 The shared CT potential follows the fine stages.
 The parent advances shared face and edge moments with the fine electric field and RK weights. Coarse cells touching a fine patch only at an edge contribute to that field.
+Between coarse updates a face mask restricts extra same-level Riemann solves to faces incident on the required edges.
 The resulting moments supply the fine traces and replace the provisional parent values at synchronization.
 If limiting changes the parent potential, the solver refreshes dependent child traces and rechecks the child states.
+
+\runin{ADER prediction and correction}
+The MHD predictor uses a local expansion in $\theta=(t-t_0)/\Delta t$ on each patch step.
+Let $L$ denote minus the strong divergence of the projected physical flux plus any GLM damping, and $\Pi_j$ the truncation to total spatial degree $j$.
+For orders $s=2,3$ the prediction is
+\begin{equation}
+\begin{gathered}
+ \vect q(\theta)=\vect U_0+\theta\vect a+\theta^2\vect b,\qquad
+ \vect a=\Delta t\,\Pi_{s-2}L(\vect U_0),\\
+ \vect b=\begin{cases}
+ 0 & s=2,\\
+ \half\Pi_0\big[\Delta t\, L(\vect U_0+\vect a)-\vect a\big] & s=3 .
+ \end{cases}
+\end{gathered}
+\end{equation}
+CT retains the full initial curl, including normal modes above the fluid degree.
+Independent predictions can disagree on $B_n$ at intermediate times.
+The Riemann solver uses their arithmetic mean and adjusts both energies to preserve gas pressure.
+
+Two Gauss nodes in time supply the volume and numerical flux averages.
+GLM integrates volumes and damping over each patch step and faces over the shorter adjacent step.
+CT evaluates fluxes and advances the potential on every finest time interval so that all cells sharing an edge use one electric integral.
+The coarse predictor retains its initial potential throughout its step.
+The fluid update and limiter run once per local step.
 
 \runin{Admissibility}
 The patch solver checks means and the flux nodes used for the speed estimate.
