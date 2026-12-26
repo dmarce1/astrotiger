@@ -58,6 +58,9 @@ struct Options {
         double threshold = 0.08;
         int regridInterval = 4;
         bool subcycle = false;
+        bool parallel = true;
+        bool distributed = false;
+        int batchCycles = 0;
     } amr;
 
     struct Hydro {
@@ -92,6 +95,7 @@ struct Options {
     } radiation;
 
     struct Gravity {
+        bool selfGravity = false;
         int multipoleDegree = 4;
     } gravity;
 
@@ -114,13 +118,13 @@ struct Options {
         ar & scale.omegaMatter & scale.omegaCurvature & scale.omegaLambda & scale.contracting;
         ar & initial.totalMass & initial.particleCount;
         ar & amr.layout & amr.blockSize & amr.levels & amr.threshold;
-        ar & amr.regridInterval & amr.subcycle;
+        ar & amr.regridInterval & amr.subcycle & amr.parallel & amr.distributed & amr.batchCycles;
         ar & hydro.integrator & hydro.eos & hydro.abar & hydro.zbar & hydro.densityUnit & hydro.velocityUnit;
         ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning;
         ar & hydro.dualEnergy.pressureSwitch & hydro.dualEnergy.updateSwitch;
         ar & radiation.clightRsla & radiation.groupEdges & radiation.absorption & radiation.scattering;
         ar & radiation.redistribution & radiation.compton & radiation.gasTemperature;
-        ar & gravity.multipoleDegree;
+        ar & gravity.multipoleDegree & gravity.selfGravity;
         ar & output.enabled & output.interval;
         ar & checkpoint.restart & checkpoint.interval;
     }

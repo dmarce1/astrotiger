@@ -7,6 +7,8 @@
 #include <string>
 #include <string_view>
 
+#include "amr_collectives.hpp"
+#include "amr_gravity.hpp"
 #ifdef ASTROTIGER_BUILD_MMS
 #include "mms_study.hpp"
 #endif
@@ -52,8 +54,8 @@ namespace {
     constexpr Problem catalog[] = {
         {"sod", 0.125, kHydro, runHydro, "periodic Sod shock tube", true},
         {"sedov", 0.1, kHydro, runHydro, "cylindrical Sedov blast", true},
-        {"sod_3d", 0.125, {16, kHydro.order}, runHydro, "periodic 3D Sod shock tube"},
-        {"sedov_3d", 0.01, {16, kHydro.order}, runHydro, "spherical Sedov blast"},
+        {"sod_3d", 0.125, {16, kHydro.order}, runHydro, "periodic 3D Sod shock tube", true},
+        {"sedov_3d", 0.01, {16, kHydro.order}, runHydro, "spherical Sedov blast", true},
         {"noh", 0.6, kHydro, runHydro, "cylindrical Noh implosion"},
         {"rayleigh_taylor", 5, kHydro, runHydro, "Rayleigh-Taylor instability in uniform gravity"},
         {"kelvin_helmholtz", 1.5, kHydro, runHydro, "Kelvin-Helmholtz shear layers", true},
@@ -193,33 +195,57 @@ void run(Options const& options) {
         throw std::invalid_argument(
             "Nonzero grid.omega requires a 3D AMR problem on the unit cube (sod_3d or sedov_3d)");
     }
-    if (options.grid.scale.enabled() && (!volume || options.grid.boxLength != 1)) {
+    if (options.grid.scale.enabled() &&
+        (!volume || options.grid.boxLength != 1 || options.gravity.selfGravity ||
+            options.amr.distributed || options.run.mode == "srhd" || options.hydro.eos != "ideal")) {
         throw std::invalid_argument(
-            "grid.scale requires a 3D AMR problem on the unit cube (sod_3d or sedov_3d)");
+            "grid.scale requires local ideal-gas Euler AMR on the unit cube without self-gravity");
     }
     bool const mhdTube = name == "brio_wu" || name == "ryu_jones_2a";
     bool const patchMHD = isMHD(name) && !mhdTube && name != "alfven_wave" && name != "orszag_tang";
     bool const adaptive = patchMHD || volume || options.amr.levels > 0 ||
         options.amr.layout == "octree";
     bool const ader = options.hydro.integrator == "ader";
-    if (isMHD(name)) {
+    bool const gravityProblem = name == "jeans_stable" || name == "jeans_unstable" ||
+        name == "gravitating_slab";
+    bool const gravity = (adaptive && gravityProblem) || options.gravity.selfGravity;
+    bool const radiation = name == "radiation_front" || name.starts_with("streaming_front") ||
+        name.starts_with("streaming_wave") || name.starts_with("gaussian_diffusion");
+    bool const planar = name == "sod" || name == "sedov" || name == "blast" ||
+        name == "kelvin_helmholtz" || name == "gresho";
+    if (options.amr.distributed && (!adaptive || (!planar && !volume) || gravity ||
+            options.run.mode == "srhd" || options.hydro.eos != "ideal" ||
+            options.grid.omega.rotating() || amr::distributed::sites() < 2)) {
+        throw std::invalid_argument(
+            "Distributed AMR requires stationary ideal gas patches and at least two HPX localities");
+    }
+    if (gravity) {
+        if ((!volume && !(adaptive && gravityProblem)) || options.hydro.eos != "ideal" ||
+            options.grid.omega.rotating() || !options.run.mode.empty()) {
+            throw std::invalid_argument("AMR gravity requires stationary 3D ideal gas hydro");
+        }
+    } else if (adaptive && radiation) {
+        if (ader || !options.run.mode.empty() ||
+            !options.checkpoint.restart.empty()) {
+            throw std::invalid_argument("Adaptive periodic radiation requires FV without checkpoints");
+        }
+    } else if (isMHD(name)) {
         if (adaptive && options.grid.boxLength != 1) {
             throw std::invalid_argument("Patch MHD examples require a unit domain");
         }
-        if (ader) {
-            throw std::invalid_argument("MHD requires Runge-Kutta integration");
+        if (ader && !adaptive) {
+            throw std::invalid_argument("MHD ADER requires periodic patches");
         }
         if (adaptive && mhdTube) {
             throw std::invalid_argument("MHD AMR requires a periodic 2D or 3D problem");
         }
     } else if (adaptive && options.run.mode == "srhd") {
-        if (name != "sod" || options.hydro.eos != "ideal" || ader || options.amr.layout != "patch") {
-            throw std::invalid_argument("SRHD AMR requires periodic Sod, patch layout and RK");
+        if ((!planar && !volume) || options.hydro.eos != "ideal" || ader || options.grid.omega.rotating()) {
+            throw std::invalid_argument("SRHD AMR requires stationary periodic hydro and RK");
         }
     } else if (adaptive || (ader && name != "mms" && name != "mms_hydro")) {
-        if (options.hydro.eos != "ideal" || options.run.mode == "srhd" ||
-            (!volume && name != "sod" && name != "sedov" && name != "blast" &&
-                name != "kelvin_helmholtz" && name != "gresho")) {
+        if ((ader && options.hydro.eos != "ideal") || options.run.mode == "srhd" ||
+            (!volume && !planar)) {
             throw std::invalid_argument("AMR and ADER require periodic Newtonian ideal gas hydro");
         }
     }
@@ -228,8 +254,7 @@ void run(Options const& options) {
         throw std::invalid_argument("Helmholtz EOS disabled. Configure with ASTROTIGER_HELMHOLTZ=ON");
 #else
         if ((!options.run.mode.empty() && options.run.mode != "newtonian") ||
-            (name != "sod" && name != "kelvin_helmholtz" && name != "gresho" &&
-                name != "sedov" && name != "blast")) {
+            (!planar && !volume) || options.grid.omega.rotating()) {
             throw std::invalid_argument(
                 "Helmholtz requires Newtonian sod, sedov, kelvin_helmholtz or gresho");
         }
@@ -287,7 +312,8 @@ void run(Options const& options) {
         }
         Run const request{p.name, options.run.finalTime ? options.run.finalTime : p.finalTime,
             options.grid.cellsPerAxis ? options.grid.cellsPerAxis : p.mesh.width,
-            options.grid.order ? options.grid.order : p.mesh.order, options.output.enabled,
+            options.grid.order ? options.grid.order : (gravity ? kHydro.order : p.mesh.order),
+            options.output.enabled,
             options.output.interval, options.checkpoint.restart, options.checkpoint.interval, srhd,
             options.hydro.srhdSolver, options.hydro.integrator};
         if (!std::isfinite(request.finalTime) || (p.finalTime && request.finalTime <= 0) ||
@@ -296,8 +322,8 @@ void run(Options const& options) {
         }
         // The two Sod jumps are at x=1/4 and 3/4. The initial quadrature
         // assumes each discontinuity lies on a base-cell boundary.
-        if ((name == "sod" || name == "sod_3d") && request.width % 4) {
-            throw std::invalid_argument("Sod requires grid.cellsPerAxis divisible by four");
+        if ((name == "sod" || name == "sod_3d" || (adaptive && name == "radiation_front")) && request.width % 4) {
+            throw std::invalid_argument(name + " requires grid.cellsPerAxis divisible by four");
         }
         bool const grayDG = (p.solve == runRadiationM1 && options.radiation.grouped()) ||
             p.solve == runGaussianM2 || p.solve == runRadiationM2 ||
@@ -317,7 +343,10 @@ void run(Options const& options) {
                 std::to_string(p.mesh.width) + " and grid.order=" +
                 (grayDG ? "1-4" : std::to_string(p.mesh.order)));
         }
-        bool const snapshots = p.solve == runHydro || p.solve == runMHD;
+        if (gravity && request.order != kHydro.order) {
+            throw std::invalid_argument("AMR gravity requires third-order DG");
+        }
+        bool const snapshots = gravity || p.solve == runHydro || p.solve == runMHD;
         if (!snapshots && !request.restart.empty()) {
             throw std::invalid_argument("Checkpoint restart is unavailable for " + name);
         }
@@ -331,7 +360,11 @@ void run(Options const& options) {
             std::printf("mode=srhd hydro.gamma=%.12g c=1 hydro.srhdSolver=%s\n",
                 options.hydro.gamma, request.srhdSolver == RiemannSolver::hllc ? "hllc" : "hll");
         }
-        p.solve(request);
+        if (gravity) {
+            runAmrGravity(request);
+        } else {
+            p.solve(request);
+        }
         return;
     }
     throw std::invalid_argument("Unknown problem '" + name + "'. Use --run.listProblems");

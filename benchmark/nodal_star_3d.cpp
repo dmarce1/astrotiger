@@ -561,10 +561,10 @@ int main(int argc, char **argv) try {
     if (policy != "neighbor" && policy != "positive" && policy != "original" &&
         policy != "quadratic")
         throw std::invalid_argument("Invalid work policy");
-    std::string const momentum = argc >= 9 ? argv[8] : "unprojected";
+    std::string const momentum = argc >= 9 ? argv[8] : "angular";
     if (momentum != "momentum" && momentum != "angular" && momentum != "unprojected")
         throw std::invalid_argument("Invalid momentum policy");
-    std::string const transport = argc >= 10 ? argv[9] : "original";
+    std::string const transport = argc >= 10 ? argv[9] : "directed";
     if (transport != "original" && transport != "local" && transport != "pooled" &&
         transport != "directed")
         throw std::invalid_argument("Invalid transport");
