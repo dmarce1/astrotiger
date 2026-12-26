@@ -1,5 +1,7 @@
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <experimental/simd>
 #include <numbers>
 #include <stdexcept>
 #include <string>
@@ -20,6 +22,28 @@ using radiation::M3;
 
 constexpr M3 anisotropic{3, 0.1, -0.07, 0.08, 1.1, -0.03, 0.02, 0.95, 0.04, 0.06, -0.01, 0.03, 0.02,
     -0.005, -0.05, 0.01};
+
+TEST(DgM3, PackedAdmissibilityMatchesIndependentScalarDecisions) {
+    using V = std::experimental::native_simd<double>;
+    M3 const vacuum{}, beam{1, 1, 0, 0, 1, 0, 0, 0, 0, 1};
+    M3 invalid = anisotropic;
+    invalid[7] = 12;
+    M3 const isotropic{3, 0, 0, 0, 1, 0, 0, 1};
+    std::array const states{isotropic, beam, anisotropic, vacuum, invalid};
+    for (auto check : {radiation::M3Check::admissible, radiation::M3Check::interior}) {
+        for (std::size_t n = 0; n <= states.size(); ++n) {
+            auto const at = [&](std::size_t lane) -> M3 const& {
+                return n == 0 ? isotropic : states[(lane + n - 1) % states.size()];
+            };
+            M3State<V, 3> u;
+            for (int f = 0; f < 16; ++f)
+                u[f] = V([&](auto lane) { return at(lane)[f]; });
+            auto const valid = u.realizable(check);
+            for (std::size_t lane = 0; lane < V::size(); ++lane)
+                EXPECT_EQ(bool(valid[lane]), radiation::m3Realizable(at(lane), false, check));
+        }
+    }
+}
 
 TEST(DgM3, SinglePrecisionBeamAndSlabRingCloseAtInputPrecision) {
     M3State<float, 2> const beam({1, .6f, .8f, 0, .36f, .48f, 0, .64f, 0,

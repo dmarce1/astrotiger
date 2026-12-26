@@ -1592,6 +1592,8 @@ require only element alignment.
   `std::midpoint` path.
 * Gray M2 and M3 closures pack azimuths or polar nodes. The pack width
   divides the quadrature row length, including for custom angular orders.
+  Multidimensional M3 also checks the sufficient positivity bound for
+  near-isotropic states across cells, with individual checks for other states.
   The Newton solve and line search stay scalar. Horizontal sums can differ
   from left-to-right sums by roundoff.
 
@@ -1599,7 +1601,7 @@ The cell and angular loops follow the strategies in
 [deal.II step 37](https://dealii.org/9.1.1/doxygen/deal.II/step_37.html)
 and [Deakin et al. on SNAP](https://research-information.bris.ac.uk/ws/files/80164849/early_snap.pdf#page=8).
 Run the focused comparisons with
-`ctest --test-dir build -R 'AmrSimd|GraySimd|TransportSimd|Gravity[.](Simd|PackedSource)'`.
+`ctest --test-dir build -R 'AmrSimd|GraySimd|TransportSimd|DgM3[.]Packed|Gravity[.](Simd|PackedSource)'`.
 
 Build `box_benchmark` with `cmake --build build --target box_benchmark` and run
 `./build/box_benchmark` in Release mode. It checks the output of each kernel

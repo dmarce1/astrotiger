@@ -184,21 +184,6 @@ namespace {
             q(1, 1, 2), q(1, 1, 0), q(1, 2, 2), q(1, 2, 0), q(2, 2, 2), q(2, 2, 0)};
     }
 
-    // A sufficient certificate near isotropy. Bound the three nonconstant
-    // spherical harmonic blocks of the P3 reconstruction by Cauchy-Schwarz.
-    // The product rule integrates every degree-six basis product exactly.
-    bool positiveP3(M3 const& u) {
-        auto const q = thirdMoment(u);
-        double const e = u[0];
-        double const h2 = sqr(u[1]) + sqr(u[2]) + sqr(u[3]);
-        double const p2 =
-            sqr(u[4]) + sqr(u[7]) + sqr(e - u[4] - u[7]) + 2 * (sqr(u[5]) + sqr(u[6]) + sqr(u[8]));
-        double const q2 = sqr(u[9]) + sqr(u[14]) + sqr(q.q[9]) + 6 * sqr(u[13]) +
-            3 * (sqr(u[10]) + sqr(u[11]) + sqr(u[12]) + sqr(q.q[5]) + sqr(u[15]) + sqr(q.q[8]));
-        return 3 * std::sqrt(h2) + 7.5 * std::sqrt(std::max(0., p2 - e * e / 3)) +
-            17.5 * std::sqrt(std::max(0., q2 - 0.6 * h2)) <
-            0.99 * e;
-    }
 }    // namespace
 
 bool m3Realizable(M3 const& u, bool slab, M3Check check, double roundoff) {
@@ -227,7 +212,7 @@ bool m3Realizable(M3 const& u, bool slab, M3Check check, double roundoff) {
         }
         normalized[j] = u[j] / u[0];
     }
-    if (positiveP3(normalized)) {
+    if (detail::positiveP3(normalized)) {
         return true;
     }
     // Directional constraints alone do not establish joint realizability.

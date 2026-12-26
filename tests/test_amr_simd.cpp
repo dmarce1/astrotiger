@@ -52,6 +52,41 @@ TEST(AmrSimd, MortarFluxMatchesScalarOnEveryNode) {
         }
 }
 
+TEST(AmrSimd, ParallelFieldFaceBesideExtremePressureMatchesScalar) {
+    using V = std::experimental::native_simd<double>;
+    using Gas = State<double>;
+    for (double scale : {1.e-160, 1.e160}) {
+        // In ordinary lanes the sound and normal Alfven speeds coincide
+        // to roundoff. Only the first lane needs a scaled discriminant.
+        std::array<Gas, V::size()> left, right;
+        State<V> l, r;
+        for (size_t i = 0; i < V::size(); ++i) {
+            double const rho = i ? 1. : scale;
+            double const b = std::sqrt(rho);
+            left[i] = Gas::fromPrimitive(rho, {0.1, 0., 0.}, rho / Gas::adiabaticIndex(),
+                {b, 1.e-15 * b, 0.});
+            right[i] = Gas::fromPrimitive(0.9 * rho, {-0.1, 0., 0.}, 0.7 * rho,
+                {b, 0., 0.});
+            for (int f = 0; f < Gas::fieldCount(); ++f) {
+                l[f][i] = left[i][f];
+                r[f][i] = right[i][f];
+            }
+        }
+        auto const speeds = l.eigenvalues(0);
+        auto const flux = solveRiemannProblem(l, r, 0, 0., RiemannSolver::hlld);
+        for (size_t i = 0; i < V::size(); ++i) {
+            auto const bounds = left[i].eigenvalues(0);
+            for (size_t k = 0; k < bounds.size(); ++k)
+                EXPECT_NEAR(speeds[k][i], bounds[k], 1.e-13);
+            auto const ref = solveRiemannProblem(left[i], right[i], 0, 0., RiemannSolver::hlld);
+            for (int f = 0; f < Gas::fieldCount(); ++f) {
+                double const unit = f < 5 ? left[i][3] : left[i][5];
+                EXPECT_NEAR(flux[f][i], ref[f], 1.e-13 * unit) << "field " << f << " lane " << i;
+            }
+        }
+    }
+}
+
 TEST(AmrSimd, StageUpdateIncludesShortRowsAndTails) {
     constexpr size_t width = std::experimental::native_simd<double>::size();
     for (size_t count = 1; count <= 2 * width + 1; ++count) {
