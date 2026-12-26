@@ -312,7 +312,7 @@ TEST(CudaHydro, RelativisticThreeLevelMortars) {
 }
 
 // Even a single rank goes through both exchange boundaries. Check this
-// open-stencil path against the CPU without requiring an MPI launcher.
+// open-stencil path against the CPU without requiring a distributed launcher.
 template <typename Mesh>
 void checkPartition() {
     typename Mesh::Layout const layout{{0, {{0, 0}, {2, 4}}}, {1, {{4, 0}, {8, 8}}}};

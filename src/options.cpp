@@ -81,6 +81,8 @@ bool processOptions(int argc, char* argv[]) {
         ("amr.subcycle", withDefault(opts.amr.subcycle), "take two fine steps per coarse step")
         ("amr.parallel", withDefault(opts.amr.parallel), "schedule independent patches on HPX workers")
         ("amr.distributed", withDefault(opts.amr.distributed), "distribute AMR patches over HPX localities")
+        ("amr.partition", po::value<std::string>()->default_value("level"),
+            "3D subcycle partition (level, domain or morton)")
         ("amr.batchCycles", withDefault(opts.amr.batchCycles),
             "cap cycles per hydro or radiation gather (0 uses the next event, MHD gathers per stage)");
 
@@ -297,6 +299,16 @@ bool processOptions(int argc, char* argv[]) {
     if (opts.amr.levels < 0 || opts.amr.regridInterval < 0 ||
         !(opts.amr.threshold > 0 && std::isfinite(opts.amr.threshold))) {
         throw std::invalid_argument("Expected nonnegative AMR levels and interval, positive threshold");
+    }
+    auto const &partition = values["amr.partition"].as<std::string>();
+    if (partition == "morton") {
+        opts.amr.partition = AmrPartition::morton;
+    } else if (partition == "domain") {
+        opts.amr.partition = AmrPartition::domain;
+    } else if (partition == "level") {
+        opts.amr.partition = AmrPartition::level;
+    } else {
+        throw std::invalid_argument("--amr.partition must be level, domain or morton");
     }
     if (opts.amr.batchCycles < 0 || (opts.amr.batchCycles && !opts.amr.distributed)) {
         throw std::invalid_argument("amr.batchCycles requires distributed mode and a nonnegative limit");
