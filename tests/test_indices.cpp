@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <experimental/simd>
 #include <limits>
 #include <stdexcept>
@@ -293,6 +294,31 @@ TEST(Matrix, ScalarInverseAndIntegralColumnDivision) {
     EXPECT_EQ(matrixInverse(SquareMatrix<double, 1>{4.0})(0, 0), 0.25);
     EXPECT_EQ((Matrix<int, 2, 1>{4, 7} / 2), (Matrix<int, 2, 1>{2, 3}));
     EXPECT_EQ((Matrix<int, 1, 1>{7} / 2)(0), 3);
+}
+
+TEST(Matrix, IntegralMinorsCancelBeforeRangeChecks) {
+    constexpr SquareMatrix<int, 2> a{100001, 100000, 100000, 99999};
+    static_assert(matrixDeterminant(a) == -1);
+    constexpr auto u = std::numeric_limits<std::uint64_t>::max();
+    constexpr SquareMatrix<std::uint64_t, 2> large{u - 1, u, u - 2, u - 1};
+    static_assert(matrixDeterminant(large) == 1);
+    EXPECT_THROW(matrixCofactor(large, 0, 1), std::overflow_error);
+    constexpr int high = std::numeric_limits<int>::max();
+    SquareMatrix<int, 3> const b{1, high, high - 1, 0, high, high - 1, high, 1, 1};
+    EXPECT_EQ(matrixDeterminant(b), 1);
+    EXPECT_THROW(matrixCofactor(b, 0, 1), std::overflow_error);
+    EXPECT_THROW(matrixDeterminant(SquareMatrix<int, 2>{high, 0, 0, 2}), std::overflow_error);
+}
+
+TEST(Matrix, IntegralDiagonalHandlesLateZerosAndSignChanges) {
+    DiagonalMatrix<int, 3> d{};
+    d(0, 0) = std::numeric_limits<int>::lowest();
+    d(1, 1) = -1;
+    EXPECT_EQ(matrixDeterminant(d), 0);
+    d(2, 2) = 1;
+    EXPECT_THROW(matrixDeterminant(d), std::overflow_error);
+    d(2, 2) = -1;
+    EXPECT_EQ(matrixDeterminant(d), d(0, 0));
 }
 
 TEST(Matrix, LuPreservesExactIntegralFactors) {

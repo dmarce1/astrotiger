@@ -227,7 +227,7 @@ public:
                     throw std::runtime_error("Nonzero psi in CT checkpoint");
         b_.swap(saved_);
         try {
-            project(state);
+            project<true>(state);
             check();
         } catch (...) {
             b_.swap(saved_);
@@ -298,13 +298,24 @@ public:
         project(state);
     }
 
+    template <bool verify = false>
     void project(auto &state) const {
         for (int d = 0; d < D; ++d)
             for (int m = 0; m < kModeSize<D, N, degree>; ++m) {
                 int const t = tensorMode(m);
-                for (int c = 0; c < cells; ++c)
-                    state[5 + d][m][c] =
+                for (int c = 0; c < cells; ++c) {
+                    T const value =
                         coefficient(d, c, t, [&](int i, int k) { return b_[index(d, i, k)]; });
+                    auto &mode = state[5 + d][m][c];
+                    if constexpr (verify) {
+                        // Both representations are saved at the same precision.
+                        // Never replace the field at fixed total energy on restart.
+                        if (mode != value)
+                            throw std::runtime_error("Inconsistent CT checkpoint magnetic modes");
+                    } else {
+                        mode = value;
+                    }
+                }
             }
     }
 

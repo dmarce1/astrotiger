@@ -19,6 +19,7 @@ using gravity::Solver;
 
 TEST(Gravity, InvalidRequestsAndNonconvergence) {
     EXPECT_THROW(Solver(12, 1), std::invalid_argument);
+    EXPECT_THROW(Solver(8, std::numeric_limits<double>::denorm_min()), std::invalid_argument);
     EXPECT_THROW(Solver(8, 0), std::invalid_argument);
     EXPECT_THROW(Solver(8, 1, {.order = 3}), std::invalid_argument);
     EXPECT_THROW(Solver(8, 1, {.degree = 17}), std::invalid_argument);
@@ -419,6 +420,46 @@ TEST(Gravity, ReciprocalSourceAndGravityScalesCancel) {
         EXPECT_DOUBLE_EQ(scaled.potential(3, 3, 3), reference.potential(3, 3, 3));
         EXPECT_EQ(scaled.acceleration(4, 3, 3), reference.acceleration(4, 3, 3));
     }
+}
+
+TEST(Gravity, HermiteDerivativePlanesScaleWithBoxLength) {
+    // With only a monopole, the mixed ninth derivative is driven entirely
+    // by the exterior field. Its potential scales as length^(2-9).
+    auto const peak = [](int exponent) {
+        constexpr int n = 8;
+        Solver solver(n, std::ldexp(1., exponent), {.degree = 0, .hermiteDegree = 3});
+        auto source = solver.hermiteSources();
+        std::fill(source.begin(), source.end(), 0.);
+        source[(4 * n + 4) * n + 4] = 1.;
+        solver.solve(source);
+        double value = 0;
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j)
+                for (int k = 0; k < n; ++k)
+                    value = std::max(value, std::abs(solver.hermiteCell(i, j, k, 3)(0, 0, 0, 63)));
+        return std::ldexp(value, 7 * exponent);
+    };
+    double const reference = peak(0);
+    ASSERT_GT(reference, 0.);
+    for (int const exponent : {66, -66, 125, -125}) {
+        SCOPED_TRACE(exponent);
+        EXPECT_NEAR(peak(exponent), reference, 1.e-10 * reference);
+    }
+}
+
+TEST(Gravity, HermiteDensityDerivativesSetTheirOwnScale) {
+    auto const sample = [](double derivative) {
+        Solver solver(4, 1., {.degree = 0, .hermiteDegree = 1});
+        auto source = solver.hermiteSources();
+        std::fill(source.begin(), source.end(), 0.);
+        source[4 * 4 * 4 + 21] = derivative;
+        solver.solve(source);
+        return solver.hermiteCell(1, 1, 1, 1)(0, 0, 0, 1) / derivative;
+    };
+    double const reference = sample(1.);
+    ASSERT_LT(reference, 0.);
+    EXPECT_DOUBLE_EQ(sample(0x1p-600), reference);
+    EXPECT_DOUBLE_EQ(sample(0x1p600), reference);
 }
 
 TEST(Gravity, ExplicitHermiteDipoleMatchesScaledGridMoments) {

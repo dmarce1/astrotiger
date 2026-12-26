@@ -16,6 +16,7 @@
 #include "gravity.hpp"
 #include "hllc_adc.hpp"
 #include "hyper_subgrid.hpp"
+#include "mhd_state.hpp"
 #include "radiation_state.hpp"
 #include "runge_kutta.hpp"
 
@@ -48,6 +49,38 @@ TEST(Subgrid, BoundaryPrefixMustFitTheModeArray) {
     auto const boundary = grid.getBoundaryHandle(Face<2>(0, +1));
     EXPECT_THROW(boundary(-1), std::out_of_range);
     EXPECT_THROW(boundary(4), std::out_of_range);
+}
+
+TEST(Subgrid, ShiftedCtFieldUsesTheFluidOrigin) {
+    HyperSubgrid<double, 2, 2, 1, Rk1Stage1<double>, MHDState> grid;
+    auto const sheet = [](auto const& x) {
+        double const bx = x[1] - std::floor(x[1]) < .5 ? 1. : -1.;
+        return MHDState<double, 2>::fromPrimitive(1., {}, 1., {bx, 0., 0.});
+    };
+    for (int const shift : {1, 0, -1}) {
+        grid.initialize(sheet, {0, shift});
+        auto const& bx = grid.state().getMagnetic(0)[0];
+        EXPECT_NEAR(bx[0], shift == 0 ? 1. : -1., 1.e-14);
+        EXPECT_NEAR(bx[1], -bx[0], 1.e-14);
+    }
+}
+
+TEST(Subgrid, CtCheckpointRejectsContradictoryMagneticModes) {
+    HyperSubgrid<double, 2, 2, 1, Rk1Stage1<double>, MHDState> grid;
+    grid.initialize([](auto const&) {
+        return MHDState<double, 2>::fromPrimitive(1., {}, 1., {1., 0., .5});
+    });
+    auto staged = grid.state();
+    MHDState<double, 2>::Transport<2, 1, Degree::total, 1> ct(true);
+    auto saved = ct.scratch();
+    std::fill_n(saved.begin(), 4, 1.);
+    staged[5][0][1] += .001;
+    EXPECT_THROW(ct.loadCheckpoint(staged, [] {}), std::runtime_error);
+    EXPECT_EQ(ct.data()[0], 0.);
+    staged = grid.state();
+    EXPECT_NO_THROW(ct.loadCheckpoint(staged, [] {}));
+    EXPECT_EQ(ct.data()[0], 1.);
+    EXPECT_EQ(staged[7][0][1], .5);
 }
 
 TEST(Subgrid, CellCentersSpanTheDomain) {

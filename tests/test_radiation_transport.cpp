@@ -15,6 +15,7 @@
 #include "radiation_exchange.hpp"
 #include "radiation_problems.hpp"
 #include "radiation_state.hpp"
+#include "thermal_root.hpp"
 
 namespace {
 
@@ -355,6 +356,56 @@ TEST(MixedFrame, ReducedSpeedConservesWeightedTotalsAndMarshakHeat) {
     EXPECT_THROW(
         solveImplicitRadiation(a, gas, 1, 1, kMarshakOpacities, kGamma, 0.01, nullptr, 0.5),
         std::runtime_error);
+}
+
+TEST(M2Transport, ExtremeBeamsCrossOneCellWithoutOverflow) {
+    constexpr double e = 1.e308;
+    for (double const sign : {-1., 1.}) {
+        std::array<M2, 3> u{}, next{};
+        std::array<radiation::M3, 3> v{}, out{};
+        u[1] = {e, sign * e, 0, 0, e};
+        v[1] = {e, sign * e, 0, 0, e, 0, 0, 0, 0, sign * e};
+        std::feclearexcept(FE_ALL_EXCEPT);
+        double const dx = getCodeConstants().c;    // Exactly unit Courant number for dt = 1.
+        radiation::transportM2(u, next, {3, 1, 1}, dx, 1, 0, 1);
+        radiation::transportM3(v, out, {3, 1, 1}, dx, 1, 0, 1);
+        EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID), 0);
+        for (int i = 0; i < 3; ++i) {
+            EXPECT_EQ(next[i], i == 1 + sign ? u[1] : M2{});
+            EXPECT_EQ(out[i], i == 1 + sign ? v[1] : radiation::M3{});
+        }
+    }
+}
+
+TEST(MixedFrame, DiluteBlackbodyStaysInEquilibrium) {
+    // Set B(x) = 1e270 x^4 in specific units. At x=1e-90, B=x,
+    // even though forming the unweighted fourth power gives zero.
+    constexpr double rho = 1.e-150, energy = rho * 1.e-90;
+    double const mu = molecularWeight() * std::pow(1.e115, .25);
+    for (int rank : {2, 3}) {
+        SCOPED_TRACE(rank);
+        Gas gas{0, 0, 0, energy};
+        M2 u{energy, 0, 0, 0, energy / 3, 0, 0, energy / 3};
+        radiation::M3 v{energy, 0, 0, 0, energy / 3, 0, 0, energy / 3};
+        if (rank == 2) {
+            radiation::solveImplicitM2(u, gas, rho, mu, {1, 1, 0}, kGamma, 1);
+            auto const rate = radiation::m2StageRate(u, gas, rho, mu, {1, 1, 0}, kGamma, 0, 1, false);
+            EXPECT_NEAR(rate[0] / energy, 0., 1.e-13);
+        } else {
+            radiation::solveImplicitM3(v, gas, rho, mu, {1, 1, 0}, kGamma, 1);
+            auto const rate = radiation::m3StageRate(v, gas, rho, mu, {1, 1, 0}, kGamma, 0, 1, false);
+            EXPECT_NEAR(rate[0] / energy, 0., 1.e-13);
+        }
+        EXPECT_NEAR((rank == 2 ? u[0] : v[0]) / energy, 1., 1.e-13);
+        EXPECT_NEAR(gas[3] / energy, 1., 1.e-13);
+    }
+}
+
+TEST(MixedFrame, ThermalRootBoundsSurviveExtremeRatios) {
+    std::feclearexcept(FE_ALL_EXCEPT);
+    EXPECT_NEAR(radiation::thermalRoot(1.e200, 1.e-200) / 1.e100, 1., 1.e-13);
+    EXPECT_EQ(radiation::thermalRoot(1.e-200, 1.e200), 1.e-200);
+    EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
 }
 
 TEST(M2Transport, OpposingBeamsCrossAtReducedLightSpeed) {

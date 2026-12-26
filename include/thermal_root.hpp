@@ -14,16 +14,24 @@ inline double thermalRoot(double const total, double const a) {
     if (a == 0) {
         return total;
     }
-    double x = std::min(total, std::sqrt(std::sqrt(total / a)));
-    for (int i = 0; i < 32; ++i) {
-        double const slope = a * x * x * x;
-        double const step = (x * (1 + slope) - total) / (1 + 4 * slope);
-        x -= step;
-        if (std::abs(step) <= 2e-14 * x) {
-            return x;
+    auto const solve = []<typename T>(T energy, T coefficient) {
+        T x = std::min(energy, std::sqrt(std::sqrt(energy / coefficient)));
+        for (int i = 0; i < 32; ++i) {
+            T const slope = coefficient * x * x * x;
+            T const step = (x * (1 + slope) - energy) / (1 + 4 * slope);
+            x -= step;
+            if (std::abs(step) <= 2e-14 * x) {
+                return static_cast<double>(x);
+            }
         }
+        throw std::runtime_error("Radiation thermal solve failed to converge");
+    };
+    // A finite solution does not imply that the initial bound's ratio
+    // fits in double. Keep ordinary material states on the double path.
+    if (total < 0x1p-500 || total > 0x1p500 || a < 0x1p-500 || a > 0x1p500) {
+        return solve(static_cast<long double>(total), static_cast<long double>(a));
     }
-    throw std::runtime_error("Radiation thermal solve failed to converge");
+    return solve(total, a);
 }
 
 }    // namespace radiation

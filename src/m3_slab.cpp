@@ -286,7 +286,7 @@ FourthMoment closeM3Slab(M3 const& u, double roundoff) {
     if (axial(u, roundoff)) {
         double const xxxx = e * slabFourth(u[1] / e, u[4] / e, u[9] / e, roundoff);
         double const xxyy = (u[4] - xxxx) / 2;
-        double const yyzz = (e - 2 * u[4] + xxxx) / 8;
+        double const yyzz = ((e - u[4]) - (u[4] - xxxx)) / 8;
         result.r[0] = xxxx;
         result.r[3] = result.r[5] = xxyy;
         result.r[10] = result.r[14] = 3 * yyzz;

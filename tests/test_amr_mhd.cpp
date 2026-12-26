@@ -203,6 +203,48 @@ void checkTransfers() {
         grid.maxNormalJump());
 }
 
+TEST(AmrMHD, RejectsInvalidBlockSizeBeforeRestart) {
+    using Grid = amr::MHD<2, 3>;
+    for (int const n : {0, 1, 3, 6, 16})
+        EXPECT_THROW(Grid(8, 1, amr::LayoutMode::octree, n), std::invalid_argument);
+}
+
+TEST(AmrMHD, LimitsCoarseHalfFaceSamplesBeforeTheyReachTheSolver) {
+    // The Gauss projection and native Lobatto samples miss the pressure
+    // minimum. An upper half-face node at t = (1 + 1/sqrt(5))/2 hits it.
+    for (auto const cleaning : {MhdCleaning::ct, MhdCleaning::glm}) {
+        Settings settings(cleaning);
+        for (auto const method : {TimeStepping::synchronized, TimeStepping::subcycle}) {
+            amr::MHD<2, 3> grid(8, 1);
+            grid.initialize(
+                [](auto const &x) {
+                    double const t = 2 * (8 * x[1] - std::floor(8 * x[1])) - 1;
+                    double const p = std::max(.001, (t - .65) * (t - .65) - .01);
+                    return MHDState<double, 2>::fromPrimitive(1., {}, p, {});
+                },
+                [](auto const &) { return std::array<double, 1>{}; }, {});
+            auto const initial = grid.totals();
+            refineCorner(grid);
+            EXPECT_GT(grid.advance(0., 1.e-6, method), 0.);
+            checkInvariants(grid, initial);
+        }
+    }
+}
+
+TEST(AmrMHD, ColdResolvedMagneticProfileNeedsNoFluidRescaling) {
+    Settings settings(MhdCleaning::ct);
+    amr::MHD<2, 3> grid(8, 0);
+    grid.initialize(
+        [](auto const &x) {
+            return MHDState<double, 2>::fromPrimitive(1., {}, 1.e-10, {0., x[0] - .5, 0.});
+        },
+        [](auto const &x) { return std::array{.5 * x[0] * (1 - x[0])}; }, {});
+    EXPECT_LT(grid.maxMagneticDivergence(), 1.e-12);
+    EXPECT_LT(grid.maxNormalJump(), 1.e-12);
+    EXPECT_NEAR(grid.totals()[4], 1. / 24 + 1.e-10 / (MHDState<double, 2>::adiabaticIndex() - 1),
+        1.e-14);
+}
+
 TEST(AmrMHD, RefinementAndPartialCoarseningAcrossPeriodicSeams2D) {
     Settings const settings(MhdCleaning::ct);
     checkTransfers<2>();

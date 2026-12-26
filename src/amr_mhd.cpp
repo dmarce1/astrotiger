@@ -86,7 +86,9 @@ MHD<D, N>::MHD(int width, int levels, LayoutMode mode, int blockSize)
   , mode_(mode)
   , blockSize_(blockSize)
   , ct_(State::useCT()) {
-    if (levels < 0 || levels > 14 || width < 2 || width > (32768 >> levels))
+    // Restarts bypass makeLayout and use blockSize to bound the patch count.
+    if (levels < 0 || levels > 14 || width < 2 || width > (32768 >> levels) ||
+        blockSize < 2 || blockSize % 2 || width % blockSize)
         throw std::invalid_argument("Invalid patch MHD domain");
 }
 
@@ -772,56 +774,89 @@ void MHD<D, N>::interface(
 }
 
 template <int D, int N>
-void MHD<D, N>::checkNodes(int active) {
+template <typename Visit>
+void MHD<D, N>::visitFluxNodes(int active, Visit const &visit) const {
     for (int p = 0; p < int(size()); ++p)
         if (active < 0 || region(p).level == active)
-            for (int c = 0; c < region(p).box.volume(); ++c) {
-                State mean;
-                for (int f = 0; f < F; ++f)
-                    mean[f] = u_[p][f][0][c];
-                if (!mean.sanityCheck())
-                    throw BadState{};
-                auto const values = nodes({p, c});
-                double theta = 1;
-                for (int q = 0; q < ipow(Q, D); ++q) {
-                    auto const trial = node<D>(values, q);
-                    if (trial.interior(mean))
-                        continue;
-                    // Rescaling the magnetic curl cell by cell would break its trace.
-                    State anchor = mean;
-                    if (ct_)
-                        for (int d = 0; d < D; ++d)
-                            anchor[5 + d] = trial[5 + d];
-                    if (!anchor.sanityCheck())
-                        throw BadState{};
-                    theta = std::min(theta, findPositivityPreservingTheta(anchor, trial));
-                }
-                if (theta < 1)
-                    for (int f = 0; f < F; ++f)
-                        if (!staggered(f))
-                            for (int m = 1; m < M; ++m)
-                                u_[p][f][m][c] *= theta;
+            for (int c = 0; c < region(p).box.volume(); ++c)
+                visit(Cell{p, c}, nodes({p, c}));
+
+    // The fine traces already use native Lobatto nodes. On the coarse
+    // side the Riemann solver also samples between the native nodes.
+    for (auto const &f : plan_.interfaces) {
+        if (f.half < 0)
+            continue;
+        bool const left = region(f.left.patch).level < region(f.right.patch).level;
+        Cell const coarse = left ? f.left : f.right;
+        if (active < 0 || region(coarse.patch).level == active)
+            visit(coarse, trace(coarse, f.axis, left ? 1 : -1, f.half));
+    }
+}
+
+template <int D, int N>
+void MHD<D, N>::checkNodes(int active) {
+    auto const checkPhysical = [](Cell, auto const &values) {
+        for (int q = 0; q < int(values[0].size()); ++q)
+            if (!node<D>(values, q).sanityCheck())
+                throw BadState{};
+    };
+    bool limited = false;
+    visitFluxNodes(active, [&](Cell cell, auto const &values) {
+        auto &fields = u_[cell.patch];
+        State mean;
+        for (int f = 0; f < F; ++f)
+            mean[f] = fields[f][0][cell.index];
+        if (!mean.sanityCheck())
+            throw BadState{};
+        double theta = 1;
+        for (int q = 0; q < int(values[0].size()); ++q) {
+            auto const trial = node<D>(values, q);
+            if (trial.interior(mean))
+                continue;
+            // Rescaling the magnetic curl cell by cell would break its trace.
+            State anchor = mean;
+            if (ct_)
+                for (int d = 0; d < D; ++d)
+                    anchor[5 + d] = trial[5 + d];
+            if (!anchor.sanityCheck()) {
+                // A resolved cold cell can have more local magnetic
+                // energy than the mean total energy can support. Scaling
+                // toward that anchor is unsafe even at another node.
+                checkPhysical(cell, values);
+                return;
             }
+            theta = std::min(theta, findPositivityPreservingTheta(anchor, trial));
+        }
+        if (theta < 1) {
+            limited = true;
+            for (int f = 0; f < F; ++f)
+                if (!staggered(f))
+                    for (int m = 1; m < M; ++m)
+                        fields[f][m][cell.index] *= theta;
+        }
+    });
+    // With a fixed curl, a later reduction toward the mean need not
+    // preserve positivity at a previously checked node.
+    if (limited && ct_)
+        visitFluxNodes(active, checkPhysical);
 }
 
 template <int D, int N>
 double MHD<D, N>::timeStep() {
     Position speed{};
     double dx = 1;
-    for (int p = 0; p < int(size()); ++p) {
+    for (int p = 0; p < int(size()); ++p)
         dx = std::min(dx, h(p));
-        for (int c = 0; c < region(p).box.volume(); ++c) {
-            auto const values = nodes({p, c});
-            for (int q = 0; q < ipow(Q, D); ++q) {
-                auto const u = node<D>(values, q);
-                double const pressure = u.getPressure();
-                for (int d = 0; d < D; ++d) {
-                    auto const waves = u.eigenvalues(d, pressure);
-                    speed[d] = std::max({speed[d], waves.upper(), -waves.lower()});
-                }
+    visitFluxNodes(-1, [&](Cell, auto const &values) {
+        for (int q = 0; q < int(values[0].size()); ++q) {
+            auto const u = node<D>(values, q);
+            double const pressure = u.getPressure();
+            for (int d = 0; d < D; ++d) {
+                auto const waves = u.eigenvalues(d, pressure);
+                speed[d] = std::max({speed[d], waves.upper(), -waves.lower()});
             }
         }
-    }
+    });
     ch_ = ct_ ? 0 : std::ranges::max(speed);
     double rate = State::kDamping * ch_;
     for (double s : speed)
