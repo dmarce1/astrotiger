@@ -730,7 +730,9 @@ with the last equal to positive infinity. All ranks have the same first
 four entries `(E, Hx, Hy, Hz)`. In a closed system the conserved totals are
 `Eg + R Σ E_g` and `ρv + (R/c) Σ H_g`. The implicit solve eliminates gas
 momentum by conservation. Each angular iteration fixes the directional
-and spectral shapes and solves a tridiagonal system for all group energies.
+and spectral shapes and solves for all group energies. The system is
+tridiagonal for coherent and Kompaneets scattering and dense for the
+relativistic model.
 Without Comptonization, a transposed solve against the vector of ones gives the total energy
 response to the thermal sources. This keeps the bracketed Newton iteration
 for the shared temperature and the final solve linear in the number of
@@ -806,14 +808,16 @@ absorption.
   The angular operator counts this scattering once. Absorption may vary by band.
   Set `radiation.redistribution=none` to turn off only the bulk Doppler term.
 - `radiation.gasTemperature` sets the initial material and electron
-  temperature in kelvin. The default with Comptonization is 10⁷ K.
+  temperature in kelvin. The default is 10⁷ K for `true` or `kompaneets`
+  and 10⁹ K for `relativistic`.
   Supplying a temperature or enabling Comptonization sets the slab background
   to `a_R T_ref⁴` and scales density, momentum and heat by the same factor
   relative to the original slab. For an elastic control use the same
   explicit temperature and `radiation.compton=false`.
 
-The [frequency operator](src/kompaneets.hpp) uses the isotropic Kompaneets
-equation with thermal diffusion, recoil and stimulated scattering, following
+With `true` or `kompaneets`, the [frequency operator](src/kompaneets.hpp)
+uses the isotropic Kompaneets equation with thermal diffusion, recoil and
+stimulated scattering, following
 [Jiang (2022), §§2.4 and 3.3](https://arxiv.org/abs/2209.06240).
 Here each band has a fixed representative photon energy `k_B s_g` at its
 midpoint. For the last midpoint only, extend the previous width into the
@@ -845,12 +849,83 @@ thermal source uses the moving isotropic emission moments in M1, M2 and M3.
 It approximates the spectrum by the lab-frame group energies and omits
 mixed velocity and temperature corrections to the frequency kernel.
 
-Use `T, s_g ≪ T_*` (about 5.93 × 10⁹ K). The solver rejects temperatures
-and representative energies at or above this scale. This approximation
+For Kompaneets diffusion use `T, s_g ≪ T_*` (about 5.93 × 10⁹ K). The
+solver rejects temperatures and representative energies at or above this
+scale. This approximation
 does not resolve relativistic scattering, anisotropic thermal redistribution
 or a condensate at zero frequency. Refine the spectrum around occupied
 bands and put the last edge beyond the significant tail. Very wide groups
 can underestimate recoil even when photon conservation is exact.
+
+##### Relativistic thermal Comptonization
+
+Use `--radiation.compton=relativistic` for scattering by thermal relativistic
+electrons in `radiation_m1`, `radiation_m2` and `radiation_m3`. This example
+includes electrons and photons above the electron rest energy.
+
+```sh
+./build/astrotiger --run.problem=radiation_m2 --grid.order=3 \
+  --radiation.groupEdges=0.5,1,2,4,8 --radiation.compton=relativistic \
+  --radiation.gasTemperature=1e10 --radiation.absorption=0 --radiation.scattering=30
+```
+
+The [redistribution kernel](src/klein_nishina.hpp) follows the isotropic
+collision equation and thermal detailed balance of
+[Sarkar, Chluba & Lee (2019), §2](https://arxiv.org/abs/1905.00868).
+It computes transitions from each incident midpoint to **all** outgoing
+bins. The input coefficient `radiation.scattering` is the Thomson opacity.
+In each electron rest frame the outgoing energy ratio is
+`r = 1/(1 + x(1 − z))`, where `x` is incident photon energy in units of
+`m_e c²` and `z` is the scattering cosine. The kernel integrates the
+Klein–Nishina differential cross section
+`(3/8) r² (r + 1/r − 1 + z²) dz` in Thomson units. It transforms the
+outgoing energy back and integrates the azimuthal fraction in each band
+analytically. Electron directions include the relative flux factor
+`1 − β_e μ`.
+
+The quadrature uses 12 Gauss–Legendre points each in incident cosine
+and `−log r`. For a Maxwell–Jüttner electron gas it uses two 12-point
+panels in `sqrt((γ_e − 1) T_* / T)` over [0,2.5] and [2.5,7].
+Each worker caches two matrices bracketing the current temperature at
+1/64 octave spacing. After linear interpolation in log temperature, the
+code projects each rate pair onto `W_i P_ij = W_j P_ji`, where
+`W_i = B_i(T) (1 − exp(−s_i/T)) / s_i`. A common factor on each pair
+limits departures to the available scattering rate. Remaining same-bin
+events contribute to angular attenuation and are the only events eligible
+for the separate low-velocity bulk Doppler shift. The DG face solver uses
+one optical depth per band, computed from the spontaneous cross section at
+the grid mean gas temperature. The collision terms use local temperatures.
+
+For `N_i = E_i / s_i` at rest and the occupations defined above, the net photon
+transfer from i to j per unit path is
+`N_i P_ij (1 + n_j) − N_j P_ji (1 + n_i)`. Thus the spectral source
+preserves discrete photon number and Bose–Einstein equilibrium. The gas
+takes the opposite weighted energy change. Following the matrix approach
+of [Acharya et al. (2021), §4.2](https://arxiv.org/pdf/2105.04496#page=7),
+a dense implicit solve replaces the tridiagonal diffusion step. G groups
+require O(G²) storage per worker and O(G³) work per temperature trial.
+Only the relativistic mode allocates these matrices.
+
+For moving material the kernel uses the same angular contraction `J_i`
+as the isotropic scattering gain in place of `E_i`. The frequency grid
+stays fixed in the lab frame. This neglects mixed bulk and thermal
+frequency transformations.
+
+The relativistic treatment covers photon recoil and thermal electron
+motion. It retains the existing isotropic angular gain, low bulk velocity
+expansion, ideal-gas heat relation and common electron/material temperature.
+It omits anisotropic Klein–Nishina angular redistribution, polarization,
+pair processes and nonthermal electrons. Resolve the redistribution width
+and both spectral tails with frequency groups. Narrow scattering kernels
+can stay inside a coarse bin. Kompaneets diffusion is useful for small
+shifts in its range of validity.
+
+The [source tests](tests/test_multigroup.cpp) check two analytic limits.
+For cold electrons and incident `hν = m_e c²`, the total cross section in
+Thomson units is `5/3 − (9/8) ln 3` and the fractional energy loss per
+Thomson depth is `97/54 − (3/2) ln 3`. For a dilute soft line incident on
+thermal electrons, the fractional energy gain per Thomson depth approaches
+`4 θ K₃(1/θ) / K₂(1/θ)` with `θ = T/T_*` and modified Bessel functions K.
 
 Run `python3 benchmark/multigroup.py ./build/astrotiger` for the
 [profile checks](benchmark/multigroup.py). These compare single-band and

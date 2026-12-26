@@ -3,10 +3,14 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
+#include <limits>
 #include <span>
 #include <vector>
 
 namespace radiation {
+
+enum class Compton { none, kompaneets, relativistic };
 
 enum class Redistribution { none, doppler };
 
@@ -20,8 +24,9 @@ struct FrequencyGroup {
 };
 
 // All ranks use E, Hx, Hy, Hz followed by the independent components of P
-// and Q as in M2 and M3. H = F/c. The solver owns its bands and reuses O(G)
-// scratch across cells. Use one instance per concurrently executing worker.
+// and Q as in M2 and M3. H = F/c. The solver owns its bands and reuses scratch
+// across cells, O(G) or O(G²) for the full relativistic kernel.
+// Use one instance per concurrently executing worker.
 template <int rank>
 class MultigroupExchange {
     static_assert(rank >= 1 && rank <= 3);
@@ -31,10 +36,25 @@ public:
     using Gas = std::array<double, 4>;    // mx, my, mz, total gas energy
 
     explicit MultigroupExchange(std::span<FrequencyGroup const> groups,
-        Redistribution redistribution = Redistribution::doppler, bool compton = false);
+        Redistribution redistribution = Redistribution::doppler, Compton compton = Compton::none);
+
+    MultigroupExchange(
+        std::span<FrequencyGroup const> groups, Redistribution redistribution, bool compton)
+      : MultigroupExchange(groups, redistribution, compton ? Compton::kompaneets : Compton::none) {}
 
     std::span<FrequencyGroup const> groups() const {
         return groups_;
+    }
+
+    // The DG face solver takes a single representative optical depth per
+    // group. Evaluate the spontaneous cross section at the grid mean T.
+    bool relativistic() const {
+        return !kernel_.bins.empty();
+    }
+    void updateTransport(double temperature);
+    double transportExtinction(std::size_t g) const {
+        return relativistic() ? groups_[g].absorption + kernel_.bins[g].transport :
+                                groups_[g].extinction();
     }
 
     // Backward Euler at a common material temperature and velocity. Return the
@@ -66,6 +86,16 @@ private:
         double photon;    // Fixed representative h nu / kB
         double up, down, power;
     };
+    // Per-worker cache and scratch. All arrays stay empty for coherent
+    // scattering and Kompaneets diffusion.
+    struct KleinNishina {
+        struct Bin {
+            double scattering, loss, scale, logWeight, occupation, transport, frame;
+        };
+        std::vector<Bin> bins;
+        std::vector<double> low, high, matrix;
+        double index = -std::numeric_limits<double>::infinity();
+    } kernel_;
     std::vector<ThermalBand> thermal_;
     bool doppler_;
     std::vector<Transfer> transfer_;

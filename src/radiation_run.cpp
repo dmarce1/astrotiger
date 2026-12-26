@@ -214,12 +214,14 @@ namespace {
         // Keep the dimensionless slab and its gas/radiation energy ratio
         // unchanged when choosing a physical temperature. Never change global units.
         auto const& options = getOptions().radiation;
+        bool const relativistic = options.compton == radiation::Compton::relativistic;
+        bool const compton = options.compton != radiation::Compton::none;
         double const reference = options.gasTemperature > 0 ? options.gasTemperature :
-            (options.compton ? 1.e7 : std::sqrt(std::sqrt(radiationFraction / c.aR)));
+            (relativistic ? 1.e9 : compton ? 1.e7 : std::sqrt(std::sqrt(radiationFraction / c.aR)));
         // Range-check before narrowing. With floating-point traps enabled,
         // T^4 alone can overflow even for a representable aR T^4.
         long double const t = reference;
-        long double const scaled = options.compton || options.gasTemperature > 0 ?
+        long double const scaled = compton || options.gasTemperature > 0 ?
             c.aR * t * t * t * t : radiationFraction;
         if (!(scaled >= std::numeric_limits<double>::min() &&
                 scaled < radiationFraction * std::numeric_limits<double>::max())) {
@@ -242,9 +244,9 @@ namespace {
             if (spectrum.bands.size() > 1) {
                 std::printf("radiation.redistribution=%s\n",
                     options.redistribution.c_str());
-                if (options.compton || options.gasTemperature > 0) {
+                if (compton || options.gasTemperature > 0) {
                     std::printf("radiation.compton=%s radiation.gasTemperature=%.15g\n",
-                        options.compton ? "true" : "false", reference);
+                        relativistic ? "relativistic" : compton ? "true" : "false", reference);
                 }
             }
             for (std::size_t g = 0; g < spectrum.bands.size(); ++g) {
