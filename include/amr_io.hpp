@@ -25,6 +25,7 @@
 #include "amr_frame.hpp"
 #include "amr_layout.hpp"
 #include "checkpoint.hpp"
+#include "dark_matter_dataset.hpp"
 #include "euler_state.hpp"
 #include "options.hpp"
 #include "pending_output.hpp"
@@ -35,6 +36,8 @@ namespace amr {
 struct GravityCheckpoint {
     double length;
     double constant;
+    // A non-null vector selects a joint checkpoint, even when empty before a read.
+    std::vector<dark_matter::Particle> *particles = nullptr;
 };
 
 namespace detail {
@@ -244,6 +247,7 @@ namespace detail {
             // Version 5 stores supercomoving Euler modes and the complete scale law.
             // Version 6 adds the physical units for periodic Euler-Poisson.
             // Version 7 records rotation and its clock alongside the expansion law.
+            // Version 8 stores periodic Euler-Poisson gas and particles at one time.
             bool scaled = false;
             if constexpr (D == 3 && !mhd) {
                 scaled = mesh.scale().enabled();
@@ -256,9 +260,11 @@ namespace detail {
                         gravity->constant > 0 && std::isfinite(gravity->constant)))) {
                 throw std::invalid_argument("Invalid AMR gravity configuration");
             }
+            bool const mixed = gravity && gravity->particles;
             int const version = attribute("astrotiger_amr_version",
-                gravity ? 6 : mhd ? 4 : scaled ? (omega.rotating() ? 7 : 5) :
+                gravity ? (mixed ? 8 : 6) : mhd ? 4 : scaled ? (omega.rotating() ? 7 : 5) :
                 omega.rotating() ? 3 : 2);
+            bool const hasGravity = version == 6 || version == 8;
             if constexpr (!writing) {
                 // A downgraded version must not silently reinterpret the
                 // stored modes in another frame or without self-gravity.
@@ -269,8 +275,11 @@ namespace detail {
                 };
                 if (version == 1)
                     forbid("dimensions", "layout_mode", "block_size");
-                if (version != 6)
+                if (!hasGravity)
                     forbid("gravity_box_length", "gravity_constant");
+                if (version != 8 && (file.attrExists("particle_count") || file.nameExists("particles"))) {
+                    throw std::runtime_error("Unexpected AMR particle data in " + path);
+                }
                 if (version != 5 && version != 7)
                     forbid("scale_initial", "scale_rate", "hubble_constant", "omega_radiation",
                         "omega_matter", "omega_curvature", "omega_lambda", "contracting");
@@ -279,7 +288,7 @@ namespace detail {
                 if (version != 7)
                     forbid("omega_clock");
             }
-            if ((version == 6) != gravity.has_value()) {
+            if (hasGravity != gravity.has_value() || (version == 8) != mixed) {
                 throw std::runtime_error("Incompatible AMR self-gravity in " + path);
             }
             if (gravity) {
@@ -292,7 +301,7 @@ namespace detail {
             if ((version == 5 || version == 7) != scaled) {
                 throw std::runtime_error("Incompatible AMR grid scale in " + path);
             }
-            if (version >= 2 && version <= 7) {
+            if (version >= 2 && version <= 8) {
                 require("dimensions", D);
                 require("layout_mode", int(mesh.layoutMode()));
                 require("block_size", mesh.blockSize());
@@ -583,6 +592,18 @@ namespace detail {
                     }
                 }
                 finish(background, std::move(potentials));
+            } else if (mixed) {
+                if constexpr (writing) {
+                    dark_matter::detail::transferParticles<true>(
+                        file, path, gravity->length, *gravity->particles);
+                    finish();
+                } else {
+                    // Keep the caller's particles intact until gas restoration succeeds.
+                    std::vector<dark_matter::Particle> bodies;
+                    dark_matter::detail::transferParticles<false>(file, path, gravity->length, bodies);
+                    finish();
+                    gravity->particles->swap(bodies);
+                }
             } else {
                 finish();
             }

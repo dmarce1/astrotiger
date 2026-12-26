@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <cmath>
-#include <cstddef>
 #include <limits>
 #include <span>
 #include <stdexcept>
@@ -10,18 +9,12 @@
 
 #include <H5Cpp.h>
 
+#include "dark_matter_dataset.hpp"
 #include "dark_matter_io.hpp"
 #include "pending_output.hpp"
 
 namespace dark_matter {
 namespace {
-
-    // One contiguous row per particle in stable order: x,y,z,px,py,pz,mass.
-    // Check the memory layout before transferring the array directly.
-    static_assert(std::is_standard_layout_v<Particle> && std::is_trivially_copyable_v<Particle>);
-    static_assert(offsetof(Particle, position) == 0 &&
-        offsetof(Particle, momentum) == 3 * sizeof(double) &&
-        offsetof(Particle, mass) == 6 * sizeof(double) && sizeof(Particle) == 7 * sizeof(double));
 
     void checkStep(Parameters const &config, Snapshot state) {
         auto const [a, adot] = state.expansion;
@@ -48,11 +41,9 @@ namespace {
             H5::H5File file(pending.path, writing ? H5F_ACC_EXCL : H5F_ACC_RDONLY);
             pending.owned = writing;
             auto const attribute = [&]<typename T>(char const *name, T value) {
-                static_assert(std::is_same_v<T, double> || std::is_same_v<T, int> ||
-                    std::is_same_v<T, hsize_t>);
+                static_assert(std::is_same_v<T, double> || std::is_same_v<T, int>);
                 auto const &type = std::is_same_v<T, double> ? H5::PredType::NATIVE_DOUBLE :
-                    std::is_same_v<T, int>                   ? H5::PredType::NATIVE_INT :
-                                                               H5::PredType::NATIVE_HSIZE;
+                                                               H5::PredType::NATIVE_INT;
                 if constexpr (writing) {
                     file.createAttribute(name, type, H5::DataSpace(H5S_SCALAR)).write(type, &value);
                 } else {
@@ -97,30 +88,7 @@ namespace {
                 }
             }
             checkStep(config, state);
-            hsize_t const count = attribute("particle_count", hsize_t(particles.size()));
-            if (count == 0 || count > std::vector<Particle>().max_size()) {
-                throw std::runtime_error("Invalid particle count in " + path);
-            }
-            hsize_t const shape[] = {count, 7};
-            H5::DataSpace const space(2, shape);
-            auto const &type = H5::PredType::NATIVE_DOUBLE;
-            if constexpr (writing) {
-                validate(particles, config.length);
-                auto data = file.createDataSet("particles", type, space);
-                data.write(particles.data(), type);
-                data.close();
-            } else {
-                auto data = file.openDataSet("particles");
-                if (H5Sextent_equal(data.getSpace().getId(), space.getId()) <= 0 ||
-                    data.getDataType() != type ||
-                    data.getStorageSize() != count * sizeof(Particle)) {
-                    throw std::runtime_error("Incompatible particle data in " + path);
-                }
-                particles.resize(count);
-                data.read(particles.data(), type);
-                data.close();
-                validate(particles, config.length);
-            }
+            detail::transferParticles<writing>(file, path, config.length, particles);
             file.close();
         } catch (H5::Exception const &error) {
             throw std::runtime_error("Dark matter checkpoint " + path + " " + error.getDetailMsg());

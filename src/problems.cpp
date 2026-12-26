@@ -197,11 +197,15 @@ void run(Options const& options) {
             "Nonzero grid.omega requires a 3D AMR problem on the unit cube (sod_3d or sedov_3d)");
     }
     if (name == "dark_matter") {
+        if (options.gravity.darkMatter) {
+            throw std::invalid_argument("gravity.darkMatter requires an AMR gas problem");
+        }
         runDarkMatter(options);
         return;
     }
+    bool const selfGravity = options.gravity.selfGravity || options.gravity.darkMatter;
     if (options.grid.scale.enabled() &&
-        (!volume || options.grid.boxLength != 1 || options.gravity.selfGravity ||
+        (!volume || options.grid.boxLength != 1 || selfGravity ||
             options.run.mode == "srhd" || options.hydro.eos != "ideal")) {
         throw std::invalid_argument(
             "grid.scale requires ideal-gas Euler AMR on the unit cube without self-gravity");
@@ -213,7 +217,7 @@ void run(Options const& options) {
     bool const ader = options.hydro.integrator == "ader";
     bool const gravityProblem = name == "jeans_stable" || name == "jeans_unstable" ||
         name == "gravitating_slab";
-    bool const gravity = (adaptive && gravityProblem) || options.gravity.selfGravity;
+    bool const gravity = (adaptive && gravityProblem) || selfGravity;
     bool const radiation = name == "radiation_front" || name.starts_with("streaming_front") ||
         name.starts_with("streaming_wave") || name.starts_with("gaussian_diffusion");
     bool const planar = name == "sod" || name == "sedov" || name == "blast" ||

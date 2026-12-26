@@ -10,6 +10,7 @@
 #include <valarray>
 #include <vector>
 
+#include <H5Cpp.h>
 #include <gtest/gtest.h>
 #include <unistd.h>
 
@@ -459,11 +460,36 @@ TEST(AmrGravity, JointGasParticleMomentsIncludePhysicalVolumeAndSeamFlux) {
     expected.check(both());
 }
 
-TEST(AmrGravity, RejectsParticlesInDistributedGravityBeforeExchange) {
-    amr::Hydro3D mesh(4, 1);
-    amr::distributed::Result traffic{};
-    std::array bodies{dark_matter::Particle{{0.5, 0.5, 0.5}, {}, 1.}};
-    EXPECT_THROW(amr::PeriodicGravity(mesh, 1., 1., &traffic, bodies), std::invalid_argument);
+TEST(AmrGravity, ParticleLimitedBatchesPreserveTheCoupledSolution) {
+    for (auto mode : {TimeStepping::synchronized, TimeStepping::subcycle}) {
+        amr::Hydro3D reference(4, 1);
+        split(reference);
+        reference.initialize([](auto x) { return stationary(x[0] < 0.5 ? 2. : 1.); });
+        amr::Hydro3D worker(4, 1, reference.layout(), {0, 0});
+        for (size_t p = 0; p < worker.size(); ++p) {
+            worker.state(p) = reference.state(p);
+        }
+        std::array bodies{dark_matter::Particle{{0.99, 0.5, 0.5}, {100., 0., 0.}, 1.e-5}};
+        auto remote = bodies;
+        amr::PeriodicGravity gravity(reference, 1., 1., bodies);
+        double time = 0.;
+        for (int batch = 0; batch < 2; ++batch) {
+            auto const result = amr::distributed::evolveGravity(
+                worker, time, 0.1, 2, mode, 1., 1., true, remote);
+            ASSERT_EQ(result.cycles, 2);
+            EXPECT_EQ(result.initialPotential, gravity.potentialEnergy());
+            for (int step = 0; step < 2; ++step) {
+                double const dt = gravity.advance(time, 0.1, mode);
+                EXPECT_NEAR(dt, 0.0005, 1.e-7);
+                time += dt;
+            }
+            EXPECT_EQ(result.time, time);
+            EXPECT_EQ(result.finalPotential, gravity.potentialEnergy());
+            EXPECT_EQ(remote, bodies);
+            EXPECT_EQ(worker.totals(), reference.totals());
+        }
+        EXPECT_LT(remote[0].position[0], 0.25);
+    }
 }
 
 TEST(AmrGravity, FastDarkMatterLimitsTheAcceptedGasStep) {
@@ -511,6 +537,54 @@ TEST(AmrGravity, CheckpointRestoresFieldAndRejectsDifferentGravity) {
     }
     amr::writeCheckpoint(mesh, path.string(), 2, 2.e-4);
     EXPECT_THROW(amr::readCheckpoint(restored, path.string(), 1., config), std::runtime_error);
+    std::filesystem::remove(path);
+}
+
+TEST(AmrGravity, MixedCheckpointRestoresBothStatesAndRejectsCorruptOrMissingParticles) {
+    auto const path = (std::filesystem::path(testing::TempDir()) /
+        ("astrotiger_amr_dm_" + std::to_string(getpid()) + ".chk.h5")).string();
+    amr::Hydro3D mesh(4, 1), restored(4, 1);
+    split(mesh);
+    mesh.initialize([](auto x) { return stationary(x[0] < 0.5 ? 2. : 1.); });
+    std::vector<dark_matter::Particle> bodies{
+        {{0.73, 1.9, 0.12}, {0.1, -0.2, 0.}, 0.25}, {{1.8, 0.3, 1.5}, {0., 0., 0.3}, 0.125}};
+    std::vector<dark_matter::Particle> incoming{bodies.back()};
+    amr::GravityCheckpoint const gas{3., 0.25}, mixed{3., 0.25, &bodies}, load{3., 0.25, &incoming};
+    amr::PeriodicGravity first(mesh, mixed.length, mixed.constant, bodies);
+    constexpr auto mode = TimeStepping::subcycle;
+    double const time = first.advance(0., 1.e-4, mode);
+    amr::writeCheckpoint(mesh, path, 1, time, gas);
+    EXPECT_THROW(amr::readCheckpoint(restored, path, 1., load), std::runtime_error);
+    amr::writeCheckpoint(mesh, path, 1, time, mixed);
+    EXPECT_THROW(amr::readCheckpoint(restored, path, 1., gas), std::runtime_error);
+    auto const step = amr::readCheckpoint(restored, path, 1., load);
+    ASSERT_EQ(step.cycle, 1);
+    ASSERT_EQ(step.time, time);
+    ASSERT_EQ(incoming, bodies);
+    ASSERT_EQ(restored.size(), mesh.size());
+    {
+        amr::PeriodicGravity resumed(restored, load.length, load.constant, incoming);
+        EXPECT_EQ(first.advance(time, 2.e-4, mode), resumed.advance(time, 2.e-4, mode));
+        EXPECT_EQ(incoming, bodies);
+        EXPECT_EQ(restored.totals(), mesh.totals());
+    }
+
+    // An invalid mass must not rewind the gas or replace the caller's particles.
+    {
+        H5::H5File file(path, H5F_ACC_RDWR);
+        auto bad = bodies;
+        bad.back().mass = -1.;
+        file.openDataSet("particles").write(bad.data(), H5::PredType::NATIVE_DOUBLE);
+    }
+    EXPECT_THROW(amr::readCheckpoint(restored, path, 1., load), std::invalid_argument);
+    EXPECT_EQ(incoming, bodies);
+    EXPECT_EQ(restored.totals(), mesh.totals());
+    {
+        H5::H5File file(path, H5F_ACC_RDWR);
+        int const downgraded = 6;
+        file.openAttribute("astrotiger_amr_version").write(H5::PredType::NATIVE_INT, &downgraded);
+    }
+    EXPECT_THROW(amr::readCheckpoint(restored, path, 1., gas), std::runtime_error);
     std::filesystem::remove(path);
 }
 

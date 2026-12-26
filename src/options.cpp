@@ -121,6 +121,8 @@ bool processOptions(int argc, char* argv[]) {
         ("radiation.redistribution", po::value(&opts.radiation.redistribution),
             "intergroup scattering, doppler (default) or none")
         ("gravity.selfGravity", withDefault(opts.gravity.selfGravity), "couple periodic gravity to 3D AMR hydro")
+        ("gravity.darkMatter", withDefault(opts.gravity.darkMatter),
+            "include collisionless particles and self-gravity in 3D AMR hydro")
         ("gravity.multipoleDegree", withDefault(opts.gravity.multipoleDegree),
             "maximum gravity harmonic degree (0-16)");
 
