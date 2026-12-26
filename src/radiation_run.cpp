@@ -206,27 +206,40 @@ namespace {
         // One radiation subcycle with local gas exchange. No hydro fluxes.
         constexpr int n = kExchange.width;
         constexpr double spacing = 1.0 / n;
-        constexpr double rho = 1, gamma = 5.0 / 3, heat = 0.01, velocity = 0.01;
-        constexpr double background = 1e-4;
+        constexpr double gamma = 5.0 / 3, velocity = 0.01;
         static constexpr Opacities opacity{10, 40, 30};
         double const ratio = getOptions().radiation.clightRsla;
         auto const c = getCodeConstants();
-        double const mu =
-            std::sqrt(std::sqrt(background / c.aR)) * c.kB * rho / ((gamma - 1) * c.amu * heat);
+        // Keep the dimensionless slab and its gas/radiation energy ratio
+        // unchanged when choosing a physical temperature. Never change global units.
+        auto const& options = getOptions().radiation;
+        double const reference = options.gasTemperature > 0 ? options.gasTemperature :
+            (options.compton ? 1.e7 : std::sqrt(std::sqrt(1.e-4 / c.aR)));
+        double const background = options.compton || options.gasTemperature > 0 ?
+            c.aR * sqr(sqr(reference)) : 1.e-4;
+        double const rho = background / 1.e-4, heat = 0.01 * rho;
+        if (!(std::isnormal(background) && std::isnormal(rho))) {
+            throw std::invalid_argument("Initial radiation temperature outside code-unit range");
+        }
+        double const mu = reference * c.kB * rho / ((gamma - 1) * c.amu * heat);
         std::array const initialGas{rho * velocity, 0., 0., heat + 0.5 * rho * sqr(velocity)};
-        auto const energy = [](double x) {
+        auto const energy = [background](double x) {
             return background * (1 + 0.25 * std::cos(2 * std::numbers::pi * x));
         };
         constexpr int rank = momentOrder<State>;
         bool const grouped = getOptions().radiation.grouped();
-        Spectrum const spectrum(std::sqrt(std::sqrt(background / c.aR)), background);
+        Spectrum const spectrum(reference, background);
         std::string fields =
             rank == 3 ? ",Pxx,Qxxx,gas_energy,gas_momentum" : ",Pxx,gas_energy,gas_momentum";
         if (grouped) {
             std::printf("radiation_groups=%zu\n", spectrum.bands.size());
             if (spectrum.bands.size() > 1) {
                 std::printf("radiation.redistribution=%s\n",
-                    getOptions().radiation.redistribution.c_str());
+                    options.redistribution.c_str());
+                if (options.compton || options.gasTemperature > 0) {
+                    std::printf("radiation.compton=%s radiation.gasTemperature=%.15g\n",
+                        options.compton ? "true" : "false", reference);
+                }
             }
             for (std::size_t g = 0; g < spectrum.bands.size(); ++g) {
                 std::string const suffix = "_g" + std::to_string(g);
@@ -286,9 +299,9 @@ namespace {
                     }
                 });
             }
-            auto const mode = getOptions().radiation.redistribution == "none" ?
+            auto const mode = options.redistribution == "none" ?
                 radiation::Redistribution::none : radiation::Redistribution::doppler;
-            MultigroupDG<order, 1, rank> exchange(n, initialGas, spectrum.bands, mode);
+            MultigroupDG<order, 1, rank> exchange(n, initialGas, spectrum.bands, mode, options.compton);
             constexpr double cfl = rank == 1 && order == 1 ? 0.8 : 0.6;
             steps = advance(run.finalTime, cfl * spacing / (2 * order - 1),
                 [&](double dt) { exchange.advance(grids, dt, rho, mu, gamma, ratio, spacing); });

@@ -4,6 +4,7 @@
 #include <limits>
 #include <stdexcept>
 #include <tuple>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -11,6 +12,7 @@
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
 #include "multigroup.hpp"
+#include "planck.hpp"
 #include "radiation.hpp"
 
 namespace {
@@ -268,6 +270,192 @@ TYPED_TEST(Multigroup, StiffTransferThroughNarrowBand) {
         EXPECT_NEAR(energy, 0, 2e-17);
         EXPECT_NEAR(momentum, 0, 2e-17);
     }
+}
+
+TEST(FrequencyGroup, StiffDopplerTransferPreservesColdGas) {
+    auto const c = getCodeConstants();
+    double const t = (gammaGas - 1) * c.amu / c.kB * 1e-6;
+    std::array<FrequencyGroup, 2> const bands{{{3 * t, 0, 200}, {infinity, 0, 0}}};
+    MultigroupExchange<2> solver(bands);
+    std::array<MultigroupExchange<2>::Moments, 2> u{};
+    u[0][0] = .001;
+    u[0][4] = u[0][7] = u[0][0] / 3;
+    Gas gas{.01, 0, 0, .000051};
+    solver.solve(u, gas, 1, 1, gammaGas, 1, 1, true);
+    EXPECT_GT(u[1][0], 0);
+    EXPECT_GT(gas[3], .5 * (sqr(gas[0]) + sqr(gas[1]) + sqr(gas[2])));
+    EXPECT_NEAR(gas[3] + u[0][0] + u[1][0], .001051, 1e-17);
+    EXPECT_NEAR(gas[0] + u[0][1] + u[1][1], .01, 1e-17);
+}
+
+// Keep kT well below the electron rest energy. Scale the material density
+// with the Planck energy to retain a finite radiation-to-gas energy ratio.
+struct ThermalSpectrum {
+    static constexpr double t = 1e7, ratio = 2;
+    static constexpr std::array x{.5, 3., 7.};    // Representative h nu / (kB T)
+    static constexpr std::array<FrequencyGroup, 3> bands{
+        {{t, 0, 2}, {5 * t, 0, 2}, {infinity, 0, 2}}};
+    Constants const c = getCodeConstants();
+    double const bb = c.aR * t * t * t * t;
+    double const density = bb / 1e-4;
+    double const mu = t * c.kB / ((gammaGas - 1) * c.amu * heat);
+    Gas const rest{0, 0, 0, heat * density};
+};
+
+TEST(FrequencyGroup, ComptonRequiresMultipleBandsAndOneThomsonOpacity) {
+    using enum radiation::Redistribution;
+    std::array<FrequencyGroup, 1> const gray{{{infinity, 0, 1}}};
+    EXPECT_THROW((void) MultigroupExchange<1>(gray, none, true), std::invalid_argument);
+    for (double sigma : {0., 1.}) {
+        std::array<FrequencyGroup, 2> const bands{{{1, 0, sigma}, {infinity, 0, 0}}};
+        EXPECT_THROW((void) MultigroupExchange<2>(bands, doppler, true), std::invalid_argument);
+    }
+    ThermalSpectrum const p;
+    MultigroupExchange<3> solver(p.bands, none, true);
+    std::array<MultigroupExchange<3>::Moments, 3> u{};
+    auto gas = p.rest;
+    EXPECT_THROW(solver.solve(u, gas, p.density, p.mu * 1000, gammaGas, 1, p.ratio, true),
+        std::domain_error);
+    EXPECT_EQ(gas, p.rest);
+}
+
+TYPED_TEST(Multigroup, ComptonApproachesBlackbodyEnergyTransferRate) {
+    // Integration of the continuum Kompaneets equation for Planck radiation
+    // at Tr gives dE/dt = 4 (c/R) sigma E kB (T-Tr) / (me c^2).
+    ThermalSpectrum const p;
+    double const rest = 9.1093837139e-28 * getUnits().g2code() * sqr(p.c.c) / p.c.kB;
+    constexpr double sigma = 2;
+    for (double r : {.5, 1.5}) {
+        SCOPED_TRACE(r);
+        double const energy = p.bb * sqr(sqr(r));
+        double const expected = 4 * p.c.c / p.ratio * sigma * energy * p.t * (1 - r) / rest;
+        auto const error = [&](int n) {
+            std::vector<FrequencyGroup> bands(n + 1);
+            std::vector<typename TypeParam::Moments> u(n + 1);
+            double lo = 0;
+            for (int g = 0; g <= n; ++g) {
+                double const hi = g == n ? infinity : 36. * (g + 1) / n;
+                bands[g] = {hi * p.t, 0, sigma};
+                u[g] = this->isotropic(energy * radiation::planckBand(lo / r, hi / r).fraction);
+                lo = hi;
+            }
+            TypeParam solver(bands, radiation::Redistribution::none, true);
+            solver.stageRate(u, p.rest, p.density, p.mu, gammaGas, 0, p.ratio, true);
+            double measured = 0;
+            for (auto const& du : u) {
+                measured += du[0];
+            }
+            return std::abs(measured / expected - 1);
+        };
+        double const coarse = error(96), fine = error(384);
+        EXPECT_LT(fine, .005);
+        EXPECT_LT(fine, coarse / 6);
+    }
+}
+
+TYPED_TEST(Multigroup, ComptonPreservesBoseEquilibriumAndIncludesStimulatedScattering) {
+    ThermalSpectrum const p;
+    TypeParam solver(p.bands, radiation::Redistribution::none, true);
+    auto const spectrum = [&](double lambda, double scale) {
+        std::array<typename TypeParam::Moments, 3> u{};
+        double lo = 0;
+        for (int g = 0; g < 3; ++g) {
+            double const hi = p.bands[g].upper / p.t;
+            double const b = p.bb * radiation::planckBand(lo, hi).fraction;
+            double const r =
+                lambda == 1 ? 1 : std::expm1(p.x[g]) / (lambda * std::exp(p.x[g]) - 1);
+            u[g] = this->isotropic(scale * b * r);
+            lo = hi;
+        }
+        return u;
+    };
+    for (double lambda : {1., 2.}) {
+        auto const initial = spectrum(lambda, 1);
+        auto u = initial, rate = initial;
+        auto gas = p.rest;
+        solver.stageRate(rate, gas, p.density, p.mu, gammaGas, 0, p.ratio, true);
+        solver.solve(u, gas, p.density, p.mu, gammaGas, 2000, p.ratio, true);
+        for (int g = 0; g < 3; ++g) {
+            EXPECT_NEAR(rate[g][0], 0, 1e-15 * p.bb);
+            EXPECT_NEAR(u[g][0], initial[g][0], 2e-13 * p.bb);
+        }
+        EXPECT_NEAR(gas[3], p.rest[3], 2e-13 * p.bb);
+    }
+    // At a times the Planck spectrum, the net rate scales as a(a-1).
+    auto bright = spectrum(1, 2), dim = spectrum(1, .5);
+    solver.stageRate(bright, p.rest, p.density, p.mu, gammaGas, 0, p.ratio, true);
+    solver.stageRate(dim, p.rest, p.density, p.mu, gammaGas, 0, p.ratio, true);
+    EXPECT_GT(bright[0][0], 0);
+    for (int g = 0; g < 3; ++g) {
+        EXPECT_NEAR(bright[g][0], -8 * dim[g][0], 1e-15 * p.bb);
+    }
+}
+
+TYPED_TEST(Multigroup, ComptonConservesPhotonsAndExchangesHeatInBothDirections) {
+    ThermalSpectrum const p;
+    TypeParam solver(p.bands, radiation::Redistribution::none, true);
+    for (int source : {0, 2}) {
+        SCOPED_TRACE(source);
+        std::array<typename TypeParam::Moments, 3> initial{};
+        initial[source] = this->isotropic(.025 * p.bb);
+        for (double dt : {.5, 2000.}) {
+            SCOPED_TRACE(dt);
+            auto gas = p.rest;
+            auto u = initial, stage = initial;
+            solver.solve(u, gas, p.density, p.mu, gammaGas, dt, p.ratio, true);
+            solver.stageRate(stage, p.rest, p.density, p.mu, gammaGas, dt, p.ratio, true);
+            auto direct = u;
+            solver.stageRate(direct, gas, p.density, p.mu, gammaGas, 0, p.ratio, true);
+            double photons = 0, energy = gas[3] - p.rest[3];
+            for (int g = 0; g < 3; ++g) {
+                EXPECT_GT(u[g][0], 0);
+                double const change = u[g][0] - initial[g][0];
+                photons += change / p.x[g];
+                energy += p.ratio * change;
+                auto const iso = this->isotropic(u[g][0]);
+                for (std::size_t f = 0; f < iso.size(); ++f) {
+                    double const delta = u[g][f] - initial[g][f];
+                    EXPECT_NEAR(u[g][f], iso[f], 1e-14 * p.bb);
+                    EXPECT_NEAR(delta, dt * stage[g][f], 1e-14 * p.bb);
+                    EXPECT_NEAR(delta, dt * direct[g][f], 2e-12 * p.bb);
+                }
+            }
+            EXPECT_NEAR(photons, 0, 1e-14 * p.bb);
+            EXPECT_NEAR(energy, 0, 5e-14 * p.bb);
+            EXPECT_GT((source == 0 ? -1 : 1) * (gas[3] - p.rest[3]), 0);
+        }
+    }
+}
+
+TYPED_TEST(Multigroup, ComptonAndDopplerShareAnImplicitStage) {
+    ThermalSpectrum const p;
+    TypeParam solver(p.bands, radiation::Redistribution::doppler, true), coherent(p.bands);
+    constexpr double dt = 8, v = .01;
+    Gas const before{p.density * v, 0, 0, p.density * (heat + .5 * v * v)};
+    std::array initial{
+        this->isotropic(.02 * p.bb), this->isotropic(.04 * p.bb), this->isotropic(.08 * p.bb)};
+    initial[0][1] = .1 * initial[0][0];
+    if constexpr (std::tuple_size_v<typename TypeParam::Moments> == 16) {
+        initial[0][9] = .6 * initial[0][1];
+        initial[0][12] = .2 * initial[0][1];
+    }
+    auto u = initial;
+    auto gas = before;
+    solver.solve(u, gas, p.density, p.mu, gammaGas, dt, p.ratio, true);
+    auto rate = u, elastic = u;
+    solver.stageRate(rate, gas, p.density, p.mu, gammaGas, 0, p.ratio, true);
+    coherent.stageRate(elastic, gas, p.density, p.mu, gammaGas, 0, p.ratio, true);
+    EXPECT_GT(std::abs(rate[0][0] - elastic[0][0]), 1e-9 * p.bb);
+    double energy = gas[3] - before[3], momentum = gas[0] - before[0];
+    for (int g = 0; g < 3; ++g) {
+        for (std::size_t f = 0; f < u[g].size(); ++f) {
+            EXPECT_NEAR(u[g][f] - initial[g][f], dt * rate[g][f], 2e-13 * p.bb);
+        }
+        energy += p.ratio * (u[g][0] - initial[g][0]);
+        momentum += p.ratio * (u[g][1] - initial[g][1]) / p.c.c;
+    }
+    EXPECT_NEAR(energy, 0, 5e-14 * p.bb);
+    EXPECT_NEAR(momentum, 0, 5e-14 * p.bb);
 }
 
 TYPED_TEST(Multigroup, MovingStageSatisfiesAllMomentsAndConservesWeightedTotals) {

@@ -596,7 +596,8 @@ and 5 to infinity in units of `hν/(k_B T_ref)`.
 
 - `radiation.groupEdges` lists strictly increasing, positive internal edges.
   The code converts them once using the initial gas temperature
-  `T_ref = (10⁻⁴/a_R)^(1/4)`. The frequencies stay fixed as the gas evolves.
+  `T_ref`, by default `(10⁻⁴/a_R)^(1/4)` without Comptonization.
+  The frequencies stay fixed as the gas evolves.
   Each band starts with its Planck fraction of the same cosine profile.
 - `radiation.absorption` and `radiation.scattering` are nonnegative inverse
   code lengths. Supply a single value for all groups or one value per group
@@ -604,7 +605,7 @@ and 5 to infinity in units of `hν/(k_B T_ref)`.
   The extinction of group g is `χ_g = κ_g + σ_g`.
 - With group edges, `radiation.redistribution=doppler` (default) transfers
   scattered radiation between bands. Use `radiation.redistribution=none`
-  to recover independent scattering within each band. Explicitly setting
+  to suppress bulk frequency shifts. Explicitly setting
   this option requires `radiation.groupEdges`.
 - Any group option selects the grouped solver. To run its one-band limit,
   supply just `--radiation.absorption=10`. Omitting all three options keeps
@@ -630,10 +631,10 @@ four entries `(E, Hx, Hy, Hz)`. In a closed system the conserved totals are
 `Eg + R Σ E_g` and `ρv + (R/c) Σ H_g`. The implicit solve eliminates gas
 momentum by conservation. Each angular iteration fixes the directional
 and spectral shapes and solves a tridiagonal system for all group energies.
-A transposed solve against the vector of ones gives the total energy
+Without Comptonization, a transposed solve against the vector of ones gives the total energy
 response to the thermal sources. This keeps the bracketed Newton iteration
 for the shared temperature and the final solve linear in the number of
-groups. In the special case of isotropic radiation and gas at rest,
+groups. With Comptonization off, isotropic radiation and gas at rest give
 
 ```text
 x = hν/(k_B T)
@@ -686,15 +687,77 @@ This approximation resolves one neighboring band per scattering. Use
 `2 |β| ≪ Δ ln ν` for resolved finite bands. When a shift spans a narrow
 band, the solver caps outgoing transfers by the available angular scattering
 gain. This preserves stability but cannot resolve a jump across several
-edges in a single interaction. This model excludes thermal Comptonization,
-recoil and stimulated scattering. See [Jiang, section 3.3](https://arxiv.org/abs/2209.06240)
-for the separate Kompaneets treatment.
+edges in a single interaction.
+
+##### Thermal Comptonization
+
+Enable thermal scattering in any of the three grouped exchange problems.
+For example, this five-band run includes Doppler redistribution and no
+absorption.
+
+```sh
+./build/astrotiger --run.problem=radiation_m3 --grid.order=3 \
+  --radiation.groupEdges=1,2,4,8 --radiation.compton=true \
+  --radiation.gasTemperature=1e7 --radiation.absorption=0 --radiation.scattering=100
+```
+
+- `radiation.compton` defaults to false. Enabling it requires at least two
+  bands and a common positive Thomson scattering coefficient per code length.
+  The angular operator counts this scattering once. Absorption may vary by band.
+  Set `radiation.redistribution=none` to turn off only the bulk Doppler term.
+- `radiation.gasTemperature` sets the initial material and electron
+  temperature in kelvin. The default with Comptonization is 10⁷ K.
+  Supplying a temperature or enabling Comptonization sets the slab background
+  to `a_R T_ref⁴` and scales density, momentum and heat by the same factor
+  relative to the original slab. For an elastic control use the same
+  explicit temperature and `radiation.compton=false`.
+
+The [frequency operator](src/kompaneets.hpp) uses the isotropic Kompaneets
+equation with thermal diffusion, recoil and stimulated scattering, following
+[Jiang (2022), §§2.4 and 3.3](https://arxiv.org/abs/2209.06240).
+Here each band has a fixed representative photon energy `k_B s_g` at its
+midpoint. For the last midpoint only, extend the previous width into the
+open tail. The Planck integral still extends to infinity. With
+`T_* = m_e c²/k_B` and `s_f = hν_f/k_B` at the face between L and R, the
+exponentially fitted photon flux toward higher frequency in units of
+`k_B` per unit path is
+
+```text
+n_g = (E_g / B_g(T)) / expm1(s_g / T)
+A   = 1 / expm1((s_R − s_L) / T)
+J_f = (15 a_R / π⁴) σ s_f⁴ / T_* [A n_L − (1 + A + n_L) n_R]
+dE_g/dt = (c/R) s_g (J_low − J_high)   (thermal term at rest)
+```
+
+Both outer fluxes vanish. This term conserves the discrete photon number
+`Σ E_g/(k_B s_g)`. Gas receives the opposite RSLA-weighted energy change.
+At rest the thermal flux vanishes for every discrete Bose–Einstein
+distribution `n_g = 1/(λ exp(s_g/T) − 1)`, including the band-integrated
+Planck spectrum at λ = 1. Photon conservation here applies to the thermal
+term alone. Absorption and the separate lab-frame Doppler discretization
+can change that sum.
+
+The same implicit stage solves for thermal and Doppler transfer, absorption
+and material motion. A bracketed secant iteration recomputes the tridiagonal
+solve at each trial temperature. The angular iteration updates the stimulated
+factor. Storage and work per iteration are linear in the band count. The
+thermal source uses the moving isotropic emission moments in M1, M2 and M3.
+It approximates the spectrum by the lab-frame group energies and omits
+mixed velocity and temperature corrections to the frequency kernel.
+
+Use `T, s_g ≪ T_*` (about 5.93 × 10⁹ K). The solver rejects temperatures
+and representative energies at or above this scale. This approximation
+does not resolve relativistic scattering, anisotropic thermal redistribution
+or a condensate at zero frequency. Refine the spectrum around occupied
+bands and put the last edge beyond the significant tail. Very wide groups
+can underestimate recoil even when photon conservation is exact.
 
 Run `python3 benchmark/multigroup.py ./build/astrotiger` for the
 [profile checks](benchmark/multigroup.py). These compare single-band and
 gray solutions, evaluate the M1 backward Euler residual, and check CSV
 sums, conservation, independent-band transport and the sign of the
-Doppler shift against a scattering-only control.
+Doppler shift against a scattering-only control. They also compare thermal
+and elastic spectra at fixed initial temperature for all three closures.
 
 #### Streaming and Marshak waves
 

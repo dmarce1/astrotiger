@@ -106,6 +106,10 @@ bool processOptions(int argc, char* argv[]) {
             "absorption per code length, scalar or comma-separated by group (default 10)")
         ("radiation.scattering", po::value(&opts.radiation.scattering),
             "scattering per code length, scalar or comma-separated by group (default 30)")
+        ("radiation.compton", withDefault(opts.radiation.compton),
+            "thermal Comptonization with a uniform Thomson scattering opacity")
+        ("radiation.gasTemperature", po::value(&opts.radiation.gasTemperature),
+            "initial multigroup slab temperature in K (default 1e7 with thermal Comptonization)")
         ("radiation.redistribution", po::value(&opts.radiation.redistribution),
             "intergroup scattering, doppler (default) or none")
         ("gravity.multipoleDegree", withDefault(opts.gravity.multipoleDegree),
@@ -160,6 +164,14 @@ bool processOptions(int argc, char* argv[]) {
     }
     if (values.count("radiation.redistribution") && opts.radiation.groupEdges.empty()) {
         throw std::invalid_argument("--radiation.redistribution requires --radiation.groupEdges");
+    }
+    if (values.count("radiation.gasTemperature") &&
+        !(opts.radiation.gasTemperature > 0 && std::isfinite(opts.radiation.gasTemperature))) {
+        throw std::invalid_argument("Expected positive finite --radiation.gasTemperature");
+    }
+    if ((opts.radiation.compton || values.count("radiation.gasTemperature")) &&
+        opts.radiation.groupEdges.empty()) {
+        throw std::invalid_argument("Thermal radiation options require --radiation.groupEdges");
     }
     if (opts.radiation.grouped()) {
         auto name = opts.run.problem;

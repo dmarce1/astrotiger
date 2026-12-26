@@ -583,6 +583,9 @@ if(BUILD_TESTING)
     problem_test(Exchange_${method}_rsla --run.problem=radiation_${method} --radiation.clightRsla=4)
   endforeach()
   foreach(method m1 m2 m3)
+    problem_test(Compton_${method} --run.problem=radiation_${method}
+      --radiation.groupEdges=1,2,4,8 --radiation.compton=true --radiation.absorption=0
+      --radiation.scattering=100 --radiation.clightRsla=2 --grid.order=3 --run.finalTime=0.003)
     problem_test(Multigroup_${method} --run.problem=radiation_${method}
       --radiation.groupEdges=2,5 --radiation.absorption=1,10,40 --radiation.scattering=30,3,0
       --radiation.clightRsla=3 --run.finalTime=0.012)
@@ -592,6 +595,13 @@ if(BUILD_TESTING)
         --radiation.scattering=0,32 --run.finalTime=0.004)
     endforeach()
   endforeach()
+  problem_test(ComptonMissingEdges --run.problem=radiation_m1 --radiation.compton=true)
+  problem_test(ComptonNonuniform --run.problem=radiation_m2 --radiation.compton=true
+    --radiation.groupEdges=2 --radiation.scattering=2,3)
+  problem_test(ComptonTemperature --run.problem=radiation_m3 --radiation.compton=true
+    --radiation.groupEdges=2 --radiation.gasTemperature=-1)
+  set_tests_properties(Problems.ComptonMissingEdges Problems.ComptonNonuniform
+    Problems.ComptonTemperature PROPERTIES WILL_FAIL TRUE)
   problem_test(MultigroupNoTransfer --run.problem=radiation_m3 --radiation.groupEdges=1,4
     --radiation.redistribution=none --run.finalTime=0.004)
   problem_test(MultigroupInvalidTransfer --run.problem=radiation_m2 --radiation.groupEdges=3
