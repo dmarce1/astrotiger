@@ -638,7 +638,9 @@ struct Solver::Impl {
         std::optional<detail::Multipoles> exterior;
         double scale = 1.;
         if (!fine.periodic) {
-            double const peak = sourcePeak(density.first(size));
+            // Supplied quadrature need not have any mass at cell centers.
+            double const peak = moments ? detail::Multipoles::peak(*moments) :
+                                          sourcePeak(density.first(size));
             if (!std::isfinite(peak))
                 throw std::invalid_argument("Nonfinite gravity source");
             int exponent;
@@ -676,8 +678,8 @@ struct Solver::Impl {
                 int const order = powers[0] + powers[1] + powers[2];
                 int const boundaryShift = massShift + order * lengthExponent;
                 int shift = boundaryShift;
-                if (q != 0) {
-                    // A density derivative is independent of the mass. Pick
+                if (q != 0 || moments) {
+                    // The plane can be independent of the exterior mass. Pick
                     // common units for the source and the harmonic forcing.
                     double const peak = sourcePeak(input);
                     if (!std::isfinite(peak))

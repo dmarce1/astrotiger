@@ -509,6 +509,15 @@ if(BUILD_TESTING)
       interacting_blasts implosion double_mach keplerian_disk)
     problem_test(Literature_${case} --run.problem=${case} --grid.cellsPerAxis=32 --run.finalTime=.002)
   endforeach()
+  # At t=.002 no face of the 32-cell grid lies in the contact search interval.
+  set_tests_properties(Problems.Literature_leblanc PROPERTIES FAIL_REGULAR_EXPRESSION " contact_x=")
+  problem_test(Literature_LeBlancResolved --run.problem=leblanc --grid.cellsPerAxis=90 --run.finalTime=1)
+  set_tests_properties(Problems.Literature_LeBlancResolved PROPERTIES
+    PASS_REGULAR_EXPRESSION " contact_x=[3-9]")
+  problem_test(Literature_TinyPrism --run.problem=gravity_prism --run.mode=multipole
+    --grid.cellsPerAxis=8 --grid.boxLength=1e-90)
+  set_tests_properties(Problems.Literature_TinyPrism PROPERTIES
+    PASS_REGULAR_EXPRESSION " phi_relative_l2=.* g_relative_l2=")
   foreach(case mhd_vortex fast_magnetosonic slow_magnetosonic mhd_rotor field_loop
       mhd_blast mhd_blast_axis current_sheet)
     problem_test(Literature_${case} --run.problem=${case} --grid.cellsPerAxis=16 --run.finalTime=.005)

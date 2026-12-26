@@ -184,34 +184,58 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
         double const work = dot(b, dh);
         double const available = heat0 + 0.5 * dot(dh, dh);
         double offset, coeff, total;
-        if (k == w) {
-            // Isotropic comoving emission. Apply the same angular update
-            // to E, H and P to keep a cold, attenuating beam on the cone.
-            offset = (initial[0] + w * (g + s * state[0])) / denom;
+        // (1 - b^2) J integrates (1 - n.b)^2 I, so it is bounded by
+        // (1 + s) (E - g). When w >= k (1 + s), the extinction can cover
+        // that absorption term in the contracted update. Below this bound
+        // use the positive angular split, with scattering lagged as in
+        // multigroup exchange. Preserve the Planck > Rosseland case (k > w).
+        bool const split = k == w || (k < w && w - k < k * s);
+        bool const scatterDominated = !split && k > 0 && k < w;
+        double scattered = 0;
+        if (split) {
+            if (k < w) {
+                double const J = (state[0] - 2 * g + dot(b, pb)) / (1 - b2);
+                scattered = (w - k) * J;
+            }
+            offset = (initial[0] + w * (g + s * state[0]) + scattered) / denom;
             coeff = emission * (k / denom);
-            total = available + work + (w / denom) * (initial[0] - g + s * (initial[0] - state[0]));
+            total = available + work +
+                (w / denom) * (initial[0] - g + s * (initial[0] - state[0])) - scattered / denom;
         } else {
             // Contract Jiang's gray collision operator (2021, eq. 6):
             // dE - beta.dH = c_hat dt kappa (B - J) / lorentz.
             // Cancel the work algebraically before adding it to cold gas.
             double const base = initial[0] + work;
             double const shift = 2 * g - dot(b, pb);
-            offset = (base + k * shift) / (1 + k);
-            coeff = emission * (1 - b2) * (k / (1 + k));
-            total = available + (k / (1 + k)) * (base - shift);
+            if (scatterDominated && state[0] > 0) {
+                // Hold the angular shape fixed in J. The nonnegative
+                // factor (1 - beta^2) J/E = 1 - shift/E goes
+                // into the diagonal even for a beam opposing the gas.
+                double const a = k * (1 - shift / state[0]);
+                offset = base / (1 + a);
+                coeff = emission * (1 - b2) * (k / (1 + a));
+                total = available + (a / (1 + a)) * base;
+            } else {
+                offset = (base + k * shift) / (1 + k);
+                coeff = emission * (1 - b2) * (k / (1 + k));
+                total = available + (k / (1 + k)) * (base - shift);
+            }
         }
         double const heat = thermalRoot(total, coeff);
         Moments next;
         double const emitted = weightedFourth(coeff, heat);
         next[0] = offset + emitted;
-        double const weight = k == w ?
-            denom * emitted :
-            next[0] - initial[0] + w * (next[0] - g + s * (next[0] - state[0]));
+        // As in the multigroup angular update, limit the lagged pressure
+        // to the new energy during rapid cooling. At convergence scale = 1.
+        double const scale = scatterDominated && next[0] < state[0] ? next[0] / state[0] : 1;
+        double const weight = split ?
+            denom * emitted + scattered :
+            next[0] - initial[0] + w * (next[0] - scale * g + s * (next[0] - scale * state[0]));
         for (int d = 0; d < 3; ++d) {
-            next[1 + d] = (initial[1 + d] + weight * b[d] + w * (pb[d] + s * h[d])) / denom;
+            next[1 + d] = (initial[1 + d] + weight * b[d] + w * scale * (pb[d] + s * h[d])) / denom;
         }
         angularTerms(closure, b, b2, [&](int const f, double const r, double const higher) {
-            next[f] = (initial[f] + weight * r + w * (higher + s * state[f])) / denom;
+            next[f] = (initial[f] + weight * r + w * scale * (higher + s * state[f])) / denom;
         });
         // Even a moderate diagonal can halve a shear smaller than one
         // ulp of E. Test the initial change against each moment's own

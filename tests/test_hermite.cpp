@@ -43,6 +43,14 @@ void checkRows() {
             }
 }
 
+TEST(Gravity, HermiteWideCellsRetainRepresentableDerivativeWeights) {
+    // The left third-derivative basis is t^3 (1-t)^4 / 6. Its seventh
+    // physical derivative scales as h^-4, even when h^-7 rounds to zero.
+    auto const row = gravity::Hermite<3>::weights(.5, 0x1p160, 7);
+    EXPECT_EQ(row[3], std::ldexp(840., -640));
+    EXPECT_EQ(row[7], row[3]);
+}
+
 TEST(Gravity, HermitePhysicalBasis) {
     checkRows<1>();
     checkRows<2>();

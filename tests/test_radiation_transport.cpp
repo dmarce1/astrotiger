@@ -39,6 +39,44 @@ TEST(MixedFrame, SinglePrecisionBlackbodyBalancesAtExtremeSpecificEnergies) {
     }
 }
 
+TEST(MixedFrame, StiffMixedOpacityRelaxesAnOpposingBeam) {
+    Gas const gas0{.1, 0, 0, .006};
+    auto const check = [&](auto initial, auto solve, auto rate) {
+        for (Opacities const op : {Opacities{10, 11, 1}, Opacities{10, 20, 10},
+                 Opacities{10, 40, 30}, Opacities{10, 1010, 1000}}) {
+            SCOPED_TRACE(op.chi);
+            auto gas = gas0;
+            auto u = initial;
+            solve(u, gas, 1, 1, op, kGamma, 1, nullptr, 1, true);
+            ASSERT_GT(u[0], 0.);
+            EXPECT_LE(std::abs(u[1]), u[0]);
+            EXPECT_NEAR(gas[0] + u[1], gas0[0] + initial[1], 1e-16);
+            EXPECT_NEAR(gas[3] + u[0], gas0[3] + initial[0], 1e-17);
+            auto const direct = rate(u, gas, 1, 1, op, kGamma, 0, 1, true);
+            for (std::size_t f = 0; f < u.size(); ++f)
+                EXPECT_NEAR(u[f], initial[f] + direct[f], 2e-14) << f;
+        }
+    };
+    check(M2{.001, -.001, 0, 0, .001}, radiation::solveImplicitM2, radiation::m2StageRate);
+    check(radiation::M3{.001, -.001, 0, 0, .001, 0, 0, 0, 0, -.001},
+        radiation::solveImplicitM3, radiation::m3StageRate);
+}
+
+TEST(MixedFrame, StiffForwardBeamWithComparableAbsorptionAndScattering) {
+    // 80% beam plus isotropic background. Lagging the entire scattering
+    // source here exhausts the iteration budget before reaching equilibrium.
+    Gas gas{.2, 0, 0, .03};
+    M2 u{1e-5, 8e-6, 0, 0, 8e-6 + 2e-6 / 3, 0, 0, 2e-6 / 3};
+    auto const initial = u;
+    Opacities const op{100, 199, 99};
+    double const mu = .1 * molecularWeight();
+    radiation::solveImplicitM2(u, gas, 1, mu, op, kGamma, 1, nullptr, 1, true);
+    auto const direct = radiation::m2StageRate(u, gas, 1, mu, op, kGamma, 0, 1, true);
+    for (std::size_t f = 0; f < u.size(); ++f)
+        EXPECT_NEAR(u[f], initial[f] + direct[f], 2e-16) << f;
+    EXPECT_NEAR(gas[3] + u[0], .03 + initial[0], 1e-17);
+}
+
 TEST(MixedFrame, ThinAbsorptionSurvivesSubcycling) {
     // At rest the first-order transfer is kappa dt (E - B).
     constexpr double initial = 2 * blackbody;
