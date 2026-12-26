@@ -89,8 +89,12 @@ std::array<T, 9> radiationExchange(std::array<T, 9> const& state, double const k
     T const internal = thermal ? *thermal : state[4] - Scalar(0.5) * state[3] * speed2;
     // Scattering has no thermal emission. An unused T^4 can overflow even
     // for a representable gas temperature and turn zero absorption into NaN.
-    T const equilibrium = kappa == 0 || emission == 0 ? T(0) :
-        Scalar(emission) * sqr(sqr(max(T(0), specific(internal))));
+    T equilibrium(0);
+    if (kappa != 0 && emission != 0) {
+        // Weight first: T^4 can overflow or vanish at finite equilibrium.
+        T const heat = max(T(0), specific(internal));
+        equilibrium = Scalar(emission) * heat * heat * heat * heat;
+    }
 
     // M1 gives P = (h - E) I + F F^T / h, including at zero flux.
     T const e = scale * energy;

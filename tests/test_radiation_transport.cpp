@@ -30,6 +30,15 @@ double molecularWeight() {
     return std::pow(blackbody / c.aR, 0.25) * c.kB / ((kGamma - 1) * c.amu * heat);
 }
 
+TEST(MixedFrame, SinglePrecisionBlackbodyBalancesAtExtremeSpecificEnergies) {
+    for (int const power : {-40, 40}) {
+        float const heat = std::ldexp(1.f, power);
+        double const emission = std::ldexp(1., -3 * power);
+        std::array<float, 9> const state{0, 0, 0, 1, heat, 0, 0, 0, heat};
+        EXPECT_EQ(radiationExchange(state, 1, 1, emission), (std::array<float, 9>{}));
+    }
+}
+
 TEST(MixedFrame, ThinAbsorptionSurvivesSubcycling) {
     // At rest the first-order transfer is kappa dt (E - B).
     constexpr double initial = 2 * blackbody;
