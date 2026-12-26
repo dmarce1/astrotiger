@@ -299,11 +299,13 @@ bool processOptions(int argc, char* argv[]) {
         opts.run.mode == "wave" && values["initial.particleCount"].defaulted()) {
         opts.initial.particleCount = 32 * 32 * 32;
     }
-    if ((opts.run.problem == "brio_wu" || opts.run.problem == "brio-wu") &&
+    auto benchmark = opts.run.problem;
+    std::replace(benchmark.begin(), benchmark.end(), '-', '_');
+    if ((benchmark == "brio_wu" || benchmark == "brio_wu_3d") &&
         values["hydro.gamma"].defaulted()) {
         opts.hydro.gamma = 2;
     }
-    if ((opts.run.problem == "mhd_rotor" || opts.run.problem == "mhd-rotor") &&
+    if ((benchmark == "mhd_rotor" || benchmark == "mhd_rotor_3d") &&
         values["hydro.gamma"].defaulted()) {
         opts.hydro.gamma = 1.4;
     }

@@ -9,11 +9,13 @@
 #include <vector>
 
 #include "literature_hydro.hpp"
+#include "volume_hydro.hpp"
 
 namespace problems::literature_hydro {
 
 template <class State>
-State boundaryFlux(Domain const& d, State const& inside, int axis, int side, int line, double t) {
+State boundaryFlux(Domain const& d, State const& inside, int axis, int side, int line, double t,
+    int plane = 0) {
     auto const riemann = [&](State const& outside) {
         return side < 0 ? solveRiemannProblem(outside, inside, axis) :
                           solveRiemannProblem(inside, outside, axis);
@@ -25,7 +27,12 @@ State boundaryFlux(Domain const& d, State const& inside, int axis, int side, int
         flux[axis] = riemann(mirror)[axis];
         return flux;
     };
-    if (d.name == "interacting_blasts" || d.name == "implosion") {
+    if constexpr (State::kFields == 6) {
+        if (d.name == "noh") {
+            return nohFace<State>(d, axis, side, line, plane, t);
+        }
+    }
+    if (d.name == "interacting_blasts" || d.name == "implosion" || d.name == "rayleigh_taylor") {
         return wall();
     }
     if (d.riemann()) {
@@ -68,7 +75,8 @@ class Grid {
     };
     using Field = std::vector<State>;
     Domain const d;
-    bool const periodic;
+    static constexpr int dimensions = State::kFields - 3;
+    bool const periodic[3];
     Field stage, next;
     std::vector<Faces> faces;
     std::vector<State> primitive;
@@ -78,73 +86,110 @@ class Grid {
     // Reconstruct pressure separately to avoid differencing total energies
     // in the high-Mach advection and cold disk problems.
     static State primitives(State const& s) {
+        State q = s;
         double const irho = 1 / s.getDensity();
-        return State(typename State::BaseType{s[0] * irho, s[1] * irho,
-            s.getDensity(), s.getPressure(irho), s.getTau()});
+        for (int axis = 0; axis < dimensions; ++axis) {
+            q[axis] *= irho;
+        }
+        q.setEnergy(s.getPressure(irho));
+        return q;
     }
 
     static State conserved(State const& q) {
         State u = q;
-        u[0] *= q.getDensity();
-        u[1] *= q.getDensity();
-        u.setEnergy(q[3] * State::kInverseGammaMinusOne + 0.5 * (q[0] * u[0] + q[1] * u[1]));
+        double kinetic = 0;
+        for (int axis = 0; axis < dimensions; ++axis) {
+            u[axis] *= q.getDensity();
+            kinetic += q[axis] * u[axis];
+        }
+        u.setEnergy(q.getEnergy() * State::kInverseGammaMinusOne + 0.5 * kinetic);
         return u;
     }
 
-    static Faces reconstruct(State const& prev, State const& q, State const& next) {
+    static Faces reconstruct(State const& prev, State const& q, State const& next, double halfGdx) {
         State half{};
         for (int f = 0; f < State::fieldCount(); ++f) {
-            double const a = q[f] - prev[f], b = next[f] - q[f];
+            double a = q[f] - prev[f], b = next[f] - q[f];
+            // In vertical gravity limit the departures from hydrostatic
+            // pressure, then restore the local gradient at both faces.
+            if (f == dimensions + 1 && halfGdx != 0) {
+                a -= halfGdx * (q.getDensity() + prev.getDensity());
+                b -= halfGdx * (q.getDensity() + next.getDensity());
+            }
             if ((a > 0 && b > 0) || (a < 0 && b < 0)) {
                 half[f] = std::copysign(std::min({std::abs(a), std::abs(b), 0.25 * std::abs(a + b)}), a);
             }
+        }
+        if (halfGdx != 0) {
+            double const bound = 0.99 * q.getEnergy();
+            half.setEnergy(std::clamp(half.getEnergy() + halfGdx * q.getDensity(), -bound, bound));
         }
         return {conserved(q - half), conserved(q + half)};
     }
 
     void sweep(Field const& from, Field& to, int axis, double t, double delta,
         double weight, bool linear, Balance& budget) {
-        int const n = axis == 0 ? d.nx : d.ny;
-        size_t const stride = axis == 0 ? 1 : d.nx;
-        for (int line = 0; line < (axis == 0 ? d.ny : d.nx); ++line) {
-            size_t const base = axis == 0 ? size_t(line) * d.nx : line;
-            if (linear) {
+        int const n = axis == 0 ? d.nx : (axis == 1 ? d.ny : d.nz);
+        size_t const stride = axis == 0 ? 1 : (axis == 1 ? d.nx : size_t(d.nx) * d.ny);
+        int const lines = axis == 0 ? d.ny : d.nx;
+        int const planes = axis == 2 ? d.ny : d.nz;
+        bool const wrap = periodic[axis];
+        double const halfGdx = d.name == "rayleigh_taylor" && axis == 1 ?
+            0.5 * kRayleighTaylorGravity * d.dx : 0;
+        for (int plane = 0; plane < planes; ++plane) {
+            for (int line = 0; line < lines; ++line) {
+                size_t const base = axis == 0 ? d.index(0, line, plane) :
+                    axis == 1 ? d.index(line, 0, plane) : d.index(line, plane, 0);
+                if (linear || halfGdx != 0) {
+                    for (int k = 0; k < n; ++k) {
+                        primitive[k] = primitives(from[base + k * stride]);
+                    }
+                }
                 for (int k = 0; k < n; ++k) {
-                    primitive[k] = primitives(from[base + k * stride]);
+                    auto const& u = from[base + k * stride];
+                    if (!linear || (!wrap && (k == 0 || k == n - 1))) {
+                        faces[k] = {u, u};
+                        if (halfGdx != 0) {
+                            double const offset = std::clamp(halfGdx * u.getDensity(),
+                                -0.99 * primitive[k].getEnergy(), 0.99 * primitive[k].getEnergy());
+                            double const heat = offset * State::kInverseGammaMinusOne;
+                            faces[k].lo.setEnergy(u.getEnergy() - heat);
+                            faces[k].hi.setEnergy(u.getEnergy() + heat);
+                        }
+                    } else {
+                        faces[k] = reconstruct(primitive[k == 0 ? n - 1 : k - 1], primitive[k],
+                            primitive[k == n - 1 ? 0 : k + 1], halfGdx);
+                    }
                 }
-            }
-            for (int k = 0; k < n; ++k) {
-                auto const& u = from[base + k * stride];
-                if (!linear || (!periodic && (k == 0 || k == n - 1))) {
-                    faces[k] = {u, u};
-                } else {
-                    faces[k] = reconstruct(primitive[k == 0 ? n - 1 : k - 1], primitive[k],
-                        primitive[k == n - 1 ? 0 : k + 1]);
+                State const first = wrap ? solveRiemannProblem(faces[n - 1].hi, faces[0].lo, axis) :
+                    boundaryFlux(d, faces[0].lo, axis, -1, line, t, plane);
+                State left = first;
+                for (int k = 0; k < n; ++k) {
+                    State const right = k + 1 < n ?
+                        solveRiemannProblem(faces[k].hi, faces[k + 1].lo, axis) :
+                        (wrap ? first : boundaryFlux(d, faces[k].hi, axis, 1, line, t, plane));
+                    to[base + k * stride] += delta * (left - right);
+                    left = right;
                 }
+                budget.mass += weight * delta * d.volume() * (first.getDensity() - left.getDensity());
+                budget.energy += weight * delta * d.volume() * (first.getEnergy() - left.getEnergy());
             }
-            State const first = periodic ? solveRiemannProblem(faces[n - 1].hi, faces[0].lo, axis) :
-                boundaryFlux(d, faces[0].lo, axis, -1, line, t);
-            State left = first;
-            for (int k = 0; k < n; ++k) {
-                State const right = k + 1 < n ?
-                    solveRiemannProblem(faces[k].hi, faces[k + 1].lo, axis) :
-                    (periodic ? first : boundaryFlux(d, faces[k].hi, axis, 1, line, t));
-                to[base + k * stride] += delta * (left - right);
-                left = right;
-            }
-            budget.mass += weight * delta * d.volume() * (first.getDensity() - left.getDensity());
-            budget.energy += weight * delta * d.volume() * (first.getEnergy() - left.getEnergy());
         }
     }
 
-    double neighborhood(Field const& field, int i, int j) const {
-        int const l = i ? i - 1 : (periodic ? d.nx - 1 : 0);
-        int const r = i + 1 < d.nx ? i + 1 : (periodic ? 0 : i);
-        double e = std::max(field[d.index(l, j)].getEnergy(), field[d.index(r, j)].getEnergy());
+    double neighborhood(Field const& field, int i, int j, int k) const {
+        size_t const p = d.index(i, j, k);
+        auto const sides = [&](int axis, int u, int n, size_t stride) {
+            size_t const first = u ? p - stride : (periodic[axis] ? p + (n - 1) * stride : p);
+            size_t const last = u + 1 < n ? p + stride : (periodic[axis] ? p - (n - 1) * stride : p);
+            return std::max(field[first].getEnergy(), field[last].getEnergy());
+        };
+        double e = sides(0, i, d.nx, 1);
         if (d.ny > 1) {
-            int const b = j ? j - 1 : (periodic ? d.ny - 1 : 0);
-            int const t = j + 1 < d.ny ? j + 1 : (periodic ? 0 : j);
-            e = std::max({e, field[d.index(i, b)].getEnergy(), field[d.index(i, t)].getEnergy()});
+            e = std::max(e, sides(1, j, d.ny, d.nx));
+        }
+        if constexpr (dimensions == 3) {
+            e = std::max(e, sides(2, k, d.nz, size_t(d.nx) * d.ny));
         }
         return e;
     }
@@ -156,16 +201,23 @@ class Grid {
         if (d.ny > 1) {
             sweep(from, to, 1, t, dt / d.dx, weight, linear, budget);
         }
-        if (!gravity.empty()) {
-            for (int j = 0; j < d.ny; ++j) {
-                for (int i = 0; i < d.nx; ++i) {
-                    size_t const k = d.index(i, j);
-                    double const gx = dt * gravity[k] * d.x(i), gy = dt * gravity[k] * d.y(j);
-                    double const work = gx * from[k][0] + gy * from[k][1];
-                    to[k][0] += gx * from[k].getDensity();
-                    to[k][1] += gy * from[k].getDensity();
-                    to[k][3] += work;
-                    budget.work += weight * work * d.volume();
+        if constexpr (dimensions == 3) {
+            sweep(from, to, 2, t, dt / d.dx, weight, linear, budget);
+        }
+        if (!gravity.empty() || d.name == "rayleigh_taylor") {
+            for (int k = 0; k < d.nz; ++k) {
+                for (int j = 0; j < d.ny; ++j) {
+                    for (int i = 0; i < d.nx; ++i) {
+                        size_t const p = d.index(i, j, k);
+                        double const g = gravity.empty() ? 0 : dt * gravity[d.index(i, j)];
+                        double const gx = g * d.x(i);
+                        double const gy = gravity.empty() ? dt * kRayleighTaylorGravity : g * d.y(j);
+                        double const work = gx * from[p][0] + gy * from[p][1];
+                        to[p][0] += gx * from[p].getDensity();
+                        to[p][1] += gy * from[p].getDensity();
+                        to[p].setEnergy(to[p].getEnergy() + work);
+                        budget.work += weight * work * d.volume();
+                    }
                 }
             }
         }
@@ -177,15 +229,17 @@ class Grid {
                 return false;
             }
         }
-        for (int j = 0; j < d.ny; ++j) {
-            for (int i = 0; i < d.nx; ++i) {
-                auto& u = to[d.index(i, j)];
-                u.setTau(u.synchronizedTau(neighborhood(to, i, j)));
-                double const heat = u.energyResidual(1 / u.getDensity());
-                if (!std::isfinite(heat) || !std::isfinite(u.getTau())) {
-                    return false;
+        for (int k = 0; k < d.nz; ++k) {
+            for (int j = 0; j < d.ny; ++j) {
+                for (int i = 0; i < d.nx; ++i) {
+                    auto& u = to[d.index(i, j, k)];
+                    u.setTau(u.synchronizedTau(neighborhood(to, i, j, k)));
+                    double const heat = u.energyResidual(1 / u.getDensity());
+                    if (!std::isfinite(heat) || !std::isfinite(u.getTau())) {
+                        return false;
+                    }
+                    budget.tauUses += u.useTau(heat);
                 }
-                budget.tauUses += u.useTau(heat);
             }
         }
         budget.samples += to.size();
@@ -198,18 +252,23 @@ public:
     size_t retries = 0;
 
     explicit Grid(Domain const& domain)
-      : d(domain), periodic(d.periodic()), stage(size_t(d.nx) * d.ny), next(stage.size()),
-        faces(d.nx), primitive(d.nx), cells(stage.size()) {
-        if (d.name == "keplerian_disk") {
-            gravity.resize(cells.size());
+      : d(domain), periodic{d.periodic(0), d.periodic(1), d.periodic(2)}, next(d.count()),
+        faces(d.nx), primitive(d.nx), cells(next.size()) {
+        if ((dimensions == 3) != (d.nz > 1)) {
+            throw std::invalid_argument("Hydro state and mesh dimensions disagree");
         }
-        for (int j = 0; j < d.ny; ++j) {
-            for (int i = 0; i < d.nx; ++i) {
-                size_t const k = d.index(i, j);
-                cells[k] = profile<State>(d, i, j);
-                if (!gravity.empty()) {
-                    double const w = omega(d.x(i), d.y(j));
-                    gravity[k] = -w * w;
+        if (d.name == "keplerian_disk") {
+            gravity.resize(size_t(d.nx) * d.ny);
+        }
+        for (int k = 0; k < d.nz; ++k) {
+            for (int j = 0; j < d.ny; ++j) {
+                for (int i = 0; i < d.nx; ++i) {
+                    size_t const p = d.index(i, j, k);
+                    cells[p] = cellProfile<State>(d, i, j, k);
+                    if (!gravity.empty() && k == 0) {
+                        double const w = omega(d.x(i), d.y(j));
+                        gravity[p] = -w * w;
+                    }
                 }
             }
         }
@@ -220,8 +279,14 @@ public:
         for (auto const& s : cells) {
             double const inv = 1 / s.getDensity();
             double const sound = std::sqrt(State::kGamma * inv * s.getPressure(inv));
-            double const normal = std::abs(s[0]) * inv + sound;
-            speed = std::max(speed, d.ny == 1 ? normal : normal + std::abs(s[1]) * inv + sound);
+            double local = std::abs(s[0]) * inv + sound;
+            if (d.ny > 1) {
+                local = local + std::abs(s[1]) * inv + sound;
+            }
+            if constexpr (dimensions == 3) {
+                local += std::abs(s[2]) * inv + sound;
+            }
+            speed = std::max(speed, local);
         }
         double dt = std::min(remaining, 0.4 * d.dx / speed);
         // A rejected trial has changed neither the cell means nor the budgets.

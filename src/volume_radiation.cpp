@@ -1,0 +1,477 @@
+// Uniform Cartesian gray benchmarks using all three spatial fluxes.
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <iomanip>
+#include <numbers>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <vector>
+
+#include "euler_state.hpp"
+#include "m2_transport.hpp"
+#include "m3_transport.hpp"
+#include "options.hpp"
+#include "problems.hpp"
+#include "thermal_root.hpp"
+#include "volume_radiation.hpp"
+
+namespace problems {
+namespace volume {
+
+using Gas = EulerState<double, 3, RiemannSolver::hllc>;
+
+Gas fluid(State const& s) {
+    Gas gas;
+    gas[3] = s.rho;
+    gas[4] = s.heat;
+    for (int d = 0; d < 3; ++d) {
+        gas[d] = s.rho * s.velocity[d];
+        gas[4] += .5 * gas[d] * s.velocity[d];
+    }
+    gas[5] = Gas::entropyTracer(s.heat);
+    return gas;
+}
+
+template <class U>
+U moments(State const& s) {
+    U u;
+    std::copy_n(s.radiation.begin(), u.size(), u.begin());
+    return u;
+}
+
+// Include physical faces exactly once and use one common flux at each interior face.
+long double advanceGas(Setup const& p, Box const& box, std::vector<Gas>& gas,
+    std::vector<Gas>& next, double dt) {
+    bool const uniform = !p.radial &&
+        std::equal(gas.begin() + p.width, gas.end(), gas.begin());
+    next = gas;
+    long double net = 0;
+    for (int i = 0; i < box.size(); ++i) {
+        auto const pos = box.index(i);
+        auto const& a = gas[i];
+        for (int d = 0; d < (uniform ? 1 : 3); ++d) {
+            double const step = dt / box.h[d];
+            bool const high = pos[d] + 1 == p.width;
+            bool const wrap = p.boundary(d, 1) == Boundary::periodic;
+            if (!high || wrap) {
+                int const j = i + (high ? 1 - p.width : 1) * box.stride[d];
+                auto const f = solveRiemannProblem(a, gas[j], d);
+                add(next[i], -step, f);
+                add(next[j], step, f);
+            }
+            if (wrap || (!high && pos[d] != 0)) {
+                continue;
+            }
+            int const sign = high ? 1 : -1;
+            Gas ghost = a;
+            auto const bc = p.boundary(d, sign);
+            if (bc == Boundary::fixed) {
+                auto x = pos;
+                x[d] += sign;
+                ghost = fluid(p.initial(x[0], x[1], x[2]));
+            } else if (bc == Boundary::reflect || (bc == Boundary::vacuum && sign * a[d] < 0)) {
+                ghost[d] *= -1;
+            }
+            auto const f = high ? solveRiemannProblem(a, ghost, d) : solveRiemannProblem(ghost, a, d);
+            add(next[i], -sign * step, f);
+            net -= sign * step * f[4];
+        }
+    }
+    gas.swap(next);
+    return net;
+}
+
+template <class U>
+void exchange(U& u, Gas& g, Setup const& p, Opacities opacity, double dt, double ratio) {
+    std::array<double, 4> gas{g[0], g[1], g[2], g[4]};
+    if constexpr (std::is_same_v<U, M1>) {
+        std::array<double, 4> v{u[1], u[2], u[3], u[0]};
+        solveImplicitRadiation(v, gas, g[3], p.mu, opacity, p.gamma, dt, &g[5], ratio);
+        u = {v[3], v[0], v[1], v[2]};
+    } else if constexpr (std::is_same_v<U, M2>) {
+        radiation::solveImplicitM2(u, gas, g[3], p.mu, opacity, p.gamma, dt, &g[5], ratio, !p.radial);
+    } else {
+        radiation::solveImplicitM3(u, gas, g[3], p.mu, opacity, p.gamma, dt, &g[5], ratio, !p.radial);
+    }
+    std::copy_n(gas.begin(), 3, g.begin());
+    g[4] = gas[3];
+}
+
+template <class U>
+double stationary(U& u, Gas& g, Setup const& p, Opacities opacity, double dt, double ratio) {
+    double const z = dt * opacity.kappa / ratio;
+    double const before = u[0];
+    double energy = before;
+    if (p.material == Material::bath) {
+        energy = (before + z) / (1 + z);
+    } else if (p.material == Material::linear) {
+        double const delta = z * (before - g[4]) / (1 + (1 + ratio) * z);
+        g[4] += ratio * delta;
+        energy -= delta;
+    } else if (p.material == Material::thermal && z > 0) {
+        double const weight = ratio * z / (1 + z);
+        double const capacity = g[3] * p.cv;
+        double const t = radiation::thermalRoot(
+            (g[4] + weight * before) / capacity, weight * p.aR / capacity);
+        g[4] = t * capacity;
+        energy = (before + z * p.aR * ipow(t, 4)) / (1 + z);
+    }
+    // Preserve only the attenuated traceless moments, adding isotropic emission.
+    plane::scatter(u, dt * opacity.chi / ratio);
+    isotropic(u, energy - before);
+    u[0] = energy;
+    return p.material == Material::bath ? ratio * (energy - before) : 0;
+}
+
+template <class U>
+void finish(Run const& run, Box const& box, std::vector<U> const& u, long long steps,
+    long double initial, long double net, double ratio, Point origin, Setup const* setup = nullptr,
+    std::vector<Gas> const& gas = {}) {
+    std::ofstream out;
+    if (run.output) {
+        out.exceptions(std::ios::badbit | std::ios::failbit);
+        out.open(std::string(run.name) + ".csv");
+        out << "x,y,z,E,Hx,Hy,Hz";
+        if constexpr (!std::is_same_v<U, M1>) {
+            out << ",Pxx,Pxy,Pxz,Pyy,Pyz";
+        }
+        if constexpr (std::is_same_v<U, M3>) {
+            out << ",Qxxx,Qxxy,Qxxz,Qxyy,Qxyz,Qyyy,Qyyz";
+        }
+        if (setup) {
+            out << ",rho,vx,vy,vz,gas_energy";
+        }
+        out << '\n' << std::setprecision(17);
+    }
+    long double total = 0, energy = 0;
+    double const length = setup ? setup->lengthUnit : 1;
+    double const scale = setup ? setup->energyUnit : 1;
+    double maxHz = 0, jump = 0;
+    for (int i = 0; i < box.size(); ++i) {
+        auto const& a = u[i];
+        if (!(a[0] >= 0 && std::hypot(a[1], a[2], a[3]) <= (1 + 1.e-10) * a[0])) {
+            throw std::runtime_error("Invalid Cartesian radiation energy or flux");
+        }
+        energy += a[0];
+        total += ratio * a[0] + (setup ? gas[i][4] : 0);
+        maxHz = std::max(maxHz, std::abs(a[3]));
+        if (i >= box.stride[2]) {
+            jump = std::max(jump, std::abs(a[0] - u[i - box.stride[2]][0]));
+        }
+        if (run.output) {
+            auto const pos = box.index(i);
+            for (int d = 0; d < 3; ++d) {
+                out << (origin[d] + box.h[d] * (pos[d] + .5)) / length << ',';
+            }
+            for (std::size_t k = 0; k < a.size(); ++k) {
+                out << (k ? "," : "") << a[k] / scale;
+            }
+            if (setup) {
+                auto const& g = gas[i];
+                out << ',' << g[3] / setup->densityUnit;
+                for (int d = 0; d < 3; ++d) {
+                    out << ',' << (g[3] ? g[d] / g[3] / setup->speedUnit : 0.);
+                }
+                out << ',' << g[4] / scale;
+            }
+            out << '\n';
+        }
+    }
+    if (run.output) {
+        out.close();
+    }
+    double const residual = std::abs(total - initial - net) / std::max(initial, total);
+    if (!(residual < 1.e-8 && total > 0)) {
+        throw std::runtime_error("Cartesian radiation energy budget failed");
+    }
+    std::printf("nx=%d ny=%d nz=%d steps=%lld energy_residual=%.10g radiation_integral=%.10g "
+                "max_abs_Hz=%.9g max_z_energy_jump=%.9g c_over_chat=%.10g\n",
+        box.n[0], box.n[1], box.n[2], steps, residual,
+        double(energy / scale) * (box.h[0] / length) * (box.h[1] / length) * (box.h[2] / length),
+        maxHz / scale, jump / scale, ratio);
+}
+
+template <class U>
+void snapshot(Run const& run, Box const& box, std::vector<U> const& u, long long step, double time, double scale, bool final);
+
+template <class U>
+void materialRun(Run const& run, Setup const& p) {
+    double const ratio = getOptions().radiation.clightRsla;
+    int const n = p.width;
+    Box const box({n, n, n}, {p.length, p.length, p.length});
+    bool const hydro = p.material == Material::hydro;
+    bool const moving = hydro || p.material == Material::exchange;
+    std::vector<U> u(box.size()), next(box.size());
+    std::vector<Gas> gas(box.size()), tmp;
+    std::vector<double> source(box.size()), chi(box.size());
+    std::array<bool, 3> periodic{};
+    for (int d = 0; d < 3; ++d) {
+        periodic[d] = p.boundary(d, 1) == Boundary::periodic;
+    }
+    long double initial = 0, net = 0;
+    for (int i = 0; i < box.size(); ++i) {
+        auto const pos = box.index(i);
+        auto const s = p.initial(pos[0], pos[1], pos[2]);
+        gas[i] = fluid(s);
+        u[i] = moments<U>(s);
+        source[i] = s.source;
+        chi[i] = p.opacity(s.rho).chi;
+        initial += gas[i][4] + ratio * u[i][0];
+    }
+    auto const boundary = [&](int, Index pos, int d, int sign, U const& a, U const& f) {
+        auto const bc = p.boundary(d, sign);
+        if (bc == Boundary::marshak) {
+            return marshakFace(a, sign, p.bath(sign));
+        }
+        U packet = a;
+        add(packet, sign, f);
+        if (bc == Boundary::fixed) {
+            pos[d] += sign;
+            U const ghost = moments<U>(p.initial(pos[0], pos[1], pos[2]));
+            add(packet, -1, ghost);
+            add(packet, sign, fluxes(ghost, !p.radial)[d]);
+        } else if (bc == Boundary::reflect || (bc == Boundary::outflow && sign * a[d + 1] < 0)) {
+            auto const reverse = mirror(packet, d);
+            add(packet, -1, reverse);
+        } else if (bc == Boundary::outflow) {
+            packet = {};
+            add(packet, 2 * sign, f);
+        }
+        // Vacuum has zero incoming half-state.
+        for (double& v : packet) {
+            v *= .5;
+        }
+        return packet;
+    };
+    long long steps = 0;
+    double const end = run.finalTime * p.timeUnit;
+    snapshot(run, box, u, 0, 0, p.energyUnit, false);
+    for (double t = 0; t < end; ++steps) {
+        double speed = 1 / ratio;
+        if (hydro) {
+            for (auto const& g : gas) {
+                double const v = std::max({std::abs(g[0]), std::abs(g[1]), std::abs(g[2])}) / g[3];
+                speed = std::max(speed, v + std::sqrt(p.gamma * g.getPressure() / g[3]));
+            }
+        }
+        double const dt = std::min(end - t, box.step() / speed);
+        if (!(dt > 0 && t + dt > t)) {
+            throw std::runtime_error("Volume radiation timestep stalled");
+        }
+        net += transport(box, u, next, chi, periodic, dt, ratio, !p.radial, boundary);
+        u.swap(next);
+        if (hydro) {
+            net += advanceGas(p, box, gas, tmp, dt);
+        }
+        // In a planar moving-medium test every transverse copy has
+        // identical material and no external source. Reuse the costly
+        // exchange only while all its inputs agree bit for bit.
+        bool const repeat = moving && !p.radial &&
+            std::equal(gas.begin() + n, gas.end(), gas.begin()) &&
+            std::equal(u.begin() + n, u.end(), u.begin());
+        double const duration = std::clamp(p.sourceEnd - t, 0., dt);
+        for (int i = 0; i < box.size(); ++i) {
+            if (repeat && i >= n) {
+                u[i] = u[i - n];
+                gas[i] = gas[i - n];
+                chi[i] = chi[i - n];
+                continue;
+            }
+            auto& g = gas[i];
+            double const power = source[i] * duration;
+            net += power;
+            isotropic(u[i], power / ratio);
+            if (p.rhoFloor > 0) {
+                if (!(g[3] > 0)) {
+                    throw std::runtime_error("Nonpositive shell gas density");
+                }
+                g[3] = std::max(g[3], p.rhoFloor);
+                double const minimum = p.heatFloor + .5 * (sqr(g[0]) + sqr(g[1]) + sqr(g[2])) / g[3];
+                if (g[4] < minimum) {
+                    net += minimum - g[4];
+                    g[4] = minimum;
+                    g[5] = Gas::entropyTracer(p.heatFloor);
+                }
+            }
+            auto const opacity = p.opacity(g[3]);
+            chi[i] = opacity.chi;
+            if (moving) {
+                exchange(u[i], g, p, opacity, dt, ratio);
+            } else {
+                net += stationary(u[i], g, p, opacity, dt, ratio);
+            }
+        }
+        t += dt;
+        snapshot(run, box, u, steps + 1, t / p.timeUnit, p.energyUnit, t >= end);
+    }
+    finish(run, box, u, steps, initial, net, ratio, {p.origin, p.origin, p.origin}, &p, gas);
+}
+
+template <class U>
+void snapshot(Run const& run, Box const& box, std::vector<U> const& u, long long step,
+    double time, double scale, bool final) {
+    if (!run.output || !run.outputEvery || (!final && step % run.outputEvery != 0)) {
+        return;
+    }
+    // For movies save only the three central sections. A final full volume
+    // is always available separately for analysis.
+    std::ofstream out;
+    out.exceptions(std::ios::badbit | std::ios::failbit);
+    out.open(std::string(run.name) + "." + std::to_string(step) + ".slices.csv");
+    out << "time,i,j,k,E\n" << std::setprecision(17);
+    for (int i = 0; i < box.size(); ++i) {
+        auto const x = box.index(i);
+        if (x[0] == box.n[0] / 2 || x[1] == box.n[1] / 2 || x[2] == box.n[2] / 2) {
+            out << time << ',' << x[0] << ',' << x[1] << ',' << x[2] << ',' << u[i][0] / scale << '\n';
+        }
+    }
+    out.close();
+}
+
+template <class U>
+void opticalRun(Run const& run, std::string_view key) {
+    int const n = run.width;
+    bool const point = key == "point_source";
+    bool const pulse = point || key == "line_source";
+    bool const crossing = key == "crossing_beams";
+    bool const single = key == "single_shadow";
+    bool const screen = !pulse && !crossing;
+    auto const& mode = getOptions().run.mode;
+    if (!mode.empty() && !(crossing && mode == "one_beam")) {
+        throw std::invalid_argument("Unsupported Cartesian light source mode");
+    }
+    double const ratio = getOptions().radiation.clightRsla;
+    int const m = (3 * n + 2) / 5;
+    Box const box = pulse ? Box({n, n, n}, {4, 4, 4}) :
+        crossing ? Box({n, 4 * n, n}, {1, 4, 1}) : Box({n, m, m}, {1, .6, .6});
+    Point const origin = pulse ? Point{-2, -2, -2} :
+        crossing ? Point{} : Point{-.5, -.3, -.3};
+    double const angle = (crossing ? 45. : single ? 0. : 14.) * std::numbers::pi / 180;
+    double const c = std::cos(angle), s = std::sin(angle);
+    U const up = plane::beam<U>(c, s), down = plane::beam<U>(crossing ? -c : c, crossing ? s : -s);
+    std::vector<U> u(box.size()), next(box.size());
+    std::vector<double> opacity(screen ? box.size() : 0);
+    long double initial = 0, net = 0;
+    if (pulse) {
+        int const lo = (n - 1) / 2, hi = n / 2;
+        double const size = box.h[0] * (hi - lo + 1);
+        for (int k = point ? lo : 0; k <= (point ? hi : n - 1); ++k) {
+            for (int j = lo; j <= hi; ++j) {
+                for (int i = lo; i <= hi; ++i) {
+                    double const density = 1 / (size * size * (point ? size : 4));
+                    isotropic(u[i + n * (j + n * k)], density);
+                    initial += ratio * density;
+                }
+            }
+        }
+    } else if (screen) {
+        for (int i = 0; i < box.size(); ++i) {
+            auto const x = box.index(i);
+            double const y = origin[1] + (x[1] + .5) * box.h[1];
+            double const z = origin[2] + (x[2] + .5) * box.h[2];
+            opacity[i] = plane::cloud(origin[0] + (x[0] + .5) * box.h[0], std::hypot(y, z));
+        }
+    }
+    auto const face = [&](int, Index pos, int d, int sign, U const& a, U const& f) {
+        U out{};
+        if (pulse) {
+            add(out, .5, a);
+            add(out, .5 * sign, f);
+        } else if (crossing && sign < 0) {
+            if constexpr (std::is_same_v<U, M1>) {
+                out = plane::outgoingY(a, -1);
+            }
+            double const x = (pos[0] + .5) / n;
+            double const z = (pos[2] + .5) / n;
+            double const window = plane::aperture(z, box.h[2], .5);
+            add(out, -s * window * plane::aperture(x, box.h[0], .25), up);
+            if (mode.empty()) {
+                add(out, -s * window * plane::aperture(x, box.h[0], .75), down);
+            }
+        } else if (screen && d == 0 && sign < 0) {
+            add(out, -c, up);
+            if (!single) {
+                add(out, -c, down);
+            }
+        } else if (screen && d == 1) {
+            if (!single) {
+                double const escape = std::clamp(.5 * (s * a[0] + sign * a[2]), 0., s * a[0]);
+                add(out, -s, sign > 0 ? down : up);
+                if constexpr (std::is_same_v<U, M1>) {
+                    if (a[0] > 0) {
+                        add(out, escape / a[0], a);
+                    }
+                } else {
+                    add(out, escape, sign > 0 ? up : down);
+                }
+            }
+        } else {
+            add(out, sign, f);
+        }
+        return out;
+    };
+    std::array<bool, 3> const periodic{crossing, false, !point};
+    long long steps = 0;
+    double const end = run.finalTime / ratio;
+    snapshot(run, box, u, 0, 0, 1, false);
+    for (double t = 0; t < end; ++steps) {
+        double const dt = std::min(end - t, box.step());
+        if (!(t + dt > t)) {
+            throw std::runtime_error("Optical timestep stalled");
+        }
+        net += transport(box, u, next, {}, periodic, dt * ratio, ratio, false, face);
+        u.swap(next);
+        for (int i = 0; i < box.size(); ++i) {
+            if (pulse) {
+                plane::scatter(u[i], dt);
+            } else {
+                if (screen) {
+                    double const before = u[i][0];
+                    for (double& value : u[i]) {
+                        value /= 1 + dt * opacity[i];
+                    }
+                    net += ratio * (u[i][0] - before);
+                }
+                net -= ratio * plane::clearUnderflow(u[i]);
+                if (!(u[i][0] >= 0)) {
+                    throw std::runtime_error("Negative 3D beam energy");
+                }
+                // A single attenuated ray stays on the cone boundary.
+                // Check and restore the same angular identity used for a
+                // ray pair, here with coincident directions and nonzero x.
+                plane::align(u[i], up, down, crossing || single ? 0 : 1);
+            }
+        }
+        t += dt;
+        snapshot(run, box, u, steps + 1, t * ratio, 1, t >= end);
+    }
+    finish(run, box, u, steps, initial, net, ratio, origin);
+}
+
+}    // namespace volume
+
+void runVolumeRadiation(Run const& run) {
+    auto const name = run.name.substr(0, run.name.size() - 6);
+    auto const solve = [&]<class U>(int rank) {
+        if (name == "crossing_beams" || name == "single_shadow" || name == "double_shadow" ||
+            name == "line_source" || name == "point_source") {
+            volume::opticalRun<U>(run, name);
+        } else {
+            volume::materialRun<U>(run, volume::Setup(name, rank, run.width, getOptions().run.mode));
+        }
+    };
+    if (run.name.ends_with("_m1")) {
+        solve.operator()<volume::M1>(1);
+    } else if (run.name.ends_with("_m2")) {
+        solve.operator()<volume::M2>(2);
+    } else {
+        solve.operator()<volume::M3>(3);
+    }
+}
+
+}    // namespace problems

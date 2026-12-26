@@ -97,6 +97,60 @@ namespace {
         {"alfven_wave_3d", 1 / std::numbers::sqrt3, kAlfven3D, runMHD,
             "3D oblique circular Alfven wave"},
         {"orszag_tang", 0.5, kOrszagTang, runMHD, "periodic Orszag-Tang MHD vortex"},
+        {"noh_3d", 0.6, {16, 2}, runVolumeHydro, "3D spherical Noh implosion"},
+        {"rayleigh_taylor_3d", 5, {16, 2}, runVolumeHydro, "3D Rayleigh-Taylor instability"},
+        {"kelvin_helmholtz_3d", 1.5, {16, 2}, runVolumeHydro, "3D Kelvin-Helmholtz shear layers"},
+        {"gresho_3d", 3, {16, 2}, runVolumeHydro, "3D tilted Gresho vortex"},
+        {"isentropic_vortex_3d", 10, {16, 2}, runVolumeHydro, "3D tilted isentropic vortex"},
+        {"acoustic_left_3d", 1, {24, 2}, runVolumeHydro, "3D left diagonal acoustic mode"},
+        {"acoustic_right_3d", 1, {24, 2}, runVolumeHydro, "3D right diagonal acoustic mode"},
+        {"acoustic_standing_3d", 1, {24, 2}, runVolumeHydro, "3D standing diagonal acoustic mode"},
+        {"advected_square_3d", 10, {8, 2}, runVolumeHydro, "3D fast advected cube"},
+        {"advected_square_slow_3d", 1, {16, 2}, runVolumeHydro, "3D slow advected cube"},
+        {"leblanc_3d", 6, {24, 2}, runVolumeHydro, "3D LeBlanc shock tube"},
+        {"double_rarefaction_3d", 0.15, {24, 2}, runVolumeHydro, "3D Einfeldt rarefactions"},
+        {"shu_osher_3d", 1.8, {24, 2}, runVolumeHydro, "3D shock-entropy interaction"},
+        {"interacting_blasts_3d", 0.038, {24, 2}, runVolumeHydro, "3D Woodward-Colella blasts"},
+        {"implosion_3d", 2.5, {16, 2}, runVolumeHydro, "3D reflecting octant implosion"},
+        {"double_mach_3d", 0.2, {12, 2}, runVolumeHydro, "3D double Mach reflection"},
+        {"keplerian_disk_3d", 6.3302505361864325, {16, 2}, runVolumeHydro, "3D cold Keplerian disk"},
+        {"brio_wu_3d", 0.08, {32, 1}, runMHD, "3D Brio-Wu shock tube"},
+        {"ryu_jones_2a_3d", 0.2, {32, 1}, runMHD, "3D seven-wave shock tube"},
+        {"mhd_rotor_3d", 0.15, {16, 1}, runMHD, "3D magnetic rotor"},
+        {"mhd_blast_3d", 0.2, {16, 1}, runMHD, "3D oblique magnetic blast"},
+        {"mhd_blast_axis_3d", 0.2, {16, 1}, runMHD, "3D axial magnetic blast"},
+        {"current_sheet_3d", 10, {16, 1}, runMHD, "3D double current sheet"},
+        {"orszag_tang_3d", 0.5, {16, 1}, runMHD, "3D Orszag-Tang vortex"},
+        {"mhd_vortex_3d", 20, {8, 3}, runMHD, "3D magnetic vortex"},
+        {"fast_magnetosonic_3d", 0.5 / std::numbers::sqrt3, {8, 3}, runMHD, "3D fast magnetosonic wave"},
+        {"slow_magnetosonic_3d", 2 / std::numbers::sqrt3, {8, 3}, runMHD, "3D slow magnetosonic wave"},
+        {"field_loop_3d", 2, {16, 3}, runMHD, "3D advected field loop"},
+#define VOLUME_TRIPLET(key, time, width, description) \
+        {key "_3d_m1", time, {width, 1}, runVolumeRadiation, "3D M1 " description}, \
+        {key "_3d_m2", time, {width, 1}, runVolumeRadiation, "3D M2 " description}, \
+        {key "_3d_m3", time, {width, 1}, runVolumeRadiation, "3D M3 " description}
+        VOLUME_TRIPLET("crossing_beams", 6, 16, "crossing beams"),
+        VOLUME_TRIPLET("single_shadow", 1.2, 16, "one beam and a cloud"),
+        VOLUME_TRIPLET("double_shadow", 1.2, 16, "two beams and a cloud"),
+        VOLUME_TRIPLET("line_source", 1, 8, "scattering line source"),
+        VOLUME_TRIPLET("point_source", 1, 8, "scattering point source"),
+        VOLUME_TRIPLET("emitting_sphere", 5, 8, "homogeneous emitter"),
+        VOLUME_TRIPLET("su_olson", 10, 16, "Su-Olson source"),
+        VOLUME_TRIPLET("advected_pulse", 4.8e-05, 8, "advected pulse (s)"),
+        VOLUME_TRIPLET("pressure_tube", 3.177e-06, 8, "radiation pressure tube (s)"),
+        VOLUME_TRIPLET("radiative_acoustic", 7.5, 8, "radiative wave"),
+        VOLUME_TRIPLET("dusty_shell", 0.125, 8, "radiation-driven shell"),
+        VOLUME_TRIPLET("ensman_heating", 160000.0, 8, "heating sphere (s)"),
+        VOLUME_TRIPLET("ensman_cooling", 980000.0, 8, "cooling sphere (s)"),
+        VOLUME_TRIPLET("equilibrium_sphere", 0.2, 8, "equilibrium sphere"),
+        VOLUME_TRIPLET("subcritical_shock", 38300, 8, "subcritical shock (s)"),
+        VOLUME_TRIPLET("supercritical_shock", 7500, 8, "supercritical shock (s)"),
+        VOLUME_TRIPLET("radiating_blast", 22000, 8, "radiating blast (s)"),
+        VOLUME_TRIPLET("marshak", 1, 12, "Marshak wave"),
+        VOLUME_TRIPLET("gaussian_pulse", 0.2, 16, "Gaussian pulse"),
+        VOLUME_TRIPLET("radiation_front", 0.15, 16, "streaming front"),
+        VOLUME_TRIPLET("radiation", 0.05, 8, "moving material exchange"),
+#undef VOLUME_TRIPLET
 #define RADIATION_TRIPLET(key, time, width, description) \
         {key "_m1", time, {width, 1}, runLiteratureRadiation, "M1 " description}, \
         {key "_m2", time, {width, 1}, runLiteratureRadiation, "M2 " description}, \
@@ -191,6 +245,14 @@ void list() {
 void run(Options const& options) {
     std::string name = options.run.problem;
     std::replace(name.begin(), name.end(), '-', '_');
+    // Accept both placements of the dimensional suffix on gray problems.
+    if (name == "blast_3d") {
+        name = "sedov_3d";
+    } else if (name == "gaussian_3d") {
+        name = "gaussian_pulse_3d";
+    } else if (name.ends_with("_m1_3d") || name.ends_with("_m2_3d") || name.ends_with("_m3_3d")) {
+        name = name.substr(0, name.size() - 6) + "_3d" + name.substr(name.size() - 6, 3);
+    }
     bool const volume = name == "sod_3d" || name == "sedov_3d";
     if (options.grid.omega.rotating() && (!volume || options.grid.boxLength != 1)) {
         throw std::invalid_argument(
@@ -207,7 +269,10 @@ void run(Options const& options) {
             "grid.scale requires ideal-gas Euler AMR on the unit cube without self-gravity");
     }
     bool const mhdTube = name == "brio_wu" || name == "ryu_jones_2a";
-    bool const patchMHD = isMHD(name) && !mhdTube && name != "alfven_wave" && name != "orszag_tang";
+    bool const fvMHD = name == "brio_wu_3d" || name == "ryu_jones_2a_3d" ||
+        name == "mhd_rotor_3d" || name == "mhd_blast_3d" || name == "mhd_blast_axis_3d" ||
+        name == "current_sheet_3d" || name == "orszag_tang_3d";
+    bool const patchMHD = isMHD(name) && !mhdTube && !fvMHD && name != "alfven_wave" && name != "orszag_tang";
     bool const adaptive = patchMHD || volume || options.amr.levels > 0 ||
         options.amr.layout == "octree";
     bool const ader = options.hydro.integrator == "ader";
@@ -240,7 +305,7 @@ void run(Options const& options) {
         if (ader && !adaptive) {
             throw std::invalid_argument("MHD ADER requires periodic patches");
         }
-        if (adaptive && mhdTube) {
+        if (adaptive && (mhdTube || fvMHD)) {
             throw std::invalid_argument("MHD AMR requires a periodic 2D or 3D problem");
         }
     } else if (adaptive && options.run.mode == "srhd") {
@@ -291,8 +356,9 @@ void run(Options const& options) {
 #endif
     for (auto const& p : catalog) {
         bool const periodic = p.solve == runPeriodicRadiation;
-        bool const literatureRad = p.solve == runLiteratureRadiation;
-        bool const literatureHydro = p.solve == runLiteratureHydro;
+        bool const volumeRad = p.solve == runVolumeRadiation;
+        bool const literatureRad = p.solve == runLiteratureRadiation || volumeRad;
+        bool const literatureHydro = p.solve == runLiteratureHydro || p.solve == runVolumeHydro;
         bool const literatureGravity = p.solve == runLiteratureGravity;
         bool const campaign = periodic || p.solve == runEnsman || literatureRad;
         std::string_view const key = p.name;
@@ -335,6 +401,9 @@ void run(Options const& options) {
         bool const grayDG = (p.solve == runRadiationM1 && options.radiation.grouped()) ||
             p.solve == runGaussianM2 || p.solve == runRadiationM2 ||
             p.solve == runGaussianM3 || p.solve == runRadiationM3;
+        if (volumeRad && (adaptive || request.width > 128)) {
+            throw std::invalid_argument("Cartesian gray benchmarks require a uniform grid up to 128");
+        }
         if (campaign && (request.order != 1 || request.width < 4 ||
                 (periodic && request.width > 128))) {
             throw std::invalid_argument(name + " requires order 1 and grid.cellsPerAxis " +
@@ -343,7 +412,7 @@ void run(Options const& options) {
         if (literatureHydro && (request.width < 4 || request.order > 2)) {
             throw std::invalid_argument(name + " requires width >= 4 and order 1 or 2");
         }
-        if (!mms && !campaign && !literatureGravity && !literatureHydro &&
+        if (!mms && !fvMHD && !campaign && !literatureGravity && !literatureHydro &&
             ((!adaptive && request.width != p.mesh.width) ||
                 (grayDG ? request.order > 4 : request.order != p.mesh.order))) {
             throw std::invalid_argument(name + " requires grid.cellsPerAxis=" +
@@ -357,9 +426,9 @@ void run(Options const& options) {
         if (!snapshots && !request.restart.empty()) {
             throw std::invalid_argument("Checkpoint restart is unavailable for " + name);
         }
-        if (!snapshots && !literatureHydro && request.outputEvery) {
+        if (!snapshots && !literatureHydro && !volumeRad && request.outputEvery) {
             throw std::invalid_argument(
-                "--output.interval is supported for hydro and MHD snapshots only");
+                "--output.interval is supported for hydro, MHD and Cartesian gray snapshots only");
         }
         std::printf("problem=%s final_time=%.12g width=%d order=%d integrator=%s\n", p.name,
             request.finalTime, request.width, request.order, options.hydro.integrator.c_str());
