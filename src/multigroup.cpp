@@ -1,0 +1,386 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <span>
+#include <stdexcept>
+#include <tuple>
+#include <type_traits>
+
+#include "constants.hpp"
+#include "moment_exchange.hpp"
+#include "multigroup.hpp"
+#include "planck.hpp"
+#include "radiation_state.hpp"
+
+namespace radiation {
+namespace {
+
+    using namespace moment_detail;
+
+    Vector flux(auto const& u) {
+        return {u[1], u[2], u[3]};
+    }
+
+    // W in the M1 pressure tensor P = (W-E) I + HH/W.
+    double enthalpy(std::array<double, 4> const& u) {
+        double const scale = RadiationState<double>::squareScale(u[0]);
+        double const e = u[0] * scale;
+        double const f2 = sqr(u[1] * scale) + sqr(u[2] * scale) + sqr(u[3] * scale);
+        if (!(e >= 0 && f2 <= (1 + 2e-12) * sqr(e))) {
+            throw std::domain_error("Invalid M1 group moments");
+        }
+        return (2 * e + std::sqrt(4 * sqr(e) - 3 * std::min(sqr(e), f2))) / 3 / scale;
+    }
+
+    // The finite-band emission term -kappa [nu B_nu] n.beta contributes
+    // to odd moments only. Isotropic second and fourth angular integrals give
+    // 1/3 and 1/15. The Q traces recover the same correction as H.
+    void correctEdges(auto& u, Vector const& b, double weight) {
+        for (int d = 0; d < 3; ++d) {
+            u[1 + d] -= weight * b[d] / 3;
+        }
+        if constexpr (std::tuple_size_v<std::remove_reference_t<decltype(u)>> == 16) {
+            std::array const trace{3 * b[0], b[1], b[2], b[0], 0., 3 * b[1], b[2]};
+            for (int i = 0; i < 7; ++i) {
+                u[9 + i] -= weight * trace[i] / 15;
+            }
+        }
+    }
+
+    // Evaluate the continuous collision operator, also used for small implicit
+    // increments that would lose precision in the difference of two states.
+    template <int rank>
+    auto rate(auto const& work, FrequencyGroup group, Vector const& b, double b2, bool slab) {
+        auto const& u = work.state;
+        auto const h = flux(u);
+        double const g = dot(b, h), k = group.absorption, w = group.extinction();
+        typename MultigroupExchange<rank>::Moments du{};
+        if constexpr (rank == 1) {
+            double const W = enthalpy(u);
+            double const t = W > 0 ? 1 - g / W : 1;
+            double const shift = (1 + b2) * t * (g - W * b2);
+            du[0] = k * (work.blackbody - u[0] + g + shift) - w * shift;
+            for (int d = 0; d < 3; ++d) {
+                du[1 + d] = w * t * (W * b[d] - h[d]) + du[0] * b[d];
+            }
+        } else {
+            auto const pb = contract(u, b);
+            double const shift = ((1 + b2) * g - b2 * u[0] - dot(b, pb)) / (1 - b2);
+            double const J = u[0] - g - shift;
+            double const A = k * work.blackbody + group.scattering * J;
+            du[0] = k * (work.blackbody - J) - w * shift;
+            for (int d = 0; d < 3; ++d) {
+                du[1 + d] = A * b[d] - w * (h[d] - pb[d]);
+            }
+            angularTerms(closeForExchange(u, slab), b, b2,
+                [&](int f, double r, double higher) { du[f] = A * r - w * (u[f] - higher); });
+        }
+        correctEdges(du, b, k * work.edge);
+        return du;
+    }
+
+    // Eliminate the implicit work term with beta dot Delta H. At fixed angular
+    // iterate E_new = offset + weight B_g(T), so no dense group Jacobian is needed.
+    // The edge contribution to beta dot Delta H is lagged until the next iterate.
+    template <int rank>
+    void coefficients(auto& work, Vector const& b, double b2, double k, double w, bool first) {
+        auto const& u = work.state;
+        auto const& old = work.initial;
+        double const g = dot(b, flux(u));
+        double const bdH = g - dot(b, flux(old));
+        // Start optically thick absorption with a positive angular split.
+        // In scattering-dominated bands switch to the contracted equation
+        // once the flux has relaxed, avoiding a slow source iteration.
+        if (k == w || (k > 1 && (first || k >= w / 2))) {
+            double const s = std::sqrt(b2);
+            double const denom = 1 + w * (1 + s);
+            double scattered = 0;
+            if (w > k) {
+                double const J = [&] {
+                    if constexpr (rank == 1) {
+                        double const W = enthalpy(u);
+                        double const t = W > 0 ? 1 - g / W : 1;
+                        return u[0] - g - (1 + b2) * t * (g - W * b2);
+                    } else {
+                        return (u[0] - 2 * g + dot(b, contract(u, b))) / (1 - b2);
+                    }
+                }();
+                scattered = (w - k) * J;
+            }
+            work.offset = (old[0] + w * (g + s * u[0]) + scattered) / denom;
+            work.weight = k / denom;
+        } else if constexpr (rank == 1) {
+            double const W = enthalpy(u);
+            double const t = W > 0 ? 1 - g / W : 1;
+            double const shift = (1 + b2) * t * (g - W * b2);
+            double const L = 1 + (1 + b2) * b2;
+            work.offset =
+                (L * old[0] + (1 + b2) * (bdH + k * work.edge * b2 / 3) + k * (g + shift)) /
+                (L + k);
+            work.weight = k / (L + k);
+        } else {
+            double const shift = 2 * g - dot(b, contract(u, b));
+            work.offset = (old[0] + bdH + k * (shift + work.edge * b2 / 3)) / (1 + k);
+            work.weight = (1 - b2) * k / (1 + k);
+        }
+    }
+
+    template <int rank>
+    auto angularUpdate(
+        auto const& work, Vector const& b, double b2, double k, double w, bool slab) {
+        auto const& u = work.state;
+        auto const& old = work.initial;
+        auto const h = flux(u);
+        double const g = dot(b, h);
+        typename MultigroupExchange<rank>::Moments next;
+        next[0] = work.offset + work.weight * work.blackbody;
+        double const de = next[0] - old[0];
+        // Split out a nonnegative lagged angular weight (|beta| + n.beta) I
+        // exactly as in the gray backward Euler iteration.
+        double const s = std::sqrt(b2);
+        double const denom = 1 + w * (1 + s);
+        // When the contracted energy falls abruptly, lag the angular
+        // shape at the smaller energy. Otherwise a large old pressure
+        // can put the next flux outside its cone. At convergence scale=1.
+        double const scale = k != w && next[0] < u[0] ? next[0] / u[0] : 1;
+        double const emission = k == w ?
+            k * work.blackbody :
+            de + w * (next[0] - scale * g + s * (next[0] - scale * u[0]));
+        auto const pb = [&] {
+            if constexpr (rank == 1) {
+                double const W = enthalpy(u);
+                double const r = W > 0 ? g / W : 0;
+                Vector result;
+                for (int d = 0; d < 3; ++d) {
+                    result[d] = (W - u[0]) * b[d] + r * h[d];
+                }
+                return result;
+            } else {
+                return contract(u, b);
+            }
+        }();
+        for (int d = 0; d < 3; ++d) {
+            next[1 + d] = (old[1 + d] + emission * b[d] + w * scale * (pb[d] + s * h[d])) / denom;
+        }
+        if constexpr (rank > 1) {
+            angularTerms(closeForExchange(u, slab), b, b2, [&](int f, double r, double higher) {
+                next[f] = (old[f] + emission * r + w * scale * (higher + s * u[f])) / denom;
+            });
+        }
+        correctEdges(next, b, k * work.edge / denom);
+        return next;
+    }
+
+}    // namespace
+
+template <int rank>
+MultigroupExchange<rank>::MultigroupExchange(std::span<FrequencyGroup const> groups)
+  : groups_(groups.begin(), groups.end())
+  , work_(groups.size()) {
+    double lower = 0;
+    for (auto const& g : groups_) {
+        if (!(g.upper > lower && g.absorption >= 0 && g.scattering >= 0 &&
+                g.absorption <= std::numeric_limits<double>::max() - g.scattering)) {
+            throw std::invalid_argument(
+                "Expected increasing group edges and finite nonnegative opacities");
+        }
+        lower = g.upper;
+    }
+    if (!std::isinf(lower)) {
+        throw std::invalid_argument("The final group must extend to infinity");
+    }
+}
+
+template <int rank>
+int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas, double rho,
+    double mu, double gamma, double dt, double ratio, bool slab, Gas* updated) {
+    using namespace moment_detail;
+    if (state.size() != groups_.size() ||
+        !(rho > 0 && mu > 0 && gamma > 1 && dt >= 0 && ratio >= 1 && std::isfinite(rho) &&
+            std::isfinite(mu) && std::isfinite(gamma) && std::isfinite(dt) &&
+            std::isfinite(ratio))) {
+        throw std::invalid_argument("Invalid multigroup exchange parameters");
+    }
+    if (updated && dt == 0) {
+        return 0;
+    }
+
+    auto const c = getCodeConstants();
+    double const gasUnit = rho * sqr(c.c), radUnit = gasUnit / ratio;
+    double const tempFactor = (gamma - 1) * mu * c.amu / c.kB * sqr(c.c);
+    double const cdt = dt * c.c / ratio;
+    Vector const b0{gas[0] / (rho * c.c), gas[1] / (rho * c.c), gas[2] / (rho * c.c)};
+    double const heat0 = gas[3] / gasUnit - 0.5 * dot(b0, b0);
+    if (!(heat0 > 0 && std::isfinite(heat0) && dot(b0, b0) < 1)) {
+        throw std::domain_error("Invalid initial material in multigroup exchange");
+    }
+
+    bool thermal = false;
+    for (std::size_t g = 0; g < state.size(); ++g) {
+        auto& p = work_[g];
+        for (std::size_t f = 0; f < state[g].size(); ++f) {
+            p.initial[f] = state[g][f] / radUnit;
+        }
+        p.state = p.initial;
+        p.blackbody = p.edge = 0;
+        thermal |= groups_[g].absorption > 0;
+    }
+
+    // With fixed lab edges, T dB_g/dT = 4 B_g - [nu B_nu]_g.
+    // Store both terms at the trial temperature for the angular update.
+    auto const temperatureSolve = [&](double total, double guess) {
+        if (!(total > 0 && std::isfinite(total))) {
+            throw std::domain_error("Nonpositive multigroup heat budget");
+        }
+        if (!thermal) {
+            return total;
+        }
+        double lo = 0, hi = total;
+        double heat = std::min(guess, total);
+        for (int it = 0; it < 96; ++it) {
+            double const temperature = tempFactor * heat;
+            double const blackbody = weightedFourth(c.aR / radUnit, temperature);
+            double residual = heat - total, slope = 1;
+            double lower = 0;
+            for (std::size_t g = 0; g < state.size(); ++g) {
+                auto& p = work_[g];
+                double const upper = groups_[g].upper / temperature;
+                if (groups_[g].absorption > 0) {
+                    auto const band = planckBand(lower, upper);
+                    p.blackbody = blackbody * band.fraction;
+                    p.edge = blackbody * (4 * band.fraction - band.derivative);
+                    residual += p.weight * p.blackbody;
+                    slope += p.weight * blackbody * band.derivative / heat;
+                }
+                lower = upper;
+            }
+            double const step = residual / slope;
+            if (std::abs(step) <= 4e-15 * heat) {
+                return heat;
+            }
+            (residual > 0 ? hi : lo) = heat;
+            double const trial = heat - step;
+            heat = lo < trial && trial < hi ? trial : lo + 0.5 * (hi - lo);
+        }
+        throw std::runtime_error("Multigroup temperature solve failed to converge");
+    };
+
+    double heat = heat0;
+    Vector dh{};
+    for (int iteration = 0; iteration < 96; ++iteration) {
+        Vector const b{b0[0] - dh[0], b0[1] - dh[1], b0[2] - dh[2]};
+        double const b2 = dot(b, b);
+        if (!(b2 < 1)) {
+            throw std::domain_error("Superluminal material in multigroup exchange");
+        }
+        double const lorentz = rank == 1 ? 1 + 0.5 * b2 : 1 / std::sqrt(1 - b2);
+        double const step = cdt * lorentz;
+        // In units of rho c² and rho c²/R the conservation laws give
+        // beta = beta_0 - sum Delta H_g and e = available - sum Delta E_g.
+        double const available = heat0 + dot(b, dh) + 0.5 * dot(dh, dh);
+        double total = available;
+        for (std::size_t g = 0; g < state.size(); ++g) {
+            auto& p = work_[g];
+            auto const& group = groups_[g];
+            coefficients<rank>(
+                p, b, b2, step * group.absorption, step * group.extinction(), iteration == 0);
+            total += p.initial[0] - p.offset;
+        }
+        heat = temperatureSolve(total, heat);
+
+        Vector nextDh{};
+        double nextDe = 0;
+        bool converged = true;
+        if (dt > 0) {
+            for (std::size_t g = 0; g < state.size(); ++g) {
+                auto& p = work_[g];
+                auto const& group = groups_[g];
+                if (group.extinction() == 0) {
+                    continue;
+                }
+                auto const next = angularUpdate<rank>(
+                    p, b, b2, step * group.absorption, step * group.extinction(), slab);
+                for (std::size_t f = 0; f < next.size(); ++f) {
+                    double const tol = iteration == 0 ?
+                        8 * std::numeric_limits<double>::epsilon() * std::abs(p.state[f]) :
+                        2e-14 * next[0];
+                    converged &= std::abs(next[f] - p.state[f]) <= tol;
+                }
+                nextDe += next[0] - p.initial[0];
+                for (int d = 0; d < 3; ++d) {
+                    nextDh[d] += next[1 + d] - p.initial[1 + d];
+                }
+                p.state = next;
+            }
+            // Compare against the actual candidate, including its kinetic
+            // energy change. Even one ulp of E can exceed a cold gas's heat.
+            double const finalHeat = heat0 + dot(b0, nextDh) - 0.5 * dot(nextDh, nextDh) - nextDe;
+            if (iteration == 0 && converged && std::abs(heat0 - heat) <= 1e-10 * heat &&
+                std::abs(finalHeat - heat) > 1e-10 * heat) {
+                for (auto& p : work_) {
+                    p.state = p.initial;
+                }
+                nextDh = {};
+                nextDe = 0;
+            } else if (!converged || !(std::abs(finalHeat - heat) <= 1e-10 * heat)) {
+                dh = nextDh;
+                continue;
+            }
+        }
+
+        // Finish every angular inversion before committing any group. For
+        // stiff diagonals take rates from the stage equation to avoid
+        // multiplying a small residual by an arbitrarily large optical depth.
+        for (std::size_t g = 0; g < state.size(); ++g) {
+            auto& p = work_[g];
+            auto const& group = groups_[g];
+            if (group.extinction() == 0) {
+                if (!updated) {
+                    p.state.fill(0);
+                }
+                continue;
+            }
+            if (!updated && step * group.extinction() <= 1) {
+                p.state = rate<rank>(p, group, b, b2, slab);
+                for (auto& value : p.state) {
+                    value *= radUnit * lorentz * (c.c / ratio);
+                }
+            } else {
+                if constexpr (rank == 1) {
+                    enthalpy(p.state);
+                } else {
+                    closeForExchange(p.state, slab);
+                }
+                for (std::size_t f = 0; f < p.state.size(); ++f) {
+                    if (!updated) {
+                        p.state[f] = (p.state[f] - p.initial[f]) * radUnit / dt;
+                    } else {
+                        p.state[f] =
+                            p.state[f] == p.initial[f] ? state[g][f] : p.state[f] * radUnit;
+                    }
+                }
+            }
+        }
+        for (std::size_t g = 0; g < state.size(); ++g) {
+            if (!updated || groups_[g].extinction() != 0) {
+                state[g] = work_[g].state;
+            }
+        }
+        if (updated) {
+            for (int d = 0; d < 3; ++d) {
+                (*updated)[d] -= rho * c.c * nextDh[d];
+            }
+            (*updated)[3] -= gasUnit * nextDe;
+        }
+        return dt == 0 ? 0 : iteration + 1;
+    }
+    throw std::runtime_error("Multigroup angular exchange failed to converge");
+}
+
+template class MultigroupExchange<1>;
+template class MultigroupExchange<2>;
+template class MultigroupExchange<3>;
+
+}    // namespace radiation

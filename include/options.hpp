@@ -77,6 +77,13 @@ struct Options {
 
     struct Radiation {
         double clightRsla = 1;    // c / c_hat, applied to radiation time derivatives.
+        std::string groupEdges;    // Internal h nu / (kB T_ref) boundaries.
+        std::string absorption;
+        std::string scattering;
+
+        bool grouped() const {
+            return !groupEdges.empty() || !absorption.empty() || !scattering.empty();
+        }
     } radiation;
 
     struct Gravity {
@@ -103,7 +110,8 @@ struct Options {
         ar & hydro.integrator & hydro.eos & hydro.abar & hydro.zbar & hydro.densityUnit & hydro.velocityUnit;
         ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning;
         ar & hydro.dualEnergy.pressureSwitch & hydro.dualEnergy.updateSwitch;
-        ar & radiation.clightRsla & gravity.multipoleDegree;
+        ar & radiation.clightRsla & radiation.groupEdges & radiation.absorption & radiation.scattering;
+        ar & gravity.multipoleDegree;
         ar & output.enabled & output.interval;
         ar & checkpoint.restart & checkpoint.interval;
     }
