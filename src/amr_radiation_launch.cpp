@@ -13,6 +13,7 @@
 
 #include "amr_collectives.hpp"
 #include "amr_radiation_launch.hpp"
+#include "amr_profile.hpp"
 #include "amr_workers.hpp"
 #include "options.hpp"
 
@@ -54,6 +55,7 @@ template <class State, int D = 3>
 WorkerReply runRadiation(RadiationJob job) {
     using Mesh = Radiation<State, D>;
     size_t const size = job.values.size();
+    profile::Worker timing{rank()};
     std::unique_ptr<Mesh> grid;
     std::exception_ptr failure;
     try {
@@ -74,6 +76,7 @@ WorkerReply runRadiation(RadiationJob job) {
     } catch (...) {
         failure = std::current_exception();
     }
+    timing.initialized = profile::now();
     if (maximum({failure ? 1. : 0., 0, 0, 0})[0]) {
         if (failure) {
             std::rethrow_exception(failure);
@@ -81,6 +84,7 @@ WorkerReply runRadiation(RadiationJob job) {
         throw std::runtime_error("A peer failed to initialize distributed radiation");
     }
     WorkerReply reply{evolveRadiation(*grid, job.interval), {}};
+    timing.finished = profile::now();
     reply.values.reserve(size);
     for (size_t p = 0; p < grid->size(); ++p) {
         if (grid->owns(p)) {

@@ -19,6 +19,7 @@
 #include "amr_gravity.hpp"
 #include "amr_hydro.hpp"
 #include "amr_launch.hpp"
+#include "amr_profile.hpp"
 #include "amr_workers.hpp"
 #include "dark_matter.hpp"
 #ifdef ASTROTIGER_HELMHOLTZ
@@ -110,6 +111,7 @@ WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {}) {
     size_t const count = sites();
     size_t const values = job.values.size();
     size_t owned = 0;
+    profile::Worker timing{rank()};
     std::unique_ptr<Mesh> grid;
     std::exception_ptr failure;
     try {
@@ -133,6 +135,7 @@ WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {}) {
         failure = std::current_exception();
     }
     // A malformed partition must not leave other ranks entering the CFL solve.
+    timing.initialized = profile::now();
     if (maximum({failure ? 1.0 : 0.0, 0, 0, 0})[0]) {
         if (failure) {
             std::rethrow_exception(failure);
@@ -142,6 +145,7 @@ WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {}) {
     auto const stepping = job.flags & Job::subcycle ? TimeStepping::subcycle : TimeStepping::synchronized;
     auto const result = evolve(*grid, job.time, job.end, job.maxCycles, stepping,
         job.length, job.constant, particles, job.flags & Job::mixed);
+    timing.finished = profile::now();
     // Detach completed arrays by moving their handles. Release RK/ADER scratch,
     // rollback states and halos before allocating the contiguous reply.
     std::vector<typename Mesh::Fields> completed;

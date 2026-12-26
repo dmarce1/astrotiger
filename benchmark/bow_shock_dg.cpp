@@ -107,6 +107,7 @@ struct ColumnWeights {
     double angular = 0.;
     double radial = 0.;
     double angularViscosity = 0.;
+    double contact = 0.;
 
     void set(double nx, double inner, double outer, bool relaxed = false) {
         double const compression = std::clamp(2 - 2 * outer / inner, 0., 1.);
@@ -126,6 +127,9 @@ struct ColumnWeights {
         // See bow_shock_relaxation.md for the pressure and angular weights.
         nose = std::clamp(3 - 4 * s, 0., 1.);
         double const flank = 1 - nose;
+        // The angular mass correction has a broader taper than the
+        // jump penalty on the full state.
+        contact = 1.5 * compression * nx2;
         radial = 0.5 * compression * s * flank;
         double const axial = nx2 * nx2 * nx2;
         double const blend = axial + (1 - axial) * flank;
@@ -354,12 +358,32 @@ double signalSpeedSquared(State const &g, double pressure) {
     return c2 + (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]) * ir * ir;
 }
 
-void addViscosity(
+double addViscosity(
     Gas &flux, Gas const &left, Gas const &right, double speed2Left, double speed2Right,
     double weight) {
-    double const halfSpeed = 0.5 * weight * std::sqrt(std::max(speed2Left, speed2Right));
+    double const halfSpeed = 0.5 * std::sqrt(std::max(speed2Left, speed2Right));
+    double const diffusion = weight * halfSpeed;
     for (int j = 0; j < 6; ++j)
-        flux[j] += halfSpeed * (left[j] - right[j]);
+        flux[j] += diffusion * (left[j] - right[j]);
+    return halfSpeed;
+}
+
+// Couple extra angular mass transport to the mean momenta so that the
+// contact term leaves both thermal energy rates unchanged. The separate
+// pressure term converts the original energy jump into an enthalpy jump.
+// See bow_shock_selective.md for the derivation and measured limits.
+void angularCorrection(Gas &flux, Gas const &left, Gas const &right, State const &meanL,
+    State const &meanR, double halfSpeed, double contact, double weight) {
+    V const mass = (halfSpeed * contact) * (left[3] - right[3]);
+    double product = 0.;
+    for (int j = 0; j < 3; ++j) {
+        double const vL = meanL[j] / meanL[3], vR = meanR[j] / meanR[3];
+        flux[j] += 0.5 * (vL + vR) * mass;
+        product += vL * vR;
+    }
+    flux[3] += mass;
+    flux[4] += 0.5 * product * mass;
+    flux[4] += (halfSpeed * weight) * (left.getPressure() - right.getPressure());
 }
 
 void checkCorners() {
@@ -388,7 +412,7 @@ void checkCorners() {
         throw std::runtime_error("incorrect slope taper");
     weights.set(0.625, 1., 1., true);
     auto const constant = taperedBounds(weights, true);
-    if (weights.angularViscosity != 0. || weights.radial != 0. ||
+    if (weights.angularViscosity != 0. || weights.radial != 0. || weights.contact != 0. ||
         constant.velocity != fieldBounds.velocity ||
         constant.axialVelocity != fieldBounds.velocity ||
         constant.density != fieldBounds.density || constant.radialPressure != 1.)
@@ -421,6 +445,41 @@ void checkCorners() {
     for (int j = 0; j < 6; ++j)
         if (!sx::all_of(flux[j] == 0.75 * (left[j] - right[j]) && flux[j] == -reverse[j]))
             throw std::runtime_error("incorrect directional viscosity");
+
+    // Check mean thermal energy under mass transport and a separate pressure jump.
+    State const ml = incoming(1.), mr = incoming(2.);
+    State probe = ml;
+    probe[0] = 0.5;
+    probe[1] = 0.25;
+    Gas l{}, r{}, forward{}, backward{};
+    for (int f = 0; f < 6; ++f) {
+        l[f] = ml[f];
+        r[f] = mr[f];
+    }
+    angularCorrection(forward, l, r, probe, mr, 0.5, 1., 0.);
+    angularCorrection(backward, r, l, mr, probe, 0.5, 1., 0.);
+    if (!sx::all_of(forward[3] == -0.5 && forward[5] == 0.))
+        throw std::runtime_error("incorrect angular mass diffusion");
+    for (int f = 0; f < 6; ++f)
+        if (!sx::all_of(forward[f] == -backward[f]))
+            throw std::runtime_error("asymmetric angular correction");
+    for (State const &g : {probe, mr}) {
+        V energyRate = forward[4];
+        for (int j = 0; j < 3; ++j) {
+            double const v = g[j] / g[3];
+            energyRate -= v * (forward[j] - 0.5 * v * forward[3]);
+        }
+        if (!sx::all_of(energyRate == 0.))
+            throw std::runtime_error("contact diffusion changed internal energy");
+    }
+    r = l;
+    r[4] += 0.75;
+    Gas thermal{};
+    angularCorrection(thermal, l, r, ml, ml, 0.5, 1., 0.5);
+    if (!sx::all_of(sx::abs(thermal[4] + 0.125) < 1e-14 && thermal[3] == 0.))
+        throw std::runtime_error("incorrect pressure correction");
+    if (weights.contact != 1.5 * 0.625 * 0.625)
+        throw std::runtime_error("incorrect selective bounds");
 
     // Reflect a tracer with two failing corners. The common scale bounds
     // 1/2 and 2/3 are encountered in opposite orders.
@@ -524,12 +583,15 @@ void checkCorners() {
     }
 }
 
+enum class Viscosity { none, directional, relaxed, selective };
+
 using Grid = std::vector<Poly>;
 class Solver {
     int n, w;
     std::array<int, 3> stride;
     double dr, dt, noise;
-    bool test, unlimited, directionalViscosity, relaxed;
+    bool test, unlimited;
+    Viscosity viscosity;
     SlopeBounds bounds;
     std::vector<Column> col;
     std::vector<Layer> layer;
@@ -614,10 +676,15 @@ class Solver {
 #endif
         Gas flux = rot.flux(left, right, transverse, !test && d == 2 && pos == 0);
 #ifndef ORIGINAL_HLLC
-        if (directionalViscosity && pos > 0 && pos < n) {
+        if (viscosity != Viscosity::none && pos > 0 && pos < n) {
             double const weight = d == 2 ? c.weights.radial :
                 std::max(col[y / w].weights.angularViscosity, c.weights.angularViscosity);
-            addViscosity(flux, left, right, pressure[y], pressure[x], weight);
+            double const halfSpeed =
+                addViscosity(flux, left, right, pressure[y], pressure[x], weight);
+            if (viscosity == Viscosity::selective && d != 2) {
+                double const contact = std::max(col[y / w].weights.contact, c.weights.contact);
+                angularCorrection(flux, left, right, in[y][0], in[x][0], halfSpeed, contact, weight);
+            }
         }
 #endif
         for (int j = 0; j < 6; ++j) {
@@ -666,9 +733,9 @@ class Solver {
                 for (int j = 1; j <= n; ++j) {
                     int const row = i * w + j;
 #ifndef ORIGINAL_HLLC
-                    if (directionalViscosity)
+                    if (viscosity != Viscosity::none)
                         col[row].weights.set(col[row].normal[0], pressure[row * w + 1],
-                            pressure[row * w + n], relaxed);
+                            pressure[row * w + n], viscosity >= Viscosity::relaxed);
 #endif
                     for (int k = 1; k <= n; ++k) {
                         int const x = row * w + k;
@@ -676,7 +743,7 @@ class Solver {
 #ifndef ORIGINAL_HLLC
                         // Detection is complete. Reuse the pressure buffer for
                         // the speed squared until the next RK stage.
-                        if (directionalViscosity)
+                        if (viscosity != Viscosity::none)
                             pressure[x] = signalSpeedSquared(in[x][0], pressure[x]);
 #endif
                     }
@@ -708,8 +775,8 @@ class Solver {
             for (int i = 1; i <= n; ++i)
                 for (int j = 1; j <= n; ++j) {
                     int const row = i * w + j;
-                    auto const limits =
-                        directionalViscosity ? taperedBounds(col[row].weights, relaxed) : bounds;
+                    auto const limits = viscosity == Viscosity::none ? bounds :
+                        taperedBounds(col[row].weights, viscosity >= Viscosity::relaxed);
                     for (int k = 1; k <= n; ++k) {
                         int const x = row * w + k;
                         std::array<int, 3> const s{i == 1 || i == n ? 0 : w * w,
@@ -783,7 +850,7 @@ class Solver {
 
 public:
     Solver(int size, int rate, double amplitude, bool smooth, bool raw, SlopeBounds limits,
-        bool viscosity, bool relax)
+        Viscosity correction)
       : n(size)
       , w(n + 2)
       , stride{w * w, w, 1}
@@ -792,8 +859,7 @@ public:
       , noise(amplitude)
       , test(smooth)
       , unlimited(raw)
-      , directionalViscosity(viscosity)
-      , relaxed(relax)
+      , viscosity(correction)
       , bounds(limits)
       , col(w * w)
       , layer(w)
@@ -868,8 +934,14 @@ int main(int argc, char** argv) {
         return 0;
     }
     std::string_view const option = argc > 1 ? argv[argc - 1] : "";
-    bool const relaxed = option == "--relaxed-viscosity";
-    bool const directional = relaxed || option == "--directional-viscosity";
+    Viscosity viscosity = Viscosity::none;
+    if (option == "--selective-viscosity")
+        viscosity = Viscosity::selective;
+    else if (option == "--relaxed-viscosity")
+        viscosity = Viscosity::relaxed;
+    else if (option == "--directional-viscosity")
+        viscosity = Viscosity::directional;
+    bool const directional = viscosity != Viscosity::none;
 #ifdef ORIGINAL_HLLC
     if (directional)
         return 1;
@@ -879,7 +951,8 @@ int main(int argc, char** argv) {
         --argc;
     if (argc < 6 || argc > 7) {
         std::cerr << "Usage: dg N flow_times amplitude prefix steps_per_N [bow|wave|limited]\n"
-                     "          [--field-bounds|--directional-viscosity|--relaxed-viscosity]\n"
+                     "          [--field-bounds|--directional-viscosity|"
+                     "--relaxed-viscosity|--selective-viscosity]\n"
                      "       dg --check-corners\n";
         return 1;
     }
@@ -890,6 +963,6 @@ int main(int argc, char** argv) {
         (mode != "wave" && mode != "limited" && mode != "bow"))
         return 1;
     Solver(n, rate, std::stod(argv[3]), mode != "bow", mode == "wave",
-        byField ? fieldBounds : SlopeBounds{}, directional, relaxed)
+        byField ? fieldBounds : SlopeBounds{}, viscosity)
         .run(duration, argv[4]);
 }

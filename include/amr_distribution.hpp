@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -155,24 +156,33 @@ public:
     template <typename Visit>
     void halos(int start, Layout const &layout, size_t modes, size_t increments, Visit const &visit) {
         std::vector<std::vector<double>> data(exports_.size());
-        for (size_t peer = 0; peer < data.size(); ++peer) {
-            auto &out = data[peer];
+        auto const length = [&](auto const &donors) {
+            if (start <= 0 && !increments) {
+                return modes * donors.size();
+            }
             size_t count = 0;
-            for (auto const &[c, mixed] : exports_[peer]) {
+            for (auto const &[c, mixed] : donors) {
                 if (layout[c.patch].level >= start) {
                     count += modes + (mixed ? increments : 0);
                 }
             }
-            out.reserve(count);
+            return count;
+        };
+        std::vector<size_t> lengths(imports_.size());
+        for (size_t peer = 0; peer < data.size(); ++peer) {
+            lengths[peer] = length(imports_[peer]);
+            auto &out = data[peer];
+            out.reserve(length(exports_[peer]));
             for (auto const &[c, mixed] : exports_[peer]) {
                 if (layout[c.patch].level >= start) {
                     visit(c, mixed, [&](double &value) { out.push_back(value); });
                 }
             }
+            assert(out.size() == length(exports_[peer]));
             packets += !out.empty();
             bytes += out.size() * sizeof(double);
         }
-        auto const incoming = exchange(std::move(data));
+        auto const incoming = exchangeHalos(std::move(data), lengths);
         for (size_t peer = 0; peer < incoming.size(); ++peer) {
             size_t pos = 0;
             for (auto const &[c, mixed] : imports_[peer]) {
