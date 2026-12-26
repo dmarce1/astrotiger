@@ -101,6 +101,7 @@ struct Options {
     struct Gravity {
         bool selfGravity = false;
         int multipoleDegree = 4;
+        bool darkMatter = false;
     } gravity;
 
     struct Output {
@@ -128,7 +129,7 @@ struct Options {
         ar & hydro.dualEnergy.pressureSwitch & hydro.dualEnergy.updateSwitch;
         ar & radiation.clightRsla & radiation.groupEdges & radiation.absorption & radiation.scattering;
         ar & radiation.redistribution & radiation.compton & radiation.gasTemperature;
-        ar & gravity.multipoleDegree & gravity.selfGravity;
+        ar & gravity.multipoleDegree & gravity.selfGravity & gravity.darkMatter;
         ar & output.enabled & output.interval;
         ar & checkpoint.restart & checkpoint.interval;
     }

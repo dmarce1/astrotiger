@@ -1,0 +1,113 @@
+--- a/sedov.cpp
++++ b/sedov.cpp
+@@ -51,7 +51,14 @@
+     save("initial.csv", grid);
+     double t = 0;
+     int n = 0;
+-    while (t < 0.1) {
++    if (std::getenv("RESTART")) {
++        trace::snapshot(grid.mutableState(), n, t, true);
++        trace::visit = 4 * n + 2;
++        density_test::checked = trace::visit * 4096;
++    }
++    while (t < 0.1 && n < trace::stop) {
++        if (!std::getenv("RESTART") && (n == 54 || n == 275 || n == 290 || n == 292 || n == 350))
++            trace::snapshot(grid.mutableState(), n, t, false);
+         test::peak = 0;
+         double const dt = grid.advanceHydro(t, 0.1);
+         if (!(t + dt > t)) {
+--- a/hyper_subgrid.hpp
++++ b/hyper_subgrid.hpp
+@@ -425,6 +425,7 @@
+         nState_ = np1State_;
+         return estimateTimeStep();
+     }
++    Subgrid &mutableState() { return np1State_; }
+     Subgrid const& state() const {
+         return np1State_;
+     }
+@@ -633,6 +634,17 @@
+         if constexpr (kM1) {
+             limitRadiation(grid, onScale...);
+         } else if constexpr (kHelmholtz) {
++            if (!trace::visit) trace::before(grid, false);
++            trace::before(grid, true);
++            if (trace::syncPhi()) {
++                trace::preview = true;
++                forEachSimd<Type>(kInterior, [&]<typename V>(auto const &point) {
++                    size_t const i = kInterior.flatten(point);
++                    auto nodes = volumeNodes<V>([&](int f) { return cell_simd::load<V>(grid[f], i); });
++                    density_test::bound<V>(grid, i, nodes);
++                });
++                trace::preview = false;
++            }
+             // A successful mean inversion does not guarantee that every Lobatto
+             // state lies on the table. Keep the mean alone in failing cells.
+             forEachSimd<Type>(kInterior, [&]<typename V>(auto const &point) {
+@@ -642,6 +654,7 @@
+                     scaleAndCheckNodes(grid, i, V(kOne), onScale...);
+                 }
+             });
++            trace::after(grid);
+         } else if constexpr (kComponentBasis) {
+             limitAdmissibleModes(grid, onScale...);
+         }
+@@ -729,7 +742,10 @@
+             density_test::bound<V>(grid, i, nodes);
+         }
+         for (int q = 0; q < kNodeVolume; ++q) {
+-            where(!nodeState(nodes, q).realizable(), theta) = V(kZero);
++            auto const s = nodeState(nodes, q);
++            auto const pressure = s.recover().pressure;
++            trace::record(s, pressure, int(i), q, density_test::lanes<V>());
++            where(!(pressure > 0), theta) = V(kZero);
+         }
+         if (all_of(theta == V(kOne))) {
+             return;
+@@ -802,6 +818,7 @@
+     }
+
+     void limit(Subgrid& alpha) {
++        trace::before(np1State_, false);
+         // Componentwise limiters check means afterwards in limitAdmissibleModes.
+         if constexpr (!kComponentBasis) {
+             checkMeans(np1State_);
+--- a/density_limiter.hpp
++++ b/density_limiter.hpp
+@@ -13,6 +13,7 @@
+
+ #include "dg/dg_transforms.hpp"
+ #include "simd.hpp"
++#include "trace.hpp"
+
+ namespace density_test {
+
+@@ -122,7 +123,7 @@
+         return;
+     }
+     auto const &mean = grid[2][0];
+-    if (smooth && first == 0) {
++    if (smooth && !trace::preview && first == 0) {
+         recordSymmetry(mean);
+     }
+     auto const &nodes = values[2];
+@@ -168,6 +169,10 @@
+         if (smooth) {
+             double const amplitude = std::max(avg - get(low, l), get(high, l) - avg);
+             coupled[l] = coupledFactor(theta, amplitude, avg);
++            trace::probe(k, get(low, l), get(high, l), a, b, theta, coupled[l]);
++            if (trace::preview)
++                continue;
++            changed |= coupled[l] < 1;
+             coupledZero += coupled[l] == 0;
+             retained += theta == 0 && coupled[l] == 1;
+         }
+@@ -177,6 +182,8 @@
+             changed = true;
+         }
+     }
++    if (trace::preview)
++        return;
+     checked += lanes<V>();
+     if (!changed) {
+         return;

@@ -2,7 +2,9 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <span>
+#include <stdexcept>
 
 #include "cosmology.hpp"
 #include "gravity.hpp"
@@ -20,7 +22,22 @@ struct Particle {
     bool operator==(Particle const &) const = default;
 };
 
-void validate(std::span<Particle const> particles, double length);
+inline void validate(std::span<Particle const> particles, double length) {
+    if (!(length > 0 && std::isfinite(length))) {
+        throw std::invalid_argument("Invalid dark matter box length");
+    }
+    for (auto const &particle : particles) {
+        if (!(particle.mass > 0 && std::isfinite(particle.mass))) {
+            throw std::invalid_argument("Dark matter masses must be positive and finite");
+        }
+        for (int d = 0; d < 3; ++d) {
+            double const x = particle.position[d];
+            if (!(x >= 0 && x < length && std::isfinite(particle.momentum[d]))) {
+                throw std::invalid_argument("Invalid dark matter position or momentum");
+            }
+        }
+    }
+}
 
 // The caller owns the particles and keeps their storage and ordering stable.
 // Density is additive so gas and particles can use the same Poisson solve.

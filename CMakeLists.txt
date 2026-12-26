@@ -482,6 +482,17 @@ if(BUILD_TESTING)
   add_test(NAME Problems.DarkMatterRestart COMMAND ${CMAKE_COMMAND}
     -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_dark_matter.cmake)
   set_tests_properties(Problems.DarkMatterRestart PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  problem_test(DarkMatterGas --run.problem=jeans_stable --amr.levels=1 --amr.layout=octree
+    --amr.threshold=5e-7 --grid.cellsPerAxis=8 --gravity.darkMatter=true --initial.particleCount=37
+    --initial.totalMass=0.03 --run.finalTime=0.0001)
+  set_tests_properties(Problems.DarkMatterGas PROPERTIES PASS_REGULAR_EXPRESSION
+    "particles=37 particle_mass=0[.]03")
+  problem_test(DarkMatterPlanar --run.problem=sod --gravity.darkMatter=true)
+  problem_test(DarkMatterGasExpanding --run.problem=sod_3d --gravity.darkMatter=true --grid.scale.rate=1)
+  problem_test(DarkMatterGasEmpty --run.problem=sedov_3d --grid.cellsPerAxis=8
+    --gravity.darkMatter=true --initial.particleCount=0)
+  set_tests_properties(Problems.DarkMatterPlanar Problems.DarkMatterGasExpanding
+    Problems.DarkMatterGasEmpty PROPERTIES WILL_FAIL TRUE)
   problem_test(Gravity --run.problem=gravity --grid.cellsPerAxis=16 --gravity.multipoleDegree=6
     --initial.totalMass=0.01 --grid.boxLength=2)
   problem_test(GravityPeriodic --run.problem=gravity --run.mode=periodic --grid.order=4

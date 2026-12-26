@@ -43,8 +43,8 @@ compute-sanitizer --tool memcheck --error-exitcode 1 build_gpu/cuda_tests
 | Solver | Device work | Host work |
 | --- | --- | --- |
 | Gravity | Second- and fourth-order multigrid, colored smoothing, mean or adjoint restriction, prolongation, residual reduction and coarse solves | Source assembly, exterior boundary data, James FFT, periodic gauge and output |
-| Euler and relativistic hydro | Order-three DG volume and same-level face terms on supported 2D and 3D periodic grids and AMR batches, including rotating Euler and 2D relativistic HLL and HLLC | Mesh changes, timestep choice, coarse–fine faces, reflux and host limiting |
-| ADER | Local order-three Euler predictor, rotating-basis momentum source, predictor limiting, volume and same-level face correction | Coarse–fine temporal traces, other prescribed sources and unsupported predictor configurations |
+| Euler and relativistic hydro | Order-three DG volume, same-level and coarse–fine faces, SSPRK3 interpolation and reflux for 2D and 3D Euler (including rotation) and 2D relativistic HLL and HLLC | Mesh changes, timestep choice, stage limiting and subcycle scheduling |
+| ADER | Local order-three Euler predictor, rotating-basis momentum source, predictor limiting, volume and face corrections including coarse–fine space-time traces | Other prescribed sources and unsupported predictor configurations |
 | Ideal MHD | 2D orders two and three and 3D order three on the patch mesh, magnetic curl evaluation, wave bounds, volume derivatives, electric moments, interior HLL and HLLD faces, GLM damping | Patch and batch seams, coarse half-face bounds, shared electric traces, boundary lifts, flux registers and positivity checks |
 | Radiation | Periodic order-three M1 DG derivatives, M1 Gaussian transport, M2 and M3 gray closure and periodic transport, stationary scattering and reflected octants | Slab-specific closures, implicit material exchange, DG limiting and states that require the full host closure |
 
@@ -63,13 +63,13 @@ step, a rejected update or a source kick.
 * **Euler and SRHD.** Periodic grids and synchronized AMR meshes retain
   the basis and neighbor tables. A rate change updates the three angular
   velocity parameters and the level schedules. The cell centers stay on
-  the device. On a single level, SSPRK3 keeps the original state, running
+  the device. On synchronized meshes, SSPRK3 keeps the original state, running
   sum and current solution on the device. Host limiters read each stage,
   and only changed coefficients are sent back. A bitmap marks edits and
   positive zeros need no literal. Dense edits use one full upload. Bitwise comparison with
   the last successful download also catches edits made through old host
-  references. Mixed-level RK keeps host increments for coarse/fine fluxes.
-  Subcycled meshes build a batch for the active levels of each tick.
+  references. Subcycled meshes share one batch across all fine steps of
+  a synchronization interval.
 * **ADER.** The source-free Euler predictor feeds the volume and face
   correctors directly. The host receives only the required coarse/fine
   predictor traces and, for stationary drift correction, the momentum
@@ -135,3 +135,29 @@ exploit the structure of entropy-based moment systems.
 The MHD fluxes follow the existing AstroTiger implementation of
 [Miyoshi and Kusano](https://doi.org/10.1016/j.jcp.2005.02.017) and
 [Mignone and Tzeferacos, equations 23–25](https://arxiv.org/abs/0911.3410).
+
+## Coarse–fine hydro interfaces
+
+Each mortar represents one fine subface. The GPU evaluates the two traces
+at the fine quadrature points and projects one shared flux. A second kernel
+gathers all incident contributions for each cell. The coarse lift includes
+the subface area fraction. One writer per modal coefficient avoids floating
+point atomics where several faces meet.
+
+With subcycling, the GPU stores fine levels first. A tick advances just the
+active levels while the waiting parents keep their data on the device.
+SSPRK3 retains the boundary predictors and accumulates both fine flux
+integrals minus the provisional coarse flux in a register. It applies the
+correction to the last coarse increment before the host combines stages.
+ADER evaluates the parent polynomial on each half of the time interval
+and adds both contributions directly to the pending coarse update.
+Rotation uses the fine coordinates for both solvers and the parent rate
+for the provisional coarse solve.
+
+`ASTROTIGER_CUDA=auto` selects the backend once for the entire local
+hierarchy, including fine-only ticks. The host still schedules levels,
+fills limiter halos, and handles timestep retries. Distributed patch
+solves continue to use the CPU. The flux-register convention follows
+[AMReX's description of reflux](https://amrex-codes.github.io/amrex/docs_html/AmrCore.html).
+The [Trixi GPU mortar implementation](https://github.com/ShahuK283/trixi-gpu-amr-gsoc)
+also separates flux evaluation from projection to avoid competing writes.

@@ -61,6 +61,9 @@ def cases():
         for step in ("sync", "subcycle"):
             yield add(f"gravity3_{method}_{step}", "sedov_3d", 12, method, step, octree,
                       "--gravity.selfGravity=true")
+            yield add(f"gravity3_dm_{method}_{step}", "sedov_3d", 12, method, step, octree,
+                      "--gravity.darkMatter=true", "--initial.particleCount=177",
+                      "--initial.totalMass=0.03")
             for clock in ("physical", "supercomoving"):
                 yield add(f"motion3_{clock}_{method}_{step}", "sedov_3d", 12, method, step, octree,
                           "--grid.scale.initial=0.5", "--grid.scale.rate=1",
@@ -111,7 +114,7 @@ def traffic(output, localities, case):
 def diagnostics(output):
     lines = tuple(line for line in output.splitlines()
                   if line.startswith(("amr dimensions=", "steps=", "gravity=periodic ", "wave_l1=",
-                                      "density_l1=", "grid.omega=")))
+                                      "density_l1=", "grid.omega=", "particles=")))
     if not any("cell_updates=" in line for line in lines) or not any("steps=" in line and
             "fine_steps=" not in line for line in lines):
         raise RuntimeError(f"Missing solver diagnostics\n{output[-2500:]}")
@@ -162,6 +165,9 @@ def check(args, case, options, root):
                 if counters["transfer_buffers"] != expected:
                     raise RuntimeError(f"Expected {expected} transfers, got {counters}")
         current = diagnostics(output)
+        if case.startswith("gravity3_dm_") and not any(line.startswith("particles=177 ")
+                                                       for line in current):
+            raise RuntimeError(f"Missing mixed gravity diagnostics in {case}")
         if reference is None:
             reference = current
         elif reference != current:
@@ -203,6 +209,8 @@ def check(args, case, options, root):
             continue
         result = run([args.compare, serial[name], candidate[name]], root)
         patches, levels, datasets, size = result.strip().split(",")
+        if case.startswith("gravity3_dm_") and int(datasets) != 8:
+            raise RuntimeError(f"Missing particles in {name}")
         if int(patches) < 2 or "+" not in levels:
             raise RuntimeError(f"Expected mixed levels in {name}, got {patches} patches at {levels}")
         yield name, patches, levels, datasets, size

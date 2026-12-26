@@ -2,6 +2,10 @@
 
 ## Varying the smooth transition
 
+See the [stage-by-stage symmetry diagnosis](symmetry/README.md) for the
+first asymmetric positivity reset at the second sweep point and the
+short HLL restarts that isolate the effect of the smooth factor.
+
 The sweep changes only the transition scale $\epsilon$ in the
 [momentum and energy factor](#smooth-coupling-to-momentum-and-energy).
 At a fixed relative density excursion $\delta=A/m$, the fraction of the
