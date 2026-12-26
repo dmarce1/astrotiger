@@ -101,6 +101,7 @@ set(astrotiger_header
    include/ader.hpp
    include/amr_exchange.hpp
    include/amr_frame.hpp
+   include/cosmology.hpp
    include/amr_motion.hpp
    include/amr_hydro.hpp
    include/amr_mhd.hpp
@@ -198,7 +199,7 @@ target_compile_options(amr_mhd PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 target_link_options(amr_mhd INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
 
-add_library(amr_hydro STATIC src/amr_hydro.cpp)
+add_library(amr_hydro STATIC src/amr_hydro.cpp src/cosmology.cpp)
 target_link_libraries(amr_hydro PUBLIC dg_transforms HPX::hpx grid_io)
 target_compile_options(amr_hydro PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
@@ -607,6 +608,22 @@ if(BUILD_TESTING)
   problem_test(AmrRotationOverflow --run.problem=sod_3d --grid.cellsPerAxis=4 --grid.omega.x=1e308)
   set_tests_properties(Problems.AmrRotation2D Problems.AmrRotationInvalidBox
     Problems.AmrRotationOverflow PROPERTIES WILL_FAIL TRUE)
+  problem_test(AmrScaleLinear --run.problem=sod_3d --grid.cellsPerAxis=8 --amr.levels=1
+    --grid.scale.initial=0.5 --grid.scale.rate=1 --run.finalTime=0.001 --amr.regridInterval=1)
+  set_tests_properties(Problems.AmrScaleLinear PROPERTIES PASS_REGULAR_EXPRESSION
+    "scale_factor=0[.]501 ")
+  problem_test(AmrScaleFriedmann --run.problem=sedov_3d --grid.cellsPerAxis=8 --amr.levels=1
+    --amr.layout=octree --amr.subcycle=true --hydro.integrator=ader --run.finalTime=0.00001
+    --grid.scale.hubbleConstant=1 --grid.scale.omegaMatter=1 --grid.scale.omegaLambda=0)
+  set_tests_properties(Problems.AmrScaleFriedmann PROPERTIES PASS_REGULAR_EXPRESSION
+    "scale_factor=1[.]000009999")
+  problem_test(AmrScaleUnsupported --run.problem=sod --amr.levels=1 --grid.scale.rate=1)
+  problem_test(AmrScaleInvalid --run.problem=sod_3d --grid.scale.hubbleConstant=1
+    --grid.scale.omegaMatter=-0.5)
+  problem_test(AmrScaleRotation --run.problem=sod_3d --grid.scale.rate=1 --grid.omega.z=1)
+  problem_test(AmrScaleCollapse --run.problem=sod_3d --grid.scale.rate=-2 --run.finalTime=0.5)
+  set_tests_properties(Problems.AmrScaleUnsupported Problems.AmrScaleInvalid Problems.AmrScaleCollapse
+    Problems.AmrScaleRotation PROPERTIES WILL_FAIL TRUE)
   problem_test(AmrSod3D --run.problem=sod_3d --grid.cellsPerAxis=8 --amr.levels=1
     --run.finalTime=0.0001 --amr.regridInterval=1)
   set_tests_properties(Problems.AmrSod3D PROPERTIES PASS_REGULAR_EXPRESSION
@@ -702,6 +719,7 @@ if(BUILD_TESTING)
     tests/test_amr_hydro.cpp
     tests/test_amr_io.cpp
     tests/test_amr_rotation.cpp
+    tests/test_scale_factor.cpp
     tests/test_moving_flux.cpp
     tests/test_rotating_hydro.cpp
     tests/test_amr_layout.cpp

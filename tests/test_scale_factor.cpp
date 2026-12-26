@@ -1,0 +1,227 @@
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <numbers>
+#include <stdexcept>
+#include <valarray>
+
+#include <gtest/gtest.h>
+
+#include "amr_hydro.hpp"
+#include "cosmology.hpp"
+
+namespace {
+
+using cosmology::Clock;
+using cosmology::ScaleFactor;
+using Gas = amr::Hydro3D::State;
+
+TEST(Friedmann, LinearClockConversionsAndFixedDefault) {
+    ScaleFactor scale;
+    EXPECT_FALSE(scale.enabled());
+    auto const fixed = scale.advance(scale.at(0), 0.125);
+    EXPECT_EQ(fixed.end.a, 1);
+    EXPECT_EQ(fixed.end.adot, 0);
+    EXPECT_EQ(fixed.physical, fixed.supercomoving);
+    EXPECT_EQ(fixed.physical, fixed.conformal);
+    ScaleFactor const shrinking{.rate = -1};
+    auto const tiny = shrinking.advance(shrinking.at(0), 40, Clock::conformal);
+    EXPECT_DOUBLE_EQ(tiny.end.a, std::exp(-40.));
+    EXPECT_DOUBLE_EQ(tiny.conformal, 40.);
+    EXPECT_NEAR(
+        shrinking.advance(shrinking.at(0), tiny.supercomoving, Clock::supercomoving).conformal, 40.,
+        1e-13);
+    for (double rate : {0., 0.25, -0.25}) {
+        scale = {.initial = 0.75, .rate = rate};
+        auto const start = scale.at(0);
+        auto const step = scale.advance(start, 0.5);
+        EXPECT_EQ(step.end.a, 0.75 + rate * 0.5);
+        EXPECT_EQ(step.end.adot, rate);
+        EXPECT_DOUBLE_EQ(step.supercomoving, 0.5 / (start.a * step.end.a));
+        EXPECT_DOUBLE_EQ(scale.advance(start, step.conformal, Clock::conformal).physical, 0.5);
+        EXPECT_DOUBLE_EQ(
+            scale.advance(start, step.supercomoving, Clock::supercomoving).physical, 0.5);
+    }
+}
+
+TEST(Friedmann, PureComponentsAndSignedTimeIntervals) {
+    // H0=1 and a(0)=1. At physical t, compare a, conformal and supercomoving time.
+    double constexpr t = 0.375;
+    auto const verify = [&](ScaleFactor const& model, double a, double eta, double drift) {
+        auto const start = model.at(0);
+        for (auto const clock : {Clock::physical, Clock::conformal, Clock::supercomoving}) {
+            double const elapsed = clock == Clock::physical ? t :
+                clock == Clock::conformal                   ? eta :
+                                                              drift;
+            auto const result = model.advance(start, elapsed, clock);
+            EXPECT_NEAR(result.end.a, a, 2e-12);
+            EXPECT_NEAR(result.end.adot, model.state(a).adot, 2e-12);
+            EXPECT_NEAR(result.physical, t, 2e-12);
+            EXPECT_NEAR(result.conformal, eta, 2e-12);
+            EXPECT_NEAR(result.supercomoving, drift, 2e-12);
+            auto const back = model.advance(result.end, -elapsed, clock);
+            EXPECT_NEAR(back.end.a, 1, 3e-12);
+            EXPECT_NEAR(back.physical, -t, 3e-12);
+        }
+    };
+    double const r = std::sqrt(1 + 2 * t);
+    verify({1, 0, 1, 1, 0, 0, 0}, r, r - 1, std::log(r));
+    double const m = std::cbrt(1 + 1.5 * t);
+    verify({1, 0, 1, 0, 1, 0, 0}, m * m, 2 * (m - 1), 2 * (1 - 1 / m));
+    verify({1, 0, 1, 0, 0, 1, 0}, 1 + t, std::log1p(t), t / (1 + t));
+    verify({1, 0, 1, 0, 0, 0, 1}, std::exp(t), -std::expm1(-t), -std::expm1(-2 * t) / 2);
+}
+
+TEST(Friedmann, MatterLambdaFromHighRedshiftAndMixedDerivatives) {
+    ScaleFactor const model{.initial = 1. / 101, .hubbleConstant = 0.8};
+    double const ratio = std::sqrt(model.omegaLambda / model.omegaMatter);
+    auto const age = [&](double a) {
+        return std::asinh(ratio * a * std::sqrt(a)) /
+            (1.5 * model.hubbleConstant * std::sqrt(model.omegaLambda));
+    };
+    auto const today = model.at(age(1) - age(model.initial));
+    EXPECT_NEAR(today.a, 1, 3e-12);
+    EXPECT_NEAR(today.hubble(), model.hubbleConstant, 3e-12);
+
+    ScaleFactor const mixed{0.5, 0, 2, 0.02, 0.3, -0.04, 0.72};
+    auto const state = mixed.at(0);
+    double const h = 2 * std::sqrt(16 * 0.02 + 8 * 0.3 - 4 * 0.04 + 0.72);
+    EXPECT_DOUBLE_EQ(state.hubble(), h);
+    EXPECT_DOUBLE_EQ(state.conformalDerivative(), 0.25 * h);
+    EXPECT_DOUBLE_EQ(mixed.acceleration(0.5), 2 * (-16 * 0.02 - 4 * 0.3 + 0.72));
+    double const dt = 1.e-6;
+    EXPECT_NEAR((mixed.at(dt).adot - mixed.at(-dt).adot) / (2 * dt), mixed.acceleration(0.5), 1e-8);
+}
+
+TEST(Friedmann, ClosedMatterUniverseTurnsAroundAndRecollapses) {
+    ScaleFactor model{1, 0, 1, 0, 2, -1, 0};
+    double const turn = 1 + std::numbers::pi / 2;
+    auto const peak = model.at(turn);
+    EXPECT_NEAR(peak.a, 2, 4e-12);
+    EXPECT_NEAR(peak.adot, 0, 4e-12);
+    auto const end = model.advance(peak, turn).end;
+    EXPECT_NEAR(end.a, 1, 2e-11);
+    EXPECT_NEAR(end.adot, -1, 2e-11);
+    model.contracting = true;
+    EXPECT_EQ(model.at(0).adot, -1);
+    EXPECT_NEAR(model.at(-turn).a, 2, 4e-12);
+}
+
+TEST(Friedmann, RejectsUnphysicalInputs) {
+    ScaleFactor model;
+    model.initial = 0;
+    EXPECT_THROW(model.at(0), std::domain_error);
+    model = {.rate = -2};
+    EXPECT_THROW(model.at(0.5), std::domain_error);
+    model = {.rate = 1, .hubbleConstant = 2};
+    EXPECT_THROW(model.at(0), std::invalid_argument);
+    model = {.hubbleConstant = 1, .omegaMatter = 0.4};
+    EXPECT_THROW(model.at(0), std::invalid_argument);
+    model = {.hubbleConstant = 1, .omegaRadiation = -0.1, .omegaMatter = 0.4};
+    EXPECT_THROW(model.at(0), std::invalid_argument);
+    model = {.hubbleConstant = std::numeric_limits<double>::infinity()};
+    EXPECT_THROW(model.at(0), std::invalid_argument);
+    model = {1, 0, 1, 0, 2, -1, 0};
+    EXPECT_THROW(model.state(3), std::domain_error);
+    EXPECT_THROW(model.advance({1, 0}, 1), std::domain_error);
+}
+
+TEST(AmrScale, FrameCombinesExpansionAndRotationAboutCenter) {
+    Options::Grid const grid{.omega = {-1, 2, 1}, .scale = {.initial = 0.5, .rate = 0.25}};
+    AmrFrame const frame(1, grid);
+    EXPECT_EQ(frame.boxLength(), 0.75);
+    AmrFrame::Vector const q{0.75, 0.625, 0.125};
+    AmrFrame::Vector const v{0.25, -0.1, 0.5};
+    auto const x = frame.toInertialPosition(q);
+    auto const mesh = frame.meshVelocity(x);
+    auto const dq = frame.toGridVelocity(x, frame.toInertialVelocity(q, v));
+    double const dt = 1e-6;
+    auto const before = AmrFrame(1 - dt, grid).toInertialPosition(q);
+    auto const after = AmrFrame(1 + dt, grid).toInertialPosition(q);
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_NEAR(frame.toGridPosition(x)[d], q[d], 2e-15);
+        EXPECT_NEAR(dq[d], v[d], 2e-15);
+        EXPECT_NEAR(mesh[d], (after[d] - before[d]) / (2 * dt), 1e-9);
+    }
+    // Physical omega becomes time dependent in the supercomoving Euler clock.
+    EXPECT_THROW(amr::Hydro3D(4, 0, amr::LayoutMode::patch, 4, grid.omega, grid.scale),
+        std::invalid_argument);
+}
+
+Gas uniform(double rho) {
+    Gas gas;
+    gas.setDensity(rho);
+    gas.setMomentum(0, 0.5 * rho);
+    gas.setEnergy(1.5 + 0.125 * rho);
+    gas.setTau(Gas::entropyTracer(1.5));
+    return gas;
+}
+
+TEST(AmrScale, AdiabaticExpansionOfUniformGas) {
+    amr::Hydro3D mesh(4, 1, amr::LayoutMode::octree, 2, {}, {.initial = 0.5, .rate = 20});
+    mesh.initialize([](auto const&) { return uniform(1.); });
+    auto const before = mesh.totals();
+    EXPECT_NEAR(before[3], 0.125, 1e-14);
+    double t = 0;
+    while (t < 0.025) {
+        double const dt = mesh.advance(t, 0.025);
+        ASSERT_GT(dt, 0);
+        t = amr::Hydro3D::Grid::stepEndTime(t, dt, 0.025);
+    }
+    // a has doubled to unity, where stored and physical fields coincide.
+    auto const& fields = mesh.state(0);
+    Gas final;
+    for (size_t f = 0; f < final.size(); ++f) {
+        final[f] = fields[f][0][0];
+    }
+    EXPECT_NEAR(final.getDensity(), 1. / 8, 1e-13);
+    EXPECT_NEAR(final[0] / final.getDensity(), 0.25, 1e-13);
+    EXPECT_NEAR(final.getPressure(), 1. / 32, 1e-13);
+    EXPECT_NEAR(final.getTau(), uniform(1.).getTau() / 8, 1e-13);
+    EXPECT_NEAR(mesh.totals()[3], before[3], 1e-13);
+}
+
+template <typename Mesh>
+void checkClock(amr::TimeStepping stepping) {
+    // A de Sitter background has an exact drift s=(1-exp(-2 H0 t))/(2 H0).
+    constexpr double h0 = 2;
+    Mesh scaled(4, 1, amr::LayoutMode::patch, 4, {}, {1, 0, h0, 0, 0, 0, 1});
+    Mesh fixed(4, 1);
+    for (auto* mesh : {&scaled, &fixed}) {
+        mesh->reset({{0, {{0, 0, 0}, {2, 4, 4}}}, {1, {{4, 0, 0}, {8, 8, 8}}}});
+        mesh->initialize([](auto const& q) { return uniform(q[0] < 0.5 ? 1. : 2.); });
+    }
+    auto const initial = scaled.totals();
+    // One CFL-limited step and a shorter step clipped to the requested physical endpoint.
+    double const ds = fixed.advance(0, 1, stepping);
+    double const dt = scaled.advance(0, 1, stepping);
+    EXPECT_NEAR(dt, -std::log1p(-2 * h0 * ds) / (2 * h0), 1e-14);
+    double const end = dt + 0.125 * dt;
+    double const remainder = -std::exp(-2 * h0 * dt) * std::expm1(-2 * h0 * (end - dt)) / (2 * h0);
+    EXPECT_EQ(scaled.advance(dt, end, stepping), end - dt);
+    EXPECT_EQ(fixed.advance(0, remainder, stepping), remainder);
+    EXPECT_EQ(scaled.lastFineSteps(), stepping == amr::TimeStepping::subcycle ? 2 : 1);
+    for (size_t p = 0; p < fixed.size(); ++p) {
+        auto const& fields = fixed.state(p);
+        for (size_t f = 0; f < fields.size(); ++f) {
+            for (size_t m = 0; m < fields[f].size(); ++m) {
+                EXPECT_LT(std::abs(fields[f][m] - scaled.state(p)[f][m]).max(), 2e-12);
+            }
+        }
+    }
+    scaled.regrid({{0, amr::Region<3>(4)}});
+    auto const final = scaled.totals();
+    for (size_t f = 0; f < initial.size(); ++f) {
+        EXPECT_NEAR(final[f], initial[f], 2e-12);
+    }
+}
+
+TEST(AmrScale, PhysicalTimeAndConservativeMixedLevelDrift) {
+    for (auto stepping : {amr::TimeStepping::synchronized, amr::TimeStepping::subcycle}) {
+        checkClock<amr::Hydro3D>(stepping);
+        checkClock<amr::AderHydro3D>(stepping);
+    }
+}
+
+}    // namespace

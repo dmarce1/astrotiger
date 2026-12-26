@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <string>
 
+#include "cosmology.hpp"
 #include "riemann_solver.hpp"
 
 enum class MhdCleaning : int {
@@ -42,6 +43,7 @@ struct Options {
                 return x != 0 || y != 0 || z != 0;
             }
         } omega;
+        cosmology::ScaleFactor scale;
     } grid;
 
     struct Initial {
@@ -104,6 +106,9 @@ struct Options {
         ar & run.problem & run.mode & run.configFile & run.finalTime & run.listProblems;
         ar & grid.boxLength & grid.cellsPerAxis & grid.order;
         ar & grid.omega.x & grid.omega.y & grid.omega.z;
+        auto& scale = grid.scale;
+        ar & scale.initial & scale.rate & scale.hubbleConstant & scale.omegaRadiation;
+        ar & scale.omegaMatter & scale.omegaCurvature & scale.omegaLambda & scale.contracting;
         ar & initial.totalMass & initial.particleCount;
         ar & amr.layout & amr.blockSize & amr.levels & amr.threshold;
         ar & amr.regridInterval & amr.subcycle;

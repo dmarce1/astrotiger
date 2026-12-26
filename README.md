@@ -789,6 +789,65 @@ energy flux retains the inertial pressure work $p u_d$. Each fine subface
 shares one flux with its coarse neighbor. Opposite periodic faces have
 equal normal grid speeds because $w_d$ is independent of $q_d$.
 
+### Uniform time-dependent scale of the 3D mesh
+
+For `sod_3d` and `sedov_3d` one dimensionless scale factor applies to every
+leaf at a given physical time. The unit cube expands about its center $c$.
+A comoving point $q$ has physical position $x=c+a(t)(q-c)$, mesh velocity
+$H(t)(x-c)$ and physical cell width $a(t)/(N 2^l)$ on level $l$. The default
+$a=1$ preserves the fixed grid. Use a nonrotating box for scaled hydro.
+Constant physical `grid.omega` would vary in the Euler clock used below.
+
+With `grid.scale.hubbleConstant=0` (default), set `grid.scale.initial` and
+`grid.scale.rate` to prescribe $a(t)=a_i+\dot a_i t$. The defaults are 1
+and 0. The scale must stay positive. A positive Hubble constant selects
+Friedmann evolution and requires zero linear rate. For example, start a
+matter plus vacuum universe at $a_i=0.5$ (redshift 1) with $H_0=1$ in
+inverse code time units.
+
+```sh
+./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+  --run.problem=sod_3d --grid.cellsPerAxis=8 --amr.levels=1 \
+  --grid.scale.initial=0.5 --grid.scale.hubbleConstant=1 \
+  --grid.scale.omegaMatter=0.3 --grid.scale.omegaLambda=0.7 \
+  --amr.subcycle=true --run.finalTime=0.001 --output.enabled=false
+```
+
+The four present-day `grid.scale` parameters `omegaRadiation`, `omegaMatter`,
+`omegaCurvature` and `omegaLambda` default to 0, 0.3, 0 and 0.7. They must
+sum to one, with nonnegative matter and radiation. Following CosmicTiger's
+`src/cosmology/friedmann.cpp`, the [background solver](src/cosmology.cpp)
+uses the signed variable $u=a\dot a/H_0$ and the
+[Friedmann equation, Eq. (1.66)](https://www.damtp.cam.ac.uk/user/tong/cosmo/cosmohtml/S1.html).
+
+$$
+u^2=\Omega_r+\Omega_m a+\Omega_k a^2+\Omega_\Lambda a^4,
+\qquad \dot u=H_0\left(\frac{\Omega_m}{2a}+\Omega_k+2\Omega_\Lambda a^2\right).
+$$
+
+Set `grid.scale.contracting=true` for an initially negative derivative.
+The adaptive Dormand–Prince integrator can follow a turnaround. The
+[API](include/cosmology.hpp) exposes $a$, $\dot a$, $H=\dot a/a$,
+$\ddot a$, and intervals in physical, conformal ($d\eta=dt/a$) and
+supercomoving ($ds=dt/a^2$) time. Run endpoints and checkpoints use physical
+time elapsed since $a_i$, which can be set to $1/(1+z_i)$.
+
+The initial state callback receives comoving coordinates and returns physical
+density, peculiar momentum and energy excluding the Hubble flow. The prescribed
+homogeneous background supplies the expansion. There is no perturbation gravity
+in this driver. For a monatomic gas ($\gamma=5/3$), the
+[supercomoving transformation of Martel and Shapiro](https://academic.oup.com/mnras/article/297/2/467/988380)
+used in [RAMSES](https://www.aanda.org/articles/aa/pdf/2002/13/aa1593.pdf#page=8)
+leaves the periodic Euler equations unchanged. The stored fields and conserved
+totals use $a^3\rho$, $a^4 m$, $a^5 E$ and $a^3\tau$ for the entropy tracer
+$\tau=e_{\rm int}^{1/\gamma}$. Both RK and ADER apply the CFL bound, retries
+and 2:1 subcycling in $s$. Every level reaches the same physical synchronization
+time. A uniform expanding gas cools as $p\propto a^{-5}$.
+
+Silo writes physical rectilinear coordinates and physical peculiar fields.
+Version 5 HDF5 checkpoints preserve the supercomoving modes, expansion law,
+scale and signed derivative. Repeat the scale settings when restarting.
+
 ### Refinement layouts
 
 The [patch layout](include/amr_layout.hpp) groups tags into 4×4 or 4×4×4
