@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
+from matched_timing import schedule
 from plot import (BLUE, INK, MUTED, ORANGE, PURPLE, SOLVERS, TEAL, TIME, WIDTHS,
                   geometric_mean, plt, ratio_knots, read_runtime, style)
 
@@ -29,7 +30,28 @@ def ratios_for(data, solver, equal_time):
     return curves
 
 
-def draw(directory, data, equal_time):
+def read_matched(directory):
+    """Require five complete rounds, a single CPU and one solver revision."""
+    data = []
+    settings = set()
+    for mesh in ("uniform", "amr"):
+        errors, times, groups = read_runtime(directory / mesh)
+        for (_, solver), rows in groups.items():
+            if len(rows) != 5:
+                raise ValueError("Expected five runs of each case")
+            for row in rows:
+                order = list(schedule(int(row["pair"])))
+                if (int(row["position"]) != order.index((mesh, solver)) + 1
+                        or ("mixed_steps" in row) != (mesh == "amr")):
+                    raise ValueError("Incorrect mesh or run order")
+                settings.add((row["cpu"], row["revision"]))
+        data.append((errors, times, groups))
+    if len(settings) != 1:
+        raise ValueError("All runs must use the same CPU and revision")
+    return data, settings.pop()
+
+
+def draw(directory, data, settings, equal_time):
     if equal_time:
         name, title = "error_ratio", "L₁ error at equal runtime"
         xlabel, ylabel = "Median wall time (seconds)", "L₁ error"
@@ -88,8 +110,9 @@ def draw(directory, data, equal_time):
                     ax.text(pos, row, value, transform=ax.transAxes, ha="center", va="center",
                             weight=weight, color=color if field == "geomean" else INK)
             ax.margins(x=.04, y=.08)
-    fig.text(.051, .037, "Five trials per point   ·   Log–log interpolation within measured ranges"
-             "   ·   Sagan   ·   AMR 4633fe5 (CPU 11)   /   Uniform f83bd51 (CPU 7)", color=MUTED)
+    cpu, revision = settings
+    fig.text(.051, .037, f"Median of five runs per point   ·   CPU {cpu}   ·   AstroTiger {revision[:7]}"
+             "   ·   Log–log interpolation within measured ranges", color=MUTED)
     fig.savefig(directory / f"{name}.png", dpi=170)
     plt.close(fig)
 
@@ -97,12 +120,11 @@ def draw(directory, data, equal_time):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help="output directory")
+    parser.add_argument("--input", type=Path, default=Path(__file__).with_name("mesh_comparison"),
+                        help="parent of the matched uniform and amr measurement directories")
     args = parser.parse_args()
-    data = [read_runtime(Path(__file__).with_name(name)) for name in ("results", "amr_results")]
-    for cpu, (_, _, groups) in zip(("7", "11"), data):
-        if any(len(g) != 5 or g[0]["cpu"] != cpu for g in groups.values()):
-            raise ValueError("Expected the archived five-trial runs on CPUs 7 and 11")
+    data, settings = read_matched(args.input)
     style()
     args.directory.mkdir(exist_ok=True, parents=True)
     for equal_time in (False, True):
-        draw(args.directory, data, equal_time)
+        draw(args.directory, data, settings, equal_time)
