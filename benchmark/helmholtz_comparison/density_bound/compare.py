@@ -25,7 +25,7 @@ def load(path):
     return data
 
 
-def measure(folder, solver, kind, initial, final, counts):
+def measure(folder, solver, kind, initial, final, counts, epsilon=0.01):
     neighbors = STENCILS[kind]
     common = kind == "common"
     smooth = kind == "smooth"
@@ -39,7 +39,7 @@ def measure(folder, solver, kind, initial, final, counts):
     if common or any(line.startswith("common=") for line in log):
         assert f"common={int(common)}" in log
     scales = [float(line.split("=")[1]) for line in log if line.startswith("transition=")]
-    assert scales == ([0.01] if smooth else [])
+    assert scales == ([epsilon] if smooth else [])
     steps = int(log[-1].split()[0].split("=")[1])
     attempts = np.array([line.split(",")[1:] for line in log if line.startswith("attempt,")],
                         dtype=float)
