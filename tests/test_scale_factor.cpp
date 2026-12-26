@@ -1,4 +1,5 @@
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -129,7 +130,11 @@ TEST(Friedmann, RejectsUnphysicalInputs) {
 
 TEST(AmrScale, FrameCombinesExpansionAndRotationAboutCenter) {
     Options::Grid const grid{.omega = {-1, 2, 1}, .scale = {.initial = 0.5, .rate = 0.25}};
+    std::feclearexcept(FE_OVERFLOW);
     AmrFrame const frame(1, grid);
+    EXPECT_THROW(AmrFrame::supercomovingFactors(1e100), std::overflow_error);
+    EXPECT_THROW(AmrFrame::supercomovingFactors(1e-100), std::overflow_error);
+    EXPECT_EQ(std::fetestexcept(FE_OVERFLOW), 0);
     EXPECT_EQ(frame.boxLength(), 0.75);
     AmrFrame::Vector const q{0.75, 0.625, 0.125};
     AmrFrame::Vector const v{0.25, -0.1, 0.5};

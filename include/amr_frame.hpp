@@ -23,8 +23,10 @@ public:
         if (!(length_ > 0 && std::isfinite(length_) && std::isfinite(time))) {
             throw std::invalid_argument("AMR needs finite time and positive finite grid.boxLength");
         }
-        if (!(scale_.a * length_ > 0 && std::isfinite(scale_.a * length_) &&
-                std::isfinite(scale_.adot * length_))) {
+        constexpr double max = std::numeric_limits<double>::max();
+        long double const length = length_;
+        if (!(scale_.a * length <= max && std::abs(scale_.adot) * length <= max &&
+                scale_.a * length_ > 0)) {
             throw std::invalid_argument("AMR scale must give finite lengths and velocities");
         }
         if (!grid.omega.rotating()) {
@@ -36,15 +38,14 @@ public:
         // Form the norm in wider precision before normalizing even tiny angular velocities.
         long double const rate =
             std::hypot(static_cast<long double>(omega_[0]), omega_[1], omega_[2]);
-        if (!std::isfinite(rate) || rate * boxLength() > std::numeric_limits<double>::max()) {
+        if (!std::isfinite(rate) || rate * boxLength() > max) {
             throw std::invalid_argument("AMR grid.omega must give finite mesh velocities");
         }
         if (identity_) {
             return;
         }
         // The furthest rotated corner lies at most half a diagonal from the center.
-        if (boxLength() >
-            (std::numeric_limits<double>::max() - 0.5 * length_) / (0.5 * std::numbers::sqrt3)) {
+        if (0.5 * std::numbers::sqrt3 * boxLength() > max - 0.5 * length_) {
             throw std::invalid_argument("AMR grid.boxLength can overflow rotated coordinates");
         }
         // Rodrigues' formula. The half angle avoids cancellation in 1 - cos(theta).
@@ -71,13 +72,15 @@ public:
 
     // Factors for momentum, density, total energy and entropy tracer, in Euler field order.
     static std::array<double, 6> supercomovingFactors(double a) {
-        double const volume = a * a * a;
-        double const momentum = volume * a;
-        double const energy = momentum * a;
-        if (!(energy > 0 && std::isfinite(energy) && std::isfinite(1 / energy))) {
+        // Check the largest exponent before forming a^5 or its inverse in double.
+        long double const fifth = static_cast<long double>(a) * a * a * a * a;
+        constexpr double max = std::numeric_limits<double>::max();
+        if (!(fifth > 1.0L / max && fifth <= max)) {
             throw std::overflow_error("AMR supercomoving units out of range");
         }
-        return {momentum, momentum, momentum, volume, energy, volume};
+        double const volume = a * a * a;
+        double const momentum = volume * a;
+        return {momentum, momentum, momentum, volume, static_cast<double>(fifth), volume};
     }
 
     Vector toInertialVector(Vector const& v) const {
