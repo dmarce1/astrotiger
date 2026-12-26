@@ -82,6 +82,37 @@ TEST(TransportSimd, M2StiffRatePreservesAllFieldsInPlace) {
     }
 }
 
+TEST(TransportSimd, M2UpdatePreservesStationaryFieldsForEveryMask) {
+    constexpr double unit = 4.;
+    // The signs of stationary zeros must come from input. Scaling the
+    // stationary large fields before applying the mask would overflow.
+    radiation::M2 const input{-0., 11., 12., -0., -0., 15., 16., -0., 18.};
+    constexpr double large = std::numeric_limits<double>::max();
+    radiation::M2 const initial{0., large, -large, 0., 0., -large, large, 0., large};
+    for (unsigned mask = 0; mask < (1u << input.size()); ++mask) {
+        auto next = initial;
+        auto expected = input;
+        for (std::size_t f = 0; f < next.size(); ++f) {
+            if (mask & (1u << f)) {
+                next[f] = (f % 2 ? -1. : 1.) * (f + 1);
+                expected[f] = next[f] * unit;
+            }
+        }
+        using radiation::moment_detail::finishExchange;
+        auto gray = input;
+        std::feclearexcept(FE_ALL_EXCEPT);
+        finishExchange(gray, gray, initial, next, unit, 1., false);
+        finishExchange(next, input, initial, next, unit, 1., false);
+        ASSERT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID), 0) << mask;
+        for (std::size_t f = 0; f < next.size(); ++f) {
+            ASSERT_EQ(gray[f], expected[f]) << mask << " field " << f;
+            ASSERT_EQ(next[f], expected[f]) << mask << " field " << f;
+            ASSERT_EQ(std::signbit(gray[f]), std::signbit(expected[f])) << mask << " field " << f;
+            ASSERT_EQ(std::signbit(next[f]), std::signbit(expected[f])) << mask << " field " << f;
+        }
+    }
+}
+
 TEST(TransportSimd, OverlappingFacesMatchOrderedScalarFluxes) {
     using radiation::detail::M1Cell;
     constexpr int width = std::experimental::native_simd<double>::size();

@@ -1844,8 +1844,10 @@ require only element alignment.
 * Gray and multigroup material exchange pack the fields within each band
   for unit conversions, convergence checks and rate updates. M2 normalization
   and stiff rates use ordinary loops so the compiler can choose the division
-  width. Masked M2 updates still use explicit SIMD. Energy and momentum
-  sums keep their original frequency order.
+  width. Masked M2 updates use two four-field blocks and a scalar tail.
+  This keeps GCC from hoisting a 512-bit broadcast into the rate loop on
+  MrCharlie when the mode is chosen at runtime. Energy and momentum sums
+  keep their original frequency order.
 * Gray M2 and M3 closures pack azimuths or polar nodes. The pack width
   divides the quadrature row length, including for custom angular orders.
   Multidimensional M3 also checks the sufficient positivity bound for
