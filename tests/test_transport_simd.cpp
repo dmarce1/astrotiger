@@ -63,7 +63,7 @@ TEST(TransportSimd, ExchangePreservesStationaryFieldsAndResolvesSmallChanges) {
     checkExchange<16>();
 }
 
-TEST(TransportSimd, M2StiffRateKeepsBothBlocksAndTailInOrder) {
+TEST(TransportSimd, M2StiffRatePreservesAllFieldsInPlace) {
     // The ratio unit / dt would overflow. Each individual rate is finite
     // when the normalized difference is converted before division.
     constexpr double unit = 0x1p1000, dt = 0x1p-32;
