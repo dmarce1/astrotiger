@@ -157,10 +157,14 @@ namespace {
         {key "_m3", time, {width, 1}, runLiteratureRadiation, "M3 " description}
         RADIATION_TRIPLET("emitting_sphere", 4, 64, "homogeneous emitter in vacuum"),
         RADIATION_TRIPLET("su_olson", 10, 240, "Su-Olson source slab"),
-        RADIATION_TRIPLET("crossing_beams", 6, 32, "crossing beams in vacuum"),
-        RADIATION_TRIPLET("single_shadow", 1.2, 48, "single beam shadow"),
-        RADIATION_TRIPLET("double_shadow", 1.2, 48, "two beam shadow"),
-        RADIATION_TRIPLET("line_source", 1, 16, "scattering line source"),
+#define PLANAR_RADIATION(key, time, width, description) \
+        RADIATION_TRIPLET(key, time, width, description), \
+        {key "_m4", time, {width, 1}, runLiteratureRadiation, "M4 " description}
+        PLANAR_RADIATION("crossing_beams", 6, 32, "crossing beams in vacuum"),
+        PLANAR_RADIATION("single_shadow", 1.2, 48, "single beam shadow"),
+        PLANAR_RADIATION("double_shadow", 1.2, 48, "two beam shadow"),
+        PLANAR_RADIATION("line_source", 1, 16, "scattering line source"),
+#undef PLANAR_RADIATION
         RADIATION_TRIPLET("advected_pulse", 4.8e-5, 128, "advected radiation pulse (s)"),
         RADIATION_TRIPLET("pressure_tube", 3.177e-6, 128, "radiation pressure tube (s)"),
         RADIATION_TRIPLET("radiative_acoustic", 7.5, 64, "radiation-modified sound wave"),

@@ -161,11 +161,7 @@ static void transportGray(std::span<State const> input, std::span<State> output,
             u[4] += isotropic;
             u[7] += isotropic;
             if constexpr (std::is_same_v<State, M4>) {
-                // <n_i^4> = 1/5, <n_i^2 n_j^2> = 1/15 for i != j.
-                double const mixed = (1 - damping) * u[0] / 15;
-                u[16] += 3 * mixed;
-                u[19] += mixed;
-                u[23] += 3 * mixed;
+                addIsotropicFourth(u, (1 - damping) * u[0]);
             }
         }
     }

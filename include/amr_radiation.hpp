@@ -161,9 +161,7 @@ class Radiation {
             u[4] += isotropic;
             u[7] += isotropic;
             if constexpr (std::is_same_v<State, radiation::M4>) {
-                u[16] += (1 - damping) * u[0] / 5;
-                u[19] += (1 - damping) * u[0] / 15;
-                u[23] += (1 - damping) * u[0] / 5;
+                radiation::addIsotropicFourth(u, (1 - damping) * u[0]);
             }
         }
     }

@@ -132,15 +132,17 @@ ctest --test-dir build -R Volume --output-on-failure
 | `alfven_wave` | 32² | 3 | 1/√2 | Silo snapshots |
 | `orszag_tang` | 64² | 2 | 0.5 | Silo snapshots |
 | `radiation_front` | 256 | 1 | 0.15 | Final CSV profile |
-| `marshak`, `marshak_m2`, `marshak_m3` | 256 | 1 | 1 | Final CSV including material energy |
+| `marshak`, `marshak_m2`, `marshak_m3`, `marshak_m4` | 256 | 1 | 1 | Final CSV including material energy |
 | [OctoTiger M1, M2 and M3 suite](benchmark/radiation_campaign.md) | Various | 1 | By problem | Gaussian diffusion, streaming wave and front, thermal and equilibrium spheres, shocks and radiating blast |
 | `gaussian_pulse` (also `gaussian`) | 256 | 3 | 0.2 | Final CSV profile with exact P1 cell averages |
 | `gaussian_pulse_m1` | 256 | 3 | 0.2 | Final CSV profile with P1 comparison |
 | `gaussian_pulse_m2` | 256 | 3 | 0.2 | Final CSV including Pxx and P1 comparison |
 | `gaussian_pulse_m3` | 256 | 3 | 0.2 | Final CSV including Pxx, Qxxx and P1 comparison |
+| `gaussian_pulse_m4` | 256 | 3 | 0.2 | Final CSV including Pxx, Qxxx, Rxxxx and P1 comparison |
 | `radiation_m1` | 64 | 1 | 0.05 | Final CSV including pressure and gas energy and momentum |
 | `radiation_m2` | 64 | 3 | 0.05 | Final CSV including pressure and gas energy and momentum |
 | `radiation_m3` | 64 | 3 | 0.05 | Final CSV including Pxx, Qxxx and gas energy and momentum |
+| `radiation_m4` | 64 | 3 | 0.05 | Final CSV including Pxx, Qxxx, Rxxxx and gas energy and momentum |
 | `radiation_diffusion` | 16³ | 3 | 0.05 | Silo snapshots at cell optical depth 10⁴ |
 | `mms_hydro`, `mms_radiation`, `mms_coupled` | 16³ | 3 | 0.05 | Aggregate relative L2 error |
 
@@ -730,12 +732,14 @@ An unsuffixed benchmark name selects M1.
 ./build/astrotiger --run.problem=gaussian_pulse_m2 --grid.order=4
 ./build/astrotiger --run.problem=gaussian_pulse_m3 --grid.order=4
 ./build/astrotiger --run.problem=radiation_m3 --radiation.clightRsla=4
+./build/astrotiger --run.problem=gaussian_pulse_m4 --grid.order=4
+./build/astrotiger --run.problem=radiation_m4 --radiation.clightRsla=4
 ```
 
 The `radiation_m*` cases perform periodic radiation transport and local
 implicit exchange with moving material. The gray M1 case uses backward Euler.
-M2 and M3 use the same DG and IMEX orders as the scattering pulse, with
-backward Euler at order 1. All three hold density fixed and omit hydrodynamic fluxes.
+M2 through M4 use the same DG and IMEX orders as the scattering pulse, with
+backward Euler at order 1. All four hold density fixed and omit hydrodynamic fluxes.
 A 25% cosine perturbation in radiation energy
 relaxes against gas initially moving at 0.01 c, with absorption 10 and
 extinction 40 per unit length. These runs check total energy and longitudinal
@@ -1121,7 +1125,7 @@ The initial mode amplitude multiplies
 `exp(-at) k sin(ωt)/(3ω)` for the corresponding sine mode of flux.
 The mean energy is constant. The [reference](src/gaussian_pulse.cpp)
 averages each mode over the cell with a sinc factor. The printed norms are
-absolute L2 differences of cell averages at radiation time t/R. For M1, M2 and M3 these differences
+absolute L2 differences of cell averages at radiation time t/R. For M1 through M4 these differences
 also include the effect of changing closure. The M1 pulse uses the
 [whole-cell M1 limiter](#whole-cell-m1-realizability). The linear P1
 reference retains its original transport scheme.
@@ -1212,7 +1216,7 @@ commands, work distribution and traffic counters.
 | Helmholtz EOS | Periodic Newtonian square or cube, build with `ASTROTIGER_HELMHOLTZ=ON` | RK |
 | [Ideal MHD](benchmark/amr_mhd_ader.md) | Periodic CT or GLM problems | RK or ADER |
 | [Self-gravity](benchmark/amr_gravity.md) | Stationary periodic 3D Euler with an auxiliary Poisson grid | RK or ADER with split gravity |
-| [Radiation](benchmark/amr_radiation.md) | 1D front and periodic 3D M1/M2/M3 transport tests | Finite volume |
+| [Radiation](benchmark/amr_radiation.md) | 1D front and periodic 3D M1 through M4 transport tests | Finite volume |
 
 Each row supports multiple HPX localities with synchronized or subcycled
 steps. Hydro and radiation advance on the patch owners. The gravity solve
@@ -1782,6 +1786,66 @@ compare both counterstreaming beams with their exact translations and
 integrate the squared error of all sixteen reconstructed fields using
 five Gauss points per cell.
 
+## Gray M4 transport
+
+[`radiation::M4`](include/m4_closure.hpp) evolves 25 independent moments.
+The first 16 match M3. The remaining nine are
+`Rxxxx, Rxxxy, Rxxxz, Rxxyy, Rxxyz, Rxyyy, Rxyyz, Ryyyy, Ryyyz`.
+The Q flux uses the evolved R, and the R flux uses the fifth moment S.
+The identities `Rijkk = Pij` and `Sijkll = Qijk` recover all components
+with two or more z indices. Call `closeM4(u)` once per state and pass
+the result to `m4Flux(u, s, d)` in each direction.
+
+The [entropy solver](src/gray_entropy.hpp) follows
+[Monreal and Frank, equations 14–15](https://arxiv.org/pdf/0812.3063#page=6).
+It fits the frequency-integrated intensity proportional to
+`(α·m)⁻⁴`, with a quartic angular polynomial positive at every ordinate.
+The Newton matrix uses the same polar and azimuthal rule as the moments.
+Tracing the 36 degree-seven and 45 degree-eight sums supplies all lower
+powers. Set `-DASTROTIGER_M4_LATITUDES=N` for even N ≥ 6, default 64
+with 2N azimuths. Vacuum and consistent one- and two-beam states have
+analytic fluxes. A finite grid can miss narrow distributions, in which
+case the solver reports a domain error.
+
+The [axial solver](src/m4_slab.cpp) fits five multipliers to
+`u = (E, Hx, Pxx, Qxxx, Rxxxx)`. For continuous support on [−1,1],
+[Schneider, Lemma 3.4](https://arxiv.org/pdf/1602.02590#page=4)
+requires both matrices below to be positive semidefinite, with indices
+starting at zero.
+
+```text
+Aij = u[i+j]                  0 ≤ i,j ≤ 2
+Bij = u[i+j] − u[i+j+2]      0 ≤ i,j ≤ 1
+```
+
+Singular limits give one or two rings, or a ring and the two poles.
+Interior states also need support on the discrete polar grid, tested
+using the adjacent-node facets of
+[Alldredge and Schneider, Appendix A](https://arxiv.org/pdf/1501.03660#page=24).
+Transverse slab data use all 25 constraints in x-polar coordinates.
+For nonaxial controls, a strictly positive P4 reconstruction certifies
+near-isotropic states using the [spherical harmonic addition theorem](https://mathworld.wolfram.com/SphericalHarmonicAdditionTheorem.html).
+Otherwise the limiter checks joint realizability with a positive fit
+or an analytic beam solution.
+
+[`M4State`](include/m4_state.hpp) stores nine independent S components
+for the slab DG flux and eleven in multiple dimensions.
+[`M4Exchange`](include/m4_exchange.hpp) uses the same IMEX stages and
+reduced-speed conservation weights as M3. Stationary scattering relaxes
+Rxxxx and Ryyyy to E/5 and Rxxyy to E/15. The remaining independent R
+components decay to zero. [Periodic finite-volume transport](include/m4_transport.hpp)
+uses the same isotropic target.
+
+The CPU drivers `gaussian_pulse_m4` and `radiation_m4` support orders
+1–4. The profiles include Rxxxx. First-order cases include `marshak_m4`,
+`crossing_beams_m4`, `single_shadow_m4`, `double_shadow_m4` and
+`line_source_m4`. The periodic cases `streaming_front_m4`,
+`streaming_wave_m4` and `gaussian_diffusion_m4` also support patch AMR.
+The [closure tests](tests/test_m4_closure.cpp) compare all three fluxes
+against independently integrated quartic photon intensities. The
+[DG tests](tests/test_dg_m4.cpp) measure convergence of all 25 fields
+for counterstreaming beams.
+
 ## Optically thick radiation diffusion
 
 For cell optical depth `tau = chi * dx`, the M1 HLL and LLF solvers multiply the
@@ -1995,6 +2059,22 @@ The [exchange tests](tests/test_m3_exchange.cpp) compare all sixteen
 rates against direct angular integration, check boosted blackbody
 equilibrium and verify conservation with reduced light speed.
 
+For M4 the [fourth-moment rate](src/moment_exchange.hpp) follows by
+integrating the same collision operator against four direction cosines.
+With `t = β²` and `b = (5a − 4)/t`, the rate divided by 𝑐̂ is
+
+```text
+R    L [A U − χ(R − S·β)]
+U = c₄ ββββ + d sym(ββδ) + e sym(δδ)
+c₄ = (7b − 5a)/(2t),    d = (a − t c₄)/7,    e = ((1 − t a)/3 − t d)/5
+```
+
+Here `sym` sums the six and three distinct permutations respectively.
+The small-speed series gives `c₄ → 8/21`. Tracing U recovers D.
+The [M4 exchange tests](tests/test_m4_exchange.cpp) check all 25 rates
+against angular integration, moving equilibrium and the implicit stage
+equations with gas energy and momentum conservation.
+
 Pass `kappa, chi` directly for fixed coefficients, or use the
 [opacity models](include/opacities.hpp) adapted from
 [OctoTiger](https://github.com/STEllAR-GROUP/octotiger/blob/5a919c966e6a9e9f2bb7fa12b9386045d795858a/octotiger/radiation/opacities.hpp).
@@ -2184,7 +2264,7 @@ require only element alignment.
   GCC from hoisting a 512-bit broadcast into the stiff-rate loop. Both
   paths preserve the original bits of stationary fields. Energy and
   momentum sums keep their original frequency order.
-* Gray M2 and M3 closures pack azimuths or polar nodes. The pack width
+* Gray M2 through M4 closures pack azimuths or polar nodes. The pack width
   divides the quadrature row length, including for custom angular orders.
   Multidimensional M3 also checks the sufficient positivity bound for
   near-isotropic states across cells, with individual checks for other states.

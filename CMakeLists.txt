@@ -691,6 +691,9 @@ if(BUILD_TESTING)
     set_tests_properties(Problems.Literature_su_olson_${order} PROPERTIES
       PASS_REGULAR_EXPRESSION "energy_residual=.*integral_material=")
   endforeach()
+  foreach(case crossing_beams single_shadow double_shadow line_source)
+    problem_test(Literature_${case}_m4 --run.problem=${case}_m4 --grid.cellsPerAxis=12 --run.finalTime=.45)
+  endforeach()
   problem_test(Literature_ShellAtmosphere --run.problem=dusty_shell_m1 --grid.cellsPerAxis=16)
   problem_test(Literature_SphereAlias --run.problem=emitting_sphere --run.mode=opaque
     --grid.cellsPerAxis=16 --run.finalTime=.1)

@@ -11,6 +11,14 @@ namespace radiation {
 // The six omitted components follow from Rijkk = Pij.
 using M4 = std::array<double, 25>;
 
+// Isotropic source contributions during scattering or emission.
+inline void addIsotropicFourth(M4& u, double energy) {
+    double const pure = energy / 5;
+    u[16] += pure;
+    u[19] += energy / 15;
+    u[23] += pure;
+}
+
 inline void setIsotropicFourth(auto& u) {
     u[16] = u[23] = u[0] / 5;
     u[19] = u[0] / 15;
