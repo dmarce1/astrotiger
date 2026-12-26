@@ -102,7 +102,11 @@ struct NohLimiter {
         // If the mean itself needs the tracer, retain it without any slopes.
         V safe = center;
         where(center <= 0, safe) = V(1.0);
-        theta *= Gas::positiveTheta(safe, minimum);
+        // In the cold implosion an almost vanishing control pressure
+        // leaves no room for a transverse momentum correction. Limit
+        // the drop in thermal energy to a tenth of its cell-mean value.
+        constexpr double thermalFraction = 0.9;
+        theta *= Gas::positiveTheta(safe, minimum, thermalFraction);
         where(center <= 0, theta) = V(0.0);
         if (momentRoom) {
             // Use the final pressure-limited controls. Before scaling even

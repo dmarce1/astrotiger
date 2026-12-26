@@ -42,7 +42,11 @@ receive a slope change. Only the integrated moments are constrained.
 
 * The sum of the absolute changes in linear coefficients bounds the change
   at every Bernstein control. Weights reserve room above both the density
-  and total-energy floors. Noh also reserves thermal energy at each control.
+  and total-energy floors. The cold Noh test uses a stronger pressure
+  limiter. Before projection its controls retain at least 90% of the
+  thermal energy computed from the mean state when that energy is positive.
+  This leaves room for a transverse correction. The projection uses the
+  resulting control energies to bound that correction.
 * A density correction carries the cell's mean velocity and specific
   kinetic energy, capped by its specific total energy. This preserves
   constant-pressure contacts. The residual angular correction enters the
