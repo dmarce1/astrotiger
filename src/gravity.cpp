@@ -446,6 +446,8 @@ struct Solver::Impl {
             throw std::invalid_argument("Unknown gravity boundary");
         }
         h = length / n;
+        if (h == 0)
+            throw std::invalid_argument("Gravity cell width underflows");
         if (opts.hermiteDegree) {
             int const r = opts.hermiteDegree + 1;
             components = r * r * r;
@@ -492,7 +494,7 @@ struct Solver::Impl {
         throw std::runtime_error("Gravity multigrid did not converge");
     }
 
-    void restoreUnits(double scale) {
+    void restoreUnits(long double scale) {
         auto& fine = levels.front();
         // G and the source scaling may cancel even when 4*pi*G overflows double.
         long double const units =
@@ -541,6 +543,10 @@ struct Solver::Impl {
         Result result;
         result.outsideExpansion = exterior && exterior->outside();
         int const r = opts.hermiteDegree + 1;
+        double const length = fine.n * h;
+        int const lengthExponent = std::ilogb(length);
+        double const fraction = std::ldexp(length, -lengthExponent);
+        int const massShift = std::ilogb(-scale);
         std::size_t const pitch = fine.n + 2;
         // Expand compact inputs into ghosted planes in reverse order. This
         // permits aliasing the input with fields and leaves Phi in fine.phi.
@@ -551,9 +557,43 @@ struct Solver::Impl {
                 stats = solveScalar(input).final;
             } else {
                 std::fill(fine.phi.begin(), fine.phi.end(), 0.);
-                for (std::size_t p = 0; p < size; ++p)
-                    fine.rhs[p] = scale * input[p];
-                exterior->fill(fine, {q / (r * r), q / r % r, q % r}, fine.n * h);
+                // Each derivative contributes 1/length. Leave the power of
+                // two out of the exterior evaluation so even a high derivative
+                // can be squared safely when computing the residual norm.
+                std::array<int, 3> const powers{q / (r * r), q / r % r, q % r};
+                exterior->fill(fine, powers, fraction);
+                int const order = powers[0] + powers[1] + powers[2];
+                int const boundaryShift = massShift + order * lengthExponent;
+                int shift = boundaryShift;
+                if (q != 0) {
+                    // A density derivative is independent of the mass. Pick
+                    // common units for the source and the harmonic forcing.
+                    double peak = 0;
+                    for (double x : input)
+                        peak = std::max(peak, std::abs(x));
+                    if (!std::isfinite(peak))
+                        throw std::invalid_argument("Nonfinite Hermite source");
+                    if (peak > 0) {
+                        shift = -std::ilogb(peak);
+                        if (shift > boundaryShift &&
+                            std::ranges::any_of(fine.phi, [](double x) { return x != 0; }))
+                            shift = boundaryShift;
+                    }
+                }
+                if (shift < boundaryShift) {
+                    double const factor = std::ldexp(1., shift - boundaryShift);
+                    for (double& x : fine.phi)
+                        x *= factor;
+                }
+                long double const planeScale = std::ldexp(-1.L, shift);
+                if (shift >= -1022 && shift <= 1023) {
+                    double const factor = static_cast<double>(planeScale);
+                    for (std::size_t p = 0; p < size; ++p)
+                        fine.rhs[p] = factor * input[p];
+                } else {
+                    for (std::size_t p = 0; p < size; ++p)
+                        fine.rhs[p] = std::ldexp(-input[p], shift);
+                }
                 // A vanishing density derivative can have a nonzero harmonic
                 // solution. Include the inhomogeneous ghosts in the norm.
                 double const norm = std::sqrt(
@@ -562,7 +602,7 @@ struct Solver::Impl {
                     throw std::invalid_argument("Nonfinite Hermite source or boundary");
                 if (norm > 0)
                     stats = opts.order == 4 ? poisson<4>(norm) : poisson<2>(norm);
-                restoreUnits(scale);
+                restoreUnits(planeScale);
             }
             result.final.cycles = std::max(result.final.cycles, stats.cycles);
             result.final.relativeResidual =
