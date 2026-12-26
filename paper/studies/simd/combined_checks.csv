@@ -1,0 +1,6 @@
+earlier,constant_rate,band,1024,9216,7.4000000002128e-06,0,0
+earlier,gray_stage,solve,1,9,7.0993144122405e-05,0,0
+earlier,group_stage,solve,1,27,4.4069417265607e-05,0,0
+latest,constant_rate,band,1024,9216,7.4000000002128e-06,0,0
+latest,gray_stage,solve,1,9,7.0993144122405e-05,0,0
+latest,group_stage,solve,1,27,4.4069417265607e-05,0,0
