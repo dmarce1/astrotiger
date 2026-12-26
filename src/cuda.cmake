@@ -1,0 +1,28 @@
+# Compile device code separately. HPX, the host SIMD headers and -march=native
+# are only needed by the C++23 adapters, never by nvcc.
+enable_language(CUDA)
+add_library(astro_cuda STATIC
+  src/cuda_backend.cu src/cuda_gravity.cu src/cuda_hydro.cu
+  src/cuda_mhd.cu src/cuda_radiation.cu)
+target_include_directories(astro_cuda PUBLIC ${PROJECT_SOURCE_DIR}/include)
+set_target_properties(astro_cuda PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
+target_compile_options(astro_cuda PRIVATE $<$<CUDA_COMPILER_ID:NVIDIA>:--fmad=false>)
+target_compile_definitions(astro_cuda INTERFACE ASTROTIGER_CUDA)
+set_property(SOURCE src/periodic_radiation.cpp src/m2_transport.cpp src/cuda_radiation.cu
+  APPEND PROPERTY COMPILE_DEFINITIONS
+  ASTROTIGER_M2_LATITUDES=${ASTROTIGER_M2_LATITUDES}
+  ASTROTIGER_M3_LATITUDES=${ASTROTIGER_M3_LATITUDES})
+
+target_link_libraries(grid_io INTERFACE astro_cuda)
+foreach(target gravity amr_mhd)
+  target_link_libraries(${target} PRIVATE astro_cuda)
+endforeach()
+if(BUILD_TESTING)
+  add_executable(cuda_tests tests/test_cuda_backend.cpp tests/test_cuda_gravity.cpp
+    tests/test_cuda_hydro.cpp tests/test_cuda_mhd.cpp tests/test_cuda_radiation.cpp
+    src/periodic_radiation.cpp src/m2_transport.cpp src/m3_slab.cpp src/m2_closure.cpp
+    src/m3_closure.cpp src/constants.cpp src/opacities.cpp src/radiation.cpp src/random.cpp)
+  target_link_libraries(cuda_tests PRIVATE astro_cuda gravity amr_hydro amr_mhd
+    GTest::gtest_main HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
+  gtest_discover_tests(cuda_tests PROPERTIES ENVIRONMENT "APEX_DISABLE=1" RESOURCE_LOCK gpu)
+endif()

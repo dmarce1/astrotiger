@@ -16,6 +16,10 @@
 #include <utility>
 #include <vector>
 
+#ifdef ASTROTIGER_CUDA
+#include "cuda_backend.hpp"
+#include "cuda_gravity.hpp"
+#endif
 #include "gravity.hpp"
 #include "gravity_boundary.hpp"
 #include "stellar_profile.hpp"
@@ -400,6 +404,9 @@ struct Solver::Impl {
     Options opts;
     double h;
     std::vector<Level> levels;
+#ifdef ASTROTIGER_CUDA
+    std::optional<astro_cuda::Gravity> gpu;
+#endif
     std::vector<double> fields;
     int components = 1;
 #ifdef ASTROTIGER_JAMES
@@ -456,6 +463,16 @@ struct Solver::Impl {
                 throw std::length_error("Hermite fields too large");
             fields.resize(components * pitch * pitch * pitch);
         }
+#ifdef ASTROTIGER_CUDA
+        // Select once per solver. Boundary data and the result live on the
+        // host, but only the selected backend needs a coarse hierarchy.
+        if (astro_cuda::enabled(std::size_t(n) * n * n)) {
+            bool const periodic = opts.boundary == Boundary::periodic;
+            levels.emplace_back(n, n, periodic, opts.order);
+            gpu.emplace(n, opts.order, periodic);
+            return;
+        }
+#endif
         for (int width = n; width >= 2; width /= 2) {
             levels.emplace_back(width, n, opts.boundary == Boundary::periodic, opts.order);
         }
@@ -468,6 +485,17 @@ struct Solver::Impl {
     template <int order>
     Convergence poisson(double sourceNorm) {
         auto& fine = levels.front();
+#ifdef ASTROTIGER_CUDA
+        if (gpu) {
+            auto const [count, relative] = gpu->solve(fine.phi.data(), fine.rhs.data(),
+                sourceNorm, opts.tolerance, opts.maxCycles, opts.symmetricCycles);
+            if (fine.periodic) {
+                fine.updateGhosts();
+                fine.fixGauge();
+            }
+            return {count, relative};
+        }
+#endif
         int const fixed = opts.symmetricCycles;
         int const limit = fixed ? fixed : opts.maxCycles;
         for (int count = 1; count <= limit; ++count) {

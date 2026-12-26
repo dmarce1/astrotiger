@@ -4,16 +4,58 @@
 #include <cstddef>
 #include <functional>
 #include <limits>
+#include <numbers>
 #include <numeric>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
 
 #include "constants.hpp"
+#ifdef ASTROTIGER_CUDA
+#include "cuda_backend.hpp"
+#include "cuda_radiation.hpp"
+#include "dg/dg_matrices.hpp"
+#endif
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
 #include "radiation_exchange.hpp"
 #include "thermal_root.hpp"
+
+#ifdef ASTROTIGER_CUDA
+namespace astro_cuda {
+
+template <int n>
+static AngularRule angularTable() {
+    using Rule = dg_detail::Rule<n, Quadrature::gaussLegendre>;
+    static auto const table = [] {
+        std::array<double, 3 * (n / 2) + 4 * n> values;
+        int f = 0;
+        for (int i = n / 2; i < n; ++i) {
+            double const z = Rule::nodes[i];
+            values[f++] = z;
+            values[f++] = std::sqrt(1 - z * z);
+            values[f++] = Rule::weights[i] / (4 * n);
+        }
+        for (int j = 0; j < 2 * n; ++j) {
+            double const phi = (j + 0.5) * std::numbers::pi / n;
+            values[f++] = std::cos(phi);
+            values[f++] = std::sin(phi);
+        }
+        return values;
+    }();
+    return {n, table.data()};
+}
+
+AngularRule angularRule(int rank) {
+    if (rank == 1) {
+        return {};
+    }
+    return rank == 2 ? angularTable<ASTROTIGER_M2_LATITUDES>() :
+                       angularTable<ASTROTIGER_M3_LATITUDES>();
+}
+
+}    // namespace astro_cuda
+#endif
 
 namespace radiation {
 
@@ -42,6 +84,21 @@ static void transportGray(std::span<State const> input, std::span<State> output,
     if (!(center >= 0)) {
         throw std::invalid_argument("Gray transport exceeds the multidimensional CFL limit");
     }
+#ifdef ASTROTIGER_CUDA
+    // Slabs use a different angular grid. Leave their specialized closure
+    // and the zero-transport path on the host.
+    if ((shape[1] > 1 || shape[2] > 1) && courant > 0 &&
+        count <= std::numeric_limits<int>::max() && astro_cuda::enabled(count)) {
+        constexpr int rank = std::is_same_v<State, M3> ? 3 : 2;
+        static_assert(sizeof(State) == (rank + 1) * (rank + 1) * sizeof(double));
+        astro_cuda::RadiationGrid const grid{
+            {static_cast<int>(shape[0]), static_cast<int>(shape[1]), static_cast<int>(shape[2])}};
+        if (astro_cuda::radiationTransport(rank, grid, input.data(), output.data(), 1, courant,
+                1 / (1 + chi * cdt), 0, astro_cuda::angularRule(rank))) {
+            return;
+        }
+    }
+#endif
     // Each face uses (flux_L + flux_R + U_L - U_R)/2. Distribute the two
     // contributions separately so one angular inversion serves all six faces.
     for (std::size_t i = 0; i < count; ++i) {
