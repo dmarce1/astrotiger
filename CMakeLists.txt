@@ -71,6 +71,8 @@ set(astrotiger_src
   src/main.cpp
   src/problems.cpp
   src/hydro_run.cpp
+  src/amr_gravity.cpp
+  src/amr_launch.cpp
   src/mhd_run.cpp
   src/gravity_run.cpp
   src/radiation_run.cpp
@@ -193,17 +195,44 @@ add_executable(dg_constants_benchmark EXCLUDE_FROM_ALL benchmark/dg_constants.cp
 target_link_libraries(dg_constants_benchmark PRIVATE dg_transforms)
 target_compile_options(dg_constants_benchmark PRIVATE -ffp-contract=off -ffunction-sections -fdata-sections)
 
+add_library(amr_parallel STATIC src/amr_parallel.cpp src/amr_collectives.cpp)
+target_link_libraries(amr_parallel PUBLIC dg_transforms HPX::hpx)
+target_compile_options(amr_parallel PRIVATE ${CXX_FLAGS}
+  $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+
 add_library(amr_mhd STATIC src/amr_mhd.cpp)
-target_link_libraries(amr_mhd PUBLIC dg_transforms)
+target_link_libraries(amr_mhd PUBLIC dg_transforms amr_parallel)
 target_compile_options(amr_mhd PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 target_link_options(amr_mhd INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
 
 add_library(amr_hydro STATIC src/amr_hydro.cpp src/cosmology.cpp)
-target_link_libraries(amr_hydro PUBLIC dg_transforms HPX::hpx grid_io)
+target_link_libraries(amr_hydro PUBLIC dg_transforms HPX::hpx grid_io amr_parallel)
 target_compile_options(amr_hydro PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 target_link_options(amr_hydro INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
+add_executable(hpx_patches benchmark/hpx_patches.cpp)
+target_link_libraries(hpx_patches PRIVATE amr_hydro)
+if(BUILD_TESTING)
+  add_executable(compare_patch_fields benchmark/compare_patch_fields.cpp)
+  target_link_libraries(compare_patch_fields PRIVATE HDF5::HDF5)
+  set(ASTROTIGER_AMR_LAUNCHER "" CACHE STRING "Optional two-locality HPX/MPI launcher, e.g. mpiexec -n 2")
+  if(ASTROTIGER_AMR_LAUNCHER)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME AmrDistributed.Checkpoints COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_hpx_patches.py $<TARGET_FILE:astrotiger>
+      --compare $<TARGET_FILE:compare_patch_fields> --threads 1 --launcher "${ASTROTIGER_AMR_LAUNCHER}")
+    set_tests_properties(AmrDistributed.Checkpoints PROPERTIES PROCESSORS 2 TIMEOUT 240)
+  endif()
+  add_test(NAME AmrParallel.Sod COMMAND hpx_patches --hpx:threads=2 --hpx:use-process-mask
+    --width=32 --levels=2 --cycles=4 --repeats=1)
+  add_test(NAME AmrParallel.OctreeSod COMMAND hpx_patches --hpx:threads=2 --hpx:use-process-mask
+    --octree --width=32 --levels=1 --cycles=7 --repeats=1)
+  add_test(NAME AmrParallel.Sedov COMMAND hpx_patches --hpx:threads=2 --hpx:use-process-mask
+    --volume --octree --width=12 --cycles=2 --repeats=1)
+  set_tests_properties(AmrParallel.Sod AmrParallel.OctreeSod AmrParallel.Sedov
+    PROPERTIES ENVIRONMENT "APEX_DISABLE=1" PROCESSORS 2)
+endif()
 add_executable(amr_benchmark EXCLUDE_FROM_ALL benchmark/amr_benchmark.cpp src/util.cpp)
 target_link_libraries(amr_benchmark PRIVATE amr_hydro ${ASTROTIGER_STACKTRACE_LIBRARY})
 
@@ -243,6 +272,7 @@ if(ASTROTIGER_HELMHOLTZ)
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
   target_link_options(astro_helmholtz INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
   target_compile_definitions(astro_helmholtz PUBLIC ASTROTIGER_HELMHOLTZ)
+  target_link_libraries(amr_hydro PUBLIC astro_helmholtz)
 endif()
 
 option(ASTROTIGER_BUILD_MMS "Build the periodic manufactured solution study" ON)
@@ -489,8 +519,8 @@ if(BUILD_TESTING)
     --amr.subcycle=true --grid.cellsPerAxis=16 --run.finalTime=0.003)
   set_tests_properties(Problems.SrhdSubcycle PROPERTIES PASS_REGULAR_EXPRESSION "finest_level=2.*stepping=subcycle")
   problem_test(SrhdPatchesAder --run.mode=srhd --amr.levels=1 --hydro.integrator=ader)
-  problem_test(SrhdPatchesBlast --run.mode=srhd --amr.levels=1 --run.problem=sedov)
-  set_tests_properties(Problems.SrhdPatchesAder Problems.SrhdPatchesBlast PROPERTIES WILL_FAIL TRUE)
+  problem_test(SrhdPatchesBlast --run.mode=srhd --amr.levels=1 --run.problem=sedov --grid.cellsPerAxis=16 --run.finalTime=0.0001)
+  set_tests_properties(Problems.SrhdPatchesAder PROPERTIES WILL_FAIL TRUE)
   add_test(NAME Problems.RadiationCampaign COMMAND ${CMAKE_COMMAND}
     -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_radiation_campaign.cmake)
   set_tests_properties(Problems.RadiationCampaign PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
@@ -618,6 +648,11 @@ if(BUILD_TESTING)
     --amr.subcycle=true --hydro.integrator=ader --run.finalTime=0.00001)
   set_tests_properties(Problems.AmrRotatingOctree PROPERTIES PASS_REGULAR_EXPRESSION
     "dimensions=3 layout=octree .*finest_level=1 .*stepping=subcycle fine_steps=2 ")
+  problem_test(AmrHydroInvalidBox --run.problem=sod --amr.levels=1 --grid.boxLength=2)
+  problem_test(AmrSrhdInvalidBox --run.problem=sod --run.mode=srhd --amr.levels=1 --grid.boxLength=2)
+  problem_test(Amr3DInvalidBox --run.problem=sod_3d --grid.boxLength=2)
+  set_tests_properties(Problems.AmrHydroInvalidBox Problems.AmrSrhdInvalidBox
+    Problems.Amr3DInvalidBox PROPERTIES WILL_FAIL TRUE)
   problem_test(AmrRotation2D --run.problem=sod --amr.levels=1 --grid.omega.x=1)
   problem_test(AmrRotationInvalidBox --run.problem=sod_3d --grid.omega.z=1 --grid.boxLength=2)
   problem_test(AmrRotationOverflow --run.problem=sod_3d --grid.cellsPerAxis=4 --grid.omega.x=1e308)
@@ -632,13 +667,33 @@ if(BUILD_TESTING)
     --grid.scale.hubbleConstant=1 --grid.scale.omegaMatter=1 --grid.scale.omegaLambda=0)
   set_tests_properties(Problems.AmrScaleFriedmann PROPERTIES PASS_REGULAR_EXPRESSION
     "scale_factor=1[.]000009999")
+  foreach(mode srhd gravity distributed)
+    if(mode STREQUAL "srhd")
+      set(mixed_mode --run.mode=srhd)
+    elseif(mode STREQUAL "gravity")
+      set(mixed_mode --gravity.selfGravity=true)
+    else()
+      set(mixed_mode --amr.distributed=true)
+    endif()
+    problem_test(AmrScaleInvalid_${mode} --run.problem=sod_3d --grid.scale.rate=1 ${mixed_mode})
+    set_tests_properties(Problems.AmrScaleInvalid_${mode} PROPERTIES WILL_FAIL TRUE)
+  endforeach()
   problem_test(AmrScaleUnsupported --run.problem=sod --amr.levels=1 --grid.scale.rate=1)
   problem_test(AmrScaleInvalid --run.problem=sod_3d --grid.scale.hubbleConstant=1
     --grid.scale.omegaMatter=-0.5)
-  problem_test(AmrScaleRotation --run.problem=sod_3d --grid.scale.rate=1 --grid.omega.z=1)
+  problem_test(AmrScaleRotation --run.problem=sod_3d --grid.cellsPerAxis=4 --amr.levels=1
+    --grid.scale.rate=1 --grid.omega.z=1 --run.finalTime=0.0001)
+  set_tests_properties(Problems.AmrScaleRotation PROPERTIES PASS_REGULAR_EXPRESSION
+    "grid[.]omega[.]clock=physical")
+  problem_test(AmrScaleRotationDrift --run.problem=sedov_3d --grid.cellsPerAxis=8 --amr.levels=1
+    --hydro.integrator=ader --amr.subcycle=true --grid.omega.clock=supercomoving --grid.omega.y=2
+    --grid.scale.initial=0.5 --grid.scale.hubbleConstant=1 --run.finalTime=0.00001)
+  set_tests_properties(Problems.AmrScaleRotationDrift PROPERTIES PASS_REGULAR_EXPRESSION
+    "grid[.]omega[.]clock=supercomoving")
+  problem_test(AmrInvalidRotationClock --run.problem=sod_3d --grid.omega.clock=invalid)
   problem_test(AmrScaleCollapse --run.problem=sod_3d --grid.scale.rate=-2 --run.finalTime=0.5)
   set_tests_properties(Problems.AmrScaleUnsupported Problems.AmrScaleInvalid Problems.AmrScaleCollapse
-    Problems.AmrScaleRotation PROPERTIES WILL_FAIL TRUE)
+    Problems.AmrInvalidRotationClock PROPERTIES WILL_FAIL TRUE)
   problem_test(AmrSod3D --run.problem=sod_3d --grid.cellsPerAxis=8 --amr.levels=1
     --run.finalTime=0.0001 --amr.regridInterval=1)
   set_tests_properties(Problems.AmrSod3D PROPERTIES PASS_REGULAR_EXPRESSION
@@ -658,6 +713,32 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.AmrInvalidLayout Problems.AmrInvalidBlock
     Problems.AmrBlockWithoutOctree Problems.AmrInvalidPhysics PROPERTIES WILL_FAIL TRUE)
   problem_test(AmrSod --run.problem=sod --amr.levels=1 --run.finalTime=0.003 --amr.regridInterval=1)
+  problem_test(AmrMhdAder --run.problem=alfven_wave --hydro.integrator=ader --amr.layout=octree
+    --amr.levels=1 --grid.cellsPerAxis=16 --amr.subcycle=true --run.finalTime=0.0001)
+  problem_test(AmrMhdAderGlm --run.problem=alfven_wave_3d --hydro.integrator=ader
+    --hydro.mhdCleaning=glm --amr.levels=1 --grid.cellsPerAxis=8 --run.finalTime=0.0001)
+  foreach(n RANGE 1 3)
+    problem_test(AmrRadiationM${n} --run.problem=streaming_front_m${n} --grid.cellsPerAxis=16
+      --amr.levels=1 --amr.layout=octree --amr.blockSize=2 --amr.subcycle=true --run.finalTime=0.01)
+    set_tests_properties(Problems.AmrRadiationM${n} PROPERTIES PASS_REGULAR_EXPRESSION "finest_level=1")
+  endforeach()
+  problem_test(AmrRadiationScattering --run.problem=gaussian_diffusion_m1 --grid.cellsPerAxis=8
+    --amr.levels=1 --amr.layout=octree --amr.blockSize=2 --amr.subcycle=true --run.finalTime=0.01)
+  problem_test(AmrJeans --run.problem=jeans_stable --grid.cellsPerAxis=8 --amr.levels=1
+    --amr.layout=octree --amr.threshold=5e-7 --amr.subcycle=true --run.finalTime=0.0001)
+  problem_test(AmrGravity --run.problem=sedov_3d --gravity.selfGravity=true --grid.cellsPerAxis=12
+    --amr.layout=octree --amr.levels=1 --hydro.integrator=ader --amr.subcycle=true --run.finalTime=0.00001)
+  set_tests_properties(Problems.AmrGravity Problems.AmrJeans PROPERTIES PASS_REGULAR_EXPRESSION "gravity=periodic")
+  foreach(problem IN ITEMS gresho kelvin_helmholtz sedov_3d sod_3d)
+    problem_test(AmrSRHD_${problem} --run.problem=${problem} --run.mode=srhd --grid.cellsPerAxis=12
+      --amr.levels=1 --amr.layout=octree --amr.subcycle=true --run.finalTime=0.0001)
+  endforeach()
+  if(ASTROTIGER_HELMHOLTZ)
+    problem_test(AmrHelmholtz --run.problem=sod --hydro.eos=helmholtz --grid.cellsPerAxis=32
+      --amr.levels=1 --amr.layout=octree --amr.subcycle=true --run.finalTime=0.0001)
+    problem_test(AmrHelmholtz3D --run.problem=sod_3d --hydro.eos=helmholtz --grid.cellsPerAxis=8
+      --amr.levels=1 --run.finalTime=0.0001)
+  endif()
   set_tests_properties(Problems.AmrSod PROPERTIES PASS_REGULAR_EXPRESSION "finest_level=1")
   problem_test(AmrSubcycle --run.problem=sod --amr.levels=2 --amr.subcycle=true --run.finalTime=0.003 --amr.regridInterval=1)
   set_tests_properties(Problems.AmrSubcycle PROPERTIES PASS_REGULAR_EXPRESSION "stepping=subcycle")
@@ -672,9 +753,18 @@ if(BUILD_TESTING)
   problem_test(AderUnsupported --run.problem=radiation_front --hydro.integrator=ader)
   problem_test(UnknownIntegrator --run.problem=sod --hydro.integrator=unknown)
   set_tests_properties(Problems.AderUnsupported Problems.UnknownIntegrator PROPERTIES WILL_FAIL TRUE)
-  problem_test(AmrUnsupported --run.problem=radiation_front --amr.levels=1)
+  problem_test(AmrFront --run.problem=radiation_front --grid.cellsPerAxis=64 --amr.levels=2
+    --amr.subcycle=true --run.finalTime=0.02 --amr.regridInterval=1)
+  set_tests_properties(Problems.AmrFront PROPERTIES PASS_REGULAR_EXPRESSION "finest_level=2")
+  add_test(NAME Problems.AmrRadiationParallel COMMAND ${CMAKE_COMMAND}
+    -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_radiation_parallel.cmake)
+  set_tests_properties(Problems.AmrRadiationParallel PROPERTIES ENVIRONMENT "APEX_DISABLE=1" PROCESSORS 2)
+  problem_test(AmrMissingLocality --run.problem=sod --amr.levels=1 --amr.distributed=true)
+  problem_test(AmrBatchWithoutDistribution --run.problem=sod --amr.levels=1 --amr.batchCycles=2)
+  problem_test(AmrUnsupported --run.problem=marshak --amr.levels=1)
   problem_test(AmrBadWidth --run.problem=sod --amr.levels=1 --grid.cellsPerAxis=33)
-  set_tests_properties(Problems.AmrUnsupported Problems.AmrBadWidth PROPERTIES WILL_FAIL TRUE)
+  set_tests_properties(Problems.AmrUnsupported Problems.AmrBadWidth Problems.AmrMissingLocality
+    Problems.AmrBatchWithoutDistribution PROPERTIES WILL_FAIL TRUE)
   if(ASTROTIGER_BUILD_MMS)
     problem_test(Mms_coupled_rsla --run.problem=mms --run.mode=coupled --grid.order=2
       --grid.cellsPerAxis=8 --radiation.clightRsla=4)
@@ -731,6 +821,9 @@ if(BUILD_TESTING)
   )
   target_compile_options(dg_tests PRIVATE -ffp-contract=off)
   add_executable(astrotiger_tests
+    tests/test_amr_gravity.cpp
+    tests/test_amr_radiation.cpp
+    tests/test_amr_parallel.cpp
     tests/test_amr_hydro.cpp
     tests/test_amr_io.cpp
     tests/test_amr_rotation.cpp

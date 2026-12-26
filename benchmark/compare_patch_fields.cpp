@@ -1,0 +1,129 @@
+// Compare all AMR checkpoint datasets and scalar attributes, ignoring container layout.
+// Build with h5c++ -std=c++17 -O2 compare_patch_fields.cpp -o compare_patch_fields
+#include <algorithm>
+#include <cstddef>
+#include <iostream>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include <H5Cpp.h>
+
+namespace {
+
+hsize_t compare(H5::H5File const &a, H5::H5File const &b, std::string const &name) {
+    auto const left = a.openDataSet(name), right = b.openDataSet(name);
+    auto const type = left.getDataType();
+    auto space = left.getSpace();
+    int const rank = space.getSimpleExtentNdims();
+    if ((rank != 1 && rank != 2) || type != right.getDataType() ||
+        H5Sextent_equal(space.getId(), right.getSpace().getId()) <= 0 ||
+        (type.getClass() != H5T_INTEGER && type.getClass() != H5T_FLOAT)) {
+        throw std::runtime_error("Differing or unsupported shape or type for " + name);
+    }
+    // A CT background is a single vector. Modal fields are wide, while the
+    // CT potential has many short rows. Bound each read to 1 MiB in either case.
+    hsize_t shape[] = {1, 1};
+    int const first = 2 - rank;
+    space.getSimpleExtentDims(shape + first);
+    if (!shape[0] || !shape[1]) {
+        throw std::runtime_error("Empty dataset " + name);
+    }
+    auto const width = type.getSize();
+    hsize_t const limit = std::max<hsize_t>(1, 1048576 / width);
+    hsize_t const cols = std::min(shape[1], limit);
+    hsize_t const rows = std::min(shape[0], limit / cols);
+    std::vector<unsigned char> x(rows * cols * width), y(x.size());
+    for (hsize_t i = 0; i < shape[0]; i += rows) {
+        for (hsize_t j = 0; j < shape[1]; j += cols) {
+            hsize_t const count[] = {std::min(rows, shape[0] - i), std::min(cols, shape[1] - j)};
+            hsize_t const offset[] = {i, j};
+            space.selectHyperslab(H5S_SELECT_SET, count + first, offset + first);
+            H5::DataSpace const slab(rank, count + first);
+            // Use the on-disk type directly so signed zeros and all mantissa bits count.
+            left.read(x.data(), type, slab, space);
+            right.read(y.data(), type, slab, space);
+            auto const end = x.begin() + count[0] * count[1] * width;
+            auto const mismatch = std::mismatch(x.begin(), end, y.begin()).first;
+            if (mismatch != end) {
+                size_t const element = (mismatch - x.begin()) / width;
+                throw std::runtime_error("Mismatch in " + name + " at row " +
+                    std::to_string(i + element / count[1]) + ", column " +
+                    std::to_string(j + element % count[1]));
+            }
+        }
+    }
+    return shape[0] * shape[1] * width;
+}
+
+void report(H5::H5File const &a, H5::H5File const &b) {
+    if (a.getNumAttrs() != b.getNumAttrs()) {
+        throw std::runtime_error("Differing number of attributes");
+    }
+    for (int i = 0; i < a.getNumAttrs(); ++i) {
+        auto const left = a.openAttribute(unsigned(i));
+        auto const name = left.getName();
+        auto const right = b.openAttribute(name);
+        auto const type = left.getDataType();
+        if (left.getSpace().getSimpleExtentType() != H5S_SCALAR ||
+            right.getSpace().getSimpleExtentType() != H5S_SCALAR ||
+            type != right.getDataType() ||
+            (type.getClass() != H5T_INTEGER && type.getClass() != H5T_FLOAT)) {
+            throw std::runtime_error("Unexpected scalar attribute type for " + name);
+        }
+        std::vector<unsigned char> x(type.getSize()), y(x.size());
+        left.read(type, x.data());
+        right.read(type, y.data());
+        if (x != y) {
+            throw std::runtime_error("Attribute mismatch for " + name);
+        }
+    }
+    auto const datasets = a.getNumObjs();
+    if (datasets < 2 || datasets != b.getNumObjs()) {
+        throw std::runtime_error("Missing or differing number of datasets");
+    }
+    hsize_t bytes = 0;
+    for (hsize_t i = 0; i < datasets; ++i) {
+        bytes += compare(a, b, a.getObjnameByIdx(i));
+    }
+    auto const boxes = a.openDataSet("patches");
+    auto space = boxes.getSpace();
+    hsize_t shape[2];
+    if (space.getSimpleExtentNdims() != 2 || space.getSimpleExtentDims(shape) != 2 ||
+        (shape[1] != 5 && shape[1] != 7)) {
+        throw std::runtime_error("Expected 2D or 3D AMR patch table");
+    }
+    hsize_t const count[] = {shape[0], 1}, offset[] = {0, 0};
+    space.selectHyperslab(H5S_SELECT_SET, count, offset);
+    std::vector<int> column(shape[0]);
+    boxes.read(column.data(), H5::PredType::NATIVE_INT, H5::DataSpace(1, count), space);
+    std::set<int> const levels(column.begin(), column.end());
+    std::cout << shape[0] << ',';
+    for (int level : levels) {
+        if (level != *levels.begin()) {
+            std::cout << '+';
+        }
+        std::cout << level;
+    }
+    std::cout << ',' << datasets << ',' << bytes << '\n';
+}
+
+}    // namespace
+
+int main(int argc, char const *argv[]) {
+    if (argc != 3) {
+        std::cerr << "Usage: compare_patch_fields SERIAL.chk.h5 OTHER.chk.h5\n";
+        return 2;
+    }
+    H5::Exception::dontPrint();
+    try {
+        report(H5::H5File(argv[1], H5F_ACC_RDONLY), H5::H5File(argv[2], H5F_ACC_RDONLY));
+        return 0;
+    } catch (H5::Exception const &e) {
+        std::cerr << e.getDetailMsg() << '\n';
+    } catch (std::exception const &e) {
+        std::cerr << e.what() << '\n';
+    }
+    return 1;
+}

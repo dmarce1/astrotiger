@@ -15,6 +15,8 @@
 #include "cosmology.hpp"
 #include "riemann_solver.hpp"
 
+enum class RotationClock : int { physical, supercomoving };
+
 enum class MhdCleaning : int {
     ct,    // Constrained transport.
     glm    // Generalized Lagrange multiplier.
@@ -38,6 +40,7 @@ struct Options {
             double x = 0;
             double y = 0;
             double z = 0;
+            RotationClock clock = RotationClock::physical;
 
             bool rotating() const {
                 return x != 0 || y != 0 || z != 0;
@@ -58,6 +61,9 @@ struct Options {
         double threshold = 0.08;
         int regridInterval = 4;
         bool subcycle = false;
+        bool parallel = true;
+        bool distributed = false;
+        int batchCycles = 0;
     } amr;
 
     struct Hydro {
@@ -90,6 +96,7 @@ struct Options {
     } radiation;
 
     struct Gravity {
+        bool selfGravity = false;
         int multipoleDegree = 4;
     } gravity;
 
@@ -106,19 +113,19 @@ struct Options {
     void serialize(auto& ar, unsigned) {
         ar & run.problem & run.mode & run.configFile & run.finalTime & run.listProblems;
         ar & grid.boxLength & grid.cellsPerAxis & grid.order;
-        ar & grid.omega.x & grid.omega.y & grid.omega.z;
+        ar & grid.omega.x & grid.omega.y & grid.omega.z & grid.omega.clock;
         auto& scale = grid.scale;
         ar & scale.initial & scale.rate & scale.hubbleConstant & scale.omegaRadiation;
         ar & scale.omegaMatter & scale.omegaCurvature & scale.omegaLambda & scale.contracting;
         ar & initial.totalMass & initial.particleCount;
         ar & amr.layout & amr.blockSize & amr.levels & amr.threshold;
-        ar & amr.regridInterval & amr.subcycle;
+        ar & amr.regridInterval & amr.subcycle & amr.parallel & amr.distributed & amr.batchCycles;
         ar & hydro.integrator & hydro.eos & hydro.abar & hydro.zbar & hydro.densityUnit & hydro.velocityUnit;
         ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning;
         ar & hydro.dualEnergy.pressureSwitch & hydro.dualEnergy.updateSwitch;
         ar & radiation.clightRsla & radiation.groupEdges & radiation.absorption & radiation.scattering;
         ar & radiation.redistribution;
-        ar & gravity.multipoleDegree;
+        ar & gravity.multipoleDegree & gravity.selfGravity;
         ar & output.enabled & output.interval;
         ar & checkpoint.restart & checkpoint.interval;
     }

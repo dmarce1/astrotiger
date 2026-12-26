@@ -10,11 +10,15 @@
 // The radiation array stores all flux components followed by energy.
 inline void stationaryExchange(auto& u, double& material, Opacities const opacity,
     double const reducedCdt, double const clight_rsla) {
-    double const z = reducedCdt * opacity.kappa;
-    double const transfer = z / (1 + (1 + clight_rsla) * z) * (u.back() - material);
+    // The optical depths can exceed double range even when the transfer
+    // and the remaining flux are representable.
+    long double const dt = reducedCdt;
+    long double const z = dt * opacity.kappa;
+    double const fraction = z / (1 + (1 + clight_rsla) * z);
+    double const transfer = fraction * (u.back() - material);
     material += clight_rsla * transfer;
     u.back() -= transfer;
-    double const damping = 1 / (1 + reducedCdt * opacity.chi);
+    double const damping = 1 / (1 + dt * opacity.chi);
     for (std::size_t i = 0; i + 1 < u.size(); ++i) {
         u[i] *= damping;
     }

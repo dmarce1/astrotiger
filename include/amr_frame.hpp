@@ -17,13 +17,14 @@ public:
 
     explicit AmrFrame(double time, Options::Grid const& grid = getOptions().grid)
       : length_(grid.boxLength)
-      , scale_(grid.scale.at(time))
       , omega_{grid.omega.x, grid.omega.y, grid.omega.z}
       , identity_(time == 0 || !grid.omega.rotating()) {
         if (!(length_ > 0 && std::isfinite(length_) && std::isfinite(time))) {
             throw std::invalid_argument("AMR needs finite time and positive finite grid.boxLength");
         }
         constexpr double max = std::numeric_limits<double>::max();
+        auto const interval = grid.scale.advance(grid.scale.state(grid.scale.initial), time);
+        scale_ = interval.end;
         long double const length = length_;
         if (!(scale_.a * length <= max && std::abs(scale_.adot) * length <= max &&
                 scale_.a * length_ > 0)) {
@@ -38,8 +39,18 @@ public:
         // Form the norm in wider precision before normalizing even tiny angular velocities.
         long double const rate =
             std::hypot(static_cast<long double>(omega_[0]), omega_[1], omega_[2]);
-        if (!std::isfinite(rate) || rate * boxLength() > max) {
+        bool const driftClock = grid.omega.clock == RotationClock::supercomoving;
+        long double const a = scale_.a;
+        long double const perTime = driftClock ? 1 / (a * a) : 1;
+        if (!std::isfinite(rate) || rate * perTime * boxLength() > max ||
+            (driftClock && rate * perTime > max)) {
             throw std::invalid_argument("AMR grid.omega must give finite mesh velocities");
+        }
+        // The integrated angle uses s(t), but the instantaneous velocity uses ds/dt.
+        if (driftClock) {
+            for (double& w : omega_) {
+                w *= perTime;
+            }
         }
         if (identity_) {
             return;
@@ -49,14 +60,14 @@ public:
             throw std::invalid_argument("AMR grid.boxLength can overflow rotated coordinates");
         }
         // Rodrigues' formula. The half angle avoids cancellation in 1 - cos(theta).
-        long double const halfAngle = rate * time / 2;
+        long double const halfAngle = rate * (driftClock ? interval.supercomoving : time) / 2;
         double const sine = std::sin(halfAngle);
         double const s = 2 * sine * std::cos(halfAngle);
         double const h = 2 * sine * sine;
         double const c = 1 - h;
-        double const x = omega_[0] / rate;
-        double const y = omega_[1] / rate;
-        double const z = omega_[2] / rate;
+        double const x = grid.omega.x / rate;
+        double const y = grid.omega.y / rate;
+        double const z = grid.omega.z / rate;
         rows_[0] = {c + h * x * x, h * x * y - s * z, h * x * z + s * y};
         rows_[1] = {h * y * x + s * z, c + h * y * y, h * y * z - s * x};
         rows_[2] = {h * z * x - s * y, h * z * y + s * x, c + h * z * z};

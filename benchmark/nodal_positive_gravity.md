@@ -102,11 +102,11 @@ Local tests exercised the 125-to-1 nodal volume ratio, positive and negative wor
 ```sh
 g++-13 -std=c++23 -O3 -DNDEBUG -march=x86-64-v3 -ffp-contract=off \
     -Iinclude benchmark/nodal_star_3d.cpp -lfftw3 -o thermal
-./thermal LLF 16 kick wb 1 0.48 positive
-./thermal HLLC 16 boost wb 1 0.48 positive
+./thermal LLF 16 kick wb 1 0.48 positive unprojected original
+./thermal HLLC 16 boost wb 1 0.48 positive unprojected original
 ```
 
-The optional last argument selects `original`, `quadratic` or `positive` (default). The first reproduces the earlier scheme. The second repairs only the forward Euler and RK quadratic terms. The third includes the predictor.
+The first argument after the CFL number selects the heat policy. This study used `original`, `quadratic` or `positive` (default). The first reproduces the earlier scheme. The second repairs only the forward Euler and RK quadratic terms. The third includes the predictor. The last two arguments disable the later momentum and mass transport corrections.
 
 ## Related work
 

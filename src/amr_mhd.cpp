@@ -1,10 +1,12 @@
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <experimental/simd>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -81,7 +83,9 @@ namespace {
 
 template <int D, int N>
 MHD<D, N>::MHD(int width, int levels, LayoutMode mode, int blockSize)
-  : width_(width)
+  : first_(0)
+  , last_(0)
+  , width_(width)
   , levels_(levels)
   , mode_(mode)
   , blockSize_(blockSize)
@@ -108,7 +112,12 @@ size_t MHD<D, N>::coarseFineFaces() const {
 template <int D, int N>
 void MHD<D, N>::configure(Layout const &layout) {
     local_ = {};
+    lastFineSteps_ = 0;
+    lastCellUpdates_ = 0;
+    prediction_.clear();
+    predictorA_.clear();
     saved_.clear();
+    savedA_.clear();
     rhs_.clear();
     emf_.clear();
     auto index = validateLayout(layout, width_, levels_);
@@ -119,7 +128,9 @@ void MHD<D, N>::configure(Layout const &layout) {
                     patch.box.lowerBound(d) % blockSize_)
                     throw std::invalid_argument("MHD tree requires aligned fixed-size blocks");
     }
-    plan_ = ExchangePlanD<D>(layout, width_, std::move(index));
+    // The limiter reads only cell averages by location. The CT edge map
+    // and the face solver do not need a second table of limiter ghosts.
+    plan_ = ExchangePlanD<D>(layout, width_, std::move(index), false);
     layout_ = layout;
     u_.resize(size());
     if (ct_) {
@@ -296,25 +307,55 @@ void MHD<D, N>::synchronize(
 }
 
 template <int D, int N>
+double MHD<D, N>::increment(Cell c, int f, int m, double s) const {
+    auto const &a = prediction_[c.patch][c.index][f];
+    if constexpr (N == 3) {
+        if (m == 0) {
+            return s * (a[0] + s * a[linear]);
+        }
+    }
+    return s * a[m];
+}
+
+template <int D, int N>
 auto MHD<D, N>::modes(Cell c) const -> Modes {
     Modes result;
-    for (int f = 0; f < F; ++f)
+    for (int f = 0; f < F; ++f) {
         result[f] = fieldModes(c, f);
+    }
     return result;
 }
 
 template <int D, int N>
-auto MHD<D, N>::fieldModes(Cell c, int f) const -> std::array<double, M> {
+auto MHD<D, N>::fieldModes(Cell c, int f, double s) const -> std::array<double, M> {
     std::array<double, M> result;
-    for (int m = 0; m < M; ++m)
+    for (int m = 0; m < M; ++m) {
         result[m] = u_[c.patch][f][m][c.index];
+    }
+    // Only the evolved fields are requested at predictor times. CT
+    // reconstructs its full magnetic polynomial separately in magnetic().
+    if (s != 0) {
+        for (int m = 0; m < linear; ++m) {
+            result[m] += increment(c, f, m, s);
+        }
+    }
     return result;
 }
 
 template <int D, int N>
-auto MHD<D, N>::magnetic(Cell c) const -> Magnetic {
-    if (ct_)
-        return Basis::curl(a_[c.patch][c.index], background_, h(c.patch));
+auto MHD<D, N>::magnetic(Cell c, double s) const -> Magnetic {
+    if (ct_) {
+        auto const &base = s != 0 && ticks(c.patch) > 1 ? predictorA_ : a_;
+        auto field = Basis::curl(base[c.patch][c.index], background_, h(c.patch));
+        if (s != 0) {
+            for (int d = 0; d < D; ++d) {
+                for (int m = 0; m < linear; ++m) {
+                    field[d][tensorIndex<D, Q>(m)] += increment(c, 5 + d, m, s);
+                }
+            }
+        }
+        return field;
+    }
     Magnetic field{};
     for (int d = 0; d < D; ++d)
         for (int m = 0; m < M; ++m)
@@ -326,9 +367,9 @@ template <int D, int N>
 void MHD<D, N>::projectMagnetic(int active) {
     if (!ct_)
         return;
-    for (int p = 0; p < int(size()); ++p) {
+    forPatches(size(), [&](int p) {
         if (active >= 0 && region(p).level != active)
-            continue;
+            return;
         for (int c = 0; c < region(p).box.volume(); ++c) {
             auto const b = magnetic({p, c});
             for (int d = 0; d < D; ++d)
@@ -337,7 +378,7 @@ void MHD<D, N>::projectMagnetic(int active) {
         }
         for (auto &m : u_[p][State::kPsi])
             m = 0.;
-    }
+    });
 }
 
 template <int D, int N>
@@ -346,7 +387,7 @@ void MHD<D, N>::initialize(Profile const &initial, VectorPotential const &potent
     setLimited(limited);
     background_ = background;
     configure(makeLayout<D>(width_, {}, mode_, blockSize_));
-    for (int p = 0; p < int(size()); ++p) {
+    forPatches(size(), [&](int p) {
         auto const &box = region(p).box;
         double const dx = h(p);
         for (auto &field : u_[p])
@@ -377,7 +418,7 @@ void MHD<D, N>::initialize(Profile const &initial, VectorPotential const &potent
                         u_[p][f][m][c] = a[m];
                 }
         });
-    }
+    });
     if (ct_)
         synchronize(a_, TraceAction::potential);
     projectMagnetic();
@@ -427,7 +468,9 @@ void MHD<D, N>::restore(Layout const &layout, std::span<Fields> fields, bool,
                     }
             }
     restored.projectMagnetic();
-    if (ct_ && !(restored.maxNormalJump() < 1.e-9))
+    // Keep the absolute trace tolerance and allow roundoff in the two
+    // independently evaluated traces, on the scale of each face node.
+    if (ct_ && !(restored.normalJump(256 * std::numeric_limits<double>::epsilon()) < 1.e-9))
         throw std::runtime_error("Incompatible magnetic traces in AMR checkpoint");
     restored.checkNodes();
     *this = std::move(restored);
@@ -483,7 +526,7 @@ bool MHD<D, N>::regrid(Layout const &layout) {
     target.limited_ = limited_;
     target.background_ = background_;
     target.configure(layout);
-    for (size_t p = 0; p < layout.size(); ++p) {
+    forPatches(layout.size(), [&](size_t p) {
         auto const &[level, box] = layout[p];
         auto &u = target.u_[p];
         for (auto &field : u)
@@ -500,7 +543,7 @@ bool MHD<D, N>::regrid(Layout const &layout) {
             if (ct_)
                 target.a_[p][c] = cell.a;
         });
-    }
+    });
     if (ct_)
         target.synchronize(target.a_, TraceAction::potential);
     target.projectMagnetic();
@@ -510,13 +553,13 @@ bool MHD<D, N>::regrid(Layout const &layout) {
 }
 
 template <int D, int N>
-auto MHD<D, N>::nodes(Cell c) const -> Nodes {
+auto MHD<D, N>::nodes(Cell c, double s) const -> Nodes {
     Nodes values{};
     for (int f = 0; f < F; ++f)
         if (!staggered(f))
-            values[f] = dgSynthesize<double, D, N, lobatto>(fieldModes(c, f));
+            values[f] = dgSynthesize<double, D, N, lobatto>(fieldModes(c, f, s));
     if (ct_) {
-        auto const b = magnetic(c);
+        auto const b = magnetic(c, s);
         for (int d = 0; d < D; ++d)
             values[5 + d] = evaluate<D, Q>(b[d]);
     }
@@ -524,18 +567,18 @@ auto MHD<D, N>::nodes(Cell c) const -> Nodes {
 }
 
 template <int D, int N>
-auto MHD<D, N>::trace(Cell c, int axis, int side, int half) const -> Face {
+auto MHD<D, N>::trace(Cell c, int axis, int side, int half, double s) const -> Face {
     Face result{};
     auto const face = dg::toFace(axis, side);
     for (int f = 0; f < F; ++f)
         if (!staggered(f)) {
-            auto v = dgTrace<double, D, N>(face, fieldModes(c, f));
+            auto v = dgTrace<double, D, N>(face, fieldModes(c, f, s));
             if (half >= 0)
                 v = prolong<D - 1, N>(v, half);
             result[f] = dgSynthesize<double, D - 1, N, lobatto>(v);
         }
     if (ct_) {
-        auto const b = magnetic(c);
+        auto const b = magnetic(c, s);
         for (int d = 0; d < D; ++d) {
             auto const v = dgTrace<double, D, Q, Degree::tensor>(face, b[d]);
             result[5 + d] = evaluate<D - 1, Q>(v, half);
@@ -567,6 +610,11 @@ double MHD<D, N>::maxMagneticDivergence() const {
 
 template <int D, int N>
 double MHD<D, N>::maxNormalJump() const {
+    return normalJump(0);
+}
+
+template <int D, int N>
+double MHD<D, N>::normalJump(double relativeTolerance) const {
     double worst = 0;
     faces([&](Interface const &f) {
         int const d = f.axis;
@@ -576,8 +624,14 @@ double MHD<D, N>::maxNormalJump() const {
                 dgTrace<double, D, Q, Degree::tensor>(dg::toFace(d, sign), magnetic(c)[d]), half);
         };
         auto const l = side(f.left, 1, f.right), r = side(f.right, -1, f.left);
-        for (size_t q = 0; q < l.size(); ++q)
-            worst = std::max(worst, std::abs(l[q] - r[q]));
+        for (size_t q = 0; q < l.size(); ++q) {
+            double const jump = std::abs(l[q] - r[q]);
+            double const scale = std::max(std::abs(l[q]), std::abs(r[q]));
+            if (!std::isfinite(jump))
+                worst = std::numeric_limits<double>::infinity();
+            else
+                worst = std::max(worst, jump - relativeTolerance * scale);
+        }
     });
     return worst;
 }
@@ -598,10 +652,18 @@ std::array<double, 8> MHD<D, N>::totals() const {
 // Each edge receives minus one physical flux per incident cell. The
 // two incident numerical fluxes are added below, before averaging.
 template <int D, int N>
-void MHD<D, N>::volume(Cell c, bool edgeOnly) {
-    auto const values = nodes(c);
+template <bool ader>
+void MHD<D, N>::volume(Cell c, bool edgeOnly, int tick) {
+    int const span = ader && !ct_ ? ticks(c.patch) : 1;
+    double const s0 = ader ? fraction(c.patch, tick, span, 0) : 0;
+    double const s1 = ader ? fraction(c.patch, tick, span, 1) : 0;
+    auto const values = nodes(c, s0);
+    Nodes other;
+    if constexpr (ader) {
+        other = nodes(c, s1);
+    }
     auto &r = rhs_[c.patch];
-    double const scale = 2 / h(c.patch);
+    double const scale = (2 * span) / h(c.patch);
     using Table = DgModeTable<double, D, N, Degree::total>;
     using Rule = dg_detail::QuadratureMatrices<N, Q, lobatto>;
     for (int i = 0; i < D; ++i) {
@@ -622,7 +684,20 @@ void MHD<D, N>::volume(Cell c, bool edgeOnly) {
         } else {
             cell_simd::forEachPack<double, ipow(Q, D)>([&]<typename V>(size_t q) {
                 auto const u = simd_detail::loadNode<Node<V>>(values, q);
-                simd_detail::storeNode(flux, q, u.flux(i, ch_));
+                if constexpr (ader) {
+                    auto const v = simd_detail::loadNode<Node<V>>(other, q);
+                    if (!u.sanityCheck() || !v.sanityCheck()) {
+                        throw BadState{};
+                    }
+                    auto average = u.flux(i, ch_);
+                    auto const right = v.flux(i, ch_);
+                    for (int f = 0; f < F; ++f) {
+                        average[f] = 0.5 * (average[f] + right[f]);
+                    }
+                    simd_detail::storeNode(flux, q, average);
+                } else {
+                    simd_detail::storeNode(flux, q, u.flux(i, ch_));
+                }
             });
             for (int f = 0; f < F; ++f)
                 if (!staggered(f)) {
@@ -661,9 +736,15 @@ void MHD<D, N>::volume(Cell c, bool edgeOnly) {
         }
     }
     if (!ct_) {
-        for (int m = 0; m < M; ++m)
-            r[State::kPsi][m][c.index] -=
-                State::kDamping * ch_ / h(c.patch) * u_[c.patch][State::kPsi][m][c.index];
+        for (int m = 0; m < M; ++m) {
+            double psi = u_[c.patch][State::kPsi][m][c.index];
+            if constexpr (ader) {
+                if (m < linear) {
+                    psi += 0.5 * (increment(c, State::kPsi, m, s0) + increment(c, State::kPsi, m, s1));
+                }
+            }
+            r[State::kPsi][m][c.index] -= span * State::kDamping * ch_ / h(c.patch) * psi;
+        }
     }
 }
 
@@ -688,38 +769,69 @@ namespace {
 }    // namespace
 
 template <int D, int N>
-void MHD<D, N>::interface(
-    Interface const &f, Register *reg, double weight, bool leftActive, bool rightActive) {
+template <bool ader>
+void MHD<D, N>::interface(Interface const &f, Register *reg, double weight,
+    bool leftActive, bool rightActive, int tick) {
     int const i = f.axis;
     int const delta = region(f.right.patch).level - region(f.left.patch).level;
-    auto const l = trace(f.left, i, 1, delta > 0 ? f.half : -1);
-    auto const r = trace(f.right, i, -1, delta < 0 ? f.half : -1);
-    Face flux;
-    simd_detail::faceFlux<Node>(flux, l, r, [&](auto const &left, auto right, size_t) {
-        // A half-face endpoint can lie between two coarse flux nodes.
-        if (!left.sanityCheck() || !right.sanityCheck())
-            throw BadState{};
-        if (ct_) {
-            // Check independent traces before enforcing bitwise equality in
-            // the Riemann solve, including intermediate fine stages.
-#ifndef NDEBUG
-            using std::abs;
-            using std::max;
-            using V = typename decltype(right)::value_type;
-            assert(std::experimental::all_of(abs(left[5 + i] - right[5 + i]) <=
-                1.e-10 * max(V(1), abs(left[5 + i]))));
-#endif
-            right[5 + i] = left[5 + i];
+    int const span = ader && !ct_ ? std::min(ticks(f.left.patch), ticks(f.right.patch)) : 1;
+    if constexpr (ader) {
+        if (tick % span) {
+            return;
         }
-        return solveRiemannProblem(left, right, i, ch_);
-    });
+    }
+    auto const solve = [&](int point) {
+        double const tl = ader ? fraction(f.left.patch, tick, span, point) : 0;
+        double const tr = ader ? fraction(f.right.patch, tick, span, point) : 0;
+        auto l = trace(f.left, i, 1, delta > 0 ? f.half : -1, tl);
+        auto const r = trace(f.right, i, -1, delta < 0 ? f.half : -1, tr);
+        simd_detail::faceFlux<Node>(l, l, r, [&](auto left, auto right, size_t) {
+            if (!left.sanityCheck() || !right.sanityCheck()) {
+                throw BadState{};
+            }
+            if (ct_) {
+                if constexpr (ader) {
+                    // Independent cell predictions can disagree on B_n.
+                    // Supply one normal field without changing gas pressure.
+                    auto const bn = 0.5 * (left[5 + i] + right[5 + i]);
+                    auto const reconcile = [&](auto &u) {
+                        auto const b = u[5 + i];
+                        u[4] += 0.5 * (bn - b) * (bn + b);
+                        u[5 + i] = bn;
+                    };
+                    reconcile(left);
+                    reconcile(right);
+                } else {
+#ifndef NDEBUG
+                    using std::abs;
+                    using std::max;
+                    using V = typename decltype(right)::value_type;
+                    assert(std::experimental::all_of(abs(left[5 + i] - right[5 + i]) <=
+                        1.e-10 * max(V(1), abs(left[5 + i]))));
+#endif
+                    right[5 + i] = left[5 + i];
+                }
+            }
+            return solveRiemannProblem(left, right, i, ch_);
+        });
+        return l;
+    };
+    auto flux = solve(0);
+    if constexpr (ader) {
+        auto const next = solve(1);
+        for (int n = 0; n < F; ++n) {
+            for (size_t q = 0; q < flux[n].size(); ++q) {
+                flux[n][q] = 0.5 * (flux[n][q] + next[n][q]);
+            }
+        }
+    }
 
-    applyFlux(f, flux, reg, weight, leftActive, rightActive);
+    applyFlux(f, flux, reg, weight, leftActive, rightActive, span);
 }
 
 template <int D, int N>
 void MHD<D, N>::applyFlux(Interface const &f, Face const &flux, Register *reg, double weight,
-    bool leftActive, bool rightActive) {
+    bool leftActive, bool rightActive, int span) {
     int const i = f.axis;
     int const delta = region(f.right.patch).level - region(f.left.patch).level;
     // The same mortar solve supplies both conservative lifts.
@@ -733,7 +845,7 @@ void MHD<D, N>::applyFlux(Interface const &f, Face const &flux, Register *reg, d
                 auto const apply = [&](Cell c, int sign, bool coarse) {
                     auto const a = coarse ? restrictChild<D - 1, N>(modal, f.half) : modal;
                     auto const lift = dgLift<double, D, N>(dg::toFace(i, sign), a);
-                    double const scale = -2 * sign / h(c.patch);
+                    double const scale = -2 * sign * span / h(c.patch);
                     for (int m = 0; m < M; ++m)
                         rhs_[c.patch][n][m][c.index] += scale * lift[m];
                 };
@@ -848,8 +960,18 @@ bool MHD<D, N>::deviceTerms(Workspace &work, int first, int last, Position *spee
             for (int t = 0; t < n; ++t) {
                 auto const [p, c] = map[t];
                 if (!accepted) {
-                    if (ct_)
+                    // A successful batch overwrites every active residual.
+                    // Only a rejected batch needs zeroing before the host adds terms.
+                    for (int f = 0; f < F; ++f) {
+                        if (!staggered(f)) {
+                            for (auto &row : rhs_[p][f]) {
+                                row[c] = 0.;
+                            }
+                        }
+                    }
+                    if (ct_) {
                         emf_[p][c] = {};
+                    }
                     volume(map[t]);
                     continue;
                 }
@@ -920,10 +1042,15 @@ bool MHD<D, N>::deviceTerms(Workspace &work, int first, int last, Position *spee
 template <int D, int N>
 template <typename Visit>
 void MHD<D, N>::visitFluxNodes(int active, Visit const &visit, bool tracesOnly) const {
-    for (int p = 0; !tracesOnly && p < int(size()); ++p)
-        if (active < 0 || region(p).level == active)
-            for (int c = 0; c < region(p).box.volume(); ++c)
-                visit(Cell{p, c}, nodes({p, c}));
+    if (!tracesOnly) {
+        forPatches(size(), [&](int p) {
+            if (active < 0 || region(p).level == active) {
+                for (int c = 0; c < region(p).box.volume(); ++c) {
+                    visit(Cell{p, c}, nodes({p, c}));
+                }
+            }
+        });
+    }
 
     // The fine traces already use native Lobatto nodes. On the coarse
     // side the Riemann solver also samples between the native nodes.
@@ -945,7 +1072,7 @@ void MHD<D, N>::checkNodes(int active) {
                 throw BadState{};
         });
     };
-    bool limited = false;
+    std::atomic<bool> limited{false};
     visitFluxNodes(active, [&]<size_t count>(Cell cell, Values<count> const &values) {
         auto &fields = u_[cell.patch];
         State mean;
@@ -1000,7 +1127,7 @@ void MHD<D, N>::checkNodes(int active) {
             return;
         }
         if (theta < 1) {
-            limited = true;
+            limited.store(true, std::memory_order_relaxed);
             for (int f = 0; f < F; ++f)
                 if (!staggered(f))
                     for (int m = 1; m < M; ++m)
@@ -1014,7 +1141,7 @@ void MHD<D, N>::checkNodes(int active) {
     });
     // With a fixed curl, a later reduction toward the mean need not
     // preserve positivity at a previously checked node.
-    if (limited && ct_)
+    if (limited.load(std::memory_order_relaxed) && ct_)
         visitFluxNodes(active, checkPhysical);
 }
 
@@ -1030,7 +1157,11 @@ double MHD<D, N>::timeStep(Workspace &work) {
     if (!tracesOnly)
         speed = {};
 #endif
-    visitFluxNodes(-1, [&]<size_t count>(Cell, Values<count> const &values) {
+    // Host volume checks write separate patch bounds. The remaining
+    // hanging traces run in order, including after a device reduction.
+    std::vector<Position> speeds(tracesOnly ? 0 : size());
+    visitFluxNodes(-1, [&]<size_t count>(Cell c, Values<count> const &values) {
+        auto &local = tracesOnly ? speed : speeds[c.patch];
         cell_simd::forEachPack<double, count>([&]<typename V>(size_t q) {
             using std::max;
             auto const u = simd_detail::loadNode<Node<V>>(values, q);
@@ -1039,12 +1170,17 @@ double MHD<D, N>::timeStep(Workspace &work) {
                 auto const waves = u.eigenvalues(d, pressure);
                 auto const bound = max(waves.upper(), -waves.lower());
                 if constexpr (std::experimental::is_simd_v<V>)
-                    speed[d] = max(speed[d], hmax(bound));
+                    local[d] = max(local[d], hmax(bound));
                 else
-                    speed[d] = max(speed[d], bound);
+                    local[d] = max(local[d], bound);
             }
         });
     }, tracesOnly);
+    for (auto const &patch : speeds) {
+        for (int d = 0; d < D; ++d) {
+            speed[d] = std::max(speed[d], patch[d]);
+        }
+    }
     ch_ = ct_ ? 0 : std::ranges::max(speed);
     double rate = State::kDamping * ch_;
     for (double s : speed)
@@ -1052,14 +1188,39 @@ double MHD<D, N>::timeStep(Workspace &work) {
     return dx / rate;
 }
 
+// Restrict only the zeroth mode. Loading even an unused neighbor slope
+// through sample() would race the patch task currently limiting that slope.
 template <int D, int N>
-void MHD<D, N>::limit(int active) {
+auto MHD<D, N>::neighborMean(int level, Point x, int tick) const -> State {
+    Cell const t = plan_.locate(layout_, level, x);
+    State avg{};
+    if (region(t.patch).level > level) {
+        for (int child = 0; child < (1 << D); ++child) {
+            auto const fine = neighborMean(level + 1, childPoint(x, child), tick);
+            for (int f = 0; f < F; ++f) {
+                avg[f] += fine[f] / (1 << D);
+            }
+        }
+        return avg;
+    }
+    double const s = tick ? double(tick % ticks(t.patch)) / ticks(t.patch) : 0;
+    for (int f = 0; f < F; ++f) {
+        avg[f] = u_[t.patch][f][0][t.index];
+        if (s != 0 && !staggered(f)) {
+            avg[f] += increment(t, f, 0, s);
+        }
+    }
+    return avg;
+}
+
+template <int D, int N>
+void MHD<D, N>::limit(int active, int tick) {
     // P1 vortex runs. Bound the fluid slopes by neighboring averages.
     // All reads are of means, which are unchanged by the limiter.
     using Table = DgModeTable<double, D, N, Degree::total>;
-    for (int p = 0; p < int(size()); ++p) {
+    forPatches(size(), [&](int p) {
         if (active >= 0 && region(p).level != active)
-            continue;
+            return;
         auto const &[level, box] = region(p);
         int const n = width_ << level;
         forEach(box, [&](Point const &x) {
@@ -1068,13 +1229,7 @@ void MHD<D, N>::limit(int active) {
                 auto neighbor = [&](int sign) {
                     Point y = x;
                     y[d] = (y[d] + n + sign) % n;
-                    Cell const t = plan_.locate(layout_, level, y);
-                    State avg;
-                    if (region(t.patch).level > level)
-                        return simd_detail::loadNode<State>(sample(level, y).u, 0);
-                    for (int f = 0; f < F; ++f)
-                        avg[f] = u_[t.patch][f][0][t.index];
-                    return avg;
+                    return neighborMean(level, y, tick);
                 };
                 auto const left = neighbor(-1), right = neighbor(1);
                 for (int f = 0; f < F; ++f)
@@ -1090,14 +1245,14 @@ void MHD<D, N>::limit(int active) {
                     }
             }
         });
-    }
+    });
     if constexpr (D == 2 && N == 2) {
         if (!ct_)
             return;
         // Bilinear potential keeps all four edge flux integrals while
         // removing oscillatory magnetic slopes on the shock-limited path.
-        for (int p = 0; p < int(size()); ++p)
-            if (active < 0 || region(p).level == active)
+        forPatches(size(), [&](int p) {
+            if (active < 0 || region(p).level == active) {
                 for (auto &a : a_[p]) {
                     for (int i : {0, N}) {
                         a[Basis::index(0, 1, i, 1)] =
@@ -1108,6 +1263,8 @@ void MHD<D, N>::limit(int active) {
                     a[Basis::index(0, 1, 1, 1)] =
                         0.5 * (a[Basis::index(0, 1, 0, 1)] + a[Basis::index(0, 1, N, 1)]);
                 }
+            }
+        });
         synchronize(a_, TraceAction::potential, active);
         projectMagnetic(active);
     }
@@ -1115,25 +1272,30 @@ void MHD<D, N>::limit(int active) {
 
 template <int D, int N>
 void MHD<D, N>::stage(Workspace &work, double dt, double weight) {
-    for (auto &patch : rhs_)
-        for (auto &field : patch)
-            for (auto &mode : field)
-                mode = 0.;
-    for (auto &patch : emf_)
-        std::ranges::fill(patch, Potential{});
 #ifdef ASTROTIGER_CUDA
     if (deviceTerms(work, -1, -1, nullptr)) {
-        faces([&](Interface const &f) {
-            if (!deviceInterior(f))
+        faces<true>([&](Interface const &f) {
+            if (!deviceInterior(f)) {
                 interface(f);
+            }
         });
     } else
 #endif
     {
-        for (int p = 0; p < int(size()); ++p)
-            for (int c = 0; c < region(p).box.volume(); ++c)
+        forPatches(size(), [&](int p) {
+            for (auto &field : rhs_[p]) {
+                for (auto &mode : field) {
+                    mode = 0.;
+                }
+            }
+            if (ct_) {
+                std::ranges::fill(emf_[p], Potential{});
+            }
+            for (int c = 0; c < region(p).box.volume(); ++c) {
                 volume({p, c});
-        faces([&](Interface const &f) { interface(f); });
+            }
+        });
+        faces<true>([&](Interface const &f) { interface(f); });
     }
     if (ct_)
         synchronize(emf_, TraceAction::electric);
@@ -1143,10 +1305,10 @@ void MHD<D, N>::stage(Workspace &work, double dt, double weight) {
 
 template <int D, int N>
 void MHD<D, N>::update(int first, int last, double step, double weight) {
-    for (int p = 0; p < int(size()); ++p) {
+    forPatches(size(), [&](int p) {
         int const l = region(p).level;
         if (first >= 0 && (l < first || l > last))
-            continue;
+            return;
         double const dt = first < 0 ? step : std::ldexp(step, first - l);
         for (int f = 0; f < F; ++f)
             if (!staggered(f))
@@ -1155,13 +1317,13 @@ void MHD<D, N>::update(int first, int last, double step, double weight) {
         if (ct_)
             for (int c = 0; c < region(p).box.volume(); ++c)
                 simd_detail::update(a_[p][c], savedA_[p][c], emf_[p][c], dt, weight);
-    }
+    });
 }
 
 template <int D, int N>
-void MHD<D, N>::finishStage(int level) {
+void MHD<D, N>::finishStage(int level, int tick) {
     if (limited_) {
-        limit(level);
+        limit(level, tick);
     } else if (ct_) {
         synchronize(a_, TraceAction::potential, level);
         projectMagnetic(level);
@@ -1267,35 +1429,35 @@ void MHD<D, N>::derivatives(Workspace &work, int first, int last, double dt, int
         auto const mask = local_.mask[c.patch][c.index];
         return ct_ && ((l == first - 1 && (mask & 1)) || (l == last + 1 && (mask & 2)));
     };
-    for (int p = 0; p < int(size()); ++p) {
-        int const l = region(p).level;
-        if (l >= first && l <= last) {
-            for (auto &f : rhs_[p])
-                for (auto &m : f)
-                    m = 0.;
-        }
-    }
 #ifdef ASTROTIGER_CUDA
     bool const offload = deviceTerms(work, first, last, nullptr);
 #endif
-    for (int p = 0; p < int(size()); ++p) {
+    forPatches(size(), [&](int p) {
         int const l = region(p).level;
+        if (l >= first && l <= last) {
 #ifdef ASTROTIGER_CUDA
-        if (offload && l >= first && l <= last)
-            continue;
+            if (offload) {
+                return;
+            }
 #endif
+            for (auto &f : rhs_[p]) {
+                for (auto &m : f) {
+                    m = 0.;
+                }
+            }
+        }
         if (l < first - 1 || l > last + 1)
-            continue;
+            return;
         for (int c = 0; c < region(p).box.volume(); ++c)
             if (selected({p, c})) {
                 if (ct_)
                     emf_[p][c] = {};
                 volume({p, c}, l < first || l > last);
             }
-    }
+    });
     double const b = N == 2 ? 0.5 : (stage == 2 ? 2. / 3 : 1. / 6);
     size_t index = 0;
-    faces([&](Interface const &face) {
+    faces<true>([&](Interface const &face) {
         if (face.half < 0) {
             int const l = region(face.left.patch).level;
             bool const active = l >= first && l <= last;
@@ -1494,8 +1656,146 @@ void MHD<D, N>::finishStep(Workspace &work, int level, double dt, bool secondHal
     }
 }
 
+// Continuous local ADER prediction in the style of Balsara et al.
+// (2009), arXiv:0811.2200. The first Picard integral is s*dt*L(U).
+// For N=3 integrate the linear-in-time change of L on that predictor.
+// Total degree two leaves only a spatial constant multiplying s^2.
+template <int D, int N>
+void MHD<D, N>::predict(Cell c, double dt) {
+    static_assert(N == 2 || N == 3);
+    using Table = DgModeTable<double, D, N, Degree::total>;
+    auto const derivative = [&](double s) {
+        auto const values = nodes(c, s);
+        TimeModes result{};
+        double const scale = dt / h(c.patch);
+        for (int d = 0; d < D; ++d) {
+            Nodes flux;
+            cell_simd::forEachPack<double, ipow(Q, D)>([&]<typename V>(size_t q) {
+                auto const u = simd_detail::loadNode<Node<V>>(values, q);
+                if (!u.sanityCheck()) {
+                    throw BadState{};
+                }
+                simd_detail::storeNode(flux, q, u.flux(d, ch_));
+            });
+            for (int f = 0; f < F; ++f) {
+                auto const modal = dgAnalyze<double, D, N, lobatto>(flux[f]);
+                for (int m = 0; m < linear; ++m) {
+                    // P1' = P0 and P2' = 3 P1.
+                    auto const [high, inverse] = Table::pairs[d][m];
+                    result[f][m] -= (2 * scale / inverse) * modal[high];
+                }
+            }
+        }
+        if (!ct_) {
+            auto const psi = dgAnalyze<double, D, N, lobatto>(values[State::kPsi]);
+            for (int m = 0; m < linear; ++m) {
+                result[State::kPsi][m] -= scale * State::kDamping * ch_ * psi[m];
+            }
+        }
+        return result;
+    };
+    auto &q = prediction_[c.patch][c.index];
+    q = derivative(0.);
+    if constexpr (N == 3) {
+        auto const end = derivative(1.);
+        for (int f = 0; f < F; ++f) {
+            q[f][linear] = 0.5 * (end[f][0] - q[f][0]);
+        }
+    }
+}
+
+template <int D, int N>
+int MHD<D, N>::ticks(int p) const {
+    return lastFineSteps_ == 1 ? 1 : 1 << (last_ - region(p).level);
+}
+
+template <int D, int N>
+double MHD<D, N>::fraction(int p, int tick, int span, int point) const {
+    // Two-point Gauss rule on the overlap of the two local time intervals.
+    constexpr double offset = 0.28867513459481288225;
+    int const period = ticks(p);
+    return (tick % period + span * (point == 0 ? 0.5 - offset : 0.5 + offset)) / period;
+}
+
+template <int D, int N>
+void MHD<D, N>::aderStep(double dt) {
+    prediction_.resize(size());
+    if (ct_ && lastFineSteps_ > 1) {
+        predictorA_.resize(size());
+    }
+    double const fineDt = dt / lastFineSteps_;
+    for (int tick = 0; tick < lastFineSteps_; ++tick) {
+        forPatches(size(), [&](int p) {
+            int const period = ticks(p);
+            int const cells = region(p).box.volume();
+            bool const start = tick % period == 0;
+            if (start) {
+                prediction_[p].resize(cells);
+                if (ct_ && period > 1) {
+                    predictorA_[p] = a_[p];
+                }
+                for (auto &field : rhs_[p]) {
+                    for (auto &row : field) {
+                        row = 0.;
+                    }
+                }
+            }
+            if (ct_) {
+                std::ranges::fill(emf_[p], Potential{});
+            } else if (!start) {
+                return;
+            }
+            for (int c = 0; c < cells; ++c) {
+                if (start) {
+                    predict({p, c}, period * fineDt);
+                }
+                volume<true>({p, c}, false, tick);
+            }
+        });
+        faces<true>([&](Interface const &face) {
+            interface<true>(face, nullptr, 0, true, true, tick);
+        });
+        // A constrained electric edge belongs to all four quadrants. Keep
+        // its quadrature and its circulation on the finest clock, even when
+        // one of those cells uses a longer fluid predictor. GLM has no such
+        // constraint and integrates each face on its own overlap interval.
+        if (ct_) {
+            synchronize(emf_, TraceAction::electric);
+        }
+        forPatches(size(), [&](int p) {
+            if (ct_) {
+                for (size_t c = 0; c < a_[p].size(); ++c) {
+                    auto &a = a_[p][c];
+                    simd_detail::update(a, a, emf_[p][c], fineDt, 1.);
+                }
+            }
+            if ((tick + 1) % ticks(p) == 0) {
+                for (int f = 0; f < F; ++f) {
+                    if (!staggered(f)) {
+                        for (int m = 0; m < M; ++m) {
+                            auto &row = u_[p][f][m];
+                            simd_detail::update(row, row, rhs_[p][f][m], fineDt, 1.);
+                        }
+                    }
+                }
+            }
+        });
+        if (tick + 1 == lastFineSteps_) {
+            finishStage(-1);
+        } else {
+            for (int level = first_ + 1; level <= last_; ++level) {
+                if ((tick + 1) % (1 << (last_ - level)) == 0) {
+                    finishStage(level, tick + 1);
+                }
+            }
+        }
+    }
+}
+
 template <int D, int N>
 double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) {
+    if (!(time < finalTime))
+        throw std::invalid_argument("AMR MHD requires an increasing time interval");
     first_ = levels_;
     last_ = 0;
     for (auto const &patch : layout_) {
@@ -1513,10 +1813,13 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
     // residual or rollback buffers for them on the CT path.
     saved_.resize(size());
     auto copyFluid = [&](auto &destination, auto const &source) {
-        for (size_t p = 0; p < size(); ++p)
-            for (int f = 0; f < F; ++f)
-                if (!staggered(f))
+        forPatches(size(), [&](size_t p) {
+            for (int f = 0; f < F; ++f) {
+                if (!staggered(f)) {
                     destination[p][f] = source[p][f];
+                }
+            }
+        });
     };
     copyFluid(saved_, u_);
     savedA_ = a_;
@@ -1524,7 +1827,8 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
         rhs_ = saved_;
     if (ct_ && emf_.empty())
         emf_ = a_;
-    if (local) {
+    bool const ader = getOptions().hydro.integrator == "ader";
+    if (local && !ader) {
         prepareSubcycling();
         for (size_t p = 0; p < size(); ++p)
             if (region(p).level > first_) {
@@ -1535,6 +1839,10 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
     }
     for (int attempt = 0; attempt < 12 && time + dt > time; ++attempt) {
         try {
+            if (ader) {
+                aderStep(dt);
+                return dt;
+            }
             if (local) {
                 startSteps(work, first_, dt);
                 finishStep(work, first_, dt, false);
@@ -1549,7 +1857,7 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
             }
             return dt;
         } catch (BadState const &) {
-            if (local) {
+            if (local && !ader) {
                 for (size_t p = 0; p < size(); ++p)
                     if (region(p).level > first_) {
                         saved_[p] = local_.rollback[p];

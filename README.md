@@ -263,8 +263,17 @@ James solver. With FFTW3 and `ASTROTIGER_JAMES=ON`, run a radial expansion with
 
 ```sh
 cmake --build build --target nodal_star_multigrid_simd
-./build/nodal_star_multigrid_simd HLLC 8 kick wb 0.1 0.24 neighbor angular directed
+./build/nodal_star_multigrid_simd HLLC 8 kick wb 0.1 0.24 neighbor
 ```
+
+Both stellar drivers and the C++ evolution class default to
+[`angular`](benchmark/nodal_angular.md) and [`directed`](benchmark/nodal_transport.md).
+The first conserves global linear and angular momentum including outflow.
+The second moves mass between neighboring surface nodes so the center of
+mass follows the total momentum, accounting for outflow. It requires a
+resolved finite-volume surface. The heat policy still defaults to `positive`.
+To reproduce the previous defaults, append `positive unprojected original`
+after the CFL number. Use `positive momentum original` for linear momentum alone.
 
 The [SIMD solver](include/nodal_simd_gravity.hpp) packs interior DG elements
 and [finite-volume lines at the free surface](benchmark/nodal_gravity_surface.md).
@@ -493,8 +502,9 @@ The periodic Alfvén wave and Orszag–Tang vortex support patch AMR. For
 the 2D cases, select a positive level limit or the octree layout. The
 3D wave always uses the patch solver. Levels share a Runge–Kutta step by
 default. Add `--amr.subcycle=true` to take two fine steps per parent step.
-Brio–Wu remains one-dimensional. MHD requires a stationary mesh and
-Runge–Kutta integration.
+For CT and GLM on stationary patches, select [MHD ADER](benchmark/amr_mhd_ader.md)
+with `--hydro.integrator=ader`. Both stepping modes are supported. The
+one-dimensional shock tubes and the uniform MHD solver retain Runge–Kutta.
 
 ```sh
 ./build/astrotiger --run.problem=alfven_wave --grid.cellsPerAxis=16 \
@@ -734,8 +744,9 @@ square (Sod, Sedov, Kelvin–Helmholtz and Gresho) and the unit cube
 (`sod_3d`, `sedov_3d`). The 3D problems always use patches. In 2D, the
 default `--amr.levels=0 --amr.layout=patch` retains the uniform driver.
 
-Periodic relativistic Sod supports the patch layout and Runge–Kutta
-stepping with HLLC (default) or HLL. The example uses a 32² base mesh
+Periodic relativistic hydro supports both layouts and Runge–Kutta
+stepping with HLLC (default) or HLL on the square and cube for the problems
+above. The Sod example uses a 32² base mesh
 with one 2:1 refinement, so the smallest cell width is 1/64.
 
 ```sh
@@ -794,15 +805,36 @@ one local timestep, including all its stages.
 - `--amr.regridInterval` defaults to four completed steps. Zero freezes the
   initial layout. The runtime reports the final number of patches, active
   cells, finest occupied level and number of layout changes during the run.
-- Patches advance sequentially on one HPX locality. Other SRHD problems, Helmholtz,
-  physical boundary problems, gravity, radiation and MMS retain their
-  existing drivers. They reject AMR selection.
+
+### Patch execution and physics
+
+Independent patches advance concurrently on HPX workers by default.
+Set `--amr.parallel=false` for serial patch loops or use
+`--hpx:threads=4` for four workers. The mesh stays on one locality unless
+`--amr.distributed=true` is selected. See the [matched HPX benchmark](benchmark/hpx_patches.md)
+and [multi-locality Euler guide](benchmark/amr_distributed.md) for launch
+commands, work distribution and traffic counters.
+
+| Physics | Patch support | Time integration |
+| --- | --- | --- |
+| Newtonian ideal gas | Periodic 2D and 3D, including distributed stationary meshes | RK or ADER |
+| Relativistic fluid | Periodic 2D and 3D with HLL or HLLC | RK |
+| Helmholtz EOS | Periodic Newtonian square or cube, build with `ASTROTIGER_HELMHOLTZ=ON` | RK |
+| [Ideal MHD](benchmark/amr_mhd_ader.md) | Periodic CT or GLM problems | RK or ADER |
+| [Self-gravity](benchmark/amr_gravity.md) | Stationary periodic 3D Euler with an auxiliary Poisson grid | RK or ADER with split gravity |
+| [Radiation](benchmark/amr_radiation.md) | 1D front and periodic 3D M1/M2/M3 transport tests | Finite volume |
+
+Each row permits synchronized or subcycled time integration. Physical
+boundary examples, coupled radiation hydrodynamics, multigroup problems
+and MMS keep their existing solvers. Only stationary ideal-gas Euler
+without self-gravity can distribute patches across HPX localities.
+
 
 ### Rigid rotation of the 3D mesh
 
 Set any combination of `grid.omega.x`, `grid.omega.y` and `grid.omega.z` for
 `sod_3d` or `sedov_3d`. The signed components give a constant angular velocity
-in radians per unit code time. All default to zero, which keeps the mesh fixed.
+in radians per unit of the selected clock. All default to zero.
 The vector points along the right-handed axis through the unit cube center
 `(0.5, 0.5, 0.5)`. Its magnitude gives the rotation rate. For example,
 this run rotates at 3 radians per unit time about the direction (1, −2, 2).
@@ -835,10 +867,10 @@ equal normal grid speeds because $w_d$ is independent of $q_d$.
 
 For `sod_3d` and `sedov_3d` one dimensionless scale factor applies to every
 leaf at a given physical time. The unit cube expands about its center $c$.
-A comoving point $q$ has physical position $x=c+a(t)(q-c)$, mesh velocity
-$H(t)(x-c)$ and physical cell width $a(t)/(N 2^l)$ on level $l$. The default
-$a=1$ preserves the fixed grid. Use a nonrotating box for scaled hydro.
-Constant physical `grid.omega` would vary in the Euler clock used below.
+With rotation matrix $R(t)$ a comoving point $q$ has physical position
+$x=c+a(t)R(t)(q-c)$ and mesh velocity
+$H(t)(x-c)+\Omega_t\times(x-c)$. The physical cell width on level $l$ is
+$a(t)/(N 2^l)$. The default $a=1$ preserves the original box size.
 
 With `grid.scale.hubbleConstant=0` (default), set `grid.scale.initial` and
 `grid.scale.rate` to prescribe $a(t)=a_i+\dot a_i t$. The defaults are 1
@@ -874,6 +906,33 @@ $\ddot a$, and intervals in physical, conformal ($d\eta=dt/a$) and
 supercomoving ($ds=dt/a^2$) time. Run endpoints and checkpoints use physical
 time elapsed since $a_i$, which can be set to $1/(1+z_i)$.
 
+Use `grid.omega.clock` to choose which angular velocity stays constant as
+the box expands or contracts. Both choices coincide at unit scale.
+
+| `grid.omega.clock` | Physical angular velocity $\Omega_t$ | Angular velocity in the Euler solver $\Omega_s$ | Angle since time zero |
+| --- | --- | --- | --- |
+| `physical` (default) | $\Omega$ | $a^2\Omega$ | $\lVert\Omega\rVert t$ |
+| `supercomoving` | $\Omega/a^2$ | $\Omega$ | $\lVert\Omega\rVert \int_0^t dt'/a(t')^2$ |
+
+For example, this grid starts at half size and spins at two radians per
+unit of supercomoving time. Its initial physical angular velocity is eight
+radians per unit of physical time.
+
+```sh
+./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+  --run.problem=sedov_3d --grid.cellsPerAxis=8 --amr.levels=1 \
+  --grid.scale.initial=0.5 --grid.scale.hubbleConstant=1 \
+  --grid.omega.y=2 --grid.omega.clock=supercomoving \
+  --hydro.integrator=ader --amr.subcycle=true \
+  --run.finalTime=0.00001 --output.enabled=false
+```
+
+The moving-face velocity and the rotating-basis momentum source both use
+$\Omega_s$. Each level samples it at its own RK stages or ADER time nodes.
+The ADER corrector averages the product of the rate and momentum. A mixed
+face uses the fine time interval for the shared flux. CUDA builds use CPU
+patches when $\Omega_s$ varies during the step.
+
 The initial state callback receives comoving coordinates and returns physical
 density, peculiar momentum and energy excluding the Hubble flow. The prescribed
 homogeneous background supplies the expansion. There is no perturbation gravity
@@ -886,9 +945,11 @@ $\tau=e_{\rm int}^{1/\gamma}$. Both RK and ADER apply the CFL bound, retries
 and 2:1 subcycling in $s$. Every level reaches the same physical synchronization
 time. A uniform expanding gas cools as $p\propto a^{-5}$.
 
-Silo writes physical rectilinear coordinates and physical peculiar fields.
-Version 5 HDF5 checkpoints preserve the supercomoving modes, expansion law,
-scale and signed derivative. Repeat the scale settings when restarting.
+Silo writes physical coordinates and physical peculiar fields in inertial
+axes. Version 5 HDF5 checkpoints preserve the supercomoving modes, expansion
+law, scale and signed derivative. Simultaneous rotation and scaling use
+version 7, which also records the angular velocity and clock. Repeat the
+same scale and rotation settings when restarting.
 
 ### Refinement layouts
 
@@ -1109,7 +1170,7 @@ Patch checkpoints store the level and the lower and exclusive upper indices
 of each patch in `patches`. The shape of each field is `[mode, concatenated cell]` with
 the final spatial coordinate varying fastest within each patch. Version 2
 records dimensionality, layout and block size for fixed meshes. Rotating
-runs write version 3 with the angular velocity and momentum modes in the
+unit-scale runs write version 3 with the angular velocity and momentum modes in the
 rotating basis. Restart requires the same `grid.omega` components. The reader
 also accepts version 1 files from 2D patch runs. To resume, repeat the original mesh,
 refinement and gas settings and use `--checkpoint.restart=<file>`.
