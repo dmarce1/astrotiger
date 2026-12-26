@@ -1,0 +1,26 @@
+--- a/src/literature_radiation.cpp
++++ b/src/literature_radiation.cpp
+@@ -228,6 +228,23 @@
+             }
+             double const step = dt / dx;
+             auto interior = [&](Cell const& a, Cell const& b, double r, double rr) {
++                // Study only. Use the same unit signal speed as M2 and M3,
++                // with an M1 realizability test for the thick-cell correction.
++                if constexpr (order == 1) {
++                    if (p.test == Test::dust) {
++                        double const tau = dx * std::min(a.chi, b.chi);
++                        double jump = a.u.e - b.u.e;
++                        double const h = a.u.h + b.u.h + a.u.p - b.u.p;
++                        if (tau > 1) {
++                            double const target = jump / (tau * tau);
++                            double const e = a.u.e + b.u.e + a.u.h - b.u.h;
++                            if (e - std::abs(jump - target) > std::abs(h))
++                                jump = target;
++                        }
++                        return Face{solveRiemannProblem(a.gas, b.gas, 0),
++                            {.5 * (a.u.h + b.u.h + jump), .5 * (a.u.p + b.u.p + a.u.h - b.u.h), 0}};
++                    }
++                }
+                 return face<order>(a, b, r, rr, dx, p.moving, !p.radial);
+             };
+             // Cache the periodic face before the in-place update of cell 0.
