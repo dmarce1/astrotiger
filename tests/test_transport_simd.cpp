@@ -41,14 +41,17 @@ void checkExchange() {
 
     // Gray exchange overwrites input. Multigroup exchange overwrites next.
     auto gray = input, group = next, rate = next;
+    std::array<double, N> grayRate;
     finishExchange(gray, gray, initial, next, unit, dt, false);
     finishExchange(group, input, initial, group, unit, dt, false);
+    finishExchange(grayRate, input, initial, next, unit, dt, true);
     finishExchange(rate, input, initial, rate, unit, dt, true);
     for (std::size_t i = 0; i < N; ++i) {
         double const expected = next[i] == initial[i] ? input[i] : next[i] * unit;
         EXPECT_EQ(gray[i], expected);
         EXPECT_EQ(group[i], expected);
         EXPECT_EQ(rate[i], (next[i] - initial[i]) * unit / dt);
+        EXPECT_EQ(grayRate[i], rate[i]);
     }
     EXPECT_TRUE(std::signbit(group[1]));
     EXPECT_TRUE(std::signbit(gray[1]));

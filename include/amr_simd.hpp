@@ -5,8 +5,6 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
-#include <experimental/simd>
-#include <type_traits>
 #include <valarray>
 
 #include "box.hpp"
@@ -40,7 +38,17 @@ inline void faceFlux(std::array<std::array<T, count>, fields> &flux,
     });
 }
 
-inline void update(auto &values, auto const &saved, auto const &rates, double dt, double weight) {
+// Leave long modal rows to the compiler. The fixed CT potential blocks
+// below benefit from explicit packs.
+inline void update(std::valarray<double> &values, std::valarray<double> const &saved,
+    std::valarray<double> const &rates, double dt, double weight) {
+    for (size_t i = 0; i < values.size(); ++i)
+        values[i] = saved[i] + weight * ((values[i] - saved[i]) + dt * rates[i]);
+}
+
+template <size_t count>
+inline void update(std::array<double, count> &values, std::array<double, count> const &saved,
+    std::array<double, count> const &rates, double dt, double weight) {
     forEachSimd<double>(Box<1, size_t>(values.size()), [&]<typename V>(auto const &point) {
         size_t const i = point[0];
         auto const base = cell_simd::load<V>(&saved[i]);
@@ -63,13 +71,8 @@ inline void directionalMaximum(std::valarray<T> const &energy, std::valarray<T> 
     size_t const span = width * stride;
     size_t const wrap = physical ? stride : span;
     auto const sweep = [&](size_t first, size_t lo, size_t hi, size_t length) {
-        forEachSimd<T>(Box<1, size_t>(length), [&]<typename V>(auto const &point) {
-            using std::max;
-            auto const i = point[0];
-            auto const neighbors =
-                max(cell_simd::load<V>(energy, lo + i), cell_simd::load<V>(energy, hi + i));
-            cell_simd::store(maximum, first + i, max(cell_simd::load<V>(energy, first + i), neighbors));
-        });
+        for (size_t i = 0; i < length; ++i)
+            maximum[first + i] = std::max(energy[first + i], std::max(energy[lo + i], energy[hi + i]));
     };
     for (size_t i = 0; i < energy.size(); i += span) {
         sweep(i, i + wrap - stride, i + stride, stride);
@@ -84,24 +87,20 @@ template <int D>
 inline void energyMaximum(Box<D, int> const &box, std::valarray<double> const &energy,
     std::valarray<double> &maximum) {
     static_assert(D == 2 || D == 3);
-    using Native = std::experimental::native_simd<double>;
     auto const padded = box.pad(1);
     auto const stride = padded.strides();
-    forEachSimd<Native::size()>(box, [&]<int width>(auto const &x) {
-        using V = std::conditional_t<width == 1, double,
-            std::experimental::resize_simd_t<width, Native>>;
-        using std::max;
+    forEach(box, [&](auto const &x) {
         auto const center = padded.flatten(x);
-        V value(0);
+        double value = 0;
         for (int layer = 2 - D; layer <= D - 2; ++layer) {
             auto const plane = center + layer * stride[0];
             for (int j = -1; j <= 1; ++j) {
                 auto const row = plane + j * stride[D - 2];
                 for (int k = -1; k <= 1; ++k)
-                    value = max(value, cell_simd::load<V>(energy, row + k));
+                    value = std::max(value, energy[row + k]);
             }
         }
-        cell_simd::store(maximum, box.flatten(x), value);
+        maximum[box.flatten(x)] = value;
     });
 }
 

@@ -955,7 +955,7 @@ void MHD<D, N>::checkNodes(int active) {
             throw BadState{};
         double theta = 1;
         bool safe = true;
-        cell_simd::forEachPack<double, count>([&]<typename V>(size_t q) {
+        auto const check = [&]<typename V>(size_t q) {
             if (!safe)
                 return;
             auto const trial = simd_detail::loadNode<Node<V>>(values, q);
@@ -986,7 +986,14 @@ void MHD<D, N>::checkNodes(int active) {
                 theta = std::min(theta, hmin(scale));
             else
                 theta = std::min(theta, scale);
-        });
+        };
+        // One troubled node otherwise forces every lane through 24 bisections.
+        if (D == 2 && N == 2 && limited_) {
+            for (size_t q = 0; q < count && safe; ++q)
+                check.template operator()<double>(q);
+        } else {
+            cell_simd::forEachPack<double, count>(check);
+        }
         if (!safe) {
             // Rescaling toward an unsafe anchor is invalid even at another node.
             checkPhysical(cell, values);
