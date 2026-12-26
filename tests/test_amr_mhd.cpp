@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 #include <utility>
@@ -315,6 +316,47 @@ TEST(AmrMHD, RejectsDiscontinuousPotentialEvenWhenTheCurlIsUnchanged) {
     EXPECT_THROW(grid.restore(layout, fields, true, grid.background(), std::move(potentials)),
         std::runtime_error);
     checkInvariants(grid, before);
+}
+
+TEST(AmrMHD, InvalidEndTimeLeavesStepAndFieldsUntouched) {
+    Settings const settings(MhdCleaning::ct);
+    amr::MHD<2, 3> grid(8, 1);
+    initialize(grid);
+    auto const before = grid.totals();
+    EXPECT_THROW(grid.advance(0., std::numeric_limits<double>::quiet_NaN()), std::invalid_argument);
+    EXPECT_EQ(grid.lastFineSteps(), 0);
+    EXPECT_EQ(grid.lastCellUpdates(), 0u);
+    EXPECT_EQ(grid.totals(), before);
+}
+
+TEST(AmrMHD, CheckpointAcceptsRoundoffInLargeNormalFields) {
+    Settings const settings(MhdCleaning::ct);
+    using Grid = amr::MHD<2, 3>;
+    Grid grid(8, 1);
+    initialize(grid);
+    refineCorner(grid);
+    // Change magnetic and velocity units by an exact power of two.
+    constexpr double scale = 0x1p30;
+    auto background = grid.background();
+    for (auto &b : background)
+        b *= scale;
+    Grid::Layout layout;
+    std::vector<Grid::Fields> fields;
+    Grid::Potentials potentials;
+    for (size_t p = 0; p < grid.size(); ++p) {
+        layout.push_back(grid.region(p));
+        fields.push_back(grid.state(p));
+        for (int f : {0, 1, 2, 4, 5, 6, 7})
+            for (auto &mode : fields.back()[f])
+                mode *= f == 4 ? scale * scale : scale;
+        potentials.push_back(grid.potential(p));
+        for (auto &cell : potentials.back())
+            for (double &a : cell)
+                a *= scale;
+    }
+    double const jump = grid.maxNormalJump();
+    grid.restore(layout, fields, true, background, std::move(potentials));
+    EXPECT_DOUBLE_EQ(grid.maxNormalJump() / scale, jump);
 }
 
 TEST(AmrMHD, InconsistentBackgroundIsRejectedBeforeOverwritingMagneticModes) {

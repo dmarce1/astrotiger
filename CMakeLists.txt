@@ -618,6 +618,11 @@ if(BUILD_TESTING)
     --amr.subcycle=true --hydro.integrator=ader --run.finalTime=0.00001)
   set_tests_properties(Problems.AmrRotatingOctree PROPERTIES PASS_REGULAR_EXPRESSION
     "dimensions=3 layout=octree .*finest_level=1 .*stepping=subcycle fine_steps=2 ")
+  problem_test(AmrHydroInvalidBox --run.problem=sod --amr.levels=1 --grid.boxLength=2)
+  problem_test(AmrSrhdInvalidBox --run.problem=sod --run.mode=srhd --amr.levels=1 --grid.boxLength=2)
+  problem_test(Amr3DInvalidBox --run.problem=sod_3d --grid.boxLength=2)
+  set_tests_properties(Problems.AmrHydroInvalidBox Problems.AmrSrhdInvalidBox
+    Problems.Amr3DInvalidBox PROPERTIES WILL_FAIL TRUE)
   problem_test(AmrRotation2D --run.problem=sod --amr.levels=1 --grid.omega.x=1)
   problem_test(AmrRotationInvalidBox --run.problem=sod_3d --grid.omega.z=1 --grid.boxLength=2)
   problem_test(AmrRotationOverflow --run.problem=sod_3d --grid.cellsPerAxis=4 --grid.omega.x=1e308)

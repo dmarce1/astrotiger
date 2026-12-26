@@ -272,6 +272,9 @@ void run(Options const& options) {
             continue;
         }
         bool const srhd = p.supportsSRHD && options.run.mode == "srhd";
+        if (p.solve == runHydro && adaptive && options.grid.boxLength != 1) {
+            throw std::invalid_argument("Patch hydrodynamics requires a unit domain");
+        }
         if (p.solve == runHydro || literatureHydro) {
             if (options.run.mode == "srhd" && !p.supportsSRHD) {
                 throw std::invalid_argument(name + " requires Newtonian hydrodynamics");

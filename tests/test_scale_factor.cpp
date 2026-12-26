@@ -18,6 +18,15 @@ using cosmology::Clock;
 using cosmology::ScaleFactor;
 using Gas = amr::Hydro3D::State;
 
+TEST(Friedmann, LinearDriftHorizonRejectsBeforeDivision) {
+    ScaleFactor const scale{.rate = 1};
+    auto const start = scale.at(0);
+    std::feclearexcept(FE_ALL_EXCEPT);
+    EXPECT_THROW(scale.advance(start, 1, Clock::supercomoving), std::domain_error);
+    EXPECT_EQ(std::fetestexcept(FE_DIVBYZERO | FE_INVALID), 0);
+    EXPECT_DOUBLE_EQ(scale.advance(start, 0.5, Clock::supercomoving).end.a, 2);
+}
+
 TEST(Friedmann, LinearClockConversionsAndFixedDefault) {
     ScaleFactor scale;
     EXPECT_FALSE(scale.enabled());
