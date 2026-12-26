@@ -185,6 +185,9 @@ MultipoleMoments::MultipoleMoments(int degree)
 }
 
 void MultipoleMoments::add(std::array<double, 3> const &x, double b) {
+    // A solver can consume the previous quadrature by move.
+    if (terms_.empty()) [[unlikely]]
+        *this = MultipoleMoments(degree_);
     if (b == 0)
         return;
     maxRadius2_ = std::max(maxRadius2_, detail::radius2(x));
@@ -195,6 +198,18 @@ void MultipoleMoments::add(std::array<double, 3> const &x, double b) {
 }
 
 namespace detail {
+
+    double Multipoles::peak(MultipoleMoments const &raw) {
+        double peak = 0;
+        for (auto const &term : raw.terms_) {
+            for (double x : term) {
+                if (!std::isfinite(x))
+                    throw std::invalid_argument("Nonfinite multipole moment");
+                peak = std::max(peak, std::abs(x));
+            }
+        }
+        return peak;
+    }
 
     Multipoles::Multipoles(int width, std::span<double const> source, int degree)
       : Multipoles(width, gridMoments(width, source, degree), degree, 1.) {}
@@ -212,13 +227,13 @@ namespace detail {
         int a = 0;
         for (int m = 0; m <= degree; ++m) {
             // Absorb the factor of two into the denominator before scaling.
-            double factor = scale / ((m ? 2.0 : 4.0) * std::numbers::pi * n);
+            double factor = 1. / ((m ? 2.0 : 4.0) * std::numbers::pi * n);
             for (int k = 2; k <= 2 * m; ++k) {
                 factor /= k;
             }
             for (int l = m; l <= degree; ++l) {
-                moments_[a][0] *= factor;
-                moments_[a++][1] *= factor;
+                for (double &x : moments_[a++])
+                    x = (x * scale) * factor;
                 factor *= double(l + 1 - m) / (l + 1 + m);
             }
         }

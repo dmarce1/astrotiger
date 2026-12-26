@@ -175,7 +175,8 @@ private:
         Potentials &values, TraceAction action, int level = -1, bool mixedOnly = false) const;
     void projectMagnetic(int level = -1);
     Sample sample(int level, Point x) const;
-    Modes modes(Cell c, double s = 0) const;
+    Modes modes(Cell c) const;
+    std::array<double, M> fieldModes(Cell c, int f, double s = 0) const;
     Magnetic magnetic(Cell c, double s = 0) const;
     Nodes nodes(Cell c, double s = 0) const;
     Face trace(Cell c, int axis, int side, int half, double s = 0) const;
@@ -184,12 +185,16 @@ private:
     template <bool ader = false>
     void interface(Interface const &face, Register *reg = nullptr, double weight = 0,
         bool leftActive = true, bool rightActive = true, int tick = 0);
+    void applyFlux(Interface const &face, Face const &flux, Register *reg, double weight,
+        bool leftActive, bool rightActive, int span = 1);
+    struct Workspace;
+    bool deviceTerms(Workspace &work, int first, int last, Position *speed);
     void prepareSubcycling();
-    void derivatives(int first, int last, double dt, int stage);
+    void derivatives(Workspace &work, int first, int last, double dt, int stage);
     void update(int first, int last, double dt, double weight);
     void finishStage(int level, int tick = 0);
-    void startSteps(int level, double dt);
-    void finishStep(int level, double dt, bool secondHalf);
+    void startSteps(Workspace &work, int level, double dt);
+    void finishStep(Workspace &work, int level, double dt, bool secondHalf);
     void parentStage(int level, int next, bool secondHalf, double dt, double weight);
     void reflux(int level);
     enum class Prediction { euler, midpoint, restore };
@@ -211,10 +216,10 @@ private:
     State neighborMean(int level, Point x, int tick) const;
     void limit(int level = -1, int tick = 0);
     template <typename Visit>
-    void visitFluxNodes(int level, Visit const &visit) const;
+    void visitFluxNodes(int level, Visit const &visit, bool tracesOnly = false) const;
     void checkNodes(int level = -1);
-    double timeStep();
-    void stage(double dt, double weight);
+    double timeStep(Workspace &work);
+    void stage(Workspace &work, double dt, double weight);
     template <bool parallel = false, typename Visit>
     void faces(Visit const &visit) const {
         auto const interior = [&](int p) {

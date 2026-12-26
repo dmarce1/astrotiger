@@ -68,7 +68,7 @@ namespace {
         double const end = run.finalTime / ratio;
         double time = 0;
         long long steps = 0;
-        long double incoming = 0, outgoing = 0, absorbed = 0;
+        long double incoming = 0, outgoing = 0, absorbed = 0, underflow = 0;
         while (time < end) {
             double const dt = std::min(end - time, .85 / (1 / dx + 1 / dy));
             if (!(time + dt > time)) {
@@ -106,6 +106,16 @@ namespace {
                         add(next[n], .5 * lambda, a);
                         add(next[n], .5 * sign * lambda, f);
                         if ((crossing && sign < 0) || (shadow && !d && sign < 0)) {
+                            // The aperture prescribes incoming radiation only.
+                            // M1 can also send light back across the inlet. M2
+                            // and M3 retain two strictly upward directions.
+                            if constexpr (std::tuple_size_v<State> == 4) {
+                                if (crossing) {
+                                    auto const escape = outgoingY(a, -1);
+                                    add(next[n], -lambda, escape);
+                                    outgoing += lambda * escape[0];
+                                }
+                            }
                             double const first = crossing ? s * aperture(x(i), dx, .25) : c;
                             double const second = crossing ?
                                 (mode.empty() ? s * aperture(x(i), dx, .75) : 0.) :
@@ -156,6 +166,9 @@ namespace {
                     }
                     if (!(a[0] >= 0)) {
                         throw std::runtime_error("Negative beam energy");
+                    }
+                    if (crossing) {
+                        underflow += clearUnderflow(a);
                     }
                     if (!single) {
                         align(a, up, down, crossing ? 0 : 1);
@@ -222,13 +235,14 @@ namespace {
         }
         double const budget = (line ? 1. : 0.) + incoming * dx * dy;
         double const residual =
-            std::abs((energy + outgoing + absorbed) * dx * dy - budget) / budget;
+            std::abs((energy + outgoing + absorbed + underflow) * dx * dy - budget) / budget;
         if (!(residual < 1e-9)) {
             throw std::runtime_error("Planar radiation energy budget failed");
         }
         std::printf("steps=%lld energy_residual=%.9g energy=%.10g ", steps, residual,
             double(energy * dx * dy));
         if (crossing) {
+            std::printf("underflow_energy=%.9Lg ", underflow * dx * dy);
             std::printf("outgoing_flux=%.9g ray_L1=%.9g\n", diagnostic, error / (nx * ny));
         } else if (shadow) {
             std::printf("downstream_center_E=%.9g absorbed=%.9g\n", diagnostic / std::max(1, count),

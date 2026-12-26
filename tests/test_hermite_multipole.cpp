@@ -3,6 +3,7 @@
 #include <cmath>
 #include <numbers>
 #include <stdexcept>
+#include <utility>
 
 #include <gtest/gtest.h>
 
@@ -131,6 +132,36 @@ TEST(Gravity, HermiteMultipoleMixedSourceUsesOnlyItsOwnPlane) {
     double const sum = field(0, 2, 1) + field(2, 2, 1) + field(1, 1, 1) + field(1, 3, 1) +
         field(1, 2, 0) + field(1, 2, 2);
     EXPECT_NEAR(sum - 6 * field(1, 2, 1), 8 * std::numbers::pi * G * h * h, 2e-11);
+}
+
+TEST(Gravity, HermiteExplicitMassScalesIndependentlyOfCenterSamples) {
+    auto const solve = [](double mass) {
+        Solver solver(4, 1., {.gravitationalConstant = 1 / mass, .degree = 0, .hermiteDegree = 1});
+        auto source = solver.hermiteSources();
+        std::fill(source.begin(), source.end(), 0.);
+        gravity::MultipoleMoments moments(0);
+        moments.add({}, mass);
+        solver.solve(source, std::move(moments));
+        return std::array{solver.potential(2, 1, 1), solver.acceleration(2, 1, 1)[0]};
+    };
+    auto const reference = solve(1.);
+    EXPECT_LT(reference[0], 0.);
+    EXPECT_LT(reference[1], 0.);
+    for (double mass : {0x1p-600, 0x1p600})
+        EXPECT_EQ(solve(mass), reference);
+}
+
+TEST(Gravity, MultipoleAccumulatorCanBeReusedAfterMove) {
+    Solver solver(4, 1., {.degree = 1, .hermiteDegree = 1});
+    gravity::MultipoleMoments moments(1);
+    auto source = solver.hermiteSources();
+    std::fill(source.begin(), source.end(), 0.);
+    moments.add({.49, .49, .49}, 1.);
+    EXPECT_TRUE(solver.solve(source, std::move(moments)).outsideExpansion);
+    std::fill(source.begin(), source.end(), 0.);
+    moments.add({}, 1.);
+    EXPECT_FALSE(solver.solve(source, std::move(moments)).outsideExpansion);
+    EXPECT_LT(solver.potential(1, 1, 1), 0.);
 }
 
 TEST(Gravity, HermiteExplicitQuadratureSetsExteriorMass) {

@@ -9,6 +9,15 @@ namespace {
 
 using namespace problems::self_gravity;
 
+TEST(LiteratureGravity, SphericalLimitOfOblateField) {
+    auto const center = spheroid({}, 1, 1);
+    EXPECT_DOUBLE_EQ(center.phi, -2 * pi);
+    EXPECT_EQ(center.g, Vec{});
+    auto const exterior = spheroid({2, 0, 0}, 1, 1);
+    EXPECT_DOUBLE_EQ(exterior.phi, -2 * pi / 3);
+    EXPECT_DOUBLE_EQ(exterior.g[0], -pi / 3);
+}
+
 TEST(LiteratureGravity, ExactIsolatedFieldsAndCutCells) {
     auto const cube = prism({}, {1, 1, 1});
     EXPECT_NEAR(

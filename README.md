@@ -14,6 +14,9 @@ ctest --test-dir build --output-on-failure
 ctest --test-dir build -R '^Dg' --output-on-failure
 ```
 
+For optional GPU builds, solver coverage and CPU comparison tests, see
+[CUDA solvers](CUDA.md).
+
 The DG operators are header-only C++23 templates. The solver, tests and
 benchmarks link the `dg_transforms` CMake interface target. The compiler
 instantiates the kernels in each consumer and selects its native SIMD width.
@@ -600,6 +603,10 @@ and 5 to infinity in units of `hν/(k_B T_ref)`.
   code lengths. Supply a single value for all groups or one value per group
   in order of increasing frequency. Defaults are 10 and 30, respectively.
   The extinction of group g is `χ_g = κ_g + σ_g`.
+- With group edges, `radiation.redistribution=doppler` (default) transfers
+  scattered radiation between bands. Use `radiation.redistribution=none`
+  to recover independent scattering within each band. Explicitly setting
+  this option requires `radiation.groupEdges`.
 - Any group option selects the grouped solver. To run its one-band limit,
   supply just `--radiation.absorption=10`. Omitting all three options keeps
   the original gray solver and CSV format. Other problem drivers reject
@@ -622,10 +629,12 @@ material velocity and temperature. Its API takes upper edges in `hν/k_B`
 with the last equal to positive infinity. All ranks have the same first
 four entries `(E, Hx, Hy, Hz)`. In a closed system the conserved totals are
 `Eg + R Σ E_g` and `ρv + (R/c) Σ H_g`. The implicit solve eliminates gas
-momentum by conservation. At each angular iteration the group energy is
-affine in the blackbody energy of that band. The remaining scalar heat
-equation uses a bracketed Newton iteration and costs O(G) per evaluation
-for G groups. In the special case of isotropic radiation and gas at rest,
+momentum by conservation. Each angular iteration fixes the directional
+and spectral shapes and solves a tridiagonal system for all group energies.
+A transposed solve against the vector of ones gives the total energy
+response to the thermal sources. This keeps the bracketed Newton iteration
+for the shared temperature and the final solve linear in the number of
+groups. In the special case of isotropic radiation and gas at rest,
 
 ```text
 x = hν/(k_B T)
@@ -646,14 +655,47 @@ is `−κ_g D_g β/3`. The corresponding Q correction is
 `−κ_g D_g (δij βk + δik βj + δjk βi)/15`. These terms sum to zero for
 uniform absorption. The expansion assumes low velocities
 and `|β| hν/(k_B T) ≪ 1` at significant edges. Very distant Wien-tail
-bands can violate realizability outside that regime. Scattering uses
-the gray operator within each band and omits Doppler redistribution
-between bands and Compton frequency shifts.
+bands can violate realizability outside that regime.
+
+##### Doppler redistribution in scattering
+
+Scattering is coherent and isotropic in the material frame. For an incoming
+direction cosine `x` and outgoing cosine `t` along the velocity, the lab-frame
+shift is `Δ ln ν = |β| (t − x)` to first order in speed. This follows from
+[Hubeny & Burrows, equations 19 and 25](https://arxiv.org/pdf/astro-ph/0609049#page=5).
+The [frequency flux](src/doppler.hpp) integrates the positive and negative
+parts separately against the incident angular distribution and isotropic
+outgoing directions. Each interior face subtracts and adds the **same**
+signed transfer in all represented moments. The two outer fluxes vanish.
+For matching spectral traces and constant scattering coefficient the
+additional source per unit path length in each band is
+
+```text
+D_X = [ν σ X_ν]upper − [ν σ X_ν]lower
+ΔS_E = β · D_H                     ΔS_H = −β D_E / 3
+ΔS_P = I (β · D_H) / 3             ΔS_Q,ijk = −(δij βk + δik βj + δjk βi) D_E / 15
+```
+
+Each side uses its donor's scattering coefficient and a Planck spectrum
+at the local temperature normalized to that band's actual energy. The
+angular shape is constant within a band. Missing projected angular moments
+use realizability bounds following [Schneider, section 4](https://arxiv.org/abs/1511.02714).
+The flux vanishes for stationary material. A transparent band can receive
+radiation scattered across an edge by its neighbor.
+
+This approximation resolves one neighboring band per scattering. Use
+`2 |β| ≪ Δ ln ν` for resolved finite bands. When a shift spans a narrow
+band, the solver caps outgoing transfers by the available angular scattering
+gain. This preserves stability but cannot resolve a jump across several
+edges in a single interaction. This model excludes thermal Comptonization,
+recoil and stimulated scattering. See [Jiang, section 3.3](https://arxiv.org/abs/2209.06240)
+for the separate Kompaneets treatment.
 
 Run `python3 benchmark/multigroup.py ./build/astrotiger` for the
 [profile checks](benchmark/multigroup.py). These compare single-band and
 gray solutions, evaluate the M1 backward Euler residual, and check CSV
-sums, conservation, transparent transport and the absorbing band response.
+sums, conservation, independent-band transport and the sign of the
+Doppler shift against a scattering-only control.
 
 #### Streaming and Marshak waves
 
@@ -811,6 +853,65 @@ and CFL bound use the relative normal velocity $u_d - w_d$, while the
 energy flux retains the inertial pressure work $p u_d$. Each fine subface
 shares one flux with its coarse neighbor. Opposite periodic faces have
 equal normal grid speeds because $w_d$ is independent of $q_d$.
+
+### Uniform time-dependent scale of the 3D mesh
+
+For `sod_3d` and `sedov_3d` one dimensionless scale factor applies to every
+leaf at a given physical time. The unit cube expands about its center $c$.
+A comoving point $q$ has physical position $x=c+a(t)(q-c)$, mesh velocity
+$H(t)(x-c)$ and physical cell width $a(t)/(N 2^l)$ on level $l$. The default
+$a=1$ preserves the fixed grid. Use a nonrotating box for scaled hydro.
+Constant physical `grid.omega` would vary in the Euler clock used below.
+
+With `grid.scale.hubbleConstant=0` (default), set `grid.scale.initial` and
+`grid.scale.rate` to prescribe $a(t)=a_i+\dot a_i t$. The defaults are 1
+and 0. The scale must stay positive. A positive Hubble constant selects
+Friedmann evolution and requires zero linear rate. For example, start a
+matter plus vacuum universe at $a_i=0.5$ (redshift 1) with $H_0=1$ in
+inverse code time units.
+
+```sh
+./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+  --run.problem=sod_3d --grid.cellsPerAxis=8 --amr.levels=1 \
+  --grid.scale.initial=0.5 --grid.scale.hubbleConstant=1 \
+  --grid.scale.omegaMatter=0.3 --grid.scale.omegaLambda=0.7 \
+  --amr.subcycle=true --run.finalTime=0.001 --output.enabled=false
+```
+
+The four present-day `grid.scale` parameters `omegaRadiation`, `omegaMatter`,
+`omegaCurvature` and `omegaLambda` default to 0, 0.3, 0 and 0.7. They must
+sum to one, with nonnegative matter and radiation. Following CosmicTiger's
+`src/cosmology/friedmann.cpp`, the [background solver](src/cosmology.cpp)
+uses the signed variable $u=a\dot a/H_0$ and the
+[Friedmann equation, Eq. (1.66)](https://www.damtp.cam.ac.uk/user/tong/cosmo/cosmohtml/S1.html).
+
+$$
+u^2=\Omega_r+\Omega_m a+\Omega_k a^2+\Omega_\Lambda a^4,
+\qquad \dot u=H_0\left(\frac{\Omega_m}{2a}+\Omega_k+2\Omega_\Lambda a^2\right).
+$$
+
+Set `grid.scale.contracting=true` for an initially negative derivative.
+The adaptive Dormand–Prince integrator can follow a turnaround. The
+[API](include/cosmology.hpp) exposes $a$, $\dot a$, $H=\dot a/a$,
+$\ddot a$, and intervals in physical, conformal ($d\eta=dt/a$) and
+supercomoving ($ds=dt/a^2$) time. Run endpoints and checkpoints use physical
+time elapsed since $a_i$, which can be set to $1/(1+z_i)$.
+
+The initial state callback receives comoving coordinates and returns physical
+density, peculiar momentum and energy excluding the Hubble flow. The prescribed
+homogeneous background supplies the expansion. There is no perturbation gravity
+in this driver. For a monatomic gas ($\gamma=5/3$), the
+[supercomoving transformation of Martel and Shapiro](https://academic.oup.com/mnras/article/297/2/467/988380)
+used in [RAMSES](https://www.aanda.org/articles/aa/pdf/2002/13/aa1593.pdf#page=8)
+leaves the periodic Euler equations unchanged. The stored fields and conserved
+totals use $a^3\rho$, $a^4 m$, $a^5 E$ and $a^3\tau$ for the entropy tracer
+$\tau=e_{\rm int}^{1/\gamma}$. Both RK and ADER apply the CFL bound, retries
+and 2:1 subcycling in $s$. Every level reaches the same physical synchronization
+time. A uniform expanding gas cools as $p\propto a^{-5}$.
+
+Silo writes physical rectilinear coordinates and physical peculiar fields.
+Version 5 HDF5 checkpoints preserve the supercomoving modes, expansion law,
+scale and signed derivative. Repeat the scale settings when restarting.
 
 ### Refinement layouts
 
@@ -1627,16 +1728,21 @@ and one scalar, while a four-node face uses four lanes. Loads and stores
 require only element alignment.
 
 * Adaptive Euler, SRHD and MHD pack adjacent face quadrature points.
-  The MHD volume flux, induction, positivity, wave-speed and stage kernels
-  also use packs. Coarse and fine cells still share one interface flux.
-  The dual-energy neighborhood maximum uses contiguous cells.
+  MHD also packs volume fluxes, induction, wave speeds and CT potential stages.
+  Positivity checks use packs except during 2D slope limiting, where scalar
+  checks restrict bisection to troubled nodes. The final physical check stays
+  packed. The compiler chooses the vector width for ordinary Runge–Kutta
+  stages and dual-energy neighborhood maxima. Coarse and fine cells still
+  share one interface flux.
 * Periodic M1 transport batches independent Riemann solves. It applies the
   two contributions in face order to handle shared cells and periodic seams.
   M2 and M3 pack the fields of one cell. Extreme beams use the overflow-safe
   scaling rule from `std::midpoint` before adding or subtracting.
 * Gray and multigroup material exchange pack the fields within each band
-  for unit conversions, convergence checks and rate updates. Energy and
-  momentum sums keep their original frequency order.
+  for unit conversions, convergence checks and rate updates. M2 normalization
+  and stiff rates use ordinary loops so the compiler can choose the division
+  width for nine fields. Energy and momentum sums keep their original
+  frequency order.
 * Gray M2 and M3 closures pack azimuths or polar nodes. The pack width
   divides the quadrature row length, including for custom angular orders.
   Multidimensional M3 also checks the sufficient positivity bound for

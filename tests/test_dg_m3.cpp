@@ -77,6 +77,17 @@ TEST(DgM3, SinglePrecisionBeamAndSlabRingCloseAtInputPrecision) {
     EXPECT_THROW(invalid.close(), std::domain_error);
 }
 
+TEST(DgM3, LargeUniformBeamRemainsStationary) {
+    HyperSubgrid<double, 1, 4, 1, ImexTransport<1>, M3State> grid;
+    grid.initialize([](auto const&) {
+        return M3State<double, 1>({1e308, -1e308, 0, 0, 1e308, 0, 0, 0, 0, -1e308});
+    });
+    problems::Scattering<1, 1, 3>{}.advance(grid, .125, 0, 0, 1);
+    for (int i = 0; i < 4; ++i)
+        for (int f : {0, 1, 4, 9})
+            EXPECT_DOUBLE_EQ(grid.state()[f][0][i], f % 2 ? -1e308 : 1e308);
+}
+
 TEST(DgM3, ScatteringDampsTensorModesThroughThirdOrder) {
     HyperSubgrid<double, 2, 2, 2, ImexTransport<2>, M3State, Degree::tensor> grid;
     grid.initialize([](auto const& x) {

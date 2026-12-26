@@ -195,6 +195,12 @@ void run(Options const& options) {
         throw std::invalid_argument(
             "Nonzero grid.omega requires a 3D AMR problem on the unit cube (sod_3d or sedov_3d)");
     }
+    if (options.grid.scale.enabled() &&
+        (!volume || options.grid.boxLength != 1 || options.gravity.selfGravity ||
+            options.amr.distributed || options.run.mode == "srhd" || options.hydro.eos != "ideal")) {
+        throw std::invalid_argument(
+            "grid.scale requires local ideal-gas Euler AMR on the unit cube without self-gravity");
+    }
     bool const mhdTube = name == "brio_wu" || name == "ryu_jones_2a";
     bool const patchMHD = isMHD(name) && !mhdTube && name != "alfven_wave" && name != "orszag_tang";
     bool const adaptive = patchMHD || volume || options.amr.levels > 0 ||

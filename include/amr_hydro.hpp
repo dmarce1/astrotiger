@@ -15,6 +15,7 @@
 #include "amr_faces.hpp"
 #include "amr_frame.hpp"
 #include "amr_parallel.hpp"
+#include "cosmology.hpp"
 #include "hyper_subgrid.hpp"
 #include "problems.hpp"
 #include "runge_kutta.hpp"
@@ -45,7 +46,10 @@ public:
     using Layout = std::vector<PatchBox<D>>;
 
     HydroImpl(int width, int levels, LayoutMode mode = LayoutMode::patch, int blockSize = 4,
-        Options::Grid::Omega omega = {});
+        Options::Grid::Omega omega = {}, cosmology::ScaleFactor scale = {});
+    cosmology::ScaleFactor const &scale() const {
+        return scale_;
+    }
     // An owner stores complete patches and compact remote boundary strips.
     HydroImpl(int width, int levels, Layout const &layout, std::vector<size_t> owners);
     bool owns(size_t p) const {
@@ -61,7 +65,7 @@ public:
         return omega_;
     }
     AmrFrame frame(double time) const requires (D == 3) {
-        return AmrFrame(time, Options::Grid{.omega = omega_});
+        return AmrFrame(time, Options::Grid{.omega = omega_, .scale = scale_});
     }
     LayoutMode layoutMode() const {
         return mode_;
@@ -93,6 +97,8 @@ public:
     // the completed solution and conserves every field's integral.
     void reset(Layout const& layout);
     void restore(Layout const& layout, std::span<Fields> fields, bool advancing);
+    // The callback receives comoving coordinates and returns physical peculiar
+    // fields. With expansion, state() and totals() use supercomoving units.
     void initialize(Initial const& initial);
     void regrid(Layout const& layout);
     bool adapt(double threshold);
@@ -148,6 +154,7 @@ private:
     LayoutMode mode_;
     int blockSize_;
     Options::Grid::Omega omega_;
+    cosmology::ScaleFactor scale_;
     std::optional<distributed::Partition<D>> partition_;
     enum class Trace { state, predictor, rkStart, rkFirst, rkSecond };
     void exchangeTraces(int start, Trace what);

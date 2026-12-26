@@ -1,5 +1,56 @@
 # Density limiting in the 2D Helmholtz Sedov test
 
+## Smooth eight-neighbor limiting
+
+Both new runs reached $t=0.1$ without retries. Keeping the eight-neighbor
+density bound and relaxing its effect on momentum and energy in cells
+with small density variation removed the large symmetry errors of the
+common factor. The transition scale was fixed at 1% of the mean density.
+This experiment leaves the production solver unchanged.
+
+| Flux | Limiting | Steps | EOS resets | Resets near 0.15 | Density near 0.15 | Peak annular density |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| HLL | Density only | 713 | 17,336 | 744 | 0.032195 | 3.14053 |
+| HLL | Common | 716 | 13,455 | 573 | 0.036763 | 2.91665 |
+| HLL | Smooth | 693 | 11,140 | 468 | 0.037472 | 3.06122 |
+| HLLC | Density only | 840 | 17,764 | 824 | 0.034580 | 3.11252 |
+| HLLC | Common | 866 | 13,135 | 560 | 0.041139 | 2.87585 |
+| HLLC | Smooth | 852 | 9,760 | 392 | 0.042105 | 3.03516 |
+
+Compared with the common factor, smooth limiting saved 23 steps for HLL
+and 14 for HLLC. Positivity resets fell by 17.2% and 25.7%, respectively.
+The number of resets per thousand cell visits also fell, from 1.146 to
+0.980 and from 0.925 to 0.699. The smooth HLLC run used HLL for 2,392 of
+83,755,008 flux evaluations (0.00286%).
+
+At $r\simeq0.1491$, smooth limiting raised the density by 16.4% (HLL)
+and 21.8% (HLLC) over limiting density alone. A deficit of 11.2% and
+4.1% remains relative to the respective original runs without the
+additional density bound. Those runs are comparison cases, not exact
+solutions. Both shock peaks rose by about 5% relative to the common factor
+and remained about 2.5% below density-only limiting. All six peaks fell
+in the same annulus, $0.28125\le r<0.296875$.
+
+The final maximum absolute differences in cell-mean density are shown
+below. Reflection takes the worse of the two axes.
+
+| Flux | Limiting | Reflection | Exchange x and y |
+| --- | --- | ---: | ---: |
+| HLL | Density only | 8.88e-15 | 1.04e-14 |
+| HLL | Common | 0.163 | 0.18 |
+| HLL | Smooth | 2.27e-11 | 3.59e-11 |
+| HLLC | Density only | 4.53e-14 | 1.15e-14 |
+| HLLC | Common | 0.279 | 0.307 |
+| HLLC | Smooth | 1.39e-12 | 1.16e-12 |
+
+Across all recorded stages of the smooth runs, the largest errors were
+9.53e-11 for HLL and 1.39e-12 for HLLC. The added density factor was zero
+on 42,628 and 58,311 cell visits, respectively. The momentum and energy
+factor stayed exactly one on 4,180 and 7,888 of those visits and never
+reached zero in either run. The separate EOS check can still reset a cell.
+
+![Radial profiles, differences from the original runs and symmetry histories](results/smooth.png)
+
 ## One eight-neighbor factor for density, momentum and energy
 
 Both fluxes reached $t=0.1$ without retries. Applying the density factor to
@@ -45,7 +96,13 @@ indices. The grid-wide mean absolute differences were 0.00356 and 0.00384.
 
 The annulus $16/64 \le r < 22/64$ accounts for 77% and 91% of the sums
 of absolute differences under this interchange. These results locate
-the asymmetry at the final time. They do not establish how it began.
+the asymmetry at the final time. A subsequent stage-by-stage replay traced the first large reflection
+errors to the second RK evaluation of steps 4 (HLL) and 16 (HLLC).
+At a local extremum a density excursion of one or ten floating-point
+spacings made the denominator positive while the numerator was zero.
+Preserving the momentum and energy modes at just those visits reduced
+the next-stage maximum reflected density mismatch from 7.57e-5 to
+2.22e-16 for HLL and from 2.96e-3 to 1.60e-13 for HLLC.
 
 ### Time steps and positivity
 
@@ -172,6 +229,34 @@ fixed momentum and total energy can affect internal energy. The existing
 EOS safeguard still flattens all fields in a cell if recovery fails. That
 also preserves the density bound. HLLC flux fallback is a separate event.
 
+### Smooth coupling to momentum and energy
+
+Let $A=\max(m-l,h-m)$ be the largest nodal density departure from its
+cell mean after minmod and before the density bound. Keep the original
+eight-neighbor factor $\theta$ for density. For both momenta and total energy
+use the same factor
+
+$$
+\phi=\frac{(s m)^2+\theta A^2}{(s m)^2+A^2},\qquad s=0.01.
+$$
+
+Each mean is preserved. The five higher modes of each field use its
+respective factor. The original EOS check still runs on the updated
+nodes. This formula gives $\theta\le\phi\le1$, and
+$1-\phi\le (A/(sm))^2$. Thus even when $\theta=0$, the effect on momentum
+and energy vanishes quadratically as the density polynomial becomes flat.
+At $A/m=1\%$ the damping is halfway between density-only and common
+scaling. For a 10% excursion, momentum and energy receive 100/101 of
+the density damping. The extrema and the strict bound still have kinks
+away from zero.
+
+[Venkatakrishnan (1995)](https://doi.org/10.1006/jcph.1995.1084) and
+[Pečnik et al., p. 36, Eqs. (2.10)–(2.11)](https://web.stanford.edu/group/ctr/ResBriefs09/03_pecnik.pdf#page=4)
+describe smoothly weakening limiting in nearly uniform flow. Applying
+this idea to the coupling between conserved fields and using a 1%
+transition are choices for this experiment. No optimization of this
+scale or convergence study is implied.
+
 ## Reproduction
 
 Run `bash reproduce.sh` in this directory with the build dependencies
@@ -179,18 +264,18 @@ listed in the parent benchmark, Python, NumPy and Matplotlib. Pass CMake
 arguments as needed, for example
 `-DFETCHCONTENT_SOURCE_DIR_HELMHOLTZ=/path/to/checkout` for an offline
 checkout of the pinned Helmholtz revision. The script builds in a new
-temporary directory and prints its path. It checks all three limiter variants against
+temporary directory and prints its path. It checks all four limiter variants against
 an [independent scalar implementation](check.cpp) on 4,096 synthetic
 cells, including unchanged means, higher-mode scales and the updated
 EOS input at all 16 nodes. It runs both fluxes for each setting with one
 HPX worker per run. The benchmark uses the parent comparison's
 measurement and exact-input cache patches.
 
-For the recorded comparison the two common-factor runs started from
-the same initial conditions as the six previous cases. We used the
-archived replays of the earlier runs to recover their positivity
-reset counts. Those replays reproduced all accepted step histories
-and final conserved means exactly. The [analysis](compare.py) checks identical
+The two smooth runs used the same initial conditions as the eight
+previous runs. We reused the archived common-factor runs and the
+six replays of the earlier runs with positivity reset counts. Those
+replays reproduced all accepted step histories and final conserved
+means exactly. The [analysis](compare.py) checks identical
 initial conserved means, time continuity, flux counts, positive densities,
 mass and energy. The bound check uses the reconstructed nodes and allows
 a roundoff tolerance of 64 machine epsilons times the cell mean.
@@ -217,3 +302,22 @@ factor. The summary uses `common=1` for these runs.
   this zero to all conserved fields. Neither count measures how many
   cells had nonzero higher modes before scaling. Blank fields indicate
   unavailable or inapplicable counters.
+- The smooth runs use both `SEDOV_DIAGONALS=1` and `SEDOV_SMOOTH=1`.
+  The `smooth` column distinguishes them from density-only and common
+  runs. The blend test includes mixed density modes of one and ten
+  floating-point spacings at an extremum, a flat cell, the transition
+  point and a strong variation, with nonzero momentum and energy modes.
+- The final density symmetry errors are the maximum absolute differences
+  between cell averages under swapping axes (`transpose_difference`),
+  reflecting x (`mirror_x`) and reflecting y (`mirror_y`). For the new
+  runs the [HLL](results/smooth_hll_symmetry.csv) and
+  [HLLC](results/smooth_hllc_symmetry.csv) histories also record all
+  three at each limiter call. Visits 0 and 1 are the initial projection
+  and initial limiting. Each accepted step then has four visits, the three
+  RK evaluations followed by the final combination. There were no retries.
+  The plot uses the largest difference per step, omitting exact zeros on
+  the log axis. `peak_transpose` and `peak_mirror` cover all visits.
+- `coupled_zero` counts zero factors applied to momentum and energy by the
+  added bound before EOS recovery. `retained` counts smooth-run visits with
+  zero density factor and momentum and energy factor exactly one. Partial
+  attenuation is possible even when no full flattening occurs.

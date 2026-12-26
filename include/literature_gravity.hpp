@@ -82,6 +82,8 @@ inline double fraction(Vec x, double h, double a, double c) {
 // Couch et al. (2013), eqs. 21-25, with Phi negative. The confocal
 // coordinate b equals the polar radius inside and sqrt(c^2+lambda) outside.
 inline Field spheroid(Vec const& x, double a, double c) {
+    if (a == c)
+        return sphere(x, a, (4 * pi / 3) * a * a * a);
     double const f2 = (a - c) * (a + c);
     double const f = std::sqrt(f2);
     double const r2 = norm2(x) - f2;

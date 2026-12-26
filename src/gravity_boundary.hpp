@@ -39,6 +39,7 @@ struct Mesh {
 // truncated exterior potential with respect to physical target coordinates.
 class Multipoles {
 public:
+    static double peak(MultipoleMoments const &raw);
     Multipoles(int width, std::span<double const> source, int degree);
     Multipoles(int width, MultipoleMoments &&raw, int degree, double scale);
     bool outside() const {

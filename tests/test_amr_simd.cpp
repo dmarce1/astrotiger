@@ -102,6 +102,22 @@ TEST(AmrSimd, StageUpdateIncludesShortRowsAndTails) {
     }
 }
 
+TEST(AmrSimd, PotentialStageMatchesModalStage) {
+    constexpr size_t count = 2 * std::experimental::native_simd<double>::size() + 1;
+    std::array<double, count> values, saved, rates;
+    for (size_t i = 0; i < count; ++i) {
+        values[i] = 0.125 * i;
+        saved[i] = 1. + 0.5 * i;
+        rates[i] = 0.25 - i;
+    }
+    std::valarray<double> modal(values.data(), count);
+    amr::simd_detail::update(modal, std::valarray<double>(saved.data(), count),
+        std::valarray<double>(rates.data(), count), 0.125, 0.25);
+    amr::simd_detail::update(values, saved, rates, 0.125, 0.25);
+    for (size_t i = 0; i < count; ++i)
+        EXPECT_EQ(values[i], modal[i]);
+}
+
 TEST(AmrSimd, UniformMaximumClampsPhysicalFacesAndWrapsPeriodicFaces) {
     constexpr int lanes = std::experimental::native_simd<double>::size();
     for (int width : {1, 2, 3, 2 * lanes + 3})

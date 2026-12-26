@@ -224,6 +224,10 @@ namespace {
             rank == 3 ? ",Pxx,Qxxx,gas_energy,gas_momentum" : ",Pxx,gas_energy,gas_momentum";
         if (grouped) {
             std::printf("radiation_groups=%zu\n", spectrum.bands.size());
+            if (spectrum.bands.size() > 1) {
+                std::printf("radiation.redistribution=%s\n",
+                    getOptions().radiation.redistribution.c_str());
+            }
             for (std::size_t g = 0; g < spectrum.bands.size(); ++g) {
                 std::string const suffix = "_g" + std::to_string(g);
                 fields += ",E" + suffix + ",F" + suffix + ",Pxx" + suffix;
@@ -282,7 +286,9 @@ namespace {
                     }
                 });
             }
-            MultigroupDG<order, 1, rank> exchange(n, initialGas, spectrum.bands);
+            auto const mode = getOptions().radiation.redistribution == "none" ?
+                radiation::Redistribution::none : radiation::Redistribution::doppler;
+            MultigroupDG<order, 1, rank> exchange(n, initialGas, spectrum.bands, mode);
             constexpr double cfl = rank == 1 && order == 1 ? 0.8 : 0.6;
             steps = advance(run.finalTime, cfl * spacing / (2 * order - 1),
                 [&](double dt) { exchange.advance(grids, dt, rho, mu, gamma, ratio, spacing); });

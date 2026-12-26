@@ -1,4 +1,4 @@
-// Rigid motion of the entire 3D AMR hierarchy. Construct once per evaluation time.
+// Expansion and rotation of the 3D AMR hierarchy at one physical time.
 #pragma once
 
 #include <array>
@@ -7,6 +7,7 @@
 #include <numbers>
 #include <stdexcept>
 
+#include "cosmology.hpp"
 #include "face.hpp"
 #include "options.hpp"
 
@@ -16,10 +17,17 @@ public:
 
     explicit AmrFrame(double time, Options::Grid const& grid = getOptions().grid)
       : length_(grid.boxLength)
+      , scale_(grid.scale.at(time))
       , omega_{grid.omega.x, grid.omega.y, grid.omega.z}
       , identity_(time == 0 || !grid.omega.rotating()) {
         if (!(length_ > 0 && std::isfinite(length_) && std::isfinite(time))) {
             throw std::invalid_argument("AMR needs finite time and positive finite grid.boxLength");
+        }
+        constexpr double max = std::numeric_limits<double>::max();
+        long double const length = length_;
+        if (!(scale_.a * length <= max && std::abs(scale_.adot) * length <= max &&
+                scale_.a * length_ > 0)) {
+            throw std::invalid_argument("AMR scale must give finite lengths and velocities");
         }
         if (!grid.omega.rotating()) {
             return;
@@ -30,14 +38,14 @@ public:
         // Form the norm in wider precision before normalizing even tiny angular velocities.
         long double const rate =
             std::hypot(static_cast<long double>(omega_[0]), omega_[1], omega_[2]);
-        if (!std::isfinite(rate) || rate * length_ > std::numeric_limits<double>::max()) {
+        if (!std::isfinite(rate) || rate * boxLength() > max) {
             throw std::invalid_argument("AMR grid.omega must give finite mesh velocities");
         }
         if (identity_) {
             return;
         }
         // The furthest rotated corner lies at most half a diagonal from the center.
-        if (length_ > std::numeric_limits<double>::max() / (0.5 * (1 + std::numbers::sqrt3))) {
+        if (0.5 * std::numbers::sqrt3 * boxLength() > max - 0.5 * length_) {
             throw std::invalid_argument("AMR grid.boxLength can overflow rotated coordinates");
         }
         // Rodrigues' formula. The half angle avoids cancellation in 1 - cos(theta).
@@ -55,7 +63,24 @@ public:
     }
 
     double boxLength() const {
-        return length_;
+        return scale_.a * length_;
+    }
+
+    cosmology::State scale() const {
+        return scale_;
+    }
+
+    // Factors for momentum, density, total energy and entropy tracer, in Euler field order.
+    static std::array<double, 6> supercomovingFactors(double a) {
+        // Check the largest exponent before forming a^5 or its inverse in double.
+        long double const fifth = static_cast<long double>(a) * a * a * a * a;
+        constexpr double max = std::numeric_limits<double>::max();
+        if (!(fifth > 1.0L / max && fifth <= max)) {
+            throw std::overflow_error("AMR supercomoving units out of range");
+        }
+        double const volume = a * a * a;
+        double const momentum = volume * a;
+        return {momentum, momentum, momentum, volume, static_cast<double>(fifth), volume};
     }
 
     Vector toInertialVector(Vector const& v) const {
@@ -81,11 +106,25 @@ public:
     }
 
     Vector toInertialPosition(Vector const& gridPoint) const {
-        return identity_ ? gridPoint : shift(toInertialVector(shift(gridPoint, -1)), 1);
+        if (identity_ && scale_.a == 1) {
+            return gridPoint;
+        }
+        auto r = toInertialVector(shift(gridPoint, -1));
+        for (double& x : r) {
+            x *= scale_.a;
+        }
+        return shift(r, 1);
     }
 
     Vector toGridPosition(Vector const& point) const {
-        return identity_ ? point : shift(toGridVector(shift(point, -1)), 1);
+        if (identity_ && scale_.a == 1) {
+            return point;
+        }
+        auto r = toGridVector(shift(point, -1));
+        for (double& x : r) {
+            x /= scale_.a;
+        }
+        return shift(r, 1);
     }
 
     Vector normal(Face<3> face) const {
@@ -94,27 +133,32 @@ public:
         return toInertialVector(n);
     }
 
-    // Omega is invariant under R. The result is in the same basis as the input point.
+    // Physical point and velocity in the inertial basis.
     Vector meshVelocity(Vector const& point) const {
         auto const r = shift(point, -1);
-        return {omega_[1] * r[2] - omega_[2] * r[1], omega_[2] * r[0] - omega_[0] * r[2],
+        Vector velocity{omega_[1] * r[2] - omega_[2] * r[1], omega_[2] * r[0] - omega_[0] * r[2],
             omega_[0] * r[1] - omega_[1] * r[0]};
+        for (int d = 0; d < 3; ++d) {
+            velocity[d] += scale_.hubble() * r[d];
+        }
+        return velocity;
     }
 
     Vector toGridVelocity(Vector const& point, Vector velocity) const {
         auto const mesh = meshVelocity(point);
         for (int d = 0; d < 3; ++d) {
-            velocity[d] -= mesh[d];
+            velocity[d] = (velocity[d] - mesh[d]) / scale_.a;
         }
         return toGridVector(velocity);
     }
 
     Vector toInertialVelocity(Vector const& gridPoint, Vector gridVelocity) const {
-        auto const mesh = meshVelocity(gridPoint);
+        auto const mesh = meshVelocity(toInertialPosition(gridPoint));
+        auto velocity = toInertialVector(gridVelocity);
         for (int d = 0; d < 3; ++d) {
-            gridVelocity[d] += mesh[d];
+            velocity[d] = scale_.a * velocity[d] + mesh[d];
         }
-        return toInertialVector(gridVelocity);
+        return velocity;
     }
 
 private:
@@ -126,6 +170,7 @@ private:
     }
 
     double length_;
+    cosmology::State scale_;
     Vector omega_;
     bool identity_;
     std::array<Vector, 3> rows_{};

@@ -18,6 +18,7 @@
 
 #include "amr_hydro.hpp"
 #include "amr_io.hpp"
+#include "cosmology.hpp"
 #include "srhd_problems.hpp"
 
 namespace {
@@ -123,8 +124,8 @@ void checkRestart(Mesh& mesh, std::string const& filename) {
             EXPECT_GT(std::abs(mesh.state(0).getDensity()[0] - previous).max(), 1.e-8);
         }
         amr::writeCheckpoint(mesh, filename, 1, time);
-        Mesh restored(
-            mesh.baseWidth(), mesh.maxLevel(), mesh.layoutMode(), mesh.blockSize(), mesh.omega());
+        Mesh restored(mesh.baseWidth(), mesh.maxLevel(), mesh.layoutMode(), mesh.blockSize(),
+            mesh.omega(), mesh.scale());
         auto const step = amr::readCheckpoint(restored, filename, 1.);
         ASSERT_EQ(step.time, time);
         ASSERT_EQ(step.cycle, 1);
@@ -194,6 +195,48 @@ TEST_F(AmrIO, RotatingRestartPreservesModesAndRequiresTheSameAngularVelocity) {
     auto const before = cube.totals();
     EXPECT_THROW(amr::readCheckpoint(cube, filename), std::runtime_error);
     EXPECT_EQ(cube.totals(), before);
+}
+
+TEST_F(AmrIO, ExpandingRestartPreservesModesAndRequiresTheSameScaleHistory) {
+    using Scale = cosmology::ScaleFactor;
+    constexpr auto mode = amr::LayoutMode::patch;
+    amr::Hydro3D linear(8, 1, mode, 4, {}, {.initial = 0.75, .rate = 0.25});
+    linear.reset(split3D());
+    checkRestart(linear, filename);
+    {
+        H5::H5File file(filename, H5F_ACC_RDONLY);
+        int version = 0;
+        file.openAttribute("astrotiger_amr_version").read(H5::PredType::NATIVE_INT, &version);
+        EXPECT_EQ(version, 5);
+    }
+    auto const reject = [&]<typename Mesh>(Mesh const&, Scale const& scale) {
+        Mesh other(8, 1, mode, 4, {}, scale);
+        EXPECT_THROW(amr::readCheckpoint(other, filename), std::runtime_error);
+        EXPECT_EQ(other.size(), 1u);
+    };
+    reject(linear, {});
+    reject(linear, {.initial = 1, .rate = 0.25});
+    reject(linear, {.initial = 0.75, .rate = 0.5});
+
+    Scale model{.initial = 0.75, .hubbleConstant = 0.1};
+    amr::AderHydro3D cosmological(8, 1, mode, 4, {}, model);
+    cosmological.reset(split3D());
+    checkRestart(cosmological, filename);
+    reject(cosmological, linear.scale());
+    reject(cosmological, {.initial = 0.75, .hubbleConstant = 0.2});
+    reject(cosmological,
+        {.initial = 0.75, .hubbleConstant = 0.1, .omegaMatter = 0.25, .omegaLambda = 0.75});
+    reject(cosmological,
+        {.initial = 0.75, .hubbleConstant = 0.1, .omegaRadiation = 0.01, .omegaCurvature = -0.01});
+    model.contracting = true;
+    reject(cosmological, model);
+
+    amr::Hydro3D fixed(8, 1);
+    fixed.initialize(wave3D);
+    amr::writeCheckpoint(fixed, filename, 1, 0.25);
+    auto const before = linear.totals();
+    EXPECT_THROW(amr::readCheckpoint(linear, filename), std::runtime_error);
+    EXPECT_EQ(linear.totals(), before);
 }
 
 TEST_F(AmrIO, VersionOneRestoresOnlyTwoDimensionalPatchLayouts) {
@@ -415,6 +458,58 @@ TEST_F(AmrIO, SiloPreservesThreeDimensionalCoordinatesAndVerticalMomentum) {
     double const time = cube.advance(0., 1.);
     amr::output(cube, base, 7, time);
     checkSilo(cube, base, time);
+}
+
+TEST_F(AmrIO, ExpandingSiloUsesPhysicalCoordinatesAndPeculiarConservedFields) {
+    amr::Hydro3D cube(8, 1, amr::LayoutMode::patch, 4, {}, {.initial = 1.5, .rate = 1.});
+    cube.reset(split3D());
+    cube.initialize(wave3D);
+    // Give even the constant entropy tracer a nonzero higher mode.
+    cube.state(0).getTau()[1][0] = 0.001;
+    auto const before = cube.totals();
+    amr::output(cube, base, 7, 0.5);
+    EXPECT_EQ(cube.totals(), before);
+    std::unique_ptr<DBfile, decltype(&DBClose)> file(
+        DBOpen((base + ".7.silo").c_str(), DB_HDF5, DB_READ), DBClose);
+    ASSERT_TRUE(file);
+    // At t=1/2 the scale is 2. Momentum, density, energy and tau carry
+    // powers 4, 3, 5 and 3 respectively in the stored supercomoving modes.
+    constexpr std::array factors{16., 16., 16., 8., 32., 8.};
+    auto const names = amr::Hydro3D::State::getFieldNames();
+    ASSERT_EQ(names.size(), factors.size());
+    for (size_t p = 0; p < cube.size(); ++p) {
+        auto const prefix = "/patch" + std::to_string(p) + "/";
+        auto const& region = cube.region(p);
+        double const h = 1. / (cube.baseWidth() << region.level);
+        std::unique_ptr<DBquadmesh, decltype(&DBFreeQuadmesh)> block(
+            DBGetQuadmesh(file.get(), (prefix + "mesh").c_str()), DBFreeQuadmesh);
+        ASSERT_TRUE(block);
+        ASSERT_EQ(block->coordtype, DB_COLLINEAR);
+        ASSERT_EQ(block->datatype, DB_DOUBLE);
+        ASSERT_EQ(block->ndims, 3);
+        for (int d = 0; d < 3; ++d) {
+            ASSERT_EQ(block->dims[d], region.box.span(d) + 1);
+            auto const* axis = static_cast<double const*>(block->coords[d]);
+            for (int i = 0; i < block->dims[d]; ++i) {
+                EXPECT_EQ(axis[i], 2 * h * (region.box.lowerBound(d) + i) - 0.5);
+            }
+        }
+        for (size_t f = 0; f < names.size(); ++f) {
+            auto const& modes = cube.state(p)[f];
+            for (size_t m = 0; m < modes.size(); ++m) {
+                auto const path = prefix + names[f] + "_" + std::to_string(m);
+                std::unique_ptr<DBquadvar, decltype(&DBFreeQuadvar)> var(
+                    DBGetQuadvar(file.get(), path.c_str()), DBFreeQuadvar);
+                ASSERT_TRUE(var);
+                ASSERT_EQ(var->datatype, DB_DOUBLE);
+                ASSERT_EQ(var->nels, int(modes[m].size()));
+                auto const* values = static_cast<double const*>(var->vals[0]);
+                for (int i = 0; i < var->nels; ++i) {
+                    EXPECT_EQ(values[i], modes[m][i] / factors[f]);
+                }
+            }
+        }
+    }
 }
 
 TEST_F(AmrIO, RotatedOutputValidatesAllMomentumComponentsBeforeMixing) {

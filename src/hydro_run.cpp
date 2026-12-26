@@ -91,9 +91,17 @@ static void evolvePatches(Run const &run, std::string const &base, auto initiali
     constexpr int D = Mesh::dimensions;
     auto const mode = options.layout == "octree" ? amr::LayoutMode::octree : amr::LayoutMode::patch;
     auto const& omega = getOptions().grid.omega;
+    auto const& scale = getOptions().grid.scale;
+    // Reject runs that cross a singularity before writing any initial output.
+    cosmology::State end{};
+    if (scale.enabled()) {
+        end = scale.at(run.finalTime);
+        AmrFrame::supercomovingFactors(end.a);
+    }
     // Two-cell clustering tiles keep the two buffered SRHD Sod fronts
     // separate even on the 32² base grid used for the convergence study.
-    Mesh grid(run.width, options.levels, mode, Mesh::isSrhd && mode == amr::LayoutMode::patch ? 2 : options.blockSize, omega);
+    int const blockSize = Mesh::isSrhd && mode == amr::LayoutMode::patch ? 2 : options.blockSize;
+    Mesh grid(run.width, options.levels, mode, blockSize, omega, scale);
     if (omega.rotating()) {
         std::printf("grid.omega=(%.12g,%.12g,%.12g)\n", omega.x, omega.y, omega.z);
     }
@@ -205,7 +213,13 @@ static void evolvePatches(Run const &run, std::string const &base, auto initiali
                 "stepping=%s fine_steps=%zu cell_updates=%zu\n",
         D, options.layout.c_str(), grid.size(), grid.cells(), finest, changes,
         options.subcycle ? "subcycle" : "synchronized", fineSteps, updates);
-    std::printf("steps=%d mass=%.15g energy=%.15g\n", step, final[D], final[D + 1]);
+    if (scale.enabled()) {
+        std::printf("steps=%d mass=%.15g supercomoving_energy=%.15g scale_factor=%.15g "
+                    "adot=%.15g hubble=%.15g\n",
+            step, final[D], final[D + 1], end.a, end.adot, end.hubble());
+    } else {
+        std::printf("steps=%d mass=%.15g energy=%.15g\n", step, final[D], final[D + 1]);
+    }
 }
 
 template <typename Mesh>

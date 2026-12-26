@@ -41,7 +41,8 @@ namespace {
     void shockDiagnostics(Domain const& d, std::vector<State> const& cells,
         std::optional<Tube<State>> const& tube, double time) {
         auto const strongest = [&](int j, double lo, double hi, auto const& jump) {
-            double value = -1, location = 0;
+            double value = 0;
+            std::optional<double> location;
             for (int i = 1; i < d.nx; ++i) {
                 double const x = d.x0 + i * d.dx;
                 if (x < lo || x > hi) {
@@ -64,7 +65,7 @@ namespace {
             double const contact = tube->x0 + time * tube->uStar;
             double const shock = tube->x0 + time * tube->shock;
             double const mid = 0.5 * (contact + shock);
-            double const x = strongest(0, tube->x0, mid, [](auto const& l, auto const& r) {
+            auto const x = strongest(0, tube->x0, mid, [](auto const& l, auto const& r) {
                 return std::abs(l.getDensity() - r.getDensity());
             });
             double peak = 0;
@@ -74,9 +75,12 @@ namespace {
                     peak = std::max(peak, u.getPressure() / (State::kGammaMinusOne * u.getDensity()));
                 }
             }
-            std::printf(" shock_x=%.9g shock_exact=%.9g contact_x=%.9g contact_exact=%.9g"
-                        " e_overshoot=%.9g",
-                strongest(0, mid, 9, pressureDrop), shock, x, contact,
+            if (auto const front = strongest(0, mid, 9, pressureDrop))
+                std::printf(" shock_x=%.9g", *front);
+            std::printf(" shock_exact=%.9g", shock);
+            if (x)
+                std::printf(" contact_x=%.9g", *x);
+            std::printf(" contact_exact=%.9g e_overshoot=%.9g", contact,
                 peak - tube->pStar / (State::kGammaMinusOne * tube->rhoShock));
         } else if (d.name == "double_rarefaction") {
             auto const& center = cells[d.nx / 2];
@@ -85,11 +89,13 @@ namespace {
                 center.getPressure() / (center.getDensity() * State::kGammaMinusOne),
                 tube->x0 + (tube->u0 - tube->a0) * time, tube->x0 - tube->aStar * time);
         } else if (d.name == "shu_osher") {
-            double const shock = strongest(0, -5, 5, pressureDrop);
-            std::printf(" shock_x=%.9g", shock);
+            auto const shock = strongest(0, -5, 5, pressureDrop);
+            if (!shock)
+                return;
+            std::printf(" shock_x=%.9g", *shock);
             double low = std::numeric_limits<double>::max(), high = 0, xPeak = 0;
             for (int i = 0; i < d.nx; ++i) {
-                if (d.x(i) > shock - 2 && d.x(i) < shock - 0.2) {
+                if (d.x(i) > *shock - 2 && d.x(i) < *shock - 0.2) {
                     double const rho = cells[i].getDensity();
                     low = std::min(low, rho);
                     if (rho > high) {
@@ -120,24 +126,29 @@ namespace {
         } else if (d.name == "double_mach") {
             // Estimate the triple point from the wall stem and the incoming
             // front. These are geometric proxies, especially on coarse grids.
-            double const stem = strongest(0, 1.0 / 6, 4, pressureDrop);
-            double const height = sqrt3 * (stem - machFront(0, time));
+            auto const stem = strongest(0, 1.0 / 6, 4, pressureDrop);
             double jet = 0, longest = 0;
             for (int i = 0; i < d.nx; ++i) {
                 jet = cells[i].getDensity() > 12 ? jet + d.dx : 0;
                 longest = std::max(jet, longest);
             }
-            std::printf(" wall_shock_x=%.9g dense_wall_length=%.9g", stem, longest);
+            if (stem)
+                std::printf(" wall_shock_x=%.9g", *stem);
+            std::printf(" dense_wall_length=%.9g", longest);
+            if (!stem)
+                return;
+            double const height = sqrt3 * (*stem - machFront(0, time));
             if (height > 3 * d.dx && height < 1) {
                 std::printf(" triple_y_estimate=%.9g", height);
                 int const j = int(0.5 * height / d.dx);
                 auto const compression = [](auto const& l, auto const& r) {
                     return r.getPressure() - l.getPressure();
                 };
-                double const foot = strongest(0, 1.0 / 6, stem - d.dx, compression);
-                double const x = strongest(j, 1.0 / 6, stem - d.dx, compression);
-                std::printf(" reflected_angle_estimate_deg=%.9g",
-                    180 / pi * std::atan2(j * d.dx, std::abs(x - foot)));
+                auto const foot = strongest(0, 1.0 / 6, *stem - d.dx, compression);
+                auto const x = strongest(j, 1.0 / 6, *stem - d.dx, compression);
+                if (foot && x)
+                    std::printf(" reflected_angle_estimate_deg=%.9g",
+                        180 / pi * std::atan2(j * d.dx, std::abs(*x - *foot)));
             }
         }
     }

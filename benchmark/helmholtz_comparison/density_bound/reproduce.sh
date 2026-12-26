@@ -28,21 +28,23 @@ cmake -S src -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
     -DCMAKE_DISABLE_FIND_PACKAGE_helmholtz=ON "$@"
 cmake --build build --target sedov_density check_density --parallel "${JOBS:-1}"
 
-unset SEDOV_CONTROL SEDOV_DIAGONALS SEDOV_COMMON
+unset SEDOV_CONTROL SEDOV_DIAGONALS SEDOV_COMMON SEDOV_SMOOTH
 ./build/check_density
 SEDOV_DIAGONALS=1 ./build/check_density
 SEDOV_DIAGONALS=1 SEDOV_COMMON=1 ./build/check_density
+SEDOV_DIAGONALS=1 SEDOV_SMOOTH=1 ./build/check_density
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 APEX_DISABLE=1
-for kind in control bounded eight common; do
+for kind in control bounded eight common smooth; do
     for flux in hll hllc; do
         folder="${kind}_${flux}"
         mkdir "$folder"
         (
             cd "$folder"
-            unset SEDOV_CONTROL SEDOV_DIAGONALS SEDOV_COMMON COMPARE_USE_HLL
+            unset SEDOV_CONTROL SEDOV_DIAGONALS SEDOV_COMMON SEDOV_SMOOTH COMPARE_USE_HLL
             if [[ $kind == control ]]; then export SEDOV_CONTROL=1; fi
-            if [[ $kind == eight || $kind == common ]]; then export SEDOV_DIAGONALS=1; fi
+            if [[ $kind == eight || $kind == common || $kind == smooth ]]; then export SEDOV_DIAGONALS=1; fi
             if [[ $kind == common ]]; then export SEDOV_COMMON=1; fi
+            if [[ $kind == smooth ]]; then export SEDOV_SMOOTH=1; fi
             if [[ $flux == hll ]]; then export COMPARE_USE_HLL=1; fi
             ../build/sedov_density --hpx:threads=1 --hpx:use-process-mask >run.log
             echo "$folder $(tail -1 run.log)"
@@ -52,3 +54,4 @@ done
 python3 "$here/compare.py"
 python3 "$here/plot.py"
 python3 "$here/plot_common.py"
+python3 "$here/plot_smooth.py"

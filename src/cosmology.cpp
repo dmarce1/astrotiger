@@ -1,0 +1,227 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <stdexcept>
+
+#include <boost/numeric/odeint/stepper/runge_kutta_dopri5.hpp>
+
+#include "cosmology.hpp"
+
+namespace cosmology {
+namespace {
+
+    void checkScale(double a) {
+        if (!(a > 0 && std::isfinite(a))) {
+            throw std::domain_error("Scale factor must be finite and positive");
+        }
+    }
+
+    void validate(ScaleFactor const& model) {
+        auto const& [initial, rate, h0, radiation, matter, curvature, lambda, contracting] = model;
+        checkScale(initial);
+        if (!(std::isfinite(rate) && std::isfinite(h0) && h0 >= 0)) {
+            throw std::invalid_argument("grid.scale needs finite rate and nonnegative finite H0");
+        }
+        if (h0 == 0) {
+            ScaleFactor const linear{.initial = initial, .rate = rate};
+            if (model != linear) {
+                throw std::invalid_argument(
+                    "Cosmological parameters require grid.scale.hubbleConstant > 0");
+            }
+        } else if (rate != 0 ||
+            !(radiation >= 0 && matter >= 0 &&
+                std::abs(radiation + matter + curvature + lambda - 1) <= 1e-10)) {
+            throw std::invalid_argument(
+                "Friedmann evolution requires zero linear rate, nonnegative radiation and matter, "
+                "and density parameters summing to one");
+        }
+    }
+
+    // CosmicTiger's dimensionless Friedmann variable u = a da/dt / H0 satisfies u^2 = P(a).
+    // The unsigned sum gives a local scale even when signed components nearly cancel.
+    struct Polynomial {
+        double value;
+        double amplitude;
+    };
+
+    Polynomial polynomial(ScaleFactor const& model, double a) {
+        double const positive = model.omegaRadiation + model.omegaMatter * a;
+        double const k = model.omegaCurvature * a * a;
+        double const vacuum = model.omegaLambda * a * a * a * a;
+        double const amplitude = positive + std::abs(k) + std::abs(vacuum);
+        if (!(amplitude > 0 && std::isfinite(amplitude))) {
+            throw std::overflow_error("Friedmann components out of range");
+        }
+        return {positive + k + vacuum, amplitude};
+    }
+
+    double checked(double value) {
+        if (!std::isfinite(value)) {
+            throw std::overflow_error("Scale factor conversion out of range");
+        }
+        return value;
+    }
+
+    // Compute the end scale directly in the chosen clock. Near collapse, converting
+    // to dt first and then adding rate*dt to a can erase the entire residual scale.
+    Interval linearInterval(State start, double elapsed, Clock clock) {
+        auto const [a, rate] = start;
+        double dt = elapsed;
+        double end;
+        if (clock == Clock::conformal) {
+            end = a * std::exp(rate * elapsed);
+            dt = rate == 0 ? a * elapsed : a * (std::expm1(rate * elapsed) / rate);
+        } else if (clock == Clock::supercomoving) {
+            end = a / std::fma(-rate * a, elapsed, 1.);
+            dt = a * end * elapsed;
+        } else {
+            end = std::fma(rate, dt, a);
+        }
+        checkScale(end);
+        double eta = elapsed;
+        if (clock != Clock::conformal) {
+            double const change = rate * dt / a;
+            eta = change == 0 ? dt / a :
+                                (change < -0.5 ? std::log(end / a) : std::log1p(change)) / rate;
+        }
+        double const drift = clock == Clock::supercomoving ? elapsed : dt / a / end;
+        return {{end, rate}, checked(dt), checked(eta), checked(drift)};
+    }
+
+}    // namespace
+
+State ScaleFactor::state(double a) const {
+    validate(*this);
+    checkScale(a);
+    if (hubbleConstant == 0) {
+        return {a, rate};
+    }
+    auto const [p, amplitude] = polynomial(*this, a);
+    if (p < -32 * std::numeric_limits<double>::epsilon() * amplitude) {
+        throw std::domain_error("Scale outside the Friedmann solution");
+    }
+    double const speed = hubbleConstant * std::sqrt(std::max(0., p)) / a;
+    if (!std::isfinite(speed)) {
+        throw std::overflow_error("Friedmann derivative out of range");
+    }
+    return {a, contracting ? -speed : speed};
+}
+
+double ScaleFactor::acceleration(double a) const {
+    validate(*this);
+    checkScale(a);
+    if (hubbleConstant == 0) {
+        return 0;
+    }
+    return checked(hubbleConstant * hubbleConstant *
+        (omegaLambda * a - (0.5 * omegaMatter + omegaRadiation / a) / a / a));
+}
+
+State ScaleFactor::at(double physicalTime) const {
+    auto const start = state(initial);
+    return physicalTime == 0 ? start : advance(start, physicalTime).end;
+}
+
+Interval ScaleFactor::advance(State start, double elapsed, Clock clock) const {
+    validate(*this);
+    checkScale(start.a);
+    if (clock != Clock::physical && clock != Clock::conformal && clock != Clock::supercomoving) {
+        throw std::invalid_argument("Unknown cosmological clock");
+    }
+    if (!std::isfinite(elapsed) || !std::isfinite(start.adot)) {
+        throw std::invalid_argument("Scale evolution needs finite time and derivative");
+    }
+    if (hubbleConstant == 0) {
+        if (start.adot != rate) {
+            throw std::invalid_argument("Inconsistent linear expansion rate");
+        }
+        return linearInterval(start, elapsed, clock);
+    }
+
+    // Evolve signed u using the acceleration equation, including at u=0. A
+    // square-root RHS for da/dt alone would stick at a maximum of expansion.
+    using Variables = std::array<double, 5>;
+    Variables y{start.a, start.conformalDerivative() / hubbleConstant, 0, 0, 0};
+    auto const initialP = polynomial(*this, start.a);
+    if (!(std::abs(y[1] * y[1] - initialP.value) <= 1e-10 * initialP.amplitude)) {
+        throw std::domain_error("Initial expansion rate violates Friedmann constraint");
+    }
+    auto const rhs = [&](Variables const& x, Variables& dx, double) {
+        double const a = x[0];
+        double const dt = clock == Clock::physical ? 1 : clock == Clock::conformal ? a : a * a;
+        double const deta = dt / a;
+        dx = {hubbleConstant * deta * x[1],
+            hubbleConstant * deta *
+                (0.5 * omegaMatter + a * (omegaCurvature + 2 * omegaLambda * a * a)),
+            dt, deta, deta / a};
+    };
+
+    boost::numeric::odeint::runge_kutta_dopri5<Variables> integrator;
+    double t = 0;
+    double h = elapsed;
+    for (int attempts = 0; t != elapsed; ++attempts) {
+        Variables dy, next, slope, error;
+        rhs(y, dy, t);
+        double const uScale = std::sqrt(polynomial(*this, y[0]).amplitude);
+        // Limit fractional changes even in contraction, before evaluating any RK stages.
+        double const limit = 0.1 / (hubbleConstant * dy[4] * uScale);
+        h = std::copysign(std::min({std::abs(h), std::abs(elapsed - t), limit}), elapsed);
+        if (attempts == 100000 || t + h == t) {
+            throw std::domain_error("Friedmann integration stalled or reached a singularity");
+        }
+        integrator.do_step(rhs, y, dy, t, next, slope, h, error);
+        checkScale(next[0]);
+        double norm = 0;
+        for (size_t i = 0; i < y.size(); ++i) {
+            double const scale = i == 1 ? uScale : std::max(std::abs(y[i]), std::abs(next[i]));
+            double const relative = error[i] == 0 ? 0 : std::abs(error[i]) / scale;
+            if (!std::isfinite(relative) || !std::isfinite(next[i])) {
+                throw std::overflow_error("Friedmann integration out of range");
+            }
+            norm = std::max(norm, relative);
+        }
+        constexpr double tolerance = 2e-13;
+        if (norm <= tolerance) {
+            // Remove small constraint drift away from the ill-conditioned turning point.
+            auto const p = polynomial(*this, next[0]);
+            if (p.value > 0) {
+                double const projected = std::copysign(std::sqrt(p.value), next[1]);
+                if (std::abs(projected - next[1]) <= tolerance * uScale) {
+                    next[1] = projected;
+                }
+            }
+            t = h == elapsed - t ? elapsed : t + h;
+            y = next;
+        }
+        h *= norm == 0 ? 4 : std::clamp(0.9 * std::pow(tolerance / norm, 0.2), 0.2, 4.);
+    }
+    auto const finalP = polynomial(*this, y[0]);
+    if (!(std::abs(y[1] * y[1] - finalP.value) <= 1e-10 * finalP.amplitude)) {
+        throw std::runtime_error("Integration lost the Friedmann constraint");
+    }
+    return {{y[0], checked(hubbleConstant * y[1] / y[0])},
+        clock == Clock::physical ? elapsed : y[2], clock == Clock::conformal ? elapsed : y[3],
+        clock == Clock::supercomoving ? elapsed : y[4]};
+}
+
+// Choose a common synchronization interval. The Euler CFL is in supercomoving
+// time, whereas requested output and checkpoint times are physical.
+Interval ScaleFactor::step(State start, double remaining, double cflLimit) const {
+    double const a = start.a;
+    double const frequency = hubbleConstant == 0 ?
+        std::abs(rate) / a :
+        hubbleConstant * std::sqrt(polynomial(*this, a).amplitude) / a / a;
+    double const dt = frequency == 0 ? remaining : std::min(remaining, 0.1 / frequency);
+    // Try the likely limiting clock first. The fractional change cap keeps
+    // either trial away from collapse or the finite drift horizon.
+    if (cflLimit * a * a < dt) {
+        auto const trial = advance(start, cflLimit, Clock::supercomoving);
+        return trial.physical <= dt ? trial : advance(start, dt);
+    }
+    auto const trial = advance(start, dt);
+    return trial.supercomoving <= cflLimit ? trial : advance(start, cflLimit, Clock::supercomoving);
+}
+
+}    // namespace cosmology

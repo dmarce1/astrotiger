@@ -16,6 +16,9 @@
 #include "amr_parallel.hpp"
 #include "amr_simd.hpp"
 #include "amr_transfer.hpp"
+#ifdef ASTROTIGER_CUDA
+#include "cuda_hydro.hpp"
+#endif
 #ifdef ASTROTIGER_HELMHOLTZ
 #include "helmholtz_state.hpp"
 #endif
@@ -115,17 +118,24 @@ void HydroImpl<I, D, Model>::exchangeTraces(int start, Trace what) {
 
 template <typename I, int D, template <typename, int> class Model>
 HydroImpl<I, D, Model>::HydroImpl(int width, int levels, LayoutMode mode, int blockSize,
-    Options::Grid::Omega omega)
+    Options::Grid::Omega omega, cosmology::ScaleFactor scale)
   : width_(width)
   , levels_(levels)
   , mode_(mode)
   , blockSize_(blockSize)
-  , omega_(omega) {
+  , omega_(omega)
+  , scale_(scale) {
     if (levels < 0 || levels > 14 || width < 2 || width > (32768 >> levels)) {
         throw std::invalid_argument("AMR requires a positive base and finest width at most 32768");
     }
+    if (scale_.enabled()) {
+        if (D != 3 || !hasTracer || omega_.rotating()) {
+            throw std::invalid_argument("grid.scale requires nonrotating 3D Euler AMR");
+        }
+        AmrFrame::supercomovingFactors(scale_.at(0).a);
+    }
     if (omega_.rotating()) {
-        if constexpr (D != 3) {
+        if constexpr (D != 3 || !hasTracer) {
             throw std::invalid_argument("Grid rotation requires 3D AMR");
         }
         // On the unit cube each normal mesh speed is bounded by max |omega_i|.
@@ -244,6 +254,17 @@ void HydroImpl<I, D, Model>::initialize(Initial const& initial) {
             origin[d] = box.lowerBound(d);
         }
         grids_[p].initialize(initial, origin);
+        if constexpr (D == 3 && hasTracer) {
+            if (scale_.initial != 1) {
+                auto const factors = AmrFrame::supercomovingFactors(scale_.initial);
+                auto& fields = state(p);
+                for (size_t f = 0; f < factors.size(); ++f) {
+                    for (auto& mode : fields[f]) {
+                        mode *= factors[f];
+                    }
+                }
+            }
+        }
     });
     limit(0, {0, -1});
     if constexpr (!hasTracer) {
@@ -718,7 +739,23 @@ void HydroImpl<I, D, Model>::attempt(double dt, int coarsest, int finest) {
         int const start = firstLevel(tick);
         int const finish = firstLevel(tick + 1);
         if constexpr (kAder) {
+#ifdef ASTROTIGER_CUDA
+            // A batch consumes a whole mesh. Distributed peers only store
+            // boundary strips for their remote patches.
+            std::optional<astro_cuda::hydro::Batch<D, false>> batch;
+            if (!partition_) {
+                batch.emplace(layout_, exchange_.interfaces, start, width_, omega_, true,
+                    stepSize, 0, nullptr, exchange_.halos);
+            }
+#endif
             checkedPhase([&] {
+#ifdef ASTROTIGER_CUDA
+                if (batch && *batch) {
+                    batch->predict(grids_, [](Grid &grid) -> Fields & { return grid.np1State_; },
+                        [](Grid &grid) -> auto & { return grid.spaceTime_; });
+                    return;
+                }
+#endif
                 onOwners([&](size_t p) {
                     int const level = region(p).level;
                     if (level >= start) {
@@ -731,6 +768,11 @@ void HydroImpl<I, D, Model>::attempt(double dt, int coarsest, int finest) {
             // corrector. Neither a coarse Riemann solve nor reflux is needed.
             checkedPhase([&] {
                 faces_.forFaces(layout_, exchange_.interfaces, [&](Interface const &face, size_t) {
+#ifdef ASTROTIGER_CUDA
+                    if (batch && *batch && face.half < 0) {
+                        return;    // Already solved in the device batch.
+                    }
+#endif
                     int const left = region(face.left.patch).level;
                     int const right = region(face.right.patch).level;
                     int const level = std::max(left, right);
@@ -752,6 +794,14 @@ void HydroImpl<I, D, Model>::attempt(double dt, int coarsest, int finest) {
                     }
                 });
             }
+#ifdef ASTROTIGER_CUDA
+            static_assert(order == 3);
+            std::optional<astro_cuda::hydro::Batch<D, isSrhd>> batch;
+            if (!partition_ && !isHelmholtz) {
+                batch.emplace(layout_, exchange_.interfaces, start, width_, omega_,
+                    !std::is_same_v<State, SRHDStateHLL<double, D>>, stepSize);
+            }
+#endif
             for (int s = 0; s < RK::stageCount(); ++s) {
                 Stage const stage{s, start};
                 onOwners([&](size_t p) {
@@ -766,13 +816,28 @@ void HydroImpl<I, D, Model>::attempt(double dt, int coarsest, int finest) {
                 // the state; the snapshot remains the unlimited prediction base.
                 exchangeTraces(start, Trace::state);
                 checkedPhase([&] {
-                    onOwners([&](size_t p) {
-                        int const level = region(p).level;
-                        if (level >= start) {
-                            grids_[p].stageDerivative(stepSize(level), s);
+#ifdef ASTROTIGER_CUDA
+                    if (batch && *batch) {
+                        if constexpr (!isHelmholtz) {
+                            batch->derivative(grids_,
+                                [s](Grid &grid) -> Fields & { return grid.stageStates_[s]; });
                         }
-                    });
+                    } else
+#endif
+                    {
+                        onOwners([&](size_t p) {
+                            int const level = region(p).level;
+                            if (level >= start) {
+                                grids_[p].stageDerivative(stepSize(level), s);
+                            }
+                        });
+                    }
                     faces_.forFaces(layout_, exchange_.interfaces, [&](Interface const &face, size_t mixed) {
+#ifdef ASTROTIGER_CUDA
+                        if (batch && *batch && face.half < 0) {
+                            return;    // Already solved in the device batch.
+                        }
+#endif
                         int const level =
                             std::max(region(face.left.patch).level, region(face.right.patch).level);
                         if (local && face.half >= 0) {
@@ -861,7 +926,20 @@ double HydroImpl<I, D, Model>::advance(
         double const beta = 0.5 * (2 * order - 1) * (width_ << coarsest) * kick.maxAcceleration;
         rate = 0.5 * (rate + std::hypot(rate, std::sqrt(4 * I::cfl() * beta)));
     }
-    double dt = std::min(finalTime - time, I::cfl() / rate);
+    // For a monatomic gas the supercomoving Euler equations have no
+    // expansion source. Split the drift integral dyadically on all levels.
+    double const cfl = I::cfl() / rate;
+    double dt = std::min(finalTime - time, cfl);
+    double drift = dt;
+    cosmology::State start{};
+    bool const scaled = D == 3 && scale_.enabled();
+    if (scaled) {
+        start = scale_.at(time);
+        auto const interval = scale_.step(start, finalTime - time, cfl);
+        AmrFrame::supercomovingFactors(interval.end.a);
+        dt = interval.physical;
+        drift = interval.supercomoving;
+    }
     if ((local || kick.apply) && !kAder) {
         if (rollback_.empty()) {
             rollback_.resize(size());
@@ -890,7 +968,7 @@ double HydroImpl<I, D, Model>::advance(
                     }
                 });
             }
-            attempt(dt, coarsest, finest);
+            attempt(drift, coarsest, finest);
             return dt;
         } catch (typename Grid::InvalidMean const&) {
             // Retry the complete hierarchy from the last synchronization.
@@ -903,7 +981,9 @@ double HydroImpl<I, D, Model>::advance(
                     grids_[p].prepareStage(0);
                 }
             });
-            dt *= 0.5;
+            drift *= 0.5;
+            dt = scaled ? scale_.advance(start, drift, cosmology::Clock::supercomoving).physical :
+                          drift;
         }
     }
     throw std::runtime_error("AMR hydro time step stalled");
