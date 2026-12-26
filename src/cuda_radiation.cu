@@ -2,10 +2,12 @@
 // resident and reflects the face stencil instead of evolving ghost cells.
 #include <cmath>
 #include <cstddef>
+#include <memory>
 #include <utility>
 
 #include <cuda_runtime.h>
 
+#include "cuda_bernstein.cuh"
 #include "cuda_common.cuh"
 #include "cuda_hydro.hpp"
 #include "cuda_radiation.hpp"
@@ -133,7 +135,7 @@ __device__ M1 evaluate(hydro::Basis<D> const &basis, RadiationModes<D> const &u,
 // magnitudes at most 1, 1 and 2. Mixed modes are products of two P1s.
 // This sufficient condition bounds every control's E - |F| from below
 // by more than dgM1MinimumTheta's sqrt(epsilon) * E_mean margin.
-// Inconclusive cells must run the host limiter, including its node checks.
+// Inconclusive cells take the full Bernstein and Lobatto path below.
 template <int D>
 __device__ bool unlimited(RadiationModes<D> const &cell) {
     double const e = cell.value[D][0];
@@ -147,6 +149,136 @@ __device__ bool unlimited(RadiationModes<D> const &cell) {
         }
     }
     return e > 0x1p-475 && e < 0x1p475 && bound < (1 - 0x1p-20) * e;
+}
+
+// The component order is Fx, Fy, Fz, E, with Fz zero in two dimensions.
+__device__ inline double flux2(M1 const &u) {
+    return u.f[0] * u.f[0] + u.f[1] * u.f[1] + u.f[2] * u.f[2];
+}
+
+__device__ inline bool inCone(M1 const &u, double margin = 0) {
+    double const e = u.f[3] - margin;
+    return e > 0 && flux2(u) <= e * e;
+}
+
+// Match RadiationState::findPositivityPreservingTheta within the range
+// where the squared moments need no rescaling. The host handles extremes.
+__device__ double coneIntersection(M1 const &mean, M1 const &node) {
+    if (inCone(node))
+        return 1.;
+    double const e = mean.f[3], de = node.f[3] - e;
+    double a = de * de, b = e * de, c = fmax(0., e * e - flux2(mean));
+    for (int d = 0; d < 3; ++d) {
+        double const df = node.f[d] - mean.f[d];
+        a -= df * df;
+        b -= df * mean.f[d];
+    }
+    double const scale = 1. / fmax(0x1p-1022, fmax(c, fmax(fabs(a), fabs(b))));
+    a *= scale;
+    b *= scale;
+    c *= scale;
+    double const disc = sqrt(fmax(0., b * b - a * c));
+    double const numerator = b < 0 ? c : disc + b;
+    double const denominator = b < 0 ? disc - b : -a;
+    double theta = denominator > numerator ? numerator / denominator : 1.;
+    if (node.f[3] <= 0)
+        theta = fmin(theta, e / -de);
+    return theta * (1. - 6.0554544523933429e-6); // 1 - cbrt(DBL_EPSILON)
+}
+
+template <int D>
+__device__ M1 controlM1(RadiationModes<D> const &cell, int k, double factor) {
+    M1 value{};
+    for (int f = 0; f <= D; ++f)
+        value.f[f == D ? 3 : f] = bernstein<D>(cell.value[f], k, factor);
+    return value;
+}
+
+// Only the rare inconclusive blocks need to form the complete control
+// net. The first warp handles all 9 or 27 controls. Use the same factor
+// for every component and keep the mean untouched.
+template <int D>
+__device__ __noinline__ double tightenM1(hydro::Basis<D> const &basis,
+    RadiationModes<D> const &cell, int *failed) {
+    constexpr int controls = D == 3 ? 27 : 9;
+    int const t = threadIdx.x;
+    M1 mean{};
+    for (int f = 0; f <= D; ++f)
+        mean.f[f == D ? 3 : f] = cell.value[f][0];
+    if (!(mean.f[3] > 0x1p-475 && mean.f[3] < 0x1p475 && inCone(mean))) {
+        if (t == 0)
+            atomicOr(failed, 1);
+        return 0.;
+    }
+    __shared__ double minimum;
+    if (t < 32) {
+        double factor = 1.;
+        if (t < controls) {
+            auto const u = controlM1(cell, t, 1.);
+            double const magnitude = fmax(fmax(fabs(u.f[0]), fabs(u.f[1])),
+                fmax(fabs(u.f[2]), fabs(u.f[3])));
+            if (!(magnitude < 0x1p500 && magnitude > 0x1p-500 &&
+                    isfinite(u.f[0]) && isfinite(u.f[1]) && isfinite(u.f[2]) && isfinite(u.f[3]))) {
+                // Exact vacuum is a normal endpoint of a beam.
+                if (!(u.f[0] == 0 && u.f[1] == 0 && u.f[2] == 0 && u.f[3] == 0))
+                    atomicOr(failed, 1);
+            }
+            if (!inCone(u, 0x1p-26 * mean.f[3]))
+                factor = coneIntersection(mean, u);
+        }
+        for (int k = 16; k > 0; k /= 2)
+            factor = fmin(factor, __shfl_down_sync(0xffffffffu, factor, k));
+        if (t == 0)
+            minimum = factor;
+    }
+    __syncthreads();
+    double const theta = minimum;
+    bool bad = theta != 1 && t < controls && !inCone(controlM1(cell, t, theta));
+    if (t < basis.nodes) {
+        M1 u = mean;
+        for (int m = 1; m < basis.modes; ++m)
+            for (int f = 0; f <= D; ++f)
+                u.f[f == D ? 3 : f] += basis.evaluate[m][t] * (theta * cell.value[f][m]);
+        bad = bad || !inCone(u);
+    }
+    return __syncthreads_or(bad) ? 0. : theta;
+}
+
+template <int D>
+__device__ double limiterM1(hydro::Basis<D> const &basis, RadiationModes<D> const &cell,
+    int *failed) {
+    if (!__syncthreads_or(threadIdx.x == 0 && !unlimited(cell)))
+        return 1.;
+    return tightenM1(basis, cell, failed);
+}
+
+// The initial RK row must remain unmodified for the final weighted sum.
+// Later stages can apply their factor directly as they publish the row.
+template <int D>
+__global__ void limitM1(hydro::Basis<D> const *basis, RadiationModes<D> const *input,
+    RadiationModes<D> *output, double *factors, int *failed, double speedLimit) {
+    using Cell = RadiationModes<D>;
+    int const i = blockIdx.x, t = threadIdx.x;
+    int const f = t / Cell::modes, m = t % Cell::modes;
+    __shared__ Cell cell;
+    if (f <= D)
+        cell.value[f][m] = input[i].value[f][m];
+    __syncthreads();
+    double const theta = limiterM1(*basis, cell, failed);
+    if (t == 0) {
+        if (factors)
+            factors[i] = theta;
+        if (theta != 1) {
+            // In a split derivative the host needs the factor for its
+            // coupled source. Otherwise certify the pre-limit CFL bound.
+            if (speedLimit == 0)
+                atomicOr(failed, 2);
+            else if (speedLimit < 1)
+                atomicOr(failed, 1);
+        }
+    }
+    if (f <= D && output)
+        output[i].value[f][m] = m ? theta * cell.value[f][m] : cell.value[f][m];
 }
 
 template <int D, bool resident>
@@ -167,11 +299,6 @@ __device__ double dgIncrement(hydro::Basis<D> const *basis, RadiationModes<D> co
         increment.value[f][m] = 0;
     }
     __syncthreads();
-    if constexpr (resident) {
-        if (t == 0 && !unlimited(modes)) {
-            atomicExch(failed, 1);
-        }
-    }
     if (t < B::nodes) {
         auto const state = evaluate(b, modes, t);
         auto const &u = state.f;
@@ -265,6 +392,8 @@ struct ScatteringStage {
     int index;
     double scale, z, invTau2, speedLimit, damping;
     double weight[4], correction[3], finalWeight[3];
+    double const *initialScale;
+    bool first;
 };
 
 template <int D>
@@ -273,7 +402,9 @@ __global__ void scatterM1(hydro::Basis<D> const *basis, RadiationModes<D> *rows,
     using Cell = RadiationModes<D>;
     std::size_t const n = gridDim.x, i = blockIdx.x;
     int const s = step.index, t = threadIdx.x;
-    auto const *input = rows + (s == 3 ? 1 : s) * n;
+    // The second increment is dead until stage 1 writes it. Its storage
+    // holds the limited first stage, leaving the original in row zero.
+    auto const *input = rows + (step.first ? 4 : s == 3 ? 1 : s) * n;
     auto *output = rows + (s == 3 ? 0 : s == 2 ? 1 : s + 1) * n;
     double const change = dgIncrement<D, true>(
         basis, input, width, step.scale, step.invTau2, failed, step.speedLimit);
@@ -305,21 +436,22 @@ __global__ void scatterM1(hydro::Basis<D> const *basis, RadiationModes<D> *rows,
             // three more source arrays. Energy is unchanged by scattering.
             if (f != D && step.z != 0) {
                 for (int j = 0; j <= s; ++j) {
-                    value += step.correction[j] * (-step.z * rows[j * n + i].value[f][m]);
+                    double source = rows[j * n + i].value[f][m];
+                    if (j == 0 && m && step.initialScale)
+                        source *= step.initialScale[i];
+                    value += step.correction[j] * (-step.z * source);
                 }
                 value *= step.damping;
             }
         }
-        output[i].value[f][m] = value;
-        if (s == 3) {
-            result.value[f][m] = value;
-        }
+        result.value[f][m] = value;
     }
-    if (s == 3) {
-        __syncthreads();
-        if (t == 0 && !unlimited(result)) {
-            atomicExch(failed, 1);
-        }
+    __syncthreads();
+    double const theta = limiterM1(*basis, result, failed);
+    if (t < (D + 1) * Cell::modes) {
+        int const f = t / Cell::modes, m = t % Cell::modes;
+        double const value = result.value[f][m];
+        output[i].value[f][m] = m ? theta * value : value;
     }
 }
 
@@ -764,33 +896,51 @@ bool evolve(RadiationGrid grid, void const *input, void *output, int steps,
 
 }    // namespace
 
+// A split transport call may have a host-owned source term. Send its
+// scale factors back only if at least one cell actually changed. A null
+// derivative selects the standalone realizability pass.
 template <int D>
-bool radiationDerivative(hydro::Basis<D> const &basis, RadiationModes<D> *cells, int width,
+bool radiationDerivative(hydro::Basis<D> const &basis, RadiationModes<D> const *cells,
+    RadiationModes<D> *derivative, std::unique_ptr<double[]> &corrections, int width,
     int count, double scale, double depth) {
+    using Cell = RadiationModes<D>;
     Buffer<hydro::Basis<D>> table;
-    Buffer<RadiationModes<D>> input, output(count);
-    Buffer<int> failed;
-    int retry = 0;
+    Buffer<Cell> input, output(derivative ? count : 0);
+    Buffer<double> factors(count);
+    Buffer<int> failed(1);
     table.upload(&basis, 1);
-    failed.upload(&retry, 1);
     input.upload(cells, count);
-    double const invTau = 1 / fmax(1., depth);
-    dgM1<D><<<count, D == 3 ? 64 : 32>>>(table.data(), input.data(), output.data(), width,
-        scale, invTau * invTau, failed.data());
-    check(cudaGetLastError(), "CUDA M1 DG derivative");
-    failed.download(&retry, 1);
-    if (retry) {
-        return false;
+    check(cudaMemset(failed.data(), 0, sizeof(int)), "CUDA M1 limiter reset");
+    limitM1<D><<<count, D == 3 ? 64 : 32>>>(table.data(), input.data(),
+        derivative ? input.data() : nullptr, factors.data(), failed.data(), 0.);
+    check(cudaGetLastError(), "CUDA M1 limiter");
+    if (derivative) {
+        double const invTau = 1 / fmax(1., depth);
+        dgM1<D><<<count, D == 3 ? 64 : 32>>>(table.data(), input.data(), output.data(), width,
+            scale, invTau * invTau, failed.data());
+        check(cudaGetLastError(), "CUDA M1 DG derivative");
     }
-    output.download(cells, count);
-    ++completedSteps;
+    int status;
+    failed.download(&status, 1);
+    if (status & 1)
+        return false;
+    if (status & 2) {
+        corrections.reset(new double[count]);
+        factors.download(corrections.get(), count);
+    } else {
+        corrections.reset();
+    }
+    if (derivative) {
+        output.download(derivative, count);
+        ++completedSteps;
+    }
     return true;
 }
 
-template bool radiationDerivative<2>(
-    hydro::Basis<2> const &, RadiationModes<2> *, int, int, double, double);
-template bool radiationDerivative<3>(
-    hydro::Basis<3> const &, RadiationModes<3> *, int, int, double, double);
+template bool radiationDerivative<2>(hydro::Basis<2> const &, RadiationModes<2> const *,
+    RadiationModes<2> *, std::unique_ptr<double[]> &, int, int, double, double);
+template bool radiationDerivative<3>(hydro::Basis<3> const &, RadiationModes<3> const *,
+    RadiationModes<3> *, std::unique_ptr<double[]> &, int, int, double, double);
 
 template <int D>
 bool radiationScattering(hydro::Basis<D> const &basis, RadiationModes<D> *cells, int width,
@@ -806,6 +956,7 @@ bool radiationScattering(hydro::Basis<D> const &basis, RadiationModes<D> *cells,
     }
     Buffer<hydro::Basis<D>> deviceBasis;
     Buffer<RadiationModes<D>> rows(5 * std::size_t(count));
+    Buffer<double> initialScale(chi > 0 ? count : 0);
     Buffer<int> failed(1);
     deviceBasis.upload(&basis, 1);
     rows.upload(cells, count);
@@ -819,8 +970,16 @@ bool radiationScattering(hydro::Basis<D> const &basis, RadiationModes<D> *cells,
         if (!(speedLimit > 0 && scale > 0 && std::isfinite(scale) && std::isfinite(z))) {
             return false;
         }
+        // Every subsequent step starts from a limited end state.
+        if (k == 0) {
+            limitM1<D><<<count, D == 3 ? 64 : 32>>>(deviceBasis.data(), rows.data(),
+                rows.data() + 4 * std::size_t(count), initialScale.data(), failed.data(), speedLimit);
+            check(cudaGetLastError(), "CUDA M1 initial limiter");
+        }
         for (int s = 0; s < 4; ++s) {
             ScatteringStage stage{};
+            stage.first = k == 0 && s == 0;
+            stage.initialScale = k == 0 ? initialScale.data() : nullptr;
             stage.index = s;
             stage.scale = scale;
             stage.z = z;

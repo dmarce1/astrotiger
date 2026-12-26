@@ -14,6 +14,7 @@
 #include <limits>
 #include <span>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 #endif
 
@@ -51,7 +52,7 @@ struct Basis {
 
 template <int D>
 struct Cell {
-    int low[D], high[D];    // -1 at a mortar
+    int low[D], high[D];    // Negative at a mortar, encoding -1 - limiter ghost index.
     unsigned short transverse;    // uniform-grid HLLC face flags
     unsigned short rotationSlot;    // absolute level if subcycling, zero otherwise
     int mortar;             // one-based boundary history or ADER halo slot
@@ -99,6 +100,29 @@ struct Change {
     Mask changed, nonzero;
 };
 
+// The host projection needs only the lost mass dipole and angular momentum
+// and the two lower bounds used to allocate the correction among cells.
+template <int D>
+struct LimiterLoss {
+    double removed[D * (D + 1) / 2], density, energy;
+};
+
+// One recipient face ghost. A coarse donor supplies one child, a
+// refined donor supplies all siblings in the host transfer order.
+template <int D>
+struct Donors {
+    int child;
+    int cell[1 << D];
+};
+
+enum class Limiter { characteristic, moments, component };
+enum class AderEndpoint { host, uniform, patch };
+
+template <int D, bool sr>
+constexpr std::size_t limitedBytes(std::size_t count, bool collect) {
+    return count * (sizeof(Modes<D, sr>) + (collect ? sizeof(LimiterLoss<D>) : 0)) + sizeof(int);
+}
+
 // The same topology, basis and storage serve all three SSPRK stages.
 template <int D, bool relativistic>
 struct Device {
@@ -108,6 +132,10 @@ struct Device {
     virtual void sync(Modes<D, relativistic> const *all, Change<D> const *changes,
         int n, std::size_t bytes, int stage) = 0;
     virtual void saveBase() = 0;
+    virtual bool limited(Modes<D, relativistic> *states, Limiter kind, bool patch, bool collect,
+        int ghostCount, int stage, bool advance,
+        amr::RkRotation const *rotation, int levels) = 0;
+    virtual void configureGhosts(Donors<D> const *sources, int n) = 0;
     virtual void configureMortars(MortarBasis<D> const &basis, Mortar const *faces, int n,
         MortarRow const *rows, int nr) = 0;
     virtual void select(Window step) = 0;
@@ -124,6 +152,7 @@ struct Device {
 #ifndef __CUDACC__
 // Successful device evaluations on this host thread, including individual RK stages.
 std::size_t completedBatches() noexcept;
+std::size_t completedLimits() noexcept;
 std::size_t completedMortars() noexcept;
 
 template <int D>
@@ -247,9 +276,10 @@ template <int D, bool relativistic>
 class Batch {
     using State = Modes<D, relativistic>;
     std::vector<int> offset_;
+    bool complete_ = true;
     std::vector<amr::Cell> boundary_;
     struct Prefix {
-        int cells = 0, faces = 0, boundary = 0, rows = 0;
+        int cells = 0, faces = 0, boundary = 0, rows = 0, ghosts = 0;
     };
     std::array<Prefix, 15> prefix_{};
     Window step_{};
@@ -258,12 +288,23 @@ class Batch {
     std::unique_ptr<Device<D, relativistic>> device_;
     // packed_ doubles as an exact mirror of input_ after a successful
     // predictor or combined RK stage. Compare bits, including signed zero.
-    bool mirror_ = false, hadShocks_ = false;
+    bool mirror_ = false, hadShocks_ = false, extended_ = false;
     int ordinal_ = -1, nextStage_ = -1;
     std::size_t count_ = 0;
     double dt_ = 0, gamma_ = 0, pressureSwitch_ = 0;
     std::unique_ptr<std::uint64_t[]> edits_;
     std::vector<unsigned char> flags_;
+
+    void reserveLimited() {
+        if (extended_)
+            return;
+        auto const bytes = limitedBytes<D, relativistic>(count_, !relativistic);
+        auto next = std::make_unique_for_overwrite<State[]>((bytes + sizeof(State) - 1) / sizeof(State));
+        if (mirror_)
+            std::memcpy(next.get(), packed_.get(), std::size_t(step_.active) * sizeof(State));
+        packed_ = std::move(next);
+        extended_ = true;
+    }
 
 public:
     static constexpr bool exportsMomentumMeans = true;
@@ -271,7 +312,8 @@ public:
     Batch(auto const& layout, auto const& interfaces, int start, int width,
         Options::Grid::Omega omega, bool hllc, auto const& stepSize,
         double uniformSpacing = 0, TransverseShocks<D> const* shocks = nullptr,
-        std::span<typename amr::ExchangePlanD<D>::Halo const> aderHalos = {}, bool subcycle = false) {
+        std::span<typename amr::ExchangePlanD<D>::Halo const> halos = {}, bool subcycle = false,
+        bool ader = false) {
         std::size_t count = 0;
         for (auto const& patch : layout) {
             if (subcycle && (patch.level < start || patch.level >= int(prefix_.size())))
@@ -353,16 +395,55 @@ public:
                 if (subcycle) {
                     // RK predicts each donor. ADER exports only the parent
                     // polynomials still needed by the host limiter.
-                    if (aderHalos.empty() || left < right) cells[l].mortar = -1;
-                    if (aderHalos.empty() || right < left) cells[r].mortar = -1;
+                    if (!ader || left < right) cells[l].mortar = -1;
+                    if (!ader || right < left) cells[r].mortar = -1;
                 }
             }
         }
-        if (subcycle && !aderHalos.empty()) {
+        std::vector<Donors<D>> sources;
+        if ((!halos.empty() && (subcycle || start < 0)) && !uniformSpacing) {
+            // Recipient prefixes follow the same fine-first order as cells.
+            // Their donors may live in a waiting parent's suffix.
+            for (int l = subcycle ? 14 : 0; l >= 0; --l) {
+                for (std::size_t p = 0; p < layout.size(); ++p) {
+                    if (slot(layout[p].level) != l) continue;
+                    auto const &box = layout[p].box;
+                    for (int d = 0; d < D; ++d) {
+                        for (auto const &g : halos[p].faces[d]) {
+                            if (g.child < 0 && g.count == 1)
+                                continue;
+                            auto x = g.point;
+                            bool const high = x[d] == box.upperBound(d);
+                            x[d] += high ? -1 : 1;
+                            auto &cell = cells[offset_[p] + box.flatten(x)];
+                            if (sources.size() >= std::numeric_limits<int>::max())
+                                throw std::length_error("Too many CUDA hydro ghosts");
+                            (high ? cell.high[d] : cell.low[d]) = -1 - int(sources.size());
+                            auto &source = sources.emplace_back();
+                            source.child = g.child;
+                            for (int j = 0; j < g.count; ++j) {
+                                auto const [patch, i] = g.donors[j];
+                                source.cell[j] = offset_[patch] + i;
+                                // Restriction can also read fine siblings that
+                                // have no subface of their own.
+                                if (subcycle && !ader)
+                                    cells[source.cell[j]].mortar = -1;
+                            }
+                        }
+                    }
+                }
+                prefix_[l].ghosts = int(sources.size());
+            }
+        } else if (!uniformSpacing) {
+            for (auto const &cell : cells)
+                for (int d = 0; d < D; ++d)
+                    complete_ &= cell.low[d] >= 0 && cell.high[d] >= 0;
+        }
+        if (subcycle && ader && !halos.empty()) {
             // The entropy stencil can also request a waiting coarse cell
             // across a fine edge or corner, without sharing a face.
             for (std::size_t p = 0; p < layout.size(); ++p) {
-                for (auto const &g : aderHalos[p].corners) {
+                for (auto const &g : halos[p].corners) {
                     auto const [q, i] = g.donors[0];
                     if (offset_[q] >= 0 && layout[q].level < layout[p].level)
                         cells[offset_[q] + i].mortar = -1;
@@ -385,6 +466,8 @@ public:
             }
         }
         device_ = Device<D, relativistic>::create(basis<D>(), cells.data(), int(count), params);
+        if (!sources.empty())
+            device_->configureGhosts(sources.data(), int(sources.size()));
         for (int l = 13; l >= 0; --l)
             prefix_[l].faces += prefix_[l + 1].faces;
         if (prefix_[0].faces) {
@@ -408,16 +491,16 @@ public:
             // Use the already uploaded topology as scratch for row heads.
             // Build in reverse interface order for deterministic accumulation.
             std::vector<MortarRow> rows;
-            for (auto &c : cells) c.mortar = -1;
+            for (auto &c : cells) c.low[0] = -1;
             for (int j = int(faces.size()) - 1; j >= 0; --j) {
                 auto &m = faces[j];
-                m.nextFine = cells[m.fine].mortar;
-                m.nextCoarse = cells[m.coarse].mortar;
-                cells[m.fine].mortar = cells[m.coarse].mortar = j;
+                m.nextFine = cells[m.fine].low[0];
+                m.nextCoarse = cells[m.coarse].low[0];
+                cells[m.fine].low[0] = cells[m.coarse].low[0] = j;
             }
             for (int i = 0; i < int(count); ++i)
-                if (cells[i].mortar >= 0)
-                    rows.push_back({i, cells[i].mortar});
+                if (cells[i].low[0] >= 0 || (subcycle && !ader && cells[i].mortar))
+                    rows.push_back({i, cells[i].low[0]});
             // An active fine cell can touch a waiting parent one level down.
             // No row below that level participates in the current tick.
             if (subcycle) {
@@ -436,6 +519,10 @@ public:
 
     explicit operator bool() const { return bool(device_); }
 
+    bool closedStencil() const {
+        return step_.start < 0 && complete_;
+    }
+
     void select(int start, int finish) {
         if (start < 0 || finish < 0 || start >= int(prefix_.size()) || finish >= int(prefix_.size()))
             throw std::out_of_range("Invalid CUDA AMR tick");
@@ -449,6 +536,7 @@ public:
     // Capture the unlimited RK input before the host limiter changes it.
     // K0 and K1 are recorded directly by the device lift.
     void saveBoundary(auto const &grids) {
+        mirror_ = false;
         for (int j = 0; j < boundaryCount_; ++j) {
             auto const [p, i] = boundary_[j];
             auto const &fields = grids[p].state();
@@ -571,6 +659,54 @@ public:
         nextStage_ = 0;
     }
 
+    // Try a closed three-stage step or one halo-assisted limiter pass.
+    // Rejection invalidates the mirror and leaves every grid untouched.
+    bool limited(auto &grids, auto const &state, Limiter kind, bool patch, bool collect,
+        bool advance, std::span<amr::RkRotation const> rotation = {}, int stage = -1) {
+        if (!device_ || !complete_ || (advance && !closedStencil()) ||
+            (advance && kind == Limiter::characteristic && prefix_[0].ghosts) ||
+            (stage >= 0 && (advance || collect || stage > 2)) ||
+            (kind == Limiter::component) != relativistic || (relativistic && collect))
+            return false;
+        if (stage >= 0 && step_.start < 0 && stage != nextStage_)
+            throw std::logic_error("Invalid CUDA SSPRK3 limiter sequence");
+        if (stage < 0)
+            reserveLimited();
+        int const ghosts = prefix_[std::max(0, step_.start)].ghosts;
+        if (advance) nextStage_ = -1;
+        pack(grids, true, step_.start < 0 ? stage : -1);
+        if (kind == Limiter::characteristic && advance)
+            hadShocks_ = true;
+        if (!device_->limited(stage < 0 ? packed_.get() : nullptr, kind, patch, collect,
+                ghosts, stage, advance, rotation.data(), int(rotation.size())))
+            return false;
+        if (stage >= 0)
+            return true;    // the derivative consumes the limited prefix directly
+        mirror_ = step_.start < 0;
+        unpack(grids, state);
+        return true;
+    }
+
+    LimiterLoss<D> loss(std::size_t patch, std::size_t i) const requires(!relativistic) {
+        LimiterLoss<D> data;
+        auto const *tail = reinterpret_cast<unsigned char const *>(packed_.get() + step_.active);
+        std::memcpy(&data, tail + (offset_[patch] + i) * sizeof(data), sizeof(data));
+        return data;
+    }
+
+    void applyLimited(auto &grids, auto const &target, int stage,
+        std::span<amr::RkRotation const> rotation) {
+        if (!device_->apply(packed_.get(), rotation.data(), int(rotation.size()), stage)) {
+            using Grid = std::remove_reference_t<decltype(grids[0])>;
+            throw typename Grid::InvalidMean();
+        }
+        if (step_.start < 0) {
+            mirror_ = true;
+            nextStage_ = stage == 2 ? -1 : stage + 1;
+        }
+        unpack(grids, target, stage == 2);
+    }
+
     void advanceStage(auto &grids, auto const &state, int stage,
         std::span<amr::RkRotation const> rotation = {}) {
         if (stage != nextStage_ || stage < 0 || stage > 2)
@@ -611,17 +747,24 @@ public:
         unpack(grids, stage, stageIndex == 2);
     }
 
-    void predict(auto& grids, auto const& update, auto const& polynomial,
+    // Return true only when the corrector and endpoint limiter both ran.
+    // On rejection the caller receives the original unlimited corrector.
+    bool predict(auto& grids, auto const& update, auto const& polynomial,
         std::span<amr::RotationProfile<3> const> rotation = {},
-        bool exportMomentum = true) requires(!relativistic) {
+        bool exportMomentum = true, AderEndpoint endpoint = AderEndpoint::host) requires(!relativistic) {
+        bool const close = endpoint != AderEndpoint::host && closedStencil();
+        if (close)
+            reserveLimited();
         pack(grids, true);
         auto traces = std::make_unique_for_overwrite<Predictor<D>[]>(boundaryCount_);
         std::unique_ptr<double[]> momentum;
         if (exportMomentum)
             momentum = std::make_unique_for_overwrite<double[]>(step_.active * std::size_t(D));
-        device_->predict(packed_.get(), spaceTime<D>(), traces.get(), boundaryCount_,
+        device_->predict(close ? nullptr : packed_.get(), spaceTime<D>(), traces.get(), boundaryCount_,
             rotation.data(), int(rotation.size()), momentum.get());
-        mirror_ = true;
+        bool const limited = close && device_->limited(packed_.get(), Limiter::moments,
+            endpoint == AderEndpoint::patch, true, prefix_[0].ghosts, -1, false, nullptr, 0);
+        mirror_ = step_.start < 0;
         unpack(grids, update, true);
         // Stationary drift correction consumes only these D space-time
         // means. Only the subcycled limiter needs parent polynomials.
@@ -644,6 +787,7 @@ public:
                 }
             }
         }
+        return limited;
     }
 };
 

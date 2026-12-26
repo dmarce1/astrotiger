@@ -970,21 +970,20 @@ void HydroImpl<I, D, Model>::attempt(
             if (local) {
                 // A synchronized cache has a different packing order.
                 cudaBatch_.batch.reset();
-                using Halo = typename ExchangePlanD<D>::Halo;
-                std::span<Halo const> halos;
-                if constexpr (kAder) halos = exchange_.halos;
                 auto &candidate = scratch.emplace(layout_, exchange_.interfaces, coarsest,
-                    width_, batchRate, hllc, stepSize, 0, nullptr, halos, true);
+                    width_, batchRate, hllc, stepSize, 0, nullptr, exchange_.halos, true, kAder);
                 if (candidate) batch = &candidate;
             } else {
                 auto const count = cells();
                 if (count <= std::numeric_limits<int>::max() && astro_cuda::enabled(count))
-                    batch = &astro_cuda::hydro::resident(cudaBatch_, layout_,
-                        exchange_.interfaces, width_, batchRate, hllc, dt);
+                    batch = &astro_cuda::hydro::resident<D, isSrhd>(cudaBatch_, layout_,
+                        exchange_.interfaces, width_, batchRate, hllc, dt, 0,
+                        nullptr, exchange_.halos);
             }
         }
     }
     bool const combined = batch && !kAder && !local;
+    bool const closed = batch && !local && batch->closedStencil();
     if (!batch)
 #endif
     {
@@ -1011,6 +1010,30 @@ void HydroImpl<I, D, Model>::attempt(
         if (varying) {
             sampleRotation(active, scale_, startScale, tick * stepSize(finest), stepSize(first));
         }
+        bool endpointLimited = false;
+#ifdef ASTROTIGER_CUDA
+        constexpr auto limiter = isSrhd ? astro_cuda::hydro::Limiter::component :
+                                         astro_cuda::hydro::Limiter::moments;
+        auto const target = [](Grid &g) -> Fields & { return g.np1State_; };
+        auto const finishLimiter = [&](auto *batch) {
+            if (!batch || !*batch)
+                return;
+            if (!endpointLimited && !(kAder && closed)) {
+                if (local) batch->select(finish, finish);
+                endpointLimited = batch->limited(grids_, target, limiter, true, hasTracer, false);
+            }
+            if constexpr (hasTracer) {
+                if (endpointLimited) {
+                    for (std::size_t p = 0; p < size(); ++p) {
+                        if (region(p).level >= finish) {
+                            grids_[p].collectLimited(limiterStorage(p, RK::stageCount() - 1),
+                                moments_[p], *batch, p, tick + 1 == lastFineSteps_);
+                        }
+                    }
+                }
+            }
+        };
+#endif
         if constexpr (kAder) {
             auto const sample = [&](int level) -> RotationSample<order> {
                 return {.profile = varying ? &profiles[slot(level)] : nullptr};
@@ -1018,8 +1041,9 @@ void HydroImpl<I, D, Model>::attempt(
             checkedPhase([&] {
 #ifdef ASTROTIGER_CUDA
                 if (batch) {
-                    batch->predict(grids_, [](Grid &grid) -> Fields & { return grid.np1State_; },
-                        [](Grid &grid) -> auto & { return grid.spaceTime_; }, active, drift);
+                    endpointLimited = batch->predict(grids_, target,
+                        [](Grid &grid) -> auto & { return grid.spaceTime_; }, active, drift,
+                        astro_cuda::hydro::AderEndpoint::patch);
                     return;
                 }
 #endif
@@ -1060,6 +1084,9 @@ void HydroImpl<I, D, Model>::attempt(
                     }
                 });
             });
+#ifdef ASTROTIGER_CUDA
+            finishLimiter(batch);
+#endif
         } else {
             if (local) {
                 onOwners([&](size_t p) {
@@ -1069,7 +1096,27 @@ void HydroImpl<I, D, Model>::attempt(
                     }
                 });
             }
-            for (int s = 0; s < RK::stageCount(); ++s) {
+#ifdef ASTROTIGER_CUDA
+            if constexpr (supportsBatch) {
+                if (closed) {
+                    // No pending coarse predictor or
+                    // interlevel flux register can observe these stages.
+                    for (auto &grid : grids_)
+                        grid.prepareStage(0);
+                    endpointLimited = batch->limited(grids_, target, limiter, true,
+                        hasTracer, true, active);
+                    if constexpr (D == 3 && hasTracer) {
+                        if (endpointLimited && varying) {
+                            double const w = active[0].factor[2];
+                            for (auto &grid : grids_)
+                                grid.motion_.omega = {batchRate.x * w, batchRate.y * w,
+                                    batchRate.z * w, RotationClock::supercomoving};
+                        }
+                    }
+                }
+            }
+#endif
+            for (int s = 0; !endpointLimited && s < RK::stageCount(); ++s) {
                 Stage const stage{s, start};
                 std::array<Options::Grid::Omega, 15> rates;
                 if (varying) {
@@ -1098,7 +1145,7 @@ void HydroImpl<I, D, Model>::attempt(
                             }
                         }
 #ifdef ASTROTIGER_CUDA
-                        if (!combined || s == 0)
+                        if (!combined || (s == 0 && !closed))
 #endif
                             grids_[p].prepareStage(s);
                         if constexpr (hasTracer) {
@@ -1118,6 +1165,17 @@ void HydroImpl<I, D, Model>::attempt(
                 }
 #endif
                 checkedPhase([&] {
+#ifdef ASTROTIGER_CUDA
+                    if constexpr (supportsBatch) {
+                        if (batch && batch->limited(grids_, target, limiter, true, false,
+                                false, {}, s)) {
+                            batch->applyLimited(grids_, [&](Grid &grid) -> Fields & {
+                                return combined ? grid.np1State_ : grid.stageStates_[s];
+                            }, s, active);
+                            return;
+                        }
+                    }
+#endif
                     limit(s, stage, s != 0);
 #ifdef ASTROTIGER_CUDA
                     if (batch) {
@@ -1176,6 +1234,10 @@ void HydroImpl<I, D, Model>::attempt(
                     grids_[p].combineStages(RK::stageCount(), RK::b);
                 }
             });
+#ifdef ASTROTIGER_CUDA
+            if constexpr (supportsBatch)
+                finishLimiter(batch);
+#endif
         }
         // A still-open parent is halfway through its step at this endpoint.
         Stage const endpoint{0, finish};
@@ -1186,18 +1248,20 @@ void HydroImpl<I, D, Model>::attempt(
         // moment sums. A waiting parent still needs its predictor storage.
         if constexpr (hasTracer) {
             if (synchronized) {
-                checkedPhase([&] { limit(scratch, endpoint, true, moments_, true); });
+                if (!endpointLimited)
+                    checkedPhase([&] { limit(scratch, endpoint, true, moments_, true); });
                 restoreMoments(scratch, moments_);
             }
         }
         checkedPhase([&] {
-            if (!synchronized) {
+            if (!synchronized && !endpointLimited) {
                 limit(scratch, endpoint, true, moments_);
             }
             onOwners([&](size_t p) {
                 if (region(p).level >= finish) {
                     if constexpr (!hasTracer) {
-                        grids_[p].enforceRealizability();
+                        if (!endpointLimited)
+                            grids_[p].enforceRealizability();
                     } else {
                         synchronizeTau(p, endpoint);
                     }
