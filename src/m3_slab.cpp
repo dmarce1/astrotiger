@@ -240,7 +240,7 @@ bool m3Realizable(M3 const& u, bool slab, M3Check check, double roundoff) {
     }
     M3 normalized;
     for (int j = 0; j < 16; ++j) {
-        if (!(std::abs(u[j]) <= u[0] * (1 + roundoff))) {
+        if (!(std::abs(u[j]) - u[0] <= roundoff * u[0])) {
             return false;
         }
         normalized[j] = u[j] / u[0];
@@ -348,7 +348,11 @@ std::array<double, 4> outgoingM3Slab(
         }
         double const mu = outward * x > 0 ? x : y;
         double const other = outward * x > 0 ? y : x;
-        double const h = mu * (flux - other * energy) / (mu - other);
+        // Keep the weak ray when the flux nearly equals the energy,
+        // without ever forming twice the energy of the dominant ray.
+        double const h = x == -1 && y == 1 ?
+            outward * std::midpoint(energy, std::clamp(outward * flux, -energy, energy)) :
+            mu * std::clamp((f - other) / (mu - other), 0., 1.) * energy;
         return {h, mu * h, mu * mu * h, mu * mu * mu * h};
     }
     case Support::interior:

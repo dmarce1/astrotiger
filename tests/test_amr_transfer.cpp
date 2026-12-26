@@ -41,6 +41,18 @@ void checkSpatialProjection() {
     }
 }
 
+TEST(AmrTransfer, LargeFiniteConstantSurvivesRestriction) {
+    auto const check = []<typename T>(T a) {
+        for (int child : {0, 1}) {
+            T const sign = child == 0 ? -1 : 1;
+            auto const modes = amr::restrictChild<1, 4>(std::array{a, T(0), T(0), T(0)}, child);
+            EXPECT_EQ(modes, (std::array{a / 2, sign * (.75f * a), T(0), -sign * (.4375f * a)}));
+        }
+    };
+    check(0x1p127f);
+    check(0x1p1023);
+}
+
 TEST(AmrTransfer, SynchronizedSpaceTimeFacePreservesTimeCoordinate) {
     checkSpatialProjection<2>();
     checkSpatialProjection<3>();

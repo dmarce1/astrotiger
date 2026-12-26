@@ -1,5 +1,7 @@
 #include <array>
+#include <cfenv>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 
@@ -18,6 +20,31 @@ using radiation::m3Flux;
 M3 ray(double x, double y, double z) {
     return {1, x, y, z, x * x, x * y, x * z, y * y, y * z, x * x * x, x * x * y, x * x * z,
         x * y * y, x * y * z, y * y * y, y * y * z};
+}
+
+TEST(M3Closure, OutgoingAxialRaysStayFiniteAndOutward) {
+    for (int side : {-1, 1}) {
+        for (double const e : {1., 1.e308}) {
+            double const f = side * e;
+            auto const full = radiation::outgoingM3Slab(e, f, e, f, side);
+            EXPECT_EQ(full, (std::array{f, e, f, e}));
+            double const rounded = std::nextafter(f, side * std::numeric_limits<double>::infinity());
+            EXPECT_EQ(radiation::outgoingM3Slab(e, rounded, e, rounded, -side),
+                (std::array<double, 4>{}));
+        }
+    }
+}
+
+TEST(M3Closure, SplitEndpointAndObliqueRayWithoutOverflow) {
+    // 3/4 of the energy at mu=1, the remainder at mu=-1/2.
+    double const e = 0x1.ep1023;
+    std::feclearexcept(FE_ALL_EXCEPT);
+    auto const out = radiation::outgoingM3Slab(e, .625 * e, .8125 * e, .71875 * e, 1);
+    for (double const moment : out)
+        EXPECT_DOUBLE_EQ(moment, .75 * e);
+    double const large = std::numeric_limits<double>::max();
+    EXPECT_TRUE(radiation::m3Realizable({large, 0, 0, 0, large / 3, 0, 0, large / 3}));
+    EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID), 0);
 }
 
 TEST(M3Closure, WeaklyScatteredOpposingBeamsBetweenAzimuths) {

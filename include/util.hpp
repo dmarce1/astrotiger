@@ -109,12 +109,19 @@ inline constexpr T binco(T n, T k) {
 
 template <typename T>
 inline constexpr T factorial(int n) {
-    static constexpr T kOne = T(1);
-    if (n <= 1) {
-        return kOne;
-    } else {
-        return T(n) * factorial<T>(n - 1);
+    if (n < 0) {
+        throw std::domain_error("Negative factorial argument");
     }
+    T result(1);
+    for (int i = 2; i <= n; ++i) {
+        if constexpr (std::is_integral_v<T>) {
+            if (result > std::numeric_limits<T>::max() / i) {
+                throw std::overflow_error("Factorial exceeds the result type");
+            }
+        }
+        result *= T(i);
+    }
+    return result;
 }
 
 template <typename T>

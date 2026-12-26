@@ -4,14 +4,20 @@
 
 #include "random.hpp"
 
+namespace {
+
+// Advance one deterministic sequence across distributions. Restarting
+// each engine at the same seed correlates draws from different helpers.
+thread_local std::mt19937_64 rng(42);
+
+}    // namespace
+
 double randomLogNormal(double const mean, double const stddev) {
-    static thread_local std::mt19937_64 rng(42);
     std::lognormal_distribution<double> dist(mean, stddev);
     return dist(rng);
 }
 
 double random(double const a, double const b) {
-    static thread_local std::mt19937_64 rng(42);
     double const lower = std::nextafter(a, b);
     double const upper = std::nextafter(b, a);
     std::uniform_real_distribution<double> dist(lower, upper);
@@ -23,7 +29,6 @@ double rand1() {
 }
 
 double randomLog(double const a, double const b) {
-    static thread_local std::mt19937_64 rng(42);
     double const logA = std::log(std::nextafter(a, b));
     double const logB = std::log(std::nextafter(b, a));
     std::uniform_real_distribution<double> dist(logA, logB);
@@ -31,14 +36,12 @@ double randomLog(double const a, double const b) {
 }
 
 double randomNormal(double const mean, double const stddev) {
-    static thread_local std::mt19937_64 rng(42);
     std::normal_distribution<double> dist(mean, stddev);
     return dist(rng);
 }
 
 // Marsaglia (1972)
 std::array<double, 3> randomUnitVector3D() {
-    static thread_local std::mt19937_64 rng(42);
     static thread_local std::uniform_real_distribution<double> dist(-1.0, 1.0);
     double x1, x2, s;
     do {
