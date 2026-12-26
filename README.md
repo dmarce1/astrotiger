@@ -1705,16 +1705,21 @@ and one scalar, while a four-node face uses four lanes. Loads and stores
 require only element alignment.
 
 * Adaptive Euler, SRHD and MHD pack adjacent face quadrature points.
-  The MHD volume flux, induction, positivity, wave-speed and stage kernels
-  also use packs. Coarse and fine cells still share one interface flux.
-  The dual-energy neighborhood maximum uses contiguous cells.
+  MHD also packs volume fluxes, induction, wave speeds and CT potential stages.
+  Positivity checks use packs except during 2D slope limiting, where scalar
+  checks restrict bisection to troubled nodes. The final physical check stays
+  packed. The compiler chooses the vector width for ordinary Runge–Kutta
+  stages and dual-energy neighborhood maxima. Coarse and fine cells still
+  share one interface flux.
 * Periodic M1 transport batches independent Riemann solves. It applies the
   two contributions in face order to handle shared cells and periodic seams.
   M2 and M3 pack the fields of one cell. Extreme beams use the overflow-safe
   scaling rule from `std::midpoint` before adding or subtracting.
 * Gray and multigroup material exchange pack the fields within each band
-  for unit conversions, convergence checks and rate updates. Energy and
-  momentum sums keep their original frequency order.
+  for unit conversions, convergence checks and rate updates. M2 normalization
+  and stiff rates use ordinary loops so the compiler can choose the division
+  width for nine fields. Energy and momentum sums keep their original
+  frequency order.
 * Gray M2 and M3 closures pack azimuths or polar nodes. The pack width
   divides the quadrature row length, including for custom angular orders.
   Multidimensional M3 also checks the sufficient positivity bound for
