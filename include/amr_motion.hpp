@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <experimental/simd>
 
+#include "amr_rotation.hpp"
 #include "box.hpp"
 #include "dg/dg_transforms.hpp"
 #include "options.hpp"
@@ -20,30 +21,21 @@ struct PatchMotion {
 // One table per active ADER level. Project multiplication by (a/a0)² onto the
 // temporal Legendre basis with the same quadrature used by the fluxes.
 template <int order>
-struct RotationProfile {
-    static constexpr auto rule = Quadrature::gaussLobatto;
-    std::array<double, kNodeSize<1, order, rule>> factor;
-    std::array<std::array<double, order>, order> product;
-
-    void sample(auto const& at) {
-        for (int i = 0; i < int(factor.size()); ++i) {
-            double const z = getQuadraturePoint<double, 1, order, rule>(i)[0];
-            factor[i] = at(0.5 * (1 + z));
+void RotationProfile<order>::project() {
+    constexpr auto rule = Quadrature::gaussLobatto;
+    for (int j = 0; j < order; ++j) {
+        std::array<double, kNodeSize<1, order, rule>> column{};
+        column[j] = 1;
+        dgSynthesizeInPlace<double, 1, order, rule>(column);
+        for (size_t i = 0; i < column.size(); ++i) {
+            column[i] *= factor[i];
         }
-        for (int j = 0; j < order; ++j) {
-            decltype(factor) column{};
-            column[j] = 1;
-            dgSynthesizeInPlace<double, 1, order, rule>(column);
-            for (size_t i = 0; i < factor.size(); ++i) {
-                column[i] *= factor[i];
-            }
-            dgAnalyzeInPlace<double, 1, order, rule>(column);
-            for (int i = 0; i < order; ++i) {
-                product[i][j] = column[i];
-            }
+        dgAnalyzeInPlace<double, 1, order, rule>(column);
+        for (int i = 0; i < order; ++i) {
+            product[i][j] = column[i];
         }
     }
-};
+}
 
 template <int order>
 struct RotationSample {
