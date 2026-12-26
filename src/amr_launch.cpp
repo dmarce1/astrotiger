@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -19,6 +20,7 @@
 #include "amr_gravity.hpp"
 #include "amr_hydro.hpp"
 #include "amr_launch.hpp"
+#include "amr_particles.hpp"
 #include "amr_profile.hpp"
 #include "amr_workers.hpp"
 #include "dark_matter.hpp"
@@ -53,6 +55,88 @@ struct Job {
 
 namespace {
 
+void reserveBodies(std::vector<double> &out, size_t prefix, size_t count) {
+    if (prefix > out.max_size() || count > (out.max_size() - prefix) / bodySize) {
+        throw std::overflow_error("Distributed AMR particle payload exceeds vector capacity");
+    }
+    out.reserve(prefix + bodySize * count);
+}
+
+// The console's synchronized span stays untouched throughout the batch.
+// Stable IDs are its indices, independent of the current patch decomposition.
+template <typename Mesh>
+struct ParticleTransfer {
+    Mesh const &grid;
+    double length;
+    std::span<dark_matter::Particle> particles;
+
+    size_t reserve(std::span<Job> jobs, std::span<size_t const> owners,
+        std::span<size_t const> sizes) const {
+        dark_matter::validate(particles, length);
+        std::vector<size_t> counts(jobs.size());
+        for (auto const &body : particles) {
+            ++counts[owners[particlePatch(grid, length, body.position)]];
+        }
+        for (size_t i = 0; i < jobs.size(); ++i) {
+            reserveBodies(jobs[i].values, sizes[i], counts[i]);
+        }
+        return (particles.size() - counts[0]) * bodySize * sizeof(double);
+    }
+
+    void pack(std::span<Job> jobs, std::span<size_t const> owners) const {
+        for (size_t id = 0; id < particles.size(); ++id) {
+            auto const &body = particles[id];
+            auto const site = owners[particlePatch(grid, length, body.position)];
+            packBody(jobs[site].values, {id, body});
+        }
+    }
+
+    // Check the entire permutation and final ownership before committing
+    // either species. Keep the records in the replies until then.
+    void validate(std::span<std::span<double const>> input, std::span<size_t const> owners,
+        std::span<size_t const> sizes, Result &result) const {
+        std::vector<bool> seen(particles.size());
+        size_t returned = 0;
+        for (size_t i = 0; i < input.size(); ++i) {
+            if (i) {
+                if (input[i].size() - sizes[i] < 2) {
+                    throw std::runtime_error("Missing distributed AMR particle counters");
+                }
+                auto const counters = input[i].last(2);
+                result.particleMigrations += std::bit_cast<std::uint64_t>(counters[0]);
+                result.remoteParticleSteps += std::bit_cast<std::uint64_t>(counters[1]);
+                input[i] = input[i].first(input[i].size() - 2);
+            }
+            auto in = input[i].subspan(sizes[i]);
+            if (in.size() % bodySize) {
+                throw std::runtime_error("Incomplete distributed AMR particle reply");
+            }
+            while (!in.empty()) {
+                auto const [id, body] = unpackBody(in);
+                dark_matter::validate({&body, 1}, length);
+                if (id >= particles.size() || seen[id] || body.mass != particles[id].mass ||
+                    owners[particlePatch(grid, length, body.position)] != i) {
+                    throw std::runtime_error("Inconsistent distributed AMR particle reply");
+                }
+                seen[id] = true;
+                ++returned;
+            }
+        }
+        if (returned != particles.size()) {
+            throw std::runtime_error("Missing distributed AMR particles");
+        }
+    }
+
+    void commit(std::span<std::span<double const> const> input) const {
+        for (auto in : input) {
+            while (!in.empty()) {
+                auto const [id, body] = unpackBody(in);
+                particles[id] = body;
+            }
+        }
+    }
+};
+
 void pack(std::vector<double> &out, auto const &fields, size_t cells) {
     for (auto const &field : fields) {
         for (auto const &mode : field) {
@@ -78,10 +162,12 @@ void unpack(std::span<double const> &in, auto &fields, size_t cells) {
 
 template <typename Mesh>
 Result evolve(Mesh &grid, double time, double end, int maxCycles, TimeStepping stepping,
-    double length, double constant, std::span<dark_matter::Particle> particles, bool mixed) {
+    double length, double constant, std::span<dark_matter::Particle> particles, bool mixed,
+    std::vector<Body> *owned = nullptr) {
     if constexpr (Mesh::dimensions == 3 && Mesh::hasTracer) {
         if (length > 0) {
-            return evolveGravity(grid, time, end, maxCycles, stepping, length, constant, mixed, particles);
+            return evolveGravity(grid, time, end, maxCycles, stepping, length, constant,
+                mixed, particles, owned);
         }
     }
     Result result{time};
@@ -109,8 +195,10 @@ WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {}) {
     constexpr int D = Mesh::dimensions;
     size_t const me = rank();
     size_t const count = sites();
-    size_t const values = job.values.size();
+    bool const mixed = D == 3 && Mesh::hasTracer && (job.flags & Job::mixed);
+    size_t values = job.values.size();
     size_t owned = 0;
+    std::vector<Body> bodies;
     profile::Worker timing{rank()};
     std::unique_ptr<Mesh> grid;
     std::exception_ptr failure;
@@ -120,11 +208,18 @@ WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {}) {
         owned = std::count(owners.begin(), owners.end(), me);
         auto const &frame = getOptions().grid;
         grid = std::make_unique<Mesh>(job.width, job.levels, layout, std::move(owners),
-            frame.omega, frame.scale);
+            frame.omega, frame.scale, mixed);
         auto input = std::span<double const>(job.values);
         for (size_t p = 0; p < grid->size(); ++p) {
             if (grid->owns(p)) {
                 unpack(input, grid->state(p), grid->region(p).box.volume());
+            }
+        }
+        if (mixed && input.size() % bodySize == 0) {
+            values -= input.size();
+            bodies.reserve(input.size() / bodySize);
+            while (!input.empty()) {
+                bodies.push_back(unpackBody(input));
             }
         }
         if (!input.empty()) {
@@ -144,7 +239,7 @@ WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {}) {
     }
     auto const stepping = job.flags & Job::subcycle ? TimeStepping::subcycle : TimeStepping::synchronized;
     auto const result = evolve(*grid, job.time, job.end, job.maxCycles, stepping,
-        job.length, job.constant, particles, job.flags & Job::mixed);
+        job.length, job.constant, particles, mixed, mixed ? &bodies : nullptr);
     timing.finished = profile::now();
     // Detach completed arrays by moving their handles. Release RK/ADER scratch,
     // rollback states and halos before allocating the contiguous reply.
@@ -157,10 +252,25 @@ WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {}) {
     }
     grid.reset();
     WorkerReply reply{result, {}};
-    reply.values.reserve(values);
+    if (mixed) {
+        reserveBodies(reply.values, values + (me ? 2 : 0), bodies.size());
+    } else {
+        reply.values.reserve(values);
+    }
     for (auto &fields : completed) {
         pack(reply.values, fields, fields[0][0].size());
         fields = typename Mesh::Fields{};
+    }
+    if (mixed) {
+        for (auto const &body : bodies) {
+            packBody(reply.values, body);
+        }
+        if (me) {
+            // Only mixed remote replies need these counters. Preserve all
+            // integer bits without increasing the common worker header.
+            reply.values.push_back(std::bit_cast<double>(std::uint64_t(result.particleMigrations)));
+            reply.values.push_back(std::bit_cast<double>(std::uint64_t(result.remoteParticleSteps)));
+        }
     }
     return reply;
 }
@@ -240,13 +350,22 @@ Result advance(Mesh &grid, double time, double end, int maxCycles, TimeStepping 
         (particles.empty() ? 0 : Job::mixed);
     Job common{grid.baseWidth(), grid.maxLevel(), D, maxCycles, model, flags,
         time, end, length, constant, {}, {}};
-    // Only the local invocation captures particle storage. No particle data
-    // or process-local addresses are serialized into a worker action.
+    // The Poisson solve reads starting positions and immutable masses.
+    // Each worker advances only the records assigned to its patches.
     auto const local = [particles](Job job) { return run<Mesh>(std::move(job), particles); };
-    return distribute<runAmrWorker_action>(grid.layout(), grid.maxLevel(),
-        stepping == TimeStepping::subcycle, coefficients, std::move(common), local,
-        [&](auto &out, size_t p) { pack(out, grid.state(p), grid.region(p).box.volume()); },
-        [&](auto &in, size_t p) { unpack(in, grid.state(p), grid.region(p).box.volume()); });
+    auto const launch = [&](auto const &...tail) {
+        return distribute<runAmrWorker_action>(grid.layout(), grid.maxLevel(),
+            stepping == TimeStepping::subcycle, coefficients, std::move(common), local,
+            [&](auto &out, size_t p) { pack(out, grid.state(p), grid.region(p).box.volume()); },
+            [&](auto &in, size_t p) { unpack(in, grid.state(p), grid.region(p).box.volume()); },
+            tail...);
+    };
+    if constexpr (D == 3 && Mesh::hasTracer) {
+        if (!particles.empty()) {
+            return launch(ParticleTransfer<Mesh>{grid, length, particles});
+        }
+    }
+    return launch();
 }
 
 template Result advance(Hydro &, double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>);

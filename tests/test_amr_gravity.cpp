@@ -16,7 +16,9 @@
 
 #include "amr_gravity.hpp"
 #include "amr_io.hpp"
+#include "amr_particles.hpp"
 #include "dark_matter.hpp"
+#include "dark_matter_detail.hpp"
 
 namespace {
 
@@ -458,6 +460,102 @@ TEST(AmrGravity, JointGasParticleMomentsIncludePhysicalVolumeAndSeamFlux) {
     }
     ASSERT_EQ(gravity.advance(0., dt, mode), dt);
     expected.check(both());
+}
+
+TEST(AmrGravity, ParticleOwnershipUsesHalfOpenMixedLevelLeaves) {
+    amr::Hydro3D mesh(4, 1);
+    split(mesh);
+    auto const patch = [&](double x) {
+        return amr::distributed::particlePatch(mesh, 3., {x, 1., 2.});
+    };
+    EXPECT_EQ(patch(0.), 0u);
+    EXPECT_EQ(patch(std::nextafter(1.5, 0.)), 0u);
+    EXPECT_EQ(patch(1.5), 1u);
+    EXPECT_EQ(patch(std::nextafter(1.5, 3.)), 1u);
+    EXPECT_EQ(patch(std::nextafter(3., 0.)), 1u);
+    EXPECT_THROW(patch(3.), std::invalid_argument);
+    EXPECT_THROW(patch(-0.01), std::invalid_argument);
+}
+
+TEST(AmrGravity, ThreeOwnersRouteParticlesAndReuseStableIds) {
+    using amr::distributed::ParticleBatch;
+    using dark_matter::Particle;
+    using Buffers = std::vector<std::vector<double>>;
+    struct Mesh : amr::Hydro3D {
+        Mesh() : amr::Hydro3D(4, 1) {}
+        size_t owner(size_t p) const { return p; }
+    } mesh;
+    mesh.reset({{0, {{0, 0, 0}, {2, 4, 4}}}, {1, {{4, 0, 0}, {6, 8, 8}}},
+        {1, {{6, 0, 0}, {8, 8, 8}}}});
+    // IDs 0, 1 and 2 move 1->2, 0->1 and 2->0 (periodic). ID 6 moves 1->0
+    // so the console must merge arrivals in a different order than received.
+    constexpr double length = 3.;
+    std::array const initial{Particle{{2.125, 1., 1.}, {.25, 0, 0}, 1.},
+        Particle{{1.375, 1., 1.}, {.25, 0, 0}, 2.}, Particle{{2.875, 1., 1.}, {.25, .5, -.25}, 3.},
+        Particle{{1.875, 1., 1.}, {}, 4.}, Particle{{.375, 2., 1.}, {}, 5.},
+        Particle{{2.625, 2., 1.}, {}, 6.}, Particle{{1.625, 1., 1.}, {-.25, 0, 0}, 7.}};
+    std::array<std::vector<amr::distributed::Body>, 3> local;
+    for (size_t i = 0; i < initial.size(); ++i) {
+        auto const p = amr::distributed::particlePatch(mesh, length, initial[i].position);
+        local[p].push_back({i, initial[i]});
+    }
+    std::array batch{ParticleBatch(local[0], length, initial), ParticleBatch(local[1], length, {}),
+        ParticleBatch(local[2], length, {})};
+    std::array<amr::distributed::Result, 3> report{};
+    std::array<size_t, 3> const cells{0, 1, 2};
+    gravity::Solver field(4, length, {.boundary = gravity::Boundary::periodic});
+    Buffers forces(3);
+    auto expected = initial;
+    // Build the initial field, cross the seams, then reuse the new owner order.
+    for (double dt : {0., 1., 1.}) {
+        std::array packets{Buffers(3), Buffers(3), Buffers(3)};
+        for (size_t i = 0; i < 3; ++i) {
+            packets[i][0].resize(cells[i], 42.);    // Existing gas density prefix.
+            std::fill(forces[i].begin(), forces[i].end(), 0.);    // Ballistic drift.
+            batch[i].route(mesh, i, dt, forces[i], packets[i], report[i]);
+            forces[i].clear();
+            for (size_t j = 0; j < i; ++j) {
+                packets[i][j].swap(packets[j][i]);
+            }
+        }
+        batch[0].receiveRoot(packets[0], cells);
+        batch[1].receive(packets[1]);
+        batch[2].receive(packets[2]);
+        for (auto &body : expected) {
+            for (int d = 0; d < 3; ++d) {
+                body.position[d] = std::fmod(body.position[d] + dt * body.momentum[d], length);
+            }
+        }
+        std::array<double, 64> rho{}, reference{};
+        batch[0].deposit(rho, 4);
+        dark_matter::Particles(expected, length).deposit(reference, 4);
+        EXPECT_EQ(rho, reference);
+        field.solve(rho);
+        batch[0].gather(field, 4, forces[0], forces);
+        dark_matter::detail::Cloud const cloud(4, length, field);
+        std::array<size_t, 3> counts{};
+        for (size_t id = 0; id < expected.size(); ++id) {
+            auto const &x = expected[id].position;
+            size_t const i = x[0] < 1.5 ? 0 : (x[0] < 2.25 ? 1 : 2);
+            size_t const j = counts[i]++;
+            ASSERT_LT(j, local[i].size());
+            EXPECT_EQ(local[i][j].id, id);
+            EXPECT_EQ(local[i][j].particle, expected[id]);
+            auto const g = cloud.acceleration(field, x);
+            ASSERT_GE(forces[i].size(), 3 * (j + 1));
+            EXPECT_TRUE(std::equal(g.begin(), g.end(), forces[i].begin() + 3 * j));
+        }
+        for (size_t i = 0; i < 3; ++i) {
+            EXPECT_EQ(local[i].size(), counts[i]);
+            EXPECT_EQ(forces[i].size(), 3 * counts[i]);
+        }
+    }
+    EXPECT_EQ(report[0].particleMigrations, 1u);
+    EXPECT_EQ(report[1].particleMigrations, 2u);
+    EXPECT_EQ(report[2].particleMigrations, 1u);
+    EXPECT_EQ(report[0].remoteParticleSteps, 0u);
+    EXPECT_EQ(report[1].remoteParticleSteps, 5u);
+    EXPECT_EQ(report[2].remoteParticleSteps, 4u);
 }
 
 TEST(AmrGravity, ParticleLimitedBatchesPreserveTheCoupledSolution) {

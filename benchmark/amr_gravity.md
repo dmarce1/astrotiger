@@ -175,49 +175,68 @@ with a serial reference over two consecutive batches on a two-level mesh.
 
 ### Gas and particle batches
 
-With `--gravity.darkMatter=true`, the [mixed driver](../src/amr_gravity.cpp)
-keeps one particle array with the periodic Poisson solver on locality zero.
-[Nyx §5.2](https://ccse.lbl.gov/Publications/almgren/nyx.pdf#page=20) places
-particles on the ranks that own their force grids. Here the common force
-grid spans the whole box on one locality, so crossing a hydro patch or
-changing the hydro partition requires no particle migration. This keeps
-the network cost independent of particle count at fixed layout and step
-count. The particle calculation and storage remain limited to that locality.
+With `--gravity.darkMatter=true`, the [launcher](../src/amr_launch.cpp)
+assigns each particle to the owner of the leaf containing its position.
+The leaf boxes are half open. A particle exactly on a face belongs to the
+leaf on the high side. This follows the finest-grid ownership rule in
+[Nyx §5.2](https://ccse.lbl.gov/Publications/almgren/nyx.pdf#page=20).
+The particle and force-grid decompositions can differ, as in
+[GADGET-2 §5.2](https://arxiv.org/pdf/astro-ph/0505010#page=17).
+AstroTiger retains the periodic Poisson grid on locality zero.
 
-After hydro accepts a coarse step, locality zero uses the old field to
-half-kick and drift the particles. It deposits their masses on the same
-grid as the new gas density, then solves once. Remote workers send their
-gas moments in patch order. Locality zero adds the particle moments,
-computes one correction for both species, and completes the particle kick.
-It returns the center, translation, rotation and next particle timestep
-limit in ten doubles per remote locality. All workers use that limit
-before the next hydro prediction. No particle moves during a rejected
-hydro attempt or an initial solve at a batch boundary.
+Each [particle batch](../include/amr_particles.hpp) starts with records
+sorted by ID, the row number in the version 8 checkpoint. After hydro
+accepts a coarse step, the owners apply the first half-kick, drift and
+wrap their particles. Each particle that changed owners travels directly
+to its destination during the density exchange. The new owner merges
+arrivals in ID order before applying the second kick. A rejected hydro
+attempt or a fine substep never drifts particles.
 
-In mixed mode the moment reduction always finishes on locality zero,
-including for two sites. For a remote owner with $N$ cells in $P$ patches,
-the density, field, moment and correction transfers total
-$8(4N+16P+11)$ bytes in four directed buffers per solve. An idle locality
-receives the raw bound and the correction with the timestep limit, or
-88 bytes in two buffers. The mode flag shares the job byte used for
-subcycling. No particle coordinates or velocities travel in the job.
+Locality zero deposits gas in layout order and particle masses in ID
+order. It returns the raw particle accelerations with the gas forces.
+The moment reduction combines the gas patches first, then adds particles
+in ID order for a single correction shared by both species. Each owner
+corrects its local accelerations and finishes its particle kicks. A
+four-scalar maximum reduction shares speed and acceleration bounds,
+mesh width and failure status. All ranks use the same timestep cap,
+including ranks with no particles or no patches.
 
-The [checkpoint comparison](check_hpx_patches.py) includes
-`gravity3_dm_rk_sync`, `gravity3_dm_rk_subcycle`, `gravity3_dm_ader_sync`
-and `gravity3_dm_ader_subcycle`. Use `--restart` to seed both continuations
-from a serial version 8 checkpoint. Comparisons include every particle row,
-the full gas modes and layout, and the scalar time and gravity metadata.
+The console retains the synchronized input and a global table of
+positions and owner IDs for the Poisson solve. These allocations and
+the field solve still limit scaling. The live momenta and cached
+particle accelerations belong to the workers. Before accepting a batch
+the console checks the ID permutation, masses and final leaf ownership.
+It restores checkpoint order, so the next interval can regrid or
+repartition without recording any locality IDs in the checkpoint.
 
-On MrCharlie, the two-locality RK subcycle case used 34 patches, 2,176
-gas cells and a $16^3$ Poisson grid. Both 177 and 10,000 particles at
-total mass 0.03 used 87,216 gravity bytes in eight buffers for the initial
-solve and one step. A one-patch control with an idle second locality used
-176 bytes in four buffers. These counts exclude HPX protocol overhead.
+#### Communication and checks
 
-For a particle-limited restart, the first particle was placed at
-$x=0.99$ with $p_x=10^4$ in the 177-particle checkpoint at $t=10^{-5}$.
-It crossed the periodic face and reached $x\simeq0.074$ after four steps
-to $t=1.84\times10^{-5}$. With a regrid interval of two, automatic batching
-used 305,256 gravity bytes in 28 buffers. Gathering every cycle used
-348,864 bytes in 32 buffers. Both runs matched the serial continuation
-bit for bit in the checkpoint datasets and particle CSV.
+* `remote_particle_steps` counts accepted particle drifts off locality
+  zero. `particle_migrations` counts changes of locality during those
+  steps over all owners, including moves from locality zero.
+* `transfer_bytes` includes 64 bytes per remote particle at both dispatch
+  and return (ID, position, momentum and mass), plus 16 bytes of counters
+  per remote reply. These records share the existing gas jobs and replies.
+* For a remote owner with $N$ gas cells in $P$ patches, the mixed gravity
+  exchange uses $8(4N+16P+11)$ bytes per solve before particle payloads.
+  The first solve uses the starting positions already on the console.
+  Later requests append three doubles per remote particle in the previous
+  owner order. Replies append three doubles per particle in the new owner
+  order. A nonmigrating remote particle thus adds 24 bytes to the first
+  solve and 48 bytes to each later solve.
+* A departing remote owner adds an eight-byte destination tag. Moves to
+  locality zero also append 24 bytes of momentum. Moves to any other
+  locality send a 64-byte record, grouped by destination. An idle site
+  receives 88 bytes in two buffers per solve. The gravity counters measure
+  packed payloads and exclude protocol overhead and scalar reductions.
+
+Use the [checkpoint comparison](check_hpx_patches.py) with a two-locality
+launcher. The `gravity3_dm_rk_*` and `gravity3_dm_ader_*` cases check
+synchronized and subcycled steps. Add `--restart` for continuations from
+a serial checkpoint. The `gravity3_dm_migrate_sync` and
+`gravity3_dm_migrate_subcycle` cases seed two particles moving in opposite
+directions across the periodic boundary. Both must migrate and retain
+their IDs. Use `--batch-cycles=1` to return the state after each cycle.
+The `gravity3_dm_idle` control leaves all particles on one patch.
+Comparisons cover the full gas modes, layout, particle rows, final CSV
+and time and gravity diagnostics.

@@ -53,7 +53,10 @@ public:
     }
     // An owner stores complete patches and compact remote boundary strips.
     HydroImpl(int width, int levels, Layout const &layout, std::vector<size_t> owners,
-        Options::Grid::Omega omega = {}, cosmology::ScaleFactor scale = {});
+        Options::Grid::Omega omega = {}, cosmology::ScaleFactor scale = {}, bool keepIndex = false);
+    size_t leafAt(Point const &finestCell) const {
+        return exchange_.index.locate(layout_, levels_, finestCell);
+    }
     Layout const &layout() const {
         return layout_;
     }
