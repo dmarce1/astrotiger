@@ -1432,10 +1432,13 @@ private:
         lower.setDensity(bernsteinMinimum(modes.getDensity()));
         lower.setEnergy(bernsteinMinimum(modes.getEnergy()));
         lower.setTau(bernsteinMinimum(modes.getTau()));
-        auto theta = findPositivityPreservingTheta(mean, lower);
-        // Scaling density to the roundoff margin with finite momentum
-        // creates enormous velocities. Keep only the mean in those cells.
+        // A small positive density at a corner can give enormous m/rho even
+        // with valid cell means. On 3D patches bound rho relative to its own
+        // mean before sampling either the fixed or the rotating CFL speed.
         Type const margin = std::sqrt(std::numeric_limits<Type>::epsilon());
+        Type const densityFraction = kMovingPatch ? Type(0.1) : margin;
+        auto theta = findPositivityPreservingTheta(mean, lower, densityFraction);
+        // Retain the mean-only fallback for unresolved or negative densities.
         std::experimental::where(lower.getDensity() < margin * mean.getDensity(), theta) = kZero;
         return theta;
     }

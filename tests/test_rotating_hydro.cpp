@@ -91,6 +91,36 @@ TEST(RotatingHydro, AderOnMixedFaces) {
     checkMixedFaces<amr::AderHydro3D>(TimeStepping::subcycle);
 }
 
+TEST(RotatingHydro, CoarseningPreservesMeansWithoutCollapsingCfl) {
+    for (auto const omega : {Options::Grid::Omega{}, kOmega}) {
+        SCOPED_TRACE(omega.rotating());
+        amr::Hydro3D mesh(4, 1, LayoutMode::patch, 4, omega);
+        mesh.reset({{1, amr::Region<3>(8)}});
+
+        // Projecting a step of height 2a onto the parent gives a linear
+        // coefficient 3a/2. The low face would have rho = 5e-7 at fixed
+        // momentum, despite both children having well resolved densities.
+        mesh.initialize([](auto const& x) {
+            auto u = gas(0.5, {0.25, 0., 0.});
+            double const change = (x[2] < 0.125 ? -1. : 1.) * (1. - 1.e-6) / 3.;
+            u.setDensity(u.getDensity() + change);
+            u.setEnergy(u.getEnergy() + 0.5 * change);
+            return u;
+        });
+        auto const before = mesh.totals();
+        mesh.regrid({{0, amr::Region<3>(4)}});
+        auto const after = mesh.totals();
+        for (std::size_t f = 0; f < before.size(); ++f) {
+            EXPECT_NEAR(after[f], before[f], 2.e-14);
+        }
+        auto const& coarse = mesh.state(0);
+        EXPECT_NEAR(coarse.getDensity()[0][0], 0.5, 2.e-14);
+        EXPECT_NEAR(coarse.getDensity()[1][0], 0.45, 2.e-14);
+        EXPECT_NEAR(coarse.getEnergy()[1][0], 0.225, 2.e-14);
+        EXPECT_EQ(mesh.advance(0, 1.e-4), 1.e-4);
+    }
+}
+
 TEST(RotatingHydro, CflIncludesMotionAtCellCorners) {
     amr::Hydro3D mesh(4, 0, LayoutMode::octree, 2, kOmega);
     mesh.initialize([](auto const&) { return gas(1); });
