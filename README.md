@@ -1222,6 +1222,17 @@ tracer alone, using its new mean. The hydro limiter computes these
 minima directly without storing a Bernstein control net. Output includes
 `tau_0`, `tau_1`, etc.
 
+On fixed and rotating 3D Euler patches, the spatial limiter uses
+`delta = 0.1 * q0` for density. A small positive density with finite
+momentum at a corner can otherwise dominate the CFL speed through
+`|m| / rho`. The relative bound follows the idea of
+[Rueda-Ramírez & Gassner, Eq. 9 and §5](https://arxiv.org/pdf/2102.06017#page=3).
+They use a finite-volume reference state for density and pressure.
+Here the reference is the cell mean and only density gets the larger margin.
+The same scaling applies after coarsening and to interpolated RK traces
+during subcycling. If a density control falls below the original roundoff
+margin, the patch limiter still keeps only the cell means.
+
 The hydro driver calls `applyLimiter()` after initialization and
 `advanceHydro(time, finalTime)` for each step. The latter returns the
 accepted step size. An invalid initial mean is an error. If an RK stage

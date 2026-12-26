@@ -480,9 +480,10 @@ public:
     }
 
     // A positive tracer supplies pressure even when the thermal residual is unresolved.
-    static T positiveTheta(T const &mean, T const &minimum) {
+    static T positiveTheta(T const &mean, T const &minimum,
+        EleType fraction = std::sqrt(std::numeric_limits<EleType>::epsilon())) {
         using std::experimental::where;
-        T const margin = std::sqrt(std::numeric_limits<EleType>::epsilon()) * mean;
+        T const margin = fraction * mean;
         auto const limit = minimum < margin;
         T theta(kOne);
         if (std::experimental::any_of(limit)) {
@@ -493,9 +494,10 @@ public:
         return theta;
     }
 
-    friend T findPositivityPreservingTheta(EulerState const &mean, EulerState const &lower) {
+    friend T findPositivityPreservingTheta(EulerState const &mean, EulerState const &lower,
+        EleType densityFraction = std::sqrt(std::numeric_limits<EleType>::epsilon())) {
         using std::min;
-        return min(positiveTheta(mean.getDensity(), lower.getDensity()),
+        return min(positiveTheta(mean.getDensity(), lower.getDensity(), densityFraction),
             min(positiveTheta(mean.getEnergy(), lower.getEnergy()),
                 positiveTheta(mean.getTau(), lower.getTau())));
     }
