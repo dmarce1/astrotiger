@@ -1,4 +1,4 @@
-// Independent scalar reference for the periodic P2 density limiter.
+// Independent scalar reference for the periodic P2 density and common-factor limiters.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -12,17 +12,35 @@ int main() {
     constexpr int n = density_test::width;
     using V = std::experimental::native_simd<double>;
     static_assert(n % V::size() == 0);
-    std::array<std::valarray<double>, 6> rho;
-    for (int m = 0; m < 6; ++m) {
-        rho[m].resize(n * n);
-        for (int k = 0; k < n * n; ++k) {
-            rho[m][k] = (m == 0 ? 2.0 : 0.0) + std::sin((m + 1.0) * (k + 0.5)) * (m ? 0.4 : 1.0);
+    std::array<std::array<std::valarray<double>, 6>, 4> grid;
+    for (int f = 0; f < 4; ++f) {
+        for (int m = 0; m < 6; ++m) {
+            grid[f][m].resize(n * n);
+            for (int k = 0; k < n * n; ++k) {
+                grid[f][m][k] = (m == 0 ? f : 0) +
+                    std::sin((m + 1.0) * (k + 0.5) + f - 2.0) * (m ? 0.4 : 1.0);
+            }
         }
     }
-    auto const original = rho;
+    auto const before = grid;
+    auto const &original = before[2];
     for (int k = 0; k < n * n; k += V::size()) {
-        auto nodes = dgSynthesize<V, 2, 3, Quadrature::gaussLobatto>(cell_simd::load<V>(rho, k));
-        density_test::bound(rho, k, nodes);
+        auto const synthesize = [&](int f) {
+            return dgSynthesize<V, 2, 3, Quadrature::gaussLobatto>(cell_simd::load<V>(grid[f], k));
+        };
+        std::array<std::array<V, 16>, 4> nodes;
+        for (int f = 0; f < 4; ++f) {
+            nodes[f] = synthesize(f);
+        }
+        density_test::bound<V>(grid, k, nodes);
+        for (int f = 0; f < 4; ++f) {
+            auto const expected = synthesize(f);
+            for (int q = 0; q < 16; ++q) {
+                if (!std::experimental::all_of(nodes[f][q] == expected[q])) {
+                    throw std::runtime_error("Stale EOS input");
+                }
+            }
+        }
     }
     double const p = 1 / std::sqrt(5.0);
     for (int k = 0; k < n * n; ++k) {
@@ -51,12 +69,15 @@ int main() {
                 }
             }
         }
-        if (rho[0][k] != avg) {
-            throw std::runtime_error("Changed mean");
-        }
-        for (int m = 1; m < 6; ++m) {
-            if (!(std::abs(rho[m][k] - factor * original[m][k]) < 1.e-13)) {
-                throw std::runtime_error("Incorrect scale");
+        for (int f = 0; f < 4; ++f) {
+            if (grid[f][0][k] != before[f][0][k]) {
+                throw std::runtime_error("Changed mean");
+            }
+            double const scale = (f == 2 || density_test::common) ? factor : 1;
+            for (int m = 1; m < 6; ++m) {
+                if (!(std::abs(grid[f][m][k] - scale * before[f][m][k]) < 1.e-13)) {
+                    throw std::runtime_error("Incorrect scale");
+                }
             }
         }
     }

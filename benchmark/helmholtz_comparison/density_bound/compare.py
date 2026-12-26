@@ -8,7 +8,7 @@ import numpy as np
 
 OUT = Path("results")
 SOLVERS = ("hll", "hllc")
-STENCILS = {"control": 0, "bounded": 4, "eight": 8}
+STENCILS = {"control": 0, "bounded": 4, "eight": 8, "common": 8}
 
 
 def write(path, rows):
@@ -25,7 +25,9 @@ def load(path):
     return data
 
 
-def measure(folder, solver, neighbors, initial, final, counts):
+def measure(folder, solver, kind, initial, final, counts):
+    neighbors = STENCILS[kind]
+    common = kind == "common"
     bounded = neighbors > 0
     log = (folder / "run.log").read_text().splitlines()
     assert "flux=" + solver in log and log[-1].startswith("steps=")
@@ -33,6 +35,8 @@ def measure(folder, solver, neighbors, initial, final, counts):
     labels = [line for line in log if line.startswith("neighbors=")]
     if labels or neighbors == 8:
         assert labels == [f"neighbors={neighbors}"]
+    if common or any(line.startswith("common=") for line in log):
+        assert f"common={int(common)}" in log
     steps = int(log[-1].split()[0].split("=")[1])
     attempts = np.array([line.split(",")[1:] for line in log if line.startswith("attempt,")],
                         dtype=float)
@@ -62,13 +66,31 @@ def measure(folder, solver, neighbors, initial, final, counts):
         ratios = cfl[:, 4]
     assert len(ratios) == steps and np.all(ratios > 0)
     checked = limited = flattened = worst = ""
-    if bounded:
-        checks = [line.split(",")[1:] for line in log if line.startswith("checks,")]
+    checks = [line.split(",")[1:] for line in log if line.startswith("checks,")]
+    if bounded or checks:
         (count, reductions, resets, miss), = checks
         flattened = int(resets)
-        checked, limited, worst = int(count), int(reductions), float(miss)
-        assert checked >= 64**2 * (2 + 4 * steps) and 0 < limited <= checked
-        assert 0 <= worst <= 64 * np.finfo(float).eps
+        if bounded:
+            checked, limited, worst = int(count), int(reductions), float(miss)
+            assert checked >= 64**2 * (2 + 4 * steps) and 0 < limited <= checked
+            assert 0 <= worst <= 64 * np.finfo(float).eps
+
+    # The six archived replays stored these diagnostics by step and annulus.
+    zero = ring_resets = ""
+    if (folder / "annuli.csv").exists():
+        with (folder / "annuli.csv").open() as f:
+            header = next(f).strip().split(",")
+            columns = [header.index(key) for key in ("bin", "zero", "flat")]
+            markers = np.loadtxt(f, delimiter=",", usecols=columns, dtype=int)
+        zero = int(markers[:, 1].sum())
+        ring_resets = int(markers[markers[:, 0] == 9, 2].sum())
+        assert int(markers[:, 2].sum()) == flattened
+    elif common or any(line.startswith("zero_scales=") for line in log):
+        zero, = [int(line.split("=")[1]) for line in log if line.startswith("zero_scales=")]
+        ring_resets, = [int(line.split("=")[1]) for line in log if line.startswith("ring_resets=")]
+    if zero != "":
+        assert 0 <= zero <= (limited or 0)
+        assert 0 <= ring_resets <= flattened
 
     def drift(k):
         before = math.fsum(initial[:, k])
@@ -76,7 +98,7 @@ def measure(folder, solver, neighbors, initial, final, counts):
 
     assert max(abs(drift(2)), abs(drift(5))) < 1.e-10
     rho = final[:, 2].reshape(64, 64)
-    return dict(solver=solver, bound=int(bounded), neighbors=neighbors, steps=steps,
+    return dict(solver=solver, bound=int(bounded), neighbors=neighbors, common=int(common), steps=steps,
                 retries=len(ok) - steps,
                 before_002=int(np.sum(t[accepted] < 0.02)), min_dt=dt[accepted][:-1].min(),
                 min_cfl_rho_fraction=ratios.min(), below_tenth=int(np.sum(ratios < 0.1)),
@@ -84,6 +106,7 @@ def measure(folder, solver, neighbors, initial, final, counts):
                 transpose_difference=np.max(abs(rho - rho.T)),
                 fluxes=points, fallbacks=fallbacks if solver == "hllc" else "",
                 cells_checked=checked, cells_scaled=limited, cells_reset=flattened,
+                zero_scales=zero, ring_resets=ring_resets,
                 max_bound_miss_over_mean=worst)
 
 
@@ -103,16 +126,16 @@ def main():
     summary, density = [], {}
     counts = {"time": np.arange(101) / 1000}
     for solver in SOLVERS:
-        for kind, neighbors in STENCILS.items():
+        for kind in STENCILS:
             name = kind + "_" + solver
             folder = Path(name)
             assert np.array_equal(initial, load(folder / "initial.csv"))
             final = load(folder / "final.csv")
             assert np.array_equal(initial[:, :2], final[:, :2])
-            row = measure(folder, solver, neighbors, initial, final, counts)
+            row = measure(folder, solver, kind, initial, final, counts)
             density[name] = final[:, 2]
             radial = profile[name] = average(density[name])
-            row.update(core=radial[0], peak_annulus=radial.max(),
+            row.update(core=radial[0], ring_density=radial[9], peak_annulus=radial.max(),
                        peak_inner=edges[radial.argmax()], peak_outer=edges[radial.argmax()+1])
             summary.append(row)
     gaps = []
