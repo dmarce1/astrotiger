@@ -13,6 +13,7 @@ STUDIES = {
     "bounds": ("primitive", "Uniform", "By field"),
     "directional": ("bounds", "By field", "Directional viscosity"),
     "relaxation": ("directional", "Previous", "Revised"),
+    "selective": ("relaxation", "Relaxed", "Selective"),
 }
 
 
@@ -43,7 +44,7 @@ def compare(work, out, method="primitive"):
         h = mesh.history(base.with_suffix(".csv"), n, times[-1])
         old = mesh.history(control.with_suffix(".csv"), n, times[-1])
         assert h["mirror_rms"][0] == old["mirror_rms"][0]
-        if method == "relaxation":
+        if method in ("relaxation", "selective"):
             for end in range(4, times[-1] + 1, 4):
                 row = dict(n=n, end=end)
                 for label, history in ((reference, old), (method, h)):
@@ -67,7 +68,7 @@ def compare(work, out, method="primitive"):
                                   **mesh.distances(fields, m, state, n)))
             previous[end] = n, state
             ref = mesh.field(control.with_name(control.name + suffix), n)
-            if method in ("directional", "relaxation"):
+            if method in ("directional", "relaxation", "selective"):
                 primary[-1]["sector_rms"] = sector_rms(state[0], n)
                 primary[-1][reference + "_sector_rms"] = sector_rms(ref[0], n)
             norms.append(dict(end=end, first=reference, n=n, second=method, m=n,
@@ -75,17 +76,86 @@ def compare(work, out, method="primitive"):
         for i in sorted(keep):
             samples.append(dict(n=n, step=i, time=i/(4*n), **{
                 reference: old["mirror_rms"][i], method: h["mirror_rms"][i]}))
+        if method == "selective" and n != 49:
+            continue
         for seed in ((12346, 12347, 12348) if n == 49 else (12346,)):
             rep = mesh.history(work / "data" / f"{method}_{n}_{seed}.csv", n, 16)
             initial = rep["mirror_rms"][0]
             assert initial != h["mirror_rms"][0]
             repeats.append(dict(n=n, seed=seed, initial=initial, **mesh.windows(n, 16, rep)))
     out.mkdir(parents=True, exist_ok=True)
-    if method == "relaxation":
+    if method in ("relaxation", "selective"):
         mesh.write(out / f"bow_shock_{method}_standoff.csv", drift)
     for suffix, rows in [("", primary), ("_seeds", repeats), ("_history", samples),
                          ("_l1", norms), ("_waves", mesh.waves(work, (method,)))]:
         mesh.write(out / f"bow_shock_{method}{suffix}.csv", rows)
+
+
+def plot_selective(out, plt):
+    """Compare each diagnostic to its target at the matching time and seed."""
+    def table(method, suffix=""):
+        path = out / f"bow_shock_{method}{suffix}.csv"
+        if method != "selective" and not path.exists():
+            path = Path(__file__).parent / "results" / path.name
+        with path.open() as f:
+            return list(csv.DictReader(f))
+
+    def measurements(method):
+        primary = {(int(r["n"]), int(r["end"])): r for r in table(method)}
+        peaks = {int(r["seed"]): float(r["peak"]) for r in table(method, "_seeds")
+                 if r["n"] == "49"}
+        peaks[12345] = float(primary[49, 16]["peak"])
+        pressure = {(int(r["n"]), int(r["m"])): float(r["p_rel_L1"])
+                    for r in table(method, "_l1") if r["end"] == "32"}
+        return [
+            [peaks[seed] for seed in range(12345, 12349)],
+            [pressure[pair] for pair in zip(mesh.SIZES, mesh.SIZES[1:])],
+            [float(primary[61, 32]["axis_excess_pct"])],
+            [float(primary[37, 32]["standoff_range_last4"])],
+        ]
+
+    navy, gray = "#162f46", "#486176"
+    styles = [("directional", "Directional", "#365eae", "o"),
+              ("relaxation", "Relaxed", "#b95026", "s"),
+              ("selective", "Selective", "#007360", "D")]
+    data = [measurements(style[0]) for style in styles]
+    fig, axes = plt.subplots(2, 2, figsize=(11.3, 6.5))
+    fig.subplots_adjust(left=.105, right=.97, top=.755, bottom=.135, hspace=.63, wspace=.32)
+    fig.text(.04, .92, "Mach 20 sphere    /    Four grids",
+             weight="bold", fontsize=16, color=navy)
+    fig.text(.04, .867, "Each point is a measurement divided by its target. Smaller is better.",
+             fontsize=11, color=gray)
+    labels = [("49³    Early mirror RMS by seed", ["12345", "12346", "12347", "12348"]),
+              ("Pressure L¹ at t = 32", ["25³–37³", "37³–49³", "49³–61³"]),
+              ("61³    Axial density excess at t = 32", ["61³"]),
+              ("37³    Standoff range over t = 28–32", ["37³"])]
+    for i, ax in enumerate(axes.flat):
+        title, rows = labels[i]
+        target = data[int(i >= 2)][i]
+        ax.set_title(title, loc="left", fontsize=12, color=navy, weight="bold", pad=10)
+        ax.axvline(1., color="#8699ae", lw=1.2, ls="--", zorder=0)
+        ax.set_yticks(range(len(rows)), rows)
+        ax.set_ylim(len(rows)-.5, -.5)
+        ax.grid(axis="x", color="#dfe6ed")
+        for j, (_, legend, color, marker) in enumerate(styles):
+            values = [x/y for x, y in zip(data[j][i], target, strict=True)]
+            yy = [k + (j-1)*(.19 if i < 2 else .25) for k in range(len(rows))]
+            ax.scatter(values, yy, label=legend, s=43, color=color, marker=marker, zorder=3)
+        if i in (0, 3):
+            ax.set_xscale("log")
+            ax.minorticks_off()
+            x0, x1 = ax.get_xlim()
+            ticks = [x for x in (.05, .1, .2, .5, 1., 2., 5., 10., 20., 50., 100., 200., 500.)
+                     if x0 <= x <= x1]
+            ax.set_xticks(ticks, [f"{x:g}" for x in ticks])
+        ax.tick_params(colors=gray, axis="both", labelsize=10, length=0, pad=6)
+        ax.spines[:].set_visible(False)
+    fig.legend(*axes[0, 0].get_legend_handles_labels(), frameon=False, loc="upper right",
+               bbox_to_anchor=(.98, .977), ncol=3, columnspacing=1.05, handletextpad=.35)
+    fig.text(.04, .038, "Top row targets use the directional run. Bottom row targets use the relaxed run. "
+             "Mirror RMS covers 7 < t ≤ 16.", fontsize=10, color=gray)
+    fig.savefig(out / "bow_shock_selective.png", dpi=160)
+    plt.close(fig)
 
 
 def plot(out, method="primitive"):
@@ -93,6 +163,9 @@ def plot(out, method="primitive"):
     mpl.use("Agg")
     import matplotlib.pyplot as plt
 
+    if method == "selective":
+        plot_selective(out, plt)
+        return
     reference, old, new = STUDIES[method]
     flux = method in ("directional", "relaxation")
     bounds = method == "bounds"
@@ -142,6 +215,8 @@ if __name__ == "__main__":
     parser.add_argument("--no-plot", action="store_true")
     parser.set_defaults(method="primitive")
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--selective", dest="method", action="store_const", const="selective",
+                       help="Compare the relaxed and selective corrections")
     group.add_argument("--relaxation", dest="method", action="store_const", const="relaxation",
                        help="Compare the previous and revised directional treatments")
     group.add_argument("--directional", dest="method", action="store_const", const="directional",
