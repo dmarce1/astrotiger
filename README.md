@@ -371,6 +371,13 @@ includes particles and gas on all active levels, even with hydro subcycling.
 The center of mass follows the total momentum, with the appropriate drift
 time and changes from material crossing the periodic seams.
 
+In stationary periodic Euler–Poisson runs, the
+[gravitational work](benchmark/amr_gravity.md#conservative-gravitational-work)
+balances gas energy, particle kinetic energy and gravitational binding
+energy at every synchronization and regrid. This applies to RK and ADER
+on uniform and mixed-level grids. The correction changes the gas energy
+mean in proportion to the thermal energy available in each cell.
+
 The [background expansion](#uniform-time-dependent-scale-of-the-3d-mesh) is
 prescribed separately from the deposited density. For particles representing
 all matter in a Friedmann model, choose $M/L^3=3H_0^2\Omega_m/(8\pi G)$

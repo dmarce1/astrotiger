@@ -169,11 +169,13 @@ namespace {
                     changes += gravity->adapt(options.threshold);
                 } else if (mesh.adapt(options.threshold)) {
                     ++changes;
-                    // Normally the next interval solves on the new layout.
-                    // A final remap also needs fresh energy diagnostics.
-                    if (time >= run.finalTime) {
-                        gravity.emplace(mesh, problem.length, problem.constant, particles);
-                    }
+                    // Settle the changed binding before any snapshot, restart
+                    // or next batch. Only the console owns the remapped state.
+                    amr::PeriodicGravity remapped(mesh, problem.length, problem.constant, particles);
+                    remapped.correctRemap(report.finalPotential);
+                    report.finalPotential = remapped.potentialEnergy();
+                    report.poissonWidth = remapped.width();
+                    report.residual = remapped.residual();
                 }
             }
             if (run.output) {

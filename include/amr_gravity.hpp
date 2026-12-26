@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "amr_collectives.hpp"
+#include "amr_gravity_work.hpp"
 #include "amr_hydro.hpp"
 #include "amr_launch.hpp"
 #include "amr_moment_sum.hpp"
@@ -55,8 +56,11 @@ class PeriodicGravity {
     bool mixed_;
     double maximum_ = 0;
     double residual_ = 0;
+    double binding_ = 0;
+    double gasMass_ = 0;
     double particleLimit_ = std::numeric_limits<double>::infinity();
     std::optional<dark_matter::Particles> particles_;
+    std::span<dark_matter::Particle const> bodies_;
     std::optional<distributed::ParticleBatch> batch_;
     double peak_ = 0;
     std::exception_ptr particleFailure_;
@@ -181,7 +185,7 @@ class PeriodicGravity {
             size_t const owner = mesh_.owner(p);
             auto &buffer = owner ? forces[owner] : acceleration_;
             patch.maximum = {};
-            double energy = 0;
+            long double energy = 0;
             forEach(box, [&](auto x) {
                 size_t const cell = box.flatten(x);
                 Vector g{};
@@ -200,15 +204,26 @@ class PeriodicGravity {
                     patch.maximum[d] = std::max(patch.maximum[d], std::abs(g[d]));
                 }
             });
-            patch.potentialEnergy = 0.5 * energy / (double(n) * n * n);
+            patch.potentialEnergy = double(0.5L * energy / (double(n) * n * n));
         });
         Vector maximum{};
+        long double binding = 0;
         for (auto const &patch : diagnostics_) {
+            binding += patch.potentialEnergy;
             for (int d = 0; d < 3; ++d) {
                 maximum[d] = std::max(maximum[d], patch.maximum[d]);
             }
         }
         maximum_ = std::accumulate(maximum.begin(), maximum.end(), 0.);
+        // Both species see the combined potential. Cache this endpoint
+        // before any drift mutates the particle coordinates.
+        double const volume = length_ * length_ * length_;
+        if (particles_) {
+            binding += particles_->potentialEnergy(*solver_) / volume;
+        } else if (batch_) {
+            binding += batch_->potentialEnergy(*solver_, width_) / volume;
+        }
+        binding_ = double(binding);
     }
 
     void gather(double dt, std::span<dark_matter::Particle> initial) {
@@ -355,6 +370,7 @@ class PeriodicGravity {
             // the completed step limit for a single-site calculation.
             auto const finish = [&](Sums const &sums) {
                 auto const gas = Moments::unpack(sums);
+                gasMass_ = double(gas.mass);
                 auto const c = batch_ ? batch_->balance(*solver_, width_, gas) :
                                         particles_->balance(*solver_, gas);
                 if (!batch_) {
@@ -397,7 +413,9 @@ class PeriodicGravity {
         } else {
             auto const sums = distributed::sumPatches<long double, Sums{}.size()>(
                 mesh_, counts_.size(), row, account);
-            correction = Moments::unpack(sums).correction();
+            auto const gas = Moments::unpack(sums);
+            gasMass_ = double(gas.mass);
+            correction = gas.correction();
         }
         forPatches(mesh_.size(), [&](size_t p) {
             if (mesh_.owns(p)) {
@@ -424,7 +442,8 @@ class PeriodicGravity {
     // A constant velocity shift in each leaf is exact in the modal space.
     // Use mean-in-time momentum for the work, preserving internal energy
     // pointwise as well as leaving density and entropy tracer unchanged.
-    void kick(size_t p, Fields &u, double dt) const {
+    long double kick(size_t p, Fields &u, double dt) const {
+        long double impulseWork = 0;
         for (size_t i = 0; i < u[3][0].size(); ++i) {
             Vector delta = localAcceleration(p, i);
             for (double &v : delta) {
@@ -440,13 +459,104 @@ class PeriodicGravity {
                     momentum += change;
                 }
                 u[4][m][i] += work;
+                if (m == 0) {
+                    impulseWork += work;
+                }
+            }
+        }
+        return impulseWork * cellVolume(p);
+    }
+
+    double cellVolume(size_t p) const {
+        double const h = 1. / (mesh_.baseWidth() << mesh_.region(p).level);
+        return h * h * h;
+    }
+
+    // Particle kinetic energy is extensive. Include it exactly once at
+    // each endpoint, even if a drift wraps across the periodic seam.
+    void particleEnergy(std::span<gravity_work::Budget> rows, int sign) const {
+        double const scale = 0.5 * sign / (length_ * length_ * length_);
+        // Bin by leaf in stable particle ID order on either path. Old and
+        // new owners can differ, but each contributes only its own endpoint.
+        auto const add = [&](dark_matter::Particle const &body) {
+            double speed2 = 0;
+            for (double v : body.momentum) {
+                speed2 += v * v;
+            }
+            auto const p = distributed::particlePatch(mesh_, length_, body.position);
+            rows[p].supplied += scale * body.mass * speed2;
+        };
+        if (batch_) {
+            for (auto const &body : batch_->bodies()) {
+                add(body.particle);
+            }
+        } else {
+            for (auto const &body : bodies_) {
+                add(body);
             }
         }
     }
 
+    // Keep the local kick estimate and constrain its integral to the
+    // gravitational work. No gas-energy totals or unrelated hydro errors
+    // enter this constraint. Only the energy mean may change.
+    void finishWork(double previous, std::span<gravity_work::Budget> rows, double half) {
+        size_t const site = traffic_ ? distributed::rank() : 0;
+        auto weights = std::make_unique_for_overwrite<double[]>(counts_[site]);
+        forPatches(mesh_.size(), [&](size_t p) {
+            if (!mesh_.owns(p)) {
+                return;
+            }
+            auto &u = mesh_.state(p);
+            if (half > 0) {
+                rows[p].supplied += kick(p, u, half);
+            }
+            long double available = 0;
+            for (size_t i = 0; i < u[3][0].size(); ++i) {
+                double const heat = gravity_work::reserve(u, i);
+                weights[offsets_[p] + i] = heat;
+                available += heat;
+            }
+            rows[p].available = cellVolume(p) * available;
+        });
+        auto const result = distributed::sumPatches<long double, 2>(
+            mesh_, counts_.size(), [&](size_t p) { return rows[p].pack(); },
+            [&](size_t bytes) {
+                traffic_->gravityBytes += bytes;
+                ++traffic_->gravityPackets;
+            },
+            [&](auto const &sums) {
+                double const volume = length_ * length_ * length_;
+                return gravity_work::Budget::correction(
+                    previous, potentialEnergy(), sums, gasMass_ / volume);
+            });
+        if (result[0] == 0 && result[1] == 0) {
+            return;
+        }
+        forPatches(mesh_.size(), [&](size_t p) {
+            if (mesh_.owns(p)) {
+                auto &u = mesh_.state(p);
+                auto &energy = u[4][0];
+                auto const *weight = result[1] == 0 ? weights.get() + offsets_[p] :
+                                                       std::begin(u[3][0]);
+                double const scale = result[1] == 0 ? result[0] : result[1];
+                for (size_t i = 0; i < energy.size(); ++i) {
+                    energy[i] += scale * weight[i];
+                }
+            }
+        });
+    }
+
+    void remapped() {
+        double const previous = potentialEnergy();
+        index();
+        solve();
+        correctRemap(previous);
+    }
+
 public:
     // Construct after initialization or restart. All further mesh changes
-    // go through adapt() so a remap also updates the gravitational field.
+    // go through adapt() or regrid() so the gravitational field follows.
     // Keep any supplied particle storage alive and unchanged between calls.
     PeriodicGravity(Mesh &mesh, double length, double constant,
         std::span<dark_matter::Particle> particles)
@@ -464,7 +574,8 @@ public:
       , length_(length)
       , constant_(constant)
       , traffic_(traffic)
-      , mixed_(mixed) {
+      , mixed_(mixed)
+      , bodies_(particles) {
         if (mesh.omega().rotating() || mesh.scale().enabled()) {
             throw std::invalid_argument("Periodic self-gravity requires a stationary mesh");
         }
@@ -475,13 +586,24 @@ public:
         solve(0, particles);
     }
 
+    // Distributed batches return to the console before a layout change.
+    // Its newly constructed solver needs the binding energy of the old mesh.
+    void correctRemap(double previous) {
+        std::vector<gravity_work::Budget> rows(mesh_.size());
+        finishWork(previous, rows, 0.);
+    }
+
     bool adapt(double threshold) {
         if (!mesh_.adapt(threshold)) {
             return false;
         }
-        index();
-        solve();
+        remapped();
         return true;
+    }
+
+    void regrid(typename Mesh::Layout const &layout) {
+        mesh_.regrid(layout);
+        remapped();
     }
 
     int width() const {
@@ -491,18 +613,7 @@ public:
         return residual_;
     }
     double potentialEnergy() const {
-        double energy = 0;
-        for (auto const &patch : diagnostics_) {
-            energy += patch.potentialEnergy;
-        }
-        // Mesh totals are per unit physical volume, while particle masses
-        // are extensive. Both contributions use the combined potential.
-        if (particles_) {
-            energy += particles_->potentialEnergy(*solver_) / (length_ * length_ * length_);
-        } else if (batch_ && solver_) {
-            energy += batch_->potentialEnergy(*solver_, width_) / (length_ * length_ * length_);
-        }
-        return energy;
+        return binding_;
     }
     Vector acceleration(size_t p, size_t i) const {
         // Offsets start at zero on each owner. A remote offset can alias
@@ -520,8 +631,13 @@ public:
         double const remaining = finalTime - time;
         double const allowed = std::min(remaining, particleLimit_);
         double const limit = allowed / length_;
+        double const previous = potentialEnergy();
+        std::vector<gravity_work::Budget> rows(mesh_.size());
         typename Mesh::Kick const source{
-            [&](size_t p, Fields &u, double half) { kick(p, u, length_ * half); },
+            [&](size_t p, Fields &u, double half) {
+                // Replace a rejected trial's work when hydro retries.
+                rows[p].supplied = kick(p, u, length_ * half);
+            },
             length_ * maximum_};
         double const dt = mesh_.advance(0., limit, stepping, source);
         double const physical = dt == limit ? allowed : length_ * dt;
@@ -530,12 +646,10 @@ public:
         }
         // Only move particles once hydro has accepted the step, keeping
         // retries and all fine substeps on the old gravitational field.
+        particleEnergy(rows, -1);
         solve(physical);
-        forPatches(mesh_.size(), [&](size_t p) {
-            if (mesh_.owns(p)) {
-                kick(p, mesh_.state(p), 0.5 * physical);
-            }
-        });
+        particleEnergy(rows, 1);
+        finishWork(previous, rows, 0.5 * physical);
         return physical;
     }
 };

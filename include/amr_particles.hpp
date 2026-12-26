@@ -109,6 +109,10 @@ public:
         return local_.size();
     }
 
+    std::span<Body const> bodies() const {
+        return local_;
+    }
+
     // Stable ID order makes ordinary source requests just xyz. A negative
     // tag before xyz names a new destination. Only root-bound arrivals
     // append momentum. Other migrants travel directly to their new owner
