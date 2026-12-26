@@ -61,7 +61,8 @@ def check(driver, directory, rank):
         raise ValueError(f"M{rank} one-band discrepancy {difference}")
 
     config = directory / "groups.ini"
-    config.write_text("[radiation]\ngroupEdges=2,5\nabsorption=0,10,40\nscattering=0,3,0\n")
+    config.write_text("[radiation]\ngroupEdges=2,5\nabsorption=0,10,40\nscattering=0,3,0\n"
+                      "redistribution=none\n")
     multi = profile(driver, directory, rank, "--grid.order=3", "--run.configFile=" + str(config))
     free = profile(driver, directory, rank, "--grid.order=3", "--run.configFile=" + str(config),
                    "--radiation.absorption=0", "--radiation.scattering=0")
@@ -87,7 +88,37 @@ def check(driver, directory, rank):
           f"energy {energy:.16g}, momentum {momentum:.16g}")
 
 
+def check_redistribution(driver, directory, rank):
+    # With a uniform scattering coefficient and a smooth Planck spectrum
+    # the first band loses longitudinal flux for a positive gas velocity.
+    # Independent-band scattering preserves the initial spectral fractions.
+    config = directory / "scattering.ini"
+    config.write_text("[radiation]\ngroupEdges=3\nabsorption=0\nscattering=30\n"
+                      "redistribution=none\n")
+    args = ("--grid.order=3", "--run.configFile=" + str(config))
+    legacy = profile(driver, directory, rank, *args)
+    shifted = profile(driver, directory, rank, *args, "--radiation.redistribution=doppler")
+    fraction = 0.39301544027341906
+    def mean(rows, fn):
+        return math.fsum(map(fn, rows)) / len(rows)
+
+    def shift(row):
+        return row["F_g0"] - fraction * row["F"]
+
+    delta = mean(shifted, shift)
+    if abs(mean(legacy, shift)) > 1e-16 or delta >= -1e-9:
+        raise ValueError(f"M{rank} Doppler shift {delta}")
+    for rows in (legacy, shifted):
+        energy = mean(rows, lambda r: r["gas_energy"] + 2 * (r["E_g0"] + r["E_g1"]))
+        momentum = mean(rows, lambda r: r["gas_momentum"] + 2 * (r["F_g0"] + r["F_g1"]))
+        if abs(energy - 0.01025) > 1e-15 or abs(momentum - 0.01) > 1e-15:
+            raise ValueError(f"M{rank} scattering energy or momentum drift")
+    print(f"M{rank} lower-band flux shift {delta:.6g}")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         for order in range(1, 4):
-            check(Path(sys.argv[1]).resolve(), Path(tmp), order)
+            driver = Path(sys.argv[1]).resolve()
+            check(driver, Path(tmp), order)
+            check_redistribution(driver, Path(tmp), order)

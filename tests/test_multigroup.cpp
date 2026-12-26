@@ -121,28 +121,151 @@ TYPED_TEST(Multigroup, MovingThermalEmissionIncludesFiniteBandEdges) {
     }
 }
 
-TYPED_TEST(Multigroup, MovingStageSatisfiesAllMomentsAndConservesWeightedTotals) {
-    std::array<FrequencyGroup, 2> const bands{{{3 * this->temperature, 2, 3}, {infinity, 7, 0}}};
+TYPED_TEST(Multigroup, SmoothScatteringSpectrumHasSignedDopplerEdgeMoments) {
+    std::array<FrequencyGroup, 2> const bands{{{3 * this->temperature, 0, 1}, {infinity, 0, 1}}};
+    TypeParam solver(bands), independent(bands, radiation::Redistribution::none);
+    constexpr std::array n{2. / 7, -3. / 7, 6. / 7};
+    auto const dipole = [&](auto& u, double h) {
+        for (int d = 0; d < 3; ++d) {
+            u[d + 1] = h * n[d];
+        }
+        if constexpr (std::tuple_size_v<typename TypeParam::Moments> == 16) {
+            u[9] = 3 * u[1] / 5;
+            u[10] = u[2] / 5;
+            u[11] = u[15] = u[3] / 5;
+            u[12] = u[1] / 5;
+            u[14] = 3 * u[2] / 5;
+        }
+    };
+    // For H = f E n and beta = v n, the net gain of the lower band
+    // has angular density v (f - n.omega) times the edge energy.
+    constexpr double f = .1;
+    auto expected = this->isotropic(f);
+    dipole(expected, -1. / 3);
+    for (double v : {-1e-5, 1e-5}) {
+        Gas const gas{rho * v * n[0], rho * v * n[1], rho * v * n[2], heat + rho * v * v / 2};
+        std::array rate{
+            this->isotropic(blackbody * fraction), this->isotropic(blackbody * (1 - fraction))};
+        for (auto& u : rate) {
+            dipole(u, f * u[0]);
+        }
+        auto base = rate;
+        solver.stageRate(rate, gas, rho, this->mu, gammaGas, 0, 1);
+        independent.stageRate(base, gas, rho, this->mu, gammaGas, 0, 1);
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            double const low = rate[0][i] - base[0][i];
+            double const high = rate[1][i] - base[1][i];
+            EXPECT_NEAR(low, v * blackbody * edge * expected[i], 2e-18) << i;
+            EXPECT_NEAR(low + high, 0, 2e-19) << i;
+        }
+    }
+}
+
+TYPED_TEST(Multigroup, ScatteringPopulatesAnEmptyTransparentBandOnlyInMotion) {
+    std::array<FrequencyGroup, 2> const bands{{{3 * this->temperature, 0, 6}, {infinity, 0, 0}}};
     TypeParam solver(bands);
+    constexpr double ratio = 2;
+    for (double v : {0., 1e-5}) {
+        Gas const gas{rho * v, 0, 0, heat + rho * v * v / 2};
+        std::array rate{this->isotropic(blackbody * fraction), this->isotropic(0)};
+        solver.stageRate(rate, gas, rho, this->mu, gammaGas, 0, ratio, true);
+        // Averaging max(mu_out - mu_in, 0) over isotropic incidence
+        // gives (1 + mu_out)^2 / 4. Integrate its outgoing moments.
+        double const s = v * 6 * blackbody * edge / ratio;
+        EXPECT_NEAR(rate[1][0], s / 3, 2e-18);
+        EXPECT_NEAR(rate[1][1], s / 6, 2e-18);
+        if constexpr (std::tuple_size_v<typename TypeParam::Moments> >= 9) {
+            EXPECT_NEAR(rate[1][4], 2 * s / 15, 2e-18);
+            EXPECT_NEAR(rate[1][7], s / 10, 2e-18);
+        }
+        if constexpr (std::tuple_size_v<typename TypeParam::Moments> == 16) {
+            EXPECT_NEAR(rate[1][9], s / 10, 2e-18);
+            EXPECT_NEAR(rate[1][12], s / 30, 2e-18);
+        }
+    }
+}
+
+TYPED_TEST(Multigroup, ScatteredBeamShiftsAgainstItsIncidentDirection) {
+    // A co-flowing beam can only redshift. A counterflowing beam can only
+    // blueshift. The receiving bands are transparent and initially empty.
+    std::array<FrequencyGroup, 3> const bands{
+        {{this->temperature, 0, 0}, {3 * this->temperature, 0, 1}, {infinity, 0, 0}}};
+    TypeParam solver(bands);
+    constexpr double v = 0.01;
+    Gas const gas{rho * v, 0, 0, heat + rho * v * v / 2};
+    for (double sign : {-1., 1.}) {
+        typename TypeParam::Moments beam{blackbody, sign * blackbody};
+        if constexpr (beam.size() >= 9) {
+            beam[4] = blackbody;
+        }
+        if constexpr (beam.size() == 16) {
+            beam[9] = beam[1];
+        }
+        std::array rate{this->isotropic(0), beam, this->isotropic(0)};
+        solver.stageRate(rate, gas, rho, this->mu, gammaGas, 0, 1, true);
+        auto const& received = rate[sign > 0 ? 0 : 2];
+        EXPECT_GT(received[0], 0);
+        EXPECT_NEAR(received[1], -sign * received[0] / 3, 1e-19);
+        EXPECT_EQ(rate[sign > 0 ? 2 : 0], this->isotropic(0));
+    }
+}
+
+TYPED_TEST(Multigroup, StiffTransferThroughNarrowBand) {
+    // The Doppler shift exceeds the width of the middle band. It both
+    // receives and scatters in this single backward Euler step.
+    for (double sigma : {10., 1e7}) {
+        SCOPED_TRACE(sigma);
+        double const k = sigma == 10 ? 2 : 0;
+        std::array<FrequencyGroup, 3> const bands{{{2 * this->temperature, k, sigma},
+            {2.000001 * this->temperature, k, sigma}, {infinity, k, sigma}}};
+        TypeParam solver(bands);
+        std::array u{this->isotropic(1e-4), this->isotropic(1e-9), this->isotropic(1e-9)};
+        Gas gas{.01, 0, 0, heat + .00005};
+        auto const initial = u;
+        auto const before = gas;
+        solver.solve(u, gas, 1, this->mu, gammaGas, 1, 1, true);
+        auto rate = u;
+        solver.stageRate(rate, gas, 1, this->mu, gammaGas, 0, 1, true);
+        double energy = gas[3] - before[3], momentum = gas[0] - before[0];
+        for (int i = 0; i < 3; ++i) {
+            EXPECT_GT(u[i][0], std::abs(u[i][1]));
+            for (std::size_t f = 0; f < u[i].size(); ++f) {
+                EXPECT_NEAR(u[i][f] - initial[i][f], rate[i][f], 1e-16 * sigma);
+            }
+            energy += u[i][0] - initial[i][0];
+            momentum += u[i][1] - initial[i][1];
+        }
+        EXPECT_NEAR(energy, 0, 2e-17);
+        EXPECT_NEAR(momentum, 0, 2e-17);
+    }
+}
+
+TYPED_TEST(Multigroup, MovingStageSatisfiesAllMomentsAndConservesWeightedTotals) {
     constexpr double dt = .25, ratio = 3;
     Gas const gas0{.025, -.014, .01, .012};
     std::array const initial{this->isotropic(.0012), this->isotropic(.0004)};
-    auto gas = gas0;
-    auto u = initial, rate = initial;
-    solver.solve(u, gas, rho, this->mu, gammaGas, dt, ratio);
-    solver.stageRate(rate, gas0, rho, this->mu, gammaGas, dt, ratio);
-    auto direct = u;
-    solver.stageRate(direct, gas, rho, this->mu, gammaGas, 0, ratio);
-    for (int g = 0; g < 2; ++g) {
-        for (std::size_t f = 0; f < u[g].size(); ++f) {
-            EXPECT_NEAR(u[g][f], initial[g][f] + dt * direct[g][f], 2e-14) << g << ' ' << f;
-            EXPECT_NEAR(rate[g][f], direct[g][f], 5e-14) << g << ' ' << f;
+    for (double scattering : {0., 180.}) {
+        SCOPED_TRACE(scattering);
+        std::array<FrequencyGroup, 2> const bands{
+            {{3 * this->temperature, 2, 3}, {infinity, 7, scattering}}};
+        TypeParam solver(bands);
+        auto gas = gas0;
+        auto u = initial, rate = initial;
+        solver.solve(u, gas, rho, this->mu, gammaGas, dt, ratio);
+        solver.stageRate(rate, gas0, rho, this->mu, gammaGas, dt, ratio);
+        auto direct = u;
+        solver.stageRate(direct, gas, rho, this->mu, gammaGas, 0, ratio);
+        for (int g = 0; g < 2; ++g) {
+            for (std::size_t f = 0; f < u[g].size(); ++f) {
+                EXPECT_NEAR(u[g][f], initial[g][f] + dt * direct[g][f], 2e-14) << g << ' ' << f;
+                EXPECT_NEAR(rate[g][f], direct[g][f], 5e-14) << g << ' ' << f;
+            }
         }
-    }
-    for (int d = 0; d < 4; ++d) {
-        int const f = (d + 1) % 4;
-        double const delta = (u[0][f] - initial[0][f]) + (u[1][f] - initial[1][f]);
-        EXPECT_NEAR(gas[d] - gas0[d], -ratio * delta / (d == 3 ? 1 : this->c.c), 1e-16);
+        for (int d = 0; d < 4; ++d) {
+            int const f = (d + 1) % 4;
+            double const delta = (u[0][f] - initial[0][f]) + (u[1][f] - initial[1][f]);
+            EXPECT_NEAR(gas[d] - gas0[d], -ratio * delta / (d == 3 ? 1 : this->c.c), 1e-16);
+        }
     }
 }
 
@@ -180,7 +303,7 @@ TYPED_TEST(Multigroup, StiffAbsorptionAgainstMaterialMotion) {
         double const beta = -0.05;
         Gas gas{beta, 0, 0, heat + 0.5 * beta * beta};
         std::array<FrequencyGroup, 2> const bands{{{1, 0, 0}, {infinity, 100, scattering}}};
-        TypeParam exchange(bands);
+        TypeParam exchange(bands, radiation::Redistribution::none);
         std::array u{this->isotropic(1e-6), this->isotropic(1e-5)};
         // A mixture of an isotropic field (20%) and a forward beam (80%).
         u[1][1] = 8e-6;

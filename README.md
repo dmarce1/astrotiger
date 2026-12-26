@@ -599,6 +599,10 @@ and 5 to infinity in units of `hν/(k_B T_ref)`.
   code lengths. Supply a single value for all groups or one value per group
   in order of increasing frequency. Defaults are 10 and 30, respectively.
   The extinction of group g is `χ_g = κ_g + σ_g`.
+- With group edges, `radiation.redistribution=doppler` (default) transfers
+  scattered radiation between bands. Use `radiation.redistribution=none`
+  to recover independent scattering within each band. Explicitly setting
+  this option requires `radiation.groupEdges`.
 - Any group option selects the grouped solver. To run its one-band limit,
   supply just `--radiation.absorption=10`. Omitting all three options keeps
   the original gray solver and CSV format. Other problem drivers reject
@@ -621,10 +625,12 @@ material velocity and temperature. Its API takes upper edges in `hν/k_B`
 with the last equal to positive infinity. All ranks have the same first
 four entries `(E, Hx, Hy, Hz)`. In a closed system the conserved totals are
 `Eg + R Σ E_g` and `ρv + (R/c) Σ H_g`. The implicit solve eliminates gas
-momentum by conservation. At each angular iteration the group energy is
-affine in the blackbody energy of that band. The remaining scalar heat
-equation uses a bracketed Newton iteration and costs O(G) per evaluation
-for G groups. In the special case of isotropic radiation and gas at rest,
+momentum by conservation. Each angular iteration fixes the directional
+and spectral shapes and solves a tridiagonal system for all group energies.
+A transposed solve against the vector of ones gives the total energy
+response to the thermal sources. This keeps the bracketed Newton iteration
+for the shared temperature and the final solve linear in the number of
+groups. In the special case of isotropic radiation and gas at rest,
 
 ```text
 x = hν/(k_B T)
@@ -645,14 +651,47 @@ is `−κ_g D_g β/3`. The corresponding Q correction is
 `−κ_g D_g (δij βk + δik βj + δjk βi)/15`. These terms sum to zero for
 uniform absorption. The expansion assumes low velocities
 and `|β| hν/(k_B T) ≪ 1` at significant edges. Very distant Wien-tail
-bands can violate realizability outside that regime. Scattering uses
-the gray operator within each band and omits Doppler redistribution
-between bands and Compton frequency shifts.
+bands can violate realizability outside that regime.
+
+##### Doppler redistribution in scattering
+
+Scattering is coherent and isotropic in the material frame. For an incoming
+direction cosine `x` and outgoing cosine `t` along the velocity, the lab-frame
+shift is `Δ ln ν = |β| (t − x)` to first order in speed. This follows from
+[Hubeny & Burrows, equations 19 and 25](https://arxiv.org/pdf/astro-ph/0609049#page=5).
+The [frequency flux](src/doppler.hpp) integrates the positive and negative
+parts separately against the incident angular distribution and isotropic
+outgoing directions. Each interior face subtracts and adds the **same**
+signed transfer in all represented moments. The two outer fluxes vanish.
+For matching spectral traces and constant scattering coefficient the
+additional source per unit path length in each band is
+
+```text
+D_X = [ν σ X_ν]upper − [ν σ X_ν]lower
+ΔS_E = β · D_H                     ΔS_H = −β D_E / 3
+ΔS_P = I (β · D_H) / 3             ΔS_Q,ijk = −(δij βk + δik βj + δjk βi) D_E / 15
+```
+
+Each side uses its donor's scattering coefficient and a Planck spectrum
+at the local temperature normalized to that band's actual energy. The
+angular shape is constant within a band. Missing projected angular moments
+use realizability bounds following [Schneider, section 4](https://arxiv.org/abs/1511.02714).
+The flux vanishes for stationary material. A transparent band can receive
+radiation scattered across an edge by its neighbor.
+
+This approximation resolves one neighboring band per scattering. Use
+`2 |β| ≪ Δ ln ν` for resolved finite bands. When a shift spans a narrow
+band, the solver caps outgoing transfers by the available angular scattering
+gain. This preserves stability but cannot resolve a jump across several
+edges in a single interaction. This model excludes thermal Comptonization,
+recoil and stimulated scattering. See [Jiang, section 3.3](https://arxiv.org/abs/2209.06240)
+for the separate Kompaneets treatment.
 
 Run `python3 benchmark/multigroup.py ./build/astrotiger` for the
 [profile checks](benchmark/multigroup.py). These compare single-band and
 gray solutions, evaluate the M1 backward Euler residual, and check CSV
-sums, conservation, transparent transport and the absorbing band response.
+sums, conservation, independent-band transport and the sign of the
+Doppler shift against a scattering-only control.
 
 #### Streaming and Marshak waves
 
