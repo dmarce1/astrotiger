@@ -104,9 +104,8 @@ step, a rejected update or a source kick.
   ordinary host limiter and retry path. The octant pulse can already
   advance multiple steps without transferring the halos.
 
-The backend uses one visible device per process. Distributed patch
-operations that need remote state stay on the host. Output, regridding
-and HPX orchestration also stay on the host. To measure traffic, subtract
+The backend uses one visible device per process. Output, regridding,
+peer communication and HPX orchestration stay on the host. To measure traffic, subtract
 two snapshots of `astro_cuda::transfers()` on the calling thread. This
 counts explicit host copies and payload bytes in each direction and
 excludes device-to-device copies and kernel arguments.
@@ -174,8 +173,57 @@ for the provisional coarse solve.
 
 `ASTROTIGER_CUDA=auto` selects the backend once for the entire local
 hierarchy, including fine-only ticks. The host still schedules levels,
-uses donor data for entropy synchronization, and handles retries. Distributed patch
-solves continue to use the CPU. The flux-register convention follows
+uses donor data for entropy synchronization, and handles retries.
+The flux-register convention follows
 [AMReX's description of reflux](https://amrex-codes.github.io/amrex/docs_html/AmrCore.html).
 The [Trixi GPU mortar implementation](https://github.com/ShahuK283/trixi-gpu-amr-gsoc)
 also separates flux evaluation from projection to avoid competing writes.
+
+## Distributed patch hydro
+
+Use a CUDA build with the [distributed HPX launcher](benchmark/amr_distributed.md).
+Bind each process to its intended visible GPU. For example, on a system
+with one GPU per node and one MPI rank per node, run
+
+```sh
+mpiexec -n 2 env ASTROTIGER_CUDA=1 ASTROTIGER_AMR_PROFILE=1 \
+  ./build_gpu/astrotiger --hpx:localities=2 --hpx:threads=1 \
+  --hpx:ini=hpx.parcel.mpi.enable=1 --amr.distributed=true \
+  --run.problem=sod --grid.cellsPerAxis=64 --amr.levels=2 \
+  --hydro.integrator=ader --amr.subcycle=true --run.finalTime=0.005
+```
+
+For 2D and 3D Euler and 2D HLL or HLLC SRHD, each owner batches its
+patches and compact strips of imported cells. Only owned cells receive
+volume updates, limits and flux corrections. At a rank boundary both
+owners compute the same oriented flux on their GPUs and apply their own
+lifts. Subcycling keeps waiting predictors and flux registers on the
+device even when a rank has no active volume on a fine tick.
+
+SSPRK3 exchanges the stage inputs before limiting, then publishes the
+limited boundary modes before the Riemann solves. ADER exchanges the
+space-time predictors before the corrector. Both use the existing host
+halo buffers with direct MPI or the HPX fallback. No CUDA-aware MPI
+installation is required. Mesh blocks are batched as in
+[Parthenon](https://arxiv.org/abs/2202.12309), with the peer ordering
+fixed in advance as in [GALÆXI](https://ir.cwi.nl/pub/34478/34478.pdf#page=6).
+
+The CFL reduction also selects a common backend. With
+`ASTROTIGER_CUDA=auto`, every nonempty rank must have a GPU and at
+least 4,096 owned cells. Idle ranks still participate in collectives.
+Profiling prints `amr_cuda_hydro` with owned and imported counts on each
+owner after a successful GPU step. The host retains timestep selection,
+stage scheduling, global moment restoration and entropy synchronization.
+Helmholtz and 3D SRHD remain CPU paths.
+
+The [distributed CUDA check](benchmark/check_cuda_patches.py) verifies
+device use on each owner and compares the diagnostics and checkpoint
+payloads of local and distributed GPU solves. With the test targets
+built, run
+
+```sh
+python3 benchmark/check_cuda_patches.py ./build_gpu/astrotiger --launcher 'mpiexec -n 2'
+```
+
+Add `--restart` to compare continuations. Configuring
+`ASTROTIGER_AMR_LAUNCHER` also registers `AmrDistributed.CudaHydro` in CTest.

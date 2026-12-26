@@ -179,7 +179,8 @@ private:
             (scale_.rate != 0 || scale_.hubbleConstant != 0);
     }
     Options::Grid::Omega solverOmega(double a) const;
-    void attempt(double dt, int coarsest, int finest, cosmology::State startScale);
+    void attempt(double dt, int coarsest, int finest, cosmology::State startScale,
+        bool distributedGpu);
 
     int width_;
     int levels_;
