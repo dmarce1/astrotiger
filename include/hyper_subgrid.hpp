@@ -1097,10 +1097,11 @@ private:
             V theta(kOne);
             for (int q = 0; q < kNodeVolume; ++q) {
                 auto const state = nodeState(nodes, q);
-                if (!all_of(state.interior(mean))) {
+                auto const good = state.interior(mean);
+                if (!all_of(good)) {
                     auto anchor = mean;
                     for (int d = 0; d < kDimensionCount; ++d) {
-                        anchor[5 + d] = state[5 + d];
+                        std::experimental::where(!good, anchor[5 + d]) = state[5 + d];
                     }
                     if (!anchor.sanityCheck()) {
                         throw InvalidMean();
@@ -1109,15 +1110,27 @@ private:
                 }
             }
             if (!all_of(theta == V(kOne))) {
-                (onScale(i, theta), ...);
                 for (int f = 0; f < kFieldCount; ++f) {
                     if (!ctField(f)) {
+                        auto modes = cell_simd::load<V>(grid[f], i);
                         for (int m = 1; m < kModeVolume; ++m) {
-                            auto &row = grid[f][m];
-                            cell_simd::store(row, i, theta * cell_simd::load<V>(row, i));
+                            modes[m] *= theta;
+                            cell_simd::store(grid[f][m], i, modes[m]);
+                        }
+                        if constexpr (kModeCount > 1) {
+                            DgKernels<V, kDimensionCount, kModeCount, kSolverQuadrature,
+                                degree>::synthesize(modes, nodes[f]);
                         }
                     }
                 }
+                // A previously healthy node can lose pressure when energy
+                // modes shrink but the staggered field stays fixed.
+                for (int q = 0; q < kNodeVolume; ++q) {
+                    if (!nodeState(nodes, q).sanityCheck()) {
+                        throw InvalidMean();
+                    }
+                }
+                (onScale(i, theta), ...);
             }
         });
     }

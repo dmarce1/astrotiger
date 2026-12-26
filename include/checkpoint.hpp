@@ -16,6 +16,7 @@
 #include <H5Cpp.h>
 
 #include "dg/dg_layout.hpp"
+#include "options.hpp"
 #include "pending_output.hpp"
 #include "util.hpp"
 
@@ -80,12 +81,29 @@ Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::s
                 throw std::runtime_error("Expected an AstroTiger checkpoint in " + path);
             }
         }
-        require("astrotiger_checkpoint_version", 1);
+        // Euler's entropy tracer depends on the compiled gamma and the
+        // two recovery switches. Other models retain their version 1 schema.
+        constexpr bool euler = requires { fields.kGamma; fields.getTau(); };
+        int const version = attribute("astrotiger_checkpoint_version", euler ? 2 : 1);
+        if (version != 1 && !(euler && version == 2)) {
+            throw std::runtime_error("Incompatible astrotiger_checkpoint_version in " + path);
+        }
         require("order", order);
         require("quadrature", int(rule));
         require("degree", int(degree));
         require("cell_width", h);
         require("fields", int(fields.size()));
+        if constexpr (euler) {
+            if (version == 2) {
+                require("fluid_gamma", fields.kGamma);
+                require("pressure_switch", getOptions().hydro.dualEnergy.pressureSwitch);
+                require("update_switch", getOptions().hydro.dualEnergy.updateSwitch);
+            } else if (file.attrExists("fluid_gamma") || file.attrExists("pressure_switch") ||
+                file.attrExists("update_switch")) {
+                // Legacy Euler files had none of these attributes.
+                throw std::runtime_error("Unexpected Euler metadata in " + path);
+            }
+        }
         if constexpr (requires { fields.adiabaticIndex(); }) {
             require("fluid_gamma", fields.adiabaticIndex());
         }

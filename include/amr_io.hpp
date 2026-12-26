@@ -259,6 +259,26 @@ namespace detail {
             int const version = attribute("astrotiger_amr_version",
                 gravity ? 6 : mhd ? 4 : scaled ? (omega.rotating() ? 7 : 5) :
                 omega.rotating() ? 3 : 2);
+            if constexpr (!writing) {
+                // A downgraded version must not silently reinterpret the
+                // stored modes in another frame or without self-gravity.
+                auto const forbid = [&](auto... names) {
+                    if ((file.attrExists(names) || ...)) {
+                        throw std::runtime_error("Unexpected AMR metadata in " + path);
+                    }
+                };
+                if (version == 1)
+                    forbid("dimensions", "layout_mode", "block_size");
+                if (version != 6)
+                    forbid("gravity_box_length", "gravity_constant");
+                if (version != 5 && version != 7)
+                    forbid("scale_initial", "scale_rate", "hubble_constant", "omega_radiation",
+                        "omega_matter", "omega_curvature", "omega_lambda", "contracting");
+                if (version != 3 && version != 7)
+                    forbid("omega_x", "omega_y", "omega_z");
+                if (version != 7)
+                    forbid("omega_clock");
+            }
             if ((version == 6) != gravity.has_value()) {
                 throw std::runtime_error("Incompatible AMR self-gravity in " + path);
             }
