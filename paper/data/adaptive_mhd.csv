@@ -1,0 +1,4 @@
+problem,final_time,width,order,integrator,mode,hydro.gamma,solver,cleaning,dimensions,layout,patches,cells,finest_level,layout_changes,stepping,coarse_fine_faces,steps,mass,energy,min_rho,min_p,divB_modal_max,Bn_jump_max,wave_l1,rho_l1
+alfven_wave,0.707106781187,16,3,rk,mhd,1.66666666667,hlld,ct,2,patch,3,832,1,5,synchronized,64,256,1,0.66,0.9989289154,0.09992203726,5.551115123e-17,8.881784197e-16,1.835945024e-05,0.0001793716353
+alfven_wave,0.707106781187,16,3,rk,mhd,1.66666666667,hlld,glm,2,patch,3,832,1,5,synchronized,64,260,1,0.66,0.9991727029,0.1000027943,0.003692212529,0.0006526973688,1.915850035e-05,0.0001942116132
+alfven_wave_3d,0.57735026919,8,3,rk,mhd,1.66666666667,hlld,ct,3,octree,15,960,1,2,synchronized,384,165,1,0.66,0.9864872631,0.09779616028,1.33226763e-15,6.661338148e-16,0.0007948702305,0.0007223255301

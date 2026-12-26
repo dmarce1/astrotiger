@@ -55,9 +55,9 @@ def regression():
     write("regression", sorted(rows, key=lambda r: r["test"]))
 
 
-def contact_cost():
+def contact_cost(grid, output):
     """Evaluate piecewise log-time ratios at all their breakpoints."""
-    source = archive.parent / "srhd_sod" / "results"
+    source = archive.parent / "srhd_sod" / grid
     runs = read(source / "timings.csv")
     costs = {}
     for entry in read(source / "errors.csv"):
@@ -65,7 +65,11 @@ def contact_cost():
         times = [float(r["wall_s"]) for r in runs if (r["solver"], r["width"]) == key]
         assert len(times) == 5
         costs[key] = (entry, statistics.median(times))
+    if grid == "amr_results":
+        assert len(runs) == 30 and all(r["steps"] == r["mixed_steps"] for r in runs)
+        write("patch_timings", runs)
     table = []
+    equal_time = []
     for field in ("rho_L1", "vx_L1", "p_L1"):
         series = {}
         for solver in ("hll", "hllc"):
@@ -82,7 +86,61 @@ def contact_cost():
                        for name, (e, t) in series.items()}
             table.append(dict(field=field, target=x, hll_s=seconds["hll"], hllc_s=seconds["hllc"],
                               change_pct=100 * (seconds["hllc"] / seconds["hll"] - 1)))
-    write("equal_error", table)
+        start = max(t.min() for _, t in series.values())
+        end = min(t.max() for _, t in series.values())
+        knots = {x for _, t in series.values() for x in t if start <= x <= end}
+        for x in sorted(knots):
+            error = {name: math.exp(np.interp(math.log(x), np.log(t[::-1]), np.log(e[::-1])))
+                     for name, (e, t) in series.items()}
+            equal_time.append(dict(field=field, seconds=x, hll=error["hll"], hllc=error["hllc"],
+                                   change_pct=100 * (error["hllc"]/error["hll"] - 1)))
+    write(output + "equal_error", table)
+    write(output + "equal_time", equal_time)
+    if grid == "amr_results":
+        # Ratios are piecewise powers between successive measurement knots.
+        curves = []
+        for kind, data, column in (("error", equal_time, "seconds"), ("time", table, "target")):
+            fields = ("rho_L1", "vx_L1", "p_L1")
+            by_field = {f: [r for r in data if r["field"] == f] for f in fields}
+            a = max(rows[0][column] for rows in by_field.values())
+            b = min(rows[-1][column] for rows in by_field.values())
+            for x in sorted({r[column] for r in data if a <= r[column] <= b}):
+                logs = [np.interp(math.log(x), [math.log(r[column]) for r in rows],
+                                  [math.log1p(r["change_pct"]/100) for r in rows])
+                        for rows in by_field.values()]
+                curves.append(dict(ratio=kind, target=x, rho=math.exp(logs[0]),
+                                   vx=math.exp(logs[1]), pressure=math.exp(logs[2]),
+                                   geometric_mean=math.exp(statistics.mean(logs))))
+        write("patch_ratios", curves)
+
+
+def controls():
+    # The independent gravity diagnostic was run on dd84c99, before this paper.
+    budget = [r for r in read(root / "controls/budget.csv")
+              if r["DG_M"] == "32" and not r["term"].startswith("phase_")]
+    total, = [r for r in budget if r["term"] == "full"]
+    for key in ("degree_2", "degree_3", "delta", "percent_local_gap"):
+        assert math.isclose(sum(float(r[key]) for r in budget if r is not total),
+                            float(total[key]), abs_tol=1e-17, rel_tol=1e-8)
+    for n in ("2", "3"):
+        knot_sum = sum(float(r["force_error"]) for r in read(root / "controls/knots.csv")
+                       if r["degree"] == n)
+        paired, = [r for r in budget if r["term"] == "paired"]
+        assert math.isclose(knot_sum, float(paired["degree_" + n]), abs_tol=1e-13)
+    write("force_budget", budget)
+    write("force_stencil", [r for r in read(root / "controls/force.csv")
+                            if r["DG_M"] == "32" and r["quantity"] in ("full", "eighth")])
+    density = archive.parent / "helmholtz_comparison/density_bound/results"
+    bounds = read(density / "summary.csv")
+    assert {(r["solver"], int(r["neighbors"])) for r in bounds} == {
+        (f, n) for f in ("hll", "hllc") for n in (0, 4, 8)}
+    assert len(bounds) == 6 and all(int(r["retries"]) == 0 for r in bounds)
+    write("sedov_bounds", bounds)
+    write("sedov_profiles", read(density / "profiles.csv"))
+    for suffix in ("", "_seeds", "_l1"):
+        name = "bow_shock_bounds" + suffix
+        write(name, read(archive / (name + ".csv")))
+
     eos = archive.parent / "helmholtz_comparison" / "results"
     cases = read(eos / "summary.csv")
     assert len(cases) == 4 and all(r["retries"] == "0" for r in cases)
@@ -91,7 +149,9 @@ def contact_cost():
 
 
 def archived():
-    contact_cost()
+    contact_cost("results", "")
+    contact_cost("amr_results", "patch_")
+    controls()
     field = read(archive / "nodal_hermite_projection_fields.csv")
     times = read(archive / "nodal_hermite_projection_solve.csv")
     pairs = read(archive / "nodal_hermite_projection.csv")
@@ -177,18 +237,18 @@ def archived():
     profiles = read(archive.parent / "ensman_convergence" / "comparison.csv")
     subset = [r for r in profiles if r["series"] == "fixed" and r["pair"] in ("M1-M3", "M2-M3")
               and (r["region"], r["field"]) in (("outside", "f"), ("surface", "Trad"))]
-    assert len(subset) == 56 and all(r["common_shells"] == "80" for r in subset)
+    assert len(subset) == 64 and all(r["common_shells"] == "80" for r in subset)
     write("ensman", subset)
     fluxes = read(archive.parent / "ensman_convergence" / "flux.csv")
-    write("ensman_flux", [r for r in fluxes if r["pair"] == "M1-M3" and r["field"] == "f"
-                          and r["region"] == "outside" and r["shells"] == "5120"])
+    write("ensman_flux", [r for r in fluxes if r["pair"] == "M1-M3" and r["shells"] == "10240"
+                          and (r["region"], r["field"]) in (("outside", "f"), ("surface", "Trad"))])
     runs = read(archive.parent / "ensman_convergence" / "runs.csv")
     cache = read(archive.parent / "ensman_convergence" / "cache_validation.csv")
-    assert len(runs) == 86 and len(cache) == 4
+    assert len(runs) == 94 and len(cache) == 4
     accelerated = [r for r in runs if r["sampled_comparisons"]]
-    assert len(accelerated) == 10
-    assert sum(int(r["sampled_comparisons"]) for r in accelerated) == 1137870
-    assert max(float(r["worst_normalized_error"]) for r in accelerated) < 1.4e-13
+    assert len(accelerated) == 14
+    assert sum(int(r["sampled_comparisons"]) for r in accelerated) == 4629513
+    assert max(float(r["worst_normalized_error"]) for r in accelerated) < 1.48e-13
     assert max(float(r["max_Trad_K"]) for r in cache) < 4.54e-11
     write("surface", [r for r in read(archive.parent / "ensman_convergence" / "surface.csv")
                       if r["partition"] == "1280" and int(r["shells"]) >= 1280])
@@ -231,6 +291,35 @@ def physics():
         (p, s, c) for p in ("alfven_wave", "brio_wu", "orszag_tang")
         for s in ("hll", "hlld") for c in ("ct", "glm")}
     write("mhd", rows)
+    segments = [diagnostics("adaptive.log", key) for key in
+                ("problem=", "mode=mhd", "amr dimensions=", "steps=", "wave_l1=")]
+    adaptive = [dict(**case, **solver, **mesh, **stats, **err)
+                for case, solver, mesh, stats, err in zip(*segments, strict=True)]
+    assert len(adaptive) == 3 and {(r["dimensions"], r["cleaning"]) for r in adaptive} == {
+        ("2", "ct"), ("2", "glm"), ("3", "ct")}
+    for r in adaptive:
+        assert r["solver"] == "hlld" and int(r["coarse_fine_faces"]) > 0
+        assert int(r["layout_changes"]) > 1 and int(r["finest_level"]) == 1
+        if r["cleaning"] == "ct":
+            assert max(float(r[k]) for k in ("divB_modal_max", "Bn_jump_max")) < 1.e-10
+    write("adaptive_mhd", adaptive)
+    profiles = read(work / "radial.csv")
+    totals = read(work / "rotation.csv")
+    assert len(profiles) == 800 and len(totals) == 4
+    for level in ("0", "1"):
+        pair = [r for r in totals if r["levels"] == level]
+        assert {r["spin"] for r in pair} == {"0", "1"}
+        assert len({r["final_time"] for r in pair}) == 1
+        for count in ("32768", "262144"):
+            points = [r for r in profiles if r["levels"] == level and r["directions"] == count]
+            assert [float(p["radius"]) for p in points] == [i / 400 for i in range(1, 201)]
+            for point in points:
+                assert float(point["time"]) == float(pair[0]["final_time"])
+                assert math.isclose(float(point["rotating_minus_fixed"]),
+                                    float(point["rho_rotating"]) - float(point["rho_fixed"]),
+                                    abs_tol=5e-15)
+    write("rotation", totals)
+    write("radial", profiles)
     regression = diagnostics("targets.log", "Alfven solver=")
     fixed = diagnostics("targets.log", "Alfven fixed HLLD")
     assert {(r["cleaning"], int(r["step"])) for r in fixed} == {
@@ -313,6 +402,16 @@ def sod():
     rows = read(directory / "errors.csv")
     assert len(rows) == 6
     write("sod", rows)
+    patch = work / "sod_amr"
+    leaf = reference.compare(patch)
+    assert all(len(profile[0]) - 1 < width for (width, _), profile in leaf.items())
+    patch_rows = read(patch / "errors.csv")
+    previous = read(archive.parent / "srhd_sod/amr_results/errors.csv")
+    for r, old in zip(patch_rows, previous, strict=True):
+        assert (r["width"], r["solver"]) == (old["width"], old["solver"])
+        for field in ("rho_L1", "vx_L1", "p_L1", "contact_rho_L1"):
+            assert math.isclose(float(r[field]), float(old[field]), rel_tol=1e-7)
+    write("sod_amr", patch_rows)
     x = (np.arange(36, 50, dtype=float) + 0.5) / 128
     table = {"x": x, "exact": reference.exact(x)[0]}
     for flux in ("hll", "hllc"):

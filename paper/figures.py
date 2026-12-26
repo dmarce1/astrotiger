@@ -112,18 +112,20 @@ def ensman():
         for pair, color, symbol in [("M1-M3", RUST, "o"), ("M2-M3", GREEN, "s")]:
             group = sorted([r for r in data if r["pair"] == pair and r["field"] == field],
                            key=lambda r: int(r["shells"]))
-            assert [int(r["shells"]) for r in group] == [80, 160, 320, 640, 1280, 2560, 5120]
-            ax.plot(range(7), values(group, "gap"), color=color, marker=symbol,
+            assert [int(r["shells"]) for r in group] == [80, 160, 320, 640, 1280, 2560, 5120, 10240]
+            ax.plot(range(8), values(group, "gap"), color=color, marker=symbol,
                     label=pair.replace("-", " – "))
             if pair == "M1-M3":
                 changes = sum(values(group[1:], key) for key in
                               ("first_mesh_change", "second_mesh_change"))
-                ax.plot(range(1, 7), changes, color=GREY, ls="--", lw=1.15, marker="^",
+                ax.plot(range(1, 8), changes, color=GREY, ls="--", lw=1.15, marker="^",
                         mfc="white", label="Sum of mesh changes")
-        ax.set(xlim=(-.18, 6.18), xticks=range(7), xticklabels=[str(80*2**i) for i in range(7)],
+        ax.tick_params(axis="x", labelsize=6.6, pad=3)
+        ax.set(xlim=(-.22, 7.3), xticks=range(8), xticklabels=[str(80*2**i) for i in range(8)],
                xlabel="Radial shells", ylabel=label)
     axes[0].set_ylim(0, .17)
     axes[0].legend(loc="upper left", ncols=2, borderaxespad=.18, handlelength=1.3,
+                   frameon=True, facecolor="white", framealpha=1, edgecolor="none",
                    columnspacing=1.3, handletextpad=.45)
     axes[1].set_yscale("log")
     axes[1].set_ylim(5, 1600)
@@ -178,6 +180,62 @@ def slope_basis():
     save(fig, "slope_basis")
 
 
+def rotating_blast():
+    data = rows("radial")
+    fig, panels = plt.subplots(2, 2, figsize=(6.6, 3.12), height_ratios=[1.8, 1],
+                               sharex=True, layout="constrained")
+    for level, title in enumerate(("a   Single patch,  t = 0.010", "b   Octree blocks,  t = 0.004")):
+        ax, residual = panels[:, level]
+        table = [r for r in data if int(r["levels"]) == level and r["directions"] == "262144"]
+        radius = values(table, "radius")
+        ax.set_title(title)
+        ax.plot(radius, values(table, "rho_fixed"), color=INK, lw=1.9, label="Stationary")
+        ax.plot(radius, values(table, "rho_rotating"), color=RUST, lw=1.2, ls="--", label="Rotating")
+        ax.set(xlim=(0, .5), ylim=(0, 1.65))
+        residual.axhline(0, color=GREY, lw=.65)
+        residual.plot(radius, 1000*values(table, "rotating_minus_fixed"), color=GREEN, lw=1.2)
+        residual.set_xlabel("Radius")
+        for panel in (ax, residual):
+            panel.grid(axis="y", color="#dce4e8", lw=.6)
+            panel.tick_params(length=3)
+    panels[0, 0].legend(loc="upper right", handlelength=2.2, frameon=True, facecolor="white", framealpha=1, edgecolor="none")
+    panels[0, 0].set_ylabel("Mean density")
+    panels[1, 0].set_ylabel(r"$10^3\,\Delta\rho$")
+    save(fig, "rotation")
+
+
+def patch_sod():
+    fig, axes = panels("a   Time at equal error", "b   Error at equal time", 2.6)
+    colors = (GREEN, RUST, INK)
+    for ax, suffix, coord, label in zip(axes, ("error", "time"), ("target", "seconds"),
+                                       (r"Target $L^1$ error", "Wall time (s)")):
+        ax.axhline(1, lw=.8, color=GREY, zorder=0)
+        table = rows("patch_equal_" + suffix)
+        for field, name, color, marker in zip(("rho_L1", "vx_L1", "p_L1"),
+                                              ("Density", "Velocity", "Pressure"),
+                                              colors, ("o", "s", "^")):
+            records = [r for r in table if r["field"] == field]
+            ax.plot(values(records, coord), 1 + values(records, "change_pct")/100,
+                    marker=marker, color=color, label=name, lw=1.15, ms=3.5)
+        mean = [r for r in rows("patch_ratios") if r["ratio"] != suffix]
+        ax.plot(values(mean, "target"), values(mean, "geometric_mean"),
+                color=PURPLE, ls="--", lw=1.7, label="Geometric mean")
+        ax.set_xscale("log")
+        ax.set_yscale("log")
+        ax.yaxis.set_minor_locator(ticker.NullLocator())
+        ax.set_xlabel(label)
+        ax.xaxis.set_minor_locator(ticker.NullLocator())
+    axes[0].set_xticks([.004, .006, .01, .018], ["0.004", "0.006", "0.010", "0.018"])
+    axes[0].set(ylim=(.82, 1.185), ylabel="HLLC / HLL")
+    axes[1].set_xticks([1.1, 2, 5, 10, 20, 36], ["1.1", "2", "5", "10", "20", "36"])
+    axes[1].set_ylim(.925, 1.075)
+    axes[0].set_yticks([.85, .9, .95, 1., 1.05, 1.1, 1.15], ["0.85", "0.90", "0.95", "1", "1.05", "1.10", "1.15"])
+    axes[1].set_yticks([.94, .97, 1., 1.03, 1.06], ["0.94", "0.97", "1", "1.03", "1.06"])
+    axes[1].legend(loc="lower left", ncols=2, handlelength=1.3, columnspacing=1.3,
+                   handletextpad=.4, bbox_to_anchor=(0, -.025))
+    save(fig, "patch_sod")
+
+
 def mms():
     fig, axs = plt.subplots(1,3,figsize=(6.65,2.6),sharey=True,layout="constrained")
     table = rows("mms")
@@ -205,6 +263,7 @@ def mms():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("selection", nargs="*", default=["sod","sphere","mms","ensman","patches","slope_basis"])
+    parser.add_argument("selection", nargs="*", default=["sod","sphere","mms","ensman","patches","slope_basis","rotation","patch_sod"])
     for name in parser.parse_args().selection:
-        {"sod": sod, "sphere": sphere, "mms": mms, "ensman": ensman, "patches": patches, "slope_basis": slope_basis}[name]()
+        {"rotation": rotating_blast, "patch_sod": patch_sod,
+         "sod": sod, "sphere": sphere, "mms": mms, "ensman": ensman, "patches": patches, "slope_basis": slope_basis}[name]()

@@ -1,5 +1,5 @@
 \section{Verification on the integrated revision}\label{sec:verification}
-We built a clean source archive of \rev{} and ran all 1,279 registered CTest cases.
+We built a clean source archive of \rev{} and ran all 1,305 registered CTest cases.
 All passed, with no skips or disabled cases.
 Of these cases, 640 come from testing 20 DG operator properties across four dimensions ($d=1$ through 4), four orders and two polynomial spaces. They include constant-flux cancellation, scalar versus SIMD agreement and mean preservation under subcell projection.
 The remaining tests cover angular closure and exchange, hydro and magnetic restarts, invalid input, application runs and stellar controls, among others.
@@ -50,6 +50,20 @@ The stationary clustered RK calculation used $N_0=20$ and ended at $0.00014$.
 The octree ADER calculation used $N_0=12$, $\boldsymbol\Omega=(1,-2,2)$ and ended at $0.0005$.
 For each, the cycle-two patch table and all six modal datasets matched uninterrupted execution byte for byte.
 \FloatBarrier
+
+\runin{A rotating blast}
+On a $16^3$ base grid we compare a stationary frame with $\boldsymbol\Omega=(1,1,1)$ using RK.
+At each of 200 radii we evaluate the quadratic density on the active leaves in 262,144 equal-weight spherical Fibonacci directions.
+Rotation preserves spherical area, so both averages can be taken in mesh coordinates.
+On a single patch the two runs take 65 and 221 steps to $t=0.010$ and peak at the same sampled radius $0.195$.
+The largest difference in mean density is 0.0313 at radius 0.1125.
+With a single level of octree refinement, both runs take 56 synchronized steps to $t=0.004$ and the largest difference is 0.00324 at radius 0.1525.
+The two pairs have different final times. Comparing their discrepancies cannot establish a refinement rate.
+
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{figures/rotation.pdf}
+\caption{Spherical density means in the 3D Sedov blast. The lower panels show rotating minus stationary density on the same radial samples. The single-patch pair also differs in time discretization. Each refined run ends with 7,680 active cells.}\label{fig:rotation}
+\end{figure}
 
 \subsection{Smooth gas and radiation transport}
 To measure convergence we use manufactured solutions \citep{roy} on the periodic unit cube.
@@ -113,6 +127,13 @@ Velocity errors increased by 0.37--1.46\% and pressure errors by 0.93--1.84\%.
 At a discontinuity the global density error approximately halves under mesh doubling, even with quadratic polynomials.
 The six rows agree to the precision reported here with the earlier results at \texttt{f83bd51}.
 
+\runin{Adaptive comparison}
+We repeated the six calculations with one refinement level and the same finest spacing.
+Both levels remain active at every step. The final leaf counts are 3,712, 14,080 and 40,960, compared with 4,096, 16,384 and 65,536 cells on the corresponding uniform grids.
+The integration uses the actual width of each leaf interval. At the finest spacing the density errors are 0.005130 and 0.004752, agreeing with the uniform results at the quoted precision.
+Refinement follows the waves, leaving most of the coarser cells in smooth regions.
+Section~\ref{sec:archived} examines the cost of this comparison using independent timed runs.
+
 \FloatBarrier
 \subsection{Magnetic waves and divergence}
 For the smooth oblique Alfv\'en wave, the mean field points along $(1,1,0)/\sqrt2$ and the transverse perturbation has amplitude 0.1.
@@ -141,16 +162,42 @@ $N$ & Steps & HLL & HLLD & Steps & HLL & HLLD\\
 
 The comparison changes with phase and step selection.
 At one period on $32^2$ cells, CT with HLLD took 256 steps and gave $\pow{4.772}{-7}$ versus $\pow{4.734}{-7}$ in 260 GLM steps.
-With 272 identical steps the errors were $\pow{4.345}{-7}$ and $\pow{4.466}{-7}$, respectively.
+With matched time steps the quarter-period comparison gives $\pow{1.183}{-7}$ under CT and $\pow{2.003}{-7}$ under GLM in 68 steps, a 40.9\% reduction.
+After 272 identical steps the full-period errors were $\pow{4.345}{-7}$ and $\pow{4.466}{-7}$, respectively.
 The density error with CT was about 6.9 times smaller in both full-period comparisons.
 
 \runin{What the divergence diagnostics measure}
-The CT wave tests reported zero jump of the reconstructed normal field on every mesh.
+The uniform CT wave tests reported zero jump of the reconstructed normal field on every mesh.
 For HLLD on $32^2$ cells, the largest absolute interior divergence coefficient at a quarter period was $\pow{3.12}{-13}$ under CT and $\pow{9.34}{-4}$ under GLM.
 A centred difference of neighbouring cell means applies a different operator to different data.
 For the $64^2$ Orszag--Tang vortex with HLLD at $t=0.5$, the maximum modal divergence was $\pow{2.42}{-13}$ for CT and 2.14 for GLM, while the RMS of centred differences was 0.251 and 0.322, respectively.
 The one-dimensional Brio--Wu shock tube at $t=0.08$ had zero divergence by both measures.
-The multidimensional magnetic tests use a uniform mesh.
+These measurements all use uniform meshes.
+
+\runin{Alfv\'en waves crossing a moving refinement boundary}
+We repeated the full-period test with HLLD and one adaptive level (Table~\ref{tab:ctamr}).
+The marker follows a wave crest and the hierarchy tests for refinement every four steps.
+Errors now weight leaf averages by volume. In 3D the wave travels along $(1,1,1)/\sqrt3$ and the measured transverse direction is $(-1,-1,2)/\sqrt6$.
+The exact cell average includes the factor $[\sin(\pi h_\ell)/(\pi h_\ell)]^3$.
+
+\begin{table}[htbp]
+\caption{Final diagnostics after one period on mixed levels. The 2D clustered layout changed five times including initialization and ended with 64 coarse--fine subfaces. The 3D octree changed twice and ended with 384 subfaces. The last columns give the largest absolute divergence coefficient and the largest normal jump at face quadrature nodes, including subfaces.}\label{tab:ctamr}
+\centering\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}rcrrrrr@{}}
+\toprule
+\lab{Base}&\lab{Method}&\lab{Steps}&\lab{Wave $L^1$}&\lab{Density $L^1$}&$\max|\nabla\cdot\vect B|_{\rm mode}$&$\max|[B_n]|$\\
+\midrule
+$16^2$&CT &256&$\pow{1.836}{-5}$&$\pow{1.794}{-4}$&$\pow{5.55}{-17}$&$\pow{8.88}{-16}$\\
+$16^2$&GLM&260&$\pow{1.916}{-5}$&$\pow{1.942}{-4}$&$\pow{3.69}{-3}$&$\pow{6.53}{-4}$\\
+$8^3$&CT&165&$\pow{7.949}{-4}$&$\pow{7.223}{-4}$&$\pow{1.33}{-15}$&$\pow{6.66}{-16}$\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+The near-zero divergence and trace mismatch coexist with measurable wave and density errors. They test the discrete constraints independently of the accuracy of the fluid update.
+Separate regression tests refine and coarsen the mesh, including partial coarsening and a moving three-level hierarchy.
+They check both magnetic constraints and all eight periodic integrals.
+The 3D example changes both the base spacing and the fraction refined, precluding a direct accuracy comparison with the 2D runs.
 \FloatBarrier
 
 \subsection{Gravity against analytic fields}

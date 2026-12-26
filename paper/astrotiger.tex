@@ -15,9 +15,9 @@
 \definecolor{muted}{HTML}{456073}
 \usepackage[linkcolor=teal,urlcolor=teal,citecolor=teal,colorlinks=true,bookmarksnumbered=true,
  pdftitle={AstroTiger: Discontinuous Galerkin methods for gas dynamics, radiation and gravity},
- pdfsubject={Numerical methods and verification of revision 6800678}]{hyperref}
+ pdfsubject={Numerical methods and verification of revision 21e588b}]{hyperref}
 \usepackage{bookmark}
-\newcommand{\rev}{\texttt{6800678}}
+\newcommand{\rev}{\texttt{21e588b}}
 \newcommand{\code}[1]{\texttt{\detokenize{#1}}}
 \newcommand{\vect}[1]{\boldsymbol{#1}}
 \newcommand{\pder}{\partial}
@@ -44,7 +44,7 @@
 \setlength{\emergencystretch}{1em}
 \setlength{\textfloatsep}{13pt plus 3pt minus 3pt}
 \setlength{\intextsep}{11pt plus 3pt minus 3pt}
-\setlength{\bibsep}{3.3pt}
+\setlength{\bibsep}{2.15pt}
 \setcounter{topnumber}{3}
 \renewcommand{\topfraction}{.88}
 \renewcommand{\bottomfraction}{.75}
@@ -89,8 +89,8 @@ Angular moment rank determines how many moments evolve independently. Spatial de
 \toprule
 \lab{Problem family} & \lab{Discretization} & \lab{Scope of the implementation}\\
 \midrule
-Gas dynamics & Modal DG, $s=3$ & Ideal gas with periodic patches in 2D and 3D. Separate 2D uniform drivers include tabulated and relativistic gases.\\
-Ideal MHD & 1D or 2D modal DG & Three components each of velocity and magnetic field, with constrained transport or hyperbolic cleaning.\\
+Gas dynamics & Modal DG, $s=3$ & Periodic Euler patches in 2D and 3D. Relativistic Sod supports 2D patches. Tabulated gas uses a uniform mesh.\\
+Ideal MHD & Uniform 1D and 2D, adaptive 2D and 3D & Three-component fields with constrained transport or hyperbolic cleaning. The adaptive runs synchronize all levels.\\
 Radiation & Moment transport and local exchange & High-order slab tests, gas--$\M{1}$ manufactured solutions and separate first-order benchmark problems.\\
 Gravity & 3D cell-centred multigrid & Periodic or isolated static fields. A separate nodal solver couples gravity to a star.\\
 \bottomrule
@@ -116,7 +116,7 @@ The flux uses the states on both sides of a face.
 The two lifts of a shared flux have opposite signs, so the interior face contributions cancel in the global mean.
 For $s=1$ the volume derivative vanishes and the surface term gives the finite-volume update.
 
-Initialization projects samples at $s$ interior Gauss--Legendre points per axis.
+For ordinary DG fields we project initial data at $s$ interior Gauss--Legendre points per axis.
 A discontinuity on a face therefore contributes no endpoint sample to either initial average.
 Transport evaluates the polynomial at $s+1$ Gauss--Lobatto points per axis and reuses the endpoints as traces.
 For a constant state in a cell, the first-order path requires only one flux per face.
@@ -140,7 +140,7 @@ After transformation back to conserved variables, the code averages nonnegative 
 Uniform ideal Euler with RK uses characteristic variables. Its patch and ADER counterparts instead limit primitive moments hierarchically, descending from higher degrees.
 Relativistic and tabulated gas use componentwise bounds. Section~\ref{sec:ct} describes the magnetic constraints.
 
-A second operation exploits the convex hull of the Bernstein control vectors $\vect b_i$ of a polynomial.
+For ideal and relativistic gases a second operation exploits the convex hull of the Bernstein control vectors $\vect b_i$ of a polynomial.
 One factor $\theta\in[0,1]$ scales every nonconstant coefficient of the affected state, preserving its mean $\bar{\vect U}$ \citep{zhang}.
 For a scalar lower bound $\delta$ and a minimum control $b_{\min}<\delta<\bar u$, the limiting factor is
 \begin{equation}\label{eq:theta}
@@ -166,6 +166,8 @@ A checkpoint writer creates a temporary file exclusively and renames it after al
 A failed write removes only its own partial file. Restart checks shapes, data types and finite coefficients.
 Before advancing, the reader also checks the requested end time, cycle range and the hydro nodes used in the first step estimate.
 The caller must repeat the problem selection and any desired nondefault flux choice.
+On patches, the version-two record for relativistic Sod includes a model flag and $\gamma$.
+Version three records rotating Euler data. Version four distinguishes the two magnetic representations (Section~\ref{sec:amrmhd}).
 
 \input{fluids}
 \input{amr}
@@ -177,7 +179,7 @@ The caller must repeat the problem selection and any desired nondefault flux cho
 \clearpage
 \bibliographystyle{unsrtnat}
 \begingroup
-\small
+\fontsize{9.8}{11.5}\selectfont
 \interlinepenalty=10000
 \bibliography{references}
 \endgroup

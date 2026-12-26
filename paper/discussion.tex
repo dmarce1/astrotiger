@@ -5,12 +5,35 @@ The development archive lets us isolate several of these effects using controls 
 We identify the source of each comparison separately.
 
 \subsection{The cost of resolving a contact}
-The relativistic study at \texttt{f83bd51} timed five alternating pairs per mesh on one pinned Sagan CPU.
-At fixed resolution the HLLC median wall time exceeded HLL by 3.2--5.3\%.
-To estimate cost at equal error, interpolate linearly in log time versus log error between adjacent meshes, restricting each field to the overlap between the two solvers.
-At a target density $L^1$ error of 0.010, the estimates are 7.05~s for HLLC and 8.52~s for HLL.
-Over the common range HLLC saved 16.9--18.8\% in density, whereas it cost 6.5--9.1\% more in velocity and 8.0--9.6\% more in pressure.
-These are interpolations for one field at a time. A calculation constrained by pressure accuracy would favour the other solver.
+Two Sagan studies timed HLL and HLLC for the relativistic Sod tube to $t=0.125$.
+Each used five serial pairs with alternating solver order and one pinned HPX worker.
+Median wall times include setup, evolution, checks and profile output, excluding HPX startup.
+We interpolate linearly between adjacent meshes in log time and log integrated $L^1$ error, restricting each comparison to the overlap of the two solvers.
+
+On uniform meshes of $64^2$, $128^2$ and $256^2$ cells (\texttt{f83bd51}), HLLC took 3.2--5.3\% longer at fixed resolution.
+At density error 0.010, its estimated time was 7.05~s against 8.52~s for HLL.
+Across the shared density range it saved 16.9--18.8\%, whereas matching velocity or pressure cost 6.5--9.1\% or 8.0--9.6\% more, respectively.
+
+\runin{One adaptive level}
+The patch study (\texttt{4633fe5}) reached the same finest spacings from $32^2$, $64^2$ and $128^2$ base grids with one synchronized $2{:}1$ refinement.
+The study used two-cell tiles. Both levels remained active on every step. Timings include adaptation, with refinement reconsidered every four steps. We integrate errors over the active leaf cells.
+HLLC cost 3.5--13.0\% more at fixed base width, yet reached density error 0.010 in an estimated 5.43~s against 6.17~s for HLL.
+For both studies the shared error intervals were approximately 0.00513--0.01876 for density, 0.00432--0.01616 for velocity and 0.00389--0.01496 for pressure.
+Over these intervals HLLC saved 7.8--15.5\% on the adaptive density target and cost 8.1--14.1\% and 8.9--15.7\% more on the other two targets.
+
+At equal time, HLLC reduced density error by 5.8--6.4\% on uniform grids (0.9952--70.1595~s) and 3.0--6.2\% on patches (1.0566--37.4829~s).
+On patches its velocity and pressure errors rose by 2.7--5.2\% and 3.1--5.8\%.
+Each comparison targets one field. The ranges describe variation along the interpolated curves and give no estimate of timing uncertainty. The studies used different cores and revisions, so their times do not isolate the cost of adaptation.
+
+The geometric mean of three error ratios at common wall time ranges from 0.9978 to 1.0260 on patches.
+The small advantage at the long end is within the observed timing scatter.
+At common target error, the three time ratios have a geometric mean between 1.0027 and 1.0606 (Fig.~\ref{fig:sodcost}).
+The latter statistic combines three pairs of interpolated times. It does not predict the cost of meeting three constraints simultaneously.
+
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{figures/patch_sod.pdf}
+\caption{Adaptive relativistic Sod. Ratios below one favour HLLC. At left, the time to match the same integrated error depends on which field sets the target. At right, both solvers receive the same time budget. The geometric mean uses only the interval shared by all fields. The horizontal line marks parity.}\label{fig:sodcost}
+\end{figure}
 
 \runin{Carbon equation of state}
 A separate experiment used \texttt{09669ab} with Helmholtz \texttt{c5ada4f}, a measurement patch for the HLL control and $64^2$ cells.
@@ -20,39 +43,67 @@ This test recovers pressure from cell-averaged conserved fields, unlike the poin
 No fallback occurred in 13,664,256 Sod face evaluations.
 In the Sedov blast, an invalid intermediate pressure triggered HLL at 8,216 of 93,683,712 points (0.00877\%). Neither calculation required a step retry.
 
+\runin{Density bounds in the blast}
+The follow-up at \texttt{77d9286} tests an additional limiter on the same carbon blast.
+At each RK stage we bound the density at all 16 Lobatto nodes by the range of the local cell mean and those of its neighbours.
+A common scale on the nonconstant density modes enforces both bounds while preserving the mean.
+The original calculation had very low densities at the node setting the maximum $x$ signal speed.
+With either stencil, this density stayed above one tenth of its cell mean throughout the run.
+Including diagonal neighbours relaxed the bound and recovered about half the drop in peak annular density relative to the original scheme (Table~\ref{tab:carbon}).
+
+\begin{table}[htbp]
+\caption{Helmholtz Sedov blast at $t=0.1$ on $64^2$ cells. The peak is the largest mean over annuli of width $1/64$. The final column counts steps where the density at the node setting the $x$ speed was below 10\% of its cell mean.}\label{tab:carbon}
+\centering\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrr@{}}
+\toprule
+\lab{Flux}&\lab{Additional stencil}&\lab{Steps}&\lab{Peak density}&\lab{Low-density steps}\\
+\midrule
+HLL  & None &820&3.1910&162\\
+     & Four faces &692&3.0844&0\\
+     & Faces and diagonals &713&3.1405&0\\
+\addlinespace
+HLLC & None &953&3.1670&205\\
+     & Four faces &835&3.0460&0\\
+     & Faces and diagonals &840&3.1125&0\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+The effect varies with radius. In the annulus $0.140625\le r<0.15625$, the eight-neighbour result lies 23.7\% below the original for HLL and 21.2\% below it for HLLC.
+The shorter integration in steps and the closer agreement at the peak therefore give limited guidance about accuracy elsewhere.
+\FloatBarrier
+
 \subsection{Separating angular rank from radial resolution}\label{sec:thermal}
 For a baseline we reran the unmodified heating and cooling problems with \rev{} for each rank, using 80 radial shells at the physical speed of light.
 After $1.6\times10^5$~s of heating, $f=H_r/E_r$ in the outermost cell was 0.897, 0.753 and 0.749 for $\M{1}$, $\M{2}$ and $\M{3}$.
 After $9.8\times10^5$~s in the separate cooling test the corresponding values were 0.891, 0.753 and 0.751.
 All six energy budgets, including the source and boundary transport, closed to within $\pow{1.1}{-12}$ of the larger of the initial and final energies.
 
-Refining this setup changes two things at once. The first shell contains the entire source, so its physical radius shrinks with the shell width.
-Moreover, $\M{1}$ uses HLL and the two higher ranks use local Lax--Friedrichs fluxes.
-An 86-run archive with four additional validation repeats based on \texttt{81d0eba} includes controls for both effects.
-The experimental driver fixes the source radius at $3.125\times10^{12}$~cm, distributes the heating luminosity of $10^{38}$~erg\,s$^{-1}$ uniformly over the core, and uses the same unit-speed Lax--Friedrichs flux and thick-cell jump prescription for all three ranks.
-The core also enters the cooling initial condition. Its power is zero during cooling.
-Ten runs used a study-specific cache. In 1,137,870 sampled comparisons with direct evaluation, the largest normalized mismatch was below $\pow{1.40}{-13}$.
+The standard source fills the innermost shell, so refinement shrinks its radius.
+Also, $\M{1}$ uses HLL and the higher ranks use local Lax--Friedrichs fluxes.
+A separate study based on \texttt{81d0eba} includes 94 runs and four validation repeats.
+Its matched series fixes the core radius at $3.125\times10^{12}$~cm and uses a common unit-speed Lax--Friedrichs flux and thick-cell jump prescription.
+The driver distributes $10^{38}$~erg\,s$^{-1}$ uniformly over the core during heating. Cooling uses the same radius in its initial data with the source off.
+Fourteen $\M{2}$ and $\M{3}$ runs used a local quadratic approximation to the angular closure.
+In 4,629,513 sampled comparisons with direct evaluation, the largest absolute difference in the normalized moment was below $\pow{1.48}{-13}$.
 
 \begin{figure}[htbp]
 \centering\includegraphics[width=\linewidth]{figures/ensman.pdf}
 \caption{Cooling sphere with a fixed core and matched numerical fluxes. Solid lines compare two ranks at the indicated resolution. The dashed curve sums the separate RMS changes of $\M{1}$ and $\M{3}$ since the previous mesh. Shell volumes weight each RMS. Left, reduced flux at $r=(2.125$--$2.5)\times10^{14}$~cm. Right, radiation temperature at $r=(1.875$--$2.125)\times10^{14}$~cm on a logarithmic ordinate.}\label{fig:thermal}
 \end{figure}
 
-For each mesh, we first average conserved fields by volume onto 80 common shells, then form $f$ and $T_r=(E_r/a_r)^{1/4}$, where $a_r$ is the radiation constant.
-At 5,120 shells the exterior $\M{1}$--$\M{3}$ RMS difference in $f$ is 0.12036 in both problems.
-For $\M{2}$--$\M{3}$ it is 0.01066.
-After matching the fluxes, 96.5\% of the exterior $\M{1}$--$\M{3}$ difference remains relative to using HLL for $\M{1}$ at the same core radius.
-The ratio measures sensitivity to the flux choice. Closure, realizability and flux errors can interact.
+For Fig.~\ref{fig:thermal} we first average conserved fields by volume onto 80 common shells, then form $f$ and $T_r=(E_r/a_r)^{1/4}$, with radiation constant $a_r$.
+At 10,240 shells the exterior RMS gaps in $f$ are 0.11612 for $\M{1}$--$\M{3}$ and 0.01227 for $\M{2}$--$\M{3}$ in both spheres.
+Matching the fluxes retains 97.7\% of the exterior $\M{1}$--$\M{3}$ gap obtained with HLL for $\M{1}$ at fixed core radius.
+Across the surface the same change reduces the RMS temperature gap from 29.98 to 17.13~K in heating and from 70.81 to 40.29~K in cooling.
+In cooling the two ranks' last RMS temperature changes sum to 118.62~K, yet their signed difference profile changes by only 4.69~K RMS. Common numerical errors can cancel.
 
-In cooling, the exterior $\M{1}$--$\M{3}$ gap is 17 times the sum of the two ranks' last mesh changes (Fig.~\ref{fig:thermal}).
-Across the surface the temperature gap is 44.94~K, below the corresponding sum of 94.96~K.
-The signed difference profile itself changed by just 2.29~K RMS. Both temperatures can move together and leave a persistent gap.
+To resolve the dense side, we also average radiation energy over a fixed layer $1.953125\times10^{11}$~cm thick immediately inside the surface.
+Doubling from 5,120 to 10,240 shells lowers $T_r$ there by 26.0--27.6~K in heating and 59.9--63.8~K in cooling.
+Each drop exceeds twice the corresponding spread among ranks on the finest grid (10.66 and 25.43~K). Gas temperatures change by at most 0.067 and 1.49~K.
+Both meshes have dense-cell optical depths below unity, so the thick-cell correction is inactive.
+A single refinement in this regime cannot establish a convergence rate. Ranking the closures by accuracy would require an independent transport solution.
 
-A second diagnostic holds a layer of thickness $1.953125\times10^{11}$~cm fixed just inside the interface.
-We average radiation energy by volume before converting to temperature.
-For all three ranks the temperature rises from 1,280 to 2,560 shells, then falls by 18.7--19.7~K in heating and 38.1--40.5~K in cooling at 5,120 shells.
-The corresponding gas temperatures change by at most 0.21 and 5.21~K.
-The absolute radiation temperatures remain sensitive to radial resolution. Ranking the closures by accuracy would require an independent transport solution.
 \FloatBarrier
 
 \subsection{Matching the Hermite projection}
@@ -92,6 +143,23 @@ The tuned degree-three filter gave the smallest RMS on both fine grids. The smal
 At $16^3$ the displaced degree-three peak increased by 0.005\%.
 The six independent field timing medians changed by less than 0.7\%. The experiment supports a change in accuracy at similar cost.
 A further 132 stellar calculations required no retries or thermal fallbacks. For the tuned runs the peak relative mass and energy balance errors were $\pow{6.45}{-16}$ and $\pow{2.08}{-15}$.
+
+\runin{Why the peak grows with degree}
+In the tuned centred case at \texttt{dd84c99}, the peak acceleration error rises from $\pow{2.001}{-6}$ at degree two to $\pow{2.248}{-6}$ at degree three, even though the RMS falls by 0.34\%.
+Changing only the Poisson stencil in a free-space lattice Green function calculation \citep{gabbard} makes the distinction clearer.
+The fourth-order calculation reproduces the James field to within $\pow{1.08}{-12}$.
+An eighth-order stencil lowers both RMS errors but raises the peaks to $\pow{2.370}{-6}$ and $\pow{2.620}{-6}$.
+The gap between degrees is nearly unchanged.
+
+The two fourth-order maxima coincide up to symmetry.
+At the common point $(0.02591,0.06784,1.00534)$, we split the signed $z$-force difference of $\pow{2.469}{-7}$ by averaging the interior source filter over eight grid origins, offset by zero or one gravity spacing per axis.
+This translation-invariant average commutes with the continuum inverse, so filtering the analytic potential isolates the mean projection and reciprocal return.
+Together they account for 82.79\% of the gap relative to ordinary Hermite interpolation with exact derivatives.
+Restoring the actual grid alignment contributes 16.81\%, including its interaction with the fourth-order stencil.
+The stencil on the averaged source contributes 0.63\%, and exact-data interpolation contributes $-0.23\%$.
+These signed shares apply at this location only.
+The change in the effective first derivative along $z$ contributes $\pow{2.84}{-7}$ to the transfer term, while the new third derivative offsets only $\pow{8.37}{-9}$.
+The larger error comes primarily from the changed weight and accuracy of lower derivatives near the compact source surface.
 
 \subsection{A shock transient and the history of a slope limiter}
 A separate body-fitted benchmark follows Mach 20 flow around a sphere on $N^3$ cells.
@@ -163,18 +231,33 @@ Limiting $\vect j$, $q$, density and tracer separately allows a density slope to
 Transforming back preserves the cell mean.
 
 With seed 12345 the peaks for $16<t\leq32$ were
-$\pow{6.14}{-15}$, $\pow{1.08}{-14}$, $\pow{3.14}{-14}$ and $\pow{3.29}{-14}$ in order of increasing mesh width.
+$\pow{6.14}{-15}$, $\pow{1.08}{-14}$, $\pow{3.14}{-14}$ and $\pow{3.29}{-14}$ in order of increasing $N$.
 At $49^3$ the earlier peak grew from $\pow{1.03}{-11}$ to $\pow{2.12}{-11}$ even though the median fell by 76\%.
 Only this seed was followed beyond $t=16$.
 All 12 adjacent-mesh density and pressure differences at $t=16,32$ decreased relative to the previous adaptive scheme.
 For example, the $t=32$ density difference fell from 2.453\% on the coarsest pair to 1.253\% on the finest pair with primitive limiting.
 Figure~\ref{fig:slopes} separates the early reversal from the late reduction in asymmetry.
-The runs used an instrumented driver. The final implementation reproduced the $25^3$ means through $t=32$ byte for byte. The replay on larger meshes covered only $t\leq0.25$.
 
 \begin{figure}[htbp]
 \centering\includegraphics[width=\linewidth]{figures/slope_basis.pdf}
 \caption{Mach 20 flow, seed 12345. Each line links runs on the same mesh with the same adaptive damping. The only change is the basis for slope limiting. The early $49^3$ case illustrates why suppressing late asymmetry alone is an incomplete test. A symmetric displacement of the shock could escape either diagnostic.}\label{fig:slopes}
 \end{figure}
+
+\runin{Bounds for individual fields}
+A follow-up on the same four meshes varied $\beta$ in $\operatorname{minmod}(s,\beta l,\beta r)$, where $s$ is the half-cell slope and $l,r$ are one-sided mean jumps.
+The standalone benchmark defaults to $\beta=1/2$.
+The option \code{--field-bounds} uses $9/16$ for density, $2/3$ for each component of $\vect j$ and 1 for radial $q$, retaining $1/2$ for angular $q$ and the tracer.
+We selected these values using seed 12345.
+
+At $t=32$ the bounds narrowed the 10--90\% pressure rise and reduced the first axial cell's pressure deficit relative to the stagnation estimate on all four grids.
+On $25^3$ the RMS of angular second differences in density, normalized by four times the RMS density in the $15^\circ$ cone out to 1.14 sphere radii, fell from 0.001353 to 0.001031.
+On $37^3$ the pressure width fell from 1.585 to 1.461 cells.
+On $49^3$ the early mirror peak fell from $\pow{2.121}{-11}$ to $\pow{1.134}{-11}$, still above the conserved-slope result.
+Only two of four seeds improved on this mesh. The early peak for seed 12345 increased on the other three meshes.
+At $t=32$ the relative $L^1$ density differences between adjacent grids grew by 3.2--5.0\% compared with uniform primitive bounds despite the sharper shock.
+
+Both primitive studies used instrumented drivers on MrCharlie with headers from \texttt{1b83836}.
+For both sets of bounds the final driver reproduced the $25^3$ fields byte for byte at $t=32$. On larger meshes the replay compared diagnostics only through $t=0.25$.
 \FloatBarrier
 \section{Interpretation and limits}
 Three distinctions affect how these results can be used.
@@ -190,7 +273,7 @@ The production problem catalog does not combine self-gravity, tabulated matter, 
 Conservation at a discrete stellar equilibrium and convergence on forced smooth data are useful prerequisites for such calculations, but neither tests accuracy in a realistic stellar disruption.
 
 \section{Reproducibility}\label{sec:repro}
-The integrated code revision is \texttt{680067813f7694e786414d44cdf1019ce1ae472b}.
+The integrated code revision is \texttt{21e588b63fb502b165666dfe3220199539e1d6ab}.
 The clean Release build used GCC 15.2.0, C++23, CMake 4.2.3, Ninja 1.13.2, HPX 2.0.0, FFTW 3.3.10 and HDF5 1.14.6 on an AMD Ryzen 9 3900X (Sagan).
 We enabled tests, manufactured solutions, James boundaries and the optional Helmholtz library at \texttt{c5ada4f1e10ee5eae159758b404b98187027ca81}.
 CPU runs used double precision and native architecture optimization.
@@ -240,7 +323,7 @@ It accumulates the two component errors separately. Their arithmetic mean and th
 The AMR probe checks the sum of leaf volumes, recomputes the update count from the occupied levels and compares checkpoint datasets one row at a time.
 The reduction also recomputes the refinement rates from the raw errors and verifies that every registered test has a passing result.
 For the archived timing comparison, the log ratio of the two interpolated times is piecewise linear in log error.
-Its extrema occur at the ends of the common range or at an interior knot of either curve. The supplied table includes all four such points per field.
+Its extrema occur at the ends of the common range or at an interior knot of either curve. The supplied tables include all four such points per field and the corresponding breakpoints for the inverse comparison at equal time.
 
 \runin{Scope of the record}
 The scripts rebuild a clean tree from local Git objects, repeat the integrated measurements, and reduce the historical comparisons from tracked data.
