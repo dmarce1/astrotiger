@@ -83,6 +83,16 @@ private:
         long long &active;
         stellar::Patch const *patch;
         std::array<P, nodes> phi;
+#ifdef ASTROTIGER_STELLAR_LIMITER_AUDIT
+        Base const *owner = nullptr;
+        void audit(int edge, int i, int step, int j, P &theta) const {
+            if (owner->densityAudit)
+                for (std::size_t lane = 0; lane < P::size(); ++lane)
+                    if (theta[lane] < 1)
+                        theta[lane] =
+                            owner->densityAudit(patch[lane], edge, i, step, j, dt, theta[lane]);
+        }
+#endif
         P mass(int edge) const {
             return P([&](auto lane) { return patch[lane].anti[edge][stellar::rho]; });
         }
@@ -112,6 +122,9 @@ private:
             std::array<P, nodes> density;
             Element<P> low, delta{};
             Transfer<P> transfer{dt, run.stats.active, &run.patches[first], {}};
+#ifdef ASTROTIGER_STELLAR_LIMITER_AUDIT
+            transfer.owner = &run;
+#endif
             for (int j = 0; j < nodes; ++j) {
                 density[j] = P([&](auto lane) { return s.u[base(lane) + j][stellar::rho]; });
                 low[j] = load(out.u, j);
