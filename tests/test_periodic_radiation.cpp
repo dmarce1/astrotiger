@@ -58,6 +58,14 @@ TEST(PeriodicRadiation, RejectsUnrepresentableCubeExtentsBeforeAllocation) {
         {"gaussian_diffusion_m1", .2, 1291, 1, false, 0, restart, 0}), std::length_error);
 }
 
+TEST(PeriodicRadiation, TelegraphRejectsIndicesOutsideStoredOctant) {
+    Telegraph const ref(7, 0.);
+    EXPECT_NO_THROW(ref(3, 3, 3));
+    EXPECT_THROW(ref(0, -1, 0), std::out_of_range);
+    EXPECT_THROW(ref(4, 0, 0), std::out_of_range);
+    EXPECT_THROW(ref(0, 0, 4), std::out_of_range);
+}
+
 TEST(PeriodicRadiation, TelegraphMatchesInitialGaussianAveragesAndFluxSymmetry) {
     for (int n : {7, 16}) {
         Telegraph const initial(n, 0), evolved(n, .2);

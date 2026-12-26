@@ -80,6 +80,11 @@ TEST(Grid, PhysicalBoundaryTracksCheckpointTimeAndWork) {
     constexpr double start = .00013, end = .0004;
     grid.writeCheckpoint(filename, 1, start);
     grid.domain.work = 1;
+    for (double endTime : {std::numeric_limits<double>::quiet_NaN(),
+             std::numeric_limits<double>::infinity()}) {
+        EXPECT_THROW(grid.readCheckpoint(filename, endTime), std::invalid_argument);
+        EXPECT_EQ(grid.domain.work, 1);
+    }
     EXPECT_THROW(grid.readCheckpoint(filename, 0), std::invalid_argument);
     EXPECT_EQ(grid.domain.work, 1);
     grid.readCheckpoint(filename, end);
@@ -263,6 +268,20 @@ TEST(GridOutput, VisitRestartPreservesCompleteUnterminatedFrames) {
     }
 }
 
+TEST(GridOutput, VisitRestartStopsAtTheFirstReplayedOrInvalidCycle) {
+    GridFiles files;
+    auto const path = files.base + ".visit";
+    std::string const prefix = "!NBLOCKS 1\nX.0.silo\nX.2.silo\n";
+    for (int cycle : {-1, 1, 2}) {
+        std::ofstream(path) << prefix << "X." << cycle << ".silo\nX.3.silo\n";
+        visualization::recordFrame(path, "X.4.silo", 4, true);
+        std::ifstream index(path);
+        std::string series;
+        std::getline(index, series, '\0');
+        EXPECT_EQ(series, prefix + "X.4.silo\n");
+    }
+}
+
 TEST(GridOutput, VisitIndexIsRelativeAndDropsReplayedFrames) {
     GridFiles files;
     Grid<double, 2, 1> grid;
@@ -433,6 +452,42 @@ TEST(GridOutput, HydroRestartChecksFluxNodesBeforeReplacingTheLiveState) {
     auto const original = grid.state().getDensity()[1];
     EXPECT_THROW(grid.readCheckpoint(path, .5), std::runtime_error);
     EXPECT_TRUE((grid.state().getDensity()[1] == original).min());
+}
+
+TEST(GridOutput, RejectsMissingStaggeredMagneticPayload) {
+    GridFiles files;
+    auto const path = files.base + ".chk.h5";
+    HyperSubgrid<double, 2, 8, 2, Rk2Stage2<double>, MHDState> grid;
+    grid.initialize([](auto const&) {
+        return MHDState<double, 2>::fromPrimitive(1., {}, 1., {0., .5, 0.});
+    });
+    grid.writeCheckpoint(path, 1, .125);
+    {
+        H5::H5File file(path, H5F_ACC_RDWR);
+        auto const space = file.openDataSet("ct_magnetic").getSpace();
+        file.unlink("ct_magnetic");
+        file.createDataSet("ct_magnetic", H5::PredType::NATIVE_DOUBLE, space);
+    }
+    auto const original = grid.state()[6][0];
+    EXPECT_THROW(grid.readCheckpoint(path), std::runtime_error);
+    EXPECT_TRUE((grid.state()[6][0] == original).min());
+}
+
+TEST(GridOutput, RejectsMissingMomentumPayloadBeforeReplacingState) {
+    GridFiles files;
+    auto const path = files.base + ".chk.h5";
+    Grid<double, 2, 1> grid;
+    grid.initialize([](auto const&) { return problems::hydroState(1, .25, 0, 1); });
+    grid.writeCheckpoint(path, 2, .25);
+    {
+        H5::H5File file(path, H5F_ACC_RDWR);
+        auto const space = file.openDataSet("s_x").getSpace();
+        file.unlink("s_x");
+        file.createDataSet("s_x", H5::PredType::NATIVE_DOUBLE, space);
+    }
+    auto const momentum = grid.state()[0][0];
+    EXPECT_THROW(grid.readCheckpoint(path), std::runtime_error);
+    EXPECT_TRUE((grid.state()[0][0] == momentum).min());
 }
 
 TEST(GridOutput, CycleLimitAllowsFinalSnapshotButPreventsOverflow) {
