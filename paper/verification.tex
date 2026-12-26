@@ -1,5 +1,5 @@
 \section{Verification on the integrated revision}\label{sec:verification}
-We built a clean source archive of \rev{} and ran all 1,305 registered CTest cases.
+We built a clean source archive of \rev{} and ran all 1,491 registered CTest cases.
 All passed, with no skips or disabled cases.
 Of these cases, 640 come from testing 20 DG operator properties across four dimensions ($d=1$ through 4), four orders and two polynomial spaces. They include constant-flux cancellation, scalar versus SIMD agreement and mean preservation under subcell projection.
 The remaining tests cover angular closure and exchange, hydro and magnetic restarts, invalid input, application runs and stellar controls, among others.
@@ -23,7 +23,7 @@ This is a test of a smooth advected field over a short time. It does not determi
 
 \runin{Sedov blast}
 The initial density is one. Eight central base cells share the unit explosion energy.
-Table~\ref{tab:amr} counts the work of a single synchronized cycle on a $20^3$ base mesh.
+Table~\ref{tab:amr} counts the work between two successive synchronization times on a $20^3$ base mesh.
 At one refinement the clustered volume at the finer spacing is $13{,}824/40^3=21.6\%$ of the cube.
 The octree instead splits a single $4^3$ block, refining $512/40^3=0.8\%$.
 At two refinements, buffering covers the entire base mesh in the clustered calculation. Its coarsest occupied level is then one.
@@ -51,18 +51,22 @@ The octree ADER calculation used $N_0=12$, $\boldsymbol\Omega=(1,-2,2)$ and ende
 For each, the cycle-two patch table and all six modal datasets matched uninterrupted execution byte for byte.
 \FloatBarrier
 
-\runin{A rotating blast}
-On a $16^3$ base grid we compare a stationary frame with $\boldsymbol\Omega=(1,1,1)$ using RK.
-At each of 200 radii we evaluate the quadratic density on the active leaves in 262,144 equal-weight spherical Fibonacci directions.
-Rotation preserves spherical area, so both averages can be taken in mesh coordinates.
-On a single patch the two runs take 65 and 221 steps to $t=0.010$ and peak at the same sampled radius $0.195$.
-The largest difference in mean density is 0.0313 at radius 0.1125.
-With a single level of octree refinement, both runs take 56 synchronized steps to $t=0.004$ and the largest difference is 0.00324 at radius 0.1525.
-The two pairs have different final times. Comparing their discrepancies cannot establish a refinement rate.
+\runin{A quarter turn during a blast}
+We ran the RK solver on a $16^3$ base grid with one or two octree refinements, comparing $\boldsymbol\Omega=0$ with $\boldsymbol\Omega=50\pi(1,1,1)/\sqrt{3}$.
+At $t=0.01$ the rotating mesh has turned through $\pi/2$.
+At 200 radii we averaged the active quadratic density over 262,144 equal-weight spherical Fibonacci directions.
+Rotation preserves spherical area, so we could evaluate both means in mesh coordinates.
+Reducing the angular sample to 32,768 changed the radial difference by at most $\pow{2.38}{-4}$.
+
+With one refinement the stationary and rotating runs took 140 and 309 common steps and both ended with 18,432 active cells.
+With two refinements they took 326 and 490 steps, ending with 54,272 and 72,192 cells.
+Rotation reduced the sampled peak by 9.28\% and 8.21\%, respectively (Fig.~\ref{fig:rotation}).
+The largest absolute difference was 0.1726 at $r=0.1425$ with one refinement and 0.1791 at $r=0.1775$ with two.
+The result includes differences in time stepping and refinement history. It cannot isolate a spatial convergence rate for rotation.
 
 \begin{figure}[htbp]
 \centering\includegraphics[width=\linewidth]{figures/rotation.pdf}
-\caption{Spherical density means in the 3D Sedov blast. The lower panels show rotating minus stationary density on the same radial samples. The single-patch pair also differs in time discretization. Each refined run ends with 7,680 active cells.}\label{fig:rotation}
+\caption{Spherical density means for the 3D Sedov blast at $t=0.01$. The lower panels show rotating minus stationary density at the same radii. In both panels the sampled peak moves inward by one radial increment, 0.0025.}\label{fig:rotation}
 \end{figure}
 
 \subsection{Smooth gas and radiation transport}
@@ -84,7 +88,6 @@ The norm uses a separate five-point Gauss--Legendre rule per axis and excludes t
 It weights fields by their magnitudes in the chosen units. The accompanying data also give individual field errors.
 
 \input{refinement}
-\FloatBarrier
 
 \subsection{Radiation on the boundary of the moment cone}
 An exact right-moving beam has $E_r=H_x=P_{xx}=1+0.1\sin[2\pi(x-t/R)]$ in units $c=1$.
@@ -102,9 +105,20 @@ We also recomputed the two invariants in equation~\eqref{eq:invariants} from the
 Initially $\rho=1$, $v_x=0.01$, $u=0.01$ and $E_r=10^{-4}[1+0.25\cos(2\pi x)]$ with zero flux, in units $c=1$.
 The gas exchanges energy and momentum locally with absorption 10 and extinction 40.
 For $R=1,4$ the initial weighted mean energy is $0.01005+10^{-4}R$ and the initial weighted longitudinal momentum is $0.01$.
-The 18 runs cover first-order $\M{1}$ and orders one through four for both higher ranks.
-At $t=0.05$ the maximum relative discrepancies, summing the printed decimal profiles, were $\pow{9.21}{-17}$ in energy and $\pow{1.10}{-16}$ in momentum.
+The 18 gray runs cover first-order $\M{1}$ and orders one through four for both higher ranks.
+At $t=0.05$ the maximum relative discrepancies, summing the printed decimal profiles, were $\pow{9.29}{-17}$ in energy and $\pow{1.07}{-16}$ in momentum.
 The radiation fields still differed appreciably. In fourth-order $\M{3}$, increasing $R$ from 1 to 4 increased $\max E_r-\min E_r$ from $\pow{3.014}{-5}$ to $\pow{4.407}{-5}$ at the same physical time.
+
+\runin{Do frequency groups recover the gray limit?}
+For each angular rank we compared the gray and one-band profiles after advancing to $t=0.025$ at $R=2$.
+Among the printed fields in all 64 cells, the largest absolute discrepancy was $\pow{1.024}{-13}$ for first-order $\M{1}$ and $\pow{1.735}{-18}$ for both higher ranks at third order.
+An independent calculation of the $\M{1}$ backward Euler residual gave peaks of $\pow{5.81}{-14}$ for the gray calculation and $\pow{3.77}{-20}$ for one band. The two nonlinear solvers use different stopping criteria.
+
+A second pair per rank used third-order transport and two internal frequency edges at $x=2,5$ in the initial gas.
+For $(\kappa_1,\kappa_2,\kappa_3)=(0,10,40)$ and $(\sigma_1,\sigma_2,\sigma_3)=(0,3,0)$ the transparent band's reported moments agreed to within $10^{-16}$ with a free-streaming control.
+In the highest band the largest change in energy was $\pow{2.379}{-6}$ at each rank.
+The two spatially averaged invariants in equation~\eqref{eq:groupinvariants} remained within $10^{-15}$ of 0.01025 and 0.01.
+These checks test the coupling and the one-band limit. They give no convergence rate in frequency.
 
 \subsection{Relativistic contact resolution}
 We rebuilt the separate relativistic Sod benchmark against \rev{} and ran both fluxes on $64^2$, $128^2$ and $256^2$ cells with $s=3$.
@@ -174,27 +188,43 @@ For the $64^2$ Orszag--Tang vortex with HLLD at $t=0.5$, the maximum modal diver
 The one-dimensional Brio--Wu shock tube at $t=0.08$ had zero divergence by both measures.
 These measurements all use uniform meshes.
 
-\runin{Alfv\'en waves crossing a moving refinement boundary}
-We repeated the full-period test with HLLD and one adaptive level (Table~\ref{tab:ctamr}).
-The marker follows a wave crest and the hierarchy tests for refinement every four steps.
-Errors now weight leaf averages by volume. In 3D the wave travels along $(1,1,1)/\sqrt3$ and the measured transverse direction is $(-1,-1,2)/\sqrt6$.
-The exact cell average includes the factor $[\sin(\pi h_\ell)/(\pi h_\ell)]^3$.
+\runin{Alfv\'en waves on mixed levels}
+We repeated the full-period HLLD test with one refinement level and both stepping modes (Table~\ref{tab:ctamr}).
+On moving meshes the marker followed a wave crest. Testing the tags every four common steps or every two subcycled coarse steps gave the same cadence in fine steps.
+On fixed meshes the initial tags determined the layout throughout the period.
+The error weights each leaf average by its volume.
+In 3D the wave travels along $(1,1,1)/\sqrt3$ and the transverse diagnostic projects onto $(-1,-1,2)/\sqrt6$.
+The exact cell average includes $[\sin(\pi h_\ell)/(\pi h_\ell)]^3$.
 
 \begin{table}[htbp]
-\caption{Final diagnostics after one period on mixed levels. The 2D clustered layout changed five times including initialization and ended with 64 coarse--fine subfaces. The 3D octree changed twice and ended with 384 subfaces. The last columns give the largest absolute divergence coefficient and the largest normal jump at face quadrature nodes, including subfaces.}\label{tab:ctamr}
+\caption{One wave period on $16^2$ or $8^3$ base cells. Moving 3D runs use octree blocks. All others use clustered patches. The last columns measure the largest absolute modal divergence coefficient and normal jump at face nodes, including subfaces. Each pair shares its final cell count.}\label{tab:ctamr}
 \centering\small
-\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}rcrrrrr@{}}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrrrrr@{}}
 \toprule
-\lab{Base}&\lab{Method}&\lab{Steps}&\lab{Wave $L^1$}&\lab{Density $L^1$}&$\max|\nabla\cdot\vect B|_{\rm mode}$&$\max|[B_n]|$\\
+\lab{Mesh} & \lab{Steps} & \lab{Fine} & \lab{Updates} & \lab{Wave $L^1$} & \lab{Density $L^1$} & $\max|\nabla\cdot\vect B|_{\rm mode}$ & $\max|[B_n]|$\\
 \midrule
-$16^2$&CT &256&$\pow{1.836}{-5}$&$\pow{1.794}{-4}$&$\pow{5.55}{-17}$&$\pow{8.88}{-16}$\\
-$16^2$&GLM&260&$\pow{1.916}{-5}$&$\pow{1.942}{-4}$&$\pow{3.69}{-3}$&$\pow{6.53}{-4}$\\
-$8^3$&CT&165&$\pow{7.949}{-4}$&$\pow{7.223}{-4}$&$\pow{1.33}{-15}$&$\pow{6.66}{-16}$\\
+2D moving CT & Common & 256 & 212,992 & $\pow{1.836}{-5}$ & $\pow{1.794}{-4}$ & $\pow{5.55}{-17}$ & $\pow{8.88}{-16}$\\
+ & Subcycled & 256 & 204,800 & $\pow{1.848}{-5}$ & $\pow{1.794}{-4}$ & $\pow{5.55}{-17}$ & $\pow{7.77}{-16}$\\
+\addlinespace[2pt]
+2D moving GLM & Common & 260 & 216,320 & $\pow{1.916}{-5}$ & $\pow{1.942}{-4}$ & $\pow{3.69}{-3}$ & $\pow{6.53}{-4}$\\
+ & Subcycled & 260 & 208,000 & $\pow{1.927}{-5}$ & $\pow{1.942}{-4}$ & $\pow{3.69}{-3}$ & $\pow{6.53}{-4}$\\
+\addlinespace[2pt]
+3D moving CT & Common & 165 & 158,400 & $\pow{7.949}{-4}$ & $\pow{7.223}{-4}$ & $\pow{8.33}{-16}$ & $\pow{6.66}{-16}$\\
+ & Subcycled & 166 & 122,176 & $\pow{7.991}{-4}$ & $\pow{7.227}{-4}$ & $\pow{1.03}{-15}$ & $\pow{6.66}{-16}$\\
+\addlinespace[2pt]
+2D fixed CT & Common & 256 & 212,992 & $\pow{9.013}{-6}$ & $\pow{9.081}{-5}$ & $\pow{5.55}{-17}$ & $\pow{1.11}{-15}$\\
+ & Subcycled & 256 & 204,800 & $\pow{9.314}{-6}$ & $\pow{9.107}{-5}$ & $\pow{5.55}{-17}$ & $\pow{7.77}{-16}$\\
+\addlinespace[2pt]
+3D fixed CT & Common & 171 & 432,288 & $\pow{5.784}{-4}$ & $\pow{1.230}{-3}$ & $\pow{7.77}{-16}$ & $\pow{7.77}{-16}$\\
+ & Subcycled & 172 & 415,552 & $\pow{5.803}{-4}$ & $\pow{1.231}{-3}$ & $\pow{7.77}{-16}$ & $\pow{6.66}{-16}$\\
 \bottomrule
 \end{tabular*}
 \end{table}
 
-The near-zero divergence and trace mismatch coexist with measurable wave and density errors. They test the discrete constraints independently of the accuracy of the fluid update.
+Including initialization, the moving 2D layout changed five times and ended with 64 coarse--fine subfaces.
+The moving 3D layout changed twice and ended with 384 subfaces.
+On that mesh, 83 coarse cycles replaced 165 common steps. Subcycling reduced cell updates by 22.9\% and raised the wave error by 0.53\%.
+Both CT runs maintained the two magnetic constraints to roundoff despite a measurable wave error.
 Separate regression tests refine and coarsen the mesh, including partial coarsening and a moving three-level hierarchy.
 They check both magnetic constraints and all eight periodic integrals.
 The 3D example changes both the base spacing and the fraction refined, precluding a direct accuracy comparison with the 2D runs.
