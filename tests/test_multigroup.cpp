@@ -161,26 +161,29 @@ TYPED_TEST(Multigroup, SmoothScatteringSpectrumHasSignedDopplerEdgeMoments) {
     }
 }
 
-TYPED_TEST(Multigroup, ScatteringPopulatesAnEmptyTransparentBandOnlyInMotion) {
-    std::array<FrequencyGroup, 2> const bands{{{3 * this->temperature, 0, 6}, {infinity, 0, 0}}};
-    TypeParam solver(bands);
+TYPED_TEST(Multigroup, ScatteringPopulatesAnEmptyBandOnlyInMotion) {
     constexpr double ratio = 2;
-    for (double v : {0., 1e-5}) {
-        Gas const gas{rho * v, 0, 0, heat + rho * v * v / 2};
-        std::array rate{this->isotropic(blackbody * fraction), this->isotropic(0)};
-        solver.stageRate(rate, gas, rho, this->mu, gammaGas, 0, ratio, true);
-        // Averaging max(mu_out - mu_in, 0) over isotropic incidence
-        // gives (1 + mu_out)^2 / 4. Integrate its outgoing moments.
-        double const s = v * 6 * blackbody * edge / ratio;
-        EXPECT_NEAR(rate[1][0], s / 3, 2e-18);
-        EXPECT_NEAR(rate[1][1], s / 6, 2e-18);
-        if constexpr (std::tuple_size_v<typename TypeParam::Moments> >= 9) {
-            EXPECT_NEAR(rate[1][4], 2 * s / 15, 2e-18);
-            EXPECT_NEAR(rate[1][7], s / 10, 2e-18);
-        }
-        if constexpr (std::tuple_size_v<typename TypeParam::Moments> == 16) {
-            EXPECT_NEAR(rate[1][9], s / 10, 2e-18);
-            EXPECT_NEAR(rate[1][12], s / 30, 2e-18);
+    for (double opacity : {0., 6.}) {
+        std::array<FrequencyGroup, 2> const bands{
+            {{3 * this->temperature, 0, 6}, {infinity, 0, opacity}}};
+        TypeParam solver(bands);
+        for (double v : {0., 1e-5}) {
+            Gas const gas{rho * v, 0, 0, heat + rho * v * v / 2};
+            std::array rate{this->isotropic(blackbody * fraction), this->isotropic(0)};
+            solver.stageRate(rate, gas, rho, this->mu, gammaGas, 0, ratio, true);
+            // Averaging max(mu_out - mu_in, 0) over isotropic incidence
+            // gives (1 + mu_out)^2 / 4. Integrate its outgoing moments.
+            double const s = v * 6 * blackbody * edge / ratio;
+            EXPECT_NEAR(rate[1][0], s / 3, 2e-18);
+            EXPECT_NEAR(rate[1][1], s / 6, 2e-18);
+            if constexpr (std::tuple_size_v<typename TypeParam::Moments> >= 9) {
+                EXPECT_NEAR(rate[1][4], 2 * s / 15, 2e-18);
+                EXPECT_NEAR(rate[1][7], s / 10, 2e-18);
+            }
+            if constexpr (std::tuple_size_v<typename TypeParam::Moments> == 16) {
+                EXPECT_NEAR(rate[1][9], s / 10, 2e-18);
+                EXPECT_NEAR(rate[1][12], s / 30, 2e-18);
+            }
         }
     }
 }
@@ -207,6 +210,33 @@ TYPED_TEST(Multigroup, ScatteredBeamShiftsAgainstItsIncidentDirection) {
         EXPECT_GT(received[0], 0);
         EXPECT_NEAR(received[1], -sign * received[0] / 3, 1e-19);
         EXPECT_EQ(rate[sign > 0 ? 2 : 0], this->isotropic(0));
+    }
+}
+
+TYPED_TEST(Multigroup, NearAlignedBeamPopulatesEmptyBandWithoutCancellation) {
+    std::array<FrequencyGroup, 2> const bands{{{3 * this->temperature, 0, 1}, {infinity, 0, 0}}};
+    TypeParam solver(bands);
+    // For an incident cone with this cosine 1 - 2f + f^2 rounds to
+    // zero, while the upward rate proportional to (1-f)^2 is positive.
+    constexpr double f = 1 - 0x1p-29;
+    typename TypeParam::Moments cone{1, f};
+    if constexpr (cone.size() >= 9) {
+        cone[4] = f * f;
+        cone[7] = (1 - f * f) / 2;
+    }
+    if constexpr (cone.size() == 16) {
+        cone[9] = f * f * f;
+        cone[12] = f * cone[7];
+    }
+    Gas const gas{.01, 0, 0, heat + .00005};
+    std::array rate{cone, this->isotropic(0)};
+    solver.stageRate(rate, gas, 1, this->mu, gammaGas, 0, 1, true);
+    auto const& received = rate[1];
+    ASSERT_GT(received[0], 0);
+    EXPECT_LE(std::abs(received[1]), received[0]);
+    if constexpr (cone.size() >= 9) {
+        EXPECT_NEAR(received[1] / received[0], (2 + f) / 3, 1e-14);
+        EXPECT_NEAR(received[4] / received[0], (3 + 2 * f + f * f) / 6, 1e-14);
     }
 }
 

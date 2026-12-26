@@ -69,14 +69,14 @@ void outgoing(auto& transfer, auto const& u, Vector const& axis, double speed, d
         std::clamp(moment_detail::dot(axis, Vector{u[1], u[2], u[3]}) / u[0], -1., 1.) :
         0;
     double const p = u[0] > 0 ? std::clamp(pressure / u[0], f * f, 1.) : 1. / 3;
-    // The realizable range for q=<x^3> follows by testing (1 +/- x)(x-a)^2.
-    // Interpolate missing moments only in this upwind split, leaving the
-    // physical-space closures unchanged (Schneider, 2016, section 4).
-    double const qLo = f > -1 ? -p + sqr(p + f) / (1 + f) : -1;
-    double const qHi = f < 1 ? p - sqr(p - f) / (1 - f) : 1;
-    double q = 0.5 * (qLo + qHi);
-    if constexpr (rank == 3) {
-        if (u[0] > 0) {
+    // For variance V, write q = <x^3> = fp + aV. The bounds follow from
+    // testing (1 +/- x)(x-b)^2. Interpolate missing moments only in the
+    // upwind split (Schneider, 2016, section 4).
+    double const var = std::max(0., p - f * f);
+    double a = 0;
+    if (var > 0 && u[0] > 0) {
+        double const lo = -(1 - p) / (1 + f), hi = (1 - p) / (1 - f);
+        if constexpr (rank == 3) {
             auto const third = thirdMoment(u);
             double value = 0;
             for (int i = 0; i < 3; ++i) {
@@ -86,7 +86,9 @@ void outgoing(auto& transfer, auto const& u, Vector const& axis, double speed, d
                     }
                 }
             }
-            q = std::clamp(value / u[0], qLo, std::max(qLo, qHi));
+            a = std::clamp((value / u[0] - f * p) / var, lo, hi);
+        } else {
+            a = 0.5 * (lo + hi);
         }
     }
     // Cap the total departure at every outgoing angle. The sum of the
@@ -95,28 +97,33 @@ void outgoing(auto& transfer, auto const& u, Vector const& axis, double speed, d
     double const peak = std::max(left * (1 + f), right * (1 - f));
     double const bound = (1 - speed) * sqr((1 - speed) / (1 + speed));
     double const scale = scattering * (speed * peak > bound ? bound / peak : speed);
-    double const up = scale * right, down = scale * left;
-    transfer.up[0] = up * std::max(0., 1 - 2 * f + p) / 4;
-    transfer.down[0] = down * std::max(0., 1 + 2 * f + p) / 4;
-    transfer.up[1] = up * (2 - 3 * f + q) / 12;
-    transfer.down[1] = -down * (2 + 3 * f - q) / 12;
-    if constexpr (rank >= 2) {
-        // Mix the two-node Gauss and three-node Lobatto representations
-        // matching f,p,q. Weights 3/5,2/5 reproduce isotropic m4=1/5.
-        double const var = p - f * f;
-        double const a = var > 0 ? std::clamp((q - f * p) / var, -2., 2.) : 0;
-        double const x = p < 1 ? std::clamp((f - q) / (1 - p), -1., 1.) : 0;
-        double const gauss4 = p * p + a * (q - f * p);
-        double const m4 = 0.6 * gauss4 + 0.4 * (p - x * (f - q));
-        transfer.up[2] = up * (3 - 4 * f + m4) / 24;
-        transfer.down[2] = down * (3 + 4 * f + m4) / 24;
-        if constexpr (rank == 3) {
-            double const gauss = p * q + a * (gauss4 - f * q);
-            double const m5 = 0.6 * gauss + 0.4 * (q - x * x * (f - q));
-            transfer.up[3] = up * (4 - 5 * f + m5) / 40;
-            transfer.down[3] = -down * (4 + 5 * f - m5) / 40;
+    // Keep (1-x)^2 factored for a nearly aligned beam. Evaluating
+    // 1-2f+p directly can give an empty receiver zero energy but nonzero H.
+    auto const direction = [&](auto& out, double sign, double weight) {
+        double const z = sign * f, b = sign * a;
+        // w_i = <x^i (1-x)^2> after reflecting x for downward transfers.
+        double const w0 = sqr(1 - z) + var;
+        double const w1 = z * w0 + (b - 2) * var;
+        out[0] = weight * w0 / 4;
+        out[1] = sign * weight * (2 * w0 + w1) / 12;
+        if constexpr (rank >= 2) {
+            // Mix Gauss and Lobatto representations matching f,p,q. Weights
+            // 3/5 and 2/5 reproduce isotropic <x^4>=1/5. Gauss nodes satisfy
+            // x^2 = b x + p - b z. Lobatto has one interior node y.
+            double const y = p < 1 ? std::clamp(z - b * var / (1 - p), -1., 1.) : z;
+            double const interior = (1 - p) * sqr(1 - y);
+            double const gauss2 = p * w0 + b * (b - 2) * var;
+            double const w2 = 0.6 * gauss2 + 0.4 * (w0 - interior);
+            out[2] = weight * (3 * w0 + 2 * w1 + w2) / 24;
+            if constexpr (rank == 3) {
+                double const gauss3 = b * gauss2 + (p - b * z) * w1;
+                double const w3 = 0.6 * gauss3 + 0.4 * (w1 - y * interior);
+                out[3] = sign * weight * (4 * w0 + 3 * w1 + 2 * w2 + w3) / 40;
+            }
         }
-    }
+    };
+    direction(transfer.up, 1., scale * right);
+    direction(transfer.down, -1., scale * left);
 }
 
 // Axisymmetric angular integrals in the Cartesian moment storage order.
