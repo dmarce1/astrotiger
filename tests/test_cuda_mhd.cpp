@@ -9,21 +9,59 @@
 #include <gtest/gtest.h>
 
 #include "../src/cuda_mhd_basis.hpp"
+#include "../src/cuda_mhd_schedule.hpp"
 #include "amr_mhd.hpp"
 #include "cuda_backend.hpp"
+#include "cuda_mhd_faces.hpp"
 #include "mhd_problems.hpp"
 
 namespace {
+TEST(CudaMhd, HangingTracePassesPreserveConflicts) {
+    astro_cuda::mhd::StagePlan plan;
+    plan.hanging = {{0, 12, 1, 0, 0}, {0, 24, 1, 1, 0}, {14, 36, 2, 0, 0},
+        {42, 26, 1, 1, 0}, {50, 0, 1, 0, 0}, {36, 60, 1, 0, 0}, {72, 84, 1, 0, 0}};
+    astro_cuda::mhd::scheduleTraces<2>(plan);
+    // Sibling reads of 0 and the independent final face run together.
+    // Pass two waits on a read of 14 and overwrites at 26 and 0.
+    // The third pass reads the strided result of the second at 36.
+    EXPECT_EQ(plan.hangingEnds, (std::vector<int>{3, 6, 7}));
+    std::vector<int> targets;
+    for (auto const &f : plan.hanging)
+        targets.push_back(f.to);
+    EXPECT_EQ(targets, (std::vector<int>{12, 24, 84, 36, 26, 0, 60}));
+}
+
+TEST(CudaMhd, InteriorEnergyProjectionMatchesHostStage) {
+    using A = amr::PotentialBasis<3, 3>;
+    auto const op = astro_cuda::mhd::makeInteriorProjection();
+    ASSERT_EQ(op.count, op.rows);
+    A::Potential p{};
+    for (int j = 0; j < int(p.size()); ++j)
+        p[j] = std::sin(1.7 * (j + 1));
+    auto projected = p;
+    for (int r = 0; r < op.count; ++r) {
+        double delta = 0;
+        for (int k = 0; k < op.length[r]; ++k)
+            delta = std::fma(op.coefficient[k][r], p[op.source[k][r]], delta);
+        projected[op.target[r]] += delta;
+    }
+    for (double h : {1., .125, 1. / 19}) {
+        auto expected = p;
+        A::minimizeInteriorEnergy(expected, A::curl(p, {1., -.25, .5}, h), h);
+        for (int i = 0; i < int(p.size()); ++i)
+            EXPECT_NEAR(projected[i], expected[i], 3.e-15);
+    }
+}
+
 template <int D, int N>
 void compare(MhdCleaning cleaning, RiemannSolver solver, bool refine, int width = 4) {
     struct Restore {
-        MhdCleaning saved = globalOptions.hydro.mhdCleaning;
-        RiemannSolver flux = globalOptions.hydro.mhdSolver;
+        Options::Hydro saved = globalOptions.hydro;
         ~Restore() {
-            globalOptions.hydro.mhdCleaning = saved;
-            globalOptions.hydro.mhdSolver = flux;
+            globalOptions.hydro = saved;
         }
     } restore;
+    globalOptions.hydro.integrator = "rk";
     globalOptions.hydro.mhdCleaning = cleaning;
     globalOptions.hydro.mhdSolver = solver;
     auto run = [&](astro_cuda::Mode mode) {
@@ -44,10 +82,13 @@ void compare(MhdCleaning cleaning, RiemannSolver solver, bool refine, int width 
             grid.regrid(layout);
         }
         auto const before = grid.totals();
+        auto const count = astro_cuda::mhd::completedSteps();
         auto dt = grid.advance(0, 1, refine ? amr::TimeStepping::subcycle :
                                              amr::TimeStepping::synchronized);
         if (refine)
             dt += grid.advance(dt, 1, amr::TimeStepping::subcycle);
+        EXPECT_EQ(astro_cuda::mhd::completedSteps() - count,
+            !refine && mode == astro_cuda::Mode::gpu ? 1u : 0u);
         auto const after = grid.totals();
         for (std::size_t f = 0; f < after.size(); ++f)
             EXPECT_NEAR(before[f], after[f], 2.e-12);
@@ -213,6 +254,77 @@ TEST(CudaMhd, CflHandoffAndCompactGatherMatchRawTerms) {
     }
 }
 
+TEST(CudaMhd, RejectedStagesConsumeOnlyTheirOwnCflInput) {
+    if (!astro_cuda::available())
+        GTEST_SKIP();
+    using namespace astro_cuda::mhd;
+    using Gas = MHDState<double, 2>;
+    auto device = twoCellDevice();
+    // This isolated face drains the entire left cell for a large step.
+    // There is no host recovery in the direct device interface.
+    Geometry<2> const geometry[2]{{1., {1, 0}, {}}, {1., {}, {1, 0}}};
+    device->addBatch(geometry, 2, false);
+    device->prepare({}, FacePlan<2, 2>{});
+    Parameters p{Gas::adiabaticIndex(), 2., Gas::kDamping, {}, false, false};
+    constexpr int width = Device<2, 2>::glmSize;
+    std::array<double, 2 * width> packed{};
+    std::array<double, 2 * width + 1> out{};
+    auto const initial = Gas::fromPrimitive(1., {1., 0., 0.}, 1., {});
+    for (int f = 0; f < 9; ++f)
+        packed[3 * f] = packed[width + 3 * f] = initial[f];
+    double speed[2];
+    auto const count = completedSteps();
+    ASSERT_TRUE(device->applyPacked(0, 0, 2, packed.data(), p, nullptr, speed));
+    EXPECT_FALSE(device->advance(p, 2., false, out.data()));
+    EXPECT_EQ(completedSteps(), count);
+    EXPECT_FALSE(device->retained(0));
+    EXPECT_THROW(device->advance(p, .001, false, out.data()), std::logic_error);
+    ASSERT_TRUE(device->applyPacked(0, 0, 2, packed.data(), p, nullptr, speed));
+    EXPECT_TRUE(device->advance(p, .001, false, out.data()));
+    EXPECT_EQ(completedSteps(), count + 1);
+}
+
+TEST(CudaMhd, PositivityRescalesPhysicalNearVacuumSlope) {
+    if (!astro_cuda::available())
+        GTEST_SKIP();
+    struct Restore {
+        Options::Hydro saved = globalOptions.hydro;
+        ~Restore() {
+            globalOptions.hydro = saved;
+        }
+    } restore;
+    using Grid = amr::MHD<2, 2>;
+    using astro_cuda::Mode;
+    using astro_cuda::ScopedMode;
+    globalOptions.hydro.integrator = "rk";
+    globalOptions.hydro.mhdSolver = RiemannSolver::hll;
+    for (auto const cleaning : {MhdCleaning::ct, MhdCleaning::glm}) {
+        globalOptions.hydro.mhdCleaning = cleaning;
+        Grid grid(4, 0);
+        grid.initialize([](auto const &) {
+            return Grid::State::fromPrimitive(1., {}, 1., {});
+        }, [](auto const &) { return std::array{0.}; }, {});
+        // Positive at every node, but below the interior density margin.
+        // A tiny step isolates the bisection from the transport update.
+        grid.state(0)[3][1][0] = 1. - 1.e-12;
+        auto reference = grid;
+        {
+            ScopedMode const cpu(Mode::cpu);
+            ASSERT_DOUBLE_EQ(reference.advance(0., 1.e-20), 1.e-20);
+        }
+        ScopedMode const gpu(Mode::gpu);
+        auto const count = astro_cuda::mhd::completedSteps();
+        ASSERT_DOUBLE_EQ(grid.advance(0., 1.e-20), 1.e-20);
+        ASSERT_EQ(astro_cuda::mhd::completedSteps(), count + 1);
+        auto const &rho = grid.state(0)[3];
+        EXPECT_GT(rho[0][0] - std::abs(rho[1][0]) - std::abs(rho[2][0]), 1.e-8);
+        for (int f = 0; f < 9; ++f)
+            for (int m = 0; m < 3; ++m)
+                for (size_t i = 0; i < grid.cells(); ++i)
+                    EXPECT_NEAR(grid.state(0)[f][m][i], reference.state(0)[f][m][i], 2.e-12);
+    }
+}
+
 TEST(CudaMhd, WarmAdvanceKeepsLayoutAndReadsCurrentLimitedState) {
     if (!astro_cuda::available())
         GTEST_SKIP();
@@ -237,17 +349,21 @@ TEST(CudaMhd, WarmAdvanceKeepsLayoutAndReadsCurrentLimitedState) {
         }, [](auto const &) { return std::array{0.}; }, {.125, .25}, true);
         auto const step = [&](Grid &mesh, bool cold) {
             auto const before = astro_cuda::transfers();
+            auto const completed = astro_cuda::mhd::completedSteps();
             EXPECT_DOUBLE_EQ(mesh.advance(0., .001), .001);
             auto const after = astro_cuda::transfers();
-            // One CFL upload also feeds the first RK stage. The second
-            // stage reads freshly limited values. Only cold grids pay setup.
+            EXPECT_EQ(astro_cuda::mhd::completedSteps(), completed + 1);
+            // One CFL upload feeds every RK stage. Only the speed bound
+            // and accepted final state cross back to the host.
             std::size_t const values = mesh.useCT() ? Gpu::ctSize : Gpu::glmSize;
-            std::size_t const setup = sizeof(Gpu::Table) +
-                mesh.cells() * sizeof(astro_cuda::mhd::Geometry<2>);
-            EXPECT_EQ(after.uploads - before.uploads, cold ? 4u : 2u);
-            EXPECT_EQ(after.downloads - before.downloads, 3u);
-            EXPECT_EQ(after.bytesToDevice - before.bytesToDevice,
-                2 * mesh.cells() * values * sizeof(double) + (cold ? setup : 0));
+            EXPECT_EQ(after.downloads - before.downloads, 2u);
+            if (cold) {
+                EXPECT_GT(after.uploads - before.uploads, 1u);
+            } else {
+                EXPECT_EQ(after.uploads - before.uploads, 1u);
+                EXPECT_EQ(after.bytesToDevice - before.bytesToDevice,
+                    mesh.cells() * values * sizeof(double));
+            }
         };
         auto &state = grid.state(0);
         step(grid, true);
@@ -280,10 +396,10 @@ TEST(CudaMhd, WarmAdvanceKeepsLayoutAndReadsCurrentLimitedState) {
     }
 }
 
-TEST(CudaMhd, FacesAcrossBatchBoundary) {
+TEST(CudaMhd, ResidentLayoutAboveStreamingBatchLimit) {
     if (!astro_cuda::available())
         GTEST_SKIP();
-    // This single rectangular patch crosses 4096 cells in the middle of a row.
+    // A complete resident layout bypasses the streaming cut at cell 4096.
     compare<2, 2>(MhdCleaning::glm, RiemannSolver::hlld, false, 68);
 }
 

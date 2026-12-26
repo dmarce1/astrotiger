@@ -2,8 +2,26 @@
 
 #include <cstddef>
 #include <memory>
+#include <vector>
 
 namespace astro_cuda::mhd {
+
+// Accepted full RK steps on this host thread, excluding partial offload.
+std::size_t completedSteps() noexcept;
+
+template <int D>
+struct InteriorProjection {};
+
+// RT2 has 24 unresolved interior potential moments. Each correction
+// sees one slice of each of the three potential components, at most
+// three source indices along either continuous axis.
+template <>
+struct InteriorProjection<3> {
+    static constexpr int rows = 24, columns = 3 * 3 * 3;
+    int count;
+    unsigned char target[rows], length[rows], source[columns][rows];
+    double coefficient[columns][rows];
+};
 
 template <int D, int N>
 struct Basis {
@@ -24,7 +42,47 @@ struct Basis {
     double edge[N][N + 1];
     // Each A_ij contributes only to B_i and B_j.
     double curl[pairs][2][block][nodes];
+    // The positivity anchor needs the mean curl. On limited P1 grids
+    // the energy correction also uses the two linear magnetic modes.
+    static constexpr int anchor = N == 2 ? modes : 1;
+    static constexpr int depth = D == 3 ? N : 1;
+    double magnetic[pairs][2][block][anchor];
+    InteriorProjection<D> interior;
+    double tangential[2][N + 1][N + 1], axial[2][depth][depth];
     double electric[pairs][block][nodes];
+};
+
+template <int D, int N>
+struct FacePlan;
+
+// Absolute potential offsets in the packed array. One member per incident
+// edge segment, in the same quadrant order as the host exchange plan.
+struct StagePlan {
+    struct Member {
+        int slot, half;
+    };
+    struct Group {
+        int begin, end, source;
+    };
+    struct Copy {
+        int from, to;
+    };
+    struct Hanging {
+        int from, to, stride, tangential, axial;
+    };
+    struct Stencil {
+        int donor[2][2];
+    };
+    struct Fine {
+        int cells[4];
+    };
+    std::vector<Member> members;
+    std::vector<Group> groups;
+    std::vector<Copy> copies;
+    std::vector<Hanging> hanging;
+    std::vector<int> hangingEnds;
+    std::vector<Stencil> stencils;
+    std::vector<Fine> fine;
 };
 
 struct Parameters {
@@ -68,6 +126,7 @@ struct Device {
     static constexpr int glmSize = 9 * Table::modes;
     virtual ~Device() = default;
     static std::unique_ptr<Device> create(Basis<D, N> const &basis, int batch);
+    static bool fits(std::size_t count, std::size_t interfaces, bool ct);
     // A non-null speed requests only the CFL reduction. A rejected batch
     // must be re-evaluated with the host's original basis arithmetic.
     virtual bool apply(Input<D, N> const *cells, int count, Parameters params,
@@ -82,6 +141,10 @@ struct Device {
     // The output uses the same packing as the input plus one status double.
     virtual bool applyPacked(std::size_t batch, int first, int count, double const *state,
         Parameters params, double *result, double *speed) = 0;
+    virtual void prepare(StagePlan const &plan, FacePlan<D, N> const &faces) = 0;
+    // Consume the unchanged CFL input. On rejection the caller's original
+    // fields still contain the complete state for the normal retry path.
+    virtual bool advance(Parameters params, double dt, bool limited, double *state) = 0;
 };
 
 }    // namespace astro_cuda::mhd
