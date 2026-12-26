@@ -187,8 +187,9 @@ void scaledStar(Mesh &m) {
     for (bool hllc : {false, true}) {
         Run run(m, hllc, true, false);
         run.setReference(model, fit.spin);
-        run.conserveAngular = run.conserveMomentum = run.neighborHeat = true;
-        run.transport = Transport::directed;
+        require(run.conserveMomentum && run.conserveAngular && run.transport == Transport::directed,
+            "stellar conservation defaults");
+        run.neighborHeat = true;
         // The recovered discrete fixed point must have bitwise zero residual.
         State unperturbed = model;
         run.advance(unperturbed, .05, out, b, anchor);
@@ -273,18 +274,26 @@ void scaledStar(Mesh &m) {
         require(plus > 0 && minus < 0 && std::abs(minus / plus + 1) < .1 &&
                 std::abs(twice / plus - 2) < .15,
             "suppressed a signed small perturbation");
-#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
         // Refit the reference translation and exercise both signs of swept mass.
         pulse = model;
         for (auto &u : pulse.u)
             u = shiftNormal(shiftNormal(u, 0, .04), 1, -.02);
         run.setReference(model, fit.spin);
-        run.fe(pulse, out, 1.e-4);
+        constexpr double dt = 1.e-4;
+        run.fe(pulse, out, dt);
+        Totals const before(m, pulse, pulse), after(m, out, pulse);
+        for (int d = 0; d < 3; ++d) {
+            require(std::abs(after.com[d] - before.com[d] - dt * before.p[d]) < 1.e-14 * before.mass,
+                "translating star first mass moment");
+            require(std::abs(after.angular[d] - before.angular[d]) < 2.e-14,
+                "translating star angular momentum");
+        }
+#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
         run.simdSurface = false;
-        run.fe(pulse, b, 1.e-4);
-        require(!run.moving.empty() && !run.stats.fallbacks, "lost moving surface reference");
+        run.fe(pulse, b, dt);
         compareFields(out, b);
 #endif
+        require(!run.moving.empty() && !run.stats.fallbacks, "lost moving surface reference");
     }
     try {
         recover(m, StarIntegrals(m, Gas(m.n)), model);
@@ -324,8 +333,7 @@ void liveStar(Mesh &m) {
                 }
             }
             Run run(m, hllc, true, false);
-            run.conserveAngular = run.conserveMomentum = run.neighborHeat = true;
-            run.transport = Transport::directed;
+            run.neighborHeat = true;
             State const start = s;
             Totals const initial(m, s, start);
             run.advance(s, .05, a, b, anchor);
@@ -394,7 +402,9 @@ void boundary(Mesh &m) {
     m.field(s);
     State const start = s;
     Run run(m, true, true, false);
-    run.conserveMomentum = run.conserveAngular = run.neighborHeat = true;
+    // Isolate boundary escape on a single plane with no resolved stellar surface.
+    run.transport = Transport::original;
+    run.neighborHeat = true;
     run.advance(s, 1.e-5, a, b, anchor);
     Totals const t0(m, start, start), t1(m, s, start);
     require(s.escapedMass > 1.e-7 && std::abs(s.escapedEnergy) > 1.e-7, "empty boundary test");

@@ -266,8 +266,7 @@ void oblique() {
     for (bool hllc : {false, true}) {
         auto evolve = [&](Run &run, State &live) {
             run.setReference(model, fit.spin);
-            run.conserveAngular = run.conserveMomentum = run.neighborHeat = true;
-            run.transport = Transport::directed;
+            run.neighborHeat = true;
             for (int j = 0; j < 4; ++j)
                 run.advance(live, .08, a, b, anchor);
         };
