@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <span>
+#include <vector>
 
 #include "dg/dg_nodal.hpp"
 #include "gravity.hpp"
@@ -168,11 +169,23 @@ struct HermiteTransfer {
         return std::min(6, n / 4);
     }
 
+    // Full degree-three first-channel filters. The free coefficients leave
+    // the smooth and alternating matches unchanged. See nodal_hermite_mixed.md.
+    struct FirstFilter {
+        double cubic, a, b, g0, g2;
+    };
+    static constexpr FirstFilter firstFilters[] = {
+        {-2.5, -1968, -944, 3.75, -880},    // pure first derivative
+        {0.885, -4080.0287, 364.3528, 3.4153, -899.6426},    // two or three first derivatives
+        {6.5107, -1051.299, 1150.4519, 3.1381, -1390.6127},    // one first derivative with higher transverse orders
+    };
+
     // T=(2I-P-P^T)/4. Each factor (1-T) pairs adjacent phases, with a
     // double zero at the alternating frequency. Use all three in the bulk.
     using Filter = std::array<double, 13>;
     static constexpr Filter filter(
-        int radius, int channel, double f, double b, bool difference, int degree) {
+        int radius, int channel, double f, double b, bool difference, int degree,
+        int variant = 0) {
         int const pairs = radius == 6 ? 3 : (radius == 5 || (radius == 4 && channel == 3) ? 2 : 1);
         double const x = pairs, y = x * (x + 1) / 2;
         double const e = y + x / 3 + 8. / 45;
@@ -181,7 +194,7 @@ struct HermiteTransfer {
         // Only degree three has a coupled upper odd channel.
         double high = pairs == 3 ? 10 : pairs == 2 ? 4 : 1;
         if (channel == 1) {
-            constexpr double full[] = {0, -6, 0, -2.5};
+            double const full[] = {0, -6, 0, firstFilters[variant].cubic};
             high = radius == 6 ? full[degree] : radius == 5 ? (degree == 1 ? -5.5 : -4.) : .5;
         }
         double const correction = channel == 3 ? 64 * oddSixth : 0.;
@@ -204,7 +217,8 @@ struct HermiteTransfer {
     // Spectral corrections for full-width rows. The same rows supply
     // deposition and return. See benchmark/nodal_hermite_spectrum.md.
     template <int N>
-    static void addFirst(double *center, typename gravity::Hermite<N>::Row const &w, int end) {
+    static void addFirst(double *center, typename gravity::Hermite<N>::Row const &w, int end,
+        int variant = 0) {
         int const i = (N + 1) * end;
         // (P-P^T)/2 T^3 (1-T)^2. The even bases have zero constant
         // phase difference, giving a sixth-order zero in the deposit.
@@ -214,8 +228,10 @@ struct HermiteTransfer {
                 return -5.5 * w[i];
             else if constexpr (N == 2)
                 return -2.75 * w[i] - 192 * w[i + 2];
-            else
-                return 3.75 * w[i] - 880 * w[i + 2];
+            else {
+                auto const &p = firstFilters[variant];
+                return p.g0 * w[i] + p.g2 * w[i + 2];
+            }
         }() / 2048;
         for (int j = 0; j < 13; ++j)
             center[j - 6] += scale * skew[j];
@@ -227,8 +243,8 @@ struct HermiteTransfer {
             constexpr Filter u{1, -4, 2, 12, -17, -8, 28, -8, -17, 12, 2, -4, 1};
             constexpr Filter v{-1, 8, -26, 40, -15, -48, 84, -48, -15, 40, -26, 8, -1};
             double const first = w[i + 1], odd = w[i + 3] - first / 32;
-            constexpr double a = -1968;
-            constexpr double b = -944;
+            auto const &p = firstFilters[variant];
+            double const a = p.a, b = p.b;
             double const cu = (a * odd - b * (769. / 15360) * first) / 4096;
             double const cv = b * odd / 4096;
             for (int j = 0; j < 13; ++j)
@@ -237,7 +253,7 @@ struct HermiteTransfer {
     }
 
     template <int N>
-    void independent(int n, int base, double h, int channel) {
+    void independent(int n, int base, double h, int channel, int variant) {
         using H = gravity::Hermite<N>;
         using Line = DgNodal<double, 1, 4, Quadrature::gaussLobatto>;
         constexpr int left[4] = {-1, 0, 0, 1};
@@ -250,7 +266,7 @@ struct HermiteTransfer {
         // values and for derivatives of the Hermite basis.
         std::array<Filter, 4> smooth, correction;
         for (int k = 3; k <= radius; ++k) {
-            smooth[k - 3] = filter(k, channel, f, b, false, N);
+            smooth[k - 3] = filter(k, channel, f, b, false, N, variant);
             if (channel >= 2)
                 correction[k - 3] = filter(k, channel, f, b, true, N);
         }
@@ -284,7 +300,7 @@ struct HermiteTransfer {
                                 row[center + j - first] += v * smooth[reach - 3][6 + j] +
                                     (channel >= 2 ? delta * correction[reach - 3][6 + j] : 0.);
                             if (reach == 6 && channel == 1)
-                                addFirst<N>(row.data() + (center - first), w, end);
+                                addFirst<N>(row.data() + (center - first), w, end, variant);
                         }
                     }
                 }
@@ -295,7 +311,7 @@ struct HermiteTransfer {
         }
     }
 
-    HermiteTransfer(int n, int base, double h, int degree, int channel = -1) {
+    HermiteTransfer(int n, int base, double h, int degree, int channel = -1, int variant = 0) {
         int const radius = channel < 0 ? (degree == 1 ? 3 : 4) : support(n);
         count = std::min(n, 4 + 2 * radius);
         first = std::clamp(base - 1 - radius, 0, n - count);
@@ -303,7 +319,7 @@ struct HermiteTransfer {
             if (channel < 0)
                 prepare<N>(n, base, h);
             else
-                independent<N>(n, base, h, channel);
+                independent<N>(n, base, h, channel, variant);
         };
         switch (degree) {
         case 1:
@@ -320,6 +336,42 @@ struct HermiteTransfer {
 };
 
 using Axis = std::span<HermiteTransfer const>;
+
+// Select the first-derivative row by the other two tensor indices. Use
+// the same permutation-invariant rule on all axes and both transfers.
+constexpr int transferIndex(int j, int b, int c, bool mixed) {
+    if (!mixed || j != 1 || (b == 0 && c == 0))
+        return j;
+    return b == 1 || c == 1 ? 4 : 5;
+}
+
+struct Transfers {
+    std::vector<HermiteTransfer> rows;
+    int side = 0;
+    int count = 0;
+
+    Axis operator()(int j, int b, int c) const {
+        int const index = transferIndex(j, b, c, rows.size() > std::size_t(count * side));
+        return Axis(rows).subspan(index * side, side);
+    }
+};
+
+inline Transfers makeTransfers(int side, int n, double h, int degree, bool independent) {
+    Transfers table;
+    table.side = side;
+    table.count = independent ? degree + 1 : 1;
+    bool const mixed = table.count == 4 && HermiteTransfer::support(n) == 6;
+    int const sets = table.count + (mixed ? 2 : 0);
+    table.rows.reserve(side * sets);
+    for (int i = 0; i < sets; ++i) {
+        int const channel = i >= table.count ? 1 : (independent ? i : -1);
+        int const variant = i >= table.count ? i - table.count + 1 : 0;
+        for (int e = 0; e < side; ++e)
+            table.rows.emplace_back(n, n / 2 - side + 2 * e, h, degree, channel, variant);
+    }
+    return table;
+}
+
 inline gravity::Result solveChannel(Axis xs, Axis ys, Axis zs, int n, gravity::Solver &solver,
     auto const &rho, std::span<double> phi, std::span<std::array<double, 3>> g) {
     using Line = DgNodal<double, 1, 4, Quadrature::gaussLobatto>;
@@ -405,7 +457,7 @@ inline gravity::Result solveChannel(Axis xs, Axis ys, Axis zs, int n, gravity::S
     return result;
 }
 
-inline gravity::Result reciprocalGravity(Axis axis, int side, int n, gravity::Solver &solver,
+inline gravity::Result reciprocalGravity(Transfers const &axis, int n, gravity::Solver &solver,
     auto const &rho, std::span<double> phi, std::span<std::array<double, 3>> g) {
     std::fill(phi.begin(), phi.end(), 0.);
     std::fill(g.begin(), g.end(), std::array<double, 3>{});
@@ -417,11 +469,11 @@ inline gravity::Result reciprocalGravity(Axis axis, int side, int n, gravity::So
         maxima.relativeResidual = std::max(maxima.relativeResidual, current.relativeResidual);
     };
     // Add the small derivative contributions before the dominant potential.
-    for (std::size_t a = axis.size(); a != 0; a -= side)
-        for (std::size_t b = axis.size(); b != 0; b -= side)
-            for (std::size_t c = axis.size(); c != 0; c -= side) {
-                auto const r = solveChannel(axis.subspan(a - side, side), axis.subspan(b - side, side),
-                    axis.subspan(c - side, side), n, solver, rho, phi, g);
+    for (int a = axis.count - 1; a >= 0; --a)
+        for (int b = axis.count - 1; b >= 0; --b)
+            for (int c = axis.count - 1; c >= 0; --c) {
+                auto const r = solveChannel(axis(a, b, c), axis(b, a, c), axis(c, a, b), n, solver,
+                    rho, phi, g);
                 update(result.final, r.final);
                 update(result.screening, r.screening);
             }
