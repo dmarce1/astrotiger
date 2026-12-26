@@ -74,7 +74,9 @@ flags with componentwise `all_reduce`. Each operation has its own persistent
 communicator and increasing positive generation number across intervals.
 [HPX requires matching collective calls](https://docs.hpx.dev/latest/html/libs/full/collectives/docs/index.html)
 on every locality, including sites with no active patch. A rejected solver
-hydro stage causes all sites to retry together.
+hydro stage causes all sites to retry together. The RK exchange for the shared
+Riemann problem follows both limiting and the owner’s realizability check.
+The earlier RK snapshot stays available for temporal interpolation.
 
 For moving meshes, the [motion calculation](../include/amr_motion.hpp) uses
 the original donor index and box for face velocities. A local index map
@@ -96,7 +98,7 @@ The reported counters sum logical payloads over the full run.
 
 | Counter | Definition |
 | --- | --- |
-| `halo_buffers` | Nonempty directed peer buffers sent during stage exchanges, including retries. |
+| `halo_buffers` | Nonempty directed buffers for stages, retries and Euler moment corrections. |
 | `halo_bytes` | Total number of doubles in those buffers times `sizeof(double)`. |
 | `transfer_buffers` | One request and one reply per remote site per hydro or radiation interval. MHD counts active stage batches and replies. |
 | `transfer_bytes` | Transferred fields, patch descriptors and scalar controls, including returned fields or residuals. |
@@ -116,6 +118,11 @@ therefore require transport measurements.
 Workers use the CPU and a fixed set of connected localities. One host can
 test MPI serialization and process ownership. Inter-node scaling requires
 separate measurements.
+
+## Physics validation on MrCharlie
+
+See the [matched physics results](amr_distributed_physics.md) for the
+checkpoint and restart tests, example timings and communication costs.
 
 ## Reproducing a comparison
 
