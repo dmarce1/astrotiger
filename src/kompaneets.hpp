@@ -144,9 +144,8 @@ inline void powers(auto& thermal, auto const& rows) {
 // The scattering matrix itself depends on T. Bracket the scalar material heat
 // equation and update its secant from each new tridiagonal solution, without
 // forming a dense Jacobian. The angular iteration updates stimulated scattering.
-inline double temperatureSolve(auto& thermal, auto& rows, auto const& groups, auto& work,
-    double step, double speed, double available, double guess, double tempFactor,
-    double radiationUnit, double opacityOverRestTemperature) {
+inline double temperatureSolve(auto const& rows, auto const& work, double step, double available,
+    double guess, auto const& update) {
     double lo = 0, hi = available;
     for (auto const& p : work) {
         hi += p.initial[0];
@@ -156,16 +155,10 @@ inline double temperatureSolve(auto& thermal, auto& rows, auto const& groups, au
     }
     double heat = std::min(guess, hi), previous = heat, lastResidual = 0;
     for (int it = 0; it < 96; ++it) {
-        double const temperature = tempFactor * heat;
-        double const blackbody = moment_detail::weightedFourth(radiationUnit, temperature);
-        rates(thermal, groups, work, temperature, blackbody, opacityOverRestTemperature);
+        update(heat);
         if (step == 0) {
-            for (std::size_t g = 0; g < rows.size(); ++g) {
-                rows[g].energy = work[g].state[0];
-            }
             return heat;
         }
-        solve(thermal, rows, work, step, speed);
         double residual = heat - available;
         for (std::size_t g = 0; g < rows.size(); ++g) {
             residual += rows[g].energy - work[g].initial[0];

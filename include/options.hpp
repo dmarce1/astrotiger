@@ -13,6 +13,7 @@
 #include <string>
 
 #include "cosmology.hpp"
+#include "multigroup.hpp"
 #include "riemann_solver.hpp"
 
 enum class RotationClock : int { physical, supercomoving };
@@ -89,7 +90,7 @@ struct Options {
         std::string absorption;
         std::string scattering;
         std::string redistribution = "doppler";
-        bool compton = false;
+        radiation::Compton compton = radiation::Compton::none;
         double gasTemperature = 0;    // Initial slab temperature in K, zero for automatic.
 
         bool grouped() const {
