@@ -171,7 +171,7 @@ TEST(AmrGravity, DarkMatterExchangesMomentumWithGasAcrossLevelsAndRemeshing) {
 }
 
 TEST(AmrGravity, FastDarkMatterLimitsTheAcceptedGasStep) {
-    amr::Hydro3D mesh(2, 0);
+    amr::Hydro3D mesh(2, 0, amr::LayoutMode::patch, 2);
     mesh.initialize([](auto) { return stationary(1.); });
     std::array bodies{dark_matter::Particle{{0.99, 0.5, 0.5}, {100., 0, 0}, 1.e-5}};
     amr::PeriodicGravity gravity(mesh, 1., 1., bodies);
