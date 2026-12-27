@@ -72,3 +72,32 @@ The reference evaluates arithmetic on the represented operands in long
 double with a tolerance of 0.50001 output quantization steps. Tests also
 cover zero, cancellation, ties, rounding carry, subnormals, nonfinite input,
 invalid divisors, integer extrema and exponent boundaries.
+
+## CUDA validation
+
+The GPU test compares mantissas and exponents exactly against the C++ host
+implementation and checks the bytes of the decoded arrays. Each operation
+uses 257 blocks per width. The tests include zero denominators, subnormals,
+large values, rounding boundaries and a batch ending partway through a CUDA
+thread block. The independent long-double accuracy tests run on the CPU.
+
+The [CUDA benchmark](../tests/device.cu) processes roughly 4,194,304 values
+per launch, rounded down to whole blocks. Each timing is the median of seven
+CUDA event samples, with eight launches per sample following a warmup.
+All buffers reside on the device. Times exclude allocation and host transfers.
+These workloads differ from the CPU benchmark in batch size and data
+distribution, so comparing the two directly does not give an end-to-end
+speedup.
+
+### MrCharlie
+
+All eight widths passed on a Quadro P400 (SM 6.1, CUDA 12.0, GCC 8).
+This exercises the warp shuffle fallback. See the
+[112 kernel timings](mrcharlie_cuda.csv). For example, at width 32 the
+double-scalar multiply measured 1.045 ns per value and the
+corresponding divide measured 1.045 ns per value.
+The CUDA toolkit on this host needed an explicit host compiler.
+The tested CMake options were `-DBFP_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=61
+-DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-8 -DCMAKE_BUILD_TYPE=Release`.
+NVIDIA Compute Sanitizer reported zero errors on the P400 in both
+`memcheck` and `synccheck` modes.
