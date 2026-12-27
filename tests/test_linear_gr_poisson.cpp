@@ -1,7 +1,9 @@
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <numbers>
 #include <stdexcept>
@@ -30,6 +32,51 @@ TEST(LinearGrPoisson, CompactStateAndMetric) {
     EXPECT_THROW(Metric{}({-0.5, 0}), std::domain_error);
     EXPECT_THROW(Metric{}({0, 0.5}), std::domain_error);
     EXPECT_THROW(Metric{}({0, std::numeric_limits<double>::quiet_NaN()}), std::domain_error);
+}
+
+template <int N>
+void checkEnergySolve(int cells) {
+    Solver<1, N> solver(cells, 2.75);
+    std::vector<Potentials> full(cells * N), trial(cells * N);
+    std::vector<Derivatives<1>> gradients(cells * N);
+    for (double background : {0., 0.01, 0x1p40}) {
+        SCOPED_TRACE(::testing::Message() << N << " nodes, " << cells << " cells, " << background);
+        auto matter = [&](int i, int p) {
+            double const e = background == 0 ? 0. : background + ((5 * i + 3 * p) % 7) * 0x1p-10;
+            return detail::Matter{e, {0.2, -0.1, 0.4}, {0.1, 0.2, -0.1}};
+        };
+        solver.solve(matter, [&](int i, int p) -> auto & { return full[i * N + p]; },
+            [&](int i, int p) -> auto & { return gradients[i * N + p]; });
+
+        int reads = 0, derivativeCalls = 0;
+        std::fill(trial.begin(), trial.end(), Potentials{42., std::numeric_limits<double>::quiet_NaN()});
+        auto source = [&](int i, int p) {
+            ++reads;
+            return matter(i, p);
+        };
+        auto derivative = [&](int i, int p) -> auto & {
+            ++derivativeCalls;
+            return gradients[i * N + p];
+        };
+        solver.template solve<true>(source,
+            [&](int i, int p) -> auto & { return trial[i * N + p]; }, derivative);
+        EXPECT_EQ(reads, cells * N);
+        EXPECT_EQ(derivativeCalls, 0);
+        for (int i = 0; i < cells * N; ++i) {
+            EXPECT_EQ(trial[i].phi, 42.);
+            EXPECT_EQ(std::bit_cast<std::uint64_t>(trial[i].psi),
+                std::bit_cast<std::uint64_t>(full[i].psi)) << i;
+        }
+    }
+}
+
+TEST(LinearGrPoisson, EnergyOnlyMatchesFullSolveBitwise) {
+    for (int cells : {1, 2, 13}) {
+        checkEnergySolve<1>(cells);
+        checkEnergySolve<2>(cells);
+        checkEnergySolve<3>(cells);
+        checkEnergySolve<4>(cells);
+    }
 }
 
 // A moving plane wave with longitudinal and transverse kinetic stress.
