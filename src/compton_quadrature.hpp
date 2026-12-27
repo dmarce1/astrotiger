@@ -25,9 +25,10 @@ struct Ray {
 // Integrate on both the lab and the aberrated fluid sphere. With respect to
 // lab solid angle their sampling densities are 1 and 1/D². Partition unity
 // with the balance weights to resolve both beamed gain and broad extinction.
+template <int rank = 3>
 inline auto directions(Vector const& beta, bool slab, Vector pole = {}) {
     double const w = 1 / std::sqrt(1 - dot(beta, beta));
-    std::array<Ray, 52> rays{};
+    std::array<Ray, rank == 4 ? 76 : 52> rays{};
     // Rotate an antipodal pair of the lab quadrature onto a collimated
     // incident beam. Householder reflection preserves the angular rule.
     double const length = std::sqrt(dot(pole, pole));
@@ -59,6 +60,32 @@ inline auto directions(Vector const& beta, bool slab, Vector pole = {}) {
         for (int i = 0; i < 8; ++i) {
             double const x = Rule::nodes[i];
             add({x, std::sqrt(std::max(0., 1 - x * x)), 0}, Rule::weights[i] / 2);
+        }
+    } else if constexpr (rank == 4) {
+        // Degree-nine Lebedev rule for the fourth-order Gram matrix.
+        // Six axes, eight cube corners and 24 signed permutations of (a,b,0).
+        double const a = std::sqrt((1 - 1 / std::sqrt(3.)) / 2);
+        double const b = std::sqrt(1 - a * a);
+        for (double x : {-1., 1.}) {
+            for (int d = 0; d < 3; ++d) {
+                Vector v{};
+                v[d] = x;
+                add(v, 1. / 105);
+                for (double y : {-1., 1.}) {
+                    v[d] = x * a;
+                    v[(d + 1) % 3] = y * b;
+                    add(v, 1. / 35);
+                    v[d] = x * b;
+                    v[(d + 1) % 3] = y * a;
+                    add(v, 1. / 35);
+                }
+            }
+            double const u = 1 / std::sqrt(3.);
+            for (double y : {-u, u}) {
+                for (double z : {-u, u}) {
+                    add({x * u, y, z}, 9. / 280);
+                }
+            }
         }
     } else {
         // Degree-seven Lebedev rule. Its 26 nodes integrate the full

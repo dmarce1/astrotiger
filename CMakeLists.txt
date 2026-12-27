@@ -177,6 +177,7 @@ set(astrotiger_header
    include/silo_output.hpp
    include/simd.hpp
    include/species.hpp
+   include/species_ader.hpp
    include/srhd_problems.hpp
    include/srhd_state.hpp
    include/sod_shock_tube.hpp
@@ -337,7 +338,7 @@ set_property(SOURCE src/gravity.cpp src/amr_poisson.cpp APPEND PROPERTY COMPILE_
   $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-ffp-contract=off>)
 
 function(gravity_target target)
-  add_library(${target} STATIC ${ARGN} src/gravity.cpp src/gravity_multipole.cpp)
+  add_library(${target} STATIC ${ARGN} src/gravity.cpp src/gravity_fmm.cpp src/gravity_multipole.cpp)
   target_include_directories(${target} PUBLIC ${PROJECT_SOURCE_DIR}/include)
   target_compile_options(${target} PRIVATE ${CXX_FLAGS}
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
@@ -576,6 +577,25 @@ if(BUILD_TESTING)
     --initial.totalMass=0.01 --grid.boxLength=2)
   problem_test(GravityPeriodic --run.problem=gravity --run.mode=periodic --grid.order=4
     --grid.cellsPerAxis=16)
+  foreach(dim 2 3)
+    foreach(boundary multipole james periodic)
+      problem_test(GravityFmm${dim}_${boundary} --run.problem=gravity --run.mode=${boundary}
+        --gravity.solver=fmm --gravity.dimensions=${dim} --grid.cellsPerAxis=16 --grid.order=4)
+      set_tests_properties(Problems.GravityFmm${dim}_${boundary} PROPERTIES
+        PASS_REGULAR_EXPRESSION "solver=fmm dimensions=${dim} phi_relative_l2=[0-9]")
+    endforeach()
+  endforeach()
+  problem_test(GravityFmmBadDimensions --run.problem=gravity --gravity.dimensions=2)
+  problem_test(GravityBadSolver --run.problem=gravity --gravity.solver=unknown)
+  set_tests_properties(Problems.GravityFmmBadDimensions Problems.GravityBadSolver PROPERTIES WILL_FAIL TRUE)
+  problem_test(GravityFmmDarkMatter --run.problem=dark_matter --grid.cellsPerAxis=8
+    --initial.particleCount=37 --gravity.solver=fmm --run.finalTime=.0001)
+  problem_test(GravityFmmAmr --run.problem=sedov_3d --grid.cellsPerAxis=8
+    --gravity.selfGravity=true --gravity.solver=fmm --run.finalTime=.0001)
+  problem_test(GravityFmmJeans --run.problem=jeans_stable --gravity.solver=fmm
+    --grid.cellsPerAxis=8 --run.finalTime=.0001)
+  set_tests_properties(Problems.GravityFmmAmr Problems.GravityFmmDarkMatter
+    Problems.GravityFmmJeans PROPERTIES PASS_REGULAR_EXPRESSION "solver=fmm")
   foreach(mass 1e-170 1e170)
     problem_test(GravityPeriodicMass${mass} --run.problem=gravity --run.mode=periodic
       --grid.cellsPerAxis=8 --initial.totalMass=${mass})
@@ -794,6 +814,22 @@ if(BUILD_TESTING)
         --radiation.scattering=0,32 --run.finalTime=0.004)
     endforeach()
   endforeach()
+  foreach(method m1 m2 m3 m4)
+    problem_test(Pairs_${method} --run.problem=radiation_${method}
+      --radiation.groupEdges=0.5,1,2,4,8 --radiation.pairs=true --radiation.pairFraction=0.002
+      --radiation.gasTemperature=5e9 --radiation.gasBeta=0.6 --radiation.absorption=0
+      --radiation.clightRsla=2 --grid.order=2 --run.finalTime=0.0005)
+  endforeach()
+  problem_test(PairsNegative --run.problem=radiation_m2 --radiation.groupEdges=1,4
+    --radiation.pairs=true --radiation.pairFraction=-0.1)
+  problem_test(PairsWithoutFull --run.problem=radiation_m1 --radiation.groupEdges=1,4
+    --radiation.pairs=true --radiation.compton=relativistic)
+  problem_test(PairsMissingEdges --run.problem=radiation_m3 --radiation.pairs=true)
+  problem_test(PairsDisabled --run.problem=radiation_m1 --radiation.groupEdges=1,4
+    --radiation.pairFraction=0.1)
+  problem_test(M4GroupedWithoutFull --run.problem=radiation_m4 --radiation.groupEdges=1,4)
+  set_tests_properties(Problems.PairsNegative Problems.PairsWithoutFull Problems.PairsMissingEdges
+    Problems.PairsDisabled Problems.M4GroupedWithoutFull PROPERTIES WILL_FAIL TRUE)
   problem_test(ComptonSuperluminal --run.problem=radiation_m2 --radiation.groupEdges=1
     --radiation.compton=full --radiation.gasBeta=1)
   problem_test(ComptonBetaWithoutFull --run.problem=radiation_m1 --radiation.groupEdges=1
@@ -976,7 +1012,7 @@ if(BUILD_TESTING)
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
   gtest_discover_tests(dark_matter_tests)
 
-  add_executable(gravity_tests tests/test_gravity.cpp tests/test_hermite.cpp
+  add_executable(gravity_tests tests/test_gravity.cpp tests/test_gravity_fmm.cpp tests/test_hermite.cpp
     tests/test_gravity_density.cpp tests/test_hermite_multipole.cpp tests/test_literature_gravity.cpp)
   target_link_libraries(gravity_tests PRIVATE gravity GTest::gtest_main)
   target_compile_options(gravity_tests PRIVATE
@@ -1055,6 +1091,7 @@ if(BUILD_TESTING)
     tests/test_m4_exchange.cpp
     tests/test_m2_exchange.cpp
     tests/test_multigroup.cpp
+    tests/test_pairs.cpp
     tests/test_planck.cpp
     src/multigroup.cpp
     src/planck.cpp

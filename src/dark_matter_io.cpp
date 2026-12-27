@@ -66,6 +66,10 @@ namespace {
             require("order", config.order);
             require("gravity_box_length", config.length);
             require("gravity_constant", config.constant);
+            if (writing || file.attrExists("gravity_solver"))
+                require("gravity_solver", int(config.method));
+            else if (config.method != gravity::Method::multigrid)
+                throw std::runtime_error("Legacy dark matter checkpoints use multigrid");
             auto const &scale = config.scale;
             require("scale_initial", scale.initial);
             require("scale_rate", scale.rate);

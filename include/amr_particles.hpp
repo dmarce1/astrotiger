@@ -80,6 +80,7 @@ class ParticleBatch {
     std::vector<Source> sources_;
     std::vector<size_t> counts_;
 
+public:
     auto sources() const {
         struct MassPoint {
             Vector const &position;
@@ -91,6 +92,7 @@ class ParticleBatch {
             });
     }
 
+private:
     void mergeArrivals(size_t kept) {
         if (kept != local_.size()) {
             auto const first = local_.begin() + kept;

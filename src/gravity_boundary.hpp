@@ -17,13 +17,20 @@ struct Mesh {
     std::array<std::size_t, 3> stride;
     std::vector<double> phi;
 
-    Mesh(int width, int ghosts)
+    Mesh(int width, int ghosts, int dimensions = 3)
       : n(width)
       , layers(ghosts)
       , pitch(n + 2 * layers)
-      , stride{std::size_t(pitch) * pitch, std::size_t(pitch), 1}
+      , stride{dimensions == 3 ? std::size_t(pitch) * pitch : std::size_t(pitch),
+            dimensions == 3 ? std::size_t(pitch) : 1, dimensions == 3 ? 1u : 0u}
       , phi(stride[0] * pitch) {}
 
+    // Zero-based public cell coordinates. In 2D the third stride vanishes.
+    std::size_t cell(int i, int j, int k = 0) const {
+        return (i + layers) * stride[0] + (j + layers) * stride[1] + (k + layers) * stride[2];
+    }
+
+    // Internal 3D multigrid indexing.
     std::size_t index(int i, int j, int k) const {
         return (i + layers - 1) * stride[0] + (j + layers - 1) * stride[1] + (k + layers - 1);
     }
@@ -34,6 +41,13 @@ struct Mesh {
             (row + layers) * stride[(axis + 1) % 3] + (col + layers) * stride[(axis + 2) % 3];
     }
 };
+
+// Scalar FMM works directly in cells of the finest mesh.
+struct Fmm {
+    virtual ~Fmm() = default;
+    virtual void solve(Mesh &mesh, std::span<double const> density) = 0;
+};
+std::unique_ptr<Fmm> makeFmm(int n, int dimensions, bool periodic);
 
 // Fold the scaled density moments once. Each field differentiates the same
 // truncated exterior potential with respect to physical target coordinates.

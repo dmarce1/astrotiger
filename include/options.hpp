@@ -13,6 +13,7 @@
 #include <string>
 
 #include "cosmology.hpp"
+#include "gravity.hpp"
 #include "multigroup.hpp"
 #include "riemann_solver.hpp"
 
@@ -95,6 +96,8 @@ struct Options {
         std::string scattering;
         std::string redistribution = "doppler";
         radiation::Compton compton = radiation::Compton::none;
+        bool pairs = false;
+        double pairFraction = 0;    // Initial positrons per net electron.
         double gasBeta = 0.01;    // Initial v_x/c for full relativistic exchange.
         double gasTemperature = 0;    // Initial slab temperature in K, zero for automatic.
 
@@ -107,6 +110,8 @@ struct Options {
         bool selfGravity = false;
         int multipoleDegree = 4;
         bool darkMatter = false;
+        gravity::Method solver = gravity::Method::multigrid;
+        int dimensions = 3;
     } gravity;
 
     struct Output {
@@ -135,8 +140,9 @@ struct Options {
         ar & hydro.dualEnergy.pressureSwitch & hydro.dualEnergy.updateSwitch;
         ar & radiation.clightRsla & radiation.groupEdges & radiation.absorption & radiation.scattering;
         ar & radiation.redistribution & radiation.compton & radiation.gasTemperature
-           & radiation.gasBeta;
+           & radiation.gasBeta & radiation.pairs & radiation.pairFraction;
         ar & gravity.multipoleDegree & gravity.selfGravity & gravity.darkMatter;
+        ar & gravity.solver & gravity.dimensions;
         ar & output.enabled & output.interval;
         ar & checkpoint.restart & checkpoint.interval;
     }

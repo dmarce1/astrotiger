@@ -11,7 +11,7 @@ struct Result;
 
 class PeriodicPoisson {
 public:
-    PeriodicPoisson(int width, double length, double constant);
+    PeriodicPoisson(int width, double length, double constant, int symmetricCycles = 0);
     ~PeriodicPoisson();
 
     // The console's compact projection buffer doubles as the returned field.

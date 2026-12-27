@@ -117,6 +117,15 @@ TEST(Util, BinomialCoefficientsAvoidIntermediateOverflow) {
     EXPECT_EQ(binco(1, 2), 0);
 }
 
+TEST(Util, BinomialIndexMustAllowTheNextIncrement) {
+    EXPECT_THROW(binco(-1.f, 0x1p24f), std::overflow_error);
+    EXPECT_THROW(binco(1.5, 0x1p53), std::overflow_error);
+    EXPECT_THROW(binco(-1., std::numeric_limits<double>::infinity()), std::domain_error);
+    EXPECT_THROW(binco(std::numeric_limits<float>::quiet_NaN(), 1.f), std::domain_error);
+    EXPECT_EQ(binco(0x1p24f, 0x1p24f - 1.f), 0x1p24f);
+    EXPECT_EQ(binco(0x1p54, 0x1p54), 1.);
+}
+
 TEST(Util, NegativeExponentsAvoidOverflow) {
     EXPECT_EQ(ipow(2.0, -1024), 0x1p-1024);
     EXPECT_EQ(ipow(1.0, std::numeric_limits<int>::min()), 1);

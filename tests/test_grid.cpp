@@ -235,6 +235,70 @@ TEST(GridOutput, TensorModesRoundTrip) {
     checkGridOutput<double, 2, 3, Degree::tensor>();
 }
 
+TEST(GridOutput, ShiftedGridRestoresSpeciesBoundaryAndSiloCoordinates) {
+    using Mesh = HyperSubgrid<double, 2, 2, 1, Rk2Stage2<double>, EulerStateHLLC, Degree::total,
+        void, TransverseShocks<2>, HydroBoundary>;
+    GridFiles files;
+    auto const path = files.base + ".chk.h5";
+    Mesh source, replay;
+    auto const initial = [](auto const&) { return problems::hydroState(1, 0, 0, 1); };
+    source.initialize(initial, {-1, 3});
+    source.writeCheckpoint(path, 1, .125);
+    replay.readCheckpoint(path, .25);
+    replay.output(files.base, 1, .125);
+    {
+        std::unique_ptr<DBfile, decltype(&DBClose)> file(
+            DBOpen((files.base + ".1.silo").c_str(), DB_HDF5, DB_READ), DBClose);
+        ASSERT_TRUE(file);
+        std::unique_ptr<DBquadmesh, decltype(&DBFreeQuadmesh)> mesh(
+            DBGetQuadmesh(file.get(), "mesh"), DBFreeQuadmesh);
+        ASSERT_TRUE(mesh);
+        ASSERT_EQ(mesh->datatype, DB_DOUBLE);
+        for (int i = 0; i <= 2; ++i) {
+            EXPECT_EQ(static_cast<double const*>(mesh->coords[0])[i], .5 * (i - 1));
+            EXPECT_EQ(static_cast<double const*>(mesh->coords[1])[i], .5 * (i + 3));
+        }
+    }
+    auto const mixture = [](auto x, auto fractions) {
+        fractions[x[0] < 0 && x[1] > 1 ? 0 : 1] = 1;
+    };
+    replay.initializeSpecies(2, mixture);
+    EXPECT_EQ(replay.species()[0], 1.);
+    EXPECT_EQ(replay.species()[2], 0.);
+    source.initializeSpecies(2, mixture);
+    source.domain.inflow = replay.domain.inflow = [](auto const& x, double) {
+        return problems::hydroState(1., .1 * x[0], .1 * x[1], 1.);
+    };
+    ASSERT_EQ(source.advanceHydro(.125, .126), replay.advanceHydro(.125, .126));
+    EXPECT_TRUE((source.state().getDensity()[0] == replay.state().getDensity()[0]).min());
+
+    // A legacy checkpoint has no origin. Reusing a shifted grid must reset it.
+    source.initialize(initial);
+    source.writeCheckpoint(path, 2, .25);
+    replay.readCheckpoint(path, .25, 0);
+    replay.initializeSpecies(2, mixture);
+    EXPECT_EQ(replay.species()[0], 0.);
+}
+
+TEST(GridOutput, MalformedOriginDoesNotMoveTheLiveGrid) {
+    GridFiles files;
+    auto const path = files.base + ".chk.h5";
+    Grid<double, 2, 1> grid;
+    grid.initialize([](auto const&) { return problems::hydroState(1, 0, 0, 1); }, {-2, 0});
+    grid.writeCheckpoint(path, 0, 0.);
+    {
+        H5::H5File file(path, H5F_ACC_RDWR);
+        if (file.attrExists("cell_origin"))
+            file.removeAttr("cell_origin");
+        int const offset = 0;
+        auto const& type = H5::PredType::NATIVE_INT;
+        file.createAttribute("cell_origin", type, H5::DataSpace(H5S_SCALAR)).write(type, &offset);
+    }
+    EXPECT_THROW(grid.readCheckpoint(path), std::runtime_error);
+    grid.initializeSpecies(2, [](auto x, auto f) { f[x[0] < 0 ? 0 : 1] = 1; });
+    EXPECT_EQ(grid.species()[0], 1.);
+}
+
 TEST(GridOutput, FieldPrecisionIsIndependentOfCoordinatePrecision) {
     GridFiles files;
     using Fields = std::array<std::array<std::valarray<float>, 1>, 1>;
@@ -491,6 +555,36 @@ TEST(GridOutput, RejectsMissingStaggeredMagneticPayload) {
     auto const original = grid.state()[6][0];
     EXPECT_THROW(grid.readCheckpoint(path), std::runtime_error);
     EXPECT_TRUE((grid.state()[6][0] == original).min());
+}
+
+TEST(GridOutput, RejectsPartiallyAllocatedMomentumAndAcceptsCompleteChunks) {
+    GridFiles files;
+    auto const path = files.base + ".chk.h5";
+    Grid<double, 2, 1> grid;
+    grid.initialize([](auto const&) { return problems::hydroState(1, .25, 0, 1); });
+    grid.writeCheckpoint(path, 2, .25);
+    auto const& type = H5::PredType::NATIVE_DOUBLE;
+    {
+        H5::H5File file(path, H5F_ACC_RDWR);
+        auto space = file.openDataSet("s_x").getSpace();
+        file.unlink("s_x");
+        H5::DSetCreatPropList properties;
+        hsize_t const row[] = {1, 1, 2}, offset[] = {0, 0, 0};
+        properties.setChunk(3, row);
+        auto const data = file.createDataSet("s_x", type, space, properties);
+        space.selectHyperslab(H5S_SELECT_SET, row, offset);
+        std::array const values{.5, .5};
+        data.write(values.data(), type, H5::DataSpace(3, row), space);
+    }
+    EXPECT_THROW(grid.readCheckpoint(path), std::runtime_error);
+    EXPECT_EQ(grid.state()[0][0][0], .25);
+    {
+        H5::H5File file(path, H5F_ACC_RDWR);
+        std::array const values{.5, .5, .25, .25};
+        file.openDataSet("s_x").write(values.data(), type);
+    }
+    EXPECT_EQ(grid.readCheckpoint(path).cycle, 2);
+    EXPECT_EQ(grid.state()[0][0][0], .5);
 }
 
 TEST(GridOutput, RejectsMissingMomentumPayloadBeforeReplacingState) {
