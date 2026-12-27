@@ -243,7 +243,7 @@ bool processOptions(int argc, char* argv[]) {
     output.add_options()    //
         ("output.enabled", withDefault(opts.output.enabled), "write solution files and checkpoints")
         ("output.interval", po::value(&opts.output.interval),
-            "hydro/MHD/particle steps between snapshots (Sod 1, others 0 for endpoints only)")
+            "steps between snapshots or TOV samples (Sod 1, others 0 for endpoints only)")
         ("checkpoint.restart", po::value(&opts.checkpoint.restart),
             "resume hydro, MHD or dark matter from an HDF5 file")
         ("checkpoint.interval", withDefault(opts.checkpoint.interval),
@@ -580,7 +580,18 @@ bool processOptions(int argc, char* argv[]) {
             }
         }
     }
-    if ((benchmark == "brio_wu" || benchmark == "brio_wu_3d" || benchmark == "grmhd_shock") &&
+    bool const star = benchmark == "grhd_tov" || benchmark == "grmhd_tov";
+    if (star) {
+        if (values["grid.boxLength"].defaulted()) {
+            opts.grid.boxLength = 32;
+        }
+        if (values["hydro.atmosphereDensity"].defaulted() &&
+            values["hydro.atmospherePressure"].defaulted()) {
+            opts.hydro.atmosphereDensity = 1.e-10;
+            opts.hydro.atmospherePressure = 1.e-18;
+        }
+    }
+    if ((star || benchmark == "brio_wu" || benchmark == "brio_wu_3d" || benchmark == "grmhd_shock") &&
         values["hydro.gamma"].defaulted()) {
         opts.hydro.gamma = 2;
     }

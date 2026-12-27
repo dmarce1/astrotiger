@@ -2288,7 +2288,7 @@ The Hamiltonian and momentum residuals include $-16\pi E$ and $-8\pi S_i$.
 Setting `valencia::Parameters::fixedMetric` to true in the library holds a
 stationary background fixed for test-fluid runs.
 
-The CPU grid is a periodic unit box in one to three dimensions. Order 1
+The default CPU grid is a periodic unit box in one to three dimensions. Order 1
 uses a first-order finite-volume update for discontinuities. Orders 2–4
 use ADER-DG in smooth cells and local subcell limiting near shocks. The
 fluid update differentiates the conservative fluxes and uses one HLL flux
@@ -2395,8 +2395,8 @@ The optional static atmosphere is available at every order, including on
 dynamical spacetime. Like [Fields et al.](https://arxiv.org/pdf/2409.10384#page=4),
 we set sufficiently dilute gas at rest and allow magnetic support for the
 density floor. Supply positive proper density and pressure floors together
-in code units. Both default to zero, preserving exact vacuum. For GRMHD,
-a positive `--hydro.maxMagnetization` raises the local density floor to at
+in code units. Outside the TOV tests both default to zero, preserving exact
+vacuum. For GRMHD, a positive `--hydro.maxMagnetization` raises the local density floor to at
 least $\gamma_{ij}B^i B^j/\text{maxMagnetization}$. Its default is zero.
 At or below `--hydro.atmosphereCutoff` times the local floor (default 1.01,
 minimum 1), the gas resets to that density and the floor pressure at zero
@@ -2418,6 +2418,87 @@ drift below $5\times10^{-15}$. The limiter selected 10.9–20.0% of the
 cell updates. No rescaling or atmosphere was needed. The order-3 coupled
 magnetized wave and Alfvén wave above triggered no limiting at any of the
 four resolutions.
+
+## TOV stars with dynamical FO-CCZ4
+
+```sh
+cmake --build build --target astrotiger fo_ccz4_tests
+ctest --test-dir build -R '^(Tov|FoCcz4Box|Problems.Tov_)' --output-on-failure
+./build/astrotiger --run.problem=grhd_tov --output.interval=1 --hydro.shockThreshold=0.95
+./build/astrotiger --run.problem=grmhd_tov --output.interval=1 --hydro.shockThreshold=0.95
+```
+
+Both tests evolve the matter and all 58 FO-CCZ4 fields on a 3D Cartesian
+grid with harmonic slicing and zero shift. The initial data use the
+[Einstein Toolkit TOVSolver model](https://einsteintoolkit.org/thornguide/EinsteinInitialData/TOVSolver/documentation.html)
+in units $G=c=M_\odot=1$. The cold star has $p=100\rho^2$, total fluid
+energy density $e=\rho+p$, and $\rho_c=1.28\times10^{-3}$. The evolution
+uses the gamma-law gas with $\Gamma=2$. The radial solver integrates
+$R^2$, $m/R$, and $\log(r/R)$ using the log-enthalpy formulation of
+[SpECTRE's TovSolution](https://spectre-code.org/classRelativisticEuler_1_1Solutions_1_1TovSolution.html).
+It locates the surface at $h=1$ and matches to isotropic Schwarzschild there.
+The lapse satisfies $\alpha h=\alpha_s$ inside the star. The spatial
+metric is conformally flat, $\phi=r/R$, with zero extrinsic curvature and
+analytic first derivatives of the lapse and conformal factor. The integrated
+star has gravitational mass 1.40016, areal radius 9.58562 and isotropic
+radius 8.12514.
+
+`grmhd_tov` adds a weak poloidal field to this spherical solution. Following
+[GRaM-X](https://doi.org/10.1088/1361-6382/acf2d9) and
+[Deppe et al.](https://arxiv.org/abs/2109.12033), we confine the seed
+vector potential to the high-pressure interior. We use a smooth cutoff
+$A_i=C(-y,x,0)\max(p-0.04p_c,0)^2$ with $C$ chosen for a continuum
+orthonormal central field of $10^{-4}$. The same nodal derivatives used in
+the divergence diagnostic compute $\sqrt{\gamma}B^i=(\nabla\times A)^i$.
+They commute within each element. The measured field strength depends on
+resolution. The added magnetic energy perturbs the initial Hamiltonian
+constraint. This test follows the response to that perturbation without
+solving a magnetostatic equilibrium problem.
+
+The default is a short evolution to $t=0.25$ in a cube of side 32, with
+12 cells per axis, order 3 and CFL 0.25. Use an even cell count of at least
+four and order 2, 3 or 4. The outer faces copy the interior trace, so
+choose `--grid.boxLength` large enough to keep boundary effects away from
+the star for the duration of interest. The numerical atmosphere starts at
+$\rho=10^{-10}$, $p=10^{-18}$. Override both floors together using the
+Valencia controls above. The limiter acts on the full solution and can
+diffuse the surface on coarse grids.
+
+For this smooth core, the commands above raise the limiter threshold to
+0.95. On the default order-3, 12³ grid at $t=0.25$ this kept the relative
+central density changes to +0.0096% (GRHD) and +0.0107% (GRMHD) and
+retained 96.7% of the electromagnetic energy. The final magnetic divergence
+RMS increased from $3.89\times10^{-8}$ at the usual Valencia threshold
+of 0.2 to $4.45\times10^{-8}$ at 0.95. Both runs kept the same
+atmosphere and continued to use subcells near the surface. The threshold
+comparison is specific to this star, mesh and duration.
+
+`grhd_tov.csv` and `grmhd_tov.csv` contain initial and final diagnostics.
+A positive `--output.interval` adds samples every specified number of steps.
+The central density and lapse average the eight traces at the origin.
+The reported mass and radii describe the original spherical solution.
+`baryon_mass` is the evolving volume integral of densitized $D$.
+The corrected mass change subtracts atmosphere corrections after
+initialization and includes any net flux through the open faces.
+Constraint and magnetic divergence norms are coordinate-volume RMS values.
+`em_energy` integrates Eulerian electromagnetic energy over proper volume.
+These tests track numerical drift and field retention over a short interval.
+
+On MrCharlie at $t=0.25$, with `--hydro.shockThreshold=0.2`, the central
+density decreased by the following percentages. The last column gives the
+fraction of initial electromagnetic energy remaining in the magnetized run.
+
+| Order | GRHD 8³ | GRHD 12³ | GRMHD 8³ | GRMHD 12³ | EM energy retained, 12³ |
+|---|---:|---:|---:|---:|---:|
+| 2 | 2.29% | 1.94% | 5.92% | 4.57% | 80.7% |
+| 3 | 2.39% | 1.72% | 5.48% | 3.82% | 81.6% |
+| 4 | 1.64% | 1.14% | 3.62% | 2.48% | 86.8% |
+
+Across these twelve runs the absolute corrected relative baryon mass drift
+was below $1.4\times10^{-12}$. The initial magnetic divergence RMS was
+below $5\times10^{-22}$. These coarse grids resolve the magnetic seed
+differently, especially at order 2. The evolution is dissipative and the
+short runs do not establish long-term stability.
 
 ## Visualization and restart
 
