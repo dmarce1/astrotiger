@@ -42,6 +42,26 @@ void checkHalfAverages() {
         EXPECT_EQ((amr::prolong<D, 3>(full, child)[0]), (amr::prolong<D, 3>(compact, child)[0]));
 }
 
+TEST_F(WenoAmr, DiagonalHaloCarriesMeansAndOnlyNecessaryPredictors) {
+    using Use = amr::distributed::HaloUse;
+    using enum amr::distributed::HydroTrace;
+    auto const select = [](unsigned char corner, auto trace, int start) {
+        return amr::weno_detail::packet({.corner = corner}, trace, 1, start, 10);
+    };
+    EXPECT_EQ(select(Use::same, state, -1).state, 1);
+    EXPECT_EQ(select(Use::same, limited, -1).state, 0);
+    EXPECT_EQ(select(Use::same, predictor, 0).state, 0);
+    EXPECT_EQ(select(Use::finer, predictor, 0).state, 10);
+    EXPECT_EQ(select(Use::finer, predictor, 2).state, 0);
+    EXPECT_EQ(select(Use::coarser, endpoint, 1).state, 0);
+    auto const begin = select(Use::finer, limitedStart, 0);
+    EXPECT_TRUE(begin.save && begin.species && begin.speciesHistory);
+    auto const middle = select(Use::finer | Use::same, rkFirst, 0);
+    EXPECT_EQ(middle.state, 1);
+    EXPECT_EQ(middle.history, 10);
+    EXPECT_TRUE(middle.species && middle.speciesHistory);
+}
+
 TEST_F(WenoAmr, MixedHaloPacketReproducesEveryChildMean) {
     checkHalfAverages<2>();
     checkHalfAverages<3>();

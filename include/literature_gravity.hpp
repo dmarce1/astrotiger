@@ -65,15 +65,21 @@ inline double fraction(Vec x, double h, double a, double c) {
         return outer <= 1 ? 1 : 0;
     }
     using Rule = dg_detail::Rule<10, Quadrature::gaussLegendre>;
+    std::array<double, 10> v2;
+    for (int j = 0; j < 10; ++j) {
+        double const v = (x[1] + h * 0.5 * double(Rule::nodes[j])) / a;
+        v2[j] = v * v;
+    }
     double sum = 0;
     for (int i = 0; i < 10; ++i) {
         double const u = (x[0] + h * 0.5 * double(Rule::nodes[i])) / a;
+        double const reach = 1 - u * u;
         for (int j = 0; j < 10; ++j) {
-            double const v = (x[1] + h * 0.5 * double(Rule::nodes[j])) / a;
-            double const z = c * std::sqrt(std::max(0., 1 - u * u - v * v));
+            double const z = c * std::sqrt(std::max(0., reach - v2[j]));
             double const upper = std::min(x[2] + h / 2, z);
             double const lower = std::max(x[2] - h / 2, -z);
-            sum += double(Rule::weights[i] * Rule::weights[j]) * std::max(0., upper - lower);
+            double const weight = double(Rule::weights[i] * Rule::weights[j]);
+            sum = std::fma(weight, std::max(0., upper - lower), sum);
         }
     }
     return std::clamp(sum / (4 * h), 0., 1.);
@@ -135,18 +141,21 @@ inline Primitive periodicGas(Vec const& x, double time, bool slab, bool unstable
         // Hanawa & Mullen, eqs. 75-79. |k|=1 and 4 pi G=1.
         double const t = phase - 2 * time / 3;
         constexpr double a = 0.3;
-        double const density = 1 + a * (std::cos(t) + a / 3 * std::cos(2 * t));
+        double const fundamental = std::cos(t);
+        double const harmonic = a / 3 * std::cos(2 * t);
+        double const density = 1 + a * (fundamental + harmonic);
         double const pressure = 6 +
             a *
-                ((1 - a * a / 12) * std::cos(t) + a / 3 * std::cos(2 * t) +
+                ((1 - a * a / 12) * fundamental + harmonic +
                     a * a / 12 * std::cos(3 * t) + a * a * a / 144 * std::cos(4 * t));
         return {density, pressure, {0.8, 0.6, 0}};
     }
     double const speed = std::sqrt(unstable ? 1.25 : 0.75);
     double const amplitude = unstable ? 1e-6 * std::exp(2 * pi * speed * time) : 1e-6;
     double const t = 2 * pi * (phase + (unstable ? 0 : speed * time));
-    double const change = amplitude * std::sin(t);
-    double const velocity = amplitude * speed / 3 * (unstable ? std::cos(t) : -std::sin(t));
+    double const sine = std::sin(t);
+    double const change = amplitude * sine;
+    double const velocity = amplitude * speed / 3 * (unstable ? std::cos(t) : -sine);
     return {1 + change, 0.6 + change, {velocity, 2 * velocity, 2 * velocity}};
 }
 

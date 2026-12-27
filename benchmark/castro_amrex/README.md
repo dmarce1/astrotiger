@@ -198,3 +198,10 @@ chemistry and multigroup updates plus `d5a593f`. All 54 tests and the HPX-only
 guard passed again. The four baseline outputs matched byte for byte. At
 integration (`05cacd0`) the 74 compiler-reported project inputs still
 matched. The concurrent GPU gravity changes touched none of them.
+
+## Follow-up trials
+
+The [tag sampling and species arithmetic results](followup.md) include a
+three-way comparison of the guard and the original layouts, plus strict
+floating-point checks and paired timings for the species update. Both
+experiments preserved the outputs, but neither justified a production change.

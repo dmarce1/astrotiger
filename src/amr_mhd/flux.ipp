@@ -25,7 +25,8 @@ void MHD<D, N>::volume(Cell c, bool edgeOnly, int tick) {
         other = nodes(c, s1);
     }
     auto &r = rhs_[c.patch];
-    double const scale = (2 * span) / h(c.patch);
+    double const dx = h(c.patch);
+    double const scale = (2 * span) / dx;
     using Table = DgModeTable<double, D, N, Degree::total>;
     using Rule = dg_detail::QuadratureMatrices<N, Q, lobatto>;
     for (int i = 0; i < D; ++i) {
@@ -98,6 +99,7 @@ void MHD<D, N>::volume(Cell c, bool edgeOnly, int tick) {
         }
     }
     if (!ct_) {
+        double const damping = span * State::kDamping * ch_ / dx;
         for (int m = 0; m < M; ++m) {
             double psi = u_[c.patch][State::kPsi][m][c.index];
             if constexpr (ader) {
@@ -105,7 +107,7 @@ void MHD<D, N>::volume(Cell c, bool edgeOnly, int tick) {
                     psi += 0.5 * (increment(c, State::kPsi, m, s0) + increment(c, State::kPsi, m, s1));
                 }
             }
-            r[State::kPsi][m][c.index] -= span * State::kDamping * ch_ / h(c.patch) * psi;
+            r[State::kPsi][m][c.index] -= damping * psi;
         }
     }
 }
@@ -138,7 +140,7 @@ void MHD<D, N>::interface(Interface const &f, Register *reg, double weight,
     int const delta = region(f.right.patch).level - region(f.left.patch).level;
     int const span = ader && !ct_ ? std::min(ticks(f.left.patch), ticks(f.right.patch)) : 1;
     if constexpr (ader) {
-        if (tick % span) {
+        if (tick & (span - 1)) {
             return;
         }
     }
@@ -196,7 +198,10 @@ void MHD<D, N>::applyFlux(Interface const &f, Face const &flux, Register *reg, d
     bool leftActive, bool rightActive, int span) {
     int const i = f.axis;
     int const delta = region(f.right.patch).level - region(f.left.patch).level;
-    // The same mortar solve supplies both conservative lifts.
+    // The same mortar solve supplies both conservative lifts. The
+    // normalization is constant across the fields on each side.
+    double const leftScale = leftActive ? -2 * span / h(f.left.patch) : 0.;
+    double const rightScale = rightActive ? 2 * span / h(f.right.patch) : 0.;
     if (leftActive || rightActive)
         for (int n = 0; n < F; ++n)
             if (!staggered(n)) {
@@ -222,7 +227,7 @@ void MHD<D, N>::applyFlux(Interface const &f, Face const &flux, Register *reg, d
                 auto const apply = [&](Cell c, int sign, bool coarse) {
                     auto const a = coarse ? restrictChild<D - 1, N>(modal, f.half) : modal;
                     auto const lift = dgLift<double, D, N>(dg::toFace(i, sign), a);
-                    double const scale = -2 * sign * span / h(c.patch);
+                    double const scale = sign > 0 ? leftScale : rightScale;
                     for (int m = 0; m < M; ++m)
                         rhs_[c.patch][n][m][c.index] += scale * lift[m];
                 };

@@ -135,8 +135,8 @@ namespace {
         Slab const target{1, f, p, q};
         a = {1, 0, 0, 0};
         Fit fit{{0, -f, 1.0 / 3 - p, -q}, {4, 0, 4.0 / 3, 0, 4.0 / 5, 0, 4.0 / 7}, 0.2, 4.0 / 3};
+        double const oddTolerance = 5.e-13 * std::max(std::abs(f), std::abs(q));
         for (int iteration = 0; iteration <= 64; ++iteration) {
-            double const oddTolerance = 5.e-13 * std::max(std::abs(f), std::abs(q));
             if (std::abs(fit.residual[0]) <= 3.e-13 && std::abs(fit.residual[2]) <= 3.e-13 &&
                 std::abs(fit.residual[1]) <= oddTolerance &&
                 std::abs(fit.residual[3]) <= oddTolerance) {
@@ -178,7 +178,7 @@ namespace {
             for (;;) {
                 Slab trial;
                 for (int i = 0; i < 4; ++i) {
-                    trial[i] = a[i] + fraction * step[i];
+                    trial[i] = std::fma(fraction, step[i], a[i]);
                 }
                 if (fit.evaluate(trial, target) &&
                     fit.objective <= bound - 1.e-4 * fraction * descent) {

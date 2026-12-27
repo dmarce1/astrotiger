@@ -1,10 +1,13 @@
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <limits>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <H5Cpp.h>
@@ -40,12 +43,39 @@ namespace {
         }
     }
 
-    template <bool writing>
-    Snapshot transfer(std::string const &path, Parameters const &config, Snapshot state,
-        double finalTime, auto &particles) {
-        output_detail::PendingOutput pending(writing ? path + ".tmp" : path);
+    auto checkpointIO(std::string const &path, auto const &operation) {
         try {
-            H5::H5File file(pending.path, writing ? H5F_ACC_EXCL : H5F_ACC_RDONLY);
+            return operation();
+        } catch (H5::Exception const &error) {
+            throw std::runtime_error("Dark matter checkpoint " + path + " " + error.getDetailMsg());
+        }
+    }
+
+}    // namespace
+
+namespace detail {
+
+    template <bool writing>
+    struct CheckpointFile {
+        std::string const path;
+        output_detail::PendingOutput pending;
+        H5::H5File file;
+        double const length;
+        Snapshot state;
+        std::size_t size;
+        H5::DataSet data;
+
+        CheckpointFile(std::string const &name, Parameters const &config, Snapshot snapshot,
+            std::size_t total, double finalTime)
+          : path(name)
+          , pending(writing ? path + ".tmp" : path)
+          , file(pending.path, writing ? H5F_ACC_EXCL : H5F_ACC_RDONLY)
+          , length(config.length)
+          , state(snapshot)
+          , size(total)
+          , data(open(config, finalTime)) {}
+
+        H5::DataSet open(Parameters const &config, double finalTime) {
             pending.owned = writing;
             auto const attribute = [&]<typename T>(char const *name, T value) {
                 static_assert(std::is_same_v<T, double> || std::is_same_v<T, int>);
@@ -99,30 +129,97 @@ namespace {
                 }
             }
             checkStep(config, state);
-            detail::transferParticles<writing>(file, path, config.length, particles);
-            file.close();
-        } catch (H5::Exception const &error) {
-            throw std::runtime_error("Dark matter checkpoint " + path + " " + error.getDetailMsg());
+            return particleDataset<writing>(file, path, size);
         }
-        if constexpr (writing) {
-            pending.publish(path);
-        }
-        return state;
-    }
 
-}    // namespace
+        void rows(std::size_t first,
+            std::span<std::conditional_t<writing, Particle const, Particle>> particles) {
+            if (first > size || particles.size() > size - first) {
+                throw std::out_of_range("Particle range outside checkpoint");
+            }
+            if (particles.empty()) {
+                return;
+            }
+            hsize_t const count[]{particles.size(), 7}, offset[]{first, 0};
+            auto space = data.getSpace();
+            space.selectHyperslab(H5S_SELECT_SET, count, offset);
+            H5::DataSpace const memory(2, count);
+            auto const &type = H5::PredType::NATIVE_DOUBLE;
+            if constexpr (writing) {
+                validate(particles, length);
+                data.write(particles.data(), type, memory, space);
+            } else {
+                data.read(particles.data(), type, memory, space);
+                validate(particles, length);
+            }
+        }
+    };
+
+}    // namespace detail
+
+CheckpointWriter::CheckpointWriter(std::string const &path, Parameters const &config,
+    Snapshot state, std::size_t total)
+  : file_(checkpointIO(path, [&] { return std::make_unique<File>(path, config, state, total, 0.); })) {}
+
+CheckpointWriter::~CheckpointWriter() = default;
+
+void CheckpointWriter::append(std::span<Particle const> particles) {
+    // On failure discard the temporary file, even if the caller catches the error.
+    auto file = std::move(file_);
+    if (!file) {
+        throw std::logic_error("Closed dark matter checkpoint");
+    }
+    checkpointIO(file->path, [&] { file->rows(next_, particles); });
+    next_ += particles.size();
+    file_ = std::move(file);
+}
+
+void CheckpointWriter::finish() {
+    auto file = std::move(file_);
+    if (!file || next_ != file->size) {
+        throw std::logic_error("Incomplete dark matter checkpoint");
+    }
+    checkpointIO(file->path, [&] {
+        file->data.close();
+        file->file.close();
+    });
+    file->pending.publish(file->path);
+}
+
+CheckpointReader::CheckpointReader(std::string const &path, Parameters const &config,
+    double finalTime)
+  : file_(checkpointIO(path, [&] {
+        return std::make_unique<File>(path, config, Snapshot{}, 0, finalTime);
+    })) {}
+
+CheckpointReader::~CheckpointReader() = default;
+
+std::size_t CheckpointReader::size() const {
+    return file_->size;
+}
+
+Snapshot CheckpointReader::state() const {
+    return file_->state;
+}
+
+void CheckpointReader::read(std::size_t first, std::span<Particle> particles) const {
+    checkpointIO(file_->path, [&] { file_->rows(first, particles); });
+}
 
 void writeCheckpoint(std::string const &path, Parameters const &config, Snapshot state,
     std::span<Particle const> particles) {
-    transfer<true>(path, config, state, 0., particles);
+    CheckpointWriter writer(path, config, state, particles.size());
+    writer.append(particles);
+    writer.finish();
 }
 
 Snapshot readCheckpoint(std::string const &path, Parameters const &config, double finalTime,
     std::vector<Particle> &particles) {
-    std::vector<Particle> incoming;
-    auto const state = transfer<false>(path, config, {}, finalTime, incoming);
+    CheckpointReader reader(path, config, finalTime);
+    std::vector<Particle> incoming(reader.size());
+    reader.read(0, incoming);
     particles.swap(incoming);
-    return state;
+    return reader.state();
 }
 
 }    // namespace dark_matter

@@ -14,6 +14,7 @@
 #include "amr_launch.hpp"
 #include "amr_parallel.hpp"
 #include "amr_partition.hpp"
+#include "amr_regrid.hpp"
 #include "hydro_problems.hpp"
 #include "options.hpp"
 
@@ -90,6 +91,60 @@ TEST(AmrDistributed, RejectsInvalidMortonKeysAndMissingOwners) {
     EXPECT_EQ(partition<1>(layout, 1, 1, true), (std::vector<size_t>{0}));
 }
 
+TEST(AmrDistributed, AutomaticRegridsFollowOccupiedLevels) {
+    struct Mesh {
+        struct Patch { int level; };
+        std::array<Patch, 2> patches;
+        std::size_t size() const { return patches.size(); }
+        Patch region(std::size_t p) const { return patches[p]; }
+    };
+    Options::Amr options;
+    options.subcycle = true;
+    options.regridByFineStep = true;
+    Mesh mesh{{Mesh::Patch{3}, Mesh::Patch{3}}};
+    amr::RegridSchedule schedule(options, mesh);
+    EXPECT_EQ(schedule.until(0), 4);
+    EXPECT_FALSE(schedule.due(2));
+    EXPECT_TRUE(schedule.due(4));
+
+    Mesh light = mesh;
+    light.patches[0].level = 0;
+    EXPECT_EQ(amr::RegridSchedule::coupled(options, mesh, light).until(0), 1);
+    EXPECT_EQ(amr::RegridSchedule::coupled(options, light, mesh).until(0), 1);
+    mesh.patches[1].level = 2;
+    schedule = {options, mesh, 4};
+    EXPECT_EQ(schedule.until(4), 2);
+    EXPECT_EQ(amr::RegridSchedule(options, 1, 4).until(4), 2);
+    EXPECT_EQ(amr::RegridSchedule(options, 7, 4).until(4), 1);
+    EXPECT_TRUE(schedule.due(6));
+    mesh.patches[1].level = 1;
+    schedule = {options, mesh, 6};
+    EXPECT_EQ(schedule.until(6), 1);
+    mesh.patches[1].level = 0;
+    schedule = {options, mesh, 7};
+    EXPECT_EQ(schedule.until(7), 1);
+
+    // Coarsening after an odd cycle starts a fresh interval. Its phase
+    // is also sufficient to recover the schedule at the next restart.
+    mesh.patches[1].level = 3;
+    schedule = {options, mesh, 9};
+    EXPECT_FALSE(schedule.due(12));
+    EXPECT_TRUE(schedule.due(13));
+    amr::RegridSchedule const restored(options, mesh, schedule.offset());
+    EXPECT_EQ(restored.until(10), 3);
+    EXPECT_TRUE(restored.due(13));
+
+    mesh.patches[1].level = 0;
+    options.regridByFineStep = false;
+    options.regridInterval = 7;
+    schedule = {options, mesh};
+    EXPECT_EQ(schedule.until(5), 2);
+    options.regridInterval = 0;
+    schedule = {options, mesh};
+    EXPECT_FALSE(schedule.due(7));
+    EXPECT_EQ(schedule.until(7), std::numeric_limits<int>::max());
+}
+
 TEST(AmrDistributed, GatherAtFirstSynchronizedEvent) {
     Options options;
     struct Output {
@@ -98,13 +153,15 @@ TEST(AmrDistributed, GatherAtFirstSynchronizedEvent) {
     } run{true, 5, 3};
     using amr::distributed::batchLimit;
     options.amr.regridInterval = 4;
-    EXPECT_EQ(batchLimit(4, options.amr, run), 1);
-    EXPECT_EQ(batchLimit(5, options.amr, run), 1);
+    amr::Hydro const grid(8, 0);
+    amr::RegridSchedule const regrid(options.amr, grid);
+    EXPECT_EQ(batchLimit(4, options.amr, run, regrid), 1);
+    EXPECT_EQ(batchLimit(5, options.amr, run, regrid), 1);
     run.output = false;
-    EXPECT_EQ(batchLimit(5, options.amr, run), 3);
+    EXPECT_EQ(batchLimit(5, options.amr, run, regrid), 3);
     options.amr.batchCycles = 2;
-    EXPECT_EQ(batchLimit(5, options.amr, run), 2);
-    EXPECT_THROW(batchLimit(std::numeric_limits<int>::max(), options.amr, run), std::overflow_error);
+    EXPECT_EQ(batchLimit(5, options.amr, run, regrid), 2);
+    EXPECT_THROW(batchLimit(std::numeric_limits<int>::max(), options.amr, run, regrid), std::overflow_error);
 }
 
 TEST(AmrParallel, JoinOnFailureAndReuse) {

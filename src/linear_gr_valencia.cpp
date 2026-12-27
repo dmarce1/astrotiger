@@ -20,7 +20,7 @@ namespace {
             for (int j = 0; j < 3; ++j) {
                 b += spatial.inv[i][j] * h[j + 1];
             }
-            alpha2 += b * h[i + 1];
+            alpha2 = std::fma(b, h[i + 1], alpha2);
         }
         if (!(alpha2 > 0 && std::isfinite(alpha2))) {
             throw std::domain_error("Harmonic GRHD requires positive finite lapse squared");
@@ -64,7 +64,7 @@ fo_ccz4::State slice(linear_gr::State const &u, bool stationary) {
             for (int j = 0; j < 3; ++j) {
                 db -= dh[index(i + 1, j + 1)] * g[beta + j];
             }
-            da2 += (dh[i + 1] + db) * g[beta + i];
+            da2 = std::fma(dh[i + 1] + db, g[beta + i], da2);
             for (int j = 0; j < 3; ++j) {
                 g[B(k, j)] += spatial.inv[j][i] * db;
             }
@@ -90,8 +90,9 @@ fo_ccz4::State slice(linear_gr::State const &u, bool stationary) {
         }
     }
     g[K] = spatial.trace(g, at(0, 0));
+    double const third = g[K] / 3;
     for (int f = 0; f < 6; ++f) {
-        g[at(0, 0) + f] -= g[f] * (g[K] / 3);
+        g[at(0, 0) + f] -= g[f] * third;
     }
     return g;
 }
@@ -107,10 +108,11 @@ Tensor stress(fo_ccz4::State const &g, valencia::Point const &gas) {
     }
     double const p = gas.primitive.pressure;
     double const inv = 1 / (gas.energy + p);
+    double const isotropic = p / gas.phi2;
     for (int i = 0; i < 3; ++i) {
         double const vi = gas.momentum[i] * inv;
         for (int j = i; j < 3; ++j) {
-            t[index(i + 1, j + 1)] = vi * gas.momentum[j] + p / gas.phi2 * gas.metric.g[i][j];
+            t[index(i + 1, j + 1)] = vi * gas.momentum[j] + isotropic * gas.metric.g[i][j];
         }
     }
     // Coordinate time vector = alpha n + beta. S_i = -T(n,partial_i).
@@ -121,7 +123,7 @@ Tensor stress(fo_ccz4::State const &g, valencia::Point const &gas) {
         for (int j = 0; j < 3; ++j) {
             t[i + 1] += t[index(i + 1, j + 1)] * g[fo_ccz4::beta + j];
         }
-        t[0] += g[fo_ccz4::beta + i] * (normal + t[i + 1]);
+        t[0] = std::fma(g[fo_ccz4::beta + i], normal + t[i + 1], t[0]);
     }
     return t;
 }

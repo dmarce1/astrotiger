@@ -388,6 +388,7 @@ ctest --test-dir build -R Volume --output-on-failure
 | `gaussian_pulse_m2` | 256 | 3 | 0.2 | Final CSV including Pxx and P1 comparison |
 | `gaussian_pulse_m3` | 256 | 3 | 0.2 | Final CSV including Pxx, Qxxx and P1 comparison |
 | `gaussian_pulse_m4` | 256 | 3 | 0.2 | Final CSV including Pxx, Qxxx, Rxxxx and P1 comparison |
+| `radiation_fld` | 16³ | 1 | 0.05 | 3D FLD pulse, gas and group energies in a final CSV |
 | `radiation_m0`, `radiation_p0` | 64 | 3 | 0.05 | Local absorption and emission with stationary gas |
 | `radiation_3d_m0`, `radiation_3d_p0` | 8³ | 1 | 0.05 | Local exchange with stationary gas in a cube |
 | `radiation_m1` | 64 | 1 | 0.05 | Final CSV including pressure and gas energy and momentum |
@@ -686,6 +687,38 @@ with a later `--run.finalTime` and the same mesh and scale parameters.
 The [checkpoint](include/dark_matter_io.hpp) supplies all masses and phase
 coordinates, the cycle, physical time and signed expansion state. A restart
 rebuilds the field. `output.enabled=false` suppresses both file types.
+
+### Standalone dark matter on HPX localities
+
+Add `--amr.distributed=true` to the standalone `dark_matter` problem with
+at least two HPX localities. The distributed solver uses the second-order
+periodic multigrid stencil on a uniform mesh. Fourth-order and FMM runs
+use the local solver. The sphere and wave use the ordinary HPX build.
+For fresh distributed `2lpt` starts enable
+[`ASTROTIGER_DISTRIBUTED_2LPT`](BOLTZMANN.md#distributed-generation-with-hpxfft).
+
+```sh
+mpiexec -n 2 ./build-lpt/astrotiger --hpx:localities=2 --hpx:threads=1 \
+  --hpx:ini=hpx.parcel.mpi.enable=1 --run.problem=dark_matter --run.mode=2lpt \
+  --amr.distributed=true --grid.cellsPerAxis=32 --initial.particleCount=32768 \
+  --grid.boxLength=100 --run.finalTime=4 --checkpoint.interval=1
+```
+
+Each worker evolves its own consecutive particle IDs. For 2LPT these are
+the rows produced by its local transform slab. Cloud-in-cell queries follow
+the wrapped positions to the one or two Poisson slabs that own their cells.
+The slab owners deposit in ID order and return interpolated forces. The
+workers pass the running force and torque sums in ID order, then use the
+same correction and global timestep bounds for both kicks. Empty owners
+still join each exchange. See [PMFAST](https://arxiv.org/abs/astro-ph/0402443)
+for slab decomposition and [FastPM §2.2](https://arxiv.org/pdf/1603.00476#page=3)
+for particle IDs and mesh ownership.
+
+The console streams CSV and HDF5 in bounded batches and preserves the
+single-locality file format. Restart reads those rows in ID order and
+rebuilds gravity on the selected localities. It skips initial generation,
+including Fourier transforms, and permits a different locality count.
+Without `--amr.distributed=true`, evolution stays local.
 
 ### Dark matter with distributed AMR gas
 
@@ -1150,8 +1183,8 @@ one-dimensional mesh.
 
 The periodic Alfvén wave and Orszag–Tang vortex support patch AMR. For
 the 2D cases, select a positive level limit or the octree layout. The
-3D wave always uses the patch solver. Levels share a Runge–Kutta step by
-default. Add `--amr.subcycle=true` to take two fine steps per parent step.
+3D wave always uses the patch solver. Refined levels take two fine steps
+per parent step by default. Use `--amr.subcycle=false` for a common step.
 For CT and GLM on stationary patches, select [MHD ADER](benchmark/amr_mhd_ader.md)
 with `--hydro.integrator=ader`. Both stepping modes are supported. The
 one-dimensional shock tubes and the uniform MHD solver retain Runge–Kutta.
@@ -1209,6 +1242,10 @@ See the [MHD equations and validation](benchmark/mhd.md)
 for fluxes, the CFL bound, diagnostic definitions and reference runs.
 
 ### Radiation profiles
+
+For [implicit gray or multigroup flux-limited diffusion](FLD.md) on a
+uniform 3D cube, run `./build/astrotiger --run.problem=radiation_fld`.
+Use `--radiation.groupEdges=2,5` for three bands.
 
 For the [OctoTiger benchmarks](benchmark/radiation_campaign.md), append
 `_m1`, `_m2` or `_m3` to the problem name, for example
@@ -1988,6 +2025,15 @@ also include the effect of changing closure. The M1 pulse uses the
 [whole-cell M1 limiter](#whole-cell-m1-realizability). The linear P1
 reference retains its original transport scheme.
 
+## General relativistic radiation
+
+Use `--run.problem=grrad` for the periodic curved-space pulse. The default
+is M1. For example, `--run.mode=m3 --grid.cellsPerAxis=32` runs the
+higher-moment gas and radiation update. With output enabled the final
+profile is in `grrad.csv`. The [GR radiation guide](GRRAD.md) covers the
+standalone `grrad` target, angular and frequency groups, implicit diffusion,
+Monte Carlo, DG, and the Valencia and FO-CCZ4 coupling interfaces.
+
 ## Isotropic M0 and P0 radiation
 
 ```sh
@@ -2159,7 +2205,9 @@ one local timestep, including all its stages.
   energy jumps, with each jump divided by the larger adjacent mean.
   A jump at least `--amr.threshold` (default 0.08) tags both sides. A jump
   at least half this value retains existing refinement.
-- `--amr.regridInterval` defaults to four completed steps. Zero freezes the
+- The [default regrid schedule](#temporal-subcycling) checks tags every
+  four fine steps, or once per cycle if that takes longer. An explicit
+  `--amr.regridInterval` counts synchronized cycles. Zero freezes the
   initial layout. The runtime reports the final number of patches, active
   cells, finest occupied level and number of layout changes during the run.
 
@@ -2354,19 +2402,32 @@ Both sides use the same flux integral to conserve the interface update.
 
 ### Temporal subcycling
 
-By default all patches take a common CFL step. Add `--amr.subcycle=true` to take
-two fine steps per parent step at each refinement. Only occupied levels
-count. For example, levels 0, 1 and 2 take 1, 2 and 4 steps per cycle.
-If just level 2 remains, each cycle takes one step. The CFL calculation
-samples the wave speeds at the start of a cycle and scales each patch's
-local time bound to the coarsest occupied level. The final cycle is shortened
+Refined hydro, self-gravity, MHD, radiation transport, coupled gas–M1
+and [MCFLD](MCFLD.md#time-subcycling) runs default to two fine steps
+per parent step at each refinement. Use `--amr.subcycle=false` for a
+common CFL step. Unrefined runs keep their synchronized stepping. MCFLD
+counts from the root level. Other solvers count only occupied levels.
+For example, levels 0, 1 and 2 take 1, 2 and 4 steps per cycle. If just
+level 2 remains, it takes one step per cycle in the patch solvers and
+four steps in MCFLD. The CFL calculation samples the wave speeds at
+the start of a cycle and scales each local time bound to the cycle
+duration. The final cycle is shortened
 to reach the requested end time. A failed positivity check retries the entire
 cycle at half the step size, including the fine steps already taken.
 
 Regridding, output and checkpoints occur at synchronized cycle boundaries.
-The driver counts their intervals in cycles. For a two-level refinement,
-use `--amr.regridInterval=1` to check tags every four fine steps while all
-three levels are active. The reported `steps` includes the checkpoint cycle.
+The default regrid schedule follows the active mesh, even after a restart.
+When a cycle spans one, two or four fine steps, it checks tags every
+four, two or one cycles respectively. This keeps the original
+four-fine-step cadence.
+With deeper refinement, a whole cycle already exceeds four fine steps,
+so tags are checked at every synchronization. Coupled gas and M1 runs
+use the shorter of the two regrid intervals at shared endpoints.
+Radiation can advance several times within a gas cycle.
+
+An explicit `--amr.regridInterval` still counts cycles, with zero freezing
+the initial layout. Output and checkpoint intervals also count cycles.
+The reported `steps` includes the checkpoint cycle.
 `fine_steps` and `cell_updates` count accepted work since this invocation.
 
 For [patch MHD](benchmark/mhd.md#time-subcycling), the fine stages advance
@@ -2402,7 +2463,7 @@ Both check tags every four fine steps while all three levels are active.
 
 ```sh
 ./build/astrotiger --run.problem=sod --hydro.integrator=ader --grid.cellsPerAxis=64 --amr.levels=2 \
-  --amr.regridInterval=4 --run.finalTime=0.024 --output.enabled=false
+  --amr.subcycle=false --amr.regridInterval=4 --run.finalTime=0.024 --output.enabled=false
 ./build/astrotiger --run.problem=sod --hydro.integrator=ader --grid.cellsPerAxis=64 --amr.levels=2 \
   --amr.subcycle=true --amr.regridInterval=1 --run.finalTime=0.024 --output.enabled=false
 ```
@@ -2713,6 +2774,49 @@ and the full state are coordinate-volume $L^2$ norms relative to the
 stationary solution. The Hamiltonian and momentum columns give $L^2$
 norms of the vacuum constraint residuals. Vector norms sum the squared
 component errors before integration.
+
+## Single Schwarzschild moving puncture
+
+```sh
+ctest --test-dir build -R '^(Puncture|Problems.Puncture)' --output-on-failure
+./build/astrotiger --run.problem=schwarzschild_puncture --grid.order=4 --output.interval=2
+```
+
+This short 3D vacuum test starts from a centered, unboosted hole, with
+$G=c=M=1$, $\psi=1+1/(2r)$, $\gamma_{ij}=\psi^4\delta_{ij}$,
+$K_{ij}=0$, zero shift and driver, and $\alpha=\phi=\psi^{-2}$.
+See [Baumgarte et al., Eqs. 37–38](https://arxiv.org/pdf/1211.6632#page=10).
+The puncture stays at the origin by symmetry. The fields evolve under
+advective 1+log slicing and the live Gamma-driver with $f=3/4$,
+$\eta=0$, $K_0=0$, $\kappa=(0.1,0,0.5)$, $\mu=0.2$ and $e=1$.
+There is no inner boundary or lapse floor.
+
+The default box is $[-6,6]^3$, with four elements per axis and a final
+time of $0.25M$. Set `--grid.boxLength` above $1M$ to enclose the throat
+and `--grid.cellsPerAxis` to a multiple of four so the origin
+is always an element corner. The outer DG elements use four Lobatto
+points per axis (P3), path-conservative HLLEM coupling, and fixed
+initial exterior traces. As in
+[Dumbser et al., §IV.E](https://arxiv.org/pdf/1707.09910#page=20), the
+inner half of each axis defines a permanently limited cube. Each of its
+elements stores seven **point-centered finite-difference subcells** per
+axis. This implementation uses one-sided WENO3 derivatives with local
+Lax–Friedrichs dissipation on the 47 PDE fields and evaluates the 11
+local ODEs on the same grid. To avoid differencing the initial $1/r$
+singularities in $A_i$ and $P_i$, the WENO stencils reconstruct
+$\alpha A_i$ and $\phi P_i$. The chain rule recovers logarithmic
+gradients for the existing point kernel. All 58 fields evolve freely.
+Cubic interpolation exchanges two ghost layers and one exterior trace
+at every SSPRK3 stage. The singular point is never sampled.
+
+`schwarzschild_puncture.csv` records global extrema and coordinate-volume
+RMS Hamiltonian, momentum and first-order reduction residuals on
+$r\ge 0.5$. The last combines $A_i-\partial_i\log\alpha$ and
+$P_i-\partial_i\log\phi$. The mask only affects diagnostics. It is
+the initial throat radius and does not track the horizon. This small
+box with prescribed outer data is intended for short gauge and
+constraint regressions. Longer runs can be affected by incoming
+boundary errors.
 
 ## Valencia GRHD coupled to FO-CCZ4
 

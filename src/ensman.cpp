@@ -171,6 +171,7 @@ namespace {
                 throw std::runtime_error("Radiation timestep stalled");
             }
             double const courant = dt / dx;
+            double const radiationCourant = courant / ratio;
             // The origin has zero face area. The planar left wall reflects
             // both momenta, while the reservoir at the right stays at 10 K.
             Face left{};
@@ -179,7 +180,7 @@ namespace {
                 auto ghost = cells.front();
                 ghost.gas[0] *= -1;
                 ghost.u.mirror();
-                left = face<order>(ghost, cells.front(), r, r, dx, true, true, courant / ratio);
+                left = face<order>(ghost, cells.front(), r, r, dx, true, true, radiationCourant);
             } else if (problem == Case::blast) {
                 outer = cells.back();
                 // Extrapolate outward radiation. Mirror an inward flux so that
@@ -195,9 +196,10 @@ namespace {
                 bool const vacuum = thermal && i + 1 == n;
                 double const rr = vacuum ? 0 : close<order>(next);
                 Face const right = vacuum ? vacuumFace<order>(cell.u) :
-                    face<order>(cell, next, r, rr, dx, moving, shock, courant / ratio);
+                    face<order>(cell, next, r, rr, dx, moving, shock, radiationCourant);
                 double const a = area(i), b = area(i + 1);
                 double const weight = courant / volume(i);
+                double const radiationWeight = weight / ratio;
                 // The nth angular moment has geometric source
                 // n (M_{n-1} - M_{n+1})/r. Its shell integral contributes
                 // n (b-a)/2 times this moment difference.
@@ -205,13 +207,13 @@ namespace {
                 double const transverse = (u.e - u.p) / 2;
                 double const angular = u.h - u.q;
                 if constexpr (order == 3) {
-                    u.q += weight / ratio *
+                    u.q += radiationWeight *
                         (a * left.rad.q - b * right.rad.q + 1.5 * (b - a) * (u.p - r));
                 }
-                u.e += weight / ratio * (a * left.rad.e - b * right.rad.e);
-                u.h += weight / ratio * (a * left.rad.h - b * right.rad.h + (b - a) * transverse);
+                u.e += radiationWeight * (a * left.rad.e - b * right.rad.e);
+                u.h += radiationWeight * (a * left.rad.h - b * right.rad.h + (b - a) * transverse);
                 if constexpr (order >= 2) {
-                    u.p += weight / ratio * (a * left.rad.p - b * right.rad.p + (b - a) * angular);
+                    u.p += radiationWeight * (a * left.rad.p - b * right.rad.p + (b - a) * angular);
                 }
                 if (moving) {
                     auto& g = cell.gas;

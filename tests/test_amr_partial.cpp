@@ -1,0 +1,132 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdio>
+#include <span>
+#include <vector>
+
+#include <hpx/hpx.hpp>
+#include <hpx/hpx_init.hpp>
+
+#include "amr_hydro.hpp"
+#ifdef ASTROTIGER_HELMHOLTZ
+#include "helmholtz_state.hpp"
+#endif
+#include "srhd_problems.hpp"
+
+namespace {
+template <class Mesh>
+int compare(char const *name, amr::TimeStepping stepping, int species) {
+    constexpr int D = Mesh::dimensions;
+    using namespace amr::distributed;
+    using State = Mesh::State;
+    // Refine the periodic seam twice. Interleave ownership to hit mixed
+    // volumes, diagonal-only donors and the union of requests across levels.
+    auto const layout = amr::makeLayout<D>(8, {{amr::PointD<D>{}}, {amr::PointD<D>{}}},
+        amr::LayoutMode::octree, 2);
+    std::vector<size_t> owners(layout.size());
+    for (size_t p = 0; p < layout.size(); ++p)
+        owners[p] = (p + p / 5) % sites();
+    Mesh reference(8, 2);
+    reference.reset(layout);
+    Mesh worker(8, 2, layout, owners);
+    auto const initialize = [&](Mesh &mesh) {
+        mesh.initialize([](auto const &x) {
+            double const phase = 6.283185307179586 * (x[0] - x[1] + x[D - 1] * 0.5);
+            double const rho = 1. + 0.12 * std::sin(phase);
+            std::array<double, D> v{};
+            v.fill(.125);
+            if constexpr (Mesh::isSrhd || Mesh::isHelmholtz) {
+                return State::fromPrimitive(rho, v, 1. + .05 * std::cos(phase));
+            } else {
+                State u;
+                u.setDensity(rho);
+                v.fill(rho * .125);
+                u.setMomentum(v);
+                double const e = 1.5 + .05 * std::cos(phase);
+                u.setEnergy(e + D * .5 * rho * .125 * .125);
+                u.setTau(u.entropyTracer(e));
+                return u;
+            }
+        });
+        if (species > 0) mesh.initializeSpecies(species, [](auto const &x, std::span<double> f) {
+            f[0] = .1 + x[0] * .2;
+            f[1] = .3 + x[1] * .2;
+            f[2] = 1. - f[0] - f[1];
+        });
+    };
+    initialize(reference);
+    initialize(worker);
+    double error = 0.;
+    auto const check = [&](double x, double y) {
+        double const difference = std::abs(x - y);
+        error = std::isfinite(difference) ? std::max(error, difference) : 1.e30;
+    };
+    std::vector<std::vector<double>> phi(layout.size());
+    for (size_t p = 0; p < layout.size(); ++p)
+        if (worker.owns(p)) phi[p].assign(layout[p].box.volume(), 1. + p);
+    worker.exchangeGravityPotential(phi);
+    worker.visitNeighbors([&](amr::Cell a, amr::Cell b) {
+        for (auto c : {a, b}) check(phi[c.patch].at(c.index), 1. + c.patch);
+    });
+    double time = 0.;
+    for (int step = 0; step < 2; ++step) {
+        double const end = time + .0001;
+        double const dt = reference.advance(time, end, stepping);
+        check(worker.advance(time, end, stepping), dt);
+        time += dt;
+        for (size_t p = 0; p < layout.size(); ++p) {
+            if (!worker.owns(p)) continue;
+            auto const verify = [&](auto const &a, auto const &b) {
+                check(a.size(), b.size());
+                for (size_t i = 0; i < std::min(a.size(), b.size()); ++i) check(a[i], b[i]);
+            };
+            auto const &a = reference.state(p), &b = worker.state(p);
+            for (size_t f = 0; f < a.size(); ++f)
+                for (size_t m = 0; m < a[f].size(); ++m) verify(a[f][m], b[f][m]);
+            verify(reference.species(p), worker.species(p));
+            verify(reference.speciesModes(p), worker.speciesModes(p));
+        }
+    }
+    std::printf("%s %dD sub=%d sp=%d site=%zu bytes=%zu packets=%zu max=%.17g\n", name,
+        D, stepping == amr::TimeStepping::subcycle, species, rank(), worker.payloadBytes(), worker.packets(), error);
+    std::fflush(stdout);
+    return error > 1.e-12;
+}
+}    // namespace
+
+int checkPartial() {
+    int errors = 0;
+    for (auto mode : {amr::TimeStepping::synchronized, amr::TimeStepping::subcycle}) {
+        errors += compare<amr::Hydro>("RK", mode, 3);
+        errors += compare<amr::AderHydro>("ADER", mode, 3);
+        errors += compare<amr::HydroImpl<amr::Hydro::RK, 2, SRHDStateHLLC>>("SRHD", mode, 0);
+        errors += compare<amr::Hydro3D>("RK", mode, 3);
+        errors += compare<amr::AderHydro3D>("ADER", mode, 3);
+        errors += compare<amr::HydroImpl<amr::Hydro::RK, 3, SRHDStateHLL>>("SRHD", mode, 0);
+#ifdef ASTROTIGER_HELMHOLTZ
+        errors += compare<amr::HydroImpl<amr::Hydro::RK, 2, HelmholtzState>>("Helmholtz", mode, 3);
+#endif
+    }
+    return errors;
+}
+
+HPX_PLAIN_ACTION(checkPartial, checkPartial_action);
+
+int main(int argc, char **argv) {
+    hpx::init_params params;
+    params.cfg = {"hpx.stacks.small_size=2097152"};
+    return hpx::init([](int, char **) {
+        auto const peers = hpx::find_remote_localities();
+        if (peers.size() != 1) {
+            hpx::finalize();
+            return 2;
+        }
+        auto pending = hpx::async<checkPartial_action>(peers.front());
+        int const errors = checkPartial();
+        int const total = errors + pending.get();
+        hpx::finalize();
+        return total ? 1 : 0;
+    }, argc, argv, params);
+}

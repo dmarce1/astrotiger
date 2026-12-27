@@ -7,10 +7,40 @@
 
 #include "amr_distribution.hpp"
 #include "amr_exchange.hpp"
+#include "amr_halo_fields.hpp"
 #include "amr_transfer.hpp"
 #include "weno_amr_species.hpp"
 
 namespace amr::weno_detail {
+
+// A WENO stencil uses diagonal as well as face neighbors. Only a shared
+// interface needs a Riemann trace. Mixed stencils also need dense output
+// while the coarse patch waits, including on the far side of a fine block.
+inline distributed::HydroPacket packet(distributed::HaloUse use, distributed::HydroTrace what,
+    int level, int start, int modes) {
+    using distributed::HaloUse;
+    using enum distributed::HydroTrace;
+    if (level < start)
+        return {};
+    unsigned const active = HaloUse::same | HaloUse::finer | (level > start ? HaloUse::coarser : 0);
+    unsigned const stencil = (use.volume | use.corner) & active;
+    bool const mixed = start >= 0 && (stencil & ~HaloUse::same);
+    distributed::HydroPacket p;
+    if (what == predictor || what == limitedStart || what == limited) {
+        bool const waiting = what == predictor && start >= 0 && (stencil & HaloUse::finer);
+        p.save = what == limitedStart && mixed;
+        p.state = use.interface || waiting || p.save ? modes : 0;
+        p.species = p.state != 0;
+        p.speciesHistory = p.save;
+    } else {
+        bool const increment = what == rkFirst || what == rkSecond;
+        p.state = (increment ? stencil & HaloUse::same : stencil) ? 1 : 0;
+        p.history = increment && mixed ? modes : 0;
+        p.species = p.state != 0;
+        p.speciesHistory = p.history != 0;
+    }
+    return p;
+}
 
 // A parent P2 has zero mean on either half interval. For a total-degree
 // quadratic only slopes and bilinear modes contribute beyond the mean.
@@ -51,10 +81,13 @@ void reconstructLevels(auto const &layout, distributed::Partition<D> *partition,
         // All owners, including empty ones, must agree before exchanging
         // traces. The caller checks the last level before its next exchange.
         checked([&] { reconstruct(level); });
-        partition->halos(level, layout, 0, (fields + species) * childModes<D>.size(),
-            [&](Cell c, bool mixed, auto const &transfer) {
-                if (!mixed)
-                    return;
+        auto const length = [&](Cell c, distributed::HaloUse use) -> size_t {
+            bool const parent = (use.volume | use.corner) & distributed::HaloUse::finer;
+            return parent && layout[c.patch].level == level ?
+                (fields + species) * childModes<D>.size() : 0;
+        };
+        partition->selectedHalos(length,
+            [&](Cell c, distributed::HaloUse, auto const &transfer) {
                 for (auto &row : state(c.patch))
                     for (int m : childModes<D>)
                         transfer(row[m][c.index]);
@@ -65,7 +98,7 @@ void reconstructLevels(auto const &layout, distributed::Partition<D> *partition,
                         for (int m : childModes<D>)
                             transfer(u.higher[(s * stride + m - 1) * u.cells + c.index]);
                 }
-            }, nullptr, level);
+            }, nullptr);
     }
 }
 

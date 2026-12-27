@@ -17,11 +17,12 @@ void sampleRotation(std::span<Schedule> levels, cosmology::ScaleFactor const& sc
         double const ratio = state.a / a;
         return ratio * ratio;
     };
+    double const initial = factor(begin);
     for (auto& level : levels) {
         auto const interval = scale.advance(begin, ds, clock);
         double const mean = (interval.physical / ds) / (start.a * start.a);
         auto& w = level.factor;
-        w[0] = factor(begin);
+        w[0] = initial;
         if constexpr (std::is_same_v<Schedule, RkRotation>) {
             // SSPRK3 visits the left endpoint, right endpoint, then midpoint.
             using RK = Hydro::RK;
@@ -44,6 +45,15 @@ void sampleRotation(std::span<Schedule> levels, cosmology::ScaleFactor const& sc
         ds *= 0.5;
     }
 }
+
+// Levels 0 through 14 use exact dyadic fractions. Scale directly from dt
+// to round once even when a fine step is subnormal.
+constexpr auto stepFractions = [] {
+    std::array<double, 15> fractions{};
+    for (size_t i = 0; i < fractions.size(); ++i)
+        fractions[i] = 1. / (1 << i);
+    return fractions;
+}();
 
 // The schedule is local to each worker. Both orders use the same HPX
 // generations and payloads, even on a locality with no active patches.
@@ -107,8 +117,8 @@ void HydroImpl<I, D, Model>::advectSpecies(bool retainMass) {
                     r.cellWidth_ > l.cellWidth_ ? 1. / (1 << D) : 1.});
         }
     };
-    // Both owners form the same signed interface correction. Exchange
-    // all components together, once per donor sweep or budget calculation.
+    // Both owners form the same signed correction. Only the two cells
+    // touching each interface participate, even at a coarse/fine boundary.
     auto const coordinate = [&](species::Phase phase, double value,
                                 std::function<void(double)> const &prepare = {}) {
         if (!partition_) {
@@ -124,7 +134,7 @@ void HydroImpl<I, D, Model>::advectSpecies(bool retainMass) {
                 return value;
             if (prepare) prepare(value);
         }
-        partition_->halos(0, layout_, speciesCount_, 0, [&](Cell c, bool, auto const& transfer) {
+        auto const exchange = [&](Cell c, bool, auto const& transfer) {
             auto& b = grids_[c.patch].species_;
             for (size_t i = c.index; i < b.density.size(); i += b.cells) {
                 if (phase == budget || (prepare && !b.remote)) {
@@ -137,7 +147,8 @@ void HydroImpl<I, D, Model>::advectSpecies(bool retainMass) {
                     transfer(x);
                 }
             }
-        });
+        };
+        partition_->template halos<distributed::HaloStencil::interfaces>(0, layout_, speciesCount_, 0, exchange);
         return value;
     };
     auto const validate = [&] {
@@ -200,7 +211,9 @@ void HydroImpl<I, D, Model>::attempt(
     auto const batchRate = omega_.rotating() ? solverOmega(startScale.a) : omega_;
     // A synchronized step uses one schedule even when the mesh has many levels.
     auto const slot = [&](int level) { return local ? level : finest; };
-    auto const stepSize = [&](int level) { return local ? dt / (1 << (level - coarsest)) : dt; };
+    auto const stepSize = [&](int level) {
+        return local ? dt * stepFractions[level - coarsest] : dt;
+    };
     if (varying && !(stepSize(finest) > 0)) {
         throw std::runtime_error("AMR angular step underflow in supercomoving time");
     }
@@ -293,7 +306,7 @@ void HydroImpl<I, D, Model>::attempt(
         }
 #endif
         using Schedule = std::conditional_t<kAder, RotationProfile<order>, RkRotation>;
-        std::array<Schedule, 15> profiles;
+        std::array<Schedule, stepFractions.size()> profiles;
         int const first = slot(start);
         auto const active = std::span(profiles).subspan(first, varying ? finest - first + 1 : 0);
         if (varying) {
@@ -489,7 +502,7 @@ void HydroImpl<I, D, Model>::attempt(
 #endif
             for (int s = 0; !endpointLimited && s < RK::stageCount(); ++s) {
                 Stage const stage{s, start};
-                std::array<Options::Grid::Omega, 15> rates;
+                std::array<Options::Grid::Omega, stepFractions.size()> rates;
                 if (varying) {
                     for (int level = first; level <= finest; ++level) {
                         double const w = profiles[level].factor[s];
@@ -686,7 +699,7 @@ void HydroImpl<I, D, Model>::attempt(
         }
         // A still-open parent is halfway through its step at this endpoint.
         Stage const endpoint{0, finish};
-        exchangeTraces(finish, Trace::state);
+        exchangeTraces(finish, Trace::endpoint);
         constexpr int scratch = RK::stageCount() - 1;
         bool const synchronized = !weno && hasTracer && tick + 1 == fineSteps;
         // A distributed limiter reads the new neighbor state, so it must
