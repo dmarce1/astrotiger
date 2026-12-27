@@ -142,6 +142,62 @@ TEST(Species, SmoothPeriodicMixtureConvergesAtThirdOrder) {
     checkSmoothMixture<Ader>("ADER");
 }
 
+// Check the complete polynomial on both levels, including both periodic
+// coarse-fine seams. This also exercises tangential face variation.
+template <typename Model>
+double subcycledError(int n) {
+    Model mesh(n, 1);
+    mesh.reset({{0, {{0, 0}, {n / 2, n}}}, {1, {{n, 0}, {2 * n, 2 * n}}}});
+    mesh.initialize([](auto const&) { return problems::hydroState(1., .75, .25, 1.); });
+    auto const wave = [](double phase) { return .5 + .2 * std::sin(2 * std::numbers::pi * phase); };
+    mesh.initializeSpecies(2, [&](auto x, auto f) {
+        f[0] = wave(x[0] + x[1]);
+        f[1] = 1. - f[0];
+    });
+    constexpr double end = .03125;
+    for (double t = 0; t < end;)
+        t += mesh.advance(t, end, amr::TimeStepping::subcycle);
+    double error = 0.;
+    for (size_t p = 0; p < mesh.size(); ++p) {
+        auto const& [level, box] = mesh.region(p);
+        double const h = 1. / (n << level);
+        auto const modes = mesh.speciesModes(p);
+        forEach(box, [&](amr::Point cell) {
+            size_t const i = box.flatten(cell);
+            std::array<double, kModeSize<2, Model::order>> q;
+            q[0] = mesh.species(p)[i];
+            for (size_t m = 1; m < q.size(); ++m)
+                q[m] = modes[(m - 1) * box.volume() + i];
+            auto const nodes = dgSynthesize<double, 2, Model::order, kSolverQuadrature>(q);
+            for (size_t j = 0; j < nodes.size(); ++j) {
+                auto const xi = getQuadraturePoint<double, 2, Model::order, kSolverQuadrature>(j);
+                double const phase = h * (cell[0] + cell[1] + 1. + .5 * (xi[0] + xi[1])) - end;
+                error += h * h * std::abs(nodes[j] - wave(phase)) / nodes.size();
+            }
+        });
+    }
+    return error;
+}
+
+template <typename Model>
+void checkSubcycling(char const* method) {
+    double const coarse = subcycledError<Model>(8);
+    double const medium = subcycledError<Model>(16);
+    double const fine = subcycledError<Model>(32);
+    double const rate1 = std::log2(coarse / medium);
+    double const rate2 = std::log2(medium / fine);
+    std::printf(
+        "species DG3 %s subcycled nodal error(8,16,32) = %.12g %.12g %.12g, rates = %.4f %.4f\n",
+        method, coarse, medium, fine, rate1, rate2);
+    EXPECT_GT(rate1, 2.5);
+    EXPECT_GT(rate2, 2.7);
+}
+
+TEST(Species, SmoothSubcycledMixtureConvergesAtThirdOrder) {
+    checkSubcycling<Mesh>("RK3");
+    checkSubcycling<amr::AderHydro>("ADER");
+}
+
 TEST(Species, UniformOutputAndReplay) {
     auto const base = (std::filesystem::path(testing::TempDir()) /
         ("astrotiger_species_uniform_" + std::to_string(getpid())))

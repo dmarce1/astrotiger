@@ -1774,6 +1774,8 @@ double HydroImpl<I, D, Model>::advance(
                 });
             }
             attempt(drift, coarsest, finest, start, distributedGpu);
+            if (speciesCount_)
+                advectSpecies();
         } catch (typename Grid::InvalidMean const&) {
             restore();
             drift *= 0.5;
@@ -1783,9 +1785,6 @@ double HydroImpl<I, D, Model>::advance(
         } catch (...) {
             restore();
             throw;
-        }
-        if (speciesCount_) {
-            advectSpecies();
         }
         lastFineSteps_ = 1 << (finest - coarsest);
         lastCellUpdates_ = cellUpdates;
