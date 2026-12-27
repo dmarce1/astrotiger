@@ -254,7 +254,8 @@ struct Sources {
 };
 
 template <int order, int width, bool coupled, bool useAder = false>
-Result evolve(Profile const& profile, Mode const mode, double const finalTime, double const cfl) {
+Result evolve(Profile const& profile, Mode const mode, double const finalTime, double const cfl,
+    GasSource<order>* extra = nullptr) {
     using RK =
         std::conditional_t<coupled, ImexTransport<order>, typename RungeKutta<double, order>::type>;
     using Gas =
@@ -314,7 +315,10 @@ Result evolve(Profile const& profile, Mode const mode, double const finalTime, d
                     } else {
                         sources.bind(5, rad->state(), rad->template subStep<false>(radDt, s));
                     }
-                    sources.add(profile, mode, s, time + RK::c(s) * dt, dt);
+                    double const stageTime = time + RK::c(s) * dt;
+                    sources.add(profile, mode, s, stageTime, dt);
+                    if (extra)
+                        extra->add(sources.state, sources.increment, stageTime, dt);
                 }
                 if constexpr (coupled && order == 1) {
                     sources.solveEuler(
@@ -346,14 +350,18 @@ Result evolve(Profile const& profile, Mode const mode, double const finalTime, d
             sources.state[f] = &gas->state()[f];
         }
     }
+    if (extra)
+        extra->finish(sources.state, time);
     return {measure<order>(profile, time, width, sources.state), steps, elapsed.count()};
 }
 
 }    // namespace
 
 template <int order>
-Result run(Profile const& profile, Mode const mode, int const width, double const finalTime,
-    Integrator const integrator, double const cfl) {
+Result runWithSource(Profile const& profile, Mode const mode, int const width, double const finalTime,
+    Integrator const integrator, double const cfl, GasSource<order>* source) {
+    if (source && (mode == Mode::radiation || integrator != Integrator::rk))
+        throw std::invalid_argument("Additional gas sources require Runge-Kutta hydro");
     if (!(finalTime > 0 && std::isfinite(finalTime))) {
         throw std::invalid_argument("Expected a positive finite MMS end time");
     }
@@ -367,10 +375,11 @@ Result run(Profile const& profile, Mode const mode, int const width, double cons
             }
             return evolve<order, n, false, true>(profile, mode, finalTime, cfl);
         }
-        return mode == Mode::coupled ? evolve<order, n, true>(profile, mode, finalTime, cfl)
-                                     : evolve<order, n, false>(profile, mode, finalTime, cfl);
+        return mode == Mode::coupled ? evolve<order, n, true>(profile, mode, finalTime, cfl, source)
+                                     : evolve<order, n, false>(profile, mode, finalTime, cfl, source);
     };
     switch (width) {
+    case 4: return solve.template operator()<4>();
     case 8: return solve.template operator()<8>();
     case 16: return solve.template operator()<16>();
     case 32: return solve.template operator()<32>();
@@ -379,6 +388,7 @@ Result run(Profile const& profile, Mode const mode, int const width, double cons
     }
 }
 
-template Result run<MMS_ORDER>(Profile const&, Mode, int, double, Integrator, double);
+template Result runWithSource<MMS_ORDER>(Profile const&, Mode, int, double, Integrator, double,
+    GasSource<MMS_ORDER>*);
 
 }    // namespace mms
