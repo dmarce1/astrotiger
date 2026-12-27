@@ -185,7 +185,7 @@ def restart_options(args, seed, options, migrate):
         run([args.compare, "--seed-particle-migration", saved, fixture], seed)
         saved = fixture
     stop = float(next(o.split("=")[1] for o in options if o.startswith("--run.finalTime=")))
-    return [o for o in options if not o.startswith("--run.finalTime=")] + [
+    return stop, [o for o in options if not o.startswith("--run.finalTime=")] + [
         f"--checkpoint.restart={saved}", f"--run.finalTime={2 * stop}"]
 
 
@@ -194,7 +194,7 @@ def check_cold_rejection(args, root, options):
     # seed, or a different error must not count as an admissibility check.
     heavy = ["--initial.totalMass=0.03" if o.startswith("--initial.totalMass=") else o
              for o in options]
-    replay = restart_options(args, root / "cold_seed", heavy, True)
+    _, replay = restart_options(args, root / "cold_seed", heavy, True)
     cold = root / "cold"
     cold.mkdir()
     result = subprocess.run([args.driver, "--hpx:threads=1", "--hpx:use-process-mask",
@@ -214,7 +214,7 @@ def check(args, case, options, root, *, inspect_distributed=None, level_zero_pat
     if migrate:
         check_cold_rejection(args, root, options)
     if args.restart or migrate:
-        options = restart_options(args, root / "seed", options, migrate)
+        stop, options = restart_options(args, root / "seed", options, migrate)
     for parallel in (False, True):
         destination = root / ("candidate" if parallel else "serial")
         destination.mkdir()
