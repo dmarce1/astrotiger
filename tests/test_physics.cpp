@@ -16,6 +16,7 @@
 #include "box.hpp"
 #include "constants.hpp"
 #include "euler_state.hpp"
+#include "mms_problem.hpp"
 #include "radiation.hpp"
 #include "radiation_exchange.hpp"
 #include "radiation_state.hpp"
@@ -1111,6 +1112,42 @@ TEST(Radiation, LimiterTreatsStreamingAndInteriorLanesIndependently) {
     checkRadiationLimiter<double>();
 }
 
+TEST(Radiation, ManufacturedExchangePreservesSpecificHeat) {
+    // v = 1/4, so kinetic/rho = 1/32 at every density.
+    auto const exchange = [](float rho) {
+        return mms::exchange(std::array<float, 9>{rho / 4, 0, 0, rho, rho / 8, 0, 0, 0, 0});
+    };
+    auto const expected = exchange(1);
+    ASSERT_LT(expected[4], 0);
+    EXPECT_EQ(exchange(0x1p70f), expected);
+    EXPECT_EQ(exchange(0x1p-90f), expected);
+}
+
+TEST(Radiation, IsotropicExchangeKeepsFiniteEnthalpyProducts) {
+    using V = std::experimental::fixed_size_simd<float, 2>;
+    V const e([](auto i) { return i == 0 ? 0x1.cp127f : 1.f; });
+    // H = 4E/3 overflows in lane zero, while H v and H v^2 both fit.
+    std::array<V, 9> const state{V(.125f), V(0), V(0), V(1), V(1), V(0), V(0), V(0), e};
+    std::feclearexcept(FE_INVALID | FE_OVERFLOW);
+    auto const rate = radiationExchange(state, 0., 1., 0.);
+    EXPECT_EQ(std::fetestexcept(FE_INVALID | FE_OVERFLOW), 0);
+    for (auto const& field : rate) {
+        EXPECT_TRUE(std::isfinite(field[0]));
+        EXPECT_NEAR(field[0] / e[0], field[1], 2.e-7f);
+    }
+    std::array<double, 9> const rest{0., 0., 0., 1., 1., 0., 0., 0., 0x1.cp1023};
+    EXPECT_EQ(radiationExchange(rest, 0., 1., 0.), (std::array<double, 9>{}));
+}
+
+TEST(Radiation, TracerSourceUsesPositiveSubnormalHeat) {
+    // With gamma=2, tau=sqrt(heat) and d(heat)/dt=1.
+    std::array<float, 9> const state{0, 0, 0, 1, 0x1p-140f, 0, 0, 0, 1};
+    float rate = 0;
+    auto const source = radiationExchange<float>(state, 1., 1., 0., nullptr, &rate, 2.);
+    EXPECT_FLOAT_EQ(source[4], 1.f);
+    EXPECT_FLOAT_EQ(rate, 0x1p69f);
+}
+
 TEST(ImplicitRadiation, ZeroResidualLeavesBothStatesUnchanged) {
     std::array<double, 4> radiation{0, 0, 0, 1};
     std::array<double, 4> gas{0, 0, 0, 0.01};
@@ -1235,13 +1272,53 @@ TEST(ImplicitRadiation, RotationsPreserveExchangeInAllThreeDirections) {
 TEST(Sod, TwoShockSolutionIsIndependentOfDensityUnits) {
     // Two identical streams at gamma=2. The shocks move at unit speed,
     // doubling density behind each front and raising p/rho_initial to 5/2.
-    for (double scale : {0x1p-600, 1., 0x1p600}) {
+    for (double scale : {0x1p-1025, 0x1p-600, 1., 0x1p600}) {
         SodSolver const solver(scale, 1., .5 * scale, scale, -1., .5 * scale, 2.);
         auto const [rho, u, p] = solver(0., 1.);
         EXPECT_NEAR(rho / scale, 2., 1.e-12);
         EXPECT_EQ(u, 0.);
         EXPECT_NEAR(p / scale, 2.5, 1.e-12);
     }
+}
+
+TEST(Sod, RarefactionPreservesDimensionalValuesWhenRatiosUnderflow) {
+    constexpr double gamma = 1 + 0x1p-10;
+    constexpr double pressure = 0x1p700;
+    constexpr double density = gamma * pressure;
+    // Unit initial sound speed, central speed zero, fan tails at +/-5/8.
+    SodSolver const solver(density, -768., pressure, density, 768., pressure, gamma);
+    for (double const xi : {0., -.5, .5, -1.625, 1.625}) {
+        auto const [rho, u, p] = solver(xi, 1.);
+        long double const change = std::max(0.L, std::abs(xi) - .625L) / 2049;
+        long double const sound = .625L + change;
+        double const expectedRho = density * std::pow(sound, 2048);
+        double const expectedP = pressure * std::pow(sound, 2050);
+        EXPECT_NEAR(rho / expectedRho, 1., 5e-13);
+        EXPECT_NEAR(p / expectedP, 1., 5e-13);
+        EXPECT_NEAR(u, std::copysign(2048 * change, xi), 2e-13);
+    }
+}
+
+TEST(Sod, StrongExpansionRetainsSubnormalCentralPressure) {
+    constexpr double gamma = 1 + 0x1p-9;
+    constexpr double pressure = 0x1p1000;
+    constexpr double density = gamma * pressure;
+    // The two fan tails now have sound speed 1/4. The pressure ratio is 2^-2052.
+    SodSolver const solver(density, -768., pressure, density, 768., pressure, gamma);
+    auto const [rho, u, p] = solver(0., 1.);
+    EXPECT_DOUBLE_EQ(rho, gamma * 0x1p-1048);
+    EXPECT_DOUBLE_EQ(p, 0x1p-1052);
+    EXPECT_EQ(u, 0.);
+}
+
+TEST(Sod, ExtremePressureContrastDoesNotStopNewtonAtTheLowerBound) {
+    constexpr double high = 0x1p700, low = 0x1p-700;
+    SodSolver const solver(2 * high, 0., high, 2 * low, 1.5, low, 2.);
+    // The left rarefaction gives u* = 2 to double precision. For r = p*/pR,
+    // the right shock then satisfies (r - 1) / sqrt(3r + 1) = 1/2.
+    auto const [rho, u, p] = solver(2., 1.);
+    EXPECT_NEAR(p / low, (11 + std::sqrt(73.)) / 8, 1.e-12);
+    EXPECT_NEAR(u, 2., 1.e-12);
 }
 
 TEST(Sod, ColdCollidingStreamsHaveFiniteCompression) {

@@ -18,7 +18,10 @@ STUDIES = {
     "focused": ("projected", "Projected", "Focused"),
     "oblique": ("focused", "Focused", "Oblique"),
     "acoustic": ("oblique", "Oblique", "Acoustic"),
+    "settled": ("acoustic", "Acoustic", "Settled"),
 }
+
+TARGET_STUDIES = ("selective", "projected", "focused", "oblique", "acoustic", "settled")
 
 
 def result_stem(method):
@@ -53,7 +56,7 @@ def compare(work, out, method="primitive"):
         h = mesh.history(base.with_suffix(".csv"), n, times[-1])
         old = mesh.history(control.with_suffix(".csv"), n, times[-1])
         assert h["mirror_rms"][0] == old["mirror_rms"][0]
-        if method in ("relaxation", "selective", "projected", "focused", "oblique", "acoustic"):
+        if method in ("relaxation", *TARGET_STUDIES):
             for end in range(4, times[-1] + 1, 4):
                 row = dict(n=n, end=end)
                 for label, history in ((reference, old), (method, h)):
@@ -77,7 +80,7 @@ def compare(work, out, method="primitive"):
                                   **mesh.distances(fields, m, state, n)))
             previous[end] = n, state
             ref = mesh.field(control.with_name(control.name + suffix), n)
-            if method in ("directional", "relaxation", "selective", "projected", "focused", "oblique", "acoustic"):
+            if method in ("directional", "relaxation", *TARGET_STUDIES):
                 primary[-1]["sector_rms"] = sector_rms(state[0], n)
                 primary[-1][reference + "_sector_rms"] = sector_rms(ref[0], n)
             norms.append(dict(end=end, first=reference, n=n, second=method, m=n,
@@ -85,7 +88,7 @@ def compare(work, out, method="primitive"):
         for i in sorted(keep):
             samples.append(dict(n=n, step=i, time=i/(4*n), **{
                 reference: old["mirror_rms"][i], method: h["mirror_rms"][i]}))
-        if method in ("selective", "projected", "focused", "oblique", "acoustic") and n != 49:
+        if method in TARGET_STUDIES and n != 49:
             continue
         for seed in ((12346, 12347, 12348) if n == 49 else (12346,)):
             rep = mesh.history(work / "data" / f"{method}_{n}_{seed}.csv", n, 16)
@@ -93,7 +96,7 @@ def compare(work, out, method="primitive"):
             assert initial != h["mirror_rms"][0]
             repeats.append(dict(n=n, seed=seed, initial=initial, **mesh.windows(n, 16, rep)))
     out.mkdir(parents=True, exist_ok=True)
-    if method in ("relaxation", "selective", "projected", "focused", "oblique", "acoustic"):
+    if method in ("relaxation", *TARGET_STUDIES):
         mesh.write(out / f"{result_stem(method)}_standoff.csv", drift)
     for suffix, rows in [("", primary), ("_seeds", repeats), ("_history", samples),
                          ("_l1", norms), ("_waves", mesh.waves(work, (method,)))]:
@@ -109,6 +112,8 @@ def plot_targets(out, plt, study):
         with path.open() as f:
             return list(csv.DictReader(f))
 
+    standoff_grids = (37, 61) if study == "settled" else (37,)
+
     def measurements(method):
         primary = {(int(r["n"]), int(r["end"])): r for r in table(method)}
         peaks = {int(r["seed"]): float(r["peak"]) for r in table(method, "_seeds")
@@ -120,12 +125,15 @@ def plot_targets(out, plt, study):
             [peaks[seed] for seed in range(12345, 12349)],
             [pressure[pair] for pair in zip(mesh.SIZES, mesh.SIZES[1:])],
             [float(primary[61, 32]["axis_excess_pct"])],
-            [float(primary[37, 32]["standoff_range_last4"])],
+            [float(primary[n, 32]["standoff_range_last4"]) for n in standoff_grids],
         ]
 
     navy, gray = "#162f46", "#486176"
     first = "directional" if study == "selective" else "selective"
+    if study == "settled":
+        first = "oblique"
     settling, label = {
+        "settled": ("acoustic", "Acoustic"),
         "acoustic": ("oblique", "Oblique"),
         "oblique": ("focused", "Focused"),
         "focused": ("projected", "Projected"),
@@ -144,9 +152,17 @@ def plot_targets(out, plt, study):
               ("Pressure L¹ at t = 32", ["25³–37³", "37³–49³", "49³–61³"]),
               ("61³    Axial density excess at t = 32", ["61³"]),
               ("37³    Standoff range over t = 28–32", ["37³"])]
+    if study == "settled":
+        labels[3] = ("Standoff range over t = 28–32", [f"{n}³" for n in standoff_grids])
     for i, ax in enumerate(axes.flat):
         title, rows = labels[i]
-        target = data[int(i >= (1 if study == "acoustic" else 2))][i]
+        if study == "settled":
+            # Pressure and the 61³ range use oblique. Hold the other
+            # three diagnostics to the newer acoustic startup results.
+            oblique, acoustic, _ = data
+            target = (acoustic[0], oblique[1], acoustic[2], [acoustic[3][0], oblique[3][1]])[i]
+        else:
+            target = data[int(i >= (1 if study == "acoustic" else 2))][i]
         ax.set_title(title, loc="left", fontsize=12, color=navy, weight="bold", pad=10)
         ax.axvline(1., color="#8699ae", lw=1.2, ls="--", zorder=0)
         ax.set_yticks(range(len(rows)), rows)
@@ -156,7 +172,10 @@ def plot_targets(out, plt, study):
             values = [x/y for x, y in zip(data[j][i], target, strict=True)]
             yy = [k + (j-1)*(.19 if i < 2 else .25) for k in range(len(rows))]
             ax.scatter(values, yy, label=legend, s=43, color=color, marker=marker, zorder=3)
-        if i in (0, 3):
+        if study == "settled" and i in (1, 2):
+            ax.ticklabel_format(axis="x", useOffset=False, style="plain")
+            ax.locator_params(axis="x", nbins=4)
+        if i == 0 or (i == 3 and study != "settled"):
             ax.set_xscale("log")
             ax.minorticks_off()
             x0, x1 = ax.get_xlim()
@@ -170,6 +189,8 @@ def plot_targets(out, plt, study):
     targets = ("Mirror RMS uses the selective target. Other targets use the oblique run."
                if study == "acoustic" else
                f"Top row targets use the {first} run. Bottom row targets use the {label.lower()} run.")
+    if study == "settled":
+        targets = "Pressure and 61³ standoff use oblique. Other targets use acoustic startup."
     fig.text(.04, .038, targets + " Mirror RMS covers 7 < t ≤ 16.", fontsize=10, color=gray)
     fig.savefig(out / f"{result_stem(study)}.png", dpi=160)
     plt.close(fig)
@@ -180,7 +201,7 @@ def plot(out, method="primitive"):
     mpl.use("Agg")
     import matplotlib.pyplot as plt
 
-    if method in ("selective", "projected", "focused", "oblique", "acoustic"):
+    if method in TARGET_STUDIES:
         plot_targets(out, plt, method)
         return
     reference, old, new = STUDIES[method]
@@ -232,6 +253,8 @@ if __name__ == "__main__":
     parser.add_argument("--no-plot", action="store_true")
     parser.set_defaults(method="primitive")
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--settled", dest="method", action="store_const", const="settled",
+                       help="Compare acoustic startup and the subsequent pressure adjustment")
     group.add_argument("--acoustic", dest="method", action="store_const", const="acoustic",
                        help="Compare the oblique and acoustic treatments")
     group.add_argument("--oblique", dest="method", action="store_const", const="oblique",

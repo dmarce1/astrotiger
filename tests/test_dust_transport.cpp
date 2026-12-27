@@ -34,6 +34,40 @@ TEST(DustTransport, PressurelessRiemannFlux) {
     EXPECT_DOUBLE_EQ(transfer(a, {1, {3, 1, 1}}, 0, .03125, 4).rho, .25);
 }
 
+TEST(DustTransport, EqualIncidentMomentumFluxesCenterTheCollision) {
+    // Both m^2/rho are exactly 2. Dividing by rounded square roots
+    // separately can choose a single donor instead of the stationary shock.
+    Mesh mesh(2);
+    auto const right = mesh.index({1, 0, 0});
+    mesh[0] = {2, {2, 0, 0}};
+    mesh[right] = {18, {-6, 0, 0}};
+    auto const flux = [&](double m) {
+        return dust::transport_detail::transfer(mesh[0], {18, {m, 0, 0}}, 0, .25, 2).rho;
+    };
+    EXPECT_DOUBLE_EQ(flux(-6), -1);
+    EXPECT_DOUBLE_EQ(flux(std::nextafter(-6., 0.)), 1);
+    EXPECT_DOUBLE_EQ(flux(std::nextafter(-6., -7.)), -3);
+    mesh.transport(mesh.timeStep());
+    EXPECT_DOUBLE_EQ(mesh[0].rho, 3);
+    EXPECT_DOUBLE_EQ(mesh[right].rho, 17);
+    EXPECT_DOUBLE_EQ(mesh[0].momentum[0], 1);
+    EXPECT_DOUBLE_EQ(mesh[right].momentum[0], -5);
+}
+
+TEST(DustTransport, UniformTransportCancelsBeforeUpdatingLargeFields) {
+    Mesh mesh(2);
+    for (double const velocity : {-1., 1.}) {
+        State const uniform{0x1.8p1023, {velocity * 0x1.8p1023, 0., 0.}};
+        for (std::size_t i = 0; i < mesh.size(); ++i)
+            mesh[i] = uniform;
+        mesh.transport(mesh.timeStep());
+        for (std::size_t i = 0; i < mesh.size(); ++i) {
+            EXPECT_EQ(mesh[i].rho, uniform.rho);
+            EXPECT_EQ(mesh[i].momentum, uniform.momentum);
+        }
+    }
+}
+
 TEST(DustTransport, UnsplitPeriodicAdvectionIntoVacuum) {
     Mesh mesh(4);
     EXPECT_TRUE(std::isinf(mesh.timeStep()));

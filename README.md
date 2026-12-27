@@ -484,11 +484,30 @@ plans and isolated kernel, so reuse the solver for repeated solves.
 
 `grid.order` selects the centered gradient. FFT also accepts order 6
 with at least eight cells per axis. Use 2D for the static driver or the
-scalar API. The 3D option works on a single locality, including local
-AMR and dark matter. Restart with the same solver. Distributed gravity,
-fixed V-cycles and Hermite derivatives still require multigrid.
-See [the method and MrCharlie comparison](benchmark/gravity_compare/fft/README.md)
+scalar API. Restart with the same solver. Fixed V-cycles and Hermite
+derivatives require multigrid. See [the local MrCharlie comparison](benchmark/gravity_compare/fft/README.md)
 for accuracy, memory use and the separate cost of kernel setup.
+
+Enable `OCTOII_DISTRIBUTED_GRAVITY=ON` for [distributed FFT gravity](include/distributed_fft.hpp).
+Use the same [HPX 2 and hpxfft prerequisites](BOLTZMANN.md#distributed-generation-with-hpxfft)
+as distributed 2LPT. The two options can be enabled independently.
+
+```sh
+cmake -S . -B build-fft -DCMAKE_BUILD_TYPE=Release -DHPX_DIR="$HPX_DIR" \
+  -DOCTOII_DISTRIBUTED_GRAVITY=ON
+cmake --build build-fft --target octoII gravity_distributed_tests gravity_scaling
+mpiexec -n 2 ./build-fft/octoII --hpx:localities=2 --hpx:threads=1 \
+  --hpx:ini=hpx.parcel.mpi.enable=1 --run.problem=gravity --gravity.solver=fft \
+  --amr.distributed=true --run.mode=multipole --gravity.dimensions=3 \
+  --grid.cellsPerAxis=64 --grid.order=4
+```
+
+The static driver accepts `periodic`, `multipole` or `james` in 2D and 3D.
+Each locality owns a consecutive range of x planes, writes its own optional
+CSV shard and returns four norm sums. Source, Green function and field stay
+distributed. For periodic 3D AMR, mixed gas and particles, and standalone
+dark matter, the same flag selects CPU FFT slabs with second-order forces.
+Multigrid remains the default. See [strong scaling](benchmark/gravity_compare/distributed.md).
 
 #### Fast multipole gravity
 
@@ -738,8 +757,8 @@ rebuilds the field. `output.enabled=false` suppresses both file types.
 ### Standalone dark matter on HPX localities
 
 Add `--amr.distributed=true` to the standalone `dark_matter` problem with
-at least two HPX localities. The distributed solver uses the second-order
-periodic multigrid stencil on a uniform mesh. Fourth-order and FMM runs
+at least two HPX localities. The distributed solver uses second-order forces
+on a uniform periodic mesh with multigrid or [FFT](#fourier-gravity). Fourth-order and FMM runs
 use the local solver. The sphere and wave use the ordinary HPX build.
 For fresh distributed `2lpt` starts enable
 [`OCTOII_DISTRIBUTED_2LPT`](BOLTZMANN.md#distributed-generation-with-hpxfft).
@@ -1465,6 +1484,8 @@ For [implicit gray or multigroup flux-limited diffusion](FLD.md) on a
 periodic 3D cube, run `./build/octoII --run.problem=radiation_fld`.
 Use `--radiation.groupEdges=2,5` for three bands. Add `--amr.levels=1`
 to refine and `--amr.distributed=true` on multiple HPX localities.
+In CUDA builds, set `OCTOII_CUDA=1` on each locality for GPU transport
+and material coupling on uniform or adaptive meshes.
 
 For the [OctoTiger benchmarks](benchmark/radiation_campaign.md), append
 `_m1`, `_m2` or `_m3` to the problem name, for example

@@ -54,8 +54,8 @@ OCTOII_CUDA=1 ctest --test-dir build_gpu -R '^AmrGravity\.' --output-on-failure
 | Gravity | Second- and fourth-order multigrid, colored smoothing, mean or adjoint restriction, prolongation, residual reduction and coarse solves | Source assembly, exterior boundary data, James FFT, periodic gauge and output |
 | Local periodic Euler–Poisson | Gas and particle deposition, multigrid, joint kicks, RK or ADER transport, entropy, conservative work, tagging and conservative remap | Scalar scheduling, construction of boxes and connectivity, output and checkpoints |
 | [Distributed Euler–Poisson](benchmark/cuda_distributed_gravity.md) | Slab multigrid, gas and particle coupling, both kicks, face work, heat transfers and synchronized remapping | HPX routing, ordered reductions, mesh connectivity, endpoint assembly and species projection |
-| Euler and relativistic hydro | Order-three DG volume, same-level and coarse–fine faces, SSPRK3 interpolation and reflux for 2D and 3D Euler (including rotation) and 2D relativistic HLL and HLLC, slope limiting and positivity | Mesh changes, timestep choice, global moment restoration and subcycle scheduling |
-| ADER | Local order-three Euler predictor, rotating-basis momentum source, predictor limiting, volume and face corrections including coarse–fine space-time traces | Other prescribed sources and unsupported predictor configurations |
+| Euler and relativistic hydro | Order-three DG volume, same-level and coarse–fine faces, SSPRK3 interpolation and reflux for 2D and 3D Euler (including rotation) and 2D relativistic HLL and HLLC, slope limiting and positivity | Mesh changes, timestep choice, subcycle scheduling and fallback moment restoration |
+| ADER | Local order-three Euler predictor, rotating-basis momentum source, predictor limiting, volume and face corrections including coarse–fine space-time traces, local single-fluid subcycle entropy and moment correction | Other prescribed sources and unsupported predictor configurations |
 | Ideal MHD | 2D orders two and three and 3D order three, synchronized and subcycled RK and ADER, magnetic curl, wave bounds, volume derivatives, electric moments, HLL and HLLD faces, GLM damping, CT sharing, linear slope limiting and positivity | Stage scheduling, distributed work, rejected steps and final CT curl for diagnostics |
 | Radiation | Periodic order-three M1 DG limiting and derivatives, M1 Gaussian transport, M2 and M3 gray closure and periodic transport, stationary scattering and reflected octants | Slab-specific closures, implicit material exchange and states that require the full host closure |
 
@@ -85,13 +85,36 @@ step, a rejected update or a source kick.
 * **Local hydro subcycling.** Each RK or ADER tick retains waiting
   parent histories, numerical fluxes and intermediate states. The GPU
   evaluates limiter ghosts from these histories and fine siblings.
-  Euler returns one packet per tick with the limited endpoints,
+  The Euler fallback returns one packet per tick with the limited endpoints,
   limiter losses, any required momentum means for drift and two energy
   coefficients per waiting donor for entropy synchronization. The host
   restores global moments and corrects entropy. Only changed coefficients
   need to be sent back. SRHD has no such correction, so it publishes
   the entire interval at synchronization. The caller can replay a
   rejected interval from its rollback state at the original step size.
+* **Resident ADER subcycling.** Local 2D and 3D single-fluid Euler DG
+  on a dyadic mesh uses the Euler–Poisson transport schedule without
+  gravity. At each fine tick the GPU synchronizes entropy for cells
+  finishing that tick, interpolating waiting donors at the same time.
+  Compact donor lists cover level changes, including edges and corners.
+  A device reduction accumulates limiter losses and drift for the final
+  moment restoration once per coarse interval. The correction can differ
+  in the last bits from host summation.
+
+  The rollback copy costs 240 bytes per leaf in 2D or 480 in 3D.
+  Reductions use 128 bytes per group of up to 128 leaves. The mesh also
+  keeps the constant projection matrix and, where needed, one 32-bit
+  offset per leaf plus a sentinel and 32-bit donor indices at level
+  boundaries. The CFL reduction borrows the face projection buffer.
+
+  With a warm mesh and no host access, only the wave bound and acceptance
+  status return to the host (eight and four bytes respectively). A host
+  read publishes pending fields. An exposed mutable reference forces
+  publication after each interval and a rescan on entry. On rejection
+  the GPU restores the saved input before replay through the checked
+  solver. Rotation, scaling, split sources, recorded mass fluxes, WENO,
+  multiple species and distributed subcycles retain their existing
+  routes. See the [full-node comparison](benchmark/cuda_hydro/ader_entropy.md).
 * **ADER prediction and packing.** The order-three space-time predictor
   uses one lane per output coefficient for the time integral. Each source
   is scaled once. Contributions from the lower neighbor, weak final
@@ -99,7 +122,7 @@ step, a rejected update or a source kick.
   same order as the original projection. A highest-degree spatial mode
   with zero time power receives both diagonal terms.
 
-  Local, single-fluid ADER verifies the entire host state on entry and
+  The host correction path verifies the entire host state on entry and
   after a retry. Between internal ticks only the entropy tracer may have
   changed on the host. For active prefixes of at least 4,096 cells, HPX
   patch tasks collect edits, unpack endpoints and collect limiter losses.
@@ -245,8 +268,9 @@ for the provisional coarse solve.
 
 `OCTOII_CUDA=auto` selects the backend once for the entire local
 hierarchy, including fine-only ticks. The host schedules levels and handles
-retries. Standalone hydro uses host donor data for entropy synchronization.
-Resident Euler–Poisson reads the waiting parent histories on the GPU.
+retries. Resident single-fluid ADER and Euler–Poisson read waiting parent
+histories on the GPU for entropy synchronization. Other standalone
+Euler subcycles use host donor data.
 The flux-register convention follows
 [AMReX's description of reflux](https://amrex-codes.github.io/amrex/docs_html/AmrCore.html).
 The [Trixi GPU mortar implementation](https://github.com/ShahuK283/trixi-gpu-amr-gsoc)

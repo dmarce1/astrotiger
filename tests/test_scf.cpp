@@ -110,6 +110,29 @@ TEST(Scf, StructuralEos) {
     }
 }
 
+TEST(Scf, PolytropicScaleCancelsBeforeRounding) {
+    for (int const k : {-400, 400}) {
+        double const h = std::ldexp(1., k);
+        double const amplitude = std::ldexp(1., -2 * k);
+        // rho = A h^3 = h, even when h^3 or rho/A is out of range.
+        auto const e = scf::Structure::make({.index = 3}, h, amplitude);
+        EXPECT_EQ(e.density(h), h);
+        EXPECT_NEAR(e.enthalpy(h) / h, 1., 1.e-13);
+        EXPECT_NEAR(e.pressure(h) / (h * h), .25, 1.e-13);
+        auto const two = scf::Structure::make(
+            {.index = 3, .coreIndex = 1, .densityJump = 2}, 2 * h, amplitude);
+        EXPECT_EQ(two.envelopeDensity, h);
+        EXPECT_EQ(two.coreDensity, 2 * h);
+        EXPECT_NEAR(two.pressure(two.coreDensity) / (h * h), .25, 1.e-13);
+        EXPECT_NEAR(two.pressure(two.envelopeDensity) / (h * h), .25, 1.e-13);
+    }
+}
+
+TEST(Scf, PressureRetainsFiniteQuotient) {
+    auto const e = scf::Structure::make({.index = 1}, 0x1p512, 1.);
+    EXPECT_EQ(e.pressure(0x1p512), 0x1p1023);
+}
+
 TEST(Scf, LaneEmdenOne) {
     scf::Parameters p;
     p.star[0].index = 1;

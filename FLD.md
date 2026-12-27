@@ -158,9 +158,49 @@ and time steps. Pure scattering omits constant material energy in transfers.
 `halo_bytes` counts outgoing field payloads and `transfer_bytes` counts
 batch transfers. Neither includes collective reductions or HPX framing.
 
+## CUDA
+
+Configure with `-DOCTOII_CUDA=ON`. Run either example above with
+`OCTOII_CUDA=1` in the environment of each HPX locality. For instance,
+
+```sh
+OCTOII_CUDA=1 ./build/octoII --run.problem=fld --grid.cellsPerAxis=8 \
+  --amr.layout=octree --amr.blockSize=2 --amr.levels=1 --amr.threshold=.15 \
+  --radiation.groupEdges=2,5 --radiation.absorption=1,10,40 \
+  --radiation.scattering=30,3,0
+```
+
+Use the same HPX launcher and `--amr.distributed=true` as for CPU runs.
+Select the visible CUDA device per process with the launcher. The console
+makes one decision for the entire mesh. `OCTOII_CUDA=0` is the default.
+In a CUDA build, `auto` selects a GPU for at least 4096 base cells when
+available. A selected GPU must be accessible on every participating site.
+A successful GPU run prints `fld_backend=cuda`. For direct calls, pass
+`fld::Options{.cuda = true}` to `fld::Solver` or `fld::Composite`.
+
+Uniform and adaptive GPU transport use the same composite operator. Each
+owner uploads its local hierarchy and evolves all bands and the material
+on one stream for the batch. A single device workspace serves successive
+bands. Each face has one weight, and ordered adjacency and child lists
+let rows gather fluxes and restrict residuals without floating-point
+atomics. The local V-cycle follows the composite CPU sweeps. A fixed
+two-pass tree reduces paired scalar products. HPX exchanges packed halo
+data through host buffers and combines the local results. Mesh generation,
+regridding, redistribution and output remain on the host. For related GPU
+multigrid work see [aggregation on GPUs](https://arxiv.org/abs/1403.1649).
+
+The CUDA material kernel specializes the static isotropic equations
+to a scalar temperature solve per cell. With $k_g=\hat c\Delta t
+\chi_{\mathrm{abs},g}$ and the thermal group energy $B_g(T)$, it uses
+$E'_g=(E_g+k_gB_g(T'))/(1+k_g)$. Energy conservation determines $T'$.
+Narrow Planck intervals use direct quadrature to avoid subtraction of
+nearly equal integrals, as discussed by
+[Lewis and McClarren, section 5.3](https://arxiv.org/abs/2503.08892).
+An owner rejecting the material update invalidates the batch on all sites.
+
 ## Material coupling and scope
 
-After each transport step the driver uses the existing
+After each CPU transport step the driver uses the existing
 `radiation::MultigroupExchange<1>` backward-Euler solve with isotropic
 moments and a single material temperature shared by all bands. Elastic
 scattering contributes only to transport. The closed-box energy budget is
@@ -177,6 +217,6 @@ simplified Levermore–Pomraning expression in
 [Sandia SAND2004-5799, equation 29](https://www.osti.gov/servlets/purl/920771-2HxplM/#page=23).
 
 Run the operator and driver checks with
-`ctest --test-dir build -R '^(Fld(Amr)?\.|Problems\.Fld|AmrDistributed\.Fld)' --output-on-failure`.
+`ctest --test-dir build -R '^(Fld(Amr|Cuda)?\.|Problems\.Fld|AmrDistributed\.Fld)' --output-on-failure`.
 Configure `OCTOII_AMR_LAUNCHER` with a two-locality HPX launcher to
 enable the per-cell serial and distributed comparison.

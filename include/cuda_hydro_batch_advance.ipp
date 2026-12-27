@@ -16,22 +16,10 @@
     }
 
     bool advanceEndpoint(double dt, bool ader) {
-        static auto const projection = [] {
-            using B = Basis<D>;
-            std::array<double, B::nodes * B::modes> matrix{};
-            for (int q = 0; q < B::nodes; ++q) {
-                std::array<double, B::nodes> column{};
-                column[q] = 1;
-                auto const values = dgAnalyze<double, D, 3, kSolverQuadrature>(column);
-                for (int m = 0; m < B::modes; ++m)
-                    matrix[m * B::nodes + q] = values[m];
-            }
-            return matrix;
-        }();
         refresh(dt);
         mirror_ = false;
         return device_->synchronizedStep(ader ? &spaceTime<D>() : nullptr,
-            getOptions().hydro.dualEnergy.updateSwitch, projection.data());
+            getOptions().hydro.dualEnergy.updateSwitch, entropyProjection());
     }
 
     void readEndpoint(auto &grids, auto const &gas, auto const &composition) {

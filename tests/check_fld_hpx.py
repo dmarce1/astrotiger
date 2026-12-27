@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare all FLD leaf energies and mesh coordinates on one and two HPX sites."""
+"""Check one and two HPX sites against serial CPU FLD, optionally with CUDA."""
 
 import argparse
 import csv
@@ -12,9 +12,11 @@ import subprocess
 import tempfile
 
 
-def run(command, options, groups, distributed):
+def run(command, options, groups, distributed, cuda=False, probe=False):
     env = dict(os.environ, APEX_DISABLE="1", OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
-               OCTOII_CUDA="0", CUDA_VISIBLE_DEVICES="")
+               OCTOII_CUDA="1" if cuda else "0")
+    if not cuda:
+        env["CUDA_VISIBLE_DEVICES"] = ""
     with tempfile.TemporaryDirectory() as directory:
         args = [*command, "--hpx:use-process-mask", "--run.problem=fld", "--grid.cellsPerAxis=8",
                 "--output.enabled=true", *options]
@@ -23,13 +25,18 @@ def run(command, options, groups, distributed):
         result = subprocess.run(args, cwd=directory, env=env, text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if result.returncode:
+            if probe and "OCTOII_CUDA=1 requires an accessible CUDA device" in result.stdout:
+                print("Skipping FLD CUDA comparisons, no accessible device")
+                raise SystemExit(77)
             raise RuntimeError(result.stdout)
         report = dict(re.findall(r"(\w+)=([^\s]+)", result.stdout))
+        if cuda and report.get("fld_backend") != "cuda":
+            raise AssertionError(f"Missing FLD CUDA backend confirmation\n{result.stdout}")
         if not (int(report["radiation_groups"]) == groups and int(report["mg_cycles"]) > 0 and
                 0 <= float(report["residual"]) <= 1.e-11 and
                 0 <= float(report["energy_error"]) <= 1.e-10):
             raise AssertionError(result.stdout)
-        if distributed and (int(report["localities"]) != 2 or
+        if distributed and (int(report["localities"]) != 2 or "layout_changes" not in report or
                             any(int(report[key]) <= 0 for key in ("halo_bytes", "halo_buffers",
                                                                  "transfer_bytes", "transfer_buffers"))):
             raise AssertionError(result.stdout)
@@ -53,6 +60,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("driver", type=Path)
     parser.add_argument("--launcher", required=True, type=shlex.split)
+    parser.add_argument("--cuda", action="store_true",
+                        help="compare both one and two CUDA sites to the serial CPU")
     args = parser.parse_args()
     driver = args.driver.absolute()
     local = [driver, "--hpx:threads=1"]
@@ -64,30 +73,39 @@ def main():
     tree = ["--amr.layout=octree", "--amr.blockSize=2", "--amr.levels=1", "--amr.threshold=.15"]
     bands = ["--radiation.groupEdges=2,5", "--radiation.absorption=1,10,40",
              "--radiation.scattering=30,3,0", "--radiation.clightRsla=2"]
+    coarsen = [*tree, "--run.finalTime=.16", "--amr.regridInterval=1",
+               "--radiation.absorption=0", "--radiation.scattering=0"]
     cases = [
         ("uniform", 1, []),
-        ("coarsen", 1, [*tree, "--run.finalTime=.16", "--amr.regridInterval=1",
-                        "--radiation.absorption=0", "--radiation.scattering=0"]),
+        ("coarsen", 1, coarsen),
         ("mixed", 3, [*tree, *bands, "--run.finalTime=.1"]),
         ("patch", 3, [*bands, "--amr.levels=1", "--amr.ratio=3", "--amr.threshold=.15",
                       "--run.finalTime=.04"]),
     ]
+    targets = [(remote, True)]
+    if args.cuda:
+        targets.insert(0, (local, False))
+        cases.extend([("uniform_groups", 3, bands),
+                      ("coarsen_groups", 3, [*coarsen, "--radiation.groupEdges=2,5"])])
     for name, groups, options in cases:
         a, reference = run(local, options, groups, False)
-        b, actual = run(remote, options, groups, True)
-        if (reference.keys() != actual.keys() or a["steps"] != b["steps"] or
-                a.get("layout_changes", "0") != b["layout_changes"] or
-                (name == "coarsen" and int(b["layout_changes"]) == 0) or
-                (name == "mixed" and {k[3] for k in actual} != {0, 1}) or
-                (name == "patch" and int(b["finest_level"]) != 1)):
-            raise AssertionError((name, a, b))
-        worst = 0.
-        for key, expected in reference.items():
-            for x, y in zip(expected, actual[key]):
-                if not math.isclose(x, y, rel_tol=5.e-10, abs_tol=1.e-16):
-                    raise AssertionError((name, key, expected, actual[key]))
-                worst = max(worst, abs(x - y))
-        print(name, len(actual), "cells, max absolute difference", worst)
+        for command, distributed in targets:
+            b, actual = run(command, options, groups, distributed, args.cuda,
+                            probe=args.cuda and name == "uniform" and not distributed)
+            if (reference.keys() != actual.keys() or a["steps"] != b["steps"] or
+                    a.get("layout_changes", "0") != b.get("layout_changes", "0") or
+                    (name.startswith("coarsen") and int(b["layout_changes"]) == 0) or
+                    (name == "mixed" and {k[3] for k in actual} != {0, 1}) or
+                    (name == "patch" and int(b["finest_level"]) != 1)):
+                raise AssertionError((name, a, b))
+            worst = 0.
+            for key, expected in reference.items():
+                for x, y in zip(expected, actual[key]):
+                    if not math.isclose(x, y, rel_tol=5.e-10, abs_tol=1.e-16):
+                        raise AssertionError((name, key, expected, actual[key]))
+                    worst = max(worst, abs(x - y))
+            print(name, "sites", 2 if distributed else 1, len(actual),
+                  "cells, max absolute difference", worst)
 
 
 if __name__ == "__main__":
