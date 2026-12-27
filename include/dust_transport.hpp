@@ -52,8 +52,10 @@ namespace transport_detail {
         if (ml <= 0)
             return donor(r);
 
-        // Only a collision needs the sign of the square-root-density weighted speed.
-        double const left = ml / std::sqrt(l.rho), right = -mr / std::sqrt(r.rho);
+        // For opposing streams compare m^2/rho without rounding two square roots.
+        // Widen before multiplying so the cross products retain their range.
+        long double const left = static_cast<long double>(ml) * ml * r.rho;
+        long double const right = static_cast<long double>(mr) * mr * l.rho;
         if (left > right)
             return donor(l);
         if (left < right)
@@ -131,7 +133,9 @@ private:
     void transportChecked(double dt) {
         if (width_ == 1)
             return;
-        next_ = cells_;
+        // Cancel incoming and outgoing transfers before adding the old state.
+        // Even a uniform flow can overflow if the incoming face is added first.
+        next_.assign(cells_.size(), State{});
         std::size_t const n = width_;
         std::array<std::size_t, 3> const stride{n * n, n, 1};
         for (int x = 0; x < width_; ++x) {
@@ -154,8 +158,12 @@ private:
                 }
             }
         }
-        for (auto const& u : next_)
-            validate(u);
+        for (std::size_t i = 0; i < cells_.size(); ++i) {
+            next_[i].rho += cells_[i].rho;
+            for (int d = 0; d < 3; ++d)
+                next_[i].momentum[d] += cells_[i].momentum[d];
+            validate(next_[i]);
+        }
         cells_.swap(next_);
     }
 };
