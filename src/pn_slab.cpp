@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <numbers>
@@ -10,8 +12,8 @@
 namespace radiation {
 
 PnSlab::PnSlab(int degree) {
-    if (degree < 1 || degree == std::numeric_limits<int>::max()) {
-        throw std::invalid_argument("P_N requires a positive angular degree");
+    if (degree < 0 || degree == std::numeric_limits<int>::max()) {
+        throw std::invalid_argument("Invalid P_N angular degree");
     }
     int const n = degree + 1;
     // Nonzero characteristics come in pairs. Store one row per positive
@@ -83,8 +85,13 @@ void PnSlab::upwind(
 }
 
 void PnSlab::rawMoments(std::span<double const> u, std::span<double> out) const {
-    if (u.size() != fields() || out.size() > fields() + 1) {
+    if (u.size() != fields() || out.size() > (fields() == 1 ? 3 : fields() + 1)) {
         throw std::invalid_argument("Wrong P_N moment size");
+    }
+    if (fields() == 1) {
+        std::array const raw{u[0], 0., u[0] / 3};
+        std::copy_n(raw.begin(), out.size(), out.begin());
+        return;
     }
     // The kth raw moment is the zeroth entry of A^k u. At k = N+1
     // the only missing term is exactly the discarded Legendre coefficient.

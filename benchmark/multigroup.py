@@ -333,6 +333,27 @@ def check_excited(driver, directory):
             raise ValueError(f"M{rank} excited-state four-momentum drift {drift}")
         print(f"M{rank} excited-state four-momentum drift {drift:.5g}")
 
+        # Use only n=3 seeds. This exercises the CLI implications, six
+        # new DG populations and the relativistic capture/ionization pair.
+        rows = profile(driver, directory, rank, *options, "--radiation.gasBeta=0",
+                       "--radiation.higherPositronium=true", "--radiation.photoionization=true",
+                       "--radiation.relativisticPositronium=true", "--radiation.scattering=1e-4",
+                       "--radiation.thirdFractions=1e-7,1e-7,1e-7,1e-7,1e-7,1e-7", final_time=1.e-6)
+        for r in rows:
+            if not 0 < r["pair_fraction"] < 6.e-7:
+                raise ValueError(f"M{rank} missing n=3 ionization")
+            for state in ("3s", "3p", "3d"):
+                for spin in ("para", "ortho"):
+                    if not 0 < r[f"ps_{state}_{spin}"] < 1.e-7:
+                        raise ValueError(f"M{rank} invalid {state} {spin} population")
+        energy = math.fsum(r["gas_energy"] + 2*r["E"] for r in rows) / density
+        momentum = math.fsum(r["gas_momentum"] + 2*r["F"] for r in rows) / density
+        third = mass * 6.e-7 * (1 - alpha**2 / 72)
+        drift = max(abs(energy - (.0102 + third)), abs(momentum))
+        if drift > 2.e-12:
+            raise ValueError(f"M{rank} n=3 four-momentum drift {drift}")
+        print(f"M{rank} n=3 four-momentum drift {drift:.5g}")
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:

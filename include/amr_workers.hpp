@@ -59,7 +59,7 @@ struct WorkerReply {
         if (getOptions().reacting())
             ar & result.sourceHeat;
         if (result.gravityPackets) {
-            ar & result.poissonCells & result.poissonBytes & result.poissonPackets;
+            ar & result.poissonCells & result.poissonBytes & result.poissonPackets & result.gpuPoissonCells;
         }
     }
 };
@@ -203,8 +203,9 @@ Result distribute(std::vector<PatchBox<D>> const &layout, int levels, bool subcy
             result.remotePoissonCells += peer.poissonCells;
             result.poissonBytes += peer.poissonBytes;
             result.poissonPackets += peer.poissonPackets;
+            result.gpuPoissonCells += peer.gpuPoissonCells;
             if (peer.gravityPackets) {
-                result.transferBytes += 3 * sizeof(size_t);
+                result.transferBytes += 4 * sizeof(size_t);
             }
             result.transferBytes += metadata + sizeof(double) * (sizes[i] + n);
             result.transferPackets += 2;

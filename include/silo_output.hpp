@@ -43,6 +43,8 @@ inline void writeComposition(DBfile* file, std::size_t count, std::string const&
 inline constexpr char kMolecularWeightName[] = "mean_molecular_weight";
 
 inline constexpr char kH2FractionName[] = "equilibrium_h2_fraction";
+inline constexpr char kHDFractionName[] = "equilibrium_hd_fraction";
+inline constexpr char kD2FractionName[] = "equilibrium_d2_fraction";
 
 inline bool hasMolecularWeight(std::size_t speciesCount) {
     auto const& hydro = getOptions().hydro;
@@ -61,19 +63,29 @@ inline void writeMolecularWeight(DBfile* file, std::span<double const> species,
     };
     if constexpr (requires { fields.equilibriumGas(species, 0); }) {
         if (hydro.localSaha || hydro.sahaH2) {
-            // Reuse each cell solve for both diagnostics.
-            std::unique_ptr<double[]> h2;
+            // One cell solve supplies all diagnostics. Keep just one
+            // contiguous scratch allocation for the requested fractions.
+            std::unique_ptr<double[]> fractions;
+            auto const size = values.size();
             if (hydro.sahaH2)
-                h2 = std::make_unique_for_overwrite<double[]>(values.size());
+                fractions = std::make_unique_for_overwrite<double[]>(size * (hydro.sahaDeuterium ? 3 : 1));
             for (std::size_t i = 0; i < values.size(); ++i) {
                 auto const gas = fields.equilibriumGas(species, i);
                 values[i] = gas.molecularWeight;
-                if (h2)
-                    h2[i] = gas.h2Fraction;
+                if (fractions)
+                    fractions[i] = gas.h2Fraction;
+                if (hydro.sahaDeuterium) {
+                    fractions[size + i] = gas.hdFraction;
+                    fractions[2 * size + i] = gas.d2Fraction;
+                }
             }
             write(kMolecularWeightName, values.data());
-            if (h2)
-                write(kH2FractionName, h2.get());
+            if (fractions)
+                write(kH2FractionName, fractions.get());
+            if (hydro.sahaDeuterium) {
+                write(kHDFractionName, fractions.get() + size);
+                write(kD2FractionName, fractions.get() + 2 * size);
+            }
             return;
         }
     }

@@ -158,6 +158,7 @@ namespace {
             report.poissonCycles += result.poissonCycles;
             report.poissonBytes += result.poissonBytes;
             report.poissonPackets += result.poissonPackets;
+            report.gpuPoissonCells += result.gpuPoissonCells;
         };
         amr::distributed::Endpoint endpoint;
         auto const advance = [&] {
@@ -180,17 +181,12 @@ namespace {
                 if (!options.distributed) {
                     changes += gravity->adapt(options.threshold, false);
                 } else {
-                    amr::gravity_work::BindingRemap const previous(mesh, endpoint.phi);
-                    endpoint.phi.clear();
-                    if (mesh.adapt(options.threshold)) {
-                        ++changes;
-                        amr::distributed::Endpoint next;
-                        accumulate(amr::distributed::refreshGravity(mesh, time, stepping,
+                    auto const refresh = [&](auto &candidate, auto &next) {
+                        accumulate(amr::distributed::refreshGravity(candidate, time, stepping,
                             problem.length, problem.constant, particles, &next));
-                        std::vector<std::vector<double>> work;
-                        previous.apply(mesh, problem.length, particles, endpoint.particles,
-                            next.particles, next.phi, work);
-                    }
+                    };
+                    changes += amr::distributed::adaptGravity(mesh, options.threshold,
+                        problem.length, particles, endpoint, refresh);
                 }
             }
             if (run.output) {
@@ -242,6 +238,8 @@ namespace {
                 report.transferPackets, report.gravityBytes, report.gravityPackets,
                 report.poissonCells, report.remotePoissonCells, report.poissonCycles,
                 report.poissonBytes, report.poissonPackets);
+            if (report.gpuPoissonCells)
+                std::printf(" gpu_poisson_cells=%zu", report.gpuPoissonCells);
             if (mixed) {
                 std::printf(" particle_migrations=%zu remote_particle_steps=%zu",
                     report.particleMigrations, report.remoteParticleSteps);

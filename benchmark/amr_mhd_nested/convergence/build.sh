@@ -6,7 +6,7 @@ source_file="$root/src/amr_mhd.cpp"
 test "$(grep -Fc 'Basis::minimizeInteriorEnergy(' "$source_file")" = 1
 sed 's/Basis::minimizeInteriorEnergy(.*);/(void)0;/' "$source_file" > control.cpp
 test "$(grep -Fc 'Basis::minimizeInteriorEnergy(' control.cpp)" = 0
-flags=(-std=c++23 -O3 -march=native -DNDEBUG -I"$root/include")
+flags=(-std=c++23 -O3 -march=native -DNDEBUG -I"$root/include" -iquote "$root/src")
 g++ "${flags[@]}" -c control.cpp -o off.o &
 control=$!
 g++ "${flags[@]}" -c "$source_file" -o on.o

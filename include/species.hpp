@@ -101,8 +101,20 @@ struct Field {
             Blend mean;
             for (int s = 0; s < n; ++s) {
                 auto q = load<double, M>(s, i);
-                if (anchor)
+                if (anchor) {
                     mean.include(q[0], anchor->density[s * cells + i]);
+                } else if (q[0] >= 0 && q[0] <= 64 * std::numeric_limits<double>::epsilon() * rho[0]) {
+                    // A nearly absent component can set an arbitrary common
+                    // theta from two roundoff-sized numbers. Repair only an
+                    // inadmissible trace, keeping its mean exactly. Account
+                    // for its new modes in the residual shared below.
+                    if (std::ranges::any_of(q.begin() + 1, q.end(), [](double v) { return v != 0; }) &&
+                        (q[0] == 0 || std::ranges::min(dgLegendre2Bernstein<double, D, P, G>(q)) < 0)) {
+                        for (int m = 1; m < M; ++m)
+                            q[m] = (q[0] / rho[0]) * rho[m];
+                        store(s, i, q);
+                    }
+                }
                 for (int m = 1; m < M; ++m)
                     residual[m] -= q[m];
             }
@@ -159,7 +171,7 @@ struct Block : Field {
     Field trial, previous;
     std::vector<Field> increments;
     int stage = 0;
-    bool started = false, substep = false, limited = false;
+    bool started = false, substep = false, limited = false, deviceStages = false;
     bool remote = false;
 
     void resize(int n, size_t volume, int modes = 1) {
@@ -247,13 +259,12 @@ struct Block : Field {
     }
 
     template <int D, int P, Degree G, typename RK>
-    void prepare(int index, auto const& gas) {
+    void prepare(int index) {
         constexpr int M = kModeSize<D, P, G>;
         if (!index)
             start(M, RK::stageCount(), M);
         stage = index;
         combine(index, [index](int j) { return RK::a(index, j); });
-        trial.limit<D, P, G>(count, gas, &initial());
         std::ranges::fill(increments[index].density, 0.);
         std::ranges::fill(increments[index].higher, 0.);
     }
@@ -285,7 +296,7 @@ struct Block : Field {
             if (faces > transfers.max_size() / count)
                 throw std::length_error("Invalid species face count");
             transfers.assign(faces * count, 0.);
-            started = limited = false;
+            started = limited = deviceStages = false;
         }
     }
 

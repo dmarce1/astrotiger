@@ -27,7 +27,7 @@ struct Scattering {
     using RK = ImexTransport<order>;
     static constexpr int rank = std::is_same_v<decltype(model), bool> ? 1 + model : model;
     static_assert(rank >= 1 && rank <= 4);
-    static_assert(!axial || (rank == 4 && dimensions == 1));
+    static_assert(!axial || (rank >= 2 && dimensions == 1));
     static constexpr int fields = axial ? rank : rank > 1 ? (rank + 1) * (rank + 1) - 1 : dimensions;
     static constexpr int offset = rank > 1 ? 1 : 0;
     using Stage = std::array<std::valarray<double>, fields>;
