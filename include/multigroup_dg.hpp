@@ -60,7 +60,8 @@ struct MultigroupDG {
         radiation::Compton compton = radiation::Compton::none,
         std::optional<double> initialPairs = std::nullopt,
         radiation::PairModel const& model = {}, std::span<double const> initialBins = {},
-        std::array<double, 2> initialPs = {}, std::array<double, 4> excited = {})
+        std::array<double, 2> initialPs = {}, std::array<double, 4> excited = {},
+        std::array<double, 6> third = {})
       : exchange(groups, redistribution, compton, model)
       , state(groups.size())
       , nodes(groups.size() * points) {
@@ -96,6 +97,11 @@ struct MultigroupDG {
                 throw std::invalid_argument("Invalid excited positronium population");
             }
         }
+        for (double count : third) {
+            if (!(count >= 0 && std::isfinite(count) && (model.higherPositronium || count == 0))) {
+                throw std::invalid_argument("Invalid initial n=3 positronium population");
+            }
+        }
         if (initialPairs) {
             if (!exchange.full() || !(*initialPairs >= 0 && std::isfinite(*initialPairs))) {
                 throw std::invalid_argument("Pair abundance requires full Comptonization and z >= 0");
@@ -123,7 +129,8 @@ struct MultigroupDG {
                         row.resize(cells);
                     }
                 }
-                pairs[k][0][0] = k >= freeBins + 2 ? excited[k - freeBins - 2] :
+                pairs[k][0][0] = k >= freeBins + 6 ? third[k - freeBins - 6] :
+                    k >= freeBins + 2 ? excited[k - freeBins - 2] :
                     k >= freeBins ? initialPs[k - freeBins] :
                     initialBins.empty() ? *initialPairs : initialBins[k];
             }

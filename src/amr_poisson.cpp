@@ -260,7 +260,7 @@ struct PeriodicPoisson::Impl {
 
     // Pack only the parity updated by this pass. With two slab owners the
     // periodic left and right faces share a peer and go in one message.
-    void halos(Level &level, int color) {
+    void halos(Level &level, int color, auto const &interior) {
         auto const [m, active] = level.slabs;
         auto const x = level.x;
         auto const plane = level.plane;
@@ -297,7 +297,9 @@ struct PeriodicPoisson::Impl {
             packets += left == right ? 1 : 2;
             bytes += sizeof(double) * (x.size() == 1 ? half : plane);
         }
-        auto const incoming = exchange(std::move(outgoing));
+        auto const incoming = x.size() > 2 ?
+            exchangeDuring(std::move(outgoing), InteriorWork{interior}) :
+            exchange(std::move(outgoing));
         if (x.size()) {
             if (incoming[left].size() != half + second || incoming[right].size() != half + second) {
                 throw std::runtime_error("Inconsistent distributed Poisson face");
@@ -311,17 +313,34 @@ struct PeriodicPoisson::Impl {
 
     void smooth(Level &level, int sweeps, bool reverse = false) {
         int const m = level.slabs.n;
+        int const planes = level.x.size();
         for (int pass = 0; pass < 2 * sweeps; ++pass) {
             int const color = (pass & 1) ^ reverse;
-            for (int i = 0; i < level.x.size(); ++i) {
+            auto const update = [&](int i) {
                 for (int j = 0; j < m; ++j) {
                     for (int k = (level.x.first + i + j + color) & 1; k < m; k += 2) {
                         auto const p = level.at(i, j, k);
                         level.phi[p] = level.stencil(i, j, k, p) * (1. / 6.);
                     }
                 }
+            };
+            // The even periodic stencil reads only the opposite color.
+            // Finish the outgoing faces first and join before changing color.
+            auto const interior = [&] {
+                for (int i = 1; i < planes - 1; ++i) {
+                    update(i);
+                }
+            };
+            if (planes) {
+                update(0);
+                if (planes > 1) {
+                    update(planes - 1);
+                }
+                if (level.slabs.active == 1) {
+                    interior();
+                }
             }
-            halos(level, color);
+            halos(level, color, interior);
         }
     }
 

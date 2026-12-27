@@ -66,3 +66,12 @@ set(molecular ${local} ${labels} --hydro.sahaH2=true --hydro.velocityUnit=400000
 check_run(1 ${molecular} --checkpoint.interval=1)
 check_run(2 ${molecular} ${resume})
 check_run("Incompatible helmholtz_zbar" ${local} ${labels} --hydro.velocityUnit=400000 ${resume})
+
+# HD and D2 use independent isotope inventories and a separate energy reference.
+set(resolved --hydro.sahaDeuterium=true)
+check_run("sahaDeuterium requires" ${local} ${labels} ${resolved})
+check_run("supports only H and D" ${ini} --hydro.sahaMixture=1:3:1 --hydro.sahaH2=true ${resolved})
+check_run("Incompatible helmholtz_zbar" ${molecular} ${resolved} ${resume})
+check_run(1 ${molecular} ${resolved} --checkpoint.interval=1)
+check_run(2 ${molecular} ${resolved} ${resume})
+check_run("Incompatible helmholtz_zbar" ${molecular} ${resume})
