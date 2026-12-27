@@ -509,7 +509,7 @@ private:
 };
 
 template <typename T, int R, int C, typename S>
-    requires container_detail::MixedIntegerScale<T, S>
+    requires container_detail::MixedScale<T, S>
 constexpr auto operator*(Matrix<T, R, C> const& a, S scale) {
     Matrix<decltype(T{} * scale), R, C> result;
     for (int i = 0; i < R; ++i) {
@@ -521,13 +521,13 @@ constexpr auto operator*(Matrix<T, R, C> const& a, S scale) {
 }
 
 template <typename T, int R, int C, typename S>
-    requires container_detail::MixedIntegerScale<T, S>
+    requires container_detail::MixedScale<T, S>
 constexpr auto operator*(S scale, Matrix<T, R, C> const& a) {
     return a * scale;
 }
 
 template <typename T, int R, int C, typename S>
-    requires container_detail::MixedIntegerScale<T, S>
+    requires container_detail::MixedScale<T, S>
 constexpr auto operator/(Matrix<T, R, C> const& a, S scale) {
     Matrix<decltype(T{} / scale), R, C> result;
     for (int i = 0; i < R; ++i) {
@@ -539,7 +539,7 @@ constexpr auto operator/(Matrix<T, R, C> const& a, S scale) {
 }
 
 template <typename T, int R, int C, typename S>
-    requires container_detail::MixedIntegerScale<T, S>
+    requires container_detail::MixedScale<T, S>
 constexpr auto& operator*=(Matrix<T, R, C>& a, S scale) {
     for (int i = 0; i < R; ++i) {
         for (int j = 0; j < C; ++j) {
@@ -550,7 +550,7 @@ constexpr auto& operator*=(Matrix<T, R, C>& a, S scale) {
 }
 
 template <typename T, int R, int C, typename S>
-    requires container_detail::MixedIntegerScale<T, S>
+    requires container_detail::MixedScale<T, S>
 constexpr auto& operator/=(Matrix<T, R, C>& a, S scale) {
     for (int i = 0; i < R; ++i) {
         for (int j = 0; j < C; ++j) {
