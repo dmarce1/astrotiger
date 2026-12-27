@@ -2110,14 +2110,28 @@ double HydroImpl<I, D, Model>::advance(
         dt = interval.physical;
         drift = interval.supercomoving;
     }
-    if ((local || kick.apply) && !kAder) {
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+    bool const reacting = isHelmholtz && getOptions().burn.hydro;
+    std::vector<species::Field> savedSpecies;
+    int burnRetries = 0;
+    if (reacting) {
+        checkedPhase([&] {
+            savedSpecies.resize(size());
+            onOwners([&](size_t p) { savedSpecies[p] = grids_[p].species_; });
+        });
+    }
+#else
+    constexpr bool reacting = false;
+#endif
+    bool const split = kick.apply || reacting;
+    if ((local || split) && !kAder) {
         if (rollback_.empty()) {
             rollback_.resize(size());
         }
         // Substeps and split kicks both replace RK's initial state. Keep a
         // pristine copy so a retry can apply the new half-step exactly once.
         for (size_t p = 0; p < size(); ++p) {
-            if (owns(p) && (region(p).level > coarsest || kick.apply)) {
+            if (owns(p) && (region(p).level > coarsest || split)) {
                 if (rollback_[p][0][0].size() == 0) {
                     rollback_[p] = Grid::createSubgrid(region(p).box.volume());
                 }
@@ -2130,9 +2144,17 @@ double HydroImpl<I, D, Model>::advance(
             beginMassFluxes();
         }
         onOwners([&](size_t p) {
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+            if constexpr (isHelmholtz) {
+                if (reacting) {
+                    static_cast<species::Field&>(grids_[p].species_) = savedSpecies[p];
+                    grids_[p].burnHeat_ = 0;
+                }
+            }
+#endif
             if constexpr (kAder) {
                 state(p) = grids_[p].nState_;
-            } else if (region(p).level > coarsest || kick.apply) {
+            } else if (region(p).level > coarsest || split) {
                 state(p) = rollback_[p];
             } else {
                 grids_[p].prepareStage(0);
@@ -2143,11 +2165,21 @@ double HydroImpl<I, D, Model>::advance(
     bool replayCpu = false;
     while (time + dt > time) {
         try {
-            if (kick.apply) {
-                // No peer may start exchanging traces after a failed half kick.
+            if (split) {
+                // Split about the full synchronization interval. The transport
+                // subcycles share one conservative species reflux and commit.
                 checkedPhase([&] {
                     onOwners([&](size_t p) {
-                        kick.apply(p, state(p), 0.5 * dt);
+                        if (kick.apply)
+                            kick.apply(p, state(p), 0.5 * dt);
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+                        if constexpr (isHelmholtz) {
+                            if (reacting) {
+                                int const steps = local ? 1 << (region(p).level - coarsest) : 1;
+                                grids_[p].burnHeat_ = grids_[p].halfBurn(dt, steps);
+                            }
+                        }
+#endif
                         // Fine RK patches swap at the start of each substep.
                         if (!kAder && region(p).level <= coarsest) {
                             grids_[p].nState_.swap(state(p));
@@ -2158,6 +2190,15 @@ double HydroImpl<I, D, Model>::advance(
             attempt(drift, coarsest, finest, start, distributedGpu, kick.recordMass, replayCpu);
             if (speciesCount_)
                 advectSpecies(kick.recordMass);
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+            if constexpr (isHelmholtz) {
+                if (reacting) {
+                    checkedPhase([&] {
+                        onOwners([&](size_t p) { grids_[p].burnHeat_ += grids_[p].halfBurn(dt); });
+                    });
+                }
+            }
+#endif
 #ifdef ASTROTIGER_CUDA
         } catch (ReplayLocalHydro const &) {
             // No intermediate RK increments or complete ADER predictors
@@ -2169,6 +2210,10 @@ double HydroImpl<I, D, Model>::advance(
 #endif
         } catch (typename Grid::InvalidMean const&) {
             restore();
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+            if (reacting && ++burnRetries > 24)
+                throw;
+#endif
             drift *= 0.5;
             dt = scaled ? scale_.advance(start, drift, cosmology::Clock::supercomoving).physical :
                           drift;

@@ -21,6 +21,9 @@
 #include <hpx/modules/program_options.hpp>
 #include <hpx/serialization/vector.hpp>
 
+#if defined(ASTROTIGER_NUCLEAR) && defined(ASTROTIGER_HELMHOLTZ)
+#include "nuclear_hydro.hpp"
+#endif
 #include "options.hpp"
 #include "problems.hpp"
 
@@ -89,6 +92,10 @@ bool processOptions(int argc, char* argv[]) {
 
 #ifdef ASTROTIGER_NUCLEAR
     run.add_options()
+        ("burn.hydro", withDefault(opts.burn.hydro), "couple nuclear burning to Helmholtz hydro")
+        ("burn.timeUnit", withDefault(opts.burn.timeUnit), "seconds per hydro code time")
+        ("burn.maxEnergyFraction", withDefault(opts.burn.maxEnergyFraction),
+            "maximum fractional heating or cooling per step, shared by the two half burns")
         ("burn.density", withDefault(opts.burn.density), "nuclear_burn density in g/cm^3")
         ("burn.temperature", withDefault(opts.burn.temperature), "nuclear_burn temperature in K")
         ("burn.fuel", withDefault(opts.burn.fuel), "isotope or mixture such as {{0.5,C-12},{0.5,O-16}}");
@@ -260,10 +267,21 @@ bool processOptions(int argc, char* argv[]) {
     }
     po::notify(values);
 #ifdef ASTROTIGER_NUCLEAR
-    if (opts.run.problem != "nuclear_burn" && opts.run.problem != "nuclear-burn" &&
-        (!values["burn.density"].defaulted() ||
-            !values["burn.temperature"].defaulted() || !values["burn.fuel"].defaulted())) {
-        throw std::invalid_argument("burn options require --run.problem=nuclear_burn");
+    bool const oneZone = opts.run.problem == "nuclear_burn" || opts.run.problem == "nuclear-burn";
+    if ((!oneZone && (!values["burn.density"].defaulted() ||
+                         !values["burn.temperature"].defaulted())) ||
+        (!oneZone && !opts.burn.hydro && !values["burn.fuel"].defaulted())) {
+        throw std::invalid_argument("Standalone burn options require --run.problem=nuclear_burn");
+    }
+    if (!opts.burn.hydro &&
+        (!values["burn.timeUnit"].defaulted() || !values["burn.maxEnergyFraction"].defaulted())) {
+        throw std::invalid_argument("Hydro burn controls require --burn.hydro=true");
+    }
+    if (opts.burn.hydro) {
+        if (oneZone)
+            throw std::invalid_argument("--burn.hydro requires a hydro problem");
+        if (values["hydro.eos"].defaulted())
+            opts.hydro.eos = "helmholtz";
     }
 #endif
 
@@ -401,6 +419,20 @@ bool processOptions(int argc, char* argv[]) {
         }
         opts.hydro.species = int(count);
     }
+#ifdef ASTROTIGER_NUCLEAR
+    if (opts.burn.hydro) {
+#ifdef ASTROTIGER_HELMHOLTZ
+        if (values.count("hydro.sahaMixture") || !values["hydro.abar"].defaulted() ||
+            !values["hydro.zbar"].defaulted())
+            throw std::invalid_argument("Burning requires local, fully ionized Helmholtz composition");
+        nuclear::prepareHydro(opts);
+        if (!values["hydro.species"].defaulted() && values["hydro.species"].as<int>() != hydro.species)
+            throw std::invalid_argument("--hydro.species must match the nuclear network");
+#else
+        throw std::invalid_argument("--burn.hydro requires ASTROTIGER_HELMHOLTZ=ON");
+#endif
+    }
+#endif
     if (values.count("hydro.sahaMixture")) {
         if (hydro.eos != "helmholtz" || !values["hydro.abar"].defaulted() ||
             !values["hydro.zbar"].defaulted()) {
@@ -412,7 +444,13 @@ bool processOptions(int argc, char* argv[]) {
     if (hydro.eos == "helmholtz") {
         opts.hydro.fixedPlasma =
             !values["hydro.abar"].defaulted() || !values["hydro.zbar"].defaulted();
-        if (hydro.localPlasma()) {
+        // A reacting network can include a neutron slot. prepareHydro has
+        // validated the complete inventory and the charge of the actual fuel.
+        if (hydro.localPlasma()
+#ifdef ASTROTIGER_NUCLEAR
+            && !opts.burn.hydro
+#endif
+        ) {
             for (std::size_t s = 0; s < hydro.composition.size(); ++s) {
                 if (!(hydro.composition.abundances(s).protons > 0)) {
                     throw std::invalid_argument(

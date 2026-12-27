@@ -12,6 +12,9 @@
 #include <vector>
 
 #include "eigenvalues.hpp"
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+#include "nuclear_hydro.hpp"
+#endif
 #include "options.hpp"
 #include "stellar_composition.hpp"
 
@@ -54,9 +57,18 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
         // Abar = 0 identifies local composition. Older readers expect a
         // positive constant and must not silently reuse the wrong EOS.
         require("helmholtz_abar", h.localPlasma() ? 0.0 : h.abar);
-        // Zero cannot be a fully ionized input. Older readers must reject
-        // a Saha checkpoint even when the two nuclear means coincide.
-        require("helmholtz_zbar", h.sahaMixture.empty() && !h.localPlasma() ? h.zbar : 0.0);
+        double chargeTag = h.sahaMixture.empty() && !h.localPlasma() ? h.zbar : 0.0;
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+        auto const& burn = getOptions().burn;
+        if (burn.hydro) {
+            chargeTag = -2;    // Reject a passive restart of a reacting checkpoint.
+            require((std::string("burn_") + nuclear::hydroNetwork()).c_str(), 1);
+            require("burn_time_unit", burn.timeUnit);
+            require("burn_max_energy_fraction", burn.maxEnergyFraction);
+        }
+#endif
+        // Zero marks Saha or local abundances. Negative marks reacting hydro.
+        require("helmholtz_zbar", chargeTag);
         if (!h.sahaMixture.empty()) {
             require("helmholtz_saha_count", int(h.sahaMixture.size()));
             for (size_t i = 0; i < h.sahaMixture.size(); ++i) {

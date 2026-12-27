@@ -43,6 +43,12 @@ struct Options {
         double density = 1.e7;
         double temperature = 1.e9;
         std::string fuel = "He-4";
+        bool hydro = false;
+        double timeUnit = 1;    // seconds per code time
+        double maxEnergyFraction = 0.1;
+        // One entry per evolved isotope, independent of any mesh.
+        std::vector<unsigned char> slot;    // network index -> transported field
+        std::vector<double> initial;        // fuel fractions in transport order
     } burn;
 #endif
 
@@ -168,7 +174,8 @@ struct Options {
     void serialize(auto& ar, unsigned) {
         ar & run.problem & run.mode & run.configFile & run.finalTime & run.listProblems;
 #ifdef ASTROTIGER_NUCLEAR
-        ar & burn.density & burn.temperature & burn.fuel;
+        ar & burn.density & burn.temperature & burn.fuel & burn.hydro & burn.timeUnit;
+        ar & burn.maxEnergyFraction & burn.slot & burn.initial;
 #endif
         ar & grid.boxLength & grid.cellsPerAxis & grid.order;
         ar & grid.omega.x & grid.omega.y & grid.omega.z & grid.omega.clock;
