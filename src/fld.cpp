@@ -25,11 +25,12 @@ namespace {
         double const optical = tau * energy;
         if (optical > 0 && jump <= optical) {
             double const r = jump / optical;
-            return ((2 + r) / (6 + r * (3 + r))) / tau;
+            return ((2 + r) / std::fma(r, 3 + r, 6.)) / tau;
         }
         if (jump > 0) {
             double const x = optical / jump;
-            return (energy / jump) * ((1 + 2 * x) / (1 + x * (3 + 6 * x)));
+            double const denominator = std::fma(x, std::fma(6., x, 3.), 1.);
+            return (energy / jump) * (std::fma(2., x, 1.) / denominator);
         }
         // A dark face or a flat vacuum has no preferred flux direction.
         // h/2 is the largest free path safe for any new nonnegative pair.
@@ -250,6 +251,7 @@ struct Solver::Impl {
         });
         fine.updateGhosts();
         fine.coefficients(chi, h, courant, options.maxDiffusionLength);
+        double const threshold = options.tolerance * options.tolerance * norm2;
         bool rebuild = true;
         for (int cycle = 0; cycle < options.maxCycles; ++cycle) {
             if (rebuild) {
@@ -259,7 +261,6 @@ struct Solver::Impl {
             }
             multigrid::cycle<2>(levels.data());
             ++result.cycles;
-            double const threshold = options.tolerance * options.tolerance * norm2;
             double const defect = fine.residual<2>(nullptr);
             if (!std::isfinite(defect))
                 break;
