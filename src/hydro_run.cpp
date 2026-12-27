@@ -275,6 +275,8 @@ static void runHelmholtz(Run const &run) {
     }
     if (h.sahaH2)
         std::printf("hydro.sahaH2=true\n");
+    if (h.sahaDeuteriumIons)
+        std::printf("hydro.sahaDeuteriumIons=true\n");
     if (h.sahaHydrogenIons)
         std::printf("hydro.sahaHydrogenIons=true\n");
     if (h.sahaDeuterium)

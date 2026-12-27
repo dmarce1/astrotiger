@@ -253,6 +253,8 @@ bool processOptions(int argc, char* argv[]) {
             "resolve HD and D2 alongside H2 in the molecular Saha equilibrium")
         ("hydro.sahaHydrogenIons", withDefault(opts.hydro.sahaHydrogenIons),
             "include H-, H2+ and H3+ in molecular Saha equilibrium (requires hydro.sahaH2)")
+        ("hydro.sahaDeuteriumIons", withDefault(opts.hydro.sahaDeuteriumIons),
+            "include D-, HD+, D2+, H2D+, HD2+ and D3+ in molecular Saha equilibrium")
         ("hydro.abar", withDefault(opts.hydro.abar), "Helmholtz mean ion mass number")
         ("hydro.zbar", withDefault(opts.hydro.zbar), "Helmholtz mean ion charge")
         ("hydro.densityUnit", po::value(&opts.hydro.densityUnit),
@@ -640,6 +642,9 @@ bool processOptions(int argc, char* argv[]) {
 #endif
     }
 #endif
+    if (hydro.sahaDeuteriumIons && !(hydro.sahaHydrogenIons && hydro.sahaDeuterium))
+        throw std::invalid_argument("--hydro.sahaDeuteriumIons requires --hydro.sahaHydrogenIons=true "
+            "and --hydro.sahaDeuterium=true");
     if (hydro.sahaHydrogenIons && !hydro.sahaH2)
         throw std::invalid_argument("--hydro.sahaHydrogenIons requires --hydro.sahaH2=true");
     if (hydro.sahaDeuterium && !hydro.sahaH2)

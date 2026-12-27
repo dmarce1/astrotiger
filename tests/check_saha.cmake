@@ -87,3 +87,12 @@ check_run("Incompatible helmholtz_zbar" ${molecular} ${resolved} ${ions} ${resum
 check_run(1 ${molecular} ${resolved} ${ions} --checkpoint.interval=1)
 check_run(2 ${molecular} ${resolved} ${ions} ${resume})
 check_run("Incompatible helmholtz_zbar" ${molecular} ${resolved} ${resume})
+
+set(dions --hydro.sahaDeuteriumIons=true)
+check_run("sahaDeuteriumIons requires" ${molecular} ${resolved} ${dions})
+check_run("sahaDeuteriumIons requires" ${molecular} ${ions} ${dions})
+set(all_ions ${molecular} ${resolved} ${ions} ${dions})
+check_run("Incompatible helmholtz_zbar" ${all_ions} ${resume})
+check_run(1 ${all_ions} --checkpoint.interval=1)
+check_run(2 ${all_ions} ${resume})
+check_run("Incompatible helmholtz_zbar" ${molecular} ${resolved} ${ions} ${resume})
