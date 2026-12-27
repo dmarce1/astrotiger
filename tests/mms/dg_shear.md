@@ -229,6 +229,60 @@ control CSV in network order. All references use the same network.
 This checks integration accuracy for this shear. It does not establish
 the time order of Strang splitting for general reacting flows.
 
+### Default DG burns with a tighter reference
+
+We reran the 3D shear at t = 0.2 and CFL 0.5 with all DG burn
+tolerances at their defaults. All 24 rows for DG3 and DG4 matched
+the [original results](dg_reacting_02.csv) to every printed digit.
+For the comparison below, we changed only the single-call reference
+`atol_spec` from 10⁻⁸ to 10⁻¹³. The table gives relative L2 errors
+over all 13 mass fractions and the order on each doubling.
+
+| DG | 4³ | 8³ | 16³ | 4³ → 8³ | 8³ → 16³ |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 3 | 2.560853e-07 | 3.544365e-08 | 4.274521e-09 | 2.85303 | 3.05169 |
+| 4 | 7.056313e-08 | 3.927247e-09 | 6.425087e-10 | 4.16732 | 2.61173 |
+
+DG3 recovers third order, improving from 2.02504 to 3.05169.
+DG4 improves from 0.06774 to 2.61173 on the last doubling,
+still below the 3.5 threshold. Using the stricter `ref` control gives
+3.05170 for DG3 and 2.61319 for DG4.
+
+At 16³ the remaining DG4 error is mostly a uniform composition offset. With
+X₀ now the default reference, the new mean error is m + d. Subtracting
+the mean leaves the same spatial variation for every uniform reference.
+Normalize both components by ‖Y‖. Their squares sum to the total squared
+relative error.
+
+| DG4 error or control | 8³ | 16³ | Rate |
+| --- | ---: | ---: | ---: |
+| Mean error | 1.207449e-9 | 5.992239e-10 | 1.01080 |
+| Spatial variation | 3.737022e-9 | 2.318365e-10 | 4.01071 |
+| Uniform parcel without hydro | 1.195294e-9 | 5.991291e-10 | 0.99643 |
+
+At 16³ the mean accounts for 87.0% of DG4’s squared error and just
+0.18% of DG3’s. To isolate the burn contribution, we also evolved
+one parcel at the initial density with `nuclear::burnNode`. For each
+accepted DG step of length Δt we made two calls of length Δt/2, carrying
+forward the composition and adding the released heat to the internal
+energy after each call.
+
+At 16³ the parcel and the DG4 mean differ by 9.48 × 10⁻¹⁴ relative
+to ‖Y‖ across the 13 species. The default burn integration reproduces
+the offset without transport. Tightening both the grid and reference
+tolerances in the earlier study recovers a DG4 rate of 4.00739.
+
+The [saved diagnostics](dg_burn_bias_default.csv) give m in the
+`mean_error_X_*` columns and final parcel fractions in `parcel_X_*`.
+[Recompute the errors](shear_reference.py) from the archived norms,
+diagnostics and the one-call rows of the [control](dg_burn_partition.csv).
+
+```sh
+python3 tests/mms/shear_reference.py
+python3 tests/mms/shear_reference.py --reference ref
+python3 tests/mms/shear_reference.py --grid tight
+```
+
 ## Reproduce
 
 Use the [DG build](dg.md#run) with Helmholtz and aprox13. Omit
