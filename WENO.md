@@ -56,8 +56,45 @@ retain the requested total-degree or tensor basis, including mixed modes.
 The general grid keeps modal work arrays for dense output, predictors, source
 coupling and checkpoint interoperability. Higher coefficients are regenerated
 from means. The P2 Cartesian radiation path stores only the means between
-stages. WENO reconstruction runs on the host. Fused device updates that
-would bypass reconstruction are disabled for WENO.
+stages.
+
+## CUDA
+
+Build with `-DASTROTIGER_CUDA=ON`. The same reconstruction and integrator
+options work with the CUDA backend.
+
+```sh
+ASTROTIGER_CUDA=1 ./build/astrotiger --run.problem=sod --hydro.reconstruction=weno --hydro.integrator=rk
+ASTROTIGER_CUDA=1 ./build/astrotiger --run.problem=sod_3d --amr.levels=1 --amr.subcycle=true \
+    --hydro.reconstruction=weno --hydro.integrator=ader
+cmake --build build --target cuda_weno_tests weno_tests
+ctest --test-dir build --output-on-failure -R '^CudaWeno'
+ASTROTIGER_CUDA=1 ./build/weno_tests
+```
+
+The [CUDA kernel](src/cuda_weno.cu) reconstructs total-degree P1 and P2
+polynomials from double-precision averages in one to three dimensions.
+It reads periodic neighbors directly or accepts a one-cell halo prepared
+on the host. Each axis pair supplies one P2 mixed mode, with the later
+axis reconstructed first. A block transfers its input means once and
+returns the nonconstant modes once. The host retains the original means
+and applies the existing admissibility checks.
+
+* On periodic uniform grids and single-locality 2:1 patches, P2 Euler uses
+  CUDA for RK fluxes or the ADER predictor and corrector. The host schedules
+  reconstruction before each stage or predictor and at each accepted
+  endpoint. The stage path retains the histories for AMR subcycling.
+  Two-dimensional SRHD supports RK. Periodic P2 M1 supports split RK
+  derivatives.
+* The patch MHD solver offloads RK interior fluxes and electric moments
+  or the ADER predictor for cells starting an interval. The host handles
+  the ADER corrector, interfaces, cleaning and CT synchronization. A waiting
+  parent keeps its predictor until its children catch up.
+* Multi-species and distributed hydro keep their existing host transport
+  schedule with CUDA reconstruction on eligible blocks. Physical boundary
+  laws, halo exchange and time interpolation stay on the host. Higher
+  orders, tensor bases and the separate Cartesian radiation reconstruction
+  use the CPU. WENO bypasses fused DG updates that would evolve old slopes.
 
 ## Verification
 
