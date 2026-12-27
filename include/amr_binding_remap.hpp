@@ -107,12 +107,8 @@ public:
             double const h = length / (mesh.baseWidth() * amr::refinementPower(mesh.region(p).level));
             work[p][i] += delta / (h * h * h);
         };
-        if (distributed::resident && bodies.empty()) {
-            distributed::resident->visitBinding(add);
-        } else {
-            for (size_t j = 0; j < bodies.size(); ++j) {
-                add(bodies[j].position, before[j] - after[j]);
-            }
+        for (size_t j = 0; j < bodies.size(); ++j) {
+            add(bodies[j].position, before[j] - after[j]);
         }
         gravity_work::apply(mesh, work);
     }

@@ -371,25 +371,19 @@ remains distributed even when its width is at or below this threshold.
 
 Each batch starts with a solve and performs one more after every
 accepted cycle. A longer `--amr.batchCycles` interval amortizes the
-initial solve. Zero keeps patches resident until the next scheduled
-regrid, output, checkpoint or final time. The console gathers the
-complete state at those boundaries. Checkpoints are independent of the
-number of localities.
+initial solve. Zero runs until the next scheduled regrid, output,
+checkpoint or final time. A gas-only batch returns the updated fields
+to the console. Mixed runs keep the patch fields on their owners.
+Checkpoints are independent of the number of localities.
 
-A change of layout triggers a separate [gravity refresh](../src/amr_launch.cpp),
-even at final time. The workers solve at fixed time. For each endpoint
-the console gathers one sampled potential per leaf cell and uses the
-particle observations for binding energy. It applies the
-[local work](#conservative-gravitational-work) to the assembled hierarchy
-before output or redistribution. Restarting at the requested
-final time also runs a distributed solve, using only the gas density mean
-and its three linear modes plus any particles. This refresh returns
-diagnostics without applying a remap correction. Neither refresh advances
-hydro, kicks particles or increments the cycle count.
+A change of layout triggers a gravity refresh at fixed time, even at
+final time. Restarting at the requested final time also runs a distributed
+solve to recover diagnostics. Neither refresh advances hydro, kicks
+particles or increments the cycle count.
 
 ### Gas and particle batches
 
-With `--gravity.darkMatter=true`, the [launcher](../src/amr_launch.cpp)
+With `--gravity.darkMatter=true`, the [mixed driver](../src/amr_gas.cpp)
 assigns each particle to the owner of the leaf containing its position.
 The leaf boxes are half open. A particle exactly on a face belongs to the
 leaf on the high side. This follows the finest-grid ownership rule in
@@ -413,22 +407,29 @@ transverse derivatives using its left ghost plane. The left slab sends
 just its contribution to the $x$ acceleration. This preserves the serial
 summation order across the periodic seam.
 
-Locality zero retains the synchronized input and one potential per
-particle. It reads remote forces from the received buffers during the
-ordered sum and releases the buffers after the reduction. The
-[moment reduction](../include/amr_moment_sum.hpp) combines gas patches
-in layout order, then particles in ID order for a joint force and torque
+The [moment reduction](../include/amr_moment_sum.hpp) combines gas
+patches in layout order. Owners of contiguous particle ID ranges then
+pass the running sums in order to compute the joint force and torque
 correction. Owners correct their accelerations and complete their kicks.
 Maximum reductions give all localities the same timestep bound.
 
-Live momenta and cached accelerations stay on the owners. Before accepting
-a batch the console checks the ID permutation, masses and final leaf ownership.
-It restores checkpoint order, so the next interval can regrid or
-repartition without recording any locality IDs in the checkpoint.
+The driver collects marked tiles and distributes a new layout only when
+it changes. The [remap](../src/amr_gas_remap.ipp) intersects each owner's
+patches with the opposite layout. It sends each required donor cell
+once per peer, along with its old potential when settling binding work.
+Receiving owners project the gas and partial densities using the same
+child order as the local solver. A coarsening that fails the shared
+moment constraint leaves the old hierarchy in place. After a successful
+remap, particle binding differences travel in ID order to the new leaf
+owners. They apply [local work](#conservative-gravitational-work) before
+output. The console streams the mixed checkpoint one patch at a time,
+followed by bounded particle blocks in ID order.
 
 ### Reading the distributed counters
 
-The `localities=` line totals **logical payloads** over the run. Each
+The `localities=` line totals **logical payloads** for evolution batches
+and gravity refreshes. Setup, tag collection, diagnostics and file I/O
+are outside these counters. Each
 nonempty directed peer buffer counts once. Local copies, HPX protocol
 overhead and scalar maximum reductions are excluded. The `halo_bytes`
 and `halo_buffers` counters cover hydro exchanges. `transfer_*` covers

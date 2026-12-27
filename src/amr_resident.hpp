@@ -2,7 +2,6 @@
 #pragma once
 
 #include <cstddef>
-#include <functional>
 #include <span>
 #include <string>
 
@@ -16,13 +15,11 @@ class ResidentSession final : public amr::ParticleStream {
     std::size_t count_ = 0, peak_ = 0;
 
 public:
-    using Cell = std::function<void(int, int, int, double const *)>;
-
     ResidentSession() = default;
     ResidentSession(ResidentSession const &) = delete;
     ResidentSession &operator=(ResidentSession const &) = delete;
     ~ResidentSession() override;
-    void initialize(int width, double length, double gravity, double internal, Cell const &store);
+    void initialize(int width, double length, double gravity, double internal);
     std::size_t count() const override { return count_; }
     std::size_t peak() const { return peak_; }
     void beginRead(std::size_t count) override;

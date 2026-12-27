@@ -100,20 +100,23 @@ std::array<T, 9> radiationExchange(std::array<T, 9> const& state, double const k
     T const e = scale * energy;
     T const scaledH = (T(2) * e + sqrt(T(4) * sqr(e) - T(3) * flux2)) * Scalar(1.0 / 3.0);
     T const t = T(1) - scaledDot / max(scaledH, T(std::numeric_limits<Scalar>::min()));
-    T const h = scaledH / scale;
-    T const velocityDotFlux = scaledDot / scale;
+    // At rest h = 4E/3 may exceed the scalar range even though h v fits.
+    T const restore = T(1) / scale;
+    auto const enthalpyProduct = [&](T const& x) { return (scaledH * x) * restore; };
+    T const velocityDotFlux = scaledDot * restore;
     T const lorentz = T(1) + Scalar(0.5) * speed2;
-    T const work = velocityDotFlux - h * speed2;
+    T const work = velocityDotFlux - enthalpyProduct(speed2);
     // Through second order, shift = beta.F - E beta² - beta.P.beta.
     // Keep the factorization so H = h beta is an exact zero of the drag and work.
     T const shift = (T(1) + speed2) * t * work;
     T const drag = Scalar(chi) * lorentz * t;
-    T const power = lorentz
-        * (Scalar(kappa) * (energy - equilibrium - velocityDotFlux - shift) + Scalar(chi) * shift);
+    T const absorption = kappa == 0 ? T(0) :
+        Scalar(kappa) * (energy - equilibrium - velocityDotFlux - shift);
+    T const power = lorentz * (absorption + Scalar(chi) * shift);
     Scalar const reduced = Scalar(1 / clight_rsla);
     std::array<T, 9> source;
     for (int i = 0; i < 3; ++i) {
-        source[i] = drag * (state[5 + i] - h * velocity[i]) + power * velocity[i];
+        source[i] = drag * (state[5 + i] - enthalpyProduct(velocity[i])) + power * velocity[i];
         source[5 + i] = -reduced * source[i];
     }
     source[3] = T(0);
@@ -122,8 +125,9 @@ std::array<T, 9> radiationExchange(std::array<T, 9> const& state, double const k
     if (tauRate) {
         // Exchange conserves mass, so the thermal source is power minus v dot force.
         T const heating = (T(1) - speed2) * power - drag * work;
-        *tauRate = heating * Scalar(1 / gamma) *
-            pow(max(internal, T(std::numeric_limits<Scalar>::min())), Scalar(1 / gamma - 1));
+        T heat = internal;
+        std::experimental::where(heat <= T(0), heat) = std::numeric_limits<Scalar>::min();
+        *tauRate = heating * Scalar(1 / gamma) * pow(heat, Scalar(1 / gamma - 1));
     }
     return source;
 }

@@ -42,6 +42,26 @@ TEST(Friedmann, StepValidatesBothClocksBeforeLimiting) {
     EXPECT_THROW(invalid.stepFrequency(1.), std::invalid_argument);
 }
 
+TEST(Friedmann, CurvatureClockRetainsItsSignedRateAcrossConversions) {
+    for (bool const contracting : {false, true}) {
+        ScaleFactor const model{0x1p-64, 0., 0x1p-1020, 0., 0., 1., 0., contracting};
+        auto const start = model.at(0.);
+        double const rate = contracting ? -model.hubbleConstant : model.hubbleConstant;
+        EXPECT_EQ(start.adot, rate);
+        auto const end = model.advance(start, 0.).end;
+        EXPECT_EQ(end.a, start.a);
+        EXPECT_EQ(end.adot, rate);
+    }
+}
+
+TEST(Friedmann, RadiationAccelerationRetainsFiniteProducts) {
+    // Pure radiation has acceleration -H0^2 / a^3.
+    ScaleFactor const small{0x1p-200, 0., 0x1p-600, 1., 0., 0., 0.};
+    EXPECT_EQ(small.acceleration(small.initial), -0x1p-600);
+    ScaleFactor const large{0x1p200, 0., 0x1p600, 1., 0., 0., 0.};
+    EXPECT_EQ(large.acceleration(large.initial), -0x1p600);
+}
+
 TEST(Friedmann, LargeExpansionFrequencyStillAllowsAPhysicalStep) {
     ScaleFactor const model{.initial = 0x1p-256, .rate = 0x1p768};
     auto const step = model.step(model.at(0.), 1., std::numeric_limits<double>::infinity());

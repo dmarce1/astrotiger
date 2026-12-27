@@ -12,11 +12,53 @@
 
 namespace donor_cases {
 
+// With a 3x3 mortar, the fine debit is just below 9K units of 2^-1074.
+// Fine values here are spaced four units apart. The largest transferable
+// multiple of nine is 9(K-4), even though K-1 fits in the coarse cell.
+inline void oddMortar(auto const &advect, bool reverse, bool correction) {
+    SCOPED_TRACE(::testing::Message() << "reversed=" << reverse << " correction=" << correction);
+    constexpr double d = std::numeric_limits<double>::denorm_min();
+    constexpr double k = 0x1p51;
+    double const amount = correction ? 0. : .5;
+    species::Block b;
+    b.resize(2, 2);
+    b.density = {(2 * k - 1) * d, 0., 1., 1.};
+    b.begin(1);
+    if (correction) {
+        b.start(1, 1, 1);
+        b.trial.density = b.density;
+        b.limited = true;
+        auto const t = b.transfer(0, 0);
+        // Crossing 2^53 halves the spacing. The next multiple of nine
+        // below 2^53+2 is 2^53-5 and must not be skipped.
+        t[0] = (reverse ? -d : d) * (0x1p53 + 2);
+        t[1] = -t[0];
+    }
+    std::array<double, 2> const rho{1 - amount, 1 + 9 * amount};
+    auto const blocks = [&](auto const &visit) { visit(b, rho); };
+    auto const edges = [&](auto const &visit) {
+        auto t = correction ? b.transfer(0, 0) : species::Transfer{};
+        if (reverse) {
+            t.right = 1. / 9;
+            visit(b, 1, -9 * amount, b, 0, -amount, t);
+        } else {
+            t.left = 1. / 9;
+            visit(b, 0, amount, b, 1, 9 * amount, t);
+        }
+    };
+    advect(blocks, edges);
+    double const coarse = correction ? (0x1p53 - 5) / 9 : k - 4;
+    EXPECT_EQ(b.density[0] / d, (2 * k - 1) - coarse);
+    EXPECT_EQ(b.density[1] / d, 9 * coarse);
+}
+
 // The unit here is one representable double, so an absolute tolerance or
 // an ULP-based near comparison would hide the loss of an entire component.
 inline void check(auto const &advect) {
     constexpr double d = std::numeric_limits<double>::denorm_min();
     for (bool reverse : {false, true}) {
+        oddMortar(advect, reverse, false);
+        oddMortar(advect, reverse, true);
         for (int scenario = 0; scenario < 7; ++scenario) {
             SCOPED_TRACE(::testing::Message() << scenario << " reversed=" << reverse);
             // Three .6d debits, zero DG residual, three limited corrections,

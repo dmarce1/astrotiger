@@ -176,16 +176,15 @@ public:
     }
 
     Primitive primitive(Scalar gamma) const {
-        return hydro_detail::withSafeScale(*this, [gamma](auto const& u, T factor) {
-            auto gas = u.recoverPrimitive(gamma);
-            gas.rho /= factor;
+        return hydro_detail::withSafeScale(*this, [this, gamma](auto const& u, T factor) {
+            auto gas = u.recoverPrimitive(gamma, getDensity());
             gas.pressure /= factor;
             return gas;
         });
     }
 
 private:
-    Primitive recoverPrimitive(Scalar gamma) const {
+    Primitive recoverPrimitive(Scalar gamma, T const &originalDensity) const {
         using std::abs;
         using std::sqrt;
         using std::experimental::all_of;
@@ -193,7 +192,7 @@ private:
         T const density = getDensity();
         T const energy = density + getEnergy();
         T const delta = discriminant();
-        if (!all_of(density > 0 && getEnergy() > 0 && delta > 0)) {
+        if (!all_of(originalDensity > 0 && getEnergy() > 0 && delta > 0)) {
             throw std::domain_error("Inadmissible SRHD conserved state");
         }
 
@@ -214,7 +213,9 @@ private:
                 T const inverse = 1 / (energy + p);
                 Primitive result;
                 result.pressure = p;
-                result.rho = density * (z * inverse);
+                // z/(E+p) is dimensionless. In hot gas the pressure solve's
+                // scale can round D to zero even though D/W is representable.
+                result.rho = originalDensity * (z * inverse);
                 for (int d = 0; d < dimensions; ++d) {
                     result.velocity[d] = (*this)[d] * inverse;
                 }

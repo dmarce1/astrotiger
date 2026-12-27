@@ -18,6 +18,9 @@
 #include "amr_exchange.hpp"
 #include "amr_partition.hpp"
 #include "fld_amr.hpp"
+#ifdef OCTOII_FLD_CUDA
+#include "fld_gpu.hpp"
+#endif
 #include "fld_levels.hpp"
 #include "fld_limiter.hpp"
 
@@ -28,10 +31,6 @@ namespace detail {
 using Pair = std::array<double, 2>;
 using Gradient = std::array<double, 3>;
 Pair globalSum(Pair local);
-
-struct Peer {
-    std::vector<Index> send, receive;
-};
 
 struct Mesh {
     std::vector<Peer> peers;
@@ -182,20 +181,49 @@ struct Composite::Impl : detail::Mesh {
     using Vector = detail::Vector;
     using Edge = detail::Edge;
     Options options;
+    std::size_t const cells;
+#ifdef OCTOII_FLD_CUDA
+    std::unique_ptr<gpu::Engine> device;
+#endif
     Vector x, direction, product;
     std::vector<detail::Gradient> gradient;
 
     Impl(Layout const &layout, int width, double length, bool distributed, Options opts)
       : Mesh(layout, width, length, distributed, opts.boundary)
       , options(opts)
-      , x(side.size())
-      , direction(side.size())
-      , product(volume.size())
-      , gradient(side.size()) {
+      , cells(volume.size())
+      , x(opts.cuda ? 0 : side.size())
+      , direction(x.size())
+      , product(opts.cuda ? 0 : cells)
+      , gradient(x.size()) {
         if (!(opts.tolerance > 0 && opts.tolerance < 1) || opts.maxCycles < 1 ||
             !(opts.maxDiffusionLength > 0) ||
             (opts.boundary != Boundary::periodic && opts.boundary != Boundary::reflecting))
             throw std::invalid_argument("Invalid FLD boundary or convergence limits");
+        if (opts.cuda) {
+#ifdef OCTOII_FLD_CUDA
+            std::vector<gpu::Topology> graph;
+            graph.reserve(levels.size());
+            for (auto const &level : levels)
+                graph.push_back({level.rows, level.edges, level.parent, level.coarseFace});
+            device = std::make_unique<gpu::Engine>(graph, peers, side, volume, boundary, axes,
+                borderAxes, gpu::Controls{dx, opts.tolerance, opts.maxDiffusionLength, opts.maxCycles});
+            // The device hierarchy owns all iteration and packing storage.
+            levels.clear();
+            for (auto &peer : peers)
+                peer = {};
+            Vector().swap(side);
+            Vector().swap(volume);
+            std::vector<Edge>().swap(boundary);
+            std::vector<unsigned char>().swap(axes);
+            std::vector<unsigned char>().swap(borderAxes);
+#else
+            throw std::runtime_error("FLD CUDA requires a CUDA-enabled build");
+#endif
+        } else {
+            for (auto &level : levels)
+                level.allocate();
+        }
     }
 
     // Side lengths in finest cell widths. Centered slopes on each side
@@ -387,8 +415,33 @@ Composite::Composite(Layout const &layout, int width, double length, bool distri
 
 Composite::~Composite() = default;
 
-std::size_t Composite::bytes() const { return impl_->bytes; }
-std::size_t Composite::packets() const { return impl_->packets; }
+bool cudaAvailable() noexcept {
+#ifdef OCTOII_FLD_CUDA
+    return gpu::available();
+#else
+    return false;
+#endif
+}
+
+#ifdef OCTOII_FLD_CUDA
+gpu::Engine &gpu::Access::get(Composite &solver) {
+    return *solver.impl_->device;
+}
+#endif
+
+std::size_t Composite::bytes() const {
+#ifdef OCTOII_FLD_CUDA
+    if (impl_->device) return impl_->device->bytes();
+#endif
+    return impl_->bytes;
+}
+
+std::size_t Composite::packets() const {
+#ifdef OCTOII_FLD_CUDA
+    if (impl_->device) return impl_->device->packets();
+#endif
+    return impl_->packets;
+}
 
 Result Composite::advance(std::span<double> values, std::span<double const> extinction,
     double lightTravel) {
@@ -396,13 +449,21 @@ Result Composite::advance(std::span<double> values, std::span<double const> exti
     double const courant = lightTravel / impl_->dx;
     auto const valid = [](double x) { return x >= 0 && std::isfinite(x); };
     bool const bad = extinction.empty() || values.size() % fields ||
-        values.size() / fields != impl_->volume.size() ||
+        values.size() / fields != impl_->cells ||
         !(courant > 0 && std::isfinite(courant)) ||
         !std::all_of(values.begin(), values.end(), valid) ||
         !std::all_of(extinction.begin(), extinction.end(), valid);
     auto const vote = impl_->maximum({double(bad), double(fields), -double(fields), 0});
     if (vote[0] || vote[1] != -vote[2])
         throw std::invalid_argument("Invalid composite FLD state, opacity or step");
+#ifdef OCTOII_FLD_CUDA
+    if (impl_->device) {
+        auto &engine = *impl_->device;
+        engine.load(values.data(), extinction.size(), true);
+        auto const stats = engine.transport(values.data(), extinction.data(), lightTravel);
+        return {stats.cycles, stats.relativeResidual};
+    }
+#endif
     Result result;
     for (std::size_t g = 0; g < extinction.size(); ++g)
         impl_->solve(values, fields, g, extinction[g], courant, result);

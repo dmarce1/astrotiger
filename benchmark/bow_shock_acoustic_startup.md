@@ -16,6 +16,10 @@ The application and default driver settings are unchanged.
 
 ![Per-seed mirror peaks, pressure differences, axial density excess and standoff range relative to their targets](results/bow_shock_acoustic_startup.png)
 
+The [settled pressure study](bow_shock_settled.md) follows up on the
+61³ standoff range and pressure differences while retaining all four
+early mirror peaks on 49³.
+
 ## What we measured
 
 The [selective](bow_shock_selective.md) runs at `a3420fc`

@@ -90,6 +90,14 @@ def distributed_storage(fields, localities, restart, output_enabled):
             not 0 < int(fields.get("console_owned_particles", 0)) < count or
             not (0 < peak <= limit if output_enabled else peak == 0)):
         raise RuntimeError(f"Invalid particle residency or console I/O peak: {fields}")
+    # The console owns only its own leaves. Silo and restart may buffer
+    # one remote block, regardless of the total number of refined leaves.
+    cells = int(fields.get("resident_gas_cells", -1))
+    local_cells = int(fields.get("console_owned_gas_cells", -1))
+    gas_peak = int(fields.get("console_gas_io_peak", -1))
+    if (cells != int(fields["cells"]) or not 0 < local_cells < cells or
+            not (0 < gas_peak <= 4**3 if output_enabled else gas_peak == 0)):
+        raise RuntimeError(f"Invalid gas residency or console I/O peak: {fields}")
     if restart:
         return
 

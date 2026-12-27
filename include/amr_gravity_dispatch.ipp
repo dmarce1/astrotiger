@@ -5,9 +5,9 @@ template <typename Mesh>
 Result evolveGravity(Mesh &mesh, double time, double end, int maxCycles, TimeStepping stepping,
     double length, double constant, bool mixed = false,
     std::span<dark_matter::Particle> particles = {}, std::vector<Body> *owned = nullptr,
-    Endpoint *endpoint = nullptr) {
+    Endpoint *endpoint = nullptr, gravity::Method method = gravity::Method::multigrid) {
     Result result{time};
-    PeriodicGravity gravity(mesh, length, constant, &result, particles, mixed, owned);
+    PeriodicGravity gravity(mesh, length, constant, &result, particles, mixed, owned, method);
     if (rank() == 0) {
         result.initialPotential = gravity.potentialEnergy();
     }

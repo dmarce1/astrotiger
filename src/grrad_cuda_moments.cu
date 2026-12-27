@@ -3,6 +3,7 @@
 
 #include <cuda_runtime.h>
 
+#include "grrad_cuda_entropy.cuh"
 #include "grrad_cuda_moment_geometry.cuh"
 #include "grrad_device.cuh"
 
@@ -124,17 +125,15 @@ namespace {
     }
 
     __device__ void trace(Layout const& layout, Metric const& g, Medium const& gas, double const* u,
-        double const* closure, Profile const& rest, Sample const& sample, int q, Column m,
-        Motion& ray) {
+        entropy::Mode mode, double const* dual, Profile const& rest, Sample const& sample, int q,
+        Column m, Motion& ray) {
         ray.n = sample.n;
-        if (closure) {
-            if (closure[0] == 1) {
-                ray.n = {{closure[1], closure[2], closure[3]}};
-                ray.mass = q == 0 ? u[0] : 0.;
-            } else {
-                ray.mass = sample.weight * closure[q + 1];
-            }
-        } else if (!layout.pn) {
+        if (mode == entropy::Mode::beam) {
+            ray.n = {{dual[0], dual[1], dual[2]}};
+            ray.mass = q == 0 ? u[0] : 0.;
+        } else if (mode == entropy::Mode::vacuum) {
+            ray.mass = 0;
+        } else if (mode == entropy::Mode::none && !layout.pn) {
             if (rest.beam) {
                 ray.n = rest.velocity;
                 ray.mass = q == 0 ? rest.energy : 0.;
@@ -154,7 +153,16 @@ namespace {
             ray.emission = sample.weight * ratio;
         }
         basis(layout, ray.n, dn, emitted, m);
-        if (layout.pn) {
+        if (mode == entropy::Mode::interior) {
+            // Reconstruct from the accepted dual directly on this tile,
+            // using the same even/odd split as the antipodal quadrature.
+            double a = 0, b = 0;
+            for (int i = 0; i < layout.fields; ++i) {
+                (entropy::odd(i) ? b : a) += dual[i] * m[i].value;
+            }
+            double const z = a + b, t = 1 / (z * z);
+            ray.mass = sample.weight * (u[0] * (t * t));
+        } else if (layout.pn) {
             double even = 0, odd = 0;
             for (int l = 0; l <= layout.degree; ++l) {
                 double& sum = (l % 2) ? odd : even;
@@ -169,7 +177,7 @@ namespace {
     // One block owns all bands of a cell. Threads first trace a tile of
     // rays and then integrate one field each in quadrature order. No atomics
     // or per-direction global-memory work arrays are needed.
-    __global__ void angular(Layout layout, Input in, Output out) {
+    __global__ void angular(Layout layout, Input in, Output out, entropy::Mode const* modes) {
         extern __shared__ Term table[];
         __shared__ Motion rays[tile];
         __shared__ Radiation m;
@@ -184,11 +192,13 @@ namespace {
         for (std::size_t b = 0; b < layout.bands; ++b) {
             auto const point = cell * layout.bands + b, base = point * layout.fields;
             auto const* u = in.local + base;
-            auto const* closure =
-                in.entropy ? in.entropy + point * (layout.directions + 1) : nullptr;
+            auto const mode = modes ? modes[point] : entropy::Mode::none;
+            // No thread writes this band's rates until the full angular
+            // sum and the block barrier following its last tile.
+            double const* dual = modes ? out.rhs + base : nullptr;
             if (k == 0) {
                 m = close(layout, gas, u);
-                if (!layout.pn && !closure)
+                if (!layout.pn && !modes)
                     rest = restFrame(m, u[0]);
             }
             __syncthreads();
@@ -199,7 +209,8 @@ namespace {
                     layout.directions - start < tile ? layout.directions - start : tile;
                 if (k < count) {
                     int const q = start + k;
-                    trace(layout, g, gas, u, closure, rest, in.samples[q], q, {table + k}, rays[k]);
+                    trace(layout, g, gas, u, mode, dual, rest, in.samples[q], q, {table + k},
+                        rays[k]);
                 }
                 __syncthreads();
                 if (k < layout.fields) {
@@ -255,19 +266,23 @@ void launch(Layout layout, Input in, Output out) {
     DeviceArray<Medium> medium(layout.singleMedium ? 1 : layout.cells, in.medium);
     DeviceArray<Sample> samples(layout.directions, in.samples);
     DeviceArray<double> local(fields, in.local);
-    DeviceArray<double> entropy(in.entropy ? points * (layout.directions + 1) : 0, in.entropy);
+    bool const nonlinear = !layout.pn && layout.degree >= 2;
+    DeviceArray<entropy::Mode> modes(nonlinear ? points : 0);
     DeviceArray<double> rhs(fields), flux(out.flux ? 3 * fields : 0);
     DeviceArray<double> positive(out.positive ? fields : 0), negative(out.negative ? fields : 0);
     DeviceArray<double> totals(layout.cells * layout.totals);
     if (layout.totals) {
         checkCuda(cudaMemset(totals.get(), 0, layout.cells * layout.totals * sizeof(double)));
     }
-    Input const device{metric.get(), medium.get(), samples.get(), local.get(), entropy.get()};
+    Input const device{metric.get(), medium.get(), samples.get(), local.get()};
     Output const result{rhs.get(), flux.get(), positive.get(), negative.get(), totals.get()};
+    if (nonlinear) {
+        entropy::reconstruct(layout, device, rhs.get(), modes.get());
+    }
     if (layout.directions) {
         int const threads = ((layout.fields + 31) / 32) * 32;
         angular<<<layout.cells, threads, sizeof(Term) * pitch * layout.fields>>>(
-            layout, device, result);
+            layout, device, result, modes.get());
     } else {
         lowOrder<<<(layout.cells + 127) / 128, 128>>>(layout, device, result);
     }

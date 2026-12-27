@@ -135,6 +135,27 @@ TEST(Box, EmptyVolumeDoesNotMultiplyOversizedSpans) {
     EXPECT_TRUE(box.empty());
 }
 
+TEST(Box, IntegralSpanMustFitTheOffsetType) {
+    using Limit = std::numeric_limits<std::ptrdiff_t>;
+    constexpr Box<1> row(Limit::min(), 0);
+    EXPECT_THROW(row.span(0), std::overflow_error);
+    EXPECT_THROW(row.volume(), std::overflow_error);
+    static_assert(Box<1>(Limit::min(), -1).span(0) == Limit::max());
+    static_assert(Box<1>(0, Limit::min()).span(0) == 0);
+}
+
+TEST(Box, OversizedVolumeAndStridesCannotWrap) {
+    constexpr auto half = std::numeric_limits<std::ptrdiff_t>::max() / 2 + 1;
+    constexpr Box<3> large{{1, half, 2}};
+    EXPECT_THROW(large.volume(), std::overflow_error);
+    EXPECT_THROW(large.strides(), std::overflow_error);
+    constexpr Box<2, size_t> wide{{size_t(half) * 2, 2}};
+    EXPECT_THROW(wide.volume(), std::overflow_error);
+    constexpr Box<2> fits{{half - 1, 2}};
+    static_assert(fits.volume() == std::numeric_limits<std::ptrdiff_t>::max() - 1);
+    static_assert(fits.strides()[0] == 2);
+}
+
 TEST(Box, AxisReversalRequiresExactlyOneValuePerCell) {
     Box<2> const box(2);
     std::array<int, 5> input{1, 2, 3, 4, 5};
