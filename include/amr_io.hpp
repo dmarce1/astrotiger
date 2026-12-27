@@ -42,6 +42,8 @@ struct ParticleStream {
     virtual ~ParticleStream() = default;
     virtual std::size_t count() const = 0;
     virtual void beginRead(std::size_t count) = 0;
+    // Safe before the first block and after a partially successful beginRead.
+    virtual void cancelRead() noexcept = 0;
     virtual void load(std::size_t first, std::span<dark_matter::Particle const> block) = 0;
     virtual void fetch(std::size_t first, std::span<dark_matter::Particle> block) = 0;
 
@@ -866,8 +868,24 @@ checkpoint::Step readCheckpoint(Hierarchy& mesh, std::string const& filename,
     std::optional<double> finalTime = std::nullopt,
     std::optional<GravityCheckpoint> gravity = std::nullopt,
     std::optional<int> expectedSpecies = std::nullopt, int *regridOffset = nullptr) {
-    return detail::checkpointTransfer<false>(
-        mesh, filename, {}, finalTime, gravity, expectedSpecies, regridOffset);
+    // Streams load directly into fresh owner stores. Never tear down a live
+    // session if a caller accidentally tries to restart on top of it.
+    constexpr bool staged = requires { mesh.cancelGasRead(); };
+    if constexpr (staged) {
+        static_assert(noexcept(mesh.cancelGasRead()));
+        if (mesh.size()) throw std::logic_error("Active AMR gas restart destination");
+    }
+    auto *stream = gravity ? gravity->stream : nullptr;
+    if (stream && stream->count()) throw std::logic_error("Active AMR particle restart destination");
+    try {
+        return detail::checkpointTransfer<false>(
+            mesh, filename, {}, finalTime, gravity, expectedSpecies, regridOffset);
+    } catch (...) {
+        // A late particle error or final gas check invalidates both streams.
+        if (stream) stream->cancelRead();
+        if constexpr (staged) mesh.cancelGasRead();
+        throw;
+    }
 }
 
 }    // namespace amr

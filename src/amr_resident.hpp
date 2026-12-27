@@ -23,6 +23,7 @@ public:
     std::size_t count() const override { return count_; }
     std::size_t peak() const { return peak_; }
     void beginRead(std::size_t count) override;
+    void cancelRead() noexcept override;
     void load(std::size_t first, std::span<Particle const> block) override;
     void fetch(std::size_t first, std::span<Particle> block) override;
     ParticleTotals totals() const;

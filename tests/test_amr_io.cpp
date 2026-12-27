@@ -7,10 +7,12 @@
 #include <memory>
 #include <numbers>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <system_error>
 #include <valarray>
+#include <vector>
 
 #include <H5Cpp.h>
 #include <gtest/gtest.h>
@@ -130,6 +132,64 @@ TEST_F(AmrIO, StreamsPatchTableAcrossBatchesAndRejectsBadTail) {
     }
     EXPECT_THROW(amr::readCheckpoint(restored, filename), std::runtime_error);
     checkFields(source, restored);
+}
+
+TEST_F(AmrIO, FailedStreamedRestartReleasesBothOwnersForRetry) {
+    struct Gas : amr::Hydro3D {
+        using amr::Hydro3D::Hydro3D;
+        size_t accepted = 0;
+        size_t size() const { return accepted; }
+        void beginGasRead(Layout const &layout, int) { reset(layout); }
+        void acceptGas(size_t p, Fields const &fields, species::Block const *) {
+            ASSERT_EQ(p, accepted);
+            state(p) = fields;
+            ++accepted;
+        }
+        void finishGasRead(bool advancing) { checkOwnedRestart(advancing); }
+        void cancelGasRead() noexcept { accepted = 0; }
+    } gas(4, 1);
+    using Particle = dark_matter::Particle;
+    struct Particles : amr::ParticleStream {
+        std::vector<Particle> rows;
+        size_t loads = 0;
+        size_t count() const override { return rows.size(); }
+        void beginRead(size_t n) override { rows.resize(n); }
+        void load(size_t first, std::span<Particle const> block) override {
+            ASSERT_EQ(block.size(), 1u);
+            rows.at(first) = block.front();
+            ++loads;
+        }
+        void fetch(size_t, std::span<Particle>) override { FAIL(); }
+        void cancelRead() noexcept override { rows.clear(); }
+    } particles;
+
+    amr::Hydro3D source(4, 1);
+    source.reset({{0, {{0, 0, 0}, {2, 4, 4}}}, {1, {{4, 0, 0}, {8, 8, 8}}}});
+    source.initialize(wave3D);
+    std::vector<Particle> bodies{{{.25, .5, .5}, {}, .25}, {{.75, .5, .5}, {}, .75}};
+    amr::GravityCheckpoint const saved{1., 1., &bodies};
+    amr::GravityCheckpoint const load{.length = 1., .constant = 1., .stream = &particles};
+    amr::writeCheckpoint(source, filename, 7, .125, saved);
+    // Two particles occupy separate blocks. The first is already staged when the second fails.
+    auto const setMass = [&](double mass) {
+        bodies.back().mass = mass;
+        H5::H5File(filename, H5F_ACC_RDWR).openDataSet("particles").write(
+            bodies.data(), H5::PredType::NATIVE_DOUBLE);
+    };
+    setMass(-1.);
+    EXPECT_THROW(amr::readCheckpoint(gas, filename, 1., load), std::invalid_argument);
+    EXPECT_EQ(particles.loads, 1u);
+    ASSERT_EQ(gas.size(), 0u);
+    ASSERT_EQ(particles.count(), 0u);
+
+    setMass(.75);
+    ASSERT_EQ(amr::readCheckpoint(gas, filename, 1., load).cycle, 7);
+    EXPECT_EQ(particles.loads, 3u);
+    EXPECT_THROW(amr::readCheckpoint(gas, filename, 1., saved), std::logic_error);
+    EXPECT_THROW(amr::readCheckpoint(source, filename, 1., load), std::logic_error);
+    EXPECT_EQ(gas.size(), source.size());
+    checkFields<amr::Hydro3D>(source, gas);
+    EXPECT_EQ(particles.rows, bodies);
 }
 
 TEST_F(AmrIO, CheckpointProtectsRefinementRatioAndReadsLegacyDyadicMeshes) {
