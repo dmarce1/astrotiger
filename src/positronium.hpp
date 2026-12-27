@@ -11,6 +11,7 @@
 #include "compton_gas.hpp"
 #include "klein_nishina.hpp"
 #include "ps_continuum.hpp"
+#include "ps_matching.hpp"
 
 namespace radiation::angular::pairs::ps {
 
@@ -59,6 +60,11 @@ inline constexpr double ionizationEdge(Level level) {
 }
 
 namespace detail {
+inline projection::Interpolation boundProjection(double q, Channel state) {
+    return {q, principal(state.level), multiplicity(state.level) / 2, state.ortho,
+        energyDefect(state.level)};
+}
+
 inline double dipole(Level level, double x) {
     double const n = principal(level);
     double const w = n * x;
@@ -94,7 +100,8 @@ inline double weightedRate(double q, double root, Channel state = Level::ground)
     // fixed q. The caller supplies the initial spin weight 1/4 or 3/4.
     double const x = 2 * q / (alpha * (state.relativistic ? 1. : root));
     double const factor = state.relativistic ?
-        continuumRatio(q, root, state.ortho, multiplicity(state.level) / 2) : root;
+        continuumRatio(q, root, state.ortho, multiplicity(state.level) / 2) *
+            boundProjection(q, state).total() : root;
     return 64 * std::numbers::pi * alpha * factor * ratio * dipole(state.level, x);
 }
 
@@ -157,14 +164,17 @@ inline double polarWeight(Channel state, double q, double root, double axial) {
 // normalizes the result on the forward hemisphere for both reactions.
 inline void continuumAngles(double q, double root, Channel state, auto const& add) {
     int const l = multiplicity(state.level) / 2;
+    auto const projection = boundProjection(q, state);
     if (l == 0) {
         AngularDensity const density(q, root, state.ortho);
-        normalizedAngles(q, root, [&](double t) { return (density.z + density.x * t) * density(t); }, add);
+        normalizedAngles(q, root, [&](double t, int j) {
+            return (density.z + density.x * t) * density(t) * projection.angular(j);
+        }, add);
     } else {
         OrbitalDensity const density(q, root, state.ortho, l);
-        normalizedAngles(q, root, [&](double t) {
+        normalizedAngles(q, root, [&](double t, int j) {
             double const overlap = l == 1 ? .5 : .075 * (6 + t);
-            return density(t) * polarWeight(state, q, root, 1 - t) / overlap;
+            return density(t) * polarWeight(state, q, root, 1 - t) * projection.angular(j) / overlap;
         }, add);
     }
 }
