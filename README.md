@@ -4658,6 +4658,88 @@ quadrature. With `new tensor`, the benchmark also times both collocation
 rules, including the projected weak derivative on each axis.
 The final optional argument selects `total` (default) or `tensor`.
 
+### Rechecking six DG slowdowns on MrCharlie, 2026-12-27
+
+We kept the existing kernels. They beat the generated implementation in
+**200/200** comparisons, including all 96 face operations, and retained
+the degree 3 tensor lift improvement on face 2. The trial added
+`[[gnu::always_inline]] inline` to the existing `dgTraceInPlace` function
+template in `include/dg/dg_transforms.hpp`. It changed no arithmetic,
+reduction order or degree handling. The trial also won 200/200, but lost
+that tensor lift on every paired pass.
+
+| Degree | Separate wins, both builds | In-place wins, both builds | Retained time reduction | Trial time reduction |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 21/21 | 20/20 | 37.87% | 38.36% |
+| 1 | 27/27 | 26/26 | 44.78% | 43.21% |
+| 2 | 27/27 | 26/26 | 42.73% | 43.19% |
+| 3 | 27/27 | 26/26 | 50.34% | 49.89% |
+| All | 102/102 | 98/98 | 44.84% | 44.58% |
+
+Time reductions are unweighted medians of `1 − template time / generated time`
+over cases with generated equivalents. The closest retained win was degree 1
+in-place Legendre to Bernstein at 0.9755 versus 1.0115 ns/cell (3.56% less).
+Of the 200 cases, the trial improved 73 relative to the retained templates,
+tied 50 and slowed 77. Six improved by more than 5% and 17 slowed by more
+than 5%. The largest relative losses were all six degree 0 separate lifts,
+from 0.0430 to 0.0870–0.0875 ns/cell.
+
+#### Targeted repeats
+
+These [six-pass repeats](benchmark/results/dg_six_targets_mrcharlie.csv)
+compare the earlier templates with the retained kernels and the inline trial.
+The first six rows revisit the slowdowns from the previous study. The last
+two have no generated counterpart. Times are ns/cell. The last column counts
+passes where the trial took less time than the retained kernel.
+
+| Layout and output | Degree | Operation | Earlier | Retained | Trial | Trial change | Trial faster |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Total, separate | 1 | Lift, face 0 | 0.2170 | 0.2600 | 0.2170 | −16.54% | 6/6 |
+| Total, separate | 1 | Lift, face 3 | 0.2170 | 0.2600 | 0.2170 | −16.54% | 5/6 |
+| Total, separate | 1 | Gauss synthesis | 0.6500 | 0.7085 | 0.6395 | −9.74% | 6/6 |
+| Total, separate | 3 | Trace, face 5 | 0.6790 | 0.7800 | 0.6730 | −13.72% | 6/6 |
+| Total, in-place | 1 | Trace, face 3 | 0.3945 | 0.3910 | 0.3945 | +0.90% | 1/6 |
+| Total, in-place | 2 | Trace, face 0 | 0.5775 | 0.7115 | 0.5765 | −18.97% | 6/6 |
+| Tensor, separate | 3 | Lift, face 2 | 4.0310 | 2.7855 | 4.1180 | +47.84% | 0/6 |
+| Tensor, separate | 2 | Trace, face 5 | 1.0835 | 0.7800 | 0.7800 | 0.00% | 0/6 |
+
+The retained degree 1 in-place trace did not reproduce its earlier slowdown.
+The other five improved under the trial. The retained tensor lift took
+30.90% less time than the earlier build and the tensor trace took 28.01%
+less. Both passes of the [408-case tensor sweep](benchmark/results/dg_six_tensor_mrcharlie.csv)
+also favored the retained lift. The trial's tensor trace measured 1.260
+and 0.780 in that sweep, versus 0.780 throughout the targeted repeats.
+Treat the two-pass sweep as exploratory. Changes to timings of kernels
+whose source was untouched do not identify the cause of the change.
+
+#### How to read the measurements
+
+Sagan compiled the objects with GCC 13.4, C++23, `-O3 -DNDEBUG`,
+`-march=skylake-avx512` and `-ffp-contract=off`. MrCharlie linked and ran
+the binaries on CPU 17 with its sibling reserved (0.0564% busy across
+164 blocks, none rejected). Each invocation reported a median of seven
+samples on eight-lane SIMD doubles in 3D. Polynomial degree is `order - 1`.
+
+For each [separate](benchmark/results/dg_six_separate_mrcharlie.csv) and
+[in-place](benchmark/results/dg_six_in_place_mrcharlie.csv) total-degree
+configuration we used all six permutations of generated, retained and trial.
+The targeted runs substituted the earlier binary for generated. The tensor
+sweep used both execution orders of retained and trial. The
+[624 medians](benchmark/results/dg_six_medians_mrcharlie.csv) exclude the
+targeted repeats and the [preliminary screen](benchmark/results/dg_six_screen_mrcharlie.csv).
+The screen tested three other total-degree trace dispatch orders. Axis
+first, face 0 first and side first each missed at least one historical
+generated time, so none entered the full comparison.
+
+The [binary manifest](benchmark/results/dg_six_manifest_mrcharlie.csv)
+identifies the builds. In the raw files `original` is the retained build
+(`previous` in the medians) and `tuned` is the rejected trial (`revised`).
+The retained benchmark and DG headers match `5451060` through `fbe3608`.
+The trial passed all 691 checks twice. With fast math and contraction
+disabled, random SIMD float and double checks matched the retained outputs
+byte for byte across both layouts, dimensions 1–4 and degrees 0–3, with
+separate and in-place results checked for equality.
+
 ### Separate-output tensor lift and trace on MrCharlie, 2026-12-27
 
 The existing face dispatch on the updated headers won **200/200** comparisons
