@@ -155,10 +155,10 @@ public:
     // A resident hierarchy keeps the old partition until the new owners
     // have accepted all restricted averages and the shared moment budget.
     using Donor = std::function<double const *(size_t, size_t)>;
-    void prepareProjection() requires(hasTracer && D == 3);
-    bool projectOwners(HydroImpl &next, Donor const &remote) requires(hasTracer && D == 3);
-    void checkOwnedRestart() const requires(hasTracer && D == 3);
-    void exchangeTagFields() requires(hasTracer && D == 3);
+    void prepareProjection();
+    bool projectOwners(HydroImpl &next, Donor const &remote);
+    void checkOwnedRestart(bool advancing);
+    void exchangeTagFields();
     // A synchronized gravity update needs the old field only if tagging
     // requests a new layout. An empty candidate leaves the mesh untouched.
     Layout taggedLayout(double threshold) const;
@@ -340,6 +340,7 @@ private:
         return D == 3 && omega_.rotating() && omega_.clock == RotationClock::physical &&
             (scale_.rate != 0 || scale_.hubbleConstant != 0);
     }
+    void checkFrame() const;
     Options::Grid::Omega solverOmega(double a) const;
     void attempt(double dt, int coarsest, int finest, cosmology::State startScale,
         bool distributedGpu, bool retainMass, bool replayCpu);

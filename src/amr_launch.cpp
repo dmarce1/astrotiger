@@ -19,6 +19,7 @@
 #include "amr_collectives.hpp"
 #include "amr_gravity.hpp"
 #include "amr_hydro.hpp"
+#include "amr_interval.hpp"
 #include "amr_launch.hpp"
 #include "amr_particles.hpp"
 #include "amr_profile.hpp"
@@ -32,8 +33,6 @@
 #include "srhd_state.hpp"
 
 namespace amr::distributed {
-
-enum class Model : std::uint8_t { euler, ader, srhdHll, srhdHllc, helmholtz };
 
 // Each destination gets the same level and bounds per patch, then
 // only its own modal coefficients. Both sides iterate in layout order.
@@ -204,27 +203,7 @@ Result evolve(Mesh &grid, double time, double end, int maxCycles, TimeStepping s
                 mixed, particles, owned, endpoint, getOptions().gravity.solver);
         }
     }
-    Result result{time};
-    while (result.time < end && result.cycles < maxCycles) {
-        double const dt = grid.advance(result.time, end, stepping);
-        if (!(dt > 0 && std::isfinite(dt) && dt <= end - result.time)) {
-            throw std::runtime_error("Invalid distributed AMR CFL step");
-        }
-        double const next = Mesh::Grid::stepEndTime(result.time, dt, end);
-        if (next <= result.time) {
-            throw std::runtime_error("Distributed AMR time step stalled");
-        }
-        result.time = next;
-        ++result.cycles;
-        result.fineSteps += grid.lastFineSteps();
-        result.updates += grid.lastCellUpdates();
-        if constexpr (requires { grid.lastSourceHeat(); })
-            if (Mesh::reacting())
-                result.sourceHeat += grid.lastSourceHeat();
-    }
-    result.bytes = grid.payloadBytes();
-    result.packets = grid.packets();
-    return result;
+    return advanceHydro(grid, time, end, maxCycles, stepping);
 }
 
 template <typename Mesh>
@@ -411,17 +390,7 @@ Result launchInterval(Mesh &grid, double time, double end, int maxCycles, TimeSt
     int const speciesCount = refresh || grid.speciesCount() == 1 ? 0 : grid.speciesCount();
     size_t const coefficients =
         refresh ? 4 : (size_t(Mesh::State::fieldCount()) + speciesCount) * modes;
-    constexpr bool ader = std::is_same_v<typename Mesh::Grid::RungeKutta, Ader>;
-    constexpr auto model = [] {
-        if constexpr (Mesh::isSrhd) {
-            return std::is_same_v<typename Mesh::State, SRHDStateHLL<double, D>> ?
-                Model::srhdHll : Model::srhdHllc;
-        } else if constexpr (Mesh::isHelmholtz) {
-            return Model::helmholtz;
-        } else {
-            return ader ? Model::ader : Model::euler;
-        }
-    }();
+    constexpr auto model = hydroModel<Mesh>();
     std::uint8_t const flags = (stepping == TimeStepping::subcycle ? Job::subcycle : 0) |
         (particles.empty() ? 0 : Job::mixed) | (refresh ? Job::refresh : 0) |
         (D == 3 ? Job::volume : 0) | (endpoint ? Job::binding : 0);

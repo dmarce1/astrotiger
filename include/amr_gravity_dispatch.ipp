@@ -5,7 +5,8 @@ template <typename Mesh>
 Result evolveGravity(Mesh &mesh, double time, double end, int maxCycles, TimeStepping stepping,
     double length, double constant, bool mixed = false,
     std::span<dark_matter::Particle> particles = {}, std::vector<Body> *owned = nullptr,
-    Endpoint *endpoint = nullptr, gravity::Method method = gravity::Method::multigrid) {
+    Endpoint *endpoint = nullptr, gravity::Method method = gravity::Method::multigrid,
+    bool ownerLocal = false) {
     Result result{time};
     PeriodicGravity gravity(mesh, length, constant, &result, particles, mixed, owned, method);
     if (rank() == 0) {
@@ -29,7 +30,7 @@ Result evolveGravity(Mesh &mesh, double time, double end, int maxCycles, TimeSte
         result.poissonWidth = gravity.width();
     }
     if (endpoint) {
-        std::move(gravity).takeEndpoint(*endpoint);
+        std::move(gravity).takeEndpoint(*endpoint, ownerLocal);
     }
     return result;
 }

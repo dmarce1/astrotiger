@@ -8,10 +8,10 @@ and 2:1 temporal subcycling are available.
 
 | Physics | Work on remote localities | Work retained on locality zero |
 | --- | --- | --- |
-| 2D and 3D Euler, RK or ADER | Full patch advances, including rotating and expanding 3D grids | Regridding, diagnostics and I/O |
-| SRHD with HLL or HLLC, Helmholtz EOS | Full RK patch advances | Same as Euler |
-| [Self-gravity](amr_gravity.md) | Hydro and gravity kicks on patches, density deposition, multigrid and force sampling on slabs | Force and torque correction, regridding, diagnostics and I/O |
-| [Gas and dark matter](amr_gravity.md#gas-and-particle-batches) | Same as self-gravity, plus particle kicks, drift and migration on owned leaves | Joint force and torque correction, regridding and checkpoint assembly |
+| 2D and 3D Euler, RK or ADER | Patch initialization, advances, tagging and remap, including rotating and expanding 3D grids | Layout decisions, ordered diagnostics and streamed I/O |
+| SRHD with HLL or HLLC, Helmholtz EOS | Same as Euler with RK | Same as Euler |
+| [Self-gravity](amr_gravity.md) | Gas patches and binding work on their owners, mass deposition, Poisson solve and force sampling on slabs | Layout decisions, force and torque correction, ordered diagnostics and streamed I/O |
+| [Gas and dark matter](amr_gravity.md#gas-and-particle-batches) | Same as self-gravity, plus particle kicks, drift and migration on owned leaves | Layout decisions, joint force and torque correction, diagnostics and streamed I/O |
 | [Radiation](amr_radiation.md) | Finite-volume moments on slab or cube patches | Regridding, diagnostics and leaf profiles |
 | [MHD](amr_mhd_distributed.md) | RK or ADER interior terms for CT or GLM | Boundary predictors, shared faces, CT synchronization, limiting and I/O |
 
@@ -45,12 +45,18 @@ python3 benchmark/check_hpx_patches.py ./build/octoII \
 
 ## Ownership and synchronization
 
-Locality zero holds the complete synchronized mesh for adaptation, output
-and restart. For hydro and radiation the [partitioner](../include/amr_partition.hpp)
+The [gas driver](../src/amr_gas.cpp) keeps each patch's gas and species
+fields on its owner between intervals. Locality zero stores the layout,
+its own patches and the boundary data needed for them. Like
+[AMReX MultiFab](https://amrex-codes.github.io/amrex/tutorials_html/Base.html),
+this separates the description of all boxes from the data on local boxes.
+Radiation and MHD have separate drivers.
+
+For hydro and radiation the [partitioner](../include/amr_partition.hpp)
 maps patch centers to a common finest grid and computes Morton keys. It
 cuts Morton ranges by cumulative work, following the locality principle
 of [AMReX space-filling-curve load balancing](https://amrex-codes.github.io/amrex/docs_html/LoadBalancing.html).
-Weights are patch cell counts, multiplied by $2^\ell$ for level $\ell$
+Weights are patch cell counts, multiplied by $r^\ell$ for refinement ratio $r$ at level $\ell$
 when subcycling. A patch cannot be split between ranks. A single large
 patch can dominate a rank, and extra ranks remain idle if there are fewer
 patches than localities.
@@ -66,16 +72,24 @@ Synchronized runs and lower-dimensional layouts keep the original cut.
 See the [HPX-only timing and rank profiles](amr_3d_sync.md) for the
 24³ to 48³ comparisons and reproducible examples.
 
-One [HPX action](https://docs.hpx.dev/latest/html/libs/full/actions_base/api/macros.html)
-per remote locality carries the layout, run controls and the fields owned
-by that locality. Every rank reconstructs the same ownership map. Each worker allocates full solution
-storage for its own patches and compact boundary data for remote patches.
-Following the buffer lifetime used by [AMReX communication routines](https://amrex-codes.github.io/amrex/doxygen/AMReX__FabArrayCommI_8H_source.html),
-workers release incoming storage after unpacking. At the end of the interval
-hydro workers detach the completed patch arrays and release solver scratch and
-ghosts before packing one reply. The console checks that all replies agree
-on time, cycle count and work, and verifies all payload lengths before
-updating its synchronized mesh.
+On a fresh start each HPX locality initializes its own gas patches.
+At a regrid, owners exchange density and energy means at patch interfaces
+and return distinct marked tiles. Locality zero sends a new layout only
+if it changed. Owners reconstruct the partition and [transfer only the
+required donor cells](../src/amr_gas_remap.ipp) to each peer. For gravity,
+the old potential follows the donor, and new owners settle binding work.
+Scalar diagnostics use patch order, including the Jeans and slab errors.
+
+The console reads or writes one gas patch at a time, including its
+composition. Restart can change the number of localities. Check
+`console_owned_gas_cells` against `resident_gas_cells` for the final split.
+`console_gas_io_peak` is the largest staged patch in cells. It stays zero
+on a fresh run with output disabled. These counts exclude metadata,
+halo buffers and temporary regrid data.
+
+The [interval launcher](../include/amr_launch.hpp) remains available to C++
+callers that explicitly supply a complete mesh and need the full result
+back. Radiation also distributes fields at interval boundaries.
 
 The [exchange plan](../include/amr_distribution.hpp) sorts and deduplicates
 remote donor cells by patch and cell index for each peer. Every site derives
@@ -165,20 +179,22 @@ measurements of a retired transport.
 
 The [driver](../src/hydro_run.cpp) ends an interval at the next scheduled
 regrid, output, checkpoint or final time. `--amr.batchCycles=N` can impose
-an earlier gather after $N$ complete synchronization cycles. Zero, the
+an earlier return after $N$ complete synchronization cycles. Zero, the
 default, adds no cap. Compare 1, 2 and 0 on the same case and rank layout
-to measure the cost of more frequent redistribution. Frequent checkpoints
+to measure the cost of shorter batches. Frequent checkpoints
 or regridding can already impose the shortest interval. MHD always returns
 results at each stage, independently of this setting.
 
-The reported counters sum logical payloads over the full run.
+The reported counters sum logical payloads for evolution intervals and
+gravity refreshes. They exclude startup, diagnostics, tagging, I/O and
+remaps outside those intervals.
 
 | Counter | Definition |
 | --- | --- |
 | `halo_buffers` | Nonempty directed buffers for stages, retries and Euler moment corrections. |
 | `halo_bytes` | Total number of doubles in those buffers times `sizeof(double)`. |
 | `transfer_buffers` | One request and one reply per remote site per hydro or radiation interval. MHD counts active stage batches and replies. |
-| `transfer_bytes` | Transferred fields, patch descriptors and scalar controls, including returned fields or residuals. |
+| `transfer_bytes` | Hydro controls and diagnostics, plus layout descriptors on a gravity remap. Other solvers can also transfer fields or residuals. |
 | `gravity_bytes`, `gravity_buffers` | Poisson transfers, patch and slab exchanges for deposition, force sampling, work, moments and regrids, plus particle migrations. |
 | `poisson_bytes`, `poisson_buffers` | Subset for smoothing and restriction halos, level changes and ordered means and norms. |
 | `poisson_cells`, `remote_poisson_cells` | Finest-grid cells per nonzero distributed solve, summed over all localities and over remote localities respectively. |
@@ -187,16 +203,14 @@ The reported counters sum logical payloads over the full run.
 | `particle_migrations` | Particle moves between localities during accepted drifts. |
 | `remote_cells` | MHD interior cells evaluated by remote workers across stages. |
 
-For $P$ patches in $D$ dimensions, each hydro or radiation request carries
-$(1+2D)P$ unsigned 16-bit topology entries. The [shared dispatcher](../include/amr_workers.hpp)
-adds request controls, one returned time, one cycle count and six `size_t`
-counters. Gravity replies with outgoing gravity traffic carry three additional
-`size_t` counters. A remote site owning $K$ coefficients adds $2K$ doubles for
-a full evolution round trip. Diagnostic and remap requests send only the
-fields needed for that solve. Mixed gravity adds its [particle records](amr_gravity.md#coupling-and-dispatch)
-to those transfers. The console retains the synchronized mesh and gathers
-sampled leaf potentials for a gravity remap. The Poisson grid stays on
-its slab owners.
+Gas-only intervals send scalar controls and return the time, cycle count
+and six work or traffic counters per remote site. Reacting owners also
+return the source heat. Gravity replies with outgoing traffic carry four
+extra counters. A layout change sends $(1+2D)P$ unsigned 16-bit topology
+entries per remote owner for $P$ patches in $D$ dimensions. Mixed runs
+also exchange [particle records](amr_gravity.md#gas-and-particle-batches)
+between owners. Radiation requests still include the layout and the
+fields to advance.
 
 The accounting excludes local copies, maximum reductions, empty halo slots, HPX
 serialization metadata, routing and transport overhead. An HPX collective
@@ -208,6 +222,8 @@ test HPX serialization and process ownership. Inter-node scaling requires
 separate measurements.
 
 ## Physics validation on MrCharlie
+
+The historical measurements below predate persistent gas patch ownership.
 
 See the [matched physics results](amr_distributed_physics.md) for the
 checkpoint and restart tests, example timings and communication costs.

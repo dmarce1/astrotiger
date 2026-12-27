@@ -1,23 +1,23 @@
-// Repartitioning helpers for the mixed owner actions in amr_gas.cpp.
+// Repartitioning helpers for the gas owner actions in amr_gas.cpp.
 #pragma once
 
 namespace problems::gas {
 
-using Point = amr::PointD<3>;
 using Field = std::vector<std::vector<double>>;
 
 // makeLayout rounds tags down to block origins. Transmit one integer per
 // distinct marked tile, including parent tags for the hysteresis band.
-Packet tags(auto &mesh, double threshold) {
+template <class Mesh>
+Packet tags(Mesh &mesh, double threshold, int block) {
+    constexpr int D = Mesh::dimensions;
     mesh.exchangeTagFields();
-    int const block = getOptions().amr.blockSize;
     std::unordered_set<std::uint64_t> tiles;
     auto const mark = [&](amr::Cell c, bool refine) {
         if (!mesh.owns(c.patch)) return;
         auto const &[level, box] = mesh.region(c.patch);
         auto const tile = [&](int l, int scale) {
             std::uint64_t key = l;
-            for (int d = 0; d < 3; ++d) {
+            for (int d = 0; d < D; ++d) {
                 int const x = box.lowerBound(d) + c.index / box.strides()[d] % box.span(d);
                 key = (key << 15) | (x / scale);
             }
@@ -32,7 +32,7 @@ Packet tags(auto &mesh, double threshold) {
             double const y = mesh.state(b.patch)[f][0][b.index];
             return std::abs(x - y) / std::max(x, y);
         };
-        double const change = std::max(jump(3), jump(4));
+        double const change = std::max(jump(D), jump(D + 1));
         if (change >= 0.5 * threshold) {
             mark(a, change >= threshold);
             mark(b, change >= threshold);
@@ -81,6 +81,8 @@ double background(auto const &mesh) {
 template <class Mesh>
 bool project(Mesh &old, Mesh &next, Field const &phi, double mean, Field &work,
     d::Result &traffic) {
+    constexpr int D = Mesh::dimensions;
+    using Point = amr::PointD<D>;
     old.prepareProjection();
     using Key = std::pair<int, int>;
     std::vector<std::vector<Key>> send(d::sites()), receive(d::sites());
@@ -104,19 +106,19 @@ bool project(Mesh &old, Mesh &next, Field const &phi, double mean, Field &work,
                     auto const &patch = old.region(source);
                     int const scale = amr::refinementPower(old.maxLevel() - patch.level);
                     Point lo, hi;
-                    for (int d = 0; d < 3; ++d) {
+                    for (int d = 0; d < D; ++d) {
                         lo[d] = overlap.lowerBound(d) / scale;
                         hi[d] = (overlap.upperBound(d) - 1) / scale + 1;
                     }
                     auto &rows = keys[other.owner(q)];
-                    forEach(amr::Region<3>{lo, hi}, [&](Point x) {
+                    forEach(amr::Region<D>{lo, hi}, [&](Point x) {
                         rows.emplace_back(source, patch.box.flatten(x));
                     });
                     return false;
                 });
         }
     };
-    constexpr int modes = kModeSize<3, Mesh::order>;
+    constexpr int modes = kModeSize<D, Mesh::order>;
     int const count = old.speciesCount() > 1 ? old.speciesCount() : 0;
     std::size_t const stride = (Mesh::State::fieldCount() + count) * modes + !phi.empty();
     Buffers out(d::sites());
@@ -167,14 +169,14 @@ bool project(Mesh &old, Mesh &next, Field const &phi, double mean, Field &work,
         auto const [p, i] = old.locateCell(level, x);
         int const source = old.region(p).level;
         if (source > level) {
-            int const children = amr::refinementPower(3);
+            int const children = amr::refinementPower(D);
             long double sum = 0;
             for (int c = 0; c < children; ++c)
                 sum += self(self, level + 1, amr::childPoint(x, c), rho);
             return double(sum / children);
         }
         auto const *row = old.owns(p) ? nullptr : donor(p, i);
-        if (source == level) rho = row ? row[3 * modes] : old.state(p)[3][0][i];
+        if (source == level) rho = row ? row[D * modes] : old.state(p)[D][0][i];
         return 0.5 * (rho - mean) * (row ? row[stride - 1] : phi[p][i]);
     };
     work.resize(next.size());
@@ -183,7 +185,7 @@ bool project(Mesh &old, Mesh &next, Field const &phi, double mean, Field &work,
             if (!next.owns(p)) continue;
             auto const &[level, box] = next.region(p);
             work[p].resize(box.volume());
-            auto const &rho = next.state(p)[3][0];
+            auto const &rho = next.state(p)[D][0];
             forEach(box, [&](Point x) {
                 auto const i = box.flatten(x);
                 work[p][i] = sample(sample, level, x, rho[i]);
@@ -200,6 +202,10 @@ void settle(auto &mesh, double length, double mean, Field &work, Field const &ph
         auto const &rho = mesh.state(p)[3][0];
         for (std::size_t i = 0; i < rho.size(); ++i)
             work[p][i] -= 0.5 * (rho[i] - mean) * phi[p][i];
+    }
+    if (!d::resident) {
+        amr::gravity_work::apply(mesh, work);
+        return;
     }
     // ID owners and leaf owners both hold their particles in ID order.
     // Only the delta crosses the network, never a duplicate position or ID.

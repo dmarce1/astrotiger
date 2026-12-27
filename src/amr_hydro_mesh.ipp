@@ -13,6 +13,7 @@ HydroImpl<I, D, Model>::HydroImpl(int width, int levels, Layout const &layout,
         std::ranges::any_of(owners, [](size_t i) { return i >= distributed::sites(); })) {
         throw std::invalid_argument("Invalid distributed AMR decomposition");
     }
+    checkFrame();
     auto plan = planFor(layout);
     // Only workers routing moving particles need spatial lookup after setup.
     if (!keepIndex) {
@@ -170,6 +171,12 @@ HydroImpl<I, D, Model>::HydroImpl(int width, int levels, LayoutMode mode, int bl
     if (levels < 0 || levels > 14 || width < 2 || !fitsHierarchy<D>(width, levels)) {
         throw std::invalid_argument("AMR requires a positive base and finest width at most 32768");
     }
+    checkFrame();
+    reset(makeLayout<D>(width_, {}, mode_, blockSize_));
+}
+
+template <typename I, int D, template <typename, int> class Model>
+void HydroImpl<I, D, Model>::checkFrame() const {
     if (scale_.enabled()) {
         if (D != 3 || !hasTracer) {
             throw std::invalid_argument("grid.scale requires 3D Euler AMR");
@@ -182,7 +189,6 @@ HydroImpl<I, D, Model>::HydroImpl(int width, int levels, LayoutMode mode, int bl
         }
         solverOmega(scale_.initial);
     }
-    reset(makeLayout<D>(width_, {}, mode_, blockSize_));
 }
 
 template <typename I, int D, template <typename, int> class Model>
@@ -517,7 +523,7 @@ void HydroImpl<I, D, Model>::setSpecies(int count, Mixture const* initial) {
 // Only the two means used by the tagging indicator cross an owner boundary.
 // The interface prefix uses the same compact indices as visitNeighbors.
 template <typename I, int D, template <typename, int> class Model>
-void HydroImpl<I, D, Model>::exchangeTagFields() requires(hasTracer && D == 3) {
+void HydroImpl<I, D, Model>::exchangeTagFields() {
     for (size_t p = 0; p < size(); ++p) {
         if (owns(p)) continue;
         size_t const n = partition_->interfaceCount(p);
@@ -533,28 +539,44 @@ void HydroImpl<I, D, Model>::exchangeTagFields() requires(hasTracer && D == 3) {
 }
 
 template <typename I, int D, template <typename, int> class Model>
-void HydroImpl<I, D, Model>::checkOwnedRestart() const requires(hasTracer && D == 3) {
-    for (size_t p = 0; p < size(); ++p)
-        if (owns(p)) Grid::checkRestartNodes(state(p), region(p).box);
+void HydroImpl<I, D, Model>::checkOwnedRestart(bool advancing) {
+    for (size_t p = 0; p < size(); ++p) {
+        if (!owns(p)) continue;
+        auto const &box = region(p).box;
+        if constexpr (isHelmholtz) {
+            auto &parts = grids_[p].species_;
+            if (advancing) {
+                Grid::checkPlasma(state(p), box, parts, [](size_t, auto const &) {
+                    throw std::runtime_error("Inadmissible hydro node in checkpoint");
+                });
+            } else {
+                Grid::template checkPlasma<false>(state(p), box, parts);
+            }
+        } else if (advancing) {
+            Grid::checkRestartNodes(state(p), box);
+        }
+    }
 }
 
 // Reconstruct before packing any modes. The sender cannot assume that
 // checkpointed polynomials are current in a finite-volume run.
 template <typename I, int D, template <typename, int> class Model>
-void HydroImpl<I, D, Model>::prepareProjection() requires(hasTracer && D == 3) {
+void HydroImpl<I, D, Model>::prepareProjection() {
     if (getOptions().hydro.weno()) {
         exchangeTraces(-1, Trace::state);
-        checkedPhase([&] { limit(0, {0, -1}); });
+        checkedPhase([&] {
+            limit(0, {0, -1});
+            if constexpr (isHelmholtz)
+                onOwners([&](size_t p) { grids_[p].enforceRealizability(); });
+        });
     }
 }
 
 template <typename I, int D, template <typename, int> class Model>
-bool HydroImpl<I, D, Model>::projectOwners(HydroImpl &next, Donor const &remote)
-    requires(hasTracer && D == 3)
-{
+bool HydroImpl<I, D, Model>::projectOwners(HydroImpl &next, Donor const &remote) {
     bool const weno = getOptions().hydro.weno();
     std::vector<Fields> fields(next.size());
-    std::vector<Moments> removed(weno ? 0 : next.size());
+    std::vector<Moments> removed(hasTracer && !weno ? next.size() : 0);
     checkedPhase([&] {
         next.onOwners([&](size_t p) {
             auto const &[level, box] = next.region(p);
@@ -569,10 +591,12 @@ bool HydroImpl<I, D, Model>::projectOwners(HydroImpl &next, Donor const &remote)
                 for (int f = 0; f < Grid::kFieldCount; ++f)
                     cell_simd::store(out[f], i, values[f]);
             });
-            if (!weno) removed[p] = loss;
+            if constexpr (hasTracer)
+                if (!weno) removed[p] = loss;
         });
     });
-    if (!weno && !next.correctRemap(next.layout_, fields, removed)) return false;
+    if constexpr (hasTracer)
+        if (!weno && !next.correctRemap(next.layout_, fields, removed)) return false;
     auto const limitSpecies = [&](size_t p) {
         if (speciesCount_)
             next.speciesField(p).template limit<D, order, Degree::total>(
@@ -582,11 +606,21 @@ bool HydroImpl<I, D, Model>::projectOwners(HydroImpl &next, Donor const &remote)
         next.onOwners([&](size_t p) {
             next.state(p) = std::move(fields[p]);
             limitSpecies(p);
+            if constexpr (isHelmholtz)
+                if (getOptions().hydro.localPlasma())
+                    Grid::checkPlasma(next.state(p), next.region(p).box, next.grids_[p].species_);
         });
     });
     if (weno) {
-        next.prepareProjection();
-        checkedPhase([&] { next.onOwners(limitSpecies); });
+        next.exchangeTraces(-1, Trace::state);
+        checkedPhase([&] {
+            next.limit(0, {0, -1});
+            next.onOwners([&](size_t p) {
+                limitSpecies(p);
+                if constexpr (isHelmholtz)
+                    next.grids_[p].enforceRealizability();
+            });
+        });
     }
     return true;
 }
@@ -619,7 +653,10 @@ typename HydroImpl<I, D, Model>::Modes HydroImpl<I, D, Model>::sample(
             double const theta = [&] {
                 if constexpr (isHelmholtz) {
                     auto const plasma = stellar_eos::projectPlasma<double, 1>(
-                        [&](int s) { return std::array{sampleSpecies(level, x, s)[0]}; });
+                        [&](int s) {
+                            return std::array{speciesCount_ == 1 ? mean.getDensity() :
+                                sampleSpecies(level, x, s, remote)[0]};
+                        });
                     return Grid::positiveScale(mean, result, plasma[0]);
                 } else {
                     return Grid::positiveScale(mean, result);

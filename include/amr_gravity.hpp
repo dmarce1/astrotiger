@@ -691,15 +691,14 @@ public:
     }
 
     // A regrid needs the old leaf binding, never the uniform field.
-    void takeEndpoint(distributed::Endpoint &out) && {
+    void takeEndpoint(distributed::Endpoint &out, bool ownerLocal = false) && {
         publish();
         materializePotential();
         out.phi = std::move(phi_);
         out.device = ownerGpu_;
-        if (distributed::resident) {
-            // Mixed resident meshes settle binding changes at the new
-            // leaf owners. No locality needs the other patches' endpoints.
-            batch_->saveBinding();
+        if (ownerLocal || distributed::resident) {
+            // Each patch owner settles its own binding change after remap.
+            if (batch_) batch_->saveBinding();
             return;
         }
 #ifdef OCTOII_CUDA
