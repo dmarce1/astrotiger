@@ -451,6 +451,20 @@ gravity_target(gravity)
 if(ASTROTIGER_BUILD_PHYSICS_MMS)
   add_subdirectory(tests/mms)
 endif()
+# The dark-matter driver is single-locality. Use the same local FFTW as
+# James/MMS, retaining checkpoint reads and the other ICs without FFTW.
+add_library(lpt STATIC src/lpt/generator.cpp)
+target_link_libraries(lpt PUBLIC cosmology)
+target_compile_options(lpt PRIVATE ${CXX_FLAGS} -fno-fast-math -ffp-contract=off
+  $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+target_link_options(lpt INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
+if(ASTROTIGER_BUILD_PHYSICS_MMS OR TARGET PkgConfig::FFTW3)
+  set(ASTROTIGER_HAVE_2LPT ON)
+  target_sources(lpt PRIVATE src/lpt/lattice.cpp src/lpt/spectrum.cpp)
+  target_compile_definitions(lpt PRIVATE ASTROTIGER_2LPT)
+  target_link_libraries(lpt PRIVATE ${ASTROTIGER_LOCAL_FFTW} HPX::hpx)
+endif()
+
 add_library(dark_matter STATIC src/dark_matter.cpp src/dark_matter_io.cpp)
 target_link_libraries(dark_matter PUBLIC gravity cosmology PRIVATE HDF5::HDF5)
 target_compile_options(dark_matter PRIVATE ${CXX_FLAGS}
@@ -526,6 +540,7 @@ add_hpx_executable(
     mcfld
     gravity
     dark_matter
+    lpt
     grid_io
     ${ASTROTIGER_STACKTRACE_LIBRARY}
   SOURCES
@@ -790,6 +805,14 @@ if(BUILD_TESTING)
   add_test(NAME Problems.DarkMatterRestart COMMAND ${CMAKE_COMMAND}
     -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_dark_matter.cmake)
   set_tests_properties(Problems.DarkMatterRestart PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  if(ASTROTIGER_HAVE_2LPT)
+    add_test(NAME Problems.DarkMatter2Lpt COMMAND ${CMAKE_COMMAND}
+      -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_lpt.cmake)
+    set_tests_properties(Problems.DarkMatter2Lpt PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+    problem_test(DarkMatter2LptBadCount --run.problem=dark_matter --run.mode=2lpt --initial.particleCount=65)
+    problem_test(DarkMatter2LptBadMass --run.problem=dark_matter --run.mode=2lpt --initial.totalMass=1)
+    set_tests_properties(Problems.DarkMatter2LptBadCount Problems.DarkMatter2LptBadMass PROPERTIES WILL_FAIL TRUE)
+  endif()
   problem_test(DarkMatterGas --run.problem=jeans_stable --amr.levels=1 --amr.layout=octree
     --amr.threshold=5e-7 --grid.cellsPerAxis=8 --gravity.darkMatter=true --initial.particleCount=37
     --initial.totalMass=0.03 --run.finalTime=0.0001)
@@ -997,6 +1020,15 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.HeatingAlias PROPERTIES PASS_REGULAR_EXPRESSION "problem=ensman_heating_m1")
   problem_test(InvalidCampaign --run.problem=subcritical_shock_m2 --grid.order=2)
   set_tests_properties(Problems.InvalidCampaign PROPERTIES WILL_FAIL TRUE)
+  # Keep both test executables in the directory that enables CUDA so CMake
+  # propagates the device runtime through the static MCFLD library.
+  add_executable(mcfld_tests tests/test_mcfld.cpp
+    tests/test_mcfld_mesh.cpp
+    tests/test_mcfld_amr.cpp
+    tests/test_mcfld_regrid.cpp)
+  target_link_libraries(mcfld_tests PRIVATE mcfld GTest::gtest_main)
+  gtest_discover_tests(mcfld_tests)
+
   problem_test(Mcfld --run.problem=mcfld --grid.cellsPerAxis=4 --run.finalTime=0.04)
   set_tests_properties(Problems.Mcfld PROPERTIES PASS_REGULAR_EXPRESSION
     "mcfld mode=interface .*diffusion_cells=32 .*packets=[1-9]")
@@ -1004,6 +1036,16 @@ if(BUILD_TESTING)
     --grid.cellsPerAxis=4 --run.finalTime=0.01 --mcfld.subcellInterface=true)
   problem_test(McfldSphere --run.problem=mcfld --run.mode=sphere --grid.cellsPerAxis=4
     --run.finalTime=0.005 --mcfld.seed=37 --mcfld.diffusionThreshold=4)
+  problem_test(McfldAmr --run.problem=mcfld --amr.levels=2 --amr.regridInterval=1
+    --grid.cellsPerAxis=4 --run.finalTime=0.06 --mcfld.packetsPerCell=2)
+  set_tests_properties(Problems.McfldAmr PROPERTIES PASS_REGULAR_EXPRESSION "level=2 ")
+  problem_test(McfldAmrHydro --run.problem=mcfld --run.mode=sod --amr.layout=octree
+    --amr.levels=1 --grid.cellsPerAxis=4 --run.finalTime=0.04)
+  problem_test(McfldSubcycle --run.problem=mcfld --amr.levels=1 --amr.subcycle=true)
+  problem_test(McfldExcessCells --run.problem=mcfld --amr.levels=1 --mcfld.maxCells=32)
+  problem_test(McfldCutAmr --run.problem=mcfld --amr.levels=1 --mcfld.subcellInterface=true)
+  set_tests_properties(Problems.McfldSubcycle Problems.McfldExcessCells Problems.McfldCutAmr
+    PROPERTIES WILL_FAIL TRUE)
   problem_test(McfldInvalidThreshold --run.problem=mcfld --mcfld.diffusionThreshold=2)
   problem_test(McfldInvalidRsla --run.problem=mcfld --radiation.clightRsla=2)
   problem_test(McfldWrongProblem --run.problem=sod --mcfld.seed=1)
@@ -1324,6 +1366,15 @@ if(BUILD_TESTING)
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
   gtest_discover_tests(boltzmann_tests)
 
+  if(ASTROTIGER_HAVE_2LPT)
+    add_executable(lpt_tests tests/test_lpt.cpp)
+    target_include_directories(lpt_tests PRIVATE src/lpt)
+    target_link_libraries(lpt_tests PRIVATE lpt GTest::gtest_main)
+    target_compile_options(lpt_tests PRIVATE ${CXX_FLAGS} -fno-fast-math
+      $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+    gtest_discover_tests(lpt_tests)
+  endif()
+
   add_executable(dark_matter_tests tests/test_dark_matter.cpp)
   target_link_libraries(dark_matter_tests PRIVATE dark_matter HDF5::HDF5 GTest::gtest_main)
   target_compile_options(dark_matter_tests PRIVATE
@@ -1512,4 +1563,8 @@ endforeach()
 option(ASTROTIGER_CUDA "Build optional CUDA solver kernels" OFF)
 if(ASTROTIGER_CUDA)
   include(src/cuda.cmake)
+  include(src/mcfld/cuda.cmake)
+elseif(BUILD_TESTING)
+  problem_test(McfldCudaUnavailable --run.problem=mcfld --mcfld.cuda=true)
+  set_tests_properties(Problems.McfldCudaUnavailable PROPERTIES WILL_FAIL TRUE)
 endif()

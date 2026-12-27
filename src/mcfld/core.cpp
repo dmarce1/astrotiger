@@ -1,6 +1,7 @@
 #include <limits>
 #include <numbers>
 #include <stdexcept>
+#include <utility>
 
 #include "mcfld/core.hpp"
 
@@ -72,6 +73,22 @@ bool usesMaterialOpacity(Config const& config) {
 
 void validateConfig(Config const& c) {
     validateMaterialOpacity(c.materialOpacity);
+    if (c.amrLevels < 0 || c.amrLevels > 6 ||
+        (c.amrLevels &&
+            (c.nx != c.ny || c.nx != c.nz || c.nx > 128 ||
+                size_t(c.nx) * c.ny * c.nz > c.maxCells || c.maxCells > 10000000 ||
+                !(c.amrThreshold > 0 && std::isfinite(c.amrThreshold))))) {
+        throw std::invalid_argument("MCFLD AMR needs cubic roots, 1-6 levels, a positive threshold "
+                                    "and room for all roots in mcfld.maxCells (<= 10000000)");
+    }
+    if (c.subcellInterface && (c.amrLevels || c.cuda)) {
+        throw std::invalid_argument("MCFLD cut-cell reconstruction requires uniform CPU transport");
+    }
+#ifndef ASTROTIGER_MCFLD_CUDA
+    if (c.cuda) {
+        throw std::invalid_argument("MCFLD CUDA requires a build with ASTROTIGER_CUDA=ON");
+    }
+#endif
     auto positive = [](auto x) { return isfinite(x) && x > decltype(x){}; };
     if (c.nx < 1 || c.ny < 1 || c.nz < 1 || c.nx > 1024 || c.ny > 1024 || c.nz > 1024 ||
         static_cast<uint64_t>(c.nx) * c.ny * c.nz > 10000000) {
@@ -115,10 +132,12 @@ void validateConfig(Config const& c) {
     }
 }
 
-Grid::Grid(Config const& c)
+Grid::Grid(Config const& c, std::shared_ptr<LeafMesh const> topology)
   : nx(c.nx)
   , ny(c.ny)
-  , nz(c.nz) {
+  , nz(c.nz)
+  , mesh(std::move(topology))
+  , boundary(c.boundary) {
     validateConfig(c);
     if (c.problem == "sphere") {
         lower = {-0.5 * c.length, -0.5 * c.length, -0.5 * c.length};
@@ -135,7 +154,14 @@ Grid::Grid(Config const& c)
         throw std::invalid_argument(
             "cell volume must be finite and positive; change the domain length");
     }
-    size_t const count = static_cast<size_t>(nx) * ny * nz;
+    if (c.amrLevels && !mesh) {
+        mesh = LeafMesh::build(nx, boundary == Boundary::periodic, uniformlyRooted(nx), c.maxCells);
+    }
+    if (mesh && (!c.amrLevels || mesh->leaves.size() > c.maxCells ||
+        !mesh->compatible(nx, boundary == Boundary::periodic, c.amrLevels))) {
+        throw std::invalid_argument("Incompatible MCFLD mesh");
+    }
+    size_t const count = mesh ? mesh->leaves.size() : static_cast<size_t>(nx) * ny * nz;
     gas.resize(count);
     radiation.resize(count);
     if (c.subcellInterface) {
@@ -150,21 +176,47 @@ Grid::Grid(Config const& c)
 }
 
 size_t Grid::index(int i, int j, int k) const {
+    if (mesh)
+        return mesh->locate({i, j, k}, 0);
     return (static_cast<size_t>(k) * ny + j) * nx + i;
 }
 
 std::array<int, 3> Grid::coordinates(size_t cell) const {
+    if (mesh)
+        return mesh->leaves[cell].index;
     return {static_cast<int>(cell % nx), static_cast<int>((cell / nx) % ny),
         static_cast<int>(cell / (static_cast<size_t>(nx) * ny))};
 }
 
 Position Grid::center(size_t cell) const {
     auto const ijk = coordinates(cell);
-    return {lower[0] + (ijk[0] + 0.5) * h[0], lower[1] + (ijk[1] + 0.5) * h[1],
-        lower[2] + (ijk[2] + 0.5) * h[2]};
+    auto const width = spacing(cell);
+    return {lower[0] + (ijk[0] + 0.5) * width[0], lower[1] + (ijk[1] + 0.5) * width[1],
+        lower[2] + (ijk[2] + 0.5) * width[2]};
+}
+
+bool Grid::wraps(size_t cell, int axis, int side) const {
+    if (boundary != Boundary::periodic)
+        return false;
+    int const index = coordinates(cell)[axis];
+    int const n = (axis == 0 ? nx : axis == 1 ? ny : nz) << level(cell);
+    return side < 0 ? index == 0 : index == n - 1;
+}
+
+int Grid::across(size_t cell, int axis, int side, Position const& point) const {
+    if (!mesh)
+        return neighbor(cell, axis, side, boundary);
+    auto const next = adjacent(cell, axis, side);
+    if (next.size() == 1)
+        return next.front();
+    auto const middle = center(cell);
+    int const a = (axis + 1) % 3, b = (axis + 2) % 3;
+    return next[int(point[a] >= middle[a]) + 2 * int(point[b] >= middle[b])];
 }
 
 int Grid::neighbor(size_t cell, int axis, int side, Boundary boundary) const {
+    if (mesh)
+        throw std::logic_error("Use adjacent or across for MCFLD octree faces");
     std::array<int, 3> const dimensions{nx, ny, nz};
     std::array<size_t, 3> const strides{1, static_cast<size_t>(nx), static_cast<size_t>(nx) * ny};
     int const coordinate = axis == 0 ? static_cast<int>(cell % nx) :
@@ -181,7 +233,7 @@ int Grid::neighbor(size_t cell, int axis, int side, Boundary boundary) const {
 }
 
 void initializeProblem(Grid& grid, Config const& c) {
-    {
+    for (int pass = 0;; ++pass) {
         for (size_t cell = 0; cell < grid.size(); ++cell) {
             auto const position = grid.center(cell);
             double const x = (position[0] - grid.lower[0]) / c.length;
@@ -239,6 +291,12 @@ void initializeProblem(Grid& grid, Config const& c) {
             grid.kappaAbsorption[cell] = absorption;
             grid.kappaScattering[cell] = scattering;
         }
+        if (pass >= c.amrLevels)
+            break;
+        auto next = adaptMesh(grid, c, true);
+        if (next == grid.mesh)
+            break;
+        grid = Grid(c, std::move(next));
     }
     updateMaterialOpacity(grid, c);
 }
@@ -247,7 +305,7 @@ Energy totalEnergy(Grid const& grid) {
     Energy sum{};
     for (size_t cell = 0; cell < grid.size(); ++cell) {
         EnergyDensity const energy = radiationEnergyAverage(grid, cell);
-        sum += (grid.gas[cell].energy + energy) * grid.volume;
+        sum += (grid.gas[cell].energy + energy) * grid.cellVolume(cell);
     }
     return sum;
 }

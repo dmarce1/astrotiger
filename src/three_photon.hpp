@@ -55,7 +55,17 @@ struct AxisRule {
         double parallel, transverse, weight;
     };
     std::array<Polar, 10> polar;
-    std::array<double, 12> cosine;
+    struct Azimuth {
+        double cosine, sine;
+    };
+    inline static auto const azimuths = [] {
+        std::array<Azimuth, 12> result{};
+        for (int i = 0; i < static_cast<int>(result.size()); ++i) {
+            double const cp = std::cos(std::numbers::pi * (i + .5) / result.size());
+            result[i] = {cp, std::sqrt(1 - cp * cp)};
+        }
+        return result;
+    }();
     double minimum;
 
     explicit AxisRule(double s) {
@@ -66,20 +76,58 @@ struct AxisRule {
         kn::integrate<10>(0, 1, [&](double u, double w) {
             double const t = std::tanh(u * rapidity);
             polar[i++] = {t, std::sqrt(std::max(0., (beta - t) * (beta + t))),
-                w * (beta > 0 ? rapidity / beta : 1.) / cosine.size()};
+                w * (beta > 0 ? rapidity / beta : 1.) / azimuths.size()};
         });
-        for (int j = 0; j < static_cast<int>(cosine.size()); ++j) {
-            cosine[j] = std::cos(std::numbers::pi * (j + .5) / cosine.size());
-        }
+    }
+
+    static double area(std::array<double, 3> const& x) {
+        return 2 * std::sqrt((1 - x[0]) * (1 - x[1]) * (1 - x[2]));
     }
 
     double average(double s, std::array<double, 3> const& x) const {
+        return integrate(s, x, [](int, double) {
+            return [](Polar const&, Azimuth const&, double) {};
+        });
+    }
+
+    // Stream the full COM single-charge marginal, in units of c. The
+    // first photon defines +x, the second lies at y>=0, and the normal
+    // is +z. For a collinear triple the transverse axes are arbitrary.
+    // Opposite velocities are an event pair. Weights sum to average().
+    double directions(double s, std::array<double, 3> const& x, auto const& add) const {
+        if (s == 1) {
+            double const total = average(s, x);
+            add(std::array{0., 0., 0.}, total);
+            return total;
+        }
+        return integrate(s, x, [&](int i, double area2) {
+            double const c = i == 0 ? 1. :
+                std::clamp(1 - 2 * (1 - x[3 - i]) / (x[0] * x[i]), -1., 1.);
+            double const sn = i == 0 ? 0. :
+                (i == 2 ? -area2 : area2) / (x[0] * x[i]);
+            return [&, c, sn](Polar const& p, Azimuth const& phi, double weight) {
+                double const t = p.transverse * phi.cosine;
+                double const a = c * p.parallel - sn * t;
+                double const b = sn * p.parallel + c * t;
+                double const z = p.transverse * phi.sine;
+                double const w = .25 * weight;
+                add(std::array{a, b, z}, w);
+                add(std::array{-a, -b, -z}, w);
+                add(std::array{a, b, -z}, w);
+                add(std::array{-a, -b, z}, w);
+            };
+        });
+    }
+
+    // A differential observable sets up its basis once per axis and
+    // receives the matrix-weighted probability at every folded direction.
+    double integrate(double s, std::array<double, 3> const& x, auto const& axis) const {
         // At threshold the Ore-Powell expression is independent of angle.
         if (s == 1) {
             return 16 * (sqr(x[0] * (1 - x[0])) + sqr(x[1] * (1 - x[1])) +
                 sqr(x[2] * (1 - x[2]))) / sqr(x[0] * x[1] * x[2]);
         }
-        double const area2 = 2 * std::sqrt((1 - x[0]) * (1 - x[1]) * (1 - x[2]));
+        double const area2 = area(x);
         double result = 0;
         for (int i = 0; i < 3; ++i) {
             int const j = (i + 1) % 3, k = (i + 2) % 3;
@@ -87,13 +135,16 @@ struct AxisRule {
             double const cik = 1 - 2 * (1 - x[j]) / (x[i] * x[k]);
             double const sij = area2 / (x[i] * x[j]), sik = area2 / (x[i] * x[k]);
             std::array const energy{s * x[i], s * x[j], s * x[k]};
+            auto const observe = axis(i, area2);
             for (auto const& p : polar) {
                 double sum = 0;
-                for (double cp : cosine) {
-                    double const v = p.transverse * cp;
+                for (auto const& phi : azimuths) {
+                    double const v = p.transverse * phi.cosine;
                     std::array const t{p.parallel, p.parallel * cij + v * sij,
                         p.parallel * cik - v * sik};
-                    sum += weightedMatrix(s, energy, t, minimum);
+                    double const value = weightedMatrix(s, energy, t, minimum);
+                    observe(p, phi, p.weight * value);
+                    sum += value;
                 }
                 result += p.weight * sum;
             }

@@ -348,8 +348,9 @@ void run(Options const& options) {
         name == "current_sheet_3d" || name == "orszag_tang_3d";
     bool const patchMHD = isMHD(name) && !mhdTube && !fvMHD && name != "alfven_wave" && name != "orszag_tang";
     bool const coupled = name == "radiation_hydro_3d";
-    bool const adaptive = coupled || patchMHD || volume || options.amr.levels > 0 ||
-        options.amr.layout == "octree";
+    // MCFLD has its own cell-centered octree and composite diffusion solve.
+    bool const adaptive = name != "mcfld" && (coupled || patchMHD || volume ||
+        options.amr.levels > 0 || options.amr.layout == "octree");
     bool const relativisticGas = name.starts_with("grhd_") || name.starts_with("grmhd_");
     bool const blackHole = name == "schwarzschild" || name == "kerr";
     bool const linearGr = name == "linear_gr_wave" || name == "linear_gr_source";
