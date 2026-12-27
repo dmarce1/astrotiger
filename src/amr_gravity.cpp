@@ -52,36 +52,6 @@ namespace {
                 }
             }
         }
-
-        // Integrate each Fourier component on the actual leaf volume.
-        double densityError(auto const &mesh, double time) const {
-            double sum = 0;
-            for (size_t p = 0; p < mesh.size(); ++p) {
-                auto const &[level, box] = mesh.region(p);
-                int const n = mesh.baseWidth() * amr::refinementPower(level);
-                auto const &rho = mesh.state(p).getDensity()[0];
-                auto const average = [n](int harmonic) {
-                    double const u = pi * harmonic / n;
-                    double const b = std::sin(2 * u) / (2 * u);
-                    return std::sin(u) / u * b * b;
-                };
-                double const a = average(1), b = average(2);
-                double const amplitude = unstable ? 1.e-6 * std::exp(2 * pi * std::sqrt(1.25) * time) :
-                                                    1.e-6;
-                double error = 0;
-                forEach(box, [&](auto x) {
-                    double const phase = 2 * pi * ((x[0] + 2 * x[1] + 2 * x[2] + 2.5) / n - 2.5);
-                    double const exact = slab ?
-                        1 + 0.3 * a * std::cos(phase - 2 * time / 3) +
-                            0.03 * b * std::cos(2 * phase - 4 * time / 3) :
-                        1 + amplitude * a *
-                            std::sin(phase + (unstable ? 0 : 2 * pi * std::sqrt(0.75) * time));
-                    error += std::abs(rho[box.flatten(x)] - exact);
-                });
-                sum += error / (double(n) * n * n);
-            }
-            return sum;
-        }
     };
 
     template <typename Mesh>
@@ -89,7 +59,7 @@ namespace {
         auto const &options = getOptions().amr;
         auto const mode = options.layout == "octree" ? amr::LayoutMode::octree :
                                                       amr::LayoutMode::patch;
-        constexpr bool owned = std::is_same_v<Mesh, ResidentMesh>;
+        constexpr bool owned = requires { typename Mesh::Owner; };
         Mesh mesh(run.width, options.levels, mode, options.blockSize, getOptions().grid.omega);
         auto const stepping = options.subcycle ? amr::TimeStepping::subcycle :
                                                  amr::TimeStepping::synchronized;
@@ -98,7 +68,9 @@ namespace {
         std::vector<dark_matter::Particle> particles;
         auto const method = getOptions().gravity.solver;
         std::optional<ResidentSession> session;
-        if constexpr (owned) session.emplace();
+        if constexpr (owned) {
+            if (mixed) session.emplace();
+        }
         amr::GravityCheckpoint const metadata{problem.length, problem.constant,
             mixed && !session ? &particles : nullptr, method, session ? &*session : nullptr};
         int step = 0, changes = 0, regridOffset = 0;
@@ -120,7 +92,7 @@ namespace {
                     auto const projection = gasProjection(mesh.baseWidth(), problem.length);
                     session->initialize(mesh.baseWidth(), problem.length, problem.constant,
                         projection.internal);
-                } else {
+                } else if (mixed) {
                     session->beginRead(particles.size());
                     session->load(0, particles);
                     std::vector<dark_matter::Particle>().swap(particles);
@@ -149,12 +121,9 @@ namespace {
         if constexpr (owned) {
             if (time >= run.finalTime)
                 report = mesh.advance(time, time, 0, problem.length, problem.constant, false);
-        } else if (!options.distributed) {
+        } else {
             gravity.emplace(mesh, problem.length, problem.constant, particles, method);
             report.initialPotential = gravity->potentialEnergy();
-        } else if (time >= run.finalTime) {
-            report = amr::distributed::refreshGravity(mesh, time, stepping,
-                problem.length, problem.constant, particles);
         }
         auto const initial = mesh.totals();
         // Reuse the exact ordered totals when CSV output already visits
@@ -198,7 +167,6 @@ namespace {
             report.poissonPackets += result.poissonPackets;
             report.gpuPoissonCells += result.gpuPoissonCells;
         };
-        amr::distributed::Endpoint endpoint;
         auto const advance = [&] {
             recorded.reset();
             int const count = amr::distributed::batchLimit(step, options, run, regrid);
@@ -207,11 +175,7 @@ namespace {
                 result = mesh.advance(time, run.finalTime, count, problem.length, problem.constant,
                     regrid.due(step + count));
             } else {
-                result = options.distributed ?
-                    amr::distributed::advance(mesh, time, run.finalTime, count, stepping,
-                        problem.length, problem.constant, particles,
-                        regrid.due(step + count) ? &endpoint : nullptr) :
-                    gravity->advanceBatch(time, run.finalTime, count, stepping, false);
+                result = gravity->advanceBatch(time, run.finalTime, count, stepping, false);
             }
             time = result.time;
             step += result.cycles;
@@ -229,15 +193,8 @@ namespace {
                         ++changes;
                         accumulate(refreshed);
                     }
-                } else if (!options.distributed) {
-                    changes += gravity->adapt(options.threshold, false);
                 } else {
-                    auto const refresh = [&](auto &candidate, auto &next) {
-                        accumulate(amr::distributed::refreshGravity(candidate, time, stepping,
-                            problem.length, problem.constant, particles, &next));
-                    };
-                    changes += amr::distributed::adaptGravity(mesh, options.threshold,
-                        problem.length, particles, endpoint, refresh);
+                    changes += gravity->adapt(options.threshold, false);
                 }
                 if (changes != before) regrid = {options, mesh, std::size_t(step)};
             }
@@ -321,8 +278,15 @@ namespace {
                         "particle_px=%.15g particle_py=%.15g particle_pz=%.15g\n",
                 session ? session->count() : particles.size(), finalDM.mass, finalDM.kinetic, finalDM.momentum[0],
                 finalDM.momentum[1], finalDM.momentum[2]);
-        } else if constexpr (!owned) {
-            if (problem.wave) std::printf("density_l1=%.9g\n", problem.densityError(mesh, time));
+        } else if (problem.wave) {
+            double error = 0;
+            if constexpr (owned) {
+                error = mesh.densityError(time);
+            } else {
+                for (std::size_t p = 0; p < mesh.size(); ++p)
+                    error += waveError(mesh, p, time, problem.slab, problem.unstable);
+            }
+            std::printf("density_l1=%.9g\n", error);
         }
     }
 
@@ -340,8 +304,9 @@ void runAmrGravity(Run const &run) {
         throw std::invalid_argument("AMR self-gravity requires stationary order-3 ideal gas hydro "
                                     "with the problem's original domain");
     }
-    if (getOptions().amr.distributed && getOptions().gravity.darkMatter) {
-        evolve<ResidentMesh>(run, problem);
+    if (getOptions().amr.distributed) {
+        if (run.integrator == "ader") evolve<ResidentMesh<amr::AderHydro3D>>(run, problem);
+        else evolve<ResidentMesh<amr::Hydro3D>>(run, problem);
     } else if (run.integrator == "ader") {
         evolve<amr::AderHydro3D>(run, problem);
     } else {

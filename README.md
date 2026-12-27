@@ -2507,6 +2507,12 @@ Set `--amr.parallel=false` for serial patch loops or use
 and [distributed AMR guide](benchmark/amr_distributed.md) for launch
 commands, work distribution and traffic counters.
 
+Distributed gas-only runs keep the mesh on the patch owners from
+initialization through regridding and restart, with or without self-gravity.
+Locality zero tracks the layout and combines diagnostics in patch order.
+Checkpoint and snapshot I/O stage one patch at a time. The
+`console_gas_io_peak` counter reports the largest patch staged in cells.
+
 | Physics | Patch support | Time integration |
 | --- | --- | --- |
 | Newtonian ideal gas | Periodic 2D and 3D, including rotating and expanding 3D meshes | RK or ADER |

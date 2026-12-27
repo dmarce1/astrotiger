@@ -1,8 +1,9 @@
-// Owner-resident mixed AMR. Only geometry, diagnostics and refinement
+// Owner-resident AMR. Only geometry, diagnostics and refinement
 // marks return to the driver. I/O pulls or pushes a single patch at a time.
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -23,10 +24,11 @@
 
 #include "amr_gas.hpp"
 #include "amr_gravity.hpp"
+#include "amr_interval.hpp"
 #include "amr_lpt.hpp"
 #include "amr_wave.hpp"
 #include "amr_workers.hpp"
-#include "hydro_problems.hpp"
+#include "hydro_initial.hpp"
 #include "options.hpp"
 
 namespace problems::gas {
@@ -34,7 +36,6 @@ namespace problems::gas {
 namespace d = amr::distributed;
 using Packet = std::vector<double>;
 using Buffers = d::GravityBuffers;
-using Layout = ResidentMesh::Layout;
 
 void checked(auto const &work) {
     std::exception_ptr error;
@@ -61,12 +62,37 @@ template <class Mesh>
 std::unique_ptr<Mesh> grid;
 d::Endpoint endpoint;
 
+d::Model activeModel;
+bool volume;
+
+template <int D>
+decltype(auto) visit(auto const &f) {
+    using RK = amr::Hydro::RK;
+    switch (activeModel) {
+    case d::Model::euler: return f(grid<amr::HydroImpl<RK, D>>);
+    case d::Model::ader: return f(grid<amr::HydroImpl<Ader, D>>);
+    case d::Model::srhdHll: return f(grid<amr::HydroImpl<RK, D, SRHDStateHLL>>);
+    case d::Model::srhdHllc: return f(grid<amr::HydroImpl<RK, D, SRHDStateHLLC>>);
+    case d::Model::helmholtz:
+#ifdef OCTOII_HELMHOLTZ
+        return f(grid<amr::HydroImpl<RK, D, HelmholtzState>>);
+#else
+        break;
+#endif
+    }
+    throw std::invalid_argument("Unknown resident gas model");
+}
+
 decltype(auto) local(auto const &f) {
-    if (getOptions().hydro.integrator == "ader") return f(grid<amr::AderHydro3D>);
+    return volume ? visit<3>(f) : visit<2>(f);
+}
+
+decltype(auto) cosmologyGrid(auto const &f) {
+    if (activeModel == d::Model::ader) return f(grid<amr::AderHydro3D>);
     return f(grid<amr::Hydro3D>);
 }
 
-enum class Phase : std::uint8_t { create, initialize, check, totals, tag, change, step, close };
+enum class Phase : std::uint8_t { create, initialize, check, totals, error, tag, change, step, close };
 
 struct Command {
     Phase phase;
@@ -75,15 +101,20 @@ struct Command {
     bool binding = false;
     std::vector<std::uint16_t> topology{};
 
+    d::Model model = d::Model::euler;
+    bool volume = false;
+
     void serialize(auto &ar, unsigned) {
         ar & phase & width & count & time & end & length & constant & binding & topology;
+        if (phase == Phase::create) ar & model & volume;
     }
 
-    void pack(Layout const &layout) {
-        topology.reserve(7 * layout.size());
+    template <int D>
+    void pack(std::vector<amr::PatchBox<D>> const &layout) {
+        topology.reserve((1 + 2 * D) * layout.size());
         for (auto const &[level, box] : layout) {
             topology.push_back(level);
-            for (int d = 0; d < 3; ++d) {
+            for (int d = 0; d < D; ++d) {
                 topology.push_back(box.lowerBound(d));
                 topology.push_back(box.upperBound(d));
             }
@@ -95,44 +126,59 @@ template <class Mesh>
 auto makeGrid(Command &job) {
     auto const &o = getOptions();
     auto const &a = o.amr;
-    auto layout = d::unpackLayout<3>(std::move(job.topology), a.levels);
-    auto owners = d::partition<3>(layout, a.levels, d::sites(), a.subcycle);
+    auto layout = d::unpackLayout<Mesh::dimensions>(std::move(job.topology), a.levels);
+    auto owners = d::partition<Mesh::dimensions>(layout, a.levels, d::sites(), a.subcycle);
     auto result = std::make_unique<Mesh>(job.width, a.levels, layout,
         std::move(owners), o.grid.omega, o.grid.scale, true);
     if (job.count) result->allocateSpecies(job.count);
     return result;
 }
 
-auto totals(auto const &mesh) {
-    return d::sumPatches<double, 5>(mesh, d::sites(), [&](std::size_t p) {
+// Return patch totals in layout order. The console folds the same terms
+// as the serial hierarchy, without a second reduction or remote gas modes.
+template <class Mesh>
+Packet diagnostics(Mesh const &mesh, Command const &job) {
+    constexpr int D = Mesh::dimensions;
+    Packet result;
+    for (std::size_t p = 0; p < mesh.size(); ++p) {
+        if (!mesh.owns(p)) continue;
+        if constexpr (D == 3 && Mesh::hasTracer) {
+            if (job.phase == Phase::error) {
+                auto const &name = getOptions().run.problem;
+                result.push_back(waveError(mesh, p, job.time,
+                    name == "gravitating_slab", name == "jeans_unstable"));
+                continue;
+            }
+        }
         double const h = 1. / (mesh.baseWidth() * amr::refinementPower(mesh.region(p).level));
-        double const volume = h * h * h;
-        std::array<double, 5> row;
-        for (int f = 0; f < 5; ++f) row[f] = volume * mesh.state(p)[f][0].sum();
-        return row;
-    }, [](std::size_t) {});
+        double const cellVolume = D == 2 ? h * h : h * h * h;
+        for (int f = 0; f < D + 2; ++f)
+            result.push_back(cellVolume * mesh.state(p)[f][0].sum());
+    }
+    return result;
 }
 
-Packet initialize(auto &mesh, double length) {
+template <class Mesh>
+Packet initialize(Mesh &mesh, double length) {
     auto const &options = getOptions();
     auto const &name = options.run.problem;
-    Packet bounds;
-    if (name == "cosmology_3d") {
-        checked([&] {
+    if constexpr (Mesh::dimensions == 3 && Mesh::hasTracer) {
+        if (name == "cosmology_3d") {
             auto const [lo, hi] = initialEntropy(mesh);
-            bounds = {lo, hi};
-        });
-    } else if (name == "sedov_3d") {
-        mesh.initialize([&](auto const &x) { return sedov3D(x, mesh.baseWidth()); });
-    } else if (name == "sod_3d") {
-        mesh.initialize(initSodShockTube<double, 3>);
-    } else {
-        mesh.initialize([&](auto x) {
-            return waveGas(x, length, name == "gravitating_slab", name == "jeans_unstable");
-        });
+            initializeSpecies(mesh);
+            return {lo, hi};
+        }
+        if (length > 0 && (name == "gravitating_slab" || name == "jeans_unstable" ||
+                name == "jeans_stable")) {
+            mesh.initialize([&](auto x) {
+                return waveGas(x, length, name == "gravitating_slab", name == "jeans_unstable");
+            });
+            initializeSpecies(mesh);
+            return {};
+        }
     }
-    if (options.hydro.species) mesh.initializeSpecies(options.hydro.species);
-    return bounds;
+    initializePatchGas(mesh, name);
+    return {};
 }
 
 // On initial dispatch or a changed hierarchy, send only particles whose
@@ -166,7 +212,6 @@ void distributeBodies(auto const &mesh, double length, bool refresh, d::Result &
     });
 }
 
-
 template <class Mesh>
 d::WorkerReply run(std::unique_ptr<Mesh> &current, Command job) {
     if (job.phase == Phase::close) {
@@ -181,15 +226,13 @@ d::WorkerReply run(std::unique_ptr<Mesh> &current, Command job) {
     }
     if (!current) throw std::logic_error("Missing AMR gas owner");
     if (job.phase == Phase::check) {
-        current->checkOwnedRestart();
+        current->checkOwnedRestart(job.count != 0);
         return {};
     }
     if (job.phase == Phase::initialize) return {{}, initialize(*current, job.length)};
-    if (job.phase == Phase::totals) {
-        auto const row = totals(*current);
-        return {{}, d::rank() ? Packet{} : Packet(row.begin(), row.end())};
-    }
-    if (job.phase == Phase::tag) return {{}, tags(*current, job.end)};
+    if (job.phase == Phase::totals || job.phase == Phase::error)
+        return {{}, diagnostics(*current, job)};
+    if (job.phase == Phase::tag) return {{}, tags(*current, job.end, job.count)};
 
     d::Result routing;
     Field work;
@@ -198,7 +241,8 @@ d::WorkerReply run(std::unique_ptr<Mesh> &current, Command job) {
     if (change) {
         std::unique_ptr<Mesh> next;
         checked([&] { next = makeGrid<Mesh>(job); });
-        if (job.binding) mean = background(*current);
+        if constexpr (Mesh::dimensions == 3 && Mesh::hasTracer)
+            if (job.binding) mean = background(*current);
         auto phi = std::exchange(endpoint.phi, {});
         if (!project(*current, *next, phi, mean, work, routing))
             return {{}, {0.}};
@@ -207,29 +251,49 @@ d::WorkerReply run(std::unique_ptr<Mesh> &current, Command job) {
     }
 
     auto &mesh = *current;
-    d::resident->comparing = change;
-    distributeBodies(mesh, job.length, change, routing);
     auto const bytes = mesh.payloadBytes(), packets = mesh.packets();
     auto const stepping = getOptions().amr.subcycle ? amr::TimeStepping::subcycle :
                                                       amr::TimeStepping::synchronized;
-    auto result = d::evolveGravity(mesh, job.time, change ? job.time : job.end,
-        change ? 0 : job.count, stepping, job.length, job.constant, true, {},
-        &d::resident->bodies, job.binding ? &endpoint : nullptr, getOptions().gravity.solver);
-    if (change) {
-        settle(mesh, job.length, mean, work, endpoint.phi, routing);
-        endpoint = {};
-        d::resident->comparing = false;
-    }
+    d::profile::Worker timing{d::rank()};
+    timing.initialized = d::profile::now();
+    auto const evolve = [&] {
+        if constexpr (Mesh::dimensions == 3 && Mesh::hasTracer) {
+            if (job.length > 0) {
+                if (d::resident) {
+                    d::resident->comparing = change;
+                    distributeBodies(mesh, job.length, change, routing);
+                }
+                auto result = d::evolveGravity(mesh, job.time, change ? job.time : job.end,
+                    change ? 0 : job.count, stepping, job.length, job.constant,
+                    bool(d::resident), {}, d::resident ? &d::resident->bodies : nullptr,
+                    job.binding ? &endpoint : nullptr, getOptions().gravity.solver, true);
+                if (change) {
+                    settle(mesh, job.length, mean, work, endpoint.phi, routing);
+                    endpoint = {};
+                    if (d::resident) d::resident->comparing = false;
+                }
+                return result;
+            }
+        }
+        return d::advanceHydro(mesh, job.time, job.end, job.count, stepping);
+    };
+    auto result = evolve();
+    timing.finished = d::profile::now();
     result.bytes = mesh.payloadBytes() - bytes;
     result.packets = mesh.packets() - packets;
     result.gravityBytes += routing.gravityBytes;
     result.gravityPackets += routing.gravityPackets;
+    if (!d::resident) return {result, {}};
     return {result, {double(d::resident->bodies.size()),
         std::bit_cast<double>(std::uint64_t(result.particleMigrations)),
         std::bit_cast<double>(std::uint64_t(result.remoteParticleSteps))}};
 }
 
 d::WorkerReply worker(Command job) {
+    if (job.phase == Phase::create) {
+        activeModel = job.model;
+        volume = job.volume;
+    }
     return local([&](auto &ptr) { return run(ptr, std::move(job)); });
 }
 
@@ -242,7 +306,7 @@ void transfer(auto &fields, auto &parts, auto const &visit) {
 
 Packet pack(auto const &fields, species::Field const &parts) {
     Packet out;
-    out.reserve(fields[0][0].size() * fields[0].size() * ResidentMesh::State::fieldCount() +
+    out.reserve(fields[0][0].size() * fields[0].size() * std::size(fields) +
         parts.density.size() + parts.higher.size());
     transfer(fields, parts, [&](auto const &v) {
         out.insert(out.end(), std::begin(v), std::end(v));
@@ -292,9 +356,10 @@ auto combine(Command job, std::vector<d::WorkerReply> const &replies) {
     for (std::size_t i = 0; i < replies.size(); ++i) {
         auto const &[r, counters] = replies[i];
         if (r.time != result.time || r.cycles != result.cycles ||
-            r.fineSteps != result.fineSteps || r.updates != result.updates || counters.size() != 3)
+            r.fineSteps != result.fineSteps || r.updates != result.updates ||
+            counters.size() != (d::resident ? 3u : 0u))
             throw std::runtime_error("Inconsistent AMR gas owner result");
-        particles += d::particleId(counters[0]);
+        if (d::resident) particles += d::particleId(counters[0]);
         if (!i) continue;
         result.bytes += r.bytes;
         result.packets += r.packets;
@@ -305,20 +370,34 @@ auto combine(Command job, std::vector<d::WorkerReply> const &replies) {
         result.poissonBytes += r.poissonBytes;
         result.poissonPackets += r.poissonPackets;
         result.gpuPoissonCells += r.gpuPoissonCells;
-        result.particleMigrations += std::bit_cast<std::uint64_t>(counters[1]);
-        result.remoteParticleSteps += std::bit_cast<std::uint64_t>(counters[2]);
+        if (d::resident) {
+            result.particleMigrations += std::bit_cast<std::uint64_t>(counters[1]);
+            result.remoteParticleSteps += std::bit_cast<std::uint64_t>(counters[2]);
+        }
+        if (getOptions().reacting()) {
+            result.sourceHeat += r.sourceHeat;
+            result.transferBytes += sizeof(double);
+        }
         result.transferBytes += sizeof(Phase) + 2 * sizeof(int) + 4 * sizeof(double) +
             sizeof(bool) + sizeof(std::uint16_t) * job.topology.size() +
-            d::WorkerReply::headerBytes + 3 * sizeof(double) +
+            d::WorkerReply::headerBytes + counters.size() * sizeof(double) +
             (r.gravityPackets ? 4 * sizeof(std::size_t) : 0);
         result.transferPackets += 2;
     }
-    if (particles != d::resident->count) throw std::runtime_error("Lost AMR particles");
+    if (d::resident && particles != d::resident->count) throw std::runtime_error("Lost AMR particles");
     return result;
 }
 
-auto owner(std::size_t p) {
-    return local([&](auto &ptr) { return ptr->owner(p); });
+template <std::size_t N, class Mesh>
+auto reduce(Mesh const &mesh, Command job) {
+    auto const replies = dispatch(job);
+    std::vector<std::size_t> cursor(replies.size());
+    std::array<double, N> result{};
+    for (std::size_t p = 0; p < mesh.size(); ++p) {
+        auto const site = mesh.owner(p);
+        for (auto &sum : result) sum += replies[site].values.at(cursor[site]++);
+    }
+    return result;
 }
 
 }    // namespace gas
@@ -331,7 +410,7 @@ void mixed::installPlanes(int width, std::size_t first, std::size_t end, std::ve
     auto const begin = [&](std::size_t site) {
         return width / sites * site + std::min(width % sites, site);
     };
-    gas::local([&](auto &ptr) {
+    gas::cosmologyGrid([&](auto &ptr) {
         auto &mesh = *ptr;
         d::GravityBuffers out(sites);
         auto const visit = [&](std::size_t p, std::size_t lo, std::size_t hi, auto const &put) {
@@ -374,7 +453,8 @@ void mixed::installPlanes(int width, std::size_t first, std::size_t end, std::ve
     });
 }
 
-ResidentMesh::~ResidentMesh() {
+template <class Base>
+ResidentMesh<Base>::~ResidentMesh() {
     if (!open_) return;
     try {
         gas::dispatch({gas::Phase::close});
@@ -383,37 +463,44 @@ ResidentMesh::~ResidentMesh() {
     }
 }
 
-std::size_t ResidentMesh::size() const {
-    return open_ ? gas::local([](auto &ptr) { return ptr->size(); }) : 0;
+template <class Base>
+std::size_t ResidentMesh<Base>::size() const {
+    return open_ ? gas::grid<Base>->size() : 0;
 }
 
-std::size_t ResidentMesh::cells() const {
-    return gas::local([](auto &ptr) { return ptr->cells(); });
+template <class Base>
+std::size_t ResidentMesh<Base>::cells() const {
+    return gas::grid<Base>->cells();
 }
 
-amr::PatchBox<3> const &ResidentMesh::region(std::size_t p) const {
-    return gas::local([&](auto &ptr) -> auto const & { return ptr->region(p); });
+template <class Base>
+auto ResidentMesh<Base>::region(std::size_t p) const -> amr::PatchBox<dimensions> const & {
+    return gas::grid<Base>->region(p);
 }
 
-int ResidentMesh::speciesCount() const {
-    return open_ ? gas::local([](auto &ptr) { return ptr->speciesCount(); }) : 0;
+template <class Base>
+int ResidentMesh<Base>::speciesCount() const {
+    return open_ ? gas::grid<Base>->speciesCount() : 0;
 }
 
-void ResidentMesh::beginGasRead(Layout const &layout, int count) {
+template <class Base>
+void ResidentMesh<Base>::beginGasRead(Layout const &layout, int count) {
     gas::Command job{gas::Phase::create, width_, count};
+    job.model = amr::distributed::hydroModel<Base>();
+    job.volume = dimensions == 3;
     job.pack(layout);
     open_ = true;
     gas::dispatch(std::move(job));
 }
 
-void ResidentMesh::acceptGas(std::size_t p, Fields const &fields, species::Block const *parts) {
-    auto const peer = gas::owner(p);
+template <class Base>
+void ResidentMesh<Base>::acceptGas(std::size_t p, Fields const &fields, species::Block const *parts) {
+    auto const peer = gas::grid<Base>->owner(p);
     peak_ = std::max(peak_, std::size_t(region(p).box.volume()));
     if (!peer) {
-        gas::local([&](auto &ptr) {
-            ptr->state(p) = fields;
-            if (parts) ptr->speciesField(p) = *parts;
-        });
+        auto &grid = *gas::grid<Base>;
+        grid.state(p) = fields;
+        if (parts) grid.speciesField(p) = *parts;
         return;
     }
     species::Field empty;
@@ -421,15 +508,19 @@ void ResidentMesh::acceptGas(std::size_t p, Fields const &fields, species::Block
     hpx::async<loadGas_action>(amr::distributed::workerTargets()[peer], p, std::move(packet)).get();
 }
 
-void ResidentMesh::finishGasRead(bool advancing) {
-    if (advancing) gas::dispatch({gas::Phase::check});
+template <class Base>
+void ResidentMesh<Base>::finishGasRead(bool advancing) {
+    if (advancing || Base::isHelmholtz)
+        gas::dispatch({gas::Phase::check, 0, int(advancing)});
 }
 
-void ResidentMesh::create() {
-    beginGasRead(amr::makeLayout<3>(width_, {}, mode_, block_), 0);
+template <class Base>
+void ResidentMesh<Base>::create() {
+    beginGasRead(amr::makeLayout<dimensions>(width_, {}, mode_, block_), 0);
 }
 
-void ResidentMesh::initialize(double length) {
+template <class Base>
+void ResidentMesh<Base>::initialize(double length) {
     gas::Command job{gas::Phase::initialize};
     job.length = length;
     auto const replies = gas::dispatch(job);
@@ -439,45 +530,61 @@ void ResidentMesh::initialize(double length) {
         low = std::min(low, r.values.at(0));
         high = std::max(high, r.values.at(1));
     }
-    reportGas(gasProjection(width_, length), totals(), low, high);
+    if constexpr (dimensions == 3) reportGas(gasProjection(width_, length), totals(), low, high);
 }
 
-auto ResidentMesh::totals() const -> std::array<double, 5> {
-    auto const replies = gas::dispatch({gas::Phase::totals});
-    std::array<double, 5> row;
-    std::copy_n(replies.front().values.begin(), row.size(), row.begin());
-    return row;
+template <class Base>
+auto ResidentMesh<Base>::totals() const -> Totals {
+    return gas::reduce<dimensions + 2>(*gas::grid<Base>, {gas::Phase::totals});
 }
 
-auto ResidentMesh::advance(double time, double end, int cycles, double length, double constant,
+template <class Base>
+double ResidentMesh<Base>::densityError(double time) const {
+    return gas::reduce<1>(*gas::grid<Base>, {gas::Phase::error, 0, 0, time})[0];
+}
+
+template <class Base>
+auto ResidentMesh<Base>::advance(double time, double end, int cycles, double length, double constant,
     bool binding) -> Result {
+    namespace profile = amr::distributed::profile;
+    auto const start = profile::now();
     cache_.reset();
     gas::Command job{gas::Phase::step, width_, cycles, time, end, length, constant,
         binding && levels_ > 0};
-    return gas::combine(job, gas::dispatch(job));
+    auto const packed = profile::now();
+    auto replies = gas::dispatch(job);
+    auto const joined = profile::now();
+    auto result = gas::combine(job, replies);
+    if (profile::enabled) {
+        std::fprintf(stderr, "amr_dispatch total=%.9f pack=%.9f execute=%.9f unpack=%.9f\n",
+            profile::seconds(start), std::chrono::duration<double>(packed - start).count(),
+            std::chrono::duration<double>(joined - packed).count(), profile::seconds(joined));
+    }
+    return result;
 }
 
-bool ResidentMesh::adapt(double threshold, Result *refresh, double time,
+template <class Base>
+bool ResidentMesh<Base>::adapt(double threshold, Result *refresh, double time,
     double length, double constant) {
     if (!levels_) return false;
     cache_.reset();
-    std::vector<std::vector<amr::PointD<3>>> marks(levels_);
-    gas::Command ask{gas::Phase::tag};
+    std::vector<std::vector<amr::PointD<dimensions>>> marks(levels_);
+    gas::Command ask{gas::Phase::tag, 0, block_};
     ask.end = threshold;
     for (auto const &reply : gas::dispatch(ask)) {
         for (auto value : reply.values) {
             auto key = std::uint64_t(value);
-            amr::PointD<3> x;
-            for (int d = 2; d >= 0; --d) {
+            amr::PointD<dimensions> x;
+            for (int d = dimensions - 1; d >= 0; --d) {
                 x[d] = block_ * int(key & 32767);
                 key >>= 15;
             }
             marks.at(key).push_back(x);
         }
     }
-    auto const next = amr::makeLayout<3>(width_, std::move(marks), mode_, block_);
+    auto const next = amr::makeLayout<dimensions>(width_, std::move(marks), mode_, block_);
     if (next.size() == size() && std::equal(next.begin(), next.end(),
-        gas::local([](auto &ptr) { return ptr->layout().begin(); }),
+        gas::grid<Base>->layout().begin(),
         [](auto const &a, auto const &b) { return a.level == b.level && a.box == b.box; }))
         return false;
     gas::Command job{gas::Phase::change, width_, speciesCount(), time, time, length, constant,
@@ -489,10 +596,11 @@ bool ResidentMesh::adapt(double threshold, Result *refresh, double time,
     return true;
 }
 
-void ResidentMesh::fetch(std::size_t p) const {
+template <class Base>
+void ResidentMesh<Base>::fetch(std::size_t p) const {
     if (cache_ && cache_->index == p) return;
     cache_.reset();
-    auto const &target = amr::distributed::workerTargets().at(gas::owner(p));
+    auto const &target = amr::distributed::workerTargets().at(gas::grid<Base>->owner(p));
     auto const rows = hpx::async<fetchGas_action>(target, p).get();
     auto &patch = cache_.emplace();
     patch.index = p;
@@ -504,31 +612,48 @@ void ResidentMesh::fetch(std::size_t p) const {
     gas::unpack(patch.fields, patch.composition, rows);
 }
 
-auto ResidentMesh::state(std::size_t p) const -> Fields const & {
-    if (!gas::owner(p))
-        return gas::local([&](auto &ptr) -> auto const & { return ptr->state(p); });
+template <class Base>
+auto ResidentMesh<Base>::state(std::size_t p) const -> Fields const & {
+    if (!gas::grid<Base>->owner(p))
+        return gas::grid<Base>->state(p);
     fetch(p);
     return cache_->fields;
 }
 
-std::span<double const> ResidentMesh::species(std::size_t p) const {
-    if (!gas::owner(p)) return gas::local([&](auto &ptr) { return ptr->species(p); });
+template <class Base>
+std::span<double const> ResidentMesh<Base>::species(std::size_t p) const {
+    if (!gas::grid<Base>->owner(p)) return gas::grid<Base>->species(p);
     fetch(p);
     return cache_->composition.density;
 }
 
-std::span<double const> ResidentMesh::speciesModes(std::size_t p) const {
-    if (!gas::owner(p)) return gas::local([&](auto &ptr) { return ptr->speciesModes(p); });
+template <class Base>
+std::span<double const> ResidentMesh<Base>::speciesModes(std::size_t p) const {
+    if (!gas::grid<Base>->owner(p)) return gas::grid<Base>->speciesModes(p);
     fetch(p);
     return cache_->composition.higher;
 }
 
-void ResidentMesh::report() const {
+template <class Base>
+void ResidentMesh<Base>::report() const {
     std::size_t local = 0;
     for (std::size_t p = 0; p < size(); ++p)
-        if (!gas::owner(p)) local += region(p).box.volume();
+        if (!gas::grid<Base>->owner(p)) local += region(p).box.volume();
     std::printf("resident_gas_cells=%zu console_owned_gas_cells=%zu console_gas_io_peak=%zu\n",
         cells(), local, peak_);
 }
+
+template class ResidentMesh<amr::Hydro>;
+template class ResidentMesh<amr::AderHydro>;
+template class ResidentMesh<amr::Hydro3D>;
+template class ResidentMesh<amr::AderHydro3D>;
+template class ResidentMesh<amr::HydroImpl<amr::Hydro::RK, 2, SRHDStateHLL>>;
+template class ResidentMesh<amr::HydroImpl<amr::Hydro::RK, 3, SRHDStateHLL>>;
+template class ResidentMesh<amr::HydroImpl<amr::Hydro::RK, 2, SRHDStateHLLC>>;
+template class ResidentMesh<amr::HydroImpl<amr::Hydro::RK, 3, SRHDStateHLLC>>;
+#ifdef OCTOII_HELMHOLTZ
+template class ResidentMesh<amr::HydroImpl<amr::Hydro::RK, 2, HelmholtzState>>;
+template class ResidentMesh<amr::HydroImpl<amr::Hydro::RK, 3, HelmholtzState>>;
+#endif
 
 }    // namespace problems

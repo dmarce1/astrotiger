@@ -372,8 +372,9 @@ remains distributed even when its width is at or below this threshold.
 Each batch starts with a solve and performs one more after every
 accepted cycle. A longer `--amr.batchCycles` interval amortizes the
 initial solve. Zero runs until the next scheduled regrid, output,
-checkpoint or final time. A gas-only batch returns the updated fields
-to the console. Mixed runs keep the patch fields on their owners.
+checkpoint or final time. Both gas-only and mixed runs keep the patch
+fields on their owners. Wave diagnostics return one scalar per patch.
+The console folds those contributions in layout order.
 Checkpoints are independent of the number of localities.
 
 A change of layout triggers a gravity refresh at fixed time, even at
@@ -422,8 +423,8 @@ child order as the local solver. A coarsening that fails the shared
 moment constraint leaves the old hierarchy in place. After a successful
 remap, particle binding differences travel in ID order to the new leaf
 owners. They apply [local work](#conservative-gravitational-work) before
-output. The console streams the mixed checkpoint one patch at a time,
-followed by bounded particle blocks in ID order.
+output. The console streams the gas checkpoint one patch at a time.
+Mixed runs append bounded particle blocks in ID order.
 
 ### Reading the distributed counters
 

@@ -1,0 +1,169 @@
+// Shared serial and patch-owner initial data.
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#ifdef OCTOII_HELMHOLTZ
+#include "helmholtz_state.hpp"
+#endif
+#include "hydro_problems.hpp"
+#include "euler_state.hpp"
+#include "options.hpp"
+#include "species.hpp"
+#include "srhd_problems.hpp"
+
+namespace problems {
+
+inline void initializeSpecies(auto& grid) {
+    auto const& o = getOptions();
+    if (o.abel.hydro) {
+        grid.initializeSpecies(o.hydro.species, [&](auto const&, std::span<double> x) {
+            std::ranges::copy(o.abel.initial, x.begin());
+        });
+    } else if (o.hydro.species && !o.hydro.localPlasma()) {
+        grid.initializeSpecies(o.hydro.species);
+    }
+}
+
+inline void initializeEuler(auto &grid, std::string_view name, int width) {
+    if (name == "sedov") {
+        grid.initialize([&](auto const& x) { return sedov(x, width); });
+    } else if (name == "kelvin_helmholtz") {
+        grid.initialize(kelvinHelmholtz);
+    } else if (name == "gresho") {
+        grid.initialize(gresho);
+    } else {
+        grid.initialize(initSodShockTube<double, 2>);
+    }
+}
+
+inline void initializeSrhd(auto &grid, std::string_view name, int width) {
+    if (name == "sedov") {
+        grid.initialize([&](auto const &x) { return srhdSedov(x, width); });
+    } else if (name == "kelvin_helmholtz") {
+        grid.initialize(srhdKelvinHelmholtz);
+    } else if (name == "gresho") {
+        grid.initialize(srhdGresho);
+    } else if (name == "sod") {
+        grid.initialize(srhdSod);
+    } else {
+        throw std::invalid_argument("No SRHD initial data for " + std::string(name));
+    }
+}
+
+template <typename Mesh>
+void initializeVolume(Mesh &grid, std::string_view name, int width) {
+    using State = typename Mesh::State;
+    if (name == "sod_3d") {
+        auto const left = State::fromPrimitive(1, {}, 1);
+        auto const right = State::fromPrimitive(0.125, {}, 0.1);
+        grid.initialize([&](auto const &x) { return x[0] < 0.25 || x[0] > 0.75 ? left : right; });
+    } else {
+        auto const ambient = State::fromPrimitive(1, {}, 1.e-4);
+        auto hot = ambient;
+        hot.back() += 0.125 * width * width * width;
+        grid.initialize([&](auto const &x) {
+            return std::ranges::all_of(x, [&](double r) {
+                return std::abs(r - 0.5) * width < 1;
+            }) ? hot : ambient;
+        });
+    }
+}
+
+#ifdef OCTOII_HELMHOLTZ
+template <int D>
+void initializeHelmholtz(auto &grid, std::string_view name, int width) {
+    auto const &h = getOptions().hydro;
+    // The initial tracers are exact band averages. A stripe can be narrower
+    // than a cell. Use the same overlaps for the initial pressure inversion.
+    using Fluid = HelmholtzState<double, D>;
+    bool striped = h.localPlasma();
+#ifdef OCTOII_REACTIVE_HYDRO
+    // A uniform fuel needs only one composition and pressure inversion
+    // per primitive state, independent of the number of grid cells.
+    striped = striped && !getOptions().burn.hydro;
+#endif
+    int const count = striped ? width : 1;
+    std::vector<stellar_eos::PlasmaSamples<double, 1>> samples(count);
+    std::vector<double> x(h.localPlasma() ? h.species : 0);
+    for (int i = 0; i < count; ++i) {
+        if (h.localPlasma()) {
+            std::ranges::fill(x, 0.);
+#ifdef OCTOII_REACTIVE_HYDRO
+            nuclear::initializeMixture(i, count, x);
+#else
+            species::bands(i, count, x);
+#endif
+        }
+        samples[i] = stellar_eos::projectPlasma<double, 1>(
+            [&](int s) { return std::array{x[s]}; });
+    }
+    auto const plasma = [&](int i) { return samples[i][0]; };
+    auto const stripe = [count](auto const& x) { return std::min(count - 1, int(x[0] * count)); };
+    if (name == "sod" || name == "sod_3d") {
+        std::vector<std::array<Fluid, 2>> states(count);
+        for (int i = 0; i < count; ++i) {
+            states[i] = {Fluid::fromPrimitive(1, {}, 1, plasma(i)),
+                Fluid::fromPrimitive(0.125, {}, 0.1, plasma(i))};
+        }
+        grid.initialize([&](auto const& x) {
+            return states[stripe(x)][x[0] >= 0.25 && x[0] <= 0.75];
+        });
+    } else if (name == "sedov" || name == "sedov_3d") {
+        std::vector<Fluid> ambient(count);
+        for (int i = 0; i < count; ++i)
+            ambient[i] = Fluid::fromPrimitive(1, {}, 1e-4, plasma(i));
+        grid.initialize([&](auto const& x) {
+            auto state = ambient[stripe(x)];
+            if (std::ranges::all_of(x, [&](double r) { return std::abs(r - 0.5) * width < 1; }))
+                state.back() += D == 2 ? 0.25 * width * width :
+                                        0.125 * width * width * width;
+            return state;
+        });
+    } else if constexpr (D == 2) {
+        grid.initialize([&](auto const& x) {
+            auto const make = [&](double rho, double vx, double vy, double p) {
+                return Fluid::fromPrimitive(rho, {vx, vy}, p, plasma(stripe(x)));
+            };
+            if (name == "kelvin_helmholtz")
+                return kelvinHelmholtzProfile(x, make);
+            if (name == "gresho")
+                return greshoProfile(x, make);
+            throw std::invalid_argument("No Helmholtz initial data for " + std::string(name));
+        });
+    }
+}
+#endif
+
+template <typename Mesh>
+void initializePatchGas(Mesh &mesh, std::string_view name) {
+    int const width = mesh.baseWidth();
+    if (name == "blast") name = "sedov";
+    if (name == "blast_3d") name = "sedov_3d";
+#ifdef OCTOII_HELMHOLTZ
+    if constexpr (Mesh::isHelmholtz) {
+        initializeHelmholtz<Mesh::dimensions>(mesh, name, width);
+    } else
+#endif
+    if constexpr (Mesh::isSrhd) {
+        if constexpr (Mesh::dimensions == 2) initializeSrhd(mesh, name, width);
+        else initializeVolume(mesh, name, width);
+    } else if constexpr (Mesh::dimensions == 2) {
+        initializeEuler(mesh, name, width);
+    } else {
+        if (name == "sedov_3d")
+            mesh.initialize([&](auto const &x) { return sedov3D(x, width); });
+        else
+            mesh.initialize(initSodShockTube<double, 3>);
+    }
+    initializeSpecies(mesh);
+}
+
+}    // namespace problems

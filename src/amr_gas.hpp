@@ -1,4 +1,4 @@
-// Synchronized driver view of owner-resident mixed AMR fields.
+// Synchronized driver view of owner-resident AMR fields.
 #pragma once
 
 #include <array>
@@ -12,8 +12,8 @@
 
 namespace problems {
 
+template <class Base>
 class ResidentMesh {
-    using Base = amr::Hydro3D;
     using Result = amr::distributed::Result;
     int width_, levels_, block_;
     amr::LayoutMode mode_;
@@ -21,13 +21,15 @@ class ResidentMesh {
     mutable std::size_t peak_ = 0;
 
 public:
+    using Owner = Base;
+    static constexpr bool isSrhd = Base::isSrhd;
     using Fields = Base::Fields;
     using State = Base::State;
     using Layout = Base::Layout;
-    static constexpr int dimensions = 3, order = Base::order;
+    static constexpr int dimensions = Base::dimensions, order = Base::order;
 
     ResidentMesh(int width, int levels, amr::LayoutMode mode, int block,
-        Options::Grid::Omega const &)
+        Options::Grid::Omega const &, cosmology::ScaleFactor const & = {})
       : width_(width), levels_(levels), block_(block), mode_(mode) {}
     ResidentMesh(ResidentMesh const &) = delete;
     ResidentMesh &operator=(ResidentMesh const &) = delete;
@@ -42,7 +44,7 @@ public:
     auto frame(double time) const { return AmrFrame(time, getOptions().grid); }
     std::size_t size() const;
     std::size_t cells() const;
-    amr::PatchBox<3> const &region(std::size_t p) const;
+    amr::PatchBox<dimensions> const &region(std::size_t p) const;
     int speciesCount() const;
     Fields const &state(std::size_t p) const;
     std::span<double const> species(std::size_t p) const;
@@ -53,7 +55,9 @@ public:
     void finishGasRead(bool advancing);
     void create();
     void initialize(double length);
-    std::array<double, 5> totals() const;
+    using Totals = std::array<double, dimensions + 2>;
+    Totals totals() const;
+    double densityError(double time) const;
     Result advance(double time, double end, int cycles, double length, double constant, bool binding);
     bool adapt(double threshold, Result *refresh = nullptr, double time = 0,
         double length = 0, double constant = 0);
