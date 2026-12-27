@@ -153,13 +153,16 @@ namespace {
 
     template <int rank>
     auto angularUpdate(auto const& work, Vector const& b, double b2, double k, double w, bool slab,
-        auto const* transfer, Vector const& axis, double step) {
+        auto const* transfer, Vector const& axis, double step, bool stationary) {
         auto const& u = work.state;
         auto const& old = work.initial;
         auto const h = flux(u);
         double const g = dot(b, h);
         typename MultigroupExchange<rank>::Moments next;
-        next[0] = transfer ? transfer->energy : work.offset + work.weight * work.blackbody;
+        if (stationary && k <= 1)
+            next[0] = old[0] + work.weight * (work.blackbody - old[0]);
+        else
+            next[0] = transfer ? transfer->energy : work.offset + work.weight * work.blackbody;
         // Only the local part of delta E contributes to the original emission.
         double const de = next[0] - old[0] - (transfer ? step * transfer->net[0] : 0);
         // Split out a nonnegative lagged angular weight (|beta| + n.beta) I
@@ -425,13 +428,17 @@ int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas,
             "Kompaneets scattering requires nonrelativistic temperatures and photon energies");
     }
     bool absorbing = false;
+    bool stationary = !compton && b0 == Vector{};
     for (std::size_t g = 0; g < state.size(); ++g) {
         auto& p = work_[g];
         normalize(p.initial, state[g], radUnit);
+        if (stationary && flux(p.initial) != Vector{})
+            stationary = false;
         p.state = p.initial;
         p.blackbody = p.edge = 0;
         absorbing |= groups_[g].absorption > 0;
     }
+    stationary &= absorbing;
 
     // With fixed lab edges, T dB_g/dT = 4 B_g - [nu B_nu]_g.
     // Store both terms at the trial temperature for the angular update.
@@ -469,7 +476,10 @@ int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas,
             }
             (residual > 0 ? hi : lo) = heat;
             double const trial = heat - step;
-            heat = lo < trial && trial < hi ? trial : lo + 0.5 * (hi - lo);
+            // With negligible emission, the Newton step can land exactly
+            // on the available energy. Evaluate it before bisecting.
+            bool const atBudget = stationary && trial == total && hi == total && heat < hi;
+            heat = (lo < trial && trial < hi) || atBudget ? trial : lo + 0.5 * (hi - lo);
         }
         throw std::runtime_error("Multigroup temperature solve failed to converge");
     };
@@ -510,6 +520,16 @@ int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas,
             for (std::size_t g = 0; g < state.size(); ++g) {
                 auto& p = work_[g];
                 auto const group = effectiveGroup(g);
+                if (stationary) {
+                    // Without recoil, coherent scattering cancels from the
+                    // energy equation. Use the absorbed fraction directly,
+                    // even when 1 + k rounds to one.
+                    double const k = step * group.absorption;
+                    p.weight = k / (1 + k);
+                    p.offset = p.initial[0] / (1 + k);
+                    total += p.weight * p.initial[0];
+                    continue;
+                }
                 coefficients<rank>(p, b, b2, step * group.absorption, step * group.extinction(),
                     iteration == 0, coupled ? &transfer_[g] : nullptr);
                 if (!moving) {
@@ -604,7 +624,8 @@ int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas,
                     continue;
                 }
                 auto const next = angularUpdate<rank>(p, b, b2, step * group.absorption,
-                    step * group.extinction(), slab, coupled ? &transfer_[g] : nullptr, axis, step);
+                    step * group.extinction(), slab, coupled ? &transfer_[g] : nullptr, axis, step,
+                    stationary);
                 converged &= compareMoments(next, p.state, iteration == 0).within;
                 nextDe += next[0] - p.initial[0];
                 for (int d = 0; d < 3; ++d) {
@@ -615,14 +636,15 @@ int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas,
             // Compare against the actual candidate, including its kinetic
             // energy change. Even one ulp of E can exceed a cold gas's heat.
             double const finalHeat = heat0 + dot(b0, nextDh) - 0.5 * dot(nextDh, nextDh) - nextDe;
-            if (iteration == 0 && converged && std::abs(heat0 - heat) <= 1e-10 * heat &&
+            if (iteration == 0 && converged && (stationary ? heat == heat0 :
+                    std::abs(heat0 - heat) <= 1e-10 * heat) &&
                 std::abs(finalHeat - heat) > 1e-10 * heat) {
                 for (auto& p : work_) {
                     p.state = p.initial;
                 }
                 nextDh = {};
                 nextDe = 0;
-            } else if (!converged || !(std::abs(finalHeat - heat) <= 1e-10 * heat)) {
+            } else if (!converged || (!stationary && !(std::abs(finalHeat - heat) <= 1e-10 * heat))) {
                 dh = nextDh;
                 continue;
             }
@@ -678,6 +700,10 @@ int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas,
                     closeForExchange(p.state, slab);
                 }
                 finishExchange(p.state, state[g], p.initial, p.state, radUnit, dt, !updated);
+                // Round small changes in stored units. Normalizing and then
+                // converting the entire group can change the last bit twice.
+                if (stationary && updated && heat != heat0 && p.weight <= .5)
+                    p.state[0] = state[g][0] + radUnit * (p.weight * (p.blackbody - p.initial[0]));
             }
         }
         for (std::size_t g = 0; g < state.size(); ++g) {
@@ -689,7 +715,14 @@ int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas,
             for (int d = 0; d < 3; ++d) {
                 (*updated)[d] -= rho * c.c * nextDh[d];
             }
-            (*updated)[3] -= gasUnit * nextDe;
+            // At rest the temperature solve already enforces energy balance.
+            // Differencing rounded group energies can lose the entire change.
+            if (stationary) {
+                if (heat != heat0)
+                    (*updated)[3] = gasUnit * heat;
+            } else {
+                (*updated)[3] -= gasUnit * nextDe;
+            }
         }
         return dt == 0 ? 0 : iteration + 1;
     }

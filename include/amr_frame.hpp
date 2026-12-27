@@ -153,8 +153,7 @@ public:
     // Physical point and velocity in the inertial basis.
     Vector meshVelocity(Vector const& point) const {
         auto const r = shift(point, -1);
-        Vector velocity{omega_[1] * r[2] - omega_[2] * r[1], omega_[2] * r[0] - omega_[0] * r[2],
-            omega_[0] * r[1] - omega_[1] * r[0]};
+        auto velocity = rotationVelocity(r);
         // The Hubble rate may exceed double range even when all physical
         // mesh velocities are finite, including zero at the center.
         long double const expansion = static_cast<long double>(scale_.adot) / scale_.a;
@@ -173,15 +172,23 @@ public:
     }
 
     Vector toInertialVelocity(Vector const& gridPoint, Vector gridVelocity) const {
-        auto const mesh = meshVelocity(toInertialPosition(gridPoint));
+        // Keep the rotated displacement centered. Translating it to the
+        // box center and back can erase a small but fast-moving offset.
+        auto const r = toInertialVector(shift(gridPoint, -1));
+        auto const spin = rotationVelocity({scale_.a * r[0], scale_.a * r[1], scale_.a * r[2]});
         auto velocity = toInertialVector(gridVelocity);
         for (int d = 0; d < 3; ++d) {
-            velocity[d] = scale_.a * velocity[d] + mesh[d];
+            velocity[d] = scale_.a * velocity[d] + (spin[d] + scale_.adot * r[d]);
         }
         return velocity;
     }
 
 private:
+    Vector rotationVelocity(Vector const& r) const {
+        return {omega_[1] * r[2] - omega_[2] * r[1], omega_[2] * r[0] - omega_[0] * r[2],
+            omega_[0] * r[1] - omega_[1] * r[0]};
+    }
+
     Vector shift(Vector point, double sign) const {
         for (double& x : point) {
             x += sign * (0.5 * length_);

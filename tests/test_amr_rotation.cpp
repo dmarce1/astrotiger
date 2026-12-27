@@ -155,6 +155,16 @@ TEST(AmrRotation, MeshVelocityRemainsFiniteAtLargeExpansionRates) {
     EXPECT_EQ(frame.meshVelocity({2. + 0x1p-36, 2., 2.}), (Vec{0x1p1010, 0., 0.}));
 }
 
+TEST(AmrRotation, GridVelocityRetainsOffsetsBelowAnInertialPositionUlp) {
+    Options::Grid const grid{.omega = {0., 0., 0x1p64}, .scale = {.initial = 0x1p-64, .rate = 1.}};
+    AmrFrame const frame(0., grid);
+    // The inertial position rounds to the center. Expansion and spin each
+    // give a quarter unit of speed from the original grid displacement.
+    Vec const q{.75, .5, .5};
+    EXPECT_EQ(frame.toInertialPosition(q), (Vec{.5, .5, .5}));
+    EXPECT_EQ(frame.toInertialVelocity(q, {}), (Vec{.25, .25, 0.}));
+}
+
 TEST(AmrRotation, RejectInvalidFrame) {
     Options::Grid grid{};
     double const inf = std::numeric_limits<double>::infinity();

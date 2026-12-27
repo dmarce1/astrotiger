@@ -93,7 +93,7 @@ struct Store final : d::ParticleStore {
         ordered(row, 0, [&](Moments &r) {
             for (auto const &s : samples) {
                 r.gas.add(s.x, s.mass, s.force);
-                r.energy += s.mass * s.potential;
+                r.energy += dark_matter::detail::bindingEnergy(s.mass, s.potential);
             }
         });
         moments = row.gas;
