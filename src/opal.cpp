@@ -1,7 +1,9 @@
-// OPAL Type 1 Rosseland mean mass extinction, Iglesias & Rogers (1996).
+// OPAL Type 1 Rosseland extinction and LANL TOPS Planck absorption. See OPAL.md.
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <span>
@@ -34,14 +36,31 @@ struct Table {
 #include "opal/z0800.inc"
 #include "opal/z1000.inc"
 
+struct TopsRow {
+    double logT;
+    int first;
+    int last;
+    int offset;    // Add the global density index to address this packed row.
+};
+
+constexpr auto missing = std::numeric_limits<std::int32_t>::min();
+
+#include "tops/grid.inc"
+
 struct Layer {
     double Z;
     std::span<Table const> tables;
+    PlanckTable const* planck;
+
+    template <std::size_t N>
+    constexpr Layer(double z, Table const (&rosseland)[N], PlanckTable const (&absorption)[N])
+      : Z(z), tables(rosseland), planck(absorption) {}
 };
 
-constexpr Layer layers[] = {{0., z0000}, {.0001, z0001}, {.0003, z0003}, {.001, z0010},
-    {.002, z0020}, {.004, z0040}, {.01, z0100}, {.02, z0200}, {.03, z0300}, {.04, z0400},
-    {.06, z0600}, {.08, z0800}, {.10, z1000}};
+constexpr Layer layers[] = {{0., z0000, p0000}, {.0001, z0001, p0001}, {.0003, z0003, p0003},
+    {.001, z0010, p0010}, {.002, z0020, p0020}, {.004, z0040, p0040}, {.01, z0100, p0100},
+    {.02, z0200, p0200}, {.03, z0300, p0300}, {.04, z0400, p0400}, {.06, z0600, p0600},
+    {.08, z0800, p0800}, {.10, z1000, p1000}};
 
 struct Interval {
     int lo;
@@ -77,17 +96,137 @@ double sample(Table const& table, Interval const t, Interval const r) {
     return t.lo == t.hi ? low : std::lerp(low, row(t.hi), t.weight);
 }
 
-double interpolateX(Layer const& layer, double const X, Interval const t, Interval const r) {
-    if (X >= layer.tables.back().X) {
-        return sample(layer.tables.back(), t, r);
+struct Track {
+    Layer const& layer;
+    Interval x;
+
+    double interpolate(auto const& lookup) const {
+        double const low = lookup(layer, x.lo);
+        return x.lo == x.hi ? low : std::lerp(low, lookup(layer, x.hi), x.weight);
     }
-    auto const upper = std::ranges::lower_bound(layer.tables, X, {}, &Table::X);
-    double const high = sample(*upper, t, r);
+};
+
+Track track(Layer const& layer, double const X) {
+    auto const tables = layer.tables;
+    auto const upper = std::ranges::lower_bound(tables, X, {}, &Table::X);
+    int const i = int(upper - tables.begin());
+    if (upper == tables.end()) {
+        return {layer, {i - 1, i - 1, 0.}};
+    }
     if (X == upper->X) {
-        return high;
+        return {layer, {i, i, 0.}};
+    }
+    double const lower = tables[i - 1].X;
+    return {layer, {i - 1, i, (X - lower) / (upper->X - lower)}};
+}
+
+// Both means use the same composition weights but different thermodynamic grids.
+struct Point {
+    double logT;
+    double logRho;
+    Track low;
+    Track high;
+    double weightZ;
+
+    double interpolate(auto const& lookup) const {
+        double const value = low.interpolate(lookup);
+        return &low.layer == &high.layer ? value :
+                                          std::lerp(value, high.interpolate(lookup), weightZ);
+    }
+};
+
+Point locate(double const rhoCgs, double const temperatureK, double const X, double const Z) {
+    if (!(std::isfinite(rhoCgs) && std::isfinite(temperatureK) && std::isfinite(X) &&
+            std::isfinite(Z) && rhoCgs > 0 && temperatureK > 0 && X >= 0 && Z >= 0 && X <= 1 - Z)) {
+        throw std::invalid_argument("Invalid OPAL density, temperature or mass fractions");
+    }
+    auto const upper = std::ranges::lower_bound(layers, Z, {}, &Layer::Z);
+    if (upper == std::end(layers)) {
+        throw std::out_of_range("OPAL Type 1 requires Z <= 0.1");
+    }
+
+    double const logT = std::log10(temperatureK);
+    double const logRho = std::log10(rhoCgs);
+    if (upper->Z == Z) {
+        auto const exact = track(*upper, X);
+        return {logT, logRho, exact, exact, 0.};
     }
     auto const& lower = *(upper - 1);
-    return std::lerp(sample(lower, t, r), high, (X - lower.X) / (upper->X - lower.X));
+    // The last common constant-X track is 0.95 up through Z=0.04,
+    // then 0.90. In the remaining wedge preserve the fractional distance
+    // to the Y=0 edge on both layers, including the Z=0.10 apex.
+    double const common = upper->Z <= .04 ? .95 : .90;
+    double x0 = X;
+    double x1 = X;
+    if (X > common) {
+        double const fraction = (X - common) / (1 - Z - common);
+        x0 = std::lerp(common, lower.tables.back().X, fraction);
+        x1 = std::lerp(common, upper->tables.back().X, fraction);
+    }
+    return {logT, logRho, track(lower, x0), track(*upper, x1),
+        (Z - lower.Z) / (upper->Z - lower.Z)};
+}
+
+double rosseland(Point const& point) {
+    // log T spacing changes at 6 and 8.1. log R spacing is always 0.5.
+    double const logT = point.logT;
+    double const logR = point.logRho - 3 * (logT - 6);
+    auto const t = bracket(logT <= 6 ? (logT - 3.75) * 20 :
+            logT <= 8.1              ? 45 + (logT - 6) * 10 :
+                                       66 + (logT - 8.1) * 5,
+        69);
+    auto const r = bracket((logR + 8) * 2, 18);
+
+    double const value = point.interpolate(
+        [&](Layer const& layer, int const i) { return sample(layer.tables[i], t, r); });
+    return std::pow(10., .001 * value);
+}
+
+Interval topsBracket(auto const& axis, double const value, auto const project) {
+    // The source gives kT in keV and its Kelvin equivalent to 12 significant
+    // digits. Snap either representation to the same node, including the ends.
+    constexpr double tolerance = 3.e-12;
+    auto const upper = std::ranges::lower_bound(axis, value, {}, project);
+    int const hi = int(upper - std::begin(axis));
+    if (upper != std::end(axis) && project(*upper) - value <= tolerance) {
+        return {hi, hi, 0.};
+    }
+    if (hi && value - project(axis[hi - 1]) <= tolerance) {
+        return {hi - 1, hi - 1, 0.};
+    }
+    if (!hi || upper == std::end(axis)) {
+        throw std::out_of_range("Outside the TOPS temperature or density grid");
+    }
+    double const lower = project(axis[hi - 1]);
+    return {hi - 1, hi, (value - lower) / (project(*upper) - lower)};
+}
+
+double planck(Point const& point) {
+    auto const t = topsBracket(temperatures, point.logT, [](TopsRow const& row) { return row.logT; });
+    auto const r = topsBracket(logDensities, point.logRho, std::identity{});
+    auto const rowOffset = [&](int const i) {
+        auto const& row = temperatures[i];
+        if (r.lo < row.first || r.hi > row.last) {
+            throw std::out_of_range("Outside the TOPS density range for this temperature");
+        }
+        return row.offset;
+    };
+    int const low = rowOffset(t.lo);
+    int const high = t.lo == t.hi ? low : rowOffset(t.hi);
+    double const value = point.interpolate([&](Layer const& layer, int const i) {
+        auto const& table = layer.planck[i];
+        auto const sampleRow = [&](int const offset) {
+            auto const a = table[offset + r.lo];
+            auto const b = table[offset + r.hi];
+            if (a == missing || b == missing) {
+                throw std::out_of_range("TOPS substituted a density in the interpolation cell");
+            }
+            return std::fma(r.weight, double(b) - a, double(a));
+        };
+        double const a = sampleRow(low);
+        return t.lo == t.hi ? a : std::lerp(a, sampleRow(high), t.weight);
+    });
+    return std::pow(10., 1.e-8 * value);
 }
 
 // The analytic model supports a much wider range of code units than the
@@ -106,44 +245,12 @@ double positiveCgs(long double const value) {
 
 double opalRosseland(
     double const rhoCgs, double const temperatureK, double const X, double const Z) {
-    if (!(std::isfinite(rhoCgs) && std::isfinite(temperatureK) && std::isfinite(X) &&
-            std::isfinite(Z) && rhoCgs > 0 && temperatureK > 0 && X >= 0 && Z >= 0 && X <= 1 - Z)) {
-        throw std::invalid_argument("Invalid OPAL density, temperature or mass fractions");
-    }
-    auto const upper = std::ranges::lower_bound(layers, Z, {}, &Layer::Z);
-    if (upper == std::end(layers)) {
-        throw std::out_of_range("OPAL Type 1 requires Z <= 0.1");
-    }
+    return rosseland(locate(rhoCgs, temperatureK, X, Z));
+}
 
-    // log T spacing changes at 6 and 8.1. log R spacing is always 0.5.
-    double const logT = std::log10(temperatureK);
-    double const logR = std::log10(rhoCgs) - 3 * (logT - 6);
-    auto const t = bracket(logT <= 6 ? (logT - 3.75) * 20 :
-            logT <= 8.1              ? 45 + (logT - 6) * 10 :
-                                       66 + (logT - 8.1) * 5,
-        69);
-    auto const r = bracket((logR + 8) * 2, 18);
-
-    double value;
-    if (upper->Z == Z) {
-        value = interpolateX(*upper, X, t, r);
-    } else {
-        auto const& lower = *(upper - 1);
-        // The last common constant-X track is 0.95 up through Z=0.04,
-        // then 0.90. In the remaining wedge preserve the fractional distance
-        // to the Y=0 edge on both layers, including the Z=0.10 apex.
-        double const common = upper->Z <= .04 ? .95 : .90;
-        double x0 = X;
-        double x1 = X;
-        if (X > common) {
-            double const fraction = (X - common) / (1 - Z - common);
-            x0 = std::lerp(common, lower.tables.back().X, fraction);
-            x1 = std::lerp(common, upper->tables.back().X, fraction);
-        }
-        value = std::lerp(interpolateX(lower, x0, t, r), interpolateX(*upper, x1, t, r),
-            (Z - lower.Z) / (upper->Z - lower.Z));
-    }
-    return std::pow(10., .001 * value);
+double topsPlanck(
+    double const rhoCgs, double const temperatureK, double const X, double const Z) {
+    return planck(locate(rhoCgs, temperatureK, X, Z));
 }
 
 Opacities opalOpacities(
@@ -154,12 +261,13 @@ Opacities opalOpacities(
     auto const& units = getUnits();
     long double const column = stellar_opacity::columnDensity(rho, units);
     long double const rhoCgs = column / units.code2cm();
-    double const rosseland = opalRosseland(positiveCgs(rhoCgs), temperatureK, X, Z);
-    auto const fit = stellar_opacity::fit(column, rhoCgs, temperatureK, X);
+    auto const point = locate(positiveCgs(rhoCgs), temperatureK, X, Z);
+    double const chi = column * rosseland(point);
+    double const kappa = column * planck(point);
     // OPAL already includes scattering. The exchange solver needs an estimate
     // of that contribution, bounded by the tabulated total.
-    double const chi = column * rosseland;
-    return {fit.planck(Z), chi, std::min(fit.scattering, chi)};
+    double const scattering = stellar_opacity::scattering(column, rhoCgs, temperatureK, X);
+    return {kappa, chi, std::min(scattering, chi)};
 }
 
 Opacities opalOpacities(double const rho, double const e, double const mu, double const gamma,

@@ -2,6 +2,9 @@
 // Distributed under the Boost Software License, Version 1.0 (LICENSE_1_0.txt).
 #pragma once
 
+#include <cmath>
+#include <limits>
+
 #include "constants.hpp"
 
 namespace stellar_opacity {
@@ -20,16 +23,17 @@ inline long double idealTemperature(
     return (gamma - 1.L) * mu * (constants.amu / constants.kB) * sqr(constants.c) * e / rho;
 }
 
-// Only the analytic model needs to form a fitted Rosseland extinction.
-struct Fit {
-    long double ffBf;
-    double scattering;
-
-    double planck(double const Z) const {
-        return double(30.262 * (Z + 0.0001) * ffBf);
-    }
-};
-
-Fit fit(long double column, long double rhoCgs, long double T, double X);
+inline double scattering(long double const column, long double const rhoCgs,
+    long double const T, double const X) {
+    long double const invT = 1 / T;
+    double const hydrogenFactor = 1 + X;
+    // Cancel T^2 before evaluating the scattering suppression.
+    long double const f1 = 1 + 2.7e11L * rhoCgs * invT * invT;
+    // Narrow only the dimensionless temperature on the usual double path.
+    long double const reduced = T / 4.5e8;
+    long double const f2 = 1 + (reduced <= std::numeric_limits<double>::max() ?
+        std::pow(double(reduced), 0.86) : std::pow(reduced, 0.86));
+    return column * hydrogenFactor * 0.2 / f1 / f2;
+}
 
 }    // namespace stellar_opacity
