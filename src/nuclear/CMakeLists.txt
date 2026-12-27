@@ -68,10 +68,14 @@ else()
   set(m "${microphysics_SOURCE_DIR}")
   set(network "${m}/networks/${directory}")
   set(headers "${gen}/AMReX_Config.H" "${gen}/network_properties.H" "${gen}/extern_parameters.H")
+  if(NOT net STREQUAL "aprox13")
+    list(APPEND headers "${gen}/partition_functions.H" "${gen}/table_rates.H")
+    set(table_sources "${network}/partition_functions.H" "${network}/table_rates.H")
+  endif()
   add_custom_command(OUTPUT ${headers}
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/prepare_microphysics.py"
             "${m}" "${network}" "${gen}"
-    DEPENDS prepare_microphysics.py "${network}/${species}" "${network}/_parameters"
+    DEPENDS prepare_microphysics.py ${table_sources} "${network}/${species}" "${network}/_parameters"
       "${m}/networks/general_null/network_header.template" "${m}/networks/general_null/write_network.py"
       "${m}/networks/general_null/network_param_file.py" "${m}/util/build_scripts/write_probin.py"
       "${m}/util/build_scripts/runtime_parameters.py" "${m}/networks/_parameters"
@@ -95,9 +99,38 @@ endif()
 # Changing networks only invalidates callers that include nuclear.hpp.
 configure_file(nuclear_config.hpp.in nuclear_config.hpp @ONLY)
 target_include_directories(astro_nuclear PUBLIC "${CMAKE_CURRENT_BINARY_DIR}")
+if(ASTROTIGER_CUDA)
+  enable_language(CUDA)
+  target_sources(astro_nuclear PRIVATE gpu.cu)
+  target_include_directories(astro_nuclear PRIVATE "${PROJECT_SOURCE_DIR}/src")
+  target_link_libraries(astro_nuclear PUBLIC astro_cuda)
+  target_compile_definitions(astro_nuclear PUBLIC ASTROTIGER_NUCLEAR_CUDA)
+  set_target_properties(astro_nuclear PROPERTIES CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
+  target_compile_options(astro_nuclear PRIVATE
+    $<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:--expt-relaxed-constexpr --extended-lambda>)
+  if(net STREQUAL "net90")
+    target_compile_definitions(astro_nuclear PRIVATE ASTROTIGER_GPU_NET90)
+    target_include_directories(astro_nuclear PRIVATE "${gen}")
+    add_custom_command(OUTPUT "${gen}/gpu90_tables.inc" "${gen}/gpu90_rhs.inc"
+      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/prepare_gpu90.py"
+              "${src}" "${gen}"
+      DEPENDS prepare_gpu90.py prepare_net90.py "${src}/nuclear90_module.f90" "${src}/net90.f90"
+              "${src}/TableratesFFNT9_corr.dat" VERBATIM)
+    target_sources(astro_nuclear PRIVATE "${gen}/gpu90_tables.inc" "${gen}/gpu90_rhs.inc")
+  endif()
+endif()
 if(BUILD_TESTING)
   add_executable(nuclear_tests ../../tests/test_nuclear.cpp)
+  if(ASTROTIGER_CUDA)
+    target_sources(nuclear_tests PRIVATE ../../tests/test_nuclear_cuda.cpp)
+    if(ASTROTIGER_HELMHOLTZ)
+      add_test(NAME ReactingHydro.Cuda COMMAND $<TARGET_FILE:nuclear_hydro_tests>)
+      set_tests_properties(ReactingHydro.Cuda PROPERTIES RESOURCE_LOCK gpu
+        ENVIRONMENT "APEX_DISABLE=1;ASTROTIGER_CUDA=1" SKIP_REGULAR_EXPRESSION "No CUDA device")
+    endif()
+  endif()
   target_include_directories(nuclear_tests PRIVATE ${MATHLIB_INCLUDE_DIR})
   target_link_libraries(nuclear_tests PRIVATE astro_nuclear helmholtz::helmholtz GTest::gtest_main)
-  gtest_discover_tests(nuclear_tests TEST_PREFIX "${net}." DISCOVERY_MODE PRE_TEST)
+  gtest_discover_tests(nuclear_tests TEST_PREFIX "${net}." DISCOVERY_MODE PRE_TEST
+    PROPERTIES RESOURCE_LOCK gpu)
 endif()
