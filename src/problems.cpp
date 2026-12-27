@@ -263,6 +263,8 @@ namespace {
             "M3 transport and moving material exchange"},
         {"radiation_m4", 0.05, {kExchange.width, kPulse.order}, runRadiationM4,
             "M4 transport and moving material exchange"},
+        {"mcfld", 0.6, {8, 1}, runMcfld,
+            "3D gray IMC and ordinary diffusion (box light-crossing times)"},
         {"radiation_diffusion", 0.05, kDiffusion, runDiffusion, "optically thick M1 cosine mode"},
 #ifdef ASTROTIGER_BUILD_MMS
         {"mms_hydro", 0.05, {16, 3}, runMms<mms::Mode::hydro>, "manufactured Euler solution"},
@@ -434,7 +436,8 @@ void run(Options const& options) {
         bool const literatureRad = p.solve == runLiteratureRadiation || volumeRad;
         bool const literatureHydro = p.solve == runLiteratureHydro || p.solve == runVolumeHydro;
         bool const literatureGravity = p.solve == runLiteratureGravity;
-        bool const campaign = periodic || p.solve == runEnsman || literatureRad;
+        bool const campaign = periodic || p.solve == runEnsman || literatureRad ||
+            p.solve == runMcfld;
         std::string_view const key = p.name;
         bool const alias = campaign && key.ends_with("_m1") && key.substr(0, key.size() - 3) == name;
         bool const pn = p.solve == runPn;
@@ -460,7 +463,8 @@ void run(Options const& options) {
             if (srhd && !(options.hydro.gamma > 1 && options.hydro.gamma <= 2)) {
                 throw std::invalid_argument("SRHD requires 1 < hydro.gamma <= 2");
             }
-        } else if (!mmsAlias && !literatureRad && !literatureGravity && !options.run.mode.empty()) {
+        } else if (!mmsAlias && !literatureRad && !literatureGravity &&
+            p.solve != runMcfld && !options.run.mode.empty()) {
             throw std::invalid_argument("Unsupported --run.mode for " + name);
         }
         auto const selected = pn ? std::string_view(name) : key;
@@ -515,7 +519,7 @@ void run(Options const& options) {
             throw std::invalid_argument(
                 "--output.interval requires hydro, MHD, Cartesian gray snapshots or TOV histories");
         }
-        auto integrator =
+        auto integrator = p.solve == runMcfld ? "mcfld" :
             volumeP2 ? "ssprk3" : spacetime ? "ader" : options.hydro.integrator.c_str();
 #ifdef ASTROTIGER_NUCLEAR
         if (p.solve == runNuclearBurn) {
