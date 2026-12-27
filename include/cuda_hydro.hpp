@@ -98,6 +98,7 @@ struct EulerView {
     double *mass;
     Mortar const *mortars;
     MortarRow const *rows;
+    Basis<3> const *basis = nullptr;
 };
 
 template <int D>

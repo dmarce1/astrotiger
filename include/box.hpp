@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cassert>
 #include <compare>
 #include <concepts>
 #include <cstddef>
@@ -69,6 +68,11 @@ struct Box {
         return false;
     }
     constexpr Offset volume() const {
+        // A later empty axis can make the result zero even when the
+        // product of preceding spans would overflow.
+        if (empty()) {
+            return 0;
+        }
         Offset result = 1;
         for (int d = 0; d < D; ++d) {
             result *= span(d);
@@ -96,17 +100,31 @@ struct Box {
     // Copy row-major data into a separate buffer with the first axis varying fastest.
     template <typename InputIt, typename OutputIt>
     constexpr void copyWithReversedAxes(
-        InputIt first, [[maybe_unused]] InputIt last, OutputIt output) const {
+        InputIt first, InputIt last, OutputIt output) const {
+        constexpr auto mismatch = "Input length does not match box volume";
+        if constexpr (std::sized_sentinel_for<InputIt, InputIt>) {
+            if (!std::cmp_equal(last - first, volume())) {
+                throw std::invalid_argument(mismatch);
+            }
+        }
         auto const extents = span();
         forEach(*this, [&](Point const& index) {
             Offset offset = 0;
             for (int d = D - 1; d >= 0; --d) {
                 offset = offset * extents[d] + (Offset(index[d]) - lower_[d]);
             }
-            assert(first != last);
+            if constexpr (!std::sized_sentinel_for<InputIt, InputIt>) {
+                if (first == last) {
+                    throw std::invalid_argument(mismatch);
+                }
+            }
             output[offset] = *first++;
         });
-        assert(first == last);
+        if constexpr (!std::sized_sentinel_for<InputIt, InputIt>) {
+            if (first != last) {
+                throw std::invalid_argument(mismatch);
+            }
+        }
     }
     template <typename U = T>
     constexpr bool contains(std::array<U, D> const& point) const {

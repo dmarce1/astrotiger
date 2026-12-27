@@ -299,6 +299,42 @@ void Composition::buildWeights() {
     }
 }
 
+// Build only for local Saha. Isotopes share an ionization ladder but
+// contribute different numbers of nuclei per unit mass. Repeated atoms
+// in a molecule each contribute once, using the mass of the molecule.
+Composition::Ionization Composition::ionization() const {
+    Ionization map;
+    for (std::size_t s = 0; s < size(); ++s) {
+        auto const begin = map.weights.size();
+        for (auto const& [x, particle] : (*this)[s]) {
+            double const number = x / particle.mass();
+            auto const add = [&](int z) {
+                if (z < 1 || z > 30)
+                    invalid("local Saha requires nuclei from H through Zn");
+                auto const pos = std::find(map.charges.begin(), map.charges.end(), z);
+                auto const slot = std::size_t(pos - map.charges.begin());
+                if (pos == map.charges.end())
+                    map.charges.push_back(z);
+                for (auto i = begin; i < map.weights.size(); ++i) {
+                    if (map.weights[i].element == slot) {
+                        map.weights[i].number += number;
+                        return;
+                    }
+                }
+                map.weights.push_back({s, slot, number});
+            };
+            if (particle.formula_) {
+                for (auto atom : formulas[particle.formula_ - 1].atoms)
+                    if (atom.Z)
+                        add(atom.Z);
+            } else {
+                add(particle.Z_);
+            }
+        }
+    }
+    return map;
+}
+
 Abundances Composition::mixture(std::span<double const> species, std::size_t cell) const {
     if (empty() || species.size() % size() != 0 || cell >= species.size() / size()) {
         throw std::invalid_argument("Invalid species storage for molecular weight");

@@ -455,6 +455,27 @@ void checkNestedCubes(TimeStepping stepping) {
     check();
 }
 
+TEST(AmrHydro3D, CflUsesEachDirectionalMaximumWithMixedDualEnergy) {
+    // Three different cells set the wave bounds. A nine-cell row mixes
+    // both pressure branches in the first pack and ends in a cold tail.
+    using Gas = EulerStateHLLC<double, 3>;
+    using Grid = HyperSubgrid<double, 3, 0, 1, Rk1Stage1<double>, EulerStateHLLC>;
+    Grid grid(Region<3>({1, 1, 9}), 1.);
+    grid.initialize([](auto const &x) {
+        switch (int(x[2])) {
+        case 0: return Gas({8., 0., 0., 1., 32., 2.});
+        case 1: return Gas({0., -6., 0., 1., 19.5, 1.});
+        case 8: return Gas({0., 0., 4., 1., 8., 1.});
+        default: return Gas({0., 0., 0., 1., 1.5, 1.});
+        }
+    });
+    double const a = std::sqrt(Gas::kGamma * Gas::kGammaMinusOne);
+    double const x = 8. + a * std::pow(2., Gas::kGamma / 2);
+    double const y = 6. + a * std::sqrt(1.5);
+    double const z = 4. + a;
+    EXPECT_NEAR(grid.beginStep(), 1. / (x + y + z), 1.e-15);
+}
+
 TEST(AmrHydro3D, MovingRefinementConservesAllEulerIntegrals) {
     for (auto stepping : {TimeStepping::synchronized, TimeStepping::subcycle}) {
         checkNestedCubes<amr::Hydro3D>(stepping);

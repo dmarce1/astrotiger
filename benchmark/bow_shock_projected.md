@@ -406,7 +406,7 @@ git archive 1b83836 include benchmark/bow_shock_sensor.hpp | tar xf - -C "$work"
 # Match the evaluation order of the archived selective control.
 git show a3420fc:benchmark/bow_shock_dg.cpp |
     sed 's/0.75 \* angular \* blend/0.75 * angular * (1. - (1. - blend))/' > "$work/selective.cpp"
-cp benchmark/bow_shock_dg.cpp "$work/projected.cpp"
+git show 8925089:benchmark/bow_shock_dg.cpp > "$work/projected.cpp"
 cd "$work"
 export OMP_NUM_THREADS=6 OMP_PROC_BIND=true OMP_PLACES=threads
 flags="-std=gnu++23 -O3 -march=native -DNDEBUG -ffp-contract=off -fopenmp -Iinclude -Ibenchmark"

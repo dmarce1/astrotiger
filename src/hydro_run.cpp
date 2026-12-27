@@ -275,7 +275,9 @@ static void runHelmholtz(Run const &run) {
                     "hydro.densityUnit=%.12g hydro.velocityUnit=%.12g\n",
             h.abar, h.zbar, h.densityUnit, h.velocityUnit);
     }
-    if (!h.sahaMixture.empty()) {
+    if (h.localSaha) {
+        std::printf("hydro.sahaMixture=local\n");
+    } else if (!h.sahaMixture.empty()) {
         std::printf("hydro.sahaMixture=");
         char const* separator = "";
         for (auto const& n : h.sahaMixture) {
@@ -302,25 +304,27 @@ static void runHelmholtz(Run const &run) {
         striped = striped && !burn.hydro;
 #endif
         int const count = striped ? run.width : 1;
-        std::vector<chemistry::Plasma<double>> plasma(count, stellar_eos::fixedPlasma());
-        if (h.localPlasma()) {
-            std::vector<double> x(h.species);
-            for (int i = 0; i < count; ++i) {
+        std::vector<stellar_eos::PlasmaSamples<double, 1>> samples(count);
+        std::vector<double> x(h.localPlasma() ? h.species : 0);
+        for (int i = 0; i < count; ++i) {
+            if (h.localPlasma()) {
                 std::ranges::fill(x, 0.);
 #ifdef ASTROTIGER_REACTIVE_HYDRO
                 nuclear::initializeMixture(i, count, x);
 #else
                 species::bands(i, count, x);
 #endif
-                plasma[i] = h.composition.plasma(x, 0);
             }
+            samples[i] = stellar_eos::projectPlasma<double, 1>(
+                [&](int s) { return std::array{x[s]}; });
         }
+        auto const plasma = [&](int i) { return samples[i][0]; };
         auto const stripe = [count](auto const& x) { return std::min(count - 1, int(x[0] * count)); };
         if (run.name == "sod" || run.name == "sod_3d") {
             std::vector<std::array<Fluid, 2>> states(count);
             for (int i = 0; i < count; ++i) {
-                states[i] = {Fluid::fromPrimitive(1, {}, 1, plasma[i]),
-                    Fluid::fromPrimitive(0.125, {}, 0.1, plasma[i])};
+                states[i] = {Fluid::fromPrimitive(1, {}, 1, plasma(i)),
+                    Fluid::fromPrimitive(0.125, {}, 0.1, plasma(i))};
             }
             grid.initialize([&](auto const& x) {
                 return states[stripe(x)][x[0] >= 0.25 && x[0] <= 0.75];
@@ -328,7 +332,7 @@ static void runHelmholtz(Run const &run) {
         } else if (run.name == "sedov" || run.name == "sedov_3d") {
             std::vector<Fluid> ambient(count);
             for (int i = 0; i < count; ++i)
-                ambient[i] = Fluid::fromPrimitive(1, {}, 1e-4, plasma[i]);
+                ambient[i] = Fluid::fromPrimitive(1, {}, 1e-4, plasma(i));
             grid.initialize([&](auto const& x) {
                 auto state = ambient[stripe(x)];
                 if (std::ranges::all_of(x, [&](double r) { return std::abs(r - 0.5) * run.width < 1; }))
@@ -339,7 +343,7 @@ static void runHelmholtz(Run const &run) {
         } else if constexpr (D == 2) {
             grid.initialize([&](auto const& x) {
                 auto const make = [&](double rho, double vx, double vy, double p) {
-                    return Fluid::fromPrimitive(rho, {vx, vy}, p, plasma[stripe(x)]);
+                    return Fluid::fromPrimitive(rho, {vx, vy}, p, plasma(stripe(x)));
                 };
                 if (run.name == "kelvin_helmholtz")
                     return kelvinHelmholtzProfile(x, make);

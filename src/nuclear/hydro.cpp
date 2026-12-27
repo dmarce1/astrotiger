@@ -18,7 +18,7 @@ char const* hydroNetwork() {
 void prepareHydro(Options& options) {
     auto& b = options.burn;
     auto& h = options.hydro;
-    if (h.eos != "helmholtz" || h.fixedPlasma || !h.sahaMixture.empty() ||
+    if (h.eos != "helmholtz" || h.fixedPlasma || h.localSaha || !h.sahaMixture.empty() ||
         h.integrator != "rk" || options.grid.scale.enabled() || options.grid.omega.rotating())
         throw std::invalid_argument("Nuclear burning requires Newtonian RK hydro with local Helmholtz EOS");
     if (!(b.timeUnit > 0 && std::isnormal(b.timeUnit) &&

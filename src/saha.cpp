@@ -39,12 +39,11 @@ namespace {
         Moment charge, energy;
     };
 
-    Equilibrium populations(Options::Hydro const& h, double rho, double t, double eta) {
+    Equilibrium populations(SahaMixture const& h, double rho, double t, double eta) {
         double const offset = eta - rho / densityScale;
         double const beta = ev / (k * t);
         Equilibrium result;
-        for (auto const& n : h.sahaMixture) {
-            int const z = n.charge;
+        auto const addElement = [&](int z, double abundance) {
             auto const* chi = atomic::potential + z * (z - 1) / 2;
             auto const* g = atomic::weight + (z - 1) * (z + 2) / 2;
             double const cap = 200.0 / z;
@@ -74,10 +73,14 @@ namespace {
                 }
             }
             norm.add(w, logEta, logT);    // Neutral atoms
-            double const abundance = n.fraction / n.mass;
             result.charge.accumulate(charge, norm, h.abar * abundance);
             result.energy.accumulate(energy, norm, avo * ev * abundance);
-        }
+        };
+        for (auto const& n : h.fixed)
+            addElement(n.charge, n.fraction / n.mass);
+        for (auto const& n : h.local)
+            if (n.number > 0)
+                addElement(n.charge, n.number);
         return result;
     }
 
@@ -123,7 +126,7 @@ namespace {
 
     // Solve z = F(eta(z),T,rho) in log charge. F decreases with eta.
     // Newton is especially useful for dilute gas with exponentially small z.
-    bool neutral(helmholtz::TableView const& table, Options::Hydro const& h, double rho,
+    bool neutral(helmholtz::TableView const& table, SahaMixture const& h, double rho,
         double t, double& z, helmholtz::Result& r, Equilibrium& eq) {
         double low = 0, high = h.zbar;
         z = high;
@@ -158,7 +161,7 @@ namespace {
 
     // Timmes's coulomb_ion uses the nuclear Zbar and a free-electron sphere.
     // The HELM correction for a fully ionized single mean ion is disabled.
-    void coulomb(Options::Hydro const& h, double rho, double t, double dzdt, double dzdr,
+    void coulomb(SahaMixture const& h, double rho, double t, double dzdt, double dzdr,
         SahaState& s) {
         constexpr double a1 = -0.898004, b1 = 0.96786, c1 = 0.220703, d1 = -0.86097, e1 = 2.5269;
         constexpr double a2 = 0.29561, b2 = 1.9885, c2 = 0.288675;
@@ -198,13 +201,16 @@ namespace {
 
 }    // namespace
 
-bool evaluateSaha(helmholtz::TableView const& table, Options::Hydro const& h, double rho,
+bool evaluateSaha(helmholtz::TableView const& table, SahaMixture const& h, double rho,
     double t, SahaState& s) {
-    if (h.sahaMixture.empty() || !(rho > 0 && t >= helmholtz::minimum_temperature &&
+    if ((h.fixed.empty() && h.local.empty()) || !(rho > 0 && t >= helmholtz::minimum_temperature &&
             t <= helmholtz::maximum_temperature && rho * (h.zbar / h.abar) <=
                 helmholtz::maximum_electron_density)) {
         return false;
     }
+    for (auto const& n : h.local)
+        if (n.charge < 1 || n.charge > 30 || !(n.number >= 0))
+            return false;
     helmholtz::Result r;
     Equilibrium eq;
     double z;
@@ -243,7 +249,7 @@ bool evaluateSaha(helmholtz::TableView const& table, Options::Hydro const& h, do
     return std::isfinite(p.value) && std::isfinite(e.value);
 }
 
-bool invertSaha(helmholtz::TableView const& table, Options::Hydro const& h, double rho,
+bool invertSaha(helmholtz::TableView const& table, SahaMixture const& h, double rho,
     double target, helmholtz::Variable variable, double& t, SahaState& state) {
     bool const energy = variable == helmholtz::Variable::energy;
     if (!(target > 0 && std::isfinite(target) && rho > 0 && std::isfinite(rho)) ||

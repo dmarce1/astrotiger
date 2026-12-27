@@ -1,11 +1,13 @@
-// Three photons -> free e+ e-. Isotropic photon directions in the fluid frame.
+// Three photons -> free e+ e-. Isotropic and directional photon distributions.
 #pragma once
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <numbers>
 #include <stdexcept>
+#include <vector>
 
 #include "three_photon.hpp"
 
@@ -109,6 +111,90 @@ inline void inverseThree(double a, double b, double c, double cutoff, auto const
             add(mean + spread * u, .5 * weight * w);
         });
     });
+}
+
+// The unpolarized COM kernel is symmetric in the three photons. After
+// sorting, write their energy fractions as x, 1-x+xt, 1-xt. Interpolate
+// only x² X (remove the soft pole), never the threshold or the cutoff.
+// The grid also covers the regular collinear edge t=0.
+struct DirectionalMatrix {
+    static constexpr int resolution = 16;
+    static constexpr int angles = 12;
+    // Near s=1 the infrared enhancement switches on over a small
+    // interval. Subdivide the first cell, keeping the high-energy grid.
+    static constexpr int first = 8;
+    static double coordinate(double logS) {
+        double const value = resolution * logS;
+        return value < 1 ? first * value : value + first - 1;
+    }
+    static constexpr std::size_t limit = 524288;    // four MiB
+    std::vector<double>& values;
+    std::size_t width, stride;
+
+    DirectionalMatrix(std::vector<double>& table, double cutoff, double highest)
+      : values(table)
+      , width(2 + static_cast<std::size_t>(resolution * std::log2((2. / 3) / cutoff)))
+      , stride(width * (angles + 1)) {
+        if (values.empty() && highest > 2. / 3) {
+            auto const layers = 2 + static_cast<std::size_t>(
+                coordinate(2 * std::log2(1.5 * highest)));
+            values.assign(std::min(layers, limit / stride) * stride, -1.);
+        }
+    }
+
+    double operator()(double s, std::array<double, 3> fractions) {
+        std::sort(fractions.begin(), fractions.end());
+        double const x = fractions[0];
+        double const a = coordinate(std::log2(s));
+        double const b = resolution * std::max(0., std::log2((2. / 3) / x));
+        double const c = std::clamp(2 * angles * (1 - fractions[2]) / x, 0., double(angles));
+        auto const i = static_cast<std::size_t>(a), j = static_cast<std::size_t>(b);
+        int const k = std::min(angles - 1, static_cast<int>(c));
+        if ((i + 2) * stride > values.size() || j + 1 >= width || c == 0) {
+            return three_detail::AxisRule(s).average(s, fractions);
+        }
+        auto const point = [&](std::size_t l, std::size_t m, int p) {
+            auto& entry = values[l * stride + m * (angles + 1) + p];
+            if (entry < 0) {
+                double const z = (2. / 3) * std::exp2(-double(m) / resolution);
+                double const y = z * p / (2 * angles);
+                double const layer = l < first ? double(l) / first : double(l - first + 1);
+                double const r = std::exp2(layer / resolution);
+                entry = z * z * three_detail::AxisRule(r).average(r, {z, 1 - z + y, 1 - y});
+            }
+            return entry;
+        };
+        auto const edge = [&](std::size_t l, std::size_t m) {
+            return std::lerp(point(l, m, k), point(l, m, k + 1), c - k);
+        };
+        auto const plane = [&](std::size_t l) {
+            return std::lerp(edge(l, j), edge(l, j + 1), b - j);
+        };
+        return std::lerp(plane(i), plane(i + 1), a - i) / (x * x);
+    }
+};
+
+// q_ij = k_i dot k_j. The incoming measure N/E is Lorentz invariant
+// for each ray. Consequently both the total rate and the cutoff depend
+// only on lab products. The outgoing Doppler interval uses fluid energies.
+inline void directionalThree(double q12, double q13, double q23, double cutoff,
+    DirectionalMatrix& matrix, auto const& add) {
+    double const sum = q12 + q13 + q23;
+    if (sum <= 2) {
+        return;
+    }
+    double const s = .5 * sum;
+    std::array const x{std::min(1., (q12 + q13) / sum), std::min(1., (q12 + q23) / sum),
+        std::min(1., (q13 + q23) / sum)};
+    if (std::min({x[0], x[1], x[2]}) < cutoff) {
+        return;
+    }
+    double const v = std::sqrt((s - 1) / s);
+    double const rate = v * matrix(s, x);
+    if (!(rate >= 0 && std::isfinite(rate))) {
+        throw std::domain_error("Invalid directional three-photon absorption rate");
+    }
+    add(s, v, rate);
 }
 
 }    // namespace radiation::angular::pairs

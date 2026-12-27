@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <experimental/simd>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -26,6 +27,7 @@ struct Thermal {
     double sound;
     double energy;    // Specific internal energy, excluding bulk kinetic energy.
     double temperature;
+    double molecularWeight;    // Nuclear mass per ion plus free electrons, in u.
 };
 
 // A zero result marks an inadmissible trial state for the RK retry and limiter.
@@ -54,9 +56,9 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
 
     static void checkpointEos(auto const& require) {
         auto const& h = getOptions().hydro;
-        // Abar = 0 identifies local composition. Older readers expect a
-        // positive constant and must not silently reuse the wrong EOS.
-        require("helmholtz_abar", h.localPlasma() ? 0.0 : h.abar);
+        // Distinguish local Saha (-1) from local full ionization (0) using
+        // a field also checked by older readers. Fixed mixtures use Abar > 0.
+        require("helmholtz_abar", h.localSaha ? -1.0 : h.localPlasma() ? 0.0 : h.abar);
         double chargeTag = h.sahaMixture.empty() && !h.localPlasma() ? h.zbar : 0.0;
 #ifdef ASTROTIGER_REACTIVE_HYDRO
         auto const& burn = getOptions().burn;
@@ -91,6 +93,21 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
     }
     T const& getMomentum(int axis) const {
         return (*this)[axis];
+    }
+
+    // Silo reports a cell-mean diagnostic. Use the same conserved state
+    // and partial densities as the hydro admissibility check.
+    double equilibriumMolecularWeight(std::span<double const> partial, size_t cell) const {
+        auto const samples = stellar_eos::projectPlasma<double, 1>([&](size_t s) {
+            return std::array{partial[s * getDensity()[0].size() + cell]};
+        });
+        HelmholtzState<double, dimensions> mean;
+        for (int f = 0; f < fieldCount(); ++f)
+            mean[f] = (*this)[f][0][cell];
+        auto const gas = stellar_eos::fromEnergy(mean.getDensity(), mean.specificEnergy(), samples[0]);
+        if (!(gas.molecularWeight > 0))
+            throw std::domain_error("Cannot recover cell-mean Saha molecular weight");
+        return gas.molecularWeight;
     }
 
     struct ComponentBasis {
@@ -129,7 +146,7 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
 
     using Plasma = chemistry::Plasma<T>;
 
-    Closure recover(Plasma const& plasma = stellar_eos::fixedPlasma<T>()) const {
+    T specificEnergy() const {
         // An off-table trial density can overflow the kinetic subtraction.
         // Let those lanes fail recovery even when the driver traps overflow.
         std::fenv_t env;
@@ -141,11 +158,17 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
         }
         T const e = internal / density;
         std::fesetenv(&env);
+        return e;
+    }
+
+    Closure recover(Plasma const& plasma = stellar_eos::fixedPlasma<T>()) const {
+        T const e = specificEnergy();
         if constexpr (std::experimental::is_simd_v<T>) {
             Closure result;
             for (size_t i = 0; i < T::size(); ++i) {
-                auto const gas = stellar_eos::fromEnergy(
-                    getDensity()[i], e[i], {plasma.abar[i], plasma.zbar[i]});
+                auto const count = plasma.elements.size() / T::size();
+                auto const gas = stellar_eos::fromEnergy(getDensity()[i], e[i],
+                    {plasma.abar[i], plasma.zbar[i], plasma.elements.subspan(i * count, count)});
                 result.pressure[i] = gas.pressure;
                 result.sound[i] = gas.sound;
             }
