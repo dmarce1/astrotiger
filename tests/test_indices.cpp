@@ -50,6 +50,23 @@ TEST(Random, SamplesStayInsideWideAndNarrowIntervals) {
     EXPECT_THROW(randomLog(-1., 1.), std::invalid_argument);
 }
 
+TEST(Random, RejectsUndefinedDistributionParameters) {
+    EXPECT_THROW(randomLog(0., 1.), std::invalid_argument);
+    for (auto sample : {randomNormal, randomLogNormal}) {
+        EXPECT_THROW(sample(0., 0.), std::invalid_argument);
+        EXPECT_THROW(sample(0., -1.), std::invalid_argument);
+        EXPECT_THROW(sample(0., std::numeric_limits<double>::infinity()), std::invalid_argument);
+        EXPECT_THROW(sample(std::numeric_limits<double>::quiet_NaN(), 1.), std::invalid_argument);
+    }
+}
+
+TEST(Arithmetic, DotPromotesBeforeMultiplyingShortEntries) {
+    std::array<std::uint16_t, 2> const high{65535, 65535};
+    std::array<std::int16_t, 2> const low{-32768, -32768};
+    EXPECT_EQ(dot(high, high), 8589672450LL);
+    EXPECT_EQ(dot(low, low), 2147483648LL);
+}
+
 TEST(Arithmetic, CheckFactorialAndPromoteSmallDotProducts) {
     EXPECT_THROW(factorial<int>(-1), std::domain_error);
     EXPECT_EQ(factorial<std::uint8_t>(5), 120);
@@ -151,6 +168,25 @@ TEST(Util, FractionalScalesAreAppliedBeforeIntegerConversion) {
     std::array<unsigned char, 1> bytes{32};
     EXPECT_EQ((bytes / 256)[0], 0);
     EXPECT_EQ((bytes * 256)[0], 8192);
+}
+
+TEST(Util, MixedPrecisionScalesRemainWideUntilTheResult) {
+    std::array a{0x1p-126f};
+    EXPECT_EQ((a / 0x1p-150)[0], 0x1p24);
+    EXPECT_EQ((a * 0x1p150)[0], 0x1p24);
+    EXPECT_EQ((0x1p150 * a)[0], 0x1p24);
+    a *= 0x1p150;
+    EXPECT_EQ(a[0], 0x1p24f);
+    a /= 0x1p150;
+    EXPECT_EQ(a[0], 0x1p-126f);
+    Matrix<float, 1, 2> m{0x1p-126f, 1.f};
+    EXPECT_EQ((m / 0x1p-150)(0, 1), 0x1p150);
+    EXPECT_EQ((0x1p150 * m)(0, 0), 0x1p24);
+    m(0, 1) = 0;
+    m /= 0x1p-150;
+    EXPECT_EQ(m(0, 0), 0x1p24f);
+    m *= 0x1p-150;
+    EXPECT_EQ(m(0, 0), 0x1p-126f);
 }
 
 TEST(Util, NormAndDirectionSurviveExtremeScales) {
