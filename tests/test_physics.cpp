@@ -1133,6 +1133,42 @@ TEST(ImplicitRadiation, StiffEmissionSatisfiesTheScalarEnergyEquation) {
     }
 }
 
+TEST(ImplicitRadiation, StationaryColdGasResolvesWeakAndDeepAbsorption) {
+    // Suppress emission. The transmitted fraction is 1/(1 + kappa c_hat dt)
+    // even when the material energy rounds to its initial value.
+    for (double ratio : {1., 8.}) {
+        for (double depth : {1., 1.e90}) {
+            std::array<double, 4> radiation{0, 0, 0, 1.e-30}, gas{0, 0, 0, 1.};
+            solveImplicitRadiation(radiation, gas, 1., 1.e-100, {1., 1., 0.},
+                1.4, depth * ratio, nullptr, ratio);
+            EXPECT_NEAR(radiation[3] * (1. + depth) / 1.e-30, 1., 2.e-14);
+            EXPECT_EQ(gas[3], 1.);
+        }
+    }
+}
+
+TEST(ImplicitRadiation, StationaryEmissionRetainsSmallResidualHeat) {
+    // At this density nearly all the gas energy is radiated. Subtracting
+    // the final radiation energy from the total would erase the heat.
+    double const rho = 1.e-25;
+    auto const c = getCodeConstants();
+    std::array<double, 4> radiation{0, 0, 0, .25}, gas{0, 0, 0, 1.};
+    solveImplicitRadiation(radiation, gas, rho, 1., {1., 1., 0.}, 2., 1. / c.c);
+    double const temperature = (gas[3] / rho) * (c.amu / c.kB);
+    EXPECT_GT(gas[3], 0.);
+    EXPECT_DOUBLE_EQ(radiation[3], 1.25);
+    EXPECT_NEAR(c.aR * std::pow(temperature, 4), 2.25, 1.e-12);
+}
+
+TEST(ImplicitRadiation, RejectsInfiniteDepthInputsBeforeChangingState) {
+    std::array<double, 4> const r{0, 0, 0, 1.}, g{0, 0, 0, .25};
+    auto radiation = r, gas = g;
+    EXPECT_THROW(solveImplicitRadiation(radiation, gas, 1., 1., kMarshakOpacities,
+        1.4, std::numeric_limits<double>::infinity()), std::runtime_error);
+    EXPECT_EQ(radiation, r);
+    EXPECT_EQ(gas, g);
+}
+
 TEST(ImplicitRadiation, NearParallelFluxAndVelocitySatisfyAllFourEquations) {
     auto const cons = getCodeConstants();
     double const gamma = 5.0 / 3;

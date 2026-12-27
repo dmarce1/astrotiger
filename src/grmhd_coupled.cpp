@@ -8,7 +8,8 @@
 namespace grmhd {
 
 void Parameters::validate() const {
-    valencia::Parameters{gravity, gamma, fixedMetric}.validate();
+    valencia::Parameters{gravity, gamma, fixedMetric, limiter, shockThreshold}.validate();
+    atmosphere.validate();
     if (!(damping >= 0 && std::isfinite(damping))) {
         throw std::invalid_argument("GRMHD requires nonnegative finite cleaning damping");
     }
@@ -71,15 +72,9 @@ Coupled::Fluctuations Coupled::fluctuations(State const &l, State const &r, int 
     Point const left(l.geometry, l.fluid, p.gamma), right(r.geometry, r.fluid, p.gamma);
     auto const fl = left.flux(l.geometry, l.fluid, axis);
     auto const fr = right.flux(r.geometry, r.fluid, axis);
-    // Cleaning waves travel at the coordinate light speeds, enclosing
-    // all the physical MHD characteristics, including the fast modes.
-    auto const light = [axis](Point const &gas) {
-        return gas.lapse * std::sqrt(gas.phi2 * gas.metric.inv[axis][axis]);
-    };
-    double const cl = light(left), cr = light(right);
-    double const vl = -l.geometry[fo_ccz4::beta + axis], vr = -r.geometry[fo_ccz4::beta + axis];
+    auto const a = bounds(l.geometry, left, axis), b = bounds(r.geometry, right, axis);
     auto const shared = valencia::hll(l.fluid, r.fluid, fl, fr,
-        std::min(vl - cl, vr - cr), std::max(vl + cl, vr + cr));
+        std::min(a.lower, b.lower), std::max(a.upper, b.upper));
     for (std::size_t i = 0; i < shared.size(); ++i) {
         result.left.fluid[i] = shared[i] - fl[i];
         result.right.fluid[i] = fr[i] - shared[i];

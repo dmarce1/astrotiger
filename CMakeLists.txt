@@ -98,6 +98,10 @@ set(astrotiger_src
   src/gravity_run.cpp
   src/dark_matter_run.cpp
   src/radiation_run.cpp
+  src/pn_run.cpp
+  src/pn_slab.cpp
+  src/pn_exchange.cpp
+  src/pn_cartesian.cpp
   src/ensman.cpp
   src/literature_hydro.cpp
   src/literature_gravity.cpp
@@ -172,6 +176,10 @@ set(astrotiger_header
    include/m3_exchange.hpp
    include/m3_state.hpp
    include/m3_transport.hpp
+   include/pn_slab.hpp
+   include/pn_exchange.hpp
+   include/pn_cartesian.hpp
+   include/pn_dg.hpp
    include/m4_closure.hpp
    include/m4_exchange.hpp
    include/m4_state.hpp
@@ -215,6 +223,7 @@ target_compile_options(dg_transforms INTERFACE -march=native)
 
 add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
   src/valencia.cpp src/valencia_coupled.cpp src/valencia_run.cpp
+  src/valencia_atmosphere.cpp
   src/grmhd.cpp src/grmhd_coupled.cpp)
 target_link_libraries(fo_ccz4 PUBLIC dg_transforms)
 
@@ -291,10 +300,19 @@ if(BUILD_TESTING)
       --verify --profile --width 16 --block 4 --end 1e-5)
     set_tests_properties(AmrDistributed.HydroOverlap PROPERTIES PROCESSORS 2 TIMEOUT 120)
     separate_arguments(amr_launcher NATIVE_COMMAND "${ASTROTIGER_AMR_LAUNCHER}")
+    set(amr_hpx_options --hpx:localities=2 --hpx:threads=1
+      --hpx:ini=hpx.parcel.mpi.enable=1 --hpx:use-process-mask)
+    add_executable(check_amr_slabs tests/check_amr_slabs.cpp)
+    target_link_libraries(check_amr_slabs PRIVATE amr_parallel gravity)
+    target_compile_options(check_amr_slabs PRIVATE
+      $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-ffp-contract=off>
+      $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+    add_test(NAME AmrDistributed.PoissonSlabs COMMAND ${amr_launcher}
+      $<TARGET_FILE:check_amr_slabs> ${amr_hpx_options})
+    set_tests_properties(AmrDistributed.PoissonSlabs PROPERTIES PROCESSORS 2 TIMEOUT 180)
     set_property(TARGET amr_radiation_overlap PROPERTY EXCLUDE_FROM_ALL FALSE)
     add_test(NAME AmrDistributed.RadiationOverlap COMMAND ${amr_launcher}
-      $<TARGET_FILE:amr_radiation_overlap> --hpx:localities=2 --hpx:threads=1
-      --hpx:ini=hpx.parcel.mpi.enable=1 --hpx:use-process-mask)
+      $<TARGET_FILE:amr_radiation_overlap> ${amr_hpx_options})
     set_tests_properties(AmrDistributed.RadiationOverlap PROPERTIES PROCESSORS 2 TIMEOUT 60)
     add_test(NAME AmrDistributed.Species COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_species_hpx.py $<TARGET_FILE:astrotiger>
@@ -326,7 +344,15 @@ add_executable(radiation_diffusion benchmark/radiation_diffusion.cpp)
 target_compile_options(radiation_diffusion PRIVATE ${CXX_FLAGS})
 target_link_libraries(radiation_diffusion PRIVATE dg_transforms HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
 
-if(ASTROTIGER_HELMHOLTZ)
+set(ASTROTIGER_NUCLEAR_NETWORK "off" CACHE STRING "Constant-density nuclear reaction network")
+set_property(CACHE ASTROTIGER_NUCLEAR_NETWORK PROPERTY STRINGS
+  off aprox13 he-burn-19am cno_he_burn_34am ase-iron net90)
+if(ASTROTIGER_NUCLEAR_NETWORK AND NOT ASTROTIGER_NUCLEAR_NETWORK MATCHES
+    "^(aprox13|he-burn-19am|cno_he_burn_34am|ase-iron|net90)$")
+  message(FATAL_ERROR "Unknown ASTROTIGER_NUCLEAR_NETWORK: ${ASTROTIGER_NUCLEAR_NETWORK}")
+endif()
+
+if(ASTROTIGER_HELMHOLTZ OR ASTROTIGER_NUCLEAR_NETWORK)
   # Prefer an installed package. A local checkout also works entirely offline.
   if(NOT FETCHCONTENT_SOURCE_DIR_HELMHOLTZ)
     find_package(helmholtz CONFIG QUIET)
@@ -343,6 +369,18 @@ if(ASTROTIGER_HELMHOLTZ)
     endfunction()
     astrotiger_fetch_helmholtz()
   endif()
+endif()
+
+if(ASTROTIGER_NUCLEAR_NETWORK)
+  if(ASTROTIGER_NUCLEAR_NETWORK STREQUAL "net90")
+    enable_language(Fortran)
+  endif()
+  # All translation units must see the same Options layout.
+  add_compile_definitions(ASTROTIGER_NUCLEAR)
+  add_subdirectory(src/nuclear)
+endif()
+
+if(ASTROTIGER_HELMHOLTZ)
   add_library(astro_helmholtz STATIC src/helmholtz_eos.cpp src/saha.cpp)
   target_link_libraries(astro_helmholtz PUBLIC dg_transforms helmholtz::helmholtz)
   target_compile_options(astro_helmholtz PRIVATE -ffp-contract=off
@@ -474,6 +512,10 @@ if(ASTROTIGER_HELMHOLTZ)
   target_link_libraries(astrotiger PRIVATE astro_helmholtz)
 endif()
 
+if(ASTROTIGER_NUCLEAR_NETWORK)
+  target_link_libraries(astrotiger PRIVATE astro_nuclear)
+endif()
+
 target_compile_options(astrotiger PUBLIC
   $<$<CONFIG:Release>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -O3>>
   $<$<CONFIG:Debug>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -O0 -g -fno-omit-frame-pointer -fsanitize=address>>
@@ -492,6 +534,18 @@ if(BUILD_TESTING)
     set_tests_properties(Problems.${name} PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   endfunction()
   problem_test(List --run.listProblems)
+  if(ASTROTIGER_NUCLEAR_NETWORK)
+    problem_test(NuclearBurn --run.problem=nuclear_burn --burn.fuel=He-4)
+    set_tests_properties(Problems.NuclearBurn PROPERTIES
+      PASS_REGULAR_EXPRESSION "network=${ASTROTIGER_NUCLEAR_NETWORK} ")
+    problem_test(NuclearMixture --run.problem=nuclear-burn --burn.density=2e7
+      --burn.temperature=1e9 "--burn.fuel={{0.98,He-4},{0.02,C-12}}" --run.finalTime=1e-8)
+    set_tests_properties(Problems.NuclearMixture PROPERTIES
+      PASS_REGULAR_EXPRESSION "network=${ASTROTIGER_NUCLEAR_NETWORK} density=20000000 ")
+    problem_test(NuclearElement --run.problem=nuclear_burn --burn.fuel=He)
+    problem_test(NuclearWrongProblem --run.problem=sod --burn.fuel=He-4)
+    set_tests_properties(Problems.NuclearElement Problems.NuclearWrongProblem PROPERTIES WILL_FAIL TRUE)
+  endif()
   problem_test(GaugeWave --run.problem=gauge_wave --grid.cellsPerAxis=8 --run.finalTime=0.1)
   set_tests_properties(Problems.GaugeWave PROPERTIES PASS_REGULAR_EXPRESSION "fo_ccz4 steps=[1-9]")
   problem_test(GrhdFlrw --run.problem=grhd_flrw --hydro.gamma=2)
@@ -502,8 +556,20 @@ if(BUILD_TESTING)
   problem_test(GrmhdAlfven --run.problem=grmhd_alfven --grid.cellsPerAxis=8 --grid.order=1)
   set_tests_properties(Problems.GrmhdWave Problems.GrmhdAlfven PROPERTIES
     PASS_REGULAR_EXPRESSION "grmhd steps=[1-9]")
+  problem_test(GrhdShock --run.problem=grhd_shock --grid.cellsPerAxis=24 --grid.order=3)
+  problem_test(GrmhdShock --run.problem=grmhd_shock --grid.cellsPerAxis=24 --grid.order=4)
+  set_tests_properties(Problems.GrhdShock Problems.GrmhdShock PROPERTIES
+    PASS_REGULAR_EXPRESSION "limited_cells=[1-9]")
+  problem_test(GrmhdAtmosphere --run.problem=grmhd_wave --grid.cellsPerAxis=8
+    --hydro.atmosphereDensity=0.01 --hydro.atmospherePressure=0.001
+    --hydro.maxMagnetization=1 --run.finalTime=0.001)
+  set_tests_properties(Problems.GrmhdAtmosphere PROPERTIES
+    PASS_REGULAR_EXPRESSION "atmosphere_resets=[1-9]")
+  problem_test(GrhdIncompleteFloor --run.problem=grhd_wave --hydro.atmosphereDensity=1e-6)
+  set_tests_properties(Problems.GrhdIncompleteFloor PROPERTIES WILL_FAIL TRUE)
   add_executable(fo_ccz4_tests tests/test_fo_ccz4.cpp tests/test_fo_ccz4_wave.cpp
     tests/test_valencia.cpp tests/test_valencia_coupled.cpp
+    tests/test_valencia_shock.cpp tests/test_valencia_atmosphere.cpp
     tests/test_grmhd.cpp tests/test_grmhd_wave.cpp tests/test_grmhd_coupled.cpp)
   target_link_libraries(fo_ccz4_tests PRIVATE fo_ccz4 GTest::gtest_main)
   gtest_discover_tests(fo_ccz4_tests)
@@ -829,6 +895,29 @@ if(BUILD_TESTING)
   problem_test(InvalidCampaign --run.problem=subcritical_shock_m2 --grid.order=2)
   set_tests_properties(Problems.InvalidCampaign PROPERTIES WILL_FAIL TRUE)
   problem_test(Front --run.problem=radiation-front)
+  foreach(degree 1 2 3 4 7)
+    problem_test(GaussianP${degree} --run.problem=gaussian_pulse_p${degree}
+      --grid.cellsPerAxis=32 --run.finalTime=0.02)
+    problem_test(RadiationP${degree} --run.problem=radiation_p${degree}
+      --radiation.clightRsla=2 --grid.cellsPerAxis=16 --run.finalTime=0.02)
+    problem_test(CartesianP${degree} --run.problem=gaussian_pulse_3d_p${degree}
+      --grid.cellsPerAxis=6 --run.finalTime=0.06)
+  endforeach()
+  problem_test(InvalidPn --run.problem=radiation_p0)
+  problem_test(InvalidPnSuffix --run.problem=radiation_p2_p4)
+  set_tests_properties(Problems.InvalidPn Problems.InvalidPnSuffix PROPERTIES WILL_FAIL TRUE)
+  foreach(kind slab exchange cartesian)
+    add_executable(pn_${kind}_tests tests/test_pn_${kind}.cpp src/pn_${kind}.cpp)
+    target_link_libraries(pn_${kind}_tests PRIVATE dg_transforms)
+    add_test(NAME Pn.${kind} COMMAND pn_${kind}_tests)
+  endforeach()
+  target_sources(pn_slab_tests PRIVATE src/pn_exchange.cpp src/constants.cpp)
+  target_sources(pn_exchange_tests PRIVATE src/constants.cpp)
+  add_executable(implicit_ader_study benchmark/implicit_ader/study.cpp src/gaussian_pulse.cpp
+    src/pn_slab.cpp)
+  target_link_libraries(implicit_ader_study PRIVATE dg_transforms)
+  add_test(NAME Ader.ImplicitEndpoint COMMAND implicit_ader_study)
+
   problem_test(GaussianM1 --run.problem=gaussian_pulse_m1 --run.finalTime=1)
   problem_test(GaussianM2 --run.problem=gaussian_pulse_m2 --radiation.clightRsla=2
     --run.finalTime=0.02)
@@ -878,12 +967,31 @@ if(BUILD_TESTING)
         --radiation.scattering=0,32 --run.finalTime=0.004)
     endforeach()
   endforeach()
+  set(pair_slab --radiation.groupEdges=0.5,1.5,3 --radiation.gasTemperature=5e9
+    --radiation.gasBeta=0.3 --radiation.absorption=0 --radiation.pairFraction=0.02
+    --radiation.clightRsla=2 --grid.order=1 --run.finalTime=0.0001)
   foreach(method m1 m2 m3 m4)
     problem_test(Pairs_${method} --run.problem=radiation_${method}
       --radiation.groupEdges=0.5,1,2,4,8 --radiation.pairs=true --radiation.pairFraction=0.002
       --radiation.gasTemperature=5e9 --radiation.gasBeta=0.6 --radiation.absorption=0
       --radiation.clightRsla=2 --grid.order=2 --run.finalTime=0.0005)
+    problem_test(Kinetic_${method} --run.problem=radiation_${method} ${pair_slab}
+      --radiation.pairGammas=1,1.5,2,4,8 --radiation.pairWeights=0,0,1,0,0)
+    problem_test(ThreePhoton_${method} --run.problem=radiation_${method} ${pair_slab}
+      --radiation.threePhoton=true --radiation.threePhotonCutoff=0.01)
   endforeach()
+  set(pair_case --run.problem=radiation_m1 --radiation.groupEdges=1,2 --run.finalTime=0.0001)
+  problem_test(KineticDisabled ${pair_case} --radiation.pairs=false --radiation.pairGammas=1,2)
+  problem_test(KineticGammas ${pair_case} --radiation.pairGammas=1,3,2)
+  problem_test(KineticWeights ${pair_case} --radiation.pairGammas=1,2
+    --radiation.pairFraction=0.02 --radiation.pairWeights=1,0,0)
+  problem_test(ThreePhotonDisabled ${pair_case} --radiation.pairs=false --radiation.threePhoton=true)
+  problem_test(ThreePhotonMissingFlag ${pair_case} --radiation.threePhotonCutoff=0.01)
+  problem_test(ThreePhotonTooLow ${pair_case} --radiation.threePhoton=true --radiation.threePhotonCutoff=1e-7)
+  problem_test(ThreePhotonTooHigh ${pair_case} --radiation.threePhoton=true --radiation.threePhotonCutoff=0.67)
+  set_tests_properties(Problems.KineticDisabled Problems.KineticGammas Problems.KineticWeights
+    Problems.ThreePhotonDisabled Problems.ThreePhotonMissingFlag Problems.ThreePhotonTooLow
+    Problems.ThreePhotonTooHigh PROPERTIES WILL_FAIL TRUE)
   problem_test(PairsNegative --run.problem=radiation_m2 --radiation.groupEdges=1,4
     --radiation.pairs=true --radiation.pairFraction=-0.1)
   problem_test(PairsWithoutFull --run.problem=radiation_m1 --radiation.groupEdges=1,4

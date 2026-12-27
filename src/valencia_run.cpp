@@ -57,6 +57,21 @@ State expandingGas(double x, double gamma, bool perturbed) {
 namespace problems {
 namespace {
 
+// Relativistic Sod and Balsara 1 initial states with the configured gamma.
+// The two opposite jumps close the tube periodically without boundary forcing.
+template <class Model>
+auto shockState(bool inner, double gamma) {
+    auto const g = fo_ccz4::minkowski();
+    double const rho = inner ? 1 : 0.125;
+    double const pressure = inner ? 1 : 0.1;
+    if constexpr (std::is_same_v<Model, grmhd::Coupled>) {
+        grmhd::Primitive const v{rho, {}, pressure, {0.5, inner ? 1.0 : -1.0, 0}, 0};
+        return grmhd::State{g, grmhd::fromPrimitive(g, v, gamma)};
+    } else {
+        return valencia::State{g, valencia::fromPrimitive(g, {rho, {}, pressure}, gamma)};
+    }
+}
+
 template <int N, class Model>
 void evolve(Run const &run) {
     using State = typename Model::State;
@@ -64,20 +79,45 @@ void evolve(Run const &run) {
     using valencia::mass;
     using valencia::tau;
     constexpr bool magnetized = std::is_same_v<Model, grmhd::Coupled>;
-    typename Model::Parameters const p{.gamma = getOptions().hydro.gamma,
-        .fixedMetric = run.name == "grmhd_alfven"};
+    bool const alfven = run.name == "grmhd_alfven";
+    bool const shock = run.name == "grhd_shock" || run.name == "grmhd_shock";
+    if (shock && run.width % 4 != 0) {
+        throw std::invalid_argument("Valencia shock tubes require grid.cellsPerAxis divisible by 4");
+    }
+    auto const &hydro = getOptions().hydro;
+    typename Model::Parameters const p{.gamma = hydro.gamma,
+        .fixedMetric = alfven || shock,
+        .limiter = hydro.valenciaLimiter,
+        .shockThreshold = hydro.shockThreshold,
+        .atmosphere = {hydro.atmosphereDensity, hydro.atmospherePressure, hydro.atmosphereCutoff,
+            hydro.maxMagnetization}};
     fo_ccz4::Dg<1, N, Model> grid(run.width, p);
-    grid.initialize([&](auto const &x) {
-        if constexpr (magnetized) {
-            if (p.fixedMetric) {
-                auto const g = fo_ccz4::minkowski();
-                return State{g, grmhd::fromPrimitive(g, grmhd::alfvenWave(x[0], 0, p.gamma), p.gamma)};
+    if (shock) {
+        auto const inner = shockState<Model>(true, p.gamma);
+        auto const outer = shockState<Model>(false, p.gamma);
+        // Select by element, so coincident Lobatto nodes on opposite sides
+        // of a discontinuity retain their respective one-sided values.
+        std::size_t const quarter = run.width / 4;
+        std::size_t node = 0;
+        grid.initialize([&](auto const &) -> State const & {
+            auto const cell = node++ / N;
+            return cell >= quarter && cell < 3 * quarter ? inner : outer;
+        });
+    } else {
+        grid.initialize([&](auto const &x) {
+            if constexpr (magnetized) {
+                if (alfven) {
+                    auto const g = fo_ccz4::minkowski();
+                    auto const v = grmhd::alfvenWave(x[0], 0, p.gamma);
+                    return State{g, grmhd::fromPrimitive(g, v, p.gamma)};
+                }
+                return grmhd::expandingGas(x[0], p.gamma, true);
+            } else {
+                return valencia::expandingGas(x[0], p.gamma, run.name == "grhd_wave");
             }
-            return grmhd::expandingGas(x[0], p.gamma, true);
-        } else {
-            return valencia::expandingGas(x[0], p.gamma, run.name == "grhd_wave");
-        }
-    });
+        });
+    }
+    double const initialCorrection = grid.statistics().massChange;
     double initialMass = 0;
     grid.forEachNode([&](auto const &, State const &u, double w) {
         initialMass += w * u.fluid[mass];
@@ -125,7 +165,7 @@ void evolve(Run const &run) {
         if constexpr (magnetized) {
             div /= gas.volume;
             divergence += w * div * div;
-            if (p.fixedMetric) {
+            if (alfven) {
                 auto const exact = grmhd::alfvenWave(x[0], time, p.gamma);
                 for (int i = 0; i < 3; ++i) {
                     double const delta = gas.primitive.magnetic[i] - exact.magnetic[i];
@@ -159,19 +199,48 @@ void evolve(Run const &run) {
     if (run.output) {
         csv.close();
     }
-    if (!std::isfinite(finalMass + h + m + divergence + error)) {
+    auto const &stats = grid.statistics();
+    double const change = finalMass - initialMass;
+    // initialMass already includes resets at t=0. Subtract only later corrections.
+    double const corrected = change - (stats.massChange - initialCorrection);
+    if (!std::isfinite(finalMass + h + m + divergence + error) ||
+        !std::isfinite(corrected) || !std::isfinite(stats.energyChange)) {
         throw std::runtime_error("Nonfinite Valencia diagnostics");
     }
-    std::printf("%s steps=%zu t=%.12g gamma=%.12g mass=%.12g relative_mass_change=%.12g",
-        magnetized ? "grmhd" : "valencia", steps, time, p.gamma, finalMass,
-        (finalMass - initialMass) / initialMass);
+    std::printf("%s steps=%zu t=%.12g gamma=%.12g mass=%.12g",
+        magnetized ? "grmhd" : "valencia", steps, time, p.gamma, finalMass);
+    if (initialMass > 0) {
+        std::printf(" relative_mass_change=%.12g", change / initialMass);
+    } else {
+        std::printf(" relative_mass_change=undefined mass_change=%.12g", change);
+    }
     if (!p.fixedMetric) {
         std::printf(" hamiltonian_l2=%.12g momentum_l2=%.12g", std::sqrt(h), std::sqrt(m));
     }
     if constexpr (magnetized) {
         std::printf(" div_B_l2=%.12g", std::sqrt(divergence));
-        if (p.fixedMetric) {
+        if (alfven) {
             std::printf(" magnetic_error_l2=%.12g", std::sqrt(error));
+        }
+    }
+    std::printf(" limiter=%d shock_threshold=%.12g limited_cells=%zu rescaled_cells=%zu",
+        int(p.limiter), p.shockThreshold, stats.limitedCells, stats.rescaledCells);
+    std::printf(" atmosphere_density=%.12g atmosphere_pressure=%.12g atmosphere_cutoff=%.12g"
+                " max_magnetization=%.12g atmosphere_resets=%zu atmosphere_mass_change=%.12g"
+                " atmosphere_energy_change=%.12g initial_atmosphere_mass_change=%.12g",
+        p.atmosphere.density, p.atmosphere.pressure, p.atmosphere.cutoff,
+        p.atmosphere.maxMagnetization, stats.atmosphereResets, stats.massChange, stats.energyChange,
+        initialCorrection);
+    if (initialMass > 0) {
+        std::printf(" corrected_relative_mass_change=%.12g", corrected / initialMass);
+    } else {
+        std::printf(" corrected_relative_mass_change=undefined corrected_mass_change=%.12g", corrected);
+    }
+    if (shock) {
+        std::printf(" initial_inner_x=(0.25,0.75) inner_rho=1 inner_p=1 outer_rho=0.125"
+                    " outer_p=0.1 initial_v=(0,0,0)");
+        if constexpr (magnetized) {
+            std::printf(" inner_B=(0.5,1,0) outer_B=(0.5,-1,0) initial_cleaning=0");
         }
     }
     std::printf("\n");

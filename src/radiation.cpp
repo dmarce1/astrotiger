@@ -284,7 +284,9 @@ int solveImplicitRadiationStage(std::array<T, 4>& uR, std::array<T, 4>& uG, T co
     T const clight_rsla) {
     if (!(rho > 0 && mu > 0 && gamma > 1 && dt >= 0 && opacity.kappa >= 0 &&
             opacity.chi >= opacity.scattering && opacity.scattering >= 0 &&
-            clight_rsla >= 1 && std::isfinite(clight_rsla))) {
+            clight_rsla >= 1 && std::isfinite(clight_rsla) && std::isfinite(rho) &&
+            std::isfinite(mu) && std::isfinite(gamma) && std::isfinite(dt) &&
+            std::isfinite(opacity.kappa) && std::isfinite(opacity.chi))) {
         THROW("Invalid implicit radiation parameters");
     }
     auto const cons = getCodeConstants();
@@ -316,7 +318,7 @@ int solveImplicitRadiationStage(std::array<T, 4>& uR, std::array<T, 4>& uG, T co
         uG[kDimensions] = thermal;
         return 0;
     }
-    if (opacity.kappa > 0 && eqs.er0 > eqs.eps0 && eqs.beta0 == Vector{} && eqs.f0 == Vector{}) {
+    if (opacity.kappa > 0 && eqs.beta0 == Vector{} && eqs.f0 == Vector{}) {
         // At rest with zero flux, solve for heat directly. A change smaller
         // than one ulp of Er can still change the gas temperature by orders
         // of magnitude. In stored units, eliminate Er to get
@@ -326,10 +328,13 @@ int solveImplicitRadiationStage(std::array<T, 4>& uR, std::array<T, 4>& uG, T co
         long double const t = static_cast<long double>(gamma - 1) * mu * cons.amu / cons.kB / rho;
         long double const a = weight * cons.aR * t * t * t * t;
         T const heat = radiation::thermalRoot(thermal + weight * uR[kDimensions], a);
-        // For near-total absorption, use the positive radiation balance
-        // instead of subtracting two nearly equal energies.
+        // Recover radiation directly for deep absorption or when a small
+        // change in a large gas energy could round away. For strong emission
+        // the heat loss is well resolved, so use conservation instead.
         T const transfer = (heat - thermal) / clight_rsla;
-        T const energy = transfer > 0.5 * uR[kDimensions] ?
+        bool const direct = transfer > 0.5 * uR[kDimensions] ||
+            (eqs.er0 <= eqs.eps0 && heat > 0.5 * thermal);
+        T const energy = direct ?
             uR[kDimensions] / (1 + depth) + a * heat * heat * heat * heat / clight_rsla :
             uR[kDimensions] - transfer;
         if (!(heat > 0 && energy > 0 && std::isfinite(heat) && std::isfinite(energy))) {

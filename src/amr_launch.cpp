@@ -40,7 +40,7 @@ enum class Model : std::uint8_t { euler, ader, srhdHll, srhdHllc, helmholtz };
 struct Job {
     // The spatial dimension needs only one bit. Keep the header size fixed
     // and carry the console mesh's species count independently of run options.
-    enum Flag : std::uint8_t { subcycle = 1, mixed = 2, refresh = 4, volume = 8 };
+    enum Flag : std::uint8_t { subcycle = 1, mixed = 2, refresh = 4, volume = 8, binding = 16 };
     int width, levels, speciesCount, maxCycles;
     Model model;
     std::uint8_t flags;
@@ -232,6 +232,10 @@ WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {},
     size_t const count = sites();
     bool const mixed = D == 3 && Mesh::hasTracer && (job.flags & Job::mixed);
     bool const refresh = job.flags & Job::refresh;
+    Endpoint localBinding;
+    if (me && (job.flags & Job::binding)) {
+        endpoint = &localBinding;
+    }
     size_t values = job.values.size();
     size_t owned = 0;
     std::vector<Body> bodies;
@@ -416,7 +420,7 @@ Result launchInterval(Mesh &grid, double time, double end, int maxCycles, TimeSt
     }();
     std::uint8_t const flags = (stepping == TimeStepping::subcycle ? Job::subcycle : 0) |
         (particles.empty() ? 0 : Job::mixed) | (refresh ? Job::refresh : 0) |
-        (D == 3 ? Job::volume : 0);
+        (D == 3 ? Job::volume : 0) | (endpoint ? Job::binding : 0);
     Job common{grid.baseWidth(), grid.maxLevel(), speciesCount, maxCycles, model, flags,
         time, end, length, constant, {}, {}};
     // The Poisson solve reads starting positions and immutable masses.

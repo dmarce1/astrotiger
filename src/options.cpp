@@ -87,6 +87,13 @@ bool processOptions(int argc, char* argv[]) {
             "a benchmark variant (see benchmark/)")
         ("run.finalTime", po::value(&opts.run.finalTime), "override the problem end time");
 
+#ifdef ASTROTIGER_NUCLEAR
+    run.add_options()
+        ("burn.density", withDefault(opts.burn.density), "nuclear_burn density in g/cm^3")
+        ("burn.temperature", withDefault(opts.burn.temperature), "nuclear_burn temperature in K")
+        ("burn.fuel", withDefault(opts.burn.fuel), "isotope or mixture such as {{0.5,C-12},{0.5,O-16}}");
+#endif
+
     auto& scale = opts.grid.scale;
     po::options_description grid("Grid and initial conditions");
     grid.add_options()    //
@@ -145,6 +152,18 @@ bool processOptions(int argc, char* argv[]) {
             "Helmholtz velocity unit in cm/s")
         ("hydro.gamma", withDefault(opts.hydro.gamma),
             "gas adiabatic index, SRHD (1 < gamma <= 2) or MHD (gamma > 1, Brio-Wu default 2)")
+        ("hydro.valenciaLimiter", withDefault(opts.hydro.valenciaLimiter),
+            "enable local Valencia shock limiting and conservative rescaling")
+        ("hydro.shockThreshold", withDefault(opts.hydro.shockThreshold),
+            "relative jump threshold for Valencia subcell updates")
+        ("hydro.atmosphereDensity", withDefault(opts.hydro.atmosphereDensity),
+            "Valencia rest density floor (set with atmospherePressure)")
+        ("hydro.atmospherePressure", withDefault(opts.hydro.atmospherePressure),
+            "Valencia pressure floor (both floors zero disable atmosphere)")
+        ("hydro.atmosphereCutoff", withDefault(opts.hydro.atmosphereCutoff),
+            "reset gas at or below this multiple of the density floor")
+        ("hydro.maxMagnetization", withDefault(opts.hydro.maxMagnetization),
+            "GRMHD Eulerian B^2/rho ceiling (zero disables)")
         ("hydro.srhdSolver", po::value<std::string>(),
             "SRHD Riemann solver, hllc (default) or hll")
         ("hydro.mhdSolver", po::value<std::string>(),
@@ -158,7 +177,7 @@ bool processOptions(int argc, char* argv[]) {
         ("radiation.clightRsla", withDefault(opts.radiation.clightRsla),
             "radiation retardation factor c/c_hat (1 for full light speed)")
         ("radiation.groupEdges", po::value(&opts.radiation.groupEdges),
-            "internal h nu/(kB T_ref) edges, comma separated (radiation_m1/m2/m3)")
+            "internal h nu/(kB T_ref) edges, comma separated (radiation_m1 through radiation_m4)")
         ("radiation.absorption", po::value(&opts.radiation.absorption),
             "absorption per code length, scalar or comma-separated by group (default 10)")
         ("radiation.scattering", po::value(&opts.radiation.scattering),
@@ -167,6 +186,14 @@ bool processOptions(int argc, char* argv[]) {
             "Comptonization model (false, true/kompaneets, relativistic or full)")
         ("radiation.pairs", po::value(&opts.radiation.pairs)->implicit_value(true),
             "enable two-photon pair creation and annihilation with full Comptonization")
+        ("radiation.threePhoton", po::value(&opts.radiation.threePhoton)->implicit_value(true),
+            "include three-photon annihilation (implies radiation.pairs)")
+        ("radiation.threePhotonCutoff", po::value(&opts.radiation.threePhotonCutoff),
+            "minimum photon fraction of the center-of-momentum beam energy (default 0.01)")
+        ("radiation.pairGammas", po::value(&opts.radiation.pairGammas),
+            "nonthermal lepton Lorentz factors starting at 1, comma separated (implies radiation.pairs)")
+        ("radiation.pairWeights", po::value(&opts.radiation.pairWeights),
+            "relative initial weights per pair gamma, comma separated (default all in first bin)")
         ("radiation.pairFraction", po::value(&opts.radiation.pairFraction),
             "initial positrons per net electron for radiation.pairs (default 0)")
         ("radiation.gasBeta", po::value(&opts.radiation.gasBeta),
@@ -220,6 +247,13 @@ bool processOptions(int argc, char* argv[]) {
         }
     }
     po::notify(values);
+#ifdef ASTROTIGER_NUCLEAR
+    if (opts.run.problem != "nuclear_burn" && opts.run.problem != "nuclear-burn" &&
+        (!values["burn.density"].defaulted() ||
+            !values["burn.temperature"].defaulted() || !values["burn.fuel"].defaulted())) {
+        throw std::invalid_argument("burn options require --run.problem=nuclear_burn");
+    }
+#endif
 
     auto const &gravitySolver = values["gravity.solver"].as<std::string>();
     if (gravitySolver == "fmm") {
@@ -259,6 +293,25 @@ bool processOptions(int argc, char* argv[]) {
     if (values.count("radiation.gasTemperature") &&
         !(opts.radiation.gasTemperature > 0 && std::isfinite(opts.radiation.gasTemperature))) {
         throw std::invalid_argument("Expected positive finite --radiation.gasTemperature");
+    }
+    if (values.count("radiation.threePhotonCutoff") &&
+        (!opts.radiation.threePhoton || !(opts.radiation.threePhotonCutoff >= 1e-6 &&
+            opts.radiation.threePhotonCutoff < 2. / 3))) {
+        throw std::invalid_argument(
+            "--radiation.threePhotonCutoff requires threePhoton and a value in [1e-6, 2/3)");
+    }
+    if (values.count("radiation.pairGammas") && opts.radiation.pairGammas.empty()) {
+        throw std::invalid_argument("Empty --radiation.pairGammas");
+    }
+    if (values.count("radiation.pairWeights") &&
+        (opts.radiation.pairWeights.empty() || opts.radiation.pairGammas.empty())) {
+        throw std::invalid_argument("--radiation.pairWeights requires weights and pairGammas");
+    }
+    if (opts.radiation.threePhoton || !opts.radiation.pairGammas.empty()) {
+        if (values.count("radiation.pairs") && !opts.radiation.pairs) {
+            throw std::invalid_argument("threePhoton and pairGammas require --radiation.pairs");
+        }
+        opts.radiation.pairs = true;
     }
     if (opts.radiation.pairs && values["radiation.compton"].defaulted()) {
         compton = "full";
@@ -440,11 +493,19 @@ bool processOptions(int argc, char* argv[]) {
     }
     auto benchmark = opts.run.problem;
     std::replace(benchmark.begin(), benchmark.end(), '-', '_');
-    if ((benchmark == "brio_wu" || benchmark == "brio_wu_3d") &&
+    if (!benchmark.starts_with("grhd_") && !benchmark.starts_with("grmhd_")) {
+        for (auto key : {"hydro.valenciaLimiter", "hydro.shockThreshold", "hydro.atmosphereDensity",
+                 "hydro.atmospherePressure", "hydro.atmosphereCutoff", "hydro.maxMagnetization"}) {
+            if (!values[key].defaulted()) {
+                throw std::invalid_argument(std::string(key) + " requires GRHD or GRMHD");
+            }
+        }
+    }
+    if ((benchmark == "brio_wu" || benchmark == "brio_wu_3d" || benchmark == "grmhd_shock") &&
         values["hydro.gamma"].defaulted()) {
         opts.hydro.gamma = 2;
     }
-    if ((benchmark == "mhd_rotor" || benchmark == "mhd_rotor_3d") &&
+    if ((benchmark == "mhd_rotor" || benchmark == "mhd_rotor_3d" || benchmark == "grhd_shock") &&
         values["hydro.gamma"].defaulted()) {
         opts.hydro.gamma = 1.4;
     }
