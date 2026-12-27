@@ -536,11 +536,13 @@ auto MHD<D, N>::sample(int level, Point x) const -> Sample {
 }
 
 template <int D, int N>
-bool MHD<D, N>::regrid(Layout const &layout) {
+bool MHD<D, N>::regrid(Layout const &layout, std::function<void()> const &beforeChange) {
     if (std::equal(layout_.begin(), layout_.end(), layout.begin(), layout.end(),
             [](auto const &a, auto const &b) { return a.level == b.level && a.box == b.box; })) {
         return false;
     }
+    if (beforeChange)
+        beforeChange();
     // Prolong only freshly reconstructed polynomials. Callers may have
     // modified the public state since the last step or checkpoint.
     if (weno_)
@@ -681,7 +683,7 @@ std::array<double, 8> MHD<D, N>::totals() const {
 #include "amr_mhd/stepping.ipp"
 
 template <int D, int N>
-bool MHD<D, N>::adapt(double threshold) {
+bool MHD<D, N>::adapt(double threshold, std::function<void()> const &beforeChange) {
     if (levels_ == 0) {
         return false;
     }
@@ -719,7 +721,7 @@ bool MHD<D, N>::adapt(double threshold) {
         }
     };
     faces([&](Interface const &face) { compare(face.left, face.right); });
-    return regrid(makeLayout<D>(width_, std::move(tags), mode_, blockSize_));
+    return regrid(makeLayout<D>(width_, std::move(tags), mode_, blockSize_), beforeChange);
 }
 
 template class MHD<2, 2>;

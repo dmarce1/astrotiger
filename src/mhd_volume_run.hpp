@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <limits>
 #include <stdexcept>
@@ -19,7 +20,8 @@
 
 namespace mhd::volume {
 
-inline bool refine(amr::MHD<3, 3>& grid, Case kind, double time) {
+inline bool refine(amr::MHD<3, 3>& grid, Case kind, double time,
+    std::function<void()> const& beforeChange = {}) {
     std::vector<std::vector<amr::PointD<3>>> tags(grid.maxLevel());
     for (int level = 0; level < grid.maxLevel(); ++level) {
         int const n = grid.baseWidth() << level;
@@ -41,7 +43,8 @@ inline bool refine(amr::MHD<3, 3>& grid, Case kind, double time) {
         }
     }
     return grid.regrid(
-        amr::makeLayout<3>(grid.baseWidth(), std::move(tags), grid.layoutMode(), grid.blockSize()));
+        amr::makeLayout<3>(grid.baseWidth(), std::move(tags), grid.layoutMode(), grid.blockSize()),
+        beforeChange);
 }
 
 inline State reference(Case kind, Point const& x, double h, double time) {

@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../src/mhd_volume_run.hpp"
 #include "amr_mhd.hpp"
 #include "mhd_volume_ct.hpp"
 #include "options.hpp"
@@ -99,6 +100,31 @@ TEST_F(VolumeMHD, ThreeDimensionalPatchAdvancePreservesTheCurl) {
         EXPECT_LT(grid.maxMagneticDivergence(), 1.e-11);
         EXPECT_LT(grid.maxNormalJump(), 1.e-11);
     }
+}
+
+TEST_F(VolumeMHD, MovingWaveSamplesTheOldLayoutOncePerMove) {
+    constexpr auto kind = Case::fast;
+    amr::MHD<3, 3> grid(8, 1, amr::LayoutMode::patch, 2);
+    grid.initialize([](Point const& x) { return vol::smoothState(kind, x); },
+        [](Point const& x) { return vol::potential(kind, x); }, vol::background(kind));
+    auto const energy = grid.totals()[4];
+    int calls = 0;
+    auto const sample = [&] {
+        if (calls == 0)
+            EXPECT_EQ(grid.coarseFineFaces(), 0u);
+        else
+            EXPECT_GT(grid.coarseFineFaces(), 0u);
+        ++calls;
+        EXPECT_NEAR(grid.totals()[4], energy, 1e-12);
+        EXPECT_LT(grid.maxMagneticDivergence(), 1e-11);
+        EXPECT_LT(grid.maxNormalJump(), 1e-11);
+    };
+    for (double t : {0., .125}) {
+        ASSERT_TRUE(vol::refine(grid, kind, t, sample));
+        EXPECT_FALSE(vol::refine(grid, kind, t, sample));
+    }
+    EXPECT_EQ(calls, 2);
+    EXPECT_NEAR(grid.totals()[4], energy, 1e-12);
 }
 
 TEST_F(VolumeMHD, ShockTubesReduceToNormalRiemannFluxWithPhysicalEnds) {

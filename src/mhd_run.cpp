@@ -188,11 +188,12 @@ namespace {
                         return state;
                     }
                 };
-                auto const old = sample();
+                tests::RegridState old;
+                auto const beforeChange = [&] { old = sample(); };
                 if constexpr (D == 2) {
-                    if (!tests::refine(grid, *problem, time, options.threshold))
+                    if (!tests::refine(grid, *problem, time, options.threshold, beforeChange))
                         return false;
-                } else if (!volume::refine(grid, *problem, time)) {
+                } else if (!volume::refine(grid, *problem, time, beforeChange)) {
                     return false;
                 }
                 auto const next = sample();
