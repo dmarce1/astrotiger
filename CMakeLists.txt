@@ -81,6 +81,13 @@ set(ASTROTIGER_M4_LATITUDES 64 CACHE STRING "Even Gauss-Legendre order for gray 
 set_source_files_properties(src/m4_closure.cpp src/m4_slab.cpp PROPERTIES
   COMPILE_DEFINITIONS "ASTROTIGER_M4_LATITUDES=${ASTROTIGER_M4_LATITUDES};ASTROTIGER_M3_LATITUDES=${ASTROTIGER_M3_LATITUDES}")
 
+# GCC can otherwise skip alignment when the M1 loop needs over ten bytes
+# of padding. Align the caller since the convergence check is inlined.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+  set_property(SOURCE src/multigroup.cpp APPEND PROPERTY COMPILE_OPTIONS
+    $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-falign-loops=16>)
+endif()
+
 set(astrotiger_src
   src/main.cpp
   src/problems.cpp
