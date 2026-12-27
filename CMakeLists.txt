@@ -102,6 +102,9 @@ set(astrotiger_src
   src/radiation_run.cpp
   src/fld_run.cpp
   src/mcfld/run.cpp
+  src/mcfld/distributed.cpp
+  src/mcfld/distributed_diffusion.cpp
+  src/mcfld/hpx_hydro.cpp
   src/pn_run.cpp
   src/pn_slab.cpp
   src/pn_exchange.cpp
@@ -1127,7 +1130,9 @@ if(BUILD_TESTING)
   add_executable(mcfld_tests tests/test_mcfld.cpp
     tests/test_mcfld_mesh.cpp
     tests/test_mcfld_amr.cpp
-    tests/test_mcfld_regrid.cpp)
+    tests/test_mcfld_regrid.cpp
+    tests/test_mcfld_hydro_subcycle.cpp
+    tests/test_mcfld_clock.cpp)
   target_link_libraries(mcfld_tests PRIVATE mcfld GTest::gtest_main)
   gtest_discover_tests(mcfld_tests)
 
@@ -1143,10 +1148,30 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.McfldAmr PROPERTIES PASS_REGULAR_EXPRESSION "level=2 ")
   problem_test(McfldAmrHydro --run.problem=mcfld --run.mode=sod --amr.layout=octree
     --amr.levels=1 --grid.cellsPerAxis=4 --run.finalTime=0.04)
-  problem_test(McfldSubcycle --run.problem=mcfld --amr.levels=1 --amr.subcycle=true)
+  problem_test(McfldSubcycle --run.problem=mcfld --amr.levels=1 --amr.subcycle=true
+    --amr.regridInterval=0 --grid.cellsPerAxis=4 --run.finalTime=.04 --mcfld.packetsPerCell=2)
+  set_tests_properties(Problems.McfldSubcycle PROPERTIES PASS_REGULAR_EXPRESSION "radiation_steps=4 ")
+  problem_test(McfldDefaultClock --run.problem=mcfld --amr.levels=1
+    --grid.cellsPerAxis=4 --run.finalTime=.04 --mcfld.packetsPerCell=2)
+  set_tests_properties(Problems.McfldDefaultClock PROPERTIES PASS_REGULAR_EXPRESSION "radiation_steps=4 ")
+  problem_test(McfldDefaultRegrid --run.problem=mcfld --amr.levels=2
+    --grid.cellsPerAxis=4 --run.finalTime=.06 --mcfld.packetsPerCell=2)
+  set_tests_properties(Problems.McfldDefaultRegrid PROPERTIES PASS_REGULAR_EXPRESSION "regrids=[1-2] ")
+  problem_test(McfldSync --run.problem=mcfld --amr.levels=1 --amr.subcycle=false
+    --grid.cellsPerAxis=4 --run.finalTime=.04 --mcfld.packetsPerCell=2)
+  set_tests_properties(Problems.McfldSync PROPERTIES PASS_REGULAR_EXPRESSION "radiation_steps=2 ")
+  problem_test(McfldSingleSite --run.problem=mcfld --amr.levels=1 --amr.distributed=true)
+  problem_test(McfldMissingLevels --run.problem=mcfld --amr.subcycle=true)
+  if(ASTROTIGER_AMR_LAUNCHER)
+    add_test(NAME AmrDistributed.Mcfld COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_mcfld_hpx.py $<TARGET_FILE:astrotiger>
+      --launcher "${ASTROTIGER_AMR_LAUNCHER}")
+    set_tests_properties(AmrDistributed.Mcfld PROPERTIES PROCESSORS 2 TIMEOUT 300)
+  endif()
   problem_test(McfldExcessCells --run.problem=mcfld --amr.levels=1 --mcfld.maxCells=32)
   problem_test(McfldCutAmr --run.problem=mcfld --amr.levels=1 --mcfld.subcellInterface=true)
-  set_tests_properties(Problems.McfldSubcycle Problems.McfldExcessCells Problems.McfldCutAmr
+  set_tests_properties(Problems.McfldSingleSite Problems.McfldMissingLevels
+    Problems.McfldExcessCells Problems.McfldCutAmr
     PROPERTIES WILL_FAIL TRUE)
   problem_test(McfldInvalidThreshold --run.problem=mcfld --mcfld.diffusionThreshold=2)
   problem_test(McfldInvalidRsla --run.problem=mcfld --radiation.clightRsla=2)

@@ -438,13 +438,18 @@ bool processOptions(int argc, char* argv[]) {
         bool const sphere = opts.run.mode == "sphere";
         if (opts.amr.levels) {
             if ((!values["amr.layout"].defaulted() && opts.amr.layout != "octree") ||
-                (!values["amr.blockSize"].defaulted() && opts.amr.blockSize != 1) ||
-                opts.amr.subcycle || opts.amr.distributed) {
+                (!values["amr.blockSize"].defaulted() && opts.amr.blockSize != 1)) {
                 throw std::invalid_argument(
-                    "MCFLD requires synchronized, single-locality octree AMR with one cell per leaf");
+                    "MCFLD requires octree AMR with one cell per leaf");
             }
             opts.amr.layout = "octree";
             opts.amr.blockSize = 1;
+        }
+        if (opts.amr.distributed && !opts.amr.levels) {
+            throw std::invalid_argument("Distributed MCFLD requires amr.levels > 0");
+        }
+        if (opts.amr.batchCycles > 1) {
+            throw std::invalid_argument("MCFLD synchronizes at every coarse step");
         }
         if (values["grid.boxLength"].defaulted()) {
             opts.grid.boxLength = sphere ? 1.e10 : 100.;
@@ -816,7 +821,7 @@ bool processOptions(int argc, char* argv[]) {
     }
     bool const refined = opts.amr.levels > 0 || opts.amr.radiationLevels > 0;
     if (!values.count("amr.subcycle"))
-        opts.amr.subcycle = refined && opts.run.problem != "mcfld";
+        opts.amr.subcycle = refined;
     opts.amr.regridByFineStep = opts.amr.subcycle && !values.count("amr.regridInterval");
     if (opts.amr.subcycle && !refined) {
         throw std::invalid_argument("--amr.subcycle requires --amr.levels > 0");
