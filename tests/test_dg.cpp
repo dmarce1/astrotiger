@@ -58,11 +58,18 @@ void checkFusedSynthesis() {
     ASSERT_NE(expected, 0);
     auto const scalar = dgSynthesize<Scalar, 1, 2>({y, x});
     auto const packed = dgSynthesize<Pack, 1, 2>({Pack(y), Pack(x)});
+    std::array<Scalar, 2> shared{y, x};
+    std::array<Pack, 2> sharedPack{Pack(y), Pack(x)};
+    dgSynthesizeInPlace<Scalar, 1, 2>(shared);
+    dgSynthesizeInPlace<Pack, 1, 2>(sharedPack);
+    EXPECT_EQ(shared, scalar);
     EXPECT_EQ(scalar[1], expected);
     EXPECT_EQ(scalar[0], std::fma(Scalar(2), y, -expected));
     for (size_t i = 0; i < Pack::size(); ++i) {
         EXPECT_EQ(packed[1][i], expected);
         EXPECT_EQ(packed[0][i], scalar[0]);
+        EXPECT_EQ(sharedPack[1][i], expected);
+        EXPECT_EQ(sharedPack[0][i], scalar[0]);
     }
 }
 
