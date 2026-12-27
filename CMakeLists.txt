@@ -316,7 +316,15 @@ add_executable(radiation_diffusion benchmark/radiation_diffusion.cpp)
 target_compile_options(radiation_diffusion PRIVATE ${CXX_FLAGS})
 target_link_libraries(radiation_diffusion PRIVATE dg_transforms HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
 
-if(ASTROTIGER_HELMHOLTZ)
+set(ASTROTIGER_NUCLEAR_NETWORK "off" CACHE STRING "Constant-density nuclear reaction network")
+set_property(CACHE ASTROTIGER_NUCLEAR_NETWORK PROPERTY STRINGS
+  off aprox13 he-burn-19am cno_he_burn_34am ase-iron net90)
+if(ASTROTIGER_NUCLEAR_NETWORK AND NOT ASTROTIGER_NUCLEAR_NETWORK MATCHES
+    "^(aprox13|he-burn-19am|cno_he_burn_34am|ase-iron|net90)$")
+  message(FATAL_ERROR "Unknown ASTROTIGER_NUCLEAR_NETWORK: ${ASTROTIGER_NUCLEAR_NETWORK}")
+endif()
+
+if(ASTROTIGER_HELMHOLTZ OR ASTROTIGER_NUCLEAR_NETWORK)
   # Prefer an installed package. A local checkout also works entirely offline.
   if(NOT FETCHCONTENT_SOURCE_DIR_HELMHOLTZ)
     find_package(helmholtz CONFIG QUIET)
@@ -333,6 +341,18 @@ if(ASTROTIGER_HELMHOLTZ)
     endfunction()
     astrotiger_fetch_helmholtz()
   endif()
+endif()
+
+if(ASTROTIGER_NUCLEAR_NETWORK)
+  if(ASTROTIGER_NUCLEAR_NETWORK STREQUAL "net90")
+    enable_language(Fortran)
+  endif()
+  # All translation units must see the same Options layout.
+  add_compile_definitions(ASTROTIGER_NUCLEAR)
+  add_subdirectory(src/nuclear)
+endif()
+
+if(ASTROTIGER_HELMHOLTZ)
   add_library(astro_helmholtz STATIC src/helmholtz_eos.cpp src/saha.cpp)
   target_link_libraries(astro_helmholtz PUBLIC dg_transforms helmholtz::helmholtz)
   target_compile_options(astro_helmholtz PRIVATE -ffp-contract=off
@@ -464,6 +484,10 @@ if(ASTROTIGER_HELMHOLTZ)
   target_link_libraries(astrotiger PRIVATE astro_helmholtz)
 endif()
 
+if(ASTROTIGER_NUCLEAR_NETWORK)
+  target_link_libraries(astrotiger PRIVATE astro_nuclear)
+endif()
+
 target_compile_options(astrotiger PUBLIC
   $<$<CONFIG:Release>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -O3>>
   $<$<CONFIG:Debug>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -O0 -g -fno-omit-frame-pointer -fsanitize=address>>
@@ -482,6 +506,18 @@ if(BUILD_TESTING)
     set_tests_properties(Problems.${name} PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   endfunction()
   problem_test(List --run.listProblems)
+  if(ASTROTIGER_NUCLEAR_NETWORK)
+    problem_test(NuclearBurn --run.problem=nuclear_burn --burn.fuel=He-4)
+    set_tests_properties(Problems.NuclearBurn PROPERTIES
+      PASS_REGULAR_EXPRESSION "network=${ASTROTIGER_NUCLEAR_NETWORK} ")
+    problem_test(NuclearMixture --run.problem=nuclear-burn --burn.density=2e7
+      --burn.temperature=1e9 "--burn.fuel={{0.98,He-4},{0.02,C-12}}" --run.finalTime=1e-8)
+    set_tests_properties(Problems.NuclearMixture PROPERTIES
+      PASS_REGULAR_EXPRESSION "network=${ASTROTIGER_NUCLEAR_NETWORK} density=20000000 ")
+    problem_test(NuclearElement --run.problem=nuclear_burn --burn.fuel=He)
+    problem_test(NuclearWrongProblem --run.problem=sod --burn.fuel=He-4)
+    set_tests_properties(Problems.NuclearElement Problems.NuclearWrongProblem PROPERTIES WILL_FAIL TRUE)
+  endif()
   problem_test(GaugeWave --run.problem=gauge_wave --grid.cellsPerAxis=8 --run.finalTime=0.1)
   set_tests_properties(Problems.GaugeWave PROPERTIES PASS_REGULAR_EXPRESSION "fo_ccz4 steps=[1-9]")
   problem_test(GrhdFlrw --run.problem=grhd_flrw --hydro.gamma=2)

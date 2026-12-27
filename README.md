@@ -17,6 +17,8 @@ ctest --test-dir build -R '^Dg' --output-on-failure
 For optional GPU builds, solver coverage and CPU comparison tests, see
 [CUDA solvers](CUDA.md).
 
+For constant-density burns, see [Nuclear networks](NUCLEAR.md).
+
 The DG operators are header-only C++23 templates. The solver, tests and
 benchmarks link the `dg_transforms` CMake interface target. The compiler
 instantiates the kernels in each consumer and selects its native SIMD width.
