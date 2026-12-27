@@ -115,7 +115,7 @@ constexpr TopsRow temperatures[] = {
     {8.666687102384715, 16, 38, 1667},
     {8.842778361440397, 16, 38, 1690},
 };
-using PlanckTable = std::int32_t[1729];
+using TopsTable = std::int32_t[1729];
 
 #include "z0000.inc"
 #include "z0001.inc"
@@ -130,3 +130,16 @@ using PlanckTable = std::int32_t[1729];
 #include "z0600.inc"
 #include "z0800.inc"
 #include "z1000.inc"
+#include "s0000.inc"
+#include "s0001.inc"
+#include "s0003.inc"
+#include "s0010.inc"
+#include "s0020.inc"
+#include "s0040.inc"
+#include "s0100.inc"
+#include "s0200.inc"
+#include "s0300.inc"
+#include "s0400.inc"
+#include "s0600.inc"
+#include "s0800.inc"
+#include "s1000.inc"

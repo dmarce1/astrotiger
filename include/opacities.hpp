@@ -12,14 +12,18 @@ struct Opacities {
 // rho and thermal energy density e are in code units. X and Z are mass fractions.
 Opacities opacities(double rho, double e, double mu, double gamma, double X, double Z);
 
-// OPAL GN93hz Type 1 Rosseland extinction and LANL TOPS Planck absorption in cm²/g.
+// OPAL GN93hz Rosseland extinction, LANL TOPS Planck absorption and
+// electron scattering derived from TOPS ionization, all in cm²/g.
 // Each throws invalid_argument for unphysical inputs and out_of_range outside
 // its own available interpolation cells.
 double opalRosseland(double rhoCgs, double temperatureK, double X, double Z);
 double topsPlanck(double rhoCgs, double temperatureK, double X, double Z);
 
+// The standalone scattering estimate is independent of the OPAL total.
+double topsScattering(double rhoCgs, double temperatureK, double X, double Z);
+
 // Code-unit models for an EOS-supplied temperature or an ideal gas. Require both
-// tables. Use OPAL for chi, TOPS for kappa and fitted scattering limited to chi.
+// tables. Use OPAL for chi, TOPS for kappa and TOPS-based scattering capped at chi.
 Opacities opalOpacities(double rho, double temperatureK, double X, double Z);
 Opacities opalOpacities(double rho, double e, double mu, double gamma, double X, double Z);
 
