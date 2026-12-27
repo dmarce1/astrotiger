@@ -2184,8 +2184,13 @@ Poisson solver distributes the V-cycle independently of patch ownership,
 so a locality with no hydro patches can still own Poisson cells.
 [Distributed MHD](benchmark/amr_mhd_distributed.md) sends patch interiors
 to the owners each stage and synchronizes shared interfaces on locality zero.
-Physical boundary examples, coupled radiation hydrodynamics, multigroup
-problems and MMS keep their existing solvers.
+
+[Coupled Euler and M1](benchmark/amr_radiation_hydro.md) can also advance
+on independent patches within one HPX locality. For example,
+`--run.problem=radiation_hydro_3d --amr.levels=1 --amr.radiationLevels=0`
+refines the gas while keeping radiation uniform. The gray source uses
+volume quadrature on the finer cell at every overlap. Physical boundary
+examples, multigroup problems and MMS keep their existing solvers.
 
 ### Rigid rotation of the 3D mesh
 
