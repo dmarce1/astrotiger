@@ -6,6 +6,7 @@
 #include <experimental/simd>
 #endif
 #include <iterator>
+#include <limits>
 #include <numeric>
 #include <sstream>
 #include <stdexcept>
@@ -125,6 +126,29 @@ TEST(Box, AxisReversalReadsSinglePassIteratorsOnce) {
     std::array<int, 4> result{};
     Box<2>(2).copyWithReversedAxes(std::istream_iterator<int>(input), {}, result.begin());
     EXPECT_EQ(result, (std::array{1, 3, 2, 4}));
+}
+
+TEST(Box, EmptyVolumeDoesNotMultiplyOversizedSpans) {
+    constexpr int lo = std::numeric_limits<int>::min(), hi = std::numeric_limits<int>::max();
+    constexpr Box<3, int> box{{lo, lo, 0}, {hi, hi, 0}};
+    static_assert(box.volume() == 0);
+    EXPECT_TRUE(box.empty());
+}
+
+TEST(Box, AxisReversalRequiresExactlyOneValuePerCell) {
+    Box<2> const box(2);
+    std::array<int, 5> input{1, 2, 3, 4, 5};
+    std::array<int, 4> output{};
+    EXPECT_THROW(box.copyWithReversedAxes(input.begin(), input.begin() + 3, output.begin()),
+        std::invalid_argument);
+    EXPECT_THROW(box.copyWithReversedAxes(input.begin(), input.end(), output.begin()),
+        std::invalid_argument);
+    EXPECT_EQ(output, (std::array<int, 4>{}));
+    for (auto data : {"1 2 3", "1 2 3 4 5"}) {
+        std::istringstream stream(data);
+        EXPECT_THROW(box.copyWithReversedAxes(std::istream_iterator<int>(stream), {}, output.begin()),
+            std::invalid_argument);
+    }
 }
 
 TEST(Box, PaddingAndReshaping) {
