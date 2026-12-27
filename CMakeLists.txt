@@ -266,7 +266,10 @@ target_compile_options(amr_mhd PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 target_link_options(amr_mhd INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
 
-add_library(cosmology STATIC src/cosmology.cpp)
+set(eb_sources src/eb/background.cpp src/eb/boltzmann.cpp src/eb/recombination.cpp)
+# Keep finite checks and cancellation in the Einstein constraints and stiff H/He solve.
+set_source_files_properties(${eb_sources} PROPERTIES COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off")
+add_library(cosmology STATIC src/cosmology.cpp ${eb_sources})
 target_include_directories(cosmology PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_compile_options(cosmology PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
@@ -1282,6 +1285,12 @@ if(BUILD_TESTING)
   add_test(NAME Radiation.ThickDiffusion
     COMMAND radiation_diffusion --quick --hpx:use-process-mask)
   set_tests_properties(Radiation.ThickDiffusion PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  add_executable(boltzmann_tests tests/test_boltzmann.cpp)
+  target_link_libraries(boltzmann_tests PRIVATE cosmology GTest::gtest_main)
+  target_compile_options(boltzmann_tests PRIVATE ${CXX_FLAGS}
+    $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+  gtest_discover_tests(boltzmann_tests)
+
   add_executable(dark_matter_tests tests/test_dark_matter.cpp)
   target_link_libraries(dark_matter_tests PRIVATE dark_matter HDF5::HDF5 GTest::gtest_main)
   target_compile_options(dark_matter_tests PRIVATE
