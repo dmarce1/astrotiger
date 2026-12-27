@@ -39,6 +39,9 @@ void checkWaves() {
 }
 
 void checkClosures() {
+    std::array<double, 3> isotropic{};
+    radiation::PnSlab(0).rawMoments(std::array{1.5}, isotropic);
+    check(isotropic == std::array{1.5, 0., .5}, "P0 isotropic closure");
     using P1 = problems::P1State<double, 1>;
     auto const p1 = solveRiemannProblem(P1({.25, 1.}), P1({-.2, .75}), 0);
     std::array<double, 2> result;
@@ -52,6 +55,28 @@ void checkClosures() {
         std::array expected{
             m[0] / 3, .6 * m[1], (30 * m[2] - 3 * m[0]) / 35, (70 * m[3] - 15 * m[1]) / 63};
         check(std::abs(m[n + 1] - expected[n - 1]) < 1e-15, "Raw moment closure");
+    }
+}
+
+template <int order>
+void stationaryPulse() {
+    radiation::PnDG<order> grid(0, 3, .25);
+    check(grid.angular().fields() == 1, "P0 field count");
+    for (int i = 0; i < 3; ++i) {
+        for (int q = 0; q < order; ++q) {
+            grid.point(i, q)[0] = 1 + 4 * i + q;
+        }
+    }
+    grid.scatter(100., 1.e8, 2.);    // No transport CFL even across jumps.
+    for (int i = 0; i < 3; ++i) {
+        for (int q = 0; q < order; ++q) {
+            check(grid.point(i, q)[0] == 1 + 4 * i + q, "P0 transported a scattering pulse");
+        }
+    }
+    try {
+        grid.scatter(-1., 0.);
+        throw std::runtime_error("P0 accepted a negative step");
+    } catch (std::invalid_argument const&) {
     }
 }
 
@@ -190,17 +215,45 @@ void inPlaceMean() {
     }
 }
 
-void failedStep() {
-    radiation::PnDG<1> grid(2, 2, .5);
+// Each monopole exchanges energy with its own gas, even with neighboring
+// nodes on opposite sides of thermal equilibrium.
+template <int order>
+void isotropicExchange() {
+    constexpr double ratio = 4., heat = .01;
+    auto const c = getCodeConstants();
+    double const mu = std::pow(1.e-4 / c.aR, .25) * c.kB / (c.amu * heat);
+    radiation::PnDG<order> grid(0, 2, .5);
+    std::array<std::array<double, 4>, 2 * order> gas;
+    gas.fill({0, 0, 0, heat});
+    for (int i = 0; i < 2 * order; ++i) {
+        grid.point(i / order, i % order)[0] = i % 2 ? 2.e-4 : 5.e-5;
+    }
+    grid.exchange(.01, gas, 1., mu, {10, 40, 30}, 2., ratio);
+    for (int i = 0; i < 2 * order; ++i) {
+        double const e = grid.point(i / order, i % order)[0];
+        double const delta = e - (i % 2 ? 2.e-4 : 5.e-5);
+        check(i % 2 ? delta < 0 : delta > 0, "P0 absorption and emission");
+        check(std::abs(gas[i][3] - heat + ratio * delta) < 1.e-16, "P0 local energy balance");
+        check(gas[i][0] == 0, "P0 introduced momentum");
+    }
+}
+
+void failedStep(int degree) {
+    radiation::PnDG<1> grid(degree, 2, .5);
     grid.point(0, 0)[0] = .002;
     grid.point(1, 0)[0] = .003;
     std::array<std::array<double, 4>, 2> gas{{{.01, 0, 0, .01}, {0, .1, 0, .01}}};
+    if (degree == 0) {
+        gas[0][0] = 0;
+        gas[1] = {.01, 0, 0, .01};
+    }
     auto const old = gas;
     try {
-        grid.exchange(.01, gas, 1., 1., {0, 5, 5}, 5. / 3);
+        grid.exchange(.01, gas, 1., 1., {1, 5, 4}, 5. / 3);
         throw std::runtime_error("Accepted invalid gas");
     } catch (std::invalid_argument const&) {
-        check(old == gas && grid.point(0, 0)[0] == .002 && grid.point(0, 0)[1] == 0,
+        check(old == gas && grid.point(0, 0)[0] == .002 && grid.point(1, 0)[0] == .003 &&
+                (!degree || grid.point(0, 0)[1] == 0),
             "Partial update after a failed material solve");
     }
 }
@@ -218,6 +271,9 @@ void refinement(int n) {
 }    // namespace
 
 int main() {
+    checkWaves<0>();
+    stationaryPulse<1>();
+    stationaryPulse<4>();
     checkWaves<1>();
     checkWaves<2>();
     checkWaves<3>();
@@ -226,7 +282,12 @@ int main() {
     checkClosures();
     inPlaceMean();
     stationaryExchange();
-    failedStep();
+    isotropicExchange<1>();
+    isotropicExchange<2>();
+    isotropicExchange<3>();
+    isotropicExchange<4>();
+    failedStep(0);
+    failedStep(2);
     for (int n : {1, 2, 3, 4, 7}) {
         refinement<1>(n);
         refinement<2>(n);

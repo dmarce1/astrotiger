@@ -29,6 +29,17 @@ private:
 enum class Boundary { periodic, multipole, james };
 enum class Method { multigrid = 0, fmm = 1 };    // Checkpoint values.
 
+// Solver-local controls. Separation is measured in box widths. A zero leaf
+// selects four cells per axis in 3D, eight in 2D. Nondefaults are 3D only.
+struct FmmOptions {
+    int degree = 12;        // Even Cartesian expansion degree, 6 through 14.
+    int separation2 = 9;    // Open pairs with squared offset below this (4..16).
+    int leaf = 0;           // 0, 4 or 8 cells per axis.
+    bool smooth = false;    // Smooth volume sources, sixth-order quadrature and force.
+
+    bool operator==(FmmOptions const&) const = default;
+};
+
 struct Options {
     Boundary boundary = Boundary::multipole;
     int order = 2;    // Centered Laplacian and gradient, 2 or 4.
@@ -44,6 +55,7 @@ struct Options {
     int hermiteDegree = 0;       // 1..3 solve differentiated equations, zero disables.
     Method method = Method::multigrid;
     int dimensions = 3;    // Scalar FMM also accepts 2 for Poisson on a square.
+    FmmOptions fmm{};
 };
 
 struct Convergence {
@@ -96,7 +108,7 @@ public:
 
     int smootherWidth() const;    // One for the scalar path.
 
-    // potential() also exposes order/2 ghost layers on each face.
+    // potential() exposes order/2 ghost layers, three with smooth FMM.
     std::span<double const> potentialRow(int i, int j) const;
     std::span<double const> potentialRow(int i) const;    // 2D
     double potential(int i, int j, int k = 0) const;

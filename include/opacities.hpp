@@ -12,6 +12,15 @@ struct Opacities {
 // rho and thermal energy density e are in code units. X and Z are mass fractions.
 Opacities opacities(double rho, double e, double mu, double gamma, double X, double Z);
 
+// OPAL GN93hz Type 1 total Rosseland extinction in cm²/g. Throws invalid_argument
+// for unphysical inputs and out_of_range outside the available interpolation cells.
+double opalRosseland(double rhoCgs, double temperatureK, double X, double Z);
+
+// Code-unit models for an EOS-supplied temperature or an ideal gas. Use OPAL
+// for chi, the stellar fit for kappa and fitted scattering limited to chi.
+Opacities opalOpacities(double rho, double temperatureK, double X, double Z);
+Opacities opalOpacities(double rho, double e, double mu, double gamma, double X, double Z);
+
 inline constexpr Opacities kMarshakOpacities{100, 100, 0, true};
 inline constexpr Opacities kGaussianOpacities{0, 5, 5};
 inline constexpr double kHeatingAbsorption = 1e-5;

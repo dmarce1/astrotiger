@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <initializer_list>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 
 #include "container_arithmetic.hpp"
@@ -144,7 +145,7 @@ struct Matrix {
     constexpr Matrix operator*(Type const& a) const {
         Matrix B;
         for (size_t k = 0; k < size(); k++) {
-            B.values_[k] = a * values_[k];
+            B.values_[k] = container_detail::entryProduct<Type>(a, values_[k]);
         }
         return B;
     }
@@ -301,7 +302,7 @@ struct Matrix<Type, rows, 1> {
     constexpr Matrix operator*(Type const& a) const {
         Matrix B;
         for (size_t k = 0; k < size(); k++) {
-            B.values_[k] = a * values_[k];
+            B.values_[k] = container_detail::entryProduct<Type>(a, values_[k]);
         }
         return B;
     }
@@ -454,7 +455,7 @@ struct Matrix<Type, 1, 1> {
 
     constexpr Matrix operator*(Type const& a) const {
         Matrix B;
-        B.value_ = a * value_;
+        B.value_ = container_detail::entryProduct<Type>(a, value_);
         return B;
     }
     constexpr Matrix operator/(Type const& a) const {
@@ -503,7 +504,7 @@ constexpr auto operator*(Matrix<T, R, C> const& a, S scale) {
     Matrix<decltype(T{} * scale), R, C> result;
     for (int i = 0; i < R; ++i) {
         for (int j = 0; j < C; ++j) {
-            result(i, j) = a(i, j) * scale;
+            result(i, j) = container_detail::entryProduct<decltype(T{} * scale)>(a(i, j), scale);
         }
     }
     return result;
@@ -532,7 +533,7 @@ template <typename T, int R, int C, typename S>
 constexpr auto& operator*=(Matrix<T, R, C>& a, S scale) {
     for (int i = 0; i < R; ++i) {
         for (int j = 0; j < C; ++j) {
-            a(i, j) *= scale;
+            a(i, j) = container_detail::entryProduct<T>(a(i, j), scale);
         }
     }
     return a;
@@ -557,9 +558,14 @@ Matrix<T, extent, resultWidth> operator*(
     Matrix<T, extent, resultWidth> C;
     for (int n = 0; n < extent; n++) {
         for (int l = 0; l < resultWidth; l++) {
-            C(n, l) = A(n, 0) * B(0, l);
-            for (int m = 1; m < innerSize; m++) {
-                C(n, l) += A(n, m) * B(m, l);
+            if constexpr (std::is_integral_v<T>) {
+                C(n, l) = container_detail::integerDot<T>(innerSize,
+                    [&](int m) { return A(n, m); }, [&](int m) { return B(m, l); });
+            } else {
+                C(n, l) = A(n, 0) * B(0, l);
+                for (int m = 1; m < innerSize; m++) {
+                    C(n, l) += A(n, m) * B(m, l);
+                }
             }
         }
     }
