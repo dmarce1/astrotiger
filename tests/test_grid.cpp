@@ -1,5 +1,6 @@
 // Check refinement coordinates, Silo snapshots and DG checkpoints.
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
@@ -233,6 +234,21 @@ TEST(GridOutput, AllCubicModesRoundTrip) {
 
 TEST(GridOutput, TensorModesRoundTrip) {
     checkGridOutput<double, 2, 3, Degree::tensor>();
+}
+
+TEST(GridOutput, RejectsInvalidSpeciesBeforeReconstructingFractions) {
+    std::array<double, 1> const zero{};
+    EXPECT_THROW(checkpoint::checkSpecies(zero, 1, zero, "legacy"), std::runtime_error);
+    constexpr double big = std::numeric_limits<double>::max();
+    std::array const rho{big};
+    std::array const bad{big, big};
+    std::array const modes{rho, rho};
+    std::feclearexcept(FE_ALL_EXCEPT);
+    EXPECT_THROW(checkpoint::checkSpecies(bad, 2, rho, "means"), std::runtime_error);
+    EXPECT_THROW(checkpoint::speciesModes<true>(true, bad, bad, 2, modes, "slopes"),
+        std::runtime_error);
+    EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+    EXPECT_NO_THROW(checkpoint::checkSpecies(std::array{big / 2, big / 2}, 2, rho, "means"));
 }
 
 TEST(GridOutput, ShiftedGridRestoresSpeciesBoundaryAndSiloCoordinates) {

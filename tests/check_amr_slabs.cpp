@@ -1,0 +1,293 @@
+// HPX-only comparison of each worker's slab with the complete serial field.
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdio>
+#include <limits>
+#include <numeric>
+#include <span>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+#include <hpx/hpx.hpp>
+#include <hpx/hpx_init.hpp>
+
+#include "amr_collectives.hpp"
+#include "amr_launch.hpp"
+#include "amr_poisson.hpp"
+#include "amr_slab_gas.hpp"
+#include "amr_slab_particles.hpp"
+#include "gravity.hpp"
+
+namespace slabs {
+
+namespace d = amr::distributed;
+
+bool layout(d::PeriodicPoisson &solver, int n) {
+    int const unit = n == 2 ? 1 : 2;
+    int const groups = n / unit, sites = int(d::sites());
+    int first = 0;
+    for (int site = 0; site < sites; ++site) {
+        int const planes = unit * (groups / sites + (site < groups % sites));
+        if (size_t(site) == d::rank() &&
+            (solver.firstPlane() != first || solver.planeCount() != planes)) {
+            return false;
+        }
+        for (int i = first; i < first + planes; ++i) {
+            if (solver.owner(i) != size_t(site)) {
+                return false;
+            }
+        }
+        first += planes;
+    }
+    auto const size = solver.scalarSource().size();
+    return size == size_t(solver.planeCount()) * n * n && size < size_t(n) * n * n &&
+        solver.owner(-1) == solver.owner(n - 1) && solver.owner(n) == solver.owner(0);
+}
+
+bool traffic(d::Result const &t, d::PeriodicPoisson const &solver, int n, int cycles) {
+    if (t.poissonBytes != t.gravityBytes || t.poissonPackets != t.gravityPackets ||
+        t.poissonCycles != size_t(cycles) ||
+        t.poissonCells != (cycles ? size_t(solver.planeCount()) * n * n : 0)) {
+        return false;
+    }
+    if (!cycles || !solver.planeCount()) {
+        // A uniform source needs two ordered means and one norm. Only
+        // nonfinal active slabs forward these partial sums.
+        constexpr int bits = std::numeric_limits<double>::digits;
+        constexpr int parts = (std::numeric_limits<long double>::digits + bits - 1) / bits;
+        bool const forwards = solver.firstPlane() + solver.planeCount() < n;
+        return t.poissonPackets == (forwards ? 3u : 0u) &&
+            t.poissonBytes == (forwards ? sizeof(double) * (2 * (parts + 1) + 1) : 0);
+    }
+    // Every V-cycle exchanges at least the fine-level color passes.
+    size_t const passes = cycles * (n == 2 ? 32 : 8);
+    return t.poissonPackets >= passes &&
+        t.poissonBytes >= passes * (n == 2 ? 2 : n * n) * sizeof(double);
+}
+
+bool matches(d::PeriodicPoisson const &solver, gravity::Solver const &reference, int n) {
+    int const first = solver.firstPlane(), end = first + solver.planeCount();
+    if (first == end) {
+        return true;
+    }
+    // Both neighboring planes supply potential. Only interior cells have a force.
+    for (int i = first - 1; i <= end; ++i) {
+        for (int j = 0; j < n; ++j) {
+            auto const row = reference.potentialRow((i + n) % n, j);
+            if (!std::ranges::equal(solver.potentialRow(i, j), row)) {
+                return false;
+            }
+            for (int k = 0; k < n; ++k) {
+                if (solver.potential(i, j, k) != row[k] ||
+                    (first <= i && i < end &&
+                        solver.acceleration(i, j, k) != reference.acceleration(i, j, k))) {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+// A single non-dyadic patch on a worker. Locality zero has no leaves,
+// but owns a slab. The middle gas cell and periodic clouds cross cuts.
+struct Patch {
+    amr::PatchBox<3> box{0, amr::Region<3>(3)};
+    std::array<std::array<double, 27>, 1> density{};
+    int baseWidth() const { return 3; }
+    int maxLevel() const { return 0; }
+    size_t size() const { return 1; }
+    size_t owner(size_t) const { return 1; }
+    size_t leafAt(amr::PointD<3>) const { return 0; }
+    auto const &region(size_t) const { return box; }
+    auto const &getDensity() const { return density; }
+    auto const &state(size_t) const {
+        if (d::rank() != 1) {
+            throw std::logic_error("Access to a remote patch");
+        }
+        return *this;
+    }
+};
+
+bool transfers() {
+    constexpr int n = 8;
+    Patch mesh;
+    std::iota(mesh.density[0].begin(), mesh.density[0].end(), 1.);
+    using dark_matter::Particle;
+    std::array const particles{Particle{{0., 0.3, 0.99}, {}, .035},
+        Particle{{.5, .99, .1}, {}, .25}, Particle{{.999, .3, .99}, {}, .001},
+        Particle{{.26, .7, .4}, {}, .01}, Particle{{.73, .3, .7}, {}, .005}};
+    bool const owner = d::rank() == 1;
+    std::vector<d::Body> bodies;
+    if (owner) {
+        for (size_t i = 0; i < particles.size(); ++i) {
+            bodies.push_back({i, particles[i]});
+        }
+    }
+    d::ParticleBatch batch(bodies, 1., particles);
+    d::PeriodicPoisson field(n, 1., 1.);
+    d::SlabGas gas(mesh, field, n);
+    d::SlabParticles clouds(field, n, 1.);
+    d::Result traffic;
+    auto const views = [](auto const &packets) {
+        std::vector<std::span<double const>> in;
+        for (auto const &packet : packets) {
+            in.emplace_back(packet);
+        }
+        return in;
+    };
+    d::GravityBuffers out(d::sites());
+    gas.pack(out);
+    clouds.pack(batch, out);
+    auto const queries = d::exchange(std::move(out));
+    auto in = views(queries);
+    auto rho = field.scalarSource();
+    gas.deposit(in, rho);
+    clouds.deposit(in, rho);
+
+    // Brute-force intersection on the common 24^3 lattice.
+    auto const visit = [&](auto const &apply) {
+        forEach(mesh.box.box, [&](auto x) {
+            auto const overlap = [](int a, int i) {
+                return std::max(0, std::min(n * (a + 1), 3 * (i + 1)) - std::max(n * a, 3 * i));
+            };
+            forEach(amr::Region<3>(n), [&](auto y) {
+                int const volume = overlap(x[0], y[0]) * overlap(x[1], y[1]) * overlap(x[2], y[2]);
+                if (volume) {
+                    apply(mesh.box.box.flatten(x), y[0], y[1], y[2], double(volume));
+                }
+            });
+        });
+    };
+    gravity::Solver serial(n, 1., {.boundary = gravity::Boundary::periodic,
+        .gravitationalConstant = 1., .tolerance = 1.e-11});
+    auto all = serial.scalarSource();
+    std::fill(all.begin(), all.end(), 0.);
+    visit([&](size_t cell, int i, int j, int k, double volume) {
+        all[(i * n + j) * n + k] += (mesh.density[0][cell] * (1. / 27)) * volume;
+    });
+    dark_matter::detail::deposit(particles, all, n, 1.);
+    bool equal = std::ranges::equal(rho, all.subspan(field.firstPlane() * n * n, rho.size()));
+    serial.solve(all);
+    field.solve(traffic);
+    std::vector<double> leaf(owner ? 4 * 27 : 0), force(3 * bodies.size());
+    d::GravityBuffers answers(d::sites());
+    gas.sample(answers, {}, false, traffic, leaf);
+    clouds.sample(in, {}, false, answers, traffic);
+    auto const replies = d::exchange(std::move(answers));
+    auto received = views(replies);
+    gas.unpack(received, leaf, false);
+    clouds.unpack(batch, received, force, mesh, traffic, [](auto, double) {});
+    for (auto v : received) {
+        equal &= v.empty();
+    }
+    if (!d::rank()) {
+        double energy = 0;
+        batch.balance({}, force, energy);
+        dark_matter::detail::Cloud const cloud(n, 1.);
+        equal &= energy == dark_matter::detail::potentialEnergy(particles, cloud, serial);
+    }
+    if (owner) {
+        std::vector<double> expected(leaf.size());
+        visit([&](size_t cell, int i, int j, int k, double volume) {
+            double const w = volume / (n * n * n);
+            auto const g = serial.acceleration(i, j, k);
+            for (int axis = 0; axis < 3; ++axis) {
+                expected[3 * cell + axis] += w * g[axis];
+            }
+            expected[81 + cell] += w * serial.potential(i, j, k);
+        });
+        equal &= expected == leaf;
+        dark_matter::detail::Cloud const cloud(n, 1.);
+        for (size_t a = 0; a < particles.size(); ++a) {
+            auto const g = cloud.acceleration(serial, particles[a].position);
+            equal &= std::equal(g.begin(), g.end(), force.begin() + 3 * a);
+        }
+    }
+    return equal;
+}
+
+int verify() {
+    int failures = 0;
+    if (d::sites() < 2) {
+        return 1;
+    }
+    if (!transfers()) {
+        std::fprintf(stderr, "Deposit or force mismatch on site %zu\n", d::rank());
+        ++failures;
+    }
+    for (int cycles : {0, 24}) {
+        for (int n : {2, 4, 8, 16, 32}) {
+            d::PeriodicPoisson solver(n, 2.75, 0.75, cycles);
+            if (d::maximum({double(!layout(solver, n)), 0, 0, 0})[0]) {
+                std::fprintf(stderr, "Invalid distributed slab layout at n=%d\n", n);
+                return 1;
+            }
+            auto local = solver.scalarSource();
+            // A bad source on a remote slab must reject the solve on all workers.
+            if (d::rank() == 1) {
+                local.front() = std::numeric_limits<double>::quiet_NaN();
+            }
+            d::Result rejected;
+            try {
+                solver.solve(rejected);
+                ++failures;
+            } catch (std::invalid_argument const &) {
+            }
+            // Only this test allocates a serial reference on every locality.
+            gravity::Solver serial(n, 2.75, {.boundary = gravity::Boundary::periodic,
+                .gravitationalConstant = 0.75, .tolerance = 1.e-11, .symmetricCycles = cycles});
+            for (int pass : {1, 0, 2}) {
+                auto all = serial.scalarSource();
+                // A partial sum can exceed double range even for a finite uniform mean.
+                constexpr bool wide = std::numeric_limits<long double>::max_exponent >
+                    std::numeric_limits<double>::max_exponent;
+                double const base = !pass && wide ? 0x1p1022 : 1.;
+                for (size_t i = 0; i < all.size(); ++i) {
+                    all[i] = base + 0.125 * pass * std::sin((i + 1.) * 0.1234);
+                }
+                all.front() += 10 * pass;
+                all.back() += 0.5 * pass;
+                double const mean = double(std::accumulate(all.begin(), all.end(), 0.L) / all.size());
+                std::copy_n(all.begin() + solver.firstPlane() * n * n, local.size(), local.begin());
+                auto const expected = serial.solve(all).final;
+                d::Result t;
+                double const residual = solver.solve(t);
+                if (residual != expected.relativeResidual || solver.background() != mean ||
+                    !traffic(t, solver, n, expected.cycles) || !matches(solver, serial, n)) {
+                    std::fprintf(stderr, "Slab mismatch on site %zu at n=%d cycles=%d pass=%d\n",
+                        d::rank(), n, cycles, pass);
+                    ++failures;
+                }
+            }
+        }
+    }
+    return failures;
+}
+
+}    // namespace slabs
+
+HPX_PLAIN_ACTION(slabs::verify, verifySlabs_action);
+
+int hpx_main(int, char **) {
+    std::vector<hpx::future<int>> checks;
+    for (auto const &id : hpx::find_all_localities()) {
+        checks.push_back(hpx::async<verifySlabs_action>(id));
+    }
+    int failures = 0;
+    for (auto &check : checks) {
+        failures += check.get();
+    }
+    std::printf("HPX slab checks on %zu localities, failures %d\n", checks.size(), failures);
+    hpx::finalize();
+    return failures ? 1 : 0;
+}
+
+int main(int argc, char **argv) {
+    hpx::init_params params;
+    params.cfg = {"hpx.stacks.small_size=1048576"};
+    return hpx::init(argc, argv, params);
+}

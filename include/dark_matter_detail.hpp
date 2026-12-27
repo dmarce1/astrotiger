@@ -84,11 +84,10 @@ inline double wrap(double x, double length) {
     return x == length ? 0 : x;
 }
 
-double deposit(auto const &sources, std::span<double> density, int width, double length) {
-    if (width < 4 || std::size_t(width) > density.size() / width / width ||
-        density.size() != std::size_t(width) * width * width) {
-        throw std::invalid_argument("Expected one density per dark matter mesh cell");
-    }
+// The same ordered CIC arithmetic applies on a full grid and on a slab.
+// A slab skips the other owner's corners of a straddling cloud.
+double depositPlanes(auto const &sources, std::span<double> density, int width, double length,
+    int first, int planes) {
     long double const r = static_cast<long double>(width) / length;
     long double const factor = r * r * r;
     if (factor < std::numeric_limits<double>::denorm_min() ||
@@ -102,7 +101,10 @@ double deposit(auto const &sources, std::span<double> density, int width, double
     for (auto const &particle : sources) {
         auto const add = [&](auto rho) {
             cloud.visit(particle.position, [&](int i, int j, int k, double w) {
-                auto &cell = density[(std::size_t(i) * width + j) * width + k];
+                if (i < first || i >= first + planes) {
+                    return;
+                }
+                auto &cell = density[(std::size_t(i - first) * width + j) * width + k];
                 cell += w * rho;
                 peak = std::max(peak, cell);
             });
@@ -116,6 +118,14 @@ double deposit(auto const &sources, std::span<double> density, int width, double
         }
     }
     return peak;
+}
+
+double deposit(auto const &sources, std::span<double> density, int width, double length) {
+    if (width < 4 || std::size_t(width) > density.size() / width / width ||
+        density.size() != std::size_t(width) * width * width) {
+        throw std::invalid_argument("Expected one density per dark matter mesh cell");
+    }
+    return depositPlanes(sources, density, width, length, 0, width);
 }
 
 gravity::KickCorrection balance(auto const &sources, Cloud const &cloud,
