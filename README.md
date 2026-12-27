@@ -2463,6 +2463,49 @@ stationary solution. The Hamiltonian and momentum columns give $L^2$
 norms of the vacuum constraint residuals. Vector norms sum the squared
 component errors before integration.
 
+## Single Schwarzschild moving puncture
+
+```sh
+ctest --test-dir build -R '^(Puncture|Problems.Puncture)' --output-on-failure
+./build/astrotiger --run.problem=schwarzschild_puncture --grid.order=4 --output.interval=2
+```
+
+This short 3D vacuum test starts from a centered, unboosted hole, with
+$G=c=M=1$, $\psi=1+1/(2r)$, $\gamma_{ij}=\psi^4\delta_{ij}$,
+$K_{ij}=0$, zero shift and driver, and $\alpha=\phi=\psi^{-2}$.
+See [Baumgarte et al., Eqs. 37–38](https://arxiv.org/pdf/1211.6632#page=10).
+The puncture stays at the origin by symmetry. The fields evolve under
+advective 1+log slicing and the live Gamma-driver with $f=3/4$,
+$\eta=0$, $K_0=0$, $\kappa=(0.1,0,0.5)$, $\mu=0.2$ and $e=1$.
+There is no inner boundary or lapse floor.
+
+The default box is $[-6,6]^3$, with four elements per axis and a final
+time of $0.25M$. Set `--grid.boxLength` above $1M$ to enclose the throat
+and `--grid.cellsPerAxis` to a multiple of four so the origin
+is always an element corner. The outer DG elements use four Lobatto
+points per axis (P3), path-conservative HLLEM coupling, and fixed
+initial exterior traces. As in
+[Dumbser et al., §IV.E](https://arxiv.org/pdf/1707.09910#page=20), the
+inner half of each axis defines a permanently limited cube. Each of its
+elements stores seven **point-centered finite-difference subcells** per
+axis. This implementation uses one-sided WENO3 derivatives with local
+Lax–Friedrichs dissipation on the 47 PDE fields and evaluates the 11
+local ODEs on the same grid. To avoid differencing the initial $1/r$
+singularities in $A_i$ and $P_i$, the WENO stencils reconstruct
+$\alpha A_i$ and $\phi P_i$. The chain rule recovers logarithmic
+gradients for the existing point kernel. All 58 fields evolve freely.
+Cubic interpolation exchanges two ghost layers and one exterior trace
+at every SSPRK3 stage. The singular point is never sampled.
+
+`schwarzschild_puncture.csv` records global extrema and coordinate-volume
+RMS Hamiltonian, momentum and first-order reduction residuals on
+$r\ge 0.5$. The last combines $A_i-\partial_i\log\alpha$ and
+$P_i-\partial_i\log\phi$. The mask only affects diagnostics. It is
+the initial throat radius and does not track the horizon. This small
+box with prescribed outer data is intended for short gauge and
+constraint regressions. Longer runs can be affected by incoming
+boundary errors.
+
 ## Valencia GRHD coupled to FO-CCZ4
 
 `grhd_flrw` evolves a homogeneous expanding ideal gas. `grhd_wave` adds a

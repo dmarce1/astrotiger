@@ -233,6 +233,7 @@ add_subdirectory(src/mcfld)
 
 add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
   src/kerr_schild.cpp src/kerr_schild_run.cpp
+  src/schwarzschild_puncture.cpp src/schwarzschild_puncture_run.cpp
   src/valencia.cpp src/valencia_coupled.cpp src/valencia_run.cpp
   src/valencia_atmosphere.cpp src/tov.cpp src/tov_run.cpp
   src/grmhd.cpp src/grmhd_coupled.cpp)
@@ -631,6 +632,12 @@ if(BUILD_TESTING)
   endforeach()
   problem_test(KerrSchild_InvalidOrder --run.problem=kerr --grid.order=1)
   set_tests_properties(Problems.KerrSchild_InvalidOrder PROPERTIES WILL_FAIL TRUE)
+  problem_test(Puncture --run.problem=schwarzschild_puncture --run.finalTime=0.04 --output.interval=1)
+  set_tests_properties(Problems.Puncture PROPERTIES
+    PASS_REGULAR_EXPRESSION "schwarzschild_puncture steps=[1-9].*limited_elements=8 nodes=6328")
+  problem_test(PunctureInvalidGrid --run.problem=schwarzschild_puncture --grid.cellsPerAxis=6)
+  problem_test(PunctureInvalidOrder --run.problem=schwarzschild_puncture --grid.order=3)
+  set_tests_properties(Problems.PunctureInvalidGrid Problems.PunctureInvalidOrder PROPERTIES WILL_FAIL TRUE)
   problem_test(GaugeWave --run.problem=gauge_wave --grid.cellsPerAxis=8 --run.finalTime=0.1)
   set_tests_properties(Problems.GaugeWave PROPERTIES PASS_REGULAR_EXPRESSION "fo_ccz4 steps=[1-9]")
   problem_test(GrhdFlrw --run.problem=grhd_flrw --hydro.gamma=2)
@@ -665,6 +672,7 @@ if(BUILD_TESTING)
     tests/test_valencia.cpp tests/test_valencia_coupled.cpp
     tests/test_valencia_shock.cpp tests/test_valencia_atmosphere.cpp
     tests/test_kerr_schild.cpp tests/test_kerr_schild_run.cpp
+    tests/test_schwarzschild_puncture.cpp
     tests/test_fo_ccz4_box.cpp tests/test_tov.cpp tests/test_tov_coupled.cpp
     tests/test_grmhd.cpp tests/test_grmhd_wave.cpp tests/test_grmhd_coupled.cpp)
   target_link_libraries(fo_ccz4_tests PRIVATE fo_ccz4 GTest::gtest_main)
