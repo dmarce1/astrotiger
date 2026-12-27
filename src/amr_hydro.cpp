@@ -103,12 +103,13 @@ double HydroImpl<I, D, Model>::advance(
     bool const weno = getOptions().hydro.weno();
 #ifdef OCTOII_CUDA
     if constexpr (hasTracer) {
-        if (!partition_ && !local && !scaled && !split && !weno && !omega_.rotating() &&
+        if (!partition_ && (!local || (kAder && speciesCount_ < 2)) &&
+            !scaled && !split && !weno && !omega_.rotating() &&
             !kick.recordMass && refinementRatio() == 2) {
-            if (double const accepted = advanceEndpoint(time, finalTime); accepted > 0)
+            if (double const accepted = advanceEndpoint(time, finalTime, coarsest, finest); accepted > 0)
                 return accepted;
         }
-        // Host operators, subcycling, rejection and CPU fallback need the
+        // Host operators, other schedules, rejection and CPU fallback need the
         // last accepted fields before sampling speeds or saving a rollback.
         hostState();
         if (cudaBatch_.batch.use_count() > 1) cudaBatch_.batch.reset();

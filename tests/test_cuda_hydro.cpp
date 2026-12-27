@@ -5,6 +5,7 @@
 #include <limits>
 #include <numbers>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -14,6 +15,7 @@
 #include "cuda_hydro.hpp"
 #include "hydro_problems.hpp"
 #include "options.hpp"
+#include "species.hpp"
 #include "srhd_problems.hpp"
 
 namespace {
@@ -146,12 +148,13 @@ TEST(CudaHydro, DerivativeWithColdGasAndShockControl) {
 }
 
 template <typename Mesh>
-double checkStep(Mesh& mesh, amr::TimeStepping stepping, std::size_t subfaces = 0, double time = 0) {
+double checkStep(Mesh& mesh, amr::TimeStepping stepping, std::size_t subfaces = 0,
+    double time = 0, typename Mesh::Kick const &kick = {}) {
     auto reference = mesh;
     auto const initial = mesh.totals();
     auto const advance = [&](auto& grid, Mode mode) {
         ScopedMode const dispatch(mode);
-        return grid.advance(time, time + 0.001, stepping);
+        return grid.advance(time, time + 0.001, stepping, kick);
     };
     auto const before = astro_cuda::hydro::completedBatches();
     auto const mortars = astro_cuda::hydro::completedMortars();
@@ -285,9 +288,8 @@ TEST(CudaHydro, AderExpandingRotationOnMixedLevels) {
 }
 
 template <typename Mesh>
-void checkNestedMortars(int species = 0) {
+auto nestedLayout() {
     constexpr int D = Mesh::dimensions;
-    SCOPED_TRACE(D);
     using Region = amr::Region<D>;
     // The outer interfaces cross every periodic seam. The middle level
     // serves as both fine and coarse neighbor during the same drift.
@@ -301,7 +303,14 @@ void checkNestedMortars(int species = 0) {
     for (auto const& box : amr::subtract(middle, core)) {
         layout.push_back({1, box});
     }
+    return layout;
+}
 
+template <typename Mesh>
+void checkNestedMortars(int species = 0) {
+    constexpr int D = Mesh::dimensions;
+    SCOPED_TRACE(D);
+    auto const layout = nestedLayout<Mesh>();
     Options::Grid grid;
     if constexpr (D == 3) {
         // A contracting box has different angular rates on the two fine
@@ -355,6 +364,118 @@ TEST(CudaHydro, AderThreeLevelMortars) {
     if (!astro_cuda::available()) GTEST_SKIP();
     checkNestedMortars<amr::AderHydro>();
     checkNestedMortars<amr::AderHydro3D>();
+}
+
+template <typename Mesh>
+void checkResidentAder(auto const &initial, int constituents = 0) {
+    constexpr int D = Mesh::dimensions;
+    SCOPED_TRACE(D);
+    // No rotation here. Every tick contributes to the same drift budget.
+    Mesh reference(4, 2);
+    reference.reset(nestedLayout<Mesh>());
+    reference.initialize(initial);
+    if (constituents) reference.initializeSpecies(constituents);
+    auto const conserved = reference.totals();
+    auto device = reference;
+    // The outer mortar is visited twice, the inner one four times.
+    constexpr std::size_t faces = 2 * D * (2 * (D == 2 ? 6 : 36) + 4 * (D == 2 ? 4 : 16));
+    constexpr auto local = amr::TimeStepping::subcycle;
+    double time = 0;
+    for (double stop : {.00025, .000625}) {
+        SCOPED_TRACE(stop);
+        ScopedMode const cpu(Mode::cpu);
+        ASSERT_EQ(reference.advance(time, stop, local), stop - time);
+        ScopedMode const gpu(Mode::gpu);
+        auto const before = astro_cuda::transfers();
+        auto const predictors = astro_cuda::hydro::completedBatches();
+        auto const limits = astro_cuda::hydro::completedLimits();
+        auto const mortars = astro_cuda::hydro::completedMortars();
+        ASSERT_EQ(device.advance(time, stop, local), stop - time);
+        auto const after = astro_cuda::transfers();
+        EXPECT_EQ(device.lastFineSteps(), 4);
+        EXPECT_EQ(device.lastCellUpdates(), reference.lastCellUpdates());
+        EXPECT_EQ(astro_cuda::hydro::completedBatches() - predictors, 4u);
+        EXPECT_EQ(astro_cuda::hydro::completedLimits() - limits, 4u);
+        EXPECT_EQ(astro_cuda::hydro::completedMortars() - mortars, faces);
+        if (time > 0) {
+            EXPECT_EQ(after.uploads, before.uploads);
+            EXPECT_EQ(after.bytesToDevice, before.bytesToDevice);
+            EXPECT_EQ(after.downloads - before.downloads, 2u);
+            EXPECT_EQ(after.bytesToHost - before.bytesToHost, sizeof(double) + sizeof(int));
+        }
+        time = stop;
+    }
+    // One read publishes the entire accepted hierarchy, including the
+    // coarse suffix that was inactive at the start of the last tick.
+    auto const before = astro_cuda::transfers();
+    auto const &result = device;
+    for (std::size_t p = 0; p < result.size(); ++p) {
+        SCOPED_TRACE(p);
+        compare(reference.state(p), result.state(p));
+        if (constituents) {
+            auto const &expected = std::as_const(reference);
+            auto const compareDensity = [](auto a, auto b) {
+                ASSERT_EQ(a.size(), b.size());
+                for (std::size_t j = 0; j < a.size(); ++j)
+                    EXPECT_NEAR(a[j], b[j], 3.e-12);
+            };
+            compareDensity(expected.species(p), result.species(p));
+            compareDensity(expected.speciesModes(p), result.speciesModes(p));
+        }
+    }
+    auto const totals = result.totals();
+    for (std::size_t f = 0; f < totals.size(); ++f)
+        EXPECT_NEAR(conserved[f], totals[f], 3.e-13);
+    auto const after = astro_cuda::transfers();
+    EXPECT_EQ(after.downloads - before.downloads, 1u);
+    EXPECT_EQ(after.bytesToHost - before.bytesToHost,
+        (result.cells() * sizeof(astro_cuda::hydro::Modes<D, false>)));
+}
+
+TEST(CudaHydro, ResidentAderPublishesThreeLevelsOnDemand) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    checkResidentAder<amr::AderHydro>(planarGas);
+    checkResidentAder<amr::AderHydro>(planarGas, 1);
+    checkResidentAder<amr::AderHydro3D>(rotatingGas);
+}
+
+TEST(CudaHydro, ResidentAderRejectionRestoresTheEntireHierarchy) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    ScopedMode const gpu(Mode::gpu);
+    using Mesh = amr::AderHydro;
+    namespace h = astro_cuda::hydro;
+    Mesh::Layout const layout{{0, {{0, 0}, {2, 4}}}, {1, {{4, 0}, {8, 8}}}};
+    amr::ExchangePlanD<2> const plan(layout, 4);
+    std::vector<Mesh::Grid> grids;
+    std::vector<Mesh::Fields> observed;
+    for (auto const &[level, box] : layout) {
+        auto &grid = grids.emplace_back(box, 1. / (4 << level));
+        grid.initialize(planarGas);
+        observed.push_back(grid.state());
+    }
+    h::Batch<2, false> batch(layout, plan.interfaces, 0, 4, {}, true,
+        [](int) { return 0.; }, 0, nullptr, plan.halos, true, true);
+    ASSERT_TRUE(bool(batch));
+    batch.select(0, 0);
+    batch.pack(grids, true);
+    ASSERT_GT(batch.cycleRate(layout, plan.halos), 0.);
+    auto const predictors = h::completedBatches(), faces = h::completedMortars();
+    auto const limits = h::completedLimits();
+    // Overshoot the CFL bound to invalidate a provisional endpoint.
+    ASSERT_FALSE(batch.advanceCycle(100., 1));
+    EXPECT_EQ(h::completedBatches(), predictors);
+    EXPECT_EQ(h::completedMortars(), faces);
+    EXPECT_EQ(h::completedLimits(), limits);
+    species::Field empty;
+    batch.readEndpoint(grids, [&](auto &g) -> auto & { return observed[&g - grids.data()]; },
+        [&](auto &) -> auto & { return empty; });
+    for (std::size_t p = 0; p < grids.size(); ++p)
+        for (std::size_t f = 0; f < observed[p].size(); ++f)
+            for (std::size_t m = 0; m < observed[p][f].size(); ++m)
+                EXPECT_EQ(std::abs(observed[p][f][m] - grids[p].state()[f][m]).max(), 0.);
+    ASSERT_TRUE(batch.advanceCycle(.0001, 1));
+    EXPECT_EQ(h::completedBatches() - predictors, 2u);
+    EXPECT_EQ(h::completedLimits() - limits, 2u);
 }
 
 TEST(CudaHydro, RelativisticThreeLevelMortars) {
@@ -444,9 +565,11 @@ TEST(CudaHydro, AderSubcycleRechecksEditsAcrossPackingThreshold) {
         {1, {{n, n}, {2 * n, 2 * n}}}});
     mesh.initialize(planarGas);
     static_assert(2 * n * n < 4096 && 5 * n * n / 2 >= 4096);
+    // Force the split-source path so both packet encoders still run.
+    amr::AderHydro::Kick const split{[](std::size_t, auto &, double) {}};
     auto const advance = [&](double time) {
         auto const before = astro_cuda::hydro::completedLimits();
-        auto const dt = checkStep(mesh, amr::TimeStepping::subcycle, 8 * n, time);
+        auto const dt = checkStep(mesh, amr::TimeStepping::subcycle, 8 * n, time, split);
         EXPECT_EQ(mesh.lastFineSteps(), 2);
         EXPECT_EQ(astro_cuda::hydro::completedLimits() - before, 2u);
         return dt;
