@@ -222,6 +222,7 @@ add_library(amr_parallel STATIC src/amr_parallel.cpp src/amr_collectives.cpp src
 target_link_libraries(amr_parallel PUBLIC dg_transforms HPX::hpx)
 target_compile_options(amr_parallel PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+target_link_options(amr_parallel INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
 
 add_library(amr_mhd STATIC src/amr_mhd.cpp src/amr_magnetic_launch.cpp)
 target_link_libraries(amr_mhd PUBLIC dg_transforms amr_parallel)
@@ -241,6 +242,10 @@ target_compile_options(amr_hydro PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 target_link_options(amr_hydro INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
 option(ASTROTIGER_HELMHOLTZ "Enable the tabulated Helmholtz EOS for Newtonian hydro" OFF)
+add_executable(amr_radiation_overlap EXCLUDE_FROM_ALL benchmark/amr_radiation_overlap.cpp)
+target_link_libraries(amr_radiation_overlap PRIVATE amr_parallel)
+target_compile_options(amr_radiation_overlap PRIVATE -march=native
+  $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 add_executable(hpx_patches benchmark/hpx_patches.cpp)
 target_link_libraries(hpx_patches PRIVATE amr_hydro)
 if(BUILD_TESTING)
@@ -260,6 +265,12 @@ if(BUILD_TESTING)
       --compare $<TARGET_FILE:compare_patch_fields> --threads 1 --launcher "${ASTROTIGER_AMR_LAUNCHER}"
       ${amr_check_options})
     set_tests_properties(AmrDistributed.Checkpoints PROPERTIES PROCESSORS 2 TIMEOUT 600)
+    separate_arguments(amr_launcher NATIVE_COMMAND "${ASTROTIGER_AMR_LAUNCHER}")
+    set_property(TARGET amr_radiation_overlap PROPERTY EXCLUDE_FROM_ALL FALSE)
+    add_test(NAME AmrDistributed.RadiationOverlap COMMAND ${amr_launcher}
+      $<TARGET_FILE:amr_radiation_overlap> --hpx:localities=2 --hpx:threads=1
+      --hpx:ini=hpx.parcel.mpi.enable=1 --hpx:use-process-mask)
+    set_tests_properties(AmrDistributed.RadiationOverlap PROPERTIES PROCESSORS 2 TIMEOUT 60)
   endif()
   add_test(NAME AmrParallel.Sod COMMAND hpx_patches --hpx:threads=2 --hpx:use-process-mask
     --width=32 --levels=2 --cycles=4 --repeats=1)

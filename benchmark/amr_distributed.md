@@ -90,6 +90,13 @@ hydro stage causes all sites to retry together. The RK exchange for the shared
 Riemann problem follows both limiting and the owner’s realizability check.
 The earlier RK snapshot stays available for temporal interpolation.
 
+A radiation worker with a single HPX thread starts the halo exchange,
+computes its owned patch interiors and waits for incoming states before
+updating interfaces. Workers with multiple threads keep the earlier
+wait because overlap showed mixed results. The exchange timer excludes
+interior work. See the [paired radiation timings](amr_radiation_overlap.md)
+for per-worker results, traffic counts and rollback tests.
+
 For moving meshes, the [motion calculation](../include/amr_motion.hpp) uses
 the original donor index and box for face velocities. A local index map
 keeps the coordinates out of halo messages. Physical-clock rotation uses

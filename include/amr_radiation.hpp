@@ -44,6 +44,7 @@ class Radiation {
     FaceSchedule faces_;
     std::optional<distributed::Partition<D>> partition_;
     bool sharedFaces_ = false;
+    bool overlap_ = false;
     Layers current_, pending_;
     // Only patches taking multiple steps need a third buffer.
     Layers rollback_;
@@ -52,20 +53,25 @@ class Radiation {
 
     // Every owner enters the same exchanges, even if it has no active
     // patches at this tick. A failed closure must stop all peers together.
-    void checkedStep(int start, auto const& update) {
+    void checkedStep(int start, auto const& interiors, auto const& update) {
         if (!sharedFaces_) {
+            interiors();
             update();
             return;
         }
         std::exception_ptr failure;
         try {
             // Inactive coarse states stay cached until their next step.
+            distributed::InteriorWork const work(interiors);
             partition_->halos(start, layout_, State{}.size(), 0,
                 [&](Cell c, bool, auto const& transfer) {
                     for (double& value : current_[c.patch][c.index]) {
                         transfer(value);
                     }
-                });
+                }, overlap_ ? &work : nullptr);
+            if (!overlap_) {
+                interiors();
+            }
             update();
         } catch (...) {
             failure = std::current_exception();
@@ -202,8 +208,12 @@ public:
 
     // A worker retains only its local cells and the unique incoming face
     // states. Regridding and diagnostics use the synchronized console mesh.
-    Radiation(int width, int levels, Layout layout, bool planar, bool subcycle)
+    // On single-worker localities, independent interiors hide much of the
+    // wait. Multi-worker runs showed no consistent gain on MrCharlie.
+    Radiation(int width, int levels, Layout layout, bool planar, bool subcycle,
+        bool overlap = patchWorkers() == 1)
       : Radiation(width, levels, LayoutMode::patch, 2) {
+        overlap_ = overlap;
         layout_ = std::move(layout);
         plan_ = ExchangePlanD<D>(layout_, width_, validateLayout(layout_, width_, levels_), false);
         plan_.index = {};
@@ -330,7 +340,9 @@ public:
         auto const first = [&](unsigned tick) {
             return local && tick ? hi - std::countr_zero(tick) : lo;
         };
-        auto const update = [&](int start, int finish) {
+        // Interior faces read only owned current states and write pending
+        // states. Imported current states are needed by interfaces below.
+        auto const interiors = [&](int start) {
             forPatches(size(), [&](size_t p) {
                 auto const& [level, box] = layout_[p];
                 if (level >= start && owns(p)) {
@@ -338,6 +350,8 @@ public:
                         chi * dx(level));
                 }
             });
+        };
+        auto const update = [&](int start, int finish) {
             // Hold the coarse mean fixed while its two child steps finish.
             // The coarse weight is the fine subface area divided by the
             // coarse volume, i.e. 1/2^D of the fine weight in both geometries.
@@ -384,7 +398,7 @@ public:
         for (int tick = 0; tick < ticks; ++tick) {
             int const start = first(tick), finish = first(tick + 1);
             try {
-                checkedStep(start, [&] { update(start, finish); });
+                checkedStep(start, [&] { interiors(start); }, [&] { update(start, finish); });
             } catch (...) {
                 // Earlier fine ticks may already have committed. Restore
                 // only patches that completed at least one such tick.
