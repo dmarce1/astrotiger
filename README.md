@@ -4439,6 +4439,117 @@ quadrature. With `new tensor`, the benchmark also times both collocation
 rules, including the projected weak derivative on each axis.
 The final optional argument selects `total` (default) or `tensor`.
 
+### Separate-output tensor lift and trace on MrCharlie, 2026-12-27
+
+The existing face dispatch on the updated headers won **200/200** comparisons
+with the generated kernels. It also recovered both tensor timings that had
+regressed in the [previous study](benchmark/results/dg_face_lift_medians_mrcharlie.csv).
+We kept that dispatch. Switching tensor lift to select the normal axis
+before the side helped the earlier build but slowed the updated build.
+
+| Tensor operation | Earlier ns/cell | Retained ns/cell | Change | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| Degree 3 lift, face 2 | 4.0305 | 2.7865 | −30.86% | 6/6 |
+| Degree 2 trace, face 5 | 1.0835 | 0.7800 | −28.01% | 6/6 |
+
+These are medians of six measurements per binary, with separate output.
+The [earlier build](benchmark/results/dg_tensor_faces_frozen_targets_mrcharlie.csv)
+used `ebdbb6d`. Its executable was byte-identical to the previous study's
+revised binary. The [retained build](benchmark/results/dg_tensor_faces_targets_mrcharlie.csv)
+used `5451060`. The DG benchmark and its headers still matched at `090c2c3`.
+The only change to these inputs between the builds was `a7ff5f1`, which
+updated nodal arithmetic and the graded index. The modal trace and lift
+source was unchanged. Neither tensor operation has a generated equivalent.
+
+#### Why we kept the existing dispatch
+
+The trial selected a compile-time axis with `dg_detail::withIndex<D>`
+and then selected the side using `dg::face2sign`. It left the arithmetic,
+traversal, storage and all degree handling alone. The retained code tests
+the upper face of the last axis first and uses binary dispatch for the
+remaining faces.
+
+| Header set | Operation | Existing ns/cell | Trial ns/cell | Trial change | Trial faster |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Earlier | Degree 3 lift, face 2 | 4.0305 | 2.7805 | −31.01% | 6/6 |
+| Earlier | Degree 2 trace, face 5 | 1.0835 | 0.7800 | −28.01% | 6/6 |
+| Updated | Degree 3 lift, face 2 | 2.7865 | 4.0740 | +46.20% | 0/6 |
+| Updated | Degree 2 trace, face 5 | 0.7800 | 1.0830 | +38.85% | 0/6 |
+
+The [two-pass tensor sweep](benchmark/results/dg_tensor_faces_tensor_mrcharlie.csv)
+also favored the existing dispatch on both targets. Changes in code layout
+can affect these very short kernels. For example, the separate degree-two
+trace measurement function moved in the compiled object when we changed
+only lift. These measurements do not isolate a cause or establish a
+portable speedup.
+
+#### Generated comparison
+
+The [direct comparison](benchmark/results/dg_tensor_faces_comparison_mrcharlie.csv)
+includes all 216 total-degree cases. For the 200 with generated equivalents,
+all four template builds beat the generated medians, including all 96
+trace and lift cases. The closest retained result was degree-one in-place
+Legendre to Bernstein at 0.9770 versus 1.0140 ns/cell, 3.65% faster.
+The retained medians also beat every generated median in the three earlier
+[fixed-stride](benchmark/results/dg_lift_stride_medians_mrcharlie.csv),
+[upper trace](benchmark/results/dg_upper_trace_medians_mrcharlie.csv) and
+[upper lift](benchmark/results/dg_face_lift_medians_mrcharlie.csv) comparisons.
+
+| Degree | Separate wins | In-place wins | Faster vs earlier templates | Tied | Slower |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 21/21 | 20/20 | 8 | 19 | 14 |
+| 1 | 27/27 | 26/26 | 19 | 15 | 19 |
+| 2 | 27/27 | 26/26 | 24 | 9 | 20 |
+| 3 | 27/27 | 26/26 | 17 | 7 | 29 |
+| All | 102/102 | 98/98 | 68 | 50 | 82 |
+
+Six of these 200 cases took more than 5% longer on the updated build
+than on the earlier templates. Times are ns/cell.
+
+| Output | Degree | Operator | Generated | Earlier | Retained | Increase |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| Separate | 1 | Lift, face 0 | 0.3680 | 0.2170 | 0.2600 | 19.82% |
+| Separate | 1 | Lift, face 3 | 0.3680 | 0.2170 | 0.2600 | 19.82% |
+| Separate | 1 | Gauss synthesis | 3.7630 | 0.6500 | 0.7120 | 9.54% |
+| Separate | 3 | Trace, face 5 | 0.8730 | 0.6730 | 0.7800 | 15.90% |
+| In-place | 1 | Trace, face 3 | 0.6370 | 0.3920 | 0.4160 | 6.12% |
+| In-place | 2 | Trace, face 0 | 0.7890 | 0.5760 | 0.7100 | 23.26% |
+
+#### Measurement and verification
+
+Sagan compiled the objects with GCC 13.4, C++23, `-O3 -DNDEBUG`,
+`-march=skylake-avx512` and `-ffp-contract=off`. MrCharlie linked and
+measured 3D orders 1–4 in eight-lane SIMD double on CPU 17. The sibling
+CPU 41 was reserved and recorded 0.029% activity. No blocks were retried.
+Each benchmark invocation returned the median of seven samples.
+
+For each total-degree configuration the generated binary from `dcbde74`
+and the four template binaries each ran in every position once over five
+passes. Both sets of records share the same generated samples. The
+[binary manifest](benchmark/results/dg_tensor_faces_manifest_mrcharlie.csv)
+records each executable and its SHA-256 digest. The
+six target pairs reversed the header order and the within-pair order on
+alternate passes. The broader tensor sweep covered 408 cases, once in
+each execution order. The preliminary screening runs were excluded.
+
+| Header set | Medians | Separate output | In-place |
+| --- | --- | --- | --- |
+| Earlier | [216 cases](benchmark/results/dg_tensor_faces_frozen_medians_mrcharlie.csv) | [Raw](benchmark/results/dg_tensor_faces_frozen_separate_mrcharlie.csv) | [Raw](benchmark/results/dg_tensor_faces_frozen_in_place_mrcharlie.csv) |
+| Updated | [624 cases](benchmark/results/dg_tensor_faces_medians_mrcharlie.csv) | [Raw](benchmark/results/dg_tensor_faces_separate_mrcharlie.csv) | [Raw](benchmark/results/dg_tensor_faces_in_place_mrcharlie.csv) |
+
+In the raw data, `original` means existing dispatch and `tuned` means
+the rejected axis-first trial. Their medians appear under `previous`
+and `revised` respectively. The direct comparison uses existing dispatch
+on both header sets.
+
+The integrated trial passed 691 DG and AMR checks on MrCharlie under
+strict floating-point flags. The retained code passed all 691 twice on
+Sagan, including explicit scalar and SIMD in-place checks for cancellation
+during fused synthesis. The two dispatches matched byte for byte on
+992,952 float and double SIMD values with the updated headers on Sagan.
+With the earlier headers, 1,985,904 values matched on MrCharlie and the
+randomized face checks passed under ASan and UBSan.
+
 ### Modal lift on the upper face of the last axis, 2026-12-26
 
 In the total-degree layout, separate-output lift on face 5 at degree one
