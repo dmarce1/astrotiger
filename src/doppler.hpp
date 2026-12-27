@@ -35,7 +35,7 @@ inline std::array<double, 2> traces(double lo, double hi) {
         }
         double const r = hi / lo;
         double const factor = r * r * r * std::exp(-width);
-        double const lower = lo / (tail(lo) - factor * tail(hi));
+        double const lower = lo / std::fma(-factor, tail(hi), tail(lo));
         return {lower, lower * r * factor};
     }
     if (hi < 1e-80) {

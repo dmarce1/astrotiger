@@ -1818,13 +1818,15 @@ and is normalized to the integrated rate. The continuum leptons have
 relativistic kinematics. The bound wavefunction is nonrelativistic.
 
 The matching prescription multiplies the Coulomb rate at relative
-momentum q by the hard nS result divided by its shared small-q,
-weak-Coulomb limit. In units of c σ_T the latter is
+momentum q by the hard result for each orbital and spin divided by its shared small-q,
+weak-Coulomb limit. For S states in units of c σ_T the latter is
 `q v_M σ_i = g_i α⁴/(n q)³` for spin multiplicity gᵢ = 1 or 3.
-This recovers the Coulomb threshold and the leading hard nS limit.
-For P and D we approximate the hard correction by the same spin's nS
-factor and retain the orbital E1 ratios and dipole angular laws.
-These channels lack a separate relativistic orbital matrix element.
+For 2P, 3P and 3D, independent spin-projected tree amplitudes determine
+the integrated rates and photon directions. The P rates agree with
+[Maxia et al., Eqs. 6.3–6.6](https://arxiv.org/pdf/2607.26739#page=43).
+For D the calculation uses the trace-free second derivative of the same
+massive amplitude. See the [projection and normalization](docs/positronium.md).
+The interpolation between the Coulomb and hard limits is approximate.
 With COM photon energy k, r = √(1+q²) and v_M = 2q/r, detailed balance
 gives `σ_ion,i = r q v_M σ_cap,i / [g_i (2ℓ+1) k²]`.
 Each spin's capture cross section here includes its initial spin weight.
@@ -1895,11 +1897,39 @@ by the returned integral to obtain the single-charge distribution.
 It restores both signs of the component perpendicular to the photon
 plane and both charges, then boosts each lepton into the fluid frame.
 The resulting energy distribution is projected onto the kinetic bins.
-This resolves directional injection. Subsequent transport assumes local
-isotropization and has no independent lepton angular moments. Extend
-the kinetic grid over the full Doppler interval to preserve its mean.
-The angular quadrature is skipped when a single linear interval contains
-the entire spectrum. Its cost can be high for broad occupied spectra.
+By default the injected leptons isotropize locally. Extend the kinetic
+grid over the full Doppler interval to preserve its mean. Without lepton
+transport the solver skips angular quadrature when one linear interval
+contains the entire spectrum.
+
+**Anisotropic lepton transport.** For M1 through M4 add
+`--radiation.leptonTransport=true` with `--radiation.pairGammas`.
+This evolves lab-frame number and three directional moments per kinetic
+shell. Both charges share a distribution. Set `--radiation.leptonFlux=-.6`
+for an initial x dipole of −0.6 times each moving shell's abundance.
+The allowed range is [−1,1]. A nonnegative `--radiation.leptonScattering`
+sets the pitch-angle opacity in inverse code lengths. Both default to zero.
+For example, a periodic slab with a moving lepton population can be run with
+
+```sh
+./build/astrotiger --run.problem=radiation_m4 --grid.order=1 \
+  --radiation.groupEdges=0.5,1.5,3 --radiation.gasTemperature=5e9 \
+  --radiation.pairGammas=1,2,4,8 --radiation.pairWeights=0,1,0,0 \
+  --radiation.pairFraction=.02 --radiation.leptonTransport=true \
+  --radiation.leptonFlux=-.6 --radiation.leptonScattering=.5 \
+  --radiation.absorption=0 --radiation.scattering=1 --radiation.gasBeta=0 \
+  --radiation.clightRsla=2 --run.finalTime=.0001
+```
+
+CSV columns `pair_hxK`, `pair_hyK`, `pair_hzK` give the lab number dipole
+of bin K in the same units as `pair_zK`. Multiply by the lepton speed for
+the number flux. The rest bin stays stationary. Two-photon production,
+photoionization and optional three-photon absorption inject directional
+moments. With transport the last channel automatically selects differential
+absorption. Its angular integration can be expensive for broad spectra.
+The [transport scheme](docs/positronium.md#transported-leptons) uses an M1
+closure at every radiation rank and first-order periodic spatial streaming.
+Capture, annihilation and scattering use angle-averaged collision kernels.
 
 **Nonthermal Compton cooling.** With `radiation.pairGammas` set,
 `radiation.nonthermalCompton=true` (C++ `PairModel::cooling`) enables the
@@ -1908,7 +1938,7 @@ contributes both charges to the directional Klein–Nishina integral
 ([Poutanen & Vurm](https://arxiv.org/abs/1006.2397)). The outgoing photon
 and the change in lepton Lorentz factor use the same scattering sample.
 The latter is the incident minus outgoing photon energy in the fluid
-frame in units of `mₑ c²`. Both cooling and recoil heating are allowed.
+frame (lab frame with lepton transport) in units of `mₑ c²`. Both cooling and recoil heating are allowed.
 Scattering on these shells is spontaneous. The thermal bath retains its
 induced terms. The DG face opacity uses the cell-averaged shell abundances.
 
