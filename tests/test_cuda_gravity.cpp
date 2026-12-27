@@ -199,4 +199,47 @@ TEST(CudaGravity, ScreenedPassRequiresFreshGroundedState) {
     EXPECT_THROW(run(Pass::screened), std::logic_error);
 }
 
+TEST(CudaGravity, FailedGroundedCheckDiscardsFeedbackAndReusesReductionBuffers) {
+    if (!astro_cuda::available())
+        GTEST_SKIP() << "CUDA device unavailable";
+    using Pass = astro_cuda::Gravity::Pass;
+    // Only two residual blocks. The last pass has 254 zero inputs.
+    constexpr int n = 8;
+    std::vector<double> rhs(n * n * n);
+    rhs[13] = 1.;
+    rhs[259] = -.625;
+    for (int order : {2, 4}) {
+        auto const p = n + order;
+        std::vector<double> phi(p * p * p, 17.);
+        auto const original = phi;
+        astro_cuda::Gravity solver(n, order, false);
+        double const norm = std::hypot(1., .625);
+        auto const before = astro_cuda::transfers();
+        EXPECT_THROW(solver.solvePass(Pass::grounded, phi.data(), rhs.data(), norm, 1.e-14, 1, 0),
+            std::runtime_error);
+        EXPECT_THROW(solver.solvePass(Pass::screened, phi.data(), rhs.data(), norm, 1.e-10, 50, 0),
+            std::logic_error);
+        auto const after = astro_cuda::transfers();
+        EXPECT_EQ(after.uploads - before.uploads, 1u);
+        EXPECT_EQ(after.bytesToDevice - before.bytesToDevice, sizeof(double) * rhs.size());
+        EXPECT_EQ(after.downloads - before.downloads, 1u);
+        EXPECT_EQ(after.bytesToHost - before.bytesToHost, sizeof(double));
+        EXPECT_EQ(phi, original);
+
+        for (int fixed : {0, 3}) {
+            astro_cuda::Gravity fresh(n, order, false);
+            auto const run = [&](astro_cuda::Gravity &g, std::vector<double> &output) {
+                return g.solvePass(Pass::grounded, output.data(), rhs.data(), norm,
+                    fixed ? .75 : 1.e-10, 50, fixed);
+            };
+            phi = original;
+            auto expected = original;
+            auto const reference = run(fresh, expected);
+            auto const actual = run(solver, phi);
+            EXPECT_EQ(actual, reference);
+            EXPECT_EQ(phi, expected);
+        }
+    }
+}
+
 }    // namespace
