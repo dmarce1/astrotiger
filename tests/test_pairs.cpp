@@ -4,6 +4,7 @@
 #include <limits>
 #include <numbers>
 #include <stdexcept>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -787,9 +788,257 @@ TYPED_TEST(PairExchange, ExtendedProcessesReflectWithTransverseBulkVelocity) {
     }
 }
 
+namespace ps = radiation::angular::pairs::ps;
+
+TEST(Positronium, PhotoionizationEdgeAndMilneBalance) {
+    double const threshold = 256 * pi * std::exp(-4.) / std::pow(alpha, 3);
+    for (auto level : {ps::Level::ground, ps::Level::twoS, ps::Level::twoP}) {
+        double const edge = ps::ionizationEdge(level);
+        EXPECT_EQ(ps::photoCrossSection(level, std::nextafter(edge, 0.)), 0.);
+        double const ratio = level == ps::Level::ground ? 1 :
+            std::exp(-4.) * (level == ps::Level::twoS ? 128 : 352. / 3);
+        EXPECT_NEAR(ps::photoCrossSection(level, edge), ratio * threshold, 1e-12 * threshold);
+        double const b = ps::energyDefect(level);
+        double const energy = edge + b;
+        double const q2 = (energy - edge) * (1 - .5 * b);
+        double const root = std::sqrt(1 + q2);
+        double const occupation = level == ps::Level::twoP ? 3 : 1;
+        // Milne relation in the nonrelativistic dipole approximation.
+        double const expected = 4 * occupation * sqr(b + q2) *
+            ps::photoCrossSection(level, energy);
+        EXPECT_NEAR(ps::detail::weightedRate(std::sqrt(q2), root, level), expected, 4e-5 * expected);
+        double probability = 0, mean = 0;
+        ps::dissociate(level, energy, [&](double gamma, double w) {
+            EXPECT_GE(gamma, 1.);
+            EXPECT_GE(w, 0.);
+            probability += w;
+            mean += gamma * w;
+        });
+        EXPECT_NEAR(probability, 1., 1e-14);
+        EXPECT_NEAR(2 * mean, 2 - b + energy, 3e-14);
+    }
+}
+
+TYPED_TEST(PairExchange, ExcitedCaptureAndSpinConservingCascade) {
+    radiation::PairModel model{{}, 0., true};
+    model.excitedPositronium = true;
+    TypeParam capture(this->bands, radiation::Redistribution::none, radiation::Compton::full, model);
+    constexpr double seed = .02;
+    double const unit = this->b * this->rho * sqr(this->c.c);
+    typename TestFixture::Gas gas{0., 0., 0., 2 * unit * (seed + 3.e-5 * (1 + seed))};
+    typename TestFixture::Spectrum u{};
+    std::array<double, 7> z{seed};
+    capture.stageRate(u, gas, this->rho, this->mu, this->gamma, 0, this->ratio, true, z);
+    for (int i : {1, 3, 5}) {
+        EXPECT_GT(z[i], 0.);
+        EXPECT_NEAR(z[i + 1], 3 * z[i], 1e-12 * z[i]);
+    }
+    auto bands = this->bands;
+    for (auto& group : bands) {
+        group.scattering = 0;
+    }
+    TypeParam vacuum(bands, radiation::Redistribution::none, radiation::Compton::full, model);
+    for (int k : {3, 4, 5, 6}) {
+        bool const cascade = k >= 5;
+        int const spin = (k - 1) % 2;
+        double const life = getUnits().s2code() *
+            (cascade ? 3.19e-9 : spin == 0 ? 8 * 125e-12 : 8 * 142.05e-9);
+        gas = this->gasAt(0);
+        gas[3] += unit * seed * radiation::excitedPsMass;
+        z = {};
+        z[k] = seed;
+        u = {};
+        vacuum.stageRate(u, gas, this->rho, this->mu, this->gamma, 0, this->ratio, true, z);
+        EXPECT_NEAR(-z[k] * life, seed, 1e-13);
+        EXPECT_NEAR(z[1 + spin] * life, cascade ? seed : 0., 1e-13);
+        EXPECT_EQ(z[2 - spin], 0.);
+        double count = 0;
+        for (std::size_t i = 0; i < u.size(); ++i) {
+            count += u[i][0] / this->epsilon[i];
+        }
+        EXPECT_NEAR(this->ratio * count * life / unit, seed * (cascade ? 1 : 2 + spin), 1e-12);
+        u = {};
+        z = {};
+        z[k] = seed;
+        vacuum.solve(u, gas, this->rho, this->mu, this->gamma, life, this->ratio, true, z);
+        EXPECT_NEAR(z[k], .5 * seed, 1e-13);
+        if (cascade) {
+            double const decay = (spin == 0 ? ps::paraSeconds : ps::orthoSeconds) *
+                getUnits().s2code();
+            EXPECT_NEAR(z[1 + spin], .5 * seed / (1 + life / decay), 1e-13);
+        }
+    }
+}
+
+TYPED_TEST(PairExchange, PhotoionizationConsumesOnePhotonAndReleasesBothCharges) {
+    auto bands = this->bands;
+    // The first representative is above the n=2 edge and below 1S.
+    double const x = .5 * ps::binding;
+    bands[0].upper = 2 * x * this->rest;
+    radiation::PairModel model{{1., 1.0001, 2.}, 0., true};
+    model.excitedPositronium = true;
+    TypeParam off(bands, radiation::Redistribution::none, radiation::Compton::full, model);
+    model.photoionization = true;
+    TypeParam on(bands, radiation::Redistribution::none, radiation::Compton::full, model);
+    double const unit = this->b * this->rho * sqr(this->c.c);
+    double const energy = .02 * x * unit;
+    double const seed = .01;
+    for (int k : {3, 4, 5, 6, 7, 8}) {
+        typename TestFixture::Spectrum u{};
+        u[0] = this->isotropic(energy);
+        auto reference = u;
+        std::array<double, 9> z{};
+        z[k] = seed;
+        auto base = z;
+        auto gas = this->gasAt(0);
+        gas[3] += unit * seed * (k < 5 ? radiation::positroniumMass : radiation::excitedPsMass);
+        off.stageRate(reference, gas, this->rho, this->mu, this->gamma, 0, this->ratio, true, base);
+        on.stageRate(u, gas, this->rho, this->mu, this->gamma, 0, this->ratio, true, z);
+        double const rate = z[0] + z[1] + z[2];
+        if (k < 5) {
+            EXPECT_EQ(rate, 0.);
+            EXPECT_EQ(u, reference);
+            continue;
+        }
+        EXPECT_GT(z[0], 0.);
+        EXPECT_GT(z[1], 0.);
+        EXPECT_EQ(z[2], 0.);
+        auto const level = k < 7 ? ps::Level::twoS : ps::Level::twoP;
+        double const expected = seed * .02 * ps::photoCrossSection(level, x) * this->c.c;
+        EXPECT_NEAR(rate, expected, 1e-11 * expected);
+        EXPECT_NEAR(base[k] - z[k], rate, 1e-9 * rate);
+        double const lost = (reference[0][0] - u[0][0]) * this->ratio / (x * unit);
+        EXPECT_NEAR(lost, rate, 1e-9 * rate);
+        EXPECT_NEAR((z[0] + 1.0001 * z[1]) / rate, 1 + .5 * (x - ps::binding / 4), 1e-12);
+    }
+}
+
+TEST(ThreePhoton, DirectionalKernelMatchesDirectMatrix) {
+    using namespace radiation::angular::pairs;
+    std::vector<double> values;
+    DirectionalMatrix matrix(values, .01, 6.);
+    for (double s : {1.001, 1.47, 3.17, 8.8, 40.}) {
+        for (std::array<double, 3> x : {std::array{.018, .985, .997},
+                 std::array{.34, .78, .88}, std::array{.59, .68, .73}}) {
+            double const exact = three_detail::AxisRule(s).average(s, x);
+            EXPECT_NEAR(matrix(s, x), exact, .012 * exact) << s << " " << x[0];
+            EXPECT_EQ(matrix(s, x), matrix(s, {x[2], x[0], x[1]}));
+        }
+    }
+    auto const impossible = [](double, double, double) { FAIL() << "forbidden event"; };
+    directionalThree(1., .5, .5, .01, matrix, impossible);    // threshold
+    directionalThree(3., .01, .01, .01, matrix, impossible);  // COM cutoff
+    EXPECT_LE(values.size() * sizeof(double), 4u << 20);
+}
+
+TYPED_TEST(PairExchange, DirectionalThreePhotonIsotropicLimit) {
+    // In the comoving isotropic limit compare with the independent
+    // threshold-resolved continuum integral, below the binary threshold.
+    auto bands = this->bands;
+    bands[0].upper = 1.6 * this->rest;
+    bands[1].upper = 1.8 * this->rest;
+    radiation::PairModel model{{}, .01, false, true};
+    TypeParam integral(bands, radiation::Redistribution::none, radiation::Compton::full, model);
+    model.anisotropicThreePhoton = true;
+    TypeParam angular(bands, radiation::Redistribution::none, radiation::Compton::full, model);
+    auto const gas = this->gasAt(0);
+    auto rate = [&](auto& solver, bool slab) {
+        double z = 0;
+        typename TestFixture::Spectrum u{};
+        u[0] = this->isotropic(.02 * this->bb);
+        solver.stageRate(u, gas, this->rho, this->mu, this->gamma, 0, this->ratio, slab, &z);
+        return z;
+    };
+    double const reference = rate(integral, true);
+    ASSERT_GT(reference, 0.);
+    EXPECT_NEAR(rate(angular, true), reference, .03 * reference);
+    EXPECT_NEAR(rate(angular, false), reference, .08 * reference);
+}
+
+TYPED_TEST(PairExchange, DirectionalThreePhotonImplicitMovingBath) {
+    auto const& c = this->c;
+    std::array<radiation::FrequencyGroup, 2> const bands{{{.6 * this->rest, 0, 1},
+        {std::numeric_limits<double>::infinity(), 0, 1}}};
+    // At representatives .3 and .9, no two rays can make a free pair.
+    radiation::PairModel model{{}, .01, false, true};
+    model.anisotropicThreePhoton = true;
+    TypeParam solver(bands, radiation::Redistribution::none, radiation::Compton::full, model);
+    auto gas = this->gasAt(0, .3);
+    auto const initial = gas;
+    std::array u{this->isotropic(.001 * this->bb), this->isotropic(.01 * this->bb)};
+    auto const before = u;
+    double z = 0;
+    solver.solve(u, gas, this->rho, this->mu, this->gamma, .0001 / c.c, this->ratio, true, &z);
+    EXPECT_GT(z, 0.);
+    for (int i : {0, 1}) {
+        double const radiation = u[0][i] + u[1][i] - before[0][i] - before[1][i];
+        double const material = i ? (gas[0] - initial[0]) * c.c : gas[3] - initial[3];
+        EXPECT_NEAR(material + this->ratio * radiation, 0., 2e-13 * this->rho * sqr(c.c));
+    }
+}
+
+TYPED_TEST(PairExchange, DirectionalThreePhotonParallelAndOpposedPencils) {
+    using namespace radiation::angular::pairs;
+    // At the two representatives 0.8 and 1.7, two photons of either
+    // energy and a third from the opposite beam give s=2ab.
+    auto bands = this->bands;
+    bands[0].upper = 1.6 * this->rest;
+    bands[1].upper = 1.8 * this->rest;
+    radiation::PairModel model{{1., 1.5, 3.}, .01};
+    TypeParam off(bands, radiation::Redistribution::none, radiation::Compton::full, model);
+    model.inverseThreePhoton = model.anisotropicThreePhoton = true;
+    TypeParam on(bands, radiation::Redistribution::none, radiation::Compton::full, model);
+    double const a = .8, b = 1.7;
+    double const e = .04 * this->bb;
+    double const count = e / (this->electron * sqr(this->c.c));
+    double const background = this->rho * this->b / this->electron;
+    double const wave = this->c.hbar / (this->electron * this->c.c);
+    double const s = 2 * a * b;
+    double const matrix = three_detail::AxisRule(s).average(s, {.5, .5, 1.});
+    double const scale = 3 * pi * alpha / 32 * std::sqrt(1 - 1 / s) * matrix *
+        sqr(count / background) * count * std::pow(wave, 3) * this->c.c;
+    double const aab = scale / (a * a * b), abb = scale / (a * b * b);
+    for (bool slab : {true, false}) {
+        for (double sign : {1., -1.}) {
+            typename TestFixture::Spectrum u{};
+            for (std::size_t f = 0; f * f < u[0].size(); ++f) {
+                u[0][f * f] = a * e;
+                u[1][f * f] = (f % 2 ? sign : 1.) * b * e;
+            }
+            auto reference = u;
+            auto const gas = this->gasAt(0);
+            std::array<double, 3> z{}, base{};
+            off.stageRate(reference, gas, this->rho, this->mu, this->gamma, 0, this->ratio, slab, base);
+            on.stageRate(u, gas, this->rho, this->mu, this->gamma, 0, this->ratio, slab, z);
+            if (sign > 0) {
+                EXPECT_EQ(u, reference);
+                EXPECT_EQ(z, base);
+                continue;
+            }
+            double const produced = z[0] + z[1] + z[2] - base[0] - base[1] - base[2];
+            EXPECT_NEAR(produced, aab + abb, 2e-9 * (aab + abb));
+            double const factor = this->ratio / (this->b * this->rho * sqr(this->c.c));
+            for (std::size_t f = 0; f * f < u[0].size(); ++f) {
+                double const left = factor * (reference[0][f * f] - u[0][f * f]) / a;
+                double const right = factor * (reference[1][f * f] - u[1][f * f]) / b;
+                EXPECT_NEAR(left, 2 * aab + abb, 1e-8 * produced);
+                EXPECT_NEAR(right, (f % 2 ? -1 : 1) * (aab + 2 * abb), 1e-8 * produced);
+            }
+        }
+    }
+}
+
 TYPED_TEST(PairExchange, ExtendedModelRejectsInconsistentStates) {
     for (auto const& model : {radiation::PairModel{{}, 0., false, true},
              radiation::PairModel{{}, .01, false, false, true}}) {
+        EXPECT_THROW(TypeParam(this->bands, radiation::Redistribution::none,
+                         radiation::Compton::full, model), std::invalid_argument);
+    }
+    for (int i = 0; i < 3; ++i) {
+        radiation::PairModel model;
+        model.excitedPositronium = i == 0;
+        model.photoionization = i == 1;
+        model.anisotropicThreePhoton = i == 2;
         EXPECT_THROW(TypeParam(this->bands, radiation::Redistribution::none,
                          radiation::Compton::full, model), std::invalid_argument);
     }

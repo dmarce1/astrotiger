@@ -80,9 +80,17 @@ struct Abundances {
     bool operator==(Abundances const&) const = default;
 };
 
+struct IonAbundance {
+    double number;    // Nuclei of this element per unit mass in u.
+    int charge;
+    bool operator==(IonAbundance const&) const = default;
+};
+
 template <typename T>
 struct Plasma {
     T abar, zbar;
+    // Local Saha only. A SIMD pack holds one contiguous list per lane.
+    std::span<IonAbundance const> elements{};
     T molecularWeight() const {
         return abar / (1. + zbar);
     }
@@ -110,6 +118,16 @@ public:
     // counts hydrogen bound in H2, HD, ions and explicit isotopes.
     Projection particle(std::string_view name) const;
     Projection element(std::string_view name) const;
+    struct NuclearWeight {
+        std::size_t species, element;
+        double number;
+        bool operator==(NuclearWeight const&) const = default;
+    };
+    struct Ionization {
+        std::vector<int> charges;
+        std::vector<NuclearWeight> weights;
+    };
+    Ionization ionization() const;
     Abundances const& abundances(std::size_t s) const {
         return weights_.at(s);
     }
