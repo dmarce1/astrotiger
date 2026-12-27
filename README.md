@@ -264,9 +264,10 @@ AMR output, restart and compatibility checks.
 
 #### Primordial reactions
 
-The [Abel et al. reaction network](ABEL.md) evolves eight transported
-hydrogen and helium species plus electrons. Enable `--abel.hydro=true`
-for optically thin heating and cooling in Newtonian ideal-gas hydro.
+Enable [primordial chemistry and heating and cooling](ABEL.md) with
+`--abel.hydro=true` for Newtonian ideal-gas hydro. The default modern model
+transports eleven H, He and D species including HD and infers free electrons.
+Select `--abel.model=abel97` for the original nine-species network.
 The driver reports signed `abel_heat` and includes it in the energy
 balance. The external photon flux defaults to zero. The C++ library
 also supports standalone parcels and fixed-temperature chemistry.

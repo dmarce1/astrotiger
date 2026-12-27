@@ -17,7 +17,7 @@
 #include <string>
 #include <vector>
 
-#include "abel.hpp"
+#include "abel_modern.hpp"
 #include "chemistry.hpp"
 #include "cosmology.hpp"
 #include "gravity.hpp"
@@ -58,12 +58,14 @@ struct Options {
 #endif
 
     struct Abel {
+        bool modern = true;
         bool hydro = false;
         double timeUnit = 1.e11;    // seconds per code time
         double maxEnergyFraction = 0.1;
         double tolerance = 1.e-4;
         ::abel::Environment field;
-        std::array<double, ::abel::electron> initial{};
+        std::vector<double> initial;
+        std::optional<::abel::modern::Network> modernNetwork;
         std::optional<::abel::Network> network;
     } abel;
 
@@ -253,10 +255,22 @@ struct Options {
                 ar & x;
             for (auto& x : abel.field.heating)
                 ar & x;
-            for (auto& x : abel.initial)
-                ar & x;
-            if constexpr (requires { ar >> hydro.species; })
-                abel.network.emplace(hydro.composition);
+            ar & abel.modern;
+            if (abel.modern)
+                ar & abel.field.shieldingLength;
+            if constexpr (requires { ar >> hydro.species; }) {
+                if (abel.modern) {
+                    abel.network.reset();
+                    abel.modernNetwork.emplace(hydro.composition);
+                } else {
+                    abel.field.shieldingLength = 0.;
+                    abel.modernNetwork.reset();
+                    abel.network.emplace(hydro.composition);
+                }
+                abel.initial.resize(hydro.composition.size());
+            }
+            for (auto& mass : abel.initial)
+                ar & mass;
         }
 #ifdef ASTROTIGER_NUCLEAR
         if constexpr (requires { ar >> hydro.species; }) {
