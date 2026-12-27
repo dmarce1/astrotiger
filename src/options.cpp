@@ -870,8 +870,11 @@ bool processOptions(int argc, char* argv[]) {
         }
     }
     bool const refined = opts.amr.levels > 0 || opts.amr.radiationLevels > 0;
+    bool const fld = benchmark == "radiation_fld" || benchmark == "fld";
     if (!values.count("amr.subcycle"))
-        opts.amr.subcycle = refined;
+        opts.amr.subcycle = refined && !fld;
+    if (fld && opts.amr.subcycle)
+        throw std::invalid_argument("FLD solves all occupied levels in one synchronized step");
     opts.amr.regridByFineStep = opts.amr.subcycle && !values.count("amr.regridInterval");
     if (opts.amr.subcycle && !refined) {
         throw std::invalid_argument("--amr.subcycle requires --amr.levels > 0");

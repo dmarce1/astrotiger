@@ -1424,8 +1424,9 @@ for fluxes, the CFL bound, diagnostic definitions and reference runs.
 ### Radiation profiles
 
 For [implicit gray or multigroup flux-limited diffusion](FLD.md) on a
-uniform 3D cube, run `./build/octoII --run.problem=radiation_fld`.
-Use `--radiation.groupEdges=2,5` for three bands.
+periodic 3D cube, run `./build/octoII --run.problem=radiation_fld`.
+Use `--radiation.groupEdges=2,5` for three bands. Add `--amr.levels=1`
+to refine and `--amr.distributed=true` on multiple HPX localities.
 
 For the [OctoTiger benchmarks](benchmark/radiation_campaign.md), append
 `_m1`, `_m2` or `_m3` to the problem name, for example
@@ -2647,7 +2648,8 @@ Both sides use the same flux integral to conserve the interface update.
 
 Refined hydro, self-gravity, MHD, radiation transport and coupled gas–M1
 default to $r$ fine steps per parent step. [MCFLD](MCFLD.md#time-subcycling)
-uses two. Use `--amr.subcycle=false` for a
+uses two. Implicit [FLD](FLD.md) always advances all leaves together.
+Use `--amr.subcycle=false` for a
 common CFL step. Unrefined runs keep their synchronized stepping. MCFLD
 counts from the root level. Other solvers count only occupied levels.
 For example, at 2:1 levels 0, 1 and 2 take 1, 2 and 4 steps per cycle. If just

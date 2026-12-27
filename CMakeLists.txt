@@ -103,6 +103,7 @@ set(octoII_src
   src/dark_matter_distributed.cpp
   src/radiation_run.cpp
   src/fld_run.cpp
+  src/fld_amr_run.cpp
   src/mcfld/run.cpp
   src/mcfld/distributed.cpp
   src/mcfld/distributed_diffusion.cpp
@@ -528,7 +529,8 @@ endfunction()
 
 gravity_target(gravity)
 target_sources(gravity PRIVATE src/scf.cpp)
-add_library(fld STATIC src/fld.cpp)
+add_library(fld STATIC src/fld.cpp src/fld_amr.cpp src/fld_regrid.cpp src/fld_reduce.cpp)
+target_link_libraries(fld PRIVATE amr_parallel)
 target_include_directories(fld PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_compile_options(fld PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
@@ -1196,6 +1198,23 @@ if(BUILD_TESTING)
     "radiation_groups=1 .*mg_cycles=[1-9].*energy_error=")
   set_tests_properties(Problems.FldMultigroup PROPERTIES PASS_REGULAR_EXPRESSION
     "radiation_groups=3 .*mg_cycles=[1-9].*energy_error=")
+  problem_test(FldAmr --run.problem=fld --grid.cellsPerAxis=8 --amr.layout=octree
+    --amr.blockSize=2 --amr.levels=1 --amr.threshold=.15)
+  set_tests_properties(Problems.FldAmr PROPERTIES PASS_REGULAR_EXPRESSION
+    "finest_level=1 .*stepping=synchronized")
+  problem_test(FldAmrGroups --run.problem=radiation_fld --grid.cellsPerAxis=8
+    --amr.levels=1 --radiation.groupEdges=2,5 --radiation.absorption=1,10,40)
+  set_tests_properties(Problems.FldAmrGroups PROPERTIES PASS_REGULAR_EXPRESSION
+    "radiation_groups=3 .*mg_cycles=[1-9].*energy_error=")
+  problem_test(FldSubcycle --run.problem=fld --amr.levels=1 --amr.subcycle=true)
+  problem_test(FldSingleSite --run.problem=fld --amr.distributed=true)
+  set_tests_properties(Problems.FldSubcycle Problems.FldSingleSite PROPERTIES WILL_FAIL TRUE)
+  if(OCTOII_AMR_LAUNCHER)
+    add_test(NAME AmrDistributed.Fld COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_fld_hpx.py $<TARGET_FILE:octoII>
+      --launcher "${OCTOII_AMR_LAUNCHER}")
+    set_tests_properties(AmrDistributed.Fld PROPERTIES PROCESSORS 2 TIMEOUT 240)
+  endif()
   problem_test(FldBadWidth --run.problem=radiation_fld --grid.cellsPerAxis=6)
   problem_test(FldBadOpacity --run.problem=radiation_fld --radiation.absorption=1,2)
   problem_test(FldBadPhysics --run.problem=radiation_fld --radiation.groupEdges=1
@@ -1607,7 +1626,7 @@ if(BUILD_TESTING)
   add_test(NAME Radiation.ThickDiffusion
     COMMAND radiation_diffusion --quick --hpx:use-process-mask)
   set_tests_properties(Radiation.ThickDiffusion PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
-  add_executable(fld_tests tests/test_fld.cpp)
+  add_executable(fld_tests tests/test_fld.cpp tests/test_fld_amr.cpp)
   target_link_libraries(fld_tests PRIVATE fld GTest::gtest_main)
   target_compile_options(fld_tests PRIVATE
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
