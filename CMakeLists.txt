@@ -96,6 +96,7 @@ set(astrotiger_src
   src/amr_launch.cpp
   src/mhd_run.cpp
   src/gravity_run.cpp
+  src/grrad_problem.cpp
   src/dark_matter_run.cpp
   src/radiation_run.cpp
   src/mcfld/run.cpp
@@ -233,6 +234,7 @@ add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
   src/valencia_atmosphere.cpp src/tov.cpp src/tov_run.cpp
   src/grmhd.cpp src/grmhd_coupled.cpp)
 target_link_libraries(fo_ccz4 PUBLIC dg_transforms)
+include(src/grrad.cmake)
 
 add_executable(box_benchmark EXCLUDE_FROM_ALL benchmark/box_benchmark.cpp)
 target_compile_options(box_benchmark PRIVATE ${CXX_FLAGS})
@@ -516,6 +518,7 @@ add_hpx_executable(
     amr_mhd
     dg_transforms
     fo_ccz4
+    gr_radiation
     mcfld
     gravity
     dark_matter
@@ -972,6 +975,12 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.HeatingAlias PROPERTIES PASS_REGULAR_EXPRESSION "problem=ensman_heating_m1")
   problem_test(InvalidCampaign --run.problem=subcritical_shock_m2 --grid.order=2)
   set_tests_properties(Problems.InvalidCampaign PROPERTIES WILL_FAIL TRUE)
+  problem_test(GrRad --run.problem=grrad --grid.cellsPerAxis=8)
+  set_tests_properties(Problems.GrRad PROPERTIES PASS_REGULAR_EXPRESSION "grrad mode=m1 steps=[1-9]")
+  problem_test(GrRadGroups --run.problem=grrad --run.mode=groups_m3 --grid.cellsPerAxis=8)
+  problem_test(GrRadInvalidSpeed --run.problem=grrad --radiation.clightRsla=2)
+  set_tests_properties(Problems.GrRadInvalidSpeed PROPERTIES WILL_FAIL TRUE)
+
   problem_test(Mcfld --run.problem=mcfld --grid.cellsPerAxis=4 --run.finalTime=0.04)
   set_tests_properties(Problems.Mcfld PROPERTIES PASS_REGULAR_EXPRESSION
     "mcfld mode=interface .*diffusion_cells=32 .*packets=[1-9]")
