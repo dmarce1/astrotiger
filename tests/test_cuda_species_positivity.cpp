@@ -25,6 +25,27 @@ void compare(auto const& host, auto const& device) {
         ASSERT_NEAR(host[i], device[i], 3.e-13) << "coefficient " << i;
 }
 
+TEST(CudaSpeciesPositivity, RoundoffInAbsentComponentDoesNotFlattenNeighbors) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    astro_cuda::ScopedMode const mode(astro_cuda::Mode::gpu);
+    std::array<std::valarray<double>, 2> gas{std::valarray<double>{1.}, std::valarray<double>{0.}};
+    for (double slope : {1.e-26, 1.e-28}) {
+        species::Field host;
+        host.resize(3, 1, 2);
+        host.density = {.4, .6, 1.e-27};
+        host.higher = {.2, -.2, slope};
+        auto device = host;
+        host.limit<1, 2, Degree::total>(3, gas);
+        gpu::limit<1, 2, Degree::total>(device, 3, gas);
+        for (auto const* field : {&host, &device}) {
+            EXPECT_EQ(field->density[2], 1.e-27);
+            EXPECT_EQ(field->higher[0], .2);
+            EXPECT_EQ(field->higher[1], -.2);
+            EXPECT_EQ(field->higher[2], slope > 1.e-27 ? 0. : slope);
+        }
+    }
+}
+
 TEST(CudaSpeciesPositivity, ModalContractionAndIntermediateMeans) {
     if (!astro_cuda::available()) GTEST_SKIP();
     astro_cuda::ScopedMode const mode(astro_cuda::Mode::gpu);

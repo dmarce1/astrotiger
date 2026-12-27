@@ -59,6 +59,28 @@ __global__ void project(size_t n, int count, int controls, double const* table,
                 low += anchor[k];
                 if (means[k] < 0)
                     weight = fmin(weight, anchor[k] / (anchor[k] - means[k]));
+            } else if (means[k] >= 0 && means[k] <= 64 * DBL_EPSILON * rho[0]) {
+                // Match Field::limit before distributing the modal residual.
+                bool nonzero = false;
+                auto const first = size_t(s) * (M - 1) * n + i;
+#pragma unroll
+                for (int m = 1; m < M; ++m)
+                    nonzero |= higher[first + (m - 1) * n] != 0;
+                if (nonzero) {
+                    bool repair = means[k] == 0;
+                    for (int j = 0; j < controls && !repair; ++j) {
+                        double value = means[k];
+#pragma unroll
+                        for (int m = 1; m < M; ++m)
+                            value += higher[first + (m - 1) * n] * table[j * M + m];
+                        repair = value < 0;
+                    }
+                    if (repair) {
+#pragma unroll
+                        for (int m = 1; m < M; ++m)
+                            higher[first + (m - 1) * n] = (means[k] / rho[0]) * rho[m];
+                    }
+                }
             }
 #pragma unroll
             for (int m = 1; m < M; ++m)

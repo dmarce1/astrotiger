@@ -101,8 +101,20 @@ struct Field {
             Blend mean;
             for (int s = 0; s < n; ++s) {
                 auto q = load<double, M>(s, i);
-                if (anchor)
+                if (anchor) {
                     mean.include(q[0], anchor->density[s * cells + i]);
+                } else if (q[0] >= 0 && q[0] <= 64 * std::numeric_limits<double>::epsilon() * rho[0]) {
+                    // A nearly absent component can set an arbitrary common
+                    // theta from two roundoff-sized numbers. Repair only an
+                    // inadmissible trace, keeping its mean exactly. Account
+                    // for its new modes in the residual shared below.
+                    if (std::ranges::any_of(q.begin() + 1, q.end(), [](double v) { return v != 0; }) &&
+                        (q[0] == 0 || std::ranges::min(dgLegendre2Bernstein<double, D, P, G>(q)) < 0)) {
+                        for (int m = 1; m < M; ++m)
+                            q[m] = (q[0] / rho[0]) * rho[m];
+                        store(s, i, q);
+                    }
+                }
                 for (int m = 1; m < M; ++m)
                     residual[m] -= q[m];
             }

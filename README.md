@@ -120,7 +120,11 @@ If an update would produce a negative mean, the solver limits the correction
 to a positive donor-cell flux with a common factor per face, following
 [Zalesak (1979)](https://doi.org/10.1016/0021-9991(79)90051-2).
 Within a cell it scales deviations from the mean mixture to bound the
-polynomials. Limiting can reduce accuracy near discontinuities. Noh inflow
+polynomials. If a component has a mean within 64 machine epsilons of zero
+relative to gas density and a negative Bernstein control, it first reverts
+to its own mean fraction of the gas polynomial. This preserves its mass
+and keeps roundoff from flattening the other components. Limiting can
+reduce accuracy near discontinuities. Noh inflow
 takes its mixture from the adjacent cell. The fractions are passive, with
 no reactions or feedback on pressure, the Helmholtz composition or opacity.
 
