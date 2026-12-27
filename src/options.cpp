@@ -7,15 +7,18 @@
  */
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <hpx/hpx.hpp>
 #include <hpx/modules/program_options.hpp>
+#include <hpx/serialization/vector.hpp>
 
 #include "options.hpp"
 #include "problems.hpp"
@@ -24,10 +27,47 @@ static void setOptions(Options const& opts);
 
 HPX_PLAIN_ACTION(setOptions);
 
+static void parseSahaMixture(std::string_view text, Options::Hydro& hydro) {
+    auto const read = [&](auto& value, char delimiter) {
+        auto const end = text.data() + text.size();
+        auto const [next, error] = std::from_chars(text.data(), end, value);
+        if (error != std::errc{} || (next == end ? delimiter != ',' : *next != delimiter)) {
+            throw std::invalid_argument("Expected --hydro.sahaMixture=X:A:Z[,X:A:Z,...]");
+        }
+        text.remove_prefix(next - text.data());
+    };
+    double sum = 0, ions = 0, electrons = 0;
+    for (;;) {
+        Options::Hydro::Nucleus n;
+        read(n.fraction, ':');
+        text.remove_prefix(1);
+        read(n.mass, ':');
+        text.remove_prefix(1);
+        read(n.charge, ',');
+        if (!(n.fraction > 0 && n.fraction <= 1 && n.charge >= 1 && n.charge <= 30 &&
+                n.mass >= n.charge && std::isfinite(n.mass))) {
+            throw std::invalid_argument("Saha mixture requires 0 < X <= 1, 1 <= Z <= 30 and finite A >= Z");
+        }
+        hydro.sahaMixture.push_back(n);
+        sum += n.fraction;
+        ions += n.fraction / n.mass;
+        electrons += n.charge * (n.fraction / n.mass);
+        if (text.empty()) {
+            break;
+        }
+        text.remove_prefix(1);
+    }
+    if (std::abs(sum - 1) > 1e-12 || !std::isnormal(ions)) {
+        throw std::invalid_argument("Saha mixture needs finite abundances and mass fractions summing to 1");
+    }
+    hydro.abar = 1 / ions;
+    hydro.zbar = electrons / ions;
+}
+
 bool processOptions(int argc, char* argv[]) {
     namespace po = hpx::program_options;
     Options opts{};
-    std::string compton;
+    std::string compton, sahaMixture;
     auto const withDefault = [](auto& field) { return po::value(&field)->default_value(field); };
 
     po::options_description command("AstroTiger");
@@ -92,6 +132,8 @@ bool processOptions(int argc, char* argv[]) {
         ("hydro.species", withDefault(opts.hydro.species),
             "number of passively advected chemical species (0 disables)")
         ("hydro.eos", withDefault(opts.hydro.eos), "Newtonian equation of state (ideal or helmholtz)")
+        ("hydro.sahaMixture", po::value(&sahaMixture),
+            "Helmholtz equilibrium ionization, comma-separated mass fraction:A:Z triples (H to Zn)")
         ("hydro.abar", withDefault(opts.hydro.abar), "Helmholtz mean ion mass number")
         ("hydro.zbar", withDefault(opts.hydro.zbar), "Helmholtz mean ion charge")
         ("hydro.densityUnit", po::value(&opts.hydro.densityUnit),
@@ -259,10 +301,19 @@ bool processOptions(int argc, char* argv[]) {
     if (hydro.species < 0) {
         throw std::invalid_argument("--hydro.species must be nonnegative");
     }
+    if (values.count("hydro.sahaMixture")) {
+        if (hydro.eos != "helmholtz" || !values["hydro.abar"].defaulted() ||
+            !values["hydro.zbar"].defaulted()) {
+            throw std::invalid_argument("--hydro.sahaMixture requires --hydro.eos=helmholtz "
+                                        "without explicit hydro.abar or hydro.zbar");
+        }
+        parseSahaMixture(sahaMixture, opts.hydro);
+    }
     if (hydro.eos == "helmholtz") {
         if (!values.count("hydro.densityUnit") &&
             (opts.run.problem == "sedov" || opts.run.problem == "blast" ||
-                opts.run.problem == "sedov_3d" || opts.run.problem == "sedov-3d")) {
+                opts.run.problem == "sedov_3d" || opts.run.problem == "sedov-3d" ||
+                opts.run.problem == "blast_3d" || opts.run.problem == "blast-3d")) {
             // The standard cold blast pressure lies below the dense electron pressure.
             opts.hydro.densityUnit = 1e-4;
         }

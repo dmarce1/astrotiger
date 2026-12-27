@@ -23,6 +23,7 @@ TEST(Options, HpxRoundTrip) {
     sent.amr.partition = AmrPartition::domain;
     sent.hydro.integrator = "ader";
     sent.hydro.eos = "helmholtz";
+    sent.hydro.sahaMixture = {{0.75, 1, 1}, {0.25, 4, 2}};
     sent.hydro.abar = 4;
     sent.hydro.zbar = 2;
     sent.hydro.densityUnit = 1e4;
@@ -87,6 +88,7 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.amr.partition, sent.amr.partition);
     EXPECT_EQ(received.hydro.integrator, sent.hydro.integrator);
     EXPECT_EQ(received.hydro.eos, sent.hydro.eos);
+    EXPECT_EQ(received.hydro.sahaMixture, sent.hydro.sahaMixture);
     EXPECT_EQ(received.hydro.abar, sent.hydro.abar);
     EXPECT_EQ(received.hydro.zbar, sent.hydro.zbar);
     EXPECT_EQ(received.hydro.densityUnit, sent.hydro.densityUnit);

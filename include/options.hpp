@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <string>
+#include <vector>
 
 #include "cosmology.hpp"
 #include "gravity.hpp"
@@ -74,6 +75,18 @@ struct Options {
     struct Hydro {
         std::string integrator = "rk";
         std::string eos = "ideal";
+        struct Nucleus {
+            double fraction;    // Mass fraction, fixed for this run.
+            double mass;        // A
+            int charge;         // Nuclear Z, not the equilibrium free charge.
+
+            bool operator==(Nucleus const&) const = default;
+
+            void serialize(auto& ar, unsigned) {
+                ar & fraction & mass & charge;
+            }
+        };
+        std::vector<Nucleus> sahaMixture;    // Empty selects full ionization.
         double abar = 12;
         double zbar = 6;
         double densityUnit = 1e5;     // g/cm^3
@@ -136,6 +149,7 @@ struct Options {
         ar & amr.regridInterval & amr.subcycle & amr.parallel & amr.distributed & amr.batchCycles;
         ar & amr.partition;
         ar & hydro.integrator & hydro.eos & hydro.abar & hydro.zbar & hydro.densityUnit & hydro.velocityUnit;
+        ar & hydro.sahaMixture;
         ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning & hydro.species;
         ar & hydro.dualEnergy.pressureSwitch & hydro.dualEnergy.updateSwitch;
         ar & radiation.clightRsla & radiation.groupEdges & radiation.absorption & radiation.scattering;

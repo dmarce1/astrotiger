@@ -236,6 +236,15 @@ static void runHelmholtz(Run const &run) {
     std::printf("hydro.eos=helmholtz hydro.abar=%.12g hydro.zbar=%.12g "
                 "hydro.densityUnit=%.12g hydro.velocityUnit=%.12g\n",
         h.abar, h.zbar, h.densityUnit, h.velocityUnit);
+    if (!h.sahaMixture.empty()) {
+        std::printf("hydro.sahaMixture=");
+        char const* separator = "";
+        for (auto const& n : h.sahaMixture) {
+            std::printf("%s%.17g:%.17g:%d", separator, n.fraction, n.mass, n.charge);
+            separator = ",";
+        }
+        std::printf("\n");
+    }
     auto const make = [](double rho, double vx, double vy, double p) {
         return State::fromPrimitive(rho, {vx, vy}, p);
     };
