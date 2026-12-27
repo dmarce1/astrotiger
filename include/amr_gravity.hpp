@@ -749,7 +749,8 @@ public:
             return false;
         }
 #endif
-        return remap([&] { return mesh_.adapt(threshold); });
+        auto next = mesh_.taggedLayout(threshold);
+        return !next.empty() && remap([&] { return mesh_.applyTaggedLayout(std::move(next)); });
     }
 
     void regrid(typename Mesh::Layout const &layout, bool publishEnd = true) {
@@ -971,9 +972,13 @@ bool adaptGravity(Mesh &mesh, double threshold, double length,
         return astro_cuda::hydro::EulerCycle::adaptOwners(mesh, threshold, length, particles,
             before, refresh);
 #endif
-    gravity_work::BindingRemap const previous(mesh, before.phi);
-    before.phi.clear();
-    if (!mesh.adapt(threshold)) return false;
+    // Consume the endpoint even on unchanged layouts or a tagging exception.
+    auto phi = std::exchange(before.phi, {});
+    auto next = mesh.taggedLayout(threshold);
+    if (next.empty()) return false;
+    gravity_work::BindingRemap const previous(mesh, phi);
+    phi.clear();
+    if (!mesh.applyTaggedLayout(std::move(next))) return false;
     Endpoint after;
     refresh(mesh, after);
     std::vector<std::vector<double>> work;

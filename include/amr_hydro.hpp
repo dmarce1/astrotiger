@@ -141,6 +141,13 @@ public:
         return grids_[p].speciesModes();
     }
     void regrid(Layout const& layout);
+    // A synchronized gravity update needs the old field only if tagging
+    // requests a new layout. An empty candidate leaves the mesh untouched.
+    Layout taggedLayout(double threshold) const;
+    // Keep the current leaves if coarsening has no admissible projection.
+    bool applyTaggedLayout(Layout next) {
+        return !next.empty() && tryRegrid(next);
+    }
     bool adapt(double threshold);
     // A split source updates the state immediately before transport. Its
     // acceleration bound is the sum of the component maxima in mesh units.
