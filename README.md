@@ -2248,6 +2248,55 @@ widths through 64 and requires distinct minimum and maximum widths for `--check`
 See the [hydro benchmarks](benchmark/hydro_comparison.md) for the historical
 integrator comparison and its original run settings.
 
+## Linearized gravity in harmonic coordinates
+
+```sh
+cmake --build build --target linear_gr_tests astrotiger
+ctest --test-dir build -R '^(LinearGr\.|Problems.LinearGr_)' --output-on-failure
+./build/astrotiger --run.problem=linear_gr_wave --grid.order=4 --grid.cellsPerAxis=32
+./build/astrotiger --run.problem=linear_gr_source --run.finalTime=0.375 --output.enabled=false
+```
+
+The [standard harmonic 1PM system](include/linear_gr.hpp) uses flat Cartesian
+coordinates, signature $(-+++)$ and $G=c=1$. Each node stores the ten covariant
+components of $\bar h_{\mu\nu}=h_{\mu\nu}-\eta_{\mu\nu}h/2$ in `State::h`,
+their positive time derivatives $\Pi$ and three spatial derivatives $\Phi_i$.
+All tensors use the order `tt tx ty tz xx xy xz yy yz zz`. Apply `reverseTrace`
+to recover the physical perturbation. The 50 equations are
+$\dot{\bar h}=\Pi$, $\dot\Pi=\partial_i\Phi_i+16\pi T$ and
+$\dot\Phi_i=\partial_i\Pi$, with $T$ denoting the full stress-energy tensor
+[as in Flanagan & Hughes, Eqs. (2.10) and (2.15)](https://arxiv.org/pdf/gr-qc/0501041#page=6).
+
+[linear_gr::Dg<D,N>](include/linear_gr_dg.hpp) evolves a uniform periodic box
+in one to three dimensions. Order 1 uses finite volumes. Orders 2–4 use
+Lobatto nodes and an element-local Taylor predictor following
+[Käser & Dumbser (2006)](https://doi.org/10.1111/j.1365-246X.2006.03051.x).
+The upwind solve uses the time-averaged characteristics $\Pi\mp\Phi_n$
+with speeds $\pm1$. The metric and tangential derivatives have zero normal
+speed. The predictor processes one tensor component at a time.
+
+Call `initialize(initial)` with a function returning a state at a position,
+then `step(dt)` for vacuum or `step(dt, time, stress)` with a prescribed
+covariant source at each position and time. The latter uses Gauss quadrature
+for the source moments. `stressEnergy` converts undensitized flat-background
+energy (including rest mass), momentum and spatial stress to this convention,
+including $T_{0i}=-S_i$. The caller must supply a conserved source to 1PM
+accuracy and compatible initial data. This solver has no fluid backreaction,
+AMR or distributed grid. It is independent of the Newtonian and FO-CCZ4 solvers.
+
+The two examples run on a periodic unit interval with amplitude $10^{-6}$.
+`linear_gr_wave` propagates the plus polarization $\bar h_{yy}=-\bar h_{zz}$
+at light speed. `linear_gr_source` uses a signed zero-mean manufactured
+mode $\bar h_{\mu\nu}=10^{-6}w_\mu w_\nu\cos(2\pi(x-vt))$ with
+$w=(-1,v,0,0)$, $v=1/2$ and $16\pi T_{\mu\nu}=4\pi^2(1-v^2)\bar h_{\mu\nu}$.
+Both print quadrature-weighted L2 errors for the metric perturbation and
+full packed state, and norms of the harmonic constraint
+$C_\nu=\partial^\mu\bar h_{\mu\nu}$, its time derivative and
+$\Phi_i-\partial_i\bar h$. The last two diagnostics use element-interior
+gradients (centered differences for order 1). Output writes the final
+`yy` or `tt` component respectively, its exact solution, source and the
+four gauge residuals to `<problem>.csv`.
+
 ## Vacuum spacetime evolution with FO-CCZ4
 
 `gauge_wave` evolves a periodic wave of amplitude 0.1 on a unit interval. It uses

@@ -16,6 +16,7 @@
 #ifdef ASTROTIGER_NUCLEAR
 #include "nuclear.hpp"
 #endif
+#include "linear_gr.hpp"
 #include "options.hpp"
 #include "problems.hpp"
 #include "tov_run.hpp"
@@ -77,6 +78,8 @@ namespace {
 #ifdef ASTROTIGER_NUCLEAR
         {"nuclear_burn", 1.e-8, {1, 1}, runNuclearBurn, "constant-density, self-heating nuclear burn"},
 #endif
+        {"linear_gr_wave", 1, {32, 3}, runLinearGr, "harmonic 1PM transverse gravitational wave"},
+        {"linear_gr_source", 1, {32, 3}, runLinearGr, "harmonic 1PM moving stress-energy mode"},
         {"sod", 0.125, kHydro, runHydro, "periodic Sod shock tube", true},
         {"sedov", 0.1, kHydro, runHydro, "cylindrical Sedov blast", true},
         {"sod_3d", 0.125, {16, kHydro.order}, runHydro, "periodic 3D Sod shock tube", true},
@@ -342,7 +345,8 @@ void run(Options const& options) {
     bool const adaptive = patchMHD || volume || options.amr.levels > 0 ||
         options.amr.layout == "octree";
     bool const relativisticGas = name.starts_with("grhd_") || name.starts_with("grmhd_");
-    bool const spacetime = name == "gauge_wave" || relativisticGas;
+    bool const linearGr = name == "linear_gr_wave" || name == "linear_gr_source";
+    bool const spacetime = name == "gauge_wave" || relativisticGas || linearGr;
     if (relativisticGas && options.hydro.eos != "ideal") {
         throw std::invalid_argument(name + " requires an ideal gas");
     }
