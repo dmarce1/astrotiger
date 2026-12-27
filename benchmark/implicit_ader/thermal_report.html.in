@@ -28,6 +28,7 @@ tr:nth-child(4n+3),tr:nth-child(4n+4){background:#f4f8fa}
 <p>Gray absorption, thermal emission and momentum exchange. Adjust DG order independently of angular degree.</p>
 </header>
 <div class="controls">
+<label>Initial state <select id="state"><option value="relaxation">Out of equilibrium</option><option value="equilibrium">Local equilibrium</option></select></label>
 <label>DG and time order <select id="order"><option>1</option><option>2</option><option>3</option><option selected>4</option></select></label>
 <label>Metric <select id="metric"></select></label>
 </div>
@@ -44,20 +45,21 @@ tr:nth-child(4n+3),tr:nth-child(4n+4){background:#f4f8fa}
 <p><small>¹ Linearized about thermal equilibrium. The conserved mean has unit gain. &nbsp; ² Median paired wall time ratio, above 1 favors ADER.</small></p>
 </section>
 <section><details open><summary>How to read the comparison</summary>
-<p>The initial wave is out of thermal equilibrium. Gas and radiation exchange momentum and energy while radiation propagates through a periodic slab. The independent reference uses Fourier collocation, Radau IIA time integration and direct angular quadrature at the same P<sub>N</sub>.</p>
-<p>Errors integrate the reconstructed DG polynomial against the reference. Combined errors use the norm of the initial perturbation, with angular weights 2ℓ+1, unit gas energy weight and momentum weight 3. Individual fields use their own initial perturbation norms.</p>
+<p>The relaxation wave starts out of equilibrium. The second wave begins at rest with radiation energy equal to the local blackbody energy. Gas and radiation exchange momentum and energy while radiation propagates through a periodic slab. The independent reference uses Fourier collocation, Radau IIA time integration and direct angular quadrature at the same P<sub>N</sub>.</p>
+<p>Errors integrate the reconstructed DG polynomial against the reference. Combined errors use the norm of the initial perturbation, with angular weights 2ℓ+1, unit gas energy weight and momentum weight 3. Individual fields use their initial perturbation norms. Both velocity errors use the first wave’s initial velocity norm.</p>
 <p>At order p, cΔt/Δx = 0.6/(2p−1) on 32 cells for 0.075 light crossings. Equal χcΔt at different orders corresponds to different opacity. Refinement doubles both cells and steps at fixed χ. Markers are equally spaced by case.</p>
 <p>Stability uses every DG, angular and gas component at 129 Fourier angles with two perturbation amplitudes. A finite equilibrium scan cannot guarantee nonlinear stability. Peak gain tracks the actual wave at each step on both grids.</p>
-<p>Median of six paired single-core CPU measurements per case. Ratios omit pairs with a growing mode. Timing covers advancement including predictor setup and excludes initialization, allocation and diagnostics. The benchmark ADER implementation specializes N at compile time. Production IMEX accepts runtime N.</p>
+<p>Median of six paired single-core CPU measurements per case. Timings omit pairs with a rejected step or growing mode. “Rejected” means the IMEX material stage failed before completing the first step. Timing covers advancement including predictor setup and excludes initialization, allocation and diagnostics. The benchmark ADER implementation specializes N at compile time. Production IMEX accepts runtime N.</p>
 </details></section>
 <script>
 const data=__SAMPLES__;
+const state= document.getElementById('state');
 const opts={
  end_all:['Final error','log','All radiation and gas components at the final time. Lower is better.'],
  first_all:['First step error','log','The initial thermal and momentum relaxation. Lower is better.'],
  end_energy:['Radiation energy error','log','Relative to the initial radiation energy perturbation.'],
  end_heat:['Gas heat error','log','Relative to the initial thermal energy perturbation.'],
- end_velocity:['Gas velocity error','log','Relative to the initial velocity perturbation.'],
+ end_velocity:['Gas velocity error','log','Relative to the initial relaxation-wave velocity perturbation. Exact zeros are omitted on the log scale.'],
  first_heat:['First step gas heat error','log','Initial temperature relaxation.'],
  fine_all:['Final error on 64 cells','log','Refined solution at unchanged opacity.'],
  radius:['Spectral radius','linear','Maximum absolute eigenvalue of the linearized update. Growth above 1 by more than 0.00001 is flagged.'],
@@ -70,13 +72,13 @@ const z=[...new Set(data.map(r=>r.z))].sort((a,b)=>a-b);
 for(const [k,v] of Object.entries(opts))m.add(new Option(v[0],k));
 for(const v of z)d.add(new Option(v,v));
 d.value='10';
-for(const r of data)r.rate=Math.log2(r.end_all/r.fine_all);
-function fmt(x){return x===0?'0':(Math.abs(x)<.001||Math.abs(x)>=1e4?x.toExponential(2):String(+x.toPrecision(4)))}
+for(const r of data)r.rate=r.end_all!==null&&r.fine_all!==null?Math.log2(r.end_all/r.fine_all):null;
+function fmt(x){return x===null||x===undefined?'—':x===0?'0':(Math.abs(x)<.001||Math.abs(x)>=1e4?x.toExponential(2):String(+x.toPrecision(4)))}
 function render(){
- const rows=data.filter(r=>r.order===+p.value), k=m.value, [name,type,desc]=opts[k], log=type==='log';
- const valid=r=>!rows.some(a=>a.degree===r.degree&&a.z===r.z&&a.radius>1+1e-5);
+ const rows=data.filter(r=>r.state===state.value&&r.order===+p.value), k=m.value, [name,type,desc]=opts[k], log=type==='log';
+ const valid=r=>!rows.some(a=>a.degree===r.degree&&a.z===r.z&&(a.radius>1+1e-5||a.completed<a.steps));
  const tr=x=>log?Math.log10(Math.max(1e-16,x)):x;
- const raw=rows.filter(r=>k!=='ns'||valid(r)).map(r=>tr(r[k]));
+ const raw=rows.filter(r=>r[k]!=null&&(!log||r[k]>0)&&(k!=='ns'||valid(r))).map(r=>tr(r[k]));
  let lo=Math.min(...raw),hi=Math.max(...raw);
  if(log){lo=Math.floor(lo);hi=Math.ceil(hi)}
  else if(k==='ns')lo=0;
@@ -96,7 +98,7 @@ function render(){
    g+='<text x="285" text-anchor="middle" y="239" fill="#486170">χcΔt</text>';
    for(const method of ['imex','ader']){
      const color=method==='ader'?'#00766e':'#ba4b1c';
-     const series=z.map(v=>rows.find(r=>r.degree===n&&r.method===method&&r.z===v)).filter(r=>k!=='ns'||valid(r));
+     const series=z.map(v=>rows.find(r=>r.degree===n&&r.method===method&&r.z===v)).filter(r=>r[k]!=null&&(!log||r[k]>0)&&(k!=='ns'||valid(r)));
      g+='<polyline fill="none" stroke="'+color+'" stroke-width="2.4" '+(method==='imex'?'stroke-dasharray="6 4"':'')+' points="'+series.map(r=>x(z.indexOf(r.z))+','+y(tr(r[k]))).join(' ')+'"/>';
      series.forEach(r=>{
         const i=z.indexOf(r.z);
@@ -108,11 +110,11 @@ function render(){
  }
  elem('plots').innerHTML=charts;
  elem('axis').textContent=name+(log?' · logarithmic vertical scale':'');
- elem('desc').textContent=desc;
+ elem('desc').textContent=desc+(rows.some(r=>r.completed<r.steps)?' IMEX rejected the initial step at z ≥ '+Math.min(...rows.filter(r=>r.completed<r.steps).map(r=>r.z))+'.':'')+(rows.some(r=>r.radius>1.00001)?' At P4, z = 1000, IMEX has a growing slope mode.':'');
  const shown=rows.filter(r=>r.z===+d.value);
  elem('settings').textContent=shown[0].steps+' steps · χ = '+fmt(shown[0].opacity);
- elem('rows').innerHTML=shown.map(r=>'<tr>'+['P'+r.degree,r.method==='ader'?'ADER':'IMEX RK',fmt(r.end_all),fmt(r.first_all),fmt(r.end_heat),fmt(r.end_energy),r.radius.toFixed(7),valid(r)?r.ns.toFixed(2):'—',valid(r)?fmt(r.ns*r.steps*32/1e6):'—',valid(r)&&r.method==='ader'?r.speed.toFixed(2)+'×':''].map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('');
+ elem('rows').innerHTML=shown.map(r=>'<tr>'+['P'+r.degree,r.method==='ader'?'ADER':'IMEX RK',r.completed===r.steps?fmt(r.end_all):'Rejected',fmt(r.first_all),fmt(r.end_heat),fmt(r.end_energy),r.radius.toFixed(7),valid(r)?r.ns.toFixed(2):'—',valid(r)?fmt(r.ns*r.steps*32/1e6):'—',valid(r)&&r.method==='ader'?r.speed.toFixed(2)+'×':''].map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('');
 }
-for(const el of [m,p,d])el.onchange=render;
+for(const el of [m,p,d,state])el.onchange=render;
 render();
 </script></html>
