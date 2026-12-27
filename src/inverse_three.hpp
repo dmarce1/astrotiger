@@ -194,7 +194,7 @@ inline void directionalThree(double q12, double q13, double q23, double cutoff,
     if (!(rate >= 0 && std::isfinite(rate))) {
         throw std::domain_error("Invalid directional three-photon absorption rate");
     }
-    add(s, v, rate);
+    add(s, v, rate, x);
 }
 
 }    // namespace radiation::angular::pairs

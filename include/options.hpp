@@ -175,6 +175,9 @@ struct Options {
         bool excitedPositronium = false, photoionization = false;
         std::string excitedFractions;    // 2S and 2P, para then ortho for each.
         bool anisotropicThreePhoton = false;
+        bool higherPositronium = false, relativisticPositronium = false;
+        std::string thirdFractions;    // 3S, 3P and 3D, para then ortho.
+        bool anisotropicLeptons = false;
         double paraFraction = 0, orthoFraction = 0;    // Bound atoms per net electron.
         bool nonthermalCompton = false;
         bool inverseThreePhoton = false;
@@ -282,7 +285,9 @@ struct Options {
         ar & radiation.positronium & radiation.paraFraction & radiation.orthoFraction
            & radiation.nonthermalCompton & radiation.inverseThreePhoton
            & radiation.excitedPositronium & radiation.photoionization
-           & radiation.excitedFractions & radiation.anisotropicThreePhoton;
+           & radiation.excitedFractions & radiation.anisotropicThreePhoton
+           & radiation.higherPositronium & radiation.thirdFractions
+           & radiation.relativisticPositronium & radiation.anisotropicLeptons;
         ar & radiation.threePhoton & radiation.threePhotonCutoff
            & radiation.pairGammas & radiation.pairWeights;
         ar & gravity.multipoleDegree & gravity.selfGravity & gravity.darkMatter;
