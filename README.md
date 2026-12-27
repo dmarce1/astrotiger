@@ -1961,6 +1961,63 @@ acoustic speeds. The spacetime update retains the FO-CCZ4 path fluctuations.
 There is no high-order shock limiter, atmosphere reset, AMR or checkpoint
 support in this solver. An inadmissible fluid state raises an error.
 
+## Ideal Valencia GRMHD coupled to FO-CCZ4
+
+```sh
+cmake --build build --target astrotiger fo_ccz4_tests
+ctest --test-dir build -R '^(Grmhd|Valencia|FoCcz4|Problems.Grmhd)' --output-on-failure
+./build/astrotiger --run.problem=grmhd_wave --grid.cellsPerAxis=32 --grid.order=3
+./build/astrotiger --run.problem=grmhd_alfven --hydro.gamma=1.3333333333333333
+```
+
+`grmhd_wave` evolves the spacetime and gas together. It starts with the
+perturbed expanding geometry of `grhd_wave`, a constant densitized normal
+field and a sinusoidal transverse field. The initial magnetic energy
+$B^2/2$ comes out of the initial energy budget so the same Hamiltonian
+constraint holds. Magnetic pressure and tension contribute to the Einstein
+sources and both constraint residuals throughout the evolution.
+
+`grmhd_alfven` isolates the fluid update on a fixed Minkowski metric. The
+right-moving circularly polarized wave has one wavelength across the box and
+uses [Del Zanna et al., Eqs. (82)–(85)](https://arxiv.org/pdf/0704.3206#page=9).
+It reports the magnetic-field L2 error against the exact solution. Both
+runs report baryon mass drift and the L2 norm of the spatial divergence
+$\partial_i(\sqrt{\gamma}B^i)/\sqrt{\gamma}$, using the same derivative
+convention as the GRHD diagnostics. The CSV columns `B_x,B_y,B_z` hold
+Eulerian contravariant components. `cleaning` is the undensitized scalar.
+
+`grmhd::Dg<dimensions, order>` in `include/grmhd_coupled.hpp` uses the same
+periodic grid, time integrator and equation of state as the GRHD solver.
+The nine densitized fields are $(S_i,D,E-D,B^i,\Phi)$ times
+$\sqrt{\gamma}$. The magnetic field absorbs $1/\sqrt{4\pi}$.
+The [ValenciaDivClean flux and source split](https://spectre-code.org/structgrmhd_1_1ValenciaDivClean_1_1System.html)
+propagates divergence errors at light speed. HLL uses the enclosing
+coordinate light speeds. `grmhd::Parameters::damping` sets the proper-time
+decay rate of $\Phi$ and defaults to 1. The auxiliary scalar carries no
+stress-energy. Cleaning controls divergence errors without enforcing a
+discrete zero-divergence constraint.
+
+Recovery brackets $\rho hW^2-D$ and uses safeguarded Newton steps with a
+bisection fallback. It combines the energy variable of
+[Mignone and McKinney, Appendix A](https://doi.org/10.1111/j.1365-2966.2007.11849.x)
+with the thermal-energy identity of [Kastaun et al.](https://arxiv.org/abs/2005.01821).
+Zero field uses the GRHD pressure solver. A nonzero magnetic field requires
+positive gas density and pressure. The GRHD limits on mesh, shock treatment
+and restart support apply here as well.
+
+With third-order DG, CFL 0.4 and $\Gamma=5/3$, the MrCharlie CPU runs
+gave the following L2 norms. The Alfvén wave ended at $t=0.5$ and the
+coupled problem at $t=0.25$. In curved spacetime the lapse terms in the
+cleaning flux and source cancel to discretization accuracy. The flat
+Alfvén wave had zero measured magnetic divergence at all four resolutions.
+
+| Cells | Alfvén field error | Coupled Hamiltonian | Coupled momentum | Coupled magnetic divergence |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 1.1544e-2 | 6.2326e-4 | 3.1920e-4 | 9.7241e-8 |
+| 16 | 1.8109e-3 | 1.6005e-4 | 8.1510e-5 | 9.5219e-8 |
+| 32 | 2.5329e-4 | 3.8997e-5 | 2.0177e-5 | 3.4760e-8 |
+| 64 | 3.2499e-5 | 9.5235e-6 | 5.0108e-6 | 9.9369e-9 |
+
 ## Visualization and restart
 
 The Newtonian Sod driver writes `X.<cycle>.silo` initially and after each
@@ -2696,8 +2753,13 @@ require only element alignment.
   for unit conversions, convergence checks and rate updates. With AVX-512VL,
   GCC checks the four M1 fields in a single 256-bit pack and can broadcast
   the energy during the tolerance multiply. The portable field loop lets
-  the compiler vectorize across bands. M2 normalization and stiff rates
-  use ordinary loops so the compiler can choose the division width.
+  the compiler vectorize across bands. In x86-64 GCC Release and
+  RelWithDebInfo builds, CMake sets `-falign-loops=16` on
+  [multigroup.cpp](src/multigroup.cpp). This keeps the short M1 check's
+  loop branch clear of 32-byte boundaries on MrCharlie. Since the check
+  is inline, use the same option on the caller in standalone benchmarks.
+  M2 normalization and stiff rates use ordinary loops so the compiler
+  can choose the division width.
   When GCC knows the mode at compile time, masked M2 updates use
   native packs (eight fields and a scalar tail on MrCharlie). When the
   mode is chosen at runtime, two four-field blocks and a scalar tail keep

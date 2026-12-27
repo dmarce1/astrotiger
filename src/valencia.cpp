@@ -146,22 +146,6 @@ double Point::maxSpeed(fo_ccz4::State const &g, int axis) const {
     return std::max(std::abs(waves.lower()), std::abs(waves.upper()));
 }
 
-Conserved hll(Conserved const &ul, Conserved const &ur, Conserved const &fl, Conserved const &fr,
-    double lower, double upper) {
-    if (lower >= 0) {
-        return fl;
-    }
-    if (upper <= 0) {
-        return fr;
-    }
-    Conserved result;
-    double const weight = -lower / (upper - lower);
-    for (int i = 0; i < 5; ++i) {
-        result[i] = fl[i] + weight * ((fr[i] - fl[i]) - upper * (ur[i] - ul[i]));
-    }
-    return result;
-}
-
 Conserved hll(fo_ccz4::State const &gl, Conserved const &ul, Point const &left,
     fo_ccz4::State const &gr, Conserved const &ur, Point const &right, int axis) {
     auto const l = left.eigenvalues(gl, axis);
