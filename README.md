@@ -2032,9 +2032,10 @@ stationary background fixed for test-fluid runs.
 
 The CPU grid is a periodic unit box in one to three dimensions. Order 1
 uses a first-order finite-volume update for discontinuities. Orders 2–4
-use ADER-DG in smooth cells and local subcell limiting near shocks. The fluid update differentiates
-the conservative fluxes and uses one HLL flux per face with the curved-space
-acoustic speeds. The spacetime update retains the FO-CCZ4 path fluctuations.
+use ADER-DG in smooth cells and local subcell limiting near shocks. The
+fluid update differentiates the conservative fluxes and uses one HLL flux
+per face with the curved-space acoustic speeds. The spacetime update retains
+the FO-CCZ4 path fluctuations.
 Both Valencia solvers support the optional atmosphere described below.
 These uniform grids have no AMR or checkpoint support.
 
@@ -2098,6 +2099,7 @@ Alfvén wave had zero measured magnetic divergence at all four resolutions.
 ## Shock limiting and atmosphere for both Valencia solvers
 
 ```sh
+ctest --test-dir build -R '^(Valencia|Grmhd|FoCcz4|Problems.Gr(hd|mhd))' --output-on-failure
 ./build/astrotiger --run.problem=grhd_shock --grid.order=3
 ./build/astrotiger --run.problem=grmhd_shock --grid.order=4
 ./build/astrotiger --run.problem=grmhd_wave --hydro.atmosphereDensity=1e-6 \
@@ -2151,6 +2153,13 @@ cells and atmosphere changes. `atmosphere_mass_change` and
 $D$ and $\tau$ from initialization and completed steps. Temporary predictor
 corrections are excluded. `corrected_relative_mass_change` measures the drift
 since initialization after subtracting subsequent floor corrections.
+
+On MrCharlie with 64 cells, orders 2, 3 and 4, CFL 0.4 and the default
+threshold, the two tubes reached $t=0.1$ with absolute relative baryon mass
+drift below $5\times10^{-15}$. The limiter selected 10.9–20.0% of the
+cell updates. No rescaling or atmosphere was needed. The order-3 coupled
+magnetized wave and Alfvén wave above triggered no limiting at any of the
+four resolutions.
 
 ## Visualization and restart
 
