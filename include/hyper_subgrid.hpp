@@ -1012,6 +1012,10 @@ public:
     // beginStep() saved a common start state for every participating grid.
     // A bad mean cannot be repaired by shrinking nonconstant modes.
     Type advanceRadiation(Type time, Type dt, auto const &attempt, auto *...coupled) {
+        if (!std::isfinite(time) || !std::isfinite(dt) ||
+            (time > kZero && dt > std::numeric_limits<Type>::max() - time)) {
+            throw std::invalid_argument("Invalid radiation step time");
+        }
         auto const restore = [&] {
             np1State_ = nState_;
             (coupled->prepareStage(0), ...);
@@ -1039,6 +1043,9 @@ public:
     // Stage zero rebuilds the state from the snapshot saved by beginStep().
     template <bool useLimiter = true>
     Type advanceHydro(Type time, Type finalTime) {
+        if (!std::isfinite(time) || !std::isfinite(finalTime)) {
+            throw std::invalid_argument("Invalid hydro step time");
+        }
         if constexpr (kAder) {
             checkMeans();
         }

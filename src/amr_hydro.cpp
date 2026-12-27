@@ -1125,7 +1125,8 @@ void HydroImpl<I, D, Model>::attempt(
     auto const firstLevel = [&](unsigned tick) {
         return !local ? -1 : tick == 0 ? coarsest : finest - std::countr_zero(tick);
     };
-    for (int tick = 0; tick < lastFineSteps_; ++tick) {
+    int const fineSteps = 1 << (finest - coarsest);
+    for (int tick = 0; tick < fineSteps; ++tick) {
         int const start = firstLevel(tick);
         int const finish = firstLevel(tick + 1);
 #ifdef ASTROTIGER_CUDA
@@ -1158,7 +1159,7 @@ void HydroImpl<I, D, Model>::attempt(
                     for (std::size_t p = 0; p < size(); ++p) {
                         if (owns(p) && region(p).level >= finish) {
                             grids_[p].collectLimited(limiterStorage(p, RK::stageCount() - 1),
-                                moments_[p], *batch, p, tick + 1 == lastFineSteps_);
+                                moments_[p], *batch, p, tick + 1 == fineSteps);
                         }
                     }
                 }
@@ -1415,7 +1416,7 @@ void HydroImpl<I, D, Model>::attempt(
         Stage const endpoint{0, finish};
         exchangeTraces(finish, Trace::state);
         constexpr int scratch = RK::stageCount() - 1;
-        bool const synchronized = hasTracer && tick + 1 == lastFineSteps_;
+        bool const synchronized = hasTracer && tick + 1 == fineSteps;
         // A distributed limiter reads the new neighbor state, so it must
         // follow the endpoint exchange and share the usual failure reduction.
         auto const limitEndpoint = [&] {
@@ -1460,6 +1461,12 @@ void HydroImpl<I, D, Model>::attempt(
 template <typename I, int D, template <typename, int> class Model>
 double HydroImpl<I, D, Model>::advance(
     double time, double finalTime, TimeStepping stepping, Kick const &kick) {
+    if (!std::isfinite(time) || !std::isfinite(finalTime)) {
+        throw std::invalid_argument("Invalid AMR hydro step time");
+    }
+    if (kick.apply && !(kick.maxAcceleration >= 0 && std::isfinite(kick.maxAcceleration))) {
+        throw std::invalid_argument("Invalid AMR acceleration bound");
+    }
     int coarsest = levels_, finest = 0;
     for (auto const& patch : layout_) {
         coarsest = std::min(coarsest, patch.level);
@@ -1469,8 +1476,7 @@ double HydroImpl<I, D, Model>::advance(
         coarsest = finest;
     }
     bool const local = finest > coarsest;
-    lastFineSteps_ = 1 << (finest - coarsest);
-    lastCellUpdates_ = 0;
+    size_t cellUpdates = 0;
     bool const scaled = D == 3 && scale_.enabled();
     auto const start = scaled ? scale_.at(time) : cosmology::State{1, 0};
     bool const varying = varyingRotation();
@@ -1511,7 +1517,7 @@ double HydroImpl<I, D, Model>::advance(
         auto const &grid = grids_[p];
         auto const &speeds = speeds_[p];
         int const count = local ? 1 << (region(p).level - coarsest) : 1;
-        lastCellUpdates_ += count * size_t(region(p).box.volume());
+        cellUpdates += count * size_t(region(p).box.volume());
         for (int d = 0; d < D; ++d) {
             rates[d] = std::max(rates[d], speeds[d] / (grid.cellWidth_ * count));
         }
@@ -1581,37 +1587,48 @@ double HydroImpl<I, D, Model>::advance(
             }
         }
     }
+    auto const restore = [&] {
+        onOwners([&](size_t p) {
+            if constexpr (kAder) {
+                state(p) = grids_[p].nState_;
+            } else if (region(p).level > coarsest || kick.apply) {
+                state(p) = rollback_[p];
+            } else {
+                grids_[p].prepareStage(0);
+            }
+        });
+    };
     while (time + dt > time) {
         try {
             if (kick.apply) {
-                onOwners([&](size_t p) {
-                    kick.apply(p, state(p), 0.5 * dt);
-                    // Fine RK patches swap at the start of each substep.
-                    if (!kAder && region(p).level <= coarsest) {
-                        grids_[p].nState_.swap(state(p));
-                    }
+                // No peer may start exchanging traces after a failed half kick.
+                checkedPhase([&] {
+                    onOwners([&](size_t p) {
+                        kick.apply(p, state(p), 0.5 * dt);
+                        // Fine RK patches swap at the start of each substep.
+                        if (!kAder && region(p).level <= coarsest) {
+                            grids_[p].nState_.swap(state(p));
+                        }
+                    });
                 });
             }
             attempt(drift, coarsest, finest, start, distributedGpu);
-            if (speciesCount_) {
-                advectSpecies();
-            }
-            return dt;
         } catch (typename Grid::InvalidMean const&) {
-            // Retry the complete hierarchy from the last synchronization.
-            onOwners([&](size_t p) {
-                if constexpr (kAder) {
-                    state(p) = grids_[p].nState_;
-                } else if (region(p).level > coarsest || kick.apply) {
-                    state(p) = rollback_[p];
-                } else {
-                    grids_[p].prepareStage(0);
-                }
-            });
+            restore();
             drift *= 0.5;
             dt = scaled ? scale_.advance(start, drift, cosmology::Clock::supercomoving).physical :
                           drift;
+            continue;
+        } catch (...) {
+            restore();
+            throw;
         }
+        if (speciesCount_) {
+            advectSpecies();
+        }
+        lastFineSteps_ = 1 << (finest - coarsest);
+        lastCellUpdates_ = cellUpdates;
+        return dt;
     }
     throw std::runtime_error("AMR hydro time step stalled");
 }
