@@ -156,6 +156,26 @@ TEST(AmrLayout, SparseTagAtMaximumResolutionReplacesOneBufferedTile) {
     EXPECT_EQ(patches.back().box, (Region<2>{{16376, 8184}, {16400, 8208}}));
 }
 
+TEST(AmrLayout, RepeatedTileRunsPreserveOrderAndValidateEveryCell) {
+    for (auto mode : {LayoutMode::patch, LayoutMode::octree}) {
+        std::vector<PointD<2>> tags;
+        for (auto p : {PointD<2>{0, 0}, PointD<2>{16, 12}, PointD<2>{0, 0}}) {
+            for (int i = 0; i < 32; ++i)
+                tags.push_back({p[0] + i % 4, p[1] + i / 4 % 4});
+        }
+        auto const expected = amr::makeLayout(32, {{{0, 0}, {16, 12}}}, mode);
+        auto const actual = amr::makeLayout(32, {tags}, mode);
+        ASSERT_EQ(actual.size(), expected.size());
+        for (size_t i = 0; i < expected.size(); ++i) {
+            EXPECT_EQ(actual[i].level, expected[i].level);
+            EXPECT_EQ(actual[i].box, expected[i].box);
+        }
+        // Division would round -1 into the preceding tile.
+        tags.back()[1] = -1;
+        EXPECT_THROW(amr::makeLayout(32, {tags}, mode), std::invalid_argument);
+    }
+}
+
 TEST(AmrLayout, PeriodicBufferWrapsAcrossBothSeams) {
     auto const patches = amr::makeLayout(64, {{{0, 0}}});
     EXPECT_NO_THROW(amr::validateLayout(patches, 64, 1));
