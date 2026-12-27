@@ -183,7 +183,7 @@ also separates flux evaluation from projection to avoid competing writes.
 
 Use a CUDA build with the [distributed HPX launcher](benchmark/amr_distributed.md).
 Bind each process to its intended visible GPU. For example, on a system
-with one GPU per node and one MPI rank per node, run
+with one GPU per node and one HPX locality per node, run
 
 ```sh
 mpiexec -n 2 env ASTROTIGER_CUDA=1 ASTROTIGER_AMR_PROFILE=1 \
@@ -203,8 +203,8 @@ device even when a rank has no active volume on a fine tick.
 SSPRK3 exchanges the stage inputs before limiting, then publishes the
 limited boundary modes before the Riemann solves. ADER exchanges the
 space-time predictors before the corrector. Both use the existing host
-halo buffers with direct MPI or the HPX fallback. No CUDA-aware MPI
-installation is required. Mesh blocks are batched as in
+halo buffers and HPX collectives. Inter-locality transfers go through
+HPX on the host. Mesh blocks are batched as in
 [Parthenon](https://arxiv.org/abs/2202.12309), with the peer ordering
 fixed in advance as in [GALÆXI](https://ir.cwi.nl/pub/34478/34478.pdf#page=6).
 
