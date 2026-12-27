@@ -23,6 +23,7 @@
 #endif
 #include "gravity.hpp"
 #include "gravity_boundary.hpp"
+#include "gravity_gradient.hpp"
 #include "gravity_simd.hpp"
 #include "multigrid.hpp"
 #include "stellar_profile.hpp"
@@ -483,6 +484,7 @@ struct Solver::Impl {
 #endif
     std::vector<double> fields;
     int components = 1;
+    bool wideGradient;
 #ifdef OCTOII_JAMES
     std::unique_ptr<detail::James> james;
 #endif
@@ -502,6 +504,7 @@ struct Solver::Impl {
                 "positive length and G, and valid convergence limits");
         }
         h = length / n;
+        wideGradient = detail::needsWideGradient(h);
         if (h == 0)
             throw std::invalid_argument("Gravity cell width underflows");
         if (opts.method == Method::fmm || fft) {
@@ -664,6 +667,8 @@ struct Solver::Impl {
                 value = static_cast<double>(value * units);
             }
         }
+        if (!opts.hermiteDegree)
+            wideGradient = detail::needsWideGradient(h, units, fine.phi);
     }
 
     Result solveHermite(std::span<double const> density, MultipoleMoments *moments = nullptr) {
@@ -804,6 +809,7 @@ struct Solver::Impl {
             throw std::invalid_argument("Nonfinite gravity source norm");
         }
         if (norm2 == 0) {
+            wideGradient = detail::needsWideGradient(h);
 #ifdef OCTOII_CUDA
             if (gpu && fine.periodic)
                 std::fill(fine.phi.begin(), fine.phi.end(), 0);
@@ -930,12 +936,19 @@ std::array<double, 3> Solver::acceleration(int i, int j, int k) const {
         return {-cell(0, 0, 0, (n + 1) * (n + 1)), -cell(0, 0, 0, n + 1), -cell(0, 0, 0, 1)};
     }
     assert(impl_->opts.dimensions == 3 || k == 0);
-    return centeredAcceleration(
-        grid, grid.cell(i, j, k), impl_->opts.dimensions, grid.layers, impl_->h);
+    auto const p = grid.cell(i, j, k);
+    if (impl_->wideGradient) [[unlikely]] {
+        return detail::wideAcceleration(impl_->opts.dimensions, grid.layers, impl_->h,
+            [&](int axis, int offset) {
+                auto const shift = grid.stride[axis] * std::abs(offset);
+                return grid.phi[offset < 0 ? p - shift : p + shift];
+            });
+    }
+    return centeredAcceleration(grid, p, impl_->opts.dimensions, grid.layers, impl_->h);
 }
 
 std::array<double, 3> Solver::interpolateAcceleration(CicStencil const &cloud) const {
-    if (impl_->opts.hermiteDegree || impl_->opts.dimensions != 3) {
+    if (impl_->opts.hermiteDegree || impl_->opts.dimensions != 3 || impl_->wideGradient) {
         return cloud.gather([&](int i, int j, int k) { return acceleration(i, j, k); });
     }
     // Select the force stencil once per particle, without materializing a
