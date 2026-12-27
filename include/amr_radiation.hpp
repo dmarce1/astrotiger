@@ -222,10 +222,22 @@ public:
     Radiation(int width, int levels, Layout layout, bool planar, bool subcycle,
         bool overlap = patchWorkers() == 1)
       : Radiation(width, levels, LayoutMode::patch, 2) {
+        installPartition(std::move(layout), planar, subcycle, overlap, false);
+    }
+
+    // A resident mesh retains its level index for independent mesh
+    // intersections and its layout policy across owner changes.
+    Radiation(int width, int levels, LayoutMode mode, int block, Layout layout, bool subcycle)
+      : Radiation(width, levels, mode, block) {
+        installPartition(std::move(layout), false, subcycle, patchWorkers() == 1, true);
+    }
+
+private:
+    void installPartition(Layout layout, bool planar, bool subcycle, bool overlap, bool keepIndex) {
         overlap_ = overlap;
         layout_ = std::move(layout);
         plan_ = ExchangePlanD<D>(layout_, width_, validateLayout(layout_, width_, levels_), false);
-        plan_.index = {};
+        if (!keepIndex) plan_.index = {};
         if (planar && D > 1) {
             std::erase_if(plan_.interfaces, [](Interface const& face) { return face.axis != 0; });
         }
@@ -244,6 +256,13 @@ public:
         }
     }
 
+public:
+    int baseWidth() const { return width_; }
+    int maxLevel() const { return levels_; }
+    // Available on serial and resident meshes. Transient transport
+    // workers release their lookup after planning the halo exchange.
+    LayoutIndex<D> const &spatialIndex() const { return plan_.index; }
+    size_t owner(size_t p) const { return partition_ ? partition_->owner(p) : 0; }
     Layout const& layout() const { return layout_; }
     bool owns(size_t p) const { return !partition_ || partition_->owns(p); }
     size_t payloadBytes() const { return partition_ ? partition_->bytes : 0; }
