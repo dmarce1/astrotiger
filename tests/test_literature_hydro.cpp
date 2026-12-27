@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <string>
 
 #include <gtest/gtest.h>
 
@@ -47,6 +48,32 @@ TEST(LiteratureHydro, AcousticPropagationAndStandingMode) {
         }
         EXPECT_LT(error, 3e-8);
     }
+}
+
+TEST(LiteratureHydro, DomainRetainsTheSelectedBoundary) {
+    std::string name = "noh_wall";
+    Domain const d(name, 8);
+    Grid<Monatomic> grid(d);
+    name[0] = 'x';
+    EXPECT_EQ(d.name, "noh_wall");
+    double const dt = grid.advance(0, .001, 2);
+    EXPECT_NEAR(grid.balance.mass, dt, 1.e-15);
+    std::string volume = "advected_square_slow_3d";
+    Domain const cube(volume, 8);
+    volume[0] = 'x';
+    EXPECT_EQ(cube.name, "advected_square_slow");
+    EXPECT_EQ(cube.nz, 8);
+}
+
+TEST(LiteratureHydro, TubeReferencePressureAgreesAcrossDualEnergySwitches) {
+    Tube<Monatomic> const tube(false);
+    auto const check = [](Monatomic const& state) {
+        double const thermal = state.energyResidual(1. / state.getDensity());
+        EXPECT_NEAR(std::pow(state.getTau(), Monatomic::kGamma), thermal, 1.e-13 * thermal);
+    };
+    check(tube.cell(Domain("leblanc", 8), 2, 0.));
+    // At this time the shock bisects cell [7, 8].
+    check(tube.cell(Domain("leblanc", 9), 7, 4.5 / tube.shock));
 }
 
 TEST(LiteratureHydro, ExactTubeStatesAndConservativeAverages) {
@@ -112,6 +139,63 @@ TEST(LiteratureHydro, NohWallReflectsAndPrescribesIncomingFlux) {
     EXPECT_NEAR(grid.balance.mass, dt, 1e-15);
     EXPECT_NEAR(grid.balance.energy, dt * 0.5000025, 1e-15);
     EXPECT_GT(grid.cells.front().getDensity(), 1);
+}
+
+TEST(LiteratureHydro, CornerNohTwoWallsAndTwoTimeDependentInlets) {
+    Domain const d("noh_corner", 24);
+    ASSERT_TRUE(d.monatomic());
+    ASSERT_EQ(d.ny, d.nx);
+    ASSERT_EQ(d.nz, 1);
+    auto const hot = profile<Monatomic>(d, 0, 0, 0.6);
+    EXPECT_NEAR(hot.getDensity(), 16, 1e-13);
+    EXPECT_NEAR(hot.getPressure(), 16.0 / 3, 1e-13);
+    for (int axis : {0, 1}) {
+        ASSERT_FALSE(d.periodic(axis));
+        auto const in = gas<Monatomic>(2, -1, -1, 2);
+        auto const wall = boundaryFlux(d, in, axis, -1, 5, 0.2);
+        EXPECT_GT(wall[axis], 0);
+        EXPECT_EQ(wall[1 - axis], 0);
+        EXPECT_EQ(wall.getDensity(), 0);
+        EXPECT_EQ(wall.getEnergy(), 0);
+        EXPECT_EQ(wall.getTau(), 0);
+        for (double t : {0., 0.6}) {
+            double flux = 0;
+            for (int line = 0; line < d.nx; ++line) {
+                auto const face = boundaryFlux(d, in, axis, 1, line, t);
+                EXPECT_LT(face.getDensity(), 0);
+                EXPECT_GT(face[1 - axis], 0);
+                flux += d.dx * face.getDensity();
+            }
+            EXPECT_NEAR(flux, -std::asinh(1.) - t * pi / 4, 1e-13);
+        }
+    }
+}
+
+TEST(LiteratureHydro, CornerNohConservesAndReflectsAcrossDiagonal) {
+    Domain const d("noh_corner", 32);
+    Grid<Monatomic> grid(d);
+    double t = 0;
+    while (t < 0.6) {
+        t += grid.advance(t, 0.6 - t, 2);
+    }
+    double const incoming = 2 * std::asinh(1.) * t + pi * t * t / 4;
+    EXPECT_NEAR(grid.balance.mass, incoming, 1e-12);
+    EXPECT_NEAR(grid.balance.energy,
+        0.5 * incoming + 5 * problems::kNohPressure * std::asinh(1.) * t, 1e-12);
+    double mass = 0;
+    for (int j = 0; j < d.ny; ++j) {
+        for (int i = 0; i < d.nx; ++i) {
+            auto const &s = grid.cells[d.index(i, j)];
+            auto const &other = grid.cells[d.index(j, i)];
+            EXPECT_NEAR(s.getDensity(), other.getDensity(), 1e-10);
+            EXPECT_NEAR(s[0], other[1], 1e-10);
+            EXPECT_GT(s.getPressure(), 0);
+            mass += s.getDensity() * d.volume();
+        }
+    }
+    EXPECT_NEAR(mass, 1 + incoming, 1e-12);
+    EXPECT_GT(grid.cells[d.index(2, 2)].getDensity(), 10);
+    EXPECT_LT(grid.cells[d.index(10, 0)].getDensity(), 5);
 }
 
 TEST(LiteratureHydro, TwoShockProblemsPreserveOrAccountForEnergy) {

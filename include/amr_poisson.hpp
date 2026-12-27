@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <memory>
 #include <span>
 
@@ -14,10 +15,17 @@ public:
     PeriodicPoisson(int width, double length, double constant, int symmetricCycles = 0);
     ~PeriodicPoisson();
 
-    // The console's compact projection buffer doubles as the returned field.
-    // Only the console deposits density and samples the finished solution.
+    // Consecutive global x planes, with k contiguous. Empty ranks still
+    // participate in solve(). The source is consumed in place.
+    int firstPlane() const;
+    int planeCount() const;
+    std::size_t owner(int i) const;
     std::span<double> scalarSource();
     double solve(Result &traffic);
+    double background() const;    // Physical mean density before centering.
+
+    // Global periodic indices. Potential rows include the two adjoining
+    // ghost planes. Acceleration is defined on the owned planes only.
     std::span<double const> potentialRow(int i, int j) const;
     double potential(int i, int j, int k) const;
     std::array<double, 3> acceleration(int i, int j, int k) const;

@@ -3,12 +3,16 @@
 
     python3 benchmark/volume_dg_study.py run build/astrotiger dg
     python3 benchmark/volume_dg_study.py run build/astrotiger dg --beams 32 --select '^crossing_beams_3d_m1$'
-    python3 benchmark/volume_dg_study.py measure dg dg --exe build/astrotiger
+    python3 benchmark/volume_dg_study.py run build/astrotiger dg --sphere-only --sphere 32 48 64
+    python3 benchmark/volume_dg_study.py measure dg measured --exe build/astrotiger
+    python3 benchmark/volume_dg_study.py measure dg extended --sphere-only --exe build/astrotiger --pack-movies
     python3 benchmark/volume_dg_study.py measure dg dg --trust-records --beams 8 16 32 --sphere 4 8 16
 
 Run uses Python 3.6+ and the standard library, with one solver at a time inside
 the inherited process mask. Measurement uses the volume study dependencies.
-It skips incomplete M1/M2/M3 triples and requires both benchmark problems.
+The default study keeps the original matched widths. Use --sphere-only to
+include the 32, 48 and 64 extension. Measurement skips incomplete triples
+unless --require-complete is set.
 """
 import argparse
 import csv
@@ -27,7 +31,9 @@ from volume_convergence import plans
 
 BEAMS = "crossing_beams"
 SPHERE = "emitting_sphere"
-MOVIES = {(BEAMS, 64): 96, (SPHERE, 24): 8}
+FINE = (32, 48, 64)
+# At the three fine widths, 5N/16 steps span 1/12 in physical time.
+MOVIES = {(BEAMS, 64): 96, (SPHERE, 24): 8, **{(SPHERE, n): 5*n//16 for n in FINE}}
 
 
 def sha256(exe):
@@ -42,8 +48,10 @@ def selection(args):
     wanted = {BEAMS: args.beams, SPHERE: args.sphere}
     for family, name, widths, end, metric, reference in plans():
         case = name.rsplit("_3d_m", 1)[0]
-        if case not in wanted:
+        if case not in wanted or (args.sphere_only and case != SPHERE):
             continue
+        if case == SPHERE and (args.sphere_only or args.sphere is not None):
+            widths = (*widths, *FINE)
         selected = widths if wanted[case] is None else sorted(set(wanted[case]))
         if not set(selected).issubset(widths):
             raise ValueError(f"For {case} choose from {widths}")
@@ -106,6 +114,8 @@ def measurements(args):
                    for k in (1, 2, 3)):
                 complete[case].append(n)
             else:
+                if args.require_complete:
+                    raise ValueError(f"Missing M1/M2/M3 runs for {case} N={n}")
                 print(f"Skipping incomplete {case} N={n}")
         if not complete[case]:
             raise ValueError(f"No complete M1/M2/M3 grids for {case}")
@@ -130,6 +140,25 @@ def measurements(args):
             prev = n, error
 
 
+def write_lines(lines, path):
+    """Sample the same steady reference as the volume errors at actual cell centers."""
+    import numpy as np
+    from volume_radiation_reference import _sphere
+
+    with path.open("w", newline="") as stream:
+        table = csv.writer(stream, lineterminator="\n")
+        table.writerow(["width", "line", "x", "y", "z", "r", "transport", "M1", "M2", "M3"])
+        for n, profiles in lines.items():
+            x = (np.arange(n//2)+.5)*4/n
+            for line, group in profiles.items():
+                y = x if line == "diagonal" else np.full_like(x, 2/n)
+                r = np.sqrt(x*x + 2*y*y)
+                exact = _sphere(r, 8.)[0]
+                for i in range(len(x)):
+                    table.writerow([n, line, x[i], y[i], y[i], r[i], exact[i],
+                                    *(group[k][i] for k in ("M1", "M2", "M3"))])
+
+
 def analyze(args):
     from tempfile import TemporaryDirectory
     from volume_refinement import compare
@@ -143,7 +172,11 @@ def analyze(args):
                             "error", "rate", "executable_sha256"])
             table.writerows(measurements(args))
         cuts = {}
-        rows = list(compare(args.root, results, cuts))
+        lines = {}
+        cases = (SPHERE,) if args.sphere_only else (BEAMS, SPHERE)
+        rows = list(compare(args.root, results, cuts, cases=cases, sphere_lines=lines))
+        sphere_profiles = Path(work) / "sphere_lines.csv"
+        write_lines(lines, sphere_profiles)
         profiles = Path(work) / "beam_profiles.csv"
         with profiles.open("w", newline="") as stream:
             table = csv.writer(stream, lineterminator="\n")
@@ -161,8 +194,10 @@ def analyze(args):
             for (case, n), _ in MOVIES.items():
                 if any(r["problem"] == case and r["width"] == n for r in rows):
                     pack(args.root, args.out, case + "_3d", n)
-        for path in (results, refinement, profiles):
+        for path in (results, refinement, sphere_profiles):
             path.replace(args.out / path.name)
+        if cuts:
+            profiles.replace(args.out / profiles.name)
         print(f"Saved {len(rows)} matched triples in {args.out}")
 
 
@@ -181,12 +216,17 @@ def main():
     measure.add_argument("out", type=Path)
     measure.add_argument("--pack-movies", action="store_true",
                          help="Save only the plotted energy planes for offline comparison")
+    measure.add_argument("--require-complete", action="store_true",
+                         help="Reject a missing triple instead of skipping that grid")
     provenance = measure.add_mutually_exclusive_group(required=True)
     provenance.add_argument("--exe", type=Path, help="Require this executable's SHA-256 on all runs")
     provenance.add_argument("--trust-records", action="store_true",
                             help="Accept recorded executable hashes without access to the binaries")
     for command in (launch, measure):
-        command.add_argument("--beams", type=int, nargs="+", metavar="N")
+        cases = command.add_mutually_exclusive_group()
+        cases.add_argument("--beams", type=int, nargs="+", metavar="N")
+        cases.add_argument("--sphere-only", action="store_true",
+                           help="Select only the emitting sphere, including fine grids")
         command.add_argument("--sphere", type=int, nargs="+", metavar="N")
     args = parser.parse_args()
     if not args.command:

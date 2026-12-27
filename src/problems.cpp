@@ -13,6 +13,9 @@
 #ifdef ASTROTIGER_BUILD_MMS
 #include "mms_study.hpp"
 #endif
+#ifdef ASTROTIGER_NUCLEAR
+#include "nuclear.hpp"
+#endif
 #include "options.hpp"
 #include "problems.hpp"
 #include "valencia.hpp"
@@ -53,12 +56,32 @@ namespace {
         bool supportsSRHD = false;
     };
 
+#ifdef ASTROTIGER_NUCLEAR
+    void runNuclearBurn(Run const& run) {
+        auto const& initial = getOptions().burn;
+        auto x = nuclear::fuel(chemistry::Composition::parse(initial.fuel));
+        auto const result =
+            nuclear::Network{}.burn(initial.density, initial.temperature, run.finalTime, x);
+        std::printf("network=%s density=%.17g temperature=%.17g delta_e=%.17g Ye=%.17g\n",
+            nuclear::name.data(), initial.density, result.temperature, result.specificHeatRelease,
+            result.electronFraction);
+        auto const& nuclei = nuclear::isotopes();
+        for (std::size_t i = 0; i < nuclei.size(); ++i) {
+            std::printf("Z=%u A=%u X=%.17g\n", nuclei[i].Z, nuclei[i].A, x[i]);
+        }
+    }
+#endif
+
     constexpr Problem catalog[] = {
+#ifdef ASTROTIGER_NUCLEAR
+        {"nuclear_burn", 1.e-8, {1, 1}, runNuclearBurn, "constant-density, self-heating nuclear burn"},
+#endif
         {"sod", 0.125, kHydro, runHydro, "periodic Sod shock tube", true},
         {"sedov", 0.1, kHydro, runHydro, "cylindrical Sedov blast", true},
         {"sod_3d", 0.125, {16, kHydro.order}, runHydro, "periodic 3D Sod shock tube", true},
         {"sedov_3d", 0.01, {16, kHydro.order}, runHydro, "spherical Sedov blast", true},
         {"noh", 0.6, kHydro, runHydro, "cylindrical Noh implosion"},
+        {"noh_corner", 0.6, {64, 2}, runLiteratureHydro, "2D Noh shock at two reflecting walls"},
         {"noh_wall", 0.6, {200, 2}, runLiteratureHydro, "1D planar Noh wall shock"},
         {"rayleigh_taylor", 5, kHydro, runHydro, "Rayleigh-Taylor instability in uniform gravity"},
         {"kelvin_helmholtz", 1.5, kHydro, runHydro, "Kelvin-Helmholtz shear layers", true},
@@ -69,6 +92,8 @@ namespace {
         {"grhd_wave", 0.25, {32, 3}, runValencia, "Valencia + FO-CCZ4 perturbed expanding gas"},
         {"grmhd_wave", 0.25, {32, 3}, runValencia, "Valencia + FO-CCZ4 magnetized expanding gas"},
         {"grmhd_alfven", 0.5, {32, 3}, runValencia, "circular GRMHD Alfven wave on Minkowski space"},
+        {"grhd_shock", 0.1, {64, 3}, runValencia, "periodic relativistic Sod tube on Minkowski space"},
+        {"grmhd_shock", 0.1, {64, 3}, runValencia, "periodic Balsara 1 tube on Minkowski space"},
         {"acoustic_right", 1, {128, 2}, runLiteratureHydro, "right-going sound wave"},
         {"acoustic_left", 1, {128, 2}, runLiteratureHydro, "left-going sound wave"},
         {"acoustic_standing", 1, {128, 2}, runLiteratureHydro, "stationary acoustic mode"},
@@ -138,12 +163,16 @@ namespace {
         {key "_3d_m1", time, {width, 1}, runVolumeRadiation, "3D M1 " description}, \
         {key "_3d_m2", time, {width, 1}, runVolumeRadiation, "3D M2 " description}, \
         {key "_3d_m3", time, {width, 1}, runVolumeRadiation, "3D M3 " description}
-        VOLUME_TRIPLET("crossing_beams", 6, 16, "crossing beams"),
+#define VOLUME_QUARTET(key, time, width, description) \
+        VOLUME_TRIPLET(key, time, width, description), \
+        {key "_3d_m4", time, {width, 1}, runVolumeRadiation, "3D M4 " description}
+        VOLUME_QUARTET("crossing_beams", 6, 16, "crossing beams"),
         VOLUME_TRIPLET("single_shadow", 1.2, 16, "one beam and a cloud"),
-        VOLUME_TRIPLET("double_shadow", 1.2, 16, "two beams and a cloud"),
+        VOLUME_QUARTET("double_shadow", 1.2, 16, "two beams and a cloud"),
         VOLUME_TRIPLET("line_source", 1, 8, "scattering line source"),
-        VOLUME_TRIPLET("point_source", 1, 8, "scattering point source"),
-        VOLUME_TRIPLET("emitting_sphere", 5, 8, "homogeneous emitter"),
+        VOLUME_QUARTET("point_source", 1, 8, "scattering point source"),
+        VOLUME_QUARTET("emitting_sphere", 5, 8, "homogeneous emitter"),
+#undef VOLUME_QUARTET
         VOLUME_TRIPLET("su_olson", 10, 16, "Su-Olson source"),
         VOLUME_TRIPLET("advected_pulse", 4.8e-05, 8, "advected pulse (s)"),
         VOLUME_TRIPLET("pressure_tube", 3.177e-06, 8, "radiation pressure tube (s)"),
@@ -219,6 +248,10 @@ namespace {
         {"gaussian_pulse_m2", 0.2, kPulse, runGaussianM2, "M2 scattering with P1 comparison"},
         {"gaussian_pulse_m3", 0.2, kPulse, runGaussianM3, "M3 scattering with P1 comparison"},
         {"gaussian_pulse_m4", 0.2, kPulse, runGaussianM4, "M4 scattering with P1 comparison"},
+        {"gaussian_pulse_pN", 0.2, kPulse, runPn, "Slab P_N scattering (replace N by degree >=1)"},
+        {"gaussian_pulse_3d_pN", 0.2, {16, 1}, runPn, "Cartesian P_N scattering, degree >=1"},
+        {"radiation_pN", 0.05, {kExchange.width, kPulse.order}, runPn,
+            "Gray slab P_N transport and moving material exchange, degree >=1"},
         {"radiation_m1", 0.05, kExchange, runRadiationM1,
             "M1 transport and moving material exchange"},
         {"radiation_m2", 0.05, {kExchange.width, kPulse.order}, runRadiationM2,
@@ -270,7 +303,8 @@ void run(Options const& options) {
         name = "sedov_3d";
     } else if (name == "gaussian_3d") {
         name = "gaussian_pulse_3d";
-    } else if (name.ends_with("_m1_3d") || name.ends_with("_m2_3d") || name.ends_with("_m3_3d")) {
+    } else if (name.ends_with("_m1_3d") || name.ends_with("_m2_3d") ||
+        name.ends_with("_m3_3d") || name.ends_with("_m4_3d")) {
         name = name.substr(0, name.size() - 6) + "_3d" + name.substr(name.size() - 6, 3);
     }
     bool const volume = name == "sod_3d" || name == "sedov_3d";
@@ -278,9 +312,8 @@ void run(Options const& options) {
         throw std::invalid_argument(
             "Nonzero grid.omega requires a 3D AMR problem on the unit cube (sod_3d or sedov_3d)");
     }
-    if (options.hydro.species &&
-        (name == "gravity" || name == "dark_matter" || options.amr.distributed)) {
-        throw std::invalid_argument("hydro.species requires local hydrodynamics");
+    if (options.hydro.species && (name == "gravity" || name == "dark_matter")) {
+        throw std::invalid_argument("hydro.species requires hydrodynamics");
     }
     if (name == "dark_matter") {
         if (options.gravity.darkMatter) {
@@ -303,8 +336,7 @@ void run(Options const& options) {
     bool const patchMHD = isMHD(name) && !mhdTube && !fvMHD && name != "alfven_wave" && name != "orszag_tang";
     bool const adaptive = patchMHD || volume || options.amr.levels > 0 ||
         options.amr.layout == "octree";
-    bool const relativisticGas = name == "grhd_flrw" || name == "grhd_wave" ||
-        name == "grmhd_wave" || name == "grmhd_alfven";
+    bool const relativisticGas = name.starts_with("grhd_") || name.starts_with("grmhd_");
     bool const spacetime = name == "gauge_wave" || relativisticGas;
     if (relativisticGas && options.hydro.eos != "ideal") {
         throw std::invalid_argument(name + " requires an ideal gas");
@@ -400,7 +432,10 @@ void run(Options const& options) {
         bool const campaign = periodic || p.solve == runEnsman || literatureRad;
         std::string_view const key = p.name;
         bool const alias = campaign && key.ends_with("_m1") && key.substr(0, key.size() - 3) == name;
-        if (name != key && !alias) {
+        bool const pn = p.solve == runPn;
+        bool const matchesPn = pn && name.starts_with(key.substr(0, key.size() - 1)) &&
+            name.rfind('_') == key.rfind('_');
+        if (name != key && !alias && !matchesPn) {
             continue;
         }
         if (options.hydro.species && !gravity && p.solve != runHydro) {
@@ -423,7 +458,8 @@ void run(Options const& options) {
         } else if (!mmsAlias && !literatureRad && !literatureGravity && !options.run.mode.empty()) {
             throw std::invalid_argument("Unsupported --run.mode for " + name);
         }
-        Run const request{p.name, options.run.finalTime ? options.run.finalTime : p.finalTime,
+        auto const selected = pn ? std::string_view(name) : key;
+        Run const request{selected, options.run.finalTime ? options.run.finalTime : p.finalTime,
             options.grid.cellsPerAxis ? options.grid.cellsPerAxis : p.mesh.width,
             options.grid.order ? options.grid.order : (gravity ? kHydro.order : p.mesh.order),
             options.output.enabled,
@@ -445,7 +481,7 @@ void run(Options const& options) {
         if (volumeRad && (adaptive || request.width > 128)) {
             throw std::invalid_argument("Cartesian gray benchmarks require a uniform grid up to 128");
         }
-        bool const volumeP2 = volumeRad && request.order == 3 &&
+        bool const volumeP2 = volumeRad && request.order == 3 && !key.ends_with("_m4") &&
             (key.starts_with("crossing_beams_3d_") || key.starts_with("emitting_sphere_3d_"));
         if (campaign && ((!volumeP2 && request.order != 1) || request.width < 4 ||
                 (periodic && request.width > 128))) {
@@ -455,7 +491,8 @@ void run(Options const& options) {
         if (literatureHydro && (request.width < 4 || request.order > 2)) {
             throw std::invalid_argument(name + " requires width >= 4 and order 1 or 2");
         }
-        if (!spacetime && !mms && !fvMHD && !campaign && !literatureGravity && !literatureHydro &&
+        if (!pn && !spacetime && !mms && !fvMHD && !campaign && !literatureGravity &&
+            !literatureHydro &&
             ((!adaptive && request.width != p.mesh.width) ||
                 (grayDG ? request.order > 4 : request.order != p.mesh.order))) {
             throw std::invalid_argument(name + " requires grid.cellsPerAxis=" +
@@ -473,9 +510,15 @@ void run(Options const& options) {
             throw std::invalid_argument(
                 "--output.interval is supported for hydro, MHD and Cartesian gray snapshots only");
         }
-        std::printf("problem=%s final_time=%.12g width=%d order=%d integrator=%s\n", p.name,
-            request.finalTime, request.width, request.order,
-            volumeP2 ? "ssprk3" : spacetime ? "ader" : options.hydro.integrator.c_str());
+        auto integrator =
+            volumeP2 ? "ssprk3" : spacetime ? "ader" : options.hydro.integrator.c_str();
+#ifdef ASTROTIGER_NUCLEAR
+        if (p.solve == runNuclearBurn) {
+            integrator = nuclear::name == "net90" ? "net90" : "VODE";
+        }
+#endif
+        std::printf("problem=%s final_time=%.12g width=%d order=%d integrator=%s\n", selected.data(),
+            request.finalTime, request.width, request.order, integrator);
         if (options.hydro.species) {
             std::printf("hydro.species=%d\n", options.hydro.species);
             if (!options.hydro.composition.empty()) {

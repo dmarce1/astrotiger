@@ -1,4 +1,4 @@
-// Cartesian gray finite-volume transport. Moments are ordered (E, H, P, Q).
+// Cartesian gray finite-volume transport. Moments are ordered (E, H, P, Q, R).
 #pragma once
 
 #include <algorithm>
@@ -21,6 +21,7 @@ using plane::add;
 using plane::M1;
 using radiation::M2;
 using radiation::M3;
+using radiation::M4;
 
 struct Box {
     Index n;
@@ -53,6 +54,9 @@ void isotropic(U& u, double e) {
         u[4] += e / 3;
         u[7] += e / 3;
     }
+    if constexpr (std::is_same_v<U, M4>) {
+        radiation::addIsotropicFourth(u, e);
+    }
 }
 
 template <class U>
@@ -72,6 +76,11 @@ std::array<U, 3> fluxes(U const& u, bool slab) {
         for (int d = 0; d < 3; ++d) {
             f[d] = radiation::m2Flux(u, q, d);
         }
+    } else if constexpr (std::is_same_v<U, M4>) {
+        auto const s = slab ? radiation::closeM4Slab(u) : radiation::closeM4(u);
+        for (int d = 0; d < 3; ++d) {
+            f[d] = radiation::m4Flux(u, s, d);
+        }
     } else {
         auto const r = slab ? radiation::closeM3Slab(u) : radiation::closeM3(u);
         for (int d = 0; d < 3; ++d) {
@@ -84,7 +93,8 @@ std::array<U, 3> fluxes(U const& u, bool slab) {
 // Reflect the entire angular distribution, including mixed moments.
 template <class U>
 U mirror(U u, int d) {
-    constexpr int odd[] = {0, 1, 2, 4, 0, 3, 5, 0, 6, 1, 2, 4, 1, 7, 2, 4};
+    constexpr int odd[] = {0, 1, 2, 4, 0, 3, 5, 0, 6, 1, 2, 4, 1, 7, 2, 4,
+        0, 3, 5, 0, 6, 3, 5, 0, 6};
     for (std::size_t k = 1; k < u.size(); ++k) {
         if (odd[k] & (1 << d)) {
             u[k] = -u[k];
@@ -131,6 +141,8 @@ bool admissible(U const& u, bool slab) {
         return u[0] >= std::hypot(u[1], u[2], u[3]) * (1 - radiation::kMomentRoundoff<double>);
     } else if constexpr (std::is_same_v<U, M2>) {
         return GrayState<double, 3, 2>(u).realizable();
+    } else if constexpr (std::is_same_v<U, M4>) {
+        return radiation::m4Realizable(u, slab);
     } else {
         return radiation::m3Realizable(u, slab);
     }

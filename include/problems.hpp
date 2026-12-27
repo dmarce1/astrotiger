@@ -37,6 +37,7 @@ struct Run {
     bool srhd = false;
     RiemannSolver srhdSolver = kDefaultSrhdSolver;
     std::string_view integrator = "rk";
+    bool movieSlice = false;    // Movie driver requests a compact central section.
 };
 
 bool isMHD(std::string name);
@@ -58,6 +59,7 @@ void runMarshakM3(Run const& run);
 void runMarshakM4(Run const& run);
 void runPeriodicRadiation(Run const& run);
 void runEnsman(Run const& run);
+void runPn(Run const& run);
 void runGaussian(Run const& run);
 void runGaussianM1(Run const& run);
 void runGaussianM2(Run const& run);

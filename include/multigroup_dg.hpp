@@ -42,8 +42,8 @@ struct MultigroupDG {
 
     double pairFraction(std::size_t i) const {
         double sum = 0;
-        for (auto const& bin : pairs) {
-            sum += bin[0][0][i];
+        for (std::size_t k = 0; k < freeBins; ++k) {
+            sum += pairs[k][0][0][i];
         }
         return sum;
     }
@@ -59,7 +59,8 @@ struct MultigroupDG {
         radiation::Redistribution redistribution = radiation::Redistribution::doppler,
         radiation::Compton compton = radiation::Compton::none,
         std::optional<double> initialPairs = std::nullopt,
-        radiation::PairModel const& model = {}, std::span<double const> initialBins = {})
+        radiation::PairModel const& model = {}, std::span<double const> initialBins = {},
+        std::array<double, 2> initialPs = {})
       : exchange(groups, redistribution, compton, model)
       , state(groups.size())
       , nodes(groups.size() * points) {
@@ -81,8 +82,14 @@ struct MultigroupDG {
             }
         }
         auto const gammas = exchange.pairGammas();
-        if (!initialPairs && (model.cutoff != 0 || !gammas.empty() || !initialBins.empty())) {
+        if (!initialPairs &&
+            (model.positronium || model.cutoff != 0 || !gammas.empty() || !initialBins.empty())) {
             throw std::invalid_argument("Kinetic bins require a pair abundance");
+        }
+        for (double count : initialPs) {
+            if (!(count >= 0 && std::isfinite(count) && (model.positronium || count == 0))) {
+                throw std::invalid_argument("Invalid initial positronium population");
+            }
         }
         if (initialPairs) {
             if (!exchange.full() || !(*initialPairs >= 0 && std::isfinite(*initialPairs))) {
@@ -102,7 +109,8 @@ struct MultigroupDG {
             if (!gammas.empty() && std::abs(sum - *initialPairs) > 1e-12 * *initialPairs) {
                 throw std::invalid_argument("Kinetic bins must sum to the initial pair abundance");
             }
-            pairs.resize(gammas.empty() ? 1 : gammas.size());
+            freeBins = model.freeBins();
+            pairs.resize(model.bins());
             pairNodes.resize(points * pairs.size());
             for (std::size_t k = 0; k < pairs.size(); ++k) {
                 for (auto& field : pairs[k]) {
@@ -110,7 +118,8 @@ struct MultigroupDG {
                         row.resize(cells);
                     }
                 }
-                pairs[k][0][0] = initialBins.empty() ? *initialPairs : initialBins[k];
+                pairs[k][0][0] = k >= freeBins ? initialPs[k - freeBins] :
+                    initialBins.empty() ? *initialPairs : initialBins[k];
             }
         }
         for (auto& stage : source) {
@@ -172,7 +181,11 @@ struct MultigroupDG {
                 sum += temperature;
                 abundance += mix.thermal;
             }
-            exchange.updateTransport(sum / cells, abundance / cells);
+            auto kinetic = pairNode(0).first(exchange.cooling() ? freeBins : 0);
+            for (std::size_t k = 0; k < kinetic.size(); ++k) {
+                kinetic[k] = pairs[k][0][0].sum() / cells;
+            }
+            exchange.updateTransport(sum / cells, abundance / cells, kinetic);
         } else if (exchange.relativistic()) {
             double heat = 0;
             auto const cells = gas[0][0].size();
@@ -226,6 +239,7 @@ private:
     // Per bin, slot 0 is the rollback state. Higher orders keep source history
     // in slots 1..s. The final row reuses slot 1 after reading its predictor.
     std::vector<std::array<Field, order == 1 ? 2 : RK::stageCount()>> pairs;
+    std::size_t freeBins = 0;
     std::vector<double> pairNodes;                   // One cell, contiguous bins per source node.
     std::vector<Modal*> state;                        // Borrow each grid's stage buffers.
     std::vector<typename Exchange::Moments> nodes;    // One cell, contiguous groups per node.

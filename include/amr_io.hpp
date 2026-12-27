@@ -91,6 +91,7 @@ void output(
     constexpr int modes = kModeSize<D, Hierarchy::order>;
     int const speciesCount = detail::speciesCount(mesh);
     visualization::writeComposition(file.get(), speciesCount, filename);
+    bool const molecularWeight = visualization::hasMolecularWeight(speciesCount);
     auto const variables = [&](auto&& write) {
         for (size_t f = 0; f < names.size(); ++f) {
             for (int m = 0; m < modes; ++m) {
@@ -200,6 +201,12 @@ void output(
             check(DBPutQuadvar1(file.get(), name.c_str(), "mesh", values, cells.data(), D,
                 nullptr, 0, DB_DOUBLE, DB_ZONECENT, options.get()));
         });
+        if (molecularWeight) {
+            // This ratio is invariant under the frame and density conversions above.
+            axis[0].resize(count);
+            visualization::writeMolecularWeight(
+                file.get(), partial, axis[0], cells, options.get(), filename);
+        }
         check(DBSetDir(file.get(), "/"));
     }
     // Publish the same ordered patch list for the root mesh and every variable.
@@ -221,6 +228,9 @@ void output(
     variables([&](std::string const& name, size_t, int, int) {
         publish(name, DB_QUADVAR, DBPutMultivar);
     });
+    if (molecularWeight) {
+        publish(visualization::kMolecularWeightName, DB_QUADVAR, DBPutMultivar);
+    }
     check(DBClose(file.release()));
     pending.publish(filename);
     visualization::recordFrame(
@@ -306,9 +316,12 @@ namespace detail {
                 if (version != 8 && (file.attrExists("particle_count") || file.nameExists("particles"))) {
                     throw std::runtime_error("Unexpected AMR particle data in " + path);
                 }
+                if (version != 4)
+                    forbid("mhd_ct");
                 if (version != 5 && version != 7)
                     forbid("scale_initial", "scale_rate", "hubble_constant", "omega_radiation",
-                        "omega_matter", "omega_curvature", "omega_lambda", "contracting");
+                        "omega_matter", "omega_curvature", "omega_lambda", "contracting",
+                        "scale_factor", "scale_derivative");
                 if (version != 3 && version != 7)
                     forbid("omega_x", "omega_y", "omega_z");
                 if (version != 7)
@@ -376,12 +389,6 @@ namespace detail {
                 require("gamma", gamma);
                 ct = mesh.useCT();
                 require("mhd_ct", int(ct));
-                if constexpr (!writing) {
-                    if (!ct &&
-                        (file.nameExists("ct_background") || file.nameExists("ct_potential"))) {
-                        throw std::runtime_error("Unexpected AMR CT data in " + path);
-                    }
-                }
             } else if constexpr (requires { requires State::kHelmholtz; }) {
                 State::checkpointEos(require);
             } else if constexpr (requires { requires State::kSRHD; }) {
@@ -394,6 +401,11 @@ namespace detail {
                 require("gamma", State::kGamma);
                 require("pressure_switch", getOptions().hydro.dualEnergy.pressureSwitch);
                 require("update_switch", getOptions().hydro.dualEnergy.updateSwitch);
+            }
+            if constexpr (!writing) {
+                if (!ct && (file.nameExists("ct_background") || file.nameExists("ct_potential"))) {
+                    throw std::runtime_error("Unexpected AMR CT data in " + path);
+                }
             }
             int const nSpecies = expected.value_or(speciesCount(mesh));
             if (nSpecies && !requires { mesh.species(0); }) {
@@ -543,7 +555,8 @@ namespace detail {
                             }
                         }
                     }
-                    if constexpr (!writing) {
+                    // Helmholtz means require the partial densities read below.
+                    if constexpr (!writing && !requires { requires State::kHelmholtz; }) {
                         for (size_t i = 0; i < slab[1]; ++i) {
                             State mean;
                             for (int f = 0; f < State::fieldCount(); ++f) {

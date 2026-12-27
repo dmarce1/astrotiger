@@ -29,6 +29,12 @@ public:
     std::pair<int, double> solvePass(Pass pass, double *phi, double const *rhs, double sourceNorm,
         double tolerance, int maxCycles, int symmetricCycles);
 
+    // Compact device interiors for a periodic, symmetric Euler solve. Fill
+    // the normalized source before solving. The returned potential is in
+    // solver units and still needs gauge fixing by the device caller.
+    double *periodicSource();
+    double *solvePeriodic(double sourceNorm, double tolerance, int cycles, double &residual);
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

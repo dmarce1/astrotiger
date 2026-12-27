@@ -1,0 +1,255 @@
+// Periodic slab DG with a runtime angular degree and independent spatial order.
+// The public state is nodal in space and modal (Legendre integrals) in angle.
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <span>
+#include <stdexcept>
+#include <vector>
+
+#include "constants.hpp"
+#include "dg/dg_nodal.hpp"
+#include "imex_runge_kutta.hpp"
+#include "pn_exchange.hpp"
+#include "pn_slab.hpp"
+
+namespace radiation {
+
+template <int order>
+class PnDG {
+    using RK = ImexRungeKutta<order>;
+    static constexpr int last = RK::stageCount() - 1;
+    using Buffer = std::vector<double>;
+
+public:
+    using DG = DgNodal<double, 1, order>;
+    using Gas = std::array<double, 4>;
+
+    PnDG(int degree, int cells, double dx)
+      : angular_(degree)
+      , n_(angular_.fields())
+      , dx_(dx) {
+        if (cells < 1 || !(dx > 0 && std::isfinite(dx)) ||
+            std::size_t(cells) > u_.max_size() / order / n_) {
+            throw std::invalid_argument("Invalid P_N mesh");
+        }
+        u_.resize(std::size_t(cells) * order * n_);
+        stage_.resize(u_.size());
+        for (auto& t : transport_) {
+            t.resize(u_.size());
+        }
+        // ARS(1,1,1) does not use the first (explicit) source.
+        for (auto& r : source_) {
+            r.resize(u_.size());
+        }
+        scratch_.resize((order + 3) * n_);
+    }
+
+    PnSlab const& angular() const {
+        return angular_;
+    }
+
+    // Reacquire spans after an advance.
+    // x_i = (cell + (DG::nodes[node]+1)/2) dx, with zero-based indices.
+    std::span<double> point(int cell, int node) {
+        if (std::size_t(cell) >= u_.size() / (n_ * order) || node < 0 || node >= order) {
+            throw std::out_of_range("Invalid P_N node");
+        }
+        return slice(u_, (std::size_t(cell) * order + node) * n_);
+    }
+
+    void mean(int cell, std::span<double> result) const {
+        if (result.size() != n_ || std::size_t(cell) >= u_.size() / (n_ * order)) {
+            throw std::invalid_argument("Wrong P_N mean size");
+        }
+        std::fill(result.begin(), result.end(), 0.);
+        for (int i = 0; i < order; ++i) {
+            auto const offset = (std::size_t(cell) * order + i) * n_;
+            for (std::size_t l = 0; l < n_; ++l) {
+                result[l] += (.5 * DG::weights[i]) * u_[offset + l];
+            }
+        }
+    }
+
+    // Stationary isotropic scatterers. Time is measured in light crossing units.
+    void scatter(double dt, double chi, double ratio = 1) {
+        if (!(chi >= 0 && std::isfinite(chi))) {
+            throw std::invalid_argument("Invalid P_N scattering opacity");
+        }
+        advance<false>(dt, ratio, {}, 0, 0, {0, chi, chi}, 0);
+    }
+
+    // One radiation subcycle. Gas (mx,my,mz,Eg) uses the same spatial nodes.
+    void exchange(double dt, std::span<Gas> gas, double rho, double mu, Opacities opacity,
+        double gamma, double ratio = 1) {
+        if (gas.size() != u_.size() / n_) {
+            throw std::invalid_argument("P_N gas and radiation meshes differ");
+        }
+        advance<true>(dt, ratio, gas, rho, mu, opacity, gamma);
+    }
+
+private:
+    PnSlab angular_;
+    std::size_t n_;
+    double dx_;
+    Buffer u_, stage_, scratch_;
+    std::array<Buffer, last> transport_;
+    std::array<Buffer, order == 1 ? 0 : last> source_;
+
+    std::span<double> slice(Buffer& data, std::size_t pos) const {
+        return {data.data() + pos, n_};
+    }
+
+    // Add the weak DG derivative. Each periodic face is solved exactly once.
+    void transport(Buffer& delta, double scale) {
+        auto left = slice(scratch_, order * n_);
+        auto right = slice(scratch_, (order + 1) * n_);
+        auto face = slice(scratch_, (order + 2) * n_);
+        auto const stride = order * n_;
+        for (std::size_t j = 0; j < u_.size(); j += stride) {
+            auto const k = j + stride == u_.size() ? 0 : j + stride;
+            if constexpr (order > 1) {
+                for (int i = 0; i < order; ++i) {
+                    angular_.flux(slice(stage_, j + i * n_), slice(scratch_, i * n_));
+                }
+            }
+            for (std::size_t l = 0; l < n_; ++l) {
+                typename DG::Volume a, b, f;
+                for (int i = 0; i < order; ++i) {
+                    auto const offset = i * n_ + l;
+                    a[i] = stage_[j + offset];
+                    b[i] = stage_[k + offset];
+                    f[i] = scratch_[offset];
+                }
+                left[l] = DG::trace(1, a)[0];
+                right[l] = DG::trace(0, b)[0];
+                if constexpr (order > 1) {
+                    auto const weak = DG::weakDerivative(0, f);
+                    for (int i = 0; i < order; ++i) {
+                        delta[j + i * n_ + l] += scale * weak[i];
+                    }
+                }
+            }
+            angular_.upwind(left, right, face);
+            for (std::size_t l = 0; l < n_; ++l) {
+                auto const a = DG::lift(1, {scale * face[l]});
+                auto const b = DG::lift(0, {scale * face[l]});
+                for (int i = 0; i < order; ++i) {
+                    delta[j + i * n_ + l] -= a[i];
+                    delta[k + i * n_ + l] += b[i];
+                }
+            }
+        }
+    }
+
+    // Once a node has consumed all previous stages, this storage is dead.
+    // Reuse two of its entries until all gas solves have succeeded.
+    Buffer& finalGas() {
+        if constexpr (order == 1) {
+            return transport_[0];
+        } else {
+            return source_[0];
+        }
+    }
+
+    template <bool coupled>
+    void advance(double dt, double ratio, std::span<Gas> gas, double rho, double mu,
+        Opacities opacity, double gamma) {
+        if (!(dt > 0 && std::isfinite(dt) && ratio >= 1 && std::isfinite(ratio))) {
+            throw std::invalid_argument("Invalid P_N timestep or reduced light speed");
+        }
+        double const c = coupled ? getCodeConstants().c : 1.;
+        double const h = dt * c / ratio;
+        double const scale = 2 * h / dx_;
+        if constexpr (order == 1) {
+            stage_ = u_;
+            std::fill(transport_[0].begin(), transport_[0].end(), 0.);
+            transport(transport_[0], scale);
+        }
+        for (int s = order == 1 ? 1 : 0; s <= last; ++s) {
+            double const diagonal = RK::implicitA(s, s);
+            for (std::size_t j = 0; j < u_.size(); j += n_) {
+                auto state = slice(stage_, j);
+                auto rate = slice(scratch_, 0);
+                Gas material{};
+                if constexpr (coupled) {
+                    material = gas[j / n_];
+                }
+                for (std::size_t l = 0; l < n_; ++l) {
+                    double t = 0, r = 0;
+                    for (int a = 0; a < s; ++a) {
+                        t += RK::a(s, a) * transport_[a][j + l];
+                        if constexpr (order > 1) {
+                            r += RK::implicitA(s, a) * source_[a][j + l];
+                        }
+                    }
+                    state[l] = u_[j + l] + t + r;
+                    if constexpr (coupled) {
+                        if (l == 0) {
+                            material[3] -= ratio * r;
+                        } else if (l == 1) {
+                            material[0] -= ratio / c * r;
+                        }
+                    }
+                }
+                if constexpr (coupled) {
+                    pnStageRate(
+                        state, rate, material, rho, mu, opacity, gamma, diagonal * dt, ratio);
+                    for (std::size_t l = 0; l < n_; ++l) {
+                        rate[l] *= dt;
+                        state[l] += diagonal * rate[l];
+                    }
+                } else {
+                    double const z = h * opacity.chi;
+                    double const damping = 1 / (1 + diagonal * z);
+                    rate[0] = 0.;
+                    for (std::size_t l = 1; l < n_; ++l) {
+                        state[l] *= damping;
+                        rate[l] = -z * state[l];
+                    }
+                }
+                if constexpr (order > 1) {
+                    if (s < last) {
+                        std::copy(rate.begin(), rate.end(), source_[s].data() + j);
+                    }
+                }
+                if constexpr (coupled) {
+                    if (s == last) {
+                        finalGas()[j] = material[3] - ratio * diagonal * rate[0];
+                        finalGas()[j + 1] = material[0] - ratio / c * diagonal * rate[1];
+                    }
+                }
+            }
+            if (s < last) {
+                auto& delta = transport_[s];
+                std::fill(delta.begin(), delta.end(), 0.);
+                transport(delta, scale);
+            }
+        }
+        if constexpr (coupled) {
+            for (std::size_t j = 0; j < gas.size(); ++j) {
+                gas[j][3] = finalGas()[j * n_];
+                gas[j][0] = finalGas()[j * n_ + 1];
+            }
+        }
+        if constexpr (order == 1) {
+            u_.swap(stage_);
+        } else {
+            // Stiffly accurate source. Only the explicit transport weights
+            // differ from the last stage row.
+            for (std::size_t j = 0; j < u_.size(); ++j) {
+                double value = stage_[j];
+                for (int a = 0; a < last; ++a) {
+                    value += (RK::b(a) - RK::a(last, a)) * transport_[a][j];
+                }
+                u_[j] = value;
+            }
+            transport(u_, RK::b(last) * scale);
+        }
+    }
+};
+
+}    // namespace radiation

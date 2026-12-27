@@ -89,6 +89,17 @@ struct SpaceTime {
     double bernstein[controls][modes];
 };
 
+// Non-owning view of the local Euler arrays. A tick can swap the backing
+// state, so take a new view after completing an interval.
+struct EulerView {
+    int count, faces, rowCount;
+    Cell<3> const *cells;
+    Modes<3, false> *state;
+    double *mass;
+    Mortar const *mortars;
+    MortarRow const *rows;
+};
+
 template <int D>
 struct Predictor {
     double value[D + 3][SpaceTime<D>::modes];
@@ -148,6 +159,14 @@ struct Tick {
 template <int D, bool relativistic>
 struct Device {
     virtual ~Device() = default;
+    virtual EulerView eulerView(int cells, int faces, int rows) = 0;
+    virtual void eulerStencil(int const *offsets, int count, int const *donors,
+        int entries, double updateSwitch, double const *project) = 0;
+    virtual double eulerRate(int count, int coarsest) = 0;
+    virtual void eulerSave(int count) = 0;
+    virtual void eulerRestore(int count) = 0;
+    virtual void eulerRead(Modes<D, relativistic> *dest, int count) = 0;
+    virtual bool eulerTick(Tick tick, SpaceTime<D> const *table) = 0;
     virtual void setRate(double x, double y, double z) = 0;
     virtual void refresh(double dt, unsigned char const *flags) = 0;
     virtual void beginMassFluxes(std::size_t cells, int mortars) = 0;
@@ -307,6 +326,7 @@ Basis<D> const& basis() {
 
 template <int D, bool relativistic>
 class Batch {
+    friend class EulerCycle;
     using State = Modes<D, relativistic>;
     std::vector<int> offset_;
     bool complete_ = true;

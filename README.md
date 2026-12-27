@@ -17,6 +17,8 @@ ctest --test-dir build -R '^Dg' --output-on-failure
 For optional GPU builds, solver coverage and CPU comparison tests, see
 [CUDA solvers](CUDA.md).
 
+For constant-density burns, see [Nuclear networks](NUCLEAR.md).
+
 The DG operators are header-only C++23 templates. The solver, tests and
 benchmarks link the `dg_transforms` CMake interface target. The compiler
 instantiates the kernels in each consumer and selects its native SIMD width.
@@ -76,7 +78,7 @@ Explicit command-line settings override the file. For example,
 extends that run to 0.05. Use `--output.enabled=false` to skip solution
 files and checkpoints while retaining the printed diagnostics.
 
-### Passive chemical species
+### Transported chemical species
 
 Set `hydro.species` at run time, either on the command line or as `species`
 under `[hydro]` in an INI file. Zero (the default) disables transport. Positive
@@ -122,11 +124,26 @@ polynomials. Limiting can reduce accuracy near discontinuities. Noh inflow
 takes its mixture from the adjacent cell. The fractions are passive, with
 no reactions or feedback on pressure, the Helmholtz composition or opacity.
 
-The original hydro problems support species on a single host, including
-the existing RK and ADER paths, local patch and octree AMR, subcycling,
-SRHD and periodic AMR self-gravity. Species runs use CPU transport.
-Distributed AMR, MHD, radiation and the separate literature finite-volume
-drivers reject the option.
+Species work on the original uniform and adaptive hydro problems, including
+SRHD, subcycling and periodic AMR self-gravity. For distributed AMR, enable
+`--amr.parallel=true --amr.distributed=true` on two or more HPX localities.
+Workers receive the composition of their own patches. A single species needs
+no additional transfer because the gas density already contains every mode.
+Both owners of a shared face use the same gas and species traces. Species
+coefficients travel with the gas halos. If positivity correction is needed,
+owners exchange the donor fractions and correction budgets for all
+components together.
+
+In a CUDA build, set `ASTROTIGER_CUDA=1` on every GPU owner to offload the
+species DG volume terms, ADER prediction and interior face flux projection.
+The CUDA path supports total-degree orders 1–3 in 1D–3D, with the same
+runtime species count as the CPU. Order one only needs surface fluxes.
+The host computes the gas solution, applies the projected fluxes in face
+order, solves shared patch faces and limits the result. This works with
+local patches and with HPX. `ASTROTIGER_CUDA=auto` selects the GPU from the
+number of cell–species pairs per patch. Other bases use CPU transport.
+MHD, radiation and the separate literature finite-volume drivers reject
+the species option.
 
 Silo writes `rho_species_0` through `rho_species_N-1` as zone averages.
 HDF5 checkpoints store `species_count` and a `species` dataset with species
@@ -136,7 +153,16 @@ axis after species. Restart with the same count. Legacy means-only mixtures
 restart with cellwise constant mass fractions. Files without composition
 still work with transport disabled.
 Run `python3 benchmark/check_species.py build/astrotiger` with h5py and NumPy
-for the end-to-end conservation, output and restart checks.
+for the end-to-end conservation, output and restart checks. The HPX comparison
+checks the complete checkpoint against serial CPU transport, including
+regridding and restart. Pass `--cuda` to require GPU work on each active owner
+of a mixture. These examples use an HPX build with the TCP parcelport.
+Select the launcher options for the parcelport configured on your machine.
+
+```sh
+python3 benchmark/check_species_hpx.py build/astrotiger --launcher "hpxrun.py -p tcp"
+python3 benchmark/check_species_hpx.py build/astrotiger --launcher "hpxrun.py -p tcp" --cuda
+```
 
 #### Chemical composition of each evolved species
 
@@ -195,8 +221,33 @@ double const rhoH = hydrogen(grid.species(), cell);
 This extends the mass-weighted mixing calculation of
 [Gritton et al.](https://arxiv.org/abs/1411.4902) to each constituent.
 Element totals partition a molecule according to the mass of its atoms.
-The units match the transported densities. No additional cell fields,
-reactions or equation-of-state changes are enabled by this option.
+The units match the transported densities. The mapping does not add
+conserved fields or start a reaction network.
+
+#### Local mean molecular weight
+
+For each cell, the species densities determine the local mass fractions
+Xᵢ. Each transported species can contribute several constituents through
+its fixed mixture. The code combines their **numbers per unit mass**, so
+equal masses of H and He contribute different particle counts. In C++,
+use `composition.meanMolecularWeight(grid.species(), cell)` for the
+specified particles or pass `true` as the third argument for a fully
+ionized plasma. The result is the mass per particle in atomic mass units.
+
+* With the ideal gas EOS, each atom, molecule or ion counts once. Positive
+  net charge supplies free electrons, with negative ions offsetting positive
+  ions. At fixed pressure and density pure H2 has twice the temperature of
+  atomic H. `EulerState::temperature(species, cell)` returns kelvins using
+  `hydro.velocityUnit` in cm/s. The constant-γ law P = (γ − 1)ρe is unchanged.
+* With [Helmholtz](#helmholtz-equation-of-state), the local mixture sets
+  both the ion and electron number densities. Molecules dissociate and
+  atoms fully ionize. The code evaluates the local mixture together with
+  the gas at RK stages, volume nodes and both sides of each face. This
+  affects pressure recovery, acoustic speeds and fluxes. For example,
+  `H2` contributes two nuclei and two electrons.
+* For either local calculation, Silo includes `mean_molecular_weight`
+  computed from cell-average partial densities. This diagnostic needs
+  no additional checkpoint arrays.
 
 Silo snapshots and HDF5 checkpoints store the ordered mapping once in
 `species_composition`. In h5py, read the checkpoint text with
@@ -266,6 +317,9 @@ ctest --test-dir build -R Volume --output-on-failure
 | `radiation_front` | 256 | 1 | 0.15 | Final CSV profile |
 | `marshak`, `marshak_m2`, `marshak_m3`, `marshak_m4` | 256 | 1 | 1 | Final CSV including material energy |
 | [OctoTiger M1, M2 and M3 suite](benchmark/radiation_campaign.md) | Various | 1 | By problem | Gaussian diffusion, streaming wave and front, thermal and equilibrium spheres, shocks and radiating blast |
+| [`gaussian_pulse_pN`](#linear-pn-radiation) | 256 | 3 | 0.2 | Legendre DG scattering, replace N with a positive integer |
+| [`radiation_pN`](#linear-pn-radiation) | 64 | 3 | 0.05 | Gray slab exchange with moving material |
+| [`gaussian_pulse_3d_pN`](#linear-pn-radiation) | 16 | 1 | 0.2 | Full spherical harmonics in a periodic cube |
 | `gaussian_pulse` (also `gaussian`) | 256 | 3 | 0.2 | Final CSV profile with exact P1 cell averages |
 | `gaussian_pulse_m1` | 256 | 3 | 0.2 | Final CSV profile with P1 comparison |
 | `gaussian_pulse_m2` | 256 | 3 | 0.2 | Final CSV including Pxx and P1 comparison |
@@ -593,13 +647,13 @@ use `--run.problem=dark_matter` and can include expansion.
 Each locality advances the particles in its AMR leaves. After each accepted
 drift, particles crossing a partition boundary move to the new patch owner
 before the second kick. Regrids and restarts redistribute by position,
-preserving checkpoint order. HPX localities share the periodic multigrid
-solve in slabs of the auxiliary grid. Locality zero reuses one full grid
-for the combined gas and particle density and the returned potential. It
-computes the joint force and torque correction and assembles checkpoints.
-All owners share a particle timestep bound. The [communication
-details](benchmark/amr_gravity.md#gas-and-particle-batches) describe the
-remaining memory cost on locality zero and how to check migration.
+preserving checkpoint order. HPX localities split the Poisson grid into
+slabs. Each slab owner deposits gas and particle mass, solves for
+periodic gravity and samples forces on its slab.
+Locality zero computes the joint force and torque correction and assembles
+checkpoints. It never gathers the full Poisson grid. All owners share a
+particle timestep bound. The [communication details](benchmark/amr_gravity.md#gas-and-particle-batches)
+describe the remaining memory cost on locality zero and how to check migration.
 
 Mixed runs write matching `<problem>_gravity_dm.<cycle>.silo` gas snapshots
 and `.csv` particle snapshots. The version 8 AMR `.chk.h5` file holds both
@@ -672,9 +726,29 @@ ctest --test-dir build_helm -R '^(Helmholtz|Problems\.(Amr)?Helmholtz)' --output
 
 Use this option for the periodic Newtonian problems `sod`, `sedov` (alias
 `blast`), `kelvin_helmholtz` and `gresho`. Other problems and SRHD reject
-the option. Composition is uniform and fixed. The defaults describe fully
-ionized carbon. For mass fractions Xᵢ, use Ā = 1/Σ(Xᵢ/Aᵢ) and
-Z̄ = Ā Σ(Xᵢ Zᵢ/Aᵢ), with 0 < Z̄ ≤ Ā.
+the option. With no chemical labels the defaults describe fully ionized
+carbon. To couple the EOS to the transported composition, specify the
+chemical constituents and omit the fixed composition controls.
+
+```sh
+./build_helm/astrotiger --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.composition='{{0.75,H},{0.25,He}},H2,He-4' --run.finalTime=.001
+```
+
+For nuclear mass fractions Xᵢ, the ion and electron abundances are
+1/Ā = Σ(Xᵢ/Aᵢ) and Yₑ = Σ(Xᵢ Zᵢ/Aᵢ). Then Z̄ = Ā Yₑ and the fully ionized
+mean molecular weight is μ = Ā/(1 + Z̄). This follows the
+[FLASH multispecies convention, §11](https://flash.rochester.edu/site/flashcode/user_support/flash_ug_devel.pdf#page=220).
+The [Helmholtz EOS](https://flash.rochester.edu/site/flashcode/user_support/flash_ug_devel/node113.html)
+needs both Ā and Z̄ to treat ions and electrons separately. Every labelled
+field must supply positive nuclear charge, even when present on its own.
+
+Explicit `hydro.abar` or `hydro.zbar` keeps the corresponding fixed plasma
+model with the other parameter at its default if omitted. A supplied
+`hydro.sahaMixture` likewise selects its fixed nuclear abundances. These
+runs can still carry chemical labels as passive tracers. To replay an
+older labelled Helmholtz checkpoint made with the default carbon EOS,
+pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
 
 | Parameter | Default | Meaning |
 | --- | ---: | --- |
@@ -723,8 +797,12 @@ stage mean triggers a smaller step. This checks the sampled nodes only.
 
 Snapshots and checkpoints use the prefix `helmholtz_<problem>`. Restart
 with the same EOS, composition and unit scales. The HDF5 reader verifies
-the units and either the nuclear means or the entire ordered Saha mixture.
-Fully ionized checkpoints retain their original format.
+the units and the selected composition model. Local composition stores
+zero for both fixed nuclear means and uses the checkpointed species data
+and ordered labels. Run `python3 benchmark/check_molecular_weight.py
+build_helm/astrotiger` for uniform and AMR checks with h5py and NumPy.
+Add `--launcher "hpxrun.py -p tcp"` for a two-locality comparison on
+an HPX build with the TCP parcelport.
 
 ##### Partial ionization
 
@@ -1446,10 +1524,10 @@ The background receives the energy difference. The pressure and energy
 carried by the kinetic population, per unit proper background rest energy,
 are `2 b Σ z_i (γ_i − 1/γ_i)/3` and `2 b Σ z_i γ_i`, respectively, with b
 the electron mass fraction defined above. The solver subtracts the kinetic
-pressure before inferring the gas temperature. Only thermal electrons
-contribute to the thermal Compton operator in kinetic mode. There is no
-separate lepton transport, Coulomb energy diffusion or Compton cooling
-of kinetic bins. Resolve the upper end of the lepton grid. Excess energy
+pressure before inferring the gas temperature. By default only the thermal
+bath scatters photons. Kinetic Compton scattering is available below.
+There is no separate lepton transport or Coulomb energy diffusion.
+Resolve the upper end of the lepton grid. Excess energy
 above the last node enters the thermal balance.
 
 ##### Resolved three-photon annihilation
@@ -1472,13 +1550,109 @@ energies and eight samples per octave in s. For the boost to the fluid
 frame it uses an isotropic COM marginal, neglecting correlations of
 emission angle with the pair boost. The fluid-to-lab projection uses
 the full bulk velocity and retains moments through the selected rank.
-The model excludes positronium, inverse three-photon absorption and
-virtual radiative corrections to two-photon annihilation.
+Virtual radiative corrections to two-photon annihilation are omitted.
 
 The implicit count solve adds one row per lepton bin. For three-photon
 events it includes the extra photon in the outer nonlinear iteration.
 With true absorption off, the count sum above now increases by one
 photon per such event. Gas plus radiation four-momentum remains conserved.
+
+##### Positronium, inverse absorption and kinetic Compton scattering
+
+The three additional channels are opt-in. For example, run all of them
+in a boosted slab with free leptons at Lorentz factor 1.25 and both spin
+populations initially present. The same settings work with `radiation_m1`,
+`radiation_m2` and `radiation_m3`.
+
+```sh
+./build/astrotiger --run.problem=radiation_m4 --grid.order=1 \
+  --radiation.groupEdges=0.5,1.5 --radiation.gasTemperature=5e9 \
+  --radiation.pairGammas=1,1.25,2.5 --radiation.pairWeights=0,1,0 \
+  --radiation.pairFraction=.02 --radiation.nonthermalCompton=true \
+  --radiation.positronium=true --radiation.paraFraction=.002 \
+  --radiation.orthoFraction=.003 --radiation.inverseThreePhoton=true \
+  --radiation.absorption=0 --radiation.gasBeta=-.35 \
+  --radiation.clightRsla=2 --run.finalTime=.0001
+```
+
+This small grid exercises the coupling. To measure a spectrum, resolve
+the capture photons near 6.8 eV, the annihilation feature near 511 keV,
+the three-photon continuum and the upscattered tail. Projecting photons
+outside the representative range to an endpoint transfers the energy
+mismatch to the thermal gas.
+
+**Bound pairs.** `radiation.positronium=true` enables pairs and tracks the
+singlet (para) and triplet (ortho) ground states separately. Their
+initial abundances per net electron default to zero. The columns
+`ps_para` and `ps_ortho` are additional to the free positron abundance
+`pair_fraction`. In C++ set `PairModel::positronium` and append the para,
+then ortho, populations to the free abundance span passed to `solve`
+or `stageRate`. For a thermal model the span has three entries.
+
+The [capture kernel](src/positronium.hpp) follows the reduced-mass
+prescription for free positrons and electrons in
+[Gould (1989)](https://ntrs.nasa.gov/citations/19890064603).
+For unpolarized incident particles the singlet and triplet probabilities
+are 1/4 and 3/4. We use the ground-state Coulomb dipole rate
+([von Harling & Petraki, Eqs. 2.4–2.5](https://arxiv.org/pdf/1407.7874#page=4))
+for relative COM momenta up to `q = 0.1 mₑ c`. The model omits capture
+above that nonrelativistic range, excited levels, charge exchange with
+neutral atoms, screening and photoionization. Two kinetic particles
+assigned exactly to rest use the thermal velocity dispersion to regularize
+the divergent zero-speed capture rate.
+
+Each capture emits one photon with two-body recoil and Doppler broadening.
+The atom joins the fluid at rest in its local frame and transfers its
+remaining kinetic energy to the gas. Its mass is `(2 − α²/4) mₑ`.
+The [vacuum lifetimes](https://arxiv.org/pdf/1503.05755#page=2) of 125 ps
+and 142.05 ns run in proper time even with zero scattering opacity. The
+singlet emits two line photons. The triplet emits three photons with the
+Ore–Powell spectrum, independently of the free-pair soft cutoff.
+
+**Three-photon absorption.** `radiation.inverseThreePhoton=true` enables
+the forward free channel with the same cutoff. In C++ set
+`PairModel::inverseThreePhoton` and a positive `cutoff`.
+The [inverse kernel](src/inverse_three.hpp) integrates three real photons
+into a free electron and positron using the reciprocal spin-averaged
+matrix element. For ordered triples of fluid-frame photon groups with
+energies a, b, c in electron units and physical number densities N,
+the event rate per proper volume is
+
+```text
+c_light σ_T (ℏ / (mₑ c_light))³ (πα/32) Σ N_a N_b N_c ⟨v X / (a b c)⟩ .
+```
+
+Here v is the COM lepton speed in light-speed units, and X is the
+angular average used in the forward channel. The factor includes 1/3!
+for identical incident photons. The integration enforces the invariant
+pair threshold and the cutoff on all three COM energies. The fluid-frame
+group counts come from Doppler shifting the reconstructed lab rays.
+Directions in the triple integral are independent and isotropic in the
+fluid frame. This approximation can overestimate absorption for
+collimated photons. Emitted leptons use an isotropic COM marginal.
+The code neglects quantum blocking and stimulated three-body emission.
+It caches rates and lepton distributions for unordered group triples
+up to 4 MiB per solver, then streams the quadrature for larger tables.
+
+**Nonthermal Compton cooling.** With `radiation.pairGammas` set,
+`radiation.nonthermalCompton=true` (C++ `PairModel::cooling`) enables the
+[kinetic scattering operator](src/kinetic_compton.hpp). Each free shell
+contributes both charges to the directional Klein–Nishina integral
+([Poutanen & Vurm](https://arxiv.org/abs/1006.2397)). The outgoing photon
+and the change in lepton Lorentz factor use the same scattering sample.
+The latter is the incident minus outgoing photon energy in the fluid
+frame in units of `mₑ c²`. Both cooling and recoil heating are allowed.
+Scattering on these shells is spontaneous. The thermal bath retains its
+induced terms. The DG face opacity uses the cell-averaged shell abundances.
+
+The implicit solve couples photon groups, free bins and both bound states.
+Count two constituents per atom as well as per free pair. Capture and
+three-photon decay add one photon to this count per event. Three-photon
+absorption removes one. Two-photon decay and scattering preserve it.
+[Tests](tests/test_pairs.cpp) include the cold capture rate, branch ratio,
+vacuum lifetimes, cubic inverse density scaling, threshold, soft-photon
+cooling and hard-photon recoil. The [profile checks](benchmark/multigroup.py)
+verify the gas and radiation four-momentum with all channels active.
 
 #### Streaming and Marshak waves
 
@@ -1509,6 +1683,78 @@ absolute L2 differences of cell averages at radiation time t/R. For M1 through M
 also include the effect of changing closure. The M1 pulse uses the
 [whole-cell M1 limiter](#whole-cell-m1-realizability). The linear P1
 reference retains its original transport scheme.
+
+## Linear PN radiation
+
+Select angular degree at runtime. For example, the following runs use third-order
+DG with four Legendre moments, fourth-order DG with six moments, and first-order
+finite volumes with 25 spherical harmonics, respectively.
+
+```sh
+./build/astrotiger --run.problem=gaussian_pulse_p3 --grid.order=3 --grid.cellsPerAxis=128
+./build/astrotiger --run.problem=radiation_p5 --grid.order=4 --radiation.clightRsla=2
+./build/astrotiger --run.problem=gaussian_pulse_3d_p4 --grid.cellsPerAxis=16
+```
+
+The [slab kernel](include/pn_slab.hpp) stores integrals $u_l$ against Legendre
+polynomials, with $u_0=E$ and $u_1=F_x/c$. It closes the system with $u_{N+1}=0$.
+In light-speed units the flux is
+$[l u_{l-1}+(l+1)u_{l+1}]/(2l+1)$, omitting the first term at $l=0$.
+This gives a tridiagonal volume flux and exact characteristic upwinding
+at the roots of the Legendre polynomial of degree $N+1$.
+See [Seibold and Frank, Eq. 4](https://arxiv.org/pdf/1211.2205#page=3)
+and [Hauck and McClarren, p. 7](https://www.math.umd.edu/~tadmor/ki_net/pubs/files/FRG-2009-Hauck-Cory.ppn2.pdf#page=7).
+An even $N$ gives one zero-speed characteristic, which contributes zero flux.
+The interface implementation stores only the positive half of the angular rule.
+The linear expansion can produce negative intensities. No clipping or positivity
+filter is applied.
+
+On the [periodic slab grid](include/pn_dg.hpp), `grid.order` sets both the DG
+and IMEX Runge–Kutta orders from 1 through 4. The angular degree $N$ is
+independent of that choice. The pulse uses the
+same stationary scattering, reduced light speed and telegraph comparison as
+the Gaussian runs above. Only P1 solves the telegraph equation exactly.
+The [gray material update](src/pn_exchange.cpp) projects the moving gray
+collision operator of [Jiang, Eqs. 2–8](https://arxiv.org/pdf/2102.02212#page=3)
+onto the same Legendre basis. At fixed velocity a tridiagonal factorization
+serves two right-hand sides. The scalar thermal solve and an iteration on
+gas velocity close the local implicit stage. For $R=c/\hat c$ the gas
+increments are $-R$ times the radiation energy exchange and $-R/c$ times
+the exchange of $u_1$. This radiation subcycle uses a Newtonian ideal gas,
+longitudinal flow, one gray group and fixed density, with no gas transport.
+The slab CSV reports raw axial moments as in the M series, followed by
+`moment5`, `moment6`, etc. when present, and the reference or gas fields.
+
+The [Cartesian kernel](include/pn_cartesian.hpp) stores all $(N+1)^2$ real
+harmonics, using sparse multiplication by each direction cosine as in
+[Seibold and Frank, Section 3](https://arxiv.org/pdf/1211.2205#page=4).
+It uses periodic Rusanov fluxes and implicit stationary isotropic scattering.
+The cube uses the plane-parallel Gaussian initial cell averages from the
+Cartesian M series. Output is `x,y,z,E,Fx,Fy,Fz` followed by normalized
+real harmonic coefficients `Y4`, `Y5`, etc. ordered by $l(l+1)+m$.
+Here positive $m$ is cosine, negative $m$ is sine, and the angular
+measure is $d\Omega/(4\pi)$. The CPU kernel accepts arbitrary rectangular
+shapes. The example driver uses a cube up to 128 cells across.
+
+In the [MrCharlie slab refinement](benchmark/results/pn_fourier_mrcharlie.txt),
+the fourth-order runs measured 4.057, 3.930, 4.070 and 3.933 for P1 through P4
+and 3.931 for P7. These rates use all retained Legendre moments against an
+independent matrix-exponential reference on 32 and 64 cells. A separate
+[endpoint ADER study](benchmark/implicit_ader/README.md) uses the same angular
+kernel to test stiff time integration.
+
+The solver accepts any positive angular degree that fits in memory and
+for which the angular quadrature converges. These are CPU solvers for
+periodic grids. The Cartesian solver currently supports stationary
+scattering only. Moving gray material exchange is available in the slab.
+
+With `BUILD_TESTING=ON`, run the angular flux, Fourier refinement, directional
+source, reduced-light-speed profile and endpoint predictor checks with
+
+```sh
+cmake --build build --target astrotiger pn_slab_tests pn_exchange_tests pn_cartesian_tests implicit_ader_study
+ctest --test-dir build --output-on-failure -R '^(Pn\.|Ader\.ImplicitEndpoint|AmrDistributed\.HpxOnly|Problems\.(List$|GaussianP|RadiationP|CartesianP|InvalidPn|Profiles$|GaussianM|RadiationM))'
+```
 
 ## Patch-based AMR
 
@@ -2032,11 +2278,12 @@ stationary background fixed for test-fluid runs.
 
 The CPU grid is a periodic unit box in one to three dimensions. Order 1
 uses a first-order finite-volume update for discontinuities. Orders 2–4
-use unlimited ADER-DG for smooth solutions. The fluid update differentiates
-the conservative fluxes and uses one HLL flux per face with the curved-space
-acoustic speeds. The spacetime update retains the FO-CCZ4 path fluctuations.
-There is no high-order shock limiter, atmosphere reset, AMR or checkpoint
-support in this solver. An inadmissible fluid state raises an error.
+use ADER-DG in smooth cells and local subcell limiting near shocks. The
+fluid update differentiates the conservative fluxes and uses one HLL flux
+per face with the curved-space acoustic speeds. The spacetime update retains
+the FO-CCZ4 path fluctuations.
+Both Valencia solvers support the optional atmosphere described below.
+These uniform grids have no AMR or checkpoint support.
 
 ## Ideal Valencia GRMHD coupled to FO-CCZ4
 
@@ -2094,6 +2341,71 @@ Alfvén wave had zero measured magnetic divergence at all four resolutions.
 | 16 | 1.8109e-3 | 1.6005e-4 | 8.1510e-5 | 9.5219e-8 |
 | 32 | 2.5329e-4 | 3.8997e-5 | 2.0177e-5 | 3.4760e-8 |
 | 64 | 3.2499e-5 | 9.5235e-6 | 5.0108e-6 | 9.9369e-9 |
+
+## Shock limiting and atmosphere for both Valencia solvers
+
+```sh
+ctest --test-dir build -R '^(Valencia|Grmhd|FoCcz4|Problems.Gr(hd|mhd))' --output-on-failure
+./build/astrotiger --run.problem=grhd_shock --grid.order=3
+./build/astrotiger --run.problem=grmhd_shock --grid.order=4
+./build/astrotiger --run.problem=grmhd_wave --hydro.atmosphereDensity=1e-6 \
+  --hydro.atmospherePressure=1e-8 --hydro.maxMagnetization=100
+```
+
+The shock tubes run on fixed Minkowski space to $t=0.1$ by default. They
+require a multiple of four cells. Initially the central half of the domain
+has $(\rho,p)=(1,1)$ and the outer quarters have $(0.125,0.1)$. The gas
+is at rest. The two jumps are mirror images so the boundaries can remain
+periodic. The relativistic Sod tube defaults to $\Gamma=1.4$. The Balsara 1
+tube uses $\Gamma=2$ and $B=(0.5,\pm1,0)$ with positive transverse field
+in the middle. Both accept `--hydro.gamma` and write final nodal CSV files.
+
+Orders 2–4 use local subcell limiting by default. Following the subcell
+approach of [Fambri et al.](https://arxiv.org/abs/1801.02839), the fluid
+switches to a first-order finite-volume update near shocks. Here the
+decision is made before the predictor. Adjacent nodal values, including
+both traces at periodic faces, are compared using relative jumps in pressure,
+densitized mass and energy above rest mass, plus energy-scaled momentum
+and magnetic jumps. `--hydro.shockThreshold` defaults to 0.2 and accepts
+values in $(0,1]$. Smaller values trigger more limiting. Each flagged cell
+and its face neighbors use Lobatto subcell widths $h w_i/2$ and share the
+exterior HLL flux with DG, as in the [Lobatto subcell method](https://arxiv.org/abs/2008.12044).
+Spacetime retains its FO-CCZ4 update.
+
+A failed high-order predictor retries locally before any face updates.
+After the step, failed primitive recovery triggers a common contraction of
+all fluid fields toward their cell mean. This preserves the quadrature mean
+and rechecks admissibility in each node's own metric. An inadmissible mean
+can still require a smaller timestep. `--hydro.valenciaLimiter=false`
+disables these safeguards for comparison. Order 1 always uses finite volumes.
+
+The optional static atmosphere is available at every order, including on
+dynamical spacetime. Like [Fields et al.](https://arxiv.org/pdf/2409.10384#page=4),
+we set sufficiently dilute gas at rest and allow magnetic support for the
+density floor. Supply positive proper density and pressure floors together
+in code units. Both default to zero, preserving exact vacuum. For GRMHD,
+a positive `--hydro.maxMagnetization` raises the local density floor to at
+least $\gamma_{ij}B^i B^j/\text{maxMagnetization}$. Its default is zero.
+At or below `--hydro.atmosphereCutoff` times the local floor (default 1.01,
+minimum 1), the gas resets to that density and the floor pressure at zero
+Eulerian velocity. Above this threshold a pressure floor preserves density
+and velocity. Both operations preserve the stored magnetic and cleaning
+fields. A failed recovery at high conserved density still raises an error
+if conservative limiting cannot repair it.
+
+`grid.statistics()` and the run summary count limited cell updates, rescaled
+cells and atmosphere changes. `atmosphere_mass_change` and
+`atmosphere_energy_change` are signed integrals of the changes to densitized
+$D$ and $\tau$ from initialization and completed steps. Temporary predictor
+corrections are excluded. `corrected_relative_mass_change` measures the drift
+since initialization after subtracting subsequent floor corrections.
+
+On MrCharlie with 64 cells, orders 2, 3 and 4, CFL 0.4 and the default
+threshold, the two tubes reached $t=0.1$ with absolute relative baryon mass
+drift below $5\times10^{-15}$. The limiter selected 10.9–20.0% of the
+cell updates. No rescaling or atmosphere was needed. The order-3 coupled
+magnetized wave and Alfvén wave above triggered no limiting at any of the
+four resolutions.
 
 ## Visualization and restart
 

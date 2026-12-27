@@ -215,8 +215,15 @@ MultigroupExchange<rank>::MultigroupExchange(
         throw std::invalid_argument("Grouped M4 requires full relativistic collisions");
     }
     if ((model.cutoff != 0 && !(model.cutoff >= 1.e-6 && model.cutoff < 2. / 3)) ||
-        ((!model.gammas.empty() || model.cutoff != 0) && mode != Compton::full)) {
+        ((model.positronium || !model.gammas.empty() || model.cutoff != 0) &&
+            mode != Compton::full)) {
         throw std::invalid_argument("Pair spectra require full Comptonization and a valid cutoff");
+    }
+    if (model.cooling && model.gammas.empty()) {
+        throw std::invalid_argument("Nonthermal Compton scattering requires pair gamma bins");
+    }
+    if (model.inverseThreePhoton && model.cutoff == 0) {
+        throw std::invalid_argument("Inverse three-photon absorption requires a resolved cutoff");
     }
     if (!model.gammas.empty()) {
         if (model.gammas.size() < 2 || model.gammas.front() != 1.) {
@@ -248,13 +255,14 @@ MultigroupExchange<rank>::MultigroupExchange(
         throw std::invalid_argument("The final group must extend to infinity");
     }
     if (compton) {
-        if (groups.size() < 2 || groups[0].scattering == 0) {
+        // Bound-state lifetimes remain finite in a transparent medium.
+        if (groups.size() < 2 || (groups[0].scattering == 0 && !model.positronium)) {
             throw std::invalid_argument(
                 "Comptonization requires multiple bands and Thomson scattering");
         }
         if (mode == Compton::full || mode == Compton::relativistic) {
             auto const n = groups.size();
-            auto const stride = n + std::max<std::size_t>(1, model.gammas.size());
+            auto const stride = n + model.bins();
             if (stride > kernel_.matrix.max_size() / stride) {
                 throw std::length_error("Too many groups for relativistic Comptonization");
             }
@@ -294,19 +302,36 @@ MultigroupExchange<rank>::MultigroupExchange(
 }
 
 template <int rank>
-void MultigroupExchange<rank>::updateTransport(double temperature, double pairs) {
-    if (!relativistic()) {
+void MultigroupExchange<rank>::updateTransport(
+    double temperature, double pairs, std::span<double const> kinetic) {
+    if (kinetic.size() != (model_.cooling ? model_.gammas.size() : 0)) {
+        throw std::invalid_argument("Expected mean free lepton abundances for transport");
+    }
+    if (!relativistic() || groups_[0].scattering == 0) {
         return;
     }
     double const rest = kompaneets::electronTemperature(getCodeConstants());
     double const f = kn::interpolate(kernel_, groups_, thermal_, temperature, rest);
     auto const n = groups_.size();
+    if (!kinetic.empty() && kernel_.shell.empty()) {
+        kernel_.shell.resize(n * kinetic.size());
+        for (std::size_t k = 0; k < kinetic.size(); ++k) {
+            for (std::size_t i = 0; i < n; ++i) {
+                kernel_.shell[k * n + i] = 2 * groups_[i].scattering *
+                    angular::pairs::shellOpacity(model_.gammas[k], thermal_[i].photon / rest);
+            }
+        }
+    }
     for (std::size_t i = 0; i < n; ++i) {
         double total = 0;
         for (std::size_t j = i * n; j < (i + 1) * n; ++j) {
             total += std::lerp(kernel_.low[j], kernel_.high[j], f);
         }
-        kernel_.bins[i].transport = total * (1 + 2 * pairs);
+        total *= 1 + 2 * pairs;
+        for (std::size_t k = 0; k < kinetic.size(); ++k) {
+            total += kinetic[k] * kernel_.shell[k * n + i];
+        }
+        kernel_.bins[i].transport = total;
     }
 }
 
@@ -314,8 +339,8 @@ template <int rank>
 int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas, double rho,
     double mu, double gamma, double dt, double ratio, bool slab, Gas* updated, std::span<double> pairs) {
     if ((!pairs.empty() && !full()) ||
-        (model_.gammas.empty() ? pairs.size() > 1 || (model_.cutoff && pairs.empty()) :
-                                 pairs.size() != model_.gammas.size()) ||
+        (pairs.empty() ? model_.positronium || !model_.gammas.empty() || model_.cutoff != 0 :
+                         pairs.size() != model_.bins()) ||
         std::any_of(pairs.begin(), pairs.end(), [](double z) { return !(z >= 0 && std::isfinite(z)); })) {
         throw std::invalid_argument("Expected nonnegative pair abundances matching the pair model");
     }

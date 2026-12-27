@@ -21,6 +21,10 @@ inline double pairMassUnit(double mu, Constants const& c) {
     return electronMass() / (2 * mu * c.amu);
 }
 
+// Ground-state positronium in electron rest-mass units (CODATA 2022).
+inline constexpr double fineStructure = 7.2973525643e-3;
+inline constexpr double positroniumMass = 2 - fineStructure * fineStructure / 4;
+
 struct PairMaterial {
     double mass = 0, pressure = 0, thermal = 0;
 };
@@ -35,11 +39,17 @@ inline PairMaterial pairMaterial(std::span<double const> bins, std::span<double 
     if (bins.empty()) {
         return m;
     }
-    if (gammas.empty()) {
-        return {2 * b * bins[0], 0, bins[0]};
+    auto const free = gammas.empty() ? 1 : gammas.size();
+    if (bins.size() == free + 2) {
+        // Cold comoving atoms. Radiative capture thermalizes any recoil.
+        m.mass = .5 * positroniumMass * (bins[free] + bins[free + 1]);
+        bins = bins.first(free);
     }
-    if (gammas.size() != bins.size()) {
+    if (free != bins.size()) {
         throw std::invalid_argument("Mismatched pair spectrum");
+    }
+    if (gammas.empty()) {
+        return {2 * b * (m.mass + bins[0]), 0, bins[0]};
     }
     for (std::size_t i = 0; i < bins.size(); ++i) {
         double const g = gammas[i];

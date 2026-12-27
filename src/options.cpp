@@ -87,6 +87,13 @@ bool processOptions(int argc, char* argv[]) {
             "a benchmark variant (see benchmark/)")
         ("run.finalTime", po::value(&opts.run.finalTime), "override the problem end time");
 
+#ifdef ASTROTIGER_NUCLEAR
+    run.add_options()
+        ("burn.density", withDefault(opts.burn.density), "nuclear_burn density in g/cm^3")
+        ("burn.temperature", withDefault(opts.burn.temperature), "nuclear_burn temperature in K")
+        ("burn.fuel", withDefault(opts.burn.fuel), "isotope or mixture such as {{0.5,C-12},{0.5,O-16}}");
+#endif
+
     auto& scale = opts.grid.scale;
     po::options_description grid("Grid and initial conditions");
     grid.add_options()    //
@@ -131,7 +138,7 @@ bool processOptions(int argc, char* argv[]) {
     physics.add_options()    //
         ("hydro.integrator", withDefault(opts.hydro.integrator), "hydro time integrator (rk or ader)")
         ("hydro.species", withDefault(opts.hydro.species),
-            "number of passively advected chemical species (0 disables)")
+            "number of advected chemical species (0 disables)")
         ("hydro.composition", po::value<std::string>(),
             "one element, molecule or mass mixture per species, e.g. {{0.75,H},{0.25,He}},H2")
         ("hydro.eos", withDefault(opts.hydro.eos), "Newtonian equation of state (ideal or helmholtz)")
@@ -142,9 +149,21 @@ bool processOptions(int argc, char* argv[]) {
         ("hydro.densityUnit", po::value(&opts.hydro.densityUnit),
             "Helmholtz density unit in g/cm^3 (1e5, Sedov 1e-4)")
         ("hydro.velocityUnit", withDefault(opts.hydro.velocityUnit),
-            "Helmholtz velocity unit in cm/s")
+            "velocity unit for Helmholtz and ideal-gas temperature in cm/s")
         ("hydro.gamma", withDefault(opts.hydro.gamma),
             "gas adiabatic index, SRHD (1 < gamma <= 2) or MHD (gamma > 1, Brio-Wu default 2)")
+        ("hydro.valenciaLimiter", withDefault(opts.hydro.valenciaLimiter),
+            "enable local Valencia shock limiting and conservative rescaling")
+        ("hydro.shockThreshold", withDefault(opts.hydro.shockThreshold),
+            "relative jump threshold for Valencia subcell updates")
+        ("hydro.atmosphereDensity", withDefault(opts.hydro.atmosphereDensity),
+            "Valencia rest density floor (set with atmospherePressure)")
+        ("hydro.atmospherePressure", withDefault(opts.hydro.atmospherePressure),
+            "Valencia pressure floor (both floors zero disable atmosphere)")
+        ("hydro.atmosphereCutoff", withDefault(opts.hydro.atmosphereCutoff),
+            "reset gas at or below this multiple of the density floor")
+        ("hydro.maxMagnetization", withDefault(opts.hydro.maxMagnetization),
+            "GRMHD Eulerian B^2/rho ceiling (zero disables)")
         ("hydro.srhdSolver", po::value<std::string>(),
             "SRHD Riemann solver, hllc (default) or hll")
         ("hydro.mhdSolver", po::value<std::string>(),
@@ -167,6 +186,18 @@ bool processOptions(int argc, char* argv[]) {
             "Comptonization model (false, true/kompaneets, relativistic or full)")
         ("radiation.pairs", po::value(&opts.radiation.pairs)->implicit_value(true),
             "enable two-photon pair creation and annihilation with full Comptonization")
+        ("radiation.positronium", po::value(&opts.radiation.positronium)->implicit_value(true),
+            "track radiative capture and para/ortho positronium decay")
+        ("radiation.paraFraction", po::value(&opts.radiation.paraFraction),
+            "initial para-positronium per net electron (default 0)")
+        ("radiation.orthoFraction", po::value(&opts.radiation.orthoFraction),
+            "initial ortho-positronium per net electron (default 0)")
+        ("radiation.nonthermalCompton",
+            po::value(&opts.radiation.nonthermalCompton)->implicit_value(true),
+            "scatter photons on free kinetic leptons with cooling and recoil (requires pairGammas)")
+        ("radiation.inverseThreePhoton",
+            po::value(&opts.radiation.inverseThreePhoton)->implicit_value(true),
+            "include three-photon pair creation (implies threePhoton)")
         ("radiation.threePhoton", po::value(&opts.radiation.threePhoton)->implicit_value(true),
             "include three-photon annihilation (implies radiation.pairs)")
         ("radiation.threePhotonCutoff", po::value(&opts.radiation.threePhotonCutoff),
@@ -228,6 +259,13 @@ bool processOptions(int argc, char* argv[]) {
         }
     }
     po::notify(values);
+#ifdef ASTROTIGER_NUCLEAR
+    if (opts.run.problem != "nuclear_burn" && opts.run.problem != "nuclear-burn" &&
+        (!values["burn.density"].defaulted() ||
+            !values["burn.temperature"].defaulted() || !values["burn.fuel"].defaulted())) {
+        throw std::invalid_argument("burn options require --run.problem=nuclear_burn");
+    }
+#endif
 
     auto const &gravitySolver = values["gravity.solver"].as<std::string>();
     if (gravitySolver == "fmm") {
@@ -268,6 +306,23 @@ bool processOptions(int argc, char* argv[]) {
         !(opts.radiation.gasTemperature > 0 && std::isfinite(opts.radiation.gasTemperature))) {
         throw std::invalid_argument("Expected positive finite --radiation.gasTemperature");
     }
+    if (opts.radiation.inverseThreePhoton) {
+        if (values.count("radiation.threePhoton") && !opts.radiation.threePhoton) {
+            throw std::invalid_argument("Inverse absorption requires --radiation.threePhoton");
+        }
+        opts.radiation.threePhoton = true;
+    }
+    if (opts.radiation.nonthermalCompton && opts.radiation.pairGammas.empty()) {
+        throw std::invalid_argument("Nonthermal Comptonization requires --radiation.pairGammas");
+    }
+    if (values.count("radiation.paraFraction") || values.count("radiation.orthoFraction")) {
+        if (!opts.radiation.positronium || !(opts.radiation.paraFraction >= 0 &&
+                std::isfinite(opts.radiation.paraFraction) && opts.radiation.orthoFraction >= 0 &&
+                std::isfinite(opts.radiation.orthoFraction))) {
+            throw std::invalid_argument(
+                "Bound fractions require --radiation.positronium and finite nonnegative counts");
+        }
+    }
     if (values.count("radiation.threePhotonCutoff") &&
         (!opts.radiation.threePhoton || !(opts.radiation.threePhotonCutoff >= 1e-6 &&
             opts.radiation.threePhotonCutoff < 2. / 3))) {
@@ -281,9 +336,10 @@ bool processOptions(int argc, char* argv[]) {
         (opts.radiation.pairWeights.empty() || opts.radiation.pairGammas.empty())) {
         throw std::invalid_argument("--radiation.pairWeights requires weights and pairGammas");
     }
-    if (opts.radiation.threePhoton || !opts.radiation.pairGammas.empty()) {
+    if (opts.radiation.positronium || opts.radiation.threePhoton ||
+        !opts.radiation.pairGammas.empty()) {
         if (values.count("radiation.pairs") && !opts.radiation.pairs) {
-            throw std::invalid_argument("threePhoton and pairGammas require --radiation.pairs");
+            throw std::invalid_argument("Selected lepton reactions require --radiation.pairs");
         }
         opts.radiation.pairs = true;
     }
@@ -354,6 +410,16 @@ bool processOptions(int argc, char* argv[]) {
         parseSahaMixture(sahaMixture, opts.hydro);
     }
     if (hydro.eos == "helmholtz") {
+        opts.hydro.fixedPlasma =
+            !values["hydro.abar"].defaulted() || !values["hydro.zbar"].defaulted();
+        if (hydro.localPlasma()) {
+            for (std::size_t s = 0; s < hydro.composition.size(); ++s) {
+                if (!(hydro.composition.abundances(s).protons > 0)) {
+                    throw std::invalid_argument(
+                        "Local Helmholtz requires positive nuclear charge in every hydro.composition entry");
+                }
+            }
+        }
         if (!values.count("hydro.densityUnit") &&
             (opts.run.problem == "sedov" || opts.run.problem == "blast" ||
                 opts.run.problem == "sedov_3d" || opts.run.problem == "sedov-3d" ||
@@ -372,6 +438,9 @@ bool processOptions(int argc, char* argv[]) {
         }
     } else if (hydro.eos != "ideal") {
         throw std::invalid_argument("--hydro.eos must be ideal or helmholtz");
+    } else if (!hydro.composition.empty() &&
+        !(hydro.velocityUnit > 0 && std::isnormal(hydro.velocityUnit * hydro.velocityUnit))) {
+        throw std::invalid_argument("Ideal gas temperature requires a positive finite hydro.velocityUnit");
     }
     if (values.count("hydro.srhdSolver")) {
         if (opts.run.mode != "srhd") {
@@ -467,11 +536,19 @@ bool processOptions(int argc, char* argv[]) {
     }
     auto benchmark = opts.run.problem;
     std::replace(benchmark.begin(), benchmark.end(), '-', '_');
-    if ((benchmark == "brio_wu" || benchmark == "brio_wu_3d") &&
+    if (!benchmark.starts_with("grhd_") && !benchmark.starts_with("grmhd_")) {
+        for (auto key : {"hydro.valenciaLimiter", "hydro.shockThreshold", "hydro.atmosphereDensity",
+                 "hydro.atmospherePressure", "hydro.atmosphereCutoff", "hydro.maxMagnetization"}) {
+            if (!values[key].defaulted()) {
+                throw std::invalid_argument(std::string(key) + " requires GRHD or GRMHD");
+            }
+        }
+    }
+    if ((benchmark == "brio_wu" || benchmark == "brio_wu_3d" || benchmark == "grmhd_shock") &&
         values["hydro.gamma"].defaulted()) {
         opts.hydro.gamma = 2;
     }
-    if ((benchmark == "mhd_rotor" || benchmark == "mhd_rotor_3d") &&
+    if ((benchmark == "mhd_rotor" || benchmark == "mhd_rotor_3d" || benchmark == "grhd_shock") &&
         values["hydro.gamma"].defaulted()) {
         opts.hydro.gamma = 1.4;
     }

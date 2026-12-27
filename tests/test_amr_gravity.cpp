@@ -1,10 +1,12 @@
 #include <algorithm>
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
 #include <limits>
 #include <numbers>
+#include <numeric>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -20,6 +22,7 @@
 #include "amr_particles.hpp"
 #ifdef ASTROTIGER_CUDA
 #include "cuda_backend.hpp"
+#include "cuda_euler_work.hpp"
 #include "cuda_hydro.hpp"
 #endif
 #include "amr_poisson.hpp"
@@ -218,6 +221,21 @@ TEST(AmrGravity, RedistributionProtectsColdCellsAndLeavesOtherFieldsAlone) {
     work[0][box.flatten({2, 2, 2})] = 10.;
     EXPECT_THROW(amr::gravity_work::apply(mesh, work), std::domain_error);
     EXPECT_TRUE((saved == u[4][0]).min());
+}
+
+TEST(AmrGravity, TinyHeatRequestDoesNotOverflowDonorRatio) {
+    amr::Hydro3D mesh(4, 0);
+    mesh.initialize([](auto) { return stationary(1.); });
+    auto &u = mesh.state(0);
+    u[4][0] = 1.e300;
+    u[4][0][0] = 1.e-22;
+    std::vector<std::vector<double>> work(1, std::vector<double>(mesh.cells()));
+    work[0][0] = -2.e-22;
+    std::feclearexcept(FE_OVERFLOW | FE_DIVBYZERO | FE_INVALID);
+    amr::gravity_work::apply(mesh, work);
+    EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_DIVBYZERO | FE_INVALID), 0);
+    EXPECT_GT(u[4][0][0], 0.);
+    EXPECT_LT(work[0][1], 0.);
 }
 
 TEST(AmrGravity, CoarseDebitUsesOnlyTheFourAdjacentFineCells) {
@@ -451,12 +469,88 @@ TEST(AmrGravity, CudaMassTransfersCloseEachMixedCell) {
     }
     astro_cuda::ScopedMode const gpu(astro_cuda::Mode::gpu);
     for (auto mode : {TimeStepping::synchronized, TimeStepping::subcycle}) {
+        auto const completed = astro_cuda::hydro::completedEulerWork();
         auto const before = astro_cuda::hydro::completedMortars();
         checkFaceWork<amr::Hydro3D>(true, mode, 0);
         auto const rk = astro_cuda::hydro::completedMortars();
         EXPECT_GT(rk, before);
         checkFaceWork<amr::AderHydro3D>(true, mode, 0);
         EXPECT_GT(astro_cuda::hydro::completedMortars(), rk);
+        EXPECT_EQ(astro_cuda::hydro::completedEulerWork(), completed + 2);
+    }
+}
+
+template <typename Mesh>
+void checkResidentBatch(bool mixed) {
+    Mesh mesh(mixed ? 4 : 6, mixed ? 2 : 0, amr::LayoutMode::patch, 2);
+    if (mixed) {
+        // The four quarters of the periodic box have levels 0, 1, 2, 1.
+        // Scramble patch order to exercise the fine-first device offsets.
+        mesh.reset({{1, {{2, 0, 0}, {4, 8, 8}}}, {2, {{8, 0, 0}, {12, 16, 16}}},
+            {0, {{0, 0, 0}, {1, 4, 4}}}, {1, {{6, 0, 0}, {8, 8, 8}}}});
+    }
+    mesh.initialize([](auto const &x) {
+        auto u = stationary(1. + .15 * std::sin(2 * pi * (x[0] + x[1])) +
+            .08 * std::cos(2 * pi * (x[1] + x[2])));
+        for (int d = 0; d < 3; ++d) {
+            u[d] = .02 * (d + 1) * x[(d + 1) % 3];
+            u[4] += .5 * u[d] * u[d] / u[3];
+        }
+        return u;
+    });
+    auto host = mesh;
+    constexpr double length = 3., constant = .7, dt = 1. / 4096;
+    astro_cuda::ScopedMode const gpu(astro_cuda::Mode::gpu);
+    amr::PeriodicGravity gravity(mesh, length, constant);
+    ASSERT_TRUE(gravity.resident());
+    auto const initial = totalEnergy(mesh, gravity.potentialEnergy());
+    auto const totals = mesh.totals();
+    auto const stepping = mixed ? TimeStepping::subcycle : TimeStepping::synchronized;
+    ASSERT_EQ(gravity.advance(0., dt, stepping), dt);
+    {
+        astro_cuda::ScopedMode const cpu(astro_cuda::Mode::cpu);
+        amr::PeriodicGravity reference(host, length, constant);
+        ASSERT_FALSE(reference.resident());
+        ASSERT_EQ(reference.advance(0., dt, stepping), dt);
+        EXPECT_NEAR(gravity.potentialEnergy(), reference.potentialEnergy(), kKickTolerance);
+        for (std::size_t p = 0; p < mesh.size(); ++p) {
+            auto const &a = host.state(p);
+            auto const &b = mesh.state(p);
+            for (std::size_t f = 0; f < a.size(); ++f)
+                for (std::size_t m = 0; m < a[f].size(); ++m)
+                    EXPECT_LE(std::abs(a[f][m] - b[f][m]).max(), 3.e-12)
+                        << "patch " << p << " field " << f << " mode " << m;
+        }
+    }
+    double time = dt;
+    for (auto mode : {stepping, TimeStepping::synchronized, stepping}) {
+        auto const completed = astro_cuda::hydro::completedEulerWork();
+        auto const before = astro_cuda::transfers();
+        auto const r = gravity.advanceBatch(time, 1., 3, mode);
+        auto const after = astro_cuda::transfers();
+        ASSERT_EQ(r.cycles, 3);
+        EXPECT_EQ(r.fineSteps, mode == TimeStepping::subcycle ? 12u : 3u);
+        EXPECT_EQ(astro_cuda::hydro::completedEulerWork(), completed + r.cycles);
+        // The observer sees one DG state. The remaining payload is scalar
+        // CFL, force and convergence diagnostics and acceptance flags.
+        std::size_t const state = mesh.cells() * sizeof(astro_cuda::hydro::Modes<3, false>);
+        EXPECT_EQ(after.bytesToDevice, before.bytesToDevice);
+        EXPECT_GE(after.bytesToHost - before.bytesToHost, state);
+        EXPECT_LE(after.bytesToHost - before.bytesToHost, state + 64 * r.cycles);
+        EXPECT_NEAR(initial, totalEnergy(mesh, r.finalPotential), kKickTolerance);
+        auto const now = mesh.totals();
+        for (int d = 0; d < 4; ++d)
+            EXPECT_NEAR(totals[d], now[d], kKickTolerance);
+        time = r.time;
+    }
+}
+
+TEST(AmrGravity, CudaResidentEulerBatchPublishesOnlyTheRequestedEndpoint) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    for (bool mixed : {false, true}) {
+        SCOPED_TRACE(mixed);
+        checkResidentBatch<amr::Hydro3D>(mixed);
+        checkResidentBatch<amr::AderHydro3D>(mixed);
     }
 }
 #endif
@@ -955,7 +1049,7 @@ TEST(AmrGravity, ParticleOwnershipUsesHalfOpenMixedLevelLeaves) {
 TEST(AmrGravity, ThreeOwnersRouteParticlesAndReuseStableIds) {
     using amr::distributed::ParticleBatch;
     using dark_matter::Particle;
-    using Buffers = std::vector<std::vector<double>>;
+    using Buffers = amr::distributed::GravityBuffers;
     struct Mesh : amr::Hydro3D {
         Mesh() : amr::Hydro3D(4, 1) {}
         size_t owner(size_t p) const { return p; }
@@ -977,52 +1071,46 @@ TEST(AmrGravity, ThreeOwnersRouteParticlesAndReuseStableIds) {
     std::array batch{ParticleBatch(local[0], length, initial), ParticleBatch(local[1], length, {}),
         ParticleBatch(local[2], length, {})};
     std::array<amr::distributed::Result, 3> report{};
-    std::array<size_t, 3> const cells{0, 1, 2};
-    gravity::Solver field(4, length, {.boundary = gravity::Boundary::periodic});
-    Buffers forces(3);
     auto expected = initial;
-    // Build the initial field, cross the seams, then reuse the new owner order.
-    for (double dt : {0., 1., 1.}) {
+    // Initialize, cross the seams, then drift again in the new owner order.
+    for (int step = 0; step < 3; ++step) {
+        SCOPED_TRACE(step);
+        double const dt = step ? 1. : 0.;
         std::array packets{Buffers(3), Buffers(3), Buffers(3)};
         for (size_t i = 0; i < 3; ++i) {
-            packets[i][0].resize(cells[i], 42.);    // Existing gas density prefix.
-            std::fill(forces[i].begin(), forces[i].end(), 0.);    // Ballistic drift.
-            batch[i].route(mesh, i, dt, forces[i], packets[i], report[i]);
-            forces[i].clear();
+            std::vector<double> const forces(step ? 3 * batch[i].size() : 0);
+            batch[i].route(mesh, i, dt, forces, packets[i], report[i]);
+            for (size_t j = 0; j < 3; ++j) {
+                bool const moved = step == 1 && ((i == 0 && j == 1) ||
+                    (i == 1 && j != 1) || (i == 2 && j == 0));
+                EXPECT_EQ(packets[i][j].size(), moved ? amr::distributed::bodySize + 3 : 0);
+            }
             for (size_t j = 0; j < i; ++j) {
                 packets[i][j].swap(packets[j][i]);
             }
         }
-        batch[0].receiveRoot(packets[0], cells);
-        batch[1].receive(packets[1]);
-        batch[2].receive(packets[2]);
-        for (auto &body : expected) {
-            for (int d = 0; d < 3; ++d) {
-                body.position[d] = std::fmod(body.position[d] + dt * body.momentum[d], length);
-            }
+        for (size_t i = 0; i < 3; ++i) {
+            batch[i].receive(packets[i]);
+            ASSERT_EQ(batch[i].previous().size(), step ? batch[i].size() : 0);
         }
-        std::array<double, 64> rho{}, reference{};
-        batch[0].deposit(rho, 4);
-        dark_matter::Particles(expected, length).deposit(reference, 4);
-        EXPECT_EQ(rho, reference);
-        field.solve(rho);
-        batch[0].gather(field, 4, forces[0], forces);
-        dark_matter::detail::Cloud const cloud(4, length, field);
         std::array<size_t, 3> counts{};
         for (size_t id = 0; id < expected.size(); ++id) {
-            auto const &x = expected[id].position;
+            auto &x = expected[id].position;
+            auto const before = x;
+            for (int d = 0; d < 3; ++d) {
+                x[d] = std::fmod(x[d] + dt * expected[id].momentum[d], length);
+            }
             size_t const i = x[0] < 1.5 ? 0 : (x[0] < 2.25 ? 1 : 2);
             size_t const j = counts[i]++;
             ASSERT_LT(j, local[i].size());
             EXPECT_EQ(local[i][j].id, id);
             EXPECT_EQ(local[i][j].particle, expected[id]);
-            auto const g = cloud.acceleration(field, x);
-            ASSERT_GE(forces[i].size(), 3 * (j + 1));
-            EXPECT_TRUE(std::equal(g.begin(), g.end(), forces[i].begin() + 3 * j));
+            if (step) {
+                EXPECT_EQ(batch[i].previous()[j], before);
+            }
         }
         for (size_t i = 0; i < 3; ++i) {
             EXPECT_EQ(local[i].size(), counts[i]);
-            EXPECT_EQ(forces[i].size(), 3 * counts[i]);
         }
     }
     EXPECT_EQ(report[0].particleMigrations, 1u);
@@ -1036,6 +1124,11 @@ TEST(AmrGravity, ThreeOwnersRouteParticlesAndReuseStableIds) {
 TEST(AmrGravity, PeriodicSlabMatchesEverySerialCellAndReusesStorage) {
     // A one-site run exercises the distributed arithmetic independently
     // of HPX. The multi-locality comparisons also exercise halo and coarse transfers.
+#ifdef ASTROTIGER_CUDA
+    // Compare the two host reduction orders bit for bit even when CUDA
+    // is forced. CudaGravity checks the device reduction against the CPU.
+    astro_cuda::ScopedMode const cpu(astro_cuda::Mode::cpu);
+#endif
     for (int cycles : {0, 24}) {
         SCOPED_TRACE(cycles);
         for (int n : {2, 4, 8, 16, 32}) {
@@ -1045,6 +1138,12 @@ TEST(AmrGravity, PeriodicSlabMatchesEverySerialCellAndReusesStorage) {
                 .gravitationalConstant = constant, .tolerance = 1.e-11, .symmetricCycles = cycles});
             amr::distributed::PeriodicPoisson solver(n, length, constant, cycles);
             auto source = solver.scalarSource();
+            ASSERT_EQ(solver.firstPlane(), 0);
+            ASSERT_EQ(solver.planeCount(), n);
+            ASSERT_EQ(source.size(), size_t(n) * n * n);
+            for (int i = 0; i < n; ++i) {
+                EXPECT_EQ(solver.owner(i), 0u);
+            }
             for (int pass : {1, 0, 2}) {
                 SCOPED_TRACE(pass);
                 for (size_t i = 0; i < source.size(); ++i) {
@@ -1052,12 +1151,27 @@ TEST(AmrGravity, PeriodicSlabMatchesEverySerialCellAndReusesStorage) {
                 }
                 source.front() += 10 * pass;
                 source.back() += 0.5 * pass;
+                double const mean = double(std::accumulate(source.begin(), source.end(), 0.L) /
+                    source.size());
                 auto const expected = reference.solve(source).final;
                 amr::distributed::Result traffic;
                 EXPECT_EQ(solver.solve(traffic), expected.relativeResidual);
+                EXPECT_EQ(solver.background(), mean);
                 EXPECT_EQ(traffic.poissonCycles, size_t(expected.cycles));
                 EXPECT_EQ(traffic.poissonCells, pass ? source.size() : 0);
+                EXPECT_EQ(traffic.poissonBytes, 0u);
                 EXPECT_EQ(traffic.poissonPackets, 0u);
+                EXPECT_EQ(traffic.gravityBytes, 0u);
+                EXPECT_EQ(traffic.gravityPackets, 0u);
+                for (int i : {-1, n}) {
+                    for (int j = 0; j < n; ++j) {
+                        auto const row = reference.potentialRow((i + n) % n, j);
+                        ASSERT_TRUE(std::ranges::equal(solver.potentialRow(i, j), row));
+                        for (int k = 0; k < n; ++k) {
+                            ASSERT_EQ(solver.potential(i, j, k), row[k]);
+                        }
+                    }
+                }
                 for (int i = 0; i < n; ++i) {
                     for (int j = 0; j < n; ++j) {
                         for (int k = 0; k < n; ++k) {
@@ -1075,6 +1189,7 @@ TEST(AmrGravity, PeriodicSlabRejectsInvalidInputAndRecovers) {
     using amr::distributed::PeriodicPoisson;
     EXPECT_THROW(PeriodicPoisson(6, 1., 1.), std::invalid_argument);
     EXPECT_THROW(PeriodicPoisson(4, 0., 1.), std::invalid_argument);
+    EXPECT_THROW(PeriodicPoisson(4, 1., 1., -1), std::invalid_argument);
     PeriodicPoisson solver(4, 1., 1.);
     amr::distributed::Result traffic;
     auto rho = solver.scalarSource();

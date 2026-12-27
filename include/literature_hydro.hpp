@@ -10,6 +10,7 @@
 #include <numbers>
 #include <ratio>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 
 #include "dg/dg_matrices.hpp"
@@ -26,17 +27,18 @@ using std::numbers::pi;
 using std::numbers::sqrt3;
 
 struct Domain {
-    std::string_view name;
+    std::string name;
     int nx, ny, nz;
-    double x0 = 0, y0 = 0, dx;
+    int ripples;
+    double x0 = 0, y0 = 0, dx, dz;
 
-    Domain(std::string_view problem, int n)
-      : name(problem), nx(n), ny(n), nz(problem.ends_with("_3d") ? n : 1) {
+    Domain(std::string_view problem, int n, int zCells = 0, int rippleCount = 1)
+      : name(problem), nx(n), ny(n), nz(problem.ends_with("_3d") ? n : 1), ripples(rippleCount) {
         if (n < 4 || n > std::numeric_limits<int>::max() / 4) {
             throw std::invalid_argument("Hydro grid width must be at least four and fit the domain");
         }
         if (nz > 1) {
-            name.remove_suffix(3);
+            name.resize(name.size() - 3);
         }
         dx = 1.0 / n;
         if (nz == 1 && (acoustic() || tube())) {
@@ -60,6 +62,20 @@ struct Domain {
             dx = 5.0 / n;
             x0 = y0 = -2.5;
         }
+        dz = dx;
+        if (zCells != 0) {
+            if (nz == 1 || (name != "kelvin_helmholtz" && name != "rayleigh_taylor") || zCells < 4) {
+                throw std::invalid_argument(
+                    "A separate z width requires a 3D instability and at least four cells");
+            }
+            nz = zCells;
+            dz = 1.0 / nz;
+        }
+        // At the Nyquist frequency the cosine averages to zero in every cell.
+        if (ripples != 1 &&
+            (nz == 1 || name != "rayleigh_taylor" || ripples < 1 || ripples > (nx - 1) / 2)) {
+            throw std::invalid_argument("Use a resolved positive ripple count for 3D Rayleigh-Taylor");
+        }
         if (size_t(nx) > std::numeric_limits<size_t>::max() / ny / nz) {
             throw std::length_error("Hydro cell count overflow");
         }
@@ -77,8 +93,8 @@ struct Domain {
     }
     bool monatomic() const {
         return acoustic() || name == "leblanc" || name == "keplerian_disk" || name == "noh" ||
-            name == "noh_wall" || name == "rayleigh_taylor" || name == "kelvin_helmholtz" ||
-            name == "gresho";
+            name == "noh_corner" || name == "noh_wall" || name == "rayleigh_taylor" ||
+            name == "kelvin_helmholtz" || name == "gresho";
     }
     bool riemann() const { return name == "leblanc" || name == "double_rarefaction"; }
     bool tube() const {
@@ -86,8 +102,8 @@ struct Domain {
     }
     double x(int i) const { return x0 + (i + 0.5) * dx; }
     double y(int j) const { return ny == 1 ? 0 : y0 + (j + 0.5) * dx; }
-    double z(int k) const { return nz == 1 ? 0 : (k + 0.5) * dx; }
-    double volume() const { return nz != 1 ? dx * dx * dx : (ny == 1 ? dx : dx * dx); }
+    double z(int k) const { return nz == 1 ? 0 : (k + 0.5) * dz; }
+    double volume() const { return nz != 1 ? dx * dx * dz : (ny == 1 ? dx : dx * dx); }
     size_t count() const { return size_t(nx) * ny * nz; }
     size_t index(int i, int j, int k = 0) const { return (size_t(k) * ny + j) * nx + i; }
     double waveCoordinate(double x, double y, double z) const {
@@ -168,6 +184,20 @@ State nohWallPost() {
     return gas<State>(1 + 1 / speed, 0, 0, kNohPressure + 1 + speed);
 }
 
+// Cylindrical cold-limit solution about (0,0). As for sphericalNoh,
+// retain a small positive upstream pressure for the numerical gas.
+template <class State>
+State cornerNoh(double x, double y, double t) {
+    double const r = std::sqrt(x * x + y * y);
+    if (r < t / 3) {
+        return gas<State>(16, 0, 0, 16.0 / 3);
+    }
+    if (r == 0) {
+        return gas<State>(1, 0, 0, kNohPressure);
+    }
+    return gas<State>(1 + t / r, -x / r, -y / r, kNohPressure);
+}
+
 inline double omega(double x, double y) {
     // Softening length 0.1, with GM=1 and no disk self-gravity.
     return std::pow(x * x + y * y + 0.01, -0.75);
@@ -187,6 +217,13 @@ State profile(Domain const& d, int i, int j, double time = 0) {
     double const x = d.x(i), y = d.y(j), h = d.dx;
     double const a = d.x0 + i * h, b = d.x0 + (i + 1) * h;
     auto const left = [&](double end) { return std::clamp((end - a) / h, 0., 1.); };
+    if (d.name == "noh_corner") {
+        return average(a, b, [&](double xx) {
+            return average(j * h, (j + 1) * h, [&](double yy) {
+                return cornerNoh<State>(xx, yy, time);
+            });
+        });
+    }
     if (d.name == "isentropic_vortex") {
         return average(a, b, [&](double xx) {
             double const X = std::remainder(xx - 5 - time, 10.0);
@@ -319,8 +356,14 @@ struct Tube {
     }
 
     State cell(Domain const& d, int i, double t) const {
+        // As for the Noh wall, derive the pressure tracer from the conserved
+        // cell average. Averaging the nonlinear tracer biases cut cells.
+        auto const reference = [](State mean) {
+            mean.setTau(State::entropyTracer(mean.energyResidual(1 / mean.getDensity())));
+            return mean;
+        };
         if (t == 0) {
-            return profile<State>(d, i, 0);
+            return reference(profile<State>(d, i, 0));
         }
         double const head = x0 + (u0 - a0) * t;
         double const tail = x0 + (uStar - aStar) * t;
@@ -339,7 +382,7 @@ struct Tube {
                 a = b;
             }
         }
-        return result;
+        return reference(result);
     }
 };
 
