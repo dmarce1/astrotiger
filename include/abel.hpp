@@ -24,7 +24,15 @@ struct PhotonBin {
     double flux;      // angle- and bin-integrated photon flux, cm^-2 s^-1
 };
 
+struct Environment {
+    PhotoRates photo{};
+    std::array<double, 4> heating{};    // erg/s per H, He, He+, H2
+    double redshift = 0.;
+};
+
 // The Solomon rate uses the specific energy flux at 12.87 eV (erg/cm^2/s/Hz).
+Environment environment(std::span<PhotonBin const> bins, double lymanWernerFlux,
+    double orthoParaRatio, double redshift = 0.);
 PhotoRates photoRates(
     std::span<PhotonBin const> bins, double lymanWernerFlux, double orthoParaRatio);
 Rates rates(double kelvin, PhotoRates const& photo = {});
@@ -32,6 +40,24 @@ Densities source(Densities const& n, Rates const& k);    // cm^-3 s^-1
 
 // Advance all nine number densities with fixed rate coefficients.
 Densities advance(Densities n, Rates const& k, double seconds, double tolerance = 1.e-4);
+
+// Volume rates in erg cm^-3 s^-1. Positive Compton means cooling.
+struct ThermalRates {
+    double excitation, ionization, recombination, bremsstrahlung, compton;
+    double lines, formation, dissociation, detachment, photoheating;
+
+    double net() const {
+        return photoheating -
+            (excitation + ionization + recombination + bremsstrahlung + compton + lines +
+                formation + dissociation + detachment);
+    }
+};
+
+ThermalRates thermalRates(Densities const& n, double kelvin, Environment const& field = {});
+
+// Evolve abundances and internal energy density (erg/cm^3) together at fixed volume.
+void advanceThermal(Densities& n, double& internal, double gamma, double seconds,
+    Environment const& field = {}, double tolerance = 1.e-4);
 
 // Bind once per run to the eight massive species in any order. Densities are
 // species-major partial mass densities in g/cm^3. Electrons follow charge balance.
@@ -41,6 +67,9 @@ public:
     Densities densities(std::span<double const> species, std::size_t cell) const;
     void advance(std::span<double> species, std::size_t cell, Rates const& k, double seconds,
         double tolerance = 1.e-4) const;
+
+    double react(std::span<double, electron> partial, double internal, double gamma, double seconds,
+        Environment const& field, double tolerance) const;
 
 private:
     std::array<unsigned char, electron> index_{};

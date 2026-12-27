@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <experimental/simd>
+#include <limits>
 #include <tuple>
 
 #include "dg/dg_sweep.hpp"
@@ -214,6 +215,26 @@ public:
             where(constant, value) = T(0);
             sum += (weight(i) * inverseVolume) * value;
         }
+        // A subnormal mean can survive even when its weighted samples
+        // individually round to zero. Retry just those lanes at a scale
+        // that lifts the smallest sample into the normal range.
+        using std::abs;
+        auto tiny = !constant && abs(sum) < std::numeric_limits<Scalar>::min();
+        if (std::experimental::any_of(tiny)) [[unlikely]] {
+            constexpr Scalar eps = std::numeric_limits<Scalar>::epsilon();
+            T scaled(0);
+            for (int i = 0; i < kSquareSize<D, N>; ++i) {
+                // Cancellation of large numbers is not underflow.
+                tiny = tiny && abs(data[i]) < Scalar(1);
+                if (std::experimental::none_of(tiny)) {
+                    break;
+                }
+                T sample(0);
+                where(tiny, sample) = data[i];
+                scaled += (weight(i) * inverseVolume) * (sample * (Scalar(1) / eps));
+            }
+            where(tiny, sum) = scaled * eps;
+        }
         where(constant, sum) = data[0];
         return sum;
     }
@@ -292,15 +313,13 @@ public:
         assert(axis >= 0 && axis < D);
         using std::abs;
         int const stride = ipow(N, D - 1 - axis);
-        auto const& rows = dg_detail::coefficients<T, A::strong>;
         T sum(0);
         for (int b = 0; b < ipow(N, int(axis)); ++b) {
             for (int j = 0; j < stride; ++j) {
                 int const start = b * N * stride + j;
-                for (int i = 0; i < N; ++i) {
-                    sum += weight(start + i * stride) *
-                        abs(dg_detail::dot<true>(rows[i], data.data() + start, stride));
-                }
+                dg_detail::strongLine<A::strong>(data.data() + start, stride, [&](int i, T slope) {
+                    sum += weight(start + i * stride) * abs(slope);
+                });
             }
         }
         return sum;
@@ -310,7 +329,8 @@ public:
         using std::fma;
         T const bias = (T(1) - beta) * average;
         for (auto& x : data) {
-            x = fma(beta, x, bias);
+            // A fixed point must survive rounding of the separate bias.
+            std::experimental::where(x != average, x) = fma(beta, x, bias);
         }
     }
 };

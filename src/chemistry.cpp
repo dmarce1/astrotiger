@@ -265,6 +265,17 @@ Composition Composition::parse(std::string_view text) {
     return result;
 }
 
+void Composition::useMassNumbers() {
+    for (std::size_t s = 0; s < size(); ++s) {
+        auto const parts = (*this)[s];
+        auto const id = parts.size() == 1 ? parts[0].particle.nuclide() : std::nullopt;
+        if (!id || !id->A || parts[0].massFraction != 1)
+            throw std::invalid_argument("Mass-number weights require pure isotope slots");
+        double const y = 1. / id->A;
+        weights_[s] = {y, 0, y, y * id->Z};
+    }
+}
+
 void Composition::buildWeights() {
     weights_.assign(size(), {});
     for (std::size_t s = 0; s < size(); ++s) {

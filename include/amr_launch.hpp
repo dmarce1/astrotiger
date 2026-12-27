@@ -39,6 +39,7 @@ struct Result {
     std::size_t poissonBytes = 0, poissonPackets = 0;
     double initialPotential = 0, finalPotential = 0, residual = 0;
     int poissonWidth = 0;
+    double sourceHeat = 0;    // Signed heat on owned leaves, integrated over accepted steps.
 };
 
 // End an ownership interval at the first event that needs a complete mesh.
