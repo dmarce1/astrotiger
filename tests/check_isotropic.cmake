@@ -1,0 +1,45 @@
+# Check the public selectors, including the reconstructed flux columns.
+set(dir "${CMAKE_CURRENT_BINARY_DIR}/isotropic_profiles")
+file(MAKE_DIRECTORY "${dir}")
+
+function(compare_profiles base order count header)
+  foreach(closure m0 p0)
+    set(name "${base}_${closure}")
+    set(path "${dir}/${name}.csv")
+    file(REMOVE "${path}")
+    execute_process(COMMAND "${driver}" --hpx:threads=1 --hpx:use-process-mask
+      --run.problem=${name} --grid.order=${order} --grid.cellsPerAxis=6
+      --radiation.clightRsla=2 --output.enabled=true
+      WORKING_DIRECTORY "${dir}" OUTPUT_VARIABLE log RESULT_VARIABLE status)
+    if(NOT status EQUAL 0 OR NOT log MATCHES "problem=${name} " OR
+        NOT log MATCHES "angular_degree=0")
+      message(FATAL_ERROR "${name} failed (${status})\n${log}")
+    endif()
+    file(STRINGS "${path}" rows)
+    list(POP_FRONT rows columns)
+    list(LENGTH rows size)
+    if(NOT columns STREQUAL header OR NOT size EQUAL count)
+      message(FATAL_ERROR "Incorrect ${name} profile")
+    endif()
+    if(closure STREQUAL "m0")
+      set(reference "${rows}")
+    elseif(NOT rows STREQUAL reference)
+      message(FATAL_ERROR "M0 and P0 profiles differ for ${base}")
+    endif()
+    foreach(row IN LISTS rows)
+      if(base MATCHES "_3d$")
+        if(NOT row MATCHES "^[^,]+,[^,]+,[^,]+,[^,]+,0,0,0(,1,0,0,0,[^,]+)?$")
+          message(FATAL_ERROR "Nonstationary ${name} row ${row}")
+        endif()
+      elseif(NOT row MATCHES "^[^,]+,[^,]+,0," OR
+          (base STREQUAL "radiation" AND NOT row MATCHES ",0$"))
+        message(FATAL_ERROR "Nonstationary ${name} row ${row}")
+      endif()
+    endforeach()
+  endforeach()
+endfunction()
+
+compare_profiles(gaussian_pulse 4 6 "x,E,F,Pxx,E_telegraph,F_telegraph")
+compare_profiles(radiation 3 6 "x,E,F,Pxx,gas_energy,gas_momentum")
+compare_profiles(gaussian_pulse_3d 1 216 "x,y,z,E,Fx,Fy,Fz")
+compare_profiles(radiation_3d 1 216 "x,y,z,E,Hx,Hy,Hz,rho,vx,vy,vz,gas_energy")
