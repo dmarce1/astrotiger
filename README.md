@@ -44,6 +44,38 @@ source checkout. Use `-DBUILD_TESTING=OFF` to skip the test dependency or
 `-DCMAKE_BUILD_TYPE=Debug` for AddressSanitizer and UndefinedBehaviorSanitizer
 on the test executables. CTest turns off APEX profiling during tests.
 
+## Floating-point arithmetic
+
+All build types use the [same arithmetic rules](src/floating_point.cmake)
+for AstroTiger libraries, applications, benchmarks and tests. Release keeps
+its optimization and CPU targeting. GCC and Clang compile C++ with
+`-fno-fast-math -ffp-contract=off`. NVCC uses the same host options plus
+`--fmad=false --ftz=false --prec-div=true --prec-sqrt=true` for the device.
+Do not supply `-Ofast`, `-ffast-math` or `--use_fast_math` in toolchain flags.
+Use these same arithmetic rules when compiling a standalone kernel.
+
+* Keep the order of operations explicit, including the order of reductions.
+  Preserve finite checks, subnormals and the separate rounding of products
+  that must cancel exactly. In particular, fusing just one side of
+  `a*b - b*a` can leave a nonzero residual.
+* Use `std::fma(a, b, c)` for a deliberate single rounding. For scalar and
+  SIMD templates, use `using std::fma;` and an unqualified call so both paths
+  fuse the same operations. The Planck tail and Gaussian pulse recurrences
+  give examples. Keep loop invariants and shared powers outside inner loops.
+  Check the range and rounding before replacing division with multiplication
+  by a shared reciprocal. Even a finite quotient can have an infinite reciprocal.
+* Compare optimized builds with the same inputs, ordered sums and references.
+  Check the original tolerances as well as repeatability. These flags cannot
+  force identical results from different math libraries, reduction trees,
+  or hardware implementations of transcendental functions.
+
+Build `check_floating_point` and run `ctest --test-dir build -R '^Arithmetic[.]' -V`
+to check scalar and SIMD rounding, finite values, subnormals and addition
+order. With Python and a CMake compilation database, the second check audits
+compiler commands, including targets excluded from the default build.
+The policy follows [OctoTiger's CPU arithmetic change](https://github.com/STEllAR-GROUP/octotiger/commit/a607f986bbdb4361683de93564a27e7a2c51a126)
+and the [NVIDIA floating-point guide](https://docs.nvidia.com/cuda/floating-point/index.html).
+
 ## Selecting a problem
 
 ```sh
