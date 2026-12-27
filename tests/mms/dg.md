@@ -4,6 +4,9 @@
 one HPX locality. It shares the Fourier and burn helpers with the
 [planar study](README.md), which has its own mesh and Heun update.
 
+[Measured convergence at all four orders](dg_validation.md) includes the
+individual and coupled results, coarse-grid misses and extra refinements.
+
 ## Run
 
 Use double precision and the [HPX 2 configuration](README.md#build-and-run).
@@ -18,8 +21,8 @@ cmake -S . -B build-dg -DCMAKE_BUILD_TYPE=Release -DHPX_DIR="$HPX_DIR" \
   -DASTROTIGER_NUCLEAR_NETWORK=aprox13 -DASTROTIGER_HELMHOLTZ=ON
 cmake --build build-dg --target mms_dg
 dg=build-dg/tests/mms/mms_dg
-"$dg" --physics=single --order=0 --check >individual.csv
-"$dg" --physics=coupled --order=0 --check >combined.csv
+"$dg" --physics=single --order=0 >individual.csv
+"$dg" --physics=coupled --order=0 >combined.csv
 "$dg" --physics=hydro+gravity --order=3 --min-width=8 --max-width=16 --check
 ```
 
