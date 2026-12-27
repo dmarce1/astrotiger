@@ -1,4 +1,4 @@
-// Newtonian Euler equations with a fixed-composition Helmholtz EOS.
+// Newtonian Euler equations with a Helmholtz EOS.
 #pragma once
 
 #include <algorithm>
@@ -13,6 +13,7 @@
 
 #include "eigenvalues.hpp"
 #include "options.hpp"
+#include "stellar_composition.hpp"
 
 namespace stellar_eos {
 
@@ -25,8 +26,8 @@ struct Thermal {
 };
 
 // A zero result marks an inadmissible trial state for the RK retry and limiter.
-Thermal fromEnergy(double rho, double energy);
-Thermal fromPressure(double rho, double pressure);
+Thermal fromEnergy(double rho, double energy, chemistry::Plasma<double> plasma = fixedPlasma());
+Thermal fromPressure(double rho, double pressure, chemistry::Plasma<double> plasma = fixedPlasma());
 
 }    // namespace stellar_eos
 
@@ -50,10 +51,12 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
 
     static void checkpointEos(auto const& require) {
         auto const& h = getOptions().hydro;
-        require("helmholtz_abar", h.abar);
+        // Abar = 0 identifies local composition. Older readers expect a
+        // positive constant and must not silently reuse the wrong EOS.
+        require("helmholtz_abar", h.localPlasma() ? 0.0 : h.abar);
         // Zero cannot be a fully ionized input. Older readers must reject
         // a Saha checkpoint even when the two nuclear means coincide.
-        require("helmholtz_zbar", h.sahaMixture.empty() ? h.zbar : 0.0);
+        require("helmholtz_zbar", h.sahaMixture.empty() && !h.localPlasma() ? h.zbar : 0.0);
         if (!h.sahaMixture.empty()) {
             require("helmholtz_saha_count", int(h.sahaMixture.size()));
             for (size_t i = 0; i < h.sahaMixture.size(); ++i) {
@@ -88,8 +91,9 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
     };
 
     static HelmholtzState fromPrimitive(
-        double rho, std::array<double, dimensions> const& velocity, double pressure) {
-        auto const gas = stellar_eos::fromPressure(rho, pressure);
+        double rho, std::array<double, dimensions> const& velocity, double pressure,
+        chemistry::Plasma<double> plasma = stellar_eos::fixedPlasma()) {
+        auto const gas = stellar_eos::fromPressure(rho, pressure, plasma);
         if (!(gas.pressure > 0)) {
             throw std::domain_error(
                 "Helmholtz cannot recover the initial pressure at this "
@@ -111,7 +115,9 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
         T sound;
     };
 
-    Closure recover() const {
+    using Plasma = chemistry::Plasma<T>;
+
+    Closure recover(Plasma const& plasma = stellar_eos::fixedPlasma<T>()) const {
         // An off-table trial density can overflow the kinetic subtraction.
         // Let those lanes fail recovery even when the driver traps overflow.
         std::fenv_t env;
@@ -126,26 +132,27 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
         if constexpr (std::experimental::is_simd_v<T>) {
             Closure result;
             for (size_t i = 0; i < T::size(); ++i) {
-                auto const gas = stellar_eos::fromEnergy(getDensity()[i], e[i]);
+                auto const gas = stellar_eos::fromEnergy(
+                    getDensity()[i], e[i], {plasma.abar[i], plasma.zbar[i]});
                 result.pressure[i] = gas.pressure;
                 result.sound[i] = gas.sound;
             }
             return result;
         } else {
-            auto const gas = stellar_eos::fromEnergy(getDensity(), e);
+            auto const gas = stellar_eos::fromEnergy(getDensity(), e, plasma);
             return {gas.pressure, gas.sound};
         }
     }
 
-    auto realizable() const {
-        return recover().pressure > 0;
+    auto realizable(Plasma const& plasma = stellar_eos::fixedPlasma<T>()) const {
+        return recover(plasma).pressure > 0;
     }
-    bool sanityCheck() const {
-        return std::experimental::all_of(realizable());
+    bool sanityCheck(Plasma const& plasma = stellar_eos::fixedPlasma<T>()) const {
+        return std::experimental::all_of(realizable(plasma));
     }
 
-    Closure close() const {
-        auto const gas = recover();
+    Closure close(Plasma const& plasma = stellar_eos::fixedPlasma<T>()) const {
+        auto const gas = recover(plasma);
         if (!std::experimental::all_of(gas.pressure > 0)) {
             throw std::domain_error("Inadmissible Helmholtz flux state");
         }

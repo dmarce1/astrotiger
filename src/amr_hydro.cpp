@@ -271,8 +271,9 @@ void HydroImpl<I, D, Model>::restore(Layout const& layout, std::span<Fields> fie
                 }
             }
         }
-        if (advancing) {
-            Grid::checkRestartNodes(fields[p], box);
+        if constexpr (!isHelmholtz) {
+            if (advancing)
+                Grid::checkRestartNodes(fields[p], box);
         }
     }
     int const count = remapped.empty() ? 0 : remapped.front().count;
@@ -285,6 +286,21 @@ void HydroImpl<I, D, Model>::restore(Layout const& layout, std::span<Fields> fie
             b.density.size() != b.cells * count ||
             b.higher.size() != b.density.size() * (Grid::kModeVolume - 1)) {
             throw std::invalid_argument("Invalid checkpoint species shape");
+        }
+    }
+    if constexpr (isHelmholtz) {
+        if (getOptions().hydro.localPlasma() && count != getOptions().hydro.species)
+            throw std::invalid_argument("Missing local EOS checkpoint composition");
+        species::Field empty;
+        for (size_t p = 0; p < layout.size(); ++p) {
+            auto& mixture = count ? static_cast<species::Field&>(remapped[p]) : empty;
+            if (advancing) {
+                Grid::checkPlasma(fields[p], layout[p].box, mixture, [](size_t, auto const&) {
+                    throw std::runtime_error("Inadmissible hydro node in checkpoint");
+                });
+            } else {
+                Grid::template checkPlasma<false>(fields[p], layout[p].box, mixture);
+            }
         }
     }
     install(layout, std::move(plan), fields, remapped);
@@ -379,6 +395,10 @@ void HydroImpl<I, D, Model>::initialize(Initial const& initial) {
         }
     };
     checkedPhase([&] { onOwners(initializePatch); });
+    if constexpr (isHelmholtz) {
+        if (getOptions().hydro.localPlasma())
+            speciesCount_ = getOptions().hydro.species;
+    }
     exchangeTraces(-1, Trace::state);
     if constexpr (hasTracer) {
         moments_.assign(size(), {});
@@ -386,7 +406,15 @@ void HydroImpl<I, D, Model>::initialize(Initial const& initial) {
         restoreMoments(0, moments_);
     } else {
         limit(0, {0, -1});
-        onOwners([&](size_t p) { grids_[p].enforceRealizability(); });
+        onOwners([&](size_t p) {
+            auto& grid = grids_[p];
+            grid.enforceRealizability();
+            if constexpr (isHelmholtz) {
+                if (speciesCount_)
+                    grid.species_.template limit<D, order, Degree::total>(
+                        speciesCount_, state(p).getDensity());
+            }
+        });
     }
 }
 
@@ -397,6 +425,10 @@ void HydroImpl<I, D, Model>::initializeSpecies(int count, Mixture const& mixture
 
 template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::setSpecies(int count, Mixture const* initial) {
+    if constexpr (isHelmholtz) {
+        if (getOptions().hydro.localPlasma() && count != getOptions().hydro.species)
+            throw std::invalid_argument("Species count differs from the local EOS composition");
+    }
     std::vector<species::Block> next(size());
     for (size_t p = 0; p < size(); ++p) {
         auto& block = next[p];
@@ -470,7 +502,15 @@ typename HydroImpl<I, D, Model>::Modes HydroImpl<I, D, Model>::sample(
             for (int f = 0; f < Grid::kFieldCount; ++f) {
                 mean[f] = result[f][0];
             }
-            double const theta = Grid::positiveScale(mean, result);
+            double const theta = [&] {
+                if constexpr (isHelmholtz) {
+                    auto const plasma = stellar_eos::projectPlasma<double, 1>(
+                        [&](int s) { return std::array{sampleSpecies(level, x, s)[0]}; });
+                    return Grid::positiveScale(mean, result, plasma[0]);
+                } else {
+                    return Grid::positiveScale(mean, result);
+                }
+            }();
             if constexpr (hasTracer) {
                 if (theta < 1) {
                     removed->accumulateLoss([&](int f, int m) { return (1 - theta) * result[f][m]; });
@@ -622,6 +662,12 @@ bool HydroImpl<I, D, Model>::tryRegrid(Layout const &layout) {
     if (speciesCount_) {
         for (size_t p = 0; p < layout.size(); ++p)
             partial[p].limit<D, order, Degree::total>(speciesCount_, remapped[p].getDensity());
+    }
+    if constexpr (isHelmholtz) {
+        if (getOptions().hydro.localPlasma()) {
+            for (size_t p = 0; p < layout.size(); ++p)
+                Grid::checkPlasma(remapped[p], layout[p].box, partial[p]);
+        }
     }
     install(layout, std::move(plan), remapped, partial);
     return true;
@@ -865,6 +911,53 @@ void HydroImpl<I, D, Model>::synchronizeTau(int p, Stage stage) requires(hasTrac
     grid.updateTau(maximum);
 }
 
+namespace {
+    // Extrapolating in time can make a trace negative. Match splitFlux's
+    // blend toward the last accepted means, including on remote donors.
+    template <size_t Q>
+    auto facePlasma(species::Block const& b, size_t i, auto const& sample) {
+        bool overshoot = false;
+        auto result = stellar_eos::projectPlasma<double, Q>([&](int s) {
+            auto const x = sample(s);
+            for (auto value : x)
+                overshoot |= value < 0;
+            return x;
+        });
+        if (!overshoot)
+            return result;
+        auto const mean = [&](int s) { return b.initial().density[s * b.cells + i]; };
+        std::array<species::Blend, Q> blend{};
+        for (int s = 0; s < b.count; ++s) {
+            auto const x = sample(s);
+            for (size_t q = 0; q < Q; ++q)
+                blend[q].include(x[q], mean(s));
+        }
+        return stellar_eos::projectPlasma<double, Q>([&](int s) {
+            auto x = sample(s);
+            for (size_t q = 0; q < Q; ++q)
+                x[q] = blend[q].fraction(x[q], mean(s));
+            return x;
+        });
+    }
+
+    template <int modes>
+    auto predictedSpecies(species::Block const& b, size_t index, int s, auto weights) {
+        bool const predict = weights.k0 || weights.k1;
+        auto q = (predict ? b.initial() : b.trial)
+                     .template load<double, modes>(s, index);
+        for (int j = 0; j < 2; ++j) {
+            double const w = j ? weights.k1 : weights.k0;
+            if (w) {
+                auto const delta =
+                    b.increments[j].template load<double, modes>(s, index);
+                for (int m = 0; m < modes; ++m)
+                    q[m] += w * delta[m];
+            }
+        }
+        return q;
+    }
+}    // namespace
+
 // One Riemann solve per fine quadrature point. Both lifts use that same
 // flux, with the subface Jacobian on the coarse side and each cell's own h.
 template <typename I, int D, template <typename, int> class Model>
@@ -873,9 +966,16 @@ typename HydroImpl<I, D, Model>::FaceFlux HydroImpl<I, D, Model>::solve(Interfac
     requires(!kAder)
 {
     int const axis = face.axis;
+    using Side = std::array<chemistry::Plasma<double>, Grid::kNodeSurface>;
+    std::conditional_t<isHelmholtz, std::array<Side, 2>, std::nullptr_t> plasma;
     auto const trace = [&](Cell cell, int sign, bool onCoarseSide) {
         std::array<std::array<double, Grid::kNodeSurface>, Grid::kFieldCount> values;
         auto const weights = onCoarseSide ? coarse : fine;
+        auto const& block = grids_[cell.patch].species_;
+        auto const partial = [&](int s) {
+            return predictedSpecies<Grid::kModeVolume>(block, cell.index, s, weights);
+        };
+        double theta = 1;
         Modes modes;
         for (int f = 0; f < Grid::kFieldCount; ++f) {
             modes[f] = predict(cell, f, weights);
@@ -885,10 +985,15 @@ typename HydroImpl<I, D, Model>::FaceFlux HydroImpl<I, D, Model>::solve(Interfac
             for (int f = 0; f < Grid::kFieldCount; ++f) {
                 mean[f] = modes[f][0];
             }
-            if (!mean.sanityCheck()) {
-                throw typename Grid::InvalidMean();
+            if constexpr (isHelmholtz) {
+                auto const average = facePlasma<1>(block, cell.index,
+                    [&](int s) { return std::array{partial(s)[0]}; });
+                theta = Grid::positiveScale(mean, modes, average[0]);
+            } else {
+                if (!mean.sanityCheck())
+                    throw typename Grid::InvalidMean();
+                theta = Grid::positiveScale(mean, modes);
             }
-            double const theta = Grid::positiveScale(mean, modes);
             if (scale)
                 (*scale)[sign < 0] = theta;
             for (auto& field : modes) {
@@ -897,12 +1002,21 @@ typename HydroImpl<I, D, Model>::FaceFlux HydroImpl<I, D, Model>::solve(Interfac
                 }
             }
         }
-        for (int f = 0; f < Grid::kFieldCount; ++f) {
-            auto edge = dgTrace<double, D, order>(dg::toFace(axis, sign), modes[f]);
-            if (onCoarseSide) {
+        auto const sampleEdge = [&](auto const& coefficients) {
+            auto edge = dgTrace<double, D, order>(dg::toFace(axis, sign), coefficients);
+            if (onCoarseSide)
                 edge = prolong<D - 1, order>(edge, face.half);
-            }
-            values[f] = dgSynthesize<double, D - 1, order, kSolverQuadrature>(edge);
+            return dgSynthesize<double, D - 1, order, kSolverQuadrature>(edge);
+        };
+        for (int f = 0; f < Grid::kFieldCount; ++f)
+            values[f] = sampleEdge(modes[f]);
+        if constexpr (isHelmholtz) {
+            plasma[sign < 0] = facePlasma<Grid::kNodeSurface>(block, cell.index, [&](int s) {
+                auto q = partial(s);
+                for (int m = 1; m < Grid::kModeVolume; ++m)
+                    q[m] *= theta;
+                return sampleEdge(q);
+            });
         }
         return values;
     };
@@ -920,7 +1034,11 @@ typename HydroImpl<I, D, Model>::FaceFlux HydroImpl<I, D, Model>::solve(Interfac
         }
     }
     auto const index = faceIndex(owner, sample);
-    grids_[owner.patch].template projectEulerFlux<D - 1>(left, right, axis, index, sample);
+    if constexpr (isHelmholtz)
+        grids_[owner.patch].template projectEulerFlux<D - 1>(
+            left, right, axis, index, sample, plasma.data());
+    else
+        grids_[owner.patch].template projectEulerFlux<D - 1>(left, right, axis, index, sample);
     FaceFlux flux;
     for (int f = 0; f < Grid::kFieldCount; ++f) {
         std::copy_n(left[f].begin(), Grid::kModeSurface, flux[f].begin());
@@ -1027,18 +1145,7 @@ void HydroImpl<I, D, Model>::transportSpecies(Interface const& face, MassModes c
             auto const weights = !correction ? Prediction{} :
                 provisional                  ? (parent ? Prediction{} : stage.fine()) :
                                                (parent ? stage.coarse(coarse) : Prediction{});
-            bool const predict = weights.k0 || weights.k1;
-            auto q = (predict ? b.initial() : b.trial)
-                         .template load<double, Grid::kModeVolume>(s, cell.index);
-            for (int j = 0; j < 2; ++j) {
-                double const w = j ? weights.k1 : weights.k0;
-                if (w) {
-                    auto const delta =
-                        b.increments[j].template load<double, Grid::kModeVolume>(s, cell.index);
-                    for (int m = 0; m < Grid::kModeVolume; ++m)
-                        q[m] += w * delta[m];
-                }
-            }
+            auto q = predictedSpecies<Grid::kModeVolume>(b, cell.index, s, weights);
             // Both predictors must see the same positivity scaling as
             // the gas before tracing to the finer space-time face.
             for (int m = 1; m < Grid::kModeVolume; ++m)
@@ -1296,7 +1403,13 @@ void HydroImpl<I, D, Model>::advectSpecies(bool retainMass) {
         });
         return value;
     };
-    species::advect(speciesCount_, blocks, faces, retainMass, coordinate);
+    species::advect(speciesCount_, blocks, faces, retainMass, coordinate, [&] {
+        if constexpr (isHelmholtz) {
+            if (getOptions().hydro.localPlasma()) {
+                checkedPhase([&] { onOwners([&](size_t p) { grids_[p].checkSpeciesEndpoint(); }); });
+            }
+        }
+    });
     if (!retainMass)
         interfaceMass_.clear();
     onOwners([&](size_t p) {
@@ -1702,8 +1815,11 @@ void HydroImpl<I, D, Model>::attempt(
                             if (level >= start) {
                                 auto &grid = grids_[p];
                                 if (overlap) {
-                                    grid.enforceRealizability();
+                                    if constexpr (!isHelmholtz)
+                                        grid.enforceRealizability();
                                     grid.prepareDerivative(stepSize(level), s);
+                                    if constexpr (isHelmholtz)
+                                        grid.enforceRealizability();
                                 } else {
                                     grid.stageDerivative(stepSize(level), s);
                                 }
@@ -1811,8 +1927,9 @@ void HydroImpl<I, D, Model>::attempt(
 #endif
             onOwners([&](size_t p) {
                 if (region(p).level >= finish) {
+                    bool const local = isHelmholtz && speciesCount_ > 1 && getOptions().hydro.localPlasma();
                     if constexpr (!hasTracer) {
-                        if (!endpointLimited)
+                        if (!endpointLimited && !local)
                             grids_[p].enforceRealizability();
                     } else {
                         synchronizeTau(p, endpoint);
@@ -1821,8 +1938,14 @@ void HydroImpl<I, D, Model>::attempt(
                         auto& b = grids_[p].species_;
                         b.limited |=
                             std::ranges::any_of(b.trial.density, [](double x) { return x < 0; });
+                        if (local)
+                            for (auto rho : state(p).getDensity()[0])
+                                if (!(rho > 0))
+                                    throw typename Grid::InvalidMean();
                         b.trial.template limit<D, order, Degree::total>(
                             speciesCount_, state(p).getDensity(), &b.initial());
+                        if (local)
+                            grids_[p].enforceRealizability();
                     }
                 }
             });

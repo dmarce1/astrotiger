@@ -112,6 +112,10 @@ struct Options {
         MhdCleaning mhdCleaning = MhdCleaning::ct;
         int species = 0;
         chemistry::Composition composition;
+        bool fixedPlasma = false;    // Explicit abar/zbar keep labelled tracers passive.
+        bool localPlasma() const {
+            return eos == "helmholtz" && !composition.empty() && !fixedPlasma && sahaMixture.empty();
+        }
         struct DualEnergy {
             double pressureSwitch = 0.001;
             double updateSwitch = 0.1;
@@ -176,7 +180,7 @@ struct Options {
         ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning & hydro.species;
         ar & hydro.valenciaLimiter & hydro.shockThreshold & hydro.atmosphereDensity;
         ar & hydro.atmospherePressure & hydro.atmosphereCutoff & hydro.maxMagnetization;
-        ar & hydro.composition;
+        ar & hydro.composition & hydro.fixedPlasma;
         ar & hydro.dualEnergy.pressureSwitch & hydro.dualEnergy.updateSwitch;
         ar & radiation.clightRsla & radiation.groupEdges & radiation.absorption & radiation.scattering;
         ar & radiation.redistribution & radiation.compton & radiation.gasTemperature

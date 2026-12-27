@@ -6,6 +6,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "ader.hpp"
 #include "amr_hydro.hpp"
@@ -22,6 +23,7 @@
 #include "options.hpp"
 #include "problems.hpp"
 #include "runge_kutta.hpp"
+#include "species.hpp"
 #include "srhd_problems.hpp"
 #include "srhd_state.hpp"
 
@@ -44,7 +46,7 @@ static void evolveHydro(Run const &run, std::string const &base, auto initialize
     } else {
         initialize(grid);
         grid.applyLimiter();
-        if (species)
+        if (species && !getOptions().hydro.localPlasma())
             grid.initializeSpecies(species);
     }
     auto const& state = grid.state();
@@ -117,7 +119,7 @@ static void evolvePatches(Run const &run, std::string const &base, auto initiali
     int const species = getOptions().hydro.species;
     if (run.restart.empty()) {
         initialize(grid);
-        if (species)
+        if (species && !getOptions().hydro.localPlasma())
             grid.initializeSpecies(species);
         while (changes < grid.maxLevel() && grid.adapt(options.threshold)) {
             ++changes;
@@ -231,11 +233,15 @@ static void initializeVolume(Mesh &grid, Run const &run) {
 
 #ifdef ASTROTIGER_HELMHOLTZ
 static void runHelmholtz(Run const &run) {
-    using State = HelmholtzState<double, 2>;
     auto const &h = getOptions().hydro;
-    std::printf("hydro.eos=helmholtz hydro.abar=%.12g hydro.zbar=%.12g "
-                "hydro.densityUnit=%.12g hydro.velocityUnit=%.12g\n",
-        h.abar, h.zbar, h.densityUnit, h.velocityUnit);
+    if (h.localPlasma()) {
+        std::printf("hydro.eos=helmholtz composition=local hydro.densityUnit=%.12g "
+                    "hydro.velocityUnit=%.12g\n", h.densityUnit, h.velocityUnit);
+    } else {
+        std::printf("hydro.eos=helmholtz hydro.abar=%.12g hydro.zbar=%.12g "
+                    "hydro.densityUnit=%.12g hydro.velocityUnit=%.12g\n",
+            h.abar, h.zbar, h.densityUnit, h.velocityUnit);
+    }
     if (!h.sahaMixture.empty()) {
         std::printf("hydro.sahaMixture=");
         char const* separator = "";
@@ -245,40 +251,64 @@ static void runHelmholtz(Run const &run) {
         }
         std::printf("\n");
     }
-    auto const make = [](double rho, double vx, double vy, double p) {
-        return State::fromPrimitive(rho, {vx, vy}, p);
-    };
     std::string const base = "helmholtz_" + std::string(run.name);
-    if (run.name == "sod_3d" || run.name == "sedov_3d") {
-        return evolvePatches<amr::HydroImpl<amr::Hydro::RK, 3, HelmholtzState>>(
-            run, base, [&](auto &grid) { initializeVolume(grid, run); });
-    }
-    auto const initialize = [&](auto &grid) {
-        if (run.name == "sod") {
-            auto const left = make(1, 0, 0, 1);
-            auto const right = make(0.125, 0, 0, 0.1);
-            grid.initialize([&](auto const &x) {
-                return x[0] < 0.25 || x[0] > 0.75 ? left : right;
+    // The initial tracers are exact band averages. A stripe can be narrower
+    // than a cell. Use the same overlaps for the initial pressure inversion.
+    auto const initialize = [&]<int D>(auto& grid) {
+        using Fluid = HelmholtzState<double, D>;
+        int const count = h.localPlasma() ? run.width : 1;
+        std::vector<chemistry::Plasma<double>> plasma(count, stellar_eos::fixedPlasma());
+        if (h.localPlasma()) {
+            std::vector<double> x(h.species);
+            for (int i = 0; i < count; ++i) {
+                std::ranges::fill(x, 0.);
+                species::bands(i, count, x);
+                plasma[i] = h.composition.plasma(x, 0);
+            }
+        }
+        auto const stripe = [count](auto const& x) { return std::min(count - 1, int(x[0] * count)); };
+        if (run.name == "sod" || run.name == "sod_3d") {
+            std::vector<std::array<Fluid, 2>> states(count);
+            for (int i = 0; i < count; ++i) {
+                states[i] = {Fluid::fromPrimitive(1, {}, 1, plasma[i]),
+                    Fluid::fromPrimitive(0.125, {}, 0.1, plasma[i])};
+            }
+            grid.initialize([&](auto const& x) {
+                return states[stripe(x)][x[0] >= 0.25 && x[0] <= 0.75];
             });
-        } else if (run.name == "sedov") {
-            auto const ambient = make(1, 0, 0, 1e-4);
-            auto blast = ambient;
-            blast.back() += 0.25 * run.width * run.width;
-            grid.initialize([&](auto const &x) {
-                return sedovCenter(x, run.width) ? blast : ambient;
+        } else if (run.name == "sedov" || run.name == "sedov_3d") {
+            std::vector<Fluid> ambient(count);
+            for (int i = 0; i < count; ++i)
+                ambient[i] = Fluid::fromPrimitive(1, {}, 1e-4, plasma[i]);
+            grid.initialize([&](auto const& x) {
+                auto state = ambient[stripe(x)];
+                if (std::ranges::all_of(x, [&](double r) { return std::abs(r - 0.5) * run.width < 1; }))
+                    state.back() += D == 2 ? 0.25 * run.width * run.width :
+                                            0.125 * run.width * run.width * run.width;
+                return state;
             });
-        } else if (run.name == "kelvin_helmholtz") {
-            grid.initialize([&](auto const &x) { return kelvinHelmholtzProfile(x, make); });
-        } else if (run.name == "gresho") {
-            grid.initialize([&](auto const &x) { return greshoProfile(x, make); });
-        } else {
-            throw std::invalid_argument("No Helmholtz initial data for " + std::string(run.name));
+        } else if constexpr (D == 2) {
+            grid.initialize([&](auto const& x) {
+                auto const make = [&](double rho, double vx, double vy, double p) {
+                    return Fluid::fromPrimitive(rho, {vx, vy}, p, plasma[stripe(x)]);
+                };
+                if (run.name == "kelvin_helmholtz")
+                    return kelvinHelmholtzProfile(x, make);
+                if (run.name == "gresho")
+                    return greshoProfile(x, make);
+                throw std::invalid_argument("No Helmholtz initial data for " + std::string(run.name));
+            });
         }
     };
+    if (run.name == "sod_3d" || run.name == "sedov_3d") {
+        return evolvePatches<amr::HydroImpl<amr::Hydro::RK, 3, HelmholtzState>>(
+            run, base, [&](auto &grid) { initialize.template operator()<3>(grid); });
+    }
+    auto const planar = [&](auto& grid) { initialize.template operator()<2>(grid); };
     if (getOptions().amr.levels || getOptions().amr.layout == "octree") {
-        evolvePatches<amr::HydroImpl<amr::Hydro::RK, 2, HelmholtzState>>(run, base, initialize);
+        evolvePatches<amr::HydroImpl<amr::Hydro::RK, 2, HelmholtzState>>(run, base, planar);
     } else {
-        evolveHydro<HelmholtzState>(run, base, initialize);
+        evolveHydro<HelmholtzState>(run, base, planar);
     }
 }
 #endif

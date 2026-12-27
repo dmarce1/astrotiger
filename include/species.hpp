@@ -358,7 +358,7 @@ struct Local {
 
 template <class Coordinate = Local>
 inline void advect(int count, auto const& blocks, auto const& faces, bool retainFluxes = false,
-    Coordinate const& coordinate = {}) {
+    Coordinate const& coordinate = {}, auto const&... validate) {
     if (count == 0)
         return;
     if (count == 1) {
@@ -516,6 +516,8 @@ inline void advect(int count, auto const& blocks, auto const& faces, bool retain
     });
     if (coordinate(Phase::balance, invalid))
         throw std::runtime_error("Species transfer differs from the gas mass balance");
+    // EOS admissibility must use the corrected endpoint before any patch commits.
+    (validate(), ...);
     // Commit only after every block has passed the balance check. A rejected
     // hydro step then leaves the accepted composition intact.
     blocks([&](Block& b, auto const&) {

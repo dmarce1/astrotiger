@@ -43,6 +43,7 @@
 #include "species_faces.hpp"
 #include "species_volume.hpp"
 #endif
+#include "stellar_composition.hpp"
 #include "transverse_shocks.hpp"
 
 template <typename V>
@@ -291,6 +292,26 @@ private:
         }
     }
 #endif
+
+    species::Field const& stageSpecies() const {
+        return species_.started ? species_.trial : static_cast<species::Field const&>(species_);
+    }
+
+    template <typename V>
+    static auto plasmaNodes(species::Field const& field, size_t i) requires(kHelmholtz) {
+        return stellar_eos::projectPlasma<V, kNodeVolume>([&](int s) {
+            return dgSynthesize<V, kDimensionCount, kModeCount, kSolverQuadrature, degree>(
+                field.template load<V, kModeVolume>(s, i));
+        });
+    }
+
+    template <typename V>
+    static auto plasmaMean(species::Field const& field, size_t i) requires(kHelmholtz) {
+        return stellar_eos::projectPlasma<V, 1>([&](size_t s) {
+            return std::array{cell_simd::load<V>(&field.density[s * field.cells + i])};
+        })[0];
+    }
+
     [[no_unique_address]] std::array<int, (interiorWidth > 0) ? dimensionCount : 0> origin_{};
 
     void updateCenters()
@@ -396,7 +417,7 @@ private:
                     [&](auto const& visit) {
                         species_.template faces<true>(
                             interior, true, [&](int d) { return domain.physical(d); }, visit);
-                    });
+                    }, false, species::Local{}, [&] { checkSpeciesEndpoint(); });
                 species_.template limit<kDimensionCount, kModeCount, degree>(
                     species_.count, np1State_.getDensity());
             }
@@ -559,11 +580,23 @@ public:
                 ct_.initialize(cellWidth_, position_, initialState, np1State_);
             }
         }
-        enforceRealizability();
         if constexpr (interiorWidth > 0)
             origin_ = origin;
         if (species_.count)
             species_ = {};
+        if constexpr (kHelmholtz) {
+            auto const& h = getOptions().hydro;
+            if (h.localPlasma()) {
+                int const width = interiorWidth ? interiorWidth : int(std::lround(1 / cellWidth_));
+                auto const stride = interior.strides()[0];
+                species_.resize(h.species, interior.volume(), kModeVolume);
+                species_.template initialize<dimensionCount, kModeCount, degree>(
+                    np1State_.getDensity(), [&](size_t i, auto const&, auto fractions) {
+                        species::bands((interiorWidth ? 0 : origin[0]) + int(i / stride), width, fractions);
+                    }, true);
+            }
+        }
+        enforceRealizability();
         resetStepData(kZero);
     }
     // Supply a pointwise mixture after initializing the fluid. The callback
@@ -571,6 +604,10 @@ public:
     void initializeSpecies(int count, auto const& mixture)
         requires(interiorWidth > 0 && kSpecies)
     {
+        if constexpr (kHelmholtz) {
+            if (getOptions().hydro.localPlasma() && count != getOptions().hydro.species)
+                throw std::invalid_argument("Species count differs from the local EOS composition");
+        }
         species::Block next;
         next.resize(count, interior.volume(), kModeVolume);
         auto const stride = interior.strides();
@@ -591,6 +628,10 @@ public:
     void initializeSpecies(int count)
         requires(interiorWidth > 0 && kSpecies)
     {
+        if constexpr (kHelmholtz) {
+            if (getOptions().hydro.localPlasma() && count != getOptions().hydro.species)
+                throw std::invalid_argument("Species count differs from the local EOS composition");
+        }
         species::Block next;
         next.resize(count, interior.volume(), kModeVolume);
         size_t const stride = interior.strides()[0];
@@ -651,6 +692,8 @@ public:
         bool const advancing = checkpoint::willAdvance(step, finalTime);
         if constexpr (kMHD) {
             ct_.loadCheckpoint(nState_, [&] { enforceRealizability(nState_); });
+        } else if constexpr (kHelmholtz) {
+            checkPlasma(nState_, interior, incoming);
         } else {
             enforceRealizability(nState_);
         }
@@ -750,6 +793,12 @@ private:
             size_t const i = interior.flatten(point);
             auto const nodes = solutionNodes<V>(i);
             constexpr int kSpeedNodes = kModeCount == 1 && !kMHD ? 1 : kNodeVolume;
+            auto const compositions = [&] {
+                if constexpr (kHelmholtz)
+                    return plasmaNodes<V>(species_, i);
+                else
+                    return std::array<V, 0>{};
+            }();
             std::array<V, kDimensionCount> speeds{};
             withMotion<V>(i, [&]<typename Motion>(Motion const& motion) {
                 for (int node = 0; node < kSpeedNodes; ++node) {
@@ -766,7 +815,9 @@ private:
                             speeds[dim] = max(speeds[dim], max(abs(lower), abs(upper)));
                         }
                     };
-                    if constexpr (kSRHD || kHelmholtz) {
+                    if constexpr (kHelmholtz) {
+                        accumulate(state.close(compositions[node]));
+                    } else if constexpr (kSRHD) {
                         accumulate(state.primitive());
                     } else if constexpr (kMHD) {
                         accumulate(state.getPressure());
@@ -1093,7 +1144,8 @@ public:
             }
         }
 #endif
-        enforceRealizability(np1State_, onScale);
+        if constexpr (!kHelmholtz)
+            enforceRealizability(np1State_, onScale);
 #ifdef ASTROTIGER_CUDA
         if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
             !kPhysical && sizeof...(faceData) == 0 &&
@@ -1115,6 +1167,8 @@ public:
         }
 #endif
         prepareDerivative(timeStepSize, stageIndex);
+        if constexpr (kHelmholtz)
+            enforceRealizability(np1State_, onScale);
         computeTimeDerivative(timeStepSize, stageStates_[stageIndex], false, faceData...);
         return stageStates_[stageIndex];
     }
@@ -1131,6 +1185,13 @@ private:
             }
             if (!species_.storage.empty())
                 species_.weight = kButcherTable.b(stageIndex) * timeStepSize / cellWidth_;
+            if constexpr (kHelmholtz) {
+                if (species_.count > 1) {
+                    for (auto rho : np1State_.getDensity()[0])
+                        if (!(rho > 0))
+                            throw InvalidMean();
+                }
+            }
             if (species_.count > 1)
                 species_.template prepare<dimensionCount, kModeCount, degree, Integrator>(
                     stageIndex, np1State_.getDensity());
@@ -1169,7 +1230,9 @@ private:
             }
             synchronizeTau(stageStates_.back());
         }
-        enforceRealizability();
+        // The conservative donor correction may change the endpoint mixture.
+        if (!kHelmholtz || !species_.started || !getOptions().hydro.localPlasma())
+            enforceRealizability();
         if constexpr (kMHD) {
             cleaningSpeed_ = kZero;
         }
@@ -1487,6 +1550,15 @@ private:
                     PressureLimiter::checkMean(mean);
                 }
             });
+        } else if constexpr (kHelmholtz) {
+            forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
+                size_t const i = interior.flatten(point);
+                State<V> mean;
+                for (int f = 0; f < kFieldCount; ++f)
+                    mean[f] = cell_simd::load<V>(grid[f][0], i);
+                if (!mean.sanityCheck(plasmaMean<V>(species_, i)))
+                    throw InvalidMean();
+            });
         } else if constexpr (kM1 || kComponentBasis) {
             forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
                 checkedMean<V>(grid, interior.flatten(point));
@@ -1566,7 +1638,65 @@ private:
         });
     }
 
-    void enforceRealizability(Subgrid &grid, auto const &...onScale) const {
+    template <bool checkNodes = true>
+    static void checkPlasma(Subgrid& grid, CellBox const& box, species::Field& field,
+        auto const&... onScale) requires(kHelmholtz)
+    {
+        auto const& h = getOptions().hydro;
+        bool const mixture = h.localPlasma() && h.composition.size() > 1;
+        if (mixture && (field.cells != size_t(box.volume()) ||
+                field.density.size() != field.cells * h.composition.size() ||
+                field.higher.size() != field.density.size() * (kModeVolume - 1)))
+            throw std::invalid_argument("Inconsistent local EOS species storage");
+        forEachSimd<Type>(box, [&]<typename V>(auto const& point) {
+            size_t const i = box.flatten(point);
+            State<V> mean;
+            for (int f = 0; f < kFieldCount; ++f)
+                mean[f] = cell_simd::load<V>(grid[f][0], i);
+            if (!mean.sanityCheck(plasmaMean<V>(field, i)))
+                throw InvalidMean();
+            if constexpr (checkNodes && kModeVolume > 1) {
+                auto const plasma = plasmaNodes<V>(field, i);
+                auto const nodes = volumeNodes<V>(readModes<V>(grid, i));
+                V keep(kOne);
+                for (int q = 0; q < kNodeVolume; ++q) {
+                    auto const u = nodeState(nodes, q);
+                    std::experimental::where(!u.realizable(plasma[q]), keep) = V(kZero);
+                }
+                if (std::experimental::all_of(keep == kOne))
+                    return;
+                (onScale(i, keep), ...);
+                for (auto& values : grid) {
+                    for (int m = 1; m < kModeVolume; ++m) {
+                        cell_simd::store(values[m], i, keep * cell_simd::load<V>(values[m], i));
+                    }
+                }
+                // For a single species the accepted modes remain untouched
+                // during RK stages and are copied from density on commit.
+                if (!mixture)
+                    return;
+                for (size_t offset = i; offset < field.higher.size(); offset += field.cells) {
+                    auto* plane = &field.higher[offset];
+                    cell_simd::store(plane, keep * cell_simd::load<V>(plane));
+                }
+            }
+        });
+    }
+
+    void checkSpeciesEndpoint() {
+        if constexpr (kHelmholtz) {
+            if (getOptions().hydro.localPlasma()) {
+                for (auto rho : np1State_.getDensity()[0])
+                    if (!(rho > 0))
+                        throw InvalidMean();
+                species_.trial.template limit<kDimensionCount, kModeCount, degree>(
+                    species_.count, np1State_.getDensity());
+                checkPlasma(np1State_, interior, species_.trial);
+            }
+        }
+    }
+
+    void enforceRealizability(Subgrid &grid, auto const &...onScale) {
         if constexpr (kMHD && kDimensionCount > 1) {
             if (ct_) {
                 limitCtNodes(grid, onScale...);
@@ -1576,15 +1706,7 @@ private:
         if constexpr (kM1) {
             limitRadiation(grid, onScale...);
         } else if constexpr (kHelmholtz) {
-            // A successful mean inversion does not guarantee that every Lobatto
-            // state lies on the table. Keep the mean alone in failing cells.
-            forEachSimd<Type>(interior, [&]<typename V>(auto const &point) {
-                size_t const i = interior.flatten(point);
-                checkedMean<V>(grid, i);
-                if constexpr (kModeVolume > 1) {
-                    scaleAndCheckNodes(grid, i, V(kOne), onScale...);
-                }
-            });
+            checkPlasma(grid, interior, species_.started ? species_.trial : species_, onScale...);
         } else if constexpr (kComponentBasis) {
             limitAdmissibleModes(grid, onScale...);
         }
@@ -1818,7 +1940,9 @@ private:
 
     // Across a patch hierarchy all directions must read the same stage snapshot.
     void limiterSums(auto& alpha, auto const& pad, bool check = true) {
-        if (check) {
+        // The Helmholtz pressure check needs the matching RK partial-density
+        // predictor, prepared immediately after these componentwise slopes.
+        if (check && !(kHelmholtz && getOptions().hydro.localPlasma())) {
             checkMeans();
         }
         if constexpr (kModeVolume > 1) {
@@ -2014,8 +2138,10 @@ private:
     }
 
     template <typename V>
-    static V positiveScale(State<V> const& mean, Modes<V> const& modes) requires(kHelmholtz) {
-        if (!mean.sanityCheck()) {
+    static V positiveScale(State<V> const& mean, Modes<V> const& modes,
+        chemistry::Plasma<V> plasma = stellar_eos::fixedPlasma<V>()) requires(kHelmholtz)
+    {
+        if (!mean.sanityCheck(plasma)) {
             throw InvalidMean();
         }
         // Hanging faces sample points between the coarse Lobatto nodes.
@@ -2029,7 +2155,7 @@ private:
                 for (int f = 0; f < kFieldCount; ++f) {
                     control[f] = slice[f][0];
                 }
-                valid = valid && control.sanityCheck();
+                valid = valid && control.sanityCheck(plasma);
             });
         return valid ? V(kOne) : V(kZero);
     }
@@ -2202,12 +2328,25 @@ private:
     template <int dimensions, typename V, size_t count>
     void projectEulerFlux(std::array<std::array<V, count>, kFieldCount>& left,
         std::array<std::array<V, count>, kFieldCount> const& right, int dim, size_t cell,
-        amr::RotationSample<kModeCount> sample = {}) const {
+        amr::RotationSample<kModeCount> sample = {},
+        std::array<chemistry::Plasma<double>, count> const* facePlasma = nullptr) const {
         withMotion<V>(cell, [&]<typename Motion>(Motion const& motion) {
             auto const solve = [&]<typename T>(State<T> const &l, State<T> const &r, size_t q) {
                 if constexpr (kHelmholtz) {
-                    auto const a = l.recover();
-                    auto const b = r.recover();
+                    auto const plasma = [&](int side) {
+                        if (!facePlasma)
+                            return stellar_eos::fixedPlasma<T>();
+                        auto const* start = &facePlasma[side][q];
+                        if constexpr (std::experimental::is_simd_v<T>) {
+                            return chemistry::Plasma<T>{
+                                T([&](auto lane) { return start[lane].abar; }),
+                                T([&](auto lane) { return start[lane].zbar; })};
+                        } else {
+                            return *start;
+                        }
+                    };
+                    auto const a = l.recover(plasma(0));
+                    auto const b = r.recover(plasma(1));
                     if (!std::experimental::all_of(a.pressure > 0 && b.pressure > 0)) {
                         throw InvalidMean();
                     }
@@ -2664,8 +2803,13 @@ public:
                     if constexpr (kGray || kHelmholtz) {
                         constexpr int count = kModeCount == 1 ? 1 : kNodeVolume;
                         std::array<typename State<V>::Closure, count> values;
-                        for (int q = 0; q < count; ++q) {
-                            values[q] = nodeState(nodes, q).close();
+                        if constexpr (kHelmholtz) {
+                            auto const plasma = plasmaNodes<V>(stageSpecies(), i);
+                            for (int q = 0; q < count; ++q)
+                                values[q] = nodeState(nodes, q).close(plasma[q]);
+                        } else {
+                            for (int q = 0; q < count; ++q)
+                                values[q] = nodeState(nodes, q).close();
                         }
                         return values;
                     } else {

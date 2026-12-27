@@ -40,6 +40,7 @@ public:
     }
 
 private:
+    friend class Composition;
     std::uint8_t Z_ = 1;
     std::uint8_t formula_ = 0;
     std::uint16_t A_ = 0;
@@ -72,6 +73,21 @@ private:
     std::vector<Weight> weights_;
 };
 
+// Number abundances per atomic mass unit of transported material.
+struct Abundances {
+    double particles = 0, charge = 0;    // As specified, before adding free electrons.
+    double nuclei = 0, protons = 0;      // Dissociated and fully ionized.
+    bool operator==(Abundances const&) const = default;
+};
+
+template <typename T>
+struct Plasma {
+    T abar, zbar;
+    T molecularWeight() const {
+        return abar / (1. + zbar);
+    }
+};
+
 class Composition {
 public:
     // For example "{{0.75,H},{0.25,He}},H2". Empty by default for anonymous tracers.
@@ -94,13 +110,26 @@ public:
     // counts hydrogen bound in H2, HD, ions and explicit isotopes.
     Projection particle(std::string_view name) const;
     Projection element(std::string_view name) const;
+    Abundances const& abundances(std::size_t s) const {
+        return weights_.at(s);
+    }
+    Plasma<double> plasma(std::span<double const> species, std::size_t cell) const;
+    double meanMolecularWeight(std::span<double const> species, std::size_t cell,
+        bool fullyIonized = false) const;
     bool operator==(Composition const&) const = default;
 
     void serialize(auto& ar, unsigned) {
         ar & ends_ & components_;
+        // Regenerate derived weights on receipt instead of sending them over HPX.
+        if constexpr (requires { ar >> ends_; }) {
+            buildWeights();
+        }
     }
 
 private:
+    void buildWeights();
+    Abundances mixture(std::span<double const> species, std::size_t cell) const;
+    std::vector<Abundances> weights_;
     Projection project(auto fraction) const;
     std::vector<std::size_t> ends_;
     std::vector<Component> components_;

@@ -40,6 +40,28 @@ inline void writeComposition(DBfile* file, std::size_t count, std::string const&
     }
 }
 
+inline constexpr char kMolecularWeightName[] = "mean_molecular_weight";
+
+inline bool hasMolecularWeight(std::size_t speciesCount) {
+    auto const& hydro = getOptions().hydro;
+    return speciesCount && !hydro.composition.empty() &&
+        (hydro.eos == "ideal" || hydro.localPlasma());
+}
+
+inline void writeMolecularWeight(DBfile* file, std::span<double const> species,
+    std::span<double> values, std::span<int const> shape, DBoptlist* options,
+    std::string const& filename) {
+    auto const& hydro = getOptions().hydro;
+    bool const ionized = hydro.localPlasma();
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        values[i] = hydro.composition.meanMolecularWeight(species, i, ionized);
+    }
+    if (DBPutQuadvar1(file, kMolecularWeightName, "mesh", values.data(), shape.data(),
+            int(shape.size()), nullptr, 0, DB_DOUBLE, DB_ZONECENT, options) < 0) {
+        throw std::runtime_error("Cannot write mean_molecular_weight in " + filename);
+    }
+}
+
 inline void recordFrame(
     std::string const& index, std::string const& frame, int cycle, bool restart) {
     constexpr char kHeader[] = "!NBLOCKS 1";
@@ -180,6 +202,11 @@ void writeSilo(std::string const& base, int cycle, double time, T h, auto const&
                 shape.data(), dimensions, nullptr, 0, DB_DOUBLE, DB_ZONECENT, options.get()) < 0) {
             throw std::runtime_error("Cannot write " + name + " in " + filename);
         }
+    }
+    if (hasMolecularWeight(species.size() / kCells)) {
+        auto values = std::make_unique_for_overwrite<double[]>(kCells);
+        writeMolecularWeight(
+            file.get(), species, {values.get(), kCells}, shape, options.get(), filename);
     }
     if (DBClose(file.release()) < 0) {
         throw std::runtime_error("Cannot close Silo output " + filename);

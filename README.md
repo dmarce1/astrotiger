@@ -78,7 +78,7 @@ Explicit command-line settings override the file. For example,
 extends that run to 0.05. Use `--output.enabled=false` to skip solution
 files and checkpoints while retaining the printed diagnostics.
 
-### Passive chemical species
+### Transported chemical species
 
 Set `hydro.species` at run time, either on the command line or as `species`
 under `[hydro]` in an INI file. Zero (the default) disables transport. Positive
@@ -221,8 +221,33 @@ double const rhoH = hydrogen(grid.species(), cell);
 This extends the mass-weighted mixing calculation of
 [Gritton et al.](https://arxiv.org/abs/1411.4902) to each constituent.
 Element totals partition a molecule according to the mass of its atoms.
-The units match the transported densities. No additional cell fields,
-reactions or equation-of-state changes are enabled by this option.
+The units match the transported densities. The mapping does not add
+conserved fields or start a reaction network.
+
+#### Local mean molecular weight
+
+For each cell, the species densities determine the local mass fractions
+Xᵢ. Each transported species can contribute several constituents through
+its fixed mixture. The code combines their **numbers per unit mass**, so
+equal masses of H and He contribute different particle counts. In C++,
+use `composition.meanMolecularWeight(grid.species(), cell)` for the
+specified particles or pass `true` as the third argument for a fully
+ionized plasma. The result is the mass per particle in atomic mass units.
+
+* With the ideal gas EOS, each atom, molecule or ion counts once. Positive
+  net charge supplies free electrons, with negative ions offsetting positive
+  ions. At fixed pressure and density pure H2 has twice the temperature of
+  atomic H. `EulerState::temperature(species, cell)` returns kelvins using
+  `hydro.velocityUnit` in cm/s. The constant-γ law P = (γ − 1)ρe is unchanged.
+* With [Helmholtz](#helmholtz-equation-of-state), the local mixture sets
+  both the ion and electron number densities. Molecules dissociate and
+  atoms fully ionize. The code evaluates the local mixture together with
+  the gas at RK stages, volume nodes and both sides of each face. This
+  affects pressure recovery, acoustic speeds and fluxes. For example,
+  `H2` contributes two nuclei and two electrons.
+* For either local calculation, Silo includes `mean_molecular_weight`
+  computed from cell-average partial densities. This diagnostic needs
+  no additional checkpoint arrays.
 
 Silo snapshots and HDF5 checkpoints store the ordered mapping once in
 `species_composition`. In h5py, read the checkpoint text with
@@ -701,9 +726,29 @@ ctest --test-dir build_helm -R '^(Helmholtz|Problems\.(Amr)?Helmholtz)' --output
 
 Use this option for the periodic Newtonian problems `sod`, `sedov` (alias
 `blast`), `kelvin_helmholtz` and `gresho`. Other problems and SRHD reject
-the option. Composition is uniform and fixed. The defaults describe fully
-ionized carbon. For mass fractions Xᵢ, use Ā = 1/Σ(Xᵢ/Aᵢ) and
-Z̄ = Ā Σ(Xᵢ Zᵢ/Aᵢ), with 0 < Z̄ ≤ Ā.
+the option. With no chemical labels the defaults describe fully ionized
+carbon. To couple the EOS to the transported composition, specify the
+chemical constituents and omit the fixed composition controls.
+
+```sh
+./build_helm/astrotiger --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.composition='{{0.75,H},{0.25,He}},H2,He-4' --run.finalTime=.001
+```
+
+For nuclear mass fractions Xᵢ, the ion and electron abundances are
+1/Ā = Σ(Xᵢ/Aᵢ) and Yₑ = Σ(Xᵢ Zᵢ/Aᵢ). Then Z̄ = Ā Yₑ and the fully ionized
+mean molecular weight is μ = Ā/(1 + Z̄). This follows the
+[FLASH multispecies convention, §11](https://flash.rochester.edu/site/flashcode/user_support/flash_ug_devel.pdf#page=220).
+The [Helmholtz EOS](https://flash.rochester.edu/site/flashcode/user_support/flash_ug_devel/node113.html)
+needs both Ā and Z̄ to treat ions and electrons separately. Every labelled
+field must supply positive nuclear charge, even when present on its own.
+
+Explicit `hydro.abar` or `hydro.zbar` keeps the corresponding fixed plasma
+model with the other parameter at its default if omitted. A supplied
+`hydro.sahaMixture` likewise selects its fixed nuclear abundances. These
+runs can still carry chemical labels as passive tracers. To replay an
+older labelled Helmholtz checkpoint made with the default carbon EOS,
+pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
 
 | Parameter | Default | Meaning |
 | --- | ---: | --- |
@@ -752,8 +797,12 @@ stage mean triggers a smaller step. This checks the sampled nodes only.
 
 Snapshots and checkpoints use the prefix `helmholtz_<problem>`. Restart
 with the same EOS, composition and unit scales. The HDF5 reader verifies
-the units and either the nuclear means or the entire ordered Saha mixture.
-Fully ionized checkpoints retain their original format.
+the units and the selected composition model. Local composition stores
+zero for both fixed nuclear means and uses the checkpointed species data
+and ordered labels. Run `python3 benchmark/check_molecular_weight.py
+build_helm/astrotiger` for uniform and AMR checks with h5py and NumPy.
+Add `--launcher "hpxrun.py -p tcp"` for a two-locality comparison on
+an HPX build with the TCP parcelport.
 
 ##### Partial ionization
 
