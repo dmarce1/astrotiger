@@ -62,6 +62,18 @@ $\hat c(E_L^{n+1}+E_R^{n+1})/2$, that face is reset to $D_f=\hat c h/2$
 and the system is solved again. This bound follows from
 $|E_R-E_L|\le E_R+E_L$ for nonnegative energies.
 
+On a nearly flat transparent face the unbounded diffusion length can
+amplify roundoff in the new gradient enough to prevent convergence.
+The solver caps $D_f/\hat c$ at 2048 cell widths by default. For the
+driver this gives a maximum stencil weight of 1024, keeping the product
+of six weights and double precision roundoff below the default tolerance.
+This regularizes weak gradients in very thin material without changing
+the physical opacities used for heating. Adjust `Options::maxDiffusionLength`
+in cell widths or use positive infinity to disable the cap.
+[Dale, section 4.1.2](https://ned.ipac.caltech.edu/level5/Sept15/Dale/Dale4.html)
+describes an opacity floor for FLD. The bound here applies directly to the
+limited transport coefficient.
+
 The existing CPU multigrid V-cycle and trilinear prolongation are shared
 through [src/multigrid.hpp](src/multigrid.hpp). FLD supplies a separate
 red-black smoother and a conservative variable-coefficient operator.

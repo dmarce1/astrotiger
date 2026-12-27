@@ -74,7 +74,8 @@ namespace {
             }
         }
 
-        void coefficients(std::span<double const> chi, double h, double courant) {
+        void coefficients(std::span<double const> chi, double h, double courant,
+            double maxDiffusionLength) {
             std::size_t b = 0;
             for (int i = 0; i < n; ++i) {
                 for (int j = 0; j < n; ++j) {
@@ -100,7 +101,10 @@ namespace {
                             double const y = transverse(stride[(d + 1) % 3]);
                             double const z = transverse(stride[(d + 2) % 3]);
                             double const jump = std::sqrt(x * x + y * y + z * z);
-                            face[b][d] = courant * diffusivity(mean, jump, opacity * h);
+                            // A tiny jump in a transparent background can make
+                            // roundoff in the new gradient dominate the residual.
+                            double const path = diffusivity(mean, jump, opacity * h);
+                            face[b][d] = courant * std::min(path, maxDiffusionLength);
                         }
                     }
                 }
@@ -221,6 +225,7 @@ struct Solver::Impl {
             pitch > std::vector<Face>().max_size() / pitch / pitch ||
             !(length > 0 && std::isfinite(length) && length / width > 0) ||
             !(opts.tolerance > 0 && opts.tolerance < 1) || opts.maxCycles < 1 ||
+            !(opts.maxDiffusionLength > 0) ||
             (opts.boundary != Boundary::periodic && opts.boundary != Boundary::reflecting))
             throw std::invalid_argument("Invalid FLD mesh, boundary or convergence limits");
         h = length / width;
@@ -244,7 +249,7 @@ struct Solver::Impl {
             total += value;
         });
         fine.updateGhosts();
-        fine.coefficients(chi, h, courant);
+        fine.coefficients(chi, h, courant, options.maxDiffusionLength);
         bool rebuild = true;
         for (int cycle = 0; cycle < options.maxCycles; ++cycle) {
             if (rebuild) {

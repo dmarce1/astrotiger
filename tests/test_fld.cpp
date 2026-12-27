@@ -166,7 +166,36 @@ TEST(Fld, ReflectingGroupsMatchGrayAndConserveSeparately) {
     EXPECT_GT(energy[3 * cells], energy[2 * cells]);
 }
 
+TEST(Fld, TransparentPulseOnANearlyFlatBackground) {
+    // At the corners, roundoff in a difference can exceed the requested
+    // residual after multiplication by the unregularized face coefficient.
+    std::array const chi{0., 1.e-8};
+    std::vector<double> energy(2 * cells);
+    auto const square = [](int i) {
+        double const x = (i + .5) / n - .5;
+        return x * x;
+    };
+    for (int p = 0; p < cells; ++p) {
+        double const r2 = square(p % n) + square(p / n % n) + square(p / (n * n));
+        energy[p] = energy[p + cells] = 1 + std::exp(-50 * r2);
+    }
+    double const sum = std::accumulate(energy.begin(), energy.begin() + cells, 0.);
+    double const peak = *std::max_element(energy.begin(), energy.end());
+    fld::Solver solver(n, 1);
+    for (int step = 0; step < 3; ++step) {
+        auto const result = solver.advance(energy, chi, .5 / n);
+        EXPECT_LE(result.relativeResidual, 1.e-11);
+    }
+    for (int g : {0, 1}) {
+        auto const group = std::span(energy).subspan(g * cells, cells);
+        EXPECT_NEAR(std::accumulate(group.begin(), group.end(), 0.), sum, 1.e-10);
+        EXPECT_LT(*std::max_element(group.begin(), group.end()), peak);
+        EXPECT_GE(*std::min_element(group.begin(), group.end()), 0.);
+    }
+}
+
 TEST(Fld, RejectsInvalidDataAndUnconvergedSolve) {
+    EXPECT_THROW(fld::Solver(n, n, {.maxDiffusionLength = 0}), std::invalid_argument);
     fld::Solver solver(n, n);
     std::vector<double> energy(cells, 1.);
     std::array const chi{1.};

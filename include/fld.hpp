@@ -13,6 +13,9 @@ struct Options {
     Boundary boundary = Boundary::periodic;
     double tolerance = 1.e-11;
     int maxCycles = 100;    // Per band.
+    // Bound D/(c_hat h) on nearly uniform, transparent faces. Use positive
+    // infinity to disable this regularization for well-conditioned problems.
+    double maxDiffusionLength = 2048;    // Cell widths.
 };
 
 struct Result {
