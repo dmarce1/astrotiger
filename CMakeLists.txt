@@ -248,6 +248,9 @@ add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
   src/grmhd.cpp src/grmhd_coupled.cpp)
 target_link_libraries(fo_ccz4 PUBLIC dg_transforms)
 
+add_library(linear_gr_valencia STATIC src/linear_gr_valencia.cpp src/linear_gr_valencia_run.cpp)
+target_link_libraries(linear_gr_valencia PUBLIC linear_gr fo_ccz4)
+
 add_executable(box_benchmark EXCLUDE_FROM_ALL benchmark/box_benchmark.cpp)
 target_compile_options(box_benchmark PRIVATE ${CXX_FLAGS})
 
@@ -534,6 +537,7 @@ add_hpx_executable(
     dg_transforms
     fo_ccz4
     linear_gr
+    linear_gr_valencia
     mcfld
     gravity
     dark_matter
@@ -583,6 +587,13 @@ if(BUILD_TESTING)
   add_executable(linear_gr_tests tests/test_linear_gr.cpp tests/test_linear_gr_dg.cpp)
   target_link_libraries(linear_gr_tests PRIVATE linear_gr GTest::gtest_main)
   gtest_discover_tests(linear_gr_tests)
+  add_executable(linear_gr_valencia_tests tests/test_linear_gr_valencia.cpp)
+  target_link_libraries(linear_gr_valencia_tests PRIVATE linear_gr_valencia GTest::gtest_main)
+  gtest_discover_tests(linear_gr_valencia_tests)
+  problem_test(GrhdLinearGr --run.problem=grhd_linear_gr --grid.cellsPerAxis=8
+    --grid.order=3 --run.finalTime=0.125)
+  set_tests_properties(Problems.GrhdLinearGr PROPERTIES
+    PASS_REGULAR_EXPRESSION "grhd_linear_gr steps=[1-9]")
   foreach(mode wave source)
     problem_test(LinearGr_${mode} --run.problem=linear_gr_${mode} --grid.cellsPerAxis=8
       --grid.order=3 --run.finalTime=0.125)
