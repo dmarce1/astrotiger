@@ -208,6 +208,7 @@ target_compile_options(dg_transforms INTERFACE -march=native)
 
 add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
   src/valencia.cpp src/valencia_coupled.cpp src/valencia_run.cpp
+  src/valencia_atmosphere.cpp
   src/grmhd.cpp src/grmhd_coupled.cpp)
 target_link_libraries(fo_ccz4 PUBLIC dg_transforms)
 
@@ -485,8 +486,20 @@ if(BUILD_TESTING)
   problem_test(GrmhdAlfven --run.problem=grmhd_alfven --grid.cellsPerAxis=8 --grid.order=1)
   set_tests_properties(Problems.GrmhdWave Problems.GrmhdAlfven PROPERTIES
     PASS_REGULAR_EXPRESSION "grmhd steps=[1-9]")
+  problem_test(GrhdShock --run.problem=grhd_shock --grid.cellsPerAxis=24 --grid.order=3)
+  problem_test(GrmhdShock --run.problem=grmhd_shock --grid.cellsPerAxis=24 --grid.order=4)
+  set_tests_properties(Problems.GrhdShock Problems.GrmhdShock PROPERTIES
+    PASS_REGULAR_EXPRESSION "limited_cells=[1-9]")
+  problem_test(GrmhdAtmosphere --run.problem=grmhd_wave --grid.cellsPerAxis=8
+    --hydro.atmosphereDensity=0.01 --hydro.atmospherePressure=0.001
+    --hydro.maxMagnetization=1 --run.finalTime=0.001)
+  set_tests_properties(Problems.GrmhdAtmosphere PROPERTIES
+    PASS_REGULAR_EXPRESSION "atmosphere_resets=[1-9]")
+  problem_test(GrhdIncompleteFloor --run.problem=grhd_wave --hydro.atmosphereDensity=1e-6)
+  set_tests_properties(Problems.GrhdIncompleteFloor PROPERTIES WILL_FAIL TRUE)
   add_executable(fo_ccz4_tests tests/test_fo_ccz4.cpp tests/test_fo_ccz4_wave.cpp
     tests/test_valencia.cpp tests/test_valencia_coupled.cpp
+    tests/test_valencia_shock.cpp tests/test_valencia_atmosphere.cpp
     tests/test_grmhd.cpp tests/test_grmhd_wave.cpp tests/test_grmhd_coupled.cpp)
   target_link_libraries(fo_ccz4_tests PRIVATE fo_ccz4 GTest::gtest_main)
   gtest_discover_tests(fo_ccz4_tests)

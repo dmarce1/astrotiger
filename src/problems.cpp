@@ -69,6 +69,8 @@ namespace {
         {"grhd_wave", 0.25, {32, 3}, runValencia, "Valencia + FO-CCZ4 perturbed expanding gas"},
         {"grmhd_wave", 0.25, {32, 3}, runValencia, "Valencia + FO-CCZ4 magnetized expanding gas"},
         {"grmhd_alfven", 0.5, {32, 3}, runValencia, "circular GRMHD Alfven wave on Minkowski space"},
+        {"grhd_shock", 0.1, {64, 3}, runValencia, "periodic relativistic Sod tube on Minkowski space"},
+        {"grmhd_shock", 0.1, {64, 3}, runValencia, "periodic Balsara 1 tube on Minkowski space"},
         {"acoustic_right", 1, {128, 2}, runLiteratureHydro, "right-going sound wave"},
         {"acoustic_left", 1, {128, 2}, runLiteratureHydro, "left-going sound wave"},
         {"acoustic_standing", 1, {128, 2}, runLiteratureHydro, "stationary acoustic mode"},
@@ -303,8 +305,7 @@ void run(Options const& options) {
     bool const patchMHD = isMHD(name) && !mhdTube && !fvMHD && name != "alfven_wave" && name != "orszag_tang";
     bool const adaptive = patchMHD || volume || options.amr.levels > 0 ||
         options.amr.layout == "octree";
-    bool const relativisticGas = name == "grhd_flrw" || name == "grhd_wave" ||
-        name == "grmhd_wave" || name == "grmhd_alfven";
+    bool const relativisticGas = name.starts_with("grhd_") || name.starts_with("grmhd_");
     bool const spacetime = name == "gauge_wave" || relativisticGas;
     if (relativisticGas && options.hydro.eos != "ideal") {
         throw std::invalid_argument(name + " requires an ideal gas");
