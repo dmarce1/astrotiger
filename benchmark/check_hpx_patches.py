@@ -135,7 +135,7 @@ def traffic(output, localities, case, *, single_patch=False):
     return counters
 
 
-def check_poisson(case, output, counters):
+def check_poisson(case, output, counters, *, refresh=False):
     # Even with only one hydro patch, other sites must own Poisson cells.
     cells = counters.get("poisson_cells", 0)
     if not (0 < counters.get("remote_poisson_cells", 0) < cells
@@ -144,11 +144,11 @@ def check_poisson(case, output, counters):
             and 0 < counters.get("poisson_buffers", 0) <= counters["gravity_buffers"]):
         raise RuntimeError(f"Invalid distributed Poisson work or traffic in {case}: {counters}")
     if case in UNIFORM_GRAVITY:
-        # Both the fresh and restarted intervals take one hydro step, with
-        # one initial solve and one updated field on the same mesh.
+        # One initial solve, then an updated field only if time advances.
         width = UNIFORM_GRAVITY[case][1]
-        if cells != 2 * width**3 or f"gravity=periodic poisson_width={width} " not in output:
-            raise RuntimeError(f"Expected two {width}^3 Poisson solves in {case}: {counters}")
+        solves = 1 if refresh else 2
+        if cells != solves * width**3 or f"gravity=periodic poisson_width={width} " not in output:
+            raise RuntimeError(f"Expected {solves} {width}^3 Poisson solves in {case}: {counters}")
 
 
 def diagnostics(output):
@@ -176,6 +176,7 @@ def check(args, case, options, root, *, inspect_distributed=None, level_zero_pat
     mixed = case.startswith("gravity3_dm_")
     migrate = case.startswith("gravity3_dm_migrate_")
     reference = None
+    refresh_reference = None
     if args.restart or migrate:
         seed = root / "seed"
         seed.mkdir()
@@ -199,8 +200,25 @@ def check(args, case, options, root, *, inspect_distributed=None, level_zero_pat
             threads = args.distributed_threads
             distributed = [f"--hpx:localities={args.localities}", "--hpx:ini=hpx.parcel.mpi.enable=1",
                            "--amr.distributed=true", f"--amr.batchCycles={args.batch_cycles}"]
-        output = run([*launcher, args.driver, f"--hpx:threads={threads}", "--hpx:use-process-mask",
-                      f"--amr.parallel={str(parallel).lower()}", *distributed, *options], destination)
+        command = [*launcher, args.driver, f"--hpx:threads={threads}", "--hpx:use-process-mask",
+                   f"--amr.parallel={str(parallel).lower()}", *distributed]
+        if args.restart and args.launcher and case in UNIFORM_GRAVITY:
+            # Restore at the saved time. Exercise the diagnostic-only solve
+            # with both a single hydro patch and a split hydro hierarchy.
+            refresh = [o for o in options if not o.startswith(("--run.finalTime=", "--output.enabled="))]
+            output = run([*command, *refresh, f"--run.finalTime={stop}", "--output.enabled=false"],
+                         destination)
+            current = diagnostics(output)
+            if "cell_updates=0" not in output or "total_energy_change=0" not in output:
+                raise RuntimeError(f"State changed during gravity refresh in {case}: {current}")
+            if distributed:
+                counters = traffic(output, args.localities, case, single_patch=True)
+                check_poisson(case, output, counters, refresh=True)
+                if current != refresh_reference:
+                    raise RuntimeError(f"Different refresh diagnostics\n{refresh_reference}\n{current}")
+            else:
+                refresh_reference = current
+        output = run([*command, *options], destination)
         if distributed:
             counters = traffic(output, args.localities, case, single_patch=level_zero_patches == 1)
             if case.startswith("gravity"):

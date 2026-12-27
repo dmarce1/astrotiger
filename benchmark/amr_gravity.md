@@ -32,13 +32,14 @@ volume. For Sod and Sedov, $L=G=1$.
 
 [The coupling](../include/amr_gravity.hpp) solves
 $\nabla^2\phi=4\pi G(\rho-\bar\rho)$ with the
-[periodic multigrid solver](../src/gravity.cpp). Like
+[periodic multigrid solver](../src/gravity.cpp) on one locality or
+[distributed multigrid](../src/amr_poisson.cpp) on multiple HPX localities. Like
 [Nyx](https://amrex-astro.github.io/Nyx/docs_html/NyxGravity.html),
 the field at synchronization uses density from all active levels.
 Here the Poisson solve uses one uniform auxiliary grid. Its width is the
 smallest power of two whose cube covers the number of active hydro cells,
-keeping its storage below eight grid cells per leaf cell. This limits force
-resolution when refinement covers only a small part of the box.
+with a minimum width of two for gas and four when particles are present.
+This limits force resolution when refinement covers only a small part of the box.
 `poisson_width` reports the actual resolution, which can change on remap.
 
 The intersection volume $V_{ij}$ of leaf $i$ and gravity cell $j$
@@ -63,9 +64,10 @@ by the kick. Gravity is second-order split in time for either integrator.
 The [synchronized work correction](#conservative-gravitational-work)
 then balances the gas, particle and binding energies.
 
-Version 6 checkpoints store the box length and Newton constant and reject
-a restart into ordinary Euler or a different gravity configuration.
-Gravity is reconstructed from the saved density on restart. Repeat the
+Version 6 gas checkpoints and version 8 gas and particle checkpoints
+store the box length and Newton constant. The reader rejects a restart
+into ordinary Euler or a different gravity configuration.
+Gravity is reconstructed from the saved matter distribution. Repeat the
 problem name, layout, integrator, gravity and time-stepping options.
 [Tests](../tests/test_amr_gravity.cpp) cover the discrete Fourier force,
 a non-power-of-two base mesh, impulses across refinement boundaries,
@@ -138,8 +140,9 @@ The entropy tracer retains its independent dual-energy evolution.
 A regrid uses the same equation with $Q=\Delta K_{\rm p}=0$. The old
 and new solves may even have different Poisson widths. Use
 `PeriodicGravity::adapt` or `PeriodicGravity::regrid` to update a live
-hierarchy. The distributed driver applies the remap work on the assembled
-console mesh before checkpointing or redistributing. The initial hierarchy
+hierarchy. After a layout change the distributed driver solves on the
+new layout and the patch owners correct their gas energy means before
+the console writes a checkpoint or snapshot. The initial hierarchy
 defines the reference state. Restart reconstructs the field from the saved
 state without applying the work a second time.
 
@@ -187,14 +190,13 @@ on equal and opposite torque-cancelling forces in a tree code.
 ## Distributed hydro and the periodic gravity solve
 
 All five problems support `--amr.distributed=true` with at least two HPX
-localities. The [launcher](../src/amr_launch.cpp) partitions the hydro
-patches as described in [distributed AMR](amr_distributed.md). Both
-integrators support synchronized steps and temporal subcycling. For
-example, with an MPI-enabled HPX build, run two localities with
+localities. The [launcher](../src/amr_launch.cpp) partitions hydro
+patches as described in [distributed AMR](amr_distributed.md).
+Both integrators support synchronized steps and temporal subcycling.
+For example, use these arguments with a two-locality HPX launch.
 
 ```sh
-mpiexec -n 2 ./build/astrotiger --hpx:localities=2 --hpx:threads=1 \
-  --hpx:ini=hpx.parcel.mpi.enable=1 --amr.distributed=true \
+./build/astrotiger --hpx:localities=2 --hpx:threads=1 --amr.distributed=true \
   --run.problem=jeans_stable --grid.cellsPerAxis=8 --amr.levels=1 \
   --amr.layout=octree --amr.threshold=5e-7 --amr.subcycle=true \
   --hydro.integrator=ader --run.finalTime=0.0001 --output.enabled=false
@@ -207,46 +209,66 @@ solver. Each owner applies the old-field half-kick, advances hydro through
 one complete synchronized cycle, then applies the new-field half-kick.
 The fine hydro substeps share that cycle's gravity update.
 
-The Poisson hierarchy stays on locality zero. The communication pattern
-follows the [single-processor gather, solve and scatter strategy](https://dd22.ics.usi.ch/images/slid_039.pdf#page=8)
-used for coarse multigrid problems. Each remote owner sends density means
-in layout order. Locality zero deposits all leaves in the original mesh
-order, computes the periodic solution, and writes the three acceleration
-components directly into each owner's reply. The reply also carries the
-raw acceleration bound for the CFL calculation. An idle rank receives
-only the bound at this stage. Every rank participates in both collective calls.
-Only the console allocates the Poisson solver, so its memory capacity
-and solve time limit scaling.
+### Where the gravity calculation runs
 
-For a remote owner of $N>0$ cells, the field transfer contributes $4N+1$ doubles
-to `gravity_bytes` and two directed buffers to `gravity_buffers`. An
-idle remote locality contributes one double and one buffer. The counters
-exclude local copies and HPX protocol overhead. Hydro halos and the
-transfer of complete patch states are reported separately.
+The [distributed solver](../src/amr_poisson.cpp) divides each multigrid
+level into contiguous slabs along $x$, independently of the hydro
+patches. A locality without hydro patches can still solve for the field.
+All localities participate in the [HPX exchanges](../src/amr_collectives.cpp)
+and reductions, including those with no slab at a particular level.
+For background on multigrid halo exchanges and reducing the number of
+owners at coarse resolutions, see [DL_MG](https://eprints.whiterose.ac.uk/129677/1/JCTC_20171215.pdf#page=24)
+and [Scaling Structured Multigrid to 500K+ Cores through Coarse-Grid Redistribution](https://arxiv.org/abs/1803.02481).
 
-The additional [moment reduction](../include/amr_moment_sum.hpp) exchanges
-16 doubles per participating patch in layout order, keeping the density
-slopes local. For gas alone, two sites exchange summaries directly. With
-more sites, remote owners send summaries to the root, which returns one
-16-double total to every other site. The gravity counters include these
-buffers. Each owner corrects its cached accelerations before either kick.
+1. Remote patch owners send density means in layout order. Locality zero
+   deposits all gas leaves in mesh order and particle masses in stable ID
+   order. It removes the periodic mean, normalizes the source and sends
+   each remote slab owner its portion.
+2. The owners run V-cycles with red-black Gauss–Seidel smoothing. Slab
+   boundaries fall between pairs of planes so each $2\times2\times2$
+   restriction is local. A two-plane finest grid has one plane per
+   owner and no restriction. Owners exchange only the color just updated
+   on their periodic faces. When slab boundaries change between levels,
+   they redistribute the restricted defect and return coarse corrections
+   with the ghost planes needed for trilinear interpolation.
+3. A maximum of local squared residual sums can reject a cycle early.
+   Near convergence, a running sum passes through the slabs in serial
+   order to check the relative residual against $10^{-11}$. Locality zero
+   gathers the potential, removes its mean and restores physical units.
+   It samples the potential and centered gradient for gas and particles,
+   then sends each owner its accelerations and the common CFL bound.
 
-After both kicks each remote owner sends two more doubles per patch
-(delivered work and thermal reserve) in one buffer. The console returns
-two coefficients in a single reply to each other site, including idle ones.
-Particle energies are accumulated in stable ID order within each patch
-before and after migration. No particle records enter the work reduction.
+Locality zero uses **one full-grid scalar array** for both the deposited
+source and the returned potential. Its fine right-hand side occupies the
+first slab of this array during the solve. Each owner stores its own
+potential and ghost planes. The console still needs $8n^3$ bytes for the
+staging array at width $n$, plus its local solver storage, patch data and
+communication buffers. Deposition and force sampling still run there.
+
+The finest grid uses up to $n/2$ owners, or two when $n=2$. On coarser
+levels, `ASTROTIGER_POISSON_COARSE` selects the largest width to solve
+entirely on locality zero. Set it on the console to a power of two at
+least 2. The default is 4. Increasing it removes exchanges on more small
+levels and moves more work and storage to the console. The finest grid
+remains distributed even when its width is at or below this threshold.
+
+### Batches, regrids and restarts
 
 Each batch starts with a solve and performs one more after every
 accepted cycle. A longer `--amr.batchCycles` interval amortizes the
 initial solve. Zero keeps patches resident until the next scheduled
-regrid, output, checkpoint or final time. The console gathers complete
-patch states at those boundaries. The next batch reconstructs gravity
-from the remapped or restored density. Every layout change triggers a
-console solve for the remap work, including a regrid at the final time.
-The checkpoint format is independent of rank count. The standalone
-worker test compares all modal coefficients and gravity diagnostics
-with a serial reference over two consecutive batches on a two-level mesh.
+regrid, output, checkpoint or final time. The console gathers the
+complete state at those boundaries. Checkpoints are independent of the
+number of localities.
+
+A change of layout triggers a separate [gravity refresh](../src/amr_launch.cpp),
+even at final time. The workers solve at fixed time, use the previous
+binding energy in the [work correction](#conservative-gravitational-work)
+and return only updated gas energy means. Restarting at the requested
+final time also runs a distributed solve, using only the gas density mean
+and its three linear modes plus any particles. This refresh returns
+diagnostics without applying a remap correction. Neither refresh advances
+hydro, kicks particles or increments the cycle count.
 
 ### Gas and particle batches
 
@@ -257,7 +279,6 @@ leaf on the high side. This follows the finest-grid ownership rule in
 [Nyx §5.2](https://ccse.lbl.gov/Publications/almgren/nyx.pdf#page=20).
 The particle and force-grid decompositions can differ, as in
 [GADGET-2 §5.2](https://arxiv.org/pdf/astro-ph/0505010#page=17).
-AstroTiger retains the periodic Poisson grid on locality zero.
 
 Each [particle batch](../include/amr_particles.hpp) starts with records
 sorted by ID, the row number in the version 8 checkpoint. After hydro
@@ -267,45 +288,108 @@ to its destination during the density exchange. The new owner merges
 arrivals in ID order before applying the second kick. A rejected hydro
 attempt or a fine substep never drifts particles.
 
-Locality zero deposits gas in layout order and particle masses in ID
-order. It returns the raw particle accelerations with the gas forces.
-The moment reduction combines the gas patches first, then adds particles
-in ID order for a single correction shared by both species. Each owner
-corrects its local accelerations and finishes its particle kicks. A
-four-scalar maximum reduction shares speed and acceleration bounds,
-mesh width and failure status. All ranks use the same timestep cap,
-including ranks with no particles or no patches.
+Locality zero returns the raw particle accelerations with the gas forces.
+The [moment reduction](../include/amr_moment_sum.hpp) combines the gas
+patches first, then adds particles in ID order for one correction shared
+by both species. Each owner corrects its local accelerations and
+finishes its particle kicks. A maximum reduction shares speed and
+acceleration bounds and failure status. All localities use the same
+timestep cap, including those
+with no particles or no patches.
 
 The console retains the synchronized input and a global table of
-positions and owner IDs for the Poisson solve. These allocations and
-the field solve still limit scaling. The live momenta and cached
+positions and owner IDs for deposition and interpolation. These
+allocations grow with the particle count. The live momenta and cached
 particle accelerations belong to the workers. Before accepting a batch
 the console checks the ID permutation, masses and final leaf ownership.
 It restores checkpoint order, so the next interval can regrid or
 repartition without recording any locality IDs in the checkpoint.
 
-#### Communication and checks
+### Reading the distributed counters
 
-* `remote_particle_steps` counts accepted particle drifts off locality
-  zero. `particle_migrations` counts changes of locality during those
-  steps over all owners, including moves from locality zero.
-* `transfer_bytes` includes 64 bytes per remote particle at both dispatch
-  and return (ID, position, momentum and mass), plus 16 bytes of counters
-  per remote reply. These records share the existing gas jobs and replies.
-* For a remote owner with $N$ gas cells in $P$ patches, the mixed gravity
-  exchange uses $8(4N+16P+11)$ bytes per solve before particle payloads.
-  The first solve uses the starting positions already on the console.
-  Later requests append three doubles per remote particle in the previous
-  owner order. Replies append three doubles per particle in the new owner
-  order. A nonmigrating remote particle thus adds 24 bytes to the first
-  solve and 48 bytes to each later solve.
-* A departing remote owner adds an eight-byte destination tag. Moves to
-  locality zero also append 24 bytes of momentum. Moves to any other
-  locality send a 64-byte record, grouped by destination. An idle site
-  receives 88 bytes in two buffers per solve. The additional work
-  reduction costs $16(P+1)$ bytes per remote owner per accepted step.
-  The gravity counters measure packed payloads and exclude protocol
-  overhead and the scalar maximum reduction.
+The `localities=` line totals **logical payloads** over the run. Each
+nonempty directed peer buffer counts once. Local copies, HPX protocol
+overhead and scalar maximum reductions are excluded. The `halo_bytes`
+and `halo_buffers` counters cover hydro exchanges. `transfer_*` covers
+worker requests and replies. `gravity_*` covers gravity coupling
+**including** the `poisson_*` traffic. To isolate coupling, subtract `poisson_bytes` from
+`gravity_bytes` and `poisson_buffers` from `gravity_buffers`.
+
+#### Poisson work and traffic
+
+* `poisson_cells` counts the finest Poisson cells once per nonzero
+  solve, including batch starts and refreshes. `remote_poisson_cells`
+  counts the subset owned outside locality zero. A source that vanishes
+  after mean removal returns a zero potential without slab work.
+* `poisson_cycles` sums the completed V-cycles, counting each cycle
+  once across all localities. `poisson_width` and `residual` on the
+  gravity diagnostic line describe the last field.
+* `poisson_bytes` and `poisson_buffers` count source distribution,
+  potential collection, colored halo exchanges, transfers between
+  differently partitioned levels and the ordered residual sum.
+
+For a nonzero solve with $A$ active fine slabs and $R$ remote fine cells,
+source and potential together cost $16R$ bytes in $2(A-1)$ buffers.
+An ordered residual check adds $8(A-1)$ bytes in $A-1$ buffers.
+At a distributed level of width $m\ge4$, each owner sends two half
+faces per color pass, $8m^2$ bytes in total. Both faces share one
+buffer with two owners and use two buffers with more owners. At width
+two, one half face serves both neighbors. Aligned levels transfer
+corrections locally.
+
+For example, a $4^3$ solve on two localities transfers 512 bytes in two
+buffers for source and potential. Each V-cycle adds 2,048 bytes in 16
+buffers for the eight color passes and 128 bytes in two buffers for
+restriction and the return of the coarse correction with ghosts. Each
+ordered residual check adds eight bytes in one buffer.
+
+#### Coupling and dispatch
+
+For one remote owner of $N$ hydro cells in $P$ patches, the following
+payloads contribute to `gravity_bytes` and `gravity_buffers` in addition
+to the solver traffic. Each row counts both directions. For $P=0$ only
+the reply is present.
+
+| Exchange | Bytes | Buffers when $P>0$ |
+| --- | ---: | ---: |
+| Density means, accelerations and CFL bound per solve | $8(4N+1)$ | 2 |
+| Mixed gas and particle moment correction per solve | $8(16P+10)$ | 2 |
+| Gas-only moment correction per solve with more than two localities | $8(16P+16)$ | 2 |
+| Work and reserve per accepted step or layout change | $16(P+1)$ | 2 |
+
+With two gas-only localities, each sends 16 doubles per owned patch
+directly to the other in one buffer per nonempty sender. The work
+reduction always returns two coefficients to each remote locality.
+Particle energies enter the local patch sums in ID order.
+
+For mixed runs the first solve in each batch uses the synchronized
+positions on the console. Later requests add 24 bytes per particle on
+the previous remote owner. Replies add 24 bytes per particle on the new remote
+owner. A particle leaving a remote locality adds an eight-byte destination
+tag. A move to locality zero also appends 24 bytes of momentum. A move
+to any remote locality sends a separate 64-byte record grouped in one
+buffer per source and destination pair. `remote_particle_steps` counts
+drifts starting off locality zero. `particle_migrations` counts owner
+changes across all accepted drifts.
+
+Each batch or refresh adds two `transfer_buffers` per remote locality.
+The [dispatcher](../include/amr_workers.hpp) includes the layout and
+controls in `transfer_bytes`. With four-byte integers and eight-byte
+`size_t`, the headers total 110 bytes plus 14 bytes per global patch
+and another 24 bytes if the worker sent gravity buffers. The gas payload
+depends on the operation.
+
+| Operation | Request bytes per remote cell | Reply bytes per remote cell |
+| --- | ---: | ---: |
+| Advance, all six fields and ten modes | 480 | 480 |
+| Regrid, five fields and corrected energy mean | 400 | 8 |
+| Restart at final time, density mean and slopes | 32 | 0 |
+
+Mixed requests add 64 bytes per remote particle. Advance replies add
+64 bytes per returned particle and 16 bytes of counters per remote
+worker. Refresh replies omit both.
+
+### Checking the result
 
 Use the [checkpoint comparison](check_hpx_patches.py) with a two-locality
 launcher. The `gravity3_dm_rk_*` and `gravity3_dm_ader_*` cases check
@@ -314,6 +398,16 @@ a serial checkpoint. The `gravity3_dm_migrate_sync` and
 `gravity3_dm_migrate_subcycle` cases seed two particles moving in opposite
 directions across the periodic boundary. Both must migrate and retain
 their IDs. Use `--batch-cycles=1` to return the state after each cycle.
-The `gravity3_dm_idle` control leaves all particles on one patch.
 Comparisons cover the full gas modes, layout, particle rows, final CSV
 and time and gravity diagnostics.
+
+The `gravity3_dm_idle` control leaves all particles on a single hydro
+patch. Two localities still split the $4^3$ Poisson grid. The initial
+and updated fields give `poisson_cells=128` and
+`remote_poisson_cells=64` with no remote particle steps.
+`gravity3_jeans_uniform` projects a uniform $12^3$ hydro mesh with a
+density perturbation onto a $16^3$ Poisson grid. The checker requires
+two solves in each one-step control and positive remote solver work and
+traffic in all distributed gravity cases. With `--restart` it also verifies
+one diagnostic solve at the saved time with unchanged energy and zero
+cell updates, followed by a separate continuation comparison.

@@ -7,7 +7,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
-#include <cstring>
 #include <exception>
 #include <limits>
 #include <memory>
@@ -26,6 +25,7 @@
 namespace amr::distributed {
 namespace {
 
+using Buffers = std::vector<std::vector<double>>;
 using Read = std::span<double const>;
 using Write = std::span<double>;
 
@@ -147,46 +147,6 @@ struct Level {
     }
 };
 
-void exchangeSlices(std::span<Read const> outgoing,
-    std::span<Write const> incoming) {
-    std::size_t const count = sites(), me = rank();
-    if (outgoing.size() != count || incoming.size() != count || me >= count) {
-        throw std::invalid_argument("AMR slice peer count mismatch");
-    }
-    if (outgoing[me].size() != incoming[me].size()) {
-        throw std::invalid_argument("AMR self slice size mismatch");
-    }
-    if (count > 1) {
-        // HPX needs owning buffers. Leave the self entry empty and validate
-        // every receive before writing any of the caller's storage.
-        std::vector<std::vector<double>> packets(count);
-        for (std::size_t peer = 0; peer < count; ++peer) {
-            auto const slice = outgoing[peer];
-            if (peer != me && !slice.empty()) {
-                packets[peer].assign(slice.begin(), slice.end());
-            }
-        }
-        auto const received = exchange(std::move(packets));
-        if (received.size() != count) {
-            throw std::runtime_error("AMR received slice count mismatch");
-        }
-        for (std::size_t peer = 0; peer < count; ++peer) {
-            if (received[peer].size() != (peer == me ? 0 : incoming[peer].size())) {
-                throw std::runtime_error("AMR received slice size mismatch");
-            }
-        }
-        for (std::size_t peer = 0; peer < count; ++peer) {
-            auto const &packet = received[peer];
-            if (!packet.empty()) {
-                std::copy(packet.begin(), packet.end(), incoming[peer].begin());
-            }
-        }
-    }
-    if (!outgoing[me].empty() && outgoing[me].data() != incoming[me].data()) {
-        std::memmove(incoming[me].data(), outgoing[me].data(), outgoing[me].size_bytes());
-    }
-}
-
 int coarseWidth() {
     auto const *value = std::getenv("ASTROTIGER_POISSON_COARSE");
     if (!value) {
@@ -210,7 +170,7 @@ struct PeriodicPoisson::Impl {
     double const h, constant;
     std::vector<double> grid;    // Console input, then potential, in canonical cell order.
     std::vector<Level> levels;
-    std::vector<double> scratch, sendFaces, recvFaces;
+    std::vector<double> scratch;
     std::vector<Read> sends;
     std::vector<Write> receives;
     size_t bytes = 0, packets = 0;
@@ -227,32 +187,52 @@ struct PeriodicPoisson::Impl {
         }
     }
 
+    // A uniform split on the coarse level gives every owner exactly
+    // half its fine x extent. Restriction and prolongation are local.
+    static bool aligned(Level const &fine, Level const &coarse) {
+        return fine.slabs.active == coarse.slabs.active &&
+            (coarse.slabs.n / 2) % coarse.slabs.active == 0;
+    }
+
     void allocate(int threshold) {
         size_t workspace = 0;
         for (int m = n; m >= 2; m /= 2) {
             int const active = m < n && m <= threshold ? 1 : std::min(count, m == 2 ? 2 : m / 2);
-            auto const &level = levels.emplace_back(m, active, me, m == n ? Write(grid) : Write{});
-            if (m > 2 && level.x.size()) {
-                workspace = std::max(workspace, (level.x.size() / 2 + 2) * size_t(m / 2) * (m / 2));
+            levels.emplace_back(m, active, me, m == n ? Write(grid) : Write{});
+            if (m < n) {
+                auto const &fine = levels[levels.size() - 2];
+                if (fine.x.size() && !aligned(fine, levels.back())) {
+                    workspace = std::max(workspace, (fine.x.size() / 2 + 2) * levels.back().plane);
+                }
             }
         }
         scratch.resize(workspace);
-        if (levels.front().x.size() && levels.front().slabs.active > 1) {
-            sendFaces.resize(size_t(n) * n);
-            recvFaces.resize(size_t(n) * n);
-        }
     }
 
+    // Slab and level transfers may include a local intersection. Copy
+    // it directly and construct HPX packets only for remote slices.
     void transfer() {
+        Buffers outgoing(count);
         for (int peer = 0; peer < count; ++peer) {
-            if (peer != me && !sends[peer].empty()) {
-                bytes += sends[peer].size_bytes();
+            auto const slice = sends[peer];
+            if (peer != me && !slice.empty()) {
+                bytes += slice.size_bytes();
                 ++packets;
+                outgoing[peer].assign(slice.begin(), slice.end());
             }
         }
-        exchangeSlices(sends, receives);
-        std::fill(sends.begin(), sends.end(), Read{});
-        std::fill(receives.begin(), receives.end(), Write{});
+        auto const incoming = exchange(std::move(outgoing));
+        for (int peer = 0; peer < count; ++peer) {
+            auto const slice = peer == me ? sends[peer] : Read(incoming[peer]);
+            if (slice.size() != receives[peer].size()) {
+                throw std::runtime_error("Inconsistent distributed Poisson slice");
+            }
+            if (!slice.empty()) {
+                std::copy(slice.begin(), slice.end(), receives[peer].begin());
+            }
+            sends[peer] = {};
+            receives[peer] = {};
+        }
     }
 
     void scatterSource() {
@@ -296,42 +276,40 @@ struct PeriodicPoisson::Impl {
             }
             return;
         }
-        auto const copy = [&](int i, double *data, bool pack) {
-            size_t p = 0;
+        // Pack directly into HPX's owning buffers. The second half of
+        // a two-owner packet is the sender's right face. For n=2 both
+        // faces coincide, so the single half-plane serves both ghosts.
+        auto const visit = [&](int i, auto const &apply) {
             for (int j = 0; j < m; ++j) {
                 for (int k = (x.first + i + j + color) & 1; k < m; k += 2) {
-                    auto &v = level.phi[level.at(i, j, k)];
-                    if (pack) {
-                        data[p++] = v;
-                    } else {
-                        v = data[p++];
-                    }
+                    apply(level.phi[level.at(i, j, k)]);
                 }
             }
         };
+        int const left = (me + active - 1) % active;
+        int const right = (me + 1) % active;
         auto const half = plane / 2;
-        auto const second = x.size() == 1 ? 0 : half;
+        auto const second = left == right && x.size() > 1 ? half : 0;
+        Buffers outgoing(count);
         if (x.size()) {
-            copy(0, sendFaces.data(), true);
-            if (second) {
-                copy(x.size() - 1, sendFaces.data() + second, true);
+            outgoing[left].reserve(half + second);
+            visit(0, [&](double v) { outgoing[left].push_back(v); });
+            if (x.size() > 1) {
+                outgoing[right].reserve(half + second);
+                visit(x.size() - 1, [&](double v) { outgoing[right].push_back(v); });
             }
-            int const left = (me + active - 1) % active;
-            int const right = (me + 1) % active;
-            if (left == right) {
-                sends[left] = Read(sendFaces).first(half + second);
-                receives[left] = Write(recvFaces).first(half + second);
-            } else {
-                sends[left] = Read(sendFaces).first(half);
-                sends[right] = Read(sendFaces).subspan(half, half);
-                receives[left] = Write(recvFaces).subspan(half, half);
-                receives[right] = Write(recvFaces).first(half);
-            }
+            packets += left == right ? 1 : 2;
+            bytes += sizeof(double) * (x.size() == 1 ? half : plane);
         }
-        transfer();
+        auto const incoming = exchange(std::move(outgoing));
         if (x.size()) {
-            copy(-1, recvFaces.data() + second, false);
-            copy(x.size(), recvFaces.data(), false);
+            if (incoming[left].size() != half + second || incoming[right].size() != half + second) {
+                throw std::runtime_error("Inconsistent distributed Poisson face");
+            }
+            size_t p = second;
+            visit(-1, [&](double &v) { v = incoming[left][p++]; });
+            p = 0;
+            visit(x.size(), [&](double &v) { v = incoming[right][p++]; });
         }
     }
 
@@ -401,9 +379,8 @@ struct PeriodicPoisson::Impl {
         }
         smooth(level, 2);
         auto &coarse = levels[depth + 1];
-        bool const aligned = level.slabs.active == coarse.slabs.active &&
-            (coarse.slabs.n / 2) % coarse.slabs.active == 0;
-        if (aligned) {
+        bool const local = aligned(level, coarse);
+        if (local) {
             level.residual(coarse.rhs);
         } else {
             level.residual(scratch);
@@ -411,7 +388,7 @@ struct PeriodicPoisson::Impl {
         }
         std::fill(coarse.phi.begin(), coarse.phi.end(), 0.);
         cycle(depth + 1);
-        if (aligned) {
+        if (local) {
             level.prolong(coarse.phi);
         } else {
             redistribute(level, coarse, true);

@@ -178,7 +178,7 @@ counters. Gravity replies with outgoing gravity traffic carry three additional
 `size_t` counters. A remote site owning $K$ coefficients adds $2K$ doubles for
 a full evolution round trip. Diagnostic and remap requests send only the
 fields needed for that solve and return at most one energy mean per cell.
-Mixed gravity adds its [particle records](amr_gravity.md#communication-and-checks)
+Mixed gravity adds its [particle records](amr_gravity.md#coupling-and-dispatch)
 to those transfers. The complete synchronized mesh remains resident on the console.
 The accounting excludes local copies, reductions, empty halo slots, HPX
 serialization metadata, routing and transport overhead. An HPX collective
