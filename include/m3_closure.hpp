@@ -62,6 +62,12 @@ bool m3Realizable(M3 const& u, bool slab = false, M3Check check = M3Check::admis
 FourthMoment closeM3(M3 const& u, double roundoff = kMomentRoundoff<double>);
 FourthMoment closeM3Slab(M3 const& u, double roundoff = kMomentRoundoff<double>);
 
+// Independent powers of mu in a rotationally symmetric slab, starting at E.
+using AxialM3 = std::array<double, 4>;
+bool axialM3Realizable(AxialM3 const& u, M3Check check = M3Check::admissible,
+    double roundoff = kMomentRoundoff<double>);
+double closeAxialM3(AxialM3 const& u, double roundoff = kMomentRoundoff<double>);
+
 // Outgoing hemisphere of the axisymmetric slab intensity, in +x coordinates.
 // Input (E, Fx/c, Pxx, Qxxx), outward normal +/-1. Returns (Fx/c, Pxx, Qxxx, Rxxxx).
 std::array<double, 4> outgoingM3Slab(

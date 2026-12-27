@@ -7,8 +7,9 @@
 #include <numeric>
 #include <stdexcept>
 #include <string_view>
+#include <type_traits>
 
-#include "abel.hpp"
+#include "abel_internal.hpp"
 
 namespace abel {
 namespace {
@@ -32,6 +33,10 @@ namespace {
 }    // namespace
 
 Rates rates(double kelvin, PhotoRates const& photo) {
+    return detail::baseRates(kelvin, photo, true);
+}
+
+Rates detail::baseRates(double kelvin, PhotoRates const& photo, bool original) {
     if (!(kelvin >= 1. && kelvin <= 1.e8) || !std::ranges::all_of(photo, valid)) {
         throw std::invalid_argument(
             "Abel rates require 1 to 1e8 K and finite nonnegative photorates");
@@ -44,26 +49,30 @@ Rates rates(double kelvin, PhotoRates const& photo) {
     Rates result{{}, photo};
     auto& k = result.collision;
 
-    // Table 1. Ionization cutoffs from section 3.1. Combine exponents in
-    // dielectronic recombination to avoid zero times infinity in cold gas.
-    k[0] = kelvin < 1000. ? 0. :
-                            fit(x,
-                                {-32.71396786, 13.536556, -5.73932875, 1.56315498, -0.2877056,
-                                    3.48255977e-2, -2.63197617e-3, 1.11954395e-4, -2.03914985e-6});
-    k[1] = fit(x,
-        {-28.6130338, -0.72411256, -2.02604473e-2, -2.38086188e-3, -3.21260521e-4, -1.42150291e-5,
-            4.98910892e-6, 5.75561414e-7, -1.85676704e-8, -3.07113524e-9});
-    k[2] = kelvin < 4000. ? 0. :
-                            fit(x,
-                                {-44.09864886, 23.91596563, -10.7532302, 3.05803875, -0.56851189,
-                                    6.79539123e-2, -5.00905610e-3, 2.06723616e-4, -3.64916141e-6});
-    k[3] = 3.925e-13 * std::pow(t, -0.6353) +
-        1.544e-9 / (t * std::sqrt(t)) * (std::exp(-40.496 / t) + 0.3 * std::exp(-48.596 / t));
-    k[4] = fit(x,
-        {-68.71040990, 43.93347633, -18.4806699, 4.70162649, -0.76924663, 8.113042e-2,
-            -5.32402063e-3, 1.97570531e-4, -3.16558106e-6});
-    k[5] = 3.36e-10 / root * std::pow(kelvin / 1000., -0.2) / (1. + std::pow(kelvin / 1.e6, 0.7));
-
+    if (original) {
+        // Table 1. Ionization cutoffs from section 3.1. Combine exponents in
+        // dielectronic recombination to avoid zero times infinity in cold gas.
+        k[0] = kelvin < 1000. ?
+            0. :
+            fit(x,
+                {-32.71396786, 13.536556, -5.73932875, 1.56315498, -0.2877056, 3.48255977e-2,
+                    -2.63197617e-3, 1.11954395e-4, -2.03914985e-6});
+        k[1] = fit(x,
+            {-28.6130338, -0.72411256, -2.02604473e-2, -2.38086188e-3, -3.21260521e-4,
+                -1.42150291e-5, 4.98910892e-6, 5.75561414e-7, -1.85676704e-8, -3.07113524e-9});
+        k[2] = kelvin < 4000. ?
+            0. :
+            fit(x,
+                {-44.09864886, 23.91596563, -10.7532302, 3.05803875, -0.56851189, 6.79539123e-2,
+                    -5.00905610e-3, 2.06723616e-4, -3.64916141e-6});
+        k[3] = 3.925e-13 * std::pow(t, -0.6353) +
+            1.544e-9 / (t * std::sqrt(t)) * (std::exp(-40.496 / t) + 0.3 * std::exp(-48.596 / t));
+        k[4] = fit(x,
+            {-68.71040990, 43.93347633, -18.4806699, 4.70162649, -0.76924663, 8.113042e-2,
+                -5.32402063e-3, 1.97570531e-4, -3.16558106e-6});
+        k[5] =
+            3.36e-10 / root * std::pow(kelvin / 1000., -0.2) / (1. + std::pow(kelvin / 1.e6, 0.7));
+    }
     // Table 2. Attachment uses base-ten logarithms of kelvins. The high
     // temperature branch of radiative association uses natural logs of eV.
     k[6] = kelvin <= 6000. ?
@@ -199,28 +208,29 @@ PhotoRates photoRates(
 
 namespace {
 
-    // Cancel spectators and combine repeated products at compile time. "count"
+    // Cancel spectators and combine repeated products at compile time. "missing"
     // means a missing particle (in particular, a prescribed photon field).
+    constexpr unsigned char missing = modern::count;
     struct Reaction {
         struct Change {
             unsigned char species;
             signed char amount;
         };
-        Species a, b;
+        unsigned char a, b;
         std::array<Change, 4> changes{};
         unsigned char size = 0;
 
-        consteval Reaction(
-            Species first, Species second, Species p, Species q = count, Species r = count)
+        consteval Reaction(unsigned char first, unsigned char second, unsigned char p,
+            unsigned char q = missing, unsigned char r = missing)
           : a(first)
           , b(second) {
-            std::array<signed char, count + 1> net{};
+            std::array<signed char, missing + 1> net{};
             --net[a];
             --net[b];
             ++net[p];
             ++net[q];
             ++net[r];
-            for (unsigned char i = 0; i < count; ++i) {
+            for (unsigned char i = 0; i < missing; ++i) {
                 if (net[i]) {
                     changes[size++] = {i, net[i]};
                 }
@@ -252,141 +262,257 @@ namespace {
         {H2p, Hm, H2, H},
     };
     constexpr Reaction radiative[] = {
-        {H, count, Hp, electron},
-        {He, count, Hep, electron},
-        {Hep, count, Hepp, electron},
-        {Hm, count, H, electron},
-        {H2, count, H2p, electron},
-        {H2p, count, H, Hp},
-        {H2p, count, Hp, Hp, electron},
-        {H2, count, H, H},
-        {H2, count, H, H},
+        {H, missing, Hp, electron},
+        {He, missing, Hep, electron},
+        {Hep, missing, Hepp, electron},
+        {Hm, missing, H, electron},
+        {H2, missing, H2p, electron},
+        {H2p, missing, H, Hp},
+        {H2p, missing, Hp, Hp, electron},
+        {H2, missing, H, H},
+        {H2, missing, H, H},
     };
     static_assert(std::size(collisions) == Rates{}.collision.size());
     static_assert(std::size(radiative) == PhotoRates{}.size());
 
-    // Anninos et al. (1997), eqs. (10)-(12). Eliminate three increments,
-    // never the densities themselves, so trace populations are retained.
-    constexpr std::array independent{Hp, Hm, H2, H2p, Hep, Hepp};
-    constexpr auto rank = independent.size();
-    constexpr auto row = [] {
-        std::array<std::size_t, count> index{};
-        index.fill(rank);
-        for (std::size_t i = 0; i < rank; ++i) {
-            index[independent[i]] = i;
-        }
-        return index;
-    }();
-    using Jacobian = std::array<Densities, rank>;
+    using modern::D;
+    using modern::Dp;
+    using modern::HD;
+    constexpr Reaction isotope[] = {
+        {D, Hp, Dp, H},
+        {Dp, H, D, Hp},
+        {Dp, H2, HD, Hp},
+        {HD, Hp, Dp, H2},
+        {D, H2, HD, H},
+        {HD, H, D, H2},
+        {D, Hm, HD, electron},
+    };
 
-    void complete(Densities& d) {
-        d[H] = -d[Hp] - d[Hm] - 2. * (d[H2] + d[H2p]);
-        d[He] = -d[Hep] - d[Hepp];
-        d[electron] = d[Hp] - d[Hm] + d[H2p] + d[Hep] + 2. * d[Hepp];
+    Rates const& common(Rates const& k) {
+        return k;
+    }
+    Rates const& common(modern::Rates const& k) {
+        return k.base;
     }
 
-    // Compute f and optionally df/dn together. Differentiating the mass
-    // action product directly also works when either reactant is absent.
-    Densities evaluate(Densities const& n, Rates const& k, Jacobian* jacobian = nullptr) {
-        Densities f{};
-        auto const apply = [&](Reaction const& reaction, double rate) {
-            auto const a = reaction.a;
-            auto const b = reaction.b;
-            double const da = b == count ? rate : rate * n[b];
-            double const flux = da * n[a];
-            for (unsigned i = 0; i < reaction.size; ++i) {
-                auto const [s, amount] = reaction.changes[i];
-                f[s] += amount * flux;
-                if (jacobian && row[s] != rank) {
-                    (*jacobian)[row[s]][a] += amount * da;
-                    if (b != count) {
-                        (*jacobian)[row[s]][b] += amount * rate * n[a];
+    // Eliminate increments rather than populations (Anninos et al. 1997).
+    // The extended system also conserves D nuclei independently of H.
+    template <typename State>
+    struct Kinetics {
+        using Densities = State;
+        static constexpr bool extended = std::is_same_v<State, modern::Densities>;
+        using Rates = std::conditional_t<extended, modern::Rates, abel::Rates>;
+        static constexpr auto independent = [] {
+            if constexpr (extended)
+                return std::array<unsigned char, 8>{Hp, Hm, H2, H2p, Hep, Hepp, Dp, HD};
+            else
+                return std::array<unsigned char, 6>{Hp, Hm, H2, H2p, Hep, Hepp};
+        }();
+        static constexpr auto rank = independent.size();
+        static constexpr auto row = [] {
+            std::array<std::size_t, std::tuple_size_v<State>> index{};
+            index.fill(rank);
+            for (std::size_t i = 0; i < rank; ++i) {
+                index[independent[i]] = i;
+            }
+            return index;
+        }();
+        using Jacobian = std::array<Densities, rank>;
+
+        static void complete(Densities& d) {
+            d[H] = -d[Hp] - d[Hm] - 2. * (d[H2] + d[H2p]);
+            d[He] = -d[Hep] - d[Hepp];
+            d[electron] = d[Hp] - d[Hm] + d[H2p] + d[Hep] + 2. * d[Hepp];
+            if constexpr (extended) {
+                d[H] -= d[HD];
+                d[D] = -d[Dp] - d[HD];
+                d[electron] += d[Dp];
+            }
+        }
+
+        // Compute f and optionally df/dn together. Differentiating the mass
+        // action product directly also works when either reactant is absent.
+        static Densities evaluate(
+            Densities const& n, Rates const& coeff, Jacobian* jacobian = nullptr) {
+            Densities f{};
+            auto const& k = common(coeff);
+            auto const apply = [&](Reaction const& reaction, double rate) {
+                auto const a = reaction.a;
+                auto const b = reaction.b;
+                double const da = b == missing ? rate : rate * n[b];
+                double const flux = da * n[a];
+                for (unsigned i = 0; i < reaction.size; ++i) {
+                    auto const [s, amount] = reaction.changes[i];
+                    f[s] += amount * flux;
+                    if (jacobian && row[s] != rank) {
+                        (*jacobian)[row[s]][a] += amount * da;
+                        if (b != missing) {
+                            (*jacobian)[row[s]][b] += amount * rate * n[a];
+                        }
                     }
                 }
+            };
+            for (std::size_t i = 0; i < k.collision.size(); ++i) {
+                apply(collisions[i], k.collision[i]);
+            }
+            for (std::size_t i = 0; i < k.photo.size(); ++i) {
+                if (k.photo[i] != 0.) {
+                    apply(radiative[i], k.photo[i]);
+                }
+            }
+            if constexpr (extended) {
+                // Grackle 3.4.1 solve_rate_cool_g.F uses hydrogenic rates for D.
+                static constexpr Reaction ionizationD{D, electron, Dp, electron, electron};
+                static constexpr Reaction recombinationD{Dp, electron, D};
+                static constexpr Reaction photoD{D, missing, Dp, electron};
+                apply(ionizationD, k.collision[0]);
+                apply(recombinationD, k.collision[1]);
+                apply(photoD, k.photo[0]);
+                static constexpr Reaction impactH{H, H, Hp, H, electron};
+                static constexpr Reaction impactHe{H, He, Hp, He, electron};
+                apply(impactH, coeff.ionizeH);
+                apply(impactHe, coeff.ionizeHe);
+                static constexpr Reaction solomon{HD, missing, H, D};
+                apply(solomon, coeff.hdDissociation);
+                for (std::size_t i = 0; i < std::size(isotope); ++i)
+                    apply(isotope[i], coeff.deuterium[i]);
+                // The identical-particle convention is already in the rate fit.
+                double const hh = n[H] * n[H];
+                double const flux = hh * (coeff.threeH * n[H] + coeff.threeH2 * n[H2]);
+                f[H2] += flux;
+                f[H] -= 2. * flux;
+                if (jacobian) {
+                    auto& r = (*jacobian)[row[H2]];
+                    r[H] += 3. * coeff.threeH * hh + 2. * coeff.threeH2 * n[H] * n[H2];
+                    r[H2] += coeff.threeH2 * hh;
+                }
+            }
+            return f;
+        }
+
+        // In-place partial-pivoted LU of I - gamma h J, shared by both stages.
+        struct Stages {
+            Jacobian a{};
+            std::array<unsigned char, rank> pivot{};
+
+            bool factor(double h) {
+                double constexpr gamma = 1. + std::numbers::sqrt2 / 2.;
+                for (std::size_t i = 0; i < rank; ++i) {
+                    // Chain rule for the independent columns of df/dn.
+                    auto& r = a[i];
+                    double const dh = r[H], dhe = r[He], de = r[electron];
+                    r[0] = r[Hp] - dh + de;
+                    r[1] = r[Hm] - dh - de;
+                    r[2] = r[H2] - 2. * dh;
+                    r[3] = r[H2p] - 2. * dh + de;
+                    r[4] = r[Hep] - dhe + de;
+                    r[5] = r[Hepp] - dhe + 2. * de;
+                    if constexpr (extended) {
+                        r[6] = r[Dp] - r[D] + de;
+                        r[7] = r[HD] - r[D] - dh;
+                    }
+                    for (std::size_t j = 0; j < rank; ++j) {
+                        r[j] *= -gamma * h;
+                    }
+                    a[i][i] += 1.;
+                }
+                for (unsigned char i = 0; i < rank; ++i) {
+                    auto p = i;
+                    for (unsigned char j = i + 1; j < rank; ++j) {
+                        if (std::abs(a[j][i]) > std::abs(a[p][i])) {
+                            p = j;
+                        }
+                    }
+                    if (a[p][i] == 0. || !std::isfinite(a[p][i])) {
+                        return false;
+                    }
+                    pivot[i] = p;
+                    if (p != i) {
+                        std::swap(a[i], a[p]);
+                    }
+                    for (std::size_t j = i + 1; j < rank; ++j) {
+                        a[j][i] /= a[i][i];
+                        for (std::size_t l = i + 1; l < rank; ++l) {
+                            a[j][l] -= a[j][i] * a[i][l];
+                        }
+                    }
+                }
+                return true;
+            }
+
+            void solve(Densities& b) const {
+                for (std::size_t i = 0; i < rank; ++i) {
+                    std::swap(b[independent[i]], b[independent[pivot[i]]]);
+                }
+                for (std::size_t i = 0; i < rank; ++i) {
+                    for (std::size_t j = 0; j < i; ++j) {
+                        b[independent[i]] -= a[i][j] * b[independent[j]];
+                    }
+                }
+                for (std::size_t i = rank; i-- > 0;) {
+                    for (std::size_t j = i + 1; j < rank; ++j) {
+                        b[independent[i]] -= a[i][j] * b[independent[j]];
+                    }
+                    b[independent[i]] /= a[i][i];
+                }
+                complete(b);
             }
         };
-        for (std::size_t i = 0; i < k.collision.size(); ++i) {
-            apply(collisions[i], k.collision[i]);
-        }
-        for (std::size_t i = 0; i < k.photo.size(); ++i) {
-            if (k.photo[i] != 0.) {
-                apply(radiative[i], k.photo[i]);
-            }
-        }
-        return f;
-    }
 
-    void checkInputs(Densities const& n, Rates const& k) {
-        if (!std::ranges::all_of(n, valid) || !std::ranges::all_of(k.collision, valid) ||
-            !std::ranges::all_of(k.photo, valid)) {
-            throw std::invalid_argument("Abel densities and rates must be finite and nonnegative");
-        }
-    }
-
-    // In-place partial-pivoted LU of I - gamma h J, shared by both stages.
-    struct Stages {
-        Jacobian a{};
-        std::array<unsigned char, rank> pivot{};
-
-        bool factor(double h) {
-            double constexpr gamma = 1. + std::numbers::sqrt2 / 2.;
-            for (std::size_t i = 0; i < rank; ++i) {
-                // Chain rule for the six independent columns of df/dn.
-                auto& r = a[i];
-                double const dh = r[H], dhe = r[He], de = r[electron];
-                r[0] = r[Hp] - dh + de;
-                r[1] = r[Hm] - dh - de;
-                r[2] = r[H2] - 2. * dh;
-                r[3] = r[H2p] - 2. * dh + de;
-                r[4] = r[Hep] - dhe + de;
-                r[5] = r[Hepp] - dhe + 2. * de;
-                for (std::size_t j = 0; j < rank; ++j) {
-                    r[j] *= -gamma * h;
-                }
-                a[i][i] += 1.;
+        // Verwer et al. (1999), eq. (3.4), with stage increments scaled by h.
+        // The first stage supplies the embedded first-order estimate.
+        static double trial(Densities const& n, Rates const& k, double h, double floor,
+            Densities& next, auto&& stageRates) {
+            double constexpr reject = std::numeric_limits<double>::infinity();
+            Stages stages;
+            auto first = evaluate(n, k, &stages.a);
+            if (!stages.factor(h)) {
+                return reject;
             }
-            for (unsigned char i = 0; i < rank; ++i) {
-                auto p = i;
-                for (unsigned char j = i + 1; j < rank; ++j) {
-                    if (std::abs(a[j][i]) > std::abs(a[p][i])) {
-                        p = j;
-                    }
-                }
-                if (a[p][i] == 0. || !std::isfinite(a[p][i])) {
-                    return false;
-                }
-                pivot[i] = p;
-                if (p != i) {
-                    std::swap(a[i], a[p]);
-                }
-                for (std::size_t j = i + 1; j < rank; ++j) {
-                    a[j][i] /= a[i][i];
-                    for (std::size_t l = i + 1; l < rank; ++l) {
-                        a[j][l] -= a[j][i] * a[i][l];
-                    }
+            for (auto i : independent) {
+                first[i] *= h;
+            }
+            stages.solve(first);
+            for (std::size_t i = 0; i < n.size(); ++i) {
+                next[i] = n[i] + first[i];
+                if (!valid(next[i])) {
+                    return reject;
                 }
             }
-            return true;
-        }
-
-        void solve(Densities& b) const {
-            for (std::size_t i = 0; i < rank; ++i) {
-                std::swap(b[independent[i]], b[independent[pivot[i]]]);
+            double error = 0.;
+            auto const& predicted = stageRates(next, error);
+            if (!std::isfinite(error))
+                return reject;
+            auto second = evaluate(next, predicted);
+            for (auto i : independent) {
+                second[i] = h * second[i] - 2. * first[i];
             }
-            for (std::size_t i = 0; i < rank; ++i) {
-                for (std::size_t j = 0; j < i; ++j) {
-                    b[independent[i]] -= a[i][j] * b[independent[j]];
+            stages.solve(second);
+            for (std::size_t i = 0; i < n.size(); ++i) {
+                double const correction = 0.5 * (first[i] + second[i]);
+                next[i] += correction;
+                if (!valid(next[i])) {
+                    return reject;
                 }
+                error = std::max(error, std::abs(correction) / (floor + std::max(n[i], next[i])));
             }
-            for (std::size_t i = rank; i-- > 0;) {
-                for (std::size_t j = i + 1; j < rank; ++j) {
-                    b[independent[i]] -= a[i][j] * b[independent[j]];
-                }
-                b[independent[i]] /= a[i][i];
-            }
-            complete(b);
+            return error;
         }
     };
+
+    template <typename State>
+    void checkInputs(State const& n, typename Kinetics<State>::Rates const& coeff) {
+        auto const& k = common(coeff);
+        if (!std::ranges::all_of(n, valid) || !std::ranges::all_of(k.collision, valid) ||
+            !std::ranges::all_of(k.photo, valid))
+            throw std::invalid_argument("Abel densities and rates must be finite and nonnegative");
+        if constexpr (Kinetics<State>::extended) {
+            if (!std::ranges::all_of(coeff.deuterium, valid) || !valid(coeff.threeH) ||
+                !valid(coeff.threeH2) || !valid(coeff.hdDissociation) || !valid(coeff.ionizeH) ||
+                !valid(coeff.ionizeHe))
+                throw std::invalid_argument("Invalid extended chemistry rates");
+        }
+    }
 
     // Lepp & Shull (1983), Table 1, as used in Anninos et al. Appendix B.
     double lineCooling(double t, double h, double m) {
@@ -412,49 +538,82 @@ namespace {
         return m * (bridge(vLow, vHigh) + bridge(rLow, rHigh));
     }
 
-    ThermalRates thermal(
-        Densities const& n, double t, Rates const& rates, Environment const& field) {
+    template <typename State>
+    ThermalRates thermal(State const& n, double t, Rates const& rates, Environment const& field) {
         auto const& k = rates.collision;
         double const ne = n[electron];
+        constexpr bool modernModel = Kinetics<State>::extended;
+        double const neutral = n[H] + (modernModel ? n[D] : 0.);
+        double const ionized = n[Hp] + (modernModel ? n[Dp] : 0.);
         double const root = std::sqrt(t);
         double const suppression = ne / (1. + std::sqrt(t / 1.e5));
         double const excited = ne * std::pow(t, -0.1687);
         double const gaunt = 5.5 - std::log10(t);
         double const z = 1. + field.redshift;
-        ThermalRates q;
+        ThermalRates q{};
         // Anninos et al. (1997), Appendix B. k6 contains the same temperature
         // dependence as the H+ and He++ radiative recombination terms, divided by T.
         q.excitation = suppression *
-            (7.5e-19 * std::exp(-118348. / t) * n[H] +
-                9.1e-27 * excited * std::exp(-13179. / t) * n[He] +
+            (7.5e-19 * std::exp(-118348. / t) * neutral +
+                9.1e-27 * excited * std::exp(-13179. / t) * n[modernModel ? Hep : He] +
                 5.54e-17 * std::pow(t, -0.397) * std::exp(-473638. / t) * n[Hep]);
         q.ionization =
-            ne * (2.18e-11 * k[0] * n[H] + 3.94e-11 * k[2] * n[He] + 8.72e-11 * k[4] * n[Hep]) +
+            ne * (2.18e-11 * k[0] * neutral + 3.94e-11 * k[2] * n[He] + 8.72e-11 * k[4] * n[Hep]) +
             5.01e-27 * suppression * excited * std::exp(-55338. / t) * n[Hep];
+        double const cooling = modernModel ?
+            8.7e-27 * root * std::pow(t / 1.e3, -0.2) / (1. + std::pow(t / 1.e6, 0.7)) :
+            (8.7e-27 / 3.36e-10) * t * k[5];
         q.recombination = ne *
-            ((8.7e-27 / 3.36e-10) * t * k[5] * (n[Hp] + 4. * n[Hepp]) +
+            (cooling * (ionized + 4. * n[Hepp]) +
                 (1.55e-26 * std::pow(t, 0.3647) +
                     1.24e-13 / (t * root) * (1. + 0.3 * std::exp(-94000. / t)) *
                         std::exp(-470000. / t)) *
                     n[Hep]);
         q.bremsstrahlung = 1.43e-27 * root * (1.1 + 0.34 * std::exp(-gaunt * gaunt / 3.)) * ne *
-            (n[Hp] + n[Hep] + n[Hepp]);
+            (ionized + n[Hep] + (modernModel ? 4. : 1.) * n[Hepp]);
         q.compton = 5.65e-36 * z * z * z * z * (t - 2.73 * z) * ne;
 
         // Abel et al. sections 3, 5 and 6.1. Use the stated 1.83 eV for reaction
         // 10 and its event rate (the displayed formation expression omits k10).
-        q.lines = lineCooling(t, n[H], n[H2]);
-        q.formation = eV * n[H] * (3.53 * k[7] * n[Hm] + 1.83 * k[9] * n[H2p]);
+        if constexpr (!modernModel) {
+            q.lines = lineCooling(t, n[H], n[H2]);
+            q.formation = eV * n[H] * (3.53 * k[7] * n[Hm] + 1.83 * k[9] * n[H2p]);
+        }
         q.dissociation = eV * n[H2] * (1.83 * k[10] * n[Hp] + 4.476 * (k[11] * ne + k[12] * n[H]));
         q.detachment = eV * 0.755 * n[Hm] * (k[13] * ne + k[14] * n[H]);
         auto const& heat = field.heating;
-        q.photoheating = heat[0] * n[H] + heat[1] * n[He] + heat[2] * n[Hep] + heat[3] * n[H2];
+        double molecularHeat = heat[3];
+        if constexpr (modernModel) {
+            // Separate direct heating before attenuation to retain tiny shielded signals.
+            if (field.photo[7] != rates.photo[7]) {
+                double const solomon = 6.4e-13 * field.photo[7];
+                molecularHeat = heat[3] >= solomon ?
+                    (heat[3] - solomon) + 6.4e-13 * rates.photo[7] :
+                    heat[3] * (rates.photo[7] / field.photo[7]);
+            }
+        }
+        q.photoheating =
+            heat[0] * neutral + heat[1] * n[He] + heat[2] * n[Hep] + molecularHeat * n[H2];
         if (!std::isfinite(q.net()))
             throw std::overflow_error("Abel thermal source overflow");
         return q;
     }
 
-    double temperature(Densities const& n, double internal, double gamma) {
+    modern::ThermalRates thermal(modern::Densities const& n, double t, modern::Rates const& rates,
+        Environment const& field) {
+        auto base = thermal(n, t, rates.base, field);
+        return modern::molecularTerms(n, t, rates, field, base);
+    }
+
+    Rates coefficients(Densities const&, double t, Environment const& field) {
+        return rates(t, field.photo);
+    }
+
+    modern::Rates coefficients(modern::Densities const& n, double t, Environment const& field) {
+        return modern::shieldedRates(t, n, field);
+    }
+
+    double temperature(auto const& n, double internal, double gamma) {
         return (gamma - 1.) * internal / (boltzmann * std::accumulate(n.begin(), n.end(), 0.));
     }
 
@@ -463,66 +622,26 @@ namespace {
     }
 
     void checkField(Environment const& field) {
-        if (!valid(field.redshift) || !std::ranges::all_of(field.heating, valid) ||
-            !std::ranges::all_of(field.photo, valid))
+        if (!valid(field.redshift) || !valid(field.shieldingLength) ||
+            !std::ranges::all_of(field.heating, valid) || !std::ranges::all_of(field.photo, valid))
             throw std::invalid_argument("Invalid Abel radiation field");
     }
 
-    // Verwer et al. (1999), eq. (3.4), with stage increments scaled by h.
-    // The first stage supplies the embedded first-order estimate.
-    double trial(Densities const& n, Rates const& k, double h, double floor, Densities& next,
-        auto&& stageRates) {
-        double constexpr reject = std::numeric_limits<double>::infinity();
-        Stages stages;
-        auto first = evaluate(n, k, &stages.a);
-        if (!stages.factor(h)) {
-            return reject;
+    template <typename State>
+    State checkedSource(State const& n, typename Kinetics<State>::Rates const& k) {
+        checkInputs(n, k);
+        auto const f = Kinetics<State>::evaluate(n, k);
+        if (!std::ranges::all_of(f, [](double value) { return std::isfinite(value); })) {
+            throw std::overflow_error("Abel source overflow");
         }
-        for (auto i : independent) {
-            first[i] *= h;
-        }
-        stages.solve(first);
-        for (std::size_t i = 0; i < count; ++i) {
-            next[i] = n[i] + first[i];
-            if (!valid(next[i])) {
-                return reject;
-            }
-        }
-        double error = 0.;
-        auto const& predicted = stageRates(next, error);
-        if (!std::isfinite(error))
-            return reject;
-        auto second = evaluate(next, predicted);
-        for (auto i : independent) {
-            second[i] = h * second[i] - 2. * first[i];
-        }
-        stages.solve(second);
-        for (std::size_t i = 0; i < count; ++i) {
-            double const correction = 0.5 * (first[i] + second[i]);
-            next[i] += correction;
-            if (!valid(next[i])) {
-                return reject;
-            }
-            error = std::max(error, std::abs(correction) / (floor + std::max(n[i], next[i])));
-        }
-        return error;
+        return f;
     }
 
-}    // namespace
-
-Densities source(Densities const& n, Rates const& k) {
-    checkInputs(n, k);
-    auto const f = evaluate(n, k);
-    if (!std::ranges::all_of(f, [](double value) { return std::isfinite(value); })) {
-        throw std::overflow_error("Abel source overflow");
-    }
-    return f;
-}
-
-namespace {
-    template <bool coupled>
-    void integrate(Densities& n, Rates const& initial, double& internal, double gamma,
-        double seconds, Environment const& field, double tolerance) {
+    template <bool coupled, typename Densities>
+    void integrate(Densities& n, typename Kinetics<Densities>::Rates const& initial,
+        double& internal, double gamma, double seconds, Environment const& field,
+        double tolerance) {
+        using Rates = typename Kinetics<Densities>::Rates;
         if (!valid(seconds) || !(tolerance > 0. && tolerance < 1.)) {
             throw std::invalid_argument("Invalid Abel time interval or tolerance");
         }
@@ -539,7 +658,7 @@ namespace {
                 double const t = temperature(n, internal, gamma);
                 if (!inRange(t))
                     throw std::out_of_range("Abel chemistry requires 1 to 1e8 K");
-                k = rates(t, field.photo);
+                k = coefficients(n, t, field);
                 heating = thermal(n, t, k, field).net();
             }
         };
@@ -563,7 +682,7 @@ namespace {
                         error = std::numeric_limits<double>::infinity();
                         return k;
                     }
-                    predicted = rates(t, field.photo);
+                    predicted = coefficients(predictor, t, field);
                     double const delta =
                         0.5 * h * (thermal(predictor, t, predicted, field).net() - heating);
                     updated += h * heating + delta;
@@ -572,7 +691,7 @@ namespace {
                 }
                 return k;
             };
-            double error = trial(n, k, h, floor, next, stage);
+            double error = Kinetics<Densities>::trial(n, k, h, floor, next, stage);
             if constexpr (coupled) {
                 if (error <= tolerance &&
                     (!inRange(temperature(next, updated, gamma)) ||
@@ -596,6 +715,14 @@ namespace {
 
 }    // namespace
 
+Densities source(Densities const& n, Rates const& k) {
+    return checkedSource(n, k);
+}
+
+modern::Densities modern::source(Densities const& n, Rates const& k) {
+    return checkedSource(n, k);
+}
+
 Densities advance(Densities n, Rates const& k, double seconds, double tolerance) {
     checkInputs(n, k);
     double unused = 0.;
@@ -610,7 +737,15 @@ ThermalRates thermalRates(Densities const& n, double kelvin, Environment const& 
     return thermal(n, kelvin, k, field);
 }
 
-void advanceThermal(Densities& n, double& internal, double gamma, double seconds,
+modern::ThermalRates modern::thermalRates(
+    Densities const& n, double kelvin, Environment const& field) {
+    checkField(field);
+    auto const k = coefficients(n, kelvin, field);
+    checkInputs(n, k);
+    return thermal(n, kelvin, k, field);
+}
+
+static void advanceCoupled(auto& n, double& internal, double gamma, double seconds,
     Environment const& field, double tolerance) {
     checkInputs(n, {});
     checkField(field);
@@ -622,6 +757,16 @@ void advanceThermal(Densities& n, double& internal, double gamma, double seconds
     integrate<true>(next, {}, energy, gamma, seconds, field, tolerance);
     n = next;
     internal = energy;
+}
+
+void advanceThermal(Densities& n, double& internal, double gamma, double seconds,
+    Environment const& field, double tolerance) {
+    advanceCoupled(n, internal, gamma, seconds, field, tolerance);
+}
+
+void modern::advanceThermal(Densities& n, double& internal, double gamma, double seconds,
+    Environment const& field, double tolerance) {
+    advanceCoupled(n, internal, gamma, seconds, field, tolerance);
 }
 
 Network::Network(chemistry::Composition const& composition) {
