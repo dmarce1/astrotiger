@@ -207,10 +207,20 @@ __global__ void subtractBinding(EulerView next, double const *phi, double *work)
         work[i] -= .5 * (next.state[i].value[3][0] - work[next.count]) * phi[i];
 }
 
+__global__ void chargeParticles(RemapCharge const *charges, int count, double *work) {
+    int const i = blockIdx.x * threads + threadIdx.x;
+    if (i >= count || (i && charges[i - 1].cell == charges[i].cell)) return;
+    int const cell = charges[i].cell;
+    double delta = work[cell];
+    for (int j = i; j < count && charges[j].cell == cell; ++j)
+        delta += (charges[j].before - charges[j].after) / charges[j].volume;
+    work[cell] = delta;
+}
+
 }    // namespace
 
 bool eulerRemap(EulerView oldView, EulerView next, int const *offsets, EulerDonor const *donors,
-    double const *oldPhi, double *work) {
+    double const *oldPhi, double *work, bool hostPotential) {
     if (oldView.count <= 0 || next.count <= 0 || !next.mass || !next.basis ||
         !offsets || !donors || offsets[0] || offsets[next.count] < next.count)
         throw std::invalid_argument("Invalid CUDA Euler remap");
@@ -224,6 +234,11 @@ bool eulerRemap(EulerView oldView, EulerView next, int const *offsets, EulerDono
         background<false><<<groups, threads>>>(oldView, oldView.count, nullptr, next.mass);
         background<true><<<1, threads>>>(oldView, groups, next.mass, work + next.count);
         check(cudaGetLastError(), "CUDA Euler remap background");
+        Buffer<double> endpoint;
+        if (hostPotential) {
+            endpoint.upload(oldPhi, oldView.count);
+            oldPhi = endpoint.data();
+        }
         sample<<<next.count, projectionThreads>>>(oldView, next, rows.data(), leaves.data(),
             oldPhi, work);
         check(cudaGetLastError(), "CUDA Euler remap projection");
@@ -250,6 +265,26 @@ void eulerRemapBinding(EulerView next, double const *phi, double *work) {
     int const groups = 1 + (next.count - 1) / threads;
     subtractBinding<<<groups, threads>>>(next, phi, work);
     check(cudaGetLastError(), "CUDA Euler remap binding");
+}
+
+void settleOwnerBinding(EulerView next, double const *phi, double *work,
+    RemapCharge const *charges, int count) {
+    // Projection has released its scratch mass planes.
+    auto const bytes = sizeof(double) * next.count;
+    check(cudaMemcpy(next.mass, phi, bytes, cudaMemcpyHostToDevice), "HPX remap potential");
+    recordTransfer(cudaMemcpyHostToDevice, bytes);
+    eulerRemapBinding(next, next.mass, work);
+    if (!count) return;
+    Buffer<RemapCharge> packet;
+    packet.upload(charges, count);
+    chargeParticles<<<1 + (count - 1) / threads, threads>>>(packet.data(), count, work);
+    check(cudaGetLastError(), "HPX particle binding remap");
+}
+
+void readOwnerEnergy(EulerView next, double *out) {
+    check(cudaMemcpy2D(out, sizeof(double), &next.state->value[4][0], sizeof(State),
+        sizeof(double), next.count, cudaMemcpyDeviceToHost), "HPX remap energy");
+    recordTransfer(cudaMemcpyDeviceToHost, sizeof(double) * next.count);
 }
 
 }    // namespace astro_cuda::hydro

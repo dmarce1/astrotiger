@@ -1,0 +1,182 @@
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "fo_ccz4_subcell.hpp"
+#include "schwarzschild_puncture.hpp"
+
+namespace fo_ccz4::puncture {
+namespace {
+
+TEST(Puncture, IsotropicThroatWithoutRegularization) {
+    auto const u = initial({0.3, -0.4, 0});
+    EXPECT_NEAR(std::exp(u[logPhi]), 0.25, 1.e-15);
+    EXPECT_NEAR(std::exp(u[logAlpha]), 0.25, 1.e-15);
+    EXPECT_NEAR(u[A], 1.2, 2.e-15);
+    EXPECT_NEAR(u[P + 1], -1.6, 2.e-15);
+    EXPECT_DOUBLE_EQ(u[A + 2], 0.);
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_DOUBLE_EQ(u[metric(d, d)], 1.);
+        EXPECT_DOUBLE_EQ(u[A + d], u[P + d]);
+        EXPECT_DOUBLE_EQ(u[beta + d], 0.);
+        EXPECT_DOUBLE_EQ(u[driver + d], 0.);
+    }
+    EXPECT_DOUBLE_EQ(u[K], 0.);
+    EXPECT_DOUBLE_EQ(u[theta], 0.);
+    EXPECT_THROW(initial({0, 0, 0}), std::domain_error);
+}
+
+TEST(Puncture, VacuumConstraintsAndLiveGauge) {
+    auto const p = gauge();
+    EXPECT_FALSE(p.harmonic);
+    EXPECT_FALSE(p.frozenShift);
+    EXPECT_TRUE(p.advectShift);
+    EXPECT_DOUBLE_EQ(p.f, 0.75);
+
+    // At x=1/2 the log-lapse and log-phi radial derivative is 2
+    // with second derivative -6. Tangential Hessian entries are 4.
+    auto u = initial({0.5, 0, 0});
+    Gradient du{};
+    for (int d = 0; d < 3; ++d) {
+        du[d][logPhi] = du[d][logAlpha] = u[P + d];
+        du[d][P + d] = du[d][A + d] = d == 0 ? -6. : 4.;
+    }
+    auto const c = constraints(u, du);
+    EXPECT_NEAR(c.hamiltonian, 0., 2.e-14);
+    for (double m : c.momentum) {
+        EXPECT_NEAR(m, 0., 2.e-14);
+    }
+    // K_t = -D^i D_i alpha = -1/32 on the initial throat.
+    auto const rate = rhs(u, du, p);
+    EXPECT_NEAR(rate[K], -1. / 32, 2.e-14);
+    EXPECT_NEAR(rate[at(0, 0)], -1. / 12, 2.e-14);
+    EXPECT_NEAR(rate[at(1, 1)], 1. / 24, 2.e-14);
+    EXPECT_NEAR(rate[logAlpha], 0., 2.e-14);
+    EXPECT_NEAR(rate[beta], 0., 2.e-14);
+    u[K] = 0.125;
+    u[driver + 1] = 0.4;
+    u[beta] = 0.05;
+    u[B(0, 1)] = -0.2;
+    auto const moving = rhs(u, du, p);
+    EXPECT_NEAR(moving[logAlpha], 0.05 * 2 - 2 * 0.125, 2.e-14);
+    EXPECT_NEAR(moving[beta + 1], 0.75 * 0.4 - 0.05 * 0.2, 2.e-14);
+}
+
+TEST(Puncture, SubcellWenoBiasAndOrder) {
+    auto const linear = subcell::weno(-3., -1., 1., 3., 5., 2.);
+    EXPECT_DOUBLE_EQ(linear.minus, 4.);
+    EXPECT_DOUBLE_EQ(linear.plus, 4.);
+    auto const left = subcell::weno(0., 0., 0., 1., 1., 1.);
+    auto const right = subcell::weno(1., 1., 0., 0., 0., 1.);
+    EXPECT_NEAR(left.minus, 0., 1.e-10);
+    EXPECT_NEAR(right.plus, 0., 1.e-10);
+    auto error = [](double h) {
+        auto const d = subcell::weno(std::exp(-2 * h), std::exp(-h), 1.,
+            std::exp(h), std::exp(2 * h), 1 / h);
+        return std::abs(d.minus - 1) + std::abs(d.plus - 1);
+    };
+    EXPECT_LT(error(0.01), error(0.02) / 7);
+}
+
+template <std::size_t From, std::size_t To>
+void checkFaces(std::array<double, From> const &source, std::array<double, To> const &target) {
+    using namespace subcell;
+    std::vector<State> u(From * From * From), ghost(2 * To * To), scratch(2 * fd * fd);
+    auto exact = [](Position x) {
+        return (2 + x[0] * x[0]) * (3 - x[1]) * (1 + x[2] * x[2] * x[2]);
+    };
+    std::size_t at = 0;
+    for (double x : source) {
+        for (double y : source) {
+            for (double z : source) {
+                u[at++].back() = exact({x, y, z});
+            }
+        }
+    }
+    for (int d = 0; d < 3; ++d) {
+        for (int side : {-1, 1}) {
+            transfer(ghost.data(), scratch.data(), u.data(), d, side, source, target);
+            std::size_t q = 0;
+            for (int layer = 0; layer < (To == fd ? 2 : 1); ++layer) {
+                Position x{};
+                x[d] = side > 0 ? target[layer] : target[To - 1 - layer];
+                for (double i : target) {
+                    for (double j : target) {
+                        x[(d + 1) % 3] = i;
+                        x[(d + 2) % 3] = j;
+                        EXPECT_NEAR(ghost[q++].back(), exact(x), 3.e-12);
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(Puncture, CubicTransferBothWaysOnAllFaces) {
+    double const a = 0.5 / std::sqrt(5.);
+    std::array<double, 4> const nodes{0., 0.5 - a, 0.5 + a, 1.};
+    checkFaces(nodes, subcell::centers);
+    checkFaces(subcell::centers, nodes);
+}
+
+TEST(Puncture, MixedMeshEvolvesWithoutExcision) {
+    std::ostringstream out;
+    auto const r = evolve(4, 0.1, 12., 0.25, &out, 1);
+    EXPECT_EQ(r.limitedElements, 8u);
+    EXPECT_EQ(r.nodes, 56u * 64 + 8u * 343);
+    EXPECT_GE(r.steps, 2u);
+    EXPECT_DOUBLE_EQ(r.time, 0.1);
+    double const rMin = std::sqrt(3.) * 3 / 14;
+    EXPECT_NEAR(r.initial.minLapse, std::pow(1 + 0.5 / rMin, -2), 2.e-14);
+    EXPECT_DOUBLE_EQ(r.initial.maxK, 0.);
+    EXPECT_DOUBLE_EQ(r.initial.maxShift, 0.);
+    EXPECT_DOUBLE_EQ(r.initial.momentum, 0.);
+    auto const &f = r.final;
+    EXPECT_GT(f.minLapse, 0.);
+    EXPECT_LT(f.minLapse, 0.25);
+    EXPECT_GT(f.minLapse, r.initial.minLapse + 1.e-8);
+    EXPECT_GT(f.minPhi, 0.);
+    EXPECT_GT(f.maxK, 1.e-5);
+    EXPECT_GT(f.maxShift, 1.e-9);
+    EXPECT_LT(f.maxTheta, 0.005);
+    EXPECT_LT(f.hamiltonian, 0.01);
+    EXPECT_LT(f.momentum, 0.001);
+    std::istringstream rows(out.str());
+    std::string row;
+    std::size_t lines = 0;
+    while (std::getline(rows, row)) {
+        ++lines;
+    }
+    EXPECT_EQ(lines, r.steps + 2);
+}
+
+TEST(Puncture, ShortTimeConstraintsImproveWithResolution) {
+    // Compare at the same physical time using the same initial-throat
+    // mask and box. Do not assume smooth convergence at a puncture.
+    auto const coarse = evolve(4, 0.01);
+    auto const fine = evolve(8, 0.01);
+    EXPECT_EQ(fine.nodes, 8 * coarse.nodes);
+    EXPECT_LT(fine.initial.hamiltonian, 0.75 * coarse.initial.hamiltonian);
+    EXPECT_LT(fine.final.hamiltonian, 0.75 * coarse.final.hamiltonian);
+    EXPECT_LT(fine.final.momentum, 0.8 * coarse.final.momentum);
+    EXPECT_LT(fine.final.maxTheta, 0.6 * coarse.final.maxTheta);
+}
+
+TEST(Puncture, RejectInvalidGeometryAndTime) {
+    EXPECT_THROW(evolve(2, 0.1), std::invalid_argument);
+    EXPECT_THROW(evolve(6, 0.1), std::invalid_argument);
+    EXPECT_THROW(evolve(4, 0.), std::invalid_argument);
+    EXPECT_THROW(evolve(4, std::numeric_limits<double>::infinity()), std::invalid_argument);
+    EXPECT_THROW(evolve(4, 0.1, -1), std::invalid_argument);
+    EXPECT_THROW(evolve(4, 0.1, 12., 0.), std::invalid_argument);
+}
+
+} // namespace
+} // namespace fo_ccz4::puncture

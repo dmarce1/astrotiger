@@ -310,9 +310,10 @@ AMR output, restart and compatibility checks.
 
 #### Primordial reactions
 
-The [Abel et al. reaction network](ABEL.md) evolves eight transported
-hydrogen and helium species plus electrons. Enable `--abel.hydro=true`
-for optically thin heating and cooling in Newtonian ideal-gas hydro.
+Enable [primordial chemistry and heating and cooling](ABEL.md) with
+`--abel.hydro=true` for Newtonian ideal-gas hydro. The default modern model
+transports eleven H, He and D species including HD and infers free electrons.
+Select `--abel.model=abel97` for the original nine-species network.
 The driver reports signed `abel_heat` and includes it in the energy
 balance. The external photon flux defaults to zero. The C++ library
 also supports standalone parcels and fixed-temperature chemistry.
@@ -685,6 +686,38 @@ with a later `--run.finalTime` and the same mesh and scale parameters.
 The [checkpoint](include/dark_matter_io.hpp) supplies all masses and phase
 coordinates, the cycle, physical time and signed expansion state. A restart
 rebuilds the field. `output.enabled=false` suppresses both file types.
+
+### Standalone dark matter on HPX localities
+
+Add `--amr.distributed=true` to the standalone `dark_matter` problem with
+at least two HPX localities. The distributed solver uses the second-order
+periodic multigrid stencil on a uniform mesh. Fourth-order and FMM runs
+use the local solver. The sphere and wave use the ordinary HPX build.
+For fresh distributed `2lpt` starts enable
+[`ASTROTIGER_DISTRIBUTED_2LPT`](BOLTZMANN.md#distributed-generation-with-hpxfft).
+
+```sh
+mpiexec -n 2 ./build-lpt/astrotiger --hpx:localities=2 --hpx:threads=1 \
+  --hpx:ini=hpx.parcel.mpi.enable=1 --run.problem=dark_matter --run.mode=2lpt \
+  --amr.distributed=true --grid.cellsPerAxis=32 --initial.particleCount=32768 \
+  --grid.boxLength=100 --run.finalTime=4 --checkpoint.interval=1
+```
+
+Each worker evolves its own consecutive particle IDs. For 2LPT these are
+the rows produced by its local transform slab. Cloud-in-cell queries follow
+the wrapped positions to the one or two Poisson slabs that own their cells.
+The slab owners deposit in ID order and return interpolated forces. The
+workers pass the running force and torque sums in ID order, then use the
+same correction and global timestep bounds for both kicks. Empty owners
+still join each exchange. See [PMFAST](https://arxiv.org/abs/astro-ph/0402443)
+for slab decomposition and [FastPM §2.2](https://arxiv.org/pdf/1603.00476#page=3)
+for particle IDs and mesh ownership.
+
+The console streams CSV and HDF5 in bounded batches and preserves the
+single-locality file format. Restart reads those rows in ID order and
+rebuilds gravity on the selected localities. It skips initial generation,
+including Fourier transforms, and permits a different locality count.
+Without `--amr.distributed=true`, evolution stays local.
 
 ### Dark matter with distributed AMR gas
 
@@ -2183,8 +2216,13 @@ Poisson solver distributes the V-cycle independently of patch ownership,
 so a locality with no hydro patches can still own Poisson cells.
 [Distributed MHD](benchmark/amr_mhd_distributed.md) sends patch interiors
 to the owners each stage and synchronizes shared interfaces on locality zero.
-Physical boundary examples, coupled radiation hydrodynamics, multigroup
-problems and MMS keep their existing solvers.
+
+[Coupled Euler and M1](benchmark/amr_radiation_hydro.md) can also advance
+on independent patches within one HPX locality. For example,
+`--run.problem=radiation_hydro_3d --amr.levels=1 --amr.radiationLevels=0`
+refines the gas while keeping radiation uniform. The gray source uses
+volume quadrature on the finer cell at every overlap. Physical boundary
+examples, multigroup problems and MMS keep their existing solvers.
 
 ### Rigid rotation of the 3D mesh
 
@@ -2515,8 +2553,8 @@ covariant source at each position and time. The latter uses Gauss quadrature
 for the source moments. `stressEnergy` converts undensitized flat-background
 energy (including rest mass), momentum and spatial stress to this convention,
 including $T_{0i}=-S_i$. The caller must supply a conserved source to 1PM
-accuracy and compatible initial data. This solver has no fluid backreaction,
-AMR or distributed grid. It is independent of the Newtonian and FO-CCZ4 solvers.
+accuracy and compatible initial data. This prescribed-source driver is independent of the
+Newtonian and FO-CCZ4 solvers. For dynamical matter use the coupled grid below.
 
 The two examples run on a periodic unit interval with amplitude $10^{-6}$.
 `linear_gr_wave` propagates the plus polarization $\bar h_{yy}=-\bar h_{zz}$
@@ -2530,6 +2568,64 @@ $\Phi_i-\partial_i\bar h$. The last two diagnostics use element-interior
 gradients (centered differences for order 1). Output writes the final
 `yy` or `tt` component respectively, its exact solution, source and the
 four gauge residuals to `<problem>.csv`.
+
+### Two-way harmonic gravity and Valencia GRHD
+
+```sh
+cmake --build build --target linear_gr_valencia_tests astrotiger
+ctest --test-dir build -R '^(LinearGrValencia\.|Problems.GrhdLinearGr$)' --output-on-failure
+./build/astrotiger --run.problem=grhd_linear_gr --grid.order=3 --grid.cellsPerAxis=32
+```
+
+[linear_gr::hydro::Dg<D,N>](include/linear_gr_valencia.hpp) evolves the 50
+harmonic fields and five Valencia conserved densities per node. Use
+`hydro::fromPrimitive` to initialize a metric and gas, then call
+`grid.step(grid.stableStep(0.4))` with the step clipped at the requested end
+time. Here `hydro` abbreviates `linear_gr::hydro`. The grid supports one to
+three dimensions and orders 1–4. It shares Valencia's Picard ADER predictor,
+HLL fluid flux, shock limiter and atmosphere controls. Gravity uses the exact
+$\pm 1$ wave fluctuations. The CFL bound includes both those speeds and
+the local fluid light cone. Set `Parameters::fixedMetric` for a stationary
+background comparison. The uniform grid runs on one locality.
+
+At each volume evaluation, trace reversal gives $g=\eta+h$ and its first
+derivatives. Compute $\gamma_{ij}=g_{ij}$, $\beta_i=g_{0i}$,
+$\alpha^2=\beta^i\beta_i-g_{00}$ and
+$2\alpha K_{ij}=(\mathcal L_\beta\gamma)_{ij}-\partial_t\gamma_{ij}$.
+Valencia uses these fields in its primitive recovery, fluxes and geometric
+sources [as in Radice et al., Eqs. (23)–(27)](https://arxiv.org/pdf/1312.5004#page=5).
+The temporary slice uses unit conformal factor and stores no extra fields on
+the mesh. The same recovery supplies undensitized Eulerian energy $E$,
+momentum $S_i$ and pressure $p$. The wave source uses covariant components
+
+$$
+T_{ij}=\frac{S_i S_j}{E+p}+p\gamma_{ij},\qquad
+T_{0i}=-\alpha S_i+\beta^jT_{ij},\qquad
+T_{00}=\alpha^2E-2\alpha\beta^i S_i+\beta^i\beta^jT_{ij}.
+$$
+
+Vacuum contributes zero stress. The metric operator remains linear.
+The algebraic split and fluid response retain products of perturbations,
+but the wave equations omit gravitational self-interaction at second and
+higher post-Minkowskian orders. A covariantly conserved fluid stress can
+therefore drive a higher-order harmonic residual even at high resolution.
+Use weak fields and monitor the constraints. For comparison,
+[Dumbser et al.](https://arxiv.org/abs/2307.06629) evolve a fully nonlinear
+coupled Z4 Einstein–Euler system with ADER-DG.
+
+`grhd_linear_gr` starts a gas at rest in a periodic unit interval with
+$\rho_0=10^{-3}$, thermal energy density $e_0=0.05\rho_0$ and uniform
+$p_0=(\Gamma-1)e_0$. A positive mean energy cannot source a periodic static
+potential. This example subtracts a fixed reference
+$T^\mathrm{ref}=\mathrm{diag}(\rho_0+e_0,p_0,p_0,p_0)$ from the wave source
+only. The general `Parameters::background` defaults to zero. Initially
+$\delta T_{00}=0.1\rho_0\cos(2\pi x)$,
+$\bar h_{00}=16\pi\delta T_{00}/(2\pi)^2$ and
+$\rho=(\rho_0+e_0+\delta T_{00})/\alpha^2-e_0$.
+The initial harmonic constraint and its time derivative vanish analytically.
+Infall generates momentum and then $\bar h_{0x}$. The driver prints constraint
+norms and the change in integrated baryon mass corrected for atmosphere resets.
+`grhd_linear_gr.csv` contains the final gas, metric, source and gauge profiles.
 
 ## Vacuum spacetime evolution with FO-CCZ4
 
@@ -2646,6 +2742,49 @@ and the full state are coordinate-volume $L^2$ norms relative to the
 stationary solution. The Hamiltonian and momentum columns give $L^2$
 norms of the vacuum constraint residuals. Vector norms sum the squared
 component errors before integration.
+
+## Single Schwarzschild moving puncture
+
+```sh
+ctest --test-dir build -R '^(Puncture|Problems.Puncture)' --output-on-failure
+./build/astrotiger --run.problem=schwarzschild_puncture --grid.order=4 --output.interval=2
+```
+
+This short 3D vacuum test starts from a centered, unboosted hole, with
+$G=c=M=1$, $\psi=1+1/(2r)$, $\gamma_{ij}=\psi^4\delta_{ij}$,
+$K_{ij}=0$, zero shift and driver, and $\alpha=\phi=\psi^{-2}$.
+See [Baumgarte et al., Eqs. 37–38](https://arxiv.org/pdf/1211.6632#page=10).
+The puncture stays at the origin by symmetry. The fields evolve under
+advective 1+log slicing and the live Gamma-driver with $f=3/4$,
+$\eta=0$, $K_0=0$, $\kappa=(0.1,0,0.5)$, $\mu=0.2$ and $e=1$.
+There is no inner boundary or lapse floor.
+
+The default box is $[-6,6]^3$, with four elements per axis and a final
+time of $0.25M$. Set `--grid.boxLength` above $1M$ to enclose the throat
+and `--grid.cellsPerAxis` to a multiple of four so the origin
+is always an element corner. The outer DG elements use four Lobatto
+points per axis (P3), path-conservative HLLEM coupling, and fixed
+initial exterior traces. As in
+[Dumbser et al., §IV.E](https://arxiv.org/pdf/1707.09910#page=20), the
+inner half of each axis defines a permanently limited cube. Each of its
+elements stores seven **point-centered finite-difference subcells** per
+axis. This implementation uses one-sided WENO3 derivatives with local
+Lax–Friedrichs dissipation on the 47 PDE fields and evaluates the 11
+local ODEs on the same grid. To avoid differencing the initial $1/r$
+singularities in $A_i$ and $P_i$, the WENO stencils reconstruct
+$\alpha A_i$ and $\phi P_i$. The chain rule recovers logarithmic
+gradients for the existing point kernel. All 58 fields evolve freely.
+Cubic interpolation exchanges two ghost layers and one exterior trace
+at every SSPRK3 stage. The singular point is never sampled.
+
+`schwarzschild_puncture.csv` records global extrema and coordinate-volume
+RMS Hamiltonian, momentum and first-order reduction residuals on
+$r\ge 0.5$. The last combines $A_i-\partial_i\log\alpha$ and
+$P_i-\partial_i\log\phi$. The mask only affects diagnostics. It is
+the initial throat radius and does not track the horizon. This small
+box with prescribed outer data is intended for short gauge and
+constraint regressions. Longer runs can be affected by incoming
+boundary errors.
 
 ## Valencia GRHD coupled to FO-CCZ4
 
@@ -3496,6 +3635,14 @@ scattering coefficient are inverse code lengths. The other choices are
 `shockOpacities(rho)`, `sphereOpacities(rho, absorptionFraction)`,
 `kGaussianOpacities` and `kMarshakOpacities`. The Marshak benchmark
 prescribes stationary matter and linear emission.
+
+For [OPAL Type 1 opacities](OPAL.md), use
+`opalOpacities(rho, e, mu, gamma, X, Z)` or pass an EOS temperature in K
+to `opalOpacities(rho, temperatureK, X, Z)`. OPAL supplies total Rosseland
+extinction. Planck absorption and the scattering estimate still use the
+stellar fit, with scattering capped at the tabulated total. For the
+Rosseland mean alone in cm²/g use `opalRosseland(rhoCgs, temperatureK, X, Z)`.
+An unsupported table cell raises `std::out_of_range`.
 
 Pass `&tau` after `dt` for dual-energy exchange. As in OctoTiger's radiation
 step, the input uses `tau^gamma` when the thermal residual is below

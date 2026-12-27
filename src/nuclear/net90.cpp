@@ -79,7 +79,12 @@ double detail::integrate(double rho, double t, double dt, Fractions& x) {
             step *= 0.5;
             continue;
         }
-        checkTable(rho, next, after);
+        try {
+            checkTable(rho, next, after);
+        } catch (std::out_of_range const&) {
+            // A valid initial state may leave the table during a trial step.
+            throw std::runtime_error("net90 trial left the rate table");
+        }
         mix = after;
         x = trial;
         heat += delta;

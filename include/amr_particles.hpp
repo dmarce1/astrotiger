@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -14,6 +15,9 @@
 
 #include "amr_collectives.hpp"
 #include "amr_launch.hpp"
+#ifdef ASTROTIGER_CUDA
+#include "cuda_slab_particles.hpp"
+#endif
 #include "dark_matter_detail.hpp"
 
 namespace amr::distributed {
@@ -90,6 +94,12 @@ class ParticleBatch {
     Buffers observations_;
     std::vector<double> potential_;
     bool drifted_ = false;
+#ifdef ASTROTIGER_CUDA
+    static_assert(sizeof(dark_matter::Particle) == 7 * sizeof(double));
+    static_assert(offsetof(dark_matter::Particle, momentum) == 3 * sizeof(double));
+    static_assert(offsetof(dark_matter::Particle, mass) == 6 * sizeof(double));
+    std::unique_ptr<astro_cuda::slab::ParticleOwner> gpu_;
+#endif
 
     size_t stride() const { return drifted_ ? 8 : 5; }
 
@@ -97,6 +107,13 @@ public:
     ParticleBatch(std::vector<Body> &local, double length,
         std::span<dark_matter::Particle const> initial)
       : local_(local), length_(length), initial_(initial) {}
+
+    void useDevice([[maybe_unused]] bool gpu) {
+#ifdef ASTROTIGER_CUDA
+        if (!gpu) gpu_.reset();
+        else if (!gpu_) gpu_ = std::make_unique<astro_cuda::slab::ParticleOwner>();
+#endif
+    }
 
     size_t size() const { return local_.size(); }
     std::span<Body const> bodies() const { return local_; }
@@ -122,14 +139,25 @@ public:
         if (me) {
             report.remoteParticleSteps += local_.size();
         }
-        old_.clear();
-        old_.reserve(local_.size());
+        old_.resize(size());
+        bool moved = false;
+#ifdef ASTROTIGER_CUDA
+        if (gpu_ && size()) {
+            for (size_t i = 0; i < size(); ++i)
+                old_[i] = local_[i].particle.position;
+            gpu_->kickDrift(local_.front().particle.position.data(), sizeof(Body), size(),
+                forces.data(), dt, length_);
+            moved = true;
+        }
+#endif
         size_t kept = 0;
         for (size_t i = 0; i < local_.size(); ++i) {
             auto &body = local_[i];
-            auto const before = body.particle.position;
-            Vector const g{forces[3 * i], forces[3 * i + 1], forces[3 * i + 2]};
-            dark_matter::detail::kickDrift(body.particle, g, 0.5 * dt, dt, length_);
+            auto const before = moved ? old_[i] : body.particle.position;
+            if (!moved) {
+                Vector const g{forces[3 * i], forces[3 * i + 1], forces[3 * i + 2]};
+                dark_matter::detail::kickDrift(body.particle, g, 0.5 * dt, dt, length_);
+            }
             auto const owner = mesh.owner(particlePatch(mesh, length_, body.particle.position));
             if (owner != me) {
                 auto &out = outgoing[owner];
@@ -140,11 +168,12 @@ public:
                 if (kept != i) {
                     local_[kept] = body;
                 }
-                old_.push_back(before);
+                old_[kept] = before;
                 ++kept;
             }
         }
         local_.resize(kept);
+        old_.resize(kept);
     }
 
     void receive(Buffers const &incoming) {
@@ -328,9 +357,54 @@ public:
 
     void bindings(std::vector<double> &out) && {
         out = std::move(potential_);
+#ifdef ASTROTIGER_CUDA
+        if (gpu_ && !out.empty()) {
+            gpu_->bindings(&initial_.front().mass, sizeof(dark_matter::Particle), out.size(),
+                out.data());
+            return;
+        }
+#endif
         for (size_t i = 0; i < out.size(); ++i) {
             out[i] *= 0.5 * initial_[i].mass;
         }
+    }
+
+    // Both endpoints use the same signed kinetic debit. A negative half
+    // reverses the last kick from the synchronized endpoint momentum.
+    void kickEnergy(std::span<double const> g, double half, std::vector<double> &out) const {
+        if (g.size() != 3 * size())
+            throw std::runtime_error("Incorrect particle work force count");
+        out.resize(size());
+#ifdef ASTROTIGER_CUDA
+        if (gpu_ && size()) {
+            gpu_->energy(local_.front().particle.momentum.data(), sizeof(Body), size(),
+                g.data(), half, out.data());
+            return;
+        }
+#endif
+        for (size_t i = 0; i < size(); ++i) {
+            auto const &body = local_[i].particle;
+            double work = 0.;
+            for (int d = 0; d < 3; ++d) {
+                double const dv = half * g[3 * i + d];
+                work += dv * (body.momentum[d] + .5 * dv);
+            }
+            out[i] = -std::copysign(1., half) * body.mass * work;
+        }
+    }
+
+    void driftWork(std::span<double> before, std::span<double const> after) const {
+        if (before.size() != size() || after.size() != size())
+            throw std::runtime_error("Incorrect particle drift work count");
+#ifdef ASTROTIGER_CUDA
+        if (gpu_ && size()) {
+            gpu_->driftWork(&local_.front().particle.mass, sizeof(Body), size(),
+                before.data(), after.data());
+            return;
+        }
+#endif
+        for (size_t i = 0; i < size(); ++i)
+            before[i] = .5 * local_[i].particle.mass * (before[i] - after[i]);
     }
 
     // Retain corrected accelerations for the first kick of the next step.
@@ -339,6 +413,19 @@ public:
         if (forces.size() != 3 * local_.size()) {
             throw std::runtime_error("Incorrect distributed particle force count");
         }
+#ifdef ASTROTIGER_CUDA
+        if (gpu_ && size()) {
+            astro_cuda::slab::Affine fit;
+            for (int d = 0; d < 3; ++d) {
+                fit.center[d] = correction.center[d];
+                fit.translation[d] = correction.translation[d];
+                fit.rotation[d] = correction.rotation[d];
+            }
+            gpu_->finish(local_.front().particle.position.data(), sizeof(Body), size(),
+                forces.data(), fit, kick, bounds.data());
+            return;
+        }
+#endif
         for (auto &body : local_) {
             auto &particle = body.particle;
             auto const g = correction.apply(particle.position, {forces[0], forces[1], forces[2]});

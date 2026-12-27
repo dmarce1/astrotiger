@@ -162,7 +162,7 @@ namespace {
         return false;
     }
 
-    using Slab = std::array<double, 3>;
+    using Slab = AxialM2;
 
     // For m = (1, mu, mu^2), H_ij depends only on i+j. Accumulate Qxxx
     // alongside the residual so no extra angular pass is needed at convergence.
@@ -268,6 +268,15 @@ namespace {
         throw std::domain_error("Unresolved M2 slab state on the polar grid");
     }
 
+    double axialThird(double energy, double flux, double pressure, double roundoff) {
+        // Counterstreaming rays, eq. (28). Keep Qxxx = Hx exactly even
+        // if the DG pressure trace differs from the energy by an ulp.
+        if (std::abs(pressure - energy) <= roundoff * energy) {
+            return flux;
+        }
+        return energy * slabThird(flux / energy, pressure / energy, roundoff);
+    }
+
     // If C = P - f f^T has rank one, the only possible directions are the
     // endpoints of a chord n = f + t e. On the sphere, t^2 + 2 (f.e)t =
     // tr C, so <t^3> = -2 (f.e) tr C. Rank zero is a single beam.
@@ -366,6 +375,16 @@ ThirdMoment closeM2(M2 const& u, double roundoff) {
     return result;
 }
 
+double closeAxialM2(AxialM2 const& u, double roundoff) {
+    if (u == AxialM2{}) {
+        return 0;
+    }
+    if (!validSlab(u[0], u[1], u[2], roundoff)) {
+        throw std::domain_error("Invalid M2 slab moments");
+    }
+    return axialThird(u[0], u[1], u[2], roundoff);
+}
+
 ThirdMoment closeM2Slab(M2 const& u, double roundoff) {
     double const energy = u[0];
     if (u == M2{}) {
@@ -378,13 +397,7 @@ ThirdMoment closeM2Slab(M2 const& u, double roundoff) {
     ThirdMoment result;
     if (u[2] == 0 && u[3] == 0 && u[5] == 0 && u[6] == 0 && u[8] == 0 &&
         std::abs(u[7] - 0.5 * (energy - u[4])) <= tolerance) {
-        if (std::abs(u[4] - energy) <= tolerance) {
-            // Counterstreaming axial rays, eq. (28). Preserve the exact
-            // identity Qxxx = Hx even when the DG trace differs by an ulp.
-            result.q[0] = u[1];
-            return result;
-        }
-        double const xxx = energy * slabThird(u[1] / energy, u[4] / energy, roundoff);
+        double const xxx = axialThird(energy, u[1], u[4], roundoff);
         result.q[0] = xxx;
         result.q[3] = result.q[5] = 0.5 * (u[1] - xxx);
         return result;

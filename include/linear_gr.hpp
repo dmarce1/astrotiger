@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cassert>
+#include <cstddef>
 #include <numbers>
 
 namespace linear_gr {
@@ -21,6 +22,17 @@ struct State {
     Tensor h{};                     // trace-reversed perturbation, not the full metric
     Tensor pi{};                    // +d_t h
     std::array<Tensor, 3> phi{};    // d_i h, i = 0,1,2 for x,y,z
+
+    static constexpr std::size_t size() {
+        return 5 * Tensor{}.size();
+    }
+
+    double &operator[](std::size_t f) {
+        return f < 10 ? h[f] : f < 20 ? pi[f - 10] : phi[(f - 20) / 10][f % 10];
+    }
+    double const &operator[](std::size_t f) const {
+        return f < 10 ? h[f] : f < 20 ? pi[f - 10] : phi[(f - 20) / 10][f % 10];
+    }
 };
 static_assert(sizeof(State) == 50 * sizeof(double));
 
@@ -83,4 +95,5 @@ namespace detail {
 namespace problems {
 struct Run;
 void runLinearGr(Run const &run);
+void runLinearGrHydro(Run const &run);
 }    // namespace problems

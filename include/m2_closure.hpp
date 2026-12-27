@@ -35,6 +35,10 @@ ThirdMoment closeM2(M2 const& u, double roundoff = kMomentRoundoff<double>);
 // entropy inversion to (E, Fx/c, Pxx). Transverse states use all nine moments.
 ThirdMoment closeM2Slab(M2 const& u, double roundoff = kMomentRoundoff<double>);
 
+// Independent powers of mu in a rotationally symmetric slab, starting at E.
+using AxialM2 = std::array<double, 3>;
+double closeAxialM2(AxialM2 const& u, double roundoff = kMomentRoundoff<double>);
+
 // Outgoing hemisphere of the axisymmetric slab intensity, in +x coordinates.
 // Input (E, Fx/c, Pxx), outward normal +/-1. Returns (Fx/c, Pxx, Qxxx).
 std::array<double, 3> outgoingM2Slab(double energy, double flux, double pressure, int outward);

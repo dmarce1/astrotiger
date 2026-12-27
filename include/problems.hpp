@@ -52,6 +52,7 @@ void runVolumeRadiation(Run const& run);
 void runLiteratureHydro(Run const& run);
 void runLiteratureGravity(Run const& run);
 void runLiteratureRadiation(Run const& run);
+void runRadiationHydro(Run const &run);
 void runFront(Run const& run);
 void runMarshak(Run const& run);
 void runMarshakM2(Run const& run);
