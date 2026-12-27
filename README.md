@@ -2753,8 +2753,13 @@ require only element alignment.
   for unit conversions, convergence checks and rate updates. With AVX-512VL,
   GCC checks the four M1 fields in a single 256-bit pack and can broadcast
   the energy during the tolerance multiply. The portable field loop lets
-  the compiler vectorize across bands. M2 normalization and stiff rates
-  use ordinary loops so the compiler can choose the division width.
+  the compiler vectorize across bands. In x86-64 GCC Release and
+  RelWithDebInfo builds, CMake sets `-falign-loops=16` on
+  [multigroup.cpp](src/multigroup.cpp). This keeps the short M1 check's
+  loop branch clear of 32-byte boundaries on MrCharlie. Since the check
+  is inline, use the same option on the caller in standalone benchmarks.
+  M2 normalization and stiff rates use ordinary loops so the compiler
+  can choose the division width.
   When GCC knows the mode at compile time, masked M2 updates use
   native packs (eight fields and a scalar tail on MrCharlie). When the
   mode is chosen at runtime, two four-field blocks and a scalar tail keep
