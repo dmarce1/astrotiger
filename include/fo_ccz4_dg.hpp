@@ -18,6 +18,18 @@
 
 namespace fo_ccz4 {
 
+// Cartesian [0,length]^D. At an open face the exterior state copies the
+// interior trace, giving zero fluctuation in the strong form.
+struct Box {
+    double length = 1;
+    bool periodic = true;
+
+    // Pending outgoing traces, plus the first trace for periodic closure.
+    std::size_t traceCount(std::size_t lines) const {
+        return periodic ? 2 * lines : lines;
+    }
+};
+
 struct Vacuum {
     using State = fo_ccz4::State;
     using Parameters = fo_ccz4::Parameters;
@@ -43,7 +55,7 @@ struct Vacuum {
     }
 };
 
-// Unit periodic box. D counts spatially varying coordinates, while all
+// D counts spatially varying coordinates, while all
 // tensors retain three components per index. N is the number of nodes per axis.
 // N=1 gives a cell-centered finite-volume Euler step.
 template <int D, int N, class System = Vacuum>
@@ -77,6 +89,8 @@ class Dg {
 
     int cells_;
     Parameters parameters_;
+    Box box_;
+    double inverseWidth_;
     std::vector<Element> elements_;
     std::vector<Element> scratch_;
     struct NoFluxStorage {};
@@ -100,8 +114,9 @@ class Dg {
                 auto index = cell;
                 int node = p;
                 for (int d = D - 1; d >= 0; --d) {
-                    x[d] = (index % cells_ + 0.5 * (1 + Space::nodes[node % N])) / cells_;
-                    weight *= 0.5 * Space::weights[node % N] / cells_;
+                    x[d] = box_.length *
+                        ((index % cells_ + 0.5 * (1 + Space::nodes[node % N])) / cells_);
+                    weight *= 0.5 * Space::weights[node % N] / inverseWidth_;
                     index /= cells_;
                     node /= N;
                 }
@@ -120,7 +135,7 @@ class Dg {
                 if (j == i) {
                     continue;
                 }
-                double const factor = 2.0 * cells_ * row[j];
+                double const factor = 2.0 * inverseWidth_ * row[j];
                 auto const &neighbor = u[p + (j - i) * stride];
                 if constexpr (vectorStart >= 0) {
                     *divergence += factor * (neighbor[vectorStart + d] - u[p][vectorStart + d]);
@@ -146,7 +161,7 @@ class Dg {
                 auto gradient = [&](int p) { return derivative<firstPde>(u, p); };
                 if (mode == Volume::subcells) {
                     Limiter::template subcells<System>(
-                        u, spare, fluxes_, parameters_, cells_, gradient);
+                        u, spare, fluxes_, parameters_, inverseWidth_, gradient);
                 } else {
                     std::array<Flux, 0> unused;
                     for (int p = 0; p < points; ++p) {
@@ -182,7 +197,7 @@ class Dg {
                             continue;
                         }
                         auto const &other = fluxes_[p + (j - i) * stride][d];
-                        double const factor = 2.0 * cells_ * row[j];
+                        double const factor = 2.0 * inverseWidth_ * row[j];
                         for (std::size_t f = 0; f < center.size(); ++f) {
                             spare[p][offset + f] -= factor * (other[f] - center[f]);
                         }
@@ -267,7 +282,7 @@ class Dg {
         for (int d = D - 1; d >= 0; --d) {
             int const i = cell / stride % cells_;
             auto &previous = scratch_[offset + cell % stride];
-            auto &wrap = scratch_[offset + stride + cell % stride];
+            auto *wrap = box_.periodic ? &scratch_[offset + stride + cell % stride] : nullptr;
             for (int a = 0; a < points / N; ++a) {
                 int const lo = dgLobattoFaceIndex<D, N - 1>(dg::toFace(d, -1), a);
                 int const hi = dgLobattoFaceIndex<D, N - 1>(dg::toFace(d, +1), a);
@@ -275,7 +290,7 @@ class Dg {
                     int const j = a * N + t;
                     // Eq. (34): dt/2 times the Gauss weight and the
                     // inverse normal endpoint mass 2/(h*w_endpoint).
-                    double const scale = dt * cells_ * Time::weights[t] / Space::weights[0];
+                    double const scale = dt * inverseWidth_ * Time::weights[t] / Space::weights[0];
                     auto apply = [&](std::size_t l, std::size_t r, State const &left,
                                      State const &right) {
                         auto const jump = System::fluctuations(left, right, d, parameters_);
@@ -284,37 +299,42 @@ class Dg {
                             elements_[r][lo][f] -= scale * jump.right[f];
                         }
                     };
-                    if (i == 0) {
-                        wrap[j] = (*q[t])[lo];
-                    } else {
+                    if (i > 0) {
                         apply(cell - stride, cell, previous[j], (*q[t])[lo]);
+                    } else if (wrap) {
+                        (*wrap)[j] = (*q[t])[lo];
                     }
-                    if (i == cells_ - 1) {
-                        apply(cell, cell - i * stride, (*q[t])[hi], wrap[j]);
-                    } else {
+                    if (i + 1 < cells_) {
                         previous[j] = (*q[t])[hi];
+                    } else if (wrap) {
+                        apply(cell, cell - i * stride, (*q[t])[hi], (*wrap)[j]);
                     }
                 }
             }
-            offset += 2 * stride;
+            offset += box_.traceCount(stride);
             stride *= cells_;
         }
     }
 
 public:
-    explicit Dg(int cellsPerAxis, Parameters const &parameters = {})
+    explicit Dg(int cellsPerAxis, Parameters const &parameters = {}, Box box = {})
       : cells_(cellsPerAxis)
-      , parameters_(parameters) {
+      , parameters_(parameters)
+      , box_(box) {
         parameters_.validate();
         if (cells_ <= 0) {
             throw std::invalid_argument("FO-CCZ4 requires positive cells per axis");
         }
+        if (!(box_.length > 0 && std::isfinite(box_.length))) {
+            throw std::invalid_argument("FO-CCZ4 requires a positive finite box length");
+        }
+        inverseWidth_ = cells_ / box_.length;
         std::size_t count = 1, work = N + 1;
         for (int d = 0; d < D; ++d) {
             if (count > elements_.max_size() / cells_) {
                 throw std::length_error("FO-CCZ4 mesh too large");
             }
-            work += 2 * count;
+            work += box_.traceCount(count);
             count *= cells_;
         }
         elements_.resize(count);
@@ -325,14 +345,23 @@ public:
     }
 
     void initialize(auto &&initial) {
+        initialize(std::forward<decltype(initial)>(initial), [](Element &) {});
+    }
+
+    // An element-local operation (e.g. a discrete curl) can use all projected
+    // nodes before the first atmosphere correction and shock detection.
+    void initialize(auto &&initial, auto &&postprocess) {
         ready_ = false;
         visit([&](std::size_t cell, int p, auto const &x, double) {
             auto &u = elements_[cell][p];
             u = initial(x);
             System::project(u, parameters_);
+            if (p == points - 1) {
+                postprocess(elements_[cell]);
+            }
         });
         if constexpr (!Flux{}.empty()) {
-            limiter_.finish(elements_, scratch_, cells_, parameters_, true);
+            limiter_.finish(elements_, scratch_, cells_, parameters_, true, box_);
         }
         ready_ = true;
     }
@@ -350,7 +379,8 @@ public:
     }
 
     // Geometry diagnostics include the metric and gauge. Use strong derivatives
-    // for DG and periodic centered differences between cell averages for FV.
+    // for DG and centered differences between cell averages for FV, with
+    // one-sided differences at open boundaries. Weights integrate over [0,L]^D.
     // An optional vector offset also gives the coordinate divergence, e.g.
     // d_i(sqrt(gamma) B^i), without storing gradients for every fluid field.
     template <int vectorStart = -1>
@@ -365,17 +395,18 @@ public:
                 std::size_t stride = 1;
                 for (int d = D - 1; d >= 0; --d, stride *= cells_) {
                     int const i = cell / stride % cells_;
-                    auto const wrap = (cells_ - 1) * stride;
+                    auto const wrap = box_.periodic ? (cells_ - 1) * stride : 0;
                     auto const lo = i == 0 ? cell + wrap : cell - stride;
                     auto const hi = i == cells_ - 1 ? cell - wrap : cell + stride;
+                    double const scale = inverseWidth_ * (lo == cell || hi == cell ? 1 : 0.5);
                     if constexpr (vectorStart >= 0) {
-                        divergence += 0.5 * cells_ *
+                        divergence += scale *
                             (elements_[hi][0][vectorStart + d] - elements_[lo][0][vectorStart + d]);
                     }
                     auto const &l = System::spacetime(elements_[lo][0]);
                     auto const &r = System::spacetime(elements_[hi][0]);
                     for (std::size_t f = 0; f < l.size(); ++f) {
-                        gradient[d][f] = 0.5 * cells_ * (r[f] - l[f]);
+                        gradient[d][f] = scale * (r[f] - l[f]);
                     }
                 }
             } else {
@@ -415,7 +446,7 @@ public:
                 courant = std::min(courant, 1.0 / (N * (N - 1)));
             }
         }
-        return courant / (speed * cells_);
+        return courant / (speed * inverseWidth_);
     }
 
     // Stream the corrector in place. An interrupted step requires reinitialization.
@@ -465,7 +496,7 @@ public:
             }
         }
         if constexpr (!Flux{}.empty()) {
-            limiter_.finish(elements_, scratch_, cells_, parameters_, false);
+            limiter_.finish(elements_, scratch_, cells_, parameters_, false, box_);
         }
         ready_ = true;
     }

@@ -50,10 +50,16 @@ inline bool hasMolecularWeight(std::size_t speciesCount) {
 
 inline void writeMolecularWeight(DBfile* file, std::span<double const> species,
     std::span<double> values, std::span<int const> shape, DBoptlist* options,
-    std::string const& filename) {
+    std::string const& filename, auto const& fields) {
     auto const& hydro = getOptions().hydro;
     bool const ionized = hydro.localPlasma();
     for (std::size_t i = 0; i < values.size(); ++i) {
+        if constexpr (requires { fields.equilibriumMolecularWeight(species, i); }) {
+            if (hydro.localSaha) {
+                values[i] = fields.equilibriumMolecularWeight(species, i);
+                continue;
+            }
+        }
         values[i] = hydro.composition.meanMolecularWeight(species, i, ionized);
     }
     if (DBPutQuadvar1(file, kMolecularWeightName, "mesh", values.data(), shape.data(),
@@ -206,7 +212,7 @@ void writeSilo(std::string const& base, int cycle, double time, T h, auto const&
     if (hasMolecularWeight(species.size() / kCells)) {
         auto values = std::make_unique_for_overwrite<double[]>(kCells);
         writeMolecularWeight(
-            file.get(), species, {values.get(), kCells}, shape, options.get(), filename);
+            file.get(), species, {values.get(), kCells}, shape, options.get(), filename, fields);
     }
     if (DBClose(file.release()) < 0) {
         throw std::runtime_error("Cannot close Silo output " + filename);

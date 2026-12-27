@@ -1,3 +1,6 @@
 [submodule "googletest"]
 	path = googletest
 	url = https://github.com/google/googletest.git
+[submodule "hpxfft"]
+	path = hpxfft
+	url = https://github.com/dmarce1/hpxfft.git

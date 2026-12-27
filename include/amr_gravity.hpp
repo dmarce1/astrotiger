@@ -52,6 +52,7 @@ class PeriodicGravity {
     std::unique_ptr<gravity::Solver> solver_;    // Single-locality path only.
 #ifdef ASTROTIGER_CUDA
     std::unique_ptr<astro_cuda::hydro::EulerCycle> device_;
+    bool pendingGas_ = false, pendingParticles_ = false;
 #endif
     std::unique_ptr<distributed::PeriodicPoisson> poisson_;
     std::optional<distributed::SlabGas<Mesh>> slabs_;
@@ -68,7 +69,7 @@ class PeriodicGravity {
     gravity::KickCorrection particleCorrection_;
     double particleLimit_ = std::numeric_limits<double>::infinity();
     std::optional<dark_matter::Particles> particles_;
-    std::span<dark_matter::Particle const> bodies_;
+    std::span<dark_matter::Particle> bodies_;
     std::optional<distributed::ParticleBatch> batch_;
     double peak_ = 0;
 
@@ -102,10 +103,9 @@ class PeriodicGravity {
         }
     }
 
-    int fieldWidth() const {
+    int fieldWidth(size_t cells) const {
         // O(active cells) storage. Do not expand the entire domain to
         // the resolution of a possibly very small, deeply refined patch.
-        size_t const cells = mesh_.cells();
         // A centered periodic gradient vanishes on a two-cell mesh.
         int width = mixed_ ? 4 : 2;
         while (size_t(width) * width * width < cells) {
@@ -118,7 +118,7 @@ class PeriodicGravity {
         if (batch_.has_value() != (mixed_ && counts_.size() > 1)) {
             throw std::invalid_argument("Distributed particle ownership must match the gravity solve");
         }
-        int const width = fieldWidth();
+        int const width = fieldWidth(mesh_.cells());
         if (width != width_) {
             constexpr int symmetricCycles = 24;
             if (counts_.size() > 1) {
@@ -569,27 +569,28 @@ class PeriodicGravity {
 
     // The device field and the host solver are mutually exclusive. A
     // change of resolution can cross the automatic device threshold.
-    void initializeField(std::span<dark_matter::Particle> initial = {}) {
+    void initializeField() {
         index();
 #ifdef ASTROTIGER_CUDA
         if (device_) {
             device_.reset();
             width_ = 0;
         }
-        if (!traffic_ && !mixed_ && initial.empty() && !batch_ &&
+        if (!traffic_ && mixed_ == !bodies_.empty() && !batch_ &&
             !mesh_.partitioned() && !mesh_.speciesCount() &&
             method_ == gravity::Method::multigrid &&
             mesh_.cells() <= std::numeric_limits<int>::max() && astro_cuda::enabled(mesh_.cells())) {
             solver_.reset();
-            width_ = fieldWidth();
+            particles_.reset();
+            width_ = fieldWidth(mesh_.cells());
             device_ = std::make_unique<astro_cuda::hydro::EulerCycle>(
-                mesh_, width_, length_, constant_);
+                mesh_, width_, length_, constant_, bodies_);
             binding_ = device_->binding();
             residual_ = device_->residual();
             return;
         }
 #endif
-        solve(0, initial);
+        solve(0, bodies_);
     }
 
     void materializePotential() {
@@ -604,6 +605,53 @@ class PeriodicGravity {
 #endif
     }
 
+    void particleBindings(std::vector<double> &out) const {
+#ifdef ASTROTIGER_CUDA
+        if (device_) {
+            device_->bindings(out);
+            return;
+        }
+#endif
+        bindings(*solver_, bodies_, out);
+    }
+
+#ifdef ASTROTIGER_CUDA
+    // Topology stays on the host. Only the accepted new hierarchy replaces
+    // the active one, after the particle and gas work have been settled.
+    bool deviceRemap(typename Mesh::Layout const &layout, bool adaptive, bool publishEnd) {
+        size_t cells = 0;
+        for (auto const &patch : layout)
+            cells += patch.box.volume();
+        if (!layout.empty() && !astro_cuda::enabled(cells)) {
+            // Automatic selection can cross the cutover in either direction.
+            publish();
+            return remap([&] {
+                if (adaptive) return device_->tryHostRegrid(mesh_, layout);
+                mesh_.regrid(layout);
+                return true;
+            });
+        }
+        if (cells > std::numeric_limits<int>::max())
+            throw std::length_error("Too many cells for CUDA gravity");
+        int const width = fieldWidth(cells);
+        auto candidate = device_->regrid(mesh_, layout, width, constant_);
+        if (!candidate) {
+            if (!adaptive)
+                throw std::domain_error("Coarsening cannot preserve Euler moments within positivity bounds");
+            if (publishEnd) publish();
+            return false;
+        }
+        device_ = std::move(candidate);
+        index();
+        width_ = width;
+        binding_ = device_->binding();
+        residual_ = device_->residual();
+        pendingGas_ = true;
+        if (publishEnd) publish();
+        return true;
+    }
+#endif
+
     bool remap(auto const &change) {
         if (mesh_.partitioned()) {
             throw std::logic_error("Regrid gravity on the synchronized console hierarchy");
@@ -617,9 +665,9 @@ class PeriodicGravity {
             return false;
         }
         std::vector<double> old, next;
-        if (mixed_) bindings(*solver_, bodies_, old);
+        if (mixed_) particleBindings(old);
         initializeField();
-        if (mixed_) bindings(*solver_, bodies_, next);
+        if (mixed_) particleBindings(next);
         materializePotential();
         previous.apply(mesh_, length_, bodies_, old, next, phi_, work_);
 #ifdef ASTROTIGER_CUDA
@@ -666,16 +714,17 @@ public:
         if (owned) {
             batch_.emplace(*owned, length_, particles);
         }
-        initializeField(particles);
+        initializeField();
     }
 
     // A regrid needs the old leaf binding, never the uniform field.
     void takeEndpoint(distributed::Endpoint &out) && {
+        publish();
         materializePotential();
         out.phi = std::move(phi_);
 #ifdef ASTROTIGER_CUDA
         if (device_) {
-            out.particles.clear();
+            device_->bindings(out.particles);
             return;
         }
 #endif
@@ -715,11 +764,36 @@ public:
         }
     }
 
-    bool adapt(double threshold) {
+    // Deferred batches can cross any number of synchronization and topology
+    // events. Publish before a host observer reads cells or particle storage.
+    void publish() {
+#ifdef ASTROTIGER_CUDA
+        if (device_ && pendingGas_) {
+            device_->download(mesh_, pendingParticles_);
+            pendingGas_ = pendingParticles_ = false;
+        }
+#endif
+    }
+
+    bool adapt(double threshold, bool publishEnd = true) {
+#ifdef ASTROTIGER_CUDA
+        if (device_) {
+            auto const next = device_->taggedLayout(mesh_, threshold);
+            if (!next.empty()) return deviceRemap(next, true, publishEnd);
+            if (publishEnd) publish();
+            return false;
+        }
+#endif
         return remap([&] { return mesh_.adapt(threshold); });
     }
 
-    void regrid(typename Mesh::Layout const &layout) {
+    void regrid(typename Mesh::Layout const &layout, bool publishEnd = true) {
+#ifdef ASTROTIGER_CUDA
+        if (device_) {
+            deviceRemap(layout, false, publishEnd);
+            return;
+        }
+#endif
         remap([&] {
             mesh_.regrid(layout);
             return true;
@@ -768,15 +842,14 @@ public:
 
     double advance(double time, double finalTime, TimeStepping stepping) {
         double const dt = advanceOne(time, finalTime, stepping);
-#ifdef ASTROTIGER_CUDA
-        if (device_) device_->download(mesh_);
-#endif
+        publish();
         return dt;
     }
 
     // A caller may keep all stages and endpoints on the device until
     // the next event requiring an observable host state.
-    distributed::Result advanceBatch(double time, double end, int cycles, TimeStepping stepping) {
+    distributed::Result advanceBatch(double time, double end, int cycles, TimeStepping stepping,
+        bool publishEnd = true) {
         distributed::Result result{time};
         result.initialPotential = binding_;
         try {
@@ -788,14 +861,10 @@ public:
                 result.updates += mesh_.lastCellUpdates();
             }
         } catch (...) {
-#ifdef ASTROTIGER_CUDA
-            if (device_ && result.cycles) device_->download(mesh_);
-#endif
+            publish();
             throw;
         }
-#ifdef ASTROTIGER_CUDA
-        if (device_ && result.cycles) device_->download(mesh_);
-#endif
+        if (publishEnd) publish();
         result.finalPotential = binding_;
         result.residual = residual_;
         result.poissonWidth = width_;
@@ -807,6 +876,8 @@ private:
 #ifdef ASTROTIGER_CUDA
         if (device_) {
             double const dt = device_->advance(mesh_, time, finalTime, stepping);
+            pendingGas_ = true;
+            pendingParticles_ = mixed_;
             binding_ = device_->binding();
             residual_ = device_->residual();
             return dt;

@@ -265,6 +265,17 @@ Composition Composition::parse(std::string_view text) {
     return result;
 }
 
+void Composition::useMassNumbers() {
+    for (std::size_t s = 0; s < size(); ++s) {
+        auto const parts = (*this)[s];
+        auto const id = parts.size() == 1 ? parts[0].particle.nuclide() : std::nullopt;
+        if (!id || !id->A || parts[0].massFraction != 1)
+            throw std::invalid_argument("Mass-number weights require pure isotope slots");
+        double const y = 1. / id->A;
+        weights_[s] = {y, 0, y, y * id->Z};
+    }
+}
+
 void Composition::buildWeights() {
     weights_.assign(size(), {});
     for (std::size_t s = 0; s < size(); ++s) {
@@ -286,6 +297,42 @@ void Composition::buildWeights() {
             }
         }
     }
+}
+
+// Build only for local Saha. Isotopes share an ionization ladder but
+// contribute different numbers of nuclei per unit mass. Repeated atoms
+// in a molecule each contribute once, using the mass of the molecule.
+Composition::Ionization Composition::ionization() const {
+    Ionization map;
+    for (std::size_t s = 0; s < size(); ++s) {
+        auto const begin = map.weights.size();
+        for (auto const& [x, particle] : (*this)[s]) {
+            double const number = x / particle.mass();
+            auto const add = [&](int z) {
+                if (z < 1 || z > 30)
+                    invalid("local Saha requires nuclei from H through Zn");
+                auto const pos = std::find(map.charges.begin(), map.charges.end(), z);
+                auto const slot = std::size_t(pos - map.charges.begin());
+                if (pos == map.charges.end())
+                    map.charges.push_back(z);
+                for (auto i = begin; i < map.weights.size(); ++i) {
+                    if (map.weights[i].element == slot) {
+                        map.weights[i].number += number;
+                        return;
+                    }
+                }
+                map.weights.push_back({s, slot, number});
+            };
+            if (particle.formula_) {
+                for (auto atom : formulas[particle.formula_ - 1].atoms)
+                    if (atom.Z)
+                        add(atom.Z);
+            } else {
+                add(particle.Z_);
+            }
+        }
+    }
+    return map;
 }
 
 Abundances Composition::mixture(std::span<double const> species, std::size_t cell) const {

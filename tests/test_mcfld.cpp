@@ -1,0 +1,420 @@
+#include <cmath>
+#include <cstddef>
+#include <stdexcept>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "mcfld/core.hpp"
+
+namespace {
+
+using namespace mcfld;
+
+// The original MCFLD verification problems use a one-metre cube and SI
+// coefficients. Keep the same optical depths and flight times in CGS.
+constexpr auto metre = make<Length>(100.);
+constexpr auto speed = make<Velocity>(100.);
+constexpr auto rho = make<Density>(1.e-3);
+constexpr auto opacity = make<MassOpacity>(10.);
+constexpr auto energyDensity = make<EnergyDensity>(10.);
+constexpr auto joule = make<Energy>(1.e7);
+
+Config benchmark(int nx, double c = 1.) {
+    Config config;
+    config.nx = nx;
+    config.ny = config.nz = 1;
+    config.length = metre;
+    config.lightSpeed = c * speed;
+    config.radiationConstant = make<RadiationConstant>(10.);
+    config.cv = make<SpecificHeat>(1.e4);
+    config.materialOpacity.model = OpacityModel::prescribed;
+    config.boundary = Boundary::reflecting;
+    config.mode = RadiationMode::hybrid;
+    config.hydro = false;
+    config.linearTolerance = 1.e-13;
+    config.couplingTolerance = 1.e-11;
+    return config;
+}
+
+void setCell(Grid& grid, std::size_t i, double radiation, double absorption, double scattering,
+    double density = 1.) {
+    auto const thermal = density * energyDensity;
+    grid.gas[i] = {density * rho, {}, thermal, thermal};
+    grid.radiation[i] = radiation * energyDensity;
+    grid.kappaAbsorption[i] = absorption * opacity;
+    grid.kappaScattering[i] = scattering * opacity;
+}
+
+TEST(Mcfld, VacuumPacketsWrapOrEscape) {
+    auto config = benchmark(5, 10.);
+    config.ny = 2;
+    config.mode = RadiationMode::imc;
+    config.packetsPerCell = 16;
+    for (auto const boundary : {Boundary::periodic, Boundary::outflow}) {
+        config.boundary = boundary;
+        Grid grid(config);
+        for (std::size_t i = 0; i < grid.size(); ++i) {
+            setCell(grid, i, 1., 0., 0.);
+        }
+        Radiation radiation(config);
+        radiation.initialize(grid);
+        auto const initial = radiation.packets();
+        ASSERT_EQ(initial.size(), grid.size() * config.packetsPerCell);
+        Diagnostics diagnostics;
+        auto const dt = make<Time>(boundary == Boundary::periodic ? .173 : .3);
+        radiation.step(grid, dt, diagnostics);
+        EXPECT_NEAR((totalEnergy(grid) + diagnostics.escapedRadiation) / joule, 2., 2.e-13);
+        if (boundary == Boundary::outflow) {
+            EXPECT_TRUE(radiation.packets().empty());
+            EXPECT_NEAR(diagnostics.escapedRadiation / joule, 1., 2.e-13);
+            continue;
+        }
+        ASSERT_EQ(radiation.packets().size(), initial.size());
+        for (std::size_t i = 0; i < initial.size(); ++i) {
+            auto const& packet = radiation.packets()[i];
+            EXPECT_EQ(packet.energy.value(), initial[i].energy.value());
+            for (int d = 0; d < 3; ++d) {
+                double const position =
+                    (initial[i].position[d] + config.lightSpeed * dt * initial[i].direction[d]) /
+                    metre;
+                EXPECT_NEAR(packet.position[d] / metre, position - std::floor(position), 2.e-13);
+            }
+        }
+    }
+}
+
+TEST(Mcfld, CenteredFleckExchangeAndEquilibrium) {
+    auto config = benchmark(1, 10.);
+    config.mode = RadiationMode::diffusion;
+    for (double const initial : {4., 1.}) {
+        Grid grid(config);
+        setCell(grid, 0, initial, 20., 0.);
+        Radiation radiation(config);
+        radiation.initialize(grid);
+        Diagnostics diagnostics;
+        radiation.step(grid, make<Time>(.1), diagnostics);
+        // c sigma_a dt = 20, beta = 4, alpha = 1/2.
+        double const absorption = 20. / 41.;
+        double const expected =
+            ((1. - .5 * absorption) * initial + absorption) / (1. + .5 * absorption);
+        EXPECT_NEAR(grid.radiation[0] / energyDensity, expected, 1.e-12);
+        EXPECT_NEAR(grid.gas[0].energy / energyDensity, initial + 1. - expected, 1.e-12);
+        EXPECT_TRUE(radiation.packets().empty());
+    }
+}
+
+TEST(Mcfld, HarmonicFaceDiffusionIntoDarkCell) {
+    auto config = benchmark(2);
+    config.mode = RadiationMode::diffusion;
+    Grid grid(config);
+    setCell(grid, 0, 4., 0., 3., 2.);
+    setCell(grid, 1, 0., 0., 18., 3.);
+    Radiation radiation(config);
+    radiation.initialize(grid);
+    auto const gas = grid.gas;
+    Diagnostics diagnostics;
+    radiation.step(grid, make<Time>(5.), diagnostics);
+    // D_left = 1/18 and D_right = 1/162 m^2/s. The difference mode
+    // decays at 2 D_harmonic / dx^2, with dx = 1/2 m.
+    double const rate = 2. / (90. * .5 * .5);
+    double const damping = (1. - 2.5 * rate) / (1. + 2.5 * rate);
+    EXPECT_NEAR(grid.radiation[0] / energyDensity, 2. + 2. * damping, 2.e-12);
+    EXPECT_NEAR(grid.radiation[1] / energyDensity, 2. - 2. * damping, 2.e-12);
+    EXPECT_TRUE(grid.gas == gas);
+    EXPECT_EQ(diagnostics.radiationRetries, 0);
+}
+
+TEST(Mcfld, StiffAbsorptionResolvesTinyBackwardEulerEndpoint) {
+    auto config = benchmark(1);
+    config.mode = RadiationMode::diffusion;
+    config.radiationConstant *= 1.e-30;
+    Grid grid(config);
+    setCell(grid, 0, 1., 1.e14, 0.);
+    Radiation radiation(config);
+    radiation.initialize(grid);
+    Diagnostics diagnostics;
+    radiation.step(grid, make<Time>(1.), diagnostics);
+    double const absorption = 1.e14 / (1. + 4.e-16);
+    double const rhs = 1. + absorption * 1.e-30;
+    double const endpoint = grid.radiation[0] / energyDensity;
+    EXPECT_EQ(diagnostics.stiffRadiationSteps, 1u);
+    EXPECT_EQ(diagnostics.radiationRetries, 1);
+    EXPECT_EQ(diagnostics.radiationSubsteps, 1);
+    EXPECT_GT(endpoint, 0.);
+    EXPECT_NEAR((1. + absorption) * endpoint / rhs, 1., 2. * config.linearTolerance);
+    EXPECT_NEAR(totalEnergy(grid) / joule, 2., 2.e-13);
+}
+
+TEST(Mcfld, RetriedLeakageCountsOnlyAcceptedEscape) {
+    auto config = benchmark(1);
+    config.mode = RadiationMode::diffusion;
+    config.boundary = Boundary::outflow;
+    Grid grid(config);
+    setCell(grid, 0, 1., 0., 6.);
+    Radiation radiation(config);
+    radiation.initialize(grid);
+    Diagnostics diagnostics;
+    radiation.step(grid, make<Time>(8.), diagnostics);
+    EXPECT_GT(diagnostics.radiationRetries, 0);
+    EXPECT_GT(diagnostics.radiationSubsteps, 1);
+    EXPECT_GT(grid.radiation[0].value(), 0.);
+    EXPECT_GT(diagnostics.escapedRadiation.value(), 0.);
+    EXPECT_NEAR((totalEnergy(grid) + diagnostics.escapedRadiation) / joule, 2., 2.e-11);
+}
+
+TEST(Mcfld, HybridSlabConservesPacketAndDiffusionEnergy) {
+    auto config = benchmark(8, 10.);
+    config.ny = config.nz = 2;
+    config.packetsPerCell = 64;
+    config.seed = 9371;
+    config.linearTolerance = 1.e-12;
+    config.couplingTolerance = 1.e-9;
+    Grid grid(config);
+    for (std::size_t i = 0; i < grid.size(); ++i) {
+        bool const thick = grid.coordinates(i)[0] >= 4;
+        setCell(grid, i, thick ? .5 : 1., 0., thick ? 64. : .05);
+    }
+    Radiation radiation(config);
+    radiation.initialize(grid);
+    auto const gas = grid.gas;
+    Diagnostics diagnostics;
+    for (int step = 0; step < 6; ++step) {
+        radiation.step(grid, make<Time>(.01), diagnostics);
+        std::vector<Energy> census(grid.size());
+        for (auto const& packet : radiation.packets()) {
+            ASSERT_LT(packet.cell, grid.size());
+            ASSERT_FALSE(grid.diffusion[packet.cell]);
+            census[packet.cell] += packet.energy;
+        }
+        Energy represented{};
+        for (std::size_t i = 0; i < grid.size(); ++i) {
+            auto const field = grid.radiation[i] * grid.volume;
+            if (!grid.diffusion[i]) {
+                EXPECT_NEAR((census[i] - field) / joule, 0., 2.e-13);
+            }
+            represented += grid.diffusion[i] ? field : census[i];
+        }
+        EXPECT_NEAR(represented / joule, .75, 2.e-10);
+        EXPECT_TRUE(grid.gas == gas);
+    }
+    EXPECT_GT(diagnostics.mcToDiffusion.value(), 0.);
+    EXPECT_GT(diagnostics.diffusionToMc.value(), 0.);
+    EXPECT_EQ(diagnostics.escapedRadiation.value(), 0.);
+}
+
+TEST(Mcfld, LeakageUsesTimeRemainingAfterPacketArrival) {
+    auto config = benchmark(2);
+    config.packetsPerCell = 1;
+    config.seed = 24;    // The initial ray reaches the internal x face first at t ~ 0.02783 s.
+    for (double const remaining : {0., .04, .12}) {
+        Grid grid(config);
+        setCell(grid, 0, 1., 0., 0.);
+        setCell(grid, 1, 0., 0., 6.);
+        Radiation radiation(config);
+        radiation.initialize(grid);
+        ASSERT_EQ(radiation.packets().size(), 1u);
+        auto const& ray = radiation.packets().front();
+        ASSERT_GT(ray.direction[0], 0.);
+        auto const arrival = (grid.h[0] - ray.position[0]) / (config.lightSpeed * ray.direction[0]);
+        auto const dt = arrival + make<Time>(remaining);
+        Diagnostics diagnostics;
+        radiation.step(grid, dt, diagnostics);
+        // Optical depth 3 gives p = 8/13 and q/dx = 4/13 per second.
+        // No escaped or reflected ray can return during these intervals.
+        double const accepted = .5 * 8. / 13.;
+        double const rate = 4. / 13.;
+        double const leaked = accepted * rate * remaining / (1. + .5 * rate * dt.value());
+        EXPECT_NEAR(diagnostics.mcToDiffusion / joule, accepted, 2.e-12);
+        EXPECT_NEAR(diagnostics.diffusionToMc / joule, leaked, 2.e-12);
+        EXPECT_NEAR(grid.radiation[1] * grid.volume / joule, accepted - leaked, 2.e-11);
+        EXPECT_NEAR(totalEnergy(grid) / joule, 1.5, 2.e-11);
+    }
+}
+
+TEST(Mcfld, MovingHybridCouplesGasAndPacketMomentum) {
+    auto config = benchmark(4);
+    config.boundary = Boundary::periodic;
+    config.hydro = true;
+    config.packetsPerCell = 256;
+    config.linearTolerance = 1.e-11;
+    config.couplingTolerance = 1.e-8;
+    Grid grid(config);
+    Vec3 const velocity{.03, -.02, .015};
+    for (std::size_t i = 0; i < grid.size(); ++i) {
+        setCell(grid, i, .05, 0., i < 2 ? 16. : 0.);
+        auto& gas = grid.gas[i];
+        gas.energy = gas.thermalEnergy = 2. * energyDensity;
+        for (int d = 0; d < 3; ++d) {
+            auto const u = velocity[d] * speed;
+            gas.momentum[d] = rho * u;
+            gas.energy += .5 * rho * u * u;
+        }
+    }
+    Radiation radiation(config);
+    radiation.initialize(grid);
+    auto momentum = [&]() {
+        MomentumVector result{};
+        for (int d = 0; d < 3; ++d) {
+            for (auto const& gas : grid.gas) {
+                result[d] += grid.volume * gas.momentum[d];
+            }
+            for (auto const& packet : radiation.packets()) {
+                result[d] += packet.energy * packet.direction[d] / config.lightSpeed;
+            }
+        }
+        return result;
+    };
+    auto const initialMomentum = momentum();
+    auto const initialEnergy = totalEnergy(grid);
+    Diagnostics diagnostics;
+    for (int step = 0; step < 3; ++step) {
+        advanceStep(grid, radiation, config, make<Time>(.002), diagnostics);
+    }
+    auto const finalMomentum = momentum();
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_NEAR((finalMomentum[d] - initialMomentum[d]) * speed / joule, 0., 3.e-12);
+    }
+    EXPECT_NEAR((totalEnergy(grid) - initialEnergy) / joule, 0., 5.e-12);
+    EXPECT_EQ(diagnostics.externalWork.value(), 0.);
+}
+
+TEST(Mcfld, EmbeddedPlaneLeaksIntoSameCellStreamingFragment) {
+    auto config = benchmark(5, 10.);
+    config.problem = "sphere";
+    config.sphereLuminosity = Power{};
+    config.length = 5. * metre;
+    config.subcellInterface = true;
+    config.diffusionThreshold = 12.;
+    config.packetsPerCell = 16;
+    config.materialOpacity.model = OpacityModel::kramers;
+    config.materialOpacity.kramersCoefficient = KramersCoefficient{};
+    config.materialOpacity.scattering = opacity;
+    Grid grid(config);
+    for (std::size_t i = 0; i < grid.size(); ++i) {
+        double const x = grid.center(i)[0] / metre;
+        setCell(grid, i, 0., 0., 1., 12. + 4. * x);
+    }
+    Radiation radiation(config);
+    radiation.initialize(grid);
+    ASSERT_TRUE(grid.diffusionRegion[2].cut);
+    EXPECT_NEAR(diffusionFraction(grid, 2), .5, 2.e-14);
+    EXPECT_NEAR(grid.radiation[2] / energyDensity, 1., 2.e-14);
+    EXPECT_NEAR(radiationEnergyAverage(grid, 2) / energyDensity, .5, 2.e-14);
+    ASSERT_TRUE(radiation.packets().empty());
+
+    auto const initial = totalEnergy(grid);
+    Diagnostics diagnostics;
+    radiation.step(grid, make<Time>(1.e-5), diagnostics);
+    bool sameCell = false;
+    for (auto const& packet : radiation.packets()) {
+        ASSERT_LT(packet.cell, grid.size());
+        EXPECT_FALSE(containsDiffusion(grid, packet.cell, packet.position));
+        sameCell = sameCell || packet.cell == 2;
+    }
+    EXPECT_TRUE(sameCell);
+    EXPECT_GT(diagnostics.diffusionToMc.value(), 0.);
+    EXPECT_NEAR((totalEnergy(grid) + diagnostics.externalWork - initial) / joule, 0., 2.e-10);
+}
+
+TEST(Mcfld, MatchesOriginalCpuInterface) {
+    // Original MCFLD CPU benchmark, 100 cm cube, 4^3, 8 packets per cell,
+    // seed 42, two dt=0.02 L/c steps. Compare transfers separately: the
+    // material reservoir is much larger than the radiation pulse.
+    Config c;
+    c.nx = c.ny = c.nz = 4;
+    Grid grid(c);
+    initializeProblem(grid, c);
+    Radiation radiation(c);
+    Diagnostics d;
+    radiation.initialize(grid, &d);
+    for (int i = 0; i < 2; ++i) {
+        advanceStep(grid, radiation, c, .02 * (c.length / c.lightSpeed), d);
+    }
+    Energy total{};
+    for (size_t i = 0; i < grid.size(); ++i) {
+        total += radiationEnergyAverage(grid, i) * grid.volume;
+    }
+    EXPECT_EQ(radiation.packets().size(), 1024u);
+    EXPECT_EQ(d.crossings, 140u);
+    EXPECT_NEAR(total.value(), 12464.031612708404, 2.e-8);
+    EXPECT_NEAR(d.mcToDiffusion.value(), 9.8452082001110632, 1.e-10);
+    EXPECT_NEAR(d.diffusionToMc.value(), .50258709946038516, 1.e-10);
+}
+
+TEST(Mcfld, ChangesRepresentationWithoutDoubleCounting) {
+    auto c = benchmark(1);
+    c.packetsPerCell = 16;
+    Grid grid(c);
+    setCell(grid, 0, 1., 0., 0.);
+    Radiation radiation(c);
+    radiation.initialize(grid);
+    Diagnostics d;
+    auto const energy = totalEnergy(grid);
+    for (int pass = 0; pass < 2; ++pass) {
+        grid.kappaScattering[0] = 4. * opacity;
+        radiation.step(grid, make<Time>(.01), d);
+        EXPECT_TRUE(grid.diffusion[0]);
+        EXPECT_TRUE(radiation.packets().empty());
+        EXPECT_NEAR(grid.radiation[0] / energyDensity, 1., 2.e-13);
+        grid.kappaScattering[0] = MassOpacity{};
+        radiation.step(grid, make<Time>(.01), d);
+        EXPECT_FALSE(grid.diffusion[0]);
+        EXPECT_EQ(radiation.packets().size(), c.packetsPerCell);
+        EXPECT_NEAR((totalEnergy(grid) - energy) / joule, 0., 2.e-13);
+    }
+}
+
+TEST(Mcfld, FailedStepRestoresFieldsAndDiagnostics) {
+    auto c = benchmark(2);
+    c.mode = RadiationMode::diffusion;
+    Grid grid(c);
+    setCell(grid, 0, 1., 0., 12.);
+    setCell(grid, 1, .5, 0., 12.);
+    Radiation radiation(c);
+    radiation.initialize(grid);
+    Diagnostics d;
+    d.radiationRetries = 17;
+    // A zero extinction is illegal for forced diffusion. Reject the entire
+    // transaction and preserve the state, including previous diagnostics.
+    grid.kappaScattering[0] = MassOpacity{};
+    auto const field = grid.radiation;
+    auto const gas = grid.gas;
+    EXPECT_THROW(radiation.step(grid, make<Time>(.5), d), std::runtime_error);
+    EXPECT_EQ(d.radiationRetries, 17);
+    EXPECT_TRUE(grid.radiation == field);
+    EXPECT_TRUE(grid.gas == gas);
+    grid.kappaScattering[0] = 12. * opacity;
+    radiation.step(grid, make<Time>(.01), d);
+    EXPECT_NEAR(totalEnergy(grid) / joule, 1.75, 2.e-13);
+}
+
+TEST(Mcfld, RejectsMismatchedGridAndRollsBackPacketOverflow) {
+    auto c = benchmark(2);
+    c.maxPackets = 2 * c.packetsPerCell;
+    Grid grid(c);
+    setCell(grid, 0, 1., .01, 0.);
+    setCell(grid, 1, 1., .01, 0.);
+    Radiation radiation(c);
+    radiation.initialize(grid);
+    auto const before = radiation.packets();
+    ASSERT_EQ(before.size(), c.maxPackets);
+    Diagnostics d;
+    auto const initial = totalEnergy(grid);
+    EXPECT_THROW(radiation.step(grid, make<Time>(.1), d), std::length_error);
+    EXPECT_EQ(totalEnergy(grid).value(), initial.value());
+    ASSERT_EQ(radiation.packets().size(), before.size());
+    for (size_t i = 0; i < before.size(); ++i) {
+        EXPECT_EQ(radiation.packets()[i].randomState, before[i].randomState);
+        EXPECT_EQ(radiation.packets()[i].energy.value(), before[i].energy.value());
+        EXPECT_EQ(radiation.packets()[i].remaining.value(), before[i].remaining.value());
+    }
+    Grid smaller(benchmark(1));
+    EXPECT_THROW(radiation.updateCensus(smaller), std::invalid_argument);
+    EXPECT_THROW(radiation.step(smaller, make<Time>(.1), d), std::invalid_argument);
+    c.problem = "sphere";
+    Grid shifted(c);
+    EXPECT_THROW(radiation.initialize(shifted), std::invalid_argument);
+}
+
+}    // namespace
