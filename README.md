@@ -3497,6 +3497,14 @@ scattering coefficient are inverse code lengths. The other choices are
 `kGaussianOpacities` and `kMarshakOpacities`. The Marshak benchmark
 prescribes stationary matter and linear emission.
 
+For [OPAL Type 1 opacities](OPAL.md), use
+`opalOpacities(rho, e, mu, gamma, X, Z)` or pass an EOS temperature in K
+to `opalOpacities(rho, temperatureK, X, Z)`. OPAL supplies total Rosseland
+extinction. Planck absorption and the scattering estimate still use the
+stellar fit, with scattering capped at the tabulated total. For the
+Rosseland mean alone in cm²/g use `opalRosseland(rhoCgs, temperatureK, X, Z)`.
+An unsupported table cell raises `std::out_of_range`.
+
 Pass `&tau` after `dt` for dual-energy exchange. As in OctoTiger's radiation
 step, the input uses `tau^gamma` when the thermal residual is below
 `hydro.dualEnergy.updateSwitch * eg`. On return, the tracer is reset from the
