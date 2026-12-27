@@ -1,5 +1,6 @@
 // Check rigid AMR motion in physical coordinates and across refinement levels.
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <experimental/simd>
 #include <limits>
@@ -163,6 +164,22 @@ TEST(AmrRotation, GridVelocityRetainsOffsetsBelowAnInertialPositionUlp) {
     Vec const q{.75, .5, .5};
     EXPECT_EQ(frame.toInertialPosition(q), (Vec{.5, .5, .5}));
     EXPECT_EQ(frame.toInertialVelocity(q, {}), (Vec{.25, .25, 0.}));
+}
+
+TEST(AmrRotation, FiniteVelocitiesSurviveOverflowingIntermediateFrameSpeed) {
+    Options::Grid const grid{.scale = {.initial = 4., .rate = 0x1.8p1023}};
+    AmrFrame const frame(0., grid);
+    Vec const q{.25, .75, .5};
+    auto const x = frame.toInertialPosition(q);
+    // The peculiar speed is 2^1024, opposed by a mesh speed of 3 * 2^1020.
+    Vec const gridSpeed{0x1p1022, -0x1p1022, 1.};
+    Vec const physical{0x1.ap1023, -0x1.ap1023, 4.};
+    std::feclearexcept(FE_OVERFLOW | FE_INVALID);
+    auto const forward = frame.toInertialVelocity(q, gridSpeed);
+    auto const inverse = frame.toGridVelocity(x, physical);
+    EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID), 0);
+    EXPECT_EQ(forward, physical);
+    EXPECT_EQ(inverse, gridSpeed);
 }
 
 TEST(AmrRotation, RejectInvalidFrame) {

@@ -166,7 +166,12 @@ public:
     Vector toGridVelocity(Vector const& point, Vector velocity) const {
         auto const mesh = meshVelocity(point);
         for (int d = 0; d < 3; ++d) {
-            velocity[d] = (velocity[d] - mesh[d]) / scale_.a;
+            // The difference can exceed double range before division by a.
+            constexpr double halfMax = std::numeric_limits<double>::max() / 2;
+            if (scale_.a > 1 && (std::abs(velocity[d]) > halfMax || std::abs(mesh[d]) > halfMax))
+                velocity[d] = (0.5 * velocity[d] - 0.5 * mesh[d]) / (0.5 * scale_.a);
+            else
+                velocity[d] = (velocity[d] - mesh[d]) / scale_.a;
         }
         return toGridVector(velocity);
     }
@@ -178,7 +183,13 @@ public:
         auto const spin = rotationVelocity({scale_.a * r[0], scale_.a * r[1], scale_.a * r[2]});
         auto velocity = toInertialVector(gridVelocity);
         for (int d = 0; d < 3; ++d) {
-            velocity[d] = scale_.a * velocity[d] + (spin[d] + scale_.adot * r[d]);
+            double const mesh = spin[d] + scale_.adot * r[d];
+            // A large product can cancel against the mesh velocity. Fuse
+            // only where the two factors could produce an overflowing product.
+            if (scale_.a >= 0x1p512 || std::abs(velocity[d]) >= 0x1p512)
+                velocity[d] = std::fma(scale_.a, velocity[d], mesh);
+            else
+                velocity[d] = scale_.a * velocity[d] + mesh;
         }
         return velocity;
     }
