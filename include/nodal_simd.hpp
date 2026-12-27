@@ -545,6 +545,16 @@ private:
         return solveRiemannProblem(left, right, axis);
     }
 
+    // Accumulate the difference from the first sample so constant
+    // fluxes are unchanged even when the rounded weights do not sum to one.
+    template <typename V>
+    static void addPair(Gas<V> &a, Gas<V> &b, double wa, double wb, auto const &diff) {
+        for (int f = 0; f < fields; ++f) {
+            a[f] = dg_detail::multiplyAdd(wa, diff[f], a[f]);
+            b[f] = dg_detail::multiplyAdd(wb, diff[f], b[f]);
+        }
+    }
+
     // Integrate the same flux samples on both halves of the time step.
     template <typename V>
     auto halfAverages(auto flux) const {
@@ -554,8 +564,7 @@ private:
         Gas<V> a = first, b = first;
         for (int t = 1; t < N; ++t) {
             auto const diff = flux(time_[t - 1]) - first;
-            a += w0[t] * diff;
-            b += w1[t] * diff;
+            addPair(a, b, w0[t], w1[t], diff);
         }
         return std::pair{a, b};
     }
@@ -635,8 +644,7 @@ private:
                     auto const flux = read<V>(time_[t - 1], offset).planarFluxes();
                     for (int d = 0; d < D; ++d) {
                         auto const diff = flux[d] - first[d];
-                        a[d] += w0[t] * diff;
-                        b[d] += w1[t] * diff;
+                        addPair(a[d], b[d], w0[t], w1[t], diff);
                     }
                 }
                 columns[0][j][i] = a[0];

@@ -141,7 +141,10 @@ public:
                 for (int t = N - 1; t >= 0; --t) {
                     double const scale = dtOverH * (1 + Time::nodes[t]);
                     for (size_t i = 0; i < initial.size(); ++i) {
-                        q[t][i] = initial[i] - scale * q[0][i];
+                        for (int f = 0; f < State<D, V>::kFields; ++f) {
+                            q[t][i][f] =
+                                dg_detail::multiplyAdd(-scale, q[0][i][f], initial[i][f]);
+                        }
                     }
                 }
             } else {
@@ -158,8 +161,8 @@ public:
                         }
                         for (int t = 0; t < N; ++t) {
                             auto const &row = dg_detail::coefficients<double, integral>[t];
-                            q[t][i][f] =
-                                initial[i][f] - dtOverH * dg_detail::dot(row, column.data());
+                            q[t][i][f] = dg_detail::multiplyAdd(
+                                -dtOverH, dg_detail::dot(row, column.data()), initial[i][f]);
                         }
                     }
                 }
