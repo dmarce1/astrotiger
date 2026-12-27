@@ -18,6 +18,10 @@
 #include "amr_gravity.hpp"
 #include "amr_io.hpp"
 #include "amr_particles.hpp"
+#ifdef ASTROTIGER_CUDA
+#include "cuda_backend.hpp"
+#include "cuda_hydro.hpp"
+#endif
 #include "amr_poisson.hpp"
 #include "dark_matter.hpp"
 #include "dark_matter_detail.hpp"
@@ -416,6 +420,23 @@ TEST(AmrGravity, AcceptedMassTransfersGiveTheWorkInEachCell) {
         checkFaceWork<amr::AderHydro3D>(true, TimeStepping::subcycle, species);
     }
 }
+
+#ifdef ASTROTIGER_CUDA
+TEST(AmrGravity, CudaMassTransfersCloseEachMixedCell) {
+    if (!astro_cuda::available()) {
+        GTEST_SKIP();
+    }
+    astro_cuda::ScopedMode const gpu(astro_cuda::Mode::gpu);
+    for (auto mode : {TimeStepping::synchronized, TimeStepping::subcycle}) {
+        auto const before = astro_cuda::hydro::completedMortars();
+        checkFaceWork<amr::Hydro3D>(true, mode, 0);
+        auto const rk = astro_cuda::hydro::completedMortars();
+        EXPECT_GT(rk, before);
+        checkFaceWork<amr::AderHydro3D>(true, mode, 0);
+        EXPECT_GT(astro_cuda::hydro::completedMortars(), rk);
+    }
+}
+#endif
 
 TEST(AmrGravity, CellFieldResidualClosesTheOrientedJiangFlux) {
     // Deliberately imperfect potentials. An integral-only check or an
