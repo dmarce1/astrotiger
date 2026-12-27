@@ -79,7 +79,7 @@ class Owner : public hpx::components::component_base<Owner> {
     Vector x_, residual_, direction_, product_, input_;
 
     double direction(std::size_t i, double beta) const {
-        return residual_[i] / data_.diagonal[i] + beta * direction_[i];
+        return std::fma(beta, direction_[i], residual_[i] / data_.diagonal[i]);
     }
 
 public:
@@ -137,7 +137,7 @@ Dots Owner::advance(Phase phase, double scalar, std::vector<hpx::id_type> source
     if (phase == Phase::update) {
         for (std::size_t i = 0; i < x_.size(); ++i) {
             direction_[i] = input_[i];
-            x_[i] += scalar * direction_[i];
+            x_[i] = std::fma(scalar, direction_[i], x_[i]);
             double const r = residual_[i] -= scalar * product_[i];
             dots[0] += r * (r / data_.diagonal[i]);
             dots[1] += r * r;

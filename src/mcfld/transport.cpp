@@ -211,6 +211,7 @@ PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces 
     for (size_t cell = 0; cell < grid.size(); ++cell) {
         frameGamma[cell] = radiation_frame::lorentzFactor(frame[cell], config.lightSpeed);
     }
+    bool const affineOpacity = usesMaterialOpacity(config);
     PacketTally tally(grid.size());
     // Compact in place. Each history survives at most once, in census order.
     size_t survivors = 0;
@@ -232,17 +233,25 @@ PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces 
                 (1.0 -
                     radiation_frame::dot(packet.direction, frame[cell]) /
                         config.lightSpeed);
-            Vec3 normalizedOffset{};
-            Position const center = grid.center(cell);
-            for (int d = 0; d < 3; ++d) {
-                normalizedOffset[d] = (packet.position[d] - center[d]) / grid.spacing(cell)[d];
+            auto const width = grid.spacing(cell);
+            opacity_transport::RayExtinction sigmaA{}, sigmaS{};
+            if (affineOpacity) {
+                Vec3 normalizedOffset{};
+                Position const center = grid.center(cell);
+                for (int d = 0; d < 3; ++d) {
+                    normalizedOffset[d] = (packet.position[d] - center[d]) / width[d];
+                }
+                sigmaA = opacity_transport::alongRay(
+                    grid.absorptionExtinction[cell], normalizedOffset, packet.direction, width);
+                sigmaS = opacity_transport::alongRay(
+                    grid.scatteringExtinction[cell], normalizedOffset, packet.direction, width);
+            } else {
+                // Prescribed opacity and owner-local constant leaf data have
+                // zero slopes. They need neither a cell center nor ray offsets.
+                auto const rho = grid.gas[cell].density;
+                sigmaA.start = std::max(Extinction{}, rho * grid.kappaAbsorption[cell]);
+                sigmaS.start = std::max(Extinction{}, rho * grid.kappaScattering[cell]);
             }
-            auto const sigmaA =
-                opacity_transport::alongRay(absorptionPolynomial(grid, config, cell),
-                    normalizedOffset, packet.direction, grid.spacing(cell));
-            auto const sigmaS =
-                opacity_transport::alongRay(scatteringPolynomial(grid, config, cell),
-                    normalizedOffset, packet.direction, grid.spacing(cell));
             opacity_transport::RayExtinction const absorption{
                 (doppler * fleck[cell]) * sigmaA.start, (doppler * fleck[cell]) * sigmaA.gradient};
             opacity_transport::RayExtinction const scattering{
@@ -257,7 +266,7 @@ PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces 
                 }
                 int const sign = packet.direction[d] > 0.0 ? 1 : -1;
                 Length const face = grid.lower[d] +
-                    static_cast<double>(ijk[d] + (sign > 0 ? 1 : 0)) * grid.spacing(cell)[d];
+                    static_cast<double>(ijk[d] + (sign > 0 ? 1 : 0)) * width[d];
                 Length const distance =
                     std::max(Length{}, (face - packet.position[d]) / packet.direction[d]);
                 if (distance < faceDistance) {

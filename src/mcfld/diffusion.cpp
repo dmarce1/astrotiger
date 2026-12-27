@@ -1,3 +1,4 @@
+#include <cmath>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
@@ -74,7 +75,7 @@ namespace {
                 make<EnergyDensity>(result.recursiveNorm));
             return;
         }
-        std::vector<EnergyDensity> residual(count), z(count), direction(count), product(count);
+        std::vector<EnergyDensity> residual(count), direction(count), product(count);
         // Jacobi-preconditioned conjugate gradients on the symmetric positive
         // implicit-stage matrix. A source-scaled initial guess avoids subtracting
         // enormous absorption terms from the old radiation state in stiff cells.
@@ -86,14 +87,14 @@ namespace {
 #pragma omp simd
         for (size_t cell = 0; cell < count; ++cell) {
             residual[cell] = rhs[cell] - product[cell];
-            z[cell] = residual[cell] / diagonal[cell];
+            direction[cell] = residual[cell] / diagonal[cell];
         }
-        direction = z;
-        auto rz = dot(residual, z);
+        auto rz = dot(residual, direction);
         EnergyDensity const initialResidualNorm = sqrt(dot(residual, residual));
+        auto recursiveResidualNorm = initialResidualNorm;
         int iteration = 0;
         while (iteration < config.linearIterations) {
-            if (sqrt(dot(residual, residual)) <= target) {
+            if (recursiveResidualNorm <= target) {
                 // Recursive CG residuals can drift through cancellation. Verify
                 // against the actual matrix and restart the correction if needed,
                 // keeping all corrections within the configured iteration budget.
@@ -102,15 +103,15 @@ namespace {
                 for (size_t cell = 0; cell < count; ++cell) {
                     residual[cell] = rhs[cell] - product[cell];
                 }
-                if (sqrt(dot(residual, residual)) <= target) {
+                recursiveResidualNorm = sqrt(dot(residual, residual));
+                if (recursiveResidualNorm <= target) {
                     break;
                 }
 #pragma omp simd
                 for (size_t cell = 0; cell < count; ++cell) {
-                    z[cell] = residual[cell] / diagonal[cell];
+                    direction[cell] = residual[cell] / diagonal[cell];
                 }
-                direction = z;
-                rz = dot(residual, z);
+                rz = dot(residual, direction);
             }
             apply(direction, product);
             auto const denominator = dot(direction, product);
@@ -118,22 +119,28 @@ namespace {
                 throw std::runtime_error("diffusion linear solve lost positive definiteness");
             }
             double const alpha = rz / denominator;
+            // Once A*p has updated the residual its storage is free for
+            // z = M^-1*r. Fuse x and p only, keeping the residual subtraction
+            // and the dot products in the same order on all backends.
 #pragma omp simd
             for (size_t cell = 0; cell < count; ++cell) {
-                x[cell] += alpha * direction[cell];
+                x[cell] = make<EnergyDensity>(
+                    std::fma(alpha, direction[cell].value(), x[cell].value()));
                 residual[cell] -= alpha * product[cell];
-                z[cell] = residual[cell] / diagonal[cell];
+                product[cell] = residual[cell] / diagonal[cell];
             }
+            auto const& z = product;
             auto const nextRz = dot(residual, z);
             double const beta = nextRz / rz;
 #pragma omp simd
             for (size_t cell = 0; cell < count; ++cell) {
-                direction[cell] = z[cell] + beta * direction[cell];
+                direction[cell] = make<EnergyDensity>(
+                    std::fma(beta, direction[cell].value(), z[cell].value()));
             }
             rz = nextRz;
+            recursiveResidualNorm = sqrt(dot(residual, residual));
             ++iteration;
         }
-        EnergyDensity const recursiveResidualNorm = sqrt(dot(residual, residual));
         verify(product, iteration, initialResidualNorm, recursiveResidualNorm);
     }
 }    // namespace
