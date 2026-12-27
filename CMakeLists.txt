@@ -972,6 +972,15 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.HeatingAlias PROPERTIES PASS_REGULAR_EXPRESSION "problem=ensman_heating_m1")
   problem_test(InvalidCampaign --run.problem=subcritical_shock_m2 --grid.order=2)
   set_tests_properties(Problems.InvalidCampaign PROPERTIES WILL_FAIL TRUE)
+  # Keep both test executables in the directory that enables CUDA so CMake
+  # propagates the device runtime through the static MCFLD library.
+  add_executable(mcfld_tests tests/test_mcfld.cpp
+    tests/test_mcfld_mesh.cpp
+    tests/test_mcfld_amr.cpp
+    tests/test_mcfld_regrid.cpp)
+  target_link_libraries(mcfld_tests PRIVATE mcfld GTest::gtest_main)
+  gtest_discover_tests(mcfld_tests)
+
   problem_test(Mcfld --run.problem=mcfld --grid.cellsPerAxis=4 --run.finalTime=0.04)
   set_tests_properties(Problems.Mcfld PROPERTIES PASS_REGULAR_EXPRESSION
     "mcfld mode=interface .*diffusion_cells=32 .*packets=[1-9]")
