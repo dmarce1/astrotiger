@@ -289,6 +289,26 @@ Moments Transport::evaluate(Frame const &frame, std::span<double const> u, std::
 }
 
 namespace {
+double driftBound(Frame const &frame) {
+    // Bound |Q| by the physical acceleration norm and Frobenius
+    // norm of K in the local orthonormal frame.
+    Vec const a = frame.fromCov(frame.adm.dLapse);
+    Mat mixed{};
+    for (int i = 0; i < 3; ++i) {
+        Vec row{};
+        for (int j = 0; j < 3; ++j) {
+            row[j] = frame.adm.extrinsic[fo_ccz4::metric(i, j)];
+        }
+        mixed[i] = frame.fromCov(row);
+    }
+    double square = 0;
+    for (int i = 0; i < 3; ++i) {
+        auto const k = frame.fromCov({mixed[0][i], mixed[1][i], mixed[2][i]});
+        square += dot(k, k);
+    }
+    return std::sqrt(dot(a, a)) + frame.adm.lapse * std::sqrt(square);
+}
+
 struct Mesh {
     Shape shape;
     Vec halfCourant{};
@@ -429,23 +449,7 @@ void Transport::advance(Shape shape, Vec const &dx, double dt,
             speed[d] = std::max(speed[d], frame.speed(d));
         }
         if (groups.size() > 1) {
-            // Bound |Q| by the physical acceleration norm and Frobenius
-            // norm of K in the local orthonormal frame.
-            Vec const a = frame.fromCov(frame.adm.dLapse);
-            Mat mixed{};
-            for (int i = 0; i < 3; ++i) {
-                Vec row{};
-                for (int j = 0; j < 3; ++j) {
-                    row[j] = frame.adm.extrinsic[fo_ccz4::metric(i, j)];
-                }
-                mixed[i] = frame.fromCov(row);
-            }
-            double square = 0;
-            for (int i = 0; i < 3; ++i) {
-                auto const k = frame.fromCov({mixed[0][i], mixed[1][i], mixed[2][i]});
-                square += dot(k, k);
-            }
-            maxDrift = std::max(maxDrift, std::sqrt(dot(a, a)) + frame.adm.lapse * std::sqrt(square));
+            maxDrift = std::max(maxDrift, driftBound(frame));
         }
     }
     double const factor = groups.empty() ? 0 : spectralFactor(groups);
@@ -475,7 +479,7 @@ void Transport::advance(Shape shape, Vec const &dx, double dt,
 void advanceCoupled(Transport &transport, Shape shape, Vec const &dx, double dt,
     std::span<Cell const> current, std::span<double const> radiation, std::span<Cell> next,
     std::span<double> updated, Opacity const &opacity, bool fixedMetric,
-    fo_ccz4::Parameters const &gravity) {
+    fo_ccz4::Parameters const &gravity, std::span<radiation::FrequencyGroup const> groups) {
     Mesh const mesh(shape, dx, dt);
     if (current.data() == next.data() || current.size() != mesh.cells || next.size() != mesh.cells) {
         throw std::invalid_argument("Invalid coupled radiation mesh");
@@ -486,14 +490,22 @@ void advanceCoupled(Transport &transport, Shape shape, Vec const &dx, double dt,
     if (!fixedMetric) {
         gravity.validate();
     }
-    bool const implicit = !transport.pn() && transport.degree() == 1;
+    bool const implicit = groups.empty() && !transport.pn() && transport.degree() == 1;
     bool const exchangeActive = opacity.absorption != 0 || opacity.scattering != 0;
-    std::size_t const nf = transport.fields();
-    initialize(mesh.cells, nf, radiation, updated);
+    if (exchangeActive && !groups.empty()) {
+        throw std::invalid_argument("Gray opacity cannot be applied to frequency groups");
+    }
+    double const factor = groups.empty() ? 0 : spectralFactor(groups);
+    double maxDrift = 0;
+    std::size_t const width = transport.fields() * std::max<std::size_t>(1, groups.size());
+    initialize(mesh.cells, width, radiation, updated);
     std::ranges::copy(current, next.begin());
     Vec speed{};
     for (Cell const &cell : current) {
         Frame const frame(cell.geometry);
+        if (groups.size() > 1) {
+            maxDrift = std::max(maxDrift, driftBound(frame));
+        }
         for (int d = 0; d < 3; ++d) {
             if (shape[d] > 1) {
                 double const bound = fixedMetric ? frame.speed(d) :
@@ -502,7 +514,7 @@ void advanceCoupled(Transport &transport, Shape shape, Vec const &dx, double dt,
             }
         }
     }
-    mesh.check(2 * dot(speed, mesh.halfCourant));
+    mesh.check(2 * dot(speed, mesh.halfCourant) + dt * factor * maxDrift);
     for (std::size_t i = 0; i < mesh.cells; ++i) {
         auto const &g = current[i].geometry;
         auto const &u = current[i].gas;
@@ -513,7 +525,7 @@ void advanceCoupled(Transport &transport, Shape shape, Vec const &dx, double dt,
         State gain{};
         Material const medium = implicit || !exchangeActive ? Material{} : opacity.at(frame, gas.primitive);
         auto const stress = transport.updateCell(frame, i, dt, medium, radiation, updated, gain,
-            {}, left, right, mesh.halfCourant);
+            groups, left, right, mesh.halfCourant);
         auto local = valencia::sources(g, gas);
         local[valencia::tau] += gain[0];
         for (int k = 0; k < 3; ++k) {
@@ -536,7 +548,7 @@ void advanceCoupled(Transport &transport, Shape shape, Vec const &dx, double dt,
                 continue;
             }
             double const c = mesh.halfCourant[d];
-            viscosity(radiation, updated, i, j, nf, speed[d] * c);
+            viscosity(radiation, updated, i, j, width, speed[d] * c);
             auto const f = gas.flux(g, u, d);
             for (std::size_t k = 0; k < u.size(); ++k) {
                 double const jump = c * speed[d] * (current[j].gas[k] - u[k]);
@@ -561,10 +573,10 @@ void advanceCoupled(Transport &transport, Shape shape, Vec const &dx, double dt,
         }
         if (implicit) {
             State rad;
-            std::copy_n(updated.begin() + i * nf, nf, rad.begin());
+            std::copy_n(updated.begin() + i * width, rad.size(), rad.begin());
             if (exchangeActive) {
                 exchange(cell.geometry, rad, cell.gas, opacity, dt);
-                std::ranges::copy(rad, updated.begin() + i * nf);
+                std::ranges::copy(rad, updated.begin() + i * width);
             } else {
                 Frame(cell.geometry).m1(rad);
             }

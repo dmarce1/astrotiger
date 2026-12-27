@@ -73,3 +73,28 @@ the collision solver.
   per net electron in the kernel's order. The local solver includes their
   rest mass and pressure. Hydrodynamic transport of a pair-bearing material
   must use a matching composition-aware EOS.
+
+## Combined finite-volume step
+
+For a gamma-law gas without pairs, `advanceSpectral` combines spatial and
+frequency transport, the Valencia update, optional dynamical gravity
+and a backward Euler collision step for M1 through M4. The solver supplies
+the frequency edges, so the two operators cannot silently select different
+grids. Construct the solver and its scratch once per worker.
+
+```cpp
+using Solver = radiation::MultigroupExchange<2>;
+Solver solver(bands, radiation::Redistribution::none, radiation::Compton::full);
+std::vector<Solver::Moments> scratch(bands.size());
+grrad::Transport transport(2, false);
+grrad::advanceSpectral(transport, shape, dx, dt, cells, initial, next, updated,
+    solver, scratch, mu, gamma);
+```
+
+The input and trial output use separate buffers. The flat radiation arrays
+have the densitized cell, band and moment layout of `Transport::advance`.
+Only the per-worker scratch uses local, undensitized components. All bands
+contribute to the stress used by FO-CCZ4 when `fixedMetric` is false.
+For transport alone, supply bands and zero gray opacities to
+`advanceCoupled`. This also supports PN. Pair-bearing gas requires the
+composition-aware local interface described above.

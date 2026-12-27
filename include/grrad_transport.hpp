@@ -58,7 +58,7 @@ public:
 private:
     friend void advanceCoupled(Transport &, Shape, Vec const &, double, std::span<Cell const>,
         std::span<double const>, std::span<Cell>, std::span<double>, Opacity const &, bool,
-        fo_ccz4::Parameters const &);
+        fo_ccz4::Parameters const &, std::span<radiation::FrequencyGroup const>);
     Moments updateCell(Frame const &frame, std::size_t cell, double dt, Material const &matter,
         std::span<double const> input, std::span<double> output, State &gain,
         std::span<radiation::FrequencyGroup const> groups, Shape const &left, Shape const &right,
@@ -73,7 +73,9 @@ private:
 // Coupled gas, radiation and optional dynamical geometry. A Cowling step
 // keeps the supplied slicing fixed. The returned arrays are disjoint from
 // the input and are scratch on failure. Use a single stage for first order.
-// M1 uses a backward Euler exchange substep, higher moments explicit rates.
+// Gray M1 uses backward Euler exchange, higher moments explicit rates.
+// With groups, set both gray opacities to zero. The step transports all
+// bands and their summed stress. advanceSpectral adds full local exchange.
 struct Cell {
     fo_ccz4::State geometry = fo_ccz4::minkowski();
     valencia::Conserved gas{};
@@ -82,6 +84,7 @@ struct Cell {
 void advanceCoupled(Transport &transport, Shape shape, Vec const &dx, double dt,
     std::span<Cell const> current, std::span<double const> radiation, std::span<Cell> next,
     std::span<double> updated, Opacity const &opacity, bool fixedMetric = true,
-    fo_ccz4::Parameters const &gravity = {});
+    fo_ccz4::Parameters const &gravity = {},
+    std::span<radiation::FrequencyGroup const> groups = {});
 
 } // namespace grrad

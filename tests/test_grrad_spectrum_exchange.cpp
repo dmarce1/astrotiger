@@ -1,6 +1,8 @@
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
+#include <span>
 #include <stdexcept>
 
 #include <gtest/gtest.h>
@@ -159,6 +161,60 @@ TEST(GrRadSpectrumExchange, RejectsNonrelativisticGasKernelsBeforeMutation) {
         std::invalid_argument);
     EXPECT_EQ(gas, lab.material(frame));
     EXPECT_EQ(photons, lab.photons<1>());
+}
+
+template <int rank>
+void checkCoupled() {
+    Lab const lab;
+    auto adm = curvedFrame().adm;
+    adm.dLapse = {};
+    adm.extrinsic = {};
+    auto const metric = fo_ccz4::fromAdm(adm);
+    grrad::Frame const frame(metric);
+    grrad::Transport transport(rank, false, 8);
+    radiation::MultigroupExchange<rank> solver(
+        bands, radiation::Redistribution::none, radiation::Compton::full);
+    auto scratch = lab.photons<rank>();
+    std::array<grrad::Cell, 3> cells{}, next{};
+    constexpr auto nf = (rank + 1) * (rank + 1);
+    std::array<double, 3 * 2 * nf> start{}, end{};
+    for (std::size_t i = 0; i < cells.size(); ++i) {
+        cells[i] = {metric, lab.material(frame)};
+        for (std::size_t b = 0; b < bands.size(); ++b) {
+            transport.isotropic(frame, (1 + i) * scratch[b][0],
+                std::span(start).subspan((2 * i + b) * nf, nf));
+        }
+    }
+    grrad::advanceSpectral(transport, {3, 1, 1}, {1, 0, 0}, .01, cells, start, next, end,
+        solver, scratch, lab.mu, adiabatic);
+    std::array<double, 4> change{};
+    double transported = 0;
+    for (std::size_t i = 0; i < cells.size(); ++i) {
+        EXPECT_EQ(next[i].gas[valencia::mass], cells[i].gas[valencia::mass]);
+        for (int k = 0; k < 4; ++k) {
+            int const gasField = k ? k - 1 : valencia::tau;
+            change[k] += next[i].gas[gasField] - cells[i].gas[gasField];
+            for (std::size_t b = 0; b < bands.size(); ++b) {
+                auto const index = (2 * i + b) * nf + k;
+                change[k] += end[index] - start[index];
+            }
+        }
+        transported += end[i * 2 * nf] - start[i * 2 * nf];
+    }
+    EXPECT_GT(std::abs(transported), 1.e-10 * lab.bb);
+    EXPECT_GT(std::abs(next[0].gas[0] - cells[0].gas[0]), 1.e-10 * lab.bb);
+    for (double const delta : change) {
+        EXPECT_NEAR(delta, 0., 1.e-14 * frame.volume * lab.density);
+    }
+    EXPECT_THROW(grrad::advanceSpectral(transport, {3, 1, 1}, {1, 0, 0}, .01, cells, start,
+        next, end, solver, std::span(scratch).first(1), lab.mu, adiabatic), std::invalid_argument);
+}
+
+TEST(GrRadSpectrumExchange, CoupledPeriodicBandsConserveGasAndPhotonFourMomentum) {
+    checkCoupled<1>();
+    checkCoupled<2>();
+    checkCoupled<3>();
+    checkCoupled<4>();
 }
 
 } // namespace

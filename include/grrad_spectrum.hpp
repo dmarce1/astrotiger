@@ -2,10 +2,12 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <span>
 #include <stdexcept>
 
 #include "grrad.hpp"
+#include "grrad_transport.hpp"
 #include "multigroup.hpp"
 #include "valencia.hpp"
 
@@ -86,6 +88,40 @@ valencia::Conserved spectrumRate(Frame const &frame, radiation::MultigroupExchan
     }
     auto const packed = frame.pack(gain.energy, gain.momentum);
     return {packed[1], packed[2], packed[3], 0, packed[0]};
+}
+
+// One operator-split multi-band step for a gamma-law Valencia fluid. The
+// source and the transport use exactly the same frequency grid. Supply one
+// band block of scratch per worker, reused for every cell. Pair chemistry
+// needs its own material EOS and is available via exchangeSpectrum above.
+template <int rank>
+void advanceSpectral(Transport &transport, Shape shape, Vec const &dx, double dt,
+    std::span<Cell const> current, std::span<double const> radiation, std::span<Cell> next,
+    std::span<double> updated, radiation::MultigroupExchange<rank> &solver,
+    std::span<typename radiation::MultigroupExchange<rank>::Moments> scratch,
+    double mu, double gamma, bool fixedMetric = true, fo_ccz4::Parameters const &gravity = {}) {
+    auto const groups = solver.groups();
+    if (!solver.full() || transport.pn() || transport.degree() != rank ||
+        scratch.size() != groups.size() || !solver.pairGammas().empty()) {
+        throw std::invalid_argument("Expected matching GR moments, full thermal solver and scratch");
+    }
+    advanceCoupled(transport, shape, dx, dt, current, radiation, next, updated,
+        Opacity{0, 0, 1, gamma}, fixedMetric, gravity, groups);
+    if (dt == 0) {
+        return;
+    }
+    std::size_t const fields = transport.fields();
+    for (Cell &cell : next) {
+        Frame const frame(cell.geometry);
+        for (std::size_t b = 0; b < groups.size(); ++b) {
+            transport.unpack(frame, updated.subspan(b * fields, fields), scratch[b]);
+        }
+        exchangeSpectrum(frame, solver, scratch, cell.gas, mu, gamma, dt);
+        for (std::size_t b = 0; b < groups.size(); ++b) {
+            transport.pack(frame, scratch[b], updated.subspan(b * fields, fields));
+        }
+        updated = updated.subspan(fields * groups.size());
+    }
 }
 
 } // namespace grrad

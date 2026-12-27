@@ -149,7 +149,9 @@ of the frame and the angular projection.
   moment-integrated $mQ$ source remains. Apply the frequency-dependent
   collision step separately in the local orthonormal frame. Gas and
   spectral data must use the same units and the full relativistic
-  collision kernel. A gray calculation has no frequency boundary flux.
+  collision kernel. For M1–M4, `advanceSpectral` combines these steps for
+  a gamma-law fluid without pairs. A gray calculation has no frequency
+  boundary flux.
 * [Diffusion and packets](GRRAD_DIFFUSION.md) use proper distances
   and the fluid tetrad. The dedicated [implicit diffusion solver](include/grrad_fld.hpp)
   is for stationary material, zero shift and static orthogonal coordinates.
@@ -165,6 +167,21 @@ of the frame and the angular projection.
   [Rahman et al.](https://arxiv.org/abs/1901.10523) and
   [Foucart](https://arxiv.org/abs/1708.08452). The moving hybrid interface
   is an adaptation of AstroTiger's half-range current matching.
+
+## Verification and scope
+
+`GrRadDiffusion.CircularPhotonOrbitsInCartesianKerrSchild` uses the analytic
+equatorial photon orbits of [Cardoso et al., Eqs. (79)–(81)](https://arxiv.org/pdf/0812.1806#page=7).
+For spin 0 and 0.8 it checks both directions, the initial coordinate velocity
+and momentum derivative, and the position after a quarter orbit. The
+Kerr–Schild Cartesian radius is $\sqrt{r^2+a^2}$ in the equatorial plane.
+Each refinement from 32 to 64 to 128 steps must reduce the relative
+position error by a factor greater than 3.7.
+
+A separate smooth-field check uses `grrad packet N 1 ray.csv`. At
+$N=16,32,64,128$ the maximum fractional drift of the Killing energy
+relative to its initial value was $4.69\times10^{-5}$, $1.18\times10^{-5}$,
+$2.97\times10^{-6}$ and $7.43\times10^{-7}$, respectively.
 
 These operators are local CPU implementations. They do not select an
 existing CUDA kernel, perform distributed ghost exchanges, or provide

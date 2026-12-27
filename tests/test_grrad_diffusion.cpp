@@ -1,11 +1,13 @@
 #include <array>
 #include <cmath>
+#include <numbers>
 #include <random>
 #include <stdexcept>
 
 #include <gtest/gtest.h>
 
 #include "grrad_diffusion.hpp"
+#include "kerr_schild.hpp"
 
 namespace {
 using namespace grrad;
@@ -303,6 +305,51 @@ TEST(GrRadDiffusion, ImplicitStaticLinePreservesTolmanAndKillingEnergy) {
     EXPECT_GT(J[0], 1);
     matter[0].velocity[0] = .5;
     EXPECT_THROW(advanceStaticDiffusion(J, frames, matter, 0, 1, 1), std::domain_error);
+}
+
+TEST(GrRadDiffusion, CircularPhotonOrbitsInCartesianKerrSchild) {
+    // Equatorial null circular solutions, Cardoso et al. (2009), Eqs. (79)-(81).
+    // Kerr-Schild azimuth and coordinate time differ from Boyer-Lindquist
+    // by functions of r alone. A circular trajectory has the same omega.
+    for (double const a : {0., .8}) {
+        PacketMetric const metric = [a](double, Vec const &x) {
+            return Frame(fo_ccz4::kerr_schild::sample(x, a).state);
+        };
+        for (double const sign : {-1., 1.}) {
+            SCOPED_TRACE(a);
+            SCOPED_TRACE(sign);
+            double const r = 2 * (1 + std::cos(2 * std::acos(-sign * a) / 3));
+            double const radius = std::hypot(r, a);
+            double const omega = sign / (r * std::sqrt(r) + sign * a);
+            Packet start{{radius, 0, 0}, {}};
+            Frame const frame = metric(0, start.position);
+            Vec direction = frame.adm.shift;
+            direction[1] += radius * omega;
+            for (double &x : direction)
+                x /= frame.adm.lapse;
+            Vec const n = frame.toLocal(direction);
+            ASSERT_NEAR(dot(n, n), 1, 2.e-14);
+            start.momentum = frame.lower(n);
+            auto const rates = packetRates(frame, start, {});
+            EXPECT_NEAR(rates.velocity[0], 0, 1.e-14);
+            EXPECT_NEAR(rates.velocity[1], radius * omega, 1.e-14);
+            EXPECT_NEAR(rates.force[0], -omega * start.momentum[1], 1.e-14);
+            EXPECT_NEAR(rates.force[1], omega * start.momentum[0], 1.e-14);
+            double previous = 0;
+            for (int const steps : {32, 64, 128}) {
+                Packet packet = start;
+                double const dt = std::numbers::pi / (2 * steps * std::abs(omega));
+                for (int i = 0; i < steps; ++i)
+                    advancePacket(packet, metric, i * dt, dt, {}, 0, 0, 1, .5, .5);
+                auto const &x = packet.position;
+                double const error = std::hypot(x[0], x[1] - sign * radius, x[2]) / radius;
+                if (steps > 32)
+                    EXPECT_GT(previous / error, 3.7);
+                previous = error;
+            }
+            EXPECT_LT(previous, 2.e-4);
+        }
+    }
 }
 
 } // namespace
