@@ -13,6 +13,7 @@
 #include <string>
 
 #include "cosmology.hpp"
+#include "gravity.hpp"
 #include "multigroup.hpp"
 #include "riemann_solver.hpp"
 
@@ -107,6 +108,8 @@ struct Options {
         bool selfGravity = false;
         int multipoleDegree = 4;
         bool darkMatter = false;
+        gravity::Method solver = gravity::Method::multigrid;
+        int dimensions = 3;
     } gravity;
 
     struct Output {
@@ -137,6 +140,7 @@ struct Options {
         ar & radiation.redistribution & radiation.compton & radiation.gasTemperature
            & radiation.gasBeta;
         ar & gravity.multipoleDegree & gravity.selfGravity & gravity.darkMatter;
+        ar & gravity.solver & gravity.dimensions;
         ar & output.enabled & output.interval;
         ar & checkpoint.restart & checkpoint.interval;
     }

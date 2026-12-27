@@ -56,8 +56,8 @@ double Particles::potentialEnergy(gravity::Solver const &field) const {
     return detail::potentialEnergy(particles_, cloud, field);
 }
 
-Evolution::Evolution(
-    std::span<Particle> particles, int width, double length, double constant, int order)
+Evolution::Evolution(std::span<Particle> particles, int width, double length, double constant,
+    int order, gravity::Method method)
   : particles_(particles, length)
   , width_(width)
   , constant_(constant)
@@ -65,7 +65,7 @@ Evolution::Evolution(
         {.boundary = gravity::Boundary::periodic,
             .order = order,
             .gravitationalConstant = constant,
-            .tolerance = 1.e-11}) {
+            .tolerance = 1.e-11, .method = method}) {
     if (particles.empty() || width < 4) {
         throw std::invalid_argument(
             "Dark matter requires particles and at least four cells per axis");

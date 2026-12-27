@@ -1,0 +1,124 @@
+# Cell-centered fast multipole gravity
+
+Choose `--gravity.solver=fmm` or set `gravity::Options::method` to
+`gravity::Method::fmm`. The [implementation](../src/gravity_fmm.cpp) is a CPU
+solver on a uniform power-of-two grid. Reuse a [solver](../include/gravity.hpp)
+at fixed width and box length. A local AMR calculation continues to deposit
+on its existing auxiliary grid and gather by the volume adjoint.
+
+| Option | Effect on FMM |
+| --- | --- |
+| `gravity.dimensions=2` | Square grid, logarithmic gravity, mass per unit depth |
+| `gravity.dimensions=3` (default) | Cubic grid, Newtonian gravity |
+| `run.mode=periodic` | Ewald sum, mean density removed and mean potential set to zero |
+| `run.mode=multipole` or `james` | Isolated volume potential, including exterior ghost cells |
+| `grid.order=2` or `4` | Centered gradient with one or two ghost layers |
+
+The last two isolated names select different boundary constructions for
+multigrid. Both lead to the same free-space problem for FMM, including
+when a source lies outside the central expansion sphere. Neither construction
+is needed to evaluate the volume integral directly. FMM works with
+`ASTROTIGER_JAMES=OFF`. Hydrodynamic boundary conditions remain independent.
+
+## Discretization
+
+As in [Ethridge and Greengard](https://math.nyu.edu/~greengar/poiss2d.pdf),
+the solve evaluates a volume potential. For cell width h, box length L = nh
+and integer cell separation j, a source contributes G h² ρ times
+
+* −1/|j| in three dimensions
+* 2 log(|j|/n) in two dimensions.
+
+Both choices give ∇²Φ = 4πGρ. The 2D potential is that of a distribution
+uniform along the omitted axis. A unit point source has zero potential at
+distance L in free space.
+
+For the singular sample j = 0 use a corrected trapezoidal rule, a local
+quadrature correction of the kind discussed by
+[Aguilar and Chen](https://math.nyu.edu/~yuchen/onr/logcorr2.pdf) for the
+logarithm and in the [3D Coulomb quadrature literature](https://www.sciencedirect.com/science/article/pii/S0898122105000556).
+Let C be the regular part of the mean-zero periodic unit-box Green
+function at the origin. The diagonal weight is −C in 3D and
+−C − 2 log n in 2D. These weights cancel the regular field of a uniform
+lattice of spacing h. This treats the input as samples at cell centers.
+A piecewise constant reconstruction integrated over every source cell
+would define a different quadrature.
+
+## Translations and cost
+
+[Dehnen](https://arxiv.org/abs/astro-ph/0202512) describes symmetric
+Cartesian cell interactions. This implementation adapts CosmicTiger's
+compact Cartesian basis, full quadratic tensor and scaled translations.
+The reference paths in CosmicTiger are `docs/generated_fmm.md`,
+`tools/cartesian/ewald.py` and `cosmictiger/gravity/periodic_fmm.hpp`.
+The grid geometry permits reuse of translation operators by relative
+position, as in [Ying, Biros and Zorin](https://web.stanford.edu/~lexing/fmm.pdf).
+No generated particle kernel or cosmological unit conversion is required.
+
+1. A leaf spans up to 4³ or 8² cells. Accumulate signed divided powers
+   of the source offsets and shift the multipoles up the tree (P2M, M2M).
+2. Boxes closer than three box widths open together. At each child translate
+   the other children of nearby parents into its local expansion (M2L).
+   The actual translations retain all pairs of ranks whose sum is at most
+   8 in 3D or 12 in 2D, including the highest source rank for the scalar.
+   The local derivative and source moment bases are dual. Above rank two
+   the Laplace trace identity eliminates two or more derivatives along the
+   last axis. A 3D box thus stores 82 coefficients and a 2D box stores 26.
+3. Propagate local expansions depth first (L2L). Evaluate them at cell
+   centers (L2P) and add the tabulated near field (P2P). Isolated ghost
+   targets follow the same tree with zero exterior density. Periodic ghosts
+   copy the corresponding interior values.
+
+Work and source storage are linear in the number of cells at fixed degree.
+The local expansion stack grows with tree depth. All levels reuse one
+set of Green derivatives, grouped by reflection. At a given target rank,
+adjacent Cartesian powers access contiguous derivatives. On the two
+coarsest periodic levels, multiple translations from the same physical
+box are summed before contraction. For example, the first 3D subdivision
+requires only eight translations per target after this reduction.
+
+## Periodicity
+
+[Yan and Shelley](https://www.sciencedirect.com/science/article/pii/S0021999117308501)
+split periodicity into a finite near field and a precomputed far-field
+translation. Here a single root M2L represents the periodic Green function
+minus the same explicitly traversed lattice images with |m|² < 9. The
+unwrapped displacement identifies each image even if two images fold
+onto the same source box.
+
+In unit-box coordinates, take α = 2. The real-space summand at r = |x + m|
+is −erfc(αr)/r in 3D and Ei(−α²r²) in 2D. Both reciprocal sums use the
+nonzero integer waves k with coefficient
+
+$$
+-\frac{\exp(-\pi^2 |k|^2/\alpha^2)}{\pi |k|^2}
+\cos(2\pi k\cdot x).
+$$
+
+Add π/α² to remove the real-space mean. Differentiate at the origin after
+analytically removing the central singularity. The implementation sums
+|m| ≤ 5 and |k| ≤ 6 in extended precision at setup. The neutralizing
+background gives the regular kernel a constant Laplacian of −4π, which
+is why the full Hessian and second moments are needed.
+
+## Accuracy and checks
+
+The FMM truncation and quadrature errors differ from a multigrid stencil
+residual. The multigrid tolerance, exterior multipole degree and cycle
+limit do not tune the tree. Both cycle counters and residual slots are
+unused and zero. The expansion degree is fixed, so refinement eventually
+reaches a truncation floor. Reciprocity concerns the potential map.
+A centered gradient of the approximate field can still have a net force
+defect. Existing kick corrections remain in the coupling paths.
+
+The [unit tests](../tests/test_gravity_fmm.cpp) use direct point-pair sums,
+an independent periodic sum at α = 2.7, signed sources, ghost cells, a
+constant offset, reciprocity and the analytic wave, sphere and disk.
+The executable cases also exercise the solver selection and time-dependent
+gravity callers.
+
+```sh
+cmake --build build --target gravity_tests dark_matter_tests astrotiger
+ctest --test-dir build -R 'GravityFmm|GravityBadSolver' --output-on-failure
+./build/astrotiger --run.problem=gravity --gravity.solver=fmm --gravity.dimensions=2 --run.mode=periodic --grid.order=4 --grid.cellsPerAxis=64 --output.enabled=false
+```

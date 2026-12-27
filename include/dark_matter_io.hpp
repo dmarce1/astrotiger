@@ -16,6 +16,7 @@ struct Parameters {
     double length;
     double constant;
     cosmology::ScaleFactor scale;
+    gravity::Method method = gravity::Method::multigrid;
 };
 
 struct Snapshot {

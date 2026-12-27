@@ -40,6 +40,7 @@ struct GravityCheckpoint {
     double constant;
     // A non-null vector selects a joint checkpoint, even when empty before a read.
     std::vector<dark_matter::Particle> *particles = nullptr;
+    gravity::Method method = gravity::Method::multigrid;
 };
 
 namespace detail {
@@ -300,7 +301,7 @@ namespace detail {
                 if (version == 1)
                     forbid("dimensions", "layout_mode", "block_size");
                 if (!hasGravity)
-                    forbid("gravity_box_length", "gravity_constant");
+                    forbid("gravity_box_length", "gravity_constant", "gravity_solver");
                 if (version != 8 && (file.attrExists("particle_count") || file.nameExists("particles"))) {
                     throw std::runtime_error("Unexpected AMR particle data in " + path);
                 }
@@ -318,6 +319,10 @@ namespace detail {
             if (gravity) {
                 require("gravity_box_length", gravity->length);
                 require("gravity_constant", gravity->constant);
+                if (writing || file.attrExists("gravity_solver"))
+                    require("gravity_solver", int(gravity->method));
+                else if (gravity->method != gravity::Method::multigrid)
+                    throw std::runtime_error("Legacy AMR gravity checkpoints use multigrid");
             }
             if ((version == 4) != mhd) {
                 throw std::runtime_error("Incompatible AMR fluid model in " + path);

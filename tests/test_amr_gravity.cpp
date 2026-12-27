@@ -777,7 +777,8 @@ TEST(AmrGravity, CheckpointRestoresFieldAndRejectsDifferentGravity) {
     ASSERT_TRUE(first.adapt(10.));
     amr::writeCheckpoint(mesh, path.string(), 1, time, config);
     EXPECT_THROW(amr::readCheckpoint(restored, path.string()), std::runtime_error);
-    for (auto const other : {amr::GravityCheckpoint{1., 0.25}, amr::GravityCheckpoint{3., 1.}}) {
+    for (auto const other : {amr::GravityCheckpoint{1., 0.25}, amr::GravityCheckpoint{3., 1.},
+             amr::GravityCheckpoint{3., 0.25, nullptr, gravity::Method::fmm}}) {
         EXPECT_THROW(amr::readCheckpoint(restored, path.string(), 1., other), std::runtime_error);
     }
     auto const step = amr::readCheckpoint(restored, path.string(), 1., config);

@@ -45,6 +45,7 @@ class PeriodicGravity {
     Mesh &mesh_;
     double length_;
     double constant_;
+    gravity::Method method_;
     int width_ = 0;
     std::unique_ptr<gravity::Solver> solver_;
     std::vector<Diagnostics> diagnostics_;    // Only the Poisson solver needs these.
@@ -124,7 +125,7 @@ class PeriodicGravity {
             solver_.reset();
             solver_ = std::make_unique<gravity::Solver>(width, length_,
                 gravity::Options{.boundary = gravity::Boundary::periodic,
-                    .gravitationalConstant = constant_, .tolerance = 1.e-11});
+                    .gravitationalConstant = constant_, .tolerance = 1.e-11, .method = method_});
             width_ = width;
         }
         diagnostics_.resize(mesh_.size());
@@ -559,8 +560,9 @@ public:
     // go through adapt() or regrid() so the gravitational field follows.
     // Keep any supplied particle storage alive and unchanged between calls.
     PeriodicGravity(Mesh &mesh, double length, double constant,
-        std::span<dark_matter::Particle> particles)
-      : PeriodicGravity(mesh, length, constant, nullptr, particles, !particles.empty()) {}
+        std::span<dark_matter::Particle> particles, gravity::Method method = gravity::Method::multigrid)
+      : PeriodicGravity(mesh, length, constant, nullptr, particles, !particles.empty(), nullptr,
+            method) {}
 
     PeriodicGravity(Mesh &mesh, double length, double constant,
         distributed::Result *traffic = nullptr)
@@ -569,13 +571,17 @@ public:
     // An empty owner still participates in every mixed collective.
     PeriodicGravity(Mesh &mesh, double length, double constant,
         distributed::Result *traffic, std::span<dark_matter::Particle> particles, bool mixed,
-        std::vector<distributed::Body> *owned = nullptr)
+        std::vector<distributed::Body> *owned = nullptr,
+        gravity::Method method = gravity::Method::multigrid)
       : mesh_(mesh)
       , length_(length)
       , constant_(constant)
+      , method_(method)
       , traffic_(traffic)
       , mixed_(mixed)
       , bodies_(particles) {
+        if (traffic && method_ == gravity::Method::fmm)
+            throw std::invalid_argument("AMR FMM gravity requires a single locality");
         if (mesh.omega().rotating() || mesh.scale().enabled()) {
             throw std::invalid_argument("Periodic self-gravity requires a stationary mesh");
         }

@@ -311,7 +311,7 @@ set_property(SOURCE src/gravity.cpp APPEND PROPERTY COMPILE_OPTIONS
   $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-ffp-contract=off>)
 
 function(gravity_target target)
-  add_library(${target} STATIC ${ARGN} src/gravity.cpp src/gravity_multipole.cpp)
+  add_library(${target} STATIC ${ARGN} src/gravity.cpp src/gravity_fmm.cpp src/gravity_multipole.cpp)
   target_include_directories(${target} PUBLIC ${PROJECT_SOURCE_DIR}/include)
   target_compile_options(${target} PRIVATE ${CXX_FLAGS}
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
@@ -544,6 +544,25 @@ if(BUILD_TESTING)
     --initial.totalMass=0.01 --grid.boxLength=2)
   problem_test(GravityPeriodic --run.problem=gravity --run.mode=periodic --grid.order=4
     --grid.cellsPerAxis=16)
+  foreach(dim 2 3)
+    foreach(boundary multipole james periodic)
+      problem_test(GravityFmm${dim}_${boundary} --run.problem=gravity --run.mode=${boundary}
+        --gravity.solver=fmm --gravity.dimensions=${dim} --grid.cellsPerAxis=16 --grid.order=4)
+      set_tests_properties(Problems.GravityFmm${dim}_${boundary} PROPERTIES
+        PASS_REGULAR_EXPRESSION "solver=fmm dimensions=${dim} phi_relative_l2=[0-9]")
+    endforeach()
+  endforeach()
+  problem_test(GravityFmmBadDimensions --run.problem=gravity --gravity.dimensions=2)
+  problem_test(GravityBadSolver --run.problem=gravity --gravity.solver=unknown)
+  set_tests_properties(Problems.GravityFmmBadDimensions Problems.GravityBadSolver PROPERTIES WILL_FAIL TRUE)
+  problem_test(GravityFmmDarkMatter --run.problem=dark_matter --grid.cellsPerAxis=8
+    --initial.particleCount=37 --gravity.solver=fmm --run.finalTime=.0001)
+  problem_test(GravityFmmAmr --run.problem=sedov_3d --grid.cellsPerAxis=8
+    --gravity.selfGravity=true --gravity.solver=fmm --run.finalTime=.0001)
+  problem_test(GravityFmmJeans --run.problem=jeans_stable --gravity.solver=fmm
+    --grid.cellsPerAxis=8 --run.finalTime=.0001)
+  set_tests_properties(Problems.GravityFmmAmr Problems.GravityFmmDarkMatter
+    Problems.GravityFmmJeans PROPERTIES PASS_REGULAR_EXPRESSION "solver=fmm")
   foreach(mass 1e-170 1e170)
     problem_test(GravityPeriodicMass${mass} --run.problem=gravity --run.mode=periodic
       --grid.cellsPerAxis=8 --initial.totalMass=${mass})
@@ -929,7 +948,7 @@ if(BUILD_TESTING)
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
   gtest_discover_tests(dark_matter_tests)
 
-  add_executable(gravity_tests tests/test_gravity.cpp tests/test_hermite.cpp
+  add_executable(gravity_tests tests/test_gravity.cpp tests/test_gravity_fmm.cpp tests/test_hermite.cpp
     tests/test_gravity_density.cpp tests/test_hermite_multipole.cpp tests/test_literature_gravity.cpp)
   target_link_libraries(gravity_tests PRIVATE gravity GTest::gtest_main)
   target_compile_options(gravity_tests PRIVATE

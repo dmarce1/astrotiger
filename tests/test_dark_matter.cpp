@@ -328,6 +328,9 @@ TEST(DarkMatter, FriedmannRestartRebuildsIdenticalForcesAndRejectsMismatches) {
         resumed.advance(config.scale, saved.expansion, 0.02));
     EXPECT_EQ(bodies, restored);
     auto different = config;
+    different.method = gravity::Method::fmm;
+    EXPECT_THROW(dark_matter::readCheckpoint(path, different, 1, restored), std::runtime_error);
+    different = config;
     different.scale.omegaMatter = 0.25;
     EXPECT_THROW(dark_matter::readCheckpoint(path, different, 1, restored), std::runtime_error);
     different = config;
