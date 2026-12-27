@@ -377,8 +377,9 @@ void run(Options const& options) {
         throw std::invalid_argument(
             "Abel chemistry requires Newtonian ideal-gas hydro on a fixed, non-gravitating domain");
     }
-    if (options.amr.distributed && (!adaptive || amr::distributed::sites() < 2 ||
-            !(planar || volume || gravityProblem || radiation || isMHD(name)))) {
+    bool const distributedSolver = name == "mcfld" ||
+        (adaptive && (planar || volume || gravityProblem || radiation || isMHD(name)));
+    if (options.amr.distributed && (!distributedSolver || amr::distributed::sites() < 2)) {
         throw std::invalid_argument(
             "Distributed AMR requires a patch problem and at least two HPX localities");
     }

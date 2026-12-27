@@ -10,7 +10,8 @@ namespace mcfld {
 using namespace radiation_detail;
 constexpr int radiationSubdivisionLimit = 12;
 
-void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, double implicitness) {
+void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, double implicitness,
+    RadiationClock clock) {
     updateMaterialOpacity(grid, config_);
     ++step_;
     frameVelocity_.resize(grid.size());
@@ -18,7 +19,10 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
         frameVelocity_[cell] = radiation_frame::velocity(grid.gas[cell]);
         radiation_frame::lorentzFactor(frameVelocity_[cell], config_.lightSpeed);
     }
-    classify(grid, &diagnostics);
+    // Keep the representation fixed until all pending coarse operators
+    // have integrated their share of the synchronization interval.
+    if (clock.tick == 1)
+        classify(grid, &diagnostics);
     for (Packet& packet : packets_) {
         packet.remaining = dt;
     }
@@ -26,10 +30,15 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
     auto const initialPackets = std::move(packets_);
     std::vector<double> fleck(grid.size());
     std::vector<EnergyDensity> emission(grid.size()), thermalEmission(grid.size());
-    Energy const sourceEnergy =
-        config_.problem == "sphere" ? config_.sphereLuminosity * dt : Energy{};
+    auto sourceEnergy = [&](size_t i) {
+        return config_.problem == "sphere" ?
+            config_.sphereLuminosity * clock.material(grid, i, dt) : Energy{};
+    };
     auto sourceGas = grid.gas;
     for (size_t cell = 0; cell < grid.size(); ++cell) {
+        auto const duration = clock.material(grid, cell, dt);
+        if (grid.diffusion[cell] && duration > Time{})
+            ++diagnostics.diffusionLeafSteps;
         Temperature const temp = temperature(grid.gas[cell], config_.cv);
         Extinction const sigmaA = grid.gas[cell].density * grid.kappaAbsorption[cell];
         double const beta = 4.0 * config_.radiationConstant * temp * temp * temp /
@@ -37,8 +46,8 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
         // Centered Fleck linearization normally retains second order. A
         // rejected stiff centered endpoint is retried with alpha=1, together
         // with backward Euler diffusion, to damp unresolved thermal relaxation.
-        fleck[cell] = 1.0 / (1.0 + implicitness * beta * config_.lightSpeed * sigmaA * dt);
-        emission[cell] = dt * config_.lightSpeed * sigmaA * fleck[cell] *
+        fleck[cell] = 1.0 / (1.0 + implicitness * beta * config_.lightSpeed * sigmaA * duration);
+        emission[cell] = duration * config_.lightSpeed * sigmaA * fleck[cell] *
             config_.radiationConstant * boost::units::pow<4>(temp);
         thermalEmission[cell] = emission[cell];
         if (emission[cell] > EnergyDensity{} || grid.gas[cell].thermalEnergy != EnergyDensity{}) {
@@ -47,8 +56,8 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
         sourceGas[cell].energy -= emission[cell];
         // External radiation is not drawn from the gas thermal reservoir.
         // It enters the diffusion right-hand side or time-sampled IMC volume sources.
-        if (sourceEnergy > Energy{}) {
-            emission[cell] += sourceEnergy * sourceWeights_[cell] / grid.cellVolume(cell);
+        if (sourceEnergy(cell) > Energy{}) {
+            emission[cell] += sourceEnergy(cell) * sourceWeights_[cell] / grid.cellVolume(cell);
         }
     }
     bool const hasDiffusion = std::any_of(
@@ -108,15 +117,15 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
                     thermalComoving - thermalFraction * labEnergy, momentum, pass);
                 pass.injectedRadiation += (1.0 - thermalFraction) * labEnergy;
             }
-            if (trial.diffusion[cell] && sourceEnergy > Energy{}) {
+            if (trial.diffusion[cell] && sourceEnergy(cell) > Energy{}) {
                 // The deterministic reservoir uses E0 at diffusion order.
                 double const fraction =
                     config_.subcellInterface ? diffusionFraction(trial, cell) : 1.0;
-                pass.injectedRadiation += fraction * sourceEnergy * sourceWeights_[cell];
+                pass.injectedRadiation += fraction * sourceEnergy(cell) * sourceWeights_[cell];
             }
         }
         if (hasDiffusion) {
-            diffuse(trial, dt, fleck, emission, moment, pass, implicitness);
+            diffuse(trial, dt, fleck, emission, moment, pass, implicitness, clock);
         }
         linearWork += pass.linearIterations;
         std::fill(incoming.begin(), incoming.end(), EnergyDensity{});
@@ -247,7 +256,8 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
                                       boost::units::pow<4>(
                                           temperature(initial.gas[cell], config_.cv)))
                                       .value();
-                        double const effectiveAbsorption = dt * config_.lightSpeed * fleck[cell] *
+                        double const effectiveAbsorption = clock.material(grid, cell, dt) *
+                            config_.lightSpeed * fleck[cell] *
                             initial.gas[cell].density * initial.kappaAbsorption[cell];
                         if (implicitness == 0.5 && effectiveAbsorption > 2.0 &&
                             units::isfinite(trial.radiation[cell])) {
@@ -349,6 +359,7 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
             diagnostics.mcToDiffusion += pass.mcToDiffusion;
             diagnostics.diffusionToMc += pass.diffusionToMc;
             diagnostics.crossings += pass.crossings;
+            diagnostics.migrations += pass.migrations;
             diagnostics.interfaceUnderflowTerminations += pass.interfaceUnderflowTerminations;
             diagnostics.interfaceAnalogTailEncounters += pass.interfaceAnalogTailEncounters;
             diagnostics.interfaceAnalogTailConversions += pass.interfaceAnalogTailConversions;
@@ -387,6 +398,11 @@ void Radiation::step(Grid& grid, Time dt, Diagnostics& diagnostics) {
     diagnostics.couplingIterations = 0;
     diagnostics.radiationSubsteps = 0;
     diagnostics.radiationRetries = 0;
+    int finest = 0;
+    if (config_.subcycle) {
+        for (auto const& leaf : grid.mesh->leaves)
+            finest = std::max(finest, leaf.level);
+    }
     auto advance = [&](auto&& self, Time duration, int depth) -> void {
         // Share the root checkpoint and free local snapshots before subdivision.
         {
@@ -404,13 +420,23 @@ void Radiation::step(Grid& grid, Time dt, Diagnostics& diagnostics) {
                 diagnostics = savedDiagnostics;
                 ++diagnostics.radiationRetries;
             };
+            // Retry the entire synchronized interval. Splitting one tick in
+            // isolation would double count or omit a pending coarse update.
+            auto cycle = [&](double alpha) {
+                int const ticks = 1 << finest;
+                Time const flight = duration / double(ticks);
+                if (!(flight > Time{}))
+                    throw std::runtime_error("MCFLD flight interval underflow");
+                for (int tick = 1; tick <= ticks; ++tick)
+                    attemptStep(grid, flight, diagnostics, alpha, {tick, finest});
+            };
             try {
                 try {
-                    attemptStep(grid, duration, diagnostics, 0.5);
+                    cycle(0.5);
                 } catch (StiffRadiationStep const&) {
                     // An unresolved stiff relaxation can reverse under centering.
                     restore();
-                    attemptStep(grid, duration, diagnostics, 1.0);
+                    cycle(1.0);
                 }
                 return;
             } catch (RetryRadiationStep const& error) {

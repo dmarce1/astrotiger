@@ -3,7 +3,7 @@
 #include <stdexcept>
 #include <utility>
 
-#include "diffusion_matrix.hpp"
+#include "distribution.hpp"
 #include "mcfld/simd.hpp"
 #include "radiation_detail.hpp"
 
@@ -14,7 +14,7 @@ namespace {
     void solveDiffusion(Config const& config, Time dt, Diagnostics& diagnostics,
         std::vector<double> const& diagonal, std::vector<EnergyDensity> const& rhs,
         std::vector<EnergyDensity>& x, auto const& apply,
-        [[maybe_unused]] DiffusionMatrix const* matrix = nullptr) {
+        DiffusionMatrix const* matrix = nullptr, Grid const* mesh = nullptr) {
         size_t const count = rhs.size();
         auto dot = [count](auto const& a, auto const& b) {
             return simdDot(a.data(), b.data(), 0, count);
@@ -50,15 +50,23 @@ namespace {
             diagnostics.linearIterations += iteration;
             diagnostics.linearResidual = residualNorm / sourceNorm;
         };
-#ifdef ASTROTIGER_MCFLD_CUDA
-        if (config.cuda) {
+        if (config.distribution || config.cuda) {
             if (!matrix)
-                throw std::logic_error("Missing MCFLD CUDA stencil");
+                throw std::logic_error("Missing MCFLD diffusion stencil");
             std::vector<double> packed(count);
             for (size_t i = 0; i < count; ++i)
                 packed[i] = rhs[i].value();
-            auto const result = solveDiffusionCuda(
-                *matrix, diagonal, packed, target.value(), config.linearIterations);
+            CgResult result{};
+            if (config.distribution) {
+                result = config.distribution->solve(*mesh, *matrix, diagonal, packed,
+                    target.value(), config.linearIterations);
+            }
+#ifdef ASTROTIGER_MCFLD_CUDA
+            else {
+                result = solveDiffusionCuda(
+                    *matrix, diagonal, packed, target.value(), config.linearIterations);
+            }
+#endif
             for (size_t i = 0; i < count; ++i)
                 x[i] = make<EnergyDensity>(packed[i]);
             std::vector<EnergyDensity> product(count);
@@ -66,7 +74,6 @@ namespace {
                 make<EnergyDensity>(result.recursiveNorm));
             return;
         }
-#endif
         std::vector<EnergyDensity> residual(count), z(count), direction(count), product(count);
         // Jacobi-preconditioned conjugate gradients on the symmetric positive
         // implicit-stage matrix. A source-scaled initial guess avoids subtracting
@@ -274,7 +281,7 @@ void Radiation::diffuseSubcell(Grid& grid, Time dt, std::vector<double> const& f
 
 void Radiation::diffuse(Grid& grid, Time dt, std::vector<double> const& fleck,
     std::vector<EnergyDensity> const& emission, std::vector<EnergyDensity> const& incomingMoment,
-    Diagnostics& diagnostics, double implicitness) {
+    Diagnostics& diagnostics, double implicitness, RadiationClock clock) {
     if (config_.subcellInterface) {
         diffuseSubcell(grid, dt, fleck, emission, incomingMoment, diagnostics, implicitness);
         return;
@@ -305,7 +312,8 @@ void Radiation::diffuse(Grid& grid, Time dt, std::vector<double> const& fleck,
                 (grid.radiation[cell] + implicitness * emission[cell] + incomingMoment[cell]);
             diagonal[cell] = volume *
                 (1. +
-                    implicitness * dt * config_.lightSpeed * fleck[cell] * grid.gas[cell].density *
+                    implicitness * clock.material(grid, cell, dt) * config_.lightSpeed *
+                        fleck[cell] * grid.gas[cell].density *
                         grid.kappaAbsorption[cell]);
             for (int axis = 0; axis < 3; ++axis) {
                 Length const width = grid.spacing(cell)[axis];
@@ -320,6 +328,11 @@ void Radiation::diffuse(Grid& grid, Time dt, std::vector<double> const& fleck,
                         if (other >= 0 && grid.diffusion[other]) {
                             if (cell == size_t(other))
                                 continue;
+                            // Integrate each shared face on the finer clock. The
+                            // same weight enters both rows with opposite flux.
+                            Time const span = clock.connection(grid, cell, other, dt);
+                            if (span == Time{})
+                                continue;
                             double const tau = .5 *
                                 (sigma * width +
                                     halfCellSigma(grid, config_, other, axis, -side) *
@@ -327,7 +340,7 @@ void Radiation::diffuse(Grid& grid, Time dt, std::vector<double> const& fleck,
                             if (!(tau > 0. && std::isfinite(tau))) {
                                 throw RetryRadiationStep("invalid paired optical resistance");
                             }
-                            double const weight = implicitness * dt * config_.lightSpeed * area /
+                            double const weight = implicitness * span * config_.lightSpeed * area /
                                 (3. * tau * grid.volume);
                             diagonal[cell] += weight;
                             rows.column.push_back(other);
@@ -350,7 +363,7 @@ void Radiation::diffuse(Grid& grid, Time dt, std::vector<double> const& fleck,
                 out[cell] = value;
             }
         };
-        solveDiffusion(config_, dt, diagnostics, diagonal, rhs, x, apply, &rows);
+        solveDiffusion(config_, dt, diagnostics, diagonal, rhs, x, apply, &rows, &grid);
     } else {
         std::array<std::vector<double>, 6> coupling;
         std::array<std::vector<uint32_t>, 6> neighbors;
@@ -432,7 +445,8 @@ void Radiation::diffuse(Grid& grid, Time dt, std::vector<double> const& fleck,
             continue;
         }
         grid.radiation[cell] = x[cell];
-        EnergyDensity const absorbed = dt * config_.lightSpeed * fleck[cell] *
+        EnergyDensity const absorbed =
+            clock.material(grid, cell, dt) * config_.lightSpeed * fleck[cell] *
             grid.gas[cell].density * grid.kappaAbsorption[cell] * x[cell];
         exchange(grid, config_, cell, frameVelocity_[cell], absorbed * grid.cellVolume(cell),
             MomentumVector{}, diagnostics);

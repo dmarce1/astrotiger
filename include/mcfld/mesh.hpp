@@ -37,6 +37,7 @@ struct LeafMesh {
     std::size_t locate(std::array<int, 3> index, int level) const;
 
 private:
+    friend struct TransportPatch;
     int n_ = 0, deepest_ = 0;
     bool periodic_ = false;
     // The first n^3 entries are the roots. Negative entries point to an

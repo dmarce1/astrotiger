@@ -8,6 +8,31 @@
 #include "mcfld/moving_interface.hpp"
 #include "mcfld/opacity_transport.hpp"
 
+namespace mcfld {
+
+// A composite tick is one flight interval. Each thick-cell source and each
+// diffusion face integrates its own dyadic time span when that span ends.
+// A face uses a single coefficient on both sides, even on a partial tick.
+struct RadiationClock {
+    int tick;
+    int depth;
+
+    Time interval(Time flight, int level) const {
+        int const stride = 1 << (depth - level);
+        return tick % stride == 0 ? flight * double(stride) : Time{};
+    }
+
+    Time material(Grid const& grid, size_t i, Time flight) const {
+        return depth && grid.diffusion[i] ? interval(flight, grid.level(i)) : flight;
+    }
+
+    Time connection(Grid const& grid, size_t i, size_t j, Time flight) const {
+        return depth ? interval(flight, std::max(grid.level(i), grid.level(j))) : flight;
+    }
+};
+
+}    // namespace mcfld
+
 namespace mcfld::radiation_detail {
 
 class RetryRadiationStep : public std::runtime_error {
