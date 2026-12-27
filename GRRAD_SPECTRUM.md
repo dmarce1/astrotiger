@@ -98,3 +98,62 @@ contribute to the stress used by FO-CCZ4 when `fixedMetric` is false.
 For transport alone, supply bands and zero gray opacities to
 `advanceCoupled`. This also supports PN. Pair-bearing gas requires the
 composition-aware local interface described above.
+
+## CUDA batches
+
+The [CUDA exchange interface](include/grrad_cuda_exchange.hpp) accepts host
+spans with the same packed cell, band, moment order as `Transport`. Unlike
+the single-cell spectral interface, all input and output moments carry √γ.
+Fluxes are coordinate covectors. All buffers must be disjoint. One failed
+cell rejects the batch before any caller-owned state changes.
+
+* `grrad::gpu::exchange` solves the fully implicit gray M1 step for a
+  batch of `Cell` or `gpu::MagneticCell` states. Each device thread
+  factors its physical spatial metric, transforms to a local laboratory,
+  recovers the gamma-law fluid and solves four nonlinear equations.
+  [Sądowski et al., section 3.3](https://arxiv.org/pdf/1311.5900#page=5)
+  eliminate the companion four-momentum by conservation. The device uses
+  the CPU solver's one-sided finite differences, line search, and the
+  [GRMHD recovery](src/grmhd.cpp) with the cold-gas cancellation treatment
+  described by [Kastaun et al.](https://arxiv.org/abs/2005.01821).
+  The host applies the opposite packed radiation increment to gas momentum
+  and τ. Neither baryon mass nor the magnetic and cleaning fields change.
+* `grrad::gpu::exchangeSpectrum` and `grrad::gpu::spectrumRate` handle
+  full M1–M4 spectral exchange for a batch of `Cell` states. The device
+  performs metric factorization, Valencia and angular basis conversions,
+  proper-time rate conversion and the conservative gas rate. The existing
+  CPU collision solver handles angular Compton redistribution, optional
+  pair reactions and the local material iteration. This hybrid path copies
+  the local spectrum to the host and back during each call. The pair bins
+  remain scalar abundances, with their time derivatives scaled by α.
+  Supply one solver instance per calling worker.
+* Both implicit calls return the maximum iteration count across the batch.
+  The rate call writes one conserved gas derivative per cell. Tests compare
+  gray and magnetic updates, stiff emission into vacuum, signed gas rates,
+  all four angular ranks and pair production with the CPU implementation.
+
+## HPX localities and GPU dispatch
+
+The [parallel exchange interface](include/grrad_parallel_spectrum.hpp) takes
+a `grrad::Parallel` domain as its first argument. Use the same global mesh,
+band grid, model and timestep on every HPX locality. Each site passes only
+the cells and packed radiation it owns. The example above becomes
+
+```cpp
+grrad::advanceSpectral(domain, transport, dx, dt, cells, initial, next, updated,
+    solver, scratch, mu, gamma);
+```
+
+`advanceSpectral` uses the domain's coupled transport before applying
+`exchangeSpectrum` locally. For source-only steps use `exchange` for
+gray GRHD or GRMHD, `exchangeSpectrum` for full grouped collisions,
+and `spectrumRate` for a grouped IMEX source. The three source interfaces
+also accept one entry per DG node. Optional pair abundances are local to
+each node. The combined finite-volume step requires a gamma-law gas without
+pair chemistry.
+
+The domain selects CPU or CUDA execution. Source updates keep all frequency
+bands together on the owner. Only a collective status and maximum iteration
+count cross localities during an implicit source step. Call the same
+collective functions in the same order on every site, and discard trial
+buffers everywhere if any site reports failure.

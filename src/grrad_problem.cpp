@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -21,7 +22,18 @@ void runGrRad(Run const &request) {
         profile.exceptions(std::ios::badbit | std::ios::failbit);
         profile.open("grrad.csv");
     }
-    grrad::run(mode, request.width, request.finalTime, std::cout, request.output ? &profile : nullptr);
+    auto const *value = std::getenv("OCTOII_CUDA");
+    std::string_view const backend = value ? value : "auto";
+    if (backend != "1" && backend != "0" && backend != "auto") {
+        throw std::invalid_argument("OCTOII_CUDA must be 0, 1 or auto");
+    }
+    auto *out = request.output ? &profile : nullptr;
+    if (options.amr.distributed || backend == "1") {
+        grrad::runParallel(mode, request.width, request.finalTime, std::cout, out,
+            options.amr.distributed, backend == "1");
+    } else {
+        grrad::run(mode, request.width, request.finalTime, std::cout, out);
+    }
     if (request.output) {
         profile.close();
     }

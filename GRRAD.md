@@ -1,7 +1,7 @@
 # General relativistic radiation
 
 Build `grrad` for a local CPU example and `grrad_tests` for the core numerical checks. The full Compton and pair adapter tests share the existing collision objects in `octoII_tests`.
-The public C++ interfaces consume the same FO-CCZ4 geometry and densitized gas
+The local C++ interfaces consume the same FO-CCZ4 geometry and densitized gas
 variables as Valencia. They do not require an HPX locality or own the mesh.
 All lengths, temperatures, inverse lengths and time intervals must be in a
 consistent code system with $G=c=1$. A reduced light speed would change the
@@ -185,7 +185,7 @@ $N=16,32,64,128$ the maximum fractional drift of the Killing energy
 relative to its initial value was $4.69\times10^{-5}$, $1.18\times10^{-5}$,
 $2.97\times10^{-6}$ and $7.43\times10^{-7}$, respectively.
 
-These operators are local CPU implementations. They do not select an
-existing CUDA kernel, perform distributed ghost exchanges, or provide
-a distributed grrad checkpoint format. Existing Newtonian problem names
-keep their own units, approximations and defaults.
+Use the [distributed and CUDA guide](GRRAD_PARALLEL.md) for the HPX
+execution layer, accelerator coverage, process layout and tests. The
+standalone driver remains a serial reference. Existing Newtonian problem
+names keep their own units, approximations and defaults.

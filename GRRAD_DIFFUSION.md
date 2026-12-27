@@ -179,3 +179,40 @@ steps to resolve metric variation and ray turning points. This interface
 driver does not include the multidimensional mesh, cut cells, coupled
 interface replay or hydrodynamic predictor of the original
 [MCFLD application](MCFLD.md).
+
+## CUDA packet transport and closure batches
+
+[grrad_cuda_packets.hpp](include/grrad_cuda_packets.hpp) exposes
+`grrad::gpu::advancePacket` and `grrad::gpu::advanceHybrid` with the serial
+signatures. The driver selects these entry points for the CUDA packet
+and hybrid runs. `advancePackets` accepts independent scattering optical
+depths and direction samples, and returns one event per packet.
+`diffusionBatch` computes moving-fluid FLD or ordinary diffusion closures
+for one shared metric or one frame per point. Each call uses the current
+CUDA device. Host staging is bounded to 1024 inputs per batch.
+
+[GPUmonty](https://arxiv.org/abs/2602.13198) offloads geodesic tracking
+and scattering as separate packet kernels. This implementation also runs
+the initial and midpoint geodesic stages on the device. Host callbacks
+sample arbitrary spacetime data at the resulting positions. Scattering
+clocks that require shorter steps are regrouped for the next stage.
+CUDA kernels update the attenuated packet, boost isotropic scattering,
+and handle diffusion-face transfer, reflection and recoil. The host
+computes face coefficients, creates thermal sources, locates crossings
+and delivers the deposition callbacks.
+
+A hybrid step predicts full trajectories for consecutive census packets
+in batches. The prediction uses no random numbers. Finishing events in
+census order preserves the serial random sequence, including the extra
+draws required after reflection or scattering. The metric callback must
+be a pure function of time and position. Small runs and frequent crossings
+can require many small launches. This is a compatibility path for a
+host-defined metric and an ordered census.
+
+The CUDA kernels retain explicit fused multiply-adds in the trajectory
+updates and avoid implicit contraction elsewhere. Sampled trigonometric
+functions and attenuation exponentials run on the host to preserve the
+serial math-library choices. See the [CUDA floating-point guide](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/mathematical-functions.html).
+[GrRadCudaPackets](tests/test_grrad_cuda_packets.cpp) checks exact equality
+against serial results, including the random engine state and event log.
+The tests skip when no usable device is available.
