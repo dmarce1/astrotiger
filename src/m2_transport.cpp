@@ -16,6 +16,7 @@
 #include "cuda_radiation.hpp"
 #include "dg/dg_matrices.hpp"
 #endif
+#include "gray_scattering.hpp"
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
 #include "m4_transport.hpp"
@@ -99,12 +100,12 @@ static void transportGray(std::span<State const> input, std::span<State> output,
             static_assert(sizeof(State) == (rank + 1) * (rank + 1) * sizeof(double));
             astro_cuda::RadiationGrid const grid{
                 {static_cast<int>(shape[0]), static_cast<int>(shape[1]), static_cast<int>(shape[2])}};
-            double const damping = 1 / (1 + chi * cdt);
+            auto const factors = scatteringFactors(chi * cdt);
             auto const rule = astro_cuda::angularRule(rank);
             if (workspace ?
-                    workspace->step(rank, grid, input.data(), output.data(), courant, damping, rule) :
+                    workspace->step(rank, grid, input.data(), output.data(), courant, factors, rule) :
                     astro_cuda::radiationTransport(rank, grid, input.data(), output.data(), 1,
-                        courant, damping, 0, rule)) {
+                        courant, factors, 0, rule)) {
                 return;
             }
         }
@@ -155,13 +156,13 @@ static void transportGray(std::span<State const> input, std::span<State> output,
     }
     if (chi > 0) {
         // Damping applies to the traceless pressure and every odd moment.
-        double const damping = 1 / (1 + chi * cdt);
+        auto const factors = scatteringFactors(chi * cdt);
         for (auto& u : output) {
             cell_simd::forEachPack<double, std::tuple_size_v<State> - 1>([&]<typename V>(std::size_t f) {
                 auto* field = u.data() + 1 + f;
-                cell_simd::store(field, damping * cell_simd::load<V>(field));
+                cell_simd::store(field, factors.damping * cell_simd::load<V>(field));
             });
-            double const scattered = (1 - damping) * u[0];
+            double const scattered = factors.fraction * u[0];
             double const isotropic = scattered / 3;
             u[4] += isotropic;
             u[7] += isotropic;

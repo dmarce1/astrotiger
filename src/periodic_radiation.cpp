@@ -23,6 +23,7 @@
 #endif
 #include "cuda_radiation.hpp"
 #include "gaussian_octant.hpp"
+#include "gray_scattering.hpp"
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
 #include "m4_transport.hpp"
@@ -347,6 +348,7 @@ namespace {
         int const mirror = h == 1 ? 0 : n % 2;
         constexpr bool m1 = std::is_same_v<State, M1>;
         double const cdt = (m1 ? dt : getCodeConstants().c * dt) / ratio;
+        auto const factors = radiation::scatteringFactors(chi * cdt);
 #ifdef OCTOII_CUDA
         constexpr int rank = m1 ? 1 : std::is_same_v<State, M2> ? 2 : 3;
         astro_cuda::RadiationGrid const grid{{h, h, h}, mirror, true};
@@ -354,7 +356,7 @@ namespace {
             static_assert(sizeof(State) == (rank + 1) * (rank + 1) * sizeof(double));
             if (n > 1 && astro_cuda::enabled(u.size()) &&
                 astro_cuda::radiationTransport(rank, grid, u.data(), u.data(), steps,
-                    cdt / dx, 1 / (1 + chi * cdt), chi * dx, astro_cuda::angularRule(rank)))
+                    cdt / dx, factors, chi * dx, astro_cuda::angularRule(rank)))
                 return u;
         }
         astro_cuda::GrayWorkspace workspace;
@@ -372,12 +374,12 @@ namespace {
             } else {
 #ifdef OCTOII_CUDA
                 if (offload && workspace.step(rank, grid, u.data(), next.data(), cdt / dx,
-                        1 / (1 + chi * cdt), astro_cuda::angularRule(rank))) {
+                        factors, astro_cuda::angularRule(rank))) {
                     u.swap(next);
                     continue;
                 }
 #endif
-                octantGray(u, next, h, mirror, cdt / dx, 1 / (1 + chi * cdt));
+                octantGray(u, next, h, mirror, cdt / dx, factors);
             }
             u.swap(next);
         }

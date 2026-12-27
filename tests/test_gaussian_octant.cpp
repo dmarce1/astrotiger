@@ -12,6 +12,7 @@
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
 #include "m4_transport.hpp"
+#include "radiation_plane.hpp"
 
 namespace {
 using M1 = radiation::detail::M1Cell;
@@ -74,7 +75,8 @@ void check(int n, double dt) {
                 radiation::transportM3(old, next, {m, m, m}, dx, dt, chi, ratio);
             else
                 radiation::transportM4(old, next, {m, m, m}, dx, dt, chi, ratio);
-            problems::periodic::octantGray(a, b, h, mirror, courant, damping);
+            problems::periodic::octantGray(a, b, h, mirror, courant,
+                radiation::scatteringFactors(chi * cdt));
         }
         for (int i = 0; i < int(a.size()); ++i) {
             for (int f = 0; f < int(a[i].size()); ++f) {
@@ -86,6 +88,44 @@ void check(int n, double dt) {
         a.swap(b);
         old.swap(next);
     }
+}
+
+template <class State>
+void checkThinScattering() {
+    auto const beam = problems::plane::beam<State>(1., 0.);
+    State u = beam;
+    for (auto& field : u) {
+        field *= 3;
+    }
+    constexpr double depth = 0x1p-55;
+    auto const check = [](State const& result) {
+        EXPECT_DOUBLE_EQ(result[0], 3.);
+        EXPECT_DOUBLE_EQ(result[7], depth);
+        if constexpr (std::is_same_v<State, radiation::M4>) {
+            EXPECT_DOUBLE_EQ(result[19], depth / 5);
+            EXPECT_DOUBLE_EQ(result[23], 3 * depth / 5);
+        }
+    };
+    std::vector<State> input{u}, output(1);
+    if constexpr (std::is_same_v<State, radiation::M2>) {
+        radiation::transportM2(input, output, {1, 1, 1}, 1, 1, depth, 1);
+    } else if constexpr (std::is_same_v<State, radiation::M3>) {
+        radiation::transportM3(input, output, {1, 1, 1}, 1, 1, depth, 1);
+    } else {
+        radiation::transportM4(input, output, {1, 1, 1}, 1, 1, depth, 1);
+    }
+    check(output[0]);
+    problems::periodic::octantGray(input, output, 1, 0, .125,
+        radiation::scatteringFactors(depth));
+    check(output[0]);
+    problems::plane::scatter(u, depth);
+    check(u);
+}
+
+TEST(PeriodicRadiation, ThinScatteringPopulatesEmptyEvenMoments) {
+    checkThinScattering<radiation::M2>();
+    checkThinScattering<radiation::M3>();
+    checkThinScattering<radiation::M4>();
 }
 
 TEST(PeriodicRadiation, CompactMirrorMatchesPaddedOctant) {

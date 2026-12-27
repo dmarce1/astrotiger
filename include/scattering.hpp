@@ -11,6 +11,7 @@
 #include <valarray>
 #include <vector>
 
+#include "gray_scattering.hpp"
 #include "imex_runge_kutta.hpp"
 #include "options.hpp"
 #include "radiation_state.hpp"
@@ -84,10 +85,10 @@ private:
         return 0;
     }
 
-    static void damp(auto& u, int f, int m, double scale) {
-        u[f][m] *= scale;
+    static void damp(auto& u, int f, int m, radiation::ScatteringFactors factors) {
+        u[f][m] *= factors.damping;
         if (int const divisor = isotropicDivisor(f)) {
-            u[f][m] += ((1 - scale) / divisor) * u[0][m];
+            u[f][m] += (factors.fraction / divisor) * u[0][m];
         }
     }
 
@@ -103,10 +104,10 @@ private:
         if constexpr (order == 1) {
             grid.stageDerivative(dt, 0, faceDepth);
             // The split flux is physical only after diagonal damping.
+            auto const factors = radiation::scatteringFactors(z);
             grid.template endStep<false>([&](auto &u) {
-                double const scale = 1 / (1 + z);
                 for (int d = 0; d < fields; ++d) {
-                    damp(u, d + offset, 0, scale);
+                    damp(u, d + offset, 0, factors);
                 }
             });
             return;
@@ -120,7 +121,8 @@ private:
             auto& u = grid.prepareStage(s);
             // The last stage can reuse the first source row after reading it.
             int const slot = s + 1 < RK::stageCount() ? s : 0;
-            double const scale = 1 / (1 + z * RK::implicitA(s, s));
+            auto const factors = radiation::scatteringFactors(z * RK::implicitA(s, s));
+            double const scale = factors.damping;
             for (int d = 0; d < fields; ++d) {
                 for (int m = 0; m < modes; ++m) {
                     int const f = d + offset;
@@ -133,7 +135,7 @@ private:
                         // by z in thick cells.
                         source[m][slot][d] = (z * scale) * (u[0][m] / double(divisor) - u[f][m]);
                     }
-                    damp(u, f, m, scale);
+                    damp(u, f, m, factors);
                 }
             }
             auto const limitSource = [&]<typename V>(std::size_t i, V theta) {
