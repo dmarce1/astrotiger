@@ -118,6 +118,8 @@ static void parseSahaMixture(std::string_view text, Options::Hydro& hydro) {
                 n.mass >= n.charge && std::isfinite(n.mass))) {
             throw std::invalid_argument("Saha mixture requires 0 < X <= 1, 1 <= Z <= 30 and finite A >= Z");
         }
+        if (hydro.sahaDeuterium && n.charge == 1 && n.mass >= 2.5)
+            throw std::invalid_argument("hydro.sahaDeuterium supports only H and D for Z=1");
         hydro.sahaMixture.push_back(n);
         sum += n.fraction;
         ions += n.fraction / n.mass;
@@ -234,6 +236,8 @@ bool processOptions(int argc, char* argv[]) {
             "Helmholtz equilibrium ionization, local or comma-separated mass fraction:A:Z triples (H to Zn)")
         ("hydro.sahaH2", withDefault(opts.hydro.sahaH2),
             "solve H2 dissociation equilibrium with local or fixed hydro.sahaMixture")
+        ("hydro.sahaDeuterium", withDefault(opts.hydro.sahaDeuterium),
+            "resolve HD and D2 alongside H2 in the molecular Saha equilibrium")
         ("hydro.abar", withDefault(opts.hydro.abar), "Helmholtz mean ion mass number")
         ("hydro.zbar", withDefault(opts.hydro.zbar), "Helmholtz mean ion charge")
         ("hydro.densityUnit", po::value(&opts.hydro.densityUnit),
@@ -579,6 +583,8 @@ bool processOptions(int argc, char* argv[]) {
 #endif
     }
 #endif
+    if (hydro.sahaDeuterium && !hydro.sahaH2)
+        throw std::invalid_argument("--hydro.sahaDeuterium requires --hydro.sahaH2=true");
     if (values.count("hydro.sahaMixture")) {
         if (hydro.eos != "helmholtz" || !values["hydro.abar"].defaulted() ||
             !values["hydro.zbar"].defaulted()) {
