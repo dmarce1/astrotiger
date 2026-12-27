@@ -8,9 +8,9 @@ See the [piecewise-linear DG comparison](bow_shock_dg.md) for the same meshes an
 
 ## What changed
 
-The [driver](bow_shock.cpp) uses the Euler state and Riemann solver from [0927edc](https://github.com/dmarce1/astrotiger/commit/0927edc8879890a4f80f6f533a20b0e5edd77cc0) or [b0ca724](https://github.com/dmarce1/astrotiger/commit/b0ca724b7d545c4c4c92f6c70137dd36c60d0416). The first revision is the first parent of the carbuncle merge. It already includes the Einfeldt bounds and invalid-star fallback. The second adds normal shock control and the transverse flags. No production code was changed for this experiment.
+The [driver](bow_shock.cpp) uses the Euler state and Riemann solver from [0927edc](https://github.com/dmarce1/octoII/commit/0927edc8879890a4f80f6f533a20b0e5edd77cc0) or [b0ca724](https://github.com/dmarce1/octoII/commit/b0ca724b7d545c4c4c92f6c70137dd36c60d0416). The first revision is the first parent of the carbuncle merge. It already includes the Einfeldt bounds and invalid-star fallback. The second adds normal shock control and the transverse flags. No production code was changed for this experiment.
 
-The geometry, first-order finite-volume update, boundary conditions and diagnostics are specific to this benchmark. It exercises the actual 3D scalar fluxes and shock detector independently of the periodic DG drivers. [Simon and Mandal, §9.6 and Figs. 24–25](https://arxiv.org/pdf/1803.04954#page=31) used first-order Mach 20 flow over a cylinder. This experiment uses a sphere and AstroTiger's γ = 5/3. [An example of 3D body-fitted spherical geometry, §5.5](https://link.springer.com/article/10.1007/s00193-026-01297-x) uses a multiblock hemisphere. Here one enlarged angular patch covers the nose, with no imposed symmetry planes.
+The geometry, first-order finite-volume update, boundary conditions and diagnostics are specific to this benchmark. It exercises the actual 3D scalar fluxes and shock detector independently of the periodic DG drivers. [Simon and Mandal, §9.6 and Figs. 24–25](https://arxiv.org/pdf/1803.04954#page=31) used first-order Mach 20 flow over a cylinder. This experiment uses a sphere and OctoII's γ = 5/3. [An example of 3D body-fitted spherical geometry, §5.5](https://link.springer.com/article/10.1007/s00193-026-01297-x) uses a multiblock hemisphere. Here one enlarged angular patch covers the nose, with no imposed symmetry planes.
 
 ## Results after 16 flow times
 
@@ -44,7 +44,7 @@ Each pair below lists original HLLC first and shock control second. The main swe
 From the repository root with GCC 15, NumPy, Matplotlib, and the two Git revisions available, run
 
 ```sh
-python3 benchmark/bow_shock.py /tmp/astrotiger_bow_run
+python3 benchmark/bow_shock.py /tmp/octoII_bow_run
 ```
 
 The script extracts both header trees, compiles the same source twice, and writes native double precision fields and traces under the supplied directory. The final array order is [α, β, r, field] with fields (ρu, ρv, ρw, ρ, E, τ). Use `--only old`, `--only new` and then `--only analysis` to split the work. Pass `--output DIR` to direct the reports elsewhere.

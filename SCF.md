@@ -14,24 +14,24 @@ Run from a build directory. Each example overwrites its mode's CSV. Use
 
 ```sh
 # Nonrotating n = 1 polytrope
-./astrotiger --run.problem=scf --scf.primary.index=1
+./octoII --run.problem=scf --scf.primary.index=1
 
 # Rotating bipolytrope with a density jump
-./astrotiger --run.problem=scf --scf.axisRatio=0.85 \
+./octoII --run.problem=scf --scf.axisRatio=0.85 \
   --scf.primary.coreIndex=3 --scf.primary.interface=0.55 --scf.primary.densityJump=1.4
 
 # Unequal-mass detached polytropes. Setting the secondary fill to 1 reaches L1.
-./astrotiger --run.problem=scf --run.mode=binary --scf.massRatio=0.5
+./octoII --run.problem=scf --run.mode=binary --scf.massRatio=0.5
 
 # Separate bipolytropes
-./astrotiger --run.problem=scf --run.mode=binary --scf.massRatio=0.8 \
+./octoII --run.problem=scf --run.mode=binary --scf.massRatio=0.8 \
   --scf.primary.coreIndex=3 --scf.secondary.coreIndex=3
 
 # Polytropic twins with a common envelope
-./astrotiger --run.problem=scf --run.mode=binary --scf.contact=0.25
+./octoII --run.problem=scf --run.mode=binary --scf.contact=0.25
 
 # Unequal-mass bipolytropes with a common envelope
-./astrotiger --run.problem=scf --run.mode=binary --scf.contact=0.25 \
+./octoII --run.problem=scf --run.mode=binary --scf.contact=0.25 \
   --scf.massRatio=0.8 --scf.primary.coreIndex=3 --scf.secondary.coreIndex=3
 ```
 
@@ -43,7 +43,7 @@ accounting. The fluid is stationary in the rotating frame.
 
 ## Controls
 
-Use the same dotted keys on the command line or in an AstroTiger INI file.
+Use the same dotted keys on the command line or in an OctoII INI file.
 
 | Key | Default | Meaning |
 | --- | ---: | --- |
@@ -82,7 +82,7 @@ fractions are outputs. Some choices admit no resolved equilibrium.
 
 ## Equations
 
-The iteration alternates AstroTiger's Poisson solve with inversion of the
+The iteration alternates OctoII's Poisson solve with inversion of the
 hydrostatic first integral. With rotation about the z axis through $x_0$,
 
 $$
@@ -175,7 +175,7 @@ neck spans only a few cells, increase `grid.cellsPerAxis`.
 This example reproduces a discrete solution on a particular grid.
 
 ```sh
-./astrotiger --run.problem=scf --run.mode=binary --grid.cellsPerAxis=32 \
+./octoII --run.problem=scf --run.mode=binary --grid.cellsPerAxis=32 \
   --scf.primary.index=0.3 --scf.secondary.index=0.3 --scf.massRatio=0.98 \
   --scf.contact=0.840175 --scf.tolerance=1e-7 --gravity.multipoleDegree=4
 ```

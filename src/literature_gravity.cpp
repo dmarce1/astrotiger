@@ -213,7 +213,7 @@ void runLiteratureGravity(Run const& run) {
     config.method = opts.gravity.solver;
     if (mode == "james")
         config.boundary = gravity::Boundary::james;
-#ifdef ASTROTIGER_JAMES
+#ifdef OCTOII_JAMES
     if (mode.empty())
         config.boundary = gravity::Boundary::james;
 #endif

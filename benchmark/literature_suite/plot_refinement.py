@@ -54,7 +54,7 @@ def legend(fig, keys, x=.05, y=.84):
 
 def page(title, subtitle, number, note, keys=(), pairs=False):
     fig = plt.figure(figsize=(12.6, 8.25))
-    fig.text(.05, .949, "ASTROTIGER    /    GRAY RADIATION", weight="bold", color=TEAL, fontsize=10)
+    fig.text(.05, .949, "OCTOII    /    GRAY RADIATION", weight="bold", color=TEAL, fontsize=10)
     fig.text(.95, .949, f"QUEEN BEE     /     {number:02d}", ha="right", fontsize=10, color=SUB)
     fig.text(.05, .892, title, fontsize=22, weight="bold")
     fig.text(.05, .855, subtitle, color=SUB, fontsize=11)
@@ -381,7 +381,7 @@ def render(source, out):
         pages.append("flux")
     pages.extend(("profiles", "sensitivity"))
     with PdfPages(out / "closure_convergence.pdf", metadata={
-            "Title": "AstroTiger | Radiation closure convergence", "Author": "AstroTiger"}) as pdf:
+            "Title": "OctoII | Radiation closure convergence", "Author": "OctoII"}) as pdf:
         for name in pages:
             fig = getattr(report, name)()
             pdf.savefig(fig)

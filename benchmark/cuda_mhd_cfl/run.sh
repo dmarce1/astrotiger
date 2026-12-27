@@ -2,6 +2,9 @@
 # Run from a fresh directory containing the kit, with the pinned checkout in $1.
 set -euo pipefail
 root=$(realpath "$1")
+# This source-only archive omits the top-level CMakeLists.txt.
+prefix=$(sed -nE 's/.*getenv\("([[:alnum:]_]+)_CUDA"\).*/\1/p' "$root/src/cuda_backend.cu")
+: "${prefix:?Missing CUDA selector in archived cuda_backend.cu}"
 gt=${GTEST_SOURCE:?Set GTEST_SOURCE to the GoogleTest source directory}
 if [[ -d "$gt/googletest" ]]; then gt="$gt/googletest"; fi
 cxx=${CXX:-g++}
@@ -19,8 +22,8 @@ else
     cp before/src/cuda_mhd.cu after/src/
     patch -d after -p1 < variant.patch
 fi
-flags=(-std=c++23 -march=native -DNDEBUG -DASTROTIGER_CUDA -Ibefore/include -Ibefore/src)
-device=(-std=c++17 -O3 -arch=sm_${SM:-61} -Ibefore/include -Ibefore/src -DASTROTIGER_CUDA)
+flags=(-std=c++23 -march=native -DNDEBUG "-D${prefix}_CUDA" -Ibefore/include -Ibefore/src)
+device=(-std=c++17 -O3 -arch=sm_${SM:-61} -Ibefore/include -Ibefore/src "-D${prefix}_CUDA")
 (
     "$cxx" "${flags[@]}" -O3 -c before/src/amr_mhd.cpp -o host.o
     "$cxx" "${flags[@]}" -O2 -c serial.cpp wave_steps.cpp

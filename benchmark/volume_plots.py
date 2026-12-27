@@ -139,7 +139,7 @@ def plot_family(family, group, target):
     def text(x, y, label, size=9, color=INK, **kwargs):
         fig.text(x/width, y/height, label, fontsize=size, color=color, va="center", **kwargs)
 
-    text(.22, height-.22, "ASTROTIGER    /    3D    /    CONVERGENCE", 9, accent, weight="bold")
+    text(.22, height-.22, "OCTOII    /    3D    /    CONVERGENCE", 9, accent, weight="bold")
     text(.20, height-.56, title, 18, weight="bold")
     text(.22, height-.90, "Grid width N (x) and error (y) use log scales.", 9, MUTED)
     text(.22, height-1.07, "p is the rate between the two finest grids.", 9, MUTED)

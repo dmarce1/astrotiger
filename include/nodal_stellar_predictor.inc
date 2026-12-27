@@ -178,10 +178,10 @@
                 return;
             }
         }
-#ifdef ASTROTIGER_NODAL_PROFILE
+#ifdef OCTOII_NODAL_PROFILE
         stellar_profile::emptyCell = hi == 0;
 #endif
-#ifdef ASTROTIGER_SURFACE_TIMING
+#ifdef OCTOII_SURFACE_TIMING
         stellar_profile::SurfaceTimer surfaceTimer;
 #endif
         STELLAR_REGION(fv_lines);
@@ -496,7 +496,7 @@
                 double theta = f[rho] > 0 ? std::min(a.minus, b.plus) :
                     f[rho] < 0                  ? std::min(a.plus, b.minus) :
                                                   1.;
-#ifdef ASTROTIGER_STELLAR_LIMITER_AUDIT
+#ifdef OCTOII_STELLAR_LIMITER_AUDIT
                 if (theta < 1 && densityAudit)
                     theta = densityAudit(patch, edge - 1, i, step, j, dt, theta);
 #endif

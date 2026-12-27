@@ -189,7 +189,7 @@ TEST(LinearGrPoisson, RejectsInvalidStates) {
     EXPECT_THROW(grid.stableStep(2), std::invalid_argument);
 }
 
-#ifdef ASTROTIGER_POISSON_FFTW
+#ifdef OCTOII_POISSON_FFTW
 
 TEST(LinearGrPoisson, ObliqueStressAndMomentumProjection) {
     constexpr int n = 9;

@@ -110,7 +110,7 @@ def heat(table):
     for x, title in [(.05, "Problem"), (2.95, "Grid"), (3.46, "t")]:
         ax.text(x, -.35, title, ha="left" if x < 1 else "right", color=INK, weight="bold", size=11)
     fig.text(.04, .084, "* The line source uses an absolute enclosed-energy integral in length units. Gaussian errors exclude the uniform background from the denominator.", fontsize=10, color=INK)
-    fig.text(.04, .048, "AstroTiger  /  ebdbb6d     •     MrCharlie, Xeon Gold 5118     •     GCC 13.3, native Release     •     1D Gaussian uses DG3, all other cases use first order.", size=10, color=INK)
+    fig.text(.04, .048, "OctoII  /  ebdbb6d     •     MrCharlie, Xeon Gold 5118     •     GCC 13.3, native Release     •     1D Gaussian uses DG3, all other cases use first order.", size=10, color=INK)
     fig.savefig("comparison.png", dpi=165)
     plt.close(fig)
 

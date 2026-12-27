@@ -6,7 +6,7 @@
 #include <type_traits>
 
 #include "box.hpp"
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
 #include "cuda_weno.hpp"
 #endif
 #include "weno.hpp"
@@ -42,7 +42,7 @@ void block(Box<D, int> const& interior, T dx, auto const& domain, auto const& in
     using Point = typename Box<D, int>::Point;
     auto const layout = Width ? interior : interior.pad(radius<N>);
     T const h = Width ? T(1) / T(Width) : dx;
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     if constexpr (std::is_same_v<T, double> && D <= 3 && G == Degree::total &&
         (N == 2 || N == 3)) {
         if (astro_cuda::enabled(interior.volume())) {

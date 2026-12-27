@@ -84,7 +84,7 @@ def compare(args, method, writer):
             for sites, mode, launch in (reversed(order) if trial % 2 else order):
                 threads = args.threads // sites
                 command = [*launch, f"--hpx:threads={threads}", *problem]
-                os.environ["ASTROTIGER_AMR_HYDRO_OVERLAP"] = "1" if mode == "overlap" else "0"
+                os.environ["OCTOII_AMR_HYDRO_OVERLAP"] = "1" if mode == "overlap" else "0"
                 with tempfile.TemporaryDirectory(dir=root) as wd:
                     start = time.perf_counter()
                     try:
@@ -167,13 +167,13 @@ def main():
         args.comparator = (args.comparator or args.driver.with_name("compare_patch_fields")).resolve(strict=True)
     os.environ.update(APEX_DISABLE="1", OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
     if args.verify:
-        os.environ.pop("ASTROTIGER_TIME_PROBLEM", None)
+        os.environ.pop("OCTOII_TIME_PROBLEM", None)
     else:
-        os.environ["ASTROTIGER_TIME_PROBLEM"] = "1"
+        os.environ["OCTOII_TIME_PROBLEM"] = "1"
     if args.profile:
-        os.environ["ASTROTIGER_AMR_PROFILE"] = "1"
+        os.environ["OCTOII_AMR_PROFILE"] = "1"
     else:
-        os.environ.pop("ASTROTIGER_AMR_PROFILE", None)
+        os.environ.pop("OCTOII_AMR_PROFILE", None)
     keys = "width block method stepping end trial mode sites threads steps fine_steps cell_updates patches cells"
     keys += " halo_bytes halo_buffers transfer_bytes transfer_buffers"
     keys += " datasets" if args.verify else " problem process"

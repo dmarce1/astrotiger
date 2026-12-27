@@ -16,7 +16,7 @@ using Shape = std::array<std::size_t, 3>;
 
 // Field 0 is sqrt(gamma) E. For N>=1 fields 1:3 store sqrt(gamma) F_i
 // in coordinate order for both families. Remaining fields are sqrt(gamma)
-// times the orthonormal moments in AstroTiger's Mn or real Pn ordering.
+// times the orthonormal moments in OctoII's Mn or real Pn ordering.
 // Pack/unpack convert to and from the original local angular conventions.
 struct Cell;
 

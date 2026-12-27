@@ -40,7 +40,7 @@ def measure(args, writer, trial, degree, case):
             binary = getattr(args, control)
             if method == "reference":
                 binary = args.reference[0 if control == "scalar" else 1]
-            os.environ["ASTROTIGER_GRAVITY_HERMITE"] = name
+            os.environ["OCTOII_GRAVITY_HERMITE"] = name
             print(f"Trial {trial} case {case} {control} {name} {binary}",
                   file=sys.stderr, flush=True)
             start = time.monotonic()
@@ -81,7 +81,7 @@ if __name__ == "__main__":
     if len(cpus) != 1:
         parser.error("pin the benchmark to one CPU with taskset")
     args.cpu = next(iter(cpus))
-    os.environ.update(ASTROTIGER_GRAVITY_SMOOTHER="simd", ASTROTIGER_SURFACE="simd")
+    os.environ.update(OCTOII_GRAVITY_SMOOTHER="simd", OCTOII_SURFACE="simd")
     print("repeat,degree,case,control,hydro_ratio,gravity_ratio,advance_ratio")
     with args.output.open("x", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=FIELDS, lineterminator="\n", extrasaction="ignore")

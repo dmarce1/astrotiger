@@ -6,7 +6,7 @@
 #include <string>
 #include <string_view>
 
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
 #include "burn.hpp"
 #endif
 #include "euler_state.hpp"
@@ -46,7 +46,7 @@ namespace {
         }
     }
 
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
     // Gamma-law thermal energy is also used for the advected entropy tracer.
     void heating(Out gasRate, double rate, double thermal) {
         gasRate[4] += rate;
@@ -130,7 +130,7 @@ namespace {
         }
     }
 
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
     // The network's physical inputs are mapped from smooth, dimensionless test
     // fields. Valencia uses a comoving heating four-vector and proper burn time.
     void burnRates(In x, In dx, Out dxdt, In u, Out du, Out dheat, double rho, double temperature,
@@ -198,12 +198,12 @@ Physics::Physics(std::string const& selection) {
     if (radiation)
         light = add("radiation", 4);
     if (nuclear) {
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
         fuel = add("nuclear", nuclides());
         if (!gas)
             heat = add("thermal", 1);
 #else
-        throw std::invalid_argument("nuclear requires ASTROTIGER_NUCLEAR_NETWORK, e.g. aprox13");
+        throw std::invalid_argument("nuclear requires OCTOII_NUCLEAR_NETWORK, e.g. aprox13");
 #endif
     }
 }
@@ -247,7 +247,7 @@ void Physics::exact(double phase, double acceleration, Out state, Out flux, Out 
             exactExchange(u, light(state), pressure / (gammaGas - 1), du, light(source));
         }
     }
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
     if (fuel) {
         if (heat)
             heat(state)[0] = temperature;
@@ -307,14 +307,14 @@ void Physics::volume(In state, In gradient, double phase, double acceleration, O
             for (int i = 0; i < 4; ++i)
                 light(rate)[i] += src[5 + i];
         }
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
         if (fuel) {
             burnRates(fuel(state), fuel(gradient), fuel(rate), u, du, {}, u[3],
                 (gammaGas - 1) * e / (u[3] * pressure0), 1, 1, u[0] / u[3], {}, false);
         }
 #endif
     }
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
     if (fuel && (metric || !gas)) {
         auto const p = metric ? recoverGr(metric(state), u) : GrGas{0, 0, 1, 1, 0, {}};
         burnRates(fuel(state), fuel(gradient), fuel(rate), u, du, heat(rate),

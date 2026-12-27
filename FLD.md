@@ -5,8 +5,8 @@ frequency-dependent opacities. The default cube has side 1, 16 cells per
 axis and a final time of 0.05 in code units.
 
 ```sh
-./build/astrotiger --run.problem=radiation_fld
-./build/astrotiger --run.problem=radiation_fld --grid.cellsPerAxis=32 \
+./build/octoII --run.problem=radiation_fld
+./build/octoII --run.problem=radiation_fld --grid.cellsPerAxis=32 \
   --radiation.groupEdges=2,5 --radiation.absorption=1,10,40 \
   --radiation.scattering=30,3,0 --radiation.clightRsla=3
 ```

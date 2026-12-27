@@ -1,4 +1,4 @@
-"""AstroTiger gravity comparisons G01 through G08.
+"""OctoII gravity comparisons G01 through G08.
 
 reduce(data, run=None) creates a compact gravity.npz in each case directory.
 It only needs NumPy. Copy these archives with their parent directory names.
@@ -197,7 +197,7 @@ def _legend(ax, **options):
               edgecolor="none", borderpad=.28, handlelength=1.8, **options)
 
 
-def _pair(ax, x, values, exact, reference="Analytic", measured="AstroTiger"):
+def _pair(ax, x, values, exact, reference="Analytic", measured="OctoII"):
     ax.plot(x, exact, color=_ORANGE, lw=1.65, label=reference)
     ax.plot(x, values, color=_BLUE, lw=.9, ls="--", marker="o",
             markevery=max(1, len(x) // 17), ms=2.8, mfc="white", mew=.8,

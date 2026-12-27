@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render central slices from AstroTiger's 3D CSV snapshots.
+"""Render central slices from OctoII's 3D CSV snapshots.
 
 python3 benchmark/volume_movies.py RUNROOT noh_3d noh.mp4 --fps 10
 python3 benchmark/volume_movies.py RUNROOT crossing_beams_3d beams.mp4 --frames-only
@@ -238,7 +238,7 @@ def shear_layout(shape, lo, hi):
     """Put density and signed transverse velocity on the same three cuts."""
     fig = Figure(figsize=(12, 10), dpi=120, facecolor="#0b1523")
     canvas = FigureCanvasAgg(fig)
-    fig.text(.05, .954, "ASTROTIGER    /    3D HYDRODYNAMICS", size=10, color=ACCENT, weight="bold")
+    fig.text(.05, .954, "OCTOII    /    3D HYDRODYNAMICS", size=10, color=ACCENT, weight="bold")
     fig.text(.048, .909, "Kelvin–Helmholtz instability", size=21, weight="bold", color=INK)
     fig.text(.58, .915, " × ".join(map(str, shape)), size=11, color=MUTED)
     clock = fig.text(.947, .91, "", ha="right", size=16, color=INK, family="monospace")
@@ -314,7 +314,7 @@ def layout(case, shape, lo, hi):
     def label(x, y, text, size, color=INK, **style):
         return fig.text(x, y, text, fontsize=size, color=color, va="center", **style)
 
-    label(.043, .946, "ASTROTIGER    /    3D    /    " + group, 9, ACCENT, weight="bold")
+    label(.043, .946, "OCTOII    /    3D    /    " + group, 9, ACCENT, weight="bold")
     label(.042, .87, title, 21, weight="bold")
     clock = label(.955, .89, "", 16, ha="right", family="monospace")
     grid = " × ".join(map(str, shape)) if len(shape) == 3 else f"N = {shape[0]}"

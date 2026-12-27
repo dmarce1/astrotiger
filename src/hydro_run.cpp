@@ -16,7 +16,7 @@
 #include "amr_regrid.hpp"
 #include "checkpoint.hpp"
 #include "euler_state.hpp"
-#ifdef ASTROTIGER_HELMHOLTZ
+#ifdef OCTOII_HELMHOLTZ
 #include "helmholtz_state.hpp"
 #endif
 #include "hydro_boundary.hpp"
@@ -266,7 +266,7 @@ static void initializeVolume(Mesh &grid, Run const &run) {
     }
 }
 
-#ifdef ASTROTIGER_HELMHOLTZ
+#ifdef OCTOII_HELMHOLTZ
 static void runHelmholtz(Run const &run) {
     auto const &h = getOptions().hydro;
     if (h.localPlasma()) {
@@ -298,7 +298,7 @@ static void runHelmholtz(Run const &run) {
         }
         std::printf("\n");
     }
-#ifdef ASTROTIGER_REACTIVE_HYDRO
+#ifdef OCTOII_REACTIVE_HYDRO
     auto const& burn = getOptions().burn;
     if (burn.hydro)
         std::printf("burn.network=%s burn.timeUnit=%.17g burn.maxEnergyFraction=%.17g\n",
@@ -310,7 +310,7 @@ static void runHelmholtz(Run const &run) {
     auto const initialize = [&]<int D>(auto& grid) {
         using Fluid = HelmholtzState<double, D>;
         bool striped = h.localPlasma();
-#ifdef ASTROTIGER_REACTIVE_HYDRO
+#ifdef OCTOII_REACTIVE_HYDRO
         // A uniform fuel needs only one composition and pressure inversion
         // per primitive state, independent of the number of grid cells.
         striped = striped && !burn.hydro;
@@ -321,7 +321,7 @@ static void runHelmholtz(Run const &run) {
         for (int i = 0; i < count; ++i) {
             if (h.localPlasma()) {
                 std::ranges::fill(x, 0.);
-#ifdef ASTROTIGER_REACTIVE_HYDRO
+#ifdef OCTOII_REACTIVE_HYDRO
                 nuclear::initializeMixture(i, count, x);
 #else
                 species::bands(i, count, x);
@@ -379,7 +379,7 @@ static void runHelmholtz(Run const &run) {
 #endif
 
 void runHydro(Run const &run) {
-#ifdef ASTROTIGER_HELMHOLTZ
+#ifdef OCTOII_HELMHOLTZ
     if (getOptions().hydro.eos == "helmholtz") {
         return runHelmholtz(run);
     }

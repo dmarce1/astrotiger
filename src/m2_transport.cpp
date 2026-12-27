@@ -11,7 +11,7 @@
 #include <type_traits>
 
 #include "constants.hpp"
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
 #include "cuda_backend.hpp"
 #include "cuda_radiation.hpp"
 #include "dg/dg_matrices.hpp"
@@ -24,7 +24,7 @@
 #include "thermal_root.hpp"
 #include "transport_simd.hpp"
 
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
 namespace astro_cuda {
 
 template <int n>
@@ -53,8 +53,8 @@ AngularRule angularRule(int rank) {
     if (rank == 1) {
         return {};
     }
-    return rank == 2 ? angularTable<ASTROTIGER_M2_LATITUDES>() :
-                       angularTable<ASTROTIGER_M3_LATITUDES>();
+    return rank == 2 ? angularTable<OCTOII_M2_LATITUDES>() :
+                       angularTable<OCTOII_M3_LATITUDES>();
 }
 
 }    // namespace astro_cuda
@@ -88,7 +88,7 @@ static void transportGray(std::span<State const> input, std::span<State> output,
     if (!(center >= 0)) {
         throw std::invalid_argument("Gray transport exceeds the multidimensional CFL limit");
     }
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     // The device kernels support M2 and M3 only.
     if constexpr (!std::is_same_v<State, M4>) {
         // Slabs use a different angular grid. Leave their specialized closure

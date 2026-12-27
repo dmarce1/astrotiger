@@ -231,7 +231,7 @@ b=$(mktemp -d "$TMPDIR/gravity_distance.XXXXXXXX")
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 bash "$d/build.sh" "$b"
 g++ -std=c++23 -O3 -DNDEBUG -march=native -fno-fast-math -ffp-contract=off \
-    -DASTROTIGER_JAMES -Iinclude $(pkg-config --cflags fftw3) \
+    -DOCTOII_JAMES -Iinclude $(pkg-config --cflags fftw3) \
     "$d/optimized/check_fft.cpp" "$b"/gravity*.o $(pkg-config --libs fftw3) -o "$b/check_fft"
 "$b/check_fft"
 python3 "$d/optimized/compare.py" screen "$b" --exe "$b/tune" > "$b/screen.csv"

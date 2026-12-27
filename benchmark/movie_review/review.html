@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>The God Code · AstroTiger movie review</title>
+<title>The God Code · OctoII movie review</title>
 <style>
 :root {
   color-scheme: dark;
@@ -198,7 +198,7 @@ dialog .flex { flex-wrap: wrap }
         </g>
         <path d="M33 1L34.4 5.6 39 7 34.4 8.4 33 13 31.6 8.4 27 7 31.6 5.6Z" fill="currentColor" stroke="none"/>
       </svg>
-      AstroTiger <small>Movie review</small>
+      OctoII <small>Movie review</small>
     </div>
     <div class="flex">
       <span id="saved" role="status">Autosave on this device</span>
@@ -242,7 +242,7 @@ dialog .flex { flex-wrap: wrap }
   <textarea id="summary" aria-label="Notes to share" readonly></textarea>
   <div class="flex">
     <button class="primary" id="copy">Copy for chat</button>
-    <a class="button" id="save" download="AstroTiger-review.md"><svg aria-hidden="true"><use href="#download"/></svg>Download .md</a>
+    <a class="button" id="save" download="OctoII-review.md"><svg aria-hidden="true"><use href="#download"/></svg>Download .md</a>
   </div>
   <p id="copy-status" role="status"></p>
 </dialog>
@@ -297,7 +297,7 @@ const entries = byId("entries");
 const jump = byId("jump");
 const compact = matchMedia("(max-width: 590px)");
 const review = new Map();
-const key = id => "astrotiger.review.v1." + id;
+const key = id => "octoII.review.v1." + id;
 const section = () => location.hash === "#ideas" ? "ideas" : "movies";
 const number = i => String(i + 1).padStart(2, "0");
 function clock(seconds, digits = 1) {
@@ -322,7 +322,9 @@ function readNotes() {
     for (const entry of catalog[group]) {
       const data = {notes: entry.revision || "", pick: entry.revision ? "Revise" : entry.selection || ""};
       try {
-        const stored = JSON.parse(localStorage.getItem(key(entry.id)));
+        // Keep reviews saved in this browser before the OctoII rename.
+        const stored = JSON.parse(localStorage.getItem(key(entry.id)) ??
+          localStorage.getItem("astro" + "tiger.review.v1." + entry.id));
         if (typeof stored?.notes === "string") data.notes = stored.notes;
         if (stored?.pick === "" || choices[group].includes(stored?.pick)) data.pick = stored.pick;
       } catch {
@@ -567,7 +569,7 @@ function drawList() {
 }
 
 function summary() {
-  const lines = ["# AstroTiger · The God Code"];
+  const lines = ["# OctoII · The God Code"];
   for (const group of ["movies", "ideas"]) {
     const items = catalog[group].filter(touched);
     if (!items.length) continue;

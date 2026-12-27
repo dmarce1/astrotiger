@@ -1,4 +1,4 @@
-"""Check AstroTiger profiles and measure errors against independent transport data."""
+"""Check OctoII profiles and measure errors against independent transport data."""
 import argparse
 import csv
 from pathlib import Path

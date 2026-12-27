@@ -123,8 +123,8 @@ run_patches --width=12 --cycles=4 --repeats=3 --volume --octree
 run_patches --width=20 --cycles=2 --repeats=3 --volume
 ```
 
-For the driver comparisons, build `astrotiger` and `compare_patch_fields`,
-then run `python3 benchmark/check_hpx_patches.py build/astrotiger`.
+For the driver comparisons, build `octoII` and `compare_patch_fields`,
+then run `python3 benchmark/check_hpx_patches.py build/octoII`.
 Add `--skip-helmholtz` for a build without the EOS. The driver writes
 temporary HDF5 checkpoints and compares the complete datasets and scalar
 metadata. The separate `Problems.AmrRadiationParallel` test compares

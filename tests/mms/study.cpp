@@ -11,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
 #include "burn.hpp"
 #endif
 #include "gravity.hpp"
@@ -271,7 +271,7 @@ void study(std::string const& physics, int first, int last, bool check) {
     std::vector<std::string> cases;
     if (physics == "single" || physics == "all") {
         cases = {"hydro", "gravity", "gr", "radiation", "mhd"};
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
         cases.emplace_back("nuclear");
 #endif
     }
@@ -279,7 +279,7 @@ void study(std::string const& physics, int first, int last, bool check) {
         cases.insert(cases.end(),
             {"hydro+gravity", "hydro+gr", "hydro+radiation", "mhd+gravity", "mhd+gr",
                 "hydro+gravity+radiation"});
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
         cases.insert(cases.end(), {"hydro+nuclear", "hydro+gr+nuclear", "hydro+gravity+nuclear"});
 #endif
     }
@@ -287,7 +287,7 @@ void study(std::string const& physics, int first, int last, bool check) {
         // MHD already evolves the gas. Count each distinct fluid model once.
         constexpr std::array names{
             "hydro", "mhd", "gravity", "gr", "radiation",
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
             "nuclear",
 #endif
         };
@@ -315,7 +315,7 @@ void study(std::string const& physics, int first, int last, bool check) {
         nuclear |= bool(model.fuel);
     }
     checkDerivative();
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
     if (nuclear)
         checkReaction();
 #endif

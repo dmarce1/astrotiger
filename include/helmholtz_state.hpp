@@ -13,7 +13,7 @@
 #include <vector>
 
 #include "eigenvalues.hpp"
-#ifdef ASTROTIGER_REACTIVE_HYDRO
+#ifdef OCTOII_REACTIVE_HYDRO
 #include "nuclear_hydro.hpp"
 #endif
 #include "options.hpp"
@@ -65,7 +65,7 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
         // a field also checked by older readers. Fixed mixtures use Abar > 0.
         require("helmholtz_abar", h.localSaha ? -1.0 : h.localPlasma() ? 0.0 : h.abar);
         double chargeTag = h.sahaMixture.empty() && !h.localPlasma() ? h.zbar : 0.0;
-#ifdef ASTROTIGER_REACTIVE_HYDRO
+#ifdef OCTOII_REACTIVE_HYDRO
         auto const& burn = getOptions().burn;
         if (burn.hydro) {
             chargeTag = -2;    // Reject a passive restart of a reacting checkpoint.

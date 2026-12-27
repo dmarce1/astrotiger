@@ -62,11 +62,11 @@ Moving the reflecting wall from 3.64 to 3.55 raised the initial edge density fro
 - Both solvers use HLLC at element boundaries, with the existing local HLLE safeguard. In the balanced runs each element reconstructs a capped, static profile U∗ from a live hydrostatic anchor. LLF uses the jump in U − U∗ with the full-state wave speed. Internal HLLC computes HLLC(Uₗ,Uᵣ) − HLLC(U∗ₗ,U∗ᵣ) in every field. The code never calls a Riemann solver on a residual state. Both subtract the equilibrium pressure from DG and surface fluxes, use the residual density in the gravity source and the residual pressure in the radial geometry source. The FV predictor and each face correction cancel separately at equilibrium.
 - Potential transport follows the limited mass flux. After a forward Euler update the gas energy receives −Δρ ΔΦ/2. Mixing two states with second weight t adds t(1−t) Δρ ΔΦ/2 to the interpolated gas energy. The solver checks raw internal energy, density and tracer after gravity work and stage mixing. Total energy includes gravitational binding energy ρΦ/2.
 
-This is a standalone scalar experiment using the AstroTiger nodal operators and limiter components. It does not test a three-dimensional free surface, AMR, a production gravity solver or distributed execution. The flux choice in the main solver is unchanged.
+This is a standalone scalar experiment using the OctoII nodal operators and limiter components. It does not test a three-dimensional free surface, AMR, a production gravity solver or distributed execution. The flux choice in the main solver is unchanged.
 
 ## Reproduction
 
-The base is AstroTiger `nodal_subcell_hllc` at `0129d2d`. I compiled the driver locally with GCC 13.4 and ran the polytrope cases on MrCharlie, a Xeon Gold 5118. The following commands reproduce the main pair from the checkout root.
+The base is OctoII `nodal_subcell_hllc` at `0129d2d`. I compiled the driver locally with GCC 13.4 and ran the polytrope cases on MrCharlie, a Xeon Gold 5118. The following commands reproduce the main pair from the checkout root.
 
 ```sh
 g++-13 -std=c++23 -O3 -DNDEBUG -march=skylake-avx512 -ffp-contract=off \
@@ -77,6 +77,6 @@ g++-13 -std=c++23 -O3 -DNDEBUG -march=skylake-avx512 -ffp-contract=off \
 
 For the smaller-step runs, replace 1.6 by 0.8 in the step-count formula. For the inner-wall runs, keep 1.6 and replace the radius 3.64 by 3.55. The summary includes both variants. Each rejected row records the last saved output and its status gives the actual rejection time. Outputs are spaced 0.1 dynamical times apart. The peak columns include the intervening full steps. The 10 and 100 dynamical time histories agree exactly wherever rerun with the same settings.
 
-[Zhang, Xing and Endeve](https://arxiv.org/abs/2205.04448) developed energy-conserving, well-balanced spherical DG for Euler–Poisson. [Grosheintz-Laval and Käppeli](https://arxiv.org/abs/1807.04074) reconstruct local hydrostatic profiles. [Wu and Xing](https://doi.org/10.1137/20M133782X) use a modified HLLC flux for known hydrostatic equilibria. I found no exact precedent for this two-flux comparison with AstroTiger’s limiter. Wu and Xing’s positivity results do not automatically apply to a difference of two HLLC solves.
+[Zhang, Xing and Endeve](https://arxiv.org/abs/2205.04448) developed energy-conserving, well-balanced spherical DG for Euler–Poisson. [Grosheintz-Laval and Käppeli](https://arxiv.org/abs/1807.04074) reconstruct local hydrostatic profiles. [Wu and Xing](https://doi.org/10.1137/20M133782X) use a modified HLLC flux for known hydrostatic equilibria. I found no exact precedent for this two-flux comparison with OctoII’s limiter. Wu and Xing’s positivity results do not automatically apply to a difference of two HLLC solves.
 
 [MrCharlie summary and failure records](results/nodal_polytrope_mrcharlie.csv)

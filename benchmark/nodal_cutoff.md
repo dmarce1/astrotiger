@@ -1,6 +1,6 @@
 # Rotating stellar equilibrium without a roundoff cutoff
 
-**AstroTiger · Cartesian nodal DG/FV · MrCharlie**
+**OctoII · Cartesian nodal DG/FV · MrCharlie**
 
 Across 26 equilibrium tests the largest change at any node was **3.25 × 10⁻¹⁴ of the initial central density**. The four longest MrCharlie runs followed one full rotation each. The complete comparison covers 42 automatically fitted stars, 16 supplied-profile controls and 8 runs isolating the surface effects. Both the 128ε element test and the dry-edge flux cutoff are gone. Every step evaluates the live gas and solves for its self-gravity.
 
@@ -133,7 +133,7 @@ This standalone experiment assumes rigid rotation and one isolated, centered sta
 
 ## Reproduction
 
-Build from the AstroTiger root with double-precision FFTW. The old unfiltered argument is retained as an alias for auto.
+Build from the OctoII root with double-precision FFTW. The old unfiltered argument is retained as an alias for auto.
 
 ~~~sh
 g++-13 -std=c++23 -O3 -DNDEBUG -march=x86-64-v3 -ffp-contract=off -Iinclude benchmark/nodal_star_3d.cpp -lfftw3 -o star3d

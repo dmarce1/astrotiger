@@ -5,7 +5,7 @@
 // state is valid only until the first derivative of the same advance.
 template <int D, int N>
 struct MHD<D, N>::Workspace {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     int index = -1;
     std::unique_ptr<astro_cuda::mhd::Device<D, N>> device;
     std::vector<std::vector<Cell>> batches;
@@ -25,7 +25,7 @@ void MHD<D, N>::release(Workspace *workspace) {
     delete workspace;
 }
 
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
 namespace {
     // The streaming fallback splits oversize patches only at multiples
     // of this bound. A full resident layout has no internal batch cuts.

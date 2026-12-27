@@ -1,4 +1,4 @@
-// Spherical Euler-Poisson benchmark for the AstroTiger nodal subcell limiter.
+// Spherical Euler-Poisson benchmark for the OctoII nodal subcell limiter.
 // Units are 4 pi G = 1, central density = central enthalpy = 1.
 #include <algorithm>
 #include <array>

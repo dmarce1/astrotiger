@@ -251,17 +251,14 @@ Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::s
                 throw std::runtime_error("Incompatible " + std::string(name) + " in " + path);
             }
         };
-        if constexpr (!writing) {
-            if (!file.attrExists("astrotiger_checkpoint_version")) {
-                throw std::runtime_error("Expected an AstroTiger checkpoint in " + path);
-            }
-        }
+        auto const key = versionKey<writing>(
+            file, "octoII_checkpoint_version", "astro" "tiger_checkpoint_version");
         // Euler's entropy tracer depends on the compiled gamma and the
         // two recovery switches. Other models retain their version 1 schema.
         constexpr bool euler = requires { fields.kGamma; fields.getTau(); };
-        int const version = attribute("astrotiger_checkpoint_version", euler ? 2 : 1);
+        int const version = attribute(key, euler ? 2 : 1);
         if (version != 1 && !(euler && version == 2)) {
-            throw std::runtime_error("Incompatible astrotiger_checkpoint_version in " + path);
+            throw std::runtime_error("Incompatible " + std::string(key) + " in " + path);
         }
         require("order", order);
         require("quadrature", int(rule));

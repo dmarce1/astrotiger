@@ -64,7 +64,7 @@ namespace {
 }    // namespace
 
 void start(std::ostream &out, unsigned finest) {
-    auto const *us = std::getenv("ASTROTIGER_SAMPLE_US");
+    auto const *us = std::getenv("OCTOII_SAMPLE_US");
     interval = us ? std::strtol(us, nullptr, 10) : 131;
     if (interval < 50 || interval > 10000)
         throw std::invalid_argument("Expected a sampling interval of 50 to 10000 microseconds");
