@@ -229,7 +229,7 @@ dialog .flex { flex-wrap: wrap }
       OctoII <small>Movie review</small>
     </div>
     <div class="flex">
-      <span id="saved" role="status">Autosave on this device</span>
+      <span id="saved" role="status">Autosave · export to keep</span>
       <button class="primary export"><svg aria-hidden="true"><use href="#download"/></svg>Export notes</button>
     </div>
   </div>
@@ -263,7 +263,7 @@ dialog .flex { flex-wrap: wrap }
   </div>
   <section id="entries" aria-label="Review list"></section>
   <div class="flex between foot">
-    <span>Notes stay in this browser. Export a copy to share or keep.</span>
+    <span>Export a copy before closing. Browsers can forget notes on local files.</span>
     <button class="export">Export notes <svg aria-hidden="true"><use href="#download"/></svg></button>
     <a id="other" href="#ideas">New ideas →</a>
   </div>
@@ -353,14 +353,31 @@ function readNotes() {
   for (const group of ["movies","ideas"]) {
     for (const entry of catalog[group]) {
       const data = {notes: entry.revision || "", pick: entry.revision ? "Revise" : entry.selection || ""};
+      // A file URL can lose the local storage area on reload. Back up
+      // notes in this tab, including reviews saved before the rename.
+      const id = key(entry.id);
+      let current, backup, legacy;
       try {
-        // Keep reviews saved in this browser before the OctoII rename.
-        const stored = JSON.parse(localStorage.getItem(key(entry.id)) ??
-          localStorage.getItem("astro" + "tiger.review.v1." + entry.id));
-        if (typeof stored?.notes === "string") data.notes = stored.notes;
-        if (stored?.pick === "" || choices[group].includes(stored?.pick)) data.pick = stored.pick;
+        current = localStorage.getItem(id);
+        legacy = current == null && localStorage.getItem("astro" + "tiger.review.v1." + entry.id);
       } catch {
         storageWarning();
+      }
+      try {
+        backup = sessionStorage.getItem(id);
+      } catch { /* Local storage can still be available. */ }
+      for (const raw of [current, backup, legacy]) {
+        if (!raw) continue;
+        try {
+          const stored = JSON.parse(raw);
+          if (typeof stored?.notes !== "string") continue;
+          data.notes = stored.notes;
+          if (stored.pick === "" || choices[group].includes(stored.pick)) data.pick = stored.pick;
+        } catch { continue; }
+        if (raw !== backup) {
+          try { sessionStorage.setItem(id, raw); } catch { /* Optional backup. */ }
+        }
+        break;
       }
       review.set(entry.id, data);
     }
@@ -384,9 +401,11 @@ function progress() {
 }
 
 function save(entry) {
+  const id = key(entry.id), text = JSON.stringify(review.get(entry.id));
+  try { sessionStorage.setItem(id, text); } catch { /* Optional backup. */ }
   try {
-    localStorage.setItem(key(entry.id), JSON.stringify(review.get(entry.id)));
-    if (byId("warning").hidden) byId("saved").textContent = "Saved on this device";
+    localStorage.setItem(id, text);
+    if (byId("warning").hidden) byId("saved").textContent = "Saved · export to keep";
   } catch {
     storageWarning();
   }
@@ -564,7 +583,7 @@ function player(entry) {
     bar.setAttribute("role", "group");
     bar.setAttribute("aria-label", "Movie version");
     const field = element("button", "", "Field");
-    const grid = element("button", "", entry.adaptive ? "AMR mesh" : "Fixed grid");
+    const grid = element("button", "", entry.meshLabel || (entry.adaptive ? "AMR mesh" : "Fixed grid"));
     const saveFilm = element("button", "", "↓ MP4");
     saveFilm.title = "Download the selected version";
     field.setAttribute("aria-pressed", true);
@@ -613,7 +632,8 @@ function player(entry) {
 const cutTypes = ["All", "AMR", "Theory", "New", "Revised", "Originals"];
 const cutType = entry => entry.adaptive ? "AMR" : entry.original ? "Revised" : (entry.idea || entry.premiere) ? "New" : "Originals";
 let activeType = "All";
-const matches = (entry, type) => type === "All" || type === cutType(entry) || (type === "Theory" && entry.chart);
+const matches = (entry, type) => type === "All" || type === cutType(entry) ||
+  (type === "Theory" && entry.chart) || (type === "New" && entry.premiere);
 const inView = entry => matches(entry, activeType);
 const covered = new Set();
 for (const entry of catalog.movies) {
