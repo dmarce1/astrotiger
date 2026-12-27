@@ -138,3 +138,87 @@ refresh individual fixed-grid editions.
   establish the energy integrated over a sphere. The original point and
   spherical Noh guides estimate time from the encoded progress bar. New cuts
   use saved times. No comparison curve is inferred from image colors.
+
+## Gresho and Schwarzschild
+
+The review recordings use `fbe360820847ad357b3369391e4c1760767d057c`.
+To reproduce them, use a disposable checkout of that solver revision
+with this version of `benchmark/movie_review` copied into it. Alternatively,
+use the current tree for a new run and record its own revision. The driver
+checks that both observation sites still exist. Use CMake 3.19 or newer
+with the normal CPU dependencies. Set absolute paths for the build
+(`BIN`), records (`RECORDS`), field movies (`MOVIES`) and grid movies
+(`MESH`). Configure the two optional targets from the repository root.
+
+```sh
+export TMPDIR=/var/tmp
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 APEX_DISABLE=1
+MOV="$PWD/benchmark/movie_review"
+cmake -S . -B "$BIN" -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_FLAGS_RELEASE="-O0 -g0 -DNDEBUG -fno-fast-math -ffp-contract=off" \
+  -DCMAKE_PROJECT_octoII_INCLUDE="$MOV/recorders.cmake" \
+  -DHPX_DIR="$HPX/lib/cmake/HPX" -DMATHLIB_INCLUDE_DIR="$MATHLIB/include" \
+  -DOCTOII_CUDA=OFF -DOCTOII_DISTRIBUTED_2LPT=OFF \
+  -DOCTOII_BUILD_MMS=OFF -DOCTOII_BUILD_PHYSICS_MMS=OFF -DBUILD_TESTING=OFF \
+  -DOCTOII_JAMES=ON
+cmake --build "$BIN" -j1 --target gresho_amr puncture_movie
+mkdir -p "$RECORDS/g24" "$RECORDS/p12"
+git rev-parse HEAD > "$RECORDS/revision"
+(cd "$RECORDS/g24" && "$BIN/gresho_amr" 24 2 .016 3 145)
+(cd "$RECORDS/p12" && "$BIN/puncture_movie" 12 .5 .12)
+python3 "$MOV/gresho.py" "$RECORDS/g24" "$MOVIES" "$MESH"
+python3 "$MOV/puncture.py" "$RECORDS/p12" 12 "$MOVIES" "$MESH"
+(cd "$MOV" && python3 -m unittest test_mesh test_premieres test_portraits)
+```
+
+The movie targets use `-O3` and strict floating point. The generated
+source in the build directory
+keeps only the planar RK instantiation of the hydro solver. The other
+generated file observes the two history writes in the production puncture
+evolution. The observers use no extra integration steps. Pass the resulting
+movie directory and `--mesh "$MESH"` to `build.py`. The descriptors contain
+the interactive data and accompany the grid MP4s.
+
+### Why the vortex should keep spinning
+
+The pressure gradient supplies the acceleration needed for circular motion.
+[Springel §8.5, equations 121–122 and Figures 27–28](https://arxiv.org/pdf/0901.4107#page=42)
+compares the tangential velocity to a steady triangular profile. This cut
+uses the planar OctoII initial data, periodic boundaries and the production
+initial refinement sequence. The mean velocity is mean momentum divided
+by mean density. Each point represents one active leaf, plotted at its
+center for radii up to 0.5. The error covers the full unit square, weighted
+by cell area. Comparing cell means with the exact profile evaluated at
+centers includes finite cell sampling error.
+
+The short white trails are passive markers drawn in postprocessing. As in
+[pathline visualization by Park et al.](https://web.cs.ucdavis.edu/~hamann/ParkBudgeLinsenHamannJoy2005Final.pdf#page=4),
+a fourth-order Runge–Kutta step advances each marker. Velocity samples on
+the finest raster repeat each coarser leaf value over its footprint. The
+path integrator uses periodic bilinear interpolation in space and linear
+interpolation between snapshots. Trails play no role in the field,
+measurement, mesh or evolution.
+
+### What changes near the puncture
+
+[Baumgarte et al., equations 37–38](https://arxiv.org/pdf/1211.6632#page=10)
+give the isotropic starting profile α = (1 + M/(2r))⁻² with K = 0.
+[Dumbser et al. §IV.E](https://arxiv.org/pdf/1707.09910#page=20) evolve
+a single nonspinning puncture with FO-CCZ4 and subcell limiting. OctoII's
+short test uses SSPRK3, fixed cubic DG elements, and seven finite-difference
+points per axis in each inner element. The film records each step at
+its actual time. Equal screen intervals need not be equal time increments.
+The 12 M box has prescribed outer data. The sequence illustrates early
+gauge evolution only. It makes no late-time or horizon-location inference.
+
+For element width h, the XY plane is z = h/14. The central data are native
+WENO samples. The exterior uses OctoII's cubic transfer of log lapse and K
+to the same sampling positions, followed by exponentiation of log lapse.
+Only actual element edges and native subcells receive grid marks. The
+change panel subtracts the first **recorded** plane. Its asinh
+scale uses the maximum absolute change over the film divided by 100 as the
+softening scale. The recorded change is nonnegative here. Runs with
+negative changes use a diverging palette centered on zero. The dashed circle is the intersection of the initial
+r = M/2 sphere with this plane. The two extrema use the full 3D history.
+The interactive graph compares the initial samples with the analytic
+profile and shows the final lapse at those same coordinates.

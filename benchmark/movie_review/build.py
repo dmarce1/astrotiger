@@ -30,11 +30,16 @@ def assemble(output, directories, revisions=None, selections=None, mesh=None, wo
         from radiation_comparisons import comparisons
         charts = comparisons(work, HERE.parent)
     if mesh:
-        for extra in sorted(mesh.glob("*_amr.json")):
+        premieres = []
+        for extra in sorted(mesh.glob("*.json")):
             info = json.loads(extra.read_text())
-            if info["id"] != extra.stem or not info.get("adaptive"):
-                raise ValueError(f"Invalid AMR descriptor {extra}")
-            catalog["movies"].append(info)
+            if not info.get("premiere") and not extra.stem.endswith("_amr"):
+                continue
+            if (info["id"] != extra.stem or bool(info.get("adaptive")) != extra.stem.endswith("_amr")
+                    or any(m["id"] == info["id"] for m in catalog["movies"])):
+                raise ValueError(f"Invalid solver movie descriptor {extra}")
+            (premieres if info.get("premiere") else catalog["movies"]).append(info)
+        catalog["movies"][:0] = premieres
     for movie in catalog["movies"]:
         name = movie["id"]
         path = next((d / f"{name}.mp4" for d in directories if (d / f"{name}.mp4").is_file()), None)
