@@ -49,7 +49,7 @@ sample plain(native<T> p, std::size_t n) {
 template <std::size_t N>
 struct cpu {
     using block = bfp::block<N>;
-    static constexpr std::size_t count = 4096 / N;
+    static constexpr std::size_t count = cpu_bench::target_values / N;
     static constexpr std::size_t n = count * N;
     inputs src{n};
     cpu_bench::buffer<block> a, b, out;

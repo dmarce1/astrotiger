@@ -104,7 +104,7 @@ struct field {
 
 template <std::size_t N>
 struct suite {
-    static constexpr auto n = (4096 / N) * N;
+    static constexpr auto n = (cpu_bench::target_values / N) * N;
     static constexpr int formats = 5;
     inputs src{n};
     field<float> f{src};
@@ -164,7 +164,7 @@ struct suite {
 
 template <class T>
 void profile(std::string_view name) {
-    inputs src(4096);
+    inputs src(cpu_bench::target_values);
     field<T> target(src);
     constexpr std::size_t repeat = 4096;
     if (name == "mul_f64") target.template passes<mul_f64>(repeat);

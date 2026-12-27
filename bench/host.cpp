@@ -55,7 +55,7 @@ void measure(std::size_t width, std::size_t count, char const * name, void const
 template<std::size_t N>
 void run() {
     using block = bfp::block<N>;
-    constexpr std::size_t count = 4096 / N;
+    constexpr std::size_t count = cpu_bench::target_values / N;
     cpu_bench::buffer<double> doubles(count * N);
     cpu_bench::buffer<float> floats(count * N);
     cpu_bench::buffer<block> a(count), b(count), out(count);
