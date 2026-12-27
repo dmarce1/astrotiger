@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <stdexcept>
 
@@ -35,13 +36,16 @@ namespace {
         // Modal transforms round the transverse traces independently.
         moments = {1, u[1] / e, u[4] / e, u[9] / e, u[16] / e};
         double const tol = std::max(3.e-13, roundoff);
-        // Match the odd residual criterion of the full entropy fit. A tiny
-        // Qxyy with Hx=Qxxx=0 is transverse skewness, not an axial state.
+        // DG flux differences round on the E scale even for a weak Hx.
+        // Allow a few ulps of that cancellation, capped relative to the
+        // odd moments so a weak transverse skew still gets the full fit.
+        constexpr double eps = std::numeric_limits<double>::epsilon();
         double const odd = std::max(std::abs(moments[1]), std::abs(moments[3]));
+        double const oddTol = std::max(tol * odd, std::min(8 * eps, std::sqrt(eps) * odd));
         double const transverse = (1 - moments[2]) * .5;
         double const mixed = (moments[2] - moments[4]) * .5;
         return std::abs(u[7] / e - transverse) <= tol &&
-            std::abs(u[12] / e - .5 * (moments[1] - moments[3])) <= tol * odd &&
+            std::abs(u[12] / e - .5 * (moments[1] - moments[3])) <= oddTol &&
             std::abs(u[19] / e - mixed) <= tol &&
             std::abs(u[23] / e - .75 * (transverse - mixed)) <= tol;
     }
