@@ -60,10 +60,10 @@ No generated particle kernel or cosmological unit conversion is required.
 2. Boxes closer than three box widths open together. At each child translate
    the other children of nearby parents into its local expansion (M2L).
    The actual translations retain all pairs of ranks whose sum is at most
-   8 in 3D or 12 in 2D, including the highest source rank for the scalar.
+   12, including the highest source rank for the scalar.
    The local derivative and source moment bases are dual. Above rank two
    the Laplace trace identity eliminates two or more derivatives along the
-   last axis. A 3D box thus stores 82 coefficients and a 2D box stores 26.
+   last axis. A 3D box thus stores 170 coefficients and a 2D box stores 26.
 3. Propagate local expansions depth first (L2L). Evaluate them at cell
    centers (L2P) and add the tabulated near field (P2P). Isolated ghost
    targets follow the same tree with zero exterior density. Periodic ghosts
@@ -116,6 +116,37 @@ an independent periodic sum at α = 2.7, signed sources, ghost cells, a
 constant offset, reciprocity and the analytic wave, sphere and disk.
 The executable cases also exercise the solver selection and time-dependent
 gravity callers.
+
+### Field errors on MrCharlie
+
+Whole-grid relative L2 errors with G = 1, L = 2, M = 0.75, a fourth-order
+centered gradient and expansion degree 12. The Release gravity library used
+GCC, `-O3 -march=native`, James enabled and CUDA off. A small harness called
+`problems::runGravity` with output disabled. Each row reports errors in the
+potential and in the vector acceleration, respectively.
+
+| Problem | Width | Potential | Acceleration |
+| --- | ---: | ---: | ---: |
+| 2D disk | 16 | 1.3672e-4 | 3.6734e-3 |
+| | 32 | 8.4110e-6 | 2.5938e-4 |
+| | 64 | 5.2369e-7 | 1.6748e-5 |
+| 2D periodic wave | 16 | 3.6667e-4 | 4.1191e-4 |
+| | 32 | 2.2967e-5 | 2.6352e-5 |
+| | 64 | 1.4318e-6 | 1.6629e-6 |
+| 3D sphere | 16 | 2.7675e-4 | 5.7994e-3 |
+| | 32 | 1.7164e-5 | 4.1445e-4 |
+| | 64 | 1.0709e-6 | 2.6855e-5 |
+| 3D periodic wave | 16 | 7.4684e-4 | 3.2036e-5 |
+| | 32 | 4.7110e-5 | 2.2958e-6 |
+| | 64 | 2.9293e-6 | 9.3571e-7 |
+
+The initial degree-eight 3D trial gave a 1.10e-3 absolute error at the
+32³ periodic dipole corner and wave acceleration errors of 3.72e-5,
+4.02e-5 and 5.70e-5 at widths 16, 32 and 64. Raising the degree to 12
+passed the original 2e-4 absolute dipole check. At width 64, the periodic
+3D acceleration already converges more slowly than the potential.
+
+### Reproduce
 
 ```sh
 cmake --build build --target gravity_tests dark_matter_tests astrotiger

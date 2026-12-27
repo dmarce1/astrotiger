@@ -62,7 +62,7 @@ namespace {
     // has a constant Laplacian. Only its third and higher ranks are harmonic.
     template <int D>
     struct Cartesian {
-        static constexpr int degree = D == 3 ? 8 : 12;
+        static constexpr int degree = 12;
 
         static constexpr int count(int p) {
             return (D == 3 ? (p + 1) * (p + 1) : 2 * p + 1) + (p >= 2);
@@ -105,9 +105,8 @@ namespace {
         }();
 
         static constexpr auto sums = [] {
-            // Both degrees use fewer than 256 distinct derivatives.
-            static_assert(full <= 256);
-            std::array<std::array<unsigned char, size>, size> table{};
+            static_assert(full <= 65536);
+            std::array<std::array<unsigned short, size>, size> table{};
             for (int i = 0; i < size; ++i)
                 for (int j = 0; j < count(degree - rank(indices[slots[i]])); ++j)
                     table[i][j] = index(indices[slots[i]] + indices[slots[j]]);
