@@ -5,6 +5,7 @@
 
 #include "fo_ccz4.hpp"
 #include "fo_ccz4_metric.hpp"
+#include "fo_ccz4_speed.hpp"
 
 namespace fo_ccz4 {
 namespace {
@@ -465,16 +466,8 @@ State normalProduct(State const &u, State const &jump, int axis, Parameters cons
 
 double maxSpeed(State const &u, int axis, Parameters const &p) {
     checkAxis(axis);
-    // Eqs. (31), (A6)-(A10). The fastest cleaning, lapse, driver and curl modes.
-    double const alpha = std::exp(u[logAlpha]), phi = std::exp(u[logPhi]);
-    double speed = alpha * phi * std::max(1.0, p.e);
-    if (!p.harmonic) {
-        speed = std::max(speed, phi * std::sqrt(2 * alpha));
-    }
-    if (!p.frozenShift) {
-        speed = std::max({speed, std::sqrt(4 * p.f / 3), alpha * std::sqrt(0.5 * p.mu)});
-    }
-    return std::abs(u[beta + axis]) + std::sqrt(Metric(u).inv[axis][axis]) * speed;
+    double const speed = detail::characteristicSpeed(u, p);
+    return detail::axisSpeed(u, Metric(u), speed, axis);
 }
 
 Fluctuations fluctuations(State const &left, State const &right, int axis, Parameters const &p,

@@ -16,4 +16,25 @@ namespace dark_matter {
 std::vector<Particle> generate2Lpt(cosmology::LptParameters const& parameters, double a,
     double length, std::size_t count, double gravityConstant);
 
+#ifdef ASTROTIGER_DISTRIBUTED_2LPT
+struct LptSlab {
+    std::size_t firstId;
+    std::vector<Particle> particles;    // Global ID = firstId + local index.
+};
+
+// Collective on the initial HPX localities. Call once per locality with
+// identical arguments, in sequence, with no other active FFTW plans.
+// Returns only this locality's original x rows, including both phases.
+LptSlab generate2LptSlab(cosmology::LptParameters const& parameters, double a,
+    double length, std::size_t count, double gravityConstant);
+
+// Console entry point for the standalone, single-array evolution driver.
+// Dispatches the collective and collects only the completed particle rows.
+// Bound each site's packet size independently of the mesh size. The default
+// sends at most 12 MiB per site and round (six doubles per particle).
+std::vector<Particle> generate2LptDistributed(cosmology::LptParameters const& parameters,
+    double a, double length, std::size_t count, double gravityConstant,
+    std::size_t batchParticles = 262144);
+#endif
+
 }    // namespace dark_matter
