@@ -41,13 +41,18 @@ struct Lines {
         auto const model = run.gravityModel(s);
         int const end = 3 * step;
         int const prev = (minus - b) * N + end, following = (plus - b) * N;
-        std::array<G, 4> gas, refRate;
+        std::array<G, 4> gas, modelGas, refRate;
         std::array<P, 4> livePhi;
         std::array<P, 3> refMass{}, refOut{}, fluxMass;
         for (int j = 0; j < 4; ++j) {
             gas[j] = load(live.u, j * step);
             livePhi[j] = load(live.phi, j * step);
         }
+        // The two passes use the same four model states. Gather them once
+        // for the reference fluxes, lift and wet-interface correction.
+        if (run.reference || run.drift[a])
+            for (int j = 0; j < 4; ++j)
+                modelGas[j] = load(model.u, j * step);
         std::array<typename P::mask_type, 3> shocks;
         bool const useShock = run.reference && run.hllc;
         if (useShock)
@@ -56,13 +61,9 @@ struct Lines {
         // Apply the reference subtraction before updating the same live nodes.
         // Open-boundary ledgers and first moments are reduced in line order.
         G escapeLeft, escapeRight;
-        auto const line = [&](FieldView const &field, bool subtract) {
-            std::array<G, 4> u;
-            std::array<P, 4> phi;
-            for (int j = 0; j < 4; ++j) {
-                u[j] = subtract ? load(field.u, j * step) : gas[j];
-                phi[j] = subtract ? load(field.phi, j * step) : livePhi[j];
-            }
+        bool const rotating = run.spin != V{};
+        auto const line = [&](FieldView const &field, bool subtract, std::array<G, 4> const &u,
+                              std::array<P, 4> const &phi) {
             auto const outer = [&](G const &v, G const &w, int cell, int l, int r) {
                 STELLAR_REGION(fv_outer);
                 G f = riemann(v, w, a, true);
@@ -120,21 +121,21 @@ struct Lines {
                     // wet/dry edge. Keep the physical lift for pressure work.
                     G l = v, r = w;
                     P rise(0.);
-                    G l0, r0;
+                    auto const &l0 = modelGas[j], &r0 = modelGas[j + 1];
                     if (run.reference || bulk) {
-                        l0 = subtract ? p : load(model.u, j * step);
-                        r0 = subtract ? q : load(model.u, (j + 1) * step);
                         auto const edge = (l0[rho] > 0.) != (r0[rho] > 0.);
                         bool const effective =
                             run.reference && run.effectiveLift && sx::any_of(edge);
                         if (effective || bulk) {
-                            P const rotation([&](auto lane) {
-                                int const i = first[lane] + j * step;
-                                return .5 *
-                                    (norm2(cross(run.spin, run.arm(i + step, s.time))) -
-                                        norm2(cross(run.spin, run.arm(i, s.time))));
-                            });
-                            rise = (phi[j + 1] - phi[j]) - rotation;
+                            rise = phi[j + 1] - phi[j];
+                            if (rotating) {
+                                rise -= P([&](auto lane) {
+                                    int const i = first[lane] + j * step;
+                                    return .5 *
+                                        (norm2(cross(run.spin, run.arm(i + step, s.time))) -
+                                            norm2(cross(run.spin, run.arm(i, s.time))));
+                                });
+                            }
                             if (effective) {
                                 l = selectGas(edge, lift(p, rise), v);
                                 r = selectGas(edge, lift(q, -rise), w);
@@ -210,9 +211,13 @@ struct Lines {
                 left = next;
             }
         };
-        if (run.reference)
-            line(model, true);
-        line(live, false);
+        if (run.reference) {
+            std::array<P, 4> modelPhi;
+            for (int j = 0; j < 4; ++j)
+                modelPhi[j] = load(model.phi, j * step);
+            line(model, true, modelGas, modelPhi);
+        }
+        line(live, false, gas, livePhi);
         for (int lane = 0; lane < count; ++lane) {
             if (run.gravityTransport())
                 for (int j = 0; j < 3; ++j) {
@@ -227,13 +232,14 @@ struct Lines {
                     value[f] = flux[f][lane];
                 int const i = first[lane] + j * step;
                 double const area = run.m.geo[i].w * run.invWidth[j];
+                double const signedAreaDt = sign * dt * area;
                 Impulse impulse{};
                 for (int d = 0; d < 3; ++d) {
-                    impulse[d] = sign * dt * area * value[d];
+                    impulse[d] = signedAreaDt * value[d];
                     boundary[d] += impulse[d];
                 }
                 addMoment(torque, run.m.geo[i].x, impulse);
-                out.escape(value, s.phi[i], sign * dt * area);
+                out.escape(value, s.phi[i], signedAreaDt);
             };
             if (minus < 0)
                 escape(escapeLeft, 0, -1);

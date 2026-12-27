@@ -76,9 +76,12 @@ struct Error {
     double maximum = 0, refMax = 0, heat = std::numeric_limits<double>::infinity();
     Error(Mesh const &m, State const &s, State const &start, State const &background,
         Profile const &p, Profile const &coarse, double speed, double time, bool dye) {
+        double const offset = speed * time;
+        double const cosine = dye ? std::cos(p.omega * time) : 1.;
+        double const sine = dye ? std::sin(p.omega * time) : 0.;
         for (int i = 0; i < m.n; ++i) {
             V x = m.geo[i].x;
-            x[0] -= speed * time;
+            x[0] -= offset;
             auto const &u = s.u[i];
             check(u, "final gas");
             double const w = m.geo[i].w, h = p.enthalpy(x);
@@ -96,7 +99,7 @@ struct Error {
             if (std::abs(h) <= .05)
                 shellChange += w * std::abs(diffRho);
             if (dye) {
-                double const x0 = x[0] * std::cos(p.omega * time) + x[1] * std::sin(p.omega * time);
+                double const x0 = x[0] * cosine + x[1] * sine;
                 double const tau0 = start.u[i][tau] / (1 + .05 * x[0]);
                 double const exact = tau0 * (1 + .05 * x0);
                 double const error = w * std::abs(u[tau] - exact);
