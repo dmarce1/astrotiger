@@ -83,6 +83,7 @@ struct Abundances {
 struct IonAbundance {
     double number;    // Nuclei of this element per unit mass in u.
     int charge;
+    bool deuterium = false;    // Separate Z=1 slot for isotope-resolved Saha.
     bool operator==(IonAbundance const&) const = default;
 };
 
@@ -126,8 +127,9 @@ public:
     struct Ionization {
         std::vector<int> charges;
         std::vector<NuclearWeight> weights;
+        std::size_t deuterium = std::size_t(-1);
     };
-    Ionization ionization() const;
+    Ionization ionization(bool separateDeuterium = false) const;
     Abundances const& abundances(std::size_t s) const {
         return weights_.at(s);
     }
