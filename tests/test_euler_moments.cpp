@@ -2,11 +2,13 @@
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
+#include <valarray>
 
 #include <gtest/gtest.h>
 #include <hpx/hpx_init.hpp>
 
 #include "amr_hydro.hpp"
+#include "euler_moments.hpp"
 #include "hydro_problems.hpp"
 
 namespace {
@@ -117,6 +119,42 @@ void checkUniform() {
     EXPECT_NEAR(shifted.first[0] - slab.first[0], displacement, 1.e-12);
     EXPECT_NEAR(shifted.first[1], slab.first[1], 1.e-12);
     EXPECT_NEAR(shifted.angular[0] - slab.angular[0], .25 * displacement, 1.e-12);
+}
+
+TEST(EulerMoments, ProjectionPreservesKineticAndSpinModesAcrossDensityUnits) {
+    using Table = DgModeTable<double, 2, 2, Degree::total>;
+    using Repair = euler::Moments<double, 2, Table>;
+    for (double s : {0x1p-600, 1., 0x1p600}) {
+        std::array<std::array<std::valarray<double>, 3>, 4> fields;
+        for (auto &field : fields)
+            for (auto &mode : field)
+                mode.resize(1);
+        std::array<std::array<std::valarray<double>, 1>, 2> scratch;
+        for (auto &slot : scratch)
+            slot[0].resize(1);
+        EulerStateHLLC<double, 2> mean(0.);
+        fields[0][0][0] = mean[0] = .5 * s;
+        fields[2][0][0] = mean[2] = s;
+        fields[3][0][0] = mean[3] = s;
+        Repair m;
+        m.capacity(scratch, 0, mean, .75 * s, .75 * s, .1);
+        m.sums[0] = s / 8;
+        m.sums[2] = s / 8;
+        Repair::Projection a;
+        ASSERT_TRUE(m.project(a));
+        a.apply<double>(fields, scratch, 0);
+        int const x = Table::pairs[0][0].high, y = Table::pairs[1][0].high;
+        EXPECT_DOUBLE_EQ(fields[2][x][0] / s, 1. / 8);
+        EXPECT_DOUBLE_EQ(fields[3][x][0] / s, 1. / 64);
+        EXPECT_DOUBLE_EQ(fields[1][x][0] / s, 1. / 16);
+        EXPECT_DOUBLE_EQ(fields[0][y][0] / s, -1. / 16);
+    }
+    Repair m;
+    m.sums[2] = m.sums.back() = 0x1p-1030;
+    m.sums[Repair::count] = m.sums[Repair::all] = 1.;
+    Repair::Projection a;
+    ASSERT_TRUE(m.project(a));
+    EXPECT_EQ(a.coefficient[2], .5);
 }
 
 TEST(EulerMoments, UniformLimitingAndTransport) {
