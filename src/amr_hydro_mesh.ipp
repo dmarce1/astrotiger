@@ -412,9 +412,9 @@ void HydroImpl<I, D, Model>::setSpecies(int count, Mixture const* initial) {
                 if (mixture) {
                     std::array<double, D> x;
                     for (int d = 0; d < D; ++d) {
-                        x[d] =
-                            (box.lowerBound(d) + i / stride[d] % box.span(d) + 0.5 * (1 + xi[d])) /
-                            width;
+                        auto const cell = box.lowerBound(d) + i / stride[d] % box.span(d);
+                        // Halving 1 + xi is exact at the reference nodes.
+                        x[d] = std::fma(0.5, 1 + xi[d], double(cell)) / width;
                     }
                     mixture(x, fractions);
                 } else {

@@ -17,11 +17,12 @@ void sampleRotation(std::span<Schedule> levels, cosmology::ScaleFactor const& sc
         double const ratio = state.a / a;
         return ratio * ratio;
     };
+    double const initial = factor(begin);
     for (auto& level : levels) {
         auto const interval = scale.advance(begin, ds, clock);
         double const mean = (interval.physical / ds) / (start.a * start.a);
         auto& w = level.factor;
-        w[0] = factor(begin);
+        w[0] = initial;
         if constexpr (std::is_same_v<Schedule, RkRotation>) {
             // SSPRK3 visits the left endpoint, right endpoint, then midpoint.
             using RK = Hydro::RK;
@@ -44,6 +45,15 @@ void sampleRotation(std::span<Schedule> levels, cosmology::ScaleFactor const& sc
         ds *= 0.5;
     }
 }
+
+// Levels 0 through 14 use exact dyadic fractions. Scale directly from dt
+// to round once even when a fine step is subnormal.
+constexpr auto stepFractions = [] {
+    std::array<double, 15> fractions{};
+    for (size_t i = 0; i < fractions.size(); ++i)
+        fractions[i] = 1. / (1 << i);
+    return fractions;
+}();
 
 // The schedule is local to each worker. Both orders use the same HPX
 // generations and payloads, even on a locality with no active patches.
@@ -198,7 +208,9 @@ void HydroImpl<I, D, Model>::attempt(
     auto const batchRate = omega_.rotating() ? solverOmega(startScale.a) : omega_;
     // A synchronized step uses one schedule even when the mesh has many levels.
     auto const slot = [&](int level) { return local ? level : finest; };
-    auto const stepSize = [&](int level) { return local ? dt / (1 << (level - coarsest)) : dt; };
+    auto const stepSize = [&](int level) {
+        return local ? dt * stepFractions[level - coarsest] : dt;
+    };
     if (varying && !(stepSize(finest) > 0)) {
         throw std::runtime_error("AMR angular step underflow in supercomoving time");
     }
@@ -291,7 +303,7 @@ void HydroImpl<I, D, Model>::attempt(
         }
 #endif
         using Schedule = std::conditional_t<kAder, RotationProfile<order>, RkRotation>;
-        std::array<Schedule, 15> profiles;
+        std::array<Schedule, stepFractions.size()> profiles;
         int const first = slot(start);
         auto const active = std::span(profiles).subspan(first, varying ? finest - first + 1 : 0);
         if (varying) {
@@ -480,7 +492,7 @@ void HydroImpl<I, D, Model>::attempt(
 #endif
             for (int s = 0; !endpointLimited && s < RK::stageCount(); ++s) {
                 Stage const stage{s, start};
-                std::array<Options::Grid::Omega, 15> rates;
+                std::array<Options::Grid::Omega, stepFractions.size()> rates;
                 if (varying) {
                     for (int level = first; level <= finest; ++level) {
                         double const w = profiles[level].factor[s];
