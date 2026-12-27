@@ -110,6 +110,10 @@ struct Options {
         std::string redistribution = "doppler";
         radiation::Compton compton = radiation::Compton::none;
         bool pairs = false;
+        bool threePhoton = false;
+        double threePhotonCutoff = .01;    // Minimum photon energy in units of COM beam energy.
+        std::string pairGammas;    // Fluid-frame lepton Lorentz factors.
+        std::string pairWeights;   // Relative initial abundances per kinetic node.
         double pairFraction = 0;    // Initial positrons per net electron.
         double gasBeta = 0.01;    // Initial v_x/c for full relativistic exchange.
         double gasTemperature = 0;    // Initial slab temperature in K, zero for automatic.
@@ -155,6 +159,8 @@ struct Options {
         ar & radiation.clightRsla & radiation.groupEdges & radiation.absorption & radiation.scattering;
         ar & radiation.redistribution & radiation.compton & radiation.gasTemperature
            & radiation.gasBeta & radiation.pairs & radiation.pairFraction;
+        ar & radiation.threePhoton & radiation.threePhotonCutoff
+           & radiation.pairGammas & radiation.pairWeights;
         ar & gravity.multipoleDegree & gravity.selfGravity & gravity.darkMatter;
         ar & gravity.solver & gravity.dimensions;
         ar & output.enabled & output.interval;

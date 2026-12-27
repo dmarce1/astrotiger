@@ -822,12 +822,31 @@ if(BUILD_TESTING)
         --radiation.scattering=0,32 --run.finalTime=0.004)
     endforeach()
   endforeach()
+  set(pair_slab --radiation.groupEdges=0.5,1.5,3 --radiation.gasTemperature=5e9
+    --radiation.gasBeta=0.3 --radiation.absorption=0 --radiation.pairFraction=0.02
+    --radiation.clightRsla=2 --grid.order=1 --run.finalTime=0.0001)
   foreach(method m1 m2 m3 m4)
     problem_test(Pairs_${method} --run.problem=radiation_${method}
       --radiation.groupEdges=0.5,1,2,4,8 --radiation.pairs=true --radiation.pairFraction=0.002
       --radiation.gasTemperature=5e9 --radiation.gasBeta=0.6 --radiation.absorption=0
       --radiation.clightRsla=2 --grid.order=2 --run.finalTime=0.0005)
+    problem_test(Kinetic_${method} --run.problem=radiation_${method} ${pair_slab}
+      --radiation.pairGammas=1,1.5,2,4,8 --radiation.pairWeights=0,0,1,0,0)
+    problem_test(ThreePhoton_${method} --run.problem=radiation_${method} ${pair_slab}
+      --radiation.threePhoton=true --radiation.threePhotonCutoff=0.01)
   endforeach()
+  set(pair_case --run.problem=radiation_m1 --radiation.groupEdges=1,2 --run.finalTime=0.0001)
+  problem_test(KineticDisabled ${pair_case} --radiation.pairs=false --radiation.pairGammas=1,2)
+  problem_test(KineticGammas ${pair_case} --radiation.pairGammas=1,3,2)
+  problem_test(KineticWeights ${pair_case} --radiation.pairGammas=1,2
+    --radiation.pairFraction=0.02 --radiation.pairWeights=1,0,0)
+  problem_test(ThreePhotonDisabled ${pair_case} --radiation.pairs=false --radiation.threePhoton=true)
+  problem_test(ThreePhotonMissingFlag ${pair_case} --radiation.threePhotonCutoff=0.01)
+  problem_test(ThreePhotonTooLow ${pair_case} --radiation.threePhoton=true --radiation.threePhotonCutoff=1e-7)
+  problem_test(ThreePhotonTooHigh ${pair_case} --radiation.threePhoton=true --radiation.threePhotonCutoff=0.67)
+  set_tests_properties(Problems.KineticDisabled Problems.KineticGammas Problems.KineticWeights
+    Problems.ThreePhotonDisabled Problems.ThreePhotonMissingFlag Problems.ThreePhotonTooLow
+    Problems.ThreePhotonTooHigh PROPERTIES WILL_FAIL TRUE)
   problem_test(PairsNegative --run.problem=radiation_m2 --radiation.groupEdges=1,4
     --radiation.pairs=true --radiation.pairFraction=-0.1)
   problem_test(PairsWithoutFull --run.problem=radiation_m1 --radiation.groupEdges=1,4
