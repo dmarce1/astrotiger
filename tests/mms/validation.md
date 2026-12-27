@@ -14,8 +14,10 @@ That combination includes an artificial extra Newtonian body force.
 
 The single, coupled, unknown-module and HPX-only checks all passed
 with and without nuclear support. Without a network, all 23 applicable
-selections passed. An additional run with the GR, chemistry and multigrid
-updates in `a8b66c5` reproduced the aprox13 matrix byte for byte.
+selections passed all 128 rate checks. Two additional runs reproduced
+the aprox13 matrix byte for byte. The first included the GR, chemistry
+and multigrid updates in `a8b66c5`. The second also included the Euler
+and nuclear changes through `98d4963`.
 
 ## Further refinement
 
@@ -39,6 +41,10 @@ from 32 to 64.
 | mhd+gravity+gr | spacetime | 7.766e−5 | 2.021 |
 | mhd+gravity+gr | potential | 6.171e−4 | 1.814 |
 | mhd+gravity+gr | acceleration | 9.896e−4 | 2.108 |
+
+For the 26 block errors at widths 16 and 32 shared between the two studies,
+doubling the Fourier reference resolution changed the relative L2 norms by
+at most 1.62 × 10⁻⁹ of their original values.
 
 The last potential rate improved from 1.596 to 1.609 to 1.814. Further
 refinement would be needed to establish its asymptotic order. Rates above
