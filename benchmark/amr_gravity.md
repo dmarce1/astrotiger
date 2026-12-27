@@ -118,10 +118,10 @@ The register is shared with species transport. The CUDA backend records
 the mass in the face projection kernels and exports it once at the end
 of the hierarchy step. Settlement runs on the host.
 
-The gas energy mean on **each** side of face $i\\to j$ receives
+The gas energy mean on **each** side of face $i\to j$ receives
 
 $$
-Q_{ij} = \\tfrac12 F_{ij}(\\bar\\phi_i-\\bar\\phi_j)
+Q_{ij} = \tfrac12 F_{ij}(\bar\phi_i-\bar\phi_j)
 $$
 
 divided by that cell's physical volume. The factor of eight between a
@@ -133,7 +133,7 @@ average of the two time-centered leaf potentials. In particular, the
 formula is unchanged by a common additive constant in the potential.
 
 A drifting particle is a transfer between two cloud-in-cell (CIC)
-stencils. Its work is $m_p[\\bar\\phi(x_0)-\\bar\\phi(x_1)]$, gathering
+stencils. Its work is $m_p[\bar\phi(x_0)-\bar\phi(x_1)]$, gathering
 both endpoint fields at both positions. Each endpoint host gets half
 this work and pays the kinetic energy change of its own corrected
 half-kick. Intermediate kinetic energy travels with the particle.
@@ -143,21 +143,21 @@ standalone collisionless integrator.
 
 The [field balance](../include/amr_field_work.hpp) uses the uniform
 Poisson faces. Write $D$ for deposited density minus the periodic mean,
-$W_a=D_a\\phi_a/2$ and $R_a=D_a-\\Delta_h\\phi_a/(4\\pi G)$ for the local
+$W_a=D_a\phi_a/2$ and $R_a=D_a-\Delta_h\phi_a/(4\pi G)$ for the local
 Poisson defect. For spacing $h$ the time-integrated, outward field flux
 through a face from $a$ to $b$ is
 
 $$
-J_{ab}=\\frac{\\phi_a^0\\phi_b^1-\\phi_a^1\\phi_b^0}{8\\pi G h}.
+J_{ab}=\frac{\phi_a^0\phi_b^1-\phi_a^1\phi_b^0}{8\pi G h}.
 $$
 
 This is antisymmetric in $a,b$. Expanding its divergence gives the
 seven-point stencil and the cellwise identity
 
 $$
-\\Delta W_a+\\frac{1}{h}\\sum_{b\\sim a}J_{ab}
-= \\bar\\phi_a\\Delta D_a -
-\\tfrac12(\\phi_a^0 R_a^1-\\phi_a^1 R_a^0).
+\Delta W_a+\frac{1}{h}\sum_{b\sim a}J_{ab}
+= \bar\phi_a\Delta D_a -
+\tfrac12(\phi_a^0 R_a^1-\phi_a^1 R_a^0).
 $$
 
 The final term inside the subtraction is returned to gas through the
@@ -175,8 +175,11 @@ substeps in the interval. The global energy change is a diagnostic only.
 ### Changing the layout and protecting thermal energy
 
 At fixed time [remapping](../include/amr_binding_remap.hpp) restricts
-$\\rho\\phi/2$ by volume, or prolongs the parent's specific binding at
-the actual child density. Each leaf receives its remapped binding minus
+$(\rho-\langle\rho\rangle)\phi/2$ by volume, or prolongs the parent
+potential at the actual child density contrast. Subtracting the uniform
+gas background leaves the volume integral unchanged in the zero-mean
+gauge and avoids heating cold uniform gas when a particle well is resolved.
+Each leaf receives its remapped binding minus
 the new binding. A stationary particle charges the corresponding CIC
 binding difference to its host. This also handles changes in Poisson
 resolution. Restart reconstructs the field without repeating the debit.
