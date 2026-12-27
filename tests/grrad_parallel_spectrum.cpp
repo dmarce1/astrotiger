@@ -1,0 +1,186 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <exception>
+#include <limits>
+#include <span>
+#include <stdexcept>
+#include <type_traits>
+#include <vector>
+
+#include "constants.hpp"
+#include "grrad_parallel_spectrum.hpp"
+
+namespace grrad {
+namespace {
+
+void compare(double actual, double reference, double tolerance) {
+    if (!(std::abs(actual - reference) <= tolerance)) {
+        throw std::runtime_error("Parallel GR spectral exchange differs from serial reference");
+    }
+}
+
+fo_ccz4::State background() {
+    fo_ccz4::AdmData a;
+    a.lapse = .625;
+    a.shift = {.03, -.11, .13};
+    a.spatial = {4, 1, -.5, 3, .125, 2};
+    return fo_ccz4::fromAdm(a);
+}
+
+std::size_t index(Parallel const &domain, std::size_t i) {
+    auto const local = domain.localShape()[0];
+    return domain.offset() + i % local + i / local * domain.shape()[0];
+}
+
+template <class Site>
+void checkGray(Parallel const &domain) {
+    auto const g = background();
+    Frame const frame(g);
+    auto const velocity = frame.toCoord({.13, -.11, .27});
+    std::vector<Site> cells(domain.size());
+    std::vector<double> packed(4 * domain.size());
+    Opacity const opacity{3., .5, 1., 1.4};
+    double const dt = .01;
+    auto const initial = [&](std::size_t i) {
+        Site site{};
+        site.geometry = g;
+        double const pressure = .2 + .001 * index(domain, i);
+        if constexpr (std::is_same_v<Site, Cell>) {
+            site.gas = valencia::fromPrimitive(g, {1, velocity, pressure}, opacity.gamma);
+        } else {
+            site.gas = grmhd::fromPrimitive(g, {1, velocity, pressure, {.1, -.02, .03}, .01},
+                opacity.gamma);
+        }
+        return site;
+    };
+    auto const rad = frame.pack(.12, {.04, -.01, .03});
+    domain.checked([&] {
+        for (std::size_t i = 0; i < cells.size(); ++i) {
+            cells[i] = initial(i);
+            std::copy(rad.begin(), rad.end(), packed.data() + 4 * i);
+        }
+    });
+    int const iterations = exchange(domain, cells, packed, opacity, dt);
+    domain.checked([&] {
+        for (std::size_t i = 0; i < cells.size(); ++i) {
+            auto ref = initial(i);
+            auto u = rad;
+            exchange(g, u, ref.gas, opacity, dt);
+            if (iterations < 1 || cells[i].geometry != ref.geometry) {
+                throw std::runtime_error("Parallel GR gray exchange failed");
+            }
+            for (std::size_t j = 0; j < u.size(); ++j) {
+                compare(packed[4 * i + j], u[j], 2.e-11);
+            }
+            for (std::size_t j = 0; j < ref.gas.size(); ++j) {
+                compare(cells[i].gas[j], ref.gas[j], 2.e-11);
+            }
+        }
+    });
+}
+
+} // namespace
+
+void testSpectral(Parallel const &domain) {
+    checkGray<Cell>(domain);
+    checkGray<gpu::MagneticCell>(domain);
+
+    using Solver = radiation::MultigroupExchange<1>;
+    using Band = radiation::FrequencyGroup;
+    constexpr double t = 1.e10, gamma = 5. / 3, heat = .01, dt = .01;
+    constexpr std::size_t width = 8;
+    auto const c = getCodeConstants();
+    double const bb = c.aR * std::pow(t, 4), rho = bb / 1.e-4;
+    double const mu = t * c.kB / ((gamma - 1) * c.amu * heat);
+    std::array const bands{Band{t, 0, 2}, Band{std::numeric_limits<double>::infinity(), 0, 2}};
+    Solver solver(bands, radiation::Redistribution::none, radiation::Compton::full);
+    std::array<Solver::Moments, 2> scratch{};
+    Transport tr(1, false, 8);
+    Frame const frame(background());
+    auto const size = domain.size();
+    auto const shape = domain.shape();
+    auto const total = shape[0] * shape[1] * shape[2];
+    Vec const dx{1, 1, 1};
+    std::vector<Cell> all(total), current(size), next(size);
+    std::vector<double> global(width * total), u(width * size), out(u.size());
+    std::vector<valencia::Conserved> rates(size);
+    std::vector<double> pairs(size);
+    domain.checked([&] {
+        // Replicate only this tiny serial reference. The initial pulse varies
+        // across x boundaries, including the periodic wrap and a ragged split.
+        for (std::size_t i = 0; i < total; ++i) {
+            auto &cell = all[i];
+            cell.geometry = background();
+            Vec const v = frame.toCoord({.25, -.15, .10});
+            cell.gas = valencia::fromPrimitive(cell.geometry, {rho, v, rho * (gamma - 1) * heat}, gamma);
+            for (int b = 0; b < 2; ++b) {
+                tr.isotropic(frame, .001 * (b + 1) * (1 + .1 * i) * bb,
+                    std::span(global).subspan(width * i + 4 * b, 4));
+            }
+        }
+        for (std::size_t i = 0; i < size; ++i) {
+            auto const j = index(domain, i);
+            current[i] = all[j];
+            std::copy_n(global.data() + width * j, width, u.data() + width * i);
+        }
+        out = u;
+    });
+
+    spectrumRate(domain, tr, current, out, rates, solver, scratch, mu, gamma, 0, pairs);
+    domain.checked([&] {
+        for (std::size_t i = 0; i < size; ++i) {
+            std::array<double, 1> z{};
+            for (int b = 0; b < 2; ++b) {
+                tr.unpack(frame, std::span(u).subspan(width * i + 4 * b, 4), scratch[b]);
+            }
+            auto const expected = spectrumRate(frame, solver, scratch, current[i].gas, mu, gamma, 0, z);
+            if (!(z[0] > 0)) {
+                throw std::runtime_error("Missing positive pair production rate");
+            }
+            compare(pairs[i], z[0], 1.e-10 * z[0]);
+            for (int j = 0; j < 5; ++j) {
+                compare(rates[i][j], expected[j], 1.e-12 * bb);
+            }
+            for (int b = 0; b < 2; ++b) {
+                State packed{};
+                tr.pack(frame, scratch[b], packed);
+                for (int j = 0; j < 4; ++j) {
+                    compare(out[width * i + 4 * b + j], packed[j], 1.e-12 * bb);
+                }
+            }
+        }
+    });
+
+    // An invalid buffer on one locality must fail everywhere before traces
+    // are sent. The next collective then exercises reuse after that failure.
+    bool rejected = false;
+    try {
+        auto const bad = std::span(scratch).first(domain.rank() == 0 ? 1 : 2);
+        advanceSpectral(domain, tr, dx, dt, current, u, next, out, solver, bad, mu, gamma);
+    } catch (std::exception const &) {
+        rejected = true;
+    }
+    domain.checked([&] {
+        if (!rejected) {
+            throw std::runtime_error("Missing collective GR spectral buffer rejection");
+        }
+    });
+    advanceSpectral(domain, tr, dx, dt, current, u, next, out, solver, scratch, mu, gamma);
+    domain.checked([&] {
+        std::vector<Cell> reference(total);
+        std::vector<double> result(global.size());
+        advanceSpectral(tr, shape, dx, dt, all, global, reference, result, solver, scratch, mu, gamma);
+        for (std::size_t i = 0; i < size; ++i) {
+            auto const k = index(domain, i);
+            for (std::size_t j = 0; j < width; ++j) {
+                compare(out[width * i + j], result[width * k + j], 1.e-12 * bb);
+            }
+            for (int j = 0; j < 5; ++j) {
+                compare(next[i].gas[j], reference[k].gas[j], 1.e-14 * rho);
+            }
+        }
+    });
+}
+
+} // namespace grrad

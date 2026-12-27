@@ -1871,5 +1871,7 @@ if(BUILD_TESTING)
   endif()
 endif()
 
+include(src/grrad_parallel.cmake)
+
 # Apply after declaring all targets, including those in project subdirectories.
 include(src/floating_point.cmake)
