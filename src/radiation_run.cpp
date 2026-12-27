@@ -221,7 +221,8 @@ namespace {
         radiation::PairModel const pairModel{groupValues(options.pairGammas),
             options.threePhoton ? options.threePhotonCutoff : 0., options.positronium,
             options.inverseThreePhoton, options.nonthermalCompton, options.excitedPositronium,
-            options.photoionization, options.anisotropicThreePhoton};
+            options.photoionization, options.anisotropicThreePhoton, options.higherPositronium,
+            options.relativisticPositronium, options.anisotropicLeptons};
         std::array<double, 4> excited{};
         if (!options.excitedFractions.empty()) {
             auto const values = groupValues(options.excitedFractions);
@@ -229,6 +230,14 @@ namespace {
                 throw std::invalid_argument("Expected four finite nonnegative excited Ps fractions");
             }
             std::copy(values.begin(), values.end(), excited.begin());
+        }
+        std::array<double, 6> third{};
+        if (!options.thirdFractions.empty()) {
+            auto const values = groupValues(options.thirdFractions);
+            if (values.size() != third.size()) {
+                throw std::invalid_argument("Expected six finite nonnegative n=3 Ps fractions");
+            }
+            std::copy(values.begin(), values.end(), third.begin());
         }
         std::array const bound{options.paraFraction, options.orthoFraction};
         auto const pairBins = initialPairBins(options, pairModel);
@@ -243,6 +252,9 @@ namespace {
             auto mix = radiation::pairMaterial(bins, pairModel.gammas, b, gamma);
             mix.mass += b * (radiation::boundMass(bound) + radiation::excitedPsMass *
                 (excited[0] + excited[1] + excited[2] + excited[3]));
+            for (double z : third) {
+                mix.mass += b * radiation::thirdPsMass * z;
+            }
             double const pressure = (gamma - 1) * proper * specificEnergy / sqr(c.c) *
                 (1 + mix.thermal) + proper * mix.pressure;
             auto const fluid = SRHDState<double, 3>::fromPrimitive(
@@ -271,6 +283,18 @@ namespace {
                     fields += ",ps_2s_para,ps_2s_ortho,ps_2p_para,ps_2p_ortho";
                     std::printf("radiation.excitedPositronium=true radiation.excitedFractions="
                                 "%.15g,%.15g,%.15g,%.15g\n", excited[0], excited[1], excited[2], excited[3]);
+                }
+                if (options.higherPositronium) {
+                    fields += ",ps_3s_para,ps_3s_ortho,ps_3p_para,ps_3p_ortho,ps_3d_para,ps_3d_ortho";
+                    std::printf("radiation.higherPositronium=true radiation.thirdFractions="
+                                "%.15g,%.15g,%.15g,%.15g,%.15g,%.15g\n",
+                        third[0], third[1], third[2], third[3], third[4], third[5]);
+                }
+                if (options.relativisticPositronium) {
+                    std::printf("radiation.relativisticPositronium=true\n");
+                }
+                if (options.anisotropicLeptons) {
+                    std::printf("radiation.anisotropicLeptons=true\n");
                 }
                 if (options.photoionization) {
                     std::printf("radiation.photoionization=true\n");
@@ -392,7 +416,7 @@ namespace {
                                                                  radiation::Redistribution::doppler;
             MultigroupDG<order, 1, rank> exchange(n, initialGas, spectrum.bands, mode,
                 options.compton, options.pairs ? std::optional{options.pairFraction} : std::nullopt,
-                pairModel, pairBins, bound, excited);
+                pairModel, pairBins, bound, excited, third);
             constexpr double cfl = rank == 1 && order == 1 ? 0.8 : 0.6;
             steps = advance(run.finalTime, cfl * spacing / (2 * order - 1),
                 [&](double dt) { exchange.advance(grids, dt, rho, mu, gamma, ratio, spacing); });

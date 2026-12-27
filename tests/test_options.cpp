@@ -73,6 +73,10 @@ TEST(Options, HpxRoundTrip) {
     sent.radiation.photoionization = true;
     sent.radiation.excitedFractions = "0.01,0.02,0.03,0.04";
     sent.radiation.anisotropicThreePhoton = true;
+    sent.radiation.anisotropicLeptons = true;
+    sent.radiation.higherPositronium = true;
+    sent.radiation.relativisticPositronium = true;
+    sent.radiation.thirdFractions = ".01,.02,0,0,.03,.04";
     sent.radiation.paraFraction = .01;
     sent.radiation.orthoFraction = .03;
     sent.radiation.inverseThreePhoton = true;
@@ -177,6 +181,10 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.radiation.photoionization, sent.radiation.photoionization);
     EXPECT_EQ(received.radiation.excitedFractions, sent.radiation.excitedFractions);
     EXPECT_EQ(received.radiation.anisotropicThreePhoton, sent.radiation.anisotropicThreePhoton);
+    EXPECT_EQ(received.radiation.anisotropicLeptons, sent.radiation.anisotropicLeptons);
+    EXPECT_EQ(received.radiation.higherPositronium, sent.radiation.higherPositronium);
+    EXPECT_EQ(received.radiation.relativisticPositronium, sent.radiation.relativisticPositronium);
+    EXPECT_EQ(received.radiation.thirdFractions, sent.radiation.thirdFractions);
     EXPECT_EQ(received.radiation.paraFraction, sent.radiation.paraFraction);
     EXPECT_EQ(received.radiation.orthoFraction, sent.radiation.orthoFraction);
     EXPECT_EQ(received.radiation.inverseThreePhoton, sent.radiation.inverseThreePhoton);
