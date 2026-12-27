@@ -16,6 +16,7 @@
 #include "box.hpp"
 #include "constants.hpp"
 #include "euler_state.hpp"
+#include "mms_problem.hpp"
 #include "radiation.hpp"
 #include "radiation_exchange.hpp"
 #include "radiation_state.hpp"
@@ -1109,6 +1110,42 @@ TEST(Radiation, LargeFluxJumpRetainsTheSmallPositiveConeIntersection) {
 TEST(Radiation, LimiterTreatsStreamingAndInteriorLanesIndependently) {
     checkRadiationLimiter<float>();
     checkRadiationLimiter<double>();
+}
+
+TEST(Radiation, ManufacturedExchangePreservesSpecificHeat) {
+    // v = 1/4, so kinetic/rho = 1/32 at every density.
+    auto const exchange = [](float rho) {
+        return mms::exchange(std::array<float, 9>{rho / 4, 0, 0, rho, rho / 8, 0, 0, 0, 0});
+    };
+    auto const expected = exchange(1);
+    ASSERT_LT(expected[4], 0);
+    EXPECT_EQ(exchange(0x1p70f), expected);
+    EXPECT_EQ(exchange(0x1p-90f), expected);
+}
+
+TEST(Radiation, IsotropicExchangeKeepsFiniteEnthalpyProducts) {
+    using V = std::experimental::fixed_size_simd<float, 2>;
+    V const e([](auto i) { return i == 0 ? 0x1.cp127f : 1.f; });
+    // H = 4E/3 overflows in lane zero, while H v and H v^2 both fit.
+    std::array<V, 9> const state{V(.125f), V(0), V(0), V(1), V(1), V(0), V(0), V(0), e};
+    std::feclearexcept(FE_INVALID | FE_OVERFLOW);
+    auto const rate = radiationExchange(state, 0., 1., 0.);
+    EXPECT_EQ(std::fetestexcept(FE_INVALID | FE_OVERFLOW), 0);
+    for (auto const& field : rate) {
+        EXPECT_TRUE(std::isfinite(field[0]));
+        EXPECT_NEAR(field[0] / e[0], field[1], 2.e-7f);
+    }
+    std::array<double, 9> const rest{0., 0., 0., 1., 1., 0., 0., 0., 0x1.cp1023};
+    EXPECT_EQ(radiationExchange(rest, 0., 1., 0.), (std::array<double, 9>{}));
+}
+
+TEST(Radiation, TracerSourceUsesPositiveSubnormalHeat) {
+    // With gamma=2, tau=sqrt(heat) and d(heat)/dt=1.
+    std::array<float, 9> const state{0, 0, 0, 1, 0x1p-140f, 0, 0, 0, 1};
+    float rate = 0;
+    auto const source = radiationExchange<float>(state, 1., 1., 0., nullptr, &rate, 2.);
+    EXPECT_FLOAT_EQ(source[4], 1.f);
+    EXPECT_FLOAT_EQ(rate, 0x1p69f);
 }
 
 TEST(ImplicitRadiation, ZeroResidualLeavesBothStatesUnchanged) {

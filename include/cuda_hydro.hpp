@@ -13,6 +13,7 @@
 #include <cstring>
 #include <iterator>
 #include <limits>
+#include <numeric>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -172,12 +173,12 @@ struct Device {
     virtual bool synchronizedStep(SpaceTime<D> const *table, double updateSwitch,
         double const *project) = 0;
     virtual void eulerStencil(int const *offsets, int count, int const *donors,
-        int entries, double updateSwitch, double const *project) = 0;
+        int entries, double const *project) = 0;
     virtual double eulerRate(int count, int coarsest) = 0;
     virtual void eulerSave(int count) = 0;
     virtual void eulerRestore(int count) = 0;
     virtual void eulerRead(Modes<D, relativistic> *dest, int count) = 0;
-    virtual bool eulerTick(Tick tick, SpaceTime<D> const *table) = 0;
+    virtual bool eulerTick(Tick tick, SpaceTime<D> const *table, double updateSwitch) = 0;
     virtual void setRate(double x, double y, double z) = 0;
     virtual void refresh(double dt, unsigned char const *flags) = 0;
     virtual void beginMassFluxes(std::size_t cells, int mortars) = 0;
@@ -390,6 +391,7 @@ class Batch {
     std::vector<double> partials_;
 
 #include "cuda_hydro_batch_mixture.ipp"
+#include "cuda_hydro_batch_cycle.ipp"
 #include "cuda_hydro_batch_advance.ipp"
 
 private:

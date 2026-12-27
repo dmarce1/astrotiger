@@ -1,7 +1,7 @@
 // Included in euler_step. One warp per planar cell, one node per
 // lane in the lower half. Leave the third axis zero for the common reduction.
 __global__ void planarRates(Basis<2> const *basis, Cell<2> const *cells,
-    Modes<2, false> const *state, Parameters params, Rate *partial) {
+    Modes<2, false> const *state, Parameters params, int coarsest, Rate *partial) {
     int const i = blockIdx.x, q = threadIdx.x;
     __shared__ Modes<2, false> u;
     load(u, state[i]);
@@ -17,7 +17,7 @@ __global__ void planarRates(Basis<2> const *basis, Cell<2> const *cells,
         }
     }
     for (int d = 0; d < 2; ++d)
-        r.axis[d] = warpMax(r.axis[d]) / cells[i].h;
+        r.axis[d] = warpMax(r.axis[d]);
     if (!q) {
         for (int f = 2; f < Modes<2, false>::fields; ++f) {
             double const mean = u.value[f][0];
@@ -26,6 +26,10 @@ __global__ void planarRates(Basis<2> const *basis, Cell<2> const *cells,
                 return;
             }
         }
+        auto const &cell = cells[i];
+        int const steps = coarsest < 0 ? 1 : 1 << (cell.rotationSlot - coarsest);
+        for (int d = 0; d < 2; ++d)
+            r.axis[d] /= steps * cell.h;
         partial[i] = r;
     }
 }

@@ -92,7 +92,9 @@ std::vector<size_t> partition(std::vector<PatchBox<D>> const &layout, int levels
         size_t const used = std::min(count, range.patches);
         auto remaining = range.weight;
         for (size_t site = 0; site < used; ++site) {
-            auto const target = remaining / (used - site);
+            // Compare the doubled midpoint to the doubled mean. Only the
+            // midpoint is integral, so truncate the mean after doubling.
+            auto const twiceTarget = 2 * remaining / (used - site);
             std::uint64_t load = 0;
             // Cut at the closer side of the boundary patch. Keep at least
             // one patch available for each remaining active site.
@@ -100,7 +102,7 @@ std::vector<size_t> partition(std::vector<PatchBox<D>> const &layout, int levels
                 owners[order[at].patch] = site;
                 load += order[at++].weight;
             } while (at < end - (used - site - 1) &&
-                (site + 1 == used || (load < target && order[at].weight <= 2 * (target - load))));
+                (site + 1 == used || 2 * load + order[at].weight <= twiceTarget));
             remaining -= load;
         }
     }

@@ -10,6 +10,8 @@
 
 namespace fld {
 
+namespace gpu { struct Access; }
+
 using Layout = std::vector<amr::PatchBox<3>>;
 
 // The console holds a synchronized mesh at regrid boundaries. Per-cell
@@ -35,6 +37,7 @@ public:
     std::size_t packets() const;
 
 private:
+    friend struct gpu::Access;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

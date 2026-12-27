@@ -7,6 +7,7 @@
 
 #include <cuda_runtime.h>
 
+#include "compton_deposition.hpp"
 #include "grrad_cuda_kinetics.hpp"
 
 namespace grrad::gpu::collisions {
@@ -179,19 +180,7 @@ struct Projection {
         if (!positive(energy) || !nonnegative(weight)) {
             return false;
         }
-        while (receiver < p.n && p.bands[receiver].photon < energy) {
-            ++receiver;
-        }
-        if (receiver == 0) {
-            row[0] += weight;
-        } else if (receiver == p.n) {
-            row[p.n - 1] += weight;
-        } else {
-            double const lo = p.bands[receiver - 1].photon;
-            double const up = weight * fmax(0., energy - lo) / (p.bands[receiver].photon - lo);
-            row[receiver - 1] += weight - up;
-            row[receiver] += up;
-        }
+        radiation::angular::depositPhoton(row, 1, p.bands, p.n, energy, weight, receiver);
         return true;
     }
 };
