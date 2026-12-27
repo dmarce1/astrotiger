@@ -313,6 +313,38 @@ TYPED_TEST(PairExchange, MonoenergeticPositronsAnnihilateOnColdElectrons) {
     EXPECT_GT(u.back()[0], 0);
 }
 
+TYPED_TEST(PairExchange, DifferentLeptonBinsAnnihilateWithEachOther) {
+    TypeParam solver(this->bands, radiation::Redistribution::none, radiation::Compton::full,
+        {{1., 2.}});
+    double const unit = this->rho * this->b * sqr(this->c.c);
+    auto const rates = [&](double slow, double fast) {
+        // Fix the background temperature as we change the excess densities.
+        typename TestFixture::Gas const gas{
+            0., 0., 0., 2 * unit * (3 * this->theta + slow + 2 * fast)};
+        typename TestFixture::Spectrum u{};
+        std::array bins{slow, fast};
+        solver.stageRate(u, gas, this->rho, this->mu, this->gamma, 0, this->ratio, false, bins);
+        double count = 0;
+        for (std::size_t g = 0; g < u.size(); ++g) {
+            count += u[g][0] / this->epsilon[g];
+            auto const expected = this->isotropic(u[g][0]);
+            for (std::size_t f = 1; f < u[g].size(); ++f) {
+                EXPECT_NEAR(u[g][f], expected[f], 2e-13 * u[g][0]);
+            }
+        }
+        EXPECT_NEAR(this->ratio * count / unit, -2 * (bins[0] + bins[1]), 1e-13 * this->c.c);
+        return bins;
+    };
+    // Subtraction isolates the Dirac rate for collisions between unlike
+    // bins. Both charge assignments give the same cross term.
+    constexpr double slow = .3, fast = .2;
+    auto const both = rates(slow, fast);
+    double const p = std::sqrt(3.);
+    double const cross = slow * fast * p / 16 * (13. / 3 * std::acosh(2.) - 5 / p);
+    EXPECT_NEAR((rates(slow, 0)[0] - both[0]) / this->c.c, cross, 2e-12 * cross);
+    EXPECT_NEAR((rates(0, fast)[1] - both[1]) / this->c.c, cross, 2e-12 * cross);
+}
+
 TYPED_TEST(PairExchange, KineticPressureAndCombinedImplicitExchange) {
     TypeParam solver(this->bands, radiation::Redistribution::none, radiation::Compton::full,
         {{1., 2., 5.}, .01});

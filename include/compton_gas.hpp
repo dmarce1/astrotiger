@@ -22,7 +22,7 @@ inline double pairMassUnit(double mu, Constants const& c) {
 }
 
 struct PairMaterial {
-    double mass = 0, pressure = 0, thermal = 0, total = 0;
+    double mass = 0, pressure = 0, thermal = 0;
 };
 
 // Isotropized pairs have energy γ and pressure p²/(3γ) per lepton.
@@ -36,7 +36,7 @@ inline PairMaterial pairMaterial(std::span<double const> bins, std::span<double 
         return m;
     }
     if (gammas.empty()) {
-        return {2 * b * bins[0], 0, bins[0], bins[0]};
+        return {2 * b * bins[0], 0, bins[0]};
     }
     if (gammas.size() != bins.size()) {
         throw std::invalid_argument("Mismatched pair spectrum");
@@ -44,7 +44,6 @@ inline PairMaterial pairMaterial(std::span<double const> bins, std::span<double 
     for (std::size_t i = 0; i < bins.size(); ++i) {
         double const g = gammas[i];
         double const p = (g - 1 / g) / 3;
-        m.total += bins[i];
         m.pressure += bins[i] * p;
         m.mass += bins[i] * (g - p / (gamma - 1));
     }

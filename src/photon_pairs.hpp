@@ -223,7 +223,10 @@ inline void annihilate(auto& cache, auto const& bands, std::span<Ray const> rays
     cache.output.assign(n * z.size(), 0.);
     auto& knots = cache.knots;
     auto& spectrum = cache.spectrum;
-    if (kinetic || model.cutoff > 0) {
+    bool const resolved = kinetic || model.cutoff > 0;
+    decltype(bath(theta)) thermal;
+    if (resolved) {
+        thermal = bath(theta);
         // Union of the ray-specific interpolation knots. A single
         // projection onto this grid is exact for every lab deposition.
         knots.clear();
@@ -235,11 +238,10 @@ inline void annihilate(auto& cache, auto const& bands, std::span<Ray const> rays
         std::sort(knots.begin(), knots.end());
         knots.erase(std::unique(knots.begin(), knots.end()), knots.end());
     }
-    auto const thermal = bath(theta);
     for (std::size_t k = 0; k < z.size(); ++k) {
         auto& bin = cache.leptons[k];
         bin = {};
-        if (kinetic || model.cutoff > 0) {
+        if (resolved) {
             spectrum.assign(knots.size(), 0.);
             auto const photon = [&](double x, double wt) {
                 split(knots, x, [&](std::size_t i, double f) { spectrum[i] += wt * f; });
