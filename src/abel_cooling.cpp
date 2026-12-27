@@ -3,17 +3,14 @@
 #include <cmath>
 #include <cstddef>
 
-#include "abel_modern.hpp"
+#include "abel_internal.hpp"
 
 namespace abel::modern {
 namespace {
     // Base-ten polynomial fits, with the constant coefficient first.
     template <std::size_t N>
     double fit(double x, double const (&a)[N]) {
-        double y = a[N - 1];
-        for (std::size_t i = N - 1; i > 0; --i)
-            y = y * x + a[i - 1];
-        return std::pow(10., y);
+        return std::pow(10., detail::polynomial(x, a));
     }
 
     // Low-density power per H2 molecule (erg/s). Glover & Abel (2008),
@@ -102,8 +99,8 @@ double thermalization(Densities const& n, double kelvin) {
     // Omukai (2000), arXiv Eq. 25. Use number densities directly so the
     // collisional fraction 1/(1 + n_cr/n) remains defined in vacuum.
     double const x = 400. / kelvin;
-    double const collisions = 1.6 * n[H] * std::exp(-x * x) +
-        1.4 * n[H2] * std::exp(-12000. / (kelvin + 1200.));
+    double const collisions =
+        std::fma(1.4 * n[H2], std::exp(-12000. / (kelvin + 1200.)), 1.6 * n[H] * std::exp(-x * x));
     return collisions / (collisions + 1.e6 / std::sqrt(kelvin));
 }
 

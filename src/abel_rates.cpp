@@ -7,6 +7,7 @@
 
 namespace abel::modern {
 namespace {
+    using detail::polynomial;
     using Collision = std::array<double, 19>;
 
     // Blend over the adjacent factor of two outside a fit's stated interval, preserving
@@ -16,7 +17,9 @@ namespace {
         return a * a * (3. - 2. * a);
     }
     double window(double t, double lo, double hi) {
-        return t < lo ? ramp(t, lo / 2., lo) : 1. - ramp(t, hi, 2. * hi);
+        if (t < lo)
+            return ramp(t, lo / 2., lo);
+        return t <= hi ? 1. : 1. - ramp(t, hi, 2. * hi);
     }
 
     // Optically thin atomic rates in cm^3/s, Nyx Table A1 (MNRAS table 54868146).
@@ -55,10 +58,11 @@ namespace {
         n = std::min(n, 1.e9);
         auto const channel = [&](std::array<double, 21> const& p) {
             double const high =
-                p[0] + x * (p[1] + x * (p[2] + x * p[3])) + p[4] * std::log10(1. + p[5] / t);
-            double const low = p[7] + x * (p[8] + x * p[9]) + p[10] * std::log10(1. + p[11] / t);
-            double const critical = p[13] + x * (p[14] + x * p[15]) + p[16] / t;
-            double const exponent = p[18] + p[19] * e1 + p[20] * e2;
+                std::fma(p[4], std::log10(1. + p[5] / t), polynomial(x, {p[0], p[1], p[2], p[3]}));
+            double const low =
+                std::fma(p[10], std::log10(1. + p[11] / t), polynomial(x, {p[7], p[8], p[9]}));
+            double const critical = polynomial(x, {p[13], p[14], p[15]}) + p[16] / t;
+            double const exponent = std::fma(p[20], e2, std::fma(p[19], e1, p[18]));
             auto const weight = [&](double c) {
                 return 1. / (1. + std::pow(n / std::pow(10., c), exponent));
             };
@@ -75,7 +79,9 @@ namespace {
         return direct + tunneling;
     }
 
-    void molecular(double t, double x, double nH, Collision& k) {
+    void molecular(detail::RateTemperature const& temperature, double nH, Collision& k) {
+        double const t = temperature.kelvin;
+        double const x = temperature.logKelvin;
         double const u = t / 300.;
         // Faure et al. (2024), Table 1, H4, H6 and H9. H9 assumes ground-state H2+.
         if (double const w = window(t, 10., 1.e4); w > 0.) {
@@ -94,7 +100,7 @@ namespace {
         // H2+ radiative association, Latif et al. as in Glover (2015) II,
         // eq. (8). Use Grackle's cold continuation around 30 K.
         if (t < 64000.) {
-            double const fit = std::pow(10., -18.20 + x * (-3.194 + x * (1.786 - .2072 * x)));
+            double const fit = std::pow(10., polynomial(x, {-18.20, -3.194, 1.786, -.2072}));
             double const cold = t < 40. ?
                 std::lerp(2.10e-20 * std::pow(t / 30., -.15), fit, ramp(t, 20., 40.)) :
                 fit;
@@ -104,20 +110,9 @@ namespace {
         // Hold the polynomial at its endpoints in the blending intervals.
         if (double const w = window(t, 100., 30000.); w > 0.) {
             double const y = std::log(std::clamp(t, 100., 30000.));
-            double const p = -3.3232183e-7 +
-                y *
-                    (3.3735382e-7 +
-                        y *
-                            (-1.4491368e-7 +
-                                y *
-                                    (3.4172805e-8 +
-                                        y *
-                                            (-4.7813720e-9 +
-                                                y *
-                                                    (3.9731542e-10 +
-                                                        y *
-                                                            (-1.8171411e-11 +
-                                                                y * 3.5311932e-13))))));
+            double const p = polynomial(y,
+                {-3.3232183e-7, 3.3735382e-7, -1.4491368e-7, 3.4172805e-8, -4.7813720e-9,
+                    3.9731542e-10, -1.8171411e-11, 3.5311932e-13});
             k[10] = std::lerp(k[10], p * std::exp(-21237.15 / t), w);
         }
         // Electron and neutral H impact dissociation, Grackle k12 (Trevisan &
@@ -130,15 +125,12 @@ namespace {
         }
         // H- + H detachment, Glover (2015) II eq. (20), log10(T / 1000 K).
         if (double const w = window(t, 30., 30000.); w > 0.) {
-            double const z = x - 3.;
-            double const p = -10.911243 +
-                z *
-                    (2.0648286 +
-                        z * (-0.40506856 + z * (0.16462528 + z * (-0.10911689 + z * 0.022537886))));
+            double const p = polynomial(
+                x - 3., {-10.911243, 2.0648286, -0.40506856, 0.16462528, -0.10911689, 0.022537886});
             k[14] = std::lerp(k[14], std::pow(10., p), w);
         }
         // Retain Abel's k17 and smooth its small mismatch at 1.719 eV.
-        double const ev = t * (1.380649e-16 / 1.602176634e-12);
+        double const ev = temperature.ev;
         if (ev > 1.70 && ev < 1.74) {
             k[16] = std::lerp(2.291e-10 * std::pow(ev, -.4),
                 8.4258e-10 * std::pow(ev, -1.4) * std::exp(-1.301 / ev), ramp(ev, 1.70, 1.74));
@@ -167,7 +159,7 @@ namespace {
                 2.e-10 * std::pow(y, .402) * std::exp(-37.1 / y) - 3.31e-17 * std::pow(y, 1.48);
             double const r =
                 2.06e-10 * std::pow(t, .396) * std::exp(-33. / t) + 2.03e-9 * std::pow(t, -.332);
-            k[0] = std::lerp(k[0], f * std::pow(t / y, .402), w);
+            k[0] = std::lerp(k[0], t == y ? f : f * std::pow(t / y, .402), w);
             k[1] = std::lerp(k[1], r, w);
         }
         k[2] = std::lerp(1.5e-9, 1.609e-9, w);
@@ -178,8 +170,8 @@ namespace {
         // Freeze k55 at 100 K below its range to avoid divergence at low T.
         k[4] = 3.17e-10 * std::exp(-5207. / t);
         if (t < 2000.) {
-            double const p = -56.4737 +
-                x * (5.88886 + x * (7.19692 + x * (2.25069 + x * (-2.16903 + .317887 * x))));
+            double const p =
+                polynomial(x, {-56.4737, 5.88886, 7.19692, 2.25069, -2.16903, .317887});
             k[4] = std::lerp(std::pow(10., p), k[4], ramp(t, 1800., 2000.));
         }
         double const bounded = std::max(t, 100.);
@@ -196,13 +188,13 @@ Rates rates(double kelvin, Densities const& n, PhotoRates const& photo) {
         }
     }
     Rates result;
-    result.base = detail::baseRates(kelvin, photo, false);
+    detail::RateTemperature const temperature(kelvin);
+    result.base = detail::baseRates(temperature, photo, false);
     double const t = kelvin;
-    double const root = std::sqrt(t);
-    double const x = std::log10(t);
+    double const root = temperature.root;
     atomic(t, root, result.base.collision);
-    molecular(t, x, n[H], result.base.collision);
-    deuterium(t, x, result);
+    molecular(temperature, n[H], result.base.collision);
+    deuterium(t, temperature.logKelvin, result);
 
     // H and H2 as third body, respectively, in cm^6/s. Grackle k22 (Forrey
     // 2013, extrapolated outside 300-10000 K) and k21 (Cohen & Westberg 1983).
