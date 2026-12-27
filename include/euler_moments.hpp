@@ -79,7 +79,7 @@ struct Moments {
         V const margin(std::sqrt(std::numeric_limits<T>::epsilon()));
         V const room = max(V(0), min(thermalRoom, min(r - floor, e - margin)));
         V const active = min(room, max(V(0), V(1) - min(r, e)));
-        V const scale = sqrt(mean.getDensity() * mean.getEnergy());
+        V const scale = sqrt(mean.getDensity()) * sqrt(mean.getEnergy());
         for (int slot = 0; slot < 2; ++slot) {
             V const w = slot ? room : active;
             cell_simd::store(scratch[slot][0], i, w);
@@ -115,15 +115,20 @@ struct Moments {
             auto const rho = cell_simd::load<V>(fields[D][0], index);
             auto const energy = cell_simd::load<V>(fields[D + 1][0], index);
             std::array<V, D> momentum;
+            // Neither rho * energy nor momentum squared need fit when
+            // their geometric mean and the kinetic energy do.
+            V const rootDensity = sqrt(rho);
+            V const inverse = V(1) / rootDensity;
             V kinetic(0);
             for (int d = 0; d < D; ++d) {
                 momentum[d] = cell_simd::load<V>(fields[d][0], index);
-                kinetic += momentum[d] * momentum[d];
+                V const scaled = momentum[d] * inverse;
+                kinetic += (T(0.5) * scaled) * scaled;
             }
             // Advect a density correction at the mean velocity, retaining
             // constant pressure/velocity contacts even at high Mach number.
-            kinetic = min(energy, T(0.5) * kinetic / rho);
-            V const spinScale = sw * sqrt(rho * energy);
+            kinetic = min(energy, kinetic);
+            V const spinScale = sw * (rootDensity * sqrt(energy));
             auto const addMode = [&](int f, int axis, V value) {
                 auto &row = fields[f][Table::pairs[axis][0].high];
                 cell_simd::store(row, index, cell_simd::load<V>(row, index) + value);
@@ -180,7 +185,7 @@ struct Moments {
                     return false;
                 }
                 for (int k = D; k < count; ++k) {
-                    a[k] *= T(0.5) / scale;
+                    a[k] = T(0.5) * (a[k] / scale);
                 }
             }
         }

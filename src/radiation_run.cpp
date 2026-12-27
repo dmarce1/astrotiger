@@ -7,6 +7,8 @@
 #include <iomanip>
 #include <limits>
 #include <numbers>
+#include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -15,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "compton_gas.hpp"
 #include "constants.hpp"
 #include "gaussian_pulse.hpp"
 #include "gray_exchange.hpp"
@@ -22,6 +25,7 @@
 #include "imex_runge_kutta.hpp"
 #include "m2_state.hpp"
 #include "m3_state.hpp"
+#include "m4_state.hpp"
 #include "multigroup_dg.hpp"
 #include "opacities.hpp"
 #include "options.hpp"
@@ -72,7 +76,11 @@ namespace {
 
     template <template <typename, int> typename State>
     State<double, 1> isotropic(double e) {
-        return State<double, 1>({e, 0, 0, 0, e / 3, 0, 0, e / 3, 0});
+        State<double, 1> u({e, 0, 0, 0, e / 3, 0, 0, e / 3, 0});
+        if constexpr (State<double, 1>::kMomentOrder == 4) {
+            radiation::setIsotropicFourth(u);
+        }
+        return u;
     }
 
     template <template <typename, int> typename State>
@@ -87,12 +95,17 @@ namespace {
     template <template <typename, int> typename State, int order = kPulse.order>
     void gaussian(Run const& run) {
         constexpr int rank = momentOrder<State>;
+        // Isotropic initial data and stationary scattering preserve rotations
+        // about x. Evolve each independent power of mu only once.
+        constexpr bool axial = std::is_same_v<State<double, 1>, AxialM4State<double, 1>>;
         constexpr int energyIndex = rank > 1 ? 0 : 1, fluxIndex = 1 - energyIndex;
         constexpr double chi = kGaussianOpacities.chi;
         HyperSubgrid<double, 1, width, order, ImexTransport<order>, State> grid;
         grid.initialize([](auto const& x) {
             double const e = GaussianPulse::energy(x[0]);
-            if constexpr (rank > 1) {
+            if constexpr (axial) {
+                return State<double, 1>({e, 0, e / 3, 0, e / 5});
+            } else if constexpr (rank > 1) {
                 return isotropic<State>(e);
             } else {
                 return State<double, 1>({0, e});
@@ -100,13 +113,14 @@ namespace {
         });
         auto const& u = grid.state();
         double const initial = u[energyIndex][0].sum();
-        Scattering<order, 1, rank> scattering;
+        Scattering<order, 1, rank, axial> scattering;
         int const steps = advance(run.finalTime, 0.6 * dx / (2 * order - 1),
             [&](double dt) { scattering.advance(grid, dt, chi, chi * dx); });
         checkEnergy(u[energyIndex][0].sum(), initial);
         GaussianPulse const reference(run.finalTime / getOptions().radiation.clightRsla, dx);
         auto file = profile(run,
-            rank == 3     ? ",Pxx,Qxxx,E_telegraph,F_telegraph" :
+            rank == 4     ? ",Pxx,Qxxx,Rxxxx,E_telegraph,F_telegraph" :
+                rank == 3 ? ",Pxx,Qxxx,E_telegraph,F_telegraph" :
                 rank == 2 ? ",Pxx,E_telegraph,F_telegraph" :
                             ",E_telegraph,F_telegraph");
         double e2 = 0, f2 = 0;
@@ -122,10 +136,13 @@ namespace {
             if (run.output) {
                 file << x << ',' << energy << ',' << flux << ',';
                 if constexpr (rank > 1) {
-                    file << u[4][0][i] << ',';
+                    file << u[axial ? 2 : 4][0][i] << ',';
                 }
-                if constexpr (rank == 3) {
-                    file << u[9][0][i] << ',';
+                if constexpr (rank >= 3) {
+                    file << u[axial ? 3 : 9][0][i] << ',';
+                }
+                if constexpr (rank == 4) {
+                    file << u[axial ? 4 : 16][0][i] << ',';
                 }
                 file << e << ',' << f << '\n';
             }
@@ -161,6 +178,42 @@ namespace {
             }
             list.remove_prefix(comma + 1);
         }
+    }
+
+    std::vector<double> initialPairBins(Options::Radiation const& options,
+        radiation::PairModel const& model) {
+        if (model.gammas.empty()) {
+            return {};
+        }
+        // The pressure calculation precedes construction of the exchange solver.
+        for (double g : model.gammas) {
+            if (g < 1) {
+                throw std::invalid_argument("Pair Lorentz factors must be at least one");
+            }
+        }
+        auto bins = groupValues(options.pairWeights);
+        if (bins.empty()) {
+            bins.resize(model.gammas.size());
+            bins.front() = options.pairFraction;
+            return bins;
+        }
+        if (bins.size() != model.gammas.size()) {
+            throw std::invalid_argument("Expected one pair weight per Lorentz factor");
+        }
+        // Scale first so even a sum of very large finite weights is representable.
+        double const peak = *std::max_element(bins.begin(), bins.end());
+        if (peak == 0) {
+            throw std::invalid_argument("Expected at least one positive pair weight");
+        }
+        double sum = 0;
+        for (auto& z : bins) {
+            z /= peak;
+            sum += z;
+        }
+        for (auto& z : bins) {
+            z = (z / sum) * options.pairFraction;
+        }
+        return bins;
     }
 
     struct Spectrum {
@@ -233,16 +286,49 @@ namespace {
         double const background = static_cast<double>(scaled);
         double const rho = background / radiationFraction, heat = specificEnergy * rho;
         double const mu = reference * c.kB / ((gamma - 1) * c.amu * specificEnergy);
+        radiation::PairModel const pairModel{groupValues(options.pairGammas),
+            options.threePhoton ? options.threePhotonCutoff : 0., options.positronium,
+            options.inverseThreePhoton, options.nonthermalCompton, options.excitedPositronium,
+            options.photoionization, options.anisotropicThreePhoton, options.higherPositronium,
+            options.relativisticPositronium, options.anisotropicLeptons};
+        std::array<double, 4> excited{};
+        if (!options.excitedFractions.empty()) {
+            auto const values = groupValues(options.excitedFractions);
+            if (values.size() != excited.size()) {
+                throw std::invalid_argument("Expected four finite nonnegative excited Ps fractions");
+            }
+            std::copy(values.begin(), values.end(), excited.begin());
+        }
+        std::array<double, 6> third{};
+        if (!options.thirdFractions.empty()) {
+            auto const values = groupValues(options.thirdFractions);
+            if (values.size() != third.size()) {
+                throw std::invalid_argument("Expected six finite nonnegative n=3 Ps fractions");
+            }
+            std::copy(values.begin(), values.end(), third.begin());
+        }
+        std::array const bound{options.paraFraction, options.orthoFraction};
+        auto const pairBins = initialPairBins(options, pairModel);
         std::array initialGas{rho * velocity, 0., 0., heat + 0.5 * rho * sqr(velocity)};
         if (full) {
-            // Hold D = rho fixed and set the same proper specific internal
-            // energy at any boost. The SRHD conversion uses D = c = 1.
+            // Hold D = rho and thermal temperature fixed. Nonthermal bins
+            // supply their own pressure in addition to the background gas.
             double const proper = std::sqrt(1 - sqr(velocity));
-            double const pressure = (gamma - 1) * proper * specificEnergy / sqr(c.c);
+            auto const bins = pairBins.empty() ? std::span(&options.pairFraction, 1) :
+                                                 std::span(pairBins);
+            double const b = radiation::pairMassUnit(mu, c);
+            auto mix = radiation::pairMaterial(bins, pairModel.gammas, b, gamma);
+            mix.mass += b * (radiation::boundMass(bound) + radiation::excitedPsMass *
+                (excited[0] + excited[1] + excited[2] + excited[3]));
+            for (double z : third) {
+                mix.mass += b * radiation::thirdPsMass * z;
+            }
+            double const pressure = (gamma - 1) * proper * specificEnergy / sqr(c.c) *
+                (1 + mix.thermal) + proper * mix.pressure;
             auto const fluid = SRHDState<double, 3>::fromPrimitive(
-                proper, {velocity, 0, 0}, pressure, gamma);
+                proper * (1 + mix.mass), {velocity, 0, 0}, pressure, gamma);
             initialGas[0] = rho * c.c * fluid.getMomentum(0);
-            initialGas[3] = rho * sqr(c.c) * fluid.getEnergy();
+            initialGas[3] = rho * sqr(c.c) * (fluid.getEnergy() + mix.mass);
         }
         auto const energy = [background](double x) {
             return background * (1 + 0.25 * std::cos(2 * std::numbers::pi * x));
@@ -250,9 +336,57 @@ namespace {
         constexpr int rank = momentOrder<State>;
         bool const grouped = getOptions().radiation.grouped();
         Spectrum const spectrum(reference, background);
-        std::string fields =
+        std::string fields = rank == 4 ? ",Pxx,Qxxx,Rxxxx,gas_energy,gas_momentum" :
             rank == 3 ? ",Pxx,Qxxx,gas_energy,gas_momentum" : ",Pxx,gas_energy,gas_momentum";
         if (grouped) {
+            if (options.pairs) {
+                fields += ",pair_fraction";
+                std::printf("radiation.pairs=true radiation.pairFraction=%.15g\n", options.pairFraction);
+                if (options.positronium) {
+                    fields += ",ps_para,ps_ortho";
+                    std::printf("radiation.positronium=true radiation.paraFraction=%.15g "
+                                "radiation.orthoFraction=%.15g\n", bound[0], bound[1]);
+                }
+                if (options.excitedPositronium) {
+                    fields += ",ps_2s_para,ps_2s_ortho,ps_2p_para,ps_2p_ortho";
+                    std::printf("radiation.excitedPositronium=true radiation.excitedFractions="
+                                "%.15g,%.15g,%.15g,%.15g\n", excited[0], excited[1], excited[2], excited[3]);
+                }
+                if (options.higherPositronium) {
+                    fields += ",ps_3s_para,ps_3s_ortho,ps_3p_para,ps_3p_ortho,ps_3d_para,ps_3d_ortho";
+                    std::printf("radiation.higherPositronium=true radiation.thirdFractions="
+                                "%.15g,%.15g,%.15g,%.15g,%.15g,%.15g\n",
+                        third[0], third[1], third[2], third[3], third[4], third[5]);
+                }
+                if (options.relativisticPositronium) {
+                    std::printf("radiation.relativisticPositronium=true\n");
+                }
+                if (options.anisotropicLeptons) {
+                    std::printf("radiation.anisotropicLeptons=true\n");
+                }
+                if (options.photoionization) {
+                    std::printf("radiation.photoionization=true\n");
+                }
+                if (options.anisotropicThreePhoton) {
+                    std::printf("radiation.anisotropicThreePhoton=true\n");
+                }
+                if (options.nonthermalCompton) {
+                    std::printf("radiation.nonthermalCompton=true\n");
+                }
+                if (options.inverseThreePhoton) {
+                    std::printf("radiation.inverseThreePhoton=true\n");
+                }
+                if (options.threePhoton) {
+                    std::printf("radiation.threePhoton=true radiation.threePhotonCutoff=%.15g\n",
+                        pairModel.cutoff);
+                }
+                if (!pairBins.empty()) {
+                    std::printf("radiation.pairGammas=%s\n", options.pairGammas.c_str());
+                    for (std::size_t k = 0; k < pairBins.size(); ++k) {
+                        fields += ",pair_z" + std::to_string(k);
+                    }
+                }
+            }
             std::printf("radiation_groups=%zu\n", spectrum.bands.size());
             if (spectrum.bands.size() > 1) {
                 std::printf("radiation.redistribution=%s\n",
@@ -269,15 +403,18 @@ namespace {
             for (std::size_t g = 0; g < spectrum.bands.size(); ++g) {
                 std::string const suffix = "_g" + std::to_string(g);
                 fields += ",E" + suffix + ",F" + suffix + ",Pxx" + suffix;
-                if constexpr (rank == 3) {
+                if constexpr (rank >= 3) {
                     fields += ",Qxxx" + suffix;
+                }
+                if constexpr (rank == 4) {
+                    fields += ",Rxxxx" + suffix;
                 }
             }
         }
         std::ofstream file;
         double total = 0, momentum = 0;
         auto const record = [&](int i, double e, double f, double p, double eg, double mx,
-                                double q = 0) {
+                                double q = 0, double r = 0) {
             momentum += spacing * (mx + ratio * f / c.c);
             total += spacing * (eg + ratio * e);
             if (run.output) {
@@ -286,8 +423,11 @@ namespace {
                     file = profile(run, fields);
                 }
                 file << (i + 0.5) * spacing << ',' << e << ',' << f << ',' << p << ',';
-                if constexpr (rank == 3) {
+                if constexpr (rank >= 3) {
                     file << q << ',';
+                }
+                if constexpr (rank == 4) {
+                    file << r << ',';
                 }
                 file << eg << ',' << mx;
                 if (!grouped) {
@@ -297,19 +437,31 @@ namespace {
         };
         int steps;
         if (grouped) {
-            auto const recordGroups = [&](int i, double eg, double mx, auto const& sample) {
-                std::array<double, 4> sum{};
+            auto const recordGroups = [&](int i, auto const& exchange, auto const& sample) {
+                std::array<double, 5> sum{};
                 for (std::size_t g = 0; g < spectrum.bands.size(); ++g) {
                     auto const values = sample(g);
-                    for (int f = 0; f < 4; ++f) {
+                    for (int f = 0; f < 5; ++f) {
                         sum[f] += values[f];
                     }
                 }
-                record(i, sum[0], sum[1], sum[2], eg, mx, sum[3]);
+                record(i, sum[0], sum[1], sum[2], exchange.gas[3][0][i], exchange.gas[0][0][i],
+                    sum[3], sum[4]);
                 if (run.output) {
+                    if (options.pairs) {
+                        file << ',' << exchange.pairFraction(i);
+                        if (options.positronium) {
+                            for (auto k = pairModel.freeBins(); k < pairModel.bins(); ++k) {
+                                file << ',' << exchange.pairBin(i, k);
+                            }
+                        }
+                        for (std::size_t k = 0; k < pairBins.size(); ++k) {
+                            file << ',' << exchange.pairBin(i, k);
+                        }
+                    }
                     for (std::size_t g = 0; g < spectrum.bands.size(); ++g) {
                         auto const values = sample(g);
-                        for (int f = 0; f < (rank == 3 ? 4 : 3); ++f) {
+                        for (int f = 0; f < std::max(3, rank + 1); ++f) {
                             file << ',' << values[f];
                         }
                     }
@@ -328,21 +480,23 @@ namespace {
                     }
                 });
             }
-            auto const mode = options.redistribution == "none" ?
-                radiation::Redistribution::none : radiation::Redistribution::doppler;
-            MultigroupDG<order, 1, rank> exchange(n, initialGas, spectrum.bands, mode, options.compton);
+            auto const mode = options.redistribution == "none" ? radiation::Redistribution::none :
+                                                                 radiation::Redistribution::doppler;
+            MultigroupDG<order, 1, rank> exchange(n, initialGas, spectrum.bands, mode,
+                options.compton, options.pairs ? std::optional{options.pairFraction} : std::nullopt,
+                pairModel, pairBins, bound, excited, third);
             constexpr double cfl = rank == 1 && order == 1 ? 0.8 : 0.6;
             steps = advance(run.finalTime, cfl * spacing / (2 * order - 1),
                 [&](double dt) { exchange.advance(grids, dt, rho, mu, gamma, ratio, spacing); });
             for (int i = 0; i < n; ++i) {
-                recordGroups(i, exchange.gas[3][0][i], exchange.gas[0][0][i], [&](std::size_t g) {
+                recordGroups(i, exchange, [&](std::size_t g) {
                     auto const& u = grids[g].state();
                     if constexpr (rank == 1) {
                         State<double, 1> const mean({u[0][0][i], u[1][0][i]});
-                        return std::array{mean[1], mean[0], mean.flux(0)[0], 0.};
+                        return std::array{mean[1], mean[0], mean.flux(0)[0], 0., 0.};
                     } else {
-                        return std::array{
-                            u[0][0][i], u[1][0][i], u[4][0][i], rank == 3 ? u[9][0][i] : 0.};
+                        return std::array{u[0][0][i], u[1][0][i], u[4][0][i],
+                            rank >= 3 ? u[9][0][i] : 0., rank == 4 ? u[16][0][i] : 0.};
                     }
                 });
             }
@@ -357,7 +511,8 @@ namespace {
             auto const& u = grid.state();
             for (int i = 0; i < n; ++i) {
                 record(i, u[0][0][i], u[1][0][i], u[4][0][i], exchange.gas[3][0][i],
-                    exchange.gas[0][0][i], rank == 3 ? u[9][0][i] : 0);
+                    exchange.gas[0][0][i], rank >= 3 ? u[9][0][i] : 0,
+                    rank == 4 ? u[16][0][i] : 0);
             }
         } else {
             std::array<State<double, 3>, n> old, next;
@@ -418,6 +573,12 @@ void runRadiationM3(Run const& run) {
     solve.at(run.order - 1)(run);
 }
 
+void runRadiationM4(Run const& run) {
+    constexpr std::array solve{movingMaterial<1, M4State>, movingMaterial<2, M4State>,
+        movingMaterial<3, M4State>, movingMaterial<4, M4State>};
+    solve.at(run.order - 1)(run);
+}
+
 void runGaussian(Run const& run) {
     gaussian<P1State>(run);
 }
@@ -435,6 +596,13 @@ void runGaussianM2(Run const& run) {
 void runGaussianM3(Run const& run) {
     constexpr std::array solve{
         gaussian<M3State, 1>, gaussian<M3State, 2>, gaussian<M3State, 3>, gaussian<M3State, 4>};
+    solve.at(run.order - 1)(run);
+}
+
+void runGaussianM4(Run const& run) {
+    constexpr std::array solve{
+        gaussian<AxialM4State, 1>, gaussian<AxialM4State, 2>,
+        gaussian<AxialM4State, 3>, gaussian<AxialM4State, 4>};
     solve.at(run.order - 1)(run);
 }
 

@@ -16,6 +16,7 @@
 #include "imex_runge_kutta.hpp"
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
+#include "m4_transport.hpp"
 #include "simd.hpp"
 #include "util.hpp"
 
@@ -23,7 +24,7 @@ namespace problems {
 
 template <int order, int dimensions, int rank>
 struct GrayExchange {
-    static_assert(rank == 2 || rank == 3);
+    static_assert(rank >= 2 && rank <= 4);
     static constexpr int fields = (rank + 1) * (rank + 1);
     using Moments = std::array<double, fields>;
     using RK = ImexTransport<order>;
@@ -81,7 +82,10 @@ struct GrayExchange {
                             for (int f = 0; f < 4; ++f) {
                                 material[f] = gas[f][0][i];
                             }
-                            if constexpr (rank == 3) {
+                            if constexpr (rank == 4) {
+                                radiation::solveImplicitM4(state, material, rho, mu, opacity, gamma,
+                                    h, nullptr, ratio, dimensions == 1);
+                            } else if constexpr (rank == 3) {
                                 radiation::solveImplicitM3(state, material, rho, mu, opacity, gamma,
                                     h, nullptr, ratio, dimensions == 1);
                             } else {
@@ -174,7 +178,10 @@ private:
                         throw typename Grid::InvalidMean();
                     }
                     auto const rate = [&] {
-                        if constexpr (rank == 3) {
+                        if constexpr (rank == 4) {
+                            return radiation::m4StageRate(state, material, rho, mu, opacity, gamma,
+                                dt * diagonal, ratio, dimensions == 1);
+                        } else if constexpr (rank == 3) {
                             return radiation::m3StageRate(state, material, rho, mu, opacity, gamma,
                                 dt * diagonal, ratio, dimensions == 1);
                         } else {

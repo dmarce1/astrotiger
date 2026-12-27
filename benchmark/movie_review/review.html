@@ -1,0 +1,675 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The God Code · AstroTiger movie review</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0b0d12;
+  --panel: #14171f;
+  --edge: #2b303b;
+  --ink: #f5f4ef;
+  --dim: #b0b6c3;
+  --warm: #ffb276;
+  --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+}
+* { box-sizing: border-box }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 Inter, "Helvetica Neue", Arial, sans-serif }
+button, input, select, textarea { color: inherit; font: inherit }
+button, select, a { cursor: pointer; touch-action: manipulation }
+button, select, .button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  border-radius: 8px; background: transparent; border: 1px solid #373d48; padding: 9px 15px;
+  text-decoration: none; font-weight: 550; font-size: 14px;
+}
+button:hover, select:hover, .button:hover { background: #242933; border-color: #727780 }
+button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--warm); outline-offset: 3px;
+}
+button:disabled { cursor: default; opacity: .5 }
+a { color: var(--warm); text-underline-offset: 4px }
+p, h1, h2, h3 { margin: 0 }
+svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round }
+[hidden] { display: none !important }
+.wrap { width: min(1360px, 90%); margin-inline: auto }
+.flex { display: flex; align-items: center; gap: 12px }
+.between { justify-content: space-between }
+.primary { color: #18130e; background: var(--warm); border-color: var(--warm); font-weight: 650 }
+.primary:hover { background: #ffc499; border-color: #ffc499 }
+header { position: sticky; top: 0; z-index: 5; background: #0b0d12; border-bottom: 1px solid var(--edge) }
+header .wrap { min-height: 70px }
+.brand { font-size: 22px; font-weight: 700; letter-spacing: -.8px; gap: 9px }
+.brand svg { width: 39px; height: 39px; color: var(--warm) }
+.brand small { font-size: 14px; font-weight: 500; color: var(--dim); margin-left: 9px; padding-left: 18px; border-left: 1px solid #494d55; letter-spacing: .15px }
+#saved { font-size: 13px; color: var(--dim); margin-right: 10px }
+#saved::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #80d6b9; vertical-align: middle; margin-right: 8px }
+#saved.warn::before { background: var(--warm) }
+#warning { margin: 8px auto; color: var(--warm); font-size: 14px }
+.hero { position: relative; isolation: isolate; overflow: hidden; background: #10131c }
+.hero canvas { position: absolute; height: 100%; width: 100%; inset: 0; z-index: -2 }
+.hero::after { position: absolute; content: ""; inset: 0; z-index:-1; background: linear-gradient(90deg,#0c0e15 1%, #0c0e15da 26%, transparent 67%) }
+.hero .wrap { padding-block: clamp(28px,3.2vw,52px) }
+.eyebrow { font: 600 12px/1.5 var(--mono); letter-spacing: 1.35px; text-transform: uppercase; color: var(--warm) }
+.hero .eyebrow { display: flex; align-items: center; gap: 12px; letter-spacing: 2px }
+.hero .eyebrow::before { content: ""; width: 33px; height: 1px; background: var(--warm) }
+h1 { font: 400 clamp(56px,6vw,88px)/1.04 Georgia, "Times New Roman", serif; letter-spacing: -.048em; margin: 8px 0 11px }
+.hero p { color: #d0d1d7; font-size: clamp(15px,1.25vw,19px); letter-spacing: .1px }
+.toolbar {
+  min-height: 70px; border-bottom: 1px solid var(--edge); gap: 16px;
+  background: var(--bg); position: sticky; top: 71px; z-index: 4;
+}
+nav { gap: 27px !important; align-self: stretch }
+nav a { align-self: stretch; display: inline-flex; align-items: center; gap: 9px; color: var(--dim); text-decoration: none; border-bottom: 2px solid transparent; padding: 3px 1px 1px; font-weight: 600 }
+nav a[aria-current], nav a:hover { color: var(--warm) }
+nav a[aria-current] { border-bottom-color: currentColor }
+.count { padding: 3px 7px; border-radius: 6px; background: #262931; font: 13px/1.2 var(--mono) }
+[aria-current] .count { background: #37291f }
+#progress { font-size: 14px; color: var(--dim); margin-right: 8px; font-variant-numeric: tabular-nums }
+.jump { position: relative }
+.jump select { appearance: none; width: 167px; color: var(--ink); padding: 9px 34px 9px 14px; background: var(--bg); text-overflow: ellipsis }
+.jump svg { position: absolute; top: 50%; right: 11px; transform: translateY(-50%); pointer-events: none }
+article { padding: 34px 0; border-bottom: 1px solid var(--edge); scroll-margin-top: 141px }
+.movie, .idea { display: grid; align-items: start; grid-template-columns: minmax(0,1.96fr) minmax(325px,1fr); gap: clamp(24px,3vw,52px) }
+.movie .notes { align-self: center }
+.compare { display: block; margin-top: 8px; padding: 4px 0; color: var(--warm); background: transparent; border: 0; text-decoration: underline; text-underline-offset: 4px }
+figure { margin: 0; align-self: center }
+figcaption { margin-top: 14px; padding-left: 13px; border-left: 2px solid var(--warm); color: #c4cad6; font-size: 15px }
+.player { background: #07090d; border-radius: 12px; overflow: hidden; border: 1px solid #303641 }
+video { display: block; width: 100%; height: auto; object-fit: contain; cursor: pointer }
+.player:fullscreen { display:flex; flex-direction: column; justify-content: center; border: none; background: black; border-radius: 0 }
+.player:fullscreen video { flex: 1; min-height: 0 }
+.controls { padding: 5px 12px; gap: 8px; background: #161a21 }
+.controls button, .speed { width: 36px; height: 40px; padding: 0; border: 0; flex: none }
+.controls button:hover, .speed:hover { background: #2b313c }
+.controls button[aria-pressed=true] { color: var(--warm); background: #392d27 }
+.controls svg { width: 19px; height: 19px }
+.controls .play svg { fill: currentColor; stroke-width: 1.1 }
+.speed { appearance: none; width: 46px; text-align: center; font-size: 14px; border-radius: 6px }
+option { background: #171a20; color: var(--ink) }
+.clock { font: 13px/1 var(--mono); white-space: nowrap; color: #d5dae1 }
+input[type=range] { accent-color: var(--warm); flex: 1; min-width: 40px; height: 34px; cursor: pointer; margin-inline: 4px; padding: 0 }
+.player p { color: var(--warm); padding: 9px }
+.index { color: #a4aab8; font-weight: 500 }
+h2 { font-size: clamp(24px,2.15vw,34px); font-weight: 600; letter-spacing: -.035em; line-height: 1.15; margin: 8px 0 }
+.detail { color: var(--dim); font-size: 14px; line-height: 1.45; font-variant-numeric: tabular-nums }
+.cue { color: #d5d8df; font-size: 15px; margin: 13px 0 17px; max-width: 65ch }
+.notes label { font-size: 15px; font-weight: 600 }
+.stamp { border: 0; padding: 6px 0 6px 7px; font-size: 13px; gap: 6px; color: var(--warm) }
+.stamp:hover { background: none; text-decoration: underline; text-underline-offset: 4px }
+.stamp svg { width: 15px; height: 15px }
+textarea {
+  display: block; width: 100%; margin-top: 7px; padding: 13px 15px; min-height: 100px;
+  resize: vertical; border-radius: 9px; color: var(--ink); background: var(--panel);
+  border: 1px solid #383e4b; font-size: 16px; line-height: 1.45;
+}
+textarea::placeholder { color: #9299a9 }
+.choices { display: grid; grid-template-columns: repeat(3,1fr); margin-top: 12px; gap: 9px }
+.choices button { padding: 9px 4px; font-weight: 500; color: #d2d6df; gap: 7px }
+.choices svg { width: 16px; height: 16px }
+.choices button[aria-pressed=true] { color: var(--warm); border-color: var(--warm); background: #39291f }
+.idea .cue { font-size: 17px; margin: 12px 0 }
+.idea .notes { padding-top: 4px }
+.idea details { color: var(--dim); max-width: 69ch; font-size: 15px }
+.idea summary { cursor: pointer; color: var(--warm); font-size: 14px; font-weight: 550 }
+.idea details p { margin: 9px 0 }
+.idea code { font-size: 14px; color: #e7e1dc; overflow-wrap: anywhere }
+.foot { color: var(--dim); font-size: 14px; padding: 24px 0 48px; flex-wrap: wrap }
+dialog { border: 1px solid #444954; padding: 26px; border-radius: 15px; background: #101319; color: var(--ink); width: min(600px,94%); max-height: 92dvh }
+dialog::backdrop { background: #000a }
+dialog textarea { height: min(36vh,340px); margin: 16px 0; font-size: 15px }
+dialog .flex { flex-wrap: wrap }
+#copy-status { margin-top: 8px; color: var(--warm) }
+@media(min-width: 1051px) and (max-height: 850px) {
+  .hero .wrap { padding-block: 22px }
+  h1 { font-size: 60px; margin-block: 4px }
+  article { padding-block: 24px }
+}
+@media(max-width: 1050px) {
+  .wrap { width: 93% }
+  .movie,.idea { grid-template-columns: minmax(0,1.6fr) minmax(304px,1fr); gap: 22px }
+  .controls { gap: 2px; padding-inline: 6px }
+  .cue { margin-block: 9px }
+  article { padding-block: 26px }
+  .hero::after { background: linear-gradient(90deg,#0c0e15 2%,#0c0e1580 55%, transparent 90%) }
+}
+@media(max-width: 800px) {
+  .movie,.idea { grid-template-columns: minmax(0,1fr); gap: 20px }
+  .wrap { width: 92% }
+  .brand small, #progress, nav svg { display: none }
+  .hero p { max-width: 65% }
+  .hero .wrap { padding-block: 28px }
+  .hero canvas { width: 960px; left: 81%; transform: translateX(-73.33%) }
+  .toolbar { top: 61px }
+  article { scroll-margin-top: 131px }
+  .controls { gap: 5px }
+  .cue { max-width: none }
+  .idea .notes { padding-top: 0 }
+  .notes textarea { min-height: 95px }
+  .choices button { min-height: 44px }
+  header .wrap { min-height: 60px }
+  #saved { margin-right: 0 }
+  nav { gap: 19px !important }
+}
+@media(max-width: 590px) {
+  #saved { display: none }
+  .brand { font-size: 19px; gap: 6px }
+  .brand svg { width: 31px; height: 31px }
+  header button { padding: 9px 10px; gap: 5px; font-size: 13px }
+  .toolbar { min-height: 58px; gap: 6px }
+  nav { gap: 16px !important }
+  nav a { gap: 5px; font-size: 14px }
+  .count { font-size: 12px; padding: 2px 5px }
+  .hero .eyebrow { font-size: 10px; letter-spacing: 1px }
+  .hero .eyebrow::before { width: 19px }
+  .hero::after { background: linear-gradient(90deg,#0c0e15f7 2%,#0c0e1585 70%,#0c0e1533) }
+  h1 { font-size: clamp(38px,11vw,56px) }
+  .hero p { max-width: 83%; font-size: 14px }
+  .hero .wrap { padding-block: 24px }
+  .jump select { width: 77px; padding: 9px 22px 9px 8px; font-size: 13px }
+  .jump svg { width: 15px; right: 6px }
+  .clock { font-size: 11px }
+  .controls { gap: 1px; padding: 1px 4px }
+  .controls button { width: 31px; height: 44px }
+  .speed { width: 38px; font-size: 12px }
+  input[type=range] { margin-inline: 3px }
+  .eyebrow { font-size: 11px }
+  article { padding-block: 21px 26px; scroll-margin-top: 119px }
+  .choices button { font-size: 14px }
+  dialog { padding: 16px }
+}
+@media(max-height: 550px) {
+  header { position: relative }
+  .toolbar { top: 0 }
+  article { scroll-margin-top: 70px }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap flex between">
+    <div class="brand flex">
+      <svg viewBox="0 0 42 42" aria-hidden="true">
+        <g transform="rotate(-35 21 21)">
+          <circle cx="21" cy="21" r="13.5" stroke-width="2.2"/>
+          <ellipse cx="21" cy="21" rx="20" ry="5.5" stroke-width="2.2"/>
+          <path d="M15 15Q21 12 27 15 M15 27Q21 30 27 27" stroke-width="2.2"/>
+        </g>
+        <path d="M33 1L34.4 5.6 39 7 34.4 8.4 33 13 31.6 8.4 27 7 31.6 5.6Z" fill="currentColor" stroke="none"/>
+      </svg>
+      AstroTiger <small>Movie review</small>
+    </div>
+    <div class="flex">
+      <span id="saved" role="status">Autosave on this device</span>
+      <button class="primary export"><svg aria-hidden="true"><use href="#download"/></svg>Export notes</button>
+    </div>
+  </div>
+  <p class="wrap" id="warning" role="alert" hidden>Browser storage unavailable. Export your notes before leaving.</p>
+</header>
+<section class="hero">
+  <canvas id="galaxy" width="1800" height="310" aria-hidden="true"></canvas>
+  <div class="wrap">
+    <div class="eyebrow">New Year’s reel &nbsp;/&nbsp; 2027</div>
+    <h1>The God Code</h1>
+    <p>The dream of one code for all the physics.</p>
+  </div>
+</section>
+<main class="wrap">
+  <div class="toolbar flex between">
+    <nav class="flex" aria-label="Review sections">
+      <a href="#movies"><svg aria-hidden="true"><use href="#film"/></svg>Movies <span class="count"></span></a>
+      <a href="#ideas"><svg aria-hidden="true"><use href="#spark"/></svg>New ideas <span class="count"></span></a>
+    </nav>
+    <div class="flex">
+      <span id="progress"></span>
+      <div class="jump">
+        <select id="jump" aria-label="Jump to an entry"></select>
+        <svg aria-hidden="true" viewBox="0 0 18 18"><path d="m4 7 5 5 5-5"/></svg>
+      </div>
+    </div>
+  </div>
+  <section id="entries" aria-label="Review list"></section>
+  <div class="flex between foot">
+    <span>Notes stay in this browser. Export a copy to share or keep.</span>
+    <button class="export">Export notes <svg aria-hidden="true"><use href="#download"/></svg></button>
+    <a id="other" href="#ideas">New ideas →</a>
+  </div>
+</main>
+<dialog id="export-dialog" aria-labelledby="export-title">
+  <div class="flex between"><h2 id="export-title">Review notes</h2><button id="close">Close</button></div>
+  <p class="detail">Includes your notes and decisions from both sections. Paste them into chat or attach the downloaded file.</p>
+  <textarea id="summary" aria-label="Notes to share" readonly></textarea>
+  <div class="flex">
+    <button class="primary" id="copy">Copy for chat</button>
+    <a class="button" id="save" download="AstroTiger-review.md"><svg aria-hidden="true"><use href="#download"/></svg>Download .md</a>
+  </div>
+  <p id="copy-status" role="status"></p>
+</dialog>
+<noscript>Open this review in a browser with JavaScript enabled to watch and annotate the movies.</noscript>
+<svg style="position:absolute;width:0;height:0" aria-hidden="true">
+  <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5 11-11"/></symbol>
+  <symbol id="pencil" viewBox="0 0 24 24"><path d="m4 15 12-12 5 5L9 20l-6 1zM13 6l5 5"/></symbol>
+  <symbol id="cross" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+  <symbol id="film" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 4v16m10-16v16M2 9h5m10 0h5M2 15h5m10 0h5M7 12h10"/></symbol>
+  <symbol id="spark" viewBox="0 0 24 24"><path d="m10 4 2.5 7 6.5 2-6.5 2-2.5 7-2.5-7L1 13l6.5-2zM19 2v6m-3-3h6"/></symbol>
+  <symbol id="time" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="play" viewBox="0 0 24 24"><path d="m6 4 14 8-14 8z"/></symbol>
+  <symbol id="pause" viewBox="0 0 24 24"><path d="M5 4h5v16H5zm9 0h5v16h-5z"/></symbol>
+  <symbol id="loop" viewBox="0 0 24 24"><path d="m16 2 4 4-4 4M20 6H8a5 5 0 0 0-5 5m5 11-4-4 4-4M4 18h12a5 5 0 0 0 5-5"/></symbol>
+  <symbol id="expand" viewBox="0 0 24 24"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4"/></symbol>
+</svg>
+<template id="player">
+  <div class="player">
+    <video muted playsinline preload="none"></video>
+    <div class="controls flex">
+      <button class="play" aria-label="Play"><svg aria-hidden="true"><use href="#play"/></svg></button>
+      <span class="clock"></span>
+      <input type="range" min="0" step="0.001" value="0" aria-label="Playback position">
+      <button class="loop" aria-pressed="false" aria-label="Loop" title="Loop"><svg aria-hidden="true"><use href="#loop"/></svg></button>
+      <select class="speed" aria-label="Playback speed" title="Playback speed">
+        <option value="0.25">¼×</option><option value="0.5">½×</option><option selected value="1">1×</option><option value="1.5">1.5×</option><option value="2">2×</option>
+      </select>
+      <button class="full" aria-label="Fullscreen" title="Fullscreen"><svg aria-hidden="true"><use href="#expand"/></svg></button>
+    </div>
+    <p role="alert" hidden>This browser could not play the MP4. Try opening this file in Chrome.</p>
+  </div>
+</template>
+<template id="review">
+  <div class="notes">
+    <div class="flex between">
+      <label></label>
+      <button class="stamp"><svg aria-hidden="true"><use href="#time"/></svg>Insert time</button>
+    </div>
+    <textarea rows="4"></textarea>
+    <div class="choices" role="group"></div>
+  </div>
+</template>
+<script>
+const catalog = /* CATALOG */;
+</script>
+<!-- MEDIA -->
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const entries = byId("entries");
+const jump = byId("jump");
+const compact = matchMedia("(max-width: 590px)");
+const review = new Map();
+const key = id => "astrotiger.review.v1." + id;
+const section = () => location.hash === "#ideas" ? "ideas" : "movies";
+const number = i => String(i + 1).padStart(2, "0");
+function clock(seconds, digits = 1) {
+  const scale = 10 ** digits;
+  const ticks = Math.round(seconds * scale);
+  const whole = Math.floor(ticks / scale);
+  return Math.floor(whole / 60) + ":" + String(whole % 60).padStart(2, "0") +
+         "." + String(ticks % scale).padStart(digits, "0");
+}
+const choices = {movies: ["Keep", "Revise", "Cut"], ideas: ["Make it", "Maybe", "Pass"]};
+let playing = null;
+
+function element(tag, type, content) {
+  const node = document.createElement(tag);
+  node.className = type;
+  node.textContent = content;
+  return node;
+}
+
+function readNotes() {
+  for (const group of ["movies","ideas"]) {
+    for (const entry of catalog[group]) {
+      const data = {notes: entry.revision || "", pick: entry.revision ? "Revise" : ""};
+      try {
+        const stored = JSON.parse(localStorage.getItem(key(entry.id)));
+        if (typeof stored?.notes === "string") data.notes = stored.notes;
+        if (stored?.pick === "" || choices[group].includes(stored?.pick)) data.pick = stored.pick;
+      } catch {
+        storageWarning();
+      }
+      review.set(entry.id, data);
+    }
+  }
+}
+
+function storageWarning() {
+  byId("warning").hidden = false;
+  byId("saved").classList.add("warn");
+  byId("saved").textContent = "Export to save";
+}
+
+function touched(entry) {
+  const data = review.get(entry.id);
+  return Boolean(data.pick || data.notes.trim());
+}
+
+function progress() {
+  const items = catalog[section()];
+  byId("progress").textContent = items.filter(touched).length + " of " + items.length + " reviewed";
+}
+
+function save(entry) {
+  try {
+    localStorage.setItem(key(entry.id), JSON.stringify(review.get(entry.id)));
+    if (byId("warning").hidden) byId("saved").textContent = "Saved on this device";
+  } catch {
+    storageWarning();
+  }
+  progress();
+}
+
+function player(entry) {
+  const frame = byId("player").content.firstElementChild.cloneNode(true);
+  const find = selector => frame.querySelector(selector);
+  const video = find("video");
+  video.width = entry.width;
+  video.height = entry.height;
+  video.setAttribute("aria-label", entry.title);
+  video.poster = "data:image/png;base64," + byId("poster-" + entry.id).textContent;
+  // Assign only requested movies to decoders. Never start all players at once.
+  const seek = find("input");
+  const play = find(".play");
+  const speed = find(".speed");
+  const loop = find(".loop");
+  const full = find(".full");
+  const time = find(".clock");
+  const fail = () => { find("p").hidden = false; };
+  function load() {
+    if (!video.hasAttribute("src")) {
+      video.src = "data:video/mp4;base64," + byId("film-" + entry.id).textContent;
+      video.defaultPlaybackRate = Number(speed.value);
+      video.playbackRate = Number(speed.value);
+    }
+  }
+  function update() {
+    seek.value = video.currentTime;
+    const now = clock(video.currentTime);
+    time.textContent = now + " / " + clock(entry.seconds);
+    seek.setAttribute("aria-valuetext", now);
+  }
+  function toggle() {
+    if (video.paused) {
+      if (playing && playing !== video) playing.pause();
+      playing = video;
+      load();
+      video.play().catch(error => { if (error.name !== "AbortError") fail(); });
+    } else {
+      video.pause();
+    }
+  }
+  function state() {
+    const label = video.paused ? "Play" : "Pause";
+    play.setAttribute("aria-label", label);
+    play.title = label;
+    play.querySelector("use").setAttribute("href", "#" + label.toLowerCase());
+  }
+  seek.max = entry.seconds;
+  seek.oninput = () => {
+    load();
+    video.currentTime = Number(seek.value);
+  };
+  speed.onchange = () => { video.playbackRate = Number(speed.value); };
+  loop.onclick = () => {
+    video.loop = !video.loop;
+    loop.setAttribute("aria-pressed", video.loop);
+  };
+  full.hidden = !document.fullscreenEnabled && !video.webkitEnterFullscreen;
+  full.onclick = async () => {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else if (document.fullscreenEnabled) await frame.requestFullscreen();
+    else { load(); video.webkitEnterFullscreen(); }
+  };
+  play.onclick = video.onclick = toggle;
+  video.onplay = video.onpause = state;
+  video.ontimeupdate = video.onseeked = update;
+  video.onerror = fail;
+  update();
+  state();
+  const figure = document.createElement("figure");
+  const caption = element("figcaption", "", entry.cue);
+  caption.id = "cue-" + entry.id;
+  video.setAttribute("aria-describedby", "physics-" + entry.id + " " + caption.id);
+  figure.append(frame, caption);
+  return figure;
+}
+
+function description(entry, index, movie) {
+  const intro = document.createElement("div");
+  const line = element("div", "eyebrow", entry.field);
+  line.prepend(element("span", "index", number(index) + "  /  "));
+  const title = element("h2", "", entry.title);
+  title.id = "title-" + entry.id;
+  const overview = element("p", "cue", movie ? entry.description : entry.cue);
+  if (movie) overview.id = "physics-" + entry.id;
+  intro.append(line, title, element("p", "detail", entry.detail), overview);
+  if (movie) {
+    const cuts = catalog.movies.filter(m => m.original === entry.id || m.also === entry.id ||
+      entry.original === m.id || entry.also === m.id);
+    for (const related of cuts) {
+      const text = cuts.length > 1 ? "Original · " + related.title :
+        (entry.original ? "View original" : "View revised cut");
+      const link = element("button", "compare", text);
+      link.type = "button";
+      link.onclick = () => {
+        jump.value = "row-" + related.id;
+        jump.onchange();
+      };
+      intro.append(link);
+    }
+  } else {
+    const more = document.createElement("details");
+    const reference = element("a", "", entry.reference + " ↗");
+    reference.href = entry.url;
+    reference.target = "_blank";
+    reference.rel = "noopener noreferrer";
+    more.append(element("summary", "", "Simulation and reference"),
+                element("p", "", entry.plan), element("code", "", entry.case), " · ", reference);
+    intro.append(more);
+  }
+  return intro;
+}
+
+function notes(entry, video) {
+  const panel = byId("review").content.firstElementChild.cloneNode(true);
+  const label = panel.querySelector("label");
+  const input = panel.querySelector("textarea");
+  const stamp = panel.querySelector(".stamp");
+  const buttons = panel.querySelector(".choices");
+  const data = review.get(entry.id);
+  label.textContent = video ? "Your changes" : "Your direction";
+  input.id = label.htmlFor = "note-" + entry.id;
+  input.setAttribute("aria-labelledby", "title-" + entry.id + " label-" + entry.id);
+  label.id = "label-" + entry.id;
+  input.placeholder = video ? "What would you change in this cut?" : "What should we show, and how?";
+  input.value = data.notes;
+  input.oninput = () => {
+    data.notes = input.value;
+    save(entry);
+  };
+  stamp.hidden = !video;
+  if (video) {
+    stamp.title = "Pause and add the playback time to your note";
+    stamp.onclick = () => {
+      video.pause();
+      const tag = "[" + clock(video.currentTime, 3) + "] ";
+      const at = input.selectionEnd;
+      const prefix = at && input.value[at-1] !== "\n" ? "\n" : "";
+      input.setRangeText(prefix + tag, at, at, "end");
+      input.focus({preventScroll:true});
+      input.dispatchEvent(new Event("input"));
+    };
+  }
+  buttons.setAttribute("aria-label", "Decision for " + entry.title);
+  choices[video ? "movies" : "ideas"].forEach((value, i) => {
+    const button = document.createElement("button");
+    const icon = ["check", video ? "pencil" : "time", "cross"][i];
+    button.innerHTML = '<svg aria-hidden="true"><use href="#' + icon + '"/></svg>';
+    button.append(value);
+    button.setAttribute("aria-pressed", data.pick === value);
+    button.onclick = () => {
+      data.pick = data.pick === value ? "" : value;
+      for (const other of buttons.children) other.setAttribute("aria-pressed", other.textContent === data.pick);
+      save(entry);
+    };
+    buttons.append(button);
+  });
+  return panel;
+}
+
+function jumpLabel() {
+  jump.options[0].textContent = compact.matches ? "Jump" :
+      section() === "movies" ? "Jump to movie" : "Jump to idea";
+}
+compact.addEventListener("change", jumpLabel);
+
+function drawList() {
+  playing?.pause();
+  playing = null;
+  const movie = section() === "movies";
+  const items = catalog[section()];
+  entries.replaceChildren();
+  jump.replaceChildren(new Option("Jump", ""));
+  for (const a of document.querySelectorAll("nav a")) {
+    a.querySelector(".count").textContent = catalog[a.hash.slice(1)].length;
+    if (a.hash === "#" + section()) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  }
+  const other = byId("other");
+  other.href = movie ? "#ideas" : "#movies";
+  other.textContent = movie ? "New ideas →" : "Back to movies →";
+  items.forEach((entry, index) => {
+    const row = document.createElement("article");
+    row.className = movie ? "movie" : "idea";
+    row.id = "row-" + entry.id;
+    row.setAttribute("aria-labelledby", "title-" + entry.id);
+    const intro = description(entry, index, movie);
+    const left = movie ? player(entry) : intro;
+    const right = notes(entry, left.querySelector("video"));
+    if (movie) right.prepend(intro);
+    row.append(left, right);
+    entries.append(row);
+    jump.add(new Option(number(index) + "  " + entry.title, row.id));
+  });
+  jumpLabel();
+  progress();
+}
+
+function summary() {
+  const lines = ["# AstroTiger · The God Code"];
+  for (const group of ["movies", "ideas"]) {
+    const items = catalog[group].filter(touched);
+    if (!items.length) continue;
+    lines.push("", group === "movies" ? "## Movies" : "## New ideas");
+    for (const entry of items) {
+      const {notes, pick} = review.get(entry.id);
+      lines.push("", "### " + entry.title + (pick ? " — " + pick : ""),
+                 group === "movies" ? entry.id + ".mp4" : entry.case);
+      if (notes.trim()) lines.push("", notes.trim());
+    }
+  }
+  return lines.length === 1 ? "" : lines.join("\n") + "\n";
+}
+
+const dialog = byId("export-dialog");
+const output = byId("summary");
+const download = byId("save");
+for (const button of document.querySelectorAll(".export")) {
+  button.onclick = () => {
+    playing?.pause();
+    output.value = summary();
+    output.placeholder = "Write a note or select a decision first.";
+    byId("copy").disabled = !output.value;
+    download.hidden = !output.value;
+    if (output.value) download.href = URL.createObjectURL(new Blob([output.value], {type:"text/markdown;charset=utf-8"}));
+    byId("copy-status").textContent = "";
+    dialog.showModal();
+  };
+}
+byId("copy").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(output.value);
+    byId("copy-status").textContent = "Copied. Paste your review into chat.";
+  } catch {
+    output.focus();
+    output.select();
+    byId("copy-status").textContent = "Notes selected. Press Ctrl+C or ⌘C to copy.";
+  }
+};
+byId("close").onclick = () => dialog.close();
+dialog.onclose = () => {
+  if (download.hasAttribute("href")) URL.revokeObjectURL(download.href);
+  download.removeAttribute("href");
+};
+jump.onchange = () => {
+  const row = byId(jump.value);
+  if (row) {
+    playing?.pause();
+    row.scrollIntoView({block:"start"});
+    row.querySelector("button:not([hidden]), summary, textarea").focus({preventScroll:true});
+  }
+  jump.selectedIndex = 0;
+};
+window.onhashchange = () => { drawList(); window.scrollTo(0,0); };
+readNotes();
+drawList();
+</script>
+<script>
+// Static title illustration, independent of the simulation footage.
+(function drawGalaxy() {
+  const ctx = byId("galaxy").getContext("2d");
+  if (!ctx) return;
+  let state = 7901;
+  const random = () => {
+    state = (1664525 * state + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+  const scatter = () => random() + random() + random() - 1.5;
+  function glow(x, y, radius, color) {
+    const gradient = ctx.createRadialGradient(x,y,0,x,y,radius);
+    gradient.addColorStop(0,color);
+    gradient.addColorStop(1,color.slice(0,7) + "00");
+    ctx.fillStyle = gradient;
+    ctx.fillRect(x-radius,y-radius,2*radius,2*radius);
+  }
+  ctx.fillStyle = "#090b13";
+  ctx.fillRect(0,0,1800,310);
+  ctx.globalCompositeOperation = "lighter";
+  glow(950,80,490,"#2d3b771d");
+  glow(1550,250,450,"#41417421");
+  for (let i=0; i<1550; ++i) {
+    const x = random()*1800, y = random()*310;
+    const s = .5 + Math.pow(random(),9)*1.8;
+    ctx.fillStyle = random() < .7 ? "#dcedff87" : "#ffe3b996";
+    ctx.fillRect(x,y,s,s);
+    if (s > 2.25) glow(x,y,7,"#dddfff65");
+  }
+  ctx.translate(1320,146);
+  ctx.rotate(-.24);
+  ctx.save();
+  ctx.scale(1,.37);
+  glow(0,0,570,"#60459040");
+  glow(0,0,340,"#e565365c");
+  glow(0,0,165,"#ff8e47b3");
+  const warm = ["#ff9a534e", "#fd572a66", "#ffc77755", "#ffcb9964"];
+  const cool = ["#4961cc47", "#aa9ced4f", "#ff884540", "#98b9ff55"];
+  for (let i=0; i<47000; ++i) {
+    const r = Math.pow(random(),1.42)*530;
+    const arm = i%2*Math.PI + (i%7===0 ? .83 : 0);
+    const angle = arm + 2.65*Math.log(1+r/62) + .48 + scatter()*(i%3===0 ? 1.48 : .27);
+    const x = r*Math.cos(angle), y = r*Math.sin(angle) + scatter()*29;
+    const size = .55 + random()*1.6;
+    const palette = r < 135 + random()*260 ? warm : cool;
+    ctx.fillStyle = palette[i%4];
+    ctx.globalAlpha = 1 - r/540;
+    ctx.fillRect(x,y,size,size*2.1);
+  }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+  glow(0,0,83,"#ffc785a6");
+  glow(0,0,42,"#ffd188ec");
+  glow(0,0,12,"#fff8e9ff");
+})();
+</script>
+</body>
+</html>

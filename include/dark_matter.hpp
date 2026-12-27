@@ -72,8 +72,8 @@ private:
 // every endpoint. One new Poisson solve per step after initialization.
 class Evolution {
 public:
-    Evolution(
-        std::span<Particle> particles, int width, double length, double constant, int order = 2);
+    Evolution(std::span<Particle> particles, int width, double length, double constant,
+        int order = 2, gravity::Method method = gravity::Method::multigrid);
 
     // Advance at most remaining physical time, updating the signed scale state.
     double advance(cosmology::ScaleFactor const &scale, cosmology::State &state, double remaining);

@@ -21,6 +21,9 @@ import subprocess
 import sys
 import tempfile
 
+# Fixed level-zero layouts: number of hydro patches and Poisson mesh width.
+UNIFORM_GRAVITY = {"gravity3_dm_idle": (1, 4), "gravity3_jeans_uniform": (27, 16)}
+
 
 def cases():
     def add(name, problem, width, method, stepping, *options, levels=1, checkpoint=1):
@@ -76,9 +79,13 @@ def cases():
     for step in ("sync", "subcycle"):
         yield add(f"gravity3_dm_migrate_{step}", "sedov_3d", 12, "rk", step, octree,
                   "--gravity.darkMatter=true", "--initial.particleCount=2",
-                  "--initial.totalMass=0.03", "--amr.regridInterval=2", checkpoint=20)
+                  "--initial.totalMass=2e-6", "--amr.regridInterval=2", checkpoint=20)
     yield add("gravity3_dm_idle", "sod_3d", 4, "rk", "sync", "--gravity.darkMatter=true",
               "--initial.particleCount=177", "--initial.totalMass=0.03", levels=0)
+    # The Jeans problem has length 3 and a nonuniform density. Its 12-cubed
+    # hydro grid overlaps an independently partitioned 16-cubed Poisson grid.
+    yield add("gravity3_jeans_uniform", "jeans_stable", 12, "rk", "sync", octree,
+              "--amr.blockSize=4", levels=0)
 
     # Four patches and two steps. The periodic seam and the interior cut
     # each require one cell per direction, with two doubles per cell.
@@ -90,9 +97,9 @@ def cases():
     for problem, n, stop, step in (
         ("radiation_front", 64, "0.02", "subcycle"),
         ("radiation_front", 64, "0.01", "sync"),
-        *((f"streaming_front_m{i}", 16, "0.125", "subcycle") for i in range(1, 4)),
-        *((f"streaming_wave_m{i}", 8, "0.04", "sync") for i in range(1, 4)),
-        *((f"gaussian_diffusion_m{i}", 8, "0.05", "sync") for i in range(1, 4)),
+        *((f"streaming_front_m{i}", 16, "0.125", "subcycle") for i in range(1, 5)),
+        *((f"streaming_wave_m{i}", 8, "0.04", "sync") for i in range(1, 5)),
+        *((f"gaussian_diffusion_m{i}", 8, "0.05", "sync") for i in range(1, 5)),
     ):
         mesh = ["--amr.levels=2"] if n == 64 else [octree, "--amr.blockSize=2", "--amr.levels=1"]
         yield f"rad_{problem}_{step}", [
@@ -128,6 +135,27 @@ def traffic(output, localities, case, *, single_patch=False):
     return counters
 
 
+def check_poisson(case, output, counters, *, refresh=False):
+    # Even with only one hydro patch, other sites must own Poisson cells.
+    cells = counters.get("poisson_cells", 0)
+    if not (0 < counters.get("remote_poisson_cells", 0) < cells
+            and counters.get("poisson_cycles", 0) > 0
+            and 0 < counters.get("poisson_bytes", 0) <= counters["gravity_bytes"]
+            and 0 < counters.get("poisson_buffers", 0) <= counters["gravity_buffers"]):
+        raise RuntimeError(f"Invalid distributed Poisson work or traffic in {case}: {counters}")
+    if case in UNIFORM_GRAVITY:
+        # One initial solve, then an updated field only if time advances.
+        width = UNIFORM_GRAVITY[case][1]
+        solves = 1 if refresh else 2
+        if cells != solves * width**3 or f"gravity=periodic poisson_width={width} " not in output:
+            raise RuntimeError(f"Expected {solves} {width}^3 Poisson solves in {case}: {counters}")
+        # The console takes its share of the plane pairs, rounded up.
+        sites = counters["localities"]
+        local_planes = 2 * ((width // 2 + sites - 1) // sites)
+        if counters["remote_poisson_cells"] != cells - solves * local_planes * width**2:
+            raise RuntimeError(f"Incorrect Poisson slab ownership in {case}: {counters}")
+
+
 def diagnostics(output):
     lines = tuple(line for line in output.splitlines()
                   if line.startswith(("amr dimensions=", "steps=", "gravity=periodic ", "wave_l1=",
@@ -147,25 +175,46 @@ def run(command, cwd):
     return result.stdout
 
 
+def restart_options(args, seed, options, migrate):
+    seed.mkdir()
+    run([args.driver, "--hpx:threads=1", "--hpx:use-process-mask", "--amr.parallel=false",
+         *options], seed)
+    saved = max(seed.glob("*.chk.h5"), key=lambda f: int(f.name.split(".")[-3]))
+    if migrate:
+        fixture = seed / "migration.chk.h5"
+        run([args.compare, "--seed-particle-migration", saved, fixture], seed)
+        saved = fixture
+    stop = float(next(o.split("=")[1] for o in options if o.startswith("--run.finalTime=")))
+    return stop, [o for o in options if not o.startswith("--run.finalTime=")] + [
+        f"--checkpoint.restart={saved}", f"--run.finalTime={2 * stop}"]
+
+
+def check_cold_rejection(args, root, options):
+    # Keep the original heavy pair as a rejection test. A signal, a failed
+    # seed, or a different error must not count as an admissibility check.
+    heavy = ["--initial.totalMass=0.03" if o.startswith("--initial.totalMass=") else o
+             for o in options]
+    _, replay = restart_options(args, root / "cold_seed", heavy, True)
+    cold = root / "cold"
+    cold.mkdir()
+    result = subprocess.run([args.driver, "--hpx:threads=1", "--hpx:use-process-mask",
+                             "--amr.parallel=false", *replay], cwd=cold, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if result.returncode != 1 or "Insufficient neighboring heat for gravitational work" not in result.stdout:
+        raise RuntimeError(f"Expected a cold gas rejection, got {result.returncode}\n{result.stdout[-2500:]}")
+
+
 def check(args, case, options, root, *, inspect_distributed=None, level_zero_patches=None):
     checkpoints = []
     radiation = case.startswith("rad_")
     mixed = case.startswith("gravity3_dm_")
     migrate = case.startswith("gravity3_dm_migrate_")
     reference = None
+    refresh_reference = None
+    if migrate:
+        check_cold_rejection(args, root, options)
     if args.restart or migrate:
-        seed = root / "seed"
-        seed.mkdir()
-        run([args.driver, "--hpx:threads=1", "--hpx:use-process-mask", "--amr.parallel=false",
-             *options], seed)
-        saved = max(seed.glob("*.chk.h5"), key=lambda f: int(f.name.split(".")[-3]))
-        if migrate:
-            fixture = seed / "migration.chk.h5"
-            run([args.compare, "--seed-particle-migration", saved, fixture], seed)
-            saved = fixture
-        stop = float(next(o.split("=")[1] for o in options if o.startswith("--run.finalTime=")))
-        options = [o for o in options if not o.startswith("--run.finalTime=")]
-        options.extend([f"--checkpoint.restart={saved}", f"--run.finalTime={2 * stop}"])
+        stop, options = restart_options(args, root / "seed", options, migrate)
     for parallel in (False, True):
         destination = root / ("candidate" if parallel else "serial")
         destination.mkdir()
@@ -176,10 +225,29 @@ def check(args, case, options, root, *, inspect_distributed=None, level_zero_pat
             threads = args.distributed_threads
             distributed = [f"--hpx:localities={args.localities}", "--hpx:ini=hpx.parcel.mpi.enable=1",
                            "--amr.distributed=true", f"--amr.batchCycles={args.batch_cycles}"]
-        output = run([*launcher, args.driver, f"--hpx:threads={threads}", "--hpx:use-process-mask",
-                      f"--amr.parallel={str(parallel).lower()}", *distributed, *options], destination)
+        command = [*launcher, args.driver, f"--hpx:threads={threads}", "--hpx:use-process-mask",
+                   f"--amr.parallel={str(parallel).lower()}", *distributed]
+        if args.restart and args.launcher and case in UNIFORM_GRAVITY:
+            # Restore at the saved time. Exercise the diagnostic-only solve
+            # with both a single hydro patch and a split hydro hierarchy.
+            refresh = [o for o in options if not o.startswith(("--run.finalTime=", "--output.enabled="))]
+            output = run([*command, *refresh, f"--run.finalTime={stop}", "--output.enabled=false"],
+                         destination)
+            current = diagnostics(output)
+            if "cell_updates=0" not in output.split() or "total_energy_change=0" not in output.split():
+                raise RuntimeError(f"State changed during gravity refresh in {case}: {current}")
+            if distributed:
+                counters = traffic(output, args.localities, case, single_patch=True)
+                check_poisson(case, output, counters, refresh=True)
+                if current != refresh_reference:
+                    raise RuntimeError(f"Different refresh diagnostics\n{refresh_reference}\n{current}")
+            else:
+                refresh_reference = current
+        output = run([*command, *options], destination)
         if distributed:
             counters = traffic(output, args.localities, case, single_patch=level_zero_patches == 1)
+            if case.startswith("gravity"):
+                check_poisson(case, output, counters)
             if inspect_distributed is not None:
                 inspect_distributed(output, counters)
             if case == "rad_slab_counts" and args.localities == 2:
@@ -219,6 +287,7 @@ def check(args, case, options, root, *, inspect_distributed=None, level_zero_pat
                 bodies = list(csv.DictReader(stream))
             # The two drifts are ±0.085 in a unit box. Check both stable IDs and wrap direction.
             if ([p.get("id") for p in bodies] != ["0", "1"]
+                    or any(float(p["mass"]) != 1.e-6 for p in bodies)
                     or not 0.07 < float(bodies[0].get("z", "nan")) < 0.08
                     or not 0.92 < float(bodies[1].get("z", "nan")) < 0.93):
                 raise RuntimeError(f"Unexpected particle order or periodic drift in {final}")
@@ -302,7 +371,7 @@ def main():
     for name, options in matrix.items():
         try:
             with tempfile.TemporaryDirectory(prefix="astrotiger-") as directory:
-                level_zero = 1 if name == "gravity3_dm_idle" else None
+                level_zero = UNIFORM_GRAVITY[name][0] if name in UNIFORM_GRAVITY else None
                 for row in check(args, name, options, Path(directory), level_zero_patches=level_zero):
                     writer.writerow([name, mode, *row])
                     sys.stdout.flush()

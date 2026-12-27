@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <stdexcept>
 #include <string_view>
 
 #include <gtest/gtest.h>
@@ -86,6 +87,40 @@ TEST(VolumeHydro, ContactCrossesPeriodicZFace) {
             EXPECT_NEAR(first.getPressure(), 1, 1.e-14);
         }
     }
+}
+
+TEST(VolumeHydro, InstabilitiesFillUnitCubeWithIndependentDepthResolution) {
+    Domain const shear("kelvin_helmholtz_3d", 250, 40);
+    EXPECT_EQ(shear.count(), 250u * 250 * 40);
+    EXPECT_NEAR(shear.volume() * shear.count(), 1, 1.e-15);
+    EXPECT_NEAR(shear.z(39), 39.5 / 40, 1.e-15);
+    auto const a = volumeProfile<VolumeMonatomic>(shear, 30, 62, 0);
+    auto const b = volumeProfile<VolumeMonatomic>(shear, 30, 62, 20);
+    EXPECT_GT(a[1], 0);
+    EXPECT_NEAR(a[1], -b[1], 1.e-15);
+
+    Domain const rt("rayleigh_taylor_3d", 250, 40, 5);
+    auto const momentum = [&](int i) { return volumeProfile<VolumeMonatomic>(rt, i, 124, 19)[1]; };
+    EXPECT_GT(momentum(25), momentum(0));
+    EXPECT_NEAR(momentum(25), momentum(75), 1.e-15);
+    checkUpdate<VolumeMonatomic>(Domain("rayleigh_taylor_3d", 20, 4, 5));
+    EXPECT_THROW(Domain("noh_3d", 8, 4), std::invalid_argument);
+    EXPECT_THROW(Domain("rayleigh_taylor_3d", 8, 3), std::invalid_argument);
+    EXPECT_THROW(Domain("rayleigh_taylor_3d", 8, 4, 4), std::invalid_argument);
+    EXPECT_THROW(Domain("kelvin_helmholtz_3d", 8, 4, 2), std::invalid_argument);
+}
+
+TEST(VolumeHydro, IndependentZSpacingSetsCflAndContactFlux) {
+    Domain const d("kelvin_helmholtz_3d", 6, 8);
+    Grid<VolumeMonatomic> grid(d);
+    int const plane = d.nx * d.ny;
+    std::fill(grid.cells.begin(), grid.cells.end(), gas<VolumeMonatomic>(1, 0, 0, 1, 1));
+    std::fill(grid.cells.end() - plane, grid.cells.end(), gas<VolumeMonatomic>(4, 0, 0, 1, 1));
+    double const sound = std::sqrt(VolumeMonatomic::kGamma);
+    double const dt = grid.advance(0, 1, 1);
+    EXPECT_NEAR(dt, 0.4 / (2 * sound / d.dx + (1 + sound) / d.dz), 1.e-15);
+    EXPECT_NEAR(grid.cells.front().getDensity(), 1 + 3 * dt / d.dz, 1.e-14);
+    EXPECT_NEAR(grid.cells.back().getDensity(), 4 - 3 * dt / d.dz, 1.e-14);
 }
 
 TEST(VolumeHydro, SphericalNohAndInwardFluxOnAllFaces) {

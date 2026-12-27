@@ -1,0 +1,238 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <numbers>
+#include <stdexcept>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "gravity.hpp"
+#include "gravity_problem.hpp"
+
+namespace {
+
+using Cell = std::array<int, 3>;
+using gravity::Boundary;
+using gravity::Solver;
+constexpr double length = 2, G = 0.75;
+
+double potential(Solver const& solver, Cell p) {
+    return solver.potential(p[0], p[1], p[2]);
+}
+
+// A direct off-source reference in box units. Sum both signs of every wave at
+// a different Ewald splitting parameter. Constants cancel for a neutral pair.
+double kernel(Cell target, Cell source, int n, int dimensions, bool periodic) {
+    double const x = double(target[0] - source[0]) / n;
+    double const y = double(target[1] - source[1]) / n;
+    double const z = double(target[2] - source[2]) / n;
+    double const scale = dimensions == 2 ? G : G / length;
+    if (!periodic) {
+        double const r2 = x * x + y * y + z * z;
+        return scale * (dimensions == 2 ? std::log(r2) : -1 / std::sqrt(r2));
+    }
+    constexpr double alpha = 2.7, pi = std::numbers::pi;
+    int const extent = dimensions == 2 ? 0 : 5;
+    double sum = pi / (alpha * alpha);
+    for (int i = -5; i <= 5; ++i)
+        for (int j = -5; j <= 5; ++j)
+            for (int k = -extent; k <= extent; ++k) {
+                double const r2 = (x + i) * (x + i) + (y + j) * (y + j) + (z + k) * (z + k);
+                if (r2 == 0) {
+                    // Regular part after removing the central free-space singularity.
+                    sum += dimensions == 2 ? std::numbers::egamma + 2 * std::log(alpha) :
+                                             2 * alpha / std::sqrt(pi);
+                } else if (dimensions == 2) {
+                    sum += std::expint(-alpha * alpha * r2);
+                } else {
+                    double const r = std::sqrt(r2);
+                    sum -= std::erfc(alpha * r) / r;
+                }
+                int const wave2 = i * i + j * j + k * k;
+                if (wave2 != 0) {
+                    double const phase = 2 * pi * (i * x + j * y + k * z);
+                    sum -= std::cos(phase) * std::exp(-pi * pi * wave2 / (alpha * alpha)) /
+                        (pi * wave2);
+                }
+            }
+    return scale * sum;
+}
+
+void checkPair(int dimensions, Boundary boundary, int n) {
+    SCOPED_TRACE(::testing::Message() << "dim=" << dimensions << " boundary=" << int(boundary));
+    bool const periodic = boundary == Boundary::periodic;
+    auto const cell = [=](int i, int j, int k) -> Cell { return {i, j, dimensions == 2 ? 0 : k}; };
+    auto const index = [=](Cell p) {
+        int const ij = p[0] * n + p[1];
+        return dimensions == 2 ? ij : ij * n + p[2];
+    };
+    Solver solver(n, length,
+        {.boundary = boundary,
+            .order = 4,
+            .gravitationalConstant = G,
+            .method = gravity::Method::fmm,
+            .dimensions = dimensions});
+    Cell const a = cell(0, 1, 0), b = cell(3 * n / 4, n / 2 + 1, n / 2 - 2);
+    Cell const c = cell(n - 1, n - 1, n - 1), d = cell(n / 2, 3, n / 2 + 2);
+    // Nonzero net mass also checks the additive convention for isolated 2D.
+    double const weight = periodic ? -1 : -0.375;
+    double const density = std::pow(n / length, dimensions);
+    std::vector<double> rho(dimensions == 2 ? n * n : n * n * n);
+    ASSERT_EQ(solver.scalarSource().size(), rho.size());
+    rho[index(a)] = density;
+    rho[index(b)] = weight * density;
+    solver.solve(rho);
+    auto const exact = [&](Cell p) {
+        return kernel(p, a, n, dimensions, periodic) +
+            weight * kernel(p, b, n, dimensions, periodic);
+    };
+    double const shift = periodic ? potential(solver, d) - exact(d) : 0;
+    auto const check = [&](Cell p) {
+        EXPECT_NEAR(potential(solver, p) - shift, exact(p), 2.e-4)
+            << p[0] << ',' << p[1] << ',' << p[2];
+    };
+    check(c);
+    check(cell(n - 1, 1, 0));    // One cell across the periodic seam.
+    check(cell(1, n / 2, 4));
+    check(cell(n / 2 - 1, 3 * n / 4, 6));
+    if (!periodic) {
+        check(cell(-2, 3, 1));
+        check(cell(2, n, 4));
+        if (dimensions == 3)
+            check(cell(4, 5, n + 1));
+    } else {
+        EXPECT_EQ(potential(solver, cell(-1, -1, -1)), potential(solver, c));
+        EXPECT_EQ(potential(solver, cell(n + 1, 2, 3)), potential(solver, cell(1, 2, 3)));
+        long double sum = 0;
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j)
+                for (int k = 0; k < (dimensions == 2 ? 1 : n); ++k)
+                    sum += solver.potential(i, j, k);
+        EXPECT_NEAR(sum / rho.size(), 0., 1.e-12);
+        double const first = potential(solver, c);
+        auto const input = solver.scalarSource();
+        for (std::size_t i = 0; i < rho.size(); ++i)
+            input[i] = rho[i] + 32;
+        solver.solve(input);
+        EXPECT_NEAR(potential(solver, c), first, 1.e-12);
+    }
+    // Exchange source and probe pairs. This tests adjointness of the tree
+    // translations independently of the approximation error in the kernel.
+    double const forward = potential(solver, c) - potential(solver, d);
+    auto const input = solver.scalarSource();
+    std::fill(input.begin(), input.end(), 0.);
+    input[index(c)] = density;
+    input[index(d)] = -density;
+    solver.solve(input);
+    EXPECT_NEAR(potential(solver, a) + weight * potential(solver, b), forward, 1.e-11);
+    std::fill(rho.begin(), rho.end(), periodic ? 32. : 0.);
+    solver.solve(rho);
+    EXPECT_EQ(potential(solver, c), 0);
+    EXPECT_EQ(potential(solver, cell(-2, 1, 0)), 0);
+}
+
+TEST(GravityFmm, IsolatedSignedPairAndGhosts) {
+    for (int dimensions : {2, 3})
+        for (auto boundary : {Boundary::multipole, Boundary::james})
+            checkPair(dimensions, boundary, dimensions == 2 ? 32 : 16);
+}
+
+TEST(GravityFmm, PeriodicDipoleMatchesIndependentEwaldSum) {
+    for (int dimensions : {2, 3})
+        for (int n : {8, 16, 32})
+            checkPair(dimensions, Boundary::periodic, n);
+}
+
+TEST(GravityFmm, CentralCorrectionAndPlanarRows) {
+    for (int dimensions : {2, 3}) {
+        for (int n : {2, 4, 8}) {
+            Solver solver(n, length,
+                {.gravitationalConstant = G,
+                    .method = gravity::Method::fmm,
+                    .dimensions = dimensions});
+            auto rho = solver.scalarSource();
+            rho.front() = std::pow(n / length, dimensions);
+            solver.solve(rho);
+            double const regular = kernel({}, {}, n, dimensions, true);
+            double const expected = dimensions == 2 ? -regular - 2 * G * std::log(n) : -n * regular;
+            EXPECT_NEAR(solver.potential(0, 0, 0), expected, 2.e-13);
+            if (dimensions == 2) {
+                auto const row = solver.potentialRow(1);
+                ASSERT_EQ(row.size(), std::size_t(n));
+                EXPECT_EQ(row[0], solver.potential(1, 0));
+                EXPECT_EQ(row.back(), solver.potential(1, n - 1));
+                EXPECT_EQ(solver.acceleration(1, 0)[2], 0);
+            }
+        }
+    }
+}
+
+std::array<double, 2> fieldErrors(int dimensions, bool periodic, int n, int order) {
+    Solver solver(n, length,
+        {.boundary = periodic ? Boundary::periodic : Boundary::multipole,
+            .order = order,
+            .gravitationalConstant = G,
+            .method = gravity::Method::fmm,
+            .dimensions = dimensions});
+    auto const each = [&](auto const& visit) {
+        std::size_t p = 0;
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j)
+                for (int k = 0; k < (dimensions == 2 ? 1 : n); ++k) {
+                    double const h = length / n;
+                    std::array<double, 3> const x{(i + .5 - n / 2) * h, (j + .5 - n / 2) * h,
+                        dimensions == 2 ? 0 : (k + .5 - n / 2) * h};
+                    auto const ref = periodic ?
+                        problems::gravityWave(x, length, 1., G, dimensions) :
+                        dimensions == 2 ? problems::gravityDisk(x, length, .375 * length, 1., G) :
+                                          problems::gravitySphere(x, .375 * length, 1., G);
+                    visit(p++, i, j, k, ref);
+                }
+    };
+    auto rho = solver.scalarSource();
+    each([&](std::size_t p, int, int, int, auto const& ref) { rho[p] = ref.density; });
+    auto const stats = solver.solve(rho);
+    EXPECT_EQ(stats.final.cycles, 0);
+    EXPECT_EQ(stats.screening.cycles, 0);
+    double error = 0, norm = 0, forceError = 0, forceNorm = 0;
+    each([&](std::size_t, int i, int j, int k, auto const& ref) {
+        double const difference = solver.potential(i, j, k) - ref.potential;
+        error += difference * difference;
+        norm += ref.potential * ref.potential;
+        auto const g = solver.acceleration(i, j, k);
+        for (int d = 0; d < dimensions; ++d) {
+            double const diff = g[d] - ref.acceleration[d];
+            forceError += diff * diff;
+            forceNorm += ref.acceleration[d] * ref.acceleration[d];
+        }
+    });
+    return {std::sqrt(error / norm), std::sqrt(forceError / forceNorm)};
+}
+
+TEST(GravityFmm, PeriodicWaveAndCompactMassConverge) {
+    for (int dimensions : {2, 3})
+        for (bool periodic : {false, true}) {
+            SCOPED_TRACE(::testing::Message() << "dim=" << dimensions << " periodic=" << periodic);
+            auto const coarse = fieldErrors(dimensions, periodic, 16, 4);
+            auto const fine = fieldErrors(dimensions, periodic, 32, 4);
+            EXPECT_LT(fine[0], 3.e-4);
+            EXPECT_LT(fine[1], 2.e-3);
+            EXPECT_LT(fine[0], 0.3 * coarse[0]);
+            EXPECT_LT(fine[1], 0.3 * coarse[1]);
+        }
+}
+
+TEST(GravityFmm, InvalidCombinations) {
+    using gravity::Method;
+    EXPECT_THROW(Solver(8, 1., {.dimensions = 2}), std::invalid_argument);
+    EXPECT_THROW(Solver(8, 1., {.method = Method::fmm, .dimensions = 1}), std::invalid_argument);
+    EXPECT_THROW(Solver(8, 1., {.hermiteDegree = 1, .method = Method::fmm}), std::invalid_argument);
+    EXPECT_THROW(
+        Solver(8, 1., {.symmetricCycles = 2, .method = Method::fmm}), std::invalid_argument);
+    Solver planar(8, 1., {.method = Method::fmm, .dimensions = 2});
+    EXPECT_THROW(planar.solve(std::vector<double>(512)), std::invalid_argument);
+}
+
+}    // namespace

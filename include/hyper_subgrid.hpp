@@ -18,6 +18,7 @@
 
 #include <hpx/future.hpp>
 
+#include "abel_dg.hpp"
 #include "ader.hpp"
 #include "amr_motion.hpp"
 #include "amr_simd.hpp"
@@ -27,17 +28,27 @@
 #include "cuda_hydro_cache.hpp"
 #ifdef ASTROTIGER_CUDA
 #include "cuda_hydro.hpp"
-#include "cuda_radiation.hpp"
 #endif
+#include "cuda_radiation.hpp"
 #include "dg/dg_m1.hpp"
 #include "dg/dg_transforms.hpp"
 #include "euler_moments.hpp"
 #include "euler_state.hpp"
 #include "face.hpp"
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+#include "nuclear_dg.hpp"
+#endif
 #include "runge_kutta.hpp"
 #include "silo_output.hpp"
 #include "simd.hpp"
 #include "species.hpp"
+#include "species_ader.hpp"
+#ifdef ASTROTIGER_CUDA
+#include "species_faces.hpp"
+#include "species_positivity.hpp"
+#include "species_volume.hpp"
+#endif
+#include "stellar_composition.hpp"
 #include "transverse_shocks.hpp"
 
 template <typename V>
@@ -235,9 +246,13 @@ private:
 
     Type cellWidth_;      // Physical width of one cell.
     struct NoBatch {};
+    static constexpr bool kCudaM1 = interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
+        !kPhysical && (kDimensionCount == 2 || kDimensionCount == 3) &&
+        std::is_same_v<State<Type>, RadiationState<double, kDimensionCount>>;
     [[no_unique_address]] std::conditional_t<(interiorWidth > 0) && kModeCount == 3 &&
         (dimensionCount == 2 || dimensionCount == 3) && !kPhysical && !kMHD && !kM1 && !kGray,
-        astro_cuda::hydro::Cache<dimensionCount, kSRHD>, NoBatch> cudaBatch_;
+        astro_cuda::hydro::Cache<dimensionCount, kSRHD>,
+        std::conditional_t<kCudaM1, astro_cuda::M1Cache<dimensionCount>, NoBatch>> cudaBatch_;
     Subgrid np1State_;    // Current stage or completed step.
     Subgrid nState_;      // Cell modes at the beginning of the step.
     // An active ADER cell keeps one polynomial through the face corrector.
@@ -254,12 +269,216 @@ private:
     static constexpr bool kSpecies = std::is_same_v<Type, double> &&
         (kSRHD || kHelmholtz || requires { typename State<Type>::PrimitiveJumps; });
     species::Block species_;
-    [[no_unique_address]] std::array<int, kSpecies && (interiorWidth > 0) ? dimensionCount : 0>
-        speciesOrigin_{};
+    static constexpr bool kAbel = std::is_same_v<State<Type>, EulerStateHLLC<double, dimensionCount>>;
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+    static constexpr bool kReactive = kAbel || kHelmholtz;
+#else
+    static constexpr bool kReactive = kAbel;
+#endif
+    static bool reacting() {
+        if constexpr (kAbel)
+            return getOptions().abel.hydro;
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+        if constexpr (kHelmholtz)
+            return getOptions().burn.hydro;
+#endif
+        return false;
+    }
 
-    void recordMass(int dim, size_t cell, auto const& flux) {
-        if constexpr (kSpecies)
-            species_.record(dim, cell, flux[kDimensionCount][0]);
+    struct NoHeat {};
+    [[no_unique_address]] std::conditional_t<kReactive, double, NoHeat> sourceHeat_{};
+
+    double halfSourceStep(double step, int substeps = 0) requires(kReactive) {
+        double heat = 0.;
+        if constexpr (kAbel) {
+            heat = abel::react<dimensionCount, modeCount, degree, InvalidMean>(
+                np1State_, species_, 0.5 * step, substeps != 0);
+            checkMeans();
+            if constexpr (kModeVolume > 1) {
+                // As in updateTau, bound projected values between quadrature
+                // nodes. Only E and tau changed, so leave rho and momentum alone.
+                forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
+                    size_t const i = interior.flatten(point);
+                    for (int f = kDimensionCount + 1; f < kFieldCount; ++f) {
+                        auto& field = np1State_[f];
+                        auto const modes = cell_simd::load<V>(field, i);
+                        V const theta = State<V>::positiveTheta(modes[0], bernsteinMinimum(modes));
+                        if (!std::experimental::all_of(theta == V(kOne))) {
+                            for (int m = 1; m < kModeVolume; ++m)
+                                cell_simd::store(field[m], i, theta * modes[m]);
+                        }
+                    }
+                });
+            }
+        }
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+        if constexpr (kHelmholtz) {
+            heat = nuclear::react<dimensionCount, modeCount, degree, InvalidMean>(
+                np1State_, species_, 0.5 * step, substeps != 0);
+            // The source may not erase gas modes to rescue its own failed solve.
+            checkPlasma(np1State_, interior, species_, [](auto, auto const&) { throw InvalidMean(); });
+        }
+#endif
+        if (substeps && step / substeps > estimateTimeStep())
+            throw InvalidMean("Post-reaction CFL violation");
+        return heat;
+    }
+#ifdef ASTROTIGER_CUDA
+    static constexpr bool kSpeciesDevice = kSpecies && kDimensionCount <= 3 &&
+        degree == Degree::total && kModeCount <= 3;
+    struct SpeciesDevice {
+        astro_cuda::species_device::Faces faces;
+        astro_cuda::species_device::Volume<dimensionCount, modeCount, kAder> volume;
+        bool active = false;
+    };
+    [[no_unique_address]] std::conditional_t<kSpeciesDevice, SpeciesDevice, NoBatch> deviceSpecies_;
+
+    static constexpr auto composition = [](auto &grid) -> auto & { return grid.species_; };
+
+    void startUniformMixture(auto &batch, auto &grids) {
+        if (species_.count > 1)
+            species_.begin(kDimensionCount);
+        batch.beginMassFluxes(species_.count > 1);
+        batch.setMixture(species_.count, kAder, false);
+        batch.startMixture(grids, composition, kAder);
+    }
+
+    void finishUniformMixture(auto &batch, auto &grids) {
+        batch.finishMixture(grids, composition, kAder ? -1 : 2);
+        batch.exportUniformTransfers(species_);
+    }
+
+    void beginSpeciesTransport() {
+        if constexpr (kSpeciesDevice) {
+            auto& work = deviceSpecies_;
+            work.active = species_.started && astro_cuda::enabled(species_.density.size());
+            if (work.active)
+                work.faces.template begin<dimensionCount, modeCount, degree, kAder>(
+                    species_.cells, species_.count);
+        }
+    }
+
+    void finishSpeciesTransport(Type scale) {
+        if constexpr (kSpeciesDevice) {
+            if (deviceSpecies_.active)
+                deviceSpecies_.faces.template finish<dimensionCount, modeCount, degree, kAder>(
+                    species_, scale);
+        }
+    }
+#endif
+
+    species::Field const& stageSpecies() const {
+        return species_.started ? species_.trial : static_cast<species::Field const&>(species_);
+    }
+
+    template <typename V>
+    static auto plasmaNodes(species::Field const& field, size_t i) requires(kHelmholtz) {
+        return stellar_eos::projectPlasma<V, kNodeVolume>([&](int s) {
+            return dgSynthesize<V, kDimensionCount, kModeCount, kSolverQuadrature, degree>(
+                field.template load<V, kModeVolume>(s, i));
+        });
+    }
+
+    template <typename V>
+    static auto plasmaMean(species::Field const& field, size_t i) requires(kHelmholtz) {
+        return stellar_eos::projectPlasma<V, 1>([&](size_t s) {
+            return std::array{cell_simd::load<V>(&field.density[s * field.cells + i])};
+        });
+    }
+
+    [[no_unique_address]] std::array<int, (interiorWidth > 0) ? dimensionCount : 0> origin_{};
+
+    void updateCenters()
+        requires(interiorWidth > 0 && (kMHD || kPhysical))
+    {
+        forEach(interior, [&](auto const& point) {
+            size_t const i = interior.flatten(point);
+            for (int d = 0; d < kDimensionCount; ++d) {
+                position_[d][i] = (Type(origin_[d]) + Type(point[d]) + kHalf) * cellWidth_;
+            }
+        });
+    }
+
+    // The DG surface integral uses the same mass-flux polynomial and
+    // orientation as the fluid lift. Sample lanes individually on periodic
+    // strips where the rightmost lane can wrap back to the first cell.
+    template <bool spaceTime = false>
+    void recordMass(int d, size_t slot, auto const& flux, size_t left, size_t right, Type scale,
+        int boundary = 0) {
+        if constexpr (kSpecies) {
+            species_.record(d, slot, flux[kDimensionCount][0]);
+            if (!species_.started)
+                return;
+            using V = std::remove_cvref_t<decltype(flux[0][0])>;
+            constexpr int D = kDimensionCount;
+            constexpr int F = D - 1 + spaceTime;
+            constexpr int M = kModeSize<F + 1, kModeCount, degree>;
+            constexpr int H = kModeSize<F, kModeCount, degree>;
+            int dim = d;
+            if constexpr (interiorWidth > 0)
+                if (d == D)
+                    dim = int(slot / (interior.volume() / kInteriorWidth));
+            auto& b = species_;
+            auto const& input = spaceTime ? b.increments[0] : b.trial;
+            auto& derivative = spaceTime ? b.trial : b.increments[b.stage];
+            auto const lane = [&](size_t j) {
+                size_t const l = left + j;
+                size_t r = right + j;
+                if constexpr (interiorWidth > 0 && !spaceTime) {
+                    if (!boundary && dim == kLast && (r % interiorWidth == 0))
+                        r -= interiorWidth;
+                }
+                std::array<double, H> mass;
+                for (int m = 0; m < H; ++m) {
+                    if constexpr (std::experimental::is_simd_v<V>)
+                        mass[m] = flux[D][m][j];
+                    else
+                        mass[m] = flux[D][m];
+                }
+#ifdef ASTROTIGER_CUDA
+                if constexpr (kSpeciesDevice) {
+                    if (deviceSpecies_.active) {
+                        deviceSpecies_.faces.record(dim, d * b.cells + slot + j, l, r, boundary, mass);
+                        return;
+                    }
+                }
+#endif
+                auto const trace = [&](int s, bool fromLeft) {
+                    int const side = boundary ? boundary : fromLeft ? 1 : -1;
+                    return dgTrace<double, F + 1, kModeCount, degree>(
+                        dg::toFace(dim + spaceTime, side),
+                        input.template load<double, M>(s, fromLeft ? l : r));
+                };
+                auto const apply = [&](int s, auto const& modal) {
+                    std::array<double, kModeSurface> integral;
+                    for (int m = 0; m < kModeSurface; ++m) {
+                        if constexpr (spaceTime)
+                            integral[m] = modal[ader::Basis<D - 1, kModeCount, degree>::average[m]];
+                        else
+                            integral[m] = modal[m];
+                    }
+                    b.transfer(d, slot + j)[s] += b.weight * integral[0];
+                    if (boundary >= 0)
+                        derivative.add(s, l,
+                            dgLift<double, D, kModeCount, degree>(dg::toFace(dim, 1), integral),
+                            -scale);
+                    if (boundary <= 0)
+                        derivative.add(s, r,
+                            dgLift<double, D, kModeCount, degree>(dg::toFace(dim, -1), integral),
+                            scale);
+                };
+                auto const mean = [&](int s, bool fromLeft) {
+                    return b.initial().density[s * b.cells + (fromLeft ? l : r)];
+                };
+                species::splitFlux<F, kModeCount, degree>(b.count, mass, trace, mean, apply);
+            };
+            if constexpr (std::experimental::is_simd_v<V>) {
+                for (size_t j = 0; j < V::size(); ++j)
+                    lane(j);
+            } else {
+                lane(0);
+            }
+        }
     }
 
     void advectSpecies()
@@ -267,12 +486,28 @@ private:
     {
         if constexpr (kSpecies) {
             if (species_.count) {
-                species::advect(
-                    species_.count, [&](auto const& f) { f(species_, np1State_.getDensity()[0]); },
-                    [&](auto const& visit) {
-                        species_.faces(
-                            interior, true, [&](int d) { return domain.physical(d); }, visit);
-                    });
+                auto const blocks = [&](auto const& f) { f(species_, np1State_.getDensity()[0]); };
+                auto const faces = [&](auto const& visit) {
+                    species_.template faces<true>(
+                        interior, true, [&](int d) { return domain.physical(d); }, visit);
+                };
+                auto const validate = [&] { checkSpeciesEndpoint(); };
+#ifdef ASTROTIGER_CUDA
+                if constexpr (kSpeciesDevice) {
+                    if (species_.deviceStages || (species_.count > 1 &&
+                            astro_cuda::enabled(species_.density.size()))) {
+                        astro_cuda::species_device::advect(
+                            species_.count, blocks, faces, false, species::Local{}, validate, [&] {
+                                astro_cuda::species_device::limit<kDimensionCount, kModeCount, degree>(
+                                    species_.trial, species_.count, np1State_.getDensity());
+                            });
+                        return;
+                    }
+                }
+#endif
+                species::advect(species_.count, blocks, faces, false, species::Local{}, validate);
+                species_.template limit<kDimensionCount, kModeCount, degree>(
+                    species_.count, np1State_.getDensity());
             }
         }
     }
@@ -308,13 +543,7 @@ public:
         if constexpr (kMHD || kPhysical) {
             position_ = makeFilledArray<std::valarray<Type>, kDimensionCount>(
                 std::valarray<Type>(interior.volume()));
-            for (int dim = 0; dim < kDimensionCount; dim++) {
-                for (int i = 0; i < kInteriorWidth; i++) {
-                    auto const slice = storageSlice(interior, interior.slice(dim, i));
-                    Type const x = (Type(i) + kHalf) * cellWidth_;
-                    position_[dim][slice] = x;
-                }
-            }
+            updateCenters();
         }
     }
 
@@ -439,42 +668,77 @@ public:
                 ct_.initialize(cellWidth_, position_, initialState, np1State_);
             }
         }
-        enforceRealizability();
-        if constexpr (interiorWidth > 0 && kSpecies)
-            speciesOrigin_ = origin;
+        if constexpr (interiorWidth > 0)
+            origin_ = origin;
         if (species_.count)
             species_ = {};
+        if constexpr (kHelmholtz) {
+            auto const& h = getOptions().hydro;
+            if (h.localPlasma()) {
+                int const width = interiorWidth ? interiorWidth : int(std::lround(1 / cellWidth_));
+                auto const stride = interior.strides()[0];
+                species_.resize(h.species, interior.volume(), kModeVolume);
+                species_.template initialize<dimensionCount, kModeCount, degree>(
+                    np1State_.getDensity(), [&](size_t i, auto const&, auto fractions) {
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+                        nuclear::initializeMixture(
+                            (interiorWidth ? 0 : origin[0]) + int(i / stride), width, fractions);
+#else
+                        species::bands((interiorWidth ? 0 : origin[0]) + int(i / stride), width, fractions);
+#endif
+                    }, true);
+            }
+        }
+        enforceRealizability();
         resetStepData(kZero);
     }
-    // Supply a cell-centred mixture after initializing the fluid. The callback
+    // Supply a pointwise mixture after initializing the fluid. The callback
     // fills a zeroed span of mass fractions at the given physical position.
     void initializeSpecies(int count, auto const& mixture)
         requires(interiorWidth > 0 && kSpecies)
     {
+        if constexpr (kHelmholtz) {
+            if (getOptions().hydro.localPlasma() && count != getOptions().hydro.species)
+                throw std::invalid_argument("Species count differs from the local EOS composition");
+        }
         species::Block next;
-        next.resize(count, interior.volume());
+        next.resize(count, interior.volume(), kModeVolume);
         auto const stride = interior.strides();
-        next.initialize(np1State_.getDensity()[0], [&](size_t i, auto fractions) {
-            std::array<double, dimensionCount> x;
-            for (int d = 0; d < dimensionCount; ++d) {
-                double const offset = i / stride[d] % interiorWidth + 0.5;
-                x[d] = (speciesOrigin_[d] + offset) * cellWidth_;
-            }
-            mixture(x, fractions);
-        });
+        next.initialize<dimensionCount, kModeCount, degree>(
+            np1State_.getDensity(),
+            [&](size_t i, auto const& xi, auto fractions) {
+                std::array<double, dimensionCount> x;
+                for (int d = 0; d < dimensionCount; ++d) {
+                    double const offset = i / stride[d] % interiorWidth + 0.5 * (1. + xi[d]);
+                    x[d] = (origin_[d] + offset) * cellWidth_;
+                }
+                mixture(x, fractions);
+            },
+            false);
         species_ = std::move(next);
     }
 
     void initializeSpecies(int count)
         requires(interiorWidth > 0 && kSpecies)
     {
+        if constexpr (kHelmholtz) {
+            if (getOptions().hydro.localPlasma() && count != getOptions().hydro.species)
+                throw std::invalid_argument("Species count differs from the local EOS composition");
+        }
         species::Block next;
-        next.resize(count, interior.volume());
+        next.resize(count, interior.volume(), kModeVolume);
         size_t const stride = interior.strides()[0];
-        next.initialize(np1State_.getDensity()[0], [&](size_t i, auto fractions) {
-            species::bands(int(i / stride), interiorWidth, fractions);
-        });
+        next.initialize<dimensionCount, kModeCount, degree>(
+            np1State_.getDensity(),
+            [&](size_t i, auto const&, auto fractions) {
+                species::bands(int(i / stride), interiorWidth, fractions);
+            },
+            true);
         species_ = std::move(next);
+    }
+
+    std::span<double const> speciesModes() const {
+        return species_.higher;
     }
 
     std::span<double const> species() const {
@@ -485,7 +749,7 @@ public:
         requires(interiorWidth > 0)
     {
         visualization::writeSilo<dimensionCount, interiorWidth>(base, cycle, time, cellWidth_,
-            np1State_, State<Type>::getFieldNames(), restart, species());
+            np1State_, State<Type>::getFieldNames(), restart, species(), origin_);
     }
     void writeCheckpoint(std::string const& filename, int cycle, double time) const
         requires(interiorWidth > 0)
@@ -496,7 +760,7 @@ public:
         }
         checkpoint::transfer<true, dimensionCount, interiorWidth, modeCount, kSolverQuadrature,
             degree>(filename, cellWidth_, np1State_, State<Type>::getFieldNames(), {cycle, time},
-            magnetic, species());
+            magnetic, species(), speciesModes(), &origin_);
     }
     checkpoint::Step readCheckpoint(std::string const& filename,
         std::optional<double> finalTime = std::nullopt,
@@ -513,13 +777,16 @@ public:
         if (count && !kSpecies) {
             throw std::invalid_argument("Species require hydrodynamics");
         }
-        incoming.resize(count, interior.volume());
+        incoming.resize(count, interior.volume(), kModeVolume);
+        typename CellBox::Point origin{};
         auto const step = checkpoint::transfer<false, dimensionCount, interiorWidth, modeCount,
             kSolverQuadrature, degree>(filename, cellWidth_, nState_, State<Type>::getFieldNames(),
-            {}, magnetic, std::span(incoming.density));
+            {}, magnetic, std::span(incoming.density), std::span(incoming.higher), &origin);
         bool const advancing = checkpoint::willAdvance(step, finalTime);
         if constexpr (kMHD) {
             ct_.loadCheckpoint(nState_, [&] { enforceRealizability(nState_); });
+        } else if constexpr (kHelmholtz) {
+            checkPlasma(nState_, interior, incoming);
         } else {
             enforceRealizability(nState_);
         }
@@ -532,6 +799,11 @@ public:
             }
         }
         np1State_.swap(nState_);
+        if (origin_ != origin) {
+            origin_ = origin;
+            if constexpr (kMHD || kPhysical)
+                updateCenters();
+        }
         species_ = std::move(incoming);
         resetStepData(step.time);
         return step;
@@ -614,6 +886,12 @@ private:
             size_t const i = interior.flatten(point);
             auto const nodes = solutionNodes<V>(i);
             constexpr int kSpeedNodes = kModeCount == 1 && !kMHD ? 1 : kNodeVolume;
+            auto const compositions = [&] {
+                if constexpr (kHelmholtz)
+                    return plasmaNodes<V>(species_, i);
+                else
+                    return std::array<V, 0>{};
+            }();
             std::array<V, kDimensionCount> speeds{};
             withMotion<V>(i, [&]<typename Motion>(Motion const& motion) {
                 for (int node = 0; node < kSpeedNodes; ++node) {
@@ -630,10 +908,14 @@ private:
                             speeds[dim] = max(speeds[dim], max(abs(lower), abs(upper)));
                         }
                     };
-                    if constexpr (kSRHD || kHelmholtz) {
+                    if constexpr (kHelmholtz) {
+                        accumulate(state.close(compositions[node]));
+                    } else if constexpr (kSRHD) {
                         accumulate(state.primitive());
                     } else if constexpr (kMHD) {
                         accumulate(state.getPressure());
+                    } else if constexpr (requires { state.acoustics(); }) {
+                        accumulate(state.acoustics());
                     } else {
                         accumulate();
                     }
@@ -688,6 +970,14 @@ public:
         }
         return estimateTimeStep();
     }
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+    double lastNuclearHeat() const requires(kHelmholtz) {
+        return lastSourceHeat();
+    }
+#endif
+    double lastSourceHeat() const requires(kReactive) {
+        return sourceHeat_;    // Sum of energy density changes over cell means.
+    }
     Subgrid const& state() const {
         return np1State_;
     }
@@ -695,10 +985,7 @@ public:
     // Only for complete, uncoupled stationary-scattering steps. The caller
     // supplies reduced-light-speed time intervals, as in Scattering::update.
     bool tryCudaScattering(Type dt, Type chi, Type faceDepth, int steps = 1, Type lastDt = 0) {
-        if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
-            !kPhysical && (kDimensionCount == 2 || kDimensionCount == 3) &&
-            std::is_same_v<RungeKutta, ImexTransport<3>> &&
-            std::is_same_v<State<Type>, RadiationState<double, kDimensionCount>>) {
+        if constexpr (kCudaM1 && std::is_same_v<RungeKutta, ImexTransport<3>>) {
             if (lastDt == 0) {
                 lastDt = dt;
             }
@@ -707,6 +994,8 @@ public:
                 cellWidth_ > 0 && std::isfinite(cellWidth_) &&
                 interior.volume() <= std::numeric_limits<int>::max() &&
                 astro_cuda::enabled(interior.volume())) {
+                // Do not keep split-stage scratch alongside the five resident rows.
+                cudaBatch_.reset();
                 return astro_cuda::uniformScattering(astro_cuda::hydro::basis<kDimensionCount>(),
                     np1State_, kInteriorWidth, int(interior.volume()), cellWidth_, dt, chi,
                     faceDepth, steps, lastDt);
@@ -763,15 +1052,17 @@ private:
         if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
             !kPhysical && (!needMeans || kPredictorMeans) &&
             !kSRHD && astro_cuda::hydro::uniformSupported<kDimensionCount, State<Type>>) {
-            if (!species_.count && interior.volume() <= std::numeric_limits<int>::max() &&
-                astro_cuda::enabled(interior.volume())) {
+            if (interior.volume() <= std::numeric_limits<int>::max() &&
+                astro_cuda::enabled(interior.volume() * std::max(1, species_.count))) {
                 using Endpoint = astro_cuda::hydro::AderEndpoint;
                 auto &batch = astro_cuda::hydro::uniformBatch<kDimensionCount, State<Type>>(
-                    cudaBatch_, kInteriorWidth, dt, cellWidth_);
+                    cudaBatch_, kInteriorWidth, dt, cellWidth_, nullptr, species_.count);
                 std::span grids(this, 1);
+                startUniformMixture(batch, grids);
                 bool const limited = batch.predict(grids, [](auto &g) -> auto & { return g.np1State_; },
                     [](auto &g) -> auto & { return g.spaceTime_; }, {}, needMeans,
                     budget ? Endpoint::uniform : Endpoint::host);
+                finishUniformMixture(batch, grids);
                 if constexpr (needMeans && kConserveMoments) {
                     if (budget) {
                         // The projection weights reuse the space-time mean rows.
@@ -799,14 +1090,32 @@ public:
         requires(kAder)
     {
 #ifdef ASTROTIGER_CUDA
-        if constexpr (useLimiter && std::is_same_v<Source, std::nullptr_t>) {
-            if (tryCudaAder<needMeans>(dt))
+        if constexpr (std::is_same_v<Source, std::nullptr_t>) {
+            if ((useLimiter || species_.count > 1) && tryCudaAder<needMeans>(dt))
                 return;
         }
 #endif
+        aderVolume<useLimiter>(dt, source, sample);
+        aderInterior(dt, sample);
+    }
+private:
+    // The predictor determines every outgoing trace. Interior faces
+    // update the trial state without modifying the space-time modes.
+    template <bool useLimiter, typename Source>
+    void aderVolume(Type dt, Source const& source, amr::RotationSample<kModeCount> sample)
+        requires(kAder)
+    {
         Type const scale = kTwo * dt / cellWidth_;
-        if (species_.count > 1)
+        if constexpr (interiorWidth > 0)
+            species_.begin(kDimensionCount, kPhysical ? interior.volume() / interiorWidth : 0);
+        if (!species_.storage.empty())
             species_.weight = dt / cellWidth_;
+        if (species_.count > 1) {
+            species_.start(kModeVolume, 1, kModeSize<kDimensionCount + 1, kModeCount, degree>);
+        }
+#ifdef ASTROTIGER_CUDA
+        beginSpeciesTransport();
+#endif
         forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
             using Local = ader::Predictor<V, kDimensionCount, kModeCount, degree, State>;
             size_t const i = interior.flatten(point);
@@ -825,12 +1134,50 @@ public:
                     }
                 }();
                 Local::addVolume(update, q, scale, motion, dt);
+                if constexpr (kSpecies) {
+                    if (species_.count > 1) {
+                        // Solve only the departure from the cell's uniform
+                        // mixture. Its constant part follows the gas predictor
+                        // exactly, including any positivity rescaling.
+                        auto const rho = cell_simd::load<V>(np1State_.getDensity(), i);
+                        species::AderCell<V, kDimensionCount, kModeCount, degree, State> const
+                            local(q, dt / cellWidth_, motion);
+                        int hostCount = species_.count;
+#ifdef ASTROTIGER_CUDA
+                        if constexpr (kSpeciesDevice && kModeCount > 1) {
+                            if (deviceSpecies_.active) {
+                                hostCount = 0;
+                                for (int d = 0; d < kDimensionCount; ++d)
+                                    deviceSpecies_.volume.template capture<V>(species_, scale, i, d,
+                                        [&](int j) { return local.velocity(d, j); },
+                                        rho, update[kDimensionCount], q[kDimensionCount]);
+                            }
+                        }
+#endif
+                        for (int s = 0; s < hostCount; ++s) {
+                            auto value = species_.initial().template load<V, kModeVolume>(s, i);
+                            V const fraction = value[0] / rho[0];
+                            for (int m = 0; m < kModeVolume; ++m)
+                                value[m] -= fraction * rho[m];
+                            auto st = local.predict(value);
+                            for (int m = 0; m < kModeVolume; ++m)
+                                value[m] += fraction * update[kDimensionCount][m];
+                            for (size_t m = 0; m < st.size(); ++m)
+                                st[m] += fraction * q[kDimensionCount][m];
+                            species_.increments[0].store(s, i, st);
+                            species_.trial.store(s, i, value);
+                        }
+                    }
+                }
                 for (int f = 0; f < kFieldCount; ++f) {
                     cell_simd::store(spaceTime_[f], i, q[f]);
                     cell_simd::store(np1State_[f], i, update[f]);
                 }
             }, sample);
         });
+    }
+    void aderInterior(Type dt, amr::RotationSample<kModeCount> sample) requires(kAder) {
+        Type const scale = kTwo * dt / cellWidth_;
         for (int dim = 0; dim < kDimensionCount; ++dim) {
             auto const stride = interior.strides()[dim];
             aderFaces(dim, interior.shrink(dim, {1, 0}), -stride, scale, sample);
@@ -838,7 +1185,11 @@ public:
                 aderFaces(dim, interior.slice(dim, 0), (kInteriorWidth - 1) * stride, scale);
             }
         }
+#ifdef ASTROTIGER_CUDA
+        finishSpeciesTransport(scale);
+#endif
     }
+public:
     template <bool useLimiter = true, typename Source = std::nullptr_t>
     Subgrid& aderStep(Type dt, Source const& source = nullptr)
         requires(kAder && interiorWidth > 0)
@@ -852,12 +1203,12 @@ public:
             if constexpr (std::is_void_v<PressureLimiter>) {
                 if (tryCudaAder<true>(dt, &moments)) {
                     synchronizeTau(spaceTime_);
+                    advectSpecies();
                     return np1State_;
                 }
             }
 #endif
         }
-        species_.begin(kDimensionCount, kPhysical ? interior.volume() / interiorWidth : 0);
         aderPredict<useLimiter, Source, drift>(dt, source);
         if constexpr (useLimiter) {
             // Correct only the integrated volume term. The face moments
@@ -889,56 +1240,87 @@ public:
     Subgrid& stageDerivativeWithScaling(Type const& timeStepSize, int stageIndex,
         auto const& onScale, auto const&... faceData) {
 #ifdef ASTROTIGER_CUDA
-        if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
-            !kPhysical && (kDimensionCount == 2 || kDimensionCount == 3) &&
-            std::is_same_v<State<Type>, RadiationState<double, kDimensionCount>> &&
-            sizeof...(faceData) <= 1) {
+        if constexpr (kCudaM1 && sizeof...(faceData) <= 1) {
             if (interior.volume() <= std::numeric_limits<int>::max() &&
                 astro_cuda::enabled(interior.volume()) &&
-                astro_cuda::limitedM1(astro_cuda::hydro::basis<kDimensionCount>(), np1State_,
+                astro_cuda::limitedM1(cudaBatch_, astro_cuda::hydro::basis<kDimensionCount>(), np1State_,
                     &stageStates_[stageIndex], kInteriorWidth, int(interior.volume()),
                     kTwo * timeStepSize / cellWidth_, (0. + ... + faceData), onScale)) {
                 return stageStates_[stageIndex];
             }
         }
 #endif
-        enforceRealizability(np1State_, onScale);
+        if constexpr (!kHelmholtz)
+            enforceRealizability(np1State_, onScale);
 #ifdef ASTROTIGER_CUDA
         if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
             !kPhysical && sizeof...(faceData) == 0 &&
             std::is_same_v<ShockControl, TransverseShocks<kDimensionCount>> &&
             astro_cuda::hydro::uniformSupported<kDimensionCount, State<Type>>) {
-            if (!species_.count && interior.volume() <= std::numeric_limits<int>::max() &&
-                astro_cuda::enabled(interior.volume())) {
+            if ((!species_.count || std::is_same_v<Integrator, Rk3Stage3<double>>) &&
+                interior.volume() <= std::numeric_limits<int>::max() &&
+                astro_cuda::enabled(interior.volume() * std::max(1, species_.count))) {
                 auto& stage = stageStates_[stageIndex];
                 ShockControl shocks;
                 if constexpr (kShockControl) {
                     detectShocks(shocks, stage, false);
                 }
                 auto &batch = astro_cuda::hydro::uniformBatch<kDimensionCount, State<Type>>(
-                    cudaBatch_, kInteriorWidth, timeStepSize, cellWidth_, &shocks);
+                    cudaBatch_, kInteriorWidth, timeStepSize, cellWidth_, &shocks, species_.count);
                 std::span grids(this, 1);
-                batch.derivative(grids, [&](auto &) -> auto & { return stage; }, true);
+                if (stageIndex == 0)
+                    startUniformMixture(batch, grids);
+                batch.derivative(grids, [&](auto &) -> auto & { return stage; }, true, {},
+                    species_.count > 1 ? stageIndex : 0);
+                if (stageIndex == 2)
+                    finishUniformMixture(batch, grids);
                 return stage;
             }
         }
 #endif
+        prepareDerivative(timeStepSize, stageIndex);
+        if constexpr (kHelmholtz)
+            enforceRealizability(np1State_, onScale);
+        computeTimeDerivative(timeStepSize, stageStates_[stageIndex], false, faceData...);
+        return stageStates_[stageIndex];
+    }
+private:
+    void prepareDerivative(Type const& timeStepSize, int stageIndex) {
         if constexpr (kMHD) {
             ct_.start(stageIndex);
         }
         if constexpr (kSpecies && requires { kButcherTable.b(stageIndex); }) {
-            if (species_.count > 1) {
-                if constexpr (interiorWidth > 0) {
-                    if (stageIndex == 0)
-                        species_.begin(
-                            kDimensionCount, kPhysical ? interior.volume() / interiorWidth : 0);
-                }
+            if constexpr (interiorWidth > 0) {
+                if (stageIndex == 0 && species_.count > 1)
+                    species_.begin(
+                        kDimensionCount, kPhysical ? interior.volume() / interiorWidth : 0);
+            }
+            if (!species_.storage.empty())
                 species_.weight = kButcherTable.b(stageIndex) * timeStepSize / cellWidth_;
+            if constexpr (kHelmholtz) {
+                if (species_.count > 1) {
+                    for (auto rho : np1State_.getDensity()[0])
+                        if (!(rho > 0))
+                            throw InvalidMean();
+                }
+            }
+            if (species_.count > 1) {
+                species_.template prepare<dimensionCount, kModeCount, degree, Integrator>(stageIndex);
+#ifdef ASTROTIGER_CUDA
+                if constexpr (kSpeciesDevice) {
+                    if (astro_cuda::enabled(species_.density.size())) {
+                        astro_cuda::species_device::limit<dimensionCount, kModeCount, degree>(
+                            species_.trial, species_.count, np1State_.getDensity(), &species_.initial());
+                        return;
+                    }
+                }
+#endif
+                species_.trial.template limit<dimensionCount, kModeCount, degree>(
+                    species_.count, np1State_.getDensity(), &species_.initial());
             }
         }
-        computeTimeDerivative(timeStepSize, stageStates_[stageIndex], false, faceData...);
-        return stageStates_[stageIndex];
     }
+public:
     template <bool useLimiter = true>
     Subgrid& subStep(Type const& timeStepSize, int stageIndex, auto const&... faceData) {
         prepareStage(stageIndex);
@@ -971,7 +1353,9 @@ private:
             }
             synchronizeTau(stageStates_.back());
         }
-        enforceRealizability();
+        // The conservative donor correction may change the endpoint mixture.
+        if (!kHelmholtz || !species_.started || !getOptions().hydro.localPlasma())
+            enforceRealizability();
         if constexpr (kMHD) {
             cleaningSpeed_ = kZero;
         }
@@ -988,6 +1372,11 @@ public:
                 limit<conserve && kConserveMoments>(stageStates_.back());
             }
             enforceRealizability();
+            if constexpr (kSpecies) {
+                if (species_.count)
+                    species_.template limit<kDimensionCount, kModeCount, degree>(
+                        species_.count, np1State_.getDensity());
+            }
         } else {
             checkMeans(np1State_);
         }
@@ -996,12 +1385,10 @@ public:
     // Physical constraints apply even when smooth transport bypasses slope limiting.
     void enforceRealizability() {
 #ifdef ASTROTIGER_CUDA
-        if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
-            !kPhysical && (kDimensionCount == 2 || kDimensionCount == 3) &&
-            std::is_same_v<State<Type>, RadiationState<double, kDimensionCount>>) {
+        if constexpr (kCudaM1) {
             if (interior.volume() <= std::numeric_limits<int>::max() &&
                 astro_cuda::enabled(interior.volume()) &&
-                astro_cuda::limitedM1(astro_cuda::hydro::basis<kDimensionCount>(), np1State_,
+                astro_cuda::limitedM1(cudaBatch_, astro_cuda::hydro::basis<kDimensionCount>(), np1State_,
                     static_cast<Subgrid *>(nullptr), kInteriorWidth, int(interior.volume()), 0., 0.))
                 return;
         }
@@ -1062,11 +1449,39 @@ public:
                 dt *= Type(0.45);
         }
         dt = std::min(dt, finalTime - time);
+        // RK recombines from nState_, so preserve just the fields replaced
+        // by the first source. ADER predicts from np1State_ and leaves the
+        // original gas snapshot intact. Neither transport keeps the old mixture.
+        struct Original {
+            using Field = std::array<std::valarray<Type>, kModeVolume>;
+            std::array<Field, kAder ? 0 : (kAbel ? 2 : 1)> thermal;
+            species::Field mixture;
+            int retries = 0;
+        };
+        std::conditional_t<kReactive, std::optional<Original>, std::nullptr_t> original{};
+        if constexpr (kReactive) {
+            sourceHeat_ = 0.;
+            if (reacting()) {
+                original.emplace();
+                for (size_t f = 0; f < original->thermal.size(); ++f)
+                    original->thermal[f] = nState_[kDimensionCount + 1 + f];
+                original->mixture = species_;
+            }
+        }
         Type savedTime = time;
         if constexpr (kSource) {
             savedTime = domain.time;
         }
         auto const restore = [&] {
+            if constexpr (kReactive) {
+                if (original) {
+                    for (size_t f = 0; f < original->thermal.size(); ++f)
+                        nState_[kDimensionCount + 1 + f] = original->thermal[f];
+                    static_cast<species::Field&>(species_) = original->mixture;
+                    species_.started = species_.limited = species_.substep = false;
+                    sourceHeat_ = 0.;
+                }
+            }
             np1State_ = nState_;
             if constexpr (kSource) {
                 domain.time = savedTime;
@@ -1079,18 +1494,38 @@ public:
         while (time + dt > time) {
             int stage = 0;
             Type work = kZero;
+            auto const accept = [&] {
+                // The conservative species update has now committed for both
+                // RK and ADER. Account external work only on accepted steps.
+                if constexpr (kReactive) {
+                    if (original)
+                        sourceHeat_ += halfSourceStep(dt);
+                }
+                if constexpr (kSource) {
+                    domain.work += work;
+                }
+                return dt;
+            };
             try {
+                if constexpr (kReactive) {
+                    if (original) {
+                        sourceHeat_ = halfSourceStep(dt, 1);
+                        for (size_t f = 0; f < original->thermal.size(); ++f)
+                            nState_[kDimensionCount + 1 + f] = np1State_[kDimensionCount + 1 + f];
+                    }
+                }
 #ifdef ASTROTIGER_CUDA
                 if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
                     !kPhysical && !kSource && std::is_same_v<Integrator, Rk3Stage3<double>> &&
                     std::is_same_v<ShockControl, TransverseShocks<kDimensionCount>> &&
                     astro_cuda::hydro::uniformSupported<kDimensionCount, State<Type>>) {
-                    if (!species_.count && interior.volume() <= std::numeric_limits<int>::max() &&
-                        astro_cuda::enabled(interior.volume())) {
+                    if (interior.volume() <= std::numeric_limits<int>::max() &&
+                        astro_cuda::enabled(interior.volume() * std::max(1, species_.count))) {
                         std::span grids(this, 1);
                         auto &batch = astro_cuda::hydro::uniformBatch<kDimensionCount, State<Type>>(
-                            cudaBatch_, kInteriorWidth, dt, cellWidth_);
+                            cudaBatch_, kInteriorWidth, dt, cellWidth_, nullptr, species_.count);
                         prepareStage(0);
+                        startUniformMixture(batch, grids);
                         if constexpr (useLimiter && std::is_void_v<PressureLimiter>) {
                             using L = astro_cuda::hydro::Limiter;
                             constexpr auto kind = kSRHD ? L::component :
@@ -1105,8 +1540,13 @@ public:
                                     projectLimited(scratch, budget);
                                     synchronizeTau(scratch);
                                 }
-                                return dt;
+                                finishUniformMixture(batch, grids);
+                                advectSpecies();
+                                return accept();
                             }
+                            // A failed fused attempt may have accumulated face registers.
+                            if (species_.count > 1)
+                                startUniformMixture(batch, grids);
                         }
                         batch.begin(grids);
                         for (; stage < kRkStageCount; ++stage) {
@@ -1124,8 +1564,10 @@ public:
                             batch.advanceStage(grids, [](auto &g) -> auto & { return g.np1State_; },
                                 stage);
                         }
+                        finishUniformMixture(batch, grids);
                         finishStep<useLimiter>();
-                        return dt;
+                        advectSpecies();
+                        return accept();
                     }
                 }
 #endif
@@ -1145,12 +1587,18 @@ public:
                         domain.time = stepEndTime(time, dt, finalTime);
                     }
                     endStep<useLimiter>();
-                    if constexpr (kSource) {
-                        domain.work += work;
+                }
+                return accept();
+            } catch (InvalidMean const &) {
+                if constexpr (kReactive) {
+                    if (original) {
+                        restore();
+                        if (++original->retries > 24)
+                            throw;
+                        dt *= kHalf;
+                        continue;
                     }
                 }
-                return dt;
-            } catch (InvalidMean const &) {
                 if constexpr (kAder) {
                     restore();
                 } else if (stage == 0) {
@@ -1227,6 +1675,10 @@ private:
     }
 
     void combineStages(int count, auto weight) {
+        if constexpr (kSpecies && !kAder) {
+            if (species_.count > 1 && !species_.deviceStages && count == kRkStageCount)
+                species_.combine(count, weight);
+        }
         if constexpr (kMHD) {
             if (ct_) {
                 ct_.combine(count, weight, np1State_);
@@ -1281,6 +1733,16 @@ private:
                     }
                     PressureLimiter::checkMean(mean);
                 }
+            });
+        } else if constexpr (kHelmholtz) {
+            forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
+                size_t const i = interior.flatten(point);
+                State<V> mean;
+                for (int f = 0; f < kFieldCount; ++f)
+                    mean[f] = cell_simd::load<V>(grid[f][0], i);
+                auto const average = plasmaMean<V>(species_, i);
+                if (!mean.sanityCheck(average[0]))
+                    throw InvalidMean();
             });
         } else if constexpr (kM1 || kComponentBasis) {
             forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
@@ -1361,7 +1823,66 @@ private:
         });
     }
 
-    void enforceRealizability(Subgrid &grid, auto const &...onScale) const {
+    template <bool checkNodes = true>
+    static void checkPlasma(Subgrid& grid, CellBox const& box, species::Field& field,
+        auto const&... onScale) requires(kHelmholtz)
+    {
+        auto const& h = getOptions().hydro;
+        bool const mixture = h.localPlasma() && h.composition.size() > 1;
+        if (mixture && (field.cells != size_t(box.volume()) ||
+                field.density.size() != field.cells * h.composition.size() ||
+                field.higher.size() != field.density.size() * (kModeVolume - 1)))
+            throw std::invalid_argument("Inconsistent local EOS species storage");
+        forEachSimd<Type>(box, [&]<typename V>(auto const& point) {
+            size_t const i = box.flatten(point);
+            State<V> mean;
+            for (int f = 0; f < kFieldCount; ++f)
+                mean[f] = cell_simd::load<V>(grid[f][0], i);
+            auto const average = plasmaMean<V>(field, i);
+            if (!mean.sanityCheck(average[0]))
+                throw InvalidMean();
+            if constexpr (checkNodes && kModeVolume > 1) {
+                auto const plasma = plasmaNodes<V>(field, i);
+                auto const nodes = volumeNodes<V>(readModes<V>(grid, i));
+                V keep(kOne);
+                for (int q = 0; q < kNodeVolume; ++q) {
+                    auto const u = nodeState(nodes, q);
+                    std::experimental::where(!u.realizable(plasma[q]), keep) = V(kZero);
+                }
+                if (std::experimental::all_of(keep == kOne))
+                    return;
+                (onScale(i, keep), ...);
+                for (auto& values : grid) {
+                    for (int m = 1; m < kModeVolume; ++m) {
+                        cell_simd::store(values[m], i, keep * cell_simd::load<V>(values[m], i));
+                    }
+                }
+                // For a single species the accepted modes remain untouched
+                // during RK stages and are copied from density on commit.
+                if (!mixture)
+                    return;
+                for (size_t offset = i; offset < field.higher.size(); offset += field.cells) {
+                    auto* plane = &field.higher[offset];
+                    cell_simd::store(plane, keep * cell_simd::load<V>(plane));
+                }
+            }
+        });
+    }
+
+    void checkSpeciesEndpoint() {
+        if constexpr (kHelmholtz) {
+            if (getOptions().hydro.localPlasma()) {
+                for (auto rho : np1State_.getDensity()[0])
+                    if (!(rho > 0))
+                        throw InvalidMean();
+                species_.trial.template limit<kDimensionCount, kModeCount, degree>(
+                    species_.count, np1State_.getDensity());
+                checkPlasma(np1State_, interior, species_.trial);
+            }
+        }
+    }
+
+    void enforceRealizability(Subgrid &grid, auto const &...onScale) {
         if constexpr (kMHD && kDimensionCount > 1) {
             if (ct_) {
                 limitCtNodes(grid, onScale...);
@@ -1371,15 +1892,7 @@ private:
         if constexpr (kM1) {
             limitRadiation(grid, onScale...);
         } else if constexpr (kHelmholtz) {
-            // A successful mean inversion does not guarantee that every Lobatto
-            // state lies on the table. Keep the mean alone in failing cells.
-            forEachSimd<Type>(interior, [&]<typename V>(auto const &point) {
-                size_t const i = interior.flatten(point);
-                checkedMean<V>(grid, i);
-                if constexpr (kModeVolume > 1) {
-                    scaleAndCheckNodes(grid, i, V(kOne), onScale...);
-                }
-            });
+            checkPlasma(grid, interior, species_.started ? species_.trial : species_, onScale...);
         } else if constexpr (kComponentBasis) {
             limitAdmissibleModes(grid, onScale...);
         }
@@ -1613,7 +2126,9 @@ private:
 
     // Across a patch hierarchy all directions must read the same stage snapshot.
     void limiterSums(auto& alpha, auto const& pad, bool check = true) {
-        if (check) {
+        // The Helmholtz pressure check needs the matching RK partial-density
+        // predictor, prepared immediately after these componentwise slopes.
+        if (check && !(kHelmholtz && getOptions().hydro.localPlasma())) {
             checkMeans();
         }
         if constexpr (kModeVolume > 1) {
@@ -1809,8 +2324,10 @@ private:
     }
 
     template <typename V>
-    static V positiveScale(State<V> const& mean, Modes<V> const& modes) requires(kHelmholtz) {
-        if (!mean.sanityCheck()) {
+    static V positiveScale(State<V> const& mean, Modes<V> const& modes,
+        chemistry::Plasma<V> plasma = stellar_eos::fixedPlasma<V>()) requires(kHelmholtz)
+    {
+        if (!mean.sanityCheck(plasma)) {
             throw InvalidMean();
         }
         // Hanging faces sample points between the coarse Lobatto nodes.
@@ -1824,7 +2341,7 @@ private:
                 for (int f = 0; f < kFieldCount; ++f) {
                     control[f] = slice[f][0];
                 }
-                valid = valid && control.sanityCheck();
+                valid = valid && control.sanityCheck(plasma);
             });
         return valid ? V(kOne) : V(kZero);
     }
@@ -1997,12 +2514,18 @@ private:
     template <int dimensions, typename V, size_t count>
     void projectEulerFlux(std::array<std::array<V, count>, kFieldCount>& left,
         std::array<std::array<V, count>, kFieldCount> const& right, int dim, size_t cell,
-        amr::RotationSample<kModeCount> sample = {}) const {
+        amr::RotationSample<kModeCount> sample = {},
+        stellar_eos::PlasmaSamples<double, count> const* facePlasma = nullptr) const {
         withMotion<V>(cell, [&]<typename Motion>(Motion const& motion) {
             auto const solve = [&]<typename T>(State<T> const &l, State<T> const &r, size_t q) {
                 if constexpr (kHelmholtz) {
-                    auto const a = l.recover();
-                    auto const b = r.recover();
+                    auto const plasma = [&](int side) {
+                        if (!facePlasma)
+                            return stellar_eos::fixedPlasma<T>();
+                        return facePlasma[side].template pack<T>(q);
+                    };
+                    auto const a = l.recover(plasma(0));
+                    auto const b = r.recover(plasma(1));
                     if (!std::experimental::all_of(a.pressure > 0 && b.pressure > 0)) {
                         throw InvalidMean();
                     }
@@ -2046,7 +2569,7 @@ private:
             auto const right = aderTrace<V>(rightCell, dg::toFace(dim + 1, -1));
             projectEulerFlux<kDimensionCount>(left, right, dim, rightCell, sample);
             static_assert(FaceBasis::average[0] == 0);
-            recordMass(dim, leftCell, left);
+            recordMass<true>(dim, leftCell, left, leftCell, rightCell, scale);
             for (int f = 0; f < kFieldCount; ++f) {
                 std::array<V, kModeSurface> average;
                 for (int m = 0; m < kModeSurface; ++m) {
@@ -2269,6 +2792,36 @@ private:
                         }
                     }
                 }
+                if constexpr (kSpecies) {
+                    if (species_.started) {
+                        auto& out = species_.increments[species_.stage];
+                        int hostCount = species_.count;
+#ifdef ASTROTIGER_CUDA
+                        if constexpr (kSpeciesDevice) {
+                            if (deviceSpecies_.active) {
+                                hostCount = 0;
+                                deviceSpecies_.volume.template capture<V>(species_, scale, i, dim,
+                                    [&](int q) {
+                                        return flux[kDimensionCount][q] / nodes[kDimensionCount][q];
+                                    });
+                            }
+                        }
+#endif
+                        for (int s = 0; s < hostCount; ++s) {
+                            auto values =
+                                dgSynthesize<V, kDimensionCount, kModeCount, kSolverQuadrature,
+                                    degree>(species_.trial.template load<V, kModeVolume>(s, i));
+                            for (int q = 0; q < kNodeVolume; ++q)
+                                values[q] *= flux[kDimensionCount][q] / nodes[kDimensionCount][q];
+                            dgAnalyzeDerivativeInPlace<V, kDimensionCount, kModeCount,
+                                kSolverQuadrature, degree>(dim, values);
+                            auto terms = out.template load<V, kModeVolume>(s, i);
+                            for (int low = 0; low < kLowerModes; ++low)
+                                terms[ModeTable::pairs[dim][low].high] += scale * values[low];
+                            out.store(s, i, terms);
+                        }
+                    }
+                }
                 for (int field = 0; field < kFieldCount; ++field) {
                     if (ctField(field)) {
                         continue;
@@ -2369,7 +2922,7 @@ private:
         FaceValues<V>& left, FaceValues<V> const& right,
         ShockControl const &shocks, auto const&... faceData) {
         projectInterface(left, right, dim, shocks, leftCell, faceData...);
-        recordMass(dim, leftCell, left);
+        recordMass(dim, leftCell, left, leftCell, rightCell, scale);
         for (int field = 0; field < kFieldCount; ++field) {
             if (ctField(field)) {
                 continue;
@@ -2401,6 +2954,9 @@ public:
             }
         }
         Type const scale = kTwo * timeStepSize / cellWidth_;
+#ifdef ASTROTIGER_CUDA
+        beginSpeciesTransport();
+#endif
         auto const strides = interior.strides();
         ShockControl shocks;
         if constexpr (kShockControl) {
@@ -2426,8 +2982,13 @@ public:
                     if constexpr (kGray || kHelmholtz) {
                         constexpr int count = kModeCount == 1 ? 1 : kNodeVolume;
                         std::array<typename State<V>::Closure, count> values;
-                        for (int q = 0; q < count; ++q) {
-                            values[q] = nodeState(nodes, q).close();
+                        if constexpr (kHelmholtz) {
+                            auto const plasma = plasmaNodes<V>(stageSpecies(), i);
+                            for (int q = 0; q < count; ++q)
+                                values[q] = nodeState(nodes, q).close(plasma[q]);
+                        } else {
+                            for (int q = 0; q < count; ++q)
+                                values[q] = nodeState(nodes, q).close();
                         }
                         return values;
                     } else {
@@ -2477,7 +3038,7 @@ public:
                 auto left = positive.template load<V>(j);
                 projectInterface(left, negative.template load<V>(j + 1), kLast, shocks, start + j,
                     faceData...);
-                recordMass(kLast, start + j, left);
+                recordMass(kLast, start + j, left, start + j, start + j + 1, scale);
                 negative.template store<kModeSurface>(j + 1, left);
             });
             if (wrap) {
@@ -2490,8 +3051,10 @@ public:
                 auto high = positive.template load<Type>(width - 1);
                 projectBoundary(low, start, kLast, -1);
                 projectBoundary(high, start + width - 1, kLast, +1);
-                recordMass(kDimensionCount, (kLast * interior.volume() + start) / width, low);
-                recordMass(kLast, start + width - 1, high);
+                recordMass(kDimensionCount, (kLast * interior.volume() + start) / width, low, start,
+                    start, scale, -1);
+                recordMass(
+                    kLast, start + width - 1, high, start + width - 1, start + width - 1, scale, 1);
                 negative.template store<kModeSurface>(0, low);
                 negative.template store<kModeSurface>(width, high);
             }
@@ -2517,7 +3080,8 @@ public:
                     for (int j = 0; j < kInteriorWidth; ++j) {
                         auto face = strip.template load<Type>(kInteriorWidth + 1 + j);
                         projectBoundary(face, start + j, 0, side);
-                        recordMass(side < 0 ? kDimensionCount : 0, start + j, face);
+                        recordMass(side < 0 ? kDimensionCount : 0, start + j, face, start + j,
+                            start + j, scale, side);
                         for (int f = 0; f < kFieldCount; ++f) {
                             auto const flux = std::span(face[f]).template first<kModeSurface>();
                             std::array<Type, kModeVolume> lift;
@@ -2531,6 +3095,9 @@ public:
                 }
             }
         }
+#ifdef ASTROTIGER_CUDA
+        finishSpeciesTransport(scale);
+#endif
         if constexpr (kMHD) {
             if (ct_) {
                 ct_.finish(kHalf * scale, stage, accumulate);

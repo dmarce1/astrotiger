@@ -28,10 +28,14 @@ std::array<double, N> outgoing(double energy, int outward, std::array<double, N>
         for (std::size_t i = 0; i < count; i += V::size()) {
             V const x(&polar[0][i], stdx::element_aligned);
             V const mu = side * x;
-            V const even = a[0] + x * x * a[2];
+            V const x2 = x * x;
+            V even = a[0] + x2 * a[2];
+            if constexpr (N == 5) {
+                even += x2 * x2 * a[4];
+            }
             V odd(a[1]);
-            if constexpr (N == 4) {
-                odd += x * x * a[3];
+            if constexpr (N >= 4) {
+                odd += x2 * a[3];
             }
             V const z = even + mu * odd;
             if (!stdx::all_of(z > 0)) {

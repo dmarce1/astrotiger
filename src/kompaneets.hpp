@@ -9,15 +9,15 @@
 #include <numbers>
 #include <stdexcept>
 
+#include "compton_gas.hpp"
 #include "constants.hpp"
 #include "moment_exchange.hpp"
 #include "planck.hpp"
 
 namespace radiation::kompaneets {
 
-// CODATA 2022 electron mass in grams. Keep the project's code-unit kB and c.
 inline double electronTemperature(Constants const& c) {
-    return 9.1093837139e-28 * getUnits().g2code() * sqr(c.c) / c.kB;
+    return electronMass() * sqr(c.c) / c.kB;
 }
 
 inline double occupation(double x) {

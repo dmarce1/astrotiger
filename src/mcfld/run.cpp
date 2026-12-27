@@ -1,0 +1,190 @@
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <iomanip>
+#include <limits>
+#include <stdexcept>
+#include <string>
+
+#ifdef ASTROTIGER_CUDA
+#include "cuda_backend.hpp"
+#endif
+#include "mcfld/core.hpp"
+#include "options.hpp"
+#include "problems.hpp"
+
+namespace problems {
+namespace {
+
+    mcfld::Config configuration(Run const& run, Options const& options) {
+        using namespace mcfld;
+        if (options.radiation.clightRsla != 1) {
+            throw std::invalid_argument("MCFLD requires radiation.clightRsla=1");
+        }
+        if (run.width > 128) {
+            throw std::invalid_argument("MCFLD requires grid.cellsPerAxis <= 128");
+        }
+        if (!(options.hydro.gamma > 1 && std::isfinite(options.hydro.gamma))) {
+            throw std::invalid_argument("MCFLD requires finite hydro.gamma > 1");
+        }
+        Config c;
+        if (!options.run.mode.empty()) {
+            c.problem = options.run.mode;
+        }
+        c.nx = c.ny = c.nz = run.width;
+        c.length = make<Length>(options.grid.boxLength);
+        c.gamma = options.hydro.gamma;
+        double const mu = c.problem == "sphere" ? material_defaults::meanMolecularWeight : 1.;
+        c.cv =
+            physical_constants::boltzmann / ((c.gamma - 1.) * mu * physical_constants::atomicMass);
+        if (c.problem == "sphere") {
+            c.sphereLuminosity = make<Power>(1.e35);
+        }
+        auto const& mc = options.mcfld;
+        c.packetsPerCell = mc.packetsPerCell;
+        c.maxPackets = mc.maxPackets;
+        c.cuda = mc.cuda;
+        c.amrLevels = options.amr.levels;
+        c.amrThreshold = options.amr.threshold;
+        c.maxCells = mc.maxCells;
+        c.seed = mc.seed;
+        c.diffusionThreshold = mc.diffusionThreshold;
+        c.subcellInterface = mc.subcellInterface;
+        c.hydro = mc.hydro;
+        c.initialVelocity[0] = make<Velocity>(mc.velocityX);
+        if (mc.transport == "imc") {
+            c.mode = RadiationMode::imc;
+        } else if (mc.transport == "diffusion") {
+            c.mode = RadiationMode::diffusion;
+        } else if (mc.transport != "hybrid") {
+            throw std::invalid_argument("Expected mcfld.transport=hybrid, imc or diffusion");
+        }
+        if (mc.boundary == "periodic") {
+            c.boundary = Boundary::periodic;
+        } else if (mc.boundary == "outflow") {
+            c.boundary = Boundary::outflow;
+        } else if (mc.boundary != "reflecting") {
+            throw std::invalid_argument("Expected mcfld.boundary=reflecting, periodic or outflow");
+        }
+        return c;
+    }
+
+    void writeProfile(std::string const& path, mcfld::Grid const& grid, mcfld::Config const& c) {
+        using namespace mcfld;
+        std::ofstream file;
+        file.exceptions(std::ios::badbit | std::ios::failbit);
+        file.open(path);
+        file << std::setprecision(17)
+             << "x,y,z,rho,vx,vy,vz,temperature,gas_energy,E0,radiation_energy,diffusion_fraction";
+        if (grid.mesh)
+            file << ",level,dx,volume";
+        file << '\n';
+        for (std::size_t i = 0; i < grid.size(); ++i) {
+            for (auto coordinate : grid.center(i)) {
+                file << coordinate.value() << ',';
+            }
+            auto const& gas = grid.gas[i];
+            file << gas.density.value();
+            for (auto momentum : gas.momentum) {
+                file << ',' << (momentum / gas.density).value();
+            }
+            file << ',' << temperature(gas, c.cv).value() << ',' << gas.energy.value() << ','
+                 << comovingRadiationAverage(grid, i).value() << ','
+                 << radiationEnergyAverage(grid, i).value() << ',' << diffusionFraction(grid, i);
+            if (grid.mesh) {
+                file << ',' << grid.level(i) << ',' << grid.spacing(i)[0].value() << ','
+                     << grid.cellVolume(i).value();
+            }
+            file << '\n';
+        }
+        file.close();
+    }
+
+}    // namespace
+
+void runMcfld(Run const& run) {
+    using namespace mcfld;
+    auto const& options = getOptions();
+    Config c = configuration(run, options);
+    if (!(c.length > Length{} && units::isfinite(c.length))) {
+        throw std::invalid_argument("MCFLD requires finite, positive grid.boxLength");
+    }
+    Time const crossing = c.length / c.lightSpeed;
+    Time const end = run.finalTime * crossing;
+    Time const limit = (c.problem == "sphere" ? .05 : .02) * crossing;
+    if (!(end > Time{} && units::isfinite(end))) {
+        throw std::invalid_argument("Invalid MCFLD duration");
+    }
+    Grid grid(c);
+    initializeProblem(grid, c);
+#ifdef ASTROTIGER_CUDA
+    // Honor AstroTiger's common selection once per run. A regrid must
+    // not change arithmetic backends partway through the trajectory.
+    if (!c.cuda && !c.subcellInterface) {
+        c.cuda = astro_cuda::enabled(grid.size());
+    }
+#endif
+    Radiation radiation(c);
+    Diagnostics diagnostics;
+    radiation.initialize(grid, &diagnostics);
+    validateState(grid, c);
+    Energy const initial = totalEnergy(grid);
+
+    std::size_t steps = 0, replays = 0, retries = 0;
+    size_t regrids = 0;
+    double residual = 0;
+    for (Time time{}; time < end; ++steps) {
+        if (grid.mesh && steps && options.amr.regridInterval > 0 &&
+            steps % options.amr.regridInterval == 0 && radiation.regrid(grid, diagnostics)) {
+            ++regrids;
+        }
+        Time dt = std::min(limit, end - time);
+        if (c.hydro) {
+            dt = std::min(dt, hydroTimeStep(grid, c));
+        }
+        // Do not turn roundoff at the requested endpoint into another
+        // volume-source emission and a spurious round of random draws.
+        if (end - time - dt <= 8 * std::numeric_limits<double>::epsilon() * end) {
+            dt = end - time;
+        }
+        if (!(time + dt > time)) {
+            throw std::runtime_error("MCFLD step stalled");
+        }
+        advanceStep(grid, radiation, c, dt, diagnostics);
+        time += dt;
+        replays += diagnostics.couplingIterations;
+        retries += diagnostics.radiationRetries;
+        residual = std::max(residual, diagnostics.linearResidual);
+    }
+
+    Energy const accounted = totalEnergy(grid) + diagnostics.escapedGas +
+        diagnostics.escapedRadiation + diagnostics.externalWork;
+    Energy const supplied = initial + diagnostics.injectedRadiation;
+    double const error = (accounted - supplied) / supplied;
+    if (!(std::abs(error) <= 1.e-8)) {
+        throw std::runtime_error("MCFLD energy budget failed");
+    }
+    auto const thick = std::count(grid.diffusion.begin(), grid.diffusion.end(), 1);
+    int deepest = 0;
+    if (grid.mesh) {
+        for (auto const& leaf : grid.mesh->leaves)
+            deepest = std::max(deepest, leaf.level);
+    }
+    std::printf(
+        "mcfld mode=%s transport=%s hydro=%d steps=%zu time_s=%.12g diffusion_cells=%zu "
+        "packets=%zu mc_to_diffusion=%.12g diffusion_to_mc=%.12g escaped=%.12g injected=%.12g "
+        "external_work=%.12g passes=%zu retries=%zu linear_residual=%.12g "
+        "relative_energy_error=%.12g backend=%s leaves=%zu level=%d regrids=%zu\n",
+        c.problem.c_str(), options.mcfld.transport.c_str(), int(c.hydro), steps, end.value(),
+        std::size_t(thick), radiation.packets().size(), diagnostics.mcToDiffusion.value(),
+        diagnostics.diffusionToMc.value(),
+        (diagnostics.escapedGas + diagnostics.escapedRadiation).value(),
+        diagnostics.injectedRadiation.value(), diagnostics.externalWork.value(), replays, retries,
+        residual, error, c.cuda ? "cuda" : "cpu", grid.size(), deepest, regrids);
+    if (run.output) {
+        writeProfile(std::string(run.name) + ".csv", grid, c);
+    }
+}
+
+}    // namespace problems

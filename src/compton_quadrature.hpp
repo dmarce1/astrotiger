@@ -1,4 +1,4 @@
-// Directional thermal Klein-Nishina cross sections in lab photon variables.
+// Directional Klein-Nishina cross sections in lab photon variables.
 #pragma once
 
 #include <algorithm>
@@ -25,9 +25,10 @@ struct Ray {
 // Integrate on both the lab and the aberrated fluid sphere. With respect to
 // lab solid angle their sampling densities are 1 and 1/D². Partition unity
 // with the balance weights to resolve both beamed gain and broad extinction.
+template <int rank = 3>
 inline auto directions(Vector const& beta, bool slab, Vector pole = {}) {
     double const w = 1 / std::sqrt(1 - dot(beta, beta));
-    std::array<Ray, 52> rays{};
+    std::array<Ray, rank == 4 ? 76 : 52> rays{};
     // Rotate an antipodal pair of the lab quadrature onto a collimated
     // incident beam. Householder reflection preserves the angular rule.
     double const length = std::sqrt(dot(pole, pole));
@@ -60,6 +61,32 @@ inline auto directions(Vector const& beta, bool slab, Vector pole = {}) {
             double const x = Rule::nodes[i];
             add({x, std::sqrt(std::max(0., 1 - x * x)), 0}, Rule::weights[i] / 2);
         }
+    } else if constexpr (rank == 4) {
+        // Degree-nine Lebedev rule for the fourth-order Gram matrix.
+        // Six axes, eight cube corners and 24 signed permutations of (a,b,0).
+        double const a = std::sqrt((1 - 1 / std::sqrt(3.)) / 2);
+        double const b = std::sqrt(1 - a * a);
+        for (double x : {-1., 1.}) {
+            for (int d = 0; d < 3; ++d) {
+                Vector v{};
+                v[d] = x;
+                add(v, 1. / 105);
+                for (double y : {-1., 1.}) {
+                    v[d] = x * a;
+                    v[(d + 1) % 3] = y * b;
+                    add(v, 1. / 35);
+                    v[d] = x * b;
+                    v[(d + 1) % 3] = y * a;
+                    add(v, 1. / 35);
+                }
+            }
+            double const u = 1 / std::sqrt(3.);
+            for (double y : {-u, u}) {
+                for (double z : {-u, u}) {
+                    add({x * u, y, z}, 9. / 280);
+                }
+            }
+        }
     } else {
         // Degree-seven Lebedev rule. Its 26 nodes integrate the full
         // Gram matrix for moments through rank three at zero boost.
@@ -86,6 +113,16 @@ struct Electron {
     double weight, dOut, parallel, transverse;
 };
 
+// A shell is isotropic at one fluid-frame Lorentz factor. The same angular
+// rule applies to either a Maxwell-Jüttner radial node or a kinetic bin.
+inline void electronShell(double gamma, double p, double mass, auto const& add) {
+    kn::integrate<8>(-1., 1., [&](double mu, double wm) {
+        double const out = 1 / (gamma + p * mu);
+        add(Electron{mass * wm * 0.5 / gamma, out, p * (gamma * mu + p) * out,
+            p * std::sqrt(1 - mu * mu) * out});
+    });
+}
+
 inline auto electrons(double theta) {
     std::array<Electron, 12 * 8> result;
     std::size_t i = 0;
@@ -95,11 +132,7 @@ inline auto electrons(double theta) {
         double const p = std::sqrt(kinetic * (2 + kinetic));
         double const mass = wt * t * t * gamma * std::sqrt(2 + kinetic) * std::exp(-t * t);
         norm += mass;
-        kn::integrate<8>(-1., 1., [&](double mu, double wm) {
-            double const out = 1 / (gamma + p * mu);
-            result[i++] = {mass * wm * 0.5 / gamma, out, p * (gamma * mu + p) * out,
-                p * std::sqrt(1 - mu * mu) * out};
-        });
+        electronShell(gamma, p, mass, [&](Electron e) { result[i++] = e; });
     };
     kn::integrate<6>(0., 2.5, add);
     kn::integrate<6>(2.5, 7., add);
@@ -130,7 +163,7 @@ inline void deposit(double* row, auto const& bands, double energy, double weight
 }
 
 inline void scatter(double* out, auto const& bands, Ray const& a, Ray const& b, auto const& gas,
-    double rest, double opacity, bool slab) {
+    double rest, double opacity, bool slab, auto const& recoil) {
     auto const n = bands.size();
     std::fill_n(out, n * n, 0.);
     // Uniform azimuths, paired under reflection.
@@ -142,8 +175,9 @@ inline void scatter(double* out, auto const& bands, Ray const& a, Ray const& b, 
         return c;
     }();
     int const azimuths = slab && a.fluid[1] * b.fluid[1] != 0 ? 6 : 1;
+    int const angles = gas.size() == 1 ? 1 : 6;
     double const norm =
-        0.75 * opacity * a.doppler * b.weight / (sqr(b.doppler) * cosine.size() * azimuths);
+        0.75 * opacity * a.doppler * b.weight / (sqr(b.doppler) * angles * azimuths);
     for (int k = 0; k < azimuths; ++k) {
         double const cosineFluid = slab ?
             a.fluid[0] * b.fluid[0] + a.fluid[1] * b.fluid[1] * cosine[k] :
@@ -152,8 +186,9 @@ inline void scatter(double* out, auto const& bands, Ray const& a, Ray const& b, 
         double const sine = std::sqrt(q * (2 - q));
         for (auto const& e : gas) {
             double const base = e.dOut + e.parallel * q;
-            for (double c : cosine) {
-                double const in = base - e.transverse * sine * c;
+            for (int l = 0; l < angles; ++l) {
+                double const transverse = e.transverse * sine * cosine[l];
+                double const in = base - transverse;
                 double const z = std::clamp(1 - q / (in * e.dOut), -1., 1.);
                 double const sin2 = (1 - z) * (1 + z);
                 double const weight = norm * e.weight * in;
@@ -162,15 +197,24 @@ inline void scatter(double* out, auto const& bands, Ray const& a, Ray const& b, 
                 std::size_t receiver = 0;
                 for (std::size_t g = 0; g < n; ++g) {
                     double const energy = a.doppler * bands[g].photon;
-                    double const inverse = 1 / (e.dOut + q * (energy / rest));
+                    double const x = energy / rest;
+                    double const inverse = 1 / (e.dOut + q * x);
                     double const r = e.dOut * inverse;
                     double const cross = weight * r * (1 + r * (r - sin2));
                     deposit(
                         out + g * n, bands, energy * (in * inverse) / b.doppler, cross, receiver);
+                    // x - x_out in the fluid frame before projecting the
+                    // photon. Avoid subtracting nearly equal photon energies.
+                    recoil(g, x * ((x - e.parallel) * q + transverse) * inverse, cross);
                 }
             }
         }
     }
+}
+
+inline void scatter(double* out, auto const& bands, Ray const& a, Ray const& b, auto const& gas,
+    double rest, double opacity, bool slab) {
+    scatter(out, bands, a, b, gas, rest, opacity, slab, [](std::size_t, double, double) {});
 }
 
 // Amortize axial quadrature over nearby cells and implicit stages. Tabulate

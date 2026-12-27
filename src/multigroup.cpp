@@ -205,10 +205,51 @@ namespace {
 
 template <int rank>
 MultigroupExchange<rank>::MultigroupExchange(
-    std::span<FrequencyGroup const> groups, Redistribution redistribution, Compton mode)
-  : doppler_(redistribution == Redistribution::doppler)
+    std::span<FrequencyGroup const> groups, Redistribution redistribution, Compton mode,
+    PairModel const& model)
+  : model_(model)
+  , doppler_(redistribution == Redistribution::doppler)
   , groups_(groups.begin(), groups.end())
   , work_(groups.size()) {
+    if (rank == 4 && mode != Compton::full) {
+        throw std::invalid_argument("Grouped M4 requires full relativistic collisions");
+    }
+    if ((model.cutoff != 0 && !(model.cutoff >= 1.e-6 && model.cutoff < 2. / 3)) ||
+        ((model.positronium || !model.gammas.empty() || model.cutoff != 0) &&
+            mode != Compton::full)) {
+        throw std::invalid_argument("Pair spectra require full Comptonization and a valid cutoff");
+    }
+    if (model.higherPositronium && !model.excitedPositronium) {
+        throw std::invalid_argument("The n=3 cascade requires excited positronium");
+    }
+    if (model.anisotropicLeptons && (!model.anisotropicThreePhoton || model.gammas.empty())) {
+        throw std::invalid_argument("Directional leptons require kinetic directional absorption");
+    }
+    if ((model.excitedPositronium || model.photoionization || model.relativisticPositronium) &&
+        !model.positronium) {
+        throw std::invalid_argument("Positronium processes require bound populations");
+    }
+    if (model.anisotropicThreePhoton && !model.inverseThreePhoton) {
+        throw std::invalid_argument("Directional three-photon absorption requires inverse rates");
+    }
+    if (model.cooling && model.gammas.empty()) {
+        throw std::invalid_argument("Nonthermal Compton scattering requires pair gamma bins");
+    }
+    if (model.inverseThreePhoton && model.cutoff == 0) {
+        throw std::invalid_argument("Inverse three-photon absorption requires a resolved cutoff");
+    }
+    if (!model.gammas.empty()) {
+        if (model.gammas.size() < 2 || model.gammas.front() != 1.) {
+            throw std::invalid_argument("Pair gamma nodes must start at one and span two or more bins");
+        }
+        double previous = 0;
+        for (double value : model.gammas) {
+            if (!(value > previous && std::isfinite(value))) {
+                throw std::invalid_argument("Expected increasing finite pair Lorentz factors");
+            }
+            previous = value;
+        }
+    }
     bool const compton = mode != Compton::none;
     double lower = 0;
     for (auto const& g : groups_) {
@@ -219,7 +260,7 @@ MultigroupExchange<rank>::MultigroupExchange(
         }
         lower = g.upper;
     }
-    if ((doppler_ || compton) && groups.size() > 1 &&
+    if (mode != Compton::full && (doppler_ || compton) && groups.size() > 1 &&
         std::any_of(groups.begin(), groups.end(), [](auto const& g) { return g.scattering > 0; })) {
         transfer_.resize(groups.size());
     }
@@ -227,22 +268,25 @@ MultigroupExchange<rank>::MultigroupExchange(
         throw std::invalid_argument("The final group must extend to infinity");
     }
     if (compton) {
-        if (groups.size() < 2 || groups[0].scattering == 0) {
+        // Bound-state lifetimes remain finite in a transparent medium.
+        if (groups.size() < 2 || (groups[0].scattering == 0 && !model.positronium)) {
             throw std::invalid_argument(
                 "Comptonization requires multiple bands and Thomson scattering");
         }
         if (mode == Compton::full || mode == Compton::relativistic) {
             auto const n = groups.size();
-            if (n > kernel_.matrix.max_size() / n) {
+            auto const stride = n + model.bins();
+            if (stride > kernel_.matrix.max_size() / stride) {
                 throw std::length_error("Too many groups for relativistic Comptonization");
             }
             if (mode == Compton::full) {
                 angular_.resize(1);
+            } else {
+                kernel_.matrix.resize(n * n);
             }
             kernel_.bins.resize(n);
             kernel_.low.resize(n * n);
             kernel_.high.resize(n * n);
-            kernel_.matrix.resize(n * n);
         }
         thermal_.resize(groups.size());
         lower = 0;
@@ -271,17 +315,45 @@ MultigroupExchange<rank>::MultigroupExchange(
 }
 
 template <int rank>
-void MultigroupExchange<rank>::updateTransport(double temperature) {
-    if (!relativistic()) {
+void MultigroupExchange<rank>::updateTransport(
+    double temperature, double pairs, std::span<double const> kinetic,
+    std::span<double const> atoms) {
+    if (atoms.size() != ionizingBins()) {
+        throw std::invalid_argument("Expected mean bound populations for transport");
+    }
+    if (kinetic.size() != (model_.cooling ? model_.gammas.size() : 0)) {
+        throw std::invalid_argument("Expected mean free lepton abundances for transport");
+    }
+    if (!relativistic() || groups_[0].scattering == 0) {
         return;
     }
     double const rest = kompaneets::electronTemperature(getCodeConstants());
     double const f = kn::interpolate(kernel_, groups_, thermal_, temperature, rest);
     auto const n = groups_.size();
+    if (!kinetic.empty() && kernel_.shell.empty()) {
+        kernel_.shell.resize(n * kinetic.size());
+        for (std::size_t k = 0; k < kinetic.size(); ++k) {
+            for (std::size_t i = 0; i < n; ++i) {
+                kernel_.shell[k * n + i] = 2 * groups_[i].scattering *
+                    angular::pairs::shellOpacity(model_.gammas[k], thermal_[i].photon / rest);
+            }
+        }
+    }
     for (std::size_t i = 0; i < n; ++i) {
         double total = 0;
         for (std::size_t j = i * n; j < (i + 1) * n; ++j) {
             total += std::lerp(kernel_.low[j], kernel_.high[j], f);
+        }
+        total *= 1 + 2 * pairs;
+        for (std::size_t k = 0; k < kinetic.size(); ++k) {
+            total += kinetic[k] * kernel_.shell[k * n + i];
+        }
+        for (std::size_t k = 0; k < atoms.size(); ++k) {
+            using namespace angular::pairs::ps;
+            if (atoms[k] != 0) {
+                total += groups_[i].scattering * atoms[k] *
+                    photoCrossSection(channel(k, model_.relativisticPositronium), thermal_[i].photon / rest);
+            }
         }
         kernel_.bins[i].transport = total;
     }
@@ -289,8 +361,13 @@ void MultigroupExchange<rank>::updateTransport(double temperature) {
 
 template <int rank>
 int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas, double rho,
-    double mu, double gamma, double dt, double ratio, bool slab, Gas* updated) {
-    using namespace moment_detail;
+    double mu, double gamma, double dt, double ratio, bool slab, Gas* updated, std::span<double> pairs) {
+    if ((!pairs.empty() && !full()) ||
+        (pairs.empty() ? model_.positronium || !model_.gammas.empty() || model_.cutoff != 0 :
+                         pairs.size() != model_.bins()) ||
+        std::any_of(pairs.begin(), pairs.end(), [](double z) { return !(z >= 0 && std::isfinite(z)); })) {
+        throw std::invalid_argument("Expected nonnegative pair abundances matching the pair model");
+    }
     if (state.size() != groups_.size() ||
         !(rho > 0 && mu > 0 && gamma > 1 && dt >= 0 && ratio >= 1 && std::isfinite(rho) &&
             std::isfinite(mu) && std::isfinite(gamma) && std::isfinite(dt) &&
@@ -303,8 +380,18 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
 
     if (full()) {
         return angular::exchange<rank>(state, gas, rho, mu, gamma, dt, ratio, slab, updated,
-            groups_, thermal_, work_, transfer_, kernel_.matrix, angular_.front());
+            groups_, thermal_, work_, kernel_.matrix, angular_.front(), pairs, model_);
     }
+    if constexpr (rank <= 3) {
+        return lowSpeed(state, gas, rho, mu, gamma, dt, ratio, slab, updated);
+    }
+    throw std::logic_error("Grouped M4 requires full Comptonization");
+}
+
+template <int rank>
+int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas, double rho,
+    double mu, double gamma, double dt, double ratio, bool slab, Gas* updated) requires (rank <= 3) {
+    using namespace moment_detail;
     auto const c = getCodeConstants();
     double const gasUnit = rho * sqr(c.c), radUnit = gasUnit / ratio;
     double const tempFactor = (gamma - 1) * mu * c.amu / c.kB * sqr(c.c);
@@ -353,12 +440,13 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
             double const temperature = tempFactor * heat;
             double const blackbody = weightedFourth(c.aR / radUnit, temperature);
             double residual = heat - total, slope = 1;
+            PlanckBandSweep bands;
             double lower = 0;
             for (std::size_t g = 0; g < state.size(); ++g) {
                 auto& p = work_[g];
                 double const upper = groups_[g].upper / temperature;
                 if (groups_[g].absorption > 0) {
-                    auto const band = planckBand(lower, upper);
+                    auto const band = bands.integrate(lower, upper);
                     p.blackbody = blackbody * band.fraction;
                     p.edge = blackbody * (4 * band.fraction - band.derivative);
                     double const weight = moving ? transfer_[g].response * p.weight : p.weight;
@@ -603,5 +691,6 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
 template class MultigroupExchange<1>;
 template class MultigroupExchange<2>;
 template class MultigroupExchange<3>;
+template class MultigroupExchange<4>;
 
 }    // namespace radiation

@@ -9,11 +9,19 @@
 
 #include "amr_collectives.hpp"
 #include "amr_gravity.hpp"
+#include "fo_ccz4_wave.hpp"
+#include "kerr_schild.hpp"
 #ifdef ASTROTIGER_BUILD_MMS
 #include "mms_study.hpp"
 #endif
+#ifdef ASTROTIGER_NUCLEAR
+#include "nuclear.hpp"
+#endif
+#include "linear_gr.hpp"
 #include "options.hpp"
 #include "problems.hpp"
+#include "tov_run.hpp"
+#include "valencia.hpp"
 
 namespace problems {
 namespace {
@@ -51,17 +59,50 @@ namespace {
         bool supportsSRHD = false;
     };
 
+#ifdef ASTROTIGER_NUCLEAR
+    void runNuclearBurn(Run const& run) {
+        auto const& initial = getOptions().burn;
+        auto x = nuclear::fuel(chemistry::Composition::parse(initial.fuel));
+        auto const result =
+            nuclear::Network{}.burn(initial.density, initial.temperature, run.finalTime, x);
+        std::printf("network=%s density=%.17g temperature=%.17g delta_e=%.17g Ye=%.17g\n",
+            nuclear::name.data(), initial.density, result.temperature, result.specificHeatRelease,
+            result.electronFraction);
+        auto const& nuclei = nuclear::isotopes();
+        for (std::size_t i = 0; i < nuclei.size(); ++i) {
+            std::printf("Z=%u A=%u X=%.17g\n", nuclei[i].Z, nuclei[i].A, x[i]);
+        }
+    }
+#endif
+
     constexpr Problem catalog[] = {
+#ifdef ASTROTIGER_NUCLEAR
+        {"nuclear_burn", 1.e-8, {1, 1}, runNuclearBurn, "constant-density, self-heating nuclear burn"},
+#endif
+        {"linear_gr_wave", 1, {32, 3}, runLinearGr, "harmonic 1PM transverse gravitational wave"},
+        {"linear_gr_source", 1, {32, 3}, runLinearGr, "harmonic 1PM moving stress-energy mode"},
         {"sod", 0.125, kHydro, runHydro, "periodic Sod shock tube", true},
         {"sedov", 0.1, kHydro, runHydro, "cylindrical Sedov blast", true},
         {"sod_3d", 0.125, {16, kHydro.order}, runHydro, "periodic 3D Sod shock tube", true},
         {"sedov_3d", 0.01, {16, kHydro.order}, runHydro, "spherical Sedov blast", true},
         {"noh", 0.6, kHydro, runHydro, "cylindrical Noh implosion"},
+        {"noh_corner", 0.6, {64, 2}, runLiteratureHydro, "2D Noh shock at two reflecting walls"},
         {"noh_wall", 0.6, {200, 2}, runLiteratureHydro, "1D planar Noh wall shock"},
         {"rayleigh_taylor", 5, kHydro, runHydro, "Rayleigh-Taylor instability in uniform gravity"},
         {"kelvin_helmholtz", 1.5, kHydro, runHydro, "Kelvin-Helmholtz shear layers", true},
         {"gresho", 3, kHydro, runHydro, "stationary Gresho vortex", true},
         {"isentropic_vortex", 10, {64, 2}, runLiteratureHydro, "advected isentropic vortex"},
+        {"schwarzschild", 0.25, {6, 3}, runKerrSchild, "stationary Schwarzschild in Kerr-Schild coordinates"},
+        {"kerr", 0.25, {6, 3}, runKerrSchild, "stationary Kerr (spin 0.9) in Kerr-Schild coordinates"},
+        {"gauge_wave", 1, {32, 3}, runFoCcz4, "vacuum FO-CCZ4 harmonic gauge wave"},
+        {"grhd_flrw", 0.5, {8, 3}, runValencia, "Valencia + FO-CCZ4 homogeneous expanding gas"},
+        {"grhd_wave", 0.25, {32, 3}, runValencia, "Valencia + FO-CCZ4 perturbed expanding gas"},
+        {"grmhd_wave", 0.25, {32, 3}, runValencia, "Valencia + FO-CCZ4 magnetized expanding gas"},
+        {"grmhd_alfven", 0.5, {32, 3}, runValencia, "circular GRMHD Alfven wave on Minkowski space"},
+        {"grhd_shock", 0.1, {64, 3}, runValencia, "periodic relativistic Sod tube on Minkowski space"},
+        {"grmhd_shock", 0.1, {64, 3}, runValencia, "periodic Balsara 1 tube on Minkowski space"},
+        {"grhd_tov", 0.25, {12, 3}, runTov, "3D TOV star with Valencia GRHD and FO-CCZ4"},
+        {"grmhd_tov", 0.25, {12, 3}, runTov, "3D magnetized TOV star with GRMHD and FO-CCZ4"},
         {"acoustic_right", 1, {128, 2}, runLiteratureHydro, "right-going sound wave"},
         {"acoustic_left", 1, {128, 2}, runLiteratureHydro, "left-going sound wave"},
         {"acoustic_standing", 1, {128, 2}, runLiteratureHydro, "stationary acoustic mode"},
@@ -131,12 +172,16 @@ namespace {
         {key "_3d_m1", time, {width, 1}, runVolumeRadiation, "3D M1 " description}, \
         {key "_3d_m2", time, {width, 1}, runVolumeRadiation, "3D M2 " description}, \
         {key "_3d_m3", time, {width, 1}, runVolumeRadiation, "3D M3 " description}
-        VOLUME_TRIPLET("crossing_beams", 6, 16, "crossing beams"),
+#define VOLUME_QUARTET(key, time, width, description) \
+        VOLUME_TRIPLET(key, time, width, description), \
+        {key "_3d_m4", time, {width, 1}, runVolumeRadiation, "3D M4 " description}
+        VOLUME_QUARTET("crossing_beams", 6, 16, "crossing beams"),
         VOLUME_TRIPLET("single_shadow", 1.2, 16, "one beam and a cloud"),
-        VOLUME_TRIPLET("double_shadow", 1.2, 16, "two beams and a cloud"),
+        VOLUME_QUARTET("double_shadow", 1.2, 16, "two beams and a cloud"),
         VOLUME_TRIPLET("line_source", 1, 8, "scattering line source"),
-        VOLUME_TRIPLET("point_source", 1, 8, "scattering point source"),
-        VOLUME_TRIPLET("emitting_sphere", 5, 8, "homogeneous emitter"),
+        VOLUME_QUARTET("point_source", 1, 8, "scattering point source"),
+        VOLUME_QUARTET("emitting_sphere", 5, 8, "homogeneous emitter"),
+#undef VOLUME_QUARTET
         VOLUME_TRIPLET("su_olson", 10, 16, "Su-Olson source"),
         VOLUME_TRIPLET("advected_pulse", 4.8e-05, 8, "advected pulse (s)"),
         VOLUME_TRIPLET("pressure_tube", 3.177e-06, 8, "radiation pressure tube (s)"),
@@ -159,10 +204,14 @@ namespace {
         {key "_m3", time, {width, 1}, runLiteratureRadiation, "M3 " description}
         RADIATION_TRIPLET("emitting_sphere", 4, 64, "homogeneous emitter in vacuum"),
         RADIATION_TRIPLET("su_olson", 10, 240, "Su-Olson source slab"),
-        RADIATION_TRIPLET("crossing_beams", 6, 32, "crossing beams in vacuum"),
-        RADIATION_TRIPLET("single_shadow", 1.2, 48, "single beam shadow"),
-        RADIATION_TRIPLET("double_shadow", 1.2, 48, "two beam shadow"),
-        RADIATION_TRIPLET("line_source", 1, 16, "scattering line source"),
+#define PLANAR_RADIATION(key, time, width, description) \
+        RADIATION_TRIPLET(key, time, width, description), \
+        {key "_m4", time, {width, 1}, runLiteratureRadiation, "M4 " description}
+        PLANAR_RADIATION("crossing_beams", 6, 32, "crossing beams in vacuum"),
+        PLANAR_RADIATION("single_shadow", 1.2, 48, "single beam shadow"),
+        PLANAR_RADIATION("double_shadow", 1.2, 48, "two beam shadow"),
+        PLANAR_RADIATION("line_source", 1, 16, "scattering line source"),
+#undef PLANAR_RADIATION
         RADIATION_TRIPLET("advected_pulse", 4.8e-5, 128, "advected radiation pulse (s)"),
         RADIATION_TRIPLET("pressure_tube", 3.177e-6, 128, "radiation pressure tube (s)"),
         RADIATION_TRIPLET("radiative_acoustic", 7.5, 64, "radiation-modified sound wave"),
@@ -172,15 +221,19 @@ namespace {
         {"marshak", 1, kSlab, runMarshak, "boundary-driven M1 radiation and stationary material"},
         {"marshak_m2", 1, kSlab, runMarshakM2, "boundary-driven M2 radiation and stationary material"},
         {"marshak_m3", 1, kSlab, runMarshakM3, "boundary-driven M3 radiation and stationary material"},
+        {"marshak_m4", 1, kSlab, runMarshakM4, "boundary-driven M4 radiation and stationary material"},
         {"gaussian_diffusion_m1", 0.2, {32, 1}, runPeriodicRadiation, "M1 3D scattering Gaussian"},
         {"gaussian_diffusion_m2", 0.2, {32, 1}, runPeriodicRadiation, "M2 3D scattering Gaussian"},
         {"gaussian_diffusion_m3", 0.2, {32, 1}, runPeriodicRadiation, "M3 3D scattering Gaussian"},
+        {"gaussian_diffusion_m4", 0.2, {32, 1}, runPeriodicRadiation, "M4 3D scattering Gaussian"},
         {"streaming_front_m1", 0.2, {128, 1}, runPeriodicRadiation, "M1 streaming step"},
         {"streaming_front_m2", 0.2, {128, 1}, runPeriodicRadiation, "M2 streaming step"},
         {"streaming_front_m3", 0.2, {128, 1}, runPeriodicRadiation, "M3 streaming step"},
+        {"streaming_front_m4", 0.2, {128, 1}, runPeriodicRadiation, "M4 streaming step"},
         {"streaming_wave_m1", 0.2, {64, 1}, runPeriodicRadiation, "M1 oblique streaming wave"},
         {"streaming_wave_m2", 0.2, {64, 1}, runPeriodicRadiation, "M2 oblique streaming wave"},
         {"streaming_wave_m3", 0.2, {64, 1}, runPeriodicRadiation, "M3 oblique streaming wave"},
+        {"streaming_wave_m4", 0.2, {64, 1}, runPeriodicRadiation, "M4 oblique streaming wave"},
         {"ensman_heating_m1", 1.6e5, {80, 1}, runEnsman, "M1 Ensman heating sphere (s)"},
         {"ensman_heating_m2", 1.6e5, {80, 1}, runEnsman, "M2 Ensman heating sphere (s)"},
         {"ensman_heating_m3", 1.6e5, {80, 1}, runEnsman, "M3 Ensman heating sphere (s)"},
@@ -203,12 +256,21 @@ namespace {
         {"gaussian_pulse_m1", 0.2, kPulse, runGaussianM1, "M1 scattering with P1 comparison"},
         {"gaussian_pulse_m2", 0.2, kPulse, runGaussianM2, "M2 scattering with P1 comparison"},
         {"gaussian_pulse_m3", 0.2, kPulse, runGaussianM3, "M3 scattering with P1 comparison"},
+        {"gaussian_pulse_m4", 0.2, kPulse, runGaussianM4, "M4 scattering with P1 comparison"},
+        {"gaussian_pulse_pN", 0.2, kPulse, runPn, "Slab P_N scattering (replace N by degree >=1)"},
+        {"gaussian_pulse_3d_pN", 0.2, {16, 1}, runPn, "Cartesian P_N scattering, degree >=1"},
+        {"radiation_pN", 0.05, {kExchange.width, kPulse.order}, runPn,
+            "Gray slab P_N transport and moving material exchange, degree >=1"},
         {"radiation_m1", 0.05, kExchange, runRadiationM1,
             "M1 transport and moving material exchange"},
         {"radiation_m2", 0.05, {kExchange.width, kPulse.order}, runRadiationM2,
             "M2 transport and moving material exchange"},
         {"radiation_m3", 0.05, {kExchange.width, kPulse.order}, runRadiationM3,
             "M3 transport and moving material exchange"},
+        {"radiation_m4", 0.05, {kExchange.width, kPulse.order}, runRadiationM4,
+            "M4 transport and moving material exchange"},
+        {"mcfld", 0.6, {8, 1}, runMcfld,
+            "3D gray IMC and ordinary diffusion (box light-crossing times)"},
         {"radiation_diffusion", 0.05, kDiffusion, runDiffusion, "optically thick M1 cosine mode"},
 #ifdef ASTROTIGER_BUILD_MMS
         {"mms_hydro", 0.05, {16, 3}, runMms<mms::Mode::hydro>, "manufactured Euler solution"},
@@ -233,7 +295,7 @@ bool isMHD(std::string name) {
 void list() {
     std::puts("problem                    t_end   width  order  description");
     std::puts("dark_matter                1          32      2  periodic collisionless particles");
-    std::puts("gravity                    static     32      2  3-D Poisson gravity");
+    std::puts("gravity                    static     32      2  2-D or 3-D Poisson gravity");
     for (auto const& p : catalog) {
         if (p.finalTime == 0) {
             std::printf("%-26s static  %5d %6d  %s\n", p.name, p.mesh.width, p.mesh.order, p.description);
@@ -252,7 +314,8 @@ void run(Options const& options) {
         name = "sedov_3d";
     } else if (name == "gaussian_3d") {
         name = "gaussian_pulse_3d";
-    } else if (name.ends_with("_m1_3d") || name.ends_with("_m2_3d") || name.ends_with("_m3_3d")) {
+    } else if (name.ends_with("_m1_3d") || name.ends_with("_m2_3d") ||
+        name.ends_with("_m3_3d") || name.ends_with("_m4_3d")) {
         name = name.substr(0, name.size() - 6) + "_3d" + name.substr(name.size() - 6, 3);
     }
     bool const volume = name == "sod_3d" || name == "sedov_3d";
@@ -260,9 +323,8 @@ void run(Options const& options) {
         throw std::invalid_argument(
             "Nonzero grid.omega requires a 3D AMR problem on the unit cube (sod_3d or sedov_3d)");
     }
-    if (options.hydro.species &&
-        (name == "gravity" || name == "dark_matter" || options.amr.distributed)) {
-        throw std::invalid_argument("hydro.species requires local hydrodynamics");
+    if (options.hydro.species && (name == "gravity" || name == "dark_matter")) {
+        throw std::invalid_argument("hydro.species requires hydrodynamics");
     }
     if (name == "dark_matter") {
         if (options.gravity.darkMatter) {
@@ -283,9 +345,24 @@ void run(Options const& options) {
         name == "mhd_rotor_3d" || name == "mhd_blast_3d" || name == "mhd_blast_axis_3d" ||
         name == "current_sheet_3d" || name == "orszag_tang_3d";
     bool const patchMHD = isMHD(name) && !mhdTube && !fvMHD && name != "alfven_wave" && name != "orszag_tang";
-    bool const adaptive = patchMHD || volume || options.amr.levels > 0 ||
-        options.amr.layout == "octree";
-    bool const ader = options.hydro.integrator == "ader";
+    // MCFLD has its own cell-centered octree and composite diffusion solve.
+    bool const adaptive = name != "mcfld" && (patchMHD || volume || options.amr.levels > 0 ||
+        options.amr.layout == "octree");
+    bool const relativisticGas = name.starts_with("grhd_") || name.starts_with("grmhd_");
+    bool const blackHole = name == "schwarzschild" || name == "kerr";
+    bool const linearGr = name == "linear_gr_wave" || name == "linear_gr_source";
+    bool const spacetime = name == "gauge_wave" || blackHole || relativisticGas || linearGr;
+    if (relativisticGas && options.hydro.eos != "ideal") {
+        throw std::invalid_argument(name + " requires an ideal gas");
+    }
+    bool const star = name == "grhd_tov" || name == "grmhd_tov";
+    if (spacetime && adaptive) {
+        throw std::invalid_argument(name + " requires a uniform Cartesian grid");
+    }
+    if (spacetime && !star && !blackHole && options.grid.boxLength != 1) {
+        throw std::invalid_argument(name + " requires a unit domain");
+    }
+    bool const ader = !spacetime && options.hydro.integrator == "ader";
     bool const gravityProblem = name == "jeans_stable" || name == "jeans_unstable" ||
         name == "gravitating_slab";
     bool const gravity = (adaptive && gravityProblem) || selfGravity;
@@ -293,6 +370,13 @@ void run(Options const& options) {
         name.starts_with("streaming_wave") || name.starts_with("gaussian_diffusion");
     bool const planar = name == "sod" || name == "sedov" || name == "blast" ||
         name == "kelvin_helmholtz" || name == "gresho";
+    if (options.abel.hydro && ((!planar && !volume) || gravity ||
+            options.grid.scale.enabled() || options.grid.omega.rotating() ||
+            options.hydro.eos != "ideal" ||
+            (!options.run.mode.empty() && options.run.mode != "newtonian"))) {
+        throw std::invalid_argument(
+            "Abel chemistry requires Newtonian ideal-gas hydro on a fixed, non-gravitating domain");
+    }
     if (options.amr.distributed && (!adaptive || amr::distributed::sites() < 2 ||
             !(planar || volume || gravityProblem || radiation || isMHD(name)))) {
         throw std::invalid_argument(
@@ -370,10 +454,14 @@ void run(Options const& options) {
         bool const literatureRad = p.solve == runLiteratureRadiation || volumeRad;
         bool const literatureHydro = p.solve == runLiteratureHydro || p.solve == runVolumeHydro;
         bool const literatureGravity = p.solve == runLiteratureGravity;
-        bool const campaign = periodic || p.solve == runEnsman || literatureRad;
+        bool const campaign = periodic || p.solve == runEnsman || literatureRad ||
+            p.solve == runMcfld;
         std::string_view const key = p.name;
         bool const alias = campaign && key.ends_with("_m1") && key.substr(0, key.size() - 3) == name;
-        if (name != key && !alias) {
+        bool const pn = p.solve == runPn;
+        bool const matchesPn = pn && name.starts_with(key.substr(0, key.size() - 1)) &&
+            name.rfind('_') == key.rfind('_');
+        if (name != key && !alias && !matchesPn) {
             continue;
         }
         if (options.hydro.species && !gravity && p.solve != runHydro) {
@@ -393,10 +481,12 @@ void run(Options const& options) {
             if (srhd && !(options.hydro.gamma > 1 && options.hydro.gamma <= 2)) {
                 throw std::invalid_argument("SRHD requires 1 < hydro.gamma <= 2");
             }
-        } else if (!mmsAlias && !literatureRad && !literatureGravity && !options.run.mode.empty()) {
+        } else if (!mmsAlias && !literatureRad && !literatureGravity &&
+            p.solve != runMcfld && !options.run.mode.empty()) {
             throw std::invalid_argument("Unsupported --run.mode for " + name);
         }
-        Run const request{p.name, options.run.finalTime ? options.run.finalTime : p.finalTime,
+        auto const selected = pn ? std::string_view(name) : key;
+        Run const request{selected, options.run.finalTime ? options.run.finalTime : p.finalTime,
             options.grid.cellsPerAxis ? options.grid.cellsPerAxis : p.mesh.width,
             options.grid.order ? options.grid.order : (gravity ? kHydro.order : p.mesh.order),
             options.output.enabled,
@@ -413,11 +503,14 @@ void run(Options const& options) {
         }
         bool const grayDG = (p.solve == runRadiationM1 && options.radiation.grouped()) ||
             p.solve == runGaussianM2 || p.solve == runRadiationM2 ||
-            p.solve == runGaussianM3 || p.solve == runRadiationM3;
+            p.solve == runGaussianM3 || p.solve == runRadiationM3 ||
+            p.solve == runGaussianM4 || p.solve == runRadiationM4;
         if (volumeRad && (adaptive || request.width > 128)) {
             throw std::invalid_argument("Cartesian gray benchmarks require a uniform grid up to 128");
         }
-        if (campaign && (request.order != 1 || request.width < 4 ||
+        bool const volumeP2 = volumeRad && request.order == 3 && !key.ends_with("_m4") &&
+            (key.starts_with("crossing_beams_3d_") || key.starts_with("emitting_sphere_3d_"));
+        if (campaign && ((!volumeP2 && request.order != 1) || request.width < 4 ||
                 (periodic && request.width > 128))) {
             throw std::invalid_argument(name + " requires order 1 and grid.cellsPerAxis " +
                 (periodic ? "4-128" : "at least 4"));
@@ -425,7 +518,8 @@ void run(Options const& options) {
         if (literatureHydro && (request.width < 4 || request.order > 2)) {
             throw std::invalid_argument(name + " requires width >= 4 and order 1 or 2");
         }
-        if (!mms && !fvMHD && !campaign && !literatureGravity && !literatureHydro &&
+        if (!pn && !spacetime && !mms && !fvMHD && !campaign && !literatureGravity &&
+            !literatureHydro &&
             ((!adaptive && request.width != p.mesh.width) ||
                 (grayDG ? request.order > 4 : request.order != p.mesh.order))) {
             throw std::invalid_argument(name + " requires grid.cellsPerAxis=" +
@@ -439,14 +533,24 @@ void run(Options const& options) {
         if (!snapshots && !request.restart.empty()) {
             throw std::invalid_argument("Checkpoint restart is unavailable for " + name);
         }
-        if (!snapshots && !literatureHydro && !volumeRad && request.outputEvery) {
+        if (!snapshots && !literatureHydro && !volumeRad && !star && !blackHole && request.outputEvery) {
             throw std::invalid_argument(
-                "--output.interval is supported for hydro, MHD and Cartesian gray snapshots only");
+                "--output.interval requires hydro, MHD, Cartesian gray snapshots or TOV/Kerr-Schild histories");
         }
-        std::printf("problem=%s final_time=%.12g width=%d order=%d integrator=%s\n", p.name,
-            request.finalTime, request.width, request.order, options.hydro.integrator.c_str());
+        auto integrator = p.solve == runMcfld ? "mcfld" :
+            volumeP2 ? "ssprk3" : spacetime ? "ader" : options.hydro.integrator.c_str();
+#ifdef ASTROTIGER_NUCLEAR
+        if (p.solve == runNuclearBurn) {
+            integrator = nuclear::name == "net90" ? "net90" : "VODE";
+        }
+#endif
+        std::printf("problem=%s final_time=%.12g width=%d order=%d integrator=%s\n", selected.data(),
+            request.finalTime, request.width, request.order, integrator);
         if (options.hydro.species) {
             std::printf("hydro.species=%d\n", options.hydro.species);
+            if (!options.hydro.composition.empty()) {
+                std::printf("hydro.composition=%s\n", options.hydro.composition.format().c_str());
+            }
         }
         if (srhd) {
             std::printf("mode=srhd hydro.gamma=%.12g c=1 hydro.srhdSolver=%s\n",

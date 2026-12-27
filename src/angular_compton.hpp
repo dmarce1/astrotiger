@@ -1,4 +1,4 @@
-// Special-relativistic multigroup collisions projected on the M1–M3 basis.
+// Special-relativistic multigroup collisions projected on the M1–M4 basis.
 #pragma once
 
 #include <algorithm>
@@ -8,11 +8,14 @@
 #include <limits>
 #include <span>
 #include <stdexcept>
+#include <tuple>
 
 #include "compton_gas.hpp"
 #include "compton_quadrature.hpp"
 #include "constants.hpp"
+#include "kinetic_compton.hpp"
 #include "multigroup.hpp"
+#include "photon_pairs.hpp"
 
 namespace radiation::angular {
 
@@ -26,12 +29,19 @@ auto basis(Vector const& v, bool slab) {
         m[6] = x * m[3];
         m[7] = slab ? (1 - x * x) / 2 : y * y;
         m[8] = y * m[3];
-        if constexpr (rank == 3) {
+        if constexpr (rank >= 3) {
             for (int f = 4; f <= 8; ++f) {
                 m[f + 5] = x * m[f];
             }
             m[14] = m[2] * m[7];
             m[15] = m[3] * m[7];
+            if constexpr (rank == 4) {
+                for (int f = 9; f <= 15; ++f) {
+                    m[f + 7] = x * m[f];
+                }
+                m[23] = slab ? 1.5 * sqr(m[7]) : sqr(m[7]);
+                m[24] = m[7] * m[8];
+            }
         }
     }
     return m;
@@ -40,10 +50,12 @@ auto basis(Vector const& v, bool slab) {
 inline bool axial(auto const& u) {
     double const tol = 2e-12 * u[0];
     for (std::size_t f = 2; f < u.size(); ++f) {
-        if (f == 4 || f == 9) {
+        if (f == 4 || f == 9 || f == 16) {
             continue;
         }
-        double const wanted = f == 7 ? (u[0] - u[4]) / 2 : f == 12 ? (u[1] - u[9]) / 2 : 0.;
+        double const wanted = f == 7 ? (u[0] - u[4]) / 2 : f == 12 ? (u[1] - u[9]) / 2 :
+            f == 19 ? (u[4] - u[16]) / 2 :
+            f == 23 ? 3 * (u[0] - 2 * u[4] + u[16]) / 8 : 0.;
         if (std::abs(u[f] - wanted) > tol) {
             return false;
         }
@@ -52,7 +64,7 @@ inline bool axial(auto const& u) {
 }
 
 // Same gray entropy law as the transport closure, fitted on the collision
-// quadrature. The slab basis selects 1,x,x²,x³. All other components there
+// quadrature. The slab basis selects 1,x,x²,x³,x⁴ through rank. All other components there
 // follow from the trace and axial symmetry.
 template <int rank, bool slab>
 void reconstruct(auto const& u, std::span<Ray const> rays, auto const& moments, auto* nodes) {
@@ -72,6 +84,13 @@ void reconstruct(auto const& u, std::span<Ray const> rays, auto const& moments, 
             target[slab ? 2 : 4] = 1. / 3;
             if constexpr (!slab) {
                 target[7] = 1. / 3;
+            }
+            if constexpr (rank == 4) {
+                target[slab ? 4 : 16] = 1. / 5;
+                if constexpr (!slab) {
+                    target[19] = 1. / 15;
+                    target[23] = 1. / 5;
+                }
             }
         }
     }
@@ -211,11 +230,14 @@ void populate(auto& cache, auto& work, auto const& groups, auto const& bands,
 }
 
 inline void assemble(auto& cache, auto const& bands, std::span<Ray const> rays, auto const& moments,
-    Vector const& beta, double theta, double rest, double opacity, bool slab) {
+    Vector const& beta, double theta, double rest, double opacity, bool slab, double leptons) {
     auto const n = bands.size(), m = rays.size();
     cache.gain.resize(n * n);
     for (auto& g : cache.gain) {
         g.fill(0.);
+    }
+    if (opacity == 0) {
+        return;
     }
     auto const transfer = [&](auto& donor, auto const& receiver, auto& gain, double rate) {
         donor.loss += rate;
@@ -249,8 +271,8 @@ inline void assemble(auto& cache, auto const& bands, std::span<Ray const> rays, 
                 } else if (a.x > b.x) {
                     up *= 1 + b.occupation * (-std::expm1(b.x - a.x));
                 }
-                transfer(a, moments[j], cache.gain[g * n + h], up);
-                transfer(b, moments[i], cache.gain[h * n + g], down);
+                transfer(a, moments[j], cache.gain[g * n + h], leptons * up);
+                transfer(b, moments[i], cache.gain[h * n + g], leptons * down);
             }
         }
     };
@@ -260,14 +282,36 @@ inline void assemble(auto& cache, auto const& bands, std::span<Ray const> rays, 
 // Eliminate the coupled lab photon counts at fixed angular shapes. A single
 // energy solve per iterate, independent of the number of quadrature rays.
 // Within-band transfers cancel here but remain in the higher moments.
-inline void energies(
-    auto& matrix, auto& rows, auto const& work, auto const& bands, auto const& gain, double step) {
-    auto const n = bands.size();
+inline void energies(auto& matrix, auto& cache, auto const& work, auto const& bands,
+    double step, double unit, std::span<double const> initial) {
+    auto& rows = cache.counts;
+    auto const n = bands.size(), stride = rows.size();
     for (std::size_t i = 0; i < n; ++i) {
         auto const& p = work[i];
         rows[i].energy = (p.initial[0] + step * p.blackbody) / bands[i].photon;
         for (std::size_t j = 0; j < n; ++j) {
-            matrix[i * n + j] = i == j ? 1 + step * p.weight : step * gain[i * n + j][0];
+            matrix[i * stride + j] = i == j ? 1 + step * p.weight : step * cache.gain[i * n + j][0];
+        }
+    }
+    for (std::size_t k = 0; k < initial.size(); ++k) {
+        auto const& bin = cache.leptons[k];
+        auto* row = matrix.data() + (n + k) * stride;
+        // eliminate() includes these transfers in the donor diagonal.
+        for (std::size_t l = 0; l < initial.size(); ++l) {
+            row[n + l] = cache.transitions.empty() ? 0 :
+                step * cache.transitions[k * initial.size() + l];
+        }
+        row[n + k] = 1;
+        rows[n + k].energy = unit * initial[k];
+        // Capture and 3γ decay each add one extra photon to the
+        // constituent count. Lag just the surplus in the outer iteration
+        // so the remaining implicit transfers have positive pivots.
+        double const extra = bin.extra > 0 ? bin.extra / (bin.decay + bin.extra) : 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            matrix[i * stride + n + k] = step * cache.injection[k * n + i];
+            double const gain = step * cache.output[k * n + i];
+            row[i] = gain * (1 - extra);
+            rows[i].energy += gain * extra * unit * cache.abundance[k];
         }
     }
     if (step > 0) {
@@ -279,18 +323,41 @@ template <int rank>
 int exchange(std::span<typename MultigroupExchange<rank>::Moments> state,
     typename MultigroupExchange<rank>::Gas const& gas, double rho, double mu, double gamma,
     double dt, double ratio, bool slab, typename MultigroupExchange<rank>::Gas* updated,
-    auto const& groups, auto const& bands, auto& work, auto& rows, auto& matrix, auto& cache) {
+    auto const& groups, auto const& bands, auto& work, auto& matrix, auto& cache,
+    std::span<double> abundance, PairModel const& model) {
     using Moments = typename MultigroupExchange<rank>::Moments;
     if (gamma > 2) {
         throw std::invalid_argument("Relativistic gas requires 1 < gamma <= 2");
     }
     auto const c = getCodeConstants();
-    auto const initial = comptonGas(gas, rho, c.c);
+    double const b = abundance.empty() ? 0 : pairMassUnit(mu, c);
+    auto& z = cache.abundance;
+    z.assign(abundance.begin(), abundance.end());
+    auto& trial = cache.trial;
+    trial.resize(z.size());
+    cache.leptons.resize(z.size());
+    auto const mix0 = pairMaterial(z, model.gammas, b, gamma);
+    auto const initial = comptonGas(gas, rho, c.c, mix0.mass);
     auto material = initial;
     double const rest = kompaneets::electronTemperature(c);
     double const unit = rho * sqr(c.c) / ratio;
     double const step = dt * c.c / ratio;
+    // Photon density in reduced Compton volumes per unit normalized
+    // E/epsilon. Evaluate in extended range before canceling code units.
+    double density = 0;
+    if (model.inverseThreePhoton) {
+        long double const me = electronMass();
+        long double const length = c.hbar / (me * c.c);
+        long double const scale = (rho / me) * length * length * length / ratio;
+        if (!(scale > 0 && scale <= std::numeric_limits<double>::max())) {
+            throw std::domain_error("Invalid quantum density for inverse pair production");
+        }
+        density = static_cast<double>(scale);
+    }
     auto const n = bands.size();
+    auto& rows = cache.counts;
+    rows.resize(n + z.size());
+    matrix.resize(rows.size() * rows.size());
     if (!updated) {
         cache.rates.resize(n);
     }
@@ -319,28 +386,72 @@ int exchange(std::span<typename MultigroupExchange<rank>::Moments> state,
     for (int it = 0; it < 256; ++it) {
         auto const fluid = material.primitive(gamma);
         auto const& beta = fluid.velocity;
-        double const temperature = (mu * c.amu * sqr(c.c) / c.kB) * (fluid.pressure / fluid.rho);
+        auto const mix = pairMaterial(z, model.gammas, b, gamma);
+        double const temperature =
+            comptonTemperature(fluid, c, mu, material[3], mix.thermal, mix.pressure);
+        if (!(temperature > 0)) {
+            throw std::domain_error("Missing thermal energy in pair plasma");
+        }
         double const theta = temperature / rest;
         double const bb = moment_detail::weightedFourth(c.aR / unit, temperature);
         if (!(theta > 0 && bb > 0 && std::isfinite(bb) && dot(beta, beta) < 1)) {
             throw std::domain_error("Invalid relativistic Compton material");
         }
-        auto const grid = directions(beta, slab, slab ? Vector{} : pole);
+        auto const grid = directions<rank>(beta, slab, slab ? Vector{} : pole);
         std::span<Ray const> const rays(grid.data(), slab ? 16 : grid.size());
-        std::array<Moments, 52> moments;
+        std::array<Moments, std::tuple_size_v<decltype(grid)>> moments;
         for (std::size_t i = 0; i < rays.size(); ++i) {
             moments[i] = basis<rank>(rays[i].lab, slab);
         }
         populate<rank>(cache, work, groups, bands, rays, moments, slab, temperature, bb);
-        assemble(cache, bands, rays, moments, beta, theta, rest, groups[0].scattering, slab);
-        energies(matrix, rows, work, bands, cache.gain, step);
-
-        // Positive angular splitting. Treat a uniform upper bound on each
-        // directional loss implicitly, then return the excess at the current
-        // angular shape and the newly solved energy.
-        auto next = initial;
+        double const chi = groups[0].scattering;
+        // Keep the slab cache normalized to the pair-free opacity.
+        assemble(cache, bands, rays, moments, beta, theta, rest, chi, slab, 1 + 2 * mix.thermal);
+        if (!z.empty()) {
+            double const w = material[3] / fluid.rho;
+            double const properTime =
+                model.positronium ? getUnits().code2s() * ratio / (c.c * w) : 0.;
+            pairs::assemble(cache, bands, work, rays, slab, rest, theta, w, chi, ratio, b,
+                model, density, properTime);
+            if (model.cooling) {
+                pairs::cool(cache, bands, work, rays, moments, beta, slab, rest, chi, b, model.gammas);
+            }
+        }
+        double const countUnit = 2 * b / rest;
+        energies(matrix, cache, work, bands, step, countUnit, abundance);
         bool done = true;
         double maxLoss = 0;
+        for (std::size_t k = 0; k < z.size(); ++k) {
+            auto& bin = cache.leptons[k];
+            trial[k] = rows[n + k].energy / countUnit;
+            done &= std::abs(trial[k] - z[k]) <= 3e-13 * trial[k];
+            maxLoss = std::max(maxLoss, bin.decay);
+            bin.rate = -bin.decay * trial[k];
+            for (std::size_t g = 0; g < n; ++g) {
+                bin.rate += cache.injection[k * n + g] * rows[g].energy / countUnit;
+            }
+        }
+
+        if (!cache.transitions.empty()) {
+            for (std::size_t k = 0; k < z.size(); ++k) {
+                auto& bin = cache.leptons[k];
+                double loss = bin.decay;
+                for (std::size_t l = 0; l < z.size(); ++l) {
+                    double const rate = cache.transitions[k * z.size() + l];
+                    loss += rate;
+                    double const flow = rate * trial[k];
+                    bin.rate -= flow;
+                    cache.leptons[l].rate += flow;
+                }
+                maxLoss = std::max(maxLoss, loss);
+            }
+        }
+
+        // Positive angular splitting with the updated energy and pair counts.
+        auto next = initial;
+        auto const nextMix = pairMaterial(trial, model.gammas, b, gamma);
+        next[3] = 1 + nextMix.mass;
+        next[4] -= nextMix.mass - mix0.mass;
         for (std::size_t g = 0; g < n; ++g) {
             auto& p = work[g];
             auto const* nodes = cache.nodes.data() + rays.size() * g;
@@ -359,7 +470,14 @@ int exchange(std::span<typename MultigroupExchange<rank>::Moments> state,
             }
             for (std::size_t i = 0; i < rays.size(); ++i) {
                 auto const& a = nodes[i];
-                double const source = a.emission - a.loss * energy * a.fraction;
+                double pairGain = 0;
+                if (i % 2) {
+                    for (std::size_t k = 0; k < z.size(); ++k) {
+                        auto const j = (k * (rays.size() / 2) + i / 2) * n + g;
+                        pairGain += cache.annihilation[j] * rows[n + k].energy * bands[g].photon;
+                    }
+                }
+                double const source = a.emission + pairGain - a.loss * energy * a.fraction;
                 for (std::size_t f = 0; f < rhs.size(); ++f) {
                     rhs[f] += source * moments[i][f];
                 }
@@ -376,7 +494,8 @@ int exchange(std::span<typename MultigroupExchange<rank>::Moments> state,
             for (std::size_t f = 1; f < rhs.size(); ++f) {
                 double const old = p.initial[f];
                 double const shape =
-                    p.state[0] > 0 ? scale * p.state[f] : (f == 4 || f == 7 ? energy / 3 : 0.);
+                    p.state[0] > 0 ? scale * p.state[f] : (f == 4 || f == 7 ? energy / 3 :
+                        f == 16 || f == 23 ? energy / 5 : f == 19 ? energy / 15 : 0.);
                 candidate[f] = (old + step * (rhs[f] + loss * shape)) / (1 + step * loss);
             }
             for (std::size_t f = 0; f < rhs.size(); ++f) {
@@ -395,7 +514,18 @@ int exchange(std::span<typename MultigroupExchange<rank>::Moments> state,
             // trial. Use a secant for energy and backtrack in the convex
             // SRHD cone. Accept only the undamped conservative endpoint.
             double const residual = material[4] - next[4];
-            done &= std::abs(residual) <= 2e-12 * material.margin() && next.realizable();
+            auto const admissible = [&] {
+                if (!next.realizable()) {
+                    return false;
+                }
+                if (model.gammas.empty()) {
+                    return true;
+                }
+                auto const primitive = next.primitive(gamma);
+                return primitive.pressure * (next[3] / primitive.rho) >
+                    pairMaterial(trial, model.gammas, b, gamma).pressure;
+            };
+            done &= std::abs(residual) <= 2e-12 * material.margin() && admissible();
             if (!done) {
                 double const delta = material[4] - previousEnergy;
                 double const slope = it && delta != 0 ? (residual - previousResidual) / delta : 1;
@@ -404,15 +534,19 @@ int exchange(std::span<typename MultigroupExchange<rank>::Moments> state,
                 if (slope > 1) {
                     next[4] = material[4] - residual / slope;
                 }
-                for (int cut = 0; !next.realizable() || next.margin() < .2 * material.margin();
+                for (int cut = 0; !admissible() || next.margin() < .2 * material.margin();
                     ++cut) {
                     if (cut == 64) {
                         throw std::domain_error("Inadmissible relativistic Compton gas update");
+                    }
+                    for (std::size_t k = 0; k < z.size(); ++k) {
+                        trial[k] = .5 * (z[k] + trial[k]);
                     }
                     for (int d = 0; d < 5; ++d) {
                         next[d] = .5 * (material[d] + next[d]);
                     }
                 }
+                z.swap(trial);
                 material = next;
                 continue;
             }
@@ -434,7 +568,11 @@ int exchange(std::span<typename MultigroupExchange<rank>::Moments> state,
             for (int d = 0; d < 3; ++d) {
                 (*updated)[d] = material[d] * (rho * c.c);
             }
-            (*updated)[3] = material[4] * (rho * sqr(c.c));
+            (*updated)[3] = (material[4] + nextMix.mass) * (rho * sqr(c.c));
+        }
+        for (std::size_t k = 0; k < z.size(); ++k) {
+            abundance[k] = updated ? trial[k] : step * maxLoss <= 1 ?
+                cache.leptons[k].rate * (c.c / ratio) : (trial[k] - abundance[k]) / dt;
         }
         return dt == 0 ? 0 : it + 1;
     }

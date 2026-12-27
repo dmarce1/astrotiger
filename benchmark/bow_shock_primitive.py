@@ -14,6 +14,8 @@ STUDIES = {
     "directional": ("bounds", "By field", "Directional viscosity"),
     "relaxation": ("directional", "Previous", "Revised"),
     "selective": ("relaxation", "Relaxed", "Selective"),
+    "projected": ("selective", "Selective", "Projected"),
+    "focused": ("projected", "Projected", "Focused"),
 }
 
 
@@ -44,7 +46,7 @@ def compare(work, out, method="primitive"):
         h = mesh.history(base.with_suffix(".csv"), n, times[-1])
         old = mesh.history(control.with_suffix(".csv"), n, times[-1])
         assert h["mirror_rms"][0] == old["mirror_rms"][0]
-        if method in ("relaxation", "selective"):
+        if method in ("relaxation", "selective", "projected", "focused"):
             for end in range(4, times[-1] + 1, 4):
                 row = dict(n=n, end=end)
                 for label, history in ((reference, old), (method, h)):
@@ -68,7 +70,7 @@ def compare(work, out, method="primitive"):
                                   **mesh.distances(fields, m, state, n)))
             previous[end] = n, state
             ref = mesh.field(control.with_name(control.name + suffix), n)
-            if method in ("directional", "relaxation", "selective"):
+            if method in ("directional", "relaxation", "selective", "projected", "focused"):
                 primary[-1]["sector_rms"] = sector_rms(state[0], n)
                 primary[-1][reference + "_sector_rms"] = sector_rms(ref[0], n)
             norms.append(dict(end=end, first=reference, n=n, second=method, m=n,
@@ -76,7 +78,7 @@ def compare(work, out, method="primitive"):
         for i in sorted(keep):
             samples.append(dict(n=n, step=i, time=i/(4*n), **{
                 reference: old["mirror_rms"][i], method: h["mirror_rms"][i]}))
-        if method == "selective" and n != 49:
+        if method in ("selective", "projected", "focused") and n != 49:
             continue
         for seed in ((12346, 12347, 12348) if n == 49 else (12346,)):
             rep = mesh.history(work / "data" / f"{method}_{n}_{seed}.csv", n, 16)
@@ -84,18 +86,18 @@ def compare(work, out, method="primitive"):
             assert initial != h["mirror_rms"][0]
             repeats.append(dict(n=n, seed=seed, initial=initial, **mesh.windows(n, 16, rep)))
     out.mkdir(parents=True, exist_ok=True)
-    if method in ("relaxation", "selective"):
+    if method in ("relaxation", "selective", "projected", "focused"):
         mesh.write(out / f"bow_shock_{method}_standoff.csv", drift)
     for suffix, rows in [("", primary), ("_seeds", repeats), ("_history", samples),
                          ("_l1", norms), ("_waves", mesh.waves(work, (method,)))]:
         mesh.write(out / f"bow_shock_{method}{suffix}.csv", rows)
 
 
-def plot_selective(out, plt):
+def plot_targets(out, plt, study):
     """Compare each diagnostic to its target at the matching time and seed."""
     def table(method, suffix=""):
         path = out / f"bow_shock_{method}{suffix}.csv"
-        if method != "selective" and not path.exists():
+        if method != study and not path.exists():
             path = Path(__file__).parent / "results" / path.name
         with path.open() as f:
             return list(csv.DictReader(f))
@@ -115,9 +117,11 @@ def plot_selective(out, plt):
         ]
 
     navy, gray = "#162f46", "#486176"
-    styles = [("directional", "Directional", "#365eae", "o"),
-              ("relaxation", "Relaxed", "#b95026", "s"),
-              ("selective", "Selective", "#007360", "D")]
+    first = "directional" if study == "selective" else "selective"
+    settling, label = ("projected", "Projected") if study == "focused" else ("relaxation", "Relaxed")
+    styles = [(first, first.capitalize(), "#365eae", "o"),
+              (settling, label, "#b95026", "s"),
+              (study, STUDIES[study][2], "#007360", "D")]
     data = [measurements(style[0]) for style in styles]
     fig, axes = plt.subplots(2, 2, figsize=(11.3, 6.5))
     fig.subplots_adjust(left=.105, right=.97, top=.755, bottom=.135, hspace=.63, wspace=.32)
@@ -152,9 +156,9 @@ def plot_selective(out, plt):
         ax.spines[:].set_visible(False)
     fig.legend(*axes[0, 0].get_legend_handles_labels(), frameon=False, loc="upper right",
                bbox_to_anchor=(.98, .977), ncol=3, columnspacing=1.05, handletextpad=.35)
-    fig.text(.04, .038, "Top row targets use the directional run. Bottom row targets use the relaxed run. "
+    fig.text(.04, .038, f"Top row targets use the {first} run. Bottom row targets use the {label.lower()} run. "
              "Mirror RMS covers 7 < t ≤ 16.", fontsize=10, color=gray)
-    fig.savefig(out / "bow_shock_selective.png", dpi=160)
+    fig.savefig(out / f"bow_shock_{study}.png", dpi=160)
     plt.close(fig)
 
 
@@ -163,8 +167,8 @@ def plot(out, method="primitive"):
     mpl.use("Agg")
     import matplotlib.pyplot as plt
 
-    if method == "selective":
-        plot_selective(out, plt)
+    if method in ("selective", "projected", "focused"):
+        plot_targets(out, plt, method)
         return
     reference, old, new = STUDIES[method]
     flux = method in ("directional", "relaxation")
@@ -215,6 +219,10 @@ if __name__ == "__main__":
     parser.add_argument("--no-plot", action="store_true")
     parser.set_defaults(method="primitive")
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--focused", dest="method", action="store_const", const="focused",
+                       help="Compare the projected and focused corrections")
+    group.add_argument("--projected", dest="method", action="store_const", const="projected",
+                       help="Compare the selective and projected corrections")
     group.add_argument("--selective", dest="method", action="store_const", const="selective",
                        help="Compare the relaxed and selective corrections")
     group.add_argument("--relaxation", dest="method", action="store_const", const="relaxation",

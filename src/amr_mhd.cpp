@@ -929,6 +929,7 @@ struct MHD<D, N>::Workspace {
     std::vector<std::vector<Cell>> batches;
     std::vector<double> packed;
     bool wantStages = false, assessed = false, staged = false, canLimit = true;
+    bool subcyclingReady = false;
 
     void invalidate() {
         if (device)
@@ -961,6 +962,11 @@ void MHD<D, N>::prepareStages(Workspace &work) const {
     using Gpu = astro_cuda::mhd::Device<D, N>;
     astro_cuda::mhd::StagePlan plan;
     auto const &packed = work.batches.front();
+    plan.levels.resize(last_ - first_ + 2);
+    for (auto const &cell : packed)
+        ++plan.levels[region(cell.patch).level - first_ + 1];
+    for (size_t i = 1; i < plan.levels.size(); ++i)
+        plan.levels[i] += plan.levels[i - 1];
     std::vector<int> start(size());
     for (int i = 0; i < int(packed.size()); ++i)
         if (!packed[i].index)
@@ -1047,6 +1053,43 @@ void MHD<D, N>::prepareStages(Workspace &work) const {
 }
 
 template <int D, int N>
+void MHD<D, N>::prepareLocalStages(Workspace &work) const {
+    // Reuse the host topology walk without allocating its stage histories,
+    // rollback fields or flux registers. Only mixed rings need dense output.
+    Subcycling rings;
+    markInterfaces(rings);
+    astro_cuda::mhd::SubcyclePlan plan;
+    auto const &packed = work.batches.front();
+    std::vector<int> start(size());
+    for (auto const [p, c] : packed) {
+        if (!c)
+            start[p] = int(plan.mask.size());
+        plan.mask.push_back(rings.mask[p][c]);
+    }
+    auto const index = [&](Cell c) { return start[c.patch] + c.index; };
+    std::vector<int> donor(ct_ ? packed.size() : 0);
+    static_assert(Basis::K * Basis::block <= 64 * Basis::depth);
+    for (int l = first_; l < last_; ++l) {
+        auto const &band = rings.bands[l];
+        plan.bands.push_back({int(plan.coarse.size()), int(band.coarse.size()),
+            int(plan.fine.size()), int(band.fine.size())});
+        for (auto const c : band.coarse) {
+            if (ct_)
+                donor[index(c)] = int(plan.coarse.size());
+            plan.coarse.push_back({index(c), {}});
+        }
+        for (auto const c : band.fine)
+            plan.fine.push_back(index(c));
+        for (auto const &edge : band.shared) {
+            int const line = edge.index / Basis::depth;
+            plan.coarse[donor[index(edge.cell)]].shared[line / 32] |= 1u << (line % 32);
+        }
+    }
+    work.device->prepareLocal(plan);
+    work.subcyclingReady = true;
+}
+
+template <int D, int N>
 bool MHD<D, N>::residentStep(Workspace &work, double dt) {
     if (!work.device->retained(0) || (limited_ && !work.canLimit) ||
         astro_cuda::deviceIndex() != work.index)
@@ -1054,7 +1097,11 @@ bool MHD<D, N>::residentStep(Workspace &work, double dt) {
     astro_cuda::mhd::Parameters params{State::adiabaticIndex(), ch_, State::kDamping, {}, ct_,
         getOptions().hydro.mhdSolver == RiemannSolver::hlld};
     std::copy(background_.begin(), background_.end(), params.background);
-    if (!work.device->advance(params, dt, limited_, work.packed.data()))
+    bool const local = lastFineSteps_ > 1;
+    bool const ader = getOptions().hydro.integrator == "ader";
+    if (local && !ader && !work.subcyclingReady)
+        prepareLocalStages(work);
+    if (!work.device->advance(params, dt, limited_, work.packed.data(), local, ader))
         return false;
     // Commit only after all stages, including hanging traces, passed.
     // The host curl is derived once for public access and diagnostics.
@@ -1093,7 +1140,8 @@ bool MHD<D, N>::deviceTerms(Workspace &work, int first, int last, Position *spee
     if (!work.device) {
         static auto const basis = makeBasis<D, N>(evaluate<D, Q>);
         size_t const count = cells();
-        bool const whole = work.wantStages && Gpu::fits(count, plan_.interfaces.size(), ct_);
+        bool const whole = work.wantStages &&
+            Gpu::fits(count, plan_.interfaces.size(), ct_, last_ > first_);
         int const capacity = int(whole ? count : std::min<size_t>(batchLimit, count));
         auto device = Gpu::create(basis, capacity);
         // The synchronous upload finishes before the compact result
@@ -1126,6 +1174,7 @@ bool MHD<D, N>::deviceTerms(Workspace &work, int first, int last, Position *spee
                         batch.push_back({p, c});
                         auto &x = geometry.emplace_back();
                         x.inverseH = 1 / h(p);
+                        x.period = 1 << (last_ - level);
                         for (int i = 0; i < D; ++i) {
                             int const s = strides[i];
                             auto const digit = (c / s) % box.span(i);
@@ -1803,13 +1852,7 @@ void MHD<D, N>::finishStage(int level, int tick) {
 // Mark both rings of a level interface once per layout. The corner-only
 // neighbors contribute to the CT edge even without a mixed Riemann face.
 template <int D, int N>
-void MHD<D, N>::prepareSubcycling() {
-    auto &work = local_;
-    if (!work.bands.empty())
-        return;
-    work.rollback.resize(size());
-    if (ct_)
-        work.rollbackA.resize(size());
+void MHD<D, N>::markInterfaces(Subcycling &work) const {
     work.bands.resize(last_ + 1);
     work.mask.resize(size());
     for (size_t p = 0; p < size(); ++p)
@@ -1847,7 +1890,6 @@ void MHD<D, N>::prepareSubcycling() {
                                 work.bands[l].shared.push_back({c, index, 0, 0});
                             }
         }
-    work.flux.resize(coarseFineFaces());
     for (size_t i = 0; i < edges_.size();) {
         size_t const start = i;
         int lo = last_, hi = first_;
@@ -1875,6 +1917,18 @@ void MHD<D, N>::prepareSubcycling() {
                     work.bands[lo].shared.push_back({e.cell, e.slot + k, 0, 0});
         }
     }
+}
+
+template <int D, int N>
+void MHD<D, N>::prepareSubcycling() {
+    auto &work = local_;
+    if (!work.bands.empty())
+        return;
+    markInterfaces(work);
+    work.rollback.resize(size());
+    if (ct_)
+        work.rollbackA.resize(size());
+    work.flux.resize(coarseFineFaces());
     size_t const stride = ct_ ? (F - D - 1) * M + std::tuple_size_v<Potential> : F * M;
     size_t n = 0;
     for (auto &band : work.bands) {
@@ -2282,7 +2336,7 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
     if (!gpu && cache)
         cache->invalidate();
     Workspace &work = gpu ? *cache : host;
-    work.wantStages = gpu && !local && !ader;
+    work.wantStages = gpu;
 #else
     Workspace work;
 #endif

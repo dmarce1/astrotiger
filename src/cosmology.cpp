@@ -57,6 +57,17 @@ namespace {
         return {positive + k + vacuum, amplitude};
     }
 
+    // Keep the frequency wide until after taking its reciprocal. A finite
+    // synchronization interval can have a frequency above double range.
+    long double frequency(ScaleFactor const& model, double a) {
+        validate(model);
+        checkScale(a);
+        if (model.hubbleConstant == 0)
+            return std::abs(static_cast<long double>(model.rate)) / a;
+        return static_cast<long double>(model.hubbleConstant) *
+            std::sqrt(polynomial(model, a).amplitude) / a / a;
+    }
+
     double checked(double value) {
         if (!std::isfinite(value)) {
             throw std::overflow_error("Scale factor conversion out of range");
@@ -227,21 +238,23 @@ Interval ScaleFactor::advance(State start, double elapsed, Clock clock) const {
 }
 
 double ScaleFactor::stepFrequency(double a) const {
-    checkScale(a);
-    return hubbleConstant == 0 ?
-        std::abs(rate) / a :
-        hubbleConstant * std::sqrt(polynomial(*this, a).amplitude) / a / a;
+    return frequency(*this, a);
 }
 
 // Choose a common synchronization interval. The Euler CFL is in supercomoving
 // time, whereas requested output and checkpoint times are physical.
 Interval ScaleFactor::step(State start, double remaining, double cflLimit) const {
+    // A stationary mesh can supply an infinite CFL limit. The requested
+    // physical interval must still be finite before either cap is applied.
+    if (!(remaining >= 0 && std::isfinite(remaining) && cflLimit >= 0)) {
+        throw std::invalid_argument("Invalid cosmological step bounds");
+    }
     double const a = start.a;
-    double const frequency = stepFrequency(a);
-    double const dt = frequency == 0 ? remaining : std::min(remaining, maxStepFraction / frequency);
+    long double const limit = frequency(*this, a);
+    double const dt = limit == 0 ? remaining : std::min<long double>(remaining, maxStepFraction / limit);
     // Try the likely limiting clock first. The fractional change cap keeps
     // either trial away from collapse or the finite drift horizon.
-    if (cflLimit * a * a < dt) {
+    if (static_cast<long double>(cflLimit) * a * a < dt) {
         auto const trial = advance(start, cflLimit, Clock::supercomoving);
         return trial.physical <= dt ? trial : advance(start, dt);
     }

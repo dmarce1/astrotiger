@@ -1,6 +1,7 @@
-// Restart a completed DG step without storing RK scratch space or mesh coordinates.
+// Restart a completed DG step without storing RK scratch space or full mesh coordinates.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -16,6 +17,7 @@
 
 #include <H5Cpp.h>
 
+#include "checkpoint_dataset.hpp"
 #include "dg/dg_layout.hpp"
 #include "options.hpp"
 #include "pending_output.hpp"
@@ -49,16 +51,6 @@ inline bool willAdvance(Step step, std::optional<double> finalTime) {
     return true;
 }
 
-// An unwritten dataset with the correct shape and type supplies fill values
-// on read. Every checkpoint field must have actual storage, even when zero.
-inline void requireDataset(H5::DataSet const& data, H5::DataSpace const& space,
-    H5::PredType const& type, std::string const& name, std::string const& path) {
-    if (H5Sextent_equal(data.getSpace().getId(), space.getId()) <= 0 ||
-        data.getDataType() != type || data.getStorageSize() == 0) {
-        throw std::runtime_error("Incompatible dataset " + name + " in " + path);
-    }
-}
-
 template <typename T>
 H5::PredType const& dataType() {
     static_assert(std::is_same_v<T, int> || std::is_same_v<T, float> || std::is_same_v<T, double>);
@@ -71,21 +63,82 @@ H5::PredType const& dataType() {
     }
 }
 
+// The canonical text is stored once per file, in transported field order.
+// Compare before loading any fields, including when the new run is anonymous.
+template <bool writing>
+void compositionMetadata(H5::H5File const& file, std::string const& path, int count) {
+    constexpr auto name = "species_composition";
+    auto const expected = getOptions().hydro.composition.metadata(count);
+    if constexpr (!writing) {
+        if (file.nameExists(name) != !expected.empty()) {
+            throw std::runtime_error("Incompatible species_composition in " + path);
+        }
+    }
+    if (expected.empty()) {
+        return;
+    }
+    hsize_t const length = expected.size();
+    H5::DataSpace const space(1, &length);
+    auto const& type = H5::PredType::NATIVE_UCHAR;
+    if constexpr (writing) {
+        file.createDataSet(name, type, space).write(expected.data(), type);
+    } else {
+        auto const data = file.openDataSet(name);
+        requireDataset(data, space, type, name, path);
+        std::string stored(expected.size(), '\0');
+        data.read(stored.data(), type);
+        if (stored != expected) {
+            throw std::runtime_error("Incompatible species_composition in " + path);
+        }
+    }
+}
+
 // Legacy checkpoints carry neither the species count nor a density dataset.
 // Require both for a mixture so restarting with transport disabled cannot
 // silently discard the composition.
 template <bool writing>
-void speciesMetadata(
-    H5::H5File const& file, std::string const& path, int count, auto const& require) {
+bool speciesMetadata(
+    H5::H5File const& file, std::string const& path, int count, int modes, auto const& require) {
+    bool modal = count > 0 && modes > 1;
     if constexpr (!writing) {
         if (file.attrExists("species_count") != (count > 0) ||
             file.nameExists("species") != (count > 0)) {
             throw std::runtime_error("Incompatible species_count in " + path);
         }
+        // A mean-only species file predates both the mode count and dataset.
+        bool const stored = file.attrExists("species_mode_count");
+        if (stored != file.nameExists("species_modes") || (stored && !modal)) {
+            throw std::runtime_error("Incompatible species_modes in " + path);
+        }
+        modal = stored;
+    }
+    compositionMetadata<writing>(file, path, count);
+    auto const& options = getOptions();
+    auto const& abel = options.abel;
+    if constexpr (!writing) {
+        if (file.attrExists("abel_version") != abel.hydro)
+            throw std::runtime_error("Incompatible Abel hydro source in " + path);
+    }
+    if (abel.hydro) {
+        require("abel_version", 1);
+        require("abel_density_unit", options.hydro.densityUnit);
+        require("abel_velocity_unit", options.hydro.velocityUnit);
+        require("abel_time_unit", abel.timeUnit);
+        require("abel_redshift", abel.field.redshift);
+        require("abel_tolerance", abel.tolerance);
+        require("abel_max_energy_fraction", abel.maxEnergyFraction);
+        for (std::size_t i = 0; i < abel.field.photo.size(); ++i)
+            require(("abel_k" + std::to_string(i + 20)).c_str(), abel.field.photo[i]);
+        for (std::size_t i = 0; i < abel.field.heating.size(); ++i)
+            require(("abel_heating_" + std::to_string(i)).c_str(), abel.field.heating[i]);
     }
     if (count) {
         require("species_count", count);
     }
+    if (modal) {
+        require("species_mode_count", modes);
+    }
+    return modal;
 }
 
 inline void checkSpecies(
@@ -96,17 +149,68 @@ inline void checkSpecies(
     }
     double const tolerance = (128. + 4. * count) * std::numeric_limits<double>::epsilon();
     for (std::size_t i = 0; i < cells; ++i) {
-        double sum = 0;
+        // Legacy restarts divide by this mean to recover mass fractions.
+        if (!(rho[i] > 0 && std::isfinite(rho[i]))) {
+            throw std::runtime_error("Invalid mixture density in " + path);
+        }
+        long double sum = 0;
         for (int s = 0; s < count; ++s) {
             double const value = partial[s * cells + i];
-            if (!(value >= 0)) {
+            if (!(value >= 0 && std::isfinite(value))) {
                 throw std::runtime_error("Invalid species density in " + path);
             }
             sum += value;
         }
-        if (!(std::isfinite(sum) && std::isfinite(rho[i]) &&
-                std::abs(sum - rho[i]) <= tolerance * rho[i])) {
+        if (std::abs(sum - rho[i]) > tolerance * rho[i]) {
             throw std::runtime_error("Inconsistent species density sum in " + path);
+        }
+    }
+}
+
+inline void checkSpeciesModeSize(
+    std::size_t means, std::size_t higher, int modes, std::string const& path) {
+    if (means == 0 ? higher != 0 : higher % means || higher / means != std::size_t(modes - 1)) {
+        throw std::runtime_error("Invalid species_modes storage in " + path);
+    }
+}
+
+// Nonconstant partial densities are signed. Even when they cancel exactly,
+// roundoff in their sum scales with the mean density in the cell.
+template <bool writing>
+void speciesModes(bool stored, std::span<double const> means,
+    std::span<std::conditional_t<writing, double const, double>> higher, int count, auto const& rho,
+    std::string const& path) {
+    std::size_t const cells = rho[0].size();
+    std::size_t const stride = (rho.size() - 1) * cells;
+    if constexpr (!writing) {
+        if (!stored) {
+            // Recover a constant mass fraction within each legacy cell.
+            for (int s = 0; s < count; ++s) {
+                for (std::size_t i = 0; i < cells; ++i) {
+                    double const fraction = means[s * cells + i] / rho[0][i];
+                    for (std::size_t m = 1; m < rho.size(); ++m) {
+                        higher[s * stride + (m - 1) * cells + i] = fraction * rho[m][i];
+                    }
+                }
+            }
+        }
+    }
+    double const tolerance = (128. + 4. * count) * std::numeric_limits<double>::epsilon();
+    for (std::size_t m = 1; m < rho.size(); ++m) {
+        for (std::size_t i = 0; i < cells; ++i) {
+            long double sum = 0;
+            for (int s = 0; s < count; ++s) {
+                double const value = higher[s * stride + (m - 1) * cells + i];
+                if (!std::isfinite(value)) {
+                    throw std::runtime_error("Invalid species mode in " + path);
+                }
+                sum += value;
+            }
+            double const scale = std::max(double(rho[0][i]), std::abs(double(rho[m][i])));
+            if (!(std::isfinite(sum) && std::isfinite(rho[m][i]) &&
+                    std::abs(sum - rho[m][i]) <= tolerance * scale)) {
+                throw std::runtime_error("Inconsistent species_modes density sum in " + path);
+            }
         }
     }
 }
@@ -115,7 +219,10 @@ template <bool writing, int dimensions, int width, int order, Quadrature rule, D
     typename T>
 Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::string> const& names,
     Step step = {}, std::span<std::conditional_t<writing, T const, T>> ctMagnetic = {},
-    std::span<std::conditional_t<writing, double const, double>> species = {}) {
+    std::span<std::conditional_t<writing, double const, double>> species = {},
+    std::span<std::conditional_t<writing, double const, double>> higher = {},
+    std::conditional_t<writing, std::array<int, dimensions> const,
+        std::array<int, dimensions>>* origin = nullptr) {
     // Publish a checkpoint only after all datasets have closed successfully.
     output_detail::PendingOutput pending(writing ? filename + ".tmp" : filename);
     auto const& path = pending.path;
@@ -158,6 +265,26 @@ Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::s
         require("quadrature", int(rule));
         require("degree", int(degree));
         require("cell_width", h);
+        // Legacy uniform grids start at cell zero. Store signed cell offsets,
+        // keeping the zero-origin file layout unchanged.
+        constexpr char const* originName = "cell_origin";
+        hsize_t const axes = dimensions;
+        auto const& indexType = dataType<int>();
+        if constexpr (writing) {
+            if (origin && *origin != std::array<int, dimensions>{}) {
+                file.createAttribute(originName, indexType, H5::DataSpace(1, &axes))
+                    .write(indexType, origin->data());
+            }
+        } else if (file.attrExists(originName)) {
+            auto const attr = file.openAttribute(originName);
+            if (!origin || attr.getDataType() != indexType ||
+                H5Sextent_equal(attr.getSpace().getId(), H5::DataSpace(1, &axes).getId()) <= 0) {
+                throw std::runtime_error("Incompatible cell_origin in " + path);
+            }
+            attr.read(indexType, origin->data());
+        } else if (origin) {
+            *origin = {};
+        }
         require("fields", int(fields.size()));
         if constexpr (euler) {
             if (version == 2) {
@@ -219,11 +346,13 @@ Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::s
             throw std::runtime_error("Invalid species storage in " + path);
         }
         int const speciesCount = int(species.size() / kCells);
-        speciesMetadata<writing>(file, path, speciesCount, require);
+        constexpr int modes = kModeSize<dimensions, order, degree>;
+        checkSpeciesModeSize(species.size(), higher.size(), modes, path);
+        bool const modal = speciesMetadata<writing>(file, path, speciesCount, modes, require);
         // Each field has shape [mode, x, y, ...]. Each mode is already contiguous.
         std::array<hsize_t, dimensions + 1> shape, count, offset{};
         shape.fill(width);
-        shape[0] = kModeSize<dimensions, order, degree>;
+        shape[0] = modes;
         count = shape;
         count[0] = 1;
         H5::DataSpace const memory(dimensions, shape.data() + 1);
@@ -267,6 +396,26 @@ Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::s
                     requireDataset(data, planes, scalar, "species", path);
                     data.read(species.data(), scalar);
                     checkSpecies(species, speciesCount, fields.getDensity()[0], path);
+                }
+                if constexpr (modes > 1) {
+                    std::array<hsize_t, dimensions + 2> sizes;
+                    sizes.fill(width);
+                    sizes[0] = speciesCount;
+                    sizes[1] = modes - 1;
+                    H5::DataSpace const modalSpace(sizes.size(), sizes.data());
+                    if constexpr (!writing) {
+                        if (modal) {
+                            auto const data = file.openDataSet("species_modes");
+                            requireDataset(data, modalSpace, scalar, "species_modes", path);
+                            data.read(higher.data(), scalar);
+                        }
+                    }
+                    speciesModes<writing>(
+                        modal, species, higher, speciesCount, fields.getDensity(), path);
+                    if constexpr (writing) {
+                        file.createDataSet("species_modes", scalar, modalSpace)
+                            .write(higher.data(), scalar);
+                    }
                 }
             } else {
                 throw std::runtime_error("Species require a fluid density in " + path);

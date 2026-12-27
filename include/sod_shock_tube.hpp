@@ -16,8 +16,12 @@ struct SodSolver {
       , rhoR_{rhoR}
       , uR_{uR}
       , pR_{pR} {
-        if (!(gamma_ > 1 && rhoL_ > 0 && rhoR_ > 0 && pL_ > 0 && pR_ > 0)) {
-            throw std::invalid_argument("Expected positive gas states and gamma > 1");
+        if (!(gamma_ > 1 && rhoL_ > 0 && rhoR_ > 0 && pL_ > 0 && pR_ > 0 &&
+                std::isfinite(gamma_) && std::isfinite(rhoL_) && std::isfinite(rhoR_) &&
+                std::isfinite(pL_) && std::isfinite(pR_) && std::isfinite(uL_) &&
+                std::isfinite(uR_))) {
+            throw std::invalid_argument(
+                "Expected finite Sod states, positive density and pressure, and gamma > 1");
         }
         computeStarRegion();
     }
@@ -94,12 +98,21 @@ private:
     }
 
     double soundSpeed(double rho, double p) const {
-        return std::sqrt(gamma_ * p / rho);
+        return std::sqrt(static_cast<long double>(gamma_) * p / rho);
     }
     double shockSpeed(double rho, double p) const {
-        double const factor = (pStar_ / p - 1.0);
-        double const a = soundSpeed(rho, p);
-        return a * std::sqrt(0.5 * (gamma_ + 1.0) / gamma_ * factor + 1.0);
+        // Eliminate p*/p, which can overflow for a strong shock in cold gas.
+        return std::sqrt((.5L * (gamma_ + 1) * pStar_ + .5L * (gamma_ - 1) * p) / rho);
+    }
+    double starDensity(double rho, double p) const {
+        if (pStar_ <= p) {
+            return rho * std::pow(pStar_ / p, 1. / gamma_);
+        }
+        // Use the bounded inverse pressure ratio and form the compression
+        // before multiplying it by the dimensional density.
+        double const ratio = p / pStar_;
+        double const beta = (gamma_ - 1) / (gamma_ + 1);
+        return rho * ((1 + beta * ratio) / (beta + ratio));
     }
     void computeStarRegion() {
         auto const aL = soundSpeed(rhoL_, pL_);
@@ -131,8 +144,9 @@ private:
             }
         } else {
             // At least one wave is a shock. The smaller pressure bounds the root below.
-            double p =
-                std::max(lower, 0.5 * (pL_ + pR_) - 0.125 * jump * (rhoL_ + rhoR_) * (aL + aR));
+            double const guess = .5L * pL_ + .5L * pR_ -
+                .125L * jump * (static_cast<long double>(rhoL_) + rhoR_) * (aL + aR);
+            double p = std::max(lower, guess);
             for (int i = 0; i < 64; ++i) {
                 double fL, dfdpL, fR, dfdpR;
                 fSide(p, rhoL_, pL_, aL, fL, dfdpL);
@@ -150,30 +164,17 @@ private:
         }
         uStar_ = 0.5 * (uL_ + uR_) +
             0.5 * (fSideValue(pStar_, rhoR_, pR_, aR) - fSideValue(pStar_, rhoL_, pL_, aL));
-        if (pStar_ > pL_) {    // shock
-            double const numerator = pStar_ / pL_ + (gamma_ - 1.0) / (gamma_ + 1.0);
-            double const denominator = (gamma_ - 1.0) / (gamma_ + 1.0) * pStar_ / pL_ + 1.0;
-            rhoStarL_ = rhoL_ * numerator / denominator;
-            isLeftRarefaction_ = false;
-        } else {    // rarefaction
-            rhoStarL_ = rhoL_ * std::pow(pStar_ / pL_, 1.0 / gamma_);
-            isLeftRarefaction_ = true;
-        }
-        if (pStar_ > pR_) {
-            double const numerator = pStar_ / pR_ + (gamma_ - 1.0) / (gamma_ + 1.0);
-            double const denominator = (gamma_ - 1.0) / (gamma_ + 1.0) * pStar_ / pR_ + 1.0;
-            rhoStarR_ = rhoR_ * numerator / denominator;
-            isRightRarefaction_ = false;
-        } else {
-            rhoStarR_ = rhoR_ * std::pow(pStar_ / pR_, 1.0 / gamma_);
-            isRightRarefaction_ = true;
-        }
+        isLeftRarefaction_ = pStar_ <= pL_;
+        isRightRarefaction_ = pStar_ <= pR_;
+        rhoStarL_ = starDensity(rhoL_, pL_);
+        rhoStarR_ = starDensity(rhoR_, pR_);
     }
     void fSide(double p, double rho, double p0, double a0, double& f, double& dfdp) const {
         if (p > p0) {
-            double const A = 2.0 / ((gamma_ + 1.0) * rho);
+            double const A = (2. / (gamma_ + 1)) / rho;
             double const B = (gamma_ - 1.0) / (gamma_ + 1.0) * p0;
-            double const sqrtTerm = std::sqrt(A / (p + B));
+            // The quotient can underflow or overflow even when its root fits.
+            double const sqrtTerm = std::sqrt(A) / std::sqrt(p + B);
             f = (p - p0) * sqrtTerm;
             dfdp = sqrtTerm * (1.0 - 0.5 * (p - p0) / (p + B));
         } else {

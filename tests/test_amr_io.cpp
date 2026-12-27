@@ -302,6 +302,34 @@ TEST_F(AmrIO, VersionDowngradeCannotDiscardFrameOrGravityMetadata) {
     reject(fixed, fixed, 2, amr::GravityCheckpoint{1., 1.});
 }
 
+TEST_F(AmrIO, FixedEulerRejectsOrphanedExpansionAndMagneticData) {
+    amr::Hydro restored(16, 1);
+    auto const size = restored.size();
+    amr::writeCheckpoint(mesh, filename, 7, 0.125);
+    for (auto name : {"scale_factor", "scale_derivative", "mhd_ct"}) {
+        SCOPED_TRACE(name);
+        {
+            H5::H5File file(filename, H5F_ACC_RDWR);
+            file.createAttribute(name, H5::PredType::NATIVE_DOUBLE, H5::DataSpace(H5S_SCALAR));
+        }
+        EXPECT_THROW(amr::readCheckpoint(restored, filename), std::runtime_error);
+        EXPECT_EQ(restored.size(), size);
+        H5::H5File(filename, H5F_ACC_RDWR).removeAttr(name);
+    }
+    for (auto name : {"ct_background", "ct_potential"}) {
+        SCOPED_TRACE(name);
+        {
+            H5::H5File file(filename, H5F_ACC_RDWR);
+            file.createDataSet(name, H5::PredType::NATIVE_DOUBLE, H5::DataSpace(H5S_SCALAR));
+        }
+        EXPECT_THROW(amr::readCheckpoint(restored, filename), std::runtime_error);
+        EXPECT_EQ(restored.size(), size);
+        H5::H5File(filename, H5F_ACC_RDWR).unlink(name);
+    }
+    EXPECT_EQ(amr::readCheckpoint(restored, filename).cycle, 7);
+    checkFields(mesh, restored);
+}
+
 TEST_F(AmrIO, VersionOneRestoresOnlyTwoDimensionalPatchLayouts) {
     amr::writeCheckpoint(mesh, filename, 7, 0.125);
     {
@@ -420,6 +448,26 @@ TEST_F(AmrIO, RejectsInvalidFluxNodesBeforeResuming) {
     EXPECT_EQ(live.size(), 1u);
     EXPECT_EQ(live.totals(), original);
     EXPECT_EQ(amr::readCheckpoint(live, filename, 0.125).cycle, 1);
+}
+
+TEST_F(AmrIO, RejectsMissingChunksBeforeReset) {
+    amr::writeCheckpoint(mesh, filename, 7, .125);
+    {
+        H5::H5File file(filename, H5F_ACC_RDWR);
+        auto space = file.openDataSet("s_x").getSpace();
+        file.unlink("s_x");
+        H5::DSetCreatPropList properties;
+        hsize_t const chunk[] = {1, 16}, offset[] = {0, 0};
+        properties.setChunk(2, chunk);
+        auto const& type = H5::PredType::NATIVE_DOUBLE;
+        auto const data = file.createDataSet("s_x", type, space, properties);
+        space.selectHyperslab(H5S_SELECT_SET, chunk, offset);
+        std::array<double, 16> const zeros{};
+        data.write(zeros.data(), type, H5::DataSpace(2, chunk), space);
+    }
+    amr::Hydro live(16, 1);
+    EXPECT_THROW(amr::readCheckpoint(live, filename), std::runtime_error);
+    EXPECT_EQ(live.size(), 1u);
 }
 
 TEST_F(AmrIO, RejectsMissingMomentumPayloadBeforeReset) {

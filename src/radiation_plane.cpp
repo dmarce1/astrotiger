@@ -60,6 +60,8 @@ namespace {
                     a[0] = (lo == hi ? 1 : .25) / (dx * dy);
                     if constexpr (std::tuple_size_v<State> > 4) {
                         a[4] = a[7] = a[0] / 3;
+                        if constexpr (std::tuple_size_v<State> == 25)
+                            radiation::setIsotropicFourth(a);
                     }
                 }
             }
@@ -108,7 +110,7 @@ namespace {
                         if ((crossing && sign < 0) || (shadow && !d && sign < 0)) {
                             // The aperture prescribes incoming radiation only.
                             // M1 can also send light back across the inlet. M2
-                            // and M3 retain two strictly upward directions.
+                            // through M4 retain two strictly upward directions.
                             if constexpr (std::tuple_size_v<State> == 4) {
                                 if (crossing) {
                                     auto const escape = outgoingY(a, -1);
@@ -187,8 +189,11 @@ namespace {
             csv.exceptions(std::ios::badbit | std::ios::failbit);
             csv.open(std::string(run.name) + ".csv");
             csv << "x,y,E,Fx,Fy,Pxx,Pxy,Pyy";
-            if constexpr (std::tuple_size_v<State> == 16) {
+            if constexpr (std::tuple_size_v<State> >= 16) {
                 csv << ",Qxxx,Qxxy,Qxyy,Qyyy";
+            }
+            if constexpr (std::tuple_size_v<State> == 25) {
+                csv << ",Rxxxx,Rxxxy,Rxxyy,Rxyyy,Ryyyy";
             }
             csv << (crossing ? ",E_rays" : shadow ? ",chi" : ",r") << '\n' << std::setprecision(17);
         }
@@ -226,8 +231,11 @@ namespace {
                     } else {
                         csv << ',' << a[4] << ',' << a[5] << ',' << a[7];
                     }
-                    if constexpr (std::tuple_size_v<State> == 16) {
+                    if constexpr (std::tuple_size_v<State> >= 16) {
                         csv << ',' << a[9] << ',' << a[10] << ',' << a[12] << ',' << a[14];
+                    }
+                    if constexpr (std::tuple_size_v<State> == 25) {
+                        csv << ',' << a[16] << ',' << a[17] << ',' << a[19] << ',' << a[21] << ',' << a[23];
                     }
                     csv << ',' << reference << '\n';
                 }
@@ -257,7 +265,9 @@ namespace {
 }    // namespace
 
 void runRadiationPlane(Run const& run) {
-    if (run.name.ends_with("_m3")) {
+    if (run.name.ends_with("_m4")) {
+        evolvePlane<radiation::M4>(run);
+    } else if (run.name.ends_with("_m3")) {
         evolvePlane<radiation::M3>(run);
     } else if (run.name.ends_with("_m2")) {
         evolvePlane<radiation::M2>(run);

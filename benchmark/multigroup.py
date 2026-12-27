@@ -183,6 +183,178 @@ def check_full(driver, directory, rank):
     print(f"M{rank} full beta={beta} photon drift {drift:.4g}, E/D {energy:.12g}, S/D {momentum:.12g}")
 
 
+def check_pairs(driver, directory, rank):
+    # Compare a pair-free initial slab with the same run seeded with positrons.
+    # h nu/(k_B T_ref) at the representatives cancels the reference temperature
+    # in m_e/(2 mu amu) = (gamma-1) * .01 * T_star / (2 T_ref).
+    args = ("--radiation.groupEdges=0.5,1,2,4,8", "--radiation.gasTemperature=5e9",
+            "--radiation.pairs=true", "--radiation.gasBeta=0.6",
+            "--radiation.absorption=0", "--grid.order=2")
+    initial = profile(driver, directory, 1, *args[:2], "--radiation.absorption=0",
+                      "--radiation.scattering=0", "--grid.order=2", final_time=.0005)
+    density = math.fsum(r["E"] for r in initial) / 1e-4
+    weight = 2 / (.01 * (2 / 3))   # R=2
+
+    def photon_count(data):
+        photons = math.fsum(r[f"E_g{g}"] / x for r in data
+                            for g, x in enumerate((.25, .75, 1.5, 3, 6, 10)))
+        return weight * photons / density
+
+    # The transparent control has no pair field. Its radiation is the
+    # initial spectrum for either seed, up to conservative transport.
+    reference = photon_count(initial)
+    for seed in (0., .02):
+        rows = profile(driver, directory, rank, *args, f"--radiation.pairFraction={seed}",
+                       final_time=.0005)
+        abundance = math.fsum(r["pair_fraction"] for r in rows) / len(rows)
+        drift = abs(photon_count(rows) + abundance - reference - seed)
+        if drift > 2e-13 or any(r["pair_fraction"] < 0 for r in rows):
+            raise ValueError(f"M{rank} pair and photon count drift {drift}")
+        if not (abundance < seed if seed else abundance > 0):
+            raise ValueError(f"M{rank} unexpected pair evolution from {seed} to {abundance}")
+        if rank == 4:
+            for r in rows:
+                for f in ("Qxxx", "Rxxxx"):
+                    if abs(math.fsum(r[f"{f}_g{g}"] for g in range(6)) - r[f]) > 1e-13*r["E"]:
+                        raise ValueError(f"M4 pair profile inconsistent {f} sum")
+        print(f"M{rank} pair fraction {seed} -> {abundance:.10g}, count drift {drift:.4g}")
+
+
+def check_kinetic(driver, directory):
+    args = ("--radiation.groupEdges=0.5,1.5,3", "--radiation.gasTemperature=5e9",
+            "--radiation.absorption=0", "--grid.order=1")
+    free = profile(driver, directory, 1, *args, "--radiation.scattering=0", final_time=.0001)
+    density = math.fsum(r["E"] for r in free) / 1e-4
+    beta = .3
+    w = 1 / math.sqrt(1 - beta**2)
+    # Mass of both leptons per unit abundance, using the slab's cgs constants.
+    mass = .01 * (2 / 3) * 9.1093837139e-28 * 2.99792458e10**2 / (1.380658e-16 * 5e9)
+
+    def photons(rows):
+        return 2 * math.fsum(r[f"E_g{i}"] / x for r in rows
+                             for i, x in enumerate((.25, 1., 2.25, 3.75))) / (.01 * (2/3) * density)
+
+    reference = photons(free)
+    for rank in range(1, 5):
+        for seed, triple in ((0., False), (.02, False), (.02, True)):
+            options = ["--radiation.pairGammas=1,1.5,2,4,8", "--radiation.gasBeta=0.3"]
+            if seed:
+                options += [f"--radiation.pairFraction={seed}", "--radiation.pairWeights=0,0,1,0,0"]
+            if triple:
+                options += ["--radiation.threePhoton=true", "--radiation.threePhotonCutoff=.01"]
+            rows = profile(driver, directory, rank, *args, *options, final_time=.0001)
+            for r in rows:
+                if any(r[f"E_g{i}"] <= abs(r[f"F_g{i}"]) for i in range(4)):
+                    raise ValueError(f"M{rank} nonphysical photon spectrum")
+                bins = [r[f"pair_z{i}"] for i in range(5)]
+                if min(bins) < 0 or abs(math.fsum(bins) - r["pair_fraction"]) > 1e-13:
+                    raise ValueError(f"M{rank} inconsistent lepton spectrum")
+                if (seed and bins[2] >= seed) or (not seed and sum(bins[1:]) <= 0):
+                    raise ValueError(f"M{rank} missing kinetic annihilation or injection")
+            # Each gamma=2 lepton contributes 2 to energy and 1/2 to pressure.
+            h = w * (1 + 5/3 * .01 + 2.5 * mass * seed)
+            tau = h - 1 - (2/3 * .01 + .5 * mass * seed) / w
+            energy = math.fsum(r["gas_energy"] + 2*r["E"] for r in rows) / density
+            momentum = math.fsum(r["gas_momentum"] + 2*r["F"] for r in rows) / density
+            if max(abs(energy - tau - 2e-4), abs(momentum - h*beta)) > 2e-12:
+                raise ValueError(f"M{rank} kinetic four-momentum drift")
+            z = math.fsum(r["pair_fraction"] for r in rows) / len(rows)
+            surplus = photons(rows) - reference + z - seed
+            if (surplus <= 2e-13 if triple else abs(surplus) > 2e-13):
+                raise ValueError(f"M{rank} unexpected photon surplus {surplus}")
+            print(f"M{rank} kinetic seed={seed} threePhoton={triple} z={z:.10g} surplus={surplus:.5g}")
+
+
+def check_pair_physics(driver, directory):
+    # All channels together, including a Doppler shift opposite to the
+    # velocity in check_kinetic. Bound particles carry their mass deficit.
+    common = ("--radiation.groupEdges=0.5,1.5", "--radiation.gasTemperature=5e9",
+              "--radiation.absorption=0", "--grid.order=1")
+    free = profile(driver, directory, 1, *common, "--radiation.scattering=0", final_time=.0001)
+    density = math.fsum(r["E"] for r in free) / 1e-4
+    beta = -.35
+    w = 1 / math.sqrt(1 - beta**2)
+    mass = .01 * (2 / 3) * 9.1093837139e-28 * 2.99792458e10**2 / (1.380658e-16 * 5e9)
+    # A gamma=1.25 shell contributes (gamma-1/gamma)/3 = .15 to pressure.
+    pressure = (2 / 3) * .01 + mass * .15 * .02
+    bound = mass * (1 - 7.2973525643e-3**2 / 8) * .005
+    h = w * (1 + (5 / 3) * .01 + mass * 1.4 * .02 + bound)
+    expected = h - 1 - pressure / w + .0002
+    for rank in range(1, 5):
+        rows = profile(driver, directory, rank, *common, "--radiation.gasBeta=-.35",
+                       "--radiation.pairGammas=1,1.25,2.5", "--radiation.pairWeights=0,1,0",
+                       "--radiation.pairFraction=.02", "--radiation.positronium=true",
+                       "--radiation.paraFraction=.002", "--radiation.orthoFraction=.003",
+                       "--radiation.inverseThreePhoton=true", "--radiation.nonthermalCompton=true",
+                       final_time=.0001)
+        for r in rows:
+            bins = [r[f"pair_z{i}"] for i in range(3)]
+            if min(bins) <= 0 or abs(math.fsum(bins) - r["pair_fraction"]) > 1e-13:
+                raise ValueError(f"M{rank} invalid free lepton counts")
+            if not (0 < r["ps_para"] < .002 and r["ps_ortho"] > 0):
+                raise ValueError(f"M{rank} invalid positronium decay")
+            if any(r[f"E_g{i}"] <= abs(r[f"F_g{i}"]) for i in range(3)):
+                raise ValueError(f"M{rank} nonphysical photon spectrum")
+        energy = math.fsum(r["gas_energy"] + 2*r["E"] for r in rows) / density
+        momentum = math.fsum(r["gas_momentum"] + 2*r["F"] for r in rows) / density
+        drift = max(abs(energy - expected), abs(momentum - h * beta))
+        if drift > 2e-12:
+            raise ValueError(f"M{rank} coupled pair four-momentum drift {drift}")
+        print(f"M{rank} coupled pair four-momentum drift {drift:.5g}")
+
+
+def check_excited(driver, directory):
+    # The two representatives are 2.59 and 7.76 eV. Only the second can
+    # ionize the ground state, while either can break up an excited atom.
+    options = ("--radiation.groupEdges=1.5", "--radiation.gasTemperature=40000",
+               "--radiation.absorption=0", "--grid.order=1")
+    free = profile(driver, directory, 1, *options, "--radiation.scattering=0", final_time=1.e-6)
+    density = math.fsum(r["E"] for r in free) / 1.e-4
+    mass = .01 * (2 / 3) * 9.1093837139e-28 * 2.99792458e10**2 / (1.380658e-16 * 40000)
+    alpha = 7.2973525643e-3
+    atoms = mass * (1.e-7 * (1 - alpha**2 / 8) + 4.e-7 * (1 - alpha**2 / 32))
+    expected = .01 + .0002 + atoms
+    for rank in range(1, 5):
+        rows = profile(driver, directory, rank, *options, "--radiation.gasBeta=0",
+                       "--radiation.excitedPositronium=true", "--radiation.photoionization=true",
+                       "--radiation.paraFraction=1e-7", "--radiation.scattering=1e-4",
+                       "--radiation.excitedFractions=1e-7,1e-7,1e-7,1e-7", final_time=1.e-6)
+        for r in rows:
+            if not 0 < r["pair_fraction"] < 5.e-7:
+                raise ValueError(f"M{rank} missing photoionization")
+            for state in ("2s", "2p"):
+                for spin in ("para", "ortho"):
+                    if not 0 < r[f"ps_{state}_{spin}"] < 1.e-7:
+                        raise ValueError(f"M{rank} invalid {state} {spin} population")
+        energy = math.fsum(r["gas_energy"] + 2*r["E"] for r in rows) / density
+        momentum = math.fsum(r["gas_momentum"] + 2*r["F"] for r in rows) / density
+        drift = max(abs(energy - expected), abs(momentum))
+        if drift > 2.e-12:
+            raise ValueError(f"M{rank} excited-state four-momentum drift {drift}")
+        print(f"M{rank} excited-state four-momentum drift {drift:.5g}")
+
+        # Use only n=3 seeds. This exercises the CLI implications, six
+        # new DG populations and the relativistic capture/ionization pair.
+        rows = profile(driver, directory, rank, *options, "--radiation.gasBeta=0",
+                       "--radiation.higherPositronium=true", "--radiation.photoionization=true",
+                       "--radiation.relativisticPositronium=true", "--radiation.scattering=1e-4",
+                       "--radiation.thirdFractions=1e-7,1e-7,1e-7,1e-7,1e-7,1e-7", final_time=1.e-6)
+        for r in rows:
+            if not 0 < r["pair_fraction"] < 6.e-7:
+                raise ValueError(f"M{rank} missing n=3 ionization")
+            for state in ("3s", "3p", "3d"):
+                for spin in ("para", "ortho"):
+                    if not 0 < r[f"ps_{state}_{spin}"] < 1.e-7:
+                        raise ValueError(f"M{rank} invalid {state} {spin} population")
+        energy = math.fsum(r["gas_energy"] + 2*r["E"] for r in rows) / density
+        momentum = math.fsum(r["gas_momentum"] + 2*r["F"] for r in rows) / density
+        third = mass * 6.e-7 * (1 - alpha**2 / 72)
+        drift = max(abs(energy - (.0102 + third)), abs(momentum))
+        if drift > 2.e-12:
+            raise ValueError(f"M{rank} n=3 four-momentum drift {drift}")
+        print(f"M{rank} n=3 four-momentum drift {drift:.5g}")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         for order in range(1, 4):
@@ -192,3 +364,8 @@ if __name__ == "__main__":
             check_compton(driver, Path(tmp), order, "true", "1e7")
             check_compton(driver, Path(tmp), order, "relativistic", "1e10")
             check_full(driver, Path(tmp), order)
+        for rank in range(1, 5):
+            check_pairs(driver, Path(tmp), rank)
+        check_kinetic(driver, Path(tmp))
+        check_pair_physics(driver, Path(tmp))
+        check_excited(driver, Path(tmp))

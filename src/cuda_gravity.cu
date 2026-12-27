@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -244,7 +245,7 @@ void cycle(Grid const *levels, bool symmetric) {
 // (order == 0) reduces the block totals in place using a single block.
 template <int order>
 __global__ void sumSquares(Grid g, std::size_t count, double *partial) {
-    __shared__ double sums[threads];
+    __shared__ double upper[threads / 2];
     double sum = 0;
     for (auto p = threadIndex(); p < count; p += std::size_t(gridDim.x) * threads) {
         if constexpr (order == 0) {
@@ -256,16 +257,29 @@ __global__ void sumSquares(Grid g, std::size_t count, double *partial) {
             sum += value * value;
         }
     }
+    // Keep the original cross-warp pairs (128, 64, 32) before the
+    // shuffle tree. A lane reads its own slot before reusing it. Later
+    // strides write below the range read by the preceding stride.
     int const lane = threadIdx.x;
-    sums[lane] = sum;
+    if (lane >= threads / 2)
+        upper[lane - threads / 2] = sum;
     __syncthreads();
-    for (int stride = threads / 2; stride > 0; stride /= 2) {
-        if (lane < stride)
-            sums[lane] += sums[lane + stride];
+    if (lane < threads / 2)
+        sum += upper[lane];
+    for (int stride = threads / 4; stride >= 32; stride /= 2) {
+        if (lane >= stride && lane < 2 * stride)
+            upper[lane] = sum;
         __syncthreads();
+        if (lane < stride)
+            sum += upper[lane + stride];
     }
-    if (lane == 0)
-        partial[blockIdx.x] = sums[0];
+    // All 32 lanes participate, including zero-filled tails.
+    if (lane < 32) {
+        for (int stride = 16; stride; stride /= 2)
+            sum += __shfl_down_sync(0xffffffffu, sum, stride);
+        if (lane == 0)
+            partial[blockIdx.x] = sum;
+    }
 }
 
 // A James screen reads the first one or two interior layers of every
@@ -406,10 +420,36 @@ struct Gravity::Impl {
     }
 };
 
-Gravity::Gravity(int width, int order, bool periodic)
-  : impl_(std::make_unique<Impl>(width, order, periodic)) {}
+Gravity::Gravity(int width, int order, bool periodic) {
+    // Grid::unpack uses shifts and masks. Prolongation launches one
+    // thread per fine cell on a one-dimensional CUDA grid. Bound the
+    // volume before multiplying dimensions or allocating padded levels.
+    constexpr auto maxCells = std::size_t(std::numeric_limits<int>::max()) * threads;
+    if ((order != 2 && order != 4) || width < order || (width & (width - 1)) != 0 ||
+        std::size_t(width) > maxCells / width / width) {
+        throw std::invalid_argument("Unsupported CUDA gravity width or stencil order");
+    }
+    impl_ = std::make_unique<Impl>(width, order, periodic);
+}
 
 Gravity::~Gravity() = default;
+
+double *Gravity::periodicSource() {
+    if (!impl_->levels.front().periodic || impl_->order != 2)
+        throw std::logic_error("Expected second-order periodic gravity");
+    return impl_->rhs.data();
+}
+
+double *Gravity::solvePeriodic(double sourceNorm, double tolerance, int cycles, double &residual) {
+    auto &g = *impl_;
+    auto &fine = g.levels.front();
+    if (!fine.periodic || g.order != 2 || cycles <= 0 || !std::isfinite(sourceNorm))
+        throw std::invalid_argument("Invalid resident periodic gravity solve");
+    fine.halo = 0;
+    check(cudaMemset(fine.phi, 0, sizeof(double) * cube(fine.n)), "gravity initial potential");
+    residual = sourceNorm == 0 ? 0. : g.run<2>(sourceNorm, tolerance, cycles, true).second;
+    return fine.phi;
+}
 
 std::pair<int, double> Gravity::solve(double *phi, double const *rhs, double sourceNorm,
     double tolerance, int maxCycles, int symmetricCycles) {

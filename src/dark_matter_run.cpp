@@ -14,6 +14,7 @@
 #include "dark_matter.hpp"
 #include "dark_matter_io.hpp"
 #include "dark_matter_run.hpp"
+#include "lpt.hpp"
 #include "options.hpp"
 #include "pending_output.hpp"
 #include "problems.hpp"
@@ -88,29 +89,20 @@ void particleSnapshot(std::string const &base, Snapshot step, std::span<Particle
     pending.publish(filename);
 }
 
-ParticleTotals::ParticleTotals(std::span<Particle const> particles, double a) {
-    for (auto const &body : particles) {
-        mass += body.mass;
-        for (int d = 0; d < 3; ++d) {
-            double const p = body.momentum[d];
-            momentum[d] += body.mass * p;
-            kinetic += body.mass * p * p;
-        }
-    }
-    kinetic = 0.5 * kinetic / (a * a);
-}
-
 namespace {
 
     void report(Snapshot step, std::span<Particle const> particles,
-        dark_matter::Evolution const &evolution) {
+        dark_matter::Evolution const &evolution, gravity::Method method) {
         double const a = step.expansion.a;
         auto const [mass, momentum, kinetic] = ParticleTotals(particles, a);
         std::printf("steps=%d time=%.17g scale_factor=%.15g particles=%zu mass=%.15Lg "
-                    "px=%.9g py=%.9g pz=%.9g kinetic_energy=%.15g potential_energy=%.15g "
-                    "residual=%.9g\n",
+                    "px=%.9g py=%.9g pz=%.9g kinetic_energy=%.15g potential_energy=%.15g ",
             step.cycle, step.time, a, particles.size(), mass, momentum[0], momentum[1], momentum[2],
-            kinetic, evolution.potentialEnergy() / a, evolution.residual());
+            kinetic, evolution.potentialEnergy() / a);
+        if (method == gravity::Method::fmm)
+            std::puts("solver=fmm");
+        else
+            std::printf("residual=%.9g\n", evolution.residual());
     }
 
 }    // namespace
@@ -122,12 +114,13 @@ void runDarkMatter(Options const &options) {
         throw std::invalid_argument("Dark matter requires a uniform nonrotating local mesh");
     }
     auto const &mode = options.run.mode;
-    if (!mode.empty() && mode != "sphere" && mode != "wave") {
-        throw std::invalid_argument("Dark matter mode must be sphere or wave");
+    if (!mode.empty() && mode != "sphere" && mode != "wave" && mode != "2lpt") {
+        throw std::invalid_argument("Dark matter mode must be sphere, wave or 2lpt");
     }
     auto const &grid = options.grid;
     dark_matter::Parameters const config{grid.cellsPerAxis ? grid.cellsPerAxis : 32,
-        grid.order ? grid.order : 2, grid.boxLength, getCodeConstants().g, grid.scale};
+        grid.order ? grid.order : 2, grid.boxLength, getCodeConstants().g, grid.scale,
+        options.gravity.solver};
     double const end = options.run.finalTime ? options.run.finalTime : 1.;
     if (!(end > 0 && std::isfinite(end) && config.length > 0 && std::isfinite(config.length))) {
         throw std::invalid_argument("Invalid dark matter final time or box length");
@@ -136,13 +129,16 @@ void runDarkMatter(Options const &options) {
     std::vector<Particle> particles;
     Snapshot step{0, 0., grid.scale.at(0)};
     grid.scale.at(end);    // Reject evolution through a singularity before creating output.
-    if (checkpoint.restart.empty()) {
-        particles = initialParticles(options, config.length);
-    } else {
+    if (!checkpoint.restart.empty()) {
         step = dark_matter::readCheckpoint(checkpoint.restart, config, end, particles);
+    } else if (mode == "2lpt") {
+        particles = dark_matter::generate2Lpt(options.lpt, step.expansion.a, config.length,
+            options.initial.particleCount, config.constant);
+    } else {
+        particles = initialParticles(options, config.length);
     }
     dark_matter::Evolution evolution(
-        particles, config.width, config.length, config.constant, config.order);
+        particles, config.width, config.length, config.constant, config.order, config.method);
     std::printf("problem=dark_matter final_time=%.12g width=%d order=%d integrator=kdk "
                 "gravity=periodic\n",
         end, config.width, config.order);
@@ -170,7 +166,7 @@ void runDarkMatter(Options const &options) {
             }
         }
     }
-    report(step, particles, evolution);
+    report(step, particles, evolution, config.method);
 }
 
 }    // namespace problems

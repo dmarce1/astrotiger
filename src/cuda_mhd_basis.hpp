@@ -94,6 +94,11 @@ Basis<D, N> makeBasis(auto const &evaluate) {
             b.synthesis[m][q] = values[q];
     }
     for (int i = 0; i < D; ++i) {
+        for (int m = 0; m < T::lower; ++m) {
+            auto const [high, inverse] = DgModeTable<double, D, N>::pairs[i][m];
+            b.target[i][m] = high;
+            b.inverse[i][m] = inverse;
+        }
         for (int side = 0; side < 2; ++side) {
             auto const face = dg::toFace(i, 2 * side - 1);
             for (int j = 0; j < T::surface; ++j) {
@@ -111,8 +116,12 @@ Basis<D, N> makeBasis(auto const &evaluate) {
             std::array<double, T::nodes> column{};
             column[q] = 1;
             auto const derivative = dgAnalyzeDerivative<double, D, N, rule>(i, column);
+            if (i == 0) {
+                auto const analysis = dgAnalyze<double, D, N, rule>(column);
+                for (int m = 0; m < T::modes; ++m)
+                    b.analysis[m][q] = analysis[m];
+            }
             for (int m = 0; m < T::lower; ++m) {
-                b.target[i][m] = DgModeTable<double, D, N>::pairs[i][m].high;
                 b.derivative[i][m][q] = derivative[m];
             }
         }

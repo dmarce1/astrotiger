@@ -3,7 +3,9 @@
 enable_language(CUDA)
 add_library(astro_cuda STATIC
   src/cuda_backend.cu src/cuda_gravity.cu src/cuda_hydro.cu
-  src/cuda_mhd.cu src/cuda_radiation.cu)
+  src/cuda_euler_field.cu src/cuda_euler_work.cu src/cuda_euler_remap.cu
+  src/cuda_mhd.cu src/cuda_radiation.cu src/cuda_species.cu src/cuda_species_volume.cu
+  src/cuda_species_positivity.cu)
 target_include_directories(astro_cuda PUBLIC ${PROJECT_SOURCE_DIR}/include)
 set_target_properties(astro_cuda PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
 target_compile_options(astro_cuda PRIVATE $<$<CUDA_COMPILER_ID:NVIDIA>:--fmad=false>)
@@ -18,11 +20,18 @@ foreach(target gravity amr_mhd)
   target_link_libraries(${target} PRIVATE astro_cuda)
 endforeach()
 if(BUILD_TESTING)
+  add_executable(cuda_euler_work_checks tests/cuda_euler_work.cu)
+  set_target_properties(cuda_euler_work_checks PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
+  target_include_directories(cuda_euler_work_checks PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  target_link_libraries(cuda_euler_work_checks PRIVATE astro_cuda)
+  add_test(NAME AmrGravity.CudaColdMortarWork COMMAND cuda_euler_work_checks)
+  set_tests_properties(AmrGravity.CudaColdMortarWork PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu)
   add_executable(cuda_tests tests/test_cuda_backend.cpp tests/test_cuda_gravity.cpp
     tests/test_cuda_hydro.cpp tests/test_cuda_mhd.cpp tests/test_cuda_radiation.cpp
     tests/test_cuda_residency.cpp tests/test_cuda_limiter.cpp tests/test_cuda_mhd_faces.cpp
+    tests/test_cuda_mhd_subcycle.cpp tests/test_cuda_species.cpp tests/test_cuda_species_positivity.cpp
     src/periodic_radiation.cpp src/amr_radiation_launch.cpp src/m2_transport.cpp src/m3_slab.cpp src/m2_closure.cpp
-    src/m3_closure.cpp src/constants.cpp src/opacities.cpp src/radiation.cpp src/random.cpp)
+    src/m3_closure.cpp src/m4_closure.cpp src/m4_slab.cpp src/constants.cpp src/opacities.cpp src/radiation.cpp src/random.cpp)
   target_link_libraries(cuda_tests PRIVATE astro_cuda gravity amr_hydro amr_mhd
     GTest::gtest_main HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
   gtest_discover_tests(cuda_tests PROPERTIES ENVIRONMENT "APEX_DISABLE=1" RESOURCE_LOCK gpu)
@@ -31,5 +40,10 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_cuda_patches.py $<TARGET_FILE:astrotiger>
       --compare $<TARGET_FILE:compare_patch_fields> --launcher "${ASTROTIGER_AMR_LAUNCHER}")
     set_tests_properties(AmrDistributed.CudaHydro PROPERTIES PROCESSORS 2 TIMEOUT 600 RESOURCE_LOCK gpu)
+    add_test(NAME AmrDistributed.CudaSpecies COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_species_hpx.py $<TARGET_FILE:astrotiger>
+      --launcher "${ASTROTIGER_AMR_LAUNCHER}" --cuda)
+    set_tests_properties(AmrDistributed.CudaSpecies PROPERTIES PROCESSORS 2 TIMEOUT 600
+      SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;species_hpx")
   endif()
 endif()

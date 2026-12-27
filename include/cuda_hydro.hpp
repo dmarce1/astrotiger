@@ -1,5 +1,5 @@
-// A synchronized batch may be resident for many steps. A subcycled batch
-// keeps the pending parents and flux registers until synchronization.
+// Both synchronized and subcycled batches can retain the topology and
+// mirror between steps. Subcycles also keep pending parents and registers.
 #pragma once
 
 #include <cstddef>
@@ -20,6 +20,7 @@
 #endif
 
 #include "amr_rotation.hpp"
+#include "cuda_mixture.hpp"
 #include "cuda_mortar.hpp"
 #ifndef __CUDACC__
 #include "ader.hpp"
@@ -85,8 +86,21 @@ struct SpaceTime {
     Mode map[modes];
     int average[Basis<D>::modes];
     double time[3][4], weight[4];
+    double projectTime[Basis<D>::modes][Basis<D>::nodes];
     double strong[D][D + 2][nodes];
     double bernstein[controls][modes];
+};
+
+// Non-owning view of the local Euler arrays. A tick can swap the backing
+// state, so take a new view after completing an interval.
+struct EulerView {
+    int count, faces, rowCount;
+    Cell<3> const *cells;
+    Modes<3, false> *state;
+    double *mass;
+    Mortar const *mortars;
+    MortarRow const *rows;
+    Basis<3> const *basis = nullptr;
 };
 
 template <int D>
@@ -125,12 +139,45 @@ constexpr std::size_t limitedBytes(std::size_t count, bool collect) {
     return count * (sizeof(Modes<D, sr>) + (collect ? sizeof(LimiterLoss<D>) : 0)) + sizeof(int);
 }
 
+// The two windows can have different extents. A fine-only tick may
+// complete the pending corrector of a much larger parent level.
+struct Tick {
+    int ghosts, endpointGhosts;
+    int boundary, firstWaiting;
+    bool drift, first;
+
+    std::size_t means(int active, int dimensions, bool ader) const {
+        return drift ? std::size_t(active) * dimensions * (ader ? 1 : 2) : 0;
+    }
+
+    template <int D, bool sr>
+    std::size_t bytes(Window step, bool ader) const {
+        auto const tail = means(step.active, D, ader) +
+            (sr ? 0 : std::size_t(boundary - firstWaiting) * 2);
+        return limitedBytes<D, sr>(step.finishing, !sr) + tail * sizeof(double);
+    }
+};
+
 // The same topology, basis and storage serve all three SSPRK stages.
 template <int D, bool relativistic>
 struct Device {
     virtual ~Device() = default;
+    virtual void setMixture(int count, int cells, int edges, bool ader, bool local) = 0;
+    virtual void uploadPartial(Partial field, std::size_t offset, double const *src, std::size_t n) = 0;
+    virtual void downloadPartial(Partial field, double *dst, std::size_t n) = 0;
+    virtual void prepareMixture(int stage) = 0;
+    virtual EulerView eulerView(int cells, int faces, int rows) = 0;
+    virtual void eulerStencil(int const *offsets, int count, int const *donors,
+        int entries, double updateSwitch, double const *project) = 0;
+    virtual double eulerRate(int count, int coarsest) = 0;
+    virtual void eulerSave(int count) = 0;
+    virtual void eulerRestore(int count) = 0;
+    virtual void eulerRead(Modes<D, relativistic> *dest, int count) = 0;
+    virtual bool eulerTick(Tick tick, SpaceTime<D> const *table) = 0;
     virtual void setRate(double x, double y, double z) = 0;
     virtual void refresh(double dt, unsigned char const *flags) = 0;
+    virtual void beginMassFluxes(std::size_t cells, int mortars) = 0;
+    virtual void exportMassFluxes(void *dest) = 0;
     virtual void sync(Modes<D, relativistic> const *all, Change<D> const *changes,
         int n, std::size_t bytes, int stage) = 0;
     virtual void saveBase() = 0;
@@ -144,6 +191,9 @@ struct Device {
     virtual bool limited(Modes<D, relativistic> *states, Limiter kind, bool patch, bool collect,
         int ghostCount, int stage, bool advance,
         amr::RkRotation const *rotation, int levels) = 0;
+    virtual bool subcycle(Modes<D, relativistic> *states, Tick tick,
+        SpaceTime<D> const *basis, amr::RkRotation const *rk,
+        amr::RotationProfile<3> const *ader, int levels) = 0;
     virtual void configureGhosts(Donors<D> const *sources, int n) = 0;
     virtual void configureMortars(MortarBasis<D> const &basis, Mortar const *faces, int n,
         MortarRow const *rows, int nr) = 0;
@@ -190,6 +240,14 @@ SpaceTime<D> const& spaceTime() {
             std::array<double, 4> unit{};
             unit[t] = 1;
             a.weight[t] = dgAnalyze<double, 1, 3, kSolverQuadrature>(unit)[0];
+        }
+        // An ADER face has D coordinates, including time.
+        for (int q = 0; q < Basis<D>::nodes; ++q) {
+            std::array<double, Basis<D>::nodes> unit{};
+            unit[q] = 1;
+            auto const v = dgAnalyze<double, D, 3, kSolverQuadrature>(unit);
+            for (int m = 0; m < Basis<D>::modes; ++m)
+                a.projectTime[m][q] = v[m];
         }
         // At degree two each strong derivative has exactly one source per
         // lower mode. Fold P1' = P0 and P2' = 3 P1 into the projection.
@@ -283,6 +341,7 @@ Basis<D> const& basis() {
 
 template <int D, bool relativistic>
 class Batch {
+    friend class EulerCycle;
     using State = Modes<D, relativistic>;
     std::vector<int> offset_;
     bool complete_ = true;
@@ -298,22 +357,199 @@ class Batch {
     };
     std::array<Prefix, 15> prefix_{};
     Window step_{};
-    int boundaryCount_ = 0;
+    int boundaryCount_ = 0, width_;
     std::unique_ptr<State[]> packed_;
     std::unique_ptr<Device<D, relativistic>> device_;
     // packed_ doubles as an exact mirror of input_ after a successful
     // predictor or combined RK stage. Compare bits, including signed zero.
     bool mirror_ = false, hadShocks_ = false, extended_ = false;
-    int ordinal_ = -1, nextStage_ = -1;
+    int ordinal_ = -1, nextStage_ = -1, coarsest_ = -1;
     std::size_t count_ = 0;
     double dt_ = 0, gamma_ = 0, pressureSwitch_ = 0;
     std::unique_ptr<std::uint64_t[]> edits_;
     std::vector<unsigned char> flags_;
 
+    // The same traversal packs a mortar and recovers its integral, without
+    // keeping another permutation alongside the exchange plan.
+    // Partial densities use the gas batch's fine-first cell numbering. The
+    // host only packs polynomial coefficients for the existing HPX exchanges.
+    int mixtureCount_ = 0;
+    std::vector<double> partials_;
+
+    template <int M>
+    void uploadPartial(Partial field, bool remote, auto &grids, auto const &get) {
+        int const first = remote ? step_.owned : 0;
+        int const cells = remote ? step_.imports : step_.active;
+        if (!cells || !mixtureCount_) return;
+        auto const stride = std::size_t(mixtureCount_) * M;
+        partials_.resize(cells * stride);
+        for (std::size_t p = 0; p < grids.size(); ++p) {
+            if (offset_[p] < first || offset_[p] >= first + cells) continue;
+            auto const &b = get(grids[p]);
+            auto *out = partials_.data() + (offset_[p] - first) * stride;
+            for (std::size_t i = 0; i < b.cells; ++i)
+                for (int s = 0; s < mixtureCount_; ++s) {
+                    if (remote && b.higher.empty()) {
+                        *out = b.density[s * b.cells + i];
+                        std::fill_n(out + 1, M - 1, 0.);
+                        out += M;
+                        continue;
+                    }
+                    auto const v = b.template load<double, M>(s, i);
+                    out = std::copy(v.begin(), v.end(), out);
+                }
+        }
+        device_->uploadPartial(field, first * stride, partials_.data(), cells * stride);
+    }
+
+    template <int M>
+    void downloadPartial(Partial field, int cells, auto &grids, auto const &get) {
+        if (!cells || !mixtureCount_) return;
+        auto const stride = std::size_t(mixtureCount_) * M;
+        partials_.resize(cells * stride);
+        device_->downloadPartial(field, partials_.data(), cells * stride);
+        for (std::size_t p = 0; p < grids.size(); ++p) {
+            if (offset_[p] < 0 || offset_[p] >= cells) continue;
+            auto &b = get(grids[p]);
+            auto const *in = partials_.data() + offset_[p] * stride;
+            for (std::size_t i = 0; i < b.cells; ++i)
+                for (int s = 0; s < mixtureCount_; ++s, in += M) {
+                    std::array<double, M> v;
+                    std::copy_n(in, M, v.begin());
+                    b.store(s, i, v);
+                }
+        }
+    }
+
+public:
+    void setMixture(int count, bool ader, bool local) {
+        if (count < 2 && !mixtureCount_) return;
+        mixtureCount_ = count < 2 ? 0 : count;
+        if (!mixtureCount_)
+            std::vector<double>().swap(partials_);
+        device_->setMixture(mixtureCount_, int(count_ + importedCells()), prefix_[0].faces, ader, local);
+    }
+
+    void startMixture(auto &grids, auto const &block, bool ader) {
+        if (!mixtureCount_) return;
+        for (std::size_t p = 0; p < grids.size(); ++p) {
+            if (offset_[p] < 0 || offset_[p] >= step_.active) continue;
+            auto &b = block(grids[p]);
+            b.deviceStages = true;
+            // Only HPX exports need host scratch. Synchronized RK sends
+            // the trial field directly, so reserve just its limiter budgets.
+            bool const history = !ader && step_.start >= 0;
+            int const stages = !partitioned_ ? 0 : history ? 2 : 1;
+            int const terms = ader ? SpaceTime<D>::modes : history ? Basis<D>::modes : 1;
+            b.start(Basis<D>::modes, stages, terms);
+        }
+        uploadPartial<Basis<D>::modes>(Partial::initial, false, grids,
+            [&](auto &g) -> auto const & { return block(g).initial(); });
+    }
+
+    void prepareMixture(auto &grids, auto const &block, int stage) {
+        if (!mixtureCount_) return;
+        device_->prepareMixture(stage);
+        if (partitioned_)
+            downloadPartial<Basis<D>::modes>(Partial::state, step_.active, grids,
+                [&](auto &g) -> auto & { return block(g).trial; });
+    }
+
+    void exportPrediction(auto &grids, auto const &block) {
+        if (partitioned_ && mixtureCount_)
+            downloadPartial<SpaceTime<D>::modes>(Partial::state, step_.active, grids,
+                [&](auto &g) -> auto & { return block(g).increments[0]; });
+    }
+
+    void importMixture(auto &grids, auto const &block, int stage) {
+        if (!mixtureCount_ || !step_.imports) return;
+        if (stage <= 0)
+            uploadPartial<Basis<D>::modes>(Partial::initial, true, grids,
+                [&](auto &g) -> auto const & { return block(g).initial(); });
+        if (stage < 0) {
+            uploadPartial<SpaceTime<D>::modes>(Partial::state, true, grids,
+                [&](auto &g) -> auto const & { return block(g).increments[0]; });
+        } else {
+            uploadPartial<Basis<D>::modes>(Partial::state, true, grids,
+                [&](auto &g) -> auto const & { return block(g).trial; });
+            if (stage && step_.start >= 0)
+                uploadPartial<Basis<D>::modes>(stage == 1 ? Partial::first : Partial::second,
+                    true, grids, [&](auto &g) -> auto const & { return block(g).increments[stage - 1]; });
+        }
+    }
+
+    void finishMixture(auto &grids, auto const &block, int stage) {
+        if (!mixtureCount_) return;
+        if (stage == 2 || stage < 0) {
+            downloadPartial<Basis<D>::modes>(Partial::result, step_.finishing, grids,
+                [&](auto &g) -> auto & { return block(g).trial; });
+        } else if (partitioned_ && step_.start >= 0) {
+            downloadPartial<Basis<D>::modes>(stage == 0 ? Partial::first : Partial::second,
+                step_.active, grids, [&](auto &g) -> auto & { return block(g).increments[stage]; });
+        }
+    }
+
+    void exportUniformTransfers(auto &b) {
+        if (!mixtureCount_) return;
+        device_->exportMassFluxes(b.storage.data());
+        auto const n = std::size_t(mixtureCount_);
+        partials_.resize(D * count_ * n);
+        device_->downloadPartial(Partial::transfers, partials_.data(), partials_.size());
+        for (std::size_t i = 0; i < D * count_; ++i)
+            for (std::size_t s = 0; s < n; ++s)
+                b.transfers[s * D * count_ + i] = partials_[i * n + s];
+    }
+
+    void exportMixtureTransfers(auto &grids, auto const &layout, auto const &interfaces,
+        std::span<double> results, auto const &block, bool subcycle) {
+        if (!mixtureCount_) return;
+        auto const n = std::size_t(mixtureCount_);
+        auto const stride = count_ + importedCells();
+        auto const size = (D * stride + prefix_[0].faces) * n;
+        partials_.resize(size);
+        device_->downloadPartial(Partial::transfers, partials_.data(), size);
+        for (std::size_t p = 0; p < grids.size(); ++p) {
+            if (offset_[p] < 0 || std::size_t(offset_[p]) >= count_) continue;
+            auto &b = block(grids[p]);
+            for (int d = 0; d < D; ++d) {
+                auto const *in = partials_.data() + (d * stride + offset_[p]) * n;
+                for (std::size_t i = 0; i < b.cells; ++i, in += n) {
+                    auto row = b.transfer(d, i);
+                    for (int s = 0; s < mixtureCount_; ++s)
+                        row[s] = in[s];
+                }
+            }
+        }
+        auto index = mortarIndex(subcycle);
+        for (std::size_t k = 0; k < interfaces.size(); ++k) {
+            auto const &[left, right, axis, half] = interfaces[k];
+            if (offset_[left.patch] < 0 || offset_[right.patch] < 0) continue;
+            std::size_t const j = half < 0 ? axis * stride + offset_[left.patch] + left.index :
+                D * stride + index(layout[left.patch].level, layout[right.patch].level);
+            std::copy_n(partials_.data() + j * n, n, results.data() + k * n);
+        }
+    }
+
+private:
+
+    auto mortarIndex(bool subcycle) const {
+        std::array<int, 15> next{};
+        for (int l = 0; l < 14; ++l)
+            next[l] = prefix_[l + 1].faces;
+        return [next, subcycle](int left, int right) mutable {
+            return next[subcycle ? std::max(left, right) : 0]++;
+        };
+    }
+
     void reserveLimited() {
         if (extended_)
             return;
-        auto const bytes = limitedBytes<D, relativistic>(count_, !relativistic);
+        auto bytes = limitedBytes<D, relativistic>(count_, !relativistic);
+        if (!relativistic && coarsest_ >= 0 && !partitioned_) {
+            // Up to two RK momentum means per direction. Each pair of
+            // waiting energy terms replaces a whole omitted endpoint cell.
+            bytes += count_ * 2 * D * sizeof(double);
+        }
         if (bytes <= (count_ + prefix_[0].imports) * sizeof(State)) {
             extended_ = true;
             return;
@@ -332,8 +568,8 @@ public:
         Options::Grid::Omega omega, bool hllc, auto const& stepSize,
         double uniformSpacing = 0, TransverseShocks<D> const* shocks = nullptr,
         std::span<typename amr::ExchangePlanD<D>::Halo const> halos = {}, bool subcycle = false,
-        bool ader = false, amr::distributed::Partition<D> const *partition = nullptr)
-      : partitioned_(partition != nullptr) {
+        bool ader = false, amr::distributed::Partition<D> const *partition = nullptr, int species = 0)
+      : partitioned_(partition != nullptr), width_(width), coarsest_(subcycle ? start : -1) {
         if (partition && ((!subcycle && start != -1) || halos.size() != layout.size()))
             throw std::invalid_argument("A CUDA partition requires the entire local exchange plan");
         if (std::size(interfaces) > std::numeric_limits<int>::max())
@@ -352,7 +588,7 @@ public:
         }
         // Distributed dispatch has already agreed on a common backend.
         if (!count || count + imported > std::numeric_limits<int>::max() ||
-            (!partition && !enabled(count))) {
+            (!partition && !enabled(count * std::max(1, species)))) {
             return;
         }
         auto const& options = getOptions().hydro;
@@ -403,8 +639,8 @@ public:
                 }
                 cell.scale = scale;
                 cell.h = h;
+                cell.rotationSlot = slot(level);
                 if constexpr (D == 3) {
-                    cell.rotationSlot = slot(level);
                     for (int d = 0; d < 3; ++d)
                         cell.center[d] = (x[d] + 0.5) * h - 0.5;
                 }
@@ -505,7 +741,7 @@ public:
                 for (int d = 0; d < D; ++d)
                     complete_ &= cell.low[d] >= 0 && cell.high[d] >= 0;
         }
-        if (subcycle && ader && !halos.empty()) {
+        if (subcycle && (ader || (!partition && !relativistic)) && !halos.empty()) {
             // The entropy stencil can also request a waiting coarse cell
             // across a fine edge or corner, without sharing a face.
             for (std::size_t p = 0; p < layout.size(); ++p) {
@@ -567,9 +803,7 @@ public:
             prefix_[l].faces += prefix_[l + 1].faces;
         if (prefix_[0].faces) {
             std::vector<Mortar> faces(prefix_[0].faces);
-            next.fill(0);
-            for (int l = 0; l < 14; ++l)
-                next[l] = prefix_[l + 1].faces;
+            auto index = mortarIndex(subcycle);
             for (auto const &face : interfaces) {
                 if (face.half < 0 || offset_[face.left.patch] < 0 || offset_[face.right.patch] < 0)
                     continue;
@@ -578,7 +812,7 @@ public:
                 int const left = layout[face.left.patch].level;
                 int const right = layout[face.right.patch].level;
                 bool const coarseLeft = left < right;
-                faces[next[slot(std::max(left, right))]++] = {
+                faces[index(left, right)] = {
                     coarseLeft ? r : l, coarseLeft ? l : r, -1, -1,
                     static_cast<unsigned char>(face.axis), static_cast<unsigned char>(face.half),
                     static_cast<unsigned char>(coarseLeft)};
@@ -610,6 +844,7 @@ public:
                 rows.data(), int(rows.size()));
         }
         step_ = {int(count), int(count), prefix_[0].faces, -1, prefix_[0].rows};
+        if (subcycle) dt_ = stepSize(start);
         if (partition) {
             boundaryCount_ = prefix_[0].boundary;
             step_.owned = int(count_);
@@ -629,19 +864,72 @@ public:
         if (start < 0 || finish < 0 || start >= int(prefix_.size()) || finish >= int(prefix_.size()))
             throw std::out_of_range("Invalid CUDA AMR tick");
         auto const &active = prefix_[start];
+        // A successful local endpoint mirrors precisely the prefix that
+        // starts next. Other selections require a complete upload.
+        mirror_ = mirror_ && !partitioned_ && step_.active == active.cells;
         step_ = {active.cells, prefix_[finish].cells, active.faces, start, active.rows};
         if (partitioned_) {
             step_.owned = int(count_);
             step_.imports = active.imports;
         }
         boundaryCount_ = active.boundary;
-        mirror_ = false;
         device_->select(step_);
     }
 
     std::size_t ownedCells() const { return count_; }
     int importedCells() const { return prefix_[0].imports; }
     bool waitingOnly() const { return !step_.active && step_.faces; }
+
+    // A single register spans every tick of a hierarchy attempt. A remote
+    // left state can supply a same-level flux to a locally owned right cell.
+    void beginMassFluxes(bool active) {
+        device_->beginMassFluxes(active ? count_ + importedCells() : 0,
+            active ? prefix_[0].faces : 0);
+    }
+
+    // Call after consuming the endpoint limiter losses. Reuse the host
+    // staging area and keep the resident mirror when its tail has room.
+    void exportMassFluxes(auto &grids, auto const &layout, auto const &interfaces,
+        std::span<double> integrals, auto const &flux, bool subcycle) {
+        auto const stride = count_ + importedCells();
+        auto const bytes = (D * stride + prefix_[0].faces) * sizeof(double);
+        auto const states = extended_ ?
+            (limitedBytes<D, relativistic>(count_, !relativistic) + sizeof(State) - 1) /
+                sizeof(State) : 0;
+        auto storage = std::as_writable_bytes(std::span(packed_.get(), std::max(states, stride)));
+        if (storage.size() < bytes || integrals.size() != interfaces.size())
+            throw std::length_error("Invalid CUDA hydro mass flux storage");
+        if (mirror_ && storage.size() - count_ * sizeof(State) >= bytes)
+            storage = storage.subspan(count_ * sizeof(State));
+        else
+            mirror_ = false;
+        device_->exportMassFluxes(storage.data());
+        for (std::size_t p = 0; p < layout.size(); ++p) {
+            if (offset_[p] < 0 || std::size_t(offset_[p]) >= count_) continue;
+            auto const size = layout[p].box.volume() * sizeof(double);
+            for (int d = 0; d < D; ++d)
+                std::memcpy(flux(grids[p], d),
+                    storage.data() + (d * stride + offset_[p]) * sizeof(double), size);
+        }
+        auto index = mortarIndex(subcycle);
+        for (std::size_t k = 0; k < interfaces.size(); ++k) {
+            auto const &[left, right, axis, half] = interfaces[k];
+            if (offset_[left.patch] < 0 || offset_[right.patch] < 0) continue;
+            auto const level = layout[left.patch].level;
+            if (half < 0) {
+                auto const i = offset_[left.patch] + left.index;
+                auto const j = axis * stride + i;
+                std::memcpy(&integrals[k], storage.data() + j * sizeof(double), sizeof(double));
+                // Interior planes store dt F / h. Patch seams use dt F,
+                // and must not also appear as interior cell transfers.
+                integrals[k] *= 1.0 / (width_ << level);
+                if (std::size_t(i) < count_) flux(grids[left.patch], axis)[left.index] = 0;
+            } else {
+                auto const j = D * stride + index(level, layout[right.patch].level);
+                std::memcpy(&integrals[k], storage.data() + j * sizeof(double), sizeof(double));
+            }
+        }
+    }
 
     // ExchangePlan already maps a remote patch to a compact donor strip.
     // Only the active part is transferred. Waiting parent histories and
@@ -709,9 +997,9 @@ public:
             device_->setRate(omega.x, omega.y, omega.z);
     }
 
-    bool compatible() const {
+    bool compatible(int coarsest = -1) const {
         auto const &o = getOptions().hydro;
-        return ordinal_ == deviceIndex() && gamma_ == o.gamma &&
+        return coarsest_ == coarsest && ordinal_ == deviceIndex() && gamma_ == o.gamma &&
             pressureSwitch_ == o.dualEnergy.pressureSwitch;
     }
 
@@ -801,6 +1089,10 @@ public:
             }
         }
         auto const words = std::size_t(n) * header;
+        // A subcycle's inactive suffix may contain pending increments
+        // or polynomials. Never stage a correction packet over them.
+        if (words + literals > std::size_t(step_.active) * width)
+            sparse = false;
         auto const *packet = sparse && n ?
             reinterpret_cast<Change<D> const *>(edits_.get() + split - words) : nullptr;
         device_->sync(sparse ? nullptr : packed_.get(), packet, sparse ? n : 0,
@@ -814,6 +1106,75 @@ public:
         device_->saveBase();
         mirror_ = true;
         nextStage_ = 0;
+    }
+
+    // On one owner the entire tick can run without publishing stage
+    // states. Return the finishing prefix, plus only the data required by
+    // the host's ordered drift reduction and entropy stencil.
+    template <bool ader>
+    bool subcycle(auto &grids, auto const &state, int finish, bool drift,
+        std::span<std::conditional_t<ader, amr::RotationProfile<3>, amr::RkRotation> const> rotation,
+        auto const &addDrift, auto const &saveEnergy) {
+        static_assert(!ader || !relativistic);
+        if (partitioned_ || step_.start < 0 || prefix_.at(finish).cells != step_.finishing)
+            throw std::logic_error("Invalid local CUDA hydro tick");
+        reserveLimited();
+        Tick const tick{prefix_[step_.start].ghosts, prefix_[finish].ghosts, boundaryCount_,
+            std::min(boundaryCount_, prefix_[finish].boundary), drift && !relativistic,
+            step_.start == coarsest_};
+        // SRHD has no intermediate entropy update or moment projection.
+        // Each finished prefix is already the next tick's exact input.
+        bool const publish = !relativistic || finish == coarsest_;
+        if (!relativistic || tick.first)
+            pack(grids, true);
+        SpaceTime<D> const *table = nullptr;
+        amr::RkRotation const *rk = nullptr;
+        amr::RotationProfile<3> const *profiles = nullptr;
+        if constexpr (ader) {
+            table = &spaceTime<D>();
+            profiles = rotation.data();
+        } else {
+            rk = rotation.data();
+        }
+        if (!device_->subcycle(publish ? packed_.get() : nullptr, tick, table, rk,
+                profiles, int(rotation.size())))
+            return false;
+        if constexpr (!relativistic) {
+            auto const *tail = reinterpret_cast<unsigned char const *>(packed_.get()) +
+                limitedBytes<D, false>(step_.finishing, true) - sizeof(int);
+            auto const read = [&](std::size_t index) {
+                double value;
+                std::memcpy(&value, tail + index * sizeof(double), sizeof(double));
+                return value;
+            };
+            // Reuse the old active mean rows before unpacking the new
+            // endpoints. The same host sum sees the same cells in order.
+            if (tick.drift) {
+                for (int s = 0; s < (ader ? 1 : 2); ++s) {
+                    for (std::size_t p = 0; p < grids.size(); ++p) {
+                        if (offset_[p] < 0 || offset_[p] >= step_.active) continue;
+                        auto &fields = state(grids[p]);
+                        auto const first = std::size_t(s) * step_.active + offset_[p];
+                        for (int d = 0; d < D; ++d)
+                            for (std::size_t i = 0; i < fields[d][0].size(); ++i)
+                                fields[d][0][i] = read((first + i) * D + d);
+                        addDrift(p, s + 1, fields);
+                    }
+                }
+            }
+            auto index = tick.means(step_.active, D, ader);
+            for (int j = tick.firstWaiting; j < tick.boundary; ++j) {
+                auto const [p, i] = boundary_[j];
+                saveEnergy(p, i, read(index), read(index + 1));
+                index += 2;
+            }
+        }
+        select(finish, finish);
+        if (publish) {
+            unpack(grids, state);
+            mirror_ = true;
+        }
+        return true;
     }
 
     // Try a closed three-stage step or one halo-assisted limiter pass.
@@ -875,6 +1236,7 @@ public:
         nextStage_ = -1;
         pack(grids, true, stage);
         if (partitioned_) importStates(grids);
+        else if (mixtureCount_) device_->prepareMixture(stage);
         if (!device_->apply(packed_.get(), rotation.data(), int(rotation.size()), stage))
             throw std::logic_error("Unexpected prediction in synchronized CUDA batch");
         mirror_ = true;
@@ -903,6 +1265,7 @@ public:
         std::span<amr::RkRotation const> rotation = {}, int stageIndex = 0) {
         pack(grids, alreadyLimited);
         if (partitioned_) importStates(grids);
+        else if (mixtureCount_) device_->prepareMixture(stageIndex);
         if (!device_->apply(packed_.get(), rotation.data(), int(rotation.size()), stageIndex)) {
             using Grid = std::remove_reference_t<decltype(grids[0])>;
             throw typename Grid::InvalidMean();
@@ -981,11 +1344,11 @@ Batch<D, sr> &resident(Cache<D, sr> &cache, auto const &layout, auto const &inte
     int width, Options::Grid::Omega omega, bool hllc, double dt, double h = 0,
     TransverseShocks<D> const *shocks = nullptr,
     std::span<typename amr::ExchangePlanD<D>::Halo const> halos = {},
-    bool ader = false, amr::distributed::Partition<D> const *partition = nullptr) {
+    bool ader = false, amr::distributed::Partition<D> const *partition = nullptr, int species = 0) {
     if (!cache.batch || !cache.batch->compatible()) {
         cache.batch.reset();
         cache.batch = std::make_shared<Batch<D, sr>>(layout, interfaces, -1, width,
-            omega, hllc, [dt](int) { return dt; }, h, shocks, halos, false, ader, partition);
+            omega, hllc, [dt](int) { return dt; }, h, shocks, halos, false, ader, partition, species);
     } else {
         cache.batch->setRate(omega);
         cache.batch->refresh(dt, shocks);
@@ -995,10 +1358,10 @@ Batch<D, sr> &resident(Cache<D, sr> &cache, auto const &layout, auto const &inte
 
 template <int D, class Gas, bool sr>
 Batch<D, sr> &uniformBatch(Cache<D, sr> &cache, int width, double dt, double h,
-    TransverseShocks<D> const *shocks = nullptr) {
+    TransverseShocks<D> const *shocks = nullptr, int species = 0) {
     std::array const layout{amr::PatchBox<D>{0, amr::Region<D>(width)}};
-    return resident(cache, layout, std::span<amr::Interface const>{}, width, {},
-        !std::is_same_v<Gas, SRHDStateHLL<double, D>>, dt, h, shocks);
+    return resident<D, sr>(cache, layout, std::span<amr::Interface const>{}, width, {},
+        !std::is_same_v<Gas, SRHDStateHLL<double, D>>, dt, h, shocks, {}, false, nullptr, species);
 }
 
 template <int D, class Gas>

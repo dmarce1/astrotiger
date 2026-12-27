@@ -40,6 +40,7 @@ struct GravityCheckpoint {
     double constant;
     // A non-null vector selects a joint checkpoint, even when empty before a read.
     std::vector<dark_matter::Particle> *particles = nullptr;
+    gravity::Method method = gravity::Method::multigrid;
 };
 
 namespace detail {
@@ -89,6 +90,8 @@ void output(
     auto const names = Hierarchy::State::getFieldNames();
     constexpr int modes = kModeSize<D, Hierarchy::order>;
     int const speciesCount = detail::speciesCount(mesh);
+    visualization::writeComposition(file.get(), speciesCount, filename);
+    bool const molecularWeight = visualization::hasMolecularWeight(speciesCount);
     auto const variables = [&](auto&& write) {
         for (size_t f = 0; f < names.size(); ++f) {
             for (int m = 0; m < modes; ++m) {
@@ -198,6 +201,12 @@ void output(
             check(DBPutQuadvar1(file.get(), name.c_str(), "mesh", values, cells.data(), D,
                 nullptr, 0, DB_DOUBLE, DB_ZONECENT, options.get()));
         });
+        if (molecularWeight) {
+            // Recover from the original code-unit state before output conversions.
+            axis[0].resize(count);
+            visualization::writeMolecularWeight(
+                file.get(), partial, axis[0], cells, options.get(), filename, state);
+        }
         check(DBSetDir(file.get(), "/"));
     }
     // Publish the same ordered patch list for the root mesh and every variable.
@@ -219,6 +228,15 @@ void output(
     variables([&](std::string const& name, size_t, int, int) {
         publish(name, DB_QUADVAR, DBPutMultivar);
     });
+    if (molecularWeight) {
+        publish(visualization::kMolecularWeightName, DB_QUADVAR, DBPutMultivar);
+        if (getOptions().hydro.sahaH2)
+            publish(visualization::kH2FractionName, DB_QUADVAR, DBPutMultivar);
+        if (getOptions().hydro.sahaDeuterium) {
+            publish(visualization::kHDFractionName, DB_QUADVAR, DBPutMultivar);
+            publish(visualization::kD2FractionName, DB_QUADVAR, DBPutMultivar);
+        }
+    }
     check(DBClose(file.release()));
     pending.publish(filename);
     visualization::recordFrame(
@@ -300,13 +318,16 @@ namespace detail {
                 if (version == 1)
                     forbid("dimensions", "layout_mode", "block_size");
                 if (!hasGravity)
-                    forbid("gravity_box_length", "gravity_constant");
+                    forbid("gravity_box_length", "gravity_constant", "gravity_solver");
                 if (version != 8 && (file.attrExists("particle_count") || file.nameExists("particles"))) {
                     throw std::runtime_error("Unexpected AMR particle data in " + path);
                 }
+                if (version != 4)
+                    forbid("mhd_ct");
                 if (version != 5 && version != 7)
                     forbid("scale_initial", "scale_rate", "hubble_constant", "omega_radiation",
-                        "omega_matter", "omega_curvature", "omega_lambda", "contracting");
+                        "omega_matter", "omega_curvature", "omega_lambda", "contracting",
+                        "scale_factor", "scale_derivative");
                 if (version != 3 && version != 7)
                     forbid("omega_x", "omega_y", "omega_z");
                 if (version != 7)
@@ -318,6 +339,10 @@ namespace detail {
             if (gravity) {
                 require("gravity_box_length", gravity->length);
                 require("gravity_constant", gravity->constant);
+                if (writing || file.attrExists("gravity_solver"))
+                    require("gravity_solver", int(gravity->method));
+                else if (gravity->method != gravity::Method::multigrid)
+                    throw std::runtime_error("Legacy AMR gravity checkpoints use multigrid");
             }
             if ((version == 4) != mhd) {
                 throw std::runtime_error("Incompatible AMR fluid model in " + path);
@@ -370,12 +395,6 @@ namespace detail {
                 require("gamma", gamma);
                 ct = mesh.useCT();
                 require("mhd_ct", int(ct));
-                if constexpr (!writing) {
-                    if (!ct &&
-                        (file.nameExists("ct_background") || file.nameExists("ct_potential"))) {
-                        throw std::runtime_error("Unexpected AMR CT data in " + path);
-                    }
-                }
             } else if constexpr (requires { requires State::kHelmholtz; }) {
                 State::checkpointEos(require);
             } else if constexpr (requires { requires State::kSRHD; }) {
@@ -389,11 +408,18 @@ namespace detail {
                 require("pressure_switch", getOptions().hydro.dualEnergy.pressureSwitch);
                 require("update_switch", getOptions().hydro.dualEnergy.updateSwitch);
             }
+            if constexpr (!writing) {
+                if (!ct && (file.nameExists("ct_background") || file.nameExists("ct_potential"))) {
+                    throw std::runtime_error("Unexpected AMR CT data in " + path);
+                }
+            }
             int const nSpecies = expected.value_or(speciesCount(mesh));
             if (nSpecies && !requires { mesh.species(0); }) {
                 throw std::invalid_argument("Species require a hydro mesh");
             }
-            checkpoint::speciesMetadata<writing>(file, path, nSpecies, require);
+            constexpr int modes = kModeSize<D, Hierarchy::order>;
+            bool const modal =
+                checkpoint::speciesMetadata<writing>(file, path, nSpecies, modes, require);
             require("amr_threshold", getOptions().amr.threshold);
             require("regrid_interval", getOptions().amr.regridInterval);
             step.cycle = attribute("cycle", step.cycle);
@@ -477,7 +503,6 @@ namespace detail {
                 }
                 total += box.volume();
             }
-            constexpr int modes = kModeSize<D, Hierarchy::order>;
             hsize_t const shape[] = {modes, total};
             H5::DataSpace const space(2, shape);
             auto const& type = checkpoint::dataType<double>();
@@ -536,7 +561,8 @@ namespace detail {
                             }
                         }
                     }
-                    if constexpr (!writing) {
+                    // Helmholtz means require the partial densities read below.
+                    if constexpr (!writing && !requires { requires State::kHelmholtz; }) {
                         for (size_t i = 0; i < slab[1]; ++i) {
                             State mean;
                             for (int f = 0; f < State::fieldCount(); ++f) {
@@ -558,6 +584,12 @@ namespace detail {
                     hsize_t const dimensions[] = {hsize_t(nSpecies), total};
                     H5::DataSpace const planes(2, dimensions);
                     auto const data = dataset("species", type, planes);
+                    hsize_t const modalShape[] = {hsize_t(nSpecies), modes - 1, total};
+                    H5::DataSpace const modalSpace(3, modalShape);
+                    std::optional<H5::DataSet> modalData;
+                    if (modal) {
+                        modalData.emplace(dataset("species_modes", type, modalSpace));
+                    }
                     if constexpr (!writing) {
                         composition.resize(count);
                     }
@@ -567,17 +599,39 @@ namespace detail {
                         hsize_t const slab[] = {hsize_t(nSpecies), hsize_t(box.volume())};
                         H5::DataSpace const memory(2, slab);
                         planes.selectHyperslab(H5S_SELECT_SET, slab, start);
+                        auto const transfer = [&](auto means, auto higher, auto const& rho) {
+                            checkpoint::checkSpeciesModeSize(
+                                means.size(), higher.size(), modes, path);
+                            if constexpr (!writing) {
+                                data.read(means.data(), type, memory, planes);
+                            }
+                            checkpoint::checkSpecies(means, nSpecies, rho[0], path);
+                            hsize_t const modalSlab[] = {slab[0], modes - 1, slab[1]};
+                            H5::DataSpace const modalMemory(3, modalSlab);
+                            if (modal) {
+                                hsize_t const offset[] = {0, 0, start[1]};
+                                modalSpace.selectHyperslab(H5S_SELECT_SET, modalSlab, offset);
+                                if constexpr (!writing) {
+                                    modalData->read(higher.data(), type, modalMemory, modalSpace);
+                                }
+                            }
+                            checkpoint::speciesModes<writing>(
+                                modal, means, higher, nSpecies, rho, path);
+                            if constexpr (writing) {
+                                data.write(means.data(), type, memory, planes);
+                                if (modal) {
+                                    modalData->write(higher.data(), type, modalMemory, modalSpace);
+                                }
+                            }
+                        };
                         if constexpr (writing) {
-                            auto const patch = mesh.species(p);
-                            checkpoint::checkSpecies(
-                                patch, nSpecies, mesh.state(p).getDensity()[0], path);
-                            data.write(patch.data(), type, memory, planes);
+                            transfer(
+                                mesh.species(p), mesh.speciesModes(p), mesh.state(p).getDensity());
                         } else {
                             auto& block = composition[p];
-                            block.resize(nSpecies, slab[1]);
-                            data.read(block.density.data(), type, memory, planes);
-                            checkpoint::checkSpecies(
-                                block.density, nSpecies, incoming[p].getDensity()[0], path);
+                            block.resize(nSpecies, slab[1], modes);
+                            transfer(std::span(block.density), std::span(block.higher),
+                                incoming[p].getDensity());
                         }
                         start[1] += slab[1];
                     }

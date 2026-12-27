@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <span>
 #include <valarray>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <hpx/hpx_init.hpp>
@@ -227,6 +228,200 @@ TEST(CudaLimiter, MixedLevelsUseBothGhostOrientations) {
         checkMixed<amr::Hydro>(stepping, 4);
         checkMixed<amr::AderHydro>(stepping, 1);
     }
+}
+
+template <typename Mesh>
+void checkLocalTicks() {
+    // A small fine corner forces the first RK tick to retain more
+    // projection scratch than the finishing modes occupy. Its entropy
+    // stencil reaches waiting parent cells across both periodic seams.
+    Mesh mesh(8, 1);
+    mesh.reset({{0, {{0, 0}, {6, 8}}}, {0, {{6, 0}, {8, 6}}},
+        {1, {{12, 12}, {16, 16}}}});
+    mesh.initialize(smooth);
+    auto reference = mesh;
+    constexpr bool rk = Mesh::Grid::RungeKutta::stageCount() != 0;
+    constexpr auto subcycle = amr::TimeStepping::subcycle;
+    double time = 0;
+    int step = 0;
+    for (auto stepping : {subcycle, subcycle, amr::TimeStepping::synchronized, subcycle}) {
+        SCOPED_TRACE(step);
+        if (step == 1) {
+            // A host edit outside the entropy tracer must be observed by
+            // the warm mirror, alongside the changed dyadic time step.
+            mesh.state(0)[2][0][0] *= 1.001;
+            reference.state(0)[2][0][0] *= 1.001;
+        }
+        double const stop = time + (step == 1 ? .0007 : .001);
+        ScopedMode const cpu(Mode::cpu);
+        double const dt = reference.advance(time, stop, stepping);
+        ScopedMode const device(Mode::gpu);
+        auto const before = astro_cuda::transfers();
+        auto const limits = gpu::completedLimits(), batches = gpu::completedBatches();
+        ASSERT_EQ(mesh.advance(time, stop, stepping), dt);
+        auto const after = astro_cuda::transfers();
+        auto const ticks = stepping == subcycle ? 2u : 1u;
+        EXPECT_EQ(gpu::completedLimits() - limits, ticks * (rk ? 4u : 1u));
+        EXPECT_EQ(gpu::completedBatches() - batches, ticks * (rk ? 3u : 1u));
+        if (stepping == subcycle) {
+            EXPECT_EQ(after.downloads - before.downloads, ticks);
+            auto const n = mesh.lastCellUpdates();
+            auto const bytes = gpu::limitedBytes<2, false>(n, true) + sizeof(int) +
+                n * (rk ? 4 : 2) * sizeof(double);
+            EXPECT_GE(after.bytesToHost - before.bytesToHost, bytes);
+            EXPECT_LE(after.bytesToHost - before.bytesToHost, bytes + 60 * 2 * sizeof(double));
+            if (step == 1) {
+                EXPECT_LE(after.uploads - before.uploads, ticks);
+                EXPECT_LT(after.bytesToDevice - before.bytesToDevice,
+                    (n * sizeof(gpu::Modes<2, false>)));
+            }
+        }
+        for (std::size_t p = 0; p < mesh.size(); ++p)
+            compare(reference.state(p), mesh.state(p));
+        time += dt;
+        ++step;
+    }
+}
+
+TEST(CudaLimiter, SubcycledRkAndAderReturnOnlyEndpointsAndMeans) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    checkLocalTicks<amr::Hydro>();
+    checkLocalTicks<amr::AderHydro>();
+}
+
+template <class Mesh>
+void checkSubcycleMass() {
+    Mesh mesh(8, 1);
+    mesh.reset({{0, {{0, 0}, {4, 8}}}, {1, {{8, 0}, {16, 16}}}});
+    mesh.initialize(smooth);
+    auto reference = mesh;
+    auto const mass = [](Mesh &grid) {
+        std::vector<std::vector<double>> change(grid.size());
+        for (std::size_t p = 0; p < grid.size(); ++p)
+            change[p].resize(grid.state(p)[0][0].size());
+        grid.visitMassFluxes([&](auto left, auto right, double dl, double dr) {
+            change[left.patch][left.index] -= dl;
+            change[right.patch][right.index] += dr;
+        });
+        return change;
+    };
+    typename Mesh::Kick kick;
+    kick.recordMass = true;
+    double t = 0.;
+    for (double stop : {.001, .0015}) {
+        ScopedMode const cpu(Mode::cpu);
+        auto const dt = reference.advance(t, stop, amr::TimeStepping::subcycle, kick);
+        ScopedMode const device(Mode::gpu);
+        auto const limits = gpu::completedLimits();
+        ASSERT_EQ(mesh.advance(t, stop, amr::TimeStepping::subcycle, kick), dt);
+        EXPECT_GT(gpu::completedLimits(), limits);
+        auto const expected = mass(reference);
+        auto const observed = mass(mesh);
+        double peak = 0.;
+        for (std::size_t p = 0; p < mesh.size(); ++p)
+            for (std::size_t i = 0; i < expected[p].size(); ++i) {
+                peak = std::max(peak, std::abs(expected[p][i]));
+                EXPECT_NEAR(observed[p][i], expected[p][i], 1.e-12);
+            }
+        EXPECT_GT(peak, 1.e-10);
+        t += dt;
+    }
+}
+
+TEST(CudaLimiter, SubcycleMassFluxesIncludeBothFineTicks) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    checkSubcycleMass<amr::Hydro>();
+    checkSubcycleMass<amr::AderHydro>();
+}
+
+TEST(CudaLimiter, RelativisticTicksPublishOnlyAtSynchronization) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    using Mesh = amr::HydroImpl<amr::Hydro::RK, 2, SRHDStateHLLC>;
+    Mesh mesh(8, 1);
+    mesh.reset({{0, {{0, 0}, {4, 8}}}, {1, {{8, 0}, {16, 7}}}, {1, {{8, 7}, {16, 16}}}});
+    mesh.initialize([](auto const &x) {
+        return Mesh::State::fromPrimitive(1. + .07 * std::sin(5. * x[0] - x[1]),
+            {.18 + .06 * x[1], -.13 + .04 * std::cos(4. * x[0])}, .7 + .09 * x[0]);
+    });
+    auto reference = mesh;
+    double time = 0;
+    for (double stop : {.001, .0017}) {
+        constexpr auto stepping = amr::TimeStepping::subcycle;
+        ScopedMode const cpu(Mode::cpu);
+        double const dt = reference.advance(time, stop, stepping);
+        ScopedMode const device(Mode::gpu);
+        auto const before = astro_cuda::transfers();
+        auto const limits = gpu::completedLimits(), batches = gpu::completedBatches();
+        ASSERT_EQ(mesh.advance(time, stop, stepping), dt);
+        auto const after = astro_cuda::transfers();
+        EXPECT_EQ(gpu::completedLimits() - limits, 8u);
+        EXPECT_EQ(gpu::completedBatches() - batches, 6u);
+        EXPECT_EQ(after.downloads - before.downloads, 1u);
+        EXPECT_EQ(after.bytesToHost - before.bytesToHost,
+            (gpu::limitedBytes<2, true>(mesh.cells(), false)));
+        if (time > 0) EXPECT_EQ(after.uploads - before.uploads, 0u);
+        for (std::size_t p = 0; p < mesh.size(); ++p)
+            compare(reference.state(p), mesh.state(p));
+        time += dt;
+    }
+}
+
+TEST(CudaLimiter, RelativisticTickFailureSurvivesUntilSynchronization) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    ScopedMode const device(Mode::gpu);
+    using Mesh = amr::HydroImpl<amr::Hydro::RK, 2, SRHDStateHLLC>;
+    Mesh::Layout const layout{{0, {{0, 0}, {4, 8}}}, {1, {{8, 0}, {16, 16}}}};
+    amr::ExchangePlanD<2> const plan(layout, 8);
+    std::vector<Mesh::Grid> grids;
+    std::vector<Mesh::Fields> initial;
+    for (auto const &[level, box] : layout) {
+        auto &grid = grids.emplace_back(box, 1. / (8 << level));
+        grid.initialize([](auto const &) {
+            return Mesh::State::fromPrimitive(1., {.05, .04}, .7);
+        });
+        grid.beginStep();
+        initial.push_back(grid.prepareStage(0));
+    }
+    gpu::Batch<2, true> batch(layout, plan.interfaces, 0, 8, {}, true,
+        [](int level) { return .001 / (1 << level); }, 0, nullptr, plan.halos, true);
+    ASSERT_TRUE(bool(batch));
+    int published = 0;
+    auto const target = [&](auto &grid) -> auto & {
+        ++published;
+        return grid.prepareStage(0);
+    };
+    auto const unused = [](auto const &...) { FAIL() << "SRHD has no tracer exchanges"; };
+    auto const tick = [&](int start, int finish) {
+        batch.select(start, finish);
+        return batch.subcycle<false>(grids, target, finish, false, {}, unused, unused);
+    };
+    // One interior parent starts just inside the physical cone, but
+    // within the device's ambiguity margin. It waits on the second tick.
+    auto &u = grids[0].prepareStage(0);
+    int const i = 2 * 8 + 4;
+    u[0][0][i] = std::sqrt(3.) * (1. - 0x1p-50);
+    u[1][0][i] = 0;
+    u[2][0][i] = u[3][0][i] = 1;
+    auto const before = astro_cuda::transfers();
+    auto const limits = gpu::completedLimits(), batches = gpu::completedBatches();
+    ASSERT_TRUE(tick(0, 1));
+    EXPECT_EQ(astro_cuda::transfers().downloads, before.downloads);
+    EXPECT_FALSE(tick(1, 0));
+    EXPECT_EQ(published, 0);
+    EXPECT_EQ(gpu::completedLimits(), limits);
+    EXPECT_EQ(gpu::completedBatches(), batches);
+    // Retry from the untouched snapshot with no stale status or registers.
+    grids[0].prepareStage(0);
+    auto const retry = astro_cuda::transfers();
+    ASSERT_TRUE(tick(0, 1));
+    ASSERT_TRUE(tick(1, 0));
+    EXPECT_EQ(astro_cuda::transfers().bytesToDevice - retry.bytesToDevice,
+        (batch.ownedCells() * sizeof(gpu::Modes<2, true>)));
+    EXPECT_EQ(published, 2);
+    EXPECT_EQ(gpu::completedLimits() - limits, 8u);
+    EXPECT_EQ(gpu::completedBatches() - batches, 6u);
+    for (std::size_t p = 0; p < grids.size(); ++p)
+        compare(initial[p], grids[p].state());
 }
 
 TEST(CudaLimiter, RejectionPreservesOriginalStateAndForcesFreshUpload) {

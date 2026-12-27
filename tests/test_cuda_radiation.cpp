@@ -2,9 +2,12 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -127,6 +130,7 @@ TEST(CudaRadiation, ResidentOddAndEvenOctantsAgreeWithFullPeriodicCubes) {
 
 template <int D>
 void compareDg() {
+    ScopedMode const initializeOnHost(Mode::cpu);
     constexpr int width = 5;
     using Grid = HyperSubgrid<double, D, width, 3, ImexTransport<3>, RadiationState>;
     Grid grid;
@@ -148,7 +152,14 @@ void compareDg() {
         };
         auto const completed = astro_cuda::radiationSteps();
         auto const expected = derivative(Mode::cpu);
+        auto const before = astro_cuda::transfers();
         auto const actual = derivative(Mode::gpu);
+        auto const after = astro_cuda::transfers();
+        bool const cold = depth == 0;
+        EXPECT_EQ(after.uploads - before.uploads, 1u + cold);
+        EXPECT_EQ(after.bytesToDevice - before.bytesToDevice,
+            actual[0][0].size() * sizeof(astro_cuda::RadiationModes<D>) +
+                cold * sizeof(astro_cuda::hydro::Basis<D>));
         ASSERT_EQ(astro_cuda::radiationSteps(), completed + 1);
         double worst = 0;
         for (int f = 0; f <= D; ++f) {
@@ -162,6 +173,13 @@ void compareDg() {
         }
         EXPECT_LT(worst, 2.e-13) << D << "D, depth " << depth;
     }
+    ScopedMode const device(Mode::gpu);
+    ASSERT_TRUE(grid.tryCudaScattering(.001, .2, 0, 2));
+    auto const before = astro_cuda::transfers();
+    grid.enforceRealizability();
+    EXPECT_EQ(astro_cuda::transfers().uploads - before.uploads, 2u);
+    grid.enforceRealizability();
+    EXPECT_EQ(astro_cuda::transfers().uploads - before.uploads, 3u);
 }
 
 TEST(CudaRadiation, M1ModalDerivativeThinAndThick) {
@@ -170,6 +188,69 @@ TEST(CudaRadiation, M1ModalDerivativeThinAndThick) {
     }
     compareDg<2>();
     compareDg<3>();
+}
+
+template <int D>
+void splitScratch() {
+    using Cell = astro_cuda::RadiationModes<D>;
+    using Cache = astro_cuda::M1Cache<D>;
+    auto basis = astro_cuda::hydro::basis<D>();
+    Cache cache;
+    std::unique_ptr<double[]> scales;
+    for (int width : {3, 5, 3}) {
+        int const count = width * width * (D == 3 ? width : 1);
+        std::vector<Cell> input(count), actual(count), expected(count);
+        for (int i = 0; i < count; ++i)
+            input[i].value[D][0] = 1. + .01 * i;
+        auto const run = [&](Cache &owner, bool cold) {
+            auto const before = astro_cuda::transfers();
+            ASSERT_TRUE(owner.run(basis, input.data(), actual.data(), scales, width, count, .01, 0));
+            EXPECT_EQ(astro_cuda::transfers().uploads - before.uploads, 1u + cold);
+            EXPECT_FALSE(scales);
+            ASSERT_TRUE(astro_cuda::radiationDerivative(basis, input.data(), expected.data(),
+                scales, width, count, .01, 0));
+            EXPECT_EQ(std::memcmp(expected.data(), actual.data(), count * sizeof(Cell)), 0);
+        };
+        run(cache, true);
+        input[0].value[0][0] = .08;
+        run(cache, false);
+        auto copy = cache;
+        run(copy, true);
+        auto moved = std::move(copy);
+        run(moved, false);
+        run(copy, true);
+        copy = cache;
+        run(copy, true);
+        run(cache, false);
+
+        // Mutate a used coefficient without changing the address.
+        auto const original = actual;
+        basis.derivative[0][0][0] += 1.;
+        run(cache, true);
+        EXPECT_NE(std::memcmp(original.data(), actual.data(), count * sizeof(Cell)), 0);
+        basis = astro_cuda::hydro::basis<D>();
+        run(cache, true);
+        EXPECT_EQ(std::memcmp(original.data(), actual.data(), count * sizeof(Cell)), 0);
+
+        auto const completed = astro_cuda::radiationSteps();
+        EXPECT_FALSE(cache.run(basis, input.data(), actual.data(), scales, width, count - 1, .01, 0));
+        EXPECT_EQ(std::memcmp(original.data(), actual.data(), count * sizeof(Cell)), 0);
+        input[0].value[D][0] = -1;
+        EXPECT_FALSE(cache.run(basis, input.data(), actual.data(), scales, width, count, .01, 0));
+        EXPECT_EQ(astro_cuda::radiationSteps(), completed);
+        EXPECT_EQ(std::memcmp(original.data(), actual.data(), count * sizeof(Cell)), 0);
+        input[0].value[D][0] = 1.;
+        run(cache, true);
+        EXPECT_TRUE(cache.run(basis, input.data(), nullptr, scales, width, count, 0., 0.));
+        run(cache, false);
+    }
+}
+
+TEST(CudaRadiation, SplitM1ScratchOwnershipBasisAndRetry) {
+    if (!astro_cuda::available())
+        GTEST_SKIP();
+    splitScratch<2>();
+    splitScratch<3>();
 }
 
 void compareModes(auto const &actual, auto const &expected, double tolerance) {
@@ -415,6 +496,74 @@ TEST(CudaRadiation, AnisotropicPeriodicTransportAndBoundaryFallback) {
     }
     comparePeriodic<M2>();
     comparePeriodic<M3>();
+}
+
+template <class State>
+void checkWorkspace(astro_cuda::GrayWorkspace &workspace, bool cold) {
+    constexpr int order = rank<State>;
+    auto rule = astro_cuda::angularRule(order);
+    std::size_t const length = 3 * (rule.n / 2) + 4 * rule.n;
+    std::vector<double> table(rule.data, rule.data + length);
+    rule.data = table.data();
+    std::vector<State> input(24), actual(24), expected(24);
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        double const e = 1. + .01 * i;
+        input[i] = {e, .001, 0, 0, e / 3, 0, 0, e / 3, 0};
+    }
+    auto const run = [&](auto &owner, int x, int y, bool first) {
+        astro_cuda::RadiationGrid const grid{{x, y, 1}};
+        auto const before = astro_cuda::transfers();
+        ASSERT_TRUE(owner.step(order, grid, input.data(), actual.data(), .15, .9, rule));
+        auto const after = astro_cuda::transfers();
+        EXPECT_EQ(after.uploads - before.uploads, first ? 3u : 1u);
+        EXPECT_EQ(after.bytesToDevice - before.bytesToDevice,
+            x * y * sizeof(State) + first * (length * sizeof(double) + sizeof(int)));
+        EXPECT_EQ(after.downloads - before.downloads, 2u);
+        ASSERT_TRUE(astro_cuda::radiationTransport(order, grid, input.data(), expected.data(),
+            1, .15, .9, 0, rule));
+        EXPECT_EQ(std::memcmp(actual.data(), expected.data(), x * y * sizeof(State)), 0);
+    };
+    run(workspace, 4, 6, cold);
+    input[3][1] = -.002;
+    run(workspace, 6, 4, false);
+    auto moved = std::move(workspace);
+    run(moved, 4, 6, false);
+    run(workspace, 4, 6, true);
+    workspace = std::move(moved);
+    table[0] = std::nextafter(table[0], 1.);
+    run(workspace, 4, 6, true);
+    run(workspace, 4, 6, false);
+    table[0] = astro_cuda::angularRule(order).data[0];
+    run(workspace, 4, 6, true);
+    run(workspace, 3, 4, true);
+    run(workspace, 4, 6, true);
+
+    auto const previous = actual;
+    auto const completed = astro_cuda::radiationSteps();
+    EXPECT_FALSE(workspace.step(order, {{4, 6, 1}, 0}, input.data(), actual.data(), .15, .9, rule));
+    EXPECT_FALSE(workspace.step(order, {{4, 6, 1}, 2}, input.data(), actual.data(), .15, .9, rule));
+    EXPECT_FALSE(workspace.step(order, {{4, 0, 1}}, input.data(), actual.data(), .15, .9, rule));
+    EXPECT_FALSE(workspace.step(4, {{4, 6, 1}}, input.data(), actual.data(), .15, .9, rule));
+    auto const smooth = input[0];
+    input[0] = {1, 1, 0, 0, 1};
+    if constexpr (order == 3)
+        input[0][9] = 1;
+    EXPECT_FALSE(workspace.step(order, {{4, 6, 1}}, input.data(), actual.data(), .15, .9, rule));
+    EXPECT_EQ(actual, previous);
+    EXPECT_EQ(astro_cuda::radiationSteps(), completed);
+    input[0] = smooth;
+    run(workspace, 4, 6, true);
+}
+
+TEST(CudaRadiation, GrayWorkspaceOwnershipShapeRuleAndRetry) {
+    if (!astro_cuda::available())
+        GTEST_SKIP();
+    static_assert(!std::is_copy_constructible_v<astro_cuda::GrayWorkspace>);
+    astro_cuda::GrayWorkspace workspace;
+    checkWorkspace<M2>(workspace, true);
+    checkWorkspace<M3>(workspace, true);
+    checkWorkspace<M2>(workspace, true);
+    checkWorkspace<M2>(workspace, false);
 }
 
 }    // namespace

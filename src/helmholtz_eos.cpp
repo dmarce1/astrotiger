@@ -2,11 +2,14 @@
 #include <algorithm>
 #include <cfenv>
 #include <cmath>
+#include <ranges>
+#include <vector>
 
 #include <helmholtz/device.hpp>
 #include <helmholtz/eos.hpp>
 
 #include "helmholtz_state.hpp"
+#include "saha.hpp"
 
 namespace stellar_eos {
 namespace {
@@ -16,19 +19,20 @@ namespace {
     // Keep the library's bracket, Coulomb branch search and noise handling for
     // difficult states. The answer must never depend on the previous cell.
     bool solve(helmholtz::TableView const& table, double rho, double target,
-        helmholtz::Variable variable, double& t, helmholtz::Result& result) {
+        helmholtz::Variable variable, double& t, helmholtz::Result& result,
+        chemistry::Plasma<double> plasma) {
         using namespace helmholtz;
-        auto const& h = getOptions().hydro;
         constexpr double gasConstant = 8.314462618e7, radiationConstant = 7.5657e-15;
         bool const energy = variable == Variable::energy;
         double const specific = energy ? target : target / rho;
+        // mu = abar / (1 + zbar). Keep the fixed-composition operation order.
         double const ideal =
-            specific * h.abar / ((energy ? 1.5 : 1.0) * gasConstant * (1 + h.zbar));
+            specific * plasma.abar / ((energy ? 1.5 : 1.0) * gasConstant * (1 + plasma.zbar));
         double const radiation =
             std::sqrt(std::sqrt((energy ? rho * target : 3.0 * target) / radiationConstant));
         t = std::min(ideal, radiation);
         for (int i = 0; i < 8; ++i) {
-            if (evaluate(table, {t, rho, h.abar, h.zbar}, result) != Status::success ||
+            if (evaluate(table, {t, rho, plasma.abar, plasma.zbar}, result) != Status::success ||
                 result.coulomb_suppressed || result.plasma_coupling >= 1) {
                 break;
             }
@@ -43,14 +47,15 @@ namespace {
             }
             t -= step;
         }
-        return temperature(table, rho, target, {h.abar, h.zbar}, variable, Component::total, t) ==
+        return temperature(table, rho, target, {plasma.abar, plasma.zbar}, variable, Component::total, t) ==
             Status::success &&
-            evaluate(table, {t, rho, h.abar, h.zbar}, result) == Status::success;
+            evaluate(table, {t, rho, plasma.abar, plasma.zbar}, result) == Status::success;
     }
 
-    Thermal invert(double rho, double target, helmholtz::Variable variable) {
+    Thermal invert(double rho, double target, helmholtz::Variable variable,
+        chemistry::Plasma<double> plasma) {
         using namespace helmholtz;
-        if (!(rho > 0 && target > 0)) {
+        if (!(rho > 0 && target > 0 && plasma.abar > 0 && plasma.zbar > 0)) {
             return {};
         }
         static Eos const eos;
@@ -67,16 +72,24 @@ namespace {
         double t;
         Result result;
         Thermal gas{};
-        if (solve(table, density, target, variable, t, result) &&
+        if (h.localSaha || !h.sahaMixture.empty()) {
+            SahaState state;
+            auto const mixture = h.localSaha ?
+                SahaMixture(plasma, h.sahaH2, h.sahaDeuterium) : SahaMixture(h);
+            if (invertSaha(table, mixture, density, target, variable, t, state)) {
+                gas = {state.pressure.value / pressureUnit, std::sqrt(state.soundSquared) / h.velocityUnit,
+                    state.energy.value / energyUnit, t, state.molecularWeight, state.h2Fraction,
+                    state.hdFraction, state.d2Fraction};
+            }
+        } else if (solve(table, density, target, variable, t, result, plasma) &&
             validate(result, Component::total) == Status::success) {
             gas = {result.total.pressure.value / pressureUnit,
                 result.response.newtonian_sound_speed / h.velocityUnit,
-                result.total.energy.value / energyUnit, t};
-            if (!(gas.pressure > 0 && gas.sound > 0 && gas.energy > 0 &&
-                    std::isfinite(gas.pressure) && std::isfinite(gas.sound) &&
-                    std::isfinite(gas.energy))) {
-                gas = {};
-            }
+                result.total.energy.value / energyUnit, t, plasma.molecularWeight(), 0, 0, 0};
+        }
+        if (!(gas.pressure > 0 && gas.sound > 0 && gas.energy > 0 && std::isfinite(gas.pressure) &&
+                std::isfinite(gas.sound) && std::isfinite(gas.energy))) {
+            gas = {};
         }
         std::fesetenv(&env);
         return gas;
@@ -84,25 +97,55 @@ namespace {
 
 }    // namespace
 
-Thermal fromEnergy(double rho, double energy) {
+Thermal fromEnergy(double rho, double energy, chemistry::Plasma<double> plasma) {
     // Adjacent lanes in planar and uniform flows often have identical inputs.
     // Reuse an exact match only, including composition and both unit scales.
     struct Last {
         double rho, energy, abar, zbar, densityUnit, velocityUnit;
+        bool sahaH2, sahaDeuterium;
         Thermal gas;
     };
     thread_local Last last{};
+    thread_local std::vector<Options::Hydro::Nucleus> mixture;
+    // The projection buffer is scratch storage. Keep the actual abundances
+    // in the key, since equal nuclear means do not imply equal populations.
+    thread_local std::vector<chemistry::IonAbundance> elements;
     auto const& h = getOptions().hydro;
-    if (rho != last.rho || energy != last.energy || h.abar != last.abar || h.zbar != last.zbar ||
-        h.densityUnit != last.densityUnit || h.velocityUnit != last.velocityUnit) {
-        last = {rho, energy, h.abar, h.zbar, h.densityUnit, h.velocityUnit,
-            invert(rho, energy, helmholtz::Variable::energy)};
+    if (h.localSaha && plasma.elements.empty())
+        return {};
+    if (!h.localSaha)
+        plasma.elements = {};
+    if (rho != last.rho || energy != last.energy || plasma.abar != last.abar || plasma.zbar != last.zbar ||
+        h.densityUnit != last.densityUnit || h.velocityUnit != last.velocityUnit ||
+        h.sahaH2 != last.sahaH2 || h.sahaDeuterium != last.sahaDeuterium ||
+        mixture != h.sahaMixture || !std::ranges::equal(elements, plasma.elements)) {
+        if (h.localSaha)
+            elements.assign(plasma.elements.begin(), plasma.elements.end());
+        else if (!elements.empty())
+            elements.clear();
+        if (mixture != h.sahaMixture) {
+            mixture = h.sahaMixture;
+        }
+        last = {rho, energy, plasma.abar, plasma.zbar, h.densityUnit, h.velocityUnit, h.sahaH2,
+            h.sahaDeuterium, invert(rho, energy, helmholtz::Variable::energy, plasma)};
     }
     return last.gas;
 }
 
-Thermal fromPressure(double rho, double pressure) {
-    return invert(rho, pressure, helmholtz::Variable::pressure);
+Thermal fromPressure(double rho, double pressure, chemistry::Plasma<double> plasma) {
+    auto const& h = getOptions().hydro;
+    if (h.localSaha && plasma.elements.empty())
+        return {};
+    auto const gas = invert(rho, pressure, helmholtz::Variable::pressure, plasma);
+    if (gas.pressure > 0 && (h.localSaha || !h.sahaMixture.empty())) {
+        // Near a Coulomb switch more than one temperature may give the
+        // requested energy. Never initialize a pressure we cannot recover.
+        auto const recovered = fromEnergy(rho, gas.energy, plasma);
+        if (std::abs(recovered.pressure - pressure) > 1e-8 * pressure) {
+            return {};
+        }
+    }
+    return gas;
 }
 
 }    // namespace stellar_eos

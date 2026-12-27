@@ -50,6 +50,23 @@ TEST(Random, SamplesStayInsideWideAndNarrowIntervals) {
     EXPECT_THROW(randomLog(-1., 1.), std::invalid_argument);
 }
 
+TEST(Random, RejectsUndefinedDistributionParameters) {
+    EXPECT_THROW(randomLog(0., 1.), std::invalid_argument);
+    for (auto sample : {randomNormal, randomLogNormal}) {
+        EXPECT_THROW(sample(0., 0.), std::invalid_argument);
+        EXPECT_THROW(sample(0., -1.), std::invalid_argument);
+        EXPECT_THROW(sample(0., std::numeric_limits<double>::infinity()), std::invalid_argument);
+        EXPECT_THROW(sample(std::numeric_limits<double>::quiet_NaN(), 1.), std::invalid_argument);
+    }
+}
+
+TEST(Arithmetic, DotPromotesBeforeMultiplyingShortEntries) {
+    std::array<std::uint16_t, 2> const high{65535, 65535};
+    std::array<std::int16_t, 2> const low{-32768, -32768};
+    EXPECT_EQ(dot(high, high), 8589672450LL);
+    EXPECT_EQ(dot(low, low), 2147483648LL);
+}
+
 TEST(Arithmetic, CheckFactorialAndPromoteSmallDotProducts) {
     EXPECT_THROW(factorial<int>(-1), std::domain_error);
     EXPECT_EQ(factorial<std::uint8_t>(5), 120);
@@ -117,6 +134,15 @@ TEST(Util, BinomialCoefficientsAvoidIntermediateOverflow) {
     EXPECT_EQ(binco(1, 2), 0);
 }
 
+TEST(Util, BinomialIndexMustAllowTheNextIncrement) {
+    EXPECT_THROW(binco(-1.f, 0x1p24f), std::overflow_error);
+    EXPECT_THROW(binco(1.5, 0x1p53), std::overflow_error);
+    EXPECT_THROW(binco(-1., std::numeric_limits<double>::infinity()), std::domain_error);
+    EXPECT_THROW(binco(std::numeric_limits<float>::quiet_NaN(), 1.f), std::domain_error);
+    EXPECT_EQ(binco(0x1p24f, 0x1p24f - 1.f), 0x1p24f);
+    EXPECT_EQ(binco(0x1p54, 0x1p54), 1.);
+}
+
 TEST(Util, NegativeExponentsAvoidOverflow) {
     EXPECT_EQ(ipow(2.0, -1024), 0x1p-1024);
     EXPECT_EQ(ipow(1.0, std::numeric_limits<int>::min()), 1);
@@ -142,6 +168,25 @@ TEST(Util, FractionalScalesAreAppliedBeforeIntegerConversion) {
     std::array<unsigned char, 1> bytes{32};
     EXPECT_EQ((bytes / 256)[0], 0);
     EXPECT_EQ((bytes * 256)[0], 8192);
+}
+
+TEST(Util, MixedPrecisionScalesRemainWideUntilTheResult) {
+    std::array a{0x1p-126f};
+    EXPECT_EQ((a / 0x1p-150)[0], 0x1p24);
+    EXPECT_EQ((a * 0x1p150)[0], 0x1p24);
+    EXPECT_EQ((0x1p150 * a)[0], 0x1p24);
+    a *= 0x1p150;
+    EXPECT_EQ(a[0], 0x1p24f);
+    a /= 0x1p150;
+    EXPECT_EQ(a[0], 0x1p-126f);
+    Matrix<float, 1, 2> m{0x1p-126f, 1.f};
+    EXPECT_EQ((m / 0x1p-150)(0, 1), 0x1p150);
+    EXPECT_EQ((0x1p150 * m)(0, 0), 0x1p24);
+    m(0, 1) = 0;
+    m /= 0x1p-150;
+    EXPECT_EQ(m(0, 0), 0x1p24f);
+    m *= 0x1p-150;
+    EXPECT_EQ(m(0, 0), 0x1p-126f);
 }
 
 TEST(Util, NormAndDirectionSurviveExtremeScales) {
@@ -292,6 +337,28 @@ TEST(Matrix, VectorValuedProductsKeepTheirStorage) {
     EXPECT_EQ(reversed[0][1], 8.);
 }
 
+TEST(Matrix, EmptyInnerProductsAndMinorsUseTheirIdentities) {
+    Matrix<double, 2, 0> const rows{};
+    Matrix<double, 0, 3> const columns{};
+    EXPECT_EQ(rows * columns, (Matrix<double, 2, 3>::zero()));
+    EXPECT_EQ((rows * std::array<double, 0>{}), (std::array<double, 2>{}));
+    EXPECT_EQ(matrixTrace(SquareMatrix<double, 0>{}), 0.);
+    EXPECT_EQ(matrixDeterminant(SquareMatrix<double, 0>{}), 1.);
+    EXPECT_EQ(matrixDeterminant(SquareMatrix<int, 0>{}), 1);
+}
+
+TEST(Matrix, EqualColumnsRemainSingularAfterRowScaling) {
+    // Multiplying 49 by its rounded reciprocal does not give exactly 1.
+    SquareMatrix<double, 2> const singular{49., 49., 1., 1.};
+    auto copy = singular;
+    EXPECT_EQ(matrixInverseAndDeterminant(copy), 0.);
+    EXPECT_THROW(matrixInverse(singular), std::domain_error);
+    EXPECT_THROW(matrixInverse(DiagonalMatrix<double, 2>{}), std::domain_error);
+    auto nearby = singular;
+    nearby(1, 1) = std::nextafter(1., 2.);
+    EXPECT_NE(matrixInverseAndDeterminant(nearby), 0.);
+}
+
 TEST(Matrix, InversePivotsPastSmallNonzeroEntries) {
     SquareMatrix<double, 2> const a{0x1p-60, 1, 1, 1};
     auto inverse = a;
@@ -414,6 +481,21 @@ TEST(Matrix, LuProductCancelsBeforeNarrowing) {
     Matrix<int, 2, 1> x{-high, 2};
     matrixLUMultiply(lu, x);
     EXPECT_EQ(x, (Matrix<int, 2, 1>{high, 0}));
+}
+
+TEST(Matrix, LuAllowsTheFactorsToAliasTheProduct) {
+    auto const check = []<typename T>() {
+        SquareMatrix<T, 2> lu{2, 1, 3, 4};
+        matrixLUMultiply(lu, lu);
+        EXPECT_EQ(lu, (SquareMatrix<T, 2>{7, 6, 33, 34}));
+    };
+    check.template operator()<double>();
+    check.template operator()<int>();
+}
+
+TEST(Matrix, LuRecompositionChecksTheLowerColumn) {
+    SquareMatrix<unsigned, 2> lu{std::numeric_limits<unsigned>::max(), 0, 2, 1};
+    EXPECT_THROW(matrixLURecompose(lu), std::overflow_error);
 }
 
 TEST(Matrix, LuProductChecksIntegralRange) {

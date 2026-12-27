@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -19,10 +20,79 @@
 
 #include <silo.h>
 
+#include "options.hpp"
 #include "pending_output.hpp"
 #include "util.hpp"
 
 namespace visualization {
+
+inline void writeComposition(DBfile* file, std::size_t count, std::string const& filename) {
+    auto const text = getOptions().hydro.composition.metadata(count);
+    if (text.empty()) {
+        return;
+    }
+    if (text.size() >= std::numeric_limits<int>::max()) {
+        throw std::length_error("Species composition too long for Silo");
+    }
+    int const n = int(text.size()) + 1;
+    if (DBWrite(file, "species_composition", text.c_str(), &n, 1, DB_CHAR) < 0) {
+        throw std::runtime_error("Cannot write species_composition in " + filename);
+    }
+}
+
+inline constexpr char kMolecularWeightName[] = "mean_molecular_weight";
+
+inline constexpr char kH2FractionName[] = "equilibrium_h2_fraction";
+inline constexpr char kHDFractionName[] = "equilibrium_hd_fraction";
+inline constexpr char kD2FractionName[] = "equilibrium_d2_fraction";
+
+inline bool hasMolecularWeight(std::size_t speciesCount) {
+    auto const& hydro = getOptions().hydro;
+    return hydro.sahaH2 || (speciesCount && !hydro.composition.empty() &&
+        (hydro.eos == "ideal" || hydro.localPlasma()));
+}
+
+inline void writeMolecularWeight(DBfile* file, std::span<double const> species,
+    std::span<double> values, std::span<int const> shape, DBoptlist* options,
+    std::string const& filename, auto const& fields) {
+    auto const& hydro = getOptions().hydro;
+    auto const write = [&](char const* name, double const* data) {
+        if (DBPutQuadvar1(file, name, "mesh", data, shape.data(), int(shape.size()), nullptr, 0,
+                DB_DOUBLE, DB_ZONECENT, options) < 0)
+            throw std::runtime_error("Cannot write " + std::string(name) + " in " + filename);
+    };
+    if constexpr (requires { fields.equilibriumGas(species, 0); }) {
+        if (hydro.localSaha || hydro.sahaH2) {
+            // One cell solve supplies all diagnostics. Keep just one
+            // contiguous scratch allocation for the requested fractions.
+            std::unique_ptr<double[]> fractions;
+            auto const size = values.size();
+            if (hydro.sahaH2)
+                fractions = std::make_unique_for_overwrite<double[]>(size * (hydro.sahaDeuterium ? 3 : 1));
+            for (std::size_t i = 0; i < values.size(); ++i) {
+                auto const gas = fields.equilibriumGas(species, i);
+                values[i] = gas.molecularWeight;
+                if (fractions)
+                    fractions[i] = gas.h2Fraction;
+                if (hydro.sahaDeuterium) {
+                    fractions[size + i] = gas.hdFraction;
+                    fractions[2 * size + i] = gas.d2Fraction;
+                }
+            }
+            write(kMolecularWeightName, values.data());
+            if (fractions)
+                write(kH2FractionName, fractions.get());
+            if (hydro.sahaDeuterium) {
+                write(kHDFractionName, fractions.get() + size);
+                write(kD2FractionName, fractions.get() + 2 * size);
+            }
+            return;
+        }
+    }
+    for (std::size_t i = 0; i < values.size(); ++i)
+        values[i] = hydro.composition.meanMolecularWeight(species, i, hydro.localPlasma());
+    write(kMolecularWeightName, values.data());
+}
 
 inline void recordFrame(
     std::string const& index, std::string const& frame, int cycle, bool restart) {
@@ -92,7 +162,7 @@ inline void recordFrame(
 template <int dimensions, int width, typename T>
 void writeSilo(std::string const& base, int cycle, double time, T h, auto const& fields,
     std::vector<std::string> const& names, bool restart = false,
-    std::span<double const> species = {}) {
+    std::span<double const> species = {}, std::array<int, dimensions> const& origin = {}) {
     static_assert(dimensions >= 1 && dimensions <= 3);
     static_assert(std::is_same_v<T, float> || std::is_same_v<T, double>);
     using Value = std::iter_value_t<decltype(std::begin(fields[0][0]))>;
@@ -119,12 +189,23 @@ void writeSilo(std::string const& base, int cycle, double time, T h, auto const&
         throw std::runtime_error("Cannot initialize Silo output " + filename);
     }
 
-    std::array<T, width + 1> axis;
-    for (int i = 0; i <= width; ++i) {
-        axis[i] = T(i) * h;
-    }
+    std::array<T, width + 1> first;
+    std::array<std::vector<T>, dimensions - 1> shifted;
     std::array<void const*, dimensions> coordinates;
-    coordinates.fill(axis.data());
+    auto const fillAxis = [&](auto& axis, int offset) {
+        for (int i = 0; i <= width; ++i)
+            axis[i] = (T(offset) + T(i)) * h;
+    };
+    fillAxis(first, origin[0]);
+    coordinates.fill(first.data());
+    for (int d = 1; d < dimensions; ++d) {
+        if (origin[d] != origin[0]) {
+            auto& axis = shifted[d - 1];
+            axis.resize(width + 1);
+            fillAxis(axis, origin[d]);
+            coordinates[d] = axis.data();
+        }
+    }
     std::array<int, dimensions> shape;
     shape.fill(width + 1);
     if (DBPutQuadmesh(file.get(), "mesh", nullptr, coordinates.data(), shape.data(), dimensions,
@@ -146,12 +227,18 @@ void writeSilo(std::string const& base, int cycle, double time, T h, auto const&
     if (species.size() % kCells) {
         throw std::runtime_error("Invalid species storage in " + filename);
     }
+    writeComposition(file.get(), species.size() / kCells, filename);
     for (size_t s = 0; s < species.size() / kCells; ++s) {
         auto const name = "rho_species_" + std::to_string(s);
         if (DBPutQuadvar1(file.get(), name.c_str(), "mesh", species.data() + s * kCells,
                 shape.data(), dimensions, nullptr, 0, DB_DOUBLE, DB_ZONECENT, options.get()) < 0) {
             throw std::runtime_error("Cannot write " + name + " in " + filename);
         }
+    }
+    if (hasMolecularWeight(species.size() / kCells)) {
+        auto values = std::make_unique_for_overwrite<double[]>(kCells);
+        writeMolecularWeight(
+            file.get(), species, {values.get(), kCells}, shape, options.get(), filename, fields);
     }
     if (DBClose(file.release()) < 0) {
         throw std::runtime_error("Cannot close Silo output " + filename);

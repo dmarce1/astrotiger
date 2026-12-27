@@ -26,6 +26,29 @@ TEST(Friedmann, StepFrequencyRejectsInvalidScaleBeforeDivision) {
     EXPECT_EQ(std::fetestexcept(FE_INVALID | FE_DIVBYZERO), 0);
 }
 
+TEST(Friedmann, StepValidatesBothClocksBeforeLimiting) {
+    ScaleFactor const model{.rate = 1.};
+    auto const start = model.at(0.);
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    for (double invalid : {-1., -inf, std::numeric_limits<double>::quiet_NaN()}) {
+        EXPECT_THROW(model.step(start, invalid, .1), std::invalid_argument);
+        EXPECT_THROW(model.step(start, 1., invalid), std::invalid_argument);
+    }
+    EXPECT_THROW(model.step(start, inf, .1), std::invalid_argument);
+    EXPECT_EQ(model.step(start, 1., inf).physical, model.maxStepFraction);
+    EXPECT_EQ(model.step(start, 0., inf).physical, 0.);
+    EXPECT_EQ(model.advance(start, -.25).end.a, .75);
+    ScaleFactor const invalid{.hubbleConstant = -1.};
+    EXPECT_THROW(invalid.stepFrequency(1.), std::invalid_argument);
+}
+
+TEST(Friedmann, LargeExpansionFrequencyStillAllowsAPhysicalStep) {
+    ScaleFactor const model{.initial = 0x1p-256, .rate = 0x1p768};
+    auto const step = model.step(model.at(0.), 1., std::numeric_limits<double>::infinity());
+    EXPECT_EQ(step.physical, std::ldexp(model.maxStepFraction, -1024));
+    EXPECT_NEAR(step.end.a / model.initial, 1.1, 1.e-14);
+}
+
 TEST(Friedmann, LinearDriftHorizonRejectsBeforeDivision) {
     ScaleFactor const scale{.rate = 1};
     auto const start = scale.at(0);

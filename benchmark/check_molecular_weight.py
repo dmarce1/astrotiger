@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""Check evolved molecular weights with an AstroTiger build that enables Helmholtz."""
+
+import argparse
+from pathlib import Path
+import shlex
+import tempfile
+
+import h5py
+import numpy as np
+
+from check_species import check_masses, run
+
+
+FIELD = "mean_molecular_weight"
+H2 = "equilibrium_h2_fraction"
+HD = "equilibrium_hd_fraction"
+D2 = "equilibrium_d2_fraction"
+# The two Sod fronts coincide with stripe boundaries at x = 1/4 and 3/4.
+COMPOSITION = "--hydro.composition=H2,He-4,H+,{{0.5,H-1},{0.5,He-4}}"
+
+
+def quadvar(group, field=FIELD):
+    # Resolve the Silo quadvar's data reference, independent of dataset numbering.
+    metadata = group[field].attrs["silo"]
+    key = next(name for name in metadata.dtype.names if name.startswith("value"))
+    path = np.asarray(metadata[key]).reshape(-1)[0].decode("ascii")
+    return group[path][:].ravel()
+
+
+def check_weight(checkpoint, helmholtz):
+    # Number of particles per mass in u. H+ contributes one free electron.
+    # Full ionization dissociates H2 and strips both electrons from each He.
+    hydrogen, protium = 1.008, 1.00782503223
+    if helmholtz:
+        counts = [4 / (2 * hydrogen), 3 / 4, 2 / hydrogen, 0.5 * (2 / protium + 3 / 4)]
+    else:
+        counts = [1 / (2 * hydrogen), 1 / 4, 2 / hydrogen, 0.5 * (1 / protium + 1 / 4)]
+    # The periodic Sod initial condition has density 1 on the outer
+    # stripes and 1/8 on the inner stripes. Check all higher density modes too.
+    check_masses(checkpoint, [0.25, 0.03125, 0.03125, 0.25])
+    snapshot = checkpoint.with_suffix("").with_suffix(".silo")
+    with h5py.File(checkpoint, "r") as state, h5py.File(snapshot, "r") as silo:
+        rho = state["rho"][0].ravel()
+        partial = state["species"][:].reshape(len(counts), -1)
+        if not np.any((partial > 1e-10 * rho).sum(axis=0) > 1):
+            raise AssertionError(f"No species mixing in {checkpoint}")
+        expected = rho / (counts @ partial)
+        if helmholtz:
+            assert state.attrs["helmholtz_abar"] == state.attrs["helmholtz_zbar"] == 0
+        if FIELD not in silo:
+            raise AssertionError(f"No {FIELD} in {snapshot}")
+        if "patches" in state:
+            if state["patches"][:, 0].max() != 1:
+                raise AssertionError(f"No refined patches in {checkpoint}")
+            actual = np.concatenate([quadvar(silo[f"patch{i}"]) for i in range(len(state["patches"]))])
+        else:
+            actual = quadvar(silo)
+        np.testing.assert_allclose(actual, expected, rtol=2e-12, equal_nan=False,
+                                   err_msg=str(snapshot))
+
+
+def check(driver, root):
+    fixed = ["--hydro.abar=4", "--hydro.zbar=2"]
+    run(driver, root / "units", "--hydro.composition=H2", "--hydro.velocityUnit=-1",
+        reject="hydro.velocityUnit")
+    for problem, mesh in (("sod", []), ("sod_3d", ["--grid.cellsPerAxis=8", "--amr.levels=1"])):
+        for eos in ("ideal", "helmholtz"):
+            base = root / f"{problem}_{eos}"
+            base.mkdir()
+            common = [f"--run.problem={problem}", *mesh, f"--hydro.eos={eos}",
+                      "--hydro.integrator=rk", "--output.interval=0", "--checkpoint.interval=1"]
+            start = [*common, "--run.finalTime=.0001"]
+            saved = run(driver, base / "start", *start, COMPOSITION)[-1]
+            check_weight(saved, eos == "helmholtz")
+            resume = [*common, COMPOSITION, f"--checkpoint.restart={saved}", "--run.finalTime=.0002"]
+            resumed = run(driver, base / "restart", *resume)[-1]
+            check_weight(resumed, eos == "helmholtz")
+            if eos == "ideal":
+                control = run(driver, base / "anonymous", *start, "--hydro.species=4")[-1]
+                with h5py.File(saved, "r") as local, h5py.File(control, "r") as anonymous:
+                    for field in ("rho", "eg", "s_x", "species"):
+                        np.testing.assert_array_equal(local[field][:], anonymous[field][:],
+                                                      err_msg=field)
+            else:
+                run(driver, base / "fixed_restart", *resume, *fixed, reject="helmholtz_abar")
+                if problem == "sod":
+                    control = run(driver, base / "fixed", *start, COMPOSITION, *fixed)[-1]
+                    with h5py.File(saved, "r") as local, h5py.File(control, "r") as constant:
+                        if np.allclose(local["eg"][0], constant["eg"][0]):
+                            raise AssertionError("Local composition did not change Helmholtz energy")
+
+
+SAHA = ["--hydro.sahaMixture=local", "--hydro.densityUnit=1e-4", "--hydro.velocityUnit=1.25e6"]
+
+
+def check_saha(driver, root):
+    from check_species_hpx import check_mixture
+
+    common = ["--run.problem=sod", "--hydro.eos=helmholtz", "--hydro.integrator=rk",
+              "--output.interval=0", "--checkpoint.interval=1"]
+    single = [*common, "--run.finalTime=.00001", "--hydro.composition=He-4"]
+    fixed = run(driver, root / "fixed", *single, "--hydro.sahaMixture=1:4:2", *SAHA[1:])[-1]
+    local = run(driver, root / "local", *single, *SAHA)[-1]
+    with h5py.File(local, "r") as a, h5py.File(fixed, "r") as b:
+        for field in ("rho", "s_x", "s_y", "eg", "species", "species_modes"):
+            np.testing.assert_array_equal(a[field][:], b[field][:], err_msg=field)
+    with h5py.File(local.with_suffix("").with_suffix(".silo"), "r") as silo:
+        mu = quadvar(silo)
+        if not np.all((4 / 3 < mu) & (mu < 4)) or np.ptp(mu) < 1e-6:
+            raise AssertionError("Expected partially ionized helium at two different temperatures")
+
+    mixed = ["--hydro.composition=H,He,H2,HD", "--grid.cellsPerAxis=28",
+             "--amr.blockSize=4", "--amr.layout=octree", "--amr.levels=1", "--amr.subcycle=true"]
+    start = [*common, *mixed, "--run.finalTime=.00001"]
+    saved = run(driver, root / "mixed", *start, *SAHA)[-1]
+    full = run(driver, root / "stripped", *start, *SAHA[1:])[-1]
+    resume = [*common, *mixed, "--run.finalTime=.00002"]
+    run(driver, root / "no_saha", *resume, *SAHA[1:], f"--checkpoint.restart={saved}",
+        reject="helmholtz_abar")
+    run(driver, root / "from_stripped", *resume, *SAHA, f"--checkpoint.restart={full}",
+        reject="helmholtz_abar")
+    restarted = run(driver, root / "continued", *resume, *SAHA, f"--checkpoint.restart={saved}")[-1]
+    for checkpoint in (saved, restarted):
+        snapshot = checkpoint.with_suffix("").with_suffix(".silo")
+        with h5py.File(checkpoint, "r") as state, h5py.File(snapshot, "r") as silo:
+            assert state.attrs["helmholtz_abar"] == -1 and state.attrs["helmholtz_zbar"] == 0
+            patches = check_mixture(state, [1 / 4, 1 / 32, 1 / 32, 1 / 4])
+            partial = state["species"][:]
+            rho = state["rho"][0]
+            if not np.any((partial > 1e-10 * rho).sum(axis=0) > 1):
+                raise AssertionError("No mixed cells in Saha run")
+            mu = np.concatenate([quadvar(silo[f"patch{i}"]) for i in range(len(patches))])
+            # A molecule contributes all its nuclei, independently of free charge.
+            ions = np.array([1 / 1.008, 1 / 4.0026, 1 / 1.008, 2 / (1.008 + 2.01410177812)])
+            neutral = rho / (ions @ partial)
+            stripped = rho / ((ions * [2, 3, 2, 2]) @ partial)
+            if not np.all((stripped < mu) & (mu < neutral)):
+                raise AssertionError(f"Invalid equilibrium molecular weight in {snapshot}")
+
+
+def check_hydrogen(driver, root):
+    base = ["--run.problem=sod", "--hydro.eos=helmholtz", "--hydro.integrator=rk",
+            "--hydro.densityUnit=1e-4", "--hydro.velocityUnit=4e5", "--hydro.sahaH2=true",
+            "--output.interval=0", "--checkpoint.interval=1"]
+    start = [*base, "--run.finalTime=.00001"]
+    fixed = run(driver, root / "hydrogen_fixed", *start, "--hydro.sahaMixture=1:1.008:1")[-1]
+    local = run(driver, root / "hydrogen_local", *start, "--hydro.sahaMixture=local",
+                "--hydro.composition=H2")[-1]
+    with h5py.File(fixed, "r") as a, h5py.File(local, "r") as b:
+        for field in ("rho", "eg", "s_x", "s_y"):
+            np.testing.assert_array_equal(a[field][:], b[field][:], err_msg=field)
+    for path in (fixed, local):
+        with h5py.File(path.with_suffix("").with_suffix(".silo"), "r") as silo:
+            fraction = quadvar(silo, H2)
+            if not np.all((fraction > 0.5) & (fraction < 1)) or np.ptp(fraction) < 0.001:
+                raise AssertionError("Expected spatially varying, predominantly molecular hydrogen")
+            # At these temperatures the free charge is negligible.
+            np.testing.assert_allclose(quadvar(silo), 1.008 / (1 - 0.5 * fraction), rtol=1.e-5)
+
+    mesh = [*base, "--amr.layout=octree", "--amr.levels=1", "--amr.blockSize=4",
+            "--grid.cellsPerAxis=28", "--amr.subcycle=true", "--hydro.sahaMixture=local",
+            "--hydro.composition=H,He,H2,HD"]
+    first = run(driver, root / "h2_amr", *mesh, "--run.finalTime=.00001")[-1]
+    last = run(driver, root / "h2_restart", *mesh, "--run.finalTime=.00002",
+               f"--checkpoint.restart={first}")[-1]
+    with h5py.File(last, "r") as state, h5py.File(last.with_suffix("").with_suffix(".silo"), "r") as silo:
+        if H2 not in silo:
+            raise AssertionError("Missing AMR H2 multivar")
+        fraction = np.concatenate([quadvar(silo[f"patch{i}"], H2) for i in range(len(state["patches"]))])
+        hydrogen = state["species"][:][[0, 2, 3]].sum(axis=0)
+        if not np.all((fraction >= 0) & (fraction <= 1)) or fraction.max() < 0.5:
+            raise AssertionError("Invalid AMR molecular hydrogen fractions")
+        if not np.any(hydrogen == 0):
+            raise AssertionError("Expected at least one pure helium cell")
+        np.testing.assert_array_equal(fraction[hydrogen == 0], 0.)
+
+
+def check_deuterium(driver, root):
+    base = ["--run.problem=sod", "--hydro.eos=helmholtz", "--hydro.integrator=rk",
+            "--hydro.densityUnit=1e-4", "--hydro.velocityUnit=3e5", "--hydro.sahaH2=true",
+            "--hydro.sahaDeuterium=true", "--output.interval=0", "--checkpoint.interval=1"]
+    start = [*base, "--run.finalTime=.00001"]
+    h, d = 1.008, 2.01410177812
+    fixed = run(driver, root / "hd_fixed", *start,
+                f"--hydro.sahaMixture={h/(h+d)}:{h}:1,{d/(h+d)}:{d}:1")[-1]
+    local = run(driver, root / "hd_local", *start, "--hydro.sahaMixture=local",
+                "--hydro.composition=HD")[-1]
+    with h5py.File(fixed, "r") as a, h5py.File(local, "r") as b:
+        for field in ("rho", "eg", "s_x", "s_y"):
+            np.testing.assert_allclose(a[field][:], b[field][:], rtol=1.e-10, atol=1.e-12, err_msg=field)
+    for path in (fixed, local):
+        with h5py.File(path.with_suffix("").with_suffix(".silo"), "r") as silo:
+            h2, hd, d2 = (quadvar(silo, name) for name in (H2, HD, D2))
+            if not np.all((h2 > 0.1) & (hd > 0.3) & (d2 > 0.1)):
+                raise AssertionError("All three molecules should be present in cool HD gas")
+            mu = (h + d) / (2 - h2 - hd - d2)
+            np.testing.assert_allclose(quadvar(silo), mu, rtol=1.e-5)
+
+    mesh = [*base, "--amr.layout=octree", "--amr.levels=1", "--amr.blockSize=4",
+            "--grid.cellsPerAxis=28", "--amr.subcycle=true", "--hydro.sahaMixture=local",
+            "--hydro.composition=H2,D2,HD,He"]
+    first = run(driver, root / "hd_amr", *mesh, "--run.finalTime=.00001")[-1]
+    last = run(driver, root / "hd_restart", *mesh, "--run.finalTime=.00002",
+               f"--checkpoint.restart={first}")[-1]
+    with h5py.File(last, "r") as state, h5py.File(last.with_suffix("").with_suffix(".silo"), "r") as silo:
+        assert state.attrs["helmholtz_zbar"] == -4
+        def field(name):
+            if name not in silo:
+                raise AssertionError(f"Missing AMR {name}")
+            return np.concatenate([quadvar(silo[f"patch{i}"], name) for i in range(len(state["patches"]))])
+
+        h2, hd, d2 = (field(name) for name in (H2, HD, D2))
+        species = state["species"][:]
+        nh = species[0] / h + species[2] / (h + d)
+        nd = species[1] / d + species[2] / (h + d)
+        if not np.all((h2 >= 0) & (hd >= 0) & (d2 >= 0) & (h2 + hd + d2 <= 1 + 1.e-12)):
+            raise AssertionError("Invalid isotope fractions")
+        for total, bound in ((nh, h2 + hd / 2), (nd, d2 + hd / 2)):
+            if not np.all((nh + nd) * bound <= total + 1.e-12):
+                raise AssertionError("Molecules exceed the local isotope inventory")
+            if not np.any(total == 0):
+                raise AssertionError("Missing isotope-free cell")
+            np.testing.assert_array_equal(bound[total == 0], 0.)
+        if hd.max() < 0.3 or d2.max() < 0.5:
+            raise AssertionError("Missing deuterated molecules on AMR restart")
+
+
+def check_distributed(args, root, mode):
+    from check_hpx_patches import traffic
+    from check_species_hpx import checkpoints, compare, hpx_command
+    from check_species_hpx import run as run_hpx
+
+    for labels, masses in (("H2", [9 / 16]), ("H,He,H2,HD", [1 / 4, 1 / 32, 1 / 32, 1 / 4])):
+        options = ["--run.problem=sod", "--hydro.eos=helmholtz", "--hydro.integrator=rk",
+                   f"--hydro.composition={labels}", "--grid.cellsPerAxis=28", "--amr.blockSize=4",
+                   "--amr.layout=octree", "--amr.levels=1", "--amr.subcycle=true",
+                   "--output.interval=0", "--checkpoint.interval=1"]
+        restart = mode == "saha" and len(masses) > 1
+        if mode in ("h2", "hd"):
+            if len(masses) == 1:
+                continue
+            options.extend(["--hydro.sahaMixture=local", "--hydro.sahaH2=true",
+                            "--hydro.densityUnit=1e-4", "--hydro.velocityUnit=4e5"])
+            if mode == "hd":
+                options.append("--hydro.sahaDeuterium=true")
+        elif mode == "saha":
+            options.extend(SAHA)
+        if restart:
+            # Keep both coarse and fine leaves across the restart. Retagging
+            # the advancing fronts can refine this entire small domain.
+            options.extend(["--amr.regridInterval=0", "--run.finalTime=.005"])
+        else:
+            options.append("--run.finalTime=.0001")
+        tag = f"{mode}_{len(masses)}"
+        serial = run(args.driver, root / f"serial_{tag}", "--amr.parallel=false", *options)
+        if restart:
+            if len(serial) < 2:
+                raise AssertionError("Missing intermediate Saha checkpoint")
+            options.append(f"--checkpoint.restart={serial[0]}")
+        parallel = root / f"parallel_{tag}"
+        output = run_hpx([*hpx_command(args), "--hpx:use-process-mask", "--amr.parallel=true",
+                          "--amr.distributed=true", *options], parallel)
+        counters = traffic(output, args.localities, "helmholtz")
+        files = checkpoints(parallel)
+        compare(serial[-1], files[max(files)], masses, cuda=False, idle=False)
+        print(f"{tag} {labels} matched on {args.localities} HPX localities, "
+              f"halo_bytes={counters['halo_bytes']} halo_buffers={counters['halo_buffers']}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("driver", type=Path)
+    parser.add_argument("--launcher", type=shlex.split, help="also compare two HPX localities")
+    parser.set_defaults(localities=2, distributed_threads=1)
+    args = parser.parse_args()
+    args.driver = args.driver.resolve()
+    with tempfile.TemporaryDirectory(prefix="astrotiger_mu_") as temp:
+        root = Path(temp).resolve()
+        check(args.driver, root)
+        check_saha(args.driver, root)
+        check_hydrogen(args.driver, root)
+        check_deuterium(args.driver, root)
+        if args.launcher:
+            for mode in ("full", "saha", "h2", "hd"):
+                check_distributed(args, root, mode)

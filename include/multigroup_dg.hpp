@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
@@ -24,7 +25,7 @@ namespace problems {
 
 template <int order, int dimensions, int rank>
 struct MultigroupDG {
-    static_assert(rank >= 1 && rank <= 3);
+    static_assert(rank >= 1 && rank <= 4);
     using RK = ImexTransport<order>;
     using Exchange = radiation::MultigroupExchange<rank>;
     static constexpr int fields = rank == 1 ? dimensions + 1 : (rank + 1) * (rank + 1);
@@ -33,7 +34,19 @@ struct MultigroupDG {
     using Field = std::array<std::valarray<double>, modes>;
     using Material = std::array<Field, 4>;
     using Modal = std::array<Field, fields>;
-    Material gas;    // mx, my, mz, Eg
+    Material gas;    // mx, my, mz, Eg including any created rest mass
+
+    double pairBin(std::size_t i, std::size_t k) const {
+        return pairs.at(k)[0][0][i];
+    }
+
+    double pairFraction(std::size_t i) const {
+        double sum = 0;
+        for (std::size_t k = 0; k < freeBins; ++k) {
+            sum += pairs[k][0][0][i];
+        }
+        return sum;
+    }
 
     MultigroupDG(std::size_t cells, std::array<double, 4> const& uniformGas,
         std::span<radiation::FrequencyGroup const> groups, radiation::Redistribution redistribution,
@@ -44,8 +57,12 @@ struct MultigroupDG {
     MultigroupDG(std::size_t cells, std::array<double, 4> const& uniformGas,
         std::span<radiation::FrequencyGroup const> groups,
         radiation::Redistribution redistribution = radiation::Redistribution::doppler,
-        radiation::Compton compton = radiation::Compton::none)
-      : exchange(groups, redistribution, compton)
+        radiation::Compton compton = radiation::Compton::none,
+        std::optional<double> initialPairs = std::nullopt,
+        radiation::PairModel const& model = {}, std::span<double const> initialBins = {},
+        std::array<double, 2> initialPs = {}, std::array<double, 4> excited = {},
+        std::array<double, 6> third = {})
+      : exchange(groups, redistribution, compton, model)
       , state(groups.size())
       , nodes(groups.size() * points) {
         if (cells == 0 || groups.empty()) {
@@ -63,6 +80,59 @@ struct MultigroupDG {
             for (int m = 0; m < modes; ++m) {
                 gas[f][m].resize(cells, m == 0 ? uniformGas[f] : 0.);
                 nextGas[f][m].resize(cells);
+            }
+        }
+        auto const gammas = exchange.pairGammas();
+        if (!initialPairs &&
+            (model.positronium || model.cutoff != 0 || !gammas.empty() || !initialBins.empty())) {
+            throw std::invalid_argument("Kinetic bins require a pair abundance");
+        }
+        for (double count : initialPs) {
+            if (!(count >= 0 && std::isfinite(count) && (model.positronium || count == 0))) {
+                throw std::invalid_argument("Invalid initial positronium population");
+            }
+        }
+        for (double count : excited) {
+            if (!(count >= 0 && std::isfinite(count) && (model.excitedPositronium || count == 0))) {
+                throw std::invalid_argument("Invalid excited positronium population");
+            }
+        }
+        for (double count : third) {
+            if (!(count >= 0 && std::isfinite(count) && (model.higherPositronium || count == 0))) {
+                throw std::invalid_argument("Invalid initial n=3 positronium population");
+            }
+        }
+        if (initialPairs) {
+            if (!exchange.full() || !(*initialPairs >= 0 && std::isfinite(*initialPairs))) {
+                throw std::invalid_argument("Pair abundance requires full Comptonization and z >= 0");
+            }
+            if (initialBins.size() != gammas.size() &&
+                !(initialBins.empty() && *initialPairs == 0)) {
+                throw std::invalid_argument("Expected one abundance per kinetic energy bin");
+            }
+            double sum = 0;
+            for (double z : initialBins) {
+                if (!(z >= 0 && std::isfinite(z))) {
+                    throw std::invalid_argument("Invalid initial kinetic pair abundance");
+                }
+                sum += z;
+            }
+            if (!gammas.empty() && std::abs(sum - *initialPairs) > 1e-12 * *initialPairs) {
+                throw std::invalid_argument("Kinetic bins must sum to the initial pair abundance");
+            }
+            freeBins = model.freeBins();
+            pairs.resize(model.bins());
+            pairNodes.resize(points * pairs.size());
+            for (std::size_t k = 0; k < pairs.size(); ++k) {
+                for (auto& field : pairs[k]) {
+                    for (auto& row : field) {
+                        row.resize(cells);
+                    }
+                }
+                pairs[k][0][0] = k >= freeBins + 6 ? third[k - freeBins - 6] :
+                    k >= freeBins + 2 ? excited[k - freeBins - 2] :
+                    k >= freeBins ? initialPs[k - freeBins] :
+                    initialBins.empty() ? *initialPairs : initialBins[k];
             }
         }
         for (auto& stage : source) {
@@ -108,14 +178,31 @@ struct MultigroupDG {
         if (exchange.full()) {
             // The lab density is fixed during exchange. Recover the proper
             // temperature of each cell before averaging for the face opacity.
-            double sum = 0;
+            double sum = 0, abundance = 0;
+            double const b = pairs.empty() ? 0 : radiation::pairMassUnit(mu, constants);
             auto const cells = gas[0][0].size();
             for (std::size_t i = 0; i < cells; ++i) {
                 std::array const u{gas[0][0][i], gas[1][0][i], gas[2][0][i], gas[3][0][i]};
-                auto const material = radiation::comptonGas(u, rho, c).primitive(gamma);
-                sum += material.pressure / material.rho;
+                auto const mix = radiation::pairMaterial(
+                    pairMeans(i), exchange.pairGammas(), b, gamma);
+                auto const state = radiation::comptonGas(u, rho, c, mix.mass);
+                double const temperature = radiation::comptonTemperature(
+                    state.primitive(gamma), constants, mu, state[3], mix.thermal, mix.pressure);
+                if (!(temperature > 0)) {
+                    throw std::domain_error("Insufficient thermal gas energy");
+                }
+                sum += temperature;
+                abundance += mix.thermal;
             }
-            exchange.updateTransport(mu * constants.amu * sqr(c) / constants.kB * (sum / cells));
+            auto kinetic = pairNode(0).first(exchange.cooling() ? freeBins : 0);
+            for (std::size_t k = 0; k < kinetic.size(); ++k) {
+                kinetic[k] = pairs[k][0][0].sum() / cells;
+            }
+            auto atoms = pairNode(0).subspan(kinetic.size(), exchange.ionizingBins());
+            for (std::size_t k = 0; k < atoms.size(); ++k) {
+                atoms[k] = pairs[freeBins + k][0][0].sum() / cells;
+            }
+            exchange.updateTransport(sum / cells, abundance / cells, kinetic, atoms);
         } else if (exchange.relativistic()) {
             double heat = 0;
             auto const cells = gas[0][0].size();
@@ -150,6 +237,9 @@ struct MultigroupDG {
                     throw;
                 }
                 gas.swap(nextGas);
+                for (auto& bin : pairs) {
+                    bin[0].swap(bin[1]);
+                }
             });
         }
     }
@@ -163,9 +253,26 @@ private:
 
     Exchange exchange;
     Material nextGas;
+    // Per bin, slot 0 is the rollback state. Higher orders keep source history
+    // in slots 1..s. The final row reuses slot 1 after reading its predictor.
+    std::vector<std::array<Field, order == 1 ? 2 : RK::stageCount()>> pairs;
+    std::size_t freeBins = 0;
+    std::vector<double> pairNodes;                   // One cell, contiguous bins per source node.
     std::vector<Modal*> state;                        // Borrow each grid's stage buffers.
     std::vector<typename Exchange::Moments> nodes;    // One cell, contiguous groups per node.
     std::array<std::vector<Modal>, RK::stageCount() - 1> source;
+
+    std::span<double> pairNode(int q) {
+        return std::span(pairNodes).subspan(q * pairs.size(), pairs.size());
+    }
+
+    std::span<double> pairMeans(std::size_t i) {
+        auto z = pairNode(0);
+        for (std::size_t k = 0; k < pairs.size(); ++k) {
+            z[k] = pairs[k][0][0][i];
+        }
+        return z;
+    }
 
     void firstOrder(auto& grids, double dt, double rho, double mu, double gamma, double ratio,
         double c, double dx) {
@@ -184,7 +291,11 @@ private:
                     nodes[g][moment(f)] = (*state[g])[f][0][i];
                 }
             }
-            exchange.solve(nodes, material, rho, mu, gamma, dt, ratio, dimensions == 1);
+            auto z = pairMeans(i);
+            exchange.solve(nodes, material, rho, mu, gamma, dt, ratio, dimensions == 1, z);
+            for (std::size_t k = 0; k < pairs.size(); ++k) {
+                pairs[k][1][0][i] = z[k];
+            }
             for (std::size_t g = 0; g < grids.size(); ++g) {
                 for (int f = 0; f < fields; ++f) {
                     (*state[g])[f][0][i] = nodes[g][moment(f)];
@@ -228,17 +339,47 @@ private:
         std::frexp(rho, &exponent);
         double const scale = std::ldexp(1., std::clamp(-1 - exponent, -1022, 1023));
         double const twiceDensity = 2 * (scale * rho);
+        double const b = pairs.empty() ? 0 : radiation::pairMassUnit(mu, getCodeConstants());
+        auto const gammas = exchange.pairGammas();
         auto const checkMaterial = [&](std::array<Nodes, 4> const& u, int q) {
             if (exchange.full()) {
                 std::array const material{u[0][q], u[1][q], u[2][q], u[3][q]};
-                if (!radiation::comptonGas(material, rho, c).realizable()) {
+                auto const mix = radiation::pairMaterial(pairNode(q), gammas, b, gamma);
+                auto const state = radiation::comptonGas(material, rho, c, mix.mass);
+                if (!state.realizable()) {
                     throw typename Grid::InvalidMean();
+                }
+                if (!gammas.empty()) {
+                    // Subtract the kinetic pressure per proper background density.
+                    auto const fluid = state.primitive(gamma);
+                    if (!(fluid.pressure * (state[3] / fluid.rho) > mix.pressure)) {
+                        throw typename Grid::InvalidMean();
+                    }
                 }
                 return;
             }
             double const m2 = sqr(scale * u[0][q]) + sqr(scale * u[1][q]) + sqr(scale * u[2][q]);
             if (!(twiceDensity * (scale * u[3][q]) > m2 && sqr(scale * rho * c) > m2)) {
                 throw typename Grid::InvalidMean();
+            }
+        };
+        // Preserve the pair mean and contract high modes only when the
+        // polynomial undershoots zero at a source node.
+        auto const synthesizePairs = [&](auto& modal, std::size_t k) {
+            if (!(modal[0] >= 0)) {
+                throw typename Grid::InvalidMean();
+            }
+            auto values = dgSynthesize<double, dimensions, order, kSolverQuadrature>(modal);
+            double const lo = *std::min_element(values.begin(), values.end());
+            if (lo < 0) {
+                double const scale = (1 - 1e-12) * modal[0] / (modal[0] - lo);
+                for (int m = 1; m < modes; ++m) {
+                    modal[m] *= scale;
+                }
+                values = dgSynthesize<double, dimensions, order, kSolverQuadrature>(modal);
+            }
+            for (int q = 0; q < points; ++q) {
+                pairNode(q)[k] = values[q];
             }
         };
         for (int s = 0; s < RK::stageCount(); ++s) {
@@ -284,6 +425,19 @@ private:
                         }
                     }
                 }
+                for (std::size_t k = 0; k < pairs.size(); ++k) {
+                    auto& bin = pairs[k];
+                    auto predicted = cell_simd::load<double>(bin[0], i);
+                    for (int j = 0; j < s; ++j) {
+                        for (int m = 0; m < modes; ++m) {
+                            predicted[m] += RK::implicitA(s, j) * bin[j + 1][m][i];
+                        }
+                    }
+                    synthesizePairs(predicted, k);
+                    if (last) {
+                        cell_simd::store(bin[1], i, predicted);
+                    }
+                }
                 for (int q = 0; q < points; ++q) {
                     std::array<double, 4> material;
                     for (int f = 0; f < 4; ++f) {
@@ -293,7 +447,22 @@ private:
                         checkMaterial(gasNodes, q);
                     }
                     exchange.stageRate(std::span(nodes).subspan(q * grids.size(), grids.size()),
-                        material, rho, mu, gamma, dt * diagonal, ratio, dimensions == 1);
+                        material, rho, mu, gamma, dt * diagonal, ratio, dimensions == 1,
+                        pairNode(q));
+                }
+                for (std::size_t k = 0; k < pairs.size(); ++k) {
+                    Nodes z;
+                    for (int q = 0; q < points; ++q) {
+                        z[q] = pairNode(q)[k];
+                    }
+                    auto const change = dgAnalyze<double, dimensions, order, kSolverQuadrature>(z);
+                    for (int m = 0; m < modes; ++m) {
+                        if (last) {
+                            pairs[k][1][m][i] += dt * diagonal * change[m];
+                        } else {
+                            pairs[k][s + 1][m][i] = dt * change[m];
+                        }
+                    }
                 }
                 for (std::size_t g = 0; g < grids.size(); ++g) {
                     for (int f = 0; f < fields; ++f) {
@@ -340,6 +509,11 @@ private:
                         cell_simd::store(nextGas[f], i, accepted);
                         gasNodes[f] =
                             dgSynthesize<double, dimensions, order, kSolverQuadrature>(accepted);
+                    }
+                    for (std::size_t k = 0; k < pairs.size(); ++k) {
+                        auto accepted = cell_simd::load<double>(pairs[k][1], i);
+                        synthesizePairs(accepted, k);
+                        cell_simd::store(pairs[k][1], i, accepted);
                     }
                     for (int q = 0; q < points; ++q) {
                         checkMaterial(gasNodes, q);

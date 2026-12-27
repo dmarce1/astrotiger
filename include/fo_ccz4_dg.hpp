@@ -1,0 +1,547 @@
+// Path-conservative ADER-DG. Dumbser et al., arXiv:1707.09910,
+// Sec. III, with AstroTiger's Lobatto spatial nodes and Gauss time nodes.
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <stdexcept>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+#include "dg/dg_layout.hpp"
+#include "dg/dg_nodal.hpp"
+#include "dg/dg_sweep.hpp"
+#include "fo_ccz4.hpp"
+
+namespace fo_ccz4 {
+
+// Cartesian [0,length]^D. At an open face the exterior state copies the
+// interior trace, giving zero fluctuation in the strong form, unless the
+// system provides an exterior state (e.g. a stationary analytic solution).
+struct Box {
+    double length = 1;
+    bool periodic = true;
+
+    // Pending outgoing traces, plus the first trace for periodic closure.
+    std::size_t traceCount(std::size_t lines) const {
+        return periodic ? 2 * lines : lines;
+    }
+};
+
+struct Vacuum {
+    using State = fo_ccz4::State;
+    using Parameters = fo_ccz4::Parameters;
+    using Flux = std::array<double, 0>;
+    template <int, int>
+    struct Limiter {};
+
+    static State const &spacetime(State const &u) {
+        return u;
+    }
+    static void project(State &u, Parameters const &) {
+        fo_ccz4::project(u);
+    }
+    static double maxSpeed(State const &u, int axis, Parameters const &p) {
+        return fo_ccz4::maxSpeed(u, axis, p);
+    }
+    static Fluctuations fluctuations(State const &l, State const &r, int axis, Parameters const &p) {
+        return fo_ccz4::fluctuations(l, r, axis, p);
+    }
+    template <int D>
+    static State rhs(State const &u, Gradient const &du, Parameters const &p, std::array<Flux, D> &) {
+        return fo_ccz4::rhs(u, du, p);
+    }
+};
+
+// D counts spatially varying coordinates, while all
+// tensors retain three components per index. N is the number of nodes per axis.
+// N=1 gives a cell-centered finite-volume Euler step.
+template <int D, int N, class System = Vacuum>
+class Dg {
+    static_assert(D >= 1 && D <= 3 && N >= 1 && N <= 4);
+    using State = typename System::State;
+    using Parameters = typename System::Parameters;
+    using Flux = typename System::Flux;
+    using Fluxes = std::array<Flux, D>;
+    // The usual HLLEM flux leaves the first 11 fields untouched.
+    static constexpr int firstFaceField = [] {
+        if constexpr (requires { System::firstFaceField; }) {
+            return System::firstFaceField;
+        } else {
+            return firstPde;
+        }
+    }();
+    static constexpr bool differentiateFlux = N > 1 && !Flux{}.empty();
+    static constexpr auto rule = N == 1 ? Quadrature::gaussLegendre : Quadrature::gaussLobatto;
+    static constexpr int points = kSquareSize<D, N>;
+    using Element = std::array<State, points>;
+    using Predictor = std::array<Element *, N>;
+    using Space = DgNodal<double, 1, N, rule>;
+    using Time = DgNodal<double, 1, N, Quadrature::gaussLegendre>;
+    using Spatial = dg_detail::NodalMatrices<N, rule>;
+
+    // Inverse weak time operator in Eq. (43) on [-1,1], after division
+    // by the diagonal time mass. The initial value lifts to a constant.
+    static constexpr auto integral = [] {
+        using Temporal = dg_detail::NodalMatrices<N, Quadrature::gaussLegendre>;
+        auto matrix = dg_detail::multiply(Temporal::liftRight, Temporal::right);
+        for (int i = 0; i < N; ++i) {
+            for (int j = 0; j < N; ++j) {
+                matrix[i][j] -= Temporal::weak[i][j];
+            }
+        }
+        return dg_detail::inverse(matrix);
+    }();
+
+    int cells_;
+    Parameters parameters_;
+    Box box_;
+    double inverseWidth_;
+    std::vector<Element> elements_;
+    std::vector<Element> scratch_;
+    struct NoFluxStorage {};
+    [[no_unique_address]] std::conditional_t<differentiateFlux, std::vector<Fluxes>, NoFluxStorage>
+        fluxes_;
+    using Limiter = typename System::template Limiter<D, N>;
+    [[no_unique_address]] Limiter limiter_;
+    bool ready_ = false;
+
+    void requireState() const {
+        if (!ready_) {
+            throw std::logic_error("Initialize FO-CCZ4 before using the DG solution");
+        }
+    }
+
+    std::array<double, 3> coordinates(std::size_t cell, int node, double *weight = nullptr) const {
+        std::array<double, 3> x{};
+        for (int d = D - 1; d >= 0; --d) {
+            x[d] = box_.length *
+                ((cell % cells_ + 0.5 * (1 + Space::nodes[node % N])) / cells_);
+            if (weight) {
+                *weight *= 0.5 * Space::weights[node % N] / inverseWidth_;
+            }
+            cell /= cells_;
+            node /= N;
+        }
+        return x;
+    }
+
+    void visit(auto &&action) const {
+        for (std::size_t cell = 0; cell < elements_.size(); ++cell) {
+            for (int p = 0; p < points; ++p) {
+                double weight = 1;
+                auto const x = coordinates(cell, p, &weight);
+                action(cell, p, x, weight);
+            }
+        }
+    }
+
+    template <int first, int vectorStart = -1>
+    Gradient derivative(Element const &u, int p, double *divergence = nullptr) const {
+        Gradient gradient{};
+        for (int d = D - 1, stride = 1; d >= 0; --d, stride *= N) {
+            int const i = p / stride % N;
+            auto const &row = dg_detail::coefficients<double, Spatial::strong>[i];
+            for (int j = 0; j < N; ++j) {
+                if (j == i) {
+                    continue;
+                }
+                double const factor = 2.0 * inverseWidth_ * row[j];
+                auto const &neighbor = u[p + (j - i) * stride];
+                if constexpr (vectorStart >= 0) {
+                    *divergence += factor * (neighbor[vectorStart + d] - u[p][vectorStart + d]);
+                }
+                auto const &other = System::spacetime(neighbor);
+                auto const &center = System::spacetime(u[p]);
+                // Subtract the local value so constant derivatives vanish exactly.
+                for (std::size_t f = first; f < center.size(); ++f) {
+                    gradient[d][f] += factor * (other[f] - center[f]);
+                }
+            }
+        }
+        return gradient;
+    }
+
+    enum class Volume { dg, geometry, subcells };
+
+    // A troubled cell still predicts its geometry, using piecewise constant
+    // conservative data. The corrector integrates the shared HLL fluxes.
+    void rates(std::size_t cell, Element const &u, Element &spare, Volume mode, auto &&consume) {
+        if constexpr (differentiateFlux) {
+            if (mode != Volume::dg) {
+                auto gradient = [&](int p) { return derivative<firstPde>(u, p); };
+                if (mode == Volume::subcells) {
+                    Limiter::template subcells<System>(
+                        u, spare, fluxes_, parameters_, inverseWidth_, gradient);
+                } else {
+                    std::array<Flux, 0> unused;
+                    for (int p = 0; p < points; ++p) {
+                        spare[p] = System::template rhs<0>(u[p], gradient(p), parameters_, unused);
+                    }
+                }
+                for (int p = 0; p < points; ++p) {
+                    consume(p, spare[p]);
+                }
+                return;
+            }
+        }
+        for (int p = 0; p < points; ++p) {
+            // The first 11 columns of the principal matrices vanish.
+            auto const du = derivative<firstPde>(u, p);
+            if constexpr (differentiateFlux) {
+                spare[p] = System::template rhs<D>(u[p], du, parameters_, fluxes_[p]);
+            } else if constexpr (requires { System::rhsAt(u[p], du, parameters_, cell); }) {
+                // A prescribed spatial source is fixed for all Picard iterates.
+                consume(p, System::rhsAt(u[p], du, parameters_, cell * points + p));
+            } else {
+                Fluxes unused;
+                consume(p, System::template rhs<D>(u[p], du, parameters_, unused));
+            }
+        }
+        if constexpr (differentiateFlux) {
+            constexpr auto offset = fo_ccz4::State{}.size();
+            static_assert(State{}.size() == offset + Flux{}.size());
+            for (int p = 0; p < points; ++p) {
+                for (int d = D - 1, stride = 1; d >= 0; --d, stride *= N) {
+                    int const i = p / stride % N;
+                    auto const &row = dg_detail::coefficients<double, Spatial::strong>[i];
+                    auto const &center = fluxes_[p][d];
+                    for (int j = 0; j < N; ++j) {
+                        if (j == i) {
+                            continue;
+                        }
+                        auto const &other = fluxes_[p + (j - i) * stride][d];
+                        double const factor = 2.0 * inverseWidth_ * row[j];
+                        for (std::size_t f = 0; f < center.size(); ++f) {
+                            spare[p][offset + f] -= factor * (other[f] - center[f]);
+                        }
+                    }
+                }
+                consume(p, spare[p]);
+            }
+        }
+    }
+
+    Predictor predict(std::size_t cell, double dt, Element *&spare, bool limited) {
+        auto const &u = elements_[cell];
+        Predictor q;
+        for (int t = 0; t < N; ++t) {
+            q[t] = &scratch_[t];
+        }
+        if constexpr (N == 1) {
+            *q[0] = u;
+            return q;
+        }
+        if constexpr (differentiateFlux) {
+            if (limited && parameters_.fixedMetric) {
+                *q[0] = u;
+                q.fill(q[0]);
+                return q;
+            }
+        }
+        auto const mode = limited ? Volume::geometry : Volume::dg;
+        // The first Picard iterate integrates a constant rate exactly.
+        rates(cell, u, *spare, mode, [&](int p, State const &r) {
+            for (int t = 0; t < N; ++t) {
+                double const scale = 0.5 * dt * (1 + Time::nodes[t]);
+                for (std::size_t f = 0; f < r.size(); ++f) {
+                    (*q[t])[p][f] = u[p][f] + scale * r[f];
+                }
+            }
+        });
+        // N-1 Picard iterations followed by the corrector give order N.
+        // Rotate a single spare slice through the space-time polynomial.
+        for (int sweep = 2; sweep < N; ++sweep) {
+            for (auto &slice : q) {
+                if constexpr (differentiateFlux) {
+                    if (!limiter_.prepare(*slice, parameters_)) {
+                        return {};
+                    }
+                }
+                rates(cell, *slice, *spare, mode, [&](int p, State const &r) {
+                    if constexpr (!differentiateFlux) {
+                        (*spare)[p] = r;
+                    }
+                });
+                std::swap(spare, slice);
+            }
+            for (int p = 0; p < points; ++p) {
+                for (std::size_t f = 0; f < u[p].size(); ++f) {
+                    std::array<double, N> column;
+                    for (int t = 0; t < N; ++t) {
+                        column[t] = (*q[t])[p][f];
+                    }
+                    for (int t = 0; t < N; ++t) {
+                        auto const &row = dg_detail::coefficients<double, integral>[t];
+                        (*q[t])[p][f] =
+                            u[p][f] + 0.5 * dt * dg_detail::dot(row, column.data());
+                    }
+                }
+            }
+        }
+        if constexpr (differentiateFlux) {
+            for (auto *slice : q) {
+                if (!limiter_.prepare(*slice, parameters_)) {
+                    return {};
+                }
+            }
+        }
+        return q;
+    }
+
+    // Each space-time face holds N^(D-1) spatial nodes at N times. Keep
+    // just the last outgoing trace and the first (periodic) trace per
+    // open line of elements. Process every interface exactly once.
+    void faces(std::size_t cell, Predictor const &q, double dt) {
+        std::size_t stride = 1, offset = N + 1;
+        for (int d = D - 1; d >= 0; --d) {
+            int const i = cell / stride % cells_;
+            auto &previous = scratch_[offset + cell % stride];
+            auto *wrap = box_.periodic ? &scratch_[offset + stride + cell % stride] : nullptr;
+            for (int a = 0; a < points / N; ++a) {
+                int const lo = dgLobattoFaceIndex<D, N - 1>(dg::toFace(d, -1), a);
+                int const hi = dgLobattoFaceIndex<D, N - 1>(dg::toFace(d, +1), a);
+                if constexpr (requires { System::exterior(coordinates(cell, lo), parameters_); }) {
+                    // Use the same path flux and endpoint lift as on an internal
+                    // face. A stationary exterior trace is shared by all times.
+                    static_assert(N > 1);
+                    auto boundary = [&](int p, bool lower) {
+                        auto const outside = System::exterior(coordinates(cell, p), parameters_);
+                        for (int t = 0; t < N; ++t) {
+                            auto const &inside = (*q[t])[p];
+                            auto const jump = lower
+                                ? System::fluctuations(outside, inside, d, parameters_).right
+                                : System::fluctuations(inside, outside, d, parameters_).left;
+                            double const scale = dt * inverseWidth_ * Time::weights[t] / Space::weights[0];
+                            for (std::size_t f = firstFaceField; f < inside.size(); ++f) {
+                                elements_[cell][p][f] -= scale * jump[f];
+                            }
+                        }
+                    };
+                    if (!wrap && i == 0) {
+                        boundary(lo, true);
+                    }
+                    if (!wrap && i == cells_ - 1) {
+                        boundary(hi, false);
+                    }
+                }
+                for (int t = 0; t < N; ++t) {
+                    int const j = a * N + t;
+                    // Eq. (34): dt/2 times the Gauss weight and the
+                    // inverse normal endpoint mass 2/(h*w_endpoint).
+                    double const scale = dt * inverseWidth_ * Time::weights[t] / Space::weights[0];
+                    auto apply = [&](std::size_t l, std::size_t r, State const &left,
+                                     State const &right) {
+                        auto const jump = System::fluctuations(left, right, d, parameters_);
+                        for (std::size_t f = firstFaceField; f < left.size(); ++f) {
+                            elements_[l][hi][f] -= scale * jump.left[f];
+                            elements_[r][lo][f] -= scale * jump.right[f];
+                        }
+                    };
+                    if (i > 0) {
+                        apply(cell - stride, cell, previous[j], (*q[t])[lo]);
+                    } else if (wrap) {
+                        (*wrap)[j] = (*q[t])[lo];
+                    }
+                    if (i + 1 < cells_) {
+                        previous[j] = (*q[t])[hi];
+                    } else if (wrap) {
+                        apply(cell, cell - i * stride, (*q[t])[hi], (*wrap)[j]);
+                    }
+                }
+            }
+            offset += box_.traceCount(stride);
+            stride *= cells_;
+        }
+    }
+
+public:
+    explicit Dg(int cellsPerAxis, Parameters const &parameters = {}, Box box = {})
+      : cells_(cellsPerAxis)
+      , parameters_(parameters)
+      , box_(box) {
+        parameters_.validate();
+        if (cells_ <= 0) {
+            throw std::invalid_argument("FO-CCZ4 requires positive cells per axis");
+        }
+        if (!(box_.length > 0 && std::isfinite(box_.length))) {
+            throw std::invalid_argument("FO-CCZ4 requires a positive finite box length");
+        }
+        inverseWidth_ = cells_ / box_.length;
+        std::size_t count = 1, work = N + 1;
+        for (int d = 0; d < D; ++d) {
+            if (count > elements_.max_size() / cells_) {
+                throw std::length_error("FO-CCZ4 mesh too large");
+            }
+            work += box_.traceCount(count);
+            count *= cells_;
+        }
+        elements_.resize(count);
+        scratch_.resize(work);
+        if constexpr (differentiateFlux) {
+            fluxes_.resize(points);
+        }
+    }
+
+    void initialize(auto &&initial) {
+        initialize(std::forward<decltype(initial)>(initial), [](Element &) {});
+    }
+
+    // An element-local operation (e.g. a discrete curl) can use all projected
+    // nodes before the first atmosphere correction and shock detection.
+    void initialize(auto &&initial, auto &&postprocess) {
+        ready_ = false;
+        visit([&](std::size_t cell, int p, auto const &x, double) {
+            auto &u = elements_[cell][p];
+            u = initial(x);
+            System::project(u, parameters_);
+            if (p == points - 1) {
+                postprocess(elements_[cell]);
+            }
+        });
+        if constexpr (!Flux{}.empty()) {
+            limiter_.finish(elements_, scratch_, cells_, parameters_, true, box_);
+        }
+        ready_ = true;
+    }
+
+    auto const &statistics() const requires (!Flux{}.empty()) {
+        requireState();
+        return limiter_.stats;
+    }
+
+    void forEachNode(auto &&action) const {
+        requireState();
+        visit([&](std::size_t cell, int p, auto const &x, double weight) {
+            action(x, elements_[cell][p], weight);
+        });
+    }
+
+    // Geometry diagnostics include the metric and gauge. Use strong derivatives
+    // for DG and centered differences between cell averages for FV, with
+    // one-sided differences at open boundaries. Weights integrate over [0,L]^D.
+    // An optional vector offset also gives the coordinate divergence, e.g.
+    // d_i(sqrt(gamma) B^i), without storing gradients for every fluid field.
+    template <int vectorStart = -1>
+    void forEachNodeWithGradient(auto &&action) const {
+        static_assert(vectorStart == -1 || (vectorStart >= 0 && vectorStart + D <= State{}.size()));
+        requireState();
+        visit([&](std::size_t cell, int p, auto const &x, double weight) {
+            auto const &u = elements_[cell];
+            double divergence = 0;
+            Gradient gradient{};
+            if constexpr (N == 1) {
+                std::size_t stride = 1;
+                for (int d = D - 1; d >= 0; --d, stride *= cells_) {
+                    int const i = cell / stride % cells_;
+                    auto const wrap = box_.periodic ? (cells_ - 1) * stride : 0;
+                    auto const lo = i == 0 ? cell + wrap : cell - stride;
+                    auto const hi = i == cells_ - 1 ? cell - wrap : cell + stride;
+                    double const scale = inverseWidth_ * (lo == cell || hi == cell ? 1 : 0.5);
+                    if constexpr (vectorStart >= 0) {
+                        divergence += scale *
+                            (elements_[hi][0][vectorStart + d] - elements_[lo][0][vectorStart + d]);
+                    }
+                    auto const &l = System::spacetime(elements_[lo][0]);
+                    auto const &r = System::spacetime(elements_[hi][0]);
+                    for (std::size_t f = 0; f < l.size(); ++f) {
+                        gradient[d][f] = scale * (r[f] - l[f]);
+                    }
+                }
+            } else {
+                gradient = derivative<0, vectorStart>(u, p, &divergence);
+            }
+            if constexpr (vectorStart >= 0) {
+                action(x, u[p], weight, gradient, divergence);
+            } else {
+                action(x, u[p], weight, gradient);
+            }
+        });
+    }
+
+    // Hyperbolic CFL estimate. Source stiffness can require a smaller step.
+    double stableStep(double cfl) const {
+        requireState();
+        if (!(cfl > 0 && cfl <= 1)) {
+            throw std::invalid_argument("Expected 0 < FO-CCZ4 CFL <= 1");
+        }
+        double speed = 0;
+        for (auto const &element : elements_) {
+            for (auto const &u : element) {
+                double local = 0;
+                for (int d = 0; d < D; ++d) {
+                    local += System::maxSpeed(u, d, parameters_);
+                }
+                if (!(local > 0 && std::isfinite(local))) {
+                    throw std::domain_error("Invalid FO-CCZ4 signal speed");
+                }
+                speed = std::max(speed, local);
+            }
+        }
+        double courant = cfl / (2 * N - 1);
+        if constexpr (differentiateFlux) {
+            if (parameters_.limiter) {
+                // The smallest Lobatto subcell has width h/(N*(N-1)).
+                courant = std::min(courant, 1.0 / (N * (N - 1)));
+            }
+        }
+        return courant / (speed * inverseWidth_);
+    }
+
+    // Stream the corrector in place. An interrupted step requires reinitialization.
+    void step(double dt) {
+        requireState();
+        if (!(dt > 0 && std::isfinite(dt))) {
+            throw std::invalid_argument("Expected a positive finite FO-CCZ4 timestep");
+        }
+        ready_ = false;
+        for (std::size_t cell = 0; cell < elements_.size(); ++cell) {
+            auto &u = elements_[cell];
+            auto *spare = &scratch_[N];
+            bool limited = false;
+            if constexpr (differentiateFlux) {
+                limited = limiter_.limited(cell);
+            }
+            auto q = predict(cell, dt, spare, limited);
+            if constexpr (differentiateFlux) {
+                if (!q[0] && !limited && parameters_.limiter) {
+                    // No update or face integral has been committed yet.
+                    limited = true;
+                    spare = &scratch_[N];
+                    q = predict(cell, dt, spare, true);
+                }
+                if (!q[0]) {
+                    throw std::domain_error("Inadmissible Valencia predictor, reduce the timestep");
+                }
+                if (limited) {
+                    ++limiter_.stats.limitedCells;
+                }
+            }
+            auto const mode = limited ? Volume::subcells : Volume::dg;
+            bool const constant = q.front() == q.back();
+            for (int t = 0; t < (constant ? 1 : N); ++t) {
+                double const scale = constant ? dt : 0.5 * dt * Time::weights[t];
+                rates(cell, *q[t], *spare, mode, [&](int p, State const &r) {
+                    for (std::size_t f = 0; f < r.size(); ++f) {
+                        u[p][f] += scale * r[f];
+                    }
+                });
+            }
+            faces(cell, q, dt);
+        }
+        for (auto &u : elements_) {
+            for (auto &node : u) {
+                System::project(node, parameters_);
+            }
+        }
+        if constexpr (!Flux{}.empty()) {
+            limiter_.finish(elements_, scratch_, cells_, parameters_, false, box_);
+        }
+        ready_ = true;
+    }
+};
+
+}    // namespace fo_ccz4

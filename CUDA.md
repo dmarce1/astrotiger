@@ -38,14 +38,24 @@ check on a GPU host, run the test binary under Compute Sanitizer.
 compute-sanitizer --tool memcheck --error-exitcode 1 build_gpu/cuda_tests
 ```
 
+The Euler–Poisson checks also use the AMR test driver. Run them on a
+visible GPU to exercise uniform and mixed-level meshes, synchronized and
+subcycled steps, and heat exchange across a cold coarse–fine interface.
+
+```sh
+cmake --build build_gpu --target astrotiger_tests cuda_euler_work_checks
+ASTROTIGER_CUDA=1 ctest --test-dir build_gpu -R '^AmrGravity\.' --output-on-failure
+```
+
 ## Work split
 
 | Solver | Device work | Host work |
 | --- | --- | --- |
 | Gravity | Second- and fourth-order multigrid, colored smoothing, mean or adjoint restriction, prolongation, residual reduction and coarse solves | Source assembly, exterior boundary data, James FFT, periodic gauge and output |
+| Local periodic Euler–Poisson | Gas and particle deposition, multigrid, joint kicks, RK or ADER transport, entropy, conservative work, tagging and conservative remap | Scalar scheduling, construction of boxes and connectivity, output and checkpoints |
 | Euler and relativistic hydro | Order-three DG volume, same-level and coarse–fine faces, SSPRK3 interpolation and reflux for 2D and 3D Euler (including rotation) and 2D relativistic HLL and HLLC, slope limiting and positivity | Mesh changes, timestep choice, global moment restoration and subcycle scheduling |
 | ADER | Local order-three Euler predictor, rotating-basis momentum source, predictor limiting, volume and face corrections including coarse–fine space-time traces | Other prescribed sources and unsupported predictor configurations |
-| Ideal MHD | 2D orders two and three and 3D order three on the patch mesh, magnetic curl evaluation, wave bounds, volume derivatives, electric moments, interior and patch HLL and HLLD faces, GLM damping, synchronized RK, CT sharing, linear slope limiting and stage positivity | Subcycling, ADER, distributed work, retries and final CT curl for diagnostics |
+| Ideal MHD | 2D orders two and three and 3D order three, synchronized and subcycled RK and ADER, magnetic curl, wave bounds, volume derivatives, electric moments, HLL and HLLD faces, GLM damping, CT sharing, linear slope limiting and positivity | Stage scheduling, distributed work, rejected steps and final CT curl for diagnostics |
 | Radiation | Periodic order-three M1 DG limiting and derivatives, M1 Gaussian transport, M2 and M3 gray closure and periodic transport, stationary scattering and reflected octants | Slab-specific closures, implicit material exchange and states that require the full host closure |
 
 Unsupported solver configurations follow their CPU implementations.
@@ -71,25 +81,53 @@ step, a rejected update or a source kick.
   operators and child order as the CPU. A bitmap records subsequent
   changes to the host copy. Positive zeros need no literal and dense
   edits use a single full upload.
-* **ADER.** The Euler predictor feeds the volume and face correctors.
-  The device can limit the corrected state before returning it. A drift
-  correction needs the momentum means. Subcycling also exports selected
-  parent predictors. The device predicts and transfers limiter ghosts
-  using the waiting parents and fine siblings. The host reduces moment losses, restores the global moments and updates the
-  entropy tracer. Uncertain admissibility leaves the host retry path
-  available.
-* **MHD.** A synchronized RK step keeps a complete local mesh, its
-  boundary plan, the original state and a working stage on the GPU.
+* **Local hydro subcycling.** Each RK or ADER tick retains waiting
+  parent histories, numerical fluxes and intermediate states. The GPU
+  evaluates limiter ghosts from these histories and fine siblings.
+  Euler returns one packet per tick with the limited endpoints,
+  limiter losses, any required momentum means for drift and two energy
+  coefficients per waiting donor for entropy synchronization. The host
+  restores global moments and corrects entropy. Only changed coefficients
+  need to be sent back. SRHD has no such correction, so it publishes
+  the entire interval at synchronization. The caller can replay a
+  rejected interval from its rollback state at the original step size.
+* **MHD.** Both integrators keep a complete local mesh, its
+  boundary plan and two state buffers on the GPU across every fine tick.
   A warm step uploads the current coefficients and returns the wave
   bound and the final state with its acceptance flag. Shared CT moments
   have a single writer. Hanging traces follow dependency order and
   third-order 3D CT applies the same interior energy projection as the
   CPU. Limited second-order 2D patches use mean stencils across levels.
-  Rejected steps restart from the intact host state. Subcycling, ADER
-  and layouts exceeding the device memory or indexing budget retain the
-  streaming path with host stage updates. The memory estimate reserves
-  a quarter of currently free memory for other allocations.
-* **Gravity.** The multigrid hierarchy stays on the device. Periodic solves
+  RK retains dense output only for cells touching mixed interfaces and
+  corrects the coarse fluid update with the accumulated subface fluxes.
+  Shared CT moments advance on the child clock. ADER predicts all nine
+  fields at each local step start. GLM integrates each face on its
+  overlap interval. CT freezes the starting potential for prediction
+  and advances the electric circulation on the finest clock. Rejected
+  intervals restart from the intact host state. Distributed layouts
+  and meshes exceeding the device memory or indexing budget keep host
+  stage updates. The memory estimate leaves a quarter of the available
+  memory for other allocations.
+* **Local periodic Euler–Poisson.** With one GPU the 3D multigrid solver
+  keeps the gas, particles, endpoint fields and accepted fluxes on the
+  device through synchronized or subcycled steps and regrids. The host
+  constructs the patch layout and donor indices from one tag byte per
+  leaf. The device projects the DG modes, repairs clipped moments, solves
+  the new field and settles changes in gas and particle binding energy.
+  A rejected projection leaves the old hierarchy active. With
+  `ASTROTIGER_CUDA=auto`, a change crossing the device selection threshold
+  uses a host remap and publishes the synchronized state.
+
+  The driver publishes the current gas and particles at output, checkpoint
+  and final time. `PeriodicGravity::advance` publishes after one cycle.
+  `advanceBatch`, `adapt` and `regrid` publish by default. Pass `false` as
+  their final argument to defer publication and call `publish()` before
+  inspecting the host solution. An explicit request for potential or
+  acceleration downloads that array once per endpoint. Keep particle
+  storage alive and stable. Reconstruct the gravity object after direct
+  edits to either host state. Species, FMM and distributed runs retain
+  their existing coupling paths.
+* **Other gravity solves.** The multigrid hierarchy stays on the device. Periodic solves
   transfer compact interiors and reconstruct ghosts on the host. Isolated
   solves upload the exterior data around a zero interior. James screening
   exports the required face layers for the host FFT. The second solve
@@ -138,6 +176,9 @@ ASTROTIGER_CUDA=1 ./build_gpu/astrotiger --hpx:threads=1 --hpx:use-process-mask 
 
 [AMReX](https://doi.org/10.1177/10943420211022811) describes device data
 management and ghost fills across refinement levels.
+[Zanotti and Dumbser](https://arxiv.org/abs/1312.7784) describe local
+space-time prediction on adaptively refined MHD meshes. AstroTiger
+uses its own two-point integrations and constrained-transport traces.
 [AthenaK](https://arxiv.org/abs/2409.16053) groups block operations
 on accelerators, including MHD and adaptive mesh updates.
 
@@ -153,6 +194,20 @@ The MHD fluxes follow the existing AstroTiger implementation of
 [Miyoshi and Kusano](https://doi.org/10.1016/j.jcp.2005.02.017) and
 [Mignone and Tzeferacos, equations 23–25](https://arxiv.org/abs/0911.3410).
 
+## Same-level hydro faces
+
+For local 2D Euler batches with at most 1,092 cells, SSPRK3 and ADER
+project both coordinate directions in one launch. A second launch
+applies both lifts in axis order, with one writer per coefficient.
+The second face plane costs 120 bytes per cell, capped at 128 KiB per
+batch. The subcycle endpoint packet reuses this space. Larger batches,
+3D, SRHD, partitioned work and mass flux recording keep separate
+directional launches. Small batches can reserve the extra plane before
+partitioning or mass recording is selected.
+
+The [hydro launch study](benchmark/cuda_hydro/README.md) compares
+complete steps, device memory, launch counts and transfers.
+
 ## Coarse–fine hydro interfaces
 
 Each mortar represents one fine subface. The GPU evaluates the two traces
@@ -165,15 +220,16 @@ With subcycling, the GPU stores fine levels first. A tick advances just the
 active levels while the waiting parents keep their data on the device.
 SSPRK3 retains the boundary predictors and accumulates both fine flux
 integrals minus the provisional coarse flux in a register. It applies the
-correction to the last coarse increment before the host combines stages.
+correction to the last coarse increment before the stages are combined.
 ADER evaluates the parent polynomial on each half of the time interval
 and adds both contributions directly to the pending coarse update.
 Rotation uses the fine coordinates for both solvers and the parent rate
 for the provisional coarse solve.
 
 `ASTROTIGER_CUDA=auto` selects the backend once for the entire local
-hierarchy, including fine-only ticks. The host still schedules levels,
-uses donor data for entropy synchronization, and handles retries.
+hierarchy, including fine-only ticks. The host schedules levels and handles
+retries. Standalone hydro uses host donor data for entropy synchronization.
+Resident Euler–Poisson reads the waiting parent histories on the GPU.
 The flux-register convention follows
 [AMReX's description of reflux](https://amrex-codes.github.io/amrex/docs_html/AmrCore.html).
 The [Trixi GPU mortar implementation](https://github.com/ShahuK283/trixi-gpu-amr-gsoc)

@@ -26,7 +26,14 @@ namespace {
         // A separate integration from zero can differ slightly near a turnaround.
         config.scale.advance(state.expansion, 0.);
         auto const reference = config.scale.at(state.time);
-        if (std::abs(a - reference.a) > 1.e-9 * std::max(config.scale.initial, reference.a) ||
+        // The initial branch is known exactly. Near linear collapse, allow
+        // roundoff in the elapsed time, not a fixed fraction of the initial box.
+        double const absolute = config.scale.hubbleConstant == 0 ?
+            std::min(1.e-9, (64. + state.cycle) * std::numeric_limits<double>::epsilon()) *
+                config.scale.initial :
+            1.e-9 * config.scale.initial;
+        if ((state.time == 0 && (a != reference.a || adot != reference.adot)) ||
+            std::abs(a - reference.a) > std::max(absolute, 1.e-9 * reference.a) ||
             std::abs(adot - reference.adot) >
                 1.e-9 * reference.a * config.scale.stepFrequency(reference.a)) {
             throw std::runtime_error("Inconsistent dark matter checkpoint expansion");
@@ -66,6 +73,10 @@ namespace {
             require("order", config.order);
             require("gravity_box_length", config.length);
             require("gravity_constant", config.constant);
+            if (writing || file.attrExists("gravity_solver"))
+                require("gravity_solver", int(config.method));
+            else if (config.method != gravity::Method::multigrid)
+                throw std::runtime_error("Legacy dark matter checkpoints use multigrid");
             auto const &scale = config.scale;
             require("scale_initial", scale.initial);
             require("scale_rate", scale.rate);

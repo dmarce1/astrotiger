@@ -18,6 +18,7 @@
 #endif
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
+#include "m4_transport.hpp"
 #include "moment_exchange.hpp"
 #include "radiation_exchange.hpp"
 #include "thermal_root.hpp"
@@ -64,7 +65,7 @@ namespace radiation {
 template <typename State>
 static void transportGray(std::span<State const> input, std::span<State> output,
     std::array<std::size_t, 3> const shape, double const dx, double const dt, double const chi,
-    double const clight_rsla) {
+    double const clight_rsla, astro_cuda::GrayWorkspace *workspace = nullptr) {
     std::size_t count = 1;
     int dimensions = 0;
     for (auto const n : shape) {
@@ -88,17 +89,24 @@ static void transportGray(std::span<State const> input, std::span<State> output,
         throw std::invalid_argument("Gray transport exceeds the multidimensional CFL limit");
     }
 #ifdef ASTROTIGER_CUDA
-    // Slabs use a different angular grid. Leave their specialized closure
-    // and the zero-transport path on the host.
-    if ((shape[1] > 1 || shape[2] > 1) && courant > 0 &&
-        count <= std::numeric_limits<int>::max() && astro_cuda::enabled(count)) {
-        constexpr int rank = std::is_same_v<State, M3> ? 3 : 2;
-        static_assert(sizeof(State) == (rank + 1) * (rank + 1) * sizeof(double));
-        astro_cuda::RadiationGrid const grid{
-            {static_cast<int>(shape[0]), static_cast<int>(shape[1]), static_cast<int>(shape[2])}};
-        if (astro_cuda::radiationTransport(rank, grid, input.data(), output.data(), 1, courant,
-                1 / (1 + chi * cdt), 0, astro_cuda::angularRule(rank))) {
-            return;
+    // The device kernels support M2 and M3 only.
+    if constexpr (!std::is_same_v<State, M4>) {
+        // Slabs use a different angular grid. Leave their specialized closure
+        // and the zero-transport path on the host.
+        if ((shape[1] > 1 || shape[2] > 1) && courant > 0 &&
+            count <= std::numeric_limits<int>::max() && astro_cuda::enabled(count)) {
+            constexpr int rank = std::is_same_v<State, M3> ? 3 : 2;
+            static_assert(sizeof(State) == (rank + 1) * (rank + 1) * sizeof(double));
+            astro_cuda::RadiationGrid const grid{
+                {static_cast<int>(shape[0]), static_cast<int>(shape[1]), static_cast<int>(shape[2])}};
+            double const damping = 1 / (1 + chi * cdt);
+            auto const rule = astro_cuda::angularRule(rank);
+            if (workspace ?
+                    workspace->step(rank, grid, input.data(), output.data(), courant, damping, rule) :
+                    astro_cuda::radiationTransport(rank, grid, input.data(), output.data(), 1,
+                        courant, damping, 0, rule)) {
+                return;
+            }
         }
     }
 #endif
@@ -114,7 +122,9 @@ static void transportGray(std::span<State const> input, std::span<State> output,
             auto const& u = input[i];
             bool const slab = shape[1] == 1 && shape[2] == 1;
             auto const closure = [&] {
-                if constexpr (std::is_same_v<State, M3>) {
+                if constexpr (std::is_same_v<State, M4>) {
+                    return slab ? closeM4Slab(u) : closeM4(u);
+                } else if constexpr (std::is_same_v<State, M3>) {
                     return slab ? closeM3Slab(u) : closeM3(u);
                 } else {
                     return slab ? closeM2Slab(u) : closeM2(u);
@@ -130,7 +140,9 @@ static void transportGray(std::span<State const> input, std::span<State> output,
                 auto& minus = output[pos == 0 ? i + (n - 1) * stride : i - stride];
                 auto& plus = output[pos + 1 == n ? i - (n - 1) * stride : i + stride];
                 auto const flux = [&] {
-                    if constexpr (std::is_same_v<State, M3>) {
+                    if constexpr (std::is_same_v<State, M4>) {
+                        return m4Flux(u, closure, d);
+                    } else if constexpr (std::is_same_v<State, M3>) {
                         return m3Flux(u, closure, d);
                     } else {
                         return m2Flux(u, closure, d);
@@ -152,16 +164,24 @@ static void transportGray(std::span<State const> input, std::span<State> output,
             double const isotropic = (1 - damping) * u[0] / 3;
             u[4] += isotropic;
             u[7] += isotropic;
+            if constexpr (std::is_same_v<State, M4>) {
+                addIsotropicFourth(u, (1 - damping) * u[0]);
+            }
         }
     }
 }
 
 void transportM2(std::span<M2 const> input, std::span<M2> output, std::array<std::size_t, 3> shape,
-    double dx, double dt, double chi, double clight_rsla) {
-    transportGray(input, output, shape, dx, dt, chi, clight_rsla);
+    double dx, double dt, double chi, double clight_rsla, astro_cuda::GrayWorkspace *workspace) {
+    transportGray(input, output, shape, dx, dt, chi, clight_rsla, workspace);
 }
 
 void transportM3(std::span<M3 const> input, std::span<M3> output, std::array<std::size_t, 3> shape,
+    double dx, double dt, double chi, double clight_rsla, astro_cuda::GrayWorkspace *workspace) {
+    transportGray(input, output, shape, dx, dt, chi, clight_rsla, workspace);
+}
+
+void transportM4(std::span<M4 const> input, std::span<M4> output, std::array<std::size_t, 3> shape,
     double dx, double dt, double chi, double clight_rsla) {
     transportGray(input, output, shape, dx, dt, chi, clight_rsla);
 }
@@ -384,6 +404,21 @@ M3 m3StageRate(M3 const& u, std::array<double, 4> const& gas, double const rho, 
     Opacities const opacity, double const gamma, double const diagonalDt, double const clight_rsla,
     bool const slab) {
     M3 rate{};
+    exchangeMoments(
+        u, gas, rho, mu, opacity, gamma, diagonalDt, nullptr, clight_rsla, slab, rate, nullptr);
+    return rate;
+}
+
+int solveImplicitM4(M4& u, std::array<double, 4>& gas, double const rho, double const mu,
+    Opacities const opacity, double const gamma, double const dt, double* tau,
+    double const clight_rsla, bool const slab) {
+    return exchangeMoments(u, gas, rho, mu, opacity, gamma, dt, tau, clight_rsla, slab, u, &gas);
+}
+
+M4 m4StageRate(M4 const& u, std::array<double, 4> const& gas, double const rho, double const mu,
+    Opacities const opacity, double const gamma, double const diagonalDt, double const clight_rsla,
+    bool const slab) {
+    M4 rate{};
     exchangeMoments(
         u, gas, rho, mu, opacity, gamma, diagonalDt, nullptr, clight_rsla, slab, rate, nullptr);
     return rate;

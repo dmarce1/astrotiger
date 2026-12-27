@@ -139,7 +139,7 @@ TEST(VolumeSetup, CoarseCubesNormalizePowerSeparatelyFromBlastHeat) {
 }
 
 TEST(VolumeSetup, EmitterTurnsOnInVacuum) {
-    for (int rank : {1, 2, 3}) {
+    for (int rank : {1, 2, 3, 4}) {
         VolumeConfig const p("emitting_sphere", rank, 8);
         auto const core = p.initial(3, 3, 3);
         auto const corner = p.initial(7, 7, 7);
@@ -148,6 +148,8 @@ TEST(VolumeSetup, EmitterTurnsOnInVacuum) {
         EXPECT_EQ(core.radiation, (std::array<double, 16>{}));
         EXPECT_EQ(corner.radiation, core.radiation);
     }
+    EXPECT_THROW(VolumeConfig("marshak", 4, 8), std::invalid_argument);
+    EXPECT_THROW(VolumeConfig("emitting_sphere", 5, 8), std::invalid_argument);
 }
 
 using namespace problems::volume;
@@ -193,10 +195,40 @@ TEST(VolumeTransport, PeriodicPulseAndVacuumLoss) {
     checkPulse<M1>();
     checkPulse<M2>();
     checkPulse<M3>();
+    checkPulse<M4>();
+}
+
+TEST(VolumeTransport, M4IsotropicSourceAndScattering) {
+    M4 source{};
+    isotropic(source, 3.);
+    EXPECT_DOUBLE_EQ(source[16], 3. / 5);
+    EXPECT_DOUBLE_EQ(source[19], 3. / 15);
+    EXPECT_DOUBLE_EQ(source[23], 3. / 5);
+    EXPECT_TRUE(admissible(source, false));
+    auto scattered = source;
+    problems::plane::scatter(scattered, 2.);
+    for (std::size_t k = 0; k < source.size(); ++k)
+        EXPECT_NEAR(scattered[k], source[k], 1.e-14);
+}
+
+TEST(VolumeTransport, M4TwoRayFluxInAllDirections) {
+    for (double degrees : {45., 14.}) {
+        auto const angle = degrees * std::numbers::pi / 180;
+        double const c = std::cos(angle), s = std::sin(angle);
+        auto const a = problems::plane::beam<M4>(c, s);
+        auto const b = degrees == 45. ? problems::plane::beam<M4>(-c, s) :
+                                        problems::plane::beam<M4>(c, -s);
+        auto u = a;
+        add(u, .5, b);
+        auto const f = fluxes(u, false);
+        for (int d = 0; d < 3; ++d)
+            for (std::size_t k = 0; k < u.size(); ++k)
+                EXPECT_NEAR(f[d][k], a[d + 1] * a[k] + .5 * b[d + 1] * b[k], 2.e-12);
+    }
 }
 
 TEST(VolumeTransport, ReflectionOfMixedMoments) {
-    M3 u{};
+    M4 u{};
     u.fill(1.);
     for (int d = 0; d < 3; ++d) {
         auto const v = mirror(u, d);
@@ -206,6 +238,10 @@ TEST(VolumeTransport, ReflectionOfMixedMoments) {
         EXPECT_EQ(v[5], d == 2 ? 1. : -1.);     // xy
         EXPECT_EQ(v[11], d == 2 ? -1. : 1.);    // xxz
         EXPECT_EQ(v[13], -1.);                  // xyz
+        EXPECT_EQ(v[16], 1.);                   // xxxx
+        EXPECT_EQ(v[17], d == 2 ? 1. : -1.);    // xxxy
+        EXPECT_EQ(v[20], d == 0 ? 1. : -1.);    // xxyz
+        EXPECT_EQ(v[22], d == 1 ? 1. : -1.);    // xyyz
     }
 }
 

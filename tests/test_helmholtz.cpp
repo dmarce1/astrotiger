@@ -46,6 +46,25 @@ TEST(Helmholtz, RecoversTotalEnergyPressureAndIsentropicSoundSpeed) {
     h = saved;
 }
 
+TEST(Helmholtz, LocalCompositionEntersBothInversionsAndCacheKey) {
+    auto const c = chemistry::Composition::parse("H2,He-4");
+    auto const plasma = c.plasma(std::array{1., 3.}, 0);
+    auto const helium = c.plasma(std::array{0., 2.}, 0);
+    auto const& h = getOptions().hydro;
+    helmholtz::Eos const eos;
+    auto const ref = eos.evaluate({1.e8, h.densityUnit, plasma.abar, plasma.zbar});
+    double const energy = ref.total.energy.value / (h.velocityUnit * h.velocityUnit);
+    double const pressure = ref.total.pressure.value / (h.densityUnit * h.velocityUnit * h.velocityUnit);
+    auto const state = Gas::fromPrimitive(1., {}, pressure, plasma);
+    EXPECT_NEAR(state.getEnergy() / energy, 1., 2e-10);
+    auto const first = state.close(plasma);
+    EXPECT_NEAR(first.pressure / pressure, 1., 2e-10);
+    EXPECT_NEAR(first.sound * h.velocityUnit / ref.response.newtonian_sound_speed, 1., 2e-10);
+    auto const other = state.close(helium);
+    EXPECT_GT(std::abs(other.sound - first.sound), 1e-6);
+    EXPECT_EQ(state.close(plasma).pressure, first.pressure);
+}
+
 TEST(Helmholtz, MovingFluidUsesThermalEnergyAndBothAcousticCones) {
     auto const u = Gas::fromPrimitive(1.2, {0.3, -0.4}, 1.5);
     auto const gas = u.close();
@@ -231,6 +250,31 @@ void checkSod() {
     EXPECT_LT(cells.getDensity()[0][width / 2 - 1], left.getDensity());
 }
 
+void checkCompositionContact() {
+    // Pressure and velocity match. Only the ion mixture and hence the energy
+    // jump. A fixed or one-sided closure launches a spurious pressure wave.
+    auto& h = globalOptions.hydro;
+    auto const saved = h;
+    h.eos = "helmholtz";
+    h.composition = chemistry::Composition::parse("H2,He-4");
+    h.species = 2;
+    using State = HelmholtzState<double, 1>;
+    constexpr int width = 12;
+    HyperSubgrid<double, 1, width, 3, Rk3Stage3<double>, HelmholtzState> grid;
+    auto const left = State::fromPrimitive(1., {}, 1., h.composition.plasma(std::array{1., 0.}, 0));
+    auto const right = State::fromPrimitive(1., {}, 1., {4., 2.});
+    grid.initialize([&](auto const& x) { return x[0] < 0.5 ? left : right; });
+    EXPECT_THROW(grid.initializeSpecies(1), std::invalid_argument);
+    grid.applyLimiter();
+    EXPECT_DOUBLE_EQ(grid.advanceHydro(0., 1.e-4), 1.e-4);
+    for (int i = 0; i < width; ++i) {
+        EXPECT_NEAR(grid.state()[0][0][i], 0., 1.e-11);
+        EXPECT_NEAR(grid.state().getEnergy()[0][i],
+            (i < width / 2 ? left : right).getEnergy(), 1.e-10);
+    }
+    h = saved;
+}
+
 TEST(Helmholtz, PeriodicSodAdvancesConservatively) {
     char name[] = "helmholtz_test";
     char binding[] = "--hpx:use-process-mask";
@@ -240,6 +284,7 @@ TEST(Helmholtz, PeriodicSodAdvancesConservatively) {
     auto const run = [](int, char**) {
         checkFluxes();
         checkSod();
+        checkCompositionContact();
         return hpx::local::finalize();
     };
     EXPECT_EQ(hpx::init(run, 2, argv, params), 0);

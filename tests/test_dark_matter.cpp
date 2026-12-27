@@ -16,6 +16,7 @@
 
 #include "dark_matter.hpp"
 #include "dark_matter_io.hpp"
+#include "dark_matter_run.hpp"
 
 namespace {
 
@@ -68,6 +69,63 @@ TEST(DarkMatter, RejectsMissingOrMismatchedMeshBeforeGathering) {
     particles.deposit(density, 8);
     EXPECT_THROW(particles.kickDrift(field, 0.1, 0.2), std::logic_error);
     EXPECT_THROW(particles.potentialEnergy(field), std::logic_error);
+}
+
+TEST(DarkMatter, ChangedPositionsAreCheckedBeforeMeshAccess) {
+    std::array bodies{Particle{{.25, .5, .75}, {}, 1.}};
+    Particles particles(bodies, 1.);
+    gravity::Solver field(4, 1., {.boundary = gravity::Boundary::periodic});
+    std::array<double, 64> density{};
+    particles.deposit(density, 4);
+    auto const prior = density;
+    // The caller owns the span and can edit a position after construction.
+    bodies[0].position[0] = 1.;
+    EXPECT_THROW(particles.deposit(density, 4), std::invalid_argument);
+    EXPECT_EQ(density, prior);
+    EXPECT_THROW(particles.potentialEnergy(field), std::invalid_argument);
+}
+
+TEST(DarkMatter, NonfiniteIntervalsCannotChangeTheKickOrStepLimit) {
+    std::array bodies{Particle{{.25, .5, .75}, {.5, 0., 0.}, 1.}};
+    Particles particles(bodies, 1.);
+    gravity::Solver field(4, 1., {.boundary = gravity::Boundary::periodic});
+    std::array<double, 64> density{};
+    particles.deposit(density, 4);
+    field.solve(density);
+    particles.finishKick(field, 0.);
+    auto const prior = bodies;
+    auto const dt = particles.stepLimit(1.);
+    for (double invalid : {std::numeric_limits<double>::quiet_NaN(),
+             std::numeric_limits<double>::infinity()}) {
+        EXPECT_THROW(particles.finishKick(field, invalid), std::invalid_argument);
+        EXPECT_THROW(particles.kickDrift(field, invalid, .1), std::invalid_argument);
+        EXPECT_THROW(particles.kickDrift(field, .1, invalid), std::invalid_argument);
+        EXPECT_EQ(bodies, prior);
+        EXPECT_EQ(particles.stepLimit(1.), dt);
+    }
+}
+
+TEST(DarkMatter, LargeMassFitsAfterCornerWeighting) {
+    std::array bodies{Particle{{}, {}, 0x1p1020}};
+    Particles particles(bodies, 1.);
+    std::array<double, 64> density{};
+    particles.deposit(density, 4);
+    EXPECT_EQ(std::count(density.begin(), density.end(), 0x1p1023), 8);
+    EXPECT_EQ(std::count(density.begin(), density.end(), 0.), 56);
+}
+
+TEST(DarkMatter, StepLimitRetainsRepresentableHighFrequencies) {
+    gravity::Solver field(4, 1., {.boundary = gravity::Boundary::periodic});
+    std::array<double, 64> density{};
+    field.solve(density);
+    std::array bodies{Particle{{.125, .125, .125}, {}, 0x1p1014}};
+    Particles particles(bodies, 1.);
+    particles.deposit(density, 4);
+    particles.finishKick(field, 0.);
+    EXPECT_DOUBLE_EQ(particles.stepLimit(2.), 0x1p-510 / (5 * std::sqrt(8 * pi)));
+    bodies[0].momentum[1] = 0x1p1022;
+    particles.finishKick(field, 0.);
+    EXPECT_DOUBLE_EQ(particles.stepLimit(2.), 0x1p-1022 / 10);
 }
 
 TEST(DarkMatter, FractionallyShiftedFourierModeMatchesBothCloudTransfers) {
@@ -305,6 +363,88 @@ TEST(DarkMatter, EinsteinDeSitterPlaneWaveGrowsAtTheContinuumRate) {
     EXPECT_LT(fine, 0.5 * coarse);
 }
 
+TEST(DarkMatter, NearlyRadialPointKickSurvivesPacking) {
+    gravity::KickMoments moments;
+    dark_matter::Vector const x{.25, std::nextafter(.25, 1.), 0.};
+    dark_matter::Vector const g{.25, .25, 0.};
+    moments.add(x, 3., g);
+    auto packed = gravity::KickMoments::unpack(moments.pack());
+    auto const correction = packed.correction();
+    EXPECT_EQ(correction.rotation, dark_matter::Vector{});
+    EXPECT_EQ(correction.apply(x, g), dark_matter::Vector{});
+    packed.torque[2] += 1.e-8;
+    EXPECT_THROW(packed.correction(), std::domain_error);
+}
+
+TEST(DarkMatter, KineticEnergyScalesBeforeSquaring) {
+    for (double a : {0x1p-600, 1., 0x1p600}) {
+        std::array const bodies{Particle{{}, {a, -a, 0.}, 2.}};
+        EXPECT_EQ(problems::ParticleTotals(bodies, a).kinetic, 2.);
+    }
+}
+
+TEST(DarkMatter, PaddedEdgeChunksCannotHideMissingParticleCoordinates) {
+    auto const path = (std::filesystem::path(testing::TempDir()) /
+        ("astrotiger_dm_chunks_" + std::to_string(getpid()) + ".h5")).string();
+    dark_matter::Parameters const config{8, 4, 1., 1., {}};
+    std::vector<Particle> const bodies{
+        {{.1, .2, .3}, {}, 1.}, {{.4, .5, .6}, {}, 2.}, {{.7, .8, .9}, {1., 2., 3.}, 3.}};
+    dark_matter::writeCheckpoint(path, config, {1, 0., config.scale.at(0.)}, bodies);
+    auto const &type = H5::PredType::NATIVE_DOUBLE;
+    {
+        H5::H5File file(path, H5F_ACC_RDWR);
+        auto space = file.openDataSet("particles").getSpace();
+        file.unlink("particles");
+        H5::DSetCreatPropList properties;
+        hsize_t const chunk[]{1, 3};
+        properties.setChunk(2, chunk);
+        auto const data = file.createDataSet("particles", type, space, properties);
+        // Two complete rows plus only the mass of the last particle allocate
+        // seven chunks of three doubles, exactly the size of the full table.
+        hsize_t const rows[]{2, 7}, zero[]{0, 0}, one[]{1, 1}, mass[]{2, 6};
+        space.selectHyperslab(H5S_SELECT_SET, rows, zero);
+        data.write(bodies.data(), type, H5::DataSpace(2, rows), space);
+        space.selectHyperslab(H5S_SELECT_SET, one, mass);
+        data.write(&bodies.back().mass, type, H5::DataSpace(H5S_SCALAR), space);
+        EXPECT_EQ(data.getStorageSize(), bodies.size() * sizeof(Particle));
+    }
+    auto restored = bodies;
+    EXPECT_THROW(dark_matter::readCheckpoint(path, config, 1., restored), std::runtime_error);
+    EXPECT_EQ(restored, bodies);
+    {
+        H5::H5File file(path, H5F_ACC_RDWR);
+        file.openDataSet("particles").write(bodies.data(), type);
+    }
+    restored.clear();
+    EXPECT_EQ(dark_matter::readCheckpoint(path, config, 1., restored).cycle, 1);
+    EXPECT_EQ(restored, bodies);
+    std::filesystem::remove(path);
+}
+
+TEST(DarkMatter, ContractingRestartRejectsWrongScaleNearCollapse) {
+    auto const path = (std::filesystem::path(testing::TempDir()) /
+        ("astrotiger_dm_scale_" + std::to_string(getpid()) + ".h5")).string();
+    dark_matter::Parameters config{8, 4, 1., 1., {.rate = -1.}};
+    std::vector<Particle> const bodies{{{.25, .5, .75}, {}, 1.}};
+    double const t = 1. - 0x1p-40;
+    dark_matter::writeCheckpoint(path, config, {1, t, config.scale.at(t)}, bodies);
+    {
+        H5::H5File file(path, H5F_ACC_RDWR);
+        double const wrong = 0x1p-31;
+        file.openAttribute("scale_factor").write(H5::PredType::NATIVE_DOUBLE, &wrong);
+    }
+    std::vector<Particle> restored;
+    EXPECT_THROW(dark_matter::readCheckpoint(path, config, t, restored), std::runtime_error);
+    EXPECT_TRUE(restored.empty());
+    config.scale = {.initial = 0x1p-600, .hubbleConstant = 1.,
+        .omegaRadiation = 1., .omegaMatter = 0., .omegaLambda = 0.};
+    auto wrongBranch = config.scale.at(0.);
+    wrongBranch.adot *= -1;
+    EXPECT_THROW(dark_matter::writeCheckpoint(path, config, {0, 0., wrongBranch}, bodies),
+        std::runtime_error);
+    std::filesystem::remove(path);
+}
+
 TEST(DarkMatter, FriedmannRestartRebuildsIdenticalForcesAndRejectsMismatches) {
     auto const path = (std::filesystem::path(testing::TempDir()) /
         ("astrotiger_dm_" + std::to_string(getpid()) + ".h5"))
@@ -328,6 +468,9 @@ TEST(DarkMatter, FriedmannRestartRebuildsIdenticalForcesAndRejectsMismatches) {
         resumed.advance(config.scale, saved.expansion, 0.02));
     EXPECT_EQ(bodies, restored);
     auto different = config;
+    different.method = gravity::Method::fmm;
+    EXPECT_THROW(dark_matter::readCheckpoint(path, different, 1, restored), std::runtime_error);
+    different = config;
     different.scale.omegaMatter = 0.25;
     EXPECT_THROW(dark_matter::readCheckpoint(path, different, 1, restored), std::runtime_error);
     different = config;

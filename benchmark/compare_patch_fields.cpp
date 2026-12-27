@@ -25,11 +25,14 @@ void seedParticleMigration(char const *source, char const *destination) {
         data.getDataType() != type) {
         throw std::runtime_error("Expected a checkpoint with two particles");
     }
-    // With x and y in the first block, opposite z faces are on opposite
-    // sides of the Morton cut. The particles have zero total momentum.
+    // On the three-block root grid, use the middle x and y blocks. At
+    // these coordinates the two z faces straddle both the raw Morton cut
+    // and the domain-scaled level cut. Preserve both checkpoint masses.
+    double saved[2][7];
+    data.read(saved, type);
     double const particles[2][7] = {
-        {0.125, 0.125, 0.99, 0., 0., 8500., 0.015},
-        {0.25, 0.25, 0.01, 0., 0., -8500., 0.015}};
+        {0.4375, 0.4375, 0.99, 0., 0., 8500., saved[0][6]},
+        {0.5625, 0.5625, 0.01, 0., 0., -8500., saved[1][6]}};
     data.write(particles, type);
     data.close();
     file.close();

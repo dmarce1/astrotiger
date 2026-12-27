@@ -14,6 +14,33 @@ enum class Compton { none, kompaneets, relativistic, full };
 
 enum class Redistribution { none, doppler };
 
+// Empty grid selects thermal pairs. Otherwise z_i counts positrons per
+// net electron on isotropic fluid-frame Lorentz-factor nodes.
+struct PairModel {
+    std::vector<double> gammas;
+    double cutoff = 0;    // Minimum resolved COM photon fraction, 0 disables 3γ.
+    bool positronium = false;
+    bool inverseThreePhoton = false;
+    bool cooling = false;
+    bool excitedPositronium = false;
+    bool photoionization = false;
+    bool anisotropicThreePhoton = false;
+    bool higherPositronium = false;
+    bool relativisticPositronium = false;
+    bool anisotropicLeptons = false;
+
+    std::size_t boundBins() const {
+        return higherPositronium ? 12 : excitedPositronium ? 6 : positronium ? 2 : 0;
+    }
+
+    std::size_t freeBins() const {
+        return gammas.empty() ? 1 : gammas.size();
+    }
+    std::size_t bins() const {
+        return freeBins() + boundBins();
+    }
+};
+
 struct FrequencyGroup {
     double upper;                     // h nu / kB in code temperature units
     double absorption, scattering;    // Inverse code lengths
@@ -24,12 +51,12 @@ struct FrequencyGroup {
 };
 
 // All ranks use E, Hx, Hy, Hz followed by the independent components of P
-// and Q as in M2 and M3. H = F/c. The solver owns its bands and reuses scratch
+// and Q, then R for M4. H = F/c. The solver owns its bands and reuses scratch
 // across cells, O(G) or O(G²) for the full relativistic kernel.
 // Use one instance per concurrently executing worker.
 template <int rank>
 class MultigroupExchange {
-    static_assert(rank >= 1 && rank <= 3);
+    static_assert(rank >= 1 && rank <= 4);
 
 public:
     using Moments = std::array<double, (rank + 1) * (rank + 1)>;
@@ -37,7 +64,8 @@ public:
     using Gas = std::array<double, 4>;    // mx, my, mz, total gas energy
 
     explicit MultigroupExchange(std::span<FrequencyGroup const> groups,
-        Redistribution redistribution = Redistribution::doppler, Compton compton = Compton::none);
+        Redistribution redistribution = Redistribution::doppler, Compton compton = Compton::none,
+        PairModel const& model = {});
 
     MultigroupExchange(
         std::span<FrequencyGroup const> groups, Redistribution redistribution, bool compton)
@@ -45,6 +73,10 @@ public:
 
     std::span<FrequencyGroup const> groups() const {
         return groups_;
+    }
+
+    std::span<double const> pairGammas() const {
+        return model_.gammas;
     }
 
     // The DG face solver takes a single representative optical depth per
@@ -55,7 +87,14 @@ public:
     bool full() const {
         return !angular_.empty();
     }
-    void updateTransport(double temperature);
+    bool cooling() const {
+        return model_.cooling;
+    }
+    std::size_t ionizingBins() const {
+        return model_.photoionization ? model_.boundBins() : 0;
+    }
+    void updateTransport(double temperature, double pairs = 0,
+        std::span<double const> kinetic = {}, std::span<double const> atoms = {});
     double transportExtinction(std::size_t g) const {
         return relativistic() ? groups_[g].absorption + kernel_.bins[g].transport :
                                 groups_[g].extinction();
@@ -63,19 +102,41 @@ public:
 
     // Backward Euler at a common material temperature and velocity. Return the
     // iteration count. Neither array is committed until all groups converge.
+    // In full mode pass the positron abundance z=n+/(n- - n+) to enable
+    // two-photon pairs. Gas energy includes the created rest mass. solve
+    // returns z in place. stageRate replaces the predictor z with dz/dt.
     int solve(std::span<Moments> state, Gas& gas, double rho, double mu, double gamma, double dt,
-        double ratio, bool slab = false) {
-        return exchange(state, gas, rho, mu, gamma, dt, ratio, slab, &gas);
+        double ratio, bool slab = false, double* pairs = nullptr) {
+        return exchange(state, gas, rho, mu, gamma, dt, ratio, slab, &gas,
+            std::span(pairs, pairs ? 1u : 0u));
     }
 
     // Replace predictors with dU/dt at the diagonal IMEX stage. A zero
     // diagonal requests the instantaneous rates. The caller owns the gas.
     void stageRate(std::span<Moments> state, Gas const& gas, double rho, double mu, double gamma,
-        double diagonalDt, double ratio, bool slab = false) {
-        exchange(state, gas, rho, mu, gamma, diagonalDt, ratio, slab, nullptr);
+        double diagonalDt, double ratio, bool slab = false, double* pairs = nullptr) {
+        exchange(state, gas, rho, mu, gamma, diagonalDt, ratio, slab, nullptr,
+            std::span(pairs, pairs ? 1u : 0u));
+    }
+
+    // For a kinetic PairModel pass one nonnegative abundance per gamma.
+    // For positronium append the para and ortho abundances after all
+    // free bins (one free abundance for thermal pairs). For excited Ps
+    // append four more in the order 2S para, 2S ortho, 2P para, 2P ortho.
+    // For higher Ps append six more in 3S, 3P, 3D order, para then ortho.
+    // The stage overload replaces these values with the corresponding rates.
+    int solve(std::span<Moments> state, Gas& gas, double rho, double mu, double gamma, double dt,
+        double ratio, bool slab, std::span<double> bins) {
+        return exchange(state, gas, rho, mu, gamma, dt, ratio, slab, &gas, bins);
+    }
+
+    void stageRate(std::span<Moments> state, Gas const& gas, double rho, double mu, double gamma,
+        double diagonalDt, double ratio, bool slab, std::span<double> bins) {
+        exchange(state, gas, rho, mu, gamma, diagonalDt, ratio, slab, nullptr, bins);
     }
 
 private:
+    PairModel model_;
     struct Work {
         Moments initial, state;
         double offset, weight, blackbody, edge;
@@ -97,7 +158,7 @@ private:
             double scattering, loss, scale, logWeight, occupation, transport, frame;
         };
         std::vector<Bin> bins;
-        std::vector<double> low, high, matrix;
+        std::vector<double> low, high, matrix, shell;
         double index = -std::numeric_limits<double>::infinity();
     } kernel_;
     std::vector<ThermalBand> thermal_;
@@ -111,9 +172,30 @@ private:
         struct Node {
             double fraction, emission, loss, x, logWeight, occupation;
         };
+        struct Count {
+            double energy, inverse;    // Photon or lepton count and inverse pivot
+        };
+        struct PairBin {
+            double decay, extra, rate;
+        };
+        struct Spectrum {
+            std::array<double, 32> weight{};
+            bool ready = false;
+        };
+        struct ColdTable {
+            double rapidity = 0;
+            std::vector<double> rates;
+        };
+        std::array<ColdTable, 2> cold;
+        std::vector<double> transitions;
+        std::vector<double> inverseRates, fluidCounts, fluidLoss;
+        std::vector<Count> counts;
         std::vector<Node> nodes;
+        std::vector<PairBin> leptons;
+        std::vector<double> abundance, trial, injection, output, knots, spectrum;
+        std::vector<Spectrum> triple;
         std::array<Table, 4> slabs;
-        std::vector<double> pair;
+        std::vector<double> pair, annihilation;
         std::vector<Moments> gain, rates;
     };
     std::vector<Directional> angular_;
@@ -122,8 +204,10 @@ private:
     std::vector<FrequencyGroup> groups_;
     std::vector<Work> work_;
 
+    int lowSpeed(std::span<Moments>, Gas const&, double rho, double mu, double gamma, double dt,
+        double ratio, bool slab, Gas* updated) requires (rank <= 3);
     int exchange(std::span<Moments>, Gas const&, double rho, double mu, double gamma, double dt,
-        double ratio, bool slab, Gas* updated);
+        double ratio, bool slab, Gas* updated, std::span<double> pairs);
 };
 
 }    // namespace radiation

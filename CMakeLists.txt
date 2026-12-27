@@ -18,9 +18,19 @@ set(CXX_FLAGS  ${ALL_FLAGS} -march=native)
 find_package(HDF5 REQUIRED COMPONENTS C CXX)
 find_path(SILO_INCLUDE_DIR silo.h REQUIRED)
 find_library(SILO_LIBRARY NAMES siloh5 silo REQUIRED)
+# Only src/chemistry.cpp needs mathlib's periodic table.
+find_path(MATHLIB_INCLUDE_DIR mathlib/physics/periodic_table.hpp
+  HINTS "${PROJECT_SOURCE_DIR}/../mathlib/include"
+  PATHS "${PROJECT_SOURCE_DIR}/include/third_party" REQUIRED)
+add_library(chemistry STATIC src/chemistry.cpp src/abel.cpp)
+target_include_directories(chemistry PUBLIC ${PROJECT_SOURCE_DIR}/include PRIVATE ${MATHLIB_INCLUDE_DIR})
+target_compile_options(chemistry PRIVATE ${CXX_FLAGS}
+  $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+target_link_options(chemistry INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
+
 add_library(grid_io INTERFACE)
 target_include_directories(grid_io INTERFACE ${SILO_INCLUDE_DIR})
-target_link_libraries(grid_io INTERFACE HDF5::HDF5 ${SILO_LIBRARY})
+target_link_libraries(grid_io INTERFACE HDF5::HDF5 ${SILO_LIBRARY} chemistry)
 # CUDA-enabled HPX packages enable the CUDA language during discovery.
 list(APPEND CMAKE_SYSTEM_PROGRAM_PATH "/usr/local/cuda/bin")
 if(NOT DEFINED CMAKE_CUDA_STANDARD)
@@ -67,6 +77,17 @@ set(ASTROTIGER_M3_LATITUDES 64 CACHE STRING "Even Gauss-Legendre order for gray 
 set_source_files_properties(src/m3_closure.cpp src/m3_slab.cpp tests/test_literature_radiation.cpp PROPERTIES
   COMPILE_DEFINITIONS ASTROTIGER_M3_LATITUDES=${ASTROTIGER_M3_LATITUDES})
 
+set(ASTROTIGER_M4_LATITUDES 64 CACHE STRING "Even Gauss-Legendre order for gray M4 (2N azimuths)")
+set_source_files_properties(src/m4_closure.cpp src/m4_slab.cpp PROPERTIES
+  COMPILE_DEFINITIONS "ASTROTIGER_M4_LATITUDES=${ASTROTIGER_M4_LATITUDES};ASTROTIGER_M3_LATITUDES=${ASTROTIGER_M3_LATITUDES}")
+
+# GCC can otherwise skip alignment when the M1 loop needs over ten bytes
+# of padding. Align the caller since the convergence check is inlined.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+  set_property(SOURCE src/multigroup.cpp APPEND PROPERTY COMPILE_OPTIONS
+    $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-falign-loops=16>)
+endif()
+
 set(astrotiger_src
   src/main.cpp
   src/problems.cpp
@@ -77,6 +98,11 @@ set(astrotiger_src
   src/gravity_run.cpp
   src/dark_matter_run.cpp
   src/radiation_run.cpp
+  src/mcfld/run.cpp
+  src/pn_run.cpp
+  src/pn_slab.cpp
+  src/pn_exchange.cpp
+  src/pn_cartesian.cpp
   src/ensman.cpp
   src/literature_hydro.cpp
   src/literature_gravity.cpp
@@ -91,6 +117,8 @@ set(astrotiger_src
   src/m2_closure.cpp
   src/m3_closure.cpp
   src/m3_slab.cpp
+  src/m4_closure.cpp
+  src/m4_slab.cpp
   src/m2_transport.cpp
   src/multigroup.cpp
   src/planck.cpp
@@ -118,6 +146,10 @@ set(astrotiger_header
    include/amr_transfer.hpp
    include/box.hpp
    include/checkpoint.hpp
+   include/abel.hpp
+   include/abel_dg.hpp
+   include/chemistry.hpp
+   include/stellar_composition.hpp
    include/constants.hpp
    include/container_arithmetic.hpp
    include/definitions.hpp
@@ -136,6 +168,7 @@ set(astrotiger_header
    include/euler_moments.hpp
    include/indent.hpp
    include/matrix.hpp
+   include/matrix_core.hpp
    include/constrained_transport.hpp
    include/mhd_problems.hpp
    include/mhd_state.hpp
@@ -148,6 +181,16 @@ set(astrotiger_header
    include/m3_exchange.hpp
    include/m3_state.hpp
    include/m3_transport.hpp
+   include/pn_slab.hpp
+   include/pn_exchange.hpp
+   include/pn_cartesian.hpp
+   include/pn_dg.hpp
+   include/m4_closure.hpp
+   include/m4_exchange.hpp
+   include/m4_state.hpp
+   include/m4_transport.hpp
+   src/gray_entropy.hpp
+   src/gray_m4.hpp
    src/gray_closure.hpp
    include/m2_closure.hpp
    include/m2_exchange.hpp
@@ -165,6 +208,7 @@ set(astrotiger_header
    include/silo_output.hpp
    include/simd.hpp
    include/species.hpp
+   include/species_ader.hpp
    include/srhd_problems.hpp
    include/srhd_state.hpp
    include/sod_shock_tube.hpp
@@ -181,6 +225,18 @@ add_library(dg_transforms INTERFACE)
 target_include_directories(dg_transforms INTERFACE ${PROJECT_SOURCE_DIR}/include)
 target_compile_features(dg_transforms INTERFACE cxx_std_23)
 target_compile_options(dg_transforms INTERFACE -march=native)
+
+add_library(linear_gr STATIC src/linear_gr.cpp src/linear_gr_run.cpp)
+target_link_libraries(linear_gr PUBLIC dg_transforms)
+
+add_subdirectory(src/mcfld)
+
+add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
+  src/kerr_schild.cpp src/kerr_schild_run.cpp
+  src/valencia.cpp src/valencia_coupled.cpp src/valencia_run.cpp
+  src/valencia_atmosphere.cpp src/tov.cpp src/tov_run.cpp
+  src/grmhd.cpp src/grmhd_coupled.cpp)
+target_link_libraries(fo_ccz4 PUBLIC dg_transforms)
 
 add_executable(box_benchmark EXCLUDE_FROM_ALL benchmark/box_benchmark.cpp)
 target_compile_options(box_benchmark PRIVATE ${CXX_FLAGS})
@@ -202,10 +258,11 @@ add_executable(dg_constants_benchmark EXCLUDE_FROM_ALL benchmark/dg_constants.cp
 target_link_libraries(dg_constants_benchmark PRIVATE dg_transforms)
 target_compile_options(dg_constants_benchmark PRIVATE -ffp-contract=off -ffunction-sections -fdata-sections)
 
-add_library(amr_parallel STATIC src/amr_parallel.cpp src/amr_collectives.cpp)
+add_library(amr_parallel STATIC src/amr_parallel.cpp src/amr_collectives.cpp src/amr_poisson.cpp)
 target_link_libraries(amr_parallel PUBLIC dg_transforms HPX::hpx)
 target_compile_options(amr_parallel PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+target_link_options(amr_parallel INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
 
 add_library(amr_mhd STATIC src/amr_mhd.cpp src/amr_magnetic_launch.cpp)
 target_link_libraries(amr_mhd PUBLIC dg_transforms amr_parallel)
@@ -213,7 +270,10 @@ target_compile_options(amr_mhd PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 target_link_options(amr_mhd INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
 
-add_library(cosmology STATIC src/cosmology.cpp)
+set(eb_sources src/eb/background.cpp src/eb/boltzmann.cpp src/eb/recombination.cpp)
+# Keep finite checks and cancellation in the Einstein constraints and stiff H/He solve.
+set_source_files_properties(${eb_sources} PROPERTIES COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off")
+add_library(cosmology STATIC src/cosmology.cpp ${eb_sources})
 target_include_directories(cosmology PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_compile_options(cosmology PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
@@ -225,6 +285,10 @@ target_compile_options(amr_hydro PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 target_link_options(amr_hydro INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
 option(ASTROTIGER_HELMHOLTZ "Enable the tabulated Helmholtz EOS for Newtonian hydro" OFF)
+add_executable(amr_radiation_overlap EXCLUDE_FROM_ALL benchmark/amr_radiation_overlap.cpp)
+target_link_libraries(amr_radiation_overlap PRIVATE amr_parallel)
+target_compile_options(amr_radiation_overlap PRIVATE -march=native
+  $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 add_executable(hpx_patches benchmark/hpx_patches.cpp)
 target_link_libraries(hpx_patches PRIVATE amr_hydro)
 if(BUILD_TESTING)
@@ -244,6 +308,38 @@ if(BUILD_TESTING)
       --compare $<TARGET_FILE:compare_patch_fields> --threads 1 --launcher "${ASTROTIGER_AMR_LAUNCHER}"
       ${amr_check_options})
     set_tests_properties(AmrDistributed.Checkpoints PROPERTIES PROCESSORS 2 TIMEOUT 600)
+    add_test(NAME AmrDistributed.HydroOverlap COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/bench_hydro_overlap.py $<TARGET_FILE:astrotiger>
+      --comparator $<TARGET_FILE:compare_patch_fields> --threads 2 --launcher 2 "${ASTROTIGER_AMR_LAUNCHER}"
+      --verify --profile --width 16 --block 4 --end 1e-5)
+    set_tests_properties(AmrDistributed.HydroOverlap PROPERTIES PROCESSORS 2 TIMEOUT 120)
+    separate_arguments(amr_launcher NATIVE_COMMAND "${ASTROTIGER_AMR_LAUNCHER}")
+    set(amr_hpx_options --hpx:localities=2 --hpx:threads=1
+      --hpx:ini=hpx.parcel.mpi.enable=1 --hpx:use-process-mask)
+    add_executable(check_amr_hydro_vote tests/test_amr_hydro_vote.cpp)
+    target_link_libraries(check_amr_hydro_vote PRIVATE amr_hydro)
+    target_compile_options(check_amr_hydro_vote PRIVATE ${CXX_FLAGS})
+    add_test(NAME AmrDistributed.HydroVote COMMAND ${amr_launcher}
+      $<TARGET_FILE:check_amr_hydro_vote> ${amr_hpx_options})
+    set_tests_properties(AmrDistributed.HydroVote PROPERTIES PROCESSORS 2 TIMEOUT 60
+      ENVIRONMENT "APEX_DISABLE=1;ASTROTIGER_CUDA=0;ASTROTIGER_AMR_PROFILE=1")
+    add_executable(check_amr_slabs tests/check_amr_slabs.cpp)
+    target_link_libraries(check_amr_slabs PRIVATE amr_parallel gravity)
+    target_compile_options(check_amr_slabs PRIVATE
+      $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-ffp-contract=off>
+      $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+    add_test(NAME AmrDistributed.PoissonSlabs COMMAND ${amr_launcher}
+      $<TARGET_FILE:check_amr_slabs> ${amr_hpx_options})
+    set_tests_properties(AmrDistributed.PoissonSlabs PROPERTIES PROCESSORS 2 TIMEOUT 180)
+    set_property(TARGET amr_radiation_overlap PROPERTY EXCLUDE_FROM_ALL FALSE)
+    add_test(NAME AmrDistributed.RadiationOverlap COMMAND ${amr_launcher}
+      $<TARGET_FILE:amr_radiation_overlap> ${amr_hpx_options})
+    set_tests_properties(AmrDistributed.RadiationOverlap PROPERTIES PROCESSORS 2 TIMEOUT 60)
+    add_test(NAME AmrDistributed.Species COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_species_hpx.py $<TARGET_FILE:astrotiger>
+      --launcher "${ASTROTIGER_AMR_LAUNCHER}")
+    set_tests_properties(AmrDistributed.Species PROPERTIES PROCESSORS 2 TIMEOUT 600
+      SKIP_RETURN_CODE 77 RESOURCE_LOCK species_hpx)
   endif()
   add_test(NAME AmrParallel.Sod COMMAND hpx_patches --hpx:threads=2 --hpx:use-process-mask
     --width=32 --levels=2 --cycles=4 --repeats=1)
@@ -269,7 +365,15 @@ add_executable(radiation_diffusion benchmark/radiation_diffusion.cpp)
 target_compile_options(radiation_diffusion PRIVATE ${CXX_FLAGS})
 target_link_libraries(radiation_diffusion PRIVATE dg_transforms HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
 
-if(ASTROTIGER_HELMHOLTZ)
+set(ASTROTIGER_NUCLEAR_NETWORK "off" CACHE STRING "Constant-density nuclear reaction network")
+set_property(CACHE ASTROTIGER_NUCLEAR_NETWORK PROPERTY STRINGS
+  off aprox13 he-burn-19am cno_he_burn_34am ase-iron net90)
+if(ASTROTIGER_NUCLEAR_NETWORK AND NOT ASTROTIGER_NUCLEAR_NETWORK MATCHES
+    "^(aprox13|he-burn-19am|cno_he_burn_34am|ase-iron|net90)$")
+  message(FATAL_ERROR "Unknown ASTROTIGER_NUCLEAR_NETWORK: ${ASTROTIGER_NUCLEAR_NETWORK}")
+endif()
+
+if(ASTROTIGER_HELMHOLTZ OR ASTROTIGER_NUCLEAR_NETWORK)
   # Prefer an installed package. A local checkout also works entirely offline.
   if(NOT FETCHCONTENT_SOURCE_DIR_HELMHOLTZ)
     find_package(helmholtz CONFIG QUIET)
@@ -286,32 +390,57 @@ if(ASTROTIGER_HELMHOLTZ)
     endfunction()
     astrotiger_fetch_helmholtz()
   endif()
-  add_library(astro_helmholtz STATIC src/helmholtz_eos.cpp)
+endif()
+
+if(ASTROTIGER_NUCLEAR_NETWORK)
+  if(ASTROTIGER_NUCLEAR_NETWORK STREQUAL "net90")
+    enable_language(Fortran)
+  endif()
+  # All translation units must see the same Options layout.
+  add_compile_definitions(ASTROTIGER_NUCLEAR)
+  if(ASTROTIGER_HELMHOLTZ)
+    add_compile_definitions(ASTROTIGER_REACTIVE_HYDRO)
+  endif()
+  add_subdirectory(src/nuclear)
+endif()
+
+if(ASTROTIGER_HELMHOLTZ)
+  add_library(astro_helmholtz STATIC src/helmholtz_eos.cpp src/saha.cpp)
   target_link_libraries(astro_helmholtz PUBLIC dg_transforms helmholtz::helmholtz)
   target_compile_options(astro_helmholtz PRIVATE -ffp-contract=off
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
   target_link_options(astro_helmholtz INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
   target_compile_definitions(astro_helmholtz PUBLIC ASTROTIGER_HELMHOLTZ)
+  if(ASTROTIGER_NUCLEAR_NETWORK)
+    target_link_libraries(astro_helmholtz PUBLIC astro_nuclear)
+  endif()
   target_link_libraries(amr_hydro PUBLIC astro_helmholtz)
 endif()
 
+option(ASTROTIGER_BUILD_PHYSICS_MMS "Build composable manufactured solutions with hpxfft" OFF)
 option(ASTROTIGER_BUILD_MMS "Build the periodic manufactured solution study" ON)
 find_package(PkgConfig QUIET)
 if(PkgConfig_FOUND)
   pkg_check_modules(FFTW3 QUIET IMPORTED_TARGET fftw3)
 endif()
 option(ASTROTIGER_JAMES "Enable James isolated gravity boundaries with FFTW3" ${FFTW3_FOUND})
-if((ASTROTIGER_BUILD_MMS OR ASTROTIGER_JAMES) AND NOT TARGET PkgConfig::FFTW3)
+# Use just one FFTW implementation in executables that also link James gravity.
+if(ASTROTIGER_BUILD_PHYSICS_MMS)
+  set(ASTROTIGER_LOCAL_FFTW fftw3)
+else()
+  set(ASTROTIGER_LOCAL_FFTW PkgConfig::FFTW3)
+endif()
+if((ASTROTIGER_BUILD_MMS OR ASTROTIGER_JAMES) AND NOT ASTROTIGER_BUILD_PHYSICS_MMS AND NOT TARGET PkgConfig::FFTW3)
   message(FATAL_ERROR "MMS and James gravity require FFTW3 via pkg-config. Disable both for a build without FFTW3.")
 endif()
 
 # Keep the stencil arithmetic identical across scalar and packed V-cycles.
 # Contraction decisions otherwise depend on inlining and the vector width.
-set_property(SOURCE src/gravity.cpp APPEND PROPERTY COMPILE_OPTIONS
+set_property(SOURCE src/gravity.cpp src/amr_poisson.cpp APPEND PROPERTY COMPILE_OPTIONS
   $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-ffp-contract=off>)
 
 function(gravity_target target)
-  add_library(${target} STATIC ${ARGN} src/gravity.cpp src/gravity_multipole.cpp)
+  add_library(${target} STATIC ${ARGN} src/gravity.cpp src/gravity_fmm.cpp src/gravity_multipole.cpp)
   target_include_directories(${target} PUBLIC ${PROJECT_SOURCE_DIR}/include)
   target_compile_options(${target} PRIVATE ${CXX_FLAGS}
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
@@ -319,11 +448,28 @@ function(gravity_target target)
   if(ASTROTIGER_JAMES)
     target_sources(${target} PRIVATE src/gravity_james.cpp)
     target_compile_definitions(${target} PUBLIC ASTROTIGER_JAMES)
-    target_link_libraries(${target} PRIVATE PkgConfig::FFTW3)
+    target_link_libraries(${target} PRIVATE ${ASTROTIGER_LOCAL_FFTW})
   endif()
 endfunction()
 
 gravity_target(gravity)
+if(ASTROTIGER_BUILD_PHYSICS_MMS)
+  add_subdirectory(tests/mms)
+endif()
+# The dark-matter driver is single-locality. Use the same local FFTW as
+# James/MMS, retaining checkpoint reads and the other ICs without FFTW.
+add_library(lpt STATIC src/lpt/generator.cpp)
+target_link_libraries(lpt PUBLIC cosmology)
+target_compile_options(lpt PRIVATE ${CXX_FLAGS} -fno-fast-math -ffp-contract=off
+  $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+target_link_options(lpt INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
+if(ASTROTIGER_BUILD_PHYSICS_MMS OR TARGET PkgConfig::FFTW3)
+  set(ASTROTIGER_HAVE_2LPT ON)
+  target_sources(lpt PRIVATE src/lpt/lattice.cpp src/lpt/spectrum.cpp)
+  target_compile_definitions(lpt PRIVATE ASTROTIGER_2LPT)
+  target_link_libraries(lpt PRIVATE ${ASTROTIGER_LOCAL_FFTW} HPX::hpx)
+endif()
+
 add_library(dark_matter STATIC src/dark_matter.cpp src/dark_matter_io.cpp)
 target_link_libraries(dark_matter PUBLIC gravity cosmology PRIVATE HDF5::HDF5)
 target_compile_options(dark_matter PRIVATE ${CXX_FLAGS}
@@ -368,7 +514,7 @@ endif()
 if(ASTROTIGER_BUILD_MMS)
   add_library(mms_problem STATIC src/mms_profile.cpp src/mms_problem.cpp)
   target_compile_options(mms_problem PRIVATE ${CXX_FLAGS})
-  target_link_libraries(mms_problem PRIVATE PkgConfig::FFTW3)
+  target_link_libraries(mms_problem PRIVATE ${ASTROTIGER_LOCAL_FFTW})
   add_executable(mms_convergence benchmark/mms_convergence.cpp
     src/radiation.cpp src/random.cpp src/constants.cpp)
   target_link_libraries(mms_convergence PRIVATE mms_problem dg_transforms HPX::hpx
@@ -394,8 +540,12 @@ add_hpx_executable(
     amr_hydro
     amr_mhd
     dg_transforms
+    fo_ccz4
+    linear_gr
+    mcfld
     gravity
     dark_matter
+    lpt
     grid_io
     ${ASTROTIGER_STACKTRACE_LIBRARY}
   SOURCES
@@ -416,6 +566,10 @@ if(ASTROTIGER_HELMHOLTZ)
   target_link_libraries(astrotiger PRIVATE astro_helmholtz)
 endif()
 
+if(ASTROTIGER_NUCLEAR_NETWORK)
+  target_link_libraries(astrotiger PRIVATE astro_nuclear)
+endif()
+
 target_compile_options(astrotiger PUBLIC
   $<$<CONFIG:Release>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -O3>>
   $<$<CONFIG:Debug>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -O0 -g -fno-omit-frame-pointer -fsanitize=address>>
@@ -434,6 +588,109 @@ if(BUILD_TESTING)
     set_tests_properties(Problems.${name} PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   endfunction()
   problem_test(List --run.listProblems)
+  add_executable(linear_gr_tests tests/test_linear_gr.cpp tests/test_linear_gr_dg.cpp)
+  target_link_libraries(linear_gr_tests PRIVATE linear_gr GTest::gtest_main)
+  gtest_discover_tests(linear_gr_tests)
+  foreach(mode wave source)
+    problem_test(LinearGr_${mode} --run.problem=linear_gr_${mode} --grid.cellsPerAxis=8
+      --grid.order=3 --run.finalTime=0.125)
+    set_tests_properties(Problems.LinearGr_${mode} PROPERTIES
+      PASS_REGULAR_EXPRESSION "linear_gr steps=[1-9]")
+  endforeach()
+  add_executable(abel_hydro_tests tests/test_abel_hydro.cpp)
+  target_link_libraries(abel_hydro_tests PRIVATE amr_hydro GTest::gtest_main
+    ${ASTROTIGER_STACKTRACE_LIBRARY})
+  add_test(NAME AbelHydro.Split COMMAND abel_hydro_tests)
+  set_tests_properties(AbelHydro.Split PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  problem_test(AbelHeating --run.problem=sod --amr.layout=octree --grid.cellsPerAxis=4
+    --abel.hydro=true --abel.spectrum=20:1e8 --run.finalTime=1e-5)
+  problem_test(AbelCooling --run.problem=sod --amr.layout=octree --grid.cellsPerAxis=4
+    --hydro.integrator=ader --abel.hydro=true "--abel.initial={{0.625,H},{0.125,H+},{0.25,He}}"
+    --hydro.composition=He,He+,He++,H,H+,H-,H2,H2+ --run.finalTime=1e-5)
+  set_tests_properties(Problems.AbelHeating PROPERTIES PASS_REGULAR_EXPRESSION "abel_heat=([1-9]|0[.]0*[1-9])")
+  set_tests_properties(Problems.AbelCooling PROPERTIES PASS_REGULAR_EXPRESSION "abel_heat=-([1-9]|0[.]0*[1-9])")
+  set_tests_properties(Problems.AbelHeating Problems.AbelCooling PROPERTIES
+    FAIL_REGULAR_EXPRESSION "conservation failed|[Ee]xception|[Ee]rror:")
+  problem_test(AbelBadMode --run.problem=sod --run.mode=srhd --abel.hydro=true)
+  problem_test(AbelBadSpectrum --abel.hydro=true --abel.spectrum=20:-1)
+  problem_test(AbelBadCharge --abel.hydro=true --abel.initial=H-)
+  problem_test(AbelBadClock --abel.hydro=true --abel.timeUnit=0)
+  set_tests_properties(Problems.AbelBadMode Problems.AbelBadSpectrum
+    Problems.AbelBadCharge Problems.AbelBadClock PROPERTIES WILL_FAIL TRUE)
+  if(ASTROTIGER_NUCLEAR_NETWORK)
+    problem_test(NuclearBurn --run.problem=nuclear_burn --burn.fuel=He-4)
+    set_tests_properties(Problems.NuclearBurn PROPERTIES
+      PASS_REGULAR_EXPRESSION "network=${ASTROTIGER_NUCLEAR_NETWORK} ")
+    problem_test(NuclearMixture --run.problem=nuclear-burn --burn.density=2e7
+      --burn.temperature=1e9 "--burn.fuel={{0.98,He-4},{0.02,C-12}}" --run.finalTime=1e-8)
+    set_tests_properties(Problems.NuclearMixture PROPERTIES
+      PASS_REGULAR_EXPRESSION "network=${ASTROTIGER_NUCLEAR_NETWORK} density=20000000 ")
+    problem_test(NuclearElement --run.problem=nuclear_burn --burn.fuel=He)
+    problem_test(NuclearWrongProblem --run.problem=sod --burn.fuel=He-4)
+    set_tests_properties(Problems.NuclearElement Problems.NuclearWrongProblem PROPERTIES WILL_FAIL TRUE)
+    if(ASTROTIGER_HELMHOLTZ)
+      add_executable(nuclear_hydro_tests tests/test_nuclear_hydro.cpp)
+      target_link_libraries(nuclear_hydro_tests PRIVATE amr_hydro GTest::gtest_main
+        ${ASTROTIGER_STACKTRACE_LIBRARY})
+      add_test(NAME ReactingHydro.Split COMMAND nuclear_hydro_tests)
+      set_tests_properties(ReactingHydro.Split PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+      add_test(NAME Problems.NuclearHydro COMMAND ${CMAKE_COMMAND}
+        -Ddriver=$<TARGET_FILE:astrotiger> -Dnetwork=${ASTROTIGER_NUCLEAR_NETWORK}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_nuclear_hydro.cmake)
+      set_tests_properties(Problems.NuclearHydro PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+      problem_test(NuclearWrongEos --run.problem=sod --burn.hydro=true --hydro.eos=ideal)
+      problem_test(NuclearWrongOrder --run.problem=sod --burn.hydro=true --hydro.composition=He-4,C-12)
+      problem_test(NuclearBadClock --run.problem=sod --burn.hydro=true --burn.timeUnit=0)
+      set_tests_properties(Problems.NuclearWrongEos Problems.NuclearWrongOrder
+        Problems.NuclearBadClock PROPERTIES WILL_FAIL TRUE)
+    endif()
+  endif()
+  foreach(model schwarzschild kerr)
+    problem_test(KerrSchild_${model} --run.problem=${model} --grid.cellsPerAxis=3
+      --grid.order=3 --run.finalTime=0.04 --output.interval=1)
+    set_tests_properties(Problems.KerrSchild_${model} PROPERTIES
+      PASS_REGULAR_EXPRESSION "${model} steps=[1-9]")
+  endforeach()
+  problem_test(KerrSchild_InvalidOrder --run.problem=kerr --grid.order=1)
+  set_tests_properties(Problems.KerrSchild_InvalidOrder PROPERTIES WILL_FAIL TRUE)
+  problem_test(GaugeWave --run.problem=gauge_wave --grid.cellsPerAxis=8 --run.finalTime=0.1)
+  set_tests_properties(Problems.GaugeWave PROPERTIES PASS_REGULAR_EXPRESSION "fo_ccz4 steps=[1-9]")
+  problem_test(GrhdFlrw --run.problem=grhd_flrw --hydro.gamma=2)
+  problem_test(GrhdWave --run.problem=grhd_wave --grid.cellsPerAxis=8 --grid.order=1)
+  set_tests_properties(Problems.GrhdFlrw Problems.GrhdWave PROPERTIES
+    PASS_REGULAR_EXPRESSION "valencia steps=[1-9]")
+  problem_test(GrmhdWave --run.problem=grmhd_wave --grid.cellsPerAxis=8)
+  problem_test(GrmhdAlfven --run.problem=grmhd_alfven --grid.cellsPerAxis=8 --grid.order=1)
+  set_tests_properties(Problems.GrmhdWave Problems.GrmhdAlfven PROPERTIES
+    PASS_REGULAR_EXPRESSION "grmhd steps=[1-9]")
+  problem_test(GrhdShock --run.problem=grhd_shock --grid.cellsPerAxis=24 --grid.order=3)
+  problem_test(GrmhdShock --run.problem=grmhd_shock --grid.cellsPerAxis=24 --grid.order=4)
+  set_tests_properties(Problems.GrhdShock Problems.GrmhdShock PROPERTIES
+    PASS_REGULAR_EXPRESSION "limited_cells=[1-9]")
+  problem_test(GrmhdAtmosphere --run.problem=grmhd_wave --grid.cellsPerAxis=8
+    --hydro.atmosphereDensity=0.01 --hydro.atmospherePressure=0.001
+    --hydro.maxMagnetization=1 --run.finalTime=0.001)
+  set_tests_properties(Problems.GrmhdAtmosphere PROPERTIES
+    PASS_REGULAR_EXPRESSION "atmosphere_resets=[1-9]")
+  problem_test(GrhdIncompleteFloor --run.problem=grhd_wave --hydro.atmosphereDensity=1e-6)
+  set_tests_properties(Problems.GrhdIncompleteFloor PROPERTIES WILL_FAIL TRUE)
+  foreach(model grhd grmhd)
+    problem_test(Tov_${model} --run.problem=${model}_tov --grid.cellsPerAxis=8
+      --grid.order=2 --run.finalTime=0.125 --output.interval=1)
+    set_tests_properties(Problems.Tov_${model} PROPERTIES
+      PASS_REGULAR_EXPRESSION "${model}_tov steps=[1-9]")
+  endforeach()
+  problem_test(Tov_InvalidGamma --run.problem=grhd_tov --hydro.gamma=1.4)
+  problem_test(Tov_InvalidBox --run.problem=grmhd_tov --grid.boxLength=8)
+  set_tests_properties(Problems.Tov_InvalidGamma Problems.Tov_InvalidBox PROPERTIES WILL_FAIL TRUE)
+  add_executable(fo_ccz4_tests tests/test_fo_ccz4.cpp tests/test_fo_ccz4_wave.cpp
+    tests/test_valencia.cpp tests/test_valencia_coupled.cpp
+    tests/test_valencia_shock.cpp tests/test_valencia_atmosphere.cpp
+    tests/test_kerr_schild.cpp tests/test_kerr_schild_run.cpp
+    tests/test_fo_ccz4_box.cpp tests/test_tov.cpp tests/test_tov_coupled.cpp
+    tests/test_grmhd.cpp tests/test_grmhd_wave.cpp tests/test_grmhd_coupled.cpp)
+  target_link_libraries(fo_ccz4_tests PRIVATE fo_ccz4 GTest::gtest_main)
+  gtest_discover_tests(fo_ccz4_tests)
   # Uniform Cartesian cases and oblique periodic MHD waves. Advance all
   # three moment hierarchies through physical faces and material updates.
   foreach(case noh gresho kelvin_helmholtz rayleigh_taylor isentropic_vortex
@@ -464,6 +721,17 @@ if(BUILD_TESTING)
         PASS_REGULAR_EXPRESSION "steps=[1-9][0-9]* energy_residual=")
     endforeach()
   endforeach()
+  foreach(case crossing_beams emitting_sphere)
+    foreach(rank 1 2 3)
+      problem_test(VolumeP2_${case}_m${rank} --run.problem=${case}_3d_m${rank}
+        --grid.order=3 --grid.cellsPerAxis=4 --run.finalTime=.16)
+      set_tests_properties(Problems.VolumeP2_${case}_m${rank} PROPERTIES
+        PASS_REGULAR_EXPRESSION "space=P2 time_scheme=SSPRK3 modes=10")
+    endforeach()
+  endforeach()
+  problem_test(VolumeRejectOddP2 --run.problem=crossing_beams_3d_m1 --grid.order=3 --grid.cellsPerAxis=5)
+  problem_test(VolumeRejectOtherP2 --run.problem=point_source_3d_m2 --grid.order=3 --grid.cellsPerAxis=4)
+  set_tests_properties(Problems.VolumeRejectOddP2 Problems.VolumeRejectOtherP2 PROPERTIES WILL_FAIL TRUE)
   problem_test(VolumeCanonicalSuffix --run.problem=line_source_m3_3d --grid.cellsPerAxis=4
     --run.finalTime=.03)
   problem_test(VolumeDefaultMoment --run.problem=point_source_3d --grid.cellsPerAxis=4
@@ -496,6 +764,19 @@ if(BUILD_TESTING)
   problem_test(InvalidEos --hydro.eos=unknown)
   set_tests_properties(Problems.InvalidEos PROPERTIES WILL_FAIL TRUE)
   if(ASTROTIGER_HELMHOLTZ)
+    add_test(NAME Problems.HelmholtzSaha COMMAND ${CMAKE_COMMAND}
+      -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_saha.cmake)
+    set_tests_properties(Problems.HelmholtzSaha PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+    problem_test(AmrHelmholtzSaha --run.problem=sod --grid.cellsPerAxis=16 --amr.levels=1
+      --hydro.eos=helmholtz --hydro.sahaMixture=0.75:1:1,0.23:4:2,0.02:12:6
+      --hydro.densityUnit=1e-4 --hydro.velocityUnit=1.25e6 --run.finalTime=1e-5)
+    problem_test(AmrHelmholtzSaha3D --run.problem=blast-3d --grid.cellsPerAxis=8 --amr.levels=1
+      --hydro.eos=helmholtz --hydro.sahaMixture=0.75:1:1,0.25:4:2 --run.finalTime=1e-7)
+    problem_test(AmrHelmholtzComposition --run.problem=sod --grid.cellsPerAxis=16 --amr.levels=1
+      --hydro.integrator=rk --hydro.eos=helmholtz --hydro.composition=H2,He-4
+      --amr.subcycle=true --run.finalTime=1e-4)
+    problem_test(HelmholtzNeutrons --hydro.eos=helmholtz --hydro.composition=neutron,H)
+    set_tests_properties(Problems.HelmholtzNeutrons PROPERTIES WILL_FAIL TRUE)
     problem_test(HelmholtzSedov --run.problem=sedov --hydro.eos=helmholtz --run.finalTime=1e-6)
     problem_test(HelmholtzShear --run.problem=kelvin_helmholtz --hydro.eos=helmholtz --run.finalTime=1e-4)
     problem_test(HelmholtzGresho --run.problem=gresho --hydro.eos=helmholtz --run.finalTime=1e-4)
@@ -529,6 +810,14 @@ if(BUILD_TESTING)
   add_test(NAME Problems.DarkMatterRestart COMMAND ${CMAKE_COMMAND}
     -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_dark_matter.cmake)
   set_tests_properties(Problems.DarkMatterRestart PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  if(ASTROTIGER_HAVE_2LPT)
+    add_test(NAME Problems.DarkMatter2Lpt COMMAND ${CMAKE_COMMAND}
+      -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_lpt.cmake)
+    set_tests_properties(Problems.DarkMatter2Lpt PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+    problem_test(DarkMatter2LptBadCount --run.problem=dark_matter --run.mode=2lpt --initial.particleCount=65)
+    problem_test(DarkMatter2LptBadMass --run.problem=dark_matter --run.mode=2lpt --initial.totalMass=1)
+    set_tests_properties(Problems.DarkMatter2LptBadCount Problems.DarkMatter2LptBadMass PROPERTIES WILL_FAIL TRUE)
+  endif()
   problem_test(DarkMatterGas --run.problem=jeans_stable --amr.levels=1 --amr.layout=octree
     --amr.threshold=5e-7 --grid.cellsPerAxis=8 --gravity.darkMatter=true --initial.particleCount=37
     --initial.totalMass=0.03 --run.finalTime=0.0001)
@@ -544,6 +833,25 @@ if(BUILD_TESTING)
     --initial.totalMass=0.01 --grid.boxLength=2)
   problem_test(GravityPeriodic --run.problem=gravity --run.mode=periodic --grid.order=4
     --grid.cellsPerAxis=16)
+  foreach(dim 2 3)
+    foreach(boundary multipole james periodic)
+      problem_test(GravityFmm${dim}_${boundary} --run.problem=gravity --run.mode=${boundary}
+        --gravity.solver=fmm --gravity.dimensions=${dim} --grid.cellsPerAxis=16 --grid.order=4)
+      set_tests_properties(Problems.GravityFmm${dim}_${boundary} PROPERTIES
+        PASS_REGULAR_EXPRESSION "solver=fmm dimensions=${dim} phi_relative_l2=[0-9]")
+    endforeach()
+  endforeach()
+  problem_test(GravityFmmBadDimensions --run.problem=gravity --gravity.dimensions=2)
+  problem_test(GravityBadSolver --run.problem=gravity --gravity.solver=unknown)
+  set_tests_properties(Problems.GravityFmmBadDimensions Problems.GravityBadSolver PROPERTIES WILL_FAIL TRUE)
+  problem_test(GravityFmmDarkMatter --run.problem=dark_matter --grid.cellsPerAxis=8
+    --initial.particleCount=37 --gravity.solver=fmm --run.finalTime=.0001)
+  problem_test(GravityFmmAmr --run.problem=sedov_3d --grid.cellsPerAxis=8
+    --gravity.selfGravity=true --gravity.solver=fmm --run.finalTime=.0001)
+  problem_test(GravityFmmJeans --run.problem=jeans_stable --gravity.solver=fmm
+    --grid.cellsPerAxis=8 --run.finalTime=.0001)
+  set_tests_properties(Problems.GravityFmmAmr Problems.GravityFmmDarkMatter
+    Problems.GravityFmmJeans PROPERTIES PASS_REGULAR_EXPRESSION "solver=fmm")
   foreach(mass 1e-170 1e170)
     problem_test(GravityPeriodicMass${mass} --run.problem=gravity --run.mode=periodic
       --grid.cellsPerAxis=8 --initial.totalMass=${mass})
@@ -570,6 +878,11 @@ if(BUILD_TESTING)
   problem_test(SpeciesOctree --run.problem=sedov_3d --grid.cellsPerAxis=8 --hydro.species=7
     --amr.levels=1 --amr.layout=octree --amr.subcycle=true --hydro.integrator=ader
     --grid.scale.initial=0.5 --grid.scale.rate=1 --run.finalTime=.00001)
+  problem_test(ChemicalMixtures --run.problem=sod "--hydro.composition={{0.75,H},{0.25,He}},H2"
+    --run.finalTime=.002)
+  problem_test(ChemicalCount --hydro.species=1 --hydro.composition=H,He)
+  problem_test(ChemicalFraction --hydro.composition={{0.5,C},{0.7,O}})
+  set_tests_properties(Problems.ChemicalCount Problems.ChemicalFraction PROPERTIES WILL_FAIL TRUE)
   problem_test(SpeciesNegative --hydro.species=-1)
   problem_test(SpeciesUnsupported --run.problem=gravity --hydro.species=3)
   set_tests_properties(Problems.SpeciesNegative Problems.SpeciesUnsupported PROPERTIES WILL_FAIL TRUE)
@@ -694,6 +1007,9 @@ if(BUILD_TESTING)
     set_tests_properties(Problems.Literature_su_olson_${order} PROPERTIES
       PASS_REGULAR_EXPRESSION "energy_residual=.*integral_material=")
   endforeach()
+  foreach(case crossing_beams single_shadow double_shadow line_source)
+    problem_test(Literature_${case}_m4 --run.problem=${case}_m4 --grid.cellsPerAxis=12 --run.finalTime=.45)
+  endforeach()
   problem_test(Literature_ShellAtmosphere --run.problem=dusty_shell_m1 --grid.cellsPerAxis=16)
   problem_test(Literature_SphereAlias --run.problem=emitting_sphere --run.mode=opaque
     --grid.cellsPerAxis=16 --run.finalTime=.1)
@@ -709,7 +1025,61 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.HeatingAlias PROPERTIES PASS_REGULAR_EXPRESSION "problem=ensman_heating_m1")
   problem_test(InvalidCampaign --run.problem=subcritical_shock_m2 --grid.order=2)
   set_tests_properties(Problems.InvalidCampaign PROPERTIES WILL_FAIL TRUE)
+  # Keep both test executables in the directory that enables CUDA so CMake
+  # propagates the device runtime through the static MCFLD library.
+  add_executable(mcfld_tests tests/test_mcfld.cpp
+    tests/test_mcfld_mesh.cpp
+    tests/test_mcfld_amr.cpp
+    tests/test_mcfld_regrid.cpp)
+  target_link_libraries(mcfld_tests PRIVATE mcfld GTest::gtest_main)
+  gtest_discover_tests(mcfld_tests)
+
+  problem_test(Mcfld --run.problem=mcfld --grid.cellsPerAxis=4 --run.finalTime=0.04)
+  set_tests_properties(Problems.Mcfld PROPERTIES PASS_REGULAR_EXPRESSION
+    "mcfld mode=interface .*diffusion_cells=32 .*packets=[1-9]")
+  problem_test(McfldHydro --run.problem=mcfld --mcfld.hydro=true --mcfld.packetsPerCell=4
+    --grid.cellsPerAxis=4 --run.finalTime=0.01 --mcfld.subcellInterface=true)
+  problem_test(McfldSphere --run.problem=mcfld --run.mode=sphere --grid.cellsPerAxis=4
+    --run.finalTime=0.005 --mcfld.seed=37 --mcfld.diffusionThreshold=4)
+  problem_test(McfldAmr --run.problem=mcfld --amr.levels=2 --amr.regridInterval=1
+    --grid.cellsPerAxis=4 --run.finalTime=0.06 --mcfld.packetsPerCell=2)
+  set_tests_properties(Problems.McfldAmr PROPERTIES PASS_REGULAR_EXPRESSION "level=2 ")
+  problem_test(McfldAmrHydro --run.problem=mcfld --run.mode=sod --amr.layout=octree
+    --amr.levels=1 --grid.cellsPerAxis=4 --run.finalTime=0.04)
+  problem_test(McfldSubcycle --run.problem=mcfld --amr.levels=1 --amr.subcycle=true)
+  problem_test(McfldExcessCells --run.problem=mcfld --amr.levels=1 --mcfld.maxCells=32)
+  problem_test(McfldCutAmr --run.problem=mcfld --amr.levels=1 --mcfld.subcellInterface=true)
+  set_tests_properties(Problems.McfldSubcycle Problems.McfldExcessCells Problems.McfldCutAmr
+    PROPERTIES WILL_FAIL TRUE)
+  problem_test(McfldInvalidThreshold --run.problem=mcfld --mcfld.diffusionThreshold=2)
+  problem_test(McfldInvalidRsla --run.problem=mcfld --radiation.clightRsla=2)
+  problem_test(McfldWrongProblem --run.problem=sod --mcfld.seed=1)
+  set_tests_properties(Problems.McfldInvalidThreshold Problems.McfldInvalidRsla
+    Problems.McfldWrongProblem PROPERTIES WILL_FAIL TRUE)
   problem_test(Front --run.problem=radiation-front)
+  foreach(degree 1 2 3 4 7)
+    problem_test(GaussianP${degree} --run.problem=gaussian_pulse_p${degree}
+      --grid.cellsPerAxis=32 --run.finalTime=0.02)
+    problem_test(RadiationP${degree} --run.problem=radiation_p${degree}
+      --radiation.clightRsla=2 --grid.cellsPerAxis=16 --run.finalTime=0.02)
+    problem_test(CartesianP${degree} --run.problem=gaussian_pulse_3d_p${degree}
+      --grid.cellsPerAxis=6 --run.finalTime=0.06)
+  endforeach()
+  problem_test(InvalidPn --run.problem=radiation_p0)
+  problem_test(InvalidPnSuffix --run.problem=radiation_p2_p4)
+  set_tests_properties(Problems.InvalidPn Problems.InvalidPnSuffix PROPERTIES WILL_FAIL TRUE)
+  foreach(kind slab exchange cartesian)
+    add_executable(pn_${kind}_tests tests/test_pn_${kind}.cpp src/pn_${kind}.cpp)
+    target_link_libraries(pn_${kind}_tests PRIVATE dg_transforms)
+    add_test(NAME Pn.${kind} COMMAND pn_${kind}_tests)
+  endforeach()
+  target_sources(pn_slab_tests PRIVATE src/pn_exchange.cpp src/constants.cpp)
+  target_sources(pn_exchange_tests PRIVATE src/constants.cpp)
+  add_executable(implicit_ader_study benchmark/implicit_ader/study.cpp src/gaussian_pulse.cpp
+    src/pn_slab.cpp)
+  target_link_libraries(implicit_ader_study PRIVATE dg_transforms)
+  add_test(NAME Ader.ImplicitEndpoint COMMAND implicit_ader_study)
+
   problem_test(GaussianM1 --run.problem=gaussian_pulse_m1 --run.finalTime=1)
   problem_test(GaussianM2 --run.problem=gaussian_pulse_m2 --radiation.clightRsla=2
     --run.finalTime=0.02)
@@ -722,7 +1092,19 @@ if(BUILD_TESTING)
   problem_test(ExchangeM3Order1 --run.problem=radiation_m3 --grid.order=1)
   problem_test(InvalidM3Order --run.problem=radiation_m3 --grid.order=5)
   set_tests_properties(Problems.InvalidM3Order PROPERTIES WILL_FAIL TRUE)
-  foreach(method m1 m2 m3)
+  problem_test(GaussianM4 --run.problem=gaussian_pulse_m4 --run.finalTime=0.01)
+  problem_test(GaussianM4Order4 --run.problem=gaussian_pulse_m4 --grid.order=4 --run.finalTime=0.001)
+  problem_test(ExchangeM4Order1 --run.problem=radiation_m4 --grid.order=1)
+  problem_test(InvalidM4Order --run.problem=radiation_m4 --grid.order=5)
+  set_tests_properties(Problems.InvalidM4Order PROPERTIES WILL_FAIL TRUE)
+  problem_test(MarshakM4 --run.problem=marshak_m4)
+  set_tests_properties(Problems.MarshakM4 PROPERTIES PASS_REGULAR_EXPRESSION
+    "material_left=3[.][0-9]+ material_right=1e-12")
+  problem_test(DiffusionM4 --run.problem=gaussian_diffusion_m4 --grid.cellsPerAxis=8 --radiation.clightRsla=2)
+  problem_test(StreamingM4 --run.problem=streaming_wave_m4)
+  problem_test(AmrFrontM4 --run.problem=streaming_front_m4 --grid.cellsPerAxis=8
+    --amr.levels=1 --amr.subcycle=true --run.finalTime=.15)
+  foreach(method m1 m2 m3 m4)
     problem_test(Exchange_${method} --run.problem=radiation_${method})
     problem_test(Exchange_${method}_rsla --run.problem=radiation_${method} --radiation.clightRsla=4)
   endforeach()
@@ -747,6 +1129,58 @@ if(BUILD_TESTING)
         --radiation.scattering=0,32 --run.finalTime=0.004)
     endforeach()
   endforeach()
+  set(pair_slab --radiation.groupEdges=0.5,1.5,3 --radiation.gasTemperature=5e9
+    --radiation.gasBeta=0.3 --radiation.absorption=0 --radiation.pairFraction=0.02
+    --radiation.clightRsla=2 --grid.order=1 --run.finalTime=0.0001)
+  foreach(method m1 m2 m3 m4)
+    problem_test(Pairs_${method} --run.problem=radiation_${method}
+      --radiation.groupEdges=0.5,1,2,4,8 --radiation.pairs=true --radiation.pairFraction=0.002
+      --radiation.gasTemperature=5e9 --radiation.gasBeta=0.6 --radiation.absorption=0
+      --radiation.clightRsla=2 --grid.order=2 --run.finalTime=0.0005)
+    problem_test(Kinetic_${method} --run.problem=radiation_${method} ${pair_slab}
+      --radiation.pairGammas=1,1.5,2,4,8 --radiation.pairWeights=0,0,1,0,0)
+    problem_test(ThreePhoton_${method} --run.problem=radiation_${method} ${pair_slab}
+      --radiation.threePhoton=true --radiation.threePhotonCutoff=0.01)
+    problem_test(PairPhysics_${method} --run.problem=radiation_${method} ${pair_slab}
+      --radiation.positronium=true --radiation.paraFraction=.002 --radiation.orthoFraction=.003
+      --radiation.inverseThreePhoton=true --radiation.nonthermalCompton=true
+      --radiation.pairGammas=1,1.25,2.5 --radiation.pairWeights=0,1,0)
+  endforeach()
+  set(pair_case --run.problem=radiation_m1 --radiation.groupEdges=1,2 --run.finalTime=0.0001)
+  problem_test(PairPhysicsThermal ${pair_case} --radiation.positronium=true
+    --radiation.paraFraction=.001 --radiation.pairFraction=.002
+    --radiation.gasTemperature=5e9 --radiation.absorption=0)
+  problem_test(PairPhysicsNoBins ${pair_case} --radiation.nonthermalCompton=true)
+  problem_test(PairPhysicsNoBound ${pair_case} --radiation.paraFraction=.001)
+  problem_test(PairPhysicsNegative ${pair_case} --radiation.positronium=true
+    --radiation.orthoFraction=-.001)
+  problem_test(PairPhysicsNoForward ${pair_case} --radiation.inverseThreePhoton=true
+    --radiation.threePhoton=false)
+  problem_test(PairPhysicsNoPairs ${pair_case} --radiation.positronium=true --radiation.pairs=false)
+  set_tests_properties(Problems.PairPhysicsNoBins Problems.PairPhysicsNoBound
+    Problems.PairPhysicsNegative Problems.PairPhysicsNoForward Problems.PairPhysicsNoPairs
+    PROPERTIES WILL_FAIL TRUE)
+  problem_test(KineticDisabled ${pair_case} --radiation.pairs=false --radiation.pairGammas=1,2)
+  problem_test(KineticGammas ${pair_case} --radiation.pairGammas=1,3,2)
+  problem_test(KineticWeights ${pair_case} --radiation.pairGammas=1,2
+    --radiation.pairFraction=0.02 --radiation.pairWeights=1,0,0)
+  problem_test(ThreePhotonDisabled ${pair_case} --radiation.pairs=false --radiation.threePhoton=true)
+  problem_test(ThreePhotonMissingFlag ${pair_case} --radiation.threePhotonCutoff=0.01)
+  problem_test(ThreePhotonTooLow ${pair_case} --radiation.threePhoton=true --radiation.threePhotonCutoff=1e-7)
+  problem_test(ThreePhotonTooHigh ${pair_case} --radiation.threePhoton=true --radiation.threePhotonCutoff=0.67)
+  set_tests_properties(Problems.KineticDisabled Problems.KineticGammas Problems.KineticWeights
+    Problems.ThreePhotonDisabled Problems.ThreePhotonMissingFlag Problems.ThreePhotonTooLow
+    Problems.ThreePhotonTooHigh PROPERTIES WILL_FAIL TRUE)
+  problem_test(PairsNegative --run.problem=radiation_m2 --radiation.groupEdges=1,4
+    --radiation.pairs=true --radiation.pairFraction=-0.1)
+  problem_test(PairsWithoutFull --run.problem=radiation_m1 --radiation.groupEdges=1,4
+    --radiation.pairs=true --radiation.compton=relativistic)
+  problem_test(PairsMissingEdges --run.problem=radiation_m3 --radiation.pairs=true)
+  problem_test(PairsDisabled --run.problem=radiation_m1 --radiation.groupEdges=1,4
+    --radiation.pairFraction=0.1)
+  problem_test(M4GroupedWithoutFull --run.problem=radiation_m4 --radiation.groupEdges=1,4)
+  set_tests_properties(Problems.PairsNegative Problems.PairsWithoutFull Problems.PairsMissingEdges
+    Problems.PairsDisabled Problems.M4GroupedWithoutFull PROPERTIES WILL_FAIL TRUE)
   problem_test(ComptonSuperluminal --run.problem=radiation_m2 --radiation.groupEdges=1
     --radiation.compton=full --radiation.gasBeta=1)
   problem_test(ComptonBetaWithoutFull --run.problem=radiation_m1 --radiation.groupEdges=1
@@ -923,13 +1357,28 @@ if(BUILD_TESTING)
   add_test(NAME Radiation.ThickDiffusion
     COMMAND radiation_diffusion --quick --hpx:use-process-mask)
   set_tests_properties(Radiation.ThickDiffusion PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  add_executable(boltzmann_tests tests/test_boltzmann.cpp)
+  target_link_libraries(boltzmann_tests PRIVATE cosmology GTest::gtest_main)
+  target_compile_options(boltzmann_tests PRIVATE ${CXX_FLAGS}
+    $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+  gtest_discover_tests(boltzmann_tests)
+
+  if(ASTROTIGER_HAVE_2LPT)
+    add_executable(lpt_tests tests/test_lpt.cpp)
+    target_include_directories(lpt_tests PRIVATE src/lpt)
+    target_link_libraries(lpt_tests PRIVATE lpt GTest::gtest_main)
+    target_compile_options(lpt_tests PRIVATE ${CXX_FLAGS} -fno-fast-math
+      $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+    gtest_discover_tests(lpt_tests)
+  endif()
+
   add_executable(dark_matter_tests tests/test_dark_matter.cpp)
   target_link_libraries(dark_matter_tests PRIVATE dark_matter HDF5::HDF5 GTest::gtest_main)
   target_compile_options(dark_matter_tests PRIVATE
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
   gtest_discover_tests(dark_matter_tests)
 
-  add_executable(gravity_tests tests/test_gravity.cpp tests/test_hermite.cpp
+  add_executable(gravity_tests tests/test_gravity.cpp tests/test_gravity_fmm.cpp tests/test_hermite.cpp
     tests/test_gravity_density.cpp tests/test_hermite_multipole.cpp tests/test_literature_gravity.cpp)
   target_link_libraries(gravity_tests PRIVATE gravity GTest::gtest_main)
   target_compile_options(gravity_tests PRIVATE
@@ -985,6 +1434,7 @@ if(BUILD_TESTING)
     tests/test_literature_hydro.cpp
     tests/test_volume_hydro.cpp
     tests/test_volume_setup.cpp
+    tests/test_volume_radiation_dg.cpp
     src/volume_radiation_setup.cpp
     tests/test_literature_radiation.cpp
     tests/test_srhd.cpp
@@ -1002,8 +1452,13 @@ if(BUILD_TESTING)
     tests/test_dg_m3.cpp
     tests/test_m3_closure.cpp
     tests/test_m3_exchange.cpp
+    tests/test_m4_closure.cpp
+    tests/test_m4_slab.cpp
+    tests/test_dg_m4.cpp
+    tests/test_m4_exchange.cpp
     tests/test_m2_exchange.cpp
     tests/test_multigroup.cpp
+    tests/test_pairs.cpp
     tests/test_planck.cpp
     src/multigroup.cpp
     src/planck.cpp
@@ -1011,12 +1466,16 @@ if(BUILD_TESTING)
     src/m2_closure.cpp
     src/m3_closure.cpp
     src/m3_slab.cpp
+    src/m4_closure.cpp
+    src/m4_slab.cpp
     src/m2_transport.cpp
     src/gaussian_pulse.cpp
     tests/test_subgrid.cpp
     tests/test_ader.cpp
     tests/test_physics.cpp
     tests/test_options.cpp
+    tests/test_abel.cpp
+    tests/test_chemistry.cpp
     tests/test_species.cpp
     tests/test_opacities.cpp
     src/opacities.cpp
@@ -1056,7 +1515,7 @@ if(BUILD_TESTING)
   target_sources(mhd_tests PRIVATE tests/test_amr_simd.cpp tests/test_volume_mhd.cpp)
   set(astro_test_targets dg_tests astrotiger_tests mhd_tests)
   if(ASTROTIGER_HELMHOLTZ)
-    add_executable(astro_helmholtz_tests tests/test_helmholtz.cpp)
+    add_executable(astro_helmholtz_tests tests/test_helmholtz.cpp tests/test_saha.cpp)
     target_link_libraries(astro_helmholtz_tests PRIVATE astro_helmholtz HPX::hpx grid_io
       ${ASTROTIGER_STACKTRACE_LIBRARY})
     list(APPEND astro_test_targets astro_helmholtz_tests)
@@ -1099,4 +1558,8 @@ endforeach()
 option(ASTROTIGER_CUDA "Build optional CUDA solver kernels" OFF)
 if(ASTROTIGER_CUDA)
   include(src/cuda.cmake)
+  include(src/mcfld/cuda.cmake)
+elseif(BUILD_TESTING)
+  problem_test(McfldCudaUnavailable --run.problem=mcfld --mcfld.cuda=true)
+  set_tests_properties(Problems.McfldCudaUnavailable PROPERTIES WILL_FAIL TRUE)
 endif()
