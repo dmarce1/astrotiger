@@ -131,7 +131,7 @@ bool processOptions(int argc, char* argv[]) {
     physics.add_options()    //
         ("hydro.integrator", withDefault(opts.hydro.integrator), "hydro time integrator (rk or ader)")
         ("hydro.species", withDefault(opts.hydro.species),
-            "number of passively advected chemical species (0 disables)")
+            "number of advected chemical species (0 disables)")
         ("hydro.composition", po::value<std::string>(),
             "one element, molecule or mass mixture per species, e.g. {{0.75,H},{0.25,He}},H2")
         ("hydro.eos", withDefault(opts.hydro.eos), "Newtonian equation of state (ideal or helmholtz)")
@@ -142,7 +142,7 @@ bool processOptions(int argc, char* argv[]) {
         ("hydro.densityUnit", po::value(&opts.hydro.densityUnit),
             "Helmholtz density unit in g/cm^3 (1e5, Sedov 1e-4)")
         ("hydro.velocityUnit", withDefault(opts.hydro.velocityUnit),
-            "Helmholtz velocity unit in cm/s")
+            "velocity unit for Helmholtz and ideal-gas temperature in cm/s")
         ("hydro.gamma", withDefault(opts.hydro.gamma),
             "gas adiabatic index, SRHD (1 < gamma <= 2) or MHD (gamma > 1, Brio-Wu default 2)")
         ("hydro.srhdSolver", po::value<std::string>(),
@@ -327,6 +327,16 @@ bool processOptions(int argc, char* argv[]) {
         parseSahaMixture(sahaMixture, opts.hydro);
     }
     if (hydro.eos == "helmholtz") {
+        opts.hydro.fixedPlasma =
+            !values["hydro.abar"].defaulted() || !values["hydro.zbar"].defaulted();
+        if (hydro.localPlasma()) {
+            for (std::size_t s = 0; s < hydro.composition.size(); ++s) {
+                if (!(hydro.composition.abundances(s).protons > 0)) {
+                    throw std::invalid_argument(
+                        "Local Helmholtz requires positive nuclear charge in every hydro.composition entry");
+                }
+            }
+        }
         if (!values.count("hydro.densityUnit") &&
             (opts.run.problem == "sedov" || opts.run.problem == "blast" ||
                 opts.run.problem == "sedov_3d" || opts.run.problem == "sedov-3d" ||
@@ -345,6 +355,9 @@ bool processOptions(int argc, char* argv[]) {
         }
     } else if (hydro.eos != "ideal") {
         throw std::invalid_argument("--hydro.eos must be ideal or helmholtz");
+    } else if (!hydro.composition.empty() &&
+        !(hydro.velocityUnit > 0 && std::isnormal(hydro.velocityUnit * hydro.velocityUnit))) {
+        throw std::invalid_argument("Ideal gas temperature requires a positive finite hydro.velocityUnit");
     }
     if (values.count("hydro.srhdSolver")) {
         if (opts.run.mode != "srhd") {

@@ -142,6 +142,7 @@ set(astrotiger_header
    include/box.hpp
    include/checkpoint.hpp
    include/chemistry.hpp
+   include/stellar_composition.hpp
    include/constants.hpp
    include/container_arithmetic.hpp
    include/definitions.hpp
@@ -578,6 +579,11 @@ if(BUILD_TESTING)
       --hydro.densityUnit=1e-4 --hydro.velocityUnit=1.25e6 --run.finalTime=1e-5)
     problem_test(AmrHelmholtzSaha3D --run.problem=blast-3d --grid.cellsPerAxis=8 --amr.levels=1
       --hydro.eos=helmholtz --hydro.sahaMixture=0.75:1:1,0.25:4:2 --run.finalTime=1e-7)
+    problem_test(AmrHelmholtzComposition --run.problem=sod --grid.cellsPerAxis=16 --amr.levels=1
+      --hydro.integrator=rk --hydro.eos=helmholtz --hydro.composition=H2,He-4
+      --amr.subcycle=true --run.finalTime=1e-4)
+    problem_test(HelmholtzNeutrons --hydro.eos=helmholtz --hydro.composition=neutron,H)
+    set_tests_properties(Problems.HelmholtzNeutrons PROPERTIES WILL_FAIL TRUE)
     problem_test(HelmholtzSedov --run.problem=sedov --hydro.eos=helmholtz --run.finalTime=1e-6)
     problem_test(HelmholtzShear --run.problem=kelvin_helmholtz --hydro.eos=helmholtz --run.finalTime=1e-4)
     problem_test(HelmholtzGresho --run.problem=gresho --hydro.eos=helmholtz --run.finalTime=1e-4)

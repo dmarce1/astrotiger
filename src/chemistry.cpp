@@ -261,7 +261,76 @@ Composition Composition::parse(std::string_view text) {
         appendMixture(next(text), result.components_);
         result.ends_.push_back(result.components_.size());
     }
+    result.buildWeights();
     return result;
+}
+
+void Composition::buildWeights() {
+    weights_.assign(size(), {});
+    for (std::size_t s = 0; s < size(); ++s) {
+        auto& w = weights_[s];
+        for (auto const& [x, particle] : (*this)[s]) {
+            double const y = x / particle.mass();
+            w.particles += y;
+            w.charge += y * particle.charge();
+            if (particle.formula_) {
+                for (auto atom : formulas[particle.formula_ - 1].atoms) {
+                    if (atom.Z) {
+                        w.nuclei += y;
+                        w.protons += y * atom.Z;
+                    }
+                }
+            } else {
+                w.nuclei += y;
+                w.protons += y * particle.Z_;
+            }
+        }
+    }
+}
+
+Abundances Composition::mixture(std::span<double const> species, std::size_t cell) const {
+    if (empty() || species.size() % size() != 0 || cell >= species.size() / size()) {
+        throw std::invalid_argument("Invalid species storage for molecular weight");
+    }
+    auto const cells = species.size() / size();
+    double scale = 0;
+    for (std::size_t s = 0; s < size(); ++s) {
+        double const x = species[s * cells + cell];
+        if (!(x >= 0 && std::isfinite(x))) {
+            invalid("requires finite nonnegative partial densities");
+        }
+        scale = std::max(scale, x);
+    }
+    if (scale == 0) {
+        invalid("requires positive total density");
+    }
+    // Scaling first also handles subnormal partial densities and arbitrary units.
+    Abundances result;
+    double mass = 0;
+    for (std::size_t s = 0; s < size(); ++s) {
+        double const x = species[s * cells + cell] / scale;
+        mass += x;
+        auto const& w = weights_[s];
+        result.particles += x * w.particles;
+        result.charge += x * w.charge;
+        result.nuclei += x * w.nuclei;
+        result.protons += x * w.protons;
+    }
+    return {result.particles / mass, result.charge / mass,
+        result.nuclei / mass, result.protons / mass};
+}
+
+Plasma<double> Composition::plasma(std::span<double const> species, std::size_t cell) const {
+    auto const y = mixture(species, cell);
+    return {1. / y.nuclei, y.protons / y.nuclei};
+}
+
+double Composition::meanMolecularWeight(
+    std::span<double const> species, std::size_t cell, bool fullyIonized) const {
+    auto const y = mixture(species, cell);
+    // Bound electrons in negative ions reduce the net free electron count.
+    return fullyIonized ? 1. / (y.nuclei + y.protons) :
+                          1. / (y.particles + std::max(0., y.charge));
 }
 
 std::string Composition::format() const {

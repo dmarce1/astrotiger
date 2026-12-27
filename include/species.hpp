@@ -349,7 +349,8 @@ struct Block : Field {
 // Split each integrated face mass according to the upwind mixture. Both
 // cells receive exactly the same species mass, with different volumes
 // on coarse/fine interfaces. No independent clipping or cell renormalization.
-inline void advect(int count, auto const& blocks, auto const& faces, bool retainFluxes = false) {
+inline void advect(int count, auto const& blocks, auto const& faces, bool retainFluxes = false,
+    auto const&... validate) {
     if (count == 0)
         return;
     if (count == 1) {
@@ -493,6 +494,8 @@ inline void advect(int count, auto const& blocks, auto const& faces, bool retain
             b.trial.density[largest] += residual;
         }
     });
+    // EOS admissibility must use the corrected endpoint before any patch commits.
+    (validate(), ...);
     // Commit only after every block has passed the balance check. A rejected
     // hydro step then leaves the accepted composition intact.
     blocks([&](Block& b, auto const&) {

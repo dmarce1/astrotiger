@@ -1,11 +1,13 @@
 #include <array>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
 #include <gtest/gtest.h>
 
 #include "chemistry.hpp"
+#include "euler_state.hpp"
 
 namespace {
 
@@ -96,6 +98,42 @@ TEST(Chemistry, ProjectChemicalAndElementalMassOnSpeciesMajorPlanes) {
     EXPECT_THROW(hydrogen(partial, 2), std::out_of_range);
     EXPECT_THROW(hydrogen(std::array{2., 1.}, 0), std::invalid_argument);
     EXPECT_THROW(Composition{}.particle("H"), std::invalid_argument);
+}
+
+TEST(Chemistry, MolecularWeightsUseLocalNumberAbundances) {
+    auto const c = Composition::parse("{{0.5,H2},{0.5,He-4}},H+,CO");
+    std::array const partial{4., 0., 0., 3., 0., 1.};
+    double const h = Particle::parse("H").mass();
+    double const co = Particle::parse("CO").mass();
+    EXPECT_DOUBLE_EQ(c.meanMolecularWeight(partial, 0), 1. / (0.5 / (2 * h) + 0.5 / 4));
+    EXPECT_DOUBLE_EQ(c.meanMolecularWeight(partial, 1), 4. / (6 / h + 1 / co));
+    auto const plasma = c.plasma(partial, 0);
+    EXPECT_DOUBLE_EQ(plasma.abar, 1. / (0.5 / h + 0.5 / 4));
+    EXPECT_DOUBLE_EQ(plasma.zbar / plasma.abar, 0.5 / h + 1. / 4);
+    EXPECT_DOUBLE_EQ(plasma.molecularWeight(), c.meanMolecularWeight(partial, 0, true));
+    EXPECT_DOUBLE_EQ(c.meanMolecularWeight(partial, 1, true), 4. / (6 / h + 16 / co));
+    EXPECT_DOUBLE_EQ(Composition::parse("H+,H-").meanMolecularWeight(std::array{1., 1.}, 0), h);
+    auto const pure = Composition::parse("H2");
+    EXPECT_DOUBLE_EQ(pure.meanMolecularWeight(std::array{std::numeric_limits<double>::denorm_min()}, 0), 2 * h);
+    EXPECT_THROW(c.meanMolecularWeight(partial, 2), std::invalid_argument);
+    EXPECT_THROW(c.meanMolecularWeight(std::array{0., 0., 0.}, 0), std::invalid_argument);
+    EXPECT_THROW(c.meanMolecularWeight(std::array{0., -1., 2.}, 0), std::invalid_argument);
+    EXPECT_THROW(c.meanMolecularWeight(std::array{1., 0.}, 0), std::invalid_argument);
+}
+
+TEST(Chemistry, IdealTemperatureCountsHydrogenMolecules) {
+    auto& h = globalOptions.hydro;
+    auto const saved = h;
+    h.composition = Composition::parse("H,H2");
+    EulerState<double, 2> u(0.);
+    u.setDensity(1.);
+    u.setEnergy(1.);
+    u.setTau(u.entropyTracer(1.));
+    std::array const partial{1., 0., 0., 1.};
+    double const atomic = u.temperature(partial, 0);
+    EXPECT_GT(atomic, 0.);
+    EXPECT_DOUBLE_EQ(u.temperature(partial, 1), 2 * atomic);
+    h = saved;
 }
 
 TEST(Chemistry, RejectInvalidDefinitions) {

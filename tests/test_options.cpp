@@ -32,6 +32,7 @@ TEST(Options, HpxRoundTrip) {
     sent.hydro.gamma = 1.4;
     EXPECT_EQ(sent.hydro.species, 0);
     EXPECT_TRUE(sent.hydro.composition.empty());
+    sent.hydro.fixedPlasma = true;
     sent.hydro.species = 257;
     std::string mixture = "{{0.7,H},{0.3,He}},H2,C-12";
     for (int i = 3; i < sent.hydro.species; ++i) {
@@ -103,6 +104,7 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.hydro.gamma, sent.hydro.gamma);
     EXPECT_EQ(received.hydro.species, sent.hydro.species);
     EXPECT_EQ(received.hydro.composition, sent.hydro.composition);
+    EXPECT_EQ(received.hydro.fixedPlasma, sent.hydro.fixedPlasma);
     EXPECT_EQ(received.hydro.srhdSolver, sent.hydro.srhdSolver);
     EXPECT_EQ(received.hydro.mhdSolver, sent.hydro.mhdSolver);
     EXPECT_EQ(received.hydro.mhdCleaning, sent.hydro.mhdCleaning);
