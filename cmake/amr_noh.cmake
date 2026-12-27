@@ -31,3 +31,5 @@ function(octoii_noh_enable_evolution_test)
     set_tests_properties(AmrDistributed.NohWall PROPERTIES PROCESSORS 2 TIMEOUT 240)
   endif()
 endfunction()
+
+octoii_noh_enable_driver()
