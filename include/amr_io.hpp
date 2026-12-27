@@ -106,6 +106,7 @@ void output(
     std::optional<AmrFrame> frame;
     double a = 1;
     std::array<double, 6> inverse{};
+    std::array<AmrFrame::Vector, D> momentum;
 
     if constexpr (D == 3 && !detail::MagneticHierarchy<Hierarchy>) {
         if (mesh.omega().rotating()) {
@@ -116,6 +117,15 @@ void output(
             inverse = AmrFrame::supercomovingFactors(a);
             for (double& factor : inverse) {
                 factor = 1 / factor;
+            }
+        }
+        // One rotation and unit conversion per output, shared by every
+        // modal component of every patch.
+        if (frame) {
+            for (int f = 0; f < D; ++f) {
+                AmrFrame::Vector basis{};
+                basis[f] = a == 1 ? 1 : inverse[f];
+                momentum[f] = frame->toGridVector(basis);
             }
         }
     }
@@ -182,12 +192,8 @@ void output(
                 auto const* x = output_detail::modeData(state[0][m], count);
                 auto const* y = output_detail::modeData(state[1][m], count);
                 auto const* z = output_detail::modeData(state[2][m], count);
-                // Fold the peculiar momentum conversion into the rotation row.
-                AmrFrame::Vector basis{};
-                basis[f] = a == 1 ? 1 : inverse[f];
-                auto const row = frame->toGridVector(basis);
                 for (size_t i = 0; i < count; ++i) {
-                    axis[0][i] = row[0] * x[i] + row[1] * y[i] + row[2] * z[i];
+                    axis[0][i] = AmrFrame::component(momentum[f], x[i], y[i], z[i]);
                 }
                 values = axis[0].data();
             } else if (a != 1) {
