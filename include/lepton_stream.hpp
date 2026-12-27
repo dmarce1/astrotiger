@@ -7,6 +7,7 @@
 #include <span>
 #include <stdexcept>
 
+#include "lepton_faces.hpp"
 #include "lepton_transport.hpp"
 #include "m2_closure.hpp"
 #include "m3_closure.hpp"
@@ -85,7 +86,6 @@ inline void streamRank(std::span<typename MultigroupExchange<rank>::Moments cons
         stream<dimensions>(initial, next, width, courant);
     } else {
         double const center = std::max(0., 1 - dimensions * courant);
-        double const side = .5 * courant;
         for (std::size_t i = 0; i < count; ++i) {
             for (std::size_t f = 0; f < initial[i].size(); ++f) {
                 next[i][f] = center * initial[i][f];
@@ -104,8 +104,8 @@ inline void streamRank(std::span<typename MultigroupExchange<rank>::Moments cons
                 auto& hi = next[x + 1 < width ? i + stride : i - (width - 1) * stride];
                 auto const flux = shellFlux<rank>(u, closure, d);
                 for (std::size_t f = 0; f < u.size(); ++f) {
-                    lo[f] += side * (u[f] - flux[f]);
-                    hi[f] += side * (u[f] + flux[f]);
+                    lo[f] += weightedFace(u[f], -flux[f], courant);
+                    hi[f] += weightedFace(u[f], flux[f], courant);
                 }
                 stride *= width;
             }
