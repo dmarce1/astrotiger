@@ -103,17 +103,18 @@ __global__ void startDrift(C const *cells, M const *state, Window step, Sums *bl
     accumulate<3>(s, blocks, true);
 }
 
-__device__ inline void capacity(Sums &s, M const &u, LimiterLoss<3> &loss, double h4) {
-    double const rho = u.value[3][0], energy = u.value[4][0];
+template <int D>
+__device__ inline void capacity(Sums &s, Modes<D, false> const &u, LimiterLoss<D> &loss, double h4) {
+    double const rho = u.value[D][0], energy = u.value[D + 1][0];
     double const r = loss.density / rho, e = loss.energy / energy;
-    double const room = fmax(0., fmin(1., fmin(r - .1, e - 0x1p-26)));
+    double const room = fmax(0., fmin(1., fmin(r - (D == 3 ? .1 : 0x1p-26), e - 0x1p-26)));
     double const active = fmin(room, fmax(0., 1 - fmin(r, e)));
     double const scale = sqrt(rho) * sqrt(energy);
     for (int k = 0; k < 2; ++k) {
         int const base = 6 + 5 * k;
         double const weight = k ? room : active;
         s.value[base] = h4 * (weight * rho);
-        for (int d = 0; d < 3; ++d)
+        for (int d = 0; d < D; ++d)
             s.value[base + 1 + d] = h4 * (weight * u.value[d][0]);
         s.value[base + 4] = h4 * (weight * scale);
     }
@@ -204,8 +205,8 @@ __global__ void project(Sums *blocks, int n, int *error) {
 
 // Hydro stores the two capacities in the spent limiter losses. A remap
 // has no limiter packet and uses two idle mass-flux planes instead.
-template <typename Weight>
-__global__ void restore(B const *basis, M *state, Weight const *loss,
+template <int D, typename Weight>
+__global__ void restore(Basis<D> const *basis, Modes<D, false> *state, Weight const *loss,
     int count, Sums const *projection) {
     int const cell = blockIdx.x * threads + threadIdx.x;
     auto const &a = projection[0].value;
@@ -220,24 +221,24 @@ __global__ void restore(B const *basis, M *state, Weight const *loss,
     double const sw = weight(a[7]);
     if (!(w + sw > 0)) return;
     auto &u = state[cell].value;
-    double const rho = u[3][0], energy = u[4][0];
+    double const rho = u[D][0], energy = u[D + 1][0];
     double const rootDensity = sqrt(rho);
     double const inverse = 1 / rootDensity;
     double kinetic = 0;
-    for (int d = 0; d < 3; ++d) {
+    for (int d = 0; d < D; ++d) {
         double const scaled = u[d][0] * inverse;
         kinetic += (.5 * scaled) * scaled;
     }
     kinetic = fmin(energy, kinetic);
     double const spinScale = sw * (rootDensity * sqrt(energy));
     int k = 3;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < D; ++i) {
         int const x = basis->target[i][0];
         double const factor = w * a[i];
-        u[3][x] += rho * factor;
-        u[4][x] += kinetic * factor;
+        u[D][x] += rho * factor;
+        u[D + 1][x] += kinetic * factor;
         u[i][x] += u[i][0] * factor;
-        for (int j = i + 1; j < 3; ++j) {
+        for (int j = i + 1; j < D; ++j) {
             int const y = basis->target[j][0];
             double const spin = spinScale * a[k++];
             u[j][x] += u[j][0] * factor + spin;

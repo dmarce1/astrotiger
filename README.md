@@ -181,8 +181,22 @@ Riemann solve. CUDA evaluates the species traces, splits the mass flux,
 lifts both sides, and applies the coarse/fine flux correction. ADER retains
 the time dependence of the upwind flux until composition has been applied.
 HPX exchanges traces and, when needed, donor fractions and limiter budgets.
-Host code still schedules the steps and handles communication, moment
-restoration, entropy synchronization and output.
+The host schedules steps, communication and output.
+
+For a local, same-level periodic Euler mesh, synchronized DG3 RK and ADER
+steps keep gas and species coefficients on the GPU. CUDA computes the CFL
+rate, restores moments and synchronizes entropy. A warm step normally
+returns one double for the rate and one integer for status. If the mixture
+needs donor corrections, the solver restores the accepted state and retries
+with the full face flux registers. Mixed levels, HPX boundaries, rotation,
+expansion, split sources and explicit mass flux requests use the existing
+paths.
+
+Reading the solution, regridding or switching to CPU execution first
+makes the accepted fields available on the host. Reacquire read-only views
+after advancing the mesh. Requesting a writable state or species reference
+keeps the host copy current after subsequent steps on that layout, so use
+a const mesh for diagnostics.
 
 CUDA also supports the species volume terms, ADER prediction, interior
 face projection and lift, and positivity correction on total-degree uniform

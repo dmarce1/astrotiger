@@ -8,6 +8,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -40,6 +41,9 @@
 #include "amr_hydro_limiter.ipp"
 #include "amr_hydro_flux.ipp"
 #include "amr_hydro_step.ipp"
+#ifdef ASTROTIGER_CUDA
+#include "amr_hydro_endpoint.ipp"
+#endif
 // clang-format on
 
 namespace amr {
@@ -97,6 +101,19 @@ double HydroImpl<I, D, Model>::advance(
     // WENO evolves means. Rebuild the polynomial before computing the CFL
     // rate, including after a restart or an external source update.
     bool const weno = getOptions().hydro.weno();
+#ifdef ASTROTIGER_CUDA
+    if constexpr (hasTracer) {
+        if (!partition_ && !local && !scaled && !split && !weno && !omega_.rotating() &&
+            !kick.recordMass && refinementRatio() == 2) {
+            if (double const accepted = advanceEndpoint(time, finalTime); accepted > 0)
+                return accepted;
+        }
+        // Host operators, subcycling, rejection and CPU fallback need the
+        // last accepted fields before sampling speeds or saving a rollback.
+        hostState();
+        if (cudaBatch_.batch.use_count() > 1) cudaBatch_.batch.reset();
+    }
+#endif
     auto const reconstruct = [&](bool saveStart) {
         if (weno) {
             exchangeTraces(-1, Trace::state);
