@@ -10,6 +10,10 @@
 #include <vector>
 
 #include "fld.hpp"
+#ifdef OCTOII_FLD_CUDA
+#include "fld_amr.hpp"
+#include "fld_gpu.hpp"
+#endif
 #include "fld_limiter.hpp"
 #include "gravity_boundary.hpp"
 #include "multigrid.hpp"
@@ -201,6 +205,11 @@ struct Solver::Impl {
     double h;
     std::vector<Level> levels;
 
+    std::size_t cells = 0;
+#ifdef OCTOII_FLD_CUDA
+    std::unique_ptr<Composite> device;
+#endif
+
     Impl(int width, double length, Options opts)
       : options(opts) {
         auto const pitch = std::size_t(width) + 2;
@@ -212,6 +221,16 @@ struct Solver::Impl {
             (opts.boundary != Boundary::periodic && opts.boundary != Boundary::reflecting))
             throw std::invalid_argument("Invalid FLD mesh, boundary or convergence limits");
         h = length / width;
+        cells = std::size_t(width) * width * width;
+        if (opts.cuda) {
+#ifdef OCTOII_FLD_CUDA
+            Layout layout{{0, amr::Region<3>(width)}};
+            device = std::make_unique<Composite>(layout, width, length, false, opts);
+            return;
+#else
+            throw std::runtime_error("FLD CUDA requires a CUDA-enabled build");
+#endif
+        }
         for (int n = width; n >= 2; n /= 2)
             levels.emplace_back(n, opts.boundary);
     }
@@ -279,7 +298,7 @@ Solver::~Solver() = default;
 
 Result Solver::advance(
     std::span<double> energy, std::span<double const> extinction, double lightTravel) {
-    auto const cells = impl_->levels.front().rhs.size();
+    auto const cells = impl_->cells;
     auto const groups = energy.size() / cells;
     auto const valid = [](double x) { return x >= 0 && std::isfinite(x); };
     if (groups == 0 || energy.size() % cells ||
@@ -288,6 +307,15 @@ Result Solver::advance(
         !std::all_of(energy.begin(), energy.end(), valid) ||
         !std::all_of(extinction.begin(), extinction.end(), valid))
         throw std::invalid_argument("Invalid FLD energy, opacity or light travel distance");
+#ifdef OCTOII_FLD_CUDA
+    if (impl_->device) {
+        auto &engine = gpu::Access::get(*impl_->device);
+        engine.load(energy.data(), groups, false,
+            extinction.size() == groups ? nullptr : extinction.data());
+        auto const stats = engine.transport(energy.data(), extinction.data(), lightTravel);
+        return {stats.cycles, stats.relativeResidual};
+    }
+#endif
     Result result;
     auto const stride = extinction.size() / groups;
     for (std::size_t g = 0; g < groups; ++g)

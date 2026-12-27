@@ -16,7 +16,10 @@ struct Options {
     // Bound D/(c_hat h) on nearly uniform, transparent faces. Use positive
     // infinity to disable this regularization for well-conditioned problems.
     double maxDiffusionLength = 2048;    // Cell widths.
+    bool cuda = false;    // Require CUDA transport. Never silently fall back.
 };
+
+bool cudaAvailable() noexcept;
 
 struct Result {
     std::size_t cycles = 0;          // Total V-cycles over all bands.

@@ -23,6 +23,7 @@
 #endif
 #include "gravity.hpp"
 #include "gravity_boundary.hpp"
+#include "gravity_gradient.hpp"
 #include "gravity_simd.hpp"
 #include "multigrid.hpp"
 #include "stellar_profile.hpp"
@@ -483,6 +484,7 @@ struct Solver::Impl {
 #endif
     std::vector<double> fields;
     int components = 1;
+    bool wideGradient;
 #ifdef OCTOII_JAMES
     std::unique_ptr<detail::James> james;
 #endif
@@ -502,6 +504,7 @@ struct Solver::Impl {
                 "positive length and G, and valid convergence limits");
         }
         h = length / n;
+        wideGradient = detail::needsWideGradient(h);
         if (h == 0)
             throw std::invalid_argument("Gravity cell width underflows");
         if (opts.method == Method::fmm || fft) {
@@ -664,6 +667,8 @@ struct Solver::Impl {
                 value = static_cast<double>(value * units);
             }
         }
+        if (!opts.hermiteDegree)
+            wideGradient = detail::needsWideGradient(h, units, fine.phi);
     }
 
     Result solveHermite(std::span<double const> density, MultipoleMoments *moments = nullptr) {
@@ -804,6 +809,7 @@ struct Solver::Impl {
             throw std::invalid_argument("Nonfinite gravity source norm");
         }
         if (norm2 == 0) {
+            wideGradient = detail::needsWideGradient(h);
 #ifdef OCTOII_CUDA
             if (gpu && fine.periodic)
                 std::fill(fine.phi.begin(), fine.phi.end(), 0);
@@ -901,6 +907,27 @@ double Solver::potential(int i, int j, int k) const {
     return grid.phi[grid.cell(i, j, k)];
 }
 
+namespace {
+    std::array<double, 3> centeredAcceleration(detail::Mesh const &grid, std::size_t p,
+        int dimensions, int layers, double h) {
+        std::array<double, 3> g{};
+        for (int d = 0; d < dimensions; ++d) {
+            auto const s = grid.stride[d];
+            double const delta = grid.phi[p - s] - grid.phi[p + s];
+            if (layers == 1) {
+                g[d] = delta * (0.5 / h);
+            } else {
+                double const second = grid.phi[p - 2 * s] - grid.phi[p + 2 * s];
+                g[d] = layers == 2 ?
+                    stencilDifference<8>(delta, second) / (12 * h) :
+                    (45 * delta - 9 * second + (grid.phi[p - 3 * s] - grid.phi[p + 3 * s])) /
+                        (60 * h);
+            }
+        }
+        return g;
+    }
+}    // namespace
+
 std::array<double, 3> Solver::acceleration(int i, int j, int k) const {
     auto const& grid = impl_->levels.front();
     assert(i >= 0 && i < grid.n && j >= 0 && j < grid.n && k >= 0 && k < grid.n);
@@ -910,21 +937,34 @@ std::array<double, 3> Solver::acceleration(int i, int j, int k) const {
     }
     assert(impl_->opts.dimensions == 3 || k == 0);
     auto const p = grid.cell(i, j, k);
-    std::array<double, 3> g{};
-    for (int d = 0; d < impl_->opts.dimensions; ++d) {
-        auto const s = grid.stride[d];
-        double const delta = grid.phi[p - s] - grid.phi[p + s];
-        if (grid.layers == 1) {
-            g[d] = delta * (0.5 / impl_->h);
-        } else {
-            double const second = grid.phi[p - 2 * s] - grid.phi[p + 2 * s];
-            g[d] = grid.layers == 2 ?
-                stencilDifference<8>(delta, second) / (12 * impl_->h) :
-                (45 * delta - 9 * second + (grid.phi[p - 3 * s] - grid.phi[p + 3 * s])) /
-                    (60 * impl_->h);
-        }
+    if (impl_->wideGradient) [[unlikely]] {
+        return detail::wideAcceleration(impl_->opts.dimensions, grid.layers, impl_->h,
+            [&](int axis, int offset) {
+                auto const shift = grid.stride[axis] * std::abs(offset);
+                return grid.phi[offset < 0 ? p - shift : p + shift];
+            });
     }
-    return g;
+    return centeredAcceleration(grid, p, impl_->opts.dimensions, grid.layers, impl_->h);
+}
+
+std::array<double, 3> Solver::interpolateAcceleration(CicStencil const &cloud) const {
+    if (impl_->opts.hermiteDegree || impl_->opts.dimensions != 3 || impl_->wideGradient) {
+        return cloud.gather([&](int i, int j, int k) { return acceleration(i, j, k); });
+    }
+    // Select the force stencil once per particle, without materializing a
+    // three-component force mesh or changing the corner reduction order.
+    auto const &grid = impl_->levels.front();
+    auto const gather = [&]<int layers>() {
+        return cloud.gather([&](int i, int j, int k) {
+            assert(i >= 0 && i < grid.n && j >= 0 && j < grid.n && k >= 0 && k < grid.n);
+            return centeredAcceleration(grid, grid.cell(i, j, k), 3, layers, impl_->h);
+        });
+    };
+    if (grid.layers == 1)
+        return gather.operator()<1>();
+    if (grid.layers == 2)
+        return gather.operator()<2>();
+    return gather.operator()<3>();
 }
 
 }    // namespace gravity

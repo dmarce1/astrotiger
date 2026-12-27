@@ -24,7 +24,7 @@ ctest --test-dir build_19 -R '([.]Nuclear[.]|^Problems[.]Nuclear)' --output-on-f
 ```
 
 The burn holds density fixed and updates temperature using the fully ionized
-[Helmholtz EOS](https://github.com/dmarce1/helmholtz). With no overrides it
+[Helmholtz EOS](third_party/helmholtz/README.md). With no overrides it
 burns pure `He-4` at 10⁷ g/cm³ and 10⁹ K for 10⁻⁸ s. Supply one isotope or a
 single chemistry mixture by mass, with explicit mass numbers. Use `H-1` for
 free protons and `neutron` for free neutrons where available. The driver
@@ -221,9 +221,9 @@ and subtracts both escaping neutrino losses.
 ## Dependencies
 
 Use Python 3.9 or newer for the build scripts and a Fortran compiler for
-`net90`. The build uses the same installed or fetched Helmholtz library as
-the hydro EOS. A source build of Helmholtz requires CMake 3.25 or newer.
-For offline builds set `FETCHCONTENT_SOURCE_DIR_HELMHOLTZ` and either
+`net90`. CMake 3.25 or newer builds the same in-tree Helmholtz library
+used by hydro, even when `OCTOII_HELMHOLTZ=OFF`.
+For offline builds set either
 `FETCHCONTENT_SOURCE_DIR_NET90` or both `FETCHCONTENT_SOURCE_DIR_MICROPHYSICS`
 and `FETCHCONTENT_SOURCE_DIR_AMREX_HEADERS` to the corresponding pinned source
 trees in [the build file](src/nuclear/CMakeLists.txt). No rate downloads or

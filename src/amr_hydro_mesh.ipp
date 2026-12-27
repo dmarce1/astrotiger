@@ -13,6 +13,7 @@ HydroImpl<I, D, Model>::HydroImpl(int width, int levels, Layout const &layout,
         std::ranges::any_of(owners, [](size_t i) { return i >= distributed::sites(); })) {
         throw std::invalid_argument("Invalid distributed AMR decomposition");
     }
+    checkFrame();
     auto plan = planFor(layout);
     // Only workers routing moving particles need spatial lookup after setup.
     if (!keepIndex) {
@@ -170,6 +171,12 @@ HydroImpl<I, D, Model>::HydroImpl(int width, int levels, LayoutMode mode, int bl
     if (levels < 0 || levels > 14 || width < 2 || !fitsHierarchy<D>(width, levels)) {
         throw std::invalid_argument("AMR requires a positive base and finest width at most 32768");
     }
+    checkFrame();
+    reset(makeLayout<D>(width_, {}, mode_, blockSize_));
+}
+
+template <typename I, int D, template <typename, int> class Model>
+void HydroImpl<I, D, Model>::checkFrame() const {
     if (scale_.enabled()) {
         if (D != 3 || !hasTracer) {
             throw std::invalid_argument("grid.scale requires 3D Euler AMR");
@@ -182,7 +189,6 @@ HydroImpl<I, D, Model>::HydroImpl(int width, int levels, LayoutMode mode, int bl
         }
         solverOmega(scale_.initial);
     }
-    reset(makeLayout<D>(width_, {}, mode_, blockSize_));
 }
 
 template <typename I, int D, template <typename, int> class Model>
@@ -514,17 +520,122 @@ void HydroImpl<I, D, Model>::setSpecies(int count, Mixture const* initial) {
     speciesCount_ = count;
 }
 
+// Only the two means used by the tagging indicator cross an owner boundary.
+// The interface prefix uses the same compact indices as visitNeighbors.
+template <typename I, int D, template <typename, int> class Model>
+void HydroImpl<I, D, Model>::exchangeTagFields() {
+    for (size_t p = 0; p < size(); ++p) {
+        if (owns(p)) continue;
+        size_t const n = partition_->interfaceCount(p);
+        for (int f : {D, D + 1}) {
+            auto &mean = state(p)[f][0];
+            if (mean.size() < n) mean.resize(n);
+        }
+    }
+    partition_->template halos<distributed::HaloStencil::interfaces>(0, layout_, 2, 0,
+        [&](Cell c, bool, auto const &transfer) {
+            for (int f : {D, D + 1}) transfer(state(c.patch)[f][0][c.index]);
+        });
+}
+
+template <typename I, int D, template <typename, int> class Model>
+void HydroImpl<I, D, Model>::checkOwnedRestart(bool advancing) {
+    for (size_t p = 0; p < size(); ++p) {
+        if (!owns(p)) continue;
+        auto const &box = region(p).box;
+        if constexpr (isHelmholtz) {
+            auto &parts = grids_[p].species_;
+            if (advancing) {
+                Grid::checkPlasma(state(p), box, parts, [](size_t, auto const &) {
+                    throw std::runtime_error("Inadmissible hydro node in checkpoint");
+                });
+            } else {
+                Grid::template checkPlasma<false>(state(p), box, parts);
+            }
+        } else if (advancing) {
+            Grid::checkRestartNodes(state(p), box);
+        }
+    }
+}
+
+// Reconstruct before packing any modes. The sender cannot assume that
+// checkpointed polynomials are current in a finite-volume run.
+template <typename I, int D, template <typename, int> class Model>
+void HydroImpl<I, D, Model>::prepareProjection() {
+    if (getOptions().hydro.weno()) {
+        exchangeTraces(-1, Trace::state);
+        checkedPhase([&] {
+            limit(0, {0, -1});
+            if constexpr (isHelmholtz)
+                onOwners([&](size_t p) { grids_[p].enforceRealizability(); });
+        });
+    }
+}
+
+template <typename I, int D, template <typename, int> class Model>
+bool HydroImpl<I, D, Model>::projectOwners(HydroImpl &next, Donor const &remote) {
+    bool const weno = getOptions().hydro.weno();
+    std::vector<Fields> fields(next.size());
+    std::vector<Moments> removed(hasTracer && !weno ? next.size() : 0);
+    checkedPhase([&] {
+        next.onOwners([&](size_t p) {
+            auto const &[level, box] = next.region(p);
+            auto &out = fields[p] = std::move(next.state(p));
+            Moments loss;
+            forEach(box, [&](Point x) {
+                size_t const i = box.flatten(x);
+                auto const values = sample(level, x, &loss, &remote);
+                for (int s = 0; s < speciesCount_; ++s)
+                    next.speciesField(p).store(s, i, speciesCount_ == 1 ?
+                        values[D] : sampleSpecies(level, x, s, &remote));
+                for (int f = 0; f < Grid::kFieldCount; ++f)
+                    cell_simd::store(out[f], i, values[f]);
+            });
+            if constexpr (hasTracer)
+                if (!weno) removed[p] = loss;
+        });
+    });
+    if constexpr (hasTracer)
+        if (!weno && !next.correctRemap(next.layout_, fields, removed)) return false;
+    auto const limitSpecies = [&](size_t p) {
+        if (speciesCount_)
+            next.speciesField(p).template limit<D, order, Degree::total>(
+                speciesCount_, next.state(p).getDensity());
+    };
+    checkedPhase([&] {
+        next.onOwners([&](size_t p) {
+            next.state(p) = std::move(fields[p]);
+            limitSpecies(p);
+            if constexpr (isHelmholtz)
+                if (getOptions().hydro.localPlasma())
+                    Grid::checkPlasma(next.state(p), next.region(p).box, next.grids_[p].species_);
+        });
+    });
+    if (weno) {
+        next.exchangeTraces(-1, Trace::state);
+        checkedPhase([&] {
+            next.limit(0, {0, -1});
+            next.onOwners([&](size_t p) {
+                limitSpecies(p);
+                if constexpr (isHelmholtz)
+                    next.grids_[p].enforceRealizability();
+            });
+        });
+    }
+    return true;
+}
+
 // A new patch can straddle several old patches, or a feature can disappear
 // from several levels at once. Only regridding needs the recursive projection.
 template <typename I, int D, template <typename, int> class Model>
 typename HydroImpl<I, D, Model>::Modes HydroImpl<I, D, Model>::sample(
-    int level, Point x, Moments* removed) const {
+    int level, Point x, Moments* removed, Donor const *remote) const {
     auto const [p, i] = exchange_.locate(layout_, level, x);
     auto const source = region(p).level;
     Modes result{};
     if (source > level) {
         for (int c = 0; c < refinementPower(D); ++c) {
-            auto const fine = sample(level + 1, childPoint(x, c), nullptr);
+            auto const fine = sample(level + 1, childPoint(x, c), nullptr, remote);
             for (int f = 0; f < Grid::kFieldCount; ++f) {
                 auto const term = restrictChild<D, order>(fine[f], c);
                 for (int m = 0; m < Grid::kModeVolume; ++m) {
@@ -542,7 +653,10 @@ typename HydroImpl<I, D, Model>::Modes HydroImpl<I, D, Model>::sample(
             double const theta = [&] {
                 if constexpr (isHelmholtz) {
                     auto const plasma = stellar_eos::projectPlasma<double, 1>(
-                        [&](int s) { return std::array{sampleSpecies(level, x, s)[0]}; });
+                        [&](int s) {
+                            return std::array{speciesCount_ == 1 ? mean.getDensity() :
+                                sampleSpecies(level, x, s, remote)[0]};
+                        });
                     return Grid::positiveScale(mean, result, plasma[0]);
                 } else {
                     return Grid::positiveScale(mean, result);
@@ -560,8 +674,15 @@ typename HydroImpl<I, D, Model>::Modes HydroImpl<I, D, Model>::sample(
             }
         }
     } else {
-        for (int f = 0; f < Grid::kFieldCount; ++f) {
-            result[f] = cell_simd::load<double>(state(p)[f], i);
+        if (remote && !owns(p)) {
+            auto const *values = (*remote)(p, i);
+            for (auto &field : result) {
+                std::copy_n(values, field.size(), field.begin());
+                values += field.size();
+            }
+        } else {
+            for (int f = 0; f < Grid::kFieldCount; ++f)
+                result[f] = cell_simd::load<double>(state(p)[f], i);
         }
         for (int l = source + 1; l <= level; ++l) {
             Point descendant = x;
@@ -580,19 +701,25 @@ typename HydroImpl<I, D, Model>::Modes HydroImpl<I, D, Model>::sample(
 // Project each partial density with the same Legendre operators as the
 // fluid. This includes jumps between layouts separated by several levels.
 template <typename I, int D, template <typename, int> class Model>
-auto HydroImpl<I, D, Model>::sampleSpecies(int level, Point x, int s) const -> Partial {
+auto HydroImpl<I, D, Model>::sampleSpecies(
+    int level, Point x, int s, Donor const *remote) const -> Partial {
     auto const [p, i] = exchange_.locate(layout_, level, x);
     int const source = region(p).level;
     Partial result{};
     if (source > level) {
         for (int c = 0; c < refinementPower(D); ++c) {
             auto const term =
-                restrictChild<D, order>(sampleSpecies(level + 1, childPoint(x, c), s), c);
+                restrictChild<D, order>(sampleSpecies(level + 1, childPoint(x, c), s, remote), c);
             for (int m = 0; m < Grid::kModeVolume; ++m)
                 result[m] += term[m];
         }
     } else {
-        result = grids_[p].species_.template load<double, Grid::kModeVolume>(s, i);
+        if (remote && !owns(p)) {
+            auto const *values = (*remote)(p, i) + (Grid::kFieldCount + s) * Grid::kModeVolume;
+            std::copy_n(values, result.size(), result.begin());
+        } else {
+            result = grids_[p].species_.template load<double, Grid::kModeVolume>(s, i);
+        }
         for (int l = source + 1; l <= level; ++l) {
             Point desc = x;
             for (int& coord : desc)
@@ -605,16 +732,18 @@ auto HydroImpl<I, D, Model>::sampleSpecies(int level, Point x, int s) const -> P
 
 template <typename I, int D, template <typename, int> class Model>
 bool HydroImpl<I, D, Model>::correctRemap(Layout const &layout, std::span<Fields> fields,
-    std::span<Moments> removed) const requires(hasTracer)
+    std::span<Moments> removed) requires(hasTracer)
 {
     // Restriction is exact for linear tests. Only clipped parents can
     // lose a moment. Keep the old mesh intact until the repair is feasible.
-    if (std::ranges::none_of(removed, &Moments::changed)) {
+    bool const lost = std::ranges::any_of(removed, &Moments::changed);
+    if (!(partition_ ? distributed::maximum({double(lost), 0, 0, 0})[0] : lost)) {
         return true;
     }
     using Weights = std::array<std::array<std::valarray<double>, 1>, 2>;
     std::vector<Weights> weights(layout.size());
     forPatches(layout.size(), [&](size_t p) {
+        if (partition_ && !owns(p)) return;
         auto const &box = layout[p].box;
         for (auto &w : weights[p]) {
             w[0].resize(box.volume());
@@ -634,9 +763,23 @@ bool HydroImpl<I, D, Model>::correctRemap(Layout const &layout, std::span<Fields
         });
     });
     Moments total;
-    for (size_t p = 0; p < layout.size(); ++p) {
+    auto const weighted = [&](size_t p) {
         double const h = 1. / (width_ * refinementPower(layout[p].level));
-        total.add(removed[p], h * Moments::volume(h));
+        Moments part;
+        part.add(removed[p], h * Moments::volume(h));
+        return part.sums;
+    };
+    if (partition_) {
+        total.sums = distributed::sumPatches<double, total.sums.size()>(
+            *this, distributed::sites(), weighted, [&](size_t bytes) {
+                partition_->bytes += bytes;
+                ++partition_->packets;
+            });
+    } else {
+        for (size_t p = 0; p < layout.size(); ++p) {
+            double const h = 1. / (width_ * refinementPower(layout[p].level));
+            total.add(removed[p], h * Moments::volume(h));
+        }
     }
     typename Moments::Projection projection;
     if (!total.changed()) {
@@ -646,6 +789,7 @@ bool HydroImpl<I, D, Model>::correctRemap(Layout const &layout, std::span<Fields
         return false;
     }
     forPatches(layout.size(), [&](size_t p) {
+        if (partition_ && !owns(p)) return;
         auto const &box = layout[p].box;
         forEachSimd<double>(box, [&]<typename V>(auto const &x) {
             projection.template apply<V>(fields[p], weights[p], box.flatten(x));

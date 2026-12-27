@@ -8,6 +8,9 @@ at optical depth per step $z=10$ now falls by a factor of 12.6 between
 factor is 15.2. The first-order solver, production IMEX RK, global step,
 numerical flux and communication pattern are unchanged.
 
+The [adaptive follow-up](../thermal_adaptive/README.md) replaces this
+startup schedule with a per-cell source check and tests delayed heating.
+
 ## Cause
 
 The [original benchmark](../thermal/README.md) describes both smooth

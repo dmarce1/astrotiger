@@ -18,6 +18,7 @@
 #include "amr_parallel.hpp"
 #include "amr_partition.hpp"
 #include "amr_ratio.hpp"
+#include "gray_scattering.hpp"
 #include "m2_closure.hpp"
 #include "m3_closure.hpp"
 #include "m4_closure.hpp"
@@ -161,16 +162,16 @@ class Radiation {
 
     // Backward Euler for stationary isotropic scattering. The trace of
     // the second moment is E, so only the traceless part relaxes.
-    static void scatter(State& u, double damping) {
+    static void scatter(State& u, radiation::ScatteringFactors factors) {
         if constexpr (m1) {
             for (int d = 0; d < D; ++d) {
-                u[d] *= damping;
+                u[d] *= factors.damping;
             }
         } else {
             for (size_t f = 1; f < u.size(); ++f) {
-                u[f] *= damping;
+                u[f] *= factors.damping;
             }
-            double const scattered = (1 - damping) * u[0];
+            double const scattered = factors.fraction * u[0];
             double const isotropic = scattered / 3;
             u[4] += isotropic;
             u[7] += isotropic;
@@ -344,7 +345,8 @@ public:
         // Patches at a level share these factors for the entire coarse step.
         // Preserve the uniform solver's rounding of the scattering denominator.
         struct LevelStep {
-            double spacing, courant, coarseCourant, damping;
+            double spacing, courant, coarseCourant;
+            radiation::ScatteringFactors scattering;
             int stride;    // Fine ticks per update at this level.
         };
         std::array<LevelStep, maxLevels + 1> factors;
@@ -354,7 +356,8 @@ public:
             double const step = local ? reduced / refinementPower(l - lo) : reduced;
             double const spacing = dx(l);
             double const courant = step / spacing;
-            factors[l] = {spacing, courant, courant * volumeFraction, 1 / (1 + chi * step),
+            factors[l] = {spacing, courant, courant * volumeFraction,
+                radiation::scatteringFactors(chi * step),
                 local ? refinementPower(hi - l) : 1};
         }
         int const ticks = factors[lo].stride;
@@ -408,10 +411,10 @@ public:
             forPatches(size(), [&](size_t p) {
                 int const level = layout_[p].level;
                 if (level >= finish && owns(p)) {
-                    double const damping = factors[level].damping;
+                    auto const scattering = factors[level].scattering;
                     for (auto& u : pending_[p]) {
                         if (chi > 0) {
-                            scatter(u, damping);
+                            scatter(u, scattering);
                         }
                         check(u);
                     }

@@ -9,6 +9,7 @@
 
 #include "amr_exchange.hpp"
 #include "amr_layout.hpp"
+#include "options.hpp"
 
 namespace {
 
@@ -260,6 +261,25 @@ TEST(AmrLayout, OctreeSplitsWholeBlocksAndCoarsensSiblings) {
     EXPECT_THROW(amr::makeLayout<3>(12, {}, mode, 3), std::invalid_argument);
     EXPECT_THROW(amr::makeLayout<3>(12, {}, mode, 8), std::invalid_argument);
     EXPECT_THROW(amr::makeLayout<3>(8, {{{0, 0, -1}}}, mode), std::invalid_argument);
+}
+
+TEST(AmrLayout, OctreeNestsTheEntireGhostWhenOneCellSpansSeveralBlocks) {
+    struct RestoreRatio {
+        int const old = globalOptions.amr.ratio;
+        ~RestoreRatio() { globalOptions.amr.ratio = old; }
+    } const restore;
+    for (int const r : {3, 4, 5}) {
+        globalOptions.amr.ratio = r;
+        // Split the second block of a parent, first in the interior and
+        // then across a periodic seam. A ghost extends r fine cells.
+        for (int const x : {2 * r + 2, 2, 8 * r - 4}) {
+            SCOPED_TRACE(r);
+            SCOPED_TRACE(x);
+            auto const layout = amr::makeLayout<2>(8, {{}, {{x, x}}}, LayoutMode::octree, 2);
+            ASSERT_NO_THROW(amr::validateLayout(layout, 8, 2));
+            EXPECT_NO_THROW((amr::ExchangePlanD<2>(layout, 8)));
+        }
+    }
 }
 
 TEST(AmrLayout, OctreeBalancePropagatesAcrossPeriodicEdgesAndCorners) {

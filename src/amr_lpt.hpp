@@ -2,11 +2,13 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "amr_layout.hpp"
@@ -61,11 +63,10 @@ inline GasProjection gasProjection(int width, double length, double specificHeat
         dark_matter::detail::inverseCellVolume(width, length), {width, length}};
 }
 
-void finishInitialGas(auto &mesh, GasProjection const &projection) {
-    auto const &options = getOptions();
-    auto const a = projection.a, length = projection.length, internal = projection.internal;
+std::pair<double, double> initialEntropy(auto &mesh) {
     double low = std::numeric_limits<double>::infinity(), high = 0;
     for (std::size_t p = 0; p < mesh.size(); ++p) {
+        if (!mesh.owns(p)) continue;
         auto &fields = mesh.state(p);
         auto const &density = fields[3][0];
         for (std::size_t cell = 0; cell < density.size(); ++cell) {
@@ -90,7 +91,13 @@ void finishInitialGas(auto &mesh, GasProjection const &projection) {
             fields[5][0][cell] = LptGas::entropyTracer(heat);
         }
     }
-    auto const gas = mesh.totals();
+    return {low, high};
+}
+
+inline void reportGas(GasProjection const &projection, std::array<double, 5> const &gas,
+    double low, double high) {
+    auto const &options = getOptions();
+    auto const a = projection.a, length = projection.length, internal = projection.internal;
     double const volume = length * length * length;
     double const gasMass = gas[3] * volume;
     std::printf("lpt_epoch=%.17g physical_box=%.17g distributed_2lpt=%d "
@@ -121,7 +128,8 @@ std::vector<dark_matter::Particle> initialGasAndMatter(auto &mesh, double length
         body.mass *= projection.cold;
     }
     dark_matter::validate(particles, length);
-    finishInitialGas(mesh, projection);
+    auto const [low, high] = initialEntropy(mesh);
+    reportGas(projection, mesh.totals(), low, high);
     return particles;
 }
 

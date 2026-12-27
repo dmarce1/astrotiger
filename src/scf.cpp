@@ -13,7 +13,8 @@
 namespace scf {
 
 namespace {
-    double power(double x, double n) {
+    template <class T>
+    T power(T x, double n) {
         if (n == 1.5)
             return x * std::sqrt(x);
         if (n == 1)
@@ -21,6 +22,20 @@ namespace {
         if (n == 3)
             return x * x * x;
         return std::pow(x, n);
+    }
+
+    // The amplitude can bring an out-of-range power back into range.
+    // Keep the ordinary n <= 3 density loop in double precision.
+    double scaledPower(double scale, double x, double n) {
+        if (n <= 3 && x >= 0x1p-340 && x <= 0x1p340)
+            return scale * power(x, n);
+        return scale * power(static_cast<long double>(x), n);
+    }
+
+    double inversePower(double rho, double scale, double n) {
+        if (rho >= 0x1p-500 && rho <= 0x1p500 && scale >= 0x1p-500 && scale <= 0x1p500)
+            return power(rho / scale, 1 / n);
+        return std::pow(static_cast<long double>(rho) / scale, 1.L / n);
     }
 
     bool positive(double x) {
@@ -43,10 +58,10 @@ Structure Structure::make(Star const& s, double centralH, double scale) {
     Structure e{s.index, s.coreIndex, scale};
     if (s.coreIndex) {
         e.interfaceH = s.interface * centralH;
-        e.envelopeDensity = scale * power(e.interfaceH, s.index);
+        e.envelopeDensity = scaledPower(scale, e.interfaceH, s.index);
         e.coreDensity = s.densityJump * e.envelopeDensity;
         // P_i = rho_e H_i/(n_e+1) = rho_c h_ci/(n_c+1).
-        e.coreH = (s.coreIndex + 1) * e.interfaceH / ((s.index + 1) * s.densityJump);
+        e.coreH = (s.coreIndex + 1.L) * e.interfaceH / ((s.index + 1.L) * s.densityJump);
     }
     return e;
 }
@@ -54,9 +69,16 @@ Structure Structure::make(Star const& s, double centralH, double scale) {
 double Structure::density(double h) const {
     if (h <= 0)
         return 0;
-    if (coreIndex && h > interfaceH)
-        return coreDensity * power(1 + (h - interfaceH) / coreH, coreIndex);
-    return amplitude * power(h, index);
+    if (coreIndex && h > interfaceH) {
+        // Form the ratio in extended range too, before the density scale
+        // brings the polytropic power back into double range.
+        if (coreH < 0x1p-500 || h > 0x1p500) {
+            long double const delta = static_cast<long double>(h) - interfaceH;
+            return coreDensity * power(1 + delta / coreH, coreIndex);
+        }
+        return scaledPower(coreDensity, 1 + (h - interfaceH) / coreH, coreIndex);
+    }
+    return scaledPower(amplitude, h, index);
 }
 
 double Structure::enthalpy(double rho) const {
@@ -65,16 +87,23 @@ double Structure::enthalpy(double rho) const {
     if (core(rho)) {
         if (rho < coreDensity)
             throw std::domain_error("Density inside the SCF core discontinuity");
+        // The root itself may exceed double range before multiplying by coreH.
+        if (coreDensity < 0x1p-500 || rho > 0x1p500 || coreIndex < 1) {
+            long double const ratio = static_cast<long double>(rho) / coreDensity;
+            return interfaceH + coreH * (std::pow(ratio, 1.L / coreIndex) - 1);
+        }
         return interfaceH + coreH * (power(rho / coreDensity, 1 / coreIndex) - 1);
     }
     if (!(rho > 0))
         throw std::domain_error("Invalid SCF density");
-    return power(rho / amplitude, 1 / index);
+    return inversePower(rho, amplitude, index);
 }
 
 double Structure::pressure(double rho) const {
     double const h = enthalpy(rho);
-    return core(rho) ? rho * (coreH + (h - interfaceH)) / (coreIndex + 1) : rho * h / (index + 1);
+    long double const density = rho;
+    return core(rho) ? density * (coreH + (h - interfaceH)) / (coreIndex + 1) :
+                       density * h / (index + 1);
 }
 
 namespace {

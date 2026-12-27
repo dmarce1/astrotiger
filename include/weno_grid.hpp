@@ -105,8 +105,14 @@ void block(Box<D, int> const& interior, T dx, auto const& domain, auto const& in
                         if (x < 0 || x >= Width) {
                             if constexpr (Physical) {
                                 if (domain.physical(d)) {
-                                    side[d] = x < 0 ? -1 : 1;
-                                    point[d] = x < 0 ? 0 : Width - 1;
+                                    if constexpr (radius<N> > 1 &&
+                                        requires { domain.ghostIndex(x, Width); }) {
+                                        point[d] = domain.ghostIndex(x, Width);
+                                        side[d] = x - point[d];
+                                    } else {
+                                        side[d] = x < 0 ? -1 : 1;
+                                        point[d] = x < 0 ? 0 : Width - 1;
+                                    }
                                     physical = true;
                                     continue;
                                 }

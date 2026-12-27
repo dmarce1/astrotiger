@@ -83,6 +83,35 @@ struct Result {
     bool outsideExpansion = false;    // Mass outside the innermost evaluation sphere.
 };
 
+// Cell-centered cloud-in-cell support. Visit all eight corners in the
+// same order for deposition, potential energy and forces, including seams.
+struct CicStencil {
+    int index[3][2];
+    double weight[3][2];
+
+    void visit(auto const &apply) const {
+        for (int i = 0; i < 2; ++i) {
+            for (int j = 0; j < 2; ++j) {
+                double const xy = weight[0][i] * weight[1][j];
+                for (int k = 0; k < 2; ++k) {
+                    apply(index[0][i], index[1][j], index[2][k], xy * weight[2][k]);
+                }
+            }
+        }
+    }
+
+    std::array<double, 3> gather(auto const &sample) const {
+        std::array<double, 3> result{};
+        visit([&](int i, int j, int k, double w) {
+            auto const g = sample(i, j, k);
+            for (int d = 0; d < 3; ++d) {
+                result[d] += w * g[d];
+            }
+        });
+        return result;
+    }
+};
+
 // Cell-centered Newtonian gravity on a uniform cube or square. Reuse one
 // instance per mesh. solve() takes Box order, last index contiguous, no
 // ghosts. In 2D use k=0, potentialRow(i) and the first two components of g. Fields
@@ -126,6 +155,7 @@ public:
     std::span<double const> potentialRow(int i) const;    // 2D
     double potential(int i, int j, int k = 0) const;
     std::array<double, 3> acceleration(int i, int j, int k = 0) const;
+    std::array<double, 3> interpolateAcceleration(CicStencil const &cloud) const;
 
 private:
     struct Impl;

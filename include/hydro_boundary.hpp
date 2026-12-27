@@ -20,6 +20,16 @@ struct HydroBoundary {
         return inflow || (dim == 1 && reflectY);
     }
 
+    // A wall mirrors each ghost layer. A stencil wider than the domain
+    // may cross both walls. Inflow still uses the nearest interior mean.
+    int ghostIndex(int x, int width) const {
+        if (inflow)
+            return x < 0 ? 0 : width - 1;
+        while (x < 0 || x >= width)
+            x = x < 0 ? -1 - x : width - 1 - (x - width);
+        return x;
+    }
+
     State flux(State const& inside, std::array<double, 2> const& x, int dim, int side) const {
         if (inflow) {
             // All characteristics enter the domain, so the exterior state fixes the flux.
@@ -34,24 +44,26 @@ struct HydroBoundary {
     // Use one-sided limiter data at inflow, independent of the face flux.
     // At a wall reverse the normal momentum in the neighboring data and continue
     // dp/dy = rho g across a wall so minmod retains the equilibrium slope.
-    void ghost(auto& edge, int dim, int side, double dx, int modes, auto powers) const {
+    void ghost(auto& edge, int dim, int offset, double dx, int modes, auto powers) const {
         if (inflow) {
             return;
         }
+        // Each reflection changes the cell index by an odd distance.
+        bool const reflected = offset % 2 != 0;
         for (int m = 0; m < modes; ++m) {
             auto const p = powers(m);
             // Reflection reverses the normal coordinate of the polynomial
             // as well as the normal component of the momentum.
             bool const odd = p[dim] % 2 != 0;
             for (int f = 0; f < State::fieldCount(); ++f) {
-                if (odd != (f == dim)) {
+                if (reflected && odd != (f == dim)) {
                     edge[f][m] *= -1.0;
                 }
             }
             // The equilibrium pressure gradient continues through the wall.
-            // Relative to its reflection the correction is rho*g*dx*(side + xi).
+            // The mean correction spans the full donor-to-ghost distance.
             if (gravity != 0 && p[1 - dim] == 0 && p[dim] <= 1) {
-                double const factor = (p[dim] == 0 ? side : 1) * dx * gravity;
+                double const factor = (p[dim] == 0 ? offset : int(reflected)) * dx * gravity;
                 edge[3][m] += (factor * State::kInverseGammaMinusOne) * edge.getDensity()[0];
             }
         }

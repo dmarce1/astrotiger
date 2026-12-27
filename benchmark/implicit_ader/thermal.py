@@ -86,8 +86,20 @@ def sample():
     dt = courant / cells
     chi = z / dt
     radius, angle, delta = stability((n + 3) * p)
-    base = read(steps, cells, p, n + 3)
-    fine = read(steps * 2, cells * 2, p, n + 3)
+    def history(count, length):
+        if method:
+            return read(length, count, p, n + 3), [0] * 6
+        width = count * p * (n + 3)
+        data = read(length, width + 3)
+        split, extra, peak = data[:, width:].T.astype(int)
+        if (np.any(split < 0) or np.any(split > count) or np.any(extra < 2 * split)
+                or np.any(extra > split * peak) or np.any(peak < 1)):
+            raise ValueError("Invalid local work counters")
+        stats = [split[0], split[1:].sum(), split[-1], extra.sum(), peak.max(),
+                 np.count_nonzero((split > 0) & (split < count))]
+        return data[:, :width].reshape(length, count, p, n + 3), stats
+    base, counts = history(cells, steps)
+    fine, refined = history(2 * cells, 2 * steps)
     def completed(history):
         return np.isfinite(history[:, 0, 0, 0]).sum()
     nb, nf = completed(base), completed(fine)
@@ -113,7 +125,8 @@ def sample():
     return [n, p, z, "imex" if method else "ader", chi, dt,
             *compare(n, p, base[0], startup), *compare(n, p, base[-1], final),
             *compare(n, p, fine[-1], final), agreement(estimates[0], startup),
-            agreement(estimates[1], final), radius, angle, delta, *a, np.sum(base[-1]**2), nb, nf]
+            agreement(estimates[1], final), radius, angle, delta, *a, np.sum(base[-1]**2), nb, nf,
+            *counts, *refined]
 
 
 def main():
@@ -123,7 +136,10 @@ def main():
                        for quantity in ("all", "energy", "heat", "velocity")],
                      "ref_first", "ref_end", "radius", "angle_pi", "radius_delta",
                      "energy_drift", "momentum_drift", "min_energy", "min_heat", "max_speed",
-                     "peak_gain", "norm_squared", "completed", "fine_completed"])
+                     "peak_gain", "norm_squared", "completed", "fine_completed",
+                     *[prefix + name for prefix in ("", "fine_")
+                       for name in ("split_first", "split_later", "split_last",
+                                    "extra_predictors", "peak_pieces", "mixed_steps")]])
     for _ in range(4 * 4 * 9 * 2):
         writer.writerow(sample())
         sys.stdout.flush()

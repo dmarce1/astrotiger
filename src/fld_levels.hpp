@@ -12,14 +12,12 @@
 #include <unordered_map>
 #include <vector>
 
+#include "fld_graph.hpp"
 #include "multigrid.hpp"
 
 namespace fld::detail {
 
-using Vector = std::vector<double>;
 using Point = std::array<int, 3>;
-using Index = std::uint32_t;
-constexpr Index absent = std::numeric_limits<Index>::max();
 
 inline Index checked(std::size_t i) {
     if (i >= absent)
@@ -27,21 +25,27 @@ inline Index checked(std::size_t i) {
     return static_cast<Index>(i);
 }
 
-struct Edge {
-    Index a, b;
-    double weight = 0;
-};
-
 struct Level {
     int n;
+    std::size_t rows;
     Vector mass, inverse, rhs, phi, work;
     std::vector<Edge> edges;
     std::vector<Index> parent, coarseFace;
 
     // The shared cycle stops at n == 2. Collapse to one unknown, even
     // when several independent aggregates still occupy the last 2^3 bin.
-    Level(int width, std::size_t rows)
-      : n(rows <= 1 ? 2 : width + 1), mass(rows), inverse(rows), rhs(rows), phi(rows), work(rows) {}
+    Level(int width, std::size_t count)
+      : n(count <= 1 ? 2 : width + 1), rows(count) {}
+
+    // The CUDA uploader only needs geometry. Allocate iteration vectors
+    // after topology construction and only for a host V-cycle.
+    void allocate() {
+        mass.resize(rows);
+        inverse.resize(rows);
+        rhs.resize(rows);
+        phi.resize(rows);
+        work.resize(rows);
+    }
 
     void prepare() {
         inverse = mass;

@@ -244,6 +244,11 @@ void checkLocalTicks() {
     auto reference = mesh;
     constexpr bool rk = Mesh::Grid::RungeKutta::stageCount() != 0;
     constexpr auto subcycle = amr::TimeStepping::subcycle;
+    // Split sources still require the per-tick host path. Keep its packet
+    // and warm-edit checks independent of the resident ADER path below.
+    typename Mesh::Kick kick;
+    if constexpr (!rk)
+        kick.apply = [](std::size_t, auto &, double) {};
     double time = 0;
     int step = 0;
     for (auto stepping : {subcycle, subcycle, amr::TimeStepping::synchronized, subcycle}) {
@@ -256,11 +261,11 @@ void checkLocalTicks() {
         }
         double const stop = time + (step == 1 ? .0007 : .001);
         ScopedMode const cpu(Mode::cpu);
-        double const dt = reference.advance(time, stop, stepping);
+        double const dt = reference.advance(time, stop, stepping, kick);
         ScopedMode const device(Mode::gpu);
         auto const before = astro_cuda::transfers();
         auto const limits = gpu::completedLimits(), batches = gpu::completedBatches();
-        ASSERT_EQ(mesh.advance(time, stop, stepping), dt);
+        ASSERT_EQ(mesh.advance(time, stop, stepping, kick), dt);
         auto const after = astro_cuda::transfers();
         auto const ticks = stepping == subcycle ? 2u : 1u;
         EXPECT_EQ(gpu::completedLimits() - limits, ticks * (rk ? 4u : 1u));
@@ -289,6 +294,90 @@ TEST(CudaLimiter, SubcycledRkAndAderReturnOnlyEndpointsAndMeans) {
     if (!astro_cuda::available()) GTEST_SKIP();
     checkLocalTicks<amr::Hydro>();
     checkLocalTicks<amr::AderHydro>();
+}
+
+TEST(CudaLimiter, ResidentAderPreservesPendingCopyAndWritableFields) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    using Mesh = amr::AderHydro;
+    Mesh host(8, 1);
+    host.reset({{0, {{0, 0}, {4, 8}}}, {1, {{8, 0}, {16, 7}}}, {1, {{8, 7}, {16, 16}}}});
+    host.initialize(smooth);
+    auto device = host;
+    auto const advance = [](Mesh &mesh, Mode mode, double time, double stop) {
+        ScopedMode const dispatch(mode);
+        ASSERT_EQ(mesh.advance(time, stop, amr::TimeStepping::subcycle), stop - time);
+    };
+    auto const check = [](Mesh const &expected, Mesh const &actual) {
+        for (std::size_t p = 0; p < expected.size(); ++p)
+            compare(expected.state(p), actual.state(p));
+    };
+    advance(host, Mode::cpu, 0., .0005);
+    advance(device, Mode::gpu, 0., .0005);
+    // Neither copy has requested its endpoint. Advance the original first,
+    // then switch the copy to CPU at a different rate.
+    auto snapshot = device;
+    auto saved = host;
+    advance(device, Mode::gpu, .0005, .001);
+    advance(host, Mode::cpu, .0005, .001);
+    advance(snapshot, Mode::cpu, .0005, .0008);
+    advance(saved, Mode::cpu, .0005, .0008);
+    check(saved, snapshot);
+
+    // Keep this reference across two advances. A second state() call would
+    // mask a failure to publish updates to an already exposed mesh.
+    auto &visible = device.state(0);
+    compare(host.state(0), visible);
+    double time = .001;
+    for (double stop : {.0015, .0018}) {
+        visible[0][0][0] += .0001;
+        host.state(0)[0][0][0] += .0001;
+        advance(host, Mode::cpu, time, stop);
+        auto const limits = gpu::completedLimits();
+        auto const before = astro_cuda::transfers();
+        advance(device, Mode::gpu, time, stop);
+        auto const after = astro_cuda::transfers();
+        EXPECT_EQ(gpu::completedLimits() - limits, 2u);
+        EXPECT_GT(after.bytesToDevice, before.bytesToDevice);
+        EXPECT_EQ(after.downloads - before.downloads, 3u);
+        EXPECT_EQ(after.bytesToHost - before.bytesToHost,
+            (sizeof(double) + sizeof(int) + device.cells() * sizeof(gpu::Modes<2, false>)));
+        compare(host.state(0), visible);
+        time = stop;
+    }
+    check(host, device);
+}
+
+TEST(CudaLimiter, ResidentAderEntropyUsesWaitingCornersAndFineSiblingMaximum) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    amr::AderHydro host(8, 1);
+    host.reset({{0, {{0, 0}, {6, 8}}}, {0, {{6, 0}, {8, 6}}},
+        {1, {{12, 12}, {16, 16}}}});
+    host.initialize(smooth);
+    // Leave a visible gap between transported and resynchronized tau.
+    for (std::size_t p = 0; p < host.size(); ++p)
+        for (auto &mode : host.state(p)[4]) mode *= .4;
+    auto const coarse = [&](int x, int y) { return host.region(0).box.flatten({x, y}); };
+    auto const fine = [&](int x, int y) { return host.region(2).box.flatten({x, y}); };
+    // The fine corner sees the waiting coarse donor only across both
+    // periodic seams. The opposite coarse corner must see the hottest
+    // fine sibling, which is absent from its immediate face stencil.
+    host.state(0)[3][0][coarse(0, 0)] *= 24.;
+    host.state(2)[3][0][fine(13, 13)] *= 24.;
+    auto device = host;
+    ScopedMode const cpu(Mode::cpu);
+    constexpr auto local = amr::TimeStepping::subcycle;
+    ASSERT_EQ(host.advance(0., 1.e-6, local), 1.e-6);
+    EXPECT_LT(host.state(2)[4][0][fine(15, 15)], .9);
+    EXPECT_LT(host.state(0)[4][0][coarse(5, 5)], .9);
+    EXPECT_GT(host.state(0)[4][0][coarse(3, 3)], 1.);
+    ScopedMode const gpuMode(Mode::gpu);
+    auto const before = astro_cuda::transfers();
+    auto const limits = gpu::completedLimits();
+    ASSERT_EQ(device.advance(0., 1.e-6, local), 1.e-6);
+    EXPECT_EQ(gpu::completedLimits() - limits, 2u);
+    EXPECT_EQ(astro_cuda::transfers().bytesToHost - before.bytesToHost, sizeof(double) + sizeof(int));
+    for (std::size_t p = 0; p < host.size(); ++p)
+        compare(host.state(p), device.state(p));
 }
 
 template <class Mesh>

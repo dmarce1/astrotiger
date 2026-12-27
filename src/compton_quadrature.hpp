@@ -8,6 +8,7 @@
 #include <numbers>
 #include <span>
 
+#include "compton_deposition.hpp"
 #include "gray_closure.hpp"
 #include "klein_nishina.hpp"
 #include "moment_exchange.hpp"
@@ -145,21 +146,7 @@ inline auto electrons(double theta) {
 // Linear deposition conserves both photon count and scattered energy between
 // representatives. The two outermost representatives collect the open tails.
 inline void deposit(double* row, auto const& bands, double energy, double weight, std::size_t& i) {
-    // At fixed angles E_out = A E_in / (1 + B E_in) increases monotonically.
-    // Walk both sorted grids once for the entire spectrum.
-    while (i < bands.size() && bands[i].photon < energy) {
-        ++i;
-    }
-    if (i == 0) {
-        row[0] += weight;
-    } else if (i == bands.size()) {
-        row[i - 1] += weight;
-    } else {
-        double const lo = bands[i - 1].photon;
-        double const up = weight * std::max(0., energy - lo) / (bands[i].photon - lo);
-        row[i - 1] += weight - up;
-        row[i] += up;
-    }
+    depositPhoton(row, 1, bands.data(), bands.size(), energy, weight, i);
 }
 
 inline void scatter(double* out, auto const& bands, Ray const& a, Ray const& b, auto const& gas,

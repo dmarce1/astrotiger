@@ -7,6 +7,9 @@ namespace fld::detail {
 // D/(c_hat h) = lambda(R)/tau, tau = chi h. Evaluate the rational
 // Levermore-Pomraning approximation with ratios <= 1. In particular,
 // never divide by chi to form R in a transparent cell.
+#ifdef __CUDACC__
+__host__ __device__
+#endif
 inline double diffusivity(double energy, double jump, double tau) {
     double const optical = tau * energy;
     if (optical > 0 && jump <= optical) {

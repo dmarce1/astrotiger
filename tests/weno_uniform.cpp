@@ -131,6 +131,32 @@ TEST_F(WenoUniform, ModalRestartRebuildsFromAveragesBeforeCfl) {
     EXPECT_EQ(reference.beginStep(), replay.beginStep());
 }
 
+template <typename T>
+using WallState = EulerStateHLLC<T, 2>;
+
+TEST_F(WenoUniform, FourthOrderWallsMirrorEachLayerAndContinueHydrostaticPressure) {
+    constexpr int n = 5;
+    using State = std::array<std::array<std::array<double, n * n>,
+        kModeSize<2, 4, Degree::total>>, WallState<double>::fieldCount()>;
+    Box<2, int> const box(n);
+    HydroBoundary const wall{.reflectY = true, .gravity = .25};
+    for (int const end : {0, n - 1}) {
+        State u{};
+        forEach(box, [&](auto const& x) {
+            auto const i = box.flatten(x);
+            double const y = (x[1] + .5) / n;
+            u[1][0][i] = .1 * (y - (end ? 1. : 0.));
+            u[2][0][i] = 1.;
+            u[3][0][i] = 1.5 + y * wall.gravity * HydroBoundary::State::kInverseGammaMinusOne;
+        });
+        weno::block<double, 2, 4, Degree::total, n, true, WallState>(
+            box, 1. / n, wall, u, u, [](int) { return false; });
+        EXPECT_NEAR(u[1][1][end], .01, 1.e-14);
+        EXPECT_NEAR(u[3][1][end], .1 * wall.gravity * HydroBoundary::State::kInverseGammaMinusOne,
+            1.e-14);
+    }
+}
+
 TEST_F(WenoUniform, ReflectingWallUsesNormalMomentumParity) {
     HyperSubgrid<double, 2, 5, 3, Rk3Stage3<double>, EulerStateHLLC, Degree::total, void,
         TransverseShocks<2>, HydroBoundary> grid;

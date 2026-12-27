@@ -6,7 +6,7 @@ taskset -c 18-21 python3 benchmark/check_hpx_patches.py ./build/octoII > checks.
 
 Use --launcher 'mpiexec -n 2' for serial vs distributed execution.
 The launcher is split into arguments, without a shell. Use absolute paths for
-any process-binding wrapper. Use --batch-cycles=1 to gather each cycle.
+any process-binding wrapper. Use --batch-cycles=1 to return after each cycle.
 Each invocation runs in its own scratch directory. Particle migration cases
 always start from a checkpoint with two bodies crossing the periodic seam.
 """
@@ -22,7 +22,8 @@ import sys
 import tempfile
 
 # Fixed level-zero layouts: number of hydro patches and Poisson mesh width.
-UNIFORM_GRAVITY = {"gravity3_dm_idle": (1, 4), "gravity3_jeans_uniform": (27, 16)}
+UNIFORM_GRAVITY = {"gravity3_idle": (1, 4), "gravity3_dm_idle": (1, 4),
+                   "gravity3_jeans_uniform": (27, 16)}
 
 
 def cases():
@@ -46,7 +47,7 @@ def cases():
                     yield add(f"mhd{dim}_{cleaning}_{suffix}", problem, n, method, step,
                               f"--hydro.mhdCleaning={cleaning}")
     for method in ("rk", "ader"):
-        # Multiple cycles in one action, then a gather, retag and redistribute.
+        # Multiple cycles in one action, then retag and transfer overlapping cells.
         name, options = add(f"euler2_{method}_regrid", "sod", 32, method, "subcycle", octree)
         yield name, [o for o in options if not o.startswith(("--run.finalTime=", "--checkpoint.interval="))] + [
             "--run.finalTime=0.013", "--checkpoint.interval=4", "--amr.regridInterval=3"]
@@ -80,6 +81,11 @@ def cases():
         yield add(f"gravity3_dm_migrate_{step}", "sedov_3d", 12, "rk", step, octree,
                   "--gravity.darkMatter=true", "--initial.particleCount=2",
                   "--initial.totalMass=2e-6", "--amr.regridInterval=2", checkpoint=20)
+    # Exercise projection of both gas and species and the self-gravity
+    # binding correction when the restarted hierarchy coarsens.
+    yield add("gravity3_coarsen", "sedov_3d", 12, "rk", "sync", octree,
+              "--gravity.selfGravity=true", "--hydro.species=2", "--amr.regridInterval=1")
+    yield add("gravity3_idle", "sod_3d", 4, "rk", "sync", "--gravity.selfGravity=true", levels=0)
     yield add("gravity3_dm_idle", "sod_3d", 4, "rk", "sync", "--gravity.darkMatter=true",
               "--initial.particleCount=177", "--initial.totalMass=0.03", levels=0)
     # The Jeans problem has length 3 and a nonuniform density. Its 12-cubed
@@ -156,6 +162,35 @@ def check_poisson(case, output, counters, *, refresh=False):
             raise RuntimeError(f"Incorrect Poisson slab ownership in {case}: {counters}")
 
 
+def gas_residency(case, output, restart, writing=True):
+    if not case.startswith(("euler", "motion", "srhd", "helmholtz", "gravity")):
+        return
+    fields = {key: int(value) for key, value in re.findall(r"\b(\w+)=(\d+)", output)}
+    cells = fields.get("cells", 0)
+    patches = fields.get("patches", 0)
+    owned = fields.get("console_owned_gas_cells", -1)
+    peak = fields.get("console_gas_io_peak", -1)
+    if cells <= 0 or fields.get("resident_gas_cells") != cells or not 0 <= owned <= cells:
+        raise RuntimeError(f"Missing gas ownership for {case}: {fields}")
+    if patches > 1 and owned == cells:
+        raise RuntimeError(f"No remote gas patches for {case}")
+    if not case.startswith("gravity3_dm_") and "resident_particles" in fields:
+        raise RuntimeError(f"Unexpected particle session for {case}")
+    if not restart and not writing:
+        if peak != 0:
+            raise RuntimeError(f"Staged gas without I/O in {case}: {peak}")
+    elif (patches > 1 or restart) and peak <= 0:
+        raise RuntimeError(f"No patch staged for I/O in {case}")
+    if case in ("gravity3_idle", "gravity3_jeans_uniform"):
+        # One scalar request and reply per remote site even for the 27-patch
+        # hierarchy. Include the optional Poisson counters in the upper bound.
+        peers = fields["localities"] - 1
+        if fields["transfer_buffers"] != 2 * peers or fields["transfer_bytes"] > 134 * peers:
+            raise RuntimeError(f"Unexpected gas-only interval transfers in {case}: {fields}")
+    if case in UNIFORM_GRAVITY and peak > 4**3:
+        raise RuntimeError(f"Staged more than one octree block for {case}: {peak}")
+
+
 def diagnostics(output):
     lines = tuple(line for line in output.splitlines()
                   if line.startswith(("amr dimensions=", "steps=", "gravity=periodic ", "wave_l1=",
@@ -175,7 +210,7 @@ def run(command, cwd):
     return result.stdout
 
 
-def restart_options(args, seed, options, migrate):
+def restart_options(args, seed, options, migrate, coarsen=False):
     seed.mkdir()
     run([args.driver, "--hpx:threads=1", "--hpx:use-process-mask", "--amr.parallel=false",
          *options], seed)
@@ -183,6 +218,10 @@ def restart_options(args, seed, options, migrate):
     if migrate:
         fixture = seed / "migration.chk.h5"
         run([args.compare, "--seed-particle-migration", saved, fixture], seed)
+        saved = fixture
+    if coarsen:
+        fixture = seed / "coarsen.chk.h5"
+        run([args.compare, "--seed-gas-coarsening", saved, fixture], seed)
         saved = fixture
     stop = float(next(o.split("=")[1] for o in options if o.startswith("--run.finalTime=")))
     return stop, [o for o in options if not o.startswith("--run.finalTime=")] + [
@@ -214,7 +253,11 @@ def check(args, case, options, root, *, inspect_distributed=None, level_zero_pat
     if migrate:
         check_cold_rejection(args, root, options)
     if args.restart or migrate:
-        stop, options = restart_options(args, root / "seed", options, migrate)
+        stop, options = restart_options(args, root / "seed", options, migrate,
+                                        case == "gravity3_coarsen")
+    if args.restart and case == "gravity3_coarsen":
+        options += ["--amr.threshold=100"]
+        level_zero_patches = 27
     for parallel in (False, True):
         destination = root / ("candidate" if parallel else "serial")
         destination.mkdir()
@@ -239,15 +282,25 @@ def check(args, case, options, root, *, inspect_distributed=None, level_zero_pat
             if distributed:
                 counters = traffic(output, args.localities, case, single_patch=True)
                 check_poisson(case, output, counters, refresh=True)
+                gas_residency(case, output, True, writing=False)
                 if current != refresh_reference:
                     raise RuntimeError(f"Different refresh diagnostics\n{refresh_reference}\n{current}")
             else:
                 refresh_reference = current
+        if distributed and case == "gravity3_jeans_uniform" and not args.restart:
+            silent = [o for o in options if not o.startswith("--output.enabled=")]
+            no_io = run([*command, *silent, "--output.enabled=false"], destination)
+            gas_residency(case, no_io, False, writing=False)
+            if diagnostics(no_io) != reference:
+                raise RuntimeError(f"Gas diagnostics changed with output disabled in {case}")
         output = run([*command, *options], destination)
         if distributed:
+            gas_residency(case, output, args.restart or migrate)
             counters = traffic(output, args.localities, case, single_patch=level_zero_patches == 1)
             if case.startswith("gravity"):
                 check_poisson(case, output, counters)
+            if args.restart and case == "gravity3_coarsen" and "layout_changes=1" not in output.split():
+                raise RuntimeError("Expected a gas-only layout change on restart")
             if inspect_distributed is not None:
                 inspect_distributed(output, counters)
             if case == "rad_slab_counts" and args.localities == 2:

@@ -5,22 +5,7 @@
     Buffer<euler_step::Sums> sums_;
 
     double synchronizedRate() override {
-        if constexpr (!sr && D == 3) {
-            return eulerRate(count_, -1);
-        } else if constexpr (!sr) {
-            auto *rates = reinterpret_cast<euler_step::Rate *>(projected_.data());
-            euler_step::planarRates<<<count_, threads>>>(basis_.data(), cells_.data(),
-                input_.data(), params_, rates);
-            check(cudaGetLastError(), "CUDA planar nodal speeds");
-            euler_step::maxRate<<<1, euler_step::threads>>>(rates, count_);
-            check(cudaGetLastError(), "CUDA planar CFL reduction");
-            double rate;
-            check(cudaMemcpy(&rate, rates, sizeof(rate), cudaMemcpyDeviceToHost),
-                "CUDA planar CFL result");
-            recordTransfer(cudaMemcpyDeviceToHost, sizeof(rate));
-            return rate;
-        }
-        throw std::logic_error("Synchronized rate requires Euler");
+        return eulerRate(count_, -1);
     }
 
     bool synchronizedStep(SpaceTime<D> const *table, double updateSwitch,

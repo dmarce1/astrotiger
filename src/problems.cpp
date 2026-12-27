@@ -415,6 +415,7 @@ void run(Options const& options) {
             "Abel chemistry requires Newtonian ideal-gas hydro on a fixed, non-gravitating domain");
     }
     bool const distributedSolver = diffusion || name == "mcfld" || name == "grrad" ||
+        (name == "gravity" && options.gravity.solver == gravity::Method::fft) ||
         (adaptive && (planar || volume || gravityProblem || radiation || mhd));
     if (options.amr.distributed && (!distributedSolver || amr::distributed::sites() < 2)) {
         throw std::invalid_argument(

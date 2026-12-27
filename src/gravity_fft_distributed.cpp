@@ -1,0 +1,486 @@
+// Slab gravity. Leave the spectrum in hpxfft's transposed layout throughout.
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <functional>
+#include <limits>
+#include <memory>
+#include <numeric>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <fftw3-hpx.h>
+#include <hpx/collectives/all_reduce.hpp>
+#include <hpx/collectives/create_communicator.hpp>
+#include <hpx/modules/runtime_local.hpp>
+#include <hpx/modules/threading_base.hpp>
+
+#include "amr_collectives.hpp"
+#include "distributed_fft.hpp"
+#include "gravity_fft_kernel.hpp"
+#include "gravity_gradient.hpp"
+
+namespace gravity {
+namespace {
+    namespace dist = amr::distributed;
+    namespace c = hpx::collectives;
+    using Plan = std::unique_ptr<fftw_hpx_plan_s, decltype(&fftw_hpx_destroy_plan)>;
+    using Buffer = std::unique_ptr<double[], decltype(&fftw_free)>;
+
+    void execute(Plan const &plan) {
+        if (!plan || fftw_hpx_execute(plan.get()) != 0)
+            throw std::runtime_error("Gravity hpxfft transform failed");
+    }
+
+    // Same low-rank remainder rule as fftw_hpx_local_size_transposed.
+    struct Partition {
+        int width;
+        int sites;
+        int begin(int rank) const {
+            return (width / sites) * rank + std::min(rank, width % sites);
+        }
+        int count(int rank) const {
+            return width / sites + int(rank < width % sites);
+        }
+        int owner(int i) const {
+            int const small = width / sites, split = width % sites * (small + 1);
+            return i < split ? i / (small + 1) : width % sites + (i - split) / small;
+        }
+    };
+
+    void require(bool ok, char const *message) {
+        if (dist::maximum({double(!ok), 0, 0, 0})[0])
+            throw std::runtime_error(message);
+    }
+
+    void startThreads() {
+        if (!hpx::threads::get_self_ptr())
+            throw std::logic_error("Distributed gravity requires an HPX task");
+        require(fftw_init_threads() != 0, "Cannot initialize gravity hpxfft threads");
+        fftw_plan_with_nthreads(int(hpx::get_os_thread_count()));
+        // FFTW cleanup invalidates all plans, including other live solvers.
+        static bool registered = false;
+        if (!registered) {
+            hpx::register_pre_shutdown_function([] {
+                fftw_cleanup_threads();
+                registered = false;
+            });
+            registered = true;
+        }
+    }
+}    // namespace
+
+struct DistributedFft::Impl {
+    int const n, d, g, m, r, pad, side;
+    double const h, G;
+    double const gradient = std::isnormal(h) ? 0.5 / h : 0.;
+    int const rank = int(dist::rank()), sites = int(dist::sites());
+    Partition const physical{n, sites}, real{m, sites}, modes{d == 3 ? m : r, sites};
+    int const first = physical.begin(rank), count = physical.count(rank);
+    std::size_t const plane = std::size_t(side) * (d == 3 ? side : 1);
+    std::vector<double> rho, phi, kernel;
+    Buffer work{nullptr, fftw_free};
+    Plan forward{nullptr, fftw_hpx_destroy_plan}, inverse{nullptr, fftw_hpx_destroy_plan};
+    c::communicator sums;
+    std::size_t generation = 0, bytes = 0, packets = 0;
+    double background = 0;
+    bool wideGradient = detail::needsWideGradient(h);
+
+    int wrap(int i) const { return i < 0 ? i + m : i >= m ? i - m : i; }
+    int fold(int i) const { return std::min(i, m - i); }
+    int rows(int size) const { return d == 3 ? size : 1; }
+    std::size_t area(int size) const { return std::size_t(size) * rows(size); }
+    std::size_t volume(int size) const {
+        return d == 3 ? detail::volume<3>(size) : detail::volume<2>(size);
+    }
+
+    // Derive sender and order at both ends. No indices, requests or padding
+    // go over the wire. A missing plane (-1) represents zero padding.
+    template <class Map, class Pack, class Unpack>
+    void transfer(Partition from, Partition to, int halo, std::size_t size,
+        Map map, Pack pack, Unpack unpack) {
+        std::vector<std::vector<double>> send(sites);
+        std::vector<double> local;
+        auto const visit = [&](int dst, auto handle) {
+            if (to.count(dst) == 0)
+                return;
+            int const lo = to.begin(dst);
+            for (int i = -halo; i < to.count(dst) + halo; ++i) {
+                int const src = map(lo + i);
+                if (src >= 0)
+                    handle(from.owner(src), src, i + halo);
+            }
+        };
+        for (int dst = 0; dst < sites; ++dst) {
+            visit(dst, [&](int origin, int src, int target) {
+                if (origin != rank)
+                    return;
+                if (dst == rank) {
+                    local.resize(size);
+                    pack(src - from.begin(rank), local.data());
+                    unpack(target, local.data());
+                } else {
+                    auto &out = send[dst];
+                    auto const start = out.size();
+                    out.resize(start + size);
+                    pack(src - from.begin(rank), out.data() + start);
+                }
+            });
+            if (!send[dst].empty()) {
+                bytes += send[dst].size() * sizeof(double);
+                ++packets;
+            }
+        }
+        if (sites == 1)
+            return;
+        auto const received = dist::exchange(std::move(send));
+        std::vector<std::size_t> offset(sites);
+        visit(rank, [&](int origin, int, int target) {
+            if (origin != rank) {
+                unpack(target, received[origin].data() + offset[origin]);
+                offset[origin] += size;
+            }
+        });
+    }
+
+    void cosine(double *data, int width) {
+        std::ptrdiff_t const shape[]{width, width, width};
+        fftw_r2r_kind const kind[]{FFTW_REDFT00, FFTW_REDFT00, FFTW_REDFT00};
+        Plan plan(fftw_hpx_plan_r2r(d, shape, data, data, kind,
+            FFTW_ESTIMATE | FFTW_HPX_TRANSPOSED_OUT), fftw_hpx_destroy_plan);
+        execute(plan);
+    }
+
+    template <int D>
+    void freeSpace() {
+        // Both DCT-I tensors are even and invariant under permutation.
+        // Crop the transposed result directly on its new owners.
+        Partition const full{m + 1, sites}, half{r, sites};
+        int const q = full.width;
+        auto const multiplier = detail::truncatedGreen<D>(m);
+        auto *const data = work.get();
+        for (int i = 0; i < full.count(rank); ++i) {
+            double const x = full.begin(rank) + i;
+            auto *const base = data + i * area(q);
+            for (int j = 0; j < detail::planes<D>(q); ++j) {
+                auto *const row = base + std::size_t(j) * q;
+                double const xy = x * x + double(j) * j;
+                for (int k = 0; k < j; ++k)
+                    row[k] = base[std::size_t(k) * q + j];
+                for (int k = j; k < q; ++k)
+                    row[k] = multiplier(xy + double(k) * k);
+            }
+        }
+        cosine(data, q);
+        auto const size = area(r);
+        Buffer cropped(fftw_alloc_real(std::max<std::size_t>(1, half.count(rank) * size)), fftw_free);
+        require(bool(cropped), "Cannot allocate gravity Green spectrum");
+        double const scale = 1. / (double(volume(2 * m)) * volume(m));
+        transfer(full, half, 0, size, [](int i) { return i; },
+            [&](int i, double *dest) {
+                auto const *src = data + i * area(q);
+                for (int j = 0; j < detail::planes<D>(r); ++j, src += q, dest += r)
+                    for (int k = 0; k < r; ++k)
+                        dest[k] = scale * src[k];
+            }, [&](int i, double const *src) { std::copy_n(src, size, cropped.get() + i * size); });
+        cosine(cropped.get(), r);
+        if (rank == 0)
+            cropped[0] += detail::greenOffset<D>(n, m);
+        // The distributed packed axis in 2D already has r modes. In 3D
+        // cache just the half-width x rows for the needed y frequencies.
+        kernel.resize(modes.count(rank) * size);
+        if constexpr (D == 2) {
+            std::copy_n(cropped.get(), kernel.size(), kernel.data());
+        } else {
+            transfer(half, modes, 0, size, [&](int i) { return fold(i); },
+                [&](int i, double *dest) { std::copy_n(cropped.get() + i * size, size, dest); },
+                [&](int i, double const *src) { std::copy_n(src, size, kernel.data() + i * size); });
+        }
+    }
+
+    Impl(int width, double length, double constant, Boundary boundary, int dimensions, int order)
+      : n(width), d(dimensions), g(order / 2)
+      , m(boundary == Boundary::periodic ? n : detail::paddedWidth(n, g))
+      , r(m / 2 + 1), pad(n == m ? 0 : g), side(n + 2 * pad)
+      , h(length / width), G(constant) {
+        startThreads();
+        if (sites > 1 && n == m) {
+            static std::size_t id = 0;
+            auto const name = "/octoII/gravity/fft/sum/" + std::to_string(++id) + "/";
+            sums = c::create_communicator(name.c_str(), c::num_sites_arg{std::size_t(sites)},
+                c::this_site_arg{std::size_t(rank)});
+        }
+        volume(2 * m);
+        std::ptrdiff_t nx, x0, ny, y0;
+        std::ptrdiff_t const packed[]{m, modes.width, r};
+        auto const capacity = fftw_hpx_local_size_transposed(d, packed, &nx, &x0, &ny, &y0);
+        require(capacity >= 0 && nx == real.count(rank) && x0 == real.begin(rank) &&
+            ny == modes.count(rank) && y0 == modes.begin(rank), "Unexpected hpxfft slab partition");
+        std::size_t const setup = n == m ? 0 : Partition{m + 1, sites}.count(rank) * area(m + 1);
+        work.reset(fftw_alloc_real(std::max({std::size_t(1), 2 * std::size_t(capacity), setup})));
+        require(bool(work), "Cannot allocate gravity hpxfft workspace");
+        if (m != n) {
+            if (d == 3)
+                freeSpace<3>();
+            else
+                freeSpace<2>();
+        }
+        std::ptrdiff_t const shape[]{m, m, m};
+        auto *const spectrum = reinterpret_cast<fftw_complex *>(work.get());
+        forward.reset(fftw_hpx_plan_dft_r2c(d, shape, work.get(), spectrum,
+            FFTW_ESTIMATE | FFTW_HPX_TRANSPOSED_OUT));
+        inverse.reset(fftw_hpx_plan_dft_c2r(d, shape, spectrum, work.get(),
+            FFTW_ESTIMATE | FFTW_HPX_TRANSPOSED_IN));
+        if (!forward || !inverse)
+            throw std::runtime_error("Cannot plan gravity transforms");
+        rho.resize(count * area(n));
+        if (count)
+            phi.resize((count + 2 * g) * plane);
+        bytes = packets = 0;
+    }
+
+    double mean(long double local) {
+        if (sites > 1)
+            local = c::all_reduce(sums, std::move(local), std::plus<long double>{},
+                c::this_site_arg{std::size_t(rank)}, c::generation_arg{++generation}).get();
+        return double(local / volume(n));
+    }
+
+    double normalize() {
+        // Preserve the serial solver's second centering pass for sources
+        // with large almost uniform backgrounds. Isolated DC carries mass.
+        if (n == m) {
+            background = mean(std::accumulate(rho.begin(), rho.end(), 0.L));
+            long double sum = 0;
+            for (double &v : rho) {
+                v -= background;
+                sum += v;
+            }
+            double const correction = mean(sum);
+            background += correction;
+            for (double &v : rho)
+                v -= correction;
+        }
+        double peak = 0;
+        bool invalid = false;
+        for (double v : rho) {
+            invalid |= !std::isfinite(v);
+            peak = std::max(peak, std::abs(v));
+        }
+        auto const global = dist::maximum({peak, double(invalid), 0, 0});
+        if (global[1])
+            throw std::invalid_argument("Nonfinite distributed gravity source");
+        if (global[0] == 0)
+            return 0;
+        int exponent;
+        std::frexp(global[0], &exponent);
+        return std::ldexp(1., std::clamp(-exponent, -1022, 1023));
+    }
+
+    void load(double scale) {
+        std::size_t const pitch = m + 2;
+        auto const input = area(n), output = rows(m) * pitch;
+        auto const write = [&](int i, double const *src) {
+            auto *dest = work.get() + i * output;
+            for (int j = 0; j < rows(n); ++j, src += n, dest += pitch)
+                for (int k = 0; k < n; ++k)
+                    dest[k] = src[k] * scale;
+        };
+        if (n == m) {
+            for (int i = 0; i < count; ++i)
+                write(i, rho.data() + i * input);
+        } else {
+            std::fill_n(work.get(), real.count(rank) * output, 0.);
+            transfer(physical, real, 0, input, [&](int i) { return i < n ? i : -1; },
+                [&](int i, double *dest) { std::copy_n(rho.data() + i * input, input, dest); }, write);
+        }
+    }
+
+    void multiply() {
+        auto *p = reinterpret_cast<fftw_complex *>(work.get());
+        int const strip = rows(r);
+        double const factor = -double(n) * n / (detail::pi * volume(n));
+        for (int i = 0; i < modes.count(rank); ++i) {
+            double const y = fold(i + modes.begin(rank));
+            for (int j = 0; j < m; ++j, p += strip) {
+                int const x = fold(j);
+                if (n != m) {
+                    auto const *w = kernel.data() + (std::size_t(i) * r + x) * strip;
+                    for (int k = 0; k < strip; ++k) {
+                        p[k][0] *= w[k];
+                        p[k][1] *= w[k];
+                    }
+                } else {
+                    double const xy = double(x) * x + y * y;
+                    if (xy == 0)
+                        p[0][0] = p[0][1] = 0;
+                    for (int k = xy == 0; k < strip; ++k) {
+                        double const weight = factor / (xy + double(k) * k);
+                        p[k][0] *= weight;
+                        p[k][1] *= weight;
+                    }
+                }
+            }
+        }
+        for (int peer = 0; peer < sites; ++peer) {
+            if (peer == rank)
+                continue;
+            auto const a = std::size_t(real.count(rank)) * modes.count(peer);
+            auto const b = std::size_t(modes.count(rank)) * real.count(peer);
+            bytes += (a + b) * strip * sizeof(fftw_complex);
+            packets += (a != 0) + (b != 0);
+        }
+    }
+
+    void extract(double scale) {
+        long double const units = static_cast<long double>(G) * h * h / scale;
+        std::size_t const pitch = m + 2;
+        auto const pack = [&](int i, double *out) {
+            auto const *base = work.get() + i * rows(m) * pitch;
+            for (int j = 0; j < rows(side); ++j, out += side) {
+                auto const *src = base + (d == 3 ? wrap(j - pad) : 0) * pitch;
+                std::copy_n(src + m - pad, pad, out);
+                std::copy_n(src, n + pad, out + pad);
+            }
+        };
+        // As in the local solve, the multiplier can exceed double range
+        // even when every product is representable.
+        bool const normal = units >= std::numeric_limits<double>::min() &&
+            units <= std::numeric_limits<double>::max();
+        double const factor = normal ? double(units) : 0.;
+        bool valid = true;
+        transfer(real, physical, g, plane, [&](int i) { return wrap(i); }, pack,
+            [&](int i, double const *src) {
+                auto *dst = phi.data() + i * plane;
+                if (normal) {
+                    for (std::size_t j = 0; j < plane; ++j) {
+                        dst[j] = factor * src[j];
+                        valid &= std::isfinite(dst[j]);
+                    }
+                } else {
+                    for (std::size_t j = 0; j < plane; ++j) {
+                        long double const value = units * src[j];
+                        bool const fits = std::abs(value) <= std::numeric_limits<double>::max();
+                        dst[j] = fits ? double(value) : 0.;
+                        valid &= fits;
+                    }
+                }
+            });
+        require(valid, "Nonfinite distributed gravity potential");
+        wideGradient = detail::needsWideGradient(h, units, phi);
+    }
+
+    void solve(Timings *timings) {
+        using Clock = std::chrono::steady_clock;
+        auto const stamp = [&] { return timings ? Clock::now() : Clock::time_point{}; };
+        if (timings)
+            *timings = {};
+        bytes = packets = 0;
+        double const scale = normalize();
+        if (!scale) {
+            std::fill(phi.begin(), phi.end(), 0.);
+            wideGradient = detail::needsWideGradient(h);
+            return;
+        }
+        auto const start = stamp();
+        load(scale);
+        auto const ready = stamp();
+        execute(forward);
+        multiply();
+        execute(inverse);
+        auto const done = stamp();
+        extract(scale);
+        if (timings) {
+            using Milliseconds = std::chrono::duration<double, std::milli>;
+            timings->redistribute = Milliseconds((ready - start) + (stamp() - done)).count();
+            timings->transforms = Milliseconds(done - ready).count();
+        }
+    }
+
+    double const *row(int i, int j) const {
+        int x = i - first + g;
+        if (n == m) {
+            if (x < 0)
+                x += n;
+            if (x >= count + 2 * g)
+                x -= n;
+            j &= n - 1;
+        }
+        return phi.data() + x * plane + (d == 3 ? std::size_t(j + pad) * side : 0) + pad;
+    }
+
+    double at(int i, int j, int k) const {
+        int const last = d == 3 ? k : j;
+        return row(i, j)[n == m ? last & (n - 1) : last];
+    }
+};
+
+DistributedFft::DistributedFft(int n, double length, double G, Boundary boundary,
+    int dimensions, int order) {
+    if (n < order || n > (1 << 26) || !std::has_single_bit(unsigned(n)) ||
+        (order != 2 && order != 4 && order != 6) || (dimensions != 2 && dimensions != 3) ||
+        !(length / n > 0 && std::isfinite(length) && G > 0 && std::isfinite(G)) ||
+        (boundary != Boundary::periodic && boundary != Boundary::multipole && boundary != Boundary::james))
+        throw std::invalid_argument("Invalid distributed gravity FFT geometry");
+    impl_ = std::make_unique<Impl>(n, length, G, boundary, dimensions, order);
+}
+
+DistributedFft::~DistributedFft() = default;
+int DistributedFft::firstPlane() const { return impl_->first; }
+int DistributedFft::planeCount() const { return impl_->count; }
+std::size_t DistributedFft::owner(int i) const { return impl_->physical.owner(i & (impl_->n - 1)); }
+double DistributedFft::spacing() const { return impl_->h; }
+double DistributedFft::background() const { return impl_->background; }
+std::span<double> DistributedFft::scalarSource() { return impl_->rho; }
+std::span<double const> DistributedFft::potentialSlab() const { return impl_->phi; }
+double const *DistributedFft::potentialRow(int i, int j) const { return impl_->row(i, j); }
+double DistributedFft::potential(int i, int j, int k) const { return impl_->at(i, j, k); }
+std::size_t DistributedFft::bytes() const { return impl_->bytes; }
+std::size_t DistributedFft::packets() const { return impl_->packets; }
+void DistributedFft::solve(Timings *timings) { impl_->solve(timings); }
+
+std::array<double, 3> DistributedFft::acceleration(int i, int j, int k) const {
+    auto const &field = *impl_;
+    if (field.wideGradient) [[unlikely]] {
+        return detail::wideAcceleration(field.d, field.g, field.h, [&](int axis, int offset) {
+            return field.at(i + (axis == 0 ? offset : 0), j + (axis == 1 ? offset : 0),
+                k + (axis == 2 ? offset : 0));
+        });
+    }
+    // Dominant AMR and particle path. Reuse the center row and index the
+    // x ghosts directly. Only transverse coordinates need periodic wrapping.
+    if (field.g == 1 && field.d == 3 && !field.pad) {
+        auto const *row = field.row(i, j);
+        auto const mask = field.n - 1;
+        auto const z = k & mask;
+        auto const *cell = row + z;
+        return {(*(cell - field.plane) - *(cell + field.plane)) * field.gradient,
+            (field.row(i, j - 1)[z] - field.row(i, j + 1)[z]) * field.gradient,
+            (row[(k - 1) & mask] - row[(k + 1) & mask]) * field.gradient};
+    }
+    std::array<double, 3> result{};
+    for (int axis = 0; axis < field.d; ++axis) {
+        auto const delta = [&](int radius) {
+            int const x = axis == 0 ? radius : 0;
+            int const y = axis == 1 ? radius : 0;
+            int const z = axis == 2 ? radius : 0;
+            return field.at(i - x, j - y, k - z) - field.at(i + x, j + y, k + z);
+        };
+        double const a = delta(1);
+        if (field.g == 1)
+            result[axis] = a * field.gradient;
+        else if (field.g == 2)
+            result[axis] = (8 * a - delta(2)) / (12 * field.h);
+        else
+            result[axis] = (45 * a - 9 * delta(2) + delta(3)) / (60 * field.h);
+    }
+    return result;
+}
+
+}    // namespace gravity

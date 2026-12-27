@@ -34,6 +34,61 @@ TEST(DustTransport, PressurelessRiemannFlux) {
     EXPECT_DOUBLE_EQ(transfer(a, {1, {3, 1, 1}}, 0, .03125, 4).rho, .25);
 }
 
+TEST(DustTransport, EqualIncidentMomentumFluxesCenterTheCollision) {
+    // Both m^2/rho are exactly 2. Dividing by rounded square roots
+    // separately can choose a single donor instead of the stationary shock.
+    Mesh mesh(2);
+    auto const right = mesh.index({1, 0, 0});
+    mesh[0] = {2, {2, 0, 0}};
+    mesh[right] = {18, {-6, 0, 0}};
+    auto const flux = [&](double m) {
+        return dust::transport_detail::transfer(mesh[0], {18, {m, 0, 0}}, 0, .25, 2).rho;
+    };
+    EXPECT_DOUBLE_EQ(flux(-6), -1);
+    EXPECT_DOUBLE_EQ(flux(std::nextafter(-6., 0.)), 1);
+    EXPECT_DOUBLE_EQ(flux(std::nextafter(-6., -7.)), -3);
+    mesh.transport(mesh.timeStep());
+    EXPECT_DOUBLE_EQ(mesh[0].rho, 3);
+    EXPECT_DOUBLE_EQ(mesh[right].rho, 17);
+    EXPECT_DOUBLE_EQ(mesh[0].momentum[0], 1);
+    EXPECT_DOUBLE_EQ(mesh[right].momentum[0], -5);
+}
+
+TEST(DustTransport, ResolveCollisionsBeyondExtendedPrecision) {
+    using dust::transport_detail::transfer;
+    auto const flux = [](State const& l, State const& r) {
+        return transfer(l, r, 0, .25, 1).rho;
+    };
+    // Both incident fluxes equal scale * a^2. Rounding a^2 alone loses
+    // the last bit before the density factor enters the comparison.
+    double const a = 1 + 0x1p-32, p = 1 + 0x1p-8;
+    for (double const scale : {0x1p-850, 1., 0x1p850}) {
+        State const l{scale * p * p, {scale * a * p, 0, 0}};
+        State const r{scale, {-scale * a, 0, 0}};
+        EXPECT_EQ(flux(l, r), .5 * (flux(l, {}) + flux({}, r)));
+        EXPECT_EQ(flux(r, l), 0.);
+    }
+    // A nonzero difference of 2^-104 in the cross products is not a tie.
+    State const l{1 + 0x1p-51, {1 + 0x1p-52, 0, 0}};
+    State const r{1, {-1, 0, 0}};
+    EXPECT_EQ(flux(l, r), flux(l, {}));
+    EXPECT_EQ(flux({1, {1, 0, 0}}, {l.rho, {-l.momentum[0], 0, 0}}), -flux(l, {}));
+}
+
+TEST(DustTransport, UniformTransportCancelsBeforeUpdatingLargeFields) {
+    Mesh mesh(2);
+    for (double const velocity : {-1., 1.}) {
+        State const uniform{0x1.8p1023, {velocity * 0x1.8p1023, 0., 0.}};
+        for (std::size_t i = 0; i < mesh.size(); ++i)
+            mesh[i] = uniform;
+        mesh.transport(mesh.timeStep());
+        for (std::size_t i = 0; i < mesh.size(); ++i) {
+            EXPECT_EQ(mesh[i].rho, uniform.rho);
+            EXPECT_EQ(mesh[i].momentum, uniform.momentum);
+        }
+    }
+}
+
 TEST(DustTransport, UnsplitPeriodicAdvectionIntoVacuum) {
     Mesh mesh(4);
     EXPECT_TRUE(std::isinf(mesh.timeStep()));

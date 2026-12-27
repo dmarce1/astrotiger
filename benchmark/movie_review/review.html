@@ -60,12 +60,11 @@ h1 { font: 400 clamp(56px,6vw,88px)/1.04 Georgia, "Times New Roman", serif; lett
   min-height: 70px; border-bottom: 1px solid var(--edge); gap: 16px;
   background: var(--bg); position: sticky; top: 71px; z-index: 4;
 }
-nav { gap: 27px !important; align-self: stretch }
-nav a { align-self: stretch; display: inline-flex; align-items: center; gap: 9px; color: var(--dim); text-decoration: none; border-bottom: 2px solid transparent; padding: 3px 1px 1px; font-weight: 600 }
-nav a[aria-current], nav a:hover { color: var(--warm) }
-nav a[aria-current] { border-bottom-color: currentColor }
-.count { padding: 3px 7px; border-radius: 6px; background: #262931; font: 13px/1.2 var(--mono) }
-[aria-current] .count { background: #37291f }
+#totals { color: var(--ink); font-weight: 600; font-size: 16px }
+#totals svg { color: var(--warm) }
+#ideas { display:flex; align-items:center; gap:10px; margin: 42px 0 0 }
+#ideas svg { color: var(--warm) }
+#movies, #ideas { scroll-margin-top: 155px }
 #progress { font-size: 14px; color: var(--dim); margin-right: 8px; font-variant-numeric: tabular-nums }
 .jump { position: relative }
 .jump select { appearance: none; width: 167px; color: var(--ink); padding: 9px 34px 9px 14px; background: var(--bg); text-overflow: ellipsis }
@@ -137,7 +136,7 @@ dialog .flex { flex-wrap: wrap }
 @media(max-width: 800px) {
   .movie,.idea { grid-template-columns: minmax(0,1fr); gap: 20px }
   .wrap { width: 92% }
-  .brand small, #progress, nav svg { display: none }
+  .brand small, #totals { display: none }
   .hero p { max-width: 65% }
   .hero .wrap { padding-block: 28px }
   .hero canvas { width: 960px; left: 81%; transform: translateX(-73.33%) }
@@ -150,7 +149,6 @@ dialog .flex { flex-wrap: wrap }
   .choices button { min-height: 44px }
   header .wrap { min-height: 60px }
   #saved { margin-right: 0 }
-  nav { gap: 19px !important }
 }
 @media(max-width: 590px) {
   #saved { display: none }
@@ -158,9 +156,7 @@ dialog .flex { flex-wrap: wrap }
   .brand svg { width: 31px; height: 31px }
   header button { padding: 9px 10px; gap: 5px; font-size: 13px }
   .toolbar { min-height: 58px; gap: 6px }
-  nav { gap: 16px !important }
-  nav a { gap: 5px; font-size: 14px }
-  .count { font-size: 12px; padding: 2px 5px }
+  #progress { font-size: 13px }
   .hero .eyebrow { font-size: 10px; letter-spacing: 1px }
   .hero .eyebrow::before { width: 19px }
   .hero::after { background: linear-gradient(90deg,#0c0e15f7 2%,#0c0e1585 70%,#0c0e1533) }
@@ -184,14 +180,27 @@ dialog .flex { flex-wrap: wrap }
   .toolbar { top: 0 }
   article { scroll-margin-top: 70px }
 }
-#cuts { padding-top:18px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px 18px }
-#types, #pending { display:flex; align-items:center; gap:7px; flex-wrap:wrap }
-#types button { padding:7px 12px; font-size:14px; font-weight:500 }
-#types button[aria-pressed=true] { color:var(--warm); background:#36281f; border-color:#91603c }
-#pending { gap:5px 13px; color:var(--dim); font-size:14px }
-#pending button { padding:4px 0; color:var(--warm); border:0; font-weight:500; text-decoration:underline; text-underline-offset:4px }
 .waiting { border-left:2px solid var(--warm); padding-left:11px; margin:13px 0 16px; font-size:14px; color:#edc29f }
-@media(max-width:590px) { #types { gap:5px } #types button { padding:9px 7px; font-size:13px } #pending { font-size:13px; gap:2px 9px } }
+.editions { display:flex; align-items:center; gap:6px; padding:8px 12px; background:#161a21 }
+.editions button { font-size:14px; padding:6px 11px; border-radius:7px; color:#c8d2dc }
+.editions button[aria-pressed=true] { background:#163833; border-color:#427c74; color:#92f1db }
+.editions button:last-child { margin-left:auto; padding-inline:7px; border-color:transparent; color:var(--dim) }
+.meshNote { padding:10px 4px 0; font-size:14px; color:#8edacd }
+.analysis { margin-top:14px; background:#10151e; border-radius:9px; border:1px solid var(--edge) }
+.analysis summary { padding:11px 15px; color:#ffd095; cursor:pointer; font-weight:550; font-size:15px }
+.analysis h3 { font-size:19px; margin:0 15px 6px; letter-spacing:-.02em }
+.analysis p { font-size:15px; color:#c2ccdb; margin:0 15px 16px; max-width:75ch }
+.analysis a { color:var(--warm) }
+.analysis svg { width:100%; height:auto; display:block; color:#c4cede; stroke:none }
+.analysis .legend { margin:0 12px 12px; display:flex; flex-wrap:wrap; gap:6px }
+.legend button { font-size:14px; padding:4px 7px; border-color:var(--edge) }
+.legend button[aria-pressed=false] { text-decoration:line-through; opacity:.62 }
+.analysis input { display:block; width:calc(100% - 36px); margin-inline:auto }
+.analysis output { display:block; margin:0 16px 14px; font:13px/1.7 var(--mono); color:#dae3f2 }
+@media(max-width:520px) {
+  .editions { padding:6px; gap:4px }
+  .editions button { padding:6px; font-size:13px }
+}
 </style>
 </head>
 <body>
@@ -209,7 +218,7 @@ dialog .flex { flex-wrap: wrap }
       OctoII <small>Movie review</small>
     </div>
     <div class="flex">
-      <span id="saved" role="status">Autosave on this device</span>
+      <span id="saved" role="status">Autosave · export to keep</span>
       <button class="primary export"><svg aria-hidden="true"><use href="#download"/></svg>Export notes</button>
     </div>
   </div>
@@ -225,27 +234,20 @@ dialog .flex { flex-wrap: wrap }
 </section>
 <main class="wrap">
   <div class="toolbar flex between">
-    <nav class="flex" aria-label="Review sections">
-      <a href="#movies"><svg aria-hidden="true"><use href="#film"/></svg>Movies <span class="count"></span></a>
-      <a href="#ideas"><svg aria-hidden="true"><use href="#spark"/></svg>New ideas <span class="count"></span></a>
-    </nav>
-    <div class="flex">
-      <span id="progress"></span>
-      <div class="jump">
-        <select id="jump" aria-label="Jump to an entry"></select>
-        <svg aria-hidden="true" viewBox="0 0 18 18"><path d="m4 7 5 5 5-5"/></svg>
-      </div>
+    <span id="totals" class="flex"><svg aria-hidden="true"><use href="#film"/></svg><span></span></span>
+    <span id="progress"></span>
+    <div class="jump">
+      <select id="jump" aria-label="Jump to a movie or idea"></select>
+      <svg aria-hidden="true" viewBox="0 0 18 18"><path d="m4 7 5 5 5-5"/></svg>
     </div>
   </div>
-  <div id="cuts" hidden>
-    <div id="types" role="group" aria-label="Filter movies"></div>
-    <div id="pending"></div>
-  </div>
-  <section id="entries" aria-label="Review list"></section>
+  <section id="movies" aria-label="Movies"></section>
+  <h2 id="ideas"><svg aria-hidden="true"><use href="#spark"/></svg>New ideas</h2>
+  <section id="proposals" aria-labelledby="ideas"></section>
   <div class="flex between foot">
-    <span>Notes stay in this browser. Export a copy to share or keep.</span>
+    <span>Export a copy before closing. Browsers can forget notes on local files.</span>
     <button class="export">Export notes <svg aria-hidden="true"><use href="#download"/></svg></button>
-    <a id="other" href="#ideas">New ideas →</a>
+    <a href="#movies">Back to movies ↑</a>
   </div>
 </main>
 <dialog id="export-dialog" aria-labelledby="export-title">
@@ -305,12 +307,10 @@ const catalog = /* CATALOG */;
 <script>
 "use strict";
 const byId = id => document.getElementById(id);
-const entries = byId("entries");
 const jump = byId("jump");
 const compact = matchMedia("(max-width: 590px)");
 const review = new Map();
 const key = id => "octoII.review.v1." + id;
-const section = () => location.hash === "#ideas" ? "ideas" : "movies";
 const number = i => String(i + 1).padStart(2, "0");
 function clock(seconds, digits = 1) {
   const scale = 10 ** digits;
@@ -333,14 +333,31 @@ function readNotes() {
   for (const group of ["movies","ideas"]) {
     for (const entry of catalog[group]) {
       const data = {notes: entry.revision || "", pick: entry.revision ? "Revise" : entry.selection || ""};
+      // A file URL can lose the local storage area on reload. Back up
+      // notes in this tab, including reviews saved before the rename.
+      const id = key(entry.id);
+      let current, backup, legacy;
       try {
-        // Keep reviews saved in this browser before the OctoII rename.
-        const stored = JSON.parse(localStorage.getItem(key(entry.id)) ??
-          localStorage.getItem("astro" + "tiger.review.v1." + entry.id));
-        if (typeof stored?.notes === "string") data.notes = stored.notes;
-        if (stored?.pick === "" || choices[group].includes(stored?.pick)) data.pick = stored.pick;
+        current = localStorage.getItem(id);
+        legacy = current == null && localStorage.getItem("astro" + "tiger.review.v1." + entry.id);
       } catch {
         storageWarning();
+      }
+      try {
+        backup = sessionStorage.getItem(id);
+      } catch { /* Local storage can still be available. */ }
+      for (const raw of [current, backup, legacy]) {
+        if (!raw) continue;
+        try {
+          const stored = JSON.parse(raw);
+          if (typeof stored?.notes !== "string") continue;
+          data.notes = stored.notes;
+          if (stored.pick === "" || choices[group].includes(stored.pick)) data.pick = stored.pick;
+        } catch { continue; }
+        if (raw !== backup) {
+          try { sessionStorage.setItem(id, raw); } catch { /* Optional backup. */ }
+        }
+        break;
       }
       review.set(entry.id, data);
     }
@@ -359,24 +376,119 @@ function touched(entry) {
 }
 
 function progress() {
-  const items = section() === "movies" ? catalog.movies.filter(inView) : catalog.ideas;
-  byId("progress").textContent = items.filter(touched).length + " of " + items.length + " reviewed";
+  const done = catalog.movies.filter(touched).length + catalog.ideas.filter(touched).length;
+  byId("progress").textContent = done + " of " + review.size + " reviewed";
 }
 
 function save(entry) {
+  const id = key(entry.id), text = JSON.stringify(review.get(entry.id));
+  try { sessionStorage.setItem(id, text); } catch { /* Optional backup. */ }
   try {
-    localStorage.setItem(key(entry.id), JSON.stringify(review.get(entry.id)));
-    if (byId("warning").hidden) byId("saved").textContent = "Saved on this device";
+    localStorage.setItem(id, text);
+    if (byId("warning").hidden) byId("saved").textContent = "Saved · export to keep";
   } catch {
     storageWarning();
   }
   progress();
 }
 
+function comparison(chart) {
+  const box = element("details", "analysis");
+  box.append(element("summary", "", chart.series ? "Compare with theory" : "Analytic reference"),
+             element("h3", "", chart.title));
+  const text = element("p", "", chart.description + " ");
+  const link = element("a", "", "Source ↗");
+  link.href = chart.source;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  text.append(link);
+  box.append(text);
+  if (!chart.series) return box;
+  // Use the actual abscissae, including nonuniform time samples.
+  const x = chart.x, last = x.length - 1, series = chart.series;
+  const colors = ["#ffd171","#6de6dc","#ff829e","#70b9ff","#ceadff","#b3ec77","#ff9666"];
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 680 304");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", chart.ylabel + " versus " + chart.xlabel);
+  function put(tag, attrs, caption = "") {
+    const part = document.createElementNS(svg.namespaceURI, tag);
+    for (const [k, v] of Object.entries(attrs)) part.setAttribute(k, v);
+    part.textContent = caption;
+    svg.append(part);
+    return part;
+  }
+  const axis = (a, b, msg, align = "middle") => put("text",
+    {x:a, y:b, fill:"currentColor", "text-anchor":align, "font-size":17}, msg);
+  const all = series.flatMap(s => s.y);
+  const high = Math.max(...all), low = Math.min(...all), gap = .06*(high-low || 1);
+  const X = v => 84 + (v-x[0])/(x[last]-x[0])*554;
+  const Y = v => 232 - (v-low+gap)/(high-low+2*gap)*192;
+  const fmt = (v, n=3) => String(+v.toPrecision(n));
+  axis(84, 23, chart.ylabel, "start");
+  axis(361, 293, chart.xlabel);
+  for (let j=0; j<=4; j++) {
+    const v = low+(high-low)*j/4;
+    put("line",{x1:84, x2:638, y1:Y(v), y2:Y(v), stroke:"#344251"});
+    axis(73,Y(v)+5,fmt(v),"end");
+    const t = x[0]+(x[last]-x[0])*j/4;
+    axis(X(t),260,fmt(t));
+  }
+  const legend = element("div", "legend");
+  const lines = series.map((s,i) => {
+    const curve = put("g", {});
+    const path = put("polyline", {points:x.map((v,k) => X(v)+","+Y(s.y[k])).join(" "),
+      fill:"none", stroke:colors[i], "stroke-width":i ? 2.5 : 3, "stroke-linejoin":"round",
+      "stroke-dasharray":i ? "none" : "8 5"});
+    curve.append(path);
+    if (x.length < 10)
+      x.forEach((v,k) => curve.append(put("circle",{cx:X(v),cy:Y(s.y[k]),r:4,fill:colors[i]})));
+    const key = element("button","",(i ? "━ " : "┅ ")+s.label);
+    key.style.color = colors[i];
+    key.setAttribute("aria-pressed",true);
+    key.onclick = () => {
+      const hide = key.getAttribute("aria-pressed") === "true";
+      curve.style.display = hide ? "none" : "";
+      key.setAttribute("aria-pressed",!hide);
+      read();
+    };
+    legend.append(key);
+    return curve;
+  });
+  svg.append(lines[0]);
+  const cursor = put("line",{y1:37,y2:234,stroke:"#ffffff88","stroke-width":1.5});
+  const slide = element("input","");
+  slide.type = "range";
+  slide.min = 0;
+  slide.max = last;
+  slide.value = Math.floor(last/2);
+  slide.setAttribute("aria-label","Inspect " + chart.xlabel);
+  const values = element("output","");
+  function read() {
+    const j = +slide.value;
+    for (const side of ["x1","x2"]) cursor.setAttribute(side,X(x[j]));
+    const location = chart.xlabel+" = "+fmt(x[j],5);
+    slide.setAttribute("aria-valuetext",location);
+    values.textContent = [location, ...series.map((s,k) =>
+      lines[k].style.display ? "" : s.label+" "+fmt(s.y[j],5))].filter(Boolean).join("  ·  ");
+  }
+  slide.oninput = read;
+  svg.onclick = e => {
+    const p = new DOMPoint(e.clientX,e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+    slide.value = x.reduce((j,v,k)=>Math.abs(X(v)-p.x)<Math.abs(X(x[j])-p.x) ? k : j, 0);
+    read();
+  };
+  read();
+  box.append(svg, legend, slide, values);
+  return box;
+}
+
 function player(entry) {
   const frame = byId("player").content.firstElementChild.cloneNode(true);
   const find = selector => frame.querySelector(selector);
   const video = find("video");
+  let mesh = false;
+  const stream = () => "data:video/mp4;base64," + byId((mesh ? "grid-" : "film-") + entry.id).textContent;
   video.width = entry.width;
   video.height = entry.height;
   video.setAttribute("aria-label", entry.title);
@@ -391,7 +503,8 @@ function player(entry) {
   const fail = () => { find("p").hidden = false; };
   function load() {
     if (!video.hasAttribute("src")) {
-      video.src = "data:video/mp4;base64," + byId("film-" + entry.id).textContent;
+      video.preload = "auto";
+      video.src = stream();
       video.defaultPlaybackRate = Number(speed.value);
       video.playbackRate = Number(speed.value);
     }
@@ -444,51 +557,64 @@ function player(entry) {
   const caption = element("figcaption", "", entry.cue);
   caption.id = "cue-" + entry.id;
   video.setAttribute("aria-describedby", "physics-" + entry.id + " " + caption.id);
-  figure.append(frame, caption);
+  figure.append(frame);
+  if (entry.mesh) {
+    const bar = element("div", "editions");
+    bar.setAttribute("role", "group");
+    bar.setAttribute("aria-label", "Movie version");
+    const field = element("button", "", "Field");
+    const grid = element("button", "", entry.meshLabel || (entry.adaptive ? "AMR mesh" : "Fixed grid"));
+    const saveFilm = element("button", "", "↓ MP4");
+    saveFilm.title = "Download the selected version";
+    field.setAttribute("aria-pressed", true);
+    grid.setAttribute("aria-pressed", false);
+    const info = element("div", "meshNote", entry.meshNote);
+    info.hidden = true;
+    function choose(next) {
+      if (mesh === next) return;
+      mesh = next;
+      const resume = !video.paused, pos = video.currentTime;
+      const dimensions = mesh ? entry.mesh : entry;
+      video.width = dimensions.width;
+      video.height = dimensions.height;
+      video.setAttribute("aria-label", entry.title + " · " + (mesh ? grid : field).textContent);
+      video.poster = "data:image/png;base64," + byId((mesh ? "grid-preview-" : "poster-") + entry.id).textContent;
+      if (video.hasAttribute("src")) {
+        video.pause();
+        video.removeAttribute("src");
+        load();
+        video.currentTime = pos;
+        if (resume) toggle();
+      }
+      grid.setAttribute("aria-pressed", mesh);
+      field.setAttribute("aria-pressed", !mesh);
+      info.hidden = !mesh;
+    }
+    grid.onclick = () => choose(true);
+    field.onclick = () => choose(false);
+    saveFilm.onclick = () => {
+      const link = element("a", "");
+      link.href = stream();
+      link.download = entry.id + (mesh ? "_mesh" : "") + ".mp4";
+      link.click();
+    };
+    bar.append(field, grid, saveFilm);
+    frame.prepend(bar);
+    figure.append(info);
+  } else if (entry.id.startsWith("mms_")) {
+    figure.append(element("div","meshNote","Exact field · No solver mesh exists for this reference."));
+  }
+  figure.append(caption);
+  if (entry.chart) figure.append(comparison(entry.chart));
   return figure;
 }
 
-const cutTypes = ["All", "New", "Revised", "Originals"];
-const cutType = entry => entry.original ? "Revised" : (entry.idea || entry.premiere) ? "New" : "Originals";
-let activeType = "All";
-const inView = entry => activeType === "All" || activeType === cutType(entry);
 const covered = new Set();
 for (const entry of catalog.movies) {
   if (entry.original) covered.add(entry.original);
   if (entry.also) covered.add(entry.also);
 }
 const pendingCuts = catalog.movies.filter(m => m.revision && !covered.has(m.id));
-function selectType(type) {
-  activeType = type;
-  for (const button of byId("types").children)
-    button.setAttribute("aria-pressed", String(button.dataset.type === type));
-  for (const item of catalog.movies) {
-    const row = byId("row-" + item.id);
-    row.hidden = !inView(item);
-    if (row.hidden && playing && row.contains(playing)) playing.pause();
-  }
-  progress();
-}
-function prepareCuts() {
-  const types = byId("types"), pending = byId("pending");
-  for (const type of cutTypes) {
-    const n = type === "All" ? catalog.movies.length : catalog.movies.filter(m => cutType(m) === type).length;
-    if (!n) continue;
-    const button = element("button", "", type + " " + n);
-    button.dataset.type = type;
-    button.onclick = () => selectType(type);
-    types.append(button);
-  }
-  if (types.childElementCount < 3) types.hidden = true;
-  if (!pendingCuts.length) pending.hidden = true;
-  else pending.append("Revisions pending");
-  for (const {id, title} of pendingCuts) {
-    const link = element("button", "", title);
-    link.title = "Review the original";
-    link.onclick = () => { jump.value = "row-" + id; jump.onchange(); };
-    pending.append(link);
-  }
-}
 function description(entry, index, movie) {
   const intro = document.createElement("div");
   const line = element("div", "eyebrow", entry.field);
@@ -503,16 +629,14 @@ function description(entry, index, movie) {
       intro.append(element("p", "waiting", "Revision pending · You’re viewing the original."));
     }
     const cuts = catalog.movies.filter(m => m.original === entry.id || m.also === entry.id ||
-      entry.original === m.id || entry.also === m.id);
+      entry.original === m.id || entry.also === m.id || m.companion === entry.id || entry.companion === m.id);
     for (const related of cuts) {
-      const text = cuts.length > 1 ? "Original · " + related.title :
-        (entry.original ? "View original" : "View revised cut");
+      const text = related.adaptive ? "Compare with " + related.title :
+        entry.adaptive ? "View fixed grid · " + related.title :
+        entry.original ? "Original · " + related.title : "View revised cut";
       const link = element("button", "compare", text);
       link.type = "button";
-      link.onclick = () => {
-        jump.value = "row-" + related.id;
-        jump.onchange();
-      };
+      link.onclick = () => goTo("row-" + related.id);
       intro.append(link);
     }
   } else {
@@ -528,10 +652,7 @@ function description(entry, index, movie) {
       intro.querySelector(".detail").textContent = film.detail;
       const watch = element("button", "compare", "Watch movie →");
       watch.type = "button";
-      watch.onclick = () => {
-        pendingFilm = film.id;
-        location.hash = "movies";
-      };
+      watch.onclick = () => goTo("row-" + film.id);
       intro.append(watch);
     }
     intro.append(more);
@@ -561,7 +682,8 @@ function notes(entry, video) {
     stamp.title = "Pause and add the playback time to your note";
     stamp.onclick = () => {
       video.pause();
-      const tag = "[" + clock(video.currentTime, 3) + "] ";
+      const overlay = video.parentElement.querySelector(".editions button:nth-child(2)[aria-pressed=true]");
+      const tag = "[" + clock(video.currentTime, 3) + (overlay ? " · mesh" : "") + "] ";
       const at = input.selectionEnd;
       const prefix = at && input.value[at-1] !== "\n" ? "\n" : "";
       input.setRangeText(prefix + tag, at, at, "end");
@@ -587,26 +709,14 @@ function notes(entry, video) {
 }
 
 function jumpLabel() {
-  jump.options[0].textContent = compact.matches ? "Jump" :
-      section() === "movies" ? "Jump to movie" : "Jump to idea";
+  jump.options[0].textContent = compact.matches ? "Jump" : "Jump to entry";
 }
 compact.addEventListener("change", jumpLabel);
 
-function drawList() {
-  playing?.pause();
-  playing = null;
-  const movie = section() === "movies";
-  const items = catalog[section()];
-  entries.replaceChildren();
-  jump.replaceChildren(new Option("Jump", ""));
-  for (const a of document.querySelectorAll("nav a")) {
-    a.querySelector(".count").textContent = catalog[a.hash.slice(1)].length;
-    if (a.hash === "#" + section()) a.setAttribute("aria-current", "page");
-    else a.removeAttribute("aria-current");
-  }
-  const other = byId("other");
-  other.href = movie ? "#ideas" : "#movies";
-  other.textContent = movie ? "New ideas →" : "Back to movies →";
+function appendEntries(items, movie) {
+  const entries = byId(movie ? "movies" : "proposals");
+  const group = document.createElement("optgroup");
+  group.label = movie ? "Movies" : "New ideas";
   items.forEach((entry, index) => {
     const row = document.createElement("article");
     row.className = movie ? "movie" : "idea";
@@ -618,12 +728,10 @@ function drawList() {
     if (movie) right.prepend(intro);
     row.append(left, right);
     entries.append(row);
-    jump.add(new Option(number(index) + "  " + entry.title, row.id));
+    const marker = pendingCuts.includes(entry) ? " · revision pending" : "";
+    group.append(new Option(number(index) + "  " + entry.title + marker, row.id));
   });
-  byId("cuts").hidden = !movie || (byId("types").hidden && byId("pending").hidden);
-  if (movie) selectType("All");
-  else progress();
-  jumpLabel();
+  if (items.length) jump.append(group);
 }
 
 function summary() {
@@ -672,30 +780,26 @@ dialog.onclose = () => {
   if (download.hasAttribute("href")) URL.revokeObjectURL(download.href);
   download.removeAttribute("href");
 };
+function goTo(id) {
+  const row = byId(id);
+  if (!row) return;
+  playing?.pause();
+  row.scrollIntoView({block:"start"});
+  row.querySelector("button:not([hidden]), summary, textarea").focus({preventScroll:true});
+}
 jump.onchange = () => {
-  const row = byId(jump.value);
-  if (row) {
-    playing?.pause();
-    if (row.hidden) selectType("All");
-    row.scrollIntoView({block:"start"});
-    row.querySelector("button:not([hidden]), summary, textarea").focus({preventScroll:true});
-  }
+  goTo(jump.value);
   jump.selectedIndex = 0;
 };
-let pendingFilm = null;
-window.onhashchange = () => {
-  drawList();
-  if (pendingFilm && section() === "movies") {
-    jump.value = "row-" + pendingFilm;
-    jump.onchange();
-  } else {
-    window.scrollTo(0,0);
-  }
-  pendingFilm = null;
-};
 readNotes();
-prepareCuts();
-drawList();
+jump.add(new Option("Jump", ""));
+appendEntries(catalog.movies, true);
+appendEntries(catalog.ideas, false);
+byId("ideas").hidden = !catalog.ideas.length;
+byId("totals").querySelector("span").textContent =
+  catalog.movies.length + " movies · " + catalog.ideas.length + " ideas";
+progress();
+jumpLabel();
 </script>
 <script>
 // Static title illustration, independent of the simulation footage.

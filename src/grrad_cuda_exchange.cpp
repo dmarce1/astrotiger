@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <memory>
 #include <numbers>
 #include <stdexcept>
 #include <string>
@@ -13,7 +14,9 @@
 #include "grrad_cuda_exchange.hpp"
 #include "grrad_cuda_exchange_data.hpp"
 #include "grrad_cuda_kinetics.hpp"
+#include "grrad_cuda_ps.hpp"
 #include "kompaneets.hpp"
+#include "lepton_transport.hpp"
 
 namespace grrad::gpu {
 namespace collisions {
@@ -30,8 +33,10 @@ void quadrature(RuleNode (&out)[n]) {
 template <int rank>
 Table collisionTable() {
     Table table{};
+    quadrature(table.gauss4);
     quadrature(table.gauss6);
     quadrature(table.gauss8);
+    quadrature(table.gauss10);
     quadrature(table.gauss12);
     for (int i = 0; i < 6; ++i) {
         table.cosines[i] = std::cos((i + .5) * std::numbers::pi / 6);
@@ -123,11 +128,12 @@ int gray(std::span<GasCell> cells, std::span<double> packed, Opacity const &op, 
 int spectrum(std::span<Cell const> cells, std::span<double> packed, std::span<double> bins,
     std::span<Cell> output, std::span<valencia::Conserved> gasRate,
     std::span<radiation::FrequencyGroup const> frequencies, radiation::PairModel const &model,
-    double mu, double gamma, int fields, bool rate, double dt, Reaction reaction, void *context) {
+    double mu, double gamma, int fields, bool rate, double dt) {
     validate(dt);
     auto const groups = frequencies.size();
     auto const n = cells.size();
-    if ((rate ? gasRate.size() : output.size()) != n || fields < 4 || !groups ||
+    if ((rate ? gasRate.size() : output.size()) != n || !groups ||
+        (fields != 4 && fields != 9 && fields != 16 && fields != 25) ||
         (n == 0 ? !packed.empty() || !bins.empty() :
             bins.size() % n || packed.size() % n || packed.size() / n % fields ||
                 packed.size() / n / fields != groups)) {
@@ -143,43 +149,86 @@ int spectrum(std::span<Cell const> cells, std::span<double> packed, std::span<do
     }
     std::vector<double> bands(packed.begin(), packed.end()), pairs(bins.begin(), bins.end());
     Layout const layout{n, packed.size() / n, bins.size() / n, fields, rate};
-    auto const counts = layout.abundances;
-    if (counts ? counts != model.bins() :
+    auto const packedBins = layout.abundances;
+    auto const counts = packedBins ? model.counts() : 0;
+    if (packedBins ? packedBins != model.bins() ||
+            (model.leptonTransport && packedBins != counts + model.freeBins() * (fields - 1)) :
             model.positronium || !model.gammas.empty() || model.cutoff != 0) {
         throw std::invalid_argument("Invalid GR CUDA pair layout");
     }
     if (!(mu > 0 && std::isfinite(mu) && gamma > 1 && gamma <= 2)) {
         throw std::invalid_argument("Invalid GR CUDA gas parameters");
     }
-    bool const extended = model.positronium || model.cutoff != 0 || model.cooling ||
-        model.leptonTransport;
-    if (n > INT_MAX || groups > INT_MAX || counts > INT_MAX ||
-        groups * groups > std::size_t(INT_MAX / fields) || (counts + groups) > 46340 ||
-        counts * groups > INT_MAX / 38) {
+    if (n > INT_MAX || groups > INT_MAX || packedBins > INT_MAX ||
+        groups * groups > std::size_t(INT_MAX / fields) || counts + groups > 46340 ||
+        (counts + 1) * groups > INT_MAX / 38 || packedBins * groups > INT_MAX) {
         throw std::length_error("GR CUDA collision matrix too large");
     }
-    Model physics{};
-    std::vector<Band> grid;
-    if (!extended) {
-        static Table const low = collisionTable<3>(), high = collisionTable<4>();
-        auto const c = getCodeConstants();
-        double lower = 0, width = 0;
-        grid.reserve(groups);
-        for (auto const &group : frequencies) {
-            if (std::isfinite(group.upper)) {
-                width = group.upper - lower;
+    if (model.leptonTransport) {
+        for (std::size_t i = 0; i < n; ++i) {
+            if (!radiation::leptons::admissible(bins.subspan(i * packedBins, packedBins), model)) {
+                throw std::domain_error("Invalid GR CUDA lepton moments");
             }
-            grid.push_back({lower + width / 2, group.upper, group.absorption});
-            lower = group.upper;
         }
-        physics = {int(groups), fields == 25 ? 76 : 52, fields, int(counts),
-            gamma, c.c, mu, c.amu, c.kB, c.aR, radiation::kompaneets::electronTemperature(c),
-            counts ? radiation::pairMassUnit(mu, c) : 0, frequencies.front().scattering,
-            rate, grid.data(), model.gammas.empty() ? nullptr : model.gammas.data(),
-            fields == 25 ? &high : &low};
+    }
+    std::vector<Band> grid;
+    static Table const low = collisionTable<3>(), high = collisionTable<4>();
+    auto const c = getCodeConstants();
+    double lower = 0, width = 0;
+    grid.reserve(groups);
+    for (auto const &group : frequencies) {
+        if (std::isfinite(group.upper)) {
+            width = group.upper - lower;
+        }
+        grid.push_back({lower + width / 2, group.upper, group.absorption});
+        lower = group.upper;
+    }
+    Model physics{};
+    physics.n = int(groups);
+    physics.m = fields == 25 ? 76 : 52;
+    physics.fields = fields;
+    physics.bins = int(counts);
+    physics.gamma = gamma;
+    physics.c = c.c;
+    physics.mu = mu;
+    physics.amu = c.amu;
+    physics.kB = c.kB;
+    physics.aR = c.aR;
+    physics.rest = radiation::kompaneets::electronTemperature(c);
+    physics.b = counts ? radiation::pairMassUnit(mu, c) : 0;
+    physics.chi = frequencies.front().scattering;
+    physics.rate = rate;
+    physics.bands = grid.data();
+    physics.gammas = model.gammas.empty() ? nullptr : model.gammas.data();
+    physics.table = fields == 25 ? &high : &low;
+    physics.freeBins = counts ? int(model.freeBins()) : 0;
+    physics.cutoff = model.cutoff;
+    physics.alpha = radiation::fineStructure;
+    physics.timeUnit = getUnits().code2s() / c.c;
+    physics.leptonScattering = model.leptonScattering;
+    physics.leptonTransport = model.leptonTransport;
+    physics.photoionization = model.photoionization;
+    physics.relativisticPositronium = model.relativisticPositronium;
+    physics.anisotropicThreePhoton = model.anisotropicThreePhoton;
+    physics.inverseThreePhoton = model.inverseThreePhoton;
+    physics.anisotropicLeptons = model.anisotropicLeptons;
+    physics.cooling = model.cooling;
+    if (model.inverseThreePhoton) {
+        // Factor out code units in extended range. Apply the exponent only
+        // after combining with the zone density on the device.
+        long double const me = radiation::electronMass();
+        long double const length = c.hbar / (me * c.c);
+        physics.quantumMantissa = static_cast<double>(
+            std::frexp(length * length * length / me, &physics.quantumExponent));
+    }
+    std::unique_ptr<PsData> ps;
+    if (model.positronium) {
+        ps = std::make_unique<PsData>();
+        preparePs(*ps, physics);
+        physics.ps = ps.get();
     }
     int const iterations = transform(sites.data(), local.data(), bands.data(), pairs.data(),
-        layout, dt, physics, extended ? reaction : nullptr, context);
+        layout, dt, physics);
     if (!rate && dt == 0) {
         return 0;
     }

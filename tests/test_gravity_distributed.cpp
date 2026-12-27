@@ -1,0 +1,243 @@
+// Compare complete local fields, including every physical and slab ghost,
+// against a small independent single-locality transform.
+#include <algorithm>
+#include <array>
+#include <cfenv>
+#include <cmath>
+#include <cstddef>
+#include <cstdio>
+#include <exception>
+#include <limits>
+#include <numbers>
+#include <stdexcept>
+#include <vector>
+
+#include <fftw3-hpx-runtime.hpp>
+#include <hpx/hpx.hpp>
+#include <hpx/hpx_init.hpp>
+
+#include "amr_collectives.hpp"
+#include "amr_launch.hpp"
+#include "amr_poisson.hpp"
+#include "distributed_fft.hpp"
+#include "gravity.hpp"
+#include "options.hpp"
+#include "problems.hpp"
+
+namespace {
+namespace dist = amr::distributed;
+using gravity::Boundary;
+using gravity::Method;
+
+void check(bool success, char const *reason) {
+    if (dist::maximum({double(!success), 0, 0, 0})[0])
+        throw std::runtime_error(reason);
+}
+
+void fields(int dimensions, int order, Boundary boundary) {
+    constexpr int n = 8;
+    constexpr double length = 3.25, G = 0.625;
+    int const g = order / 2, nz = dimensions == 2 ? 1 : n;
+    gravity::DistributedFft slab(n, length, G, boundary, dimensions, order);
+    gravity::Solver serial(n, length, {.boundary = boundary, .order = order,
+        .gravitationalConstant = G, .method = Method::fft, .dimensions = dimensions});
+    int const first = slab.firstPlane(), end = first + slab.planeCount();
+    bool ok = slab.spacing() == length / n &&
+        slab.scalarSource().size() == std::size_t(end - first) * n * nz;
+    for (int i = 0; i < n; ++i)
+        ok &= (slab.owner(i) == dist::rank()) == (first <= i && i < end);
+    check(ok, "Distributed slab ownership mismatch");
+
+    // Non-symmetric data, a corner impulse, a uniform source and a reset.
+    std::vector<double> initial;
+    double mean = 0;
+    bool saved = false;
+    for (int pass : {0, 1, 2, 3, 0}) {
+        auto source = serial.scalarSource();
+        for (std::size_t i = 0; i < source.size(); ++i) {
+            if (pass == 0)
+                source[i] = 1.125 + 0.25 * std::cos(0.125 * i) + 0.125 * std::sin(0.75 * i);
+            else if (pass == 1)
+                source[i] = i == n - 1 ? 1. : 0.;
+            else
+                source[i] = pass == 2 ? 1. : 0.;
+        }
+        std::copy_n(source.begin() + first * n * nz, slab.scalarSource().size(),
+            slab.scalarSource().begin());
+        serial.solve(source);
+        slab.solve();
+        if (pass == 0) {
+            auto const field = slab.potentialSlab();
+            if (saved)
+                check(slab.background() == mean && std::ranges::equal(field, initial),
+                    "Repeated distributed mean or potential changed");
+            else {
+                initial.assign(field.begin(), field.end());
+                mean = slab.background();
+                saved = true;
+            }
+        }
+        auto const compare = [&](double a, double b) {
+            ok &= std::isfinite(a) && std::isfinite(b) &&
+                std::abs(a - b) <= 2.e-11 * std::max(1., std::abs(b));
+        };
+        if (pass == 2)
+            compare(slab.background(), boundary == Boundary::periodic ? 1. : 0.);
+        if (first != end) {
+            for (int i = first - g; i < end + g; ++i)
+                for (int j = -g; j < n + g; ++j)
+                    for (int k = nz == 1 ? 0 : -g; k < (nz == 1 ? 1 : n + g); ++k)
+                        compare(slab.potential(i, j, k), serial.potential(i, j, k));
+            for (int i = first; i < end; ++i)
+                for (int j = 0; j < n; ++j)
+                    for (int k = 0; k < nz; ++k) {
+                        auto const a = slab.acceleration(i, j, k);
+                        auto const b = serial.acceleration(i, j, k);
+                        for (int axis = 0; axis < 3; ++axis)
+                            compare(a[axis], b[axis]);
+                    }
+        }
+        check(ok, "Distributed potential, background or force mismatch");
+    }
+    auto rho = slab.scalarSource();
+    std::fill(rho.begin(), rho.end(), 0.);
+    if (first == 0)
+        rho.front() = std::numeric_limits<double>::quiet_NaN();
+    bool rejected = false;
+    try {
+        slab.solve();
+    } catch (std::invalid_argument const &) {
+        rejected = true;
+    }
+    check(rejected, "Nonfinite source on one owner must fail on all");
+}
+
+void wideScale() {
+    if constexpr (std::numeric_limits<long double>::max_exponent >
+            std::numeric_limits<double>::max_exponent) {
+        constexpr double G = 1.e308;
+        gravity::DistributedFft slab(8, 8., G, Boundary::periodic, 2);
+        // At the Nyquist frequency the Poisson multiplier is -4/pi.
+        // With the internal scale of 1/2, 2G overflows but 4G/pi fits.
+        auto rho = slab.scalarSource();
+        for (std::size_t k = 0; k < rho.size(); ++k)
+            rho[k] = k % 2 ? 1. : -1.;
+        std::feclearexcept(FE_OVERFLOW);
+        slab.solve();
+        bool ok = !std::fetestexcept(FE_OVERFLOW);
+        for (int i = slab.firstPlane(); i < slab.firstPlane() + slab.planeCount(); ++i)
+            ok &= std::abs(slab.potential(i, 0) / G - 4 / std::numbers::pi) < 2.e-14;
+        check(ok, "Overflow restoring a finite periodic potential");
+    }
+}
+
+void wideForce(int d, int order) {
+    constexpr int n = 8;
+    constexpr double G = 7.e306, t = 2 * std::numbers::pi / n;
+    bool ok = true;
+    for (double box : {double(n), std::numeric_limits<double>::min(),
+             std::numeric_limits<double>::max()}) {
+        gravity::DistributedFft slab(n, box, G, Boundary::periodic, d, order);
+        int const first = slab.firstPlane(), end = first + slab.planeCount();
+        auto out = slab.scalarSource().begin();
+        for (int i = first; i < end; ++i)
+            for (int j = 0; j < (d == 2 ? n : n * n); ++j)
+                *out++ = box == n ? std::sin(t * i) : 0.;
+        slab.solve();
+        double const symbol = order == 2 ? std::sin(t) : order == 4 ?
+            (8 * std::sin(t) - std::sin(2 * t)) / 6 :
+            (45 * std::sin(t) - 9 * std::sin(2 * t) + std::sin(3 * t)) / 30;
+        std::feclearexcept(FE_INVALID | FE_OVERFLOW);
+        for (int i = first; i < end; ++i) {
+            auto const force = slab.acceleration(i, 0);
+            if (box == n)
+                ok &= std::abs(force[0] / G - n * n * symbol * std::cos(t * i) /
+                    std::numbers::pi) < 1.e-12;
+            else
+                ok &= force == std::array<double, 3>{};
+        }
+        ok &= !std::fetestexcept(FE_INVALID | FE_OVERFLOW);
+    }
+    check(ok, "Intermediate overflow in a finite distributed force");
+}
+
+void checkAdapter() {
+    constexpr int n = 8;
+    dist::PeriodicPoisson field(n, 1., 1., 0, false, Method::fft);
+    auto density = field.scalarSource();
+    auto out = density.begin();
+    for (int i = field.firstPlane(); i < field.firstPlane() + field.planeCount(); ++i)
+        for (int j = 0; j < n * n; ++j)
+            *out++ = 1 + (i == 0);
+    dist::Result traffic{};
+    double const residual = field.solve(traffic);
+    bool ok = residual == 0 && !field.device() && field.background() == 1.125;
+    for (int i = field.firstPlane(); i < field.firstPlane() + field.planeCount(); ++i) {
+        auto const row = field.potentialRow(i, -1);
+        ok &= row.size() == n && row.back() == field.potential(i, n - 1, -1);
+        ok &= std::isfinite(field.acceleration(i, 0, 0)[0]);
+    }
+    check(ok, "PeriodicPoisson FFT adapter mismatch");
+}
+}    // namespace
+
+int run(hpx::program_options::variables_map &options) {
+    int status = 0;
+    try {
+        if (int(dist::sites()) != options["sites"].as<int>())
+            throw std::runtime_error("Unexpected locality count");
+        for (int d : {2, 3})
+            for (int order : {2, 4, 6})
+                for (auto boundary : {Boundary::periodic, Boundary::multipole, Boundary::james})
+                    fields(d, order, boundary);
+        wideScale();
+        for (int d : {2, 3})
+            for (int order : {2, 4, 6})
+                wideForce(d, order);
+        checkAdapter();
+        if (!dist::rank())
+            std::printf("Distributed FFT gravity verified on %zu localities\n", dist::sites());
+    } catch (std::exception const &e) {
+        std::fprintf(stderr, "FFT gravity test failed: %s\n", e.what());
+        status = 1;
+    }
+    auto const global = dist::maximum({double(status), 0, 0, 0});
+    if (!dist::rank()) {
+        // The console launches the actual driver actions. Worker hpx_main
+        // tasks have finished the slab collectives and can serve requests.
+        if (dist::sites() > 1 && global[0] == 0) {
+            try {
+                Options options;
+                options.grid.cellsPerAxis = 8;
+                options.grid.order = 4;
+                options.amr.distributed = true;
+                options.gravity.solver = Method::fft;
+                options.output.enabled = false;
+                options.initial.totalMass = 1.;
+                for (int d : {2, 3}) {
+                    options.gravity.dimensions = d;
+                    for (auto mode : {"periodic", "multipole"}) {
+                        options.run.mode = mode;
+                        problems::runGravity(options);
+                    }
+                }
+            } catch (std::exception const &error) {
+                std::fprintf(stderr, "Distributed gravity driver failed: %s\n", error.what());
+                status = 1;
+            }
+        }
+        hpx::finalize();
+    }
+    return status || global[0];
+}
+
+int main(int argc, char **argv) {
+    namespace po = hpx::program_options;
+    po::options_description options;
+    options.add_options()("sites", po::value<int>()->default_value(1), "Expected HPX localities");
+    hpx::init_params params;
+    params.desc_cmdline = options;
+    params.cfg = {"hpx.run_hpx_main!=1", "hpx.stacks.small_size=1048576"};
+    fftw_hpx::configure_runtime(params);
+    return hpx::init(run, argc, argv, params);
+}

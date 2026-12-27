@@ -31,9 +31,8 @@ struct Cloud {
         }
     }
 
-    void visit(Vector const &position, auto const &apply) const {
-        int index[3][2];
-        double weight[3][2];
+    gravity::CicStencil stencil(Vector const &position) const {
+        gravity::CicStencil cloud;
         for (int d = 0; d < 3; ++d) {
             // The caller owns the particle storage and may have changed a
             // coordinate since construction. Check before conversion to int.
@@ -42,30 +41,25 @@ struct Cloud {
             }
             double const u = position[d] * inverseSpacing - 0.5;
             int const left = int(std::floor(u));
-            index[d][0] = left < 0 ? width - 1 : left;
-            index[d][1] = left + 1 == width ? 0 : left + 1;
-            weight[d][1] = u - left;
-            weight[d][0] = 1 - weight[d][1];
+            cloud.index[d][0] = left < 0 ? width - 1 : left;
+            cloud.index[d][1] = left + 1 == width ? 0 : left + 1;
+            cloud.weight[d][1] = u - left;
+            cloud.weight[d][0] = 1 - cloud.weight[d][1];
         }
-        for (int i = 0; i < 2; ++i) {
-            for (int j = 0; j < 2; ++j) {
-                double const xy = weight[0][i] * weight[1][j];
-                for (int k = 0; k < 2; ++k) {
-                    apply(index[0][i], index[1][j], index[2][k], xy * weight[2][k]);
-                }
-            }
-        }
+        return cloud;
+    }
+
+    void visit(Vector const &position, auto const &apply) const {
+        stencil(position).visit(apply);
+    }
+
+    Vector acceleration(gravity::Solver const &field, Vector const &position) const {
+        return field.interpolateAcceleration(stencil(position));
     }
 
     Vector acceleration(auto const &field, Vector const &position) const {
-        Vector result{};
-        visit(position, [&](int i, int j, int k, double w) {
-            auto const g = field.acceleration(i, j, k);
-            for (int d = 0; d < 3; ++d) {
-                result[d] += w * g[d];
-            }
-        });
-        return result;
+        return stencil(position).gather(
+            [&](int i, int j, int k) { return field.acceleration(i, j, k); });
     }
 };
 
@@ -194,15 +188,21 @@ inline void finishKick(Particle &particle, Vector const &g, double kick,
     }
 }
 
+// Accumulate the binding energy itself. Neither the unhalved product nor
+// its sum need fit. Scale the potential instead for a subnormal mass.
+inline double bindingEnergy(double mass, double phi) {
+    return mass < 2 * std::numeric_limits<double>::min() ? mass * (0.5 * phi) : (0.5 * mass) * phi;
+}
+
 double potentialEnergy(auto const &sources, Cloud const &cloud, auto const &field) {
     double sum = 0;
     for (auto const &particle : sources) {
         double phi = 0;
         cloud.visit(particle.position,
             [&](int i, int j, int k, double w) { phi += w * field.potential(i, j, k); });
-        sum += particle.mass * phi;
+        sum += bindingEnergy(particle.mass, phi);
     }
-    return 0.5 * sum;
+    return sum;
 }
 
 }    // namespace dark_matter::detail

@@ -16,6 +16,7 @@
 #include "box.hpp"
 #include "constants.hpp"
 #include "euler_state.hpp"
+#include "mms_problem.hpp"
 #include "radiation.hpp"
 #include "radiation_exchange.hpp"
 #include "radiation_state.hpp"
@@ -41,6 +42,44 @@ TEST(Euler, CopiesOwnMomentumAndRejectNonphysicalStates) {
     EXPECT_FALSE(copy.sanityCheck());
     state.setDensity(-1);
     EXPECT_FALSE(state.sanityCheck());
+}
+
+TEST(Euler, StationaryEnergyFluxSurvivesAnOutOfRangeEnthalpySum) {
+    EulerState<double, 1> gas;
+    gas.setDensity(0x1.8p1023);
+    gas.setEnergy(0x1.8p1023);
+    gas.setTau(gas.entropyTracer(gas.getEnergy()));
+    std::feclearexcept(FE_INVALID | FE_OVERFLOW);
+    auto const flux = gas.flux(0);
+    EXPECT_EQ(std::fetestexcept(FE_INVALID | FE_OVERFLOW), 0);
+    EXPECT_EQ(flux.getEnergy(), 0.);
+    EXPECT_EQ(flux[0], gas.getPressure());
+}
+
+TEST(Euler, LargeEqualStatesHaveTheirPhysicalLlfFlux) {
+    EulerState<double, 1, RiemannSolver::llf> gas;
+    gas[0] = gas[1] = gas[2] = 0x1p1023;
+    gas.setTau(gas.entropyTracer(0x1p1022));
+    auto const physical = gas.flux(0);
+    std::feclearexcept(FE_INVALID | FE_OVERFLOW);
+    auto const flux = solveRiemannProblem(gas, gas, 0);
+    EXPECT_EQ(std::fetestexcept(FE_INVALID | FE_OVERFLOW), 0);
+    for (int f = 0; f < gas.fieldCount(); ++f)
+        EXPECT_EQ(flux[f], physical[f]);
+}
+
+TEST(Euler, SmallSoundSpeedDoesNotCollapseTheHllFan) {
+    EulerState<double, 1, RiemannSolver::hll> gas;
+    gas.setDensity(0x1p600);
+    gas.setEnergy(0x1p-600);
+    gas.setTau(gas.entropyTracer(gas.getEnergy()));
+    double speed;
+    auto const physical = gas.fluxAndSpeed(0, speed);
+    EXPECT_GT(speed, 0.);
+    EXPECT_EQ(gas.acoustics().sound, speed);
+    auto const flux = solveRiemannProblem(gas, gas, 0);
+    for (int f = 0; f < gas.fieldCount(); ++f)
+        EXPECT_DOUBLE_EQ(flux[f], physical[f]);
 }
 
 TEST(Euler, ObliqueFluxIncludesPressureAndTransverseMomentum) {
@@ -1109,6 +1148,88 @@ TEST(Radiation, LargeFluxJumpRetainsTheSmallPositiveConeIntersection) {
 TEST(Radiation, LimiterTreatsStreamingAndInteriorLanesIndependently) {
     checkRadiationLimiter<float>();
     checkRadiationLimiter<double>();
+}
+
+TEST(Radiation, ManufacturedExchangePreservesSpecificHeat) {
+    // v = 1/4, so kinetic/rho = 1/32 at every density.
+    auto const exchange = [](float rho) {
+        return mms::exchange(std::array<float, 9>{rho / 4, 0, 0, rho, rho / 8, 0, 0, 0, 0});
+    };
+    auto const expected = exchange(1);
+    ASSERT_LT(expected[4], 0);
+    EXPECT_EQ(exchange(0x1p70f), expected);
+    EXPECT_EQ(exchange(0x1p-90f), expected);
+}
+
+TEST(Radiation, ManufacturedKineticRoundingIsLaneLocal) {
+    using V = std::experimental::fixed_size_simd<float, 2>;
+    // In float, 25/28 leaves one ulp of gas heat. Rounding 5/14 first erases it.
+    std::array<float, 9> const gas{5, 0, 0, 14, 14979658 * 0x1p-24f, 0, 0, 0, 0};
+    auto const reference = mms::exchange(gas);
+    ASSERT_LT(reference[4], 0);
+    for (float const rho : {1.f, 0x1p70f, 0x1p-90f}) {
+        std::array<float, 9> const other{rho == 1 ? 0 : rho / 4, 0, 0, rho, rho / 8, 0, 0, 0, 0};
+        std::array<V, 9> pair;
+        for (std::size_t f = 0; f < pair.size(); ++f) {
+            pair[f][0] = gas[f];
+            pair[f][1] = other[f];
+        }
+        auto const neighbor = mms::exchange(other);
+        std::feclearexcept(FE_OVERFLOW | FE_INVALID);
+        auto const rate = mms::exchange(pair);
+        EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID), 0);
+        for (std::size_t f = 0; f < rate.size(); ++f) {
+            EXPECT_FLOAT_EQ(rate[f][0], reference[f]);
+            EXPECT_FLOAT_EQ(rate[f][1], neighbor[f]);
+        }
+    }
+}
+
+TEST(Radiation, IsotropicExchangeKeepsFiniteEnthalpyProducts) {
+    using V = std::experimental::fixed_size_simd<float, 2>;
+    V const e([](auto i) { return i == 0 ? 0x1.cp127f : 1.f; });
+    // H = 4E/3 overflows in lane zero, while H v and H v^2 both fit.
+    std::array<V, 9> const state{V(.125f), V(0), V(0), V(1), V(1), V(0), V(0), V(0), e};
+    std::feclearexcept(FE_INVALID | FE_OVERFLOW);
+    auto const rate = radiationExchange(state, 0., 1., 0.);
+    EXPECT_EQ(std::fetestexcept(FE_INVALID | FE_OVERFLOW), 0);
+    for (auto const& field : rate) {
+        EXPECT_TRUE(std::isfinite(field[0]));
+        EXPECT_NEAR(field[0] / e[0], field[1], 2.e-7f);
+    }
+    std::array<double, 9> const rest{0., 0., 0., 1., 1., 0., 0., 0., 0x1.cp1023};
+    EXPECT_EQ(radiationExchange(rest, 0., 1., 0.), (std::array<double, 9>{}));
+}
+
+TEST(Radiation, TracerSourceRetainsSubnormalHeating) {
+    std::array<double, 9> const state{0, 0, 0, 1, 0x1p-1000, 0, 0, 0, 1};
+    double rate = 0;
+    auto const source = radiationExchange<double>(state, 0x1p-1074, 1., 0., nullptr, &rate, 2.);
+    EXPECT_EQ(source[4], 0x1p-1074);
+    EXPECT_EQ(rate, 0x1p-575);
+}
+
+TEST(Radiation, TracerSourceUsesPositiveSubnormalHeat) {
+    // With gamma=2, tau=sqrt(heat) and d(heat)/dt=1.
+    std::array<float, 9> const state{0, 0, 0, 1, 0x1p-140f, 0, 0, 0, 1};
+    float rate = 0;
+    auto const source = radiationExchange<float>(state, 1., 1., 0., nullptr, &rate, 2.);
+    EXPECT_FLOAT_EQ(source[4], 1.f);
+    EXPECT_FLOAT_EQ(rate, 0x1p69f);
+}
+
+TEST(ImplicitRadiation, TinyFluxPreservesHeatingSmallerThanOneRadiationUlp) {
+    for (double const flux : {0., 0x1p-50}) {
+        std::array<double, 4> radiation{flux, 0, 0, 1};
+        std::array<double, 4> gas{0, 0, 0, 0x1p-80};
+        double thermal;
+        solveImplicitRadiationStage(radiation, gas, 1., 1., {1, 1, 0}, 2., 0x1p-60,
+            nullptr, thermal, 1.);
+        EXPECT_DOUBLE_EQ(thermal, 0x1p-60 + 0x1p-80);
+        EXPECT_EQ(gas[3], thermal);
+        EXPECT_EQ(radiation[3], 1.);
+        EXPECT_EQ(radiation[0], flux);
+    }
 }
 
 TEST(ImplicitRadiation, ZeroResidualLeavesBothStatesUnchanged) {

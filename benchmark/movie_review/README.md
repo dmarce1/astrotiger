@@ -19,6 +19,18 @@ The [volume study](../volume_study.md) documents the 3D runs. The two
 manufactured Euler movies show exact fields. The new ideas each link to
 their scientific precedent and identify the additional work needed.
 
+## Mesh editions and references
+
+See [MESH.md](MESH.md) for the recording and assembly commands. In a paired
+review, **Field** and **AMR mesh** or **Fixed grid** switch editions at the
+same playback position. They share one note and decision. **↓ MP4** saves the
+selected edition. **Insert time** distinguishes a mesh annotation.
+
+The field and solver grid controls appear directly above each movie.
+Expand **Compare with theory** below a film to hide or reveal curves by name
+and inspect the numerical values with the slider. The axes stay fixed as
+series are hidden. See **Analytic reference** for cases with a guide only.
+
 ## Reviewing
 
 Use **Insert time** to pause and add the playback position to a note.
@@ -26,8 +38,8 @@ Following [ELAN's time-linked annotation model](https://www.mpi.nl/tools/elan/do
 the reference is to media time. Simulation time appears in the frames and
 can advance unevenly. Decisions are optional. Select one again to clear it.
 
-Notes and decisions stay in the current browser's local storage, keyed by
-entry ID. Keep the same file path and browser profile across revisions.
+The form saves notes and decisions by entry ID in browser storage, with a
+backup for reloads in the same tab. Keep the same file path and browser profile across revisions.
 File storage support varies by browser. Use **Export notes** to copy or
 download the review before moving the page, clearing storage or closing a
 private window. This also works if the browser blocks local storage.
@@ -35,12 +47,11 @@ The page does not send feedback anywhere.
 
 ## Reviewing revisions
 
-Use **New** to see films linked to ideas and standalone films marked
-`"premiere": true` in the catalog. **Revised** shows new cuts of
-existing movies. **Originals** keeps the references available. Changing
-the filter leaves notes and exports intact. Jumping to a hidden movie
-returns to **All**. The page links to originals with supplied revision
-requests that have no corresponding cut yet.
+The form shows every movie and then all the ideas in one continuous list.
+**Jump to entry** goes straight to a movie or idea. Links next to each
+film connect alternate cuts and related runs. A pending revision is marked
+in the jump menu and next to the original film. The review count and
+export cover the entire list.
 
 Keep the original MP4s in the input folders. A revised cut has a new ID
 and an `original` field that points to the earlier ID. Both cuts have

@@ -38,49 +38,66 @@ void seedParticleMigration(char const *source, char const *destination) {
     file.close();
 }
 
+// Keep the evolved modes and layout, but make a separate fixture with a
+// threshold above every jump. The reader still checks exact option agreement.
+void seedGasCoarsening(char const *source, char const *destination) {
+    std::filesystem::copy_file(source, destination);
+    H5::H5File file(destination, H5F_ACC_RDWR);
+    auto attr = file.openAttribute("amr_threshold");
+    if (attr.getSpace().getSimpleExtentType() != H5S_SCALAR ||
+        attr.getDataType().getClass() != H5T_FLOAT)
+        throw std::runtime_error("Invalid AMR threshold");
+    double const threshold = 100;
+    attr.write(H5::PredType::NATIVE_DOUBLE, &threshold);
+}
+
 hsize_t compare(H5::H5File const &a, H5::H5File const &b, std::string const &name) {
     auto const left = a.openDataSet(name), right = b.openDataSet(name);
     auto const type = left.getDataType();
     auto space = left.getSpace();
     int const rank = space.getSimpleExtentNdims();
-    if ((rank != 1 && rank != 2) || type != right.getDataType() ||
+    if ((rank < 1 || rank > 3) || type != right.getDataType() ||
         H5Sextent_equal(space.getId(), right.getSpace().getId()) <= 0 ||
         (type.getClass() != H5T_INTEGER && type.getClass() != H5T_FLOAT)) {
         throw std::runtime_error("Differing or unsupported shape or type for " + name);
     }
-    // A CT background is a single vector. Modal fields are wide, while the
-    // CT potential has many short rows. Bound each read to 1 MiB in either case.
-    hsize_t shape[] = {1, 1};
-    int const first = 2 - rank;
+    // Pad vectors and matrices to the rank of species_modes. Compare one
+    // plane at a time and keep each read within the same 1 MiB budget.
+    hsize_t shape[] = {1, 1, 1};
+    int const first = 3 - rank;
     space.getSimpleExtentDims(shape + first);
-    if (!shape[0] || !shape[1]) {
+    if (!shape[0] || !shape[1] || !shape[2]) {
         throw std::runtime_error("Empty dataset " + name);
     }
     auto const width = type.getSize();
     hsize_t const limit = std::max<hsize_t>(1, 1048576 / width);
-    hsize_t const cols = std::min(shape[1], limit);
-    hsize_t const rows = std::min(shape[0], limit / cols);
+    hsize_t const cols = std::min(shape[2], limit);
+    hsize_t const rows = std::min(shape[1], limit / cols);
     std::vector<unsigned char> x(rows * cols * width), y(x.size());
-    for (hsize_t i = 0; i < shape[0]; i += rows) {
-        for (hsize_t j = 0; j < shape[1]; j += cols) {
-            hsize_t const count[] = {std::min(rows, shape[0] - i), std::min(cols, shape[1] - j)};
-            hsize_t const offset[] = {i, j};
-            space.selectHyperslab(H5S_SELECT_SET, count + first, offset + first);
-            H5::DataSpace const slab(rank, count + first);
-            // Use the on-disk type directly so signed zeros and all mantissa bits count.
-            left.read(x.data(), type, slab, space);
-            right.read(y.data(), type, slab, space);
-            auto const end = x.begin() + count[0] * count[1] * width;
-            auto const mismatch = std::mismatch(x.begin(), end, y.begin()).first;
-            if (mismatch != end) {
-                size_t const element = (mismatch - x.begin()) / width;
-                throw std::runtime_error("Mismatch in " + name + " at row " +
-                    std::to_string(i + element / count[1]) + ", column " +
-                    std::to_string(j + element % count[1]));
+    for (hsize_t plane = 0; plane < shape[0]; ++plane) {
+        for (hsize_t i = 0; i < shape[1]; i += rows) {
+            for (hsize_t j = 0; j < shape[2]; j += cols) {
+                hsize_t const count[] = {1, std::min(rows, shape[1] - i),
+                    std::min(cols, shape[2] - j)};
+                hsize_t const offset[] = {plane, i, j};
+                space.selectHyperslab(H5S_SELECT_SET, count + first, offset + first);
+                H5::DataSpace const slab(rank, count + first);
+                // Use the on-disk type directly so signed zeros and all mantissa bits count.
+                left.read(x.data(), type, slab, space);
+                right.read(y.data(), type, slab, space);
+                auto const end = x.begin() + count[1] * count[2] * width;
+                auto const mismatch = std::mismatch(x.begin(), end, y.begin()).first;
+                if (mismatch != end) {
+                    size_t const element = (mismatch - x.begin()) / width;
+                    throw std::runtime_error("Mismatch in " + name +
+                        " at plane " + std::to_string(plane) + ", row " +
+                        std::to_string(i + element / count[2]) + ", column " +
+                        std::to_string(j + element % count[2]));
+                }
             }
         }
     }
-    return shape[0] * shape[1] * width;
+    return shape[0] * shape[1] * shape[2] * width;
 }
 
 void report(H5::H5File const &a, H5::H5File const &b) {
@@ -144,8 +161,13 @@ int main(int argc, char const *argv[]) {
             seedParticleMigration(argv[2], argv[3]);
             return 0;
         }
+        if (argc == 4 && std::string(argv[1]) == "--seed-gas-coarsening") {
+            seedGasCoarsening(argv[2], argv[3]);
+            return 0;
+        }
         if (argc != 3) {
             std::cerr << "Usage: compare_patch_fields SERIAL.chk.h5 OTHER.chk.h5\n"
+                         "       compare_patch_fields --seed-gas-coarsening INPUT.chk.h5 NEW.chk.h5\n"
                          "       compare_patch_fields --seed-particle-migration INPUT.chk.h5 NEW.chk.h5\n";
             return 2;
         }

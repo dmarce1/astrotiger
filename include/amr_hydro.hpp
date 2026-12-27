@@ -64,6 +64,12 @@ public:
     size_t leafAt(Point const &finestCell) const {
         return exchange_.index.locate(layout_, levels_, finestCell);
     }
+    LayoutIndex<D> const &spatialIndex() const {
+        return exchange_.index;
+    }
+    Cell locateCell(int level, Point x) const {
+        return exchange_.locate(layout_, level, x);
+    }
     Layout const &layout() const {
         return layout_;
     }
@@ -146,6 +152,13 @@ public:
         return grids_[p].speciesModes();
     }
     void regrid(Layout const& layout);
+    // A resident hierarchy keeps the old partition until the new owners
+    // have accepted all restricted averages and the shared moment budget.
+    using Donor = std::function<double const *(size_t, size_t)>;
+    void prepareProjection();
+    bool projectOwners(HydroImpl &next, Donor const &remote);
+    void checkOwnedRestart(bool advancing);
+    void exchangeTagFields();
     // A synchronized gravity update needs the old field only if tagging
     // requests a new layout. An empty candidate leaves the mesh untouched.
     Layout taggedLayout(double threshold) const;
@@ -287,9 +300,9 @@ private:
         std::span<species::Block> remapped = {});
     void recordMass(Interface const& face, double mass);
     void advectSpecies(bool retainMass);
-    Modes sample(int level, Point point, Moments* removed) const;
+    Modes sample(int level, Point point, Moments* removed, Donor const *remote = nullptr) const;
     using Partial = std::array<double, Grid::kModeVolume>;
-    Partial sampleSpecies(int level, Point point, int s) const;
+    Partial sampleSpecies(int level, Point point, int s, Donor const *remote = nullptr) const;
     using SpeciesFlux = std::array<double, Grid::kModeSurface>;
     using MassModes = std::array<double, kAder ? Grid::kModeVolume : Grid::kModeSurface>;
     void transportSpecies(Interface const& face, MassModes const& mass, double dt, Stage stage,
@@ -297,7 +310,7 @@ private:
         std::array<double, 2> scale = {1., 1.});
     bool tryRegrid(Layout const &layout);
     bool correctRemap(Layout const &layout, std::span<Fields> fields,
-        std::span<Moments> removed) const requires(hasTracer);
+        std::span<Moments> removed) requires(hasTracer);
     auto predict(Cell cell, int field, Prediction weights) const;
     Fields padded(int patch, Stage stage) const;
     auto& limiterStorage(int patch, int stage);
@@ -327,6 +340,7 @@ private:
         return D == 3 && omega_.rotating() && omega_.clock == RotationClock::physical &&
             (scale_.rate != 0 || scale_.hubbleConstant != 0);
     }
+    void checkFrame() const;
     Options::Grid::Omega solverOmega(double a) const;
     void attempt(double dt, int coarsest, int finest, cosmology::State startScale,
         bool distributedGpu, bool retainMass, bool replayCpu);
@@ -378,7 +392,7 @@ private:
     }
 #ifdef OCTOII_CUDA
     void publishEndpoint() const requires(hasTracer);
-    double advanceEndpoint(double time, double finalTime) requires(hasTracer);
+    double advanceEndpoint(double time, double finalTime, int coarsest, int finest) requires(hasTracer);
 #endif
     size_t lastCellUpdates_ = 0;
     int lastFineSteps_ = 0;

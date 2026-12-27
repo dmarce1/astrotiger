@@ -147,6 +147,21 @@ void checkScattering() {
     }
 }
 
+TEST(AmrRadiation, ThinScatteringPreservesTransversePressure) {
+    using State = radiation::M2;
+    amr::Radiation<State> mesh(4, 0, LayoutMode::octree, 2);
+    mesh.initialize([](auto const&) { return State{3., 3., 0., 0., 3.}; });
+    constexpr double dt = 0x1p-6, depth = 0x1p-55;
+    ASSERT_EQ(mesh.advance(dt, TimeStepping::subcycle, depth / dt, 1., false,
+                  [](auto const&) {}), dt);
+    for (std::size_t p = 0; p < mesh.size(); ++p) {
+        for (auto const& state : mesh.state(p)) {
+            EXPECT_DOUBLE_EQ(state[0], 3.);
+            EXPECT_DOUBLE_EQ(state[7], depth);
+        }
+    }
+}
+
 TEST(AmrRadiation, ScatteringMatchesUniformAllMoments) {
     checkScattering<radiation::M2>();
     checkScattering<radiation::M3>();

@@ -445,8 +445,8 @@ namespace layout_detail {
         } while (boxes.size() < before);
     }
 
-    // A split block forces its parent and the neighboring parent blocks it
-    // touches to split. Project the 3^D periodic neighborhood to at most 2^D parents.
+    // A coarse ghost must be covered by one complete level of children.
+    // Project the split block plus one coarse cell onto periodic parents.
     // Rebuilding the split set implicitly coarsens each unmarked sibling family.
     template <int D>
     std::vector<PatchBox<D>> tree(
@@ -454,6 +454,7 @@ namespace layout_detail {
         int const roots = width / blockSize;
         int const levels = int(split.size());
         int const r = refinementRatio();
+        int const halo = 1 + (r - 1) / blockSize;
         auto const children = Region<D>(r);
         auto const rootGrid = Region<D>(roots);
         auto leaves = rootGrid.volume();
@@ -469,8 +470,8 @@ namespace layout_detail {
             for (auto const& block : blocks) {
                 PointD<D> lo, hi;
                 for (int d = 0; d < D; ++d) {
-                    lo[d] = block[d] == 0 ? -1 : (block[d] - 1) / r;
-                    hi[d] = (block[d] + 1) / r + 1;
+                    lo[d] = block[d] < halo ? -1 : (block[d] - halo) / r;
+                    hi[d] = (block[d] + halo) / r + 1;
                 }
                 forEach(Region<D>(lo, hi), [&](auto parent) {
                     for (int d = 0; d < D; ++d) {

@@ -146,7 +146,7 @@ class Worker {
                     x[axis] -= row.origin[axis];
                 }
                 row.sums.add(x, body.mass, force_[i]);
-                row.potential += body.mass * v[3];
+                row.potential += detail::bindingEnergy(body.mass, v[3]);
                 v = v.subspan(4);
             }
         });
@@ -157,7 +157,7 @@ class Worker {
         Buffers out(sites_);
         std::exception_ptr failure;
         if (me_ + 1 == sites_) {
-            report_.potential = 0.5 * moments.potential;
+            report_.potential = moments.potential;
             try {
                 result = detail::standaloneCorrection(moments.sums, moments.origin);
             } catch (...) {
@@ -205,7 +205,7 @@ class Worker {
 public:
     Worker(Parameters const &config, Block &block, Report &report, c::channel_communicator const &chain)
       : config_(config), block_(block), report_(report)
-      , field_(config.width, config.length, config.constant)
+      , field_(config.width, config.length, config.constant, 0, false, config.method)
       , clouds_(field_, config.width, config.length)
       , chain_(chain), force_(block.particles.size()) {}
 
@@ -248,7 +248,7 @@ public:
 Report evolve(double constant, double end) {
     auto const &grid = getOptions().grid;
     Parameters const config{grid.cellsPerAxis ? grid.cellsPerAxis : 32, 2, grid.boxLength,
-        constant, grid.scale};
+        constant, grid.scale, getOptions().gravity.solver};
     Report report;
     report.step = {0, 0., grid.scale.at(0)};
     auto block = initial(config, report.step, end);
@@ -274,12 +274,12 @@ namespace problems {
 
 void runDistributedDarkMatter(dark_matter::Parameters const &config, double end) {
     using particle_run::Report;
+    amr::distributed::PeriodicPoisson::checkMethod(config.method);
     auto const sites = hpx::find_all_localities();
     if (sites.size() < 2 || config.width < 4 || !std::has_single_bit(unsigned(config.width)) ||
-        config.order != 2 ||
-        config.method != gravity::Method::multigrid) {
+        config.order != 2) {
         throw std::invalid_argument(
-            "Distributed dark matter requires multiple localities and order-two periodic multigrid");
+            "Distributed dark matter requires multiple localities, power-of-two width >= 4 and order-two forces");
     }
     dark_matter::detail::inverseCellVolume(config.width, config.length);
     config.scale.at(end);

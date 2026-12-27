@@ -196,6 +196,32 @@ TEST(Helmholtz, RejectsUnattainableStatesLaneByLane) {
     EXPECT_EQ(std::fetestexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW), 0);
 }
 
+TEST(Helmholtz, SpecificEnergyPreservesCallerExceptions) {
+    using V = std::experimental::fixed_size_simd<double, 4>;
+    HelmholtzState<V, 2> u;
+    u[0] = 1;
+    u[1] = 2;
+    u[2] = 2;
+    u[3] = 3.25;
+    u[2][1] = 1e-310;    // Momentum / density overflows.
+    u[2][2] = 0;
+    u[0][3] = 0;
+    u[2][3] = 0;         // 0 / 0 in the first kinetic term.
+
+    std::fenv_t saved;
+    std::feholdexcept(&saved);
+    std::feraiseexcept(FE_INEXACT);
+    auto const e = u.specificEnergy();
+    int const flags = std::fetestexcept(FE_ALL_EXCEPT);
+    std::fesetenv(&saved);
+
+    EXPECT_EQ(flags, FE_INEXACT);
+    EXPECT_EQ(e[0], 1.0);
+    EXPECT_TRUE(std::isinf(e[1]));
+    EXPECT_TRUE(std::isinf(e[2]));
+    EXPECT_TRUE(std::isnan(e[3]));
+}
+
 TEST(Helmholtz, LimiterPreservesMeansAndGoodNeighbors) {
     using State = HelmholtzState<double, 1>;
     HyperSubgrid<double, 1, 9, 2, Rk2Stage2<double>, HelmholtzState> grid;

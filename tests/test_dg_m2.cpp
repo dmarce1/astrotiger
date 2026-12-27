@@ -88,6 +88,43 @@ TEST(DgM2, PackedRejectedEnergyAvoidsOverflow) {
     EXPECT_FALSE(valid[1]);
 }
 
+template <int order>
+void checkThinDamping(double depth = 0x1p-55) {
+    // A uniform ring with zero axial pressure. The scattered component is
+    // representable even when 1/(1+depth) rounds to one at every stage.
+    Grid<4, order> full;
+    HyperSubgrid<double, 1, 4, order, ImexTransport<order>, AxialM2State> axial;
+    full.initialize([](auto const&) { return M2State<double, 1>({3, 0, 0, 0, 0, 0, 0, 1.5}); });
+    axial.initialize([](auto const&) { return AxialM2State<double, 1>({3, 0, 0}); });
+    constexpr double dt = 0x1p-10;
+    problems::Scattering<order, 1, 2>{}.advance(full, dt, depth / dt, 0., 1.);
+    problems::Scattering<order, 1, 2, true>{}.advance(axial, dt, depth / dt, 0., 1.);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_NEAR(full.state()[4][0][i], depth, 5.e-13 * depth);
+        EXPECT_NEAR(axial.state()[2][0][i], depth, 5.e-13 * depth);
+    }
+}
+
+TEST(DgM2, ThinScatteringGeneratesPressureInFullAndAxialStages) {
+    checkThinDamping<1>();
+    checkThinDamping<1>(std::numeric_limits<double>::denorm_min());
+    checkThinDamping<3>();
+}
+
+TEST(DgM2, LargeCellsKeepFiniteImplicitStageDepths) {
+    Grid<4, 2> grid(32.);
+    grid.initialize([](auto const&) { return M2State<double, 1>({3, 0, 0, 0, 1, 0, 0, 1}); });
+    // The transport CFL permits dt = 2, but chi * dt would overflow.
+    std::feclearexcept(FE_OVERFLOW | FE_INVALID);
+    problems::Scattering<2, 1, 2>{}.advance(
+        grid, 2., std::numeric_limits<double>::max(), 0., 1.);
+    EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID), 0);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_NEAR(grid.state()[0][0][i], 3., 1.e-13);
+        EXPECT_NEAR(grid.state()[4][0][i], 1., 1.e-13);
+    }
+}
+
 TEST(DgM2, LargeUniformBeamRemainsStationary) {
     Grid<4, 1> grid;
     grid.initialize([](auto const&) { return M2State<double, 1>({1e308, 1e308, 0, 0, 1e308}); });

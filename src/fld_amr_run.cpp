@@ -26,6 +26,9 @@
 #include "box.hpp"
 #include "constants.hpp"
 #include "fld_amr.hpp"
+#ifdef OCTOII_FLD_CUDA
+#include "fld_gpu.hpp"
+#endif
 #include "multigroup.hpp"
 #include "options.hpp"
 #include "problems.hpp"
@@ -39,12 +42,13 @@ namespace dist = amr::distributed;
 struct FldJob {
     int width, limit;
     double time, end;
+    bool cuda;
     std::vector<std::uint16_t> topology;
     std::vector<double> values;
-    static constexpr std::size_t headerBytes = 2 * sizeof(int) + 2 * sizeof(double);
+    static constexpr std::size_t headerBytes = 2 * sizeof(int) + 2 * sizeof(double) + sizeof(bool);
 
     void serialize(auto &ar, unsigned) {
-        ar & width & limit & time & end & topology & values;
+        ar & width & limit & time & end & cuda & topology & values;
     }
 };
 
@@ -64,13 +68,28 @@ namespace {
         std::optional<Exchange> exchange;
         std::vector<Exchange::Moments> state;
 
-        Medium() {
+        bool absorbs = false;
+#ifdef OCTOII_FLD_CUDA
+        std::vector<fld::gpu::MaterialBand> deviceBands;
+#endif
+
+        explicit Medium([[maybe_unused]] bool cuda) {
             auto const &bands = spectrum.bands;
             if (std::any_of(bands.begin(), bands.end(), [](auto const &g) {
                     return g.absorption > 0;
                 })) {
-                exchange.emplace(bands, radiation::Redistribution::none);
-                state.resize(groups);
+                absorbs = true;
+#ifdef OCTOII_FLD_CUDA
+                if (cuda) {
+                    deviceBands.reserve(groups);
+                    for (auto const &band : bands)
+                        deviceBands.push_back({band.upper, band.absorption});
+                } else
+#endif
+                {
+                    exchange.emplace(bands, radiation::Redistribution::none);
+                    state.resize(groups);
+                }
             }
             extinction.reserve(groups);
             for (auto const &g : bands) {
@@ -127,21 +146,46 @@ namespace {
         double const dx = getOptions().grid.boxLength / (job.width * amr::refinementPower(finest(layout)));
         double const maxStep = std::min<long double>(job.end, .5L * dx * medium.ratio / medium.c.c);
         dist::Result result{job.time};
+#ifdef OCTOII_FLD_CUDA
+        auto *engine = job.cuda ? &fld::gpu::Access::get(solver) : nullptr;
+        if (engine) {
+            auto const &c = medium.c;
+            auto const &bands = medium.deviceBands;
+            double const gasUnit = rho * (c.c * c.c);
+            double const factor = (gammaGas - 1) * medium.mu * c.amu / c.kB * (c.c * c.c);
+            engine->load(values.data(), medium.groups, true, nullptr,
+                bands.empty() ? nullptr : bands.data(),
+                {gasUnit, gasUnit / medium.ratio, factor, c.aR});
+        }
+#endif
         while (result.time < job.end && result.cycles < job.limit) {
             double const remaining = job.end - result.time;
             double const dt = std::min(remaining, maxStep);
             if (!(result.time + dt > result.time)) {
                 throw std::runtime_error("AMR FLD time step stalled");
             }
-            auto const outcome = solver.advance(values, medium.extinction, medium.c.c * dt / medium.ratio);
+            double const travel = medium.c.c * dt / medium.ratio;
+            fld::Result outcome;
+#ifdef OCTOII_FLD_CUDA
+            if (engine) {
+                auto const stats = engine->step(medium.extinction.data(), travel);
+                outcome = {stats.cycles, stats.relativeResidual};
+            } else
+#endif
+            {
+                outcome = solver.advance(values, medium.extinction, travel);
+                if (medium.exchange)
+                    checked(distributed, [&] { medium.couple(values, dt); });
+            }
             diagnostics.cycles += outcome.cycles;
             diagnostics.relativeResidual = std::max(diagnostics.relativeResidual, outcome.relativeResidual);
-            if (medium.exchange) {
-                checked(distributed, [&] { medium.couple(values, dt); });
-            }
             result.time = dt == remaining ? job.end : result.time + dt;
             ++result.cycles;
         }
+#ifdef OCTOII_FLD_CUDA
+        if (engine)
+            engine->store(values.data());
+#endif
         result.bytes = solver.bytes();
         result.packets = solver.packets();
         return result;
@@ -155,11 +199,11 @@ namespace {
         checked(true, [&] {
             auto const &options = getOptions();
             layout = dist::unpackLayout<3>(std::move(job.topology), options.amr.levels);
-            medium.emplace();
-            solver.emplace(layout, job.width, options.grid.boxLength, true);
+            medium.emplace(job.cuda);
+            solver.emplace(layout, job.width, options.grid.boxLength, true, fld::Options{.cuda = job.cuda});
             // A pure scattering interval transmits only the changing fields.
             // Insert the constant heat in place, starting at the last cell.
-            if (!medium->exchange) {
+            if (!medium->absorbs) {
                 auto const groups = medium->groups;
                 auto const count = job.values.size() / groups;
                 if (count > job.values.max_size() / (groups + 1)) {
@@ -178,7 +222,7 @@ namespace {
         timing.initialized = dist::profile::now();
         auto const result = evolve(job, layout, job.values, *medium, *solver, true, diagnostics);
         timing.finished = dist::profile::now();
-        if (!medium->exchange) {
+        if (!medium->absorbs) {
             auto const groups = medium->groups;
             std::size_t out = 0;
             for (std::size_t i = 0; i < job.values.size(); i += groups + 1) {
@@ -209,14 +253,14 @@ namespace {
         Medium &medium, fld::Result &diagnostics) {
         auto const &options = getOptions();
         if (!options.amr.distributed) {
-            fld::Composite solver(layout, job.width, options.grid.boxLength, false);
+            fld::Composite solver(layout, job.width, options.grid.boxLength, false, fld::Options{.cuda = job.cuda});
             return evolve(job, layout, values, medium, solver, false, diagnostics);
         }
         // distribute visits patches in layout order in both directions.
         // Diagnostics are global already, so keep the console worker's copy.
         std::size_t sent = 0, received = 0;
         std::size_t const fields = medium.groups + 1;
-        std::size_t const wire = medium.exchange ? fields : medium.groups;
+        std::size_t const wire = medium.absorbs ? fields : medium.groups;
         return dist::distribute<amrFldWorker_action>(layout, options.amr.levels, false, wire,
             std::move(job), [&](FldJob local) { return worker(std::move(local), diagnostics); },
             [&](auto &out, std::size_t p) {
@@ -298,7 +342,10 @@ namespace {
         for (std::size_t g = 0; g < groups; ++g) {
             file << ",E_g" << g;
         }
-        file << ",level,dx\n" << std::setprecision(17);
+        auto const &amr = getOptions().amr;
+        bool const mesh = amr.distributed || amr.levels || amr.layout == "octree";
+        if (mesh) file << ",level,dx";
+        file << '\n' << std::setprecision(17);
         double const length = getOptions().grid.boxLength;
         for (auto const &[level, box] : layout) {
             double const dx = length / (run.width * amr::refinementPower(level));
@@ -311,7 +358,8 @@ namespace {
                 for (double e : band) {
                     file << ',' << e;
                 }
-                file << ',' << level << ',' << dx << '\n';
+                if (mesh) file << ',' << level << ',' << dx;
+                file << '\n';
                 values = values.subspan(groups + 1);
             });
         }
@@ -320,12 +368,12 @@ namespace {
 
 }    // namespace
 
-void runFldAmr(Run const &run) {
+void runFldAmr(Run const &run, bool cuda) {
     auto const &options = getOptions().amr;
     if (options.subcycle) {
         throw std::invalid_argument("Implicit FLD requires synchronized AMR time steps");
     }
-    Medium medium;
+    Medium medium(cuda);
     auto const fields = medium.groups + 1;
     auto layout = fld::initialLayout(run.width);
     std::vector<double> values;
@@ -348,7 +396,7 @@ void runFldAmr(Run const &run) {
         if (options.batchCycles) {
             limit = std::min(limit, options.batchCycles);
         }
-        FldJob job{run.width, limit, time, run.finalTime, {}, {}};
+        FldJob job{run.width, limit, time, run.finalTime, cuda, {}, {}};
         auto const result = advance(std::move(job), layout, values, medium, diagnostics);
         time = result.time;
         steps += result.cycles;
@@ -371,6 +419,8 @@ void runFldAmr(Run const &run) {
                 "residual=%.12g mean_energy=%.15Lg energy_error=%.12Lg\n",
         medium.groups, steps, medium.ratio, diagnostics.cycles, diagnostics.relativeResidual,
         final, error);
+    if (cuda)
+        std::puts("fld_backend=cuda");
     std::printf("amr dimensions=3 layout=%s patches=%zu cells=%zu finest_level=%d "
                 "layout_changes=%zu stepping=synchronized fine_steps=%zu cell_updates=%zu\n",
         options.layout.c_str(), layout.size(), values.size() / fields, finest(layout), changes,

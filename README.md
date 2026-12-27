@@ -484,11 +484,30 @@ plans and isolated kernel, so reuse the solver for repeated solves.
 
 `grid.order` selects the centered gradient. FFT also accepts order 6
 with at least eight cells per axis. Use 2D for the static driver or the
-scalar API. The 3D option works on a single locality, including local
-AMR and dark matter. Restart with the same solver. Distributed gravity,
-fixed V-cycles and Hermite derivatives still require multigrid.
-See [the method and MrCharlie comparison](benchmark/gravity_compare/fft/README.md)
+scalar API. Restart with the same solver. Fixed V-cycles and Hermite
+derivatives require multigrid. See [the local MrCharlie comparison](benchmark/gravity_compare/fft/README.md)
 for accuracy, memory use and the separate cost of kernel setup.
+
+Enable `OCTOII_DISTRIBUTED_GRAVITY=ON` for [distributed FFT gravity](include/distributed_fft.hpp).
+Use the same [HPX 2 and hpxfft prerequisites](BOLTZMANN.md#distributed-generation-with-hpxfft)
+as distributed 2LPT. The two options can be enabled independently.
+
+```sh
+cmake -S . -B build-fft -DCMAKE_BUILD_TYPE=Release -DHPX_DIR="$HPX_DIR" \
+  -DOCTOII_DISTRIBUTED_GRAVITY=ON
+cmake --build build-fft --target octoII gravity_distributed_tests gravity_scaling
+mpiexec -n 2 ./build-fft/octoII --hpx:localities=2 --hpx:threads=1 \
+  --hpx:ini=hpx.parcel.mpi.enable=1 --run.problem=gravity --gravity.solver=fft \
+  --amr.distributed=true --run.mode=multipole --gravity.dimensions=3 \
+  --grid.cellsPerAxis=64 --grid.order=4
+```
+
+The static driver accepts `periodic`, `multipole` or `james` in 2D and 3D.
+Each locality owns a consecutive range of x planes, writes its own optional
+CSV shard and returns four norm sums. Source, Green function and field stay
+distributed. For periodic 3D AMR, mixed gas and particles, and standalone
+dark matter, the same flag selects CPU FFT slabs with second-order forces.
+Multigrid remains the default. See [strong scaling](benchmark/gravity_compare/distributed.md).
 
 #### Fast multipole gravity
 
@@ -738,8 +757,8 @@ rebuilds the field. `output.enabled=false` suppresses both file types.
 ### Standalone dark matter on HPX localities
 
 Add `--amr.distributed=true` to the standalone `dark_matter` problem with
-at least two HPX localities. The distributed solver uses the second-order
-periodic multigrid stencil on a uniform mesh. Fourth-order and FMM runs
+at least two HPX localities. The distributed solver uses second-order forces
+on a uniform periodic mesh with multigrid or [FFT](#fourier-gravity). Fourth-order and FMM runs
 use the local solver. The sphere and wave use the ordinary HPX build.
 For fresh distributed `2lpt` starts enable
 [`OCTOII_DISTRIBUTED_2LPT`](BOLTZMANN.md#distributed-generation-with-hpxfft).
@@ -790,7 +809,8 @@ fixed and evolves physical positions and peculiar velocities in a periodic
 box of side `a × grid.boxLength` (2 Mpc here). Elapsed time is in Mpc/c.
 See the [mass split and thermal initialization](BOLTZMANN.md#gas-and-dark-matter).
 Distributed starts deposit the gas on x slabs without gathering the
-particle lattice on locality zero. The console assembles the gas mesh.
+particle lattice on locality zero. Slab owners send the conserved means
+directly to the owners of the initial gas patches.
 The startup counters report local and remote lattice counts, remote gas
 cells and logical deposition traffic, excluding the FFT. After evolution
 `console_owned_particles` counts the particles on the console's patches
@@ -829,13 +849,20 @@ before the second kick. Regrids and restarts redistribute by position,
 preserving checkpoint order. HPX localities split the Poisson grid into
 slabs. Each slab owner deposits gas and particle mass, solves for
 periodic gravity and samples forces on its slab.
-Locality zero computes the joint force and torque correction and assembles
-checkpoints. It never gathers the full Poisson grid. All owners share a
-particle timestep bound. The [communication details](benchmark/amr_gravity.md#gas-and-particle-batches)
+The mixed solver keeps each patch's gas fields on its owner across batches,
+regrids and output. Locality zero keeps the layout, computes the joint force
+and torque correction and streams checkpoints in patch and particle ID
+order. All owners share a particle timestep bound. The [communication details](benchmark/amr_gravity.md#gas-and-particle-batches)
 describe the remaining memory cost on locality zero and how to check migration.
 
+Compare `console_owned_gas_cells` with `resident_gas_cells` to see the
+console's share of the final leaves. `console_gas_io_peak` reports the
+largest staged patch in cells. It is zero on a fresh run without output.
+A single patch has a single owner. Use multiple octree blocks to distribute
+the gas even on a uniform grid.
+
 Mixed runs write matching `<problem>_gravity_dm.<cycle>.silo` gas snapshots
-and `.csv` particle snapshots. The version 8 AMR `.chk.h5` file holds both
+and `.csv` particle snapshots in the same physical box. The version 8 AMR `.chk.h5` file holds both
 states at the same cycle. Resume with `--gravity.darkMatter=true`,
 `--checkpoint.restart=<file>`, the same problem and grid settings and a
 later final time. Restart restores particle masses and phase coordinates
@@ -889,14 +916,15 @@ and falls to zero at 0.4. The radial pressure gradient balances rotation.
 
 #### Helmholtz equation of state
 
-The optional Newtonian EOS uses [dmarce1/helmholtz](https://github.com/dmarce1/helmholtz/tree/c5ada4f1e10ee5eae159758b404b98187027ca81).
-The default build and `--hydro.eos=ideal` retain the original ideal-gas solver.
-With `OCTOII_HELMHOLTZ=ON`, CMake looks for the installed
-`helmholtz::helmholtz` package, then fetches the pinned revision if needed.
-For an offline source build, add
-`-DFETCHCONTENT_SOURCE_DIR_HELMHOLTZ=/path/to/helmholtz`. Building the
-dependency from source requires CMake 3.25 or newer. Its embedded table
-needs no external file at runtime.
+The default build uses the ideal-gas solver. With `OCTOII_HELMHOLTZ=ON` or a
+nuclear network enabled, CMake 3.25 or newer builds the shared
+`helmholtz::helmholtz` target from [the bundled C++23 library](third_party/helmholtz/README.md).
+The source is a verbatim snapshot of
+[dmarce1/helmholtz at c5ada4f](https://github.com/dmarce1/helmholtz/tree/c5ada4f1e10ee5eae159758b404b98187027ca81).
+OctoII needs no separate Helmholtz package, checkout or download.
+The 21 generated files in `third_party/helmholtz/src/embedded/` supply the
+table at runtime. The original `data/helm_table.dat` in that library is for
+validation and regeneration. See the [Timmes attribution and checksums](third_party/helmholtz/THIRD_PARTY_NOTICES.md).
 
 ```sh
 cmake -S . -B build_helm -DCMAKE_BUILD_TYPE=Release -DOCTOII_HELMHOLTZ=ON
@@ -904,6 +932,17 @@ cmake --build build_helm --target octoII astro_helmholtz_tests
 ctest --test-dir build_helm -R '^(Helmholtz|Problems\.(Amr)?Helmholtz)' --output-on-failure
 ./build_helm/octoII --run.problem=sod --hydro.eos=helmholtz \
   --hydro.abar=12 --hydro.zbar=6 --run.finalTime=0.001 --output.enabled=false
+```
+
+With `BUILD_TESTING=ON`, the normal build also includes the library's C++
+tests. For a standalone check against Timmes' original routines, use a
+Fortran compiler and Python 3 with the following commands.
+
+```sh
+cmake -S third_party/helmholtz -B build_eos -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_TESTING=ON -DHELMHOLTZ_FORTRAN_VALIDATION=ON
+cmake --build build_eos
+ctest --test-dir build_eos --output-on-failure
 ```
 
 Use this option for the periodic Newtonian problems `sod`, `sedov` (alias
@@ -1457,6 +1496,8 @@ For [implicit gray or multigroup flux-limited diffusion](FLD.md) on a
 periodic 3D cube, run `./build/octoII --run.problem=radiation_fld`.
 Use `--radiation.groupEdges=2,5` for three bands. Add `--amr.levels=1`
 to refine and `--amr.distributed=true` on multiple HPX localities.
+In CUDA builds, set `OCTOII_CUDA=1` on each locality for GPU transport
+and material coupling on uniform or adaptive meshes.
 
 For the [OctoTiger benchmarks](benchmark/radiation_campaign.md), append
 `_m1`, `_m2` or `_m3` to the problem name, for example
@@ -2477,6 +2518,12 @@ Set `--amr.parallel=false` for serial patch loops or use
 `--amr.distributed=true` is selected. See the [matched HPX benchmark](benchmark/hpx_patches.md)
 and [distributed AMR guide](benchmark/amr_distributed.md) for launch
 commands, work distribution and traffic counters.
+
+Distributed gas-only runs keep the mesh on the patch owners from
+initialization through regridding and restart, with or without self-gravity.
+Locality zero tracks the layout and combines diagnostics in patch order.
+Checkpoint and snapshot I/O stage one patch at a time. The
+`console_gas_io_peak` counter reports the largest patch staged in cells.
 
 | Physics | Patch support | Time integration |
 | --- | --- | --- |
@@ -4667,6 +4714,88 @@ Append `new` to time basis changes, subcell averages and Gauss–Lobatto
 quadrature. With `new tensor`, the benchmark also times both collocation
 rules, including the projected weak derivative on each axis.
 The final optional argument selects `total` (default) or `tensor`.
+
+### Rechecking six DG slowdowns on MrCharlie, 2026-12-27
+
+We kept the existing kernels. They beat the generated implementation in
+**200/200** comparisons, including all 96 face operations, and retained
+the degree 3 tensor lift improvement on face 2. The trial added
+`[[gnu::always_inline]] inline` to the existing `dgTraceInPlace` function
+template in `include/dg/dg_transforms.hpp`. It changed no arithmetic,
+reduction order or degree handling. The trial also won 200/200, but lost
+that tensor lift on every paired pass.
+
+| Degree | Separate wins, both builds | In-place wins, both builds | Retained time reduction | Trial time reduction |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 21/21 | 20/20 | 37.87% | 38.36% |
+| 1 | 27/27 | 26/26 | 44.78% | 43.21% |
+| 2 | 27/27 | 26/26 | 42.73% | 43.19% |
+| 3 | 27/27 | 26/26 | 50.34% | 49.89% |
+| All | 102/102 | 98/98 | 44.84% | 44.58% |
+
+Time reductions are unweighted medians of `1 − template time / generated time`
+over cases with generated equivalents. The closest retained win was degree 1
+in-place Legendre to Bernstein at 0.9755 versus 1.0115 ns/cell (3.56% less).
+Of the 200 cases, the trial improved 73 relative to the retained templates,
+tied 50 and slowed 77. Six improved by more than 5% and 17 slowed by more
+than 5%. The largest relative losses were all six degree 0 separate lifts,
+from 0.0430 to 0.0870–0.0875 ns/cell.
+
+#### Targeted repeats
+
+These [six-pass repeats](benchmark/results/dg_six_targets_mrcharlie.csv)
+compare the earlier templates with the retained kernels and the inline trial.
+The first six rows revisit the slowdowns from the previous study. The last
+two have no generated counterpart. Times are ns/cell. The last column counts
+passes where the trial took less time than the retained kernel.
+
+| Layout and output | Degree | Operation | Earlier | Retained | Trial | Trial change | Trial faster |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Total, separate | 1 | Lift, face 0 | 0.2170 | 0.2600 | 0.2170 | −16.54% | 6/6 |
+| Total, separate | 1 | Lift, face 3 | 0.2170 | 0.2600 | 0.2170 | −16.54% | 5/6 |
+| Total, separate | 1 | Gauss synthesis | 0.6500 | 0.7085 | 0.6395 | −9.74% | 6/6 |
+| Total, separate | 3 | Trace, face 5 | 0.6790 | 0.7800 | 0.6730 | −13.72% | 6/6 |
+| Total, in-place | 1 | Trace, face 3 | 0.3945 | 0.3910 | 0.3945 | +0.90% | 1/6 |
+| Total, in-place | 2 | Trace, face 0 | 0.5775 | 0.7115 | 0.5765 | −18.97% | 6/6 |
+| Tensor, separate | 3 | Lift, face 2 | 4.0310 | 2.7855 | 4.1180 | +47.84% | 0/6 |
+| Tensor, separate | 2 | Trace, face 5 | 1.0835 | 0.7800 | 0.7800 | 0.00% | 0/6 |
+
+The retained degree 1 in-place trace did not reproduce its earlier slowdown.
+The other five improved under the trial. The retained tensor lift took
+30.90% less time than the earlier build and the tensor trace took 28.01%
+less. Both passes of the [408-case tensor sweep](benchmark/results/dg_six_tensor_mrcharlie.csv)
+also favored the retained lift. The trial's tensor trace measured 1.260
+and 0.780 in that sweep, versus 0.780 throughout the targeted repeats.
+Treat the two-pass sweep as exploratory. Changes to timings of kernels
+whose source was untouched do not identify the cause of the change.
+
+#### How to read the measurements
+
+Sagan compiled the objects with GCC 13.4, C++23, `-O3 -DNDEBUG`,
+`-march=skylake-avx512` and `-ffp-contract=off`. MrCharlie linked and ran
+the binaries on CPU 17 with its sibling reserved (0.0564% busy across
+164 blocks, none rejected). Each invocation reported a median of seven
+samples on eight-lane SIMD doubles in 3D. Polynomial degree is `order - 1`.
+
+For each [separate](benchmark/results/dg_six_separate_mrcharlie.csv) and
+[in-place](benchmark/results/dg_six_in_place_mrcharlie.csv) total-degree
+configuration we used all six permutations of generated, retained and trial.
+The targeted runs substituted the earlier binary for generated. The tensor
+sweep used both execution orders of retained and trial. The
+[624 medians](benchmark/results/dg_six_medians_mrcharlie.csv) exclude the
+targeted repeats and the [preliminary screen](benchmark/results/dg_six_screen_mrcharlie.csv).
+The screen tested three other total-degree trace dispatch orders. Axis
+first, face 0 first and side first each missed at least one historical
+generated time, so none entered the full comparison.
+
+The [binary manifest](benchmark/results/dg_six_manifest_mrcharlie.csv)
+identifies the builds. In the raw files `original` is the retained build
+(`previous` in the medians) and `tuned` is the rejected trial (`revised`).
+The retained benchmark and DG headers match `5451060` through `fbe3608`.
+The trial passed all 691 checks twice. With fast math and contraction
+disabled, random SIMD float and double checks matched the retained outputs
+byte for byte across both layouts, dimensions 1–4 and degrees 0–3, with
+separate and in-place results checked for equality.
 
 ### Separate-output tensor lift and trace on MrCharlie, 2026-12-27
 

@@ -19,6 +19,7 @@
 #include "amr_collectives.hpp"
 #include "amr_gravity.hpp"
 #include "amr_hydro.hpp"
+#include "amr_interval.hpp"
 #include "amr_launch.hpp"
 #include "amr_particles.hpp"
 #include "amr_profile.hpp"
@@ -33,14 +34,12 @@
 
 namespace amr::distributed {
 
-enum class Model : std::uint8_t { euler, ader, srhdHll, srhdHllc, helmholtz };
-
 // Each destination gets the same level and bounds per patch, then
 // only its own modal coefficients. Both sides iterate in layout order.
 struct Job {
     // The spatial dimension needs only one bit. Keep the header size fixed
     // and carry the console mesh's species count independently of run options.
-    enum Flag : std::uint8_t { subcycle = 1, mixed = 2, refresh = 4, volume = 8, binding = 16, retained = 32 };
+    enum Flag : std::uint8_t { subcycle = 1, mixed = 2, refresh = 4, volume = 8, binding = 16 };
     int width, levels, speciesCount, maxCycles;
     Model model;
     std::uint8_t flags;
@@ -155,79 +154,6 @@ struct ParticleTransfer {
     }
 };
 
-// Workers retain mixed 2LPT particles when the gas returns to the
-// synchronized driver. The only reply tail is a fixed set of counters.
-struct ResidentTransfer {
-    size_t reserve(std::span<Job> jobs, std::span<size_t const>, std::span<size_t const> sizes) const {
-        for (size_t i = 0; i < jobs.size(); ++i) jobs[i].values.reserve(sizes[i]);
-        return 0;
-    }
-    void pack(std::span<Job>, std::span<size_t const>) const {}
-    void commit(std::span<std::span<double const> const>) const {}
-
-    void validate(std::span<std::span<double const>> input, std::span<size_t const>,
-        std::span<size_t const> sizes, Result &result) const {
-        size_t total = 0;
-        for (size_t i = 0; i < input.size(); ++i) {
-            if (input[i].size() != sizes[i] + 3)
-                throw std::runtime_error("Unexpected resident particle reply");
-            auto const counters = input[i].last(3);
-            total += particleId(counters[0]);
-            if (i) {
-                result.particleMigrations += std::bit_cast<std::uint64_t>(counters[1]);
-                result.remoteParticleSteps += std::bit_cast<std::uint64_t>(counters[2]);
-            }
-            input[i] = input[i].first(sizes[i]);
-        }
-        if (total != resident->count) throw std::runtime_error("Lost AMR particles");
-    }
-};
-
-// On initial dispatch or a changed hierarchy, send only particles whose
-// leaf ownership changed. Ordinary intervals already end on the right owner.
-void distributeBodies(auto const &mesh, double length, bool refresh, Result &traffic) {
-    if (!resident->repartition && !refresh) return;
-    auto &bodies = resident->bodies;
-    auto const me = rank();
-    GravityBuffers out(sites());
-    auto const checked = [](auto const &work) {
-        std::exception_ptr error;
-        try { work(); } catch (...) { error = std::current_exception(); }
-        if (maximum({double(bool(error)), 0, 0, 0})[0]) {
-            if (error) std::rethrow_exception(error);
-            throw std::runtime_error("A peer could not assign AMR particles");
-        }
-    };
-    checked([&] {
-        size_t n = 0;
-        for (auto const &body : bodies) {
-            auto const owner = mesh.owner(particlePatch(mesh, length, body.particle.position));
-            if (owner == me) bodies[n++] = body;
-            else packBody(out[owner], body);
-        }
-        bodies.resize(n);
-    });
-    auto const packets = exchangeGravity(std::move(out), traffic);
-    checked([&] {
-        auto const kept = bodies.size();
-        for (auto const &packet : packets) {
-            std::span<double const> input(packet);
-            while (!input.empty()) bodies.push_back(unpackBody(input));
-        }
-        if (kept != bodies.size())
-            std::sort(bodies.begin(), bodies.end(), [](auto const &a, auto const &b) {
-                return a.id < b.id;
-            });
-        resident->repartition = false;
-    });
-}
-
-void appendResident(std::vector<double> &out, Result const &result) {
-    out.insert(out.end(), {double(resident->bodies.size()),
-        std::bit_cast<double>(std::uint64_t(result.particleMigrations)),
-        std::bit_cast<double>(std::uint64_t(result.remoteParticleSteps))});
-}
-
 // A diagnostic solve uses density means and the three linear modes for
 // mass centroids. The complete console mesh already has all the gas
 // modes needed to limit the remap work.
@@ -274,30 +200,10 @@ Result evolve(Mesh &grid, double time, double end, int maxCycles, TimeStepping s
     if constexpr (Mesh::dimensions == 3 && Mesh::hasTracer) {
         if (length > 0) {
             return evolveGravity(grid, time, end, maxCycles, stepping, length, constant,
-                mixed, particles, owned, endpoint);
+                mixed, particles, owned, endpoint, getOptions().gravity.solver);
         }
     }
-    Result result{time};
-    while (result.time < end && result.cycles < maxCycles) {
-        double const dt = grid.advance(result.time, end, stepping);
-        if (!(dt > 0 && std::isfinite(dt) && dt <= end - result.time)) {
-            throw std::runtime_error("Invalid distributed AMR CFL step");
-        }
-        double const next = Mesh::Grid::stepEndTime(result.time, dt, end);
-        if (next <= result.time) {
-            throw std::runtime_error("Distributed AMR time step stalled");
-        }
-        result.time = next;
-        ++result.cycles;
-        result.fineSteps += grid.lastFineSteps();
-        result.updates += grid.lastCellUpdates();
-        if constexpr (requires { grid.lastSourceHeat(); })
-            if (Mesh::reacting())
-                result.sourceHeat += grid.lastSourceHeat();
-    }
-    result.bytes = grid.payloadBytes();
-    result.packets = grid.packets();
-    return result;
+    return advanceHydro(grid, time, end, maxCycles, stepping);
 }
 
 template <typename Mesh>
@@ -308,7 +214,6 @@ WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {},
     size_t const count = sites();
     bool const mixed = D == 3 && Mesh::hasTracer && (job.flags & Job::mixed);
     bool const refresh = job.flags & Job::refresh;
-    bool const retained = job.flags & Job::retained;
     Endpoint localBinding;
     if (me && (job.flags & Job::binding)) {
         endpoint = &localBinding;
@@ -338,10 +243,7 @@ WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {},
                     [&](auto &mode, size_t n) { unpackMode(input, mode, n); });
             }
         }
-        if (retained) {
-            if (!mixed || !resident || !input.empty())
-                throw std::runtime_error("Invalid resident particle launch");
-        } else if (mixed && input.size() % bodySize == 0) {
+        if (mixed && input.size() % bodySize == 0) {
             values -= input.size();
             bodies.reserve(input.size() / bodySize);
             while (!input.empty()) {
@@ -364,23 +266,12 @@ WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {},
         throw std::runtime_error("A peer failed to initialize distributed AMR");
     }
     auto const stepping = job.flags & Job::subcycle ? TimeStepping::subcycle : TimeStepping::synchronized;
-    Result routing;
-    if constexpr (D == 3 && Mesh::hasTracer) {
-        if (retained) {
-            resident->comparing = refresh && endpoint;
-            distributeBodies(*grid, job.length, refresh, routing);
-        }
-    }
-    auto *ownedBodies = retained ? &resident->bodies : (mixed ? &bodies : nullptr);
     auto result = evolve(*grid, job.time, refresh ? job.time : job.end, job.maxCycles,
-        stepping, job.length, job.constant, particles, mixed, ownedBodies, endpoint);
-    result.gravityBytes += routing.gravityBytes;
-    result.gravityPackets += routing.gravityPackets;
+        stepping, job.length, job.constant, particles, mixed, mixed ? &bodies : nullptr, endpoint);
     timing.finished = profile::now();
     if constexpr (D == 3 && Mesh::hasTracer) {
         if (refresh) {
             WorkerReply reply{result, {}};
-            if (retained) appendResident(reply.values, result);
             return reply;
         }
     }
@@ -402,9 +293,7 @@ WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {},
     }
     grid.reset();
     WorkerReply reply{result, {}};
-    if (retained) {
-        reply.values.reserve(values + 3);
-    } else if (mixed) {
+    if (mixed) {
         reserveBodies(reply.values, values + (me ? 2 : 0), bodies.size());
     } else {
         reply.values.reserve(values);
@@ -419,9 +308,7 @@ WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {},
             composition[i] = {};
         }
     }
-    if (retained) {
-        appendResident(reply.values, result);
-    } else if (mixed) {
+    if (mixed) {
         for (auto const &body : bodies) {
             packBody(reply.values, body);
         }
@@ -503,20 +390,9 @@ Result launchInterval(Mesh &grid, double time, double end, int maxCycles, TimeSt
     int const speciesCount = refresh || grid.speciesCount() == 1 ? 0 : grid.speciesCount();
     size_t const coefficients =
         refresh ? 4 : (size_t(Mesh::State::fieldCount()) + speciesCount) * modes;
-    constexpr bool ader = std::is_same_v<typename Mesh::Grid::RungeKutta, Ader>;
-    constexpr auto model = [] {
-        if constexpr (Mesh::isSrhd) {
-            return std::is_same_v<typename Mesh::State, SRHDStateHLL<double, D>> ?
-                Model::srhdHll : Model::srhdHllc;
-        } else if constexpr (Mesh::isHelmholtz) {
-            return Model::helmholtz;
-        } else {
-            return ader ? Model::ader : Model::euler;
-        }
-    }();
-    bool const retained = D == 3 && Mesh::hasTracer && length > 0 && resident && particles.empty();
+    constexpr auto model = hydroModel<Mesh>();
     std::uint8_t const flags = (stepping == TimeStepping::subcycle ? Job::subcycle : 0) |
-        (retained ? Job::mixed | Job::retained : (particles.empty() ? 0 : Job::mixed)) | (refresh ? Job::refresh : 0) |
+        (particles.empty() ? 0 : Job::mixed) | (refresh ? Job::refresh : 0) |
         (D == 3 ? Job::volume : 0) | (endpoint ? Job::binding : 0);
     Job common{grid.baseWidth(), grid.maxLevel(), speciesCount, maxCycles, model, flags,
         time, end, length, constant, {}, {}};
@@ -548,7 +424,6 @@ Result launchInterval(Mesh &grid, double time, double end, int maxCycles, TimeSt
             tail...);
     };
     if constexpr (D == 3 && Mesh::hasTracer) {
-        if (retained) return launch(ResidentTransfer{});
         if (!particles.empty()) {
             return launch(ParticleTransfer<Mesh>{grid, length, particles, refresh});
         }

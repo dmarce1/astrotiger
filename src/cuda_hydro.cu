@@ -159,7 +159,7 @@ class BatchDevice final : public Device<D, sr> {
     Buffer<M> base_, partial_, cycleSum_;
     Buffer<SpaceTime<D>> spaceTime_;
     Buffer<Predictor<D>> polynomials_, exported_;
-    std::unique_ptr<euler_step::Storage> euler_;
+    std::unique_ptr<euler_step::Storage<M>> euler_;
     int stage_ = -1;
     std::size_t pendingTicks_ = 0, pendingFaces_ = 0;
 
@@ -340,26 +340,29 @@ public:
     }
 
     void eulerStencil(int const *offsets, int count, int const *donors, int entries,
-        double updateSwitch, double const *project) override {
-        euler_ = std::make_unique<euler_step::Storage>();
+        double const *project) override {
+        euler_ = std::make_unique<euler_step::Storage<M>>();
         euler_->count = count;
         if (entries) {
             euler_->offsets.upload(offsets, std::size_t(count) + 1);
             euler_->donors.upload(donors, entries);
         }
-        euler_->updateSwitch = updateSwitch;
-        euler_->analyze.upload(project, Basis<3>::nodes * Basis<3>::modes);
+        euler_->analyze.upload(project, Basis<D>::nodes * Basis<D>::modes);
         euler_->blocks.reserve((count - 1) / euler_step::threads + 1);
     }
 
     double eulerRate(int count, int coarsest) override {
-        if constexpr (D == 3 && !sr) {
+        if constexpr (!sr) {
             // Face projections are idle during the pre-kick CFL estimate.
             static_assert(sizeof(euler_step::Rate) <= sizeof(Face<D, sr>));
             projected_.reserve(count);    // A failed growth may have released the old scratch.
             auto *rates = reinterpret_cast<euler_step::Rate *>(projected_.data());
-            euler_step::rates<<<count, threads>>>(basis_.data(), cells_.data(),
-                input_.data(), params_, coarsest, rates);
+            if constexpr (D == 3)
+                euler_step::rates<<<count, threads>>>(basis_.data(), cells_.data(),
+                    input_.data(), params_, coarsest, rates);
+            else
+                euler_step::planarRates<<<count, threads>>>(basis_.data(), cells_.data(),
+                    input_.data(), params_, coarsest, rates);
             check(cudaGetLastError(), "CUDA Euler nodal speeds");
             euler_step::maxRate<<<1, euler_step::threads>>>(rates, count);
             check(cudaGetLastError(), "CUDA Euler CFL reduction");
@@ -391,8 +394,8 @@ public:
         input_.download(dest, count);
     }
 
-    bool eulerTick(Tick tick, SpaceTime<D> const *table) override {
-        if constexpr (D == 3 && !sr) {
+    bool eulerTick(Tick tick, SpaceTime<D> const *table, double updateSwitch) override {
+        if constexpr (!sr) {
             constexpr int block = euler_step::threads;
             auto *sums = euler_->blocks.data();
             int const n = std::max(step_.active, step_.finishing);
@@ -414,7 +417,7 @@ public:
             if (table) tick.drift = false;
             subcycle(nullptr, tick, table, nullptr, nullptr, 0);
             auto *result = reinterpret_cast<M *>(projected_.data());
-            auto *loss = reinterpret_cast<LimiterLoss<3> *>(result + step_.finishing);
+            auto *loss = reinterpret_cast<LimiterLoss<D> *>(result + step_.finishing);
             auto const *means = tick.drift ?
                 reinterpret_cast<double const *>(loss + step_.finishing) : nullptr;
             auto const *predictor = table ? polynomials_.data() : nullptr;
@@ -434,16 +437,22 @@ public:
             }
             auto endpoint = step_;
             endpoint.active = endpoint.finishing;
-            GhostTime<3, false> const time{cells_.data(), history(), spaceTime_.data(),
+            GhostTime<D, false> const time{cells_.data(), history(), spaceTime_.data(),
                 predictor, endpoint, 0};
             euler_step::entropy<<<endpoint.active, threads>>>(basis_.data(), cells_.data(),
                 input_.data(), params_, time, euler_->offsets.data(), euler_->donors.data(),
-                euler_->updateSwitch, euler_->analyze.data(), error_.data());
+                updateSwitch, euler_->analyze.data(), error_.data());
             check(cudaGetLastError(), "CUDA Euler entropy synchronization");
             if (!final) return true;
             int error;
             error_.download(&error, 1);
-            if (error) return false;
+            if (error) {
+                if (table) {
+                    completed -= pendingTicks_;
+                    completedFaces -= pendingFaces_;
+                }
+                return false;
+            }
             limitsCompleted += (table ? 1 : 4) * pendingTicks_;
             if (!table) {
                 completed += 3 * pendingTicks_;
