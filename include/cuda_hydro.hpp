@@ -290,7 +290,7 @@ class Batch {
     bool complete_ = true;
     std::vector<amr::Cell> boundary_;
     // Only partitioned batches have remote strips. The same ordering applies
-    // to states, ADER predictors and limiter ghosts on either side of MPI.
+    // to states, ADER predictors and limiter ghosts across HPX localities.
     bool partitioned_ = false;
     std::vector<amr::Cell> exports_, remoteHistory_;
     std::vector<int> remotePatches_;

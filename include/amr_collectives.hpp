@@ -2,7 +2,6 @@
 
 #include <array>
 #include <cstddef>
-#include <span>
 #include <vector>
 
 namespace amr::distributed {
@@ -15,11 +14,6 @@ std::size_t sites();
 // Supply one buffer per destination, including empty ones. The returned
 // buffers are indexed by source and preserve each sender's order.
 std::vector<std::vector<double>> exchange(std::vector<std::vector<double>> &&outgoing);
-
-// Each peer derives its halo lengths from the common exchange plan. The
-// direct path can post exact receives without sending a count first.
-std::vector<std::vector<double>> exchangeHalos(std::vector<std::vector<double>> &&outgoing,
-    std::span<std::size_t const> lengths);
 
 // Componentwise maxima in one collective, including any solver failure flag.
 std::array<double, 4> maximum(std::array<double, 4> local);
