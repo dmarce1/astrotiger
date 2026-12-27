@@ -20,6 +20,7 @@
 #include "amr_particles.hpp"
 #ifdef ASTROTIGER_CUDA
 #include "cuda_backend.hpp"
+#include "cuda_euler_work.hpp"
 #include "cuda_hydro.hpp"
 #endif
 #include "amr_poisson.hpp"
@@ -451,12 +452,89 @@ TEST(AmrGravity, CudaMassTransfersCloseEachMixedCell) {
     }
     astro_cuda::ScopedMode const gpu(astro_cuda::Mode::gpu);
     for (auto mode : {TimeStepping::synchronized, TimeStepping::subcycle}) {
+        auto const completed = astro_cuda::hydro::completedEulerWork();
         auto const before = astro_cuda::hydro::completedMortars();
         checkFaceWork<amr::Hydro3D>(true, mode, 0);
         auto const rk = astro_cuda::hydro::completedMortars();
         EXPECT_GT(rk, before);
         checkFaceWork<amr::AderHydro3D>(true, mode, 0);
         EXPECT_GT(astro_cuda::hydro::completedMortars(), rk);
+        EXPECT_EQ(astro_cuda::hydro::completedEulerWork(), completed + 2);
+    }
+}
+
+template <typename Mesh>
+void checkResidentBatch(bool mixed) {
+    Mesh mesh(mixed ? 4 : 6, mixed ? 2 : 0);
+    if (mixed) {
+        // Deliberately scramble level order. The center slab takes four
+        // fine ticks, with a waiting parent on either side.
+        mesh.reset({{1, {{2, 0, 0}, {4, 8, 8}}}, {0, {{3, 0, 0}, {4, 4, 4}}},
+            {2, {{8, 0, 0}, {12, 16, 16}}}, {0, {{0, 0, 0}, {1, 4, 4}}},
+            {1, {{6, 0, 0}, {8, 8, 8}}}});
+    }
+    mesh.initialize([](auto const &x) {
+        auto u = stationary(1. + .15 * std::sin(2 * pi * (x[0] + x[1])) +
+            .08 * std::cos(2 * pi * (x[1] + x[2])));
+        for (int d = 0; d < 3; ++d) {
+            u[d] = .02 * (d + 1) * x[(d + 1) % 3];
+            u[4] += .5 * u[d] * u[d] / u[3];
+        }
+        return u;
+    });
+    auto host = mesh;
+    constexpr double length = 3., constant = .7, dt = 1. / 4096;
+    astro_cuda::ScopedMode const gpu(astro_cuda::Mode::gpu);
+    amr::PeriodicGravity gravity(mesh, length, constant);
+    ASSERT_TRUE(gravity.resident());
+    auto const initial = totalEnergy(mesh, gravity.potentialEnergy());
+    auto const totals = mesh.totals();
+    auto const stepping = mixed ? TimeStepping::subcycle : TimeStepping::synchronized;
+    ASSERT_EQ(gravity.advance(0., dt, stepping), dt);
+    {
+        astro_cuda::ScopedMode const cpu(astro_cuda::Mode::cpu);
+        amr::PeriodicGravity reference(host, length, constant);
+        ASSERT_FALSE(reference.resident());
+        ASSERT_EQ(reference.advance(0., dt, stepping), dt);
+        EXPECT_NEAR(gravity.potentialEnergy(), reference.potentialEnergy(), kKickTolerance);
+        for (std::size_t p = 0; p < mesh.size(); ++p) {
+            auto const &a = host.state(p);
+            auto const &b = mesh.state(p);
+            for (std::size_t f = 0; f < a.size(); ++f)
+                for (std::size_t m = 0; m < a[f].size(); ++m)
+                    EXPECT_LE(std::abs(a[f][m] - b[f][m]).max(), 3.e-12)
+                        << "patch " << p << " field " << f << " mode " << m;
+        }
+    }
+    double time = dt;
+    for (auto mode : {stepping, TimeStepping::synchronized, stepping}) {
+        auto const completed = astro_cuda::hydro::completedEulerWork();
+        auto const before = astro_cuda::transfers();
+        auto const r = gravity.advanceBatch(time, 1., 3, mode);
+        auto const after = astro_cuda::transfers();
+        ASSERT_EQ(r.cycles, 3);
+        EXPECT_EQ(r.fineSteps, mode == TimeStepping::subcycle ? 12u : 3u);
+        EXPECT_EQ(astro_cuda::hydro::completedEulerWork(), completed + r.cycles);
+        // The observer sees one DG state. The remaining payload is scalar
+        // CFL, force and convergence diagnostics and acceptance flags.
+        std::size_t const state = mesh.cells() * sizeof(astro_cuda::hydro::Modes<3, false>);
+        EXPECT_EQ(after.bytesToDevice, before.bytesToDevice);
+        EXPECT_GE(after.bytesToHost - before.bytesToHost, state);
+        EXPECT_LE(after.bytesToHost - before.bytesToHost, state + 64 * r.cycles);
+        EXPECT_NEAR(initial, totalEnergy(mesh, r.finalPotential), kKickTolerance);
+        auto const now = mesh.totals();
+        for (int d = 0; d < 4; ++d)
+            EXPECT_NEAR(totals[d], now[d], kKickTolerance);
+        time = r.time;
+    }
+}
+
+TEST(AmrGravity, CudaResidentEulerBatchPublishesOnlyTheRequestedEndpoint) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    for (bool mixed : {false, true}) {
+        SCOPED_TRACE(mixed);
+        checkResidentBatch<amr::Hydro3D>(mixed);
+        checkResidentBatch<amr::AderHydro3D>(mixed);
     }
 }
 #endif

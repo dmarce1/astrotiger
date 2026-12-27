@@ -424,6 +424,23 @@ Gravity::Gravity(int width, int order, bool periodic)
 
 Gravity::~Gravity() = default;
 
+double *Gravity::periodicSource() {
+    if (!impl_->levels.front().periodic || impl_->order != 2)
+        throw std::logic_error("Expected second-order periodic gravity");
+    return impl_->rhs.data();
+}
+
+double *Gravity::solvePeriodic(double sourceNorm, double tolerance, int cycles, double &residual) {
+    auto &g = *impl_;
+    auto &fine = g.levels.front();
+    if (!fine.periodic || g.order != 2 || cycles <= 0 || !std::isfinite(sourceNorm))
+        throw std::invalid_argument("Invalid resident periodic gravity solve");
+    fine.halo = 0;
+    check(cudaMemset(fine.phi, 0, sizeof(double) * cube(fine.n)), "gravity initial potential");
+    residual = sourceNorm == 0 ? 0. : g.run<2>(sourceNorm, tolerance, cycles, true).second;
+    return fine.phi;
+}
+
 std::pair<int, double> Gravity::solve(double *phi, double const *rhs, double sourceNorm,
     double tolerance, int maxCycles, int symmetricCycles) {
     return solvePass(Pass::supplied, phi, rhs, sourceNorm, tolerance, maxCycles, symmetricCycles);

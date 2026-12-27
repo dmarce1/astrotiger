@@ -163,6 +163,15 @@ namespace {
         amr::distributed::Endpoint endpoint;
         auto const advance = [&] {
             if (!options.distributed) {
+                if (gravity->resident()) {
+                    int const count = amr::distributed::batchLimit(step, options, run);
+                    auto const result = gravity->advanceBatch(time, run.finalTime, count, stepping);
+                    step += result.cycles;
+                    time = result.time;
+                    fineSteps += result.fineSteps;
+                    updates += result.updates;
+                    return;
+                }
                 step = checkpoint::nextCycle(step);
                 double const dt = gravity->advance(time, run.finalTime, stepping);
                 time = Mesh::Grid::stepEndTime(time, dt, run.finalTime);
