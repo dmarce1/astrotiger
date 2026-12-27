@@ -23,6 +23,23 @@ Run a case with its published end time, or override the time and resolution for 
 | H9 | `double_mach` | 192 × 48 | 0.2 | 1.4 | mixed, time dependent |
 | H10 | `keplerian_disk` | 64² | ≈6.33025 | 5/3 | fixed equilibrium exterior |
 
+## Corner Noh shock
+
+`--run.problem=noh_corner` evolves one quadrant of a cylindrical implosion
+on [0,1]² with γ = 5/3, following the
+[Fyris quadrant benchmark](https://www.mso.anu.edu.au/fyris/lw2dnoh.html).
+The left and bottom walls reflect normal momentum. At each Runge–Kutta
+stage, the right and top faces receive the prescribed inflow flux averaged
+along the face, with ρ = 1 + t/r, **v** = −(x,y)/r and p = 10⁻⁶.
+Here r is distance to the lower left corner. The total mass should be
+1 + 2 asinh(1) t + π t²/4. Runs stop by t = 3, when the shock reaches the inlets.
+
+The cold-limit reference has shock radius t/3, density 16, zero velocity
+and pressure 16/3 behind the front. The CSV reference uses 4×4 Gauss
+quadrature of conserved quantities per cell, so cut cells approximate the
+arc. The numerical shock develops from the incoming flow. A density dip
+near the corner is a useful diagnostic of numerical wall heating.
+
 ## Planar Noh wall shock
 
 `--run.problem=noh_wall` uses 200 cells on [0,1] by default. A fixed

@@ -81,6 +81,7 @@ namespace {
         {"sod_3d", 0.125, {16, kHydro.order}, runHydro, "periodic 3D Sod shock tube", true},
         {"sedov_3d", 0.01, {16, kHydro.order}, runHydro, "spherical Sedov blast", true},
         {"noh", 0.6, kHydro, runHydro, "cylindrical Noh implosion"},
+        {"noh_corner", 0.6, {64, 2}, runLiteratureHydro, "2D Noh shock at two reflecting walls"},
         {"noh_wall", 0.6, {200, 2}, runLiteratureHydro, "1D planar Noh wall shock"},
         {"rayleigh_taylor", 5, kHydro, runHydro, "Rayleigh-Taylor instability in uniform gravity"},
         {"kelvin_helmholtz", 1.5, kHydro, runHydro, "Kelvin-Helmholtz shear layers", true},
@@ -162,12 +163,16 @@ namespace {
         {key "_3d_m1", time, {width, 1}, runVolumeRadiation, "3D M1 " description}, \
         {key "_3d_m2", time, {width, 1}, runVolumeRadiation, "3D M2 " description}, \
         {key "_3d_m3", time, {width, 1}, runVolumeRadiation, "3D M3 " description}
-        VOLUME_TRIPLET("crossing_beams", 6, 16, "crossing beams"),
+#define VOLUME_QUARTET(key, time, width, description) \
+        VOLUME_TRIPLET(key, time, width, description), \
+        {key "_3d_m4", time, {width, 1}, runVolumeRadiation, "3D M4 " description}
+        VOLUME_QUARTET("crossing_beams", 6, 16, "crossing beams"),
         VOLUME_TRIPLET("single_shadow", 1.2, 16, "one beam and a cloud"),
-        VOLUME_TRIPLET("double_shadow", 1.2, 16, "two beams and a cloud"),
+        VOLUME_QUARTET("double_shadow", 1.2, 16, "two beams and a cloud"),
         VOLUME_TRIPLET("line_source", 1, 8, "scattering line source"),
-        VOLUME_TRIPLET("point_source", 1, 8, "scattering point source"),
-        VOLUME_TRIPLET("emitting_sphere", 5, 8, "homogeneous emitter"),
+        VOLUME_QUARTET("point_source", 1, 8, "scattering point source"),
+        VOLUME_QUARTET("emitting_sphere", 5, 8, "homogeneous emitter"),
+#undef VOLUME_QUARTET
         VOLUME_TRIPLET("su_olson", 10, 16, "Su-Olson source"),
         VOLUME_TRIPLET("advected_pulse", 4.8e-05, 8, "advected pulse (s)"),
         VOLUME_TRIPLET("pressure_tube", 3.177e-06, 8, "radiation pressure tube (s)"),
@@ -298,7 +303,8 @@ void run(Options const& options) {
         name = "sedov_3d";
     } else if (name == "gaussian_3d") {
         name = "gaussian_pulse_3d";
-    } else if (name.ends_with("_m1_3d") || name.ends_with("_m2_3d") || name.ends_with("_m3_3d")) {
+    } else if (name.ends_with("_m1_3d") || name.ends_with("_m2_3d") ||
+        name.ends_with("_m3_3d") || name.ends_with("_m4_3d")) {
         name = name.substr(0, name.size() - 6) + "_3d" + name.substr(name.size() - 6, 3);
     }
     bool const volume = name == "sod_3d" || name == "sedov_3d";
@@ -475,7 +481,7 @@ void run(Options const& options) {
         if (volumeRad && (adaptive || request.width > 128)) {
             throw std::invalid_argument("Cartesian gray benchmarks require a uniform grid up to 128");
         }
-        bool const volumeP2 = volumeRad && request.order == 3 &&
+        bool const volumeP2 = volumeRad && request.order == 3 && !key.ends_with("_m4") &&
             (key.starts_with("crossing_beams_3d_") || key.starts_with("emitting_sphere_3d_"));
         if (campaign && ((!volumeP2 && request.order != 1) || request.width < 4 ||
                 (periodic && request.width > 128))) {

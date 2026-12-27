@@ -73,7 +73,7 @@ nav a[aria-current] { border-bottom-color: currentColor }
 article { padding: 34px 0; border-bottom: 1px solid var(--edge); scroll-margin-top: 141px }
 .movie, .idea { display: grid; align-items: start; grid-template-columns: minmax(0,1.96fr) minmax(325px,1fr); gap: clamp(24px,3vw,52px) }
 .movie .notes { align-self: center }
-.compare { margin-top: 8px; padding: 4px 0; color: var(--warm); background: transparent; border: 0; text-decoration: underline; text-underline-offset: 4px }
+.compare { display: block; margin-top: 8px; padding: 4px 0; color: var(--warm); background: transparent; border: 0; text-decoration: underline; text-underline-offset: 4px }
 figure { margin: 0; align-self: center }
 figcaption { margin-top: 14px; padding-left: 13px; border-left: 2px solid var(--warm); color: #c4cad6; font-size: 15px }
 .player { background: #07090d; border-radius: 12px; overflow: hidden; border: 1px solid #303641 }
@@ -444,9 +444,12 @@ function description(entry, index, movie) {
   if (movie) overview.id = "physics-" + entry.id;
   intro.append(line, title, element("p", "detail", entry.detail), overview);
   if (movie) {
-    const related = catalog.movies.find(m => m.original === entry.id || m.also === entry.id || entry.original === m.id);
-    if (related) {
-      const link = element("button", "compare", entry.original ? "View original" : "View revised cut");
+    const cuts = catalog.movies.filter(m => m.original === entry.id || m.also === entry.id ||
+      entry.original === m.id || entry.also === m.id);
+    for (const related of cuts) {
+      const text = cuts.length > 1 ? "Original · " + related.title :
+        (entry.original ? "View original" : "View revised cut");
+      const link = element("button", "compare", text);
       link.type = "button";
       link.onclick = () => {
         jump.value = "row-" + related.id;

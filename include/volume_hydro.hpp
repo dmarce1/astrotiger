@@ -64,7 +64,7 @@ auto volumeAverage(Domain const& d, int i, int j, int k, Sample const& sample) {
     double const h = d.dx;
     return average(d.x0 + i * h, d.x0 + (i + 1) * h, [&](double x) {
         return average(d.y0 + j * h, d.y0 + (j + 1) * h, [&](double y) {
-            return average(k * h, (k + 1) * h, [&](double z) { return sample(x, y, z); });
+            return average(k * d.dz, (k + 1) * d.dz, [&](double z) { return sample(x, y, z); });
         });
     });
 }
@@ -112,8 +112,8 @@ State volumeProfile(Domain const& d, int i, int j, int k, double time = 0) {
         });
     }
     if (d.name == "rayleigh_taylor") {
-        return volumeAverage(d, i, j, k, [](double x, double y, double z) {
-            auto const base = rayleighTaylor({x, y}, 0.0025 * (1 - std::cos(2 * pi * z)));
+        return volumeAverage(d, i, j, k, [&](double x, double y, double z) {
+            auto const base = rayleighTaylor({d.ripples * x, y}, 0.0025 * (1 - std::cos(2 * pi * z)));
             return gas<State>(base.getDensity(), 0, base[1] / base.getDensity(), base.getPressure());
         });
     }

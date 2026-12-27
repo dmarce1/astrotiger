@@ -179,7 +179,8 @@ namespace {
         }
         constexpr bool volume = State::kFields == 6;
         bool const exact = (d.periodic() && d.name != "kelvin_helmholtz") || d.riemann() ||
-            d.name == "keplerian_disk" || d.name == "noh" || d.name == "noh_wall";
+            d.name == "keplerian_disk" || d.name == "noh" || d.name == "noh_wall" ||
+            d.name == "noh_corner";
         std::optional<Tube<State>> tube;
         std::vector<State> tubeReference;
         if (d.riemann()) {
@@ -319,9 +320,9 @@ namespace {
             b.tauUses, b.samples, grid.retries);
         if constexpr (volume) {
             std::printf(" nz=%d max_abs_vz=%.9g max_z_density_jump=%.9g", d.nz, maxVz, maxZJump);
-            if (d.name == "noh") {
-                std::printf(" shock_radius_exact=%.9g", time / 3);
-            }
+        }
+        if (d.name == "noh" || d.name == "noh_corner") {
+            std::printf(" shock_radius_exact=%.9g", time / 3);
         }
         if (exact) {
             std::printf(" rho_l1=%.9g velocity_l1=%.9g pressure_linf=%.9g", rhoL1 / n, vL1 / n,
@@ -353,11 +354,15 @@ namespace {
         if (d.name == "noh_wall" && run.finalTime * nohWallSpeed() > 1) {
             throw std::invalid_argument("Planar Noh shock would pass the prescribed inflow");
         }
+        if (d.name == "noh_corner" && run.finalTime > 3) {
+            throw std::invalid_argument("Corner Noh shock would pass the prescribed inflow");
+        }
         Grid<State> grid(d);
         auto const initial = totals(d, grid.cells);
         double t = 0;
         size_t step = 0;
-        if ((d.nz > 1 || d.name == "noh_wall") && run.output && run.outputEvery > 0) {
+        if (run.output && run.outputEvery > 0 &&
+            (d.nz > 1 || d.name == "noh_wall" || d.name == "noh_corner")) {
             report(run, d, grid, initial, step, t);
         }
         do {

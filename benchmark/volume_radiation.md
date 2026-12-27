@@ -1,10 +1,13 @@
 # Cartesian gray radiation benchmarks
 
-Each of the following 21 problems has three independent entries. Append
-`_3d_m1`, `_3d_m2` or `_3d_m3` to the name. For example,
+All 21 problems accept `_3d_m1`, `_3d_m2` or `_3d_m3` after the name.
+The finite-volume cases `crossing_beams`, `double_shadow`, `point_source`
+and `emitting_sphere` also accept `_3d_m4`. M4 evolves 25 independent
+components through fourth degree and closes the fifth moment once per cell.
 
 ```sh
 ./build/astrotiger --run.problem=crossing_beams_3d_m3 --grid.cellsPerAxis=32 --output.interval=12
+./build/astrotiger --run.problem=double_shadow_3d_m4 --grid.cellsPerAxis=12 --output.interval=2
 ./build/astrotiger --run.problem=point_source_3d_m2 --grid.cellsPerAxis=12
 ./build/astrotiger --run.problem=ensman_heating_3d_m1 --grid.cellsPerAxis=8 --run.finalTime=2000
 ```
@@ -13,7 +16,7 @@ The suffix `_m3_3d` is also accepted, and leaving off the moment order
 selects M1. The default is piecewise-constant finite volumes with
 `grid.order=1`, N = `grid.cellsPerAxis` between 4 and 128, and no restart.
 For crossing beams and the emitting sphere, `--grid.order=3` selects
-[modal P2 DG with SSPRK3](volume_dg_study.md) at all three moment orders.
+[modal P2 DG with SSPRK3](volume_dg_study.md) for M1 through M3.
 It requires an even N with the default symmetric initial and boundary data.
 The earlier [periodic Gaussian, front and wave](radiation_campaign.md)
 already operate in three dimensions. The [1D and 2D reference suite](literature_radiation.md)
@@ -61,7 +64,7 @@ restricted to 0.45 < z < 0.55. Set `run.mode=one_beam` for a single
 inlet. The absorbing cloud uses √(y²+z²) in the original smooth profile.
 The second illumination uses ±14° rays. These are extensions of those
 geometries. A planar rank-two radiation field has an exact two-ray
-representation at M2 and M3. The code checks the residual against that
+representation at M2 through M4. The code checks the residual against that
 subspace before removing roundoff and retains the distinct M1 closure.
 
 The point and line pulses initially occupy the cell or cells touching
@@ -77,7 +80,7 @@ intensity as in [Murchikova et al., equations 29–30](https://arxiv.org/pdf/170
 Projecting a narrow angular cap straight onto a finite quadrature can
 make the initial M3 inversion fail. [Alldredge et al.](https://arxiv.org/abs/1306.2881)
 show how regularizing difficult moment data can change convergence.
-All three orders start from vacuum here. The furthest source-to-detector
+All four orders start from vacuum here. The furthest source-to-detector
 path is 1 + 2√3. At the default light speed the physical transport solution
 has reached steady state everywhere by t=5. This argument concerns the
 reference and does not guarantee that the discrete moments have equilibrated.
@@ -97,13 +100,13 @@ and dusty shell.
 ## Update and diagnostics
 
 The [transport operator](../include/volume_radiation.hpp) uses one
-three-direction global Lax–Friedrichs update for M1, M2 and M3
+three-direction global Lax–Friedrichs update for M1 through M4
 ([Rosdahl et al. §2](https://arxiv.org/pdf/1304.7126#page=8)).
 With `grid.order=1` the unsplit transport step is forward Euler with piecewise constant
 cell states. For the emitting sphere a local backward Euler update then
 takes E to (E + κ Δt)/(1 + κ Δt) at unit light speed. This is first-order
-operator splitting. The crossing beams have no material step. M1, M2
-and M3 select the angular moments retained on the same spatial mesh.
+operator splitting. The crossing beams have no material step. M1 through
+M4 select the angular moments retained on the same spatial mesh.
 The code evaluates the appropriate closure once per independent state. The
 Courant step is 0.8 divided by the sum of the directional inverse
 cell crossing times. For optically thick material faces, the solver
@@ -116,7 +119,7 @@ The normalized energy budget includes gas energy, (c/ĉ)E, net boundary
 flux, imposed emission and absorption, and explicit floor work. A failed
 budget or invalid terminal radiation flux raises an error. The log also
 prints the largest z flux and adjacent energy difference. Output
-`NAME.csv` contains cell centers, E, H=F/c, independent P and Q components
+`NAME.csv` contains cell centers, E, H=F/c, independent P, Q and R components
 where evolved, and material fields where present. Dimensional tests use
 their physical units. Positive `output.interval` additionally writes three
 intersecting central energy sections at step zero, each requested step

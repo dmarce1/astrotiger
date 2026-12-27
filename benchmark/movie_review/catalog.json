@@ -60,7 +60,7 @@
       "field": "Radiation",
       "detail": "64 × 256 × 64 · Radiation energy density",
       "description": "Two light beams should pass through each other and continue on their original paths. M1 through M4 keep progressively more information about the directions light travels. Here M1 loses track of the two directions at the crossing and merges the beams.",
-      "cue": "Follow the beams from left to right. M2, M3 and M4 can represent these two directions, so look first for the gap missing from M1.",
+      "cue": "Follow the beams from left to right. M2, M3 and M4 can all preserve these two directions, so their agreement is expected. Look for the gap missing from M1.",
       "original": "crossing_beams_fine_3d"
     },
     {
@@ -69,7 +69,7 @@
       "field": "Radiation",
       "detail": "60 × 36 × 36 · Radiation energy density",
       "description": "Two beams shine on an absorbing cloud from slightly different angles. Each casts its own shadow. Behind the cloud, some regions receive light from only one beam and others receive none. This tests whether a radiation model can keep the two paths distinct.",
-      "cue": "Compare the shadow edges behind the cloud in each row. The angular order increases from M1 to M4.",
+      "cue": "Compare M1 with the other three panels. M2, M3 and M4 all preserve these two beam directions, so their shadows agree. Each panel comes from a separate run.",
       "original": "double_shadow_3d"
     },
     {
