@@ -66,6 +66,15 @@ class Dg {
     using Parameters = typename System::Parameters;
     using Flux = typename System::Flux;
     using Fluxes = std::array<Flux, D>;
+    using Geometry = std::remove_cvref_t<decltype(System::spacetime(std::declval<State const &>()))>;
+    using Gradient = std::array<Geometry, 3>;
+    static constexpr int firstDerivative = [] {
+        if constexpr (requires { System::firstDerivative; }) {
+            return System::firstDerivative;
+        } else {
+            return firstPde;
+        }
+    }();
     // The usual HLLEM flux leaves the first 11 fields untouched.
     static constexpr int firstFaceField = [] {
         if constexpr (requires { System::firstFaceField; }) {
@@ -172,7 +181,7 @@ class Dg {
     void rates(std::size_t cell, Element const &u, Element &spare, Volume mode, auto &&consume) {
         if constexpr (differentiateFlux) {
             if (mode != Volume::dg) {
-                auto gradient = [&](int p) { return derivative<firstPde>(u, p); };
+                auto gradient = [&](int p) { return derivative<firstDerivative>(u, p); };
                 if (mode == Volume::subcells) {
                     Limiter::template subcells<System>(
                         u, spare, fluxes_, parameters_, inverseWidth_, gradient);
@@ -189,8 +198,8 @@ class Dg {
             }
         }
         for (int p = 0; p < points; ++p) {
-            // The first 11 columns of the principal matrices vanish.
-            auto const du = derivative<firstPde>(u, p);
+            // Skip fields with zero columns in the principal matrices.
+            auto const du = derivative<firstDerivative>(u, p);
             if constexpr (differentiateFlux) {
                 spare[p] = System::template rhs<D>(u[p], du, parameters_, fluxes_[p]);
             } else if constexpr (requires { System::rhsAt(u[p], du, parameters_, cell); }) {
@@ -202,7 +211,7 @@ class Dg {
             }
         }
         if constexpr (differentiateFlux) {
-            constexpr auto offset = fo_ccz4::State{}.size();
+            constexpr auto offset = Geometry{}.size();
             static_assert(State{}.size() == offset + Flux{}.size());
             for (int p = 0; p < points; ++p) {
                 for (int d = D - 1, stride = 1; d >= 0; --d, stride *= N) {
