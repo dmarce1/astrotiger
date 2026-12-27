@@ -226,6 +226,9 @@ target_include_directories(dg_transforms INTERFACE ${PROJECT_SOURCE_DIR}/include
 target_compile_features(dg_transforms INTERFACE cxx_std_23)
 target_compile_options(dg_transforms INTERFACE -march=native)
 
+add_library(linear_gr STATIC src/linear_gr.cpp src/linear_gr_run.cpp)
+target_link_libraries(linear_gr PUBLIC dg_transforms)
+
 add_subdirectory(src/mcfld)
 
 add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
@@ -517,6 +520,7 @@ add_hpx_executable(
     amr_mhd
     dg_transforms
     fo_ccz4
+    linear_gr
     mcfld
     gravity
     dark_matter
@@ -562,6 +566,15 @@ if(BUILD_TESTING)
     set_tests_properties(Problems.${name} PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   endfunction()
   problem_test(List --run.listProblems)
+  add_executable(linear_gr_tests tests/test_linear_gr.cpp tests/test_linear_gr_dg.cpp)
+  target_link_libraries(linear_gr_tests PRIVATE linear_gr GTest::gtest_main)
+  gtest_discover_tests(linear_gr_tests)
+  foreach(mode wave source)
+    problem_test(LinearGr_${mode} --run.problem=linear_gr_${mode} --grid.cellsPerAxis=8
+      --grid.order=3 --run.finalTime=0.125)
+    set_tests_properties(Problems.LinearGr_${mode} PROPERTIES
+      PASS_REGULAR_EXPRESSION "linear_gr steps=[1-9]")
+  endforeach()
   add_executable(abel_hydro_tests tests/test_abel_hydro.cpp)
   target_link_libraries(abel_hydro_tests PRIVATE amr_hydro GTest::gtest_main
     ${ASTROTIGER_STACKTRACE_LIBRARY})
