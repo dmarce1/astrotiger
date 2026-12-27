@@ -14,6 +14,7 @@
 #include "dark_matter.hpp"
 #include "dark_matter_io.hpp"
 #include "dark_matter_run.hpp"
+#include "lpt.hpp"
 #include "options.hpp"
 #include "pending_output.hpp"
 #include "problems.hpp"
@@ -113,8 +114,8 @@ void runDarkMatter(Options const &options) {
         throw std::invalid_argument("Dark matter requires a uniform nonrotating local mesh");
     }
     auto const &mode = options.run.mode;
-    if (!mode.empty() && mode != "sphere" && mode != "wave") {
-        throw std::invalid_argument("Dark matter mode must be sphere or wave");
+    if (!mode.empty() && mode != "sphere" && mode != "wave" && mode != "2lpt") {
+        throw std::invalid_argument("Dark matter mode must be sphere, wave or 2lpt");
     }
     auto const &grid = options.grid;
     dark_matter::Parameters const config{grid.cellsPerAxis ? grid.cellsPerAxis : 32,
@@ -128,10 +129,13 @@ void runDarkMatter(Options const &options) {
     std::vector<Particle> particles;
     Snapshot step{0, 0., grid.scale.at(0)};
     grid.scale.at(end);    // Reject evolution through a singularity before creating output.
-    if (checkpoint.restart.empty()) {
-        particles = initialParticles(options, config.length);
-    } else {
+    if (!checkpoint.restart.empty()) {
         step = dark_matter::readCheckpoint(checkpoint.restart, config, end, particles);
+    } else if (mode == "2lpt") {
+        particles = dark_matter::generate2Lpt(options.lpt, step.expansion.a, config.length,
+            options.initial.particleCount, config.constant);
+    } else {
+        particles = initialParticles(options, config.length);
     }
     dark_matter::Evolution evolution(
         particles, config.width, config.length, config.constant, config.order, config.method);

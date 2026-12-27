@@ -1,0 +1,20 @@
+# Periodic pulses
+pulse jump 0.08 0.2 0.12 0.04 0.018 0.065 0.095
+pulse guillet 0.06 0.3 0.13 0.01 0.001 0.005 0.02
+pulse persson 0.003 0.012 0.006 0.001 0.0003 0.00065 0.0015
+pulse combined 0.45 1.4 0.9 0.2 0.05 0.7 1.1
+# Periodic shock tubes
+sod jump 0.08 1 0.65 0.35 0.15 0.045 0.24
+sod guillet 0.06 2 0.5 0.015 0.001 0.15 0.005
+sod persson 0.003 0.08 0.025 0.01 0.0005 0.05 0.005
+sod combined 0.45 1.4 0.9 0.2 0.05 0.7 0.99
+# Fill in the transition near the production memory budgets and the
+# low-threshold tail. Retain every run, including dominated settings.
+pulse jump 0.1 0.09 0.075 0.03 0.01
+pulse guillet 0.03 0.016 0.012 0.008 0.002
+pulse persson 0.0025 0.002 0.0018 0.00018 0.00009
+pulse combined 1.6 1.3 1.2 1 0.3
+sod jump 0.8 0.5 0.1 0.03 0.015
+sod guillet 1 0.75 0.4 0.25 0.03
+sod persson 0.06 0.04 0.03 0.02 0.015
+sod combined 0.95 0.8 0.6 0.35 0.1
