@@ -1,6 +1,9 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <cmath>
+#include <experimental/simd>
 
 #include "mms_profile.hpp"
 #include "options.hpp"
@@ -33,7 +36,17 @@ public:
 template <typename T>
 std::array<T, 9> exchange(std::array<T, 9> const& state, T const* tau = nullptr,
     T* tauRate = nullptr) {
-    T const kinetic = (sqr(state[0]) + sqr(state[1]) + sqr(state[2])) * T(0.5) / state[3];
+    using std::abs;
+    using std::max;
+    T const momentum = max(abs(state[0]), max(abs(state[1]), abs(state[2])));
+    T kinetic(0);
+    if (std::experimental::any_of(RadiationState<T>::squareScale(momentum) != T(1))) {
+        // As in radiationGasKinetic, keep m/rho finite before multiplying by m.
+        for (int d = 0; d < 3; ++d)
+            kinetic += T(0.5) * (state[d] / state[3]) * state[d];
+    } else {
+        kinetic = (sqr(state[0]) + sqr(state[1]) + sqr(state[2])) * T(0.5) / state[3];
+    }
     T const thermal = radiationThermalEnergy(state[4], kinetic, tau, kGamma);
     return radiationExchange(state, kKappa, kChi, kEmission, &thermal, tauRate, kGamma);
 }
