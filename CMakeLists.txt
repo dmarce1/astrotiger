@@ -166,6 +166,7 @@ set(astrotiger_header
    include/euler_moments.hpp
    include/indent.hpp
    include/matrix.hpp
+   include/matrix_core.hpp
    include/constrained_transport.hpp
    include/mhd_problems.hpp
    include/mhd_state.hpp
