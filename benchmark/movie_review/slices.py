@@ -110,21 +110,32 @@ def frames(folder, name, shape):
 
 
 def encode(out, series, render, end):
+    def images():
+        t = None
+        for i, (t, data) in enumerate(series):
+            if i == 0 and t != 0:
+                raise ValueError("Missing initial frame")
+            yield render(t, data)
+        if t is None or abs(t - end) > 1.e-12:
+            raise ValueError(f"Incomplete series ends at {t}, expected {end}")
+    encode_images(out, images())
+
+
+def encode_images(out, images):
     out.parent.mkdir(parents=True, exist_ok=True)
     movie = out.with_suffix(".mp4")
     cmd = ["ffmpeg", "-loglevel", "error", "-y", "-threads", "1", "-filter_threads", "1",
            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{WIDTH}x{HEIGHT}", "-framerate", "12",
            "-i", "-", "-an", "-vcodec", "libx264", "-threads", "1", "-preset", "veryfast",
            "-crf", "16", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(movie)]
-    t = None
+    image = None
     with subprocess.Popen(cmd, stdin=subprocess.PIPE) as proc:
-        for i, (t, data) in enumerate(series):
-            if i == 0 and t != 0:
-                raise ValueError("Missing initial frame")
-            image = render(t, data)
+        for i, image in enumerate(images):
+            if image.mode != "RGB" or image.size != (WIDTH, HEIGHT):
+                raise ValueError("Expected a 1280 by 720 RGB image")
             proc.stdin.write(image.tobytes())
-        if t is None or abs(t - end) > 1.e-12:
-            raise ValueError(f"Incomplete series ends at {t}, expected {end}")
+        if image is None or i == 0:
+            raise ValueError("An animation requires multiple frames")
         image.save(out.with_suffix(".png"))
     if proc.returncode:
         raise subprocess.CalledProcessError(proc.returncode, cmd)
