@@ -9,6 +9,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 
@@ -17,28 +18,34 @@
 #include "m4_closure.hpp"
 #include "util.hpp"
 
-template <typename T, int dimensions, int rank>
-struct GrayState : std::array<T, (rank + 1) * (rank + 1)> {
+// Axial symmetry is an explicit property of the entire problem. A 1D mesh
+// alone is insufficient since it can carry independent transverse moments.
+template <typename T, int dimensions, int rank, bool axial = false>
+struct GrayState : std::array<T, axial ? rank + 1 : (rank + 1) * (rank + 1)> {
+    static_assert(!axial || (dimensions == 1 && rank == 4));
     static_assert(dimensions >= 1 && dimensions <= 3);
     static_assert(rank >= 2 && rank <= 4);
     static constexpr int kMomentOrder = rank;
     static constexpr bool kM2 = rank == 2;
     static constexpr bool kM3 = rank == 3;
     static constexpr bool kM4 = rank == 4;
-    using Base = std::array<T, (rank + 1) * (rank + 1)>;
+    using Base = std::array<T, axial ? rank + 1 : (rank + 1) * (rank + 1)>;
     using Scalar = typename ElementType<T>::type;
     static constexpr double kRoundoff = radiation::kMomentRoundoff<Scalar>;
     // Omit angular traces and, on a slab, components without an x index.
-    using Closure = std::array<T, dimensions == 1 ? 2 * rank + 1 : 2 * rank + 3>;
+    using Closure = std::array<T, axial ? 1 : dimensions == 1 ? 2 * rank + 1 : 2 * rank + 3>;
 
     GrayState() = default;
     GrayState(Base const& u)
       : Base(u) {}
 
     static constexpr int fieldCount() {
-        return (rank + 1) * (rank + 1);
+        return std::tuple_size_v<Base>;
     }
     static std::vector<std::string> getFieldNames() {
+        if constexpr (axial) {
+            return {"Er", "Fx", "Pxx", "Qxxx", "Rxxxx"};
+        }
         static constexpr char const* names[]{"Er", "Fx", "Fy", "Fz", "Pxx", "Pxy", "Pxz",
             "Pyy", "Pyz", "Qxxx", "Qxxy", "Qxxz", "Qxyy", "Qxyz", "Qyyy", "Qyyz", "Rxxxx",
             "Rxxxy", "Rxxxz", "Rxxyy", "Rxxyz", "Rxyyy", "Rxyyz", "Ryyyy", "Ryyyz"};
@@ -74,7 +81,9 @@ struct GrayState : std::array<T, (rank + 1) * (rank + 1)> {
                     write(result[j], tensor[index[j]]);
                 }
             };
-            if constexpr (kM4) {
+            if constexpr (axial) {
+                write(result[0], radiation::closeAxialM4(u, kRoundoff));
+            } else if constexpr (kM4) {
                 store((dimensions == 1 ? radiation::closeM4Slab(u, kRoundoff) :
                                          radiation::closeM4(u, kRoundoff)).s);
             } else if constexpr (kM3) {
@@ -124,13 +133,18 @@ struct GrayState : std::array<T, (rank + 1) * (rank + 1)> {
                 }
             }
         };
-        block.template operator()<1>();
-        block.template operator()<2>();
-        if constexpr (rank >= 3) {
-            block.template operator()<3>();
-        }
-        if constexpr (rank >= 4) {
-            block.template operator()<4>();
+        if constexpr (axial) {
+            std::copy_n(this->data() + 2, rank - 1, result.data() + 1);
+            result[rank] = last[0];
+        } else {
+            block.template operator()<1>();
+            block.template operator()<2>();
+            if constexpr (rank >= 3) {
+                block.template operator()<3>();
+            }
+            if constexpr (rank >= 4) {
+                block.template operator()<4>();
+            }
         }
         return result;
     }
@@ -153,13 +167,18 @@ struct GrayState : std::array<T, (rank + 1) * (rank + 1)> {
         if (depth > 1) {
             // Attenuate only the isotropic part of each even tensor.
             T const correction = (jump * (attenuation - 1) / 3) * (*this)[0];
-            result[4] += correction;
-            result[7] += correction;
-            if constexpr (kM4) {
-                T const mixed = correction / 5;
-                result[16] += 3 * mixed;
-                result[19] += mixed;
-                result[23] += 3 * mixed;
+            if constexpr (axial) {
+                result[2] += correction;
+                result[4] += 3 * (correction / 5);
+            } else {
+                result[4] += correction;
+                result[7] += correction;
+                if constexpr (kM4) {
+                    T const mixed = correction / 5;
+                    result[16] += 3 * mixed;
+                    result[19] += mixed;
+                    result[23] += 3 * mixed;
+                }
             }
         }
         return result;
@@ -174,7 +193,9 @@ struct GrayState : std::array<T, (rank + 1) * (rank + 1)> {
                 for (int j = 0; j < fieldCount(); ++j) {
                     u[j] = read((*this)[j]);
                 }
-                if constexpr (kM4) {
+                if constexpr (axial) {
+                    return radiation::axialM4Realizable(u, check, kRoundoff);
+                } else if constexpr (kM4) {
                     return radiation::m4Realizable(u, dimensions == 1, check, kRoundoff);
                 } else {
                     return radiation::m3Realizable(u, dimensions == 1, check, kRoundoff);

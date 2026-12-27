@@ -1,0 +1,26 @@
+# Keep upstream benchmark programs and their optional launchers out of AstroTiger.
+set(BUILD_TESTS OFF)
+set(BUILD_SHARED_LIBS OFF)
+set(ENABLE_HPX ON)
+set(DISABLE_FORTRAN ON)
+if(NOT EXISTS "${PROJECT_SOURCE_DIR}/hpxfft/fftw/kernel/ifftw.h")
+  message(FATAL_ERROR "Run git submodule update --init --recursive -- hpxfft and prepare its codelets")
+endif()
+add_subdirectory("${PROJECT_SOURCE_DIR}/hpxfft" hpxfft EXCLUDE_FROM_ALL)
+
+add_executable(mms_physics main.cpp study.cpp physics.cpp spacetime.cpp spectral.cpp)
+target_link_libraries(mms_physics PRIVATE FFTW3::fftw3_hpx gravity fo_ccz4 chemistry
+  ${ASTROTIGER_STACKTRACE_LIBRARY})
+if(TARGET astro_nuclear)
+  target_sources(mms_physics PRIVATE burn.cpp)
+  target_link_libraries(mms_physics PRIVATE astro_nuclear)
+endif()
+
+if(BUILD_TESTING)
+  foreach(suite IN ITEMS single coupled)
+    add_test(NAME PhysicsMMS.${suite} COMMAND mms_physics --hpx:use-process-mask --physics=${suite} --check)
+  endforeach()
+  set_tests_properties(PhysicsMMS.coupled PROPERTIES DEPENDS PhysicsMMS.single)
+  add_test(NAME PhysicsMMS.reject_unknown COMMAND mms_physics --hpx:use-process-mask --physics=hydro+typo)
+  set_tests_properties(PhysicsMMS.reject_unknown PROPERTIES WILL_FAIL TRUE)
+endif()

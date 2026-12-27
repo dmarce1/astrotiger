@@ -1367,7 +1367,7 @@ public:
     EulerView eulerView(int count, int faces, int rows) override {
         if constexpr (D == 3 && !sr) {
             return {count, faces, rows, cells_.data(), input_.data(), mass_.data(),
-                mortars_.data(), rows_.data()};
+                mortars_.data(), rows_.data(), basis_.data()};
         }
         throw std::logic_error("Resident gravity requires 3D Euler");
     }

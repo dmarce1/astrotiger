@@ -213,7 +213,7 @@ inline auto bath(double theta) {
 }
 
 // One radiative capture photon accompanies the transition of two free
-// constituents into either ground-state atom. Both bound populations are
+// constituents into a bound atom. All spin and orbital populations are
 // counted in the same units (two lepton counts per atom) as the free bins.
 inline void boundStates(auto& cache, PairModel const& model, std::size_t k, double theta,
     double scale, double properTime, auto const& photon) {
@@ -225,28 +225,45 @@ inline void boundStates(auto& cache, PairModel const& model, std::size_t k, doub
         }
         auto const& z = cache.abundance;
         bool const kinetic = !model.gammas.empty();
-        double rate = 0;
-        auto const capture = [&](double gb, double population) {
-            ps::capture(theta, kinetic ? model.gammas[k] : 0., gb, [&](double x, double value) {
-                double const gain = scale * population * value;
-                rate += gain;
-                photon(x, .5 * gain);
-            });
-        };
-        capture(0., kinetic ? 1. : 1 + z[0]);
-        if (kinetic) {
-            for (std::size_t j = 0; j < free; ++j) {
-                if (z[j] > 0) {
-                    capture(model.gammas[j], z[j]);
+        auto* row = cache.transitions.data() + k * z.size();
+        for (std::size_t i = 0; i < model.boundBins(); i += 2) {
+            double rate = 0;
+            auto const capture = [&](double gb, double population) {
+                ps::capture(theta, kinetic ? model.gammas[k] : 0., gb, [&](double x, double value) {
+                    double const gain = scale * population * value;
+                    rate += gain;
+                    photon(x, .5 * gain);
+                }, static_cast<ps::Level>(i / 2));
+            };
+            capture(0., kinetic ? 1. : 1 + z[0]);
+            if (kinetic) {
+                for (std::size_t j = 0; j < free; ++j) {
+                    if (z[j] > 0) {
+                        capture(model.gammas[j], z[j]);
+                    }
                 }
             }
+            row[free + i] = .25 * rate;
+            row[free + i + 1] = .75 * rate;
+            bin.extra += .5 * rate;
         }
-        auto* row = cache.transitions.data() + k * z.size();
-        row[free] = .25 * rate;
-        row[free + 1] = .75 * rate;
-        bin.extra += .5 * rate;
-    } else if (k == free) {
-        photon(.5 * positroniumMass, properTime / ps::paraSeconds);
+        return;
+    }
+    // Spin is conserved in the dominant E1 cascade. Its single photon
+    // is additional to the two constituents carried into the 1S state.
+    auto const index = k - free;
+    if (index >= 4) {
+        double const rate = properTime / ps::cascadeSeconds;
+        cache.transitions[k * cache.abundance.size() + k - 4] = rate;
+        bin.extra = .5 * rate;
+        double const gap = .75 * ps::binding;
+        photon(gap * (1 - gap / (2 * excitedPsMass)), bin.extra);
+        return;
+    }
+    double const mass = index < 2 ? positroniumMass : excitedPsMass;
+    double const scaleS = index < 2 ? properTime : properTime / 8;
+    if (index % 2 == 0) {
+        photon(.5 * mass, scaleS / ps::paraSeconds);
     } else {
         // The finite Ore-Powell spectrum at threshold needs no free-pair
         // infrared cut. Normalize its single-photon marginal once.
@@ -265,10 +282,10 @@ inline void boundStates(auto& cache, PairModel const& model, std::size_t k, doub
             }
             return result;
         }();
-        double const decay = properTime / ps::orthoSeconds;
+        double const decay = scaleS / ps::orthoSeconds;
         bin.extra = .5 * decay;
         for (std::size_t i = 0; i < marginal.size(); ++i) {
-            photon(.5 * positroniumMass * i / (marginal.size() - 1), 1.5 * decay * marginal[i]);
+            photon(.5 * mass * i / (marginal.size() - 1), 1.5 * decay * marginal[i]);
         }
     }
 }
@@ -382,6 +399,178 @@ inline void annihilate(auto& cache, auto const& bands, std::span<Ray const> rays
     }
 }
 
+// One photon is consumed, while two bound constituents move to the free
+// bins. At convergence the two donor opacities use the same event count.
+// Lab ray number times D is the number density seen by a comoving atom.
+inline void photoionize(auto& cache, auto const& bands, auto& work, std::span<Ray const> rays,
+    PairModel const& model, double rest, double chi, double b) {
+    auto const free = model.freeBins(), size = model.bins();
+    for (std::size_t g = 0; g < bands.size(); ++g) {
+        double const x = bands[g].photon / rest;
+        double const count = work[g].state[0] / (x * b);
+        for (std::size_t j = 0; j < rays.size(); ++j) {
+            auto& node = cache.nodes[g * rays.size() + j];
+            double const d = rays[j].doppler;
+            for (std::size_t k = free; k < size; k += 2) {
+                auto const level = static_cast<ps::Level>((k - free) / 2);
+                double const rate = chi * d * ps::photoCrossSection(level, d * x);
+                if (rate == 0 || node.fraction == 0) {
+                    continue;
+                }
+                double const opacity = rate * (cache.abundance[k] + cache.abundance[k + 1]);
+                node.loss += opacity;
+                work[g].weight += node.fraction * opacity;
+                double const events = rate * node.fraction * count;
+                auto const add = [&](std::size_t l, double f) {
+                    cache.transitions[k * size + l] += f * events;
+                    cache.transitions[(k + 1) * size + l] += f * events;
+                };
+                if (model.gammas.empty()) {
+                    add(0, 1.);
+                } else {
+                    ps::dissociate(level, d * x, [&](double gamma, double weight) {
+                        split(model.gammas, gamma, [&](std::size_t l, double f) {
+                            add(l, weight * f);
+                        });
+                    });
+                }
+            }
+        }
+    }
+}
+
+// The slab directions are rings. Integrate over both relative azimuths
+// with a periodic rule, fixing the first azimuth and folding reflection.
+// In 3D use the actual rays, including coincident and antiparallel beams.
+inline void directionsThree(Ray const& a, Ray const& b, Ray const& c, bool slab,
+    double ab, double ac, double bc, double cutoff, DirectionalMatrix& matrix, auto const& add) {
+    auto const chord = [](Ray const& left, Ray const& right) {
+        return .5 * (sqr(left.lab[0] - right.lab[0]) + sqr(left.lab[1] - right.lab[1]) +
+            sqr(left.lab[2] - right.lab[2]));
+    };
+    double const u = ab * chord(a, b), v = ac * chord(a, c), w = bc * chord(b, c);
+    if (!slab) {
+        directionalThree(u, v, w, cutoff, matrix, add);
+        return;
+    }
+    double const l = ab * a.lab[1] * b.lab[1];
+    double const m = ac * a.lab[1] * c.lab[1];
+    double const n = bc * b.lab[1] * c.lab[1];
+    if ((u + v + w) + 2 * (l + m + n) <= 2) {
+        return;
+    }
+    constexpr int count = 12;
+    static auto const offset = [] {
+        std::array<double, count> table{};
+        for (int i = 1; i <= count / 2; ++i) {
+            table[i] = table[count - i] = 1 - std::cos(2 * std::numbers::pi * i / count);
+        }
+        return table;
+    }();
+    int const outer = l == 0 && n == 0 ? 1 : count;
+    int const inner = m == 0 && n == 0 ? 1 : count;
+    for (int i = 0; i <= outer / 2; ++i) {
+        double const factor = (i == 0 || 2 * i == outer ? 1. : 2.) / (outer * inner);
+        for (int j = 0; j < inner; ++j) {
+            directionalThree(u + l * offset[i], v + m * offset[j],
+                w + n * offset[(count + i - j) % count], cutoff, matrix,
+                [&](double s, double speed, double rate) { add(s, speed, factor * rate); });
+        }
+    }
+}
+
+// Integrate the isotropic outgoing COM marginal exactly over the linear
+// lepton basis. The energy distribution in the fluid frame is uniform.
+inline void uniformLeptons(std::span<double const> gammas, double mean, double spread,
+    double rate, auto const& add) {
+    double low = std::max(1., mean - spread);
+    double const high = mean + spread;
+    if (!(high > low)) {
+        split(gammas, mean, [&](std::size_t l, double f) { add(l, rate * f); });
+        return;
+    }
+    double const width = high - low;
+    auto it = std::upper_bound(gammas.begin(), gammas.end(), low);
+    while (low < high) {
+        double const end = it == gammas.end() ? high : std::min(high, *it++);
+        double const weight = rate * ((end - low) / width);
+        split(gammas, .5 * (low + end), [&](std::size_t l, double f) { add(l, weight * f); });
+        low = end;
+    }
+}
+
+inline void absorbDirectional(auto& cache, auto const& bands, auto& work,
+    std::span<Ray const> rays, PairModel const& model, bool slab, double rest, double scale) {
+    auto const n = bands.size(), m = rays.size(), size = n * m, free = model.freeBins();
+    DirectionalMatrix matrix(cache.inverseRates, model.cutoff, bands.back().photon / rest);
+    auto& counts = cache.fluidCounts;
+    auto& loss = cache.fluidLoss;
+    counts.resize(size);
+    loss.assign(size * free, 0.);
+    auto& row = cache.spectrum;
+    row.resize(free);
+    for (std::size_t i = 0; i < size; ++i) {
+        auto const g = i / m;
+        counts[i] = cache.nodes[i].fraction * (work[g].state[0] / (bands[g].photon / rest));
+    }
+    for (std::size_t i = 0; i < size; ++i) {
+        if (counts[i] == 0) {
+            continue;
+        }
+        double const a = bands[i / m].photon / rest;
+        auto const& ra = rays[i % m];
+        for (std::size_t j = i; j < size; ++j) {
+            if (counts[j] == 0) {
+                continue;
+            }
+            double const b = bands[j / m].photon / rest;
+            auto const& rb = rays[j % m];
+            for (std::size_t k = j; k < size; ++k) {
+                if (counts[k] == 0) {
+                    continue;
+                }
+                double const c = bands[k / m].photon / rest;
+                if (a + b + c <= 2 || a * b + a * c + b * c <= 1) {
+                    continue;
+                }
+                auto const& rc = rays[k % m];
+                double const mean = .5 * (a * ra.doppler + b * rb.doppler + c * rc.doppler);
+                std::fill(row.begin(), row.end(), 0.);
+                directionsThree(ra, rb, rc, slab, a * b, a * c, b * c, model.cutoff, matrix,
+                    [&](double s, double speed, double rate) {
+                        if (model.gammas.empty()) {
+                            row[0] += rate;
+                        } else {
+                            double const spread = speed * std::sqrt(std::max(0., mean * mean - s));
+                            uniformLeptons(model.gammas, mean, spread, rate,
+                                [&](std::size_t l, double wt) { row[l] += wt; });
+                        }
+                    });
+                double const weight = scale * (i == k ? 1 : i == j || j == k ? 3 : 6) / (a * b * c);
+                for (std::size_t l = 0; l < free; ++l) {
+                    double const r = weight * row[l];
+                    loss[i * free + l] += r * counts[j] * counts[k];
+                    loss[j * free + l] += r * counts[i] * counts[k];
+                    loss[k * free + l] += r * counts[i] * counts[j];
+                }
+            }
+        }
+    }
+    // Only the two lepton counts enter the gain matrix. The remaining
+    // third is an actual photon-count sink in the donor diagonal.
+    for (std::size_t i = 0; i < size; ++i) {
+        auto& donor = cache.nodes[i];
+        double rate = 0;
+        for (std::size_t l = 0; l < free; ++l) {
+            double const r = loss[i * free + l];
+            cache.injection[l * n + i / m] += (2. / 3) * donor.fraction * r;
+            rate += r;
+        }
+        donor.loss += rate;
+        work[i / m].weight += donor.fraction * rate / 3;
+    }
+}
+
 // Inverse 3γ. Approximate the three incident directions as independent
 // isotropic samples in the fluid frame. Project the lab photon *numbers*
 // with D = x_fluid/x_lab. Apply the transpose map to each donor's opacity
@@ -489,7 +678,13 @@ inline void assemble(auto& cache, auto const& bands, auto& work, std::span<Ray c
         return;
     }
     double const factor = chi * w / (ratio * b);
-    if (model.inverseThreePhoton) {
+    if (model.photoionization) {
+        photoionize(cache, bands, work, rays, model, rest, chi, b);
+    }
+    if (model.anisotropicThreePhoton) {
+        absorbDirectional(cache, bands, work, rays, model, slab, rest,
+            factor * density * (std::numbers::pi * fineStructure / 32));
+    } else if (model.inverseThreePhoton) {
         absorbThree(cache, bands, work, rays, model, rest, factor, density);
     }
     for (std::size_t g = 0; g < n; ++g) {

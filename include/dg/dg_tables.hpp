@@ -12,7 +12,7 @@ namespace dg_detail {
 template <size_t D>
 constexpr int gradedIndex(std::array<int, D> const& powers) {
     int left = std::accumulate(powers.begin(), powers.end(), 0);
-    int index = binco(left + int(D) - 1, int(D));
+    int index = left == 0 ? 0 : binco(left + int(D) - 1, int(D));
     for (int d = 0; d + 1 < int(D); ++d) {
         for (int k = 0; k < powers[d]; ++k) {
             int const rest = int(D) - d - 2;
