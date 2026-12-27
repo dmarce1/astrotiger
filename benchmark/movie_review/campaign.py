@@ -17,11 +17,15 @@ def progress(message):
 
 def publish(args, name, folder):
     stem = CASES[name][0] if name in CASES else name + "_m1_m4"
+    publish_cut(args, stem, lambda staged: render(folder, staged, name))
+
+
+def publish_cut(args, stem, record):
     movies = args.output.parent / "movies"
     movies.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=movies) as tmp:
         staged = Path(tmp)
-        render(folder, staged, name)
+        record(staged)
         film = staged / (stem + ".mp4")
         subprocess.run(["ffmpeg", "-loglevel", "error", "-xerror", "-threads", "1", "-filter_threads", "1",
                         "-hwaccel", "none", "-i", str(film), "-threads", "1", "-f", "null", "-"], check=True)
@@ -31,7 +35,7 @@ def publish(args, name, folder):
             fcntl.flock(lock, fcntl.LOCK_EX)
             for path in (film.with_suffix(".png"), film):
                 path.replace(movies / path.name)
-            assemble(args.output, [movies, *args.originals], args.revisions)
+            assemble(args.output, [movies, *args.originals], args.revisions, args.selections)
     progress(f"Added {stem}.mp4")
 
 
@@ -67,6 +71,7 @@ if __name__ == "__main__":
     parser.add_argument("--work", type=Path, required=True, help="private directory containing driver executables")
     parser.add_argument("--output", type=Path, required=True, help="offline review HTML path")
     parser.add_argument("--revisions", type=Path)
+    parser.add_argument("--selections", type=Path)
     parser.add_argument("--originals", type=Path, action="append", default=[])
     parser.add_argument("cases", choices=[*CASES, *RADIATION], nargs="+")
     args = parser.parse_args()
