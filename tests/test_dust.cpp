@@ -104,6 +104,35 @@ TEST(Dust, HeavyRestingDustReceivesGasMomentum) {
     }
 }
 
+TEST(Dust, LightFineDonorTransfersMomentumInEveryCorner) {
+    Gas gas(2, 0, amr::LayoutMode::patch, 2);
+    dust::Mesh mesh(4);
+    constexpr double heavy = 1.e20;
+    constexpr double momentum = .25;
+    // One gas volume and eight dust volumes of 1/8 each share a final
+    // velocity. The moving cell can be the first or last in the traversal.
+    constexpr double speed = momentum / (8 + 1 + 7 * heavy);
+    for (int corner = 0; corner < 8; ++corner) {
+        SCOPED_TRACE(corner);
+        gas.initialize(rest);
+        fill(mesh, {heavy, {}});
+        auto const donor = mesh.index({corner / 4, (corner / 2) % 2, corner % 2});
+        mesh[donor] = {1., {momentum, 0, 0}};
+        auto const initial = totals(gas, mesh);
+        EXPECT_DOUBLE_EQ(initial[0], momentum / 64);
+        dust::Hydro(gas, mesh, grain).exchange(1.e20);
+        auto const final = totals(gas, mesh);
+        EXPECT_NEAR(final[0], initial[0], 1.e-17);
+        EXPECT_NEAR(final[4], initial[4], 2.e-15);
+        EXPECT_NEAR(gas.state(0)[0][0][0], speed, 1.e-14 * speed);
+        for (int j = 0; j < 8; ++j) {
+            auto const i = mesh.index({j / 4, (j / 2) % 2, j % 2});
+            if (i != donor)
+                EXPECT_NEAR(mesh[i].momentum[0], heavy * speed, 1.e-16);
+        }
+    }
+}
+
 TEST(Dust, HeatedEpsteinBoxConvergesToContinuousSolution) {
     // DUSTYBOX with rho_g = rho_d = 1 and a variable thermal speed.
     // e_inf = e + w^2/4.  z = sqrt(e/e_inf) satisfies z' = rate*(1-z^2).
