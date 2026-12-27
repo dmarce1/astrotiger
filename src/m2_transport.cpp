@@ -65,7 +65,7 @@ namespace radiation {
 template <typename State>
 static void transportGray(std::span<State const> input, std::span<State> output,
     std::array<std::size_t, 3> const shape, double const dx, double const dt, double const chi,
-    double const clight_rsla) {
+    double const clight_rsla, astro_cuda::GrayWorkspace *workspace = nullptr) {
     std::size_t count = 1;
     int dimensions = 0;
     for (auto const n : shape) {
@@ -99,8 +99,12 @@ static void transportGray(std::span<State const> input, std::span<State> output,
             static_assert(sizeof(State) == (rank + 1) * (rank + 1) * sizeof(double));
             astro_cuda::RadiationGrid const grid{
                 {static_cast<int>(shape[0]), static_cast<int>(shape[1]), static_cast<int>(shape[2])}};
-            if (astro_cuda::radiationTransport(rank, grid, input.data(), output.data(), 1, courant,
-                    1 / (1 + chi * cdt), 0, astro_cuda::angularRule(rank))) {
+            double const damping = 1 / (1 + chi * cdt);
+            auto const rule = astro_cuda::angularRule(rank);
+            if (workspace ?
+                    workspace->step(rank, grid, input.data(), output.data(), courant, damping, rule) :
+                    astro_cuda::radiationTransport(rank, grid, input.data(), output.data(), 1,
+                        courant, damping, 0, rule)) {
                 return;
             }
         }
@@ -168,13 +172,13 @@ static void transportGray(std::span<State const> input, std::span<State> output,
 }
 
 void transportM2(std::span<M2 const> input, std::span<M2> output, std::array<std::size_t, 3> shape,
-    double dx, double dt, double chi, double clight_rsla) {
-    transportGray(input, output, shape, dx, dt, chi, clight_rsla);
+    double dx, double dt, double chi, double clight_rsla, astro_cuda::GrayWorkspace *workspace) {
+    transportGray(input, output, shape, dx, dt, chi, clight_rsla, workspace);
 }
 
 void transportM3(std::span<M3 const> input, std::span<M3> output, std::array<std::size_t, 3> shape,
-    double dx, double dt, double chi, double clight_rsla) {
-    transportGray(input, output, shape, dx, dt, chi, clight_rsla);
+    double dx, double dt, double chi, double clight_rsla, astro_cuda::GrayWorkspace *workspace) {
+    transportGray(input, output, shape, dx, dt, chi, clight_rsla, workspace);
 }
 
 void transportM4(std::span<M4 const> input, std::span<M4> output, std::array<std::size_t, 3> shape,

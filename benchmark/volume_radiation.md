@@ -10,8 +10,11 @@ Each of the following 21 problems has three independent entries. Append
 ```
 
 The suffix `_m3_3d` is also accepted, and leaving off the moment order
-selects M1. The new cases use local uniform finite volumes with
+selects M1. The default is piecewise-constant finite volumes with
 `grid.order=1`, N = `grid.cellsPerAxis` between 4 and 128, and no restart.
+For crossing beams and the emitting sphere, `--grid.order=3` selects
+[modal P2 DG with SSPRK3](volume_dg_study.md) at all three moment orders.
+It requires an even N with the default symmetric initial and boundary data.
 The earlier [periodic Gaussian, front and wave](radiation_campaign.md)
 already operate in three dimensions. The [1D and 2D reference suite](literature_radiation.md)
 and the original shock and sphere drivers retain their own names.
@@ -96,7 +99,7 @@ and dusty shell.
 The [transport operator](../include/volume_radiation.hpp) uses one
 three-direction global Lax–Friedrichs update for M1, M2 and M3
 ([Rosdahl et al. §2](https://arxiv.org/pdf/1304.7126#page=8)).
-The unsplit transport step is forward Euler with piecewise constant
+With `grid.order=1` the unsplit transport step is forward Euler with piecewise constant
 cell states. For the emitting sphere a local backward Euler update then
 takes E to (E + κ Δt)/(1 + κ Δt) at unit light speed. This is first-order
 operator splitting. The crossing beams have no material step. M1, M2
