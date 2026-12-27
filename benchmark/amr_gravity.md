@@ -128,6 +128,18 @@ the local field work. Only scalar reductions and status flags return to
 the host between synchronization events that need a complete mesh.
 An adaptive topology change still uses the conservative host remap.
 
+The warm-batch check on MrCharlie (Quadro P400) used 32 coarse cells
+and 256 fine cells. Three subcycled coarse steps covered six fine ticks.
+Both RK and ADER uploaded zero bytes and downloaded 138,384 bytes.
+The final DG state accounted for 138,240 bytes (288 cells × 60 doubles).
+The remaining 48 bytes per coarse step were the wave bound, source and
+residual norms, binding energy, acceleration bound and two status words.
+This count excludes initialization, diagnostics requested by the caller,
+regrids and retries. Each extra heat sweep returns one more status word.
+The regression in [test_amr_gravity.cpp](../tests/test_amr_gravity.cpp)
+also alternates schedules on three levels, with four fine ticks per
+subcycled step.
+
 The gas energy mean on **each** side of face $i\to j$ receives
 
 $$

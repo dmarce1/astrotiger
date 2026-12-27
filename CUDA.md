@@ -38,6 +38,15 @@ check on a GPU host, run the test binary under Compute Sanitizer.
 compute-sanitizer --tool memcheck --error-exitcode 1 build_gpu/cuda_tests
 ```
 
+The Euler–Poisson checks also use the AMR test driver. Run them on a
+visible GPU to exercise uniform and mixed-level meshes, synchronized and
+subcycled steps, and heat exchange across a cold coarse–fine interface.
+
+```sh
+cmake --build build_gpu --target astrotiger_tests cuda_euler_work_checks
+ASTROTIGER_CUDA=1 ctest --test-dir build_gpu -R '^AmrGravity\.' --output-on-failure
+```
+
 ## Work split
 
 | Solver | Device work | Host work |
@@ -106,7 +115,9 @@ step, a rejected update or a source kick.
   state at the next output, checkpoint, regrid, batch limit or final time.
   Calling `PeriodicGravity::advance` directly publishes after one cycle.
   Requesting cell potentials or accelerations downloads that diagnostic
-  array once per endpoint. A regrid settles the change in binding energy
+  array once per endpoint. Use the gravity object's `adapt` and `regrid`
+  methods for mesh changes. Reconstruct the object after any direct
+  edits to the host state. A regrid settles the change in binding energy
   on the host and builds the next resident hierarchy. Particle, species,
   FMM and distributed runs keep their existing coupling paths.
 * **Other gravity solves.** The multigrid hierarchy stays on the device. Periodic solves
