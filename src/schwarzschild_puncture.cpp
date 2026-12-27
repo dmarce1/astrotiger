@@ -10,6 +10,7 @@
 
 #include "dg/dg_nodal.hpp"
 #include "dg/dg_sweep.hpp"
+#include "fo_ccz4_speed.hpp"
 #include "fo_ccz4_subcell.hpp"
 #include "schwarzschild_puncture.hpp"
 
@@ -185,6 +186,7 @@ State const &across(Faces const &faces, Index const &i, int d, int q) {
 // The eleven local ODEs get no artificial diffusion.
 void limited(State const *u, Index const &i, Faces const &faces, double invH,
     Gradient &du, State *penalty, Parameters const &p) {
+    auto const speeds = penalty ? detail::signalSpeeds(*u, p) : std::array<double, 3>{};
     for (int d = 0; d < 3; ++d) {
         auto neighbor = [&](int delta) -> State const & {
             int const q = i[d] + delta;
@@ -192,7 +194,7 @@ void limited(State const *u, Index const &i, Faces const &faces, double invH,
         };
         auto const &ll = neighbor(-2), &l = neighbor(-1);
         auto const &r = neighbor(1), &rr = neighbor(2);
-        double const speed = penalty ? maxSpeed(*u, d, p) : 0;
+        double const speed = speeds[d];
         double const invDx = invH * fd;
         auto ordinary = [&](int start, int end) {
             for (int f = start; f < end; ++f) {
@@ -312,10 +314,11 @@ Diagnostics measure(Mesh &mesh, Fields const &in, Parameters const &p) {
         }
         auto const c = constraints(u, du);
         volume += w;
-        a.hamiltonian += w * square(c.hamiltonian);
+        a.hamiltonian = std::fma(w, square(c.hamiltonian), a.hamiltonian);
         for (int d = 0; d < 3; ++d) {
-            a.momentum += w * square(c.momentum[d]);
-            a.reduction += w * (square(du[d][logAlpha] - u[A + d]) + square(du[d][logPhi] - u[P + d]));
+            a.momentum = std::fma(w, square(c.momentum[d]), a.momentum);
+            double const error = square(du[d][logAlpha] - u[A + d]) + square(du[d][logPhi] - u[P + d]);
+            a.reduction = std::fma(w, error, a.reduction);
         }
     });
     a.maxShift = std::sqrt(a.maxShift);
@@ -369,8 +372,8 @@ Result evolve(int cells, double finalTime, double length, double cfl, std::ostre
         double fastest = 0;
         for (auto const &state : u) {
             double speed = 0;
-            for (int d = 0; d < 3; ++d) {
-                speed += maxSpeed(state, d, p);
+            for (double component : detail::signalSpeeds(state, p)) {
+                speed += component;
             }
             if (!(speed > 0 && std::isfinite(speed))) {
                 throw std::domain_error("Invalid FO-CCZ4 puncture signal speed");
