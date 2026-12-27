@@ -44,6 +44,7 @@ bool isMHD(std::string name);
 void list();
 void run(Options const& options);
 void runGravity(Options const& options);
+void runScf(Options const &options);
 void runDarkMatter(Options const &options);
 void runHydro(Run const& run);
 void runMHD(Run const& run);
