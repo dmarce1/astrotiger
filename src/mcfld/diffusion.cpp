@@ -1,0 +1,425 @@
+#include <limits>
+#include <sstream>
+#include <stdexcept>
+#include <utility>
+
+#include "mcfld/simd.hpp"
+#include "radiation_detail.hpp"
+
+namespace mcfld {
+using namespace radiation_detail;
+
+namespace {
+    void solveDiffusion(Config const& config, Time dt, Diagnostics& diagnostics,
+        std::vector<double> const& diagonal, std::vector<EnergyDensity> const& rhs,
+        std::vector<EnergyDensity>& x, auto const& apply) {
+        size_t const count = rhs.size();
+        auto dot = [count](auto const& a, auto const& b) {
+            return simdDot(a.data(), b.data(), 0, count);
+        };
+        EnergyDensity const sourceNorm =
+            std::max(sqrt(dot(rhs, rhs)), units::make<EnergyDensity>(1e-99));
+        EnergyDensity const target = config.linearTolerance * sourceNorm;
+        std::vector<EnergyDensity> residual(count), z(count), direction(count), product(count);
+        // Jacobi-preconditioned conjugate gradients on the symmetric positive
+        // implicit-stage matrix. A source-scaled initial guess avoids subtracting
+        // enormous absorption terms from the old radiation state in stiff cells.
+#pragma omp simd
+        for (size_t cell = 0; cell < count; ++cell) {
+            x[cell] = rhs[cell] / diagonal[cell];
+        }
+        apply(x, product);
+#pragma omp simd
+        for (size_t cell = 0; cell < count; ++cell) {
+            residual[cell] = rhs[cell] - product[cell];
+            z[cell] = residual[cell] / diagonal[cell];
+        }
+        direction = z;
+        auto rz = dot(residual, z);
+        EnergyDensity const initialResidualNorm = sqrt(dot(residual, residual));
+        int iteration = 0;
+        while (iteration < config.linearIterations) {
+            if (sqrt(dot(residual, residual)) <= target) {
+                // Recursive CG residuals can drift through cancellation. Verify
+                // against the actual matrix and restart the correction if needed,
+                // keeping all corrections within the configured iteration budget.
+                apply(x, product);
+#pragma omp simd
+                for (size_t cell = 0; cell < count; ++cell) {
+                    residual[cell] = rhs[cell] - product[cell];
+                }
+                if (sqrt(dot(residual, residual)) <= target) {
+                    break;
+                }
+#pragma omp simd
+                for (size_t cell = 0; cell < count; ++cell) {
+                    z[cell] = residual[cell] / diagonal[cell];
+                }
+                direction = z;
+                rz = dot(residual, z);
+            }
+            apply(direction, product);
+            auto const denominator = dot(direction, product);
+            if (!(denominator > decltype(denominator){})) {
+                throw std::runtime_error("diffusion linear solve lost positive definiteness");
+            }
+            double const alpha = rz / denominator;
+#pragma omp simd
+            for (size_t cell = 0; cell < count; ++cell) {
+                x[cell] += alpha * direction[cell];
+                residual[cell] -= alpha * product[cell];
+                z[cell] = residual[cell] / diagonal[cell];
+            }
+            auto const nextRz = dot(residual, z);
+            double const beta = nextRz / rz;
+#pragma omp simd
+            for (size_t cell = 0; cell < count; ++cell) {
+                direction[cell] = z[cell] + beta * direction[cell];
+            }
+            rz = nextRz;
+            ++iteration;
+        }
+        EnergyDensity const recursiveResidualNorm = sqrt(dot(residual, residual));
+        apply(x, product);
+        for (size_t cell = 0; cell < count; ++cell) {
+            residual[cell] = rhs[cell] - product[cell];
+            if (x[cell] < EnergyDensity{} || !units::isfinite(x[cell])) {
+                throw RetryRadiationStep("negative/nonfinite diffusion stage energy");
+            }
+        }
+        EnergyDensity const residualNorm = sqrt(dot(residual, residual));
+        if (!units::isfinite(residualNorm) || residualNorm > 2.0 * target) {
+            auto const [minimumDiagonal, maximumDiagonal] =
+                std::minmax_element(diagonal.begin(), diagonal.end());
+            std::ostringstream detail;
+            detail.precision(17);
+            detail << "diffusion linear solve failed to converge: dt=" << dt.value()
+                   << " s, iterations=" << iteration << '/' << config.linearIterations
+                   << ", true relative residual=" << residualNorm / sourceNorm
+                   << ", recursive relative residual=" << recursiveResidualNorm / sourceNorm
+                   << ", initial relative residual=" << initialResidualNorm / sourceNorm
+                   << ", target=" << target.value() << ", rhs norm=" << sourceNorm.value()
+                   << " erg/cm^3, diagonal range=[" << *minimumDiagonal << ',' << *maximumDiagonal
+                   << ']';
+            throw RetryRadiationStep(detail.str());
+        }
+        diagnostics.linearIterations += iteration;
+        diagnostics.linearResidual = residualNorm / sourceNorm;
+    }
+}    // namespace
+
+void Radiation::diffuseSubcell(Grid& grid, Time dt, std::vector<double> const& fleck,
+    std::vector<EnergyDensity> const& emission, std::vector<EnergyDensity> const& incomingMoment,
+    Diagnostics& diagnostics, double implicitness) {
+    diagnostics.linearIterations = 0;
+    diagnostics.linearResidual = 0.0;
+    size_t const count = grid.size();
+    // y_i=sqrt(f_i) E_i converts the conservative finite-volume matrix to
+    // Euclidean SPD form. K_ij is one paired face conductance divided by the
+    // common Cartesian volume, so K_ij=K_ji even for unequal fragment volumes.
+    std::vector<double> rootFraction(count), diagonal(count, 1.0);
+    std::vector<std::vector<std::pair<size_t, double>>> coupling(count);
+    std::vector<EnergyDensity> rhs(count), x(count);
+    for (size_t cell = 0; cell < count; ++cell) {
+        double const fraction = diffusionFraction(grid, cell);
+        rootFraction[cell] = std::sqrt(fraction);
+        if (!(fraction > 0.0)) {
+            continue;
+        }
+        if (!(sigmaTotal(grid, config_, cell) > Extinction{})) {
+            throw std::runtime_error("cut-cell diffusion requires positive extinction");
+        }
+        rhs[cell] = rootFraction[cell] *
+            (grid.radiation[cell] + implicitness * emission[cell] + incomingMoment[cell]);
+        diagonal[cell] += implicitness * dt * config_.lightSpeed * fleck[cell] *
+            grid.gas[cell].density * grid.kappaAbsorption[cell];
+        for (auto const& face : faces_[cell]) {
+            if (face.coupled) {
+                size_t const adjacent = static_cast<size_t>(face.other);
+                if (adjacent == cell) {
+                    continue;
+                }
+                double const resistance = face.opticalDepth + face.neighborOpticalDepth;
+                if (!(resistance > 0.0) || !std::isfinite(resistance)) {
+                    throw RetryRadiationStep("invalid paired cut-cell optical resistance");
+                }
+                double const conductance = implicitness * dt * config_.lightSpeed * face.area /
+                    (3.0 * resistance * grid.volume);
+                diagonal[cell] += conductance / fraction;
+                coupling[cell].emplace_back(adjacent,
+                    conductance / std::sqrt(fraction * diffusionFraction(grid, adjacent)));
+            } else if (face.other >= 0 || config_.boundary == Boundary::outflow) {
+                auto const coefficients =
+                    moving_interface::coefficients(frameVelocity_[cell], config_.lightSpeed,
+                        face.opticalDepth / face.distance, 2.0 * face.distance, face.normal);
+                if (face.other >= 0 &&
+                    !(coefficients.acceptance >= 0.0 && coefficients.acceptance <= 1.0)) {
+                    throw RetryRadiationStep("iterated cut-cell leakage is not admissible");
+                }
+                diagonal[cell] +=
+                    implicitness * dt * coefficients.leakage * face.area / (fraction * grid.volume);
+            }
+        }
+    }
+    auto apply = [&](std::vector<EnergyDensity> const& input, std::vector<EnergyDensity>& output) {
+        for (size_t cell = 0; cell < count; ++cell) {
+            EnergyDensity value = diagonal[cell] * input[cell];
+            for (auto const& [adjacent, coefficient] : coupling[cell]) {
+                value -= coefficient * input[adjacent];
+            }
+            output[cell] = value;
+        }
+    };
+    solveDiffusion(config_, dt, diagnostics, diagonal, rhs, x, apply);
+    for (size_t cell = 0; cell < count; ++cell) {
+        double const fraction = diffusionFraction(grid, cell);
+        if (!(fraction > 0.0)) {
+            continue;
+        }
+        grid.radiation[cell] = x[cell] / rootFraction[cell];
+        EnergyDensity const absorbed = dt * config_.lightSpeed * fleck[cell] *
+            grid.gas[cell].density * grid.kappaAbsorption[cell] * grid.radiation[cell];
+        exchange(grid, config_, cell, frameVelocity_[cell], absorbed * (fraction * grid.volume),
+            MomentumVector{}, diagnostics);
+        for (size_t faceIndex = 0; faceIndex < faces_[cell].size(); ++faceIndex) {
+            auto const& face = faces_[cell][faceIndex];
+            if (face.coupled || (face.other < 0 && config_.boundary != Boundary::outflow)) {
+                continue;
+            }
+            auto const coefficients =
+                moving_interface::coefficients(frameVelocity_[cell], config_.lightSpeed,
+                    face.opticalDepth / face.distance, 2.0 * face.distance, face.normal);
+            Energy const energy = dt * face.area * coefficients.leakage * grid.radiation[cell];
+            if (face.other < 0) {
+                auto const escaped = radiation_frame::toLab(energy *
+                        radiation_frame::lorentzFactor(frameVelocity_[cell], config_.lightSpeed),
+                    moving_interface::meanDirection(
+                        frameVelocity_[cell], config_.lightSpeed, face.normal),
+                    frameVelocity_[cell], config_.lightSpeed);
+                diagnostics.escapedRadiation += escaped.energy;
+                exchange(grid, config_, cell, frameVelocity_[cell], energy - escaped.energy,
+                    photonMomentum(-escaped.energy, escaped.direction, config_.lightSpeed),
+                    diagnostics);
+                continue;
+            }
+            if (!(energy > Energy{})) {
+                continue;
+            }
+            checkBatch(packets_);
+            diagnostics.diffusionToMc += energy;
+            Energy remainingEnergy = energy;
+            for (size_t n = 0; n < config_.packetsPerCell; ++n) {
+                Packet packet;
+                packet.randomState =
+                    mix(config_.seed ^ mix(cell + 0x123456789ULL) ^ mix(n + 0x987654321ULL) ^
+                        mix(7 * step_ + 3 + 0xabcdefULL) ^ mix(faceIndex + 123));
+                packet.cell = static_cast<size_t>(face.other);
+                packet.energy = n + 1 == config_.packetsPerCell ?
+                    remainingEnergy :
+                    energy / static_cast<double>(config_.packetsPerCell);
+                remainingEnergy -= packet.energy;
+                std::array<double, 3> samples{};
+                for (double& sample : samples) {
+                    sample = uniform(packet.randomState);
+                }
+                packet.position = cut_cell::sampleArea(face.polygon, samples);
+                if (face.axis >= 0) {
+                    auto const owner = grid.coordinates(cell);
+                    auto const target = grid.coordinates(packet.cell);
+                    if (target[face.axis] != owner[face.axis] + face.side) {
+                        packet.position[face.axis] =
+                            grid.lower[face.axis] + (face.side > 0 ? Length{} : config_.length);
+                    }
+                }
+                placeStreaming(packet, grid);
+                auto const emitted = radiation_frame::toLab(packet.energy *
+                        radiation_frame::lorentzFactor(frameVelocity_[cell], config_.lightSpeed),
+                    sampleInterfaceDirection(
+                        frameVelocity_[cell], config_.lightSpeed, face.normal, packet.randomState),
+                    frameVelocity_[cell], config_.lightSpeed);
+                exchange(grid, config_, cell, frameVelocity_[cell], packet.energy - emitted.energy,
+                    photonMomentum(-emitted.energy, emitted.direction, config_.lightSpeed),
+                    diagnostics);
+                packet.energy = emitted.energy;
+                packet.direction = emitted.direction;
+                packet.remaining = dt * uniform(packet.randomState);
+                packets_.push_back(packet);
+            }
+        }
+    }
+}
+
+void Radiation::diffuse(Grid& grid, Time dt, std::vector<double> const& fleck,
+    std::vector<EnergyDensity> const& emission, std::vector<EnergyDensity> const& incomingMoment,
+    Diagnostics& diagnostics, double implicitness) {
+    if (config_.subcellInterface) {
+        diffuseSubcell(grid, dt, fleck, emission, incomingMoment, diagnostics, implicitness);
+        return;
+    }
+    diagnostics.linearIterations = 0;
+    diagnostics.linearResidual = 0.0;
+    size_t const count = grid.size();
+    std::vector<double> diagonal(count);
+    std::vector<EnergyDensity> rhs(count), x(count);
+    std::array<std::vector<double>, 6> coupling;
+    std::array<std::vector<uint32_t>, 6> neighbors;
+    for (int face = 0; face < 6; ++face) {
+        coupling[face].resize(count);
+        neighbors[face].resize(count);
+    }
+    for (size_t cell = 0; cell < count; ++cell) {
+        for (int face = 0; face < 6; ++face) {
+            neighbors[face][cell] = static_cast<uint32_t>(cell);
+        }
+        diagonal[cell] = 1.0;
+        if (!grid.diffusion[cell]) {
+            continue;
+        }
+        if (!(sigmaTotal(grid, config_, cell) > Extinction{})) {
+            throw std::runtime_error("pure diffusion requires positive extinction in every cell");
+        }
+        rhs[cell] = grid.radiation[cell] + implicitness * emission[cell] + incomingMoment[cell];
+        diagonal[cell] += implicitness * dt * config_.lightSpeed * fleck[cell] *
+            grid.gas[cell].density * grid.kappaAbsorption[cell];
+        for (int axis = 0; axis < 3; ++axis) {
+            for (int side : {-1, 1}) {
+                int const face = 2 * axis + (side > 0 ? 1 : 0);
+                int const other = grid.neighbor(cell, axis, side, config_.boundary);
+                if (other == static_cast<int>(cell)) {
+                    continue;
+                }
+                if (other >= 0 && grid.diffusion[static_cast<size_t>(other)]) {
+                    size_t const adjacent = static_cast<size_t>(other);
+                    Extinction const faceSigma = 0.5 *
+                        (halfCellSigma(grid, config_, cell, axis, side) +
+                            halfCellSigma(grid, config_, adjacent, axis, -side));
+                    // Integrate the two P1 half-cell optical resistances.
+                    // Constant coefficients recover the usual harmonic face D.
+                    double const value = implicitness * dt * config_.lightSpeed /
+                        (3.0 * faceSigma * grid.h[axis] * grid.h[axis]);
+                    diagonal[cell] += value;
+                    coupling[face][cell] = value;
+                    neighbors[face][cell] = static_cast<uint32_t>(other);
+                } else if (other >= 0 || config_.boundary == Boundary::outflow) {
+                    diagonal[cell] += implicitness * dt *
+                        moving_interface::coefficients(frameVelocity_[cell], config_.lightSpeed,
+                            halfCellSigma(grid, config_, cell, axis, side), grid.h[axis], axis,
+                            side)
+                            .leakage /
+                        grid.h[axis];
+                }
+            }
+        }
+    }
+    auto apply = [&](std::vector<EnergyDensity> const& input, std::vector<EnergyDensity>& output) {
+        EnergyDensity const* in = input.data();
+        EnergyDensity* out = output.data();
+        double const* diag = diagonal.data();
+        // The six face arrays are contiguous. Zero coefficients point to the
+        // same cell, eliminating masked branches from the sparse stencil.
+        std::array<double const*, 6> coefficient{};
+        std::array<uint32_t const*, 6> adjacent{};
+        for (int face = 0; face < 6; ++face) {
+            coefficient[face] = coupling[face].data();
+            adjacent[face] = neighbors[face].data();
+        }
+#pragma omp simd
+        for (size_t cell = 0; cell < count; ++cell) {
+            EnergyDensity value = diag[cell] * in[cell];
+            for (int face = 0; face < 6; ++face) {
+                value -= coefficient[face][cell] * in[adjacent[face][cell]];
+            }
+            out[cell] = value;
+        }
+    };
+    solveDiffusion(config_, dt, diagnostics, diagonal, rhs, x, apply);
+    for (size_t cell = 0; cell < count; ++cell) {
+        if (!grid.diffusion[cell]) {
+            continue;
+        }
+        grid.radiation[cell] = x[cell];
+        EnergyDensity const absorbed = dt * config_.lightSpeed * fleck[cell] *
+            grid.gas[cell].density * grid.kappaAbsorption[cell] * x[cell];
+        exchange(grid, config_, cell, frameVelocity_[cell], absorbed * grid.volume,
+            MomentumVector{}, diagnostics);
+        for (int axis = 0; axis < 3; ++axis) {
+            for (int side : {-1, 1}) {
+                int const other = grid.neighbor(cell, axis, side, config_.boundary);
+                if (other >= 0 && grid.diffusion[static_cast<size_t>(other)]) {
+                    continue;
+                }
+                if (other < 0 && config_.boundary != Boundary::outflow) {
+                    continue;
+                }
+                Energy const energy = dt * grid.volume / grid.h[axis] *
+                    moving_interface::coefficients(frameVelocity_[cell], config_.lightSpeed,
+                        halfCellSigma(grid, config_, cell, axis, side), grid.h[axis], axis, side)
+                        .leakage *
+                    x[cell];
+                if (other < 0) {
+                    // Lorentz boosts are linear in photon four-momentum, so
+                    // boosting the mean direction yields the exact mean recoil.
+                    auto const escaped = radiation_frame::toLab(energy *
+                            radiation_frame::lorentzFactor(
+                                frameVelocity_[cell], config_.lightSpeed),
+                        moving_interface::meanDirection(
+                            frameVelocity_[cell], config_.lightSpeed, axis, side),
+                        frameVelocity_[cell], config_.lightSpeed);
+                    diagnostics.escapedRadiation += escaped.energy;
+                    exchange(grid, config_, cell, frameVelocity_[cell], energy - escaped.energy,
+                        photonMomentum(-escaped.energy, escaped.direction, config_.lightSpeed),
+                        diagnostics);
+                    continue;
+                }
+                if (energy <= Energy{}) {
+                    continue;
+                }
+                checkBatch(packets_);
+                diagnostics.diffusionToMc += energy;
+                auto const ijk = grid.coordinates(cell);
+                Energy remainingEnergy = energy;
+                for (size_t n = 0; n < config_.packetsPerCell; ++n) {
+                    Packet packet;
+                    packet.randomState = mix(config_.seed ^ mix(cell + 0x123456789ULL) ^
+                        mix(n + 0x987654321ULL) ^ mix(7 * step_ + 3 + 0xabcdefULL) ^
+                        mix(static_cast<uint64_t>(axis * 2 + (side > 0)) + 123));
+                    packet.cell = static_cast<size_t>(other);
+                    packet.energy = n + 1 == config_.packetsPerCell ?
+                        remainingEnergy :
+                        energy / static_cast<double>(config_.packetsPerCell);
+                    remainingEnergy -= packet.energy;
+                    for (int d = 0; d < 3; ++d) {
+                        packet.position[d] =
+                            grid.lower[d] + (ijk[d] + uniform(packet.randomState)) * grid.h[d];
+                    }
+                    packet.position[axis] = grid.lower[axis] +
+                        static_cast<double>(ijk[axis] + (side > 0 ? 1 : 0)) * grid.h[axis];
+                    auto const target = grid.coordinates(packet.cell);
+                    if (target[axis] != ijk[axis] + side) {
+                        packet.position[axis] =
+                            grid.lower[axis] + (side > 0 ? Length{} : config_.length);
+                    }
+                    placeInside(packet, grid);
+                    // Inverse of the incoming work reservation: the boosted
+                    // photon must obey L - u_frame.P = reservoir energy.
+                    auto const emitted = radiation_frame::toLab(packet.energy *
+                            radiation_frame::lorentzFactor(
+                                frameVelocity_[cell], config_.lightSpeed),
+                        sampleInterfaceDirection(frameVelocity_[cell], config_.lightSpeed, axis,
+                            side, packet.randomState),
+                        frameVelocity_[cell], config_.lightSpeed);
+                    exchange(grid, config_, cell, frameVelocity_[cell],
+                        packet.energy - emitted.energy,
+                        photonMomentum(-emitted.energy, emitted.direction, config_.lightSpeed),
+                        diagnostics);
+                    packet.energy = emitted.energy;
+                    packet.direction = emitted.direction;
+                    packet.remaining = dt * uniform(packet.randomState);
+                    packets_.push_back(packet);
+                }
+            }
+        }
+    }
+}
+
+}    // namespace mcfld
