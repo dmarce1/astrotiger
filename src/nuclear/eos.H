@@ -7,7 +7,7 @@
 #include <eos_composition.H>
 #include <eos_type.H>
 
-#ifdef __CUDA_ARCH__
+#ifdef __CUDACC__
 #include "gpu_micro_eos.cuh"
 #else
 #include "backend.hpp"
@@ -21,7 +21,7 @@ inline constexpr double mindens = helmholtz::minimum_electron_density;
 template <class State>
 AMREX_GPU_DEVICE void eos(eos_input_t input, State& state) {
     composition(state);
-#ifdef __CUDA_ARCH__
+#ifdef __CUDACC__
     auto const& table = nuclear::gpu::microTable;
     auto& error = nuclear::gpu::microError();
     auto status = helmholtz::Status::success;

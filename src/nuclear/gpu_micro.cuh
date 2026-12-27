@@ -4,12 +4,10 @@
 #include <cmath>
 
 #include <cuda_runtime.h>
-#ifdef __CUDA_ARCH__
-// Microphysics changes some types in GPU builds, including state_backup_t.
-// Keep its device version entirely out of the host translation unit.
+// Both compiler passes need the same declarations for CUDA to register
+// the generated isotope arrays and rate constants with the host runtime.
 #include <actual_network.H>
 #include <burner.H>
-#endif
 
 #include "cuda_common.cuh"
 #include "gpu_micro_eos.cuh"
@@ -29,10 +27,6 @@ inline Extra upload(helmholtz::TableView const& table) {
 
 inline void release(Extra&) noexcept {}
 
-__device__ int integrate(helmholtz::TableView const&, Extra const&, Work&,
-    double rho, double temperature, double dt, double* x, double& heat);
-
-#ifdef __CUDA_ARCH__
 __device__ int integrate(helmholtz::TableView const&, Extra const&, Work&,
     double rho, double temperature, double dt, double* x, double& heat) {
     static_assert(count == NumSpec && integrator_rp::subtract_internal_energy);
@@ -56,6 +50,5 @@ __device__ int integrate(helmholtz::TableView const&, Extra const&, Work&,
     heat = state.e;
     return 0;
 }
-#endif
 
 }    // namespace nuclear::gpu
