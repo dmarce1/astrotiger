@@ -72,7 +72,8 @@ __device__ Wave wave(M1 u, int d) {
     flux.f[3] = u.f[d];
     double const inv = 1 / (2 + g);
     double const center = 2 * (u.f[d] * invH) * inv;
-    double const half = sqrt(g * (3 * g + 2 * transverse)) * inv;
+    // Doubling is exact. Keep the separate rounding of 3*g.
+    double const half = sqrt(g * fma(2., transverse, 3 * g)) * inv;
     return {flux, center - half, center + half};
 }
 
@@ -148,7 +149,7 @@ __device__ bool unlimited(RadiationModes<D> const &cell) {
             bound += fabs(cell.value[f][0]);
         }
         for (int m = 1; m < cell.modes; ++m) {
-            bound += 2 * fabs(cell.value[f][m]);
+            bound = fma(2., fabs(cell.value[f][m]), bound);
         }
     }
     return e > 0x1p-475 && e < 0x1p475 && bound < (1 - 0x1p-20) * e;
@@ -576,16 +577,18 @@ bool evolve(TransportBuffers &buffers, RadiationGrid grid, void const *input, vo
 
     constexpr int threads = 128;
     int const blocks = (count - 1) / threads + 1;
+    double const invTau = order == 1 ? 1 / fmax(1., faceDepth) : 0.;
+    double const invTau2 = invTau * invTau;
+    double const center = order > 1 ? 1 - dimensions * courant : 0.;
     for (int step = 0; step < steps; ++step) {
         if constexpr (order == 1) {
-            double const invTau = 1 / fmax(1., faceDepth);
             updateM1<<<blocks, threads>>>(grid, count, reinterpret_cast<M1 const *>(old.data()),
-                reinterpret_cast<M1 *>(next.data()), courant, damping, invTau * invTau);
+                reinterpret_cast<M1 *>(next.data()), courant, damping, invTau2);
         } else {
             closeGray<order><<<count, 32>>>(old.data(), closure.data(), rule, failed.data());
             check(cudaGetLastError(), "CUDA radiation entropy closure");
             updateGray<order><<<blocks, threads>>>(grid, count, old.data(), next.data(),
-                closure.data(), failed.data(), courant, 1 - dimensions * courant, damping);
+                closure.data(), failed.data(), courant, center, damping);
         }
         check(cudaGetLastError(), "CUDA radiation transport");
         std::swap(old, next);
@@ -697,6 +700,7 @@ bool radiationScattering(hydro::Basis<D> const &basis, RadiationModes<D> *cells,
     rows.upload(cells, count);
     check(cudaMemset(failed.data(), 0, sizeof(int)), "CUDA M1 scattering reset");
     double const invTau = 1 / fmax(1., depth);
+    double const invTau2 = invTau * invTau;
     for (int k = 0; k < steps; ++k) {
         double const h = k + 1 == steps ? lastDt : dt;
         double const speedLimit = (1 - 0x1p-20) * (dx / h) / (5 * D);
@@ -718,7 +722,7 @@ bool radiationScattering(hydro::Basis<D> const &basis, RadiationModes<D> *cells,
             stage.index = s;
             stage.scale = scale;
             stage.z = z;
-            stage.invTau2 = invTau * invTau;
+            stage.invTau2 = invTau2;
             stage.speedLimit = s == 0 ? speedLimit : 0.;
             for (int j = 0; j <= s; ++j) {
                 stage.weight[j] = table.weight[s][j];
