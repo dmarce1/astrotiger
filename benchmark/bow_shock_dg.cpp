@@ -413,6 +413,42 @@ void angularCorrection(Gas &flux, Gas const &left, Gas const &right, State const
     flux[4] += (halfSpeed * weight) * (pL - pR);
 }
 
+// A steady-flow continuation. In units of the incident density and
+// one flow time, track the largest completed RK density update rate.
+// Use the same coefficient throughout both stages and on both sides
+// of every face. Continue once started even if the residual rebounds.
+struct Startup {
+    double fraction = 0.;
+
+    void finishStep(double change, double dt) {
+        if (fraction > 0. || change <= 0.4 * dt)
+            fraction = std::min(1., fraction + dt);
+    }
+
+    double projection() const {
+        return fraction * fraction * (3. - 2. * fraction);
+    }
+};
+
+// Supply the missing acoustic diffusion with pressure and normal
+// velocity jumps. Use the average mean velocity for the work term.
+// See bow_shock_acoustic_startup.md for the linearization.
+void acousticPenalty(Gas &flux, Gas const &left, Gas const &right, State const &meanL,
+    State const &meanR, Rotation const &rot, double k) {
+    flux[4] += (k / (State::kGamma - 1.)) * (left.getPressure() - right.getPressure());
+    Pack normal = (2 * rot.h[0]) * rot.h;
+    normal[0] -= 1.;
+    V jump = 0.;
+    for (int j = 0; j < 3; ++j)
+        jump += normal[j] * (left[j] * right[3] - right[j] * left[3]);
+    V const v = (2 * k) * jump / (left[3] + right[3]);
+    for (int j = 0; j < 3; ++j) {
+        V const delta = v * normal[j];
+        flux[j] += delta;
+        flux[4] += 0.5 * (meanL[j] / meanL[3] + meanR[j] / meanR[3]) * delta;
+    }
+}
+
 void checkCorners() {
     ColumnWeights weights;
     weights.set(0.5, 1., 1.);
@@ -547,6 +583,44 @@ void checkCorners() {
         if (!sx::all_of(coupled[f] == -swapped[f]))
             throw std::runtime_error("asymmetric projected correction");
 
+    Startup ramp;
+    ramp.finishStep(1., 0.125);
+    if (ramp.projection() != 0.)
+        throw std::runtime_error("early continuation");
+    for (int i = 0; i < 4; ++i)
+        ramp.finishStep(i == 0 ? 0. : 1., 1.0 / 8.);
+    if (ramp.projection() != 0.5)
+        throw std::runtime_error("interrupted continuation");
+    ramp.finishStep(1., 1.0);
+    if (ramp.projection() != 1.)
+        throw std::runtime_error("missing settled projection");
+
+    Rotation rot;
+    rot.h = {V(1.), V(0.), V(0.)};
+    Gas momentum{}, opposite{};
+    Gas moving = l;
+    moving[0] = 1.;
+    acousticPenalty(momentum, moving, l, probe, ml, rot, 0.5);
+    acousticPenalty(opposite, l, moving, ml, probe, rot, 0.5);
+    for (int f = 0; f < 6; ++f)
+        if (!sx::all_of(momentum[f] == -opposite[f]))
+            throw std::runtime_error("asymmetric acoustic penalty");
+    if (!sx::all_of(momentum[0] == 1. && momentum[1] == 0. && momentum[2] == 0. &&
+            momentum[3] == 0. && momentum[4] == -0.25 && momentum[5] == 0.))
+        throw std::runtime_error("incorrect normal momentum or work");
+
+    for (double blend : {0., 0.5, 1.}) {
+        Gas f{};
+        addViscosity(f, l, r, 1., 1., d);
+        angularCorrection(f, l, r, ml, ml, 0.5, 1.5, d, blend);
+        acousticPenalty(f, l, r, ml, ml, rot, 0.5 * (1. - blend));
+        V const dp = (State::kGamma - 1) * (f[4] + f[0] + 0.5 * f[3]);
+        V const defect = f[3] - dp / sound2 +
+            0.5 * (1.5 + d) * ((l.getPressure() - r.getPressure()) / sound2);
+        if (!sx::all_of(sx::abs(defect) < 1e-14))
+            throw std::runtime_error("incorrect acoustic entropy response");
+    }
+
     // At half weight the projection removes half the pressure response.
     Gas tapered{};
     angularCorrection(tapered, l, r, ml, ml, 0.5, 0.75, 0.375, 1.);
@@ -674,7 +748,7 @@ void checkCorners() {
     }
 }
 
-enum class Viscosity { none, directional, relaxed, selective, projected, focused, oblique };
+enum class Viscosity { none, directional, relaxed, selective, projected, focused, oblique, acoustic };
 
 using Grid = std::vector<Poly>;
 class Solver {
@@ -683,6 +757,7 @@ class Solver {
     double dr, dt, noise;
     bool test, unlimited;
     Viscosity viscosity;
+    Startup startup;
     SlopeBounds bounds;
     std::vector<Column> col;
     std::vector<Layer> layer;
@@ -779,8 +854,14 @@ class Solver {
                 // column farther from the axis. See bow_shock_focused.md.
                 double const projection = viscosity >= Viscosity::focused ?
                     std::min(other.nose, c.weights.nose) : double(viscosity == Viscosity::projected);
+                double const blend = viscosity == Viscosity::acoustic ? startup.projection() : 1.;
                 angularCorrection(flux, left, right, in[y][0], in[x][0], halfSpeed, contact,
-                    weight, projection);
+                    weight, blend * projection);
+                if (blend < 1. && projection * weight > 0.) {
+                    double const k = ((1. - blend) * halfSpeed) * (weight / 0.75) * projection *
+                        (contact - (State::kGamma - 1.) * weight);
+                    acousticPenalty(flux, left, right, in[y][0], in[x][0], rot, k);
+                }
             }
         }
 #endif
@@ -822,7 +903,9 @@ class Solver {
 #endif
         double fraction = 1;
         int count = 0, bad = 0;
-#pragma omp parallel reduction(min : fraction) reduction(+ : count, bad)
+        double change = 0.;
+        bool const monitor = last && viscosity == Viscosity::acoustic && startup.fraction == 0.;
+#pragma omp parallel reduction(min : fraction) reduction(+ : count, bad) reduction(max : change)
         {
             State boundary;
 #pragma omp for schedule(static)
@@ -833,7 +916,7 @@ class Solver {
                     if (viscosity != Viscosity::none)
                         col[row].weights.set(col[row].normal[0], pressure[row * w + 1],
                             pressure[row * w + n], viscosity >= Viscosity::relaxed,
-                            viscosity == Viscosity::oblique);
+                            viscosity >= Viscosity::oblique);
 #endif
                     for (int k = 1; k <= n; ++k) {
                         int const x = row * w + k;
@@ -858,12 +941,15 @@ class Solver {
                     for (int k = 1; k <= n; ++k) {
                         int const x = row * w + k;
                         inverse(rhs[x], col[row], layer[k]);
+                        double const oldDensity = monitor ? u[x][0][3] : 0.;
                         for (int m = 0; m < 4; ++m)
                             for (int f = 0; f < 6; ++f) {
                                 double const pred = in[x][m][f] + dt * rhs[x][m][f];
                                 out[x][m][f] = last ? 0.5 * (u[x][m][f] + pred) : pred;
                             }
                         auto const& g = out[x][0];
+                        if (monitor)
+                            change = std::max(change, std::abs(g[3] - oldDensity));
                         if (!admissible(g))
                             ++bad;
                         fraction = std::min(fraction, g.energyResidual(1 / g[3]) / g[4]);
@@ -891,6 +977,8 @@ class Solver {
             throw std::runtime_error("inadmissible mean, t=" + std::to_string(t));
         minFraction = std::min(minFraction, fraction);
         rescaled += count;
+        if (last && viscosity == Viscosity::acoustic && startup.fraction < 1.)
+            startup.finishStep(change, dt);
     }
     template <class F>
     void each(F f) const {
@@ -1036,7 +1124,9 @@ int main(int argc, char** argv) {
     }
     std::string_view const option = argc > 1 ? argv[argc - 1] : "";
     Viscosity viscosity = Viscosity::none;
-    if (option == "--oblique-viscosity")
+    if (option == "--acoustic-viscosity")
+        viscosity = Viscosity::acoustic;
+    else if (option == "--oblique-viscosity")
         viscosity = Viscosity::oblique;
     else if (option == "--focused-viscosity")
         viscosity = Viscosity::focused;
@@ -1060,7 +1150,7 @@ int main(int argc, char** argv) {
         std::cerr << "Usage: dg N flow_times amplitude prefix steps_per_N [bow|wave|limited]\n"
                      "          [--field-bounds|--directional-viscosity|"
                      "--relaxed-viscosity|--selective-viscosity|--projected-viscosity|"
-                     "--focused-viscosity|--oblique-viscosity]\n"
+                     "--focused-viscosity|--oblique-viscosity|--acoustic-viscosity]\n"
                      "       dg --check-corners\n";
         return 1;
     }

@@ -17,7 +17,13 @@ STUDIES = {
     "projected": ("selective", "Selective", "Projected"),
     "focused": ("projected", "Projected", "Focused"),
     "oblique": ("focused", "Focused", "Oblique"),
+    "acoustic": ("oblique", "Oblique", "Acoustic"),
 }
+
+
+def result_stem(method):
+    # The earlier HLLC acoustic compression study uses bow_shock_acoustic.
+    return "bow_shock_acoustic_startup" if method == "acoustic" else f"bow_shock_{method}"
 
 
 def sector_rms(density, n):
@@ -47,7 +53,7 @@ def compare(work, out, method="primitive"):
         h = mesh.history(base.with_suffix(".csv"), n, times[-1])
         old = mesh.history(control.with_suffix(".csv"), n, times[-1])
         assert h["mirror_rms"][0] == old["mirror_rms"][0]
-        if method in ("relaxation", "selective", "projected", "focused", "oblique"):
+        if method in ("relaxation", "selective", "projected", "focused", "oblique", "acoustic"):
             for end in range(4, times[-1] + 1, 4):
                 row = dict(n=n, end=end)
                 for label, history in ((reference, old), (method, h)):
@@ -71,7 +77,7 @@ def compare(work, out, method="primitive"):
                                   **mesh.distances(fields, m, state, n)))
             previous[end] = n, state
             ref = mesh.field(control.with_name(control.name + suffix), n)
-            if method in ("directional", "relaxation", "selective", "projected", "focused", "oblique"):
+            if method in ("directional", "relaxation", "selective", "projected", "focused", "oblique", "acoustic"):
                 primary[-1]["sector_rms"] = sector_rms(state[0], n)
                 primary[-1][reference + "_sector_rms"] = sector_rms(ref[0], n)
             norms.append(dict(end=end, first=reference, n=n, second=method, m=n,
@@ -79,7 +85,7 @@ def compare(work, out, method="primitive"):
         for i in sorted(keep):
             samples.append(dict(n=n, step=i, time=i/(4*n), **{
                 reference: old["mirror_rms"][i], method: h["mirror_rms"][i]}))
-        if method in ("selective", "projected", "focused", "oblique") and n != 49:
+        if method in ("selective", "projected", "focused", "oblique", "acoustic") and n != 49:
             continue
         for seed in ((12346, 12347, 12348) if n == 49 else (12346,)):
             rep = mesh.history(work / "data" / f"{method}_{n}_{seed}.csv", n, 16)
@@ -87,17 +93,17 @@ def compare(work, out, method="primitive"):
             assert initial != h["mirror_rms"][0]
             repeats.append(dict(n=n, seed=seed, initial=initial, **mesh.windows(n, 16, rep)))
     out.mkdir(parents=True, exist_ok=True)
-    if method in ("relaxation", "selective", "projected", "focused", "oblique"):
-        mesh.write(out / f"bow_shock_{method}_standoff.csv", drift)
+    if method in ("relaxation", "selective", "projected", "focused", "oblique", "acoustic"):
+        mesh.write(out / f"{result_stem(method)}_standoff.csv", drift)
     for suffix, rows in [("", primary), ("_seeds", repeats), ("_history", samples),
                          ("_l1", norms), ("_waves", mesh.waves(work, (method,)))]:
-        mesh.write(out / f"bow_shock_{method}{suffix}.csv", rows)
+        mesh.write(out / f"{result_stem(method)}{suffix}.csv", rows)
 
 
 def plot_targets(out, plt, study):
     """Compare each diagnostic to its target at the matching time and seed."""
     def table(method, suffix=""):
-        path = out / f"bow_shock_{method}{suffix}.csv"
+        path = out / f"{result_stem(method)}{suffix}.csv"
         if method != study and not path.exists():
             path = Path(__file__).parent / "results" / path.name
         with path.open() as f:
@@ -120,6 +126,7 @@ def plot_targets(out, plt, study):
     navy, gray = "#162f46", "#486176"
     first = "directional" if study == "selective" else "selective"
     settling, label = {
+        "acoustic": ("oblique", "Oblique"),
         "oblique": ("focused", "Focused"),
         "focused": ("projected", "Projected"),
     }.get(study, ("relaxation", "Relaxed"))
@@ -139,7 +146,7 @@ def plot_targets(out, plt, study):
               ("37³    Standoff range over t = 28–32", ["37³"])]
     for i, ax in enumerate(axes.flat):
         title, rows = labels[i]
-        target = data[int(i >= 2)][i]
+        target = data[int(i >= (1 if study == "acoustic" else 2))][i]
         ax.set_title(title, loc="left", fontsize=12, color=navy, weight="bold", pad=10)
         ax.axvline(1., color="#8699ae", lw=1.2, ls="--", zorder=0)
         ax.set_yticks(range(len(rows)), rows)
@@ -160,9 +167,11 @@ def plot_targets(out, plt, study):
         ax.spines[:].set_visible(False)
     fig.legend(*axes[0, 0].get_legend_handles_labels(), frameon=False, loc="upper right",
                bbox_to_anchor=(.98, .977), ncol=3, columnspacing=1.05, handletextpad=.35)
-    fig.text(.04, .038, f"Top row targets use the {first} run. Bottom row targets use the {label.lower()} run. "
-             "Mirror RMS covers 7 < t ≤ 16.", fontsize=10, color=gray)
-    fig.savefig(out / f"bow_shock_{study}.png", dpi=160)
+    targets = ("Mirror RMS uses the selective target. Other targets use the oblique run."
+               if study == "acoustic" else
+               f"Top row targets use the {first} run. Bottom row targets use the {label.lower()} run.")
+    fig.text(.04, .038, targets + " Mirror RMS covers 7 < t ≤ 16.", fontsize=10, color=gray)
+    fig.savefig(out / f"{result_stem(study)}.png", dpi=160)
     plt.close(fig)
 
 
@@ -171,13 +180,13 @@ def plot(out, method="primitive"):
     mpl.use("Agg")
     import matplotlib.pyplot as plt
 
-    if method in ("selective", "projected", "focused", "oblique"):
+    if method in ("selective", "projected", "focused", "oblique", "acoustic"):
         plot_targets(out, plt, method)
         return
     reference, old, new = STUDIES[method]
     flux = method in ("directional", "relaxation")
     bounds = method == "bounds"
-    with (out / f"bow_shock_{method}_history.csv").open() as f:
+    with (out / f"{result_stem(method)}_history.csv").open() as f:
         rows = list(csv.DictReader(f))
     navy, gray = "#172f46", "#4d6173"
     mpl.rcParams.update({"font.size": 10, "text.color": navy, "axes.labelcolor": gray,
@@ -212,7 +221,7 @@ def plot(out, method="primitive"):
                loc="upper right", bbox_to_anchor=(.98, .985), ncol=2, columnspacing=1.6)
     fig.text(.035, .038, "Flow time t    ·    Dashed lines mark t = 16. Curves include quarter-time samples and both methods’ window peaks.",
              color=gray)
-    fig.savefig(out / f"bow_shock_{method}.png", dpi=160)
+    fig.savefig(out / f"{result_stem(method)}.png", dpi=160)
     plt.close(fig)
 
 
@@ -223,6 +232,8 @@ if __name__ == "__main__":
     parser.add_argument("--no-plot", action="store_true")
     parser.set_defaults(method="primitive")
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--acoustic", dest="method", action="store_const", const="acoustic",
+                       help="Compare the oblique and acoustic treatments")
     group.add_argument("--oblique", dest="method", action="store_const", const="oblique",
                        help="Compare the focused and oblique treatments")
     group.add_argument("--focused", dest="method", action="store_const", const="focused",
