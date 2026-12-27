@@ -136,7 +136,7 @@ The virial diagnostic is |2T + W + 3∫p dV| / |W|. The nonrotating radius is 3.
 
 ## Reproduction
 
-The [MrCharlie summary](results/nodal_surface_accuracy_mrcharlie.csv) has one row per case, with status, failure, initial errors and the last saved sample. Select `status == ok` for endpoint work. All ratios are fractions. Each raw CSV stores the start, midpoint and endpoint when reached. Use an empty directory and set `AT` to the AstroTiger checkout. The standalone study needs GCC 13, FFTW double precision, Python 3, NumPy and SciPy. It uses no HPX. The measured executable was built on Sagan against cea33ba with the two benchmark switches and the new study driver. The six standard 8³ replays from the integrated headers matched the MrCharlie histories byte for byte.
+The [MrCharlie summary](results/nodal_surface_accuracy_mrcharlie.csv) has one row per case, with status, failure, initial errors and the last saved sample. Select `status == ok` for endpoint work. All ratios are fractions. Each raw CSV stores the start, midpoint and endpoint when reached. Use an empty directory and set `AT` to the OctoII checkout. The standalone study needs GCC 13, FFTW double precision, Python 3, NumPy and SciPy. It uses no HPX. The measured executable was built on Sagan against cea33ba with the two benchmark switches and the new study driver. The six standard 8³ replays from the integrated headers matched the MrCharlie histories byte for byte.
 
 ```bash
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1

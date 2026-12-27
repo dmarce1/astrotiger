@@ -1,9 +1,9 @@
 # Castro and AMReX comparisons
 
-The reference is AstroTiger `3f2a305`. Source comparisons use the local 26.10
+The reference is OctoII `3f2a305`. Source comparisons use the local 26.10
 releases of [Castro](https://github.com/AMReX-Astro/Castro/tree/371ba40de0ef71963fa8f185d45c7d54e84ec041)
 and [AMReX](https://github.com/AMReX-Codes/amrex/tree/015c14b65715b277fbc54706ebe7455b196d2254).
-The measurements below compare AstroTiger builds with and without the changes.
+The measurements below compare OctoII builds with and without the changes.
 They do not compare the three codes' run times.
 
 ## Reuse the Euler closure across axes
@@ -12,7 +12,7 @@ They do not compare the three codes' run times.
 use the same EOS sound speed in every direction.
 [Castro_hydro.cpp, lines 226–253](https://github.com/AMReX-Astro/Castro/blob/371ba40de0ef71963fa8f185d45c7d54e84ec041/Source/hydro/Castro_hydro.cpp#L226-L253)
 evaluates the EOS once for the zone. [Zhang et al., §7.2, listing 2](https://arxiv.org/pdf/2009.12009#page=8)
-show how to reduce several values in one traversal. AstroTiger already
+show how to reduce several values in one traversal. OctoII already
 combines the directional maxima in `HyperSubgrid::maximumSpeeds`. Its
 Euler branch evaluated the dual energy switch, pressure and square root
 through `eigenvalues(dim)` for each direction.
@@ -35,7 +35,7 @@ and [Castro regridding](https://amrex-astro.github.io/Castro/docs/regridding.htm
 describe clustering on a coarsened grid. AMReX
 [coarsens tags before collation](https://github.com/AMReX-Codes/amrex/blob/015c14b65715b277fbc54706ebe7455b196d2254/Src/AmrCore/AMReX_AmrMesh.cpp#L707-L719)
 using a [maximum within each coarse box element](https://github.com/AMReX-Codes/amrex/blob/015c14b65715b277fbc54706ebe7455b196d2254/Src/AmrCore/AMReX_TagBox.cpp#L33-L70).
-AstroTiger already maps cell coordinates to tiles. Its sparse lists can
+OctoII already maps cell coordinates to tiles. Its sparse lists can
 contain both sides of every tagged face, including repeated tile coordinates.
 We found no published test of adjacent run compaction for this representation.
 
@@ -54,9 +54,11 @@ and the same compiler, optimization flags, HPX installation, machine and CPU
 affinity. From each source root, with HPX discoverable by CMake, run
 
 ```bash
+project=$(sed -nE 's/^project\(([[:alnum:]_]+).*/\1/p' ./CMakeLists.txt)
+prefix=$(printf '%s' "$project" | tr '[:lower:]' '[:upper:]')
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
-  -DASTROTIGER_CUDA=OFF -DASTROTIGER_BUILD_MMS=OFF \
-  -DCMAKE_PROJECT_astrotiger_INCLUDE="$PWD/benchmark/castro_amrex/target.cmake"
+  "-D${prefix}_CUDA"=OFF "-D${prefix}_BUILD_MMS"=OFF \
+  "-DCMAKE_PROJECT_${project}_INCLUDE"="$PWD/benchmark/castro_amrex/target.cmake"
 cmake --build build --target cfl_probe cfl_steps
 g++ -std=c++23 -O3 -DNDEBUG -march=native -Iinclude \
   benchmark/castro_amrex/layout_tags.cpp -o build/layout_tags

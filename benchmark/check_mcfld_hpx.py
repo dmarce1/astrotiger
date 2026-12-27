@@ -3,7 +3,7 @@
 
 Add --cuda to check both single-locality and distributed CUDA against the CPU reference.
 
-python3 benchmark/check_mcfld_hpx.py ./build/astrotiger --launcher /path/to/hpxrun.py
+python3 benchmark/check_mcfld_hpx.py ./build/octoII --launcher /path/to/hpxrun.py
 """
 
 import argparse
@@ -58,13 +58,13 @@ def hpx_command(args):
 def run(command, directory, cuda):
     # Exercise the explicit solver option independently of automatic selection.
     # Preserve the launcher's device assignment for both CUDA runs.
-    env = dict(os.environ, APEX_DISABLE="1", ASTROTIGER_CUDA="0",
+    env = dict(os.environ, APEX_DISABLE="1", OCTOII_CUDA="0",
                OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
     if cuda:
         command = [*command, "--mcfld.cuda=true"]
     else:
         env["CUDA_VISIBLE_DEVICES"] = ""
-    env.pop("ASTROTIGER_AMR_PROFILE", None)
+    env.pop("OCTOII_AMR_PROFILE", None)
     directory.mkdir()
     result = subprocess.run(command, cwd=directory, env=env, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, errors="replace")
@@ -275,7 +275,7 @@ def main():
         parser.error("provide an HPX launcher, at least two localities and a positive thread count")
     args.driver = args.driver.resolve()
     for name in args.case or CASES:
-        with tempfile.TemporaryDirectory(prefix=f"astrotiger_mcfld_{name}_") as directory:
+        with tempfile.TemporaryDirectory(prefix=f"octoII_mcfld_{name}_") as directory:
             check(args, Path(directory).resolve(), name)
 
 

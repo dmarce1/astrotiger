@@ -271,7 +271,7 @@ Use the repeated field results for comparisons of the operator itself.
 ## Reproduction
 
 Build the [same release targets](nodal_hermite_independent.md#reproduction)
-at `87f6fe9` and on the revised tree with `ASTROTIGER_JAMES=ON`. Use
+at `87f6fe9` and on the revised tree with `OCTOII_JAMES=ON`. Use
 `old` and `new` for the build directories below. Set `cpu` to an available
 hardware thread. The [driver](nodal_hermite_timing.py) calls the old and
 new builds `reference` and `jet` in its CSV. The archived runs call them
@@ -286,7 +286,7 @@ taskset -c "$cpu" python3 benchmark/nodal_hermite_timing.py \
 ctest --test-dir new -R '^(Gravity|NodalGravity|NodalHydro)\.' --output-on-failure
 for d in 1 2 3
 do
-  ASTROTIGER_GRAVITY_HERMITE=jet$d taskset -c "$cpu" new/nodal_star_simd_checks
+  OCTOII_GRAVITY_HERMITE=jet$d taskset -c "$cpu" new/nodal_star_simd_checks
 done
 ```
 
@@ -294,7 +294,7 @@ For the sphere and repeated solve, compile the field driver in each source
 tree, substituting the matching build directory for `build`.
 
 ```sh
-g++ -O3 -DNDEBUG -std=gnu++23 -march=native -ffp-contract=off -DASTROTIGER_JAMES \
+g++ -O3 -DNDEBUG -std=gnu++23 -march=native -ffp-contract=off -DOCTOII_JAMES \
   -Iinclude benchmark/nodal_hermite_fields.cpp build/libgravity.a -lfftw3 -o build/fields
 taskset -c "$cpu" build/fields timing > build/solves.csv
 for d in 1 2 3

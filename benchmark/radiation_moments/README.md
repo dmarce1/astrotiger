@@ -215,9 +215,11 @@ Matplotlib 3.10.9. Run the timing command only under an exclusive reservation.
 ```bash
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 APEX_DISABLE=1
 study="$PWD/source/benchmark/radiation_moments"
+project=$(sed -nE 's/^project\(([[:alnum:]_]+).*/\1/p' source/CMakeLists.txt)
+prefix=$(printf '%s' "$project" | tr '[:lower:]' '[:upper:]')
 cmake -S source -B build -DHPX_DIR="$HPX_DIR" -DBUILD_TESTING=OFF \
-  -DASTROTIGER_BUILD_MMS=OFF -DASTROTIGER_CUDA=OFF -DASTROTIGER_JAMES=ON \
-  -DCMAKE_BUILD_TYPE=Release -DCMAKE_PROJECT_astrotiger_INCLUDE="$study/target.cmake"
+  "-D${prefix}_BUILD_MMS"=OFF "-D${prefix}_CUDA"=OFF "-D${prefix}_JAMES"=ON \
+  -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PROJECT_${project}_INCLUDE"="$study/target.cmake"
 cmake --build build --target gray_study -j2
 g++ -std=c++23 -O3 -march=native -Isource/include "$study/marshak.cpp" -o build/marshak_ref
 build/marshak_ref > marshak_ref.txt

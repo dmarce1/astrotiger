@@ -3,12 +3,12 @@
 
 #include <algorithm>
 #include <array>
-#ifdef ASTROTIGER_NODAL_TIMING
+#ifdef OCTOII_NODAL_TIMING
 #include <chrono>
 #endif
 #include <cmath>
 #include <cstddef>
-#ifdef ASTROTIGER_STELLAR_LIMITER_AUDIT
+#ifdef OCTOII_STELLAR_LIMITER_AUDIT
 #include <functional>
 #endif
 #include <limits>

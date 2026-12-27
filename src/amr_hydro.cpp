@@ -25,12 +25,12 @@
 #include "amr_parallel.hpp"
 #include "amr_simd.hpp"
 #include "amr_transfer.hpp"
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
 #include "amr_profile.hpp"
 #include "cuda_hydro.hpp"
 #include "species_positivity.hpp"
 #endif
-#ifdef ASTROTIGER_HELMHOLTZ
+#ifdef OCTOII_HELMHOLTZ
 #include "helmholtz_state.hpp"
 #endif
 #include "srhd_state.hpp"
@@ -41,7 +41,7 @@
 #include "amr_hydro_limiter.ipp"
 #include "amr_hydro_flux.ipp"
 #include "amr_hydro_step.ipp"
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
 #include "amr_hydro_endpoint.ipp"
 #endif
 // clang-format on
@@ -101,7 +101,7 @@ double HydroImpl<I, D, Model>::advance(
     // WENO evolves means. Rebuild the polynomial before computing the CFL
     // rate, including after a restart or an external source update.
     bool const weno = getOptions().hydro.weno();
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     if constexpr (hasTracer) {
         if (!partition_ && !local && !scaled && !split && !weno && !omega_.rotating() &&
             !kick.recordMass && refinementRatio() == 2) {
@@ -142,7 +142,7 @@ double HydroImpl<I, D, Model>::advance(
         } else if (!interfaceMass_.empty()) {
             clearMassFluxes();
         }
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if constexpr (!isHelmholtz && (!isSrhd || D == 2)) {
             if (partition_) {
                 std::size_t owned = 0;
@@ -196,7 +196,7 @@ double HydroImpl<I, D, Model>::advance(
     auto const rates = partition_ ?
         hydro_detail::checkedMaximum<typename Grid::InvalidMean>(sample, distributed::maximum) :
         sample();
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     if (partition_) {
         bool const accepted = rates.back() == hydro_detail::ready;
         distributedGpu = distributedGpu && accepted;
@@ -311,7 +311,7 @@ double HydroImpl<I, D, Model>::advance(
                     });
                 }
             }
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         } catch (ReplayLocalHydro const &) {
             // No intermediate RK increments or complete ADER predictors
             // were published. Reconstruct from the last synchronization
@@ -339,7 +339,7 @@ double HydroImpl<I, D, Model>::advance(
     throw std::runtime_error("AMR hydro time step stalled");
 }
 
-#ifdef ASTROTIGER_HELMHOLTZ
+#ifdef OCTOII_HELMHOLTZ
 template class HydroImpl<Hydro::RK, 2, HelmholtzState>;
 template class HydroImpl<Hydro::RK, 3, HelmholtzState>;
 #endif

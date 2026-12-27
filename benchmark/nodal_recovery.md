@@ -1,6 +1,6 @@
 # Recovering rotational balance from the gas
 
-**AstroTiger · Three-dimensional nodal Euler–Poisson benchmark · MrCharlie**
+**OctoII · Three-dimensional nodal Euler–Poisson benchmark · MrCharlie**
 
 The new `auto` mode reconstructs a uniformly rotating, isentropic star using **only five volume integrals** of the gas. Its inputs are the mass, the integrated entropy tracer and the three components of angular momentum. The evolution receives no equilibrium profile, prescribed angular velocity, rotation axis, central density or potential.
 
@@ -146,7 +146,7 @@ This is a standalone uniform-grid FFT benchmark. The cached fit costs an extra m
 
 ## Reproduction
 
-Build at the root of the AstroTiger checkout with double-precision FFTW. The last optional argument sets the spin of the test generator only. The recovery function takes a mesh, five integrals and destination storage.
+Build at the root of the OctoII checkout with double-precision FFTW. The last optional argument sets the spin of the test generator only. The recovery function takes a mesh, five integrals and destination storage.
 
 ```sh
 g++-13 -std=c++23 -O3 -DNDEBUG -march=x86-64-v3 -ffp-contract=off -Iinclude benchmark/nodal_star_3d.cpp -lfftw3 -o star3d

@@ -399,7 +399,7 @@ The production problem catalog does not combine self-gravity, tabulated matter, 
 Conservation at a discrete stellar equilibrium and convergence on forced smooth data are useful prerequisites for such calculations, but neither tests accuracy in a realistic stellar disruption.
 
 \section{Reproducibility}\label{sec:repro}
-The methods describe the AstroTiger source at
+The methods describe the OctoII source at
 \texttt{210d90c509a79ab70214e2e0b3735021df25f671}.
 The experiments span several revisions. The 1,491-test regression suite, the original verification calculations and the two command examples below use the earlier baseline
 \texttt{05f78fb5b3809089d349874f463aa44da68865f5}.
@@ -420,7 +420,7 @@ With the executable in \code{build/}, one inexpensive check of the coupled curve
 \begin{quote}
 \small
 \begin{verbatim}
-./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+./build/octoII --hpx:threads=1 --hpx:use-process-mask \
   --run.problem=mms --run.mode=coupled \
   --grid.order=2 --grid.cellsPerAxis=8 --output.enabled=false
 \end{verbatim}

@@ -60,7 +60,7 @@ Run the [build instructions](README.md#build-and-run) using source
 `978ad4b`, hpxfft `f562349` and its nested FFTW `a7b679c5`. The CPU
 run used GCC 13.3, Release with C and C++ release flags `-O1 -DNDEBUG`,
 one HPX 2.0 locality, one HPX worker, allocator caching disabled,
-`ASTROTIGER_JAMES=ON` and `ASTROTIGER_NUCLEAR_NETWORK=aprox13`.
+`OCTOII_JAMES=ON` and `OCTOII_NUCLEAR_NETWORK=aprox13`.
 The results were obtained on December 26–27, 2026 (CST).
 
 ```sh

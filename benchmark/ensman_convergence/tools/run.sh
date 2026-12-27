@@ -6,7 +6,7 @@ out=${RESULTS:-"$PWD/runs"}
 run_case() {
     local mode=$1 mesh=$2 model=$3 sphere=$4
     local dest="$out/${sphere}_m${model}_${mesh}_${mode}" id="ensman_${sphere}_m${model}"
-    local exe=$ASTROTIGER
+    local exe=$OCTOII
     if [[ "$mode" != standard ]]; then exe=${TEST_DRIVER:?}; fi
     # Use the optional local expansion only on new higher-moment runs.
     if [[ "$mode" == fixed && $model -ge 2 && -n "${CACHE_DRIVER:-}" ]]; then

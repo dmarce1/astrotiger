@@ -15,7 +15,7 @@ The original unconditional patch remains here to reproduce this experiment.
 
 Octo-Tiger at `623bf699f` reduces wave speeds inside a block and then a
 warp in [flux_cuda_kernel.cpp, lines 179–222](https://github.com/STEllAR-GROUP/octotiger/blob/623bf699f/src/unitiger/hydro_impl/flux_cuda_kernel.cpp#L179-L222).
-AstroTiger needs only directional maxima, with no winning cell index.
+OctoII needs only directional maxima, with no winning cell index.
 We preserved unsigned comparison of the binary64 bit patterns. All lanes
 reach [synchronized register shuffles](https://developer.nvidia.com/blog/using-cuda-warp-level-primitives/)
 with zero for padding, excluded levels and rejected states. The 24-thread

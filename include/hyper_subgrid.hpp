@@ -26,7 +26,7 @@
 #include "checkpoint.hpp"
 #include "container_arithmetic.hpp"
 #include "cuda_hydro_cache.hpp"
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
 #include "cuda_hydro.hpp"
 #endif
 #include "cuda_radiation.hpp"
@@ -35,7 +35,7 @@
 #include "euler_moments.hpp"
 #include "euler_state.hpp"
 #include "face.hpp"
-#ifdef ASTROTIGER_REACTIVE_HYDRO
+#ifdef OCTOII_REACTIVE_HYDRO
 #include "nuclear_dg.hpp"
 #endif
 #include "runge_kutta.hpp"
@@ -43,7 +43,7 @@
 #include "simd.hpp"
 #include "species.hpp"
 #include "species_ader.hpp"
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
 #include "species_faces.hpp"
 #include "species_positivity.hpp"
 #include "species_volume.hpp"
@@ -141,7 +141,7 @@ private:
     static constexpr int kLowerModes = kDerivativeSize<kDimensionCount, kModeCount, degree>;
     using ModeTable = DgModeTable<Type, kDimensionCount, kModeCount, degree>;
     using Moments = euler::Moments<Type, kDimensionCount, ModeTable>;
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     // A mortar-only export is insufficient for a source-free ADER drift.
     static constexpr bool kPredictorMeans = requires {
         requires astro_cuda::hydro::Batch<kDimensionCount, false>::exportsMomentumMeans;
@@ -272,7 +272,7 @@ private:
         (kSRHD || kHelmholtz || requires { typename State<Type>::PrimitiveJumps; });
     species::Block species_;
     static constexpr bool kAbel = std::is_same_v<State<Type>, EulerStateHLLC<double, dimensionCount>>;
-#ifdef ASTROTIGER_REACTIVE_HYDRO
+#ifdef OCTOII_REACTIVE_HYDRO
     static constexpr bool kReactive = kAbel || kHelmholtz;
 #else
     static constexpr bool kReactive = kAbel;
@@ -280,7 +280,7 @@ private:
     static bool reacting() {
         if constexpr (kAbel)
             return getOptions().abel.hydro;
-#ifdef ASTROTIGER_REACTIVE_HYDRO
+#ifdef OCTOII_REACTIVE_HYDRO
         if constexpr (kHelmholtz)
             return getOptions().burn.hydro;
 #endif
@@ -313,7 +313,7 @@ private:
                 });
             }
         }
-#ifdef ASTROTIGER_REACTIVE_HYDRO
+#ifdef OCTOII_REACTIVE_HYDRO
         if constexpr (kHelmholtz) {
             heat = nuclear::react<dimensionCount, modeCount, degree, InvalidMean>(
                 np1State_, species_, 0.5 * step, substeps != 0);
@@ -327,7 +327,7 @@ private:
             throw InvalidMean("Post-reaction CFL violation");
         return heat;
     }
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     static constexpr bool kSpeciesDevice = kSpecies && kDimensionCount <= 3 &&
         degree == Degree::total && kModeCount <= 3;
     struct SpeciesDevice {
@@ -440,7 +440,7 @@ private:
                     else
                         mass[m] = flux[D][m];
                 }
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
                 if constexpr (kSpeciesDevice) {
                     if (deviceSpecies_.active) {
                         deviceSpecies_.faces.record(dim, d * b.cells + slot + j, l, r, boundary, mass);
@@ -525,7 +525,7 @@ private:
                             species_.trial, species_.count, interior, domain);
                     checkSpeciesEndpoint();
                 };
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
                 if constexpr (kSpeciesDevice) {
                     if (!getOptions().hydro.weno() && (species_.deviceStages ||
                             (species_.count > 1 && astro_cuda::enabled(species_.density.size())))) {
@@ -713,7 +713,7 @@ public:
                 species_.resize(h.species, interior.volume(), kModeVolume);
                 species_.template initialize<dimensionCount, kModeCount, degree>(
                     np1State_.getDensity(), [&](size_t i, auto const&, auto fractions) {
-#ifdef ASTROTIGER_REACTIVE_HYDRO
+#ifdef OCTOII_REACTIVE_HYDRO
                         nuclear::initializeMixture(
                             (interiorWidth ? 0 : origin[0]) + int(i / stride), width, fractions);
 #else

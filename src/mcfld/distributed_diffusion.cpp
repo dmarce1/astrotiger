@@ -87,7 +87,7 @@ class Owner : public hpx::components::component_base<Owner> {
     Input data_;
     std::vector<hpx::id_type> sources_;
     Vector x_, residual_, direction_, product_, input_;
-#ifdef ASTROTIGER_MCFLD_CUDA
+#ifdef OCTOII_MCFLD_CUDA
     std::optional<CudaOwner> gpu_;
 #endif
 
@@ -104,7 +104,7 @@ public:
       , product_(x_.size())
       , input_(x_.size() + data_.ghosts) {
         if (cuda) {
-#ifdef ASTROTIGER_MCFLD_CUDA
+#ifdef OCTOII_MCFLD_CUDA
             if (!data_.rhs.empty()) {
                 gpu_.emplace(data_.rows, data_.diagonal, data_.rhs, data_.exports, data_.ghosts);
                 // Retain only the HPX routing metadata and host ghost buffer.
@@ -126,7 +126,7 @@ public:
     // returned. At restart the only published field is x, so the residual
     // may be replaced locally without a second synchronization.
     Vector read(unsigned slot, bool restart, double beta) const {
-#ifdef ASTROTIGER_MCFLD_CUDA
+#ifdef OCTOII_MCFLD_CUDA
         if (gpu_)
             return gpu_->read(slot, restart, beta);
 #endif
@@ -142,7 +142,7 @@ public:
     Dots advance(Phase phase, double scalar, std::vector<hpx::id_type> sources);
 
     Solution solution() {
-#ifdef ASTROTIGER_MCFLD_CUDA
+#ifdef OCTOII_MCFLD_CUDA
         if (gpu_) {
             auto x = gpu_->solution();
             gpu_.reset();
@@ -173,7 +173,7 @@ Dots Owner::advance(Phase phase, double scalar, std::vector<hpx::id_type> source
     }
     Dots dots{};
     if (phase == Phase::update) {
-#ifdef ASTROTIGER_MCFLD_CUDA
+#ifdef OCTOII_MCFLD_CUDA
         if (gpu_)
             return gpu_->update(scalar);
 #endif
@@ -211,7 +211,7 @@ Dots Owner::advance(Phase phase, double scalar, std::vector<hpx::id_type> source
         throw std::runtime_error("Missing MCFLD diffusion ghost values");
     }
 
-#ifdef ASTROTIGER_MCFLD_CUDA
+#ifdef OCTOII_MCFLD_CUDA
     if (gpu_)
         return gpu_->apply(restart, scalar, input_);
 #endif

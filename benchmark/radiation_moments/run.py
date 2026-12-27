@@ -1,4 +1,4 @@
-"""Profile and time the same single-grid AstroTiger drivers. Run from the results directory."""
+"""Profile and time the same single-grid OctoII drivers. Run from the results directory."""
 import argparse
 import csv
 import math

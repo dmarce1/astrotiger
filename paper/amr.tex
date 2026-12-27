@@ -1,6 +1,6 @@
 \section{Adaptive evolution on Cartesian patches}\label{sec:amr}
 \subsection{Two ways to cover the same domain}
-AstroTiger uses block-structured adaptive mesh refinement (AMR) on periodic domains \citep{bergercolella}.
+OctoII uses block-structured adaptive mesh refinement (AMR) on periodic domains \citep{bergercolella}.
 A patch stores the solution only where it is active. In units of the box length its cell width at level $\ell$ is $h_\ell=2^{-\ell}/N_0$ for base width $N_0$.
 The disjoint leaves cover the domain once, including regions where a fine box crosses several parent boxes.
 Neighbours differ by at most one level across faces, edges and corners, including periodic images.

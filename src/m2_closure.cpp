@@ -18,10 +18,10 @@ namespace {
     using Matrix = std::array<M2, 9>;
     constexpr double kRoundoff = kMomentRoundoff<double>;
 
-#ifndef ASTROTIGER_M2_LATITUDES
-#define ASTROTIGER_M2_LATITUDES 64
+#ifndef OCTOII_M2_LATITUDES
+#define OCTOII_M2_LATITUDES 64
 #endif
-    constexpr int n = ASTROTIGER_M2_LATITUDES;
+    constexpr int n = OCTOII_M2_LATITUDES;
     static_assert(n >= 4 && n % 2 == 0);
     using Rule = dg_detail::Rule<n, Quadrature::gaussLegendre>;
 

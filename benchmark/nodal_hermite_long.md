@@ -83,9 +83,9 @@ git archive 76eb121 benchmark/nodal_star_3d.cpp include/nodal_{stellar,hydro,sim
 cp -r "$out/old/include" "$out/mixed/"
 git archive 3ddccc6 include/nodal_{gravity,reciprocal}.hpp | tar -C "$out/mixed" -xf -
 flags=(-O3 -march=native -std=gnu++23 -DNDEBUG -ffp-contract=off -fopenmp
-       -DASTROTIGER_JAMES -DASTROTIGER_NODAL_MULTIGRID -DASTROTIGER_NODAL_TIMING
-       -DASTROTIGER_NODAL_SIMD_GRAVITY -DASTROTIGER_STELLAR_LIMITER_AUDIT)
-export ASTROTIGER_GRAVITY_HERMITE=jet3 ASTROTIGER_GRAVITY_SMOOTHER=simd ASTROTIGER_SURFACE=simd
+       -DOCTOII_JAMES -DOCTOII_NODAL_MULTIGRID -DOCTOII_NODAL_TIMING
+       -DOCTOII_NODAL_SIMD_GRAVITY -DOCTOII_STELLAR_LIMITER_AUDIT)
+export OCTOII_GRAVITY_HERMITE=jet3 OCTOII_GRAVITY_SMOOTHER=simd OCTOII_SURFACE=simd
 export OMP_NUM_THREADS=6 OMP_DYNAMIC=false OMP_PROC_BIND=close OMP_PLACES=threads
 export OMP_WAIT_POLICY=passive MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 cp benchmark/nodal_hermite_long.{cpp,hpp} "$out/"

@@ -120,7 +120,7 @@ The final density goes through the original isolated gravity solve. The forward 
 
 [Ván and coauthors](https://arxiv.org/pdf/1510.03900#page=14) relate the motion of the center of mass to the equality of mass flux and momentum density. [Kuzmin and coauthors](https://doi.org/10.1016/j.jcp.2010.08.009) constrain coupled variables in conservative gas-dynamics transfers. [Lin and Chan](https://arxiv.org/pdf/2306.12663#page=6) impose a linear constraint on DG subcell limiting coefficients for entropy control. I found no direct precedent for this particular mass-moment constraint at an isolated stellar vacuum surface.
 
-The comparison uses the standalone Cartesian benchmark against AstroTiger headers at `dfa76a8`. GCC 13 and double-precision FFTW were used. The two binaries built on Sagan were verified by SHA-256 on MrCharlie. The directed variant was added for the second batch. Each case used one CPU. The transport argument selects `directed`, `local`, `pooled` or `original`. The current driver defaults to `directed`. Select `original` explicitly for the control.
+The comparison uses the standalone Cartesian benchmark against OctoII headers at `dfa76a8`. GCC 13 and double-precision FFTW were used. The two binaries built on Sagan were verified by SHA-256 on MrCharlie. The directed variant was added for the second batch. Each case used one CPU. The transport argument selects `directed`, `local`, `pooled` or `original`. The current driver defaults to `directed`. Select `original` explicitly for the control.
 
 ```sh
 g++-13 -std=c++23 -O3 -DNDEBUG -march=x86-64-v3 -ffp-contract=off \

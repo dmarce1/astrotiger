@@ -265,7 +265,7 @@ namespace {
         auto const kind = support(moments[1], moments[2], moments[3], moments[4], roundoff, limit);
         if (kind == Support::unresolved && check == M3Check::mean) {
             throw std::domain_error(
-                "M4 cell average outside the polar grid, increase ASTROTIGER_M4_LATITUDES");
+                "M4 cell average outside the polar grid, increase OCTOII_M4_LATITUDES");
         }
         return kind == Support::interior ||
             (check != M3Check::interior && kind != Support::invalid && kind != Support::unresolved);

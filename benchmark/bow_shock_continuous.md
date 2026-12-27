@@ -115,7 +115,7 @@ We reran original HLLC (`0927edc`) and continuous shock control (`9d38bec`) with
 Run from the repository root with GCC, OpenMP, NumPy and Matplotlib in a fresh scratch directory.
 
 ```sh
-OMP_NUM_THREADS=1 python3 benchmark/bow_shock.py --continuous /tmp/astrotiger_bow_continuous
+OMP_NUM_THREADS=1 python3 benchmark/bow_shock.py --continuous /tmp/octoII_bow_continuous
 ```
 
 The [runner](bow_shock.py) builds the two pinned fluxes and writes separate outputs for this study. Use `--only old`, `--only new` and `--only analysis` to split the work, or `--output DIR` to change the destination. The 25³, 37³ and 49³ pairs used GCC 15.2 on Sagan with 1, 1 and 2 threads per run respectively. The 61³ pair used GCC 13.3 on MrCharlie with 12 threads per run. Both members of each pair used the same flags and hardware. OpenMP reduction order can affect the last digits of the balance errors.

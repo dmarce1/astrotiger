@@ -1,12 +1,12 @@
 // Full Cartesian Euler-Poisson experiment with a free boundary and no atmosphere.
-// Build against AstroTiger's nodal headers and FFTW double precision.
+// Build against OctoII's nodal headers and FFTW double precision.
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
-#ifdef ASTROTIGER_STELLAR_LIMITER_AUDIT
+#ifdef OCTOII_STELLAR_LIMITER_AUDIT
 #include <fstream>
 #endif
 #include <iomanip>
@@ -18,12 +18,12 @@
 #include <string>
 #include <vector>
 
-#ifndef ASTROTIGER_NODAL_MULTIGRID
+#ifndef OCTOII_NODAL_MULTIGRID
 #include <fftw3.h>
 #endif
 
 #include "nodal_stellar.hpp"
-#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
+#ifdef OCTOII_NODAL_SIMD_GRAVITY
 #include "nodal_simd_gravity.hpp"
 #endif
 
@@ -31,17 +31,17 @@ namespace {
 using namespace nodal::stellar;
 constexpr double G = 1 / (4 * std::numbers::pi), length = 10;
 
-#ifdef ASTROTIGER_NODAL_MULTIGRID
+#ifdef OCTOII_NODAL_MULTIGRID
 bool useSimdSmoother() {
-    auto const * const env = std::getenv("ASTROTIGER_GRAVITY_SMOOTHER");
+    auto const * const env = std::getenv("OCTOII_GRAVITY_SMOOTHER");
     std::string const mode = env ? env : "simd";
     if (mode != "simd" && mode != "scalar")
-        throw std::invalid_argument("ASTROTIGER_GRAVITY_SMOOTHER must be scalar or simd");
+        throw std::invalid_argument("OCTOII_GRAVITY_SMOOTHER must be scalar or simd");
     return mode == "simd";
 }
 
 nodal::HermiteOptions hermiteOptions() {
-    auto const * const env = std::getenv("ASTROTIGER_GRAVITY_HERMITE");
+    auto const * const env = std::getenv("OCTOII_GRAVITY_HERMITE");
     std::string const mode = env ? env : "0";
     if (mode == "0")
         return {};
@@ -53,7 +53,7 @@ nodal::HermiteOptions hermiteOptions() {
     if (mode.size() == 4 && mode.starts_with("jet") && mode.back() >= '1' && mode.back() <= '3')
         return {.degree = mode.back() - '0', .james = true, .independent = true};
     throw std::invalid_argument(
-        "ASTROTIGER_GRAVITY_HERMITE must be 0, 1..3, fv1..fv3, james1..james3 or jet1..jet3");
+        "OCTOII_GRAVITY_HERMITE must be 0, 1..3, fv1..fv3, james1..james3 or jet1..jet3");
 }
 
 struct Mesh : IsolatedMesh {
@@ -181,7 +181,7 @@ struct Mesh : Geometry {
 };
 #endif
 
-#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
+#ifdef OCTOII_NODAL_SIMD_GRAVITY
 using Run = nodal::SimdHydro<3, 4>::SelfGravity;
 #else
 using Run = Evolution<Mesh>;
@@ -535,7 +535,7 @@ struct TranslationError {
     }
 };
 
-#ifdef ASTROTIGER_STELLAR_LIMITER_AUDIT
+#ifdef OCTOII_STELLAR_LIMITER_AUDIT
 // Evaluate both corrections from identical floating-point data. Bypass only
 // the face density bound. Element positivity and all other repairs stay on.
 void auditLimiter(std::string const &path, Mesh &m, State &s, State const &start, State &a,
@@ -666,13 +666,13 @@ void auditLimiter(std::string const &path, Mesh &m, State &s, State const &start
     {
         Run run(m, setup.hllc, true, false);
         run.simdSurface = setup.simdSurface;
-#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
+#ifdef OCTOII_NODAL_SIMD_GRAVITY
         compare(run, "simd");
 #else
         compare(run, "scalar");
 #endif
     }
-#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
+#ifdef OCTOII_NODAL_SIMD_GRAVITY
     Evolution<Mesh> scalar(m, setup.hllc, true, false);
     compare(scalar, "scalar");
 #endif
@@ -783,11 +783,11 @@ int main(int argc, char **argv) try {
     double const dt = tdyn / count;
     int const steps = int(std::ceil(duration * count));
     Run run(m, flux == "HLLC", mode != "raw", mode == "fv");
-#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
-    if (auto const * const choice = std::getenv("ASTROTIGER_SURFACE")) {
+#ifdef OCTOII_NODAL_SIMD_GRAVITY
+    if (auto const * const choice = std::getenv("OCTOII_SURFACE")) {
         std::string const surface = choice;
         if (surface != "scalar" && surface != "simd")
-            throw std::invalid_argument("ASTROTIGER_SURFACE must be scalar or simd");
+            throw std::invalid_argument("OCTOII_SURFACE must be scalar or simd");
         run.simdSurface = surface == "simd";
     }
 #endif
@@ -803,8 +803,8 @@ int main(int argc, char **argv) try {
     run.policy = run.neighborHeat || policy == "positive" ? EnergyPolicy::positive :
         policy == "quadratic"                             ? EnergyPolicy::quadratic :
                                                             EnergyPolicy::original;
-#ifdef ASTROTIGER_STELLAR_LIMITER_AUDIT
-    if (auto const *path = std::getenv("ASTROTIGER_LIMITER_TRACE")) {
+#ifdef OCTOII_STELLAR_LIMITER_AUDIT
+    if (auto const *path = std::getenv("OCTOII_LIMITER_TRACE")) {
         if (!model || !rotating || (automatic && initial != "spin") || !(init.ke > 0))
             throw std::invalid_argument("Limiter audit needs spin auto or a rotating spinwb case");
         auditLimiter(path, m, s, start, a, b, anchor, run, init, omega, automatic, steps,
@@ -838,29 +838,29 @@ int main(int argc, char **argv) try {
            "fit_steps,fit_A,fit_C,fit_x,fit_y,fit_z,fit_residual,fit_dm,fit_dL,fit_drho,fit_dmomt,"
            "bar_c,bar_s,fallbacks,out_mass,out_energy,peak_mass_balance,now_mass_balance,"
            "peak_energy_balance,now_energy_balance";
-#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
+#ifdef OCTOII_NODAL_SIMD_GRAVITY
     std::cout << ",simd_width,simd_elements";
 #endif
-#ifdef ASTROTIGER_NODAL_TIMING
-#ifdef ASTROTIGER_NODAL_MULTIGRID
+#ifdef OCTOII_NODAL_TIMING
+#ifdef OCTOII_NODAL_MULTIGRID
     if (!m.gravity.reciprocal())
         std::cout << ",peak_binding_correction,outside_expansion";
 #endif
     std::cout << ",field_solves,hydro_s,gravity_s,advance_s";
     using Clock = std::chrono::steady_clock;
     Clock::duration advanceTime{};
-#ifdef ASTROTIGER_SURFACE_TIMING
+#ifdef OCTOII_SURFACE_TIMING
     std::cout << ",surface_width,surface_packs,surface_s";
     stellar_profile::surfaceTime = {};
     stellar_profile::surfacePacks = 0;
 #endif
-#ifdef ASTROTIGER_SMOOTHER_TIMING
+#ifdef OCTOII_SMOOTHER_TIMING
     std::cout << ",smoother_width,smoother_calls,smoother_s";
     stellar_profile::smootherTime = {};
     stellar_profile::smootherCalls = 0;
 #endif
 #endif
-#ifdef ASTROTIGER_NODAL_PROFILE
+#ifdef OCTOII_NODAL_PROFILE
     auto const finest = std::bit_ceil(2u * unsigned(M));
     stellar_profile::start(std::cout, finest);
 #endif
@@ -869,13 +869,13 @@ int main(int argc, char **argv) try {
     for (int step = 1; step <= steps; ++step) {
         try {
             double const stepSize = std::min(dt, tdyn * (duration - double(step - 1) / count));
-#ifdef ASTROTIGER_NODAL_TIMING
+#ifdef OCTOII_NODAL_TIMING
             auto const startStep = Clock::now();
 #endif
             STELLAR_REGION(hydro_other);
             run.advance(s, stepSize, a, b, anchor);
             STELLAR_REGION(idle);
-#ifdef ASTROTIGER_NODAL_TIMING
+#ifdef OCTOII_NODAL_TIMING
             advanceTime += Clock::now() - startStep;
 #endif
         } catch (std::domain_error const &) {
@@ -980,11 +980,11 @@ int main(int argc, char **argv) try {
                   << s.escapedMass / init.mass << ',' << s.escapedEnergy / std::abs(init.etot)
                   << ',' << peak.massBalance << ',' << now.massBalance << ',' << peak.energyBalance
                   << ',' << now.energyBalance;
-#ifdef ASTROTIGER_NODAL_SIMD_GRAVITY
+#ifdef OCTOII_NODAL_SIMD_GRAVITY
         std::cout << ',' << Run::width << ',' << z.simdElements;
 #endif
-#ifdef ASTROTIGER_NODAL_TIMING
-#ifdef ASTROTIGER_NODAL_MULTIGRID
+#ifdef OCTOII_NODAL_TIMING
+#ifdef OCTOII_NODAL_MULTIGRID
         if (!m.gravity.reciprocal())
             std::cout << ',' << z.peakBindingCorrection / std::abs(init.etot) << ','
                       << m.outsideExpansion;
@@ -992,21 +992,21 @@ int main(int argc, char **argv) try {
         using Seconds = std::chrono::duration<double>;
         std::cout << ',' << run.fieldSolves << ',' << Seconds(advanceTime - run.fieldTime).count()
                   << ',' << Seconds(run.fieldTime).count() << ',' << Seconds(advanceTime).count();
-#ifdef ASTROTIGER_SURFACE_TIMING
+#ifdef OCTOII_SURFACE_TIMING
         std::cout << ',' << (run.simdSurface ? Run::width : 1) << ',' << stellar_profile::surfacePacks
                   << ',' << Seconds(stellar_profile::surfaceTime).count();
 #endif
-#ifdef ASTROTIGER_SMOOTHER_TIMING
+#ifdef OCTOII_SMOOTHER_TIMING
         std::cout << ',' << m.gravity.smootherWidth() << ',' << stellar_profile::smootherCalls
                   << ',' << Seconds(stellar_profile::smootherTime).count();
 #endif
 #endif
-#ifdef ASTROTIGER_NODAL_PROFILE
+#ifdef OCTOII_NODAL_PROFILE
         stellar_profile::print(std::cout, finest);
 #endif
         std::cout << '\n';
     }
-#ifdef ASTROTIGER_NODAL_PROFILE
+#ifdef OCTOII_NODAL_PROFILE
     stellar_profile::stop();
 #endif
     return 0;

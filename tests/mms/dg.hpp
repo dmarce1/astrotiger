@@ -66,7 +66,7 @@ Result magnetic(mms::Profile const& profile, int width, double finalTime, double
 
 Result newtonian(mms::Profile const& profile, std::string const& physics, int order, int width,
     double finalTime, double cfl);
-#ifdef ASTROTIGER_REACTIVE_HYDRO
+#ifdef OCTOII_REACTIVE_HYDRO
 Result burning(int order, int width);
 struct DensityRate {
     double initial, rate, mean, highest, volume, lift, difference;

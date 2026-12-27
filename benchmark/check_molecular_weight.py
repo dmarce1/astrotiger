@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check evolved molecular weights with an AstroTiger build that enables Helmholtz."""
+"""Check evolved molecular weights with an OctoII build that enables Helmholtz."""
 
 import argparse
 from pathlib import Path
@@ -437,7 +437,7 @@ if __name__ == "__main__":
     parser.set_defaults(localities=2, distributed_threads=1)
     args = parser.parse_args()
     args.driver = args.driver.resolve()
-    with tempfile.TemporaryDirectory(prefix="astrotiger_mu_") as temp:
+    with tempfile.TemporaryDirectory(prefix="octoII_mu_") as temp:
         root = Path(temp).resolve()
         check(args.driver, root)
         check_saha(args.driver, root)

@@ -222,7 +222,7 @@ public:
     static bool reacting() {
         return Grid::reacting();
     }
-#ifdef ASTROTIGER_REACTIVE_HYDRO
+#ifdef OCTOII_REACTIVE_HYDRO
     double lastNuclearHeat() const requires(isHelmholtz) {
         return lastSourceHeat();
     }
@@ -356,7 +356,7 @@ private:
     Layout layout_;
     mutable std::vector<Grid> grids_;
     int speciesCount_ = 0;
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     bool deviceComposition_ = false;
 #endif
     std::vector<double> interfaceMass_, speciesMass_;
@@ -367,7 +367,7 @@ private:
     std::vector<Moments> moments_;
     mutable astro_cuda::hydro::EndpointCache<D, isSrhd> cudaBatch_;
     void hostState([[maybe_unused]] bool writable = false) const {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if constexpr (hasTracer) {
             if (cudaBatch_.pending.load())
                 publishEndpoint();
@@ -376,7 +376,7 @@ private:
         }
 #endif
     }
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     void publishEndpoint() const requires(hasTracer);
     double advanceEndpoint(double time, double finalTime) requires(hasTracer);
 #endif

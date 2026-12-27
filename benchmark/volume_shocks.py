@@ -1,4 +1,4 @@
-"""Cell-average density references for AstroTiger's stationary Euler cube.
+"""Cell-average density references for OctoII's stationary Euler cube.
 
 Run sod_3d at t=0.06 and sedov_3d at t=0.01 with --amr.levels=0,
 --output.enabled=true and --checkpoint.interval=100000 in clean run
@@ -12,7 +12,7 @@ dynamics", https://faculty.washington.edu/rjl/riemann_book/Euler_equations.html
 For Sedov we evaluate the spherical, uniform-density solution in Kamm (2000),
 sections 2 and 3, https://cococubed.com/papers/kamm_2000.pdf . This is a
 strong-shock comparison. The reference assumes a point explosion of unit
-energy into cold gas of unit density. AstroTiger heats the eight central
+energy into cold gas of unit density. OctoII heats the eight central
 cells and starts at pressure 1e-4 (include/hydro_problems.hpp). Thus both
 finite source size and ambient pressure contribute to the reported error.
 
@@ -43,7 +43,11 @@ def _density(name, width, time, directory):
     path = max(paths, key=lambda p: int(p.name.split(".")[1]))
     with h5py.File(path, "r") as file:
         a = file.attrs
-        if (a["astrotiger_amr_version"] != 2 or "srhd" in a or a["dimensions"] != 3
+        # Archived runs predate the OctoII checkpoint name.
+        version_key = "octoII_amr_version"
+        if version_key not in a:
+            version_key = "astro" "tiger_amr_version"
+        if (a[version_key] != 2 or "srhd" in a or a["dimensions"] != 3
                 or a["base_width"] != width or a["max_level"] != 0
                 or not math.isclose(a["gamma"], _GAMMA, rel_tol=1e-14)
                 or not math.isclose(a["time"], time, rel_tol=1e-12)):

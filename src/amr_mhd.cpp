@@ -17,7 +17,7 @@
 #include "amr_partition.hpp"
 #include "amr_simd.hpp"
 #include "amr_transfer.hpp"
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
 #include "cuda_backend.hpp"
 #include "cuda_mhd_basis.hpp"
 #include "cuda_mhd_faces.hpp"
@@ -122,7 +122,7 @@ size_t MHD<D, N>::coarseFineFaces() const {
 
 template <int D, int N>
 void MHD<D, N>::configure(Layout const &layout) {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     scratch_.value.reset();
 #endif
     local_ = {};

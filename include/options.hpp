@@ -45,7 +45,7 @@ struct Options {
         bool listProblems = false;
     } run;
 
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
     struct Burn {
         double density = 1.e7;
         double temperature = 1.e9;
@@ -72,7 +72,7 @@ struct Options {
     } abel;
 
     bool reacting() const {
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
         if (burn.hydro)
             return true;
 #endif
@@ -257,7 +257,7 @@ struct Options {
 
     void serialize(auto& ar, unsigned) {
         ar & run.problem & run.mode & run.configFile & run.finalTime & run.listProblems;
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
         ar & burn.density & burn.temperature & burn.fuel & burn.hydro & burn.timeUnit;
         ar & burn.maxEnergyFraction & burn.slot & burn.initial;
 #endif
@@ -313,7 +313,7 @@ struct Options {
             for (auto& mass : abel.initial)
                 ar & mass;
         }
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
         if constexpr (requires { ar >> hydro.species; }) {
             if (burn.hydro)
                 hydro.composition.useMassNumbers();

@@ -258,7 +258,7 @@ Report evolve(double constant, double end) {
         }
         dark_matter::validate(block.particles, config.length);
     });
-    auto const chain = c::create_channel_communicator("/astrotiger/dark_matter/ordered/",
+    auto const chain = c::create_channel_communicator("/octoII/dark_matter/ordered/",
         c::num_sites_arg{d::sites()}, c::this_site_arg{d::rank()}).get();
     std::optional<Worker> worker;
     checked([&] { worker.emplace(config, block, report, chain); });

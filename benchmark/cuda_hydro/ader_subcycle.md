@@ -52,7 +52,7 @@ of publishing endpoints. The measurements do not isolate PCIe time.
 
 ## Protocol
 
-The comparison freezes AstroTiger at `d4fd188` for both machines.
+The comparison freezes OctoII at `d4fd188` for both machines.
 The candidate adds the mechanical CUDA hydro split from `14ddddf`
 and these ADER changes. Both executables use strict floating point,
 one HPX worker per physical core, a bound controller and identical

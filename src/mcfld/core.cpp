@@ -87,9 +87,9 @@ void validateConfig(Config const& c) {
     if (c.subcellInterface && (c.amrLevels || c.cuda)) {
         throw std::invalid_argument("MCFLD cut-cell reconstruction requires uniform CPU transport");
     }
-#ifndef ASTROTIGER_MCFLD_CUDA
+#ifndef OCTOII_MCFLD_CUDA
     if (c.cuda) {
-        throw std::invalid_argument("MCFLD CUDA requires a build with ASTROTIGER_CUDA=ON");
+        throw std::invalid_argument("MCFLD CUDA requires a build with OCTOII_CUDA=ON");
     }
 #endif
     auto positive = [](auto x) { return isfinite(x) && x > decltype(x){}; };

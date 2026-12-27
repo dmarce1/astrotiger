@@ -37,7 +37,7 @@ def shell(folder, n, end):
     bounds = limits(radii, False)
     for i, path in enumerate(paths):
         t, r, _, rho, light = np.fromfile(path, dtype=dtype)[0]
-        detail = f"AstroTiger   /   {n}³   ·   M1 radiation hydrodynamics"
+        detail = f"OctoII   /   {n}³   ·   M1 radiation hydrodynamics"
         image, draw = canvas("When light moves matter", detail, t)
         blend = np.clip((t/end-.12)/.17, 0, 1)
         if blend < 1:

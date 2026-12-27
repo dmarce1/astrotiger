@@ -1,4 +1,4 @@
-# Gray Monte Carlo and diffusion in AstroTiger
+# Gray Monte Carlo and diffusion in OctoII
 
 The `mcfld` problem runs the MCFLD project's gray radiation solver on a uniform or
 adaptive three-dimensional Cartesian mesh. It follows photon packets in transparent
@@ -9,13 +9,13 @@ limiter. Use the hybrid or packet modes when the diffusion approximation fails.
 ## Running the reference problems
 
 The solver uses the header-only Boost.Units library. Build the usual
-`astrotiger` target. A small comparison with the original CPU code takes two
+`octoII` target. A small comparison with the original CPU code takes two
 steps on a 100 cm box, with an optically thin half and an opaque half.
 
 ```sh
-./build/astrotiger --run.problem=mcfld --grid.cellsPerAxis=4 --run.finalTime=.04
-./build/astrotiger --run.problem=mcfld --mcfld.hydro=true --mcfld.velocityX=1e5
-./build/astrotiger --run.problem=mcfld --run.mode=sphere --mcfld.subcellInterface=true --run.finalTime=.05
+./build/octoII --run.problem=mcfld --grid.cellsPerAxis=4 --run.finalTime=.04
+./build/octoII --run.problem=mcfld --mcfld.hydro=true --mcfld.velocityX=1e5
+./build/octoII --run.problem=mcfld --run.mode=sphere --mcfld.subcellInterface=true --run.finalTime=.05
 ```
 
 Use `run.mode` to select initial data and `mcfld.transport` to choose the
@@ -78,8 +78,8 @@ leaf and 2:1 face balance, including across periodic boundaries. The default
 of zero keeps the original uniform mesh. The examples below use the CPU.
 
 ```sh
-./build/astrotiger --run.problem=mcfld --amr.levels=2 --amr.regridInterval=1 --grid.cellsPerAxis=4 --run.finalTime=.06
-./build/astrotiger --run.problem=mcfld --run.mode=sod --amr.levels=1 --amr.layout=octree --run.finalTime=.04
+./build/octoII --run.problem=mcfld --amr.levels=2 --amr.regridInterval=1 --grid.cellsPerAxis=4 --run.finalTime=.06
+./build/octoII --run.problem=mcfld --run.mode=sod --amr.levels=1 --amr.layout=octree --run.finalTime=.04
 ```
 
 * `grid.cellsPerAxis` sets the root resolution. One refinement replaces
@@ -157,7 +157,7 @@ Use an HPX build with a working parcelport, at least two localities and
 `amr.levels>0`. For example, with the launcher configured for your HPX build,
 
 ```sh
-hpxrun.py -l 2 -t 1 -- ./build/astrotiger --run.problem=mcfld \
+hpxrun.py -l 2 -t 1 -- ./build/octoII --run.problem=mcfld \
   --grid.cellsPerAxis=4 --amr.levels=2 --amr.distributed=true \
   --amr.partition=morton --amr.subcycle=true --run.finalTime=.04
 ```
@@ -190,7 +190,7 @@ for each locality in the launcher to select distinct GPUs. Localities can
 share a GPU for correctness checks if their combined allocations fit.
 
 ```sh
-hpxrun.py -l 2 -t 1 -- ./build_gpu/astrotiger --run.problem=mcfld \
+hpxrun.py -l 2 -t 1 -- ./build_gpu/octoII --run.problem=mcfld \
   --grid.cellsPerAxis=4 --amr.levels=2 --amr.partition=morton \
   --amr.distributed=true --mcfld.cuda=true --run.finalTime=.06
 ```
@@ -226,9 +226,9 @@ precision and require compute capability 6.0 or later. Set the CMake
 architecture to match the target GPU, for example 86 for SM 8.6.
 
 ```sh
-cmake -S . -B build_gpu -DCMAKE_BUILD_TYPE=Release -DASTROTIGER_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86
-cmake --build build_gpu --target astrotiger mcfld_cuda_tests
-./build_gpu/astrotiger --run.problem=mcfld --amr.levels=1 --mcfld.cuda=true --run.finalTime=.04
+cmake -S . -B build_gpu -DCMAKE_BUILD_TYPE=Release -DOCTOII_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86
+cmake --build build_gpu --target octoII mcfld_cuda_tests
+./build_gpu/octoII --run.problem=mcfld --amr.levels=1 --mcfld.cuda=true --run.finalTime=.04
 ctest --test-dir build_gpu -R '^McfldCuda[.]' --output-on-failure
 ```
 
@@ -304,7 +304,7 @@ self-gravitating star requires additional gravity and initialization machinery.
 ## Verification and references
 
 ```sh
-cmake --build build --target mcfld_tests astrotiger
+cmake --build build --target mcfld_tests octoII
 ctest --test-dir build --output-on-failure -R '^(Mcfld(Amr|Mesh|Regrid|Clock|Subcycle)?[.]|Problems[.]Mcfld|AmrDistributed[.]Mcfld)'
 ```
 
@@ -313,9 +313,9 @@ and [regridding](tests/test_mcfld_regrid.cpp) tests check 2:1 balance,
 unequal-volume diffusion, gas conservation and photon ownership.
 [Hydro](tests/test_mcfld_hydro_subcycle.cpp) and
 [radiation](tests/test_mcfld_clock.cpp) tests check level clocks and
-coarse–fine synchronization. Configure `ASTROTIGER_AMR_LAUNCHER` for the
+coarse–fine synchronization. Configure `OCTOII_AMR_LAUNCHER` for the
 [HPX comparison](benchmark/check_mcfld_hpx.py), or run it directly with
-`python3 benchmark/check_mcfld_hpx.py ./build/astrotiger --launcher hpxrun.py`.
+`python3 benchmark/check_mcfld_hpx.py ./build/octoII --launcher hpxrun.py`.
 It compares the leaf fields, mesh, counters and energy budget against one
 locality for each partition policy. With a CUDA build and a GPU visible
 on every locality, add `--cuda` to compare distributed CUDA with both

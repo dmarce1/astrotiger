@@ -3,7 +3,7 @@
 #include <stdexcept>
 #include <utility>
 
-#ifdef ASTROTIGER_MCFLD_CUDA
+#ifdef OCTOII_MCFLD_CUDA
 #include "mcfld/cuda_transport.hpp"
 #endif
 #include "distribution.hpp"
@@ -191,7 +191,7 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
             grid, config_, packets, dt, fleck, frameVelocity_, diagnostics));
         return;
     }
-#ifdef ASTROTIGER_MCFLD_CUDA
+#ifdef OCTOII_MCFLD_CUDA
     if (config_.cuda) {
         try {
             commit(transportCuda(grid, config_, packets, fleck, frameVelocity_, dt));

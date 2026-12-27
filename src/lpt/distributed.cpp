@@ -29,7 +29,7 @@ namespace {
     // communicator's destruction. The sequence is collective like planning.
     std::string nextName() {
         static std::size_t invocation = 0;
-        return "/astrotiger/2lpt/" + std::to_string(++invocation) + "/";
+        return "/octoII/2lpt/" + std::to_string(++invocation) + "/";
     }
 
     class HpxGroup final : public Group {

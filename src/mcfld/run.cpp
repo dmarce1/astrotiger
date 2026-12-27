@@ -8,7 +8,7 @@
 #include <string>
 
 #include "amr_regrid.hpp"
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
 #include "cuda_backend.hpp"
 #endif
 #include "distribution.hpp"
@@ -121,8 +121,8 @@ void runMcfld(Run const& run) {
     }
     Grid grid(c);
     initializeProblem(grid, c);
-#ifdef ASTROTIGER_CUDA
-    // Honor AstroTiger's common selection once per run. A regrid must
+#ifdef OCTOII_CUDA
+    // Honor OctoII's common selection once per run. A regrid must
     // not change arithmetic backends partway through the trajectory.
     if (!c.cuda && !c.subcellInterface) {
         c.cuda = astro_cuda::enabled(grid.size());

@@ -18,7 +18,7 @@
 
 namespace dark_matter {
 
-#ifdef ASTROTIGER_2LPT
+#ifdef OCTOII_2LPT
 std::vector<Particle> generate2Lpt(cosmology::LptParameters const& parameters, double a,
     double length, std::size_t count, double gravityConstant) {
     int const n = lpt::side(count, parameters.closePack);

@@ -32,14 +32,14 @@ These runs use a Courant number of 0.25 except for the diagnostic at 0.125. Both
 
 The six thermal sphere profiles were regenerated at `10df9e4` on Sagan. Their original cooling profiles were reproduced exactly on the parent `87f6fe9`. The other profiles are retained from `09669ab` (solver sources identical to `9376b8c`). Both Release builds used GCC 15.2, native CPU optimizations and 64 polar nodes for M2 and M3. The plotting dependencies are Python 3, NumPy and Matplotlib. Lato is optional.
 
-From this comparison directory, point `ASTROTIGER` to the absolute path of the Release executable. A fresh output directory keeps the checked-in figures unchanged.
+From this comparison directory, point `OCTOII` to the absolute path of the Release executable. A fresh output directory keeps the checked-in figures unchanged.
 
 ```bash
-export ASTROTIGER=/absolute/path/to/build/astrotiger
-export ASTROTIGER_RESULTS="$(mktemp -d)"
-export ASTROTIGER_REVISION=10df9e4
+export OCTOII=/absolute/path/to/build/octoII
+export OCTOII_RESULTS="$(mktemp -d)"
+export OCTOII_REVISION=10df9e4
 bash tools/run.sh
 python3 tools/plot.py
 ```
 
-To reproduce the mixed-revision atlas, first run all cases with the original executable from `09669ab`. Then point `ASTROTIGER` at the `10df9e4` build, use the same results directory, and run `bash tools/run.sh ensman_{heating,cooling}_m{1,2,3}` before plotting. Adjust the revision label when testing another build. The driver runs one HPX worker per invocation and honors the process CPU mask. For parallel runs, give each invocation a disjoint list of suffixed case names and a distinct CPU. Wait for all jobs before plotting. Each run writes a CSV in `profiles/` and its console diagnostics in `logs/`. The supplementary runs go in `defaults/`. The plotter validates the profiles and writes the vector PDF, summary and per-problem PNGs, and two CSV tables. With the supplied raw profiles, only the plotting command is needed after pointing `ASTROTIGER_RESULTS` to their parent directory.
+To reproduce the mixed-revision atlas, first run all cases with the original executable from `09669ab`. Then point `OCTOII` at the `10df9e4` build, use the same results directory, and run `bash tools/run.sh ensman_{heating,cooling}_m{1,2,3}` before plotting. Adjust the revision label when testing another build. The driver runs one HPX worker per invocation and honors the process CPU mask. For parallel runs, give each invocation a disjoint list of suffixed case names and a distinct CPU. Wait for all jobs before plotting. Each run writes a CSV in `profiles/` and its console diagnostics in `logs/`. The supplementary runs go in `defaults/`. The plotter validates the profiles and writes the vector PDF, summary and per-problem PNGs, and two CSV tables. With the supplied raw profiles, only the plotting command is needed after pointing `OCTOII_RESULTS` to their parent directory.

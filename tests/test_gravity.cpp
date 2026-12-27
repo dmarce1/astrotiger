@@ -38,7 +38,7 @@ TEST(Gravity, InvalidRequestsAndNonconvergence) {
     EXPECT_THROW(solver.solve(rho), std::runtime_error);
     Solver fixed(8, 1, {.boundary = Boundary::periodic, .symmetricCycles = 1});
     EXPECT_THROW(fixed.solve(rho), std::runtime_error);
-#ifndef ASTROTIGER_JAMES
+#ifndef OCTOII_JAMES
     EXPECT_THROW(Solver(8, 1, {.boundary = Boundary::james}), std::invalid_argument);
 #endif
 }
@@ -95,7 +95,7 @@ TEST(Gravity, PeriodicFixedCyclesAreLinearAndReciprocal) {
     checkSymmetricCycles(Boundary::periodic);
 }
 
-#ifdef ASTROTIGER_JAMES
+#ifdef OCTOII_JAMES
 TEST(Gravity, JamesFixedCyclesAreLinearAndReciprocal) {
     checkSymmetricCycles(Boundary::james);
 }
@@ -188,7 +188,7 @@ TEST(Gravity, SimdRedBlackCyclesMatchScalar) {
     checkSmootherParity(Boundary::periodic, 16, 2, 2);
     checkSmootherParity(Boundary::periodic, 32, 0, 2);
     checkSmootherParity(Boundary::multipole, 32, 0, 2);
-#ifdef ASTROTIGER_JAMES
+#ifdef OCTOII_JAMES
     checkSmootherParity(Boundary::james, 16, 2, 2);
 #endif
 }
@@ -203,7 +203,7 @@ TEST(Gravity, SimdSmootherMatchesScalar) {
     checkSmootherParity(Boundary::periodic, 64, 2);
     checkSmootherParity(Boundary::periodic, 32, 0);
     checkSmootherParity(Boundary::multipole, 32, 0);
-#ifdef ASTROTIGER_JAMES
+#ifdef OCTOII_JAMES
     checkSmootherParity(Boundary::james, 16, 1);
     checkSmootherParity(Boundary::james, 32, 2);
     checkSmootherParity(Boundary::james, 16, 0);
@@ -341,7 +341,7 @@ TEST(Gravity, OffAxisHarmonicsMatchLegendreAdditionTheorem) {
     EXPECT_TRUE(solver.solve(rho).outsideExpansion);
 }
 
-#ifdef ASTROTIGER_JAMES
+#ifdef OCTOII_JAMES
 TEST(Gravity, JamesCornerSourceMatchesInfiniteLattice) {
     // Independent reference: integrate cos(k.x)/symbol(k) over [0,pi]^3
     // with measure dk/pi^3. Split by largest component, map each pyramid
@@ -443,7 +443,7 @@ TEST(Gravity, MultipoleSecondAndFourthOrder) {
     checkRefinement(Boundary::multipole);
 }
 
-#ifdef ASTROTIGER_JAMES
+#ifdef OCTOII_JAMES
 TEST(Gravity, JamesSecondAndFourthOrder) {
     checkRefinement(Boundary::james);
 }

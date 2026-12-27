@@ -2,12 +2,12 @@
 # Run named three-closure benchmarks in an isolated output directory.
 set -eu
 cd "$(dirname "$0")/.."
-if [[ -n "${ASTROTIGER_RESULTS:-}" ]]; then
-    mkdir -p "$ASTROTIGER_RESULTS"
-    cd "$ASTROTIGER_RESULTS"
+if [[ -n "${OCTOII_RESULTS:-}" ]]; then
+    mkdir -p "$OCTOII_RESULTS"
+    cd "$OCTOII_RESULTS"
 fi
 mkdir -p profiles logs
-: "${ASTROTIGER:?Set ASTROTIGER to the absolute path of the Release executable.}"
+: "${OCTOII:?Set OCTOII to the absolute path of the Release executable.}"
 export APEX_DISABLE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 run() {
     id="$1"
@@ -19,8 +19,8 @@ run() {
     echo "$(date -Iseconds) $id"
     (
       cd "$tmp"
-      echo "astrotiger --hpx:threads=1 --hpx:use-process-mask --hpx:print-bind --run.problem=$id --radiation.clightRsla=1 $*"
-      "$ASTROTIGER" --hpx:threads=1 --hpx:use-process-mask --hpx:print-bind --run.problem="$id" --radiation.clightRsla=1 "$@"
+      echo "octoII --hpx:threads=1 --hpx:use-process-mask --hpx:print-bind --run.problem=$id --radiation.clightRsla=1 $*"
+      "$OCTOII" --hpx:threads=1 --hpx:use-process-mask --hpx:print-bind --run.problem="$id" --radiation.clightRsla=1 "$@"
     ) >"$log" 2>&1 || { tail -20 "$log"; exit 1; }
     test -s "$tmp/$name.csv" || { ls -al "$tmp"; tail -5 "$log"; exit 1; }
     mv "$tmp/$name.csv" "profiles/$id.csv"
@@ -43,7 +43,7 @@ if [[ " $* " == *" radiation_m2 "* || " $* " == *" radiation_m3 "* ]]; then
     mkdir -p defaults
     for id in "$@"; do
         if [[ "$id" == radiation_m[23] ]]; then
-            (cd defaults; "$ASTROTIGER" --hpx:threads=1 --hpx:use-process-mask --hpx:print-bind \
+            (cd defaults; "$OCTOII" --hpx:threads=1 --hpx:use-process-mask --hpx:print-bind \
                 --run.problem="$id" --radiation.clightRsla=1 > "$id.log" 2>&1)
         fi
     done
