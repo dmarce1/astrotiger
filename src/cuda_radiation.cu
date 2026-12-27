@@ -547,9 +547,9 @@ bool evolve(TransportBuffers &buffers, RadiationGrid grid, void const *input, vo
     auto &failed = buffers.failed;
     old.reserve(length);
     next.reserve(length);
-    // Copy only the active region. A halo is present on the host for
-    // reflected octants, while the generic periodic API is already packed.
-    int const pad = grid.mirror < 0 ? 0 : 2;
+    // The device always stores the interior. Mirror geometry and host
+    // pitch are independent for callers with compact octants.
+    int const pad = grid.mirror < 0 || grid.packedOctant ? 0 : 2;
     constexpr auto bytes = fields * sizeof(double);
     auto const transfer = [&](void *host, cudaMemcpyKind direction) {
         auto const cpu = make_cudaPitchedPtr(host, (nx + pad) * bytes, nx * bytes, ny + pad);
@@ -765,14 +765,14 @@ struct GrayWorkspace::Storage : TransportBuffers {
 
 bool GrayWorkspace::step(int rank, RadiationGrid grid, void const *input, void *output,
     double courant, double damping, AngularRule rule) {
-    // The caller has packed a periodic grid. Octants have different host
-    // pitches and are handled by the resident multi-step interface.
-    if (grid.mirror != -1 || !input || !output || (rank != 2 && rank != 3) ||
+    // Only compact grids can reuse this workspace.
+    if ((grid.packedOctant ? grid.mirror < 0 || grid.mirror > 1 : grid.mirror != -1) ||
+        !input || !output || (rank != 2 && rank != 3) ||
         !rule.data || rule.n <= 0 || rule.n % 2 || rule.n > std::numeric_limits<int>::max() / rule.n)
         return false;
     int count = 1;
     for (int width : grid.extent) {
-        if (width <= 0 || width > std::numeric_limits<int>::max() / count)
+        if (width <= 0 || width <= grid.mirror || width > std::numeric_limits<int>::max() / count)
             return false;
         count *= width;
     }
@@ -803,6 +803,11 @@ bool GrayWorkspace::step(int rank, RadiationGrid grid, void const *input, void *
 
 bool radiationTransport(int rank, RadiationGrid grid, void const *input, void *output, int steps,
     double courant, double damping, double faceDepth, AngularRule rule) {
+    if (grid.packedOctant) {
+        if (grid.mirror < 0 || grid.mirror > 1) return false;
+        for (int width : grid.extent)
+            if (width <= grid.mirror) return false;
+    }
     TransportBuffers buffers;
     switch (rank) {
     case 1:

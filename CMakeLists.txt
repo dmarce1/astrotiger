@@ -338,6 +338,13 @@ if(BUILD_TESTING)
       $<TARGET_FILE:check_amr_hydro_vote> ${amr_hpx_options})
     set_tests_properties(AmrDistributed.HydroVote PROPERTIES PROCESSORS 2 TIMEOUT 60
       ENVIRONMENT "APEX_DISABLE=1;ASTROTIGER_CUDA=0;ASTROTIGER_AMR_PROFILE=1")
+    add_executable(check_amr_partial tests/test_amr_partial.cpp)
+    target_link_libraries(check_amr_partial PRIVATE amr_hydro)
+    target_compile_options(check_amr_partial PRIVATE ${CXX_FLAGS})
+    add_test(NAME AmrDistributed.FieldHalos COMMAND ${amr_launcher}
+      $<TARGET_FILE:check_amr_partial> ${amr_hpx_options})
+    set_tests_properties(AmrDistributed.FieldHalos PROPERTIES PROCESSORS 2 TIMEOUT 180
+      ENVIRONMENT "APEX_DISABLE=1;ASTROTIGER_CUDA=0")
     add_executable(check_amr_slabs tests/check_amr_slabs.cpp)
     target_link_libraries(check_amr_slabs PRIVATE amr_parallel gravity)
     target_compile_options(check_amr_slabs PRIVATE
@@ -1536,6 +1543,7 @@ if(BUILD_TESTING)
     tests/test_scale_factor.cpp
     tests/test_moving_flux.cpp
     tests/test_rotating_hydro.cpp
+    tests/test_amr_halos.cpp
     tests/test_amr_layout.cpp
     tests/test_box.cpp
     tests/test_indices.cpp
@@ -1551,6 +1559,7 @@ if(BUILD_TESTING)
     tests/test_gaussian_pulse.cpp
     tests/test_radiation_problems.cpp
     tests/test_ensman.cpp
+    tests/test_gaussian_octant.cpp
     tests/test_periodic_radiation.cpp
     tests/test_transport_simd.cpp
     tests/test_gray_simd.cpp
@@ -1580,6 +1589,7 @@ if(BUILD_TESTING)
     src/m4_slab.cpp
     src/m2_transport.cpp
     src/gaussian_pulse.cpp
+    tests/test_uniform_limiter.cpp
     tests/test_subgrid.cpp
     tests/test_ader.cpp
     tests/test_physics.cpp

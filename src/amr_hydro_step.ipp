@@ -676,7 +676,7 @@ void HydroImpl<I, D, Model>::attempt(
         }
         // A still-open parent is halfway through its step at this endpoint.
         Stage const endpoint{0, finish};
-        exchangeTraces(finish, Trace::state);
+        exchangeTraces(finish, Trace::endpoint);
         constexpr int scratch = RK::stageCount() - 1;
         bool const synchronized = hasTracer && tick + 1 == fineSteps;
         // A distributed limiter reads the new neighbor state, so it must

@@ -81,6 +81,40 @@ inline void directionalMaximum(std::valarray<T> const &energy, std::valarray<T> 
     }
 }
 
+// Store only the two face strips along each axis. The last-axis strips
+// bookend each contiguous row, keeping shifted SIMD loads valid even
+// for patches shorter than a pack. Other faces follow in axis order.
+template <int D>
+struct LimiterLayout {
+    using Cells = Box<D, int>;
+    Cells cells, rows;
+    std::array<size_t, D> offset{};
+    size_t count;
+
+    explicit LimiterLayout(Cells const &box)
+      : cells(box), rows(box.pad(D - 1, 1)), count(rows.volume()) {
+        for (int d = 0; d < D - 1; ++d) {
+            offset[d] = count;
+            count += 2 * (box.volume() / box.span(d));
+        }
+    }
+
+    size_t face(int d, typename Cells::Point const &point) const {
+        if (d == D - 1) return rows.flatten(point);
+        auto const strip = cells.slice(d, point[d]);
+        return offset[d] + strip.flatten(point) +
+            (point[d] >= cells.upperBound(d) ? strip.volume() : 0);
+    }
+
+    size_t neighbor(typename Cells::Point point, size_t center, int d, int sign) const {
+        point[d] += sign;
+        if (d != D - 1 && (point[d] < cells.lowerBound(d) || point[d] >= cells.upperBound(d)))
+            return face(d, point);
+        auto const stride = rows.strides()[d];
+        return sign < 0 ? center - stride : center + stride;
+    }
+};
+
 // Include the one-cell halo filled from the coarse and fine donors. The
 // contiguous dimension of a small octree patch can be shorter than a pack.
 template <int D>

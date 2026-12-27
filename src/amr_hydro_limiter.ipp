@@ -60,22 +60,22 @@ auto HydroImpl<I, D, Model>::predict(Cell cell, int field, Prediction weights) c
 template <typename I, int D, template <typename, int> class Model>
 typename HydroImpl<I, D, Model>::Fields HydroImpl<I, D, Model>::padded(int p, Stage stage) const {
     auto const& box = region(p).box;
-    auto const global = box.pad(1);
-    auto result = Grid::createSubgrid(global.volume());
-    // The final coordinate is contiguous. Recompute the padded offset for
-    // each row so the two halo rows between successive 3D slabs are skipped.
+    simd_detail::LimiterLayout<D> const global(box);
+    constexpr int modes = hasTracer ? Grid::kModeVolume : Grid::kLowerModes;
+    auto result = Grid::createSubgrid(global.count, modes);
+    // Only the two last-axis ghosts interrupt successive interior rows.
     forEach(box.slice(D - 1, box.lowerBound(D - 1)), [&](Point const& x) {
         auto const src = box.flatten(x);
-        auto const dst = global.flatten(x);
+        auto const dst = global.rows.flatten(x);
         for (int f = 0; f < Grid::kFieldCount; ++f) {
-            for (int m = 0; m < Grid::kModeVolume; ++m) {
+            for (int m = 0; m < modes; ++m) {
                 std::copy_n(&state(p)[f][m][src], box.span(D - 1), &result[f][m][dst]);
             }
         }
     });
-    for (auto const& face : exchange_.halos[p].faces) {
-        for (auto const& g : face) {
-            int const dst = global.flatten(g.point);
+    for (int d = 0; d < D; ++d) {
+        for (auto const& g : exchange_.halos[p].faces[d]) {
+            auto const dst = global.face(d, g.point);
             auto const [q, j] = g.donors[0];
             for (int f = 0; f < Grid::kFieldCount; ++f) {
                 auto& row = result[f];
@@ -83,16 +83,17 @@ typename HydroImpl<I, D, Model>::Fields HydroImpl<I, D, Model>::padded(int p, St
                     for (int c = 0; c < (1 << D); ++c) {
                         auto const values =
                             restrictChild<D, order>(predict(g.donors[c], f, stage.fine()), c);
-                        for (int m = 0; m < Grid::kModeVolume; ++m) {
+                        for (int m = 0; m < modes; ++m) {
                             row[m][dst] += values[m];
                         }
                     }
                 } else if (g.child >= 0) {
                     auto const values = prolong<D, order>(
                         predict(g.donors[0], f, stage.coarse(region(q).level)), g.child);
-                    cell_simd::store(row, dst, values);
+                    for (int m = 0; m < modes; ++m)
+                        row[m][dst] = values[m];
                 } else {
-                    for (int m = 0; m < Grid::kModeVolume; ++m) {
+                    for (int m = 0; m < modes; ++m) {
                         row[m][dst] = state(q)[f][m][j];
                     }
                 }
@@ -168,8 +169,20 @@ void HydroImpl<I, D, Model>::synchronizeTau(int p, Stage stage) requires(hasTrac
             auto const [q, i] = g.donors[j];
             if (region(q).level < stage.firstLevel) {
                 auto const weights = stage.coarse(region(q).level);
-                maximum =
-                    std::max(maximum, predict(g.donors[j], Grid::kDimensionCount + 1, weights)[0]);
+                auto const &donor = grids_[q];
+                double value;
+                if constexpr (kAder) {
+                    using Basis = ader::Basis<D, order, Degree::total>;
+                    constexpr int zero = Basis::average[0];
+                    constexpr int two = Basis::time[Basis::time[zero].higher].higher;
+                    auto const &e = donor.spaceTime_[D + 1];
+                    value = e[zero][i] - 0.5 * e[two][i];
+                } else {
+                    value = donor.nState_[D + 1][0][i];
+                    value += weights.k0 * donor.stageStates_[0][D + 1][0][i];
+                    value += weights.k1 * donor.stageStates_[1][D + 1][0][i];
+                }
+                maximum = std::max(maximum, value);
             } else {
                 maximum = std::max(maximum, state(q).getEnergy()[0][i]);
             }
