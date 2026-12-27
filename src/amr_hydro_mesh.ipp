@@ -285,14 +285,10 @@ void HydroImpl<I, D, Model>::install(Layout const& layout, Exchange&& plan,
         if (!owns(p)) {
             Point extent;
             extent.fill(1);
-            // CUDA batches have a fixed input stride, even on host fallback.
-            // On CPU only the energy mean needs edge and corner storage.
+            // On both backends only the host energy stencil reads
+            // diagonal donors. Device limiter rows stop at the volume prefix.
             auto const donors = partition_->ghostCount(p);
-#ifdef ASTROTIGER_CUDA
-            int const volumes = donors;
-#else
             int const volumes = partition_->volumeCount(p);
-#endif
             extent.back() = std::max(1, volumes);
             grids_.emplace_back(Region<D>(extent), 1.0 / (width_ << level));
             auto &remote = grids_.back();
@@ -302,7 +298,6 @@ void HydroImpl<I, D, Model>::install(Layout const& layout, Exchange&& plan,
             } else {
                 remote.stageStates_.back() = {};
             }
-#ifndef ASTROTIGER_CUDA
             if (!volumes) {
                 remote.np1State_ = {};
                 if constexpr (kAder) {
@@ -330,7 +325,6 @@ void HydroImpl<I, D, Model>::install(Layout const& layout, Exchange&& plan,
                     }
                 }
             }
-#endif
             if constexpr (D == 3 && hasTracer) {
                 for (int d = 0; d < D; ++d) {
                     grids_.back().motion_.origin[d] = box.lowerBound(d);

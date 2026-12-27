@@ -42,10 +42,9 @@ serving multiple stencils supplies their union.
 The CPU patch limiter allocates V + 2 sum(V / n[d]) slots per required
 mode for a box of volume V and axis lengths n[d]. A 4³ leaf uses 160
 slots per mode instead of 216. The full 216-slot shell is retained for
-the single energy maximum. CPU remote storage adds diagonal slots only
-to the energy rows that can be read. CUDA hydro batches currently use a
-fixed stride over the donor list. Their host mirror keeps dense rows for
-that layout, while the HPX packet is field-selective on both backends.
+the single energy maximum. Remote storage adds diagonal slots only to
+the host energy rows that can be read. CUDA hydro batches import just
+the face and volume slots. The host handles the entropy stencil.
 
 ## Other paths
 
@@ -119,3 +118,8 @@ every case, including the timestep and the gravity donor check.
 These are application counters on a deliberately interleaved layout.
 The saving depends on which donors cross rank boundaries. The table
 does not measure peak memory, wire bytes or execution time.
+
+The two-locality test was also run with CUDA enabled on an RTX 3090.
+Every case matched its same-backend one-locality reference. Euler RK,
+ADER and 2D SRHD used device paths. The 3D SRHD and Helmholtz cases
+used their host fallbacks. The standard CTest registration selects CPU.
