@@ -24,14 +24,25 @@ namespace {
 
     // Real and imaginary parts of r^l P_l^m(cos theta) exp(i m phi).
     // Omit the Condon-Shortley phase on both sides of the addition theorem.
-    template <typename V>
+    template <bool target = false, typename V>
     void harmonics(std::array<V, 3> const &x, int degree, auto &&visit) {
         V const r2 = radius2(x);
         V re = 1, im = 0;
         int index = 0;
         for (int m = 0; m <= degree; ++m) {
             V prev = 0, p = 1;
-            for (int l = m; l <= degree; ++l) {
+            int l = m;
+            if constexpr (target) {
+                // Ghost coordinates are bounded. Seed l=m+1 directly, avoiding
+                // division by one. Keep a single accumulation site for sources.
+                visit(index++, re, im);
+                if (m == degree)
+                    break;
+                prev = 1;
+                p = (2 * m + 1) * x[2];
+                ++l;
+            }
+            for (; l <= degree; ++l) {
                 visit(index++, p * re, p * im);
                 if (l == degree)
                     break;
@@ -122,7 +133,7 @@ namespace {
                         V const inv = 1 / radius2(x);
                         std::array<V, 3> const y{x[0] * inv, x[1] * inv, x[2] * inv};
                         V phi(0);
-                        harmonics(y, degree, [&](int a, V re, V im) {
+                        harmonics<true>(y, degree, [&](int a, V re, V im) {
                             phi += moments[a][0] * re + moments[a][1] * im;
                         });
                         V const value = phi * sqrt(inv);

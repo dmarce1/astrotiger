@@ -214,9 +214,15 @@ public:
                 double const b = faces_[p][d];
                 State const l = trace(cells_[p], d, b);
                 State const r = trace(cells_[q], d, b);
-                auto const sl = l.eigenvalues(d), sr = r.eigenvalues(d);
-                speed = std::max({speed, -sl.lower(), sl.upper(), -sr.lower(), sr.upper()});
-                State const flux = outlet ? boundary(p, 1) : solveRiemannProblem(l, r, d, 0.);
+                State flux;
+                if (outlet) {
+                    // The outlet flux uses different states from the CFL traces.
+                    auto const sl = l.eigenvalues(d), sr = r.eigenvalues(d);
+                    speed = std::max({speed, -sl.lower(), sl.upper(), -sr.lower(), sr.upper()});
+                    flux = boundary(p, 1);
+                } else {
+                    flux = State::ctFlux(l, r, d, speed);
+                }
                 for (int f = 0; f < 5; ++f) {
                     change_[p][f] -= flux[f];
                     if (!outlet)
