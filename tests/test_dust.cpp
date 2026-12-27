@@ -244,6 +244,24 @@ TEST(Dust, VacuumComovingAndInvalidInputs) {
     EXPECT_THROW(solver.exchange(.1), std::domain_error);
 }
 
+TEST(Dust, RejectDriverOvershootBeforeMovingDust) {
+    Gas gas(2, 0, amr::LayoutMode::patch, 2);
+    gas.initialize(rest);
+    dust::Mesh mesh(2);
+    mesh[0] = {1., {.25, 0, 0}};
+    dust::Hydro solver(gas, mesh, grain);
+    struct Driver {
+        double advance(double time, double end, amr::TimeStepping) {
+            return 2 * (end - time);
+        }
+    } driver;
+    // The proposed step is below the CFL limit but exceeds the requested end.
+    EXPECT_THROW(solver.advanceWith(driver, 1., 1.125), std::runtime_error);
+    EXPECT_EQ(mesh[0].rho, 1.);
+    EXPECT_EQ(mesh[0].momentum[0], .25);
+    EXPECT_EQ(mesh[mesh.index({1, 0, 0})].rho, 0.);
+}
+
 TEST(Dust, StandaloneAderAdvanceRespectsDustCfl) {
     amr::AderHydro3D gas(2, 0, amr::LayoutMode::patch, 2);
     gas.initialize([](auto const&) { return material(1, {.5, 0, 0}, .01); });
