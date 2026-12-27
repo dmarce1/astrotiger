@@ -125,10 +125,12 @@ no reactions or feedback on pressure, the Helmholtz composition or opacity.
 Species work on the original uniform and adaptive hydro problems, including
 SRHD, subcycling and periodic AMR self-gravity. For distributed AMR, enable
 `--amr.parallel=true --amr.distributed=true` on two or more HPX localities.
-Workers receive the composition of their own patches. Each shared face uses
-the same gas and species traces on both owners. Species coefficients travel
-with the gas halos. If positivity correction is needed, owners exchange the
-donor fractions and correction budgets for all components together.
+Workers receive the composition of their own patches. A single species needs
+no additional transfer because the gas density already contains every mode.
+Both owners of a shared face use the same gas and species traces. Species
+coefficients travel with the gas halos. If positivity correction is needed,
+owners exchange the donor fractions and correction budgets for all
+components together.
 
 In a CUDA build, set `ASTROTIGER_CUDA=1` on every GPU owner to offload the
 species DG volume terms, ADER prediction and interior face flux projection.
@@ -151,7 +153,9 @@ still work with transport disabled.
 Run `python3 benchmark/check_species.py build/astrotiger` with h5py and NumPy
 for the end-to-end conservation, output and restart checks. The HPX comparison
 checks the complete checkpoint against serial CPU transport, including
-regridding and restart. Pass `--cuda` to require GPU work on each active owner.
+regridding and restart. Pass `--cuda` to require GPU work on each active owner
+of a mixture. These examples use an HPX build with the TCP parcelport.
+Select the launcher options for the parcelport configured on your machine.
 
 ```sh
 python3 benchmark/check_species_hpx.py build/astrotiger --launcher "hpxrun.py -p tcp"

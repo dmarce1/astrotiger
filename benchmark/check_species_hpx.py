@@ -87,6 +87,8 @@ def check_mixture(file, expected, idle=False):
     cells = lengths.sum()
     n = len(expected)
     modes = file["rho"].shape[0]
+    if n == 4 and file["species_composition"][:].tobytes() != b"H,He,H2,HD":
+        raise AssertionError(f"Unexpected species identities in {file.filename}")
     if (file.attrs["species_count"] != n or file.attrs["species_mode_count"] != modes
             or file["species"].shape != (n, cells)
             or file["species_modes"].shape != (n, modes - 1, cells)):
@@ -122,8 +124,8 @@ def compare(reference, candidate, expected, cuda, idle):
         check_mixture(a, expected, idle)
         patches = check_mixture(b, expected, idle)
         for key in a:
-            if key == "patches":
-                np.testing.assert_array_equal(patches, a[key][:])
+            if key in ("patches", "species_composition"):
+                np.testing.assert_array_equal(b[key][:], a[key][:])
             else:
                 np.testing.assert_allclose(b[key][:], a[key][:], rtol=tol, atol=tol,
                                            equal_nan=False, err_msg=f"{key} in {candidate}")
@@ -149,7 +151,8 @@ def check(args, root, name, method, subcycle, problem):
     else:
         expected = [1 / 5] * 5
     options = [f"--run.problem={problem}", f"--hydro.integrator={method}",
-               f"--hydro.species={len(expected)}", "--amr.layout=octree", f"--amr.levels={int(not idle)}",
+               "--hydro.composition=H,He,H2,HD" if restart else f"--hydro.species={len(expected)}",
+               "--amr.layout=octree", f"--amr.levels={int(not idle)}",
                f"--amr.subcycle={str(subcycle).lower()}", "--amr.blockSize=4",
                f"--grid.cellsPerAxis={width}",
                "--output.enabled=true", "--output.interval=0"]
