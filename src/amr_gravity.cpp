@@ -159,6 +159,7 @@ namespace {
             report.poissonBytes += result.poissonBytes;
             report.poissonPackets += result.poissonPackets;
         };
+        amr::distributed::Endpoint endpoint;
         auto const advance = [&] {
             if (!options.distributed) {
                 step = checkpoint::nextCycle(step);
@@ -170,7 +171,9 @@ namespace {
             }
             int const count = amr::distributed::batchLimit(step, options, run);
             auto const result = amr::distributed::advance(mesh, time, run.finalTime, count,
-                stepping, problem.length, problem.constant, particles);
+                stepping, problem.length, problem.constant, particles,
+                options.regridInterval && (step + count) % options.regridInterval == 0 ?
+                    &endpoint : nullptr);
             time = result.time;
             step += result.cycles;
             fineSteps += result.fineSteps;
@@ -182,12 +185,18 @@ namespace {
             if (options.regridInterval && step % options.regridInterval == 0) {
                 if (!options.distributed) {
                     changes += gravity->adapt(options.threshold);
-                } else if (mesh.adapt(options.threshold)) {
-                    ++changes;
-                    // Settle the changed binding before any snapshot,
-                    // restart or next batch.
-                    accumulate(amr::distributed::refreshGravity(mesh, time, stepping,
-                        problem.length, problem.constant, particles, report.finalPotential));
+                } else {
+                    amr::gravity_work::BindingRemap const previous(mesh, endpoint.phi);
+                    endpoint.phi.clear();
+                    if (mesh.adapt(options.threshold)) {
+                        ++changes;
+                        amr::distributed::Endpoint next;
+                        accumulate(amr::distributed::refreshGravity(mesh, time, stepping,
+                            problem.length, problem.constant, particles, &next));
+                        std::vector<std::vector<double>> work;
+                        previous.apply(mesh, problem.length, particles, endpoint.particles,
+                            next.particles, next.phi, work);
+                    }
                 }
             }
             if (run.output) {

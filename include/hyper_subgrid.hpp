@@ -815,7 +815,7 @@ public:
         }
 #endif
         Type const scale = kTwo * dt / cellWidth_;
-        if (species_.count > 1)
+        if (!species_.storage.empty())
             species_.weight = dt / cellWidth_;
         forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
             using Local = ader::Predictor<V, kDimensionCount, kModeCount, degree, State>;
@@ -937,14 +937,13 @@ public:
             ct_.start(stageIndex);
         }
         if constexpr (kSpecies && requires { kButcherTable.b(stageIndex); }) {
-            if (species_.count > 1) {
-                if constexpr (interiorWidth > 0) {
-                    if (stageIndex == 0)
-                        species_.begin(
-                            kDimensionCount, kPhysical ? interior.volume() / interiorWidth : 0);
-                }
-                species_.weight = kButcherTable.b(stageIndex) * timeStepSize / cellWidth_;
+            if constexpr (interiorWidth > 0) {
+                if (stageIndex == 0 && species_.count > 1)
+                    species_.begin(
+                        kDimensionCount, kPhysical ? interior.volume() / interiorWidth : 0);
             }
+            if (!species_.storage.empty())
+                species_.weight = kButcherTable.b(stageIndex) * timeStepSize / cellWidth_;
         }
         computeTimeDerivative(timeStepSize, stageStates_[stageIndex], false, faceData...);
         return stageStates_[stageIndex];
