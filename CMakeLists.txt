@@ -203,7 +203,8 @@ target_include_directories(dg_transforms INTERFACE ${PROJECT_SOURCE_DIR}/include
 target_compile_features(dg_transforms INTERFACE cxx_std_23)
 target_compile_options(dg_transforms INTERFACE -march=native)
 
-add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp)
+add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
+  src/valencia.cpp src/valencia_coupled.cpp src/valencia_run.cpp)
 target_link_libraries(fo_ccz4 PUBLIC dg_transforms)
 
 add_executable(box_benchmark EXCLUDE_FROM_ALL benchmark/box_benchmark.cpp)
@@ -472,7 +473,12 @@ if(BUILD_TESTING)
   problem_test(List --run.listProblems)
   problem_test(GaugeWave --run.problem=gauge_wave --grid.cellsPerAxis=8 --run.finalTime=0.1)
   set_tests_properties(Problems.GaugeWave PROPERTIES PASS_REGULAR_EXPRESSION "fo_ccz4 steps=[1-9]")
-  add_executable(fo_ccz4_tests tests/test_fo_ccz4.cpp tests/test_fo_ccz4_wave.cpp)
+  problem_test(GrhdFlrw --run.problem=grhd_flrw --hydro.gamma=2)
+  problem_test(GrhdWave --run.problem=grhd_wave --grid.cellsPerAxis=8 --grid.order=1)
+  set_tests_properties(Problems.GrhdFlrw Problems.GrhdWave PROPERTIES
+    PASS_REGULAR_EXPRESSION "valencia steps=[1-9]")
+  add_executable(fo_ccz4_tests tests/test_fo_ccz4.cpp tests/test_fo_ccz4_wave.cpp
+    tests/test_valencia.cpp tests/test_valencia_coupled.cpp)
   target_link_libraries(fo_ccz4_tests PRIVATE fo_ccz4 GTest::gtest_main)
   gtest_discover_tests(fo_ccz4_tests)
   # Uniform Cartesian cases and oblique periodic MHD waves. Advance all
@@ -505,6 +511,17 @@ if(BUILD_TESTING)
         PASS_REGULAR_EXPRESSION "steps=[1-9][0-9]* energy_residual=")
     endforeach()
   endforeach()
+  foreach(case crossing_beams emitting_sphere)
+    foreach(rank 1 2 3)
+      problem_test(VolumeP2_${case}_m${rank} --run.problem=${case}_3d_m${rank}
+        --grid.order=3 --grid.cellsPerAxis=4 --run.finalTime=.16)
+      set_tests_properties(Problems.VolumeP2_${case}_m${rank} PROPERTIES
+        PASS_REGULAR_EXPRESSION "space=P2 time_scheme=SSPRK3 modes=10")
+    endforeach()
+  endforeach()
+  problem_test(VolumeRejectOddP2 --run.problem=crossing_beams_3d_m1 --grid.order=3 --grid.cellsPerAxis=5)
+  problem_test(VolumeRejectOtherP2 --run.problem=point_source_3d_m2 --grid.order=3 --grid.cellsPerAxis=4)
+  set_tests_properties(Problems.VolumeRejectOddP2 Problems.VolumeRejectOtherP2 PROPERTIES WILL_FAIL TRUE)
   problem_test(VolumeCanonicalSuffix --run.problem=line_source_m3_3d --grid.cellsPerAxis=4
     --run.finalTime=.03)
   problem_test(VolumeDefaultMoment --run.problem=point_source_3d --grid.cellsPerAxis=4
@@ -1102,6 +1119,7 @@ if(BUILD_TESTING)
     tests/test_literature_hydro.cpp
     tests/test_volume_hydro.cpp
     tests/test_volume_setup.cpp
+    tests/test_volume_radiation_dg.cpp
     src/volume_radiation_setup.cpp
     tests/test_literature_radiation.cpp
     tests/test_srhd.cpp
