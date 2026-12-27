@@ -113,6 +113,7 @@ struct Options {
         double radiationThreshold = 0;
         int regridInterval = 4;
         bool subcycle = false;
+        bool regridByFineStep = false;
         bool parallel = true;
         bool distributed = false;
         int batchCycles = 0;
@@ -255,7 +256,7 @@ struct Options {
         ar & amr.layout & amr.blockSize & amr.levels & amr.threshold;
         ar & amr.radiationCellsPerAxis & amr.radiationLevels & amr.radiationThreshold;
         ar & amr.regridInterval & amr.subcycle & amr.parallel & amr.distributed & amr.batchCycles;
-        ar & amr.partition;
+        ar & amr.partition & amr.regridByFineStep;
         ar & hydro.integrator & hydro.eos & hydro.abar & hydro.zbar & hydro.densityUnit & hydro.velocityUnit;
         ar & hydro.sahaMixture;
         ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning & hydro.species;

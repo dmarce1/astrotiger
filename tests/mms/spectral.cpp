@@ -1,5 +1,6 @@
 #include <array>
 #include <cmath>
+#include <complex>
 #include <cstddef>
 #include <memory>
 #include <new>
@@ -110,6 +111,31 @@ void differentiate(std::span<double> data, int points) {
             }
         }
     }
+}
+
+std::array<std::complex<double>, 27> spectrum(std::array<double, 27> const& samples) {
+    FftSession const session;
+    std::ptrdiff_t count, start;
+    auto const capacity = fftw_hpx_local_size_3d(3, 3, 3, &count, &start);
+    if (capacity < 27 || count != 3 || start != 0)
+        throw std::runtime_error("Unexpected HPX Fourier layout for 3D MMS");
+    Buffer const work(fftw_alloc_complex(capacity), fftw_free);
+    if (!work)
+        throw std::bad_alloc();
+    Plan const plan(fftw_hpx_plan_dft_3d(3, 3, 3, work.get(), work.get(), FFTW_FORWARD,
+                        FFTW_ESTIMATE), fftw_hpx_destroy_plan);
+    if (!plan)
+        throw std::runtime_error("Cannot plan the 3D MMS transform");
+    for (int i = 0; i < 27; ++i) {
+        work[i][0] = samples[i];
+        work[i][1] = 0;
+    }
+    if (fftw_hpx_execute(plan.get()) != 0)
+        throw std::runtime_error("3D MMS transform failed");
+    std::array<std::complex<double>, 27> result;
+    for (int i = 0; i < 27; ++i)
+        result[i] = {work[i][0] / 27, work[i][1] / 27};
+    return result;
 }
 
 void checkDerivative() {

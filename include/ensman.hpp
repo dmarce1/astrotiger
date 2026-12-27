@@ -56,8 +56,8 @@ namespace detail {
     inline double enclosed(double s) {
         if (s < 0.01) {
             double const z = s * s;
-            return 4 * std::numbers::inv_sqrtpi * s * z *
-                (1.0 / 3 - z * (1.0 / 5 - z * (1.0 / 14 - z / 54)));
+            double const p = std::fma(-z, 1.0 / 14 - z / 54, 1.0 / 5);
+            return 4 * std::numbers::inv_sqrtpi * s * z * std::fma(-z, p, 1.0 / 3);
         }
         return std::erf(s) - 2 * std::numbers::inv_sqrtpi * s * std::exp(-s * s);
     }
@@ -116,10 +116,10 @@ namespace detail {
                 double const r = a + half * (1 + double(Rule::nodes[q]));
                 double const w = half * double(Rule::weights[q]) * r * r / radialVolume;
                 auto const u = sample(r);
-                result.rho += w * u.rho;
-                result.heat += w * u.heat;
-                result.energy += w * u.energy;
-                result.flux += w * u.flux;
+                result.rho = std::fma(w, u.rho, result.rho);
+                result.heat = std::fma(w, u.heat, result.heat);
+                result.energy = std::fma(w, u.energy, result.energy);
+                result.flux = std::fma(w, u.flux, result.flux);
             }
         };
         if (lo < cut && cut < hi) {

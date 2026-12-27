@@ -361,7 +361,7 @@ work=$(mktemp -d)
 mkdir -p "$work"/{data,smooth}
 git archive 1b83836 include benchmark/bow_shock_sensor.hpp | tar xf - -C "$work"
 git show 8925089:benchmark/bow_shock_dg.cpp > "$work/projected.cpp"
-cp benchmark/bow_shock_dg.cpp "$work/focused.cpp"
+git show 15beed3:benchmark/bow_shock_dg.cpp > "$work/focused.cpp"
 cd "$work"
 export OMP_NUM_THREADS=6 OMP_PROC_BIND=true OMP_PLACES=threads
 flags="-std=gnu++23 -O3 -march=native -DNDEBUG -ffp-contract=off -fopenmp -Iinclude -Ibenchmark"

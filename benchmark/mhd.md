@@ -430,7 +430,8 @@ coarser base and a different refined volume fraction.
 
 ### Time subcycling
 
-Set `--amr.subcycle=true` to use a 2:1 time ratio per occupied level.
+Refined MHD defaults to a 2:1 time ratio per occupied level.
+Set `--amr.subcycle=false` for a common timestep.
 The driver scales the fine CFL limit by the refinement ratio between
 the coarsest and finest active patches and clips the cycle to the time
 remaining. A single occupied level still takes one step. A rejected

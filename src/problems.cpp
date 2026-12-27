@@ -285,6 +285,8 @@ namespace {
             "M3 transport and moving material exchange"},
         {"radiation_m4", 0.05, {kExchange.width, kPulse.order}, runRadiationM4,
             "M4 transport and moving material exchange"},
+        {"radiation_fld", 0.05, {16, 1}, runFld,
+            "3D implicit gray or multigroup flux-limited diffusion with static gas"},
         {"mcfld", 0.6, {8, 1}, runMcfld,
             "3D gray IMC and ordinary diffusion (box light-crossing times)"},
         {"radiation_diffusion", 0.05, kDiffusion, runDiffusion, "optically thick M1 cosine mode"},
@@ -465,6 +467,8 @@ void run(Options const& options) {
         name = "gaussian_pulse";
     } else if (name == "marshak_m1") {
         name = "marshak";
+    } else if (name == "fld") {
+        name = "radiation_fld";
     }
     bool const mms = name.starts_with("mms_");
 #ifndef ASTROTIGER_BUILD_MMS
@@ -480,7 +484,7 @@ void run(Options const& options) {
         bool const literatureHydro = p.solve == runLiteratureHydro || p.solve == runVolumeHydro;
         bool const literatureGravity = p.solve == runLiteratureGravity;
         bool const campaign = periodic || p.solve == runEnsman || literatureRad ||
-            p.solve == runMcfld;
+            p.solve == runMcfld || p.solve == runFld;
         std::string_view const key = p.name;
         bool const alias = campaign && key.ends_with("_m1") && key.substr(0, key.size() - 3) == name;
         bool const pn = p.solve == runPn;
@@ -563,7 +567,7 @@ void run(Options const& options) {
             throw std::invalid_argument(
                 "--output.interval requires hydro, MHD or Cartesian gray snapshots, or TOV or black hole histories");
         }
-        auto integrator = p.solve == runMcfld ? "mcfld" :
+        auto integrator = p.solve == runFld ? "backward_euler" : p.solve == runMcfld ? "mcfld" :
             (volumeP2 || puncture) ? "ssprk3" : spacetime ? "ader" : options.hydro.integrator.c_str();
 #ifdef ASTROTIGER_NUCLEAR
         if (p.solve == runNuclearBurn) {

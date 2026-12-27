@@ -72,7 +72,8 @@ __device__ Wave wave(M1 u, int d) {
     flux.f[3] = u.f[d];
     double const inv = 1 / (2 + g);
     double const center = 2 * (u.f[d] * invH) * inv;
-    double const half = sqrt(g * (3 * g + 2 * transverse)) * inv;
+    // Doubling is exact. Keep the separate rounding of 3*g.
+    double const half = sqrt(g * fma(2., transverse, 3 * g)) * inv;
     return {flux, center - half, center + half};
 }
 
@@ -148,7 +149,7 @@ __device__ bool unlimited(RadiationModes<D> const &cell) {
             bound += fabs(cell.value[f][0]);
         }
         for (int m = 1; m < cell.modes; ++m) {
-            bound += 2 * fabs(cell.value[f][m]);
+            bound = fma(2., fabs(cell.value[f][m]), bound);
         }
     }
     return e > 0x1p-475 && e < 0x1p475 && bound < (1 - 0x1p-20) * e;
@@ -546,9 +547,9 @@ bool evolve(TransportBuffers &buffers, RadiationGrid grid, void const *input, vo
     auto &failed = buffers.failed;
     old.reserve(length);
     next.reserve(length);
-    // Copy only the active region. A halo is present on the host for
-    // reflected octants, while the generic periodic API is already packed.
-    int const pad = grid.mirror < 0 ? 0 : 2;
+    // The device always stores the interior. Mirror geometry and host
+    // pitch are independent for callers with compact octants.
+    int const pad = grid.mirror < 0 || grid.packedOctant ? 0 : 2;
     constexpr auto bytes = fields * sizeof(double);
     auto const transfer = [&](void *host, cudaMemcpyKind direction) {
         auto const cpu = make_cudaPitchedPtr(host, (nx + pad) * bytes, nx * bytes, ny + pad);
@@ -576,16 +577,18 @@ bool evolve(TransportBuffers &buffers, RadiationGrid grid, void const *input, vo
 
     constexpr int threads = 128;
     int const blocks = (count - 1) / threads + 1;
+    double const invTau = order == 1 ? 1 / fmax(1., faceDepth) : 0.;
+    double const invTau2 = invTau * invTau;
+    double const center = order > 1 ? 1 - dimensions * courant : 0.;
     for (int step = 0; step < steps; ++step) {
         if constexpr (order == 1) {
-            double const invTau = 1 / fmax(1., faceDepth);
             updateM1<<<blocks, threads>>>(grid, count, reinterpret_cast<M1 const *>(old.data()),
-                reinterpret_cast<M1 *>(next.data()), courant, damping, invTau * invTau);
+                reinterpret_cast<M1 *>(next.data()), courant, damping, invTau2);
         } else {
             closeGray<order><<<count, 32>>>(old.data(), closure.data(), rule, failed.data());
             check(cudaGetLastError(), "CUDA radiation entropy closure");
             updateGray<order><<<blocks, threads>>>(grid, count, old.data(), next.data(),
-                closure.data(), failed.data(), courant, 1 - dimensions * courant, damping);
+                closure.data(), failed.data(), courant, center, damping);
         }
         check(cudaGetLastError(), "CUDA radiation transport");
         std::swap(old, next);
@@ -697,6 +700,7 @@ bool radiationScattering(hydro::Basis<D> const &basis, RadiationModes<D> *cells,
     rows.upload(cells, count);
     check(cudaMemset(failed.data(), 0, sizeof(int)), "CUDA M1 scattering reset");
     double const invTau = 1 / fmax(1., depth);
+    double const invTau2 = invTau * invTau;
     for (int k = 0; k < steps; ++k) {
         double const h = k + 1 == steps ? lastDt : dt;
         double const speedLimit = (1 - 0x1p-20) * (dx / h) / (5 * D);
@@ -718,7 +722,7 @@ bool radiationScattering(hydro::Basis<D> const &basis, RadiationModes<D> *cells,
             stage.index = s;
             stage.scale = scale;
             stage.z = z;
-            stage.invTau2 = invTau * invTau;
+            stage.invTau2 = invTau2;
             stage.speedLimit = s == 0 ? speedLimit : 0.;
             for (int j = 0; j <= s; ++j) {
                 stage.weight[j] = table.weight[s][j];
@@ -761,14 +765,14 @@ struct GrayWorkspace::Storage : TransportBuffers {
 
 bool GrayWorkspace::step(int rank, RadiationGrid grid, void const *input, void *output,
     double courant, double damping, AngularRule rule) {
-    // The caller has packed a periodic grid. Octants have different host
-    // pitches and are handled by the resident multi-step interface.
-    if (grid.mirror != -1 || !input || !output || (rank != 2 && rank != 3) ||
+    // Only compact grids can reuse this workspace.
+    if ((grid.packedOctant ? grid.mirror < 0 || grid.mirror > 1 : grid.mirror != -1) ||
+        !input || !output || (rank != 2 && rank != 3) ||
         !rule.data || rule.n <= 0 || rule.n % 2 || rule.n > std::numeric_limits<int>::max() / rule.n)
         return false;
     int count = 1;
     for (int width : grid.extent) {
-        if (width <= 0 || width > std::numeric_limits<int>::max() / count)
+        if (width <= 0 || width <= grid.mirror || width > std::numeric_limits<int>::max() / count)
             return false;
         count *= width;
     }
@@ -799,6 +803,11 @@ bool GrayWorkspace::step(int rank, RadiationGrid grid, void const *input, void *
 
 bool radiationTransport(int rank, RadiationGrid grid, void const *input, void *output, int steps,
     double courant, double damping, double faceDepth, AngularRule rule) {
+    if (grid.packedOctant) {
+        if (grid.mirror < 0 || grid.mirror > 1) return false;
+        for (int width : grid.extent)
+            if (width <= grid.mirror) return false;
+    }
     TransportBuffers buffers;
     switch (rank) {
     case 1:

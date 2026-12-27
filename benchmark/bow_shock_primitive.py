@@ -16,6 +16,7 @@ STUDIES = {
     "selective": ("relaxation", "Relaxed", "Selective"),
     "projected": ("selective", "Selective", "Projected"),
     "focused": ("projected", "Projected", "Focused"),
+    "oblique": ("focused", "Focused", "Oblique"),
 }
 
 
@@ -46,7 +47,7 @@ def compare(work, out, method="primitive"):
         h = mesh.history(base.with_suffix(".csv"), n, times[-1])
         old = mesh.history(control.with_suffix(".csv"), n, times[-1])
         assert h["mirror_rms"][0] == old["mirror_rms"][0]
-        if method in ("relaxation", "selective", "projected", "focused"):
+        if method in ("relaxation", "selective", "projected", "focused", "oblique"):
             for end in range(4, times[-1] + 1, 4):
                 row = dict(n=n, end=end)
                 for label, history in ((reference, old), (method, h)):
@@ -70,7 +71,7 @@ def compare(work, out, method="primitive"):
                                   **mesh.distances(fields, m, state, n)))
             previous[end] = n, state
             ref = mesh.field(control.with_name(control.name + suffix), n)
-            if method in ("directional", "relaxation", "selective", "projected", "focused"):
+            if method in ("directional", "relaxation", "selective", "projected", "focused", "oblique"):
                 primary[-1]["sector_rms"] = sector_rms(state[0], n)
                 primary[-1][reference + "_sector_rms"] = sector_rms(ref[0], n)
             norms.append(dict(end=end, first=reference, n=n, second=method, m=n,
@@ -78,7 +79,7 @@ def compare(work, out, method="primitive"):
         for i in sorted(keep):
             samples.append(dict(n=n, step=i, time=i/(4*n), **{
                 reference: old["mirror_rms"][i], method: h["mirror_rms"][i]}))
-        if method in ("selective", "projected", "focused") and n != 49:
+        if method in ("selective", "projected", "focused", "oblique") and n != 49:
             continue
         for seed in ((12346, 12347, 12348) if n == 49 else (12346,)):
             rep = mesh.history(work / "data" / f"{method}_{n}_{seed}.csv", n, 16)
@@ -86,7 +87,7 @@ def compare(work, out, method="primitive"):
             assert initial != h["mirror_rms"][0]
             repeats.append(dict(n=n, seed=seed, initial=initial, **mesh.windows(n, 16, rep)))
     out.mkdir(parents=True, exist_ok=True)
-    if method in ("relaxation", "selective", "projected", "focused"):
+    if method in ("relaxation", "selective", "projected", "focused", "oblique"):
         mesh.write(out / f"bow_shock_{method}_standoff.csv", drift)
     for suffix, rows in [("", primary), ("_seeds", repeats), ("_history", samples),
                          ("_l1", norms), ("_waves", mesh.waves(work, (method,)))]:
@@ -118,7 +119,10 @@ def plot_targets(out, plt, study):
 
     navy, gray = "#162f46", "#486176"
     first = "directional" if study == "selective" else "selective"
-    settling, label = ("projected", "Projected") if study == "focused" else ("relaxation", "Relaxed")
+    settling, label = {
+        "oblique": ("focused", "Focused"),
+        "focused": ("projected", "Projected"),
+    }.get(study, ("relaxation", "Relaxed"))
     styles = [(first, first.capitalize(), "#365eae", "o"),
               (settling, label, "#b95026", "s"),
               (study, STUDIES[study][2], "#007360", "D")]
@@ -167,7 +171,7 @@ def plot(out, method="primitive"):
     mpl.use("Agg")
     import matplotlib.pyplot as plt
 
-    if method in ("selective", "projected", "focused"):
+    if method in ("selective", "projected", "focused", "oblique"):
         plot_targets(out, plt, method)
         return
     reference, old, new = STUDIES[method]
@@ -219,6 +223,8 @@ if __name__ == "__main__":
     parser.add_argument("--no-plot", action="store_true")
     parser.set_defaults(method="primitive")
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--oblique", dest="method", action="store_const", const="oblique",
+                       help="Compare the focused and oblique treatments")
     group.add_argument("--focused", dest="method", action="store_const", const="focused",
                        help="Compare the projected and focused corrections")
     group.add_argument("--projected", dest="method", action="store_const", const="projected",

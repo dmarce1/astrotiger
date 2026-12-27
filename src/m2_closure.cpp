@@ -146,7 +146,7 @@ namespace {
             M2 trial;
             while (true) {
                 for (int i = 0; i < 9; ++i) {
-                    trial[i] = alpha[i] + fraction * step[i];
+                    trial[i] = std::fma(fraction, step[i], alpha[i]);
                 }
                 if (derivatives(trial, target, residual, h, objective) &&
                     objective <= bound - 1e-4 * fraction * descent) {
@@ -213,6 +213,7 @@ namespace {
             return 0;
         }
         Slab alpha{1, 0, 0};
+        double const fluxTolerance = 3e-13 * std::abs(f);
         double const diff = 1.0 / 3 - p;
         // The initial isotropic Hessian is H_ij=4/(i+j+1) for even i+j.
         Slab step{-15.0 / 16 * diff, -0.75 * f, 45.0 / 16 * diff};
@@ -227,8 +228,8 @@ namespace {
             double const bound = fit.objective + kRoundoff * scale;
             double fraction = 1;
             while (true) {
-                Slab const trial{alpha[0] + fraction * step[0], alpha[1] + fraction * step[1],
-                    alpha[2] + fraction * step[2]};
+                Slab const trial{std::fma(fraction, step[0], alpha[0]),
+                    std::fma(fraction, step[1], alpha[1]), std::fma(fraction, step[2], alpha[2])};
                 if (fit.evaluate(trial, f, p) &&
                     fit.objective <= bound - 1e-4 * fraction * descent) {
                     alpha = trial;
@@ -240,7 +241,7 @@ namespace {
                 }
             }
             if (std::abs(fit.residual[0]) <= 3e-13 &&
-                std::abs(fit.residual[1]) <= 3e-13 * std::abs(f) &&
+                std::abs(fit.residual[1]) <= fluxTolerance &&
                 std::abs(fit.residual[2]) <= 3e-13) {
                 if (fitValues) {
                     *fitValues = {alpha, 1};
@@ -252,7 +253,7 @@ namespace {
             // Normalize only if both moment ratios pass the same tolerances.
             if (iteration >= 24 && std::abs(fit.residual[0]) < 1.e-8) {
                 double const mass = 1 + fit.residual[0];
-                if (std::abs(fit.residual[1] - f * fit.residual[0]) <= 3e-13 * std::abs(f) * mass &&
+                if (std::abs(fit.residual[1] - f * fit.residual[0]) <= fluxTolerance * mass &&
                     std::abs(fit.residual[2] - p * fit.residual[0]) <= 3e-13 * mass) {
                     if (fitValues) {
                         *fitValues = {alpha, mass};
