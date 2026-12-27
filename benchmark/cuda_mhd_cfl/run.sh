@@ -1,0 +1,39 @@
+#!/bin/bash
+# Run from a fresh directory containing the kit, with the pinned checkout in $1.
+set -euo pipefail
+root=$(realpath "$1")
+gt=${GTEST_SOURCE:?Set GTEST_SOURCE to the GoogleTest source directory}
+if [[ -d "$gt/googletest" ]]; then gt="$gt/googletest"; fi
+cxx=${CXX:-g++}
+nv=${CUDACXX:-nvcc}
+mkdir before after
+ln -s "$root/include" "$root/src" before/
+mkdir after/src
+cp before/src/cuda_mhd.cu after/src/
+patch -d after -p1 < variant.patch
+flags=(-std=c++23 -march=native -DNDEBUG -DASTROTIGER_CUDA -Ibefore/include -Ibefore/src)
+device=(-std=c++17 -O3 -arch=sm_${SM:-61} -Ibefore/include -Ibefore/src -DASTROTIGER_CUDA)
+(
+    "$cxx" "${flags[@]}" -O3 -c before/src/amr_mhd.cpp -o host.o
+    "$cxx" "${flags[@]}" -O2 -c serial.cpp wave_steps.cpp
+    "$cxx" "${flags[@]}" -O1 -I"$gt" -I"$gt/include" -c "$gt"/src/{gtest-all,gtest_main}.cc \
+        "$root"/tests/test_cuda_mhd{,_faces,_subcycle}.cpp
+) > host.log 2>&1 &
+host=$!
+"$nv" "${device[@]}" -c before/src/cuda_backend.cu -o backend.o
+for d in before after; do
+    "$nv" "${device[@]}" -c "$d/src/cuda_mhd.cu" -o "$d/mhd.o"
+done
+wait "$host" || { tail -n 40 host.log; exit 1; }
+for d in before after; do
+    "$nv" -Xcompiler -pthread "$d/mhd.o" backend.o host.o serial.o test_cuda_mhd*.o gtest*.o -o "$d/tests"
+done
+bash compile-probe.sh
+bash check.sh
+if [[ -f old-body.txt ]]; then
+    bash legacy.sh
+    legacy/probe > legacy/check.log
+    grep -E '^probe=.* case=[013467] ' before/values > legacy/current
+    cmp legacy/current legacy/check.log
+fi
+python3 pairs.py
