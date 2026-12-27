@@ -18,8 +18,8 @@
 #include "constants.hpp"
 #ifdef ASTROTIGER_CUDA
 #include "cuda_backend.hpp"
-#include "cuda_radiation.hpp"
 #endif
+#include "cuda_radiation.hpp"
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
 #include "m4_transport.hpp"
@@ -352,6 +352,9 @@ namespace {
         }
 #endif
         std::vector<State> next(u.size());
+        // Auto dispatch may offload the padded grid even when the smaller
+        // resident octant is below threshold. Reuse scratch for this pulse.
+        astro_cuda::GrayWorkspace workspace;
         for (int step = 0; step < steps; ++step) {
             // A one-step stencil only needs one layer. On odd meshes
             // the center cell straddles zero, so mirror its next neighbor.
@@ -380,11 +383,11 @@ namespace {
             if constexpr (!std::is_same_v<State, M1>) {
                 auto const side = static_cast<std::size_t>(pitch);
                 if constexpr (std::is_same_v<State, M3>) {
-                    radiation::transportM3(u, next, {side, side, side}, dx, dt, chi, ratio);
+                    radiation::transportM3(u, next, {side, side, side}, dx, dt, chi, ratio, &workspace);
                 } else if constexpr (std::is_same_v<State, M4>) {
                     radiation::transportM4(u, next, {side, side, side}, dx, dt, chi, ratio);
                 } else {
-                    radiation::transportM2(u, next, {side, side, side}, dx, dt, chi, ratio);
+                    radiation::transportM2(u, next, {side, side, side}, dx, dt, chi, ratio, &workspace);
                 }
             } else {
                 double const courant = dt / (dx * ratio);
