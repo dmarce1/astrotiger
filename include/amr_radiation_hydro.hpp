@@ -20,6 +20,9 @@ class RadiationHydro {
 public:
     RadiationHydro(Gas& gas, M1Mesh& light, double mu, Opacities opacity, double ratio = 1);
 
+    // The distributed adapter shares the local source and limiter below.
+    class OwnerSource;
+
     // Apply only the implicit source, committing both fields together.
     void exchange(double dt);
     // One accepted hydro cycle, with as many transport/source steps as needed.
@@ -45,6 +48,10 @@ private:
     int base_, gasOffset_, lightOffset_;
     size_t cycles_ = 0;
 
+    RadiationHydro(Gas& gas, M1Mesh& light, double mu, Opacities opacity,
+        double ratio, bool distributed);
+    void storeGas(Cell g, std::array<Modes, 5>& fields);
+    void storeLight(Cell r, std::array<double, 4> const& values);
     Result solve(Polynomial const& gas, Light const& light, double dt) const;
     Result visit(int level, PointD<3> x, Polynomial const* gas, Light const* light, double dt);
 };
