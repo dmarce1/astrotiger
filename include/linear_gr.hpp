@@ -96,4 +96,5 @@ namespace problems {
 struct Run;
 void runLinearGr(Run const &run);
 void runLinearGrHydro(Run const &run);
+void runGrhdPoisson(Run const &run);
 }    // namespace problems

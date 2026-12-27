@@ -2817,6 +2817,62 @@ Infall generates momentum and then $\bar h_{0x}$. The driver prints constraint
 norms and the change in integrated baryon mass corrected for atmosphere resets.
 `grhd_linear_gr.csv` contains the final gas, metric, source and gauge profiles.
 
+## Two scalar potentials with Valencia GRHD
+
+```sh
+./build/astrotiger --run.problem=grhd_poisson --grid.order=3 --grid.cellsPerAxis=32
+./build/astrotiger --run.problem=grhd_poisson_2d
+./build/astrotiger --run.problem=grhd_poisson_3d
+```
+
+Use `grhd_poisson` for plane symmetry. The 2D and 3D cases are available
+when CMake finds local FFTW3. All three use a uniform periodic unit box
+on one locality, ideal-gas Valencia hydrodynamics and `--grid.order` 1–4.
+The gravitational state consists of $\Phi$ and $\Psi$ per node, alongside
+five densitized fluid variables. The solver keeps derivative and transform
+buffers separately. This weak-field scalar approximation omits frame
+dragging, free gravitational waves and gravitational self-interaction.
+Use `grhd_linear_gr` for the harmonic wave system.
+
+We set $G=c=1$ and reverse the signs of both potentials relative to
+[Hwang & Noh, Eqs. (7), (10), (11)](https://arxiv.org/pdf/1610.05662#page=3).
+The zero-shear metric and scalar constraints are
+
+$$
+ds^2 = -(1+2\Phi)\,dt^2 + (1-2\Psi)\,\delta_{ij}\,dx^i dx^j,
+$$
+
+$$
+\Delta\Psi = 4\pi E,\qquad
+\Delta\Phi = 4\pi\left(E+S^i{}_i-3\Delta^{-1}\partial_i\partial_j S^i{}_j\right).
+$$
+
+The solver removes the spatial mean of every gravitational source and
+solution. It divides the conserved variables by $\sqrt{\gamma}$ to obtain
+the Eulerian energy density $E=D+\tau$ (including rest mass) and momentum
+density $J_i$. The stress is
+$S^i{}_j=v^iJ_j+p\delta^i_j$. Isotropic pressure cancels in the projection,
+so a gas at rest gives $\Phi=\Psi$. In plane symmetry the correction to
+$E$ is $-2v^xJ_x+v^yJ_y+v^zJ_z$. The scalar momentum constraint
+$\Delta\dot\Psi=-4\pi\partial_i J_i$ supplies
+$K=3\dot\Psi/[\sqrt{1+2\Phi}(1-2\Psi)]$ without a third evolved field.
+
+`linear_gr::poisson::Dg<D,N>` solves the constraints at initialization
+and after each SSPRK3 stage, iterating the volume factor at fixed conserved
+fluid state. Valencia uses the resulting lapse, spatial metric, gradients
+and extrinsic curvature for recovery, fluxes and sources. This algebraic
+metric conversion retains higher-order products. Use $|\Phi|,|\Psi|\ll1$
+where gravity can be treated as instantaneous.
+The 1D solver integrates each DG source polynomial directly and enforces
+periodicity. In 2D and 3D the solver transforms uniform subcell averages,
+projects the stress in Fourier space and maps back to the DG nodes.
+
+The examples start at rest with $\rho=10^{-3}+10^{-4}\cos(2\pi\sum_i x^i)$
+and uniform $p=(\Gamma-1)\,5\times10^{-5}$. The final `<problem>.csv`
+includes the fluid, potentials, gradients, $\dot\Psi$ and $K$. The summary
+reports peak speed along $x$, potential amplitudes, $\max|\Phi-\Psi|$ and
+the relative baryon mass change corrected for atmosphere resets.
+
 ## Vacuum spacetime evolution with FO-CCZ4
 
 `gauge_wave` evolves a periodic wave of amplitude 0.1 on a unit interval. It uses
