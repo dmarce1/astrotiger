@@ -341,7 +341,7 @@ bool processOptions(int argc, char* argv[]) {
     output.add_options()    //
         ("output.enabled", withDefault(opts.output.enabled), "write solution files and checkpoints")
         ("output.interval", po::value(&opts.output.interval),
-            "steps between snapshots or TOV samples (Sod 1, others 0 for endpoints only)")
+            "steps between snapshots or TOV/Kerr-Schild samples (Sod 1, others 0 for endpoints only)")
         ("checkpoint.restart", po::value(&opts.checkpoint.restart),
             "resume hydro, MHD or dark matter from an HDF5 file")
         ("checkpoint.interval", withDefault(opts.checkpoint.interval),
@@ -728,6 +728,9 @@ bool processOptions(int argc, char* argv[]) {
                 throw std::invalid_argument(std::string(key) + " requires GRHD or GRMHD");
             }
         }
+    }
+    if ((benchmark == "schwarzschild" || benchmark == "kerr") && values["grid.boxLength"].defaulted()) {
+        opts.grid.boxLength = 4;
     }
     bool const star = benchmark == "grhd_tov" || benchmark == "grmhd_tov";
     if (star) {
