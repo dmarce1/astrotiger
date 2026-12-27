@@ -2007,7 +2007,7 @@ the divergent zero-speed capture rate.
 
 Each capture emits one photon with two-body recoil and Doppler broadening.
 The atom joins the fluid at rest in its local frame and transfers its
-remaining kinetic energy to the gas. Its mass is `(2 − α²/4) mₑ`.
+remaining kinetic energy to the gas. Its default ground-state mass is `(2 − α²/4) mₑ`.
 The [vacuum lifetimes](https://arxiv.org/pdf/1503.05755#page=2) of 125 ps
 and 142.05 ns run in proper time even with zero scattering opacity. The
 singlet emits two line photons. The triplet emits three photons with the
@@ -2024,7 +2024,7 @@ Ore–Powell spectrum, independently of the free-pair soft cutoff.
   append the four abundances in that order. The 2S and 2P levels bind
   at about 1.70 eV and contribute their actual masses to the gas.
   Dipole capture populates each orbital with a 1:3 spin ratio.
-  The 2S annihilation lifetimes are eight times the 1S lifetimes.
+  The default 2S annihilation lifetimes are eight times the 1S lifetimes.
   Each 2P atom cascades to the same-spin 1S state in 3.19 ns on average
   and emits one photon near 5.10 eV, including recoil.
   See [Cassidy, Table 2](https://link.springer.com/content/pdf/10.1140/epjd/e2018-80721-y.pdf#page=7).
@@ -2039,7 +2039,7 @@ Ore–Powell spectrum, independently of the free-pair soft cutoff.
   The hydrogenic electric dipole cascades conserve spin. Both 3S and
   3D feed 2P. The 3P state decays to 1S or to 2S, with an 11.83%
   branch to 2S ([AEgIS](https://arxiv.org/pdf/1802.07012#page=3)).
-  Direct 3S annihilation competes with the cascade at 1/27 of the
+  By default, 3S annihilation competes with the cascade at 1/27 of the
   corresponding ground-state rate. We neglect P and D annihilation.
 * `--radiation.photoionization=true` (C++ `PairModel::photoionization`
   with `positronium`) ionizes any tracked level. One lab photon is lost
@@ -2052,7 +2052,7 @@ Ore–Powell spectrum, independently of the free-pair soft cutoff.
   `--radiation.gasTemperature=40000 --radiation.groupEdges=1.5` have
   representatives near 2.59 and 7.76 eV, respectively.
 
-Capture and ionization use the Coulomb radial integrals in
+By default, capture and ionization use the Coulomb radial integrals in
 [Biondini et al., Appendices A and B](https://arxiv.org/pdf/2304.00113#page=49)
 with reduced mass mₑ/2. Capture sums over magnetic substates, while
 ionization averages over them. The angular dependence uses the
@@ -2070,13 +2070,20 @@ The polar distribution resolves the spin-projected tree diagrams
 and is normalized to the integrated rate. The continuum leptons have
 relativistic kinematics. The [bound-state projector](src/ps_projection.hpp)
 uses the finite mass and the full relative momentum dependence of the spinors
-and propagators. The spectrum, radial normalization and low-energy continuum
-use the Coulomb model.
+and propagators.
 
-The matching prescription multiplies the Coulomb rate at relative
-momentum q by the hard result for each orbital and spin divided by its shared small-q,
-weak-Coulomb limit. For S states in units of c σ_T the latter is
-`q v_M σ_i = g_i α⁴/(n q)³` for spin multiplicity gᵢ = 1 or 3.
+The [radial solver](src/ps_radial.hpp) uses an equal-mass relativistic
+vector Coulomb equation for 1S, 2S, 2P, 3S, 3P and 3D. Its bound and
+scattering wavefunctions set the threshold rates and angular distributions.
+The same masses enter recoil, energy recovery, ionization edges and
+radiative cascades. Excited S lifetimes use relative contact probabilities.
+Both spin channels use the central potential. Triplet tensor forces and
+hyperfine splittings are omitted.
+
+The [matching prescription](docs/positronium.md#matching-and-inverse-reaction)
+combines the dipole and hard differential rates as the COM photon energy
+rises from one to four times the binding momentum in electron units.
+The hard contribution includes the leading Coulomb correction.
 For 2P, 3P and 3D, independent spin-projected tree amplitudes determine
 the integrated rates and photon directions. In the zero-binding limit,
 the P rates agree with
@@ -2187,8 +2194,11 @@ photoionization and optional three-photon absorption inject directional
 moments. With transport the last channel automatically selects differential
 absorption. Its angular integration can be expensive for broad spectra.
 The [transport scheme](docs/positronium.md#transported-leptons) uses the
-same M1, M2, M3 or M4 closure as the photons, with first-order periodic
-spatial streaming at the physical speed of each shell.
+same M1, M2, M3 or M4 closure as the photons. On the periodic grid,
+`--grid.order=1` uses second-order MUSCL reconstruction and orders 2–4
+evolve all DG modes. Streaming uses SSPRK3 at the physical shell speed
+with realizability limiting and a conservative first-order fallback.
+Source and transport updates remain sequential.
 Capture, annihilation and scattering use angle-averaged collision kernels.
 
 **Nonthermal Compton cooling.** With `radiation.pairGammas` set,

@@ -4,6 +4,7 @@
 #include <limits>
 #include <numbers>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -11,9 +12,11 @@
 #include "../src/inverse_three.hpp"
 #include "../src/photon_pairs.hpp"
 #include "../src/positronium.hpp"
+#include "../src/ps_radial.hpp"
 #include "../src/three_photon.hpp"
 #include "compton_gas.hpp"
 #include "constants.hpp"
+#include "lepton_dg.hpp"
 #include "lepton_stream.hpp"
 #include "multigroup.hpp"
 #include "util.hpp"
@@ -1166,25 +1169,108 @@ TEST(Positronium, FiniteMassProjectorAgainstComplexSpinors) {
     }
 }
 
+TEST(Positronium, RelativisticSpectrumAndRadialCurrent) {
+    // Independent high precision roots of k(n-l+lambda) = alpha*epsilon(M).
+    constexpr double k[]{.003648797729306756, .0018243776108749331, .0018243452248934272,
+        .0012162443187645627, .0012162299250455773, .0012162270465307131};
+    std::array<double, 12> atoms{};
+    for (int i = 0; i < 6; ++i) {
+        auto const& a = ps::radial::bound(ps::Level(i));
+        EXPECT_NEAR(a.k, k[i], 2.e-18);
+        double const energy = ps::energyDefect(ps::channel(2*i, true));
+        EXPECT_NEAR(energy*(1-energy/4), k[i]*k[i], 2.e-20);
+        EXPECT_NE(energy, ps::energyDefect(ps::Level(i)));
+        atoms[2*i+1] = 1.;
+        EXPECT_DOUBLE_EQ(radiation::boundMass(atoms, true), 2-energy);
+        EXPECT_DOUBLE_EQ(radiation::boundMass(atoms), 2-ps::energyDefect(ps::Level(i)));
+        atoms[2*i+1] = 0.;
+        for (int j = 0; j <= i; ++j) {
+            auto const& b = ps::radial::bound(ps::Level(j));
+            if (a.l != b.l) {
+                continue;
+            }
+            double scalar = 0.;
+            double const tau = ps::radial::current(a.mass, b.mass);
+            // r = t²/(ka+kb) resolves the fractional near-origin powers.
+            for (int m = 0; m < 16; ++m) {
+                radiation::kn::integrate<12>(.5*m, .5*(m+1), [&](double t, double w) {
+                    double const r = t*t/(a.k+b.k);
+                    scalar += w*2*t/(a.k+b.k) * a(r)*b(r) * (1 + tau/r);
+                });
+            }
+            EXPECT_NEAR(scalar, i == j ? 1. : 0., 2.e-12);
+        }
+    }
+}
+
+TEST(Positronium, RelativisticCascadeAndSContact) {
+    using L = ps::Level;
+    // Direct coordinate quadrature. Ground-state rates are calibrated.
+    double const rate = ps::radial::cascade(L::twoP, L::ground);
+    EXPECT_NEAR(rate/313431290.91163472, 1., 2.e-13);
+    double const ratio = ps::projection::contactFactor(L::twoS) /
+        (8*ps::projection::contactFactor(L::ground));
+    EXPECT_NEAR(ratio, .12499861882676073, 1.e-15);
+}
+
+TEST(Positronium, RadialCoulombIntegralsAgainstQuadrature) {
+    // Direct 38-digit integration of F_nu(-alpha*epsilon/q,qr)/sqrt(q)
+    // against the L2-normalized Laguerre wave. At zero use sqrt(pi*r)
+    // times J_(2nu+1)(2 sqrt(alpha*r)). No hypergeometric recurrence.
+    struct Case {
+        int index, j;
+        double q, length, unit;
+    };
+    constexpr Case cases[]{
+        {0, 1, 0., 203842.16903399801, 371.88501978923661},
+        {1, 1, 0., 624226.61335061943, 284.68096313176740},
+        {2, 0, 0., 180236.11341099869, -82.17052428805998},
+        {2, 2, 0., 720828.06115077797, 657.52063738926773},
+        {3, 1, 0., 1222197.3343470377, 247.71217391936289},
+        {4, 0, 0., 493931.46686397121, -100.08041945014436},
+        {4, 2, 0., 1481596.5330702507, 600.65029723783488},
+        {5, 1, 0., 220874.67648523380, -89.53694976500806},
+        {5, 3, 0., 1325182.520243794, 805.8632694074585},
+        {0, 1, .001, 178434.33794277784, 349.98239604791695},
+        {1, 1, .001, 413880.65315967104, 245.46469599250215},
+        {2, 0, .001, 115249.47333207805, -68.33137757751321},
+        {2, 2, .001, 419087.94871142935, 497.14193863523013},
+        {3, 1, .001, 551006.85426094503, 187.17836948212776},
+        {4, 0, .001, 204034.54244740020, -69.29319435917040},
+        {4, 2, .001, 590584.18485243214, 401.28924193710880},
+        {5, 1, .001, 77206.24231294022, -52.45531511573776},
+        {5, 3, .001, 408020.80396894993, 415.86556835393009},
+        {0, 1, .005, 27315.32161158490, 143.41018304508453},
+        {1, 1, .005, 15864.50326305914, 61.58234242259919},
+        {2, 0, .005, 2700.428218523133, -10.47805351294634},
+        {2, 2, .005, 6278.283474601283, 48.74702611052686},
+        {3, 1, .005, 9658.706827219018, 35.04538218802086},
+        {4, 0, .005, 1851.878768496652, -6.716623119781267},
+        {4, 2, .005, 4143.279664406547, 30.07007457751737},
+        {5, 1, .005, 211.7881651078725, -1.536419583057145},
+        {5, 3, .005, 875.8397753324225, 9.535151586489327}};
+    for (auto const& v : cases) {
+        auto const result = ps::radial::integrate(ps::radial::bound(ps::Level(v.index)),
+            v.j, v.q, std::hypot(1., v.q));
+        EXPECT_NEAR(result.length/v.length, 1., 3.e-13);
+        EXPECT_NEAR(result.unit/v.unit, 1., 3.e-13);
+    }
+}
+
 TEST(Positronium, MatchedRatesAndDirectionsUseSameProjection) {
     for (int i = 0; i < 12; ++i) {
         auto const state = ps::channel(i, true);
-        int const l = ps::multiplicity(state.level) / 2;
-        int const n = ps::principal(state.level);
-        double const b = ps::energyDefect(state.level);
-        double const edge = 1. / (32*n);
-        EXPECT_EQ(ps::detail::boundProjection(edge, state).total(), 1.);
-        EXPECT_NEAR(ps::detail::boundProjection(edge * 1.00001, state).total(), 1., 1.e-12);
-        for (double q : {.125 / n, .5 / n, 1. / n, 4. / n}) {
+        double const k = ps::spectrum(state.level).kappa;
+        auto const threshold = ps::radial::dipole(state.level, 0., 1.);
+        EXPECT_DOUBLE_EQ(ps::detail::weightedRate(0., 1., state), threshold.rate);
+        EXPECT_NEAR(ps::detail::weightedRate(1.e-30, 1., state)/threshold.rate, 1., 1.e-13);
+        for (double q : {.125, .5, 1., 4.}) {
             double const r = std::hypot(1., q);
-            auto const pole = ps::projection::calculate(q, n, b)[l][state.ortho];
-            auto const correction = ps::detail::boundProjection(q, state);
+            auto const pole = ps::projection::calculate(q, state.level)[state.ortho];
+            auto const correction = ps::projection::Interpolation(q, state);
             EXPECT_NEAR(correction.total(), pole.total, 2.e-14);
             EXPECT_GT(std::abs(correction.total() - 1), 1.e-10);
-            double const x = 2*q / ps::alpha;
-            double const unbound = 64 * std::numbers::pi * ps::alpha *
-                ps::multiplicity(state.level) / (n*n*n*n) * ps::detail::dipole(state.level, x) *
-                ps::detail::continuumRatio(q, r, state.ortho, l);
+            double const unbound = ps::projection::hardRate(state, q, r);
             EXPECT_NEAR(ps::detail::weightedRate(q, r, state) / unbound, pole.total, 2.e-14);
             int j = 0;
             double total = 0.;
@@ -1198,14 +1284,48 @@ TEST(Positronium, MatchedRatesAndDirectionsUseSameProjection) {
             EXPECT_EQ(j, 12);
             EXPECT_NEAR(total, 1., 2.e-14);
         }
+        for (double x : {0., .5, 1., 2.5, 4., 6.}) {
+            // Solve k_gamma = x kappa for q², allowing the threshold.
+            double const r = x ? .5*x*k + std::sqrt(1+k*k*(.25*x*x-1)) : 1.;
+            double const q = x ? std::sqrt(x*k*r-k*k) : 0.;
+            auto const match = ps::projection::match(state, q, r);
+            EXPECT_GT(match.total(), 0.);
+            if (x <= 1) {
+                EXPECT_NEAR(match.hard, 0., 1.e-14*match.total());
+            } else if (x >= 4) {
+                EXPECT_NEAR(match.soft, 0., 1.e-14*match.total());
+            } else {
+                EXPECT_NEAR(match.soft, .5*ps::radial::dipole(state.level, q, r).rate,
+                    1.e-13*match.total());
+                EXPECT_GT(match.hard, 0.);
+                EXPECT_NEAR(match.hard / match.soft, 1., .025);
+            }
+            double total = 0., second = 0.;
+            ps::dissociationAngles(state, q, r, [&](double mu, double, double w) {
+                EXPECT_GT(w, 0.);
+                total += w;
+                second += mu*mu*w;
+            });
+            EXPECT_NEAR(total, 1., 2.e-14);
+            if (x <= 1) {
+                EXPECT_NEAR(second, (5-match.beta)/15, 1.e-12);
+            }
+            if (x == 1 || x == 4) {
+                for (double scale : {1-1.e-8, 1+1.e-8}) {
+                    double const y = q*scale;
+                    EXPECT_NEAR(ps::detail::weightedRate(y, std::hypot(1., y), state)/match.total(),
+                        1., 1.e-7);
+                }
+            }
+        }
     }
 }
 
 TEST(Positronium, RelativisticMilneAndRecoil) {
     for (int i = 0; i < 12; ++i) {
         auto const state = ps::channel(i, true);
-        double const b = ps::energyDefect(state.level);
-        double const edge = ps::ionizationEdge(state.level);
+        double const b = ps::energyDefect(state);
+        double const edge = ps::ionizationEdge(state);
         EXPECT_EQ(ps::photoCrossSection(state, std::nextafter(edge, 0.)), 0.);
         for (double q : {0., 1e-4, .1, .5, 2., 30.}) {
             double const r = std::sqrt(1 + q * q);
@@ -1311,18 +1431,22 @@ TYPED_TEST(PairExchange, ThirdShellCascadeAndAnnihilation) {
     for (int k = 7; k < 13; ++k) {
         int const spin = (k - 7) % 2;
         int const l = (k - 7) / 2;
-        double const e1 = l == 0 ? 3.158508665e6 : l == 1 ? 9.490215837e7 : 3.234312873e7;
-        double const decay = l == 0 ? 1 / (27 * (spin ? ps::orthoSeconds : ps::paraSeconds)) : 0.;
+        // Independent coordinate quadrature of the two bound waves
+        // with spectral current, recoil and CODATA conversion.
+        double const e1 = l == 0 ? 3159689.5546736061 :
+            l == 1 ? 83678086.83460947 + 11229850.105388789 : 32343399.158812288;
+        double const decay = l == 0 ?
+            .037036111047665665 / (spin ? ps::orthoSeconds : ps::paraSeconds) : 0.;
         double const life = getUnits().s2code() / (e1 + decay);
         auto gas = this->gasAt(0.);
-        gas[3] += unit * seed * radiation::thirdPsMass;
+        gas[3] += unit * seed * (2 - ps::energyDefect(ps::channel(k - 1, true)));
         typename TestFixture::Spectrum u{};
         std::array<double, 13> z{};
         z[k] = seed;
         vacuum.stageRate(u, gas, this->rho, this->mu, this->gamma, 0., this->ratio, true, z);
         EXPECT_NEAR(-z[k] * life, seed, 2e-13);
         if (l == 1) {
-            EXPECT_NEAR(z[3 + spin] * life / seed, .1183350645, 1e-9);
+            EXPECT_NEAR(z[3 + spin] * life / seed, 11229850.105388789 / e1, 1e-12);
             EXPECT_NEAR((z[1 + spin] + z[3 + spin]) * life, seed, 1e-13);
         } else {
             EXPECT_NEAR(z[5 + spin] * life, seed * e1 / (e1 + decay), 1e-13);
@@ -1360,7 +1484,7 @@ TYPED_TEST(PairExchange, RelativisticPhotoionizationAndCapture) {
         u[0] = this->isotropic(.02 * x * unit);
         auto const state = ps::channel(k - 3, true);
         auto gas = this->gasAt(0);
-        double const b = ps::energyDefect(state.level);
+        double const b = ps::energyDefect(state);
         gas[3] += unit * seed * (2 - b);
         solver.stageRate(u, gas, this->rho, this->mu, this->gamma, 0., this->ratio, true, z);
         double const rate = z[0] + z[1] + z[2];
@@ -1683,7 +1807,7 @@ TYPED_TEST(PairExchange, LeptonTransportOrbitalPhotoionization) {
     for (int k : {4, 5, 8, 9, 10, 11}) {
         auto const state = ps::channel(k, true);
         auto gas = this->gasAt(0.);
-        double const b = ps::energyDefect(state.level);
+        double const b = ps::energyDefect(state);
         gas[3] += unit * seed * (2 - b);
         double const expected = seed * .02 * ps::photoCrossSection(state, x) * this->c.c;
         for (double sign : {-1., 1.}) {
@@ -1738,6 +1862,117 @@ TYPED_TEST(PairExchange, ExtendedModelRejectsInconsistentStates) {
     };
     reject(std::array{0., 0.});
     reject(std::array{0., 0., 0., -.01});
+}
+
+// A periodic +x pencil is scalar advection for every retained moment.
+// The analytic Legendre coefficients of exp(i h x) are (2m+1)i^m j_m(h).
+template <int rank, int order>
+double leptonWaveError(int n) {
+    using Scheme = radiation::leptons::StreamingDG<1, rank, order>;
+    using Cell = typename Scheme::Cell;
+    std::vector<Cell> state(n), next(n), work(n);
+    constexpr double pi = std::numbers::pi;
+    double const h = pi / n;
+    std::array<double, order> amplitude{};
+    for (int m = 0; m < order; ++m) {
+        amplitude[m] = .2 * (2 * m + 1) * std::sph_bessel(m, h);
+    }
+    auto const exact = [&](int i, int m, double time) {
+        return (m == 0 ? 1. : 0.) +
+            amplitude[m] * std::sin((2 * i + 1) * h + .5 * pi * m - 2 * pi * time);
+    };
+    for (int i = 0; i < n; ++i) {
+        for (int j = 0; j <= rank; ++j) {
+            for (int m = 0; m < order; ++m) {
+                state[i][j * j][m] = exact(i, m, 0.);
+            }
+        }
+    }
+    for (int step = 0; step < n; ++step) {
+        auto const evolved = Scheme::advance(state, next, work, n, .25);
+        if (evolved.data() == next.data()) {
+            state.swap(next);
+        }
+    }
+    double total = 0., error = 0.;
+    for (int i = 0; i < n; ++i) {
+        total += state[i][0][0];
+        double norm = 0.;
+        for (int m = 0; m < order; ++m) {
+            double const diff = state[i][0][m] - exact(i, m, .25);
+            norm += diff * diff / (2 * m + 1);
+            for (int j = 1; j <= rank; ++j) {
+                EXPECT_NEAR(state[i][j * j][m], state[i][0][m], 1.e-12);
+            }
+        }
+        error += std::sqrt(norm);
+    }
+    EXPECT_NEAR(total / n, 1., 1.e-13);
+    return error / n;
+}
+
+TEST(LeptonTransport, PeriodicWaveSpatialRefinement) {
+    auto const check = []<int rank, int order>() {
+        double const coarse = leptonWaveError<rank, order>(16);
+        double const fine = leptonWaveError<rank, order>(32);
+        testing::Test::RecordProperty("M" + std::to_string(rank) + "_DG" +
+            std::to_string(order), std::to_string(std::log2(coarse/fine)));
+        EXPECT_GT(coarse, fine * (order == 1 ? 2.9 : order == 2 ? 3.5 : 6.))
+            << "M" << rank << " DG" << order << " errors " << coarse << ", " << fine;
+    };
+    check.template operator()<1, 1>();
+    check.template operator()<1, 2>();
+    check.template operator()<2, 1>();
+    check.template operator()<2, 2>();
+    check.template operator()<3, 1>();
+    check.template operator()<3, 2>();
+    check.template operator()<3, 3>();
+    check.template operator()<4, 1>();
+    check.template operator()<4, 2>();
+    check.template operator()<4, 4>();
+}
+
+TEST(LeptonTransport, CartesianDGControlsAndConservation) {
+    auto const check = []<int dimensions, int rank>() {
+        using Scheme = radiation::leptons::StreamingDG<dimensions, rank, 2>;
+        using Cell = typename Scheme::Cell;
+        constexpr int cells = dimensions == 2 ? 9 : 27;
+        std::vector<Cell> state(cells), next(cells), work(cells);
+        // This polynomial undershoots vacuum at the negative x face.
+        // Scaling it into the cone must preserve every cell mean.
+        constexpr int x = DgModeTable<double, dimensions, 2>::pairs[0][0].high;
+        for (int j = 0; j <= rank; ++j) {
+            state[0][j * j][0] = 1.;
+            state[0][j * j][x] = 1.5;
+        }
+        auto const final = Scheme::advance(state, next, work, 3, .25);
+        typename Scheme::Shell total{};
+        for (auto const& cell : final) {
+            for (int f = 0; f < Scheme::fields; ++f) {
+                total[f] += cell[f][0];
+            }
+            auto const count = dgSynthesize<double, dimensions, 2, Scheme::rule>(cell[0]);
+            for (double n : count) {
+                EXPECT_GE(n, 0.);
+            }
+            for (int j = 1; j <= rank; ++j) {
+                for (int m = 0; m < Scheme::modes; ++m) {
+                    EXPECT_NEAR(cell[j * j][m], cell[0][m], 1.e-13);
+                }
+            }
+        }
+        for (int j = 0; j <= rank; ++j) {
+            total[j * j] -= 1.;
+        }
+        for (double change : total) {
+            EXPECT_NEAR(change, 0., 1.e-13);
+        }
+        EXPECT_GT(final[cells / 3][0][0], final[2 * cells / 3][0][0]);
+        EXPECT_THROW(Scheme::advance(state, next, work, 3, .51), std::invalid_argument);
+        EXPECT_THROW(Scheme::advance(state, next, work, 4, .25), std::invalid_argument);
+    };
+    check.template operator()<2, 2>();
+    check.template operator()<3, 4>();
 }
 
 }    // namespace
