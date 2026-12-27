@@ -2,7 +2,7 @@
 
 namespace amr {
 
-// SSPRK(3,3) predictors of Hoang et al. (2019), eq. (3.3), M=2.
+// SSPRK(3,3) predictors of Hoang et al. (2019), eq. (3.3), M=r.
 // K0 and K1 include the donor's own dt. Match each *stage*, including
 // its quadratic term, rather than just its nominal time abscissa.
 template <typename I, int D, template <typename, int> class Model>
@@ -11,17 +11,37 @@ typename HydroImpl<I, D, Model>::Prediction HydroImpl<I, D, Model>::Stage::coars
     if (firstLevel < 0) {
         return {};
     }
-    constexpr Prediction first[] = {{}, {0.5, 0}, {3.0 / 16, 1.0 / 16}};
-    constexpr Prediction second[] = {{3.0 / 8, 1.0 / 8}, {5.0 / 8, 3.0 / 8}, {7.0 / 16, 5.0 / 16}};
-    return (level < firstLevel ? second : first)[index];
+    int const r = refinementRatio();
+    int const p = substep(level);
+    if constexpr (kAder) {
+        if (!p)
+            return {};
+        double const t = double(2 * p - r) / r;
+        return {t, 0.5 * (3 * t * t - 1)};
+    }
+    if (r == 2) {
+        constexpr Prediction first[] = {{}, {0.5, 0}, {3.0 / 16, 1.0 / 16}};
+        constexpr Prediction second[] = {{3.0 / 8, 1.0 / 8}, {5.0 / 8, 3.0 / 8}, {7.0 / 16, 5.0 / 16}};
+        return (p ? second : first)[index];
+    }
+    double const h = 1. / r;
+    double const x = p * h;
+    double const time = x + RK::c(index) * h;
+    double const k1 = x * (time - 0.5 * x) + (index == 2 ? 0.25 * h * h : 0.);
+    return {time - k1, k1};
 }
 
 template <typename I, int D, template <typename, int> class Model>
 typename HydroImpl<I, D, Model>::Prediction HydroImpl<I, D, Model>::Stage::fine() const {
-    // When both levels start together the inverse stage scaling gives
-    // U + 2 K0 and U + K1 on the coarse predictor's fine side.
-    constexpr Prediction fromFine[] = {{}, {2, 0}, {0, 1}};
-    return firstLevel < 0 ? Prediction{} : fromFine[index];
+    // Both levels start together. Invert the stage scaling at p = 0
+    // to extrapolate the fine donor to the provisional coarse stage.
+    if (firstLevel < 0 || !index)
+        return {};
+    double const r = refinementRatio();
+    if (index == 1)
+        return {r, 0};
+    double const k1 = 0.25 * r * r;
+    return {0.5 * r - k1, k1};
 }
 
 template <typename I, int D, template <typename, int> class Model>
@@ -32,18 +52,10 @@ auto HydroImpl<I, D, Model>::predict(Cell cell, int field, Prediction weights) c
         return cell_simd::load<double>(state(p)[field], i);
     }
     if constexpr (kAder) {
-        // The waiting parent is at the midpoint of its prediction. At time
-        // coordinate zero, P0 = 1, P1 = 0 and P2 = -1/2.
-        static_assert(order == 3);
-        using Basis = ader::Basis<D, order, Degree::total>;
         auto const& q = grid.spaceTime_[field];
         std::array<double, Grid::kModeVolume> modes;
-        for (int m = 0; m < Grid::kModeVolume; ++m) {
-            int const zero = Basis::average[m];
-            int const one = Basis::time[zero].higher;
-            int const two = one < 0 ? -1 : Basis::time[one].higher;
-            modes[m] = q[zero][i] - (two < 0 ? 0.0 : 0.5 * q[two][i]);
-        }
+        for (int m = 0; m < Grid::kModeVolume; ++m)
+            modes[m] = weights.aderMode(m, [&](int j) { return q[j][i]; });
         return modes;
     } else {
         auto modes = cell_simd::load<double>(grid.nState_[field], i);
@@ -95,7 +107,7 @@ typename HydroImpl<I, D, Model>::Fields HydroImpl<I, D, Model>::padded(int p, St
             for (int f = 0; f < Grid::kFieldCount; ++f) {
                 auto& row = result[f];
                 if (g.count > 1) {
-                    for (int c = 0; c < (1 << D); ++c) {
+                    for (int c = 0; c < g.count; ++c) {
                         auto const values =
                             restrictChild<D, order>(predict(g.donors[c], f, stage.fine()), c);
                         for (int m = 0; m < modes; ++m) {
@@ -227,11 +239,8 @@ void HydroImpl<I, D, Model>::synchronizeTau(int p, Stage stage) requires(hasTrac
                 auto const &donor = grids_[q];
                 double value;
                 if constexpr (kAder) {
-                    using Basis = ader::Basis<D, order, Degree::total>;
-                    constexpr int zero = Basis::average[0];
-                    constexpr int two = Basis::time[Basis::time[zero].higher].higher;
                     auto const &e = donor.spaceTime_[D + 1];
-                    value = e[zero][i] - 0.5 * e[two][i];
+                    value = weights.aderMode(0, [&](int j) { return e[j][i]; });
                 } else {
                     value = donor.nState_[D + 1][0][i];
                     value += weights.k0 * donor.stageStates_[0][D + 1][0][i];

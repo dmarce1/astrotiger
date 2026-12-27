@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <exception>
@@ -18,6 +17,7 @@
 #include "amr_faces.hpp"
 #include "amr_parallel.hpp"
 #include "amr_partition.hpp"
+#include "amr_ratio.hpp"
 #include "m2_closure.hpp"
 #include "m3_closure.hpp"
 #include "m4_closure.hpp"
@@ -35,7 +35,6 @@ class Radiation {
         std::is_same_v<State, radiation::M2> || std::is_same_v<State, radiation::M3> ||
         std::is_same_v<State, radiation::M4>)));
     static constexpr int energy = m1 ? D : 0;
-    static constexpr int children = 1 << D;
     static constexpr int maxLevels = 14;
     using Point = PointD<D>;
     using Layout = std::vector<PatchBox<D>>;
@@ -98,10 +97,12 @@ class Radiation {
         }
         State result;
         result.fill(0.);
+        int const children = refinementPower(D);
+        double const weight = 1. / children;
         for (int child = 0; child < children; ++child) {
             auto const value = sample(level + 1, childPoint(x, child));
             for (size_t f = 0; f < result.size(); ++f) {
-                result[f] += value[f] / children;
+                result[f] += value[f] * weight;
             }
         }
         return result;
@@ -199,7 +200,7 @@ public:
       , levels_(levels)
       , mode_(mode)
       , block_(block) {
-        if (levels < 0 || levels > maxLevels || width < 2 || width > (32768 >> levels) ||
+        if (levels < 0 || levels > maxLevels || width < 2 || !fitsHierarchy<D>(width, levels) ||
             block < 2 || block % 2 || width % block) {
             throw std::invalid_argument("Invalid radiation AMR base, block size or finest width");
         }
@@ -333,7 +334,7 @@ public:
             hi = std::max(hi, patch.level);
         }
         bool const local = method == TimeStepping::subcycle && lo < hi;
-        auto const dx = [&](int l) { return length / (width_ << l); };
+        auto const dx = [&](int l) { return length / (width_ * refinementPower(l)); };
         int const base = local ? lo : hi;
         double const cfl = D == 1 ? 0.4 : 0.8 / axes;
         double const dt = std::min(remaining, cfl * dx(base) * ratio);
@@ -343,21 +344,25 @@ public:
         // Patches at a level share these factors for the entire coarse step.
         // Preserve the uniform solver's rounding of the scattering denominator.
         struct LevelStep {
-            double spacing, courant, damping;
+            double spacing, courant, coarseCourant, damping;
+            int stride;    // Fine ticks per update at this level.
         };
         std::array<LevelStep, maxLevels + 1> factors;
         double const reduced = dt / ratio;
+        double const volumeFraction = lo < hi ? 1. / refinementPower(D) : 1.;
         for (int l = lo; l <= hi; ++l) {
-            double const step = local ? reduced / (1 << (l - lo)) : reduced;
+            double const step = local ? reduced / refinementPower(l - lo) : reduced;
             double const spacing = dx(l);
-            factors[l] = {spacing, step / spacing, 1 / (1 + chi * step)};
+            double const courant = step / spacing;
+            factors[l] = {spacing, courant, courant * volumeFraction, 1 / (1 + chi * step),
+                local ? refinementPower(hi - l) : 1};
         }
-        int const ticks = 1 << (hi - base);
+        int const ticks = factors[lo].stride;
         if (local) {
             rollback_.resize(size());
         }
-        auto const first = [&](unsigned tick) {
-            return local && tick ? hi - std::countr_zero(tick) : lo;
+        auto const first = [&](int tick) {
+            return local ? firstActiveLevel(tick, lo, hi) : lo;
         };
         // Interior faces read only owned current states and write pending
         // states. Imported current states are needed by interfaces below.
@@ -371,9 +376,9 @@ public:
             });
         };
         auto const update = [&](int start, int finish) {
-            // Hold the coarse mean fixed while its two child steps finish.
-            // The coarse weight is the fine subface area divided by the
-            // coarse volume, i.e. 1/2^D of the fine weight in both geometries.
+            // The two increments use the same fine subface and time interval.
+            // Dividing by the coarse volume scales its weight by r^-D.
+            // During subcycling, hold the coarse state fixed over r fine steps.
             faces_.forFaces(layout_, plan_.interfaces, [&](Interface const& face, size_t) {
                 auto const [a, i] = face.left;
                 auto const [b, j] = face.right;
@@ -384,17 +389,17 @@ public:
                 }
                 double const tau = 0.5 * chi * (factors[left].spacing + factors[right].spacing);
                 auto const value = flux(current_[a][i], current_[b][j], face.axis, tau);
-                double const c = factors[level].courant;
+                auto const &step = factors[level];
                 // Both owners solve a shared face in the same orientation.
                 // Apply only the local increment, avoiding a return message.
                 if (owns(a)) {
-                    double const factor = left < right ? c / children : c;
+                    double const factor = left < right ? step.coarseCourant : step.courant;
                     for (size_t f = 0; f < value.size(); ++f) {
                         pending_[a][i][f] -= factor * value[f];
                     }
                 }
                 if (owns(b)) {
-                    double const factor = right < left ? c / children : c;
+                    double const factor = right < left ? step.coarseCourant : step.courant;
                     for (size_t f = 0; f < value.size(); ++f) {
                         pending_[b][j][f] += factor * value[f];
                     }
@@ -422,7 +427,7 @@ public:
                 // Earlier fine ticks may already have committed. Restore
                 // only patches that completed at least one such tick.
                 for (size_t p = 0; tick && p < size(); ++p) {
-                    if (owns(p) && tick >= (1 << (hi - layout_[p].level))) {
+                    if (owns(p) && tick >= factors[layout_[p].level].stride) {
                         current_[p].swap(rollback_[p]);
                     }
                 }
@@ -434,7 +439,7 @@ public:
                 if (level >= finish) {
                     updates += box.volume();
                     if (owns(p)) {
-                        if (tick + 1 < ticks && tick + 1 == (1 << (hi - level))) {
+                        if (tick + 1 < ticks && tick + 1 == factors[level].stride) {
                             current_[p].swap(rollback_[p]);
                         }
                         current_[p].swap(pending_[p]);

@@ -14,6 +14,7 @@
 #include "amr_magnetic_launch.hpp"
 #include "amr_parallel.hpp"
 #include "amr_potential.hpp"
+#include "amr_ratio.hpp"
 #include "mhd_state.hpp"
 #include "options.hpp"
 
@@ -115,7 +116,10 @@ private:
     struct Edge {
         Cell cell;
         int slot;
-        int half;
+        int half;    // Segment index along a 3D split edge, or -1 for an unsplit edge.
+        bool completesQuadrant() const {
+            return half < 0 || half + 1 == refinementRatio();
+        }
     };
     struct Sample {
         Modes u{};
@@ -159,6 +163,7 @@ private:
     Layout layout_;
     ExchangePlanD<D> plan_;
     std::vector<Edge> edges_;
+    std::vector<typename Basis::ChildMap> childMaps_;
     std::vector<Fields> u_, saved_, rhs_;
     Potentials a_, savedA_, emf_;
     std::vector<size_t> owners_;
@@ -185,7 +190,7 @@ private:
     void aderStep(double dt);
 
     double h(int p) const {
-        return 1.0 / (width_ << region(p).level);
+        return 1.0 / (width_ * refinementPower(region(p).level));
     }
     bool staggered(int f) const {
         return ct_ && (f == State::kPsi || (f >= 5 && f < 5 + D));
@@ -241,8 +246,8 @@ private:
     void update(int first, int last, double dt, double weight);
     void finishStage(int level, int tick = 0);
     void startSteps(Workspace &work, int level, double dt);
-    void finishStep(Workspace &work, int level, double dt, bool secondHalf);
-    void parentStage(int level, int next, bool secondHalf, double dt, double weight);
+    void finishStep(Workspace &work, int level, double dt, int substep);
+    void parentStage(int level, int next, int substep, double dt, double weight);
     void reflux(int level);
     enum class Prediction { euler, midpoint, restore };
     void provisional(int level, Prediction operation);

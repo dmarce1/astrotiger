@@ -65,7 +65,7 @@ namespace {
             double sum = 0;
             for (size_t p = 0; p < mesh.size(); ++p) {
                 auto const &[level, box] = mesh.region(p);
-                int const n = mesh.baseWidth() << level;
+                int const n = mesh.baseWidth() * amr::refinementPower(level);
                 auto const &rho = mesh.state(p).getDensity()[0];
                 auto const average = [n](int harmonic) {
                     double const u = pi * harmonic / n;

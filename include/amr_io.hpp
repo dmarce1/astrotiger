@@ -135,7 +135,7 @@ void output(
         check(DBMkDir(file.get(), path.c_str()));
         check(DBSetDir(file.get(), path.c_str()));
         auto const& region = mesh.region(p);
-        double const h = std::ldexp(1.0 / mesh.baseWidth(), -region.level);
+        double const h = 1.0 / (mesh.baseWidth() * refinementPower(region.level));
         std::array<int, D> cells, nodes;
         std::array<void const*, D> coordinates;
         for (int d = 0; d < D; ++d) {
@@ -398,6 +398,11 @@ namespace detail {
             }
             require("base_width", mesh.baseWidth());
             require("max_level", mesh.maxLevel());
+            // Legacy checkpoints used a fixed 2:1 refinement.
+            if (writing || file.attrExists("refinement_ratio"))
+                require("refinement_ratio", refinementRatio());
+            else if (refinementRatio() != 2)
+                throw std::runtime_error("Legacy AMR checkpoint requires ratio 2 in " + path);
             require("order", Hierarchy::order);
             require("quadrature", int(Quadrature::gaussLobatto));
             require("degree", int(Degree::total));
@@ -456,7 +461,7 @@ namespace detail {
             int const count = attribute("patch_count", int(mesh.size()));
             // Even a completely refined domain cannot contain more leaves.
             int const span = mesh.layoutMode() == LayoutMode::octree ? mesh.blockSize() : 1;
-            hsize_t const width = (hsize_t(mesh.baseWidth()) << mesh.maxLevel()) / span;
+            hsize_t const width = (hsize_t(mesh.baseWidth()) * refinementPower(mesh.maxLevel())) / span;
             hsize_t const maxCount = width * width * (D == 3 ? width : 1);
             if (step.cycle < 0 || !std::isfinite(step.time) || step.time < 0 || count <= 0 ||
                 hsize_t(count) > maxCount) {

@@ -9,7 +9,7 @@ HydroImpl<I, D, Model>::HydroImpl(int width, int levels, Layout const &layout,
   : width_(width), levels_(levels), mode_(LayoutMode::patch), blockSize_(4),
     omega_(omega), scale_(scale) {
     if (owners.size() != layout.size() || width < 2 || levels < 0 || levels > 14 ||
-        width > (32768 >> levels) ||
+        !fitsHierarchy<D>(width, levels) ||
         std::ranges::any_of(owners, [](size_t i) { return i >= distributed::sites(); })) {
         throw std::invalid_argument("Invalid distributed AMR decomposition");
     }
@@ -62,7 +62,7 @@ void HydroImpl<I, D, Model>::exchangeTraces(
     auto const length = [&](Cell c, HaloUse use) -> size_t {
         auto const p = packet(c, use);
         size_t count = Grid::kFieldCount * (p.state + p.history);
-        count += p.energy + p.energyHistory * (predictor ? 2 : 1);
+        count += p.energy + p.energyHistory * (predictor ? (refinementRatio() == 2 ? 2 : 3) : 1);
         if (p.species) count += n * (p.state + first);
         if (p.speciesHistory) count += n * (spatial - first);
         return count;
@@ -104,12 +104,13 @@ void HydroImpl<I, D, Model>::exchangeTraces(
         if constexpr (kAder) {
             if (predictor) {
                 if (p.energyHistory) {
-                    // Only P0 and P2 survive at the waiting parent's midpoint.
+                    // At r=2 the only interior endpoint is the midpoint, where P1 vanishes.
                     using Basis = ader::Basis<D, order, Degree::total>;
                     constexpr int zero = Basis::average[0];
                     constexpr int two = Basis::time[Basis::time[zero].higher].higher;
                     auto &energy = grid.spaceTime_[D + 1];
                     transfer(energy[zero][c.index]);
+                    if (refinementRatio() != 2) transfer(energy[Basis::time[zero].higher][c.index]);
                     transfer(energy[two][c.index]);
                 } else {
                     send(grid.spaceTime_, p.state);
@@ -166,7 +167,7 @@ HydroImpl<I, D, Model>::HydroImpl(int width, int levels, LayoutMode mode, int bl
   , blockSize_(blockSize)
   , omega_(omega)
   , scale_(scale) {
-    if (levels < 0 || levels > 14 || width < 2 || width > (32768 >> levels)) {
+    if (levels < 0 || levels > 14 || width < 2 || !fitsHierarchy<D>(width, levels)) {
         throw std::invalid_argument("AMR requires a positive base and finest width at most 32768");
     }
     if (scale_.enabled()) {
@@ -190,7 +191,7 @@ Options::Grid::Omega HydroImpl<I, D, Model>::solverOmega(double a) const {
     // including possible growth over a scale-limited synchronization step.
     double const factor = omega_.clock == RotationClock::physical ? a * a : 1;
     double const limit = std::numeric_limits<double>::max() /
-        (3 * (2 * order - 1) * (width_ << levels_)) / (varyingRotation() ? 1.25 : 1);
+        (3 * (2 * order - 1) * (width_ * refinementPower(levels_))) / (varyingRotation() ? 1.25 : 1);
     auto const component = [&](double w) {
         if (!(std::isfinite(w) && std::abs(static_cast<long double>(w) * factor) < limit)) {
             throw std::invalid_argument("grid.omega must give a finite AMR CFL rate");
@@ -303,7 +304,7 @@ void HydroImpl<I, D, Model>::install(Layout const& layout, Exchange&& plan,
             auto const donors = partition_->ghostCount(p);
             int const volumes = getOptions().hydro.weno() ? donors : partition_->volumeCount(p);
             extent.back() = std::max(1, volumes);
-            grids_.emplace_back(Region<D>(extent), 1.0 / (width_ << level));
+            grids_.emplace_back(Region<D>(extent), 1.0 / (width_ * refinementPower(level)));
             auto &remote = grids_.back();
             // Unowned patches never advance, commit or restore an RK step.
             if constexpr (kAder) {
@@ -330,6 +331,7 @@ void HydroImpl<I, D, Model>::install(Layout const& layout, Exchange&& plan,
                         constexpr int two = Basis::time[Basis::time[zero].higher].higher;
                         auto &e = remote.spaceTime_[D + 1];
                         e[zero].resize(donors);
+                        if (refinementRatio() != 2) e[Basis::time[zero].higher].resize(donors);
                         e[two].resize(donors);
                     } else {
                         remote.nState_[D + 1][0].resize(donors);
@@ -344,7 +346,7 @@ void HydroImpl<I, D, Model>::install(Layout const& layout, Exchange&& plan,
                 }
             }
         } else {
-            grids_.emplace_back(box, 1.0 / (width_ << level), fields.empty() ? nullptr : &fields[p]);
+            grids_.emplace_back(box, 1.0 / (width_ * refinementPower(level)), fields.empty() ? nullptr : &fields[p]);
         }
         if (!remapped.empty()) {
             grids_.back().species_ = std::move(remapped[p]);
@@ -478,7 +480,7 @@ void HydroImpl<I, D, Model>::setSpecies(int count, Mixture const* initial) {
             continue;
         }
         auto const& [level, box] = region(p);
-        int const width = width_ << level;
+        int const width = width_ * refinementPower(level);
         auto const stride = box.strides();
         block.resize(count, box.volume(), Grid::kModeVolume);
         if (!initial)
@@ -516,7 +518,7 @@ typename HydroImpl<I, D, Model>::Modes HydroImpl<I, D, Model>::sample(
     auto const source = region(p).level;
     Modes result{};
     if (source > level) {
-        for (int c = 0; c < (1 << D); ++c) {
+        for (int c = 0; c < refinementPower(D); ++c) {
             auto const fine = sample(level + 1, childPoint(x, c), nullptr);
             for (int f = 0; f < Grid::kFieldCount; ++f) {
                 auto const term = restrictChild<D, order>(fine[f], c);
@@ -559,7 +561,7 @@ typename HydroImpl<I, D, Model>::Modes HydroImpl<I, D, Model>::sample(
         for (int l = source + 1; l <= level; ++l) {
             Point descendant = x;
             for (int& coord : descendant) {
-                coord >>= level - l;
+                coord /= refinementPower(level - l);
             }
             int const c = childIndex(descendant);
             for (auto& field : result) {
@@ -578,7 +580,7 @@ auto HydroImpl<I, D, Model>::sampleSpecies(int level, Point x, int s) const -> P
     int const source = region(p).level;
     Partial result{};
     if (source > level) {
-        for (int c = 0; c < (1 << D); ++c) {
+        for (int c = 0; c < refinementPower(D); ++c) {
             auto const term =
                 restrictChild<D, order>(sampleSpecies(level + 1, childPoint(x, c), s), c);
             for (int m = 0; m < Grid::kModeVolume; ++m)
@@ -589,7 +591,7 @@ auto HydroImpl<I, D, Model>::sampleSpecies(int level, Point x, int s) const -> P
         for (int l = source + 1; l <= level; ++l) {
             Point desc = x;
             for (int& coord : desc)
-                coord >>= level - l;
+                coord /= refinementPower(level - l);
             result = prolong<D, order>(result, childIndex(desc));
         }
     }
@@ -628,7 +630,7 @@ bool HydroImpl<I, D, Model>::correctRemap(Layout const &layout, std::span<Fields
     });
     Moments total;
     for (size_t p = 0; p < layout.size(); ++p) {
-        double const h = 1. / (width_ << layout[p].level);
+        double const h = 1. / (width_ * refinementPower(layout[p].level));
         total.add(removed[p], h * Moments::volume(h));
     }
     typename Moments::Projection projection;

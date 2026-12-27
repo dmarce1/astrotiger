@@ -1,9 +1,12 @@
-// Compatible vector potential and curl on dyadic Cartesian cells.
+// Compatible vector potential and curl on Cartesian cells.
 #pragma once
 
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <span>
 
+#include "amr_ratio.hpp"
 #include "dg/dg_sweep.hpp"
 #include "dg/dg_tables.hpp"
 
@@ -78,81 +81,158 @@ private:
             }
     }
 
-    // C[l][k] is the coefficient of P_l(x) in P_k((x +/- 1)/2).
-    template <bool upper>
-    static constexpr auto childModes = [] {
+    // C[l][k] is the coefficient of P_l(x) in the mapped P_k on one child.
+    static constexpr auto childModes(int part, int r) {
         using Gauss = dg_detail::QuadratureMatrices<Q, Q, Quadrature::gaussLegendre>;
         dg_detail::Matrix<Q> c{};
         for (int k = 0; k < Q; ++k) {
             for (int l = 0; l <= k; ++l) {
                 for (int q = 0; q < Q; ++q) {
-                    auto const x = (Gauss::Points::nodes[q] + (upper ? 1 : -1)) / 2;
+                    auto const x = (Gauss::Points::nodes[q] + (2 * part + 1 - r)) / r;
                     c[l][k] += Gauss::analysis[l][q] * dg_detail::legendre(k, x);
                 }
             }
         }
         return c;
-    }();
+    }
 
-    template <bool toParent, bool continuous, bool upper>
-    static constexpr auto transferMatrix = [] {
+    template <bool toParent, bool continuous>
+    static constexpr auto matrix(int part, int r, dg_detail::Matrix<Q> const &c) {
         constexpr int shift = int(continuous);
         constexpr int count = N - shift;
         dg_detail::Matrix<N + shift> t{};
-        auto const &c = childModes<upper>;
         if constexpr (toParent) {
-            // The mass adjoint includes the half-cell Jacobian. Only the
-            // child touching an exterior endpoint contributes that trace.
-            for (int k = 0; k < count; ++k) {
-                for (int l = 0; l <= k; ++l) {
-                    t[k + shift][l + shift] = c[l][k] * (2 * k + 1) / (2 * (2 * l + 1));
-                }
-            }
-            if constexpr (continuous) {
-                t[upper * N][upper * N] = 1;
-            }
+            // The Legendre mass adjoint includes the subinterval Jacobian.
+            for (int k = 0; k < count; ++k)
+                for (int l = 0; l <= k; ++l)
+                    t[k + shift][l + shift] = c[l][k] * (2 * k + 1) / (r * (2 * l + 1));
         } else if constexpr (continuous) {
-            // Copy the inherited endpoint and evaluate the midpoint with
-            // the same expression on both children.
-            t[upper * N][upper * N] = 1;
             auto const modes = dg_detail::multiply(c, modal);
-            for (int k = 0; k < N - 1; ++k) {
+            for (int k = 0; k < N - 1; ++k)
                 t[k + 1] = modes[k];
-            }
-            for (int k = 0; k < Q; k += 2) {
-                for (int l = 0; l < Q; ++l) {
-                    t[(!upper) * N][l] += dg_detail::legendre(k, 0) * modal[k][l];
-                }
-            }
         } else {
-            for (int l = 0; l < N; ++l) {
-                for (int k = l; k < N; ++k) {
+            for (int l = 0; l < N; ++l)
+                for (int k = l; k < N; ++k)
                     t[l][k] = c[l][k];
+        }
+        if constexpr (continuous) {
+            // Copy exterior endpoints exactly. For a hanging point both
+            // siblings evaluate the same parent polynomial at the same x.
+            for (int side : {0, 1}) {
+                int const point = part + side;
+                if (point == 0 || point == r) {
+                    t[side * N][side * N] = 1;
+                } else if constexpr (!toParent) {
+                    long double const x = (2.L * point - r) / r;
+                    for (int k = 0; k < Q; ++k)
+                        for (int l = 0; l < Q; ++l)
+                            t[side * N][l] += dg_detail::legendre(k, x) * modal[k][l];
                 }
             }
         }
         return t;
-    }();
+    }
+
+    template <bool toParent, bool continuous, bool upper>
+    static constexpr auto transferMatrix =
+        matrix<toParent, continuous>(upper, 2, childModes(upper, 2));
+
+    template <std::size_t S>
+    using Matrix = std::array<std::array<double, S>, S>;
+
+    template <std::size_t S>
+    static auto narrow(dg_detail::Matrix<S> const &m) {
+        Matrix<S> result;
+        for (std::size_t i = 0; i < S; ++i)
+            result[i] = dg_detail::narrow<double>(m[i]);
+        return result;
+    }
+
+    // As in dg_detail::sweep, hold just one input line during an in-place map.
+    template <std::size_t S>
+    static void apply(Matrix<S> const &m, int lines, int step, double *x) {
+        for (int b = 0; b < lines; ++b)
+            for (int j = 0; j < step; ++j) {
+                auto *v = x + b * step * S + j;
+                std::array<double, S> line;
+                for (std::size_t k = 0; k < S; ++k)
+                    line[k] = v[k * step];
+                for (std::size_t k = 0; k < S; ++k)
+                    v[k * step] = dg_detail::dot(m[k], line.data());
+            }
+    }
+
+public:
+    // One table per subinterval, shared across every axis and every patch.
+    // The integrated rows also project electric fluxes onto coarse edges.
+    struct ChildMap {
+        Matrix<Q> prolong, restrictCell, lobatto;
+        Matrix<D == 3 ? N : 0> prolongLine, restrictLine;
+        std::array<std::array<double, Q>, N> weights;
+
+        ChildMap(int part, int r) {
+            auto const c = childModes(part, r);
+            prolong = narrow(matrix<false, true>(part, r, c));
+            restrictCell = narrow(matrix<true, true>(part, r, c));
+            if constexpr (D == 3) {
+                prolongLine = narrow(matrix<false, false>(part, r, c));
+                restrictLine = narrow(matrix<true, false>(part, r, c));
+            }
+            using Rule = dg_detail::Rule<Q, Quadrature::gaussLobatto>;
+            for (int q = 0; q < Q; ++q) {
+                auto const x = (Rule::nodes[q] + (2 * part + 1 - r)) / r;
+                for (int k = 0; k < Q; ++k) {
+                    auto const value = dg_detail::legendre(k, x);
+                    lobatto[q][k] = double(value);
+                    if (k < N)
+                        weights[k][q] = double((k + 0.5L) * Rule::weights[q] * value / r);
+                }
+            }
+        }
+    };
+    using Maps = std::span<ChildMap const>;
+
+    static auto evaluateTrace(std::array<double, ipow(Q, D - 1)> modes, int face, Maps maps) {
+        for (int d = 0; d < D - 1; ++d) {
+            int const part = face % int(maps.size());
+            face /= int(maps.size());
+            apply(maps[part].lobatto, ipow(Q, d), ipow(Q, D - 2 - d), modes.data());
+        }
+        return modes;
+    }
+
+private:
+    template <bool toParent, bool continuous>
+    static void sweepAxis(int child, int axis, int lines, int step, double *x, Maps maps) {
+        int const r = refinementRatio();
+        if (r == 2) {
+            if (child & (1 << axis))
+                dg_detail::sweep<transferMatrix<toParent, continuous, true>>(lines, step, x, x);
+            else
+                dg_detail::sweep<transferMatrix<toParent, continuous, false>>(lines, step, x, x);
+            return;
+        }
+        int const part = child / refinementPower(axis) % r;
+        if (maps.empty()) {
+            // A standalone transfer can also be used without grid-owned tables.
+            auto const m = matrix<toParent, continuous>(part, r, childModes(part, r));
+            apply(narrow(m), lines, step, x);
+        } else if constexpr (continuous) {
+            apply(toParent ? maps[part].restrictCell : maps[part].prolong, lines, step, x);
+        } else {
+            apply(toParent ? maps[part].restrictLine : maps[part].prolongLine, lines, step, x);
+        }
+    }
 
     template <bool toParent>
-    static Potential transfer(Potential result, int child) {
+    static Potential transfer(Potential result, int child, Maps maps) {
         for (int i = 0; i < D; ++i) {
             for (int j = i + 1; j < D; ++j) {
                 auto *x = result.data() + index(i, j, 0, 0);
-                auto const apply = [&]<bool continuous>(int d, int lines, int step) {
-                    if (child & (1 << d)) {
-                        dg_detail::sweep<transferMatrix<toParent, continuous, true>>(
-                            lines, step, x, x);
-                    } else {
-                        dg_detail::sweep<transferMatrix<toParent, continuous, false>>(
-                            lines, step, x, x);
-                    }
-                };
-                apply.template operator()<true>(i, 1, Q * depth);
-                apply.template operator()<true>(j, Q, depth);
-                if constexpr (D == 3) {
-                    apply.template operator()<false>(3 - i - j, Q * Q, 1);
-                }
+                sweepAxis<toParent, true>(child, i, 1, Q * depth, x, maps);
+                sweepAxis<toParent, true>(child, j, Q, depth, x, maps);
+                if constexpr (D == 3)
+                    sweepAxis<toParent, false>(child, 3 - i - j, Q * Q, 1, x, maps);
             }
         }
         return result;
@@ -203,17 +283,19 @@ private:
     }
 
 public:
-    static Potential prolong(Potential const &p, int child) {
-        return transfer<false>(p, child);
+    static Potential prolong(Potential const &p, int child, Maps maps = {}) {
+        return transfer<false>(p, child, maps);
     }
-    static Potential restrictChild(Potential const &p, int child) {
-        return transfer<true>(p, child);
+    static Potential restrictChild(Potential const &p, int child, Maps maps = {}) {
+        return transfer<true>(p, child, maps);
     }
 
     // A child touching the parent's exterior face inherits the normal
     // endpoint exactly. Only its two tangential directions need a sweep.
-    static auto prolongTrace(Potential const &p, int normal, int tangent, int child) {
-        int const side = N * ((child >> normal) & 1);
+    static auto prolongTrace(
+        Potential const &p, int normal, int tangent, int child, Maps maps = {}) {
+        int const digit = child / refinementPower(normal) % refinementRatio();
+        int const side = digit == 0 ? 0 : N;
         std::array<double, Q * depth> trace;
         for (int m = 0; m < Q; ++m) {
             int const start = normal < tangent ? index(normal, tangent, side, m) :
@@ -222,16 +304,9 @@ public:
                 trace[m * depth + k] = p[start + k];
         }
         auto *x = trace.data();
-        if (child & (1 << tangent))
-            dg_detail::sweep<transferMatrix<false, true, true>>(1, depth, x, x);
-        else
-            dg_detail::sweep<transferMatrix<false, true, false>>(1, depth, x, x);
-        if constexpr (D == 3) {
-            if (child & (1 << (3 - normal - tangent)))
-                dg_detail::sweep<transferMatrix<false, false, true>>(Q, 1, x, x);
-            else
-                dg_detail::sweep<transferMatrix<false, false, false>>(Q, 1, x, x);
-        }
+        sweepAxis<false, true>(child, tangent, 1, depth, x, maps);
+        if constexpr (D == 3)
+            sweepAxis<false, false>(child, 3 - normal - tangent, Q, 1, x, maps);
         return trace;
     }
 

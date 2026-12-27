@@ -30,6 +30,7 @@ TEST(Options, HpxRoundTrip) {
     sent.initial = {.totalMass = 3, .particleCount = 256};
     sent.lpt = {{0.7, 0.05, 0.24, 0.25, 2.7, 0.0}, 0.8, 0.97, 1234, true};
     sent.amr = {.layout = "octree", .blockSize = 8, .levels = 2, .threshold = 0.2, .regridInterval = 3, .subcycle = true};
+    sent.amr.ratio = 3;
     sent.amr.regridByFineStep = true;
     sent.amr.partition = AmrPartition::domain;
     sent.amr.radiationCellsPerAxis = 16;
@@ -152,6 +153,7 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.amr.layout, sent.amr.layout);
     EXPECT_EQ(received.amr.blockSize, sent.amr.blockSize);
     EXPECT_EQ(received.amr.levels, sent.amr.levels);
+    EXPECT_EQ(received.amr.ratio, sent.amr.ratio);
     EXPECT_EQ(received.amr.threshold, sent.amr.threshold);
     EXPECT_EQ(received.amr.radiationCellsPerAxis, sent.amr.radiationCellsPerAxis);
     EXPECT_EQ(received.amr.radiationLevels, sent.amr.radiationLevels);

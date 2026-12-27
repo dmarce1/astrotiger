@@ -27,8 +27,9 @@ public:
     RegridSchedule(auto const &options, int levelSpan, std::size_t origin = 0)
       : interval_(options.regridInterval), offset_(0) {
         if (!options.regridByFineStep || !interval_) return;
-        // Beyond two refinements, even one cycle exceeds four fine steps.
-        interval_ = std::max(1, interval_ >> std::clamp(levelSpan, 0, 2));
+        // Use whole cycles up to the fine-step budget, or every synchronization.
+        for (int l = 0; l < levelSpan && interval_ > 1; ++l)
+            interval_ = std::max(1, interval_ / options.ratio);
         offset_ = int(origin % interval_);
     }
 

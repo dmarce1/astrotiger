@@ -21,6 +21,7 @@
 #include "amr_io.hpp"
 #include "amr_regrid.hpp"
 #include "cosmology.hpp"
+#include "hydro_problems.hpp"
 #include "srhd_problems.hpp"
 
 namespace {
@@ -95,6 +96,33 @@ void checkFields(Mesh const& mesh, Mesh const& restored) {
                 ASSERT_EQ(values.size(), fields[f][m].size());
                 EXPECT_TRUE((values == fields[f][m]).min());
             }
+        }
+    }
+}
+
+TEST_F(AmrIO, CheckpointProtectsRefinementRatioAndReadsLegacyDyadicMeshes) {
+    struct Restore {
+        int old = globalOptions.amr.ratio;
+        ~Restore() { globalOptions.amr.ratio = old; }
+    } restore;
+    for (int r : {2, 3, 4}) {
+        SCOPED_TRACE(r);
+        globalOptions.amr.ratio = r;
+        amr::Hydro grid(8, 1, amr::LayoutMode::octree, 2);
+        grid.initialize([](auto const &) { return problems::hydroState(1, .25, 0., 1); });
+        grid.regrid(amr::makeLayout(8, {{{2, 3}}}, amr::LayoutMode::octree, 2));
+        amr::writeCheckpoint(grid, filename, 1, .125);
+        amr::Hydro restored(8, 1, amr::LayoutMode::octree, 2);
+        amr::readCheckpoint(restored, filename);
+        checkFields(grid, restored);
+        globalOptions.amr.ratio = r == 2 ? 3 : 2;
+        EXPECT_THROW(amr::readCheckpoint(restored, filename), std::runtime_error);
+        if (r == 2) {
+            H5::H5File(filename, H5F_ACC_RDWR).removeAttr("refinement_ratio");
+            EXPECT_THROW(amr::readCheckpoint(restored, filename), std::runtime_error);
+            globalOptions.amr.ratio = 2;
+            amr::readCheckpoint(restored, filename);
+            checkFields(grid, restored);
         }
     }
 }

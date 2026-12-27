@@ -14,6 +14,7 @@
 #include "amr_collectives.hpp"
 #include "amr_io.hpp"
 #include "amr_mhd.hpp"
+#include "amr_ratio.hpp"
 #include "amr_regrid.hpp"
 #include "checkpoint.hpp"
 #include "hyper_subgrid.hpp"
@@ -214,7 +215,7 @@ namespace {
             if (options.threshold <= 0.1) {
                 for (int level = 0; level < grid.maxLevel(); ++level) {
                     amr::PointD<D> crest{};
-                    crest[0] = int(x * (run.width << level));
+                    crest[0] = int(x * (run.width * amr::refinementPower(level)));
                     tags[level].push_back(crest);
                 }
             }
@@ -313,7 +314,7 @@ namespace {
             auto const &region = grid.region(p);
             auto const& cells = grid.state(p);
             finest = std::max(finest, region.level);
-            double const h = std::ldexp(1.0 / run.width, -region.level);
+            double const h = 1.0 / (run.width * amr::refinementPower(region.level));
             double const volume = D == 2 ? h * h : h * h * h;
             std::optional<mhd::AlfvenCellReference<D>> wave;
             if (smooth && !problem)

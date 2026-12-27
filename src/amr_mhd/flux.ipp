@@ -114,7 +114,8 @@ void MHD<D, N>::volume(Cell c, bool edgeOnly, int tick) {
 
 namespace {
     // Rows 0..N-1 integrate against the full face's normalized Legendre
-    // tests. The two child rules include the tangential half-width Jacobian.
+    // tests. Keep the dyadic rules static. The other child rules are
+    // tabulated in ChildMap with their tangential 1/r Jacobian.
     template <int N>
     constexpr auto faceRules = [] {
         constexpr int Q = N + 1;
@@ -140,7 +141,7 @@ void MHD<D, N>::interface(Interface const &f, Register *reg, double weight,
     int const delta = region(f.right.patch).level - region(f.left.patch).level;
     int const span = ader && !ct_ ? std::min(ticks(f.left.patch), ticks(f.right.patch)) : 1;
     if constexpr (ader) {
-        if (tick & (span - 1)) {
+        if (span > 1 && tick % span) {
             return;
         }
     }
@@ -208,9 +209,9 @@ void MHD<D, N>::applyFlux(Interface const &f, Face const &flux, Register *reg, d
                 auto const modal = dgAnalyze<double, D - 1, N, lobatto>(flux[n]);
                 if (weno_) {
                     // One face integral, scaled by the receiving cell's
-                    // volume. A mortar covers 1/2^(D-1) of a coarse face.
+                    // volume. A mortar covers 1/r^(D-1) of a coarse face.
                     double const amount = span * modal[0];
-                    constexpr double area = 1. / (1 << (D - 1));
+                    double const area = 1. / refinementPower(D - 1);
                     if (reg)
                         (*reg)[n][0] += weight * modal[0];
                     if (leftActive)
@@ -246,17 +247,23 @@ void MHD<D, N>::applyFlux(Interface const &f, Face const &flux, Register *reg, d
             int const sk = sj == 1 ? Q : 1;
             auto const add = [&](Cell c, int side, bool coarse) {
                 auto &e = emf_[c.patch][c.index];
-                int const part = coarse ? 1 + faceBit(i, j, f.half) : 0;
-                auto const &w = faceRules<N>[part];
+                auto const rule = [&](int part) -> auto const & {
+                    if (part < 0 || childMaps_.empty())
+                        return faceRules<N>[part + 1];
+                    return childMaps_[part].weights;
+                };
+                int const part = coarse ? facePart(i, j, f.half) : -1;
+                auto const &w = rule(part);
+                int const segment = D == 3 && coarse ? facePart(i, 3 - i - j, f.half) : -1;
+                auto const &along = rule(segment);
                 for (int k = 0; k < Basis::depth; ++k) {
                     std::array<double, Q> line{};
                     if constexpr (D == 2)
                         line = x;
                     else {
-                        int const segment = coarse ? 1 + faceBit(i, 3 - i - j, f.half) : 0;
                         for (int a = 0; a < Q; ++a)
                             for (int b = 0; b < Q; ++b)
-                                line[a] += faceRules<N>[segment][k][b] * x[a * sj + b * sk];
+                                line[a] += along[k][b] * x[a * sj + b * sk];
                     }
                     auto const put = [&](int m, double value) {
                         if (i < j)
@@ -266,9 +273,9 @@ void MHD<D, N>::applyFlux(Interface const &f, Face const &flux, Register *reg, d
                     };
                     // Only a subface touching an exterior endpoint contributes
                     // to its electric edge. Interior hanging edges are slaves.
-                    if (part != 2)
+                    if (!coarse || part == 0)
                         put(0, line[0]);
-                    if (part != 1)
+                    if (!coarse || part + 1 == refinementRatio())
                         put(N, line[N]);
                     for (int m = 1; m < N; ++m) {
                         double sum = 0;

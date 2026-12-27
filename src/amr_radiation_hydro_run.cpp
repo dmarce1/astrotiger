@@ -10,6 +10,7 @@
 #include <string>
 
 #include "amr_radiation_hydro.hpp"
+#include "amr_ratio.hpp"
 #include "amr_regrid.hpp"
 #include "constants.hpp"
 #include "options.hpp"
@@ -42,7 +43,7 @@ namespace {
         auto sum = gas.totals();
         double const c = getCodeConstants().c;
         for (size_t p = 0; p < light.size(); ++p) {
-            double const h = 1. / (width << light.region(p).level);
+            double const h = 1. / (width * amr::refinementPower(light.region(p).level));
             double const weight = ratio * h * h * h;
             std::array<long double, 4> patch{};
             for (auto const& u : light.state(p)) {
@@ -65,7 +66,7 @@ namespace {
         file << std::setprecision(17) << "x,y,z,dx,level,patch," << columns << '\n';
         for (size_t p = 0; p < mesh.size(); ++p) {
             auto const& [level, box] = mesh.region(p);
-            double const h = 1. / (width << level);
+            double const h = 1. / (width * amr::refinementPower(level));
             forEach(box, [&](Point x) {
                 for (int j : x) {
                     file << (j + .5) * h << ',';

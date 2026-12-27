@@ -23,16 +23,10 @@ auto predictedPartial(species::Block &b, int s, size_t cell, auto w) {
     if (!w.k0 && !w.k1)
         return partial(b).template load<double, modes>(s, cell);
     if constexpr (aderStep) {
-        // Evaluate the waiting parent's space-time predictor at the midpoint.
-        using Basis = ader::Basis<D, 3, Degree::total>;
         auto const q = b.increments[0].template load<double, kModeSize<D + 1, 3>>(s, cell);
         std::array<double, modes> result;
-        for (int m = 0; m < modes; ++m) {
-            int const zero = Basis::average[m];
-            int const one = Basis::time[zero].higher;
-            int const two = one < 0 ? -1 : Basis::time[one].higher;
-            result[m] = q[zero] - (two < 0 ? 0. : .5 * q[two]);
-        }
+        for (int m = 0; m < modes; ++m)
+            result[m] = w.aderMode(m, [&](int j) { return q[j]; });
         return result;
     } else {
         auto result = b.initial().template load<double, modes>(s, cell);
@@ -63,13 +57,14 @@ void patchSpecies(size_t p, double h, int count, auto const &layout, auto const 
             auto &mean = means[padded.flatten(g.point)];
             if (g.count > 1) {
                 auto const w = stage.fine();
+                double const fraction = 1. / g.count;
                 mean = 0;
-                for (int i = 0; i < (1 << D); ++i) {
+                for (int i = 0; i < g.count; ++i) {
                     auto const [r, k] = g.donors[i];
                     auto &b = block(r);
                     double const v = w.k0 || w.k1 ? predictedPartial<D, aderStep>(b, s, k, w)[0] :
                         partial(b).density[s * b.cells + k];
-                    mean += v * (1. / (1 << D));
+                    mean += v * fraction;
                 }
             } else if (g.child >= 0) {
                 auto const values = predictedPartial<D, aderStep>(

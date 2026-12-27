@@ -1306,7 +1306,7 @@ one-dimensional mesh.
 
 The periodic Alfvén wave and Orszag–Tang vortex support patch AMR. For
 the 2D cases, select a positive level limit or the octree layout. The
-3D wave always uses the patch solver. Refined levels take two fine steps
+3D wave always uses the patch solver. Refined levels take `amr.ratio` fine steps
 per parent step by default. Use `--amr.subcycle=false` for a common step.
 For CT and GLM on stationary patches, select [MHD ADER](benchmark/amr_mhd_ader.md)
 with `--hydro.integrator=ader`. Both stepping modes are supported. The
@@ -2358,8 +2358,8 @@ one local timestep, including all its stages.
   energy jumps, with each jump divided by the larger adjacent mean.
   A jump at least `--amr.threshold` (default 0.08) tags both sides. A jump
   at least half this value retains existing refinement.
-- The [default regrid schedule](#temporal-subcycling) checks tags every
-  four fine steps, or once per cycle if that takes longer. An explicit
+- The [default regrid schedule](#temporal-subcycling) targets four fine
+  steps between checks and always uses whole synchronized cycles. An explicit
   `--amr.regridInterval` counts synchronized cycles. Zero freezes the
   initial layout. The runtime reports the final number of patches, active
   cells, finest occupied level and number of layout changes during the run.
@@ -2497,7 +2497,7 @@ The moving-face velocity and the rotating-basis momentum source both use
 $\Omega_s$. Each level uses its own RK stages or ADER time nodes. For
 constant physical spin the endpoint rates are exact, and the interior
 weights reproduce the physical angle swept during the step. This keeps a
-coarse step and two fine steps consistent at their shared face. The ADER
+coarse step and its fine steps consistent at their shared face. The ADER
 corrector averages the product of the rate and momentum. The [CUDA
 backend](CUDA.md) uses the same coefficients for both rotation clocks.
 
@@ -2510,7 +2510,7 @@ used in [RAMSES](https://www.aanda.org/articles/aa/pdf/2002/13/aa1593.pdf#page=8
 leaves the periodic Euler equations unchanged. The stored fields and conserved
 totals use $a^3\rho$, $a^4 m$, $a^5 E$ and $a^3\tau$ for the entropy tracer
 $\tau=e_{\rm int}^{1/\gamma}$. Both RK and ADER apply the CFL bound, retries
-and 2:1 subcycling in $s$. Every level reaches the same physical synchronization
+and $r{:}1$ subcycling in $s$. Every level reaches the same physical synchronization
 time. A uniform expanding gas cools as $p\propto a^{-5}$.
 
 Silo writes physical coordinates and physical peculiar fields in inertial
@@ -2521,18 +2521,39 @@ same scale and rotation settings when restarting.
 
 ### Refinement layouts
 
+Set `--amr.ratio=r` to an integer at least two (default 2). Both patch
+layouts use the same factor along every axis and across every level.
+With a base width of $N$, level $l$ has spacing $1/(N r^l)$ on a unit
+domain. Set `--amr.levels` separately to limit the depth. The finest
+width $N r^{\mathrm{levels}}$ must fit the 32768-cell limit, and the
+child count and padded patch volume must fit signed integer indices.
+
+For example, this Sod run has one refinement and three fine steps per
+coarse step. Change `--amr.ratio` to 2 or 4 to select a different factor.
+
+```sh
+./build/astrotiger --run.problem=sod --grid.cellsPerAxis=16 --amr.levels=1 \
+  --amr.layout=octree --amr.blockSize=2 --amr.ratio=3 --run.finalTime=0.00001 --output.enabled=false
+```
+
+Restarts require the original ratio. Checkpoints without a ratio use 2.
+Patch evolution falls back to the CPU for ratios other than two
+when a CUDA kernel requires dyadic patches. MCFLD uses a separate packet
+octree and requires 2:1.
+
 The [patch layout](include/amr_layout.hpp) groups tags into 4×4 or 4×4×4
 cell tiles, expands by one tile in each direction with periodic wrap, and uses
 [Berger–Rigoutsos clustering](https://amrex-codes.github.io/amrex/docs_html/GridCreation.html)
 with a 70% target fill. Each coarser level includes the entire finer footprint
 and a buffer. Subtracting covered boxes leaves disjoint rectangular patches
-with 2:1 balance across faces, edges and corners. Only active cells store conserved
+with a level difference of at most one across faces, edges and corners. Only active cells store conserved
 variables and either Runge–Kutta stages or the ADER predictor. A fine box
 can cross coarse patch boundaries.
 
 The `octree` layout uses the same patch hierarchy, with fixed-size cubic
-leaves. Each tagged block splits into eight children, or four square
-children for a 2D quadtree. Untagged siblings can coarsen together.
+leaves. Each tagged block splits into $r^D$ children in $D$ dimensions.
+At the default ratio, a 3D block has eight children and a 2D block has
+four. Untagged siblings can coarsen together.
 Following the [forest of octrees model](https://doi.org/10.1137/100791634),
 neighboring leaves differ by at most one level, including at periodic edges
 and corners. Choosing a block size equal to the base width gives a single
@@ -2545,8 +2566,8 @@ conservative restriction, following
 [Schaal et al. §§4.2–4.4](https://arxiv.org/pdf/1506.06140#page=8).
 The [exchange plan](include/amr_exchange.hpp) maps limiter neighbors onto
 equal cell volumes and includes edge and corner donors for the dual-energy
-maximum. In 3D a coarse ghost volume has eight fine donors, while only
-four fine faces cover a coarse face.
+maximum. In 3D a coarse ghost volume has $r^3$ fine donors, while $r^2$ fine
+faces cover a coarse face.
 At each stage the solver limits the participating patches from the same snapshot.
 Each fine subface gets one HLLC flux per quadrature point. The two cells
 apply opposite lifts of that flux with the coarse subface area included in
@@ -2555,12 +2576,12 @@ Both sides use the same flux integral to conserve the interface update.
 
 ### Temporal subcycling
 
-Refined hydro, self-gravity, MHD, radiation transport, coupled gas–M1
-and [MCFLD](MCFLD.md#time-subcycling) runs default to two fine steps
-per parent step at each refinement. Use `--amr.subcycle=false` for a
+Refined hydro, self-gravity, MHD, radiation transport and coupled gas–M1
+default to $r$ fine steps per parent step. [MCFLD](MCFLD.md#time-subcycling)
+uses two. Use `--amr.subcycle=false` for a
 common CFL step. Unrefined runs keep their synchronized stepping. MCFLD
 counts from the root level. Other solvers count only occupied levels.
-For example, levels 0, 1 and 2 take 1, 2 and 4 steps per cycle. If just
+For example, at 2:1 levels 0, 1 and 2 take 1, 2 and 4 steps per cycle. If just
 level 2 remains, it takes one step per cycle in the patch solvers and
 four steps in MCFLD. The CFL calculation samples the wave speeds at
 the start of a cycle and scales each local time bound to the cycle
@@ -2570,11 +2591,10 @@ cycle at half the step size, including the fine steps already taken.
 
 Regridding, output and checkpoints occur at synchronized cycle boundaries.
 The default regrid schedule follows the active mesh, even after a restart.
-When a cycle spans one, two or four fine steps, it checks tags every
-four, two or one cycles respectively. This keeps the original
-four-fine-step cadence.
-With deeper refinement, a whole cycle already exceeds four fine steps,
-so tags are checked at every synchronization. Coupled gas and M1 runs
+If a cycle spans $s$ fine steps, the interval in cycles is
+$\max(1, \lfloor 4/s \rfloor)$. With two occupied levels this gives
+two cycles at 2:1 and one cycle at 3:1 or 4:1. With three or more
+occupied levels, check tags at every synchronization. Coupled gas and M1 runs
 use the shorter of the two regrid intervals at shared endpoints.
 Radiation can advance several times within a gas cycle.
 
@@ -2586,7 +2606,7 @@ The reported `steps` includes the checkpoint cycle.
 For [patch MHD](benchmark/mhd.md#time-subcycling), the fine stages advance
 the shared magnetic potential on each coarse–fine face and edge. Both
 levels use the fine time integral of the fluid flux. With two occupied
-levels, compare against synchronized stepping using half the regrid
+levels at 2:1, compare against synchronized stepping using half the regrid
 interval in the subcycled run, or freeze both layouts with
 `--amr.regridInterval=0`. CT and GLM support both stepping modes.
 
@@ -2595,20 +2615,20 @@ predict the coarse state for each fine stage from the first two coarse
 increments. AstroTiger uses those weights for the limiter and the Riemann
 traces, and inverse stage scaling for the fine data needed by the coarse
 predictor. It limits predicted traces for positivity. Each mixed subface
-accumulates all modal fluxes from both fine steps with the RK weights.
+accumulates all modal fluxes from the $r$ fine steps with the RK weights.
 The coarse update replaces its provisional contributions with this integral
 before applying the final limiter. RK needs an extra rollback snapshot
 only for patches taking multiple steps.
 
 ADER follows the [space-time AMR approach of Zanotti, Fambri and Dumbser](https://arxiv.org/abs/1504.07458).
-A parent keeps its local prediction until both child steps finish.
+A parent keeps its local prediction until all $r$ child steps finish.
 For synchronized stepping the [face projection](include/amr_transfer.hpp)
-bisects only the tangential axes. With subcycling it bisects time as well.
+splits each tangential axis into $r$ parts. Subcycling also divides time into $r$ parts.
 At each space-time mortar the solver projects one HLLC flux, retains the
 time-average modes and adds the two opposite lifts to the pending solutions
-with the fine step duration. This directly sums both half-step contributions
-on the coarse side. The limiter and entropy update read the waiting
-parent's midpoint polynomial. ADER retains one original solution per patch
+with the fine step duration. This sums every fine contribution on the coarse
+side. The limiter and entropy update evaluate the waiting parent's
+polynomial at the current fine endpoint. ADER retains one original solution per patch
 for retry and reuses its prediction buffers after synchronization.
 
 The following commands compare the same spatial refinement settings.

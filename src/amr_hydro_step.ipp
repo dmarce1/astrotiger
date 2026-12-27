@@ -5,12 +5,12 @@ namespace amr {
 namespace {
 
 // The rotation integrated over a face must agree for a coarse step and
-// its two fine steps. Keep the exact endpoint rates and make the interior
+// its fine steps. Keep the exact endpoint rates and make the interior
 // quadrature reproduce the physical angle Omega_t * delta_t. This avoids
 // introducing a density jump in stationary gas at a subcycled interface.
 template <class Schedule>
 void sampleRotation(std::span<Schedule> levels, cosmology::ScaleFactor const& scale,
-    cosmology::State start, double offset, double ds) {
+    cosmology::State start, double offset, std::span<double const> steps) {
     constexpr auto clock = cosmology::Clock::supercomoving;
     auto const begin = offset == 0 ? start : scale.advance(start, offset, clock).end;
     auto const factor = [a = start.a](cosmology::State state) {
@@ -19,6 +19,8 @@ void sampleRotation(std::span<Schedule> levels, cosmology::ScaleFactor const& sc
     };
     double const initial = factor(begin);
     for (auto& level : levels) {
+        double const ds = steps.front();
+        steps = steps.subspan(1);
         auto const interval = scale.advance(begin, ds, clock);
         double const mean = (interval.physical / ds) / (start.a * start.a);
         auto& w = level.factor;
@@ -42,18 +44,8 @@ void sampleRotation(std::span<Schedule> levels, cosmology::ScaleFactor const& sc
             w[2] += correction;
             level.project();
         }
-        ds *= 0.5;
     }
 }
-
-// Levels 0 through 14 use exact dyadic fractions. Scale directly from dt
-// to round once even when a fine step is subnormal.
-constexpr auto stepFractions = [] {
-    std::array<double, 15> fractions{};
-    for (size_t i = 0; i < fractions.size(); ++i)
-        fractions[i] = 1. / (1 << i);
-    return fractions;
-}();
 
 // The schedule is local to each worker. Both orders use the same HPX
 // generations and payloads, even on a locality with no active patches.
@@ -96,6 +88,7 @@ void HydroImpl<I, D, Model>::advectSpecies(bool retainMass) {
             if (owns(p))
                 apply(grids_[p].species_, state(p).getDensity()[0]);
     };
+    double const fraction = 1. / refinementPower(D);
     auto const faces = [&](auto const& visit) {
         for (size_t p = 0; p < size(); ++p) {
             if (!owns(p))
@@ -109,12 +102,12 @@ void HydroImpl<I, D, Model>::advectSpecies(bool retainMass) {
             auto& l = grids_[left.patch];
             auto& r = grids_[right.patch];
             double const transfer = interfaceMass_[k] / std::min(l.cellWidth_, r.cellWidth_);
-            double const coarse = transfer / (1 << D);
+            double const coarse = transfer * fraction;
             visit(l.species_, left.index, l.cellWidth_ > r.cellWidth_ ? coarse : transfer,
                 r.species_, right.index, r.cellWidth_ > l.cellWidth_ ? coarse : transfer,
                 species::Transfer{speciesMass_.data() + k * speciesCount_, 1,
-                    l.cellWidth_ > r.cellWidth_ ? 1. / (1 << D) : 1.,
-                    r.cellWidth_ > l.cellWidth_ ? 1. / (1 << D) : 1.});
+                    l.cellWidth_ > r.cellWidth_ ? fraction : 1.,
+                    r.cellWidth_ > l.cellWidth_ ? fraction : 1.});
         }
     };
     // Both owners form the same signed correction. Only the two cells
@@ -211,9 +204,12 @@ void HydroImpl<I, D, Model>::attempt(
     auto const batchRate = omega_.rotating() ? solverOmega(startScale.a) : omega_;
     // A synchronized step uses one schedule even when the mesh has many levels.
     auto const slot = [&](int level) { return local ? level : finest; };
-    auto const stepSize = [&](int level) {
-        return local ? dt * stepFractions[level - coarsest] : dt;
-    };
+    // The mesh permits levels 0 through 14. Scale each duration directly
+    // from the synchronized step to avoid compounding rounding errors.
+    std::array<double, 15> steps;
+    for (int level = coarsest; level <= finest; ++level)
+        steps[level] = dt / refinementPower(level - coarsest);
+    auto const stepSize = [&](int level) { return steps[slot(level)]; };
     if (varying && !(stepSize(finest) > 0)) {
         throw std::runtime_error("AMR angular step underflow in supercomoving time");
     }
@@ -225,6 +221,8 @@ void HydroImpl<I, D, Model>::attempt(
     // Pressure recovery supports SRHD only in two dimensions.
     constexpr bool supportsBatch = !isHelmholtz && (!isSrhd || D == 2);
     auto const prepareBatch = [&] {
+        if (refinementRatio() != 2)
+            return;
         if constexpr (supportsBatch) {
             constexpr bool hllc = !std::is_same_v<State, SRHDStateHLL<double, D>>;
             auto const *owners = partition_ ? &*partition_ : nullptr;
@@ -290,15 +288,22 @@ void HydroImpl<I, D, Model>::attempt(
                 exchange_.interfaces.end(), [](Interface const &face) { return face.half >= 0; }));
         }
     }
-    // At fine tick i, level l starts iff 2^(finest-l) divides i.
-    // A waiting level retains its RK increments or ADER space-time predictor.
-    auto const firstLevel = [&](unsigned tick) {
-        return !local ? -1 : tick == 0 ? coarsest : finest - std::countr_zero(tick);
+    // At fine tick i, level l starts iff r^(finest-l) divides i.
+    // The next base-r digit locates the first active level in its parent.
+    auto const stageAt = [&](int tick) -> Stage {
+        if (!local)
+            return {0, -1};
+        int const first = firstActiveLevel(tick, coarsest, finest);
+        int const child = first == coarsest ? 0 :
+            (tick / refinementPower(finest - first)) % refinementRatio();
+        return {0, first, child};
     };
-    int const fineSteps = 1 << (finest - coarsest);
+    int const fineSteps = refinementPower(finest - coarsest);
+    Stage initial = stageAt(0);
     for (int tick = 0; tick < fineSteps; ++tick) {
-        int const start = firstLevel(tick);
-        int const finish = firstLevel(tick + 1);
+        Stage const endpoint = stageAt(tick + 1);
+        int const start = initial.firstLevel;
+        int const finish = endpoint.firstLevel;
 #ifdef ASTROTIGER_CUDA
         if (batch && local) {
             batch->select(start, finish);
@@ -306,11 +311,12 @@ void HydroImpl<I, D, Model>::attempt(
         }
 #endif
         using Schedule = std::conditional_t<kAder, RotationProfile<order>, RkRotation>;
-        std::array<Schedule, stepFractions.size()> profiles;
+        std::array<Schedule, steps.size()> profiles;
         int const first = slot(start);
         auto const active = std::span(profiles).subspan(first, varying ? finest - first + 1 : 0);
         if (varying) {
-            sampleRotation(active, scale_, startScale, tick * stepSize(finest), stepSize(first));
+            sampleRotation(active, scale_, startScale, tick * stepSize(finest),
+                std::span(steps).subspan(first));
         }
         bool endpointLimited = false;
 #ifdef ASTROTIGER_CUDA
@@ -403,7 +409,7 @@ void HydroImpl<I, D, Model>::attempt(
                 exchangeTraces(start, Trace::state);
             checkedPhase([&] {
                 if (weno && tick)
-                    limit(0, {0, start});
+                    limit(0, initial);
 #ifdef ASTROTIGER_CUDA
                 preparePartition(start, finish);
                 if (batch) {
@@ -426,7 +432,7 @@ void HydroImpl<I, D, Model>::attempt(
                 });
             });
             // Publish predictors before solving internal faces. Keep the
-            // shared interfaces after unpack, including both fine halves.
+            // shared interfaces after unpack, for every fine substep.
             auto const interiors = [&] {
                 onOwners([&](size_t p) {
                     int const level = region(p).level;
@@ -458,13 +464,13 @@ void HydroImpl<I, D, Model>::attempt(
                     int const right = region(face.right.patch).level;
                     int const level = std::max(left, right);
                     if (level >= start) {
-                        int const half =
-                            local && left != right ? int(std::min(left, right) < start) : -1;
+                        int const timeChild = local && left != right ?
+                            initial.substep(std::min(left, right)) : -1;
                         MassModes mass;
                         auto const flux = aderFlux(
-                            face, half, sample(level), speciesCount_ > 1 ? &mass : nullptr);
+                            face, timeChild, sample(level), speciesCount_ > 1 ? &mass : nullptr);
                         if (speciesCount_ > 1)
-                            transportSpecies(face, mass, stepSize(level), {0, start}, half);
+                            transportSpecies(face, mass, stepSize(level), initial, timeChild);
                         if (!interfaceMass_.empty())
                             recordMass(face, stepSize(level) * flux[D][0]);
                         lift(face, 1, flux, stepSize(level), 0);
@@ -505,8 +511,8 @@ void HydroImpl<I, D, Model>::attempt(
             }
 #endif
             for (int s = 0; !endpointLimited && s < RK::stageCount(); ++s) {
-                Stage const stage{s, start};
-                std::array<Options::Grid::Omega, stepFractions.size()> rates;
+                Stage const stage{s, start, initial.waitingStep};
+                std::array<Options::Grid::Omega, steps.size()> rates;
                 if (varying) {
                     for (int level = first; level <= finest; ++level) {
                         double const w = profiles[level].factor[s];
@@ -701,8 +707,6 @@ void HydroImpl<I, D, Model>::attempt(
                 if (!distributedGpu) finishLimiter(batch);
 #endif
         }
-        // A still-open parent is halfway through its step at this endpoint.
-        Stage const endpoint{0, finish};
         exchangeTraces(finish, Trace::endpoint);
         constexpr int scratch = RK::stageCount() - 1;
         bool const synchronized = !weno && hasTracer && tick + 1 == fineSteps;
@@ -770,6 +774,7 @@ void HydroImpl<I, D, Model>::attempt(
                 }
             });
         });
+        initial = endpoint;
     }
 #ifdef ASTROTIGER_CUDA
     if constexpr (Grid::kSpeciesDevice) {

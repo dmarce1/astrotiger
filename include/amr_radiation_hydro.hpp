@@ -12,8 +12,9 @@ namespace amr {
 
 using M1Mesh = Radiation<RadiationState<double, 3>>;
 
-// Both meshes cover the unit cube. Either may regrid between calls. The base
-// widths must differ by a power of two, so every overlap is a whole finer cell.
+// Both meshes cover the unit cube. Either may regrid between calls. The ratio
+// of their base widths must be a power of the common refinement ratio, so
+// every overlap is a whole finer cell.
 template <class Gas>
 class RadiationHydro {
 public:

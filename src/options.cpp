@@ -249,7 +249,8 @@ bool processOptions(int argc, char* argv[]) {
     amr.add_options()
         ("amr.layout", withDefault(opts.amr.layout), "refinement layout (patch or octree)")
         ("amr.blockSize", withDefault(opts.amr.blockSize), "cells per axis in an octree leaf")
-        ("amr.levels", withDefault(opts.amr.levels), "maximum number of 2:1 refinements")
+        ("amr.levels", withDefault(opts.amr.levels), "maximum number of refinements")
+        ("amr.ratio", withDefault(opts.amr.ratio), "integer refinement factor per axis and subcycled level")
         ("amr.threshold", withDefault(opts.amr.threshold), "relative density or energy jump to refine")
         ("amr.radiationCellsPerAxis", po::value<int>(&opts.amr.radiationCellsPerAxis),
             "radiation_hydro_3d radiation base width (default grid.cellsPerAxis)")
@@ -260,7 +261,7 @@ bool processOptions(int argc, char* argv[]) {
         ("amr.regridInterval", po::value(&opts.amr.regridInterval),
             "cycles per regrid (default four fine steps, zero freezes the mesh)")
         ("amr.subcycle", po::value(&opts.amr.subcycle),
-            "take two fine steps per parent step (default on for supported AMR)")
+            "take amr.ratio fine steps per parent step (default on for supported AMR)")
         ("amr.parallel", withDefault(opts.amr.parallel), "schedule independent patches on HPX workers")
         ("amr.distributed", withDefault(opts.amr.distributed), "distribute AMR patches over HPX localities")
         ("amr.partition", po::value<std::string>()->default_value("level"),
@@ -828,6 +829,10 @@ bool processOptions(int argc, char* argv[]) {
     if (!values["amr.blockSize"].defaulted() && opts.amr.layout != "octree") {
         throw std::invalid_argument("--amr.blockSize requires --amr.layout=octree");
     }
+    if (opts.amr.ratio < 2)
+        throw std::invalid_argument("--amr.ratio must be at least 2");
+    if (opts.amr.ratio != 2 && opts.amr.levels && opts.run.problem == "mcfld")
+        throw std::invalid_argument("MCFLD packet octrees require --amr.ratio=2");
     if (opts.amr.levels < 0 || opts.amr.regridInterval < 0 ||
         !(opts.amr.threshold > 0 && std::isfinite(opts.amr.threshold))) {
         throw std::invalid_argument("Expected nonnegative AMR levels and interval, positive threshold");

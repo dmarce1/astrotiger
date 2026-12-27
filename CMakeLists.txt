@@ -1494,6 +1494,14 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.AmrSynchronized PROPERTIES PASS_REGULAR_EXPRESSION "stepping=synchronized")
   problem_test(AmrSubcycle --run.problem=sod --amr.levels=2 --amr.subcycle=true --run.finalTime=0.003 --amr.regridInterval=1)
   set_tests_properties(Problems.AmrSubcycle PROPERTIES PASS_REGULAR_EXPRESSION "stepping=subcycle")
+  foreach(r IN ITEMS 2 3 4)
+    problem_test(AmrRatio${r} --run.problem=sod --grid.cellsPerAxis=16 --amr.levels=1
+      --amr.layout=octree --amr.blockSize=2 --amr.ratio=${r} --run.finalTime=0.00001)
+    set_tests_properties(Problems.AmrRatio${r} PROPERTIES
+      PASS_REGULAR_EXPRESSION "stepping=subcycle fine_steps=${r} cell_updates=")
+  endforeach()
+  problem_test(AmrInvalidRatio --run.problem=sod --amr.levels=1 --amr.ratio=1)
+  set_tests_properties(Problems.AmrInvalidRatio PROPERTIES WILL_FAIL TRUE)
   problem_test(AmrSubcycleWithoutLevels --run.problem=sod --amr.subcycle=true)
   set_tests_properties(Problems.AmrSubcycleWithoutLevels PROPERTIES WILL_FAIL TRUE)
   problem_test(AmrBlast --run.problem=sedov --amr.levels=2 --grid.cellsPerAxis=32 --run.finalTime=0.0001)
@@ -1626,6 +1634,7 @@ if(BUILD_TESTING)
   gtest_discover_tests(gravity_tests)
   add_executable(dg_tests
     tests/test_amr_transfer.cpp
+    tests/test_amr_ratio_transfer.cpp
     tests/test_dg.cpp
     tests/test_dg_basis.cpp
     tests/test_dg_lobatto.cpp
@@ -1641,6 +1650,8 @@ if(BUILD_TESTING)
     src/amr_radiation_hydro.cpp
     tests/test_amr_parallel.cpp
     tests/test_amr_hydro.cpp
+    tests/test_amr_ratio.cpp
+    tests/test_amr_ratio_radiation.cpp
     tests/test_euler_moments.cpp
     tests/test_amr_io.cpp
     tests/test_amr_rotation.cpp
@@ -1743,7 +1754,7 @@ if(BUILD_TESTING)
   endif()
   add_executable(mhd_tests tests/test_mhd.cpp tests/test_amr_mhd.cpp tests/test_mhd_literature.cpp)
   target_link_libraries(mhd_tests PRIVATE amr_mhd HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
-  target_sources(mhd_tests PRIVATE tests/test_amr_simd.cpp tests/test_volume_mhd.cpp)
+  target_sources(mhd_tests PRIVATE tests/test_amr_ratio_mhd.cpp tests/test_amr_simd.cpp tests/test_volume_mhd.cpp)
   add_executable(weno_tests tests/weno_reconstruction.cpp tests/weno_uniform.cpp
     tests/weno_amr.cpp tests/weno_mhd.cpp tests/weno_species.cpp)
   target_link_libraries(weno_tests PRIVATE amr_hydro amr_mhd ${ASTROTIGER_STACKTRACE_LIBRARY})

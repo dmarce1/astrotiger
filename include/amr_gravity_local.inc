@@ -38,7 +38,7 @@
         // order, using the Poisson cell volume as the denominator.
         for (size_t p = 0; p < mesh_.size(); ++p) {
             auto const &[level, box] = mesh_.region(p);
-            int const n = mesh_.baseWidth() << level;
+            int const n = mesh_.baseWidth() * amr::refinementPower(level);
             double const invVolume = 1. / (double(n) * n * n);
             auto const *means = std::begin(mesh_.state(p).getDensity()[0]);
             forEach(box, [&](auto x) {
@@ -70,7 +70,7 @@
         double const invVolume = 1. / (double(width) * width * width);
         forPatches(mesh_.size(), [&](size_t p) {
             auto const &[level, box] = mesh_.region(p);
-            int const n = mesh_.baseWidth() << level;
+            int const n = mesh_.baseWidth() * amr::refinementPower(level);
             forEach(box, [&](auto x) {
                 size_t const cell = box.flatten(x);
                 Vector g{};

@@ -170,10 +170,11 @@ auto MHD<D, N>::neighborMean(int level, Point x, int tick) const -> State {
     Cell const t = plan_.locate(layout_, level, x);
     State avg{};
     if (region(t.patch).level > level) {
-        for (int child = 0; child < (1 << D); ++child) {
+        int const children = refinementPower(D);
+        for (int child = 0; child < children; ++child) {
             auto const fine = neighborMean(level + 1, childPoint(x, child), tick);
             for (int f = 0; f < F; ++f) {
-                avg[f] += fine[f] / (1 << D);
+                avg[f] += fine[f] / children;
             }
         }
         return avg;
@@ -188,8 +189,9 @@ auto MHD<D, N>::neighborMean(int level, Point x, int tick) const -> State {
             auto a = fieldModes(t, f, s);
             for (int l = region(t.patch).level + 1; l <= level; ++l) {
                 auto y = x;
+                int const scale = refinementPower(level - l);
                 for (auto &i : y)
-                    i >>= level - l;
+                    i /= scale;
                 a = prolong<D, N>(a, childIndex(y));
             }
             avg[f] = a[0];
@@ -214,7 +216,7 @@ void MHD<D, N>::limit(int active, int tick) {
         if (active >= 0 && region(p).level != active)
             return;
         auto const &[level, box] = region(p);
-        int const n = width_ << level;
+        int const n = width_ * refinementPower(level);
         forEach(box, [&](Point const &x) {
             int const c = box.flatten(x);
             for (int d = 0; d < D; ++d) {

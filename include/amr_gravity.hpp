@@ -246,7 +246,7 @@ class PeriodicGravity {
     void visitForces(size_t p, auto const &visit) {
         using Table = DgModeTable<double, 3, Mesh::order, Degree::total>;
         auto const &[level, box] = mesh_.region(p);
-        double const h = length_ / (mesh_.baseWidth() << level);
+        double const h = length_ / (mesh_.baseWidth() * amr::refinementPower(level));
         double const volume = h * h * h;
         auto const &rho = mesh_.state(p).getDensity();
         forEach(box, [&](auto const &x) {
@@ -285,7 +285,7 @@ class PeriodicGravity {
             size_t const cells = mesh_.region(p).box.volume();
             auto const first = acceleration_.begin() + 3 * n + offsets_[p];
             phi_[p].assign(first, first + cells);
-            int const width = mesh_.baseWidth() << mesh_.region(p).level;
+            int const width = mesh_.baseWidth() * amr::refinementPower(mesh_.region(p).level);
             auto const &means = mesh_.state(p).getDensity()[0];
             long double energy = 0;
             for (size_t i = 0; i < cells; ++i) {
@@ -465,7 +465,7 @@ class PeriodicGravity {
     }
 
     double cellVolume(size_t p) const {
-        double const h = length_ / (mesh_.baseWidth() << mesh_.region(p).level);
+        double const h = length_ / (mesh_.baseWidth() * amr::refinementPower(mesh_.region(p).level));
         return h * h * h;
     }
 
@@ -534,13 +534,13 @@ class PeriodicGravity {
         if (counts_.size() > 1) {
             // All owners must agree, including those without hydro patches.
             ownerGpu_ = !gravity_work::ownerPhase([&] {
-                bool const enabled = astro_cuda::enabled(mesh_.cells());
+                bool const enabled = refinementRatio() == 2 && astro_cuda::enabled(mesh_.cells());
                 if (enabled && counts_[distributed::rank()] > std::numeric_limits<int>::max())
                     throw std::length_error("CUDA gravity owner exceeds cell index range");
                 return int(!enabled);
             });
         }
-        if (!getOptions().hydro.weno() && !traffic_ && mixed_ == !bodies_.empty() && !batch_ &&
+        if (refinementRatio() == 2 && !getOptions().hydro.weno() && !traffic_ && mixed_ == !bodies_.empty() && !batch_ &&
             !mesh_.partitioned() && !mesh_.speciesCount() &&
             method_ == gravity::Method::multigrid &&
             mesh_.cells() <= std::numeric_limits<int>::max() && astro_cuda::enabled(mesh_.cells())) {

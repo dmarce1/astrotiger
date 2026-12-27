@@ -141,7 +141,7 @@ typename HydroImpl<I, D, Model>::FaceFlux HydroImpl<I, D, Model>::solve(Interfac
 // Only the coarse side is restricted to the fine space-time rectangle.
 template <typename I, int D, template <typename, int> class Model>
 typename HydroImpl<I, D, Model>::FaceFlux HydroImpl<I, D, Model>::aderFlux(
-    Interface const& face, int timeHalf, RotationSample<order> sample, MassModes* mass) const
+    Interface const& face, int timeChild, RotationSample<order> sample, MassModes* mass) const
     requires(kAder)
 {
     auto const trace = [&](Cell cell, int sign, bool coarse) {
@@ -154,8 +154,8 @@ typename HydroImpl<I, D, Model>::FaceFlux HydroImpl<I, D, Model>::aderFlux(
         for (int f = 0; f < Grid::kFieldCount; ++f) {
             auto const q = cell_simd::load<double>(grid.spaceTime_[f], cell.index);
             auto const edge = dgTrace<double, D + 1, order>(side, q);
-            auto const part = timeHalf < 0 ? prolongSpatial<order, D>(edge, face.half) :
-                                             prolong<D, order>(edge, (face.half << 1) | timeHalf);
+            auto const part = timeChild < 0 ? prolongSpatial<order, D>(edge, face.half) :
+                prolong<D, order>(edge, face.half * refinementRatio() + timeChild);
             nodes[f] = dgSynthesize<double, D, order, kSolverQuadrature>(part);
         }
         return nodes;
@@ -206,18 +206,19 @@ void HydroImpl<I, D, Model>::lift(
 }
 
 // A subcycled mortar has two roles in SSPRK. The provisional flux helps
-// predict the coarse trace. Only the two fine time integrals survive reflux.
-// ADER maps the full space-time trace to each fine half before upwinding.
+// predict the coarse trace. Only the fine time integrals survive reflux.
+// ADER maps the full space-time trace to each fine substep before upwinding.
 template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::transportSpecies(Interface const& face, MassModes const& mass,
-    double dt, Stage stage, int half, SpeciesFlux* correction, bool provisional,
+    double dt, Stage stage, int timeChild, SpeciesFlux* correction, bool provisional,
     std::array<double, 2> scale) {
     constexpr int F = D - 1 + kAder;
     int const left = region(face.left.patch).level;
     int const right = region(face.right.patch).level;
     int const coarse = std::min(left, right);
     int const sign = left < right ? 1 : -1;
-    bool const first = coarse >= stage.firstLevel;
+    int const r = refinementRatio();
+    int const child = stage.substep(coarse);
     int const k = stage.index;
     auto const trace = [&](int s, bool fromLeft) {
         Cell const cell = fromLeft ? face.left : face.right;
@@ -230,8 +231,8 @@ void HydroImpl<I, D, Model>::transportSpecies(Interface const& face, MassModes c
             auto const edge = dgTrace<double, D + 1, order>(side, q);
             if (!parent)
                 return edge;
-            return half < 0 ? prolongSpatial<order, D>(edge, face.half) :
-                              prolong<D, order>(edge, (face.half << 1) | half);
+            return timeChild < 0 ? prolongSpatial<order, D>(edge, face.half) :
+                prolong<D, order>(edge, face.half * refinementRatio() + timeChild);
         } else {
             auto const weights = !correction ? Prediction{} :
                 provisional                  ? (parent ? Prediction{} : stage.fine()) :
@@ -279,18 +280,17 @@ void HydroImpl<I, D, Model>::transportSpecies(Interface const& face, MassModes c
         auto& c = correction[s];
         if (!provisional)
             liftPartial(-sign, value, dt);
-        if ((first && !k) || provisional) {
-            liftPartial(sign, value, 2 * dt);
-            if (!k)
-                c.fill(0);
+        if ((child == 0 && !k) || provisional)
+            liftPartial(sign, value, r * dt);
+        if (child == 0 && !k) {
             for (int m = 0; m < Grid::kModeSurface; ++m)
-                c[m] -= RK::b(k) * value[m];
-        }
-        if (!provisional) {
+                c[m] = (1. / r - 1) * RK::b(k) * value[m];
+        } else {
+            double const weight = provisional ? -RK::b(k) : RK::b(k) / r;
             for (int m = 0; m < Grid::kModeSurface; ++m)
-                c[m] += 0.5 * RK::b(k) * value[m];
-            if (!first && k == 2)
-                liftPartial(sign, c, 2 * dt / RK::b(k));
+                c[m] += weight * value[m];
+            if (child == r - 1 && k == 2)
+                liftPartial(sign, c, r * dt / RK::b(k));
         }
     };
     auto const mean = [&](int s, bool fromLeft) {
@@ -311,11 +311,12 @@ void HydroImpl<I, D, Model>::subcycleFlux(
     int const coarse = std::min(left, right);
     int const sign = left == coarse ? 1 : -1;
     int const s = stage.index;
-    bool const first = coarse >= stage.firstLevel;
+    int const r = refinementRatio();
+    int const child = stage.substep(coarse);
     std::array<double, 2> scale{1., 1.};
     auto const flux =
         solve(face, stage.coarse(coarse), {}, false, speciesCount_ > 1 ? &scale : nullptr);
-    // The provisional coarse solve is canceled by reflux. Only the two
+    // The provisional coarse solve is canceled by reflux. Only the
     // accepted fine-step fluxes contribute to the net mass transfer.
     if (!interfaceMass_.empty())
         recordMass(face, RK::b(s) * fineDt * flux[D][0]);
@@ -327,23 +328,23 @@ void HydroImpl<I, D, Model>::subcycleFlux(
     lift(face, -sign, flux, fineDt, s);
 
     // The coarse predictor needs only K0 and K1. Register the negative
-    // provisional flux and both fine integrals, in units of the coarse dt.
+    // provisional flux and all fine integrals, in units of the coarse dt.
     // The very first stage is shared by both sides.
-    if (first && s == 0) {
-        lift(face, sign, flux, 2 * fineDt, s);
+    if (child == 0 && s == 0) {
+        lift(face, sign, flux, r * fineDt, s);
         for (int f = 0; f < Grid::kFieldCount; ++f) {
             for (int m = 0; m < Grid::kModeSurface; ++m) {
-                correction[f][m] = -0.5 * RK::b(s) * flux[f][m];
+                correction[f][m] = (1. / r - 1) * RK::b(s) * flux[f][m];
             }
         }
         return;
     }
-    if (first && s == 1) {
+    if (child == 0 && s == 1) {
         scale = {1., 1.};
         auto const provisional = solve(face, {}, stage.fine(), true, partial ? &scale : nullptr);
         if (partial)
             transportSpecies(face, provisional[D], fineDt, stage, -1, partial, true, scale);
-        lift(face, sign, provisional, 2 * fineDt, s);
+        lift(face, sign, provisional, r * fineDt, s);
         for (int f = 0; f < Grid::kFieldCount; ++f) {
             for (int m = 0; m < Grid::kModeSurface; ++m) {
                 correction[f][m] -= RK::b(s) * provisional[f][m];
@@ -352,13 +353,13 @@ void HydroImpl<I, D, Model>::subcycleFlux(
     }
     for (int f = 0; f < Grid::kFieldCount; ++f) {
         for (int m = 0; m < Grid::kModeSurface; ++m) {
-            correction[f][m] += 0.5 * RK::b(s) * flux[f][m];
+            correction[f][m] += (RK::b(s) / r) * flux[f][m];
         }
     }
-    if (!first && s == 2) {
+    if (child == r - 1 && s == 2) {
         // K2 has no provisional mixed-face flux. Fold in the correction
         // before the common RK combination and positivity limiter.
-        lift(face, sign, correction, 2 * fineDt / RK::b(s), s);
+        lift(face, sign, correction, r * fineDt / RK::b(s), s);
     }
 }
 

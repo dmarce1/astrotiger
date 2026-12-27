@@ -113,11 +113,12 @@ void apply(Mesh &mesh, std::vector<std::vector<double>> &work) {
                 return;
             }
             auto const &u = mesh.state(p);
-            int const level = mesh.region(p).level;
+            double const scale = refinementPower(mesh.region(p).level);
+            double const volume = 1. / (scale * scale * scale);
             balance[p].resize(work[p].size());
             share[p].assign(work[p].size(), 0.);
             for (std::size_t i = 0; i < work[p].size(); ++i) {
-                balance[p][i] = std::ldexp(reserve(u, i) + work[p][i], -3 * level);
+                balance[p][i] = volume * (reserve(u, i) + work[p][i]);
             }
         });
         mesh.exchangeGravityPotential(balance);
@@ -164,7 +165,8 @@ void apply(Mesh &mesh, std::vector<std::vector<double>> &work) {
                 if (mesh.owns(c.patch)) {
                     auto &delta = work[c.patch][c.index];
                     double const prior = delta;
-                    delta += std::ldexp(change, 3 * mesh.region(c.patch).level);
+                    double const scale = refinementPower(mesh.region(c.patch).level);
+                    delta += (scale * scale * scale) * change;
                     moved |= prior != delta;
                 }
             };

@@ -1,11 +1,11 @@
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
 
 #include "amr_radiation_hydro.hpp"
+#include "amr_ratio.hpp"
 #include "amr_transfer.hpp"
 #include "dg/dg_transforms.hpp"
 #include "radiation.hpp"
@@ -21,10 +21,17 @@ namespace {
     }
 
     int offset(int width, int base) {
-        if (width % base || !std::has_single_bit(unsigned(width / base))) {
-            throw std::invalid_argument("Hydro and radiation base widths must have a dyadic ratio");
+        int const r = refinementRatio();
+        int levels = 0;
+        while (width > base && width % r == 0) {
+            width /= r;
+            ++levels;
         }
-        return std::countr_zero(unsigned(width / base));
+        if (width != base) {
+            throw std::invalid_argument(
+                "Hydro and radiation base widths must differ by a power of the AMR ratio");
+        }
+        return levels;
     }
 
 }    // namespace
@@ -124,7 +131,9 @@ auto RadiationHydro<Gas>::visit(
     if (gas && light) {
         result = solve(*gas, *light, dt);
     } else {
-        for (int child = 0; child < 8; ++child) {
+        int const children = refinementPower(3);
+        double const weight = 1. / children;
+        for (int child = 0; child < children; ++child) {
             Polynomial fine;
             if (gas) {
                 for (int f = 0; f < 6; ++f) {
@@ -134,7 +143,7 @@ auto RadiationHydro<Gas>::visit(
             auto const part =
                 visit(level + 1, childPoint(x, child), gas ? &fine : nullptr, light, dt);
             if (gas) {
-                // The mass adjoint includes the subcell volume 1/8.
+                // The mass adjoint includes the subcell volume fraction r^-3.
                 for (int f = 0; f < 5; ++f) {
                     auto const contribution = restrictChild<3, order>(part.gas[f], child);
                     for (size_t m = 0; m < contribution.size(); ++m) {
@@ -143,7 +152,7 @@ auto RadiationHydro<Gas>::visit(
                 }
             } else if (light) {
                 for (int f = 0; f < 4; ++f) {
-                    result.light[f] += 0.125 * part.light[f];
+                    result.light[f] += weight * part.light[f];
                 }
             }
         }

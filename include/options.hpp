@@ -107,6 +107,7 @@ struct Options {
         std::string layout = "patch";
         int blockSize = 4;
         int levels = 0;
+        int ratio = 2;
         double threshold = 0.08;
         // Unspecified radiation settings inherit the corresponding gas setting.
         int radiationCellsPerAxis = 0;
@@ -266,7 +267,7 @@ struct Options {
         ar & background.hubble & background.omegaB & background.omegaC;
         ar & background.heliumMassFraction & background.cmbTemperature & background.nEff;
         ar & lpt.sigma8 & lpt.spectralIndex & lpt.seed & lpt.closePack & lptEpoch;
-        ar & amr.layout & amr.blockSize & amr.levels & amr.threshold;
+        ar & amr.layout & amr.blockSize & amr.levels & amr.ratio & amr.threshold;
         ar & amr.radiationCellsPerAxis & amr.radiationLevels & amr.radiationThreshold;
         ar & amr.regridInterval & amr.subcycle & amr.parallel & amr.distributed & amr.batchCycles;
         ar & amr.partition & amr.regridByFineStep;

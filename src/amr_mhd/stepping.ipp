@@ -30,7 +30,7 @@ void MHD<D, N>::update(int first, int last, double step, double weight) {
         int const l = region(p).level;
         if (first >= 0 && (l < first || l > last))
             return;
-        double const dt = first < 0 ? step : std::ldexp(step, first - l);
+        double const dt = first < 0 ? step : step / refinementPower(l - first);
         for (int f = 0; f < F; ++f)
             if (!staggered(f))
                 for (int m = 0; m < evolvedModes(); ++m)
@@ -101,7 +101,7 @@ void MHD<D, N>::markInterfaces(Subcycling &work) const {
             int const l = region(e.cell.patch).level;
             lo = std::min(lo, l);
             hi = std::max(hi, l);
-            if (e.half != 0)
+            if (e.completesQuadrant())
                 ++q;
         }
         if (lo == hi)
@@ -208,12 +208,13 @@ void MHD<D, N>::derivatives(Workspace &work, int first, int last, double dt, int
         if (l < first - 1 || l > last)
             return;
         // Register the fine time integral minus the provisional parent
-        // integral. At a joint start they share a solve, dt_f=dt_c/2.
+        // integral. At a joint start one solve has weight b * (dt_f - dt_c).
         double weight = dt * b;
         if (l >= first) {
             if (stage == 0) {
                 reg = {};
-                weight = -std::ldexp(weight, first - l - 1);
+                weight /= refinementPower(l - first);
+                weight = weight / refinementRatio() - weight;
             } else
                 weight = -weight;
         }
@@ -261,7 +262,7 @@ void MHD<D, N>::reflux(int level) {
                 if (!staggered(f)) {
                     if (weno_) {
                         u_[c.patch][f][0][c.index] -= sign * reg[f][0] /
-                            ((1 << (D - 1)) * h(c.patch));
+                            (refinementPower(D - 1) * h(c.patch));
                         continue;
                     }
                     auto const modes = restrictChild<D - 1, N>(reg[f], face.half);
@@ -280,28 +281,31 @@ void MHD<D, N>::saveRates(int level, int stage, double dt) {
     });
 }
 
-// Stage-matched SSPRK interpolation, Hoang et al. (2019) eq. (3.3).
-// A shared trace is an independent unknown on the fine clock. Integrate
-// its parent representation with the same Shu-Osher weights and EMF as
-// the fine subfaces, including both halves of every split edge.
+// Hoang et al. (2019), arXiv:1905.09705, (3.2)-(3.3). In terms of
+// the saved coarse increments K0 and K1, the SSPRK3 predictor is
+// U + theta K0 + curvature (K1 - K0). The curvature differs between
+// Euler, midpoint and the start of the next fine substep.
+// A shared CT trace is an independent unknown on the fine clock.
 template <int D, int N>
-void MHD<D, N>::parentStage(int level, int next, bool secondHalf, double dt, double weight) {
+void MHD<D, N>::parentStage(int level, int next, int substep, double dt, double weight) {
     auto &band = local_.bands[level - 1];
     bool const beginning = weight == 0;
     bool const endpoint = next == N;
-    double k0 = 0, k1 = 0;
-    if constexpr (N == 2)
-        k0 = secondHalf ? 1. : 0.5;
-    else if (next == 1) {
-        k0 = secondHalf ? 5. / 8 : 0.5;
-        k1 = secondHalf ? 3. / 8 : 0;
-    } else if (next == 2) {
-        k0 = secondHalf ? 7. / 16 : 3. / 16;
-        k1 = secondHalf ? 5. / 16 : 1. / 16;
-    } else {
-        k0 = 3. / 8;
-        k1 = 1. / 8;
+    int const r = refinementRatio();
+    bool const restore = endpoint && substep + 1 == r;
+    double const step = substep;
+    double theta = (step + 1) / r, k1 = 0;
+    if constexpr (N == 3) {
+        if (next == 1) {
+            k1 = step * (step + 2) / (2. * r * r);
+        } else if (next == 2) {
+            theta = (step + 0.5) / r;
+            k1 = (2 * step * (step + 1) + 1) / (4. * r * r);
+        } else {
+            k1 = 0.5 * theta * theta;
+        }
     }
+    double const k0 = theta - k1;
     for (auto &s : band.shared) {
         auto const [p, c] = s.cell;
         if (beginning)
@@ -313,7 +317,7 @@ void MHD<D, N>::parentStage(int level, int next, bool secondHalf, double dt, dou
     boundaryDofs<true>(band, [&](size_t i, double &value, double base, double const &) {
         if (beginning)
             data.back()[i] = value;
-        if (secondHalf && endpoint)
+        if (restore)
             value = data.back()[i];
         else {
             value = base + k0 * data[0][i];
@@ -324,26 +328,27 @@ void MHD<D, N>::parentStage(int level, int next, bool secondHalf, double dt, dou
     if (!beginning)
         for (auto &s : band.shared) {
             a_[s.cell.patch][s.cell.index][s.index] = s.value;
-            if (endpoint && !secondHalf)
+            if (endpoint && !restore)
                 s.base = s.value;
         }
 }
 
 // A joint Euler derivative already put fine donors at U + dt_f L.
-// For the provisional coarse Euler solve extrapolate to U + 2 dt_f L.
-// At the next (half-time) stage use the original fine Euler state.
+// Extrapolate the increment to dt_c = r dt_f or the coarse midpoint.
+// At ratio two the fine Euler state is already at that midpoint.
 // Restore the donor cells and any WENO stencil means before recursion.
 template <int D, int N>
 void MHD<D, N>::provisional(int level, Prediction operation) {
     auto const &band = local_.bands[level];
     auto &tmp = local_.temporary;
+    double const extra = (operation == Prediction::euler ? 1. : 0.5) * refinementRatio() - 1;
     boundaryDofs<false>(band, [&](size_t i, double &v, double base, double const &) {
         if (operation == Prediction::restore)
             v = tmp[i];
         else {
             tmp[i] = v;
-            if (operation == Prediction::euler)
-                v += v - base;
+            if (extra != 0)
+                v += extra * (v - base);
         }
     });
     if (ct_ && operation != Prediction::restore)
@@ -352,7 +357,7 @@ void MHD<D, N>::provisional(int level, Prediction operation) {
 
 template <int D, int N>
 void MHD<D, N>::startSteps(Workspace &work, int level, double dt) {
-    // A second half-step starts at a new synchronized time for all
+    // Each subsequent substep starts at a new synchronized time for all
     // descendants. Keep the outer interval's rollback snapshot intact.
     if (level > first_)
         for (size_t p = 0; p < size(); ++p)
@@ -366,17 +371,17 @@ void MHD<D, N>::startSteps(Workspace &work, int level, double dt) {
             }
     derivatives(work, level, last_, dt, 0);
     for (int l = level; l < last_; ++l)
-        saveRates(l, 0, std::ldexp(dt, level - l));
+        saveRates(l, 0, dt / refinementPower(l - level));
     update(level, last_, dt, 1);
 }
 
 // All starting levels have already taken their first Euler stage. First
-// complete the provisional parent RK polynomial, then advance its children
-// twice. The parent limiter sees the corrected conservative endpoint.
+// complete the provisional parent RK polynomial, then advance the finer
+// level r times. The limiter sees the corrected conservative endpoint.
 template <int D, int N>
-void MHD<D, N>::finishStep(Workspace &work, int level, double dt, bool secondHalf) {
+void MHD<D, N>::finishStep(Workspace &work, int level, double dt, int substep) {
     if (level > first_)
-        parentStage(level, 1, secondHalf, dt, secondHalf ? 1 : 0);
+        parentStage(level, 1, substep, dt, substep ? 1 : 0);
     for (int s = 1; s < N; ++s) {
         finishStage(level);
         if (level < last_)
@@ -390,12 +395,16 @@ void MHD<D, N>::finishStep(Workspace &work, int level, double dt, bool secondHal
         double const weight = N == 2 ? 0.5 : (s == 1 ? 0.25 : 2. / 3);
         update(level, level, dt, weight);
         if (level > first_)
-            parentStage(level, s + 1, secondHalf, dt, weight);
+            parentStage(level, s + 1, substep, dt, weight);
     }
     if (level < last_) {
-        finishStep(work, level + 1, 0.5 * dt, false);
-        startSteps(work, level + 1, 0.5 * dt);
-        finishStep(work, level + 1, 0.5 * dt, true);
+        int const r = refinementRatio();
+        double const fineDt = dt / r;
+        for (int child = 0; child < r; ++child) {
+            if (child)
+                startSteps(work, level + 1, fineDt);
+            finishStep(work, level + 1, fineDt, child);
+        }
         reflux(level);
     }
     finishStage(level);
@@ -459,7 +468,7 @@ void MHD<D, N>::predict(Cell c, double dt) {
 
 template <int D, int N>
 int MHD<D, N>::ticks(int p) const {
-    return lastFineSteps_ == 1 ? 1 : 1 << (last_ - region(p).level);
+    return lastFineSteps_ == 1 ? 1 : refinementPower(last_ - region(p).level);
 }
 
 template <int D, int N>
@@ -467,9 +476,7 @@ double MHD<D, N>::fraction(int p, int tick, int span, int point) const {
     // Two-point Gauss rule on the overlap of the two local time intervals.
     constexpr double offset = 0.28867513459481288225;
     int const period = ticks(p);
-    // Both clocks are powers of two. Scaling either Gauss node by span
-    // is exact, so fusion preserves the original rounding of the sum.
-    int const phase = tick & (period - 1);
+    int const phase = period == 1 ? 0 : tick % period;
     double const node = point == 0 ? 0.5 - offset : 0.5 + offset;
     return std::fma(double(span), node, double(phase)) / period;
 }
@@ -514,11 +521,9 @@ void MHD<D, N>::aderStep(double dt) {
         if (tick + 1 == lastFineSteps_) {
             finishStage(-1);
         } else {
-            for (int level = first_ + 1; level <= last_; ++level) {
-                if ((tick + 1) % (1 << (last_ - level)) == 0) {
-                    finishStage(level, tick + 1);
-                }
-            }
+            int const start = firstActiveLevel(tick + 1, first_, last_);
+            for (int level = start; level <= last_; ++level)
+                finishStage(level, tick + 1);
         }
     }
 }
@@ -534,15 +539,16 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
         last_ = std::max(last_, patch.level);
     }
     bool const local = stepping == TimeStepping::subcycle && last_ > first_;
-    lastFineSteps_ = local ? 1 << (last_ - first_) : 1;
+    lastFineSteps_ = local ? refinementPower(last_ - first_) : 1;
     lastCellUpdates_ = 0;
     for (auto const &patch : layout_)
-        lastCellUpdates_ += size_t(patch.box.volume()) << (local ? patch.level - first_ : 0);
+        lastCellUpdates_ += size_t(patch.box.volume()) *
+            (local ? refinementPower(patch.level - first_) : 1);
     traffic_ = {};
     bool const ader = getOptions().hydro.integrator == "ader";
     size_t const sites = getOptions().amr.distributed ? distributed::sites() : 1;
     // CT ADER evaluates every interior on the finest clock. Other
-    // subcycled solvers visit deeper patches twice as often per level.
+    // subcycled solvers visit deeper patches r times as often per level.
     bool const weighted = local && !(ct_ && ader);
     if (sites != ownerSites_ || weighted != weightByLevel_) {
         if (sites > 1) {
@@ -559,7 +565,9 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
     Workspace host;
     auto &cache = scratch_.value;
     // Resident DG kernels evolve spatial modes, not FV cell averages.
-    bool const gpu = !weno_ && owners_.empty() && astro_cuda::enabled(cells());
+    // Resident and streaming MHD kernels both encode binary subfaces.
+    bool const gpu = refinementRatio() == 2 && !weno_ && owners_.empty() &&
+        astro_cuda::enabled(cells());
     if (gpu && !cache) {
         int const index = astro_cuda::deviceIndex();
         cache.reset(new Workspace);
@@ -620,7 +628,7 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
             }
             if (local) {
                 startSteps(work, first_, dt);
-                finishStep(work, first_, dt, false);
+                finishStep(work, first_, dt, 0);
                 if (weno_)
                     checkNodes();
                 return dt;

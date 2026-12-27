@@ -16,7 +16,7 @@ void MHD<D, N>::reconstruct(int level, int tick) {
     // Same-level reads use only means, so patches can write modes in place.
     static_assert(weno::radius<N> == 1);
     constexpr Region<D> offsets(-1, 2);
-    int const width = width_ << level;
+    int const width = width_ * refinementPower(level);
     forPatches(size(), [&](int p) {
         if (region(p).level != level)
             return;
@@ -93,7 +93,7 @@ void MHD<D, N>::extendWenoBands(Subcycling &work) const {
         return x;
     };
     for (auto const &[level, box] : layout_) {
-        int const width = width_ << level;
+        int const width = width_ * refinementPower(level);
         for (auto const &side : subtract(box.pad(1), box))
             forEach(side, [&](Point const &ghost) {
                 auto const x = wrap(ghost, width);
@@ -103,12 +103,12 @@ void MHD<D, N>::extendWenoBands(Subcycling &work) const {
                     forEach(Region<D>(-1, 2), [&](Point y) {
                         for (int d = 0; d < D; ++d)
                             y[d] += center[d];
-                        auto const c = plan_.locate(layout_, source, wrap(y, width / 2));
+                        auto const c = plan_.locate(layout_, source, wrap(y, width / refinementRatio()));
                         if (region(c.patch).level == source)
                             add(c, source, true);
                     });
                 } else if (source > level) {
-                    for (int child = 0; child < (1 << D); ++child) {
+                    for (int child = 0; child < refinementPower(D); ++child) {
                         auto const c = plan_.locate(layout_, level + 1, childPoint(x, child));
                         if (region(c.patch).level == level + 1)
                             add(c, level, false);

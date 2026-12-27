@@ -55,7 +55,7 @@ class SlabGas {
                 continue;
             }
             auto const &[level, box] = mesh_.region(p);
-            int const n = mesh_.baseWidth() << level;
+            int const n = mesh_.baseWidth() * amr::refinementPower(level);
             int lo = box.lowerBound(0), hi = box.upperBound(0);
             if (view == View::slab) {
                 lo = std::max(lo, begin_ * n / width_);

@@ -21,39 +21,52 @@ struct Cell {
 };
 
 template <size_t D = 2>
-constexpr auto parent(std::array<int, D> x) {
+auto parent(std::array<int, D> x) {
+    int const r = refinementRatio();
     for (int& i : x) {
-        // An odd negative ghost belongs to the lower parent.
-        i >>= 1;
+        // Round toward negative infinity even for negative ghost coordinates.
+        i = i < 0 ? -1 - ((-1 - i) / r) : i / r;
     }
     return x;
 }
 
-// Child bit d selects the upper half in axis d. Face quadrants omit the
-// normal bit and retain the same order for the remaining tangential bits.
+// Axis zero is the least significant base-r digit. Omit the normal digit
+// when indexing the tangential subfaces.
 template <size_t D = 2>
-constexpr int childIndex(std::array<int, D> const& x) {
+int childIndex(std::array<int, D> const& x) {
+    int const r = refinementRatio();
     int result = 0;
-    for (size_t d = 0; d < D; ++d) {
-        result |= (x[d] & 1) << d;
+    for (size_t d = D; d-- > 0;) {
+        int const digit = x[d] % r;
+        result = r * result + (digit < 0 ? digit + r : digit);
     }
     return result;
 }
 
 template <size_t D = 2>
-constexpr auto childPoint(std::array<int, D> x, int child) {
-    for (size_t d = 0; d < D; ++d) {
-        x[d] = 2 * x[d] + ((child >> d) & 1);
+auto childPoint(std::array<int, D> x, int child) {
+    int const r = refinementRatio();
+    for (int& i : x) {
+        i = r * i + child % r;
+        child /= r;
     }
     return x;
 }
 
-// Limiter ghosts represent full volumes, so restriction uses all 2^D
-// children. A face needs just the 2^(D-1) children touching that face.
+// The common same-level or coarse donor needs no allocation. Only a
+// restricted volume needs the remaining r^D - 1 children.
+struct GhostDonors {
+    Cell first{};
+    std::vector<Cell> others;
+
+    Cell& operator[](int i) { return i ? others[i - 1] : first; }
+    Cell const& operator[](int i) const { return i ? others[i - 1] : first; }
+};
+
 template <int D>
 struct GhostD {
     PointD<D> point;
-    std::array<Cell, 1 << D> donors{};
+    GhostDonors donors{};
     int child = -1;    // Which subcell to take when the donor is coarser.
     int count = 1;
 };
@@ -62,7 +75,7 @@ struct Interface {
     Cell left;
     Cell right;
     int axis;
-    int half;    // Tangential half or quadrant, or -1 for equal widths.
+    int half;    // Tangential subface index, or -1 for equal widths.
 };
 
 template <int D>
@@ -85,8 +98,9 @@ struct ExchangePlanD {
         int const p = index.locate(layout, level, x);
         auto const& [l, box] = layout[p];
         int const delta = l - level;
-        for (int& i : x) {
-            i = delta >= 0 ? i << delta : i >> -delta;
+        if (delta) {
+            int const scale = refinementPower(std::abs(delta));
+            for (int& i : x) i = delta > 0 ? i * scale : i / scale;
         }
         return {p, int(box.flatten(x))};
     }
@@ -104,8 +118,9 @@ struct ExchangePlanD {
         for (int p = 0; p < int(layout.size()); ++p) {
             auto const& [level, box] = layout[p];
             layout_detail::checkPatchSize(box);
-            int const n = width << level;
-            auto const ghost = [&](Point point) {
+            int const n = width * refinementPower(level);
+            int const r = refinementRatio();
+            auto const ghost = [&](Point point, int lower = 0) {
                 Point x = point;
                 for (int& i : x) {
                     if (i < 0) {
@@ -119,16 +134,18 @@ struct ExchangePlanD {
                 int const q = g.donors[0].patch;
                 auto const& donor = layout[q];
                 if (std::abs(donor.level - level) > 1) {
-                    throw std::invalid_argument("AMR exchange requires 2:1 balance");
+                    throw std::invalid_argument("AMR exchange requires one-level balance");
                 }
                 if (donor.level < level) {
                     g.child = childIndex(x);
                 } else if (donor.level > level) {
-                    g.count = 1 << D;
-                    // Generated patches keep sibling cells together. A custom
-                    // partition can split the siblings across several patches.
+                    // A flux-only plan visits the r^(D-1) touching children.
+                    // A limiter also needs every child in the full volume.
+                    g.count = refinementPower(keepHalos ? D : D - 1);
+                    g.donors.others.resize(g.count - 1);
                     for (int c = 1; c < g.count; ++c) {
-                        auto const child = childPoint(x, c);
+                        int const id = keepHalos ? c : c % lower + (c / lower) * (r * lower);
+                        auto const child = childPoint(x, id);
                         if (donor.box.contains(child)) {
                             g.donors[c] = {q, int(donor.box.flatten(child))};
                         } else {
@@ -147,33 +164,31 @@ struct ExchangePlanD {
                 if (keepHalos) {
                     halos[p].faces[d].reserve(2 * box.volume() / box.span(d));
                 }
-                int const lower = (1 << d) - 1;
+                int const lower = refinementPower(d);
                 for (int sign : {-1, 1}) {
                     if (!keepHalos && sign < 0) {
                         continue;
                     }
                     int const edge = sign < 0 ? box.lowerBound(d) - 1 : box.upperBound(d);
                     forEach(box.slice(d, edge), [&](Point x) {
-                        auto const g = ghost(x);
-                        if (keepHalos) {
-                            halos[p].faces[d].push_back(g);
-                        }
+                        auto g = ghost(x, lower);
                         if (sign > 0) {
                             // Only the positive side owns the solve, even across a periodic seam.
                             --x[d];
                             Cell const left{p, int(box.flatten(x))};
-                            if (g.count > 1) {
-                                for (int half = 0; half < (1 << (D - 1)); ++half) {
-                                    int const c = (half & lower) | ((half & ~lower) << 1);
+                            if (layout[g.donors[0].patch].level > level) {
+                                for (int half = 0; half < refinementPower(D - 1); ++half) {
+                                    int const c = keepHalos ? half % lower + (half / lower) * (r * lower) : half;
                                     interfaces.push_back({left, g.donors[c], d, half});
                                 }
                             } else {
                                 int const half = g.child < 0 ?
                                     -1 :
-                                    (g.child & lower) | ((g.child >> 1) & ~lower);
+                                    g.child % lower + (g.child / (r * lower)) * lower;
                                 interfaces.push_back({left, g.donors[0], d, half});
                             }
                         }
+                        if (keepHalos) halos[p].faces[d].push_back(std::move(g));
                     });
                 }
             }

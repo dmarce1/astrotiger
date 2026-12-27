@@ -1,18 +1,20 @@
-// Dyadic transfer of total-degree Legendre modes on cells and faces.
+// Conservative transfer of total-degree Legendre modes on cells and faces.
 #pragma once
 
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <type_traits>
 #include <utility>
 
+#include "amr_ratio.hpp"
 #include "dg/dg_tables.hpp"
 
 namespace amr {
 namespace detail {
 
     template <int D, int N, bool restrictToParent, int firstAxis = 0, typename T>
-    constexpr auto transfer(std::array<T, kModeSize<D, N>> modes, int const child) {
+    constexpr auto dyadicTransfer(std::array<T, kModeSize<D, N>> modes, int const child) {
         static_assert(D >= 0 && D <= 3 && N >= 1 && N <= 4);
         assert(child >= 0 && child < (1 << D));
         if constexpr (restrictToParent && D > 0) {
@@ -74,9 +76,86 @@ namespace detail {
         return modes;
     }
 
+    // Map child coordinate x to t + s*x on the parent, s = 1/r. For
+    // unnormalized Legendre modes let P[j,k] be the coefficient of P_j(x)
+    // in P_k(t + s*x). Restriction applies the mass adjoint of P, including
+    // the volume Jacobian once for the entire child (Schaal et al. 2015,
+    // sections 4.2–4.3). Triangular lines need no scratch or transfer tables.
+    template <int D, int N, bool restrictToParent, int firstAxis = 0, typename T>
+    constexpr auto transfer(std::array<T, kModeSize<D, N>> const& input, int child) {
+        static_assert(firstAxis >= 0 && firstAxis <= D);
+        if (std::is_constant_evaluated() || refinementRatio() == 2) {
+            return dyadicTransfer<D, N, restrictToParent, firstAxis>(input, child << firstAxis);
+        }
+        int const ratio = refinementRatio();
+        assert(ratio > 2 && child >= 0 && child < refinementPower(D - firstAxis));
+        using S = dg_detail::Scalar<T>;
+        auto modes = input;
+        if constexpr (restrictToParent && D > firstAxis) {
+            S const jacobian = S(1) / S(refinementPower(D - firstAxis));
+            for (auto& value : modes) {
+                value *= jacobian;
+            }
+        }
+        if constexpr (D > firstAxis && N > 1) {
+            S const s = S(1) / S(ratio);
+            S const s2 = s * s;
+            S const s3 = s2 * s;
+            constexpr int kLower = kDerivativeSize<D, N>;
+            for (int axis = firstAxis; axis < D; ++axis) {
+                int const digit = child % ratio;
+                child /= ratio;
+                S const t = S(digit - (ratio - 1 - digit)) * s;
+                S const q = (3 * t * t + s2 - 1) / 2;
+                S const cubic = t * (5 * (t * t + s2) - 3) / 2;
+                S const slope = s * (5 * t * t + s2 - 1) / 2;
+                auto const& pairs = DgModeTable<double, D, N>::pairs[axis];
+                for (int base = 0; base < kLower; ++base) {
+                    if (dg_detail::gradedPowers<D, N>[base][axis] != 0) {
+                        continue;
+                    }
+                    int const linear = pairs[base].high;
+                    auto& a = modes[base];
+                    auto& b = modes[linear];
+                    if constexpr (restrictToParent) {
+                        // The mass ratio for row k and column j is (2k+1)/(2j+1).
+                        if (linear < kLower) {
+                            int const quadratic = pairs[linear].high;
+                            auto& c = modes[quadratic];
+                            if (quadratic < kLower) {
+                                auto& d = modes[pairs[quadratic].high];
+                                d = s3 * d + (7 * s2 * t) * c + (7 * slope) * b + (7 * cubic) * a;
+                            }
+                            c = s2 * c + (5 * s * t) * b + (5 * q) * a;
+                        }
+                        b = s * b + (3 * t) * a;
+                    } else {
+                        a += t * b;
+                        b *= s;
+                        if (linear < kLower) {
+                            int const quadratic = pairs[linear].high;
+                            auto& c = modes[quadratic];
+                            a += q * c;
+                            b += (3 * s * t) * c;
+                            c *= s2;
+                            if (quadratic < kLower) {
+                                auto& d = modes[pairs[quadratic].high];
+                                a += cubic * d;
+                                b += (3 * slope) * d;
+                                c += (5 * s2 * t) * d;
+                                d *= s3;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return modes;
+    }
+
 }    // namespace detail
 
-// Child bit d selects the upper half of axis d when set.
+// Child digit d in base r selects the subinterval along axis d, x fastest.
 template <int D, int N, typename T>
 constexpr auto prolong(std::array<T, kModeSize<D, N>> const& parent, int const child) {
     return detail::transfer<D, N, false>(parent, child);
@@ -84,12 +163,12 @@ constexpr auto prolong(std::array<T, kModeSize<D, N>> const& parent, int const c
 
 // A synchronized space-time face spans all of the time interval (axis 0).
 template <int N, int D = 2, typename T>
-constexpr auto prolongSpatial(std::array<T, kModeSize<D, N>> const& face, int half) {
-    return detail::transfer<D, N, false, 1>(face, half << 1);
+constexpr auto prolongSpatial(std::array<T, kModeSize<D, N>> const& face, int subface) {
+    return detail::transfer<D, N, false, 1>(face, subface);
 }
 
 // Sum these contributions over all children for the parent L2 projection.
-// The same 2^-D Jacobian weights the subfaces of a D-dimensional mortar.
+// The same r^-D Jacobian weights the subfaces of a D-dimensional mortar.
 template <int D, int N, typename T>
 constexpr auto restrictChild(std::array<T, kModeSize<D, N>> const& childModes, int const child) {
     return detail::transfer<D, N, true>(childModes, child);

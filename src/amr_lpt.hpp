@@ -56,7 +56,7 @@ std::vector<dark_matter::Particle> initialGasAndMatter(auto &mesh, double length
     // Fresh level-zero patches have zero coefficients. Accumulate the gas
     // means directly in their DG storage, in global lattice ID order. The
     // normal conservative regrid transfers these means to any refined leaves.
-    int const stride = 1 << mesh.maxLevel();
+    int const stride = amr::refinementPower(mesh.maxLevel());
     for (auto &body : particles) {
         // x is comoving and p = a^2 dx/dt. Use a physical periodic snapshot
         // with peculiar velocities, without a nonperiodic Hubble flow.

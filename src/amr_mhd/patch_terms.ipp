@@ -85,8 +85,10 @@ std::vector<double> MHD<D, N>::remoteTerms(distributed::MagneticJob job) {
         throw std::invalid_argument("Invalid distributed MHD patch sizes");
     }
     MHD mesh(job.width, job.finest, LayoutMode::patch, 2);
-    if (!std::has_single_bit(unsigned(job.fineSteps)) || job.fineSteps <= 0 ||
-        job.fineSteps > (1 << job.finest) || job.tick < -1 || job.tick >= job.fineSteps) {
+    int steps = job.fineSteps;
+    for (int l = 0; l < job.finest && steps > 1 && steps % refinementRatio() == 0; ++l)
+        steps /= refinementRatio();
+    if (steps != 1 || job.tick < -1 || job.tick >= job.fineSteps) {
         throw std::invalid_argument("Invalid distributed MHD stage clock");
     }
     mesh.last_ = job.finest;
@@ -101,10 +103,11 @@ std::vector<double> MHD<D, N>::remoteTerms(distributed::MagneticJob job) {
         if (level < 0 || level > job.finest) {
             throw std::invalid_argument("Invalid distributed MHD patch level");
         }
+        int const width = job.width * refinementPower(level);
         Point hi;
         for (int d = 0; d < D; ++d) {
             hi[d] = job.shape[i + 1 + d];
-            if (hi[d] < 1 || hi[d] > (job.width << level)) {
+            if (hi[d] < 1 || hi[d] > width) {
                 throw std::invalid_argument("Invalid distributed MHD patch extent");
             }
         }

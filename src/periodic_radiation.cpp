@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "amr_radiation_launch.hpp"
+#include "amr_ratio.hpp"
 #include "amr_regrid.hpp"
 #include "constants.hpp"
 #ifdef ASTROTIGER_CUDA
@@ -529,7 +530,7 @@ namespace {
         long double energy = 0, flux = 0;
         for (size_t p = 0; p < mesh.size(); ++p) {
             auto const& [level, box] = mesh.region(p);
-            double const dx = 1. / (run.width << level);
+            double const dx = 1. / (run.width * amr::refinementPower(level));
             forEach(box, [&](auto const& x) {
                 auto const& u = mesh.state(p)[box.flatten(x)];
                 energy += u[1] * dx;
@@ -597,7 +598,7 @@ namespace {
         long double error = 0;
         for (size_t p = 0; p < mesh.size(); ++p) {
             auto const& [level, box] = mesh.region(p);
-            int const width = n << level;
+            int const width = n * amr::refinementPower(level);
             double const weight = 1. / (double(width) * width * width);
             forEach(box, [&](auto const& x) {
                 auto const u = sample(mesh.state(p)[box.flatten(x)]);

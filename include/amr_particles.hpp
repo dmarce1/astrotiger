@@ -29,7 +29,7 @@ struct Body {
 
 template <typename Mesh>
 size_t particlePatch(Mesh const &mesh, double length, dark_matter::Vector const &position) {
-    int const n = mesh.baseWidth() << mesh.maxLevel();
+    int const n = mesh.baseWidth() * amr::refinementPower(mesh.maxLevel());
     PointD<3> cell;
     for (int d = 0; d < 3; ++d) {
         if (!(position[d] >= 0 && position[d] < length)) {

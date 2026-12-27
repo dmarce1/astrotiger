@@ -27,7 +27,7 @@ inline bool refine(amr::MHD<3, 3>& grid, Case kind, double time,
         std::fmod(sqrt3 * literature::speed(kind) * time, 1.) : 0.;
     std::vector<std::vector<amr::PointD<3>>> tags(grid.maxLevel());
     for (int level = 0; level < grid.maxLevel(); ++level) {
-        int const n = grid.baseWidth() << level;
+        int const n = grid.baseWidth() * amr::refinementPower(level);
         if (literature::wave(kind)) {
             tags[level].push_back({int(crest * n), 0, 0});
         } else {
@@ -138,7 +138,8 @@ inline void reportPatch(amr::MHD<3, 3> const& grid, Case kind, double time, doub
     double const l = literature::length(kind);
     for (std::size_t p = 0; p < grid.size(); ++p) {
         auto const& region = grid.region(p);
-        double const h = std::ldexp(1. / grid.baseWidth(), -region.level), dv = h * h * h;
+        double const h = 1. / (grid.baseWidth() * amr::refinementPower(region.level));
+        double const dv = h * h * h;
         std::optional<WaveProfile> wave;
         if (literature::wave(kind))
             wave.emplace(kind, h);

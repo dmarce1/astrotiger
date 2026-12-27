@@ -19,7 +19,7 @@ namespace amr::gravity_work {
 inline auto particleCell(auto const &mesh, double length, dark_matter::Vector const &x) {
     size_t const p = distributed::particlePatch(mesh, length, x);
     auto const &[level, box] = mesh.region(p);
-    int const n = mesh.baseWidth() << level;
+    int const n = mesh.baseWidth() * amr::refinementPower(level);
     PointD<3> cell;
     for (int d = 0; d < 3; ++d) {
         cell[d] = std::min(n - 1, int((x[d] / length) * n));
@@ -47,10 +47,11 @@ class BindingRemap {
         // Children can belong to different patches and may themselves be
         // refined. Average binding densities, never potentials, on restriction.
         long double sum = 0;
-        for (int c = 0; c < 8; ++c) {
+        int const children = refinementPower(3);
+        for (int c = 0; c < children; ++c) {
             sum += sample(old, level + 1, childPoint(x, c), rho);
         }
-        return double(sum / 8);
+        return double(sum / children);
     }
 
 public:
@@ -63,7 +64,7 @@ public:
         long double mass = 0;
         for (size_t p = 0; p < mesh.size(); ++p) {
             auto const &rho = mesh.state(p).getDensity()[0];
-            long double const n = mesh.baseWidth() << mesh.region(p).level;
+            long double const n = mesh.baseWidth() * amr::refinementPower(mesh.region(p).level);
             mass += std::accumulate(std::begin(rho), std::end(rho), 0.L) / (n * n * n);
         }
         background_ = double(mass);
@@ -101,7 +102,7 @@ public:
         });
         for (size_t j = 0; j < bodies.size(); ++j) {
             auto const [p, i] = particleCell(mesh, length, bodies[j].position);
-            double const h = length / (mesh.baseWidth() << mesh.region(p).level);
+            double const h = length / (mesh.baseWidth() * amr::refinementPower(mesh.region(p).level));
             work[p][i] += (before[j] - after[j]) / (h * h * h);
         }
         gravity_work::apply(mesh, work);

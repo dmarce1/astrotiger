@@ -1,7 +1,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <bit>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
@@ -79,12 +78,17 @@ namespace {
         return modes;
     }
 
-    int faceBit(int axis, int d, int half) {
-        return (half >> (d - int(d > axis))) & 1;
+    int facePart(int axis, int d, int subface) {
+        int const tangent = d - int(d > axis);
+        if (refinementRatio() == 2)
+            return (subface >> tangent) & 1;
+        return subface / refinementPower(tangent) % refinementRatio();
     }
-    int faceChild(int axis, int sign, int half) {
-        int const lo = (1 << axis) - 1;
-        return (half & lo) | ((half & ~lo) << 1) | ((sign > 0) << axis);
+    int faceChild(int axis, int sign, int subface) {
+        int const r = refinementRatio();
+        int const lower = refinementPower(axis);
+        int const normal = sign > 0 ? r - 1 : 0;
+        return subface % lower + (normal + r * (subface / lower)) * lower;
     }
 }    // namespace
 
@@ -98,7 +102,7 @@ MHD<D, N>::MHD(int width, int levels, LayoutMode mode, int blockSize)
   , blockSize_(blockSize)
   , ct_(State::useCT()) {
     // Restarts bypass makeLayout and use blockSize to bound the patch count.
-    if (levels < 0 || levels > 14 || width < 2 || width > (32768 >> levels) ||
+    if (width < 2 || !fitsHierarchy<D>(width, levels) ||
         blockSize < 2 || blockSize % 2 || width % blockSize)
         throw std::invalid_argument("Invalid patch MHD domain");
 }
@@ -148,60 +152,73 @@ void MHD<D, N>::configure(Layout const &layout) {
     u_.resize(size());
     if (ct_) {
         a_.resize(size());
+        if (levels_ && refinementRatio() != 2 && childMaps_.empty()) {
+            childMaps_.reserve(refinementRatio());
+            for (int i = 0; i < refinementRatio(); ++i)
+                childMaps_.emplace_back(i, refinementRatio());
+        }
         buildEdges();
     }
 }
 
-// Four incident quadrants define one electric edge. A coarse edge in
-// 3D can have two fine segments in a quadrant. Interior hanging edges
-// are dependent on a coarse face and never own an independent solve.
+// Four incident quadrants define one electric edge. Find its first
+// coarsest owner before emitting any finer segments. Interior hanging
+// edges are constrained by a coarse face and have no independent solve.
 template <int D, int N>
 void MHD<D, N>::buildEdges() {
     edges_.clear();
+    int const r = refinementRatio();
     for (int p = 0; p < int(size()); ++p) {
         auto const &[level, box] = region(p);
-        int const n = width_ << level;
+        int const n = width_ * refinementPower(level);
         forEach(box, [&](Point const &x) {
             for (int i = 0; i < D; ++i)
                 for (int j = i + 1; j < D; ++j) {
                     for (int corner = 0; corner < 4; ++corner) {
-                        // Quadrant bits indicate that the incident cell is
-                        // on the low side (its upper endpoint meets the edge).
-                        std::array<Edge, 8> members;
-                        int count = 0, owner = -1;
-                        for (int q = 0; q < 4; ++q) {
+                        // A quadrant bit identifies the incident cell whose
+                        // upper endpoint in that direction touches the edge.
+                        auto const incident = [&](int q) {
                             Point y = x;
                             y[i] = (x[i] + (corner & 1) - (q & 1) + n) % n;
                             y[j] = (x[j] + (corner >> 1) - (q >> 1) + n) % n;
-                            auto const cell = plan_.locate(layout_, level, y);
-                            int const delta = region(cell.patch).level - level;
+                            return y;
+                        };
+                        std::array<Cell, 4> cells;
+                        int owner = -1;
+                        for (int q = 0; q < 4; ++q) {
+                            cells[q] = plan_.locate(layout_, level, incident(q));
+                            int const delta = region(cells[q].patch).level - level;
                             if (delta < 0) {
                                 owner = -1;
                                 break;
                             }
-                            int const slot = Basis::index(i, j, N * (q & 1), N * (q >> 1));
-                            if (!delta) {
-                                if (owner < 0)
-                                    owner = q;
+                            if (!delta && owner < 0) {
+                                owner = q;
                                 if (owner != corner)
                                     break;
-                                members[count++] = {cell, slot, -1};
+                            }
+                        }
+                        if (owner != corner)
+                            continue;
+                        for (int q = 0; q < 4; ++q) {
+                            int const slot = Basis::index(i, j, N * (q & 1), N * (q >> 1));
+                            if (region(cells[q].patch).level == level) {
+                                edges_.push_back({cells[q], slot, -1});
+                                continue;
+                            }
+                            auto const y = incident(q);
+                            Point z;
+                            z[i] = r * y[i] + (r - 1) * (q & 1);
+                            z[j] = r * y[j] + (r - 1) * (q >> 1);
+                            if constexpr (D == 2) {
+                                edges_.push_back({plan_.locate(layout_, level + 1, z), slot, -1});
                             } else {
-                                Point z = childPoint(y, ((q & 1) << i) | ((q >> 1) << j));
-                                if constexpr (D == 2) {
-                                    members[count++] = {
-                                        plan_.locate(layout_, level + 1, z), slot, -1};
-                                } else {
-                                    for (int side = 0; side < 2; ++side) {
-                                        z[3 - i - j] = 2 * y[3 - i - j] + side;
-                                        members[count++] = {
-                                            plan_.locate(layout_, level + 1, z), slot, side};
-                                    }
+                                for (int k = 0; k < r; ++k) {
+                                    z[3 - i - j] = r * y[3 - i - j] + k;
+                                    edges_.push_back({plan_.locate(layout_, level + 1, z), slot, k});
                                 }
                             }
                         }
-                        if (owner == corner)
-                            edges_.insert(edges_.end(), members.begin(), members.begin() + count);
                     }
                 }
         });
@@ -257,7 +274,7 @@ void MHD<D, N>::synchronize(
         int lowest = levels_ + 1, highest = -1;
         while (quadrants < 4) {
             auto const &e = edges_[end++];
-            if (e.half != 0)
+            if (e.completesQuadrant())
                 ++quadrants;
             auto const &p = values[e.cell.patch][e.cell.index];
             if (!electric) {
@@ -308,7 +325,7 @@ void MHD<D, N>::synchronize(
             for (int t = 0; t < D; ++t)
                 if (t != f.axis) {
                     auto const sub = Basis::prolongTrace(
-                        values[coarse.patch][coarse.index], f.axis, t, child);
+                        values[coarse.patch][coarse.index], f.axis, t, child, childMaps_);
                     for (int m = 0; m <= N; ++m) {
                         int const e = left ? 0 : N;
                         int const idx = f.axis < t ? Basis::index(f.axis, t, e, m) :
@@ -502,7 +519,8 @@ auto MHD<D, N>::sample(int level, Point x) const -> Sample {
     int const source = region(c.patch).level;
     Sample result;
     if (source > level) {
-        for (int child = 0; child < (1 << D); ++child) {
+        int const children = refinementPower(D);
+        for (int child = 0; child < children; ++child) {
             auto const fine = sample(level + 1, childPoint(x, child));
             for (int f = 0; f < F; ++f)
                 if (!staggered(f)) {
@@ -511,7 +529,7 @@ auto MHD<D, N>::sample(int level, Point x) const -> Sample {
                         result.u[f][m] += v[m];
                 }
             if (ct_) {
-                auto const v = Basis::restrictChild(fine.a, child);
+                auto const v = Basis::restrictChild(fine.a, child, childMaps_);
                 for (size_t k = 0; k < v.size(); ++k)
                     result.a[k] += v[k];
             }
@@ -522,14 +540,15 @@ auto MHD<D, N>::sample(int level, Point x) const -> Sample {
             result.a = a_[c.patch][c.index];
         for (int l = source + 1; l <= level; ++l) {
             auto descendant = x;
+            int const scale = refinementPower(level - l);
             for (auto &k : descendant)
-                k >>= level - l;
+                k /= scale;
             int const child = childIndex(descendant);
             for (int f = 0; f < F; ++f)
                 if (!staggered(f))
                     result.u[f] = prolong<D, N>(result.u[f], child);
             if (ct_)
-                result.a = Basis::prolong(result.a, child);
+                result.a = Basis::prolong(result.a, child, childMaps_);
         }
     }
     return result;
@@ -608,7 +627,8 @@ auto MHD<D, N>::trace(Cell c, int axis, int side, int half, double s) const -> F
         auto const b = magnetic(c, s);
         for (int d = 0; d < D; ++d) {
             auto const v = dgTrace<double, D, Q, Degree::tensor>(face, b[d]);
-            result[5 + d] = evaluate<D - 1, Q>(v, half);
+            result[5 + d] = half >= 0 && !childMaps_.empty() ?
+                Basis::evaluateTrace(v, half, childMaps_) : evaluate<D - 1, Q>(v, half);
         }
     }
     return result;
@@ -647,8 +667,15 @@ double MHD<D, N>::normalJump(double relativeTolerance) const {
         int const d = f.axis;
         auto const side = [&](Cell c, int sign, Cell other) {
             int const half = region(c.patch).level < region(other.patch).level ? f.half : -1;
-            return evaluate<D - 1, Q>(
-                dgTrace<double, D, Q, Degree::tensor>(dg::toFace(d, sign), magnetic(c)[d]), half);
+            if (!ct_ && half >= 0 && refinementRatio() != 2) {
+                // GLM evolves every magnetic component in the ordinary fluid basis.
+                auto const v = dgTrace<double, D, N>(dg::toFace(d, sign), fieldModes(c, 5 + d));
+                return dgSynthesize<double, D - 1, N, lobatto>(prolong<D - 1, N>(v, half));
+            }
+            auto const v =
+                dgTrace<double, D, Q, Degree::tensor>(dg::toFace(d, sign), magnetic(c)[d]);
+            return half >= 0 && !childMaps_.empty() ?
+                Basis::evaluateTrace(v, half, childMaps_) : evaluate<D - 1, Q>(v, half);
         };
         auto const l = side(f.left, 1, f.right), r = side(f.right, -1, f.left);
         for (size_t q = 0; q < l.size(); ++q) {

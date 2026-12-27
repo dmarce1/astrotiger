@@ -173,12 +173,13 @@ public:
                     });
             }
         });
+        double const fraction = 1. / refinementPower(D);
         for (size_t k = 0; k < interfaceMass_.size(); ++k) {
             auto const &[left, right, axis, half] = exchange_.interfaces[k];
             double const l = grids_[left.patch].cellWidth_;
             double const r = grids_[right.patch].cellWidth_;
             double const transfer = interfaceMass_[k] / std::min(l, r);
-            double const coarse = transfer / (1 << D);
+            double const coarse = transfer * fraction;
             visit(left, right, l > r ? coarse : transfer, r > l ? coarse : transfer);
         }
     }
@@ -246,11 +247,33 @@ private:
     using Moments = typename Grid::Moments;
     using FaceFlux = std::array<std::array<double, Grid::kModeSurface>, Grid::kFieldCount>;
     struct Prediction {
+        // RK increment weights or ADER temporal Legendre P1 and P2.
         double k0 = 0, k1 = 0;
+        double aderMode(int m, auto const &value) const {
+            static_assert(order == 3);
+            using Basis = ader::Basis<D, order, Degree::total>;
+            int const zero = Basis::average[m];
+            int const one = Basis::time[zero].higher;
+            double result = value(zero);
+            if (one >= 0) {
+                // The dyadic corner-only history omits P1 at the midpoint.
+                if (k0 != 0)
+                    result += k0 * value(one);
+                int const two = Basis::time[one].higher;
+                if (two >= 0)
+                    result += k1 * value(two);
+            }
+            return result;
+        }
     };
     struct Stage {
         int index;
         int firstLevel;
+        // One-level balance leaves at most one waiting donor level.
+        int waitingStep = 0;
+        int substep(int parent) const {
+            return parent < firstLevel ? waitingStep : 0;
+        }
         Prediction coarse(int level) const;
         Prediction fine() const;
     };
@@ -265,7 +288,7 @@ private:
     using SpeciesFlux = std::array<double, Grid::kModeSurface>;
     using MassModes = std::array<double, kAder ? Grid::kModeVolume : Grid::kModeSurface>;
     void transportSpecies(Interface const& face, MassModes const& mass, double dt, Stage stage,
-        int half = -1, SpeciesFlux* correction = nullptr, bool provisional = false,
+        int timeChild = -1, SpeciesFlux* correction = nullptr, bool provisional = false,
         std::array<double, 2> scale = {1., 1.});
     bool tryRegrid(Layout const &layout);
     bool correctRemap(Layout const &layout, std::span<Fields> fields,
@@ -290,7 +313,7 @@ private:
         bool provisional = false, std::array<double, 2>* scale = nullptr) const
         requires(!kAder);
     FaceFlux aderFlux(
-        Interface const& face, int timeHalf, RotationSample<order> sample, MassModes* mass) const
+        Interface const& face, int timeChild, RotationSample<order> sample, MassModes* mass) const
         requires(kAder);
     void lift(Interface const& face, int sign, FaceFlux const& flux, double dt, int stage);
     void subcycleFlux(Interface const& face, FaceFlux& correction, double fineDt, Stage stage)

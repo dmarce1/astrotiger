@@ -13,6 +13,7 @@
 #ifdef ASTROTIGER_HELMHOLTZ
 #include "helmholtz_state.hpp"
 #endif
+#include "options.hpp"
 #include "srhd_problems.hpp"
 
 namespace {
@@ -109,6 +110,15 @@ int checkPartial() {
         errors += compare<amr::HydroImpl<amr::Hydro::RK, 2, HelmholtzState>>("Helmholtz", mode, 3);
 #endif
     }
+    // Interleaved owners split the children of one coarse donor. The
+    // intermediate endpoints also exercise the odd-in-time ADER modes.
+    int const previous = globalOptions.amr.ratio;
+    for (int r : {3, 4}) {
+        globalOptions.amr.ratio = r;
+        errors += compare<amr::Hydro>(r == 3 ? "RK-r3" : "RK-r4", amr::TimeStepping::subcycle, 3);
+        errors += compare<amr::AderHydro>(r == 3 ? "ADER-r3" : "ADER-r4", amr::TimeStepping::subcycle, 3);
+    }
+    globalOptions.amr.ratio = previous;
     return errors;
 }
 

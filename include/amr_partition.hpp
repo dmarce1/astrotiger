@@ -32,12 +32,12 @@ std::vector<size_t> partition(std::vector<PatchBox<D>> const &layout, int levels
     unsigned width = 0;
     for (auto const &[level, box] : layout) {
         if (level < 0 || level > levels || box.empty() ||
-            !Region<D>(32768 >> (levels - level)).contains(box)) {
+            !Region<D>(32768 / refinementPower(levels - level)).contains(box)) {
             throw std::invalid_argument("Patch outside the AMR Morton key range");
         }
         if (normalize) {
             for (int d = 0; d < D; ++d) {
-                width = std::max(width, unsigned(box.upperBound(d)) << (levels - level));
+                width = std::max(width, unsigned(box.upperBound(d)) * refinementPower(levels - level));
             }
             ++ranges[level].patches;
         }
@@ -70,7 +70,7 @@ std::vector<size_t> partition(std::vector<PatchBox<D>> const &layout, int levels
             // A centre in finest-level half cells lies in [1, 2*width).
             // Scale to 16 bits so the highest Morton split bisects the
             // physical domain even when the width is not a power of two.
-            unsigned x = (box.lowerBound(d) + box.upperBound(d)) << (levels - level);
+            unsigned x = (box.lowerBound(d) + box.upperBound(d)) * refinementPower(levels - level);
             if (normalize) {
                 x = (x << 15) / width;
             }
@@ -78,7 +78,7 @@ std::vector<size_t> partition(std::vector<PatchBox<D>> const &layout, int levels
                 key |= std::uint64_t((x >> b) & 1u) << (D * b + d);
             }
         }
-        auto const weight = std::uint64_t(box.volume()) << (subcycle ? level : 0);
+        auto const weight = std::uint64_t(box.volume()) * refinementPower(subcycle ? level : 0);
         order.push_back({key, weight, p});
         ranges[group].weight += weight;
     }

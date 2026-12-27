@@ -131,7 +131,7 @@ double HydroImpl<I, D, Model>::advance(
                 std::size_t owned = 0;
                 for (size_t p = 0; p < size(); ++p)
                     if (owns(p)) owned += region(p).box.volume();
-                distributedGpu = !weno && owned && astro_cuda::enabled(owned * std::max(1, speciesCount_)) &&
+                distributedGpu = refinementRatio() == 2 && !weno && owned && astro_cuda::enabled(owned * std::max(1, speciesCount_)) &&
                     (!kAder || omega_.rotating() || Grid::kPredictorMeans);
                 rates.back() = hydro_detail::deviceVote(owned != 0, distributedGpu);
             }
@@ -158,7 +158,7 @@ double HydroImpl<I, D, Model>::advance(
         // Only a completed owner pass has valid speeds. Count work on the
         // full layout and update the frame of remote traces as before.
         for (size_t p = 0; p < size(); ++p) {
-            int const count = local ? 1 << (region(p).level - coarsest) : 1;
+            int const count = local ? refinementPower(region(p).level - coarsest) : 1;
             cellUpdates += count * size_t(region(p).box.volume());
             if (!owns(p)) {
                 if constexpr (D == 3 && hasTracer) {
@@ -204,7 +204,7 @@ double HydroImpl<I, D, Model>::advance(
                     scale_.stepFrequency(start.a) * maxDt));
                 // On the unit cube sum_d max |w_d| <= sum_i |omega_i|.
                 double const speed = std::abs(initial.x) + std::abs(initial.y) + std::abs(initial.z);
-                rate += (2 * order - 1) * (width_ << coarsest) * change * speed;
+                rate += (2 * order - 1) * (width_ * refinementPower(coarsest)) * change * speed;
                 spin *= 1 + change;
             }
             rate = std::max(rate, spin);
@@ -213,11 +213,11 @@ double HydroImpl<I, D, Model>::advance(
     if (kick.apply) {
         // The initial half-kick shifts all velocities. Solve the quadratic
         // CFL bound (rate + beta dt) dt <= CFL before any patch is changed.
-        double const beta = 0.5 * (2 * order - 1) * (width_ << coarsest) * kick.maxAcceleration;
+        double const beta = 0.5 * (2 * order - 1) * (width_ * refinementPower(coarsest)) * kick.maxAcceleration;
         rate = 0.5 * (rate + std::hypot(rate, std::sqrt(4 * I::cfl() * beta)));
     }
     // For a monatomic gas the supercomoving Euler equations have no
-    // expansion source. Split the drift integral dyadically on all levels.
+    // expansion source. Split the drift integral into r equal parts per level.
     double const cfl = I::cfl() / rate;
     double dt = std::min(finalTime - time, cfl);
     double drift = dt;
@@ -269,7 +269,7 @@ double HydroImpl<I, D, Model>::advance(
                             kick.apply(p, state(p), 0.5 * dt);
                         if constexpr (Grid::kReactive) {
                             if (reactions) {
-                                int const steps = local ? 1 << (region(p).level - coarsest) : 1;
+                                int const steps = local ? refinementPower(region(p).level - coarsest) : 1;
                                 grids_[p].sourceHeat_ = grids_[p].halfSourceStep(dt, steps);
                             }
                         }
@@ -315,7 +315,7 @@ double HydroImpl<I, D, Model>::advance(
             restore();
             throw;
         }
-        lastFineSteps_ = 1 << (finest - coarsest);
+        lastFineSteps_ = refinementPower(finest - coarsest);
         lastCellUpdates_ = cellUpdates;
         return dt;
     }

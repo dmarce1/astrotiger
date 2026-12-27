@@ -73,8 +73,8 @@ void MHD<D, N>::prepareStages(Workspace &work) const {
                     int const src = offset(left ? f.left : f.right) + index(left ? N : 0, 0);
                     int const dst = offset(left ? f.right : f.left) + index(left ? 0 : N, 0);
                     int const step = index(0, 1) - index(0, 0);
-                    plan.hanging.push_back({src, dst, step, faceBit(f.axis, t, f.half),
-                        D == 3 ? faceBit(f.axis, 3 - f.axis - t, f.half) : 0});
+                    plan.hanging.push_back({src, dst, step, facePart(f.axis, t, f.half),
+                        D == 3 ? facePart(f.axis, 3 - f.axis - t, f.half) : 0});
                 }
             }
         });
@@ -86,7 +86,7 @@ void MHD<D, N>::prepareStages(Workspace &work) const {
             int lowest = levels_ + 1, source = -1;
             for (int quadrants = 0; quadrants < 4;) {
                 auto const &edge = edges_[first++];
-                if (edge.half != 0)
+                if (edge.completesQuadrant())
                     ++quadrants;
                 int const slot = offset(edge.cell) + edge.slot;
                 plan.members.push_back({slot, edge.half});

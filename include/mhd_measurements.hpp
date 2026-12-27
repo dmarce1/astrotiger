@@ -194,7 +194,8 @@ Diagnostics measure(
     for (std::size_t p = 0; p < grid.size(); ++p) {
         auto const& [level, box] = grid.region(p);
         auto const& fields = grid.state(p);
-        double const h = std::ldexp(1.0 / n, -level), volume = h * h;
+        int const scale = amr::refinementPower(level);
+        double const h = 1.0 / (n * scale), volume = h * h;
         forEach(box, [&](auto const& point) {
             int const i = box.flatten(point);
             Point const x{h * (point[0] + 0.5), h * (point[1] + 0.5)};
@@ -207,8 +208,8 @@ Diagnostics measure(
             result.magnetic += volume * magneticEnergy(grid, p, i, h);
             result.kinetic += volume * 0.5 * u.momentumSquared() / gas.rho;
             if (!density.empty()) {
-                int const index = (point[0] >> level) * n + (point[1] >> level);
-                density[index] += std::ldexp(gas.rho, -2 * level);
+                int const index = (point[0] / scale) * n + (point[1] / scale);
+                density[index] += gas.rho / (scale * scale);
             }
             if (csv.is_open()) {
                 double const size = length(problem);
@@ -322,7 +323,7 @@ inline bool refine(auto& grid, Case problem, double time, double threshold,
     double const crest = wave(problem) ? std::fmod(root2 * speed(problem) * time, 1.) : 0.;
     std::vector<std::vector<amr::Point>> tags(grid.maxLevel());
     for (int level = 0; level < grid.maxLevel(); ++level) {
-        int const n = grid.baseWidth() << level;
+        int const n = grid.baseWidth() * amr::refinementPower(level);
         auto& cells = tags[level];
         if (wave(problem)) {
             // Follow one intersection of the wave crest with the x axis.
@@ -367,7 +368,7 @@ struct RegridState {
         r.normal = grid.maxNormalJump();
         for (std::size_t p = 0; p < grid.size(); ++p) {
             auto const& u = grid.state(p);
-            double const h = std::ldexp(1.0 / grid.baseWidth(), -grid.region(p).level);
+            double const h = 1.0 / (grid.baseWidth() * amr::refinementPower(grid.region(p).level));
             for (int c = 0; c < grid.region(p).box.volume(); ++c) {
                 State mean;
                 for (int f = 0; f < State::fieldCount(); ++f)

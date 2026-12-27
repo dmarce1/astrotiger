@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "amr_ratio.hpp"
 #include "box.hpp"
 
 namespace amr {
@@ -35,15 +36,16 @@ struct PatchBox {
 template <int D>
 Region<D> refine(Region<D> const& box) {
     typename Region<D>::Point lo, hi;
-    auto const twice = [](int x) {
-        if (x < std::numeric_limits<int>::min() / 2 || x > std::numeric_limits<int>::max() / 2) {
+    auto const scaleCoordinate = [](int x) {
+        if (x < std::numeric_limits<int>::min() / refinementRatio() ||
+            x > std::numeric_limits<int>::max() / refinementRatio()) {
             throw std::overflow_error("AMR coordinate overflow");
         }
-        return 2 * x;
+        return refinementRatio() * x;
     };
     for (int d = 0; d < D; ++d) {
-        lo[d] = twice(box.lowerBound(d));
-        hi[d] = twice(box.upperBound(d));
+        lo[d] = scaleCoordinate(box.lowerBound(d));
+        hi[d] = scaleCoordinate(box.upperBound(d));
     }
     return {lo, hi};
 }
@@ -196,8 +198,12 @@ class LayoutIndex {
     }
 
     static PointD<D> convert(PointD<D> x, int delta) {
-        for (int& i : x) {
-            i = delta >= 0 ? i << delta : i >> -delta;
+        if (delta > 0) {
+            int const scale = refinementPower(delta);
+            for (int& i : x) i *= scale;
+        } else if (delta < 0) {
+            int const scale = refinementPower(-delta);
+            for (int& i : x) i = i < 0 ? -1 - ((-1 - i) / scale) : i / scale;
         }
         return x;
     }
@@ -259,7 +265,7 @@ public:
         // A finer query is legitimate during restriction. For coarser
         // queries, reject coordinates that would wrap into the domain.
         if (level < finest_) {
-            int const limit = std::numeric_limits<int>::max() >> (finest_ - level);
+            int const limit = std::numeric_limits<int>::max() / refinementPower(finest_ - level);
             for (int i : x) {
                 if (i < 0 || i > limit) {
                     throw std::out_of_range("AMR lookup outside representable domain");
@@ -307,10 +313,10 @@ LayoutIndex<D> validateLayout(
     static_assert(D >= 1 && D <= 3);
     constexpr int kMax = std::numeric_limits<int>::max();
     if (patches.size() > kMax || baseWidth <= 0 || maxLevel < 0 ||
-        maxLevel >= std::numeric_limits<int>::digits || baseWidth > (kMax >> maxLevel)) {
+        !fitsHierarchy<D>(baseWidth, maxLevel, kMax)) {
         throw std::invalid_argument("Invalid AMR domain or maximum level");
     }
-    int const width = baseWidth << maxLevel;
+    int const width = baseWidth * refinementPower(maxLevel);
     // Count volume exactly even when the finest 3D domain exceeds 64 bits.
     using layout_detail::volume;
     auto const touches = [width](Region<D> const& a, Region<D> const& b) {
@@ -331,13 +337,13 @@ LayoutIndex<D> validateLayout(
     finest.reserve(patches.size());
     for (auto const& [level, box] : patches) {
         if (level < 0 || level > maxLevel || box.empty() ||
-            !Region<D>(baseWidth << level).contains(box)) {
+            !Region<D>(baseWidth * refinementPower(level)).contains(box)) {
             throw std::invalid_argument("Invalid AMR patch bounds or level");
         }
         typename Region<D>::Point lo, hi;
         for (int d = 0; d < D; ++d) {
-            lo[d] = box.lowerBound(d) << (maxLevel - level);
-            hi[d] = box.upperBound(d) << (maxLevel - level);
+            lo[d] = box.lowerBound(d) * refinementPower(maxLevel - level);
+            hi[d] = box.upperBound(d) * refinementPower(maxLevel - level);
         }
         remaining -= volume(finest.emplace_back(lo, hi));
     }
@@ -351,7 +357,7 @@ LayoutIndex<D> validateLayout(
                     throw std::invalid_argument("Overlapping AMR patches");
                 }
                 if (std::abs(patches[i].level - patches[j].level) > 1 && near(finest[j])) {
-                    throw std::invalid_argument("AMR patches violate periodic 2:1 balance");
+                    throw std::invalid_argument("AMR patches violate periodic one-level balance");
                 }
             }
             return false;
@@ -440,29 +446,34 @@ namespace layout_detail {
     }
 
     // A split block forces its parent and the neighboring parent blocks it
-    // touches to split. Project the 3^D periodic neighborhood to 2^D parents.
+    // touches to split. Project the 3^D periodic neighborhood to at most 2^D parents.
     // Rebuilding the split set implicitly coarsens each unmarked sibling family.
     template <int D>
     std::vector<PatchBox<D>> tree(
         int width, int blockSize, std::vector<std::vector<PointD<D>>>& split) {
         int const roots = width / blockSize;
         int const levels = int(split.size());
-        auto const children = Region<D>(2);
+        int const r = refinementRatio();
+        auto const children = Region<D>(r);
         auto const rootGrid = Region<D>(roots);
         auto leaves = rootGrid.volume();
         for (int level = levels - 1; level >= 0; --level) {
             auto& blocks = split[level];
             std::ranges::sort(blocks);
             blocks.erase(std::unique(blocks.begin(), blocks.end()), blocks.end());
-            leaves += ((1 << D) - 1) * blocks.size();
+            leaves += (refinementPower(D) - 1) * blocks.size();
             if (!level) {
                 break;
             }
-            int const n = roots << (level - 1);
+            int const n = roots * refinementPower(level - 1);
             for (auto const& block : blocks) {
-                forEach(children, [&](auto parent) {
+                PointD<D> lo, hi;
+                for (int d = 0; d < D; ++d) {
+                    lo[d] = block[d] == 0 ? -1 : (block[d] - 1) / r;
+                    hi[d] = (block[d] + 1) / r + 1;
+                }
+                forEach(Region<D>(lo, hi), [&](auto parent) {
                     for (int d = 0; d < D; ++d) {
-                        parent[d] += (block[d] + 1) / 2 - 1;
                         if (parent[d] < 0) {
                             parent[d] += n;
                         } else if (parent[d] == n) {
@@ -474,7 +485,7 @@ namespace layout_detail {
             }
         }
 
-        // Emit only leaves, in level order. Each split has exactly 2^D
+        // Emit only leaves, in level order. Each split has exactly r^D
         // children with the same number of cells per axis as the parent.
         if (leaves > std::numeric_limits<int>::max()) {
             throw std::overflow_error("Too many AMR blocks");
@@ -497,7 +508,7 @@ namespace layout_detail {
             } else {
                 for (auto parent : split[level - 1]) {
                     for (int& x : parent) {
-                        x *= 2;
+                        x *= r;
                     }
                     forEach(children.shift(parent), emit);
                 }
@@ -510,7 +521,7 @@ namespace layout_detail {
 
 // tags[l] identifies level-l cells to replace with level-(l+1) cells.
 // Patch mode clusters buffered tiles (four cells by default). Octree mode splits entire
-// fixed-size blocks (quadtree in 2D, binary tree in 1D) without merging adjacent leaves.
+// fixed-size blocks into r^D children without merging adjacent leaves.
 template <int D = 2>
 std::vector<PatchBox<D>> makeLayout(int width, std::vector<std::vector<PointD<D>>> tags,
     LayoutMode mode = LayoutMode::patch, int blockSize = 4) {
@@ -518,14 +529,14 @@ std::vector<PatchBox<D>> makeLayout(int width, std::vector<std::vector<PointD<D>
     constexpr int kMaxWidth = 32768;
     int const tileSize = blockSize;
     if (width <= 0 || tileSize < 2 || tileSize % 2 || width % tileSize ||
-        tags.size() >= std::numeric_limits<int>::digits || width > (kMaxWidth >> tags.size())) {
+        tags.size() >= std::numeric_limits<int>::digits || !fitsHierarchy<D>(width, int(tags.size()), kMaxWidth)) {
         throw std::invalid_argument("Invalid AMR base width, block size or finest resolution");
     }
     int const maxLevel = int(tags.size());
     for (int level = 0; level < maxLevel; ++level) {
         auto& cells = tags[level];
         auto const coarsen = [&](auto& tag) {
-            if (!Region<D>(width << level).contains(tag)) {
+            if (!Region<D>(width * refinementPower(level)).contains(tag)) {
                 throw std::invalid_argument("AMR refinement tag outside its level");
             }
             for (int& x : tag) {
@@ -560,12 +571,12 @@ std::vector<PatchBox<D>> makeLayout(int width, std::vector<std::vector<PointD<D>
         for (auto const& child : cuts[level + 1]) {
             PointD<D> lo, hi;
             for (int d = 0; d < D; ++d) {
-                lo[d] = child.lowerBound(d) / (2 * tileSize);
-                hi[d] = (child.upperBound(d) + 2 * tileSize - 1) / (2 * tileSize);
+                lo[d] = child.lowerBound(d) / (refinementRatio() * tileSize);
+                hi[d] = (child.upperBound(d) + refinementRatio() * tileSize - 1) / (refinementRatio() * tileSize);
             }
             forEach(Region<D>(lo, hi), [&](auto const& tile) { tiles.push_back(tile); });
         }
-        int const tileWidth = (width << level) / tileSize;
+        int const tileWidth = (width * refinementPower(level)) / tileSize;
         layout_detail::bufferTiles<D>(tiles, tileWidth);
         cuts[level] = cluster(Region<D>(tileWidth), std::move(tiles), 0.70);
         for (auto& cut : cuts[level]) {
