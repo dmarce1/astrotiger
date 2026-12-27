@@ -2828,6 +2828,136 @@ quadrature. With `new tensor`, the benchmark also times both collocation
 rules, including the projected weak derivative on each axis.
 The final optional argument selects `total` (default) or `tensor`.
 
+### Modal lift on the upper face of the last axis, 2026-12-26
+
+In the total-degree layout, separate-output lift on face 5 at degree one
+fell from **0.3030 to 0.1730 ns/cell** on MrCharlie, a 42.90% reduction.
+It improved in all 12 paired runs. The old median tied the
+[earlier GCC 13.3 generated result](benchmark/results/dg_lift_stride_medians_mrcharlie.csv).
+The revised median is below it.
+
+| Face | Previous ns/cell | Revised ns/cell | Change | Faster pairs |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 0.2600 | 0.2170 | −16.54% | 12/12 |
+| 1 | 0.3030 | 0.2170 | −28.38% | 10/12 |
+| 2 | 0.2170 | 0.1730 | −20.28% | 11/12 |
+| 3 | 0.1730 | 0.2170 | +25.43% | 0/12 |
+| 4 | 0.2600 | 0.2170 | −16.54% | 9/12 |
+| 5 | 0.3030 | 0.1730 | −42.90% | 12/12 |
+
+Lift now checks `face == 2 * D - 1` before dispatching the other
+faces. In 3D this reduces the number of source-level comparisons for
+face 5 from three to one. Faces 0 and 4 take one extra comparison each,
+and face 3 takes two extra comparisons.
+Both layouts and all polynomial degrees share one calculation. The
+factor for each normal mode, the reverse traversal of face entries and
+the copy before the first store are unchanged. No buffer was added.
+
+This follows the direction-based face operations in
+[Kronbichler and Kormann](https://arxiv.org/abs/1711.03590)
+and the runtime-to-compile-time dispatch pattern in
+[Boost.Mp11](https://www.boost.org/doc/libs/latest/libs/mp11/doc/html/mp11.html#mp_with_index).
+We selected the comparison order by measuring six alternatives on MrCharlie.
+
+#### Comparison with the generated kernels
+
+The new lift retained **200/200** wins, including all 96 trace and lift
+cases. The closest was degree-one in-place Legendre to Bernstein,
+0.9765 vs 1.0115 ns/cell (3.46% faster). The closest separate result
+was degree-one trace on face 2, 0.2845 vs 0.3240 ns/cell (12.19% faster).
+
+| Degree | [Separate wins](benchmark/results/dg_face_lift_separate_mrcharlie.csv) | [In-place wins](benchmark/results/dg_face_lift_in_place_mrcharlie.csv) | Total |
+| ---: | ---: | ---: | ---: |
+| 0 | 21/21 | 20/20 | 41/41 |
+| 1 | 27/27 | 26/26 | 53/53 |
+| 2 | 27/27 | 26/26 | 53/53 |
+| 3 | 27/27 | 26/26 | 53/53 |
+
+The revised medians also beat **all 200** stored generated medians
+from each of the two earlier studies, the
+[upper tensor trace comparison](benchmark/results/dg_upper_trace_medians_mrcharlie.csv)
+and the [fixed-stride lift comparison](benchmark/results/dg_lift_stride_medians_mrcharlie.csv).
+These historical checks used the stored values. The fresh comparison
+above measured all three executables together.
+
+The face 5 results below use the full sweep. Only total-degree operators
+have generated equivalents. All timings are ns/cell with separate output.
+
+| Degree | Total lift generated | Total lift previous | Total lift revised | Change vs previous | Tensor trace previous | Tensor trace revised | Change vs previous |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 0.2030 | 0.1010 | 0.0880 | −12.87% | 0.0410 | 0.0410 | 0.00% |
+| 1 | 0.3540 | 0.3030 | 0.1730 | −42.90% | 0.2470 | 0.2600 | +5.26% |
+| 2 | 0.7510 | 0.6140 | 0.6500 | +5.86% | 0.7800 | 1.0850 | +39.10% |
+| 3 | 1.4205 | 0.8670 | 1.1700 | +34.95% | 2.0800 | 2.0800 | 0.00% |
+
+#### Changes from the previous templates
+
+The [624 medians](benchmark/results/dg_face_lift_medians_mrcharlie.csv)
+include timing shifts in kernels whose source did not change, including
+trace. Small changes in either direction can reflect binary layout or
+measurement variability. The counts use strict comparisons of the
+recorded medians.
+
+| Cases | Faster | Tied | Slower | Slower by over 5% |
+| --- | ---: | ---: | ---: | ---: |
+| 200 with generated equivalents | 71 | 30 | 99 | 12 |
+| 16 additional total-degree cases | 8 | 2 | 6 | 0 |
+| 408 tensor cases | 167 | 63 | 178 | 31 |
+
+The following 12 cases with generated equivalents slowed by more than
+5% relative to the previous templates. Times are ns/cell.
+
+| Output | Degree | Operator | Generated | Previous | Revised | Increase |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| Separate | 0 | Lift, face 1 | 0.2030 | 0.0810 | 0.0880 | 8.64% |
+| Separate | 0 | Lift, face 2 | 0.2030 | 0.0810 | 0.0875 | 8.02% |
+| In-place | 1 | Lift, face 1 | 0.7425 | 0.4660 | 0.4905 | 5.26% |
+| Separate | 1 | Lift, face 3 | 0.3685 | 0.1730 | 0.2170 | 25.43% |
+| Separate | 1 | Gauss synthesis | 3.7670 | 0.6155 | 0.6505 | 5.69% |
+| Separate | 1 | Taylor to Legendre | 1.7310 | 0.3470 | 0.3900 | 12.39% |
+| Separate | 2 | Lift, face 5 | 0.7510 | 0.6140 | 0.6500 | 5.86% |
+| Separate | 2 | Trace, face 0 | 0.5815 | 0.3590 | 0.3900 | 8.64% |
+| Separate | 2 | Trace, face 3 | 0.6120 | 0.3900 | 0.4330 | 11.03% |
+| Separate | 2 | Trace, face 4 | 0.6155 | 0.3900 | 0.4330 | 11.03% |
+| Separate | 3 | Lift, face 4 | 1.4280 | 0.8670 | 1.1720 | 35.18% |
+| Separate | 3 | Lift, face 5 | 1.4205 | 0.8670 | 1.1700 | 34.95% |
+
+Among tensor cases, degree-three separate lift on face 2 had the largest
+absolute increase, from 2.7875 to 4.0310 ns/cell (+44.61%). The largest
+percentage increase was the degree-zero projected Lobatto derivative
+with separate output on each axis, from 0.0430 to 0.1220 (+183.72%).
+
+#### Measurement and checks
+
+We compiled the benchmark objects on Sagan with GCC 13.4, C++23 and
+`-O3 -DNDEBUG -march=skylake-avx512`. The kernels used `-ffp-contract=off`.
+MrCharlie linked the binaries and ran all measurements on CPU 17 with
+its sibling reserved idle. The reference binaries were the generated
+library from `dcbde74` and the previous templates from `917b3a5`. We
+reused the executables from the preceding comparison and checked their
+SHA-256 digests. The benchmark used 3D, eight-lane SIMD double and
+orders 1–4. Each pass reported the median of seven samples in ns/cell.
+
+The [12 independent pairs](benchmark/results/dg_face_lift_targets_mrcharlie.csv)
+alternated which template ran first. For total degree we ran all six
+orders of the three implementations once each. The
+[four tensor passes](benchmark/results/dg_face_lift_tensor_mrcharlie.csv)
+used both execution orders twice. We compared medians of the recorded
+decimal values. The initial screen was excluded from these results.
+
+The monitor recorded no retries during the comparison. Sibling CPU 41
+was active for 0.065% of the monitored time. Each of the six candidates
+matched the preceding implementation byte for byte on randomized double
+SIMD trace and lift checks for both layouts and placements.
+
+MrCharlie passed all 688 Release tests from the eight DG and AMR
+transfer test files. All 1,985,904 SIMD float and double values matched
+the previous templates byte for byte across dimensions and orders 1–4,
+both layouts and both placements. Randomized trace and lift checks
+passed under ASan and UBSan for both precisions. We compared all 25
+project inputs of those test files with `de832a8` plus the lift edit
+and reran the Release and byte comparisons on MrCharlie.
+
 ### Upper tensor trace on MrCharlie, 2026-12-26
 
 The degree-one tensor trace on face 5 fell from **0.3470 to 0.2470 ns/cell**
@@ -2837,9 +2967,9 @@ the [12 alternating pairs](benchmark/results/dg_upper_trace_targets_mrcharlie.cs
 For tensor layouts, trace checks the upper face of the last axis
 (`2 * D - 1`) first. Its normal modes are contiguous, and the Legendre
 endpoint values are all +1. In 3D the source now takes one comparison
-to select face 5 instead of three. Faces 0, 3 and 4 take one extra
-comparison each. The remaining tensor faces use binary dispatch over
-the smaller range. Total-degree dispatch, the accumulation order,
+to select face 5 instead of three. Faces 0 and 4 take one extra comparison
+each, and face 3 takes two extra comparisons. All faces except face 5
+use binary dispatch over the smaller range. Total-degree dispatch, the accumulation order,
 forward traversal for shared storage and lift are unchanged. One trace
 body handles every polynomial degree.
 
