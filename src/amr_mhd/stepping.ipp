@@ -155,6 +155,8 @@ void MHD<D, N>::prepareSubcycling() {
 // EMF. No inactive cell advances its fluid state during this evaluation.
 template <int D, int N>
 void MHD<D, N>::derivatives(Workspace &work, int first, int last, double dt, int stage) {
+    if (work.checks)
+        measureCT(work.checks->stages);
     // Provisional fine and dense parent values change the WENO stencil.
     // Refresh both donor rings before the stage, coarse before fine.
     if (weno_ && (first > first_ || last < last_)) {
@@ -415,6 +417,9 @@ void MHD<D, N>::finishStep(Workspace &work, int level, double dt, int substep) {
         projectMagnetic(level + 1);
         checkNodes(level + 1);
     }
+    if (work.checks && level > first_)
+        measureCT(substep + 1 == refinementRatio() ? work.checks->closing :
+                                                     work.checks->intermediate);
 }
 
 // Continuous local ADER prediction in the style of Balsara et al.
@@ -489,6 +494,8 @@ void MHD<D, N>::aderStep([[maybe_unused]] Workspace &work, double dt) {
     }
     double const fineDt = dt / lastFineSteps_;
     for (int tick = 0; tick < lastFineSteps_; ++tick) {
+        if (work.checks)
+            measureCT(work.checks->stages);
         // Only intervals beginning on this tick need a new polynomial.
         // Waiting parents keep their predictor and frozen CT potential.
         bool predicted = false;
@@ -534,11 +541,14 @@ void MHD<D, N>::aderStep([[maybe_unused]] Workspace &work, double dt) {
             for (int level = start; level <= last_; ++level)
                 finishStage(level, tick + 1);
         }
+        if (work.checks)
+            measureCT((tick + 1) % refinementRatio() ? work.checks->intermediate :
+                                                       work.checks->closing);
     }
 }
 
 template <int D, int N>
-double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) {
+double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping, CTChecks *checks) {
     if (!(time < finalTime))
         throw std::invalid_argument("AMR MHD requires an increasing time interval");
     first_ = levels_;
@@ -548,6 +558,8 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
         last_ = std::max(last_, patch.level);
     }
     bool const local = stepping == TimeStepping::subcycle && last_ > first_;
+    if (checks && (!ct_ || !local))
+        throw std::invalid_argument("CT substep checks require a subcycled CT hierarchy");
     lastFineSteps_ = local ? refinementPower(last_ - first_) : 1;
     lastCellUpdates_ = 0;
     for (auto const &patch : layout_)
@@ -574,7 +586,9 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
     Workspace host;
     auto &cache = scratch_.value;
     // Resident and streaming MHD kernels both encode binary subfaces.
-    bool const gpu = refinementRatio() == 2 && owners_.empty() &&
+    // An explicit audit needs the live potential before each solve. Keep
+    // the ordinary resident path free of intermediate device transfers.
+    bool const gpu = !checks && refinementRatio() == 2 && owners_.empty() &&
         astro_cuda::enabled(cells());
     if (gpu && !cache) {
         int const index = astro_cuda::deviceIndex();
@@ -589,6 +603,7 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
 #else
     Workspace work;
 #endif
+    work.checks = checks;
     // External callers can change cell averages through state().
     if (weno_)
         checkNodes();
@@ -631,6 +646,8 @@ double MHD<D, N>::advance(double time, double finalTime, TimeStepping stepping) 
     }
     for (int attempt = 0; attempt < 12 && time + dt > time; ++attempt) {
         try {
+            if (checks)
+                *checks = {};
             if (ader) {
                 aderStep(work, dt);
                 return dt;

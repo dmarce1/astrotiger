@@ -5,6 +5,7 @@
 // state is valid only until the first derivative of the same advance.
 template <int D, int N>
 struct MHD<D, N>::Workspace {
+    CTChecks *checks = nullptr;
 #ifdef OCTOII_CUDA
     int index = -1;
     std::unique_ptr<astro_cuda::mhd::Device<D, N>> device;

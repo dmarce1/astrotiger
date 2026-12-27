@@ -95,8 +95,18 @@ public:
     // Optional diagnostic on the old mesh, once and only for a changed layout.
     bool regrid(Layout const &layout, std::function<void()> const &beforeChange = {});
     bool adapt(double threshold, std::function<void()> const &beforeChange = {});
-    double advance(
-        double time, double finalTime, TimeStepping stepping = TimeStepping::synchronized);
+    // Optional full-mesh audit of an accepted CT interval on the host.
+    // Stages count RK flux inputs or ADER tick starts. Fine steps are
+    // classified by whether they close their parent interval.
+    struct CTChecks {
+        struct Maxima {
+            size_t count = 0;
+            double divergence = 0, jump = 0, coarseFineJump = 0;
+        };
+        Maxima stages, intermediate, closing;
+    };
+    double advance(double time, double finalTime,
+        TimeStepping stepping = TimeStepping::synchronized, CTChecks *checks = nullptr);
     int lastFineSteps() const {
         return lastFineSteps_;
     }
@@ -198,7 +208,8 @@ private:
     }
     void configure(Layout const &layout);
     void buildEdges();
-    double normalJump(double relativeTolerance) const;
+    double normalJump(double relativeTolerance, double *coarseFine = nullptr) const;
+    void measureCT(typename CTChecks::Maxima &maxima) const;
     enum class TraceAction { potential, electric, verify };
     void synchronize(
         Potentials &values, TraceAction action, int level = -1, bool mixedOnly = false) const;

@@ -649,8 +649,11 @@ double MHD<D, N>::maxMagneticDivergence() const {
                         div[m + (l - k) * s] += (2 * l + 1) * field[d][m];
                 }
             }
-            for (double v : div)
+            for (double v : div) {
+                if (!std::isfinite(v))
+                    return std::numeric_limits<double>::infinity();
                 worst = std::max(worst, std::abs(v) * 2 / h(p));
+            }
         }
     return worst;
 }
@@ -661,7 +664,14 @@ double MHD<D, N>::maxNormalJump() const {
 }
 
 template <int D, int N>
-double MHD<D, N>::normalJump(double relativeTolerance) const {
+void MHD<D, N>::measureCT(typename CTChecks::Maxima &maxima) const {
+    ++maxima.count;
+    maxima.divergence = std::max(maxima.divergence, maxMagneticDivergence());
+    maxima.jump = std::max(maxima.jump, normalJump(0, &maxima.coarseFineJump));
+}
+
+template <int D, int N>
+double MHD<D, N>::normalJump(double relativeTolerance, double *coarseFine) const {
     double worst = 0;
     faces([&](Interface const &f) {
         int const d = f.axis;
@@ -681,10 +691,11 @@ double MHD<D, N>::normalJump(double relativeTolerance) const {
         for (size_t q = 0; q < l.size(); ++q) {
             double const jump = std::abs(l[q] - r[q]);
             double const scale = std::max(std::abs(l[q]), std::abs(r[q]));
-            if (!std::isfinite(jump))
-                worst = std::numeric_limits<double>::infinity();
-            else
-                worst = std::max(worst, jump - relativeTolerance * scale);
+            double const residual = std::isfinite(jump) ? jump - relativeTolerance * scale :
+                                                         std::numeric_limits<double>::infinity();
+            worst = std::max(worst, residual);
+            if (coarseFine && f.half >= 0)
+                *coarseFine = std::max(*coarseFine, residual);
         }
     });
     return worst;
