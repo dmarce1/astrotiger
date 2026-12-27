@@ -114,9 +114,31 @@ sources following synchronization.
 [Hydro](../include/amr_hydro.hpp) accumulates the actual mass transferred
 by each accepted RK stage or ADER quadrature. It records the fine flux
 on every mixed subface and discards provisional and rejected transfers.
-The register is shared with species transport. The CUDA backend records
-the mass in the face projection kernels and exports it once at the end
-of the hierarchy step. Settlement runs on the host.
+The register is shared with species transport. The CUDA face projections
+record the same mass. For local gas-only multigrid, each leaf gathers its
+ordinary faces and incident fine subfaces on the GPU after the final
+tick. The cold-cell transfer sweeps reuse two planes of the consumed
+mass register. Other CUDA hydro paths export the register once per
+hierarchy step for host settlement.
+
+The [resident solver](../include/cuda_euler_cycle.hpp) projects leaf means
+onto the periodic grid by integer overlaps and gathers the field with the
+volume adjoint. It retains the previous potential and Poisson defect for
+the local field work. Only scalar reductions and status flags return to
+the host between synchronization events that need a complete mesh.
+An adaptive topology change still uses the conservative host remap.
+
+The warm-batch check on MrCharlie (Quadro P400) used 32 coarse cells
+and 256 fine cells. Three subcycled coarse steps covered six fine ticks.
+Both RK and ADER uploaded zero bytes and downloaded 138,384 bytes.
+The final DG state accounted for 138,240 bytes (288 cells × 60 doubles).
+The remaining 48 bytes per coarse step were the wave bound, source and
+residual norms, binding energy, acceleration bound and two status words.
+This count excludes initialization, diagnostics requested by the caller,
+regrids and retries. Each extra heat sweep returns one more status word.
+The regression in [test_amr_gravity.cpp](../tests/test_amr_gravity.cpp)
+also alternates schedules on three levels, with four fine ticks per
+subcycled step.
 
 The gas energy mean on **each** side of face $i\to j$ receives
 

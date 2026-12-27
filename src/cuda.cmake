@@ -3,6 +3,7 @@
 enable_language(CUDA)
 add_library(astro_cuda STATIC
   src/cuda_backend.cu src/cuda_gravity.cu src/cuda_hydro.cu
+  src/cuda_euler_field.cu src/cuda_euler_work.cu
   src/cuda_mhd.cu src/cuda_radiation.cu src/cuda_species.cu src/cuda_species_volume.cu)
 target_include_directories(astro_cuda PUBLIC ${PROJECT_SOURCE_DIR}/include)
 set_target_properties(astro_cuda PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
@@ -18,6 +19,12 @@ foreach(target gravity amr_mhd)
   target_link_libraries(${target} PRIVATE astro_cuda)
 endforeach()
 if(BUILD_TESTING)
+  add_executable(cuda_euler_work_checks tests/cuda_euler_work.cu)
+  set_target_properties(cuda_euler_work_checks PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
+  target_include_directories(cuda_euler_work_checks PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  target_link_libraries(cuda_euler_work_checks PRIVATE astro_cuda)
+  add_test(NAME AmrGravity.CudaColdMortarWork COMMAND cuda_euler_work_checks)
+  set_tests_properties(AmrGravity.CudaColdMortarWork PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu)
   add_executable(cuda_tests tests/test_cuda_backend.cpp tests/test_cuda_gravity.cpp
     tests/test_cuda_hydro.cpp tests/test_cuda_mhd.cpp tests/test_cuda_radiation.cpp
     tests/test_cuda_residency.cpp tests/test_cuda_limiter.cpp tests/test_cuda_mhd_faces.cpp

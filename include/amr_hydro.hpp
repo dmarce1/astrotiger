@@ -23,6 +23,10 @@
 #include "runge_kutta.hpp"
 #include "species.hpp"
 
+namespace astro_cuda::hydro {
+class EulerCycle;
+}
+
 namespace amr {
 
 template <typename Integrator, int D = 2, template <typename, int> class Model = EulerStateHLLC>
@@ -203,6 +207,7 @@ public:
     std::array<double, D + 2> totals() const;
 
 private:
+    friend class astro_cuda::hydro::EulerCycle;
     void setSpecies(int count, Mixture const* initial);
     static constexpr bool kAder = std::is_same_v<Integrator, Ader>;
     using Modes = typename Grid::template Modes<double>;
