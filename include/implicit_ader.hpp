@@ -142,8 +142,8 @@ public:
                         continue;
                     }
                     for (int i = 0; i < N; ++i) {
-                        endpoint[f][i] += a * v[i];
-                        mean[f][i] += b * v[i];
+                        endpoint[f][i] = std::fma(a, v[i], endpoint[f][i]);
+                        mean[f][i] = std::fma(b, v[i], mean[f][i]);
                     }
                 }
                 if (m + 1 < N) {
