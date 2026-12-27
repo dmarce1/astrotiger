@@ -44,9 +44,27 @@ OCTOII_SPECIES_INLINE double budget(double available, double out) {
 // weight is the reciprocal of the integer volume ratio. Send only a
 // multiple that the coarse cell can also debit or credit exactly.
 OCTOII_SPECIES_INLINE double matchCoarse(double fine, double weight) {
-    if (weight > 0 && weight < 1 && std::abs(weight * fine) < 0x1p-1022)
-        return product(weight, fine) * std::round(1. / weight);
-    return fine;
+    if (!(weight > 0 && weight < 1 && fine != 0 && std::abs(weight * fine) < 0x1p-1022))
+        return fine;
+
+    // A subnormal coarse debit can correspond to a normal fine debit.
+    // In units of 2^-1074 the latter must be a multiple of both the
+    // integer volume ratio and the spacing of the fine values.
+    // The volume ratio is a positive int from refinementPower.
+    auto const ratio = static_cast<unsigned>(std::round(1. / weight));
+    if ((ratio & (ratio - 1)) == 0)
+        return product(weight, fine) * ratio;
+
+    double const units = (std::abs(fine) * 0x1p54) * 0x1p1020;
+    double const spacing = units > 0x1p53 ? units - std::nextafter(units, 0.) : 1.;
+    // Largest power of two dividing the volume ratio.
+    unsigned const factor = ratio & (0u - ratio);
+    double const step = spacing > factor ? (ratio / factor) * spacing : ratio;
+    double matched = std::trunc(units / step) * step;
+    // Just below a power of two one more half-step may fit exactly.
+    if (spacing > factor && matched + .5 * step < spacing * 0x1p52)
+        matched += .5 * step;
+    return std::copysign(matched * 0x1p-1074, fine);
 }
 
 struct Debits {

@@ -50,7 +50,16 @@ struct Box {
     }
 
     constexpr Offset span(int d) const {
-        return lower_[d] < upper_[d] ? Offset(upper_[d]) - lower_[d] : Offset{};
+        if constexpr (std::signed_integral<T> && sizeof(T) == sizeof(Offset)) {
+            Offset length{};
+            if (lower_[d] < upper_[d] &&
+                __builtin_sub_overflow(upper_[d], lower_[d], &length)) {
+                throw std::overflow_error("Box span exceeds the offset type");
+            }
+            return length;
+        } else {
+            return lower_[d] < upper_[d] ? Offset(upper_[d]) - lower_[d] : Offset{};
+        }
     }
     constexpr Extents span() const {
         Extents result;
@@ -75,7 +84,7 @@ struct Box {
         }
         Offset result = 1;
         for (int d = 0; d < D; ++d) {
-            result *= span(d);
+            result = extentProduct(result, span(d));
         }
         return result;
     }
@@ -85,7 +94,7 @@ struct Box {
         for (int d = D - 1; d >= 0; --d) {
             result[d] = stride;
             if (d > 0) {
-                stride *= span(d);
+                stride = extentProduct(stride, span(d));
             }
         }
         return result;
@@ -380,6 +389,18 @@ struct Box {
 private:
     template <int, typename>
     friend struct Box;
+
+    static constexpr Offset extentProduct(Offset a, Offset b) {
+        if constexpr (std::integral<T>) {
+            Offset product;
+            if (__builtin_mul_overflow(a, b, &product)) {
+                throw std::overflow_error("Box extent product exceeds the offset type");
+            }
+            return product;
+        } else {
+            return a * b;
+        }
+    }
 
     constexpr void shrinkAxis(int d, std::pair<T, T> amount) {
         if constexpr (std::integral<T>) {

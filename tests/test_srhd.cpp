@@ -91,6 +91,25 @@ TEST(SRHD, ScalingPreservesDiluteGasAndUnphysicalControlMargins) {
     EXPECT_FLOAT_EQ(control.margin(), -1);
 }
 
+TEST(SRHD, HotGasRetainsDensityAcrossPressureScaling) {
+    using V = std::experimental::fixed_size_simd<float, 2>;
+    V const rho([](auto i) { return i == 0 ? 0x1p-120f : 1.f; });
+    V const p([](auto i) { return i == 0 ? 0x1p120f : 1.f; });
+    auto const u = SRHDState<V, 1>::fromPrimitive(rho, {V(.25f)}, p, 2.f);
+    ASSERT_TRUE(u.sanityCheck());
+    EXPECT_TRUE(std::experimental::all_of(u.interior(u)));
+    auto const gas = u.primitive(2.f);
+    for (int i = 0; i < 2; ++i) {
+        EXPECT_NEAR(gas.rho[i] / rho[i], 1.f, 2e-6f);
+        EXPECT_NEAR(gas.pressure[i] / p[i], 1.f, 2e-6f);
+        EXPECT_NEAR(gas.velocity[0][i], .25f, 2e-6f);
+    }
+    auto hot = Gas::fromPrimitive(0x1p-1000, {0., 0.}, 0x1p1000, 2.);
+    EXPECT_DOUBLE_EQ(hot.primitive(2.).rho, 0x1p-1000);
+    hot[2] = 0.;
+    EXPECT_THROW(hot.primitive(2.), std::domain_error);
+}
+
 TEST(SRHD, HotGammaTwoGasHasFiniteAcousticBounds) {
     double const saved = globalOptions.hydro.gamma;
     globalOptions.hydro.gamma = 2;

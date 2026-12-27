@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <tuple>
 
@@ -23,7 +24,15 @@ struct SodSolver {
             throw std::invalid_argument(
                 "Expected finite Sod states, positive density and pressure, and gamma > 1");
         }
-        computeStarRegion();
+        // Derivatives depend on inverse density and negative powers of
+        // p/p0. Widen the shock iteration only near the limits of double.
+        if (std::min({rhoL_, rhoR_, pL_, pR_}) < 0x1p-1000 ||
+            std::max({rhoL_, rhoR_, pL_, pR_}) > 0x1p1000 ||
+            std::min(pL_, pR_) < 0x1p-1000 * std::max(pL_, pR_)) {
+            computeStarRegion<long double>();
+        } else {
+            computeStarRegion<double>();
+        }
     }
 
     std::tuple<double, double, double> operator()(double x, double t) const {
@@ -38,7 +47,7 @@ struct SodSolver {
                 return std::tie(rhoL_, uL_, pL_);
             }
             double const sTail = pStar_ == 0 ? uL_ + 2 * aL / (gamma_ - 1)
-                : uStar_ - aL * std::pow(pStar_ / pL_, (gamma_ - 1) / (2 * gamma_));
+                : uStar_ - pressurePower(aL, pL_, (gamma_ - 1) / (2 * gamma_));
             if (xi < sTail) {
                 return fan(rhoL_, uL_, pL_, aL, xi, 1);
             }
@@ -55,7 +64,7 @@ struct SodSolver {
                 return std::tie(rhoR_, uR_, pR_);
             }
             double const sTail = pStar_ == 0 ? uR_ - 2 * aR / (gamma_ - 1)
-                : uStar_ + aR * std::pow(pStar_ / pR_, (gamma_ - 1) / (2 * gamma_));
+                : uStar_ + pressurePower(aR, pR_, (gamma_ - 1) / (2 * gamma_));
             if (xi > sTail) {
                 return fan(rhoR_, uR_, pR_, aR, xi, -1);
             }
@@ -73,6 +82,29 @@ struct SodSolver {
     }
 
 private:
+    // An expansion can have a representable dimensional pressure and density
+    // even when their ratios to the initial state round to zero.
+    static double scaledExp(double scale, double exponent) {
+        if (exponent < -700 && scale > 1) {
+            return scale * std::exp(static_cast<long double>(exponent));
+        }
+        return scale * std::exp(exponent);
+    }
+    static double scaledPower(double scale, double ratio, double exponent) {
+        double const power = std::pow(ratio, exponent);
+        if (power < std::numeric_limits<double>::min() && scale > 1) {
+            return scale * std::pow(static_cast<long double>(ratio), exponent);
+        }
+        return scale * power;
+    }
+    double pressurePower(double scale, double reference, double exponent) const {
+        double const ratio = pStar_ / reference;
+        if (ratio < std::numeric_limits<double>::min()) {
+            return scale * std::pow(static_cast<long double>(pStar_) / reference, exponent);
+        }
+        return scale * std::pow(ratio, exponent);
+    }
+
     std::tuple<double, double, double> fan(
         double rho, double u, double p, double a, double xi, int side) const {
         double const du = 2 * ((xi - u) + side * a) / (gamma_ + 1);
@@ -82,19 +114,20 @@ private:
         double const exponent = 2 / (gamma_ - 1);
         if (change > -0.5) {
             double const logDensity = exponent * std::log1p(change);
-            return {rho * std::exp(logDensity), u + du, p * std::exp(gamma_ * logDensity)};
+            return {scaledExp(rho, logDensity), u + du, scaledExp(p, gamma_ * logDensity)};
         }
         // Measure distance from the zero-sound-speed end of the fan. The
         // difference of the rounded fluid speed and xi can have the wrong sign.
         double const vacuumTail = u + side * (2 * a / (gamma_ - 1));
         double const ratio = (gamma_ - 1) / (gamma_ + 1) *
             std::max(0., side * (vacuumTail - xi) / a);
-        return {rho * std::pow(ratio, exponent), u + du, p * std::pow(ratio, gamma_ * exponent)};
+        return {scaledPower(rho, ratio, exponent), u + du, scaledPower(p, ratio, gamma_ * exponent)};
     }
 
     static double logRatio(double p, double reference) {
         double const ratio = p / reference;
-        return ratio > 0 ? std::log(ratio) : std::log(p) - std::log(reference);
+        return ratio >= std::numeric_limits<double>::min() ? std::log(ratio)
+                                                           : std::log(p) - std::log(reference);
     }
 
     double soundSpeed(double rho, double p) const {
@@ -106,7 +139,7 @@ private:
     }
     double starDensity(double rho, double p) const {
         if (pStar_ <= p) {
-            return rho * std::pow(pStar_ / p, 1. / gamma_);
+            return pressurePower(rho, p, 1. / gamma_);
         }
         // Use the bounded inverse pressure ratio and form the compression
         // before multiplying it by the dimensional density.
@@ -114,6 +147,7 @@ private:
         double const beta = (gamma_ - 1) / (gamma_ + 1);
         return rho * ((1 + beta * ratio) / (beta + ratio));
     }
+    template <typename T>
     void computeStarRegion() {
         auto const aL = soundSpeed(rhoL_, pL_);
         auto const aR = soundSpeed(rhoR_, pR_);
@@ -136,22 +170,22 @@ private:
         double const difference = -0.5 * (gamma_ - 1) * jump - highSound * std::expm1(logFactor);
         if (difference <= 0) {
             double const denominator = lowSound + highSound * std::exp(logFactor);
-            pStar_ = lower * (difference > -0.5 * denominator
-                ? std::exp(std::log1p(difference / denominator) / z)
-                : std::pow(numerator / denominator, 1 / z));
+            pStar_ = difference > -0.5 * denominator
+                ? scaledExp(lower, std::log1p(difference / denominator) / z)
+                : scaledPower(lower, numerator / denominator, 1 / z);
             if (pStar_ == 0) {
                 throw std::underflow_error("Nonvacuum Sod pressure underflow");
             }
         } else {
             // At least one wave is a shock. The smaller pressure bounds the root below.
-            double const guess = .5L * pL_ + .5L * pR_ -
+            T const guess = .5L * pL_ + .5L * pR_ -
                 .125L * jump * (static_cast<long double>(rhoL_) + rhoR_) * (aL + aR);
-            double p = std::max(lower, guess);
+            T p = std::max(T(lower), guess);
             for (int i = 0; i < 64; ++i) {
-                double dfdpL, dfdpR;
-                double const fL = fSide(p, rhoL_, pL_, aL, &dfdpL);
-                double const fR = fSide(p, rhoR_, pR_, aR, &dfdpR);
-                double const next = std::max(lower, p - (fL + fR + jump) / (dfdpL + dfdpR));
+                T dfdpL, dfdpR;
+                T const fL = fSide(p, rhoL_, pL_, aL, &dfdpL);
+                T const fR = fSide(p, rhoR_, pR_, aR, &dfdpR);
+                T const next = std::max(T(lower), p - (fL + fR + jump) / (dfdpL + dfdpR));
                 if (std::abs(next - p) <= 1e-12 * next) {
                     pStar_ = next;
                     break;
@@ -163,7 +197,7 @@ private:
             }
         }
         uStar_ = 0.5 * (uL_ + uR_) +
-            0.5 * (fSide(pStar_, rhoR_, pR_, aR) - fSide(pStar_, rhoL_, pL_, aL));
+            0.5 * (fSide(T(pStar_), rhoR_, pR_, aR) - fSide(T(pStar_), rhoL_, pL_, aL));
         isLeftRarefaction_ = pStar_ <= pL_;
         isRightRarefaction_ = pStar_ <= pR_;
         rhoStarL_ = starDensity(rhoL_, pL_);
@@ -171,12 +205,13 @@ private:
     }
     // Only Newton iteration needs the derivative. In particular, avoid
     // another power per rarefaction when recovering the contact velocity.
-    double fSide(double p, double rho, double p0, double a0, double* dfdp = nullptr) const {
+    template <typename T>
+    T fSide(T p, double rho, double p0, double a0, T* dfdp = nullptr) const {
         if (p > p0) {
-            double const A = (2. / (gamma_ + 1)) / rho;
-            double const B = (gamma_ - 1.0) / (gamma_ + 1.0) * p0;
+            T const A = (T(2) / (gamma_ + 1)) / rho;
+            T const B = T(gamma_ - 1) / (gamma_ + 1) * p0;
             // The quotient can underflow or overflow even when its root fits.
-            double const sqrtTerm = std::sqrt(A) / std::sqrt(p + B);
+            T const sqrtTerm = std::sqrt(A) / std::sqrt(p + B);
             if (dfdp) {
                 *dfdp = sqrtTerm * (1.0 - 0.5 * (p - p0) / (p + B));
             }
@@ -184,7 +219,7 @@ private:
         }
         double const exponent = (gamma_ - 1.0) / (2.0 * gamma_);
         if (dfdp) {
-            *dfdp = (1.0 / (rho * a0)) * std::pow(p / p0, exponent - 1.0);
+            *dfdp = (1.0 / (T(rho) * a0)) * std::pow(p / p0, exponent - 1.0);
         }
         return 2.0 * a0 / (gamma_ - 1.0) * std::expm1(exponent * logRatio(p, p0));
     }

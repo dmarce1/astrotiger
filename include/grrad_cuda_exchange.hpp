@@ -27,13 +27,14 @@ namespace collisions {
 using Reaction = int (*)(void *, double *, double *, double *, std::size_t, double, double);
 
 int spectrum(std::span<Cell const> cells, std::span<double> packed, std::span<double> bins,
-    std::span<Cell> output, std::span<valencia::Conserved> gasRate, std::size_t groups,
-    int fields, bool rate, double dt, Reaction reaction, void *context);
+    std::span<Cell> output, std::span<valencia::Conserved> gasRate,
+    std::span<radiation::FrequencyGroup const> frequencies, radiation::PairModel const &model,
+    double mu, double gamma, int fields, bool rate, double dt, Reaction reaction, void *context);
 
-// Keep the existing angular Compton/pair solver and its per-worker caches
-// on the host. A single typed band buffer serves all sites in this batch.
+// Only specialized lepton transport, cooling and bound/three-photon models
+// use the host solver. Do not allocate its staging buffer on the device path.
 template <int rank>
-struct Microphysics {
+struct ExtendedReactions {
     using Solver = radiation::MultigroupExchange<rank>;
     using Band = typename Solver::Moments;
     Solver &solver;
@@ -41,8 +42,8 @@ struct Microphysics {
     bool rate;
     std::vector<Band> local;
 
-    Microphysics(Solver &s, double mass, double adiabatic, bool rates)
-      : solver(s), mu(mass), gamma(adiabatic), rate(rates), local(s.groups().size()) {
+    ExtendedReactions(Solver &s, double mass, double adiabatic, bool rates)
+      : solver(s), mu(mass), gamma(adiabatic), rate(rates) {
         if (!s.full()) {
             throw std::invalid_argument("GR spectral collisions require Compton::full");
         }
@@ -50,7 +51,8 @@ struct Microphysics {
 
     static int apply(void *ctx, double *moments, double *material, double *pairs,
         std::size_t count, double density, double h) {
-        auto &m = *static_cast<Microphysics *>(ctx);
+        auto &m = *static_cast<ExtendedReactions *>(ctx);
+        m.local.resize(m.solver.groups().size());
         typename Solver::Gas gas{material[0], material[1], material[2], material[3]};
         std::span<double> bins(pairs, count);
         auto *p = moments;
@@ -80,9 +82,9 @@ template <int rank>
 int exchangeSpectrum(std::span<Cell> cells, std::span<double> packed,
     radiation::MultigroupExchange<rank> &solver, double mu, double gamma, double dt,
     std::span<double> bins = {}) {
-    collisions::Microphysics<rank> kernel(solver, mu, gamma, false);
-    return collisions::spectrum(cells, packed, bins, cells, {}, solver.groups().size(),
-        (rank + 1) * (rank + 1), false, dt, kernel.apply, &kernel);
+    collisions::ExtendedReactions<rank> kernel(solver, mu, gamma, false);
+    return collisions::spectrum(cells, packed, bins, cells, {}, solver.groups(),
+        solver.pairModel(), mu, gamma, (rank + 1) * (rank + 1), false, dt, kernel.apply, &kernel);
 }
 
 // Replace packed radiation and pair abundances by coordinate-time rates.
@@ -91,9 +93,9 @@ template <int rank>
 void spectrumRate(std::span<Cell const> cells, std::span<double> packed,
     std::span<valencia::Conserved> gasRate, radiation::MultigroupExchange<rank> &solver,
     double mu, double gamma, double diagonalDt, std::span<double> bins = {}) {
-    collisions::Microphysics<rank> kernel(solver, mu, gamma, true);
-    collisions::spectrum(cells, packed, bins, {}, gasRate, solver.groups().size(),
-        (rank + 1) * (rank + 1), true, diagonalDt, kernel.apply, &kernel);
+    collisions::ExtendedReactions<rank> kernel(solver, mu, gamma, true);
+    collisions::spectrum(cells, packed, bins, {}, gasRate, solver.groups(),
+        solver.pairModel(), mu, gamma, (rank + 1) * (rank + 1), true, diagonalDt, kernel.apply, &kernel);
 }
 
 } // namespace grrad::gpu
