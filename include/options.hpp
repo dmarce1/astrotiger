@@ -192,6 +192,12 @@ struct Options {
         ar & hydro.valenciaLimiter & hydro.shockThreshold & hydro.atmosphereDensity;
         ar & hydro.atmospherePressure & hydro.atmosphereCutoff & hydro.maxMagnetization;
         ar & hydro.composition & hydro.fixedPlasma;
+#ifdef ASTROTIGER_NUCLEAR
+        if constexpr (requires { ar >> hydro.species; }) {
+            if (burn.hydro)
+                hydro.composition.useMassNumbers();
+        }
+#endif
         ar & hydro.dualEnergy.pressureSwitch & hydro.dualEnergy.updateSwitch;
         ar & radiation.clightRsla & radiation.groupEdges & radiation.absorption & radiation.scattering;
         ar & radiation.redistribution & radiation.compton & radiation.gasTemperature

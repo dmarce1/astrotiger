@@ -273,7 +273,7 @@ private:
 
     double halfBurn(double step, int substeps = 0) requires(kHelmholtz) {
         double const heat = nuclear::react<dimensionCount, modeCount, degree, InvalidMean>(
-            np1State_, species_, 0.5 * step);
+            np1State_, species_, 0.5 * step, substeps != 0);
         // The source may not erase gas modes to rescue its own failed solve.
         checkPlasma(np1State_, interior, species_, [](auto, auto const&) { throw InvalidMean(); });
         if (substeps && step / substeps > estimateTimeStep())

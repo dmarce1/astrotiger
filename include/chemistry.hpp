@@ -116,6 +116,9 @@ public:
     Plasma<double> plasma(std::span<double const> species, std::size_t cell) const;
     double meanMolecularWeight(std::span<double const> species, std::size_t cell,
         bool fullyIonized = false) const;
+    // For a reacting inventory, X is a baryon fraction. In particular the
+    // free-proton slot has A = 1, independent of the atomic mass of H.
+    void useMassNumbers();
     bool operator==(Composition const&) const = default;
 
     void serialize(auto& ar, unsigned) {

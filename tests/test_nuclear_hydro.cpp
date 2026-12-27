@@ -23,7 +23,7 @@ namespace {
 using Grid = HyperSubgrid<double, 1, 8, 3, Rk3Stage3<double>, HelmholtzState>;
 using State = HelmholtzState<double, 1>;
 using Mesh = amr::HydroImpl<amr::Hydro::RK, 2, HelmholtzState>;
-constexpr double dt = 1.e-4;
+constexpr double dt = 1. / 8192;
 
 void configure() {
     globalOptions = {};
@@ -33,7 +33,7 @@ void configure() {
     h.velocityUnit = 2.e8;
     auto& b = globalOptions.burn;
     b.hydro = true;
-    b.timeUnit = 1.e-4;
+    b.timeUnit = 1.e-8 / dt;
     b.fuel = "{{0.98,He-4},{0.02,C-12}}";
     nuclear::prepareHydro(globalOptions);
     // The hydro field order is independent of the provider.
@@ -87,8 +87,15 @@ void checkUniform() {
 
     // A stiff first half-step must be discarded before trying a smaller dt.
     Grid retry, clean;
-    retry.initialize([&](auto const&) { return moving; });
-    clean.initialize([&](auto const&) { return moving; });
+    // Cold cells are already burned when the first hot cell rejects.
+    auto const contrast = [&](auto const& point) {
+        auto state = moving;
+        if (point[0] < 0.5)
+            state.back() -= 0.1 * e;
+        return state;
+    };
+    retry.initialize(contrast);
+    clean.initialize(contrast);
     b.maxEnergyFraction = 0.75 * heat / e;
     double const accepted = retry.advanceHydro(0., dt);
     ASSERT_LT(accepted, dt);

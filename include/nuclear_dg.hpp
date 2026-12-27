@@ -29,8 +29,9 @@ inline void initializeMixture(int i, int width, std::span<double> x) {
 // Advance each quadrature point at fixed density and momentum. Only the
 // species and the heat increment are projected back onto the modal basis.
 template <int D, int P, Degree G, typename Reject>
-double react(auto& gas, species::Block& species, double dt) {
-    constexpr auto rule = Quadrature::gaussLegendre;
+double react(auto& gas, species::Block& species, double dt, bool before) {
+    // Sample only the points covered by the hydro realizability check.
+    constexpr auto rule = kSolverQuadrature;
     constexpr int M = kModeSize<D, P, G>;
     constexpr int Q = kNodeSize<D, P, rule>;
     auto const& b = getOptions().burn;
@@ -65,6 +66,12 @@ double react(auto& gas, species::Block& species, double dt) {
             try {
                 delta[q] = burnNode(rho[q], internal[q], dt, std::span(nodes).subspan(q * n, n));
             } catch (std::runtime_error const& error) {
+                throw Reject(error.what());
+            } catch (std::out_of_range const& error) {
+                // A trial drift can cross a table edge. The initial state
+                // itself cannot be repaired by shrinking the hydro step.
+                if (before)
+                    throw;
                 throw Reject(error.what());
             } catch (std::domain_error const& error) {
                 throw Reject(error.what());

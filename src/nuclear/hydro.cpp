@@ -42,6 +42,7 @@ void prepareHydro(Options& options) {
         h.composition = chemistry::Composition::parse(fields);
     }
     Network const network(h.composition);
+    h.composition.useMassNumbers();
     h.species = int(count);
     auto const x = fuel(chemistry::Composition::parse(b.fuel));
     b.initial.resize(count);

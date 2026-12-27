@@ -1,3 +1,4 @@
+#include <array>
 #include <string>
 #include <vector>
 
@@ -15,7 +16,6 @@ TEST(Options, HpxRoundTrip) {
         .listProblems = true};
 #ifdef ASTROTIGER_NUCLEAR
     sent.burn = {.density = 2.e7, .temperature = 1.5e9, .fuel = "{{0.7,C-12},{0.3,O-16}}"};
-    sent.burn.hydro = true;
     sent.burn.timeUnit = 0.25;
     sent.burn.maxEnergyFraction = 0.075;
     sent.burn.initial = {0.7, 0.3};
@@ -177,3 +177,27 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.checkpoint.restart, sent.checkpoint.restart);
     EXPECT_EQ(received.checkpoint.interval, sent.checkpoint.interval);
 }
+
+#ifdef ASTROTIGER_NUCLEAR
+TEST(Options, ReactingHydroUsesBaryonFractionsOnEveryLocality) {
+    Options sent{};
+    sent.hydro.composition = chemistry::Composition::parse("H-1,He-4");
+    EXPECT_LT(sent.hydro.composition.abundances(0).protons, 1.);
+    sent.hydro.species = 2;
+    sent.burn.hydro = true;
+    sent.hydro.composition.useMassNumbers();
+    std::vector<char> data;
+    {
+        hpx::serialization::output_archive output(data);
+        output << sent;
+    }
+    Options copy{};
+    hpx::serialization::input_archive input(data, data.size());
+    input >> copy;
+    ASSERT_TRUE(copy.burn.hydro);
+    EXPECT_EQ(copy.hydro.composition, sent.hydro.composition);
+    auto const plasma = copy.hydro.composition.plasma(std::array{0.5, 0.5}, 0);
+    EXPECT_DOUBLE_EQ(plasma.abar, 1.6);
+    EXPECT_DOUBLE_EQ(plasma.zbar / plasma.abar, 0.75);
+}
+#endif

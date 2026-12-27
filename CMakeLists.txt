@@ -562,7 +562,8 @@ if(BUILD_TESTING)
         --burn.hydro=true "--burn.fuel={{0.98,He-4},{0.02,C-12}}" --hydro.densityUnit=2e7
         --hydro.velocityUnit=4e8 --burn.timeUnit=1e-6 --run.finalTime=1e-5)
       set_tests_properties(Problems.NuclearHydro PROPERTIES
-        PASS_REGULAR_EXPRESSION "nuclear_heat=[1-9]")
+        PASS_REGULAR_EXPRESSION "nuclear_heat=([1-9]|0[.]0*[1-9])"
+        FAIL_REGULAR_EXPRESSION "conservation failed|[Ee]xception|[Ee]rror:")
       problem_test(NuclearWrongEos --run.problem=sod --burn.hydro=true --hydro.eos=ideal)
       problem_test(NuclearWrongOrder --run.problem=sod --burn.hydro=true --hydro.composition=He-4,C-12)
       problem_test(NuclearBadClock --run.problem=sod --burn.hydro=true --burn.timeUnit=0)

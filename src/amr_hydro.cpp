@@ -2017,7 +2017,21 @@ double HydroImpl<I, D, Model>::advance(
             grids_[p].species_.begin(D, 0, region(p).box.volume());
         });
     };
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+    bool const reacting = isHelmholtz && getOptions().burn.hydro;
+    std::vector<species::Field> savedSpecies;
+    int burnRetries = 0;
+#else
+    constexpr bool reacting = false;
+#endif
+    bool const split = kick.apply || reacting;
     checkedPhase([&] {
+        if ((local || split) && !kAder && rollback_.empty())
+            rollback_.resize(size());
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+        if (reacting)
+            savedSpecies.resize(size());
+#endif
         if (saveFluxes) {
             beginMassFluxes();
         } else if (!interfaceMass_.empty()) {
@@ -2037,6 +2051,14 @@ double HydroImpl<I, D, Model>::advance(
 #endif
         onOwners([&](size_t p) {
             auto &grid = grids_[p];
+            // Allocate before the existing owner vote so no peer can
+            // enter trace exchange if another owner ran out of storage.
+            if (!kAder && (region(p).level > coarsest || split) && rollback_[p][0][0].size() == 0)
+                rollback_[p] = Grid::createSubgrid(region(p).box.volume());
+#ifdef ASTROTIGER_REACTIVE_HYDRO
+            if (reacting)
+                savedSpecies[p] = grid.species_;
+#endif
             grid.checkMeans();
             if constexpr (D == 3 && hasTracer) {
                 if (varying) {
@@ -2110,31 +2132,11 @@ double HydroImpl<I, D, Model>::advance(
         dt = interval.physical;
         drift = interval.supercomoving;
     }
-#ifdef ASTROTIGER_REACTIVE_HYDRO
-    bool const reacting = isHelmholtz && getOptions().burn.hydro;
-    std::vector<species::Field> savedSpecies;
-    int burnRetries = 0;
-    if (reacting) {
-        checkedPhase([&] {
-            savedSpecies.resize(size());
-            onOwners([&](size_t p) { savedSpecies[p] = grids_[p].species_; });
-        });
-    }
-#else
-    constexpr bool reacting = false;
-#endif
-    bool const split = kick.apply || reacting;
     if ((local || split) && !kAder) {
-        if (rollback_.empty()) {
-            rollback_.resize(size());
-        }
         // Substeps and split kicks both replace RK's initial state. Keep a
         // pristine copy so a retry can apply the new half-step exactly once.
         for (size_t p = 0; p < size(); ++p) {
             if (owns(p) && (region(p).level > coarsest || split)) {
-                if (rollback_[p][0][0].size() == 0) {
-                    rollback_[p] = Grid::createSubgrid(region(p).box.volume());
-                }
                 rollback_[p].swap(grids_[p].nState_);
             }
         }
