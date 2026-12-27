@@ -150,17 +150,38 @@ The host receives tags and scalar status reports, and supplies topology
 metadata. The driver can continue the next cycle without copying the
 particle or DG solution to the host.
 
-The gas-only warm-batch check on MrCharlie (Quadro P400) used 32 coarse cells
+### Single-GPU transfer and conservation checks
+
+The warm-batch check on MrCharlie (Quadro P400) used 32 coarse cells
 and 256 fine cells. Three subcycled coarse steps covered six fine ticks.
-Both RK and ADER uploaded zero bytes and downloaded 138,384 bytes.
-The final DG state accounted for 138,240 bytes (288 cells × 60 doubles).
-The remaining 48 bytes per coarse step were the wave bound, source and
-residual norms, binding energy, acceleration bound and two status words.
-This count excludes initialization, diagnostics requested by the caller,
-regrids and retries. Each extra heat sweep returns one more status word.
-The regression in [test_amr_gravity.cpp](../tests/test_amr_gravity.cpp)
-also alternates schedules on three levels, with four fine ticks per
-subcycled step.
+Both RK and ADER uploaded zero bytes during each warm batch. The
+download counts include the requested final state.
+
+| Contents | Gas only | Gas and three particles |
+| --- | ---: | ---: |
+| DG endpoint (288 cells × 60 doubles) | 138,240 B | 138,240 B |
+| Particle endpoint | 0 B | 168 B |
+| Scalars per coarse step | 48 B | 56 B |
+| Total download over three steps | 138,384 B | 138,576 B |
+
+The scalars are the wave bound, source and residual norms, binding
+energy, acceleration bound, two status words and, for a mixed run, the
+particle timestep limit. These counts exclude initialization, requested
+diagnostic arrays, regrids and retries. Each extra heat sweep returns one
+more status word. The first ADER step uploads the 40,848-byte predictor
+table for its hierarchy.
+
+In the mixed conservation check, two particles crossed a level boundary
+in opposite directions. Eighteen accepted steps included coarsening after
+step six and refinement after step twelve. Relative total energy changes
+stayed below 7.28 × 10⁻¹⁷ for subcycled RK and 9.50 × 10⁻¹⁷ for subcycled
+ADER. These are measured errors for this case. Periodic crossings
+contribute seam fluxes to the center-of-mass and angular momentum budgets.
+The [regressions](../tests/test_amr_gravity.cpp) also check those budgets,
+compare individual cells and particles to the CPU, test a rejected
+coarsening and alternate schedules on three levels.
+
+### Face work
 
 The gas energy mean on **each** side of face $i\to j$ receives
 
