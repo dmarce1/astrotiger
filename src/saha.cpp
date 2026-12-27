@@ -1,6 +1,7 @@
 // F. X. Timmes's multistage Saha model coupled to the HELM electron table.
 // See https://cococubed.com/code_pages/eos_ionize.shtml (public_ionization.f).
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <numbers>
 
@@ -17,9 +18,10 @@ namespace {
     constexpr double densityScale = 0.1;
     constexpr double diluteMaxTemperature = 5e7;
 
-    // At fixed eta, the only explicit density dependence is eta - rho/densityScale.
+    // dEta is the derivative with respect to eta - rho/densityScale.
+    // Molecular mass action adds an independent density dependence.
     struct Moment {
-        double value = 0, dEta = 0, dLogT = 0;
+        double value = 0, dEta = 0, dLogT = 0, dLogRho = 0;
 
         void add(double valueIn, double logEta, double logT) {
             value += valueIn;
@@ -35,11 +37,140 @@ namespace {
         }
     };
 
-    struct Equilibrium {
-        Moment charge, energy;
+    // Dunham expansion of the H2 ground electronic state in cm^-1.
+    // Popovas & Jorgensen (2016), Table 2 and eqs. 36-39:
+    // https://arxiv.org/pdf/1607.04479#page=15
+    constexpr double h2Term(int v, int j) {
+        constexpr double coefficients[7][7] = {
+            {0, 60.8994, -0.0464547, 0.000046066, -4.44761e-8, 2.89037e-11, -8.51258e-15},
+            {4408.97, -3.22767, 0.00251022, -0.00000285502, 2.15163e-9, -7.60784e-13},
+            {-127.648, 0.165697, -0.000458971, 5.036e-7, -2.1465e-10},
+            {2.90163, -0.031327, 0.0000661024, -4.15522e-8},
+            {-0.302736, 0.00278106, -0.00000345438},
+            {0.0175198, -0.000105554},
+            {-0.000606749}};
+        double value = 0;
+        for (int i = 6; i >= 0; --i) {
+            double rotational = 0;
+            for (int m = 6 - i; m >= 0; --m)
+                rotational = rotational * (j * (j + 1)) + coefficients[i][m];
+            value = value * (v + 0.5) + rotational;
+        }
+        return value;
+    }
+
+    // Generate only bound, increasing levels at compile time. Normalize
+    // the para/ortho weights by the spin multiplicity of two H nuclei.
+    constexpr double planck = 6.62607015e-27;
+    constexpr double dissociation = 4.478007 * 1.602176634e-12 / k;
+    constexpr auto h2Levels = [] {
+        constexpr auto enumerate = [](auto add) {
+            constexpr double hc = planck * 2.99792458e10 / k;
+            int count = 0;
+            for (int v = 0; ; ++v) {
+                double previous = -1;
+                for (int j = 0; ; ++j) {
+                    double const level = hc * (h2Term(v, j) - h2Term(0, 0));
+                    if (level >= dissociation || level <= previous)
+                        break;
+                    if (j == 0 && v && h2Term(v, 0) <= h2Term(v - 1, 0))
+                        return count;
+                    add(count++, level, (2 * j + 1) * (j % 2 ? 3 : 1));
+                    previous = level;
+                }
+                if (previous < 0)
+                    return count;
+            }
+        };
+        constexpr int n = enumerate([](int, double, int) {});
+        struct Spectrum {
+            std::array<double, n> energy;
+            std::array<unsigned char, n> weight;
+        } levels{};
+        enumerate([&](int i, double e, int g) {
+            levels.energy[i] = e;
+            levels.weight[i] = g;
+        });
+        return levels;
+    }();
+
+    // H + H <-> H2. Compute the partition function once per temperature,
+    // outside the charge solve. Barklem & Collet (2016), eq. 7 and Table 1.
+    // Energies are in kelvins above the molecular ground state.
+    struct Hydrogen {
+        double abundance = 0;    // H nuclei per unit mass in u, including ions
+        double association = 0;  // 2 n_H,total / K
+        double excitation = 0;   // Mean rotational + vibrational energy / k
+        double cv = 0;           // d(excitation)/dT
+
+        Hydrogen(SahaMixture const& h, double rho, double t) {
+            if (!h.sahaH2)
+                return;
+            for (auto const& n : h.fixed)
+                if (n.charge == 1)
+                    abundance += n.fraction / n.mass;
+            for (auto const& n : h.local)
+                if (n.charge == 1)
+                    abundance += n.number;
+            if (abundance == 0)
+                return;
+
+            double partition = 0, first = 0, second = 0;
+            for (std::size_t i = 0; i < h2Levels.energy.size(); ++i) {
+                double const level = h2Levels.energy[i];
+                double const weight = 0.25 * h2Levels.weight[i] * std::exp(-level / t);
+                partition += weight;
+                first += weight * level;
+                second += weight * level * level;
+            }
+            excitation = first / partition;
+            cv = (second / partition - excitation * excitation) / (t * t);
+
+            // n_H^2 / n_H2, using the reduced mass m_H/2 and g_H = 2.
+            constexpr double mass = 1.00782503223 / avo;
+            double const scale = std::numbers::pi * mass * k * t / (planck * planck);
+            double const equilibrium = 4 * scale * std::sqrt(scale) * std::exp(-dissociation / t) /
+                partition;
+            association = 2 * rho * avo * abundance / equilibrium;
+        }
     };
 
-    Equilibrium populations(SahaMixture const& h, double rho, double t, double eta) {
+    struct Equilibrium {
+        Moment charge, energy;
+        Moment unbound;    // Fraction of H nuclei outside H2
+        double bound = 0;
+    };
+
+    void hydrogenPopulations(Hydrogen const& h2, double t, double abar, double neutralWeight,
+        double logEta, double logT, Equilibrium& result) {
+        // At a given electron chemical potential let a be the neutral fraction
+        // of unbound H. Conservation gives 1 = y + B y^2 for the unbound
+        // fraction y. Compute the small fraction directly at either limit.
+        double const p = 1 / (1 + neutralWeight);
+        double const a = neutralWeight * p;
+        double const b = h2.association * a * a;
+        double const root = std::sqrt(1 + 4 * b);
+        double const y = 2 / (1 + root);
+        result.bound = 4 * b / ((1 + root) * (1 + root));
+        double const slope = -result.bound / root;    // dy/d ln B
+        double const kappa = 1.5 + (dissociation - h2.excitation) / t;
+        auto& u = result.unbound;
+        u = {y, slope * (2 * p * logEta), slope * (2 * p * logT - kappa), slope};
+
+        // Only unbound protons contribute free charge and ionization energy.
+        double const ions = h2.abundance * p;
+        auto const add = [&](Moment& m, double scale) {
+            m.value += scale * y;
+            m.dEta += scale * (u.dEta - y * a * logEta);
+            m.dLogT += scale * (u.dLogT - y * a * logT);
+            m.dLogRho += scale * u.dLogRho;
+        };
+        add(result.charge, abar * ions);
+        add(result.energy, avo * ev * atomic::potential[0] * ions);
+    }
+
+    Equilibrium populations(SahaMixture const& h, Hydrogen const& h2, double rho, double t,
+        double eta) {
         double const offset = eta - rho / densityScale;
         double const beta = ev / (k * t);
         Equilibrium result;
@@ -72,14 +203,22 @@ namespace {
                     }
                 }
             }
+            if (z == 1 && h2.abundance > 0) {
+                hydrogenPopulations(h2, t, h.abar, w, logEta, logT, result);
+                return;
+            }
             norm.add(w, logEta, logT);    // Neutral atoms
             result.charge.accumulate(charge, norm, h.abar * abundance);
             result.energy.accumulate(energy, norm, avo * ev * abundance);
         };
+        // Isotopes of hydrogen share one dissociation equilibrium.
+        if (h2.abundance > 0)
+            addElement(1, h2.abundance);
         for (auto const& n : h.fixed)
-            addElement(n.charge, n.fraction / n.mass);
+            if (n.charge != 1 || h2.abundance == 0)
+                addElement(n.charge, n.fraction / n.mass);
         for (auto const& n : h.local)
-            if (n.number > 0)
+            if (n.number > 0 && (n.charge != 1 || h2.abundance == 0))
                 addElement(n.charge, n.number);
         return result;
     }
@@ -126,8 +265,8 @@ namespace {
 
     // Solve z = F(eta(z),T,rho) in log charge. F decreases with eta.
     // Newton is especially useful for dilute gas with exponentially small z.
-    bool neutral(helmholtz::TableView const& table, SahaMixture const& h, double rho,
-        double t, double& z, helmholtz::Result& r, Equilibrium& eq) {
+    bool neutral(helmholtz::TableView const& table, SahaMixture const& h, Hydrogen const& h2,
+        double rho, double t, double& z, helmholtz::Result& r, Equilibrium& eq) {
         double low = 0, high = h.zbar;
         z = high;
         for (int i = 0; i < 64; ++i) {
@@ -135,7 +274,7 @@ namespace {
                 return false;
             }
             auto const& eta = r.electron_chemical_potential;
-            eq = populations(h, rho, t, eta.value);
+            eq = populations(h, h2, rho, t, eta.value);
             auto const& f = eq.charge;
             // In cold degenerate matter eta and rho/densityScale can
             // nearly cancel. Test the inferred error in charge in that case.
@@ -157,6 +296,29 @@ namespace {
             }
         }
         return false;
+    }
+
+    // HELM already counts each nucleus as a monatomic particle. Replace
+    // two of those particles per molecule with one, include internal modes,
+    // and measure dissociation energy from the molecular ground state.
+    void molecularCorrection(Hydrogen const& h2, Equilibrium const& eq, double rho, double t,
+        double offsetT, double offsetRho, SahaState& s) {
+        auto const& y = eq.unbound;
+        double const b = eq.bound;
+        double const yt = y.dLogT / t + y.dEta * offsetT;
+        double const yr = y.dLogRho / rho + y.dEta * offsetRho;
+        double const gas = 0.5 * h2.abundance * avo * k;
+        double const gap = dissociation - h2.excitation + 1.5 * t;
+
+        s.pressure.value -= gas * rho * t * b;
+        s.pressure.dTemperature += gas * rho * (t * yt - b);
+        s.pressure.dDensity += gas * t * (rho * yr - b);
+        s.energy.value += gas * (y.value * dissociation + b * (h2.excitation - 1.5 * t));
+        s.energy.dTemperature += gas * (yt * gap + b * (h2.cv - 1.5));
+        s.energy.dDensity += gas * yr * gap;
+        // Ideal association entropy relative to the atomic Saha convention.
+        double const logY = b < 0.5 ? std::log1p(-b) : std::log(y.value);
+        s.entropy -= gas * (2 * logY + b * (1 + gap / t));
     }
 
     // Timmes's coulomb_ion uses the nuclear Zbar and a free-electron sphere.
@@ -214,7 +376,8 @@ bool evaluateSaha(helmholtz::TableView const& table, SahaMixture const& h, doubl
     helmholtz::Result r;
     Equilibrium eq;
     double z;
-    if (!neutral(table, h, rho, t, z, r, eq)) {
+    Hydrogen const h2(h, rho, t);
+    if (!neutral(table, h, h2, rho, t, z, r, eq)) {
         return false;
     }
     auto const& eta = r.electron_chemical_potential;
@@ -224,20 +387,26 @@ bool evaluateSaha(helmholtz::TableView const& table, SahaMixture const& h, doubl
     double const denom = 1 - f.dEta * eta.d_zbar;
     double const etar = eta.d_density - 1 / densityScale;
     double const dzdt = (f.dLogT / t + f.dEta * eta.d_temperature) / denom;
-    double const dzdr = f.dEta * etar / denom;
+    double const dzdr = (f.dEta * etar + f.dLogRho / rho) / denom;
     auto const total = [=](helmholtz::Quantity const& q) {
         return SahaState::Quantity{q.value, q.d_temperature + q.d_zbar * dzdt,
             q.d_density + q.d_zbar * dzdr};
     };
     s.freeCharge = z;
+    s.h2Fraction = eq.bound;
+    s.molecularWeight = h.abar / (1 + z - 0.5 * eq.bound * h2.abundance * h.abar);
     s.eta = eta.value;
     s.ionizationEnergy = u.value;
     s.pressure = total(r.total.pressure);
     s.energy = total(r.total.energy);
     s.energy.value += u.value;
-    s.energy.dTemperature += u.dLogT / t + u.dEta * (eta.d_temperature + eta.d_zbar * dzdt);
-    s.energy.dDensity += u.dEta * (etar + eta.d_zbar * dzdr);
+    double const offsetT = eta.d_temperature + eta.d_zbar * dzdt;
+    double const offsetRho = etar + eta.d_zbar * dzdr;
+    s.energy.dTemperature += u.dLogT / t + u.dEta * offsetT;
+    s.energy.dDensity += u.dEta * offsetRho + u.dLogRho / rho;
     s.entropy = r.total.entropy.value + u.value / t;
+    if (h2.abundance > 0)
+        molecularCorrection(h2, eq, rho, t, offsetT, offsetRho, s);
     coulomb(h, rho, t, dzdt, dzdr, s);
 
     auto const& p = s.pressure;
