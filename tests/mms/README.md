@@ -5,6 +5,8 @@ using a common second-order, periodic, cell-centered test integrator. The
 existing `mms_convergence` driver continues to exercise the 3D DG integrators.
 Use that driver for DG order, limiter and ADER studies.
 
+[Measured convergence](validation.md) includes all 47 selections and five finer studies.
+
 ## Build and run
 
 Use a double-precision hpxfft checkout and HPX 2 with its MPI parcelport on,
@@ -36,7 +38,8 @@ MMS use the same bundled local FFTW as hpxfft.
 Use `--physics=all` for singles followed by the coupled regression cases,
 or join module names with `+` in any order. Use `--physics=matrix` to run
 every distinct selection in increasing module count (47 with a network,
-23 without). Magnetic fluid includes hydro, so the matrix counts it once. The registry selects state blocks
+23 without). Magnetic fluid includes hydro, so the matrix counts it once.
+The registry selects state blocks
 and additive interactions separately. A combination with no applicable
 interaction still runs each selected equation on the same mesh.
 
