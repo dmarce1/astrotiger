@@ -1,4 +1,4 @@
-"""Build the vector figures from the supplied CSV files (Python 3 + NumPy + Matplotlib)."""
+"""Build the vector figures from the supplied CSV files and analytical checks (Python 3 + NumPy + Matplotlib)."""
 import argparse
 import csv
 from pathlib import Path
@@ -358,11 +358,58 @@ def mms():
     save(fig,"mms")
 
 
+def transfers():
+    """Analytical responses, independent of solver logs and regression counts."""
+    fig, axs = plt.subplots(1, 3, figsize=(6.65, 2.15), layout="constrained")
+    for ax, title in zip(axs, ("a   WENO trace", "b   Particle mesh", "c   Dust slip")):
+        ax.set_title(title)
+        ax.grid(axis="y", color="#dce4e8", lw=.6)
+        ax.tick_params(length=3)
+
+    # A jump one face to the right of the central mean. Fit both candidates
+    # independently in the reference coordinates used in the paper.
+    ax = axs[0]
+    xi = np.linspace(-1., 1., 241)
+    optimal = xi / 4 + (3 * xi**2 - 1) / 24
+    right = xi / 2
+    d = np.array([.75, .125, .125])
+    beta = np.array([4 / 3, 0, 1])
+    alpha = d * (1 + ((5 / 3) / (beta + 1 / 64))**2)
+    p0 = (optimal - d[2] * right) / d[0]
+    weighted = (alpha[0] * p0 + alpha[2] * right) / alpha.sum()
+    assert abs(optimal[-1] - 1 / 3) < 1.e-15 and 0 < weighted[-1] < 0.001
+    ax.plot(xi, optimal, color=RUST, ls="--", label="Quadratic")
+    ax.plot(xi, weighted, color=GREEN, label="CWENOZ")
+    ax.set(xlim=(-1, 1), ylim=(-.16, .4), xticks=[-1, 0, 1],
+           xlabel=r"Cell coordinate $\xi$")
+    ax.legend(loc="upper left", handlelength=1.4, borderaxespad=.1)
+
+    ax = axs[1]
+    phase = np.linspace(0., 1., 241)
+    for offset, style, color in [(.25, "-", GREEN), (.5, "--", RUST)]:
+        response = np.abs(1 - offset + offset * np.exp(1j * np.pi * phase))**2
+        assert np.isclose(response[0], 1)
+        assert np.isclose(response[-1], (1 - 2 * offset)**2)
+        ax.plot(phase, response, style, color=color, label=f"f = {offset:g}")
+    ax.set(xlim=(0, 1), ylim=(0, 1.05), xticks=[0, .5, 1],
+           xlabel=r"Wavenumber $kh/\pi$")
+    ax.legend(loc="lower left", handlelength=1.4, borderaxespad=.1)
+
+    ax = axs[2]
+    x = np.linspace(0., 5., 241)
+    ax.plot(x, 1 / (1 + x), color=GREEN, label="Implicit")
+    ax.plot(x, np.exp(-x), color=RUST, ls="--", label="Exact")
+    ax.set(xlim=(0, 5), ylim=(0, 1.05), xticks=[0, 1, 2, 3, 4, 5],
+           xlabel="Step in stopping times")
+    ax.legend(loc="upper right", handlelength=1.4, borderaxespad=.1)
+    save(fig, "transfers")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("selection", nargs="*", default=["sod","sphere","mms","ensman","patches","slope_basis","rotation","patch_sod","force_peaks",
-                      "hpx","cuda","radiation_profiles"])
+                      "hpx","cuda","radiation_profiles","transfers"])
     for name in parser.parse_args().selection:
-        {"hpx": patch_speedup, "cuda": cuda_speedup, "radiation_profiles": radiation_profiles,
+        {"transfers": transfers, "hpx": patch_speedup, "cuda": cuda_speedup, "radiation_profiles": radiation_profiles,
          "rotation": rotating_blast, "force_peaks": force_peaks, "patch_sod": patch_sod,
          "sod": sod, "sphere": sphere, "mms": mms, "ensman": ensman, "patches": patches, "slope_basis": slope_basis}[name]()

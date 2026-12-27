@@ -1,0 +1,47 @@
+\subsection{Finite-volume WENO from cell averages}\label{sec:weno}
+Two cells can have identical means and opposite internal slopes. A DG update retains that distinction.
+With \code{--hydro.reconstruction=weno}, the finite-volume update instead infers each slope from the neighbouring means.
+The two methods use the same Legendre basis, so they can share the Riemann solver, quadrature and physical boundary laws.
+Their degrees of freedom differ. Only the constant test function in equation~\eqref{eq:dg} advances the finite-volume state.
+
+\runin{A single polynomial for the cell}
+The \sourceguide{include/weno.hpp}{central WENO reconstruction} uses one polynomial for both faces, interior sources and the local predictor \citep{cweno,cwenoz}.
+For spatial order $s$ let $r=\lfloor s/2\rfloor$. In one dimension fit $p_{\rm opt}$ of degree $2r$ to the $2r+1$ cell averages around the target.
+Each of the $r+1$ overlapping stencils of length $r+1$ gives a polynomial $p_k$ of degree $r$.
+All include the target cell. For $r>0$ choose $d_0=3/4$ and $d_k=1/[4(r+1)]$ for $k=1,\ldots,r+1$.
+Define
+\begin{equation}
+ p_0=\frac{p_{\rm opt}-\sum_{k>0}d_kp_k}{d_0},\qquad
+ p=\sum_{k=0}^{r+1}\omega_k p_k,\qquad
+ \omega_k=\frac{\alpha_k}{\sum_j\alpha_j}.
+\end{equation}
+The linear weights recover $p_{\rm opt}$ exactly. Every normalized choice preserves the target mean.
+For stencils through seventh order the CWENOZ weights are
+\begin{equation}
+ \alpha_k=d_k\left[1+\left(\frac{\tau_Z}{\beta_k+\epsilon}\right)^2\right].
+\end{equation}
+Here $\beta_0$ measures smoothness of $p_{\rm opt}$, the other indicators measure the respective short fits, and $\tau_Z$ measures a stencil-wide difference of smoothness indicators.
+For example, with left and right first differences $a$ and $b$ on the three-cell stencil,
+$\beta_0=(a+b)^2/4+13(b-a)^2/12$, $\beta_1=a^2$, $\beta_2=b^2$ and $\tau_Z=5(b-a)^2/3$.
+The code scales the differences by the largest absolute mean on the line. It floors $\epsilon$ at machine precision, using $h^2$ through order three and $h^3$ above it for the supplied spacing $h$.
+Wider stencils above order seven use inverse-square smoothness weights.
+Order one copies the mean. Even orders discard the last coefficient of the odd-width fit.
+Successive axis sweeps reconstruct tangential coefficients as well as means, retaining mixed modes in the selected total-degree or tensor space.
+
+\runin{An average is not a point value}
+For $u(x)=x^2$ on cells of width $h$ centred on $jh$, the input is $(j^2+1/12)h^2$.
+In the central cell the exact polynomial is $h^2[P_0(\xi)/12+P_2(\xi)/6]$ with $\xi=2x/h$.
+A degree-two fit to point samples would lose the $h^2/12$ contribution to the input mean.
+The \sourceguide{tests/weno_reconstruction.cpp}{reconstruction tests} check polynomial averages, reflection, scale invariance and face accuracy separately.
+For $e^x$ they compare the right trace to $e^{h/2}$ on halving $h$ from $1/8$ to $1/16$ at orders one through five. This tests spatial reconstruction alone.
+
+\runin{Which state supplies the stencil?}
+RK reconstructs each stage from that stage's unmodified means. Implicit--explicit (IMEX) radiation exchange acts on the reconstructed stage.
+ADER reconstructs once at the start of the local space--time prediction and integrates fluxes and sources for the mean \citep{aderweno}.
+At a level transition the coarse stencil averages child cells. A fine stencil integrates the reconstructed parent over the required subcell, including edge and corner neighbours.
+Subcycling retains the time predictors and the same conservative fine-face integrals as DG.
+
+The \sourceguide{WENO.md}{driver choices} include Newtonian hydro, RK special relativistic gas, MHD and selected radiation problems.
+In MHD the CT normal field retains its shared face representation. GLM reconstructs the magnetic components and applies a cleaning source.
+On independent gas and radiation grids the gas switch leaves the separate $\M{1}$ finite-volume step unchanged.
+The CUDA kernel reconstructs total-degree linear and quadratic polynomials in one to three dimensions. Higher orders and tensor reconstructions use the host.

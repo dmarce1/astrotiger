@@ -1,0 +1,122 @@
+\subsection{Two adaptive hierarchies for Euler gas and radiation}\label{sec:twohierarchies}
+A radiation front may be far from the gas shock. Forcing both grids to follow the union of their tags refines each field in regions where only the other needs detail.
+The \sourceguide{benchmark/amr_radiation_hydro.md}{independent-mesh driver} advances stationary-grid Euler gas for one accepted cycle and takes enough gray $\M{1}$ cycles to cover that interval.
+Either hierarchy can subcycle. Their base widths differ by a power of two, so an overlap is a whole cell of the finer mesh.
+The transport step leaves scattering to the implicit source.
+
+At the end of each radiation cycle the gas polynomial is evaluated on the finer overlap and the finite-volume radiation moments are held constant there.
+Every local exchange uses the same pre-exchange state.
+The gas receives the mass-adjoint projection of the updated nodal data. Radiation receives volume averages.
+With $R=c/\Rhat$, each energy transfer $\Delta E_r$ adds $-R\Delta E_r$ to gas energy. The gas momentum increment is $-R\Delta\vect H/c$.
+Consequently restriction preserves the integrated exchange invariants even where the finer phase changes from one overlap to the next.
+The driver regrids at shared endpoints. This is first-order splitting on a single HPX locality. The independent-mesh driver omits gravity, reactions and grid motion.
+
+\section{Choosing an angular or diffusive description}\label{sec:morelight}
+\subsection{What can radiation do with one scalar?}
+For the flat, static $\M{0}$ and $P_0$ problems the single variable is $E_r$.
+Isotropy gives $I=cE_r/(4\pi)$, $\vect F=0$ and $\vect P=E_r\Id/3$.
+With elastic scattering alone a spatially varying profile remains fixed.
+Diffusion also evolves one scalar per group but prescribes a gradient-dependent flux. It spreads the same profile. Counting fields therefore does not identify the transport model.
+
+\runin{Nonlinear moments through rank four}
+The full angular state sizes for $\M{0}$ through $\M{4}$ are 1, 4, 9, 16 and 25.
+The \sourceguide{src/gray_m4.hpp}{fourth-rank closure} adds nine independent fourth moments to $\M{3}$.
+A positive quartic angular polynomial raised to the power $-4$ supplies the fifth moment by the same entropy principle as equation~\eqref{eq:dual}.
+The full solve uses polar and azimuthal quadrature. Axial symmetry reduces the unknowns to five multipliers.
+Vacuum and consistent one- and two-beam states admit limiting formulas. For a narrow but finite beam, the ordinate set can still be too coarse to admit a positive fit.
+For gray $\M{1}$, the interface choices include HLL, local Lax--Friedrichs and HLLC.
+In the optically thick HLL and local Lax--Friedrichs experiment, scaling only the radiation energy jump by $(\chi\Delta x)^{-2}$ above unit cell depth reduces numerical diffusion without changing the pressure traces or wave speeds.
+
+\runin{Linear angular truncation}
+The slab $P_N$ model integrates intensity against Legendre polynomials \citep{pnlinear}.
+In light-speed units its \sourceguide{include/pn_slab.hpp}{tridiagonal flux} is
+\begin{equation}
+ F_\ell=\frac{\ell u_{\ell-1}+(\ell+1)u_{\ell+1}}{2\ell+1},
+ \qquad u_0=E_r,\quad u_1=F_x/c,\quad u_{N+1}=0 .
+\end{equation}
+At $\ell=0$ the first term vanishes. At $N=0$ the closure sets $u_1=0$.
+The roots of the Legendre polynomial of degree $N+1$ give the characteristic speeds for exact slab upwinding.
+The Cartesian version stores $(N+1)^2$ real spherical harmonics. Sparse direction-cosine products give the fluxes, with Rusanov dissipation for $N\geq1$.
+Even where the number of fields agrees with $\M{N}$, the closures differ. A truncated harmonic expansion can represent negative intensities.
+
+\subsection{Implicit radiation predictors}
+For the production slab solver the angular degree and the IMEX RK order are separate choices.
+The \sourceguide{benchmark/implicit_ader/README.md}{experimental ADER solver} instead obtains a local time average before the conservative flux update.
+For linear physical and interface fluxes the flux of this average is the required time-averaged flux.
+The study includes linear scattering, quadratic loss and nonlinear exchange with material.
+A fast relaxation can leave a small endpoint residual after making a large contribution to the time integral.
+
+In the \sourceguide{benchmark/implicit_ader/thermal_error/README.md}{adaptive thermal predictor}, let $s_t=(t_{n+1}-t)/\Delta t$ and $U(s_t)=\sum_{j=0}^p c_j s_t^j$ at a DG node.
+The initial condition at $s_t=1$ gives the first omitted term in the time mean directly,
+\begin{equation}
+ \delta\bar U=\frac{U^n-\sum_{j=0}^{p-1}c_j}{p+1}.
+\end{equation}
+The controller compares scaled errors across angular moments and nodes to decide which local predictions to subdivide.
+Transport and source terms that balance have already cancelled in the coefficients.
+The global step stays fixed. On the archived fourth-order, 64-cell waves summed over $P_1$--$P_4$ and nine optical depths, the extra local solves fell from 25,188 to 8,224 for an equilibrium start but rose from 43,419 to 48,419 for an imbalanced start.
+A reduction in unnecessary splits on one wave need not save work on the other.
+These are benchmark variants. They leave the production IMEX integrator unchanged.
+
+\subsection{Flux-limited diffusion and packet transport}
+\runin{Flux-limited diffusion (FLD)}
+For each gray or spectral energy field the \sourceguide{FLD.md}{FLD solver} freezes the limiter at the beginning of the step and solves implicitly for the new energy.
+For a face $f$ between left and right centres separated normally by $h_f$,
+\begin{equation}
+ R_f=\frac{|\nabla E^n|_f}{\chi_f E_f^n},\qquad
+ D_f=\frac{\Rhat}{\chi_f}\frac{2+R_f}{6+3R_f+R_f^2},\qquad
+ F_f=-D_f\frac{E_R^{n+1}-E_L^{n+1}}{h_f}.
+\end{equation}
+Here $\chi$ is transport extinction per length. For a smooth optically thick field $D_f$ tends to $\Rhat/(3\chi_f)$.
+The code regularizes the transparent, nearly uniform limit by bounding $D_f/\Rhat$.
+Uniform meshes use a variable-coefficient multigrid solve.
+On adaptive grids each fine subface contributes the same integrated flux with opposite signs to its two cells.
+The symmetric system uses preconditioned conjugate gradients with local multigrid cycles on HPX owners.
+A separate backward Euler source step exchanges energy with static material at one temperature shared by all groups.
+The split treatment omits gas motion and radiation forces. A coupled implicit treatment of diffusion and material exchange is another choice \citep{castrogroup}.
+
+\runin{Monte Carlo and ordinary diffusion (MCFLD)}
+The \sourceguide{MCFLD.md}{gray hybrid solver} classifies cells by optical depth. In transparent material it follows implicit Monte Carlo packets with continuous absorption, physical scattering and effective scattering.
+If $C_V$ is volumetric heat capacity, the Fleck factor
+$f=[1+\alpha(4a_r T^3/C_V)c\sigma_a\Delta t]^{-1}$
+leaves the fraction $f$ of absorption as true material exchange.
+In opaque material the comoving flux is $-c\nabla E_0/(3\sigma_t)$ with no flux limiter.
+Two half-cell optical resistances supply one face conductance for the implicit diffusion solve.
+
+At a stationary streaming interface of optical thickness $\tau$, the transmission fraction $8/(3\tau+4)$ times the isotropic incident speed $c/4$ equals the leakage speed $2c/(3\tau+4)$.
+This equality leaves an isotropic field in balance. Moving faces use boosted half currents.
+A replay with the same random draws couples the time of packet arrival to the diffusion solve.
+If a centred step gives a negative endpoint the solver retries with backward Euler and can subdivide the interval.
+The optional gas half-steps use MUSCL reconstruction, Rusanov fluxes and second-order SSP RK.
+On subcycled meshes packets share the finest clock, while a diffusion face uses the faster of its two cell clocks. This scheme uses the physical light speed and a separate finite-volume gas update.
+
+\subsection{Compton scattering, pairs and lepton transport}\label{sec:pairs}
+The appropriate frequency discretization depends on the energy a photon can change in one collision.
+The Kompaneets operator in Section~\ref{sec:rad} diffuses through neighbouring bands.
+The \sourceguide{src/klein_nishina.hpp}{relativistic thermal kernel} integrates a Klein--Nishina redistribution matrix over a Maxwell--J\"uttner population \citep{thermalall}.
+A photon can reach any outgoing band. Pairwise rate adjustment enforces thermal detailed balance.
+Full angular exchange for grouped $\M{1}$--$\M{4}$ also resolves aberration.
+With $D_{\vect n}=W(1-\vect\beta\cdot\vect n)$ the fluid sees frequency $D_{\vect n}\nu$, solid angle $\dif\Omega/D_{\vect n}^2$ and frequency-integrated intensity $D_{\vect n}^4 I$.
+This change of frame already supplies the Doppler shift.
+The local collision step exchanges energy and momentum with material at fixed conserved density.
+
+\runin{Free and bound pairs}
+The full model includes two-photon production and annihilation of electron--positron pairs, optional kinetic energy bins, three-photon annihilation and its isotropic or directional inverse.
+The \sourceguide{docs/positronium.md}{positronium calculation} distinguishes singlet and triplet populations, capture, photoionization, radiative cascades and decay.
+In units of the electron mass and with $c=\hbar=1$, the relativistic option solves a central vector Coulomb model \citep{psmodel}.
+For invariant mass $W_{\rm pair}$ set $b^2=W_{\rm pair}^2/4-1$ and $\epsilon_W=W_{\rm pair}/2-1/W_{\rm pair}$. The radial function satisfies
+\begin{equation}
+ u''+\left[b^2+\frac{2\alpha_{\rm fs}\epsilon_W}{r}
+ -\frac{\ell(\ell+1)-\alpha_{\rm fs}^2}{r^2}\right]u=0 .
+\end{equation}
+The same central potential supplies both spin channels. The amplitudes retain their spin dependence.
+Long-wavelength electric dipole rates blend into finite-momentum tree amplitudes projected onto S, P and D waves before squaring.
+A smooth partition between one and four inverse bound-state length scales avoids adding the common contribution twice.
+Measured ground-state lifetimes set the annihilation scale. The model omits triplet tensor forces, hyperfine splittings and retardation.
+
+\runin{Directional transport}
+Each lepton shell carries number and angular moments through the chosen photon rank.
+The \sourceguide{include/lepton_dg.hpp}{streaming operator} supports a low-order conservative update, limited piecewise-linear reconstruction and modal DG.
+The higher-order step uses SSPRK3 and checks angular closure at Lobatto nodes. A common factor contracts nonconstant modes toward a realizable mean.
+The collision model includes kinetic Compton cooling and pitch-angle relaxation.
+Shell interpolation accounts for residual energy and momentum in the material update. A broad shell still uses a representative energy for reaction rates.
+Sequential collisions and streaming can limit time accuracy to first order even when free streaming converges at higher order.

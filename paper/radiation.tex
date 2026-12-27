@@ -1,4 +1,6 @@
 \section{Gray and multigroup radiation transport}\label{sec:rad}
+This section develops the $\M{1}$--$\M{3}$ transport and exchange schemes used in the original comparisons.
+Section~\ref{sec:morelight} describes the other angular closures, diffusion and particle treatments.
 \subsection{Angular moments and closure}
 Let $I(\vect n)$ be the frequency-integrated intensity in direction $\vect n$.
 Define symmetric moments and a reduced light speed by
@@ -260,8 +262,9 @@ The bands share the most restrictive time step and the same acceptance decision.
 Each band limits its own moments. A stage contraction also scales the nonconstant coefficients of its projected source before the exchange increments are summed for the gas.
 
 The three-dimensional manufactured problem evolves Euler gas and gray $\M{1}$ transport together.
-Only the 64-cell periodic slabs \code{radiation_m1}, \code{radiation_m2} and \code{radiation_m3} accept frequency groups.
-They update the gas momentum and energy by local exchange at fixed density, with no gas advection.
+The original grouped comparisons use the 64-cell periodic slabs \code{radiation_m1}, \code{radiation_m2} and \code{radiation_m3}.
+The later grouped $\M{4}$ driver uses the full relativistic collision operator of Section~\ref{sec:pairs}.
+The three original drivers update gas momentum and energy by local exchange at fixed density, with no gas advection.
 All three grouped models allow orders one through four. The gray slab uses first order for $\M{1}$ and orders one through four for the higher ranks.
 The driver converts dimensionless edges $h_{\rm P}\nu_i/(k_{\rm B}T_{\rm ref})$ to fixed frequencies using the initial gas temperature $T_{\rm ref}$.
 It partitions the initial radiation profile in the proportions $B_b(T_{\rm ref})/(a_rT_{\rm ref}^4)$.
@@ -270,7 +273,7 @@ The first-order gray finite-volume suite includes two wall shocks and a radiatin
 The heating and cooling spheres keep the material stationary.
 Separate planar calculations use a local Lax--Friedrichs flux for all three ranks, including at a beam crossing.
 For pure streaming or absorption of two prescribed rays, the higher-rank planar drivers check that the moments remain in the span of those rays and remove roundoff outside it.
-The periodic patch calculations use first-order gray finite volumes for streaming and stationary isotropic scattering. They omit frequency groups and exchange with a dynamical gas.
+The transport-only periodic patch calculations use first-order gray finite volumes for streaming and stationary isotropic scattering. They omit frequency groups and exchange with a dynamical gas.
 
 \runin{An open beam inlet}
 In the crossing-beam problem (R03), prescribing the net flux at the bottom boundary traps any light that returns to the inlet.

@@ -1,8 +1,9 @@
 \noindent\lab{Abstract}\enspace
-OctoII solves gas dynamics, radiation transport and self-gravity on Cartesian meshes.
-A common adaptive hierarchy supports clustered patches and fixed-size octree blocks, with optional level subcycling.
-Newtonian gas can evolve on a grid that rotates and expands.
-We examine how refinement, angular closure and parallel execution affect the solutions and their cost.
+OctoII combines adaptive Cartesian meshes with high-order methods for gas dynamics, magnetohydrodynamics (MHD), radiation and gravity.
+Modal and nodal discontinuous Galerkin schemes evolve polynomials. The finite-volume alternative reconstructs them from cell averages by weighted essentially non-oscillatory (WENO) interpolation.
+We describe how the choice of evolved quantities determines the coupling to collisionless dark matter, pressureless dust, chemical species and nuclear reactions.
+The models range from Newtonian stellar equilibria to relativistic fluids on dynamical spacetimes.
+We examine conservation, accuracy and computational cost in selected systems.
 For a spherical blast during a quarter turn of the grid, the deficit in peak mean density relative to a stationary calculation fell from 9.31\% to 1.49\% as the finest spacing decreased from $1/32$ to $1/256$.
 For a 3D Alfv\'en wave on a changing mesh, subcycling reduced cell updates by 22.9\%. After one period the largest divergence coefficient and normal field jump with constrained transport were below $\pow{1.1}{-15}$.
 For smooth coupled gas and radiation, the measured rates on the finest two grids were 0.985, 1.911, 2.937 and 3.944 at orders one through four.

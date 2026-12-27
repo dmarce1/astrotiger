@@ -1,10 +1,14 @@
-# OctoII methods paper
+# OctoII: High-Order Adaptive Multiphysics Methods for Computational Astrophysics
 
 [Main LaTeX source](octoII.tex) · [References](references.bib) · [Figure script](figures.py) · [Numerical data](data/)
 
 [Read the paper (PDF)](octoII.pdf) · [Download the source and measurement archive](octoII-source.zip) · [Solver release](https://github.com/dmarce1/octoII/tree/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6)
 
-The PDF identifies the final solver revision 7a9bb30. The original methods describe 210d90c. The update distinguishes changes in the numerical model, grid, reference and timing protocol. The manuscript distinguishes the 1,491-test baseline at `05f78fb` from [later measurements](#measurements-from-later-studies) on named revisions. The source ZIP supplies the LaTeX manuscript, twelve vector figures, their numerical inputs and the reduction scripts. The PDF and ZIP are separate files.
+Table 1 links to the numerical methods by physical system. The [implementation index](methods.csv) maps the 80 entries in the physics chart to the paper sections and the corresponding sources at `7a9bb30`. The descriptions cover the solver at that revision. Measurements retain the revisions on which they were obtained, including the 1,491-test baseline at `05f78fb`.
+
+The [finite-volume WENO reconstruction](weno.tex), [magnetic fluxes and constrained transport](fluids.tex), [dust and drag heating](matter.tex) and [particle–mesh dark matter](particles.tex) illustrate how OctoII couples different representations. The [analytical checks](examples.tex) compare a reconstructed discontinuity, force attenuation and slip decay. Run `python3 figures.py transfers` to reproduce that figure using NumPy and Matplotlib.
+
+The source ZIP includes the manuscript, thirteen vector figures, numerical inputs and reduction scripts. The PDF is supplied separately.
 
 ## Reproduce the December 27 update
 
@@ -30,7 +34,7 @@ To rebuild the ZIP from its own extracted records, create a fresh directory with
 
 ## Build the manuscript
 
-From this directory, run the following with a full TeX Live installation including latexmk, pdfLaTeX, BibTeX, newtx, Source Sans Pro and Bera Mono. The twelve vector figures are supplied. The manuscript has no external figure downloads or shell escape.
+From this directory, run the following with a full TeX Live installation including latexmk, pdfLaTeX, BibTeX, newtx, Source Sans Pro and Bera Mono. The thirteen vector figures are supplied. The manuscript has no external figure downloads or shell escape.
 
 ```sh
 mkdir -p output

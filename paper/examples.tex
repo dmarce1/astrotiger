@@ -1,0 +1,37 @@
+\subsection{Three checks with known answers}\label{sec:transferchecks}
+A single-cell test can expose a change in method that would be hard to diagnose in a full simulation.
+Figure~\ref{fig:transferchecks} evaluates three discrete formulas directly. Its curves are calculations from the stated inputs, independent of the historical test counts.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=\linewidth]{figures/transfers.pdf}
+\caption{Analytical checks on the update. Left, two mean-preserving reconstructions inside the last cell before a unit jump. Centre, the squared cloud transfer function for two particle offsets. Right, the fraction of initial slip remaining after a single backward Euler step with frozen drag coefficient, compared with exact exponential decay.}\label{fig:transferchecks}
+\end{figure}
+
+\runin{A correct mean can hide a bad face value}
+For three consecutive averages $(0,0,1)$ the optimal quadratic in the middle cell is $P_1(\xi)/4+P_2(\xi)/12$.
+It has the correct zero mean but its right trace is $1/3$.
+For CWENOZ at $h=1/8$, the left short stencil is constant, so its indicator vanishes.
+The normalized weight on this stencil approaches unity as $h$ decreases.
+The surface flux can therefore change substantially at fixed mass. These traces precede any positivity correction.
+
+\runin{A mass-conserving transfer can suppress a force}
+A sinusoidal particle mass perturbation probes both cloud-in-cell transfers.
+Shift every particle a fraction $f$ of a cell from its centre along one axis.
+The two neighbouring weights are $1-f$ and $f$.
+For spatial phase $\theta=kh$ the transfer and its adjoint give
+\begin{equation}
+ T(\theta,f)=\left|(1-f)+f\exp(\mathrm i\theta)\right|^2
+             =1-2f(1-f)(1-\cos\theta).
+\end{equation}
+Every offset preserves the mean. For a half-cell shift the Nyquist mode vanishes.
+The \sourceguide{tests/test_dark_matter.cpp}{shifted-wave test} uses $f=1/4$ on $8^3$ cells.
+The fundamental retains $T(\pi/4,1/4)\simeq0.8902$ of the response of the same discrete field operator before the two transfers.
+Comparing with a continuum force alone would mix this attenuation with the gradient and Poisson errors.
+
+\runin{Stability does not resolve a stopping time}
+For a constant drag coefficient, let $x=\Delta t K(1/\rho_g+1/\rho_d)$.
+At one stopping time the implicit step retains half the initial slip, while the continuous solution retains $e^{-1}\simeq0.368$.
+Both conserve total momentum. At ten stopping times the two fractions are $1/11$ and $\exp(-10)$.
+The difference is a time discretization error, even when the entire loss of kinetic energy appears as gas heat.
+The heated-box problem in Section~\ref{sec:dust} adds a temperature-dependent collision rate to this check.

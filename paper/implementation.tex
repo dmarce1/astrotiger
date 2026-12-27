@@ -16,6 +16,13 @@ The second- and fourth-order operators use two and four colours, respectively.
 Levels with complete vector groups share one temporary row. Narrow levels fall back to scalar sweeps.
 The convergence sum keeps its scalar order, and the build disables floating-point contraction in \code{src/gravity.cpp} to preserve agreement across vector widths.
 
+\runin{Rounding conventions}
+The \sourceguide{src/floating_point.cmake}{current build} disables fast math and automatic multiply--add contraction on the host and device.
+The kernels request a fused multiply--add explicitly where one rounding is intended.
+For a difference of products that should vanish under reflection, fusing just one product can expose the rounding residual of the other.
+The WENO reconstruction therefore rounds both signed products alike when forming the slope of a mirrored stencil.
+Even with these conventions the order of a parallel reduction can affect the last bits.
+
 \runin{Measured effect on a stellar calculation}
 Two earlier experiments recorded in \texttt{4b9e3aa} used one Sagan core, four double-precision lanes and ten stellar cases on $8^3$ elements with $16^3$ gravity cells.
 Each speedup is the median of six paired scalar-to-vector time ratios, summing the ten cases before division.
