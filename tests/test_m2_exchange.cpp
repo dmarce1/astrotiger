@@ -1,15 +1,20 @@
 #include <array>
 #include <cfenv>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 
 #include <gtest/gtest.h>
 
+#include "constants.hpp"
 #include "hyper_subgrid.hpp"
 #include "imex_runge_kutta.hpp"
 #include "m2_exchange.hpp"
 #include "m2_state.hpp"
+#include "m2_transport.hpp"
+#include "m3_transport.hpp"
+#include "m4_transport.hpp"
 
 namespace {
 
@@ -18,6 +23,69 @@ constexpr double gammaGas = 5.0 / 3;
 
 template <int order>
 using Grid = HyperSubgrid<double, 1, width, order, ImexTransport<order>, M2State>;
+
+TEST(M2Exchange, RejectNonfiniteMaterialBeforeRateOrNoOp) {
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    radiation::M2 const initial{3., 0., 0., 0., 1., 0., 0., 1.};
+    std::array<double, 4> const gas{0., 0., 0., 1.};
+    auto const check = [&](double rho, double mu, double gamma, Opacities op, double dt) {
+        auto u = initial;
+        auto material = gas;
+        EXPECT_THROW(radiation::m2StageRate(u, material, rho, mu, op, gamma, dt, 1., true),
+            std::invalid_argument);
+        EXPECT_THROW(radiation::solveImplicitM2(
+                         u, material, rho, mu, op, gamma, dt, nullptr, 1., true),
+            std::invalid_argument);
+        EXPECT_EQ(u, initial);
+        EXPECT_EQ(material, gas);
+    };
+    check(inf, 1, 2, {}, 0);
+    check(1, inf, 2, {}, 0);
+    check(1, 1, inf, {}, 0);
+    check(1, 1, 2, {}, inf);
+    check(1, 1, 2, {inf, 1., 0.}, 0);
+    check(1, 1, 2, {0., inf, 0.}, 0);
+}
+
+// At rest the temperature depends on mu times the specific internal
+// energy. Reciprocal powers of two preserve it exactly, including where
+// the individual fourth powers are outside the range of a double.
+TEST(M2Exchange, FiniteEmissionAtExtremeTemperatureScales) {
+    struct RestoreUnits {
+        double const previous = getUnits().code2cm();
+        ~RestoreUnits() {
+            setLengthScale(previous);
+        }
+    } restore;
+    setLengthScale(1);
+    auto const check = [](auto const& u, auto stage) {
+        auto const rate = [&](double mu, double dt) {
+            return stage(u, {0., 0., 0., 1. / mu}, 1., mu, {1., 1., 0.}, 2., dt, 1., true);
+        };
+        auto const reference = rate(1., 0.);
+        for (double const mu : {0x1p230, 0x1p300, 0x1p-320}) {
+            SCOPED_TRACE(mu);
+            std::feclearexcept(FE_ALL_EXCEPT);
+            auto const actual = rate(mu, 0.);
+            EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+            for (std::size_t i = 0; i < u.size(); ++i) {
+                EXPECT_NEAR(actual[i], reference[i], 2.e-14 * std::abs(reference[0])) << i;
+            }
+            // A small positive diagonal also exercises the thermal solve.
+            // Both the relative heat change and optical depth are < 1e-20.
+            auto const implicit = rate(mu, 0x1p-400);
+            EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+            EXPECT_NEAR(implicit[0], reference[0], 2.e-14 * std::abs(reference[0]));
+        }
+    };
+    for (double const e : {1., 1.e-12}) {
+        check(radiation::M2{e, 0., 0., 0., e / 3, 0., 0., e / 3}, radiation::m2StageRate);
+        check(radiation::M3{e, 0., 0., 0., e / 3, 0., 0., e / 3}, radiation::m3StageRate);
+        radiation::M4 u{e, 0., 0., 0., e / 3, 0., 0., e / 3};
+        radiation::setIsotropicFourth(u);
+        check(u, radiation::m4StageRate);
+    }
+}
 
 TEST(M2Exchange, StationaryGasWithTinyDensityKeepsPositiveHeat) {
     constexpr double rho = 0x1p-600, e = rho / 1024;
