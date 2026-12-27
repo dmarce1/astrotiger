@@ -147,7 +147,11 @@ void quiet() {
     auto remote = mesh;
     auto const r = amr::distributed::advance(remote, 0., dt, 1, Mode::subcycle, L, 1.);
     checkBackend(r);
-    auto const step = reference([&] { return gravity.advance(0., dt, Mode::subcycle); });
+    // Leave the serial field on the CPU, but use the same CUDA transport
+    // here to isolate the kicks on the nearly constant outer patches.
+    // The general cases below also compare against all-CPU evolution.
+    if (gravity.resident()) throw std::runtime_error("Expected CPU reference field");
+    auto const step = gravity.advance(0., dt, Mode::subcycle);
     if (r.time != dt || r.fineSteps != 2 || step != dt)
         throw std::runtime_error("quiet step");
     Errors errors;

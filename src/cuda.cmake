@@ -21,7 +21,10 @@ foreach(target gravity amr_mhd amr_parallel)
 endforeach()
 if(BUILD_TESTING)
   add_executable(cuda_euler_work_checks tests/cuda_euler_work.cu)
-  set_target_properties(cuda_euler_work_checks PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
+  # The CUDA link driver can be the host compiler. Keep nvcc-only
+  # flags on compilation and let CMake supply the CUDA runtime at link.
+  set_target_properties(cuda_euler_work_checks PROPERTIES LINKER_LANGUAGE CXX
+    CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
   target_include_directories(cuda_euler_work_checks PRIVATE ${PROJECT_SOURCE_DIR}/src)
   target_link_libraries(cuda_euler_work_checks PRIVATE astro_cuda)
   add_test(NAME AmrGravity.CudaColdMortarWork COMMAND cuda_euler_work_checks)
