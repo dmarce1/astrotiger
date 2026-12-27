@@ -1,9 +1,10 @@
 # Composable manufactured solutions
 
 `mms_physics` checks AstroTiger physics kernels separately and in combination
-using a common second-order, periodic, cell-centered test integrator. The
-existing `mms_convergence` driver continues to exercise the 3D DG integrators.
-Use that driver for DG order, limiter and ADER studies.
+using a common second-order, periodic, cell-centered test integrator. For
+orders 1 through 4 on the production spatial solvers see
+[the 3D DG study](dg.md). The original `mms_convergence` driver also
+supports Euler ADER comparisons.
 
 [Measured convergence](validation.md) includes all 47 selections and five finer studies.
 

@@ -146,6 +146,7 @@ class Grid {
         int const lines = axis == 0 ? d.ny : d.nx;
         int const planes = axis == 2 ? d.ny : d.nz;
         bool const wrap = periodic[axis];
+        double const boundaryWeight = weight * delta * d.volume();
         double const halfGdx = d.name == "rayleigh_taylor" && axis == 1 ?
             0.5 * kRayleighTaylorGravity * d.dx : 0;
         for (int plane = 0; plane < planes; ++plane) {
@@ -180,11 +181,14 @@ class Grid {
                     State const right = k + 1 < n ?
                         solveRiemannProblem(faces[k].hi, faces[k + 1].lo, axis) :
                         (wrap ? first : boundaryFlux(d, faces[k].hi, axis, 1, line, t, plane));
-                    to[base + k * stride] += delta * (left - right);
+                    auto& state = to[base + k * stride];
+                    for (int f = 0; f < State::fieldCount(); ++f) {
+                        state[f] = std::fma(delta, left[f] - right[f], state[f]);
+                    }
                     left = right;
                 }
-                budget.mass += weight * delta * d.volume() * (first.getDensity() - left.getDensity());
-                budget.energy += weight * delta * d.volume() * (first.getEnergy() - left.getEnergy());
+                budget.mass += boundaryWeight * (first.getDensity() - left.getDensity());
+                budget.energy += boundaryWeight * (first.getEnergy() - left.getEnergy());
             }
         }
     }

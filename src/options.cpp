@@ -257,9 +257,10 @@ bool processOptions(int argc, char* argv[]) {
             "radiation_hydro_3d radiation level cap (default amr.levels)")
         ("amr.radiationThreshold", po::value<double>(&opts.amr.radiationThreshold),
             "radiation_hydro_3d radiation energy jump (default amr.threshold)")
-        ("amr.regridInterval", withDefault(opts.amr.regridInterval),
-            "synchronized steps between regrids (zero keeps the initial mesh)")
-        ("amr.subcycle", withDefault(opts.amr.subcycle), "take two fine steps per coarse step")
+        ("amr.regridInterval", po::value(&opts.amr.regridInterval),
+            "cycles per regrid (default four fine steps, zero freezes the mesh)")
+        ("amr.subcycle", po::value(&opts.amr.subcycle),
+            "take two fine steps per parent step (default on for supported AMR)")
         ("amr.parallel", withDefault(opts.amr.parallel), "schedule independent patches on HPX workers")
         ("amr.distributed", withDefault(opts.amr.distributed), "distribute AMR patches over HPX localities")
         ("amr.partition", po::value<std::string>()->default_value("level"),
@@ -314,7 +315,7 @@ bool processOptions(int argc, char* argv[]) {
         ("radiation.clightRsla", withDefault(opts.radiation.clightRsla),
             "radiation retardation factor c/c_hat (1 for full light speed)")
         ("radiation.groupEdges", po::value(&opts.radiation.groupEdges),
-            "internal h nu/(kB T_ref) edges, comma separated (radiation_m1 through radiation_m4)")
+            "internal h nu/(kB T_ref) edges, comma separated (radiation_m1 through radiation_m4 or radiation_fld)")
         ("radiation.absorption", po::value(&opts.radiation.absorption),
             "absorption per code length, scalar or comma-separated by group (default 10)")
         ("radiation.scattering", po::value(&opts.radiation.scattering),
@@ -438,13 +439,18 @@ bool processOptions(int argc, char* argv[]) {
         bool const sphere = opts.run.mode == "sphere";
         if (opts.amr.levels) {
             if ((!values["amr.layout"].defaulted() && opts.amr.layout != "octree") ||
-                (!values["amr.blockSize"].defaulted() && opts.amr.blockSize != 1) ||
-                opts.amr.subcycle || opts.amr.distributed) {
+                (!values["amr.blockSize"].defaulted() && opts.amr.blockSize != 1)) {
                 throw std::invalid_argument(
-                    "MCFLD requires synchronized, single-locality octree AMR with one cell per leaf");
+                    "MCFLD requires octree AMR with one cell per leaf");
             }
             opts.amr.layout = "octree";
             opts.amr.blockSize = 1;
+        }
+        if (opts.amr.distributed && !opts.amr.levels) {
+            throw std::invalid_argument("Distributed MCFLD requires amr.levels > 0");
+        }
+        if (opts.amr.batchCycles > 1) {
+            throw std::invalid_argument("MCFLD synchronizes at every coarse step");
         }
         if (values["grid.boxLength"].defaulted()) {
             opts.grid.boxLength = sphere ? 1.e10 : 100.;
@@ -627,13 +633,21 @@ bool processOptions(int argc, char* argv[]) {
     auto benchmark = opts.run.problem;
     std::replace(benchmark.begin(), benchmark.end(), '-', '_');
     if (opts.radiation.grouped()) {
-        if (benchmark == "radiation_m4") {
+        if (benchmark == "radiation_fld" || benchmark == "fld") {
+            if (opts.radiation.compton != radiation::Compton::none ||
+                values.count("radiation.gasTemperature") ||
+                (values.count("radiation.redistribution") && opts.radiation.redistribution != "none")) {
+                throw std::invalid_argument(
+                    "Stationary FLD supports absorption and elastic scattering at fixed band edges");
+            }
+        } else if (benchmark == "radiation_m4") {
             if (opts.radiation.compton != radiation::Compton::full) {
                 throw std::invalid_argument("Grouped M4 requires full Comptonization");
             }
         } else if (benchmark != "radiation_m1" && benchmark != "radiation_m2" &&
             benchmark != "radiation_m3") {
-            throw std::invalid_argument("Frequency groups require radiation_m1 through radiation_m4");
+            throw std::invalid_argument(
+                "Frequency groups require radiation_m1 through radiation_m4 or radiation_fld");
         }
     }
     auto const &hydro = opts.hydro;
@@ -804,7 +818,11 @@ bool processOptions(int argc, char* argv[]) {
             throw std::invalid_argument("Invalid radiation AMR width, levels or threshold");
         }
     }
-    if (opts.amr.subcycle && !opts.amr.levels && opts.amr.radiationLevels <= 0) {
+    bool const refined = opts.amr.levels > 0 || opts.amr.radiationLevels > 0;
+    if (!values.count("amr.subcycle"))
+        opts.amr.subcycle = refined;
+    opts.amr.regridByFineStep = opts.amr.subcycle && !values.count("amr.regridInterval");
+    if (opts.amr.subcycle && !refined) {
         throw std::invalid_argument("--amr.subcycle requires --amr.levels > 0");
     }
     if (opts.checkpoint.interval < 0) {

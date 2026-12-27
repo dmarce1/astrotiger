@@ -33,12 +33,12 @@ struct SodSolver {
         double const xi = x / t;
         if (isLeftRarefaction_) {
             auto const aL = soundSpeed(rhoL_, pL_);
-            double const aStarL = aL * std::pow(pStar_ / pL_, (gamma_ - 1.0) / (2.0 * gamma_));
             double const sHead = uL_ - aL;
-            double const sTail = pStar_ == 0 ? uL_ + 2 * aL / (gamma_ - 1) : uStar_ - aStarL;
             if (xi <= sHead) {
                 return std::tie(rhoL_, uL_, pL_);
             }
+            double const sTail = pStar_ == 0 ? uL_ + 2 * aL / (gamma_ - 1)
+                : uStar_ - aL * std::pow(pStar_ / pL_, (gamma_ - 1) / (2 * gamma_));
             if (xi < sTail) {
                 return fan(rhoL_, uL_, pL_, aL, xi, 1);
             }
@@ -50,12 +50,12 @@ struct SodSolver {
         }
         if (isRightRarefaction_) {
             auto const aR = soundSpeed(rhoR_, pR_);
-            double const aStarR = aR * std::pow(pStar_ / pR_, (gamma_ - 1.0) / (2.0 * gamma_));
             double const sHead = uR_ + aR;
-            double const sTail = pStar_ == 0 ? uR_ - 2 * aR / (gamma_ - 1) : uStar_ + aStarR;
             if (xi >= sHead) {
                 return std::tie(rhoR_, uR_, pR_);
             }
+            double const sTail = pStar_ == 0 ? uR_ - 2 * aR / (gamma_ - 1)
+                : uStar_ + aR * std::pow(pStar_ / pR_, (gamma_ - 1) / (2 * gamma_));
             if (xi > sTail) {
                 return fan(rhoR_, uR_, pR_, aR, xi, -1);
             }
@@ -148,9 +148,9 @@ private:
                 .125L * jump * (static_cast<long double>(rhoL_) + rhoR_) * (aL + aR);
             double p = std::max(lower, guess);
             for (int i = 0; i < 64; ++i) {
-                double fL, dfdpL, fR, dfdpR;
-                fSide(p, rhoL_, pL_, aL, fL, dfdpL);
-                fSide(p, rhoR_, pR_, aR, fR, dfdpR);
+                double dfdpL, dfdpR;
+                double const fL = fSide(p, rhoL_, pL_, aL, &dfdpL);
+                double const fR = fSide(p, rhoR_, pR_, aR, &dfdpR);
                 double const next = std::max(lower, p - (fL + fR + jump) / (dfdpL + dfdpR));
                 if (std::abs(next - p) <= 1e-12 * next) {
                     pStar_ = next;
@@ -163,30 +163,30 @@ private:
             }
         }
         uStar_ = 0.5 * (uL_ + uR_) +
-            0.5 * (fSideValue(pStar_, rhoR_, pR_, aR) - fSideValue(pStar_, rhoL_, pL_, aL));
+            0.5 * (fSide(pStar_, rhoR_, pR_, aR) - fSide(pStar_, rhoL_, pL_, aL));
         isLeftRarefaction_ = pStar_ <= pL_;
         isRightRarefaction_ = pStar_ <= pR_;
         rhoStarL_ = starDensity(rhoL_, pL_);
         rhoStarR_ = starDensity(rhoR_, pR_);
     }
-    void fSide(double p, double rho, double p0, double a0, double& f, double& dfdp) const {
+    // Only Newton iteration needs the derivative. In particular, avoid
+    // another power per rarefaction when recovering the contact velocity.
+    double fSide(double p, double rho, double p0, double a0, double* dfdp = nullptr) const {
         if (p > p0) {
             double const A = (2. / (gamma_ + 1)) / rho;
             double const B = (gamma_ - 1.0) / (gamma_ + 1.0) * p0;
             // The quotient can underflow or overflow even when its root fits.
             double const sqrtTerm = std::sqrt(A) / std::sqrt(p + B);
-            f = (p - p0) * sqrtTerm;
-            dfdp = sqrtTerm * (1.0 - 0.5 * (p - p0) / (p + B));
-        } else {
-            double const exponent = (gamma_ - 1.0) / (2.0 * gamma_);
-            f = 2.0 * a0 / (gamma_ - 1.0) * std::expm1(exponent * logRatio(p, p0));
-            dfdp = (1.0 / (rho * a0)) * std::pow(p / p0, exponent - 1.0);
+            if (dfdp) {
+                *dfdp = sqrtTerm * (1.0 - 0.5 * (p - p0) / (p + B));
+            }
+            return (p - p0) * sqrtTerm;
         }
-    }
-    double fSideValue(double p, double rho, double p0, double a0) const {
-        double f{}, dummy;
-        fSide(p, rho, p0, a0, f, dummy);
-        return f;
+        double const exponent = (gamma_ - 1.0) / (2.0 * gamma_);
+        if (dfdp) {
+            *dfdp = (1.0 / (rho * a0)) * std::pow(p / p0, exponent - 1.0);
+        }
+        return 2.0 * a0 / (gamma_ - 1.0) * std::expm1(exponent * logRatio(p, p0));
     }
     double gamma_;                      // Ratio of specific heats.
     double rhoL_, uL_, pL_;             // Initial density, velocity and pressure on the left.

@@ -223,7 +223,7 @@ struct Entropy {
             while (true) {
                 State trial;
                 for (int i = 0; i < fields; ++i) {
-                    trial[i] = alpha[i] + fraction * step[i];
+                    trial[i] = std::fma(fraction, step[i], alpha[i]);
                 }
                 if (fit.evaluate(trial, target) &&
                     fit.objective <= bound - 1e-4 * fraction * descent) {

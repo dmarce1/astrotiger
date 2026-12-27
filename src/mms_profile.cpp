@@ -132,17 +132,8 @@ Profile::Profile(Filter const filter) {
     });
 }
 
-Sample Profile::operator()(std::array<double, 3> const& x, double const time) const {
-    std::array<double, 4> cosine, sine;
-    for (int d = 0; d < 4; ++d) {
-        double const phase = kPeriodFactor * (d == 0 ? time : x[d - 1]);
-        cosine[d] = std::cos(phase);
-        sine[d] = std::sin(phase);
-    }
-    return evaluate(cosine, sine);
-}
-
-Sample Profile::evaluate(
+template <bool slopes>
+auto Profile::compute(
     std::array<double, 4> const& cosine, std::array<double, 4> const& sine) const {
     Sample sample;
     sample.value = kMean;
@@ -150,7 +141,8 @@ Sample Profile::evaluate(
         auto const& wave = waves_[i];
         for (size_t f = 0; f < kMean.size(); ++f) {
             sample.value[f] += wave.cosine[f] * cosine[i] + wave.sine[f] * sine[i];
-            sample.derivative[i][f] = wave.sine[f] * cosine[i] - wave.cosine[f] * sine[i];
+            if constexpr (slopes)
+                sample.derivative[i][f] = wave.sine[f] * cosine[i] - wave.cosine[f] * sine[i];
         }
     }
     size_t next = 4;
@@ -165,10 +157,12 @@ Sample Profile::evaluate(
             for (size_t f = 0; f < kMean.size(); ++f) {
                 sample.value[f] += plus.cosine[f] * cp + plus.sine[f] * sp +
                     minus.cosine[f] * cm + minus.sine[f] * sm;
-                double const dp = plus.sine[f] * cp - plus.cosine[f] * sp;
-                double const dm = minus.sine[f] * cm - minus.cosine[f] * sm;
-                sample.derivative[i][f] += dp - dm;
-                sample.derivative[j][f] += dp + dm;
+                if constexpr (slopes) {
+                    double const dp = plus.sine[f] * cp - plus.cosine[f] * sp;
+                    double const dm = minus.sine[f] * cm - minus.cosine[f] * sm;
+                    sample.derivative[i][f] += dp - dm;
+                    sample.derivative[j][f] += dp + dm;
+                }
             }
         }
     }
@@ -190,19 +184,59 @@ Sample Profile::evaluate(
             }
             for (size_t f = 0; f < kMean.size(); ++f) {
                 sample.value[f] += wave.cosine[f] * cp + wave.sine[f] * sp;
-                double const slope = wave.sine[f] * cp - wave.cosine[f] * sp;
-                for (int d = 0; d < 4; ++d) {
-                    sample.derivative[d][f] += k[d] * slope;
+                if constexpr (slopes) {
+                    double const slope = wave.sine[f] * cp - wave.cosine[f] * sp;
+                    for (int d = 0; d < 4; ++d) {
+                        sample.derivative[d][f] += k[d] * slope;
+                    }
                 }
             }
         }
     }
-    for (auto& derivative : sample.derivative) {
-        for (double& value : derivative) {
-            value *= kPeriodFactor;
+    if constexpr (slopes) {
+        for (auto& derivative : sample.derivative)
+            for (double& value : derivative)
+                value *= kPeriodFactor;
+        return sample;
+    } else {
+        return sample.value;
+    }
+}
+
+namespace {
+
+struct Phases {
+    std::array<double, 4> cosine, sine;
+
+    Phases(std::array<double, 3> const& x, double time) {
+        for (int d = 0; d < 4; ++d) {
+            double const phase = kPeriodFactor * (d == 0 ? time : x[d - 1]);
+            cosine[d] = std::cos(phase);
+            sine[d] = std::sin(phase);
         }
     }
-    return sample;
+};
+
+}    // namespace
+
+Sample Profile::operator()(std::array<double, 3> const& x, double time) const {
+    Phases const p(x, time);
+    return compute<true>(p.cosine, p.sine);
+}
+
+Sample Profile::evaluate(
+    std::array<double, 4> const& cosine, std::array<double, 4> const& sine) const {
+    return compute<true>(cosine, sine);
+}
+
+std::array<double, 9> Profile::valuesAt(std::array<double, 3> const& x, double time) const {
+    Phases const p(x, time);
+    return compute<false>(p.cosine, p.sine);
+}
+
+std::array<double, 9> Profile::values(
+    std::array<double, 4> const& cosine, std::array<double, 4> const& sine) const {
+    return compute<false>(cosine, sine);
 }
 
 }    // namespace mms

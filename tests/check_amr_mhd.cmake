@@ -13,7 +13,7 @@ function(check_restart problem cleaning stepping)
   if(stepping STREQUAL "subcycle")
     list(APPEND cmd --amr.subcycle=true --run.finalTime=0.012)
   else()
-    list(APPEND cmd --run.finalTime=0.006)
+    list(APPEND cmd --amr.subcycle=false --run.finalTime=0.006)
   endif()
   if(stepping STREQUAL "subcycle" AND problem STREQUAL "orszag_tang")
     # The default buffered tiles refine the entire vortex. Keep both levels

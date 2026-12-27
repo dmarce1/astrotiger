@@ -36,9 +36,10 @@ Conserved sources(fo_ccz4::State const &g, Point const &gas, double damping) {
     auto const &inv = gas.metric.inv;
     for (int k = 0; k < 3; ++k) {
         double const bk = gas.primitive.magnetic[k];
-        rate[cleaning] += scale * bk * g[A + k];
+        rate[cleaning] = std::fma(scale * bk, g[A + k], rate[cleaning]);
         for (int j = 0; j < 3; ++j) {
-            rate[magnetic + j] -= gas.volume * bk * g[B(k, j)];
+            auto &field = rate[magnetic + j];
+            field = std::fma(-gas.volume * bk, g[B(k, j)], field);
         }
         if (psi == 0) {
             continue;
@@ -55,7 +56,8 @@ Conserved sources(fo_ccz4::State const &g, Point const &gas, double damping) {
             for (int m = 0; m < 3; ++m) {
                 change -= 2 * inv[j][m] * contracted[m];
             }
-            rate[magnetic + j] += scale * psi * gas.phi2 * change;
+            auto &field = rate[magnetic + j];
+            field = std::fma(scale * psi * gas.phi2, change, field);
         }
     }
     return rate;

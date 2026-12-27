@@ -123,11 +123,11 @@ Conserved Point::flux(fo_ccz4::State const &g, Conserved const &u, int axis) con
     double const transport = lapse * v - g[fo_ccz4::beta + axis];
     double const pressure = lapse * volume * primitive.pressure;
     Conserved result;
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < tau; ++i) {
         result[i] = u[i] * transport;
     }
     result[axis] += pressure;
-    result[tau] += pressure * v;
+    result[tau] = std::fma(pressure, v, u[tau] * transport);
     return result;
 }
 

@@ -90,9 +90,10 @@ TEST(McfldCuda, BallisticCoarseFineAndPeriodicCrossings) {
     }
 }
 
-void compareBackends(bool refined, RadiationMode mode) {
+void compareBackends(bool refined, RadiationMode mode, bool subcycle = false) {
     SCOPED_TRACE(refined ? "octree" : "uniform");
     auto c = setup(refined, mode);
+    c.subcycle = subcycle;
     // Exercise both momentum feedback and prescribed-velocity work.
     c.hydro = mode == RadiationMode::imc;
     if (c.hydro && !refined) {
@@ -129,6 +130,12 @@ void compareBackends(bool refined, RadiationMode mode) {
     EXPECT_GT(b.crossings, 0u);
     EXPECT_EQ(a.crossings, b.crossings);
     EXPECT_EQ(a.radiationRetries, b.radiationRetries);
+    EXPECT_EQ(a.radiationSubsteps, b.radiationSubsteps);
+    EXPECT_EQ(a.diffusionLeafSteps, b.diffusionLeafSteps);
+    if (subcycle) {
+        EXPECT_EQ(b.radiationSubsteps, 2);
+        EXPECT_EQ(b.diffusionLeafSteps, 4u);
+    }
     EXPECT_NEAR((a.mcToDiffusion - b.mcToDiffusion).value(), 0., 2.e-12);
     EXPECT_NEAR((a.diffusionToMc - b.diffusionToMc).value(), 0., 2.e-12);
     EXPECT_NEAR((a.externalWork - b.externalWork).value(), 0., 2.e-12);
@@ -180,6 +187,13 @@ TEST(McfldCuda, MovingHybridMatchesCpu) {
     }
     compareBackends(false, RadiationMode::hybrid);
     compareBackends(true, RadiationMode::hybrid);
+}
+
+TEST(McfldCuda, SubcycledHybridMatchesCpu) {
+    if (!cudaTransportAvailable()) {
+        GTEST_SKIP() << "MCFLD needs a CUDA device with SM 6.0 or newer";
+    }
+    compareBackends(true, RadiationMode::hybrid, true);
 }
 
 TEST(McfldCuda, DiffusionMatchesCpuOnMultipleBlocksAndSplitFaces) {

@@ -31,8 +31,10 @@ def pairs(folder):
     times, abundance, bands = samples(folder)
     change = (abundance - abundance[:, :1]) * np.array([[1.e7], [1.e5]])
     scale = max(.1, np.ceil(np.max(np.abs(bands))*10)/10)
-    for i, time in enumerate(times):
-        image, draw = canvas("When light becomes matter", "AstroTiger   /   M4   ·   64 cells   ·   6 photon bands", time*1.e4)
+    bounds = [limits(row) for row in change]
+    scaled = times*1.e4
+    for i, time in enumerate(scaled):
+        image, draw = canvas("When light becomes matter", "AstroTiger   /   M4   ·   64 cells   ·   6 photon bands", time)
         label(draw, 975, 48, "Time in 10⁻⁴ units", 18, MUTED, "rm")
         for k, (color, text, power) in enumerate(((MINT, "No positrons initially", "10⁻⁷"),
                                                  (GOLD, "Initial abundance 0.02", "10⁻⁵"))):
@@ -47,7 +49,7 @@ def pairs(folder):
             label(draw, x+469, 360, "x = 1", 16, MUTED, "rm")
             label(draw, x+235, 360, "Slab position", 16, MUTED, "mm")
             plot(draw, (x, 454, x+469, 599), f"Change in mean positron abundance   /   {power}",
-                 times[:i+1]*1.e4, 5., [("", color, change[k,:i+1])], limits(change[k]),
+                 scaled[:i+1], 5., [("", color, change[k,:i+1])], bounds[k],
                  "Time   /   10⁻⁴")
         label(draw, 48, 694, "Band energy change", 17, MUTED)
         image.paste(field(np.linspace(0., 1., 192)[None,:], 1., (192, 13), "RdBu_r"), (332,688))

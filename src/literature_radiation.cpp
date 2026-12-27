@@ -87,6 +87,7 @@ namespace {
                 left = interior(cells.back(), cells.front(), close<order>(cells.back()), r);
             }
             Face const wrap = left;
+            double const duration = p.test == Test::suOlson ? std::clamp(10 - time, 0., dt) : dt;
             boundary += step * p.area(0) * (left.rad.e + left.gas[2]);
             for (int i = 0; i < n; ++i) {
                 auto& cell = cells[i];
@@ -115,7 +116,8 @@ namespace {
                     right = wrap;
                 }
                 double const a = p.area(i), b = p.area(i + 1), v = p.volume(i);
-                double const w = step / v / p.ratio;
+                double const gasWeight = step / v;
+                double const w = gasWeight / p.ratio;
                 auto& u = cell.u;
                 auto const old = u;
                 u.e += w * (a * left.rad.e - b * right.rad.e);
@@ -126,8 +128,6 @@ namespace {
                 if constexpr (order == 3) {
                     u.q += w * (a * left.rad.q - b * right.rad.q + 1.5 * (b - a) * (old.p - r));
                 }
-                double const duration =
-                    p.test == Test::suOlson ? std::clamp(10 - time, 0., dt) : dt;
                 double const source = cell.source * duration;
                 deposited += v * source;
                 u.e += source / p.ratio;
@@ -138,9 +138,9 @@ namespace {
                 if (p.moving) {
                     double const pressure = g.getPressure();
                     for (int f = 0; f < Gas::kFields; ++f) {
-                        g[f] += step / v * (a * left.gas[f] - b * right.gas[f]);
+                        g[f] += gasWeight * (a * left.gas[f] - b * right.gas[f]);
                     }
-                    g[0] += step / v * (b - a) * pressure;
+                    g[0] += gasWeight * (b - a) * pressure;
                     if (p.test == Test::dust) {
                         // Skinner & Ostriker (2013), after eq. 112. Add
                         // stationary atmosphere with zero net momentum and

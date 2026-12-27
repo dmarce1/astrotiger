@@ -3,13 +3,13 @@
 #pragma once
 
 #include "constants.hpp"
-#include "opacities.hpp"
 
 namespace stellar_opacity {
 
 // Column density in g/cm² across one code length.
 inline long double columnDensity(double const rho, Units const& units) {
-    return static_cast<long double>(rho) * (units.code2g() / units.code2cm()) / units.code2cm();
+    double const length = units.code2cm();
+    return static_cast<long double>(rho) * (units.code2g() / length) / length;
 }
 
 inline long double idealTemperature(
@@ -20,6 +20,16 @@ inline long double idealTemperature(
     return (gamma - 1.L) * mu * (constants.amu / constants.kB) * sqr(constants.c) * e / rho;
 }
 
-Opacities fit(long double column, long double rhoCgs, long double T, double X, double Z);
+// Only the analytic model needs to form a fitted Rosseland extinction.
+struct Fit {
+    long double ffBf;
+    double scattering;
+
+    double planck(double const Z) const {
+        return double(30.262 * (Z + 0.0001) * ffBf);
+    }
+};
+
+Fit fit(long double column, long double rhoCgs, long double T, double X);
 
 }    // namespace stellar_opacity

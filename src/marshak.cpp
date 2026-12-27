@@ -94,6 +94,8 @@ namespace {
             if (!(time + dt > time)) {
                 throw std::runtime_error("Marshak time step stalled");
             }
+            double const courant = dt / (ratio * dx);
+            double const reducedDt = dt / ratio;
             auto left = boundaryFlux(rad.front(), -1, 4);
             auto const right = boundaryFlux(rad.back(), 1, cold);
             injected += dt * (left[0] - right[0]);
@@ -112,14 +114,14 @@ namespace {
                     flux = next;
                 }
                 for (std::size_t f = 0; f < N; ++f) {
-                    u[f] += dt / (ratio * dx) * (left[f] - face[f]);
+                    u[f] += courant * (left[f] - face[f]);
                 }
                 // Put E last and damp departures from isotropic emission.
                 if constexpr (N == 5)
                     u[4] -= u[0] / 5;
                 u[2] -= u[0] / 3;
                 std::swap(u[0], u.back());
-                stationaryExchange(u, material[i], kMarshakOpacities, dt / ratio, ratio);
+                stationaryExchange(u, material[i], kMarshakOpacities, reducedDt, ratio);
                 std::swap(u[0], u.back());
                 u[2] += u[0] / 3;
                 if constexpr (N == 5)

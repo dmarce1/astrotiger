@@ -94,7 +94,7 @@ namespace {
                 r = s.source[i] - s.row(i, s.x);
                 s.direction[i] = r / s.diagonal[i];
             } else {
-                s.x[i] += control->alpha * s.direction[i];
+                s.x[i] = __fma_rn(control->alpha, s.direction[i], s.x[i]);
                 r = s.residual[i] - control->alpha * s.product[i];
             }
             s.residual[i] = r;
@@ -145,7 +145,7 @@ namespace {
             return;
         int const i = blockIdx.x * blockDim.x + threadIdx.x;
         if (i < s.count) {
-            s.direction[i] = s.residual[i] / s.diagonal[i] + control->beta * s.direction[i];
+            s.direction[i] = __fma_rn(control->beta, s.direction[i], s.residual[i] / s.diagonal[i]);
         }
     }
 }    // namespace

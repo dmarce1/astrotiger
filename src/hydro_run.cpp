@@ -13,6 +13,7 @@
 #include "amr_hydro.hpp"
 #include "amr_io.hpp"
 #include "amr_launch.hpp"
+#include "amr_regrid.hpp"
 #include "checkpoint.hpp"
 #include "euler_state.hpp"
 #ifdef ASTROTIGER_HELMHOLTZ
@@ -136,7 +137,7 @@ static void evolvePatches(Run const &run, std::string const &base, auto initiali
     }
     auto const stepping = options.subcycle ? amr::TimeStepping::subcycle :
                                              amr::TimeStepping::synchronized;
-    int step = 0, changes = 0;
+    int step = 0, changes = 0, regridOffset = 0;
     size_t fineSteps = 0, updates = 0;
     double time = 0;
     int const species = getOptions().hydro.species;
@@ -147,11 +148,12 @@ static void evolvePatches(Run const &run, std::string const &base, auto initiali
             ++changes;
         }
     } else {
-        auto const saved =
-            amr::readCheckpoint(grid, run.restart, run.finalTime, std::nullopt, species);
+        auto const saved = amr::readCheckpoint(
+            grid, run.restart, run.finalTime, std::nullopt, species, &regridOffset);
         time = saved.time;
         step = saved.cycle;
     }
+    amr::RegridSchedule regrid(options, grid, regridOffset);
     auto const initial = grid.totals();
     double sourceHeat = 0;
     if (run.output) {
@@ -160,7 +162,7 @@ static void evolvePatches(Run const &run, std::string const &base, auto initiali
     amr::distributed::Result traffic;
     auto const advance = [&] {
         if (options.distributed) {
-            int const count = amr::distributed::batchLimit(step, options, run);
+            int const count = amr::distributed::batchLimit(step, options, run, regrid);
             auto const result = amr::distributed::advance(grid, time, run.finalTime, count, stepping);
             time = result.time;
             step += result.cycles;
@@ -184,13 +186,15 @@ static void evolvePatches(Run const &run, std::string const &base, auto initiali
     };
     while (time < run.finalTime) {
         advance();
-        if (options.regridInterval && step % options.regridInterval == 0) {
-            changes += grid.adapt(options.threshold);
+        if (regrid.due(step) && grid.adapt(options.threshold)) {
+            ++changes;
+            regrid = {options, grid, std::size_t(step)};
         }
         if (run.output) {
             if (run.checkpointInterval > 0 &&
                 (step % run.checkpointInterval == 0 || time >= run.finalTime)) {
-                amr::writeCheckpoint(grid, base + "." + std::to_string(step) + ".chk.h5", step, time);
+                amr::writeCheckpoint(grid, base + "." + std::to_string(step) + ".chk.h5", step, time,
+                    std::nullopt, regrid.offset());
             }
             if (time >= run.finalTime || (run.outputEvery && step % run.outputEvery == 0)) {
                 amr::output(grid, base, step, time);
