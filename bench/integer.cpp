@@ -11,6 +11,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "cpu_timer.hpp"
 #include "formats.hpp"
 
 namespace formats {
@@ -95,7 +96,7 @@ struct field {
                 }
                 count = std::max<std::size_t>(1, std::size_t(2000000 * count / t));
             }
-            return duration(count) / (count * double(n));
+            return cpu_bench::warmed_sample_ns(duration, count) / (count * double(n));
         };
     }
 };
@@ -122,10 +123,10 @@ struct suite {
             old.template timer<O>(n, dst[2].data()), integer.template timer<O>(n, dst[3].data()),
             hybrid.template timer<O>(n, dst[4].data())};
         std::array<double, rounds> samples[formats];
-        for (auto &time : timers) time();
+        // Rotate the starting format and run each rotation in both directions.
         for (int r = 0; r < rounds; ++r) {
             for (int j = 0; j < formats; ++j) {
-                int const k = (r + j) % formats;
+                int const k = (r < formats ? r + j : r - j) % formats;
                 samples[k][r] = timers[k]();
             }
         }

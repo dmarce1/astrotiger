@@ -2,8 +2,9 @@
 
 [All 80 timings](integer.csv) · [Hardware counters](integer_counters.csv) · [Original benchmark](https://github.com/dmarce1/bfp/blob/de2e4014752ddb48139760420a1ba7f029ed1284/bench/integer.cpp) · [Exact tests](../tests/integer.cpp)
 
-These results use commit `de2e401`. The [current five-way comparison](hybrid.md)
-adds the hybrid policy and the four array conversions.
+These historical results use commit `de2e401` and predate per-sample CPU
+warmup. The [corrected five-way comparison](hybrid.md) also covers the
+hybrid policy and the four array conversions.
 
 **Integer SIMD improved block addition, subtraction and multiplication at every
 tested width.** The gains at width 64 were 15%, 18% and 22% less elapsed time,

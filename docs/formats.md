@@ -1,5 +1,9 @@
 # Comparing BFP, float and double
 
+This historical comparison predates per-sample CPU warmup. Use the
+[corrected five-way results](hybrid.md) for MrCharlie CPU timings.
+The CUDA measurements use a separate timing path.
+
 [All 448 comparisons in CSV](formats.csv) · [CPU benchmark](../bench/formats.cpp) · [GPU benchmark](../bench/formats.cu) · [Inputs and timing order](../bench/formats.hpp)
 
 **Float was the fastest format on average on all four processors.** On the

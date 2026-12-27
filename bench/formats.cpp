@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <vector>
 
+#include "cpu_timer.hpp"
 #include "formats.hpp"
 
 namespace formats {
@@ -34,7 +35,7 @@ sample timed(std::size_t n, F fn) {
             }
             passes = std::max<std::size_t>(1, std::size_t(3000000.0 * passes / t));
         }
-        return elapsed(passes) / (double(n) * passes);
+        return cpu_bench::warmed_sample_ns(elapsed, passes) / (double(n) * passes);
     };
 }
 

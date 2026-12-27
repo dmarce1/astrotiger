@@ -9,6 +9,7 @@
 #include <vector>
 
 #include <bfp/bfp.hpp>
+#include "cpu_timer.hpp"
 
 namespace {
 
@@ -36,7 +37,7 @@ void measure(std::size_t width, std::size_t count, char const * name, void const
         return std::chrono::duration<double, std::nano>(clock::now() - start).count();
     };
 
-    // Warm up and calibrate outside the reported samples.
+    // Calibrate outside the reported samples.
     std::size_t passes = 1;
     double elapsed = time_passes(passes);
     while (elapsed < 500000.0) {
@@ -46,7 +47,7 @@ void measure(std::size_t width, std::size_t count, char const * name, void const
     passes = std::max<std::size_t>(1, std::size_t(passes * 4000000.0 / elapsed));
     std::array<double, 7> samples;
     for (auto & ns : samples)
-        ns = time_passes(passes) / (double(passes) * count * width);
+        ns = cpu_bench::warmed_sample_ns(time_passes, passes) / (double(passes) * count * width);
     std::sort(samples.begin(), samples.end());
     std::cout << width << ',' << name << ',' << samples[samples.size() / 2] << '\n';
 }

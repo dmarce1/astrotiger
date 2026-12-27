@@ -5,9 +5,11 @@ Header-only C++17 block floating point for CPUs and CUDA. A `bfp::block<N>` hold
 `mantissa[i] * 2^exponent`. Any positive compile-time width that fits in memory
 is allowed. The default is 32.
 
-See [BFP vs float and double](docs/formats.md) for matched CPU and GPU
-benchmarks across eight widths on MrCharlie and Queen Bee, with
-[per-operation timings](docs/formats.csv).
+The [five-way MrCharlie benchmark](docs/hybrid.md) compares all three BFP
+policies with float and double after warming each CPU kernel immediately
+before every sample. See the [112 per-operation timings](docs/hybrid.csv).
+The [earlier three-way comparison](docs/formats.md) also covers CUDA
+on MrCharlie and Queen Bee.
 
 ```cpp
 #include <array>
@@ -97,6 +99,10 @@ ctest --test-dir build --output-on-failure
 # Five-way comparison on hosts with unsigned 128-bit integer support
 ./build/bfp_integer_bench
 ```
+
+The CPU timers run the same calibrated batch for at least 6 ms before
+recording each sample. To combine repeated five-way runs, use
+`python3 bench/median.py cpu1.csv cpu2.csv cpu3.csv > median.csv`.
 
 Use `-DBFP_SCALAR=ON` to disable explicit SIMD and GCC/Clang vectorization.
 For a three-way comparison on an AVX-512 machine with GCC, run

@@ -2,11 +2,34 @@
 
 [All 112 cases](hybrid.csv) · [Width 64 hardware counters](hybrid_counters.csv) · [Benchmark source](../bench/integer.cpp) · [Hybrid tests](../tests/hybrid.cpp)
 
-**Hybrid had the lowest geometric mean arithmetic time of the three BFP
-implementations at every width.** Across 80 arithmetic cases it took 12.6%
-less time than the original and 34.8% less than integer BFP. It took 3.04×
-as long as double and 7.23× as long as float. At width 64 those gaps narrowed
-to 1.30× and 2.87×.
+**With every kernel warmed before each sample, integer and hybrid BFP
+took essentially the same time for block addition, subtraction and
+multiplication.** The geometric means over those 24 cases were 2.1495
+and 2.1507 ns per value respectively, a 0.06% difference.
+
+Across all 80 arithmetic cases, hybrid took **4.4% less time than original
+BFP and 39.0% less than integer BFP**. The original was slightly ahead at
+widths 16 and 32. Hybrid had the lowest BFP mean at the other six widths.
+Native float and double were faster on average at every width.
+
+## Timing correction
+
+The [previous comparison](https://github.com/dmarce1/bfp/blob/dfb2090b1570dcd64776a42d35d3b0967f0a5c5e/docs/hybrid.md)
+rotated the starting format but usually ran integer BFP immediately after
+binary64 BFP, then hybrid. At width 64, swapping those two positions reversed
+the apparent advantage for addition and multiplication. Their normalized
+assembly matched. Performance counters showed that the first integer kernel
+spent part of each short sample at a reduced clock frequency after the
+preceding AVX-512 workload. This effect is consistent with
+[Gottschlag and colleagues' observations](https://os.itec.kit.edu/downloads/gottschlag_2018_avx_induced_frequecy_reduction.pdf#page=1).
+
+The [CPU timer](../bench/cpu_timer.hpp) now runs the same calibrated batch
+on the same buffers for at least 6 ms immediately before **every** sample.
+It discards that work and reports only the next batch. The five-way
+benchmark rotates the starting format in both forward and reverse
+order so each format occupies each position twice. These measurements
+describe sustained throughput on a shared host. Short mixed workloads
+may still experience frequency transitions.
 
 ## Which kernels run
 
@@ -44,15 +67,15 @@ equal weight in the overall geometric mean.
 
 | Width | Float | Double | BFP original | BFP integer | BFP hybrid | Original / hybrid | Integer / hybrid |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 0.2756 | 0.6337 | 12.0962 | 16.2507 | 10.1978 | 1.186× | 1.594× |
-| 3 | 0.2450 | 0.5939 | 7.5630 | 8.4903 | 5.2945 | 1.428× | 1.604× |
-| 7 | 0.2623 | 0.6429 | 4.2110 | 4.6955 | 3.8407 | 1.096× | 1.223× |
-| 16 | 0.2828 | 0.6454 | 1.3688 | 1.9763 | 1.2554 | 1.090× | 1.574× |
-| 32 | 0.2860 | 0.6438 | 1.0515 | 1.7222 | 1.0067 | 1.045× | 1.711× |
-| 37 | 0.2376 | 0.6436 | 1.1758 | 1.7882 | 1.0375 | 1.133× | 1.724× |
-| 64 | 0.2911 | 0.6434 | 0.9301 | 1.1829 | 0.8341 | 1.115× | 1.418× |
-| 100 | 0.2593 | 0.6385 | 0.9267 | 1.2617 | 0.8460 | 1.095× | 1.491× |
-| All | 0.2668 | 0.6354 | 2.2065 | 2.9595 | 1.9292 | 1.144× | 1.534× |
+| 1 | 0.2531 | 0.5742 | 9.9418 | 14.9388 | 9.7048 | 1.024× | 1.539× |
+| 3 | 0.2343 | 0.5700 | 5.5662 | 9.8862 | 5.1859 | 1.073× | 1.906× |
+| 7 | 0.2370 | 0.5794 | 3.6142 | 5.1355 | 3.4630 | 1.044× | 1.483× |
+| 16 | 0.2669 | 0.6088 | 1.2084 | 2.3201 | 1.2117 | 0.997× | 1.915× |
+| 32 | 0.2552 | 0.5774 | 0.8420 | 1.6455 | 0.8605 | 0.978× | 1.912× |
+| 37 | 0.2106 | 0.5732 | 0.9996 | 1.5624 | 0.9274 | 1.078× | 1.685× |
+| 64 | 0.2558 | 0.5843 | 0.8597 | 1.1349 | 0.7860 | 1.094× | 1.444× |
+| 100 | 0.2302 | 0.5740 | 0.8369 | 1.0345 | 0.7719 | 1.084× | 1.340× |
+| All | 0.2423 | 0.5800 | 1.8650 | 2.9218 | 1.7832 | 1.046× | 1.639× |
 
 ## Arithmetic by operation
 
@@ -61,48 +84,48 @@ indicates the scalar type. Block operations on native arrays are elementwise.
 
 | Operation | Float | Double | BFP original | BFP integer | BFP hybrid | Original / hybrid | Integer / hybrid |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `mul_f64` | 0.3052 | 0.4620 | 1.9857 | 3.0089 | 1.6878 | 1.176× | 1.783× |
-| `div_f64` | 0.8952 | 0.8730 | 1.5626 | 3.6828 | 1.5373 | 1.016× | 2.396× |
-| `mul_f32` | 0.1158 | 0.4623 | 1.9878 | 1.9698 | 1.6913 | 1.175× | 1.165× |
-| `div_f32` | 0.2798 | 0.8644 | 1.5501 | 3.6539 | 1.5290 | 1.014× | 2.390× |
-| `mul_i32` | 0.1136 | 0.4654 | 2.0080 | 1.8783 | 1.7055 | 1.177× | 1.101× |
-| `div_i32` | 0.2833 | 0.8645 | 1.5888 | 2.9710 | 1.5589 | 1.019× | 1.906× |
-| `add_block` | 0.2880 | 0.5797 | 3.1115 | 2.4709 | 2.3793 | 1.308× | 1.038× |
-| `sub_block` | 0.2846 | 0.5773 | 3.1419 | 2.5072 | 2.4180 | 1.299× | 1.037× |
-| `mul_block` | 0.2874 | 0.5756 | 2.8002 | 2.2210 | 2.1469 | 1.304× | 1.035× |
-| `div_block` | 0.2724 | 0.8595 | 3.2767 | 8.4166 | 3.2407 | 1.011× | 2.597× |
+| `mul_f64` | 0.2805 | 0.4176 | 1.5305 | 2.8359 | 1.5484 | 0.988× | 1.832× |
+| `div_f64` | 0.7894 | 0.7972 | 1.4170 | 4.8094 | 1.4153 | 1.001× | 3.398× |
+| `mul_f32` | 0.1036 | 0.4147 | 1.5073 | 1.8924 | 1.5144 | 0.995× | 1.250× |
+| `div_f32` | 0.2441 | 0.7842 | 1.3928 | 4.8312 | 1.4208 | 0.980× | 3.400× |
+| `mul_i32` | 0.1058 | 0.4210 | 1.5329 | 1.7144 | 1.5633 | 0.981× | 1.097× |
+| `div_i32` | 0.2485 | 0.7878 | 1.4069 | 2.6710 | 1.4198 | 0.991× | 1.881× |
+| `add_block` | 0.2646 | 0.5314 | 2.6964 | 2.2285 | 2.2357 | 1.206× | 0.997× |
+| `sub_block` | 0.2649 | 0.5251 | 2.6989 | 2.2411 | 2.2429 | 1.203× | 0.999× |
+| `mul_block` | 0.2607 | 0.5212 | 2.2785 | 1.9885 | 1.9839 | 1.148× | 1.002× |
+| `div_block` | 0.2591 | 0.8259 | 3.1263 | 7.9974 | 3.1230 | 1.001× | 2.561× |
 
-Hybrid beat the original in 23 of the 24 block add, subtract and multiply
-cases. The exception was width 1 multiplication, which took 13.64 ns per
-value versus 13.11 ns. For division by a scalar, hybrid beat native double
-for all three scalar types at every tested width from 16 through 100.
-The BFP kernel can reuse a reciprocal. Native division retains ordinary C++
-division semantics under the tested compiler flags.
+Across widths, the hybrid and integer geometric means for addition,
+subtraction and multiplication differed by at most 0.33% for each operation.
+The largest advantage over integer BFP came from division. For block
+division, integer BFP took 2.56× as long as hybrid. For scalar division
+the hybrid reuses a normalized reciprocal and beats double in 14 of 24
+cases. Native division uses ordinary C++ semantics under the tested flags.
 
 ## Width 64 in detail
 
 | Operation | Float | Double | BFP original | BFP integer | BFP hybrid | Original / hybrid | Integer / hybrid |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `pack_f32` | 0.0960 | 0.3877 | 0.7103 | 0.5548 | 0.7095 | 1.001× | 0.782× |
-| `pack_f64` | 0.3150 | 0.3780 | 0.7809 | 0.7735 | 0.7748 | 1.008× | 0.998× |
-| `unpack_f32` | 0.0976 | 0.3114 | 0.1411 | 0.1439 | 0.1592 | 0.886× | 0.904× |
-| `unpack_f64` | 0.3998 | 0.3352 | 0.5274 | 0.5176 | 0.5215 | 1.011× | 0.992× |
-| `mul_f64` | 0.3247 | 0.4761 | 0.6267 | 1.0182 | 0.6079 | 1.031× | 1.675× |
-| `div_f64` | 0.9700 | 0.8765 | 0.7029 | 1.1026 | 0.7067 | 0.995× | 1.560× |
-| `mul_f32` | 0.1404 | 0.4713 | 0.6477 | 0.7234 | 0.6463 | 1.002× | 1.119× |
-| `div_f32` | 0.3031 | 0.8769 | 0.7144 | 1.0955 | 0.7058 | 1.012× | 1.552× |
-| `mul_i32` | 0.1465 | 0.4750 | 0.6553 | 0.6905 | 0.6383 | 1.027× | 1.082× |
-| `div_i32` | 0.3023 | 0.8776 | 0.7129 | 1.0880 | 0.7139 | 0.999× | 1.524× |
-| `add_block` | 0.2923 | 0.5735 | 1.4822 | 1.1690 | 1.0536 | 1.407× | 1.110× |
-| `sub_block` | 0.2994 | 0.5781 | 1.4540 | 1.1701 | 1.0535 | 1.380× | 1.111× |
-| `mul_block` | 0.3031 | 0.5823 | 1.3803 | 1.0656 | 0.9634 | 1.433× | 1.106× |
-| `div_block` | 0.2776 | 0.8764 | 1.7104 | 5.5081 | 1.7064 | 1.002× | 3.228× |
+| `pack_f32` | 0.0785 | 0.3395 | 0.7265 | 0.7187 | 0.6486 | 1.120× | 1.108× |
+| `pack_f64` | 0.2738 | 0.2965 | 0.6966 | 0.6947 | 0.6880 | 1.012× | 1.010× |
+| `unpack_f32` | 0.0780 | 0.2740 | 0.1226 | 0.1229 | 0.1389 | 0.883× | 0.885× |
+| `unpack_f64` | 0.3487 | 0.2641 | 0.4630 | 0.4558 | 0.4727 | 0.979× | 0.964× |
+| `mul_f64` | 0.2865 | 0.4155 | 0.6005 | 0.9195 | 0.6373 | 0.942× | 1.443× |
+| `div_f64` | 0.7752 | 0.7749 | 0.6264 | 1.5057 | 0.6247 | 1.003× | 2.410× |
+| `mul_f32` | 0.1373 | 0.4234 | 0.6035 | 0.6382 | 0.6405 | 0.942× | 0.996× |
+| `div_f32` | 0.2423 | 0.8467 | 0.6751 | 1.6349 | 0.6871 | 0.982× | 2.379× |
+| `mul_i32` | 0.1227 | 0.4246 | 0.6000 | 0.6046 | 0.6393 | 0.939× | 0.946× |
+| `div_i32` | 0.2422 | 0.7751 | 0.6264 | 0.8875 | 0.6232 | 1.005× | 1.424× |
+| `add_block` | 0.2708 | 0.5232 | 1.3143 | 0.9762 | 0.9302 | 1.413× | 1.049× |
+| `sub_block` | 0.2746 | 0.5234 | 1.3827 | 0.9797 | 0.9715 | 1.423× | 1.008× |
+| `mul_block` | 0.2705 | 0.5091 | 1.2359 | 0.8700 | 0.8522 | 1.450× | 1.021× |
+| `div_block` | 0.2713 | 0.8759 | 1.7049 | 5.4976 | 1.6732 | 1.019× | 3.286× |
 
 At width 64, hybrid and integer block addition both retired about 4.51
 instructions per value. For block division, hybrid and the original each
 retired about 4.07, while integer division retired 9.52. The same choice of
 kernel is visible for double scalar multiplication at 2.18 instructions for
-hybrid and the original versus 5.55 for integer BFP. These are whole-process
+hybrid and the original versus 6.23 for integer BFP. These are whole-process
 user-mode counts divided by the 16,777,216 values in each profile, including
 one-time input setup in the numerator. Profiles ran separately from timings.
 
@@ -114,10 +137,10 @@ arrays, a same-format conversion is a copy. For BFP the operations call
 
 | Operation | Float | Double | BFP original | BFP integer | BFP hybrid | Original / hybrid | Integer / hybrid |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `pack_f32` | 0.0680 | 0.3739 | 1.5654 | 1.4015 | 1.4679 | 1.066× | 0.955× |
-| `pack_f64` | 0.3006 | 0.3670 | 2.0947 | 2.0471 | 2.0241 | 1.035× | 1.011× |
-| `unpack_f32` | 0.0813 | 0.3101 | 0.3973 | 0.3561 | 0.3620 | 1.098× | 0.984× |
-| `unpack_f64` | 0.3621 | 0.3301 | 0.6316 | 0.5953 | 0.5905 | 1.070× | 1.008× |
+| `pack_f32` | 0.0614 | 0.3456 | 1.3843 | 1.2952 | 1.3687 | 1.011× | 0.946× |
+| `pack_f64` | 0.2733 | 0.2930 | 1.8271 | 1.8143 | 1.7931 | 1.019× | 1.012× |
+| `unpack_f32` | 0.0669 | 0.2770 | 0.3019 | 0.3634 | 0.2972 | 1.016× | 1.223× |
+| `unpack_f64` | 0.3237 | 0.2746 | 0.5909 | 0.6352 | 0.5837 | 1.012× | 1.088× |
 
 ## Run-to-run behavior and limits
 
@@ -125,57 +148,53 @@ Each row here summarizes 80 arithmetic cases from one complete invocation.
 
 | Run | Float | Double | BFP original | BFP integer | BFP hybrid | Original / hybrid | Integer / hybrid |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 0.2689 | 0.6400 | 2.2440 | 3.0170 | 1.9614 | 1.144× | 1.538× |
-| 2 | 0.2651 | 0.6279 | 2.1863 | 2.9439 | 1.9204 | 1.138× | 1.533× |
-| 3 | 0.2631 | 0.6266 | 2.2070 | 2.9615 | 1.9231 | 1.148× | 1.540× |
+| 1 | 0.2562 | 0.6131 | 1.9352 | 3.0376 | 1.8470 | 1.048× | 1.645× |
+| 2 | 0.2419 | 0.5734 | 1.8412 | 2.8607 | 1.7556 | 1.049× | 1.629× |
+| 3 | 0.2424 | 0.5800 | 1.8951 | 2.9533 | 1.8058 | 1.049× | 1.635× |
 
-The same source kernel can have different timings in separate template
-instantiations. For example, width 3 multiplication by a double used the
-binary64 path for both original and hybrid, yet took 9.04 and 4.48 ns per
-value respectively. The measurements do not isolate the cause. Excluding
-width 3 leaves hybrid 1.108× faster than the original across 70 cases.
-
-As a cross-check, one can take the measured integer times for the three
-integer operations and the original times for the other seven. This
-**estimate** gives 2.060 ns per value, or 1.071× versus the original
-and 1.437× versus integer BFP. The tables report the actual hybrid runs.
-The 1.144× measured gain over the original includes effects beyond the
-choice of arithmetic. Small differences may change with compiler, layout
-and competing work on this shared machine.
+Individual cases can still vary. At width 64 the three addition runs took
+0.9315, 0.9762 and 1.0307 ns/value for integer, and 0.9302, 0.9288 and
+0.9335 for hybrid. For multiplication the faster implementation changed
+between runs. The remaining differences in individual cells do not
+establish a faster algorithm for these shared kernels. Some conversion
+results also differ even though the three BFP types share the source.
 
 ## Reproduction and tests
 
 MrCharlie, Intel Xeon Gold 5118, GCC 13.3.0, one thread pinned to logical
-CPU 22, holding the CPU 22 and 46 sibling locks. The cooperating benchmark
-lock serialized timings. Other work ran on the host. Each case used
+CPU 17 with sibling locks 17 and 41 held. A shared benchmark lock serialized
+cooperating timing jobs. Other work ran on the host. Each case used
 `floor(4096/N)` whole blocks, a small cache-resident workload. The same
 [deterministic inputs and constants](../bench/formats.hpp) were used for
 all formats. Input values are exactly representable in each. Scalar factors
 are compile-time constants, and native float operations with a double
 scalar follow the usual C++ promotions.
 
-Each format warmed up and calibrated to about 2 ms per sample. Ten samples
-per case rotated the five formats through each position twice. The CSV
-takes the median of three run medians for each format and case. Every run
-checked each output value against a long double reference outside timing.
-The benchmark aborts on failure.
+Calibration targets a 2 ms measured batch. Each executable invocation
+reports the median of ten warmed samples for each case and format.
+The [CSV](hybrid.csv) reports the per-cell median of three invocations.
+The timing tables except the run-by-run table use those cell medians.
+Each invocation checked every result against a long double reference
+outside the timed region. The [aggregation script](../bench/median.py)
+checks for missing or duplicate cases and nonfinite or nonpositive timings.
 
 ```sh
-g++ -O3 -DNDEBUG -std=c++17 -Iinclude -march=native -mprefer-vector-width=512 bench/integer.cpp -o hbench
-for i in 1 2 3; do taskset -c 22 ./hbench > "cpu$i.csv"; done
-taskset -c 22 perf stat -e instructions:u,cycles:u ./hbench --profile hybrid add_block
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBFP_NATIVE=ON -DCMAKE_CXX_FLAGS=-mprefer-vector-width=512
-cmake --build build --target bfp_test bfp_hybrid_test bfp_integer_test
+cmake --build build
 ctest --test-dir build --output-on-failure
+for i in 1 2 3; do taskset -c 17 ./build/bfp_integer_bench > "cpu$i.csv"; done
+python3 bench/median.py cpu1.csv cpu2.csv cpu3.csv > median.csv
+taskset -c 17 perf stat -e instructions:u,cycles:u ./build/bfp_integer_bench --profile hybrid add_block
 ```
 
-The CMake benchmark target is `bfp_integer_bench`. The width 64 profile
-accepts `float`, `double`, `old`, `integer` or `hybrid` and one arithmetic
-operation name. The integer reference test uses Boost.Multiprecision headers.
+Use an available CPU on the machine running the benchmark. The width 64
+profile accepts `float`, `double`, `old`, `integer` or `hybrid` and one
+arithmetic operation name. Each profile has a fixed 4,096 passes of 4,096
+values and is separate from the elapsed-time benchmark.
 
-All three release suites passed. The hybrid suite also passed with explicit
-SIMD and compiler vectorization disabled, and in an AddressSanitizer,
-UndefinedBehaviorSanitizer and float-cast-overflow build. It checks exact
-mantissas and exponents against the selected backend, near-tie cases,
-compound operators, conversions, exponent limits and errors for all eight
-widths. The existing CUDA test compiled on MrCharlie. The hybrid type is CPU-only.
+The host, hybrid and integer release suites passed on MrCharlie. The
+standalone and three-format CPU benchmarks each completed all 112 cases
+with the same warmup helper. The [timer regression test](../tests/cpu_timer.cpp)
+passed on Sagan. It uses simulated batch durations to check that each
+sample starts a new warmup and discards the right batches. The integer
+reference test uses Boost.Multiprecision headers.

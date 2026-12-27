@@ -2,6 +2,9 @@
 
 ## CPU on MrCharlie
 
+This historical SIMD comparison predates per-sample CPU warmup. See the
+[current five-way benchmark](hybrid.md) for the corrected format comparison.
+
 The table gives the geometric mean of the 14 individual speedups at each
 width. Each ratio is scalar elapsed time divided by SIMD elapsed time for
 the same operation. Values above 1 indicate a speedup. The
