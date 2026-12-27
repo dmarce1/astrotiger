@@ -10,6 +10,7 @@
 #include "amr_collectives.hpp"
 #include "amr_gravity.hpp"
 #include "fo_ccz4_wave.hpp"
+#include "grrad_run.hpp"
 #include "kerr_schild.hpp"
 #ifdef ASTROTIGER_BUILD_MMS
 #include "mms_study.hpp"
@@ -103,6 +104,7 @@ namespace {
         {"grhd_wave", 0.25, {32, 3}, runValencia, "Valencia + FO-CCZ4 perturbed expanding gas"},
         {"grmhd_wave", 0.25, {32, 3}, runValencia, "Valencia + FO-CCZ4 magnetized expanding gas"},
         {"grmhd_alfven", 0.5, {32, 3}, runValencia, "circular GRMHD Alfven wave on Minkowski space"},
+        {"grrad", 0.05, {32, 1}, runGrRad, "GR radiation on a prescribed ADM slice (m0-m4, pN, groups, fld, packet, mcfld)"},
         {"grhd_shock", 0.1, {64, 3}, runValencia, "periodic relativistic Sod tube on Minkowski space"},
         {"grmhd_shock", 0.1, {64, 3}, runValencia, "periodic Balsara 1 tube on Minkowski space"},
         {"grhd_tov", 0.25, {12, 3}, runTov, "3D TOV star with Valencia GRHD and FO-CCZ4"},
@@ -485,7 +487,7 @@ void run(Options const& options) {
         bool const literatureHydro = p.solve == runLiteratureHydro || p.solve == runVolumeHydro;
         bool const literatureGravity = p.solve == runLiteratureGravity;
         bool const campaign = periodic || p.solve == runEnsman || literatureRad ||
-            p.solve == runMcfld || p.solve == runFld;
+            p.solve == runMcfld || p.solve == runFld || p.solve == runGrRad;
         std::string_view const key = p.name;
         bool const alias = campaign && key.ends_with("_m1") && key.substr(0, key.size() - 3) == name;
         bool const pn = p.solve == runPn;
@@ -513,7 +515,7 @@ void run(Options const& options) {
                 throw std::invalid_argument("SRHD requires 1 < hydro.gamma <= 2");
             }
         } else if (!mmsAlias && !literatureRad && !literatureGravity &&
-            p.solve != runMcfld && !options.run.mode.empty()) {
+            p.solve != runMcfld && p.solve != runGrRad && !options.run.mode.empty()) {
             throw std::invalid_argument("Unsupported --run.mode for " + name);
         }
         auto const selected = pn ? std::string_view(name) : key;
@@ -568,7 +570,7 @@ void run(Options const& options) {
             throw std::invalid_argument(
                 "--output.interval requires hydro, MHD or Cartesian gray snapshots, or TOV or black hole histories");
         }
-        auto integrator = p.solve == runFld ? "backward_euler" : p.solve == runMcfld ? "mcfld" :
+        auto integrator = p.solve == runFld ? "backward_euler" : p.solve == runGrRad ? "grrad" : p.solve == runMcfld ? "mcfld" :
             (volumeP2 || puncture) ? "ssprk3" : spacetime ? "ader" : options.hydro.integrator.c_str();
 #ifdef ASTROTIGER_NUCLEAR
         if (p.solve == runNuclearBurn) {

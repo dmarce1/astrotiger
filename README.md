@@ -2022,6 +2022,15 @@ also include the effect of changing closure. The M1 pulse uses the
 [whole-cell M1 limiter](#whole-cell-m1-realizability). The linear P1
 reference retains its original transport scheme.
 
+## General relativistic radiation
+
+Use `--run.problem=grrad` for the periodic curved-space pulse. The default
+is M1. For example, `--run.mode=m3 --grid.cellsPerAxis=32` runs the
+higher-moment gas and radiation update. With output enabled the final
+profile is in `grrad.csv`. The [GR radiation guide](GRRAD.md) covers the
+standalone `grrad` target, angular and frequency groups, implicit diffusion,
+Monte Carlo, DG, and the Valencia and FO-CCZ4 coupling interfaces.
+
 ## Isotropic M0 and P0 radiation
 
 ```sh

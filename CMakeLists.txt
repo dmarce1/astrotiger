@@ -97,6 +97,7 @@ set(astrotiger_src
   src/amr_launch.cpp
   src/mhd_run.cpp
   src/gravity_run.cpp
+  src/grrad_problem.cpp
   src/dark_matter_run.cpp
   src/dark_matter_distributed.cpp
   src/radiation_run.cpp
@@ -253,6 +254,7 @@ add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
   src/valencia_atmosphere.cpp src/tov.cpp src/tov_run.cpp
   src/grmhd.cpp src/grmhd_coupled.cpp)
 target_link_libraries(fo_ccz4 PUBLIC dg_transforms)
+include(src/grrad.cmake)
 
 add_library(linear_gr_valencia STATIC src/linear_gr_valencia.cpp src/linear_gr_valencia_run.cpp)
 target_link_libraries(linear_gr_valencia PUBLIC linear_gr fo_ccz4)
@@ -587,6 +589,7 @@ add_hpx_executable(
     amr_mhd
     dg_transforms
     fo_ccz4
+    gr_radiation
     linear_gr
     linear_gr_valencia
     fld
@@ -1111,6 +1114,12 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.HeatingAlias PROPERTIES PASS_REGULAR_EXPRESSION "problem=ensman_heating_m1")
   problem_test(InvalidCampaign --run.problem=subcritical_shock_m2 --grid.order=2)
   set_tests_properties(Problems.InvalidCampaign PROPERTIES WILL_FAIL TRUE)
+  problem_test(GrRad --run.problem=grrad --grid.cellsPerAxis=8)
+  set_tests_properties(Problems.GrRad PROPERTIES PASS_REGULAR_EXPRESSION "grrad mode=m1 steps=[1-9]")
+  problem_test(GrRadGroups --run.problem=grrad --run.mode=groups_m3 --grid.cellsPerAxis=8)
+  problem_test(GrRadInvalidSpeed --run.problem=grrad --radiation.clightRsla=2)
+  set_tests_properties(Problems.GrRadInvalidSpeed PROPERTIES WILL_FAIL TRUE)
+
   problem_test(FldGray --run.problem=radiation_fld --grid.cellsPerAxis=8)
   problem_test(FldMultigroup --run.problem=fld --grid.cellsPerAxis=8
     --radiation.groupEdges=2,5 --radiation.absorption=1,10,40
@@ -1630,6 +1639,7 @@ if(BUILD_TESTING)
     tests/test_m4_exchange.cpp
     tests/test_m2_exchange.cpp
     tests/test_multigroup.cpp
+    tests/test_grrad_spectrum_exchange.cpp
     tests/test_pairs.cpp
     tests/test_planck.cpp
     src/multigroup.cpp
@@ -1661,7 +1671,7 @@ if(BUILD_TESTING)
     src/random.cpp
     src/constants.cpp
   )
-  target_link_libraries(astrotiger_tests PRIVATE gravity dark_matter amr_hydro HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
+  target_link_libraries(astrotiger_tests PRIVATE gr_radiation gravity dark_matter amr_hydro HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
   if(ASTROTIGER_BUILD_MMS)
     target_sources(astrotiger_tests PRIVATE tests/test_mms.cpp tests/test_imex.cpp)
     target_link_libraries(astrotiger_tests PRIVATE mms_problem mms_order_1)
