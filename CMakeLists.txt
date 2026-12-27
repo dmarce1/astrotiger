@@ -327,6 +327,13 @@ if(BUILD_TESTING)
     separate_arguments(amr_launcher NATIVE_COMMAND "${ASTROTIGER_AMR_LAUNCHER}")
     set(amr_hpx_options --hpx:localities=2 --hpx:threads=1
       --hpx:ini=hpx.parcel.mpi.enable=1 --hpx:use-process-mask)
+    add_executable(check_amr_hydro_vote tests/test_amr_hydro_vote.cpp)
+    target_link_libraries(check_amr_hydro_vote PRIVATE amr_hydro)
+    target_compile_options(check_amr_hydro_vote PRIVATE ${CXX_FLAGS})
+    add_test(NAME AmrDistributed.HydroVote COMMAND ${amr_launcher}
+      $<TARGET_FILE:check_amr_hydro_vote> ${amr_hpx_options})
+    set_tests_properties(AmrDistributed.HydroVote PROPERTIES PROCESSORS 2 TIMEOUT 60
+      ENVIRONMENT "APEX_DISABLE=1;ASTROTIGER_CUDA=0;ASTROTIGER_AMR_PROFILE=1")
     add_executable(check_amr_slabs tests/check_amr_slabs.cpp)
     target_link_libraries(check_amr_slabs PRIVATE amr_parallel gravity)
     target_compile_options(check_amr_slabs PRIVATE
