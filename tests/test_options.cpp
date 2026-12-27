@@ -81,6 +81,7 @@ TEST(Options, HpxRoundTrip) {
     sent.output = {.enabled = false, .interval = 5};
     sent.checkpoint = {.restart = "state.h5", .interval = 20};
 
+    sent.mcfld = {32, 1234567, 9876543210ULL, 5.5, true, true, -2.e5, "imc", "periodic"};
     std::vector<char> buffer;
     {
         hpx::serialization::output_archive out(buffer);
@@ -166,4 +167,5 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.output.interval, sent.output.interval);
     EXPECT_EQ(received.checkpoint.restart, sent.checkpoint.restart);
     EXPECT_EQ(received.checkpoint.interval, sent.checkpoint.interval);
+    EXPECT_EQ(received.mcfld, sent.mcfld);
 }

@@ -10,6 +10,7 @@
 #define INCLUDE_OPTIONS_HPP_
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -165,6 +166,20 @@ struct Options {
         int interval = 100;
     } checkpoint;
 
+    struct Mcfld {
+        std::size_t packetsPerCell = 8;
+        std::size_t maxPackets = 4194304;
+        std::uint64_t seed = 42;
+        double diffusionThreshold = 3;
+        bool subcellInterface = false;
+        bool hydro = false;
+        double velocityX = 0;
+        std::string transport = "hybrid";
+        std::string boundary = "reflecting";
+
+        bool operator==(Mcfld const&) const = default;
+    } mcfld;
+
     void serialize(auto& ar, unsigned) {
         ar & run.problem & run.mode & run.configFile & run.finalTime & run.listProblems;
 #ifdef ASTROTIGER_NUCLEAR
@@ -197,6 +212,9 @@ struct Options {
         ar & gravity.solver & gravity.dimensions;
         ar & output.enabled & output.interval;
         ar & checkpoint.restart & checkpoint.interval;
+        ar & mcfld.packetsPerCell & mcfld.maxPackets & mcfld.seed;
+        ar & mcfld.diffusionThreshold & mcfld.subcellInterface;
+        ar & mcfld.hydro & mcfld.velocityX & mcfld.transport & mcfld.boundary;
     }
 };
 
