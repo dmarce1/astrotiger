@@ -1235,13 +1235,53 @@ TEST(ImplicitRadiation, RotationsPreserveExchangeInAllThreeDirections) {
 TEST(Sod, TwoShockSolutionIsIndependentOfDensityUnits) {
     // Two identical streams at gamma=2. The shocks move at unit speed,
     // doubling density behind each front and raising p/rho_initial to 5/2.
-    for (double scale : {0x1p-600, 1., 0x1p600}) {
+    for (double scale : {0x1p-1025, 0x1p-600, 1., 0x1p600}) {
         SodSolver const solver(scale, 1., .5 * scale, scale, -1., .5 * scale, 2.);
         auto const [rho, u, p] = solver(0., 1.);
         EXPECT_NEAR(rho / scale, 2., 1.e-12);
         EXPECT_EQ(u, 0.);
         EXPECT_NEAR(p / scale, 2.5, 1.e-12);
     }
+}
+
+TEST(Sod, RarefactionPreservesDimensionalValuesWhenRatiosUnderflow) {
+    constexpr double gamma = 1 + 0x1p-10;
+    constexpr double pressure = 0x1p700;
+    constexpr double density = gamma * pressure;
+    // Unit initial sound speed, central speed zero, fan tails at +/-5/8.
+    SodSolver const solver(density, -768., pressure, density, 768., pressure, gamma);
+    for (double const xi : {0., -.5, .5, -1.625, 1.625}) {
+        auto const [rho, u, p] = solver(xi, 1.);
+        long double const change = std::max(0.L, std::abs(xi) - .625L) / 2049;
+        long double const sound = .625L + change;
+        double const expectedRho = density * std::pow(sound, 2048);
+        double const expectedP = pressure * std::pow(sound, 2050);
+        EXPECT_NEAR(rho / expectedRho, 1., 5e-13);
+        EXPECT_NEAR(p / expectedP, 1., 5e-13);
+        EXPECT_NEAR(u, std::copysign(2048 * change, xi), 2e-13);
+    }
+}
+
+TEST(Sod, StrongExpansionRetainsSubnormalCentralPressure) {
+    constexpr double gamma = 1 + 0x1p-9;
+    constexpr double pressure = 0x1p1000;
+    constexpr double density = gamma * pressure;
+    // The two fan tails now have sound speed 1/4. The pressure ratio is 2^-2052.
+    SodSolver const solver(density, -768., pressure, density, 768., pressure, gamma);
+    auto const [rho, u, p] = solver(0., 1.);
+    EXPECT_DOUBLE_EQ(rho, gamma * 0x1p-1048);
+    EXPECT_DOUBLE_EQ(p, 0x1p-1052);
+    EXPECT_EQ(u, 0.);
+}
+
+TEST(Sod, ExtremePressureContrastDoesNotStopNewtonAtTheLowerBound) {
+    constexpr double high = 0x1p700, low = 0x1p-700;
+    SodSolver const solver(2 * high, 0., high, 2 * low, 1.5, low, 2.);
+    // The left rarefaction gives u* = 2 to double precision. For r = p*/pR,
+    // the right shock then satisfies (r - 1) / sqrt(3r + 1) = 1/2.
+    auto const [rho, u, p] = solver(2., 1.);
+    EXPECT_NEAR(p / low, (11 + std::sqrt(73.)) / 8, 1.e-12);
+    EXPECT_NEAR(u, 2., 1.e-12);
 }
 
 TEST(Sod, ColdCollidingStreamsHaveFiniteCompression) {

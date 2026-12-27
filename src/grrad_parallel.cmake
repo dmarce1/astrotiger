@@ -6,7 +6,8 @@ target_link_libraries(octoII PRIVATE grrad_execution)
 
 if(OCTOII_CUDA)
   add_library(grrad_kernels STATIC src/grrad_stencil.cu src/grrad_cg.cu src/grrad_cuda_moments.cu
-    src/grrad_cuda_exchange.cu src/grrad_cuda_packets.cu)
+    src/grrad_cuda_exchange.cu src/grrad_cuda_packets.cu
+    src/grrad_cuda_compton.cu src/grrad_cuda_pairs.cu)
   target_include_directories(grrad_kernels PRIVATE ${PROJECT_SOURCE_DIR}/include)
   set_target_properties(grrad_kernels PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
   target_sources(grrad_execution PRIVATE src/grrad_cuda_moments.cpp
@@ -16,6 +17,8 @@ if(OCTOII_CUDA)
 endif()
 
 if(BUILD_TESTING)
+  add_test(NAME Problems.GrRadOutput COMMAND ${CMAKE_COMMAND}
+    -DPROGRAM=$<TARGET_FILE:octoII> -P ${PROJECT_SOURCE_DIR}/tests/grrad_output.cmake)
   add_library(grrad_collision_checks STATIC src/multigroup.cpp src/planck.cpp src/constants.cpp
     src/m2_closure.cpp src/m3_closure.cpp src/m3_slab.cpp src/m4_closure.cpp src/m4_slab.cpp)
   target_link_libraries(grrad_collision_checks PUBLIC grrad_execution)
@@ -40,7 +43,8 @@ if(BUILD_TESTING)
         PROCESSORS 2 TIMEOUT 300 SKIP_RETURN_CODE 77 ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=1")
     endif()
     add_executable(grrad_cuda_tests tests/test_grrad_cuda_moments.cpp
-      tests/test_grrad_cuda_exchange.cpp tests/test_grrad_cuda_packets.cpp)
+      tests/test_grrad_cuda_exchange.cpp tests/test_grrad_cuda_packets.cpp
+      tests/test_grrad_cuda_pairs.cpp tests/test_grrad_cuda_implicit.cpp)
     target_link_libraries(grrad_cuda_tests PRIVATE grrad_collision_checks GTest::gtest_main)
     gtest_discover_tests(grrad_cuda_tests PROPERTIES RESOURCE_LOCK gpu)
   endif()

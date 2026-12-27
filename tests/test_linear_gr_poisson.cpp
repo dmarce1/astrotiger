@@ -199,6 +199,31 @@ TEST(LinearGrPoisson, TwoWayEvolutionConservesBaryons) {
     infall<1, 4>(16);
 }
 
+TEST(LinearGrPoisson, ConstrainedMetricPreservesProperAtmosphereFloors) {
+    Parameters params;
+    params.atmosphere = {1.e-6, 1.e-7};
+    Dg<1, 2> grid(4, params);
+    // A homogeneous source has zero mean-subtracted potential. Removing
+    // the initial positive Psi increases the proper volume of every node.
+    grid.initialize([](auto const &) { return State{{0., 0.01}, {}}; });
+    auto const check = [&] {
+        double mass = 0, energy = 0;
+        grid.forEachNode([&](auto const &, State const &u, double weight, auto const &) {
+            EXPECT_DOUBLE_EQ(u.geometry.psi, 0.);
+            valencia::Point const gas(Metric{}(u.geometry), u.fluid, params.gamma);
+            EXPECT_DOUBLE_EQ(gas.primitive.rho, params.atmosphere.density);
+            EXPECT_DOUBLE_EQ(gas.primitive.pressure, params.atmosphere.pressure);
+            mass += weight * u.fluid[valencia::mass];
+            energy += weight * u.fluid[valencia::tau];
+        });
+        EXPECT_NEAR(mass, grid.statistics().massChange, 1.e-20);
+        EXPECT_NEAR(energy, grid.statistics().energyChange, 1.e-21);
+    };
+    check();
+    grid.step(grid.stableStep(0.1));
+    check();
+}
+
 TEST(LinearGrPoisson, SubcellsAndAtmosphereAccountForMass) {
     Parameters params;
     params.atmosphere = {1.e-6, 1.e-7, 1.1};

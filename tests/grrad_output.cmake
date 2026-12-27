@@ -1,0 +1,67 @@
+cmake_minimum_required(VERSION 3.18)
+if(NOT PROGRAM)
+  message(FATAL_ERROR "Pass -DPROGRAM=<path to octoII>")
+endif()
+get_filename_component(driver "${PROGRAM}" ABSOLUTE)
+
+# Isolate the writer from the caller's output and other parallel tests.
+string(RANDOM LENGTH 16 nonce)
+set(dir "${CMAKE_CURRENT_BINARY_DIR}/grrad_output_${nonce}")
+if(EXISTS "${dir}")
+  message(FATAL_ERROR "GR radiation test directory already exists")
+endif()
+file(MAKE_DIRECTORY "${dir}")
+set(profile "${dir}/grrad.csv")
+set(tmp "${profile}.tmp")
+set(sentinel "last complete radiation profile\n")
+set(foreign "other writer's temporary output\n")
+file(WRITE "${profile}" "${sentinel}")
+
+function(run mode backend enabled status reason)
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" -E env APEX_DISABLE=1 "OCTOII_CUDA=${backend}"
+      "${driver}" --hpx:threads=1 --hpx:use-process-mask --run.problem=grrad
+      "--run.mode=${mode}" --grid.cellsPerAxis=8 "--output.enabled=${enabled}"
+    WORKING_DIRECTORY "${dir}" RESULT_VARIABLE rc OUTPUT_VARIABLE log ERROR_VARIABLE err)
+  if(NOT rc STREQUAL status OR NOT "${log}\n${err}" MATCHES "${reason}")
+    message(FATAL_ERROR "Unexpected GR radiation exit ${rc} for ${mode}, CUDA=${backend}\n${log}\n${err}")
+  endif()
+endfunction()
+
+function(check_preserved has_foreign)
+  file(READ "${profile}" actual)
+  if(NOT actual STREQUAL sentinel)
+    message(FATAL_ERROR "The previous GR profile was changed")
+  endif()
+  if(has_foreign)
+    file(READ "${tmp}" actual)
+    if(NOT actual STREQUAL foreign)
+      message(FATAL_ERROR "The GR writer changed another writer's temporary file")
+    endif()
+  elseif(EXISTS "${tmp}")
+    message(FATAL_ERROR "The failed GR writer left its temporary file behind")
+  endif()
+endfunction()
+
+run(m5 0 true 1 "Unknown grrad angular degree")
+check_preserved(FALSE)
+run(m1 invalid true 1 "OCTOII_CUDA")
+check_preserved(FALSE)
+
+file(WRITE "${tmp}" "${foreign}")
+run(m1 0 true 1 "octoII:")
+check_preserved(TRUE)
+run(m1 0 false 0 "grrad mode=m1 steps=[1-9]")
+check_preserved(TRUE)
+file(REMOVE "${tmp}")
+
+run(m1 0 true 0 "grrad mode=m1 steps=[1-9]")
+file(STRINGS "${profile}" rows)
+list(LENGTH rows count)
+list(GET rows 0 header)
+list(GET rows -1 last)
+if(EXISTS "${tmp}" OR NOT count EQUAL 9 OR NOT header STREQUAL "x,E,Fx,Fy,Fz,Pxx"
+    OR NOT last MATCHES "^0[.]9375,")
+  message(FATAL_ERROR "GR profile was not replaced by a complete eight-cell result")
+endif()
+file(REMOVE_RECURSE "${dir}")
