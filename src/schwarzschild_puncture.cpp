@@ -16,21 +16,58 @@
 
 namespace fo_ccz4::puncture {
 
-// Time-symmetric isotropic Schwarzschild data with precollapsed lapse.
-// Baumgarte et al. (arXiv:1211.6632), Eqs. (37)-(38). Both alpha and
-// phi are psi^-2. A_i and P_i are gradients of their logarithms.
+namespace {
+
+// The isotropic, time-symmetric wormhole with precollapsed lapse
+// (Baumgarte et al., arXiv:1211.6632, Eqs. 37-38, M=1). Only the
+// analytically known radial part is split off. The wormhole evolves in
+// the moving-puncture gauge, so we keep its full physical RHS.
+struct Wormhole {
+    double log, scale, coefficient;
+    Position gradient;
+
+    explicit Wormhole(Position const &x) {
+        double const r2 = x[0] * x[0] + x[1] * x[1] + x[2] * x[2];
+        if (!(r2 > 0 && std::isfinite(r2))) {
+            throw std::domain_error("Invalid Schwarzschild puncture radius");
+        }
+        double const r = std::sqrt(r2);
+        log = -2 * std::log1p(0.5 / r);
+        scale = 2 / (r2 * (1 + 2 * r));
+        coefficient = 1 + 3 * r;
+        for (int i = 0; i < 3; ++i) {
+            gradient[i] = x[i] * scale;
+        }
+    }
+
+    void restore(State &u) const {
+        u[logAlpha] += log;
+        u[logPhi] += log;
+        for (int i = 0; i < 3; ++i) {
+            u[A + i] += gradient[i];
+            u[P + i] += gradient[i];
+        }
+    }
+
+    void restore(Gradient &du) const {
+        for (int i = 0; i < 3; ++i) {
+            du[i][logAlpha] += gradient[i];
+            du[i][logPhi] += gradient[i];
+            for (int j = 0; j < 3; ++j) {
+                // d_i d_j(-2 log psi) = scale delta_ij - (1+3r) A_i A_j.
+                double const hessian = (i == j ? scale : 0.) - coefficient * gradient[i] * gradient[j];
+                du[i][A + j] += hessian;
+                du[i][P + j] += hessian;
+            }
+        }
+    }
+};
+
+} // namespace
+
 State initial(Position const &x) {
-    double const r2 = x[0] * x[0] + x[1] * x[1] + x[2] * x[2];
-    if (!(r2 > 0 && std::isfinite(r2))) {
-        throw std::domain_error("Invalid Schwarzschild puncture radius");
-    }
-    double const r = std::sqrt(r2);
     State u = minkowski();
-    u[logPhi] = u[logAlpha] = -2 * std::log1p(0.5 / r);
-    double const scale = 2 / (r2 * (1 + 2 * r));
-    for (int d = 0; d < 3; ++d) {
-        u[A + d] = u[P + d] = x[d] * scale;
-    }
+    Wormhole(x).restore(u);
     return u;
 }
 
@@ -179,14 +216,13 @@ State const &across(Faces const &faces, Index const &i, int d, int q) {
     return face.data[offset(j, strides(N))];
 }
 
-// WENO3 finite differences for the reduced hyperbolic block. The
-// Hamilton-Jacobi local Lax-Friedrichs operator is
-//     S(u) - sum_d B_d(u) (D- + D+)/2 + sum_d lambda_d (D+ - D-)/2.
-// The first two terms are evaluated together by the existing vacuum RHS.
-// The eleven local ODEs get no artificial diffusion.
+// Only differentiate departures from the analytic wormhole here. A and P
+// have nonzero gradients even initially, but their continuum rates vanish
+// then. Applying LF viscosity to those gradients alone drove them apart
+// from the lapse and conformal factor at the first stage.
 void limited(State const *u, Index const &i, Faces const &faces, double invH,
-    Gradient &du, State *penalty, Parameters const &p) {
-    auto const speeds = penalty ? detail::signalSpeeds(*u, p) : std::array<double, 3>{};
+    Gradient &du, State *penalty, Parameters const &p, State const &physical) {
+    auto const speeds = penalty ? detail::signalSpeeds(physical, p) : std::array<double, 3>{};
     for (int d = 0; d < 3; ++d) {
         auto neighbor = [&](int delta) -> State const & {
             int const q = i[d] + delta;
@@ -194,24 +230,27 @@ void limited(State const *u, Index const &i, Faces const &faces, double invH,
         };
         auto const &ll = neighbor(-2), &l = neighbor(-1);
         auto const &r = neighbor(1), &rr = neighbor(2);
-        double const speed = speeds[d];
         double const invDx = invH * fd;
-        auto ordinary = [&](int start, int end) {
-            for (int f = start; f < end; ++f) {
+        if (penalty) {
+            // Hamilton-Jacobi LF. Diffuse the primary and auxiliary
+            // departures consistently, including the eleven local fields.
+            for (std::size_t f = 0; f < u->size(); ++f) {
                 auto const w = subcell::weno(ll[f], l[f], (*u)[f], r[f], rr[f], invDx);
                 du[d][f] = 0.5 * (w.minus + w.plus);
-                if (penalty) {
-                    (*penalty)[f] += 0.5 * speed * (w.plus - w.minus);
-                }
+                (*penalty)[f] += 0.5 * speeds[d] * (w.plus - w.minus);
             }
-        };
-        ordinary(penalty ? firstPde : logAlpha, A);
-        ordinary(B(0, 0), P);
-        // A_i and P_i grow like 1/r initially. Reconstruct the bounded
-        // gradients of alpha and phi, then use the first-order identities
-        // d_k A_i = d_k(alpha A_i)/alpha - A_i A_k (and likewise for P).
-        // The common product term cancels in the LF jump. The evolved
-        // fields remain the standard FO-CCZ4 variables everywhere.
+            continue;
+        }
+
+        // Independent diagnostics use the original full numerical state
+        // and bounded-gradient reconstruction, with no analytic subtraction.
+        for (std::size_t f = logAlpha; f < P; ++f) {
+            if (f >= A && f < B(0, 0)) {
+                continue;
+            }
+            auto const w = subcell::weno(ll[f], l[f], (*u)[f], r[f], rr[f], invDx);
+            du[d][f] = 0.5 * (w.minus + w.plus);
+        }
         for (int first : {A, P}) {
             int const q = first == A ? logAlpha : logPhi;
             double const sll = std::exp(ll[q] - (*u)[q]), sl = std::exp(l[q] - (*u)[q]);
@@ -220,16 +259,13 @@ void limited(State const *u, Index const &i, Faces const &faces, double invH,
                 auto const w = subcell::weno(sll * ll[f], sl * l[f], (*u)[f], sr * r[f],
                     srr * rr[f], invDx);
                 du[d][f] = 0.5 * (w.minus + w.plus) - (*u)[f] * (*u)[first + d];
-                if (penalty) {
-                    (*penalty)[f] += 0.5 * speed * (w.plus - w.minus);
-                }
             }
         }
     }
 }
 
 void smooth(State const *u, Index const &i, Faces const &faces, double invH,
-    Gradient &du, State *penalty, Parameters const &p, Mesh const &mesh, Element const &e) {
+    Gradient &du, State *penalty, Parameters const &p, State const &physical, Wormhole const &background) {
     for (int d = 0; d < 3; ++d) {
         int const q = i[d];
         auto const &row = dg_detail::coefficients<double, Spatial::strong>[q];
@@ -239,27 +275,45 @@ void smooth(State const *u, Index const &i, Faces const &faces, double invH,
             }
             auto const &other = u[(j - q) * strides(dg)[d]];
             double const scale = 2 * invH * row[j];
-            for (std::size_t f = penalty ? firstPde : logAlpha; f < u->size(); ++f) {
+            for (std::size_t f = penalty ? 0 : logAlpha; f < u->size(); ++f) {
                 du[d][f] += scale * (other[f] - (*u)[f]);
             }
         }
         if (!penalty || (q != 0 && q != dg - 1)) {
             continue;
         }
+        // The initial exterior data are zero departures, including at
+        // corners. Add back the same background on both sides so that
+        // speeds and non-conservative products use the physical fields.
         bool const high = q == dg - 1;
-        // Fixed initial exterior traces at the six outer faces. No
-        // prescribed values at or inside the black hole.
-        State boundary;
-        auto const *outside = faces[d][high].data;
-        if (!outside) {
-            boundary = initial(mesh.position(e, i));
-        }
-        auto const &other = outside ? across<dg>(faces, i, d, high ? dg : -1) : boundary;
-        auto const jump = fluctuations(high ? *u : other, high ? other : *u, d, p);
+        State other = faces[d][high].data ? across<dg>(faces, i, d, high ? dg : -1) : minkowski();
+        background.restore(other);
+        auto const jump = fluctuations(high ? physical : other, high ? other : physical, d, p,
+            Viscosity::rusanov);
         double const scale = 2 * invH / Space::weights[q];
         auto const &incoming = high ? jump.left : jump.right;
-        for (std::size_t f = firstPde; f < u->size(); ++f) {
+        for (std::size_t f = 0; f < u->size(); ++f) {
             (*penalty)[f] -= scale * incoming[f];
+        }
+    }
+}
+
+// Damp the four sets of reduction constraints on the residual fields.
+// Their analytic parts cancel identically. This leaves the FO equations
+// unchanged on the constraint surface and still evolves every auxiliary.
+// See Dumbser et al., Sec. II.C and Brown et al., arXiv:1202.1038.
+constexpr double reductionRate = 1.; // 1/M in the M = 1 test
+
+void dampReduction(State const &u, Gradient const &du, State &penalty) {
+    for (int d = 0; d < 3; ++d) {
+        penalty[A + d] += reductionRate * (du[d][logAlpha] - u[A + d]);
+        penalty[P + d] += reductionRate * (du[d][logPhi] - u[P + d]);
+        for (int i = 0; i < 3; ++i) {
+            penalty[B(d, i)] += reductionRate * (du[d][beta + i] - u[B(d, i)]);
+        }
+        for (int f = 0; f < 6; ++f) {
+            int const k = D(d, 0, 0) + f;
+            penalty[k] += reductionRate * (0.5 * du[d][f] - u[k]);
         }
     }
 }
@@ -273,12 +327,21 @@ void spatial(Mesh &mesh, Fields const &in, Parameters const &p, F const &visit) 
             Gradient du{};
             State penalty{};
             auto const *u = in.data() + at;
-            if (e.n == fd) {
-                limited(u, i, faces, invH, du, Evolving ? &penalty : nullptr, p);
-            } else {
-                smooth(u, i, faces, invH, du, Evolving ? &penalty : nullptr, p, mesh, e);
+            State physical = *u;
+            Wormhole const background(mesh.position(e, i));
+            if constexpr (Evolving) {
+                background.restore(physical);
             }
-            visit(e, i, at, du, penalty);
+            if (e.n == fd) {
+                limited(u, i, faces, invH, du, Evolving ? &penalty : nullptr, p, physical);
+            } else {
+                smooth(u, i, faces, invH, du, Evolving ? &penalty : nullptr, p, physical, background);
+            }
+            if constexpr (Evolving) {
+                dampReduction(*u, du, penalty);
+                background.restore(du);
+            }
+            visit(e, i, at, du, penalty, physical);
         });
     }
 }
@@ -291,9 +354,8 @@ Diagnostics measure(Mesh &mesh, Fields const &in, Parameters const &p) {
     Diagnostics a{};
     a.minLapse = a.minPhi = std::numeric_limits<double>::infinity();
     double volume = 0;
-    spatial<false>(mesh, in, p, [&](Element const &e, Index const &i, std::size_t at,
-                                  Gradient const &du, State const &) {
-        auto const &u = in[at];
+    spatial<false>(mesh, in, p, [&](Element const &e, Index const &i, std::size_t,
+                                  Gradient const &du, State const &, State const &u) {
         if (!std::all_of(u.begin(), u.end(), [](double f) { return std::isfinite(f); })) {
             throw std::domain_error("Nonfinite FO-CCZ4 puncture state");
         }
@@ -355,47 +417,66 @@ Result evolve(int cells, double finalTime, double length, double cfl, std::ostre
     }
     Mesh mesh(cells, length);
     Parameters const p = gauge();
-    Fields u(mesh.count), y(mesh.count), z(mesh.count);
+    // Only the two logarithms and their six gradient components are
+    // offsets. The conformal metric starts as the identity as usual.
+    Fields u(mesh.count, minkowski()), y(mesh.count), z(mesh.count);
+    double fastest = 0;
+    auto limitStep = [&](Element const &e, Index const &i, State state) {
+        Wormhole(mesh.position(e, i)).restore(state);
+        double speed = 0;
+        for (double component : detail::signalSpeeds(state, p)) {
+            speed += component;
+        }
+        if (!(speed > 0 && std::isfinite(speed))) {
+            throw std::domain_error("Invalid FO-CCZ4 puncture signal speed");
+        }
+        fastest = std::max(fastest, speed);
+    };
     for (auto const &e : mesh.elements) {
-        eachNode(e, [&](Index const &i, std::size_t at) { u[at] = initial(mesh.position(e, i)); });
+        eachNode(e, [&](Index const &i, std::size_t at) { limitStep(e, i, u[at]); });
     }
+    auto diagnostics = [&] {
+        // Reuse the idle first-stage workspace. Diagnose the actual fields
+        // independently of the analytic derivatives used by the integrator.
+        for (auto const &e : mesh.elements) {
+            eachNode(e, [&](Index const &i, std::size_t at) {
+                y[at] = u[at];
+                Wormhole(mesh.position(e, i)).restore(y[at]);
+            });
+        }
+        return measure(mesh, y, p);
+    };
     Result result{};
     result.limitedElements = mesh.limited;
     result.nodes = mesh.count;
-    result.initial = result.final = measure(mesh, u, p);
+    result.initial = result.final = diagnostics();
     if (history) {
         *history << std::setprecision(17)
             << "step,t,min_lapse,min_phi,max_shift,max_abs_K,max_abs_theta,hamiltonian_rms,momentum_rms,reduction_rms\n";
         record(*history, result);
     }
     while (result.time < finalTime) {
-        double fastest = 0;
-        for (auto const &state : u) {
-            double speed = 0;
-            for (double component : detail::signalSpeeds(state, p)) {
-                speed += component;
-            }
-            if (!(speed > 0 && std::isfinite(speed))) {
-                throw std::domain_error("Invalid FO-CCZ4 puncture signal speed");
-            }
-            fastest = std::max(fastest, speed);
-        }
-        double const dt = std::min(cfl * mesh.h / (fd * fastest), finalTime - result.time);
+        double const dt = std::min({cfl * mesh.h / (fd * fastest), cfl / reductionRate,
+            finalTime - result.time});
         if (!(result.time + dt > result.time)) {
             throw std::runtime_error("Schwarzschild puncture timestep underflow");
         }
+        fastest = 0;
         // SSPRK(3,3). Freeze the input to each stage while taking spatial
         // derivatives. The last stage can overwrite the original point by point.
         auto stage = [&](Fields const &in, Fields &out, double weight) {
-            spatial<true>(mesh, in, p, [&](Element const &, Index const &, std::size_t at,
-                                        Gradient const &du, State const &penalty) {
-                auto const rate = rhs(in[at], du, p);
+            spatial<true>(mesh, in, p, [&](Element const &e, Index const &i, std::size_t at,
+                                        Gradient const &du, State const &penalty, State const &physical) {
+                auto const rate = rhs(physical, du, p);
                 auto &v = out[at];
                 for (std::size_t f = 0; f < v.size(); ++f) {
                     v[f] = (1 - weight) * u[at][f]
                         + weight * (in[at][f] + dt * (rate[f] + penalty[f]));
                 }
                 project(v);
+                if (&out == &u) {
+                    limitStep(e, i, v);
+                }
             });
         };
         stage(u, y, 1);
@@ -404,7 +485,7 @@ Result evolve(int cells, double finalTime, double length, double cfl, std::ostre
         result.time += dt;
         ++result.steps;
         if (result.time >= finalTime || (history && interval > 0 && result.steps % interval == 0)) {
-            result.final = measure(mesh, u, p);
+            result.final = diagnostics();
             if (history) {
                 record(*history, result);
             }

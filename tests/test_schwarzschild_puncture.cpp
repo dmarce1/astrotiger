@@ -157,6 +157,23 @@ TEST(Puncture, MixedMeshEvolvesWithoutExcision) {
     EXPECT_EQ(lines, r.steps + 2);
 }
 
+TEST(Puncture, InitialCurvatureRateAcrossTheMixedMesh) {
+    // Initially K_t = -Delta_gamma(alpha) = -1/(2 r^4 psi^8).
+    // Of the sampled radii on this mesh the innermost shell is closest
+    // to the maximum at r = 1/2 in |log(2 r)|.
+    double const r = std::sqrt(3.) * 3 / 14;
+    double const expected = 0.5 / (std::pow(r, 4) * std::pow(1 + 0.5 / r, 8));
+    double const dt = 1.e-5;
+    auto const step = evolve(4, dt);
+    ASSERT_EQ(step.steps, 1u);
+    EXPECT_NEAR(step.final.maxK / dt, expected, 1.e-6);
+    // The analytic initial gradients have zero time derivatives.
+    // Neither artificial viscosity nor damping should force them.
+    EXPECT_NEAR(step.final.reduction, step.initial.reduction, 1.e-11);
+    EXPECT_NEAR(step.final.hamiltonian, step.initial.hamiltonian, 1.e-11);
+    EXPECT_LT(step.final.maxTheta, 1.e-12);
+}
+
 TEST(Puncture, ShortTimeConstraintsImproveWithResolution) {
     // Compare at the same physical time using the same initial-throat
     // mask and box. Do not assume smooth convergence at a puncture.
@@ -165,8 +182,18 @@ TEST(Puncture, ShortTimeConstraintsImproveWithResolution) {
     EXPECT_EQ(fine.nodes, 8 * coarse.nodes);
     EXPECT_LT(fine.initial.hamiltonian, 0.75 * coarse.initial.hamiltonian);
     EXPECT_LT(fine.final.hamiltonian, 0.75 * coarse.final.hamiltonian);
-    EXPECT_LT(fine.final.momentum, 0.8 * coarse.final.momentum);
     EXPECT_LT(fine.final.maxTheta, 0.6 * coarse.final.maxTheta);
+    EXPECT_LT(fine.final.reduction, 0.75 * coarse.final.reduction);
+
+    // Even sampling the exact initial curvature rates on these stencils
+    // gives a larger momentum RMS on 8 than on 4 elements per axis.
+    // Bound both absolute errors and test the decrease on the next mesh.
+    EXPECT_LT(coarse.final.momentum, 1.e-5);
+    EXPECT_LT(fine.final.momentum, 1.e-5);
+    auto const finer = evolve(12, 0.01);
+    EXPECT_LT(finer.final.momentum, 0.6 * fine.final.momentum);
+    EXPECT_LT(finer.final.hamiltonian, 0.75 * fine.final.hamiltonian);
+    EXPECT_LT(finer.final.reduction, 0.75 * fine.final.reduction);
 }
 
 TEST(Puncture, RejectInvalidGeometryAndTime) {
