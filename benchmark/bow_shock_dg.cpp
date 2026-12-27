@@ -111,7 +111,7 @@ struct ColumnWeights {
     double radialPressure = 1.;
 
     void set(double nx, double inner, double outer, bool relaxed = false,
-        bool oblique = false) {
+        bool oblique = false, double level = 0.) {
         double const compression = std::clamp(2 - 2 * outer / inner, 0., 1.);
         double const nx2 = nx * nx;
         double const z = 16 * (1 - nx2);
@@ -124,9 +124,17 @@ struct ColumnWeights {
         // flanks increases from zero at 30 degrees to full at 45.
         radialPressure = 0.5 + 0.5 * slope;
         if (oblique) {
-            double const flank = compression * std::clamp(4 * s - 1., 0., 1.);
+            double const f = std::clamp(4 * s - 1., 0., 1.);
+            double const flank = compression * f;
             radialPressure += 0.25 * flank;
             radialPressure -= 0.125 * (alignment * compression);
+            // Relax the radial pressure bound in the transition band
+            // and tighten it on either side. See bow_shock_settled.md.
+            if (level > 0.) {
+                double const band = 4 * f * (1 - f);
+                radialPressure += (level * compression / 8192) *
+                    (12 * band - (6 * f + alignment));
+            }
         }
         if (!relaxed) {
             radial = 0.25 * compression * s;
@@ -418,10 +426,11 @@ void angularCorrection(Gas &flux, Gas const &left, Gas const &right, State const
 // Use the same coefficient throughout both stages and on both sides
 // of every face. Continue once started even if the residual rebounds.
 struct Startup {
+    static constexpr double settlingRate = 0.0035;
     double fraction = 0.;
 
-    void finishStep(double change, double dt) {
-        if (fraction > 0. || change <= 0.4 * dt)
+    void finishStep(double change, double dt, double rate = 0.4) {
+        if (fraction > 0. || change <= rate * dt)
             fraction = std::min(1., fraction + dt);
     }
 
@@ -595,6 +604,29 @@ void checkCorners() {
     if (ramp.projection() != 1.)
         throw std::runtime_error("missing settled projection");
 
+    Startup late;
+    late.finishStep(0.125, 0.25, Startup::settlingRate);
+    if (late.projection() != 0.)
+        throw std::runtime_error("premature pressure adjustment");
+    late.finishStep(0.5 * Startup::settlingRate, 0.5, Startup::settlingRate);
+    if (late.projection() != 0.5)
+        throw std::runtime_error("incorrect pressure ramp");
+    for (double nx : {1., 0.75, 0.5}) {
+        check.set(nx, 1., 1., true, true, 1.);
+        if (check.radialPressure != 1.)
+            throw std::runtime_error("settling correction without compression");
+        check.set(nx, 4., 3., true, true);
+        double const initial = check.radialPressure;
+        check.set(nx, 4., 3., true, true, 1.);
+        double const delta = (0.5 / 8192) *
+            (nx == 1. ? -1. : (nx == 0.75 ? 4.5 - 1. / 50. : -6. - 1. / 145.));
+        if (std::abs(check.radialPressure - initial - delta) > 2e-16)
+            throw std::runtime_error("incorrect settled pressure bound");
+        check.set(nx, 4., 3., true, true, late.projection());
+        if (std::abs(check.radialPressure - initial - 0.5 * delta) > 2e-16)
+            throw std::runtime_error("incorrect partial pressure bound");
+    }
+
     Rotation rot;
     rot.h = {V(1.), V(0.), V(0.)};
     Gas momentum{}, opposite{};
@@ -748,7 +780,7 @@ void checkCorners() {
     }
 }
 
-enum class Viscosity { none, directional, relaxed, selective, projected, focused, oblique, acoustic };
+enum class Viscosity { none, directional, relaxed, selective, projected, focused, oblique, acoustic, settled };
 
 using Grid = std::vector<Poly>;
 class Solver {
@@ -757,7 +789,7 @@ class Solver {
     double dr, dt, noise;
     bool test, unlimited;
     Viscosity viscosity;
-    Startup startup;
+    Startup startup, settling;
     SlopeBounds bounds;
     std::vector<Column> col;
     std::vector<Layer> layer;
@@ -854,7 +886,7 @@ class Solver {
                 // column farther from the axis. See bow_shock_focused.md.
                 double const projection = viscosity >= Viscosity::focused ?
                     std::min(other.nose, c.weights.nose) : double(viscosity == Viscosity::projected);
-                double const blend = viscosity == Viscosity::acoustic ? startup.projection() : 1.;
+                double const blend = viscosity >= Viscosity::acoustic ? startup.projection() : 1.;
                 angularCorrection(flux, left, right, in[y][0], in[x][0], halfSpeed, contact,
                     weight, blend * projection);
                 if (blend < 1. && projection * weight > 0.) {
@@ -904,7 +936,13 @@ class Solver {
         double fraction = 1;
         int count = 0, bad = 0;
         double change = 0.;
-        bool const monitor = last && viscosity == Viscosity::acoustic && startup.fraction == 0.;
+        // Both stages use the same ramp level. Only monitor the
+        // second threshold after the acoustic transition has ended.
+        bool const first = viscosity >= Viscosity::acoustic && startup.fraction < 1.;
+        bool const second = viscosity == Viscosity::settled && !first && settling.fraction < 1.;
+        bool const monitor = last && ((first && startup.fraction == 0.) ||
+            (second && settling.fraction == 0.));
+        double const level = settling.projection();
 #pragma omp parallel reduction(min : fraction) reduction(+ : count, bad) reduction(max : change)
         {
             State boundary;
@@ -916,7 +954,7 @@ class Solver {
                     if (viscosity != Viscosity::none)
                         col[row].weights.set(col[row].normal[0], pressure[row * w + 1],
                             pressure[row * w + n], viscosity >= Viscosity::relaxed,
-                            viscosity >= Viscosity::oblique);
+                            viscosity >= Viscosity::oblique, level);
 #endif
                     for (int k = 1; k <= n; ++k) {
                         int const x = row * w + k;
@@ -977,8 +1015,10 @@ class Solver {
             throw std::runtime_error("inadmissible mean, t=" + std::to_string(t));
         minFraction = std::min(minFraction, fraction);
         rescaled += count;
-        if (last && viscosity == Viscosity::acoustic && startup.fraction < 1.)
+        if (last && first)
             startup.finishStep(change, dt);
+        else if (last && second)
+            settling.finishStep(change, dt, Startup::settlingRate);
     }
     template <class F>
     void each(F f) const {
@@ -1124,7 +1164,9 @@ int main(int argc, char** argv) {
     }
     std::string_view const option = argc > 1 ? argv[argc - 1] : "";
     Viscosity viscosity = Viscosity::none;
-    if (option == "--acoustic-viscosity")
+    if (option == "--settled-viscosity")
+        viscosity = Viscosity::settled;
+    else if (option == "--acoustic-viscosity")
         viscosity = Viscosity::acoustic;
     else if (option == "--oblique-viscosity")
         viscosity = Viscosity::oblique;
@@ -1150,7 +1192,8 @@ int main(int argc, char** argv) {
         std::cerr << "Usage: dg N flow_times amplitude prefix steps_per_N [bow|wave|limited]\n"
                      "          [--field-bounds|--directional-viscosity|"
                      "--relaxed-viscosity|--selective-viscosity|--projected-viscosity|"
-                     "--focused-viscosity|--oblique-viscosity|--acoustic-viscosity]\n"
+                     "--focused-viscosity|--oblique-viscosity|--acoustic-viscosity|"
+                     "--settled-viscosity]\n"
                      "       dg --check-corners\n";
         return 1;
     }
