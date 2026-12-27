@@ -10,12 +10,13 @@
 
 namespace valencia {
 
-struct State {
+template <class Fluid>
+struct FluidState {
     fo_ccz4::State geometry;
-    Conserved fluid;
+    Fluid fluid;
 
     static constexpr std::size_t size() {
-        return fo_ccz4::State{}.size() + Conserved{}.size();
+        return fo_ccz4::State{}.size() + Fluid{}.size();
     }
 
     double &operator[](std::size_t f) {
@@ -25,6 +26,8 @@ struct State {
         return f < geometry.size() ? geometry[f] : fluid[f - geometry.size()];
     }
 };
+
+using State = FluidState<Conserved>;
 
 // Constant-mean-curvature FLRW data, optionally with a periodic perturbation.
 State expandingGas(double x, double gamma, bool perturbed);
@@ -42,10 +45,13 @@ void addMatter(fo_ccz4::State &rate, Point const &gas, fo_ccz4::Parameters const
 fo_ccz4::Constraints constraints(fo_ccz4::State const &g, fo_ccz4::Gradient const &dg,
     Point const &gas);
 
-struct Coupled {
-    using State = valencia::State;
-    using Parameters = valencia::Parameters;
-    using Flux = Conserved;
+// Both Valencia systems use the same spacetime evolution and DG hooks.
+template <class Fields, class Options, class Gas>
+struct Coupling {
+    using State = FluidState<Fields>;
+    using Parameters = Options;
+    using Flux = Fields;
+    using Point = Gas;
 
     static fo_ccz4::State const &spacetime(State const &u) {
         return u.geometry;
@@ -72,7 +78,11 @@ struct Coupled {
             rate.geometry = fo_ccz4::rhs(u.geometry, dg, p.gravity);
             addMatter(rate.geometry, gas, p.gravity);
         }
-        rate.fluid = sources(u.geometry, gas);
+        if constexpr (requires { p.damping; }) {
+            rate.fluid = sources(u.geometry, gas, p.damping);
+        } else {
+            rate.fluid = sources(u.geometry, gas);
+        }
         for (int d = 0; d < D; ++d) {
             flux[d] = gas.flux(u.geometry, u.fluid, d);
         }
@@ -82,6 +92,9 @@ struct Coupled {
     struct Fluctuations {
         State left, right;
     };
+};
+
+struct Coupled : Coupling<Conserved, Parameters, Point> {
     static Fluctuations fluctuations(State const &l, State const &r, int axis, Parameters const &p);
 };
 

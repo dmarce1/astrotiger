@@ -106,8 +106,8 @@ class Dg {
         }
     }
 
-    template <int first>
-    Gradient derivative(Element const &u, int p) const {
+    template <int first, int vectorStart = -1>
+    Gradient derivative(Element const &u, int p, double *divergence = nullptr) const {
         Gradient gradient{};
         for (int d = D - 1, stride = 1; d >= 0; --d, stride *= N) {
             int const i = p / stride % N;
@@ -117,7 +117,11 @@ class Dg {
                     continue;
                 }
                 double const factor = 2.0 * cells_ * row[j];
-                auto const &other = System::spacetime(u[p + (j - i) * stride]);
+                auto const &neighbor = u[p + (j - i) * stride];
+                if constexpr (vectorStart >= 0) {
+                    *divergence += factor * (neighbor[vectorStart + d] - u[p][vectorStart + d]);
+                }
+                auto const &other = System::spacetime(neighbor);
                 auto const &center = System::spacetime(u[p]);
                 // Subtract the local value so constant derivatives vanish exactly.
                 for (std::size_t f = first; f < center.size(); ++f) {
@@ -295,27 +299,40 @@ public:
 
     // Geometry diagnostics include the metric and gauge. Use strong derivatives
     // for DG and periodic centered differences between cell averages for FV.
+    // An optional vector offset also gives the coordinate divergence, e.g.
+    // d_i(sqrt(gamma) B^i), without storing gradients for every fluid field.
+    template <int vectorStart = -1>
     void forEachNodeWithGradient(auto &&action) const {
+        static_assert(vectorStart == -1 || (vectorStart >= 0 && vectorStart + D <= State{}.size()));
         requireState();
         visit([&](std::size_t cell, int p, auto const &x, double weight) {
             auto const &u = elements_[cell];
+            double divergence = 0;
+            Gradient gradient{};
             if constexpr (N == 1) {
-                Gradient gradient{};
                 std::size_t stride = 1;
                 for (int d = D - 1; d >= 0; --d, stride *= cells_) {
                     int const i = cell / stride % cells_;
                     auto const wrap = (cells_ - 1) * stride;
                     auto const lo = i == 0 ? cell + wrap : cell - stride;
                     auto const hi = i == cells_ - 1 ? cell - wrap : cell + stride;
+                    if constexpr (vectorStart >= 0) {
+                        divergence += 0.5 * cells_ *
+                            (elements_[hi][0][vectorStart + d] - elements_[lo][0][vectorStart + d]);
+                    }
                     auto const &l = System::spacetime(elements_[lo][0]);
                     auto const &r = System::spacetime(elements_[hi][0]);
                     for (std::size_t f = 0; f < l.size(); ++f) {
                         gradient[d][f] = 0.5 * cells_ * (r[f] - l[f]);
                     }
                 }
-                action(x, u[p], weight, gradient);
             } else {
-                action(x, u[p], weight, derivative<0>(u, p));
+                gradient = derivative<0, vectorStart>(u, p, &divergence);
+            }
+            if constexpr (vectorStart >= 0) {
+                action(x, u[p], weight, gradient, divergence);
+            } else {
+                action(x, u[p], weight, gradient);
             }
         });
     }
