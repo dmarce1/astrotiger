@@ -9,8 +9,12 @@ nv=${CUDACXX:-nvcc}
 mkdir before after
 ln -s "$root/include" "$root/src" before/
 mkdir after/src
-cp before/src/cuda_mhd.cu after/src/
-patch -d after -p1 < variant.patch
+if [[ -n ${GUARDED_SOURCE:-} ]]; then
+    cp "$GUARDED_SOURCE" after/src/cuda_mhd.cu
+else
+    cp before/src/cuda_mhd.cu after/src/
+    patch -d after -p1 < variant.patch
+fi
 flags=(-std=c++23 -march=native -DNDEBUG -DASTROTIGER_CUDA -Ibefore/include -Ibefore/src)
 device=(-std=c++17 -O3 -arch=sm_${SM:-61} -Ibefore/include -Ibefore/src -DASTROTIGER_CUDA)
 (
@@ -36,4 +40,4 @@ if [[ -f old-body.txt ]]; then
     grep -E '^probe=.* case=[013467] ' before/values > legacy/current
     cmp legacy/current legacy/check.log
 fi
-python3 pairs.py
+if [[ ${CHECK_ONLY:-0} != 1 ]]; then python3 pairs.py; fi

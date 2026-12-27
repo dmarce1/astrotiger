@@ -45,7 +45,7 @@ if Path("legacy/probe").exists():
     wall["legacy"] = []
 raw = []
 for i in range(pairs):
-    order = tuple(wall) if i % 2 == 0 else tuple(reversed(wall))
+    order = tuple(wall) if i % 2 == 0 else tuple(wall)[::-1]
     results = {r: run(r, i) for r in order}
     for case, old in results["before"].items():
         new = results["after"][case]

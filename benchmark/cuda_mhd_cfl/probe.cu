@@ -65,12 +65,27 @@ void exercise(int count, bool ct, int iterations) {
     geometry.upload(layout.data(), count);
     state.upload(values.data(), values.size());
     Packed<D, N> cells{state.data(), geometry.data(), ct};
+#ifdef GUARDED_CFL
+    bool const warp = useWarpCfl();
+    cudaDeviceProp prop{};
+    check(cudaGetDeviceProperties(&prop, deviceIndex()), "probe GPU");
+    auto const direct = &checkSubfaces<D, N, false>;
+    auto const reduced = &checkSubfaces<D, N, true>;
+    if (warp != (prop.major == 8 && prop.minor == 0) ||
+        subfaceKernel<D, N>(warp, false) != direct ||
+        subfaceKernel<D, N>(warp, true) != (warp ? reduced : direct))
+        throw std::runtime_error("Wrong mixed-face kernel");
+    if (count == 2 && !ct)
+        std::fprintf(stderr, "D=%d N=%d SM=%d.%d warp=%d\n", D, N, prop.major, prop.minor, warp);
+    auto select = [&](bool cfl) { return subfaceKernel<D, N>(warp, cfl); };
+#else
+    auto select = [](bool) { return checkSubfaces<D, N>; };
+#endif
     auto launch = [&](bool cfl, int end, int first = 0) {
-        checkSubfaces<D, N><<<blocks, threads>>>(basis.data(), cells, p, seams.data(), count,
+        auto const kernel = select(cfl);
+        kernel<<<blocks, threads>>>(basis.data(), cells, p, seams.data(), count,
             operators.data(), failed.data(), cfl ? speed.data() : nullptr, first, end);
     };
-    cudaFuncAttributes attr;
-    check(cudaFuncGetAttributes(&attr, checkSubfaces<D, N>), "attributes");
     if (iterations) {
         int flag = 0;
         double seed[D]{};
@@ -80,6 +95,8 @@ void exercise(int count, bool ct, int iterations) {
         check(cudaEventCreate(&start), "create");
         check(cudaEventCreate(&stop), "create");
         for (bool cfl : {true, false}) {
+            cudaFuncAttributes attr;
+            check(cudaFuncGetAttributes(&attr, select(cfl)), "attributes");
             for (int i = 0; i < 5; ++i)
                 launch(cfl, 0);
             check(cudaEventRecord(start), "start");
