@@ -274,7 +274,7 @@ Result evolve(Mesh &grid, double time, double end, int maxCycles, TimeStepping s
     if constexpr (Mesh::dimensions == 3 && Mesh::hasTracer) {
         if (length > 0) {
             return evolveGravity(grid, time, end, maxCycles, stepping, length, constant,
-                mixed, particles, owned, endpoint);
+                mixed, particles, owned, endpoint, getOptions().gravity.solver);
         }
     }
     Result result{time};

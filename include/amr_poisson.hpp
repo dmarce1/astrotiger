@@ -1,4 +1,4 @@
-// Second-order periodic AMR Poisson solve, collective across patch workers.
+// Periodic AMR Poisson solve with second-order forces, collective across patch workers.
 #pragma once
 
 #include <array>
@@ -6,14 +6,17 @@
 #include <memory>
 #include <span>
 
+#include "gravity.hpp"
+
 namespace amr::distributed {
 
 struct Result;
 
 class PeriodicPoisson {
 public:
+    static void checkMethod(gravity::Method method);
     PeriodicPoisson(int width, double length, double constant, int symmetricCycles = 0,
-        bool gpu = false);
+        bool gpu = false, gravity::Method method = gravity::Method::multigrid);
     ~PeriodicPoisson();
     bool device() const;
     double spacing() const;

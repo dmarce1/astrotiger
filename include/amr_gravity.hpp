@@ -110,17 +110,17 @@ class PeriodicGravity {
         }
         int const width = fieldWidth(mesh_.cells());
         if (width != width_) {
-            constexpr int symmetricCycles = 24;
+            int const symmetricCycles = method_ == gravity::Method::multigrid ? 24 : 0;
             if (counts_.size() > 1) {
                 poisson_ = std::make_unique<distributed::PeriodicPoisson>(
-                    width, length_, constant_, symmetricCycles, ownerGpu_);
+                    width, length_, constant_, symmetricCycles, ownerGpu_, method_);
                 slabs_.emplace(mesh_, *poisson_, width);
             } else {
                 solver_.reset();
                 solver_ = std::make_unique<gravity::Solver>(width, length_,
                     gravity::Options{.boundary = gravity::Boundary::periodic,
                         .gravitationalConstant = constant_, .tolerance = 1.e-11,
-                        .symmetricCycles = method_ == gravity::Method::multigrid ? symmetricCycles : 0,
+                        .symmetricCycles = symmetricCycles,
                         .method = method_});
             }
             width_ = width;
@@ -148,6 +148,8 @@ class PeriodicGravity {
         size_t const me = distributed::rank(), sites = counts_.size();
         size_t const cells = counts_[me];
         bool const step = dt > 0;
+        bool const multigrid = method_ == gravity::Method::multigrid;
+        bool const residualStep = multigrid && step;
         // Never enter a solve with a missing owner or an invalid cloud.
         auto const prepare = [&](auto const &operation) {
             std::exception_ptr failure;
@@ -196,6 +198,9 @@ class PeriodicGravity {
         size_t const gasSize = (step ? 5 : 4) * cells;
         acceleration_.resize(gasSize + (batch_ ? 3 * batch_->size() : 0));
         auto const gas = std::span<double>(acceleration_).first(gasSize);
+        // FFT has no multigrid residual to send. Keep the work slot
+        // locally for the particle drift contribution to the gas.
+        if (step && !multigrid) std::ranges::fill(gas.subspan(4 * cells), 0.);
         Buffers replies(sites);
         {
             stage([&] {
@@ -209,7 +214,7 @@ class PeriodicGravity {
                 auto rho = poisson_->scalarSource();
                 slabs_->deposit(in, rho);
                 double const peak = batch_ ? clouds.deposit(in, rho) : 0.;
-                fieldWork_.deposit(rho);
+                if (multigrid) fieldWork_.deposit(rho);
                 return peak;
             });
             if (!batch_) {
@@ -217,9 +222,9 @@ class PeriodicGravity {
                 packets.clear();
             }
             residual_ = poisson_->solve(*traffic_);
-            stage([&] { fieldWork_.finish(*poisson_, width_, length_, constant_, step); });
+            if (multigrid) stage([&] { fieldWork_.finish(*poisson_, width_, length_, constant_, step); });
             stage([&] {
-                slabs_->sample(replies, fieldWork_.residualWork(), step, *traffic_, gas,
+                slabs_->sample(replies, fieldWork_.residualWork(), residualStep, *traffic_, gas,
                     fieldWork_.deviceResidualWork());
             });
             if (batch_) stage([&] {
@@ -229,7 +234,7 @@ class PeriodicGravity {
         auto const packets = distributed::exchangeGravity(std::move(replies), *traffic_);
         auto in = views(packets);
         stage([&] {
-            slabs_->unpack(in, gas, step);
+            slabs_->unpack(in, gas, residualStep);
             if (batch_) {
                 auto const forces = std::span<double>(acceleration_).subspan(gasSize);
                 clouds.unpack(*batch_, in, forces, mesh_, *traffic_, [&](Vector const &x, double amount) {
@@ -536,7 +541,7 @@ class PeriodicGravity {
             device_.reset();
             width_ = 0;
         }
-        if (counts_.size() > 1) {
+        if (counts_.size() > 1 && method_ == gravity::Method::multigrid) {
             // All owners must agree, including those without hydro patches.
             ownerGpu_ = !gravity_work::ownerPhase([&] {
                 bool const enabled = refinementRatio() == 2 && astro_cuda::enabled(mesh_.cells());
@@ -675,8 +680,7 @@ public:
       , traffic_(traffic)
       , mixed_(mixed)
       , bodies_(particles) {
-        if (traffic && method_ != gravity::Method::multigrid)
-            throw std::invalid_argument("Distributed AMR gravity requires multigrid");
+        if (traffic) distributed::PeriodicPoisson::checkMethod(method_);
         if (mesh.omega().rotating() || mesh.scale().enabled()) {
             throw std::invalid_argument("Periodic self-gravity requires a stationary mesh");
         }
@@ -875,10 +879,11 @@ private:
         }
         // Only move particles once hydro has accepted the step, keeping
         // retries and all fine substeps on the old gravitational field.
-        if (poisson_) {
-            fieldWork_.save(*poisson_, width_, std::span<dark_matter::Particle const>{}, mixed_);
-        } else if (mixed_ || method_ == gravity::Method::multigrid) {
-            fieldWork_.save(*solver_, width_, bodies_);
+        if (mixed_ || method_ == gravity::Method::multigrid) {
+            if (poisson_)
+                fieldWork_.save(*poisson_, width_, std::span<dark_matter::Particle const>{}, mixed_);
+            else
+                fieldWork_.save(*solver_, width_, bodies_);
         }
 #ifdef OCTOII_CUDA
         if (ownerGpu_) {

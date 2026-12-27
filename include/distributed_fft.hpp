@@ -1,0 +1,51 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <memory>
+#include <span>
+
+#include "gravity.hpp"
+
+namespace gravity {
+
+// Construct, solve and destroy in the same order on all HPX localities.
+// The input is a balanced x slab of the unpadded mesh, last index fastest.
+// Empty slabs participate too. Each solve consumes the scalar source.
+class DistributedFft {
+public:
+    DistributedFft(int n, double length, double G, Boundary boundary,
+        int dimensions = 3, int order = 2);
+    ~DistributedFft();
+
+    int firstPlane() const;
+    int planeCount() const;
+    std::size_t owner(int i) const;
+    double spacing() const;
+    double background() const;
+    std::span<double> scalarSource();
+    // Optional local elapsed milliseconds. Packing and unpacking include
+    // the HPX plane exchanges. Transforms include hpxfft's transposes.
+    struct Timings {
+        double redistribute = 0;
+        double transforms = 0;
+    };
+    void solve(Timings *timings = nullptr);
+
+    // Includes order/2 x ghost planes on each side. Isolated fields also
+    // store y and (in 3D) z ghosts. Periodic transverse indices wrap.
+    std::span<double const> potentialSlab() const;
+    double const *potentialRow(int i, int j) const;
+    double potential(int i, int j, int k = 0) const;
+    std::array<double, 3> acceleration(int i, int j, int k = 0) const;
+
+    // Logical outgoing peer payloads for the last solve, excluding reductions.
+    std::size_t bytes() const;
+    std::size_t packets() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+}    // namespace gravity

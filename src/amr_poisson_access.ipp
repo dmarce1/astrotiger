@@ -1,0 +1,121 @@
+// Included from amr_poisson.cpp after the multigrid implementation.
+// Use the selected solver's native slabs. FFT ownership can differ from
+// the paired x planes required by local multigrid restriction.
+void PeriodicPoisson::checkMethod(gravity::Method method) {
+    if (method == gravity::Method::multigrid)
+        return;
+    if (method == gravity::Method::fft) {
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+        return;
+#else
+        throw std::invalid_argument("Distributed FFT gravity requires OCTOII_DISTRIBUTED_GRAVITY=ON");
+#endif
+    }
+    throw std::invalid_argument("Distributed periodic gravity requires multigrid or FFT");
+}
+
+PeriodicPoisson::PeriodicPoisson(int width, double length, double constant, int symmetricCycles,
+    bool gpu, gravity::Method method)
+  : impl_(std::make_unique<Impl>(width, length, constant, symmetricCycles, gpu, method)) {}
+
+PeriodicPoisson::~PeriodicPoisson() = default;
+
+bool PeriodicPoisson::device() const {
+    return impl_->gpu;
+}
+
+double PeriodicPoisson::spacing() const {
+    return impl_->h;
+}
+
+std::span<double const> PeriodicPoisson::potentialSlab() const {
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+    if (impl_->fft) return impl_->fft->potentialSlab();
+#endif
+    return impl_->levels.front().phi;
+}
+
+double const *PeriodicPoisson::deviceSlab() const {
+#ifdef OCTOII_CUDA
+    if (impl_->deviceGrid) return impl_->deviceGrid->potential();
+#endif
+    return nullptr;
+}
+
+int PeriodicPoisson::firstPlane() const {
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+    if (impl_->fft) return impl_->fft->firstPlane();
+#endif
+    return impl_->levels.front().x.first;
+}
+
+int PeriodicPoisson::planeCount() const {
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+    if (impl_->fft) return impl_->fft->planeCount();
+#endif
+    return impl_->levels.front().x.size();
+}
+
+size_t PeriodicPoisson::owner(int i) const {
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+    if (impl_->fft) return impl_->fft->owner(i);
+#endif
+    return impl_->levels.front().slabs.owner(i);
+}
+
+std::span<double> PeriodicPoisson::scalarSource() {
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+    if (impl_->fft) return impl_->fft->scalarSource();
+#endif
+    return impl_->levels.front().rhs;
+}
+
+double PeriodicPoisson::solve(Result &traffic) {
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+    if (impl_->fft) {
+        auto &field = *impl_->fft;
+        field.solve();
+        traffic.poissonCells += size_t(field.planeCount()) * impl_->n * impl_->n;
+        traffic.poissonBytes += field.bytes();
+        traffic.gravityBytes += field.bytes();
+        traffic.poissonPackets += field.packets();
+        traffic.gravityPackets += field.packets();
+        return 0.;
+    }
+#endif
+    return impl_->solve(traffic);
+}
+
+double PeriodicPoisson::background() const {
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+    if (impl_->fft) return impl_->fft->background();
+#endif
+    return impl_->background;
+}
+
+std::span<double const> PeriodicPoisson::potentialRow(int i, int j) const {
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+    if (impl_->fft) return {impl_->fft->potentialRow(i, j), size_t(impl_->n)};
+#endif
+    auto const &fine = impl_->levels.front();
+    return Read(fine.phi).subspan(fine.at(fine.localPlane(i, true), j, 0), impl_->n);
+}
+
+double PeriodicPoisson::potential(int i, int j, int k) const {
+    return potentialRow(i, j)[k & (impl_->n - 1)];
+}
+
+std::array<double, 3> PeriodicPoisson::acceleration(int i, int j, int k) const {
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+    if (impl_->fft) return impl_->fft->acceleration(i, j, k);
+#endif
+    auto const &fine = impl_->levels.front();
+    int const x = fine.localPlane(i, false);
+    int const y = j & (impl_->n - 1), z = k & (impl_->n - 1);
+    size_t const p = fine.at(x, y, z);
+    auto const &v = fine.phi;
+    double const factor = impl_->gradientScale ? impl_->gradientScale : 0.5 / impl_->h;
+    return {(v[p - fine.plane] - v[p + fine.plane]) * factor,
+        (v[fine.at(x, y - 1, z)] - v[fine.at(x, y + 1, z)]) * factor,
+        (v[fine.at(x, y, z - 1)] - v[fine.at(x, y, z + 1)]) * factor};
+}

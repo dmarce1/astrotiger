@@ -2,31 +2,145 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <exception>
 #include <fstream>
 #include <iomanip>
 #include <stdexcept>
 #include <string>
+#include <vector>
+
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+#include <hpx/hpx.hpp>
+#endif
 
 #include "constants.hpp"
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+#include "distributed_fft.hpp"
+#endif
 #include "gravity.hpp"
 #include "gravity_problem.hpp"
 #include "options.hpp"
 #include "problems.hpp"
 #include "util.hpp"
 
+namespace problems::static_gravity {
+
+// Retain the full exponent range even if squaring a field overflows double.
+struct Errors {
+    long double ep = 0, np = 0, eg = 0, ng = 0;
+
+    void serialize(auto &ar, unsigned) {
+        ar & ep & np & eg & ng;
+    }
+};
+
+struct Example {
+    int n, dimensions, order;
+    double length, mass, G;
+    gravity::Boundary boundary;
+    bool output;
+
+    void serialize(auto &ar, unsigned) {
+        ar & n & dimensions & order & length & mass & G & boundary & output;
+    }
+
+    char const *mode() const {
+        if (boundary == gravity::Boundary::periodic)
+            return "periodic";
+        return boundary == gravity::Boundary::james ? "james" : "multipole";
+    }
+
+    GravitySample sample(int i, int j, int k, double h) const {
+        std::array<double, 3> const x{
+            (i + 0.5 - 0.5 * n) * h, (j + 0.5 - 0.5 * n) * h,
+            dimensions == 2 ? 0 : (k + 0.5 - 0.5 * n) * h};
+        if (boundary == gravity::Boundary::periodic)
+            return gravityWave(x, length, mass, G, dimensions);
+        double const radius = 0.375 * length;
+        return dimensions == 2 ? gravityDisk(x, length, radius, mass, G) :
+                                 gravitySphere(x, radius, mass, G);
+    }
+
+    Errors evaluate(auto &solver, int first, int count, int rank, auto solve) const {
+        bool const planar = dimensions == 2;
+        double const h = length / n;
+        auto const each = [&](auto visit) {
+            std::size_t p = 0;
+            for (int i = first; i < first + count; ++i)
+                for (int j = 0; j < n; ++j)
+                    for (int k = 0; k < (planar ? 1 : n); ++k)
+                        visit(p++, i, j, k);
+        };
+        auto rho = solver.scalarSource();
+        each([&](std::size_t p, int i, int j, int k) { rho[p] = sample(i, j, k, h).density; });
+        solve(rho);
+        // Open files only after every collective. Each slab is written at its owner.
+        std::ofstream csv;
+        if (output) {
+            csv.exceptions(std::ios::badbit | std::ios::failbit);
+            std::string path = std::string("gravity_") + mode();
+            if (rank >= 0)
+                path += "_rank" + std::to_string(rank);
+            csv.open(path + ".csv");
+            csv << std::setprecision(17)
+                << (planar ? "x,y,rho,phi,gx,gy\n" : "x,y,z,rho,phi,gx,gy,gz\n");
+        }
+        Errors errors;
+        each([&](std::size_t, int i, int j, int k) {
+            auto const exact = sample(i, j, k, h);
+            double const phi = solver.potential(i, j, k);
+            auto const g = solver.acceleration(i, j, k);
+            long double const reference = exact.potential;
+            errors.ep += sqr(phi - reference);
+            errors.np += sqr(reference);
+            for (int d = 0; d < dimensions; ++d) {
+                long double const acceleration = exact.acceleration[d];
+                errors.eg += sqr(g[d] - acceleration);
+                errors.ng += sqr(acceleration);
+            }
+            if (output) {
+                csv << (i + 0.5) * h << ',' << (j + 0.5) * h;
+                if (!planar)
+                    csv << ',' << (k + 0.5) * h;
+                csv << ',' << exact.density << ',' << phi << ',' << g[0] << ',' << g[1];
+                if (!planar)
+                    csv << ',' << g[2];
+                csv << '\n';
+            }
+        });
+        if (csv.is_open())
+            csv.close();
+        return errors;
+    }
+};
+
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+Errors solveSlab(Example const &p) {
+    gravity::DistributedFft solver(p.n, p.length, p.G, p.boundary, p.dimensions, p.order);
+    return p.evaluate(solver, solver.firstPlane(), solver.planeCount(), int(hpx::get_locality_id()),
+        [&](auto) { solver.solve(); });
+}
+#endif
+
+}    // namespace problems::static_gravity
+
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+HPX_PLAIN_ACTION(problems::static_gravity::solveSlab, solveStaticGravitySlab_action);
+#endif
+
 namespace problems {
 
-void runGravity(Options const& options) {
+void runGravity(Options const &options) {
     if (options.run.finalTime || !options.checkpoint.restart.empty() || options.output.interval) {
         throw std::invalid_argument("Static gravity does not support time stepping or restart");
     }
     gravity::Options config;
-    std::string const mode = options.run.mode.empty() ? "multipole" : options.run.mode;
+    auto const &mode = options.run.mode;
     if (mode == "james") {
         config.boundary = gravity::Boundary::james;
     } else if (mode == "periodic") {
         config.boundary = gravity::Boundary::periodic;
-    } else if (mode != "multipole") {
+    } else if (!mode.empty() && mode != "multipole") {
         throw std::invalid_argument("Gravity mode must be multipole, james or periodic");
     }
     config.method = options.gravity.solver;
@@ -35,72 +149,52 @@ void runGravity(Options const& options) {
     config.degree = options.gravity.multipoleDegree;
     config.gravitationalConstant = getCodeConstants().g;
     int const n = options.grid.cellsPerAxis ? options.grid.cellsPerAxis : 32;
-    double const length = options.grid.boxLength;
-    double const mass = options.initial.totalMass;
-    if (!(mass > 0 && std::isfinite(mass)) || n < 4) {
+    static_gravity::Example const p{n, config.dimensions, config.order, options.grid.boxLength,
+        options.initial.totalMass, config.gravitationalConstant, config.boundary, options.output.enabled};
+    if (!(p.mass > 0 && std::isfinite(p.mass)) || n < 4) {
         throw std::invalid_argument(
             "Gravity example needs positive mass and at least 4 cells per axis");
     }
-    gravity::Solver solver(n, length, config);
-    bool const planar = config.dimensions == 2;
-    double const h = length / n;
-    auto const sample = [&](int i, int j, int k) {
-        std::array<double, 3> const x{
-            (i + 0.5 - 0.5 * n) * h, (j + 0.5 - 0.5 * n) * h, planar ? 0 : (k + 0.5 - 0.5 * n) * h};
-        double const G = config.gravitationalConstant;
-        if (config.boundary == gravity::Boundary::periodic)
-            return gravityWave(x, length, mass, G, config.dimensions);
-        double const radius = 0.375 * length;
-        return planar ? gravityDisk(x, length, radius, mass, G) : gravitySphere(x, radius, mass, G);
-    };
-    auto const each = [n, depth = planar ? 1 : n](auto&& visit) {
-        std::size_t p = 0;
-        for (int i = 0; i < n; ++i) {
-            for (int j = 0; j < n; ++j) {
-                for (int k = 0; k < depth; ++k) {
-                    visit(p++, i, j, k);
-                }
+    gravity::Result result;
+    static_gravity::Errors errors;
+    std::size_t localities = 1;
+    if (options.amr.distributed) {
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+        auto const sites = hpx::find_all_localities();
+        localities = sites.size();
+        if (localities < 2 || config.method != gravity::Method::fft)
+            throw std::invalid_argument("Distributed static gravity requires FFT and multiple HPX localities");
+        std::vector<hpx::future<static_gravity::Errors>> jobs(localities);
+        for (auto const &site : sites) {
+            auto const rank = hpx::naming::get_locality_id_from_id(site);
+            jobs.at(rank) = hpx::async<solveStaticGravitySlab_action>(site, p);
+        }
+        // Fold just the four norm sums in slab order. Drain every action on failure.
+        std::exception_ptr failure;
+        for (auto &job : jobs) {
+            try {
+                auto const part = job.get();
+                errors.ep += part.ep;
+                errors.np += part.np;
+                errors.eg += part.eg;
+                errors.ng += part.ng;
+            } catch (...) {
+                if (!failure)
+                    failure = std::current_exception();
             }
         }
-    };
-    auto rho = solver.scalarSource();
-    each([&](std::size_t p, int i, int j, int k) { rho[p] = sample(i, j, k).density; });
-    auto const result = solver.solve(rho);
-    std::ofstream csv;
-    if (options.output.enabled) {
-        csv.exceptions(std::ios::badbit | std::ios::failbit);
-        csv.open("gravity_" + mode + ".csv");
-        csv << std::setprecision(17)
-            << (planar ? "x,y,rho,phi,gx,gy\n" : "x,y,z,rho,phi,gx,gy,gz\n");
+        if (failure)
+            std::rethrow_exception(failure);
+#else
+        throw std::invalid_argument("Distributed FFT gravity requires OCTOII_DISTRIBUTED_GRAVITY=ON");
+#endif
+    } else {
+        gravity::Solver solver(n, p.length, config);
+        errors = p.evaluate(solver, 0, n, -1, [&](auto rho) { result = solver.solve(rho); });
     }
-    // The field can be representable even when its square is outside double range.
-    long double ep = 0, np = 0, eg = 0, ng = 0;
-    each([&](std::size_t, int i, int j, int k) {
-        auto const exact = sample(i, j, k);
-        double const phi = solver.potential(i, j, k);
-        auto const g = solver.acceleration(i, j, k);
-        long double const reference = exact.potential;
-        ep += sqr(phi - reference);
-        np += sqr(reference);
-        for (int d = 0; d < config.dimensions; ++d) {
-            long double const acceleration = exact.acceleration[d];
-            eg += sqr(g[d] - acceleration);
-            ng += sqr(acceleration);
-        }
-        if (options.output.enabled) {
-            csv << (i + 0.5) * h << ',' << (j + 0.5) * h;
-            if (!planar)
-                csv << ',' << (k + 0.5) * h;
-            csv << ',' << exact.density << ',' << phi << ',' << g[0] << ',' << g[1];
-            if (!planar)
-                csv << ',' << g[2];
-            csv << '\n';
-        }
-    });
-    if (csv.is_open()) {
-        csv.close();
-    }
-    std::printf("problem=gravity mode=%s width=%d order=%d ", mode.c_str(), n, config.order);
+    std::printf("problem=gravity mode=%s width=%d order=%d ", p.mode(), n, config.order);
+    if (options.amr.distributed)
+        std::printf("localities=%zu ", localities);
     if (config.method != gravity::Method::multigrid) {
         std::printf("solver=%s dimensions=%d ", gravity::methodName(config.method), config.dimensions);
     } else {
@@ -108,8 +202,8 @@ void runGravity(Options const& options) {
             result.screening.cycles, result.screening.relativeResidual, result.final.cycles,
             result.final.relativeResidual);
     }
-    std::printf(
-        "phi_relative_l2=%.10Lg g_relative_l2=%.10Lg\n", std::sqrt(ep / np), std::sqrt(eg / ng));
+    std::printf("phi_relative_l2=%.10Lg g_relative_l2=%.10Lg\n",
+        std::sqrt(errors.ep / errors.np), std::sqrt(errors.eg / errors.ng));
 }
 
 }    // namespace problems

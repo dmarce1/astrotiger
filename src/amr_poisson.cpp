@@ -11,6 +11,9 @@
 #include <limits>
 #include <memory>
 #include <numbers>
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+#include <optional>
+#endif
 #include <span>
 #include <stdexcept>
 #include <string_view>
@@ -23,6 +26,9 @@
 #include "amr_poisson.hpp"
 #ifdef OCTOII_CUDA
 #include "cuda_slab_poisson.hpp"
+#endif
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+#include "distributed_fft.hpp"
 #endif
 
 namespace amr::distributed {
@@ -195,6 +201,9 @@ struct PeriodicPoisson::Impl {
     int const n, fixed;
     bool const gpu;
     std::exception_ptr deviceFailure;
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+    std::optional<gravity::DistributedFft> fft;
+#endif
 #ifdef OCTOII_CUDA
     std::unique_ptr<astro_cuda::SlabPoisson> deviceGrid;
 #endif
@@ -210,9 +219,10 @@ struct PeriodicPoisson::Impl {
     std::vector<Write> receives;
     size_t bytes = 0, packets = 0;
 
-    Impl(int width, double length, double gravitationalConstant, int cycles, bool useDevice)
-      : n(width), fixed(cycles), gpu(useDevice), h(length / width), constant(gravitationalConstant),
-        sends(count), receives(count) {
+    Impl(int width, double length, double gravitationalConstant, int cycles, bool useDevice,
+        gravity::Method method)
+      : n(width), fixed(cycles), gpu(useDevice), h(length / width), constant(gravitationalConstant) {
+        checkMethod(method);
 #ifndef OCTOII_CUDA
         if (gpu) throw std::invalid_argument("CUDA Poisson slabs require a CUDA build");
 #endif
@@ -221,6 +231,16 @@ struct PeriodicPoisson::Impl {
             !(h > 0 && std::isfinite(length) && constant > 0 && std::isfinite(constant))) {
             throw std::invalid_argument("Invalid distributed periodic Poisson mesh");
         }
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+        if (method == gravity::Method::fft) {
+            if (fixed || gpu)
+                throw std::invalid_argument("Distributed FFT gravity requires CPU slabs and no V-cycles");
+            fft.emplace(n, length, constant, gravity::Boundary::periodic);
+            return;
+        }
+#endif
+        sends.resize(count);
+        receives.resize(count);
         // The local source must be available before the first solve.
         // Reserve level handles so its span remains valid on allocation.
         levels.reserve(std::bit_width(unsigned(n)));
@@ -882,74 +902,6 @@ struct PeriodicPoisson::Impl {
     }
 };
 
-PeriodicPoisson::PeriodicPoisson(int width, double length, double constant, int symmetricCycles,
-    bool gpu)
-  : impl_(std::make_unique<Impl>(width, length, constant, symmetricCycles, gpu)) {}
-
-PeriodicPoisson::~PeriodicPoisson() = default;
-
-bool PeriodicPoisson::device() const {
-    return impl_->gpu;
-}
-
-double PeriodicPoisson::spacing() const {
-    return impl_->h;
-}
-
-std::span<double const> PeriodicPoisson::potentialSlab() const {
-    return impl_->levels.front().phi;
-}
-
-double const *PeriodicPoisson::deviceSlab() const {
-#ifdef OCTOII_CUDA
-    if (impl_->deviceGrid) return impl_->deviceGrid->potential();
-#endif
-    return nullptr;
-}
-
-int PeriodicPoisson::firstPlane() const {
-    return impl_->levels.front().x.first;
-}
-
-int PeriodicPoisson::planeCount() const {
-    return impl_->levels.front().x.size();
-}
-
-size_t PeriodicPoisson::owner(int i) const {
-    return impl_->levels.front().slabs.owner(i);
-}
-
-std::span<double> PeriodicPoisson::scalarSource() {
-    return impl_->levels.front().rhs;
-}
-
-double PeriodicPoisson::solve(Result &traffic) {
-    return impl_->solve(traffic);
-}
-
-double PeriodicPoisson::background() const {
-    return impl_->background;
-}
-
-std::span<double const> PeriodicPoisson::potentialRow(int i, int j) const {
-    auto const &fine = impl_->levels.front();
-    return Read(fine.phi).subspan(fine.at(fine.localPlane(i, true), j, 0), impl_->n);
-}
-
-double PeriodicPoisson::potential(int i, int j, int k) const {
-    return potentialRow(i, j)[k & (impl_->n - 1)];
-}
-
-std::array<double, 3> PeriodicPoisson::acceleration(int i, int j, int k) const {
-    auto const &fine = impl_->levels.front();
-    int const x = fine.localPlane(i, false);
-    int const y = j & (impl_->n - 1), z = k & (impl_->n - 1);
-    size_t const p = fine.at(x, y, z);
-    auto const &v = fine.phi;
-    double const factor = impl_->gradientScale ? impl_->gradientScale : 0.5 / impl_->h;
-    return {(v[p - fine.plane] - v[p + fine.plane]) * factor,
-        (v[fine.at(x, y - 1, z)] - v[fine.at(x, y + 1, z)]) * factor,
-        (v[fine.at(x, y, z - 1)] - v[fine.at(x, y, z + 1)]) * factor};
-}
+#include "amr_poisson_access.ipp"
 
 }    // namespace amr::distributed

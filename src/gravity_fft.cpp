@@ -14,38 +14,11 @@
 #include <fftw3.h>
 
 #include "gravity_boundary.hpp"
+#include "gravity_fft_kernel.hpp"
 #include "gravity_fftw.hpp"
 
 namespace gravity::detail {
 namespace {
-
-    constexpr double pi = std::numbers::pi;
-
-    // A requested ghost can be n - 1 + layers cells from a source. Both
-    // endpoints at +/- half the period have the same even Green coefficient.
-    int paddedWidth(int n, int layers) {
-        for (int p = n - 1 + layers;; ++p) {
-            int q = p;
-            for (int factor : {2, 3, 5, 7})
-                while (q % factor == 0)
-                    q /= factor;
-            if (q == 1)
-                return 2 * p;
-        }
-    }
-
-    template <int D>
-    constexpr int planes(int width) {
-        return D == 3 ? width : 1;
-    }
-
-    template <int D>
-    std::size_t volume(int width) {
-        auto const rows = std::size_t(planes<D>(width)) * width;
-        if (rows > std::vector<double>().max_size() / width)
-            throw std::length_error("Gravity FFT mesh is too large");
-        return rows * width;
-    }
 
     // REDFT00 on p+1 entries equals the real DFT of their length-2p even
     // extension. No extra endpoint weights are needed in either transform.
@@ -62,21 +35,7 @@ namespace {
     // below m. No period-2m copy intersects the needed displacement box.
     template <int D>
     void freeSpace(double *work, double *kernel, int n, int m) {
-        double const radius = 0.9375 * m;
-        double const step = pi / m;
-        auto const multiplier = [=](double norm2) {
-            // Subtract the value at the cutoff so the truncated kernel is
-            // continuous. Its zero-frequency integral is finite.
-            if (norm2 == 0)
-                return -(D == 3 ? 2. / 3 : 1.) * pi * radius * radius;
-            double const s2 = step * step * norm2;
-            double const z = radius * std::sqrt(s2);
-            if constexpr (D == 2) {
-                return 4 * pi * (std::cyl_bessel_j(0., z) - 1) / s2;
-            } else {
-                return 4 * pi * (std::sin(z) / z - 1) / s2;
-            }
-        };
+        auto const multiplier = truncatedGreen<D>(m);
         // Reuse permuted samples instead of evaluating transcendental
         // functions at every lattice point. Slice i=0 is the complete 2D case.
         int const q = m + 1;
@@ -108,7 +67,7 @@ namespace {
         cosine<D>(kernel, retained);
         // Adding the same value to every retained displacement changes
         // only the normalized DC multiplier. Never discard isolated mass.
-        kernel[0] += D == 2 ? 2 * std::log(radius / n) : -1 / radius;
+        kernel[0] += greenOffset<D>(n, m);
     }
 
     template <int D>
