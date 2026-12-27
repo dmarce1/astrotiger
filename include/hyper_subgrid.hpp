@@ -1494,6 +1494,18 @@ public:
         while (time + dt > time) {
             int stage = 0;
             Type work = kZero;
+            auto const accept = [&] {
+                // The conservative species update has now committed for both
+                // RK and ADER. Account external work only on accepted steps.
+                if constexpr (kReactive) {
+                    if (original)
+                        sourceHeat_ += halfSourceStep(dt);
+                }
+                if constexpr (kSource) {
+                    domain.work += work;
+                }
+                return dt;
+            };
             try {
                 if constexpr (kReactive) {
                     if (original) {
@@ -1530,7 +1542,7 @@ public:
                                 }
                                 finishUniformMixture(batch, grids);
                                 advectSpecies();
-                                return dt;
+                                return accept();
                             }
                             // A failed fused attempt may have accumulated face registers.
                             if (species_.count > 1)
@@ -1555,7 +1567,7 @@ public:
                         finishUniformMixture(batch, grids);
                         finishStep<useLimiter>();
                         advectSpecies();
-                        return dt;
+                        return accept();
                     }
                 }
 #endif
@@ -1576,16 +1588,7 @@ public:
                     }
                     endStep<useLimiter>();
                 }
-                // The conservative species update has now committed for both
-                // RK and ADER. Account external work only on accepted steps.
-                if constexpr (kReactive) {
-                    if (original)
-                        sourceHeat_ += halfSourceStep(dt);
-                }
-                if constexpr (kSource) {
-                    domain.work += work;
-                }
-                return dt;
+                return accept();
             } catch (InvalidMean const &) {
                 if constexpr (kReactive) {
                     if (original) {
