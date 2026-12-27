@@ -115,6 +115,46 @@ of this initially constant field is sensitive to the projected face
 error. It does not determine the asymptotic rate of the split reaction
 integrator. Neither solver fluxes nor the acceptance thresholds changed.
 
+## Burning restored at t = 0.2
+
+On 8³ → 16³, **DG2–4 meet the density and partial-density targets**.
+Only DG1 and DG2 meet the mass-fraction targets. The [raw measurements](dg_reacting_02.csv)
+include all 12 runs with CFL 0.5. A dagger marks a relative L2 rate
+below the existing p−0.5 threshold.
+
+| Field | Refinement | DG1 | DG2 | DG3 | DG4 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Density ρ | 4³ → 8³ | 0.42065† | 0.27073† | 2.72818 | 4.04899 |
+| Density ρ | 8³ → 16³ | 0.41526† | 1.53355 | 2.76385 | 3.60728 |
+| Partial densities ρX | 4³ → 8³ | 0.42068† | 0.27074† | 2.72816 | 4.04897 |
+| Partial densities ρX | 8³ → 16³ | 0.41526† | 1.53354 | 2.76384 | 3.60725 |
+| Mass fractions X | 4³ → 8³ | 0.72078 | 0.28575† | 2.82375 | 3.19385† |
+| Mass fractions X | 8³ → 16³ | 0.94512 | 1.68356 | 2.02504† | 0.06774† |
+
+The 16³ relative L2 errors use the full polynomials at 125 Gauss points
+per cell. Each species column combines all 13 isotopes in one norm.
+We divide each reconstructed partial density by the local density at
+each point to measure X. The reference has ρ = 1 and uniform fractions
+from one isochoric burn over the full 4 × 10⁻⁸ s with the same network.
+
+| DG order | Steps at 16³ | Density ρ | Partial densities ρX | Mass fractions X |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 10 | 2.649648e-05 | 2.649473e-05 | 6.592005e-08 |
+| 2 | 29 | 5.557101e-04 | 5.556628e-04 | 7.093481e-08 |
+| 3 | 47 | 3.763548e-05 | 3.763298e-05 | 8.871191e-09 |
+| 4 | 13 | 2.071207e-06 | 2.071091e-06 | 7.359925e-09 |
+
+With exact fractions X★, the partial-density error is
+(ρ − 1) X★ + ρ (X − X★). The density term dominates here. Across all
+12 cases the relative L2 errors in ρX and ρ agree to within 0.01%.
+For DG2 the fine density rate is 1.53355 with burning and 1.53354
+[without burning](dg_passive.csv), with 15 and 29 steps in both runs.
+
+The DG4 mass-fraction error falls only from 7.71372 × 10⁻⁹ to
+7.35993 × 10⁻⁹ on the last doubling. DG3 still reduces that error
+by a factor of about four. These fixed-CFL runs vary space and time
+steps together, so they cannot isolate the cause of the low rates in X.
+
 ## Reproduce
 
 Use the [DG build](dg.md#run) with Helmholtz and aprox13. Omit
@@ -133,6 +173,8 @@ done
     --max-width=16 --initial-rate >dg_shear_rate.csv
 "$dg" --hpx:use-process-mask --physics=hydro+nuclear --min-width=4 \
     --max-width=16 --final-time=0.01 >reacting.csv
+"$dg" --hpx:use-process-mask --physics=hydro+nuclear --order=0 --min-width=4 \
+    --max-width=16 --final-time=0.2 --cfl=0.5 >dg_reacting_02.csv
 python3 tests/mms/shear_projection.py
 ```
 
@@ -141,4 +183,7 @@ They were measured with one HPX worker on Sagan using a focused driver
 for the same 3D solver, GCC 15.2 and `-O2 -DNDEBUG`. The initial-rate CSV
 is from the full `mms_dg` executable on MrCharlie with `-O1 -DNDEBUG`.
 The original [reacting measurements](dg_validation.md#reacting-hydro)
-also used the Sagan setup. All runs use double precision on the CPU.
+also used the Sagan setup. The t = 0.2 reacting sweep reused the exact
+executable from the t = 0.01 and 0.05 passive sweeps, built from
+`1442918` with the shear controls later committed in `410c713`.
+All runs use double precision on the CPU.
