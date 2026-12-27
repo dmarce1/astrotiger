@@ -69,7 +69,7 @@ struct QuadraticLoss {
                     v[j][i] = pure[j][i] + r[i];
                     double square = 0;
                     for (int k = 0; k <= j; ++k) {
-                        square += v[k][i] * v[j - k][i];
+                        square = std::fma(v[k][i], v[j - k][i], square);
                     }
                     r[i] = (scale * grad[i] + z * square) / (j + 1);
                     residual[i] += r[i];
@@ -99,7 +99,7 @@ struct QuadraticLoss {
                     for (int i = 0; i < N; ++i) {
                         double product = 0;
                         for (int k = 0; k <= j; ++k) {
-                            product += v[k][i] * dv[j - k][i];
+                            product = std::fma(v[k][i], dv[j - k][i], product);
                         }
                         double const next = (scale * grad[i] + 2 * z * product) / (j + 1);
                         column[i] += next;
@@ -129,17 +129,19 @@ struct QuadraticLoss {
             return local;
         }
         double x = local;
+        double const base = z * local;
         for (int k = 0; k < 16; ++k) {
             // Accumulate g(x)-g(local) without subtracting near-equal states.
+            double const zx = z * x;
             double slope = 1, divided = 1, power = 1;
             for (int j = 1; j <= N; ++j) {
-                power *= z * local;
-                divided = z * x * divided + power;
+                power *= base;
+                divided = std::fma(zx, divided, power);
                 slope += divided;
             }
             double derivative = N + 1;
             for (int j = N; j > 0; --j) {
-                derivative = z * x * derivative + j;
+                derivative = std::fma(zx, derivative, j);
             }
             double const step = ((x - local) * slope - lift) / derivative;
             x -= step;

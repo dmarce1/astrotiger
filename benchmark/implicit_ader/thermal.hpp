@@ -49,7 +49,7 @@ struct Jet : std::array<double, p> {
         Jet x;
         for (int i = 0; i < p; ++i) {
             for (int j = 0; j <= i; ++j) {
-                x[i] += a[j] * b[i - j];
+                x[i] = std::fma(a[j], b[i - j], x[i]);
             }
         }
         return x;
@@ -62,7 +62,7 @@ Jet<p> lorentz(Jet<p> const& b2) {
     Jet<p> factor(1 / std::sqrt(1 - b2[0]));
     for (int i = 1; i < p; ++i) {
         for (int j = 1; j <= i; ++j) {
-            factor[i] += (i - .5 * j) * b2[j] * factor[i - j];
+            factor[i] = std::fma((i - .5 * j) * b2[j], factor[i - j], factor[i]);
         }
         factor[i] /= i * (1 - b2[0]);
     }
@@ -95,8 +95,8 @@ Jet<p> project(Jet<p> const& b2, Jet<p> const& power) {
         }
         return c;
     }();
-    Jet<p> v;
-    for (int j = 6; j >= 0; --j) {
+    Jet<p> v(series[6]);
+    for (int j = 5; j >= 0; --j) {
         v = b2 * v + series[j];
     }
     return power * v;
@@ -169,7 +169,7 @@ struct Relaxation {
             f[j] = c;
         }
         for (int j = 0; j < p; ++j) {
-            f[j] += fraction[j] * u;
+            f[j] = std::fma(fraction[j], u, f[j]);
             u -= f[j];
         }
         return f;
@@ -240,8 +240,9 @@ private:
                     a[i] = left + right;
                 }
                 auto const d = DG::strongDerivative(0, a);
+                double const factor = scale_ / (2 * l + 1);
                 for (int i = 0; i < p; ++i) {
-                    data.gradient[i][l][j] = (scale_ / (2 * l + 1)) * d[i];
+                    data.gradient[i][l][j] = factor * d[i];
                 }
             }
         }

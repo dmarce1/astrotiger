@@ -295,10 +295,10 @@ void periodicWave() {
         return std::sqrt(sum);
     };
 
+    double const base = norm(initial);
     for (double z : {0., 0.1, 1., 3., 10., 30., 100.}) {
         Wave const step(courant, z);
         auto grid = initial;
-        double const base = norm(grid);
         double peak = 0, ratio = 1;
         int steps = 0;
         while (steps < 128 && ratio < 1e6) {
