@@ -10,6 +10,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <valarray>
 #include <vector>
 
@@ -578,7 +579,11 @@ void checkResidentParticles(TimeStepping stepping) {
     auto const after = astro_cuda::transfers();
     ASSERT_EQ(result.time, dt);
     EXPECT_EQ(result.fineSteps, stepping == TimeStepping::subcycle ? 2u : 1u);
-    EXPECT_EQ(after.bytesToDevice, before.bytesToDevice);
+    // The very first ADER tick uploads the fixed predictor table. Neither
+    // method should upload a gas coefficient or a particle during a step.
+    using Table = astro_cuda::hydro::SpaceTime<3>;
+    constexpr size_t setup = std::is_same_v<Mesh, amr::AderHydro3D> ? sizeof(Table) : 0;
+    EXPECT_EQ(after.bytesToDevice - before.bytesToDevice, setup);
     EXPECT_LE(after.bytesToHost - before.bytesToHost, 128u);
     EXPECT_EQ(bodies, start);
     ASSERT_TRUE(gravity.adapt(10., false));
@@ -629,6 +634,12 @@ void checkResidentParticles(TimeStepping stepping) {
     EXPECT_NEAR(initial, totalEnergy(mesh, gravity.potentialEnergy(), length, bodies), kKickTolerance);
     gravity.regrid(splitLayout, false);
     auto const batch = gravity.advanceBatch(dt, .1, 3, stepping);
+    auto const warm = astro_cuda::transfers();
+    ASSERT_EQ(gravity.advanceBatch(batch.time, 1., 2, stepping).cycles, 2);
+    auto const final = astro_cuda::transfers();
+    EXPECT_EQ(final.bytesToDevice, warm.bytesToDevice);
+    EXPECT_LE(final.bytesToHost - warm.bytesToHost,
+        mesh.cells() * sizeof(astro_cuda::hydro::Modes<3, false>) + sizeof(bodies) + 2 * 128u);
     ASSERT_EQ(batch.cycles, 3);
     EXPECT_EQ(batch.fineSteps, stepping == TimeStepping::subcycle ? 6u : 3u);
     EXPECT_NEAR(initial, totalEnergy(mesh, gravity.potentialEnergy(), length, bodies), kKickTolerance);
@@ -1358,7 +1369,11 @@ TEST(AmrGravity, ParticleLimitedBatchesPreserveTheCoupledSolution) {
         }
         std::array bodies{dark_matter::Particle{{0.99, 0.5, 0.5}, {100., 0., 0.}, 1.e-5}};
         auto remote = bodies;
-        amr::PeriodicGravity gravity(reference, 1., 1., bodies);
+        // This is a bitwise test of batching on the owner path. Keep the
+        // one-step reference on that same field reduction even when CUDA
+        // is forced. The resident path is compared independently above.
+        amr::distributed::Result referenceTraffic;
+        amr::PeriodicGravity gravity(reference, 1., 1., &referenceTraffic, bodies, true);
         auto const energy = totalEnergy(reference, gravity.potentialEnergy(), 1., bodies);
         double time = 0.;
         for (int batch = 0; batch < 2; ++batch) {
