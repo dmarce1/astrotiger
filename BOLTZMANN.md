@@ -144,11 +144,22 @@ AMR refinement and the usual patch ownership and migration follow.
 The reported gas `mass` is the volume mean density. Multiply by the
 physical box volume before comparing it with the integrated particle mass.
 
-On a distributed start, hpxfft computes each locality's slab. The synchronized
-AMR driver assembles the initial particles in bounded batches and deposits
-straight into its base patches. This step retains the ordinary console-side
-AMR state. It gathers no Fourier fields. Gravity and hydro then run across
-the patch and Poisson owners.
+On a distributed start, each HPX locality generates its own hpxfft lattice
+slab and deposits the gas in its assigned base-grid x planes. The particle
+lattice and the gas grid may have different widths. Wrapped clouds go only
+to the owners of planes with nonzero weight. Each owner visits contributions
+in global lattice order, including those crossing the periodic seam, and
+returns the five conserved cell means to the synchronized AMR mesh.
+The console still holds that gas mesh for refinement and output.
+
+The particles move from their lattice slabs to the owners of their AMR
+leaves and stay there between steps, migrating as needed. The distribution
+therefore depends on the patch layout, including the single-owner case
+when the mesh has just one patch. Force moments and particle diagnostics
+use contiguous ID ranges and pass the running sums between owners in order.
+CSV and joint HDF5 I/O stream at most 8192 particle rows per block in
+global ID order. Restarts use the saved particle count and skip deposition.
+A fresh distributed run with output disabled needs no particle I/O buffer.
 
 ## Distributed generation with hpxfft
 

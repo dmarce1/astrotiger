@@ -100,10 +100,17 @@ public:
                     0.5 * (rho[i] - background_) * phi[p][i];
             });
         });
-        for (size_t j = 0; j < bodies.size(); ++j) {
-            auto const [p, i] = particleCell(mesh, length, bodies[j].position);
+        auto const add = [&](dark_matter::Vector const &x, double delta) {
+            auto const [p, i] = particleCell(mesh, length, x);
             double const h = length / (mesh.baseWidth() * amr::refinementPower(mesh.region(p).level));
-            work[p][i] += (before[j] - after[j]) / (h * h * h);
+            work[p][i] += delta / (h * h * h);
+        };
+        if (distributed::resident && bodies.empty()) {
+            distributed::resident->visitBinding(add);
+        } else {
+            for (size_t j = 0; j < bodies.size(); ++j) {
+                add(bodies[j].position, before[j] - after[j]);
+            }
         }
         gravity_work::apply(mesh, work);
     }

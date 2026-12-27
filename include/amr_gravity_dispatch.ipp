@@ -1,0 +1,61 @@
+// Included from amr_gravity.hpp after PeriodicGravity is defined.
+namespace distributed {
+
+template <typename Mesh>
+Result evolveGravity(Mesh &mesh, double time, double end, int maxCycles, TimeStepping stepping,
+    double length, double constant, bool mixed = false,
+    std::span<dark_matter::Particle> particles = {}, std::vector<Body> *owned = nullptr,
+    Endpoint *endpoint = nullptr) {
+    Result result{time};
+    PeriodicGravity gravity(mesh, length, constant, &result, particles, mixed, owned);
+    if (rank() == 0) {
+        result.initialPotential = gravity.potentialEnergy();
+    }
+    while (result.time < end && result.cycles < maxCycles) {
+        double const dt = gravity.advance(result.time, end, stepping);
+        if (!(dt > 0 && dt <= end - result.time && std::isfinite(dt))) {
+            throw std::runtime_error("Invalid distributed Euler-Poisson time step");
+        }
+        result.time = Mesh::Grid::stepEndTime(result.time, dt, end);
+        ++result.cycles;
+        result.fineSteps += mesh.lastFineSteps();
+        result.updates += mesh.lastCellUpdates();
+    }
+    result.bytes = mesh.payloadBytes();
+    result.packets = mesh.packets();
+    if (rank() == 0) {
+        result.finalPotential = gravity.potentialEnergy();
+        result.residual = gravity.residual();
+        result.poissonWidth = gravity.width();
+    }
+    if (endpoint) {
+        std::move(gravity).takeEndpoint(*endpoint);
+    }
+    return result;
+}
+
+// A regrid is a synchronized console event. Each field evaluation,
+// including the candidate, remains a distributed slab solve.
+template <typename Mesh>
+bool adaptGravity(Mesh &mesh, double threshold, double length,
+    std::span<dark_matter::Particle const> particles, Endpoint &before, auto const &refresh) {
+#ifdef ASTROTIGER_CUDA
+    if (before.device && !resident && !mesh.speciesCount())
+        return astro_cuda::hydro::EulerCycle::adaptOwners(mesh, threshold, length, particles,
+            before, refresh);
+#endif
+    // Consume the endpoint even on unchanged layouts or a tagging exception.
+    auto phi = std::exchange(before.phi, {});
+    auto next = mesh.taggedLayout(threshold);
+    if (next.empty()) return false;
+    gravity_work::BindingRemap const previous(mesh, phi);
+    phi.clear();
+    if (!mesh.applyTaggedLayout(std::move(next))) return false;
+    Endpoint after;
+    refresh(mesh, after);
+    std::vector<std::vector<double>> work;
+    previous.apply(mesh, length, particles, before.particles, after.particles, after.phi, work);
+    return true;
+}
+
+}    // namespace distributed

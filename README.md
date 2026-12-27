@@ -748,6 +748,13 @@ The input length is comoving in Mpc. The coupled solver holds the epoch
 fixed and evolves physical positions and peculiar velocities in a periodic
 box of side `a × grid.boxLength` (2 Mpc here). Elapsed time is in Mpc/c.
 See the [mass split and thermal initialization](BOLTZMANN.md#gas-and-dark-matter).
+Distributed starts deposit the gas on x slabs without gathering the
+particle lattice on locality zero. The console assembles the gas mesh.
+The startup counters report local and remote lattice counts, remote gas
+cells and logical deposition traffic, excluding the FFT. After evolution
+`console_owned_particles` counts the particles on the console's patches
+and `console_io_peak` gives the largest particle I/O block in rows.
+
 For a restart, keep the box, initial scale and mesh settings, add
 `--checkpoint.restart=cosmology_3d_gravity_dm.1.chk.h5` and increase
 `--run.finalTime`. The joint checkpoint supplies both states and the AMR
