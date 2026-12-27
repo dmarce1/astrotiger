@@ -1,8 +1,9 @@
 # astrotiger
 
-Build with GCC 13 or newer, CMake, HPX, HDF5 (C and C++) and Silo with its
-HDF5 driver (`libsilo-dev` on Debian/Ubuntu). Set `HPX_DIR` to
-the directory containing `HPXConfig.cmake` if HPX is outside the CMake search path.
+Build with GCC 13 or newer, CMake, HPX, Boost.Units headers, HDF5 (C and C++)
+and Silo with its HDF5 driver (`libsilo-dev` on Debian/Ubuntu).
+Set `HPX_DIR` to the directory containing `HPXConfig.cmake` if HPX is outside
+the CMake search path.
 The manufactured solution study and James gravity boundaries use FFTW3
 via pkg-config. James is enabled by default when FFTW3 is found. Configure
 with `-DASTROTIGER_BUILD_MMS=OFF -DASTROTIGER_JAMES=OFF` to omit both.
@@ -16,6 +17,9 @@ ctest --test-dir build -R '^Dg' --output-on-failure
 
 For optional GPU builds, solver coverage and CPU comparison tests, see
 [CUDA solvers](CUDA.md).
+
+For gray implicit Monte Carlo coupled to deterministic diffusion, see
+[MCFLD](MCFLD.md) or run `./build/astrotiger --run.problem=mcfld`.
 
 For constant-density burns, see [Nuclear networks](NUCLEAR.md).
 
