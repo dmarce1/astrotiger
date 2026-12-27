@@ -7,6 +7,11 @@
 #include <cstddef>
 #include <limits>
 #include <stdexcept>
+#include <vector>
+
+#include "amr_collectives.hpp"
+#include "amr_exchange.hpp"
+#include "amr_parallel.hpp"
 
 namespace amr::gravity_work {
 
@@ -50,36 +55,128 @@ inline double reserve(auto const &u, size_t i) {
         32 * std::numeric_limits<double>::epsilon() * u[4][0][i]);
 }
 
-// All terms use the physical box volume as denominator. At fixed layout
-// -delta W = -<phi_mid, delta rho> for a reciprocal solve. Summation by
-// parts gives the accepted mass flux times the potential drop, summed over
-// faces, including every fine step and reflux. Use W itself so the identity
-// also accounts for Poisson residuals, changed grids and particle clouds.
-struct Budget {
-    long double supplied = 0;
-    long double available = 0;
+// Work is an energy density in each leaf. A debit that exceeds the
+// available heat can borrow only from cells sharing a physical face.
+// Delay updates to the gas until all owners have an admissible result.
+template <typename Mesh>
+void apply(Mesh &mesh, std::vector<std::vector<double>> &work) {
+    using Field = std::vector<std::vector<double>>;
+    Field balance, share;
+    std::vector<unsigned char> status(mesh.size());
+    bool moved = true;
+    for (int sweep = 0;; ++sweep) {
+        // The common case needs no face traversal or scratch fields.
+        forPatches(mesh.size(), [&](std::size_t p) {
+            if (!mesh.owns(p)) {
+                return;
+            }
+            auto const &u = mesh.state(p);
+            status[p] = 0;
+            for (std::size_t i = 0; i < work[p].size(); ++i) {
+                double const delta = work[p][i];
+                double const energy = u[4][0][i];
+                double const next = energy + delta;
+                if (!std::isfinite(next)) {
+                    status[p] = 2;
+                    return;
+                }
+                // Compare representable energies so the last rounding of
+                // several face transfers cannot create a spurious request.
+                if (delta < 0 && next < energy - reserve(u, i)) {
+                    status[p] = 1;
+                }
+            }
+        });
+        std::array<double, 4> flags{double(*std::max_element(status.begin(), status.end())),
+            double(moved), 0, 0};
+        if (mesh.partitioned()) {
+            flags = distributed::maximum(flags);
+        }
+        if (flags[0] == 0) {
+            break;
+        }
+        if (flags[0] == 2) {
+            throw std::domain_error("Nonfinite gravitational work");
+        }
+        if (sweep == 24 || !flags[1]) {
+            throw std::domain_error("Insufficient neighboring heat for gravitational work");
+        }
 
-    std::array<double, 2> pack() const {
-        return {double(supplied), double(available)};
+        // Use extensive balances in base-cell volume units. Each fine
+        // subface sees the same coarse budget, including across owners.
+        if (balance.empty()) {
+            balance.resize(mesh.size());
+            share.resize(mesh.size());
+        }
+        forPatches(mesh.size(), [&](std::size_t p) {
+            if (!mesh.owns(p)) {
+                return;
+            }
+            auto const &u = mesh.state(p);
+            int const level = mesh.region(p).level;
+            balance[p].resize(work[p].size());
+            share[p].assign(work[p].size(), 0.);
+            for (std::size_t i = 0; i < work[p].size(); ++i) {
+                balance[p][i] = std::ldexp(reserve(u, i) + work[p][i], -3 * level);
+            }
+        });
+        mesh.exchangeGravityPotential(balance);
+        auto const active = [&](auto const &visit) {
+            mesh.visitNeighbors([&](Cell l, Cell r) {
+                double const a = balance[l.patch][l.index];
+                double const b = balance[r.patch][r.index];
+                if (a > 0 && b < 0) {
+                    visit(l, r, std::min(a, -b));
+                } else if (b > 0 && a < 0) {
+                    visit(r, l, std::min(b, -a));
+                }
+            });
+        };
+        // Scale every offer by the stricter of the two cell budgets.
+        // A donor cannot send more heat than it has, and competing
+        // requests can use any unclaimed heat on the next sweep.
+        active([&](Cell donor, Cell sink, double offer) {
+            for (Cell c : {donor, sink}) {
+                if (mesh.owns(c.patch)) {
+                    share[c.patch][c.index] += offer;
+                }
+            }
+        });
+        forPatches(mesh.size(), [&](std::size_t p) {
+            if (mesh.owns(p)) {
+                for (std::size_t i = 0; i < share[p].size(); ++i) {
+                    auto &total = share[p][i];
+                    if (total > 0) {
+                        total = std::min(1., std::abs(balance[p][i]) / total);
+                    }
+                }
+            }
+        });
+        mesh.exchangeGravityPotential(share);
+        moved = false;
+        active([&](Cell donor, Cell sink, double offer) {
+            double const amount = offer *
+                std::min(share[donor.patch][donor.index], share[sink.patch][sink.index]);
+            auto const transfer = [&](Cell c, double change) {
+                if (mesh.owns(c.patch)) {
+                    auto &delta = work[c.patch][c.index];
+                    double const prior = delta;
+                    delta += std::ldexp(change, 3 * mesh.region(c.patch).level);
+                    moved |= prior != delta;
+                }
+            };
+            transfer(donor, -amount);
+            transfer(sink, amount);
+        });
     }
-
-    // Return the coefficients of the heat and mass weights. A cold flow
-    // with no certified reserve can still absorb positive work.
-    static std::array<double, 2> correction(double oldBinding, double newBinding,
-        std::array<double, 2> sums, double meanDensity) {
-        auto const [delivered, heat] = sums;
-        double const missing = (oldBinding - newBinding) - delivered;
-        if (missing == 0) {
-            return {};
+    forPatches(mesh.size(), [&](std::size_t p) {
+        if (mesh.owns(p)) {
+            auto &energy = mesh.state(p)[4][0];
+            for (std::size_t i = 0; i < work[p].size(); ++i) {
+                energy[i] += work[p][i];
+            }
         }
-        if (heat > 0 && missing > -heat) {
-            return {missing / heat, 0};
-        }
-        if (missing > 0 && meanDensity > 0) {
-            return {0, missing / meanDensity};
-        }
-        throw std::domain_error("Insufficient resolved heat for conservative gravitational work");
-    }
-};
+    });
+}
 
 }    // namespace amr::gravity_work

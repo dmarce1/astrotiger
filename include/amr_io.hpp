@@ -40,6 +40,7 @@ struct GravityCheckpoint {
     double constant;
     // A non-null vector selects a joint checkpoint, even when empty before a read.
     std::vector<dark_matter::Particle> *particles = nullptr;
+    gravity::Method method = gravity::Method::multigrid;
 };
 
 namespace detail {
@@ -301,7 +302,7 @@ namespace detail {
                 if (version == 1)
                     forbid("dimensions", "layout_mode", "block_size");
                 if (!hasGravity)
-                    forbid("gravity_box_length", "gravity_constant");
+                    forbid("gravity_box_length", "gravity_constant", "gravity_solver");
                 if (version != 8 && (file.attrExists("particle_count") || file.nameExists("particles"))) {
                     throw std::runtime_error("Unexpected AMR particle data in " + path);
                 }
@@ -319,6 +320,10 @@ namespace detail {
             if (gravity) {
                 require("gravity_box_length", gravity->length);
                 require("gravity_constant", gravity->constant);
+                if (writing || file.attrExists("gravity_solver"))
+                    require("gravity_solver", int(gravity->method));
+                else if (gravity->method != gravity::Method::multigrid)
+                    throw std::runtime_error("Legacy AMR gravity checkpoints use multigrid");
             }
             if ((version == 4) != mhd) {
                 throw std::runtime_error("Incompatible AMR fluid model in " + path);
@@ -394,7 +399,9 @@ namespace detail {
             if (nSpecies && !requires { mesh.species(0); }) {
                 throw std::invalid_argument("Species require a hydro mesh");
             }
-            checkpoint::speciesMetadata<writing>(file, path, nSpecies, require);
+            constexpr int modes = kModeSize<D, Hierarchy::order>;
+            bool const modal =
+                checkpoint::speciesMetadata<writing>(file, path, nSpecies, modes, require);
             require("amr_threshold", getOptions().amr.threshold);
             require("regrid_interval", getOptions().amr.regridInterval);
             step.cycle = attribute("cycle", step.cycle);
@@ -478,7 +485,6 @@ namespace detail {
                 }
                 total += box.volume();
             }
-            constexpr int modes = kModeSize<D, Hierarchy::order>;
             hsize_t const shape[] = {modes, total};
             H5::DataSpace const space(2, shape);
             auto const& type = checkpoint::dataType<double>();
@@ -559,6 +565,12 @@ namespace detail {
                     hsize_t const dimensions[] = {hsize_t(nSpecies), total};
                     H5::DataSpace const planes(2, dimensions);
                     auto const data = dataset("species", type, planes);
+                    hsize_t const modalShape[] = {hsize_t(nSpecies), modes - 1, total};
+                    H5::DataSpace const modalSpace(3, modalShape);
+                    std::optional<H5::DataSet> modalData;
+                    if (modal) {
+                        modalData.emplace(dataset("species_modes", type, modalSpace));
+                    }
                     if constexpr (!writing) {
                         composition.resize(count);
                     }
@@ -568,17 +580,39 @@ namespace detail {
                         hsize_t const slab[] = {hsize_t(nSpecies), hsize_t(box.volume())};
                         H5::DataSpace const memory(2, slab);
                         planes.selectHyperslab(H5S_SELECT_SET, slab, start);
+                        auto const transfer = [&](auto means, auto higher, auto const& rho) {
+                            checkpoint::checkSpeciesModeSize(
+                                means.size(), higher.size(), modes, path);
+                            if constexpr (!writing) {
+                                data.read(means.data(), type, memory, planes);
+                            }
+                            checkpoint::checkSpecies(means, nSpecies, rho[0], path);
+                            hsize_t const modalSlab[] = {slab[0], modes - 1, slab[1]};
+                            H5::DataSpace const modalMemory(3, modalSlab);
+                            if (modal) {
+                                hsize_t const offset[] = {0, 0, start[1]};
+                                modalSpace.selectHyperslab(H5S_SELECT_SET, modalSlab, offset);
+                                if constexpr (!writing) {
+                                    modalData->read(higher.data(), type, modalMemory, modalSpace);
+                                }
+                            }
+                            checkpoint::speciesModes<writing>(
+                                modal, means, higher, nSpecies, rho, path);
+                            if constexpr (writing) {
+                                data.write(means.data(), type, memory, planes);
+                                if (modal) {
+                                    modalData->write(higher.data(), type, modalMemory, modalSpace);
+                                }
+                            }
+                        };
                         if constexpr (writing) {
-                            auto const patch = mesh.species(p);
-                            checkpoint::checkSpecies(
-                                patch, nSpecies, mesh.state(p).getDensity()[0], path);
-                            data.write(patch.data(), type, memory, planes);
+                            transfer(
+                                mesh.species(p), mesh.speciesModes(p), mesh.state(p).getDensity());
                         } else {
                             auto& block = composition[p];
-                            block.resize(nSpecies, slab[1]);
-                            data.read(block.density.data(), type, memory, planes);
-                            checkpoint::checkSpecies(
-                                block.density, nSpecies, incoming[p].getDensity()[0], path);
+                            block.resize(nSpecies, slab[1], modes);
+                            transfer(std::span(block.density), std::span(block.higher),
+                                incoming[p].getDensity());
                         }
                         start[1] += slab[1];
                     }

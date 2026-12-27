@@ -22,6 +22,7 @@
 #endif
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
+#include "m4_transport.hpp"
 #include "opacities.hpp"
 #include "options.hpp"
 #include "periodic_radiation.hpp"
@@ -194,6 +195,7 @@ namespace {
     using M1 = radiation::detail::M1Cell;
     using radiation::M2;
     using radiation::M3;
+    using radiation::M4;
 
     Sample sample(M1 const& u) {
         return {u[3], u[0], u[1], u[2]};
@@ -209,7 +211,7 @@ namespace {
         auto const [e, x, y, z] = a;
         if constexpr (!std::is_same_v<State, M1>) {
             State ray{e, x, y, z, x * x / e, x * y / e, x * z / e, y * y / e, y * z / e};
-            if constexpr (std::is_same_v<State, M3>) {
+            if constexpr (std::is_same_v<State, M3> || std::is_same_v<State, M4>) {
                 // Q_ijk = P_ij F_k/(c E) on a single beam.
                 ray[9] = ray[4] * (x / e);
                 ray[10] = ray[4] * (y / e);
@@ -218,6 +220,12 @@ namespace {
                 ray[13] = ray[5] * (z / e);
                 ray[14] = ray[7] * (y / e);
                 ray[15] = ray[7] * (z / e);
+            }
+            if constexpr (std::is_same_v<State, M4>) {
+                for (int f = 0; f < 7; ++f)
+                    ray[16 + f] = ray[9 + f] * (x / e);
+                ray[23] = ray[14] * (y / e);
+                ray[24] = ray[15] * (y / e);
             }
             return ray;
         } else {
@@ -230,7 +238,7 @@ namespace {
     template <class State>
     void checkBeam(State& cell) {
         if constexpr (!std::is_same_v<State, M1>) {
-            // At the cone boundary a few ulps of drift in P or Q can
+            // At the cone boundary a few ulps of drift in a higher moment can
             // defeat rank detection. Check the one-beam identity
             // before removing any such drift, preserving E and F.
             auto const ray = beam<State>(sample(cell));
@@ -238,7 +246,7 @@ namespace {
                 double const error = std::abs(cell[f] - ray[f]);
                 if (!(error <= 1e-12 * cell[0])) {
                     throw std::runtime_error(f < 9 ? "Beam pressure lost alignment" :
-                                                     "Cubic beam moment lost alignment");
+                                                     "Higher beam moment lost alignment");
                 }
                 if (error > 0x1p-49 * cell[0]) {
                     cell[f] = ray[f];
@@ -275,6 +283,8 @@ namespace {
                     auto const physical = [d](State const& state) {
                         if constexpr (std::is_same_v<State, M3>) {
                             return radiation::m3Flux(state, d);
+                        } else if constexpr (std::is_same_v<State, M4>) {
+                            return radiation::m4Flux(state, d);
                         } else {
                             return radiation::m2Flux(state, d);
                         }
@@ -319,6 +329,8 @@ namespace {
                     auto& cell = u[(i + 1) + pitch * ((j + 1) + pitch * (k + 1))];
                     if constexpr (!std::is_same_v<State, M1>) {
                         cell = {e, 0, 0, 0, e / 3, 0, 0, e / 3, 0};
+                        if constexpr (std::is_same_v<State, M4>)
+                            radiation::setIsotropicFourth(cell);
                     } else {
                         cell = M1({0, 0, 0, e});
                     }
@@ -326,14 +338,16 @@ namespace {
             }
         }
 #ifdef ASTROTIGER_CUDA
-        if (n > 1 && dt > 0 && astro_cuda::enabled(std::size_t(h) * h * h)) {
-            constexpr int rank = std::is_same_v<State, M1> ? 1 : std::is_same_v<State, M2> ? 2 : 3;
-            static_assert(sizeof(State) == (rank + 1) * (rank + 1) * sizeof(double));
-            double const cdt = (rank == 1 ? dt : getCodeConstants().c * dt) / ratio;
-            auto *first = u[1 + pitch * (1 + pitch)].data();
-            if (astro_cuda::radiationTransport(rank, {{h, h, h}, n % 2}, first, first, steps,
-                    cdt / dx, 1 / (1 + chi * cdt), chi * dx, astro_cuda::angularRule(rank))) {
-                return u;
+        if constexpr (!std::is_same_v<State, M4>) {
+            if (n > 1 && dt > 0 && astro_cuda::enabled(std::size_t(h) * h * h)) {
+                constexpr int rank = std::is_same_v<State, M1> ? 1 : std::is_same_v<State, M2> ? 2 : 3;
+                static_assert(sizeof(State) == (rank + 1) * (rank + 1) * sizeof(double));
+                double const cdt = (rank == 1 ? dt : getCodeConstants().c * dt) / ratio;
+                auto *first = u[1 + pitch * (1 + pitch)].data();
+                if (astro_cuda::radiationTransport(rank, {{h, h, h}, n % 2}, first, first, steps,
+                        cdt / dx, 1 / (1 + chi * cdt), chi * dx, astro_cuda::angularRule(rank))) {
+                    return u;
+                }
             }
         }
 #endif
@@ -367,6 +381,8 @@ namespace {
                 auto const side = static_cast<std::size_t>(pitch);
                 if constexpr (std::is_same_v<State, M3>) {
                     radiation::transportM3(u, next, {side, side, side}, dx, dt, chi, ratio);
+                } else if constexpr (std::is_same_v<State, M4>) {
+                    radiation::transportM4(u, next, {side, side, side}, dx, dt, chi, ratio);
                 } else {
                     radiation::transportM2(u, next, {side, side, side}, dx, dt, chi, ratio);
                 }
@@ -589,7 +605,10 @@ namespace {
             if constexpr (std::is_same_v<State, M1>) {
                 return M1({0, 0, 0, e});
             } else {
-                return State{e, 0, 0, 0, e / 3, 0, 0, e / 3, 0};
+                State cell{e, 0, 0, 0, e / 3, 0, 0, e / 3, 0};
+                if constexpr (std::is_same_v<State, M4>)
+                    radiation::setIsotropicFourth(cell);
+                return cell;
             }
         });
         auto const steps = evolve(run, mesh, planar, gaussian);
@@ -702,6 +721,8 @@ namespace {
 void runPeriodicRadiation(Run const& run) {
     if (run.name == "radiation_front") {
         adaptiveFront(run);
+    } else if (run.name.ends_with("_m4")) {
+        solve<radiation::M4>(run);
     } else if (run.name.ends_with("_m3")) {
         solve<radiation::M3>(run);
     } else if (run.name.ends_with("_m2")) {
@@ -757,5 +778,6 @@ template Result evolveRadiation(Radiation<RadiationState<double, 1>, 1>&, Radiat
 template Result evolveRadiation(Radiation<RadiationState<double, 3>>&, RadiationInterval const&);
 template Result evolveRadiation(Radiation<radiation::M2>&, RadiationInterval const&);
 template Result evolveRadiation(Radiation<radiation::M3>&, RadiationInterval const&);
+template Result evolveRadiation(Radiation<radiation::M4>&, RadiationInterval const&);
 
 }    // namespace amr::distributed

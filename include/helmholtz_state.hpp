@@ -51,7 +51,19 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
     static void checkpointEos(auto const& require) {
         auto const& h = getOptions().hydro;
         require("helmholtz_abar", h.abar);
-        require("helmholtz_zbar", h.zbar);
+        // Zero cannot be a fully ionized input. Older readers must reject
+        // a Saha checkpoint even when the two nuclear means coincide.
+        require("helmholtz_zbar", h.sahaMixture.empty() ? h.zbar : 0.0);
+        if (!h.sahaMixture.empty()) {
+            require("helmholtz_saha_count", int(h.sahaMixture.size()));
+            for (size_t i = 0; i < h.sahaMixture.size(); ++i) {
+                auto const key = "helmholtz_saha_" + std::to_string(i);
+                auto const& n = h.sahaMixture[i];
+                require((key + "_X").c_str(), n.fraction);
+                require((key + "_A").c_str(), n.mass);
+                require((key + "_Z").c_str(), n.charge);
+            }
+        }
         require("helmholtz_density_unit", h.densityUnit);
         require("helmholtz_velocity_unit", h.velocityUnit);
     }

@@ -37,7 +37,7 @@ enum class Model : std::uint8_t { euler, ader, srhdHll, srhdHllc, helmholtz };
 // Each destination gets the same level and bounds per patch, then
 // only its own modal coefficients. Both sides iterate in layout order.
 struct Job {
-    enum Flag : std::uint8_t { subcycle = 1, mixed = 2 };
+    enum Flag : std::uint8_t { subcycle = 1, mixed = 2, refresh = 4 };
     int width, levels, dimensions, maxCycles;
     Model model;
     std::uint8_t flags;
@@ -46,6 +46,10 @@ struct Job {
         4 * sizeof(int) + sizeof(Model) + sizeof(flags) + 4 * sizeof(double);
     std::vector<std::uint16_t> topology;
     std::vector<double> values;
+
+    size_t replyCoefficients(size_t request) const {
+        return flags & refresh ? 0 : request;
+    }
 
     void serialize(auto &ar, unsigned) {
         ar & width & levels & dimensions & maxCycles & model & flags & time & end &
@@ -69,6 +73,7 @@ struct ParticleTransfer {
     Mesh const &grid;
     double length;
     std::span<dark_matter::Particle> particles;
+    bool refresh;
 
     size_t reserve(std::span<Job> jobs, std::span<size_t const> owners,
         std::span<size_t const> sizes) const {
@@ -95,6 +100,16 @@ struct ParticleTransfer {
     // either species. Keep the records in the replies until then.
     void validate(std::span<std::span<double const>> input, std::span<size_t const> owners,
         std::span<size_t const> sizes, Result &result) const {
+        // A field refresh cannot move or kick particles. Keep the original
+        // records on the console and omit both the return trip and counters.
+        if (refresh) {
+            for (size_t i = 0; i < input.size(); ++i) {
+                if (input[i].size() != sizes[i]) {
+                    throw std::runtime_error("Unexpected particles in a gravity refresh reply");
+                }
+            }
+            return;
+        }
         std::vector<bool> seen(particles.size());
         size_t returned = 0;
         for (size_t i = 0; i < input.size(); ++i) {
@@ -137,37 +152,47 @@ struct ParticleTransfer {
     }
 };
 
-void pack(std::vector<double> &out, auto const &fields, size_t cells) {
-    for (auto const &field : fields) {
-        for (auto const &mode : field) {
-            if (mode.size() != cells) {
-                throw std::runtime_error("Incorrect distributed AMR field size");
-            }
-            out.insert(out.end(), std::begin(mode), std::end(mode));
+// A diagnostic solve uses density means and the three linear modes for
+// mass centroids. The complete console mesh already has all the gas
+// modes needed to limit the remap work.
+void visitModes(auto &fields, std::uint8_t flags, auto const &visit) {
+    if (flags & Job::refresh) {
+        for (size_t m = 0; m < 4; ++m) {
+            visit(fields[3][m]);
+        }
+        return;
+    }
+    size_t const count = fields.size();
+    for (size_t f = 0; f < count; ++f) {
+        for (auto &mode : fields[f]) {
+            visit(mode);
         }
     }
 }
 
-void unpack(std::span<double const> &in, auto &fields, size_t cells) {
-    for (auto &field : fields) {
-        for (auto &mode : field) {
-            if (mode.size() != cells || cells > in.size()) {
-                throw std::runtime_error("Incorrect distributed AMR field size");
-            }
-            std::copy_n(in.data(), cells, std::begin(mode));
-            in = in.subspan(cells);
-        }
+void packMode(std::vector<double> &out, auto const &mode, size_t cells) {
+    if (mode.size() != cells) {
+        throw std::runtime_error("Incorrect distributed AMR field size");
     }
+    out.insert(out.end(), std::begin(mode), std::end(mode));
+}
+
+void unpackMode(std::span<double const> &in, auto &mode, size_t cells) {
+    if (mode.size() != cells || cells > in.size()) {
+        throw std::runtime_error("Incorrect distributed AMR field size");
+    }
+    std::copy_n(in.data(), cells, std::begin(mode));
+    in = in.subspan(cells);
 }
 
 template <typename Mesh>
 Result evolve(Mesh &grid, double time, double end, int maxCycles, TimeStepping stepping,
     double length, double constant, std::span<dark_matter::Particle> particles, bool mixed,
-    std::vector<Body> *owned = nullptr) {
+    std::vector<Body> *owned = nullptr, Endpoint *endpoint = nullptr) {
     if constexpr (Mesh::dimensions == 3 && Mesh::hasTracer) {
         if (length > 0) {
             return evolveGravity(grid, time, end, maxCycles, stepping, length, constant,
-                mixed, particles, owned);
+                mixed, particles, owned, endpoint);
         }
     }
     Result result{time};
@@ -191,11 +216,13 @@ Result evolve(Mesh &grid, double time, double end, int maxCycles, TimeStepping s
 }
 
 template <typename Mesh>
-WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {}) {
+WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {},
+    Endpoint *endpoint = nullptr) {
     constexpr int D = Mesh::dimensions;
     size_t const me = rank();
     size_t const count = sites();
     bool const mixed = D == 3 && Mesh::hasTracer && (job.flags & Job::mixed);
+    bool const refresh = job.flags & Job::refresh;
     size_t values = job.values.size();
     size_t owned = 0;
     std::vector<Body> bodies;
@@ -212,7 +239,9 @@ WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {}) {
         auto input = std::span<double const>(job.values);
         for (size_t p = 0; p < grid->size(); ++p) {
             if (grid->owns(p)) {
-                unpack(input, grid->state(p), grid->region(p).box.volume());
+                size_t const cells = grid->region(p).box.volume();
+                visitModes(grid->state(p), job.flags,
+                    [&](auto &mode) { unpackMode(input, mode, cells); });
             }
         }
         if (mixed && input.size() % bodySize == 0) {
@@ -238,9 +267,14 @@ WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {}) {
         throw std::runtime_error("A peer failed to initialize distributed AMR");
     }
     auto const stepping = job.flags & Job::subcycle ? TimeStepping::subcycle : TimeStepping::synchronized;
-    auto const result = evolve(*grid, job.time, job.end, job.maxCycles, stepping,
-        job.length, job.constant, particles, mixed, mixed ? &bodies : nullptr);
+    auto const result = evolve(*grid, job.time, refresh ? job.time : job.end, job.maxCycles,
+        stepping, job.length, job.constant, particles, mixed, mixed ? &bodies : nullptr, endpoint);
     timing.finished = profile::now();
+    if constexpr (D == 3 && Mesh::hasTracer) {
+        if (refresh) {
+            return {result, {}};
+        }
+    }
     // Detach completed arrays by moving their handles. Release RK/ADER scratch,
     // rollback states and halos before allocating the contiguous reply.
     std::vector<typename Mesh::Fields> completed;
@@ -258,7 +292,8 @@ WorkerReply run(Job job, std::span<dark_matter::Particle> particles = {}) {
         reply.values.reserve(values);
     }
     for (auto &fields : completed) {
-        pack(reply.values, fields, fields[0][0].size());
+        visitModes(fields, 0,
+            [&](auto const &mode) { packMode(reply.values, mode, fields[0][0].size()); });
         fields = typename Mesh::Fields{};
     }
     if (mixed) {
@@ -308,23 +343,26 @@ HPX_PLAIN_ACTION(amr::distributed::runWorker, runAmrWorker_action);
 
 namespace amr::distributed {
 
+namespace {
+
 template <typename Mesh>
-Result advance(Mesh &grid, double time, double end, int maxCycles, TimeStepping stepping,
-    double length, double constant, std::span<dark_matter::Particle> particles) {
-    if (rank() || grid.size() == 0 || maxCycles <= 0 || !std::isfinite(time) ||
+Result launchInterval(Mesh &grid, double time, double end, int maxCycles, TimeStepping stepping,
+    double length, double constant, std::span<dark_matter::Particle> particles,
+    bool refresh, Endpoint *endpoint) {
+    if (rank() || grid.size() == 0 || (!refresh && maxCycles <= 0) || !std::isfinite(time) ||
         !std::isfinite(end) || end < time ||
-        ((length != 0 || constant != 0 || !particles.empty()) &&
+        ((refresh || length != 0 || constant != 0 || !particles.empty()) &&
             (!(length > 0 && std::isfinite(length) && constant > 0 && std::isfinite(constant)) ||
                 Mesh::dimensions != 3 || !Mesh::hasTracer || grid.scale().enabled() ||
                 grid.omega().rotating()))) {
         throw std::invalid_argument("Invalid distributed AMR launch");
     }
-    if (time == end) {
+    if (!refresh && time == end) {
         return Result{time};
     }
     if (sites() == 1) {
         return evolve(grid, time, end, maxCycles, stepping, length, constant,
-            particles, !particles.empty());
+            particles, !particles.empty(), nullptr, endpoint);
     }
     if (grid.speciesCount()) {
         throw std::invalid_argument("Species transport requires a local hierarchy");
@@ -337,7 +375,8 @@ Result advance(Mesh &grid, double time, double end, int maxCycles, TimeStepping 
         throw std::invalid_argument("Distributed mesh motion must match the run options");
     }
     constexpr int D = Mesh::dimensions;
-    size_t const coefficients = Mesh::State::fieldCount() * grid.state(0)[0].size();
+    size_t const modes = grid.state(0)[0].size();
+    size_t const coefficients = refresh ? 4 : Mesh::State::fieldCount() * modes;
     constexpr bool ader = std::is_same_v<typename Mesh::Grid::RungeKutta, Ader>;
     constexpr auto model = [] {
         if constexpr (Mesh::isSrhd) {
@@ -350,44 +389,76 @@ Result advance(Mesh &grid, double time, double end, int maxCycles, TimeStepping 
         }
     }();
     std::uint8_t const flags = (stepping == TimeStepping::subcycle ? Job::subcycle : 0) |
-        (particles.empty() ? 0 : Job::mixed);
+        (particles.empty() ? 0 : Job::mixed) | (refresh ? Job::refresh : 0);
     Job common{grid.baseWidth(), grid.maxLevel(), D, maxCycles, model, flags,
         time, end, length, constant, {}, {}};
     // The Poisson solve reads starting positions and immutable masses.
     // Each worker advances only the records assigned to its patches.
-    auto const local = [particles](Job job) { return run<Mesh>(std::move(job), particles); };
+    auto const local = [particles, endpoint](Job job) {
+        return run<Mesh>(std::move(job), particles, endpoint);
+    };
     auto const launch = [&](auto const &...tail) {
         return distribute<runAmrWorker_action>(grid.layout(), grid.maxLevel(),
             stepping == TimeStepping::subcycle, coefficients, std::move(common), local,
-            [&](auto &out, size_t p) { pack(out, grid.state(p), grid.region(p).box.volume()); },
-            [&](auto &in, size_t p) { unpack(in, grid.state(p), grid.region(p).box.volume()); },
+            [&](auto &out, size_t p) {
+                size_t const cells = grid.region(p).box.volume();
+                visitModes(grid.state(p), flags, [&](auto const &mode) { packMode(out, mode, cells); });
+            },
+            [&](auto &in, size_t p) {
+                size_t const cells = grid.region(p).box.volume();
+                if (!refresh) {
+                    visitModes(grid.state(p), 0, [&](auto &mode) { unpackMode(in, mode, cells); });
+                }
+            },
             tail...);
     };
     if constexpr (D == 3 && Mesh::hasTracer) {
         if (!particles.empty()) {
-            return launch(ParticleTransfer<Mesh>{grid, length, particles});
+            return launch(ParticleTransfer<Mesh>{grid, length, particles, refresh});
         }
     }
     return launch();
 }
 
-template Result advance(Hydro &, double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>);
-template Result advance(AderHydro &, double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>);
-template Result advance(Hydro3D &, double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>);
-template Result advance(AderHydro3D &, double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>);
+}    // namespace
+
+template <typename Mesh>
+Result advance(Mesh &grid, double time, double end, int maxCycles, TimeStepping stepping,
+    double length, double constant, std::span<dark_matter::Particle> particles,
+    Endpoint *endpoint) {
+    return launchInterval(grid, time, end, maxCycles, stepping, length, constant,
+        particles, false, endpoint);
+}
+
+template <typename Mesh>
+Result refreshGravity(Mesh &grid, double time, TimeStepping stepping, double length,
+    double constant, std::span<dark_matter::Particle> particles, Endpoint *endpoint) {
+    return launchInterval(grid, time, time, 0, stepping, length, constant,
+        particles, true, endpoint);
+}
+
+template Result refreshGravity(Hydro3D &, double, TimeStepping, double, double,
+    std::span<dark_matter::Particle>, Endpoint *);
+template Result refreshGravity(AderHydro3D &, double, TimeStepping, double, double,
+    std::span<dark_matter::Particle>, Endpoint *);
+
+template Result advance(Hydro &, double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>, Endpoint *);
+template Result advance(AderHydro &, double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>, Endpoint *);
+template Result advance(Hydro3D &, double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>, Endpoint *);
+template Result advance(AderHydro3D &, double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>, Endpoint *);
 template Result advance(HydroImpl<Hydro::RK, 2, SRHDStateHLL> &,
-    double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>);
+    double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>, Endpoint *);
 template Result advance(HydroImpl<Hydro::RK, 3, SRHDStateHLL> &,
-    double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>);
+    double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>, Endpoint *);
 template Result advance(HydroImpl<Hydro::RK, 2, SRHDStateHLLC> &,
-    double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>);
+    double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>, Endpoint *);
 template Result advance(HydroImpl<Hydro::RK, 3, SRHDStateHLLC> &,
-    double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>);
+    double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>, Endpoint *);
 #ifdef ASTROTIGER_HELMHOLTZ
 template Result advance(HydroImpl<Hydro::RK, 2, HelmholtzState> &,
-    double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>);
+    double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>, Endpoint *);
 template Result advance(HydroImpl<Hydro::RK, 3, HelmholtzState> &,
-    double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>);
+    double, double, int, TimeStepping, double, double, std::span<dark_matter::Particle>, Endpoint *);
 #endif
 
 }    // namespace amr::distributed

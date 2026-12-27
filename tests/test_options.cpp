@@ -24,6 +24,7 @@ TEST(Options, HpxRoundTrip) {
     sent.amr.partition = AmrPartition::domain;
     sent.hydro.integrator = "ader";
     sent.hydro.eos = "helmholtz";
+    sent.hydro.sahaMixture = {{0.75, 1, 1}, {0.25, 4, 2}};
     sent.hydro.abar = 4;
     sent.hydro.zbar = 2;
     sent.hydro.densityUnit = 1e4;
@@ -50,10 +51,14 @@ TEST(Options, HpxRoundTrip) {
     sent.radiation.scattering = "0,1,0";
     sent.radiation.redistribution = "none";
     sent.radiation.compton = radiation::Compton::full;
+    sent.radiation.pairs = true;
+    sent.radiation.pairFraction = .025;
     sent.radiation.gasBeta = -.85;
     sent.radiation.gasTemperature = 2e7;
     sent.gravity.multipoleDegree = 6;
     sent.gravity.darkMatter = true;
+    sent.gravity.solver = gravity::Method::fmm;
+    sent.gravity.dimensions = 2;
     sent.output = {.enabled = false, .interval = 5};
     sent.checkpoint = {.restart = "state.h5", .interval = 20};
 
@@ -90,6 +95,7 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.amr.partition, sent.amr.partition);
     EXPECT_EQ(received.hydro.integrator, sent.hydro.integrator);
     EXPECT_EQ(received.hydro.eos, sent.hydro.eos);
+    EXPECT_EQ(received.hydro.sahaMixture, sent.hydro.sahaMixture);
     EXPECT_EQ(received.hydro.abar, sent.hydro.abar);
     EXPECT_EQ(received.hydro.zbar, sent.hydro.zbar);
     EXPECT_EQ(received.hydro.densityUnit, sent.hydro.densityUnit);
@@ -108,10 +114,14 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.radiation.scattering, sent.radiation.scattering);
     EXPECT_EQ(received.radiation.redistribution, sent.radiation.redistribution);
     EXPECT_EQ(received.radiation.compton, sent.radiation.compton);
+    EXPECT_EQ(received.radiation.pairs, sent.radiation.pairs);
+    EXPECT_EQ(received.radiation.pairFraction, sent.radiation.pairFraction);
     EXPECT_EQ(received.radiation.gasBeta, sent.radiation.gasBeta);
     EXPECT_EQ(received.radiation.gasTemperature, sent.radiation.gasTemperature);
     EXPECT_EQ(received.gravity.multipoleDegree, sent.gravity.multipoleDegree);
     EXPECT_EQ(received.gravity.darkMatter, sent.gravity.darkMatter);
+    EXPECT_EQ(received.gravity.solver, sent.gravity.solver);
+    EXPECT_EQ(received.gravity.dimensions, sent.gravity.dimensions);
     EXPECT_EQ(received.output.enabled, sent.output.enabled);
     EXPECT_EQ(received.output.interval, sent.output.interval);
     EXPECT_EQ(received.checkpoint.restart, sent.checkpoint.restart);

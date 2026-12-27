@@ -163,7 +163,8 @@ public:
     }
 
     template <typename Visit>
-    void halos(int start, Layout const &layout, size_t modes, size_t increments, Visit const &visit) {
+    void halos(int start, Layout const &layout, size_t modes, size_t increments, Visit const &visit,
+        InteriorWork const *during = nullptr) {
         std::vector<std::vector<double>> data(exports_.size());
         auto const length = [&](auto const &donors) {
             if (start <= 0 && !increments) {
@@ -189,7 +190,7 @@ public:
             packets += !out.empty();
             bytes += out.size() * sizeof(double);
         }
-        auto const incoming = exchange(std::move(data));
+        auto const incoming = during ? exchangeDuring(std::move(data), *during) : exchange(std::move(data));
         for (size_t peer = 0; peer < incoming.size(); ++peer) {
             size_t pos = 0;
             for (auto const &[c, mixed] : imports_[peer]) {

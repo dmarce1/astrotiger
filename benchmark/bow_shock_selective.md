@@ -352,9 +352,9 @@ work=$(mktemp -d)
 mkdir -p "$work"/{data,smooth}
 git archive 1b83836 include benchmark/bow_shock_sensor.hpp | tar xf - -C "$work"
 git show f7edc3a:benchmark/bow_shock_dg.cpp > "$work/relaxation.cpp"
-# Match the adjustable trial's evaluation order for the angular blend.
-sed 's/0.75 \* angular \* blend/0.75 * angular * (1. - (1. - blend))/' \
-    benchmark/bow_shock_dg.cpp > "$work/selective.cpp"
+# Match the evaluation order of the archived selective control.
+git show a3420fc:benchmark/bow_shock_dg.cpp |
+    sed 's/0.75 \* angular \* blend/0.75 * angular * (1. - (1. - blend))/' > "$work/selective.cpp"
 cd "$work"
 export OMP_NUM_THREADS=6 OMP_PROC_BIND=true OMP_PLACES=threads
 flags="-std=gnu++23 -O3 -march=native -DNDEBUG -ffp-contract=off -fopenmp -Iinclude -Ibenchmark"

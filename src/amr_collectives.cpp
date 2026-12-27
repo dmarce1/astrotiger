@@ -1,8 +1,10 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <exception>
 #include <memory>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -74,12 +76,15 @@ struct ComponentMaximum {
     void serialize(Archive &, unsigned) {}
 };
 
-std::vector<std::vector<double>> exchange(std::vector<std::vector<double>> &&outgoing) {
+template <class Work>
+static std::vector<std::vector<double>> transfer(
+    std::vector<std::vector<double>> &&outgoing, Work work) {
     std::size_t const count = sites();
     if (outgoing.size() != count) {
         throw std::invalid_argument("AMR exchange requires one buffer per locality");
     }
     if (count == 1) {
+        work();
         return std::move(outgoing);
     }
     std::size_t const me = rank();
@@ -88,10 +93,40 @@ std::vector<std::vector<double>> exchange(std::vector<std::vector<double>> &&out
     // Self traffic must never pass through the communicator's root.
     std::vector<double> local;
     local.swap(outgoing[me]);
-    auto incoming = c::all_to_all(seq.comm, std::move(outgoing), c::this_site_arg{me},
-        c::generation_arg{++seq.generation}).get();
+    auto pending = c::all_to_all(seq.comm, std::move(outgoing), c::this_site_arg{me},
+        c::generation_arg{++seq.generation});
+    if constexpr (std::is_same_v<Work, InteriorWork>) {
+        auto const begin = profile::now();
+        std::exception_ptr failure;
+        try {
+            work();
+        } catch (...) {
+            failure = std::current_exception();
+        }
+        // Count only posting and exposed wait as communication, not work
+        // done by this driver before the get.
+        if (profile::enabled) {
+            measure.start += profile::now() - begin;
+        }
+        if (failure) {
+            // Finish this generation before voting. An HPX suspension can
+            // migrate this task, so never wait inside an active catch.
+            pending.wait();
+            std::rethrow_exception(failure);
+        }
+    }
+    auto incoming = pending.get();
     incoming[me].swap(local);
     return incoming;
+}
+
+std::vector<std::vector<double>> exchange(std::vector<std::vector<double>> &&outgoing) {
+    return transfer(std::move(outgoing), [] {});
+}
+
+std::vector<std::vector<double>> exchangeDuring(
+    std::vector<std::vector<double>> &&outgoing, InteriorWork work) {
+    return transfer(std::move(outgoing), work);
 }
 
 std::array<double, 4> maximum(std::array<double, 4> local) {

@@ -49,16 +49,18 @@ if(NOT output MATCHES "material_left=([0-9.e+-]+) material_right=([0-9.e+-]+)" O
 endif()
 
 # Stationary scattering and source-free transport depend on t/R. Check the
-# full profiles, including the P1 comparison and the independent M2 and M3 moments.
-foreach(name radiation_front gaussian_pulse_m1 gaussian_pulse_m2 gaussian_pulse_m3)
+# full profiles, including the P1 comparison and the independent M2 through M4 moments.
+foreach(name radiation_front gaussian_pulse_m1 gaussian_pulse_m2 gaussian_pulse_m3 gaussian_pulse_m4)
   if(name STREQUAL "radiation_front")
     set(header "x,E,F")
   elseif(name STREQUAL "gaussian_pulse_m1")
     set(header "x,E,F,E_telegraph,F_telegraph")
   elseif(name STREQUAL "gaussian_pulse_m2")
     set(header "x,E,F,Pxx,E_telegraph,F_telegraph")
-  else()
+  elseif(name STREQUAL "gaussian_pulse_m3")
     set(header "x,E,F,Pxx,Qxxx,E_telegraph,F_telegraph")
+  else()
+    set(header "x,E,F,Pxx,Qxxx,Rxxxx,E_telegraph,F_telegraph")
   endif()
   run_profile(${name} "${header}" --run.problem=${name} --run.finalTime=0.0078125)
   file(READ "${dir}/${name}.csv" full)

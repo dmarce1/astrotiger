@@ -88,7 +88,7 @@ void compare(MhdCleaning cleaning, RiemannSolver solver, bool refine, int width 
         if (refine)
             dt += grid.advance(dt, 1, amr::TimeStepping::subcycle);
         EXPECT_EQ(astro_cuda::mhd::completedSteps() - count,
-            !refine && mode == astro_cuda::Mode::gpu ? 1u : 0u);
+            mode == astro_cuda::Mode::gpu ? (refine ? 2u : 1u) : 0u);
         auto const after = grid.totals();
         for (std::size_t f = 0; f < after.size(); ++f)
             EXPECT_NEAR(before[f], after[f], 2.e-12);
