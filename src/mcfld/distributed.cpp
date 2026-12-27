@@ -19,72 +19,14 @@
 #include <hpx/serialization/vector.hpp>
 
 #include "distribution.hpp"
+#include "flight.hpp"
+#ifdef ASTROTIGER_MCFLD_CUDA
+#include "mcfld/cuda_transport.hpp"
+#endif
 #include "radiation_detail.hpp"
 
 namespace mcfld {
 namespace flight {
-
-    // One packet can cross several owners before it reaches census. All
-    // quantities on the wire are CGS doubles, with no random stream reset.
-    struct Ray {
-        std::array<double, 3> position, direction;
-        double energy, remaining;
-        uint64_t random;
-        uint32_t cell, index, events;
-
-        void serialize(auto& ar, unsigned) {
-            ar & position & direction & energy & remaining & random & cell & index & events;
-        }
-    };
-
-    struct Layout {
-        int roots = 0;
-        int boundary = 0;
-        double length = 0, speed = 0;
-        std::array<double, 3> lower{};
-        std::vector<uint64_t> keys;
-        std::vector<std::array<int, 6>> faces;
-        std::vector<std::array<int, 4>> fans;
-
-        void serialize(auto& ar, unsigned) {
-            ar & roots & boundary & length & speed & lower & keys & faces & fans;
-        }
-    };
-
-    struct Batch {
-        uint64_t session = 0;
-        bool close = false;
-        double dt = 0;
-        Layout topology;
-        std::vector<std::array<double, 6>> material;
-        std::vector<Ray> rays;
-
-        void serialize(auto& ar, unsigned) {
-            ar & session & close & dt & topology & material & rays;
-        }
-    };
-
-    struct Deposit {
-        uint32_t cell;
-        std::array<double, 6> values;
-
-        void serialize(auto& ar, unsigned) {
-            ar & cell & values;
-        }
-    };
-
-    struct Result {
-        std::string retry;
-        std::vector<Ray> rays;
-        std::vector<Deposit> deposits;
-        double escaped = 0, converted = 0;
-        uint64_t crossings = 0;
-
-        void serialize(auto& ar, unsigned) {
-            ar & retry & rays & deposits & escaped & converted & crossings;
-        }
-    };
-
     Ray pack(Packet const& p, Ticket t, uint32_t cell) {
         return {{p.position[0].value(), p.position[1].value(), p.position[2].value()},
             p.direction, p.energy.value(), p.remaining.value(), p.randomState,
@@ -106,7 +48,7 @@ namespace flight {
 
 // A patch only contains owned leaves followed by unique face neighbors.
 // No worker constructs the full octree, its node index, or a global census.
-struct TransportPatch {
+struct TransportPatch final : flight::Worker {
     Config config;
     Grid grid;
     size_t owned;
@@ -158,7 +100,7 @@ struct TransportPatch {
             g.density = make<Density>(1.);
     }
 
-    flight::Result run(flight::Batch& job) {
+    flight::Result run(flight::Batch& job) override {
         if (!job.material.empty()) {
             if (job.material.size() != grid.size())
                 throw std::logic_error("MCFLD material/patch size mismatch");
@@ -212,10 +154,19 @@ namespace flight {
     // starts, so the frozen material is sent just once per receiving owner.
     Result march(Batch job) {
         static std::mutex guard;
-        static std::unordered_map<uint64_t, std::shared_ptr<TransportPatch>> cache;
-        std::shared_ptr<TransportPatch> patch;
-        if (job.topology.roots)
-            patch = std::make_shared<TransportPatch>(job.topology);
+        static std::unordered_map<uint64_t, std::shared_ptr<Worker>> cache;
+        std::shared_ptr<Worker> patch;
+        if (job.topology.roots) {
+            if (job.topology.cuda) {
+#ifdef ASTROTIGER_MCFLD_CUDA
+                patch = makeCudaWorker(job.topology);
+#else
+                throw std::runtime_error("MCFLD CUDA worker unavailable in CPU build");
+#endif
+            } else {
+                patch = std::make_shared<TransportPatch>(job.topology);
+            }
+        }
         {
             std::lock_guard lock(guard);
             if (job.close) {
@@ -239,6 +190,9 @@ namespace flight {
 }    // namespace mcfld
 
 HPX_PLAIN_ACTION(mcfld::flight::march, mcfldFlightAction);
+#ifdef ASTROTIGER_MCFLD_CUDA
+HPX_PLAIN_ACTION(mcfld::cudaTransportAvailable, mcfldCudaAvailableAction);
+#endif
 
 namespace mcfld {
 void distributeHydro(HydroBatch& batch, std::vector<hpx::id_type> const& nodes);
@@ -272,11 +226,13 @@ namespace {
     struct Shard {
         std::vector<uint32_t> global;
         size_t owned = 0;
-        bool installed = false, touched = false;
+        bool installed = false, touched = false, usedCuda = false;
     };
 
     class HpxDistribution final : public Distribution {
         Partition policy;
+        bool cuda;
+        unsigned diffusionSites = 0;
         std::vector<hpx::id_type> nodes = hpx::find_all_localities();
         uint64_t session;
         std::shared_ptr<LeafMesh const> current;
@@ -288,6 +244,7 @@ namespace {
             auto& shard = shards[site];
             shard.global.resize(shard.owned);
             flight::Layout data;
+            data.cuda = cuda;
             data.roots = grid.nx;
             data.length = c.length.value();
             data.speed = c.lightSpeed.value();
@@ -330,11 +287,30 @@ namespace {
         }
 
     public:
-        explicit HpxDistribution(Partition p)
+        HpxDistribution(Partition p, bool useCuda)
           : policy(p)
+          , cuda(useCuda)
           , shards(nodes.size()) {
             if (nodes.size() < 2 || hpx::get_locality_id() != 0)
                 throw std::invalid_argument("Distributed MCFLD needs two or more HPX localities");
+            // A forced backend applies to every owner, including those that
+            // receive their first packet only after a later mesh change.
+            if (cuda) {
+#ifdef ASTROTIGER_MCFLD_CUDA
+                std::vector<hpx::future<bool>> devices;
+                devices.reserve(nodes.size());
+                for (auto const& node : nodes)
+                    devices.push_back(hpx::async<mcfldCudaAvailableAction>(node));
+                hpx::wait_all(devices);
+                for (auto& device : devices) {
+                    if (!device.get())
+                        throw std::runtime_error("Distributed MCFLD CUDA requires a usable device "
+                                                 "on every HPX locality");
+                }
+#else
+                throw std::invalid_argument("MCFLD CUDA requires a build with ASTROTIGER_CUDA=ON");
+#endif
+            }
             static std::atomic<uint64_t> next{1};
             session = next++;
         }
@@ -358,6 +334,15 @@ namespace {
 
         unsigned sites() const override {
             return unsigned(nodes.size());
+        }
+
+        unsigned cudaPacketSites() const override {
+            return unsigned(std::count_if(shards.begin(), shards.end(),
+                [](Shard const& shard) { return shard.usedCuda; }));
+        }
+
+        unsigned cudaDiffusionSites() const override {
+            return diffusionSites;
         }
 
         std::vector<unsigned> const& ownership(Grid const& grid) override {
@@ -396,8 +381,10 @@ namespace {
         CgResult solve(Grid const& grid, DiffusionMatrix const& rows,
             std::vector<double> const& diagonal, std::vector<double>& values,
             double target, int iterations) override {
-            return solveDiffusionHpx(rows, diagonal, values, target, iterations,
-                ownership(grid), sites());
+            auto const result = solveDiffusionHpx(rows, diagonal, values, target, iterations,
+                ownership(grid), sites(), cuda);
+            diffusionSites = std::max(diffusionSites, result.cudaSites);
+            return result;
         }
 
         PacketTally stream(Grid const& grid, Config const& config, std::vector<Packet>& packets,
@@ -464,6 +451,9 @@ namespace {
                     shard.installed = true;
                     if (!result.retry.empty())
                         throw radiation_detail::RetryRadiationStep(result.retry);
+                    if (result.usedCuda != cuda)
+                        throw std::logic_error("MCFLD packet owner used the wrong backend");
+                    shard.usedCuda |= result.usedCuda;
                     tally.crossings += result.crossings;
                     tally.escaped += make<Energy>(result.escaped);
                     tally.converted += make<Energy>(result.converted);
@@ -501,8 +491,8 @@ namespace {
     }
 }    // namespace
 
-std::shared_ptr<Distribution> makeDistribution(Partition partition) {
-    return std::make_shared<HpxDistribution>(partition);
+std::shared_ptr<Distribution> makeDistribution(Partition partition, bool cuda) {
+    return std::make_shared<HpxDistribution>(partition, cuda);
 }
 
 }    // namespace mcfld
