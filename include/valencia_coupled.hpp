@@ -12,13 +12,13 @@
 
 namespace valencia {
 
-template <class Fluid>
+template <class Fluid, class Geometry = fo_ccz4::State>
 struct FluidState {
-    fo_ccz4::State geometry;
+    Geometry geometry;
     Fluid fluid;
 
     static constexpr std::size_t size() {
-        return fo_ccz4::State{}.size() + Fluid{}.size();
+        return Geometry{}.size() + Fluid{}.size();
     }
 
     double &operator[](std::size_t f) {

@@ -27,7 +27,7 @@ def write(name, data):
         out.writerows(data)
 
 
-def history(folder, solver, final):
+def history(folder, solver, final, *, density_only=False):
     # Accumulate by attempt. A failure in checkedMean can stop a visit before
     # the first cell or after just a subset. Keep all actions in the gross count.
     visits, steps, attempts = [], [], []
@@ -85,9 +85,13 @@ def history(folder, solver, final):
                 labels.update(word.split("=") for word in line.split())
     assert line.startswith("steps=") and time == float(labels["time"]) == 0.1
     assert len(steps) == int(labels["steps"]) and all("speed" in step for step in steps)
-    assert labels["flux"] == solver and float(labels["transition"]) == eps
+    assert labels["flux"] == solver
+    if density_only:
+        assert {"transition", "coupled_zero", "retained"}.isdisjoint(labels)
+    else:
+        assert float(labels["transition"]) == eps and int(labels["coupled_zero"]) == 0
     assert labels["neighbors"] == "8" and labels["bound"] == "1" and labels["common"] == "0"
-    assert int(labels["coupled_zero"]) == 0 and 0 < limited <= checked
+    assert 0 < limited <= checked
     assert 0 <= miss <= 64 * np.finfo(float).eps
     assert (4 * len(steps) + 2) * cells <= checked <= len(visits) * cells
     if len(attempts) == len(steps):

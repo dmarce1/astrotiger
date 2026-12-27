@@ -5,6 +5,10 @@
 #include <stdexcept>
 
 #include "backend.hpp"
+#ifdef ASTROTIGER_NUCLEAR_CUDA
+#include "cuda_backend.hpp"
+#include "nuclear_gpu.hpp"
+#endif
 
 namespace nuclear {
 namespace {
@@ -131,24 +135,41 @@ Burn Network::advance(double rho, double thermal, double dt, std::span<double> v
         x[i] = values[slot_[i]] / scale;
     }
     auto const initial = detail::composition(x);
-    auto const& table = detail::eos();
-    double const temperature =
-        internalEnergy ? table.temperature_from_energy(rho, thermal / rho, initial) : thermal;
-    if (!(temperature > helmholtz::minimum_temperature && temperature < 1.e11)) {
-        throw std::out_of_range("Temperature outside the nuclear integration range");
-    }
-    double const energy = internalEnergy ?
-        thermal / rho :
-        table.evaluate({temperature, rho, initial.abar, initial.zbar}).total.energy.value;
-    if (dt == 0) {
-        return {temperature, 0, initial.zbar / initial.abar};
-    }
+    double heat, t;
+    helmholtz::Composition final;
+#ifdef ASTROTIGER_NUCLEAR_CUDA
+    if (dt > 0 && astro_cuda::enabled(1)) {
+        std::array<double, count + 2> point;
+        point[0] = rho;
+        point[1] = thermal / scale;
+        std::ranges::copy(x, point.begin() + 2);
+        gpu::solve(point, 1, dt, internalEnergy ? gpu::Input::specificEnergy : gpu::Input::temperature);
+        t = point[0];
+        heat = point[1];
+        std::copy_n(point.begin() + 2, count, x.begin());
+        final = detail::composition(x);
+    } else
+#endif
+    {
+        auto const& table = detail::eos();
+        double const temperature =
+            internalEnergy ? table.temperature_from_energy(rho, thermal / rho, initial) : thermal;
+        if (!(temperature > helmholtz::minimum_temperature && temperature < 1.e11)) {
+            throw std::out_of_range("Temperature outside the nuclear integration range");
+        }
+        double const energy = internalEnergy ?
+            thermal / rho :
+            table.evaluate({temperature, rho, initial.abar, initial.zbar}).total.energy.value;
+        if (dt == 0) {
+            return {temperature, 0, initial.zbar / initial.abar};
+        }
 
-    double const heat = detail::integrate(rho, temperature, dt, x);
-    auto const final = detail::composition(x);
-    double const t = table.temperature_from_energy(rho, energy + heat, final, temperature);
-    if (!(t > helmholtz::minimum_temperature && t < 1.e11)) {
-        throw std::runtime_error("Burn ended outside the nuclear integration range");
+        heat = detail::integrate(rho, temperature, dt, x);
+        final = detail::composition(x);
+        t = table.temperature_from_energy(rho, energy + heat, final, temperature);
+        if (!(t > helmholtz::minimum_temperature && t < 1.e11)) {
+            throw std::runtime_error("Burn ended outside the nuclear integration range");
+        }
     }
     // Publish only after the complete solve and EOS inversion have succeeded.
     if (internalEnergy) {

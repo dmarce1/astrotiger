@@ -197,7 +197,10 @@ TEST(Nuclear, NetworkSpecificReactions) {
     } else if (name == "ase-iron") {
         auto x = fuel(Composition::parse("Ni-56"));
         auto const result = network.burn(2.e9, 1.e9, 1.e-5, x);
-        EXPECT_GT(x[indexOf({27, 56})], 1.e-15);
+        // Converged with VODE mass-fraction tolerances 1e-14 through 1e-17.
+        // Check the weak branch even when host and device agree with each other.
+        EXPECT_NEAR(x[indexOf({27, 56})], 1.18296644e-4, 2.e-10);
+        EXPECT_NEAR(result.specificHeatRelease, -1.42365495e12, 2.e6);
         EXPECT_LT(result.electronFraction, 0.5);
     } else if (name == "net90") {
         auto x = fuel(Composition::parse("H-1"));

@@ -48,8 +48,11 @@ def reflection(rows):
         draw.rectangle(box, outline=GOLD, width=2)
         label(draw, x, 331, "Density gradient", 20, WHITE, bold=True)
         label(draw, x+w, 331, f"x = {start/n:.2f} – {(start+2*size)/n:.2f}", 18, GOLD, "rm")
-        gy, gx = np.gradient(data, 1/n)
-        contrast = np.log1p(np.hypot(gx[:size, start:start+2*size], gy[:size, start:start+2*size]))
+        # One adjacent cell preserves centered differences on crop edges.
+        first = max(0, start-1)
+        gy, gx = np.gradient(data[:size+1, first:start+2*size+1], 1/n)
+        crop = np.s_[:size, start-first:start-first+2*size]
+        contrast = np.log1p(np.hypot(gx[crop], gy[crop]))
         image.paste(field(contrast, np.log1p(2400), (w, w//2), "bone"), (x, 356))
         draw.line((x, 645, x+w, 645), MINT, 2)
     label(draw, 48, 692, "The gold box follows the shock along the wall.", 18, MUTED)

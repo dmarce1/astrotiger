@@ -15,10 +15,17 @@ struct ParticleTotals {
     dark_matter::Vector momentum{};
     double kinetic = 0;
 
+    ParticleTotals() = default;
+
     explicit ParticleTotals(std::span<dark_matter::Particle const> particles, double a = 1) {
+        long double sum = 0;
+        append(particles, sum);
+        kinetic = 0.5L * sum / a / a;
+    }
+
+    void append(std::span<dark_matter::Particle const> particles, long double &sum) {
         // The individual squares can overflow or underflow before their
         // quotient is formed, even for unit physical speeds.
-        long double sum = 0;
         for (auto const &body : particles) {
             mass += body.mass;
             for (int d = 0; d < 3; ++d) {
@@ -27,7 +34,6 @@ struct ParticleTotals {
                 sum += static_cast<long double>(body.mass) * p * p;
             }
         }
-        kinetic = 0.5L * sum / a / a;
     }
 };
 
