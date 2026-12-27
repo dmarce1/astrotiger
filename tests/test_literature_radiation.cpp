@@ -167,6 +167,30 @@ TEST(LiteratureRadiation, CrossingAndScattering) {
 }    // namespace
 
 #if OCTOII_M3_LATITUDES == 64
+TEST(LiteratureRadiation, ConstantM3RetryMatchesOrdinaryQuadrature) {
+    using radiation::M3;
+    namespace p2 = problems::volume::p2;
+    // Exercise both the near-isotropic certificate and a full entropy fit.
+    for (double const skew : {.01, .03845007933160597}) {
+        p2::Cell<M3> reference{}, rhs{}, limited{};
+        reference[0] = {1, 0, 0, 0, 1. / 3, 0, 0, 1. / 3};
+        reference[0][13] = skew;
+        p2::Packets<M3> expected{}, actual{};
+        std::array<double, 54> trace{};
+        ASSERT_FALSE(p2::prepare(reference, expected, rhs, 0, 0., nullptr));
+        auto cell = reference;
+        cell[4][0] = 1.e6;    // Center energy stays negative through retry 15.
+        ASSERT_TRUE(p2::prepare(cell, actual, limited, 0, 0., trace.data()));
+        EXPECT_EQ(cell, reference);
+        EXPECT_EQ(actual, expected);
+        EXPECT_EQ(limited, rhs);
+        for (double const energy : trace)
+            EXPECT_EQ(energy, reference[0][0]);
+        for (int k = 4; k < 10; ++k)
+            EXPECT_EQ(limited[k], M3{});
+    }
+}
+
 TEST(LiteratureRadiation, NarrowM3MeanInQuadraticCell) {
     // Positive gray law on the same 64 x 128 directions, concentrated
     // around (2,-3,6)/7. Integrate both moments and fluxes independently.
