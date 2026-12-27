@@ -142,8 +142,9 @@ static void parseSahaMixture(std::string_view text, Options::Hydro& hydro) {
             throw std::invalid_argument("hydro.sahaDeuterium supports only H and D for Z=1");
         hydro.sahaMixture.push_back(n);
         sum += n.fraction;
-        ions += n.fraction / n.mass;
-        electrons += n.charge * (n.fraction / n.mass);
+        double const abundance = n.fraction / n.mass;
+        ions += abundance;
+        electrons += n.charge * abundance;
         if (text.empty()) {
             break;
         }
@@ -629,21 +630,22 @@ bool processOptions(int argc, char* argv[]) {
         opts.radiation.groupEdges.empty()) {
         throw std::invalid_argument("Thermal radiation options require --radiation.groupEdges");
     }
+    auto benchmark = opts.run.problem;
+    std::replace(benchmark.begin(), benchmark.end(), '-', '_');
     if (opts.radiation.grouped()) {
-        auto name = opts.run.problem;
-        std::replace(name.begin(), name.end(), '-', '_');
-        if (name == "radiation_fld" || name == "fld") {
+        if (benchmark == "radiation_fld" || benchmark == "fld") {
             if (opts.radiation.compton != radiation::Compton::none ||
                 values.count("radiation.gasTemperature") ||
                 (values.count("radiation.redistribution") && opts.radiation.redistribution != "none")) {
                 throw std::invalid_argument(
                     "Stationary FLD supports absorption and elastic scattering at fixed band edges");
             }
-        } else if (name == "radiation_m4") {
+        } else if (benchmark == "radiation_m4") {
             if (opts.radiation.compton != radiation::Compton::full) {
                 throw std::invalid_argument("Grouped M4 requires full Comptonization");
             }
-        } else if (name != "radiation_m1" && name != "radiation_m2" && name != "radiation_m3") {
+        } else if (benchmark != "radiation_m1" && benchmark != "radiation_m2" &&
+            benchmark != "radiation_m3") {
             throw std::invalid_argument(
                 "Frequency groups require radiation_m1 through radiation_m4 or radiation_fld");
         }
@@ -714,9 +716,8 @@ bool processOptions(int argc, char* argv[]) {
             }
         }
         if (!values.count("hydro.densityUnit") &&
-            (opts.run.problem == "sedov" || opts.run.problem == "blast" ||
-                opts.run.problem == "sedov_3d" || opts.run.problem == "sedov-3d" ||
-                opts.run.problem == "blast_3d" || opts.run.problem == "blast-3d")) {
+            (benchmark == "sedov" || benchmark == "blast" ||
+                benchmark == "sedov_3d" || benchmark == "blast_3d")) {
             // The standard cold blast pressure lies below the dense electron pressure.
             opts.hydro.densityUnit = 1e-4;
         }
@@ -748,11 +749,14 @@ bool processOptions(int argc, char* argv[]) {
             throw std::invalid_argument("--hydro.srhdSolver must be hll or hllc");
         }
     }
-    if (values.count("hydro.mhdSolver")) {
-        if (!problems::isMHD(opts.run.problem)) {
-            throw std::invalid_argument("--hydro.mhdSolver requires an MHD problem");
-        }
-        auto const &solver = values["hydro.mhdSolver"].as<std::string>();
+    auto const mhdSolver = values.find("hydro.mhdSolver");
+    auto const mhdCleaning = values.find("hydro.mhdCleaning");
+    if ((mhdSolver != values.end() || mhdCleaning != values.end()) && !problems::isMHD(opts.run.problem)) {
+        throw std::invalid_argument(mhdSolver != values.end() ?
+            "--hydro.mhdSolver requires an MHD problem" : "--hydro.mhdCleaning requires an MHD problem");
+    }
+    if (mhdSolver != values.end()) {
+        auto const& solver = mhdSolver->second.as<std::string>();
         if (solver == "hll") {
             opts.hydro.mhdSolver = RiemannSolver::hll;
         } else if (solver == "hlld") {
@@ -761,11 +765,8 @@ bool processOptions(int argc, char* argv[]) {
             throw std::invalid_argument("--hydro.mhdSolver must be hll or hlld");
         }
     }
-    if (values.count("hydro.mhdCleaning")) {
-        if (!problems::isMHD(opts.run.problem)) {
-            throw std::invalid_argument("--hydro.mhdCleaning requires an MHD problem");
-        }
-        auto const &cleaning = values["hydro.mhdCleaning"].as<std::string>();
+    if (mhdCleaning != values.end()) {
+        auto const& cleaning = mhdCleaning->second.as<std::string>();
         if (cleaning == "ct") {
             opts.hydro.mhdCleaning = MhdCleaning::ct;
         } else if (cleaning == "glm") {
@@ -807,9 +808,7 @@ bool processOptions(int argc, char* argv[]) {
     }
     if (values.count("amr.radiationCellsPerAxis") || values.count("amr.radiationLevels") ||
         values.count("amr.radiationThreshold")) {
-        auto name = opts.run.problem;
-        std::replace(name.begin(), name.end(), '-', '_');
-        if (name != "radiation_hydro_3d") {
+        if (benchmark != "radiation_hydro_3d") {
             throw std::invalid_argument("Independent radiation AMR requires radiation_hydro_3d");
         }
         if ((values.count("amr.radiationCellsPerAxis") && opts.amr.radiationCellsPerAxis <= 0) ||
@@ -841,12 +840,10 @@ bool processOptions(int argc, char* argv[]) {
     if (values.count("grid.order") && opts.grid.order <= 0) {
         throw std::invalid_argument("--grid.order must be positive");
     }
-    if ((opts.run.problem == "dark_matter" || opts.run.problem == "dark-matter") &&
-        opts.run.mode == "wave" && values["initial.particleCount"].defaulted()) {
+    if (benchmark == "dark_matter" && opts.run.mode == "wave" &&
+        values["initial.particleCount"].defaulted()) {
         opts.initial.particleCount = 32 * 32 * 32;
     }
-    auto benchmark = opts.run.problem;
-    std::replace(benchmark.begin(), benchmark.end(), '-', '_');
     if (opts.run.mode == "2lpt") {
         if (benchmark != "dark_matter") {
             throw std::invalid_argument("--run.mode=2lpt requires --run.problem=dark_matter");
@@ -901,11 +898,9 @@ bool processOptions(int argc, char* argv[]) {
         opts.hydro.gamma = 1.4;
     }
     if (values["radiation.clightRsla"].defaulted()) {
-        auto name = opts.run.problem;
-        std::replace(name.begin(), name.end(), '-', '_');
-        if (name.starts_with("pressure_tube")) {
+        if (benchmark.starts_with("pressure_tube")) {
             opts.radiation.clightRsla = 2.99792458e10 / 4.03e8;
-        } else if (name.starts_with("dusty_shell")) {
+        } else if (benchmark.starts_with("dusty_shell")) {
             opts.radiation.clightRsla = 2.99792458e10 / (860 * 2e5);
         }
     }

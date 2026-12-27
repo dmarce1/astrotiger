@@ -363,7 +363,8 @@ void run(Options const& options) {
     bool const fvMHD = name == "brio_wu_3d" || name == "ryu_jones_2a_3d" ||
         name == "mhd_rotor_3d" || name == "mhd_blast_3d" || name == "mhd_blast_axis_3d" ||
         name == "current_sheet_3d" || name == "orszag_tang_3d";
-    bool const patchMHD = isMHD(name) && !mhdTube && !fvMHD && name != "alfven_wave" && name != "orszag_tang";
+    bool const mhd = isMHD(name);
+    bool const patchMHD = mhd && !mhdTube && !fvMHD && name != "alfven_wave" && name != "orszag_tang";
     bool const coupled = name == "radiation_hydro_3d";
     // MCFLD has its own cell-centered octree and composite diffusion solve.
     bool const adaptive = name != "mcfld" && (coupled || patchMHD || volume ||
@@ -399,7 +400,7 @@ void run(Options const& options) {
             "Abel chemistry requires Newtonian ideal-gas hydro on a fixed, non-gravitating domain");
     }
     bool const distributedSolver = name == "mcfld" ||
-        (adaptive && (planar || volume || gravityProblem || radiation || isMHD(name)));
+        (adaptive && (planar || volume || gravityProblem || radiation || mhd));
     if (options.amr.distributed && (!distributedSolver || amr::distributed::sites() < 2)) {
         throw std::invalid_argument(
             "Distributed AMR requires a patch problem and at least two HPX localities");
@@ -419,7 +420,7 @@ void run(Options const& options) {
             !options.checkpoint.restart.empty()) {
             throw std::invalid_argument("Adaptive periodic radiation requires FV without checkpoints");
         }
-    } else if (isMHD(name)) {
+    } else if (mhd) {
         if (adaptive && options.grid.boxLength != 1) {
             throw std::invalid_argument("Patch MHD examples require a unit domain");
         }
