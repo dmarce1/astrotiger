@@ -240,12 +240,13 @@ void MHD<D, N>::reflux(int level) {
             Cell const c = sign > 0 ? face.left : face.right;
             if (region(c.patch).level != level)
                 continue;
+            double const scale = 2 * sign / h(c.patch);
             for (int f = 0; f < F; ++f)
                 if (!staggered(f)) {
                     auto const modes = restrictChild<D - 1, N>(reg[f], face.half);
                     auto const lift = dgLift<double, D, N>(dg::toFace(face.axis, sign), modes);
                     for (int m = 0; m < M; ++m)
-                        u_[c.patch][f][m][c.index] -= 2 * sign / h(c.patch) * lift[m];
+                        u_[c.patch][f][m][c.index] -= scale * lift[m];
                 }
         }
 }
@@ -393,10 +394,10 @@ template <int D, int N>
 void MHD<D, N>::predict(Cell c, double dt) {
     static_assert(N == 2 || N == 3);
     using Table = DgModeTable<double, D, N, Degree::total>;
+    double const scale = dt / h(c.patch);
     auto const derivative = [&](double s) {
         auto const values = nodes(c, s);
         TimeModes result{};
-        double const scale = dt / h(c.patch);
         for (int d = 0; d < D; ++d) {
             Nodes flux;
             cell_simd::forEachPack<double, ipow(Q, D)>([&]<typename V>(size_t q) {
@@ -417,8 +418,9 @@ void MHD<D, N>::predict(Cell c, double dt) {
         }
         if (!ct_) {
             auto const psi = dgAnalyze<double, D, N, lobatto>(values[State::kPsi]);
+            double const damping = scale * State::kDamping * ch_;
             for (int m = 0; m < linear; ++m) {
-                result[State::kPsi][m] -= scale * State::kDamping * ch_ * psi[m];
+                result[State::kPsi][m] -= damping * psi[m];
             }
         }
         return result;
@@ -443,7 +445,11 @@ double MHD<D, N>::fraction(int p, int tick, int span, int point) const {
     // Two-point Gauss rule on the overlap of the two local time intervals.
     constexpr double offset = 0.28867513459481288225;
     int const period = ticks(p);
-    return (tick % period + span * (point == 0 ? 0.5 - offset : 0.5 + offset)) / period;
+    // Both clocks are powers of two. Scaling either Gauss node by span
+    // is exact, so fusion preserves the original rounding of the sum.
+    int const phase = tick & (period - 1);
+    double const node = point == 0 ? 0.5 - offset : 0.5 + offset;
+    return std::fma(double(span), node, double(phase)) / period;
 }
 
 template <int D, int N>

@@ -108,8 +108,10 @@ struct ColumnWeights {
     double radial = 0.;
     double angularViscosity = 0.;
     double contact = 0.;
+    double radialPressure = 1.;
 
-    void set(double nx, double inner, double outer, bool relaxed = false) {
+    void set(double nx, double inner, double outer, bool relaxed = false,
+        bool oblique = false) {
         double const compression = std::clamp(2 - 2 * outer / inner, 0., 1.);
         double const nx2 = nx * nx;
         double const z = 16 * (1 - nx2);
@@ -117,6 +119,15 @@ struct ColumnWeights {
         slope = 1 - compression * (1 - alignment);
         angular = nx2 * nx2 * compression;
         double const s = 1 - nx2;
+        // Rebalance the radial pressure bound between the nose and flanks.
+        // Reuse the alignment taper at the nose. The extra freedom on the
+        // flanks increases from zero at 30 degrees to full at 45.
+        radialPressure = 0.5 + 0.5 * slope;
+        if (oblique) {
+            double const flank = compression * std::clamp(4 * s - 1., 0., 1.);
+            radialPressure += 0.25 * flank;
+            radialPressure -= 0.125 * (alignment * compression);
+        }
         if (!relaxed) {
             radial = 0.25 * compression * s;
             angularViscosity = 0.75 * angular;
@@ -350,11 +361,11 @@ SlopeBounds taperedBounds(ColumnWeights const &weights, bool relaxed = false) {
         double const axial = w + (1 - w) * 0.75 * weights.nose;
         double const extra = w * a / 48;
         return {0.5 + transverse / 6 + extra, 0.5 + w * (1 - 0.5 * a) / 16,
-            0.5 + 0.5 * w, 0.5 + axial / 6 + extra};
+            weights.radialPressure, 0.5 + axial / 6 + extra};
     }
     // Near the compressed nose, allow more velocity slope while
     // tightening density back to the uniform primitive bound.
-    return {0.5 + w / 6 + w * a / 24, 0.5 + w * (1 - a) / 16, 0.5 + 0.5 * w};
+    return {0.5 + w / 6 + w * a / 24, 0.5 + w * (1 - a) / 16, weights.radialPressure};
 }
 
 // Face viscosity uses a single speed for all four Gauss points.
@@ -448,6 +459,26 @@ void checkCorners() {
                 weights.slope * weights.angular / 48 ||
         !(oblique.velocity > oblique.axialVelocity && oblique.axialVelocity > 0.5))
         throw std::runtime_error("incorrect oblique bounds");
+    ColumnWeights check;
+    // Exercise the two endpoints and a partially compressed flank.
+    check.set(1., 2., 1., true, true);
+    if (taperedBounds(check, true).radialPressure != axis.radialPressure - 0.125)
+        throw std::runtime_error("incorrect axial pressure reduction");
+    check.set(0.5, 1., 1., true, true);
+    if (taperedBounds(check, true).radialPressure != 1.)
+        throw std::runtime_error("oblique pressure gain at constant pressure");
+    for (double nx : {0.5, 0.75}) {
+        check.set(nx, 4., 3., true);
+        auto const before = taperedBounds(check, true);
+        check.set(nx, 4., 3., true, true);
+        auto const after = taperedBounds(check, true);
+        double const den = nx == 0.5 ? 145. : 50.;
+        double const gain = 0.25 * 0.5 * (nx == 0.5 ? 1. : 0.75);
+        if (after.radialPressure != before.radialPressure + gain - 0.125 * (0.5 / den) ||
+            after.velocity != before.velocity || after.axialVelocity != before.axialVelocity ||
+            after.density != before.density)
+            throw std::runtime_error("incorrect oblique pressure gain");
+    }
     State const stream = incoming(1.);
     if (signalSpeedSquared(stream, pin) != 1. + State::kGamma * pin)
         throw std::runtime_error("incorrect viscosity speed");
@@ -643,7 +674,7 @@ void checkCorners() {
     }
 }
 
-enum class Viscosity { none, directional, relaxed, selective, projected, focused };
+enum class Viscosity { none, directional, relaxed, selective, projected, focused, oblique };
 
 using Grid = std::vector<Poly>;
 class Solver {
@@ -746,7 +777,7 @@ class Solver {
                 double const contact = std::max(other.contact, c.weights.contact);
                 // Fade the pressure projection over 45–60 degrees using the
                 // column farther from the axis. See bow_shock_focused.md.
-                double const projection = viscosity == Viscosity::focused ?
+                double const projection = viscosity >= Viscosity::focused ?
                     std::min(other.nose, c.weights.nose) : double(viscosity == Viscosity::projected);
                 angularCorrection(flux, left, right, in[y][0], in[x][0], halfSpeed, contact,
                     weight, projection);
@@ -801,7 +832,8 @@ class Solver {
 #ifndef ORIGINAL_HLLC
                     if (viscosity != Viscosity::none)
                         col[row].weights.set(col[row].normal[0], pressure[row * w + 1],
-                            pressure[row * w + n], viscosity >= Viscosity::relaxed);
+                            pressure[row * w + n], viscosity >= Viscosity::relaxed,
+                            viscosity == Viscosity::oblique);
 #endif
                     for (int k = 1; k <= n; ++k) {
                         int const x = row * w + k;
@@ -843,7 +875,7 @@ class Solver {
                     int const row = i * w + j;
                     auto const limits = viscosity == Viscosity::none ? bounds :
                         taperedBounds(col[row].weights, viscosity >= Viscosity::relaxed);
-                    double const angularViscosity = viscosity == Viscosity::focused ?
+                    double const angularViscosity = viscosity >= Viscosity::focused ?
                         col[row].weights.angularViscosity : 0.;
                     for (int k = 1; k <= n; ++k) {
                         int const x = row * w + k;
@@ -1004,7 +1036,9 @@ int main(int argc, char** argv) {
     }
     std::string_view const option = argc > 1 ? argv[argc - 1] : "";
     Viscosity viscosity = Viscosity::none;
-    if (option == "--focused-viscosity")
+    if (option == "--oblique-viscosity")
+        viscosity = Viscosity::oblique;
+    else if (option == "--focused-viscosity")
         viscosity = Viscosity::focused;
     else if (option == "--projected-viscosity")
         viscosity = Viscosity::projected;
@@ -1026,7 +1060,7 @@ int main(int argc, char** argv) {
         std::cerr << "Usage: dg N flow_times amplitude prefix steps_per_N [bow|wave|limited]\n"
                      "          [--field-bounds|--directional-viscosity|"
                      "--relaxed-viscosity|--selective-viscosity|--projected-viscosity|"
-                     "--focused-viscosity]\n"
+                     "--focused-viscosity|--oblique-viscosity]\n"
                      "       dg --check-corners\n";
         return 1;
     }

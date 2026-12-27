@@ -150,7 +150,8 @@ std::vector<double> MHD<D, N>::remoteTerms(distributed::MagneticJob job) {
 template <int D, int N>
 void MHD<D, N>::interiorTerms(int p, int tick, double fineDt, bool remote) {
     bool const ader = tick >= 0;
-    bool const start = !ader || tick % ticks(p) == 0;
+    int const period = ader ? ticks(p) : 1;
+    bool const start = !ader || tick % period == 0;
     int const n = region(p).box.volume();
     if (start) {
         for (auto &field : rhs_[p]) {
@@ -165,13 +166,14 @@ void MHD<D, N>::interiorTerms(int p, int tick, double fineDt, bool remote) {
     if (ader) {
         if (start || remote) {
             prediction_[p].resize(n);
-            if (!remote && ct_ && ticks(p) > 1) {
+            if (!remote && ct_ && period > 1) {
                 predictorA_[p] = a_[p];
             }
         }
+        double const dt = start || remote ? period * fineDt : 0.;
         for (int c = 0; c < n; ++c) {
             if (start || remote) {
-                predict({p, c}, ticks(p) * fineDt);
+                predict({p, c}, dt);
             }
             volume<true>({p, c}, false, tick);
         }
@@ -247,13 +249,15 @@ void MHD<D, N>::patchTerms(int first, int last, int tick, double fineDt) {
                 // mortars and slope limiter, keeping them off the wire.
                 auto const &box = region(p).box;
                 prediction_[p].resize(box.volume());
-                if (ct_ && ticks(p) > 1) {
+                int const period = ticks(p);
+                double const dt = period * fineDt;
+                if (ct_ && period > 1) {
                     predictorA_[p] = a_[p];
                 }
                 forEach(box, [&](Point const &x) {
                     for (int d = 0; d < D; ++d) {
                         if (x[d] == box.lowerBound(d) || x[d] + 1 == box.upperBound(d)) {
-                            predict({p, int(box.flatten(x))}, ticks(p) * fineDt);
+                            predict({p, int(box.flatten(x))}, dt);
                             break;
                         }
                     }

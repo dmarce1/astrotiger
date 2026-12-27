@@ -118,9 +118,9 @@ static void transportGray(std::span<State const> input, std::span<State> output,
         });
     }
     if (dimensions && courant > 0) {
+        bool const slab = shape[1] == 1 && shape[2] == 1;
         for (std::size_t i = 0; i < count; ++i) {
             auto const& u = input[i];
-            bool const slab = shape[1] == 1 && shape[2] == 1;
             auto const closure = [&] {
                 if constexpr (std::is_same_v<State, M4>) {
                     return slab ? closeM4Slab(u) : closeM4(u);
@@ -161,11 +161,12 @@ static void transportGray(std::span<State const> input, std::span<State> output,
                 auto* field = u.data() + 1 + f;
                 cell_simd::store(field, damping * cell_simd::load<V>(field));
             });
-            double const isotropic = (1 - damping) * u[0] / 3;
+            double const scattered = (1 - damping) * u[0];
+            double const isotropic = scattered / 3;
             u[4] += isotropic;
             u[7] += isotropic;
             if constexpr (std::is_same_v<State, M4>) {
-                addIsotropicFourth(u, (1 - damping) * u[0]);
+                addIsotropicFourth(u, scattered);
             }
         }
     }
@@ -232,8 +233,9 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
         }
         double const lorentz = 1 / std::sqrt(1 - b2);
         double const g = dot(b, h);
-        double const w = cdt * lorentz * opacity.chi;
-        double const k = cdt * lorentz * opacity.kappa;
+        double const path = cdt * lorentz;
+        double const w = path * opacity.chi;
+        double const k = path * opacity.kappa;
         Vector const pb = contract(state, b);
         auto const evaluateRate = [&](double const heat) {
             // Jiang (2021), eq. 6, integrated against the angular basis. Evaluate
@@ -307,14 +309,15 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
         // As in the multigroup angular update, limit the lagged pressure
         // to the new energy during rapid cooling. At convergence scale = 1.
         double const scale = scatterDominated && next[0] < state[0] ? next[0] / state[0] : 1;
+        double const scaledW = w * scale;
         double const weight = split ?
             denom * emitted + scattered :
             next[0] - initial[0] + w * (next[0] - scale * g + s * (next[0] - scale * state[0]));
         for (int d = 0; d < 3; ++d) {
-            next[1 + d] = (initial[1 + d] + weight * b[d] + w * scale * (pb[d] + s * h[d])) / denom;
+            next[1 + d] = (initial[1 + d] + weight * b[d] + scaledW * (pb[d] + s * h[d])) / denom;
         }
         angularTerms(closure, b, b2, [&](int const f, double const r, double const higher) {
-            next[f] = (initial[f] + weight * r + w * scale * (higher + s * state[f])) / denom;
+            next[f] = (initial[f] + weight * r + scaledW * (higher + s * state[f])) / denom;
         });
         // Even a moderate diagonal can halve a shear smaller than one
         // ulp of E. Test the initial change against each moment's own

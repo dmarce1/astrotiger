@@ -69,9 +69,12 @@ double sample(Table const& table, Interval const t, Interval const r) {
         if (values[r.lo] == 9999 || values[r.hi] == 9999) {
             throw std::out_of_range("Missing OPAL opacity in the interpolation cell");
         }
-        return std::lerp(double(values[r.lo]), double(values[r.hi]), r.weight);
+        // Both milli-dex samples and their integer difference are exact in
+        // double. A single FMA also handles rows crossing log opacity zero.
+        return std::fma(r.weight, double(values[r.hi] - values[r.lo]), double(values[r.lo]));
     };
-    return std::lerp(row(t.lo), row(t.hi), t.weight);
+    double const low = row(t.lo);
+    return t.lo == t.hi ? low : std::lerp(low, row(t.hi), t.weight);
 }
 
 double interpolateX(Layer const& layer, double const X, Interval const t, Interval const r) {
@@ -152,12 +155,11 @@ Opacities opalOpacities(
     long double const column = stellar_opacity::columnDensity(rho, units);
     long double const rhoCgs = column / units.code2cm();
     double const rosseland = opalRosseland(positiveCgs(rhoCgs), temperatureK, X, Z);
-    auto result = stellar_opacity::fit(column, rhoCgs, temperatureK, X, Z);
+    auto const fit = stellar_opacity::fit(column, rhoCgs, temperatureK, X);
     // OPAL already includes scattering. The exchange solver needs an estimate
     // of that contribution, bounded by the tabulated total.
-    result.chi = column * rosseland;
-    result.scattering = std::min(result.scattering, result.chi);
-    return result;
+    double const chi = column * rosseland;
+    return {fit.planck(Z), chi, std::min(fit.scattering, chi)};
 }
 
 Opacities opalOpacities(double const rho, double const e, double const mu, double const gamma,

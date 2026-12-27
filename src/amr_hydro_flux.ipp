@@ -248,6 +248,8 @@ void HydroImpl<I, D, Model>::transportSpecies(Interface const& face, MassModes c
     size_t const offset = (&face - exchange_.interfaces.data()) * speciesCount_;
     double const h =
         std::min(grids_[face.left.patch].cellWidth_, grids_[face.right.patch].cellWidth_);
+    // The accepted mass integral has the same weight for every species.
+    double const massScale = provisional ? 0. : (kAder ? 1 : RK::b(k)) * dt / h;
     auto const apply = [&](int s, auto const& modal) {
         SpeciesFlux value;
         for (int m = 0; m < Grid::kModeSurface; ++m) {
@@ -268,7 +270,7 @@ void HydroImpl<I, D, Model>::transportSpecies(Interface const& face, MassModes c
                 -side * 2 * interval / grid.cellWidth_);
         };
         if (!provisional)
-            speciesMass_[offset + s] += (kAder ? 1 : RK::b(k)) * dt / h * value[0];
+            speciesMass_[offset + s] += massScale * value[0];
         if (!correction) {
             liftPartial(1, value, dt);
             liftPartial(-1, value, dt);

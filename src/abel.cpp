@@ -23,29 +23,31 @@ namespace {
 
     template <std::size_t N>
     double fit(double x, double const (&coefficient)[N]) {
-        double y = coefficient[N - 1];
-        for (std::size_t i = N - 1; i > 0; --i) {
-            y = y * x + coefficient[i - 1];
-        }
-        return std::exp(y);
+        return std::exp(detail::polynomial(x, coefficient));
     }
 
 }    // namespace
 
 Rates rates(double kelvin, PhotoRates const& photo) {
-    return detail::baseRates(kelvin, photo, true);
+    return detail::baseRates(detail::RateTemperature(kelvin), photo, true);
 }
 
-Rates detail::baseRates(double kelvin, PhotoRates const& photo, bool original) {
-    if (!(kelvin >= 1. && kelvin <= 1.e8) || !std::ranges::all_of(photo, valid)) {
-        throw std::invalid_argument(
-            "Abel rates require 1 to 1e8 K and finite nonnegative photorates");
-    }
-    double const t = kelvin * (boltzmann / eV);    // k_B T in eV
+detail::RateTemperature::RateTemperature(double temperature)
+  : kelvin(temperature) {
+    if (!(kelvin >= 1. && kelvin <= 1.e8))
+        throw std::invalid_argument("Abel rates require 1 to 1e8 K");
+    ev = kelvin * (boltzmann / eV);
+    logKelvin = std::log10(kelvin);
+    root = std::sqrt(kelvin);
+}
+
+Rates detail::baseRates(
+    RateTemperature const& temperature, PhotoRates const& photo, bool original) {
+    if (!std::ranges::all_of(photo, valid))
+        throw std::invalid_argument("Abel rates require finite nonnegative photorates");
+    auto const& [kelvin, t, u, root] = temperature;
     double const x = std::log(t);
-    double const u = std::log10(kelvin);
     double const u2 = u * u;
-    double const root = std::sqrt(kelvin);
     Rates result{{}, photo};
     auto& k = result.collision;
 
@@ -76,14 +78,18 @@ Rates detail::baseRates(double kelvin, PhotoRates const& photo, bool original) {
     // Table 2. Attachment uses base-ten logarithms of kelvins. The high
     // temperature branch of radiative association uses natural logs of eV.
     k[6] = kelvin <= 6000. ?
-        1.429e-18 * std::pow(10., u * (0.7620 + u * (0.1523 - 0.03274 * u))) :
-        3.802e-17 * std::pow(10., u2 * (0.1998 + u2 * (-0.005447 + 4.0415e-5 * u2)));
+        1.429e-18 * std::pow(10., u * polynomial(u, {0.7620, 0.1523, -0.03274})) :
+        3.802e-17 * std::pow(10., u2 * polynomial(u2, {0.1998, -0.005447, 4.0415e-5}));
     k[7] = t <= 0.1 ? 1.428e-9 :
                       fit(x,
                           {-20.06913897, 0.22898, 3.5998377e-2, -4.55512e-3, -3.10511544e-4,
                               1.0732940e-4, -8.36671960e-6, 2.23830623e-7});
-    double const y = std::log(0.20651 * t);
-    k[8] = t < 0.577 ? 3.833e-16 * std::pow(t, 1.8) : 5.81e-16 * std::exp(-0.2891 * y * y);
+    if (t < 0.577) {
+        k[8] = 3.833e-16 * std::pow(t, 1.8);
+    } else {
+        double const y = std::log(0.20651 * t);
+        k[8] = 5.81e-16 * std::exp(-0.2891 * y * y);
+    }
     k[9] = 6.4e-10;
 
     // Table 3. Use the Dove-Mandy denominator in k13 as in Grackle case 0.
@@ -91,8 +97,8 @@ Rates detail::baseRates(double kelvin, PhotoRates const& photo, bool original) {
         {-24.24914687, 3.40082444, -3.89800396, 2.04558782, -0.541618285, 8.41077503e-2,
             -7.87902615e-3, 4.13839842e-4, -9.36345888e-6});
     k[11] = 5.6e-11 * root * std::exp(-102124. / kelvin);
-    k[12] =
-        1.067e-10 * std::pow(t, 2.012) * std::exp(-4.463 / t) / std::pow(1. + 0.2472 * t, 3.512);
+    k[12] = 1.067e-10 * std::pow(t, 2.012) * std::exp(-4.463 / t) /
+        std::pow(std::fma(0.2472, t, 1.), 3.512);
     k[13] = fit(x,
         {-18.01849334, 2.3608522, -0.28274430, 1.62331664e-2, -3.36501203e-2, 1.17832978e-2,
             -1.65619470e-3, 1.06827520e-4, -2.63128581e-6});
@@ -126,16 +132,18 @@ namespace {
     std::array<double, 2> directDissociation(double e, double orthoParaRatio) {
         double para = 0., ortho = 0.;
         if (e >= 14.675 && e < 17.7) {
-            para = std::pow(10., 13.5311 - 0.9182618 * e);
+            para = std::pow(10., std::fma(-0.9182618, e, 13.5311));
             if (e < 16.820) {
-                para += std::pow(10., 15.1289 - 1.05139 * e);
+                para += std::pow(10., std::fma(-1.05139, e, 15.1289));
             } else if (e < 17.6) {
                 para += std::pow(10., -31.41 + e * e * e * (1.8042e-2 - 4.2339e-5 * e * e));
             }
         }
         if (e >= 14.159 && e < 17.2) {
-            ortho = std::pow(10., 12.87367 - 0.85088597 * e) +
-                std::pow(10., e < 15.302 ? 12.0218406 - 0.819429 * e : 16.04644 - 1.082438 * e);
+            ortho = std::pow(10., std::fma(-0.85088597, e, 12.87367)) +
+                std::pow(10.,
+                    e < 15.302 ? std::fma(-0.819429, e, 12.0218406) :
+                                 std::fma(-1.082438, e, 16.04644));
         }
         double const fraction = 1. / (1. + orthoParaRatio);
         // Form the ortho weight directly, even when the para fraction rounds to one.
@@ -178,18 +186,20 @@ Environment environment(std::span<PhotonBin const> bins, double lymanWernerFlux,
             k[3] += flux * (7.928e5 * a * std::sqrt(a));
         }
         if (e >= 15.42) {
-            double const sigma = e < 16.5 ? 6.2e-18 * e - 9.4e-17 :
-                e < 17.7                  ? 1.4e-18 * e - 1.48e-17 :
+            double const sigma = e < 16.5 ? std::fma(6.2e-18, e, -9.4e-17) :
+                e < 17.7                  ? std::fma(1.4e-18, e, -1.48e-17) :
                                             2.5e-14 * std::pow(e, -2.71);
             k[4] += flux * sigma;
         }
         if (e >= 2.65) {
             // Tegmark et al. (1997), eq. (39), fit to the same Stancil data.
             double const x = 2.762 * std::log(e / 11.05);
-            k[5] += flux * 7.401e-18 * std::pow(10., -x * x * (1. + x * (0.0302 + 0.0158 * x)));
+            k[5] += flux * 7.401e-18 *
+                std::pow(10., -x * x * detail::polynomial(x, {1., 0.0302, 0.0158}));
         }
         if (e > 30. && e < 90.) {
-            k[6] += flux * std::pow(10., -16.926 + e * (-0.04528 + e * (2.238e-4 + e * 4.245e-7)));
+            k[6] += flux *
+                std::pow(10., detail::polynomial(e, {-16.926, -0.04528, 2.238e-4, 4.245e-7}));
         }
         auto const [para, ortho] = directDissociation(e, orthoParaRatio);
         k[8] += flux * (para + ortho);
@@ -397,6 +407,7 @@ namespace {
 
             bool factor(double h) {
                 double constexpr gamma = 1. + std::numbers::sqrt2 / 2.;
+                double const scale = -gamma * h;
                 for (std::size_t i = 0; i < rank; ++i) {
                     // Chain rule for the independent columns of df/dn.
                     auto& r = a[i];
@@ -412,7 +423,7 @@ namespace {
                         r[7] = r[HD] - r[D] - dh;
                     }
                     for (std::size_t j = 0; j < rank; ++j) {
-                        r[j] *= -gamma * h;
+                        r[j] *= scale;
                     }
                     a[i][i] += 1.;
                 }
@@ -524,12 +535,13 @@ namespace {
         double const qH =
             t < 1635. ? 1.4e-13 * std::exp(t / 125. - a * a) : 1.e-12 * root * std::exp(-1000. / t);
         double const qM = 1.45e-12 * root * std::exp(-28728. / (t + 1190.));
-        double const vLow = 8.18e-13 * std::exp(-6840. / t) * (h * qH + m * qM);
+        double const vLow = 8.18e-13 * std::exp(-6840. / t) * std::fma(m, qM, h * qH);
         double const vHigh = 1.10e-18 * std::exp(-6744. / t);
-        double const rHigh = t < 1087. ? std::pow(10., -19.24 + x * (0.474 - 1.247 * x)) :
-                                         3.90e-19 * std::exp(-6118. / t);
+        double const rHigh = t < 1087. ?
+            std::pow(10., detail::polynomial(x, {-19.24, 0.474, -1.247})) :
+            3.90e-19 * std::exp(-6118. / t);
         double const rLow = (std::pow(m, 0.77) + 1.2 * std::pow(h, 0.77)) *
-            (t < 4031. ? std::pow(10., -22.90 - x * (0.553 + 1.148 * x)) :
+            (t < 4031. ? std::pow(10., detail::polynomial(x, {-22.90, -0.553, -1.148})) :
                          1.38e-22 * std::exp(-9243. / t));
         auto const bridge = [](double low, double high) {
             double const small = std::min(low, high);
@@ -677,7 +689,8 @@ namespace {
             Rates predicted;
             auto stage = [&](Densities const& predictor, double& error) -> Rates const& {
                 if constexpr (coupled) {
-                    double const t = temperature(predictor, internal + h * heating, gamma);
+                    double const heat = h * heating;
+                    double const t = temperature(predictor, internal + heat, gamma);
                     if (!inRange(t)) {
                         error = std::numeric_limits<double>::infinity();
                         return k;
@@ -685,7 +698,7 @@ namespace {
                     predicted = coefficients(predictor, t, field);
                     double const delta =
                         0.5 * h * (thermal(predictor, t, predicted, field).net() - heating);
-                    updated += h * heating + delta;
+                    updated += heat + delta;
                     error = std::abs(delta) / internal;
                     return predicted;
                 }

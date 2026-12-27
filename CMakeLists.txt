@@ -98,6 +98,7 @@ set(astrotiger_src
   src/mhd_run.cpp
   src/gravity_run.cpp
   src/dark_matter_run.cpp
+  src/dark_matter_distributed.cpp
   src/radiation_run.cpp
   src/mcfld/run.cpp
   src/pn_run.cpp
@@ -243,6 +244,7 @@ add_subdirectory(src/mcfld)
 
 add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
   src/kerr_schild.cpp src/kerr_schild_run.cpp
+  src/schwarzschild_puncture.cpp src/schwarzschild_puncture_run.cpp
   src/valencia.cpp src/valencia_coupled.cpp src/valencia_run.cpp
   src/valencia_atmosphere.cpp src/tov.cpp src/tov_run.cpp
   src/grmhd.cpp src/grmhd_coupled.cpp)
@@ -702,6 +704,12 @@ if(BUILD_TESTING)
   endforeach()
   problem_test(KerrSchild_InvalidOrder --run.problem=kerr --grid.order=1)
   set_tests_properties(Problems.KerrSchild_InvalidOrder PROPERTIES WILL_FAIL TRUE)
+  problem_test(Puncture --run.problem=schwarzschild_puncture --run.finalTime=0.04 --output.interval=1)
+  set_tests_properties(Problems.Puncture PROPERTIES
+    PASS_REGULAR_EXPRESSION "schwarzschild_puncture steps=[1-9].*limited_elements=8 nodes=6328")
+  problem_test(PunctureInvalidGrid --run.problem=schwarzschild_puncture --grid.cellsPerAxis=6)
+  problem_test(PunctureInvalidOrder --run.problem=schwarzschild_puncture --grid.order=3)
+  set_tests_properties(Problems.PunctureInvalidGrid Problems.PunctureInvalidOrder PROPERTIES WILL_FAIL TRUE)
   problem_test(GaugeWave --run.problem=gauge_wave --grid.cellsPerAxis=8 --run.finalTime=0.1)
   set_tests_properties(Problems.GaugeWave PROPERTIES PASS_REGULAR_EXPRESSION "fo_ccz4 steps=[1-9]")
   problem_test(GrhdFlrw --run.problem=grhd_flrw --hydro.gamma=2)
@@ -736,6 +744,7 @@ if(BUILD_TESTING)
     tests/test_valencia.cpp tests/test_valencia_coupled.cpp
     tests/test_valencia_shock.cpp tests/test_valencia_atmosphere.cpp
     tests/test_kerr_schild.cpp tests/test_kerr_schild_run.cpp
+    tests/test_schwarzschild_puncture.cpp
     tests/test_fo_ccz4_box.cpp tests/test_tov.cpp tests/test_tov_coupled.cpp
     tests/test_grmhd.cpp tests/test_grmhd_wave.cpp tests/test_grmhd_coupled.cpp)
   target_link_libraries(fo_ccz4_tests PRIVATE fo_ccz4 GTest::gtest_main)
@@ -852,10 +861,21 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.DarkMatterWave PROPERTIES PASS_REGULAR_EXPRESSION "scale_factor=1[.]005 particles=32768")
   problem_test(DarkMatterEmpty --run.problem=dark_matter --initial.particleCount=0)
   problem_test(DarkMatterBadWave --run.problem=dark_matter --run.mode=wave --initial.particleCount=7)
-  problem_test(DarkMatterDistributed --run.problem=dark_matter --amr.distributed=true)
+  problem_test(DarkMatterDistributedNeedsPeers --run.problem=dark_matter --amr.distributed=true)
+  if(ASTROTIGER_AMR_LAUNCHER)
+    set(dm_check_args --launcher "${ASTROTIGER_AMR_LAUNCHER}")
+    if(ASTROTIGER_DISTRIBUTED_2LPT)
+      list(APPEND dm_check_args --lpt)
+    endif()
+    add_test(NAME AmrDistributed.DarkMatter COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_dark_matter_distributed.py
+      $<TARGET_FILE:astrotiger> ${dm_check_args})
+    set_tests_properties(AmrDistributed.DarkMatter PROPERTIES PROCESSORS 2 TIMEOUT 480
+      ENVIRONMENT "APEX_DISABLE=1")
+  endif()
   problem_test(DarkMatterBadMass --run.problem=dark_matter --initial.totalMass=-1)
   set_tests_properties(Problems.DarkMatterEmpty Problems.DarkMatterBadWave
-    Problems.DarkMatterDistributed Problems.DarkMatterBadMass PROPERTIES WILL_FAIL TRUE)
+    Problems.DarkMatterDistributedNeedsPeers Problems.DarkMatterBadMass PROPERTIES WILL_FAIL TRUE)
   add_test(NAME Problems.DarkMatterRestart COMMAND ${CMAKE_COMMAND}
     -Ddriver=$<TARGET_FILE:astrotiger> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_dark_matter.cmake)
   set_tests_properties(Problems.DarkMatterRestart PROPERTIES ENVIRONMENT "APEX_DISABLE=1")

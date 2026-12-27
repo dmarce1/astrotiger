@@ -75,12 +75,11 @@ __global__ void project(Geometry g, GasPlane const *rows, int const *bins,
 // One thread per destination cell. If a hydro plane crosses an owner cut,
 // the packet already holds the partial sum from all preceding slabs.
 __global__ void interpolate(Geometry g, GasPlane const *rows, Packet const *order,
-    double gradient, double const *phi, double const *work, double *packet) {
+    double gradient, double inverse, double const *phi, double const *work, double *packet) {
     auto const line = order[blockIdx.x];
     auto const &r = rows[line.row];
     int const w = g.width, n = r.n;
     int const stride = work ? 5 : 4;
-    double const inverse = 1. / (double(w) * w * w);
     auto const plane = std::size_t(w) * w;
     auto const cells = std::size_t(r.ny) * r.nz;
     for (std::size_t c = std::size_t(blockIdx.y) * blockDim.x + threadIdx.x; c < cells;
@@ -245,8 +244,11 @@ void SlabGas::sample(std::size_t depth, double gradient, double const *potential
     if (depth) s.packet.upload(packet, n);
     unsigned const y = unsigned(std::min<std::size_t>(65535,
         1 + (round.cells - 1) / round.count / threads));
+    // Overlap volumes use the whole periodic grid, including planes on other owners.
+    int const w = s.g.width;
+    double const inverse = 1. / (double(w) * w * w);
     interpolate<<<dim3(round.count, y), threads>>>(s.g, s.rows.data(), s.order.data() + round.start,
-        gradient, potential, residual, s.packet.data());
+        gradient, inverse, potential, residual, s.packet.data());
     check(cudaGetLastError(), "CUDA slab force and potential sampling");
     s.packet.download(packet, n);
 }
