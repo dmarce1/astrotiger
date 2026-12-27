@@ -27,6 +27,27 @@ using Point = PointD<2>;
 
 enum class LayoutMode { patch, octree };
 
+// Both ends of an axis are either connected or physical. The model may use
+// different data at each physical end (e.g. a wall opposite an inflow).
+template <int D>
+struct Topology {
+    static_assert(D >= 1 && D <= 3);
+    std::array<bool, D> physical{};
+
+    // Map a one-layer neighbor into the domain. A physical exterior has
+    // no adjacent tile or patch and must be handled by the caller.
+    constexpr bool neighbor(int d, int& x, int width) const {
+        if (x >= 0 && x < width) {
+            return true;
+        }
+        if (physical[d]) {
+            return false;
+        }
+        x = x < 0 ? width - 1 : 0;
+        return true;
+    }
+};
+
 template <int D>
 struct PatchBox {
     int level;
@@ -171,6 +192,7 @@ template <int D>
 class LayoutIndex {
     static constexpr int kLeaf = 8;
     int finest_ = 0;
+    Topology<D> topology_{};
     std::vector<int> order_;
     std::vector<Region<D>> bounds_;
 
@@ -211,8 +233,13 @@ class LayoutIndex {
 public:
     LayoutIndex() = default;
 
-    LayoutIndex(std::vector<Region<D>> const& boxes, int finest)
-      : finest_(finest) {
+    Topology<D> topology() const {
+        return topology_;
+    }
+
+    LayoutIndex(std::vector<Region<D>> const& boxes, int finest, Topology<D> topology = {})
+      : finest_(finest)
+      , topology_(topology) {
         if (finest < 0 || finest >= std::numeric_limits<int>::digits) {
             throw std::invalid_argument("Invalid finest AMR level");
         }
@@ -309,7 +336,7 @@ namespace layout_detail {
 
 template <int D>
 LayoutIndex<D> validateLayout(
-    std::vector<PatchBox<D>> const& patches, int baseWidth, int maxLevel) {
+    std::vector<PatchBox<D>> const& patches, int baseWidth, int maxLevel, Topology<D> topology = {}) {
     static_assert(D >= 1 && D <= 3);
     constexpr int kMax = std::numeric_limits<int>::max();
     if (patches.size() > kMax || baseWidth <= 0 || maxLevel < 0 ||
@@ -319,14 +346,14 @@ LayoutIndex<D> validateLayout(
     int const width = baseWidth * refinementPower(maxLevel);
     // Count volume exactly even when the finest 3D domain exceeds 64 bits.
     using layout_detail::volume;
-    auto const touches = [width](Region<D> const& a, Region<D> const& b) {
+    auto const touches = [width, topology](Region<D> const& a, Region<D> const& b) {
         for (int d = 0; d < D; ++d) {
             if (a.upperBound(d) < b.lowerBound(d) &&
-                !(a.lowerBound(d) == 0 && b.upperBound(d) == width)) {
+                (topology.physical[d] || a.lowerBound(d) != 0 || b.upperBound(d) != width)) {
                 return false;
             }
             if (b.upperBound(d) < a.lowerBound(d) &&
-                !(b.lowerBound(d) == 0 && a.upperBound(d) == width)) {
+                (topology.physical[d] || b.lowerBound(d) != 0 || a.upperBound(d) != width)) {
                 return false;
             }
         }
@@ -347,7 +374,7 @@ LayoutIndex<D> validateLayout(
         }
         remaining -= volume(finest.emplace_back(lo, hi));
     }
-    LayoutIndex<D> index(finest, maxLevel);
+    LayoutIndex<D> index(finest, maxLevel, topology);
     for (int i = 0; i < int(finest.size()); ++i) {
         auto const& current = finest[i];
         auto const near = [&](auto const& box) { return touches(current, box); };
@@ -357,7 +384,7 @@ LayoutIndex<D> validateLayout(
                     throw std::invalid_argument("Overlapping AMR patches");
                 }
                 if (std::abs(patches[i].level - patches[j].level) > 1 && near(finest[j])) {
-                    throw std::invalid_argument("AMR patches violate periodic one-level balance");
+                    throw std::invalid_argument("AMR patches violate one-level balance");
                 }
             }
             return false;
@@ -370,19 +397,20 @@ LayoutIndex<D> validateLayout(
 }
 
 template <int D>
-LayoutIndex<D> validateLayout(std::vector<PatchBox<D>> const& patches, int baseWidth) {
+LayoutIndex<D> validateLayout(
+    std::vector<PatchBox<D>> const& patches, int baseWidth, Topology<D> topology = {}) {
     int maxLevel = 0;
     for (auto const& patch : patches) {
         maxLevel = std::max(maxLevel, patch.level);
     }
-    return validateLayout(patches, baseWidth, maxLevel);
+    return validateLayout(patches, baseWidth, maxLevel, topology);
 }
 
 namespace layout_detail {
 
     // Expand one axis at a time. Only run endpoints need new tags.
     template <int D>
-    void bufferTiles(std::vector<PointD<D>>& tiles, int width) {
+    void bufferTiles(std::vector<PointD<D>>& tiles, int width, Topology<D> topology) {
         for (int d = D - 1; d >= 0; --d) {
             std::ranges::sort(tiles, {}, [d](auto tile) {
                 std::swap(tile[d], tile[D - 1]);
@@ -395,16 +423,11 @@ namespace layout_detail {
                 auto right = tiles[i];
                 --left[d];
                 ++right[d];
-                if (i == 0 || tiles[i - 1] != left) {
-                    if (left[d] < 0) {
-                        left[d] = width - 1;
-                    }
+                if ((i == 0 || tiles[i - 1] != left) && topology.neighbor(d, left[d], width)) {
                     tiles.push_back(left);
                 }
-                if (i + 1 == count || tiles[i + 1] != right) {
-                    if (right[d] == width) {
-                        right[d] = 0;
-                    }
+                if ((i + 1 == count || tiles[i + 1] != right) &&
+                    topology.neighbor(d, right[d], width)) {
                     tiles.push_back(right);
                 }
             }
@@ -446,11 +469,11 @@ namespace layout_detail {
     }
 
     // A coarse ghost must be covered by one complete level of children.
-    // Project the split block plus one coarse cell onto periodic parents.
+    // Project the split block plus one coarse cell onto neighboring parents.
     // Rebuilding the split set implicitly coarsens each unmarked sibling family.
     template <int D>
     std::vector<PatchBox<D>> tree(
-        int width, int blockSize, std::vector<std::vector<PointD<D>>>& split) {
+        int width, int blockSize, std::vector<std::vector<PointD<D>>>& split, Topology<D> topology) {
         int const roots = width / blockSize;
         int const levels = int(split.size());
         int const r = refinementRatio();
@@ -475,10 +498,8 @@ namespace layout_detail {
                 }
                 forEach(Region<D>(lo, hi), [&](auto parent) {
                     for (int d = 0; d < D; ++d) {
-                        if (parent[d] < 0) {
-                            parent[d] += n;
-                        } else if (parent[d] == n) {
-                            parent[d] = 0;
+                        if (!topology.neighbor(d, parent[d], n)) {
+                            return;
                         }
                     }
                     split[level - 1].push_back(parent);
@@ -525,7 +546,7 @@ namespace layout_detail {
 // fixed-size blocks into r^D children without merging adjacent leaves.
 template <int D = 2>
 std::vector<PatchBox<D>> makeLayout(int width, std::vector<std::vector<PointD<D>>> tags,
-    LayoutMode mode = LayoutMode::patch, int blockSize = 4) {
+    LayoutMode mode = LayoutMode::patch, int blockSize = 4, Topology<D> topology = {}) {
     static_assert(D >= 1 && D <= 3);
     constexpr int kMaxWidth = 32768;
     int const tileSize = blockSize;
@@ -562,7 +583,7 @@ std::vector<PatchBox<D>> makeLayout(int width, std::vector<std::vector<PointD<D>
         cells.resize(kept);
     }
     if (mode == LayoutMode::octree) {
-        return layout_detail::tree<D>(width, blockSize, tags);
+        return layout_detail::tree<D>(width, blockSize, tags, topology);
     }
 
     std::vector<std::vector<Region<D>>> cuts(maxLevel + 1);
@@ -578,7 +599,7 @@ std::vector<PatchBox<D>> makeLayout(int width, std::vector<std::vector<PointD<D>
             forEach(Region<D>(lo, hi), [&](auto const& tile) { tiles.push_back(tile); });
         }
         int const tileWidth = (width * refinementPower(level)) / tileSize;
-        layout_detail::bufferTiles<D>(tiles, tileWidth);
+        layout_detail::bufferTiles<D>(tiles, tileWidth, topology);
         cuts[level] = cluster(Region<D>(tileWidth), std::move(tiles), 0.70);
         for (auto& cut : cuts[level]) {
             PointD<D> lo, hi;
