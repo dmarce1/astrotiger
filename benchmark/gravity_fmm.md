@@ -55,15 +55,25 @@ The grid geometry permits reuse of translation operators by relative
 position, as in [Ying, Biros and Zorin](https://web.stanford.edu/~lexing/fmm.pdf).
 No generated particle kernel or cosmological unit conversion is required.
 
-1. A leaf spans up to 4³ or 8² cells. Accumulate signed divided powers
+The defaults below use degree 12, squared separation 9 and no order
+reductions. The solver-local `gravity::FmmOptions` also supports even
+degrees 6 through 14, squared separations 4 through 16 and leaf widths
+4 or 8 in 3D. In either dimension, set `degreeCuts2` to increasing
+squared distances in box widths. At each threshold the ordinary M2L
+drops two ranks, down to a minimum of six. The Ewald root, combined
+coarse image tensors and parent-child shifts retain the full degree.
+See the [calibrated schedules and comparisons](gravity_compare/optimized/README.md)
+for a C++ example and accuracy limits.
+
+1. A default leaf spans up to 4³ or 8² cells. Accumulate signed divided powers
    of the source offsets and shift the multipoles up the tree (P2M, M2M).
 2. Boxes closer than three box widths open together. At each child translate
    the other children of nearby parents into its local expansion (M2L).
-   The actual translations retain all pairs of ranks whose sum is at most
-   12, including the highest source rank for the scalar.
+   The translations retain all pairs of ranks whose sum is at most the
+   selected degree, including that source rank for the scalar.
    The local derivative and source moment bases are dual. Above rank two
    the Laplace trace identity eliminates two or more derivatives along the
-   last axis. A 3D box thus stores 170 coefficients and a 2D box stores 26.
+   last axis. At degree 12 a 3D box stores 170 coefficients and a 2D box stores 26.
 3. Propagate local expansions depth first (L2L). Evaluate them at cell
    centers (L2P) and add the tabulated near field (P2P). Isolated ghost
    targets follow the same tree with zero exterior density. Periodic ghosts
@@ -82,7 +92,8 @@ requires only eight translations per target after this reduction.
 [Yan and Shelley](https://www.sciencedirect.com/science/article/pii/S0021999117308501)
 split periodicity into a finite near field and a precomputed far-field
 translation. Here a single root M2L represents the periodic Green function
-minus the same explicitly traversed lattice images with |m|² < 9. The
+minus the same explicitly traversed lattice images with |m|² below
+`separation2` (default 9). The
 unwrapped displacement identifies each image even if two images fold
 onto the same source box.
 
@@ -132,7 +143,7 @@ subcycling.
 The FMM truncation and quadrature errors differ from a multigrid stencil
 residual. The multigrid tolerance, exterior multipole degree and cycle
 limit do not tune the tree. Both cycle counters and residual slots are
-unused and zero. The expansion degree is fixed, so refinement eventually
+unused and zero. At fixed settings refinement eventually
 reaches a truncation floor. Reciprocity concerns the potential map.
 A centered gradient of the approximate field can still have a net force
 defect. Existing kick corrections remain in the coupling paths.

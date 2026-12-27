@@ -16,6 +16,6 @@ for unit in gravity_fmm gravity_multipole gravity_james; do
     objects+=("$out/$unit.o")
 done
 for program in compare tune; do
-    "$cxx" "${flags[@]}" "$root/benchmark/gravity_compare/$program.cpp" \
+    "$cxx" "${flags[@]}" "${fftw_cflags[@]}" "$root/benchmark/gravity_compare/$program.cpp" \
         "${objects[@]}" "${fftw_libs[@]}" -o "$out/$program"
 done

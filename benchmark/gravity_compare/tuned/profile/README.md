@@ -1,5 +1,9 @@
 # Where the optimized FMM spends its work
 
+This study predates the [distance-dependent implementation](../../optimized/README.md).
+For the archived results, use the profile and source at `4a55dfd`. The
+current scripts also recognize the newer fixed-order solver kernels.
+
 At 64³ the tuned periodic wave needs **17.405 billion coefficient products**
 in its multipole-to-local translations (M2L) and **1.560 billion direct
 source–target cell pairs** per solve. The Ewald lattice sum is tabulated
