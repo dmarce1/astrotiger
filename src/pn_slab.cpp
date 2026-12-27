@@ -76,10 +76,10 @@ void PnSlab::upwind(
         auto const* row = basis_.data() + i * fields();
         double jump[2]{};
         for (std::size_t l = 0; l < fields(); ++l) {
-            jump[l % 2] += (l + .5) * row[l] * (left[l] - right[l]);
+            jump[l % 2] = std::fma((l + .5) * row[l], left[l] - right[l], jump[l % 2]);
         }
         for (std::size_t l = 0; l < fields(); ++l) {
-            out[l] += weights_[i] * row[l] * jump[l % 2];
+            out[l] = std::fma(weights_[i] * row[l], jump[l % 2], out[l]);
         }
     }
 }

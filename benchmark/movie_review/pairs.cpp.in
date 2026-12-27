@@ -22,6 +22,8 @@ std::printf("initial_mean_E=%.17g initial_gas_density=%.17g\n", background, rho)
 // Same representative frequencies and count invariant as check_pairs in
 // benchmark/multigroup.py. The first frame supplies the actual reference.
 constexpr std::array frequency{.25, .75, 1.5, 3., 6., 10.};
+double const energy0 = initialGas[3] + ratio * background;
+double const momentumScale = std::max(std::abs(initialGas[0]), ratio * background / c.c);
 long double count0 = 0;
 for (int s = 0; s <= steps; ++s) {
     if (s > 0)
@@ -53,10 +55,8 @@ for (int s = 0; s <= steps; ++s) {
     if (s == 0)
         count0 = photons + options.pairFraction;
     long double const countError = std::abs(photons + abundance - count0);
-    double const energy0 = initialGas[3] + ratio * background;
     long double const energyError = std::abs(energySum / n - energy0) / energy0;
-    long double const momentumError = std::abs(momentumSum / n - initialGas[0]) /
-        std::max(std::abs(initialGas[0]), ratio * background / c.c);
+    long double const momentumError = std::abs(momentumSum / n - initialGas[0]) / momentumScale;
     budget << options.pairFraction << ',' << s << ',' << time << ',' << abundance << ','
            << photons << ',' << countError << ',' << energyError << ',' << momentumError << '\n';
     if (!(countError <= 2.e-13 && energyError <= 1.e-10 && momentumError <= 1.e-10))
