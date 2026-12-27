@@ -13,13 +13,14 @@ from check_species import check_masses, run
 
 
 FIELD = "mean_molecular_weight"
+H2 = "equilibrium_h2_fraction"
 # The two Sod fronts coincide with stripe boundaries at x = 1/4 and 3/4.
 COMPOSITION = "--hydro.composition=H2,He-4,H+,{{0.5,H-1},{0.5,He-4}}"
 
 
-def quadvar(group):
+def quadvar(group, field=FIELD):
     # Resolve the Silo quadvar's data reference, independent of dataset numbering.
-    metadata = group[FIELD].attrs["silo"]
+    metadata = group[field].attrs["silo"]
     key = next(name for name in metadata.dtype.names if name.startswith("value"))
     path = np.asarray(metadata[key]).reshape(-1)[0].decode("ascii")
     return group[path][:].ravel()
@@ -136,7 +137,44 @@ def check_saha(driver, root):
                 raise AssertionError(f"Invalid equilibrium molecular weight in {snapshot}")
 
 
-def check_distributed(args, root, saha):
+def check_hydrogen(driver, root):
+    base = ["--run.problem=sod", "--hydro.eos=helmholtz", "--hydro.integrator=rk",
+            "--hydro.densityUnit=1e-4", "--hydro.velocityUnit=4e5", "--hydro.sahaH2=true",
+            "--output.interval=0", "--checkpoint.interval=1"]
+    start = [*base, "--run.finalTime=.00001"]
+    fixed = run(driver, root / "hydrogen_fixed", *start, "--hydro.sahaMixture=1:1.008:1")[-1]
+    local = run(driver, root / "hydrogen_local", *start, "--hydro.sahaMixture=local",
+                "--hydro.composition=H2")[-1]
+    with h5py.File(fixed, "r") as a, h5py.File(local, "r") as b:
+        for field in ("rho", "eg", "s_x", "s_y"):
+            np.testing.assert_array_equal(a[field][:], b[field][:], err_msg=field)
+    for path in (fixed, local):
+        with h5py.File(path.with_suffix("").with_suffix(".silo"), "r") as silo:
+            fraction = quadvar(silo, H2)
+            if not np.all((fraction > 0.5) & (fraction < 1)) or np.ptp(fraction) < 0.001:
+                raise AssertionError("Expected spatially varying, predominantly molecular hydrogen")
+            # At these temperatures the free charge is negligible.
+            np.testing.assert_allclose(quadvar(silo), 1.008 / (1 - 0.5 * fraction), rtol=1.e-5)
+
+    mesh = [*base, "--amr.layout=octree", "--amr.levels=1", "--amr.blockSize=4",
+            "--grid.cellsPerAxis=28", "--amr.subcycle=true", "--hydro.sahaMixture=local",
+            "--hydro.composition=H,He,H2,HD"]
+    first = run(driver, root / "h2_amr", *mesh, "--run.finalTime=.00001")[-1]
+    last = run(driver, root / "h2_restart", *mesh, "--run.finalTime=.00002",
+               f"--checkpoint.restart={first}")[-1]
+    with h5py.File(last, "r") as state, h5py.File(last.with_suffix("").with_suffix(".silo"), "r") as silo:
+        if H2 not in silo:
+            raise AssertionError("Missing AMR H2 multivar")
+        fraction = np.concatenate([quadvar(silo[f"patch{i}"], H2) for i in range(len(state["patches"]))])
+        hydrogen = state["species"][:][[0, 2, 3]].sum(axis=0)
+        if not np.all((fraction >= 0) & (fraction <= 1)) or fraction.max() < 0.5:
+            raise AssertionError("Invalid AMR molecular hydrogen fractions")
+        if not np.any(hydrogen == 0):
+            raise AssertionError("Expected at least one pure helium cell")
+        np.testing.assert_array_equal(fraction[hydrogen == 0], 0.)
+
+
+def check_distributed(args, root, mode):
     from check_hpx_patches import traffic
     from check_species_hpx import checkpoints, compare, hpx_command
     from check_species_hpx import run as run_hpx
@@ -146,8 +184,13 @@ def check_distributed(args, root, saha):
                    f"--hydro.composition={labels}", "--grid.cellsPerAxis=28", "--amr.blockSize=4",
                    "--amr.layout=octree", "--amr.levels=1", "--amr.subcycle=true",
                    "--output.interval=0", "--checkpoint.interval=1"]
-        restart = saha and len(masses) > 1
-        if saha:
+        restart = mode == "saha" and len(masses) > 1
+        if mode == "h2":
+            if len(masses) == 1:
+                continue
+            options.extend(["--hydro.sahaMixture=local", "--hydro.sahaH2=true",
+                            "--hydro.densityUnit=1e-4", "--hydro.velocityUnit=4e5"])
+        elif mode == "saha":
             options.extend(SAHA)
         if restart:
             # Keep both coarse and fine leaves across the restart. Retagging
@@ -155,7 +198,7 @@ def check_distributed(args, root, saha):
             options.extend(["--amr.regridInterval=0", "--run.finalTime=.005"])
         else:
             options.append("--run.finalTime=.0001")
-        tag = f"{'saha' if saha else 'full'}_{len(masses)}"
+        tag = f"{mode}_{len(masses)}"
         serial = run(args.driver, root / f"serial_{tag}", "--amr.parallel=false", *options)
         if restart:
             if len(serial) < 2:
@@ -182,6 +225,7 @@ if __name__ == "__main__":
         root = Path(temp).resolve()
         check(args.driver, root)
         check_saha(args.driver, root)
+        check_hydrogen(args.driver, root)
         if args.launcher:
-            for saha in (False, True):
-                check_distributed(args, root, saha)
+            for mode in ("full", "saha", "h2"):
+                check_distributed(args, root, mode)

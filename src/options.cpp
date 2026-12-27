@@ -172,7 +172,7 @@ bool processOptions(int argc, char* argv[]) {
         ("run.problem", withDefault(opts.run.problem), "problem name (see --run.listProblems)")
         ("run.mode", po::value(&opts.run.mode),
             "hydro (newtonian, srhd), MMS (hydro, radiation, coupled) or "
-            "gravity (multipole, james, periodic, driven), dark matter (sphere, wave) or "
+            "gravity (multipole, james, periodic, driven), dark matter (sphere, wave, 2lpt) or "
             "a benchmark variant (see benchmark/)")
         ("run.finalTime", po::value(&opts.run.finalTime), "override the problem end time");
 
@@ -229,6 +229,19 @@ bool processOptions(int argc, char* argv[]) {
         ("initial.totalMass", withDefault(opts.initial.totalMass), "total mass in code units")
         ("initial.particleCount", withDefault(opts.initial.particleCount), "number of particles");
 
+    auto& bg = opts.lpt.background;
+    grid.add_options()
+        ("lpt.hubble", withDefault(bg.hubble), "H0 / (100 km/s/Mpc) for dark matter 2lpt")
+        ("lpt.omegaB", withDefault(bg.omegaB), "present baryon density fraction")
+        ("lpt.omegaC", withDefault(bg.omegaC), "present cold dark matter density fraction")
+        ("lpt.heliumMassFraction", withDefault(bg.heliumMassFraction), "primordial helium mass fraction")
+        ("lpt.cmbTemperature", withDefault(bg.cmbTemperature), "CMB temperature today in K")
+        ("lpt.nEff", withDefault(bg.nEff), "effective number of massless neutrino species")
+        ("lpt.sigma8", withDefault(opts.lpt.sigma8), "linear rms at 8 Mpc/h today, zero for a uniform lattice")
+        ("lpt.spectralIndex", withDefault(opts.lpt.spectralIndex), "primordial scalar spectral index")
+        ("lpt.seed", withDefault(opts.lpt.seed), "CosmicTiger Fourier mode seed")
+        ("lpt.closePack", withDefault(opts.lpt.closePack), "use two interleaved lattices (2 N^3 particles)");
+
     po::options_description amr("Adaptive mesh refinement");
     amr.add_options()
         ("amr.layout", withDefault(opts.amr.layout), "refinement layout (patch or octree)")
@@ -255,6 +268,8 @@ bool processOptions(int argc, char* argv[]) {
         ("hydro.eos", withDefault(opts.hydro.eos), "Newtonian equation of state (ideal or helmholtz)")
         ("hydro.sahaMixture", po::value(&sahaMixture),
             "Helmholtz equilibrium ionization, local or comma-separated mass fraction:A:Z triples (H to Zn)")
+        ("hydro.sahaH2", withDefault(opts.hydro.sahaH2),
+            "solve H2 dissociation equilibrium with local or fixed hydro.sahaMixture")
         ("hydro.abar", withDefault(opts.hydro.abar), "Helmholtz mean ion mass number")
         ("hydro.zbar", withDefault(opts.hydro.zbar), "Helmholtz mean ion charge")
         ("hydro.densityUnit", po::value(&opts.hydro.densityUnit),
@@ -350,6 +365,8 @@ bool processOptions(int argc, char* argv[]) {
     mcfld.add_options()
         ("mcfld.packetsPerCell", withDefault(mc.packetsPerCell), "packets per cell or source sample")
         ("mcfld.maxPackets", withDefault(mc.maxPackets), "maximum packets in one census or trial")
+        ("mcfld.cuda", withDefault(mc.cuda), "force CUDA packet transport and diffusion for MCFLD")
+        ("mcfld.maxCells", withDefault(mc.maxCells), "maximum MCFLD octree leaves")
         ("mcfld.seed", withDefault(mc.seed), "packet random seed")
         ("mcfld.diffusionThreshold", withDefault(mc.diffusionThreshold),
             "minimum cell optical depth for hybrid diffusion (>=3)")
@@ -364,7 +381,7 @@ bool processOptions(int argc, char* argv[]) {
     output.add_options()    //
         ("output.enabled", withDefault(opts.output.enabled), "write solution files and checkpoints")
         ("output.interval", po::value(&opts.output.interval),
-            "steps between snapshots or TOV samples (Sod 1, others 0 for endpoints only)")
+            "steps between snapshots or TOV/Kerr-Schild samples (Sod 1, others 0 for endpoints only)")
         ("checkpoint.restart", po::value(&opts.checkpoint.restart),
             "resume hydro, MHD or dark matter from an HDF5 file")
         ("checkpoint.interval", withDefault(opts.checkpoint.interval),
@@ -397,6 +414,16 @@ bool processOptions(int argc, char* argv[]) {
     po::notify(values);
     if (opts.run.problem == "mcfld") {
         bool const sphere = opts.run.mode == "sphere";
+        if (opts.amr.levels) {
+            if ((!values["amr.layout"].defaulted() && opts.amr.layout != "octree") ||
+                (!values["amr.blockSize"].defaulted() && opts.amr.blockSize != 1) ||
+                opts.amr.subcycle || opts.amr.distributed) {
+                throw std::invalid_argument(
+                    "MCFLD requires synchronized, single-locality octree AMR with one cell per leaf");
+            }
+            opts.amr.layout = "octree";
+            opts.amr.blockSize = 1;
+        }
         if (values["grid.boxLength"].defaulted()) {
             opts.grid.boxLength = sphere ? 1.e10 : 100.;
         }
@@ -610,6 +637,8 @@ bool processOptions(int argc, char* argv[]) {
             opts.hydro.useLocalSaha();
         else
             parseSahaMixture(sahaMixture, opts.hydro);
+    } else if (hydro.sahaH2) {
+        throw std::invalid_argument("--hydro.sahaH2 requires --hydro.sahaMixture");
     }
     if (hydro.eos == "helmholtz") {
         opts.hydro.fixedPlasma =
@@ -744,6 +773,26 @@ bool processOptions(int argc, char* argv[]) {
     }
     auto benchmark = opts.run.problem;
     std::replace(benchmark.begin(), benchmark.end(), '-', '_');
+    if (opts.run.mode == "2lpt") {
+        if (benchmark != "dark_matter") {
+            throw std::invalid_argument("--run.mode=2lpt requires --run.problem=dark_matter");
+        }
+        for (auto key : {"grid.scale.rate", "grid.scale.hubbleConstant", "grid.scale.omegaMatter",
+                 "grid.scale.omegaRadiation", "grid.scale.omegaCurvature", "grid.scale.omegaLambda",
+                 "grid.scale.contracting", "initial.totalMass"}) {
+            if (!values[key].defaulted()) {
+                throw std::invalid_argument(std::string("2lpt derives --") + key +
+                    " from the flat lpt cosmology");
+            }
+        }
+        if (values["grid.scale.initial"].defaulted())
+            scale.initial = 0.02;
+        if (values["grid.boxLength"].defaulted())
+            opts.grid.boxLength = 100.;
+        if (values["initial.particleCount"].defaulted())
+            opts.initial.particleCount = (opts.lpt.closePack ? 2 : 1) * 32 * 32 * 32;
+        scale = bg.expansion(scale.initial);
+    }
     if (!benchmark.starts_with("grhd_") && !benchmark.starts_with("grmhd_")) {
         for (auto key : {"hydro.valenciaLimiter", "hydro.shockThreshold", "hydro.atmosphereDensity",
                  "hydro.atmospherePressure", "hydro.atmosphereCutoff", "hydro.maxMagnetization"}) {
@@ -751,6 +800,9 @@ bool processOptions(int argc, char* argv[]) {
                 throw std::invalid_argument(std::string(key) + " requires GRHD or GRMHD");
             }
         }
+    }
+    if ((benchmark == "schwarzschild" || benchmark == "kerr") && values["grid.boxLength"].defaulted()) {
+        opts.grid.boxLength = 4;
     }
     bool const star = benchmark == "grhd_tov" || benchmark == "grmhd_tov";
     if (star) {

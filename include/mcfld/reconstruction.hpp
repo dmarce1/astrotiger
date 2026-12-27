@@ -99,7 +99,7 @@ inline HydroReconstruction reconstructHydro(Grid const& grid, Config const& conf
         result.states[cell] = makeHydroPrimitive(
             gas[cell], config.gamma, grid.diffusion[cell] ? radiation[cell] : EnergyDensity{});
     }
-    if (secondOrder) {
+    if (secondOrder && !grid.mesh) {
         for (size_t cell = 0; cell < grid.size(); ++cell) {
             for (int axis = 0; axis < 3; ++axis) {
                 int const low = grid.neighbor(cell, axis, -1, config.boundary);
