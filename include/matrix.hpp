@@ -24,14 +24,6 @@
 
 namespace matrix_detail {
 
-template <typename T>
-constexpr T checkedEntry(auto value) {
-    if (value < std::numeric_limits<T>::lowest() || value > std::numeric_limits<T>::max()) {
-        throw std::overflow_error("Integer matrix entry out of range");
-    }
-    return static_cast<T>(value);
-}
-
 // Widen before multiplying. The product can be out of range even when
 // the complete update fits in the original matrix entry.
 template <bool subtract, typename T>
@@ -111,12 +103,85 @@ constexpr T matrixInverseAndDeterminant(SquareMatrix<T, extent>& A) {
 
 namespace matrix_detail {
 
+// Keep the exponent separate through pivot products and cofactor sums.
+// Intermediate factors can overflow or underflow in either order, even
+// for a determinant of one. Ordinary magnitudes need no rescaling.
+template <typename T>
+struct ScaledDeterminant {
+    T fraction;
+    std::int64_t exponent = 0;
+
+    constexpr T normalize(T x) {
+        T const magnitude = std::abs(x);
+        // Two such factors and their sum stay in range even for float.
+        if ((magnitude > T(0x1p32) || (magnitude != 0 && magnitude < T(0x1p-32))) &&
+            std::isfinite(x)) {
+            int shift = 0;
+            x = std::frexp(x, &shift);
+            exponent += shift;
+        }
+        return x;
+    }
+
+    constexpr void multiply(T x) {
+        if constexpr (std::is_floating_point_v<T>) {
+            x = normalize(x);
+            fraction = normalize(fraction * x);
+        } else {
+            fraction *= x;
+        }
+    }
+
+    constexpr T value(std::int64_t scale = 0) const {
+        if constexpr (std::is_floating_point_v<T>) {
+            // An exponent outside this interval already gives zero or
+            // infinity. Bound the conversion to ldexp's int argument.
+            constexpr std::int64_t limit = 2 * std::numeric_limits<T>::max_exponent;
+            if (exponent != scale)
+                return std::ldexp(fraction, int(std::clamp(exponent - scale, -limit, limit)));
+        }
+        return fraction;
+    }
+
+    constexpr void add(ScaledDeterminant term) {
+        if (term.fraction == 0)
+            return;
+        if (fraction == 0) {
+            *this = term;
+            return;
+        }
+        auto const scale = std::max(exponent, term.exponent);
+        fraction = value(scale) + term.value(scale);
+        exponent = scale;
+        fraction = normalize(fraction);
+    }
+};
+
 // Inverse-only callers do not need the pivot product. It can overflow or
 // underflow even on a scaled orthogonal matrix with a finite inverse.
 template <bool determinant, typename T, int extent>
 constexpr T pivotedInverse(SquareMatrix<T, extent>& A) {
     constexpr T kZero(0), kOne(1);
-    T det = kOne;
+    ScaledDeterminant<T> det{kOne};
+    if constexpr (extent == 2 && std::is_floating_point_v<T>) {
+        if (A(0, 1) == kZero || A(1, 0) == kZero) {
+            // In a triangular 2x2 the off-diagonal inverse is -b/(a*d).
+            // Forming b/a first can overflow or underflow even for a*d = 1.
+            if (A(0, 0) == kZero || A(1, 1) == kZero)
+                return kZero;
+            det.multiply(A(0, 0));
+            det.multiply(A(1, 1));
+            T& b = A(1, 0) == kZero ? A(0, 1) : A(1, 0);
+            if (b != kZero) {
+                int shift = 0;
+                T const fraction = std::frexp(b, &shift);
+                b = std::ldexp(-fraction / det.fraction, shift - int(det.exponent));
+            }
+            A(0, 0) = kOne / A(0, 0);
+            A(1, 1) = kOne / A(1, 1);
+            return determinant ? det.value() : kOne;
+        }
+    }
     auto D = SquareMatrix<T, extent>::identity();
     for (int i = 0; i < extent; ++i) {
         int k = i;
@@ -136,7 +201,7 @@ constexpr T pivotedInverse(SquareMatrix<T, extent>& A) {
                 std::swap(D(i, j), D(k, j));
             }
             if constexpr (determinant) {
-                det = -det;
+                det.fraction = -det.fraction;
             }
         }
         // Divide directly so equal columns give an exact unit multiplier.
@@ -146,7 +211,7 @@ constexpr T pivotedInverse(SquareMatrix<T, extent>& A) {
         for (int j = 0; j < extent; ++j)
             D(i, j) /= pivot;
         if constexpr (determinant) {
-            det *= pivot;
+            det.multiply(pivot);
         }
         for (int r = 0; r < extent; ++r) {
             if (r == i) {
@@ -160,7 +225,7 @@ constexpr T pivotedInverse(SquareMatrix<T, extent>& A) {
         }
     }
     A = D;
-    return det;
+    return det.value();
 }
 
 }    // namespace matrix_detail
@@ -175,6 +240,14 @@ template <typename Type, int matrixSize>
 Type matrixTrace(SquareMatrix<Type, matrixSize> const& A) {
     if constexpr (matrixSize == 0)
         return Type(0);
+    if constexpr (std::is_integral_v<Type>) {
+        // The number of entries fits int, so standard integer traces fit
+        // in a signed 128-bit accumulator, even for uint64_t entries.
+        __int128_t sum = 0;
+        for (int i = 0; i < matrixSize; ++i)
+            sum += A(i, i);
+        return matrix_detail::checkedEntry<Type>(sum);
+    }
     Type sum = A(0, 0);
     for (int i = 1; i < matrixSize; i++) {
         sum += A(i, i);
@@ -209,6 +282,26 @@ constexpr SquareMatrix<Type, matrixSize - 1> subMatrix(
 }
 
 namespace matrix_detail {
+
+// Keep minors scaled until the outermost expansion is complete.
+template <typename T, int extent>
+constexpr ScaledDeterminant<T> floatingMinor(SquareMatrix<T, extent> const& a) {
+    if constexpr (extent == 1) {
+        ScaledDeterminant<T> result{1};
+        result.multiply(a(0, 0));
+        return result;
+    } else {
+        ScaledDeterminant<T> sum{0};
+        for (int c = 0; c < extent; ++c) {
+            if (a(0, c) == 0)
+                continue;
+            auto term = floatingMinor(subMatrix(a, 0, c));
+            term.multiply(c % 2 ? -a(0, c) : a(0, c));
+            sum.add(term);
+        }
+        return sum;
+    }
+}
 
 // Keep the entire cofactor expansion wide. A minor or a product may
 // exceed the entry type even when the requested determinant fits.
@@ -279,6 +372,8 @@ constexpr T matrixDeterminant(SquareMatrix<T, extent> const& A) {
         return T(1);
     } else if constexpr (std::is_integral_v<T>) {
         return matrix_detail::checkedEntry<T>(matrix_detail::integerMinor(A));
+    } else if constexpr (extent > 1 && std::is_floating_point_v<T>) {
+        return matrix_detail::floatingMinor(A).value();
     } else if constexpr (extent > 1) {
         T sum = A(0, 0) * matrixCofactor(A, 0, 0);
         for (int c = 1; c < extent; c++) {
@@ -327,7 +422,8 @@ Matrix<Type, blockRows * innerSize, blockColumns * extent> matrixKroneckerProduc
         for (int q = 0; q < blockColumns; q++) {
             for (int m = 0; m < innerSize; m++) {
                 for (int n = 0; n < extent; n++) {
-                    C(p * innerSize + m, q * extent + n) = A(p, q) * B(m, n);
+                    C(p * innerSize + m, q * extent + n) =
+                        matrix_detail::entryProduct<Type>(A(p, q), B(m, n));
                 }
             }
         }
@@ -520,11 +616,11 @@ constexpr T matrixDeterminant(DiagonalMatrix<T, extent> const& A) {
                 throw std::overflow_error("Integer matrix determinant out of range");
         return matrix_detail::checkedEntry<T>(det);
     } else {
-        T det = T(1);
+        matrix_detail::ScaledDeterminant<T> det{T(1)};
         for (int r = 0; r < extent; r++) {
-            det *= A(r, r);
+            det.multiply(A(r, r));
         }
-        return det;
+        return det.value();
     }
 }
 
@@ -668,9 +764,15 @@ inline constexpr auto operator*(Matrix<T, extent, innerSize> const& A, Container
     if constexpr (innerSize == 0)
         return C;
     for (int n = 0; n < extent; n++) {
-        C[n] = A(n, 0) * B[0];
-        for (int m = 1; m < innerSize; m++) {
-            C[n] += A(n, m) * B[m];
+        if constexpr (std::is_integral_v<T> &&
+            std::is_integral_v<std::remove_cvref_t<decltype(B[0])>>) {
+            C[n] = matrix_detail::integerDot<Result, innerSize>(
+                [&](int m) { return A(n, m); }, [&](int m) { return B[m]; });
+        } else {
+            C[n] = A(n, 0) * B[0];
+            for (int m = 1; m < innerSize; m++) {
+                C[n] += A(n, m) * B[m];
+            }
         }
     }
     return C;
@@ -685,8 +787,7 @@ inline constexpr auto operator*(DiagonalMatrix<T, extent> const& A, Container co
     using Result = matrix_detail::ProductValue<T, std::remove_cvref_t<decltype(B[0])>>;
     auto C = matrix_detail::productStorage<extent, extent, Result>(B);
     for (int row = 0; row < extent; row++) {
-        int const& col = row;
-        C[row] = A(row, col) * B[col];
+        C[row] = matrix_detail::entryProduct<Result>(A(row, row), B[row]);
     }
     return C;
 }
