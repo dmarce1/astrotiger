@@ -165,6 +165,20 @@ The MHD fluxes follow the existing AstroTiger implementation of
 [Miyoshi and Kusano](https://doi.org/10.1016/j.jcp.2005.02.017) and
 [Mignone and Tzeferacos, equations 23–25](https://arxiv.org/abs/0911.3410).
 
+## Same-level hydro faces
+
+For local 2D Euler batches with at most 1,092 cells, SSPRK3 and ADER
+project both coordinate directions in one launch. A second launch
+applies both lifts in axis order, with one writer per coefficient.
+The second face plane costs 120 bytes per cell, capped at 128 KiB per
+batch. The subcycle endpoint packet reuses this space. Larger batches,
+3D, SRHD, partitioned work and mass flux recording keep separate
+directional launches. Small batches can reserve the extra plane before
+partitioning or mass recording is selected.
+
+The [hydro launch study](benchmark/cuda_hydro/README.md) compares
+complete steps, device memory, launch counts and transfers.
+
 ## Coarse–fine hydro interfaces
 
 Each mortar represents one fine subface. The GPU evaluates the two traces

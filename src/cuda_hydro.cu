@@ -411,6 +411,10 @@ __global__ void faces(Basis<D> const* basis, Cell<D> const* cells, Parameters pa
     Window step, double *mass) {
     using B = Basis<D>;
     using M = Modes<D, sr>;
+    // Each y plane owns one direction. The directional scratch is shared
+    // by all faces of that orientation, including negative-side readers.
+    d += blockIdx.y;
+    projected += blockIdx.y * gridDim.x;
     int const i = blockIdx.x < step.active ? blockIdx.x :
         step.owned + (blockIdx.x - step.active);
     int const t = threadIdx.x, r = cells[i].high[d];
@@ -444,7 +448,7 @@ __global__ void faces(Basis<D> const* basis, Cell<D> const* cells, Parameters pa
     }
 }
 
-template <int D, bool sr>
+template <int directions = 1, int D, bool sr>
 __global__ void lift(Basis<D> const* basis, Cell<D> const* cells, int d,
     Face<D, sr> const* projected, Modes<D, sr>* output) {
     using B = Basis<D>;
@@ -453,10 +457,19 @@ __global__ void lift(Basis<D> const* basis, Cell<D> const* cells, int d,
         return;
     }
     int const f = t / B::modes, m = t % B::modes;
-    int const j = basis->trace[d][m], l = cells[i].low[d];
-    double const minus = l < 0 ? 0 : basis->lift[d][0][m] * projected[l].value[f][j];
-    double const plus = cells[i].high[d] < 0 ? 0 : basis->lift[d][1][m] * projected[i].value[f][j];
-    output[i].value[f][m] -= cells[i].scale * (plus - minus);
+    // One writer per modal coefficient. Keep the serial subtraction
+    // order, including the rounding after each directional update.
+    double value = output[i].value[f][m];
+#pragma unroll
+    for (int a = 0; a < directions; ++a) {
+        int const axis = d + a, j = basis->trace[axis][m], l = cells[i].low[axis];
+        auto const *plane = projected + a * gridDim.x;
+        double const minus = l < 0 ? 0 : basis->lift[axis][0][m] * plane[l].value[f][j];
+        double const plus = cells[i].high[axis] < 0 ? 0 :
+            basis->lift[axis][1][m] * plane[i].value[f][j];
+        value -= cells[i].scale * (plus - minus);
+    }
+    output[i].value[f][m] = value;
 }
 
 template <int D>
@@ -651,6 +664,8 @@ __global__ void predictFaces(Basis<D> const* basis, SpaceTime<D> const* spaceTim
     using A = SpaceTime<D>;
     using B = Basis<D>;
     using M = Modes<D, false>;
+    d += blockIdx.y;
+    projected += blockIdx.y * gridDim.x;
     int const i = blockIdx.x < step.active ? blockIdx.x :
         step.owned + (blockIdx.x - step.active);
     int const t = threadIdx.x, r = cells[i].high[d];
@@ -1162,6 +1177,7 @@ class BatchDevice final : public Device<D, sr> {
     static_assert(M::fields * Basis<D>::modes <= threads);
     int count_;
     Window step_;
+    bool const grouped_;
     Buffer<MortarBasis<D>> mortarBasis_;
     Buffer<Mortar> mortars_;
     Buffer<MortarRow> rows_;
@@ -1183,6 +1199,21 @@ class BatchDevice final : public Device<D, sr> {
     Buffer<Predictor<D>> polynomials_, exported_;
     int stage_ = -1;
     std::size_t pendingTicks_ = 0, pendingFaces_ = 0;
+
+    // Group the measured 2D Euler batches up to 128 KiB of extra
+    // face scratch. Preserve the original traversal for imports, mass
+    // registers and SRHD recovery (first failure matters).
+    int directions() const {
+        return grouped_ && !step_.owned && !massStride_ ? D : 1;
+    }
+
+    void liftFaces(int d, int axes, M *out) {
+        if (axes > 1)
+            lift<D><<<count_, threads>>>(basis_.data(), cells_.data(), d, projected_.data(), out);
+        else
+            lift<<<count_, threads>>>(basis_.data(), cells_.data(), d, projected_.data(), out);
+        check(cudaGetLastError(), "AMR hydro lift");
+    }
 
     double *massPlane(int d) {
         return massStride_ ? mass_.data() + d * massStride_ : nullptr;
@@ -1236,9 +1267,10 @@ public:
     BatchDevice(Basis<D> const& basis, Cell<D> const* cells, int count, Parameters params)
       : count_(count)
       , step_{count, count, 0, -1, 0}
+      , grouped_(D == 2 && !sr && count <= int((128 * 1024) / sizeof(Face<D, sr>)))
       , params_(params)
       , input_(count)
-      , projected_(count) {
+      , projected_(grouped_ ? D * count : count) {
         basis_.upload(&basis, 1);
         cells_.upload(cells, count);
     }
@@ -1375,12 +1407,12 @@ public:
                 output_.data(), error_.data(), rates);
             check(cudaGetLastError(), "AMR hydro volume");
         }
-        for (int d = 0; count_ && d < D; ++d) {
-            faces<<<count_ + step_.imports, threads>>>(basis_.data(), cells_.data(), params_, d,
+        int const axes = directions();
+        for (int d = 0; count_ && d < D; d += axes) {
+            faces<<<dim3(count_ + step_.imports, axes), threads>>>(basis_.data(), cells_.data(), params_, d,
                 input_.data(), projected_.data(), error_.data(), rates, step_, massPlane(d));
             check(cudaGetLastError(), "AMR hydro faces");
-            lift<<<count_, threads>>>(basis_.data(), cells_.data(), d, projected_.data(), output_.data());
-            check(cudaGetLastError(), "AMR hydro lift");
+            liftFaces(d, axes, output_.data());
         }
         if (step_.faces) {
             rkMortars<<<step_.faces, threads>>>(basis_.data(), mortarBasis_.data(),
@@ -1439,7 +1471,7 @@ public:
         // packet, beyond the face scratch used by the next RK stage.
         // A small finishing level may require relocating that tail once.
         constexpr auto faceBytes = sizeof(Face<D, sr>);
-        auto const scratch = std::max(std::size_t(count_), std::size_t(step_.faces) *
+        auto const scratch = std::max(std::size_t(count_) * directions(), std::size_t(step_.faces) *
             (predictStep ? 1 : 2)) * faceBytes;
         auto const offset = !predictStep && scratch > prefix ?
             std::max(scratch, prefix + extra) : prefix;
@@ -1674,14 +1706,13 @@ public:
             if (step_.imports)
                 uploadStrip(polynomials_.data() + step_.owned, imports, step_.imports);
             auto const *active = rotating ? profiles_.data() : nullptr;
-            for (int d = 0; count_ && d < D; ++d) {
-                predictFaces<<<count_ + step_.imports, 2 * threads>>>(basis_.data(), spaceTime_.data(),
+            int const axes = directions();
+            for (int d = 0; count_ && d < D; d += axes) {
+                predictFaces<<<dim3(count_ + step_.imports, axes), 2 * threads>>>(basis_.data(), spaceTime_.data(),
                     cells_.data(), params_, d, polynomials_.data(), projected_.data(), active,
                     step_, massPlane(d));
                 check(cudaGetLastError(), "AMR ADER face projection");
-                lift<<<count_, threads>>>(basis_.data(), cells_.data(), d, projected_.data(),
-                    input_.data());
-                check(cudaGetLastError(), "AMR ADER lift");
+                liftFaces(d, axes, input_.data());
             }
             if (step_.faces) {
                 aderMortars<<<step_.faces, 2 * threads>>>(basis_.data(), mortarBasis_.data(),
