@@ -1,0 +1,152 @@
+mrcharlie
+2026-12-26T22:28:57-06:00
+Cpus_allowed_list:	18
+18,42
+model name	: Intel(R) Xeon(R) Gold 5118 CPU @ 2.30GHz
+manifest: OK
+9b870f347ce6001404e74b09128d2e49d064e590b288194560b6790a0db369f6  profile_inputs
+g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+Building production at 15s
+Profiling production at 23s
+static_fmas_by_width production {1: 18, 4: 45, 2: 16}
+samples periodic 9081 {'solve': 7, 'upward': 60, 'other': 4, 'contract': 4510, 'downward': 3918, 'evaluate': 582}
+lines periodic [('178', 4239), ('181', 2577), ('179', 1115), ('664', 335), ('604', 247), ('596', 149), ('618', 70), ('177', 47), ('599', 45), ('52', 41)]
+hot periodic 670 0x409e67 inc %rax
+hot periodic 502 0x409eaa cmp $0x122,%rax
+hot periodic 485 0x409f6a cmp $0xf4,%rax
+hot periodic 459 0x409ede add $0x2,%rax
+hot periodic 406 0x404818 add $0x2,%rax
+hot periodic 354 0x404855 cmp $0xca,%rax
+hot periodic 293 0x409f27 vfmadd231sd 0x10(%rdi,%rdx,8),%xmm7,%xmm0
+hot periodic 284 0x404935 cmp $0xa4,%rax
+hot periodic 227 0x404899 vfmadd231sd 0x10(%rdi,%rdx,8),%xmm5,%xmm0
+hot periodic 227 0x409e04 vmulpd (%rbx,%rdx,1),%ymm7,%ymm0
+hot periodic 217 0x409e57 movzwl (%rdx,%rax,2),%edx
+hot periodic 196 0x4048ea vfmadd231sd 0x20(%rdi,%rdx,8),%xmm7,%xmm0
+samples isolated 2470 {'solve': 4, 'upward': 16, 'downward': 1061, 'contract': 1185, 'evaluate': 203, 'other': 1}
+lines isolated [('178', 1111), ('181', 680), ('179', 306), ('618', 84), ('664', 69), ('604', 53), ('596', 28), ('599', 16), ('52', 15), ('177', 12)]
+hot isolated 195 0x409e67 inc %rax
+hot isolated 137 0x409f6a cmp $0xf4,%rax
+hot isolated 125 0x409ede add $0x2,%rax
+hot isolated 115 0x409eaa cmp $0x122,%rax
+hot isolated 99 0x404818 add $0x2,%rax
+hot isolated 88 0x404855 cmp $0xca,%rax
+hot isolated 85 0x404935 cmp $0xa4,%rax
+hot isolated 61 0x409e57 movzwl (%rdx,%rax,2),%edx
+hot isolated 60 0x404899 vfmadd231sd 0x10(%rdi,%rdx,8),%xmm5,%xmm0
+hot isolated 56 0x409f27 vfmadd231sd 0x10(%rdi,%rdx,8),%xmm7,%xmm0
+hot isolated 50 0x4048ea vfmadd231sd 0x20(%rdi,%rdx,8),%xmm7,%xmm0
+hot isolated 49 0x40480d vmovsd (%rdi,%rdx,8),%xmm7
+production,check,periodic,16,0.000746841718972,3.20360960863e-05,0
+production,check,isolated,16,0.000276754195154,0.00579944742552,0
+production,check,periodic,32,4.71101302542e-05,2.29582026294e-06,0
+production,check,isolated,32,1.71638309849e-05,0.00041445451343,0
+production,check,periodic,64,2.92934182176e-06,9.35712156356e-07,0
+production,check,isolated,64,1.07090183514e-06,2.68550053327e-05,0
+   text	   data	    bss	    dec	    hex	filename
+ 277861	   1360	 291712	 570933	  8b635	production
+Building phases at 49s
+Profiling phases at 55s
+phases,level,periodic,16,2,64,0,0,0.185829
+phases,level,periodic,16,4,4096,0,0,11.193777
+phases,phase,periodic,16,20.563454,1.040647,0.003078,0.234575,11.379606,7.797869
+phases,check,periodic,16,0.000746841718972,3.20360960863e-05,0
+phases,level,isolated,16,2,56,0,0,0.426508
+phases,level,isolated,16,4,3928,0,0,11.805934
+phases,phase,isolated,16,17.851998,0.419736,0.000000,0.891198,12.232442,3.935538
+phases,check,isolated,16,0.000276754195154,0.00579944742552,0
+phases,level,periodic,32,2,64,0,0,0.206907
+phases,level,periodic,32,4,4096,0,0,12.059772
+phases,level,periodic,32,8,333312,0,0,916.770904
+phases,phase,periodic,32,1004.843859,6.747676,0.003792,2.088874,929.037583,66.119403
+phases,check,periodic,32,4.71101302542e-05,2.29582026294e-06,0
+phases,level,isolated,32,2,56,0,0,0.431810
+phases,level,isolated,32,4,3928,0,0,11.852296
+phases,level,isolated,32,8,68640,0,0,192.148997
+phases,phase,isolated,32,238.359260,2.433895,0.000000,4.082535,204.433103,25.930819
+phases,check,isolated,32,1.71638309849e-05,0.00041445451343,0
+phases,level,periodic,64,2,64,0,0,0.216891
+phases,level,periodic,64,4,4096,0,0,12.201294
+phases,level,periodic,64,8,333312,0,0,935.573158
+phases,level,periodic,64,16,2666496,0,0,7414.607206
+phases,phase,periodic,64,9010.318278,49.771192,0.003344,16.873230,8362.598549,573.815481
+phases,check,periodic,64,2.92934182176e-06,9.35712156356e-07,0
+phases,level,isolated,64,2,56,0,0,0.450680
+phases,level,isolated,64,4,7240,0,0,21.079342
+phases,level,isolated,64,8,75456,0,0,215.309064
+phases,level,isolated,64,16,704688,0,0,1973.832355
+phases,phase,isolated,64,2455.889040,15.997150,0.000000,23.289878,2210.671441,198.358880
+phases,check,isolated,64,1.07090183514e-06,2.68550053327e-05,0
+   text	   data	    bss	    dec	    hex	filename
+ 278565	   1360	 291688	 571613	  8b8dd	phases
+Building siblings at 81s
+Profiling siblings at 88s
+static_fmas_by_width siblings {}
+siblings,level,periodic,16,2,64,8,64,0.073899
+siblings,level,periodic,16,4,4096,512,4096,3.395663
+siblings,phase,periodic,16,14.489014,1.044645,0.002904,0.245986,3.469562,9.618743
+siblings,check,periodic,16,0.000746841718972,3.20360960863e-05,0
+siblings,level,isolated,16,2,56,0,0,0.505532
+siblings,level,isolated,16,4,3928,560,584,14.286269
+siblings,phase,isolated,16,21.387032,0.414050,0.000000,0.961823,14.791801,4.841813
+siblings,check,isolated,16,0.000276754195154,0.00579944742552,0
+siblings,level,periodic,32,2,64,8,64,0.076322
+siblings,level,periodic,32,4,4096,512,4096,3.414399
+siblings,level,periodic,32,8,333312,41664,333312,261.929190
+siblings,phase,periodic,32,353.367985,6.775916,0.003588,2.000784,265.419911,78.338094
+siblings,check,periodic,32,4.71101302542e-05,2.29582026294e-06,0
+siblings,level,isolated,32,2,56,0,0,0.511621
+siblings,level,isolated,32,4,3928,560,584,14.257642
+siblings,level,isolated,32,8,68640,28224,47808,237.529753
+siblings,phase,isolated,32,295.997538,2.500334,0.000000,4.776678,252.299016,34.865993
+siblings,check,isolated,32,1.71638309849e-05,0.00041445451343,0
+siblings,level,periodic,64,2,64,8,64,0.077456
+siblings,level,periodic,64,4,4096,512,4096,3.395839
+siblings,level,periodic,64,8,333312,41664,333312,263.178661
+siblings,level,periodic,64,16,2666496,333312,2666496,2125.203639
+siblings,phase,periodic,64,3101.048608,49.842400,0.003642,16.212840,2391.855595,636.235337
+siblings,check,periodic,64,2.92934182176e-06,9.35712156356e-07,0
+siblings,level,isolated,64,2,56,0,0,0.539799
+siblings,level,isolated,64,4,7240,920,1376,23.591825
+siblings,level,isolated,64,8,75456,30240,52128,258.939809
+siblings,level,isolated,64,16,704688,246072,670032,1658.287362
+siblings,phase,isolated,64,2250.839943,15.685816,0.000000,28.107309,1941.358795,257.678426
+siblings,check,isolated,64,1.07090183514e-06,2.68550053327e-05,0
+   text	   data	    bss	    dec	    hex	filename
+ 297889	   1360	 291688	 590937	  90459	siblings
+Building fixed at 101s
+Profiling fixed at 109s
+static_fmas_by_width fixed {8: 5794}
+fixed,level,periodic,16,2,64,8,64,0.069005
+fixed,level,periodic,16,4,4096,512,4096,2.588915
+fixed,phase,periodic,16,14.310622,1.220549,0.002732,0.254819,2.657920,10.049747
+fixed,check,periodic,16,0.000746841718972,3.20360960863e-05,0
+fixed,level,isolated,16,2,56,0,0,0.554786
+fixed,level,isolated,16,4,3928,560,584,13.538104
+fixed,phase,isolated,16,20.907711,0.555241,0.000000,0.979418,14.092890,4.887419
+fixed,check,isolated,16,0.000276754195154,0.00579944742552,0
+fixed,level,periodic,32,2,64,8,64,0.069824
+fixed,level,periodic,32,4,4096,512,4096,2.672362
+fixed,level,periodic,32,8,333312,41664,333312,197.931995
+fixed,phase,periodic,32,290.368436,8.300108,0.004067,2.033111,200.674181,78.556176
+fixed,check,periodic,32,4.71101302542e-05,2.29582026294e-06,0
+fixed,level,isolated,32,2,56,0,0,0.557782
+fixed,level,isolated,32,4,3928,560,584,13.541185
+fixed,level,isolated,32,8,68640,28224,47808,195.973891
+fixed,phase,isolated,32,254.805419,3.004486,0.000000,4.807633,210.072858,35.339590
+fixed,check,isolated,32,1.71638309849e-05,0.00041445451343,0
+fixed,level,periodic,64,2,64,8,64,0.068514
+fixed,level,periodic,64,4,4096,512,4096,2.662762
+fixed,level,periodic,64,8,333312,41664,333312,200.400216
+fixed,level,periodic,64,16,2666496,333312,2666496,1635.090767
+fixed,phase,periodic,64,2571.136627,63.590160,0.003496,16.568744,1838.222259,646.009204
+fixed,check,periodic,64,2.92934182176e-06,9.35712156356e-07,0
+fixed,level,isolated,64,2,56,0,0,0.557645
+fixed,level,isolated,64,4,7240,920,1376,22.092759
+fixed,level,isolated,64,8,75456,30240,52128,212.777642
+fixed,level,isolated,64,16,704688,246072,670032,1287.357108
+fixed,phase,isolated,64,1833.993100,20.060971,0.000000,27.965753,1522.785154,255.404317
+fixed,check,isolated,64,1.07090183514e-06,2.68550053327e-05,0
+   text	   data	    bss	    dec	    hex	filename
+ 350981	   1360	 291688	 644029	  9d3bd	fixed
+Profile complete at 120s
