@@ -27,7 +27,8 @@ struct Thermal {
     double sound;
     double energy;    // Specific internal energy, excluding bulk kinetic energy.
     double temperature;
-    double molecularWeight;    // Nuclear mass per ion plus free electrons, in u.
+    double molecularWeight;    // Mass per particle in u, including free electrons
+    double h2Fraction;         // Fraction of hydrogen nuclei in H2
 };
 
 // A zero result marks an inadmissible trial state for the RK retry and limiter.
@@ -69,8 +70,9 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
             require("burn_max_energy_fraction", burn.maxEnergyFraction);
         }
 #endif
-        // Zero marks Saha or local abundances. Negative marks reacting hydro.
-        require("helmholtz_zbar", chargeTag);
+        // H2 uses a different energy zero. Both old and new readers must
+        // reject cross-mode restarts even for the same nuclear composition.
+        require("helmholtz_zbar", h.sahaH2 ? -3.0 : chargeTag);
         if (!h.sahaMixture.empty()) {
             require("helmholtz_saha_count", int(h.sahaMixture.size()));
             for (size_t i = 0; i < h.sahaMixture.size(); ++i) {
@@ -97,7 +99,7 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
 
     // Silo reports a cell-mean diagnostic. Use the same conserved state
     // and partial densities as the hydro admissibility check.
-    double equilibriumMolecularWeight(std::span<double const> partial, size_t cell) const {
+    stellar_eos::Thermal equilibriumGas(std::span<double const> partial, size_t cell) const {
         auto const samples = stellar_eos::projectPlasma<double, 1>([&](size_t s) {
             return std::array{partial[s * getDensity()[0].size() + cell]};
         });
@@ -107,7 +109,7 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
         auto const gas = stellar_eos::fromEnergy(mean.getDensity(), mean.specificEnergy(), samples[0]);
         if (!(gas.molecularWeight > 0))
             throw std::domain_error("Cannot recover cell-mean Saha molecular weight");
-        return gas.molecularWeight;
+        return gas;
     }
 
     struct ComponentBasis {

@@ -10,12 +10,14 @@
 #include "amr_collectives.hpp"
 #include "amr_gravity.hpp"
 #include "fo_ccz4_wave.hpp"
+#include "kerr_schild.hpp"
 #ifdef ASTROTIGER_BUILD_MMS
 #include "mms_study.hpp"
 #endif
 #ifdef ASTROTIGER_NUCLEAR
 #include "nuclear.hpp"
 #endif
+#include "linear_gr.hpp"
 #include "options.hpp"
 #include "problems.hpp"
 #include "tov_run.hpp"
@@ -77,6 +79,8 @@ namespace {
 #ifdef ASTROTIGER_NUCLEAR
         {"nuclear_burn", 1.e-8, {1, 1}, runNuclearBurn, "constant-density, self-heating nuclear burn"},
 #endif
+        {"linear_gr_wave", 1, {32, 3}, runLinearGr, "harmonic 1PM transverse gravitational wave"},
+        {"linear_gr_source", 1, {32, 3}, runLinearGr, "harmonic 1PM moving stress-energy mode"},
         {"sod", 0.125, kHydro, runHydro, "periodic Sod shock tube", true},
         {"sedov", 0.1, kHydro, runHydro, "cylindrical Sedov blast", true},
         {"sod_3d", 0.125, {16, kHydro.order}, runHydro, "periodic 3D Sod shock tube", true},
@@ -88,6 +92,8 @@ namespace {
         {"kelvin_helmholtz", 1.5, kHydro, runHydro, "Kelvin-Helmholtz shear layers", true},
         {"gresho", 3, kHydro, runHydro, "stationary Gresho vortex", true},
         {"isentropic_vortex", 10, {64, 2}, runLiteratureHydro, "advected isentropic vortex"},
+        {"schwarzschild", 0.25, {6, 3}, runKerrSchild, "stationary Schwarzschild in Kerr-Schild coordinates"},
+        {"kerr", 0.25, {6, 3}, runKerrSchild, "stationary Kerr (spin 0.9) in Kerr-Schild coordinates"},
         {"gauge_wave", 1, {32, 3}, runFoCcz4, "vacuum FO-CCZ4 harmonic gauge wave"},
         {"grhd_flrw", 0.5, {8, 3}, runValencia, "Valencia + FO-CCZ4 homogeneous expanding gas"},
         {"grhd_wave", 0.25, {32, 3}, runValencia, "Valencia + FO-CCZ4 perturbed expanding gas"},
@@ -342,14 +348,18 @@ void run(Options const& options) {
     bool const adaptive = patchMHD || volume || options.amr.levels > 0 ||
         options.amr.layout == "octree";
     bool const relativisticGas = name.starts_with("grhd_") || name.starts_with("grmhd_");
-    bool const spacetime = name == "gauge_wave" || relativisticGas;
+    bool const blackHole = name == "schwarzschild" || name == "kerr";
+    bool const linearGr = name == "linear_gr_wave" || name == "linear_gr_source";
+    bool const spacetime = name == "gauge_wave" || blackHole || relativisticGas || linearGr;
     if (relativisticGas && options.hydro.eos != "ideal") {
         throw std::invalid_argument(name + " requires an ideal gas");
     }
     bool const star = name == "grhd_tov" || name == "grmhd_tov";
-    if (spacetime && (adaptive || (!star && options.grid.boxLength != 1))) {
-        throw std::invalid_argument(name + (star ? " requires a uniform Cartesian grid"
-                                                 : " requires a uniform unit domain"));
+    if (spacetime && adaptive) {
+        throw std::invalid_argument(name + " requires a uniform Cartesian grid");
+    }
+    if (spacetime && !star && !blackHole && options.grid.boxLength != 1) {
+        throw std::invalid_argument(name + " requires a unit domain");
     }
     bool const ader = !spacetime && options.hydro.integrator == "ader";
     bool const gravityProblem = name == "jeans_stable" || name == "jeans_unstable" ||
@@ -522,9 +532,9 @@ void run(Options const& options) {
         if (!snapshots && !request.restart.empty()) {
             throw std::invalid_argument("Checkpoint restart is unavailable for " + name);
         }
-        if (!snapshots && !literatureHydro && !volumeRad && !star && request.outputEvery) {
+        if (!snapshots && !literatureHydro && !volumeRad && !star && !blackHole && request.outputEvery) {
             throw std::invalid_argument(
-                "--output.interval requires hydro, MHD, Cartesian gray snapshots or TOV histories");
+                "--output.interval requires hydro, MHD, Cartesian gray snapshots or TOV/Kerr-Schild histories");
         }
         auto integrator = p.solve == runMcfld ? "mcfld" :
             volumeP2 ? "ssprk3" : spacetime ? "ader" : options.hydro.integrator.c_str();

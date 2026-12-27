@@ -230,6 +230,8 @@ void output(
     });
     if (molecularWeight) {
         publish(visualization::kMolecularWeightName, DB_QUADVAR, DBPutMultivar);
+        if (getOptions().hydro.sahaH2)
+            publish(visualization::kH2FractionName, DB_QUADVAR, DBPutMultivar);
     }
     check(DBClose(file.release()));
     pending.publish(filename);

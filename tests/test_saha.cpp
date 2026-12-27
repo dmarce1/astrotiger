@@ -37,6 +37,36 @@ Hydro gas() {
     return mixture({{0.75, 1, 1}, {0.23, 4, 2}, {0.02, 12, 6}});
 }
 
+TEST(HelmholtzSaha, RecoversIonizationStatesAfterSlowNewtonSteps) {
+    // Hydrogen can alternate across the ionization transition for the entire
+    // Newton budget. The carbon pressure case also checks that we preserve
+    // a successful Newton path near the Coulomb switch.
+    struct Sample {
+        double mass;
+        int charge;
+        double rho, temperature;
+        helmholtz::Variable variable;
+    };
+    helmholtz::Eos const eos;
+    for (auto const& a : {
+             Sample{1, 1, 1.e-5, 24736.76829896016, helmholtz::Variable::energy},
+             Sample{12, 6, 1.e-3, 29262.028849952134, helmholtz::Variable::pressure}}) {
+        SCOPED_TRACE(a.temperature);
+        auto const h = mixture({{1., a.mass, a.charge}});
+        SahaState forward{}, inverse{};
+        ASSERT_TRUE(evaluateSaha(eos.tableView(), h, a.rho, a.temperature, forward));
+        bool const energy = a.variable == helmholtz::Variable::energy;
+        double const target = energy ? forward.energy.value : forward.pressure.value;
+        double t = 0;
+        ASSERT_TRUE(stellar_eos::invertSaha(eos.tableView(), h, a.rho, target, a.variable, t, inverse));
+        double const recovered = energy ? inverse.energy.value : inverse.pressure.value;
+        EXPECT_NEAR(recovered, target, 2.e-12 * target);
+        EXPECT_NEAR(t / a.temperature, 1., 1.e-9);
+        EXPECT_GT(inverse.energy.dTemperature, 0.);
+        EXPECT_GT(inverse.soundSquared, 0.);
+    }
+}
+
 TEST(HelmholtzSaha, TimmesIonizationReference) {
     // public_ionization.f eosion, default Coulomb and ionization terms on.
     // z_free is xnem_row/xni_row. Allow for the different constants and
@@ -256,6 +286,121 @@ TEST_F(HelmholtzLocalSaha, RejectsMissingOrUnsupportedNuclei) {
     EXPECT_DOUBLE_EQ(tiny[0].abar, 4.);
     EXPECT_DOUBLE_EQ(tiny[0].zbar, 2.);
     EXPECT_DOUBLE_EQ(tiny[0].elements[0].number, 0.25);
+}
+
+TEST(HelmholtzSahaH2, DissociationConstantAndColdAndHotLimits) {
+    helmholtz::Eos const eos;
+    auto h = mixture({{1, 1, 1}});
+    h.sahaH2 = true;
+    // Independent n(H)^2/n(H2) from NIST WebBook H and H2 Shomate
+    // Gibbs energies, exp(-Delta G/RT) * (1 bar)/(kT), in cm^-3.
+    // Allow for the truncated ground-state spectroscopic expansion.
+    struct Reference {
+        double t, equilibrium;
+    };
+    for (auto ref : {Reference{2000, 9.6046469e12}, {3000, 6.0360266e16},
+             {4000, 4.6107089e18}, {5000, 6.0032207e19}, {6000, 3.2237502e20}}) {
+        SCOPED_TRACE(ref.t);
+        double const rho = ref.equilibrium / 6.0221367e23;
+        SahaState s{};
+        ASSERT_TRUE(evaluateSaha(eos.tableView(), h, rho, ref.t, s));
+        double const atomic = 1 - s.h2Fraction - s.freeCharge;
+        ASSERT_GT(atomic, 0);
+        ASSERT_GT(s.h2Fraction, 0);
+        double const measured = rho * 6.0221367e23 * 2 * atomic * atomic / s.h2Fraction;
+        EXPECT_NEAR(measured / ref.equilibrium, 1, 0.025);
+        EXPECT_NEAR(1 / s.molecularWeight, atomic + 2 * s.freeCharge + 0.5 * s.h2Fraction, 2.e-15);
+    }
+    SahaState cold{}, hot{}, dense{};
+    ASSERT_TRUE(evaluateSaha(eos.tableView(), h, 1.e-7, 1000., cold));
+    ASSERT_TRUE(evaluateSaha(eos.tableView(), h, 1.e-7, 1.e6, hot));
+    ASSERT_TRUE(evaluateSaha(eos.tableView(), h, 1.e-4, 1000., dense));
+    EXPECT_GT(cold.h2Fraction, 0.9999);
+    EXPECT_GT(dense.h2Fraction, cold.h2Fraction);
+    EXPECT_NEAR(cold.molecularWeight, 2., 1.e-5);
+    EXPECT_NEAR(cold.pressure.value / (1.e-7 * 8.314462618e7 * 1000.), 0.5, 1.e-5);
+    EXPECT_GT(cold.energy.value, 0);
+    EXPECT_LT(hot.h2Fraction, 1.e-10);
+    EXPECT_NEAR(hot.freeCharge, 1., 1.e-6);
+}
+
+TEST(HelmholtzSahaH2, CoupledResponseAndInversion) {
+    helmholtz::Eos const eos;
+    auto h = gas();
+    h.sahaH2 = true;
+    auto const eval = [&](double r, double t) {
+        SahaState s{};
+        EXPECT_TRUE(evaluateSaha(eos.tableView(), h, r, t, s));
+        return s;
+    };
+    constexpr double rho = 1.13e-5;
+    for (double t : {1000., 1001., 4000., 8250., 14900., 4.e4}) {
+        SCOPED_TRACE(t);
+        auto const s = eval(rho, t);
+        EXPECT_GT(s.soundSquared, 0);
+        for (auto var : {helmholtz::Variable::pressure, helmholtz::Variable::energy}) {
+            double const target = var == helmholtz::Variable::pressure ? s.pressure.value : s.energy.value;
+            SahaState recovered{};
+            double temp;
+            ASSERT_TRUE(stellar_eos::invertSaha(eos.tableView(), h, rho, target, var, temp, recovered));
+            EXPECT_NEAR(temp / t, 1., 1.e-9);
+            EXPECT_NEAR(recovered.h2Fraction, s.h2Fraction, 1.e-9);
+        }
+        if (t < 2000)
+            continue;
+        double const dt = 1.e-5 * t, dr = 1.e-5 * rho;
+        auto const hot = eval(rho, t + dt), cold = eval(rho, t - dt);
+        auto const dense = eval(rho + dr, t), dilute = eval(rho - dr, t);
+        for (auto member : {&SahaState::pressure, &SahaState::energy}) {
+            auto const& q = s.*member;
+            EXPECT_NEAR(((hot.*member).value - (cold.*member).value) / (2 * dt * q.dTemperature),
+                1., 2.e-5);
+            EXPECT_NEAR(((dense.*member).value - (dilute.*member).value) / (2 * dr * q.dDensity),
+                1., 2.e-5);
+        }
+        auto const pressure = [&](double delta) {
+            double const energy = s.energy.value + delta * s.pressure.value / (rho * rho);
+            double temp;
+            SahaState u{};
+            EXPECT_TRUE(stellar_eos::invertSaha(eos.tableView(), h, rho + delta, energy,
+                helmholtz::Variable::energy, temp, u));
+            return u.pressure.value;
+        };
+        EXPECT_NEAR((pressure(dr) - pressure(-dr)) / (2 * dr * s.soundSquared), 1., 2.e-5);
+    }
+}
+
+TEST_F(HelmholtzLocalSaha, MolecularHydrogenDependsOnNucleiAndThermalState) {
+    select("H,H2,H+,He-4");
+    auto& h = globalOptions.hydro;
+    h.sahaH2 = true;
+    auto const samples = stellar_eos::projectPlasma<double, 4>([](int s) {
+        return std::array{double(s == 0), double(s == 1), double(s == 2), double(s == 3)};
+    });
+    auto fixed = mixture({{0.25, 1.008, 1}, {0.75, 1.008, 1}});
+    fixed.sahaH2 = true;
+    helmholtz::Eos const eos;
+    SahaState reference{};
+    ASSERT_TRUE(evaluateSaha(eos.tableView(), fixed, h.densityUnit, 5000., reference));
+    ASSERT_GT(reference.h2Fraction, 0.4);
+    ASSERT_LT(reference.h2Fraction, 0.6);
+    double const energy = reference.energy.value / (h.velocityUnit * h.velocityUnit);
+    for (int i = 0; i < 3; ++i) {
+        auto const gas = stellar_eos::fromEnergy(1., energy, samples[i]);
+        EXPECT_NEAR(gas.temperature, 5000., 1.e-5);
+        EXPECT_NEAR(gas.h2Fraction, reference.h2Fraction, 1.e-9);
+        EXPECT_NEAR(gas.molecularWeight, reference.molecularWeight, 1.e-9);
+    }
+    h.sahaH2 = false;
+    auto const atomic = stellar_eos::fromEnergy(1., energy, samples[2]);
+    EXPECT_EQ(atomic.h2Fraction, 0.);
+    EXPECT_GT(atomic.temperature, 5000.);
+    auto const he = stellar_eos::fromEnergy(1., energy, samples[3]);
+    h.sahaH2 = true;
+    auto const helium = stellar_eos::fromEnergy(1., energy, samples[3]);
+    EXPECT_EQ(helium.h2Fraction, 0.);
+    EXPECT_GT(helium.pressure, 0.);
+    EXPECT_EQ(helium.pressure, he.pressure);
 }
 
 }    // namespace

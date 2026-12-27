@@ -226,9 +226,13 @@ target_include_directories(dg_transforms INTERFACE ${PROJECT_SOURCE_DIR}/include
 target_compile_features(dg_transforms INTERFACE cxx_std_23)
 target_compile_options(dg_transforms INTERFACE -march=native)
 
+add_library(linear_gr STATIC src/linear_gr.cpp src/linear_gr_run.cpp)
+target_link_libraries(linear_gr PUBLIC dg_transforms)
+
 add_subdirectory(src/mcfld)
 
 add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
+  src/kerr_schild.cpp src/kerr_schild_run.cpp
   src/valencia.cpp src/valencia_coupled.cpp src/valencia_run.cpp
   src/valencia_atmosphere.cpp src/tov.cpp src/tov_run.cpp
   src/grmhd.cpp src/grmhd_coupled.cpp)
@@ -516,6 +520,7 @@ add_hpx_executable(
     amr_mhd
     dg_transforms
     fo_ccz4
+    linear_gr
     mcfld
     gravity
     dark_matter
@@ -561,6 +566,15 @@ if(BUILD_TESTING)
     set_tests_properties(Problems.${name} PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   endfunction()
   problem_test(List --run.listProblems)
+  add_executable(linear_gr_tests tests/test_linear_gr.cpp tests/test_linear_gr_dg.cpp)
+  target_link_libraries(linear_gr_tests PRIVATE linear_gr GTest::gtest_main)
+  gtest_discover_tests(linear_gr_tests)
+  foreach(mode wave source)
+    problem_test(LinearGr_${mode} --run.problem=linear_gr_${mode} --grid.cellsPerAxis=8
+      --grid.order=3 --run.finalTime=0.125)
+    set_tests_properties(Problems.LinearGr_${mode} PROPERTIES
+      PASS_REGULAR_EXPRESSION "linear_gr steps=[1-9]")
+  endforeach()
   add_executable(abel_hydro_tests tests/test_abel_hydro.cpp)
   target_link_libraries(abel_hydro_tests PRIVATE amr_hydro GTest::gtest_main
     ${ASTROTIGER_STACKTRACE_LIBRARY})
@@ -609,6 +623,14 @@ if(BUILD_TESTING)
         Problems.NuclearBadClock PROPERTIES WILL_FAIL TRUE)
     endif()
   endif()
+  foreach(model schwarzschild kerr)
+    problem_test(KerrSchild_${model} --run.problem=${model} --grid.cellsPerAxis=3
+      --grid.order=3 --run.finalTime=0.04 --output.interval=1)
+    set_tests_properties(Problems.KerrSchild_${model} PROPERTIES
+      PASS_REGULAR_EXPRESSION "${model} steps=[1-9]")
+  endforeach()
+  problem_test(KerrSchild_InvalidOrder --run.problem=kerr --grid.order=1)
+  set_tests_properties(Problems.KerrSchild_InvalidOrder PROPERTIES WILL_FAIL TRUE)
   problem_test(GaugeWave --run.problem=gauge_wave --grid.cellsPerAxis=8 --run.finalTime=0.1)
   set_tests_properties(Problems.GaugeWave PROPERTIES PASS_REGULAR_EXPRESSION "fo_ccz4 steps=[1-9]")
   problem_test(GrhdFlrw --run.problem=grhd_flrw --hydro.gamma=2)
@@ -642,6 +664,7 @@ if(BUILD_TESTING)
   add_executable(fo_ccz4_tests tests/test_fo_ccz4.cpp tests/test_fo_ccz4_wave.cpp
     tests/test_valencia.cpp tests/test_valencia_coupled.cpp
     tests/test_valencia_shock.cpp tests/test_valencia_atmosphere.cpp
+    tests/test_kerr_schild.cpp tests/test_kerr_schild_run.cpp
     tests/test_fo_ccz4_box.cpp tests/test_tov.cpp tests/test_tov_coupled.cpp
     tests/test_grmhd.cpp tests/test_grmhd_wave.cpp tests/test_grmhd_coupled.cpp)
   target_link_libraries(fo_ccz4_tests PRIVATE fo_ccz4 GTest::gtest_main)
