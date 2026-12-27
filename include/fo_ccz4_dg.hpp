@@ -178,7 +178,15 @@ class Dg {
 
     // A troubled cell still predicts its geometry, using piecewise constant
     // conservative data. The corrector integrates the shared HLL fluxes.
-    void rates(std::size_t cell, Element const &u, Element &spare, Volume mode, auto &&consume) {
+    void rates(std::size_t cell, Element const &u, Element &spare, Volume mode,
+        int timeNode, auto &source, auto &&consume) {
+        // Update the actual buffer. For conservative fields the Picard
+        // iteration reuses spare directly after the flux derivative.
+        auto emit = [&](int p, auto &&rate) {
+            if constexpr (!std::is_same_v<std::remove_cvref_t<decltype(source)>, std::nullptr_t>)
+                source(cell, p, timeNode, u[p], rate);
+            consume(p, rate);
+        };
         if constexpr (differentiateFlux) {
             if (mode != Volume::dg) {
                 auto gradient = [&](int p) { return derivative<firstDerivative>(u, p); };
@@ -192,7 +200,7 @@ class Dg {
                     }
                 }
                 for (int p = 0; p < points; ++p) {
-                    consume(p, spare[p]);
+                    emit(p, spare[p]);
                 }
                 return;
             }
@@ -204,10 +212,10 @@ class Dg {
                 spare[p] = System::template rhs<D>(u[p], du, parameters_, fluxes_[p]);
             } else if constexpr (requires { System::rhsAt(u[p], du, parameters_, cell); }) {
                 // A prescribed spatial source is fixed for all Picard iterates.
-                consume(p, System::rhsAt(u[p], du, parameters_, cell * points + p));
+                emit(p, System::rhsAt(u[p], du, parameters_, cell * points + p));
             } else {
                 Fluxes unused;
-                consume(p, System::template rhs<D>(u[p], du, parameters_, unused));
+                emit(p, System::template rhs<D>(u[p], du, parameters_, unused));
             }
         }
         if constexpr (differentiateFlux) {
@@ -229,12 +237,12 @@ class Dg {
                         }
                     }
                 }
-                consume(p, spare[p]);
+                emit(p, spare[p]);
             }
         }
     }
 
-    Predictor predict(std::size_t cell, double dt, Element *&spare, bool limited) {
+    Predictor predict(std::size_t cell, double dt, Element *&spare, bool limited, auto &source) {
         auto const &u = elements_[cell];
         Predictor q;
         for (int t = 0; t < N; ++t) {
@@ -253,7 +261,7 @@ class Dg {
         }
         auto const mode = limited ? Volume::geometry : Volume::dg;
         // The first Picard iterate integrates a constant rate exactly.
-        rates(cell, u, *spare, mode, [&](int p, State const &r) {
+        rates(cell, u, *spare, mode, -1, source, [&](int p, State const &r) {
             for (int t = 0; t < N; ++t) {
                 double const scale = 0.5 * dt * (1 + Time::nodes[t]);
                 for (std::size_t f = 0; f < r.size(); ++f) {
@@ -264,13 +272,14 @@ class Dg {
         // N-1 Picard iterations followed by the corrector give order N.
         // Rotate a single spare slice through the space-time polynomial.
         for (int sweep = 2; sweep < N; ++sweep) {
-            for (auto &slice : q) {
+            for (int j = 0; j < N; ++j) {
+                auto &slice = q[j];
                 if constexpr (differentiateFlux) {
                     if (!limiter_.prepare(*slice, parameters_)) {
                         return {};
                     }
                 }
-                rates(cell, *slice, *spare, mode, [&](int p, State const &r) {
+                rates(cell, *slice, *spare, mode, j, source, [&](int p, State const &r) {
                     if constexpr (!differentiateFlux) {
                         (*spare)[p] = r;
                     }
@@ -502,6 +511,14 @@ public:
 
     // Stream the corrector in place. An interrupted step requires reinitialization.
     void step(double dt) {
+        step(dt, nullptr);
+    }
+
+    // Additional volume rate at (cell, node, timeNode, state, rate).
+    // Both spatial indices are last-axis-fastest. Time node -1 is the
+    // start of this step, otherwise use Gauss node j on the time interval.
+    // The callback adds to rate and leaves the stage state unchanged.
+    void step(double dt, auto &&source) {
         requireState();
         if (!(dt > 0 && std::isfinite(dt))) {
             throw std::invalid_argument("Expected a positive finite FO-CCZ4 timestep");
@@ -514,13 +531,13 @@ public:
             if constexpr (differentiateFlux) {
                 limited = limiter_.limited(cell);
             }
-            auto q = predict(cell, dt, spare, limited);
+            auto q = predict(cell, dt, spare, limited, source);
             if constexpr (differentiateFlux) {
                 if (!q[0] && !limited && parameters_.limiter) {
                     // No update or face integral has been committed yet.
                     limited = true;
                     spare = &scratch_[N];
-                    q = predict(cell, dt, spare, true);
+                    q = predict(cell, dt, spare, true, source);
                 }
                 if (!q[0]) {
                     throw std::domain_error("Inadmissible Valencia predictor, reduce the timestep");
@@ -533,7 +550,7 @@ public:
             bool const constant = q.front() == q.back();
             for (int t = 0; t < (constant ? 1 : N); ++t) {
                 double const scale = constant ? dt : 0.5 * dt * Time::weights[t];
-                rates(cell, *q[t], *spare, mode, [&](int p, State const &r) {
+                rates(cell, *q[t], *spare, mode, constant ? -1 : t, source, [&](int p, State const &r) {
                     for (std::size_t f = 0; f < r.size(); ++f) {
                         u[p][f] += scale * r[f];
                     }
