@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <numbers>
 #include <numeric>
+#include <stdexcept>
 #include <valarray>
 #include <vector>
 
@@ -82,6 +83,7 @@ Norms measure(Profile const& profile, double const time, int const width,
     }
 
     Norms norms;
+    std::array<long double, 9> extreme{};
     std::array<std::array<double, kModes>, 9> local;
     size_t const cells = size_t(width) * width * width;
     for (size_t cell = 0; cell < cells; ++cell) {
@@ -109,7 +111,15 @@ Norms measure(Profile const& profile, double const time, int const width,
                 double const error = std::abs(value - exact[f]);
                 double const reference = std::abs(exact[f]);
                 norms.l1[f] += weight * error;
-                norms.l2[f] += weight * error * error;
+                // Preserve the reduction order for ordinary errors. A finite
+                // RMS need not have a representable squared norm.
+                if (error >= 0x1p-460 && error <= 0x1p510) {
+                    norms.l2[f] += weight * error * error;
+                } else if (error != 0) {
+                    if (!std::isfinite(error))
+                        throw std::domain_error("Nonfinite manufactured solution error");
+                    extreme[f] += static_cast<long double>(weight) * error * error;
+                }
                 norms.linf[f] = std::max(norms.linf[f], error);
                 norms.referenceL1[f] += weight * reference;
                 norms.referenceL2[f] += weight * reference * reference;
@@ -118,7 +128,7 @@ Norms measure(Profile const& profile, double const time, int const width,
         }
     }
     for (size_t f = 0; f < state.size(); ++f) {
-        norms.l2[f] = std::sqrt(norms.l2[f]);
+        norms.l2[f] = extreme[f] ? std::sqrt(extreme[f] + norms.l2[f]) : std::sqrt(norms.l2[f]);
         norms.referenceL2[f] = std::sqrt(norms.referenceL2[f]);
     }
     return norms;
