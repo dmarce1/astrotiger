@@ -304,6 +304,28 @@ struct Study {
                 }
             }
         }
+        if constexpr (n >= 2 && p > 1) {
+            // In a uniform cell a pure U2 perturbation at b=0 obeys
+            // dU2/dtau=-U2. Its omitted mean term is known analytically.
+            Endpoint<p, n> mode(1);
+            initialize(mode, 1, false);
+            double constexpr a = .0001;
+            for (int q = 0; q < p; ++q) {
+                mode.set(0, q, 2, a);
+            }
+            for (double z : {.1, 1., 3., 10.}) {
+                double term = 1, sum = 1;
+                for (int j = 1; j <= p; ++j) {
+                    term *= z / j;
+                    sum += term;
+                }
+                double const expected = std::sqrt(5.) * a * term / (light * (p + 1) * sum);
+                ThermalStep<p, n> const solver(courant, z, 1. / cells);
+                if (!(std::abs(solver.estimate(mode.u.front()) - expected) < 1.e-14)) {
+                    throw std::runtime_error("Incorrect embedded thermal mean error");
+                }
+            }
+        }
         if constexpr (p == 1) {
             Endpoint<p, n> one(1);
             RungeKutta<p> rk(1, n);
@@ -398,12 +420,12 @@ struct Study {
         invalid[n][p - 1] = std::numeric_limits<double>::quiet_NaN();
         bool rejected = false;
         try {
-            solver.pieces(invalid);
+            solver.estimate(invalid);
         } catch (std::domain_error const&) {
             rejected = true;
         }
         if (!rejected) {
-            throw std::runtime_error("Invalid moment hidden by a saturated sensor");
+            throw std::runtime_error("Invalid moment omitted from predictor check");
         }
 
         // Two events in the same evolving state. First transfer heat,
@@ -428,6 +450,39 @@ struct Study {
                     if (!(std::abs(energy - (heat + light)) < 1.e-14 && std::abs(momentum) < 1.e-14)) {
                         throw std::runtime_error("Local predictor lost energy or momentum");
                     }
+                }
+            }
+        }
+    }
+
+    // Two local predictors with identical initial pointwise sources
+    // up to reversal of the nodal order. About rest, loss_1 = F-r*b.
+    // For the positive slope, F=-G/(z*(1+r)) leaves this loss constant
+    // to first order as both gas and radiation accelerate. Reversing
+    // the gradient reinforces the fast transient instead.
+    static void balance() {
+        for (double z : {1., 3.}) {
+            ThermalStep<p, n> const solver(courant, z, 1. / cells);
+            for (double amplitude : {.0004, .0002}) {
+                double const gradient = 2 * courant * amplitude / 3;
+                double const flux = -gradient / (z * (1 + 4 * light / 3));
+                for (int sign : {1, -1}) {
+                    Endpoint<p, n> grid(1);
+                    initialize(grid, 1, false);
+                    for (int q = 0; q < p; ++q) {
+                        double const e = std::fma(sign * amplitude, DG::nodes[q], light);
+                        grid.set(0, q, 0, e);
+                        grid.set(0, q, 1, flux);
+                        grid.set(0, q, n + 1, heat * std::pow(e / light, .25));
+                    }
+                    double const error = solver.estimate(grid.u.front());
+                    Work work;
+                    solver.advance(grid.u, &work);
+                    if (work.split != int(sign < 0) || (sign > 0 && work.extra)) {
+                        throw std::runtime_error("Transport/source cancellation test failed");
+                    }
+                    std::printf("%d,%g,%g,%d,%.17g,%.17g,%d,%d\n",
+                        n, z, amplitude, sign, flux, error, work.peak, work.extra);
                 }
             }
         }
@@ -461,6 +516,12 @@ struct Study {
     }
 
     static void run(std::string_view mode) {
+        if (mode == "balance") {
+            if constexpr (p == 4) {
+                balance();
+            }
+            return;
+        }
         if (mode == "pulse") {
             if constexpr (p == 4) {
                 localChecks();
@@ -547,10 +608,12 @@ int main(int argc, char** argv) {
     std::string_view const mode = argc == 2 || equilibrium ? argv[1] : "";
     if (mode == "time") {
         std::puts("degree,order,z,method,repeat,cells,steps,ns,norm_squared");
+    } else if (mode == "balance") {
+        std::puts("degree,z,amplitude,sign,flux,mean_error,intervals,extra_predictors");
     } else if (mode == "slope") {
         std::puts("degree,order,z,method,moment,step,relative_slope");
     } else if (mode != "sample" && mode != "layer" && mode != "refine" && mode != "pulse") {
-        std::fprintf(stderr, "Usage: thermal sample|time|slope|layer|refine|pulse [equilibrium]\n");
+        std::fprintf(stderr, "Usage: thermal sample|time|slope|layer|refine|pulse|balance [equilibrium]\n");
         return 1;
     }
     compare<1>(mode);
