@@ -227,10 +227,22 @@ struct EulerState : public std::array<T, 3 + dimensions> {
         T sound;
     };
 
-    Acoustics acoustics() const {
+private:
+    // The squared speed can underflow even for a normal sound speed.
+    static T soundSpeed(T const& square, T const& p, T const& irho) {
         using std::sqrt;
+        T result = sqrt(square);
+        auto const tiny = square < std::numeric_limits<EleType>::min();
+        if (std::experimental::any_of(tiny))
+            std::experimental::where(tiny, result) = sqrt(kGamma * p) * sqrt(irho);
+        return result;
+    }
+
+public:
+    Acoustics acoustics() const {
         T const irho = kOne / getDensity();
-        return {irho, sqrt(kGamma * getPressure(irho) * irho)};
+        T const p = getPressure(irho);
+        return {irho, soundSpeed(kGamma * p * irho, p, irho)};
     }
 
     Speeds eigenvalues(int const dim, Acoustics const &gas) const {
@@ -253,7 +265,7 @@ struct EulerState : public std::array<T, 3 + dimensions> {
         }
         T const residual = energyResidual(irho);
         T const p = kGammaMinusOne * recoverInternalEnergy(residual);
-        T const sound = sqrt(kGamma * p * irho);
+        T const sound = soundSpeed(kGamma * p * irho, p, irho);
         // The energy flux always carries E + p, even on a tau-pressure lane.
         T const enthalpy = (residual + p) * irho;
         T const specificTau = getTau() * irho;
@@ -295,7 +307,7 @@ struct EulerState : public std::array<T, 3 + dimensions> {
         T const irho = kOne / getDensity();
         T const p = getPressure(irho);
         T const v = getMomentum(axis) * irho;
-        speed = abs(v) + sqrt(kGamma * p * irho);
+        speed = abs(v) + soundSpeed(kGamma * p * irho, p, irho);
         return flux(axis, v, p);
     }
 
@@ -306,7 +318,18 @@ private:
         T transport = u;
         if constexpr (std::is_same_v<Speed, std::nullptr_t>) {
             F[dimensions] = (*this)[d1];
-            F[dimensions + 1] = u * (getEnergy() + p);
+            // E + p can overflow in nearly stationary gas. Only scale
+            // those lanes, preserving the ordinary enthalpy sum elsewhere.
+            constexpr EleType halfMax = std::numeric_limits<EleType>::max() / 2;
+            auto const large = getEnergy() > halfMax || p > halfMax;
+            if (std::experimental::any_of(large)) {
+                T scale(kOne), restore(kOne);
+                std::experimental::where(large, scale) = kHalf;
+                std::experimental::where(large, restore) = kTwo;
+                F[dimensions + 1] = u * (scale * getEnergy() + scale * p) * restore;
+            } else {
+                F[dimensions + 1] = u * (getEnergy() + p);
+            }
         } else {
             transport -= meshSpeed;
             F[dimensions] = (*this)[d1] - meshSpeed * getDensity();
@@ -346,8 +369,8 @@ public:
         T const pL = uL.getPressure(irhoL);
         T const a2R = kGamma * pR * irhoR;
         T const a2L = kGamma * pL * irhoL;
-        T const aR = sqrt(a2R);
-        T const aL = sqrt(a2L);
+        T const aR = soundSpeed(a2R, pR, irhoR);
+        T const aL = soundSpeed(a2L, pL, irhoL);
         EulerState const fL = uL.flux(dim, vL, pL, meshSpeed);
         EulerState const fR = uR.flux(dim, vR, pR, meshSpeed);
         // Sample the fan in the moving face frame. Recover pressure above in
@@ -359,7 +382,17 @@ public:
         if constexpr (riemannSolver == RiemannSolver::llf) {
             T const sStar = max(aL + abs(vL), aR + abs(vR));
             for (int fi = 0; fi < kFields; fi++) {
-                F[fi] = (fL[fi] + fR[fi] - sStar * (uR[fi] - uL[fi])) * kHalf;
+                auto const large = max(abs(fL[fi]), abs(fR[fi])) >
+                    std::numeric_limits<EleType>::max() / 2;
+                if (std::experimental::any_of(large)) {
+                    T before(kOne), after(kHalf);
+                    where(large, before) = kHalf;
+                    where(large, after) = kOne;
+                    F[fi] = (before * fL[fi] + before * fR[fi] -
+                        (before * sStar) * (uR[fi] - uL[fi])) * after;
+                } else {
+                    F[fi] = (fL[fi] + fR[fi] - sStar * (uR[fi] - uL[fi])) * kHalf;
+                }
             }
         } else if constexpr (riemannSolver == RiemannSolver::hll) {
             T const sL = min(T(kZero), min(vL - aL, vR - aR));

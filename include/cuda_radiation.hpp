@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <memory>
 
+#include "gray_scattering.hpp"
 #ifndef __CUDACC__
 #include "imex_runge_kutta.hpp"
 #endif
@@ -41,7 +42,12 @@ public:
         storage_.reset();
     }
     bool step(int rank, RadiationGrid grid, void const *input, void *output,
-        double courant, double damping, AngularRule rule);
+        double courant, radiation::ScatteringFactors factors, AngularRule rule);
+    // Compatibility for callers that only supply a retention factor.
+    bool step(int rank, RadiationGrid grid, void const *input, void *output,
+        double courant, double damping, AngularRule rule) {
+        return step(rank, grid, input, output, courant, {damping, 1 - damping}, rule);
+    }
 };
 
 // Successful GPU transport steps or DG derivatives on this calling thread,
@@ -53,7 +59,13 @@ std::size_t radiationSteps() noexcept;
 // pointers may coincide for a resident evolution.
 // A false return leaves output untouched for the CPU's full closure solver.
 bool radiationTransport(int rank, RadiationGrid grid, void const *input, void *output,
-    int steps, double courant, double damping, double faceDepth, AngularRule rule);
+    int steps, double courant, radiation::ScatteringFactors factors, double faceDepth,
+    AngularRule rule);
+inline bool radiationTransport(int rank, RadiationGrid grid, void const *input, void *output,
+    int steps, double courant, double damping, double faceDepth, AngularRule rule) {
+    return radiationTransport(rank, grid, input, output, steps, courant, {damping, 1 - damping},
+        faceDepth, rule);
+}
 
 namespace hydro {
 template <int D>
@@ -107,6 +119,7 @@ bool radiationScattering(hydro::Basis<D> const &basis, RadiationModes<D> *cells,
     int count, double dx, double dt, double chi, double depth, int steps, double lastDt,
     ScatteringTable const &table);
 
+#include "gray_scattering.hpp"
 #ifndef __CUDACC__
 // In-place evolution is transactional. Only publish a derivative or a
 // complete run of steps once every cell and intermediate stage succeeds.

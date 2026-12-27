@@ -7,6 +7,7 @@
 
 #include "../src/gray_boundary.hpp"
 #include "../src/gray_simd.hpp"
+#include "../src/gray_slab_correction.hpp"
 #include "dg/dg_matrices.hpp"
 
 namespace {
@@ -98,8 +99,62 @@ TEST(GraySimd, SlabMatchesFullPolarRuleIncludingOddHalfRule) {
     compareSlab<16>(m2);
     compareSlab<16, 3, 6>(m2);
     compareSlab<16>(m3);
+    compareSlab<16, 4, 8>(m3);
+    compareSlab<16, 5, 10>(m4);
     compareSlab<10>(m2);
     compareSlab<10>(m3);
+}
+
+template <std::size_t N>
+void checkCorrection(std::array<double, N> const& alpha) {
+    using Rule = dg_detail::Rule<64, Quadrature::gaussLegendre>;
+    // Forward moments of a prescribed positive angular polynomial.
+    std::array<long double, N + 1> sum{};
+    for (std::size_t j = 0; j < Rule::nodes.size(); ++j) {
+        long double const mu = Rule::nodes[j];
+        long double z = 0;
+        for (std::size_t i = N; i-- > 0;) {
+            z = z * mu + alpha[i];
+        }
+        long double mass = Rule::weights[j] / (z * z * z * z);
+        for (auto& u : sum) {
+            u += mass;
+            mass *= mu;
+        }
+    }
+    std::array<double, N> target;
+    for (std::size_t i = 0; i < N; ++i) {
+        target[i] = double(sum[i] / sum[0]);
+    }
+    double value, reflected;
+    ASSERT_TRUE(radiation::gray::predict::corrected<Rule>(target, value));
+    EXPECT_NEAR(value, double(sum.back() / sum[0]), 3.e-13);
+    target[1] *= -1;
+    target[3] *= -1;
+    ASSERT_TRUE(radiation::gray::predict::corrected<Rule>(target, reflected));
+    EXPECT_EQ(reflected, N == 4 ? value : -value);
+}
+
+TEST(GraySimd, CorrectedSlabRecoversForwardMomentsAndParity) {
+    for (double const s : {1.e-5, .1, .5, 1.}) {
+        checkCorrection(std::array{1., -.19 * s, .08 * s, .11 * s});
+        checkCorrection(std::array{1., .12 * s, -.11 * s, .06 * s, .04 * s});
+    }
+}
+
+TEST(GraySimd, IndependentSkewAndPredictorLimits) {
+    using Rule = dg_detail::Rule<64, Quadrature::gaussLegendre>;
+    using radiation::gray::predict::corrected;
+    double value;
+    for (double const q : {-1.e-18, 1.e-18}) {
+        ASSERT_TRUE(corrected<Rule>(std::array{1., 0., 1. / 3, q, .2}, value));
+        // First variation has no Legendre degree five at isotropy.
+        EXPECT_NEAR(value, (70. / 63) * q, 1.e-30);
+    }
+    EXPECT_FALSE(corrected<Rule>(std::array{1., .9, .85, .81}, value));
+    EXPECT_FALSE(corrected<Rule>(std::array{1., 0., .05, 0.}, value));
+    EXPECT_FALSE(corrected<Rule>(std::array{1., 0., .3, .11}, value));
+    EXPECT_FALSE(corrected<Rule>(std::array{1., 0., .3, 0., .27}, value));
 }
 
 TEST(GraySimd, OutgoingHemispheresUseMappedAndUnmappedRules) {

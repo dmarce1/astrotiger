@@ -10,6 +10,7 @@
 #include "gray_boundary.hpp"
 #include "gray_m4.hpp"
 #include "gray_simd.hpp"
+#include "gray_slab_correction.hpp"
 #include "m4_closure.hpp"
 
 namespace radiation {
@@ -279,6 +280,16 @@ namespace {
             throw std::domain_error("Unresolved M4 slab moments on the polar grid");
         }
         if (kind == Support::interior) {
+            if constexpr (n4 == 64) {
+                if (f == 0 && q == 0 && std::abs(1. / 3 - p) <= 3.e-13 &&
+                    std::abs(.2 - r) <= 3.e-13) {
+                    return 0;
+                }
+                double fifth;
+                if (predict::corrected<Rule4>(moments, fifth)) {
+                    return fifth;
+                }
+            }
             Slab a;
             double mass;
             return fitSlab(f, p, q, r, a, mass);

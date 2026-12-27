@@ -1,5 +1,6 @@
 // OPAL Type 1 Rosseland extinction and TOPS absorption and scattering. See OPAL.md.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -38,9 +39,9 @@ struct Table {
 
 struct TopsRow {
     double logT;
-    int first;
-    int last;
-    int offset;    // Add the global density index to address this packed row.
+    std::uint8_t first;
+    std::uint8_t last;
+    std::uint16_t offset;    // Add the global density index to address this packed row.
 };
 
 constexpr auto missing = std::numeric_limits<std::int32_t>::min();
@@ -185,11 +186,50 @@ double rosseland(Point const& point) {
     return std::pow(10., .001 * value);
 }
 
-Interval topsBracket(auto const& axis, double const value, auto const project) {
+// TOPS prints the odd half-decades slightly above their nominal values.
+// Each node stays in its own bin, so one comparison gives the exact lower
+// bound, even just below a printed node or outside the table.
+double const *topsDensityUpper(double logRho) {
+    constexpr int first = int(2 * logDensities[0]);
+    constexpr int count = std::size(logDensities);
+    static_assert([] {
+        for (int i = 0; i < count; ++i) {
+            if (!(first + i <= 2 * logDensities[i] && 2 * logDensities[i] < first + i + 1))
+                return false;
+        }
+        return true;
+    }());
+    // locate() took log10 of a positive finite double.
+    int const i = std::clamp(int(std::floor(2 * logRho)) - first, 0, count - 1);
+    return logDensities + i + (logRho > logDensities[i]);
+}
+
+// The temperature grid is irregular. At 64 bins per decade no bin
+// contains two nodes. Empty bins point to the next occupied bin's row.
+TopsRow const *topsTemperatureUpper(double logT) {
+    constexpr int first = int(64 * temperatures[0].logT);
+    constexpr int last = int(64 * std::rbegin(temperatures)->logT);
+    static constexpr auto rows = [] {
+        std::array<std::uint8_t, last - first + 1> index{};
+        int next = first;
+        for (std::size_t i = 0; i < std::size(temperatures); ++i) {
+            int const bin = int(64 * temperatures[i].logT);
+            if (bin < next || i > std::numeric_limits<std::uint8_t>::max())
+                throw "TOPS temperature index needs more bins or wider entries";
+            while (next <= bin)
+                index[next++ - first] = std::uint8_t(i);
+        }
+        return index;
+    }();
+    int const bin = std::clamp(int(64 * logT), first, last);
+    auto const *row = temperatures + rows[bin - first];
+    return row + (logT > row->logT);
+}
+
+Interval topsBracket(auto const& axis, double const value, auto const project, auto const *upper) {
     // The source gives kT in keV and its Kelvin equivalent to 12 significant
     // digits. Snap either representation to the same node, including the ends.
     constexpr double tolerance = 3.e-12;
-    auto const upper = std::ranges::lower_bound(axis, value, {}, project);
     int const hi = int(upper - std::begin(axis));
     if (upper != std::end(axis) && project(*upper) - value <= tolerance) {
         return {hi, hi, 0.};
@@ -213,8 +253,10 @@ struct TopsCell {
 };
 
 TopsCell topsCell(Point const& point) {
-    auto const t = topsBracket(temperatures, point.logT, [](TopsRow const& row) { return row.logT; });
-    auto const r = topsBracket(logDensities, point.logRho, std::identity{});
+    auto const logT = [](TopsRow const& row) { return row.logT; };
+    auto const t = topsBracket(temperatures, point.logT, logT, topsTemperatureUpper(point.logT));
+    auto const r = topsBracket(
+        logDensities, point.logRho, std::identity{}, topsDensityUpper(point.logRho));
     auto const rowOffset = [&](int const i) {
         auto const& row = temperatures[i];
         if (r.lo < row.first || r.hi > row.last) {

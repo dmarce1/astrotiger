@@ -9,6 +9,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "gray_scattering.hpp"
 #include "periodic_radiation.hpp"
 #include "transport_simd.hpp"
 #include "volume_radiation.hpp"
@@ -49,7 +50,7 @@ inline void octantM1(std::vector<radiation::detail::M1Cell> const &u,
 
 template <class State>
 void octantGray(std::vector<State> const &u, std::vector<State> &next, int h, int mirror,
-    double courant, double damping) {
+    double courant, radiation::ScatteringFactors factors) {
     double const center = 1 - 3 * courant;
     if (!(center >= 0))
         throw std::invalid_argument("Gray transport exceeds the multidimensional CFL limit");
@@ -105,12 +106,13 @@ void octantGray(std::vector<State> const &u, std::vector<State> &next, int h, in
     }
     for (auto &cell : next) {
         for (std::size_t f = 1; f < cell.size(); ++f)
-            cell[f] *= damping;
-        double const isotropic = (1 - damping) * cell[0] / 3;
+            cell[f] *= factors.damping;
+        double const scattered = factors.fraction * cell[0];
+        double const isotropic = scattered / 3;
         cell[4] += isotropic;
         cell[7] += isotropic;
         if constexpr (std::is_same_v<State, radiation::M4>)
-            radiation::addIsotropicFourth(cell, (1 - damping) * cell[0]);
+            radiation::addIsotropicFourth(cell, scattered);
     }
 }
 

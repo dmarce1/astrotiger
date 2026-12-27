@@ -522,7 +522,8 @@ struct State {
 
 template <int order>
 __global__ void updateGray(RadiationGrid grid, int count, double const *input, double *output,
-    double const *closure, int const *failed, double courant, double center, double damping) {
+    double const *closure, int const *failed, double courant, double center,
+    radiation::ScatteringFactors factors) {
     int const i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= count) {
         return;
@@ -561,10 +562,10 @@ __global__ void updateGray(RadiationGrid grid, int count, double const *input, d
         }
     }
     next[0] = out[0];
-    double const isotropic = (1 - damping) * out[0] / 3;
+    double const isotropic = factors.fraction * out[0] / 3;
 #pragma unroll
     for (int f = 1; f < n; ++f) {
-        next[f] = out[f] * damping + (f == 4 || f == 7 ? isotropic : 0);
+        next[f] = out[f] * factors.damping + (f == 4 || f == 7 ? isotropic : 0);
     }
 }
 
@@ -575,7 +576,7 @@ struct TransportBuffers {
 
 template <int order>
 bool evolve(TransportBuffers &buffers, RadiationGrid grid, void const *input, void *output, int steps,
-    double courant, double damping, double faceDepth, AngularRule rule) {
+    double courant, radiation::ScatteringFactors factors, double faceDepth, AngularRule rule) {
     constexpr int fields = (order + 1) * (order + 1);
     int const nx = grid.extent[0], ny = grid.extent[1], nz = grid.extent[2];
     int const count = nx * ny * nz;
@@ -624,12 +625,12 @@ bool evolve(TransportBuffers &buffers, RadiationGrid grid, void const *input, vo
     for (int step = 0; step < steps; ++step) {
         if constexpr (order == 1) {
             updateM1<<<blocks, threads>>>(grid, count, reinterpret_cast<M1 const *>(old.data()),
-                reinterpret_cast<M1 *>(next.data()), courant, damping, invTau2);
+                reinterpret_cast<M1 *>(next.data()), courant, factors.damping, invTau2);
         } else {
             closeGray<order><<<count, 32>>>(old.data(), closure.data(), rule, failed.data());
             check(cudaGetLastError(), "CUDA radiation entropy closure");
             updateGray<order><<<blocks, threads>>>(grid, count, old.data(), next.data(),
-                closure.data(), failed.data(), courant, center, damping);
+                closure.data(), failed.data(), courant, center, factors);
         }
         check(cudaGetLastError(), "CUDA radiation transport");
         std::swap(old, next);
@@ -805,7 +806,7 @@ struct GrayWorkspace::Storage : TransportBuffers {
 };
 
 bool GrayWorkspace::step(int rank, RadiationGrid grid, void const *input, void *output,
-    double courant, double damping, AngularRule rule) {
+    double courant, radiation::ScatteringFactors factors, AngularRule rule) {
     // Only compact grids can reuse this workspace.
     if ((grid.packedOctant ? grid.mirror < 0 || grid.mirror > 1 : grid.mirror != -1) ||
         !input || !output || (rank != 2 && rank != 3) ||
@@ -835,15 +836,15 @@ bool GrayWorkspace::step(int rank, RadiationGrid grid, void const *input, void *
         std::memcpy(work->snapshot.get(), rule.data, length * sizeof(double));
     }
     bool const success = rank == 2 ?
-        evolve<2>(*work, grid, input, output, 1, courant, damping, 0, rule) :
-        evolve<3>(*work, grid, input, output, 1, courant, damping, 0, rule);
+        evolve<2>(*work, grid, input, output, 1, courant, factors, 0, rule) :
+        evolve<3>(*work, grid, input, output, 1, courant, factors, 0, rule);
     if (success)
         storage_ = std::move(work);
     return success;
 }
 
 bool radiationTransport(int rank, RadiationGrid grid, void const *input, void *output, int steps,
-    double courant, double damping, double faceDepth, AngularRule rule) {
+    double courant, radiation::ScatteringFactors factors, double faceDepth, AngularRule rule) {
     if (grid.packedOctant) {
         if (grid.mirror < 0 || grid.mirror > 1) return false;
         for (int width : grid.extent)
@@ -852,11 +853,11 @@ bool radiationTransport(int rank, RadiationGrid grid, void const *input, void *o
     TransportBuffers buffers;
     switch (rank) {
     case 1:
-        return evolve<1>(buffers, grid, input, output, steps, courant, damping, faceDepth, rule);
+        return evolve<1>(buffers, grid, input, output, steps, courant, factors, faceDepth, rule);
     case 2:
-        return evolve<2>(buffers, grid, input, output, steps, courant, damping, faceDepth, rule);
+        return evolve<2>(buffers, grid, input, output, steps, courant, factors, faceDepth, rule);
     case 3:
-        return evolve<3>(buffers, grid, input, output, steps, courant, damping, faceDepth, rule);
+        return evolve<3>(buffers, grid, input, output, steps, courant, factors, faceDepth, rule);
     default:
         return false;
     }

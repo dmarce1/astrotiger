@@ -4,6 +4,10 @@ target_link_libraries(mms_kernels PUBLIC FFTW3::fftw3_hpx gravity fo_ccz4 chemis
 if(TARGET astro_nuclear)
   target_sources(mms_kernels PRIVATE burn.cpp)
   target_link_libraries(mms_kernels PUBLIC astro_nuclear)
+  if(OCTOII_NUCLEAR_NETWORK STREQUAL "aprox13" AND NOT OCTOII_CUDA)
+    add_executable(mms_burn_partition EXCLUDE_FROM_ALL burn_partition.cpp)
+    target_link_libraries(mms_burn_partition PRIVATE astro_nuclear)
+  endif()
 endif()
 
 add_executable(mms_physics main.cpp study.cpp)

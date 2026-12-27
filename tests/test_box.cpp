@@ -172,6 +172,24 @@ TEST(Box, AxisReversalRequiresExactlyOneValuePerCell) {
     }
 }
 
+TEST(Box, BoundChangesRejectUnrepresentableCoordinates) {
+    using Interval = Box<1, int>;
+    constexpr int lo = std::numeric_limits<int>::min();
+    constexpr int hi = std::numeric_limits<int>::max();
+    constexpr Interval left(lo, lo + 3), right(hi - 3, hi);
+    EXPECT_THROW(left.pad(1), std::overflow_error);
+    EXPECT_THROW(right.pad(0, 1), std::overflow_error);
+    EXPECT_THROW(left.shift(0, -1), std::overflow_error);
+    EXPECT_THROW(right.shift({1}), std::overflow_error);
+    EXPECT_THROW(right.shrink({0, -1}), std::overflow_error);
+    EXPECT_THROW(right.slice(0, hi), std::overflow_error);
+    EXPECT_THROW((Box<1, unsigned>(0, 3).pad(1)), std::overflow_error);
+    EXPECT_THROW((Box<1, signed char>(126, 127).shift(0, 1)), std::overflow_error);
+    static_assert(Interval(lo, 3).pad({lo, 0}) == Interval(0, 3));
+    static_assert(left.shift(0, hi) == Interval(-1, 2));
+    static_assert(right.shrink(4).empty());
+}
+
 TEST(Box, PaddingAndReshaping) {
     constexpr Box<3> kBox{{-2, 0, 3}, {1, 4, 8}};
     static_assert(kBox.pad(2).shrink(2) == kBox);

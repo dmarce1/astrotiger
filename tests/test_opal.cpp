@@ -125,6 +125,20 @@ TEST(Tops, RejectsSubstitutionsAndUnsupportedStates) {
     EXPECT_THROW(topsPlanck(0., T, .7, .02), std::invalid_argument);
 }
 
+TEST(Tops, DistinguishesPrintedHalfDecadeFromNominalDensity) {
+    // A missing lower neighbor contributes at sqrt(10), but not at the
+    // printed node or within its snapping tolerance.
+    double const T = .0005 * kKelvinPerKev;
+    for (auto lookup : {topsPlanck, topsScattering}) {
+        EXPECT_THROW(lookup(std::sqrt(10.) * 1.e-8, T, 0., 0.), std::out_of_range);
+        EXPECT_THROW(lookup(3.1623e-8 * (1. - 1.e-11), T, 0., 0.), std::out_of_range);
+        EXPECT_EQ(lookup(3.1623e-8 * (1. - 1.e-12), T, 0., 0.), lookup(3.1623e-8, T, 0., 0.));
+        double const hot = 60 * kKelvinPerKev;
+        EXPECT_EQ(lookup(1.e7 * (1. + 1.e-12), hot, .7, .02), lookup(1.e7, hot, .7, .02));
+        EXPECT_THROW(lookup(1.e7 * (1. + 1.e-11), hot, .7, .02), std::out_of_range);
+    }
+}
+
 TEST(Tops, ScatteringTracksIonizationRecoilAndDegeneracy) {
     // Mixture 73. Reference values checked by direct quadrature in momentum
     // and a bracketed root solve for the chemical potential. The No. Free

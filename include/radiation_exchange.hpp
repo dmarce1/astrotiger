@@ -127,7 +127,17 @@ std::array<T, 9> radiationExchange(std::array<T, 9> const& state, double const k
         T const heating = (T(1) - speed2) * power - drag * work;
         T heat = internal;
         std::experimental::where(heat <= T(0), heat) = std::numeric_limits<Scalar>::min();
-        *tauRate = heating * Scalar(1 / gamma) * pow(heat, Scalar(1 / gamma - 1));
+        using std::abs;
+        T const derivative = pow(heat, Scalar(1 / gamma - 1));
+        Scalar const inverse = Scalar(1 / gamma);
+        *tauRate = heating * inverse * derivative;
+        // Do not lose subnormal heating to 1/gamma before the power rescales it.
+        auto const tiny = abs(heating) < Scalar(gamma) * std::numeric_limits<Scalar>::min();
+        if (std::experimental::any_of(tiny)) {
+            T small(0);
+            std::experimental::where(tiny, small) = heating;
+            std::experimental::where(tiny, *tauRate) = (small * derivative) * inverse;
+        }
     }
     return source;
 }

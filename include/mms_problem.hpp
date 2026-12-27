@@ -40,12 +40,23 @@ std::array<T, 9> exchange(std::array<T, 9> const& state, T const* tau = nullptr,
     using std::max;
     T const momentum = max(abs(state[0]), max(abs(state[1]), abs(state[2])));
     T kinetic(0);
-    if (std::experimental::any_of(RadiationState<T>::squareScale(momentum) != T(1))) {
+    auto const wide = RadiationState<T>::squareScale(momentum) != T(1) && momentum > T(0);
+    if (std::experimental::any_of(wide)) {
         // As in radiationGasKinetic, keep m/rho finite before multiplying by m.
         for (int d = 0; d < 3; ++d)
-            kinetic += T(0.5) * (state[d] / state[3]) * state[d];
+            kinetic += T(0.5f) * (state[d] / state[3]) * state[d];
+        if (!std::experimental::all_of(wide)) {
+            // Preserve the scalar rounding of the thermal residual in ordinary
+            // lanes, without evaluating unsafe squares in their neighbors.
+            auto const square = [&](T m) {
+                std::experimental::where(wide, m) = T(0);
+                return sqr(m);
+            };
+            std::experimental::where(!wide, kinetic) =
+                (square(state[0]) + square(state[1]) + square(state[2])) * T(0.5f) / state[3];
+        }
     } else {
-        kinetic = (sqr(state[0]) + sqr(state[1]) + sqr(state[2])) * T(0.5) / state[3];
+        kinetic = (sqr(state[0]) + sqr(state[1]) + sqr(state[2])) * T(0.5f) / state[3];
     }
     T const thermal = radiationThermalEnergy(state[4], kinetic, tau, kGamma);
     return radiationExchange(state, kKappa, kChi, kEmission, &thermal, tauRate, kGamma);

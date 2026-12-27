@@ -19,6 +19,19 @@ The [volume study](../volume_study.md) documents the 3D runs. The two
 manufactured Euler movies show exact fields. The new ideas each link to
 their scientific precedent and identify the additional work needed.
 
+## Mesh editions and references
+
+See [MESH.md](MESH.md) for the recording and assembly commands. In a paired
+review, **Field** and **AMR mesh** or **Fixed grid** switch editions at the
+same playback position. They share one note and decision. **↓ MP4** saves the
+selected edition. **Insert time** distinguishes a mesh annotation.
+
+**AMR** selects independent calculations with saved refinement levels.
+**Theory** selects films with an analytical comparison or physical reference.
+Expand **Compare with theory** below a film to hide or reveal curves by name
+and inspect the numerical values with the slider. The axes stay fixed as
+series are hidden. See **Analytic reference** for cases with a guide only.
+
 ## Reviewing
 
 Use **Insert time** to pause and add the playback position to a note.
