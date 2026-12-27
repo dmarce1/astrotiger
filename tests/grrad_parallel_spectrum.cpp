@@ -152,6 +152,50 @@ void testSpectral(Parallel const &domain) {
         }
     });
 
+    // Exercise the extended packed layout on uneven partitions. Start
+    // with free shells only, so the atomic gain is radiative capture.
+    radiation::PairModel model{{1., 1.3, 2.}};
+    model.cooling = true;
+    model.leptonTransport = true;
+    model.leptonScattering = .25;
+    model.positronium = true;
+    model.cutoff = .12;
+    Solver extended(bands, radiation::Redistribution::none, radiation::Compton::full, model);
+    auto const stride = model.bins();
+    std::vector<double> populations(stride * size);
+    for (std::size_t i = 0; i < size; ++i) {
+        populations[i * stride + 1] = 1.e-5;
+        populations[i * stride + model.index(1, 2)] = -1.e-6;
+    }
+    auto const before = populations;
+    out = u;
+    spectrumRate(domain, tr, current, out, rates, extended, scratch, mu, gamma, 0, populations);
+    domain.checked([&] {
+        for (std::size_t i = 0; i < size; ++i) {
+            for (int b = 0; b < 2; ++b) {
+                tr.unpack(frame, std::span(u).subspan(width * i + 4 * b, 4), scratch[b]);
+            }
+            std::vector<double> z(before.data() + i * stride, before.data() + (i + 1) * stride);
+            auto const expected = spectrumRate(frame, extended, scratch, current[i].gas, mu, gamma, 0, z);
+            if (!(z[model.freeBins()] > 0 && z[model.freeBins() + 1] > 0)) {
+                throw std::runtime_error("Missing GR positronium production");
+            }
+            for (std::size_t j = 0; j < stride; ++j) {
+                compare(populations[i * stride + j], z[j], 1.e-15 + 2.e-9 * std::abs(z[j]));
+            }
+            for (int j = 0; j < 5; ++j) {
+                compare(rates[i][j], expected[j], 1.e-11 * bb);
+            }
+            for (int b = 0; b < 2; ++b) {
+                State packed{};
+                tr.pack(frame, scratch[b], packed);
+                for (int j = 0; j < 4; ++j) {
+                    compare(out[width * i + 4 * b + j], packed[j], 1.e-11 * bb);
+                }
+            }
+        }
+    });
+
     // An invalid buffer on one locality must fail everywhere before traces
     // are sent. The next collective then exercises reuse after that failure.
     bool rejected = false;

@@ -68,7 +68,7 @@ has no mesh refinement, load balancing or distributed checkpoint format.
 | M0–M4, P0–P8, gray and grouped | M2–M4 entropy inversion, angular projection, P_N reconstruction, geometric and material sources, fluxes and stresses | Frame setup, packing and input checks |
 | FV and DG | Spatial stencil, volume and face terms, frequency transfer and gas update stencil | Halo packing, wave bounds, primitive recovery, gas flux construction and FO-CCZ4 evolution |
 | M1 gas and magnetic exchange | Implicit Newton solve, including primitive recovery | Validate and commit opposite increments |
-| [Spectral exchange](GRRAD_SPECTRUM.md) | Frame transforms, angular Compton and thermal or isotropic kinetic two-photon pair reactions | Setup, commit and extended lepton models described below |
+| [Spectral exchange](GRRAD_SPECTRUM.md) | Frame transforms, angular Compton, free and bound pair reactions and lepton moment updates | Input validation, model constants and batch commit |
 | [Diffusion](GRRAD_DIFFUSION.md) | Moving closure and resident Krylov vectors, matrix products, preconditioning and block reductions | Static coefficients, final block sums, convergence and timestep control |
 | [Packets and MCFLD](GRRAD_DIFFUSION.md) | Geodesic stages, scattering and interface transfers | Metric callbacks, random stream, thermal emission, interface logic and deposits |
 
@@ -92,8 +92,11 @@ device for these models.
 
 - Compton scattering, absorption and emission without pairs
 - Thermal two-photon creation and annihilation
-- Isotropic kinetic two-photon creation and annihilation on the supplied
-  lepton Lorentz-factor grid
+- Kinetic two-photon reactions on the supplied Lorentz-factor grid
+- Spin-resolved positronium capture, cascades, decay and photoionization
+  through the configured levels, including the relativistic model
+- Resolved three-photon emission and isotropic or directional inverse reactions
+- Kinetic Compton cooling, lepton angular injection and pitch-angle relaxation
 
 The device computes the Klein–Nishina redistribution in both directions
 for each ray pair. It projects the reciprocal rates onto thermal detailed
@@ -105,14 +108,32 @@ tests the gas state for admissibility before accepting the step. Only
 iteration status crosses the device boundary inside this solve. Errors
 reject the batch before it can overwrite caller data.
 
-Models with positronium, three-photon processes, kinetic cooling or
-transported leptons retain the CPU reaction solve between CUDA frame
-transforms. The GPU solver does not retry rejected states on the CPU.
+The host supplies quadrature nodes, atomic constants and the normalized
+ortho decay marginal. CUDA evaluates the finite-momentum projection,
+collision integrals and transitions. Each donor deposits emission onto
+the union of Doppler-shifted photon grids before projection onto lab
+bands. Only counts enter the dense solve. The implicit angular update uses
+the same donor rates, with isotropic injection from the rest bin. For
+transported shells the gas recovery subtracts their lab four-momentum
+and restores the updated contribution after convergence. The device never
+retries a failed solve on the CPU.
+
+[Periodic shell streaming](include/grrad_cuda_lepton_stream.hpp) is a
+separate Cartesian finite-volume step. Call
+`grrad::gpu::streamLeptons<dimensions, rank>` once per free speed shell
+with its own Courant number. The M1 step uses the analytic Levermore
+pressure. M2–M4 use the CUDA angular inverse, retaining only the missing
+highest-order flux components per donor. This interface handles one local
+periodic grid. It does not exchange halos or advance the separate
+multigroup DG integrator.
 
 The implementation follows the discrete CPU operators. Related work
 includes the conditioning analysis of [Alldredge et al.](https://arxiv.org/abs/1306.2881),
 the thermal reciprocity relation of [Sarkar, Chluba and Lee, Eqs. 3–5](https://pure.manchester.ac.uk/ws/portalfiles/portal/157820433/stz2794.pdf#page=3)
 and the kinetic pair equations of [Vurm and Poutanen](https://arxiv.org/abs/0807.2540).
+[Prakapenia et al.](https://arxiv.org/abs/2010.14348) describe conservative
+three-body collision integrals. The discrete operators here retain the
+CPU model's low-energy cutoff, quadrature and open-tail treatment.
 
 ## Checking a build
 

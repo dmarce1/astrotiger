@@ -6,6 +6,8 @@
 #include <cuda_runtime.h>
 
 #include "grrad_cuda_kinetics.hpp"
+#include "grrad_cuda_ps.hpp"
+#include "grrad_cuda_shells.cuh"
 
 namespace grrad::gpu::collisions {
 namespace material {
@@ -20,11 +22,18 @@ __device__ inline Mixture mixture(Model const &p, double const *z) {
     if (p.bins == 0) {
         return {};
     }
-    if (!p.gammas) {
-        return {2 * p.b * z[0], 0, z[0]};
+    double bound = 0;
+    for (int i = p.freeBins; i < p.bins; ++i) {
+        bound += z[i] * p.ps->mass[i - p.freeBins];
     }
-    Mixture result{};
-    for (int i = 0; i < p.bins; ++i) {
+    if (p.leptonTransport) {
+        return {p.b * bound, 0, 0};
+    }
+    if (!p.gammas) {
+        return {2 * p.b * (.5 * bound + z[0]), 0, z[0]};
+    }
+    Mixture result{.5 * bound, 0, 0};
+    for (int i = 0; i < p.freeBins; ++i) {
         double const g = p.gammas[i];
         double const pressure = (g - 1 / g) / 3;
         result.pressure += z[i] * pressure;
@@ -108,7 +117,7 @@ __device__ inline bool physicalTrial(Model const &m, double const *next, double 
     if (!cone.load(next) || cone.margin() < minMargin) {
         return false;
     }
-    if (!m.gammas) {
+    if (!m.gammas || m.leptonTransport) {
         return true;
     }
     // Kinetic lepton pressure is already included in the recovered pressure.
@@ -141,6 +150,16 @@ __device__ inline bool initMaterial(Model const &m, Zone &a) {
     }
     a.initialGas[3] = 1 + a.initialMass;
     a.initialGas[4] = local.gas[3] / (momentumUnit * m.c) - a.initialMass;
+    for (double &value : a.original) {
+        value = 0;
+    }
+    if (m.leptonTransport) {
+        leptons::stress(m, a.z, a.flux, a.original);
+        for (int d = 0; d < 3; ++d) {
+            a.initialGas[d] -= a.original[d];
+        }
+        a.initialGas[4] -= a.original[3];
+    }
     for (int i = 0; i < 5; ++i) {
         a.gas[i] = a.initialGas[i];
     }
@@ -179,7 +198,7 @@ __device__ inline bool recoverMaterial(Model const &m, Zone &a) {
 // Same secant and physical backtracking as angular::exchange. The caller
 // has applied the mass and radiation changes in the CPU solver's order.
 __device__ inline int updateMaterial(Model const &m, Zone &a, int it, bool done,
-    double (&next)[5], material::Mixture candidate) {
+    double (&next)[5], material::Mixture candidate, double const *shell) {
     if (a.dt == 0) {
         return 1;
     }
@@ -201,9 +220,9 @@ __device__ inline int updateMaterial(Model const &m, Zone &a, int it, bool done,
             auto &local = *a.local;
             double const momentumUnit = local.density * m.c;
             for (int i = 0; i < 3; ++i) {
-                local.gas[i] = next[i] * momentumUnit;
+                local.gas[i] = (next[i] + shell[i]) * momentumUnit;
             }
-            local.gas[3] = (next[4] + mass) * a.unit;
+            local.gas[3] = (next[4] + mass + shell[3]) * a.unit;
             for (double component : local.gas) {
                 if (!isfinite(component)) {
                     return -1;
@@ -227,7 +246,10 @@ __device__ inline int updateMaterial(Model const &m, Zone &a, int it, bool done,
         for (int i = 0; i < m.bins; ++i) {
             a.trial[i] = .5 * (a.z[i] + a.trial[i]);
         }
-        if (m.gammas) {
+        for (int i = 0; i < m.packedBins() - m.bins; ++i) {
+            a.trialFlux[i] = .5 * (a.flux[i] + a.trialFlux[i]);
+        }
+        if (m.gammas && !m.leptonTransport) {
             candidate = material::mixture(m, a.trial);
         }
         for (int i = 0; i < 5; ++i) {
@@ -240,6 +262,9 @@ __device__ inline int updateMaterial(Model const &m, Zone &a, int it, bool done,
     auto *old = a.z;
     a.z = a.trial;
     a.trial = old;
+    old = a.flux;
+    a.flux = a.trialFlux;
+    a.trialFlux = old;
     return 0;
 }
 

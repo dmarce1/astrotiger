@@ -1,14 +1,18 @@
 // Device counterpart of photon_pairs.hpp and kinetic_angles.hpp for 3D
 // gamma + gamma <-> e+ + e-. Energies are in units of the electron rest mass.
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
-#include <string>
 
 #include <cuda_runtime.h>
 
 #include "compton_deposition.hpp"
 #include "grrad_cuda_kinetics.hpp"
+#include "grrad_cuda_ps.hpp"
+#include "grrad_cuda_shells.cuh"
+#include "grrad_cuda_three.hpp"
+#include "grrad_device.cuh"
 
 namespace grrad::gpu::collisions {
 namespace {
@@ -72,6 +76,21 @@ struct Histogram {
     }
 };
 
+__device__ double binaryAngles(Table const &table, double s, double v, RuleNode *angles) {
+    double const limit = asinh(sqrt(s - 1)), inv = 1 / s;
+    double norm = 0;
+#pragma unroll
+    for (int i = 0; i < 6; ++i) {
+        RuleNode const q = map(table.gauss6[i], 0., 1.);
+        double const t = tanh(limit * q.x);
+        double const d = fmax(inv, (1 - t) * (1 + t));
+        double const weight = q.w * (1 + t * t + 2 * inv * (1 - inv / d));
+        angles[i] = {v > 0 ? fmin(t / v, 1.) : q.x, weight};
+        norm += weight;
+    }
+    return norm;
+}
+
 // Vurm & Poutanen (2009), Eq. 2-35. Resolve the outgoing COM angular
 // distribution once, normalized separately from the total reaction rate.
 __device__ bool spectrum(Table const &table, Histogram out, double rate, double s,
@@ -86,18 +105,8 @@ __device__ bool spectrum(Table const &table, Histogram out, double rate, double 
     axial = fmin(fabs(axial), width);
     double const side = sqrt((width - axial) * (width + axial));
     int const count = side == 0 ? 1 : axial == 0 ? 2 : 4;
-    double const limit = asinh(sqrt(s - 1)), inv = 1 / s;
     RuleNode angles[6];
-    double norm = 0;
-#pragma unroll
-    for (int i = 0; i < 6; ++i) {
-        RuleNode const q = map(table.gauss6[i], 0., 1.);
-        double const t = tanh(limit * q.x);
-        double const d = fmax(inv, (1 - t) * (1 + t));
-        double const weight = q.w * (1 + t * t + 2 * inv * (1 - inv / d));
-        angles[i] = {v > 0 ? fmin(t / v, 1.) : q.x, weight};
-        norm += weight;
-    }
+    double const norm = binaryAngles(table, s, v, angles);
     if (!positive(norm) || !nonnegative(side)) {
         return false;
     }
@@ -115,6 +124,37 @@ __device__ bool spectrum(Table const &table, Histogram out, double rate, double 
             out.add(low, weight);
             out.add(2 * mean - low, weight);
         }
+    }
+    return true;
+}
+
+// Reconstruct the canonical ordering of a photon pair even when this
+// thread owns the second donor. This fixes the axes of the COM quadrature.
+__device__ bool directed(Model const &p, Ray const &a, Ray const &d, double eg, double eh,
+    double s, double rate, double factor, bool reverse, double *column) {
+    double h[3];
+    for (int k = 0; k < 3; ++k) {
+        h[k] = .5 * (eg * a.lab[k] + eh * d.lab[k]);
+    }
+    double const root = sqrt(s), v = sqrt((s - 1) / s);
+    leptons::PairBoost const boost(h, .5 * (eg + eh), root, reverse ? d.lab : a.lab,
+        reverse ? eh : eg, root);
+    RuleNode angles[6];
+    double const norm = binaryAngles(*p.table, s, v, angles);
+    if (!positive(norm)) {
+        return false;
+    }
+    for (auto const &angle : angles) {
+        double const mu = angle.x;
+        boost.azimuth(v, mu, sqrt((1 - mu) * (1 + mu)), angle.w / norm,
+            [&](double gamma, double weight, double const *dir) {
+                leptons::split(p.gammas, p.freeBins, gamma, [&](int k, double f) {
+                    double const gain = factor * (rate * weight * f);
+                    double *row = column + k * p.fields;
+                    row[0] += gain;
+                    leptons::deposit(row + 1, p.fields, dir, gain);
+                });
+            });
     }
     return true;
 }
@@ -156,11 +196,16 @@ __device__ bool produce(Model const &p, Zone const &z, int g, int i, double *col
             double const common = left.fraction * right.fraction;
             if (!p.gammas) {
                 column[0] += common * bRate * rate;
+            } else if (p.leptonTransport && common > 0) {
+                if (!directed(p, a, d, eg, eh, s, rate, common * bRate,
+                        g > h || (g == h && i > j), column)) {
+                    return false;
+                }
             } else if (common > 0) {
                 double const x1 = eg * a.doppler, x2 = eh * d.doppler;
                 double const mean = .5 * (x1 + x2), v = sqrt((s - 1) / s);
                 double const width = v * sqrt(fmax(0., mean * mean - s));
-                Histogram const out{p.gammas, std::size_t(p.bins), column, stride, common * bRate};
+                Histogram const out{p.gammas, std::size_t(p.freeBins), column, stride, common * bRate};
                 if (!spectrum(*p.table, out, rate, s, v, mean, width, .5 * v * (x1 - x2), 1.)) {
                     return false;
                 }
@@ -333,15 +378,18 @@ __device__ bool collide(Table const &table, Histogram out, double scale, double 
 __device__ bool annihilate(Model const &p, Zone const &z, Radial const &bath,
     std::size_t k, std::size_t stride) {
     Histogram const out{z.pairScratch, stride, z.pairScratch + (k + 1) * stride, 1, 1.};
-    double const ga = p.gammas[k], scale = p.chi / z.w;
+    auto const incident = z.shells[k];
+    double const ga = incident.gamma, scale = p.chi / z.w;
     for (int i = 0; i < 12; ++i) {
         RuleNode const q = bath.nodes[i];
-        if (!collide(*p.table, out, scale, ga, q.x, q.w)) {
+        if (!collide(*p.table, out, scale, ga, q.x, q.w * incident.density)) {
             return false;
         }
     }
-    for (int j = 0; j < p.bins; ++j) {
-        if (z.z[j] > 0 && !collide(*p.table, out, scale, ga, p.gammas[j], z.z[j])) {
+    for (int j = 0; j < p.freeBins; ++j) {
+        auto const target = z.shells[j];
+        if (z.z[j] > 0 && !collide(*p.table, out, scale, ga, target.gamma,
+                z.z[j] * incident.density * target.density)) {
             return false;
         }
     }
@@ -384,7 +432,7 @@ __device__ bool valid(Model const &p, Zone const &z) {
     }
     for (std::size_t k = threadIdx.x; k < std::size_t(p.bins); k += blockDim.x) {
         ok &= nonnegative(z.z[k]);
-        if (p.gammas) {
+        if (p.gammas && k < p.freeBins) {
             double const gamma = p.gammas[k];
             ok &= gamma >= 1 && isfinite(gamma) && (k == 0 || gamma > p.gammas[k - 1]);
         }
@@ -403,117 +451,176 @@ __device__ bool valid(Model const &p, Zone const &z) {
     return ok;
 }
 
-// One block owns a zone. The emission array doubles as per-direction
-// scratch until the injection sum is complete. No device allocations,
-// floating-point atomics, or grid-size-dependent local arrays.
-__global__ void assemble(Model p, Zone *zones) {
+__device__ void clear(double *p, int n) {
+    for (int i = threadIdx.x; i < n; i += blockDim.x) {
+        p[i] = 0;
+    }
+}
+
+// Prepare the common emission grid once per iteration. All enabled
+// channels accumulate into one histogram per donor before projection.
+__global__ void initialize(Model p, Zone *zones) {
     Zone &z = zones[blockIdx.x];
-    if (z.status != 0) {
+    if (z.status || invalid(z, !valid(p, z))) {
         return;
     }
-    if (invalid(z, !valid(p, z))) {
+    int const stride = p.m / 2 * p.n, flux = p.packedBins() - p.bins;
+    clear(z.extra, p.bins);
+    clear(z.injection, p.bins * p.n);
+    clear(z.annihilation, stride * p.bins);
+    clear(z.photonFlux, flux * p.n);
+    if (z.photoFlux) {
+        clear(z.photoFlux, flux * (p.bins - p.freeBins));
+    }
+    if (z.transitions) {
+        clear(z.transitions, p.bins * p.bins);
+    }
+    if (z.pairScratch) {
+        for (int i = threadIdx.x; i < stride; i += blockDim.x) {
+            mergeKnot(p, z, i);
+        }
+        clear(z.pairScratch + stride, stride * p.bins);
+    }
+    for (int k = threadIdx.x; k < p.freeBins; k += blockDim.x) {
+        z.shells[k] = leptons::fluidShell(p, z, k);
+    }
+}
+
+__global__ void emitTwo(Model p, Zone *zones) {
+    Zone &z = zones[blockIdx.x];
+    if (z.status) {
         return;
     }
-    std::size_t const half = p.m / 2;
-    std::size_t const stride = half * p.n;
-    std::size_t const length = stride * p.bins;
     __shared__ Radial rule;
     bool ok = true;
-    for (std::size_t slot = threadIdx.x; slot < stride; slot += blockDim.x) {
-        double *column = z.annihilation + slot;
-        for (int k = 0; k < p.bins; ++k) {
-            column[k * stride] = 0;
-        }
-        if (p.chi > 0) {
-            int const g = int(slot / half), i = 2 * int(slot % half);
-            ok &= produce(p, z, g, i, column, stride);
-            ok &= produce(p, z, g, i + 1, column, stride);
-        }
+    if (threadIdx.x == 0) {
+        ok = p.gammas ? radial<6>(rule, p.table->gauss6, z.theta)
+                      : radial<12>(rule, p.table->gauss12, z.theta);
     }
     if (invalid(z, !ok)) {
         return;
     }
-    for (std::size_t index = threadIdx.x; index < std::size_t(p.bins) * p.n; index += blockDim.x) {
-        double sum = 0;
-        for (std::size_t i = 0; i < half; ++i) {
-            sum += z.annihilation[index * half + i];
+    if (p.gammas) {
+        for (int k = threadIdx.x; k < p.freeBins; k += blockDim.x) {
+            ok &= annihilate(p, z, rule, k, p.m / 2 * p.n);
         }
-        z.injection[index] = sum;
-        ok &= nonnegative(sum);
-    }
-    if (p.chi > 0) {
-        if (threadIdx.x == 0) {
-            ok &= p.gammas ? radial<6>(rule, p.table->gauss6, z.theta)
-                           : radial<12>(rule, p.table->gauss12, z.theta);
-        }
-        if (p.gammas) {
-            for (std::size_t i = threadIdx.x; i < stride; i += blockDim.x) {
-                mergeKnot(p, z, i);
-            }
-            for (std::size_t i = threadIdx.x; i < length; i += blockDim.x) {
-                z.pairScratch[stride + i] = 0;
-            }
+    } else {
+        for (int i = threadIdx.x; i < p.m / 2; i += blockDim.x) {
+            ok &= line(p, z, rule, 2 * i + 1, z.annihilation + i * p.n);
         }
     }
-    if (invalid(z, !ok)) {
+    invalid(z, !ok);
+}
+
+__global__ void emission(Model p, Zone *zones) {
+    Zone &z = zones[blockIdx.x];
+    if (z.status) {
         return;
     }
-    for (std::size_t i = threadIdx.x; i < length; i += blockDim.x) {
-        z.annihilation[i] = 0;
-    }
-    if (p.chi > 0 && p.gammas) {
-        for (std::size_t k = threadIdx.x; k < std::size_t(p.bins); k += blockDim.x) {
-            ok &= annihilate(p, z, rule, k, stride);
+    int const half = p.m / 2, stride = half * p.n;
+    bool ok = true;
+    if (z.pairScratch) {
+        for (int r = threadIdx.x; r < half * p.bins; r += blockDim.x) {
+            ok &= project(p, z, r / half, 2 * (r % half) + 1, z.annihilation + r * p.n, stride);
+        }
+        if (invalid(z, !ok)) {
+            return;
         }
     }
-    if (invalid(z, !ok)) {
-        return;
-    }
-    if (p.chi > 0) {
-        for (std::size_t r = threadIdx.x; r < half * p.bins; r += blockDim.x) {
-            int const j = 2 * int(r % half) + 1;
-            double *row = z.annihilation + r * p.n;
-            ok &= p.gammas ? project(p, z, r / half, j, row, stride) : line(p, z, rule, j, row);
-        }
-    }
-    if (invalid(z, !ok)) {
-        return;
-    }
-    for (std::size_t k = threadIdx.x; k < std::size_t(p.bins); k += blockDim.x) {
+    for (int k = threadIdx.x; k < p.bins; k += blockDim.x) {
         double *output = z.output + k * p.n;
         for (int g = 0; g < p.n; ++g) {
             output[g] = 0;
         }
         double decay = 0;
-        for (std::size_t i = 0; i < stride; ++i) {
+        for (int i = 0; i < stride; ++i) {
             double const value = z.annihilation[k * stride + i];
             output[i % p.n] += value;
             decay += value;
         }
-        z.decay[k] = decay;
-        ok &= nonnegative(decay);
+        z.decay[k] = fmax(0., decay - z.extra[k]);
+        ok &= nonnegative(decay) && nonnegative(z.extra[k]);
     }
     invalid(z, !ok);
 }
 
-} // namespace
-
-void launchPairs(Model model, Zone *zones, int count) {
-    if (count == 0) {
+// Reuse scattering scratch in strips of adjacent ray pairs. Each lane
+// owns two losses and a private spectrum. Reduce in ray order independent
+// of tile capacity, preserving any previously assembled inverse sources.
+__global__ void production(Model p, Zone *zones, double *scratch, int slots) {
+    Zone &z = zones[blockIdx.x];
+    if (z.status) {
         return;
     }
-    if (count < 0 || !zones || !model.table || !model.bands || model.n <= 0 || model.m <= 0 ||
-        model.m % 2 || model.fields <= 0 || model.bins <= 0 || (!model.gammas && model.bins != 1) ||
-        !(model.rest > 0 && std::isfinite(model.rest) && model.b > 0 && std::isfinite(model.b)
-            && model.chi >= 0 && std::isfinite(model.chi))) {
-        throw std::invalid_argument("Invalid CUDA two-photon pair model");
+    int const fields = p.leptonTransport ? p.fields : 1;
+    int const width = p.freeBins * fields, half = p.m / 2;
+    double *base = scratch + std::size_t(blockIdx.x) * p.n * slots * width;
+    bool ok = true;
+    for (int first = 0; first < half; first += slots) {
+        int const size = min(slots, half - first);
+        for (int i = threadIdx.x; i < p.n * size; i += blockDim.x) {
+            int const g = i / size, ray = 2 * (first + i % size);
+            double *column = base + std::size_t(i) * width;
+            for (int k = 0; k < width; ++k) {
+                column[k] = 0;
+            }
+            ok &= produce(p, z, g, ray, column, 1);
+            ok &= produce(p, z, g, ray + 1, column, 1);
+        }
+        if (invalid(z, !ok)) {
+            return;
+        }
+        for (int i = threadIdx.x; i < width * p.n; i += blockDim.x) {
+            int const g = i / width, k = i % width / fields, f = i % fields;
+            int const index = k * p.n + g;
+            auto &dst = f ? z.photonFlux[index * (fields - 1) + f - 1] : z.injection[index];
+            double sum = dst;
+            for (int j = 0; j < size; ++j) {
+                sum += base[(std::size_t(g) * size + j) * width + i % width];
+            }
+            dst = sum;
+            ok &= f ? isfinite(sum) : nonnegative(sum);
+        }
+        if (invalid(z, !ok)) {
+            return;
+        }
     }
-    assemble<<<count, 64>>>(model, zones);
-    cudaError_t const err = cudaGetLastError();
-    if (err != cudaSuccess) {
-        throw std::runtime_error(std::string("Launch GR CUDA two-photon pairs: ") +
-            cudaGetErrorString(err));
+}
+
+} // namespace
+
+void launchPairs(Model m, Zone *zones, int count, double *scratch, std::size_t capacity) {
+    using grrad::detail::checkCuda;
+    initialize<<<count, 64>>>(m, zones);
+    checkCuda(cudaGetLastError());
+    if (m.ps) {
+        launchPs(m, zones, count);
     }
+    if (m.chi > 0) {
+        emitTwo<<<count, 64>>>(m, zones);
+        checkCuda(cudaGetLastError());
+        if (m.cutoff > 0) {
+            launchThree(m, zones, count);
+        }
+    }
+    emission<<<count, 64>>>(m, zones);
+    checkCuda(cudaGetLastError());
+    if (m.chi == 0) {
+        return;
+    }
+    if (m.photoionization) {
+        launchPhoto(m, zones, count);
+    }
+    if (m.inverseThreePhoton) {
+        launchInverse(m, zones, count, scratch, capacity);
+    }
+    std::size_t const row = std::size_t(count) * m.n * m.freeBins * (m.leptonTransport ? m.fields : 1);
+    if (!row || capacity < row || !scratch) {
+        throw std::invalid_argument("Insufficient GR CUDA pair production scratch space");
+    }
+    int const slots = std::min<std::size_t>(m.m / 2, capacity / row);
+    production<<<count, 128>>>(m, zones, scratch, slots);
+    checkCuda(cudaGetLastError());
 }
 
 } // namespace grrad::gpu::collisions

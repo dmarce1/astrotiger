@@ -1,4 +1,4 @@
-// Local implicit angular Compton and two-photon pair exchange. All band,
+// Local implicit angular Compton, pair and bound-state exchange. All band,
 // lepton and material iterates stay in the local Eulerian frame on device.
 #include <algorithm>
 #include <cmath>
@@ -12,7 +12,10 @@
 #include "grrad_cuda_angular.cuh"
 #include "grrad_cuda_kinetics.hpp"
 #include "grrad_cuda_material.cuh"
+#include "grrad_cuda_ps.hpp"
 #include "grrad_cuda_scatter.cuh"
+#include "grrad_cuda_shells.cuh"
+#include "grrad_cuda_three.hpp"
 #include "grrad_device.cuh"
 
 namespace grrad::gpu::collisions {
@@ -41,6 +44,15 @@ struct Workspace {
         a.trial = take(b);
         a.pairRates = take(m.rate ? b : 0);
         a.decay = take(b);
+        a.absorption = take(n);
+        a.extra = take(b);
+        a.transitions = take(m.ps || m.cooling ? b * b : 0);
+        std::size_t const flux = m.packedBins() - b;
+        a.flux = take(flux);
+        a.trialFlux = take(flux);
+        a.fluxRate = take(m.rate ? flux : 0);
+        a.photonFlux = take(flux * n);
+        a.photoFlux = take(m.photoionization ? flux * (b - m.freeBins) : 0);
         a.moments = take(m.m * f);
         a.gain = take(n * n * f);
         a.annihilation = take(b * (m.m / 2) * n);
@@ -49,13 +61,13 @@ struct Workspace {
         a.matrix = take((n + b) * (n + b));
         a.energy = take(n + b);
         a.inverse = take(n + b);
-        a.pairScratch = take(m.gammas ? (1 + b) * (m.m / 2) * n : 0);
+        a.pairScratch = take(m.gammas || m.ps || m.cutoff > 0 ? (1 + b) * (m.m / 2) * n : 0);
     }
 };
 
 __global__ void start(Model m, Zone *zones, int count, Local *local, double *photons,
     double *pairs, double dt, double *data, std::size_t stride, Ray *rays,
-    Node *nodes, Particle *particles) {
+    Node *nodes, Particle *particles, Shell *shells) {
     std::size_t const i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= count) {
         return;
@@ -65,7 +77,8 @@ __global__ void start(Model m, Zone *zones, int count, Local *local, double *pho
     Workspace{data + i * stride}.assign(m, a);
     a.local = local + i;
     a.answer = photons + i * m.n * m.fields;
-    a.abundance = pairs ? pairs + i * m.bins : nullptr;
+    a.abundance = pairs ? pairs + i * m.packedBins() : nullptr;
+    a.shells = shells ? shells + i * m.freeBins : nullptr;
     a.rays = rays + i * m.m;
     a.nodes = nodes + i * m.m * m.n;
     a.particles = particles + i * 96;
@@ -77,6 +90,21 @@ __global__ void start(Model m, Zone *zones, int count, Local *local, double *pho
     a.unit = a.local->density * (m.c * m.c);
     for (int k = 0; k < m.bins; ++k) {
         a.z[k] = a.abundance[k];
+    }
+    for (int k = 0; k < m.packedBins() - m.bins; ++k) {
+        a.flux[k] = a.abundance[m.bins + k];
+        a.trialFlux[k] = 0;
+        if (m.rate) {
+            a.fluxRate[k] = 0;
+        }
+    }
+    if (m.inverseThreePhoton) {
+        int e;
+        double const d = frexp(a.local->density, &e);
+        a.density = ldexp(d * m.quantumMantissa, m.quantumExponent + e);
+        if (!(a.density > 0 && isfinite(a.density))) {
+            return;
+        }
     }
     if (!initMaterial(m, a)) {
         return;
@@ -140,7 +168,7 @@ __global__ void seed(Model m, Zone *zones) {
         absorption += node.loss * node.fraction;
     }
     a.energy[g] = (a.initial[g * m.fields] + a.step * thermal) / m.bands[g].photon;
-    a.matrix[g * (m.n + m.bins) + g] = 1 + a.step * absorption;
+    a.absorption[g] = absorption;
 }
 
 // Positive donor elimination as in kn::eliminate. Store transfer magnitudes
@@ -148,6 +176,7 @@ __global__ void seed(Model m, Zone *zones) {
 __device__ bool counts(Model const &m, Zone &a, double unit) {
     int const n = m.n, s = n + m.bins;
     for (int i = 0; i < n; ++i) {
+        a.matrix[i * s + i] = 1 + a.step * a.absorption[i];
         for (int j = 0; j < n; ++j) {
             if (i != j) {
                 a.matrix[i * s + j] = a.step * a.gain[(i * n + j) * m.fields];
@@ -158,11 +187,16 @@ __device__ bool counts(Model const &m, Zone &a, double unit) {
         int const b = n + k;
         a.energy[b] = unit * a.abundance[k];
         for (int j = n; j < s; ++j) {
-            a.matrix[b * s + j] = b == j;
+            a.matrix[b * s + j] = b == j ? 1 : a.transitions ?
+                a.step * a.transitions[k * m.bins + j - n] : 0;
         }
+        // Lag only the surplus photon in capture and three-body decay.
+        double const extra = a.extra[k] > 0 ? a.extra[k] / (a.decay[k] + a.extra[k]) : 0;
         for (int g = 0; g < n; ++g) {
             a.matrix[g * s + b] = a.step * a.injection[k * n + g];
-            a.matrix[b * s + g] = a.step * a.output[k * n + g];
+            double const gain = a.step * a.output[k * n + g];
+            a.matrix[b * s + g] = gain * (1 - extra);
+            a.energy[g] += gain * extra * unit * a.z[k];
         }
     }
     if (a.step == 0) {
@@ -224,12 +258,33 @@ __device__ int advance(Model const &m, Zone &a, int it) {
             a.pairRates[k] = rate;
         }
     }
-    // Apply the pair mass change first, then subtract each lab band in
-    // order. Summing increments separately changes the cancellation when
-    // the gas thermal reserve is small compared with a single transfer.
+    if (m.rate && a.transitions) {
+        for (int k = 0; k < m.bins; ++k) {
+            double loss = a.decay[k];
+            for (int l = 0; l < m.bins; ++l) {
+                double const rate = a.transitions[k * m.bins + l];
+                loss += rate;
+                double const flow = rate * a.trial[k];
+                a.pairRates[k] -= flow;
+                a.pairRates[l] += flow;
+            }
+            maxLoss = fmax(maxLoss, loss);
+        }
+    }
+    double shell[4]{};
+    if (m.leptonTransport) {
+        done &= leptons::updateFlux(m, a, countUnit, maxLoss);
+        leptons::stress(m, a.trial, a.trialFlux, shell);
+    }
+    // Keep the CPU subtraction order for near-cancelling transfers.
     auto const candidate = material::mixture(m, a.trial);
-    double next[5]{a.initialGas[0], a.initialGas[1], a.initialGas[2], 1 + candidate.mass,
-        a.initialGas[4] - (candidate.mass - a.initialMass)};
+    double next[5];
+    for (int d = 0; d < 3; ++d) {
+        next[d] = a.initialGas[d] + (a.original[d] - shell[d]);
+    }
+    next[3] = 1 + candidate.mass;
+    next[4] = a.initialGas[4] + (a.original[3] - shell[3]);
+    next[4] -= candidate.mass - a.initialMass;
     for (int g = 0; g < m.n; ++g) {
         double const photon = m.bands[g].photon;
         double const energy = a.energy[g] * photon;
@@ -285,7 +340,7 @@ __device__ int advance(Model const &m, Zone &a, int it) {
             }
         }
     }
-    int const result = updateMaterial(m, a, it, done, next, candidate);
+    int const result = updateMaterial(m, a, it, done, next, candidate, shell);
     if (result <= 0) {
         return result ? -5 : 0;
     }
@@ -308,6 +363,14 @@ __device__ int advance(Model const &m, Zone &a, int it) {
             return -7;
         }
     }
+    for (int i = 0; i < m.packedBins() - m.bins; ++i) {
+        auto &value = a.abundance[m.bins + i];
+        value = !m.rate ? a.trialFlux[i] : thin ? a.fluxRate[i] * m.c :
+            (a.trialFlux[i] - value) / a.dt;
+        if (!isfinite(value)) {
+            return -7;
+        }
+    }
     return a.dt == 0 ? 1 : it + 2;
 }
 
@@ -327,25 +390,39 @@ __global__ void finish(Model m, Zone *zones, int count, int it, int *status) {
 int react(Model m, Local *local, double *photons, double *pairs, int count, double dt) {
     DeviceArray<Band> bands(m.n, m.bands);
     DeviceArray<Table> table(1, m.table);
-    DeviceArray<double> gammas(m.gammas ? m.bins : 0, m.gammas);
+    DeviceArray<double> gammas(m.gammas ? m.freeBins : 0, m.gammas);
+    double const highest = m.bands[m.n - 1].photon / m.rest;
     m.bands = bands.get();
     m.table = table.get();
     m.gammas = gammas.get();
 
+    DeviceArray<PsData> ps(m.ps ? 1 : 0, m.ps);
+    m.ps = ps.get();
+    if (m.relativisticPositronium) {
+        launchPsProjection(m, ps.get());
+    }
     Zone layout{};
     Workspace workspace{nullptr};
     workspace.assign(m, layout);
     std::size_t const n = m.n;
     std::size_t const bytes = workspace.used * sizeof(double) + sizeof(Zone) +
-        m.m * (sizeof(Ray) + n * sizeof(Node)) + 96 * sizeof(Particle);
+        m.m * (sizeof(Ray) + n * sizeof(Node)) + 96 * sizeof(Particle) + m.freeBins * sizeof(Shell);
     std::size_t const budget = 16 * 1024 * 1024;
     int const tile = std::min(count, std::max(1, int(budget / bytes)));
+    ThreeTables three(m, highest, tile);
     // Bound the redistribution workspace independently of the number of
     // cells. A single pair of rays still needs two n-by-n histograms.
     std::size_t const block = 2 * n * n * tile;
     int const slots = std::min(m.m * (m.m + 1) / 2,
         std::max(1, int(budget / sizeof(double) / block)));
-    DeviceArray<double> scratch(m.chi ? block * slots : 0), data(workspace.used * tile);
+    // Compton, pair production and cooling run consecutively. Reuse the
+    // same bounded scratch, with room for at least one donor in each row.
+    std::size_t const row = n * tile * m.freeBins * (m.leptonTransport ? m.fields : 1);
+    std::size_t const inverse = inverseStride(m);
+    std::size_t const capacity = m.chi ? std::max({block * slots, n * m.m + m.freeBins, row, inverse,
+        std::min(budget / sizeof(double), std::max(row * (m.m / 2), inverse * tile))}) : 0;
+    DeviceArray<double> scratch(capacity), data(workspace.used * tile);
+    DeviceArray<Shell> shells(std::size_t(tile) * m.freeBins);
     DeviceArray<Zone> zones(tile);
     DeviceArray<Node> nodes(tile * m.m * n);
     DeviceArray<Ray> rays(tile * m.m);
@@ -358,8 +435,8 @@ int react(Model m, Local *local, double *photons, double *pairs, int count, doub
         int const blocks = (size + 31) / 32;
         auto *z = zones.get();
         start<<<blocks, 32>>>(m, z, size, local + first, photons + first * n * m.fields,
-            pairs ? pairs + std::size_t(first) * m.bins : nullptr, dt, data.get(), workspace.used,
-            rays.get(), nodes.get(), particles.get());
+            pairs ? pairs + std::size_t(first) * m.packedBins() : nullptr, dt, data.get(), workspace.used,
+            rays.get(), nodes.get(), particles.get(), shells.get());
         checkCuda(cudaGetLastError());
         for (int it = 0; it < 256; ++it) {
             if (dt != 0 || m.rate) {
@@ -376,7 +453,10 @@ int react(Model m, Local *local, double *photons, double *pairs, int count, doub
                 checkCuda(cudaGetLastError());
                 scatter::launch(m, z, size, scratch.get(), slots);
                 if (m.bins) {
-                    launchPairs(m, z, size);
+                    launchPairs(m, z, size, scratch.get(), capacity);
+                    if (m.cooling && m.chi) {
+                        launchCooling(m, z, size, scratch.get(), capacity);
+                    }
                 }
             }
             finish<<<blocks, 32>>>(m, z, size, it, flags.get());
