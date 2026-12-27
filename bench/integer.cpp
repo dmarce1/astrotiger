@@ -9,8 +9,8 @@
 #include <stdexcept>
 #include <string_view>
 #include <type_traits>
-#include <vector>
 
+#include "buffer.hpp"
 #include "cpu_timer.hpp"
 #include "formats.hpp"
 
@@ -22,7 +22,7 @@ using unpack_type = std::conditional_t<O == unpack_f32, float, double>;
 template <class T>
 struct field {
     inputs const &src;
-    std::vector<T> a, b, out;
+    cpu_bench::buffer<T> a, b, out;
 
     explicit field(inputs const &data) : src(data) {
         if constexpr (std::is_floating_point_v<T>) {
@@ -37,6 +37,7 @@ struct field {
             }
         }
         out.resize(a.size());
+        cpu_bench::check_alignment(a, b, out);
     }
 
     double value(std::size_t i) const {
@@ -104,6 +105,7 @@ struct field {
 template <std::size_t N>
 struct suite {
     static constexpr auto n = (4096 / N) * N;
+    static constexpr int formats = 5;
     inputs src{n};
     field<float> f{src};
     field<double> d{src};
@@ -112,12 +114,22 @@ struct suite {
     field<bfp::hybrid_block<N>> hybrid{src};
 
     template <op O>
+    static auto destinations() {
+        std::array<cpu_bench::buffer<unpack_type<O>>, formats> dst;
+        if constexpr (O == unpack_f32 || O == unpack_f64) {
+            for (auto &v : dst) {
+                v.resize(n);
+                cpu_bench::check_alignment(v);
+            }
+        }
+        return dst;
+    }
+
+    template <op O>
     void run() {
-        constexpr int formats = 5;
         constexpr int rounds = 2 * formats;
         constexpr bool unpack = O == unpack_f32 || O == unpack_f64;
-        std::array<std::vector<unpack_type<O>>, formats> dst;
-        if constexpr (unpack) for (auto &v : dst) v.resize(n);
+        auto dst = destinations<O>();
         std::array<sample, formats> timers{
             f.template timer<O>(n, dst[0].data()), d.template timer<O>(n, dst[1].data()),
             old.template timer<O>(n, dst[2].data()), integer.template timer<O>(n, dst[3].data()),
@@ -170,9 +182,14 @@ void profile(std::string_view name) {
 }
 
 template <std::size_t N>
-void measure_width() {
+void measure_width(bool check_layout) {
     suite<N> s;
-    operations(s);
+    if (check_layout) {
+        s.template destinations<unpack_f32>();
+        s.template destinations<unpack_f64>();
+    } else {
+        operations(s);
+    }
 }
 
 } // namespace formats
@@ -188,15 +205,17 @@ int main(int argc, char **argv) {
         else throw std::invalid_argument("unknown mode");
         return 0;
     }
-    if (argc != 1) return 1;
-    std::cout << "width,operation,float_ns,double_ns,bfp_ns,integer_ns,hybrid_ns\n"
-              << std::fixed << std::setprecision(8);
-    formats::measure_width<1>();
-    formats::measure_width<3>();
-    formats::measure_width<7>();
-    formats::measure_width<16>();
-    formats::measure_width<32>();
-    formats::measure_width<37>();
-    formats::measure_width<64>();
-    formats::measure_width<100>();
+    bool const check_layout = argc == 2 && std::string_view(argv[1]) == "--check-layout";
+    if (argc != 1 && !check_layout) return 1;
+    if (!check_layout)
+        std::cout << "width,operation,float_ns,double_ns,bfp_ns,integer_ns,hybrid_ns\n"
+                  << std::fixed << std::setprecision(8);
+    formats::measure_width<1>(check_layout);
+    formats::measure_width<3>(check_layout);
+    formats::measure_width<7>(check_layout);
+    formats::measure_width<16>(check_layout);
+    formats::measure_width<32>(check_layout);
+    formats::measure_width<37>(check_layout);
+    formats::measure_width<64>(check_layout);
+    formats::measure_width<100>(check_layout);
 }

@@ -6,9 +6,9 @@
 #include <iomanip>
 #include <iostream>
 #include <random>
-#include <vector>
 
 #include <bfp/bfp.hpp>
+#include "buffer.hpp"
 #include "cpu_timer.hpp"
 
 namespace {
@@ -56,9 +56,10 @@ template<std::size_t N>
 void run() {
     using block = bfp::block<N>;
     constexpr std::size_t count = 4096 / N;
-    std::vector<double> doubles(count * N);
-    std::vector<float> floats(count * N);
-    std::vector<block> a(count), b(count), out(count);
+    cpu_bench::buffer<double> doubles(count * N);
+    cpu_bench::buffer<float> floats(count * N);
+    cpu_bench::buffer<block> a(count), b(count), out(count);
+    cpu_bench::check_alignment(doubles, floats, a, b, out);
     std::mt19937_64 rng(20261227 + N);
     std::uniform_real_distribution<double> dist(-1.0, 1.0);
     for (std::size_t i = 0; i < count; ++i) {

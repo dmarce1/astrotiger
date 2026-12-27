@@ -2,8 +2,8 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
-#include <vector>
 
+#include "buffer.hpp"
 #include "cpu_timer.hpp"
 #include "formats.hpp"
 
@@ -52,11 +52,12 @@ struct cpu {
     static constexpr std::size_t count = 4096 / N;
     static constexpr std::size_t n = count * N;
     inputs src{n};
-    std::vector<block> a, b, out;
-    std::vector<float> f, df, bf;
-    std::vector<double> d, fd, bd;
+    cpu_bench::buffer<block> a, b, out;
+    cpu_bench::buffer<float> f, df, bf;
+    cpu_bench::buffer<double> d, fd, bd;
 
     cpu() : a(count), b(count), out(count), f(n), df(n), bf(n), d(n), fd(n), bd(n) {
+        cpu_bench::check_alignment(a, b, out, f, df, bf, d, fd, bd);
         for (std::size_t j = 0; j < count; ++j) {
             a[j] = block::load(src.dx.data() + j * N);
             b[j] = block::load(src.dy.data() + j * N);

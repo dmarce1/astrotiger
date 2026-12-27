@@ -11,9 +11,9 @@
 #include <random>
 #include <stdexcept>
 #include <type_traits>
-#include <vector>
 
 #include <bfp/bfp.hpp>
+#include "buffer.hpp"
 
 namespace formats {
 
@@ -30,10 +30,11 @@ inline constexpr char const *names[] = {
 // Positive and negative dyadic inputs with at most 20 significant bits.
 // Both input arrays are exactly representable by every tested format.
 struct inputs {
-    std::vector<float> x, y;
-    std::vector<double> dx, dy;
+    cpu_bench::buffer<float> x, y;
+    cpu_bench::buffer<double> dx, dy;
 
     explicit inputs(std::size_t n) : x(n), y(n), dx(n), dy(n) {
+        cpu_bench::check_alignment(x, y, dx, dy);
         std::mt19937 gen(20261227);
         auto sample = [&] {
             auto const u = gen();
