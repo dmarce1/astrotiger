@@ -1,6 +1,9 @@
-# Five CPU formats on MrCharlie
+# Five CPU formats on MrCharlie with up to 4,096 values per array
 
-27 December 2026 · [AVX2](hybrid_avx2.csv) · [AVX-512VL, 256 bits](hybrid_avx512vl.csv) · [AVX-512, 512 bits](hybrid.csv) · [Benchmark](../bench/integer.cpp) · [Nine runs](runs/)
+These measurements used the 4,096-value benchmark at `58b5aba`. See the
+[1,024-value comparison](l1/README.md) for the current CPU benchmark.
+
+27 December 2026 · [AVX2](hybrid_avx2.csv) · [AVX-512VL, 256 bits](hybrid_avx512vl.csv) · [AVX-512, 512 bits](hybrid.csv) · [Benchmark](https://github.com/dmarce1/bfp/blob/58b5abac3139c3d4845b91afb4df70144733c45a/bench/integer.cpp) · [Nine runs](runs/)
 
 **Full-width AVX-512 had the lowest arithmetic time for float and each BFP
 format in all three rounds.** Hybrid BFP averaged 1.4012 ns/value on AVX-512.

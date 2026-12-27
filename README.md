@@ -5,12 +5,12 @@ Header-only C++17 block floating point for CPUs and CUDA. A `bfp::block<N>` hold
 `mantissa[i] * 2^exponent`. Any positive compile-time width that fits in memory
 is allowed. The default is 32.
 
-The [five-way MrCharlie benchmark](docs/hybrid.md) compares all three BFP
-policies with float and double using matched buffer offsets and a warmup
-before every sample. Each build covers 112 width and operation pairs.
-Each build ran first, second and third once. The [nine raw CSVs](docs/runs/)
-produce the three-run medians for [AVX2](docs/hybrid_avx2.csv),
-[256-bit AVX-512VL](docs/hybrid_avx512vl.csv) and [AVX-512](docs/hybrid.csv).
+The [1,024-value MrCharlie benchmark](docs/l1/README.md) compares all three BFP
+policies with float and double. Each build ran first, second and third once.
+The [nine raw CSVs](docs/l1/runs/) give three-run medians for
+[AVX2](docs/l1/avx2.csv), [256-bit AVX-512VL](docs/l1/vl.csv) and
+[AVX-512](docs/l1/avx512.csv). The [4,096-value study](docs/hybrid.md)
+covers the same 112 width and operation pairs per format and build.
 The [earlier three-way comparison](docs/formats.md) also covers CUDA
 on MrCharlie and Queen Bee.
 
@@ -46,7 +46,7 @@ float, double or integral. Arithmetic normalizes each result separately.
 | `bfp::hybrid_block<N>` | Integer | Binary64 |
 
 Use `bfp::hybrid_block<N>` for the split measured in the
-[five-way MrCharlie comparison](docs/hybrid.md). Operators select kernels
+[five-way MrCharlie comparison](docs/l1/README.md). Operators select kernels
 at compile time and keep the same mantissas and exponent in memory. A block
 multiplier and a scalar of the same value can give different results near a
 rounding boundary. Use the integer policy when exact rounding matters for
@@ -103,7 +103,10 @@ ctest --test-dir build --output-on-failure
 ./build/bfp_integer_bench
 ```
 
-The CPU benchmarks align the base of each data array to 4 KiB. Run
+The CPU benchmarks use the largest number of complete blocks that fits
+in 1,024 values. Native arrays have the same length. This limits two
+double inputs and one output to 24 KiB. Every data array starts on a
+4 KiB boundary. Run
 `./build/bfp_integer_bench --check-layout` to verify the buffers without timing.
 The timers run the same calibrated batch for at least 6 ms before recording
 each sample. To combine repeated five-way runs, use
