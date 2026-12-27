@@ -1881,8 +1881,8 @@ described in Appendix A. The reference K is constant and the paper's
 parameter c is fixed at 1. Validate custom parameters once before calling
 the pointwise kernels directly. The DG constructor does this automatically.
 `stableStep` bounds the hyperbolic CFL step. Strong damping can require
-a smaller step. This CPU solver targets smooth vacuum data. Matter coupling,
-puncture limiting, AMR and nonperiodic boundaries are outside this solver.
+a smaller step. The vacuum driver targets smooth data. Puncture limiting,
+AMR and nonperiodic boundaries are outside this solver.
 
 The one-period gauge wave gave these combined field errors on MrCharlie
 (Release, amplitude 0.1, CFL 0.5). Columns are the number of nodes per cell.
@@ -1893,6 +1893,75 @@ The one-period gauge wave gave these combined field errors on MrCharlie
 | 16 | 6.4288e-2 | 7.0512e-4 | 1.8859e-5 |
 | 32 | 1.7224e-2 | 8.6879e-5 | 1.1512e-6 |
 | 64 | 4.3769e-3 | 1.0826e-5 | 7.1476e-8 |
+
+## Valencia GRHD coupled to FO-CCZ4
+
+`grhd_flrw` evolves a homogeneous expanding ideal gas. `grhd_wave` adds a
+periodic density and pressure perturbation. Both use harmonic slicing, zero
+shift and units $G=c=1$. The geometry and the fluid evolve together.
+
+```sh
+cmake --build build --target astrotiger fo_ccz4_tests
+ctest --test-dir build -R '^(Valencia|FoCcz4|Problems.Grhd)' --output-on-failure
+./build/astrotiger --run.problem=grhd_flrw --hydro.gamma=2
+./build/astrotiger --run.problem=grhd_wave --grid.cellsPerAxis=32 --grid.order=3
+```
+
+Each run reports the fractional change in integrated baryon mass and the
+L2 norms of the matter-corrected Hamiltonian and momentum constraints.
+The final nodal profiles go to `grhd_flrw.csv` or `grhd_wave.csv` unless
+`--output.enabled=false`. The velocity columns contain Eulerian $v^i$.
+Constraint diagnostics use periodic centered differences of cell averages
+at order 1 and element-interior spatial derivatives at orders 2–4.
+
+The initial slice has $K=-0.6$, $K_{ij}=K\gamma_{ij}/3$, $v^i=0$ and
+$\gamma_{ij}=\psi^4\delta_{ij}$. The wave uses
+$\psi=1+10^{-4}\sin(2\pi x)$, while the homogeneous problem uses $\psi=1$.
+The Hamiltonian constraint fixes $16\pi E=-8\psi^{-5}\Delta\psi+2K^2/3$.
+Rest mass accounts for three quarters of this initial energy. The
+homogeneous test at $\Gamma=2$ compares with the analytic Friedmann
+solution in harmonic time, $\alpha=a^3$, $\rho=\rho_0/a^3$, $p=p_0/a^6$.
+For the use of homogeneous and perturbed cosmologies as numerical
+relativity tests see [Macpherson et al.](https://arxiv.org/abs/1611.05447).
+
+On MrCharlie, the order-4 homogeneous run with 12 cells and $\Gamma=2$ at
+$t=0.5$ gave relative errors below $5\times10^{-13}$ in lapse, conformal
+factor, density, pressure and $K$. With the order-3 wave at $t=0.25$ and
+$\Gamma=5/3$, doubling the grid from 8 to 16, 32 and 64 cells reduced the
+combined L2 constraint residual by a factor of about four per refinement.
+The largest relative baryon mass change across those runs was
+$4.85\times10^{-16}$.
+
+### Variables and coupling
+
+`valencia::Dg<dimensions, order>` in `include/valencia_coupled.hpp` evolves
+58 spacetime fields and five conservative fluid fields per node. Initialize
+`valencia::State` with FO-CCZ4 data and `valencia::fromPrimitive` on that
+same geometry. The [Valencia formulation](https://doi.org/10.1086/303604)
+uses $W=(1-\gamma_{ij}v^iv^j)^{-1/2}$, $D=\rho W$,
+$E=\rho h W^2-p$ and $S_i=(E+p)v_i$. The stored order is
+$\sqrt{\det\gamma}\,(S_x,S_y,S_z,D,E-D)$. Primitive recovery uses the
+SRHD pressure solve with $|S|^2=\gamma^{ij}S_iS_j$. The ideal-gas index
+`hydro.gamma` defaults to 5/3 and must satisfy $1<\Gamma\le 2$.
+Exact vacuum is represented by five zeros. Other states require positive
+rest density and pressure and a subluminal velocity.
+
+At each predictor and corrector evaluation, the fluid sources use the
+lapse, shift, spatial metric, their first derivatives and the extrinsic
+curvature. The Einstein sources use the undensitized total energy,
+momentum and stress following
+[Dumbser et al., Eq. (34)](https://arxiv.org/pdf/1909.03455#page=7).
+The Hamiltonian and momentum residuals include $-16\pi E$ and $-8\pi S_i$.
+Setting `valencia::Parameters::fixedMetric` to true in the library holds a
+stationary background fixed for test-fluid runs.
+
+The CPU grid is a periodic unit box in one to three dimensions. Order 1
+uses a first-order finite-volume update for discontinuities. Orders 2–4
+use unlimited ADER-DG for smooth solutions. The fluid update differentiates
+the conservative fluxes and uses one HLL flux per face with the curved-space
+acoustic speeds. The spacetime update retains the FO-CCZ4 path fluctuations.
+There is no high-order shock limiter, atmosphere reset, AMR or checkpoint
+support in this solver. An inadmissible fluid state raises an error.
 
 ## Visualization and restart
 
