@@ -1,0 +1,245 @@
+diff --git a/benchmark/amr_mhd_nested/serial.cpp b/benchmark/amr_mhd_nested/serial.cpp
+index 6066082..fce2863 100644
+--- a/benchmark/amr_mhd_nested/serial.cpp
++++ b/benchmark/amr_mhd_nested/serial.cpp
+@@ -1,0 +2,2 @@
++#include <functional>
++#include <span>
+@@ -22,0 +25,4 @@ std::vector<std::vector<double>> magneticBatches(
++bool magneticBatches(size_t, MagneticTraffic &, std::function<MagneticJob(size_t)> const &,
++    std::function<void()> const &, std::function<void(size_t, std::span<double const>)> const &) {
++    throw std::logic_error("Not a single-site run");
++}
+diff --git a/include/amr_magnetic_launch.hpp b/include/amr_magnetic_launch.hpp
+index fa23f9a..cb6ae4d 100644
+--- a/include/amr_magnetic_launch.hpp
++++ b/include/amr_magnetic_launch.hpp
+@@ -5,0 +6 @@
++#include <span>
+@@ -33,2 +34,6 @@ struct MagneticTraffic {
+-std::vector<std::vector<double>> magneticBatches(std::vector<MagneticJob> jobs,
+-    MagneticTraffic &traffic, std::function<void()> const &local);
++// Pack one remote owner at a time. Each successful reply may be unpacked
++// concurrently with later packs and local work. All callbacks finish before
++// return or throw. A physical rejection returns false after draining.
++bool magneticBatches(size_t count, MagneticTraffic &traffic,
++    std::function<MagneticJob(size_t)> const &pack, std::function<void()> const &local,
++    std::function<void(size_t, std::span<double const>)> const &unpack);
+diff --git a/src/amr_magnetic_launch.cpp b/src/amr_magnetic_launch.cpp
+index 06e31ea..d3d20f8 100644
+--- a/src/amr_magnetic_launch.cpp
++++ b/src/amr_magnetic_launch.cpp
+@@ -1 +0,0 @@
+-#include <algorithm>
+@@ -4,0 +4 @@
++#include <span>
+@@ -38,9 +38,4 @@ namespace amr::distributed {
+-std::vector<std::vector<double>> magneticBatches(std::vector<MagneticJob> jobs,
+-    MagneticTraffic &traffic, std::function<void()> const &local) {
+-    auto const count = jobs.size();
+-    std::vector<std::vector<double>> replies(count);
+-    if (std::none_of(jobs.begin(), jobs.end(), [](auto const &job) { return !job.shape.empty(); })) {
+-        local();
+-        return replies;
+-    }
+-    std::vector<hpx::future<std::vector<double>>> pending(count);
++bool magneticBatches(size_t count, MagneticTraffic &traffic,
++    std::function<MagneticJob(size_t)> const &pack, std::function<void()> const &local,
++    std::function<void(size_t, std::span<double const>)> const &unpack) {
++    std::vector<hpx::future<size_t>> pending(count);
+@@ -49 +43,0 @@ std::vector<std::vector<double>> magneticBatches(std::vector<MagneticJob> jobs,
+-        auto const &sites = workerTargets();
+@@ -51,4 +45,28 @@ std::vector<std::vector<double>> magneticBatches(std::vector<MagneticJob> jobs,
+-            if (!jobs[i].shape.empty()) {
+-                traffic.bytes += jobs[i].bytes();
+-                ++traffic.buffers;
+-                pending[i] = hpx::async<magneticWorker_action>(sites.at(i), std::move(jobs[i]));
++            auto job = pack(i);
++            if (job.shape.empty()) {
++                continue;
++            }
++            auto const bytes = job.bytes();
++            auto reply = hpx::async<magneticWorker_action>(
++                workerTargets().at(i), std::move(job)).share();
++            traffic.bytes += bytes;
++            ++traffic.buffers;
++            // Keep the predecessor until attachment succeeds. The shared
++            // reference also lets us read the result without a vector copy.
++            std::exception_ptr attachmentFailure;
++            try {
++                pending[i] = reply.then(hpx::launch::sync, [i, &unpack](auto ready) {
++                    auto const &data = ready.get();
++                    if (!data.empty()) {
++                        unpack(i, data);
++                    }
++                    return data.size();
++                });
++            } catch (...) {
++                attachmentFailure = std::current_exception();
++            }
++            if (attachmentFailure) {
++                // HPX may resume this task on a different worker. Leave
++                // the catch before suspending on the predecessor.
++                reply.wait();
++                std::rethrow_exception(attachmentFailure);
+@@ -61,4 +79,6 @@ std::vector<std::vector<double>> magneticBatches(std::vector<MagneticJob> jobs,
+-    // Even if a local predictor fails, finish the outstanding work before
+-    // the integrator can roll back or begin another stage.
+-    for (size_t i = 1; i < count; ++i) {
+-        if (pending[i].valid()) {
++
++    // Fold counters on the driver only. A hard error takes precedence over
++    // a retry, even when an earlier owner rejected its physical state.
++    bool accepted = true;
++    for (auto &task : pending) {
++        if (task.valid()) {
+@@ -66,2 +86,2 @@ std::vector<std::vector<double>> magneticBatches(std::vector<MagneticJob> jobs,
+-                replies[i] = pending[i].get();
+-                traffic.bytes += replies[i].size() * sizeof(double);
++                auto const words = task.get();
++                traffic.bytes += words * sizeof(double);
+@@ -68,0 +89 @@ std::vector<std::vector<double>> magneticBatches(std::vector<MagneticJob> jobs,
++                accepted &= words != 0;
+@@ -77 +98 @@ std::vector<std::vector<double>> magneticBatches(std::vector<MagneticJob> jobs,
+-    return replies;
++    return accepted;
+diff --git a/src/amr_mhd.cpp b/src/amr_mhd.cpp
+index b7c9999..b06a958 100644
+--- a/src/amr_mhd.cpp
++++ b/src/amr_mhd.cpp
+@@ -11,0 +12 @@
++#include <span>
+@@ -1722,4 +1723,12 @@ void MHD<D, N>::patchTerms(int first, int last, int tick, double fineDt) {
+-    auto const count = ownerSites_;
+-    std::vector<distributed::MagneticJob> jobs(count);
+-    std::vector<size_t> sizes(count);
+-    for (size_t p = 0; p < size(); ++p) {
++    // Morton ownership can interleave patches. Link them backwards once so
++    // each owner traverses its active patches in the original layout order.
++    struct Batch {
++        int first = -1, patches = 0;
++        size_t words = 0, cells = 0;
++    };
++    if (size() > size_t(std::numeric_limits<int>::max())) {
++        throw std::overflow_error("Too many distributed MHD patches");
++    }
++    std::vector<Batch> batches(ownerSites_);
++    std::vector<int> next(size());
++    for (size_t p = size(); p-- != 0;) {
+@@ -1727,5 +1736,5 @@ void MHD<D, N>::patchTerms(int first, int last, int tick, double fineDt) {
+-            auto const &[level, box] = region(p);
+-            auto &shape = jobs[owners_[p]].shape;
+-            shape.push_back(level);
+-            for (int d = 0; d < D; ++d) {
+-                shape.push_back(box.span(d));
++            auto &batch = batches[owners_[p]];
++            size_t const cells = region(p).box.volume();
++            size_t const stride = termStride(tick >= 0 && tick % ticks(p) != 0);
++            if (cells > (std::vector<double>().max_size() - batch.words) / stride) {
++                throw std::overflow_error("Distributed MHD payload exceeds vector capacity");
+@@ -1733,3 +1742,5 @@ void MHD<D, N>::patchTerms(int first, int last, int tick, double fineDt) {
+-            bool const waiting = tick >= 0 && tick % ticks(p) != 0;
+-            sizes[owners_[p]] += box.volume() * termStride(waiting);
+-            traffic_.cells += box.volume();
++            next[p] = std::exchange(batch.first, int(p));
++            ++batch.patches;
++            batch.words += cells * stride;
++            batch.cells += cells;
++            traffic_.cells += cells;
+@@ -1738,16 +1749,16 @@ void MHD<D, N>::patchTerms(int first, int last, int tick, double fineDt) {
+-    for (size_t i = 1; i < count; ++i) {
+-        auto &job = jobs[i];
+-        job.dimensions = D;
+-        job.order = N;
+-        job.width = width_;
+-        job.finest = last_;
+-        job.fineSteps = lastFineSteps_;
+-        job.tick = tick;
+-        job.fineDt = fineDt;
+-        job.cleaningSpeed = ch_;
+-        std::copy_n(background_.begin(), D, job.background.begin());
+-        job.data.reserve(sizes[i]);
+-    }
+-    for (size_t p = 0; p < size(); ++p) {
+-        if (owners_[p] && active(p)) {
+-            packTerms(p, jobs[owners_[p]].data, false, tick);
++    auto const pack = [&](size_t i) {
++        auto const &batch = batches[i];
++        distributed::MagneticJob job{D, N, width_, last_, lastFineSteps_, tick, fineDt, ch_,
++            {}, {}, {}};
++        if (batch.patches) {
++            std::copy_n(background_.begin(), D, job.background.begin());
++            job.shape.reserve(size_t(batch.patches) * (D + 1));
++            job.data.reserve(batch.words);
++            for (int p = batch.first; p >= 0; p = next[p]) {
++                auto const &[level, box] = region(p);
++                job.shape.push_back(level);
++                for (int d = 0; d < D; ++d) {
++                    job.shape.push_back(box.span(d));
++                }
++                packTerms(p, job.data, false, tick);
++            }
+@@ -1755,2 +1766,15 @@ void MHD<D, N>::patchTerms(int first, int last, int tick, double fineDt) {
+-    }
+-    auto const replies = distributed::magneticBatches(std::move(jobs), traffic_, [&] {
++        return job;
++    };
++    // A waiting parent's partial rhs_ has already been sent before this
++    // owner's reply can arrive. The skin predictor below only writes
++    // prediction_ and predictorA_. Remote writes here touch rhs_ and emf_.
++    auto const unpack = [&](size_t i, std::span<double const> input) {
++        auto const &batch = batches[i];
++        if (input.size() != batch.cells * termStride(false)) {
++            throw std::runtime_error("Invalid distributed MHD residual size");
++        }
++        for (int p = batch.first; p >= 0; p = next[p]) {
++            unpackTerms(p, input, true, tick);
++        }
++    };
++    auto const local = [&] {
+@@ -1781,17 +1805,3 @@ void MHD<D, N>::patchTerms(int first, int last, int tick, double fineDt) {
+-    });
+-    std::vector<std::span<double const>> input(count);
+-    for (size_t i = 1; i < count; ++i) {
+-        input[i] = std::span<double const>(replies[i]);
+-    }
+-    for (size_t p = 0; p < size(); ++p) {
+-        if (owners_[p] && active(p)) {
+-            if (replies[owners_[p]].empty()) {
+-                throw BadState{};
+-            }
+-            unpackTerms(p, input[owners_[p]], true, tick);
+-        }
+-    }
+-    for (auto const &rest : input) {
+-        if (!rest.empty()) {
+-            throw std::runtime_error("Unused distributed MHD residuals");
+-        }
++    };
++    if (!distributed::magneticBatches(ownerSites_, traffic_, pack, local, unpack)) {
++        throw BadState{};
+diff --git a/tests/test_amr_mhd.cpp b/tests/test_amr_mhd.cpp
+index f1c24e2..f3cd81d 100644
+--- a/tests/test_amr_mhd.cpp
++++ b/tests/test_amr_mhd.cpp
+@@ -680,0 +681 @@ TEST(AmrMHD, DistributedIdlePeersDoNotSendEmptyBatches) {
++    using amr::distributed::MagneticJob;
+@@ -681,0 +683 @@ TEST(AmrMHD, DistributedIdlePeersDoNotSendEmptyBatches) {
++    size_t owner = 0;
+@@ -683,2 +685,7 @@ TEST(AmrMHD, DistributedIdlePeersDoNotSendEmptyBatches) {
+-    auto const replies = amr::distributed::magneticBatches(
+-        std::vector<amr::distributed::MagneticJob>(3), traffic, [&] { ++calls; });
++    auto const idle = [&](size_t i) {
++        EXPECT_EQ(i, ++owner);
++        return MagneticJob{};
++    };
++    auto const unexpected = [](size_t, auto) { ADD_FAILURE() << "Unpacking an idle owner"; };
++    EXPECT_TRUE(amr::distributed::magneticBatches(
++        3, traffic, idle, [&] { ++calls; }, unexpected));
+@@ -686 +693 @@ TEST(AmrMHD, DistributedIdlePeersDoNotSendEmptyBatches) {
+-    EXPECT_EQ(replies.size(), 3u);
++    EXPECT_EQ(owner, 2u);
+@@ -688,0 +696,3 @@ TEST(AmrMHD, DistributedIdlePeersDoNotSendEmptyBatches) {
++    owner = 0;
++    EXPECT_THROW(amr::distributed::magneticBatches(3, traffic, idle,
++        [] { throw std::runtime_error("local failure"); }, unexpected), std::runtime_error);

@@ -1,0 +1,6 @@
+handle double-vector=8 size_t=8
+rollback exact dt=5e-06 buffers=8 bytes=462256 cells=528
+passed sites=2 delayed, idle, launch, attach, local, remote, unpack, reject, malformed
+handle double-vector=8 size_t=8
+rollback exact dt=5e-06 buffers=16 bytes=667120 cells=720
+passed sites=3 delayed, idle, launch, attach, local, remote, unpack, reject, malformed
