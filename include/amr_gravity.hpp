@@ -24,6 +24,7 @@
 #include "amr_moment_sum.hpp"
 #include "amr_parallel.hpp"
 #include "amr_particles.hpp"
+#include "amr_poisson.hpp"
 #include "dark_matter.hpp"
 #include "gravity.hpp"
 #include "gravity_kick.hpp"
@@ -46,7 +47,8 @@ class PeriodicGravity {
     double length_;
     double constant_;
     int width_ = 0;
-    std::unique_ptr<gravity::Solver> solver_;
+    std::unique_ptr<gravity::Solver> solver_;    // Single-locality path only.
+    std::unique_ptr<distributed::PeriodicPoisson> poisson_;
     std::vector<Diagnostics> diagnostics_;    // Only the Poisson solver needs these.
     std::vector<size_t> counts_, offsets_;
     // Interleaved xyz components. Remote owners take over the received
@@ -63,7 +65,6 @@ class PeriodicGravity {
     std::span<dark_matter::Particle const> bodies_;
     std::optional<distributed::ParticleBatch> batch_;
     double peak_ = 0;
-    std::exception_ptr particleFailure_;
 
     // Intersect a leaf cell at resolution n with the Poisson grid at
     // resolution width_. The common lattice has spacing 1/(n*width_).
@@ -95,7 +96,38 @@ class PeriodicGravity {
         }
     }
 
-    void solveRoot(Buffers const &densities, Buffers &forces, double dt,
+    void prepareSolver() {
+        if (batch_.has_value() != (mixed_ && counts_.size() > 1)) {
+            throw std::invalid_argument("Distributed particle ownership must match the gravity solve");
+        }
+        // O(active cells) storage. Do not expand the entire domain to
+        // the resolution of a possibly very small, deeply refined patch.
+        size_t const cells = mesh_.cells();
+        // A centered periodic gradient vanishes on a two-cell mesh.
+        int width = mixed_ ? 4 : 2;
+        while (size_t(width) * width * width < cells) {
+            width *= 2;
+        }
+        if (width != width_) {
+            if (counts_.size() > 1) {
+                poisson_ = std::make_unique<distributed::PeriodicPoisson>(width, length_, constant_);
+            } else {
+                solver_.reset();
+                solver_ = std::make_unique<gravity::Solver>(width, length_,
+                    gravity::Options{.boundary = gravity::Boundary::periodic,
+                        .gravitationalConstant = constant_, .tolerance = 1.e-11});
+            }
+            width_ = width;
+        }
+    }
+
+    double const *density(Buffers const &densities, size_t p) const {
+        size_t const owner = mesh_.owner(p);
+        return owner ? densities[owner].data() + offsets_[p] :
+                       std::begin(mesh_.state(p).getDensity()[0]);
+    }
+
+    void project(Buffers const &densities, double dt,
         std::span<dark_matter::Particle> initial) {
         // The single-site path gathers directly from the potential. In a
         // distributed batch the owners have already drifted their particles.
@@ -112,22 +144,6 @@ class PeriodicGravity {
                 particles_->kickDrift(*solver_, 0.5 * dt, dt);
             }
         }
-        // O(active cells) storage. Do not expand the entire domain to
-        // the resolution of a possibly very small, deeply refined patch.
-        size_t const cells = mesh_.cells();
-        // A centered periodic gradient vanishes on a two-cell mesh.
-        int width = mixed_ ? 4 : 2;
-        while (size_t(width) * width * width < cells) {
-            width *= 2;
-        }
-        if (width != width_) {
-            solver_.reset();
-            solver_ = std::make_unique<gravity::Solver>(width, length_,
-                gravity::Options{.boundary = gravity::Boundary::periodic,
-                    .gravitationalConstant = constant_, .tolerance = 1.e-11});
-            width_ = width;
-        }
-        diagnostics_.resize(mesh_.size());
         for (size_t site = 1; site < counts_.size(); ++site) {
             if (densities[site].size() < counts_[site] ||
                 (!batch_ && densities[site].size() != counts_[site])) {
@@ -137,18 +153,8 @@ class PeriodicGravity {
         if (batch_) {
             batch_->receiveRoot(densities, counts_);
         }
-        for (size_t site = 0; site < counts_.size(); ++site) {
-            auto &out = site ? forces[site] : acceleration_;
-            size_t const size = 3 * counts_[site];
-            out.reserve(size + (batch_ ? batch_->forceSize(site) : 0) + (site != 0));
-            out.resize(size);
-        }
-        auto const density = [&](size_t p) {
-            size_t const owner = mesh_.owner(p);
-            return owner ? densities[owner].data() + offsets_[p] :
-                           std::begin(mesh_.state(p).getDensity()[0]);
-        };
-        auto rho = solver_->scalarSource();
+        int const width = width_;
+        auto rho = poisson_ ? poisson_->scalarSource() : solver_->scalarSource();
         std::fill(rho.begin(), rho.end(), 0.);
         // Several leaves may deposit into the same cell. Sum in layout
         // order, using the Poisson cell volume as the denominator.
@@ -156,7 +162,7 @@ class PeriodicGravity {
             auto const &[level, box] = mesh_.region(p);
             int const n = mesh_.baseWidth() << level;
             double const invVolume = 1. / (double(n) * n * n);
-            auto const *means = density(p);
+            auto const *means = density(densities, p);
             forEach(box, [&](auto x) {
                 double const coefficient = means[box.flatten(x)] * invVolume;
                 overlaps(x, n, [&](int i, int j, int k, double volume) {
@@ -169,9 +175,19 @@ class PeriodicGravity {
         } else if (batch_) {
             peak_ = batch_->deposit(rho, width);
         }
-        residual_ = solver_->solve(rho).final.relativeResidual;
+    }
+
+    void interpolate(Buffers const &densities, Buffers &forces, auto const &field) {
+        int const width = width_;
+        diagnostics_.resize(mesh_.size());
+        for (size_t site = 0; site < counts_.size(); ++site) {
+            auto &out = site ? forces[site] : acceleration_;
+            size_t const size = 3 * counts_[site];
+            out.reserve(size + (batch_ ? batch_->forceSize(site) : 0) + (site != 0));
+            out.resize(size);
+        }
         if (batch_) {
-            batch_->gather(*solver_, width, acceleration_, forces);
+            batch_->gather(field, width, acceleration_, forces);
         }
 
         // Gather with the volume adjoint of deposition. The periodic
@@ -180,7 +196,7 @@ class PeriodicGravity {
         forPatches(mesh_.size(), [&](size_t p) {
             auto const &[level, box] = mesh_.region(p);
             int const n = mesh_.baseWidth() << level;
-            auto const *means = density(p);
+            auto const *means = density(densities, p);
             auto &patch = diagnostics_[p];
             size_t const owner = mesh_.owner(p);
             auto &buffer = owner ? forces[owner] : acceleration_;
@@ -191,9 +207,9 @@ class PeriodicGravity {
                 Vector g{};
                 double phi = 0;
                 overlaps(x, n, [&](int i, int j, int k, double volume) {
-                    auto const force = solver_->acceleration(i, j, k);
+                    auto const force = field.acceleration(i, j, k);
                     double const weight = volume * invVolume;
-                    phi += weight * solver_->potential(i, j, k);
+                    phi += weight * field.potential(i, j, k);
                     for (int d = 0; d < 3; ++d) {
                         g[d] += weight * force[d];
                     }
@@ -221,15 +237,18 @@ class PeriodicGravity {
         if (particles_) {
             binding += particles_->potentialEnergy(*solver_) / volume;
         } else if (batch_) {
-            binding += batch_->potentialEnergy(*solver_, width_) / volume;
+            binding += batch_->potentialEnergy(field, width_) / volume;
         }
         binding_ = double(binding);
     }
 
     void gather(double dt, std::span<dark_matter::Particle> initial) {
-        if (!traffic_) {
-            Buffers forces;
-            solveRoot({}, forces, dt, initial);
+        if (counts_.size() == 1) {
+            Buffers forces(1);
+            prepareSolver();
+            project({}, dt, initial);
+            residual_ = solver_->solve(solver_->scalarSource()).final.relativeResidual;
+            interpolate({}, forces, *solver_);
             return;
         }
         size_t const me = distributed::rank();
@@ -258,11 +277,6 @@ class PeriodicGravity {
                         outgoing, *traffic_);
                 } catch (...) {
                     failure = std::current_exception();
-                    // A truncated density request makes the solver signal
-                    // failure to every rank, including idle owners.
-                    if (me) {
-                        outgoing[0].resize(counts_[me] ? 0 : 1);
-                    }
                 }
             }
             if (me) {
@@ -273,12 +287,28 @@ class PeriodicGravity {
                 traffic_->gravityPackets += !out.empty();
             }
             auto const densities = distributed::exchange(std::move(outgoing));
-            if (me == 0) {
+            // The entire communicator must enter the V-cycle or leave
+            // together, even if a source or a migration was malformed.
+            try {
+                prepareSolver();
+                if (!me) {
+                    project(densities, dt, initial);
+                } else if (batch_) {
+                    batch_->receive(densities);
+                }
+            } catch (...) {
+                failure = std::current_exception();
+            }
+            if (distributed::maximum({double(bool(failure)), 0, 0, 0})[0]) {
+                if (failure) {
+                    std::rethrow_exception(failure);
+                }
+                throw std::runtime_error("A peer failed to prepare distributed gravity");
+            }
+            residual_ = poisson_->solve(*traffic_);
+            if (!me) {
                 try {
-                    if (failure) {
-                        std::rethrow_exception(failure);
-                    }
-                    solveRoot(densities, forces, dt, initial);
+                    interpolate(densities, forces, *poisson_);
                     for (size_t site = 1; site < sites; ++site) {
                         // Include the global CFL bound even on idle ranks.
                         forces[site].push_back(maximum_);
@@ -292,13 +322,6 @@ class PeriodicGravity {
                     for (auto &buffer : forces) {
                         buffer.clear();
                     }
-                }
-            } else if (batch_) {
-                try {
-                    batch_->receive(densities);
-                } catch (...) {
-                    // Propagate a bad migration with the timestep reduction.
-                    particleFailure_ = std::current_exception();
                 }
             }
         }
@@ -371,7 +394,7 @@ class PeriodicGravity {
             auto const finish = [&](Sums const &sums) {
                 auto const gas = Moments::unpack(sums);
                 gasMass_ = double(gas.mass);
-                auto const c = batch_ ? batch_->balance(*solver_, width_, gas) :
+                auto const c = batch_ ? batch_->balance(*poisson_, width_, gas) :
                                         particles_->balance(*solver_, gas);
                 if (!batch_) {
                     particles_->finishKick(*solver_, 0.5 * dt);
@@ -389,23 +412,24 @@ class PeriodicGravity {
                 correction.rotation[d] = reply[6 + d];
             }
             if (batch_) {
-                std::array<double, 4> bounds{0, 0, double(width_), 0};
+                std::exception_ptr failure;
+                std::array<double, 4> bounds{};
                 try {
                     auto const offset = 3 * counts_[distributed::rank()];
                     batch_->finishKick(std::span<double>(acceleration_).subspan(offset),
                         correction, 0.5 * dt, bounds);
                 } catch (...) {
-                    particleFailure_ = std::current_exception();
+                    failure = std::current_exception();
                 }
-                bounds[3] = particleFailure_ ? 1 : 0;
+                bounds[3] = failure ? 1 : 0;
                 bounds = distributed::maximum(bounds);
                 if (bounds[3]) {
-                    if (particleFailure_) {
-                        std::rethrow_exception(particleFailure_);
+                    if (failure) {
+                        std::rethrow_exception(failure);
                     }
                     throw std::runtime_error("A peer failed to update distributed particles");
                 }
-                particleLimit_ = dark_matter::detail::stepLimit(constant_, 1., int(bounds[2]),
+                particleLimit_ = dark_matter::detail::stepLimit(constant_, 1., width_,
                     length_, reply.back(), bounds[0], bounds[1]);
             } else {
                 particleLimit_ = reply.back();
@@ -586,8 +610,7 @@ public:
         solve(0, particles);
     }
 
-    // Distributed batches return to the console before a layout change.
-    // Its newly constructed solver needs the binding energy of the old mesh.
+    // A fresh field on the new layout needs the previous binding energy.
     void correctRemap(double previous) {
         std::vector<gravity_work::Budget> rows(mesh_.size());
         finishWork(previous, rows, 0.);
@@ -659,9 +682,13 @@ namespace distributed {
 template <typename Mesh>
 Result evolveGravity(Mesh &mesh, double time, double end, int maxCycles, TimeStepping stepping,
     double length, double constant, bool mixed = false,
-    std::span<dark_matter::Particle> particles = {}, std::vector<Body> *owned = nullptr) {
+    std::span<dark_matter::Particle> particles = {}, std::vector<Body> *owned = nullptr,
+    std::optional<double> previous = {}) {
     Result result{time};
     PeriodicGravity gravity(mesh, length, constant, &result, particles, mixed, owned);
+    if (previous) {
+        gravity.correctRemap(*previous);
+    }
     if (rank() == 0) {
         result.initialPotential = gravity.potentialEnergy();
     }

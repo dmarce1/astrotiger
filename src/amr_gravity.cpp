@@ -120,9 +120,12 @@ namespace {
         }
         std::optional<amr::PeriodicGravity<Mesh>> gravity;
         amr::distributed::Result report;
-        if (!options.distributed || time >= run.finalTime) {
+        if (!options.distributed) {
             gravity.emplace(mesh, problem.length, problem.constant, particles);
             report.initialPotential = gravity->potentialEnergy();
+        } else if (time >= run.finalTime) {
+            report = amr::distributed::refreshGravity(mesh, time, stepping,
+                problem.length, problem.constant, particles);
         }
         auto const initial = mesh.totals();
         ParticleTotals const initialDM(particles);
@@ -135,6 +138,27 @@ namespace {
         if (run.output) {
             snapshot(!run.restart.empty());
         }
+        auto const accumulate = [&report](amr::distributed::Result const &result) {
+            if (!report.poissonWidth) {
+                report.initialPotential = result.initialPotential;
+            }
+            report.finalPotential = result.finalPotential;
+            report.residual = result.residual;
+            report.poissonWidth = result.poissonWidth;
+            report.bytes += result.bytes;
+            report.packets += result.packets;
+            report.transferBytes += result.transferBytes;
+            report.transferPackets += result.transferPackets;
+            report.gravityBytes += result.gravityBytes;
+            report.gravityPackets += result.gravityPackets;
+            report.particleMigrations += result.particleMigrations;
+            report.remoteParticleSteps += result.remoteParticleSteps;
+            report.poissonCells += result.poissonCells;
+            report.remotePoissonCells += result.remotePoissonCells;
+            report.poissonCycles += result.poissonCycles;
+            report.poissonBytes += result.poissonBytes;
+            report.poissonPackets += result.poissonPackets;
+        };
         auto const advance = [&] {
             if (!options.distributed) {
                 step = checkpoint::nextCycle(step);
@@ -151,20 +175,7 @@ namespace {
             step += result.cycles;
             fineSteps += result.fineSteps;
             updates += result.updates;
-            if (!report.poissonWidth) {
-                report.initialPotential = result.initialPotential;
-            }
-            report.finalPotential = result.finalPotential;
-            report.residual = result.residual;
-            report.poissonWidth = result.poissonWidth;
-            report.bytes += result.bytes;
-            report.packets += result.packets;
-            report.transferBytes += result.transferBytes;
-            report.transferPackets += result.transferPackets;
-            report.gravityBytes += result.gravityBytes;
-            report.gravityPackets += result.gravityPackets;
-            report.particleMigrations += result.particleMigrations;
-            report.remoteParticleSteps += result.remoteParticleSteps;
+            accumulate(result);
         };
         while (time < run.finalTime) {
             advance();
@@ -173,13 +184,10 @@ namespace {
                     changes += gravity->adapt(options.threshold);
                 } else if (mesh.adapt(options.threshold)) {
                     ++changes;
-                    // Settle the changed binding before any snapshot, restart
-                    // or next batch. Only the console owns the remapped state.
-                    amr::PeriodicGravity remapped(mesh, problem.length, problem.constant, particles);
-                    remapped.correctRemap(report.finalPotential);
-                    report.finalPotential = remapped.potentialEnergy();
-                    report.poissonWidth = remapped.width();
-                    report.residual = remapped.residual();
+                    // Settle the changed binding before any snapshot,
+                    // restart or next batch.
+                    accumulate(amr::distributed::refreshGravity(mesh, time, stepping,
+                        problem.length, problem.constant, particles, report.finalPotential));
                 }
             }
             if (run.output) {
@@ -221,9 +229,13 @@ namespace {
         }
         if (options.distributed) {
             std::printf("localities=%zu halo_bytes=%zu halo_buffers=%zu transfer_bytes=%zu "
-                        "transfer_buffers=%zu gravity_bytes=%zu gravity_buffers=%zu",
+                        "transfer_buffers=%zu gravity_bytes=%zu gravity_buffers=%zu "
+                        "poisson_cells=%zu remote_poisson_cells=%zu poisson_cycles=%zu "
+                        "poisson_bytes=%zu poisson_buffers=%zu",
                 amr::distributed::sites(), report.bytes, report.packets, report.transferBytes,
-                report.transferPackets, report.gravityBytes, report.gravityPackets);
+                report.transferPackets, report.gravityBytes, report.gravityPackets,
+                report.poissonCells, report.remotePoissonCells, report.poissonCycles,
+                report.poissonBytes, report.poissonPackets);
             if (mixed) {
                 std::printf(" particle_migrations=%zu remote_particle_steps=%zu",
                     report.particleMigrations, report.remoteParticleSteps);

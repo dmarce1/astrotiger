@@ -22,7 +22,7 @@ struct Cloud {
       : width(n)
       , inverseSpacing(n / length) {}
 
-    Cloud(int n, double length, gravity::Solver const &field)
+    Cloud(int n, double length, auto const &field)
       : Cloud(n, length) {
         if (n < 4 || field.potentialRow(0, 0).size() != std::size_t(n)) {
             throw std::logic_error("Dark matter transfer requires the deposited mesh width");
@@ -50,7 +50,7 @@ struct Cloud {
         }
     }
 
-    Vector acceleration(gravity::Solver const &field, Vector const &position) const {
+    Vector acceleration(auto const &field, Vector const &position) const {
         Vector result{};
         visit(position, [&](int i, int j, int k, double w) {
             auto const g = field.acceleration(i, j, k);
@@ -103,7 +103,7 @@ double deposit(auto const &sources, std::span<double> density, int width, double
 }
 
 gravity::KickCorrection balance(auto const &sources, Cloud const &cloud,
-    gravity::Solver const &field, gravity::KickMoments moments) {
+    auto const &field, gravity::KickMoments moments) {
     // Use a nearby origin for an isolated group of almost coincident
     // particles. Otherwise subtracting the centroid can round the entire
     // inertia tensor to zero. Gas moments already use the box origin.
@@ -159,7 +159,7 @@ inline void finishKick(Particle &particle, Vector const &g, double kick,
     }
 }
 
-double potentialEnergy(auto const &sources, Cloud const &cloud, gravity::Solver const &field) {
+double potentialEnergy(auto const &sources, Cloud const &cloud, auto const &field) {
     double sum = 0;
     for (auto const &particle : sources) {
         double phi = 0;

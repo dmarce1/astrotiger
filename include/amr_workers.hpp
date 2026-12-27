@@ -53,6 +53,9 @@ struct WorkerReply {
     void serialize(auto &ar, unsigned) {
         ar & result.time & result.cycles & result.fineSteps & result.updates & result.bytes &
             result.packets & result.gravityBytes & result.gravityPackets & values;
+        if (result.gravityPackets) {
+            ar & result.poissonCells & result.poissonBytes & result.poissonPackets;
+        }
     }
 };
 
@@ -136,6 +139,12 @@ Result distribute(std::vector<PatchBox<D>> const &layout, int levels, bool subcy
     // Finish packing before any peer can block on its first collective.
     size_t const metadata = Job::headerBytes + WorkerReply::headerBytes +
         common.topology.size() * sizeof(std::uint16_t);
+    size_t const replyCoefficients = [&]() -> size_t {
+        if constexpr (requires { common.replyCoefficients(coefficients); }) {
+            return common.replyCoefficients(coefficients);
+        }
+        return coefficients;
+    }();
     std::vector<Job> jobs(count);
     std::fill(jobs.begin() + 1, jobs.end(), common);
     jobs[0] = std::move(common);
@@ -156,6 +165,15 @@ Result distribute(std::vector<PatchBox<D>> const &layout, int levels, bool subcy
     auto const packed = profile::now();
     auto replies = execute<Action>(std::move(jobs), local);
     auto const joined = profile::now();
+    if (replyCoefficients != coefficients) {
+        for (size_t i = 0; i < count; ++i) {
+            size_t const reply = sizes[i] / coefficients * replyCoefficients;
+            if (i) {
+                extraBytes += (sizes[i] - reply) * sizeof(double);
+            }
+            sizes[i] = reply;
+        }
+    }
     Result result = replies[0].result;
     std::vector<std::span<double const>> input(count);
     for (size_t i = 0; i < count; ++i) {
@@ -172,12 +190,19 @@ Result distribute(std::vector<PatchBox<D>> const &layout, int levels, bool subcy
             result.packets += peer.packets;
             result.gravityBytes += peer.gravityBytes;
             result.gravityPackets += peer.gravityPackets;
+            result.poissonCells += peer.poissonCells;
+            result.remotePoissonCells += peer.poissonCells;
+            result.poissonBytes += peer.poissonBytes;
+            result.poissonPackets += peer.poissonPackets;
+            if (peer.gravityPackets) {
+                result.transferBytes += 3 * sizeof(size_t);
+            }
             result.transferBytes += metadata + sizeof(double) * (sizes[i] + n);
             result.transferPackets += 2;
         }
     }
+    result.transferBytes += extraBytes;
     if constexpr (hasTail) {
-        result.transferBytes += extraBytes;
         tail.validate(input, owners, sizes, result);
     }
     // Commit once every owner agrees on time, work counts and field sizes.
