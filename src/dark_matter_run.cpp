@@ -132,8 +132,13 @@ void runDarkMatter(Options const &options) {
     if (!checkpoint.restart.empty()) {
         step = dark_matter::readCheckpoint(checkpoint.restart, config, end, particles);
     } else if (mode == "2lpt") {
+#ifdef ASTROTIGER_DISTRIBUTED_2LPT
+        particles = dark_matter::generate2LptDistributed(options.lpt, step.expansion.a,
+            config.length, options.initial.particleCount, config.constant);
+#else
         particles = dark_matter::generate2Lpt(options.lpt, step.expansion.a, config.length,
             options.initial.particleCount, config.constant);
+#endif
     } else {
         particles = initialParticles(options, config.length);
     }
