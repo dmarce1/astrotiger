@@ -1319,7 +1319,7 @@ Resolve both spectral tails and any angular peaks. The quadrature and
 finite moment order limit accuracy for narrow beams and strong boosts.
 A moment set outside the resolved positive angular cone raises an error.
 The model assumes unpolarized radiation, a single gas/electron temperature,
-and thermal electrons. Pair reactions are optional. Nonthermal particles are excluded.
+and a thermal scattering bath. Pair reactions can also track nonthermal leptons.
 
 Run `python3 benchmark/multigroup.py ./build/astrotiger` for the
 [profile checks](benchmark/multigroup.py). These compare single-band and
@@ -1355,7 +1355,7 @@ All three reactions use the same scattering scale `χ = σ_T n₀`, the
 input Thomson opacity per proper length. Compton scattering sees
 `χ (1+2z)`. The slab lets χ set the optical length independently of D.
 
-The [pair kernel](src/photon_pairs.hpp) treats two-photon reactions.
+By default the [pair kernel](src/photon_pairs.hpp) treats two-photon reactions.
 
 - **Creation** uses the unpolarized Breit–Wheeler cross section at the
   lab representatives `ε = hν/(mₑ c²)`. A photon moving along **a** sees
@@ -1389,10 +1389,10 @@ by exchange and globally by periodic transport.
 2 b z + R Σ_g E_g / (D c² ε_g)
 ```
 
-This is a single-temperature, constant-γ material model with instantaneous
-thermalization. The inverse line assumes nondegenerate leptons and
+The default pair model assumes a single temperature, constant γ and
+instantaneous thermalization. The inverse line assumes nondegenerate leptons and
 spontaneous emission. It omits induced annihilation, pair production on ions
-or leptons, and three-photon channels. The continuum line and discrete
+or leptons, and by default three-photon channels. The continuum line and discrete
 absorption kernel do not impose exact finite-grid thermal equilibrium.
 Resolve the threshold and the Doppler-broadened line. The two outer
 representatives collect out-of-range photons, which can bias heat exchange
@@ -1404,6 +1404,83 @@ rates, cold line, boosts, four-momentum, counts, invalid material states
 and all retained angular components. The [profile script](benchmark/multigroup.py)
 checks a pair-free start and a seeded plasma against transparent transport
 for every rank.
+
+##### Nonthermal pair spectra
+
+Supply `radiation.pairGammas` to evolve a spectrum in the fluid frame.
+Both this option and `radiation.threePhoton=true` enable pairs and full
+Comptonization. Either option works separately. This example uses both,
+starting with all excess electrons and positrons at Lorentz factor 2.
+
+```sh
+./build/astrotiger --run.problem=radiation_m4 --grid.order=1 \
+  --radiation.groupEdges=0.5,1.5,3 --radiation.gasTemperature=5e9 \
+  --radiation.pairGammas=1,1.5,2,4,8 --radiation.pairFraction=0.02 \
+  --radiation.pairWeights=0,0,1,0,0 --radiation.threePhoton=true \
+  --radiation.threePhotonCutoff=0.01 --radiation.gasBeta=0.3 \
+  --radiation.absorption=0 --radiation.clightRsla=2 --run.finalTime=0.0001
+```
+
+The strictly increasing Lorentz factors start at 1 and contain at least two
+nodes. Initial relative weights are normalized to `pairFraction`. Omitting
+the weights puts the seed in the first bin. With zero seed the radiation
+can populate any kinematically accessible bin. CSV columns `pair_z0`,
+`pair_z1`, … sum to `pair_fraction`. In C++, pass a `radiation::PairModel`
+as the fourth exchange constructor argument and a writable span of bin
+abundances as the final argument to `solve` or `stageRate`.
+
+The [two-body kernel](src/kinetic_angles.hpp) uses the unpolarized invariant
+matrix element in [Vurm & Poutanen (2009), §2.5](https://arxiv.org/pdf/0807.2540#page=6).
+For each collision of photon rays, transform their energies to the fluid
+frame, integrate the outgoing center-of-momentum (COM) polar angle and
+azimuth, then split the lepton energies between adjacent nodes. The inverse
+reaction samples both the Maxwell–Jüttner background and all populated
+excess-electron bins. For lepton Lorentz factors a and b and relative
+angle ψ, `s = (1 + ab − p_a p_b cos ψ)/2` in electron units. The
+two-photon annihilation cross section times Møller speed in Thomson units
+is `s σ_BW/(σ_T ab √(1−1/s))`. An event removes one positron and produces
+two photons with mean fluid energy `(a+b)/2` before projection.
+
+This model isotropizes the created leptons and evolves a common energy
+distribution for positrons and excess electrons. When a positron annihilates
+on a background electron, an excess electron replenishes the thermal bath.
+The background receives the energy difference. The pressure and energy
+carried by the kinetic population, per unit proper background rest energy,
+are `2 b Σ z_i (γ_i − 1/γ_i)/3` and `2 b Σ z_i γ_i`, respectively, with b
+the electron mass fraction defined above. The solver subtracts the kinetic
+pressure before inferring the gas temperature. Only thermal electrons
+contribute to the thermal Compton operator in kinetic mode. There is no
+separate lepton transport, Coulomb energy diffusion or Compton cooling
+of kinetic bins. Resolve the upper end of the lepton grid. Excess energy
+above the last node enters the thermal balance.
+
+##### Resolved three-photon annihilation
+
+`radiation.threePhoton=true` adds direct free-pair annihilation into three
+photons to either pair model. The cutoff is the smallest permitted photon
+energy divided by the energy of **one** incident lepton in the pair COM.
+It defaults to 0.01 and must lie in `[1e-6, 2/3)`. At finite relative speed
+the resolved rate depends logarithmically on the soft cutoff
+([Lee 2020, Eqs. 1 and 8](https://arxiv.org/abs/2006.11082)). At threshold
+as the cutoff tends to zero, the three- to two-photon event ratio tends
+to `4 α (π²−9)/(3π)`.
+
+The [three-body kernel](src/three_photon.hpp) crosses the double-Compton
+matrix element of [Ravenni & Chluba, Appendix A](https://arxiv.org/pdf/2005.06941#page=29)
+as in [Prakapenia et al., Eqs. 8–9](https://arxiv.org/pdf/2010.14348#page=3).
+It integrates ordered photon triples and averages over the incident axis.
+The per-solver cache stores the resulting COM spectrum at 32 fractional
+energies and eight samples per octave in s. For the boost to the fluid
+frame it uses an isotropic COM marginal, neglecting correlations of
+emission angle with the pair boost. The fluid-to-lab projection uses
+the full bulk velocity and retains moments through the selected rank.
+The model excludes positronium, inverse three-photon absorption and
+virtual radiative corrections to two-photon annihilation.
+
+The implicit count solve adds one row per lepton bin. For three-photon
+events it includes the extra photon in the outer nonlinear iteration.
+With true absorption off, the count sum above now increases by one
+photon per such event. Gas plus radiation four-momentum remains conserved.
 
 #### Streaming and Marshak waves
 
