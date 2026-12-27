@@ -54,14 +54,25 @@ namespace drag_detail {
         Vector reference{};
         Vector relative{};
         double weight = 0;
+        double largest = 0;
 
         void add(double mass, double b, Vector const& v) {
             double const w = mass * b;
-            if (!weight)
+            // Center the weighted sum on the strongest fine contributor.
+            // A light first donor can otherwise lose its whole impulse when
+            // the large opposing terms cancel in solve(). Translate only
+            // the previous sum before including the new reference weight.
+            if (w > largest) {
+                if (weight)
+                    for (int d = 0; d < 3; ++d)
+                        relative[d] = std::fma(weight, reference[d] - v[d], relative[d]);
                 reference = v;
+                largest = w;
+            } else {
+                for (int d = 0; d < 3; ++d)
+                    relative[d] = std::fma(w, v[d] - reference[d], relative[d]);
+            }
             weight += w;
-            for (int d = 0; d < 3; ++d)
-                relative[d] = std::fma(w, v[d] - reference[d], relative[d]);
         }
 
         // Resolve both increments directly. In particular when all the heavy
