@@ -312,8 +312,8 @@ installation. The reference run used the release archive with SHA-256
 a configured AstroTiger build, set `GRACKLE_PREFIX` to that installation.
 
 ```sh
-cmake -S . -B build -DBUILD_TESTING=ON -DASTROTIGER_GRACKLE_TESTS=ON \
-    -DGrackle_DIR="$GRACKLE_PREFIX/lib/cmake/Grackle"
+export PKG_CONFIG_PATH="$GRACKLE_PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+cmake -S . -B build -DBUILD_TESTING=ON -DASTROTIGER_GRACKLE_TESTS=ON
 cmake --build build --target abel_grackle_tests
 ctest --test-dir build -V -R '^Abel[.]Grackle$'
 ```
