@@ -45,7 +45,7 @@ struct Zone {
     // Zero while active. On completion store iteration count + 1 or a negative error.
     int status;
     double dt, step, unit, initialGas[5], gas[5], previousEnergy, previousResidual;
-    double beta[3], w, temperature, theta, bb, thermal, initialMass;
+    double beta[3], w, temperature, theta, bb, logBB, thermal, initialMass;
     double pole[3];
     Local *local;
     double *initial, *state, *rates, *answer; // n x fields, normalized except answer

@@ -298,7 +298,7 @@ __global__ void populate(Model p, Zone *zones) {
     node.logWeight = phase - log(photon);
     double const energy = a.state[g * p.fields];
     node.occupation = energy > 0 && node.fraction > 0 ?
-        exp(log(energy) + log(node.fraction) - log(a.bb) - node.x - phase) : 0;
+        exp(log(energy) + log(node.fraction) - a.logBB - node.x - phase) : 0;
     int k = 0;
     while (k < p.n && d * photon >= p.bands[k].upper) {
         ++k;
