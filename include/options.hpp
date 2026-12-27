@@ -151,6 +151,7 @@ struct Options {
         bool sahaDeuterium = false;    // Count H, D separately and equilibrate HD and D2.
         bool sahaHydrogenIons = false;    // Include H-, H2+ and H3+ in molecular equilibrium.
         bool sahaDeuteriumIons = false;    // Extend equilibrium to D-bearing ions.
+        bool sahaHeliumHydrides = false;    // Equilibrate HeH+ and HeD+ with the resolved isotopes.
         chemistry::Composition::Ionization sahaProjection;
         void useLocalSaha() {
             if (composition.empty())
@@ -281,7 +282,7 @@ struct Options {
         ar & hydro.valenciaLimiter & hydro.shockThreshold & hydro.atmosphereDensity;
         ar & hydro.atmospherePressure & hydro.atmosphereCutoff & hydro.maxMagnetization;
         ar & hydro.composition & hydro.fixedPlasma & hydro.localSaha & hydro.sahaH2 & hydro.sahaDeuterium;
-        ar & hydro.sahaHydrogenIons & hydro.sahaDeuteriumIons;
+        ar & hydro.sahaHydrogenIons & hydro.sahaDeuteriumIons & hydro.sahaHeliumHydrides;
         if constexpr (requires { ar >> hydro.localSaha; }) {
             if (hydro.localSaha)
                 hydro.useLocalSaha();
