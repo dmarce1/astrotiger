@@ -172,21 +172,33 @@ TEST(AmrGravity, RedistributionProtectsColdCellsAndLeavesOtherFieldsAlone) {
     amr::Hydro3D mesh(4, 0);
     mesh.initialize([](auto) { return stationary(1.); });
     auto &u = mesh.state(0);
-    // One very cold, fast cell. The second cell has a momentum slope
-    // whose kinetic energy consumes most of the heat at the end points.
+    auto const &box = mesh.region(0).box;
+    // The fast cell has no resolved heat. One neighbor's kinetic energy
+    // consumes most of its apparent thermal reserve at the endpoints.
     u[0][0][0] = 10.;
     u[4][0][0] = 50. + 1.e-13;
     u[0][1][1] = 1.5;
     u[4][1][1] = .125;
     auto const initial = u;
-    amr::PeriodicGravity gravity(mesh, 1., 1.);
-    double const before = gravity.potentialEnergy() - .75;
-    auto const energy = totalEnergy(mesh, before);
-    gravity.correctRemap(before);
-    EXPECT_NEAR(energy, totalEnergy(mesh, gravity.potentialEnergy()), kKickTolerance);
+    std::vector<std::vector<double>> work(1, std::vector<double>(mesh.cells()));
+    work[0][0] = -.75;
+    auto const before = totalEnergy(mesh, 0.);
+    amr::gravity_work::apply(mesh, work);
+    EXPECT_NEAR(totalEnergy(mesh, 0.), before - .75 / 64, kKickTolerance);
     EXPECT_EQ(u[4][0][0], initial[4][0][0]);
     EXPECT_GT(u[4][0][1] - .125, .5 * 1.5 * 1.5);
-    EXPECT_LT(u[4][0][1], initial[4][0][1]);
+    forEach(box, [&](auto const &x) {
+        int distance = 0;
+        for (int d : x) {
+            distance += std::min(d, 4 - d);
+        }
+        auto const i = box.flatten(x);
+        if (distance == 1) {
+            EXPECT_LT(u[4][0][i], initial[4][0][i]);
+        } else {
+            EXPECT_EQ(u[4][0][i], initial[4][0][i]);
+        }
+    });
     for (size_t f = 0; f < u.size(); ++f) {
         for (size_t m = 0; m < u[f].size(); ++m) {
             if (f != 4 || m != 0) {
@@ -194,36 +206,96 @@ TEST(AmrGravity, RedistributionProtectsColdCellsAndLeavesOtherFieldsAlone) {
             }
         }
     }
-    // An impossible debit must fail before applying a partial correction.
+    // The box has ample heat, but the six face neighbors do not. Even
+    // a simultaneous credit far away must remain unapplied on failure.
     auto const saved = u[4][0];
-    EXPECT_THROW(gravity.correctRemap(-10.), std::domain_error);
+    work[0].assign(mesh.cells(), 0.);
+    work[0][0] = -10.;
+    work[0][box.flatten({2, 2, 2})] = 10.;
+    EXPECT_THROW(amr::gravity_work::apply(mesh, work), std::domain_error);
     EXPECT_TRUE((saved == u[4][0]).min());
 }
 
-TEST(AmrGravity, ExplicitRegridAndBatchRemapAgreeBeforeFurtherEvolution) {
+TEST(AmrGravity, CoarseDebitUsesOnlyTheFourAdjacentFineCells) {
     amr::Hydro3D mesh(4, 1);
+    split(mesh);
+    mesh.initialize([](auto) { return stationary(1.); });
+    auto &coarse = mesh.state(0);
+    coarse[0][0] = 10.;
+    coarse[4][0] = 50. + 1.e-13;
+    auto const &fine = mesh.state(1)[4][0];
+    auto const original = fine;
+    auto const saved = coarse[4][0];
+    std::vector<std::vector<double>> work{std::vector<double>(saved.size()),
+        std::vector<double>(fine.size())};
+    work[0][mesh.region(0).box.flatten({1, 1, 1})] = -.25;
+    auto const before = totalEnergy(mesh, 0.);
+    amr::gravity_work::apply(mesh, work);
+    EXPECT_NEAR(totalEnergy(mesh, 0.), before - .25 / 64, kKickTolerance);
+    EXPECT_TRUE((saved == coarse[4][0]).min());
+    auto const &box = mesh.region(1).box;
+    forEach(box, [&](auto const &x) {
+        auto const i = box.flatten(x);
+        bool const donor = x[0] == 4 && x[1] / 2 == 1 && x[2] / 2 == 1;
+        EXPECT_NEAR(fine[i], original[i] - (donor ? .5 : 0.), kKickTolerance);
+    });
+}
+
+TEST(AmrGravity, RegridPreservesLocalGasAndBindingEnergyThroughMultipleLevels) {
+    using Mesh = amr::Hydro3D;
+    Mesh mesh(4, 2);
     mesh.initialize([](auto x) { return stationary(1. + .4 * x[0] * x[1]); });
-    auto console = mesh;
+    mesh.state(0)[3][1][42] += .08;
+    mesh.state(0)[0][0][42] = .03;
+    mesh.state(0)[1][3][42] = -.01;
+    auto const coarse = mesh.layout();
+    Mesh::Layout const mixed{{0, {{0, 0, 0}, {2, 4, 4}}}, {1, {{4, 0, 0}, {8, 8, 8}}}};
+    // Split a family between patches and collapse two levels in one regrid.
+    Mesh::Layout const deep{{2, {{0, 0, 0}, {7, 16, 16}}}, {2, {{7, 0, 0}, {16, 16, 16}}}};
     amr::PeriodicGravity gravity(mesh, 2., .5);
-    double const previous = gravity.potentialEnergy();
     auto const initial = kickIntegrals(mesh);
-    auto const energy = totalEnergy(mesh, previous);
-    amr::Hydro3D::Layout const layout{
-        {0, {{0, 0, 0}, {2, 4, 4}}}, {1, {{4, 0, 0}, {8, 8, 8}}}};
-    gravity.regrid(layout);
-    console.regrid(layout);
-    amr::PeriodicGravity after(console, 2., .5);
-    ASSERT_NEAR(after.potentialEnergy(), gravity.potentialEnergy(), kKickTolerance);
-    ASSERT_GT(std::abs(previous - after.potentialEnergy()), 1.e-7);
-    after.correctRemap(previous);
-    initial.check(kickIntegrals(mesh));
-    initial.check(kickIntegrals(console));
-    EXPECT_NEAR(energy, totalEnergy(mesh, gravity.potentialEnergy()), kKickTolerance);
-    EXPECT_NEAR(energy, totalEnergy(console, after.potentialEnergy()), kKickTolerance);
-    for (size_t p = 0; p < mesh.size(); ++p) {
-        EXPECT_TRUE((mesh.state(p)[4][0] == console.state(p)[4][0]).min());
+    auto const energy = totalEnergy(mesh, gravity.potentialEnergy());
+    auto const combined = [&](size_t p, size_t i) {
+        auto const &u = mesh.state(p);
+        return u[4][0][i] + .5 * u[3][0][i] * gravity.potential(p, i);
+    };
+    for (auto const &next : {mixed, deep}) {
+        std::array<double, 64> phi{};
+        for (size_t i = 0; i < phi.size(); ++i) {
+            phi[i] = gravity.potential(0, i);
+        }
+        double const previous = gravity.potentialEnergy();
+        auto control = mesh;
+        control.regrid(next);
+        gravity.regrid(next);
+        ASSERT_GT(std::abs(previous - gravity.potentialEnergy()), 1.e-7);
+        initial.check(kickIntegrals(mesh));
+        EXPECT_NEAR(energy, totalEnergy(mesh, gravity.potentialEnergy()), kKickTolerance);
+        std::array<long double, 64> restricted{};
+        for (size_t p = 0; p < mesh.size(); ++p) {
+            auto const &[level, box] = mesh.region(p);
+            auto const &u = control.state(p);
+            forEach(box, [&](auto x) {
+                auto const i = box.flatten(x);
+                for (int &d : x) {
+                    d >>= level;
+                }
+                auto const j = coarse[0].box.flatten(x);
+                // The old parent potential follows the actual child mass.
+                double const expected = u[4][0][i] + .5 * u[3][0][i] * phi[j];
+                EXPECT_NEAR(combined(p, i), expected, kKickTolerance);
+                restricted[j] += std::ldexp(combined(p, i), -3 * level);
+            });
+        }
+        gravity.regrid(coarse);
+        for (size_t i = 0; i < restricted.size(); ++i) {
+            EXPECT_NEAR(combined(0, i), restricted[i], kKickTolerance);
+        }
+        initial.check(kickIntegrals(mesh));
+        EXPECT_NEAR(energy, totalEnergy(mesh, gravity.potentialEnergy()), kKickTolerance);
     }
 }
+
 
 template <typename Mesh>
 Mesh firstKick(Mesh const &mesh, amr::PeriodicGravity<Mesh> const &gravity, double dt) {
@@ -245,6 +317,104 @@ Mesh firstKick(Mesh const &mesh, amr::PeriodicGravity<Mesh> const &gravity, doub
         }
     }
     return control;
+}
+
+template <typename Mesh>
+void checkFaceWork(bool mixed, TimeStepping stepping, int species) {
+    SCOPED_TRACE(mixed ? "mixed" : "uniform");
+    SCOPED_TRACE(stepping == TimeStepping::subcycle ? "subcycled" : "synchronized");
+    SCOPED_TRACE(species);
+    Mesh mesh(4, 1);
+    if (mixed)
+        split(mesh);
+    mesh.initialize([](auto x) {
+        auto u = stationary(1. + .2 * std::sin(2 * pi * x[0]) +
+            .13 * std::cos(2 * pi * x[1]) + .07 * std::sin(2 * pi * x[2]));
+        std::array<double, 3> const v{.35, -.21, .12};
+        for (int d = 0; d < 3; ++d) {
+            u[d] = u[3] * v[d];
+            u[4] += .5 * u[d] * v[d];
+        }
+        return u;
+    });
+    if (species)
+        mesh.initializeSpecies(species);
+    constexpr double length = 2., dt = 1. / 2048;
+    amr::PeriodicGravity gravity(mesh, length, .5);
+    auto const initial = totalEnergy(mesh, gravity.potentialEnergy());
+
+    // Start a separate hydro drift from the independently boosted state.
+    // Capture the actual change in the energy mean for each first kick.
+    auto control = firstKick(mesh, gravity, dt);
+    struct Balance {
+        double density, potential, boost, work = 0;
+    };
+    std::vector<std::vector<Balance>> cells(mesh.size());
+    for (size_t p = 0; p < mesh.size(); ++p) {
+        auto const &u = mesh.state(p);
+        cells[p].resize(u[3][0].size());
+        for (size_t i = 0; i < cells[p].size(); ++i) {
+            cells[p][i] = {u[3][0][i], gravity.potential(p, i),
+                control.state(p)[4][0][i] - u[4][0][i]};
+        }
+    }
+    typename Mesh::Kick const record{{}, 0., true};
+    ASSERT_EQ(control.advance(0., dt / length, stepping, record), dt / length);
+    ASSERT_EQ(gravity.advance(0., dt, stepping), dt);
+    ASSERT_EQ(control.lastFineSteps(), mixed && stepping == TimeStepping::subcycle ? 2 : 1);
+
+    // Each side gets half the work of transporting the same mass. The
+    // two density increments differ by eight on a mixed subface.
+    int mortars = 0;
+    control.visitMassFluxes([&](amr::Cell left, amr::Cell right, double dl, double dr) {
+        auto &l = cells[left.patch][left.index];
+        auto &r = cells[right.patch][right.index];
+        if (left.patch != right.patch) {
+            ++mortars;
+            if (mesh.region(left.patch).level == 0) {
+                EXPECT_DOUBLE_EQ(dl * 8., dr);
+            } else {
+                EXPECT_DOUBLE_EQ(dr * 8., dl);
+            }
+        }
+        double const drop = .25 * ((l.potential - r.potential) +
+            (gravity.potential(left.patch, left.index) -
+                gravity.potential(right.patch, right.index)));
+        l.density -= dl;
+        r.density += dr;
+        l.work += drop * dl;
+        r.work += drop * dr;
+    });
+    EXPECT_EQ(mortars, mixed ? 2 * 8 * 8 : 0);
+    control.clearMassFluxes();
+    double largest = 0;
+    for (size_t p = 0; p < mesh.size(); ++p) {
+        SCOPED_TRACE(p);
+        for (size_t i = 0; i < cells[p].size(); ++i) {
+            auto const &cell = cells[p][i];
+            largest = std::max(largest, std::abs(cell.work));
+            EXPECT_NEAR(control.state(p)[3][0][i], cell.density, 1.e-13) << i;
+            EXPECT_NEAR(mesh.state(p)[3][0][i], cell.density, 1.e-13) << i;
+            EXPECT_NEAR(mesh.state(p)[4][0][i],
+                control.state(p)[4][0][i] - cell.boost + cell.work, 1.e-13) << i;
+        }
+        ASSERT_EQ(mesh.species(p).size(), species * cells[p].size());
+        for (size_t i = 0; i < mesh.species(p).size(); ++i)
+            EXPECT_NEAR(mesh.species(p)[i], control.species(p)[i], 1.e-13) << i;
+    }
+    EXPECT_GT(largest, 1.e-6);
+    EXPECT_NEAR(initial, totalEnergy(mesh, gravity.potentialEnergy()), kKickTolerance);
+}
+
+TEST(AmrGravity, AcceptedMassTransfersGiveTheWorkInEachCell) {
+    for (bool mixed : {false, true}) {
+        checkFaceWork<amr::Hydro3D>(mixed, TimeStepping::synchronized, 0);
+        checkFaceWork<amr::AderHydro3D>(mixed, TimeStepping::synchronized, 0);
+    }
+    for (int species : {0, 1, 3}) {
+        checkFaceWork<amr::Hydro3D>(true, TimeStepping::subcycle, species);
+        checkFaceWork<amr::AderHydro3D>(true, TimeStepping::subcycle, species);
+    }
 }
 
 template <typename Mesh>

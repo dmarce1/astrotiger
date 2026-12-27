@@ -1,0 +1,97 @@
+// Gas binding energy across a change of the synchronized leaf hierarchy.
+#pragma once
+
+#include <algorithm>
+#include <cstddef>
+#include <span>
+#include <utility>
+#include <vector>
+
+#include "amr_exchange.hpp"
+#include "amr_gravity_work.hpp"
+#include "amr_parallel.hpp"
+#include "amr_particles.hpp"
+
+namespace amr::gravity_work {
+
+inline auto particleCell(auto const &mesh, double length, dark_matter::Vector const &x) {
+    size_t const p = distributed::particlePatch(mesh, length, x);
+    auto const &[level, box] = mesh.region(p);
+    int const n = mesh.baseWidth() << level;
+    PointD<3> cell;
+    for (int d = 0; d < 3; ++d) {
+        cell[d] = std::min(n - 1, int((x[d] / length) * n));
+    }
+    return std::pair{p, size_t(box.flatten(cell))};
+}
+
+class BindingRemap {
+    using Field = std::vector<std::vector<double>>;
+    std::vector<PatchBox<3>> layout_;
+    Field binding_, potential_;
+
+    double sample(ExchangePlanD<3> const &old, int level, PointD<3> x, double rho) const {
+        auto const [p, i] = old.locate(layout_, level, x);
+        int const source = layout_[p].level;
+        if (source < level) {
+            // As for species fractions, prolong the specific quantity at
+            // the actual child density, including the parent's DG slopes.
+            return 0.5 * rho * potential_[p][i];
+        }
+        if (source == level) {
+            return binding_[p][i];
+        }
+        // Children can belong to different patches and may themselves be
+        // refined. Average binding densities, never potentials, on restriction.
+        long double sum = 0;
+        for (int c = 0; c < 8; ++c) {
+            sum += sample(old, level + 1, childPoint(x, c), rho);
+        }
+        return double(sum / 8);
+    }
+
+public:
+    template <typename Mesh>
+    BindingRemap(Mesh const &mesh, Field const &phi)
+      : layout_(mesh.layout()), binding_(mesh.size()), potential_(mesh.size()) {
+        forPatches(mesh.size(), [&](std::size_t p) {
+            auto const &rho = mesh.state(p).getDensity()[0];
+            auto &values = binding_[p];
+            values.reserve(rho.size());
+            for (std::size_t i = 0; i < rho.size(); ++i) {
+                values.push_back(0.5 * rho[i] * phi[p][i]);
+            }
+            if (layout_[p].level < mesh.maxLevel()) {
+                potential_[p] = phi[p];
+            }
+        });
+    }
+
+    template <typename Mesh>
+    void apply(Mesh &mesh, double length, std::span<dark_matter::Particle const> bodies,
+        std::span<double const> before, std::span<double const> after,
+        Field const &phi, Field &work) const {
+        work.resize(mesh.size());
+        // Only build the old spatial index if adaptation actually occurred.
+        // No face lists, ghost cells or solution modes are needed.
+        ExchangePlanD<3> old;
+        old.index = validateLayout(layout_, mesh.baseWidth(), mesh.maxLevel());
+        forPatches(mesh.size(), [&](std::size_t p) {
+            auto const &[level, box] = mesh.region(p);
+            auto const &rho = mesh.state(p).getDensity()[0];
+            work[p].resize(rho.size());
+            forEach(box, [&](auto const &x) {
+                auto const i = box.flatten(x);
+                work[p][i] = sample(old, level, x, rho[i]) - 0.5 * rho[i] * phi[p][i];
+            });
+        });
+        for (size_t j = 0; j < bodies.size(); ++j) {
+            auto const [p, i] = particleCell(mesh, length, bodies[j].position);
+            double const h = length / (mesh.baseWidth() << mesh.region(p).level);
+            work[p][i] += (before[j] - after[j]) / (h * h * h);
+        }
+        gravity_work::apply(mesh, work);
+    }
+};
+
+}    // namespace amr::gravity_work
