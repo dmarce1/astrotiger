@@ -35,14 +35,14 @@ bool solvePivoted(Matrix<N>& a, std::array<double, N>& b, double floor) {
         for (auto i = j + 1; i < N; ++i) {
             double const factor = a[i][j] / a[j][j];
             for (auto k = j + 1; k < N; ++k) {
-                a[i][k] -= factor * a[j][k];
+                a[i][k] = std::fma(-factor, a[j][k], a[i][k]);
             }
-            b[i] -= factor * b[j];
+            b[i] = std::fma(-factor, b[j], b[i]);
         }
     }
     for (auto i = N; i-- > 0;) {
         for (auto j = i + 1; j < N; ++j) {
-            b[i] -= a[i][j] * b[j];
+            b[i] = std::fma(-a[i][j], b[j], b[i]);
         }
         b[i] /= a[i][i];
         if (!std::isfinite(b[i])) {
