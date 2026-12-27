@@ -108,9 +108,10 @@ inline bool admissible(std::span<double const> bins, PairModel const& model, boo
 // to the background mass used for the SRHD pressure inversion.
 inline PairMaterial mixture(std::span<double const> z, PairModel const& model, double b, double gamma) {
     if (!model.leptonTransport) {
-        return pairMaterial(z, model.gammas, b, gamma);
+        return pairMaterial(z, model.gammas, b, gamma, model.relativisticPositronium);
     }
-    return {b * boundMass(z.subspan(model.freeBins(), model.boundBins())), 0., 0.};
+    return {b * boundMass(z.subspan(model.freeBins(), model.boundBins()),
+        model.relativisticPositronium), 0., 0.};
 }
 
 // Dimensionless kinetic four-momentum per lab background rest mass,

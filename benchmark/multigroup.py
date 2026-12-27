@@ -348,7 +348,10 @@ def check_excited(driver, directory):
                         raise ValueError(f"M{rank} invalid {state} {spin} population")
         energy = math.fsum(r["gas_energy"] + 2*r["E"] for r in rows) / density
         momentum = math.fsum(r["gas_momentum"] + 2*r["F"] for r in rows) / density
-        third = mass * 6.e-7 * (1 - alpha**2 / 72)
+        # Independent central two-body mass roots for n=3, S, P, D.
+        # Each orbital has both spin populations, mass is for two leptons.
+        third = mass * 1.e-7 * math.fsum((1.9999985207492100, 1.9999985207842224,
+                                         1.9999985207912243))
         drift = max(abs(energy - (.0102 + third)), abs(momentum))
         if drift > 2.e-12:
             raise ValueError(f"M{rank} n=3 four-momentum drift {drift}")
@@ -366,7 +369,7 @@ def check_lepton_transport(driver, directory):
                    "--radiation.scattering=0", final_time=.0001)
     density = math.fsum(r["E"] for r in free) / 1.e-4
     for rank in range(1, 5):
-        for order in (1, 2):
+        for order in (1, 2, 3, 4):
             scatter = 1 if order == 1 else 0
             rows = profile(driver, directory, rank, *args, f"--grid.order={order}",
                            f"--radiation.scattering={scatter}", final_time=.0001)
