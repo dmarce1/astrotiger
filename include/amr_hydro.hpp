@@ -378,7 +378,7 @@ private:
     }
 #ifdef OCTOII_CUDA
     void publishEndpoint() const requires(hasTracer);
-    double advanceEndpoint(double time, double finalTime) requires(hasTracer);
+    double advanceEndpoint(double time, double finalTime, int coarsest, int finest) requires(hasTracer);
 #endif
     size_t lastCellUpdates_ = 0;
     int lastFineSteps_ = 0;
