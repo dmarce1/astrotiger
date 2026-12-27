@@ -47,7 +47,7 @@ void checkUpdate(Domain const& d) {
 }
 
 TEST(VolumeHydro, AllProfilesAdvanceAndBalance) {
-    for (auto const name : {"noh_3d", "kelvin_helmholtz_3d", "rayleigh_taylor_3d", "gresho_3d",
+    for (auto const name : {"noh_3d", "noh_wall_3d", "kelvin_helmholtz_3d", "rayleigh_taylor_3d", "gresho_3d",
              "isentropic_vortex_3d", "acoustic_left_3d", "acoustic_right_3d",
              "acoustic_standing_3d", "advected_square_slow_3d", "advected_square_3d",
              "leblanc_3d", "double_rarefaction_3d", "shu_osher_3d", "interacting_blasts_3d",
@@ -103,6 +103,37 @@ TEST(VolumeHydro, SphericalNohAndInwardFluxOnAllFaces) {
             auto const flux = boundaryFlux(d, center, axis, side, 2, 0.25, 3);
             EXPECT_NEAR(-side * flux.getDensity(), reference.getDensity(), 1.e-14);
             EXPECT_NEAR(-side * flux.getEnergy(), reference.getEnergy(), 1.e-14);
+        }
+    }
+}
+
+TEST(VolumeHydro, NohWallMatchesOneDimensionalUpdateInEveryColumn) {
+    Domain const d("noh_wall_3d", 8);
+    Domain const line("noh_wall", 8);
+    ASSERT_TRUE(d.monatomic());
+    EXPECT_FALSE(d.periodic(0));
+    EXPECT_TRUE(d.periodic(1));
+    EXPECT_TRUE(d.periodic(2));
+    Grid<VolumeMonatomic> cube(d);
+    Grid<Monatomic> tube(line);
+    for (int step = 0; step < 4; ++step) {
+        double const dt = cube.advance(step * 0.005, 0.005, 2);
+        ASSERT_EQ(dt, tube.advance(step * 0.005, 0.005, 2));
+    }
+    EXPECT_NEAR(cube.balance.mass, 0.02, 1e-14);
+    EXPECT_NEAR(cube.balance.energy, 0.02 * 0.5000025, 1e-14);
+    for (int k = 0; k < d.nz; ++k) {
+        for (int j = 0; j < d.ny; ++j) {
+            for (int i = 0; i < d.nx; ++i) {
+                auto const& state = cube.cells[d.index(i, j, k)];
+                EXPECT_NEAR(state.getDensity(), tube.cells[i].getDensity(), 1e-13);
+                EXPECT_NEAR(state.getEnergy(), tube.cells[i].getEnergy(), 1e-13);
+                EXPECT_NEAR(state[0], tube.cells[i][0], 1e-13);
+                EXPECT_EQ(state[1], 0);
+                EXPECT_EQ(state[2], 0);
+                auto const ref = volumeProfile<VolumeMonatomic>(d, i, j, k, 0.6);
+                EXPECT_NEAR(ref.getDensity(), profile<Monatomic>(line, i, 0, 0.6).getDensity(), 1e-14);
+            }
         }
     }
 }

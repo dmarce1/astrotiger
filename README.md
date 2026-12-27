@@ -151,7 +151,7 @@ ctest --test-dir build -R Literature --output-on-failure
 ### Three-dimensional benchmark suite
 
 The [hydro](benchmark/volume_hydro.md), [MHD](benchmark/volume_mhd.md) and
-[gray radiation](benchmark/volume_radiation.md) guides cover 17 additional
+[gray radiation](benchmark/volume_radiation.md) guides cover 18 additional
 Newtonian cases, 11 MHD cases, and 21 radiation problems each for M1, M2 and M3.
 Use `_3d` for a hydrodynamic or magnetic volume and `_3d_m1`, `_3d_m2` or
 `_3d_m3` for a radiation volume. The [gravity problems](benchmark/literature_gravity.md)
@@ -176,6 +176,7 @@ ctest --test-dir build -R Volume --output-on-failure
 | `sod_3d` | 16³ | 3 | 0.125 | Periodic 3D shock tube, Silo multimesh |
 | `sedov_3d` | 16³ | 3 | 0.01 | Spherical blast, Silo multimesh |
 | `noh` | 64² | 3 | 0.6 | Silo snapshots |
+| `noh_wall`, `noh_wall_3d` | 200, 24³ | 2 | 0.6 | Planar wall shock, CSV with exact cell averages |
 | `rayleigh_taylor` | 64² | 3 | 5 | Silo snapshots |
 | `kelvin_helmholtz` | 64² | 3 | 1.5 | Silo snapshots |
 | `gresho` | 64² | 3 | 3 | Silo snapshots |
@@ -607,6 +608,14 @@ Snapshots and checkpoints use the prefix `helmholtz_<problem>`. Restart
 with the same EOS, composition and unit scales. The HDF5 reader verifies
 the four parameters above. The tests check pressure and energy inversion,
 the isentropic derivative, fluxes, conservation, limiting and restart.
+
+#### Planar Noh wall shock
+
+Use `--run.problem=noh_wall` in one dimension or `--run.problem=noh_wall_3d`
+in a cube. Both use a reflecting left wall and a supersonic right inlet.
+The [exact jump conditions](benchmark/literature_hydro.md#planar-noh-wall-shock)
+include the finite upstream pressure. Compare `e_wall` with `e_post` for
+wall heating and `shock_x` with `shock_exact` for the shock position.
 
 #### Noh implosion
 

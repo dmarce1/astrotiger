@@ -64,6 +64,9 @@ inline void tabulate(
             double const flux = w * wm * 0.5 * d / gamma;
             for (std::size_t i = 0; i < n; ++i) {
                 double const x = d * bands[i].photon / rest;
+                if (!(x > 0 && std::isfinite(x))) {
+                    throw std::domain_error("Unresolved Klein-Nishina photon energy");
+                }
                 // In the electron rest frame r = nu_out/nu_in and
                 // u = -log(r) resolves the forward peak at high energy.
                 integrate<12>(0., std::log1p(2 * x), [&](double u, double wu) {
@@ -183,8 +186,6 @@ inline void rates(auto& kernel, auto const& groups, auto const& bands, auto& wor
             smaller = r * larger;
             bins[i].loss += up;
             bins[j].loss += down;
-            m[i * n + j] *= bins[i].frame;
-            down *= bins[j].frame;
         }
     }
     for (auto& b : bins) {
@@ -205,6 +206,8 @@ inline void rates(auto& kernel, auto const& groups, auto const& bands, auto& wor
             bins[j].scattering += extra;
             bins[i].loss += m[i * n + j];
             bins[j].loss += down;
+            // Loss and stimulated scattering use comoving rates. Apply J/E
+            // only once, when the rate will multiply the lab donor energy.
             m[i * n + j] *= bins[i].frame;
             down *= bins[j].frame;
         }
