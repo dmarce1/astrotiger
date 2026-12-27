@@ -96,7 +96,12 @@ and dusty shell.
 The [transport operator](../include/volume_radiation.hpp) uses one
 three-direction global Lax–Friedrichs update for M1, M2 and M3
 ([Rosdahl et al. §2](https://arxiv.org/pdf/1304.7126#page=8)).
-It evaluates the appropriate closure once per independent state. The
+The unsplit transport step is forward Euler with piecewise constant
+cell states. For the emitting sphere a local backward Euler update then
+takes E to (E + κ Δt)/(1 + κ Δt) at unit light speed. This is first-order
+operator splitting. The crossing beams have no material step. M1, M2
+and M3 select the angular moments retained on the same spatial mesh.
+The code evaluates the appropriate closure once per independent state. The
 Courant step is 0.8 divided by the sum of the directional inverse
 cell crossing times. For optically thick material faces, the solver
 reduces isotropic numerical diffusion where the donor half-state

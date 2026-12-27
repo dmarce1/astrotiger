@@ -20,6 +20,7 @@ def plans():
     d = (4, 8, 12)
     for name, widths, end, metric, ref in (
         ('noh', k, .6, 'rho_l1', 'Cold limit'),
+        ('noh_wall', (16, 32, 64), .6, 'rho_l1', 'Exact'),
         ('gresho', k, .5, 'velocity_l1', 'Steady'),
         ('isentropic_vortex', k, 1., 'rho_l1', 'Translated'),
         ('advected_square', h, .01, 'rho_l1', 'Translated'),
@@ -43,12 +44,12 @@ def plans():
     ):
         yield 'mhd', name + '_3d', widths, end, metric, ref
     for name, widths, end, metric, ref in (
-        ('crossing_beams', h, 6., 'ray_E_l1', 'Ray'),
+        ('crossing_beams', (8, 16, 24, 32, 48, 64), 6., 'ray_E_l1', 'Ray'),
         ('single_shadow', (20, 40, 80), 1.2, 'ray_E_l1', 'Ray'),
         ('double_shadow', (20, 40, 80), 1.2, 'ray_E_l1', 'Ray'),
         ('line_source', (8, 16, 24), 1., 'transport_cdf_l1', 'Transport'),
         ('point_source', (8, 16, 24), 1., 'transport_cdf_l1', 'Transport'),
-        ('emitting_sphere', (4, 6, 8, 12), 5., 'transport_sphere_E_l1', 'Transport'),
+        ('emitting_sphere', (4, 6, 8, 10, 12, 16, 20, 24), 5., 'transport_sphere_E_l1', 'Transport'),
         ('su_olson', (8, 16, 32, 64), 10., 'transport_su_olson_E_l1', 'Transport'),
         ('radiative_acoustic', (4, 8, 12, 16, 24), 7.5, 'linear_wave_rho_scaled_l1', 'Linear'),
         ('pressure_tube', (4, 8, 12, 16, 24), 3.177e-6, 'diffusion_tube_Ptot_rel_l1', 'Diffusion'),
@@ -78,9 +79,13 @@ def movie_jobs():
     for case, n, t, interval in (
         ('noh', 32, .6, 3), ('rayleigh_taylor', 32, 5., 48),
         ('mhd_blast', 40, .2, 2), ('mhd_rotor', 40, .15, 2),
-        ('crossing_beams', 32, 6., 12), ('double_shadow', 60, 1.2, 5),
+        ('crossing_beams', 64, 6., 24), ('double_shadow', 60, 1.2, 5),
+        ('emitting_sphere', 24, 5., 2), ('point_source', 24, 1., 1),
+        ('noh_wall', 48, .6, 4), ('kelvin_helmholtz', 40, 1.5, 17),
+        ('orszag_tang', 40, .5, 7),
     ):
-        ranks = ['_m1', '_m2', '_m3'] if case in ('crossing_beams', 'double_shadow') else ['']
+        radiation = case in ('crossing_beams', 'double_shadow', 'emitting_sphere', 'point_source')
+        ranks = ['_m1', '_m2', '_m3'] if radiation else ['']
         for suffix in ranks:
             yield case + '_3d' + suffix, n, t, interval, True
 

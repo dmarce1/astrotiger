@@ -31,6 +31,7 @@ PROBLEMS = {
     "gravity_periodic": "Periodic gravity",
     "gravity_sphere": "Isolated sphere",
     "noh": "Spherical Noh implosion",
+    "noh_wall": "Planar Noh wall shock",
     "gresho": "Gresho vortex",
     "advected_square": "Advected cube · fast",
     "advected_square_slow": "Advected cube · slow",
@@ -158,7 +159,7 @@ def plot_family(family, group, target):
         ax.xaxis.set_minor_locator(NullLocator())
         widths = sorted({n for points in series.values() for n in points})
         ax.set_xticks(widths)
-        ax.set_xticklabels([str(n) for n in widths])
+        ax.set_xticklabels([str(n) for n in widths], rotation=35 if len(widths) > 6 else 0)
         pad = max(1.05, (widths[-1]/widths[0])**.085)
         ax.set_xlim(widths[0]/pad, widths[-1]*pad)
         error_axis(ax, [e for points in series.values() for e, _ in points.values()])
