@@ -165,6 +165,11 @@ set(astrotiger_header
    include/euler_state.hpp
    include/face.hpp
    include/hyper_subgrid.hpp
+   include/hyper_subgrid/timestep.ipp
+   include/hyper_subgrid/advance.ipp
+   include/hyper_subgrid/admissibility.ipp
+   include/hyper_subgrid/limiter.ipp
+   include/hyper_subgrid/flux.ipp
    include/euler_moments.hpp
    include/indent.hpp
    include/matrix.hpp
