@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
@@ -219,6 +220,21 @@ TEST(AmrGravity, RedistributionProtectsColdCellsAndLeavesOtherFieldsAlone) {
     work[0][box.flatten({2, 2, 2})] = 10.;
     EXPECT_THROW(amr::gravity_work::apply(mesh, work), std::domain_error);
     EXPECT_TRUE((saved == u[4][0]).min());
+}
+
+TEST(AmrGravity, TinyHeatRequestDoesNotOverflowDonorRatio) {
+    amr::Hydro3D mesh(4, 0);
+    mesh.initialize([](auto) { return stationary(1.); });
+    auto &u = mesh.state(0);
+    u[4][0] = 1.e300;
+    u[4][0][0] = 1.e-22;
+    std::vector<std::vector<double>> work(1, std::vector<double>(mesh.cells()));
+    work[0][0] = -2.e-22;
+    std::feclearexcept(FE_OVERFLOW | FE_DIVBYZERO | FE_INVALID);
+    amr::gravity_work::apply(mesh, work);
+    EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_DIVBYZERO | FE_INVALID), 0);
+    EXPECT_GT(u[4][0][0], 0.);
+    EXPECT_LT(work[0][1], 0.);
 }
 
 TEST(AmrGravity, CoarseDebitUsesOnlyTheFourAdjacentFineCells) {
