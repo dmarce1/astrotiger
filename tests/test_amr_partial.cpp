@@ -10,7 +10,7 @@
 #include <hpx/hpx_init.hpp>
 
 #include "amr_hydro.hpp"
-#ifdef ASTROTIGER_HELMHOLTZ
+#ifdef OCTOII_HELMHOLTZ
 #include "helmholtz_state.hpp"
 #endif
 #include "options.hpp"
@@ -106,7 +106,7 @@ int checkPartial() {
         errors += compare<amr::Hydro3D>("RK", mode, 3);
         errors += compare<amr::AderHydro3D>("ADER", mode, 3);
         errors += compare<amr::HydroImpl<amr::Hydro::RK, 3, SRHDStateHLL>>("SRHD", mode, 0);
-#ifdef ASTROTIGER_HELMHOLTZ
+#ifdef OCTOII_HELMHOLTZ
         errors += compare<amr::HydroImpl<amr::Hydro::RK, 2, HelmholtzState>>("Helmholtz", mode, 3);
 #endif
     }

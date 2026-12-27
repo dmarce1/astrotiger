@@ -275,7 +275,7 @@
       "id": "pairs", "title": "When light becomes matter", "field": "Relativistic radiation",
       "detail": "Needs a time series", "case": "radiation_m4 · radiation.pairs=true",
       "cue": "Run two hot slabs side by side. One starts without positrons, the other with a surplus. Show the photon spectrum as six bands across each slab. Beneath them, trace the positron abundance rising in one run and falling in the other.",
-      "plan": "Poutanen and Svensson solved radiation transport and pair balance together in a hot corona. Use the simpler AstroTiger slab and sample the two initial abundances in the multigroup benchmark. Check the combined photon and pair count.",
+      "plan": "Poutanen and Svensson solved radiation transport and pair balance together in a hot corona. Use the simpler OctoII slab and sample the two initial abundances in the multigroup benchmark. Check the combined photon and pair count.",
       "reference": "Poutanen & Svensson · Appendix A.5", "url": "https://arxiv.org/abs/astro-ph/9605073"
     },
     {

@@ -70,7 +70,7 @@ void output(
     }
     pending.owned = true;
     std::unique_ptr<DBfile, decltype(&DBClose)> file(
-        DBCreate(pending.path.c_str(), DB_CLOBBER, DB_LOCAL, "AstroTiger AMR", DB_HDF5), DBClose);
+        DBCreate(pending.path.c_str(), DB_CLOBBER, DB_LOCAL, "OctoII AMR", DB_HDF5), DBClose);
     std::unique_ptr<DBoptlist, decltype(&DBFreeOptlist)> options(DBMakeOptlist(4), DBFreeOptlist);
     if (!file || !options) {
         throw std::runtime_error("Cannot initialize Silo output " + filename);
@@ -296,11 +296,8 @@ namespace detail {
                     throw std::runtime_error("Incompatible " + std::string(name) + " in " + path);
                 }
             };
-            if constexpr (!writing) {
-                if (!file.attrExists("astrotiger_amr_version")) {
-                    throw std::runtime_error("Expected an AstroTiger AMR checkpoint in " + path);
-                }
-            }
+            auto const key = checkpoint::versionKey<writing>(
+                file, "octoII_amr_version", "astro" "tiger_amr_version");
             // Version 1 had only 2D rectangular patches and five columns per row.
             // Fixed Euler meshes use version 2. Version 3 stores the angular
             // velocity alongside the original modes in the mesh basis. Version 4
@@ -322,7 +319,7 @@ namespace detail {
                 throw std::invalid_argument("Invalid AMR gravity configuration");
             }
             bool const mixed = gravity && gravity->particles;
-            int const version = attribute("astrotiger_amr_version",
+            int const version = attribute(key,
                 gravity ? (mixed ? 8 : 6) : mhd ? 4 : scaled ? (omega.rotating() ? 7 : 5) :
                 omega.rotating() ? 3 : 2);
             bool const hasGravity = version == 6 || version == 8;

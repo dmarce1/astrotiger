@@ -1,7 +1,7 @@
 # Quokka and PLUTO CPU comparisons
 
-Reference AstroTiger `1d7c55a44329cdcd9d8f8a9c08e087bfe882cdd4`.
-These compare builds of AstroTiger. The other solvers supplied ideas for
+Reference OctoII `1d7c55a44329cdcd9d8f8a9c08e087bfe882cdd4`.
+These compare builds of OctoII. The other solvers supplied ideas for
 avoiding two computations whose results are discarded.
 
 ## CPU Euler HLLC
@@ -15,7 +15,7 @@ uses the same upwind identity to restrict the HLL blend to the fan interior.
 [Wibking and Krumholz, §2.2.1](https://arxiv.org/pdf/2110.01792#page=5)
 explain the role of shock stabilization.
 
-AstroTiger widens its bounds for normal shocks first. If no lane satisfies
+OctoII widens its bounds for normal shocks first. If no lane satisfies
 `sL < 0 && sR > 0`, the original contact and two-wave masks are both false.
 Every such lane previously reset the contact speed to positive zero, choosing
 the right flux when `sR <= 0` and the left otherwise. The shortcut makes that
@@ -29,7 +29,7 @@ No additional array, interface transfer or change to LLF/HLL is needed.
 [He, Wibking and Krumholz, pp. 8–9](https://arxiv.org/pdf/2407.18304#page=8)
 describe the Newton iteration and its Jacobian. [Quokka's single-group source step](https://github.com/quokka-astro/quokka/blob/ee7e2ed807e8f7ff9354918d82c668881687a2c3/src/radiation/source_terms_single_group.hpp#L283-L309)
 checks convergence before computing the heat capacity and derivatives.
-AstroTiger instead eliminates the momentum equation and solves a scalar
+OctoII instead eliminates the momentum equation and solves a scalar
 energy equation. The trial tests its own residual criteria as soon as the
 energy residual is available. An accepted Newton probe no longer evaluates
 the squared reduced flux or the scalar Jacobian. The thin-cell first-probe

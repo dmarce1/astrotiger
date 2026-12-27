@@ -94,7 +94,7 @@ The 3D index-3/2 star has 4πG = 1, K = 0.4 and Ω = 0.09 about z. The box [−5
 
 Each run requests 16 SSPRK(10,4) steps to t = 0.6, with Δt = 0.0375 and Euler stage size δt = Δt/6. The imposed boost of +0.12 translates the star 0.072, or 0.2304 element widths. The stationary controls use zero boost. The [six-case MrCharlie CSV](results/nodal_local_energy_mrcharlie.csv) includes the midpoint, final errors and cumulative counters. The same runner checks positivity, the saved steps, accepted stage counts, balance errors and limiter activity.
 
-The executable was built on Sagan with GCC 13 and run on MrCharlie. A separate build using the installed sources produced an identical executable code section. To reproduce in an empty directory, set `AT` to the AstroTiger checkout. The profile generator uses NumPy and SciPy. Select available CPUs for the six serial jobs.
+The executable was built on Sagan with GCC 13 and run on MrCharlie. A separate build using the installed sources produced an identical executable code section. To reproduce in an empty directory, set `AT` to the OctoII checkout. The profile generator uses NumPy and SciPy. Select available CPUs for the six serial jobs.
 
 ```bash
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1

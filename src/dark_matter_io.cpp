@@ -98,7 +98,9 @@ namespace detail {
                     throw std::runtime_error("Incompatible " + std::string(name) + " in " + path);
                 }
             };
-            require("astrotiger_dm_version", 1);
+            auto const key = checkpoint::versionKey<writing>(
+                file, "octoII_dm_version", "astro" "tiger_dm_version");
+            require(key, 1);
             require("width", config.width);
             require("order", config.order);
             require("gravity_box_length", config.length);

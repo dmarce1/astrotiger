@@ -13,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bench_distributed import workloads
 from check_hpx_patches import cases, check, diagnostics, run, traffic
 
+TIMING_KEY = os.environ.get("MHD_TIMING_KEY", "OCTOII_TIME_PROBLEM")
+
 
 def validation(args, builds):
     matrix = [(name, opts) for name, opts in cases() if name.startswith("mhd")]
@@ -47,10 +49,10 @@ def validation(args, builds):
 def timing(args, builds):
     if args.memory:
         os.environ["MHD_ACCOUNT"] = "1"
-        os.environ.pop("ASTROTIGER_TIME_PROBLEM", None)
+        os.environ.pop(TIMING_KEY, None)
         args.repeats = 0
     else:
-        os.environ["ASTROTIGER_TIME_PROBLEM"] = "1"
+        os.environ[TIMING_KEY] = "1"
     output = csv.writer(sys.stdout, lineterminator="\n")
     output.writerow(["sites", "case", "rep", "variant", "problem_s", "terms_s", "stages",
                      "bytes", "buffers", "remote_cells", "console_kib"])
@@ -116,7 +118,7 @@ def main():
     if args.time or args.memory:
         timing(args, builds)
     else:
-        os.environ.pop("ASTROTIGER_TIME_PROBLEM", None)
+        os.environ.pop(TIMING_KEY, None)
         validation(args, builds)
 
 

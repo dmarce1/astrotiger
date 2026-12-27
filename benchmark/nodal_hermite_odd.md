@@ -141,12 +141,12 @@ Across the ten 8³ cases, median gravity time ratios for each degree and driver 
 
 ## Reproduction
 
-Use two complete source copies of `d2029a8`, with `include/nodal_reciprocal.hpp` from `44d3603` replacing its counterpart in the second copy. Build the [same Release targets](nodal_hermite_independent.md#reproduction) with `ASTROTIGER_JAMES=ON`. Use `old` and `new` for the build directories and `old_src` and `new_src` for the source copies. Run these commands from the updated checkout with an available CPU assigned to `cpu`. Use the same updated field driver with both sets of headers to enable the off-center check.
+Use two complete source copies of `d2029a8`, with `include/nodal_reciprocal.hpp` from `44d3603` replacing its counterpart in the second copy. Build the [same Release targets](nodal_hermite_independent.md#reproduction) with `OCTOII_JAMES=ON`. Use `old` and `new` for the build directories and `old_src` and `new_src` for the source copies. Run these commands from the updated checkout with an available CPU assigned to `cpu`. Use the same updated field driver with both sets of headers to enable the off-center check.
 
 ```sh
 for mode in old new
 do
-  g++ -O3 -DNDEBUG -std=gnu++23 -march=native -ffp-contract=off -DASTROTIGER_JAMES \
+  g++ -O3 -DNDEBUG -std=gnu++23 -march=native -ffp-contract=off -DOCTOII_JAMES \
     -I"${mode}_src/include" benchmark/nodal_hermite_fields.cpp \
     "$mode/libgravity.a" -lfftw3 -o "$mode/fields"
   for d in 1 2 3
@@ -171,6 +171,6 @@ The [timing script](nodal_hermite_timing.py) calls its two methods `reference` a
 ctest --test-dir build -R '^(Gravity|NodalGravity|NodalHydro)\.' --output-on-failure
 for d in 1 2 3
 do
-  ASTROTIGER_GRAVITY_HERMITE=jet$d taskset -c "$cpu" build/nodal_star_simd_checks
+  OCTOII_GRAVITY_HERMITE=jet$d taskset -c "$cpu" build/nodal_star_simd_checks
 done
 ```

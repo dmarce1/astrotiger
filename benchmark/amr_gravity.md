@@ -9,11 +9,11 @@ driver is unchanged. For `sod_3d` and `sedov_3d`, explicitly select
 subcycled stepping. The spatial order is three.
 
 ```sh
-./build/astrotiger --run.problem=jeans_stable --grid.cellsPerAxis=8 \
+./build/octoII --run.problem=jeans_stable --grid.cellsPerAxis=8 \
   --amr.layout=octree --amr.levels=1 --amr.threshold=5e-7 \
   --amr.subcycle=true --run.finalTime=0.0001 --output.enabled=false
 
-./build/astrotiger --run.problem=sedov_3d --gravity.selfGravity=true \
+./build/octoII --run.problem=sedov_3d --gravity.selfGravity=true \
   --grid.cellsPerAxis=12 --amr.layout=octree --amr.levels=1 \
   --hydro.integrator=ader --amr.subcycle=true --run.finalTime=0.00001 \
   --output.enabled=false
@@ -312,14 +312,14 @@ Both integrators support synchronized steps and temporal subcycling.
 For example, use these arguments with a two-locality HPX launch.
 
 ```sh
-./build/astrotiger --hpx:localities=2 --hpx:threads=1 --amr.distributed=true \
+./build/octoII --hpx:localities=2 --hpx:threads=1 --amr.distributed=true \
   --run.problem=jeans_stable --grid.cellsPerAxis=8 --amr.levels=1 \
   --amr.layout=octree --amr.threshold=5e-7 --amr.subcycle=true \
   --hydro.integrator=ader --run.finalTime=0.0001 --output.enabled=false
 ```
 
 [Castro](https://amrex-astro.github.io/Castro/docs/gravity.html) treats
-gravity synchronization explicitly when levels subcycle. AstroTiger
+gravity synchronization explicitly when levels subcycle. OctoII
 uses the same old and new full-hierarchy fields as its single-locality
 solver. Each owner applies the old-field half-kick, advances hydro through
 one complete synchronized cycle, then applies the new-field half-kick.
@@ -361,7 +361,7 @@ is reused for work. Mixed runs retain one extra plane of the previous
 potential for clouds crossing a slab boundary.
 
 The finest grid uses up to $n/2$ owners, or two when $n=2$. On coarser
-levels, `ASTROTIGER_POISSON_COARSE` selects the largest width to solve
+levels, `OCTOII_POISSON_COARSE` selects the largest width to solve
 entirely on locality zero. Set it on the console to a power of two at
 least 2. The default is 4. Increasing it removes exchanges on more small
 levels and moves more work and storage to the console. The finest grid
@@ -406,7 +406,7 @@ drift particles.
 [Nyx](https://ccse.lbl.gov/Publications/almgren/nyx.pdf#page=18) describes
 ghost contributions across grid boundaries and
 [GADGET-2 §5.2](https://arxiv.org/pdf/astro-ph/0505010#page=17) describes
-communication between particle domains and mesh slabs. AstroTiger sends
+communication between particle domains and mesh slabs. OctoII sends
 each [cloud](../include/amr_slab_particles.hpp) to the one or two slabs
 it overlaps. For a split cloud, the right slab samples the potential and
 transverse derivatives using its left ghost plane. The left slab sends
@@ -469,7 +469,7 @@ subcycled RK, 177 particles of total mass 0.03 and final time $10^{-5}$.
 Two solves took 22 V-cycles in total. Changing the coarse cutoff preserved
 the serial gas and particle checkpoint datasets and the particle CSV.
 
-| `ASTROTIGER_POISSON_COARSE` | Poisson bytes | Directed buffers |
+| `OCTOII_POISSON_COARSE` | Poisson bytes | Directed buffers |
 | ---: | ---: | ---: |
 | 2 | 1,014,544 | 1,106 |
 | 4 | 983,568 | 754 |
@@ -535,7 +535,7 @@ the local balance in every Poisson cell. The regrid tests cover repeated
 refinement and coarsening, a cold gas around a particle and heat transfers
 across a coarse face split into four fine faces.
 
-With `ASTROTIGER_AMR_LAUNCHER` set, [AmrDistributed.PoissonSlabs](../tests/check_amr_slabs.cpp)
+With `OCTOII_AMR_LAUNCHER` set, [AmrDistributed.PoissonSlabs](../tests/check_amr_slabs.cpp)
 checks the local source size and compares deposited densities, potentials,
 accelerations and residuals against serial values. Its single gas patch
 belongs to locality one. A non-dyadic mesh and clouds crossing the periodic

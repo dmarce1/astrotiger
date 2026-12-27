@@ -159,8 +159,8 @@ Run in a separate output directory when retaining snapshots. The following
 commands use a Release build with the optional MMS study disabled.
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DASTROTIGER_BUILD_MMS=OFF
-cmake --build build --target astrotiger mhd_tests
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOCTOII_BUILD_MMS=OFF
+cmake --build build --target octoII mhd_tests
 ctest --test-dir build -R '^(MHD[.]|Problems[.]Mhd)' --output-on-failure
 APEX_DISABLE=1 ./build/mhd_tests
 for cleaning in ct glm
@@ -169,7 +169,7 @@ do
   do
     for name in brio_wu alfven_wave orszag_tang
     do
-        APEX_DISABLE=1 ./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+        APEX_DISABLE=1 ./build/octoII --hpx:threads=1 --hpx:use-process-mask \
             --run.problem="$name" --hydro.mhdSolver="$solver" \
             --hydro.mhdCleaning="$cleaning" --output.enabled=false
     done
@@ -385,11 +385,11 @@ refine–partially coarsen–coarsen round trip and a moving three-level octree.
 APEX_DISABLE=1 ./build/mhd_tests --gtest_filter='AmrMHD.*'
 ctest --test-dir build -R '^Problems[.]AmrMhdRestart$' --output-on-failure
 for cleaning in ct glm; do
-  APEX_DISABLE=1 ./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+  APEX_DISABLE=1 ./build/octoII --hpx:threads=1 --hpx:use-process-mask \
     --run.problem=alfven_wave --grid.cellsPerAxis=16 --amr.levels=1 \
     --amr.regridInterval=4 --hydro.mhdCleaning=$cleaning --output.enabled=false
 done
-APEX_DISABLE=1 ./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+APEX_DISABLE=1 ./build/octoII --hpx:threads=1 --hpx:use-process-mask \
   --run.problem=alfven_wave_3d --grid.cellsPerAxis=8 --amr.levels=1 \
   --amr.layout=octree --amr.blockSize=4 --output.enabled=false
 ~~~
@@ -469,11 +469,11 @@ for local in false true; do
   interval=4
   if [ "$local" = true ]; then interval=2; fi
   for regrid in 0 "$interval"; do
-    APEX_DISABLE=1 ./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+    APEX_DISABLE=1 ./build/octoII --hpx:threads=1 --hpx:use-process-mask \
       --run.problem=alfven_wave --grid.cellsPerAxis=16 --amr.levels=1 \
       --amr.subcycle="$local" --amr.regridInterval="$regrid" --output.enabled=false
   done
-  APEX_DISABLE=1 ./build/astrotiger --hpx:threads=1 --hpx:use-process-mask \
+  APEX_DISABLE=1 ./build/octoII --hpx:threads=1 --hpx:use-process-mask \
     --run.problem=alfven_wave_3d --grid.cellsPerAxis=8 --amr.levels=1 \
     --amr.subcycle="$local" --amr.regridInterval=0 --output.enabled=false
 done

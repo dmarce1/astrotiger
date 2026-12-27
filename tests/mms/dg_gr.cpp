@@ -8,7 +8,7 @@
 #include <type_traits>
 #include <vector>
 
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
 #include "burn.hpp"
 #include "dg_reactive.hpp"
 #include "nuclear.hpp"
@@ -69,7 +69,7 @@ namespace {
                     u.fluid[grmhd::magnetic + i] = transverse[i] * v[grmhd::magnetic + 1];
                 }
             }
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
             if constexpr (std::is_same_v<State, Reactive::State>) {
                 auto const species = model.fuel(row);
                 std::copy(species.begin(), species.end(), u.fluid.begin() + v.size());
@@ -84,7 +84,7 @@ namespace {
     struct Profile {
         static constexpr int samples = 256;
         static constexpr std::size_t maxFluid = grmhd::Conserved{}.size();
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
         static constexpr std::size_t maxFields = gr::State{}.size() +
             std::max(maxFluid, valencia::Conserved{}.size() + ::nuclear::count);
 #else
@@ -134,7 +134,7 @@ namespace {
             auto const values = Out(state).first(model.fields);
             withoutBurn.exact(phase, 0, values, Out(flux).first(model.fields),
                 Out(source).first(model.fields));
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
             if (model.fuel) {
                 composition(
                     2 * std::numbers::pi * phase, model.fuel(values), model.fuel(Out(flux)));
@@ -370,7 +370,7 @@ Result relativity(std::string const& physics, int order, int width, double final
             return evolve<4, System>(profile, width, finalTime, cfl);
         }
     };
-#ifdef ASTROTIGER_NUCLEAR
+#ifdef OCTOII_NUCLEAR
     if (model.fuel) {
         return run.template operator()<Reactive>();
     }

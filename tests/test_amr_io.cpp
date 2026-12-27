@@ -55,7 +55,7 @@ auto wave3D(std::array<double, 3> const& x) {
 
 struct AmrIO : testing::Test {
     std::filesystem::path const directory = std::filesystem::path(testing::TempDir()) /
-        ("astrotiger_amr_io_" + std::to_string(getpid()));
+        ("octoII_amr_io_" + std::to_string(getpid()));
     std::string const base = (directory / "X").string();
     std::string const filename = base + ".7.chk.h5";
     amr::Hydro mesh{16, 1};
@@ -259,7 +259,7 @@ TEST_F(AmrIO, ExpandingRestartPreservesModesAndRequiresTheSameScaleHistory) {
     {
         H5::H5File file(filename, H5F_ACC_RDONLY);
         int version = 0;
-        file.openAttribute("astrotiger_amr_version").read(H5::PredType::NATIVE_INT, &version);
+        file.openAttribute("octoII_amr_version").read(H5::PredType::NATIVE_INT, &version);
         EXPECT_EQ(version, 5);
     }
     auto const reject = [&]<typename Mesh>(Mesh const&, Scale const& scale) {
@@ -309,7 +309,7 @@ TEST_F(AmrIO, RotatingExpansionRestartsExactlyAndRequiresTheSameClock) {
         {
             H5::H5File file(filename, H5F_ACC_RDONLY);
             int version = 0;
-            file.openAttribute("astrotiger_amr_version").read(H5::PredType::NATIVE_INT, &version);
+            file.openAttribute("octoII_amr_version").read(H5::PredType::NATIVE_INT, &version);
             EXPECT_EQ(version, 7);
         }
         auto const reject = [&](Omega spin, cosmology::ScaleFactor law) {
@@ -340,7 +340,7 @@ TEST_F(AmrIO, VersionDowngradeCannotDiscardFrameOrGravityMetadata) {
         amr::writeCheckpoint(source, filename, 7, .125, gravity);
         {
             H5::H5File file(filename, H5F_ACC_RDWR);
-            file.openAttribute("astrotiger_amr_version").write(H5::PredType::NATIVE_INT, &version);
+            file.openAttribute("octoII_amr_version").write(H5::PredType::NATIVE_INT, &version);
         }
         EXPECT_THROW(amr::readCheckpoint(destination, filename), std::runtime_error);
     };
@@ -384,7 +384,7 @@ TEST_F(AmrIO, VersionOneRestoresOnlyTwoDimensionalPatchLayouts) {
     {
         H5::H5File file(filename, H5F_ACC_RDWR);
         int const version = 1;
-        file.openAttribute("astrotiger_amr_version").write(H5::PredType::NATIVE_INT, &version);
+        file.openAttribute("octoII_amr_version").write(H5::PredType::NATIVE_INT, &version);
     }
     amr::Hydro restored(16, 1);
     EXPECT_THROW(amr::readCheckpoint(restored, filename), std::runtime_error);

@@ -52,10 +52,12 @@ git diff "$patch_commit^" "$patch_commit" -- include/amr_gravity.hpp \
 Use separate scratch directories and the same compiler and dependencies for each build. Set `probe` to the absolute path of this benchmark directory. CMake 3.19 or newer registers the opt-in targets from there. Build both CPU-only trees with
 
 ```bash
+project=$(sed -nE 's/^project\(([[:alnum:]_]+).*/\1/p' ./CMakeLists.txt)
+prefix=$(printf '%s' "$project" | tr '[:lower:]' '[:upper:]')
 cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
-  -DCMAKE_PROJECT_astrotiger_INCLUDE="$probe/target.cmake" \
+  "-DCMAKE_PROJECT_${project}_INCLUDE"="$probe/target.cmake" \
   -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG -fno-fast-math -ffp-contract=off" \
-  -DHPX_DIR="$HPX_DIR" -DASTROTIGER_BUILD_MMS=OFF -DASTROTIGER_CUDA=OFF \
+  -DHPX_DIR="$HPX_DIR" "-D${prefix}_BUILD_MMS"=OFF "-D${prefix}_CUDA"=OFF \
   -DMATHLIB_INCLUDE_DIR="$MATHLIB_INCLUDE_DIR"
 cmake --build "$build" --target regrid_probe regrid_bytes
 taskset -c "$cpu" "$build/regrid_bytes" 1

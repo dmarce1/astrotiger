@@ -34,7 +34,7 @@ def pairs(folder):
     bounds = [limits(row) for row in change]
     scaled = times*1.e4
     for i, time in enumerate(scaled):
-        image, draw = canvas("When light becomes matter", "AstroTiger   /   M4   ·   64 cells   ·   6 photon bands", time)
+        image, draw = canvas("When light becomes matter", "OctoII   /   M4   ·   64 cells   ·   6 photon bands", time)
         label(draw, 975, 48, "Time in 10⁻⁴ units", 18, MUTED, "rm")
         for k, (color, text, power) in enumerate(((MINT, "No positrons initially", "10⁻⁷"),
                                                  (GOLD, "Initial abundance 0.02", "10⁻⁵"))):

@@ -155,7 +155,7 @@ public:
         }
         return estimateTimeStep();
     }
-#ifdef ASTROTIGER_REACTIVE_HYDRO
+#ifdef OCTOII_REACTIVE_HYDRO
     double lastNuclearHeat() const requires(kHelmholtz) {
         return lastSourceHeat();
     }
@@ -166,7 +166,7 @@ public:
     Subgrid const& state() const {
         return np1State_;
     }
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     // Only for complete, uncoupled stationary-scattering steps. The caller
     // supplies reduced-light-speed time intervals, as in Scattering::update.
     bool tryCudaScattering(Type dt, Type chi, Type faceDepth, int steps = 1, Type lastDt = 0) {

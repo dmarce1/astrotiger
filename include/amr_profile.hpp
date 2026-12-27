@@ -14,7 +14,7 @@
 namespace amr::distributed::profile {
 
 using Clock = std::chrono::steady_clock;
-inline auto const setting = std::getenv("ASTROTIGER_AMR_PROFILE");
+inline auto const setting = std::getenv("OCTOII_AMR_PROFILE");
 inline bool const enabled = setting != nullptr;
 inline bool const sync = enabled && std::string_view(setting) == "sync";
 

@@ -1,6 +1,6 @@
 # Split M1 CUDA comparison
 
-The baseline is AstroTiger `de832a853f87b5a92874cc5736c0c67c1565b315` and the
+The baseline is OctoII `de832a853f87b5a92874cc5736c0c67c1565b315` and the
 candidate is `12895e1ee61ccd0436ee796894b1514952b71f9a`. Run in an exclusive
 GPU allocation on a single host with the usual Release dependencies, Python 3,
 GNU time, and GNU-compatible linker wrapping. Use a fresh scratch directory with
@@ -20,7 +20,7 @@ SM=80 JOBS=4 bash compare/run.sh
 Set `SM` for the allocated device. Optional inputs are `HPX_DIR`, `GTEST_SOURCE`
 for an offline GoogleTest source directory, `CUDACXX`, `CUDAHOSTCXX` for the
 nvcc host compiler, and `CXX` for the C++23 compiler. The focused build uses
-`CMAKE_PROJECT_astrotiger_INCLUDE` to select the two CUDA sources and the
+`CMAKE_PROJECT_octoII_INCLUDE` to select the two CUDA sources and the
 radiation test suite. Use its build directories for these checks only.
 
 * `split` times stage preparation, one host input edit, packing, synchronous

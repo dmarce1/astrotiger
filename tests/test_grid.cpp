@@ -57,7 +57,7 @@ TEST(Grid, FaceChildrenRetainTangentialCoordinates) {
 
 struct GridFiles {
     std::filesystem::path const directory =
-        std::filesystem::path(testing::TempDir()) / ("astrotiger_grid_" + std::to_string(getpid()));
+        std::filesystem::path(testing::TempDir()) / ("octoII_grid_" + std::to_string(getpid()));
     std::string const base = (directory / "X").string();
     GridFiles() {
         if (!std::filesystem::create_directory(directory)) {
@@ -467,7 +467,7 @@ TEST(GridOutput, UniformEulerRestartChecksEquationOfStateAndDualEnergySwitches) 
     {
         H5::H5File file(path, H5F_ACC_RDWR);
         int const version = 1;
-        file.openAttribute("astrotiger_checkpoint_version").write(H5::PredType::NATIVE_INT, &version);
+        file.openAttribute("octoII_checkpoint_version").write(H5::PredType::NATIVE_INT, &version);
     }
     EXPECT_THROW(grid.readCheckpoint(path), std::runtime_error);
     {

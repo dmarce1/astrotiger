@@ -13,6 +13,10 @@ echo "Run directory $scratch"
 cd "$scratch"
 mkdir src
 git -C "$repo" archive 09669ab3ddf717579de4bd16a8667241a2666edd | tar -xf - -C src
+# Pinned sources use their original project and option names.
+project=$(sed -nE 's/^project\(([[:alnum:]_]+).*/\1/p' src/CMakeLists.txt)
+: "${project:?Missing project name in archived CMakeLists.txt}"
+prefix=${project^^}
 patch -d src -p1 < "$here/../measure.patch"
 patch -d src -p1 < "$here/../reuse.patch"
 patch -d src -p1 < "$here/density.patch"
@@ -21,15 +25,16 @@ cp "$here/check.cpp" src/
 cp "$here/density_limiter.hpp" src/include/
 cat >> src/CMakeLists.txt <<'CMAKE'
 
+string(TOUPPER "${PROJECT_NAME}" prefix)
 add_executable(sedov_density sedov.cpp)
-target_link_libraries(sedov_density PRIVATE astro_helmholtz HPX::hpx grid_io ${ASTROTIGER_STACKTRACE_LIBRARY})
+target_link_libraries(sedov_density PRIVATE astro_helmholtz HPX::hpx grid_io ${${prefix}_STACKTRACE_LIBRARY})
 target_compile_options(sedov_density PRIVATE -march=native)
 add_executable(check_density check.cpp)
 target_link_libraries(check_density PRIVATE dg_transforms)
 target_compile_options(check_density PRIVATE -march=native)
 CMAKE
 cmake -S src -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
-    -DASTROTIGER_BUILD_MMS=OFF -DASTROTIGER_HELMHOLTZ=ON \
+    "-D${prefix}_BUILD_MMS=OFF" "-D${prefix}_HELMHOLTZ=ON" \
     -DCMAKE_DISABLE_FIND_PACKAGE_helmholtz=ON "$@"
 cmake --build build --target sedov_density check_density --parallel "${JOBS:-1}"
 

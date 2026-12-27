@@ -2,7 +2,7 @@
 # Run on one idle core, exclusively on the assigned GPU.
 set -euo pipefail
 export APEX_DISABLE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 HPX_NUM_THREADS=1
-unset ASTROTIGER_CUDA
+unset OCTOII_CUDA
 out=${1:?new output directory}
 mkdir "$out"
 for ((i=1; i<=${PAIRS:-6}; ++i)); do

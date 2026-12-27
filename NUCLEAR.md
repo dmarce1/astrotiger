@@ -5,7 +5,7 @@ Select one network per build. The default is `off`. A network adds the
 the `nuclear_tests` target when testing is enabled. Hydro runs keep their
 passive transport and checkpoint format unless you enable `--burn.hydro=true`.
 
-| `ASTROTIGER_NUCLEAR_NETWORK` | Evolved nuclei | Reaction model |
+| `OCTOII_NUCLEAR_NETWORK` | Evolved nuclei | Reaction model |
 | --- | ---: | --- |
 | `aprox13` | 13 | Approximate alpha chain from helium to nickel |
 | `he-burn-19am` | 19 | Helium burning with a proton-catalyzed carbon bypass |
@@ -16,10 +16,10 @@ passive transport and checkpoint format unless you enable `--burn.hydro=true`.
 ## One-zone burn
 
 ```sh
-cmake -S . -B build_19 -DCMAKE_BUILD_TYPE=Release -DASTROTIGER_NUCLEAR_NETWORK=he-burn-19am
-cmake --build build_19 --target astrotiger nuclear_tests
+cmake -S . -B build_19 -DCMAKE_BUILD_TYPE=Release -DOCTOII_NUCLEAR_NETWORK=he-burn-19am
+cmake --build build_19 --target octoII nuclear_tests
 ctest --test-dir build_19 -R '([.]Nuclear[.]|^Problems[.]Nuclear)' --output-on-failure
-./build_19/astrotiger --run.problem=nuclear_burn --burn.density=1e7 \
+./build_19/octoII --run.problem=nuclear_burn --burn.density=1e7 \
     --burn.temperature=1e9 --burn.fuel='{{0.98,He-4},{0.02,C-12}}' --run.finalTime=1e-8
 ```
 
@@ -57,11 +57,11 @@ Enable both the Helmholtz EOS and one of the five networks. For example,
 this short periodic Sod run starts with 98% helium and 2% carbon by mass.
 
 ```sh
-cmake -S . -B build_burn -DCMAKE_BUILD_TYPE=Release -DASTROTIGER_HELMHOLTZ=ON \
-    -DASTROTIGER_NUCLEAR_NETWORK=aprox13
-cmake --build build_burn --target astrotiger nuclear_hydro_tests
+cmake -S . -B build_burn -DCMAKE_BUILD_TYPE=Release -DOCTOII_HELMHOLTZ=ON \
+    -DOCTOII_NUCLEAR_NETWORK=aprox13
+cmake --build build_burn --target octoII nuclear_hydro_tests
 ctest --test-dir build_burn -R '^(ReactingHydro[.]|Problems[.]NuclearHydro$)' --output-on-failure
-./build_burn/astrotiger --run.problem=sod --amr.layout=octree --grid.cellsPerAxis=4 \
+./build_burn/octoII --run.problem=sod --amr.layout=octree --grid.cellsPerAxis=4 \
     --burn.hydro=true --burn.fuel='{{0.98,He-4},{0.02,C-12}}' \
     --hydro.densityUnit=2e7 --hydro.velocityUnit=4e8 --burn.timeUnit=1e-6 \
     --run.finalTime=1e-5 --output.enabled=false
@@ -117,15 +117,15 @@ nuclear translation unit uses C++20 for the Microphysics concepts and
 For example, set the architecture for the target GPU and select a network.
 
 ```sh
-cmake -S . -B build_gpu -DCMAKE_BUILD_TYPE=Release -DASTROTIGER_CUDA=ON \
-    -DASTROTIGER_HELMHOLTZ=ON -DASTROTIGER_NUCLEAR_NETWORK=net90
-cmake --build build_gpu --target astrotiger nuclear_tests nuclear_hydro_tests
-ASTROTIGER_CUDA=1 ./build_gpu/astrotiger --run.problem=nuclear_burn \
+cmake -S . -B build_gpu -DCMAKE_BUILD_TYPE=Release -DOCTOII_CUDA=ON \
+    -DOCTOII_HELMHOLTZ=ON -DOCTOII_NUCLEAR_NETWORK=net90
+cmake --build build_gpu --target octoII nuclear_tests nuclear_hydro_tests
+OCTOII_CUDA=1 ./build_gpu/octoII --run.problem=nuclear_burn \
     --burn.density=1e7 --burn.temperature=1e9 --burn.fuel=He-4 --run.finalTime=1e-8
 ctest --test-dir build_gpu -R '([.]NuclearCuda[.]|^ReactingHydro[.]Cuda$)' --output-on-failure
 ```
 
-The runtime variable `ASTROTIGER_CUDA` applies to both the one-zone problem
+The runtime variable `OCTOII_CUDA` applies to both the one-zone problem
 and the two hydro half burns. Leaving it unset or setting it to `0` selects
 the CPU. Set it to `1` to require a GPU, including for a single zone. With
 `auto`, a patch with at least 4096 quadrature points uses an available

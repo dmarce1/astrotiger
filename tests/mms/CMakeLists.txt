@@ -1,6 +1,6 @@
 add_library(mms_kernels STATIC physics.cpp spacetime.cpp spectral.cpp)
 target_link_libraries(mms_kernels PUBLIC FFTW3::fftw3_hpx gravity fo_ccz4 chemistry
-  ${ASTROTIGER_STACKTRACE_LIBRARY})
+  ${OCTOII_STACKTRACE_LIBRARY})
 if(TARGET astro_nuclear)
   target_sources(mms_kernels PRIVATE burn.cpp)
   target_link_libraries(mms_kernels PUBLIC astro_nuclear)
@@ -18,12 +18,12 @@ if(BUILD_TESTING)
   set_tests_properties(PhysicsMMS.reject_unknown PROPERTIES WILL_FAIL TRUE)
 endif()
 
-if(ASTROTIGER_BUILD_MMS)
+if(OCTOII_BUILD_MMS)
   add_executable(mms_dg dg_main.cpp dg_gravity.cpp dg_gr.cpp
     ${PROJECT_SOURCE_DIR}/src/radiation.cpp ${PROJECT_SOURCE_DIR}/src/random.cpp
     ${PROJECT_SOURCE_DIR}/src/constants.cpp)
   target_link_libraries(mms_dg PRIVATE mms_kernels mms_problem dg_transforms grid_io HPX::hpx)
-  if(TARGET astro_nuclear AND ASTROTIGER_HELMHOLTZ)
+  if(TARGET astro_nuclear AND OCTOII_HELMHOLTZ)
     target_sources(mms_dg PRIVATE dg_nuclear.cpp)
     target_link_libraries(mms_dg PRIVATE helmholtz::helmholtz)
   endif()
@@ -32,7 +32,7 @@ if(ASTROTIGER_BUILD_MMS)
     target_compile_definitions(mms_mhd_${order} PRIVATE MMS_ORDER=${order})
     target_link_libraries(mms_mhd_${order} PRIVATE dg_transforms HPX::hpx grid_io)
     target_link_libraries(mms_dg PRIVATE mms_order_${order} mms_mhd_${order})
-    if(TARGET astro_nuclear AND ASTROTIGER_HELMHOLTZ)
+    if(TARGET astro_nuclear AND OCTOII_HELMHOLTZ)
       add_library(mms_reacting_${order} OBJECT dg_reacting_hydro.cpp)
       target_compile_definitions(mms_reacting_${order} PRIVATE MMS_ORDER=${order})
       target_link_libraries(mms_reacting_${order} PRIVATE dg_transforms HPX::hpx grid_io
@@ -51,7 +51,7 @@ if(ASTROTIGER_BUILD_MMS)
     add_test(NAME PhysicsDG.reject_unknown COMMAND mms_dg --hpx:use-process-mask
       --physics=hydro+typo)
     set_tests_properties(PhysicsDG.reject_unknown PROPERTIES WILL_FAIL TRUE)
-    if(TARGET astro_nuclear AND ASTROTIGER_HELMHOLTZ)
+    if(TARGET astro_nuclear AND OCTOII_HELMHOLTZ)
       add_test(NAME PhysicsDG.passive_shear COMMAND mms_dg --hpx:use-process-mask
         --physics=hydro+passive --order=2 --min-width=4 --max-width=8 --final-time=0.01)
       add_test(NAME PhysicsDG.initial_rate COMMAND mms_dg --hpx:use-process-mask

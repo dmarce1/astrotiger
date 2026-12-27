@@ -15,7 +15,7 @@
 
 #include "amr_collectives.hpp"
 #include "amr_launch.hpp"
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
 #include "cuda_slab_particles.hpp"
 #endif
 #include "dark_matter_detail.hpp"
@@ -94,7 +94,7 @@ class ParticleBatch {
     Buffers observations_;
     std::vector<double> potential_;
     bool drifted_ = false;
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     static_assert(sizeof(dark_matter::Particle) == 7 * sizeof(double));
     static_assert(offsetof(dark_matter::Particle, momentum) == 3 * sizeof(double));
     static_assert(offsetof(dark_matter::Particle, mass) == 6 * sizeof(double));
@@ -109,7 +109,7 @@ public:
       : local_(local), length_(length), initial_(initial) {}
 
     void useDevice([[maybe_unused]] bool gpu) {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (!gpu) gpu_.reset();
         else if (!gpu_) gpu_ = std::make_unique<astro_cuda::slab::ParticleOwner>();
 #endif
@@ -141,7 +141,7 @@ public:
         }
         old_.resize(size());
         bool moved = false;
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (gpu_ && size()) {
             for (size_t i = 0; i < size(); ++i)
                 old_[i] = local_[i].particle.position;
@@ -357,7 +357,7 @@ public:
 
     void bindings(std::vector<double> &out) && {
         out = std::move(potential_);
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (gpu_ && !out.empty()) {
             gpu_->bindings(&initial_.front().mass, sizeof(dark_matter::Particle), out.size(),
                 out.data());
@@ -375,7 +375,7 @@ public:
         if (g.size() != 3 * size())
             throw std::runtime_error("Incorrect particle work force count");
         out.resize(size());
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (gpu_ && size()) {
             gpu_->energy(local_.front().particle.momentum.data(), sizeof(Body), size(),
                 g.data(), half, out.data());
@@ -396,7 +396,7 @@ public:
     void driftWork(std::span<double> before, std::span<double const> after) const {
         if (before.size() != size() || after.size() != size())
             throw std::runtime_error("Incorrect particle drift work count");
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (gpu_ && size()) {
             gpu_->driftWork(&local_.front().particle.mass, sizeof(Body), size(),
                 before.data(), after.data());
@@ -413,7 +413,7 @@ public:
         if (forces.size() != 3 * local_.size()) {
             throw std::runtime_error("Incorrect distributed particle force count");
         }
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (gpu_ && size()) {
             astro_cuda::slab::Affine fit;
             for (int d = 0; d < 3; ++d) {

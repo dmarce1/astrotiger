@@ -3,7 +3,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
-unset ASTROTIGER_CUDA
+unset OCTOII_CUDA
 if [[ -n ${CUDA_HOME:-} ]]; then export LIBRARY_PATH="$CUDA_HOME/lib64:${LIBRARY_PATH:-}"; fi
 bash "$here/build.sh"
 bash "$here/tests.sh"

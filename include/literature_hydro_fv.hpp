@@ -1,5 +1,5 @@
 // Uniform finite-volume adapter for the nonperiodic and rectangular benchmarks.
-// The equation of state, entropy switch and HLLC flux are AstroTiger's EulerState.
+// The equation of state, entropy switch and HLLC flux are OctoII's EulerState.
 #pragma once
 
 #include <algorithm>

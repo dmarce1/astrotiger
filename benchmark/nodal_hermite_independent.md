@@ -1,6 +1,6 @@
 # Independently solved reciprocal Hermite gravity
 
-Set `ASTROTIGER_GRAVITY_HERMITE` to `jet1`, `jet2` or `jet3` in either nodal
+Set `OCTOII_GRAVITY_HERMITE` to `jet1`, `jet2` or `jet3` in either nodal
 stellar driver. Each tensor derivative gets its own symmetric James solve.
 For degree one the eight components are the potential and its $x,y,z,xy,xz,yz,xyz$
 derivatives. Degrees two and three include all multi-indices through two or
@@ -247,7 +247,7 @@ same CFL, ten stages. Each method pair ran on the same CPU.
 
 ## Reproduction
 
-Use a release build with `ASTROTIGER_JAMES=ON`. Select an available CPU
+Use a release build with `OCTOII_JAMES=ON`. Select an available CPU
 and unused CSV paths. The [timing script](nodal_hermite_timing.py)
 accepts `--degrees`, `--cases` and `--repeats` to split or repeat the runs.
 Cases 0–9 form the ten-case suite, and case 10 selects the larger mesh.
@@ -257,7 +257,7 @@ cmake --build build --target gravity_tests nodal_tests nodal_star_checks nodal_s
 ctest --test-dir build -R '^(Gravity|NodalGravity|NodalHydro)\.' --output-on-failure
 for degree in 1 2 3
 do
-  ASTROTIGER_GRAVITY_HERMITE=jet$degree build/nodal_star_simd_checks
+  OCTOII_GRAVITY_HERMITE=jet$degree build/nodal_star_simd_checks
 done
 cpu=18
 taskset -c "$cpu" python3 benchmark/nodal_hermite_timing.py \
@@ -265,7 +265,7 @@ taskset -c "$cpu" python3 benchmark/nodal_hermite_timing.py \
 taskset -c "$cpu" python3 benchmark/nodal_hermite_timing.py \
   build/nodal_star_multigrid build/nodal_star_multigrid_simd spin16.csv --cases 10
 
-g++ -O3 -DNDEBUG -std=gnu++23 -march=native -ffp-contract=off -DASTROTIGER_JAMES \
+g++ -O3 -DNDEBUG -std=gnu++23 -march=native -ffp-contract=off -DOCTOII_JAMES \
   -Iinclude benchmark/nodal_hermite_fields.cpp build/libgravity.a -lfftw3 -o build/nodal_hermite_fields
 taskset -c "$cpu" build/nodal_hermite_fields timing > solves.csv
 echo method,M,max_phi,max_force,max_z,max_zz,max_zzz,max_yz,max_xyz > fields.csv

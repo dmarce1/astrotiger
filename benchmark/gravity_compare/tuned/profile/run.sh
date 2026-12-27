@@ -9,7 +9,7 @@ mkdir -p "$out"
 cd "$out"
 cxx=${CXX:-g++}
 flags=(-std=c++23 -Wall -Wno-comma-subscript -DNDEBUG -O3 -march=native
-       -DASTROTIGER_JAMES -I"$root/include" -I"$root/src" -I"$here" -I"$here/../..")
+       -DOCTOII_JAMES -I"$root/include" -I"$root/src" -I"$here" -I"$here/../..")
 if grep -q -- '-fno-fast-math' "$here/../../build.sh"; then
     flags+=(-fno-fast-math -ffp-contract=off)
 fi

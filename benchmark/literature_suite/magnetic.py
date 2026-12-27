@@ -1,4 +1,4 @@
-"""Figures B01–B07 from AstroTiger's MHD leaf-cell profiles and solver logs."""
+"""Figures B01–B07 from OctoII's MHD leaf-cell profiles and solver logs."""
 
 import matplotlib.pyplot as plt
 from matplotlib.collections import PolyCollection

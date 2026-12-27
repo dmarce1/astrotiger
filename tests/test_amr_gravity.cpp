@@ -22,7 +22,7 @@
 #include "amr_gravity.hpp"
 #include "amr_io.hpp"
 #include "amr_particles.hpp"
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
 #include "cuda_backend.hpp"
 #include "cuda_euler_work.hpp"
 #include "cuda_hydro.hpp"
@@ -266,7 +266,7 @@ TEST(AmrGravity, CoarseDebitUsesOnlyTheFourAdjacentFineCells) {
 }
 
 TEST(AmrGravity, UnchangedTagsSkipBindingAndConsumeTheOldEndpoint) {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     astro_cuda::ScopedMode const cpu(astro_cuda::Mode::cpu);
 #endif
     using Mesh = amr::Hydro3D;
@@ -306,7 +306,7 @@ TEST(AmrGravity, UnchangedTagsSkipBindingAndConsumeTheOldEndpoint) {
 }
 
 TEST(AmrGravity, AcceptedAndRejectedTagsRespectTheOldBinding) {
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     astro_cuda::ScopedMode const cpu(astro_cuda::Mode::cpu);
 #endif
     for (bool feasible : {true, false}) {
@@ -543,7 +543,7 @@ TEST(AmrGravity, AcceptedMassTransfersGiveTheWorkInEachCell) {
     }
 }
 
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
 TEST(AmrGravity, CudaMassTransfersCloseEachMixedCell) {
     if (!astro_cuda::available()) {
         GTEST_SKIP();
@@ -1362,7 +1362,7 @@ TEST(AmrGravity, ThreeOwnersRouteParticlesAndReuseStableIds) {
 TEST(AmrGravity, PeriodicSlabMatchesEverySerialCellAndReusesStorage) {
     // A one-site run exercises the distributed arithmetic independently
     // of HPX. The multi-locality comparisons also exercise halo and coarse transfers.
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
     // Compare the two host reduction orders bit for bit even when CUDA
     // is forced. CudaGravity checks the device reduction against the CPU.
     astro_cuda::ScopedMode const cpu(astro_cuda::Mode::cpu);
@@ -1495,7 +1495,7 @@ TEST(AmrGravity, RejectsAnExpandingBackground) {
 
 TEST(AmrGravity, CheckpointRestoresFieldAndRejectsDifferentGravity) {
     auto const path = std::filesystem::path(testing::TempDir()) /
-        ("astrotiger_amr_gravity_" + std::to_string(getpid()) + ".chk.h5");
+        ("octoII_amr_gravity_" + std::to_string(getpid()) + ".chk.h5");
     amr::GravityCheckpoint const config{3., 0.25};
     amr::AderHydro3D mesh(4, 1), restored(4, 1);
     split(mesh);
@@ -1532,7 +1532,7 @@ TEST(AmrGravity, CheckpointRestoresFieldAndRejectsDifferentGravity) {
 
 TEST(AmrGravity, MixedCheckpointRestoresBothStatesAndRejectsCorruptOrMissingParticles) {
     auto const path = (std::filesystem::path(testing::TempDir()) /
-        ("astrotiger_amr_dm_" + std::to_string(getpid()) + ".chk.h5")).string();
+        ("octoII_amr_dm_" + std::to_string(getpid()) + ".chk.h5")).string();
     amr::Hydro3D mesh(4, 1), restored(4, 1);
     split(mesh);
     mesh.initialize([](auto x) { return stationary(x[0] < 0.5 ? 2. : 1.); });
@@ -1572,7 +1572,7 @@ TEST(AmrGravity, MixedCheckpointRestoresBothStatesAndRejectsCorruptOrMissingPart
     {
         H5::H5File file(path, H5F_ACC_RDWR);
         int const downgraded = 6;
-        file.openAttribute("astrotiger_amr_version").write(H5::PredType::NATIVE_INT, &downgraded);
+        file.openAttribute("octoII_amr_version").write(H5::PredType::NATIVE_INT, &downgraded);
     }
     EXPECT_THROW(amr::readCheckpoint(restored, path, 1., gas), std::runtime_error);
     std::filesystem::remove(path);

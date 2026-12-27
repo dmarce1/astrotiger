@@ -4,7 +4,7 @@
 
 [Octo-Tiger's monopole kernel](https://github.com/STEllAR-GROUP/octotiger/blob/623bf699f/src/monopole_interactions/legacy/monopole_cuda_kernel.cpp#L79-L86)
 skips masked work and [CosmicTiger](https://github.com/dmarce1/cosmictiger/blob/52e94b5cb/src/core/flops.cu#L72-L92)
-uses a warp vote to agree on a common path. AstroTiger's radiation kernel
+uses a warp vote to agree on a common path. OctoII's radiation kernel
 also uses a block vote. Here one cell spans up to two warps, so only
 agreement across the whole block permits returning early. The
 [CUDA synchronization functions](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html)

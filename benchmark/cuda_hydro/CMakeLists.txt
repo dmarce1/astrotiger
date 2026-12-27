@@ -17,7 +17,13 @@ set_target_properties(device PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED 
 target_compile_options(device PRIVATE --fmad=false)
 add_library(host OBJECT main.cpp cases.cpp "${S}/amr_parallel.cpp" "${S}/amr_collectives.cpp"
     "${S}/amr_hydro.cpp" "${S}/cosmology.cpp" "${S}/constants.cpp" "${S}/random.cpp")
-target_compile_definitions(host PUBLIC ASTROTIGER_CUDA)
+# The source-only archive omits the original top-level CMake cache and project.
+file(STRINGS "${S}/cuda_backend.cu" selector REGEX "getenv.*_CUDA" LIMIT_COUNT 1)
+string(REGEX MATCH "[A-Za-z0-9_]+_CUDA" cuda_flag "${selector}")
+if(NOT cuda_flag)
+    message(FATAL_ERROR "Missing CUDA selector in ${S}/cuda_backend.cu")
+endif()
+target_compile_definitions(host PUBLIC ${cuda_flag})
 target_include_directories(host PUBLIC ${SILO_INCLUDE_DIR})
 target_compile_options(host PRIVATE -O3 -march=native)
 target_link_libraries(host PUBLIC HPX::hpx HDF5::HDF5 ${SILO_LIBRARY} ${STACKTRACE} CUDA::cudart)

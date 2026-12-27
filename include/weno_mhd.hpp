@@ -7,7 +7,7 @@
 #include <cstddef>
 
 #include "amr_mhd.hpp"
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
 #include "cuda_weno.hpp"
 #endif
 #include "weno.hpp"
@@ -25,7 +25,7 @@ void MHD<D, N>::reconstruct(int level, int tick) {
             return;
         auto const &box = region(p).box;
         auto &fields = u_[p];
-#ifdef ASTROTIGER_CUDA
+#ifdef OCTOII_CUDA
         if (astro_cuda::enabled(box.volume())) {
             std::array<int, F> fluid;
             int count = 0;

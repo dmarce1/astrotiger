@@ -3,7 +3,7 @@
 set -euo pipefail
 plan=$(cd "$(dirname "$0")" && pwd)
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 APEX_DISABLE=1 HPX_NUM_THREADS=1
-unset ASTROTIGER_CUDA HPX_COMMANDLINE_OPTIONS
+unset OCTOII_CUDA HPX_COMMANDLINE_OPTIONS
 check_id() { [[ $1 =~ ^[a-zA-Z0-9_]+$ ]] || { echo "Bad revision ID $1" >&2; exit 2; }; }
 if [[ -n ${SLURM_JOB_ID:-} ]]; then
     export CPLUS_INCLUDE_PATH="$BOOST_ROOT/include${CPLUS_INCLUDE_PATH:+:$CPLUS_INCLUDE_PATH}"
@@ -24,7 +24,7 @@ build)
             -DSILO_INCLUDE_DIR="$CT_AB_SILO_ROOT/include" -DSILO_LIBRARY="$CT_AB_SILO_ROOT/lib/libsiloh5.so")
     else
         flags=(-DCMAKE_CUDA_ARCHITECTURES=61 -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-8
-            -DHPX_DIR="$HOME/workspace/octoII/.deps/hpx-install/lib/cmake/HPX")
+            -DHPX_DIR="${HPX_DIR:-$HOME/workspace/octoII_old/.deps/hpx-install/lib/cmake/HPX}")
     fi
     cmake -S "$plan" -B "$dir" -DROOT="$src" -DCMAKE_BUILD_TYPE=Release "${flags[@]}"
     cmake --build "$dir" --parallel "${JOBS:-1}"

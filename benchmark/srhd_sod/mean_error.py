@@ -69,7 +69,7 @@ def draw_ratio(output, curves, cpu, revision):
                          fontsize=11.5, color=INK)
     ax.legend(loc="upper left", bbox_to_anchor=(.015, .925), frameon=False,
               handlelength=4.5, fontsize=11)
-    fig.text(.05, .026, f"AstroTiger {revision[:7]}   ·   CPU {cpu}   ·   Five runs per point"
+    fig.text(.05, .026, f"OctoII {revision[:7]}   ·   CPU {cpu}   ·   Five runs per point"
              "   ·   Log–log interpolation within measured ranges", color=MUTED)
     fig.savefig(output / "mean_runtime_ratio.png", dpi=175)
     plt.close(fig)
@@ -142,7 +142,7 @@ def draw(source, output):
                 for n, t, error in zip(WIDTHS, x, y):
                     ax.annotate(f"{n}²", (t, error), xytext=(12, 6), textcoords="offset points",
                                 fontsize=11.5, color=MUTED, weight="bold")
-    fig.text(.05, .018, f"AstroTiger {revision[:7]}   ·   CPU {cpu}   ·   "
+    fig.text(.05, .018, f"OctoII {revision[:7]}   ·   CPU {cpu}   ·   "
              "Resolutions give the finest equivalent grid. Lines connect measured points.",
              color=MUTED, fontsize=10)
     fig.savefig(output / "mean_error.png", dpi=175)

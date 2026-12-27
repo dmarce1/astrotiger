@@ -79,20 +79,20 @@ cp -r "$out/old/include" "$out/new/"
 for header in nodal_gravity.hpp nodal_reciprocal.hpp; do
     git show "3ddccc6:include/$header" > "$out/new/include/$header"
 done
-flags=(-O3 -DNDEBUG -std=gnu++23 -march=native -ffp-contract=off -DASTROTIGER_JAMES
-       -DASTROTIGER_NODAL_MULTIGRID -DASTROTIGER_NODAL_TIMING -DASTROTIGER_NODAL_SIMD_GRAVITY)
+flags=(-O3 -DNDEBUG -std=gnu++23 -march=native -ffp-contract=off -DOCTOII_JAMES
+       -DOCTOII_NODAL_MULTIGRID -DOCTOII_NODAL_TIMING -DOCTOII_NODAL_SIMD_GRAVITY)
 for src in gravity gravity_james gravity_multipole; do
     taskset -c "$cpu" g++ "${flags[@]}" -I"$out/old/include" -c "$out/old/src/$src.cpp" -o "$out/$src.o"
 done
-export ASTROTIGER_SURFACE=simd ASTROTIGER_GRAVITY_SMOOTHER=simd ASTROTIGER_GRAVITY_HERMITE=jet3
+export OCTOII_SURFACE=simd OCTOII_GRAVITY_SMOOTHER=simd OCTOII_GRAVITY_HERMITE=jet3
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 for dir in "$out/old" "$out/new"; do
-    taskset -c "$cpu" g++ "${flags[@]}" -DASTROTIGER_STELLAR_LIMITER_AUDIT -I"$dir/include" \
+    taskset -c "$cpu" g++ "${flags[@]}" -DOCTOII_STELLAR_LIMITER_AUDIT -I"$dir/include" \
         -c benchmark/nodal_star_3d.cpp -o "$dir/audit.o"
     taskset -c "$cpu" g++ "$dir/audit.o" "$out"/gravity*.o -lfftw3 -o "$dir/audit"
     while read -r flux n initial mode duration; do
         stem="$dir/${n}_${flux}_${initial}"
-        ASTROTIGER_LIMITER_TRACE="$stem.faces" taskset -c "$cpu" "$dir/audit" \
+        OCTOII_LIMITER_TRACE="$stem.faces" taskset -c "$cpu" "$dir/audit" \
             "$flux" "$n" "$initial" "$mode" "$duration" 0.24 neighbor angular directed > "$stem.csv"
     done <<'CASES'
 HLLC 16 spin auto 0.01
@@ -114,7 +114,7 @@ for method in old new; do
     replay="$out/archive/$method"
     mkdir -p "$replay"
     taskset -c "$cpu" g++ "$dir/audit.o" "$archive/libgravity.a" -lfftw3 -o "$replay/audit"
-    ASTROTIGER_LIMITER_TRACE="$replay/16_HLLC_spin.faces" taskset -c "$cpu" "$replay/audit" \
+    OCTOII_LIMITER_TRACE="$replay/16_HLLC_spin.faces" taskset -c "$cpu" "$replay/audit" \
         HLLC 16 spin auto 0.01 0.24 neighbor angular directed > "$replay/16_HLLC_spin.csv"
 done
 taskset -c "$cpu" python3 benchmark/nodal_hermite_limiter.py --full-only \
