@@ -147,6 +147,7 @@ set(astrotiger_header
    include/box.hpp
    include/checkpoint.hpp
    include/abel.hpp
+   include/abel_dg.hpp
    include/chemistry.hpp
    include/stellar_composition.hpp
    include/constants.hpp
@@ -265,7 +266,10 @@ target_compile_options(amr_mhd PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 target_link_options(amr_mhd INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
 
-add_library(cosmology STATIC src/cosmology.cpp)
+set(eb_sources src/eb/background.cpp src/eb/boltzmann.cpp src/eb/recombination.cpp)
+# Keep finite checks and cancellation in the Einstein constraints and stiff H/He solve.
+set_source_files_properties(${eb_sources} PROPERTIES COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off")
+add_library(cosmology STATIC src/cosmology.cpp ${eb_sources})
 target_include_directories(cosmology PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_compile_options(cosmology PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
@@ -557,6 +561,26 @@ if(BUILD_TESTING)
     set_tests_properties(Problems.${name} PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   endfunction()
   problem_test(List --run.listProblems)
+  add_executable(abel_hydro_tests tests/test_abel_hydro.cpp)
+  target_link_libraries(abel_hydro_tests PRIVATE amr_hydro GTest::gtest_main
+    ${ASTROTIGER_STACKTRACE_LIBRARY})
+  add_test(NAME AbelHydro.Split COMMAND abel_hydro_tests)
+  set_tests_properties(AbelHydro.Split PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  problem_test(AbelHeating --run.problem=sod --amr.layout=octree --grid.cellsPerAxis=4
+    --abel.hydro=true --abel.spectrum=20:1e8 --run.finalTime=1e-5)
+  problem_test(AbelCooling --run.problem=sod --amr.layout=octree --grid.cellsPerAxis=4
+    --hydro.integrator=ader --abel.hydro=true "--abel.initial={{0.625,H},{0.125,H+},{0.25,He}}"
+    --hydro.composition=He,He+,He++,H,H+,H-,H2,H2+ --run.finalTime=1e-5)
+  set_tests_properties(Problems.AbelHeating PROPERTIES PASS_REGULAR_EXPRESSION "abel_heat=([1-9]|0[.]0*[1-9])")
+  set_tests_properties(Problems.AbelCooling PROPERTIES PASS_REGULAR_EXPRESSION "abel_heat=-([1-9]|0[.]0*[1-9])")
+  set_tests_properties(Problems.AbelHeating Problems.AbelCooling PROPERTIES
+    FAIL_REGULAR_EXPRESSION "conservation failed|[Ee]xception|[Ee]rror:")
+  problem_test(AbelBadMode --run.problem=sod --run.mode=srhd --abel.hydro=true)
+  problem_test(AbelBadSpectrum --abel.hydro=true --abel.spectrum=20:-1)
+  problem_test(AbelBadCharge --abel.hydro=true --abel.initial=H-)
+  problem_test(AbelBadClock --abel.hydro=true --abel.timeUnit=0)
+  set_tests_properties(Problems.AbelBadMode Problems.AbelBadSpectrum
+    Problems.AbelBadCharge Problems.AbelBadClock PROPERTIES WILL_FAIL TRUE)
   if(ASTROTIGER_NUCLEAR_NETWORK)
     problem_test(NuclearBurn --run.problem=nuclear_burn --burn.fuel=He-4)
     set_tests_properties(Problems.NuclearBurn PROPERTIES
@@ -1261,6 +1285,12 @@ if(BUILD_TESTING)
   add_test(NAME Radiation.ThickDiffusion
     COMMAND radiation_diffusion --quick --hpx:use-process-mask)
   set_tests_properties(Radiation.ThickDiffusion PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  add_executable(boltzmann_tests tests/test_boltzmann.cpp)
+  target_link_libraries(boltzmann_tests PRIVATE cosmology GTest::gtest_main)
+  target_compile_options(boltzmann_tests PRIVATE ${CXX_FLAGS}
+    $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+  gtest_discover_tests(boltzmann_tests)
+
   add_executable(dark_matter_tests tests/test_dark_matter.cpp)
   target_link_libraries(dark_matter_tests PRIVATE dark_matter HDF5::HDF5 GTest::gtest_main)
   target_compile_options(dark_matter_tests PRIVATE

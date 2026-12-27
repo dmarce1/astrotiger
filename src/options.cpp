@@ -31,6 +31,72 @@ static void setOptions(Options const& opts);
 
 HPX_PLAIN_ACTION(setOptions);
 
+static std::vector<abel::PhotonBin> parseSpectrum(std::string_view text) {
+    std::vector<abel::PhotonBin> bins;
+    auto const read = [&](double& value, char delimiter) {
+        auto const end = text.data() + text.size();
+        auto const [next, error] = std::from_chars(text.data(), end, value);
+        if (error != std::errc{} || (next == end ? delimiter != ',' : *next != delimiter))
+            throw std::invalid_argument("Expected --abel.spectrum=eV:flux[,eV:flux,...]");
+        text.remove_prefix(next - text.data());
+    };
+    if (!text.empty()) {
+        for (;;) {
+            auto& bin = bins.emplace_back();
+            read(bin.energy, ':');
+            text.remove_prefix(1);
+            read(bin.flux, ',');
+            if (text.empty())
+                break;
+            text.remove_prefix(1);
+        }
+    }
+    return bins;
+}
+
+static void configureAbel(Options& opts, auto const& values, std::string const& initial,
+    std::string const& spectrum, double flux, double ratio) {
+    auto& a = opts.abel;
+    if (!a.hydro) {
+        for (auto const& [key, value] : values)
+            if (key.starts_with("abel.") && key != "abel.hydro" && !value.defaulted())
+                throw std::invalid_argument(key + " requires --abel.hydro=true");
+        return;
+    }
+#ifdef ASTROTIGER_NUCLEAR
+    if (opts.burn.hydro)
+        throw std::invalid_argument("Abel and nuclear hydro sources require different equations of state");
+#endif
+    auto& h = opts.hydro;
+    if (h.eos != "ideal" || (!values["hydro.species"].defaulted() && h.species != abel::electron))
+        throw std::invalid_argument("Abel chemistry requires ideal gas and eight species");
+    if (!values.count("hydro.densityUnit"))
+        h.densityUnit = 1.e-24;
+    if (values["hydro.velocityUnit"].defaulted())
+        h.velocityUnit = 1.e6;
+    if (!(h.densityUnit > 0. && std::isnormal(h.densityUnit * (h.velocityUnit * h.velocityUnit)) &&
+            a.timeUnit > 0. && std::isnormal(a.timeUnit) && a.tolerance > 0. && a.tolerance < 1. &&
+            a.maxEnergyFraction > 0. && a.maxEnergyFraction <= 1.))
+        throw std::invalid_argument("Invalid Abel units, tolerance or maximum energy fraction");
+    if (!values.count("hydro.composition"))
+        h.composition = chemistry::Composition::parse("H,H+,H-,H2,H2+,He,He+,He++");
+    h.species = abel::electron;
+    a.network.emplace(h.composition);
+    a.field = abel::environment(parseSpectrum(spectrum), flux, ratio, a.field.redshift);
+    auto const mixture = chemistry::Composition::parse(initial);
+    if (mixture.size() != 1)
+        throw std::invalid_argument("--abel.initial requires one mass mixture");
+    for (auto const& component : mixture[0]) {
+        std::size_t slot = 0;
+        while (slot < h.composition.size() && h.composition[slot][0].particle != component.particle)
+            ++slot;
+        if (slot == h.composition.size())
+            throw std::invalid_argument("Unknown species in --abel.initial");
+        a.initial[slot] += component.massFraction;
+    }
+    a.network->densities(a.initial, 0);    // Check charge neutrality before allocating a grid.
+}
+
 static void parseSahaMixture(std::string_view text, Options::Hydro& hydro) {
     auto const read = [&](auto& value, char delimiter) {
         auto const end = text.data() + text.size();
@@ -100,6 +166,21 @@ bool processOptions(int argc, char* argv[]) {
         ("burn.temperature", withDefault(opts.burn.temperature), "nuclear_burn temperature in K")
         ("burn.fuel", withDefault(opts.burn.fuel), "isotope or mixture such as {{0.5,C-12},{0.5,O-16}}");
 #endif
+
+    std::string abelInitial = "{{0.7599,H},{0.0001,H+},{0.24,He}}";
+    std::string spectrum;
+    double lymanWernerFlux = 0., orthoParaRatio = 3.;
+    run.add_options()
+        ("abel.hydro", withDefault(opts.abel.hydro), "couple Abel chemistry and heat to ideal gas hydro")
+        ("abel.initial", withDefault(abelInitial), "initial H/He species mass fractions")
+        ("abel.timeUnit", withDefault(opts.abel.timeUnit), "seconds per hydro code time")
+        ("abel.tolerance", withDefault(opts.abel.tolerance), "relative source integration tolerance")
+        ("abel.maxEnergyFraction", withDefault(opts.abel.maxEnergyFraction),
+            "maximum fractional heating or cooling shared by the two source half steps")
+        ("abel.redshift", withDefault(opts.abel.field.redshift), "CMB redshift")
+        ("abel.spectrum", withDefault(spectrum), "photon bins in eV:photons/cm^2/s, comma separated")
+        ("abel.lymanWernerFlux", withDefault(lymanWernerFlux), "specific flux at 12.87 eV in erg/cm^2/s/Hz")
+        ("abel.orthoParaRatio", withDefault(orthoParaRatio), "H2 ortho/para ratio for direct dissociation");
 
     auto& scale = opts.grid.scale;
     po::options_description grid("Grid and initial conditions");
@@ -481,6 +562,7 @@ bool processOptions(int argc, char* argv[]) {
         }
         opts.hydro.species = int(count);
     }
+    configureAbel(opts, values, abelInitial, spectrum, lymanWernerFlux, orthoParaRatio);
 #ifdef ASTROTIGER_NUCLEAR
     if (opts.burn.hydro) {
 #ifdef ASTROTIGER_HELMHOLTZ
