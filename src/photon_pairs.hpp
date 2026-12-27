@@ -7,6 +7,8 @@
 #include <cstddef>
 #include <numbers>
 #include <span>
+#include <tuple>
+#include <type_traits>
 
 #include "compton_gas.hpp"
 #include "compton_quadrature.hpp"
@@ -484,7 +486,7 @@ inline void photoionize(auto& cache, auto const& bands, auto& work, std::span<Ra
                                     add(l, p * f);
                                     for (std::size_t t = k; t < k + stride; ++t) {
                                         auto& gain = cache.photoFlux[(t - free) * free + l];
-                                        leptons::deposit(gain, dir, p * f * events);
+                                        leptons::deposit(gain, dir, p * f * events, slab);
                                     }
                                 });
                             });
@@ -584,6 +586,7 @@ inline auto projection(double s, Vector const& x, Vector const& energies, double
 // Resolve the same COM axes as AxisRule, then boost momenta as well as
 // energies. The third axis is reflected to have nonnegative H projection.
 // Its sign has no effect on the unpolarized, reflection-symmetric rule.
+template <std::size_t fields>
 inline void transportThree(std::span<double const> gammas, std::span<double> row, double s,
     Vector const& x, Vector const& e, Ray const& a, Ray const& b, Ray const& c, bool slab, double rate) {
     double const r = std::sqrt(s), mean = .5 * (e[0] + e[1] + e[2]);
@@ -602,6 +605,7 @@ inline void transportThree(std::span<double const> gammas, std::span<double> row
         n[d] = normal > 1e-8 * mean ?
             (h[d] - along * u[d] - across * v[d]) / normal : 0.;
     }
+    leptons::completeFrame(u, v, n, slab, sine <= 1e-10 && across <= 1e-10 * mean);
     auto scratch = row.subspan(row.size() / 2);
     std::fill(scratch.begin(), scratch.end(), 0.);
     three_detail::AxisRule const rule(s);
@@ -615,10 +619,12 @@ inline void transportThree(std::span<double const> gammas, std::span<double> row
                     r * (vel[0] * u[d] + vel[1] * v[d] + vel[2] * n[d])) / p;
             }
         }
+        std::array<double, fields> moments{};
+        leptons::deposit(moments, dir, wt, slab);
         split(gammas, gamma, [&](std::size_t l, double f) {
             scratch[l] += f * wt;
-            for (int d = 0; d < dims; ++d) {
-                scratch[gammas.size() + 3 * l + d] += f * wt * dir[d];
+            for (std::size_t j = 0; j < fields; ++j) {
+                scratch[gammas.size() + fields * l + j] += f * moments[j];
             }
         });
     });
@@ -669,7 +675,8 @@ inline void absorbDirectional(auto& cache, auto const& bands, auto& work,
     auto& counts = cache.fluidCounts;
     auto& loss = cache.fluidLoss;
     counts.resize(size);
-    auto const channels = model.leptonTransport ? 4 * free : free;
+    constexpr auto fields = std::tuple_size_v<typename std::remove_cvref_t<decltype(cache)>::AngularGain>;
+    auto const channels = model.leptonTransport ? (fields + 1) * free : free;
     loss.assign(size * channels, 0.);
     auto& row = cache.spectrum;
     row.resize(model.anisotropicLeptons ? 2 * channels : channels);
@@ -705,7 +712,7 @@ inline void absorbDirectional(auto& cache, auto const& bands, auto& work,
                         if (model.gammas.empty()) {
                             row[0] += rate;
                         } else if (model.leptonTransport) {
-                            transportThree(model.gammas, row, s, x, {a, b, c}, ra, rb, rc, slab, rate);
+                            transportThree<fields>(model.gammas, row, s, x, {a, b, c}, ra, rb, rc, slab, rate);
                         } else {
                             double const spread = speed * std::sqrt(std::max(0., mean * mean - s));
                             auto const add = [&](std::size_t l, double wt) { row[l] += wt; };
@@ -737,9 +744,9 @@ inline void absorbDirectional(auto& cache, auto const& bands, auto& work,
             double const r = loss[i * channels + l];
             cache.injection[l * n + i / m] += (2. / 3) * donor.fraction * r;
             if (model.leptonTransport) {
-                for (int d = 0; d < 3; ++d) {
+                for (std::size_t d = 0; d < fields; ++d) {
                     cache.photonFlux[l * n + i / m][d] += (2. / 3) * donor.fraction *
-                        loss[i * channels + free + 3 * l + d];
+                        loss[i * channels + free + fields * l + d];
                 }
             }
             rate += r;
@@ -910,10 +917,10 @@ inline void assemble(auto& cache, auto const& bands, auto& work, std::span<Ray c
                                     double const wt = r * p * f;
                                     into(k, wt);
                                     leptons::deposit(cache.photonFlux[k * n + g], dir,
-                                        common * bRate * wt);
+                                        common * bRate * wt, slab);
                                     if (i != j) {
                                         leptons::deposit(cache.photonFlux[k * n + h], dir,
-                                            common * aRate * wt);
+                                            common * aRate * wt, slab);
                                     }
                                 });
                             };

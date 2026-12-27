@@ -1,0 +1,20 @@
+cmake_minimum_required(VERSION 3.22)
+project(euler_exchange_probes LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+find_package(HPX CONFIG REQUIRED)
+find_package(HDF5 REQUIRED COMPONENTS CXX C)
+find_path(SILO_INCLUDE_DIR silo.h REQUIRED)
+
+set(source "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+add_executable(probe probe.cpp "${source}/src/radiation.cpp"
+    "${source}/src/constants.cpp" "${source}/src/random.cpp")
+add_executable(steps steps.cpp)
+foreach(target IN ITEMS probe steps)
+    target_include_directories(${target} PRIVATE "${source}/include")
+    target_compile_options(${target} PRIVATE -march=native -fno-fast-math -ffp-contract=off)
+endforeach()
+target_include_directories(steps PRIVATE ${HDF5_INCLUDE_DIRS} ${SILO_INCLUDE_DIR})
+target_link_libraries(steps PRIVATE HPX::hpx)

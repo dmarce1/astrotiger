@@ -242,7 +242,7 @@ still specify how much of each field is present in each cell.
   by name or symbol, case insensitive. Exact molecular and ion symbols take
   precedence, so `CO` is carbon monoxide and `Co` is cobalt.
 * Use `H2`, `HD`, `D2`, `H2+`, `HD+`, `D2+`, `H3+`, `H2D+`, `HD2+`, `D3+`,
-  `HeH+`, `LiH`, `CO`, `OH` or `H2O` for molecules, and `H+`, `H-`, `D+`,
+  `HeH+`, `HeD+`, `LiH`, `CO`, `OH` or `H2O` for molecules, and `H+`, `H-`, `D+`,
   `D-`, `He+` or `He++` for atomic ions.
   The primordial choices follow [Grackle](https://arxiv.org/abs/1610.09591)
   and [Galli & Palla](https://arxiv.org/abs/astro-ph/9803315).
@@ -893,6 +893,7 @@ pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
 | `hydro.sahaDeuterium` | false | Resolve HD and D₂ separately, requires `hydro.sahaH2=true` |
 | `hydro.sahaHydrogenIons` | false | Include H⁻, H₂⁺ and H₃⁺, requires `hydro.sahaH2=true` |
 | `hydro.sahaDeuteriumIons` | false | Include D⁻, HD⁺, D₂⁺, H₂D⁺, HD₂⁺ and D₃⁺, requires `hydro.sahaDeuterium=true` and `hydro.sahaHydrogenIons=true` |
+| `hydro.sahaHeliumHydrides` | false | Include HeH⁺ and HeD⁺, requires `hydro.sahaDeuterium=true` |
 | `hydro.densityUnit` | 10⁵, or 10⁻⁴ for Sedov | Density unit ρ₀ in g/cm³ |
 | `hydro.velocityUnit` | 2 × 10⁸ | Velocity unit v₀ in cm/s |
 
@@ -1197,6 +1198,39 @@ Use the ion options only where molecular equilibrium is appropriate.
 In very hot, dilute gas, electron capture can push the equilibrium below
 HELM's free-electron density floor. Above 5 × 10⁷ K the solver rejects
 such states because the dilute continuation neglects pairs.
+
+###### Helium hydride equilibrium
+
+Enable `hydro.sahaHeliumHydrides` with `hydro.sahaH2` and
+`hydro.sahaDeuterium`. You can enable the other molecular ions
+separately. For example, use an equal mass mixture
+of the two labelled ions as the starting composition.
+
+```sh
+./build_helm/astrotiger --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.composition='{{0.5,HeH+},{0.5,HeD+}}' --hydro.sahaMixture=local \
+  --hydro.sahaH2=true --hydro.sahaDeuterium=true --hydro.sahaHeliumHydrides=true \
+  --hydro.densityUnit=1e-4 --hydro.velocityUnit=7e5 --run.finalTime=.00001
+```
+
+A fixed Saha mixture works too. Each cell equilibrates He + H⁺ ⇌ HeH⁺
+and He + D⁺ ⇌ HeD⁺ while conserving H, D, He and charge. Only free helium
+participates in the atomic He, He⁺ and He²⁺ ladder. Each hydride contributes
+one positive charge and reduces the heavy particle count by one. The solver
+includes binding and excitation in the EOS and differentiates all three
+inventories for the thermal response. Keep the same equilibrium options
+when restarting.
+
+The Silo fields `equilibrium_heh_plus_fraction` and
+`equilibrium_hed_plus_fraction` give n(HeH⁺)/N and n(HeD⁺)/N respectively,
+where N counts all H and D nuclei. Each molecule contains one such nucleus.
+Both fields vanish without helium or when N is zero.
+
+The [molecular data](src/saha_molecules.ipp) use ⁴He for all helium
+isotopes, the dissociation energies of [HeH⁺](https://doi.org/10.1063/1.4768169)
+and [HeD⁺, Table S4](https://www.frontiersin.org/api/v4/articles/664693/file/Data_Sheet_1.PDF/664693_supplementary-materials_datasheets_1_pdf/1#page=5),
+and positive Boltzmann sums fitted to [Engel et al., Table 5](https://arxiv.org/pdf/astro-ph/0411267#page=5).
+The fits extrapolate above 9,000 K. Use these abundances for cool gas.
 
 #### Planar Noh wall shock
 
@@ -2007,7 +2041,7 @@ ionization averages over them. The angular dependence uses the
 [Cooper–Zare dipole asymmetry](https://zarelab.com/wp-content/uploads/2020/06/27.pdf).
 Stimulated recombination is omitted.
 
-**Relativistic continuum.** Use `--radiation.relativisticPositronium=true`
+**Relativistic continuum and bound-state projection.** Use `--radiation.relativisticPositronium=true`
 for capture at all relative momenta. This implies bound pairs. Add
 `--radiation.photoionization=true` for its inverse. In C++ set the matching
 `PairModel` flags with `positronium`. The [spin-dependent kernel](src/ps_continuum.hpp)
@@ -2016,17 +2050,21 @@ uses the leading-order relativistic nS cross sections of
 The polar distribution resolves the spin-projected tree diagrams
 ([Martynenko & Saleev, Fig. 1](https://arxiv.org/pdf/hep-ph/9811511#page=2))
 and is normalized to the integrated rate. The continuum leptons have
-relativistic kinematics. The bound wavefunction is nonrelativistic.
+relativistic kinematics. The [bound-state projector](src/ps_projection.hpp)
+uses the finite mass and the full relative momentum dependence of the spinors
+and propagators. The spectrum, radial normalization and low-energy continuum
+use the Coulomb model.
 
 The matching prescription multiplies the Coulomb rate at relative
 momentum q by the hard result for each orbital and spin divided by its shared small-q,
 weak-Coulomb limit. For S states in units of c σ_T the latter is
 `q v_M σ_i = g_i α⁴/(n q)³` for spin multiplicity gᵢ = 1 or 3.
 For 2P, 3P and 3D, independent spin-projected tree amplitudes determine
-the integrated rates and photon directions. The P rates agree with
+the integrated rates and photon directions. In the zero-binding limit,
+the P rates agree with
 [Maxia et al., Eqs. 6.3–6.6](https://arxiv.org/pdf/2607.26739#page=43).
-For D the calculation uses the trace-free second derivative of the same
-massive amplitude. See the [projection and normalization](docs/positronium.md).
+D uses the trace-free quadratic angular projection of the same amplitude.
+Its zero-binding limit is the trace-free second derivative. See the [projection and normalization](docs/positronium.md).
 The interpolation between the Coulomb and hard limits is approximate.
 With COM photon energy k, r = √(1+q²) and v_M = 2q/r, detailed balance
 gives `σ_ion,i = r q v_M σ_cap,i / [g_i (2ℓ+1) k²]`.
@@ -2105,8 +2143,8 @@ contains the entire spectrum.
 
 **Anisotropic lepton transport.** For M1 through M4 add
 `--radiation.leptonTransport=true` with `--radiation.pairGammas`.
-This evolves lab-frame number and three directional moments per kinetic
-shell. Both charges share a distribution. Set `--radiation.leptonFlux=-.6`
+Each kinetic shell evolves lab-frame number and all independent angular
+moments through the selected radiation rank. Both charges share a distribution. Set `--radiation.leptonFlux=-.6`
 for an initial x dipole of −0.6 times each moving shell's abundance.
 The allowed range is [−1,1]. A nonnegative `--radiation.leptonScattering`
 sets the pitch-angle opacity in inverse code lengths. Both default to zero.
@@ -2124,12 +2162,15 @@ For example, a periodic slab with a moving lepton population can be run with
 
 CSV columns `pair_hxK`, `pair_hyK`, `pair_hzK` give the lab number dipole
 of bin K in the same units as `pair_zK`. Multiply by the lepton speed for
-the number flux. The rest bin stays stationary. Two-photon production,
+the number flux. M2 also writes `pair_pxxK`, M3 adds `pair_qxxxK`, and M4
+adds `pair_rxxxxK`. These are the raw number moments in slab symmetry.
+The rest bin stays stationary. Two-photon production,
 photoionization and optional three-photon absorption inject directional
 moments. With transport the last channel automatically selects differential
 absorption. Its angular integration can be expensive for broad spectra.
-The [transport scheme](docs/positronium.md#transported-leptons) uses an M1
-closure at every radiation rank and first-order periodic spatial streaming.
+The [transport scheme](docs/positronium.md#transported-leptons) uses the
+same M1, M2, M3 or M4 closure as the photons, with first-order periodic
+spatial streaming at the physical speed of each shell.
 Capture, annihilation and scattering use angle-averaged collision kernels.
 
 **Nonthermal Compton cooling.** With `radiation.pairGammas` set,
@@ -2400,6 +2441,11 @@ on independent patches within one HPX locality. For example,
 refines the gas while keeping radiation uniform. The gray source uses
 volume quadrature on the finer cell at every overlap. Physical boundary
 examples, multigroup problems and MMS keep their existing solvers.
+
+[Single-size dust](DUST.md) advances on a separate periodic finite-volume
+grid. It exchanges momentum and heat with the gas through implicit Epstein
+drag. Use `dust_hydro` for gas and dust alone, or pass the existing coupled
+Euler and M1 driver to `dust::Hydro::advanceWith` for three independent meshes.
 
 ### Rigid rotation of the 3D mesh
 
@@ -3906,10 +3952,12 @@ For [OPAL and TOPS stellar opacities](OPAL.md), use
 `opalOpacities(rho, e, mu, gamma, X, Z)` or pass an EOS temperature in K
 to `opalOpacities(rho, temperatureK, X, Z)`. OPAL supplies total Rosseland
 extinction and LANL TOPS supplies Planck absorption for the same 126
-compositions. Fitted scattering is capped at the OPAL total. Both tables
-must cover the requested state or the lookup raises `std::out_of_range`.
-For individual mass coefficients in cm²/g use
-`opalRosseland(rhoCgs, temperatureK, X, Z)` or `topsPlanck(rhoCgs, temperatureK, X, Z)`.
+compositions. Electron scattering uses TOPS free-electron counts with
+Klein–Nishina and degeneracy corrections and is capped at the OPAL total.
+Both grids must cover the requested state or the lookup raises
+`std::out_of_range`. For individual mass coefficients in cm²/g use
+`opalRosseland`, `topsPlanck` or `topsScattering` with `(rhoCgs, temperatureK, X, Z)`.
+The standalone scattering lookup returns the estimate before the cap.
 
 Pass `&tau` after `dt` for dual-energy exchange. As in OctoTiger's radiation
 step, the input uses `tau^gamma` when the thermal residual is below

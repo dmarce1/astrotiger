@@ -408,9 +408,19 @@ public:
                     }
                 }
 
+                // After wave widening, HLLC and HLLE both use the upwind flux
+                // outside the fan. Lanes may select opposite sides of the face.
+                auto const inside = sL < kZero && sR > kZero;
+                if (!std::experimental::any_of(inside)) {
+                    auto const useRight = sR <= kZero;
+                    for (int fi = 0; fi < kFields; ++fi) {
+                        result[fi] = fL[fi];
+                        where(useRight, result[fi]) = fR[fi];
+                    }
+                    return;
+                }
                 T const qL = uL.getDensity() * (sL - vL);
                 T const qR = uR.getDensity() * (sR - vR);
-                auto const inside = sL < kZero && sR > kZero;
                 auto const contact = inside && !shock && qL < kZero && qR > kZero;
                 T den = qL - qR;
                 where(!contact, den) = kOne;
