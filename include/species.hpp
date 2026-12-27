@@ -14,6 +14,7 @@
 #include "ader.hpp"
 #include "box.hpp"
 #include "simd.hpp"
+#include "species_transport.hpp"
 
 namespace species {
 
@@ -433,7 +434,8 @@ inline void advect(int count, auto const& blocks, auto const& faces, bool retain
         for (int s = 0; s < count; ++s) {
             blocks([&](Block& b, auto const&) {
                 for (size_t i = 0; i < b.cells; ++i) {
-                    b.fraction()[i] = step * (b.trial.density[s * b.cells + i] / b.total()[i]);
+                    b.fraction()[i] = transport::fraction(
+                        b.trial.density[s * b.cells + i], b.total()[i], step);
                 }
             });
             faces(
@@ -442,10 +444,11 @@ inline void advect(int count, auto const& blocks, auto const& faces, bool retain
                         return b.remote ? b.density[s * b.cells + c] : b.fraction()[c];
                     };
                     double const x = fl > 0 ? fraction(l, i) : fraction(r, j);
-                    l.trial.density[s * l.cells + i] -= fl * x;
-                    r.trial.density[s * r.cells + j] += fr * x;
+                    auto const q = transport::donor(fl, fr, t.left, t.right, x);
+                    l.trial.density[s * l.cells + i] -= q.left;
+                    r.trial.density[s * r.cells + j] += q.right;
                     if (t.values)
-                        t[s] -= (std::abs(fl) > std::abs(fr) ? fl : fr) * x;
+                        t[s] -= std::abs(fl) > std::abs(fr) ? q.left : q.right;
                 });
         }
         remaining -= step;
@@ -472,9 +475,7 @@ inline void advect(int count, auto const& blocks, auto const& faces, bool retain
         blocks([](Block& b, auto const&) {
             for (size_t k = 0; k < b.trial.density.size(); ++k) {
                 auto& out = b.increments[0].density[k];
-                double const safe =
-                    (1 - 32 * std::numeric_limits<double>::epsilon()) * b.trial.density[k];
-                out = out > safe ? safe / out : 1.;
+                out = transport::budget(b.trial.density[k], out);
             }
         });
         coordinate(Phase::budget, 0.);
@@ -487,7 +488,7 @@ inline void advect(int count, auto const& blocks, auto const& faces, bool retain
                     theta = std::min(theta, r.increments[0].density[s * r.cells + j]);
             }
             for (int s = 0; s < count; ++s) {
-                double const q = theta * t[s];
+                double const q = transport::correction(t[s], theta, t.left, t.right);
                 l.trial.density[s * l.cells + i] -= t.left * q;
                 r.trial.density[s * r.cells + j] += t.right * q;
             }
@@ -507,8 +508,10 @@ inline void advect(int count, auto const& blocks, auto const& faces, bool retain
         // to keep trace abundances intact even after many timesteps.
         for (size_t i = 0; i < b.cells; ++i) {
             double total = b.trial.density[i];
+            invalid |= !(total >= 0);
             size_t largest = i;
             for (size_t k = i + b.cells; k < b.trial.density.size(); k += b.cells) {
+                invalid |= !(b.trial.density[k] >= 0);
                 total += b.trial.density[k];
                 if (b.trial.density[k] > b.trial.density[largest])
                     largest = k;

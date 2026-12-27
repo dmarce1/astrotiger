@@ -9,9 +9,12 @@
 
 #include "cuda_common.cuh"
 #include "cuda_species_positivity.hpp"
+#include "species_transport.hpp"
 
 namespace astro_cuda::species_device::positivity {
 namespace {
+
+namespace transport = ::species::transport;
 
 using std::size_t;
 constexpr unsigned threads = 128;
@@ -257,7 +260,7 @@ __global__ void makeFractions(Graph g, double step, double const* totals) {
     for (size_t k = blockIdx.x * blockDim.x + threadIdx.x; k < g.cells * g.count;
          k += gridDim.x * blockDim.x) {
         size_t const i = k % g.cells;
-        g.aux[(k / g.cells) * g.all + i] = step * (g.means[k] / totals[i]);
+        g.aux[(k / g.cells) * g.all + i] = transport::fraction(g.means[k], totals[i], step);
     }
 }
 
@@ -270,11 +273,11 @@ __global__ void donorUpdate(Graph g) {
             auto const side = g.entry[j];
             auto const& e = g.edge[side / 2];
             double const x = g.aux[s * g.all + (e.fl > 0 ? e.left : e.right)];
-            value += (side & 1 ? e.fr : -e.fl) * x;
+            auto const q = transport::donor(e.fl, e.fr, e.wl, e.wr, x);
+            value += side & 1 ? q.right : -q.left;
             // Update the signed transfer once, even for a periodic self-face.
             if (g.transfers && (!(side & 1) || e.left >= g.cells)) {
-                double const mass = fabs(e.fl) > fabs(e.fr) ? e.fl : e.fr;
-                g.transfers[(side / 2) * g.count + s] -= mass * x;
+                g.transfers[(side / 2) * g.count + s] -= fabs(e.fl) > fabs(e.fr) ? q.left : q.right;
             }
         }
         g.means[k] = value;
@@ -306,8 +309,7 @@ __global__ void makeBudgets(Graph g) {
             double const t = g.transfers[(side / 2) * g.count + s];
             out += side & 1 ? -e.wr * fmin(0., t) : e.wl * fmax(0., t);
         }
-        double const safe = (1 - 32 * DBL_EPSILON) * g.means[k];
-        g.aux[s * g.all + i] = out > safe ? safe / out : 1.;
+        g.aux[s * g.all + i] = transport::budget(g.means[k], out);
     }
 }
 
@@ -323,7 +325,7 @@ __global__ void limitFaces(Graph g, size_t faces) {
                 theta = fmin(theta, g.aux[s * g.all + e.right]);
         }
         for (int s = 0; s < g.count; ++s)
-            t[s] *= theta;
+            t[s] = transport::correction(t[s], theta, e.wl, e.wr);
     }
 }
 
@@ -345,8 +347,10 @@ __global__ void checkBalance(Graph g, double const* gas, int* bad) {
     for (size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < g.cells; i += gridDim.x * blockDim.x) {
         size_t largest = i;
         double total = g.means[i];
+        bool valid = total >= 0;
         for (int s = 1; s < g.count; ++s) {
             auto const k = s * g.cells + i;
+            valid &= g.means[k] >= 0;
             total += g.means[k];
             if (g.means[k] > g.means[largest])
                 largest = k;
@@ -362,7 +366,7 @@ __global__ void checkBalance(Graph g, double const* gas, int* bad) {
         double const residual = gas[i] - total;
         double const tolerance = (256. + 8. * g.count) * DBL_EPSILON * bound +
             8. * g.count * 0x1p-1074;
-        if (!(fabs(residual) <= tolerance) || g.means[largest] + residual < 0) {
+        if (!valid || !(fabs(residual) <= tolerance) || g.means[largest] + residual < 0) {
             atomicExch(bad, 1);
             return;
         }

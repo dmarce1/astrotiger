@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -19,6 +20,7 @@
 #include "amr_io.hpp"
 #include "hydro_problems.hpp"
 #include "species.hpp"
+#include "species_donor_cases.hpp"
 
 namespace {
 
@@ -237,6 +239,37 @@ TEST(Species, UniformOutputAndReplay) {
     std::filesystem::remove(file);
     std::filesystem::remove(snapshot);
     std::filesystem::remove(base + ".visit");
+}
+
+TEST(Species, SubnormalFaceBudgets) {
+    donor_cases::check([](auto const &blocks, auto const &edges) {
+        std::feclearexcept(FE_DIVBYZERO | FE_INVALID);
+        species::advect(2, blocks, edges);
+        EXPECT_EQ(std::fetestexcept(FE_DIVBYZERO | FE_INVALID), 0);
+    });
+}
+
+TEST(Species, NoChildVolumeOnUnrefinedMesh) {
+    struct Restore {
+        int const ratio = globalOptions.amr.ratio;
+        ~Restore() { globalOptions.amr.ratio = ratio; }
+    } restore;
+    globalOptions.amr.ratio = 1291;
+    ASSERT_TRUE(amr::fitsHierarchy<3>(4, 0));
+    amr::Hydro3D mesh(4, 0);
+    mesh.initialize([](auto const &) {
+        amr::Hydro3D::State u(0.);
+        u.setDensity(1.);
+        u.setMomentum({.25, 0., 0.});
+        u.setEnergy(1.53125);
+        u.setTau(u.entropyTracer(1.5));
+        return u;
+    });
+    mesh.initializeSpecies(2);
+    amr::Hydro3D::Kick kick;
+    kick.recordMass = true;
+    EXPECT_NO_THROW(mesh.advance(0., .001, amr::TimeStepping::synchronized, kick));
+    EXPECT_NO_THROW(mesh.visitMassFluxes([](auto, auto, double, double) {}));
 }
 
 TEST(Species, NearlyExhaustedAndSubnormalDonors) {

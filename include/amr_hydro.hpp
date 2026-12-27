@@ -178,7 +178,7 @@ public:
                     });
             }
         });
-        double const fraction = 1. / refinementPower(D);
+        double const fraction = levels_ ? 1. / refinementPower(D) : 1.;
         for (size_t k = 0; k < interfaceMass_.size(); ++k) {
             auto const &[left, right, axis, half] = exchange_.interfaces[k];
             double const l = grids_[left.patch].cellWidth_;

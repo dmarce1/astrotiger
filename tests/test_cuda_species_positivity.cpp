@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include "cuda_backend.hpp"
+#include "species_donor_cases.hpp"
 #include "species_positivity.hpp"
 
 namespace {
@@ -23,6 +24,14 @@ void compare(auto const& host, auto const& device) {
     ASSERT_EQ(host.size(), device.size());
     for (std::size_t i = 0; i < host.size(); ++i)
         ASSERT_NEAR(host[i], device[i], 3.e-13) << "coefficient " << i;
+}
+
+TEST(CudaSpeciesPositivity, SubnormalFaceBudgets) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    astro_cuda::ScopedMode const mode(astro_cuda::Mode::gpu);
+    donor_cases::check([](auto const &blocks, auto const &edges) {
+        gpu::advect(2, blocks, edges);
+    });
 }
 
 TEST(CudaSpeciesPositivity, RoundoffInAbsentComponentDoesNotFlattenNeighbors) {
