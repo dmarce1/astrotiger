@@ -66,6 +66,14 @@ class Dg {
     using Parameters = typename System::Parameters;
     using Flux = typename System::Flux;
     using Fluxes = std::array<Flux, D>;
+    // The usual HLLEM flux leaves the first 11 fields untouched.
+    static constexpr int firstFaceField = [] {
+        if constexpr (requires { System::firstFaceField; }) {
+            return System::firstFaceField;
+        } else {
+            return firstPde;
+        }
+    }();
     static constexpr bool differentiateFlux = N > 1 && !Flux{}.empty();
     static constexpr auto rule = N == 1 ? Quadrature::gaussLegendre : Quadrature::gaussLobatto;
     static constexpr int points = kSquareSize<D, N>;
@@ -308,7 +316,7 @@ class Dg {
                                 ? System::fluctuations(outside, inside, d, parameters_).right
                                 : System::fluctuations(inside, outside, d, parameters_).left;
                             double const scale = dt * inverseWidth_ * Time::weights[t] / Space::weights[0];
-                            for (std::size_t f = firstPde; f < inside.size(); ++f) {
+                            for (std::size_t f = firstFaceField; f < inside.size(); ++f) {
                                 elements_[cell][p][f] -= scale * jump[f];
                             }
                         }
@@ -328,7 +336,7 @@ class Dg {
                     auto apply = [&](std::size_t l, std::size_t r, State const &left,
                                      State const &right) {
                         auto const jump = System::fluctuations(left, right, d, parameters_);
-                        for (std::size_t f = firstPde; f < left.size(); ++f) {
+                        for (std::size_t f = firstFaceField; f < left.size(); ++f) {
                             elements_[l][hi][f] -= scale * jump.left[f];
                             elements_[r][lo][f] -= scale * jump.right[f];
                         }

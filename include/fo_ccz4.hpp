@@ -83,8 +83,11 @@ struct Fluctuations {
     State left, right;
 };
 
+enum class Viscosity { hllem, rusanov };
+
 // For a face oriented from left to right (+axis), subtract each fluctuation
 // from its corresponding cell, scaled by the endpoint lift and inverse size.
-Fluctuations fluctuations(State const &left, State const &right, int axis, Parameters const &p = {});
+Fluctuations fluctuations(State const &left, State const &right, int axis,
+    Parameters const &p = {}, Viscosity viscosity = Viscosity::hllem);
 
 } // namespace fo_ccz4

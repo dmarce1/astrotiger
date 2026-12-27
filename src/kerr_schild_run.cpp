@@ -31,6 +31,13 @@ struct Stationary : Vacuum {
         std::vector<Slicing> const &reference;
     };
 
+    // The stationary convergence benchmark in Sec. IV.D uses Rusanov.
+    static constexpr int firstFaceField = 0;
+
+    static Fluctuations fluctuations(State const &l, State const &r, int d, Parameters const &p) {
+        return fo_ccz4::fluctuations(l, r, d, p, Viscosity::rusanov);
+    }
+
     static State rhsAt(State const &u, Gradient const &du, Parameters const &p, std::size_t node) {
         return stationaryRhs(u, du, p.reference[node]);
     }

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <stdexcept>
@@ -32,10 +33,36 @@ TEST(KerrSchild, SimplifiedDriverIncludesGammaAdvectionInPathProduct) {
     }
 }
 
+TEST(KerrSchild, RusanovDiffusesTheLocalFieldsOnlyWhenRequested) {
+    auto const p = gauge();
+    auto const left = sample({1., 1., 1.}, 0.9).state;
+    auto const right = sample({1.5, 1., 1.}, 0.9).state;
+    auto const hllem = fluctuations(left, right, 0, p);
+    auto const all = fluctuations(left, right, 0, p, Viscosity::rusanov);
+    double const speed = std::max(maxSpeed(left, 0, p), maxSpeed(right, 0, p));
+    for (int i = 0; i < firstPde; ++i) {
+        EXPECT_EQ(hllem.left[i], 0.);
+        EXPECT_EQ(hllem.right[i], 0.);
+        EXPECT_NEAR(all.right[i], speed * (right[i] - left[i]) / 2, 1e-14);
+        EXPECT_EQ(all.left[i], -all.right[i]);
+    }
+    for (std::size_t i = firstPde; i < left.size(); ++i) {
+        EXPECT_EQ(hllem.left[i], all.left[i]);
+        EXPECT_EQ(hllem.right[i], all.right[i]);
+    }
+}
+
 struct BoundaryProbe : Vacuum {
+    static constexpr int firstFaceField = 0;
+
+    static Fluctuations fluctuations(State const &l, State const &r, int d, Parameters const &p) {
+        return fo_ccz4::fluctuations(l, r, d, p, Viscosity::rusanov);
+    }
+
     static State exterior(Vector const &x, Parameters const &) {
         auto u = minkowski();
         u[K] = x[0] + 2 * x[1] + 3 * x[2] + 1;
+        u[logAlpha] = -u[K] / 10; // exterior speed < 1
         return u;
     }
 };
@@ -54,6 +81,7 @@ TEST(KerrSchild, ExactExteriorTraceEntersAllSixFaces) {
         }
         double const exteriorK = BoundaryProbe::exterior(x, {})[K];
         EXPECT_NEAR(u[K], count * dt * 1.5 * exteriorK, 1e-14);
+        EXPECT_NEAR(u[logAlpha], -count * dt * 0.15 * exteriorK, 1e-14);
     });
 }
 

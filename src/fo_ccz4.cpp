@@ -477,10 +477,11 @@ double maxSpeed(State const &u, int axis, Parameters const &p) {
     return std::abs(u[beta + axis]) + std::sqrt(Metric(u).inv[axis][axis]) * speed;
 }
 
-Fluctuations fluctuations(State const &left, State const &right, int axis, Parameters const &p) {
+Fluctuations fluctuations(State const &left, State const &right, int axis, Parameters const &p,
+    Viscosity viscosity) {
     checkAxis(axis);
     // Eqs. (35)-(40), midpoint quadrature on a straight path. The principal
-    // matrices depend only on the first 11 fields, which have zero viscosity.
+    // matrices depend only on the first 11 fields, with zero principal columns.
     State midpoint{}, jump{};
     for (int i = 0; i < firstPde; ++i) {
         midpoint[i] = 0.5 * (left[i] + right[i]);
@@ -491,6 +492,13 @@ Fluctuations fluctuations(State const &left, State const &right, int axis, Param
     auto const product = normalProduct(midpoint, jump, axis, p);
     double const speed = std::max(maxSpeed(left, axis, p), maxSpeed(right, axis, p));
     Fluctuations result{};
+    if (viscosity == Viscosity::rusanov) {
+        // Eq. (37) diffuses the 11 local fields too, unlike Eq. (40).
+        for (int i = 0; i < firstPde; ++i) {
+            result.right[i] = 0.5 * speed * (right[i] - left[i]);
+            result.left[i] = -result.right[i];
+        }
+    }
     for (std::size_t i = firstPde; i < jump.size(); ++i) {
         if (p.frozenShift && ((i >= driver && i < A) || (i >= B(0, 0) && i < D(0, 0, 0)))) {
             continue;
