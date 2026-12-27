@@ -45,10 +45,36 @@ struct RadiationModes {
     double value[D + 1][modes];
 };
 
+// A split step still returns the derivative to the host. Only the scratch
+// allocation and basis survive. Solver copies must not share writable storage.
+template <int D>
+class M1Cache {
+    struct Storage;
+    std::shared_ptr<Storage> storage_;
+
+public:
+    M1Cache() = default;
+    M1Cache(M1Cache const &) noexcept {}
+    M1Cache &operator=(M1Cache const &) noexcept {
+        reset();
+        return *this;
+    }
+    M1Cache(M1Cache &&) noexcept = default;
+    M1Cache &operator=(M1Cache &&) noexcept = default;
+    void reset() noexcept {
+        storage_.reset();
+    }
+    bool run(hydro::Basis<D> const &basis, RadiationModes<D> const *cells,
+        RadiationModes<D> *derivative, std::unique_ptr<double[]> &corrections,
+        int width, int count, double scale, double depth);
+};
+
 template <int D>
 bool radiationDerivative(hydro::Basis<D> const &basis, RadiationModes<D> const *cells,
     RadiationModes<D> *derivative, std::unique_ptr<double[]> &corrections, int width,
-    int count, double scale, double depth);
+    int count, double scale, double depth) {
+    return M1Cache<D>{}.run(basis, cells, derivative, corrections, width, count, scale, depth);
+}
 
 // Rows 0..2 form stages 1..3. The last row forms the final RK sum.
 struct ScatteringTable {
@@ -88,7 +114,7 @@ bool packedM1(auto const &input, auto &output, int count, auto const &run) {
 }
 
 template <int D, typename Grid>
-bool limitedM1(hydro::Basis<D> const &basis, Grid &input, Grid *stage, int width,
+bool limitedM1(M1Cache<D> &cache, hydro::Basis<D> const &basis, Grid &input, Grid *stage, int width,
     int count, double scale, double depth, auto const &...onScale) {
     using Cell = RadiationModes<D>;
     auto cells = std::make_unique_for_overwrite<Cell[]>(count);
@@ -97,7 +123,7 @@ bool limitedM1(hydro::Basis<D> const &basis, Grid &input, Grid *stage, int width
             for (int m = 0; m < Cell::modes; ++m)
                 cells[i].value[f][m] = input[f][m][i];
     std::unique_ptr<double[]> factors;
-    if (!radiationDerivative(basis, cells.get(), stage ? cells.get() : nullptr, factors,
+    if (!cache.run(basis, cells.get(), stage ? cells.get() : nullptr, factors,
             width, count, scale, depth))
         return false;
     // The host may still need the stage for a coupled gas source.
@@ -119,6 +145,13 @@ bool limitedM1(hydro::Basis<D> const &basis, Grid &input, Grid *stage, int width
                     (*stage)[f][m][i] = cells[i].value[f][m];
     }
     return true;
+}
+
+template <int D, typename Grid>
+bool limitedM1(hydro::Basis<D> const &basis, Grid &input, Grid *stage, int width,
+    int count, double scale, double depth, auto const &...onScale) {
+    M1Cache<D> cache;
+    return limitedM1(cache, basis, input, stage, width, count, scale, depth, onScale...);
 }
 
 template <int D>

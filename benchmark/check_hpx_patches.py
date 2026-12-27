@@ -97,9 +97,9 @@ def cases():
     for problem, n, stop, step in (
         ("radiation_front", 64, "0.02", "subcycle"),
         ("radiation_front", 64, "0.01", "sync"),
-        *((f"streaming_front_m{i}", 16, "0.125", "subcycle") for i in range(1, 4)),
-        *((f"streaming_wave_m{i}", 8, "0.04", "sync") for i in range(1, 4)),
-        *((f"gaussian_diffusion_m{i}", 8, "0.05", "sync") for i in range(1, 4)),
+        *((f"streaming_front_m{i}", 16, "0.125", "subcycle") for i in range(1, 5)),
+        *((f"streaming_wave_m{i}", 8, "0.04", "sync") for i in range(1, 5)),
+        *((f"gaussian_diffusion_m{i}", 8, "0.05", "sync") for i in range(1, 5)),
     ):
         mesh = ["--amr.levels=2"] if n == 64 else [octree, "--amr.blockSize=2", "--amr.levels=1"]
         yield f"rad_{problem}_{step}", [
