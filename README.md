@@ -784,6 +784,7 @@ pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
 | `hydro.zbar` | 6 | Mean ion charge Z̄ |
 | `hydro.sahaMixture` | unset | Equilibrium ionization using `local` or a fixed list of X:A:Z triples |
 | `hydro.sahaH2` | false | Include H₂ dissociation equilibrium with either Saha mixture |
+| `hydro.sahaDeuterium` | false | Resolve HD and D₂ separately, requires `hydro.sahaH2=true` |
 | `hydro.densityUnit` | 10⁵, or 10⁻⁴ for Sedov | Density unit ρ₀ in g/cm³ |
 | `hydro.velocityUnit` | 2 × 10⁸ | Velocity unit v₀ in cm/s |
 
@@ -829,9 +830,10 @@ with the same EOS, composition and unit scales. The HDF5 reader verifies
 the units and the selected composition model. Both local modes use the
 checkpointed species data and ordered labels. The stored
 `(helmholtz_abar, helmholtz_zbar)` pair identifies local full ionization
-with `(0, 0)` and local atomic Saha with `(-1, 0)`. When
-`hydro.sahaH2` is enabled, the stored second value is −3 for either
-local or fixed Saha. Use the same setting on restart. Run `python3 benchmark/check_molecular_weight.py
+with `(0, 0)` and local atomic Saha with `(-1, 0)`. For both
+local and fixed Saha, the stored second value is −3 for pooled H₂ and
+−4 for [separate HD and D₂ equilibrium](#separate-hd-and-d₂-equilibrium).
+Use the same settings on restart. Run `python3 benchmark/check_molecular_weight.py
 build_helm/astrotiger` for uniform and AMR checks with h5py and NumPy.
 Add `--launcher "hpxrun.py -p tcp"` for a two-locality comparison on
 an HPX build with the TCP parcelport.
@@ -924,9 +926,9 @@ bound in H₂**, 2 n(H₂)/n(H,total), or zero in cells without hydrogen.
 This equilibrium diagnostic and `mean_molecular_weight` use the cell-mean
 gas state. The EOS does not change the transported species. For example,
 a cell labelled `H` can form molecules and one labelled `H2` can dissociate.
-All hydrogen isotopes contribute to the same hydrogen pool by number.
-This approximation uses the H₂ spectrum for all pairs and does not model
-separate HD or D₂ equilibria, molecular ions or other bound molecules.
+By default all hydrogen isotopes contribute to the same hydrogen pool
+by number. Enable `hydro.sahaDeuterium` to distinguish HD and D₂.
+Both modes omit molecular ions and other bound molecules.
 
 At each temperature and trial electron chemical potential, let a be the
 neutral fraction of the unbound hydrogen. The Saha solver finds the
@@ -949,6 +951,51 @@ The [tests](tests/test_saha.cpp) compare K to independent thermochemistry
 for [atomic H](https://webbook.nist.gov/cgi/cbook.cgi?ID=C12385136&Mask=1)
 and [H₂](https://webbook.nist.gov/cgi/cbook.cgi?ID=C1333740&Mask=1)
 from the NIST Chemistry WebBook.
+
+###### Separate HD and D₂ equilibrium
+
+Add `--hydro.sahaDeuterium=true` to a molecular Saha run to conserve H and D
+separately. For example, start with a transported mix of H and D by mass.
+
+```sh
+./build_helm/astrotiger --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.composition='{{0.75,H},{0.25,D}}' --hydro.sahaMixture=local \
+  --hydro.sahaH2=true --hydro.sahaDeuterium=true \
+  --hydro.densityUnit=1e-4 --hydro.velocityUnit=3e5 --run.finalTime=.00001
+```
+
+`D`, `H-2`, `D+`, `HD` and `D2` supply deuterons. Unspecified `H` uses its
+usual atomic mass and contributes only light hydrogen. For a fixed
+`hydro.sahaMixture`, the rounded mass A of each Z=1 entry identifies H
+(A=1) or D (A=2). Its unrounded mass still converts mass to number.
+For example, `--hydro.sahaMixture=0.75:1.008:1,0.25:2.01410177812:1` gives
+the same inventory as the local example. Other hydrogen isotopes are
+unsupported in this mode.
+
+Silo reports `equilibrium_h2_fraction`, `equilibrium_hd_fraction` and
+`equilibrium_d2_fraction`. Each value is twice the number of molecules of
+that kind divided by the total number of H and D nuclei. Their sum is
+the bound fraction. Half the HD value belongs to each isotope. All three
+are zero where neither isotope is present. The EOS leaves the transported
+species unchanged.
+
+At each trial electron chemical potential, H and D share the atomic
+ionization ratio. Neutral densities satisfy the three mass-action laws
+n(A)n(B) = K_AB(T) n(AB), with independent H and D conservation. The
+solver eliminates one free abundance with the stable quadratic root and
+differentiates both conservation equations for pressure, energy and
+sound speed. H₂ and D₂ in their ground states set the energy zeros.
+The HD ground energy is (D₀(H₂) + D₀(D₂))/2 − D₀(HD), so isotope
+exchange contributes to the thermal energy.
+
+The model uses [ground-state dissociation energies for HD and D₂](https://arxiv.org/pdf/1909.01985#page=6),
+[reduced-mass scaling of the H₂ Dunham coefficients](https://www.nist.gov/pml/diatomic-spectral-database/diatomic-spectral-database-1s-ground-state-molecules)
+and [equilibrium nuclear spin weights](https://doi.org/10.1021/acs.jpca.4c04212).
+HD has no even/odd rotational restriction. D₂ weights even J twice as
+strongly as odd J. The tests use independent NIST-JANAF Gibbs energies
+for [H](https://janaf.nist.gov/tables/H-001.html),
+[D](https://janaf.nist.gov/tables/D-001.html) and
+[HD](https://janaf.nist.gov/tables/D-005.html).
 
 #### Planar Noh wall shock
 
