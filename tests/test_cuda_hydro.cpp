@@ -2,7 +2,9 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <numbers>
+#include <stdexcept>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -50,6 +52,45 @@ void checkBasis() {
 TEST(CudaHydro, HostTablesMatchDgTransforms) {
     checkBasis<2>();
     checkBasis<3>();
+}
+
+TEST(CudaHydro, ResidentEulerCflRejectsInvalidMeans) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    ScopedMode const gpu(Mode::gpu);
+    namespace h = astro_cuda::hydro;
+    std::array<h::Cell<3>, 2> cells{};
+    cells[0].h = 0.5;
+    cells[1].h = 0.25;
+    cells[1].rotationSlot = 1;
+    // Unit sound speed in both cells, with unit x velocity on the fine level.
+    std::array<h::Modes<3, false>, 2> state{};
+    for (auto& u : state) {
+        u.value[3][0] = u.value[5][0] = 1;
+        u.value[4][0] = 0.5;
+    }
+    state[1].value[0][0] = state[1].value[4][0] = 1;
+    auto device = h::Device<3, false>::create(h::basis<3>(), cells.data(), 2, {2., .001, {}, false, true});
+    auto const upload = [&] { device->sync(state.data(), nullptr, 0, 0, -1); };
+    double const inf = std::numeric_limits<double>::infinity();
+    for (int f : {3, 4, 5}) {
+        SCOPED_TRACE(f);
+        auto& mean = state[1].value[f][0];
+        double const saved = mean;
+        for (double x : {inf, -inf, std::numeric_limits<double>::quiet_NaN(), 0., -1.}) {
+            SCOPED_TRACE(x);
+            mean = x;
+            upload();
+            for (int coarsest : {-1, 0}) {
+                SCOPED_TRACE(coarsest);
+                EXPECT_EQ(device->eulerRate(1, coarsest), 6.);
+                EXPECT_THROW(device->eulerRate(2, coarsest), std::domain_error);
+            }
+        }
+        mean = saved;
+        upload();
+        EXPECT_EQ(device->eulerRate(2, -1), 16.);
+        EXPECT_EQ(device->eulerRate(2, 0), 8.);
+    }
 }
 
 void compare(auto const& expected, auto const& actual) {

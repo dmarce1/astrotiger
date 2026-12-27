@@ -262,7 +262,10 @@ void HydroImpl<I, D, Model>::attempt(
             }
         }
     };
-    if (!weno && !replayCpu && !partition_ && (!kAder || !drift || Grid::kPredictorMeans)) {
+    // The CUDA mixture solver builds DG stage polynomials internally.
+    // WENO partial densities still use the patch reconstruction schedule.
+    if (!replayCpu && !partition_ && (!weno || speciesCount_ < 2) &&
+        (!kAder || !drift || Grid::kPredictorMeans)) {
         prepareBatch();
     }
     // Construct distributed storage in the first checked phase. An allocation
@@ -277,9 +280,11 @@ void HydroImpl<I, D, Model>::attempt(
     if (!partition_)
         deviceComposition_ = speciesCount_ > 1 && batch;
     int waitingTicks = 0;
-    bool const combined = (batch || distributedGpu) && !kAder && !local;
+    // A WENO stage must publish its new means to the patch stencil before
+    // the next flux solve. Keep the RK increments for mixed-level predictors.
+    bool const combined = !weno && (batch || distributedGpu) && !kAder && !local;
     auto const composition = [](Grid &g) -> auto & { return g.species_; };
-    bool const closed = batch && speciesCount_ < 2 && !local && batch->closedStencil();
+    bool const closed = !weno && batch && speciesCount_ < 2 && !local && batch->closedStencil();
     if (!batch && !distributedGpu)
 #endif
     {
@@ -324,7 +329,7 @@ void HydroImpl<I, D, Model>::attempt(
                                          astro_cuda::hydro::Limiter::moments;
         auto const target = [](Grid &g) -> Fields & { return g.np1State_; };
         auto const finishLimiter = [&](auto *batch) {
-            if (!batch || !*batch)
+            if (weno || !batch || !*batch)
                 return;
             if (!endpointLimited && !(kAder && closed)) {
                 if (local) batch->select(finish, finish);
@@ -345,7 +350,7 @@ void HydroImpl<I, D, Model>::attempt(
                 }
             }
         };
-        if (local && batch && !partition_ && speciesCount_ < 2) {
+        if (!weno && local && batch && !partition_ && speciesCount_ < 2) {
             if constexpr (supportsBatch) {
                 auto const addDrift = [&](size_t p, int s, Fields const &fields) {
                     if constexpr (hasTracer) {
@@ -416,7 +421,8 @@ void HydroImpl<I, D, Model>::attempt(
                     batch->startMixture(grids_, composition, true);
                     endpointLimited = batch->predict(grids_, target,
                         [](Grid &grid) -> auto & { return grid.spaceTime_; }, active, drift,
-                        astro_cuda::hydro::AderEndpoint::patch);
+                        weno ? astro_cuda::hydro::AderEndpoint::host :
+                               astro_cuda::hydro::AderEndpoint::patch);
                     batch->exportPrediction(grids_, composition);
                     return;
                 }
@@ -571,7 +577,7 @@ void HydroImpl<I, D, Model>::attempt(
 #ifdef ASTROTIGER_CUDA
                     if constexpr (supportsBatch) {
                         preparePartition(start, finish);
-                        if (batch && s == 0) {
+                        if (!weno && batch && s == 0) {
                             batch->startMixture(grids_, composition, false);
                             if (combined) batch->begin(grids_);
                             else batch->saveBoundary(grids_);
@@ -581,7 +587,7 @@ void HydroImpl<I, D, Model>::attempt(
                                 return s ? grid.stageStates_[s - 1] : grid.nState_;
                             }, s);
                         }
-                        if (batch && batch->limited(grids_, target, limiter, true, false,
+                        if (!weno && batch && batch->limited(grids_, target, limiter, true, false,
                                 false, {}, s)) {
                             limitedStage = true;
                             batch->prepareMixture(grids_, composition, s);
@@ -614,9 +620,18 @@ void HydroImpl<I, D, Model>::attempt(
                                     [](Grid &grid) -> Fields & { return grid.np1State_; }, s, active);
                                 return;
                             }
-                            batch->derivative(grids_,
-                                [s](Grid &grid) -> Fields & { return grid.stageStates_[s]; },
-                                false, active, s);
+                            if (weno && local && !s) {
+                                // Match the admissible start used by the host halo
+                                // predictor and the device mortar predictor. Save only
+                                // active levels so waiting parents retain their history.
+                                if (tick || !hasTracer)
+                                    onOwners([&](size_t p) {
+                                        if (region(p).level >= start)
+                                            grids_[p].nState_ = state(p);
+                                    });
+                                batch->saveBoundary(grids_);
+                            }
+                            batch->derivative(grids_, increment, weno, active, s);
                         }
                     } else
 #endif

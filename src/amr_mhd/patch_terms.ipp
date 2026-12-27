@@ -154,7 +154,7 @@ std::vector<double> MHD<D, N>::remoteTerms(distributed::MagneticJob job) {
 }
 
 template <int D, int N>
-void MHD<D, N>::interiorTerms(int p, int tick, double fineDt, bool remote) {
+void MHD<D, N>::interiorTerms(int p, int tick, double fineDt, bool remote, bool predicted) {
     bool const ader = tick >= 0;
     int const period = ader ? ticks(p) : 1;
     bool const start = !ader || tick % period == 0;
@@ -178,7 +178,7 @@ void MHD<D, N>::interiorTerms(int p, int tick, double fineDt, bool remote) {
         }
         double const dt = start || remote ? period * fineDt : 0.;
         for (int c = 0; c < n; ++c) {
-            if (start || remote) {
+            if ((start || remote) && !predicted) {
                 predict({p, c}, dt);
             }
             volume<true>({p, c}, false, tick);
@@ -195,7 +195,7 @@ void MHD<D, N>::interiorTerms(int p, int tick, double fineDt, bool remote) {
 }
 
 template <int D, int N>
-void MHD<D, N>::patchTerms(int first, int last, int tick, double fineDt) {
+void MHD<D, N>::patchTerms(int first, int last, int tick, double fineDt, bool predicted) {
     auto const active = [&](size_t p) {
         int const level = region(p).level;
         return level >= first && level <= last && (tick < 0 || ct_ || tick % ticks(p) == 0);
@@ -203,7 +203,7 @@ void MHD<D, N>::patchTerms(int first, int last, int tick, double fineDt) {
     if (owners_.empty()) {
         forPatches(size(), [&](int p) {
             if (active(p)) {
-                interiorTerms(p, tick, fineDt);
+                interiorTerms(p, tick, fineDt, false, predicted);
             }
         });
         return;
