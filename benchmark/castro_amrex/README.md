@@ -126,6 +126,64 @@ e0d07abdf58d47bb95f246d701d4951a81ed551c2778747e9f64a34d3d8c1ec4  cfl.txt
 058c6d12f5909f417591de761475822d7978ecb4d180f0f6384b9622a479abcf  layout.txt
 ```
 
+## Paired wall times
+
+On 2026-12-27 we ran the same six binaries on MrCharlie CPU 10 during an
+exclusive benchmark window, locking its sibling CPU 34 as well. The solver
+inputs were `3f2a305` and that revision plus the numerical changes in
+`bc0e006` and `ab4a89c`. These times describe those inputs only. The
+integrated checks below used separate builds. Executable hashes matched
+before and after the run. All 12 pairs completed, alternating which build
+ran first. Each invocation used a fresh process. Run these commands in
+each build in the specified order for each pair (1 through 12).
+
+```bash
+build/cfl_probe 4
+build/layout_tags --time "$pair" 5
+build/cfl_steps --time 1
+```
+
+The [paired measurements](pairs.csv) give per-call times. The CFL key is
+dimension/modes per axis/width/closure (0 resolved, 1 mixed, 2 cold),
+in ns/cell. Layout keys give dimension/method/tag pattern, in ns/layout.
+Step keys give integrator/rotating/subcycling, in ms/step. A zero flag
+means off. The speedup is the median of 12 baseline/trial ratios. A value
+below one means the trial took longer. Wins count strictly shorter trials.
+
+| CFL grid | Resolved | Mixed | Cold |
+|---|---:|---:|---:|
+| 65² | 0.936× (5/12) | 1.658× (12/12) | 1.705× (12/12) |
+| 16³ | 1.050× (12/12) | 2.302× (12/12) | 2.369× (12/12) |
+| 17³ | 1.070× (12/12) | 2.278× (12/12) | 2.301× (12/12) |
+
+The timed call to `beginStep` includes the snapshot. Each invocation checks
+four calls against its initial step size. The largest improvements occurred
+when the entropy branch evaluated powers. The resolved 2D case had a slower
+median with mixed results across pairs.
+
+| Layout | Front within tile | Front on tile edge | Grouped | Random |
+|---|---:|---:|---:|---:|
+| 128² patch | 1.770× | 0.985× | 3.769× | 0.977× |
+| 128² octree | 1.210× | 0.972× | 3.440× | 0.966× |
+| 32³ patch | 2.552× | 1.023× | 4.582× | 1.005× |
+| 32³ octree | 2.215× | 0.992× | 3.136× | 0.960× |
+
+Each layout time averages five constructions, excluding input copying and
+result checks. All 96 grouped and within-tile front comparisons in the
+table improved. For the 32³ grouped case the sort sees 2,048 runs from
+49,152 tags. The random case has 32,714 runs from 32,768 tags, with little
+work left to save. On the random 3D octree trial 11 of 12 pairs slowed.
+The CSV also includes 1D, empty and sparse controls.
+
+| Complete 3D step | Fixed, sync | Fixed, subcycled | Rotating, sync | Rotating, subcycled |
+|---|---:|---:|---:|---:|
+| RK | 1.0100× | 1.0047× | 1.0021× | 1.0010× |
+| ADER | 1.0031× | 1.0003× | 1.0058× | 1.0014× |
+
+Each mesh took one warm-up step and one timed step. The trial was faster
+in 57 of 96 comparisons. The per-case medians were within about 1% of
+parity. This does not establish a general whole-step speedup.
+
 ## Integration checks
 
 A separate build on MrCharlie CPU 6 used the combined FO-CCZ4 and MCFLD
@@ -134,3 +192,9 @@ tests. All four files above matched the frozen baseline exactly. The 54 tests
 from `test_amr_hydro.cpp`, `test_amr_layout.cpp` and `test_rotating_hydro.cpp`
 passed, including the mixed dual-energy row and the invalid repeated tile
 regressions. This was a focused Release build with the HPX-only guard.
+
+A second focused Release build on CPU 13 used preview `32e3440b` with
+chemistry and multigroup updates plus `d5a593f`. All 54 tests and the HPX-only
+guard passed again. The four baseline outputs matched byte for byte. At
+integration (`05cacd0`) the 74 compiler-reported project inputs still
+matched. The concurrent GPU gravity changes touched none of them.
