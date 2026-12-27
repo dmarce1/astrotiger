@@ -46,7 +46,7 @@ def generate(micro, network, output):
             if param.dtype == "string":  # diagnostic file names only
                 continue
             value = param.default_format().removesuffix("_rt")
-            print(f"namespace {param.namespace}_rp {{ inline AMREX_GPU_CONSTANT constexpr "
+            print(f"namespace {param.namespace}_rp {{ static AMREX_GPU_CONSTANT constexpr "
                   f"{param.get_cxx_decl()} {param.name} = {value}; }}", file=header)
 
 
