@@ -5,6 +5,7 @@
 #include <stdexcept>
 
 #include "grrad.hpp"
+#include "grrad_boost.hpp"
 
 namespace grrad {
 namespace {
@@ -76,13 +77,7 @@ double lorentz(Vec const &v) {
 }
 
 Force boost(Force const &f, Vec const &v) {
-    double const w = lorentz(v), vf = dot(v, f.momentum);
-    Force out{w * (f.energy + vf), f.momentum};
-    double const scale = w * (f.energy + (w / (1 + w)) * vf);
-    for (int i = 0; i < 3; ++i) {
-        out.momentum[i] += scale * v[i];
-    }
-    return out;
+    return detail::boostVector(f, v, lorentz(v));
 }
 
 Moments boost(Moments const &m, Vec const &v) {
@@ -91,13 +86,19 @@ Moments boost(Moments const &m, Vec const &v) {
     Vec const pv = multiply(m.pressure, v);
     double const vpv = dot(v, pv), vf = dot(v, m.flux);
     double const b = w * w * m.energy + 2 * w * a * vf + a * a * vpv;
+    // Each mixed component contributes to a whole row and column.
+    Vec mixed{};
+    for (int i = 0; i < 3; ++i) {
+        mixed[i] = w * m.flux[i] + a * pv[i];
+    }
+    double const factor = w * (m.energy + vf) + a * (vf + vpv);
     Moments out;
     out.energy = w * w * (m.energy + 2 * vf + vpv);
     for (int i = 0; i < 3; ++i) {
-        out.flux[i] = w * (m.flux[i] + pv[i] + v[i] * (w * (m.energy + vf) + a * (vf + vpv)));
+        out.flux[i] = w * (m.flux[i] + pv[i] + v[i] * factor);
         for (int j = 0; j < 3; ++j) {
             out.pressure[i][j] = m.pressure[i][j] + b * v[i] * v[j]
-                + v[i] * (w * m.flux[j] + a * pv[j]) + v[j] * (w * m.flux[i] + a * pv[i]);
+                + v[i] * mixed[j] + v[j] * mixed[i];
         }
     }
     return out;
@@ -174,19 +175,21 @@ Ray Frame::ray(Vec const &n) const {
     Vec dp{};
     Mat dg{};
     double const alpha = adm.lapse;
+    Vec streaming{};
     for (int i = 0; i < 3; ++i) {
-        r.velocity[i] = alpha * l[i] - adm.shift[i];
+        streaming[i] = alpha * l[i];
+        r.velocity[i] = streaming[i] - adm.shift[i];
         r.drift -= l[i] * adm.dLapse[i];
         dp[i] = -adm.dLapse[i] + dot(p, adm.dShift[i]);
     }
     for (int i = 0; i < 3; ++i) {
         for (int j = 0; j < 3; ++j) {
             int const ij = fo_ccz4::metric(i, j);
-            r.drift += alpha * l[i] * l[j] * adm.extrinsic[ij];
+            r.drift += streaming[i] * l[j] * adm.extrinsic[ij];
             dg[i][j] = -2 * alpha * adm.extrinsic[ij]
                 + dot(metric[i], adm.dShift[j]) + dot(metric[j], adm.dShift[i]);
             for (int k = 0; k < 3; ++k) {
-                dg[i][j] += alpha * l[k] * adm.dSpatial[k][ij];
+                dg[i][j] += streaming[k] * adm.dSpatial[k][ij];
                 dp[k] += 0.5 * alpha * l[i] * l[j] * adm.dSpatial[k][ij];
             }
         }
@@ -214,11 +217,13 @@ State Frame::source(Force const &f) const {
 
 State Frame::flux(Moments const &m, int axis) const {
     double const b = adm.shift.at(axis);
+    // Only the normal component of each transformed vector enters a face.
+    Vec const normal{invL[0][axis], invL[1][axis], invL[2][axis]};
     Vec row{};
     for (int i = 0; i < 3; ++i) {
-        row[i] = adm.lapse * toCoord(m.pressure[i])[axis] - b * m.flux[i];
+        row[i] = adm.lapse * dot(normal, m.pressure[i]) - b * m.flux[i];
     }
-    return pack(adm.lapse * toCoord(m.flux)[axis] - b * m.energy, row);
+    return pack(adm.lapse * dot(normal, m.flux) - b * m.energy, row);
 }
 
 State Frame::geometry(Moments const &m) const {

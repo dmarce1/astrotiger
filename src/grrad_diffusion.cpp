@@ -187,8 +187,8 @@ namespace {
 Packet move(Packet const &start, PacketRates const &rates, double dt) {
     Packet end;
     for (int i = 0; i < 3; ++i) {
-        end.position[i] = start.position[i] + dt * rates.velocity[i];
-        end.momentum[i] = start.momentum[i] + dt * rates.force[i];
+        end.position[i] = std::fma(dt, rates.velocity[i], start.position[i]);
+        end.momentum[i] = std::fma(dt, rates.force[i], start.momentum[i]);
     }
     return end;
 }

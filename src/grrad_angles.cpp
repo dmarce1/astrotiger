@@ -318,7 +318,7 @@ void Angles::reconstruct(std::span<double const> u, std::span<double> intensity)
             for (int l = 0; l <= degree_; ++l) {
                 double& sum = l % 2 ? oddSum : even;
                 for (int i = l * l; i < (l + 1) * (l + 1); ++i) {
-                    sum += m[i] * u[i];
+                    sum = std::fma(m[i], u[i], sum);
                 }
             }
             intensity[q] = even + oddSum;

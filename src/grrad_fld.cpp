@@ -106,9 +106,10 @@ int implicitDiffusion(Shape shape, Vec const &dx, double dt,
         auto const &g = geom(i);
         auto const &m = mat(i);
         double const source = dt * g.lapse * m.absorption;
-        x[i] = fourth(g.lapse) * energy[i];
+        double const lapse4 = fourth(g.lapse);
+        x[i] = lapse4 * energy[i];
         diag[i] = mass[i] = g.mass * (1 + source);
-        r[i] = g.mass * source * (fourth(g.lapse) * m.equilibrium - x[i]);
+        r[i] = g.mass * source * (lapse4 * m.equilibrium - x[i]);
         scale = std::max(scale, std::abs(mass[i] * x[i] + r[i]));
     }
     for (int d = 0; d < 3; ++d) {
@@ -172,7 +173,7 @@ int implicitDiffusion(Shape shape, Vec const &dx, double dt,
         }
         double const beta = iteration ? rz / previous : 0;
         for (std::size_t i = 0; i < count; ++i) {
-            p[i] = ap[i] + beta * p[i];
+            p[i] = std::fma(beta, p[i], ap[i]);
             ap[i] = mass[i] * p[i];
         }
         for (int d = 0; d < 3; ++d) {
@@ -190,7 +191,7 @@ int implicitDiffusion(Shape shape, Vec const &dx, double dt,
         }
         double const alpha = rz / pap;
         for (std::size_t i = 0; i < count; ++i) {
-            x[i] += alpha * p[i];
+            x[i] = std::fma(alpha, p[i], x[i]);
             r[i] -= alpha * ap[i];
         }
         previous = rz;

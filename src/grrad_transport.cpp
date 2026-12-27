@@ -3,6 +3,7 @@
 #include <limits>
 #include <stdexcept>
 
+#include "grrad_boost.hpp"
 #include "grrad_spectrum.hpp"
 #include "grrad_transport.hpp"
 #include "valencia_coupled.hpp"
@@ -207,8 +208,9 @@ Moments Transport::evaluate(Frame const &frame, std::span<double const> u, std::
         for (std::size_t k = 4; k < nf; ++k) {
             rhs[k] += density * (values[k] * (ray.drift - loss) + dot(gradients[k], ray.angular));
             if (!flux.empty()) {
+                double const weighted = density * values[k];
                 for (int d = 0; d < 3; ++d) {
-                    flux[d * nf + k] += density * values[k] * ray.velocity[d];
+                    flux[d * nf + k] += weighted * ray.velocity[d];
                 }
             }
         }
@@ -225,9 +227,10 @@ Moments Transport::evaluate(Frame const &frame, std::span<double const> u, std::
                 double const scale = 3 / (2 + std::sqrt(4 - 3 * reduced * reduced));
                 Vec const rest{scale * (m.flux[0] / energy), scale * (m.flux[1] / energy),
                     scale * (m.flux[2] / energy)};
-                double const j = energy * 3 / (4 * lorentz(rest) * lorentz(rest) - 1);
+                double const gamma = lorentz(rest);
+                double const j = energy * 3 / (4 * gamma * gamma - 1);
                 for (std::size_t q = 0; q < angles.size(); ++q) {
-                    Force const p = boost(Force{1, angles.direction(q)}, rest);
+                    Force const p = detail::boostVector(Force{1, angles.direction(q)}, rest, gamma);
                     Vec n = p.momentum;
                     for (double &a : n) {
                         a /= p.energy;
@@ -252,7 +255,7 @@ Moments Transport::evaluate(Frame const &frame, std::span<double const> u, std::
         double const emission = alpha * frame.volume *
             (matter.absorption * matter.equilibrium + matter.scattering * j);
         for (std::size_t q = 0; q < angles.size(); ++q) {
-            Force const p = boost(Force{1, angles.direction(q)}, v);
+            Force const p = detail::boostVector(Force{1, angles.direction(q)}, v, w);
             Vec n = p.momentum;
             for (double &a : n) {
                 a /= p.energy;
