@@ -53,6 +53,7 @@ ASTROTIGER_CUDA=1 ctest --test-dir build_gpu -R '^AmrGravity\.' --output-on-fail
 | --- | --- | --- |
 | Gravity | Second- and fourth-order multigrid, colored smoothing, mean or adjoint restriction, prolongation, residual reduction and coarse solves | Source assembly, exterior boundary data, James FFT, periodic gauge and output |
 | Local periodic Euler–Poisson | Gas and particle deposition, multigrid, joint kicks, RK or ADER transport, entropy, conservative work, tagging and conservative remap | Scalar scheduling, construction of boxes and connectivity, output and checkpoints |
+| [Distributed Euler–Poisson](benchmark/cuda_distributed_gravity.md) | Slab multigrid, gas and particle coupling, both kicks, face work, heat transfers and synchronized remapping | HPX routing, ordered reductions, mesh connectivity, endpoint assembly and species projection |
 | Euler and relativistic hydro | Order-three DG volume, same-level and coarse–fine faces, SSPRK3 interpolation and reflux for 2D and 3D Euler (including rotation) and 2D relativistic HLL and HLLC, slope limiting and positivity | Mesh changes, timestep choice, global moment restoration and subcycle scheduling |
 | ADER | Local order-three Euler predictor, rotating-basis momentum source, predictor limiting, volume and face corrections including coarse–fine space-time traces | Other prescribed sources and unsupported predictor configurations |
 | Ideal MHD | 2D orders two and three and 3D order three, synchronized and subcycled RK and ADER, magnetic curl, wave bounds, volume derivatives, electric moments, HLL and HLLD faces, GLM damping, CT sharing, linear slope limiting and positivity | Stage scheduling, distributed work, rejected steps and final CT curl for diagnostics |
@@ -125,7 +126,7 @@ step, a rejected update or a source kick.
   inspecting the host solution. An explicit request for potential or
   acceleration downloads that array once per endpoint. Keep particle
   storage alive and stable. Reconstruct the gravity object after direct
-  edits to either host state. Species, FMM and distributed runs retain
+  edits to either host state. Local species and FMM runs retain
   their existing coupling paths.
 * **Other gravity solves.** The multigrid hierarchy stays on the device. Periodic solves
   transfer compact interiors and reconstruct ghosts on the host. Isolated

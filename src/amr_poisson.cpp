@@ -21,6 +21,9 @@
 #include "amr_collectives.hpp"
 #include "amr_launch.hpp"
 #include "amr_poisson.hpp"
+#ifdef ASTROTIGER_CUDA
+#include "cuda_slab_poisson.hpp"
+#endif
 
 namespace amr::distributed {
 namespace {
@@ -68,12 +71,12 @@ struct Level {
     size_t plane;
     std::vector<double> phi, rhs;
 
-    Level(int n, int sites, int me)
+    Level(int n, int sites, int me, bool host = true)
       : slabs{n, sites}
       , x(slabs.range(me))
       , plane(size_t(n) * n)
-      , phi(x.size() ? (x.size() + 2) * plane : 0)
-      , rhs(x.size() * plane) {}
+      , phi(host && x.size() ? (x.size() + 2) * plane : 0)
+      , rhs(host ? x.size() * plane : 0) {}
 
     int localPlane(int i, bool ghosts) const {
         int const mask = slabs.n - 1;
@@ -190,6 +193,11 @@ int coarseWidth() {
 
 struct PeriodicPoisson::Impl {
     int const n, fixed;
+    bool const gpu;
+    std::exception_ptr deviceFailure;
+#ifdef ASTROTIGER_CUDA
+    std::unique_ptr<astro_cuda::SlabPoisson> deviceGrid;
+#endif
     int const me = int(rank()), count = int(sites());
     double const h, constant;
     double background = 0;
@@ -199,8 +207,12 @@ struct PeriodicPoisson::Impl {
     std::vector<Write> receives;
     size_t bytes = 0, packets = 0;
 
-    Impl(int width, double length, double gravitationalConstant, int cycles)
-      : n(width), fixed(cycles), h(length / width), constant(gravitationalConstant), sends(count), receives(count) {
+    Impl(int width, double length, double gravitationalConstant, int cycles, bool useDevice)
+      : n(width), fixed(cycles), gpu(useDevice), h(length / width), constant(gravitationalConstant),
+        sends(count), receives(count) {
+#ifndef ASTROTIGER_CUDA
+        if (gpu) throw std::invalid_argument("CUDA Poisson slabs require a CUDA build");
+#endif
         if (fixed < 0 || width < 2 || !std::has_single_bit(unsigned(width)) ||
             size_t(width) + 2 > scratch.max_size() / width / width ||
             !(h > 0 && std::isfinite(length) && constant > 0 && std::isfinite(constant))) {
@@ -223,12 +235,22 @@ struct PeriodicPoisson::Impl {
         size_t workspace = 0;
         for (int m = n / 2; m >= 2; m /= 2) {
             int const active = m <= threshold ? 1 : std::min(count, m / 2);
-            levels.emplace_back(m, active, me);
+            levels.emplace_back(m, active, me, !gpu);
             auto const &fine = levels[levels.size() - 2];
             if (fine.x.size() && !aligned(fine, levels.back())) {
                 workspace = std::max(workspace, (fine.x.size() / 2 + 2) * levels.back().plane);
             }
         }
+#ifdef ASTROTIGER_CUDA
+        if (gpu) {
+            std::vector<astro_cuda::SlabPoisson::Level> layout;
+            for (auto const &level : levels)
+                layout.push_back({level.slabs.n, level.x.first, level.x.size()});
+            deviceGrid = std::make_unique<astro_cuda::SlabPoisson>(
+                layout.data(), int(layout.size()), workspace);
+            return;
+        }
+#endif
         scratch.resize(workspace);
     }
 
@@ -328,44 +350,144 @@ struct PeriodicPoisson::Impl {
     // Redistribute only the intersection of each restricted fine slab and
     // its coarse owner. On the way back include both outer ghost planes
     // of the requesting slice, each supplied by the adjacent interior owner.
-    void redistribute(Level const &fine, Level &coarse, bool returning) {
+    void slices(Level const &fine, Level const &coarse, bool returning, auto const &apply) const {
         auto const put = [&](int src, int dst) {
-            Range const f = fine.slabs.range(src).half();
-            Range const c = coarse.slabs.range(dst);
+            auto const f = fine.slabs.range(src).half();
+            auto const c = coarse.slabs.range(dst);
             int const lo = std::max(f.first, c.first), hi = std::min(f.end, c.end);
-            if (lo >= hi) {
-                return;
-            }
+            if (lo >= hi) return;
             int const first = lo - (returning && lo == f.first);
             int const last = hi + (returning && hi == f.end);
-            auto const part = [&](Write data, Range range) {
-                return data.subspan((first - range.first + int(returning)) * coarse.plane,
-                    (last - first) * coarse.plane);
-            };
-            if (src == me) {
-                auto view = part(scratch, f);
-                if (returning) {
-                    receives[dst] = view;
-                } else {
-                    sends[dst] = view;
-                }
-            }
-            if (dst == me) {
-                if (returning) {
-                    sends[src] = part(coarse.phi, c);
-                } else {
-                    receives[src] = part(coarse.rhs, c);
-                }
-            }
+            auto const fineOffset = (first - f.first + int(returning)) * coarse.plane;
+            auto const coarseOffset = (first - c.first + int(returning)) * coarse.plane;
+            auto const size = (last - first) * coarse.plane;
+            if (returning)
+                apply(dst, src, coarseOffset, fineOffset, size);
+            else
+                apply(src, dst, fineOffset, coarseOffset, size);
         };
         for (int peer = 0; peer < count; ++peer) {
             put(me, peer);
-            if (me != peer) {
-                put(peer, me);
-            }
+            if (me != peer) put(peer, me);
         }
+    }
+
+    void redistribute(Level const &fine, Level &coarse, bool returning) {
+        Read const source = returning ? Read(coarse.phi) : Read(scratch);
+        Write const target = returning ? Write(scratch) : Write(coarse.rhs);
+        slices(fine, coarse, returning, [&](int src, int dst, size_t from, size_t to, size_t size) {
+            if (me == src) sends[dst] = source.subspan(from, size);
+            if (me == dst) receives[src] = target.subspan(to, size);
+        });
         transfer();
     }
+
+#ifdef ASTROTIGER_CUDA
+    // A failed owner still exchanges correctly sized placeholders. Latch
+    // its exception until the next shared residual or completion vote.
+    void onDevice(auto const &operation) {
+        if (deviceFailure) return;
+        try {
+            operation(*deviceGrid);
+        } catch (...) {
+            deviceFailure = std::current_exception();
+        }
+    }
+
+    void checkDevice() {
+        if (maximum({double(bool(deviceFailure)), 0, 0, 0})[0]) {
+            if (deviceFailure) std::rethrow_exception(deviceFailure);
+            throw std::runtime_error("A peer failed to update its CUDA Poisson slab");
+        }
+    }
+
+    void redistributeDevice(int depth, bool returning) {
+        auto const &fine = levels[depth], &coarse = levels[depth + 1];
+        Buffers outgoing(count);
+        slices(fine, coarse, returning, [&](int src, int dst, size_t from, size_t to, size_t size) {
+            if (src != me) return;
+            if (dst == me) {
+                onDevice([&](auto &d) { d.local(depth, returning, from, to, size); });
+            } else {
+                outgoing[dst].resize(size);
+                onDevice([&](auto &d) { d.send(depth, returning, from, size, outgoing[dst].data()); });
+                bytes += size * sizeof(double);
+                ++packets;
+            }
+        });
+        auto const incoming = exchange(std::move(outgoing));
+        slices(fine, coarse, returning, [&](int src, int dst, size_t, size_t to, size_t size) {
+            if (dst == me && src != me) {
+                onDevice([&](auto &d) {
+                    if (incoming[src].size() != size)
+                        throw std::runtime_error("Inconsistent distributed CUDA Poisson slice");
+                    d.receive(depth, returning, to, size, incoming[src].data());
+                });
+            }
+        });
+    }
+
+    // The same parity and z-contracted packets as halos() and restrictAdjoint().
+    // Two owners share one two-sided packet, except at width two where the
+    // single physical plane supplies both of the receiving owner's ghosts.
+    void deviceFaces(int depth, int color) {
+        auto const &level = levels[depth];
+        auto const [m, active] = level.slabs;
+        int const left = (me + active - 1) % active, right = (me + 1) % active;
+        size_t const face = color < 0 ? size_t(m) * (m / 2 + 2) : level.plane / 2;
+        size_t const size = left == right && level.x.size() > 1 ? 2 * face : face;
+        Buffers outgoing(count);
+        if (level.x.size()) {
+            outgoing[left].resize(size);
+            if (left != right) outgoing[right].resize(size);
+            onDevice([&](auto &d) {
+                d.pack(depth, color, outgoing[left].data(),
+                    left == right ? nullptr : outgoing[right].data());
+            });
+            packets += left == right ? 1 : 2;
+            bytes += size * sizeof(double) * (left == right ? 1 : 2);
+        }
+        auto const incoming = exchange(std::move(outgoing));
+        if (level.x.size()) {
+            onDevice([&](auto &d) {
+                if (incoming[left].size() != size || incoming[right].size() != size)
+                    throw std::runtime_error("Inconsistent distributed CUDA Poisson face");
+                d.unpack(depth, color, incoming[left].data(),
+                    left == right ? nullptr : incoming[right].data());
+            });
+        }
+    }
+
+    void smoothDevice(int depth, int sweeps, bool reverse) {
+        if (levels[depth].slabs.active == 1) {
+            onDevice([&](auto &d) { d.smooth(depth, int(reverse), 2 * sweeps); });
+        } else {
+            for (int pass = 0; pass < 2 * sweeps; ++pass) {
+                int const color = (pass & 1) ^ reverse;
+                onDevice([&](auto &d) { d.smooth(depth, color, 1); });
+                deviceFaces(depth, color);
+            }
+        }
+    }
+
+    void cycleDevice(int depth) {
+        auto const &fine = levels[depth];
+        if (fine.slabs.n == 2) {
+            smoothDevice(depth, fixed ? 8 : 16, false);
+            if (fixed) smoothDevice(depth, 8, true);
+            return;
+        }
+        smoothDevice(depth, 2, false);
+        bool const local = aligned(fine, levels[depth + 1]);
+        if (fixed && fine.slabs.active > 1) deviceFaces(depth, -1);
+        onDevice([&](auto &d) { d.restrictSource(depth, local, fixed != 0); });
+        if (!local) redistributeDevice(depth, false);
+        cycleDevice(depth + 1);
+        if (!local) redistributeDevice(depth, true);
+        onDevice([&](auto &d) { d.prolong(depth, local); });
+        smoothDevice(depth, 2, fixed != 0);
+    }
+#endif
 
     // Apply (4/8) P^T, with P the trilinear prolongation. Contract z
     // before crossing the slab boundary. Preserve the serial scatter
@@ -572,8 +694,12 @@ struct PeriodicPoisson::Impl {
     // so the accepted norm and cycle exactly reproduce the serial fold.
     double residual(double tolerance) {
         auto const &fine = levels.front();
-        double const sum = fine.residual();
-        auto const bound = maximum({sum, double(!std::isfinite(sum)), 0, 0});
+        double const sum = deviceFailure ? 0. : fine.residual();
+        auto const bound = maximum({sum, double(!std::isfinite(sum)), double(bool(deviceFailure)), 0});
+        if (bound[2]) {
+            if (deviceFailure) std::rethrow_exception(deviceFailure);
+            throw std::runtime_error("A peer failed in the CUDA Poisson V-cycle");
+        }
         if (bound[1]) {
             throw std::runtime_error("Nonfinite distributed Poisson residual");
         }
@@ -618,7 +744,13 @@ struct PeriodicPoisson::Impl {
         auto const offset = fine.x.size() ? fine.plane : 0;
         double const gauge = mean(Read(fine.phi).subspan(offset, fine.rhs.size()));
         long double const units = -4 * std::numbers::pi_v<long double> * constant * h * h / scale;
-        if (units >= std::numeric_limits<double>::min() && units <= std::numeric_limits<double>::max()) {
+        bool const ordinary = units >= std::numeric_limits<double>::min() &&
+            units <= std::numeric_limits<double>::max();
+#ifdef ASTROTIGER_CUDA
+        if (gpu && ordinary)
+            onDevice([&](auto &d) { d.restore(gauge, double(units), nullptr); });
+#endif
+        if (ordinary) {
             for (double &v : fine.phi) {
                 v = (v - gauge) * double(units);
             }
@@ -626,6 +758,9 @@ struct PeriodicPoisson::Impl {
             for (double &v : fine.phi) {
                 v = double((v - gauge) * units);
             }
+#ifdef ASTROTIGER_CUDA
+            if (gpu) onDevice([&](auto &d) { d.restore(gauge, 0., fine.phi.data()); });
+#endif
         }
     }
 
@@ -634,7 +769,7 @@ struct PeriodicPoisson::Impl {
         std::exception_ptr failure;
         if (!me) {
             try {
-                control[0] = coarseWidth();
+                control[0] = n == 2 ? 2 : coarseWidth();
             } catch (...) {
                 failure = std::current_exception();
                 control[1] = 1;
@@ -654,6 +789,9 @@ struct PeriodicPoisson::Impl {
         }
         if (maximum({double(bool(failure)), 0, 0, 0})[0]) {
             levels.erase(levels.begin() + 1, levels.end());
+#ifdef ASTROTIGER_CUDA
+            deviceGrid.reset();
+#endif
             if (failure) {
                 std::rethrow_exception(failure);
             }
@@ -672,8 +810,18 @@ struct PeriodicPoisson::Impl {
         };
         double scale;
         double const norm = center(scale);
-        std::fill(fine.phi.begin(), fine.phi.end(), 0.);
+#ifdef ASTROTIGER_CUDA
+        if (gpu) {
+            if (!deviceGrid) prepareCoarse();
+            deviceFailure = {};
+            onDevice([&](auto &d) { d.begin(norm == 0 ? nullptr : fine.rhs.data()); });
+        }
+#endif
+        if (!gpu || norm == 0) std::fill(fine.phi.begin(), fine.phi.end(), 0.);
         if (norm == 0) {
+#ifdef ASTROTIGER_CUDA
+            if (gpu) checkDevice();
+#endif
             account();
             return 0;
         }
@@ -682,15 +830,28 @@ struct PeriodicPoisson::Impl {
         }
         double const tolerance = 1.e-11 * norm;
         for (int step = 1; step <= (fixed ? fixed : 50); ++step) {
-            cycle(0);
+#ifdef ASTROTIGER_CUDA
+            if (gpu) {
+                cycleDevice(0);
+                // Preserve the ordered host residual, gauge and diagnostics.
+                if (step >= fixed) onDevice([&](auto &d) { d.read(fine.phi.data()); });
+            } else
+#endif
+            {
+                cycle(0);
+            }
             if (step < fixed) {
                 continue;
             }
             double const error = residual(tolerance);
             if (error <= tolerance) {
                 restore(scale);
+#ifdef ASTROTIGER_CUDA
+                if (gpu) checkDevice();
+#endif
                 account();
                 report.poissonCells += fine.rhs.size();
+                if (gpu) report.gpuPoissonCells += fine.rhs.size();
                 report.poissonCycles += step;
                 return error / norm;
             }
@@ -699,10 +860,30 @@ struct PeriodicPoisson::Impl {
     }
 };
 
-PeriodicPoisson::PeriodicPoisson(int width, double length, double constant, int symmetricCycles)
-  : impl_(std::make_unique<Impl>(width, length, constant, symmetricCycles)) {}
+PeriodicPoisson::PeriodicPoisson(int width, double length, double constant, int symmetricCycles,
+    bool gpu)
+  : impl_(std::make_unique<Impl>(width, length, constant, symmetricCycles, gpu)) {}
 
 PeriodicPoisson::~PeriodicPoisson() = default;
+
+bool PeriodicPoisson::device() const {
+    return impl_->gpu;
+}
+
+double PeriodicPoisson::spacing() const {
+    return impl_->h;
+}
+
+std::span<double const> PeriodicPoisson::potentialSlab() const {
+    return impl_->levels.front().phi;
+}
+
+double const *PeriodicPoisson::deviceSlab() const {
+#ifdef ASTROTIGER_CUDA
+    if (impl_->deviceGrid) return impl_->deviceGrid->potential();
+#endif
+    return nullptr;
+}
 
 int PeriodicPoisson::firstPlane() const {
     return impl_->levels.front().x.first;
