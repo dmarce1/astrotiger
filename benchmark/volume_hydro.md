@@ -1,6 +1,6 @@
 # Three-dimensional Newtonian hydrodynamics
 
-The 17 cases below use the [uniform finite-volume solver](../include/literature_hydro_fv.hpp).
+The 18 cases below use the [uniform finite-volume solver](../include/literature_hydro_fv.hpp).
 Every cell stores three momentum components, density, total energy and an
 entropy tracer. Each Runge–Kutta stage evaluates independent HLLC fluxes
 in x, y and z and adds the three divergences to the same stage state.
@@ -26,6 +26,7 @@ The volume data are in [volume_hydro.hpp](../include/volume_hydro.hpp).
 | Problem | End time | γ | Geometry and boundaries |
 | --- | ---: | ---: | --- |
 | `noh_3d` | 0.6 | 5/3 | Spherical collapse, prescribed inflow on six faces |
+| `noh_wall_3d` | 0.6 | 5/3 | Planar wall at x = 0, prescribed inflow at x = 1, periodic y and z |
 | `rayleigh_taylor_3d` | 5 | 5/3 | Periodic x and z, reflecting y |
 | `kelvin_helmholtz_3d` | 1.5 | 5/3 | Periodic shear layers with a transverse modulation |
 | `gresho_3d` | 3 | 5/3 | Stationary tilted vortex in a periodic cube |
@@ -53,6 +54,11 @@ stage time. The shock reaches a face at t = 1.5, the latest supported
 end time. The reference uses tensor quadrature on conserved variables.
 Cells cut by the curved shock have quadrature error. Finite upstream
 pressure also makes the cold solution approximate.
+
+**Planar Noh.** Every column in the cube has the [same wall shock](literature_hydro.md#planar-noh-wall-shock)
+as the 1D tube. The timestep includes both transverse signal speeds.
+The exact comparison uses the fraction of each cell behind the moving
+shock. The reported wall diagnostics sample the first column.
 
 **Stratified gas and shear layers.** [Springel §8.8](https://arxiv.org/pdf/0901.4107#page=51)
 perturbs a hydrostatic two-layer gas. AstroTiger retains the unit-square
@@ -137,6 +143,7 @@ before interpreting a rate, particularly near discontinuities.
 | Case group | Suggested N | Comparison time | Primary diagnostic and limits |
 | --- | --- | ---: | --- |
 | Noh | 12, 24, 48 | 0.6 | `rho_l1` against the cold spherical limit |
+| Planar Noh wall | 16, 32, 64 | 0.6 | `rho_l1`, shock position and specific internal energy at the wall |
 | Gresho | 12, 24, 48 | 0.5 | `velocity_l1` against the stationary vortex with slope breaks |
 | Isentropic vortex | 16, 32, 64 | 1 | `rho_l1` against the translated equilibrium |
 | Three acoustic modes | 8, 16, 32 | 1 | `rho_l1` divided by the perturbation amplitude 10⁻⁶, linear reference |

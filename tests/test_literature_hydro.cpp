@@ -66,6 +66,54 @@ TEST(LiteratureHydro, ExactTubeStatesAndConservativeAverages) {
     EXPECT_NEAR(totals.getEnergy(), 0.3000000006, 1e-12);
 }
 
+TEST(LiteratureHydro, NohWallFinitePressureJumpAndCutCell) {
+    Domain const d("noh_wall", 17);
+    EXPECT_EQ(d.ny, 1);
+    EXPECT_EQ(d.nz, 1);
+    EXPECT_TRUE(d.monatomic());
+    EXPECT_FALSE(d.periodic(0));
+    auto const cold = profile<Monatomic>(d, 0, 0);
+    auto const hot = profile<Monatomic>(d, 0, 0, 0.6);
+    EXPECT_DOUBLE_EQ(cold.getDensity(), 1);
+    EXPECT_DOUBLE_EQ(cold[0], -1);
+    EXPECT_NEAR(cold.getPressure(), 1e-6, 1e-15);
+    EXPECT_EQ(hot[0], 0);
+    EXPECT_LT(hot.getDensity(), 4);
+    EXPECT_GT(hot.getDensity(), 3.9999);
+    // The cold-limit s=1/3 violates the finite-pressure energy jump.
+    double const speed = nohWallSpeed();
+    EXPECT_GT(speed, 1. / 3);
+    auto const jump = hot.flux(0) - cold.flux(0);
+    for (int f = 0; f < 4; ++f)
+        EXPECT_NEAR(jump[f], speed * (hot[f] - cold[f]), 2e-14);
+    auto const cut = profile<Monatomic>(d, 3, 0, 3.25 * d.dx / speed);
+    for (int f = 0; f < 4; ++f)
+        EXPECT_NEAR(cut[f], 0.25 * hot[f] + 0.75 * cold[f], 2e-14);
+    Monatomic totals{};
+    for (int i = 0; i < d.nx; ++i)
+        totals += d.dx * profile<Monatomic>(d, i, 0, 0.6);
+    EXPECT_NEAR(totals.getDensity(), 1.6, 2e-14);
+    EXPECT_NEAR(totals.getEnergy(), 0.5000015 + 0.6 * 0.5000025, 2e-14);
+}
+
+TEST(LiteratureHydro, NohWallReflectsAndPrescribesIncomingFlux) {
+    Domain const d("noh_wall", 32);
+    Grid<Monatomic> grid(d);
+    auto const wall = boundaryFlux(d, grid.cells.front(), 0, -1, 0, 0);
+    EXPECT_GT(wall[0], 0);
+    EXPECT_EQ(wall.getDensity(), 0);
+    EXPECT_EQ(wall.getEnergy(), 0);
+    EXPECT_EQ(wall.getTau(), 0);
+    // A disturbed last cell must not change the supersonic inlet.
+    auto const inlet = boundaryFlux(d, gas<Monatomic>(2, 0, 0, 2), 0, 1, 0, 0);
+    EXPECT_EQ(inlet.getDensity(), -1);
+    EXPECT_NEAR(inlet.getEnergy(), -0.5000025, 1e-14);
+    double const dt = grid.advance(0, 0.001, 2);
+    EXPECT_NEAR(grid.balance.mass, dt, 1e-15);
+    EXPECT_NEAR(grid.balance.energy, dt * 0.5000025, 1e-15);
+    EXPECT_GT(grid.cells.front().getDensity(), 1);
+}
+
 TEST(LiteratureHydro, TwoShockProblemsPreserveOrAccountForEnergy) {
     for (auto name : {"interacting_blasts", "shu_osher"}) {
         Domain const d(name, 37);
