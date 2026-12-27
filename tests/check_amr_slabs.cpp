@@ -184,6 +184,12 @@ bool transfers() {
     for (auto v : received) {
         equal &= v.empty();
     }
+    if (!d::rank()) {
+        double energy = 0;
+        batch.balance({}, force, energy);
+        dark_matter::detail::Cloud const cloud(n, 1.);
+        equal &= energy == dark_matter::detail::potentialEnergy(particles, cloud, serial);
+    }
     if (owner) {
         std::vector<double> expected(leaf.size());
         visit([&](size_t cell, int i, int j, int k, double volume) {

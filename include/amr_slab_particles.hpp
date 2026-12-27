@@ -83,7 +83,10 @@ public:
                 order.push_back(v.data());
             }
         });
-        std::sort(order.begin(), order.end(), [](auto a, auto b) { return *a < *b; });
+        auto const byId = [](auto a, auto b) { return *a < *b; };
+        if (!std::is_sorted(order.begin(), order.end(), byId)) {
+            std::sort(order.begin(), order.end(), byId);
+        }
         struct Source { Vector position; double mass; };
         auto const points = order | std::views::transform([](auto p) {
             return Source{{p[1], p[2], p[3]}, p[4]};

@@ -85,11 +85,13 @@ class ParticleBatch {
     std::span<dark_matter::Particle const> initial_;    // Checkpoint masses on the console.
     std::vector<Vector> old_;
 
-    struct Observation {
-        Vector position, acceleration;
-        double phi;
-    };
-    std::vector<Observation> rows_;    // Temporary ordered moment reduction, no mesh data.
+    // The console borrows raw remote forces from the received packets
+    // until the moment fold. Retain only phi for a possible regrid.
+    Buffers observations_;
+    std::vector<double> potential_;
+    bool drifted_ = false;
+
+    size_t stride() const { return drifted_ ? 8 : 5; }
 
 public:
     ParticleBatch(std::vector<Body> &local, double length,
@@ -104,7 +106,8 @@ public:
     // field work. The momentum already includes the old-field half-kick.
     void route(auto const &mesh, size_t me, double dt, std::span<double const> forces,
         Buffers &outgoing, Result &report) {
-        if (dt == 0) {
+        drifted_ = dt > 0;
+        if (!drifted_) {
             for (size_t i = 0; i < local_.size(); ++i) {
                 if ((i && local_[i].id <= local_[i - 1].id) ||
                     mesh.owner(particlePatch(mesh, length_, local_[i].particle.position)) != me) {
@@ -189,24 +192,27 @@ public:
         std::span<double const> drift, Result &traffic, auto const &add) {
         auto const me = rank();
         Buffers out(sites());
-        bool const step = !drift.empty();
         if (!me) {
-            rows_.resize(initial_.size());
+            potential_.resize(initial_.size());
+            for (size_t a = 0; a < size(); ++a) {
+                potential_.at(local_[a].id) = phi[a];
+            }
         } else if (size()) {
-            out[0].reserve(1 + 8 * size());
-            out[0].push_back(double(size()));
-        }
-        for (size_t a = 0; a < size(); ++a) {
-            auto const &[id, particle] = local_[a];
-            auto const &x = particle.position;
-            if (!me) {
-                rows_.at(id) = {x, {g[3*a], g[3*a + 1], g[3*a + 2]}, phi[a]};
-            } else {
-                auto &v = out[0];
-                v.insert(v.end(), {double(id), x[0], x[1], x[2], g[3*a], g[3*a + 1], g[3*a + 2], phi[a]});
+            auto &v = out[0];
+            v.reserve(1 + stride() * size());
+            v.push_back(double(size()));
+            for (size_t a = 0; a < size(); ++a) {
+                auto const &[id, particle] = local_[a];
+                v.insert(v.end(), {double(id), g[3 * a], g[3 * a + 1], g[3 * a + 2], phi[a]});
+                // At initialization and refresh the synchronized checkpoint
+                // already supplies the positions in the same ID order.
+                if (drifted_) {
+                    auto const &x = particle.position;
+                    v.insert(v.end(), x.begin(), x.end());
+                }
             }
         }
-        if (step) {
+        if (drifted_) {
             for (size_t a = 0; a < size(); ++a) {
                 auto const &x = old_[a];
                 auto const owner = mesh.owner(particlePatch(mesh, length_, x));
@@ -216,21 +222,17 @@ public:
                 }
             }
         }
-        auto const received = exchangeGravity(std::move(out), traffic);
+        auto received = exchangeGravity(std::move(out), traffic);
         struct Work { size_t id; Vector x; double amount; };
         std::vector<Work> remote;
         for (auto const &packet : received) {
             std::span<double const> v(packet);
             if (!me && !v.empty()) {
-                size_t const count = particleId(v[0]);
-                v = v.subspan(1);
-                if (count > v.size() / 8) {
+                size_t const count = particleId(v.front());
+                if (count > (v.size() - 1) / stride()) {
                     throw std::runtime_error("Truncated particle moment row");
                 }
-                for (size_t a = 0; a < count; ++a) {
-                    rows_.at(particleId(v[0])) = {{v[1], v[2], v[3]}, {v[4], v[5], v[6]}, v[7]};
-                    v = v.subspan(8);
-                }
+                v = v.subspan(1 + count * stride());
             }
             if (v.size() % 5) {
                 throw std::runtime_error("Truncated particle work");
@@ -239,6 +241,9 @@ public:
                 remote.push_back({particleId(v[0]), {v[1], v[2], v[3]}, v[4]});
                 v = v.subspan(5);
             }
+        }
+        if (!me) {
+            observations_ = std::move(received);
         }
         std::sort(remote.begin(), remote.end(),
             [](Work const &a, Work const &b) { return a.id < b.id; });
@@ -259,19 +264,59 @@ public:
         flush(std::numeric_limits<size_t>::max());
     }
 
-    gravity::KickCorrection balance(gravity::KickMoments moments, double &energy) const {
-        bool const standalone = moments.mass == 0 && !rows_.empty();
-        Vector const origin = standalone ? rows_.front().position : Vector{};
+    gravity::KickCorrection balance(gravity::KickMoments moments,
+        std::span<double const> localForces, double &energy) {
+        // Index the existing packets by stable ID. A null entry belongs
+        // to this patch owner, whose local arrays are already ID ordered.
+        if (localForces.size() != 3 * size()) {
+            throw std::runtime_error("Incorrect particle moment force count");
+        }
+        std::vector<double const *> remote(initial_.size());
+        for (auto const &packet : observations_) {
+            if (packet.empty()) {
+                continue;
+            }
+            size_t const count = particleId(packet.front());
+            auto const *row = packet.data() + 1;
+            for (size_t i = 0; i < count; ++i, row += stride()) {
+                auto &entry = remote.at(particleId(row[0]));
+                if (entry) {
+                    throw std::runtime_error("Duplicate remote particle moment");
+                }
+                entry = row;
+            }
+        }
+        bool const standalone = moments.mass == 0 && !initial_.empty();
+        Vector origin{};
+        size_t local = 0;
         double sum = 0;
-        for (size_t a = 0; a < rows_.size(); ++a) {
-            auto const &r = rows_[a];
-            auto x = r.position;
+        for (size_t id = 0; id < initial_.size(); ++id) {
+            Vector x, g;
+            if (auto const *row = remote[id]) {
+                g = {row[1], row[2], row[3]};
+                potential_[id] = row[4];
+                x = drifted_ ? Vector{row[5], row[6], row[7]} : initial_[id].position;
+            } else {
+                if (local >= size() || local_[local].id != id) {
+                    throw std::runtime_error("Missing particle moment");
+                }
+                x = local_[local].particle.position;
+                std::copy_n(localForces.data() + 3 * local, 3, g.begin());
+                ++local;
+            }
+            if (standalone && id == 0) {
+                origin = x;
+            }
             for (int d = 0; d < 3; ++d) {
                 x[d] -= origin[d];
             }
-            moments.add(x, initial_[a].mass, r.acceleration);
-            sum += initial_[a].mass * r.phi;
+            moments.add(x, initial_[id].mass, g);
+            sum += initial_[id].mass * potential_[id];
         }
+        if (local != size()) {
+            throw std::runtime_error("Duplicate local particle moment");
+        }
+        observations_.clear();
         energy = 0.5 * sum;
         auto result = moments.correction();
         if (standalone) {
@@ -281,10 +326,10 @@ public:
         return result;
     }
 
-    void bindings(std::vector<double> &out) const {
-        out.resize(rows_.size());
-        for (size_t i = 0; i < rows_.size(); ++i) {
-            out[i] = 0.5 * initial_[i].mass * rows_[i].phi;
+    void bindings(std::vector<double> &out) && {
+        out = std::move(potential_);
+        for (size_t i = 0; i < out.size(); ++i) {
+            out[i] *= 0.5 * initial_[i].mass;
         }
     }
 

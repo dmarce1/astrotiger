@@ -277,7 +277,7 @@ class PeriodicGravity {
                 clouds.pack(*batch_, out);
             }
             // Queries stay on the intersected slabs until interpolation.
-            auto const packets = distributed::exchangeGravity(std::move(out), *traffic_);
+            auto packets = distributed::exchangeGravity(std::move(out), *traffic_);
             auto in = views(packets);
             peak_ = prepare([&] {
                 auto rho = poisson_->scalarSource();
@@ -286,6 +286,10 @@ class PeriodicGravity {
                 fieldWork_.deposit(rho);
                 return peak;
             });
+            if (!batch_) {
+                // Gas interpolation uses the layout alone.
+                packets.clear();
+            }
             residual_ = poisson_->solve(*traffic_);
             fieldWork_.finish(*poisson_, width_, length_, constant_, step);
             slabs_->sample(replies, fieldWork_.residualWork(), step, *traffic_, gas);
@@ -396,7 +400,8 @@ class PeriodicGravity {
             double energy = 0;
             gravity::KickCorrection c;
             if (batch_) {
-                c = batch_->balance(gas, energy);
+                auto const raw = std::span<double const>(acceleration_).subspan(3 * n);
+                c = batch_->balance(gas, raw, energy);
             } else if (particles_) {
                 energy = particles_->potentialEnergy(*solver_);
                 c = particles_->balance(*solver_, gas);
@@ -405,10 +410,9 @@ class PeriodicGravity {
                 c = gas.correction();
             }
             binding_ = double(sums.back() + energy / (length_ * length_ * length_));
-            return std::array<double, 10>{c.center[0], c.center[1], c.center[2],
+            return std::array<double, 9>{c.center[0], c.center[1], c.center[2],
                 c.translation[0], c.translation[1], c.translation[2],
-                c.rotation[0], c.rotation[1], c.rotation[2],
-                particles_ ? particles_->stepLimit(constant_) : peak_};
+                c.rotation[0], c.rotation[1], c.rotation[2]};
         };
         auto const reply = distributed::sumPatches<long double, Row{}.size(), long double>(
             mesh_, counts_.size(), row, account, finish);
@@ -438,9 +442,9 @@ class PeriodicGravity {
                     throw std::runtime_error("A peer failed to update distributed particles");
                 }
                 particleLimit_ = dark_matter::detail::stepLimit(constant_, 1., width_,
-                    length_, reply.back(), bounds[0], bounds[1]);
+                    length_, peak_, bounds[0], bounds[1]);
             } else {
-                particleLimit_ = reply.back();
+                particleLimit_ = particles_->stepLimit(constant_);
             }
         }
         forPatches(mesh_.size(), [&](size_t p) {
@@ -639,7 +643,7 @@ public:
             }
         }
         if (batch_) {
-            batch_->bindings(out.particles);
+            std::move(*batch_).bindings(out.particles);
         } else {
             out.particles.clear();
         }

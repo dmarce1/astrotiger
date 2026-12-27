@@ -348,8 +348,9 @@ transverse derivatives using its left ghost plane. The left slab sends
 just its contribution to the $x$ acceleration. This preserves the serial
 summation order across the periodic seam.
 
-Locality zero retains the synchronized input and one observation per
-particle containing position, raw acceleration and potential. The
+Locality zero retains the synchronized input and one potential per
+particle. It reads remote forces from the received buffers during the
+ordered sum and releases the buffers after the reduction. The
 [moment reduction](../include/amr_moment_sum.hpp) combines gas patches
 in layout order, then particles in ID order for a joint force and torque
 correction. Owners correct their accelerations and complete their kicks.
@@ -431,9 +432,11 @@ owners, as do their replies. Only remote transfers count toward
 | Migration per particle, including drift origin and return of the old endpoint's work | 88 + 40 |
 
 Each remote owner sends 17 doubles per patch for moments and binding
-energy and receives ten doubles for the correction and peak density.
-Particle observations add one count per nonempty remote owner and eight
-doubles per particle, including the ID. Regrid endpoints add one double
+energy and receives nine doubles for the correction. A maximum reduction
+shares the peak density before the solve.
+Particle observations add one count per nonempty remote owner and five
+doubles per particle for the ID, raw acceleration and potential. After
+a drift they include three more doubles for the updated position. Regrid endpoints add one double
 per remote leaf cell. `remote_particle_steps` counts drifts starting off
 locality zero. `particle_migrations` counts owner changes during accepted drifts.
 
@@ -490,7 +493,10 @@ synchronized and subcycled steps. Add `--restart` for continuations from
 a serial checkpoint. The `gravity3_dm_migrate_sync` and
 `gravity3_dm_migrate_subcycle` cases seed two particles moving in opposite
 directions across the periodic boundary. Both must migrate and retain
-their IDs. Use `--batch-cycles=1` to return the state after each cycle.
+their IDs and individual masses of $10^{-6}$. The same tests also replay
+the original cold Sedov restart with masses of $0.015$ and require the
+specific insufficient-heat error. A floating-point exception fails the
+check. Use `--batch-cycles=1` to return the state after each cycle.
 Comparisons cover the full gas modes, layout, particle rows, final CSV
 and time and gravity diagnostics.
 
