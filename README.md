@@ -1,4 +1,8 @@
-# astrotiger
+<p align="center">
+  <img src="docs/images/octoII-logo.png" alt="Octo II" width="320">
+</p>
+
+# Octo II
 
 Build with GCC 13 or newer, CMake, HPX, Boost.Units headers, HDF5 (C and C++)
 and Silo with its HDF5 driver (`libsilo-dev` on Debian/Ubuntu).
