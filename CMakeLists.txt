@@ -194,6 +194,9 @@ target_include_directories(dg_transforms INTERFACE ${PROJECT_SOURCE_DIR}/include
 target_compile_features(dg_transforms INTERFACE cxx_std_23)
 target_compile_options(dg_transforms INTERFACE -march=native)
 
+add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp)
+target_link_libraries(fo_ccz4 PUBLIC dg_transforms)
+
 add_executable(box_benchmark EXCLUDE_FROM_ALL benchmark/box_benchmark.cpp)
 target_compile_options(box_benchmark PRIVATE ${CXX_FLAGS})
 
@@ -406,6 +409,7 @@ add_hpx_executable(
     amr_hydro
     amr_mhd
     dg_transforms
+    fo_ccz4
     gravity
     dark_matter
     grid_io
@@ -446,6 +450,11 @@ if(BUILD_TESTING)
     set_tests_properties(Problems.${name} PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   endfunction()
   problem_test(List --run.listProblems)
+  problem_test(GaugeWave --run.problem=gauge_wave --grid.cellsPerAxis=8 --run.finalTime=0.1)
+  set_tests_properties(Problems.GaugeWave PROPERTIES PASS_REGULAR_EXPRESSION "fo_ccz4 steps=[1-9]")
+  add_executable(fo_ccz4_tests tests/test_fo_ccz4.cpp tests/test_fo_ccz4_wave.cpp)
+  target_link_libraries(fo_ccz4_tests PRIVATE fo_ccz4 GTest::gtest_main)
+  gtest_discover_tests(fo_ccz4_tests)
   # Uniform Cartesian cases and oblique periodic MHD waves. Advance all
   # three moment hierarchies through physical faces and material updates.
   foreach(case noh gresho kelvin_helmholtz rayleigh_taylor isentropic_vortex
