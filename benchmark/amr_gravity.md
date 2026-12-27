@@ -400,6 +400,23 @@ restriction halos and 128 bytes in two buffers for the change of
 ownership and return of the coarse correction with ghosts. Each
 ordered residual check adds eight bytes in one buffer.
 
+For a mixed Sedov step on MrCharlie, two HPX localities split the $16^3$
+grid evenly. The $12^3$ base mesh used one octree refinement level,
+subcycled RK, 177 particles of total mass 0.03 and final time $10^{-5}$.
+Two solves took 22 V-cycles in total. Changing the coarse cutoff preserved
+the serial gas and particle checkpoint datasets and the particle CSV.
+
+| `ASTROTIGER_POISSON_COARSE` | Poisson bytes | Directed buffers |
+| ---: | ---: | ---: |
+| 2 | 1,014,544 | 1,106 |
+| 4 | 983,568 | 754 |
+| 8 | 899,088 | 402 |
+
+The default of 4 keeps the $8^3$ work split. A cutoff of 8 saves 352
+buffers here by moving that level to the console. These counts measure
+logical payloads on one host. They exclude HPX overhead and do not
+predict elapsed time on a network.
+
 #### Coupling and dispatch
 
 For one remote owner of $N$ hydro cells in $P$ patches, the following

@@ -149,6 +149,11 @@ def check_poisson(case, output, counters, *, refresh=False):
         solves = 1 if refresh else 2
         if cells != solves * width**3 or f"gravity=periodic poisson_width={width} " not in output:
             raise RuntimeError(f"Expected {solves} {width}^3 Poisson solves in {case}: {counters}")
+        # The console takes its share of the plane pairs, rounded up.
+        sites = counters["localities"]
+        local_planes = 2 * ((width // 2 + sites - 1) // sites)
+        if counters["remote_poisson_cells"] != cells - solves * local_planes * width**2:
+            raise RuntimeError(f"Incorrect Poisson slab ownership in {case}: {counters}")
 
 
 def diagnostics(output):
@@ -209,7 +214,7 @@ def check(args, case, options, root, *, inspect_distributed=None, level_zero_pat
             output = run([*command, *refresh, f"--run.finalTime={stop}", "--output.enabled=false"],
                          destination)
             current = diagnostics(output)
-            if "cell_updates=0" not in output or "total_energy_change=0" not in output:
+            if "cell_updates=0" not in output.split() or "total_energy_change=0" not in output.split():
                 raise RuntimeError(f"State changed during gravity refresh in {case}: {current}")
             if distributed:
                 counters = traffic(output, args.localities, case, single_patch=True)
