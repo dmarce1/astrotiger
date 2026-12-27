@@ -242,7 +242,7 @@ still specify how much of each field is present in each cell.
   by name or symbol, case insensitive. Exact molecular and ion symbols take
   precedence, so `CO` is carbon monoxide and `Co` is cobalt.
 * Use `H2`, `HD`, `D2`, `H2+`, `HD+`, `D2+`, `H3+`, `H2D+`, `HD2+`, `D3+`,
-  `HeH+`, `LiH`, `CO`, `OH` or `H2O` for molecules, and `H+`, `H-`, `D+`,
+  `HeH+`, `HeD+`, `LiH`, `CO`, `OH` or `H2O` for molecules, and `H+`, `H-`, `D+`,
   `D-`, `He+` or `He++` for atomic ions.
   The primordial choices follow [Grackle](https://arxiv.org/abs/1610.09591)
   and [Galli & Palla](https://arxiv.org/abs/astro-ph/9803315).
@@ -893,6 +893,7 @@ pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
 | `hydro.sahaDeuterium` | false | Resolve HD and D₂ separately, requires `hydro.sahaH2=true` |
 | `hydro.sahaHydrogenIons` | false | Include H⁻, H₂⁺ and H₃⁺, requires `hydro.sahaH2=true` |
 | `hydro.sahaDeuteriumIons` | false | Include D⁻, HD⁺, D₂⁺, H₂D⁺, HD₂⁺ and D₃⁺, requires `hydro.sahaDeuterium=true` and `hydro.sahaHydrogenIons=true` |
+| `hydro.sahaHeliumHydrides` | false | Include HeH⁺ and HeD⁺, requires `hydro.sahaDeuterium=true` |
 | `hydro.densityUnit` | 10⁵, or 10⁻⁴ for Sedov | Density unit ρ₀ in g/cm³ |
 | `hydro.velocityUnit` | 2 × 10⁸ | Velocity unit v₀ in cm/s |
 
@@ -1197,6 +1198,39 @@ Use the ion options only where molecular equilibrium is appropriate.
 In very hot, dilute gas, electron capture can push the equilibrium below
 HELM's free-electron density floor. Above 5 × 10⁷ K the solver rejects
 such states because the dilute continuation neglects pairs.
+
+###### Helium hydride equilibrium
+
+Enable `hydro.sahaHeliumHydrides` with `hydro.sahaH2` and
+`hydro.sahaDeuterium`. You can enable the other molecular ions
+separately. For example, use an equal mass mixture
+of the two labelled ions as the starting composition.
+
+```sh
+./build_helm/astrotiger --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.composition='{{0.5,HeH+},{0.5,HeD+}}' --hydro.sahaMixture=local \
+  --hydro.sahaH2=true --hydro.sahaDeuterium=true --hydro.sahaHeliumHydrides=true \
+  --hydro.densityUnit=1e-4 --hydro.velocityUnit=7e5 --run.finalTime=.00001
+```
+
+A fixed Saha mixture works too. Each cell equilibrates He + H⁺ ⇌ HeH⁺
+and He + D⁺ ⇌ HeD⁺ while conserving H, D, He and charge. Only free helium
+participates in the atomic He, He⁺ and He²⁺ ladder. Each hydride contributes
+one positive charge and reduces the heavy particle count by one. The solver
+includes binding and excitation in the EOS and differentiates all three
+inventories for the thermal response. Keep the same equilibrium options
+when restarting.
+
+The Silo fields `equilibrium_heh_plus_fraction` and
+`equilibrium_hed_plus_fraction` give n(HeH⁺)/N and n(HeD⁺)/N respectively,
+where N counts all H and D nuclei. Each molecule contains one such nucleus.
+Both fields vanish without helium or when N is zero.
+
+The [molecular data](src/saha_molecules.ipp) use ⁴He for all helium
+isotopes, the dissociation energies of [HeH⁺](https://doi.org/10.1063/1.4768169)
+and [HeD⁺, Table S4](https://www.frontiersin.org/api/v4/articles/664693/file/Data_Sheet_1.PDF/664693_supplementary-materials_datasheets_1_pdf/1#page=5),
+and positive Boltzmann sums fitted to [Engel et al., Table 5](https://arxiv.org/pdf/astro-ph/0411267#page=5).
+The fits extrapolate above 9,000 K. Use these abundances for cool gas.
 
 #### Planar Noh wall shock
 
