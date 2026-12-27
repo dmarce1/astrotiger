@@ -520,10 +520,14 @@ function(gravity_target target)
   target_compile_options(${target} PRIVATE ${CXX_FLAGS}
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
   target_link_options(${target} INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
+  if(TARGET ${OCTOII_LOCAL_FFTW})
+    target_sources(${target} PRIVATE src/gravity_fft.cpp)
+    target_compile_definitions(${target} PUBLIC OCTOII_GRAVITY_FFTW)
+    target_link_libraries(${target} PRIVATE ${OCTOII_LOCAL_FFTW})
+  endif()
   if(OCTOII_JAMES)
     target_sources(${target} PRIVATE src/gravity_james.cpp)
     target_compile_definitions(${target} PUBLIC OCTOII_JAMES)
-    target_link_libraries(${target} PRIVATE ${OCTOII_LOCAL_FFTW})
   endif()
 endfunction()
 
@@ -998,6 +1002,12 @@ if(BUILD_TESTING)
         --gravity.solver=fmm --gravity.dimensions=${dim} --grid.cellsPerAxis=16 --grid.order=4)
       set_tests_properties(Problems.GravityFmm${dim}_${boundary} PROPERTIES
         PASS_REGULAR_EXPRESSION "solver=fmm dimensions=${dim} phi_relative_l2=[0-9]")
+      if(TARGET ${OCTOII_LOCAL_FFTW})
+        problem_test(GravityFft${dim}_${boundary} --run.problem=gravity --run.mode=${boundary}
+          --gravity.solver=fft --gravity.dimensions=${dim} --grid.cellsPerAxis=16 --grid.order=6)
+        set_tests_properties(Problems.GravityFft${dim}_${boundary} PROPERTIES
+          PASS_REGULAR_EXPRESSION "solver=fft dimensions=${dim} phi_relative_l2=[0-9]")
+      endif()
     endforeach()
   endforeach()
   problem_test(GravityFmmBadDimensions --run.problem=gravity --gravity.dimensions=2)
@@ -1679,6 +1689,7 @@ if(BUILD_TESTING)
   add_executable(gravity_tests tests/test_gravity.cpp tests/test_gravity_fmm.cpp tests/test_hermite.cpp
     tests/test_gravity_density.cpp tests/test_hermite_multipole.cpp tests/test_literature_gravity.cpp)
   target_link_libraries(gravity_tests PRIVATE gravity GTest::gtest_main)
+  target_sources(gravity_tests PRIVATE tests/test_gravity_fft.cpp)
   target_compile_options(gravity_tests PRIVATE
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
   if(OCTOII_JAMES)
