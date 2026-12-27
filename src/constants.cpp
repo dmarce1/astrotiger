@@ -72,11 +72,12 @@ double Units::dyne2code() const {
 }
 
 double Units::erg2code() const {
-    return 1.0 / code2erg();
+    // The forward energy unit can overflow while its reciprocal still fits.
+    return dyne2code() / code2cm_;
 }
 
 double Units::hz2code() const {
-    return 1.0 / code2Hz();
+    return code2s_;
 }
 
 std::ostream& operator<<(std::ostream& os, Units const& u) {
@@ -139,7 +140,8 @@ Constants getCodeConstants() {
     constants.sigma = constants.aR * constants.c / 4.0;
     constants.msol = cgs.msol * units.g2code();
     constants.rsol = cgs.rsol * units.cm2code();
-    constants.lsol = cgs.lsol * units.erg2code() / units.s2code();
+    // Power is force times speed. Both units are independent of length.
+    constants.lsol = cgs.lsol * units.dyne2code() / speed;
     constants.au = cgs.au * units.cm2code();
     constants.pc = constants.au * (360.0 * 60.0 * 60.0) / (2.0 * constants.kPi);
     constants.ly = constants.c * (365.25 * 24.0 * 60.0 * 60.0 * units.s2code());
