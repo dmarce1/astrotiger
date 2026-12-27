@@ -80,7 +80,9 @@ output bytes compared equal, SHA256
 - Zero, negative and NaN thermodynamic means and nonfinite momenta are
   rejected. Excluding the last cell succeeds. Both control and trial
   accept positive infinity in density, energy or entropy when all recovered
-  speeds remain finite. This is a pre-existing validation gap.
+  speeds remain finite. The production kernel now requires finite, positive
+  means. The [CUDA hydro regression](../../tests/test_cuda_hydro.cpp) covers
+  both schedules. The benchmark retains the original control and trial.
 - Nonconstant modes exercise both warps and the entropy pressure switch.
   The client checks one eight-byte download and zero uploads per rate call.
 - RK and ADER both take four full cycles on a three-level hierarchy under
