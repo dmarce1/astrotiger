@@ -47,6 +47,29 @@ TEST(MovingFlux, HllcAgreesWithFaceFrameSolve) {
     }
 }
 
+TEST(MovingFlux, SupersonicPackSelectsUpwindStatePerLane) {
+    using V = std::experimental::fixed_size_simd<double, 4>;
+    constexpr std::array speeds{-4., 4., 8., -8.};
+    V const w(speeds.data(), std::experimental::element_aligned);
+    Gas const left({0.25, -0.125, 0.25, 1, 1.75, 1});
+    Gas const right({-0.25, 0.5, 0.125, 2, 1.5, 1.25});
+    EulerStateHLLC<V, 3> l, r;
+    for (int f = 0; f < Gas::kFields; ++f) {
+        l[f] = V(left[f]);
+        r[f] = V(right[f]);
+    }
+    for (int dim = 0; dim < 3; ++dim) {
+        auto const flux = solveRiemannProblem(l, r, dim, true, w);
+        for (std::size_t i = 0; i < speeds.size(); ++i) {
+            auto const& donor = speeds[i] < 0 ? left : right;
+            auto const expected = donor.movingFlux(dim, speeds[i]);
+            for (int f = 0; f < Gas::kFields; ++f) {
+                EXPECT_EQ(flux[f][i], expected[f]);
+            }
+        }
+    }
+}
+
 TEST(MovingFlux, ComovingContactTransmitsPressureAndWorkOnly) {
     Gas const left({1., 0., 0., 2., 1.75, 1.});
     Gas const right({0., -0.5, 0., 0.5, 1.75, 2.});
