@@ -89,16 +89,84 @@ $10^{-11}$ with a limit of 100 V-cycles per band. The program reports
 total cycles, worst relative residual, mean total energy and relative
 energy error.
 
+## Adaptive meshes and multiple HPX localities
+
+Use the same problem and band options on a patch mesh or a blocked octree.
+For example, these are a gray patch run and a three-band octree run.
+
+```sh
+./build/astrotiger --run.problem=fld --grid.cellsPerAxis=16 --amr.levels=1
+./build/astrotiger --run.problem=fld --grid.cellsPerAxis=8 \
+  --amr.layout=octree --amr.blockSize=2 --amr.levels=1 --amr.threshold=.15 \
+  --radiation.groupEdges=2,5 --radiation.absorption=1,10,40 \
+  --radiation.scattering=30,3,0
+```
+
+To distribute either case, start the executable with the site's HPX launcher
+on two or more localities and add `--amr.distributed=true`. A uniform
+distributed run also works with `--amr.levels=0`. A single cube is divided
+into slabs to share the work. All leaves step together at the finest occupied
+resolution. FLD rejects `--amr.subcycle=true`. The CSV appends `level,dx`
+on the composite path. Each row describes one active leaf cell, so weight
+energies by `dx³` when computing integrals.
+
+On each face, any band with $|E_L-E_R|/\max(E_L,E_R)$ at or above
+`amr.threshold` tags both cells. Equal pairs, including two dark cells,
+have zero jump. Half the threshold retains an existing refinement.
+The initial mesh samples the pulse directly. Subsequent regrids copy
+parent averages to children and volume-average all descendants on
+coarsening, independently for each band and gas. Use `amr.ratio` for the
+refinement factor and `amr.regridInterval` for the number of synchronized
+steps between regrids. Zero disables regridding after initialization.
+
+[`fld::Composite`](include/fld_amr.hpp) accepts one extinction per band,
+with each owned cell storing the band energies followed by the gas energy.
+The transport step leaves gas untouched. The driver then applies the same
+material solve as on the uniform grid. The integrated transport equation is
+
+$$
+V_i(E_i^{n+1}-E_i^n) +
+\sum_{f=ij} \frac{\Delta t\,A_f D_f}{d_f}
+    (E_i^{n+1}-E_j^{n+1})=0,\qquad d_f=(h_i+h_j)/2.
+$$
+
+Each coarse face uses the sum of the individual fine subface fluxes.
+The two-point difference uses the normal center spacing, as in the
+[FLASH diffusion discretization, equation 19.17](https://flash.rochester.edu/site/flashcode/user_support/flash_ug_devel/node128.html).
+It neglects tangential offsets across a refinement boundary. Transverse
+slopes in the limiter use area-weighted averages. The cap and causal
+recheck use $d_f$ in place of $h$. The residual is measured in a
+volume-weighted relative L2 norm after positivity and normalization.
+
+The integrated matrix is symmetric. Preconditioned conjugate gradients
+couple all owners, with a local multigrid V-cycle per owner using the
+existing cycle driver. The FLD levels sum integrated residuals, inject a
+constant correction per aggregate, sum connecting conductances and use
+damped Jacobi. This is a form of [unsmoothed aggregation](https://computationalsciences.org/publications/shao-2022-multigrid/shao-2022-multigrid.pdf#page=5).
+Inter-owner conductances remain on the local diagonal. The full operator
+uses the neighbor value on every iteration. See also
+[Commerçon et al.](https://www.aanda.org/articles/aa/pdf/2011/05/aa15880-10.pdf#page=5)
+for implicit AMR FLD and [González et al.](https://arxiv.org/abs/1504.01894)
+for multigroup transport.
+
+The console distributes active cells by Morton order and collects them at
+the end of each regrid interval or shorter `amr.batchCycles` batch. This
+requires room for a complete synchronized state on the console. Within a
+batch, HPX exchanges unique face donors with each peer and reduces scalar
+diagnostics and solver products. The hierarchy is reused across bands
+and time steps. Pure scattering omits constant material energy in transfers.
+`halo_bytes` counts outgoing field payloads and `transfer_bytes` counts
+batch transfers. Neither includes collective reductions or HPX framing.
+
 ## Material coupling and scope
 
 After each transport step the driver uses the existing
 `radiation::MultigroupExchange<1>` backward-Euler solve with isotropic
 moments and a single material temperature shared by all bands. Elastic
 scattering contributes only to transport. The closed-box energy budget is
-$\sum_i [e_{\rm gas}+(c/\hat c)\sum_g E_g]_i$ for equal cell volumes.
-This is a first-order split update for static material on a single CPU
-locality. It omits gas motion, radiation forces, frequency advection,
-Comptonization, pair reactions and mesh refinement.
+$\sum_i V_i [e_{\rm gas}+(c/\hat c)\sum_g E_g]_i$.
+This first-order split update for static material omits gas motion,
+radiation forces, frequency advection, Comptonization and pair reactions.
 
 The [FLASH multigroup discretization](https://flash.pas.rochester.edu/site/flashcode/user_support/flash_ug_devel/node154.html)
 also freezes coefficients and solves diffusion implicitly by band.
@@ -109,4 +177,6 @@ simplified Levermore–Pomraning expression in
 [Sandia SAND2004-5799, equation 29](https://www.osti.gov/servlets/purl/920771-2HxplM/#page=23).
 
 Run the operator and driver checks with
-`ctest --test-dir build -R '^(Fld\.|Problems\.Fld)' --output-on-failure`.
+`ctest --test-dir build -R '^(Fld(Amr)?\.|Problems\.Fld|AmrDistributed\.Fld)' --output-on-failure`.
+Configure `ASTROTIGER_AMR_LAUNCHER` with a two-locality HPX launcher to
+enable the per-cell serial and distributed comparison.
