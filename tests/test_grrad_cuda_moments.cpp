@@ -156,4 +156,131 @@ TEST(GrRadCudaMoments, InvalidInputsFailBeforeLaunch) {
     u[1] = std::numeric_limits<double>::quiet_NaN();
     EXPECT_THROW(gpu::evaluate(t, 1, g, u, rate, {}), std::domain_error);
 }
+
+// Integrate a prescribed, strictly positive photon dual with mixed Cartesian
+// powers. In addition to comparing to the serial Newton solve, check the GPU
+// projections against the original distribution before truncation.
+TEST(GrRadCudaMoments, EntropyRecoversAnisotropicPhotonDual) {
+    if (!grrad::gpu::available())
+        GTEST_SKIP();
+    std::array<fo_ccz4::State, 1> const g{geometry(2)};
+    Frame const frame(g.front());
+    for (int degree = 2; degree <= 4; ++degree) {
+        SCOPED_TRACE(degree);
+        for (int latitude : {9, 16}) {
+            SCOPED_TRACE(latitude);
+            Transport t(degree, false, latitude);
+            Angles const grid(degree, false, latitude);
+            auto const nf = t.fields();
+            std::vector<double> moments(nf), basis(nf), state(nf);
+            std::vector<double> initialFlux(3 * nf), initialBlue(nf), initialRed(nf);
+            for (std::size_t q = 0; q < grid.size(); ++q) {
+                auto const n = grid.direction(q);
+                auto const [x, y, z] = n;
+                double a =
+                    1 - .49 * x + .18 * y - .23 * z + .19 * x * y - .14 * y * z + .08 * y * y;
+                if (degree >= 3)
+                    a += .12 * x * x * z - .1 * x * y * y;
+                if (degree == 4)
+                    a += .21 * x * x * y * y + .18 * y * y * y * z;
+                ASSERT_GT(a, 0.);
+                auto const ray = frame.ray(n);
+                grid.basis(n, basis);
+                double const mass = grid.weight(q) / ((a * a) * (a * a));
+                auto& shift = ray.drift > 0 ? initialBlue : initialRed;
+                for (std::size_t k = 0; k < nf; ++k) {
+                    moments[k] += mass * basis[k];
+                    shift[k] += mass * ray.drift * basis[k];
+                    if (k >= 4) {
+                        for (int d = 0; d < 3; ++d)
+                            initialFlux[d * nf + k] +=
+                                frame.volume * mass * basis[k] * ray.velocity[d];
+                    }
+                }
+            }
+            ASSERT_GT(std::hypot(moments[1], moments[2], moments[3]), .4 * moments[0]);
+            t.pack(frame, moments, state);
+            std::vector<double> rhs(nf), flux(3 * nf), blue(nf), red(nf);
+            std::vector<double> cpu(nf), cpuFlux(3 * nf), cpuBlue(nf), cpuRed(nf);
+            t.evaluate(frame, state, cpu, cpuFlux, {}, nullptr, cpuBlue, cpuRed);
+            gpu::evaluate(t, 1, g, state, rhs, flux, {}, {}, {}, blue, red);
+            compare(rhs.data(), cpu);
+            compare(flux.data(), cpuFlux);
+            compare(blue.data(), cpuBlue);
+            compare(red.data(), cpuRed);
+            for (std::size_t k = 0; k < nf; ++k) {
+                EXPECT_NEAR(blue[k], initialBlue[k], 2e-11 * moments[0]);
+                EXPECT_NEAR(red[k], initialRed[k], 2e-11 * moments[0]);
+                if (k >= 4) {
+                    for (int d = 0; d < 3; ++d)
+                        EXPECT_NEAR(flux[d * nf + k], initialFlux[d * nf + k], 2e-11 * moments[0]);
+                }
+            }
+        }
+    }
+}
+
+TEST(GrRadCudaMoments, EntropyBeamVacuumAndIsotropicBands) {
+    if (!grrad::gpu::available())
+        GTEST_SKIP();
+    std::array<fo_ccz4::State, 1> const g{geometry(3)};
+    Frame const frame(g.front());
+    for (int degree = 2; degree <= 4; ++degree) {
+        SCOPED_TRACE(degree);
+        Transport t(degree, false);
+        auto const nf = t.fields();
+        std::vector<double> u(3 * nf), rhs(3 * nf), flux(9 * nf), blue(3 * nf), red(3 * nf);
+        t.beam(frame, 2.5, {2. / 7, -3. / 7, 6. / 7}, std::span(u).first(nf));
+        t.isotropic(frame, .75, std::span(u).subspan(2 * nf, nf));
+        gpu::evaluate(t, 3, g, u, rhs, flux, {}, {}, {}, blue, red);
+        for (std::size_t band = 0; band < 3; ++band) {
+            std::vector<double> serial(nf), serialFlux(3 * nf), serialBlue(nf), serialRed(nf);
+            t.evaluate(frame, std::span(u).subspan(band * nf, nf), serial, serialFlux, {}, nullptr,
+                serialBlue, serialRed);
+            compare(rhs.data() + band * nf, serial);
+            compare(flux.data() + 3 * band * nf, serialFlux);
+            compare(blue.data() + band * nf, serialBlue);
+            compare(red.data() + band * nf, serialRed);
+        }
+    }
+}
+
+TEST(GrRadCudaMoments, EntropyRejectsUnresolvedAndInvalidMoments) {
+    if (!grrad::gpu::available())
+        GTEST_SKIP();
+    std::array<fo_ccz4::State, 1> const g{geometry(0)};
+    Frame const frame(g.front());
+    for (int degree = 2; degree <= 4; ++degree) {
+        SCOPED_TRACE(degree);
+        Transport t(degree, false, 8);
+        std::vector<double> u(t.fields()), rhs(t.fields());
+        auto const reject = [&](char const* message) {
+            EXPECT_THROW(t.evaluate(frame, u, rhs, {}), std::domain_error);
+            try {
+                gpu::evaluate(t, 1, g, u, rhs, {});
+                ADD_FAILURE() << "Expected CUDA entropy rejection";
+            } catch (std::domain_error const& error) {
+                EXPECT_STREQ(error.what(), message);
+            }
+        };
+        // An equatorial ring is realizable on the continuous sphere, but
+        // an even Gauss rule has no z=0 ordinate. This exercises the
+        // nonlinear failure path rather than a component bound.
+        u[0] = 1;
+        u[4] = u[7] = .5;
+        if (degree == 4) {
+            u[16] = u[23] = .375;
+            u[19] = .125;
+        }
+        reject("CUDA GR gray entropy inversion failed on this angular grid");
+        t.beam(frame, 1., {1, 0, 0}, u);
+        u.back() = .01;
+        reject("Inconsistent CUDA GR beam moments");
+        u[0] = 0;
+        reject("Invalid CUDA GR gray radiation moments");
+        t.isotropic(frame, 1., u);
+        u.back() = std::numeric_limits<double>::quiet_NaN();
+        reject("Invalid CUDA GR gray radiation moments");
+    }
+}
 }    // namespace
