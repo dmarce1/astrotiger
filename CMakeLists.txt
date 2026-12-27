@@ -195,7 +195,8 @@ target_include_directories(dg_transforms INTERFACE ${PROJECT_SOURCE_DIR}/include
 target_compile_features(dg_transforms INTERFACE cxx_std_23)
 target_compile_options(dg_transforms INTERFACE -march=native)
 
-add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp)
+add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
+  src/valencia.cpp src/valencia_coupled.cpp src/valencia_run.cpp)
 target_link_libraries(fo_ccz4 PUBLIC dg_transforms)
 
 add_executable(box_benchmark EXCLUDE_FROM_ALL benchmark/box_benchmark.cpp)
@@ -464,7 +465,12 @@ if(BUILD_TESTING)
   problem_test(List --run.listProblems)
   problem_test(GaugeWave --run.problem=gauge_wave --grid.cellsPerAxis=8 --run.finalTime=0.1)
   set_tests_properties(Problems.GaugeWave PROPERTIES PASS_REGULAR_EXPRESSION "fo_ccz4 steps=[1-9]")
-  add_executable(fo_ccz4_tests tests/test_fo_ccz4.cpp tests/test_fo_ccz4_wave.cpp)
+  problem_test(GrhdFlrw --run.problem=grhd_flrw --hydro.gamma=2)
+  problem_test(GrhdWave --run.problem=grhd_wave --grid.cellsPerAxis=8 --grid.order=1)
+  set_tests_properties(Problems.GrhdFlrw Problems.GrhdWave PROPERTIES
+    PASS_REGULAR_EXPRESSION "valencia steps=[1-9]")
+  add_executable(fo_ccz4_tests tests/test_fo_ccz4.cpp tests/test_fo_ccz4_wave.cpp
+    tests/test_valencia.cpp tests/test_valencia_coupled.cpp)
   target_link_libraries(fo_ccz4_tests PRIVATE fo_ccz4 GTest::gtest_main)
   gtest_discover_tests(fo_ccz4_tests)
   # Uniform Cartesian cases and oblique periodic MHD waves. Advance all
