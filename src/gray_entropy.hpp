@@ -41,15 +41,17 @@ inline constexpr auto basis = [] {
     return result;
 }();
 
-template <int rank, typename Grid, bool polarX = false>
+template <int rank, typename Grid, bool polarX = false, class Real = double>
 struct Entropy {
     static_assert(rank == 3 || rank == 4);
     static constexpr int fields = (rank + 1) * (rank + 1);
     static constexpr int degree = 2 * rank;
-    using State = std::array<double, fields>;
+    using State = std::array<Real, fields>;
     using Matrix = std::array<State, fields>;
-    using Angles = angular::Pack<2 * Grid::nodes.size()>;
-    using Closing = std::array<double, 2 * rank + 3>;
+    using Angles = std::conditional_t<std::is_same_v<Real, double>,
+        angular::Pack<2 * Grid::nodes.size()>,
+        std::experimental::simd<Real, std::experimental::simd_abi::scalar>>;
+    using Closing = std::array<Real, 2 * rank + 3>;
 
     // H_ij = sum 4 w m_i m_j / (alpha.m)^5. Accumulate only the top
     // even and odd ranks (49 sums for M3, 81 for M4), then trace down.
@@ -83,7 +85,7 @@ struct Entropy {
     };
 
     struct Gram {
-        std::array<double, index(degree + 1, 0, 0)> weights{};
+        std::array<Real, index(degree + 1, 0, 0)> weights{};
 
         void assemble(Matrix& h) {
             for (int d = degree - 2; d >= 0; --d) {
@@ -127,7 +129,7 @@ struct Entropy {
         State residual;
         Matrix h;
         Closing closing{};
-        double objective;
+        Real objective;
 
         // Integrate each antipodal pair once. Even and odd multipliers
         // give the two denominators a+b and a-b of the photon law.
@@ -180,7 +182,7 @@ struct Entropy {
             fit.closing[0] = fit.closing[7] = 1.0 / 5;
             fit.closing[3] = 1.0 / 15;
         }
-        double odd = 0;
+        Real odd = 0;
         for (int i = 0; i < fields; ++i) {
             fit.residual[i] = -target[i];
             if (basis[i].degree % 2) {
@@ -195,7 +197,8 @@ struct Entropy {
             fit.residual[19] += 1.0 / 15;
             fit.residual[23] += 1.0 / 5;
         }
-        for (int iteration = 0; iteration < 80; ++iteration) {
+        constexpr int maxIterations = std::is_same_v<Real, double> ? 80 : 160;
+        for (int iteration = 0; iteration < maxIterations; ++iteration) {
             bool done = true;
             for (int i = 0; i < fields; ++i) {
                 done &= std::abs(fit.residual[i]) <= 3e-13 * (basis[i].degree % 2 ? odd : 1.0);
@@ -210,16 +213,16 @@ struct Entropy {
             if (!gray::solve(fit.h, step)) {
                 break;
             }
-            double const descent =
-                std::inner_product(step.begin(), step.end(), fit.residual.begin(), 0.0);
-            double scale = std::abs(fit.objective);
+            Real const descent =
+                std::inner_product(step.begin(), step.end(), fit.residual.begin(), Real(0));
+            Real scale = std::abs(fit.objective);
             for (int i = 0; i < fields; ++i) {
                 scale += std::abs(alpha[i] * target[i]);
             }
-            double const bound = fit.objective + kRoundoff * scale;
+            Real const bound = fit.objective + kRoundoff * scale;
             // A positive multiplier has positive pairing with any nonzero
             // realizable state. A nonpositive dual certifies failure.
-            double fraction = 1;
+            Real fraction = 1;
             while (true) {
                 State trial;
                 for (int i = 0; i < fields; ++i) {

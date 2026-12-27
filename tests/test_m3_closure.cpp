@@ -55,6 +55,7 @@ TEST(M3Closure, WeaklyScatteredOpposingBeamsBetweenAzimuths) {
         M3 const u{1, 0, 0, 0, .5 * s + a, side * s / std::sqrt(12.), s / std::sqrt(6.),
             s / 6 + a, side * s / std::sqrt(18.)};
         EXPECT_FALSE(radiation::m3Realizable(u));
+        EXPECT_THROW(radiation::closeM3MeanExtended(u), std::domain_error);
         EXPECT_THROW(radiation::m3Realizable(u, false, radiation::M3Check::mean),
             std::domain_error);
         auto invalid = u;
@@ -120,6 +121,7 @@ TEST(M3Closure, CubicGrayIntensityReproducesFullTensorAndDirectionalFluxes) {
         }
     }
     auto const r = closeM3(u);
+    auto const wide = radiation::closeM3MeanExtended(u);
     for (int i = 0; i < 3; ++i) {
         auto const actual = m3Flux(u, r, i);
         for (int f = 0; f < 16; ++f) {
@@ -128,6 +130,7 @@ TEST(M3Closure, CubicGrayIntensityReproducesFullTensorAndDirectionalFluxes) {
     }
     components([&](int f, int i, int j, int k, int l) {
         EXPECT_NEAR(r(l, j, i, k), fourth[f], 2e-11) << i << j << k << l;
+        EXPECT_NEAR(wide(l, j, i, k), fourth[f], 2e-11) << i << j << k << l;
     });
 }
 
@@ -137,6 +140,7 @@ TEST(M3Closure, TransverseCubicBoundWithIsotropicPressure) {
     u[9] = 0.2;
     u[12] = -u[9];
     EXPECT_FALSE(radiation::m3Realizable(u, false));
+    EXPECT_THROW(radiation::closeM3MeanExtended(u), std::domain_error);
     u[9] = 1.0 / 12;
     u[12] = -u[9];
     EXPECT_TRUE(radiation::m3Realizable(u, false));

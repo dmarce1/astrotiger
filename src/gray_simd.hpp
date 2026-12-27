@@ -60,7 +60,7 @@ template <std::size_t n>
 inline Ring<n> const ring;
 
 template <typename Rule, typename V, bool polarX = false, std::size_t N>
-bool sphere(std::array<double, N> const& alpha, auto const& accumulate) {
+bool sphere(std::array<typename V::value_type, N> const& alpha, auto const& accumulate) {
     constexpr auto n = Rule::nodes.size();
     static_assert((N == 9 || N == 16 || N == 25) && (2 * n) % V::size() == 0);
     for (std::size_t i = n / 2; i < n; ++i) {
