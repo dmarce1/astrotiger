@@ -29,8 +29,8 @@ inline constexpr double kRoundoff = kMomentRoundoff<double>;
 
 // In-place Cholesky and triangular solves. An unresolved pivot near
 // the edge of the discrete cone is a failed closure.
-template <std::size_t D>
-bool solve(std::array<std::array<double, D>, D>& h, std::array<double, D>& step) {
+template <std::size_t D, class Real>
+bool solve(std::array<std::array<Real, D>, D>& h, std::array<Real, D>& step) {
     for (std::size_t i = 0; i < D; ++i) {
         for (std::size_t j = 0; j < i; ++j) {
             for (std::size_t k = 0; k < j; ++k) {
