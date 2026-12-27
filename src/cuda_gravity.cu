@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -419,8 +420,17 @@ struct Gravity::Impl {
     }
 };
 
-Gravity::Gravity(int width, int order, bool periodic)
-  : impl_(std::make_unique<Impl>(width, order, periodic)) {}
+Gravity::Gravity(int width, int order, bool periodic) {
+    // Grid::unpack uses shifts and masks. Prolongation launches one
+    // thread per fine cell on a one-dimensional CUDA grid. Bound the
+    // volume before multiplying dimensions or allocating padded levels.
+    constexpr auto maxCells = std::size_t(std::numeric_limits<int>::max()) * threads;
+    if ((order != 2 && order != 4) || width < order || (width & (width - 1)) != 0 ||
+        std::size_t(width) > maxCells / width / width) {
+        throw std::invalid_argument("Unsupported CUDA gravity width or stencil order");
+    }
+    impl_ = std::make_unique<Impl>(width, order, periodic);
+}
 
 Gravity::~Gravity() = default;
 
