@@ -565,4 +565,20 @@ TEST(DarkMatter, FriedmannRestartRebuildsIdenticalForcesAndRejectsMismatches) {
     std::filesystem::remove(path);
 }
 
+TEST(DarkMatter, BindingEnergyHalvesBeforeProductAndSumOverflow) {
+    struct Field {
+        double phi;
+        double potential(int, int, int) const { return phi; }
+    };
+    dark_matter::detail::Cloud const cloud(4, 1.);
+    Particle const p{{.125, .125, .125}, {}, 0x1p512};
+    EXPECT_EQ(dark_matter::detail::potentialEnergy(std::array{p}, cloud, Field{-0x1p512}),
+        -0x1p1023);
+    EXPECT_EQ(dark_matter::detail::potentialEnergy(std::array{p, p}, cloud, Field{-0x1p511}),
+        -0x1p1023);
+    Particle const tiny{p.position, {}, 0x1p-1074};
+    EXPECT_EQ(dark_matter::detail::potentialEnergy(std::array{tiny}, cloud, Field{0x1p512}),
+        0x1p-563);
+}
+
 }    // namespace

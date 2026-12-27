@@ -188,15 +188,21 @@ inline void finishKick(Particle &particle, Vector const &g, double kick,
     }
 }
 
+// Accumulate the binding energy itself. Neither the unhalved product nor
+// its sum need fit. Scale the potential instead for a subnormal mass.
+inline double bindingEnergy(double mass, double phi) {
+    return mass < 2 * std::numeric_limits<double>::min() ? mass * (0.5 * phi) : (0.5 * mass) * phi;
+}
+
 double potentialEnergy(auto const &sources, Cloud const &cloud, auto const &field) {
     double sum = 0;
     for (auto const &particle : sources) {
         double phi = 0;
         cloud.visit(particle.position,
             [&](int i, int j, int k, double w) { phi += w * field.potential(i, j, k); });
-        sum += particle.mass * phi;
+        sum += bindingEnergy(particle.mass, phi);
     }
-    return 0.5 * sum;
+    return sum;
 }
 
 }    // namespace dark_matter::detail
