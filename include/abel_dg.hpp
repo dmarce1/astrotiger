@@ -10,49 +10,64 @@
 #include <stdexcept>
 
 #include "abel.hpp"
+#include "abel_modern.hpp"
 #include "euler_state.hpp"
 #include "options.hpp"
 #include "species.hpp"
 
 namespace abel {
 
-// All quantities are in code units. Update the eight partial densities in
-// transport order and return the change in thermal energy per unit volume.
-inline double reactNode(
-    double density, double internal, double dt, double gamma, std::span<double, electron> partial) {
-    auto const& options = getOptions();
-    auto const& a = options.abel;
-    double const rhoUnit = options.hydro.densityUnit;
-    double const v = options.hydro.velocityUnit;
-    double const energyUnit = rhoUnit * (v * v);
-    if (!(density > 0. && std::isfinite(density)) || !a.network)
-        throw std::invalid_argument("Invalid Abel hydro configuration");
-    std::array<double, electron> mass;
-    for (int s = 0; s < electron; ++s)
-        mass[s] = partial[s] * rhoUnit;
-    double const delta =
-        a.network->react(mass, internal * energyUnit, gamma, dt * a.timeUnit, a.field, a.tolerance);
-    for (int s = 0; s < electron; ++s)
-        if (mass[s] != partial[s] * rhoUnit)
-            partial[s] = mass[s] / rhoUnit;
-    return delta / energyUnit;
-}
-
 namespace dg_detail {
 
-    using Partial = std::array<double, electron>;
+    // Resolve the transport layout once per patch. Neither a deuterium
+    // buffer nor a network-selection branch is needed in the original kernel.
+    decltype(auto) withNetwork(auto const& apply) {
+        auto const& a = getOptions().abel;
+        if (a.modern) {
+            if (a.modernNetwork)
+                return apply.template operator()<modern::massive>(*a.modernNetwork);
+        } else if (a.network) {
+            return apply.template operator()<electron>(*a.network);
+        }
+        throw std::invalid_argument("Missing Abel hydro network");
+    }
+
+    // Convert partial densities and thermal energy from code units to cgs,
+    // then return the signed energy density increment in code units.
+    template <int N>
+    double node(double density, double internal, double dt, double gamma,
+        std::span<double, N> partial, auto const& network) {
+        auto const& options = getOptions();
+        auto const& a = options.abel;
+        double const rhoUnit = options.hydro.densityUnit;
+        double const v = options.hydro.velocityUnit;
+        double const energyUnit = rhoUnit * (v * v);
+        if (!(density > 0. && std::isfinite(density)))
+            throw std::invalid_argument("Invalid Abel hydro density");
+        std::array<double, N> mass;
+        for (int s = 0; s < N; ++s)
+            mass[s] = partial[s] * rhoUnit;
+        double const delta = network.react(
+            mass, internal * energyUnit, gamma, dt * a.timeUnit, a.field, a.tolerance);
+        for (int s = 0; s < N; ++s)
+            if (mass[s] != partial[s] * rhoUnit)
+                partial[s] = mass[s] / rhoUnit;
+        return delta / energyUnit;
+    }
 
     // The free-electron abundance is another linear positivity constraint.
     // Weights are signed charges per u in the run's transport order.
+    template <int N>
     struct Charge {
+        using Partial = std::array<double, N>;
         Partial weight{};
         int negative = -1;
         int neutral = -1;
 
         explicit Charge(chemistry::Composition const& c) {
-            if (c.size() != electron)
+            if (c.size() != N)
                 throw std::invalid_argument("Missing Abel composition");
-            for (int s = 0; s < electron; ++s) {
+            for (int s = 0; s < N; ++s) {
                 weight[s] = c.abundances(s).charge;
                 if (weight[s] < 0.)
                     negative = s;
@@ -69,7 +84,7 @@ namespace dg_detail {
         void balance(Partial& x, double rho) const {
             double sum = 0.;
             int largest = 0;
-            for (int s = 0; s < electron; ++s) {
+            for (int s = 0; s < N; ++s) {
                 if (!(x[s] >= -1.e-12 * rho))
                     throw Reject("Negative Abel partial density");
                 x[s] = std::max(0., x[s]);
@@ -82,7 +97,7 @@ namespace dg_detail {
             x[largest] += rho - sum;
             if (x[negative] > 0.) {
                 double charge = 0.;
-                for (int s = 0; s < electron; ++s)
+                for (int s = 0; s < N; ++s)
                     charge += weight[s] * x[s];
                 if (charge < 0.) {
                     double const excess = charge / weight[negative];
@@ -104,7 +119,7 @@ namespace dg_detail {
             if (M == 1 || block.density[negative * block.cells + i] == 0.)
                 return;
             std::array<double, M> net{};
-            for (int s = 0; s < electron; ++s) {
+            for (int s = 0; s < N; ++s) {
                 if (weight[s] == 0.)
                     continue;
                 auto const modes = block.load<double, M>(s, i);
@@ -125,7 +140,7 @@ namespace dg_detail {
                     theta = std::min(theta, base / (base - charge[j]));
                 }
             }
-            for (int s = 0; s < electron; ++s) {
+            for (int s = 0; s < N; ++s) {
                 auto modes = block.load<double, M>(s, i);
                 double const mean = modes[0] / rho[0];
                 for (int m = 1; m < M; ++m)
@@ -139,28 +154,29 @@ namespace dg_detail {
 
 // A half step at fixed density and momentum. The caller owns rollback and
 // the post-source CFL test. Return the sum of signed cell-mean heat changes.
-template <int D, int P, Degree G, typename Reject>
-double react(auto& gas, species::Block& species, double dt, bool before) {
+template <int D, int P, Degree G, typename Reject, int N>
+double reactBlock(auto& gas, species::Block& species, double dt, bool before, auto const& network) {
+    using Partial = std::array<double, N>;
     using State = EulerStateHLLC<double, D>;
     constexpr auto rule = kSolverQuadrature;
     constexpr int Q = kNodeSize<D, P, rule>;
     constexpr int M = kModeSize<D, P, G>;
     using Nodes = std::array<double, Q>;
     auto const& options = getOptions();
-    if (species.count != electron || species.cells != gas[D][0].size() ||
-        species.density.size() != electron * species.cells ||
-        species.higher.size() != electron * species.cells * (M - 1))
+    if (species.count != N || species.cells != gas[D][0].size() ||
+        species.density.size() != N * species.cells ||
+        species.higher.size() != N * species.cells * (M - 1))
         throw std::invalid_argument("Inconsistent Abel hydro fields");
-    dg_detail::Charge const charge(options.hydro.composition);
+    dg_detail::Charge<N> const charge(options.hydro.composition);
     double heat = 0.;
     for (std::size_t i = 0; i < species.cells; ++i) {
         auto const rho = cell_simd::load<double>(gas[D], i);
-        charge.limit<D, P, G, Reject>(species, i, rho);
+        charge.template limit<D, P, G, Reject>(species, i, rho);
         std::array<Nodes, State::kFields> values;
         for (int f = 0; f < State::kFields; ++f)
             values[f] = dgSynthesize<double, D, P, rule, G>(cell_simd::load<double>(gas[f], i));
-        std::array<dg_detail::Partial, Q> partial;
-        for (int s = 0; s < electron; ++s) {
+        std::array<Partial, Q> partial;
+        for (int s = 0; s < N; ++s) {
             auto const x = dgSynthesize<double, D, P, rule, G>(species.load<double, M>(s, i));
             for (int q = 0; q < Q; ++q)
                 partial[q][s] = x[q];
@@ -175,10 +191,11 @@ double react(auto& gas, species::Block& species, double dt, bool before) {
             if (!(thermal > 0. && std::isfinite(thermal)))
                 throw Reject("Invalid Abel thermal energy");
             auto const initial = partial[q];
-            charge.balance<Reject>(partial[q], u.getDensity());
+            charge.template balance<Reject>(partial[q], u.getDensity());
             double delta;
             try {
-                delta = reactNode(u.getDensity(), thermal, dt, State::kGamma, partial[q]);
+                delta = dg_detail::node<N>(
+                    u.getDensity(), thermal, dt, State::kGamma, partial[q], network);
             } catch (std::out_of_range const& error) {
                 if (before)
                     throw;
@@ -196,7 +213,7 @@ double react(auto& gas, species::Block& species, double dt, bool before) {
             values[D + 1][q] = delta;
             values[D + 2][q] =
                 delta == 0. ? 0. : State::entropyTracer(thermal + delta) - u.getTau();
-            for (int s = 0; s < electron; ++s)
+            for (int s = 0; s < N; ++s)
                 partial[q][s] -= initial[s];
         }
         for (int f : {D + 1, D + 2}) {
@@ -206,8 +223,8 @@ double react(auto& gas, species::Block& species, double dt, bool before) {
             if (f == D + 1)
                 heat += change[0];
         }
-        dg_detail::Partial means;
-        for (int s = 0; s < electron; ++s) {
+        Partial means;
+        for (int s = 0; s < N; ++s) {
             Nodes x;
             for (int q = 0; q < Q; ++q)
                 x[q] = partial[q][s];
@@ -215,14 +232,30 @@ double react(auto& gas, species::Block& species, double dt, bool before) {
             species.add<double, M>(s, i, change, 1.);
             means[s] = species.density[s * species.cells + i];
         }
-        charge.balance<Reject>(means, rho[0]);
-        for (int s = 0; s < electron; ++s)
+        charge.template balance<Reject>(means, rho[0]);
+        for (int s = 0; s < N; ++s)
             species.density[s * species.cells + i] = means[s];
     }
-    species.limit<D, P, G>(electron, gas.getDensity());
+    species.limit<D, P, G>(N, gas.getDensity());
     for (std::size_t i = 0; i < species.cells; ++i)
-        charge.limit<D, P, G, Reject>(species, i, cell_simd::load<double>(gas[D], i));
+        charge.template limit<D, P, G, Reject>(species, i, cell_simd::load<double>(gas[D], i));
     return heat;
+}
+
+inline double reactNode(
+    double density, double internal, double dt, double gamma, std::span<double> partial) {
+    return dg_detail::withNetwork([&]<int N>(auto const& network) {
+        if (partial.size() != N)
+            throw std::invalid_argument("Inconsistent Abel node fields");
+        return dg_detail::node<N>(density, internal, dt, gamma, partial.first<N>(), network);
+    });
+}
+
+template <int D, int P, Degree G, typename Reject>
+double react(auto& gas, species::Block& species, double dt, bool before) {
+    return dg_detail::withNetwork([&]<int N>(auto const& network) {
+        return reactBlock<D, P, G, Reject, N>(gas, species, dt, before, network);
+    });
 }
 
 }    // namespace abel

@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <functional>
 #include <stdexcept>
 #include <vector>
 
@@ -26,8 +27,9 @@ struct Bounds {
     double lower, upper;
 };
 
-template <int D, int N, class Fields>
+template <int D, int N, class Fields, class Slice = std::identity>
 class Limiter {
+    static constexpr Slice metric{};
     static constexpr int points = kSquareSize<D, N>;
     using Space = DgNodal<double, 1, N,
         N == 1 ? Quadrature::gaussLegendre : Quadrature::gaussLobatto>;
@@ -64,7 +66,7 @@ class Limiter {
         // Use the sum of the one-sided bounds for a signed jump. This
         // avoids mistaking smooth rotation through zero for a reversal.
         double const el = l[mass] + l[tau], er = r[mass] + r[tau];
-        auto const &gl = left.geometry, &gr = right.geometry;
+        auto const &gl = metric(left.geometry), &gr = metric(right.geometry);
         double const il = std::exp(-gl[fo_ccz4::logPhi]);
         double const ir = std::exp(-gr[fo_ccz4::logPhi]);
         for (int i = 0; i < 3; ++i) {
@@ -108,7 +110,7 @@ class Limiter {
         };
         double factor = 1;
         for (int p = 0; p < points; ++p) {
-            auto const &g = u[p].geometry;
+            auto const &g = metric(u[p].geometry);
             if (!admissible(g, mean, gamma)) {
                 return false;
             }
@@ -127,7 +129,7 @@ class Limiter {
             factor = lo * (1 - 1.e-10);
         }
         for (int p = 0; p < points; ++p) {
-            if (!admissible(u[p].geometry, trial(p, factor), gamma)) {
+            if (!admissible(metric(u[p].geometry), trial(p, factor), gamma)) {
                 factor = 0;
                 break;
             }
@@ -255,7 +257,7 @@ public:
             std::array<double, points> pressure;
             auto recover = [&] {
                 for (int p = 0; p < points; ++p) {
-                    if (!admissible(u[p].geometry, u[p].fluid, params.gamma, &pressure[p])) {
+                    if (!admissible(metric(u[p].geometry), u[p].fluid, params.gamma, &pressure[p])) {
                         return false;
                     }
                 }
@@ -276,7 +278,7 @@ public:
                 for (int p = 0; p < points; ++p) {
                     auto &node = u[p];
                     double const d = node.fluid[mass], t = node.fluid[tau];
-                    if (applyAtmosphere(node.geometry, node.fluid, params.gamma, params.atmosphere)) {
+                    if (applyAtmosphere(metric(node.geometry), node.fluid, params.gamma, params.atmosphere)) {
                         ++stats.atmosphereResets;
                         stats.massChange += volume * weights[p] * (node.fluid[mass] - d);
                         stats.energyChange += volume * weights[p] * (node.fluid[tau] - t);
@@ -299,13 +301,13 @@ public:
         for (auto &node : slice) {
             if (params.atmosphere.enabled()) {
                 try {
-                    applyAtmosphere(node.geometry, node.fluid, params.gamma, params.atmosphere);
+                    applyAtmosphere(metric(node.geometry), node.fluid, params.gamma, params.atmosphere);
                 } catch (std::domain_error const &) {
                     return false;
                 } catch (std::runtime_error const &) {
                     return false;
                 }
-            } else if (params.limiter && !admissible(node.geometry, node.fluid, params.gamma)) {
+            } else if (params.limiter && !admissible(metric(node.geometry), node.fluid, params.gamma)) {
                 return false;
             }
         }
