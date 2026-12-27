@@ -92,6 +92,22 @@ step, a rejected update or a source kick.
   need to be sent back. SRHD has no such correction, so it publishes
   the entire interval at synchronization. The caller can replay a
   rejected interval from its rollback state at the original step size.
+* **ADER prediction and packing.** The order-three space-time predictor
+  uses one lane per output coefficient for the time integral. Each source
+  is scaled once. Contributions from the lower neighbor, weak final
+  trace, time-independent term and upper neighbor are added in the
+  same order as the original projection. A highest-degree spatial mode
+  with zero time power receives both diagonal terms.
+
+  Local, single-fluid ADER verifies the entire host state on entry and
+  after a retry. Between internal ticks only the entropy tracer may have
+  changed on the host. For active prefixes of at least 4,096 cells, HPX
+  patch tasks collect edits, unpack endpoints and collect limiter losses.
+  The scan over per-patch counts assigns disjoint spans of one upload.
+  The upload reuses the previous endpoint scratch when it fits. A dense
+  edit falls back to a full upload. Each patch retains its original order
+  of summation, including the final global moment correction. See the
+  [full-node measurements](benchmark/cuda_hydro/ader_subcycle.md).
 * **MHD.** Both integrators keep a complete local mesh, its
   boundary plan and two state buffers on the GPU across every fine tick.
   A warm step uploads the current coefficients and returns the wave

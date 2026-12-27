@@ -224,6 +224,7 @@ TEST(CudaSpecies, ReactionHalvesSurroundGasAndSpecies) {
     hydro.species = 8;
     auto& a = globalOptions.abel;
     a.hydro = true;
+    a.modern = false;  // The eight-species composition uses the original network.
     a.network.emplace(hydro.composition);
     a.timeUnit = 1.e11;
     a.maxEnergyFraction = .1;

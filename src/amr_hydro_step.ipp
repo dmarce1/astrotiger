@@ -326,12 +326,16 @@ void HydroImpl<I, D, Model>::attempt(
             }
             if constexpr (hasTracer) {
                 if (endpointLimited) {
-                    for (std::size_t p = 0; p < size(); ++p) {
+                    auto const collect = [&](std::size_t p) {
                         if (owns(p) && region(p).level >= finish) {
                             grids_[p].collectLimited(limiterStorage(p, RK::stageCount() - 1),
                                 moments_[p], *batch, p, tick + 1 == fineSteps);
                         }
-                    }
+                    };
+                    if (kAder && local && !partition_ && speciesCount_ < 2)
+                        batch->template endpointPatches<true>(size(), collect);
+                    else
+                        for (std::size_t p = 0; p < size(); ++p) collect(p);
                 }
             }
         };

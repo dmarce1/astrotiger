@@ -392,6 +392,38 @@ TEST(CudaHydro, UniformPeriodicTransverseShockAndRelativisticFluxes) {
     check.operator()<SRHDStateHLLC>(problems::srhdKelvinHelmholtz);
 }
 
+// A coarse interval starts above the parallel packing threshold and the
+// fine-only tick falls below it. A host edit between intervals must be
+// detected even if it leaves the entropy tracer unchanged.
+TEST(CudaHydro, AderSubcycleRechecksEditsAcrossPackingThreshold) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    constexpr int n = 44;
+    amr::AderHydro mesh(n, 1);
+    mesh.reset({{0, {{0, 0}, {n / 2, n}}}, {1, {{n, 0}, {2 * n, n}}},
+        {1, {{n, n}, {2 * n, 2 * n}}}});
+    mesh.initialize(planarGas);
+    static_assert(2 * n * n < 4096 && 5 * n * n / 2 >= 4096);
+    auto const advance = [&](double time) {
+        auto const before = astro_cuda::hydro::completedLimits();
+        auto const dt = checkStep(mesh, amr::TimeStepping::subcycle, 8 * n, time);
+        EXPECT_EQ(mesh.lastFineSteps(), 2);
+        EXPECT_EQ(astro_cuda::hydro::completedLimits() - before, 2u);
+        return dt;
+    };
+    double time = advance(0.);
+    mesh.state(0)[0][0][3] += 1.e-5;
+    mesh.state(1)[1][0][0] -= 1.e-5;
+    mesh.state(2)[0][1][5] = -0.;
+    time += advance(time);
+    // A wider patch of edits exceeds the spare limiter storage. The
+    // fine-only tick can then reuse the packet in the serial packer.
+    for (std::size_t p = 0; p < mesh.size(); ++p)
+        for (int d = 0; d < 2; ++d)
+            for (auto &mode : mesh.state(p)[d])
+                for (double &x : mode) x += 1.e-7;
+    advance(time);
+}
+
 TEST(CudaHydro, AderSubcycledMixedFacesEdgesAndCorners) {
     if (!astro_cuda::available()) GTEST_SKIP();
     amr::AderHydro mesh(8, 1);
