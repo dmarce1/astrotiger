@@ -8,6 +8,90 @@ multigrid relative L₂ errors against the analytic continuum fields. For
 isolated boundaries the method must meet the tighter of the exterior
 multipole and James limits **for each norm**.
 
+## MrCharlie results
+
+[Summary and errors](results.csv) · [All 366 measurements](timed.csv) ·
+[Accuracy screen](screen.csv)
+
+**The spectral FFT was fastest on every periodic grid. Multigrid with
+exterior multipoles was fastest on every isolated grid.** At MG4 accuracy
+the FMM beat periodic multigrid at 8³ and 16³ and beat James on all four
+isolated grids. At 64³ the selected FMM took 7.21 times as long as periodic
+MG4 and 2.16 times as long as isolated exterior MG4. It took 77% of the
+time of James on the sphere.
+
+The tables show median milliseconds per potential solve plus full force
+pass. MG on the sphere uses exterior multipoles. James uses the same MG
+order with screening. Both FMM columns use the new near field and FMA.
+A dash means the selected case is the fixed case. The final column uses
+the median of the six **paired** ratios, which can differ from the ratio
+of medians, especially on the small grids.
+
+### Periodic wave at MG4 accuracy
+
+| Grid | MG4 | Spectral FFT | Fixed FMM | Selected FMM | Squared cutoffs | FMM / MG4 |
+| ---: | ---: | ---: | ---: | ---: | :--- | ---: |
+| 8³ | 0.496 | 0.00834 | 0.0489 | 0.0489 | — | 0.0986× |
+| 16³ | 1.74 | 0.0663 | 1.23 | 1.23 | — | 0.712× |
+| 32³ | 11.4 | 0.529 | 54.7 | 54.1 | 36 | 4.76× |
+| 64³ | 95.7 | 5.13 | 1331 | 698.1 | 11, 18, 29 | 7.21× |
+
+### Isolated sphere at MG4 accuracy
+
+| Grid | MG4 | James | Fixed FMM | Selected FMM | Squared cutoffs | FMM / MG4 |
+| ---: | ---: | ---: | ---: | ---: | :--- | ---: |
+| 8³ | 0.306 | 2.31 | 0.577 | 0.577 | — | 1.44× |
+| 16³ | 1.23 | 8.66 | 2.20 | 2.20 | — | 1.80× |
+| 32³ | 8.70 | 36.2 | 17.7 | 17.3 | 6, 10 | 2.00× |
+| 64³ | 77.5 | 217.7 | 184.2 | 167.4 | 7, 10, 17, 26 | 2.16× |
+
+### Periodic wave at MG2 accuracy
+
+| Grid | MG2 | Spectral FFT | Fixed FMM | Selected FMM | Squared cutoffs | FMM / MG2 |
+| ---: | ---: | ---: | ---: | ---: | :--- | ---: |
+| 8³ | 0.153 | 0.00843 | 0.0525 | 0.0525 | — | 0.343× |
+| 16³ | 0.852 | 0.0662 | 1.37 | 1.37 | — | 1.61× |
+| 32³ | 5.43 | 0.532 | 14.3 | 14.3 | — | 2.63× |
+| 64³ | 45.8 | 5.17 | 277.4 | 190.9 | 6, 10 | 4.16× |
+
+### Isolated sphere at MG2 accuracy
+
+| Grid | MG2 | James | Fixed FMM | Selected FMM | Squared cutoffs | FMM / MG2 |
+| ---: | ---: | ---: | ---: | ---: | :--- | ---: |
+| 8³ | 0.155 | 0.688 | 0.443 | 0.443 | — | 2.86× |
+| 16³ | 0.759 | 2.52 | 2.20 | 2.20 | — | 2.91× |
+| 32³ | 4.91 | 13.7 | 11.7 | 11.7 | — | 2.38× |
+| 64³ | 41.7 | 96.6 | 89.0 | 89.0 | — | 2.14× |
+
+### What changed at 64³
+
+Compared with the [previous quiet run](../tuned/results.csv), the MG4-matched
+FMM times fell from 1,547 to 698 ms periodic and from 333 to 167 ms
+isolated. Those ratios of separate medians (2.22× and 1.99×) include the
+compiler policy change and other solver changes. They cannot isolate a
+single optimization. Within this executable the cuts alone reduced the
+paired time by 47.6% on the wave and 8.5% on the sphere. At 32³ the
+corresponding differences were only 1.0% and 2.2%. Six rounds provide
+limited evidence for small differences. See the ranges in the summary.
+
+| MG4 problem and solver | Relative L₂ potential | Relative L₂ acceleration |
+| --- | ---: | ---: |
+| Periodic MG4 | 1.03125e−6 | 2.06176e−6 |
+| Periodic FMM, degree 12 to 6 | 2.61574e−7 | 1.34779e−6 |
+| Spectral FFT | 2.59494e−16 | 6.38348e−9 |
+| Isolated MG4 | 1.63449e−6 | 2.28288e−5 |
+| Isolated James | 1.63882e−6 | 2.28196e−5 |
+| Isolated FMM, degree 14 to 6 | 1.89625e−7 | 1.58538e−5 |
+
+The wave fills the periodic tree. Cutting ranks reduces the cost of
+each distant interaction but leaves the number of box pairs and the near
+stencil unchanged. The [earlier profile](../tuned/profile/README.md)
+counts 1.56 billion direct pairs on that wave. The compact isolated
+sphere leaves many source boxes empty. For these uniform periodic grids
+the FFT takes advantage of the diagonal Fourier operator. It is a
+benchmark control only. Results do not establish a preferred method for
+adaptive grids or arbitrary densities.
+
 ## Expansion order and near field
 
 The first four `gravity::FmmOptions` values retain their meanings. Set
@@ -112,6 +196,14 @@ sizes. The raw results include both FFT variants. For isolated problems
 individual MG row can miss the other treatment’s tighter limit.
 
 ## Protocol
+
+The exclusive run used CPU 10 on MrCharlie (Xeon Gold 5118, SMT sibling
+34 reserved) on December 27, 2026, 04:18:03–04:18:32 CST. Both logical
+CPUs were idle at preflight. During timing, CPU 10 was busy 100%,
+its sibling 0.108%, and all other logical CPUs averaged 0.210% busy
+including the sibling. The executable SHA-256 was
+`0158df1b18fc3e6e21ac3019a051fbebb0a8a6619a60919e06d14cd5a4a30621`. All six
+rounds in all 61 groups reproduced the screened errors and checksums.
 
 1. Reuse the previous [matched settings](../tuned/results.csv) for degree,
    squared separation and leaf width for each multigrid target and grid.
