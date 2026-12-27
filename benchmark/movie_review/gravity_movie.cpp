@@ -102,6 +102,8 @@ void gravityFrame(auto const &sim, auto const &start, auto const &q, int step, d
             auto const x = sim.mesh.point(i, j, k);
             double const r = std::sqrt(self_gravity::norm2(x));
             int const bin = int(r / sim.h);
+            if (bin >= n / 2 && k != n / 2)
+                return;
             double const vr = (x[0] * u[0] + x[1] * u[1] + x[2] * u[2]) / (r * u[3]);
             if (bin < n / 2)
                 shells[bin].accumulate(sim.dv, vr, u);

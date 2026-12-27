@@ -34,14 +34,19 @@ def shell(folder, n, end):
     paths, dtype, times, radii, gas_peak, rad_peak = load_shell(folder, n, end)
     L = 524
     center = (68+L/2, 149+L/2)
+    bounds = limits(radii, False)
     for i, path in enumerate(paths):
         t, r, _, rho, light = np.fromfile(path, dtype=dtype)[0]
         detail = f"AstroTiger   /   {n}³   ·   M1 radiation hydrodynamics"
         image, draw = canvas("When light moves matter", detail, t)
         blend = np.clip((t/end-.12)/.17, 0, 1)
-        photons = field(np.sqrt(light/rad_peak), 1., (L, L), "inferno")
-        gas = field(np.sqrt(rho/gas_peak), 1., (L, L), "magma")
-        image.paste(Image.blend(photons, gas, float(blend)), (68, 149))
+        if blend < 1:
+            photons = field(np.sqrt(light/rad_peak), 1., (L, L), "inferno")
+        if blend > 0:
+            gas = field(np.sqrt(rho/gas_peak), 1., (L, L), "magma")
+        view = (photons if blend == 0 else gas if blend == 1
+                else Image.blend(photons, gas, float(blend)))
+        image.paste(view, (68, 149))
         caption = ("Radiation energy density" if blend == 0 else "Gas density" if blend == 1
                    else "Radiation   →   gas density")
         label(draw, 68, 120, caption, 20, WHITE, bold=True)
@@ -53,6 +58,6 @@ def shell(folder, n, end):
         label(draw, 719, 156, f"Mean radius    {r:.3f} R₀", 27, GOLD, bold=True)
         label(draw, 719, 201, "The dashed ring marks R₀.", 20, MINT)
         plot(draw, (720, 310, 1200, 540), "Mean shell radius   /   R₀",
-             times[:i+1], end, [("", GOLD, radii[:i+1])], limits(radii, False))
+             times[:i+1], end, [("", GOLD, radii[:i+1])], bounds)
         label(draw, 718, 643, "Brightness follows a fixed square root scale per field.", 17, MUTED)
         yield image
