@@ -44,7 +44,7 @@ class Radiation {
     FaceSchedule faces_;
     std::optional<distributed::Partition<D>> partition_;
     bool sharedFaces_ = false;
-    bool overlap_ = true;
+    bool overlap_ = false;
     Layers current_, pending_;
     // Only patches taking multiple steps need a third buffer.
     Layers rollback_;
@@ -208,8 +208,10 @@ public:
 
     // A worker retains only its local cells and the unique incoming face
     // states. Regridding and diagnostics use the synchronized console mesh.
+    // On single-worker localities, independent interiors hide much of the
+    // wait. Multi-worker runs showed no consistent gain on MrCharlie.
     Radiation(int width, int levels, Layout layout, bool planar, bool subcycle,
-        bool overlap = true)
+        bool overlap = patchWorkers() == 1)
       : Radiation(width, levels, LayoutMode::patch, 2) {
         overlap_ = overlap;
         layout_ = std::move(layout);
