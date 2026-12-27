@@ -3,11 +3,16 @@
 set -euo pipefail
 root=$1
 prior=$2
-pattern='return solveRiemannProblem(left, right, i, ch_);'
-test "$(grep -Fc "$pattern" strip.cpp)" = 1
-sed 's/return solveRiemannProblem(left, right, i, ch_);/#include "flux.inc"/' strip.cpp > exchange.cpp
+# The pinned unsplit solver already has the numerical flux in strip.cpp.
+# Inline it for newer sources so the same substitution reaches the call.
+sed '/^#include "amr_mhd\/flux\.ipp"$/ {
+    r '"$root"'/src/amr_mhd/flux.ipp
+    d
+}' strip.cpp |
+    sed 's/return solveRiemannProblem(left, right, i, ch_);/#include "flux.inc"/' > exchange.cpp
+test "$(grep -Fc '#include "flux.inc"' exchange.cpp)" = 1
 mkdir exchange
-g++ -std=c++23 -O3 -march=native -DNDEBUG -I"$root/include" -I. -c exchange.cpp
+g++ -std=c++23 -O3 -march=native -DNDEBUG -I"$root/include" -iquote "$root/src" -I. -c exchange.cpp
 g++ -O3 modes.o "$prior/serial.o" exchange.o -o exchange/strip
 cp cases.py exchange/
 cd exchange

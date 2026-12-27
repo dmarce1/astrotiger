@@ -20,14 +20,15 @@ namespace {
         // Beyond 40 the Bose correction to the Wien limit rounds away.
         // Factor exp(-lower) so tiny offsets survive rounding and neither
         // density underflows before multiplication by its polynomial.
-        double const scale = lower > 40 ? std::exp(-0.5 * lower) : 1;
+        bool const wien = lower > 40;
+        double const scale = wien ? std::exp(-0.5 * lower) : 1;
         for (int i = 0; i < 8; ++i) {
             double const dx = width * static_cast<double>((1 + Rule::nodes[i]) / 2);
             double const x = lower + dx;
-            double const r = lower > 40 ? x * std::exp(-dx) : x / std::expm1(x);
+            double const r = wien ? x * std::exp(-dx) : x / std::expm1(x);
             double const density = static_cast<double>(Rule::weights[i]) * x * x * r;
             energy += density;
-            slope += density * (lower > 40 ? x : x + r);
+            slope = std::fma(density, wien ? x : x + r, slope);
         }
         double const weight = (0.5 * normalization * width) * scale;
         return {energy * weight * scale, slope * weight * scale};
@@ -47,10 +48,13 @@ namespace {
         double const q = std::exp(-0.5 * x);
         double const z = q * q;
         double const x2 = x * x;
+        double const x3 = x * x2;
+        double const threeX2 = 3 * x2;
         double sum = 0;
         for (int n = 1 + static_cast<int>(37 / x); n > 0; --n) {
             double const y = 1.0 / n;
-            sum = z * sum + y * (x * x2 + y * (3 * x2 + 6 * y * (x + y)));
+            double const term = std::fma(y, std::fma(6 * y, x + y, threeX2), x3);
+            sum = std::fma(z, sum, y * term);
         }
         // At a fixed frequency edge dx/dT = -x/T, giving the x^4 term.
         double const weight = normalization * q;

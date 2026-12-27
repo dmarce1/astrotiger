@@ -4,8 +4,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
@@ -205,6 +207,50 @@ inline constexpr T operator/(T const& A, typename T::value_type const& b) {
     return C;
 }
 
+namespace container_detail {
+
+template <typename T>
+constexpr T checkedEntry(auto value) {
+    if (value < std::numeric_limits<T>::lowest() || value > std::numeric_limits<T>::max()) {
+        throw std::overflow_error("Integer entry out of range");
+    }
+    return static_cast<T>(value);
+}
+
+// The operand types alone do not determine the destination width. In
+// particular, two short entries promote to int before multiplication.
+template <typename Result, typename L, typename R>
+constexpr decltype(auto) entryProduct(L const& x, R const& y) {
+    if constexpr (std::is_integral_v<L> && std::is_integral_v<R> &&
+        !std::is_same_v<Result, bool>) {
+        Result value;
+        if (__builtin_mul_overflow(x, y, &value))
+            throw std::overflow_error("Integer product out of range");
+        return value;
+    } else {
+        return x * y;
+    }
+}
+
+// Signed 128 bits hold every product of standard integers except for
+// large unsigned times unsigned, which cannot cancel. Track carries past
+// that width until the whole dot product has been accumulated.
+template <typename Result>
+constexpr Result integerDot(std::size_t count, auto left, auto right) {
+    __int128_t sum = 0;
+    std::ptrdiff_t carry = 0;
+    for (std::size_t k = 0; k < count; ++k) {
+        auto const term = entryProduct<__int128_t>(left(k), right(k));
+        if (__builtin_add_overflow(sum, term, &sum))
+            carry += term < 0 ? -1 : 1;
+    }
+    if (carry != 0)
+        throw std::overflow_error("Integer product out of range");
+    return checkedEntry<Result>(sum);
+}
+
+}    // namespace container_detail
+
 template <typename T, std::enable_if_t<CanDoArithmetic<T>::value, int> = 0>
 inline constexpr auto dot(T const& a, T const& b) {
     // Promote small integer products, but keep owning storage for
@@ -215,10 +261,8 @@ inline constexpr auto dot(T const& a, T const& b) {
         // even represent their maximum product. Widen before multiplying.
         using Sum = std::conditional_t<sizeof(Value) == sizeof(std::uint16_t),
             std::int64_t, decltype(a[0] * b[0])>;
-        Sum sum = 0;
-        for (size_t d = 0; d < a.size(); ++d)
-            sum += Sum(a[d]) * b[d];
-        return sum;
+        return container_detail::integerDot<Sum>(a.size(),
+            [&](std::size_t i) { return a[i]; }, [&](std::size_t i) { return b[i]; });
     } else {
         if (a.size() == 0) {
             return Value{};
