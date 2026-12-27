@@ -9,7 +9,7 @@ The free-space kernels are $-G/r$ in three dimensions and $2G\log(r/L)$ for a tw
 In either geometry a centered difference of order two, four or, on supported Fourier meshes, six gives the acceleration. Thus a small potential error can coexist with a larger force error.
 The isolated calculation reuses its kernel transform. Its initial setup and the additional volume of the padded mesh affect comparisons with periodic inversion.
 
-The \sourceguide{benchmark/gravity_fmm.md}{fast multipole method (FMM)} approximates the volume potential by combining direct near interactions with Cartesian expansions for well-separated boxes \citep{dehnen}.
+The \sourceguide{benchmark/gravity_fmm.md}{fast multipole method (FMM)} combines direct near interactions with Cartesian expansions for well-separated boxes. We apply the Cartesian expansion used for particles by \citet{dehnen} to a volume density.
 A corrected central quadrature weight treats the kernel singularity. Boxes with equal relative offsets share translation operators.
 The periodic calculation removes the mean density and adds an Ewald lattice correction.
 For isolated data the FMM sums a free-space field throughout the mesh and its ghost region.

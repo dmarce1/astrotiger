@@ -1,5 +1,6 @@
 % ApJ manuscript. Replace the illustrative author records before submission.
 \documentclass[linenumbers,amsmath]{aastex702}
+\usepackage[T1]{fontenc}
 \usepackage{amssymb}
 \usepackage{booktabs,ragged2e,placeins}
 \usepackage{xurl}
@@ -78,7 +79,7 @@ $\vect U_h=\sum_{\alpha}\vect u_{\alpha}\phi_{\alpha}$ in products of Legendre p
 $\phi_{\alpha}(\vect\xi)=\prod_j P_{\alpha_j}(\xi_j)$, with $P_j(1)=1$.
 The default space uses $|\alpha|_1<s$ and has $\binom{s+d-1}{d}$ modes per field.
 The tensor alternative uses $\|\alpha\|_\infty<s$ and has $s^d$.
-The mean is $\vect u_{\boldsymbol{0}}$. With $m_\alpha=|K|\prod_j(2\alpha_j+1)^{-1}$, integration by parts gives the diagonal-mass update \citep{cockburn}
+The mean is $\vect u_{\boldsymbol{0}}$. With $m_\alpha=|K|\prod_j(2\alpha_j+1)^{-1}$, the DG weak form \citep{cockburn} with a volume source gives
 \begin{equation}\label{eq:dg}
  m_\alpha\dot{\vect u}_\alpha =
  \sum_j\int_K \vect F_j(\vect U_h)\,\pder_j\phi_\alpha\dif{V}
@@ -96,7 +97,7 @@ For a constant state in a cell, the first-order path requires only one flux per 
 Polynomial quadrature exactness does not extend to arbitrary nonlinear fluxes.
 
 \subsection{Time Steps and Admissibility}
-The explicit Runge--Kutta (RK) methods at orders one through four have one, two, three, and ten stages, respectively \citep{ketcheson}.
+OctoII uses forward Euler at order one and strong stability preserving Runge--Kutta (RK) schemes with two, three, and ten stages at orders two, three, and four, respectively \citep{ketcheson}.
 For equal mesh spacing $\Delta x$, the ordinary hydro estimate takes the form
 \begin{equation}
  \Delta t_{\rm est} =
@@ -117,7 +118,7 @@ Uniform ideal Euler with RK uses characteristic variables. Its patch and ADER co
 Relativistic and tabulated gas use componentwise bounds. Section~\ref{sec:ct} describes the magnetic constraints.
 
 For ideal and relativistic gases a second operation exploits the convex hull of the Bernstein control vectors $\vect b_i$ of a polynomial.
-One factor $\theta\in[0,1]$ scales every nonconstant coefficient of the affected state, preserving its mean $\bar{\vect U}$ \citep{zhang}.
+We adapt the mean-preserving scaling of \citet{zhang} to these controls. OctoII applies a single factor $\theta\in[0,1]$ to every nonconstant coefficient of the affected state, leaving $\bar{\vect U}$ unchanged.
 For a scalar lower bound $\delta$ and a minimum control $b_{\min}<\delta<\bar u$, the limiting factor is
 \begin{equation}\label{eq:theta}
  \vect U_\theta=\bar{\vect U}+\theta(\vect U_h-\bar{\vect U}),\qquad
@@ -171,11 +172,11 @@ OpenAI's \href{https://openai.com/codex/}{Codex} assisted with drafting and edit
 \href{https://hpx-docs.stellar-group.org/}{HPX},
 \href{https://www.fftw.org/}{FFTW},
 \href{https://www.hdfgroup.org/solutions/hdf5/}{HDF5},
-\href{https://silo.llnl.gov/}{Silo},
+\href{https://software.llnl.gov/Silo/}{Silo},
 \href{https://developer.nvidia.com/cuda-toolkit}{CUDA},
 \href{https://numpy.org/}{NumPy},
 \href{https://matplotlib.org/}{Matplotlib}.}
 
-\bibliographystyle{aasjournalv7.1}
+\bibliographystyle{aasjournalv7}
 \bibliography{references}
 \end{document}

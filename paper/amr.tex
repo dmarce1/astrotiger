@@ -1,6 +1,6 @@
 \section{Adaptive Evolution on Cartesian Patches}\label{sec:amr}
 \subsection{Two Ways to Cover the Same Domain}
-OctoII uses block-structured adaptive mesh refinement (AMR) on periodic domains \citep{bergercolella}.
+OctoII uses block-structured adaptive mesh refinement (AMR) \citep{bergercolella} on periodic domains.
 A patch stores the solution only where it is active. In units of the box length its cell width at level $\ell$ is $h_\ell=r^{-\ell}/N_0$ for base width $N_0$ and integer refinement ratio $r\geq2$.
 The ratio is common to all directions and levels. The comparisons below use the default $r=2$ unless specified.
 The disjoint leaves cover the domain once, including regions where a fine box crosses several parent boxes.
@@ -20,7 +20,7 @@ With $s_f$ finest steps per cycle the default interval between tag checks is $\m
 An explicit zero interval freezes the initial layout.
 
 \runin{Clustered patches}
-The solver groups tagged cells in tiles, grows the set by one tile with periodic wrapping and clusters the result into rectangular boxes with a target fill of 70\% \citep{rigoutsos}.
+The solver clusters tagged regions into rectangular boxes \citep{rigoutsos}. Before clustering, OctoII groups the tags in tiles and grows the set by one tile with periodic wrapping. The target fill is 70\%.
 Tiles span four cells per axis by default, reduced to two for SRHD and for 3D MHD with $N_0<16$.
 Coarser levels enclose the finer footprint and its buffer. Subtracting covered boxes leaves the active pieces.
 
@@ -37,7 +37,7 @@ Both layouts use the same spatial index and exchange plan (Figure~\ref{fig:patch
 \subsection{Transferring Data and Fluxes across Levels}
 Let $P_c$ re-expand a parent polynomial in child coordinates, substituting
 $\xi_{P,j}=(\xi_{c,j}+2i_j+1-r)/r$ with child index $i_j\in\{0,\ldots,r-1\}$.
-With $M_{\alpha\alpha}=\prod_j(2\alpha_j+1)^{-1}$, the child projection and volume-weighted adjoint restriction are \citep{schaal}
+We generalize the dyadic transfer of \citet{schaal} to ratio $r$. With our Legendre normalization, $M_{\alpha\alpha}=\prod_j(2\alpha_j+1)^{-1}$, projection and volume-weighted adjoint restriction give
 \begin{equation}\label{eq:amrtransfer}
  \vect a_c=P_c\vect a_P,\qquad
  \vect a_P^{\,\rm restricted}=r^{-d}\sum_c M^{-1}P_c^{\mathsf T}M\vect a_c .
@@ -105,7 +105,7 @@ The solver limits the predicted traces and accumulates the stage-weighted modal 
 The coarse element replaces its provisional interface contribution by this time integral before the final limiter.
 
 \runin{Space--time prediction}
-The arbitrary high order derivative (ADER) scheme computes a local space--time polynomial of total degree two, then corrects it using neighboring traces \citep{zanotti}.
+The ADER scheme predicts a local space--time polynomial and corrects the update using neighboring traces \citep{zanotti}. OctoII uses total degree two here.
 Starting from the old state, two Picard sweeps project the fluxes and integrate their divergence in time.
 The projection uses four Gauss--Lobatto nodes on each reference axis, including time. Each sweep updates the rotation source when present and enforces admissibility.
 The parent prediction remains available throughout all child steps.
@@ -129,7 +129,7 @@ At $a=1$, $H_0$ sets the expansion rate scale and the radiation, matter, curvatu
 Adaptive Dormand--Prince integration of $a$ and $u$ permits expansion, contraction, and turnaround.
 This driver omits the gravity of density perturbations.
 
-Scaling requires $\gamma=5/3$, for which the supercomoving transformation removes the expansion source \citep{martel}.
+The supercomoving transformation removes the expansion source in the energy equation for $\gamma=5/3$ \citep{martel}. OctoII restricts this mode to that value.
 With physical momentum and gas energy defined using the peculiar velocity, excluding the Hubble flow, the solver uses
 \begin{equation}
  \dif{\sigma}=\frac{\dif t}{a^2},\qquad
@@ -205,7 +205,7 @@ For the loop and vortex the driver maps the physical box to the unit square and 
 \runin{Magnetic representation}
 Each subface uses HLLD by default or optionally HLL.
 GLM evolves and transfers all nine fields by the DG rules above.
-Adaptive CT must keep the magnetic flux through a coarse face equal to the sum through its fine subfaces during both evolution and remapping \citep{balsara}.
+Adaptive CT must keep the magnetic flux through a coarse face equal to the sum through its fine subfaces when levels synchronize and when the mesh changes \citep{balsara}.
 Uniform CT stores the magnetic moments described in Section~\ref{sec:ct}.
 On patches we use a potential formulation \citep{fragile} with polynomial constraints at hanging interfaces \citep{cerveny}.
 The solver stores an antisymmetric potential $\mathcal P_{ji}=-\mathcal P_{ij}$ and a constant background $\overline{\vect B}$ carrying the net periodic flux.
@@ -252,7 +252,7 @@ GLM keeps one cleaning speed throughout the cycle and uses the local width for d
 
 \runin{Runge--Kutta subcycling}
 Levels starting together share their initial interface flux.
-For subsequent fine stages, the parent supplies boundary data from its first increment in SSPRK(2,2) or its first two increments in SSPRK(3,3) \citep{hoang}.
+For subsequent fine stages, the parent supplies boundary data from its first increment in SSPRK(2,2) or its first two increments in SSPRK(3,3) \citep[eqs.~3.2--3.3]{hoang}.
 Let $\Delta t_c$ be the parent step and $b_r$ the RK weights.
 For each subface the coarse correction uses the difference of the fine and provisional coarse flux integrals,
 \begin{equation}

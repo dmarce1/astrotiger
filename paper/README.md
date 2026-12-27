@@ -1,6 +1,6 @@
 # OctoII: High-Order Adaptive Multiphysics Methods for Computational Astrophysics
 
-[Main LaTeX source](octoII.tex) · [References](references.bib) · [Figure script](figures.py) · [Numerical data](data/)
+[Main LaTeX source](octoII.tex) · [References](references.bib) · [Citation audit](citation_audit.md) · [Figure script](figures.py) · [Numerical data](data/)
 
 [Read the paper (PDF)](octoII.pdf) · [Download the source and measurement archive](octoII-source.zip) · [Solver release](https://github.com/dmarce1/octoII/tree/7a9bb30a237b0d17876b6000d5da96e2b5aef1a6)
 
@@ -36,21 +36,21 @@ To rebuild the ZIP from its own extracted records, create a fresh directory with
 
 ## Build the manuscript
 
-Run the following in `paper/` with a full TeX Live installation, including latexmk, pdfLaTeX, and BibTeX. The source archive supplies all thirteen vector figures and the unmodified `aastex702.cls` and `aasjournalv7.1.bst` files from the [AAS 7.0.2 distribution](https://journals.aas.org/wp-content/uploads/2026/06/aastex702.zip), with their original license notices. A Git checkout reads the two support files from the same archive. The build requires neither network access nor shell escape.
+Run the following in `paper/` with a full TeX Live installation, including latexmk, pdfLaTeX, and BibTeX. The source archive supplies all thirteen vector figures and the unmodified [AASTeX 7.0.2 class](https://journals.aas.org/wp-content/uploads/2026/06/aastex702.zip) and [AAS v7 bibliography style](https://journals.aas.org/wp-content/uploads/2025/07/aasjournalv7.bst), with their original license notices. A Git checkout reads the two support files from the same archive. The build requires neither network access nor shell escape.
 
 ```sh
 export TMPDIR=/var/tmp
 out=$(mktemp -d "$TMPDIR/octoII_paper.XXXXXXXX")
 mkdir -p "$out/aas"
 if [ -f octoII-source.zip ]; then
-  unzip -joq octoII-source.zip paper/aastex702.cls paper/aasjournalv7.1.bst -d "$out/aas"
+  unzip -joq octoII-source.zip paper/aastex702.cls paper/aasjournalv7.bst -d "$out/aas"
 fi
 TEXINPUTS="$out/aas:" BSTINPUTS="$out/aas:" \
   latexmk -pdf -halt-on-error -interaction=nonstopmode -outdir="$out" octoII.tex
 printf '%s\n' "$out/octoII.pdf"
 ```
 
-To regenerate the vector graphics, install NumPy and Matplotlib and run `python3 figures.py` before latexmk. To package the sources without an existing ZIP or local support files, pass `--aastex-dir` to `package.py` with the directory containing the two files from the AAS distribution.
+To regenerate the vector graphics, install NumPy and Matplotlib and run `python3 figures.py` before latexmk. To package the sources without an existing ZIP or local support files, pass `--aastex-dir` to `package.py` with the directory containing the two AAS files linked above. We use the 2025 v7 style because the v7.1 file in the class distribution appended a spurious year suffix to the single Chen et al. (2019) entry. The two He et al. (2024) articles require distinct suffixes.
 
 ## Rebuild the baseline tables from the source package
 

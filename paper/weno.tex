@@ -5,7 +5,7 @@ The two methods use the same Legendre basis, so they can share the Riemann solve
 Their degrees of freedom differ. Only the constant test function in equation~\eqref{eq:dg} advances the finite-volume state.
 
 \runin{A single polynomial for the cell}
-The \sourceguide{include/weno.hpp}{central WENO reconstruction} uses one polynomial for both faces, interior sources, and the local predictor \citep{cweno,cwenoz}.
+Central WENO reconstruction gives one polynomial throughout a cell \citep{cweno,cwenoz}. OctoII uses \sourceguide{include/weno.hpp}{that polynomial} for both faces, interior sources, and the local predictor.
 For spatial order $s$ let $r=\lfloor s/2\rfloor$. In one dimension fit $p_{\rm opt}$ of degree $2r$ to the $2r+1$ cell averages around the target.
 Each of the $r+1$ overlapping stencils of length $r+1$ gives a polynomial $p_k$ of degree $r$.
 All include the target cell. For $r>0$ choose $d_0=3/4$ and $d_k=1/[4(r+1)]$ for $k=1,\ldots,r+1$.
