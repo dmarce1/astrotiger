@@ -87,6 +87,13 @@ bool processOptions(int argc, char* argv[]) {
             "a benchmark variant (see benchmark/)")
         ("run.finalTime", po::value(&opts.run.finalTime), "override the problem end time");
 
+#ifdef ASTROTIGER_NUCLEAR
+    run.add_options()
+        ("burn.density", withDefault(opts.burn.density), "nuclear_burn density in g/cm^3")
+        ("burn.temperature", withDefault(opts.burn.temperature), "nuclear_burn temperature in K")
+        ("burn.fuel", withDefault(opts.burn.fuel), "isotope or mixture such as {{0.5,C-12},{0.5,O-16}}");
+#endif
+
     auto& scale = opts.grid.scale;
     po::options_description grid("Grid and initial conditions");
     grid.add_options()    //
@@ -145,6 +152,18 @@ bool processOptions(int argc, char* argv[]) {
             "Helmholtz velocity unit in cm/s")
         ("hydro.gamma", withDefault(opts.hydro.gamma),
             "gas adiabatic index, SRHD (1 < gamma <= 2) or MHD (gamma > 1, Brio-Wu default 2)")
+        ("hydro.valenciaLimiter", withDefault(opts.hydro.valenciaLimiter),
+            "enable local Valencia shock limiting and conservative rescaling")
+        ("hydro.shockThreshold", withDefault(opts.hydro.shockThreshold),
+            "relative jump threshold for Valencia subcell updates")
+        ("hydro.atmosphereDensity", withDefault(opts.hydro.atmosphereDensity),
+            "Valencia rest density floor (set with atmospherePressure)")
+        ("hydro.atmospherePressure", withDefault(opts.hydro.atmospherePressure),
+            "Valencia pressure floor (both floors zero disable atmosphere)")
+        ("hydro.atmosphereCutoff", withDefault(opts.hydro.atmosphereCutoff),
+            "reset gas at or below this multiple of the density floor")
+        ("hydro.maxMagnetization", withDefault(opts.hydro.maxMagnetization),
+            "GRMHD Eulerian B^2/rho ceiling (zero disables)")
         ("hydro.srhdSolver", po::value<std::string>(),
             "SRHD Riemann solver, hllc (default) or hll")
         ("hydro.mhdSolver", po::value<std::string>(),
@@ -228,6 +247,13 @@ bool processOptions(int argc, char* argv[]) {
         }
     }
     po::notify(values);
+#ifdef ASTROTIGER_NUCLEAR
+    if (opts.run.problem != "nuclear_burn" && opts.run.problem != "nuclear-burn" &&
+        (!values["burn.density"].defaulted() ||
+            !values["burn.temperature"].defaulted() || !values["burn.fuel"].defaulted())) {
+        throw std::invalid_argument("burn options require --run.problem=nuclear_burn");
+    }
+#endif
 
     auto const &gravitySolver = values["gravity.solver"].as<std::string>();
     if (gravitySolver == "fmm") {
@@ -467,11 +493,19 @@ bool processOptions(int argc, char* argv[]) {
     }
     auto benchmark = opts.run.problem;
     std::replace(benchmark.begin(), benchmark.end(), '-', '_');
-    if ((benchmark == "brio_wu" || benchmark == "brio_wu_3d") &&
+    if (!benchmark.starts_with("grhd_") && !benchmark.starts_with("grmhd_")) {
+        for (auto key : {"hydro.valenciaLimiter", "hydro.shockThreshold", "hydro.atmosphereDensity",
+                 "hydro.atmospherePressure", "hydro.atmosphereCutoff", "hydro.maxMagnetization"}) {
+            if (!values[key].defaulted()) {
+                throw std::invalid_argument(std::string(key) + " requires GRHD or GRMHD");
+            }
+        }
+    }
+    if ((benchmark == "brio_wu" || benchmark == "brio_wu_3d" || benchmark == "grmhd_shock") &&
         values["hydro.gamma"].defaulted()) {
         opts.hydro.gamma = 2;
     }
-    if ((benchmark == "mhd_rotor" || benchmark == "mhd_rotor_3d") &&
+    if ((benchmark == "mhd_rotor" || benchmark == "mhd_rotor_3d" || benchmark == "grhd_shock") &&
         values["hydro.gamma"].defaulted()) {
         opts.hydro.gamma = 1.4;
     }

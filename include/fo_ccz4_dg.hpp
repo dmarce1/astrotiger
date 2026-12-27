@@ -1,4 +1,4 @@
-// Unlimited path-conservative ADER-DG. Dumbser et al., arXiv:1707.09910,
+// Path-conservative ADER-DG. Dumbser et al., arXiv:1707.09910,
 // Sec. III, with AstroTiger's Lobatto spatial nodes and Gauss time nodes.
 #pragma once
 
@@ -22,6 +22,8 @@ struct Vacuum {
     using State = fo_ccz4::State;
     using Parameters = fo_ccz4::Parameters;
     using Flux = std::array<double, 0>;
+    template <int, int>
+    struct Limiter {};
 
     static State const &spacetime(State const &u) {
         return u;
@@ -80,6 +82,8 @@ class Dg {
     struct NoFluxStorage {};
     [[no_unique_address]] std::conditional_t<differentiateFlux, std::vector<Fluxes>, NoFluxStorage>
         fluxes_;
+    using Limiter = typename System::template Limiter<D, N>;
+    [[no_unique_address]] Limiter limiter_;
     bool ready_ = false;
 
     void requireState() const {
@@ -132,9 +136,29 @@ class Dg {
         return gradient;
     }
 
-    // One primitive recovery per space-time node supplies both sources and
-    // all flux components. Only the last (conservative) fields use div F.
-    void rates(Element const &u, Element &spare, auto &&consume) {
+    enum class Volume { dg, geometry, subcells };
+
+    // A troubled cell still predicts its geometry, using piecewise constant
+    // conservative data. The corrector integrates the shared HLL fluxes.
+    void rates(Element const &u, Element &spare, Volume mode, auto &&consume) {
+        if constexpr (differentiateFlux) {
+            if (mode != Volume::dg) {
+                auto gradient = [&](int p) { return derivative<firstPde>(u, p); };
+                if (mode == Volume::subcells) {
+                    Limiter::template subcells<System>(
+                        u, spare, fluxes_, parameters_, cells_, gradient);
+                } else {
+                    std::array<Flux, 0> unused;
+                    for (int p = 0; p < points; ++p) {
+                        spare[p] = System::template rhs<0>(u[p], gradient(p), parameters_, unused);
+                    }
+                }
+                for (int p = 0; p < points; ++p) {
+                    consume(p, spare[p]);
+                }
+                return;
+            }
+        }
         for (int p = 0; p < points; ++p) {
             // The first 11 columns of the principal matrices vanish.
             auto const du = derivative<firstPde>(u, p);
@@ -169,7 +193,7 @@ class Dg {
         }
     }
 
-    Predictor predict(Element const &u, double dt, Element *&spare) {
+    Predictor predict(Element const &u, double dt, Element *&spare, bool limited) {
         Predictor q;
         for (int t = 0; t < N; ++t) {
             q[t] = &scratch_[t];
@@ -178,8 +202,16 @@ class Dg {
             *q[0] = u;
             return q;
         }
+        if constexpr (differentiateFlux) {
+            if (limited && parameters_.fixedMetric) {
+                *q[0] = u;
+                q.fill(q[0]);
+                return q;
+            }
+        }
+        auto const mode = limited ? Volume::geometry : Volume::dg;
         // The first Picard iterate integrates a constant rate exactly.
-        rates(u, *spare, [&](int p, State const &r) {
+        rates(u, *spare, mode, [&](int p, State const &r) {
             for (int t = 0; t < N; ++t) {
                 double const scale = 0.5 * dt * (1 + Time::nodes[t]);
                 for (std::size_t f = 0; f < r.size(); ++f) {
@@ -191,7 +223,12 @@ class Dg {
         // Rotate a single spare slice through the space-time polynomial.
         for (int sweep = 2; sweep < N; ++sweep) {
             for (auto &slice : q) {
-                rates(*slice, *spare, [&](int p, State const &r) {
+                if constexpr (differentiateFlux) {
+                    if (!limiter_.prepare(*slice, parameters_)) {
+                        return {};
+                    }
+                }
+                rates(*slice, *spare, mode, [&](int p, State const &r) {
                     if constexpr (!differentiateFlux) {
                         (*spare)[p] = r;
                     }
@@ -209,6 +246,13 @@ class Dg {
                         (*q[t])[p][f] =
                             u[p][f] + 0.5 * dt * dg_detail::dot(row, column.data());
                     }
+                }
+            }
+        }
+        if constexpr (differentiateFlux) {
+            for (auto *slice : q) {
+                if (!limiter_.prepare(*slice, parameters_)) {
+                    return {};
                 }
             }
         }
@@ -287,7 +331,15 @@ public:
             u = initial(x);
             System::project(u, parameters_);
         });
+        if constexpr (!Flux{}.empty()) {
+            limiter_.finish(elements_, scratch_, cells_, parameters_, true);
+        }
         ready_ = true;
+    }
+
+    auto const &statistics() const requires (!Flux{}.empty()) {
+        requireState();
+        return limiter_.stats;
     }
 
     void forEachNode(auto &&action) const {
@@ -356,7 +408,14 @@ public:
                 speed = std::max(speed, local);
             }
         }
-        return cfl / ((2 * N - 1) * speed * cells_);
+        double courant = cfl / (2 * N - 1);
+        if constexpr (differentiateFlux) {
+            if (parameters_.limiter) {
+                // The smallest Lobatto subcell has width h/(N*(N-1)).
+                courant = std::min(courant, 1.0 / (N * (N - 1)));
+            }
+        }
+        return courant / (speed * cells_);
     }
 
     // Stream the corrector in place. An interrupted step requires reinitialization.
@@ -369,10 +428,30 @@ public:
         for (std::size_t cell = 0; cell < elements_.size(); ++cell) {
             auto &u = elements_[cell];
             auto *spare = &scratch_[N];
-            auto const q = predict(u, dt, spare);
-            for (int t = 0; t < N; ++t) {
-                double const scale = 0.5 * dt * Time::weights[t];
-                rates(*q[t], *spare, [&](int p, State const &r) {
+            bool limited = false;
+            if constexpr (differentiateFlux) {
+                limited = limiter_.limited(cell);
+            }
+            auto q = predict(u, dt, spare, limited);
+            if constexpr (differentiateFlux) {
+                if (!q[0] && !limited && parameters_.limiter) {
+                    // No update or face integral has been committed yet.
+                    limited = true;
+                    spare = &scratch_[N];
+                    q = predict(u, dt, spare, true);
+                }
+                if (!q[0]) {
+                    throw std::domain_error("Inadmissible Valencia predictor, reduce the timestep");
+                }
+                if (limited) {
+                    ++limiter_.stats.limitedCells;
+                }
+            }
+            auto const mode = limited ? Volume::subcells : Volume::dg;
+            bool const constant = q.front() == q.back();
+            for (int t = 0; t < (constant ? 1 : N); ++t) {
+                double const scale = constant ? dt : 0.5 * dt * Time::weights[t];
+                rates(*q[t], *spare, mode, [&](int p, State const &r) {
                     for (std::size_t f = 0; f < r.size(); ++f) {
                         u[p][f] += scale * r[f];
                     }
@@ -384,6 +463,9 @@ public:
             for (auto &node : u) {
                 System::project(node, parameters_);
             }
+        }
+        if constexpr (!Flux{}.empty()) {
+            limiter_.finish(elements_, scratch_, cells_, parameters_, false);
         }
         ready_ = true;
     }

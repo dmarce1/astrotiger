@@ -11,8 +11,8 @@ namespace {
 using namespace grmhd;
 using std::numbers::pi;
 
-double alfvenError(int cells) {
-    Parameters const p{.gamma = 4.0 / 3, .fixedMetric = true};
+double alfvenError(int cells, double gamma) {
+    Parameters const p{.gamma = gamma, .fixedMetric = true};
     auto const g = fo_ccz4::minkowski();
     Dg<1, 3> grid(cells, p);
     grid.initialize([&](auto const &x) {
@@ -23,6 +23,7 @@ double alfvenError(int cells) {
     for (int n = 0; n < steps; ++n) {
         grid.step(time / steps);
     }
+    EXPECT_EQ(grid.statistics().limitedCells, 0u);
     double error = 0;
     grid.forEachNode([&](auto const &x, State const &u, double w) {
         EXPECT_EQ(u.geometry, g);
@@ -38,9 +39,11 @@ double alfvenError(int cells) {
 }
 
 TEST(Grmhd, CircularAlfvenWaveConvergesOnMinkowski) {
-    double const coarse = alfvenError(8), fine = alfvenError(16);
-    EXPECT_LT(fine, 0.2 * coarse) << "coarse " << coarse;
-    EXPECT_LT(fine, 0.003);
+    for (double gamma : {4.0 / 3, 5.0 / 3}) {
+        double const coarse = alfvenError(8, gamma), fine = alfvenError(16, gamma);
+        EXPECT_LT(fine, 0.2 * coarse) << "coarse " << coarse;
+        EXPECT_LT(fine, 0.003);
+    }
 }
 
 TEST(Grmhd, LongitudinalFieldAndCleaningScalarFollowDampedWave) {

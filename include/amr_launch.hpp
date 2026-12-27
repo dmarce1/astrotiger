@@ -15,8 +15,8 @@ struct Particle;
 
 namespace amr::distributed {
 
-// Optional synchronized data for a regrid. Constructed only on the
-// console from the existing field, never serialized in a worker reply.
+// Optional synchronized data for a regrid. The console assembles
+// sampled leaf potentials and particle bindings without a uniform grid.
 struct Endpoint {
     std::vector<std::vector<double>> phi;
     std::vector<double> particles;
@@ -32,7 +32,7 @@ struct Result {
     std::size_t transferBytes = 0, transferPackets = 0;
     std::size_t gravityBytes = 0, gravityPackets = 0;
     std::size_t particleMigrations = 0, remoteParticleSteps = 0;
-    // Diagnostics computed on the console by the Poisson solve.
+    // Diagnostics combined across the slab owners.
     // Count fine cells once per solve, including batch initialization.
     // Solver traffic is a subset of the gravity payload above.
     std::size_t poissonCells = 0, remotePoissonCells = 0, poissonCycles = 0;

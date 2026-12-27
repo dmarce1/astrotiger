@@ -13,6 +13,9 @@ struct Parameters {
     double gamma = 5.0 / 3;
     bool fixedMetric = false;
     double damping = 1; // proper-time decay rate of the cleaning scalar
+    bool limiter = true;
+    double shockThreshold = 0.2;
+    valencia::Atmosphere atmosphere{};
     void validate() const;
 };
 

@@ -38,6 +38,14 @@ struct Options {
         bool listProblems = false;
     } run;
 
+#ifdef ASTROTIGER_NUCLEAR
+    struct Burn {
+        double density = 1.e7;
+        double temperature = 1.e9;
+        std::string fuel = "He-4";
+    } burn;
+#endif
+
     struct Grid {
         double boxLength = 1;
         int cellsPerAxis = 0;    // Zero selects the problem default.
@@ -93,6 +101,12 @@ struct Options {
         double densityUnit = 1e5;     // g/cm^3
         double velocityUnit = 2e8;    // cm/s
         double gamma = 5.0 / 3.0;
+        bool valenciaLimiter = true;
+        double shockThreshold = 0.2;
+        double atmosphereDensity = 0;
+        double atmospherePressure = 0;
+        double atmosphereCutoff = 1.01;
+        double maxMagnetization = 0;
         RiemannSolver srhdSolver = kDefaultSrhdSolver;
         RiemannSolver mhdSolver = kDefaultMhdSolver;
         MhdCleaning mhdCleaning = MhdCleaning::ct;
@@ -145,6 +159,9 @@ struct Options {
 
     void serialize(auto& ar, unsigned) {
         ar & run.problem & run.mode & run.configFile & run.finalTime & run.listProblems;
+#ifdef ASTROTIGER_NUCLEAR
+        ar & burn.density & burn.temperature & burn.fuel;
+#endif
         ar & grid.boxLength & grid.cellsPerAxis & grid.order;
         ar & grid.omega.x & grid.omega.y & grid.omega.z & grid.omega.clock;
         auto& scale = grid.scale;
@@ -157,6 +174,8 @@ struct Options {
         ar & hydro.integrator & hydro.eos & hydro.abar & hydro.zbar & hydro.densityUnit & hydro.velocityUnit;
         ar & hydro.sahaMixture;
         ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning & hydro.species;
+        ar & hydro.valenciaLimiter & hydro.shockThreshold & hydro.atmosphereDensity;
+        ar & hydro.atmospherePressure & hydro.atmosphereCutoff & hydro.maxMagnetization;
         ar & hydro.composition;
         ar & hydro.dualEnergy.pressureSwitch & hydro.dualEnergy.updateSwitch;
         ar & radiation.clightRsla & radiation.groupEdges & radiation.absorption & radiation.scattering;

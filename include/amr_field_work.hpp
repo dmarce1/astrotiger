@@ -28,13 +28,24 @@ class FieldWork {
     using Vector = dark_matter::Vector;
     std::vector<double> defect_, previous_, source_;
     std::vector<Vector> positions_;
+    int first_ = 0, planes_ = 0;
 
 public:
-    void save(auto const &field, int n, auto const &particles) {
-        previous_.resize(size_t(n) * n * n);
-        forPatches(n, [&](size_t i) {
+    void save(auto const &field, int n, auto const &particles, bool distributedClouds = false) {
+        if constexpr (requires { field.firstPlane(); }) {
+            first_ = field.firstPlane();
+            planes_ = field.planeCount();
+        } else {
+            planes_ = n;
+        }
+        // A cloud spanning two slabs is sampled by the owner of its
+        // right plane. Keep the old left ghost only for these midpoints.
+        bool const ghost = planes_ && planes_ < n && distributedClouds;
+        previous_.resize(size_t(planes_ + ghost) * n * n);
+        forPatches(planes_ + ghost, [&](size_t i) {
+            int const x = (first_ + int(i) - int(ghost) + n) % n;
             for (int j = 0; j < n; ++j) {
-                auto const row = field.potentialRow(i, j);
+                auto const row = field.potentialRow(x, j);
                 std::copy_n(row.begin(), n, previous_.data() + (i * n + j) * n);
             }
         });
@@ -52,11 +63,21 @@ public:
     }
 
     void finish(auto const &field, int n, double length, double constant, bool step) {
-        double const mean = double(std::accumulate(source_.begin(), source_.end(), 0.L) /
-            source_.size());
+        double const mean = [&] {
+            if constexpr (requires { field.background(); }) {
+                first_ = field.firstPlane();
+                planes_ = field.planeCount();
+                return field.background();
+            } else {
+                planes_ = n;
+                return double(std::accumulate(source_.begin(), source_.end(), 0.L) / source_.size());
+            }
+        }();
         double const scale = (n / length) * (n / length) / (4 * std::numbers::pi * constant);
         defect_.resize(source_.size());
-        forPatches(n, [&](size_t i) {
+        size_t const offset = step ? previous_.size() - source_.size() : 0;
+        forPatches(planes_, [&](size_t local) {
+            int const i = first_ + int(local);
             for (int j = 0; j < n; ++j) {
                 auto const phi = field.potentialRow(i, j);
                 auto const l = field.potentialRow((i + n - 1) % n, j);
@@ -64,15 +85,23 @@ public:
                 auto const b = field.potentialRow(i, (j + n - 1) % n);
                 auto const t = field.potentialRow(i, (j + 1) % n);
                 for (int k = 0; k < n; ++k) {
-                    size_t const a = (i * n + j) * n + k;
+                    size_t const a = (local * n + j) * n + k;
                     double const lap = (l[k] + r[k]) + (b[k] + t[k]) +
                         (phi[k ? k - 1 : n - 1] + phi[k + 1 == n ? 0 : k + 1]) - 6 * phi[k];
                     double const residual = source_[a] - mean - scale * lap;
-                    source_[a] = step ? 0.5 * (previous_[a] * residual - phi[k] * defect_[a]) : 0.;
+                    source_[a] = step ? 0.5 * (previous_[offset + a] * residual - phi[k] * defect_[a]) : 0.;
                     defect_[a] = residual;
                 }
             }
         });
+    }
+
+    std::span<double const> residualWork() const { return source_; }
+
+    double previous(int n, int i, int j, int k) const {
+        bool const ghost = previous_.size() > size_t(planes_) * n * n;
+        int const local = (i + n - first_ + int(ghost)) % n;
+        return previous_[(size_t(local) * n + j) * n + k];
     }
 
     // A moving CIC cloud transfers its mass from its old eight weights to
