@@ -133,7 +133,8 @@ State ScaleFactor::state(double a) const {
     if (p < -32 * std::numeric_limits<double>::epsilon() * amplitude) {
         throw std::domain_error("Scale outside the Friedmann solution");
     }
-    double const speed = hubbleConstant * std::sqrt(std::max(0., p)) / a;
+    // As in frequency(), only the complete conversion needs to fit in double.
+    double const speed = static_cast<long double>(hubbleConstant) * std::sqrt(std::max(0., p)) / a;
     if (!std::isfinite(speed)) {
         throw std::overflow_error("Friedmann derivative out of range");
     }
@@ -146,8 +147,9 @@ double ScaleFactor::acceleration(double a) const {
     if (hubbleConstant == 0) {
         return 0;
     }
-    return checked(hubbleConstant * hubbleConstant *
-        (omegaLambda * a - (0.5 * omegaMatter + omegaRadiation / a) / a / a));
+    long double const scale = a;
+    return checked(static_cast<long double>(hubbleConstant) * hubbleConstant *
+        (omegaLambda * scale - (0.5L * omegaMatter + omegaRadiation / scale) / scale / scale));
 }
 
 State ScaleFactor::at(double physicalTime) const {
@@ -174,7 +176,9 @@ Interval ScaleFactor::advance(State start, double elapsed, Clock clock) const {
     // Evolve signed u using the acceleration equation, including at u=0. A
     // square-root RHS for da/dt alone would stick at a maximum of expansion.
     using Variables = std::array<double, 5>;
-    Variables y{start.a, start.conformalDerivative() / hubbleConstant, 0, 0, 0};
+    long double const h0 = hubbleConstant;
+    double const u = static_cast<long double>(start.a) * start.adot / h0;
+    Variables y{start.a, u, 0, 0, 0};
     auto const initialP = polynomial(*this, start.a);
     if (!(std::abs(y[1] * y[1] - initialP.value) <= 1e-10 * initialP.amplitude)) {
         throw std::domain_error("Initial expansion rate violates Friedmann constraint");
@@ -232,7 +236,7 @@ Interval ScaleFactor::advance(State start, double elapsed, Clock clock) const {
     if (!(std::abs(y[1] * y[1] - finalP.value) <= 1e-10 * finalP.amplitude)) {
         throw std::runtime_error("Integration lost the Friedmann constraint");
     }
-    return {{y[0], checked(hubbleConstant * y[1] / y[0])},
+    return {{y[0], checked(h0 * y[1] / y[0])},
         clock == Clock::physical ? elapsed : y[2], clock == Clock::conformal ? elapsed : y[3],
         clock == Clock::supercomoving ? elapsed : y[4]};
 }

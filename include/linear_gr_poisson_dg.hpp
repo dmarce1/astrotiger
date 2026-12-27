@@ -74,6 +74,7 @@ class Dg {
     void constrain() {
         auto field = [&](std::size_t c, int p) -> auto & { return work_[c][p].geometry; };
         auto derivative = [&](std::size_t c, int p) -> auto & { return gradients_[c][p]; };
+        bool checkFloors = false;
         for (int iteration = 0; ; ++iteration) {
             if (iteration == 32) {
                 throw std::runtime_error("Scalar gravity density conversion did not converge");
@@ -98,8 +99,23 @@ class Dg {
                 }
             }
             if (change <= 16 * std::numeric_limits<double>::epsilon()) {
+                // Changing Psi changes proper density and pressure at fixed
+                // densitized matter. Recheck floors in the converged metric
+                // without clearing the shock flags or resetting statistics.
+                if (checkFloors) {
+                    auto floors = params_;
+                    floors.limiter = false;
+                    auto const before = limiter_.stats.atmosphereResets;
+                    limiter_.finish(elements_, work_, cells_, floors, false, {length_, true});
+                    if (limiter_.stats.atmosphereResets != before) {
+                        // The corrected energy is a new source for Psi.
+                        checkFloors = false;
+                        continue;
+                    }
+                }
                 break;
             }
+            checkFloors = params_.atmosphere.enabled();
         }
         // Cache the velocities once in the idle rate slots for all stress
         // projections. The final solve also refreshes every derivative.
