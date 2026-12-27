@@ -17,17 +17,19 @@
 
 namespace amr::distributed {
 
+enum class HaloStencil { full, interfaces };
+
 template <int D>
 class Partition {
     using Layout = std::vector<PatchBox<D>>;
     using Key = std::uint64_t;
     static Key key(Cell cell) {
-        // Padded cell indices fit in signed int. Keep the low bit for
-        // whether this donor is used by a coarse/fine prediction.
-        return (Key(cell.patch) << 32) | (unsigned(cell.index) << 1);
+        // Patch and cell are nonnegative signed ints. The remaining two
+        // bits record independent uses of this cell by a particular peer.
+        return (Key(cell.patch) << 33) | (Key(cell.index) << 2);
     }
     static Cell decode(Key k) {
-        return {int(k >> 32), int((k >> 1) & 0x7fffffffu)};
+        return {int(k >> 33), int((k >> 2) & 0x7fffffffu)};
     }
 
     size_t rank_;
@@ -39,6 +41,7 @@ class Partition {
     struct Donor {
         Cell cell;
         bool mixed;
+        bool onInterface;
     };
     std::vector<std::vector<Donor>> exports_, imports_;
 
@@ -81,8 +84,9 @@ public:
         if (keepCoordinates) {
             offsets_.resize(layout.size());
         }
-        auto const need = [&](size_t dest, Cell src) {
-            Key const donor = key(src) | (layout[dest].level != layout[src.patch].level);
+        auto const need = [&](size_t dest, Cell src, bool onInterface = false) {
+            bool const mixed = layout[dest].level != layout[src.patch].level;
+            Key const donor = key(src) | (Key(onInterface) << 1) | mixed;
             if (owns(dest) && !owns(src.patch)) {
                 receive[owner_[src.patch]].push_back(donor);
             } else if (!owns(dest) && owns(src.patch)) {
@@ -109,18 +113,19 @@ public:
             return !owns(face.left.patch) && !owns(face.right.patch);
         });
         for (auto const &face : plan.interfaces) {
-            need(face.left.patch, face.right);
-            need(face.right.patch, face.left);
+            need(face.left.patch, face.right, true);
+            need(face.right.patch, face.left, true);
         }
         auto unique = [](auto &keys) {
             std::sort(keys.begin(), keys.end());
-            // Keep the flagged copy when a peer needs both types of trace.
+            // A same-level interface cell can also supply a mixed-level ghost.
             size_t count = 0;
             for (auto k : keys) {
-                if (count && keys[count - 1] / 2 == k / 2) {
-                    --count;
+                if (count && (keys[count - 1] >> 2) == (k >> 2)) {
+                    keys[count - 1] |= k;
+                } else {
+                    keys[count++] = k;
                 }
-                keys[count++] = k;
             }
             keys.resize(count);
         };
@@ -128,7 +133,7 @@ public:
             unique(send[peer]);
             unique(receive[peer]);
             for (auto k : send[peer]) {
-                exports_[peer].push_back({decode(k), bool(k & 1)});
+                exports_[peer].push_back({decode(k), bool(k & 1), bool(k & 2)});
             }
             for (auto k : receive[peer]) {
                 auto const [p, index] = decode(k);
@@ -139,7 +144,7 @@ public:
                     }
                     indices_.push_back(index);
                 }
-                imports_[peer].push_back({{p, ghosts_[p]++}, bool(k & 1)});
+                imports_[peer].push_back({{p, ghosts_[p]++}, bool(k & 1), bool(k & 2)});
             }
         }
         auto const remap = [&](size_t dest, Cell &src) {
@@ -162,18 +167,24 @@ public:
         }
     }
 
-    template <typename Visit>
+    template <HaloStencil stencil = HaloStencil::full, typename Visit>
     void halos(int start, Layout const &layout, size_t modes, size_t increments, Visit const &visit,
         InteriorWork const *during = nullptr) {
         std::vector<std::vector<double>> data(exports_.size());
+        auto const active = [&](Donor const &d) {
+            if constexpr (stencil == HaloStencil::interfaces) {
+                return d.onInterface && (start <= 0 || layout[d.cell.patch].level >= start);
+            }
+            return layout[d.cell.patch].level >= start;
+        };
         auto const length = [&](auto const &donors) {
-            if (start <= 0 && !increments) {
+            if (stencil == HaloStencil::full && start <= 0 && !increments) {
                 return modes * donors.size();
             }
             size_t count = 0;
-            for (auto const &[c, mixed] : donors) {
-                if (layout[c.patch].level >= start) {
-                    count += modes + (mixed ? increments : 0);
+            for (auto const &d : donors) {
+                if (active(d)) {
+                    count += modes + (d.mixed ? increments : 0);
                 }
             }
             return count;
@@ -181,9 +192,9 @@ public:
         for (size_t peer = 0; peer < data.size(); ++peer) {
             auto &out = data[peer];
             out.reserve(length(exports_[peer]));
-            for (auto const &[c, mixed] : exports_[peer]) {
-                if (layout[c.patch].level >= start) {
-                    visit(c, mixed, [&](double &value) { out.push_back(value); });
+            for (auto const &d : exports_[peer]) {
+                if (active(d)) {
+                    visit(d.cell, d.mixed, [&](double &value) { out.push_back(value); });
                 }
             }
             assert(out.size() == length(exports_[peer]));
@@ -193,9 +204,9 @@ public:
         auto const incoming = during ? exchangeDuring(std::move(data), *during) : exchange(std::move(data));
         for (size_t peer = 0; peer < incoming.size(); ++peer) {
             size_t pos = 0;
-            for (auto const &[c, mixed] : imports_[peer]) {
-                if (layout[c.patch].level >= start) {
-                    visit(c, mixed, [&](double &value) { value = incoming[peer].at(pos++); });
+            for (auto const &d : imports_[peer]) {
+                if (active(d)) {
+                    visit(d.cell, d.mixed, [&](double &value) { value = incoming[peer].at(pos++); });
                 }
             }
             if (pos != incoming[peer].size()) {

@@ -117,8 +117,8 @@ void HydroImpl<I, D, Model>::advectSpecies(bool retainMass) {
                     r.cellWidth_ > l.cellWidth_ ? 1. / (1 << D) : 1.});
         }
     };
-    // Both owners form the same signed interface correction. Exchange
-    // all components together, once per donor sweep or budget calculation.
+    // Both owners form the same signed correction. Only the two cells
+    // touching each interface participate, even at a coarse/fine boundary.
     auto const coordinate = [&](species::Phase phase, double value,
                                 std::function<void(double)> const &prepare = {}) {
         if (!partition_) {
@@ -134,7 +134,7 @@ void HydroImpl<I, D, Model>::advectSpecies(bool retainMass) {
                 return value;
             if (prepare) prepare(value);
         }
-        partition_->halos(0, layout_, speciesCount_, 0, [&](Cell c, bool, auto const& transfer) {
+        auto const exchange = [&](Cell c, bool, auto const& transfer) {
             auto& b = grids_[c.patch].species_;
             for (size_t i = c.index; i < b.density.size(); i += b.cells) {
                 if (phase == budget || (prepare && !b.remote)) {
@@ -147,7 +147,8 @@ void HydroImpl<I, D, Model>::advectSpecies(bool retainMass) {
                     transfer(x);
                 }
             }
-        });
+        };
+        partition_->template halos<distributed::HaloStencil::interfaces>(0, layout_, speciesCount_, 0, exchange);
         return value;
     };
     auto const validate = [&] {
