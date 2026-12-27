@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <type_traits>
 
 #include "gray_entropy.hpp"
 #include "m3_closure.hpp"
@@ -12,7 +13,10 @@ ThirdMoment thirdMoment(M3 const& u) {
         u[2] - u[10] - u[14], u[3] - u[11] - u[15]}};
 }
 
-FourthMoment gray::fitM3(M3 const& u, bool interior, double roundoff) {
+namespace gray {
+
+template <class Real>
+static FourthMoment fit(M3 const& u, bool interior, double roundoff) {
     if (u == M3{}) {
         return {};
     }
@@ -34,7 +38,17 @@ FourthMoment gray::fitM3(M3 const& u, bool interior, double roundoff) {
         }
     } else {
         checkAngularGrid<Rule>(target, false);
-        auto const closing = Entropy<3, Rule>::invert(target);
+        using Solver = Entropy<3, Rule, false, Real>;
+        auto const closing = [&]() {
+            if constexpr (std::is_same_v<Real, double>) {
+                return Solver::invert(target);
+            } else {
+                typename Solver::State normalized{1};
+                for (int i = 1; i < 16; ++i)
+                    normalized[i] = Real(u[i]) / energy;
+                return Solver::invert(normalized);
+            }
+        }();
         constexpr int indices[] = {0, 1, 2, 3, 4, 6, 7, 10, 11};
         for (std::size_t i = 0; i < closing.size(); ++i)
             result.r[indices[i]] = closing[i];
@@ -51,6 +65,16 @@ FourthMoment gray::fitM3(M3 const& u, bool interior, double roundoff) {
     r[13] = u[8] - r[4] - r[11];
     r[14] = u[0] - u[4] - u[7] - r[5] - r[12];
     return result;
+}
+
+FourthMoment fitM3(M3 const& u, bool interior, double roundoff) {
+    return fit<double>(u, interior, roundoff);
+}
+
+}    // namespace gray
+
+FourthMoment closeM3MeanExtended(M3 const& u) {
+    return gray::fit<long double>(u, false, kMomentRoundoff<double>);
 }
 
 FourthMoment closeM3(M3 const& u, double roundoff) {

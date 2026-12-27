@@ -10,6 +10,7 @@
 #include "constants.hpp"
 #include "literature_radiation.hpp"
 #include "radiation_plane.hpp"
+#include "volume_radiation_dg.hpp"
 
 namespace {
 using namespace problems::radtest;
@@ -166,6 +167,55 @@ TEST(LiteratureRadiation, CrossingAndScattering) {
 }    // namespace
 
 #if OCTOII_M3_LATITUDES == 64
+TEST(LiteratureRadiation, NarrowM3MeanInQuadraticCell) {
+    // Positive gray law on the same 64 x 128 directions, concentrated
+    // around (2,-3,6)/7. Integrate both moments and fluxes independently.
+    using Rule = dg_detail::Rule<64, Quadrature::gaussLegendre>;
+    using radiation::M3;
+    namespace p2 = problems::volume::p2;
+    std::array<long double, 16> sum{};
+    std::array<decltype(sum), 3> flux{};
+    for (int i = 0; i < 64; ++i) {
+        double const z = Rule::nodes[i], r = std::sqrt(1 - z * z);
+        for (int j = 0; j < 128; ++j) {
+            double const phi = (j + .5) * std::numbers::pi / 64;
+            double const x = r * std::cos(phi), y = r * std::sin(phi);
+            long double const a = 1.0001 - (2 * x - 3 * y + 6 * z) / 7;
+            long double const w = Rule::weights[i] / (256 * a * a * a * a);
+            M3 const m{1, x, y, z, x * x, x * y, x * z, y * y, y * z, x * x * x, x * x * y, x * x * z,
+                x * y * y, x * y * z, y * y * y, y * y * z};
+            for (int k = 0; k < 16; ++k) {
+                sum[k] += w * m[k];
+                for (int d = 0; d < 3; ++d)
+                    flux[d][k] += w * m[k] * m[d + 1];
+            }
+        }
+    }
+    p2::Cell<M3> u{}, rhs{};
+    p2::Packets<M3> out{};
+    std::array<double, 54> trace{};
+    for (int k = 0; k < 16; ++k)
+        u[0][k] = sum[k] / sum[0];
+    auto const mean = u[0];
+    u[4][0] = 1.e6;    // Negative center until all higher modes are removed.
+    ASSERT_TRUE(p2::prepare(u, out, rhs, 0, 0., trace.data()));
+    EXPECT_EQ(u[0], mean);
+    EXPECT_EQ(rhs[0], M3{});
+    for (int k = 1; k < 10; ++k)
+        EXPECT_EQ(u[k], M3{});
+    for (int i = 0; i < 54; ++i) {
+        EXPECT_EQ(trace[i], 1.);
+        int const d = i / 18, sign = i / 9 % 2 ? 1 : -1;
+        for (int k = 0; k < 16; ++k) {
+            double const f = flux[d][k] / sum[0];
+            EXPECT_NEAR(out[i][k], .5 * (mean[k] + sign * f), 2.e-11);
+            EXPECT_NEAR(rhs[1 + d][k], 6 * f, 1.2e-10);
+        }
+    }
+    u[0][1] = 2.;
+    EXPECT_THROW(p2::prepare(u, out, rhs, 0, 0., nullptr), std::domain_error);
+}
+
 TEST(LiteratureRadiation, DustShellNarrowM3Distribution) {
     // Captured in the 96-shell run. The fourth moment was recomputed
     // independently with 50-digit arithmetic on the 64-point rule.
