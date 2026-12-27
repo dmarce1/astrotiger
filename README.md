@@ -388,6 +388,7 @@ ctest --test-dir build -R Volume --output-on-failure
 | `gaussian_pulse_m2` | 256 | 3 | 0.2 | Final CSV including Pxx and P1 comparison |
 | `gaussian_pulse_m3` | 256 | 3 | 0.2 | Final CSV including Pxx, Qxxx and P1 comparison |
 | `gaussian_pulse_m4` | 256 | 3 | 0.2 | Final CSV including Pxx, Qxxx, Rxxxx and P1 comparison |
+| `radiation_fld` | 16³ | 1 | 0.05 | 3D FLD pulse, gas and group energies in a final CSV |
 | `radiation_m0`, `radiation_p0` | 64 | 3 | 0.05 | Local absorption and emission with stationary gas |
 | `radiation_3d_m0`, `radiation_3d_p0` | 8³ | 1 | 0.05 | Local exchange with stationary gas in a cube |
 | `radiation_m1` | 64 | 1 | 0.05 | Final CSV including pressure and gas energy and momentum |
@@ -1238,6 +1239,10 @@ See the [MHD equations and validation](benchmark/mhd.md)
 for fluxes, the CFL bound, diagnostic definitions and reference runs.
 
 ### Radiation profiles
+
+For [implicit gray or multigroup flux-limited diffusion](FLD.md) on a
+uniform 3D cube, run `./build/astrotiger --run.problem=radiation_fld`.
+Use `--radiation.groupEdges=2,5` for three bands.
 
 For the [OctoTiger benchmarks](benchmark/radiation_campaign.md), append
 `_m1`, `_m2` or `_m3` to the problem name, for example

@@ -100,6 +100,7 @@ set(astrotiger_src
   src/dark_matter_run.cpp
   src/dark_matter_distributed.cpp
   src/radiation_run.cpp
+  src/fld_run.cpp
   src/mcfld/run.cpp
   src/pn_run.cpp
   src/pn_slab.cpp
@@ -485,6 +486,11 @@ function(gravity_target target)
 endfunction()
 
 gravity_target(gravity)
+add_library(fld STATIC src/fld.cpp)
+target_include_directories(fld PUBLIC ${PROJECT_SOURCE_DIR}/include)
+target_compile_options(fld PRIVATE ${CXX_FLAGS}
+  $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+target_link_options(fld INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
 if(ASTROTIGER_BUILD_PHYSICS_MMS)
   add_subdirectory(tests/mms)
 endif()
@@ -580,6 +586,7 @@ add_hpx_executable(
     fo_ccz4
     linear_gr
     linear_gr_valencia
+    fld
     mcfld
     gravity
     dark_matter
@@ -1101,6 +1108,20 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.HeatingAlias PROPERTIES PASS_REGULAR_EXPRESSION "problem=ensman_heating_m1")
   problem_test(InvalidCampaign --run.problem=subcritical_shock_m2 --grid.order=2)
   set_tests_properties(Problems.InvalidCampaign PROPERTIES WILL_FAIL TRUE)
+  problem_test(FldGray --run.problem=radiation_fld --grid.cellsPerAxis=8)
+  problem_test(FldMultigroup --run.problem=fld --grid.cellsPerAxis=8
+    --radiation.groupEdges=2,5 --radiation.absorption=1,10,40
+    --radiation.scattering=30,3,0 --radiation.clightRsla=3)
+  set_tests_properties(Problems.FldGray PROPERTIES PASS_REGULAR_EXPRESSION
+    "radiation_groups=1 .*mg_cycles=[1-9].*energy_error=")
+  set_tests_properties(Problems.FldMultigroup PROPERTIES PASS_REGULAR_EXPRESSION
+    "radiation_groups=3 .*mg_cycles=[1-9].*energy_error=")
+  problem_test(FldBadWidth --run.problem=radiation_fld --grid.cellsPerAxis=6)
+  problem_test(FldBadOpacity --run.problem=radiation_fld --radiation.absorption=1,2)
+  problem_test(FldBadPhysics --run.problem=radiation_fld --radiation.groupEdges=1
+    --radiation.compton=full)
+  set_tests_properties(Problems.FldBadWidth Problems.FldBadOpacity Problems.FldBadPhysics
+    PROPERTIES WILL_FAIL TRUE)
   # Keep both test executables in the directory that enables CUDA so CMake
   # propagates the device runtime through the static MCFLD library.
   add_executable(mcfld_tests tests/test_mcfld.cpp
@@ -1457,6 +1478,11 @@ if(BUILD_TESTING)
   add_test(NAME Radiation.ThickDiffusion
     COMMAND radiation_diffusion --quick --hpx:use-process-mask)
   set_tests_properties(Radiation.ThickDiffusion PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  add_executable(fld_tests tests/test_fld.cpp)
+  target_link_libraries(fld_tests PRIVATE fld GTest::gtest_main)
+  target_compile_options(fld_tests PRIVATE
+    $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+  gtest_discover_tests(fld_tests)
   add_executable(boltzmann_tests tests/test_boltzmann.cpp)
   target_link_libraries(boltzmann_tests PRIVATE cosmology GTest::gtest_main)
   target_compile_options(boltzmann_tests PRIVATE ${CXX_FLAGS}

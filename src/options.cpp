@@ -314,7 +314,7 @@ bool processOptions(int argc, char* argv[]) {
         ("radiation.clightRsla", withDefault(opts.radiation.clightRsla),
             "radiation retardation factor c/c_hat (1 for full light speed)")
         ("radiation.groupEdges", po::value(&opts.radiation.groupEdges),
-            "internal h nu/(kB T_ref) edges, comma separated (radiation_m1 through radiation_m4)")
+            "internal h nu/(kB T_ref) edges, comma separated (radiation_m1 through radiation_m4 or radiation_fld)")
         ("radiation.absorption", po::value(&opts.radiation.absorption),
             "absorption per code length, scalar or comma-separated by group (default 10)")
         ("radiation.scattering", po::value(&opts.radiation.scattering),
@@ -627,12 +627,20 @@ bool processOptions(int argc, char* argv[]) {
     if (opts.radiation.grouped()) {
         auto name = opts.run.problem;
         std::replace(name.begin(), name.end(), '-', '_');
-        if (name == "radiation_m4") {
+        if (name == "radiation_fld" || name == "fld") {
+            if (opts.radiation.compton != radiation::Compton::none ||
+                values.count("radiation.gasTemperature") ||
+                (values.count("radiation.redistribution") && opts.radiation.redistribution != "none")) {
+                throw std::invalid_argument(
+                    "Stationary FLD supports absorption and elastic scattering at fixed band edges");
+            }
+        } else if (name == "radiation_m4") {
             if (opts.radiation.compton != radiation::Compton::full) {
                 throw std::invalid_argument("Grouped M4 requires full Comptonization");
             }
         } else if (name != "radiation_m1" && name != "radiation_m2" && name != "radiation_m3") {
-            throw std::invalid_argument("Frequency groups require radiation_m1 through radiation_m4");
+            throw std::invalid_argument(
+                "Frequency groups require radiation_m1 through radiation_m4 or radiation_fld");
         }
     }
     auto const &hydro = opts.hydro;

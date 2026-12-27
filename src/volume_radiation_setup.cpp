@@ -295,11 +295,13 @@ State Setup::initial(int i, int j, int k) const {
             double const a = coordinate(0, ix);
             for (int iy = 0; iy < samples; ++iy) {
                 double const b = coordinate(1, iy);
+                double const radiusXY2 = sqr(a) + sqr(b);
+                double const projectionXY = normal[0] * a + normal[1] * b;
                 for (int iz = 0; iz < samples; ++iz) {
                     double const z = coordinate(2, iz);
-                    double const radius = std::sqrt(sqr(a) + sqr(b) + sqr(z));
+                    double const radius = std::sqrt(radiusXY2 + sqr(z));
                     double const projection = radius == 0 || r == 0 ? 0 :
-                        (normal[0] * a + normal[1] * b + normal[2] * z) / radius;
+                        (projectionXY + normal[2] * z) / radius;
                     if (dust) {
                         auto const [rho, flux] =
                             radtest::dustProfile(radius, radius_, rhoFloor / densityUnit, c);
