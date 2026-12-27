@@ -8,6 +8,9 @@
 #include <type_traits>
 
 #include "detail.hpp"
+#if defined(__SIZEOF_INT128__) && !defined(__CUDACC__)
+#include "integer.hpp"
+#endif
 
 namespace bfp {
 
@@ -18,7 +21,7 @@ template <class T>
 using scalar = std::enable_if_t<real<T> || std::is_integral_v<T>, int>;
 
 // A lane represents mantissa[i] * 2^exponent. No cached scale or headroom.
-template <std::size_t N = 32>
+template <std::size_t N = 32, class Backend = void>
 struct block {
     static_assert(N > 0, "a block needs at least one mantissa");
     static constexpr std::size_t width = N;
@@ -73,10 +76,16 @@ struct block {
     }
 
     template <class S, scalar<S> = 0>
-    block operator*(S x) const { return scale<false>(static_cast<double>(x)); }
+    block operator*(S x) const {
+        if constexpr (std::is_void_v<Backend>) return scale<false>(static_cast<double>(x));
+        else return Backend::template scale<false>(*this, x);
+    }
 
     template <class S, scalar<S> = 0>
-    block operator/(S x) const { return scale<true>(static_cast<double>(x)); }
+    block operator/(S x) const {
+        if constexpr (std::is_void_v<Backend>) return scale<true>(static_cast<double>(x));
+        else return Backend::template scale<true>(*this, x);
+    }
 
     template <class S, scalar<S> = 0>
     friend block operator*(S x, block const &a) { return a * x; }
@@ -98,6 +107,7 @@ struct block {
     block &operator/=(block const &b) { return *this = *this / b; }
 
 private:
+    friend Backend;
     struct uninitialized {};
     explicit block(uninitialized) noexcept {}
 
@@ -163,6 +173,9 @@ private:
 
     template <bool Subtract>
     block combine(block const &b) const {
+        if constexpr (!std::is_void_v<Backend>) {
+            return Backend::template combine<Subtract>(*this, b);
+        }
         // The canonical zero must not dictate the scale of a tiny nonzero block.
         int const ea = exponent;
         int const eb = b.exponent;
@@ -185,6 +198,9 @@ private:
 
     template <bool Divide>
     block product(block const &b) const {
+        if constexpr (!std::is_void_v<Backend>) {
+            return Backend::template product<Divide>(*this, b);
+        }
         std::array<double, N> tmp;
         if constexpr (Divide) {
             unsigned zero = 0;
@@ -206,5 +222,10 @@ private:
         return pack(tmp.data(), exponent + (Divide ? -b.exponent : b.exponent));
     }
 };
+
+#if defined(__SIZEOF_INT128__) && !defined(__CUDACC__)
+template <std::size_t N = 32>
+using integer_block = block<N, detail::integer_math>;
+#endif
 
 } // namespace bfp

@@ -32,6 +32,21 @@ elementwise `+`, `-`, `*`, `/` and compound assignments. Multiplication accepts
 a scalar on either side. Division accepts a scalar denominator. Scalars may be
 float, double or integral. Arithmetic normalizes each result separately.
 
+## Integer SIMD arithmetic on the CPU
+
+Use `bfp::integer_block<N>` in place of `bfp::block<N>` to select integer
+arithmetic with the same storage and operators. This optional CPU policy
+requires a compiler supporting unsigned 128-bit integers. It uses AVX-512F
+and VL for wide kernels and AVX-512CD for vector division. Other CPUs use
+integer loops. Conversion to and from floating-point arrays stays unchanged.
+Recompile consumers after upgrading because the block template now has a
+defaulted backend parameter.
+
+The [MrCharlie experiment](docs/integer.md) compares both BFP policies with
+flat float and double arrays. The default remains `bfp::block<N>`. Choose
+the integer policy for exact rounding of operations on represented inputs,
+or benchmark it for workloads dominated by block addition and multiplication.
+
 ## Numerical behavior
 
 - The largest absolute mantissa normally lies in [2³⁰, 2³¹ − 1]. The sign range
@@ -40,7 +55,7 @@ float, double or integral. Arithmetic normalizes each result separately.
 - A single large lane sets the precision for the whole block. Values at or
   below half a quantization step can become zero. For example, packing
   `{1.0, 0x1p-32}` gives `{1.0, 0.0}`.
-- Arithmetic uses binary64 intermediates and separate integer exponent
+- The default policy uses binary64 intermediates and separate integer exponent
   arithmetic. Scalar division takes one reciprocal of a normalized fraction
   before multiplying the lanes. Large integers first convert to binary64.
   Rounding near an exact halfway case can therefore differ from exact rational
@@ -52,8 +67,8 @@ float, double or integral. Arithmetic normalizes each result separately.
   throws `std::domain_error`. Converting back to float or double can overflow
   to infinity or underflow to zero.
 - The host object owns its storage. On the tested x86-64 ABI its size is
-  `4*N + 4` bytes including two bytes of padding. Binary block operations use
-  an N-element double temporary. For very large N allow sufficient stack space.
+  `4*N + 4` bytes including two bytes of padding. Binary block operations can
+  use N temporary 64-bit values. For very large N allow sufficient stack space.
   Treat the public fields as the normalized representation when setting them
   directly.
 

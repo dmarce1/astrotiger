@@ -62,7 +62,7 @@ inline double peak(T const *p) noexcept {
 }
 
 template <std::size_t N>
-inline double int_peak(std::int32_t const *p) noexcept {
+inline std::uint32_t int_peak(std::int32_t const *p) noexcept {
     std::uint32_t hi = 0;
     std::size_t i = 0;
 #if defined(__AVX512F__) && !defined(BFP_SCALAR)
