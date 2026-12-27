@@ -63,6 +63,10 @@ TEST(Options, HpxRoundTrip) {
     sent.radiation.compton = radiation::Compton::full;
     sent.radiation.pairs = true;
     sent.radiation.positronium = true;
+    sent.radiation.excitedPositronium = true;
+    sent.radiation.photoionization = true;
+    sent.radiation.excitedFractions = "0.01,0.02,0.03,0.04";
+    sent.radiation.anisotropicThreePhoton = true;
     sent.radiation.paraFraction = .01;
     sent.radiation.orthoFraction = .03;
     sent.radiation.inverseThreePhoton = true;
@@ -148,6 +152,10 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.radiation.compton, sent.radiation.compton);
     EXPECT_EQ(received.radiation.pairs, sent.radiation.pairs);
     EXPECT_EQ(received.radiation.positronium, sent.radiation.positronium);
+    EXPECT_EQ(received.radiation.excitedPositronium, sent.radiation.excitedPositronium);
+    EXPECT_EQ(received.radiation.photoionization, sent.radiation.photoionization);
+    EXPECT_EQ(received.radiation.excitedFractions, sent.radiation.excitedFractions);
+    EXPECT_EQ(received.radiation.anisotropicThreePhoton, sent.radiation.anisotropicThreePhoton);
     EXPECT_EQ(received.radiation.paraFraction, sent.radiation.paraFraction);
     EXPECT_EQ(received.radiation.orthoFraction, sent.radiation.orthoFraction);
     EXPECT_EQ(received.radiation.inverseThreePhoton, sent.radiation.inverseThreePhoton);
@@ -168,4 +176,26 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.checkpoint.restart, sent.checkpoint.restart);
     EXPECT_EQ(received.checkpoint.interval, sent.checkpoint.interval);
     EXPECT_EQ(received.mcfld, sent.mcfld);
+}
+
+TEST(Options, HpxRebuildsLocalSahaProjection) {
+    Options sent{};
+    auto& hydro = sent.hydro;
+    hydro.eos = "helmholtz";
+    hydro.species = 2;
+    hydro.composition = chemistry::Composition::parse("HD,{{0.5,H2},{0.5,He-4}}");
+    hydro.useLocalSaha();
+
+    std::vector<char> buffer;
+    {
+        hpx::serialization::output_archive out(buffer);
+        out << sent;
+    }
+    Options received{};
+    hpx::serialization::input_archive in(buffer, buffer.size());
+    in >> received;
+    EXPECT_TRUE(received.hydro.localSaha);
+    EXPECT_TRUE(received.hydro.localPlasma());
+    EXPECT_EQ(received.hydro.sahaProjection.charges, hydro.sahaProjection.charges);
+    EXPECT_EQ(received.hydro.sahaProjection.weights, hydro.sahaProjection.weights);
 }

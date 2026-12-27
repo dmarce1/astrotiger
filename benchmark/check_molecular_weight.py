@@ -88,7 +88,55 @@ def check(driver, root):
                             raise AssertionError("Local composition did not change Helmholtz energy")
 
 
-def check_distributed(args, root):
+SAHA = ["--hydro.sahaMixture=local", "--hydro.densityUnit=1e-4", "--hydro.velocityUnit=1.25e6"]
+
+
+def check_saha(driver, root):
+    from check_species_hpx import check_mixture
+
+    common = ["--run.problem=sod", "--hydro.eos=helmholtz", "--hydro.integrator=rk",
+              "--output.interval=0", "--checkpoint.interval=1"]
+    single = [*common, "--run.finalTime=.00001", "--hydro.composition=He-4"]
+    fixed = run(driver, root / "fixed", *single, "--hydro.sahaMixture=1:4:2", *SAHA[1:])[-1]
+    local = run(driver, root / "local", *single, *SAHA)[-1]
+    with h5py.File(local, "r") as a, h5py.File(fixed, "r") as b:
+        for field in ("rho", "s_x", "s_y", "eg", "species", "species_modes"):
+            np.testing.assert_array_equal(a[field][:], b[field][:], err_msg=field)
+    with h5py.File(local.with_suffix("").with_suffix(".silo"), "r") as silo:
+        mu = quadvar(silo)
+        if not np.all((4 / 3 < mu) & (mu < 4)) or np.ptp(mu) < 1e-6:
+            raise AssertionError("Expected partially ionized helium at two different temperatures")
+
+    mixed = ["--hydro.composition=H,He,H2,HD", "--grid.cellsPerAxis=28",
+             "--amr.blockSize=4", "--amr.layout=octree", "--amr.levels=1", "--amr.subcycle=true"]
+    start = [*common, *mixed, "--run.finalTime=.00001"]
+    saved = run(driver, root / "mixed", *start, *SAHA)[-1]
+    full = run(driver, root / "stripped", *start, *SAHA[1:])[-1]
+    resume = [*common, *mixed, "--run.finalTime=.00002"]
+    run(driver, root / "no_saha", *resume, *SAHA[1:], f"--checkpoint.restart={saved}",
+        reject="helmholtz_abar")
+    run(driver, root / "from_stripped", *resume, *SAHA, f"--checkpoint.restart={full}",
+        reject="helmholtz_abar")
+    restarted = run(driver, root / "continued", *resume, *SAHA, f"--checkpoint.restart={saved}")[-1]
+    for checkpoint in (saved, restarted):
+        snapshot = checkpoint.with_suffix("").with_suffix(".silo")
+        with h5py.File(checkpoint, "r") as state, h5py.File(snapshot, "r") as silo:
+            assert state.attrs["helmholtz_abar"] == -1 and state.attrs["helmholtz_zbar"] == 0
+            patches = check_mixture(state, [1 / 4, 1 / 32, 1 / 32, 1 / 4])
+            partial = state["species"][:]
+            rho = state["rho"][0]
+            if not np.any((partial > 1e-10 * rho).sum(axis=0) > 1):
+                raise AssertionError("No mixed cells in Saha run")
+            mu = np.concatenate([quadvar(silo[f"patch{i}"]) for i in range(len(patches))])
+            # A molecule contributes all its nuclei, independently of free charge.
+            ions = np.array([1 / 1.008, 1 / 4.0026, 1 / 1.008, 2 / (1.008 + 2.01410177812)])
+            neutral = rho / (ions @ partial)
+            stripped = rho / ((ions * [2, 3, 2, 2]) @ partial)
+            if not np.all((stripped < mu) & (mu < neutral)):
+                raise AssertionError(f"Invalid equilibrium molecular weight in {snapshot}")
+
+
+def check_distributed(args, root, saha):
     from check_hpx_patches import traffic
     from check_species_hpx import checkpoints, compare, hpx_command
     from check_species_hpx import run as run_hpx
@@ -97,16 +145,29 @@ def check_distributed(args, root):
         options = ["--run.problem=sod", "--hydro.eos=helmholtz", "--hydro.integrator=rk",
                    f"--hydro.composition={labels}", "--grid.cellsPerAxis=28", "--amr.blockSize=4",
                    "--amr.layout=octree", "--amr.levels=1", "--amr.subcycle=true",
-                   "--run.finalTime=.0001", "--output.interval=0", "--checkpoint.interval=1"]
-        reference = run(args.driver, root / f"serial{len(masses)}", "--amr.parallel=false",
-                        *options)[-1]
-        parallel = root / f"parallel{len(masses)}"
+                   "--output.interval=0", "--checkpoint.interval=1"]
+        restart = saha and len(masses) > 1
+        if saha:
+            options.extend(SAHA)
+        if restart:
+            # Keep both coarse and fine leaves across the restart. Retagging
+            # the advancing fronts can refine this entire small domain.
+            options.extend(["--amr.regridInterval=0", "--run.finalTime=.005"])
+        else:
+            options.append("--run.finalTime=.0001")
+        tag = f"{'saha' if saha else 'full'}_{len(masses)}"
+        serial = run(args.driver, root / f"serial_{tag}", "--amr.parallel=false", *options)
+        if restart:
+            if len(serial) < 2:
+                raise AssertionError("Missing intermediate Saha checkpoint")
+            options.append(f"--checkpoint.restart={serial[0]}")
+        parallel = root / f"parallel_{tag}"
         output = run_hpx([*hpx_command(args), "--hpx:use-process-mask", "--amr.parallel=true",
                           "--amr.distributed=true", *options], parallel)
         counters = traffic(output, args.localities, "helmholtz")
         files = checkpoints(parallel)
-        compare(reference, files[max(files)], masses, cuda=False, idle=False)
-        print(f"{labels} matched on {args.localities} HPX localities, "
+        compare(serial[-1], files[max(files)], masses, cuda=False, idle=False)
+        print(f"{tag} {labels} matched on {args.localities} HPX localities, "
               f"halo_bytes={counters['halo_bytes']} halo_buffers={counters['halo_buffers']}")
 
 
@@ -120,5 +181,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="astrotiger_mu_") as temp:
         root = Path(temp).resolve()
         check(args.driver, root)
+        check_saha(args.driver, root)
         if args.launcher:
-            check_distributed(args, root)
+            for saha in (False, True):
+                check_distributed(args, root, saha)

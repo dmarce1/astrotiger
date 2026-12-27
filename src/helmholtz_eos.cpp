@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cfenv>
 #include <cmath>
+#include <ranges>
 #include <vector>
 
 #include <helmholtz/device.hpp>
@@ -71,17 +72,18 @@ namespace {
         double t;
         Result result;
         Thermal gas{};
-        if (!h.sahaMixture.empty()) {
+        if (h.localSaha || !h.sahaMixture.empty()) {
             SahaState state;
-            if (invertSaha(table, h, density, target, variable, t, state)) {
+            auto const mixture = h.localSaha ? SahaMixture(plasma) : SahaMixture(h);
+            if (invertSaha(table, mixture, density, target, variable, t, state)) {
                 gas = {state.pressure.value / pressureUnit, std::sqrt(state.soundSquared) / h.velocityUnit,
-                    state.energy.value / energyUnit, t};
+                    state.energy.value / energyUnit, t, mixture.abar / (1 + state.freeCharge)};
             }
         } else if (solve(table, density, target, variable, t, result, plasma) &&
             validate(result, Component::total) == Status::success) {
             gas = {result.total.pressure.value / pressureUnit,
                 result.response.newtonian_sound_speed / h.velocityUnit,
-                result.total.energy.value / energyUnit, t};
+                result.total.energy.value / energyUnit, t, plasma.molecularWeight()};
         }
         if (!(gas.pressure > 0 && gas.sound > 0 && gas.energy > 0 && std::isfinite(gas.pressure) &&
                 std::isfinite(gas.sound) && std::isfinite(gas.energy))) {
@@ -102,10 +104,21 @@ Thermal fromEnergy(double rho, double energy, chemistry::Plasma<double> plasma) 
     };
     thread_local Last last{};
     thread_local std::vector<Options::Hydro::Nucleus> mixture;
+    // The projection buffer is scratch storage. Keep the actual abundances
+    // in the key, since equal nuclear means do not imply equal populations.
+    thread_local std::vector<chemistry::IonAbundance> elements;
     auto const& h = getOptions().hydro;
+    if (h.localSaha && plasma.elements.empty())
+        return {};
+    if (!h.localSaha)
+        plasma.elements = {};
     if (rho != last.rho || energy != last.energy || plasma.abar != last.abar || plasma.zbar != last.zbar ||
         h.densityUnit != last.densityUnit || h.velocityUnit != last.velocityUnit ||
-        mixture != h.sahaMixture) {
+        mixture != h.sahaMixture || !std::ranges::equal(elements, plasma.elements)) {
+        if (h.localSaha)
+            elements.assign(plasma.elements.begin(), plasma.elements.end());
+        else if (!elements.empty())
+            elements.clear();
         if (mixture != h.sahaMixture) {
             mixture = h.sahaMixture;
         }
@@ -116,8 +129,11 @@ Thermal fromEnergy(double rho, double energy, chemistry::Plasma<double> plasma) 
 }
 
 Thermal fromPressure(double rho, double pressure, chemistry::Plasma<double> plasma) {
+    auto const& h = getOptions().hydro;
+    if (h.localSaha && plasma.elements.empty())
+        return {};
     auto const gas = invert(rho, pressure, helmholtz::Variable::pressure, plasma);
-    if (gas.pressure > 0 && !getOptions().hydro.sahaMixture.empty()) {
+    if (gas.pressure > 0 && (h.localSaha || !h.sahaMixture.empty())) {
         // Near a Coulomb switch more than one temperature may give the
         // requested energy. Never initialize a pressure we cannot recover.
         auto const recovered = fromEnergy(rho, gas.energy, plasma);

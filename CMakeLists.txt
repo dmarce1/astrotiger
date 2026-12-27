@@ -228,7 +228,7 @@ add_subdirectory(src/mcfld)
 
 add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
   src/valencia.cpp src/valencia_coupled.cpp src/valencia_run.cpp
-  src/valencia_atmosphere.cpp
+  src/valencia_atmosphere.cpp src/tov.cpp src/tov_run.cpp
   src/grmhd.cpp src/grmhd_coupled.cpp)
 target_link_libraries(fo_ccz4 PUBLIC dg_transforms)
 
@@ -583,9 +583,19 @@ if(BUILD_TESTING)
     PASS_REGULAR_EXPRESSION "atmosphere_resets=[1-9]")
   problem_test(GrhdIncompleteFloor --run.problem=grhd_wave --hydro.atmosphereDensity=1e-6)
   set_tests_properties(Problems.GrhdIncompleteFloor PROPERTIES WILL_FAIL TRUE)
+  foreach(model grhd grmhd)
+    problem_test(Tov_${model} --run.problem=${model}_tov --grid.cellsPerAxis=8
+      --grid.order=2 --run.finalTime=0.125 --output.interval=1)
+    set_tests_properties(Problems.Tov_${model} PROPERTIES
+      PASS_REGULAR_EXPRESSION "${model}_tov steps=[1-9]")
+  endforeach()
+  problem_test(Tov_InvalidGamma --run.problem=grhd_tov --hydro.gamma=1.4)
+  problem_test(Tov_InvalidBox --run.problem=grmhd_tov --grid.boxLength=8)
+  set_tests_properties(Problems.Tov_InvalidGamma Problems.Tov_InvalidBox PROPERTIES WILL_FAIL TRUE)
   add_executable(fo_ccz4_tests tests/test_fo_ccz4.cpp tests/test_fo_ccz4_wave.cpp
     tests/test_valencia.cpp tests/test_valencia_coupled.cpp
     tests/test_valencia_shock.cpp tests/test_valencia_atmosphere.cpp
+    tests/test_fo_ccz4_box.cpp tests/test_tov.cpp tests/test_tov_coupled.cpp
     tests/test_grmhd.cpp tests/test_grmhd_wave.cpp tests/test_grmhd_coupled.cpp)
   target_link_libraries(fo_ccz4_tests PRIVATE fo_ccz4 GTest::gtest_main)
   gtest_discover_tests(fo_ccz4_tests)

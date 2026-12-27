@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -96,7 +97,15 @@ struct Options {
                 ar & fraction & mass & charge;
             }
         };
-        std::vector<Nucleus> sahaMixture;    // Empty selects full ionization.
+        std::vector<Nucleus> sahaMixture;    // Explicit fixed composition.
+        bool localSaha = false;
+        chemistry::Composition::Ionization sahaProjection;
+        void useLocalSaha() {
+            if (composition.empty())
+                throw std::invalid_argument("hydro.sahaMixture=local requires hydro.composition");
+            sahaProjection = composition.ionization();
+            localSaha = true;
+        }
         double abar = 12;
         double zbar = 6;
         double densityUnit = 1e5;     // g/cm^3
@@ -132,6 +141,9 @@ struct Options {
         radiation::Compton compton = radiation::Compton::none;
         bool pairs = false;
         bool positronium = false;
+        bool excitedPositronium = false, photoionization = false;
+        std::string excitedFractions;    // 2S and 2P, para then ortho for each.
+        bool anisotropicThreePhoton = false;
         double paraFraction = 0, orthoFraction = 0;    // Bound atoms per net electron.
         bool nonthermalCompton = false;
         bool inverseThreePhoton = false;
@@ -199,13 +211,21 @@ struct Options {
         ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning & hydro.species;
         ar & hydro.valenciaLimiter & hydro.shockThreshold & hydro.atmosphereDensity;
         ar & hydro.atmospherePressure & hydro.atmosphereCutoff & hydro.maxMagnetization;
-        ar & hydro.composition & hydro.fixedPlasma;
+        ar & hydro.composition & hydro.fixedPlasma & hydro.localSaha;
+        if constexpr (requires { ar >> hydro.localSaha; }) {
+            if (hydro.localSaha)
+                hydro.useLocalSaha();
+            else
+                hydro.sahaProjection = {};
+        }
         ar & hydro.dualEnergy.pressureSwitch & hydro.dualEnergy.updateSwitch;
         ar & radiation.clightRsla & radiation.groupEdges & radiation.absorption & radiation.scattering;
         ar & radiation.redistribution & radiation.compton & radiation.gasTemperature
            & radiation.gasBeta & radiation.pairs & radiation.pairFraction;
         ar & radiation.positronium & radiation.paraFraction & radiation.orthoFraction
-           & radiation.nonthermalCompton & radiation.inverseThreePhoton;
+           & radiation.nonthermalCompton & radiation.inverseThreePhoton
+           & radiation.excitedPositronium & radiation.photoionization
+           & radiation.excitedFractions & radiation.anisotropicThreePhoton;
         ar & radiation.threePhoton & radiation.threePhotonCutoff
            & radiation.pairGammas & radiation.pairWeights;
         ar & gravity.multipoleDegree & gravity.selfGravity & gravity.darkMatter;
