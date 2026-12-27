@@ -56,6 +56,15 @@ inline double length(Case problem) {
     return problem == Case::vortex ? 20 : problem == Case::loop ? 2 : 1;
 }
 
+// The unit-box solver can advance from zero even when the converted
+// increment is smaller than the spacing at the physical restart time.
+inline double stepEndTime(double time, double dt, double target, double boxLength) {
+    double const end = dt == (target - time) / boxLength ? target : time + dt * boxLength;
+    if (!(end > time))
+        throw std::runtime_error("Patch MHD physical time step stalled");
+    return end;
+}
+
 inline double speed(Case problem) {
     return problem == Case::fast ? 2 : 0.5;
 }
