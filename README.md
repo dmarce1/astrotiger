@@ -6,8 +6,10 @@ Header-only C++17 block floating point for CPUs and CUDA. A `bfp::block<N>` hold
 is allowed. The default is 32.
 
 The [five-way MrCharlie benchmark](docs/hybrid.md) compares all three BFP
-policies with float and double after warming each CPU kernel immediately
-before every sample. See the [112 per-operation timings](docs/hybrid.csv).
+policies with float and double using matched buffer offsets and a warmup
+before every sample. Each build covers 112 width and operation pairs.
+Download the timings for [AVX2](docs/hybrid_avx2.csv),
+[256-bit AVX-512VL](docs/hybrid_avx512vl.csv) and [AVX-512](docs/hybrid.csv).
 The [earlier three-way comparison](docs/formats.md) also covers CUDA
 on MrCharlie and Queen Bee.
 
@@ -100,9 +102,16 @@ ctest --test-dir build --output-on-failure
 ./build/bfp_integer_bench
 ```
 
-The CPU timers run the same calibrated batch for at least 6 ms before
-recording each sample. To combine repeated five-way runs, use
+The CPU benchmarks align the base of each data array to 4 KiB. Run
+`./build/bfp_integer_bench --check-layout` to verify the buffers without timing.
+The timers run the same calibrated batch for at least 6 ms before recording
+each sample. To combine repeated five-way runs, use
 `python3 bench/median.py cpu1.csv cpu2.csv cpu3.csv > median.csv`.
+
+On an AVX-512F+VL host, add `-DBFP_AVX512VL256=ON` to the native CMake
+build above for 256-bit kernels. The option also sets the compiler's vector
+width preference. For header-only use, define `BFP_AVX512VL256` consistently
+across translation units and use the [matching compiler flags](docs/hybrid.md#reproduction).
 
 Use `-DBFP_SCALAR=ON` to disable explicit SIMD and GCC/Clang vectorization.
 For a three-way comparison on an AVX-512 machine with GCC, run
