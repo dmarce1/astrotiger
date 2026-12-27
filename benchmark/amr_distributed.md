@@ -10,8 +10,8 @@ and 2:1 temporal subcycling are available.
 | --- | --- | --- |
 | 2D and 3D Euler, RK or ADER | Full patch advances, including rotating and expanding 3D grids | Regridding, diagnostics and I/O |
 | SRHD with HLL or HLLC, Helmholtz EOS | Full RK patch advances | Same as Euler |
-| [Self-gravity](amr_gravity.md) | Hydro plus both gravity kicks on owned cells | Density deposition, periodic Poisson solve and force distribution |
-| [Gas and dark matter](amr_gravity.md#gas-and-particle-batches) | Gas updates and particle kicks, drift and migration on owned leaves | Shared Poisson solve, joint force correction and checkpoint assembly |
+| [Self-gravity](amr_gravity.md) | Hydro, both gravity kicks and a slab of the periodic multigrid solve | Density deposition, force sampling and distribution |
+| [Gas and dark matter](amr_gravity.md#gas-and-particle-batches) | Gas updates, particle kicks, drift and migration on owned leaves, and Poisson slabs | Combined density, joint force correction and checkpoint assembly |
 | [Radiation](amr_radiation.md) | Finite-volume moments on slab or cube patches | Regridding, diagnostics and leaf profiles |
 | [MHD](amr_mhd_distributed.md) | RK or ADER interior terms for CT or GLM | Boundary predictors, shared faces, CT synchronization, limiting and I/O |
 
@@ -63,6 +63,8 @@ on any occupied level the entire layout uses a single weighted cut.
 Use `--amr.partition=domain` for this contiguous cut even with dense
 levels, or `--amr.partition=morton` for the original unscaled ordering.
 Synchronized runs and lower-dimensional layouts keep the original cut.
+See the [HPX-only timing and rank profiles](amr_3d_sync.md) for the
+24³ to 48³ comparisons and reproducible examples.
 
 One [HPX action](https://docs.hpx.dev/latest/html/libs/full/actions_base/api/macros.html)
 per remote locality carries the layout, run controls and the fields owned
@@ -163,7 +165,10 @@ The reported counters sum logical payloads over the full run.
 | `halo_bytes` | Total number of doubles in those buffers times `sizeof(double)`. |
 | `transfer_buffers` | One request and one reply per remote site per hydro or radiation interval. MHD counts active stage batches and replies. |
 | `transfer_bytes` | Transferred fields, patch descriptors and scalar controls, including returned fields or residuals. |
-| `gravity_bytes`, `gravity_buffers` | Density, acceleration, moment and CFL payloads plus any particle sources, forces and migrations. |
+| `gravity_bytes`, `gravity_buffers` | Poisson transfers, gas density, acceleration, moment and CFL payloads plus any particle sources, forces and migrations. |
+| `poisson_bytes`, `poisson_buffers` | Subset for source and potential slabs, smoothing halos, level changes and ordered residual sums. |
+| `poisson_cells`, `remote_poisson_cells` | Finest-grid cells per nonzero distributed solve, summed over all localities and over remote localities respectively. |
+| `poisson_cycles` | Completed V-cycles summed over solves, counted once per cycle. |
 | `remote_particle_steps` | Particle drifts on remote owners after accepted coarse steps. |
 | `particle_migrations` | Particle moves between localities during accepted drifts. |
 | `remote_cells` | MHD interior cells evaluated by remote workers across stages. |
@@ -171,8 +176,11 @@ The reported counters sum logical payloads over the full run.
 For $P$ patches in $D$ dimensions, each hydro or radiation request carries
 $(1+2D)P$ unsigned 16-bit topology entries. The [shared dispatcher](../include/amr_workers.hpp)
 adds request controls, one returned time, one cycle count and six `size_t`
-counters. A remote site owning $K$ coefficients adds $2K$ doubles for the
-round trip. Mixed gravity adds its [particle records](amr_gravity.md#communication-and-checks)
+counters. Gravity replies with outgoing gravity traffic carry three additional
+`size_t` counters. A remote site owning $K$ coefficients adds $2K$ doubles for
+a full evolution round trip. Diagnostic and remap requests send only the
+fields needed for that solve and return at most one energy mean per cell.
+Mixed gravity adds its [particle records](amr_gravity.md#coupling-and-dispatch)
 to those transfers. The complete synchronized mesh remains resident on the console.
 The accounting excludes local copies, reductions, empty halo slots, HPX
 serialization metadata, routing and transport overhead. An HPX collective

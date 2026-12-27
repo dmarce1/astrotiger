@@ -255,8 +255,18 @@ private:
     static constexpr bool kSpecies = std::is_same_v<Type, double> &&
         (kSRHD || kHelmholtz || requires { typename State<Type>::PrimitiveJumps; });
     species::Block species_;
-    [[no_unique_address]] std::array<int, kSpecies && (interiorWidth > 0) ? dimensionCount : 0>
-        speciesOrigin_{};
+    [[no_unique_address]] std::array<int, (interiorWidth > 0) ? dimensionCount : 0> origin_{};
+
+    void updateCenters()
+        requires(interiorWidth > 0 && (kMHD || kPhysical))
+    {
+        forEach(interior, [&](auto const& point) {
+            size_t const i = interior.flatten(point);
+            for (int d = 0; d < kDimensionCount; ++d) {
+                position_[d][i] = (Type(origin_[d]) + Type(point[d]) + kHalf) * cellWidth_;
+            }
+        });
+    }
 
     // The DG surface integral uses the same mass-flux polynomial and
     // orientation as the fluid lift. Sample lanes individually on periodic
@@ -380,13 +390,7 @@ public:
         if constexpr (kMHD || kPhysical) {
             position_ = makeFilledArray<std::valarray<Type>, kDimensionCount>(
                 std::valarray<Type>(interior.volume()));
-            for (int dim = 0; dim < kDimensionCount; dim++) {
-                for (int i = 0; i < kInteriorWidth; i++) {
-                    auto const slice = storageSlice(interior, interior.slice(dim, i));
-                    Type const x = (Type(i) + kHalf) * cellWidth_;
-                    position_[dim][slice] = x;
-                }
-            }
+            updateCenters();
         }
     }
 
@@ -512,8 +516,8 @@ public:
             }
         }
         enforceRealizability();
-        if constexpr (interiorWidth > 0 && kSpecies)
-            speciesOrigin_ = origin;
+        if constexpr (interiorWidth > 0)
+            origin_ = origin;
         if (species_.count)
             species_ = {};
         resetStepData(kZero);
@@ -532,7 +536,7 @@ public:
                 std::array<double, dimensionCount> x;
                 for (int d = 0; d < dimensionCount; ++d) {
                     double const offset = i / stride[d] % interiorWidth + 0.5 * (1. + xi[d]);
-                    x[d] = (speciesOrigin_[d] + offset) * cellWidth_;
+                    x[d] = (origin_[d] + offset) * cellWidth_;
                 }
                 mixture(x, fractions);
             },
@@ -567,7 +571,7 @@ public:
         requires(interiorWidth > 0)
     {
         visualization::writeSilo<dimensionCount, interiorWidth>(base, cycle, time, cellWidth_,
-            np1State_, State<Type>::getFieldNames(), restart, species());
+            np1State_, State<Type>::getFieldNames(), restart, species(), origin_);
     }
     void writeCheckpoint(std::string const& filename, int cycle, double time) const
         requires(interiorWidth > 0)
@@ -578,7 +582,7 @@ public:
         }
         checkpoint::transfer<true, dimensionCount, interiorWidth, modeCount, kSolverQuadrature,
             degree>(filename, cellWidth_, np1State_, State<Type>::getFieldNames(), {cycle, time},
-            magnetic, species(), speciesModes());
+            magnetic, species(), speciesModes(), &origin_);
     }
     checkpoint::Step readCheckpoint(std::string const& filename,
         std::optional<double> finalTime = std::nullopt,
@@ -596,9 +600,10 @@ public:
             throw std::invalid_argument("Species require hydrodynamics");
         }
         incoming.resize(count, interior.volume(), kModeVolume);
+        typename CellBox::Point origin{};
         auto const step = checkpoint::transfer<false, dimensionCount, interiorWidth, modeCount,
             kSolverQuadrature, degree>(filename, cellWidth_, nState_, State<Type>::getFieldNames(),
-            {}, magnetic, std::span(incoming.density), std::span(incoming.higher));
+            {}, magnetic, std::span(incoming.density), std::span(incoming.higher), &origin);
         bool const advancing = checkpoint::willAdvance(step, finalTime);
         if constexpr (kMHD) {
             ct_.loadCheckpoint(nState_, [&] { enforceRealizability(nState_); });
@@ -614,6 +619,11 @@ public:
             }
         }
         np1State_.swap(nState_);
+        if (origin_ != origin) {
+            origin_ = origin;
+            if constexpr (kMHD || kPhysical)
+                updateCenters();
+        }
         species_ = std::move(incoming);
         resetStepData(step.time);
         return step;
@@ -889,8 +899,9 @@ public:
         Type const scale = kTwo * dt / cellWidth_;
         if constexpr (interiorWidth > 0)
             species_.begin(kDimensionCount, kPhysical ? interior.volume() / interiorWidth : 0);
-        if (species_.count > 1) {
+        if (!species_.storage.empty())
             species_.weight = dt / cellWidth_;
+        if (species_.count > 1) {
             species_.start(kModeVolume, 1, kModeSize<kDimensionCount + 1, kModeCount, degree>);
         }
         forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
@@ -1035,16 +1046,16 @@ public:
             ct_.start(stageIndex);
         }
         if constexpr (kSpecies && requires { kButcherTable.b(stageIndex); }) {
-            if (species_.count > 1) {
-                if constexpr (interiorWidth > 0) {
-                    if (stageIndex == 0)
-                        species_.begin(
-                            kDimensionCount, kPhysical ? interior.volume() / interiorWidth : 0);
-                }
+            if constexpr (interiorWidth > 0) {
+                if (stageIndex == 0 && species_.count > 1)
+                    species_.begin(
+                        kDimensionCount, kPhysical ? interior.volume() / interiorWidth : 0);
+            }
+            if (!species_.storage.empty())
                 species_.weight = kButcherTable.b(stageIndex) * timeStepSize / cellWidth_;
+            if (species_.count > 1)
                 species_.template prepare<dimensionCount, kModeCount, degree, Integrator>(
                     stageIndex, np1State_.getDensity());
-            }
         }
         computeTimeDerivative(timeStepSize, stageStates_[stageIndex], false, faceData...);
         return stageStates_[stageIndex];

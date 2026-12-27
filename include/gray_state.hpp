@@ -1,4 +1,4 @@
-// Gray M2 and M3 moments, with a full three-dimensional angle even on a slab.
+// Gray M2 through M4 moments, with a full three-dimensional angle even on a slab.
 #pragma once
 
 #include <algorithm>
@@ -14,15 +14,17 @@
 
 #include "eigenvalues.hpp"
 #include "m3_closure.hpp"
+#include "m4_closure.hpp"
 #include "util.hpp"
 
 template <typename T, int dimensions, int rank>
 struct GrayState : std::array<T, (rank + 1) * (rank + 1)> {
     static_assert(dimensions >= 1 && dimensions <= 3);
-    static_assert(rank == 2 || rank == 3);
+    static_assert(rank >= 2 && rank <= 4);
     static constexpr int kMomentOrder = rank;
     static constexpr bool kM2 = rank == 2;
     static constexpr bool kM3 = rank == 3;
+    static constexpr bool kM4 = rank == 4;
     using Base = std::array<T, (rank + 1) * (rank + 1)>;
     using Scalar = typename ElementType<T>::type;
     static constexpr double kRoundoff = radiation::kMomentRoundoff<Scalar>;
@@ -37,11 +39,10 @@ struct GrayState : std::array<T, (rank + 1) * (rank + 1)> {
         return (rank + 1) * (rank + 1);
     }
     static std::vector<std::string> getFieldNames() {
-        if constexpr (kM3) {
-            return {"Er", "Fx", "Fy", "Fz", "Pxx", "Pxy", "Pxz", "Pyy", "Pyz", "Qxxx", "Qxxy",
-                "Qxxz", "Qxyy", "Qxyz", "Qyyy", "Qyyz"};
-        }
-        return {"Er", "Fx", "Fy", "Fz", "Pxx", "Pxy", "Pxz", "Pyy", "Pyz"};
+        static constexpr char const* names[]{"Er", "Fx", "Fy", "Fz", "Pxx", "Pxy", "Pxz",
+            "Pyy", "Pyz", "Qxxx", "Qxxy", "Qxxz", "Qxyy", "Qxyz", "Qyyy", "Qyyz", "Rxxxx",
+            "Rxxxy", "Rxxxz", "Rxxyy", "Rxxyz", "Rxyyy", "Rxyyz", "Ryyyy", "Ryyyz"};
+        return {names, names + fieldCount()};
     }
 
     struct ComponentBasis {
@@ -66,19 +67,22 @@ struct GrayState : std::array<T, (rank + 1) * (rank + 1)> {
             for (int f = 0; f < fieldCount(); ++f) {
                 u[f] = read((*this)[f]);
             }
-            if constexpr (kM3) {
-                auto const r = dimensions == 1 ? radiation::closeM3Slab(u, kRoundoff) :
-                                                 radiation::closeM3(u, kRoundoff);
-                constexpr int index[]{0, 1, 2, 3, 4, 6, 7, 10, 11};
+            // For each number of non-x indices, retain only zero or one z.
+            constexpr int index[]{0, 1, 2, 3, 4, 6, 7, 10, 11, 15, 16};
+            auto const store = [&](auto const& tensor) {
                 for (std::size_t j = 0; j < result.size(); ++j) {
-                    write(result[j], r.r[index[j]]);
+                    write(result[j], tensor[index[j]]);
                 }
+            };
+            if constexpr (kM4) {
+                store((dimensions == 1 ? radiation::closeM4Slab(u, kRoundoff) :
+                                         radiation::closeM4(u, kRoundoff)).s);
+            } else if constexpr (kM3) {
+                store((dimensions == 1 ? radiation::closeM3Slab(u, kRoundoff) :
+                                         radiation::closeM3(u, kRoundoff)).r);
             } else {
-                auto const q = dimensions == 1 ? radiation::closeM2Slab(u, kRoundoff) :
-                                                 radiation::closeM2(u, kRoundoff);
-                for (std::size_t j = 0; j < result.size(); ++j) {
-                    write(result[j], q.q[j < 5 ? j : j + 1]);
-                }
+                store((dimensions == 1 ? radiation::closeM2Slab(u, kRoundoff) :
+                                         radiation::closeM2(u, kRoundoff)).q);
             }
         };
         if constexpr (std::experimental::is_simd_v<T>) {
@@ -93,45 +97,40 @@ struct GrayState : std::array<T, (rank + 1) * (rank + 1)> {
     }
 
     GrayState flux(int dim, Closure const& last) const {
-        auto const& u = *this;
-        // In M2 the cubic tensor comes from inversion. M3 transports it.
-        auto const q = [&](int j) -> T const& {
-            if constexpr (kM3) {
-                return u[9 + j];
-            } else {
-                return last[j];
+        if (dim < 0 || dim >= dimensions) {
+            throw std::out_of_range("Gray moment flux axis");
+        }
+        GrayState result;
+        result[0] = (*this)[dim + 1];
+        // Each degree d starts at d² with x^d, then pairs ending in y,z.
+        // Multiplying by x preserves the index, y advances to the next
+        // pair, and zz is recovered from the trace 1 - xx - yy.
+        auto const block = [&]<int d>() {
+            T const* higher = d == rank ? last.data() : this->data() + (d + 1) * (d + 1);
+            T* out = result.data() + d * d;
+            if (dim == 0) {
+                std::copy_n(higher, 2 * d + 1, out);
+            } else if constexpr (dimensions > 1) {
+                if (dim == 1) {
+                    out[0] = higher[1];
+                    std::copy_n(higher + 3, 2 * d, out + 1);
+                } else if constexpr (dimensions == 3) {
+                    out[0] = higher[2];
+                    for (int j = 2; j <= 2 * d; j += 2) {
+                        int const k = j == 2 ? 0 : j - 3;
+                        out[j - 1] = higher[j + 2];
+                        out[j] = (*this)[(d - 1) * (d - 1) + k] - higher[k] - higher[j + 1];
+                    }
+                }
             }
         };
-        GrayState result;
-        if (dim == 0) {
-            result = Base{u[1], u[4], u[5], u[6], q(0), q(1), q(2), q(3), q(4)};
-            if constexpr (kM3) {
-                for (int j = 0; j < 7; ++j) {
-                    result[9 + j] = last[j];
-                }
-            }
-        } else if (dim == 1 && dimensions >= 2) {
-            result = Base{u[2], u[5], u[7], u[8], q(1), q(3), q(4), q(5), q(6)};
-            if constexpr (kM3 && dimensions >= 2) {
-                constexpr int index[]{1, 3, 4, 5, 6, 7, 8};
-                for (int j = 0; j < 7; ++j) {
-                    result[9 + j] = last[index[j]];
-                }
-            }
-        } else if (dim == 2 && dimensions == 3) {
-            result = Base{u[3], u[6], u[8], u[0] - u[4] - u[7], q(2), q(4), u[1] - q(0) - q(3),
-                q(6), u[2] - q(1) - q(5)};
-            if constexpr (kM3 && dimensions == 3) {
-                result[9] = last[2];
-                result[10] = last[4];
-                result[11] = u[4] - last[0] - last[3];
-                result[12] = last[6];
-                result[13] = u[5] - last[1] - last[5];
-                result[14] = last[8];
-                result[15] = u[7] - last[3] - last[7];
-            }
-        } else {
-            throw std::out_of_range("Gray moment flux axis");
+        block.template operator()<1>();
+        block.template operator()<2>();
+        if constexpr (rank >= 3) {
+            block.template operator()<3>();
+        }
+        if constexpr (rank >= 4) {
+            block.template operator()<4>();
         }
         return result;
     }
@@ -152,10 +151,16 @@ struct GrayState : std::array<T, (rank + 1) * (rank + 1)> {
             result[f] = scale * result[f] + jump * (*this)[f];
         }
         if (depth > 1) {
-            // Reduce the isotropic pressure jump, leaving the shear alone.
+            // Attenuate only the isotropic part of each even tensor.
             T const correction = (jump * (attenuation - 1) / 3) * (*this)[0];
             result[4] += correction;
             result[7] += correction;
+            if constexpr (kM4) {
+                T const mixed = correction / 5;
+                result[16] += 3 * mixed;
+                result[19] += mixed;
+                result[23] += 3 * mixed;
+            }
         }
         return result;
     }
@@ -165,17 +170,21 @@ struct GrayState : std::array<T, (rank + 1) * (rank + 1)> {
             return covariance(Scalar(kRoundoff));
         } else {
             auto const test = [&](auto read) {
-                radiation::M3 u;
-                for (int j = 0; j < 16; ++j) {
+                std::array<double, fieldCount()> u;
+                for (int j = 0; j < fieldCount(); ++j) {
                     u[j] = read((*this)[j]);
                 }
-                return radiation::m3Realizable(u, dimensions == 1, check, kRoundoff);
+                if constexpr (kM4) {
+                    return radiation::m4Realizable(u, dimensions == 1, check, kRoundoff);
+                } else {
+                    return radiation::m3Realizable(u, dimensions == 1, check, kRoundoff);
+                }
             };
             if constexpr (std::experimental::is_simd_v<T>) {
                 // Polar support has its own boundary and resolution rules.
-                // Keep those decisions and promoted float checks in m3Realizable.
+                // Keep those decisions and promoted float checks in the scalar solver.
                 typename T::mask_type result(false);
-                if constexpr (dimensions > 1 && std::is_same_v<Scalar, double>) {
+                if constexpr (kM3 && dimensions > 1 && std::is_same_v<Scalar, double>) {
                     using std::abs;
                     auto const& u = *this;
                     T const energy = u[0];
@@ -251,7 +260,7 @@ struct GrayState : std::array<T, (rank + 1) * (rank + 1)> {
         return valid && ab >= 0 && ac >= 0 && ab * ac >= off * off;
     }
     auto interior(GrayState const& mean) const {
-        if constexpr (kM3) {
+        if constexpr (rank >= 3) {
             return realizable(radiation::M3Check::interior);
         } else {
             constexpr Scalar margin = 64 * std::numeric_limits<Scalar>::epsilon();

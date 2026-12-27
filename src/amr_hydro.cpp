@@ -128,6 +128,23 @@ void HydroImpl<I, D, Model>::exchangeTraces(int start, Trace what) {
 }
 
 template <typename I, int D, template <typename, int> class Model>
+void HydroImpl<I, D, Model>::exchangeGravityPotential(std::vector<std::vector<double>> &phi) {
+    if (!partition_) {
+        return;
+    }
+    for (size_t p = 0; p < size(); ++p) {
+        if (!owns(p)) {
+            phi[p].resize(partition_->ghostCount(p));
+        }
+    }
+    // Reuse the patch trace ordering, including the compact mortar
+    // indices. Idle owners participate with an empty exchange.
+    partition_->halos(0, layout_, 1, 0, [&](Cell c, bool, auto const &transfer) {
+        transfer(phi[c.patch][c.index]);
+    });
+}
+
+template <typename I, int D, template <typename, int> class Model>
 HydroImpl<I, D, Model>::HydroImpl(int width, int levels, LayoutMode mode, int blockSize,
     Options::Grid::Omega omega, cosmology::ScaleFactor scale)
   : width_(width)
@@ -241,6 +258,7 @@ void HydroImpl<I, D, Model>::install(Layout const& layout, Exchange&& plan,
     cudaBatch_.batch.reset();
     rollback_.clear();
     corrections_.clear();
+    interfaceMass_.clear();
     lastCellUpdates_ = 0;
     lastFineSteps_ = 0;
     grids_.clear();
@@ -591,19 +609,7 @@ bool HydroImpl<I, D, Model>::adapt(double threshold) {
             tag(b, indicator >= threshold);
         }
     };
-    for (int p = 0; p < int(size()); ++p) {
-        auto const& box = region(p).box;
-        for (int d = 0; d < D; ++d) {
-            int const stride = box.strides()[d];
-            forEach(box.shrink(d, {0, 1}), [&](Point x) {
-                int const i = box.flatten(x);
-                compare({p, i}, {p, i + stride});
-            });
-        }
-    }
-    for (auto const& face : exchange_.interfaces) {
-        compare(face.left, face.right);
-    }
+    visitNeighbors(compare);
     auto const next = makeLayout<D>(width_, std::move(tags), mode_, blockSize_);
     if (std::equal(layout_.begin(), layout_.end(), next.begin(), next.end(),
             [](auto const& a, auto const& b) { return a.level == b.level && a.box == b.box; })) {
@@ -1049,8 +1055,8 @@ void HydroImpl<I, D, Model>::subcycleFlux(
     auto const flux =
         solve(face, stage.coarse(coarse), {}, false, speciesCount_ > 1 ? &scale : nullptr);
     // The provisional coarse solve is canceled by reflux. Only the two
-    // accepted fine-step fluxes transport composition.
-    if (speciesCount_ > 1)
+    // accepted fine-step fluxes contribute to the net mass transfer.
+    if (!interfaceMass_.empty())
         recordMass(face, RK::b(s) * fineDt * flux[D][0]);
     auto* partial = speciesCount_ > 1 ?
         speciesCorrections_.data() + (&correction - corrections_.data()) * speciesCount_ :
@@ -1148,7 +1154,15 @@ void HydroImpl<I, D, Model>::recordMass(Interface const& face, double mass) {
 }
 
 template <typename I, int D, template <typename, int> class Model>
-void HydroImpl<I, D, Model>::advectSpecies() {
+void HydroImpl<I, D, Model>::clearMassFluxes() {
+    std::vector<double>().swap(interfaceMass_);
+    for (auto &grid : grids_) {
+        std::vector<double>().swap(grid.species_.storage);
+    }
+}
+
+template <typename I, int D, template <typename, int> class Model>
+void HydroImpl<I, D, Model>::advectSpecies(bool retainMass) {
     auto const blocks = [&](auto const& apply) {
         for (auto& grid : grids_) {
             apply(grid.species_, grid.state().getDensity()[0]);
@@ -1172,7 +1186,9 @@ void HydroImpl<I, D, Model>::advectSpecies() {
                     r.cellWidth_ > l.cellWidth_ ? 1. / (1 << D) : 1.});
         }
     };
-    species::advect(speciesCount_, blocks, faces);
+    species::advect(speciesCount_, blocks, faces, retainMass);
+    if (!retainMass)
+        interfaceMass_.clear();
     for (auto& g : grids_)
         g.species_.template limit<D, order, Degree::total>(speciesCount_, g.state().getDensity());
 }
@@ -1180,13 +1196,8 @@ void HydroImpl<I, D, Model>::advectSpecies() {
 template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::attempt(
     double dt, int coarsest, int finest, cosmology::State startScale,
-    [[maybe_unused]] bool distributedGpu) {
+    [[maybe_unused]] bool distributedGpu, [[maybe_unused]] bool retainMass) {
     bool const local = finest > coarsest;
-    if (speciesCount_ > 1) {
-        interfaceMass_.assign(exchange_.interfaces.size(), 0.);
-        for (auto& grid : grids_)
-            grid.species_.begin(D);
-    }
     bool const varying = varyingRotation();
     // The spatial fluxes already balance the first moments across mortars.
     // A local space-time predictor or asynchronous RK stages, however, need
@@ -1239,6 +1250,8 @@ void HydroImpl<I, D, Model>::attempt(
                     exchange_.interfaces, width_, batchRate, hllc, dt, 0, nullptr,
                     exchange_.halos, kAder, owners);
             }
+            if (batch && *batch)
+                batch->beginMassFluxes(retainMass);
         }
     };
     if (!speciesCount_ && !partition_ && (!kAder || !drift || Grid::kPredictorMeans)) {
@@ -1371,7 +1384,7 @@ void HydroImpl<I, D, Model>::attempt(
                             face, half, sample(level), speciesCount_ > 1 ? &mass : nullptr);
                         if (speciesCount_ > 1)
                             transportSpecies(face, mass, stepSize(level), {0, start}, half);
-                        if (speciesCount_ > 1)
+                        if (!interfaceMass_.empty())
                             recordMass(face, stepSize(level) * flux[D][0]);
                         lift(face, 1, flux, stepSize(level), 0);
                         lift(face, -1, flux, stepSize(level), 0);
@@ -1543,10 +1556,10 @@ void HydroImpl<I, D, Model>::attempt(
                             }
                         } else if (level >= start) {
                             auto const flux = solve(face, {}, {});
-                            if (speciesCount_ > 1) {
+                            if (!interfaceMass_.empty())
                                 recordMass(face, RK::b(s) * stepSize(level) * flux[D][0]);
+                            if (speciesCount_ > 1)
                                 transportSpecies(face, flux[D], stepSize(level), stage);
-                            }
                             lift(face, 1, flux, stepSize(level), s);
                             lift(face, -1, flux, stepSize(level), s);
                         }
@@ -1593,6 +1606,14 @@ void HydroImpl<I, D, Model>::attempt(
             if (!synchronized && !endpointLimited) {
                 limitEndpoint();
             }
+#ifdef ASTROTIGER_CUDA
+            if constexpr (supportsBatch) {
+                if (retainMass && batch && tick + 1 == fineSteps) {
+                    batch->exportMassFluxes(grids_, layout_, exchange_.interfaces, interfaceMass_,
+                        [](Grid &grid, int d) { return grid.species_.flux(d); }, local);
+                }
+            }
+#endif
             onOwners([&](size_t p) {
                 if (region(p).level >= finish) {
                     if constexpr (!hasTracer) {
@@ -1645,7 +1666,19 @@ double HydroImpl<I, D, Model>::advance(
     std::array<double, D> rates{};
     bool distributedGpu = false;
     bool declineGpu = false;
+    bool const saveFluxes = kick.recordMass || speciesCount_ > 1;
+    auto const beginMassFluxes = [&] {
+        interfaceMass_.assign(exchange_.interfaces.size(), 0.);
+        onOwners([&](size_t p) {
+            grids_[p].species_.begin(D, 0, region(p).box.volume());
+        });
+    };
     checkedPhase([&] {
+        if (saveFluxes) {
+            beginMassFluxes();
+        } else if (!interfaceMass_.empty()) {
+            clearMassFluxes();
+        }
 #ifdef ASTROTIGER_CUDA
         if constexpr (!isHelmholtz && (!isSrhd || D == 2)) {
             if (partition_) {
@@ -1749,6 +1782,9 @@ double HydroImpl<I, D, Model>::advance(
         }
     }
     auto const restore = [&] {
+        if (saveFluxes) {
+            beginMassFluxes();
+        }
         onOwners([&](size_t p) {
             if constexpr (kAder) {
                 state(p) = grids_[p].nState_;
@@ -1773,9 +1809,9 @@ double HydroImpl<I, D, Model>::advance(
                     });
                 });
             }
-            attempt(drift, coarsest, finest, start, distributedGpu);
+            attempt(drift, coarsest, finest, start, distributedGpu, kick.recordMass);
             if (speciesCount_)
-                advectSpecies();
+                advectSpecies(kick.recordMass);
         } catch (typename Grid::InvalidMean const&) {
             restore();
             drift *= 0.5;

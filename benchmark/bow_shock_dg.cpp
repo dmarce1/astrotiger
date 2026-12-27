@@ -373,8 +373,17 @@ double addViscosity(
 // pressure term converts the original energy jump into an enthalpy jump.
 // See bow_shock_selective.md for the derivation and measured limits.
 void angularCorrection(Gas &flux, Gas const &left, Gas const &right, State const &meanL,
-    State const &meanR, double halfSpeed, double contact, double weight) {
-    V const mass = (halfSpeed * contact) * (left[3] - right[3]);
+    State const &meanR, double halfSpeed, double contact, double weight, bool project = false) {
+    V const pL = left.getPressure(), pR = right.getPressure();
+    V mass = (halfSpeed * contact) * (left[3] - right[3]);
+    if (project) {
+        // Near the axis, remove the pressure response that the two
+        // viscosity terms would induce in the linearized entropy mode.
+        // See bow_shock_projected.md for the linearization and taper.
+        V const sound2 = State::kGamma * (pL + pR) / (left[3] + right[3]);
+        double const acoustic = contact - (State::kGamma - 1) * weight;
+        mass -= halfSpeed * acoustic * ((pL - pR) / sound2) * (weight / 0.75);
+    }
     double product = 0.;
     for (int j = 0; j < 3; ++j) {
         double const vL = meanL[j] / meanL[3], vR = meanR[j] / meanR[3];
@@ -383,7 +392,7 @@ void angularCorrection(Gas &flux, Gas const &left, Gas const &right, State const
     }
     flux[3] += mass;
     flux[4] += 0.5 * product * mass;
-    flux[4] += (halfSpeed * weight) * (left.getPressure() - right.getPressure());
+    flux[4] += (halfSpeed * weight) * (pL - pR);
 }
 
 void checkCorners() {
@@ -480,6 +489,31 @@ void checkCorners() {
         throw std::runtime_error("incorrect pressure correction");
     if (weights.contact != 1.5 * 0.625 * 0.625)
         throw std::runtime_error("incorrect selective bounds");
+
+    // Check the contact strength for a pressure jump at fixed density
+    // using both viscosity terms at full projection. Both velocities
+    // are identical here, so the mean kinetic coupling is exact.
+    Gas coupled{}, swapped{};
+    double const d = 0.75;
+    addViscosity(coupled, l, r, 1., 1., d);
+    angularCorrection(coupled, l, r, ml, ml, 0.5, 1.5, d, true);
+    addViscosity(swapped, r, l, 1., 1., d);
+    angularCorrection(swapped, r, l, ml, ml, 0.5, 1.5, d, true);
+    V const sound2 = State::kGamma * (l.getPressure() + r.getPressure()) / (l[3] + r[3]);
+    V const pressureFlux = (State::kGamma - 1) * (coupled[4] + coupled[0] + 0.5 * coupled[3]);
+    V const residual = coupled[3] - pressureFlux / sound2 +
+        0.5 * (1.5 + d) * ((l.getPressure() - r.getPressure()) / sound2);
+    if (!sx::all_of(sx::abs(residual) < 1e-14))
+        throw std::runtime_error("incorrect angular entropy projection");
+    for (int f = 0; f < 6; ++f)
+        if (!sx::all_of(coupled[f] == -swapped[f]))
+            throw std::runtime_error("asymmetric projected correction");
+
+    // At half weight the projection removes half the pressure response.
+    Gas tapered{};
+    angularCorrection(tapered, l, r, ml, ml, 0.5, 0.75, 0.375, true);
+    if (!sx::all_of(sx::abs(tapered[3] * sound2 - 0.0625) < 1e-14))
+        throw std::runtime_error("incorrect angular projection taper");
 
     // Reflect a tracer with two failing corners. The common scale bounds
     // 1/2 and 2/3 are encountered in opposite orders.
@@ -583,7 +617,7 @@ void checkCorners() {
     }
 }
 
-enum class Viscosity { none, directional, relaxed, selective };
+enum class Viscosity { none, directional, relaxed, selective, projected };
 
 using Grid = std::vector<Poly>;
 class Solver {
@@ -681,9 +715,10 @@ class Solver {
                 std::max(col[y / w].weights.angularViscosity, c.weights.angularViscosity);
             double const halfSpeed =
                 addViscosity(flux, left, right, pressure[y], pressure[x], weight);
-            if (viscosity == Viscosity::selective && d != 2) {
+            if (viscosity >= Viscosity::selective && d != 2) {
                 double const contact = std::max(col[y / w].weights.contact, c.weights.contact);
-                angularCorrection(flux, left, right, in[y][0], in[x][0], halfSpeed, contact, weight);
+                angularCorrection(flux, left, right, in[y][0], in[x][0], halfSpeed, contact,
+                    weight, viscosity == Viscosity::projected);
             }
         }
 #endif
@@ -935,7 +970,9 @@ int main(int argc, char** argv) {
     }
     std::string_view const option = argc > 1 ? argv[argc - 1] : "";
     Viscosity viscosity = Viscosity::none;
-    if (option == "--selective-viscosity")
+    if (option == "--projected-viscosity")
+        viscosity = Viscosity::projected;
+    else if (option == "--selective-viscosity")
         viscosity = Viscosity::selective;
     else if (option == "--relaxed-viscosity")
         viscosity = Viscosity::relaxed;
@@ -952,7 +989,7 @@ int main(int argc, char** argv) {
     if (argc < 6 || argc > 7) {
         std::cerr << "Usage: dg N flow_times amplitude prefix steps_per_N [bow|wave|limited]\n"
                      "          [--field-bounds|--directional-viscosity|"
-                     "--relaxed-viscosity|--selective-viscosity]\n"
+                     "--relaxed-viscosity|--selective-viscosity|--projected-viscosity]\n"
                      "       dg --check-corners\n";
         return 1;
     }

@@ -209,6 +209,9 @@ MultigroupExchange<rank>::MultigroupExchange(
   : doppler_(redistribution == Redistribution::doppler)
   , groups_(groups.begin(), groups.end())
   , work_(groups.size()) {
+    if (rank == 4 && mode != Compton::full) {
+        throw std::invalid_argument("Grouped M4 requires full relativistic collisions");
+    }
     bool const compton = mode != Compton::none;
     double lower = 0;
     for (auto const& g : groups_) {
@@ -219,7 +222,7 @@ MultigroupExchange<rank>::MultigroupExchange(
         }
         lower = g.upper;
     }
-    if ((doppler_ || compton) && groups.size() > 1 &&
+    if (mode != Compton::full && (doppler_ || compton) && groups.size() > 1 &&
         std::any_of(groups.begin(), groups.end(), [](auto const& g) { return g.scattering > 0; })) {
         transfer_.resize(groups.size());
     }
@@ -233,16 +236,17 @@ MultigroupExchange<rank>::MultigroupExchange(
         }
         if (mode == Compton::full || mode == Compton::relativistic) {
             auto const n = groups.size();
-            if (n > kernel_.matrix.max_size() / n) {
+            if (n + 1 > kernel_.matrix.max_size() / (n + 1)) {
                 throw std::length_error("Too many groups for relativistic Comptonization");
             }
             if (mode == Compton::full) {
                 angular_.resize(1);
+            } else {
+                kernel_.matrix.resize(n * n);
             }
             kernel_.bins.resize(n);
             kernel_.low.resize(n * n);
             kernel_.high.resize(n * n);
-            kernel_.matrix.resize(n * n);
         }
         thermal_.resize(groups.size());
         lower = 0;
@@ -271,7 +275,7 @@ MultigroupExchange<rank>::MultigroupExchange(
 }
 
 template <int rank>
-void MultigroupExchange<rank>::updateTransport(double temperature) {
+void MultigroupExchange<rank>::updateTransport(double temperature, double pairs) {
     if (!relativistic()) {
         return;
     }
@@ -283,14 +287,16 @@ void MultigroupExchange<rank>::updateTransport(double temperature) {
         for (std::size_t j = i * n; j < (i + 1) * n; ++j) {
             total += std::lerp(kernel_.low[j], kernel_.high[j], f);
         }
-        kernel_.bins[i].transport = total;
+        kernel_.bins[i].transport = total * (1 + 2 * pairs);
     }
 }
 
 template <int rank>
 int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas, double rho,
-    double mu, double gamma, double dt, double ratio, bool slab, Gas* updated) {
-    using namespace moment_detail;
+    double mu, double gamma, double dt, double ratio, bool slab, Gas* updated, double* pairs) {
+    if (pairs && (!full() || !(*pairs >= 0 && std::isfinite(*pairs)))) {
+        throw std::invalid_argument("A nonnegative pair abundance requires full Comptonization");
+    }
     if (state.size() != groups_.size() ||
         !(rho > 0 && mu > 0 && gamma > 1 && dt >= 0 && ratio >= 1 && std::isfinite(rho) &&
             std::isfinite(mu) && std::isfinite(gamma) && std::isfinite(dt) &&
@@ -303,8 +309,18 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
 
     if (full()) {
         return angular::exchange<rank>(state, gas, rho, mu, gamma, dt, ratio, slab, updated,
-            groups_, thermal_, work_, transfer_, kernel_.matrix, angular_.front());
+            groups_, thermal_, work_, kernel_.matrix, angular_.front(), pairs);
     }
+    if constexpr (rank <= 3) {
+        return lowSpeed(state, gas, rho, mu, gamma, dt, ratio, slab, updated);
+    }
+    throw std::logic_error("Grouped M4 requires full Comptonization");
+}
+
+template <int rank>
+int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas, double rho,
+    double mu, double gamma, double dt, double ratio, bool slab, Gas* updated) requires (rank <= 3) {
+    using namespace moment_detail;
     auto const c = getCodeConstants();
     double const gasUnit = rho * sqr(c.c), radUnit = gasUnit / ratio;
     double const tempFactor = (gamma - 1) * mu * c.amu / c.kB * sqr(c.c);
@@ -603,5 +619,6 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
 template class MultigroupExchange<1>;
 template class MultigroupExchange<2>;
 template class MultigroupExchange<3>;
+template class MultigroupExchange<4>;
 
 }    // namespace radiation

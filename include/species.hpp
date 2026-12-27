@@ -257,25 +257,29 @@ struct Block : Field {
         std::ranges::fill(increments[index].higher, 0.);
     }
 
-    // Temporary planes are independent of the number of species. Reuse
-    // the outgoing mass budget as a snapshot of one donor fraction.
+    // The flux planes also serve gravitational work. Only a mixture
+    // needs the two trailing planes for its donor fractions.
     double* total() {
-        return storage.data();
+        return storage.data() + (storage.size() - 2 * cells);
     }
     double* fraction() {
-        return storage.data() + cells;
+        return total() + cells;
     }
     double* flux(int dim) {
-        return storage.data() + (dim + 2) * cells;
+        return storage.data() + dim * cells;
     }
 
     // Physical lower faces need only one extra strip per direction.
-    void begin(int dimensions, size_t surface = 0) {
-        if (count > 1) {
+    void begin(int dimensions, size_t surface = 0, size_t massCells = 0) {
+        if (count > 1 || massCells) {
+            if (massCells)
+                cells = massCells;
             if (cells > storage.max_size() / (2 * dimensions + 2)) {
-                throw std::length_error("Invalid species flux size");
+                throw std::length_error("Invalid hydro mass flux size");
             }
-            storage.assign((dimensions + 2) * cells + dimensions * surface, 0.);
+            storage.assign((dimensions + (count > 1 ? 2 : 0)) * cells + dimensions * surface, 0.);
+            if (count <= 1)
+                return;
             size_t const faces = dimensions * (cells + surface);
             if (faces > transfers.max_size() / count)
                 throw std::length_error("Invalid species face count");
