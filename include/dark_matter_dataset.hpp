@@ -10,6 +10,7 @@
 
 #include <H5Cpp.h>
 
+#include "checkpoint_dataset.hpp"
 #include "dark_matter.hpp"
 
 namespace dark_matter::detail {
@@ -47,10 +48,7 @@ void transferParticles(H5::H5File &file, std::string const &path, double length,
         data.close();
     } else {
         auto data = file.openDataSet("particles");
-        if (H5Sextent_equal(data.getSpace().getId(), space.getId()) <= 0 ||
-            data.getDataType() != type || data.getStorageSize() != count * sizeof(Particle)) {
-            throw std::runtime_error("Incompatible particle data in " + path);
-        }
+        checkpoint::requireDataset(data, space, type, "particles", path);
         particles.resize(count);
         data.read(particles.data(), type);
         data.close();

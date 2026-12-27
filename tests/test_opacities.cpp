@@ -1,4 +1,6 @@
 #include <cmath>
+#include <limits>
+#include <stdexcept>
 
 #include <gtest/gtest.h>
 
@@ -34,6 +36,41 @@ void checkOpacities(Opacities const& result, double const kappa, double const ch
     EXPECT_NEAR(result.chi, chi, 1e-13 * chi);
     EXPECT_NEAR(result.scattering, scattering, 1e-13 * scattering);
     EXPECT_EQ(result.marshak, marshak);
+}
+
+TEST_P(OpacityUnits, InvalidLengthDoesNotChangeTheCurrentUnits) {
+    for (double length : {0., -1., std::numeric_limits<double>::infinity(),
+             std::numeric_limits<double>::quiet_NaN()}) {
+        EXPECT_THROW(setLengthScale(length), std::invalid_argument);
+        EXPECT_EQ(getUnits().code2cm(), GetParam());
+    }
+}
+
+TEST_P(OpacityUnits, NormalizedConstantsSurviveExtremeLengthScales) {
+    setLengthScale(1.);
+    auto const reference = getCodeConstants();
+    auto const &base = getUnits();
+    EXPECT_EQ(reference.g, getCgsConstants().g / (base.g2code() * sqr(base.s2code())));
+    double const force = getUnits().code2dyne();
+    for (double length : {0x1p-360, 0x1p360, 0x1p540}) {
+        setLengthScale(length);
+        auto const c = getCodeConstants();
+        EXPECT_DOUBLE_EQ(c.c, 1.);
+        EXPECT_DOUBLE_EQ(c.g, 1.);
+        EXPECT_DOUBLE_EQ(getUnits().code2dyne(), force);
+        EXPECT_DOUBLE_EQ(c.aR / length / length, reference.aR);
+        EXPECT_DOUBLE_EQ(shockOpacities(length).chi,
+            (3.115e-10 / 7.78e-10) * getUnits().code2g() / length);
+    }
+}
+
+TEST_P(OpacityUnits, HighTemperatureScatteringRemainsFinite) {
+    auto const cgs = getCgsConstants();
+    double const rho = density(1.);
+    double const temperature = 1.e160;
+    double const e = rho * (cgs.kB / cgs.amu / (cgs.c * cgs.c)) * temperature;
+    double const scattering = .2 * GetParam() / std::pow(temperature / 4.5e8, .86);
+    checkOpacities(opacities(rho, e, 1., 2., 0., 0.), 0., scattering, scattering);
 }
 
 TEST_P(OpacityUnits, RadiationConstantGivesCgsBlackbodyEnergyDensity) {

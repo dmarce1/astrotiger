@@ -18,9 +18,19 @@ set(CXX_FLAGS  ${ALL_FLAGS} -march=native)
 find_package(HDF5 REQUIRED COMPONENTS C CXX)
 find_path(SILO_INCLUDE_DIR silo.h REQUIRED)
 find_library(SILO_LIBRARY NAMES siloh5 silo REQUIRED)
+# Only the chemistry translation unit needs mathlib's periodic table.
+find_path(MATHLIB_INCLUDE_DIR mathlib/physics/periodic_table.hpp
+  HINTS "${PROJECT_SOURCE_DIR}/../mathlib/include"
+  PATHS "${PROJECT_SOURCE_DIR}/include/third_party" REQUIRED)
+add_library(chemistry STATIC src/chemistry.cpp)
+target_include_directories(chemistry PUBLIC ${PROJECT_SOURCE_DIR}/include PRIVATE ${MATHLIB_INCLUDE_DIR})
+target_compile_options(chemistry PRIVATE ${CXX_FLAGS}
+  $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+target_link_options(chemistry INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
+
 add_library(grid_io INTERFACE)
 target_include_directories(grid_io INTERFACE ${SILO_INCLUDE_DIR})
-target_link_libraries(grid_io INTERFACE HDF5::HDF5 ${SILO_LIBRARY})
+target_link_libraries(grid_io INTERFACE HDF5::HDF5 ${SILO_LIBRARY} chemistry)
 # CUDA-enabled HPX packages enable the CUDA language during discovery.
 list(APPEND CMAKE_SYSTEM_PROGRAM_PATH "/usr/local/cuda/bin")
 if(NOT DEFINED CMAKE_CUDA_STANDARD)
@@ -124,6 +134,7 @@ set(astrotiger_header
    include/amr_transfer.hpp
    include/box.hpp
    include/checkpoint.hpp
+   include/chemistry.hpp
    include/constants.hpp
    include/container_arithmetic.hpp
    include/definitions.hpp
@@ -503,6 +514,17 @@ if(BUILD_TESTING)
         PASS_REGULAR_EXPRESSION "steps=[1-9][0-9]* energy_residual=")
     endforeach()
   endforeach()
+  foreach(case crossing_beams emitting_sphere)
+    foreach(rank 1 2 3)
+      problem_test(VolumeP2_${case}_m${rank} --run.problem=${case}_3d_m${rank}
+        --grid.order=3 --grid.cellsPerAxis=4 --run.finalTime=.16)
+      set_tests_properties(Problems.VolumeP2_${case}_m${rank} PROPERTIES
+        PASS_REGULAR_EXPRESSION "space=P2 time_scheme=SSPRK3 modes=10")
+    endforeach()
+  endforeach()
+  problem_test(VolumeRejectOddP2 --run.problem=crossing_beams_3d_m1 --grid.order=3 --grid.cellsPerAxis=5)
+  problem_test(VolumeRejectOtherP2 --run.problem=point_source_3d_m2 --grid.order=3 --grid.cellsPerAxis=4)
+  set_tests_properties(Problems.VolumeRejectOddP2 Problems.VolumeRejectOtherP2 PROPERTIES WILL_FAIL TRUE)
   problem_test(VolumeCanonicalSuffix --run.problem=line_source_m3_3d --grid.cellsPerAxis=4
     --run.finalTime=.03)
   problem_test(VolumeDefaultMoment --run.problem=point_source_3d --grid.cellsPerAxis=4
@@ -636,6 +658,11 @@ if(BUILD_TESTING)
   problem_test(SpeciesOctree --run.problem=sedov_3d --grid.cellsPerAxis=8 --hydro.species=7
     --amr.levels=1 --amr.layout=octree --amr.subcycle=true --hydro.integrator=ader
     --grid.scale.initial=0.5 --grid.scale.rate=1 --run.finalTime=.00001)
+  problem_test(ChemicalMixtures --run.problem=sod "--hydro.composition={{0.75,H},{0.25,He}},H2"
+    --run.finalTime=.002)
+  problem_test(ChemicalCount --hydro.species=1 --hydro.composition=H,He)
+  problem_test(ChemicalFraction --hydro.composition={{0.5,C},{0.7,O}})
+  set_tests_properties(Problems.ChemicalCount Problems.ChemicalFraction PROPERTIES WILL_FAIL TRUE)
   problem_test(SpeciesNegative --hydro.species=-1)
   problem_test(SpeciesUnsupported --run.problem=gravity --hydro.species=3)
   set_tests_properties(Problems.SpeciesNegative Problems.SpeciesUnsupported PROPERTIES WILL_FAIL TRUE)
@@ -1082,6 +1109,7 @@ if(BUILD_TESTING)
     tests/test_literature_hydro.cpp
     tests/test_volume_hydro.cpp
     tests/test_volume_setup.cpp
+    tests/test_volume_radiation_dg.cpp
     src/volume_radiation_setup.cpp
     tests/test_literature_radiation.cpp
     tests/test_srhd.cpp
@@ -1121,6 +1149,7 @@ if(BUILD_TESTING)
     tests/test_ader.cpp
     tests/test_physics.cpp
     tests/test_options.cpp
+    tests/test_chemistry.cpp
     tests/test_species.cpp
     tests/test_opacities.cpp
     src/opacities.cpp
