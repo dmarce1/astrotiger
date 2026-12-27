@@ -83,6 +83,11 @@ namespace {
 #endif
         {"linear_gr_wave", 1, {32, 3}, runLinearGr, "harmonic 1PM transverse gravitational wave"},
         {"grhd_linear_gr", 0.25, {32, 3}, runLinearGrHydro, "Valencia GRHD + harmonic 1PM density mode"},
+        {"grhd_poisson", 0.25, {32, 3}, runGrhdPoisson, "Valencia GRHD + scalar Poisson gauge"},
+#ifdef ASTROTIGER_POISSON_FFTW
+        {"grhd_poisson_2d", 0.25, {16, 3}, runGrhdPoisson, "2D Valencia + scalar Poisson gauge"},
+        {"grhd_poisson_3d", 0.25, {8, 3}, runGrhdPoisson, "3D Valencia + scalar Poisson gauge"},
+#endif
         {"linear_gr_source", 1, {32, 3}, runLinearGr, "harmonic 1PM moving stress-energy mode"},
         {"sod", 0.125, kHydro, runHydro, "periodic Sod shock tube", true},
         {"sedov", 0.1, kHydro, runHydro, "cylindrical Sedov blast", true},
@@ -587,7 +592,8 @@ void run(Options const& options) {
                 "--output.interval requires hydro, MHD or Cartesian gray snapshots, or TOV or black hole histories");
         }
         auto integrator = p.solve == runFld ? "backward_euler" : p.solve == runGrRad ? "grrad" : p.solve == runMcfld ? "mcfld" :
-            (volumeP2 || puncture) ? "ssprk3" : spacetime ? "ader" : options.hydro.integrator.c_str();
+            (volumeP2 || puncture || p.solve == runGrhdPoisson) ? "ssprk3" :
+            spacetime ? "ader" : options.hydro.integrator.c_str();
 #ifdef ASTROTIGER_NUCLEAR
         if (p.solve == runNuclearBurn) {
             integrator = nuclear::name == "net90" ? "net90" : "VODE";
