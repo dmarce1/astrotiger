@@ -285,6 +285,11 @@ if(BUILD_TESTING)
       --compare $<TARGET_FILE:compare_patch_fields> --threads 1 --launcher "${ASTROTIGER_AMR_LAUNCHER}"
       ${amr_check_options})
     set_tests_properties(AmrDistributed.Checkpoints PROPERTIES PROCESSORS 2 TIMEOUT 600)
+    add_test(NAME AmrDistributed.HydroOverlap COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/bench_hydro_overlap.py $<TARGET_FILE:astrotiger>
+      --comparator $<TARGET_FILE:compare_patch_fields> --threads 2 --launcher 2 "${ASTROTIGER_AMR_LAUNCHER}"
+      --verify --profile --width 16 --block 4 --end 1e-5)
+    set_tests_properties(AmrDistributed.HydroOverlap PROPERTIES PROCESSORS 2 TIMEOUT 120)
     separate_arguments(amr_launcher NATIVE_COMMAND "${ASTROTIGER_AMR_LAUNCHER}")
     set_property(TARGET amr_radiation_overlap PROPERTY EXCLUDE_FROM_ALL FALSE)
     add_test(NAME AmrDistributed.RadiationOverlap COMMAND ${amr_launcher}

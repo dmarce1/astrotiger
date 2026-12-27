@@ -939,6 +939,16 @@ public:
                 return;
         }
 #endif
+        aderVolume<useLimiter>(dt, source, sample);
+        aderInterior(dt, sample);
+    }
+private:
+    // The predictor determines every outgoing trace. Interior faces
+    // update the trial state without modifying the space-time modes.
+    template <bool useLimiter, typename Source>
+    void aderVolume(Type dt, Source const& source, amr::RotationSample<kModeCount> sample)
+        requires(kAder)
+    {
         Type const scale = kTwo * dt / cellWidth_;
         if constexpr (interiorWidth > 0)
             species_.begin(kDimensionCount, kPhysical ? interior.volume() / interiorWidth : 0);
@@ -1009,6 +1019,9 @@ public:
                 }
             }, sample);
         });
+    }
+    void aderInterior(Type dt, amr::RotationSample<kModeCount> sample) requires(kAder) {
+        Type const scale = kTwo * dt / cellWidth_;
         for (int dim = 0; dim < kDimensionCount; ++dim) {
             auto const stride = interior.strides()[dim];
             aderFaces(dim, interior.shrink(dim, {1, 0}), -stride, scale, sample);
@@ -1020,6 +1033,7 @@ public:
         finishSpeciesTransport(scale);
 #endif
     }
+public:
     template <bool useLimiter = true, typename Source = std::nullptr_t>
     Subgrid& aderStep(Type dt, Source const& source = nullptr)
         requires(kAder && interiorWidth > 0)
@@ -1100,6 +1114,12 @@ public:
             }
         }
 #endif
+        prepareDerivative(timeStepSize, stageIndex);
+        computeTimeDerivative(timeStepSize, stageStates_[stageIndex], false, faceData...);
+        return stageStates_[stageIndex];
+    }
+private:
+    void prepareDerivative(Type const& timeStepSize, int stageIndex) {
         if constexpr (kMHD) {
             ct_.start(stageIndex);
         }
@@ -1115,9 +1135,8 @@ public:
                 species_.template prepare<dimensionCount, kModeCount, degree, Integrator>(
                     stageIndex, np1State_.getDensity());
         }
-        computeTimeDerivative(timeStepSize, stageStates_[stageIndex], false, faceData...);
-        return stageStates_[stageIndex];
     }
+public:
     template <bool useLimiter = true>
     Subgrid& subStep(Type const& timeStepSize, int stageIndex, auto const&... faceData) {
         prepareStage(stageIndex);

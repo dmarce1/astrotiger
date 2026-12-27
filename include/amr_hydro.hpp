@@ -274,7 +274,8 @@ private:
     cosmology::ScaleFactor scale_;
     std::optional<distributed::Partition<D>> partition_;
     enum class Trace { state, predictor, rkStart, rkFirst, rkSecond, limitedStart, limited };
-    void exchangeTraces(int start, Trace what);
+    void exchangeTraces(int start, Trace what,
+        distributed::InteriorWork const *during = nullptr);
     template <typename F>
     void checkedPhase(F const &work);
     template <typename F>

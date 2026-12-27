@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <limits>
 #include <memory>
@@ -11,6 +12,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <valarray>
@@ -85,7 +87,8 @@ void HydroImpl<I, D, Model>::checkedPhase(F const &work) {
 }
 
 template <typename I, int D, template <typename, int> class Model>
-void HydroImpl<I, D, Model>::exchangeTraces(int start, Trace what) {
+void HydroImpl<I, D, Model>::exchangeTraces(
+    int start, Trace what, distributed::InteriorWork const *during) {
     if (!partition_) {
         return;
     }
@@ -160,7 +163,7 @@ void HydroImpl<I, D, Model>::exchangeTraces(int start, Trace what) {
             }
         }
     };
-    partition_->halos(start, layout_, count, extra, visit);
+    partition_->halos(start, layout_, count, extra, visit, during);
 }
 
 template <typename I, int D, template <typename, int> class Model>
@@ -1202,6 +1205,15 @@ void sampleRotation(std::span<Schedule> levels, cosmology::ScaleFactor const& sc
     }
 }
 
+// The schedule is local to each worker. Both orders use the same HPX
+// generations and payloads, even on a locality with no active patches.
+bool overlapHydro() {
+    static auto const setting = std::getenv("ASTROTIGER_AMR_HYDRO_OVERLAP");
+    if (setting && std::string_view(setting) == "0") return false;
+    if (setting && std::string_view(setting) == "1") return true;
+    return patchWorkers() == 1;
+}
+
 #ifdef ASTROTIGER_CUDA
 // A GPU limiter can decline a numerically marginal stencil that the
 // production host transform can resolve without reducing the time step.
@@ -1297,6 +1309,7 @@ void HydroImpl<I, D, Model>::attempt(
     [[maybe_unused]] bool distributedGpu, [[maybe_unused]] bool retainMass,
     [[maybe_unused]] bool replayCpu) {
     bool const local = finest > coarsest;
+    bool const overlap = partition_ && !distributedGpu && overlapHydro();
     bool const varying = varyingRotation();
     // The spatial fluxes already balance the first moments across mortars.
     // A local space-time predictor or asynchronous RK stages, however, need
@@ -1503,24 +1516,30 @@ void HydroImpl<I, D, Model>::attempt(
                 onOwners([&](size_t p) {
                     int const level = region(p).level;
                     if (level >= start) {
-                        grids_[p].aderPredict(stepSize(level), nullptr, sample(level));
+                        if (overlap)
+                            grids_[p].template aderVolume<true>(stepSize(level), nullptr, sample(level));
+                        else
+                            grids_[p].aderPredict(stepSize(level), nullptr, sample(level));
                     }
                 });
             });
-            exchangeTraces(start, Trace::predictor);
-            if (drift) {
+            // Publish predictors before solving internal faces. Keep the
+            // shared interfaces after unpack, including both fine halves.
+            auto const interiors = [&] {
                 onOwners([&](size_t p) {
                     int const level = region(p).level;
-                    if (level >= start) {
-                        auto const &grid = grids_[p];
+                    if (level < start) return;
+                    auto &grid = grids_[p];
+                    if (overlap) grid.aderInterior(stepSize(level), sample(level));
+                    if (drift)
                         moments_[p].drift(grid.spaceTime_,
                             -stepSize(level) * Moments::volume(grid.cellWidth_));
-                    }
                 });
-            }
-            // Each fine step contributes directly to the pending coarse
-            // corrector. Neither a coarse Riemann solve nor reflux is needed.
+            };
             checkedPhase([&] {
+                distributed::InteriorWork const work(interiors);
+                exchangeTraces(start, Trace::predictor, overlap ? &work : nullptr);
+                if (!overlap && drift) interiors();
 #ifdef ASTROTIGER_CUDA
                 if (batch) {
                     if (distributedGpu)
@@ -1679,17 +1698,33 @@ void HydroImpl<I, D, Model>::attempt(
                         onOwners([&](size_t p) {
                             int const level = region(p).level;
                             if (level >= start) {
-                                grids_[p].stageDerivative(stepSize(level), s);
+                                auto &grid = grids_[p];
+                                if (overlap) {
+                                    grid.enforceRealizability();
+                                    grid.prepareDerivative(stepSize(level), s);
+                                } else {
+                                    grid.stageDerivative(stepSize(level), s);
+                                }
                             }
                         });
                     }
                 });
-                // stageDerivative can further rescale higher modes to make
-                // SRHD quadrature states admissible. Send those final traces
-                // before either owner evaluates the common Riemann problem.
-                // The original RK snapshot still anchors the coarse predictor.
-                exchangeTraces(start, s ? Trace::limited : Trace::limitedStart);
+                // Send only admissible traces. The remaining local derivative
+                // writes this stage's increment and leaves those traces intact.
+                // Drain the exchange before the existing face failure vote.
+                auto const interiors = [&] {
+                    onOwners([&](size_t p) {
+                        int const level = region(p).level;
+                        if (level >= start) {
+                            auto &grid = grids_[p];
+                            grid.computeTimeDerivative(stepSize(level), grid.stageStates_[s], false);
+                        }
+                    });
+                };
                 checkedPhase([&] {
+                    distributed::InteriorWork const work(interiors);
+                    exchangeTraces(start, s ? Trace::limited : Trace::limitedStart,
+                        overlap ? &work : nullptr);
 #ifdef ASTROTIGER_CUDA
                     if (batch) {
                         if constexpr (supportsBatch) {
