@@ -317,8 +317,8 @@ namespace {
 }    // namespace
 
 void runAmrGravity(Run const &run) {
-    if (getOptions().amr.distributed && getOptions().gravity.solver != gravity::Method::multigrid)
-        throw std::invalid_argument("Distributed AMR gravity requires multigrid");
+    if (getOptions().amr.distributed)
+        amr::distributed::PeriodicPoisson::checkMethod(getOptions().gravity.solver);
     PeriodicProblem const problem(run);
     if (!problem.wave && !problem.cosmology && run.name != "sod_3d" && run.name != "sedov_3d") {
         throw std::invalid_argument("AMR self-gravity requires a periodic 3D hydro problem");
