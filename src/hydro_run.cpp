@@ -242,6 +242,8 @@ static void runHelmholtz(Run const &run) {
                     "hydro.densityUnit=%.12g hydro.velocityUnit=%.12g\n",
             h.abar, h.zbar, h.densityUnit, h.velocityUnit);
     }
+    if (h.sahaH2)
+        std::printf("hydro.sahaH2=true\n");
     if (h.localSaha) {
         std::printf("hydro.sahaMixture=local\n");
     } else if (!h.sahaMixture.empty()) {

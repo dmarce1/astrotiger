@@ -250,6 +250,8 @@ ionized plasma. The result is the mass per particle in atomic mass units.
   the gas at RK stages, volume nodes and both sides of each face. This
   affects pressure recovery, acoustic speeds and fluxes. For example,
   fully ionized `H2` contributes two nuclei and two electrons.
+  With `hydro.sahaH2=true`, equilibrium hydrogen molecules each count
+  as one particle in the molecular weight.
 * Silo includes `mean_molecular_weight` for local compositions. This uses
   the cell-average partial densities and, for local Saha, the cell-average
   gas state. The diagnostic needs no additional checkpoint arrays.
@@ -768,6 +770,7 @@ pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
 | `hydro.abar` | 12 | Mean mass number Ā |
 | `hydro.zbar` | 6 | Mean ion charge Z̄ |
 | `hydro.sahaMixture` | unset | Equilibrium ionization using `local` or a fixed list of X:A:Z triples |
+| `hydro.sahaH2` | false | Include H₂ dissociation equilibrium with either Saha mixture |
 | `hydro.densityUnit` | 10⁵, or 10⁻⁴ for Sedov | Density unit ρ₀ in g/cm³ |
 | `hydro.velocityUnit` | 2 × 10⁸ | Velocity unit v₀ in cm/s |
 
@@ -813,7 +816,9 @@ with the same EOS, composition and unit scales. The HDF5 reader verifies
 the units and the selected composition model. Both local modes use the
 checkpointed species data and ordered labels. The stored
 `(helmholtz_abar, helmholtz_zbar)` pair identifies local full ionization
-with `(0, 0)` and local Saha with `(-1, 0)`. Run `python3 benchmark/check_molecular_weight.py
+with `(0, 0)` and local atomic Saha with `(-1, 0)`. When
+`hydro.sahaH2` is enabled, the stored second value is −3 for either
+local or fixed Saha. Use the same setting on restart. Run `python3 benchmark/check_molecular_weight.py
 build_helm/astrotiger` for uniform and AMR checks with h5py and NumPy.
 Add `--launcher "hpxrun.py -p tcp"` for a two-locality comparison on
 an HPX build with the TCP parcelport.
@@ -833,14 +838,16 @@ give each transported species a composition and select `local`.
 At each gas sample the solver normalizes the partial densities and sums
 nuclei per unit mass for each element. Each isotope contributes according
 to its own mass. Isotopes of the same element share the ionization stages.
-Molecules dissociate completely, so `HD` supplies two hydrogen nuclei.
+By default molecules dissociate completely, so `HD` supplies two
+hydrogen nuclei. Enable [molecular equilibrium](#molecular-hydrogen-equilibrium)
+to let those nuclei form H₂.
 The equilibrium solve determines the free charge even for labelled ions
 such as `H+`. It leaves all transported densities unchanged.
 
 As in [SNEC §6](https://stellarcollapse.org/codes/snec_notes-1.00.pdf#page=22),
 the elemental abundances enter charge neutrality. Ā and nuclear Z̄ stay
 fixed during each thermodynamic solve. With q̄ free electrons per nucleus,
-the resulting molecular weight is μ = Ā/(1 + q̄). All constituents must
+the atomic gas has molecular weight μ = Ā/(1 + q̄). All constituents must
 have nuclear charge 1 through 30 (H through Zn). Omit `hydro.abar` and
 `hydro.zbar` in both Saha modes.
 
@@ -887,6 +894,48 @@ pressure, energy, heat capacity or squared wave speed. In cold dense matter
 the density-ionization prescription and suppression of a Coulomb correction
 that would give nonpositive pressure can produce multiple roots. A pressure
 initialization must also reproduce the requested pressure after energy recovery.
+
+###### Molecular hydrogen equilibrium
+
+Set `hydro.sahaH2=true` with either `hydro.sahaMixture=local` or a fixed
+list of triples. For example, this Sod run starts in a cool molecular gas.
+
+```sh
+./build_helm/astrotiger --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.composition=H2 --hydro.sahaMixture=local --hydro.sahaH2=true \
+  --hydro.densityUnit=1e-4 --hydro.velocityUnit=4e5 --run.finalTime=.00001
+```
+
+Silo's `equilibrium_h2_fraction` gives the **fraction of hydrogen nuclei
+bound in H₂**, 2 n(H₂)/n(H,total), or zero in cells without hydrogen.
+This equilibrium diagnostic and `mean_molecular_weight` use the cell-mean
+gas state. The EOS does not change the transported species. For example,
+a cell labelled `H` can form molecules and one labelled `H2` can dissociate.
+All hydrogen isotopes contribute to the same hydrogen pool by number.
+This approximation uses the H₂ spectrum for all pairs and does not model
+separate HD or D₂ equilibria, molecular ions or other bound molecules.
+
+At each temperature and trial electron chemical potential, let a be the
+neutral fraction of the unbound hydrogen. The Saha solver finds the
+unbound fraction y from 1 − y = 2 n(H,total) a² y² / K(T), simultaneously
+with charge neutrality. K = n(H)²/n(H₂) uses the ideal-gas equilibrium
+constant and dissociation energy 4.478007 eV from
+[Barklem & Collet (2016), Eq. 7 and Table 1](https://arxiv.org/pdf/1602.03304#page=3).
+The partition sum includes bound rotational and vibrational levels of
+the electronic ground state with equilibrium ortho and para weights,
+using [Popovas & Jørgensen (2016), Eqs. 36–39 and Table 2](https://arxiv.org/pdf/1607.04479#page=15).
+
+Every molecule removes one particle from the atomic gas, giving
+μ = Ā / (1 + q̄ − n(H₂)/n(nuclei)). The molecular ground state sets the
+zero of hydrogen energy. Dissociated hydrogen carries half the dissociation
+energy per nucleus, including when ionized. Internal excitation, binding
+and particle counts enter the energy and pressure derivatives used for
+sound speed. This model retains the Saha temperature floor of 1,000 K
+and the original empirical pressure-ionization and Coulomb terms.
+The [tests](tests/test_saha.cpp) compare K to independent thermochemistry
+for [atomic H](https://webbook.nist.gov/cgi/cbook.cgi?ID=C12385136&Mask=1)
+and [H₂](https://webbook.nist.gov/cgi/cbook.cgi?ID=C1333740&Mask=1)
+from the NIST Chemistry WebBook.
 
 #### Planar Noh wall shock
 

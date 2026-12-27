@@ -58,3 +58,11 @@ check_run(2 ${local} ${labels} ${resume})
 set(full --hydro.eos=helmholtz --hydro.densityUnit=0.0001 --hydro.velocityUnit=1250000)
 check_run("Incompatible helmholtz_abar" ${full} ${labels} ${resume})
 check_run("Incompatible helmholtz_abar" ${ini} ${labels} ${resume})
+
+# The new energy reference must be selected consistently on restart.
+check_run("sahaH2 requires" ${full} --hydro.sahaH2=true)
+check_run("Incompatible helmholtz_zbar" ${local} ${labels} --hydro.sahaH2=true ${resume})
+set(molecular ${local} ${labels} --hydro.sahaH2=true --hydro.velocityUnit=400000)
+check_run(1 ${molecular} --checkpoint.interval=1)
+check_run(2 ${molecular} ${resume})
+check_run("Incompatible helmholtz_zbar" ${local} ${labels} --hydro.velocityUnit=400000 ${resume})

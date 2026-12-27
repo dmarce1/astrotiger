@@ -99,6 +99,7 @@ struct Options {
         };
         std::vector<Nucleus> sahaMixture;    // Explicit fixed composition.
         bool localSaha = false;
+        bool sahaH2 = false;    // Equilibrate H2 with neutral and ionized hydrogen.
         chemistry::Composition::Ionization sahaProjection;
         void useLocalSaha() {
             if (composition.empty())
@@ -211,7 +212,7 @@ struct Options {
         ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning & hydro.species;
         ar & hydro.valenciaLimiter & hydro.shockThreshold & hydro.atmosphereDensity;
         ar & hydro.atmospherePressure & hydro.atmosphereCutoff & hydro.maxMagnetization;
-        ar & hydro.composition & hydro.fixedPlasma & hydro.localSaha;
+        ar & hydro.composition & hydro.fixedPlasma & hydro.localSaha & hydro.sahaH2;
         if constexpr (requires { ar >> hydro.localSaha; }) {
             if (hydro.localSaha)
                 hydro.useLocalSaha();
