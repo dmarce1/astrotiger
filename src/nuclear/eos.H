@@ -19,14 +19,15 @@ inline constexpr double mindens = helmholtz::minimum_electron_density;
 }    // namespace EOSData
 
 template <class State>
-AMREX_GPU_DEVICE void eos(eos_input_t input, State& state) {
+AMREX_GPU_HOST_DEVICE void eos(eos_input_t input, State& state) {
     composition(state);
+    helmholtz::Composition const mix{state.abar, state.zbar};
 #ifdef __CUDA_ARCH__
     auto const& table = nuclear::gpu::microTable;
     auto& error = nuclear::gpu::microError();
     auto status = helmholtz::Status::success;
     if (input == eos_input_re) {
-        status = helmholtz::temperature(table, state.rho, state.e, {state.abar, state.zbar},
+        status = helmholtz::temperature(table, state.rho, state.e, mix,
             helmholtz::Variable::energy, helmholtz::Component::total, state.T, {}, state.T);
     } else if (input != eos_input_rt) {
         status = helmholtz::Status::invalid_input;
@@ -45,12 +46,12 @@ AMREX_GPU_DEVICE void eos(eos_input_t input, State& state) {
 #else
     auto const& table = nuclear::detail::eos();
     if (input == eos_input_re) {
-        state.T =
-            table.temperature_from_energy(state.rho, state.e, {state.abar, state.zbar}, state.T);
+        state.T = table.temperature_from_energy(state.rho, state.e, mix, state.T);
     } else if (input != eos_input_rt) {
         throw std::logic_error("Unsupported nuclear EOS input");
     }
-    auto const gas = table.evaluate({state.T, state.rho, state.abar, state.zbar});
+    helmholtz::Input const point{state.T, state.rho, state.abar, state.zbar};
+    auto const gas = table.evaluate(point);
 #endif
     auto const& energy = gas.total.energy;
     if (input == eos_input_rt) {

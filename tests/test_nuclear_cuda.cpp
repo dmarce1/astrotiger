@@ -46,6 +46,8 @@ TEST(NuclearCuda, ThermalAndNetworkSpecificRates) {
     if (!astro_cuda::available())
         GTEST_SKIP();
     compare(1.e7, 1.e9, 1.e-8, "{{0.98,He-4},{0.02,C-12}}");
+    // A few percent self-heating also exercises net90's internal 1% substeps.
+    compare(1.e7, 1.e9, 2.e-6, "{{0.98,He-4},{0.02,C-12}}");
     compare(1.e7, 1.6e9, 1.e-8, "{{0.5,C-12},{0.5,O-16}}");
     if (name == "cno_he_burn_34am")
         compare(1.e4, 1.e8, 1., "O-15");

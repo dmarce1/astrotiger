@@ -69,10 +69,14 @@ else()
   set(m "${microphysics_SOURCE_DIR}")
   set(network "${m}/networks/${directory}")
   set(headers "${gen}/AMReX_Config.H" "${gen}/network_properties.H" "${gen}/extern_parameters.H")
+  if(NOT net STREQUAL "aprox13")
+    list(APPEND headers "${gen}/partition_functions.H" "${gen}/table_rates.H")
+    set(table_sources "${network}/partition_functions.H" "${network}/table_rates.H")
+  endif()
   add_custom_command(OUTPUT ${headers}
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/prepare_microphysics.py"
             "${m}" "${network}" "${gen}"
-    DEPENDS prepare_microphysics.py "${network}/${species}" "${network}/_parameters"
+    DEPENDS prepare_microphysics.py ${table_sources} "${network}/${species}" "${network}/_parameters"
       "${m}/networks/general_null/network_header.template" "${m}/networks/general_null/write_network.py"
       "${m}/networks/general_null/network_param_file.py" "${m}/util/build_scripts/write_probin.py"
       "${m}/util/build_scripts/runtime_parameters.py" "${m}/networks/_parameters"

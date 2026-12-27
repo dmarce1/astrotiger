@@ -23,6 +23,16 @@ def generate(micro, network, output):
         raise ValueError("Unexpected Microphysics isotope array declarations")
     props.write_text(text.replace(marker, "HIP_CONSTEXPR AMREX_GPU_CONSTANT"))
 
+    if network.name != "aprox13":
+        # Upstream uses inline device arrays for the partition functions and
+        # weak rates. A single CUDA translation unit needs internal linkage
+        # without relocatable device code. Keep its tables private to the
+        # kernel even when a CPU provider with the same names is linked.
+        for name in ("partition_functions.H", "table_rates.H"):
+            source = (network / name).read_text()
+            (output / name).write_text(source.replace(
+                "inline AMREX_GPU_DEVICE ", "static AMREX_GPU_DEVICE "))
+
     # AMReX Base headers only. No grid, parallel runtime or parameter parser.
     (output / "AMReX_Config.H").write_text(
         "#pragma once\n#define AMREX_SPACEDIM 3\n#define BL_SPACEDIM 3\n"
