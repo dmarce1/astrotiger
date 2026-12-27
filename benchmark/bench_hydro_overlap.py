@@ -32,7 +32,7 @@ def collect_profile(output, sites):
             for key in PROFILE_FIELDS:
                 total[key] = total.get(key, 0) + float(row[key])
     if set(workers) != set(range(sites)):
-        raise RuntimeError(f"Incomplete worker profile for {sites} localities")
+        raise RuntimeError(f"Incomplete worker profile for {sites} localities\n{output[-2500:]}")
     result = {}
     for key in PROFILE_FIELDS:
         values = [s[key] for s in workers.values()]
@@ -43,6 +43,11 @@ def collect_profile(output, sites):
         else:
             result[key] = f"{max(values):.9f}"
     return result
+
+
+def rank_logs(directory):
+    return "".join("\n" + path.read_text(errors="replace")
+                   for path in Path(directory).glob("amr_rank_*.log"))
 
 
 def compare(args, method, writer):
@@ -59,6 +64,10 @@ def compare(args, method, writer):
     if args.peak_rss:
         driver = ["/usr/bin/time", "-f", "hydro_peak_kib=%M", *driver]
     plans = [(1, "local", driver)]
+    if args.profile or args.peak_rss:
+        # Keep each locality's diagnostics intact. The launcher can interleave
+        # stderr and stdout even within a single amr_worker record.
+        driver = ["/bin/sh", "-c", 'exec "$@" 2>"amr_rank_$.log"', "rank", *driver]
     for count, launch in args.launcher:
         sites = int(count)
         command = [*shlex.split(launch), *driver, f"--hpx:localities={sites}",
@@ -78,8 +87,12 @@ def compare(args, method, writer):
                 os.environ["ASTROTIGER_AMR_HYDRO_OVERLAP"] = "1" if mode == "overlap" else "0"
                 with tempfile.TemporaryDirectory(dir=root) as wd:
                     start = time.perf_counter()
-                    output = run(command, wd)
+                    try:
+                        output = run(command, wd)
+                    except RuntimeError as exc:
+                        raise RuntimeError(f"{exc}\n{rank_logs(wd)[-2500:]}") from exc
                     elapsed = time.perf_counter() - start
+                    output += rank_logs(wd)
                     summary = diagnostics(output)
                     if reference is not None and summary != reference:
                         raise RuntimeError(f"{method} {mode} changed diagnostics: {summary} vs {reference}")
