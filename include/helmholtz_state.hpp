@@ -211,17 +211,23 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
     }
 
     HelmholtzState flux(int axis, Closure const& gas) const {
-        T const v = getMomentum(axis) / getDensity();
+        return fluxWithVelocity(axis, gas, getMomentum(axis) / getDensity());
+    }
+
+private:
+    HelmholtzState fluxWithVelocity(int axis, Closure const& gas, T const& v) const {
+        using std::fma;
         HelmholtzState f;
+        // The normal momentum flux adds two nonnegative contributions.
         for (int d = 0; d < dimensions; ++d) {
-            f[d] = v * getMomentum(d);
+            f[d] = d == axis ? fma(v, getMomentum(d), gas.pressure) : v * getMomentum(d);
         }
-        f[axis] += gas.pressure;
         f[dimensions] = getMomentum(axis);
         f.back() = v * (getEnergy() + gas.pressure);
         return f;
     }
 
+public:
     // HLLC with Davis's two-sided acoustic estimates. The contact and star
     // fluxes follow from the jump conditions and need no gamma-law Roe state.
     friend HelmholtzState solveRiemannProblem(HelmholtzState const& left,
@@ -234,16 +240,17 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
         using std::experimental::where;
         auto const l = left.eigenvalues(axis, a);
         auto const r = right.eigenvalues(axis, b);
+        T const& vl = l[1];
+        T const& vr = r[1];
         T const lo = min(l.lower(), r.lower());
         T const hi = max(l.upper(), r.upper());
         if (all_of(lo >= 0)) {
-            return left.flux(axis, a);
+            return left.fluxWithVelocity(axis, a, vl);
         }
         if (all_of(hi <= 0)) {
-            return right.flux(axis, b);
+            return right.fluxWithVelocity(axis, b, vr);
         }
 
-        T const vl = l[1], vr = r[1];
         T const ql = left.getDensity() * (vl - lo);
         T const qr = right.getDensity() * (hi - vr);
         auto const inside = lo < 0 && hi > 0;
@@ -273,8 +280,8 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
         T const weight = outer * inverse;
         T const pressureFlux = weight * pressure;
         T const stateWeight = speed * weight, fluxWeight = speed * inverse;
-        auto const fl = left.flux(axis, a);
-        auto const fr = right.flux(axis, b);
+        auto const fl = left.fluxWithVelocity(axis, a, vl);
+        auto const fr = right.fluxWithVelocity(axis, b, vr);
         HelmholtzState result;
         for (int f = 0; f < fieldCount(); ++f) {
             T u = left[f];

@@ -210,9 +210,13 @@ namespace {
     // https://srd.nist.gov/jpcrdreprint/1.556017.pdf#page=10
     Internal vibrations(std::array<double, 3> const& modes, double t) {
         Internal q{1, 0, 0};
-        for (double mode : modes) {
-            double const theta = mode * hc, x = theta / t;
-            double const inverse = 1 / std::expm1(x);
+        // The degenerate mode of each of H3+ and D3+ contributes twice.
+        // Reuse the Boltzmann factor without regrouping their sums.
+        double inverse = 0;
+        for (std::size_t i = 0; i < modes.size(); ++i) {
+            double const theta = modes[i] * hc, x = theta / t;
+            if (i == 0 || modes[i] != modes[i - 1])
+                inverse = 1 / std::expm1(x);
             q.sum *= 1 + inverse;
             q.excitation += theta * inverse;
             q.cv += x * x * inverse * (1 + inverse);
@@ -563,6 +567,7 @@ namespace {
             auto const* chi = atomic::potential + z * (z - 1) / 2;
             auto const* g = atomic::weight + (z - 1) * (z + 2) / 2;
             double const cap = 200.0 / z;
+            double saturated = 0;    // Same cap for every stage of this element.
             Moment norm, charge, energy;
             // One downward pass through all Z+1 stages. Differentiate the
             // normalized moments, including the response of the denominator.
@@ -579,7 +584,9 @@ namespace {
                     break;
                 }
                 if (exponent > 200) {
-                    w *= std::pow(10.0, cap);
+                    if (saturated == 0)
+                        saturated = std::pow(10.0, cap);
+                    w *= saturated;
                 } else {
                     w *= (double(g[q - 1]) / g[q]) * std::exp(std::min(cap, exponent));
                     if (exponent < cap) {
