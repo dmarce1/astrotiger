@@ -64,8 +64,8 @@ outside the solver's scope.
 
 ## Periodic 2LPT initial conditions
 
-With local FFTW3 available, select the generator explicitly for the uniform
-single-locality dark matter problem. For example, the following command
+With FFTW3 available, select the generator explicitly for the uniform
+dark matter problem. For example, the following command
 starts 32³ particles at redshift 49 in a 100 Mpc periodic cube.
 
 ```sh
@@ -95,9 +95,9 @@ and all Fourier work, even in builds without FFTW3.
 The [generator](include/lpt.hpp) in the `lpt` target adapts CosmicTiger's
 `src/cosmology/initialize.cpp`, `cosmictiger/cosmology/linear_power.hpp`
 and `cosmictiger/cosmology/lpt.hpp` at the revision above. This port samples
-one collisionless species on the Fourier lattice. It omits glass, gas and
-distributed initial conditions. It uses double precision and local FFTW3,
-with independent wavenumber integrations on the local HPX workers.
+one collisionless species on the Fourier lattice. It omits glass and gas.
+The serial reference uses double-precision FFTW3 with independent
+wavenumber integrations on the local HPX workers.
 
 1. Solve the signed transfers at the initial epoch and today on the same
    logarithmic grid. Form δcb = (1 − fb) δc + fb δb and
@@ -115,6 +115,55 @@ with independent wavenumber integrations on the local HPX workers.
    f₂ ≈ 2 [Ωm / (Ωm + a³ (1 − Ωm))]^(6/11). The EB input already includes
    growth to the initial epoch. See [Jenkins §2.1](https://arxiv.org/pdf/0910.0258#page=2)
    and [Crocce, Pueblas and Scoccimarro, Appendix A](https://arxiv.org/pdf/astro-ph/0606505#page=13).
+
+## Distributed generation with hpxfft
+
+Configure with `ASTROTIGER_DISTRIBUTED_2LPT=ON` for multi-locality starts.
+The default build still uses local FFTW3. The distributed build uses the
+[pinned HPX 2 FFTW3 submodule](hpxfft) for both local and distributed
+transforms. It shares a single build with `ASTROTIGER_BUILD_PHYSICS_MMS`.
+Use double precision and HPX 2 with networking enabled, the MPI parcelport
+enabled, the TCP parcelport disabled and allocator caching disabled
+(`HPX_ALLOCATOR_SUPPORT_WITH_CACHING=OFF`). The pin checks that HPX 2.0.0
+includes the scheduler shutdown fix (HPX #7864).
+
+```sh
+git submodule update --init --recursive -- hpxfft
+./hpxfft/hpx/prepare-codelets.sh
+cmake -S . -B build-lpt -DCMAKE_BUILD_TYPE=Release -DHPX_DIR="$HPX_DIR" \
+  -DASTROTIGER_DISTRIBUTED_2LPT=ON -DASTROTIGER_AMR_LAUNCHER="mpiexec -n 2"
+cmake --build build-lpt --target astrotiger lpt_tests lpt_distributed_tests
+mpiexec -n 2 ./build-lpt/astrotiger --hpx:localities=2 --hpx:threads=1 \
+  --hpx:ini=hpx.parcel.mpi.enable=1 --run.problem=dark_matter --run.mode=2lpt \
+  --initial.particleCount=32768 --grid.boxLength=100 --run.finalTime=4
+ctest --test-dir build-lpt -R '^LptDistributed[.]' --output-on-failure
+```
+
+The console starts a single collective on fresh runs with multiple HPX
+localities. Each locality solves a cyclic subset of the log-k grid, shares
+three scalars per sample and integrates σ₈ in the original order. Gaussian
+draws use global Fourier indices. The [transposed layout](https://fftw.org/fftw3_doc/Transposed-distributions.html)
+keeps the complex field in y slabs and the real field in x slabs, saving a
+redistribution per transform. Each locality stores only its own portions
+of the Fourier fields, Hessian products and particle lattice. The common
+one-dimensional spectrum and squared-radius lookup tables have no N³ term.
+
+For a distributed consumer, call `dark_matter::generate2LptSlab` once per
+initial HPX locality, in the same order with identical arguments.
+Serialize calls with other FFTW planning or cleanup. Even a site with no
+rows participates. Each block contains the particles of its original
+Lagrangian x slabs in global row order. Particle i has stable ID
+`block.firstId + i`. Displacement can move a particle outside its original
+slab. An Eulerian mesh consumer must assign owners from wrapped positions.
+
+The standalone driver calls `generate2LptDistributed` on the console. After
+the transforms it collects only positions and momenta in bounded batches
+(default 262144 particles per site, tunable via `batchParticles` from 1 to
+1048576). The console needs memory for the complete particle array for
+the existing single-locality evolution and checkpoints. Leave
+`--amr.distributed` off for this problem. A restart reads that checkpoint
+directly regardless of the number of localities. With one locality the
+driver continues to use the original serial generator.
 
 ## Verification
 

@@ -120,7 +120,9 @@ bool speciesMetadata(
             throw std::runtime_error("Incompatible Abel hydro source in " + path);
     }
     if (abel.hydro) {
-        require("abel_version", 1);
+        require("abel_version", abel.modern ? 2 : 1);
+        if (abel.modern)
+            require("abel_shielding_length", abel.field.shieldingLength);
         require("abel_density_unit", options.hydro.densityUnit);
         require("abel_velocity_unit", options.hydro.velocityUnit);
         require("abel_time_unit", abel.timeUnit);
