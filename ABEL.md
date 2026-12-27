@@ -1,4 +1,110 @@
-# Abel primordial chemistry
+# Primordial chemistry and hydro
+
+## Modern network
+
+Enable the 12-species network with `--abel.hydro=true`. Chemistry stays
+off in ordinary runs. Choose `--abel.model=abel97` explicitly for the
+original nine-species calculation, including its thermal terms. The default
+model when enabled is `modern`. An example with a fixed radiation field is
+
+```sh
+build/astrotiger --hpx:threads=1 --run.problem=sod --amr.layout=octree --grid.cellsPerAxis=4 \
+  --abel.hydro=true --abel.model=modern --abel.spectrum=20:1e8 --run.finalTime=1e-5
+```
+
+The modern transport order defaults to
+`H,H+,H-,H2,H2+,He,He+,He++,D,D+,HD`. Supply a permutation of these eleven
+pure species with `--hydro.composition` if desired. The twelfth species is
+the electron. Its density follows charge neutrality, including D⁺ and H⁻.
+The default initial mixture is
+`{{0.759862,H},{0.0001,H+},{0.24,He},{0.000038,D}}` by mass, giving
+D/H ≈ 2.5 × 10⁻⁵ by number. An explicit `--abel.initial` replaces this
+mixture. Omitted species start at zero. Version 2 checkpoints record the
+modern model and shielding length. Version 1 checkpoints require
+`--abel.model=abel97` and the original eight transported species.
+
+### Reactions and rates
+
+The implementation keeps the Abel reaction indices for the first 19
+collisional channels and the nine prescribed photon channels. The modern
+model adds the following reactions, with each arrow a separate channel.
+
+| Reactants and products | Rate choice |
+| --- | --- |
+| D + H⁺ ⇌ D⁺ + H, D⁺ + H₂ ⇌ HD + H⁺ | [Faure et al. (2024), Table 1](https://doi.org/10.1093/mnras/stae994), D4, D3, D5 and D6 |
+| D + H₂ ⇌ HD + H, D + H⁻ → HD + e⁻ | [Smith et al. (2017)](https://arxiv.org/pdf/1610.09591#page=6), k54–56 |
+| D + e⁻ → D⁺ + 2e⁻, D⁺ + e⁻ → D + γ, D + γ → D⁺ + e⁻ | Hydrogenic ionization and recombination as in [Grackle 3.4.1](https://github.com/grackle-project/grackle/blob/grackle-3.4.1/src/clib/solve_rate_cool_g.F#L2150-L2199) |
+| HD + γ → H + D | Solomon process, [Wolcott-Green & Haiman (2011), Eq. 7](https://arxiv.org/pdf/1009.1087#page=4) |
+| H + H + M → H₂ + M, M = H, H₂ | Forrey (2013) and Cohen–Westberg, [Grackle k22 option 5 and k21](https://github.com/grackle-project/grackle/blob/grackle-3.4.1/src/clib/rate_functions.c) |
+| H + M → H⁺ + e⁻ + M, M = H, He | Lenzuni et al., Grackle k57 and k58 |
+
+Atomic H and He use the [Nyx rates, Table A1](https://academic.oup.com/view-large/54868146)
+with case A recombination. The modern molecular rates use Faure et al.
+for radiative attachment, H₂⁺ charge transfer and mutual neutralization,
+Kreckel et al. for associative detachment, Latif et al. for radiative
+association, Savin et al. for H₂ charge transfer and Trevisan & Tennyson
+for electron dissociation. The H₂–H dissociation coefficient includes
+direct dissociation and tunneling. See [Glover (2015)](https://arxiv.org/abs/1504.00514)
+for these uncertainties and the H⁻ detachment fit. H₂⁺ dissociative
+recombination uses [Hassaine et al., Eq. 10 and Table 2](https://arxiv.org/pdf/2507.14602#page=6)
+for the vibrational ground state with a thermal rotational population.
+
+The temperature bounds in [the rate evaluator](src/abel_rates.cpp) matter.
+For example, the Hassaine fit is used up to 4000 K, the Martin fit from
+500 to 45000 K, and the Faure hydrogen fits from 10 to 10000 K. The code
+joins fits smoothly to fallback expressions outside their intervals.
+Forrey's three-body fit is extrapolated outside 300–10000 K. These choices
+allow continuous integration across fit boundaries. They do not establish
+physical accuracy over the full numerical temperature range.
+
+### Energy and radiation
+
+The two Rosenbrock stages evaluate rates and heat at their own composition
+and temperature. The chemical Jacobian holds the coefficients fixed,
+including shielding and density-dependent fits, and differentiates the
+mass-action factors. Eight independent increments determine all twelve
+changes by conserving H, He, D and charge. For example, each HD molecule
+removes one H nucleus and one D nucleus from the atomic pools. Energy is
+advanced at fixed volume with the hydro gamma, including the translational
+contribution from all particles. Molecular rotational transitions enter
+the cooling function. The ideal gas EOS still uses constant gamma.
+
+* H₂ line cooling includes collisions with H, H₂, He, H⁺ and electrons
+  at fixed 3:1 ortho/para ratio. HD uses collisions with H. The rates
+  bridge the low-density and LTE limits and subtract the line emission
+  evaluated at the CMB temperature, allowing either heating or cooling.
+  See [Glover & Abel (2008)](https://arxiv.org/pdf/0803.1768#page=9),
+  [Glover (2015), Appendix A](https://arxiv.org/pdf/1501.05960#page=13)
+  and [Grackle's cooling coefficients](https://github.com/grackle-project/grackle/blob/grackle-3.4.1/src/clib/rate_functions.c#L936-L1129).
+* Molecular formation deposits energy according to
+  [Glover & Savin (2009)](https://arxiv.org/pdf/0809.0780#page=20) and
+  [Omukai (2000)](https://arxiv.org/pdf/astro-ph/0003212#page=7).
+  Three-body formation releases 4.48 eV per molecule. The exchange terms
+  use 43 K and 462 K energy defects, with 419 K for neutral exchange
+  from their difference. See [Galli & Palla (2002)](https://arxiv.org/pdf/astro-ph/0202329#page=4).
+* Above 1.34 × 10⁻¹⁴ g cm⁻³ the model applies density-dependent H₂ line
+  escape and collision-induced emission with continuum attenuation
+  from [Ripamonti & Abel (2004), Eq. A1](https://arxiv.org/pdf/astro-ph/0311355#page=16).
+  The emission fit is intended for dense molecular gas in approximately
+  spherical collapse. Its temperature factor is capped at 10000 K here.
+* `--abel.shieldingLength` gives a physical length in cm. Zero selects
+  optically thin photorates. A positive length estimates local columns
+  from number density times length. H₂ self-shielding follows
+  [Wolcott-Green et al. (2011), Eq. 10](https://arxiv.org/pdf/1106.3523#page=7).
+  HD includes self-shielding and overlap with H and H₂ using
+  [Wolcott-Green & Haiman, Eqs. 8 and 11–12](https://arxiv.org/pdf/1009.1087#page=5).
+  Only the Lyman–Werner dissociation rates and their associated heating
+  are attenuated. HD uses the same energy per dissociation as H₂.
+  This is a local column estimate with a prescribed external spectrum.
+
+The standalone API is in [abel_modern.hpp](include/abel_modern.hpp).
+Use `abel::modern::Densities` in particles per cm³ with the original nine
+indices followed by `D`, `Dp` and `HD`. Pass this state to
+`abel::modern::advanceThermal` with internal energy density in erg cm⁻³.
+Use `abel::modern::shieldedRates` for the coefficients in a local radiation
+field and `abel::modern::thermalRates` for the signed heat budget.
+
+## Original Abel model
 
 [Abel, Anninos, Zhang & Norman (1997)](https://doi.org/10.1016/S1384-1076(97)00010-9)
 describe low-density primordial gas, roughly below 10⁴ particles per cm³.
@@ -10,22 +116,22 @@ and H₂⁺ evolve in time.
 
 ## Coupled hydro
 
-Enable `--abel.hydro=true` for Newtonian ideal-gas hydro. The switch is
+For the original model use `--abel.hydro=true --abel.model=abel97` with Newtonian ideal-gas hydro. The switch is
 off by default. This small octree Sod run has a prescribed ionizing field.
 
 ```sh
 build/astrotiger --hpx:threads=1 --output.enabled=false \
     --run.problem=sod --amr.layout=octree --grid.cellsPerAxis=4 \
-    --abel.hydro=true --abel.spectrum=20:1e8 --run.finalTime=1e-5
+    --abel.hydro=true --abel.model=abel97 --abel.spectrum=20:1e8 --run.finalTime=1e-5
 ```
 
 The source works with RK and ADER on uniform grids and AMR. Use fixed,
 nonrotating coordinates without self-gravity. The gas retains the Euler
-solver's constant γ. The optically thin radiation field is external and
+solver's constant γ. In the original model the optically thin radiation field is external and
 uniform. There is no attenuation, radiative transfer feedback, cosmic
 expansion or high-density three-body chemistry.
 
-| Parameter | Coupled default | Meaning |
+| Parameter | Abel 1997 default | Meaning |
 | --- | --- | --- |
 | `hydro.densityUnit` | 1e-24 | g cm⁻³ per density unit |
 | `hydro.velocityUnit` | 1e6 | cm s⁻¹ per velocity unit |
@@ -38,7 +144,7 @@ expansion or high-density three-body chemistry.
 | `abel.tolerance` | 1e-4 | embedded error tolerance |
 | `abel.maxEnergyFraction` | 0.1 | fractional thermal energy change budget per hydro step |
 
-The driver supplies `hydro.composition=H,H+,H-,H2,H2+,He,He+,He++`
+The original model supplies `hydro.composition=H,H+,H-,H2,H2+,He,He+,He++`
 and infers eight species. An explicit permutation is allowed. Quote a
 mixture containing braces on the command line. Choose units so the
 initial and evolving temperatures stay within 1–10⁸ K. A very cold
@@ -64,7 +170,7 @@ initial mixture again. The checkpoint records the source version,
 units, redshift, reduced photo and heating rates, and integration
 controls. Reuse the same settings to resume.
 
-## Heating and cooling
+## Abel 1997 heating and cooling
 
 `abel::environment(bins, fluxLW, orthoPara, redshift)` reduces the spectrum
 once. `abel::thermalRates(n, kelvin, field)` reports each term in
@@ -104,7 +210,7 @@ each accepted source substep changes thermal energy by at most 10%.
   integrate the para and ortho bands separately. Reactions 23–26
   change abundances without an additional heat prescription.
 
-## Use with transported species
+## Abel 1997 transport API
 
 Link the CMake target `chemistry` and include `abel.hpp`. Construct the
 mapping once per composition. Use exactly one pure field for each of the
@@ -135,7 +241,7 @@ fixed for the requested interval and may be reused across cells at the
 same temperature and radiation field. The caller supplies the temperature
 and controls when to update rates in this fixed-rate interface.
 
-## Rates and radiation
+## Abel 1997 rates and radiation
 
 `abel::rates(kelvin, photo)` accepts 1 through 10⁸ K. The returned
 `collision[i]` is kᵢ₊₁ in cm³ s⁻¹ and `photo[i]` is kᵢ₊₂₀ in s⁻¹.
@@ -176,7 +282,7 @@ give the hydrogen, helium and charge constraints. We apply these to
 increments, retaining the stored trace populations. Each substep uses
 [Verwer et al. ROS2, equation (3.4)](https://ir.cwi.nl/pub/1252/1252D.pdf#page=5)
 with γ = 1 + 1/√2. The analytic mass-action Jacobian gives one pivoted
-6 × 6 factorization shared by both stages. A negative stage or final
+factorization shared by both stages, 6 × 6 for Abel 1997 and 8 × 8 for the modern model. A negative stage or final
 density causes a retry with a shorter step.
 
 The optional tolerance (default 10⁻⁴) bounds the difference between
@@ -194,3 +300,67 @@ fits, photo thresholds, field ordering and analytic solutions.
 Independent [SciPy Radau](https://docs.scipy.org/doc/scipy/reference/generated/scipy.integrate.Radau.html)
 integrations provide two reference states, a fixed 300 K parcel and a
 helium gas cooling from 100,000 K to 54,667.929 K over 3 × 10¹⁰ s.
+
+## Grackle comparison
+
+The optional [comparison test](tests/test_abel_grackle.cpp) evolves each
+parcel in AstroTiger and through Grackle's local C API. Use a double
+precision [Grackle 3.4.1](https://github.com/grackle-project/grackle/releases/tag/grackle-3.4.1)
+installation. The reference run used the release archive with SHA-256
+`ad1d5f1999f6ca18c093de5d9ce277af6dbf17426f310fda27b9453aa76ee5da`,
+`GRACKLE_USE_DOUBLE=ON` and `GRACKLE_USE_OPENMP=OFF`. To add this test to
+a configured AstroTiger build, set `GRACKLE_PREFIX` to that installation.
+
+```sh
+export PKG_CONFIG_PATH="$GRACKLE_PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+cmake -S . -B build -DBUILD_TESTING=ON -DASTROTIGER_GRACKLE_TESTS=ON
+cmake --build build --target abel_grackle_tests
+ctest --test-dir build -V -R '^Abel[.]Grackle$'
+```
+
+The four constant-volume calculations each take 128 equal external steps
+with independent internal subcycling. They start at the same temperature
+using each solver's EOS. The Grackle settings include primordial level 3,
+radiative cooling, Forrey three-body formation, Lique H₂–H cooling, z = 0,
+γ = 5/3, X = 0.76 and D/H = 2.5 × 10⁻⁵ by number. No external UV, metals,
+or dust are present. The reference code units are 1.67262171 × 10⁻²⁴ g cm⁻³,
+10¹⁷ cm and 10¹² s. Grackle normalizes D as a tracer, omits D⁺ from charge
+balance, and accounts for H₂ heat capacity. AstroTiger includes D⁺ in the
+electron count and both nuclei of HD in the element constraints.
+
+Differences below are absolute differences divided by Grackle's result.
+The formation columns compare the change per initial H nucleus, including
+the full number of molecules produced, with no factor of two.
+
+| Initial nH (cm⁻³), T (K), duration (yr) | Observable | AstroTiger | Grackle | Difference |
+| --- | --- | ---: | ---: | ---: |
+| 10, 2000, 10⁶ | H₂/H gain | 6.75417e-5 | 7.91079e-5 | 14.62% |
+| 1000, 150, 3000 | HD/H gain | 2.00185e-7 | 2.25123e-7 | 11.08% |
+| 10000, 90, 30000 | Temperature drop (K) | 18.8554 | 18.8788 | 0.124% |
+| 1, 15000, 10000 | Electron loss per H | 0.0930577 | 0.0926420 | 0.449% |
+
+Final temperatures differ by at most 2.88% and electron abundances by
+at most 0.45% in these four runs. The test checks both the final abundances
+and the changes shown above. The main signals have separate bounds of
+20%, 20%, 1% and 2%. These are regression bounds for distinct rate sets.
+Hot trace H₂/H and HD/H differ by factors of 2.26 and 2.14. Their absolute
+differences are below 10⁻⁷ and 10⁻¹¹ respectively.
+
+**Warm HD is sensitive to Grackle's code units.** In the first parcel the
+final HD/H is 5.404 × 10⁻⁹ in AstroTiger and 1.912 × 10⁻¹⁰ in Grackle,
+a factor of 28.3. Refining to 4096 external steps still gives a factor
+of 28.0. Grackle 3.4.1's [k54 function](https://github.com/grackle-project/grackle/blob/grackle-3.4.1/src/clib/rate_functions.c#L640-L655)
+returns the physical fit for D + H₂ → HD + H without dividing by the
+[two-body code unit](https://github.com/grackle-project/grackle/blob/grackle-3.4.1/src/clib/initialize_rates.c#L243-L253).
+The test retains an absolute bound of 10⁻⁸ here. It repeats the warm parcel
+with a one-second time unit and the same velocity unit, so the two-body
+unit is unity. Unmodified Grackle then gives HD/H = 6.186 × 10⁻⁹, within
+12.7% of AstroTiger, checked against a 20% relative bound. Rate floors
+also depend on code units, so this repeat is specific to the warm run.
+In a separate diagnostic, multiplying only Grackle's k54 table by 10¹²
+at the original units gave 6.145 × 10⁻⁹. The regression test leaves the
+reference tables unchanged.
+
+The comparison exercises optically thin homogeneous gas. Tests for
+dense gas, shielding, hydro splitting and restart use independent
+conservation and source checks within AstroTiger.

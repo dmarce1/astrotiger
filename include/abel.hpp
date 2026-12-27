@@ -28,6 +28,7 @@ struct Environment {
     PhotoRates photo{};
     std::array<double, 4> heating{};    // erg/s per H, He, He+, H2
     double redshift = 0.;
+    double shieldingLength = 0.;    // cm, modern LW column, zero for optically thin
 };
 
 // The Solomon rate uses the specific energy flux at 12.87 eV (erg/cm^2/s/Hz).
