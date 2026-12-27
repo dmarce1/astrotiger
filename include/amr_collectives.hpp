@@ -15,6 +15,24 @@ std::size_t sites();
 // buffers are indexed by source and preserve each sender's order.
 std::vector<std::vector<double>> exchange(std::vector<std::vector<double>> &&outgoing);
 
+// The callback borrows its context for this call only. It must be
+// independent of incoming data. Even on failure, finish the exchange
+// before returning to the driver's next collective.
+struct InteriorWork {
+    void const *context;
+    void (*run)(void const *);
+
+    template <class F>
+    explicit InteriorWork(F const &f)
+        : context(&f)
+        , run([](void const *arg) { (*static_cast<F const *>(arg))(); }) {}
+
+    void operator()() const { run(context); }
+};
+
+std::vector<std::vector<double>> exchangeDuring(
+    std::vector<std::vector<double>> &&outgoing, InteriorWork work);
+
 // Componentwise maxima in one collective, including any solver failure flag.
 std::array<double, 4> maximum(std::array<double, 4> local);
 
