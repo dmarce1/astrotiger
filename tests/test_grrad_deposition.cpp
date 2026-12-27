@@ -20,7 +20,11 @@ struct Band {
 };
 constexpr std::array knots{Band{1.}, Band{4.}, Band{10.}};
 
+#ifdef GRRAD_CUDA
+TEST(GrRadCudaDeposition, KnotsNeighborsAndOpenTails) {
+#else
 TEST(GrRadDeposition, KnotsNeighborsAndOpenTails) {
+#endif
     std::array<double, 12> energy{};
     std::size_t index = 0;
     for (auto const &band : knots) {
