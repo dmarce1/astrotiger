@@ -440,7 +440,7 @@ namespace {
             return false;
         check(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device),
             "MHD device capability minor");
-        return minor == 0;
+        return minor == 0 || minor == 6;
     }
 
     template <int D, int N>

@@ -257,6 +257,14 @@ Count-only checkpoints remain usable with the same anonymous count.
 Run `python3 benchmark/check_chemistry.py build/astrotiger` for uniform and
 AMR output, restart and compatibility checks.
 
+#### Primordial reactions
+
+The [Abel et al. reaction network](ABEL.md) evolves eight transported
+hydrogen and helium species plus electrons at a prescribed temperature.
+Call it from C++ for one cell or a standalone parcel. The 19 collisional
+and nine radiative rates include both H₂ formation pathways. The
+radiation field defaults to zero.
+
 ### Additional literature benchmarks
 
 The [hydro](benchmark/literature_hydro.md), [gravity](benchmark/literature_gravity.md),

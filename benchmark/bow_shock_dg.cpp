@@ -274,11 +274,16 @@ constexpr SlopeBounds fieldBounds{2. / 3, 9. / 16, 1.};
 
 inline int limit(
     Poly& u, Column const& c, Layer const& l, std::array<int, 3> const& s, bool skipMinmod,
-    State const& rhs, double dt, SlopeBounds const &bounds = {}) {
+    State const& rhs, double dt, SlopeBounds const &bounds = {},
+    double angularViscosity = 0.) {
     if (!skipMinmod) {
         // Freeze the velocity at the mean so a density slope can carry its
         // momentum and kinetic energy without creating a pressure slope.
         State::PrimitiveJumps const basis(u[0]);
+        // During a pressure transient, attenuate angular slopes before
+        // checking corners. Keep the radial slope and mean intact.
+        double const retain = angularViscosity > 0. ?
+            1. - angularViscosity * dampingWeight(u[0], rhs, dt) : 1.;
         for (int d = 0; d < 3; ++d) {
             State const left = basis.decompose(u[0] - (&u)[-s[d]][0]);
             State const right = basis.decompose((&u)[s[d]][0] - u[0]);
@@ -292,6 +297,8 @@ inline int limit(
             slope[4] = minmod(slope[4], left[4], right[4], pressure);
             slope[5] = minmod(slope[5], left[5], right[5], 0.5);
             u[d + 1] = basis.recompose(slope);
+            if (retain != 1. && d < 2)
+                u[d + 1] = retain * u[d + 1];
         }
     }
     // Convex admissible set and affine polynomials: eight corners suffice.
@@ -373,16 +380,16 @@ double addViscosity(
 // pressure term converts the original energy jump into an enthalpy jump.
 // See bow_shock_selective.md for the derivation and measured limits.
 void angularCorrection(Gas &flux, Gas const &left, Gas const &right, State const &meanL,
-    State const &meanR, double halfSpeed, double contact, double weight, bool project = false) {
+    State const &meanR, double halfSpeed, double contact, double weight, double projection = 0.) {
     V const pL = left.getPressure(), pR = right.getPressure();
     V mass = (halfSpeed * contact) * (left[3] - right[3]);
-    if (project) {
+    if (projection != 0.) {
         // Near the axis, remove the pressure response that the two
         // viscosity terms would induce in the linearized entropy mode.
         // See bow_shock_projected.md for the linearization and taper.
         V const sound2 = State::kGamma * (pL + pR) / (left[3] + right[3]);
         double const acoustic = contact - (State::kGamma - 1) * weight;
-        mass -= halfSpeed * acoustic * ((pL - pR) / sound2) * (weight / 0.75);
+        mass -= halfSpeed * acoustic * ((pL - pR) / sound2) * (weight / 0.75) * projection;
     }
     double product = 0.;
     for (int j = 0; j < 3; ++j) {
@@ -496,9 +503,9 @@ void checkCorners() {
     Gas coupled{}, swapped{};
     double const d = 0.75;
     addViscosity(coupled, l, r, 1., 1., d);
-    angularCorrection(coupled, l, r, ml, ml, 0.5, 1.5, d, true);
+    angularCorrection(coupled, l, r, ml, ml, 0.5, 1.5, d, 1.);
     addViscosity(swapped, r, l, 1., 1., d);
-    angularCorrection(swapped, r, l, ml, ml, 0.5, 1.5, d, true);
+    angularCorrection(swapped, r, l, ml, ml, 0.5, 1.5, d, 1.);
     V const sound2 = State::kGamma * (l.getPressure() + r.getPressure()) / (l[3] + r[3]);
     V const pressureFlux = (State::kGamma - 1) * (coupled[4] + coupled[0] + 0.5 * coupled[3]);
     V const residual = coupled[3] - pressureFlux / sound2 +
@@ -511,9 +518,18 @@ void checkCorners() {
 
     // At half weight the projection removes half the pressure response.
     Gas tapered{};
-    angularCorrection(tapered, l, r, ml, ml, 0.5, 0.75, 0.375, true);
+    angularCorrection(tapered, l, r, ml, ml, 0.5, 0.75, 0.375, 1.);
     if (!sx::all_of(sx::abs(tapered[3] * sound2 - 0.0625) < 1e-14))
         throw std::runtime_error("incorrect angular projection taper");
+
+    // A half-strength nose weight scales only the acoustic subtraction.
+    Gas partial{};
+    weights.set(std::sqrt(0.375), 2., 1., true);
+    angularCorrection(partial, l, r, ml, ml, 0.5, 1.5, d, weights.nose);
+    if (!sx::all_of(sx::abs(partial[3] * sound2 - 0.125) < 1e-14) ||
+        !sx::all_of(sx::abs(partial[4] - 0.5 * partial[3] -
+            0.5 * d * (l.getPressure() - r.getPressure())) < 1e-14))
+        throw std::runtime_error("incorrect projection at half focus");
 
     // Reflect a tracer with two failing corners. The common scale bounds
     // 1/2 and 2/3 are encountered in opposite orders.
@@ -588,6 +604,16 @@ void checkCorners() {
             if (limit(center, Column{}, Layer{}, strides, false, State{}, 0.25, fieldBounds) ||
                 center[0] != original[0] || center[axis + 1] != expected)
                 throw std::runtime_error("incorrect primitive slope bounds");
+
+            // At half activation the maximum angular weight retains 5/8.
+            for (double activation : {0., 1.}) {
+                center[axis + 1] = 2 * step;
+                double const keep = axis == 2 ? 1. : 1. - activation * 0.375;
+                if (limit(center, Column{}, Layer{}, strides, false, activation * rhs,
+                        0.25, fieldBounds, 0.75) ||
+                    center[0] != original[0] || center[axis + 1] != keep * expected)
+                    throw std::runtime_error("incorrect angular slope attenuation");
+            }
         }
 
         // Straddle an old 16-bit grid boundary with nearly reflected states.
@@ -617,7 +643,7 @@ void checkCorners() {
     }
 }
 
-enum class Viscosity { none, directional, relaxed, selective, projected };
+enum class Viscosity { none, directional, relaxed, selective, projected, focused };
 
 using Grid = std::vector<Poly>;
 class Solver {
@@ -716,9 +742,14 @@ class Solver {
             double const halfSpeed =
                 addViscosity(flux, left, right, pressure[y], pressure[x], weight);
             if (viscosity >= Viscosity::selective && d != 2) {
-                double const contact = std::max(col[y / w].weights.contact, c.weights.contact);
+                auto const &other = col[y / w].weights;
+                double const contact = std::max(other.contact, c.weights.contact);
+                // Fade the pressure projection over 45–60 degrees using the
+                // column farther from the axis. See bow_shock_focused.md.
+                double const projection = viscosity == Viscosity::focused ?
+                    std::min(other.nose, c.weights.nose) : double(viscosity == Viscosity::projected);
                 angularCorrection(flux, left, right, in[y][0], in[x][0], halfSpeed, contact,
-                    weight, viscosity == Viscosity::projected);
+                    weight, projection);
             }
         }
 #endif
@@ -812,12 +843,15 @@ class Solver {
                     int const row = i * w + j;
                     auto const limits = viscosity == Viscosity::none ? bounds :
                         taperedBounds(col[row].weights, viscosity >= Viscosity::relaxed);
+                    double const angularViscosity = viscosity == Viscosity::focused ?
+                        col[row].weights.angularViscosity : 0.;
                     for (int k = 1; k <= n; ++k) {
                         int const x = row * w + k;
                         std::array<int, 3> const s{i == 1 || i == n ? 0 : w * w,
                             j == 1 || j == n ? 0 : w, k == 1 || k == n ? 0 : 1};
                         count += limit(
-                            out[x], col[row], layer[k], s, unlimited, rhs[x][0], dt, limits);
+                            out[x], col[row], layer[k], s, unlimited, rhs[x][0], dt, limits,
+                            angularViscosity);
                     }
                 }
         }
@@ -970,7 +1004,9 @@ int main(int argc, char** argv) {
     }
     std::string_view const option = argc > 1 ? argv[argc - 1] : "";
     Viscosity viscosity = Viscosity::none;
-    if (option == "--projected-viscosity")
+    if (option == "--focused-viscosity")
+        viscosity = Viscosity::focused;
+    else if (option == "--projected-viscosity")
         viscosity = Viscosity::projected;
     else if (option == "--selective-viscosity")
         viscosity = Viscosity::selective;
@@ -989,7 +1025,8 @@ int main(int argc, char** argv) {
     if (argc < 6 || argc > 7) {
         std::cerr << "Usage: dg N flow_times amplitude prefix steps_per_N [bow|wave|limited]\n"
                      "          [--field-bounds|--directional-viscosity|"
-                     "--relaxed-viscosity|--selective-viscosity|--projected-viscosity]\n"
+                     "--relaxed-viscosity|--selective-viscosity|--projected-viscosity|"
+                     "--focused-viscosity]\n"
                      "       dg --check-corners\n";
         return 1;
     }
