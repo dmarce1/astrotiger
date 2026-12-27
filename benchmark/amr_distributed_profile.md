@@ -1,11 +1,9 @@
-# Profiling distributed AMR on MrCharlie
+# Historical MrCharlie AMR measurements
 
-**Two-locality AMR ran 1.19–1.65× faster after the changes.** The geometric
-mean speedup across the seven larger problems was 1.41×. One locality still
-finished first in every case on this host. For equal four-core jobs here,
-use one HPX locality unless testing distributed execution or needing a
-specific process layout. These measurements establish no multi-node scaling
-result.
+These measurements predate the HPX-only implementation. They describe
+a retired transport and do not predict performance of the current code.
+For current usage see [distributed AMR](amr_distributed.md). All new
+comparisons must use HPX for inter-locality communication.
 
 ## Median problem time
 
@@ -42,8 +40,8 @@ request. It sized each local task queue for both sites, even when the
 local pool had just one worker.
 
 The [scheduler](../src/amr_parallel.cpp) now asks its current HPX pool
-for the number of workers. The [transport](../src/amr_collectives.cpp)
-exchanges known-size halos directly between peers. Both changes matter.
+for the number of workers. The retired transport
+exchanged known-size halos directly between peers. Both changes matter.
 In the one-worker diagnostic runs, changing reductions alone left the ranks
 out of phase. Changing only the worker count left time in HPX buffer
 exchange. The paired timings measure the combined change.
@@ -52,7 +50,7 @@ This follows the use of runtime traces to study concurrency in
 [HPX applications](https://arxiv.org/abs/2210.06437) and the use of
 [AMReX layout information](https://amrex-codes.github.io/amrex/doxygen/AMReX__FabArrayCommI_8H_source.html)
 to prepare explicit receives and sends. The [communication guide](amr_distributed.md#distributed-cpu-paths)
-describes the HPX fallback, MPI requirements and variable-size exchanges.
+describes how the current HPX-only transport works.
 
 ![Two locality CPU activity](amr_distributed_timeline.svg)
 
@@ -122,7 +120,7 @@ Two residual costs stand out.
 ## Work and logical traffic
 
 The two implementations carried the same application payloads and nonempty
-buffer counts for these workloads. Direct MPI uses one point-to-point send
+buffer counts for these workloads. The retired transport used one point-to-point send
 per nonempty halo buffer here. It avoids a separate count exchange and skips
 empty peers. These are logical payloads. MPI control packets, reductions, AGAS
 requests, relays and serialization overhead are excluded. The [guide](amr_distributed.md#traffic-and-tuning) describes
@@ -154,106 +152,21 @@ for one. Startup and shutdown matter especially on short radiation runs.
 | Gaussian M1, 32³ | 180.7 | 780.2 | 181.8 | 740.4 |
 | Streaming M2, 32³ | 231.2 | 819.6 | 231.2 | 796.7 |
 
-## Matched runs
+## Archived setup
 
-The measured solver was `e2d7055`, on the same physics snapshot for all
-four configurations. The control relinked that executable with a replacement
-`libamr_parallel.a` using the original `hpx::get_num_worker_threads()`
-call and no `ASTROTIGER_HPX_MPI` definition. All other objects and build
-flags were shared. This isolates the two runtime changes from intervening
-physics commits. Both paths include the same halo length calculation and
-disabled profiling hooks. Forcing HPX collectives in a new binary alone
-keeps the local scheduler and does **not** recreate the control.
+The matched builds shared physics and all objects except the parallel
+patch library at `e2d7055`. The control used HPX collectives and global
+worker counts. The other configuration used locality-specific worker
+counts and the retired transport. The changes were measured together.
+Release builds used native CPU instructions with GCC 13.3. Each mode
+had one warmup and three recorded trials in rotating order on CPUs
+12, 13, 19 and 20 of socket 1. All SMT siblings were reserved. The
+harness rejected work or diagnostic differences. The problem clock
+excluded startup, shutdown and the launcher. Output was disabled.
 
-MrCharlie ran GCC 13.3 Release with native CPU instructions, HPX MPI and
-Open MPI 4.1.6. One locality used four physical cores. With two localities,
-rank 0 used CPUs 12 and 13 and rank 1 used 19 and 20. All four cores were on
-socket 1. The four SMT siblings were reserved and idle. The global benchmark lock excluded other teams.
-Each case ran once to warm up all four modes and three more times with
-rotating order. The harness required matching work and printed diagnostics
-for each run. The problem clock includes initialization, adaptation and
-diagnostics, with output disabled. The process clock includes the launcher,
-MPI and HPX startup and shutdown.
+## Archived validation data
 
-The larger suite doubles the linear base resolution of the earlier 64²,
-12³ and 16³ cases where applicable. Some block widths and stop times also
-changed. Compare the modes within each row. The earlier study used different
-workloads. The 128² Euler test has two refinement levels above the base.
-All others have one. Gaussian M1 uses synchronized timesteps and the
-remaining cases use 2:1 subcycling. The [case definitions](bench_distributed.py)
-give exact parameters.
-
-```sh
-cat > pin_rank <<'SH'
-#!/bin/sh
-case "$OMPI_COMM_WORLD_LOCAL_RANK" in
-    0) mask=12,13 ;;
-    1) mask=19,20 ;;
-    *) exit 2 ;;
-esac
-exec taskset -c "$mask" "$@"
-SH
-chmod +x pin_rank
-taskset -c 12,13,19,20 python3 benchmark/bench_distributed.py ./optimized \
-  --baseline ./control --threads 4 --large --warmups 1 --repeats 3 \
-  --launcher "mpiexec -n 2 --bind-to none $PWD/pin_rank" > timings.csv
-```
-
-For the phase measurements use the same invocation with `--profile`,
-`--warmups 0` and `--repeats 1`. Capture standard error separately by
-rank to avoid interleaving the per-interval records.
-
-The SHA-256 digests identify the exact timed binaries.
-
-| Build | Digest |
-| --- | --- |
-| Control | `b2aac7662f86ce2f140cc4762e5c47b768875332d81703e290f7f6125e8c7989` |
-| Optimized | `7e5174dea28c6eb573e147303917058f1d398b7673532ab61ce4214ee0c8f95a` |
-
-## Output checks
-
-[All seven larger checks](amr_distributed_large_checks.csv) on the timed
-solver matched serial patch execution. The [comparator](compare_patch_fields.cpp)
-compares numeric HDF5 attributes and datasets bit for bit. Radiation compares
-the exported leaf CSVs byte for byte. They include geometry, energy and flux
-and omit internal higher moments. The two-locality checks required the
-direct MPI marker. The three-locality and forced HPX fallback checks each
-passed 13 focused cases.
-
-### Integrated branch
-
-After merging local `main` at `517d14b` into `hpx_patches`, the solver at
-`1a84119` was rebuilt in Release mode with Helmholtz enabled, CUDA and
-MMS disabled. All 296 checked input files on MrCharlie matched their Git
-blobs. This build includes the mixed gas and particle changes and newer
-volume and SIMD code. The performance tables above retain the earlier
-matched pair.
-
-| [Output comparisons](amr_distributed_integration.csv) against serial patch loops | Cases passed |
-| --- | ---: |
-| Two sites with one worker each, including MHD's own action path | 62/62 |
-| Two sites restarting a serial checkpoint | 13/13 |
-| Two sites with HPX collectives forced | 17/17 |
-| Three sites, one worker each, gather every cycle | 17/17 |
-| Two sites, two workers each, gather every cycle | 17/17 |
-| Larger problems on two sites | 7/7 |
-
-The focused groups cover both rotation and expansion, Helmholtz, SRHD,
-Euler regridding, periodic gravity, RK and ADER with 177 dark matter
-particles, and radiation through M3. Test jobs used cores 19 and 20 and,
-where needed, their SMT siblings 43 and 44. The 3×1 and 2×2 tests
-using SMT exercise correctness only. Each file compared
-appears in its own CSV row. MHD continues to dispatch interior terms by
-HPX action. The other distributed comparisons requested the direct
-transport marker except for the forced fallback group.
-
-Three additional runs set `ASTROTIGER_AMR_HPX_COLLECTIVES=1` on rank 1
-alone. The radiation slab, mixed gravity ADER and regridding RK cases all
-completed with valid traffic and diagnostics, with the profiler active
-and the direct MPI marker absent. The slab sent exactly 128 logical
-halo bytes in four buffers. The focused CLI and parallel driver CTest
-selection passed 67/67. The focused AMR CTest selection passed 104/104.
-Three parallel driver tests appear in both sets, for 168 distinct tests.
-
-The integrated executable had SHA-256
-`9fef63cf5e463502e77871a85aa1669aae4620dda1219b1ef98a499557a0b934`.
+The [larger checkpoint checks](amr_distributed_large_checks.csv) and
+[integration comparisons](amr_distributed_integration.csv) belong to
+the historical binaries above. The current test matrix is described in
+[distributed AMR](amr_distributed.md).
