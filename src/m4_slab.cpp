@@ -349,6 +349,13 @@ FifthMoment closeM4Slab(M4 const& u, double roundoff) {
         limit.fifth = fitSlab(f, p, q, r, a, mass);
     }
     FifthMoment result;
+    // On the two poles all odd moments are identical. A round trip
+    // through (Hx / E) * E can move a DG control off this face of the
+    // realizability cone and spuriously limit a smooth beam.
+    if (1 - p <= roundoff) {
+        result.s[0] = std::clamp(u[1], -e, e);
+        return result;
+    }
     result.s[0] = e * limit.fifth;
     result.s[3] = result.s[5] = e * (.5 * (q - limit.fifth));
     result.s[12] = e * (.125 * ((f - q) - (q - limit.fifth)));

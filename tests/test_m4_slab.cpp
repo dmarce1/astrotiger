@@ -43,6 +43,14 @@ TEST(M4Slab, VacuumIsotropyAndTinyFlux) {
     }
 }
 
+TEST(M4Slab, CounterstreamingFluxStaysExactlyOnThePoles) {
+    for (double h : {-29., 29.}) {
+        auto const state = axial(100, h, 100, h, 100);
+        std::array<double, 21> const expected{h};
+        EXPECT_EQ(closeM4Slab(state).s, expected);
+    }
+}
+
 TEST(M4Slab, RejectExtremeRatiosWithoutOverflow) {
     double const big = std::numeric_limits<double>::max();
     double const small = std::numeric_limits<double>::min();
