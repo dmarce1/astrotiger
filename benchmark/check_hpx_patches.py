@@ -79,7 +79,7 @@ def cases():
     for step in ("sync", "subcycle"):
         yield add(f"gravity3_dm_migrate_{step}", "sedov_3d", 12, "rk", step, octree,
                   "--gravity.darkMatter=true", "--initial.particleCount=2",
-                  "--initial.totalMass=0.03", "--amr.regridInterval=2", checkpoint=20)
+                  "--initial.totalMass=2e-6", "--amr.regridInterval=2", checkpoint=20)
     yield add("gravity3_dm_idle", "sod_3d", 4, "rk", "sync", "--gravity.darkMatter=true",
               "--initial.particleCount=177", "--initial.totalMass=0.03", levels=0)
     # The Jeans problem has length 3 and a nonuniform density. Its 12-cubed
@@ -175,6 +175,35 @@ def run(command, cwd):
     return result.stdout
 
 
+def restart_options(args, seed, options, migrate):
+    seed.mkdir()
+    run([args.driver, "--hpx:threads=1", "--hpx:use-process-mask", "--amr.parallel=false",
+         *options], seed)
+    saved = max(seed.glob("*.chk.h5"), key=lambda f: int(f.name.split(".")[-3]))
+    if migrate:
+        fixture = seed / "migration.chk.h5"
+        run([args.compare, "--seed-particle-migration", saved, fixture], seed)
+        saved = fixture
+    stop = float(next(o.split("=")[1] for o in options if o.startswith("--run.finalTime=")))
+    return [o for o in options if not o.startswith("--run.finalTime=")] + [
+        f"--checkpoint.restart={saved}", f"--run.finalTime={2 * stop}"]
+
+
+def check_cold_rejection(args, root, options):
+    # Keep the original heavy pair as a rejection test. A signal, a failed
+    # seed, or a different error must not count as an admissibility check.
+    heavy = ["--initial.totalMass=0.03" if o.startswith("--initial.totalMass=") else o
+             for o in options]
+    replay = restart_options(args, root / "cold_seed", heavy, True)
+    cold = root / "cold"
+    cold.mkdir()
+    result = subprocess.run([args.driver, "--hpx:threads=1", "--hpx:use-process-mask",
+                             "--amr.parallel=false", *replay], cwd=cold, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if result.returncode != 1 or "Insufficient neighboring heat for gravitational work" not in result.stdout:
+        raise RuntimeError(f"Expected a cold gas rejection, got {result.returncode}\n{result.stdout[-2500:]}")
+
+
 def check(args, case, options, root, *, inspect_distributed=None, level_zero_patches=None):
     checkpoints = []
     radiation = case.startswith("rad_")
@@ -182,19 +211,10 @@ def check(args, case, options, root, *, inspect_distributed=None, level_zero_pat
     migrate = case.startswith("gravity3_dm_migrate_")
     reference = None
     refresh_reference = None
+    if migrate:
+        check_cold_rejection(args, root, options)
     if args.restart or migrate:
-        seed = root / "seed"
-        seed.mkdir()
-        run([args.driver, "--hpx:threads=1", "--hpx:use-process-mask", "--amr.parallel=false",
-             *options], seed)
-        saved = max(seed.glob("*.chk.h5"), key=lambda f: int(f.name.split(".")[-3]))
-        if migrate:
-            fixture = seed / "migration.chk.h5"
-            run([args.compare, "--seed-particle-migration", saved, fixture], seed)
-            saved = fixture
-        stop = float(next(o.split("=")[1] for o in options if o.startswith("--run.finalTime=")))
-        options = [o for o in options if not o.startswith("--run.finalTime=")]
-        options.extend([f"--checkpoint.restart={saved}", f"--run.finalTime={2 * stop}"])
+        options = restart_options(args, root / "seed", options, migrate)
     for parallel in (False, True):
         destination = root / ("candidate" if parallel else "serial")
         destination.mkdir()
@@ -267,6 +287,7 @@ def check(args, case, options, root, *, inspect_distributed=None, level_zero_pat
                 bodies = list(csv.DictReader(stream))
             # The two drifts are ±0.085 in a unit box. Check both stable IDs and wrap direction.
             if ([p.get("id") for p in bodies] != ["0", "1"]
+                    or any(float(p["mass"]) != 1.e-6 for p in bodies)
                     or not 0.07 < float(bodies[0].get("z", "nan")) < 0.08
                     or not 0.92 < float(bodies[1].get("z", "nan")) < 0.93):
                 raise RuntimeError(f"Unexpected particle order or periodic drift in {final}")
