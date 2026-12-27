@@ -1436,7 +1436,7 @@ also include the effect of changing closure. The M1 pulse uses the
 [whole-cell M1 limiter](#whole-cell-m1-realizability). The linear P1
 reference retains its original transport scheme.
 
-## Linear Pn radiation
+## Linear PN radiation
 
 Select angular degree at runtime. For example, the following runs use third-order
 DG with four Legendre moments, fourth-order DG with six moments, and first-order
@@ -1486,6 +1486,13 @@ real harmonic coefficients `Y4`, `Y5`, etc. ordered by $l(l+1)+m$.
 Here positive $m$ is cosine, negative $m$ is sine, and the angular
 measure is $d\Omega/(4\pi)$. The CPU kernel accepts arbitrary rectangular
 shapes. The example driver uses a cube up to 128 cells across.
+
+In the [MrCharlie slab refinement](benchmark/results/pn_fourier_mrcharlie.txt),
+the fourth-order runs measured 4.057, 3.930, 4.070 and 3.933 for P1 through P4
+and 3.931 for P7. These rates use all retained Legendre moments against an
+independent matrix-exponential reference on 32 and 64 cells. A separate
+[endpoint ADER study](benchmark/implicit_ader/README.md) uses the same angular
+kernel to test stiff time integration.
 
 Run the angular flux, independent Fourier refinement, directional source
 and application checks with

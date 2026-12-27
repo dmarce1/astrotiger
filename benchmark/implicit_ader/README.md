@@ -8,6 +8,41 @@ radiation driver uses IMEX Runge–Kutta. This study assumes a linear physical
 and numerical flux so that the flux of the time average equals the average
 flux.
 
+## MrCharlie comparison
+
+GCC 13.3, Release, revision `5ceb41b`. The [endpoint measurements](mrcharlie_endpoint.txt)
+give these observed orders from 192 to 384 cells. The largest relative
+energy drift in the 20 smooth runs was $4.25\times10^{-16}$.
+
+| Order | P1 energy | P1 flux | Quadratic loss |
+| ---: | ---: | ---: | ---: |
+| 1 | 0.9413 | 0.9344 | 0.9937 |
+| 2 | 2.0004 | 1.9977 | 1.9981 |
+| 3 | 3.0012 | 3.0028 | 2.9989 |
+| 4 | 3.9994 | 3.9994 | 3.9997 |
+
+Normalized energy transfer at $\chi h=10$ for a linear flux gradient
+improved at every order. The exact value is 0.09999546.
+
+| Order | Forward mixed terms | Endpoint mixed terms | IMEX RK |
+| ---: | ---: | ---: | ---: |
+| 2 | −4 | 0.09836066 | 0.12035522 |
+| 3 | 12.66667 | 0.09956076 | 0.11279610 |
+| 4 | −29 | 0.09984480 | 0.08634300 |
+
+All 28 original periodic P1 cases and the 21 additional fourth-order P2–P4
+cases ran the full 128 steps. The largest sampled norm ratio was 1.0000001033,
+for second order with zero scattering. At $\chi h=100$ the P1 order-three
+and order-four ratios ended at 0.999763 and 0.999879. The original split
+hit the growth cutoff in 18 and 7 steps. No unconditional stability or
+diffusion-limit accuracy follows from this check. In particular, the
+first-order upwind method still dissipates the wave strongly at large depth.
+
+The [separate production refinement](../results/pn_fourier_mrcharlie.txt) uses a Fourier mode
+of the continuum Legendre system, 32 and 64 cells, and the IMEX solver.
+It covers all combinations of angular degrees 1, 2, 3, 4, 7 and DG orders
+1 through 4. The fourth-order rates ranged from 3.930 to 4.070.
+
 ## Which terms are implicit?
 
 Write $h=\Delta t$, $t=(t_{\rm physical}-t_n)/h$, $D=h\partial_x$,
