@@ -16,6 +16,7 @@
 #include <hpx/serialization/array.hpp>
 #include <hpx/serialization/vector.hpp>
 
+#include "amr_gas.hpp"
 #include "amr_lpt.hpp"
 #include "amr_particles.hpp"
 #include "amr_resident.hpp"
@@ -102,7 +103,6 @@ struct Store final : d::ParticleStore {
     }
 
     Buffers transfer(Buffers out) const override;
-    void visitBinding(BindingVisitor const &add) const override;
 };
 
 std::unique_ptr<Store> state;
@@ -261,28 +261,33 @@ Packet open(std::size_t count, int width, double length, double gravity, double 
         cell[3] += rho;
         cell[4] += rho * energy;
     };
-    // Source rank and local lattice index together are global ID order.
-    // Pre-summing a halo plane would change rounding at seams.
-    for (std::size_t peer = 0; peer < incoming.size(); ++peer) {
-        if (peer == me) {
-            for (auto const &body : slab.particles) projection.deposit(body, add);
-        } else if (!incoming[peer].empty()) {
-            auto const &packet = incoming[peer];
-            if ((packet.size() - 1) % 6) throw std::runtime_error("Incomplete crossing cloud");
-            for (std::size_t i = 1; i < packet.size(); i += 6) {
-                auto const *v = packet.data() + i;
-                projection.deposit({{v[0], v[1], v[2]}, {v[3], v[4], v[5]}, packet[0]}, add);
+    checked([&] {
+        // Source rank and local lattice index together are global ID order.
+        // Pre-summing a halo plane would change rounding at seams.
+        for (std::size_t peer = 0; peer < incoming.size(); ++peer) {
+            if (peer == me) {
+                for (auto const &body : slab.particles) projection.deposit(body, add);
+            } else if (!incoming[peer].empty()) {
+                auto const &packet = incoming[peer];
+                if ((packet.size() - 1) % 6) throw std::runtime_error("Incomplete crossing cloud");
+                for (std::size_t i = 1; i < packet.size(); i += 6) {
+                    auto const *v = packet.data() + i;
+                    projection.deposit({{v[0], v[1], v[2]}, {v[3], v[4], v[5]}, packet[0]}, add);
+                }
             }
         }
-    }
-    incoming.clear();
-    auto &bodies = state->bodies;
-    bodies.reserve(slab.particles.size());
-    for (auto &body : slab.particles) {
-        body.mass *= projection.cold;
-        bodies.push_back({slab.firstId + bodies.size(), body});
-    }
-    return gas;
+        incoming.clear();
+        auto &bodies = state->bodies;
+        bodies.reserve(slab.particles.size());
+        for (auto &body : slab.particles) {
+            body.mass *= projection.cold;
+            bodies.push_back({slab.firstId + bodies.size(), body});
+        }
+    });
+    // Transfer only intersections of this slab with other owners' leaves.
+    // The action reply is fixed-size, independent of the mesh volume.
+    installPlanes(width, first, end, gas);
+    return Packet(gas.begin(), gas.begin() + 4);
 #endif
 }
 
@@ -308,24 +313,12 @@ Packet fetch(std::size_t first, std::size_t last) {
     return rows;
 }
 
-Packet binding(std::size_t first, std::size_t last) {
-    auto const start = state->start(d::rank());
-    Packet packet;
-    packet.reserve(4 * (last - first));
-    for (auto id = first; id < last; ++id) {
-        auto const &x = state->samples.at(id - start).x;
-        packet.insert(packet.end(), {x[0], x[1], x[2], state->binding.at(id - start)});
-    }
-    return packet;
-}
-
 }    // namespace problems::mixed
 
 HPX_PLAIN_ACTION(problems::mixed::open, openAmrParticles_action);
 HPX_PLAIN_ACTION(problems::mixed::close, closeAmrParticles_action);
 HPX_PLAIN_ACTION(problems::mixed::load, loadAmrParticles_action);
 HPX_PLAIN_ACTION(problems::mixed::fetch, fetchAmrParticles_action);
-HPX_PLAIN_ACTION(problems::mixed::binding, bindingAmrParticles_action);
 HPX_PLAIN_ACTION(problems::mixed::totals, totalAmrParticles_action);
 
 namespace problems {
@@ -352,23 +345,6 @@ void all(auto const &consume, auto... args) {
     if (error) std::rethrow_exception(error);
 }
 
-void Store::visitBinding(BindingVisitor const &add) const {
-    auto const &targets = d::workerTargets();
-    for (std::size_t site = 0; site < targets.size(); ++site) {
-        for (auto first = start(site); first < start(site + 1); ) {
-            auto const last = std::min(first + 8192, start(site + 1));
-            auto const rows = site ?
-                hpx::async<bindingAmrParticles_action>(targets[site], first, last).get() :
-                mixed::binding(first, last);
-            if (rows.size() != 4 * (last - first))
-                throw std::runtime_error("Invalid AMR regrid binding interval");
-            for (std::size_t i = 0; i < rows.size(); i += 4)
-                add({rows[i], rows[i+1], rows[i+2]}, rows[i+3]);
-            first = last;
-        }
-    }
-}
-
 }    // namespace mixed
 
 ResidentSession::~ResidentSession() {
@@ -382,8 +358,7 @@ ResidentSession::~ResidentSession() {
     }
 }
 
-void ResidentSession::initialize(int width, double length, double gravity, double internal,
-    Cell const &store) {
+void ResidentSession::initialize(int width, double length, double gravity, double internal) {
     auto const count = getOptions().initial.particleCount;
     if (!count || count >= (std::size_t{1} << 53))
         throw std::invalid_argument("Invalid distributed AMR lattice size");
@@ -391,17 +366,12 @@ void ResidentSession::initialize(int width, double length, double gravity, doubl
     mixed::Planes const layout{std::size_t(width), amr::distributed::sites()};
     std::size_t next = 0, local = 0, bytes = 0, packets = 0;
     mixed::all<openAmrParticles_action>([&](std::size_t site, mixed::Packet const &gas) {
-        auto const first = layout.first(site), end = layout.first(site + 1);
-        if (gas.size() != 4 + 5 * (end - first) * width * width || gas[0] != double(next))
+        if (gas.size() != 4 || gas[0] != double(next))
             throw std::runtime_error("Invalid distributed 2LPT gas slab");
         next += amr::distributed::particleId(gas[1]);
         if (!site) local = next;
         bytes += std::size_t(gas[2]) + (site ? sizeof(double) * gas.size() : 0);
         packets += std::size_t(gas[3]) + (site != 0);
-        auto const *cell = gas.data() + 4;
-        for (std::size_t i = first; i < end; ++i)
-            for (int j = 0; j < width; ++j)
-                for (int k = 0; k < width; ++k, cell += 5) store(int(i), j, k, cell);
     }, count_, width, length, gravity, internal);
     if (next != count_) throw std::runtime_error("Incomplete distributed AMR lattice");
     std::printf("lpt_local_particles=%zu lpt_remote_particles=%zu lpt_remote_cells=%zu "

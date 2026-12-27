@@ -8,14 +8,17 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
+#include "amr_gas.hpp"
 #include "amr_gravity.hpp"
 #include "amr_io.hpp"
 #include "amr_launch.hpp"
 #include "amr_lpt.hpp"
 #include "amr_regrid.hpp"
 #include "amr_resident.hpp"
+#include "amr_wave.hpp"
 #include "constants.hpp"
 #include "dark_matter_run.hpp"
 #include "euler_state.hpp"
@@ -48,17 +51,6 @@ namespace {
                     throw std::invalid_argument("Invalid 2LPT epoch or physical box length");
                 }
             }
-        }
-
-        auto initial(self_gravity::Vec x) const {
-            for (double &coordinate : x) {
-                coordinate = length * (coordinate - 0.5);
-            }
-            auto const w = self_gravity::periodicGas(x, 0., slab, unstable);
-            using Gas = EulerStateHLLC<double, 3>;
-            double const heat = w.pressure * Gas::kInverseGammaMinusOne;
-            return Gas({w.rho * w.velocity[0], w.rho * w.velocity[1], w.rho * w.velocity[2],
-                w.rho, heat + 0.5 * w.rho * self_gravity::norm2(w.velocity), Gas::entropyTracer(heat)});
         }
 
         // Integrate each Fourier component on the actual leaf volume.
@@ -97,6 +89,7 @@ namespace {
         auto const &options = getOptions().amr;
         auto const mode = options.layout == "octree" ? amr::LayoutMode::octree :
                                                       amr::LayoutMode::patch;
+        constexpr bool owned = std::is_same_v<Mesh, ResidentMesh>;
         Mesh mesh(run.width, options.levels, mode, options.blockSize, getOptions().grid.omega);
         auto const stepping = options.subcycle ? amr::TimeStepping::subcycle :
                                                  amr::TimeStepping::synchronized;
@@ -105,7 +98,7 @@ namespace {
         std::vector<dark_matter::Particle> particles;
         auto const method = getOptions().gravity.solver;
         std::optional<ResidentSession> session;
-        if (problem.cosmology && options.distributed) session.emplace();
+        if constexpr (owned) session.emplace();
         amr::GravityCheckpoint const metadata{problem.length, problem.constant,
             mixed && !session ? &particles : nullptr, method, session ? &*session : nullptr};
         int step = 0, changes = 0, regridOffset = 0;
@@ -121,36 +114,42 @@ namespace {
             if (mixed && !problem.cosmology) {
                 particles = initialParticles(getOptions(), problem.length);
             }
-            if (session) {
-                auto const projection = gasProjection(mesh.baseWidth(), problem.length);
-                int const stride = amr::refinementPower(mesh.maxLevel());
-                session->initialize(mesh.baseWidth(), problem.length, problem.constant,
-                    projection.internal, [&](int i, int j, int k, double const *values) {
-                        auto const p = mesh.leafAt({i * stride, j * stride, k * stride});
-                        auto const cell = mesh.region(p).box.flatten({i, j, k});
-                        auto &fields = mesh.state(p);
-                        for (int f = 0; f < 5; ++f) fields[f][0][cell] = values[f];
-                    });
-                finishInitialGas(mesh, projection);
+            if constexpr (owned) {
+                mesh.create();
+                if (problem.cosmology) {
+                    auto const projection = gasProjection(mesh.baseWidth(), problem.length);
+                    session->initialize(mesh.baseWidth(), problem.length, problem.constant,
+                        projection.internal);
+                } else {
+                    session->beginRead(particles.size());
+                    session->load(0, particles);
+                    std::vector<dark_matter::Particle>().swap(particles);
+                }
+                mesh.initialize(problem.length);
             } else if (problem.cosmology) {
                 particles = initialGasAndMatter(mesh, problem.length, problem.constant);
             } else if (problem.wave) {
-                mesh.initialize([&](auto x) { return problem.initial(x); });
+                mesh.initialize([&](auto x) { return waveGas(x, problem.length, problem.slab, problem.unstable); });
             } else if (run.name == "sedov_3d") {
                 mesh.initialize([&](auto const &x) { return sedov3D(x, run.width); });
             } else {
                 mesh.initialize(initSodShockTube<double, 3>);
             }
-            if (species)
-                mesh.initializeSpecies(species);
+            if constexpr (!owned) {
+                if (species) mesh.initializeSpecies(species);
+            }
             while (changes < mesh.maxLevel() && mesh.adapt(options.threshold)) {
                 ++changes;
             }
         }
         amr::RegridSchedule regrid(options, mesh, regridOffset);
-        std::optional<amr::PeriodicGravity<Mesh>> gravity;
+        using LocalMesh = std::conditional_t<owned, amr::Hydro3D, Mesh>;
+        std::optional<amr::PeriodicGravity<LocalMesh>> gravity;
         amr::distributed::Result report;
-        if (!options.distributed) {
+        if constexpr (owned) {
+            if (time >= run.finalTime)
+                report = mesh.advance(time, time, 0, problem.length, problem.constant, false);
+        } else if (!options.distributed) {
             gravity.emplace(mesh, problem.length, problem.constant, particles, method);
             report.initialPotential = gravity->potentialEnergy();
         } else if (time >= run.finalTime) {
@@ -166,7 +165,7 @@ namespace {
             return session ? session->totals() : ParticleTotals(particles);
         };
         auto const snapshot = [&](bool restart) {
-            amr::output(mesh, base, step, time, restart, problem.cosmology ? problem.length : 1.);
+            amr::output(mesh, base, step, time, restart, mixed ? problem.length : 1.);
             if (session) {
                 recorded = session->snapshot(base, {step, time, {1., 0.}});
             } else if (mixed) {
@@ -203,11 +202,17 @@ namespace {
         auto const advance = [&] {
             recorded.reset();
             int const count = amr::distributed::batchLimit(step, options, run, regrid);
-            auto const result = options.distributed ?
-                amr::distributed::advance(mesh, time, run.finalTime, count, stepping,
-                    problem.length, problem.constant, particles,
-                    regrid.due(step + count) ? &endpoint : nullptr) :
-                gravity->advanceBatch(time, run.finalTime, count, stepping, false);
+            amr::distributed::Result result;
+            if constexpr (owned) {
+                result = mesh.advance(time, run.finalTime, count, problem.length, problem.constant,
+                    regrid.due(step + count));
+            } else {
+                result = options.distributed ?
+                    amr::distributed::advance(mesh, time, run.finalTime, count, stepping,
+                        problem.length, problem.constant, particles,
+                        regrid.due(step + count) ? &endpoint : nullptr) :
+                    gravity->advanceBatch(time, run.finalTime, count, stepping, false);
+            }
             time = result.time;
             step += result.cycles;
             fineSteps += result.fineSteps;
@@ -218,7 +223,13 @@ namespace {
             advance();
             if (regrid.due(step)) {
                 int const before = changes;
-                if (!options.distributed) {
+                if constexpr (owned) {
+                    amr::distributed::Result refreshed;
+                    if (mesh.adapt(options.threshold, &refreshed, time, problem.length, problem.constant)) {
+                        ++changes;
+                        accumulate(refreshed);
+                    }
+                } else if (!options.distributed) {
                     changes += gravity->adapt(options.threshold, false);
                 } else {
                     auto const refresh = [&](auto &candidate, auto &next) {
@@ -300,6 +311,7 @@ namespace {
         std::printf("steps=%d mass=%.15g energy=%.15g potential_energy=%.15g "
                     "total_energy_change=%.9g\n",
             step, final[3], final[4], report.finalPotential, energy - startingEnergy);
+        if constexpr (owned) mesh.report();
         if (session) {
             std::printf("resident_particles=%zu console_owned_particles=%zu console_io_peak=%zu\n",
                 session->count(), amr::distributed::resident->bodies.size(), session->peak());
@@ -309,8 +321,8 @@ namespace {
                         "particle_px=%.15g particle_py=%.15g particle_pz=%.15g\n",
                 session ? session->count() : particles.size(), finalDM.mass, finalDM.kinetic, finalDM.momentum[0],
                 finalDM.momentum[1], finalDM.momentum[2]);
-        } else if (problem.wave) {
-            std::printf("density_l1=%.9g\n", problem.densityError(mesh, time));
+        } else if constexpr (!owned) {
+            if (problem.wave) std::printf("density_l1=%.9g\n", problem.densityError(mesh, time));
         }
     }
 
@@ -328,7 +340,9 @@ void runAmrGravity(Run const &run) {
         throw std::invalid_argument("AMR self-gravity requires stationary order-3 ideal gas hydro "
                                     "with the problem's original domain");
     }
-    if (run.integrator == "ader") {
+    if (getOptions().amr.distributed && getOptions().gravity.darkMatter) {
+        evolve<ResidentMesh>(run, problem);
+    } else if (run.integrator == "ader") {
         evolve<amr::AderHydro3D>(run, problem);
     } else {
         evolve<amr::Hydro3D>(run, problem);

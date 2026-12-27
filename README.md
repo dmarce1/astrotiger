@@ -790,7 +790,8 @@ fixed and evolves physical positions and peculiar velocities in a periodic
 box of side `a × grid.boxLength` (2 Mpc here). Elapsed time is in Mpc/c.
 See the [mass split and thermal initialization](BOLTZMANN.md#gas-and-dark-matter).
 Distributed starts deposit the gas on x slabs without gathering the
-particle lattice on locality zero. The console assembles the gas mesh.
+particle lattice on locality zero. Slab owners send the conserved means
+directly to the owners of the initial gas patches.
 The startup counters report local and remote lattice counts, remote gas
 cells and logical deposition traffic, excluding the FFT. After evolution
 `console_owned_particles` counts the particles on the console's patches
@@ -829,13 +830,20 @@ before the second kick. Regrids and restarts redistribute by position,
 preserving checkpoint order. HPX localities split the Poisson grid into
 slabs. Each slab owner deposits gas and particle mass, solves for
 periodic gravity and samples forces on its slab.
-Locality zero computes the joint force and torque correction and assembles
-checkpoints. It never gathers the full Poisson grid. All owners share a
-particle timestep bound. The [communication details](benchmark/amr_gravity.md#gas-and-particle-batches)
+The mixed solver keeps each patch's gas fields on its owner across batches,
+regrids and output. Locality zero keeps the layout, computes the joint force
+and torque correction and streams checkpoints in patch and particle ID
+order. All owners share a particle timestep bound. The [communication details](benchmark/amr_gravity.md#gas-and-particle-batches)
 describe the remaining memory cost on locality zero and how to check migration.
 
+Compare `console_owned_gas_cells` with `resident_gas_cells` to see the
+console's share of the final leaves. `console_gas_io_peak` reports the
+largest staged patch in cells. It is zero on a fresh run without output.
+A single patch has a single owner. Use multiple octree blocks to distribute
+the gas even on a uniform grid.
+
 Mixed runs write matching `<problem>_gravity_dm.<cycle>.silo` gas snapshots
-and `.csv` particle snapshots. The version 8 AMR `.chk.h5` file holds both
+and `.csv` particle snapshots in the same physical box. The version 8 AMR `.chk.h5` file holds both
 states at the same cycle. Resume with `--gravity.darkMatter=true`,
 `--checkpoint.restart=<file>`, the same problem and grid settings and a
 later final time. Restart restores particle masses and phase coordinates
