@@ -113,14 +113,16 @@ class PeriodicGravity {
             width *= 2;
         }
         if (width != width_) {
+            constexpr int symmetricCycles = 24;
             if (counts_.size() > 1) {
-                poisson_ = std::make_unique<distributed::PeriodicPoisson>(width, length_, constant_);
+                poisson_ = std::make_unique<distributed::PeriodicPoisson>(
+                    width, length_, constant_, symmetricCycles);
             } else {
                 solver_.reset();
                 solver_ = std::make_unique<gravity::Solver>(width, length_,
                     gravity::Options{.boundary = gravity::Boundary::periodic,
                         .gravitationalConstant = constant_, .tolerance = 1.e-11,
-                        .symmetricCycles = 24});
+                        .symmetricCycles = symmetricCycles});
             }
             width_ = width;
         }

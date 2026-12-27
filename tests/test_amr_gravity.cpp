@@ -417,6 +417,103 @@ TEST(AmrGravity, AcceptedMassTransfersGiveTheWorkInEachCell) {
     }
 }
 
+TEST(AmrGravity, CellFieldResidualClosesTheOrientedJiangFlux) {
+    // Deliberately imperfect potentials. An integral-only check or an
+    // assumption that the Poisson residual vanishes would miss this case.
+    constexpr int n = 4;
+    constexpr double length = 3., constant = .75, h = length / n;
+    struct Field {
+        std::array<double, 64> values;
+        std::span<double const> potentialRow(int i, int j) const {
+            return {values.data() + 16 * i + 4 * j, 4};
+        }
+    } u, v;
+    std::array<double, 64> a, b;
+    for (int i = 0; i < 64; ++i) {
+        a[i] = 1. + (2 * (i % 4) - 3) / 16.;
+        b[i] = 1. + (2 * (i / 4 % 4) - 3) / 32.;
+        u.values[i] = (2 * (i / 16) - 3) / 16.;
+        v.values[i] = ((i / 4 + i) % 2 ? 1. : -1.) / 32.;
+    }
+    amr::gravity_work::FieldWork work;
+    work.deposit(a);
+    work.finish(u, n, length, constant, false);
+    work.save(u, n, std::span<dark_matter::Particle const>{});
+    work.deposit(b);
+    work.finish(v, n, length, constant, true);
+    std::array<double, 64> divergence{};
+    for (int l = 0; l < 64; ++l) {
+        for (int stride : {1, 4, 16}) {
+            int const r = l + (l / stride % n == n - 1 ? 1 - n : 1) * stride;
+            double const flux = (u.values[l] * v.values[r] - v.values[l] * u.values[r]) /
+                (8 * pi * constant * h * h);
+            divergence[l] += flux;
+            divergence[r] -= flux;
+        }
+    }
+    double peak = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        double const delta = .5 * ((b[i] - 1) * v.values[i] - (a[i] - 1) * u.values[i]);
+        double const advected = .5 * (u.values[i] + v.values[i]) * (b[i] - a[i]);
+        EXPECT_NEAR(delta + divergence[i] + work[i], advected, 2.e-16);
+        peak = std::max(peak, std::abs(work[i]));
+    }
+    EXPECT_GT(peak, 1.e-3);
+}
+
+TEST(AmrGravity, ParticleCrossingChargesOnlyTheTwoKickCells) {
+    constexpr int n = 4;
+    constexpr double dt = 1. / 2048;
+    amr::Hydro3D mesh(n, 0);
+    mesh.initialize([](auto x) { return stationary(1. + .25 * std::sin(2 * pi * x[0])); });
+    std::array bodies{dark_matter::Particle{{.99999, .34, .72}, {.3, .02, -.01}, .015}};
+    auto const old = bodies.front();
+    amr::PeriodicGravity gravity(mesh, 1., .5, bodies);
+    auto const initial = totalEnergy(mesh, gravity.potentialEnergy(), 1., bodies);
+    auto const &box = mesh.region(0).box;
+    auto control = firstKick(mesh, gravity, dt);
+    auto expected = mesh.state(0)[4][0];
+    expected -= control.state(0)[4][0];
+    std::array<double, 64> mid;
+    for (size_t i = 0; i < mid.size(); ++i) {
+        mid[i] = .5 * gravity.potential(0, i);
+    }
+    constexpr auto sync = TimeStepping::synchronized;
+    ASSERT_EQ(control.advance(0., dt, sync, {{}, 0., true}), dt);
+    ASSERT_EQ(gravity.advance(0., dt, sync), dt);
+    expected += control.state(0)[4][0];
+    for (size_t i = 0; i < mid.size(); ++i) {
+        mid[i] += .5 * gravity.potential(0, i);
+    }
+    control.visitMassFluxes([&](amr::Cell l, amr::Cell r, double dl, double dr) {
+        double const drop = .5 * (mid[l.index] - mid[r.index]);
+        expected[l.index] += dl * drop;
+        expected[r.index] += dr * drop;
+    });
+    auto const &next = bodies.front();
+    ASSERT_LT(next.position[0], .25);
+    auto const potential = [&](auto const &x) {
+        double phi = 0;
+        dark_matter::detail::Cloud(n, 1.).visit(x, [&](int i, int j, int k, double w) {
+            phi += w * mid[box.flatten({i, j, k})];
+        });
+        return phi;
+    };
+    double const drop = potential(old.position) - potential(next.position);
+    double first = 0, second = 0;
+    for (int d = 0; d < 3; ++d) {
+        double const drift = (next.position[d] - old.position[d] + (d == 0)) / dt;
+        first += drift * drift - old.momentum[d] * old.momentum[d];
+        second += next.momentum[d] * next.momentum[d] - drift * drift;
+    }
+    double const scale = .5 * old.mass * n * n * n;
+    expected[box.flatten({3, 1, 2})] += scale * (drop - first);
+    expected[box.flatten({0, 1, 2})] += scale * (drop - second);
+    EXPECT_GT(std::abs(drop), 1.e-6);
+    EXPECT_LE(std::abs(mesh.state(0)[4][0] - expected).max(), 3.e-13);
+    EXPECT_NEAR(totalEnergy(mesh, gravity.potentialEnergy(), 1., bodies), initial, kKickTolerance);
+}
+
 template <typename Mesh>
 void checkCentroidKicks(bool mixed, TimeStepping stepping) {
     SCOPED_TRACE(mixed ? "mixed" : "uniform");
@@ -827,31 +924,34 @@ TEST(AmrGravity, ThreeOwnersRouteParticlesAndReuseStableIds) {
 TEST(AmrGravity, PeriodicSlabMatchesEverySerialCellAndReusesStorage) {
     // A one-site run exercises the distributed arithmetic independently
     // of HPX. The multi-locality comparisons also exercise halo and coarse transfers.
-    for (int n : {2, 4, 8, 16, 32}) {
-        SCOPED_TRACE(n);
-        constexpr double length = 2.75, constant = 0.75;
-        gravity::Solver reference(n, length, {.boundary = gravity::Boundary::periodic,
-            .gravitationalConstant = constant, .tolerance = 1.e-11});
-        amr::distributed::PeriodicPoisson solver(n, length, constant);
-        auto source = solver.scalarSource();
-        for (int pass : {1, 0, 2}) {
-            SCOPED_TRACE(pass);
-            for (size_t i = 0; i < source.size(); ++i) {
-                source[i] = 1. + 0.125 * pass * std::sin((i + 1.) * 0.1234);
-            }
-            source.front() += 10 * pass;
-            source.back() += 0.5 * pass;
-            auto const expected = reference.solve(source).final;
-            amr::distributed::Result traffic;
-            EXPECT_EQ(solver.solve(traffic), expected.relativeResidual);
-            EXPECT_EQ(traffic.poissonCycles, size_t(expected.cycles));
-            EXPECT_EQ(traffic.poissonCells, pass ? source.size() : 0);
-            EXPECT_EQ(traffic.poissonPackets, 0u);
-            for (int i = 0; i < n; ++i) {
-                for (int j = 0; j < n; ++j) {
-                    for (int k = 0; k < n; ++k) {
-                        ASSERT_EQ(solver.potential(i, j, k), reference.potential(i, j, k));
-                        ASSERT_EQ(solver.acceleration(i, j, k), reference.acceleration(i, j, k));
+    for (int cycles : {0, 24}) {
+        SCOPED_TRACE(cycles);
+        for (int n : {2, 4, 8, 16, 32}) {
+            SCOPED_TRACE(n);
+            constexpr double length = 2.75, constant = 0.75;
+            gravity::Solver reference(n, length, {.boundary = gravity::Boundary::periodic,
+                .gravitationalConstant = constant, .tolerance = 1.e-11, .symmetricCycles = cycles});
+            amr::distributed::PeriodicPoisson solver(n, length, constant, cycles);
+            auto source = solver.scalarSource();
+            for (int pass : {1, 0, 2}) {
+                SCOPED_TRACE(pass);
+                for (size_t i = 0; i < source.size(); ++i) {
+                    source[i] = 1. + 0.125 * pass * std::sin((i + 1.) * 0.1234);
+                }
+                source.front() += 10 * pass;
+                source.back() += 0.5 * pass;
+                auto const expected = reference.solve(source).final;
+                amr::distributed::Result traffic;
+                EXPECT_EQ(solver.solve(traffic), expected.relativeResidual);
+                EXPECT_EQ(traffic.poissonCycles, size_t(expected.cycles));
+                EXPECT_EQ(traffic.poissonCells, pass ? source.size() : 0);
+                EXPECT_EQ(traffic.poissonPackets, 0u);
+                for (int i = 0; i < n; ++i) {
+                    for (int j = 0; j < n; ++j) {
+                        for (int k = 0; k < n; ++k) {
+                            ASSERT_EQ(solver.potential(i, j, k), reference.potential(i, j, k));
+                            ASSERT_EQ(solver.acceleration(i, j, k), reference.acceleration(i, j, k));
+                        }
                     }
                 }
             }
